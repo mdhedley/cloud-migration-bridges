@@ -266,6 +266,7 @@ def capture_aws_vectors(run_id: str, region: str, kms_key_arn: str) -> dict[str,
 
 def capture_azure_vectors(run_id: str, rg: str, location: str, sub_id: str) -> dict[str, Any]:
     """Captures raw wire traces from Azure Storage (Blob, Queue & Table) using Entra OIDC credentials."""
+    from azure.core.credentials import AzureNamedKeyCredential  # type: ignore
     from azure.data.tables import TableServiceClient  # type: ignore
     from azure.identity import DefaultAzureCredential  # type: ignore
     from azure.mgmt.storage import StorageManagementClient  # type: ignore
@@ -306,9 +307,9 @@ def capture_azure_vectors(run_id: str, rg: str, location: str, sub_id: str) -> d
             },
         )
         acct = poller.result()
-        # Use shared-key from ARM list_keys for immediate zero-propagation-lag data-plane wire capture
-        keys = storage_mgmt.storage_accounts.list_keys(rg, acct_name)
-        acct_key = keys.keys[0].value
+        keys_resp = storage_mgmt.storage_accounts.list_keys(rg, acct_name)
+        keys_dict = keys_resp.as_dict() if hasattr(keys_resp, "as_dict") else dict(keys_resp)
+        acct_key = keys_dict["keys"][0]["value"]
 
         # 1. Azure Blob Storage
         blob_svc = BlobServiceClient(
@@ -333,7 +334,7 @@ def capture_azure_vectors(run_id: str, rg: str, location: str, sub_id: str) -> d
         # 3. Azure Table Storage
         tbl_svc = TableServiceClient(
             endpoint=f"https://{acct_name}.table.core.windows.net",
-            credential=acct_key,
+            credential=AzureNamedKeyCredential(acct_name, acct_key),
         )
         tbl = tbl_svc.create_table("vectable", raw_response_hook=make_hook("azure-table"))
         tbl.upsert_entity(
