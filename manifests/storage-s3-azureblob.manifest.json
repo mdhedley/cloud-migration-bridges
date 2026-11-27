@@ -4,10 +4,12 @@
   "bridgeId": "storage-s3-azureblob",
   "displayName": "Unified Object Storage Bridge (Amazon S3 & Azure Blob Storage to Google Cloud Storage)",
   "specPaths": [
-    "docs/specs/tier-1/09-storage-s3-azureblob.md"
+    "docs/specs/tier-1/09-azure-blob-storage.md",
+    "docs/specs/tier-1/10-aws-s3-advanced.md"
   ],
   "terraformModules": [
-    "//terraform/modules/storage-s3-azureblob"
+    "//terraform/modules/azure-blob-storage",
+    "//terraform/modules/aws-s3-advanced"
   ],
   "tier": "tier-1",
   "sourceCloud": "multi-cloud",
@@ -36,8 +38,8 @@
       "name": "Azure Blob Storage REST-XML API",
       "sourceCloud": "azure",
       "transport": "http-rest-xml",
-      "defaultSidecarPort": 8090,
-      "routingMatch": "Header x-ms-version: 2019-02-02..2025-05-05 on /{account}/{container}/{blob}",
+      "defaultSidecarPort": 8089,
+      "routingMatch": "Header x-ms-version: 2019-02-02..2026-10-06+ (dynamic YYYY-MM-DD echo) on /{account}/{container}/{blob}",
       "defaultAuthMode": "FEDERATED_PRINCIPAL"
     }
   ],
@@ -59,7 +61,7 @@
     {
       "variable": "AZURE_STORAGE_BLOB_ENDPOINT",
       "sourceCloud": "azure",
-      "sidecarDefaultValue": "http://127.0.0.1:8090/gcpbridge",
+      "sidecarDefaultValue": "http://127.0.0.1:8089/gcpbridge",
       "required": false,
       "description": "Used with DefaultAzureCredential / OnBehalfOfCredential or User-Delegation SAS in FEDERATED_PRINCIPAL mode (or SharedKey connection string in VERIFIED_HMAC_MAPPING)."
     }
@@ -110,35 +112,35 @@
       "packageNames": ["boto3", "s3fs", "smart-open", "azure-storage-blob"],
       "astImportPatterns": ["boto3", "s3fs", "azure.storage.blob", "azure.storage.blob.aio"],
       "clientInitSignatures": ["boto3.client('s3')", "boto3.resource('s3')", "BlobServiceClient.from_connection_string(", "BlobServiceClient("],
-      "stage2WrapperPackage": "gcp-migration-bridges-storage",
+      "stage2WrapperPackage": "gcp-migration-bridges-azure-blob-storage & gcp-migration-bridges-aws-s3-advanced",
       "nativeEscapeHatchType": "google.cloud.storage.Client"
     },
     "typescript": {
       "packageNames": ["@aws-sdk/client-s3", "@aws-sdk/lib-storage", "@aws-sdk/s3-request-presigner", "@azure/storage-blob"],
       "astImportPatterns": ["@aws-sdk/client-s3", "@aws-sdk/lib-storage", "@azure/storage-blob"],
       "clientInitSignatures": ["new S3Client(", "new Upload(", "BlobServiceClient.fromConnectionString(", "new BlobServiceClient("],
-      "stage2WrapperPackage": "@gcp-bridges/storage",
+      "stage2WrapperPackage": "@gcp-migration-bridges/azure-blob-storage & @gcp-migration-bridges/aws-s3-advanced",
       "nativeEscapeHatchType": "@google-cloud/storage.Storage"
     },
     "java": {
       "packageNames": ["software.amazon.awssdk:s3", "software.amazon.awssdk:s3-transfer-manager", "com.azure:azure-storage-blob"],
       "astImportPatterns": ["software.amazon.awssdk.services.s3", "com.azure.storage.blob"],
       "clientInitSignatures": ["S3Client.builder()", "S3AsyncClient.builder()", "new BlobServiceClientBuilder()"],
-      "stage2WrapperPackage": "dev.gcpbridges:storage",
+      "stage2WrapperPackage": "dev.gcpbridges:azure-blob-storage & dev.gcpbridges:aws-s3-advanced",
       "nativeEscapeHatchType": "com.google.cloud.storage.Storage"
     },
     "csharp": {
       "packageNames": ["AWSSDK.S3", "Azure.Storage.Blobs"],
       "astImportPatterns": ["Amazon.S3", "Amazon.S3.Transfer", "Azure.Storage.Blobs"],
       "clientInitSignatures": ["new AmazonS3Client(", "new BlobServiceClient(", "new BlobContainerClient("],
-      "stage2WrapperPackage": "GcpMigrationBridges.Storage",
+      "stage2WrapperPackage": "GcpMigrationBridges.Azure.BlobStorage & GcpMigrationBridges.Aws.S3",
       "nativeEscapeHatchType": "Google.Cloud.Storage.V1.StorageClient"
     },
     "go": {
       "packageNames": ["github.com/aws/aws-sdk-go-v2/service/s3", "github.com/aws/aws-sdk-go-v2/feature/s3/manager", "github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"],
       "astImportPatterns": ["github.com/aws/aws-sdk-go-v2/service/s3", "github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"],
       "clientInitSignatures": ["s3.NewFromConfig(", "azblob.NewClientFromConnectionString(", "azblob.NewClient("],
-      "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/storage",
+      "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/azblob & github.com/mdhedley/gcp-migration-bridges/sdks/go/awss3",
       "nativeEscapeHatchType": "*storage.Client"
     }
   },
@@ -200,6 +202,63 @@
       "gcpMapping": "GCS native XML Multipart Upload API InitiateMultipartUpload (1:1 wire-compatible with S3 UploadId, UploadPart, CompleteMultipartUpload, and AbortMultipartUpload!)."
     },
     {
+      "operation": "UploadPartCopy",
+      "subService": "S3",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Server-side GCS range read/rewrite into multipart upload part with x-amz-copy-source and x-amz-copy-source-range support."
+    },
+    {
+      "operation": "GetObjectTagging",
+      "subService": "S3",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Reads GCS object custom metadata tag keys (x-goog-meta-s3-tag-*) and renders S3 Tagging XML.",
+      "notes": "Returns HTTP 200 OK with empty <Tagging><TagSet/></Tagging> on untagged objects per S3 wire semantics."
+    },
+    {
+      "operation": "PutObjectTagging",
+      "subService": "S3",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Atomically replaces GCS object custom metadata tag entries (up to 10 S3 tags) via metageneration-checked UpdateObject."
+    },
+    {
+      "operation": "DeleteObjectTagging",
+      "subService": "S3",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Removes all S3 tag custom metadata entries from the GCS object and returns 204 No Content."
+    },
+    {
+      "operation": "GetObjectRetention",
+      "subService": "S3",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Projects GCS Object Retention (Locked -> COMPLIANCE, Unlocked -> GOVERNANCE, retainUntilTime) into S3 Object Lock Retention XML."
+    },
+    {
+      "operation": "PutObjectRetention",
+      "subService": "S3",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Updates GCS Object Retention configuration (honoring x-amz-bypass-governance-retention -> overrideUnlockedRetention)."
+    },
+    {
+      "operation": "GetObjectLegalHold",
+      "subService": "S3",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Reads GCS object temporaryHold boolean and maps to S3 LegalHold Status ON or OFF."
+    },
+    {
+      "operation": "PutObjectLegalHold",
+      "subService": "S3",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Toggles GCS object temporaryHold boolean via UpdateObject to enforce or release S3 Object Lock Legal Hold."
+    },
+    {
       "operation": "UploadBlob",
       "subService": "AzureBlob",
       "plane": "data",
@@ -259,8 +318,9 @@
       "operation": "PageBlobAndAppendBlob",
       "subService": "AzureBlob",
       "plane": "data",
-      "status": "unsupported",
-      "gcpMapping": "GCS objects are immutable once finalized; replace 512-byte random-write PageBlobs with Persistent Disk / Hyperdisk and AppendBlobs with Cloud Logging or Pub/Sub GCS Subscriptions."
+      "status": "supported",
+      "gcpMapping": "AppendBlob supported via COALESCED_COMPOSE (1 Hz coalesced append up to 31 segments on standard GCS buckets) and ZONAL_APPENDABLE (GCS Rapid Storage native BidiWriteObject); PageBlob supported via SPARSE_EXTENTS (512-byte aligned app-level sparse extents).",
+      "notes": "Application-level PageBlob and AppendBlob workloads are supported; VM *.vhd OS/data disks and SQL Server database files are excluded (use Persistent Disk / Hyperdisk instead)."
     }
   ],
   "knownLimitations": [
@@ -268,7 +328,7 @@
       "id": "STOR-LIM-01",
       "severity": "high",
       "summary": "Client-Side Offline Presigned URLs (`generate_presigned_url` / `getSignedUrl` / Blob SAS) cannot target `127.0.0.1` for external browsers!",
-      "detail": "When deployed in localhost sidecar topology (`http://127.0.0.1:8090`), offline client-generated presigned/SAS URLs encode `127.0.0.1` as the host, which external browsers cannot reach (whereas internal callers or User-Delegation SAS against a reachable bridge URL verify `sig` + `skoid` cleanly).",
+      "detail": "When deployed in localhost sidecar topology (`http://127.0.0.1:8090` for S3 or `http://127.0.0.1:8089` for Azure Blob), offline client-generated presigned/SAS URLs encode `127.0.0.1` as the host, which external browsers cannot reach (whereas internal callers or User-Delegation SAS against a reachable bridge URL verify `sig` + `skoid` cleanly).",
       "mitigation": "For external browser uploads/downloads without an exposed bridge gateway, call the Stage 2 SDK's `presignExternalUrl()` helper (or Stage 1 `/_bridge/presign` endpoint), which calls GCP IAM `signBlob` to mint a direct `https://storage.googleapis.com/...` V4 Signed URL!",
       "resolvedByStrictEnvelope": false
     },
@@ -277,7 +337,15 @@
       "severity": "low",
       "summary": "GCS Bucket Names are Globally Unique and Normalized.",
       "detail": "If an AWS S3 bucket name (`acme-prod-assets`) is already registered globally on GCS by another party, Terraform provisions `acme-prod-assets-{project_id}` and injects a transparent `BUCKET_NAME_MAP` into the bridge.",
-      "mitigation": "Configure `bucket_name_map` in `//terraform/modules/storage-s3-azureblob` so application code keeps referencing original logical bucket/container names.",
+      "mitigation": "Configure `bucket_name_map` in `//terraform/modules/aws-s3-advanced` or `//terraform/modules/azure-blob-storage` so application code keeps referencing original logical bucket/container names.",
+      "resolvedByStrictEnvelope": false
+    },
+    {
+      "id": "STOR-LIM-03",
+      "severity": "medium",
+      "summary": "Application-level PageBlob (`SPARSE_EXTENTS`) and 1 Hz Standard-Bucket AppendBlob (`COALESCED_COMPOSE`) tradeoffs.",
+      "detail": "Standard GCS buckets enforce a 1 mutation/sec ceiling per object name (AppendBlob `COALESCED_COMPOSE` buffers up to 31 segments at 1 Hz unless `ZONAL_APPENDABLE` GCS Rapid Storage is enabled), and `SPARSE_EXTENTS` PageBlob emulation targets application-level sparse binary files rather than block-device IOPS.",
+      "mitigation": "Enable `ZONAL_APPENDABLE` on GCS Rapid Storage buckets for high-frequency AppendBlob streams, and migrate VM `*.vhd` disks or SQL Server database files to Persistent Disk / Hyperdisk.",
       "resolvedByStrictEnvelope": false
     }
   ],
