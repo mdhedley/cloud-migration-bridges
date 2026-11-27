@@ -497,7 +497,9 @@ def decode_aws_chunked(
         for ext in parts[1:]:
             if "=" in ext:
                 ek, ev = ext.split("=", 1)
-                if ek.strip() == "chunk-signature":
+                if ek.strip().lower() == "chunk-signature":
+                    if chunk_sig is not None:
+                        raise ValueError("duplicate chunk-signature extension")
                     chunk_sig = ev.strip()
 
         if chunk_len == 0:
@@ -691,6 +693,21 @@ def azure_user_delegation_sas_sign(
     return query_string, sig, string_to_sign
 
 
+_MANDATORY_AZURE_UDK_SAS_PARAMS: tuple[str, ...] = (
+    "sig",
+    "sv",
+    "sr",
+    "sp",
+    "se",
+    "skoid",
+    "sktid",
+    "skt",
+    "ske",
+    "sks",
+    "skv",
+)
+
+
 def azure_user_delegation_sas_verify(
     *,
     account_name: str,
@@ -703,13 +720,32 @@ def azure_user_delegation_sas_verify(
     """Recompute and constant-time verify an Azure User-Delegation SAS solely from its URL query string."""
     parsed = urllib.parse.parse_qs(query_string.lstrip("?"), keep_blank_values=True)
 
+    # Reject duplicate query parameters (exact or case-colliding) to prevent parameter pollution.
+    seen_lower: set[str] = set()
+    for key, vals in parsed.items():
+        lk = key.lower()
+        if len(vals) != 1 or lk in seen_lower:
+            return False
+        seen_lower.add(lk)
+
     def _p(key: str) -> str:
         vals = parsed.get(key)
         return vals[0] if vals else ""
 
+    for required_key in _MANDATORY_AZURE_UDK_SAS_PARAMS:
+        if not _p(required_key):
+            return False
+
+    sv_val = _p("sv")
+    sr_val = _p("sr")
+    if blob_name is None:
+        if sr_val not in ("c", "d"):
+            return False
+    else:
+        if sr_val not in ("b", "bs", "bv", "d"):
+            return False
+
     actual_sig = _p("sig")
-    if not actual_sig:
-        return False
     _, expected_sig, _ = azure_user_delegation_sas_sign(
         account_name=account_name,
         container_name=container_name,
@@ -724,8 +760,8 @@ def azure_user_delegation_sas_verify(
         sks=_p("sks"),
         skv=_p("skv"),
         delegation_key_b64=delegation_key_b64,
-        sv=_p("sv") or "2024-11-04",
-        sr=_p("sr") or None,
+        sv=sv_val,
+        sr=sr_val,
         sip=_p("sip"),
         spr=_p("spr"),
         saoid=_p("saoid"),
@@ -1414,14 +1450,64 @@ def _amqp_encode_value(val: Any) -> bytes:
                 return bytes([0xA3, len(raw)]) + raw
             return b"\xB3" + struct.pack(">I", len(raw)) + raw
         if tag == "ubyte":
-            return bytes([0x50, int(inner) & 0xFF])
+            if isinstance(inner, bool):
+                raise ValueError(f"AMQP ubyte cannot be bool: {inner!r}")
+            v = int(inner)
+            if not (0 <= v <= 0xFF):
+                raise ValueError(f"AMQP ubyte out of range [0, 255]: {v}")
+            return bytes([0x50, v])
         if tag == "ushort":
-            return b"\x60" + struct.pack(">H", int(inner) & 0xFFFF)
+            if isinstance(inner, bool):
+                raise ValueError(f"AMQP ushort cannot be bool: {inner!r}")
+            v = int(inner)
+            if not (0 <= v <= 0xFFFF):
+                raise ValueError(f"AMQP ushort out of range [0, 65535]: {v}")
+            return b"\x60" + struct.pack(">H", v)
+        if tag == "uint":
+            if isinstance(inner, bool):
+                raise ValueError(f"AMQP uint cannot be bool: {inner!r}")
+            v = int(inner)
+            if not (0 <= v <= 0xFFFFFFFF):
+                raise ValueError(f"AMQP uint out of range [0, 4294967295]: {v}")
+            return b"\x70" + struct.pack(">I", v)
+        if tag == "ulong":
+            if isinstance(inner, bool):
+                raise ValueError(f"AMQP ulong cannot be bool: {inner!r}")
+            v = int(inner)
+            if not (0 <= v <= 0xFFFFFFFFFFFFFFFF):
+                raise ValueError(f"AMQP ulong out of range [0, 2^64-1]: {v}")
+            return b"\x80" + struct.pack(">Q", v)
+        if tag == "byte":
+            if isinstance(inner, bool):
+                raise ValueError(f"AMQP byte cannot be bool: {inner!r}")
+            v = int(inner)
+            if not (-128 <= v <= 127):
+                raise ValueError(f"AMQP byte out of range [-128, 127]: {v}")
+            return b"\x51" + struct.pack(">b", v)
+        if tag == "short":
+            if isinstance(inner, bool):
+                raise ValueError(f"AMQP short cannot be bool: {inner!r}")
+            v = int(inner)
+            if not (-32768 <= v <= 32767):
+                raise ValueError(f"AMQP short out of range [-32768, 32767]: {v}")
+            return b"\x61" + struct.pack(">h", v)
+        if tag == "int":
+            if isinstance(inner, bool):
+                raise ValueError(f"AMQP int cannot be bool: {inner!r}")
+            v = int(inner)
+            if not (-0x80000000 <= v <= 0x7FFFFFFF):
+                raise ValueError(f"AMQP int out of range [-2^31, 2^31-1]: {v}")
+            return b"\x71" + struct.pack(">i", v)
         if tag == "long":
-            return b"\x81" + struct.pack(">q", int(inner))
+            if isinstance(inner, bool):
+                raise ValueError(f"AMQP long cannot be bool: {inner!r}")
+            v = int(inner)
+            if not (-0x8000000000000000 <= v <= 0x7FFFFFFFFFFFFFFF):
+                raise ValueError(f"AMQP long out of range [-2^63, 2^63-1]: {v}")
+            return b"\x81" + struct.pack(">q", v)
     if isinstance(val, tuple) and len(val) == 3 and val[0] == "described":
         desc, inner = val[1], val[2]
-        if isinstance(desc, int) and 0 <= desc <= 255:
+        if isinstance(desc, int) and not isinstance(desc, bool) and 0 <= desc <= 255:
             desc_bytes = bytes([0x53, desc])
         else:
             desc_bytes = _amqp_encode_value(desc)
@@ -1436,6 +1522,25 @@ def _amqp_encode_value(val: Any) -> bytes:
             encoded_pairs.extend(_amqp_encode_value(v))
         return b"\xD1" + struct.pack(">II", len(encoded_pairs) + 4, len(val) * 2) + bytes(encoded_pairs)
     raise TypeError(f"Unsupported AMQP primitive: {type(val).__name__}")
+
+
+MAX_AMQP_ZERO_WIDTH_ARRAY = 65536
+_AMQP_ZERO_WIDTH_CODES: frozenset[int] = frozenset({0x40, 0x41, 0x42, 0x43, 0x44, 0x45})
+_AMQP_SUPPORTED_ELEMENT_CODES: frozenset[int] = frozenset(
+    {
+        0x40, 0x41, 0x42, 0x43, 0x44, 0x45,
+        0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56,
+        0x60, 0x61,
+        0x70, 0x71, 0x72, 0x73,
+        0x80, 0x81, 0x82, 0x83,
+        0x98,
+        0xA0, 0xA1, 0xA3,
+        0xB0, 0xB1, 0xB3,
+        0xC0, 0xC1,
+        0xD0, 0xD1,
+        0xE0, 0xF0,
+    }
+)
 
 
 def _amqp_need(buf: bytes, pos: int, n: int, label: str) -> None:
@@ -1612,8 +1717,6 @@ def _amqp_decode_by_code(buf: bytes, pos: int, code: int) -> tuple[Any, int]:
             _amqp_need(buf, pos + 4, sz, "array32 body")
             end = pos + 4 + sz
             sub = buf[pos + 8 : end]
-        if count == 0:
-            return [], end
         sub_pos = 0
         _amqp_need(sub, sub_pos, 1, "array element constructor")
         elem_code = sub[sub_pos]
@@ -1626,6 +1729,17 @@ def _amqp_decode_by_code(buf: bytes, pos: int, code: int) -> tuple[Any, int]:
             _amqp_need(sub, sub_pos, 1, "described array element code")
             elem_code = sub[sub_pos]
             sub_pos += 1
+        if elem_code not in _AMQP_SUPPORTED_ELEMENT_CODES:
+            raise ValueError(f"Unsupported AMQP array element type code: {elem_code:#x}")
+        if elem_code in _AMQP_ZERO_WIDTH_CODES:
+            if count > MAX_AMQP_ZERO_WIDTH_ARRAY:
+                raise ValueError(
+                    f"AMQP zero-width array count {count} exceeds limit {MAX_AMQP_ZERO_WIDTH_ARRAY}"
+                )
+        elif count > len(sub) - sub_pos:
+            raise ValueError(
+                f"Truncated AMQP array body: count={count} exceeds remaining {len(sub) - sub_pos} bytes"
+            )
         arr: list[Any] = []
         for _ in range(count):
             val, sub_pos = _amqp_decode_by_code(sub, sub_pos, elem_code)
@@ -1651,7 +1765,13 @@ def amqp_encode_frame(
     frame_type: int = 0,
 ) -> bytes:
     """Encode an AMQP 1.0 performative frame (8-byte header + described list + payload)."""
-    described = b"\x00\x53" + bytes([descriptor & 0xFF]) + _amqp_encode_value(fields)
+    if isinstance(descriptor, bool) or not isinstance(descriptor, int) or not (0 <= descriptor <= 0xFF):
+        raise ValueError(f"AMQP frame descriptor out of range [0, 255]: {descriptor!r}")
+    if isinstance(channel, bool) or not isinstance(channel, int) or not (0 <= channel <= 0xFFFF):
+        raise ValueError(f"AMQP frame channel out of range [0, 65535]: {channel!r}")
+    if isinstance(frame_type, bool) or not isinstance(frame_type, int) or not (0 <= frame_type <= 0xFF):
+        raise ValueError(f"AMQP frame type out of range [0, 255]: {frame_type!r}")
+    described = b"\x00\x53" + bytes([descriptor]) + _amqp_encode_value(fields)
     body = described + payload
     size = 8 + len(body)
     return struct.pack(">IBBH", size, 2, frame_type, channel) + body
@@ -1698,8 +1818,14 @@ def amqp_decode_message_sections(payload: bytes) -> dict[int, Any]:
     pos = 0
     while pos < len(payload):
         item, pos = _amqp_decode_value(payload, pos)
-        if isinstance(item, tuple) and len(item) == 3 and item[0] == "described" and isinstance(item[1], int):
-            sections[item[1]] = item[2]
+        if not (isinstance(item, tuple) and len(item) == 3 and item[0] == "described"):
+            raise ValueError(
+                f"Expected AMQP described message section, got {type(item).__name__}: {item!r}"
+            )
+        desc = item[1]
+        if isinstance(desc, bool) or not isinstance(desc, int):
+            raise ValueError(f"Expected integer AMQP message section descriptor, got {desc!r}")
+        sections[desc] = item[2]
     return sections
 
 

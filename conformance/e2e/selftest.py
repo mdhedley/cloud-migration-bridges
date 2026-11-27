@@ -21,6 +21,7 @@ import struct
 import sys
 import tempfile
 import threading
+import urllib.parse
 import uuid
 from pathlib import Path
 from typing import Any
@@ -548,6 +549,16 @@ def _st_wire_codecs(ctx: TestContext) -> None:
         ("trailing garbage", sp_framed + b"EXTRA_GARBAGE", wire.AWS_CHUNKED_SIGNED_PAYLOAD),
         ("unexpected trailer in SIGNED_PAYLOAD", sp_framed[:-2] + b"x-foo:bar\r\n\r\n", wire.AWS_CHUNKED_SIGNED_PAYLOAD),
         ("negative chunk length", b"-1\r\n0\r\n\r\n", wire.AWS_CHUNKED_UNSIGNED_TRAILER),
+        (
+            "duplicate chunk-signature extension on data chunk",
+            sp_framed.replace(b";chunk-signature=", b";chunk-signature=" + b"0" * 64 + b";chunk-signature=", 1),
+            wire.AWS_CHUNKED_SIGNED_PAYLOAD,
+        ),
+        (
+            "duplicate chunk-signature extension on zero chunk",
+            sp_framed.replace(b"\r\n0;chunk-signature=", b"\r\n0;chunk-signature=" + b"0" * 64 + b";chunk-signature=", 1),
+            wire.AWS_CHUNKED_SIGNED_PAYLOAD,
+        ),
     ):
         caught = False
         try:
@@ -606,15 +617,55 @@ def _st_wire_codecs(ctx: TestContext) -> None:
         ),
         "Azure UDK SAS 2026-04-06 verify",
     )
-    for tampered_label, tampered_qs in (
-        ("stripped spr", qs_24.replace("&spr=https%2Chttp", "")),
-        ("escalated permissions", qs_24.replace("sp=r&", "sp=rw&")),
-    ):
+    def _drop_qs_keys(qs: str, *drop_keys: str) -> str:
+        drop_set = set(drop_keys)
+        kept = [(k, v) for k, v in urllib.parse.parse_qsl(qs, keep_blank_values=True) if k not in drop_set]
+        return urllib.parse.urlencode(kept, quote_via=urllib.parse.quote)
+
+    def _blank_qs_key(qs: str, target_key: str) -> str:
+        pairs = [
+            (k, "" if k == target_key else v)
+            for k, v in urllib.parse.parse_qsl(qs, keep_blank_values=True)
+        ]
+        return urllib.parse.urlencode(pairs, quote_via=urllib.parse.quote)
+
+    udk_cont = dict(udk_common)
+    udk_cont["blob_name"] = None
+    qs_cont, _, _ = wire.azure_user_delegation_sas_sign(**udk_cont, sv="2024-11-04", skv="2024-11-04")
+    ctx.assert_true(
+        wire.azure_user_delegation_sas_verify(
+            account_name="e2e",
+            container_name="testcontainer",
+            blob_name=None,
+            query_string=qs_cont,
+            delegation_key_b64=udk_common["delegation_key_b64"],
+        ),
+        "Azure UDK container SAS 2024-11-04 verify",
+    )
+
+    sas_reject_cases: list[tuple[str, str | None, str]] = [
+        ("stripped spr", "missing.txt", qs_24.replace("&spr=https%2Chttp", "")),
+        ("escalated permissions", "missing.txt", qs_24.replace("sp=r&", "sp=rw&")),
+        ("stripped sv (2024-11-04)", "missing.txt", _drop_qs_keys(qs_24, "sv")),
+        ("stripped sr (2024-11-04)", "missing.txt", _drop_qs_keys(qs_24, "sr")),
+        ("stripped both sv and sr", "missing.txt", _drop_qs_keys(qs_24, "sv", "sr")),
+        ("stripped sr (2026-04-06)", "missing.txt", _drop_qs_keys(qs_28, "sr")),
+        ("container SAS stripped sr", None, _drop_qs_keys(qs_cont, "sr")),
+        ("duplicate sp=r&sp=racwdl pollution", "missing.txt", qs_24 + "&sp=racwdl"),
+        ("case-variant duplicate SP=racwdl pollution", "missing.txt", qs_24 + "&SP=racwdl"),
+        ("container SAS verified as blob", "missing.txt", qs_cont),
+        ("blob SAS verified as container", None, qs_24),
+    ]
+    for mandatory_key in ("skoid", "sktid", "skt", "ske", "sks", "skv", "sp", "se", "sig", "sv", "sr"):
+        sas_reject_cases.append((f"stripped {mandatory_key}", "missing.txt", _drop_qs_keys(qs_24, mandatory_key)))
+        sas_reject_cases.append((f"empty {mandatory_key}", "missing.txt", _blank_qs_key(qs_24, mandatory_key)))
+
+    for tampered_label, check_blob, tampered_qs in sas_reject_cases:
         ctx.assert_false(
             wire.azure_user_delegation_sas_verify(
                 account_name="e2e",
                 container_name="testcontainer",
-                blob_name="missing.txt",
+                blob_name=check_blob,
                 query_string=tampered_qs,
                 delegation_key_b64=udk_common["delegation_key_b64"],
             ),
@@ -797,22 +848,86 @@ def _st_wire_codecs(ctx: TestContext) -> None:
     uuid_raw = bytes(range(16))
     ctx.assert_eq(wire._amqp_decode_value(b"\x98" + uuid_raw, 0), (uuid_raw, 17), "AMQP uuid 0x98")
 
-    # Truncated AMQP frames/values MUST raise ValueError (never silently truncate or leak IndexError/struct.error)
+    # AMQP array8/array32 empty valid arrays & bounds checks
+    ctx.assert_eq(wire._amqp_decode_value(b"\xe0\x02\x00\x40", 0), ([], 4), "AMQP valid empty array8")
+    empty_arr32 = b"\xf0" + struct.pack(">II", 5, 0) + b"\x40"
+    ctx.assert_eq(wire._amqp_decode_value(empty_arr32, 0), ([], 10), "AMQP valid empty array32")
+    ctx.assert_eq(wire._amqp_decode_value(wire._amqp_encode_value(("ubyte", 255)), 0), (255, 2), "AMQP ubyte max")
+    ctx.assert_eq(wire._amqp_decode_value(wire._amqp_encode_value(("ushort", 65535)), 0), (65535, 3), "AMQP ushort max")
+
+    # Truncated/malformed AMQP frames, out-of-range encoders, array8/32 & message section checks MUST raise ValueError
     bad_vbin_body = b"\x00\x53\x10\xc0\x06\x01\xa0\x10abc"
     bad_vbin_frame = struct.pack(">IBBH", 8 + len(bad_vbin_body), 2, 0, 0) + bad_vbin_body
+    amp_arr32 = b"\xf0" + struct.pack(">II", 5, 200_000) + b"\x40"
     for bad_label, fn in (
         ("truncated vbin8 frame", lambda: wire.amqp_decode_frame(bad_vbin_frame)),
         ("invalid doff<2 frame", lambda: wire.amqp_decode_frame(struct.pack(">IBBH", 8, 1, 0, 0))),
         ("truncated uint32", lambda: wire._amqp_decode_value(b"\x70\x00\x01", 0)),
         ("truncated str8", lambda: wire._amqp_decode_value(b"\xa1\x05hi", 0)),
         ("odd map8 count", lambda: wire._amqp_decode_value(b"\xc1\x02\x01\x40", 0)),
+        ("ubyte -1", lambda: wire._amqp_encode_value(("ubyte", -1))),
+        ("ubyte 256", lambda: wire._amqp_encode_value(("ubyte", 256))),
+        ("ushort -1", lambda: wire._amqp_encode_value(("ushort", -1))),
+        ("ushort 65536", lambda: wire._amqp_encode_value(("ushort", 65536))),
+        ("uint -1", lambda: wire._amqp_encode_value(("uint", -1))),
+        ("ulong 1<<64", lambda: wire._amqp_encode_value(("ulong", 1 << 64))),
+        ("frame descriptor -1", lambda: wire.amqp_encode_frame(-1, [])),
+        ("frame descriptor 0x110", lambda: wire.amqp_encode_frame(0x110, [])),
+        ("array8 count==0 missing constructor", lambda: wire._amqp_decode_value(b"\xe0\x01\x00", 0)),
+        ("array8 count==0 trailing garbage", lambda: wire._amqp_decode_value(b"\xe0\x05\x00\xde\xad\xbe\xef", 0)),
+        ("array8 count==0 valid ctor + trailing garbage", lambda: wire._amqp_decode_value(b"\xe0\x05\x00\x40\xad\xbe\xef", 0)),
+        ("array32 zero-width amplification count=200000", lambda: wire._amqp_decode_value(amp_arr32, 0)),
+        ("bare non-described message section", lambda: wire.amqp_decode_message_sections(b"\xa1\x05hello")),
     ):
         caught = False
         try:
             fn()
         except ValueError:
             caught = True
-        ctx.assert_true(caught, f"AMQP decoder failed to raise ValueError on {bad_label}")
+        ctx.assert_true(caught, f"AMQP codec failed to raise ValueError on {bad_label}")
+
+    # 13. TargetConfig.tcp_addr ignores HTTP/HTTPS overrides and preserves AMQP TCP resolution
+    tc_http_only = TargetConfig(env={}, overrides={"azure-servicebus-queues": "http://127.0.0.1:18084"})
+    ctx.assert_eq(
+        tc_http_only.endpoint("azure-servicebus-queues"),
+        "http://127.0.0.1:18084",
+        "TargetConfig.endpoint honors HTTP override",
+    )
+    ctx.assert_eq(
+        tc_http_only.tcp_addr("azure-servicebus-queues"),
+        ("127.0.0.1", 5672),
+        "TargetConfig.tcp_addr ignores http:// override and uses canonical AMQP port",
+    )
+    tc_http_with_env = TargetConfig(
+        env={"AZURE_SERVICEBUS_AMQP_ADDR": "10.0.0.9:15672"},
+        overrides={"azure-servicebus-queues": "http://127.0.0.1:18084"},
+    )
+    ctx.assert_eq(
+        tc_http_with_env.tcp_addr("azure-servicebus-queues"),
+        ("10.0.0.9", 15672),
+        "TargetConfig.tcp_addr ignores http:// override and honors AZURE_SERVICEBUS_AMQP_ADDR",
+    )
+    tc_amqp_override = TargetConfig(env={}, overrides={"azure-servicebus-queues": "amqp://127.0.0.1:25672"})
+    ctx.assert_eq(
+        tc_amqp_override.tcp_addr("azure-servicebus-queues"),
+        ("127.0.0.1", 25672),
+        "TargetConfig.tcp_addr honors explicit amqp:// override",
+    )
+    ctx.assert_eq(
+        tc_amqp_override.endpoint("azure-servicebus-queues"),
+        "http://127.0.0.1:8084",
+        "TargetConfig.endpoint ignores amqp:// override",
+    )
+    tc_explicit_tcp = TargetConfig(
+        env={},
+        overrides={"azure-servicebus-queues": "http://127.0.0.1:18084"},
+        tcp_overrides={"azure-servicebus-queues": "127.0.0.1:35672"},
+    )
+    ctx.assert_eq(
+        tc_explicit_tcp.tcp_addr("azure-servicebus-queues"),
+        ("127.0.0.1", 35672),
+        "TargetConfig.tcp_addr honors tcp_overrides",
+    )
 
     ctx.assert_eq(
         wire.ws_accept_key("dGhlIHNhbXBsZSBub25jZQ=="),

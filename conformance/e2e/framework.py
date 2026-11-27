@@ -150,6 +150,7 @@ class TargetConfig:
 
     env: dict[str, str] = field(default_factory=lambda: dict(os.environ))
     overrides: dict[str, str] = field(default_factory=dict)
+    tcp_overrides: dict[str, str] = field(default_factory=dict)
 
     @property
     def host(self) -> str:
@@ -157,7 +158,9 @@ class TargetConfig:
 
     def endpoint(self, slug: str, subservice_env: str | None = None) -> str:
         if slug in self.overrides:
-            return self.overrides[slug].rstrip("/")
+            override = self.overrides[slug].strip()
+            if override and not override.lower().startswith(("amqp://", "amqps://", "tcp://")):
+                return _ensure_http_scheme(override).rstrip("/")
         if subservice_env:
             val = self.env.get(subservice_env, "").strip()
             if val:
@@ -172,8 +175,12 @@ class TargetConfig:
         return f"http://{self.host}:{default_port}"
 
     def tcp_addr(self, slug: str) -> tuple[str, int]:
+        if slug in self.tcp_overrides:
+            return _parse_host_port(self.tcp_overrides[slug])
         if slug in self.overrides:
-            return _parse_host_port(self.overrides[slug])
+            override = self.overrides[slug].strip()
+            if override and not override.lower().startswith(("http://", "https://")):
+                return _parse_host_port(override)
         if slug not in CANONICAL_AMQP_TARGETS:
             raise KeyError(f"Unknown AMQP TCP target slug: {slug!r}")
         default_port, env_names = CANONICAL_AMQP_TARGETS[slug]
