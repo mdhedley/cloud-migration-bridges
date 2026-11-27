@@ -2,7 +2,7 @@
 
 NEVER consulted or used during normal ``--tier`` E2E execution.
 Verifies:
-  1. Catalog completeness & schema hygiene (F01-F16 >= 5 Tier 1 & >= 5 Tier 2 each).
+  1. Catalog completeness & schema hygiene (F01-F28 >= 5 T1 & >= 5 T2 each, T3 >= 32, T4 >= 14, total >= 326).
   2. All 31 live AWS golden wire vectors + all 8 live Azure golden wire vectors (39 total).
   3. All pure-Python wire.py codecs against independent known vectors & tamper tests.
   4. Ephemeral loopback HTTP + WebSocket contract server dry-run (both PASS and FAIL paths).
@@ -30,6 +30,7 @@ sys.dont_write_bytecode = True
 
 from . import wire
 from .framework import (
+    HttpResponse,
     Runner,
     TargetConfig,
     TestCase,
@@ -41,12 +42,42 @@ from .framework import (
 )
 from .suites import all_tests
 
-# E2E-1 catalog enforcement constants (expanded to F01-F28 + T3/T4 in E2E-2).
-EXPECTED_FEATURES: tuple[str, ...] = tuple(f"F{i:02d}" for i in range(1, 17))
+# Full E2E-2 catalog enforcement constants (F01-F28 + Tier 3 + Tier 4).
+EXPECTED_FEATURES: tuple[str, ...] = tuple(f"F{i:02d}" for i in range(1, 29))
 MIN_TIER1_PER_FEATURE = 5
 MIN_TIER2_PER_FEATURE = 5
-MIN_TIER3_TOTAL = 0
-MIN_TIER4_TOTAL = 0
+MIN_TIER3_TOTAL = 32
+MIN_TIER4_TOTAL = 14
+MIN_TOTAL_TESTS = 326
+
+EXPECTED_SUITE_MODULES: tuple[str, ...] = (
+    "__init__.py",
+    "wave0_foundation.py",
+    "wave1_nosql_queues.py",
+    "wave2_storage_sec.py",
+    "wave3_events_shims.py",
+    "wave4_ga_tier2.py",
+    "tier3_pairwise.py",
+    "tier4_scenarios.py",
+)
+
+EXPECTED_CANONICAL_BRIDGES: tuple[str, ...] = (
+    "aws-dynamodb",
+    "azure-cosmos-nosql",
+    "aws-sqs-sns",
+    "azure-servicebus-queues",
+    "aws-eventbridge",
+    "azure-eventgrid",
+    "aws-kinesis",
+    "azure-eventhubs",
+    "azure-blob-storage",
+    "aws-s3-advanced",
+    "secrets-config-kms",
+    "serverless-runtime-shims",
+    "genai-bedrock-aoai",
+    "workflows-stepfunctions",
+    "identity-cognito-entra",
+)
 
 EXPECTED_AWS_PROBES: tuple[str, ...] = (
     "dynamodb.CreateTable.200",
@@ -108,10 +139,13 @@ MANDATORY_PROMETHEUS_METRICS: tuple[str, ...] = (
 
 def _st_catalog(ctx: TestContext) -> None:
     tests = all_tests()
-    ctx.assert_true(len(tests) >= len(EXPECTED_FEATURES) * (MIN_TIER1_PER_FEATURE + MIN_TIER2_PER_FEATURE),
-                    f"Expected at least {len(EXPECTED_FEATURES) * 10} tests, found {len(tests)}")
+    ctx.assert_true(
+        len(tests) >= MIN_TOTAL_TESTS,
+        f"Expected at least {MIN_TOTAL_TESTS} tests, found {len(tests)}",
+    )
 
     seen_ids: set[str] = set()
+    seen_bridges: set[str] = set()
     slug_re = re.compile(r"^[a-z0-9][a-z0-9-]*$")
     per_feature_tier: dict[str, dict[int, int]] = {}
     tier3_count = 0
@@ -122,10 +156,12 @@ def _st_catalog(ctx: TestContext) -> None:
         ctx.assert_not_in(tc.id, seen_ids, label="duplicate TestCase.id")
         seen_ids.add(tc.id)
         ctx.assert_in(tc.tier, (1, 2, 3, 4), label=f"{tc.id}.tier")
+        ctx.assert_in(tc.feature, EXPECTED_FEATURES, label=f"{tc.id}.feature")
         ctx.assert_true(bool(tc.name.strip()), f"{tc.id} empty name")
         ctx.assert_true(bool(tc.description.strip()), f"{tc.id} empty description")
         ctx.assert_true(bool(slug_re.match(tc.bridge)), f"{tc.id} invalid bridge slug: {tc.bridge!r}")
         ctx.assert_true(callable(tc.run), f"{tc.id}.run is not callable")
+        seen_bridges.add(tc.bridge)
 
         if tc.tier in (1, 2):
             per_feature_tier.setdefault(tc.feature, {1: 0, 2: 0})
@@ -146,9 +182,8 @@ def _st_catalog(ctx: TestContext) -> None:
             f"Feature {feat} has {counts[2]} Tier 2 tests (need >= {MIN_TIER2_PER_FEATURE})",
         )
 
-    for feat, counts in per_feature_tier.items():
-        ctx.assert_true(counts[1] >= MIN_TIER1_PER_FEATURE, f"{feat} T1 count {counts[1]} < 5")
-        ctx.assert_true(counts[2] >= MIN_TIER2_PER_FEATURE, f"{feat} T2 count {counts[2]} < 5")
+    for bridge in EXPECTED_CANONICAL_BRIDGES:
+        ctx.assert_in(bridge, seen_bridges, label="missing canonical bridge coverage")
 
     ctx.assert_true(tier3_count >= MIN_TIER3_TOTAL, f"Tier 3 count {tier3_count} < {MIN_TIER3_TOTAL}")
     ctx.assert_true(tier4_count >= MIN_TIER4_TOTAL, f"Tier 4 count {tier4_count} < {MIN_TIER4_TOTAL}")
@@ -156,10 +191,20 @@ def _st_catalog(ctx: TestContext) -> None:
 
 
 def _audit_suite_call_signatures(ctx: TestContext) -> None:
-    """AST + inspect.signature audit of every ctx.*, ctx.targets.*, and wire.* call across suites."""
+    """AST + inspect.signature audit of every ctx.*, ctx.targets.*, and wire.* call across all 12 E2E Python files."""
+    core_files = [
+        ctx.require_file("conformance", "e2e", "framework.py"),
+        ctx.require_file("conformance", "e2e", "wire.py"),
+        ctx.require_file("conformance", "e2e", "run_e2e.py"),
+        ctx.require_file("conformance", "e2e", "selftest.py"),
+    ]
     suites_dir = ctx.repo_path("conformance", "e2e", "suites")
     suite_files = sorted(suites_dir.glob("*.py"))
-    ctx.assert_true(len(suite_files) >= 1, f"No suite files found under {suites_dir}")
+    suite_names = {p.name for p in suite_files}
+    for req_mod in EXPECTED_SUITE_MODULES:
+        ctx.assert_in(req_mod, suite_names, label="missing expected E2E suite module")
+    audit_files = core_files + suite_files
+    ctx.assert_true(len(audit_files) >= 12, f"Expected >= 12 E2E Python files to audit, got {len(audit_files)}")
 
     sig_cache: dict[tuple[str, str], inspect.Signature] = {}
     errors: list[str] = []
@@ -173,7 +218,7 @@ def _audit_suite_call_signatures(ctx: TestContext) -> None:
             return getattr(wire, attr, None)
         return None
 
-    for path in suite_files:
+    for path in audit_files:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
@@ -499,6 +544,22 @@ def _st_wire_codecs(ctx: TestContext) -> None:
         caught_trailer = "SignatureDoesNotMatch" in str(exc)
     ctx.assert_true(caught_trailer, "aws-chunked failed to detect tampered trailer")
 
+    # Non-ASCII UTF-8 x-amz-trailer-signature must raise ValueError (never TypeError)
+    non_ascii_tsig = bytes(signed_framed).split(b"x-amz-trailer-signature:", 1)[0] + "x-amz-trailer-signature:café\r\n\r\n".encode("utf-8")
+    caught_non_ascii_tsig = False
+    try:
+        wire.decode_aws_chunked(
+            non_ascii_tsig,
+            mode=wire.AWS_CHUNKED_SIGNED_TRAILER,
+            seed_sig=sig,
+            k_sign=k_sign,
+            amz_date="20130524T000000Z",
+            scope=scope,
+        )
+    except ValueError as exc:
+        caught_non_ascii_tsig = "SignatureDoesNotMatch" in str(exc)
+    ctx.assert_true(caught_non_ascii_tsig, "aws-chunked failed to safely reject non-ASCII trailer signature")
+
     # Stripped trailers + x-amz-trailer-signature in AWS_CHUNKED_SIGNED_TRAILER MUST fail ([HIGH-1])
     zero_marker = b"\r\n0;chunk-signature="
     z_idx = bytes(signed_framed).index(zero_marker)
@@ -705,6 +766,8 @@ def _st_wire_codecs(ctx: TestContext) -> None:
     for mandatory_key in ("skoid", "sktid", "skt", "ske", "sks", "skv", "sp", "se", "sig", "sv", "sr"):
         sas_reject_cases.append((f"stripped {mandatory_key}", "missing.txt", _drop_qs_keys(qs_24, mandatory_key)))
         sas_reject_cases.append((f"empty {mandatory_key}", "missing.txt", _blank_qs_key(qs_24, mandatory_key)))
+
+    sas_reject_cases.append(("non-ASCII percent-encoded sig", "missing.txt", _drop_qs_keys(qs_24, "sig") + "&sig=%C3%A9"))
 
     for tampered_label, check_blob, tampered_qs in sas_reject_cases:
         ctx.assert_false(
@@ -1095,6 +1158,7 @@ def _st_loopback_contract(ctx: TestContext) -> None:
                 self._send(200, {"Content-Type": "text/plain; version=0.0.4"}, lines.encode("utf-8"))
                 return
             if self.path == "/$servicebus/websocket":
+                host_hdr_count = len(self.headers.get_all("Host") or [])
                 ws_key = self.headers.get("Sec-WebSocket-Key", "")
                 accept = wire.ws_accept_key(ws_key)
                 proto = "WRONG-PROTO" if faults["bad_ws_proto"] else wire.AMQP_WS_SUBPROTOCOL
@@ -1103,7 +1167,8 @@ def _st_loopback_contract(ctx: TestContext) -> None:
                     "Upgrade: websocket\r\n"
                     "Connection: Upgrade\r\n"
                     f"Sec-WebSocket-Accept: {accept}\r\n"
-                    f"Sec-WebSocket-Protocol: {proto}\r\n\r\n"
+                    f"Sec-WebSocket-Protocol: {proto}\r\n"
+                    f"X-Observed-Host-Count: {host_hdr_count}\r\n\r\n"
                 ).encode("ascii")
                 self.connection.sendall(resp)
                 if not faults["bad_ws_proto"]:
@@ -1243,10 +1308,14 @@ def _st_loopback_contract(ctx: TestContext) -> None:
             c.assert_header(r, "x-ms-content-crc64", expected="z+QzxxH3fnY=")
 
         def tc_ws_amqp(c: TestContext) -> None:
-            sock, status, hdrs = c.ws_handshake(c.url("azure-servicebus-queues", "/$servicebus/websocket"))
+            sock, status, hdrs = c.ws_handshake(
+                c.url("azure-servicebus-queues", "/$servicebus/websocket"),
+                extra_headers={"host": f"127.0.0.1:{port}"},
+            )
             try:
                 c.assert_eq(status, 101, "WS upgrade status")
                 c.assert_eq(hdrs.get("sec-websocket-protocol"), wire.AMQP_WS_SUBPROTOCOL, "WS subprotocol")
+                c.assert_eq(hdrs.get("x-observed-host-count"), "1", "Lowercase host override must not emit duplicate Host header")
                 sock.sendall(wire.ws_encode_frame(wire.AMQP_PROTO_HEADER, opcode=0x02, masked=True))
                 op, data = wire.ws_decode_frame(sock)
                 c.assert_eq(op, 0x02, "WS binary opcode")
@@ -1372,9 +1441,29 @@ def _st_loopback_contract(ctx: TestContext) -> None:
                         f"[::1]:{v6_port}",
                         "IPv6 WS handshake must send RFC 9110 bracketed Host header",
                     )
+                    v6_tcp = v6_ctx.tcp_connect("[::1]", v6_port)
+                    v6_tcp.close()
                 finally:
                     v6_server.shutdown()
                     v6_server.server_close()
+
+        # HttpResponse.json_dict() unit checks: accepts dict, rejects list/null/primitives/invalid JSON with AssertionError
+        ok_resp = HttpResponse(200, {}, [], b'{"k":"v"}', 1.0)
+        ctx.assert_eq(ok_resp.json_dict(), {"k": "v"}, "HttpResponse.json_dict() valid dict")
+        for bad_label, bad_body in (
+            ("list", b"[1, 2, 3]"),
+            ("null", b"null"),
+            ("string", b'"hello"'),
+            ("number", b"42"),
+            ("invalid_json", b"{not-json"),
+        ):
+            bad_resp = HttpResponse(200, {}, [], bad_body, 1.0)
+            raised_assert = False
+            try:
+                bad_resp.json_dict()
+            except AssertionError:
+                raised_assert = True
+            ctx.assert_true(raised_assert, f"HttpResponse.json_dict() must raise AssertionError on {bad_label}")
     finally:
         server.shutdown()
         server.server_close()
@@ -1387,16 +1476,32 @@ def _st_loopback_contract(ctx: TestContext) -> None:
 def _st_cli_and_report(ctx: TestContext) -> None:
     runner_script = str(ctx.repo_path("conformance", "e2e", "run_e2e.py"))
 
-    # 1. --list exits 0 and prints >= 160 tests
+    # 1. --list exits 0 and prints >= 326 tests (full 328-test catalog)
     r_list = ctx.run_cmd([sys.executable, runner_script, "--list", "--list-format", "json"])
     ctx.assert_exit_code(r_list, 0, "--list json")
     listed = json.loads(r_list.stdout)
-    ctx.assert_true(len(listed) >= 160, f"Expected >= 160 listed tests, got {len(listed)}")
+    ctx.assert_true(len(listed) >= MIN_TOTAL_TESTS, f"Expected >= {MIN_TOTAL_TESTS} listed tests, got {len(listed)}")
 
-    # 2. --list --feature F08 exits 0 with >= 10 tests
+    # 2. --list filter checks across waves, tiers, features, and bridges
     r_f08 = ctx.run_cmd([sys.executable, runner_script, "--list", "--feature", "F08", "--list-format", "json"])
     ctx.assert_exit_code(r_f08, 0, "--list F08")
     ctx.assert_true(len(json.loads(r_f08.stdout)) >= 10, "F08 should have >= 10 tests")
+
+    r_t3 = ctx.run_cmd([sys.executable, runner_script, "--list", "--tier", "3", "--list-format", "json"])
+    ctx.assert_exit_code(r_t3, 0, "--list tier 3")
+    ctx.assert_true(len(json.loads(r_t3.stdout)) >= MIN_TIER3_TOTAL, f"Tier 3 should have >= {MIN_TIER3_TOTAL} tests")
+
+    r_t4 = ctx.run_cmd([sys.executable, runner_script, "--list", "--tier", "4", "--list-format", "json"])
+    ctx.assert_exit_code(r_t4, 0, "--list tier 4")
+    ctx.assert_true(len(json.loads(r_t4.stdout)) >= MIN_TIER4_TOTAL, f"Tier 4 should have >= {MIN_TIER4_TOTAL} tests")
+
+    r_f28 = ctx.run_cmd([sys.executable, runner_script, "--list", "--feature", "F28", "--list-format", "json"])
+    ctx.assert_exit_code(r_f28, 0, "--list F28")
+    ctx.assert_true(len(json.loads(r_f28.stdout)) >= 10, "F28 should have >= 10 tests")
+
+    r_genai = ctx.run_cmd([sys.executable, runner_script, "--list", "--bridge", "genai-bedrock-aoai", "--list-format", "json"])
+    ctx.assert_exit_code(r_genai, 0, "--list bridge genai-bedrock-aoai")
+    ctx.assert_true(len(json.loads(r_genai.stdout)) >= 1, "genai-bedrock-aoai should have >= 1 test")
 
     # 3. Unknown feature exits 2
     r_bad_feat = ctx.run_cmd([sys.executable, runner_script, "--list", "--feature", "F99"])
@@ -1467,7 +1572,7 @@ def _st_cli_and_report(ctx: TestContext) -> None:
 def run_selftest(ctx: TestContext) -> list[TestResult]:
     """Execute all harness self-test groups and return structured ``TestResult``s."""
     cases = [
-        TestCase("ST-01-CATALOG", 1, "SELF", "e2e-harness", "Catalog completeness & schema hygiene (F01-F16)", "Verify >=5 T1 & >=5 T2 per feature, unique IDs, valid slugs, static AST arity.", _st_catalog),
+        TestCase("ST-01-CATALOG", 1, "SELF", "e2e-harness", "Catalog completeness & schema hygiene (F01-F28, Tiers 1-4)", "Verify >=5 T1 & >=5 T2 per feature F01-F28, T3>=32, T4>=14, all 15 bridges, unique IDs, 12-file AST arity.", _st_catalog),
         TestCase("ST-02-GOLDEN-AWS", 1, "SELF", "e2e-harness", "31 live AWS golden wire vectors parity", "Validate all 31 live AWS probes & S3 CRC32 math.", _st_golden_aws),
         TestCase("ST-03-GOLDEN-AZURE", 1, "SELF", "e2e-harness", "8 live Azure golden wire vectors parity", "Validate all 8 live Azure probes & CRC64/MD5 math.", _st_golden_azure),
         TestCase("ST-04-WIRE-CODECS", 1, "SELF", "e2e-harness", "Pure-Python wire.py codec known-answer & tamper checks", "Verify CRC32/32C/64, SigV4, aws-chunked, Azure UDK SAS, CBOR, EventStream, Guid, SQS MD5, EB, KMS, SSE, OData, AMQP/WS.", _st_wire_codecs),

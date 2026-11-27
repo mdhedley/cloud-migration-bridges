@@ -563,7 +563,9 @@ def decode_aws_chunked(
     if mode == AWS_CHUNKED_SIGNED_TRAILER:
         assert k_sign is not None and amz_date is not None and scope is not None
         expected_tsig = _sign_trailers(k_sign, amz_date, scope, prev_sig, trailers)
-        if not trailer_sig or not hmac.compare_digest(trailer_sig, expected_tsig):
+        if not trailer_sig or not hmac.compare_digest(
+            trailer_sig.encode("utf-8"), expected_tsig.encode("utf-8")
+        ):
             raise ValueError("SignatureDoesNotMatch")
 
     return bytes(decoded), trailers
@@ -784,7 +786,7 @@ def azure_user_delegation_sas_verify(
         rscl=_p("rscl"),
         rsct=_p("rsct"),
     )
-    return hmac.compare_digest(actual_sig, expected_sig)
+    return hmac.compare_digest(actual_sig.encode("utf-8"), expected_sig.encode("utf-8"))
 
 
 # ---------------------------------------------------------------------------
@@ -1917,7 +1919,11 @@ def amqp_ws_handshake(
             "Sec-WebSocket-Protocol": subprotocol,
         }
         if extra_headers:
-            hdrs.update(extra_headers)
+            for k, v in extra_headers.items():
+                lk = k.lower()
+                for existing in [ek for ek in hdrs if ek.lower() == lk]:
+                    del hdrs[existing]
+                hdrs[k] = v
         lines = [f"GET {path} HTTP/1.1"] + [f"{k}: {v}" for k, v in hdrs.items()] + ["", ""]
         sock.sendall("\r\n".join(lines).encode("ascii"))
 
