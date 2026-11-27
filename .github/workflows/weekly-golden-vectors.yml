@@ -108,7 +108,7 @@ jobs:
 
       - name: Install Official Upstream Cloud SDKs (Latest Release)
         run: |
-          pip install --upgrade boto3 azure-identity azure-mgmt-storage azure-storage-blob
+          pip install --upgrade boto3 azure-identity azure-mgmt-storage azure-storage-blob azure-storage-queue azure-data-tables
 
       - name: Authenticate to AWS via Keyless OIDC
         if: (inputs.cloud == 'aws' || inputs.cloud == 'both' || github.event_name == 'schedule') && vars.AWS_VECTOR_ROLE_ARN != ''
@@ -141,8 +141,10 @@ jobs:
             python3 conformance/scripts/check_upstream_api_drift.py --update-lock
           fi
           CLOUD_TARGET="${{ inputs.cloud || 'both' }}"
-          if [ -z "${{ vars.AWS_VECTOR_ROLE_ARN }}" ]; then CLOUD_TARGET="azure"; fi
-          if [ -z "${{ vars.AZURE_SUBSCRIPTION_ID }}" ]; then CLOUD_TARGET="aws"; fi
+          if [ "${CLOUD_TARGET}" = "both" ]; then
+            if [ -z "${{ vars.AWS_VECTOR_ROLE_ARN }}" ]; then CLOUD_TARGET="azure"; fi
+            if [ -z "${{ vars.AZURE_SUBSCRIPTION_ID }}" ]; then CLOUD_TARGET="aws"; fi
+          fi
           python3 conformance/scripts/record_golden_vectors.py \
             --mode "${RUN_MODE}" \
             --cloud "${CLOUD_TARGET}" \
@@ -155,18 +157,20 @@ jobs:
             echo "Golden vectors are already up to date; no PR needed."
             exit 0
           fi
-          BRANCH="chore/seed-golden-vectors-${GITHUB_RUN_NUMBER}"
+          BRANCH="chore/seed-golden-vectors"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -b "${BRANCH}"
+          git checkout -B "${BRANCH}"
           git add conformance/vectors/
           git commit -m "chore(vectors): seed/refresh live AWS & Azure golden wire vectors"
-          git push origin "${BRANCH}"
-          gh pr create \
-            --title "chore(vectors): refresh live AWS & Azure golden test vectors" \
-            --body "Automated golden wire-vector capture from live AWS & Azure APIs (run #${GITHUB_RUN_NUMBER})." \
-            --head "${BRANCH}" \
-            --base main
+          git push --force origin "${BRANCH}"
+          if [ -z "$(gh pr list --head "${BRANCH}" --state open --json number --jq '.[0].number // empty')" ]; then
+            gh pr create \
+              --title "chore(vectors): refresh live AWS & Azure golden test vectors" \
+              --body "Automated golden wire-vector capture from live AWS & Azure APIs (run #${GITHUB_RUN_NUMBER})." \
+              --head "${BRANCH}" \
+              --base main
+          fi
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
