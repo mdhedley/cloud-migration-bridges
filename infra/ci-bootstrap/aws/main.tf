@@ -68,8 +68,8 @@ data "aws_caller_identity" "current" {}
 
 data "aws_iam_policy_document" "vector_scoped_perms" {
   statement {
-    sid     = "ScopedVectorCaptureResources"
-    effect  = "Allow"
+    sid    = "ScopedVectorCaptureResources"
+    effect = "Allow"
     actions = [
       "dynamodb:*",
       "sqs:*",
