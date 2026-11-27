@@ -302,7 +302,7 @@ def capture_azure_vectors(run_id: str, rg: str, location: str, sub_id: str) -> d
                 "location": location,
                 "kind": "StorageV2",
                 "sku": {"name": "Standard_LRS"},
-                "allow_blob_public_access": False,
+                "properties": {"allowBlobPublicAccess": False},
             },
         )
         acct = poller.result()
