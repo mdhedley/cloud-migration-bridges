@@ -13,10 +13,13 @@ Pure Python 3.12 stdlib; zero internal Go imports; zero dummy/mock passes.
 from __future__ import annotations
 
 import base64
+import binascii
 import datetime
 import hashlib
 import http.client
 import json
+import re
+import socket
 import ssl
 import struct
 import sys
@@ -95,9 +98,75 @@ def _b64_decode(ctx: TestContext, raw: Any, label: str) -> bytes:
         raise AssertionError("unreachable")
     try:
         return base64.b64decode(raw)
-    except (ValueError, TypeError) as exc:
+    except (ValueError, TypeError, binascii.Error) as exc:
         ctx.fail(f"{label}: invalid base64: {exc}")
         raise AssertionError("unreachable")
+
+
+def _safe_int(ctx: TestContext, val: Any, label: str) -> int:
+    if isinstance(val, bool):
+        ctx.fail(f"{label}: expected integer, got bool {val!r}")
+        raise AssertionError("unreachable")
+    try:
+        return int(val)
+    except (ValueError, TypeError) as exc:
+        ctx.fail(f"{label}: expected integer, got {val!r} ({exc})")
+        raise AssertionError("unreachable")
+
+
+def _safe_ws_decode(ctx: TestContext, sock: socket.socket, label: str) -> tuple[int, bytes]:
+    try:
+        return wire.ws_decode_frame(sock)
+    except (EOFError, ValueError, OSError, TimeoutError) as exc:
+        ctx.fail(f"{label}: WebSocket frame decode failed: {exc}")
+        raise AssertionError("unreachable")
+
+
+def _safe_amqp_decode(ctx: TestContext, raw: bytes, label: str) -> dict[str, Any]:
+    try:
+        frame = wire.amqp_decode_frame(raw)
+    except (ValueError, TypeError) as exc:
+        ctx.fail(f"{label}: AMQP frame decode failed: {exc}")
+        raise AssertionError("unreachable")
+    ctx.assert_true(isinstance(frame, dict), f"{label}: expected AMQP frame dict")
+    return frame
+
+
+def _as_dict(val: Any) -> dict[str, Any]:
+    return val if isinstance(val, dict) else {}
+
+
+def _as_list(val: Any) -> list[Any]:
+    return val if isinstance(val, list) else []
+
+
+def _extract_ce_types(obj: Any) -> list[str]:
+    found: list[str] = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            kl = str(k).lower()
+            if kl in ("ce-type", "type") and isinstance(v, str):
+                found.append(v)
+            else:
+                found.extend(_extract_ce_types(v))
+    elif isinstance(obj, list):
+        for item in obj:
+            found.extend(_extract_ce_types(item))
+    return found
+
+
+def _assert_eg_publish_body(ctx: TestContext, resp: HttpResponse, label: str, *, require_empty: bool = False) -> None:
+    if not resp.body:
+        return
+    if require_empty:
+        ctx.fail(f"{label}: expected empty HTTP 200 body per Event Grid spec, got {len(resp.body)}B: {resp.body[:120]!r}")
+    try:
+        decoded = resp.body.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        ctx.fail(f"{label}: response body is not valid UTF-8: {exc}")
+        return
+    if decoded.strip():
+        resp.json_dict()
 
 
 # ---- EventBridge Helpers --------------------------------------------------
@@ -603,8 +672,9 @@ def _lambda_ric_roundtrip(
     handler_fn: Callable[[dict[str, str], Any], tuple[str, dict[str, str], bytes]],
     *,
     expected_invocations: int = 1,
+    concurrent_workers: int = 1,
 ) -> tuple[HttpResponse, list[dict[str, Any]]]:
-    """Run a bounded concurrent Lambda RIC worker against :9001 while invoking :8080 ingress."""
+    """Run bounded Lambda RIC worker thread(s) against :9001 while invoking :8080 ingress."""
     # Fail fast if runtime API or ingress host port is completely unreachable
     rt_url = ctx.url("serverless-lambda-runtime", "/2018-06-01/runtime/invocation/next")
     parsed_rt = urllib.parse.urlparse(rt_url)
@@ -612,16 +682,27 @@ def _lambda_ric_roundtrip(
     probe_sock.close()
 
     captured: list[dict[str, Any]] = []
+    captured_lock = threading.Lock()
     worker_err: list[BaseException] = []
+    worker_err_lock = threading.Lock()
+    num_workers = max(1, min(concurrent_workers, expected_invocations))
+    base_count, extra = divmod(expected_invocations, num_workers)
+    started_evt = threading.Event()
+    started_count = [0]
 
-    def _worker() -> None:
+    def _worker(invocations: int) -> None:
+        with captured_lock:
+            started_count[0] += 1
+            if started_count[0] >= num_workers:
+                started_evt.set()
         try:
-            for _ in range(expected_invocations):
+            for _ in range(invocations):
                 r_next = ctx.http_request("GET", rt_url, timeout=ctx.timeout)
                 ctx.assert_status(r_next, 200, "Lambda Runtime API /invocation/next")
                 req_id = ctx.assert_header(r_next, "lambda-runtime-aws-request-id")
-                event_obj = r_next.json() if r_next.body.strip() else {}
-                captured.append({"headers": dict(r_next.headers), "event": event_obj, "request_id": req_id})
+                event_obj = r_next.json_dict() if r_next.body.strip() else {}
+                with captured_lock:
+                    captured.append({"headers": dict(r_next.headers), "event": event_obj, "request_id": req_id})
                 mode, extra_hdrs, resp_bytes = handler_fn(r_next.headers, event_obj)
                 post_url = ctx.url(
                     "serverless-lambda-runtime",
@@ -631,20 +712,40 @@ def _lambda_ric_roundtrip(
                 r_post = ctx.http_request("POST", post_url, headers=post_hdrs, body=resp_bytes, timeout=ctx.timeout)
                 ctx.assert_status(r_post, 202, f"Lambda Runtime API /{mode}")
         except BaseException as exc:  # noqa: BLE001
-            worker_err.append(exc)
+            with worker_err_lock:
+                worker_err.append(exc)
 
-    th = threading.Thread(target=_worker, daemon=True)
-    th.start()
+    workers: list[threading.Thread] = []
+    for idx in range(num_workers):
+        inv_cnt = base_count + (1 if idx < extra else 0)
+        th = threading.Thread(target=_worker, args=(inv_cnt,), daemon=True)
+        th.start()
+        workers.append(th)
+
+    if num_workers > 1:
+        started_evt.wait(timeout=0.5)
+        time.sleep(0.02)
+
+    ingress_resp: HttpResponse | None = None
+    ingress_err: BaseException | None = None
     try:
         ingress_resp = ingress_fn()
+    except BaseException as exc:  # noqa: BLE001
+        ingress_err = exc
     finally:
-        th.join(timeout=max(ctx.timeout, 2.0))
+        for th in workers:
+            th.join(timeout=max(ctx.timeout, 2.0))
 
     if worker_err:
         err = worker_err[0]
         if isinstance(err, AssertionError):
             raise err
         ctx.fail(f"Lambda RIC worker failed: {err}")
+    if ingress_err is not None:
+        if isinstance(ingress_err, AssertionError):
+            raise ingress_err
+        ctx.fail(f"Lambda ingress request failed: {ingress_err}")
+    assert ingress_resp is not None
     ctx.assert_eq(len(captured), expected_invocations, "Expected Lambda invocation count")
     return ingress_resp, captured
 
@@ -682,17 +783,19 @@ def _t1_f20_01(ctx: TestContext) -> None:
     ctx.verify_golden_headers(r, "aws", "events.PutEvents.200")
     if r.header("x-amz-crc32") is not None:
         ctx.assert_eq(r.header("x-amz-crc32"), wire.crc32_ieee_decimal(r.body), "Optional EventBridge x-amz-crc32")
-    doc = r.json()
+    doc = r.json_dict()
     ctx.assert_json_keys(doc, ("Entries", "FailedEntryCount"), "EventBridge PutEvents")
     ctx.assert_eq(doc["FailedEntryCount"], 0, "PutEvents FailedEntryCount")
-    ctx.assert_eq(len(doc["Entries"]), 2, "PutEvents Entries length")
-    for idx, ent in enumerate(doc["Entries"]):
+    entries = _as_list(doc["Entries"])
+    ctx.assert_eq(len(entries), 2, "PutEvents Entries length")
+    for idx, ent in enumerate(entries):
+        ctx.assert_true(isinstance(ent, dict), f"Entry[{idx}] must be JSON object")
         ctx.assert_true(isinstance(ent.get("EventId"), str) and bool(ent["EventId"]), f"Entry[{idx}] missing EventId")
         ctx.assert_not_in("ErrorCode", ent, f"Entry[{idx}] unexpected ErrorCode")
 
     r_bus = _eb_call(ctx, "DescribeEventBus", {"Name": bus})
     ctx.assert_status(r_bus, 200, "EventBridge DescribeEventBus")
-    ctx.assert_json_keys(r_bus.json(), ("Name", "Arn"), "DescribeEventBus")
+    ctx.assert_json_keys(r_bus.json_dict(), ("Name", "Arn"), "DescribeEventBus")
 
 
 def _t1_f20_02(ctx: TestContext) -> None:
@@ -726,8 +829,11 @@ def _t1_f20_02(ctx: TestContext) -> None:
     doc = _safe_cbor_decode(ctx, r.body, "EventBridge CBOR response")
     ctx.assert_true(isinstance(doc, dict), "EventBridge CBOR body must be map")
     ctx.assert_eq(doc.get("FailedEntryCount"), 0, "CBOR PutEvents FailedEntryCount")
-    entries = doc.get("Entries") or []
-    ctx.assert_true(len(entries) == 1 and bool(entries[0].get("EventId")), f"CBOR PutEvents Entry missing EventId: {doc!r}")
+    entries = _as_list(doc.get("Entries"))
+    ctx.assert_true(
+        len(entries) == 1 and isinstance(entries[0], dict) and bool(entries[0].get("EventId")),
+        f"CBOR PutEvents Entry missing EventId: {doc!r}",
+    )
 
 
 def _t1_f20_03(ctx: TestContext) -> None:
@@ -743,11 +849,11 @@ def _t1_f20_03(ctx: TestContext) -> None:
         base_ev = {"id": f"ev-{_run_id()}", "source": "com.acme.test", "detail-type": "Check", "account": "000000000000", "region": "us-east-1", "time": _iso_now()}
         r_pos = _eb_call(ctx, "TestEventPattern", {"EventPattern": json.dumps(pattern), "Event": json.dumps({**base_ev, **pos_ev})})
         ctx.assert_status(r_pos, 200, f"TestEventPattern positive ({label})")
-        ctx.assert_true(r_pos.json().get("Result") is True, f"TestEventPattern ({label}) positive must return Result=True")
+        ctx.assert_true(r_pos.json_dict().get("Result") is True, f"TestEventPattern ({label}) positive must return Result=True")
 
         r_neg = _eb_call(ctx, "TestEventPattern", {"EventPattern": json.dumps(pattern), "Event": json.dumps({**base_ev, **neg_ev})})
         ctx.assert_status(r_neg, 200, f"TestEventPattern negative ({label})")
-        ctx.assert_true(r_neg.json().get("Result") is False, f"TestEventPattern ({label}) negative must return Result=False")
+        ctx.assert_true(r_neg.json_dict().get("Result") is False, f"TestEventPattern ({label}) negative must return Result=False")
 
 
 def _t1_f20_04(ctx: TestContext) -> None:
@@ -757,7 +863,7 @@ def _t1_f20_04(ctx: TestContext) -> None:
     pattern = json.dumps({"source": ["com.acme.orders"], "detail-type": ["OrderPlaced"], "detail": {"amount": [{"numeric": [">=", 10]}]}})
     r_pr = _eb_call(ctx, "PutRule", {"Name": rule_name, "EventBusName": bus, "State": "ENABLED", "EventPattern": pattern})
     if r_pr.status == 200:
-        ctx.assert_json_keys(r_pr.json(), ("RuleArn",), "PutRule")
+        ctx.assert_json_keys(r_pr.json_dict(), ("RuleArn",), "PutRule")
         r_pt = _eb_call(
             ctx,
             "PutTargets",
@@ -768,7 +874,7 @@ def _t1_f20_04(ctx: TestContext) -> None:
             },
         )
         ctx.assert_status(r_pt, 200, "PutTargets")
-        ctx.assert_eq(r_pt.json().get("FailedEntryCount"), 0, "PutTargets FailedEntryCount")
+        ctx.assert_eq(r_pt.json_dict().get("FailedEntryCount"), 0, "PutTargets FailedEntryCount")
     elif r_pr.status in (400, 403) and "AccessDeniedException" in r_pr.text():
         rule_name = ctx.env.get("E2E_EB_RULE", "orders-rule")
     else:
@@ -776,14 +882,14 @@ def _t1_f20_04(ctx: TestContext) -> None:
 
     r_lr = _eb_call(ctx, "ListRules", {"EventBusName": bus})
     ctx.assert_status(r_lr, 200, "ListRules")
-    rules = r_lr.json().get("Rules") or []
+    rules = _as_list(r_lr.json_dict().get("Rules"))
     matched = [rl for rl in rules if isinstance(rl, dict) and rl.get("Name") == rule_name]
     ctx.assert_true(len(matched) >= 1, f"Rule {rule_name!r} not found in ListRules: {rules!r}")
     ctx.assert_eq(matched[0].get("State"), "ENABLED", "Rule State must be ENABLED")
 
     r_lt = _eb_call(ctx, "ListTargetsByRule", {"Rule": rule_name, "EventBusName": bus})
     ctx.assert_status(r_lt, 200, "ListTargetsByRule")
-    targets = r_lt.json().get("Targets") or []
+    targets = _as_list(r_lt.json_dict().get("Targets"))
     ctx.assert_true(len(targets) >= 1, f"Expected >=1 target for rule {rule_name!r}")
 
 
@@ -807,7 +913,7 @@ def _t1_f20_05(ctx: TestContext) -> None:
         },
     )
     ctx.assert_status(r, 200, "PutEvents with spaces in DetailType & TraceHeader")
-    ctx.assert_eq(r.json().get("FailedEntryCount"), 0, "PutEvents FailedEntryCount")
+    ctx.assert_eq(r.json_dict().get("FailedEntryCount"), 0, "PutEvents FailedEntryCount")
 
     # Inspect mockgcp capture for normalized ce-type & W3C traceparent
     found_capture = False
@@ -818,7 +924,34 @@ def _t1_f20_05(ctx: TestContext) -> None:
         raw_txt = rm.text()
         if f"eb-{run}" in raw_txt or expected_trace in raw_txt:
             ctx.assert_in(expected_trace, raw_txt, "Downstream capture must contain W3C trace ID from X-Ray header")
-            ctx.assert_not_in("Order Completed ", raw_txt, "ce-type must not contain raw spaces")
+            ce_types: list[str] = []
+            try:
+                parsed = json.loads(raw_txt)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, list):
+                matched_recs = [
+                    item for item in parsed
+                    if f"eb-{run}" in json.dumps(item) or expected_trace in json.dumps(item)
+                ]
+                ce_types = _extract_ce_types(matched_recs or parsed)
+            elif isinstance(parsed, dict):
+                ce_types = _extract_ce_types(parsed)
+            else:
+                ce_types = re.findall(r'"(?:ce-type|type)"\s*:\s*"([^"]*)"', raw_txt, re.IGNORECASE)
+            ctx.assert_true(
+                len(ce_types) >= 1,
+                f"Downstream capture for eb-{run} missing CloudEvent type/ce-type field",
+            )
+            for ce_t in ce_types:
+                ctx.assert_false(
+                    any(ch.isspace() for ch in ce_t),
+                    f"CloudEvent ce-type/type must not contain whitespace: {ce_t!r}",
+                )
+            ctx.assert_true(
+                any("Order_Completed" in ce_t for ce_t in ce_types),
+                f"Expected normalized token 'Order_Completed' in CloudEvent ce-type/type, got {ce_types!r}",
+            )
             found_capture = True
             break
     ctx.assert_true(found_capture, f"Could not verify downstream ce-type/traceparent capture for eb-{run} on mockgcp")
@@ -842,13 +975,13 @@ def _t2_f20_01(ctx: TestContext) -> None:
     ctx.assert_eq(wire.eventbridge_entry_size(entry_ok), 262_144, "Exact 262,144 byte boundary")
     r_ok = _eb_call(ctx, "PutEvents", {"Entries": [entry_ok]})
     ctx.assert_status(r_ok, 200, "EventBridge exact 262,144B entry must succeed")
-    ctx.assert_eq(r_ok.json().get("FailedEntryCount"), 0, "Exact 262,144B FailedEntryCount")
+    ctx.assert_eq(r_ok.json_dict().get("FailedEntryCount"), 0, "Exact 262,144B FailedEntryCount")
 
     entry_over = dict(base_entry, Detail='{"p":"' + ("A" * (pad_len + 1)) + '"}')
     ctx.assert_eq(wire.eventbridge_entry_size(entry_over), 262_145, "Exact 262,145 byte overflow")
     r_over = _eb_call(ctx, "PutEvents", {"Entries": [entry_over]})
     ctx.assert_status(r_over, 400, "EventBridge 262,145B entry must fail 400")
-    ctx.assert_in("ValidationException", str(r_over.json().get("__type", "")), "Overflow error __type")
+    ctx.assert_in("ValidationException", str(r_over.json_dict().get("__type", "")), "Overflow error __type")
 
 
 def _t2_f20_02(ctx: TestContext) -> None:
@@ -864,10 +997,12 @@ def _t2_f20_02(ctx: TestContext) -> None:
         },
     )
     ctx.assert_status(r, 200, "Partial failure PutEvents must return HTTP 200")
-    doc = r.json()
+    doc = r.json_dict()
     ctx.assert_eq(doc.get("FailedEntryCount"), 2, "Partial batch FailedEntryCount")
-    entries = doc.get("Entries") or []
+    entries = _as_list(doc.get("Entries"))
     ctx.assert_eq(len(entries), 3, "Partial batch returns all 3 entry results")
+    for idx, ent in enumerate(entries):
+        ctx.assert_true(isinstance(ent, dict), f"Partial batch Entry[{idx}] must be JSON object")
     ctx.assert_true(bool(entries[0].get("EventId")) and "ErrorCode" not in entries[0], f"Entry[0] should succeed: {entries[0]!r}")
     ctx.assert_eq(entries[1].get("ErrorCode"), "MalformedDetail", f"Entry[1] MalformedDetail: {entries[1]!r}")
     ctx.assert_true(bool(entries[1].get("ErrorMessage")), "Entry[1] missing ErrorMessage")
@@ -882,11 +1017,11 @@ def _t2_f20_03(ctx: TestContext) -> None:
     ]
     r_11 = _eb_call(ctx, "PutEvents", {"Entries": eleven})
     ctx.assert_status(r_11, 400, "PutEvents >10 entries must return 400")
-    ctx.assert_in("ValidationException", str(r_11.json().get("__type", "")), ">10 entries ValidationException")
+    ctx.assert_in("ValidationException", str(r_11.json_dict().get("__type", "")), ">10 entries ValidationException")
 
     r_0 = _eb_call(ctx, "PutEvents", {"Entries": []})
     ctx.assert_status(r_0, 400, "PutEvents 0 entries must return 400")
-    ctx.assert_in("ValidationException", str(r_0.json().get("__type", "")), "0 entries ValidationException")
+    ctx.assert_in("ValidationException", str(r_0.json_dict().get("__type", "")), "0 entries ValidationException")
 
 
 def _t2_f20_04(ctx: TestContext) -> None:
@@ -899,7 +1034,7 @@ def _t2_f20_04(ctx: TestContext) -> None:
         r = _eb_call(ctx, "TestEventPattern", {"EventPattern": bad_pat, "Event": ev})
         ctx.assert_status(r, 400, f"Invalid EventPattern ({label})")
         ctx.assert_header(r, "content-type", contains="application/x-amz-json-1.1")
-        err_type = str(r.json().get("__type", ""))
+        err_type = str(r.json_dict().get("__type", ""))
         ctx.assert_true(
             "InvalidEventPatternException" in err_type or "ValidationException" in err_type,
             f"Invalid EventPattern ({label}): unexpected __type {err_type!r}",
@@ -914,7 +1049,7 @@ def _t2_f20_05(ctx: TestContext) -> None:
         ctx.assert_status(r, 400, f"{op} missing bus must return 400")
         ctx.assert_header(r, "content-type", contains="application/x-amz-json-1.1")
         ctx.assert_header(r, "x-amzn-requestid")
-        doc = r.json()
+        doc = r.json_dict()
         ctx.assert_in("ResourceNotFoundException", str(doc.get("__type", "")), f"{op} __type")
         msg = doc.get("message") or doc.get("Message") or ""
         ctx.assert_true(bool(str(msg).strip()), f"{op} missing error message")
@@ -953,6 +1088,7 @@ def _t1_f21_01(ctx: TestContext) -> None:
     )
     ctx.assert_status(r, 200, "EventGridEvent array publish")
     ctx.assert_header(r, "x-ms-request-id")
+    _assert_eg_publish_body(ctx, r, "EventGridEvent array publish", require_empty=True)
 
 
 def _t1_f21_02(ctx: TestContext) -> None:
@@ -987,6 +1123,7 @@ def _t1_f21_02(ctx: TestContext) -> None:
     )
     ctx.assert_status(r_b, 200, "Event Grid CloudEvents batch publish")
     ctx.assert_header(r_b, "x-ms-request-id")
+    _assert_eg_publish_body(ctx, r_b, "Event Grid CloudEvents batch publish", require_empty=False)
 
     r_bin = ctx.http_request(
         "POST",
@@ -1005,6 +1142,8 @@ def _t1_f21_02(ctx: TestContext) -> None:
         body=json.dumps({"binaryMode": True}),
     )
     ctx.assert_status(r_bin, 200, "Event Grid CloudEvents HTTP Binary mode publish")
+    ctx.assert_header(r_bin, "x-ms-request-id")
+    _assert_eg_publish_body(ctx, r_bin, "Event Grid CloudEvents HTTP Binary mode publish", require_empty=True)
 
 
 def _t1_f21_03(ctx: TestContext) -> None:
@@ -1050,8 +1189,8 @@ def _t1_f21_03(ctx: TestContext) -> None:
         body=b"{}",
     )
     ctx.assert_status(r_recv, 200, "Event Domain tenant-alpha receive")
-    items = r_recv.json().get("value") or []
-    ids = [str((it.get("event") or {}).get("id", "")) for it in items if isinstance(it, dict)]
+    items = _as_list(r_recv.json_dict().get("value"))
+    ids = [str(_as_dict(it.get("event")).get("id", "")) for it in items if isinstance(it, dict)]
     ctx.assert_in(alpha_id, ids, "tenant-alpha subscription must receive tenant-alpha event")
     ctx.assert_not_in(beta_id, ids, "tenant-alpha subscription must NOT receive tenant-beta event")
 
@@ -1075,7 +1214,7 @@ def _t1_f21_04(ctx: TestContext) -> None:
         body=json.dumps(payload),
     )
     ctx.assert_status(r_val, 200, "Event Grid SubscriptionValidationEvent handshake")
-    ctx.assert_eq(r_val.json().get("validationResponse"), code, "validationResponse echo")
+    ctx.assert_eq(r_val.json_dict().get("validationResponse"), code, "validationResponse echo")
 
     r_opt = ctx.http_request(
         "OPTIONS",
@@ -1110,15 +1249,15 @@ def _t1_f21_05(ctx: TestContext) -> None:
         body=b"{}",
     )
     ctx.assert_status(r_rcv, 200, "Namespaces :receive")
-    vals = r_rcv.json().get("value") or []
+    vals = _as_list(r_rcv.json_dict().get("value"))
     ctx.assert_true(len(vals) >= 2, f"Expected >=2 received events, got {len(vals)}")
-    bp0 = vals[0].get("brokerProperties") or {}
-    bp1 = vals[1].get("brokerProperties") or {}
+    bp0 = _as_dict(_as_dict(vals[0]).get("brokerProperties"))
+    bp1 = _as_dict(_as_dict(vals[1]).get("brokerProperties"))
     tok1 = str(bp0.get("lockToken", ""))
     tok2 = str(bp1.get("lockToken", ""))
     ctx.assert_true(tok1.startswith("EgV1.") and tok2.startswith("EgV1."), f"Expected EgV1. lockTokens, got {tok1!r}, {tok2!r}")
-    ctx.assert_true(int(bp0.get("deliveryCount", 0)) >= 1, "deliveryCount >= 1")
-    ctx.assert_eq((vals[0].get("event") or {}).get("specversion"), "1.0", "CloudEvent specversion")
+    ctx.assert_true(_safe_int(ctx, bp0.get("deliveryCount", 0), "deliveryCount") >= 1, "deliveryCount >= 1")
+    ctx.assert_eq(_as_dict(_as_dict(vals[0]).get("event")).get("specversion"), "1.0", "CloudEvent specversion")
 
     r_ren = ctx.http_request(
         "POST",
@@ -1127,7 +1266,7 @@ def _t1_f21_05(ctx: TestContext) -> None:
         body=json.dumps({"lockTokens": [tok1]}),
     )
     ctx.assert_status(r_ren, 200, "Namespaces :renewLock")
-    ctx.assert_in(tok1, r_ren.json().get("succeededLockTokens") or [], "renewLock succeededLockTokens")
+    ctx.assert_in(tok1, _as_list(r_ren.json_dict().get("succeededLockTokens")), "renewLock succeededLockTokens")
 
     r_rel = ctx.http_request(
         "POST",
@@ -1136,7 +1275,7 @@ def _t1_f21_05(ctx: TestContext) -> None:
         body=json.dumps({"lockTokens": [tok1]}),
     )
     ctx.assert_status(r_rel, 200, "Namespaces :release")
-    ctx.assert_in(tok1, r_rel.json().get("succeededLockTokens") or [], "release succeededLockTokens")
+    ctx.assert_in(tok1, _as_list(r_rel.json_dict().get("succeededLockTokens")), "release succeededLockTokens")
 
     r_rcv2 = ctx.http_request(
         "POST",
@@ -1145,10 +1284,10 @@ def _t1_f21_05(ctx: TestContext) -> None:
         body=b"{}",
     )
     ctx.assert_status(r_rcv2, 200, "Namespaces re-:receive after release")
-    vals2 = r_rcv2.json().get("value") or []
+    vals2 = _as_list(r_rcv2.json_dict().get("value"))
     ctx.assert_true(len(vals2) >= 1, "Expected redelivered event")
-    bp_red = vals2[0].get("brokerProperties") or {}
-    ctx.assert_true(int(bp_red.get("deliveryCount", 0)) >= 2, "Redelivered event deliveryCount >= 2")
+    bp_red = _as_dict(_as_dict(vals2[0]).get("brokerProperties"))
+    ctx.assert_true(_safe_int(ctx, bp_red.get("deliveryCount", 0), "Redelivered deliveryCount") >= 2, "Redelivered event deliveryCount >= 2")
     tok_red = str(bp_red.get("lockToken", ""))
 
     r_ack = ctx.http_request(
@@ -1158,7 +1297,7 @@ def _t1_f21_05(ctx: TestContext) -> None:
         body=json.dumps({"lockTokens": [tok_red]}),
     )
     ctx.assert_status(r_ack, 200, "Namespaces :acknowledge")
-    ctx.assert_in(tok_red, r_ack.json().get("succeededLockTokens") or [], "acknowledge succeededLockTokens")
+    ctx.assert_in(tok_red, _as_list(r_ack.json_dict().get("succeededLockTokens")), "acknowledge succeededLockTokens")
 
     r_rej = ctx.http_request(
         "POST",
@@ -1167,7 +1306,7 @@ def _t1_f21_05(ctx: TestContext) -> None:
         body=json.dumps({"lockTokens": [tok2]}),
     )
     ctx.assert_status(r_rej, 200, "Namespaces :reject")
-    ctx.assert_in(tok2, r_rej.json().get("succeededLockTokens") or [], "reject succeededLockTokens")
+    ctx.assert_in(tok2, _as_list(r_rej.json_dict().get("succeededLockTokens")), "reject succeededLockTokens")
 
 
 def _t2_f21_01(ctx: TestContext) -> None:
@@ -1179,7 +1318,7 @@ def _t2_f21_01(ctx: TestContext) -> None:
         body=json.dumps([{"id": "big-1", "subject": "/big", "eventType": "Big", "eventTime": _iso_now(), "data": {"b": big_data}, "dataVersion": "1.0"}]),
     )
     ctx.assert_status(r1, 413, "EventGridEvent >1 MiB must return 413")
-    ctx.assert_eq((r1.json().get("error") or {}).get("code"), "PayloadTooLarge", "413 error.code")
+    ctx.assert_eq(_as_dict(r1.json_dict().get("error")).get("code"), "PayloadTooLarge", "413 error.code")
 
     r2 = ctx.http_request(
         "POST",
@@ -1188,7 +1327,7 @@ def _t2_f21_01(ctx: TestContext) -> None:
         body=json.dumps({"specversion": "1.0", "id": "big-ce", "source": "/big", "type": "com.acme.big", "data": {"b": big_data}}),
     )
     ctx.assert_status(r2, 413, "CloudEvent >1 MiB must return 413")
-    ctx.assert_eq((r2.json().get("error") or {}).get("code"), "PayloadTooLarge", "CloudEvent 413 error.code")
+    ctx.assert_eq(_as_dict(r2.json_dict().get("error")).get("code"), "PayloadTooLarge", "CloudEvent 413 error.code")
 
 
 def _t2_f21_02(ctx: TestContext) -> None:
@@ -1212,12 +1351,12 @@ def _t2_f21_03(ctx: TestContext) -> None:
         body=json.dumps({"lockTokens": [bogus]}),
     )
     ctx.assert_status(r, (200, 400, 404), "Bogus lockToken acknowledge")
-    doc = r.json()
-    failed = doc.get("failedLockTokens") or []
-    succeeded = doc.get("succeededLockTokens") or []
+    doc = r.json_dict()
+    failed = _as_list(doc.get("failedLockTokens"))
+    succeeded = _as_list(doc.get("succeededLockTokens"))
     ctx.assert_not_in(bogus, succeeded, "Bogus lockToken must not succeed")
     ctx.assert_true(
-        any(isinstance(x, dict) and x.get("lockToken") == bogus and bool((x.get("error") or {}).get("code")) for x in failed),
+        any(isinstance(x, dict) and x.get("lockToken") == bogus and bool(_as_dict(x.get("error")).get("code")) for x in failed),
         f"Expected bogus lockToken in failedLockTokens with error.code: {doc!r}",
     )
 
@@ -1230,7 +1369,7 @@ def _t2_f21_04(ctx: TestContext) -> None:
         body=json.dumps([{"subject": "/incomplete"}]),
     )
     ctx.assert_status(r_bad_ev, 400, "EventGridEvent missing mandatory fields")
-    ctx.assert_in((r_bad_ev.json().get("error") or {}).get("code"), ("BadRequest", "InvalidRequest"), "Bad EventGridEvent error.code")
+    ctx.assert_in(_as_dict(r_bad_ev.json_dict().get("error")).get("code"), ("BadRequest", "InvalidRequest"), "Bad EventGridEvent error.code")
 
     r_bad_ce = ctx.http_request(
         "POST",
@@ -1274,11 +1413,15 @@ def _t2_f21_05(ctx: TestContext) -> None:
         body=b"{}",
     )
     ctx.assert_status(r_rcv, 200, "Receive from filtered subscription")
-    vals = r_rcv.json().get("value") or []
-    ids = [str((v.get("event") or {}).get("id", "")) for v in vals if isinstance(v, dict)]
+    vals = _as_list(r_rcv.json_dict().get("value"))
+    ids = [str(_as_dict(v.get("event")).get("id", "")) for v in vals if isinstance(v, dict)]
     ctx.assert_in(id_match, ids, "Matching event must be delivered to filtered subscription")
     ctx.assert_not_in(id_miss, ids, "Non-matching event must be filtered out")
-    toks = [str((v.get("brokerProperties") or {}).get("lockToken", "")) for v in vals if (v.get("brokerProperties") or {}).get("lockToken")]
+    toks = [
+        str(_as_dict(v.get("brokerProperties")).get("lockToken", ""))
+        for v in vals
+        if isinstance(v, dict) and _as_dict(v.get("brokerProperties")).get("lockToken")
+    ]
     if toks:
         ctx.http_request(
             "POST",
@@ -1301,6 +1444,7 @@ def _t1_f22_01(ctx: TestContext) -> None:
     ctx.assert_status(r_cp, 200, "Kinesis CBOR PutRecord")
     ctx.assert_header(r_cp, "content-type", contains="cbor")
     cp_doc = _safe_cbor_decode(ctx, r_cp.body, "Kinesis CBOR PutRecord")
+    ctx.assert_true(isinstance(cp_doc, dict), f"Kinesis CBOR PutRecord must be map, got {cp_doc!r}")
     ctx.assert_true(str(cp_doc.get("ShardId", "")).startswith("shardId-"), f"Expected shardId-*, got {cp_doc!r}")
     ctx.assert_true(str(cp_doc.get("SequenceNumber", "")).isdigit(), f"Expected numeric SequenceNumber: {cp_doc!r}")
 
@@ -1317,8 +1461,9 @@ def _t1_f22_01(ctx: TestContext) -> None:
     )
     ctx.assert_status(r_cps, 200, "Kinesis CBOR PutRecords")
     cps_doc = _safe_cbor_decode(ctx, r_cps.body, "Kinesis CBOR PutRecords")
+    ctx.assert_true(isinstance(cps_doc, dict), f"Kinesis CBOR PutRecords must be map, got {cps_doc!r}")
     ctx.assert_eq(cps_doc.get("FailedRecordCount"), 0, "CBOR PutRecords FailedRecordCount")
-    ctx.assert_eq(len(cps_doc.get("Records") or []), 3, "CBOR PutRecords count")
+    ctx.assert_eq(len(_as_list(cps_doc.get("Records"))), 3, "CBOR PutRecords count")
 
     # JSON 1.1 PutRecord & PutRecords
     r_jp = _kinesis_json(
@@ -1328,7 +1473,7 @@ def _t1_f22_01(ctx: TestContext) -> None:
     )
     ctx.assert_status(r_jp, 200, "Kinesis JSON PutRecord")
     ctx.assert_header(r_jp, "content-type", contains="application/x-amz-json-1.1")
-    ctx.assert_json_keys(r_jp.json(), ("ShardId", "SequenceNumber"), "Kinesis JSON PutRecord")
+    ctx.assert_json_keys(r_jp.json_dict(), ("ShardId", "SequenceNumber"), "Kinesis JSON PutRecord")
 
     r_jps = _kinesis_json(
         ctx,
@@ -1342,7 +1487,7 @@ def _t1_f22_01(ctx: TestContext) -> None:
         },
     )
     ctx.assert_status(r_jps, 200, "Kinesis JSON PutRecords")
-    ctx.assert_eq(r_jps.json().get("FailedRecordCount"), 0, "JSON PutRecords FailedRecordCount")
+    ctx.assert_eq(r_jps.json_dict().get("FailedRecordCount"), 0, "JSON PutRecords FailedRecordCount")
 
 
 def _t1_f22_02(ctx: TestContext) -> None:
@@ -1355,13 +1500,15 @@ def _t1_f22_02(ctx: TestContext) -> None:
         {"StreamName": stream, "PartitionKey": f"pk-{run}", "Data": base64.b64encode(payload).decode("ascii")},
     )
     ctx.assert_status(r_put, 200, "Kinesis seed PutRecord")
-    shard_id = r_put.json()["ShardId"]
-    seq = r_put.json()["SequenceNumber"]
+    put_doc = r_put.json_dict()
+    ctx.assert_json_keys(put_doc, ("ShardId", "SequenceNumber"), "Kinesis seed PutRecord")
+    shard_id = put_doc["ShardId"]
+    seq = put_doc["SequenceNumber"]
 
     for it_type in ("TRIM_HORIZON", "LATEST"):
         r_it = _kinesis_json(ctx, "GetShardIterator", {"StreamName": stream, "ShardId": shard_id, "ShardIteratorType": it_type})
         ctx.assert_status(r_it, 200, f"GetShardIterator {it_type}")
-        ctx.assert_true(bool(r_it.json().get("ShardIterator")), f"Empty ShardIterator for {it_type}")
+        ctx.assert_true(bool(r_it.json_dict().get("ShardIterator")), f"Empty ShardIterator for {it_type}")
 
     r_at = _kinesis_json(
         ctx,
@@ -1369,20 +1516,21 @@ def _t1_f22_02(ctx: TestContext) -> None:
         {"StreamName": stream, "ShardId": shard_id, "ShardIteratorType": "AT_SEQUENCE_NUMBER", "StartingSequenceNumber": seq},
     )
     ctx.assert_status(r_at, 200, "GetShardIterator AT_SEQUENCE_NUMBER")
-    it1 = r_at.json().get("ShardIterator")
+    it1 = r_at.json_dict().get("ShardIterator")
     ctx.assert_true(bool(it1), "Missing AT_SEQUENCE_NUMBER ShardIterator")
 
     r_gr1 = _kinesis_json(ctx, "GetRecords", {"ShardIterator": it1, "Limit": 25})
     ctx.assert_status(r_gr1, 200, "GetRecords #1")
-    d1 = r_gr1.json()
+    d1 = r_gr1.json_dict()
     ctx.assert_json_keys(d1, ("Records", "NextShardIterator", "MillisBehindLatest"), "GetRecords")
-    ctx.assert_true(isinstance(d1["MillisBehindLatest"], int) and d1["MillisBehindLatest"] >= 0, "MillisBehindLatest >= 0")
-    decoded_payloads = [_b64_decode(ctx, rec.get("Data"), "Kinesis Record Data") for rec in d1["Records"]]
+    ctx.assert_true(isinstance(d1["MillisBehindLatest"], int) and not isinstance(d1["MillisBehindLatest"], bool) and d1["MillisBehindLatest"] >= 0, "MillisBehindLatest >= 0")
+    recs1 = _as_list(d1["Records"])
+    decoded_payloads = [_b64_decode(ctx, _as_dict(rec).get("Data"), "Kinesis Record Data") for rec in recs1]
     ctx.assert_in(payload, decoded_payloads, "Expected seeded record in GetRecords")
 
     r_gr2 = _kinesis_json(ctx, "GetRecords", {"ShardIterator": d1["NextShardIterator"], "Limit": 25})
     ctx.assert_status(r_gr2, 200, "GetRecords #2 (ack-on-advance)")
-    decoded2 = [_b64_decode(ctx, rec.get("Data"), "Kinesis Record #2 Data") for rec in (r_gr2.json().get("Records") or [])]
+    decoded2 = [_b64_decode(ctx, _as_dict(rec).get("Data"), "Kinesis Record #2 Data") for rec in _as_list(r_gr2.json_dict().get("Records"))]
     ctx.assert_not_in(payload, decoded2, "Advancing NextShardIterator must not redeliver acked record")
 
 
@@ -1399,6 +1547,7 @@ def _t1_f22_03(ctx: TestContext) -> None:
     r_put = _kinesis_cbor(ctx, "PutRecord", {"StreamName": stream, "PartitionKey": pk, "Data": kpl_blob})
     ctx.assert_status(r_put, 200, "Kinesis CBOR PutRecord KPL aggregate")
     pdoc = _safe_cbor_decode(ctx, r_put.body, "KPL PutRecord response")
+    ctx.assert_json_keys(pdoc, ("ShardId", "SequenceNumber"), "KPL PutRecord response")
     shard_id = pdoc["ShardId"]
     seq = pdoc["SequenceNumber"]
 
@@ -1408,9 +1557,11 @@ def _t1_f22_03(ctx: TestContext) -> None:
         {"StreamName": stream, "ShardId": shard_id, "ShardIteratorType": "AT_SEQUENCE_NUMBER", "StartingSequenceNumber": seq},
     )
     ctx.assert_status(r_it, 200, "KPL GetShardIterator")
-    r_gr = _kinesis_json(ctx, "GetRecords", {"ShardIterator": r_it.json()["ShardIterator"], "Limit": 50})
+    it_doc = r_it.json_dict()
+    ctx.assert_json_keys(it_doc, ("ShardIterator",), "KPL GetShardIterator")
+    r_gr = _kinesis_json(ctx, "GetRecords", {"ShardIterator": it_doc["ShardIterator"], "Limit": 50})
     ctx.assert_status(r_gr, 200, "KPL GetRecords")
-    seen_bodies = [_b64_decode(ctx, rec.get("Data"), "KPL record") for rec in (r_gr.json().get("Records") or [])]
+    seen_bodies = [_b64_decode(ctx, _as_dict(rec).get("Data"), "KPL record") for rec in _as_list(r_gr.json_dict().get("Records"))]
     for b in seen_bodies:
         ctx.assert_false(b.startswith(b"\xf3\x89\x9a\xc2"), "KPL record must be de-aggregated (not raw 0xF3899AC2)")
     for _, expected_body in inner:
@@ -1424,15 +1575,16 @@ def _t1_f22_04(ctx: TestContext) -> None:
     if not consumer_arn:
         r_desc = _kinesis_json(ctx, "DescribeStreamSummary", {"StreamName": stream})
         ctx.assert_status(r_desc, 200, "Kinesis DescribeStreamSummary for EFO")
-        s_arn = (r_desc.json().get("StreamDescriptionSummary") or {}).get("StreamARN", "")
+        s_arn = _as_dict(r_desc.json_dict().get("StreamDescriptionSummary")).get("StreamARN", "")
         ctx.assert_true(bool(s_arn), "StreamARN missing from DescribeStreamSummary")
         r_lc = _kinesis_json(ctx, "ListStreamConsumers", {"StreamARN": s_arn})
-        if r_lc.status == 200 and (r_lc.json().get("Consumers") or []):
-            consumer_arn = r_lc.json()["Consumers"][0]["ConsumerARN"]
+        consumers = _as_list(r_lc.json_dict().get("Consumers")) if r_lc.status == 200 else []
+        if consumers and isinstance(consumers[0], dict) and consumers[0].get("ConsumerARN"):
+            consumer_arn = str(consumers[0]["ConsumerARN"])
         else:
             r_reg = _kinesis_json(ctx, "RegisterStreamConsumer", {"StreamARN": s_arn, "ConsumerName": f"efo-{run}"})
             ctx.assert_status(r_reg, 200, "RegisterStreamConsumer")
-            consumer_arn = (r_reg.json().get("Consumer") or {}).get("ConsumerARN", "")
+            consumer_arn = str(_as_dict(r_reg.json_dict().get("Consumer")).get("ConsumerARN", ""))
     ctx.assert_true(bool(consumer_arn), "Unable to resolve EFO ConsumerARN")
 
     r_put = _kinesis_json(
@@ -1441,8 +1593,10 @@ def _t1_f22_04(ctx: TestContext) -> None:
         {"StreamName": stream, "PartitionKey": f"efo-{run}", "Data": base64.b64encode(f"efo-{run}".encode("ascii")).decode("ascii")},
     )
     ctx.assert_status(r_put, 200, "Seed record for SubscribeToShard")
-    shard_id = r_put.json()["ShardId"]
-    seq = r_put.json()["SequenceNumber"]
+    put_doc = r_put.json_dict()
+    ctx.assert_json_keys(put_doc, ("ShardId", "SequenceNumber"), "Seed record for SubscribeToShard")
+    shard_id = put_doc["ShardId"]
+    seq = put_doc["SequenceNumber"]
 
     status, hdrs, frames = _read_streaming_eventstream_frames(
         ctx,
@@ -1533,7 +1687,7 @@ def _t2_f22_02(ctx: TestContext) -> None:
     recs = [{"PartitionKey": f"p{i}", "Data": base64.b64encode(b"x").decode("ascii")} for i in range(501)]
     r = _kinesis_json(ctx, "PutRecords", {"StreamName": _kin_stream(ctx), "Records": recs})
     ctx.assert_status(r, 400, "Kinesis PutRecords >500 records must return 400")
-    err_t = str(r.json().get("__type", ""))
+    err_t = str(r.json_dict().get("__type", ""))
     ctx.assert_true("ValidationException" in err_t or "InvalidArgumentException" in err_t, f"Unexpected >500 error: {err_t!r}")
 
 
@@ -1541,7 +1695,7 @@ def _t2_f22_03(ctx: TestContext) -> None:
     missing = f"no-such-stream-{_run_id()}"
     r1 = _kinesis_json(ctx, "DescribeStream", {"StreamName": missing})
     ctx.assert_status(r1, 400, "DescribeStream missing stream")
-    ctx.assert_in("ResourceNotFoundException", str(r1.json().get("__type", "")), "DescribeStream ResourceNotFoundException")
+    ctx.assert_in("ResourceNotFoundException", str(r1.json_dict().get("__type", "")), "DescribeStream ResourceNotFoundException")
 
     r2 = _kinesis_cbor(ctx, "GetShardIterator", {"StreamName": missing, "ShardId": "shardId-000000000000", "ShardIteratorType": "TRIM_HORIZON"})
     ctx.assert_status(r2, 400, "CBOR GetShardIterator missing stream")
@@ -1553,7 +1707,7 @@ def _t2_f22_03(ctx: TestContext) -> None:
 def _t2_f22_04(ctx: TestContext) -> None:
     r = _kinesis_json(ctx, "GetRecords", {"ShardIterator": "bogus-tampered-iterator-xyz"})
     ctx.assert_status(r, 400, "Tampered ShardIterator must return 400")
-    err_t = str(r.json().get("__type", ""))
+    err_t = str(r.json_dict().get("__type", ""))
     ctx.assert_true(
         "ExpiredIteratorException" in err_t or "InvalidArgumentException" in err_t,
         f"Unexpected bogus ShardIterator error: {err_t!r}",
@@ -1613,7 +1767,7 @@ def _t1_f23_02(ctx: TestContext) -> None:
         eh_app, eh_body = _amqp_mgmt_read(ctx, sock, peer_next, "com.microsoft:eventhub", hub)
         ctx.assert_eq(eh_app.get("status-code"), 200, "$management READ eventhub status")
         ctx.assert_true(isinstance(eh_body, dict), f"$management eventhub body must be map: {eh_body!r}")
-        ctx.assert_true(int(eh_body.get("partition_count", 0)) >= 1, "partition_count >= 1")
+        ctx.assert_true(_safe_int(ctx, eh_body.get("partition_count", 0), "partition_count") >= 1, "partition_count >= 1")
         ctx.assert_true(isinstance(eh_body.get("partition_ids"), list) and len(eh_body["partition_ids"]) >= 1, "partition_ids list")
 
         p_app, p_body = _amqp_mgmt_read(ctx, sock, peer_next, "com.microsoft:partition", hub, partition="0", tx_handle=22, rx_handle=23)
@@ -1629,7 +1783,7 @@ def _t1_f23_02(ctx: TestContext) -> None:
         ctx.assert_eq(status, 101, "Event Hubs AMQPWSB10 WS status")
         ctx.assert_eq(hdrs.get("sec-websocket-protocol"), wire.AMQP_WS_SUBPROTOCOL, "Event Hubs WS subprotocol")
         _sock_send_all(ctx, ws_sock, wire.ws_encode_frame(wire.AMQP_PROTO_HEADER, opcode=0x02, masked=True), "WS AMQP header")
-        op, data = wire.ws_decode_frame(ws_sock)
+        op, data = _safe_ws_decode(ctx, ws_sock, "WS AMQP protocol header reply")
         ctx.assert_eq(op, 0x02, "WS binary opcode")
         ctx.assert_eq(data, wire.AMQP_PROTO_HEADER, "WS AMQP protocol header echo")
         _sock_send_all(
@@ -1638,8 +1792,8 @@ def _t1_f23_02(ctx: TestContext) -> None:
             wire.ws_encode_frame(wire.amqp_encode_frame(0x10, [f"eh-ws-{_run_id()}", host, ("uint", 65536)], channel=0), opcode=0x02, masked=True),
             "WS AMQP OPEN",
         )
-        _, open_raw = wire.ws_decode_frame(ws_sock)
-        ctx.assert_eq(wire.amqp_decode_frame(open_raw).get("descriptor"), 0x10, "WS AMQP server OPEN")
+        _, open_raw = _safe_ws_decode(ctx, ws_sock, "WS AMQP server OPEN reply")
+        ctx.assert_eq(_safe_amqp_decode(ctx, open_raw, "WS AMQP server OPEN").get("descriptor"), 0x10, "WS AMQP server OPEN")
     finally:
         ws_sock.close()
 
@@ -1654,20 +1808,87 @@ def _t1_f23_03(ctx: TestContext) -> None:
         r = ctx.http_request("POST", ctx.url("azure-eventhubs", f"/{hub}/partitions/1/messages?api-version=2014-01"), headers=auth, body=body)
         ctx.assert_status(r, 201, "Explicit partition 1 publish")
 
-    sticky_pk = f"sticky-{run}"
-    for idx in (1, 2):
-        r = ctx.http_request(
-            "POST",
-            ctx.url("azure-eventhubs", f"/{hub}/messages?api-version=2014-01"),
-            headers={**auth, "BrokerProperties": json.dumps({"PartitionKey": sticky_pk})},
-            body=f"sticky-{run}-{idx}".encode("ascii"),
-        )
-        ctx.assert_status(r, 201, f"PartitionKey sticky publish #{idx}")
-
     msgs = _amqp_receive_eventhub_messages(ctx, hub, "1", filter_expr="amqp.annotation.x-opt-offset > '-1'", count=2)
     bodies = [b for _, b in msgs]
     ctx.assert_true(m1 in bodies and m2 in bodies, f"Expected partition-1 FIFO messages, got {bodies!r}")
     ctx.assert_true(bodies.index(m1) < bodies.index(m2), "Partition-1 messages must preserve FIFO order")
+
+    # Verify sticky PartitionKey routing end-to-end: both sticky events must land on the exact same partition in FIFO order
+    host, port = ctx.targets.tcp_addr("azure-eventhubs")
+    before_seq: dict[str, int] = {}
+    before_off: dict[str, str] = {}
+    partition_ids: list[str] = ["0", "1"]
+    sock = ctx.tcp_connect(host, port)
+    try:
+        peer_next = _amqp_open_session(ctx, sock, f"eh-sticky-pre-{_run_id()}", host)
+        eh_app, eh_body = _amqp_mgmt_read(ctx, sock, peer_next, "com.microsoft:eventhub", hub)
+        if eh_app.get("status-code") == 200 and isinstance(eh_body, dict) and isinstance(eh_body.get("partition_ids"), list) and eh_body["partition_ids"]:
+            partition_ids = [str(p) for p in eh_body["partition_ids"]]
+        tx_h = 22
+        for pid in partition_ids:
+            p_app, p_body = _amqp_mgmt_read(ctx, sock, peer_next, "com.microsoft:partition", hub, partition=pid, tx_handle=tx_h, rx_handle=tx_h + 1)
+            tx_h += 2
+            if p_app.get("status-code") == 200 and isinstance(p_body, dict):
+                raw_seq = p_body.get("last_enqueued_sequence_number", -1)
+                before_seq[pid] = _safe_int(ctx, raw_seq, f"partition {pid} pre-seq") if raw_seq is not None else -1
+                before_off[pid] = str(p_body.get("last_enqueued_offset", "-1"))
+    finally:
+        sock.close()
+
+    sticky_pk = f"sticky-{run}"
+    s1 = f"sticky-{run}-1".encode("ascii")
+    s2 = f"sticky-{run}-2".encode("ascii")
+    for idx, sb in enumerate((s1, s2), 1):
+        r = ctx.http_request(
+            "POST",
+            ctx.url("azure-eventhubs", f"/{hub}/messages?api-version=2014-01"),
+            headers={**auth, "BrokerProperties": json.dumps({"PartitionKey": sticky_pk})},
+            body=sb,
+        )
+        ctx.assert_status(r, 201, f"PartitionKey sticky publish #{idx}")
+
+    advanced_pids: list[str] = []
+    sock2 = ctx.tcp_connect(host, port)
+    try:
+        peer_next2 = _amqp_open_session(ctx, sock2, f"eh-sticky-post-{_run_id()}", host)
+        tx_h = 22
+        for pid in partition_ids:
+            p_app, p_body = _amqp_mgmt_read(ctx, sock2, peer_next2, "com.microsoft:partition", hub, partition=pid, tx_handle=tx_h, rx_handle=tx_h + 1)
+            tx_h += 2
+            if p_app.get("status-code") == 200 and isinstance(p_body, dict):
+                raw_seq = p_body.get("last_enqueued_sequence_number", -1)
+                after_s = _safe_int(ctx, raw_seq, f"partition {pid} post-seq") if raw_seq is not None else -1
+                if after_s > before_seq.get(pid, -1):
+                    advanced_pids.append(pid)
+    finally:
+        sock2.close()
+
+    ctx.assert_true(
+        len(advanced_pids) >= 1,
+        f"Sticky PartitionKey events did not advance any partition in {partition_ids!r}",
+    )
+    sticky_verified = False
+    for pid in advanced_pids:
+        seek_off = before_off.get(pid, "-1")
+        s_msgs = _amqp_receive_eventhub_messages(
+            ctx,
+            hub,
+            pid,
+            filter_expr=f"amqp.annotation.x-opt-offset > '{seek_off}'",
+            count=2,
+        )
+        s_bodies = [b for _, b in s_msgs]
+        if s1 in s_bodies and s2 in s_bodies:
+            ctx.assert_true(
+                s_bodies.index(s1) < s_bodies.index(s2),
+                f"Sticky PartitionKey events on partition {pid} must preserve FIFO order",
+            )
+            sticky_verified = True
+            break
+    ctx.assert_true(
+        sticky_verified,
+        f"Both sticky PartitionKey events ({s1!r}, {s2!r}) must land on the exact same partition; advanced={advanced_pids!r}",
+    )
 
 
 def _t1_f23_04(ctx: TestContext) -> None:
@@ -1906,7 +2127,7 @@ def _t1_f24_01(ctx: TestContext) -> None:
     )
     ctx.assert_status(resp, 200, "Lambda shim HTTP ingress response")
     ctx.assert_header(resp, "x-shim", expected="ok")
-    ctx.assert_eq(resp.json().get("msg"), "hi", "Lambda shim body")
+    ctx.assert_eq(resp.json_dict().get("msg"), "hi", "Lambda shim body")
 
 
 def _t1_f24_02(ctx: TestContext) -> None:
@@ -1916,7 +2137,7 @@ def _t1_f24_02(ctx: TestContext) -> None:
         ctx.assert_eq(ev.get("version"), "2.0", "APIGW v2 version")
         ctx.assert_eq(ev.get("rawQueryString"), "k=v", "APIGW v2 rawQueryString")
         ctx.assert_eq(ev.get("cookies"), ["s=1", "t=2"], "APIGW v2 cookies")
-        ctx.assert_eq(((ev.get("requestContext") or {}).get("http") or {}).get("method"), "POST", "APIGW v2 method")
+        ctx.assert_eq(_as_dict(_as_dict(ev.get("requestContext")).get("http")).get("method"), "POST", "APIGW v2 method")
         ctx.assert_true(ev.get("isBase64Encoded") is True, "Binary body must be base64-encoded")
         ctx.assert_eq(_b64_decode(ctx, ev.get("body"), "APIGW v2 body"), raw_bin, "Binary body bytes")
         # Return shorthand JSON without statusCode -> shim auto-wraps as 200 application/json
@@ -1934,7 +2155,7 @@ def _t1_f24_02(ctx: TestContext) -> None:
     )
     ctx.assert_status(r_v2, 200, "APIGW v2 shorthand auto-wrap 200")
     ctx.assert_header(r_v2, "content-type", contains="application/json")
-    ctx.assert_true(r_v2.json().get("shorthand") is True, "Shorthand JSON body")
+    ctx.assert_true(r_v2.json_dict().get("shorthand") is True, "Shorthand JSON body")
 
     def _h_v1(_hdrs: dict[str, str], ev: Any) -> tuple[str, dict[str, str], bytes]:
         ctx.assert_eq(ev.get("httpMethod"), "GET", "APIGW v1/ALB httpMethod")
@@ -1968,12 +2189,12 @@ def _t1_f24_03(ctx: TestContext) -> None:
         ).encode("utf-8")
 
     def _h_ok(_hdrs: dict[str, str], ev: Any) -> tuple[str, dict[str, str], bytes]:
-        recs = ev.get("Records") or []
-        ctx.assert_true(len(recs) == 1, f"Expected 1 SQS record, got {ev!r}")
+        recs = _as_list(ev.get("Records"))
+        ctx.assert_true(len(recs) == 1 and isinstance(recs[0], dict), f"Expected 1 SQS record, got {ev!r}")
         ctx.assert_eq(recs[0].get("eventSource"), "aws:sqs", "eventSource aws:sqs")
         ctx.assert_eq(recs[0].get("body"), "order-1", "SQS decoded body")
         ctx.assert_eq(recs[0].get("messageId"), "m-1", "SQS messageId")
-        ctx.assert_eq((recs[0].get("attributes") or {}).get("MessageGroupId"), "grp-1", "orderingKey -> MessageGroupId")
+        ctx.assert_eq(_as_dict(recs[0].get("attributes")).get("MessageGroupId"), "grp-1", "orderingKey -> MessageGroupId")
         return "response", {}, json.dumps({"batchItemFailures": []}).encode("utf-8")
 
     r_ok, _ = _lambda_ric_roundtrip(
@@ -2004,13 +2225,13 @@ def _t1_f24_03(ctx: TestContext) -> None:
 def _t1_f24_04(ctx: TestContext) -> None:
     # (a) Eventarc GCS finalized -> aws:s3 with URL-encoded key (+ -> %2B)
     def _h_s3(_hdrs: dict[str, str], ev: Any) -> tuple[str, dict[str, str], bytes]:
-        recs = ev.get("Records") or []
-        ctx.assert_true(len(recs) == 1, "Expected 1 S3 record")
+        recs = _as_list(ev.get("Records"))
+        ctx.assert_true(len(recs) == 1 and isinstance(recs[0], dict), "Expected 1 S3 record")
         ctx.assert_eq(recs[0].get("eventSource"), "aws:s3", "S3 eventSource")
         ctx.assert_eq(recs[0].get("eventName"), "ObjectCreated:Put", "S3 eventName")
-        s3 = recs[0].get("s3") or {}
-        ctx.assert_eq((s3.get("bucket") or {}).get("name"), "uploads", "S3 bucket name")
-        enc_key = (s3.get("object") or {}).get("key", "")
+        s3 = _as_dict(recs[0].get("s3"))
+        ctx.assert_eq(_as_dict(s3.get("bucket")).get("name"), "uploads", "S3 bucket name")
+        enc_key = str(_as_dict(s3.get("object")).get("key", ""))
         ctx.assert_in("%2B", enc_key.upper(), "Literal '+' in S3 key must be percent-encoded as %2B")
         ctx.assert_eq(urllib.parse.unquote_plus(enc_key), "dir/a+b c/café.txt", "URL-decoded S3 object key")
         return "response", {}, b"{}"
@@ -2035,11 +2256,11 @@ def _t1_f24_04(ctx: TestContext) -> None:
 
     # (b) Eventarc Firestore written -> aws:dynamodb
     def _h_ddb(_hdrs: dict[str, str], ev: Any) -> tuple[str, dict[str, str], bytes]:
-        recs = ev.get("Records") or []
-        ctx.assert_true(len(recs) == 1, "Expected 1 DDB stream record")
+        recs = _as_list(ev.get("Records"))
+        ctx.assert_true(len(recs) == 1 and isinstance(recs[0], dict), "Expected 1 DDB stream record")
         ctx.assert_eq(recs[0].get("eventSource"), "aws:dynamodb", "DDB eventSource")
-        new_img = (recs[0].get("dynamodb") or {}).get("NewImage") or {}
-        ctx.assert_eq((new_img.get("status") or {}).get("S"), "PAID", "DDB JSON NewImage attribute")
+        new_img = _as_dict(_as_dict(recs[0].get("dynamodb")).get("NewImage"))
+        ctx.assert_eq(_as_dict(new_img.get("status")).get("S"), "PAID", "DDB JSON NewImage attribute")
         return "response", {}, b"{}"
 
     r_ddb, _ = _lambda_ric_roundtrip(
@@ -2108,7 +2329,7 @@ def _t1_f24_05(ctx: TestContext) -> None:
                 timeout=ctx.timeout,
             )
             ctx.assert_status(r_ev, 200, "Extensions API /event/next")
-            ext_events.append(r_ev.json())
+            ext_events.append(r_ev.json_dict())
         except BaseException as exc:  # noqa: BLE001
             ext_err.append(exc)
 
@@ -2184,13 +2405,15 @@ def _t2_f24_02(ctx: TestContext) -> None:
         body=json.dumps({"errorMessage": "bad import", "errorType": "ImportError"}),
     )
     ctx.assert_status(r, 202, "Lambda /runtime/init/error accepted (202)")
-    # After fatal init error, readiness probe must not report healthy 200
+    # After fatal init error, readiness probe must fail (500/503) or process must exit cleanly (connection refused)
+    r_ready: HttpResponse | None = None
     try:
         r_ready = ctx.http_request("GET", ctx.url("serverless-runtime-shims", "/_shim/readyz"), timeout=min(ctx.timeout, 2.0))
-        ctx.assert_status(r_ready, (500, 503), "Shim /_shim/readyz must fail after /init/error")
-    except AssertionError:
-        # Process exited cleanly after fatal init error, causing connection refused -> valid!
-        pass
+    except AssertionError as exc:
+        if "Target unreachable" in str(exc):
+            return  # Process exited cleanly after fatal init error
+        raise
+    ctx.assert_status(r_ready, (500, 503), "Shim /_shim/readyz must fail after /init/error")
 
 
 def _t2_f24_03(ctx: TestContext) -> None:
@@ -2206,7 +2429,8 @@ def _t2_f24_03(ctx: TestContext) -> None:
 
 
 def _t2_f24_04(ctx: TestContext) -> None:
-    # (a) concurrency=1 serialization: req 1 holds 150ms; req 2 must not overlap
+    # (a) concurrency=1 serialization: 2 concurrent RIC pollers + 2 concurrent ingress requests;
+    # req 1 holds 150ms so a non-serializing (concurrency>1) shim dispatches both concurrently (max_concurrent==2 -> FAIL)
     active = [0]
     max_concurrent = [0]
     lock = threading.Lock()
@@ -2225,9 +2449,12 @@ def _t2_f24_04(ctx: TestContext) -> None:
     def _fire_two() -> HttpResponse:
         def _req(path: str) -> None:
             try:
-                results.append(ctx.http_request("GET", ctx.url("serverless-runtime-shims", path)))
+                resp = ctx.http_request("GET", ctx.url("serverless-runtime-shims", path))
+                with lock:
+                    results.append(resp)
             except BaseException as exc:  # noqa: BLE001
-                errs.append(exc)
+                with lock:
+                    errs.append(exc)
 
         t1 = threading.Thread(target=_req, args=("/c1-a",), daemon=True)
         t2 = threading.Thread(target=_req, args=("/c1-b",), daemon=True)
@@ -2242,7 +2469,13 @@ def _t2_f24_04(ctx: TestContext) -> None:
         ctx.assert_eq(len(results), 2, "Both serialized requests must complete")
         return results[0]
 
-    r_ser, _ = _lambda_ric_roundtrip(ctx, _fire_two, _serial_handler, expected_invocations=2)
+    r_ser, _ = _lambda_ric_roundtrip(
+        ctx,
+        _fire_two,
+        _serial_handler,
+        expected_invocations=2,
+        concurrent_workers=2,
+    )
     ctx.assert_status(r_ser, 200, "Serialized invocation 200")
     ctx.assert_eq(max_concurrent[0], 1, "concurrency=1 must never dispatch overlapping invocations")
 

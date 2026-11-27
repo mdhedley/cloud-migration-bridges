@@ -66,6 +66,15 @@ class HttpResponse:
                 f"Expected JSON body (HTTP {self.status}), got decode error {exc}: {snippet!r}"
             ) from exc
 
+    def json_dict(self) -> dict[str, Any]:
+        val = self.json()
+        if not isinstance(val, dict):
+            snippet = self.text()[:300]
+            raise AssertionError(
+                f"Expected JSON object (HTTP {self.status}), got {type(val).__name__}: {snippet!r}"
+            )
+        return val
+
     def header(self, name: str, default: str | None = None) -> str | None:
         return self.headers.get(name.lower(), default)
 

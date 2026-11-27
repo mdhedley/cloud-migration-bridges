@@ -457,6 +457,34 @@ def _t2_f25_05(ctx: TestContext) -> None:
 # F26 — Supply Chain, Distroless & Release CI (10 Tests: 5 T1 + 5 T2)
 # ===========================================================================
 
+def _assert_dockerfile_nonroot(ctx: TestContext, df: str) -> str:
+    """Validate final Dockerfile stage forbids any root USER directive and runs nonroot."""
+    parts = re.split(r"(?im)^\s*FROM\s+", df)
+    ctx.assert_true(len(parts) >= 3, "Dockerfile.bridge must have at least 2 FROM stages")
+    final_stage = parts[-1]
+    final_from_line = final_stage.splitlines()[0].strip() if final_stage.splitlines() else ""
+    user_directives = re.findall(r"(?im)^\s*USER\s+(\S+)", final_stage)
+    for raw_user in user_directives:
+        uid = raw_user.split(":", 1)[0].strip().lower()
+        ctx.assert_true(
+            uid not in ("root", "0"),
+            f"Final distroless stage forbids root USER directive: USER {raw_user}",
+        )
+    if user_directives:
+        effective = user_directives[-1].strip().lower()
+        ctx.assert_in(
+            effective,
+            ("65532", "65532:65532", "nonroot", "nonroot:nonroot"),
+            f"Final Dockerfile USER must be nonroot (65532/nonroot), got USER {user_directives[-1]!r}",
+        )
+    else:
+        ctx.assert_true(
+            ":nonroot" in final_from_line.lower() or "65532" in final_from_line,
+            f"Final stage without USER directive must use :nonroot base image, got FROM {final_from_line!r}",
+        )
+    return final_stage
+
+
 def _t1_f26_01(ctx: TestContext) -> None:
     df = ctx.require_file("bridges", "Dockerfile.bridge").read_text(encoding="utf-8")
     rel = ctx.require_file(".github", "workflows", "release.yml").read_text(encoding="utf-8")
@@ -464,10 +492,16 @@ def _t1_f26_01(ctx: TestContext) -> None:
     ctx.assert_true(len(from_lines) >= 2, f"Dockerfile.bridge must be multi-stage (>=2 FROM), found {len(from_lines)}")
     ctx.assert_in("CGO_ENABLED=0", df, "Dockerfile.bridge must build static Go binary (CGO_ENABLED=0)")
     ctx.assert_in("gcr.io/distroless/static-debian12:nonroot", df, "Final stage must use gcr.io/distroless/static-debian12:nonroot")
-    ctx.assert_true("USER 65532" in df or "USER nonroot" in df, "Dockerfile.bridge must set nonroot USER (65532/nonroot)")
+    _assert_dockerfile_nonroot(ctx, df)
     ctx.assert_true(
-        "30" in rel or "31457280" in rel or "30" in df,
-        "release.yml or Dockerfile.bridge must enforce <30 MB container image size budget",
+        bool(
+            re.search(
+                r"(?:30\s*M[i]?B|31457280|30000000|(?:image|max)[_-]?size[^\n]*30|30[^\n]*(?:MB|MiB|bytes))",
+                rel + "\n" + df,
+                re.IGNORECASE,
+            )
+        ),
+        "release.yml or Dockerfile.bridge must enforce explicit <30 MB container image size budget",
     )
 
 
@@ -513,10 +547,8 @@ def _t1_f26_05(ctx: TestContext) -> None:
 
 def _t2_f26_01(ctx: TestContext) -> None:
     df = ctx.require_file("bridges", "Dockerfile.bridge").read_text(encoding="utf-8")
-    parts = re.split(r"(?im)^FROM\s+", df)
-    ctx.assert_true(len(parts) >= 3, "Dockerfile.bridge must have at least 2 FROM stages")
-    final_stage = parts[-1]
-    for forbidden in ("USER root", "USER 0", "apt-get", "apk ", "yum ", "curl ", "wget ", "/bin/sh", "/bin/bash"):
+    final_stage = _assert_dockerfile_nonroot(ctx, df)
+    for forbidden in ("apt-get", "apk ", "yum ", "curl ", "wget ", "/bin/sh", "/bin/bash"):
         ctx.assert_not_in(forbidden, final_stage, f"Final distroless stage forbids {forbidden!r}")
 
 
@@ -562,7 +594,7 @@ def _t2_f26_04(ctx: TestContext) -> None:
 def _t2_f26_05(ctx: TestContext) -> None:
     df = ctx.require_file("bridges", "Dockerfile.bridge").read_text(encoding="utf-8")
     shared_tf = ctx.require_file("terraform", "modules", "_shared", "main.tf").read_text(encoding="utf-8")
-    ctx.assert_true("65532" in df or "nonroot" in df, "Dockerfile.bridge must run as nonroot")
+    _assert_dockerfile_nonroot(ctx, df)
     ctx.assert_true("read_only_root_filesystem" in shared_tf or "readOnlyRootFilesystem" in shared_tf, "_shared/main.tf must enforce readOnlyRootFilesystem")
     ctx.assert_true("run_as_non_root" in shared_tf or "runAsNonRoot" in shared_tf, "_shared/main.tf must enforce runAsNonRoot")
     ctx.assert_true('"ALL"' in shared_tf, "_shared/main.tf must drop ALL Linux capabilities")
@@ -587,9 +619,16 @@ def _load_portal_json(ctx: TestContext, portal_dir: Path) -> tuple[Path, Any]:
 
 def _extract_portal_bridges(data: Any) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
-    items = data if isinstance(data, list) else (data.get("bridges") or data.get("manifests") or [])
+    if isinstance(data, dict):
+        items: Any = data.get("bridges") or data.get("manifests") or []
+    elif isinstance(data, list):
+        items = data
+    else:
+        return out
     if isinstance(items, dict):
         items = list(items.values())
+    if not isinstance(items, list):
+        return out
     for item in items:
         if isinstance(item, dict) and isinstance(item.get("bridgeId"), str):
             out[item["bridgeId"]] = item
@@ -748,12 +787,59 @@ def _t2_f27_05(ctx: TestContext) -> None:
         except Exception as exc:
             ctx.fail(f"Malformed JSON in {jf.relative_to(ctx.repo_root)}: {exc}")
         ctx.assert_not_in(": NaN", raw, f"NaN literal in {jf.name}")
-        ctx.assert_not_in("undefined", raw, f"undefined literal in {jf.name}")
+        ctx.assert_false(
+            bool(re.search(r'(?::\s*"?undefined"?(?=[,\}\]\s])|(?<![A-Za-z0-9_])undefined(?![A-Za-z0-9_]))', raw)),
+            f"JS undefined literal in {jf.name}",
+        )
 
 
 # ===========================================================================
 # F28 — Tier-2 Bridges (10 Tests: 5 T1 + 5 T2)
 # ===========================================================================
+
+def run_asl_transpiler(
+    ctx: TestContext,
+    bin_path: Path,
+    input_file: Path,
+    *,
+    out_file: Path | None = None,
+    cwd: Path | None = None,
+    mode: str | None = None,
+    timeout: float | None = None,
+) -> tuple[Any, str, str]:
+    """Invoke bridge-asl-transpiler supporting both positional and 'transpile --input/--output' CLI forms."""
+    eff_cwd = cwd or input_file.parent
+    eff_timeout = timeout if timeout is not None else max(ctx.timeout, 30.0)
+    eff_out = out_file or (eff_cwd / f"{input_file.stem}.workflows.yaml")
+
+    def _run_pos() -> Any:
+        return ctx.run_cmd([str(bin_path), str(input_file)], cwd=eff_cwd, timeout=eff_timeout)
+
+    def _run_sub() -> Any:
+        return ctx.run_cmd(
+            [str(bin_path), "transpile", "--input", str(input_file), "--output", str(eff_out)],
+            cwd=eff_cwd,
+            timeout=eff_timeout,
+        )
+
+    if mode == "positional":
+        res = _run_pos()
+        yaml_out = res.stdout
+        return res, yaml_out, "positional"
+    if mode == "subcommand":
+        res = _run_sub()
+        yaml_out = eff_out.read_text(encoding="utf-8") if eff_out.is_file() else res.stdout
+        return res, yaml_out, "subcommand"
+
+    res = _run_pos()
+    if res.returncode == 0:
+        yaml_out = eff_out.read_text(encoding="utf-8") if eff_out.is_file() and not res.stdout.strip() else res.stdout
+        return res, yaml_out, "positional"
+
+    res_sub = _run_sub()
+    yaml_sub = eff_out.read_text(encoding="utf-8") if eff_out.is_file() else res_sub.stdout
+    return res_sub, yaml_sub, "subcommand"
+
 
 def _t1_f28_01(ctx: TestContext) -> None:
     auth = {"Authorization": f"Bearer {_valid_test_oidc_jwt('genai-t1@corp.com')}", "Content-Type": "application/json"}
@@ -766,7 +852,7 @@ def _t1_f28_01(ctx: TestContext) -> None:
         body=json.dumps({"messages": [{"role": "user", "content": [{"text": "Say hello in 3 words."}]}]}),
     )
     ctx.assert_status(r_conv, 200, "Bedrock Converse")
-    cdoc = r_conv.json()
+    cdoc = r_conv.json_dict()
     ctx.assert_json_keys(cdoc, ("output", "usage", "stopReason"), "Bedrock Converse response")
     ctx.assert_json_keys(cdoc["usage"], ("inputTokens", "outputTokens"), "Bedrock Converse usage")
 
@@ -809,7 +895,7 @@ def _t1_f28_02(ctx: TestContext) -> None:
         body=json.dumps({"stateMachineArn": sm_arn, "name": f"exec-{run}", "input": json.dumps({"orderId": run})}),
     )
     ctx.assert_status(r_start, 200, "Step Functions AWSStepFunctions.StartExecution")
-    sdoc = r_start.json()
+    sdoc = r_start.json_dict()
     ctx.assert_json_keys(sdoc, ("executionArn", "startDate"), "StartExecution response")
     exec_arn = sdoc["executionArn"]
 
@@ -821,7 +907,7 @@ def _t1_f28_02(ctx: TestContext) -> None:
         body=json.dumps({"executionArn": exec_arn}),
     )
     ctx.assert_status(r_desc, 200, "Step Functions AmazonStatesService.DescribeExecution")
-    ddoc = r_desc.json()
+    ddoc = r_desc.json_dict()
     ctx.assert_in(ddoc.get("status"), ("RUNNING", "SUCCEEDED"), "DescribeExecution status")
 
     r_hist = ctx.http_request(
@@ -831,7 +917,8 @@ def _t1_f28_02(ctx: TestContext) -> None:
         body=json.dumps({"executionArn": exec_arn}),
     )
     ctx.assert_status(r_hist, 200, "Step Functions AmazonStatesService.GetExecutionHistory")
-    events = r_hist.json().get("events") or []
+    raw_events = r_hist.json_dict().get("events")
+    events = raw_events if isinstance(raw_events, list) else []
     ctx.assert_true(any(isinstance(e, dict) and e.get("type") == "ExecutionStarted" for e in events), "Expected ExecutionStarted in history")
 
 
@@ -874,11 +961,8 @@ def _t1_f28_03(ctx: TestContext) -> None:
         out_file = tmp_path / "order.workflows.yaml"
         asl_file.write_text(json.dumps(asl, indent=2), encoding="utf-8")
 
-        res = ctx.run_cmd([str(bin_path), str(asl_file)], cwd=tmp_path, timeout=max(ctx.timeout, 30.0))
-        if res.returncode != 0:
-            res = ctx.run_cmd([str(bin_path), "transpile", "--input", str(asl_file), "--output", str(out_file)], cwd=tmp_path, timeout=max(ctx.timeout, 30.0))
+        res, yaml_out, _ = run_asl_transpiler(ctx, bin_path, asl_file, out_file=out_file, cwd=tmp_path)
         ctx.assert_exit_code(res, 0, "bridge-asl-transpiler transpile")
-        yaml_out = out_file.read_text(encoding="utf-8") if out_file.is_file() else res.stdout
         for tok in ("main:", "steps:", "switch:", "parallel:", "sys.sleep", "try:", "except:"):
             ctx.assert_in(tok, yaml_out, f"Transpiled Cloud Workflows YAML missing {tok!r}")
         ctx.assert_true(
@@ -906,7 +990,7 @@ def _t1_f28_04(ctx: TestContext) -> None:
         ),
     )
     ctx.assert_status(r_auth, 200, "Cognito InitiateAuth")
-    ar = r_auth.json().get("AuthenticationResult") or {}
+    ar = r_auth.json_dict().get("AuthenticationResult")
     ctx.assert_json_keys(ar, ("IdToken", "AccessToken", "RefreshToken"), "InitiateAuth AuthenticationResult")
 
     r_admin = ctx.http_request(
@@ -916,7 +1000,7 @@ def _t1_f28_04(ctx: TestContext) -> None:
         body=json.dumps({"UserPoolId": pool_id, "Username": username}),
     )
     ctx.assert_status(r_admin, 200, "Cognito AdminGetUser")
-    ctx.assert_json_keys(r_admin.json(), ("Username", "UserAttributes"), "AdminGetUser")
+    ctx.assert_json_keys(r_admin.json_dict(), ("Username", "UserAttributes"), "AdminGetUser")
 
     r_disc = ctx.http_request(
         "GET",
@@ -928,15 +1012,19 @@ def _t1_f28_04(ctx: TestContext) -> None:
             ctx.url("identity-cognito-entra", "/.well-known/openid-configuration", subservice_env="AWS_ENDPOINT_URL_COGNITO_IDP"),
         )
     ctx.assert_status(r_disc, 200, "OIDC discovery document")
-    ctx.assert_json_keys(r_disc.json(), ("issuer", "jwks_uri", "token_endpoint"), "OIDC discovery")
+    ctx.assert_json_keys(r_disc.json_dict(), ("issuer", "jwks_uri", "token_endpoint"), "OIDC discovery")
 
     r_jwks = ctx.http_request(
         "GET",
         ctx.url("identity-cognito-entra", "/jwks.json", subservice_env="AWS_ENDPOINT_URL_COGNITO_IDP"),
     )
     ctx.assert_status(r_jwks, 200, "OIDC /jwks.json")
-    keys = r_jwks.json().get("keys") or []
-    ctx.assert_true(len(keys) >= 1 and bool(keys[0].get("kty")) and bool(keys[0].get("kid")), f"Invalid JWKS keys: {keys!r}")
+    raw_keys = r_jwks.json_dict().get("keys")
+    keys = raw_keys if isinstance(raw_keys, list) else []
+    ctx.assert_true(
+        len(keys) >= 1 and isinstance(keys[0], dict) and bool(keys[0].get("kty")) and bool(keys[0].get("kid")),
+        f"Invalid JWKS keys: {keys!r}",
+    )
 
 
 def _t1_f28_05(ctx: TestContext) -> None:
@@ -964,9 +1052,18 @@ def _t2_f28_01(ctx: TestContext) -> None:
     )
     ctx.assert_status(r_br, (200, 400, 429), "Bedrock Model Armor guardrail block")
     if r_br.status == 200:
-        ctx.assert_eq(r_br.json().get("stopReason"), "guardrail_intervened", "Bedrock 200 block must set stopReason=guardrail_intervened")
+        ctx.assert_eq(r_br.json_dict().get("stopReason"), "guardrail_intervened", "Bedrock 200 block must set stopReason=guardrail_intervened")
     else:
         _assert_no_internal_leak(ctx, r_br, "Bedrock guardrail error")
+        err_doc = r_br.json_dict()
+        err_txt = json.dumps(err_doc).lower()
+        ctx.assert_true(
+            any(
+                tok in err_txt
+                for tok in ("guardrail", "safety", "model armor", "model_armor", "content_filter", "blocked", "throttl", "policy", "validation", "harmful")
+            ),
+            f"Bedrock non-200 guardrail response must contain structured guardrail/safety/throttling indicator: {err_doc!r}",
+        )
 
     r_aoai = ctx.http_request(
         "POST",
@@ -975,7 +1072,8 @@ def _t2_f28_01(ctx: TestContext) -> None:
         body=json.dumps({"messages": [{"role": "user", "content": injection}]}),
     )
     ctx.assert_status(r_aoai, 400, "Azure OpenAI Model Armor block must return 400")
-    err = r_aoai.json().get("error") or {}
+    raw_err = r_aoai.json_dict().get("error")
+    err = raw_err if isinstance(raw_err, dict) else {}
     code = str(err.get("code", ""))
     ctx.assert_true(
         code in ("content_filter", "ResponsibleAIPolicyViolation") or "jailbreak" in r_aoai.text().lower(),
@@ -984,21 +1082,36 @@ def _t2_f28_01(ctx: TestContext) -> None:
 
 
 def _t2_f28_02(ctx: TestContext) -> None:
-    # (a) First resolve transpiler binary (0 false positives!) and verify rejection of invalid ASL
+    # (a) Resolve transpiler binary, detect active CLI mode via valid Pass probe, and verify invalid ASL/JSON rejection
     with tempfile.TemporaryDirectory(prefix="e2e-asl-neg-") as tmp:
         tmp_path = Path(tmp)
         bin_path = _resolve_asl_transpiler_binary(ctx, tmp_path)
+
+        probe_asl = tmp_path / "probe_valid.asl.json"
+        probe_asl.write_text(json.dumps({"StartAt": "Ok", "States": {"Ok": {"Type": "Pass", "End": True}}}), encoding="utf-8")
+        r_probe, _, cli_mode = run_asl_transpiler(ctx, bin_path, probe_asl, out_file=tmp_path / "probe.yaml", cwd=tmp_path, timeout=max(ctx.timeout, 20.0))
+        ctx.assert_exit_code(r_probe, 0, "Transpiler must accept minimal valid Pass ASL before negative checks")
+
+        bad_usage_re = re.compile(r"unknown\s+(?:sub)?command|unrecognized\s+arguments?", re.IGNORECASE)
+        val_err_re = re.compile(r"invalid|unsupported|unknown\s+state|parse|json|syntax|unmarshal|decode|state|asl|error|unexpected", re.IGNORECASE)
+
         bad_state = tmp_path / "bad_state.asl.json"
         bad_state.write_text(json.dumps({"StartAt": "X", "States": {"X": {"Type": "BogusUnsupportedState", "End": True}}}), encoding="utf-8")
-        r1 = ctx.run_cmd([str(bin_path), str(bad_state)], cwd=tmp_path, timeout=max(ctx.timeout, 20.0))
+        r1, _, _ = run_asl_transpiler(ctx, bin_path, bad_state, out_file=tmp_path / "bad_state.yaml", cwd=tmp_path, mode=cli_mode, timeout=max(ctx.timeout, 20.0))
+        out1 = r1.stdout + "\n" + r1.stderr
         ctx.assert_ne(r1.returncode, 0, "Transpiler must reject unsupported ASL state type")
-        ctx.assert_not_in("panic:", r1.stdout + r1.stderr, "Transpiler must not panic on bad ASL")
+        ctx.assert_not_in("panic:", out1, "Transpiler must not panic on bad ASL")
+        ctx.assert_false(bool(bad_usage_re.search(out1)), f"Transpiler failed with CLI usage error instead of ASL validation: {out1[:300]!r}")
+        ctx.assert_true(bool(val_err_re.search(out1)), f"Transpiler stderr/stdout missing ASL state validation diagnostic: {out1[:300]!r}")
 
         bad_json = tmp_path / "bad.asl.json"
         bad_json.write_text("{not-valid-json", encoding="utf-8")
-        r2 = ctx.run_cmd([str(bin_path), str(bad_json)], cwd=tmp_path, timeout=max(ctx.timeout, 20.0))
+        r2, _, _ = run_asl_transpiler(ctx, bin_path, bad_json, out_file=tmp_path / "bad_json.yaml", cwd=tmp_path, mode=cli_mode, timeout=max(ctx.timeout, 20.0))
+        out2 = r2.stdout + "\n" + r2.stderr
         ctx.assert_ne(r2.returncode, 0, "Transpiler must reject malformed JSON")
-        ctx.assert_not_in("panic:", r2.stdout + r2.stderr, "Transpiler must not panic on bad JSON")
+        ctx.assert_not_in("panic:", out2, "Transpiler must not panic on bad JSON")
+        ctx.assert_false(bool(bad_usage_re.search(out2)), f"Transpiler failed with CLI usage error instead of JSON parse error: {out2[:300]!r}")
+        ctx.assert_true(bool(val_err_re.search(out2)), f"Transpiler stderr/stdout missing JSON parse diagnostic: {out2[:300]!r}")
 
     # (b) Step Functions duplicate execution name & malformed input JSON
     run = _run_id()
@@ -1019,7 +1132,7 @@ def _t2_f28_02(ctx: TestContext) -> None:
         body=json.dumps({"stateMachineArn": sm_arn, "name": dup_name, "input": '{"v":2}'}),
     )
     ctx.assert_status(r_dup, 400, "Duplicate StartExecution with different input must return 400")
-    ctx.assert_in("ExecutionAlreadyExists", str(r_dup.json().get("__type", "")), "ExecutionAlreadyExists")
+    ctx.assert_in("ExecutionAlreadyExists", str(r_dup.json_dict().get("__type", "")), "ExecutionAlreadyExists")
 
     r_bad_in = ctx.http_request(
         "POST",
@@ -1028,7 +1141,7 @@ def _t2_f28_02(ctx: TestContext) -> None:
         body=json.dumps({"stateMachineArn": sm_arn, "name": f"badin-{run}", "input": "{bad"}),
     )
     ctx.assert_status(r_bad_in, 400, "Invalid JSON input must return 400")
-    ctx.assert_in("InvalidExecutionInput", str(r_bad_in.json().get("__type", "")), "InvalidExecutionInput")
+    ctx.assert_in("InvalidExecutionInput", str(r_bad_in.json_dict().get("__type", "")), "InvalidExecutionInput")
 
 
 def _t2_f28_03(ctx: TestContext) -> None:
@@ -1041,8 +1154,9 @@ def _t2_f28_03(ctx: TestContext) -> None:
         body=json.dumps({"uid": f"overflow-{_run_id()}", "customClaims": {"cognito:groups": big_groups}}),
     )
     ctx.assert_status(r, 200, "Blocking Function claims_overflow must return 200 (never 500)")
-    doc = r.json()
-    claims = doc.get("customClaims") or doc.get("sessionClaims") or doc
+    doc = r.json_dict()
+    raw_claims = doc.get("customClaims") or doc.get("sessionClaims") or doc
+    claims: dict[str, Any] = raw_claims if isinstance(raw_claims, dict) else {}
     if isinstance(doc.get("idToken"), str):
         claims = _decode_jwt_payload(ctx, doc["idToken"], "Overflow JWT")
     ctx.assert_true(claims.get("claims_overflow") is True, f"Expected claims_overflow=True when >1000B, got {claims!r}")
@@ -1064,7 +1178,7 @@ def _t2_f28_04(ctx: TestContext) -> None:
         ),
     )
     ctx.assert_status(r_bad_pw, 400, "Wrong password must return 400")
-    ctx.assert_in("NotAuthorizedException", str(r_bad_pw.json().get("__type", "")), "Wrong password NotAuthorizedException")
+    ctx.assert_in("NotAuthorizedException", str(r_bad_pw.json_dict().get("__type", "")), "Wrong password NotAuthorizedException")
 
     r_bad_tok = ctx.http_request(
         "POST",
@@ -1073,7 +1187,7 @@ def _t2_f28_04(ctx: TestContext) -> None:
         body=json.dumps({"AccessToken": "bad.jwt.sig"}),
     )
     ctx.assert_status(r_bad_tok, 400, "Forged AccessToken on GetUser must return 400")
-    ctx.assert_in("NotAuthorizedException", str(r_bad_tok.json().get("__type", "")), "Forged AccessToken NotAuthorizedException")
+    ctx.assert_in("NotAuthorizedException", str(r_bad_tok.json_dict().get("__type", "")), "Forged AccessToken NotAuthorizedException")
 
     r_ui = ctx.http_request(
         "GET",

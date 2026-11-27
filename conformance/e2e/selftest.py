@@ -30,6 +30,7 @@ sys.dont_write_bytecode = True
 
 from . import wire
 from .framework import (
+    HttpResponse,
     Runner,
     TargetConfig,
     TestCase,
@@ -1445,6 +1446,24 @@ def _st_loopback_contract(ctx: TestContext) -> None:
                 finally:
                     v6_server.shutdown()
                     v6_server.server_close()
+
+        # HttpResponse.json_dict() unit checks: accepts dict, rejects list/null/primitives/invalid JSON with AssertionError
+        ok_resp = HttpResponse(200, {}, [], b'{"k":"v"}', 1.0)
+        ctx.assert_eq(ok_resp.json_dict(), {"k": "v"}, "HttpResponse.json_dict() valid dict")
+        for bad_label, bad_body in (
+            ("list", b"[1, 2, 3]"),
+            ("null", b"null"),
+            ("string", b'"hello"'),
+            ("number", b"42"),
+            ("invalid_json", b"{not-json"),
+        ):
+            bad_resp = HttpResponse(200, {}, [], bad_body, 1.0)
+            raised_assert = False
+            try:
+                bad_resp.json_dict()
+            except AssertionError:
+                raised_assert = True
+            ctx.assert_true(raised_assert, f"HttpResponse.json_dict() must raise AssertionError on {bad_label}")
     finally:
         server.shutdown()
         server.server_close()

@@ -10,6 +10,7 @@ Pure Python 3.12 stdlib; zero internal Go imports; zero dummy/mock passes.
 from __future__ import annotations
 
 import base64
+import binascii
 import datetime
 import hashlib
 import json
@@ -28,6 +29,7 @@ sys.dont_write_bytecode = True
 
 from .. import wire
 from ..framework import HttpResponse, TestCase, TestContext
+from .wave4_ga_tier2 import run_asl_transpiler
 
 
 # ---------------------------------------------------------------------------
@@ -73,6 +75,43 @@ def _xml_text(xml_bytes: bytes, local_name: str, label: str = "XML") -> str | No
         if tag == local_name and el.text is not None:
             return el.text.strip()
     return None
+
+
+def _as_dict(val: Any) -> dict[str, Any]:
+    return val if isinstance(val, dict) else {}
+
+
+def _as_list(val: Any) -> list[Any]:
+    return val if isinstance(val, list) else []
+
+
+def _safe_cbor_decode(ctx: TestContext, raw: bytes, label: str) -> Any:
+    try:
+        return wire.cbor_decode(raw)
+    except (ValueError, TypeError) as exc:
+        ctx.fail(f"{label}: CBOR decode error: {exc}; raw={raw[:160]!r}")
+        raise AssertionError("unreachable")
+
+
+def _safe_eventstream_decode(ctx: TestContext, raw: bytes, label: str) -> list[tuple[dict[str, Any], bytes]]:
+    try:
+        return wire.eventstream_decode(raw)
+    except (ValueError, TypeError) as exc:
+        ctx.fail(f"{label}: EventStream decode error: {exc}")
+        raise AssertionError("unreachable")
+
+
+def _safe_b64_decode(ctx: TestContext, raw: Any, label: str) -> bytes:
+    if isinstance(raw, bytes):
+        return raw
+    if not isinstance(raw, str):
+        ctx.fail(f"{label}: expected base64 str/bytes, got {type(raw).__name__}")
+        raise AssertionError("unreachable")
+    try:
+        return base64.b64decode(raw)
+    except (ValueError, TypeError, binascii.Error) as exc:
+        ctx.fail(f"{label}: invalid base64: {exc}")
+        raise AssertionError("unreachable")
 
 
 def _verify_cohort_entry(ctx: TestContext, cohort_id: str, expected_bridges: set[str]) -> dict[str, Any]:
@@ -167,7 +206,7 @@ def _lambda_roundtrip(
             r_n = ctx.http_request("GET", rt_url, timeout=ctx.timeout)
             ctx.assert_status(r_n, 200, "Lambda /invocation/next")
             req_id = ctx.assert_header(r_n, "lambda-runtime-aws-request-id")
-            ev = r_n.json() if r_n.body.strip() else {}
+            ev = r_n.json_dict() if r_n.body.strip() else {}
             captured.append(ev)
             mode, body = handler_fn(r_n.headers, ev)
             r_p = ctx.http_request(
@@ -183,14 +222,23 @@ def _lambda_roundtrip(
 
     th = threading.Thread(target=_w, daemon=True)
     th.start()
+    resp: HttpResponse | None = None
+    ingress_err: BaseException | None = None
     try:
         resp = ingress_fn()
+    except BaseException as exc:  # noqa: BLE001
+        ingress_err = exc
     finally:
         th.join(timeout=max(ctx.timeout, 2.0))
     if errs:
         if isinstance(errs[0], AssertionError):
             raise errs[0]
         ctx.fail(f"Lambda worker error: {errs[0]}")
+    if ingress_err is not None:
+        if isinstance(ingress_err, AssertionError):
+            raise ingress_err
+        ctx.fail(f"Lambda ingress error: {ingress_err}")
+    assert resp is not None
     ctx.assert_true(len(captured) == 1, "Expected 1 Lambda invocation")
     return resp, captured[0]
 
@@ -324,7 +372,7 @@ def _t4_01(ctx: TestContext) -> None:
         body=json.dumps({"QueueUrl": q_url, "MessageBody": f"c01-{run}"}),
     )
     ctx.assert_status(r_sqs, 200, "C-01 SQS SendMessage")
-    ctx.assert_eq(r_sqs.json().get("MD5OfMessageBody"), wire.sqs_md5_body(f"c01-{run}"), "C-01 SQS MD5")
+    ctx.assert_eq(r_sqs.json_dict().get("MD5OfMessageBody"), wire.sqs_md5_body(f"c01-{run}"), "C-01 SQS MD5")
     ctx.assert_in(subj, _mockgcp_audit_text(ctx), "C-01 L1/L4 federated principal attribution")
 
 
@@ -369,7 +417,18 @@ def _t4_02(ctx: TestContext) -> None:
     ctx.assert_ddb_crc32(r_id2)
     ctx.assert_in("ConditionalCheckFailedException", r_id2.text(), "C-02 Duplicate idempotency key")
 
-    # Kinesis record + Lambda shim batchItemFailures
+    # SQS enqueue via aws-sqs-sns (:8083) + Kinesis record + Lambda shim batchItemFailures
+    q_url = ctx.url("aws-sqs-sns", f"/000000000000/{ctx.env.get('E2E_SQS_QUEUE', 'e2e-orders')}")
+    sqs_body = f"c02-{run}"
+    r_sqs = ctx.http_request(
+        "POST",
+        ctx.url("aws-sqs-sns", "/"),
+        headers={"Content-Type": "application/x-amz-json-1.0", "X-Amz-Target": "AmazonSQS.SendMessage", "X-Amzn-Query-Mode": "true"},
+        body=json.dumps({"QueueUrl": q_url, "MessageBody": sqs_body}),
+    )
+    ctx.assert_status(r_sqs, 200, "C-02 SQS SendMessage")
+    ctx.assert_eq(r_sqs.json_dict().get("MD5OfMessageBody"), wire.sqs_md5_body(sqs_body), "C-02 SQS MD5")
+
     r_kin = ctx.http_request(
         "POST",
         ctx.url("aws-kinesis", "/"),
@@ -460,7 +519,9 @@ def _t4_04(ctx: TestContext) -> None:
         body=json.dumps({"KeyId": ctx.env.get("E2E_KMS_KEY_ID", "alias/e2e-sym-key"), "Plaintext": base64.b64encode(b"c04-data").decode("ascii"), "EncryptionContext": {"pipeline": "c04"}}),
     )
     ctx.verify_golden_headers(r_enc, "aws", "kms.Encrypt.200")
-    ct_bytes = base64.b64decode(r_enc.json()["CiphertextBlob"])
+    enc_doc = r_enc.json_dict()
+    ctx.assert_json_keys(enc_doc, ("CiphertextBlob",), "C-04 KMS Encrypt")
+    ct_bytes = _safe_b64_decode(ctx, enc_doc["CiphertextBlob"], "C-04 KMS CiphertextBlob")
 
     key = f"c04/upload {run}.enc"
     framed = wire.encode_aws_chunked(ct_bytes, chunk_size=64, mode=wire.AWS_CHUNKED_UNSIGNED_TRAILER, trailers={"x-amz-checksum-crc32c": wire.s3_crc32c_b64(ct_bytes)})
@@ -491,7 +552,8 @@ def _t4_04(ctx: TestContext) -> None:
         lambda _h, _e: ("response", b"{}"),
     )
     ctx.assert_status(r_shim, 200, "C-04 Lambda shim S3 event")
-    enc_k = ((ev.get("Records") or [{}])[0].get("s3") or {}).get("object", {}).get("key", "")
+    ev_recs = _as_list(_as_dict(ev).get("Records"))
+    enc_k = str(_as_dict(_as_dict(_as_dict(ev_recs[0] if ev_recs else {}).get("s3")).get("object")).get("key", ""))
     ctx.assert_eq(urllib.parse.unquote_plus(enc_k), key, "C-04 URL-decoded space-containing S3 key")
 
     r_ddb = ctx.http_request(
@@ -501,6 +563,18 @@ def _t4_04(ctx: TestContext) -> None:
         body=json.dumps({"TableName": _ddb_table(ctx), "Item": {"PK": {"S": f"c04-{run}"}, "SK": {"S": "dedupe"}, "GSI1PK": {"S": f"key-{run}"}}}),
     )
     ctx.assert_status(r_ddb, 200, "C-04 DynamoDB dedupe lock")
+
+    # SQS fan-out via aws-sqs-sns (:8083)
+    q_url = ctx.url("aws-sqs-sns", f"/000000000000/{ctx.env.get('E2E_SQS_QUEUE', 'e2e-orders')}")
+    fanout_body = json.dumps({"cohort": "C-04", "key": key, "run": run})
+    r_sqs = ctx.http_request(
+        "POST",
+        ctx.url("aws-sqs-sns", "/"),
+        headers={"Content-Type": "application/x-amz-json-1.0", "X-Amz-Target": "AmazonSQS.SendMessage", "X-Amzn-Query-Mode": "true"},
+        body=json.dumps({"QueueUrl": q_url, "MessageBody": fanout_body}),
+    )
+    ctx.assert_status(r_sqs, 200, "C-04 SQS fan-out SendMessage")
+    ctx.assert_eq(r_sqs.json_dict().get("MD5OfMessageBody"), wire.sqs_md5_body(fanout_body), "C-04 SQS fan-out MD5")
 
 
 def _t4_05(ctx: TestContext) -> None:
@@ -524,8 +598,12 @@ def _t4_05(ctx: TestContext) -> None:
         body=wire.cbor_encode({"StreamName": stream, "Records": [{"PartitionKey": pk, "Data": kpl}]}),
     )
     ctx.assert_status(r_pr, 200, "C-05 Kinesis CBOR PutRecords KPL")
-    pdoc = wire.cbor_decode(r_pr.body)
-    rec0 = (pdoc.get("Records") or [{}])[0]
+    pdoc = _safe_cbor_decode(ctx, r_pr.body, "C-05 Kinesis CBOR PutRecords")
+    ctx.assert_true(isinstance(pdoc, dict), f"C-05 Kinesis CBOR PutRecords must be map, got {pdoc!r}")
+    recs = _as_list(pdoc.get("Records"))
+    ctx.assert_true(len(recs) >= 1, f"C-05 Kinesis CBOR PutRecords missing Records: {pdoc!r}")
+    rec0 = recs[0]
+    ctx.assert_json_keys(rec0, ("ShardId", "SequenceNumber"), "C-05 Kinesis CBOR PutRecords[0]")
     shard_id, seq = rec0["ShardId"], rec0["SequenceNumber"]
 
     r_ddb = ctx.http_request(
@@ -669,13 +747,14 @@ def _t4_09(ctx: TestContext) -> None:
     sent_path = f"/kv/c09:sentinel:{run}?api-version=1.0"
     r_p1 = ctx.http_request("PUT", ctx.url("secrets-config-kms", sent_path, subservice_env="AZURE_APPCONFIG_ENDPOINT"), headers={**auth, "Content-Type": "application/vnd.microsoft.appconfig.kv+json"}, body=json.dumps({"value": "1"}))
     ctx.assert_status(r_p1, 200, "C-09 App Config sentinel v1")
-    etag1 = r_p1.json().get("etag") or r_p1.header("etag") or ""
+    etag1 = r_p1.json_dict().get("etag") or r_p1.header("etag") or ""
+    ctx.assert_true(isinstance(etag1, str) and bool(etag1), "C-09 App Config sentinel v1 missing etag")
 
     r_p2 = ctx.http_request("PUT", ctx.url("secrets-config-kms", sent_path, subservice_env="AZURE_APPCONFIG_ENDPOINT"), headers={**auth, "Content-Type": "application/vnd.microsoft.appconfig.kv+json"}, body=json.dumps({"value": "2"}))
     ctx.assert_status(r_p2, 200, "C-09 App Config sentinel v2")
     r_ref = ctx.http_request("GET", ctx.url("secrets-config-kms", sent_path, subservice_env="AZURE_APPCONFIG_ENDPOINT"), headers={**auth, "If-None-Match": etag1 if etag1.startswith('"') else f'"{etag1}"'})
     ctx.assert_status(r_ref, 200, "C-09 Mutated sentinel returns 200 (not 304)")
-    ctx.assert_eq(r_ref.json().get("value"), "2", "C-09 Refreshed value")
+    ctx.assert_eq(r_ref.json_dict().get("value"), "2", "C-09 Refreshed value")
 
     r_eg = ctx.http_request(
         "POST",
@@ -699,9 +778,19 @@ def _t4_10(ctx: TestContext) -> None:
         body=json.dumps([{"id": f"c10-{run}", "eventType": "Microsoft.EventGrid.SubscriptionValidationEvent", "subject": "", "eventTime": _iso_utc(), "data": {"validationCode": code}, "dataVersion": "1.0"}]),
     )
     ctx.assert_status(r_wh, 200, "C-10 Azure Functions shim Event Grid validation")
-    ctx.assert_eq(r_wh.json().get("validationResponse"), code, "C-10 validationResponse")
+    ctx.assert_eq(r_wh.json_dict().get("validationResponse"), code, "C-10 validationResponse")
 
     auth = {"Authorization": f"Bearer {_valid_jwt(f'c10-{run}@corp.com')}"}
+    # Publish live event through azure-eventgrid (:8086)
+    r_eg = ctx.http_request(
+        "POST",
+        ctx.url("azure-eventgrid", f"/topics/{ctx.env.get('E2E_EG_TOPIC', 'orders-topic')}/api/events?api-version=2018-01-01"),
+        headers={**auth, "Content-Type": "application/json"},
+        body=json.dumps([{"id": f"c10-eg-{run}", "subject": f"/c10/{run}", "eventType": "Acme.Functions.Trigger", "eventTime": _iso_utc(), "data": {"run": run}, "dataVersion": "1.0"}]),
+    )
+    ctx.assert_status(r_eg, 200, "C-10 Event Grid publish")
+    ctx.assert_header(r_eg, "x-ms-request-id")
+
     r_eh = ctx.http_request(
         "POST",
         ctx.url("azure-eventhubs", f"/{ctx.env.get('E2E_EVENTHUB_NAME', 'e2e-eh')}/messages?api-version=2014-01"),
@@ -752,7 +841,8 @@ def _t4_11(ctx: TestContext) -> None:
         body=json.dumps({"input": "cloud migration notes", "dimensions": 1536}),
     )
     ctx.assert_status(r_emb, 200, "T4-11 Azure OpenAI embeddings")
-    vec = ((r_emb.json().get("data") or [{}])[0]).get("embedding") or []
+    emb_data = _as_list(r_emb.json_dict().get("data"))
+    vec = _as_list(_as_dict(emb_data[0] if emb_data else {}).get("embedding"))
     ctx.assert_true(len(vec) > 0, "T4-11 Embedding vector must be non-empty")
 
     r_es = ctx.http_request(
@@ -762,7 +852,7 @@ def _t4_11(ctx: TestContext) -> None:
         body=json.dumps({"messages": [{"role": "user", "content": [{"text": "Summarize"}]}]}),
     )
     ctx.assert_status(r_es, 200, "T4-11 Bedrock converse-stream")
-    ctx.assert_true(len(wire.eventstream_decode(r_es.body)) >= 1, "T4-11 Binary EventStream frames")
+    ctx.assert_true(len(_safe_eventstream_decode(ctx, r_es.body, "T4-11 Bedrock EventStream")) >= 1, "T4-11 Binary EventStream frames")
 
     r_sse = ctx.http_request(
         "POST",
@@ -815,11 +905,12 @@ def _t4_12(ctx: TestContext) -> None:
             tmp_path,
         )
         asl_file = tmp_path / "saga.asl.json"
+        out_file = tmp_path / "saga.workflows.yaml"
         asl_file.write_text(json.dumps(saga_asl), encoding="utf-8")
-        r_tr = ctx.run_cmd([str(tr_bin), str(asl_file)], cwd=tmp_path, timeout=max(ctx.timeout, 30.0))
+        r_tr, yaml_out, _ = run_asl_transpiler(ctx, tr_bin, asl_file, out_file=out_file, cwd=tmp_path)
         ctx.assert_exit_code(r_tr, 0, "T4-12 bridge-asl-transpiler saga")
         for tok in ("switch:", "try:", "except:"):
-            ctx.assert_in(tok, r_tr.stdout, f"T4-12 Cloud Workflows YAML missing {tok!r}")
+            ctx.assert_in(tok, yaml_out, f"T4-12 Cloud Workflows YAML missing {tok!r}")
 
     # Seed order in DynamoDB & execute Step Functions saga + SendTaskSuccess
     r_ddb = ctx.http_request(
@@ -838,8 +929,10 @@ def _t4_12(ctx: TestContext) -> None:
         body=json.dumps({"stateMachineArn": sm_arn, "name": f"saga-{run}", "input": json.dumps({"orderId": run})}),
     )
     ctx.assert_status(r_st, 200, "T4-12 AWSStepFunctions.StartExecution")
-    exec_arn = r_st.json()["executionArn"]
-    task_tok = r_st.json().get("taskToken") or base64.urlsafe_b64encode(exec_arn.encode("utf-8")).decode("ascii")
+    st_doc = r_st.json_dict()
+    ctx.assert_json_keys(st_doc, ("executionArn",), "T4-12 AWSStepFunctions.StartExecution")
+    exec_arn = str(st_doc["executionArn"])
+    task_tok = st_doc.get("taskToken") or base64.urlsafe_b64encode(exec_arn.encode("utf-8")).decode("ascii")
 
     r_cb = ctx.http_request(
         "POST",
@@ -856,7 +949,7 @@ def _t4_12(ctx: TestContext) -> None:
         body=json.dumps({"executionArn": exec_arn}),
     )
     ctx.assert_status(r_desc, 200, "T4-12 AmazonStatesService.DescribeExecution")
-    ctx.assert_eq(r_desc.json().get("status"), "SUCCEEDED", "T4-12 Saga SUCCEEDED")
+    ctx.assert_eq(r_desc.json_dict().get("status"), "SUCCEEDED", "T4-12 Saga SUCCEEDED")
 
 
 def _t4_13(ctx: TestContext) -> None:
@@ -864,7 +957,7 @@ def _t4_13(ctx: TestContext) -> None:
     pool_id = ctx.env.get("E2E_COGNITO_POOL_ID", "us-east-1_E2EPool01")
     r_d1 = ctx.http_request("GET", ctx.url("identity-cognito-entra", f"/{pool_id}/.well-known/openid-configuration", subservice_env="AWS_ENDPOINT_URL_COGNITO_IDP"))
     ctx.assert_status(r_d1, 200, "T4-13 Cognito OIDC discovery")
-    ctx.assert_json_keys(r_d1.json(), ("jwks_uri", "token_endpoint"), "T4-13 Cognito OIDC keys")
+    ctx.assert_json_keys(r_d1.json_dict(), ("jwks_uri", "token_endpoint"), "T4-13 Cognito OIDC keys")
 
     r_d2 = ctx.http_request("GET", ctx.url("identity-cognito-entra", "/contoso.onmicrosoft.com/B2C_1_susi/v2.0/.well-known/openid-configuration", subservice_env="AWS_ENDPOINT_URL_COGNITO_IDP"))
     ctx.assert_status(r_d2, 200, "T4-13 Entra B2C OIDC discovery")
@@ -877,11 +970,12 @@ def _t4_13(ctx: TestContext) -> None:
         body=json.dumps({"uid": f"saas-{run}", "tid": "tenant-saas", "customClaims": {"roles": big_roles}}),
     )
     ctx.assert_status(r_ov, 200, "T4-13 Blocking Function claims_overflow")
-    claims = r_ov.json().get("customClaims") or r_ov.json().get("sessionClaims") or r_ov.json()
+    ov_doc = r_ov.json_dict()
+    claims = _as_dict(ov_doc.get("customClaims") or ov_doc.get("sessionClaims") or ov_doc)
     ctx.assert_true(claims.get("claims_overflow") is True, "T4-13 claims_overflow must be True")
     ctx.assert_true(len(json.dumps(claims, separators=(",", ":")).encode("utf-8")) <= 1000, "T4-13 <= 1000B ceiling")
 
-    tok = r_ov.json().get("idToken") or _valid_jwt(f"saas-{run}")
+    tok = ov_doc.get("idToken") or _valid_jwt(f"saas-{run}")
     r_cos = ctx.http_request(
         "POST",
         ctx.url("azure-cosmos-nosql", f"/dbs/{_cosmos_db(ctx)}/colls/{_cosmos_coll(ctx)}/docs"),

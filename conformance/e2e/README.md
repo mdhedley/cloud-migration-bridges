@@ -32,7 +32,7 @@ Core harness entrypoints: [run_e2e.py](run_e2e.py), [framework.py](framework.py)
 
 ## Canonical Ports & Environment Overrides
 
-Default host is `127.0.0.1` (override with `E2E_TARGET_HOST`; supports IPv4, hostnames, and IPv6 such as `::1`). Individual service URLs can be overridden via standard cloud SDK environment variables or `--target slug=url` / `--tcp-target slug=host:port`:
+Default host is `127.0.0.1` (override with `E2E_TARGET_HOST`; supports IPv4, hostnames, and IPv6 such as `::1`). Individual service URLs can be overridden on the CLI via standard cloud SDK environment variables below, or programmatically via `TargetConfig(overrides=..., tcp_overrides=...)`:
 
 | Target Slug | Default Port | Environment Override(s) |
 | :--- | :---: | :--- |

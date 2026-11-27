@@ -372,8 +372,7 @@ def _assert_aws_json11_error(
     ctx.assert_status(resp, expected_status, label)
     ctx.assert_header(resp, "content-type", contains="application/x-amz-json-1.1")
     ctx.assert_header(resp, "x-amzn-requestid")
-    doc = resp.json()
-    ctx.assert_true(isinstance(doc, dict), f"{label}: expected JSON object")
+    doc = resp.json_dict()
     err_type = str(doc.get("__type", ""))
     ctx.assert_true(
         err_type.endswith(expected_suffix),
@@ -1726,7 +1725,7 @@ def _t1_f19_01(ctx: TestContext) -> None:
         )
         if r_cr.status == 200:
             ctx.verify_golden_headers(r_cr, "aws", "secretsmanager.CreateSecret.200")
-            ctx.assert_json_keys(r_cr.json(), ("ARN", "Name", "VersionId"), "CreateSecret")
+            ctx.assert_json_keys(r_cr.json_dict(), ("ARN", "Name", "VersionId"), "CreateSecret")
             created = True
         elif r_cr.status in (400, 403) and "AccessDeniedException" in r_cr.text():
             sid = _sm_secret(ctx)
@@ -1743,7 +1742,7 @@ def _t1_f19_01(ctx: TestContext) -> None:
             subservice_env="AWS_ENDPOINT_URL_SECRETS_MANAGER",
         )
         ctx.assert_status(r_p1, 200, "PutSecretValue v1")
-        d1 = r_p1.json()
+        d1 = r_p1.json_dict()
         ctx.assert_json_keys(d1, ("ARN", "Name", "VersionId"), "PutSecretValue v1")
 
         r_p2 = _aws_json11(
@@ -1753,7 +1752,7 @@ def _t1_f19_01(ctx: TestContext) -> None:
             subservice_env="AWS_ENDPOINT_URL_SECRETS_MANAGER",
         )
         ctx.assert_status(r_p2, 200, "PutSecretValue v2")
-        d2 = r_p2.json()
+        d2 = r_p2.json_dict()
         ctx.assert_json_keys(d2, ("ARN", "Name", "VersionId"), "PutSecretValue v2")
         ctx.assert_ne(d2["VersionId"], d1["VersionId"], "Distinct VersionId after rotation")
 
@@ -1764,10 +1763,12 @@ def _t1_f19_01(ctx: TestContext) -> None:
             subservice_env="AWS_ENDPOINT_URL_SECRETS_MANAGER",
         )
         ctx.verify_golden_headers(r_cur, "aws", "secretsmanager.GetSecretValue.200")
-        cur = r_cur.json()
+        cur = r_cur.json_dict()
         ctx.assert_json_keys(cur, ("ARN", "Name", "SecretString", "VersionId", "VersionStages"), "GetSecretValue AWSCURRENT")
         ctx.assert_eq(cur["SecretString"], v2_val, "AWSCURRENT value")
-        ctx.assert_in("AWSCURRENT", cur["VersionStages"], "AWSCURRENT stage")
+        stages = cur["VersionStages"]
+        ctx.assert_true(isinstance(stages, list), f"VersionStages must be list, got {type(stages).__name__}")
+        ctx.assert_in("AWSCURRENT", stages, "AWSCURRENT stage")
 
         r_prev = _aws_json11(
             ctx,
@@ -1776,7 +1777,7 @@ def _t1_f19_01(ctx: TestContext) -> None:
             subservice_env="AWS_ENDPOINT_URL_SECRETS_MANAGER",
         )
         ctx.assert_status(r_prev, 200, "GetSecretValue AWSPREVIOUS")
-        ctx.assert_eq(r_prev.json().get("SecretString"), v1_val, "AWSPREVIOUS value")
+        ctx.assert_eq(r_prev.json_dict().get("SecretString"), v1_val, "AWSPREVIOUS value")
 
         r_desc = _aws_json11(
             ctx,
@@ -1785,10 +1786,10 @@ def _t1_f19_01(ctx: TestContext) -> None:
             subservice_env="AWS_ENDPOINT_URL_SECRETS_MANAGER",
         )
         ctx.assert_status(r_desc, 200, "DescribeSecret")
-        desc = r_desc.json()
+        desc = r_desc.json_dict()
         ctx.assert_json_keys(desc, ("ARN", "Name", "VersionIdsToStages"), "DescribeSecret")
         ctx.assert_eq(desc["Name"], sid, "DescribeSecret preserves hierarchical '/' name")
-    finally:
+
         if created:
             r_del = _aws_json11(
                 ctx,
@@ -1797,6 +1798,17 @@ def _t1_f19_01(ctx: TestContext) -> None:
                 subservice_env="AWS_ENDPOINT_URL_SECRETS_MANAGER",
             )
             ctx.verify_golden_headers(r_del, "aws", "secretsmanager.DeleteSecret.200")
+            created = False
+    finally:
+        if created:
+            _safe_cleanup(
+                lambda: _aws_json11(
+                    ctx,
+                    "secretsmanager.DeleteSecret",
+                    {"SecretId": sid, "ForceDeleteWithoutRecovery": True},
+                    subservice_env="AWS_ENDPOINT_URL_SECRETS_MANAGER",
+                )
+            )
 
 
 def _t1_f19_02(ctx: TestContext) -> None:
@@ -1806,6 +1818,7 @@ def _t1_f19_02(ctx: TestContext) -> None:
     p_subs = f"{base}/subnets"
     p_pass = f"{base}/sub/db-pass"
     secret_val = f"s3cr3t-{run}"
+    remaining = [p_host, p_subs, p_pass]
     try:
         r_p1 = _aws_json11(
             ctx,
@@ -1814,7 +1827,7 @@ def _t1_f19_02(ctx: TestContext) -> None:
             subservice_env="AWS_ENDPOINT_URL_SSM",
         )
         ctx.verify_golden_headers(r_p1, "aws", "ssm.PutParameter.200")
-        ctx.assert_json_keys(r_p1.json(), ("Version",), "PutParameter String")
+        ctx.assert_json_keys(r_p1.json_dict(), ("Version",), "PutParameter String")
 
         r_p2 = _aws_json11(
             ctx,
@@ -1839,7 +1852,7 @@ def _t1_f19_02(ctx: TestContext) -> None:
             subservice_env="AWS_ENDPOINT_URL_SSM",
         )
         ctx.verify_golden_headers(r_g1, "aws", "ssm.GetParameter.200")
-        param1 = r_g1.json().get("Parameter") or {}
+        param1 = r_g1.json_dict().get("Parameter")
         ctx.assert_json_keys(param1, ("Name", "Type", "Value"), "GetParameter decrypted")
         ctx.assert_eq(param1["Name"], p_pass, "Parameter.Name")
         ctx.assert_eq(param1["Type"], "SecureString", "Parameter.Type")
@@ -1852,7 +1865,8 @@ def _t1_f19_02(ctx: TestContext) -> None:
             subservice_env="AWS_ENDPOINT_URL_SSM",
         )
         ctx.assert_status(r_g2, 200, "GetParameter WithDecryption=False")
-        param2 = r_g2.json().get("Parameter") or {}
+        param2 = r_g2.json_dict().get("Parameter")
+        ctx.assert_true(isinstance(param2, dict), "GetParameter WithDecryption=False Parameter must be dict")
         ctx.assert_ne(param2.get("Value"), secret_val, "SecureString with WithDecryption=False must not return plaintext")
 
         r_flat = _aws_json11(
@@ -1862,7 +1876,9 @@ def _t1_f19_02(ctx: TestContext) -> None:
             subservice_env="AWS_ENDPOINT_URL_SSM",
         )
         ctx.assert_status(r_flat, 200, "GetParametersByPath Recursive=False")
-        flat_names = {p.get("Name") for p in (r_flat.json().get("Parameters") or []) if isinstance(p, dict)}
+        flat_params = r_flat.json_dict().get("Parameters")
+        ctx.assert_true(isinstance(flat_params, list), "GetParametersByPath Parameters must be list")
+        flat_names = {p.get("Name") for p in flat_params if isinstance(p, dict)}
         ctx.assert_in(p_host, flat_names, "Non-recursive path includes host")
         ctx.assert_in(p_subs, flat_names, "Non-recursive path includes subnets")
         ctx.assert_not_in(p_pass, flat_names, "Non-recursive path must exclude nested sub/db-pass")
@@ -1874,29 +1890,35 @@ def _t1_f19_02(ctx: TestContext) -> None:
             subservice_env="AWS_ENDPOINT_URL_SSM",
         )
         ctx.assert_status(r_rec, 200, "GetParametersByPath Recursive=True")
+        rec_params = r_rec.json_dict().get("Parameters")
+        ctx.assert_true(isinstance(rec_params, list), "GetParametersByPath Recursive Parameters must be list")
         rec_map = {
             p.get("Name"): p.get("Value")
-            for p in (r_rec.json().get("Parameters") or [])
+            for p in rec_params
             if isinstance(p, dict)
         }
         ctx.assert_eq(rec_map.get(p_host), "db.internal", "Recursive host")
         ctx.assert_eq(rec_map.get(p_subs), "subnet-1,subnet-2", "Recursive subnets")
         ctx.assert_eq(rec_map.get(p_pass), secret_val, "Recursive decrypted db-pass")
+
+        rd = _aws_json11(
+            ctx,
+            "AmazonSSM.DeleteParameter",
+            {"Name": p_host},
+            subservice_env="AWS_ENDPOINT_URL_SSM",
+        )
+        ctx.verify_golden_headers(rd, "aws", "ssm.DeleteParameter.200")
+        remaining.remove(p_host)
     finally:
-        first_del_done = False
-        for pname in (p_host, p_subs, p_pass):
-            def _do_del(name: str = pname) -> None:
-                nonlocal first_del_done
-                rd = _aws_json11(
+        for pname in remaining:
+            _safe_cleanup(
+                lambda name=pname: _aws_json11(
                     ctx,
                     "AmazonSSM.DeleteParameter",
                     {"Name": name},
                     subservice_env="AWS_ENDPOINT_URL_SSM",
                 )
-                if not first_del_done and rd.status == 200:
-                    ctx.verify_golden_headers(rd, "aws", "ssm.DeleteParameter.200")
-                    first_del_done = True
-            _safe_cleanup(_do_del)
+            )
 
 
 def _t1_f19_03(ctx: TestContext) -> None:
@@ -1919,7 +1941,7 @@ def _t1_f19_03(ctx: TestContext) -> None:
         subservice_env="AWS_ENDPOINT_URL_KMS",
     )
     ctx.verify_golden_headers(r_enc, "aws", "kms.Encrypt.200")
-    enc_doc = r_enc.json()
+    enc_doc = r_enc.json_dict()
     ctx.assert_json_keys(enc_doc, ("CiphertextBlob", "KeyId", "EncryptionAlgorithm"), "KMS Encrypt")
     ct_b64 = enc_doc["CiphertextBlob"]
     _b64_decode(ctx, ct_b64, "KMS CiphertextBlob")
@@ -1931,7 +1953,7 @@ def _t1_f19_03(ctx: TestContext) -> None:
         subservice_env="AWS_ENDPOINT_URL_KMS",
     )
     ctx.verify_golden_headers(r_dec, "aws", "kms.Decrypt.200")
-    dec_doc = r_dec.json()
+    dec_doc = r_dec.json_dict()
     ctx.assert_json_keys(dec_doc, ("Plaintext", "KeyId", "EncryptionAlgorithm"), "KMS Decrypt")
     ctx.assert_eq(_b64_decode(ctx, dec_doc["Plaintext"], "KMS Plaintext"), plaintext, "KMS Decrypt plaintext")
 
@@ -1942,7 +1964,7 @@ def _t1_f19_03(ctx: TestContext) -> None:
         subservice_env="AWS_ENDPOINT_URL_KMS",
     )
     ctx.assert_status(r_gdk, 200, "KMS GenerateDataKey")
-    gdk_doc = r_gdk.json()
+    gdk_doc = r_gdk.json_dict()
     ctx.assert_json_keys(gdk_doc, ("Plaintext", "CiphertextBlob", "KeyId"), "KMS GenerateDataKey")
     dek_plain = _b64_decode(ctx, gdk_doc["Plaintext"], "DEK Plaintext")
     ctx.assert_eq(len(dek_plain), 32, "AES_256 DEK length must be 32 bytes")
@@ -1954,7 +1976,7 @@ def _t1_f19_03(ctx: TestContext) -> None:
         subservice_env="AWS_ENDPOINT_URL_KMS",
     )
     ctx.assert_status(r_gdk_dec, 200, "KMS Decrypt generated DEK")
-    ctx.assert_eq(_b64_decode(ctx, r_gdk_dec.json().get("Plaintext"), "Decrypted DEK"), dek_plain, "DEK round-trip")
+    ctx.assert_eq(_b64_decode(ctx, r_gdk_dec.json_dict().get("Plaintext"), "Decrypted DEK"), dek_plain, "DEK round-trip")
 
     msg = f"sign-me-{run}".encode("utf-8")
     r_sig = _aws_json11(
@@ -1969,7 +1991,7 @@ def _t1_f19_03(ctx: TestContext) -> None:
         subservice_env="AWS_ENDPOINT_URL_KMS",
     )
     ctx.assert_status(r_sig, 200, "KMS Sign")
-    sig_doc = r_sig.json()
+    sig_doc = r_sig.json_dict()
     ctx.assert_json_keys(sig_doc, ("Signature", "KeyId", "SigningAlgorithm"), "KMS Sign")
 
     r_ver = _aws_json11(
@@ -1985,7 +2007,7 @@ def _t1_f19_03(ctx: TestContext) -> None:
         subservice_env="AWS_ENDPOINT_URL_KMS",
     )
     ctx.assert_status(r_ver, 200, "KMS Verify")
-    ctx.assert_true(r_ver.json().get("SignatureValid") is True, "KMS Verify SignatureValid must be True")
+    ctx.assert_true(r_ver.json_dict().get("SignatureValid") is True, "KMS Verify SignatureValid must be True")
 
 
 def _t1_f19_04(ctx: TestContext) -> None:
@@ -2002,7 +2024,7 @@ def _t1_f19_04(ctx: TestContext) -> None:
         body=json.dumps({"value": "kv-val-1", "contentType": "text/plain", "attributes": {"enabled": True}}),
     )
     ctx.assert_status(r_put, 200, "Key Vault PUT secret")
-    ctx.assert_json_keys(r_put.json(), ("id", "value", "attributes"), "Key Vault PUT secret")
+    ctx.assert_json_keys(r_put.json_dict(), ("id", "value", "attributes"), "Key Vault PUT secret")
 
     r_get = ctx.http_request(
         "GET",
@@ -2010,7 +2032,7 @@ def _t1_f19_04(ctx: TestContext) -> None:
         headers=auth_hdrs,
     )
     ctx.assert_status(r_get, 200, "Key Vault GET secret")
-    gdoc = r_get.json()
+    gdoc = r_get.json_dict()
     ctx.assert_eq(gdoc.get("value"), "kv-val-1", "Key Vault secret value")
     ctx.assert_eq(gdoc.get("contentType"), "text/plain", "Key Vault secret contentType")
 
@@ -2021,7 +2043,7 @@ def _t1_f19_04(ctx: TestContext) -> None:
         headers=auth_hdrs,
     )
     ctx.assert_status(r_key, 200, "Key Vault GET key JWK")
-    jwk = r_key.json().get("key") or {}
+    jwk = r_key.json_dict().get("key")
     ctx.assert_json_keys(jwk, ("kty", "kid", "key_ops"), "Key Vault JWK")
     ctx.assert_in(jwk["kty"], ("EC", "RSA"), "Key Vault JWK kty")
 
@@ -2034,7 +2056,7 @@ def _t1_f19_04(ctx: TestContext) -> None:
         body=json.dumps({"alg": alg, "value": digest_b64u}),
     )
     ctx.assert_status(r_sign, 200, "Key Vault key sign")
-    sig_b64u = r_sign.json().get("value")
+    sig_b64u = r_sign.json_dict().get("value")
     _b64url_decode(ctx, sig_b64u, "Key Vault signature")
 
     r_ver = ctx.http_request(
@@ -2044,7 +2066,7 @@ def _t1_f19_04(ctx: TestContext) -> None:
         body=json.dumps({"alg": alg, "digest": digest_b64u, "value": sig_b64u}),
     )
     ctx.assert_status(r_ver, 200, "Key Vault key verify")
-    ctx.assert_true(r_ver.json().get("value") is True, "Key Vault verify value must be True")
+    ctx.assert_true(r_ver.json_dict().get("value") is True, "Key Vault verify value must be True")
 
     cert_name = _kv_cert(ctx)
     r_cert = ctx.http_request(
@@ -2053,7 +2075,7 @@ def _t1_f19_04(ctx: TestContext) -> None:
         headers=auth_hdrs,
     )
     ctx.assert_status(r_cert, 200, "Key Vault GET certificate")
-    cdoc = r_cert.json()
+    cdoc = r_cert.json_dict()
     ctx.assert_json_keys(cdoc, ("id", "cer", "attributes"), "Key Vault certificate")
     ctx.assert_true(bool(cdoc.get("cer")) and bool(cdoc.get("x5t")), "Key Vault certificate missing cer or x5t")
 
@@ -2074,9 +2096,9 @@ def _t1_f19_05(ctx: TestContext) -> None:
             body=json.dumps({"value": "v1", "content_type": "text/plain"}),
         )
         ctx.assert_status(r_p, 200, "App Config PUT sentinel KV")
-        pdoc = r_p.json()
+        pdoc = r_p.json_dict()
         etag = pdoc.get("etag") or r_p.header("etag") or ""
-        ctx.assert_true(bool(etag), "App Config PUT missing etag")
+        ctx.assert_true(isinstance(etag, str) and bool(etag), "App Config PUT missing etag")
 
         r_g = ctx.http_request(
             "GET",
@@ -2084,7 +2106,7 @@ def _t1_f19_05(ctx: TestContext) -> None:
             headers=auth,
         )
         ctx.assert_status(r_g, 200, "App Config GET sentinel KV")
-        gdoc = r_g.json()
+        gdoc = r_g.json_dict()
         ctx.assert_eq(gdoc.get("value"), "v1", "App Config KV value")
         ctx.assert_true(gdoc.get("locked") is False, "App Config KV locked initially False")
 
@@ -2111,13 +2133,14 @@ def _t1_f19_05(ctx: TestContext) -> None:
             headers=auth,
         )
         ctx.assert_status(r_ref_g, 200, "App Config GET KV reference")
-        ref_doc = r_ref_g.json()
+        ref_doc = r_ref_g.json_dict()
         ctx.assert_eq(ref_doc.get("content_type"), kv_ref_ct, "KV reference content_type")
         try:
             ref_val = json.loads(ref_doc.get("value", ""))
         except (ValueError, TypeError) as exc:
             ctx.fail(f"KV reference value is not valid JSON: {exc}")
             return
+        ctx.assert_true(isinstance(ref_val, dict), "KV reference value must be JSON object")
         ctx.assert_eq(ref_val.get("uri"), kv_uri, "KV reference URI")
 
         ff_ct = "application/vnd.microsoft.appconfig.ff+json;charset=utf-8"
@@ -2139,13 +2162,14 @@ def _t1_f19_05(ctx: TestContext) -> None:
             headers=auth,
         )
         ctx.assert_status(r_ff_g, 200, "App Config GET feature flag")
-        ff_resp = r_ff_g.json()
+        ff_resp = r_ff_g.json_dict()
         ctx.assert_eq(ff_resp.get("content_type"), ff_ct, "Feature flag content_type")
         try:
             parsed_ff = json.loads(ff_resp.get("value", ""))
         except (ValueError, TypeError) as exc:
             ctx.fail(f"Feature flag value is not valid JSON: {exc}")
             return
+        ctx.assert_true(isinstance(parsed_ff, dict), "Feature flag value must be JSON object")
         ctx.assert_true(parsed_ff.get("enabled") is True, "Feature flag enabled")
 
         r_lk = ctx.http_request(
@@ -2154,7 +2178,7 @@ def _t1_f19_05(ctx: TestContext) -> None:
             headers=auth,
         )
         ctx.assert_status(r_lk, 200, "App Config lock KV")
-        ctx.assert_true(r_lk.json().get("locked") is True, "KV locked True")
+        ctx.assert_true(r_lk.json_dict().get("locked") is True, "KV locked True")
 
         r_ul = ctx.http_request(
             "DELETE",
@@ -2162,7 +2186,7 @@ def _t1_f19_05(ctx: TestContext) -> None:
             headers=auth,
         )
         ctx.assert_status(r_ul, 200, "App Config unlock KV")
-        ctx.assert_true(r_ul.json().get("locked") is False, "KV locked False after unlock")
+        ctx.assert_true(r_ul.json_dict().get("locked") is False, "KV locked False after unlock")
     finally:
         _safe_cleanup(
             lambda: ctx.http_request(
@@ -2238,7 +2262,7 @@ def _t2_f19_02(ctx: TestContext) -> None:
         subservice_env="AWS_ENDPOINT_URL_KMS",
     )
     ctx.assert_status(r_enc, 200, "KMS Encrypt for AAD tamper test")
-    ct_b64 = r_enc.json().get("CiphertextBlob")
+    ct_b64 = r_enc.json_dict().get("CiphertextBlob")
     _b64_decode(ctx, ct_b64, "CiphertextBlob")
 
     r_bad_aad = _aws_json11(
@@ -2265,7 +2289,8 @@ def _t2_f19_02(ctx: TestContext) -> None:
         subservice_env="AWS_ENDPOINT_URL_KMS",
     )
     ctx.assert_status(r_sig, 200, "KMS Sign for tamper verify test")
-    sig_bytes = bytearray(_b64_decode(ctx, r_sig.json().get("Signature"), "KMS Signature"))
+    sig_bytes = bytearray(_b64_decode(ctx, r_sig.json_dict().get("Signature"), "KMS Signature"))
+    ctx.assert_true(len(sig_bytes) >= 1, "KMS Signature must be non-empty")
     sig_bytes[-1] ^= 0xFF
     r_bad_ver = _aws_json11(
         ctx,
@@ -2318,7 +2343,7 @@ def _t2_f19_04(ctx: TestContext) -> None:
             headers=auth,
         )
         ctx.assert_status(r_lk, 200, "App Config lock KV")
-        ctx.assert_true(r_lk.json().get("locked") is True, "KV must be locked")
+        ctx.assert_true(r_lk.json_dict().get("locked") is True, "KV must be locked")
 
         r_mut = ctx.http_request(
             "PUT",
@@ -2395,7 +2420,7 @@ def _t2_f19_05(ctx: TestContext) -> None:
         extra_headers={"X-Bridge-Actor-Token": tok_a},
     )
     ctx.assert_status(r_a2, 200, "Principal A warm GetSecretValue")
-    secret_val = r_a2.json().get("SecretString")
+    secret_val = r_a2.json_dict().get("SecretString")
     ctx.assert_true(isinstance(secret_val, str) and bool(secret_val), "Principal A must receive non-empty SecretString")
 
     r_b = _aws_json11(
@@ -2427,7 +2452,8 @@ def _t2_f19_05(ctx: TestContext) -> None:
         extra_headers={"X-Bridge-Actor-Token": tok_a},
     )
     ctx.assert_status(r_pa2, 200, "Principal A warm GetParameter")
-    param_val = (r_pa2.json().get("Parameter") or {}).get("Value")
+    param_obj = r_pa2.json_dict().get("Parameter")
+    param_val = param_obj.get("Value") if isinstance(param_obj, dict) else None
     ctx.assert_true(isinstance(param_val, str) and bool(param_val), "Principal A must receive non-empty Parameter.Value")
 
     r_pb = _aws_json11(
