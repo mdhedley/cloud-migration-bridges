@@ -15,6 +15,7 @@ sys.dont_write_bytecode = True
 
 import argparse
 import json
+import math
 from pathlib import Path
 from typing import Sequence
 
@@ -91,8 +92,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
 
-    if args.timeout <= 0:
-        sys.stderr.write(f"error: --timeout must be > 0, got {args.timeout}\n")
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        sys.stderr.write(f"error: --timeout must be a finite number > 0, got {args.timeout}\n")
         return 2
     repo_root = args.repo_root.resolve()
     if not repo_root.is_dir():

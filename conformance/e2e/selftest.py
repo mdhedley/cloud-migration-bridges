@@ -29,7 +29,16 @@ from typing import Any
 sys.dont_write_bytecode = True
 
 from . import wire
-from .framework import Runner, TargetConfig, TestCase, TestContext, TestResult
+from .framework import (
+    Runner,
+    TargetConfig,
+    TestCase,
+    TestContext,
+    TestResult,
+    _ensure_http_scheme,
+    _format_host_header,
+    _parse_host_port,
+)
 from .suites import all_tests
 
 # E2E-1 catalog enforcement constants (expanded to F01-F28 + T3/T4 in E2E-2).
@@ -640,7 +649,41 @@ def _st_wire_codecs(ctx: TestContext) -> None:
             query_string=qs_cont,
             delegation_key_b64=udk_common["delegation_key_b64"],
         ),
-        "Azure UDK container SAS 2024-11-04 verify",
+        "Azure UDK container SAS 2024-11-04 verify on container",
+    )
+    ctx.assert_true(
+        wire.azure_user_delegation_sas_verify(
+            account_name="e2e",
+            container_name="testcontainer",
+            blob_name="missing.txt",
+            query_string=qs_cont,
+            delegation_key_b64=udk_common["delegation_key_b64"],
+        ),
+        "Azure UDK container SAS (sr=c) must verify for any blob in same container",
+    )
+    ctx.assert_false(
+        wire.azure_user_delegation_sas_verify(
+            account_name="e2e",
+            container_name="othercontainer",
+            blob_name="missing.txt",
+            query_string=qs_cont,
+            delegation_key_b64=udk_common["delegation_key_b64"],
+        ),
+        "Azure UDK container SAS (sr=c) must fail against different container",
+    )
+
+    udk_dir = dict(udk_common)
+    udk_dir["blob_name"] = "subdir"
+    qs_dir, _, _ = wire.azure_user_delegation_sas_sign(**udk_dir, sv="2024-11-04", skv="2024-11-04", sr="d")
+    ctx.assert_true(
+        wire.azure_user_delegation_sas_verify(
+            account_name="e2e",
+            container_name="testcontainer",
+            blob_name="subdir",
+            query_string=qs_dir,
+            delegation_key_b64=udk_common["delegation_key_b64"],
+        ),
+        "Azure UDK directory SAS (sr=d) verify on directory path",
     )
 
     sas_reject_cases: list[tuple[str, str | None, str]] = [
@@ -653,8 +696,11 @@ def _st_wire_codecs(ctx: TestContext) -> None:
         ("container SAS stripped sr", None, _drop_qs_keys(qs_cont, "sr")),
         ("duplicate sp=r&sp=racwdl pollution", "missing.txt", qs_24 + "&sp=racwdl"),
         ("case-variant duplicate SP=racwdl pollution", "missing.txt", qs_24 + "&SP=racwdl"),
-        ("container SAS verified as blob", "missing.txt", qs_cont),
+        ("container SAS tampered sr=c -> sr=b", "missing.txt", qs_cont.replace("sr=c", "sr=b")),
+        ("blob SAS tampered sr=b -> sr=c", "missing.txt", qs_24.replace("sr=b", "sr=c")),
         ("blob SAS verified as container", None, qs_24),
+        ("blob SAS verified against another blob", "other.txt", qs_24),
+        ("directory SAS (sr=d) verified against container root", None, qs_dir),
     ]
     for mandatory_key in ("skoid", "sktid", "skt", "ske", "sks", "skv", "sp", "se", "sig", "sv", "sr"):
         sas_reject_cases.append((f"stripped {mandatory_key}", "missing.txt", _drop_qs_keys(qs_24, mandatory_key)))
@@ -867,12 +913,17 @@ def _st_wire_codecs(ctx: TestContext) -> None:
         ("odd map8 count", lambda: wire._amqp_decode_value(b"\xc1\x02\x01\x40", 0)),
         ("ubyte -1", lambda: wire._amqp_encode_value(("ubyte", -1))),
         ("ubyte 256", lambda: wire._amqp_encode_value(("ubyte", 256))),
+        ("ubyte float 1.9", lambda: wire._amqp_encode_value(("ubyte", 1.9))),
+        ("ubyte str 42", lambda: wire._amqp_encode_value(("ubyte", "42"))),
+        ("long float 1.5", lambda: wire._amqp_encode_value(("long", 1.5))),
         ("ushort -1", lambda: wire._amqp_encode_value(("ushort", -1))),
         ("ushort 65536", lambda: wire._amqp_encode_value(("ushort", 65536))),
         ("uint -1", lambda: wire._amqp_encode_value(("uint", -1))),
         ("ulong 1<<64", lambda: wire._amqp_encode_value(("ulong", 1 << 64))),
         ("frame descriptor -1", lambda: wire.amqp_encode_frame(-1, [])),
         ("frame descriptor 0x110", lambda: wire.amqp_encode_frame(0x110, [])),
+        ("unhashable map8 list key", lambda: wire._amqp_decode_value(b"\xc1\x03\x02\x45\x40", 0)),
+        ("unhashable map32 list key", lambda: wire._amqp_decode_value(b"\xd1" + struct.pack(">II", 6, 2) + b"\x45\x40", 0)),
         ("array8 count==0 missing constructor", lambda: wire._amqp_decode_value(b"\xe0\x01\x00", 0)),
         ("array8 count==0 trailing garbage", lambda: wire._amqp_decode_value(b"\xe0\x05\x00\xde\xad\xbe\xef", 0)),
         ("array8 count==0 valid ctor + trailing garbage", lambda: wire._amqp_decode_value(b"\xe0\x05\x00\x40\xad\xbe\xef", 0)),
@@ -886,7 +937,7 @@ def _st_wire_codecs(ctx: TestContext) -> None:
             caught = True
         ctx.assert_true(caught, f"AMQP codec failed to raise ValueError on {bad_label}")
 
-    # 13. TargetConfig.tcp_addr ignores HTTP/HTTPS overrides and preserves AMQP TCP resolution
+    # 13. TargetConfig, _ensure_http_scheme, _parse_host_port, IPv6 & RFC 9110 Host header checks
     tc_http_only = TargetConfig(env={}, overrides={"azure-servicebus-queues": "http://127.0.0.1:18084"})
     ctx.assert_eq(
         tc_http_only.endpoint("azure-servicebus-queues"),
@@ -928,6 +979,66 @@ def _st_wire_codecs(ctx: TestContext) -> None:
         ("127.0.0.1", 35672),
         "TargetConfig.tcp_addr honors tcp_overrides",
     )
+    tc_ws_tcp_override = TargetConfig(
+        env={"AZURE_SERVICEBUS_AMQP_ADDR": "127.0.0.1:15672"},
+        tcp_overrides={"azure-servicebus-queues": "   "},
+    )
+    ctx.assert_eq(
+        tc_ws_tcp_override.tcp_addr("azure-servicebus-queues"),
+        ("127.0.0.1", 15672),
+        "TargetConfig.tcp_addr whitespace-only tcp_overrides falls through cleanly",
+    )
+
+    # Case-insensitive HTTP/HTTPS scheme normalization ([MED-1])
+    ctx.assert_eq(_ensure_http_scheme("HTTP://127.0.0.1:18084/"), "http://127.0.0.1:18084", "uppercase HTTP://")
+    ctx.assert_eq(_ensure_http_scheme("HTTPS://127.0.0.1:18443/"), "https://127.0.0.1:18443", "uppercase HTTPS://")
+    tc_upper_env = TargetConfig(env={"AWS_ENDPOINT_URL_DYNAMODB": "HTTP://127.0.0.1:18081/"})
+    ctx.assert_eq(tc_upper_env.endpoint("aws-dynamodb"), "http://127.0.0.1:18081", "TargetConfig uppercase env URL")
+    tc_upper_ov = TargetConfig(env={}, overrides={"aws-dynamodb": "HTTPS://127.0.0.1:18443/"})
+    ctx.assert_eq(tc_upper_ov.endpoint("aws-dynamodb"), "https://127.0.0.1:18443", "TargetConfig uppercase override URL")
+
+    # Hardened _parse_host_port ([MED-2])
+    ctx.assert_eq(_parse_host_port("[::1]:5672"), ("::1", 5672), "_parse_host_port bracketed IPv6")
+    ctx.assert_eq(_parse_host_port("AMQPS://[::1]:5671"), ("::1", 5671), "_parse_host_port uppercase AMQPS IPv6")
+    for bad_addr in (
+        "::1",
+        "2001:db8::1",
+        ":5672",
+        "[]:5672",
+        "[::1]",
+        "127.0.0.1:0",
+        "127.0.0.1:-1",
+        "127.0.0.1:+80",
+        "127.0.0.1:99999",
+        "amqp://127.0.0.1:0",
+        "amqp://127.0.0.1:+80",
+        "amqp://127.0.0.1:99999",
+        "127.0.0.1:5672/path",
+        "127.0.0.1: 5672",
+    ):
+        caught = False
+        try:
+            _parse_host_port(bad_addr)
+        except ValueError:
+            caught = True
+        ctx.assert_true(caught, f"_parse_host_port failed to reject {bad_addr!r}")
+
+    # IPv6 E2E_TARGET_HOST & RFC 9110 bracketed Host header ([MED-3])
+    for raw_ipv6_env in ("::1", "[::1]"):
+        tc_v6 = TargetConfig(env={"E2E_TARGET_HOST": raw_ipv6_env})
+        ctx.assert_eq(
+            tc_v6.endpoint("aws-dynamodb"),
+            "http://[::1]:8081",
+            f"TargetConfig.endpoint IPv6 ({raw_ipv6_env})",
+        )
+        ctx.assert_eq(
+            tc_v6.tcp_addr("azure-servicebus-queues"),
+            ("::1", 5672),
+            f"TargetConfig.tcp_addr IPv6 ({raw_ipv6_env})",
+        )
+    ctx.assert_eq(_format_host_header("::1", 8081), "[::1]:8081", "RFC 9110 Host header bare IPv6")
+    ctx.assert_eq(_format_host_header("[::1]", 8081), "[::1]:8081", "RFC 9110 Host header bracketed IPv6")
+    ctx.assert_eq(_format_host_header("127.0.0.1", 8081), "127.0.0.1:8081", "RFC 9110 Host header IPv4")
 
     ctx.assert_eq(
         wire.ws_accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
@@ -1196,6 +1307,74 @@ def _st_loopback_contract(ctx: TestContext) -> None:
         closed_res = Runner([happy_cases[0]], closed_ctx).run([happy_cases[0]])[0]
         ctx.assert_eq(closed_res.status, "FAIL", "Closed port probe must FAIL")
         ctx.assert_in("Target unreachable", closed_res.message, "Closed port diagnostic")
+
+        # IPv6 loopback live RFC 9110 bracketed Host header verification (HTTP + WS)
+        if socket.has_ipv6:
+            seen_v6_hosts: dict[str, str] = {}
+
+            class _IPv6HTTPServer(http.server.ThreadingHTTPServer):
+                address_family = socket.AF_INET6
+
+            class _IPv6HostHandler(http.server.BaseHTTPRequestHandler):
+                protocol_version = "HTTP/1.1"
+
+                def log_message(self, format: str, *args: Any) -> None:
+                    return
+
+                def do_GET(self) -> None:
+                    seen_v6_hosts[self.path] = self.headers.get("Host", "")
+                    if self.path == "/$servicebus/websocket":
+                        accept = wire.ws_accept_key(self.headers.get("Sec-WebSocket-Key", ""))
+                        resp = (
+                            "HTTP/1.1 101 Switching Protocols\r\n"
+                            "Upgrade: websocket\r\n"
+                            "Connection: Upgrade\r\n"
+                            f"Sec-WebSocket-Accept: {accept}\r\n"
+                            f"Sec-WebSocket-Protocol: {wire.AMQP_WS_SUBPROTOCOL}\r\n\r\n"
+                        ).encode("ascii")
+                        self.connection.sendall(resp)
+                        return
+                    body = b'{"status":"ok"}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+            v6_server: http.server.ThreadingHTTPServer | None = None
+            try:
+                v6_server = _IPv6HTTPServer(("::1", 0), _IPv6HostHandler)
+            except OSError:
+                v6_server = None
+            if v6_server is not None:
+                v6_port = v6_server.server_address[1]
+                v6_thread = threading.Thread(target=v6_server.serve_forever, daemon=True)
+                v6_thread.start()
+                try:
+                    v6_ctx = TestContext(
+                        repo_root=ctx.repo_root,
+                        targets=TargetConfig(env={"E2E_TARGET_HOST": "::1"}),
+                        timeout=5.0,
+                    )
+                    v6_url = f"http://[::1]:{v6_port}/healthz/ready"
+                    v6_resp = v6_ctx.http_request("GET", v6_url)
+                    ctx.assert_status(v6_resp, 200)
+                    ctx.assert_eq(
+                        seen_v6_hosts.get("/healthz/ready"),
+                        f"[::1]:{v6_port}",
+                        "IPv6 HTTP request must send RFC 9110 bracketed Host header",
+                    )
+                    v6_ws, v6_ws_status, _ = v6_ctx.ws_handshake(f"http://[::1]:{v6_port}/$servicebus/websocket")
+                    v6_ws.close()
+                    ctx.assert_eq(v6_ws_status, 101, "IPv6 WS handshake status")
+                    ctx.assert_eq(
+                        seen_v6_hosts.get("/$servicebus/websocket"),
+                        f"[::1]:{v6_port}",
+                        "IPv6 WS handshake must send RFC 9110 bracketed Host header",
+                    )
+                finally:
+                    v6_server.shutdown()
+                    v6_server.server_close()
     finally:
         server.shutdown()
         server.server_close()
@@ -1227,9 +1406,10 @@ def _st_cli_and_report(ctx: TestContext) -> None:
     r_bad_tier = ctx.run_cmd([sys.executable, runner_script, "--tier", "bogus"])
     ctx.assert_exit_code(r_bad_tier, 2, "--tier bogus")
 
-    # 5. Invalid --timeout exits 2
-    r_bad_timeout = ctx.run_cmd([sys.executable, runner_script, "--list", "--timeout", "0"])
-    ctx.assert_exit_code(r_bad_timeout, 2, "--timeout 0")
+    # 5. Invalid --timeout (0, nan, inf, -inf) exits 2
+    for bad_timeout in ("0", "nan", "inf", "-inf"):
+        r_bad_timeout = ctx.run_cmd([sys.executable, runner_script, "--list", "--timeout", bad_timeout])
+        ctx.assert_exit_code(r_bad_timeout, 2, f"--timeout {bad_timeout}")
 
     # 6. Closed-port real --tier run exits 1 and writes valid e2e.report.v1 JSON report
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as closed_sock:

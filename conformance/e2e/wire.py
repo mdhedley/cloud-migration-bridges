@@ -739,17 +739,22 @@ def azure_user_delegation_sas_verify(
     sv_val = _p("sv")
     sr_val = _p("sr")
     if blob_name is None:
-        if sr_val not in ("c", "d"):
+        if sr_val != "c":
             return False
+        signed_blob: str | None = None
     else:
-        if sr_val not in ("b", "bs", "bv", "d"):
+        if sr_val == "c":
+            signed_blob = None
+        elif sr_val in ("b", "bs", "bv", "d"):
+            signed_blob = blob_name
+        else:
             return False
 
     actual_sig = _p("sig")
     _, expected_sig, _ = azure_user_delegation_sas_sign(
         account_name=account_name,
         container_name=container_name,
-        blob_name=blob_name,
+        blob_name=signed_blob,
         permissions=_p("sp"),
         start=_p("st"),
         expiry=_p("se"),
@@ -1450,61 +1455,53 @@ def _amqp_encode_value(val: Any) -> bytes:
                 return bytes([0xA3, len(raw)]) + raw
             return b"\xB3" + struct.pack(">I", len(raw)) + raw
         if tag == "ubyte":
-            if isinstance(inner, bool):
-                raise ValueError(f"AMQP ubyte cannot be bool: {inner!r}")
-            v = int(inner)
-            if not (0 <= v <= 0xFF):
-                raise ValueError(f"AMQP ubyte out of range [0, 255]: {v}")
-            return bytes([0x50, v])
+            if isinstance(inner, bool) or not isinstance(inner, int):
+                raise ValueError(f"AMQP ubyte must be int (not bool): {inner!r}")
+            if not (0 <= inner <= 0xFF):
+                raise ValueError(f"AMQP ubyte out of range [0, 255]: {inner}")
+            return bytes([0x50, inner])
         if tag == "ushort":
-            if isinstance(inner, bool):
-                raise ValueError(f"AMQP ushort cannot be bool: {inner!r}")
-            v = int(inner)
-            if not (0 <= v <= 0xFFFF):
-                raise ValueError(f"AMQP ushort out of range [0, 65535]: {v}")
-            return b"\x60" + struct.pack(">H", v)
+            if isinstance(inner, bool) or not isinstance(inner, int):
+                raise ValueError(f"AMQP ushort must be int (not bool): {inner!r}")
+            if not (0 <= inner <= 0xFFFF):
+                raise ValueError(f"AMQP ushort out of range [0, 65535]: {inner}")
+            return b"\x60" + struct.pack(">H", inner)
         if tag == "uint":
-            if isinstance(inner, bool):
-                raise ValueError(f"AMQP uint cannot be bool: {inner!r}")
-            v = int(inner)
-            if not (0 <= v <= 0xFFFFFFFF):
-                raise ValueError(f"AMQP uint out of range [0, 4294967295]: {v}")
-            return b"\x70" + struct.pack(">I", v)
+            if isinstance(inner, bool) or not isinstance(inner, int):
+                raise ValueError(f"AMQP uint must be int (not bool): {inner!r}")
+            if not (0 <= inner <= 0xFFFFFFFF):
+                raise ValueError(f"AMQP uint out of range [0, 4294967295]: {inner}")
+            return b"\x70" + struct.pack(">I", inner)
         if tag == "ulong":
-            if isinstance(inner, bool):
-                raise ValueError(f"AMQP ulong cannot be bool: {inner!r}")
-            v = int(inner)
-            if not (0 <= v <= 0xFFFFFFFFFFFFFFFF):
-                raise ValueError(f"AMQP ulong out of range [0, 2^64-1]: {v}")
-            return b"\x80" + struct.pack(">Q", v)
+            if isinstance(inner, bool) or not isinstance(inner, int):
+                raise ValueError(f"AMQP ulong must be int (not bool): {inner!r}")
+            if not (0 <= inner <= 0xFFFFFFFFFFFFFFFF):
+                raise ValueError(f"AMQP ulong out of range [0, 2^64-1]: {inner}")
+            return b"\x80" + struct.pack(">Q", inner)
         if tag == "byte":
-            if isinstance(inner, bool):
-                raise ValueError(f"AMQP byte cannot be bool: {inner!r}")
-            v = int(inner)
-            if not (-128 <= v <= 127):
-                raise ValueError(f"AMQP byte out of range [-128, 127]: {v}")
-            return b"\x51" + struct.pack(">b", v)
+            if isinstance(inner, bool) or not isinstance(inner, int):
+                raise ValueError(f"AMQP byte must be int (not bool): {inner!r}")
+            if not (-128 <= inner <= 127):
+                raise ValueError(f"AMQP byte out of range [-128, 127]: {inner}")
+            return b"\x51" + struct.pack(">b", inner)
         if tag == "short":
-            if isinstance(inner, bool):
-                raise ValueError(f"AMQP short cannot be bool: {inner!r}")
-            v = int(inner)
-            if not (-32768 <= v <= 32767):
-                raise ValueError(f"AMQP short out of range [-32768, 32767]: {v}")
-            return b"\x61" + struct.pack(">h", v)
+            if isinstance(inner, bool) or not isinstance(inner, int):
+                raise ValueError(f"AMQP short must be int (not bool): {inner!r}")
+            if not (-32768 <= inner <= 32767):
+                raise ValueError(f"AMQP short out of range [-32768, 32767]: {inner}")
+            return b"\x61" + struct.pack(">h", inner)
         if tag == "int":
-            if isinstance(inner, bool):
-                raise ValueError(f"AMQP int cannot be bool: {inner!r}")
-            v = int(inner)
-            if not (-0x80000000 <= v <= 0x7FFFFFFF):
-                raise ValueError(f"AMQP int out of range [-2^31, 2^31-1]: {v}")
-            return b"\x71" + struct.pack(">i", v)
+            if isinstance(inner, bool) or not isinstance(inner, int):
+                raise ValueError(f"AMQP int must be int (not bool): {inner!r}")
+            if not (-0x80000000 <= inner <= 0x7FFFFFFF):
+                raise ValueError(f"AMQP int out of range [-2^31, 2^31-1]: {inner}")
+            return b"\x71" + struct.pack(">i", inner)
         if tag == "long":
-            if isinstance(inner, bool):
-                raise ValueError(f"AMQP long cannot be bool: {inner!r}")
-            v = int(inner)
-            if not (-0x8000000000000000 <= v <= 0x7FFFFFFFFFFFFFFF):
-                raise ValueError(f"AMQP long out of range [-2^63, 2^63-1]: {v}")
-            return b"\x81" + struct.pack(">q", v)
+            if isinstance(inner, bool) or not isinstance(inner, int):
+                raise ValueError(f"AMQP long must be int (not bool): {inner!r}")
+            if not (-0x8000000000000000 <= inner <= 0x7FFFFFFFFFFFFFFF):
+                raise ValueError(f"AMQP long out of range [-2^63, 2^63-1]: {inner}")
+            return b"\x81" + struct.pack(">q", inner)
     if isinstance(val, tuple) and len(val) == 3 and val[0] == "described":
         desc, inner = val[1], val[2]
         if isinstance(desc, int) and not isinstance(desc, bool) and 0 <= desc <= 255:
@@ -1679,7 +1676,10 @@ def _amqp_decode_by_code(buf: bytes, pos: int, code: int) -> tuple[Any, int]:
         for _ in range(count // 2):
             k, sub_pos = _amqp_decode_value(sub, sub_pos)
             v, sub_pos = _amqp_decode_value(sub, sub_pos)
-            d[k] = v
+            try:
+                d[k] = v
+            except TypeError as exc:
+                raise ValueError(f"unhashable AMQP map key: {type(k).__name__}") from exc
         if sub_pos != len(sub):
             raise ValueError(f"AMQP map8 size mismatch: consumed {sub_pos}/{len(sub)}")
         return d, end
@@ -1696,7 +1696,10 @@ def _amqp_decode_by_code(buf: bytes, pos: int, code: int) -> tuple[Any, int]:
         for _ in range(count // 2):
             k, sub_pos = _amqp_decode_value(sub, sub_pos)
             v, sub_pos = _amqp_decode_value(sub, sub_pos)
-            d[k] = v
+            try:
+                d[k] = v
+            except TypeError as exc:
+                raise ValueError(f"unhashable AMQP map key: {type(k).__name__}") from exc
         if sub_pos != len(sub):
             raise ValueError(f"AMQP map32 size mismatch: consumed {sub_pos}/{len(sub)}")
         return d, end
@@ -1900,11 +1903,13 @@ def amqp_ws_handshake(
     Caller is responsible for closing the returned socket.
     """
     client_key = base64.b64encode(os.urandom(16)).decode("ascii")
-    sock = socket.create_connection((host, port), timeout=timeout)
+    raw_host = host[1:-1] if host.startswith("[") and host.endswith("]") else host
+    host_header = f"[{raw_host}]:{port}" if ":" in raw_host else f"{raw_host}:{port}"
+    sock = socket.create_connection((raw_host, port), timeout=timeout)
     sock.settimeout(timeout)
     try:
         hdrs = {
-            "Host": f"{host}:{port}",
+            "Host": host_header,
             "Upgrade": "websocket",
             "Connection": "Upgrade",
             "Sec-WebSocket-Key": client_key,

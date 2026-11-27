@@ -154,29 +154,31 @@ class TargetConfig:
 
     @property
     def host(self) -> str:
-        return self.env.get("E2E_TARGET_HOST", "127.0.0.1").strip() or "127.0.0.1"
+        return _raw_host(self.env.get("E2E_TARGET_HOST", "127.0.0.1"))
 
     def endpoint(self, slug: str, subservice_env: str | None = None) -> str:
         if slug in self.overrides:
             override = self.overrides[slug].strip()
             if override and not override.lower().startswith(("amqp://", "amqps://", "tcp://")):
-                return _ensure_http_scheme(override).rstrip("/")
+                return _ensure_http_scheme(override)
         if subservice_env:
             val = self.env.get(subservice_env, "").strip()
             if val:
-                return _ensure_http_scheme(val).rstrip("/")
+                return _ensure_http_scheme(val)
         if slug not in CANONICAL_HTTP_TARGETS:
             raise KeyError(f"Unknown HTTP target slug: {slug!r}")
         default_port, env_names = CANONICAL_HTTP_TARGETS[slug]
         for env_name in env_names:
             val = self.env.get(env_name, "").strip()
             if val:
-                return _ensure_http_scheme(val).rstrip("/")
-        return f"http://{self.host}:{default_port}"
+                return _ensure_http_scheme(val)
+        return f"http://{_url_host(self.host)}:{default_port}"
 
     def tcp_addr(self, slug: str) -> tuple[str, int]:
         if slug in self.tcp_overrides:
-            return _parse_host_port(self.tcp_overrides[slug])
+            tcp_override = self.tcp_overrides[slug].strip()
+            if tcp_override:
+                return _parse_host_port(tcp_override)
         if slug in self.overrides:
             override = self.overrides[slug].strip()
             if override and not override.lower().startswith(("http://", "https://")):
@@ -191,23 +193,77 @@ class TargetConfig:
         return self.host, default_port
 
 
+_ALLOWED_TCP_SCHEMES: frozenset[str] = frozenset({"amqp", "amqps", "tcp", "http", "https"})
+
+
+def _raw_host(host: str) -> str:
+    cleaned = host.strip()
+    if cleaned.startswith("[") and cleaned.endswith("]"):
+        cleaned = cleaned[1:-1].strip()
+    return cleaned or "127.0.0.1"
+
+
+def _url_host(host: str) -> str:
+    raw = _raw_host(host)
+    if ":" in raw:
+        return f"[{raw}]"
+    return raw
+
+
+def _format_host_header(host: str, port: int) -> str:
+    raw = _raw_host(host)
+    if ":" in raw:
+        return f"[{raw}]:{port}"
+    return f"{raw}:{port}"
+
+
 def _ensure_http_scheme(addr: str) -> str:
-    if addr.startswith(("http://", "https://")):
-        return addr
-    return f"http://{addr}"
+    cleaned = addr.strip()
+    low = cleaned.lower()
+    if low.startswith("http://"):
+        return "http://" + cleaned[7:].rstrip("/")
+    if low.startswith("https://"):
+        return "https://" + cleaned[8:].rstrip("/")
+    return f"http://{cleaned.rstrip('/')}"
+
+
+def _parse_port(port_s: str, raw_addr: str) -> int:
+    if not port_s or not port_s.isascii() or not port_s.isdigit():
+        raise ValueError(f"Invalid port in {raw_addr!r}: {port_s!r}")
+    port = int(port_s)
+    if not (1 <= port <= 65535):
+        raise ValueError(f"Port out of range [1, 65535] in {raw_addr!r}: {port}")
+    return port
 
 
 def _parse_host_port(addr: str) -> tuple[str, int]:
     cleaned = addr.strip()
+    if not cleaned or any(ch.isspace() for ch in cleaned):
+        raise ValueError(f"Expected host:port, got {addr!r}")
     if "://" in cleaned:
         parsed = urllib.parse.urlparse(cleaned)
-        if not parsed.hostname or not parsed.port:
+        if parsed.scheme.lower() not in _ALLOWED_TCP_SCHEMES:
+            raise ValueError(f"Unsupported scheme in {addr!r}: {parsed.scheme!r}")
+        if not parsed.netloc:
             raise ValueError(f"Cannot extract host:port from {addr!r}")
-        return parsed.hostname, parsed.port
-    if ":" not in cleaned:
-        raise ValueError(f"Expected host:port, got {addr!r}")
-    host, port_s = cleaned.rsplit(":", 1)
-    return host.strip("[]"), int(port_s)
+        hostport = parsed.netloc.rsplit("@", 1)[-1]
+        return _parse_host_port(hostport)
+    if "/" in cleaned:
+        raise ValueError(f"Invalid host:port (contains path): {addr!r}")
+    if cleaned.startswith("["):
+        if "]:" not in cleaned:
+            raise ValueError(f"Expected [ipv6]:port, got {addr!r}")
+        bracket_host, port_s = cleaned.rsplit("]:", 1)
+        host = bracket_host[1:]
+        if not host or "[" in host or "]" in host:
+            raise ValueError(f"Invalid bracketed host in {addr!r}")
+        return host, _parse_port(port_s, addr)
+    if cleaned.count(":") != 1:
+        raise ValueError(f"Expected host:port (bracket IPv6 as [host]:port), got {addr!r}")
+    host, port_s = cleaned.split(":", 1)
+    if not host or "[" in host or "]" in host:
+        raise ValueError(f"Invalid host in {addr!r}")
+    return host, _parse_port(port_s, addr)
 
 
 # ---------------------------------------------------------------------------
@@ -304,7 +360,7 @@ class TestContext:
         req_headers = dict(headers or {})
         lower_keys = {k.lower() for k in req_headers}
         if "host" not in lower_keys:
-            req_headers["Host"] = f"{host}:{port}"
+            req_headers["Host"] = _format_host_header(host, port)
         if "content-length" not in lower_keys and "transfer-encoding" not in lower_keys:
             if req_body or method.upper() in ("POST", "PUT", "PATCH"):
                 req_headers["Content-Length"] = str(len(req_body))
@@ -370,7 +426,7 @@ class TestContext:
             sock.settimeout(eff_timeout)
             return sock
         except OSError as exc:
-            self.fail(f"TCP target unreachable at {host}:{port}: {exc}")
+            self.fail(f"TCP target unreachable at {_format_host_header(host, port)}: {exc}")
             raise AssertionError("unreachable")
 
     def ws_handshake(

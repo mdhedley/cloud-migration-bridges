@@ -46,7 +46,14 @@ from typing import Any
 sys.dont_write_bytecode = True
 
 from .. import wire
-from ..framework import CANONICAL_HTTP_TARGETS, CmdResult, HttpResponse, TestCase, TestContext
+from ..framework import (
+    CANONICAL_HTTP_TARGETS,
+    CmdResult,
+    HttpResponse,
+    TestCase,
+    TestContext,
+    _ensure_http_scheme,
+)
 
 MANDATORY_METRICS = (
     "gcp_bridge_requests_total",
@@ -250,8 +257,7 @@ def _federated_endpoint(ctx: TestContext, slug: str) -> Iterator[str]:
     for env_name in aliases:
         val = ctx.env.get(env_name, "").strip()
         if val:
-            url = val if val.startswith(("http://", "https://")) else f"http://{val}"
-            yield url.rstrip("/")
+            yield _ensure_http_scheme(val)
             return
 
     auth_mode = ctx.env.get("E2E_AUTH_MODE", "").strip().upper()
