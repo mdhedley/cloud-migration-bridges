@@ -1,21 +1,471 @@
 {
   "probes": {
-    "s3.DeleteBucket.404": {
+    "dynamodb.CreateTable.200": {
+      "errorShape": null,
+      "headers": {
+        "connection": "keep-alive",
+        "content-length": "<VOLATILE>",
+        "content-type": "application/x-amz-json-1.0",
+        "date": "<VOLATILE>",
+        "server": "<VOLATILE>",
+        "x-amz-crc32": "<CRC32_PRESENT>",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 200,
+      "topLevelKeys": [
+        "TableDescription"
+      ]
+    },
+    "dynamodb.DeleteTable.200": {
+      "errorShape": null,
+      "headers": {
+        "connection": "keep-alive",
+        "content-length": "<VOLATILE>",
+        "content-type": "application/x-amz-json-1.0",
+        "date": "<VOLATILE>",
+        "server": "<VOLATILE>",
+        "x-amz-crc32": "<CRC32_PRESENT>",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 200,
+      "topLevelKeys": [
+        "TableDescription"
+      ]
+    },
+    "dynamodb.DescribeTable.200": {
+      "errorShape": null,
+      "headers": {
+        "connection": "keep-alive",
+        "content-length": "<VOLATILE>",
+        "content-type": "application/x-amz-json-1.0",
+        "date": "<VOLATILE>",
+        "server": "<VOLATILE>",
+        "x-amz-crc32": "<CRC32_PRESENT>",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 200,
+      "topLevelKeys": [
+        "Table"
+      ]
+    },
+    "dynamodb.GetItem.200": {
+      "errorShape": null,
+      "headers": {
+        "connection": "keep-alive",
+        "content-length": "<VOLATILE>",
+        "content-type": "application/x-amz-json-1.0",
+        "date": "<VOLATILE>",
+        "server": "<VOLATILE>",
+        "x-amz-crc32": "<CRC32_PRESENT>",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 200,
+      "topLevelKeys": [
+        "Item"
+      ]
+    },
+    "dynamodb.PutItem.200": {
+      "errorShape": null,
+      "headers": {
+        "connection": "keep-alive",
+        "content-length": "<VOLATILE>",
+        "content-type": "application/x-amz-json-1.0",
+        "date": "<VOLATILE>",
+        "server": "<VOLATILE>",
+        "x-amz-crc32": "<CRC32_PRESENT>",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 200,
+      "topLevelKeys": []
+    },
+    "dynamodb.PutItem.400": {
       "errorShape": {
-        "Code": "NoSuchBucket",
+        "Code": "ConditionalCheckFailedException",
         "Type": null
       },
       "headers": {
-        "content-type": "application/xml",
+        "connection": "keep-alive",
+        "content-length": "<VOLATILE>",
+        "content-type": "application/x-amz-json-1.0",
         "date": "<VOLATILE>",
         "server": "<VOLATILE>",
-        "transfer-encoding": "chunked",
+        "x-amz-crc32": "<CRC32_PRESENT>",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 400,
+      "topLevelKeys": [
+        "Error",
+        "message"
+      ]
+    },
+    "events.CreateEventBus.200": {
+      "errorShape": null,
+      "headers": {
+        "content-length": "<VOLATILE>",
+        "content-type": "application/x-amz-json-1.1",
+        "date": "<VOLATILE>",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 200,
+      "topLevelKeys": [
+        "EventBusArn"
+      ]
+    },
+    "events.DeleteEventBus.200": {
+      "errorShape": null,
+      "headers": {
+        "content-length": "<VOLATILE>",
+        "content-type": "application/x-amz-json-1.1",
+        "date": "<VOLATILE>",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 200,
+      "topLevelKeys": []
+    },
+    "events.PutEvents.200": {
+      "errorShape": null,
+      "headers": {
+        "content-length": "<VOLATILE>",
+        "content-type": "application/x-amz-json-1.1",
+        "date": "<VOLATILE>",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 200,
+      "topLevelKeys": [
+        "Entries",
+        "FailedEntryCount"
+      ]
+    },
+    "kms.Decrypt.200": {
+      "errorShape": null,
+      "headers": {
+        "cache-control": "no-cache, no-store, must-revalidate, private",
+        "connection": "keep-alive",
+        "content-length": "<VOLATILE>",
+        "content-type": "application/x-amz-json-1.1",
+        "date": "<VOLATILE>",
+        "expires": "0",
+        "pragma": "no-cache",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 200,
+      "topLevelKeys": [
+        "EncryptionAlgorithm",
+        "KeyId",
+        "KeyMaterialId",
+        "Plaintext"
+      ]
+    },
+    "kms.Encrypt.200": {
+      "errorShape": null,
+      "headers": {
+        "cache-control": "no-cache, no-store, must-revalidate, private",
+        "connection": "keep-alive",
+        "content-length": "<VOLATILE>",
+        "content-type": "application/x-amz-json-1.1",
+        "date": "<VOLATILE>",
+        "expires": "0",
+        "pragma": "no-cache",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 200,
+      "topLevelKeys": [
+        "CiphertextBlob",
+        "EncryptionAlgorithm",
+        "KeyId"
+      ]
+    },
+    "s3.CreateBucket.200": {
+      "errorShape": null,
+      "headers": {
+        "content-length": "<VOLATILE>",
+        "date": "<VOLATILE>",
+        "location": "http://gcp-bridge-vec-7869d5b88c.s3.amazonaws.com/",
+        "server": "<VOLATILE>",
+        "x-amz-bucket-arn": "arn:aws:s3:::gcp-bridge-vec-7869d5b88c",
         "x-amz-id-2": "<VOLATILE>",
         "x-amz-request-id": "<VOLATILE>"
       },
-      "httpStatusCode": 404,
+      "httpStatusCode": 200,
       "topLevelKeys": [
-        "Error"
+        "BucketArn",
+        "Location"
+      ]
+    },
+    "s3.DeleteBucket.204": {
+      "errorShape": null,
+      "headers": {
+        "date": "<VOLATILE>",
+        "server": "<VOLATILE>",
+        "x-amz-id-2": "<VOLATILE>",
+        "x-amz-request-id": "<VOLATILE>"
+      },
+      "httpStatusCode": 204,
+      "topLevelKeys": []
+    },
+    "s3.DeleteObject.204": {
+      "errorShape": null,
+      "headers": {
+        "date": "<VOLATILE>",
+        "server": "<VOLATILE>",
+        "x-amz-id-2": "<VOLATILE>",
+        "x-amz-request-id": "<VOLATILE>"
+      },
+      "httpStatusCode": 204,
+      "topLevelKeys": []
+    },
+    "s3.GetObject.200": {
+      "errorShape": null,
+      "headers": {
+        "accept-ranges": "bytes",
+        "content-length": "<VOLATILE>",
+        "content-type": "binary/octet-stream",
+        "date": "<VOLATILE>",
+        "etag": "<ETAG_PRESENT>",
+        "last-modified": "<VOLATILE>",
+        "server": "<VOLATILE>",
+        "x-amz-checksum-crc32": "Jjiemw==",
+        "x-amz-checksum-type": "FULL_OBJECT",
+        "x-amz-id-2": "<VOLATILE>",
+        "x-amz-request-id": "<VOLATILE>",
+        "x-amz-server-side-encryption": "AES256"
+      },
+      "httpStatusCode": 200,
+      "topLevelKeys": [
+        "AcceptRanges",
+        "Body",
+        "ChecksumCRC32",
+        "ChecksumType",
+        "ContentLength",
+        "ContentType",
+        "ETag",
+        "LastModified",
+        "Metadata",
+        "ServerSideEncryption"
+      ]
+    },
+    "s3.PutObject.200": {
+      "errorShape": null,
+      "headers": {
+        "content-length": "<VOLATILE>",
+        "date": "<VOLATILE>",
+        "etag": "<ETAG_PRESENT>",
+        "server": "<VOLATILE>",
+        "x-amz-checksum-crc32": "Jjiemw==",
+        "x-amz-checksum-type": "FULL_OBJECT",
+        "x-amz-id-2": "<VOLATILE>",
+        "x-amz-request-id": "<VOLATILE>",
+        "x-amz-server-side-encryption": "AES256"
+      },
+      "httpStatusCode": 200,
+      "topLevelKeys": [
+        "ChecksumCRC32",
+        "ChecksumType",
+        "ETag",
+        "ServerSideEncryption"
+      ]
+    },
+    "secretsmanager.CreateSecret.200": {
+      "errorShape": null,
+      "headers": {
+        "content-length": "<VOLATILE>",
+        "content-type": "application/x-amz-json-1.1",
+        "date": "<VOLATILE>",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 200,
+      "topLevelKeys": [
+        "ARN",
+        "Name",
+        "VersionId"
+      ]
+    },
+    "secretsmanager.DeleteSecret.200": {
+      "errorShape": null,
+      "headers": {
+        "content-length": "<VOLATILE>",
+        "content-type": "application/x-amz-json-1.1",
+        "date": "<VOLATILE>",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 200,
+      "topLevelKeys": [
+        "ARN",
+        "DeletionDate",
+        "Name"
+      ]
+    },
+    "secretsmanager.GetSecretValue.200": {
+      "errorShape": null,
+      "headers": {
+        "content-length": "<VOLATILE>",
+        "content-type": "application/x-amz-json-1.1",
+        "date": "<VOLATILE>",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 200,
+      "topLevelKeys": [
+        "ARN",
+        "CreatedDate",
+        "Name",
+        "SecretString",
+        "VersionId",
+        "VersionStages"
+      ]
+    },
+    "sns.CreateTopic.200": {
+      "errorShape": null,
+      "headers": {
+        "connection": "keep-alive",
+        "content-length": "<VOLATILE>",
+        "content-type": "text/xml",
+        "date": "<VOLATILE>",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 200,
+      "topLevelKeys": [
+        "TopicArn"
+      ]
+    },
+    "sns.DeleteTopic.200": {
+      "errorShape": null,
+      "headers": {
+        "connection": "keep-alive",
+        "content-length": "<VOLATILE>",
+        "content-type": "text/xml",
+        "date": "<VOLATILE>",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 200,
+      "topLevelKeys": []
+    },
+    "sns.Publish.200": {
+      "errorShape": null,
+      "headers": {
+        "connection": "keep-alive",
+        "content-length": "<VOLATILE>",
+        "content-type": "text/xml",
+        "date": "<VOLATILE>",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 200,
+      "topLevelKeys": [
+        "MessageId"
+      ]
+    },
+    "sqs.CreateQueue.200": {
+      "errorShape": null,
+      "headers": {
+        "connection": "keep-alive",
+        "content-length": "<VOLATILE>",
+        "content-type": "application/x-amz-json-1.0",
+        "date": "<VOLATILE>",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 200,
+      "topLevelKeys": [
+        "QueueUrl"
+      ]
+    },
+    "sqs.DeleteMessage.200": {
+      "errorShape": null,
+      "headers": {
+        "connection": "keep-alive",
+        "content-length": "<VOLATILE>",
+        "content-type": "application/x-amz-json-1.0",
+        "date": "<VOLATILE>",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 200,
+      "topLevelKeys": []
+    },
+    "sqs.DeleteQueue.200": {
+      "errorShape": null,
+      "headers": {
+        "connection": "keep-alive",
+        "content-length": "<VOLATILE>",
+        "content-type": "application/x-amz-json-1.0",
+        "date": "<VOLATILE>",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 200,
+      "topLevelKeys": []
+    },
+    "sqs.ReceiveMessage.200": {
+      "errorShape": null,
+      "headers": {
+        "connection": "keep-alive",
+        "content-length": "<VOLATILE>",
+        "content-type": "application/x-amz-json-1.0",
+        "date": "<VOLATILE>",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 200,
+      "topLevelKeys": [
+        "Messages"
+      ]
+    },
+    "sqs.SendMessage.200": {
+      "errorShape": null,
+      "headers": {
+        "connection": "keep-alive",
+        "content-length": "<VOLATILE>",
+        "content-type": "application/x-amz-json-1.0",
+        "date": "<VOLATILE>",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 200,
+      "topLevelKeys": [
+        "MD5OfMessageAttributes",
+        "MD5OfMessageBody",
+        "MessageId"
+      ]
+    },
+    "ssm.DeleteParameter.200": {
+      "errorShape": null,
+      "headers": {
+        "cache-control": "no-store",
+        "connection": "keep-alive",
+        "content-length": "<VOLATILE>",
+        "content-type": "application/x-amz-json-1.1",
+        "date": "<VOLATILE>",
+        "server": "<VOLATILE>",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 200,
+      "topLevelKeys": []
+    },
+    "ssm.GetParameter.200": {
+      "errorShape": null,
+      "headers": {
+        "cache-control": "no-store",
+        "connection": "keep-alive",
+        "content-length": "<VOLATILE>",
+        "content-type": "application/x-amz-json-1.1",
+        "date": "<VOLATILE>",
+        "server": "<VOLATILE>",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 200,
+      "topLevelKeys": [
+        "Parameter"
+      ]
+    },
+    "ssm.PutParameter.200": {
+      "errorShape": null,
+      "headers": {
+        "cache-control": "no-store",
+        "connection": "keep-alive",
+        "content-length": "<VOLATILE>",
+        "content-type": "application/x-amz-json-1.1",
+        "date": "<VOLATILE>",
+        "server": "<VOLATILE>",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 200,
+      "topLevelKeys": [
+        "Tier",
+        "Version"
       ]
     },
     "sts.GetCallerIdentity.200": {
