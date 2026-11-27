@@ -1,0 +1,38 @@
+{
+  "probes": {
+    "s3.DeleteBucket.404": {
+      "errorShape": {
+        "Code": "NoSuchBucket",
+        "Type": null
+      },
+      "headers": {
+        "content-type": "application/xml",
+        "date": "<VOLATILE>",
+        "server": "<VOLATILE>",
+        "transfer-encoding": "chunked",
+        "x-amz-id-2": "<VOLATILE>",
+        "x-amz-request-id": "<VOLATILE>"
+      },
+      "httpStatusCode": 404,
+      "topLevelKeys": [
+        "Error"
+      ]
+    },
+    "sts.GetCallerIdentity.200": {
+      "errorShape": null,
+      "headers": {
+        "content-length": "<VOLATILE>",
+        "content-type": "text/xml",
+        "date": "<VOLATILE>",
+        "x-amz-sts-extended-request-id": "<VOLATILE>",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 200,
+      "topLevelKeys": [
+        "Account",
+        "Arn",
+        "UserId"
+      ]
+    }
+  }
+}
