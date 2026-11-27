@@ -1,0 +1,612 @@
+package protocol
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+)
+
+// Protocol identifies the canonical inbound wire protocol classified for a request.
+type Protocol string
+
+const (
+	ProtocolAMQPWebSocket   Protocol = "amqp_websocket"
+	ProtocolAWSEventStream  Protocol = "aws_eventstream"
+	ProtocolSmithyRPCv2CBOR Protocol = "smithy_rpc_v2_cbor"
+	ProtocolAWSCBOR11       Protocol = "aws_cbor_1_1"
+	ProtocolAWSJSON10       Protocol = "aws_json_1_0"
+	ProtocolAWSJSON11       Protocol = "aws_json_1_1"
+	ProtocolAWSJSONGeneric  Protocol = "aws_json_generic"
+	ProtocolAWSQuery        Protocol = "aws_query"
+	ProtocolAzureREST       Protocol = "azure_rest"
+	ProtocolAWSS3RESTXML    Protocol = "aws_s3_rest_xml"
+	ProtocolUnknown         Protocol = "unknown"
+)
+
+// MaxQueryFormBytes bounds the amount of application/x-www-form-urlencoded body
+// inspected by Classify when detecting AWS Query Action= parameters.
+const MaxQueryFormBytes = 1 << 20 // 1 MiB
+
+// ErrQueryFormTooLarge is returned when an AWS Query form body exceeds MaxQueryFormBytes.
+var ErrQueryFormTooLarge = errors.New("protocol: aws query form body exceeds maximum inspectable size")
+
+// Classification holds the deterministic protocol classification and routing
+// metadata extracted from an HTTP request.
+type Classification struct {
+	Protocol           Protocol
+	Service            string
+	TargetPrefix       string
+	Operation          string
+	APIVersion         string
+	AzureSurface       string
+	Bucket             string
+	Key                string
+	Subresource        string
+	Subprotocol        string
+	ExpectsEventStream bool
+	IsAWSChunked       bool
+	ContentType        string
+}
+
+type classificationContextKey struct{}
+
+// WithClassification attaches a Classification to a context.
+func WithClassification(ctx context.Context, c Classification) context.Context {
+	return context.WithValue(ctx, classificationContextKey{}, c)
+}
+
+// ClassificationFromContext extracts a Classification from ctx, if present.
+func ClassificationFromContext(ctx context.Context) (Classification, bool) {
+	if ctx == nil {
+		return Classification{}, false
+	}
+	c, ok := ctx.Value(classificationContextKey{}).(Classification)
+	return c, ok
+}
+
+// s3Subresources lists S3 query subresources in deterministic precedence order.
+// "partNumber" precedes "uploadId" so UploadPart / UploadPartCopy requests
+// (?partNumber=N&uploadId=...) deterministically classify as "partNumber".
+var s3Subresources = []string{
+	"partNumber",
+	"uploads",
+	"uploadId",
+	"delete",
+	"tagging",
+	"list-type",
+	"versions",
+	"versioning",
+	"location",
+	"lifecycle",
+	"acl",
+	"retention",
+	"legal-hold",
+	"object-lock",
+	"notification",
+}
+
+type readCloser struct {
+	io.Reader
+	io.Closer
+}
+
+// Classify deterministically classifies an HTTP request across the 11-tier
+// protocol precedence hierarchy.
+//
+// If Classify inspects an application/x-www-form-urlencoded body to detect an
+// AWS Query Action= parameter, it buffers at most MaxQueryFormBytes and restores
+// r.Body and r.GetBody with the exact original bytes so downstream handlers and
+// SigV4 verifiers observe the untouched body stream.
+func Classify(r *http.Request) (Classification, error) {
+	if r == nil || r.URL == nil {
+		return Classification{Protocol: ProtocolUnknown}, nil
+	}
+
+	mediaType := parseMediaType(r.Header.Get("Content-Type"))
+	accept := strings.ToLower(r.Header.Get("Accept"))
+	expectsEventStream := strings.Contains(accept, ContentTypeEventStream)
+
+	// Priority 1: AMQP 1.0 over WebSockets (AMQPWSB10)
+	if IsAMQPWebSocketUpgrade(r) {
+		return Classification{
+			Protocol:    ProtocolAMQPWebSocket,
+			Service:     "servicebus",
+			Subprotocol: AMQPWebSocketSubprotocol,
+			ContentType: mediaType,
+		}, nil
+	}
+
+	// Priority 2: AWS Binary EventStream inbound framing
+	if mediaType == ContentTypeEventStream {
+		prefix, op := parseAmzTarget(r.Header.Get("X-Amz-Target"))
+		return Classification{
+			Protocol:           ProtocolAWSEventStream,
+			Service:            serviceFromTargetPrefix(prefix),
+			TargetPrefix:       prefix,
+			Operation:          op,
+			ExpectsEventStream: true,
+			ContentType:        mediaType,
+		}, nil
+	}
+
+	// Priority 3: Smithy rpc-v2-cbor
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Smithy-Protocol")), SmithyProtocolRPCv2CBOR) ||
+		(r.Method == http.MethodPost && mediaType == ContentTypeCBOR && isSmithyRPCPath(r.URL.Path)) {
+		svc, op := parseSmithyRPCPath(r.URL.Path)
+		return Classification{
+			Protocol:           ProtocolSmithyRPCv2CBOR,
+			Service:            svc,
+			Operation:          op,
+			ExpectsEventStream: expectsEventStream || isEventStreamOp(op),
+			ContentType:        mediaType,
+		}, nil
+	}
+
+	// Priority 4: Legacy AWS CBOR 1.1 (application/x-amz-cbor-1.1)
+	if mediaType == ContentTypeAWSCBOR11 {
+		prefix, op := parseAmzTarget(r.Header.Get("X-Amz-Target"))
+		return Classification{
+			Protocol:           ProtocolAWSCBOR11,
+			Service:            serviceFromTargetPrefix(prefix),
+			TargetPrefix:       prefix,
+			Operation:          op,
+			ExpectsEventStream: expectsEventStream || isEventStreamOp(op),
+			ContentType:        mediaType,
+		}, nil
+	}
+
+	// Priority 5: AWS JSON 1.0
+	if mediaType == ContentTypeAWSJSON10 {
+		prefix, op := parseAmzTarget(r.Header.Get("X-Amz-Target"))
+		return Classification{
+			Protocol:           ProtocolAWSJSON10,
+			Service:            serviceFromTargetPrefix(prefix),
+			TargetPrefix:       prefix,
+			Operation:          op,
+			ExpectsEventStream: expectsEventStream || isEventStreamOp(op),
+			ContentType:        mediaType,
+		}, nil
+	}
+
+	// Priority 6: AWS JSON 1.1
+	if mediaType == ContentTypeAWSJSON11 {
+		prefix, op := parseAmzTarget(r.Header.Get("X-Amz-Target"))
+		return Classification{
+			Protocol:           ProtocolAWSJSON11,
+			Service:            serviceFromTargetPrefix(prefix),
+			TargetPrefix:       prefix,
+			Operation:          op,
+			ExpectsEventStream: expectsEventStream || isEventStreamOp(op),
+			ContentType:        mediaType,
+		}, nil
+	}
+
+	// Priority 7: AWS JSON Generic (X-Amz-Target with dot even on application/json)
+	if target := strings.TrimSpace(r.Header.Get("X-Amz-Target")); strings.Contains(target, ".") {
+		prefix, op := parseAmzTarget(target)
+		return Classification{
+			Protocol:           ProtocolAWSJSONGeneric,
+			Service:            serviceFromTargetPrefix(prefix),
+			TargetPrefix:       prefix,
+			Operation:          op,
+			ExpectsEventStream: expectsEventStream || isEventStreamOp(op),
+			ContentType:        mediaType,
+		}, nil
+	}
+
+	// Priority 8: AWS Query / XML (POST form or GET ?Action=...)
+	if c, matched, err := classifyAWSQuery(r, mediaType); err != nil {
+		return Classification{}, err
+	} else if matched {
+		return c, nil
+	}
+
+	// Priority 9: Azure Versioned REST
+	if c, matched := classifyAzureREST(r, mediaType); matched {
+		return c, nil
+	}
+
+	// Priority 10: AWS S3 REST-XML
+	if c, matched := classifyAWSS3(r, mediaType); matched {
+		return c, nil
+	}
+
+	// If Accept explicitly asks for EventStream and nothing else matched.
+	if expectsEventStream {
+		return Classification{
+			Protocol:           ProtocolAWSEventStream,
+			ExpectsEventStream: true,
+			ContentType:        mediaType,
+		}, nil
+	}
+
+	// Priority 11: Unknown
+	return Classification{
+		Protocol:    ProtocolUnknown,
+		ContentType: mediaType,
+	}, nil
+}
+
+func classifyAWSQuery(r *http.Request, mediaType string) (Classification, bool, error) {
+	q := r.URL.Query()
+	if action := q.Get("Action"); action != "" && (r.Method == http.MethodGet || r.Method == http.MethodPost) {
+		version := q.Get("Version")
+		return Classification{
+			Protocol:    ProtocolAWSQuery,
+			Service:     inferAWSQueryService(version, action),
+			Operation:   action,
+			APIVersion:  version,
+			ContentType: mediaType,
+		}, true, nil
+	}
+
+	if r.Method == http.MethodPost && mediaType == "application/x-www-form-urlencoded" && r.Body != nil {
+		limited := io.LimitReader(r.Body, MaxQueryFormBytes+1)
+		raw, err := io.ReadAll(limited)
+		if err != nil {
+			return Classification{}, false, fmt.Errorf("protocol: reading aws query form body: %w", err)
+		}
+		// Always restore r.Body so downstream readers see untouched bytes.
+		origBody := r.Body
+		if int64(len(raw)) > MaxQueryFormBytes {
+			r.Body = readCloser{
+				Reader: io.MultiReader(bytes.NewReader(raw), origBody),
+				Closer: origBody,
+			}
+			return Classification{}, false, ErrQueryFormTooLarge
+		}
+		_ = origBody.Close()
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+		r.GetBody = func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(raw)), nil
+		}
+
+		vals, err := url.ParseQuery(string(raw))
+		if err == nil {
+			if action := vals.Get("Action"); action != "" {
+				version := vals.Get("Version")
+				return Classification{
+					Protocol:    ProtocolAWSQuery,
+					Service:     inferAWSQueryService(version, action),
+					Operation:   action,
+					APIVersion:  version,
+					ContentType: mediaType,
+				}, true, nil
+			}
+		}
+	}
+
+	return Classification{}, false, nil
+}
+
+func inferAWSQueryService(version, action string) string {
+	switch version {
+	case "2011-06-15":
+		return "sts"
+	case "2010-03-31":
+		return "sns"
+	case "2012-11-05":
+		return "sqs"
+	case "2010-08-01":
+		return "cloudwatch"
+	}
+	switch {
+	case strings.HasPrefix(action, "AssumeRole") || action == "GetCallerIdentity" || action == "GetSessionToken":
+		return "sts"
+	case strings.Contains(action, "Topic") || action == "Publish" || action == "PublishBatch" || strings.Contains(action, "Subscription"):
+		return "sns"
+	case strings.Contains(action, "Queue") || strings.Contains(action, "Message"):
+		return "sqs"
+	case action == "PutMetricData":
+		return "cloudwatch"
+	default:
+		return "aws-query"
+	}
+}
+
+func classifyAzureREST(r *http.Request, mediaType string) (Classification, bool) {
+	q := r.URL.Query()
+	xmsVer := strings.TrimSpace(r.Header.Get("x-ms-version"))
+	apiVer := strings.TrimSpace(q.Get("api-version"))
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+
+	isAzure := xmsVer != "" ||
+		apiVer != "" ||
+		r.Header.Get("x-ms-date") != "" ||
+		r.Header.Get("aeg-sas-key") != "" ||
+		r.Header.Get("aeg-sas-token") != "" ||
+		hasHeaderPrefix(r.Header, "X-Ms-Documentdb-") ||
+		hasHeaderPrefix(r.Header, "X-Ms-Blob-") ||
+		strings.HasPrefix(auth, "SharedKey ") ||
+		strings.HasPrefix(auth, "SharedKeyLite ") ||
+		strings.HasPrefix(auth, "SharedAccessSignature ") ||
+		isCosmosAuthHeader(auth)
+
+	if !isAzure {
+		return Classification{}, false
+	}
+
+	version := xmsVer
+	if version == "" {
+		version = apiVer
+	}
+	surface := detectAzureSurface(r, mediaType)
+	return Classification{
+		Protocol:     ProtocolAzureREST,
+		Service:      "azure-" + surface,
+		APIVersion:   version,
+		AzureSurface: surface,
+		ContentType:  mediaType,
+	}, true
+}
+
+func isCosmosAuthHeader(auth string) bool {
+	lower := strings.ToLower(strings.TrimSpace(auth))
+	return strings.HasPrefix(lower, "type=master") ||
+		strings.HasPrefix(lower, "type=aad") ||
+		strings.HasPrefix(lower, "type%3dmaster") ||
+		strings.HasPrefix(lower, "type%3daad")
+}
+
+func detectAzureSurface(r *http.Request, mediaType string) string {
+	path := strings.ToLower(r.URL.Path)
+	q := r.URL.Query()
+
+	switch {
+	case hasHeaderPrefix(r.Header, "X-Ms-Documentdb-") ||
+		isCosmosAuthHeader(r.Header.Get("Authorization")) ||
+		strings.HasPrefix(path, "/dbs"):
+		return "cosmos"
+	case r.Header.Get("aeg-sas-key") != "" || r.Header.Get("aeg-sas-token") != "" ||
+		strings.Contains(path, "/topics/") && strings.Contains(path, ":receive"):
+		return "eventgrid"
+	case strings.Contains(r.Header.Get("Accept"), "odata=") ||
+		strings.Contains(r.Header.Get("Content-Type"), "odata=") ||
+		r.Header.Get("DataServiceVersion") != "" ||
+		path == "/tables" || strings.HasPrefix(path, "/tables("):
+		return "table"
+	case strings.HasPrefix(path, "/secrets") || strings.HasPrefix(path, "/keys") || strings.HasPrefix(path, "/certificates"):
+		return "keyvault"
+	case strings.HasPrefix(path, "/kv") || strings.HasPrefix(path, "/locks"):
+		return "appconfig"
+	case hasHeaderPrefix(r.Header, "X-Ms-Blob-") || q.Get("restype") == "container" || q.Get("comp") == "block" || q.Get("comp") == "blocklist":
+		return "blob"
+	case strings.Contains(path, "/messages") && (q.Get("popreceipt") != "" || q.Get("numofmessages") != "" || mediaType == "application/xml" || r.Method == http.MethodPost || r.Method == http.MethodDelete):
+		return "queue"
+	case strings.HasPrefix(r.Header.Get("Authorization"), "SharedAccessSignature "):
+		return "servicebus-rest"
+	default:
+		return "blob"
+	}
+}
+
+func classifyAWSS3(r *http.Request, mediaType string) (Classification, bool) {
+	q := r.URL.Query()
+	auth := r.Header.Get("Authorization")
+	isChunked := IsAWSChunkedRequest(r)
+
+	matched := strings.Contains(auth, "/s3/aws4_request") ||
+		strings.Contains(q.Get("X-Amz-Credential"), "/s3/aws4_request") ||
+		isChunked ||
+		r.Header.Get("x-amz-content-sha256") != "" ||
+		r.Header.Get("x-amz-decoded-content-length") != "" ||
+		r.Header.Get("x-amz-copy-source") != "" ||
+		r.Header.Get("x-amz-tagging") != "" ||
+		r.Header.Get("x-amz-acl") != "" ||
+		hasHeaderPrefix(r.Header, "X-Amz-Checksum-") ||
+		hasHeaderPrefix(r.Header, "X-Amz-Meta-")
+
+	subresource := ""
+	for _, k := range s3Subresources {
+		if q.Has(k) {
+			subresource = k
+			matched = true
+			break
+		}
+	}
+
+	if !matched && strings.HasPrefix(auth, "AWS4-HMAC-SHA256 ") {
+		matched = true
+	}
+
+	if !matched {
+		return Classification{}, false
+	}
+
+	bucket, key := splitBucketKey(r.URL.Path)
+	return Classification{
+		Protocol:     ProtocolAWSS3RESTXML,
+		Service:      "s3",
+		Bucket:       bucket,
+		Key:          key,
+		Subresource:  subresource,
+		IsAWSChunked: isChunked,
+		ContentType:  mediaType,
+	}, true
+}
+
+func splitBucketKey(path string) (bucket, key string) {
+	trimmed := strings.TrimPrefix(path, "/")
+	if trimmed == "" {
+		return "", ""
+	}
+	idx := strings.IndexByte(trimmed, '/')
+	if idx < 0 {
+		return trimmed, ""
+	}
+	return trimmed[:idx], trimmed[idx+1:]
+}
+
+func parseMediaType(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	mt, _, err := mime.ParseMediaType(raw)
+	if err == nil {
+		return strings.ToLower(strings.TrimSpace(mt))
+	}
+	if semi := strings.IndexByte(raw, ';'); semi >= 0 {
+		raw = raw[:semi]
+	}
+	return strings.ToLower(strings.TrimSpace(raw))
+}
+
+func parseAmzTarget(target string) (prefix, op string) {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return "", ""
+	}
+	idx := strings.LastIndexByte(target, '.')
+	if idx < 0 {
+		return target, ""
+	}
+	return target[:idx], target[idx+1:]
+}
+
+func isSmithyRPCPath(path string) bool {
+	svc, op := parseSmithyRPCPath(path)
+	return svc != "" && op != ""
+}
+
+func parseSmithyRPCPath(path string) (service, operation string) {
+	// Expected form: /service/<Service>/operation/<Operation>
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) == 4 && parts[0] == "service" && parts[2] == "operation" && parts[1] != "" && parts[3] != "" {
+		return parts[1], parts[3]
+	}
+	return "", ""
+}
+
+func isEventStreamOp(op string) bool {
+	switch op {
+	case "SubscribeToShard", "ConverseStream", "InvokeModelWithResponseStream", "SelectObjectContent":
+		return true
+	default:
+		return false
+	}
+}
+
+func serviceFromTargetPrefix(prefix string) string {
+	p := strings.ToLower(prefix)
+	switch {
+	case strings.HasPrefix(p, "dynamodbstreams"):
+		return "dynamodbstreams"
+	case strings.HasPrefix(p, "dynamodb"):
+		return "dynamodb"
+	case strings.HasPrefix(p, "amazonsqs"):
+		return "sqs"
+	case p == "awsevents" || p == "cloudwatchevents":
+		return "events"
+	case strings.HasPrefix(p, "kinesis"):
+		return "kinesis"
+	case p == "secretsmanager":
+		return "secretsmanager"
+	case p == "amazonssm":
+		return "ssm"
+	case p == "trentservice":
+		return "kms"
+	case strings.HasPrefix(p, "graniteservice"):
+		return "cloudwatch"
+	default:
+		return p
+	}
+}
+
+func hasHeaderPrefix(h http.Header, canonicalPrefix string) bool {
+	lowerPrefix := strings.ToLower(canonicalPrefix)
+	for k := range h {
+		if strings.HasPrefix(strings.ToLower(k), lowerPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// Demuxer classifies inbound HTTP requests, injects the Classification into
+// r.Context(), and dispatches to the handler registered for that Protocol.
+type Demuxer struct {
+	mu       sync.RWMutex
+	handlers map[Protocol]http.Handler
+	fallback http.Handler
+	onError  func(http.ResponseWriter, *http.Request, error)
+}
+
+// NewDemuxer creates a new empty protocol Demuxer.
+func NewDemuxer() *Demuxer {
+	return &Demuxer{
+		handlers: make(map[Protocol]http.Handler),
+	}
+}
+
+// Handle registers an http.Handler for the specified Protocol.
+func (d *Demuxer) Handle(p Protocol, h http.Handler) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if h == nil {
+		delete(d.handlers, p)
+		return
+	}
+	d.handlers[p] = h
+}
+
+// Default sets the fallback handler invoked when no protocol-specific handler
+// is registered (including ProtocolUnknown).
+func (d *Demuxer) Default(h http.Handler) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.fallback = h
+}
+
+// OnError sets an optional error handler invoked if Classify returns an error
+// (for example ErrQueryFormTooLarge).
+func (d *Demuxer) OnError(fn func(http.ResponseWriter, *http.Request, error)) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.onError = fn
+}
+
+// ServeHTTP classifies r, attaches the Classification to r.Context(), and
+// routes to the matching handler.
+func (d *Demuxer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	c, err := Classify(r)
+	if err != nil {
+		d.mu.RLock()
+		onErr := d.onError
+		d.mu.RUnlock()
+		if onErr != nil {
+			onErr(w, r, err)
+			return
+		}
+		status := http.StatusBadRequest
+		if errors.Is(err, ErrQueryFormTooLarge) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		http.Error(w, err.Error(), status)
+		return
+	}
+
+	req := r.WithContext(WithClassification(r.Context(), c))
+
+	d.mu.RLock()
+	h, ok := d.handlers[c.Protocol]
+	fb := d.fallback
+	d.mu.RUnlock()
+
+	if ok && h != nil {
+		h.ServeHTTP(w, req)
+		return
+	}
+	if fb != nil {
+		fb.ServeHTTP(w, req)
+		return
+	}
+	http.Error(w, fmt.Sprintf("unsupported protocol: %s", c.Protocol), http.StatusNotImplemented)
+}
