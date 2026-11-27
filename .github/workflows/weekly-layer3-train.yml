@@ -1,0 +1,126 @@
+name: Weekly Layer 3 Live-GCP Application Cohort Train
+
+on:
+  schedule:
+    - cron: "0 3 * * 0" # Sundays 03:00 UTC (batches an entire week of merged PRs)
+  workflow_dispatch:
+    inputs:
+      cohort_filter:
+        description: "Cohort ID (e.g. C-01..C-10) or 'all'"
+        required: true
+        default: "all"
+  pull_request_target:
+    types: [labeled]    # Only enters gate when a maintainer adds 'live-gcp-canary'
+
+concurrency:
+  group: gcp-layer3-live-singleton # Strictly max 1 live GCP deployment globally!
+  cancel-in-progress: false        # Never cancel mid-terraform-destroy!
+
+permissions:
+  id-token: write
+  contents: write
+  issues: write
+
+jobs:
+  gate-and-diff:
+    name: Anti-PR-Storm & Dirty-Diff Gate ($0)
+    if: >
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request_target' && github.event.label.name == 'live-gcp-canary')
+    runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.plan.outputs.should_run }}
+      cohort_ids: ${{ steps.plan.outputs.cohort_ids }}
+      target_sha: ${{ steps.sha.outputs.target_sha }}
+    steps:
+      - id: sha
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request_target" ]; then
+            echo "target_sha=${{ github.event.pull_request.head.sha }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "target_sha=${{ github.sha }}" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.sha.outputs.target_sha }}
+          fetch-depth: 0
+      - id: plan
+        run: bash conformance/scripts/plan-train-matrix.sh
+
+  live-gcp-cohort:
+    name: Live GCP Reference Cohort Train (<$0.35)
+    needs: gate-and-diff
+    if: needs.gate-and-diff.outputs.should_run == 'true' && vars.GCP_WIF_PROVIDER != ''
+    runs-on: ubuntu-latest
+    environment: gcp-live-train # Protected Environment: blocks PR label runs until Maintainer approves!
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.gate-and-diff.outputs.target_sha }}
+
+      - name: Authenticate to GCP CI Sandbox via Keyless WIF
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_CI_TRAIN_SA }}
+
+      - name: Execute Cohort Provision, E2E Probes, Stage 3 Readback & Audit Assertions
+        id: cohort_run
+        continue-on-error: true
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_CI_PROJECT_ID }}
+          GCP_REGION: ${{ vars.GCP_CI_REGION }}
+          COHORT_IDS: ${{ inputs.cohort_filter || needs.gate-and-diff.outputs.cohort_ids }}
+          EXPIRES_EPOCH: ${{ github.run_started_at }}
+        run: |
+          echo "Running Layer 3 Cohort (${COHORT_IDS}) in ${GCP_PROJECT_ID}..."
+          make cohort-up cohort-verify
+
+      - name: Guaranteed Ephemeral Stack Teardown (Backed by 30m GCP TTL Reaper)
+        if: always()
+        run: |
+          if [ -f Makefile ] && grep -q '^cohort-destroy:' Makefile; then
+            make cohort-destroy
+          fi
+
+      - name: Advance last-green-layer3-train Tag on Scheduled Success
+        if: steps.cohort_run.outcome == 'success' && github.event_name == 'schedule'
+        run: |
+          git tag -f last-green-layer3-train "${{ needs.gate-and-diff.outputs.target_sha }}"
+          git push -f origin last-green-layer3-train
+
+      - name: Open Deduplicated P0 Regression Issue on Train Failure
+        if: steps.cohort_run.outcome == 'failure'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const title = '🔥 [Train Regression] Weekly Layer 3 Live-GCP Application Cohort Failed';
+            const body = `Layer 3 Live-GCP Cohort run failed on commit \`${{ needs.gate-and-diff.outputs.target_sha }}\`.\n\n- Workflow Run: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}\n- Ephemeral resources have been torn down (and backed by the 30-minute \`ci-ttl-reaper\`).`;
+            const { data: openIssues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              labels: 'train-regression'
+            });
+            if (openIssues.length > 0) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: openIssues[0].number,
+                body
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                labels: ['train-regression'],
+                body
+              });
+            }
+          
+      - name: Fail Job if Cohort Verification Failed
+        if: steps.cohort_run.outcome == 'failure'
+        run: exit 1

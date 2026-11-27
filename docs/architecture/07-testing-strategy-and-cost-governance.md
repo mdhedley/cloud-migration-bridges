@@ -51,6 +51,10 @@ Layer 1 runs entirely in memory with zero external processes or containers in un
    - Identical YAML/JSON input/output test vectors executed across `go test`, `pytest`, `vitest`, `JUnit 5`, and `dotnet test` to prove all 5 Stage 2 language SDKs and Stage 1 Go bridges produce byte-identical `BILINGUAL_NATIVE` and `STRICT_ENVELOPE` representations and error codes.
 3. **Hermetic Terraform Mock Validation (`terraform/`):**
    - Uses native `terraform test` (`1.7+` `mock_provider "google"`) and `tflint` to verify sidecar container rendering, `auth_mode` guardrails (e.g., rejecting `WORKLOAD_PASSTHROUGH` on `cloud_run_internal`), and IAM bindings offline.
+4. **Automated Initial Seeding & Weekly Upstream Golden Vector Drift Pipeline ([`weekly-golden-vectors.yml`](../../.github/workflows/weekly-golden-vectors.yml)):**
+   - **Initial Bridge Creation (`mode=seed_pr`):** Runs [`record_golden_vectors.py`](../../conformance/scripts/record_golden_vectors.py) and [`check_upstream_api_drift.py`](../../conformance/scripts/check_upstream_api_drift.py) via keyless OIDC against ephemeral `gcp-bridge-vec-*` AWS & Azure resources (`< $0.05/run`, auto-destroyed in `finally:` blocks) and opens a PR seeding `conformance/vectors/golden/*.golden.json` + `upstream-spec-lock.json`.
+   - **Weekly Drift Detection (Saturdays 02:00 UTC — 25h before Sunday's Layer 3 Train):** Re-probes live AWS & Azure APIs with the latest released `boto3` and `azure-*` SDKs plus upstream Botocore/Smithy service models. If any wire header, checksum behavior, status code, or API catalog changes, the workflow automatically creates (or updates a deduplicated) GitHub Issue labeled `golden-vector-drift` or `upstream-api-drift` with the exact unified wire diff!
+   - **One-Command Multi-Cloud CI Bootstrap:** Provisioned end-to-end via [`infra/ci-bootstrap/bootstrap-all.sh`](../../infra/ci-bootstrap/bootstrap-all.sh).
 
 ---
 

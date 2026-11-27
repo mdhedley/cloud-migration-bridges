@@ -88,7 +88,8 @@ flowchart LR
 - [`sdks/`](sdks/) — Stage 2 source-compatible wrapper SDK workspace (Python, TypeScript, Java, C#/.NET, Go).
 - [`terraform/`](terraform/) — Composable GCP Terraform module catalog.
 - [`tools/bridge-compass/`](tools/bridge-compass/) — Pre-migration compatibility assessment & evolution CLI workspace.
-- [`conformance/`](conformance/) — 3-Layer test suite: Golden vectors, Local GCP Emulators + `mockgcp`, and [`cohort-catalog.json`](conformance/cohort/cohort-catalog.json) (10 live-GCP reference apps).
+- [`conformance/`](conformance/) — 3-Layer test suite: Golden vectors + weekly live AWS/Azure drift recorder, Local GCP Emulators + `mockgcp`, and [`cohort-catalog.json`](conformance/cohort/cohort-catalog.json) (10 live-GCP reference apps).
+- [`infra/ci-bootstrap/`](infra/ci-bootstrap/) — One-command keyless OIDC, TTL Reaper, and budget-guardrail Terraform bootstrap across GCP (`$25` kill-switch), AWS (`$10`), Azure (`$10`), and GitHub Actions.
 
 ---
 
