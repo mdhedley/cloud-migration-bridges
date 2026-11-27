@@ -29,13 +29,17 @@ from typing import Any
 
 VOLATILE_HEADERS = {
     "date",
+    "last-modified",
     "x-amzn-requestid",
     "x-amz-request-id",
     "x-amz-id-2",
     "x-ms-request-id",
     "x-ms-client-request-id",
-    "x-ms-Gateway-service-instanceid".lower(),
+    "x-ms-gateway-service-instanceid",
     "x-ms-activity-id",
+    "x-ms-date",
+    "x-ms-creation-time",
+    "x-ms-time-next-visible",
     "server",
     "content-length",
 }
@@ -49,6 +53,8 @@ def normalize_headers(headers: dict[str, Any]) -> dict[str, str]:
             out[lk] = "<VOLATILE>"
         elif lk == "x-amz-crc32":
             out[lk] = "<CRC32_PRESENT>"
+        elif lk == "etag":
+            out[lk] = "<ETAG_PRESENT>"
         else:
             out[lk] = str(v)
     return dict(sorted(out.items()))
@@ -259,29 +265,34 @@ def capture_aws_vectors(run_id: str, region: str, kms_key_arn: str) -> dict[str,
 
 
 def capture_azure_vectors(run_id: str, rg: str, location: str, sub_id: str) -> dict[str, Any]:
-    """Captures raw wire traces from Azure Storage (Blob/Queue/Table) using Entra OIDC credentials."""
+    """Captures raw wire traces from Azure Storage (Blob, Queue & Table) using Entra OIDC credentials."""
+    from azure.data.tables import TableServiceClient  # type: ignore
     from azure.identity import DefaultAzureCredential  # type: ignore
     from azure.mgmt.storage import StorageManagementClient  # type: ignore
     from azure.storage.blob import BlobServiceClient  # type: ignore
+    from azure.storage.queue import QueueServiceClient  # type: ignore
 
     cred = DefaultAzureCredential()
     storage_mgmt = StorageManagementClient(cred, sub_id)
-    acct_name = f"gcpvec{run_id[:14]}".lower()
+    acct_name = f"gcpvec{run_id[:10]}".lower()
     recorded: dict[str, Any] = {"probes": {}}
 
-    def on_response(response: Any) -> None:
-        http_req = response.http_request
-        http_resp = response.http_response
-        op_sig = f"{http_req.method} comp={http_req.Url if hasattr(http_req, 'Url') else ''}"
-        x_ms_headers = {
-            k.lower(): v
-            for k, v in http_resp.headers.items()
-            if k.lower().startswith("x-ms-") or k.lower() in ("etag", "content-type")
-        }
-        recorded["probes"][f"{http_req.method}:{x_ms_headers.get('x-ms-version', 'unknown')}:{http_resp.status_code}"] = {
-            "statusCode": http_resp.status_code,
-            "headers": normalize_headers(x_ms_headers),
-        }
+    def make_hook(svc_prefix: str):
+        def _on_response(response: Any) -> None:
+            http_req = response.http_request
+            http_resp = response.http_response
+            x_ms_headers = {
+                k.lower(): v
+                for k, v in http_resp.headers.items()
+                if k.lower().startswith("x-ms-") or k.lower() in ("etag", "content-type")
+            }
+            ver = x_ms_headers.get("x-ms-version", "unknown")
+            recorded["probes"][f"{svc_prefix}.{http_req.method}.{http_resp.status_code}.{ver}"] = {
+                "statusCode": http_resp.status_code,
+                "headers": normalize_headers(x_ms_headers),
+            }
+
+        return _on_response
 
     try:
         poller = storage_mgmt.storage_accounts.begin_create(
@@ -294,16 +305,43 @@ def capture_azure_vectors(run_id: str, rg: str, location: str, sub_id: str) -> d
                 "allow_blob_public_access": False,
             },
         )
-        poller.result()
+        acct = poller.result()
+        # Use shared-key from ARM list_keys for immediate zero-propagation-lag data-plane wire capture
+        keys = storage_mgmt.storage_accounts.list_keys(rg, acct_name)
+        acct_key = keys.keys[0].value
+
+        # 1. Azure Blob Storage
         blob_svc = BlobServiceClient(
             account_url=f"https://{acct_name}.blob.core.windows.net",
-            credential=cred,
-            raw_response_hook=on_response,
+            credential=acct_key,
+            raw_response_hook=make_hook("azure-blob"),
         )
-        container = blob_svc.create_container("vec-test")
+        container = blob_svc.create_container("vec-test", raw_response_hook=make_hook("azure-blob"))
         blob = container.get_blob_client("probe.txt")
-        blob.upload_blob(b"hello-gcp-bridge", overwrite=True)
-        blob.download_blob().readall()
+        blob.upload_blob(b"hello-gcp-bridge", overwrite=True, raw_response_hook=make_hook("azure-blob"))
+        blob.download_blob(raw_response_hook=make_hook("azure-blob")).readall()
+
+        # 2. Azure Queue Storage
+        q_svc = QueueServiceClient(
+            account_url=f"https://{acct_name}.queue.core.windows.net",
+            credential=acct_key,
+        )
+        q_client = q_svc.create_queue("vec-queue", raw_response_hook=make_hook("azure-queue"))
+        msg = q_client.send_message("hello-queue-bridge", raw_response_hook=make_hook("azure-queue"))
+        q_client.delete_message(msg.id, msg.pop_receipt, raw_response_hook=make_hook("azure-queue"))
+
+        # 3. Azure Table Storage
+        tbl_svc = TableServiceClient(
+            endpoint=f"https://{acct_name}.table.core.windows.net",
+            credential=acct_key,
+        )
+        tbl = tbl_svc.create_table("vectable", raw_response_hook=make_hook("azure-table"))
+        tbl.upsert_entity(
+            {"PartitionKey": "pk1", "RowKey": "rk1", "qty": 42},
+            raw_response_hook=make_hook("azure-table"),
+        )
+        tbl.get_entity("pk1", "rk1", raw_response_hook=make_hook("azure-table"))
+        _ = acct
     finally:
         try:
             storage_mgmt.storage_accounts.delete(rg, acct_name)
