@@ -57,8 +57,9 @@ flowchart LR
 - [**02 — The 3-Stage Evolution Model & Bilingual Contract**](docs/architecture/02-three-stage-evolution-model.md) — Stage 1 → Stage 2 (5 languages + `.native`) → Stage 3 progression and `BILINGUAL_NATIVE` vs. `STRICT_ENVELOPE` codecs.
 - [**03 — Terraform Modules & Deployment Topologies**](docs/architecture/03-terraform-and-deployment-topologies.md) — Cloud Run multi-container sidecar, GKE native sidecar, and VPC-internal Cloud Run patterns.
 - [**04 — Scaling Concerns, Quotas & Performance Guide**](docs/architecture/04-scaling-and-performance-guide.md) — Bottleneck analysis, GCP service limits, performance budgets (`<1.2ms` p99 sidecar overhead), and mitigations.
-- [**05 — `bridge-compass` CLI & Conformance Testing**](docs/architecture/05-bridge-compass-and-conformance.md) — Static compatibility scanner design and 3-ring GCP Emulator conformance CI.
+- [**05 — `bridge-compass` CLI & Conformance Testing**](docs/architecture/05-bridge-compass-and-conformance.md) — Static compatibility scanner design and cross-stage bilingual round-trip gates.
 - [**06 — Identity, Principal Attribution & Cloud Audit Architecture**](docs/architecture/06-identity-and-audit-architecture.md) — `FEDERATED_PRINCIPAL` (GCP Workforce/Workload Identity Federation + Built-in AWS STS & SigV4 verifier), `VERIFIED_HMAC_MAPPING`, `WORKLOAD_PASSTHROUGH`, and 4-layer Cloud Audit Logs attribution.
+- [**07 — 3-Layer Testing Strategy, Reference App Cohort & CI FinOps**](docs/architecture/07-testing-strategy-and-cost-governance.md) — Local Unit & Emulator/gRPC-Mock layers (`$0` PR CI), curated 10-repo GitHub application cohort (`Apache-2.0`/`MIT`/`MIT-0`), and the **Weekly Test Train** (`<$5/mo`, anti-PR-storm singleton lock, 30m TTL Reaper, and `$25/mo` billing kill-switch).
 - [**Execution Plan & Open-Source Launch Roadmap**](docs/plan/execution-and-oss-launch-plan.md) — Wave 0–4 engineering plan, release channels, SLSA security, and OSS launch checklist.
 
 ### 3. Tier-1 Service Bridge Requirement Specifications (`docs/specs/tier-1/`)
@@ -87,7 +88,7 @@ flowchart LR
 - [`sdks/`](sdks/) — Stage 2 source-compatible wrapper SDK workspace (Python, TypeScript, Java, C#/.NET, Go).
 - [`terraform/`](terraform/) — Composable GCP Terraform module catalog.
 - [`tools/bridge-compass/`](tools/bridge-compass/) — Pre-migration compatibility assessment & evolution CLI workspace.
-- [`conformance/`](conformance/) — Golden codec vectors & GCP Emulator SDK conformance suite.
+- [`conformance/`](conformance/) — 3-Layer test suite: Golden vectors, Local GCP Emulators + `mockgcp`, and [`cohort-catalog.json`](conformance/cohort/cohort-catalog.json) (10 live-GCP reference apps).
 
 ---
 

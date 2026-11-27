@@ -67,35 +67,32 @@ Every discovered AWS or Azure SDK call site is scored deterministically against 
 
 ---
 
-## 3. Multi-Language & Emulator Conformance Testing Architecture (`conformance/`)
+## 3. 3-Layer Conformance & Reference Cohort Testing (`conformance/`)
 
-A migration bridge is only as trustworthy as its behavioral parity with real AWS and Azure SDKs—including subtle wire quirks like `boto3` CRC32 response verification, AWS SDK v3 `aws-chunked` trailers, `.NET` AMQP `$cbs` handshakes, and retry-on-throttle headers.
+Full testing architecture, curated 10-repo GitHub application cohort, and FinOps cost controls are specified in **[`07-testing-strategy-and-cost-governance.md`](07-testing-strategy-and-cost-governance.md)**.
 
-### 3.1 Three-Ring Conformance Matrix
+### 3.1 Three-Layer Testing Pyramid
 
 ```mermaid
 flowchart TB
-    subgraph Ring1["Ring 1: Golden Codec & AST Vectors (Sub-second Unit CI)"]
-        V["Language-Neutral YAML/JSON Vectors\n(Expressions, SQL, Error Codes, Bilingual Schemas)"]
-        V --> GoTest["Go Bridge Core"]
-        V --> PyTest["Python Stage 2 SDK"]
-        V --> TSTest["TypeScript Stage 2 SDK"]
-        V --> JavaTest["Java Stage 2 SDK"]
-        V --> DotNetTest[".NET Stage 2 SDK"]
+    subgraph Layer1["Layer 1: Standard Unit & Golden Codec Vectors (Local & Every PR — $0)"]
+        V["Protocol Fuzzers, AST/SQL Compilers, SigV4/JWKS Verifiers,\nLanguage-Neutral YAML/JSON Vectors (Go, Py, TS, Java, .NET)"]
     end
 
-    subgraph Ring2["Ring 2: Unmodified Official SDKs -> Stage 1 Wire Bridge -> GCP Emulators (PR Gate)"]
-        Clients["Unmodified Official Clients:\nboto3 | @aws-sdk v3 | AWS Java v2 | AWS Go v2 | AWSSDK.* (.NET)\nAzure.* (.NET, Java, Python, JS, Go)"]
+    subgraph Layer2["Layer 2: End-to-End Local Integration & Emulators (Local & Every PR — $0)"]
+        Clients["Unmodified Official AWS & Azure SDKs + Stage 2 SDKs"]
         Bridge["Stage 1 Go Wire Bridge Container"]
-        Emulators["GCP Official Emulators (Docker Compose):\nSpanner | Firestore | Bigtable | Pub/Sub | GCS | KMS Mock"]
+        Emulators["Local GCP Emulators (Spanner, Firestore, Bigtable, Pub/Sub, GCS)\n+ Deterministic mockgcp gRPC Verifier (KMS, Secret Mgr, STS)"]
         Clients -->|"Real Wire Traffic"| Bridge -->|"gRPC"| Emulators
     end
 
-    subgraph Ring3["Ring 3: Nightly Live GCP Ephemeral Integration & Load Benchmark"]
-        Bench["k6 / ghz / SDK Chaos Suite\n(Latency p99 < 1.2ms, 0 Heap Leaks, Quota Backpressure)"]
-        LiveGCP["Ephemeral GCP Project\n(Provisioned via terraform/modules/*)"]
-        Bench --> LiveGCP
+    subgraph Layer3["Layer 3: True Application Cohort on Live GCP (Weekly Test Train — <$5/mo)"]
+        Cohort["10 Permissively Licensed AWS & Azure GitHub Apps\n(conformance/cohort/cohort-catalog.json)"]
+        LiveGCP["Ephemeral Micro-Sized GCP Stack (100-PU Spanner, Cloud Run, kind)\n+ Dirty-Diff Skip, Singleton Lock, 30m Reaper & $25 Kill-Switch"]
+        Cohort --> LiveGCP
     end
+
+    Layer1 --> Layer2 --> Layer3
 ```
 
 ### 3.2 Bilingual Cross-Stage Interoperability Gate (Mandatory CI Check)

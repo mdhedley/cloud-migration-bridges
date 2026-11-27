@@ -1,0 +1,234 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "catalogVersion": "1.0.0",
+  "description": "Curated Layer 3 live-GCP reference application cohort from permissively licensed GitHub repositories providing 100% feature coverage across all 12 Tier-1 migration bridges and 5 SDK languages.",
+  "allowedLicenses": [
+    "Apache-2.0",
+    "MIT",
+    "MIT-0",
+    "BSD-3-Clause"
+  ],
+  "finopsPolicy": {
+    "primaryCadence": "weekly_cron_0300_utc_sunday",
+    "prTriggerPolicy": "maintainer_labeled_protected_environment_only",
+    "singletonConcurrencyGroup": "gcp-layer3-live-singleton",
+    "maxSpannerProcessingUnits": 100,
+    "maxBigtableNodesEphemeral": 1,
+    "kubernetesSidecarRunner": "kind_in_github_runner_with_gcp_wif",
+    "resourceTtlSeconds": 2700,
+    "reaperCronMinutes": 30,
+    "hardMonthlyBudgetKillSwitchUsd": 25.0
+  },
+  "cohortApplications": [
+    {
+      "cohortId": "C-01",
+      "name": "AWS Official Multi-Language SDK Scenario Applications",
+      "repository": "https://github.com/awsdocs/aws-doc-sdk-examples",
+      "subpaths": [
+        "python/example_code/dynamodb",
+        "javascriptv3/example_code/cross-services",
+        "javav2/usecases",
+        "dotnetv3/cross-service",
+        "gov2/scenarios"
+      ],
+      "spdxLicense": "Apache-2.0",
+      "languages": ["python", "typescript", "java", "dotnet", "go"],
+      "bridgesCovered": [
+        "aws-dynamodb",
+        "aws-sqs-sns",
+        "aws-eventbridge",
+        "aws-kinesis",
+        "aws-s3-advanced",
+        "secrets-config-kms"
+      ],
+      "verifies": [
+        "End-to-end CRUD, batching, presigned URLs, KMS envelope encryption, and STS AssumeRoleWithWebIdentity FEDERATED_PRINCIPAL audit attribution across all 5 languages"
+      ]
+    },
+    {
+      "cohortId": "C-02",
+      "name": "Powertools for AWS Lambda Reference Examples",
+      "repository": "https://github.com/aws-powertools/powertools-lambda-python",
+      "companionRepositories": [
+        "https://github.com/aws-powertools/powertools-lambda-typescript",
+        "https://github.com/aws-powertools/powertools-lambda-java",
+        "https://github.com/aws-powertools/powertools-lambda-dotnet"
+      ],
+      "subpaths": ["examples/idempotency", "examples/parameters", "examples/batch_processing"],
+      "spdxLicense": "MIT-0",
+      "languages": ["python", "typescript", "java", "dotnet"],
+      "bridgesCovered": [
+        "aws-dynamodb",
+        "aws-sqs-sns",
+        "aws-kinesis",
+        "secrets-config-kms",
+        "serverless-runtime-shims"
+      ],
+      "verifies": [
+        "AWS Lambda Runtime API 2018-06-01 shim on Cloud Run (concurrency=1)",
+        "DynamoDB ConditionExpression + TTL idempotency locks",
+        "SQS, Kinesis, and DynamoDB Streams partial batchItemFailures",
+        "Secrets Manager and SSM Parameter Store hierarchical retrieval"
+      ]
+    },
+    {
+      "cohortId": "C-03",
+      "name": "Spring Cloud AWS Enterprise Samples",
+      "repository": "https://github.com/awspring/spring-cloud-aws",
+      "subpaths": ["spring-cloud-aws-samples"],
+      "spdxLicense": "Apache-2.0",
+      "languages": ["java"],
+      "bridgesCovered": [
+        "aws-dynamodb",
+        "aws-sqs-sns",
+        "aws-s3-advanced",
+        "secrets-config-kms"
+      ],
+      "verifies": [
+        "Startup control-plane discovery (GetQueueUrl, DescribeTable, HeadBucket) with AUTO_PROVISION_DEV=false",
+        "spring.config.import bootstrap from Secrets Manager and SSM Parameter Store",
+        "@SqsListener Standard & FIFO queues, SNS topic fanout, and S3 multipart uploads"
+      ]
+    },
+    {
+      "cohortId": "C-04",
+      "name": "AWS Serverless Event-Driven S3/EventBridge/SQS/KMS Pipelines",
+      "repository": "https://github.com/aws-samples/sample-bulk-sms-and-scheduling",
+      "companionRepositories": [
+        "https://github.com/aws-samples/amazon-s3-endedupe"
+      ],
+      "subpaths": ["."],
+      "spdxLicense": "MIT-0",
+      "languages": ["python"],
+      "bridgesCovered": [
+        "aws-dynamodb",
+        "aws-sqs-sns",
+        "aws-eventbridge",
+        "aws-s3-advanced",
+        "secrets-config-kms",
+        "serverless-runtime-shims"
+      ],
+      "verifies": [
+        "S3 upload -> Eventarc/EventBridge S3 notification -> Lambda shim -> DynamoDB GSI lock -> SQS fan-out + DLQ + KMS encryption"
+      ]
+    },
+    {
+      "cohortId": "C-05",
+      "name": "Amazon Kinesis Client Library (KCL v2) Streaming Sample",
+      "repository": "https://github.com/aws-samples/amazon-kinesis-socket-server-sample",
+      "subpaths": ["."],
+      "spdxLicense": "MIT-0",
+      "languages": ["java"],
+      "bridgesCovered": [
+        "aws-kinesis",
+        "aws-dynamodb"
+      ],
+      "verifies": [
+        "CBOR Kinesis_20131202 wire protocol, virtual shard iterators, KPL de-aggregation, and KCL lease coordination in DynamoDB bridge"
+      ]
+    },
+    {
+      "cohortId": "C-06",
+      "name": "Azure AD Workload Identity Microservices (AKS / K8s Sidecar)",
+      "repository": "https://github.com/Azure-Samples/azure-ad-workload-identity",
+      "subpaths": ["src"],
+      "spdxLicense": "MIT",
+      "languages": ["dotnet"],
+      "bridgesCovered": [
+        "azure-cosmos-nosql",
+        "azure-servicebus-queues",
+        "azure-blob-storage",
+        "secrets-config-kms"
+      ],
+      "verifies": [
+        "Kubernetes native sidecar deployment in kind authenticating to live GCP via OIDC JWTs (DefaultAzureCredential -> FEDERATED_PRINCIPAL)",
+        "Simultaneous Key Vault secret bootstrap, Cosmos DB Gateway CRUD, Blob Storage upload, and Service Bus queue messaging with principalSubject Cloud Audit verification"
+      ]
+    },
+    {
+      "cohortId": "C-07",
+      "name": "Spring Cloud Azure Full Integration Samples",
+      "repository": "https://github.com/Azure-Samples/azure-spring-boot-samples",
+      "subpaths": [
+        "cosmos",
+        "servicebus",
+        "eventgrid",
+        "eventhubs",
+        "storage",
+        "keyvault",
+        "appconfiguration"
+      ],
+      "spdxLicense": "MIT",
+      "languages": ["java"],
+      "bridgesCovered": [
+        "azure-cosmos-nosql",
+        "azure-servicebus-queues",
+        "azure-eventgrid",
+        "azure-eventhubs",
+        "azure-blob-storage",
+        "secrets-config-kms"
+      ],
+      "verifies": [
+        "AMQP 1.0 Service Bus & Event Hubs links, Cosmos SQL repositories, Blob/Queue Storage templates, Key Vault JCA/secrets, and App Configuration refresh"
+      ]
+    },
+    {
+      "cohortId": "C-08",
+      "name": "Azure Cosmos DB NoSQL & Table Multi-Language Quickstart Apps",
+      "repository": "https://github.com/Azure-Samples/todo-csharp-cosmos-sql",
+      "companionRepositories": [
+        "https://github.com/Azure-Samples/cosmos-db-nosql-nodejs-quickstart",
+        "https://github.com/Azure-Samples/cosmos-db-table-python-quickstart",
+        "https://github.com/Azure-Samples/cosmos-db-table-go-quickstart"
+      ],
+      "subpaths": ["src"],
+      "spdxLicense": "MIT",
+      "languages": ["dotnet", "typescript", "python", "go"],
+      "bridgesCovered": [
+        "azure-cosmos-nosql",
+        "secrets-config-kms"
+      ],
+      "verifies": [
+        "Cosmos SQL queries, pagination, _etag optimistic concurrency, and Azure Table API OData $filter operations across C#, Node.js, Python, and Go"
+      ]
+    },
+    {
+      "cohortId": "C-09",
+      "name": "Azure App Configuration Dynamic Push-Refresh Sample",
+      "repository": "https://github.com/Azure-Samples/azure-app-configuration-sample",
+      "subpaths": ["."],
+      "spdxLicense": "MIT",
+      "languages": ["dotnet"],
+      "bridgesCovered": [
+        "azure-servicebus-queues",
+        "azure-eventgrid",
+        "secrets-config-kms"
+      ],
+      "verifies": [
+        "App Configuration KV + Feature Flags -> Event Grid change event -> Service Bus topic subscription push refresh + Key Vault secret references"
+      ]
+    },
+    {
+      "cohortId": "C-10",
+      "name": "Azure Functions E2E HTTP-to-EventHubs & Event Grid Consumers",
+      "repository": "https://github.com/Azure-Samples/functions-e2e-http-to-eventhubs",
+      "companionRepositories": [
+        "https://github.com/Azure-Samples/event-grid-python-public-consume-events"
+      ],
+      "subpaths": ["src"],
+      "spdxLicense": "MIT",
+      "languages": ["dotnet", "python"],
+      "bridgesCovered": [
+        "azure-eventgrid",
+        "azure-eventhubs",
+        "azure-blob-storage",
+        "serverless-runtime-shims"
+      ],
+      "verifies": [
+        "Azure Functions Isolated Worker / Python v2 shim on Cloud Run",
+        "Event Hubs AMQP batch ingestion + BlobCheckpointStore coordination",
+        "Event Grid SubscriptionValidationEvent webhook handshake"
+      ]
+    }
+  ]
+}

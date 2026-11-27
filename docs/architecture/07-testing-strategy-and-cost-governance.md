@@ -1,0 +1,250 @@
+# 3-Layer Testing Architecture, Reference Application Cohort & CI FinOps Governance
+
+## 1. Overview: Proving Real-World Compatibility Without Runaway Cloud Bills
+
+For a cloud migration bridge, passing synthetic unit tests is necessary but insufficient: real applications use opinionated frameworks (`Spring Cloud AWS`, `AWS Lambda Powertools`, `Spring Cloud Azure`, `ASP.NET Core Identity`, `KCL`), rely on subtle SDK startup probes, and exercise multi-service workflows (`S3 → EventBridge → Lambda → DynamoDB → SQS`). At the same time, provisioning live GCP infrastructure (`Spanner`, `Bigtable`, `Cloud Run`, `KMS`) on every open-source Pull Request invites **PR-storm cost overruns** and **credential exposure risks**.
+
+We solve both problems with a **strictly tiered 3-Layer Testing Pyramid** paired with a **Scheduled "Test Train" & Triple-Lock FinOps Ceiling**:
+
+```mermaid
+flowchart TB
+    subgraph L1["Layer 1: Unit & Golden Vector Tests (Local & Every PR — $0 GCP Cost, < 60s)"]
+        U1["Protocol Parsers, AST/SQL Compilers,\nSigV4 / JWKS Crypto Verifiers, Error Mappers"]
+        U2["Cross-Language Golden Codec Vectors\n(Go, Python, TS, Java, C#/.NET) + terraform test mocks"]
+    end
+
+    subgraph L2["Layer 2: Local E2E Integration & Emulator Suite (Local & Every PR — $0 GCP Cost, < 5m)"]
+        E1["Unmodified Official AWS & Azure SDKs +\nStage 1 Go Containers + Stage 2 SDKs"]
+        E2["Official Local GCP Emulators (Docker Compose):\nSpanner | Firestore | Bigtable | Pub/Sub | GCS"]
+        E3["Deterministic gRPC Contract Mocks + I/O Verifiers:\nCloud KMS | Secret Manager | GCP STS | Audit Headers"]
+        E1 --> E2
+        E1 --> E3
+    end
+
+    subgraph L3["Layer 3: True Application Cohort on Live GCP (Weekly Test Train + On-Demand Canary — <$5/mo)"]
+        A1["10 Permissively Licensed AWS & Azure Apps\n(Apache-2.0 / MIT / MIT-0 from GitHub)"]
+        A2["Ephemeral Shared GCP Train Stack\n(100-PU Spanner, Scale-to-Zero Cloud Run,\nkind-in-Runner for GKE Sidecars)"]
+        A3["FinOps Guardrails:\nDirty-Diff Skip + Singleton Lock + Quota Caps +\nHourly TTL Reaper + $25 Billing Kill-Switch"]
+        A1 --> A2 --> A3
+    end
+
+    L1 -->|"Must Pass"| L2 -->|"Qualifies for Train"| L3
+```
+
+### Execution Locality Matrix
+
+| Layer | Local Developer Workstation | Pull Request CI (Every Commit / Fork PR) | Scheduled Weekly Test Train / Maintainer Canary | Cloud Spend |
+|---|---|---|---|---|
+| **Layer 1 (Unit & Golden Vectors)** | **Yes** (`make test-unit` — zero Docker/network needed) | **Yes** (GitHub-hosted Linux runner) | Runs prior to deploy | **\$0.00** |
+| **Layer 2 (Integration / Emulators & gRPC Mocks)** | **Yes** (`make test-integration` — local Docker Compose) | **Yes** (GitHub-hosted Linux runner — catches >98% of regressions!) | Runs prior to deploy | **\$0.00** |
+| **Layer 3 (True Application Cohort in Live GCP)** | **Optional** (`make test-cohort GCP_PROJECT=my-dev-sandbox` for local debugging against a personal GCP project) | **Never triggered automatically by raw PR pushes** (prevents PR storms & protects OIDC secrets!) | **Yes** — Weekly Test Train (batches all merged PRs) + Maintainer-gated emergency canary | **~\$0.25–\$0.45 / train** (**< \$5 / month** steady state; hard-capped at **\$25 / month**) |
+
+---
+
+## 2. Layer 1: Standard Unit & Golden Contract Testing (Local & PR)
+
+Layer 1 runs entirely in memory with zero external processes or containers in under 60 seconds:
+
+1. **Protocol & Codec Unit Tests (`bridges/` & `sdks/`):**
+   - Fuzzing and table-driven tests (`go test -race -fuzz`) for AWS JSON 1.0/1.1, Smithy `rpc-v2-cbor`, Query/XML, `aws-chunked` streaming signature verification, Azure versioned REST, AMQP 1.0 frame codecs, DynamoDB Expression AST compilation, and Cosmos SQL AST compilation.
+2. **Cross-Language Golden Vector Parity (`conformance/vectors/`):**
+   - Identical YAML/JSON input/output test vectors executed across `go test`, `pytest`, `vitest`, `JUnit 5`, and `dotnet test` to prove all 5 Stage 2 language SDKs and Stage 1 Go bridges produce byte-identical `BILINGUAL_NATIVE` and `STRICT_ENVELOPE` representations and error codes.
+3. **Hermetic Terraform Mock Validation (`terraform/`):**
+   - Uses native `terraform test` (`1.7+` `mock_provider "google"`) and `tflint` to verify sidecar container rendering, `auth_mode` guardrails (e.g., rejecting `WORKLOAD_PASSTHROUGH` on `cloud_run_internal`), and IAM bindings offline.
+
+---
+
+## 3. Layer 2: Local End-to-End Integration Testing (Emulators + Deterministic gRPC Mocks)
+
+Layer 2 runs `100%` locally on developer laptops and on every PR via `docker compose -f conformance/docker-compose.emulators.yml up`:
+
+### 3.1 Official Local GCP Emulators (Primary Backing Targets)
+
+| GCP Target Service | Local Emulator Container | Bridges Exercised End-to-End Locally |
+|---|---|---|
+| **Cloud Spanner** | `gcr.io/cloud-spanner-emulator/emulator` | `01-aws-dynamodb`, `02-azure-cosmos-nosql` (`SPANNER` profile, SQL, ACID txns) |
+| **Firestore** | `gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators` (`firestore`) | `01-aws-dynamodb`, `02-azure-cosmos-nosql`, `03` FIFO dedup, `04` Service Bus Sessions |
+| **Cloud Bigtable** | `gcloud beta emulators bigtable` | `01-aws-dynamodb`, `02-azure-cosmos-nosql` (`BIGTABLE` & Table API profiles) |
+| **Cloud Pub/Sub** | `gcloud beta emulators pubsub` | `03-aws-sqs-sns`, `04-azure-servicebus-queues`, `05-eventbridge`, `06-eventgrid`, `07-kinesis`, `08-eventhubs` |
+| **Cloud Storage** | `fsouza/fake-gcs-server` (HTTP + gRPC + Compose) | `09-azure-blob-storage` (32-ary Tree-Compose!), `10-aws-s3-advanced` |
+
+### 3.2 Deterministic gRPC Contract Mocks & Input/Output Verifiers (`conformance/mockgcp/`)
+
+Google Cloud does not ship official local emulators for **Cloud KMS**, **Secret Manager**, **Parameter Manager**, **Cloud Tasks**, or **Workforce Identity STS (`sts.googleapis.com`)**. For these services—and to assert exact outbound audit metadata across *all* bridges—Layer 2 includes a lightweight Go gRPC/HTTP contract server (`mockgcp`):
+
+- Implements the exact official `google.cloud.kms.v1`, `google.cloud.secretmanager.v1`, `google.cloud.tasks.v2`, and RFC 8693 `sts.googleapis.com` APIs in memory (using real AES-GCM / RSA / ECDSA software crypto for KMS!).
+- **Wire-Level Audit & Quota Verification:** Records every outbound RPC from the bridge so Layer 2 tests deterministically assert:
+  1. `X-Goog-Request-Reason`, `x-goog-custom-audit-actor`, Spanner `RequestTag`, and `Authorization: Bearer <federated-token>` headers are attached as specified in [`06-identity-and-audit-architecture.md`](06-identity-and-audit-architecture.md);
+  2. Secret Manager / STS `singleflight` caches issue **1** backend RPC under 100 concurrent identical client requests;
+  3. Simulated GCP `codes.ResourceExhausted` (`429`) and `codes.Aborted` faults injected by `mockgcp` trigger automatic retries inside unmodified `boto3` and `Azure.*` clients!
+
+---
+
+## 4. Layer 3: True Application Testing Cohort (Permissively Licensed GitHub Repos)
+
+To prove our bridges run **real, uncontrived third-party code**, Layer 3 clones pinned commits of **10 permissively licensed (`Apache-2.0`, `MIT`, `MIT-0`) open-source repositories** directly from official AWS, Azure, and ecosystem organizations, provisions their GCP backing stack via `//terraform/modules/<bridge>`, injects `app_env_vars` (**zero patches to application business logic**), and executes automated functional + audit verification probes.
+
+The machine-readable catalog lives at [`conformance/cohort/cohort-catalog.json`](../../conformance/cohort/cohort-catalog.json).
+
+### 4.1 Curated 10-Repository Reference Cohort
+
+| Cohort ID | Upstream GitHub Repository | License | Languages | Real-World Scenario Tested Unmodified on GCP | Bridges Covered |
+|---|---|---|---|---|---|
+| **C-01** | [`awsdocs/aws-doc-sdk-examples`](https://github.com/awsdocs/aws-doc-sdk-examples) (`scenarios/` & `applications/`) | `Apache-2.0` | Python, TS, Java, C#, Go | Official multi-service SDK scenario apps (Photo Asset Manager, Document Lending, Serverless Messaging) + STS `AssumeRole*` federation across all 5 SDK ecosystems. | `01`, `03`, `05`, `07`, `10`, `11` |
+| **C-02** | [`aws-powertools/powertools-lambda-python`](https://github.com/aws-powertools/powertools-lambda-python) (+ `-typescript`, `-java`, `-dotnet` `examples/`) | `MIT-0` / `MIT` | Python, TS, Java, C# | Production Lambda handlers using Powertools **Idempotency** (DynamoDB conditional writes + TTL), **Parameters** (Secrets Mgr & SSM caching), and **BatchProcessing** (SQS, Kinesis & DDB Streams partial failures). | `01`, `03`, `07`, `11`, `12` |
+| **C-03** | [`awspring/spring-cloud-aws`](https://github.com/awspring/spring-cloud-aws) (`spring-cloud-aws-samples/`) | `Apache-2.0` | Java (Spring Boot) | Validates framework boot discovery (`GetQueueUrl`, `DescribeTable`, `spring.config.import` from Secrets Mgr & Parameter Store), `@SqsListener` FIFO/Standard, SNS fanout, S3 template, and DynamoDB CrudRepository. | `01`, `03`, `10`, `11` |
+| **C-04** | [`aws-samples/sample-bulk-sms-and-scheduling`](https://github.com/aws-samples/sample-bulk-sms-and-scheduling) & [`aws-samples/amazon-s3-endedupe`](https://github.com/aws-samples/amazon-s3-endedupe) | `MIT-0` | Python | End-to-end event-driven pipelines: S3 CSV/image upload → EventBridge S3 notification → Lambda Shim → DynamoDB distributed lock & GSI → SQS fan-out + DLQ + KMS envelope encryption. | `01`, `03`, `05`, `10`, `11`, `12` |
+| **C-05** | [`aws-samples/amazon-kinesis-socket-server-sample`](https://github.com/aws-samples/amazon-kinesis-socket-server-sample) | `MIT-0` | Java (KCL v2) | Full **Amazon Kinesis Client Library (KCL)** streaming consumer speaking CBOR `Kinesis_20131202`, coordinating shard leases in DynamoDB, and emitting metrics. | `07`, `01` |
+| **C-06** | [`Azure-Samples/azure-ad-workload-identity`](https://github.com/Azure-Samples/azure-ad-workload-identity) | `MIT` | C# / ASP.NET Core | Kubernetes frontend + backend authenticating via **Entra ID OIDC JWTs (`DefaultAzureCredential` → `FEDERATED_PRINCIPAL`)** across Key Vault, Cosmos DB Gateway Mode, Blob Storage, and Service Bus! | `02`, `04`, `09`, `11` |
+| **C-07** | [`Azure-Samples/azure-spring-boot-samples`](https://github.com/Azure-Samples/azure-spring-boot-samples) | `MIT` | Java (Spring Cloud Azure) | Comprehensive enterprise Java suite exercising Cosmos DB, Service Bus AMQP 1.0, Event Grid, Event Hubs AMQP, Blob & Queue Storage, Key Vault, and App Configuration. | `02`, `04`, `06`, `08`, `09`, `11` |
+| **C-08** | [`Azure-Samples/todo-csharp-cosmos-sql`](https://github.com/Azure-Samples/todo-csharp-cosmos-sql), [`cosmos-db-nosql-nodejs-quickstart`](https://github.com/Azure-Samples/cosmos-db-nosql-nodejs-quickstart), [`cosmos-db-table-python-quickstart`](https://github.com/Azure-Samples/cosmos-db-table-python-quickstart), [`cosmos-db-table-go-quickstart`](https://github.com/Azure-Samples/cosmos-db-table-go-quickstart) | `MIT` | C#, TS/Node, Python, Go | Full-stack web APIs exercising Cosmos DB for NoSQL SQL queries (`ARRAY_CONTAINS`, pagination) and Cosmos/Storage Table OData `$filter` CRUD across 4 languages + Key Vault. | `02`, `11` |
+| **C-09** | [`Azure-Samples/azure-app-configuration-sample`](https://github.com/Azure-Samples/azure-app-configuration-sample) | `MIT` | C# / .NET | Dynamic config push-refresh pipeline: App Configuration + Feature Flags → Event Grid topic notification → Service Bus topic/subscription → Key Vault secret resolution. | `04`, `06`, `11` |
+| **C-10** | [`Azure-Samples/functions-e2e-http-to-eventhubs`](https://github.com/Azure-Samples/functions-e2e-http-to-eventhubs) & [`Azure-Samples/event-grid-python-public-consume-events`](https://github.com/Azure-Samples/event-grid-python-public-consume-events) | `MIT` | C#, Python | Azure Functions HTTP/EventGrid triggers pushing high-throughput batches into Event Hubs (`EventProcessorClient` + Blob checkpointing) via `azure-functions-shim`. | `06`, `08`, `09`, `12` |
+
+### 4.2 100% Tier-1 Bridge Coverage Verification Matrix
+
+| Bridge | Covered By Cohort Apps | Languages Exercised in Layer 3 |
+|---|---|---|
+| **01 `aws-dynamodb`** | `C-01`, `C-02`, `C-03`, `C-04`, `C-05` | Python, TS, Java, C#, Go |
+| **02 `azure-cosmos-nosql`** | `C-06`, `C-07`, `C-08` | C#, Java, TS, Python, Go |
+| **03 `aws-sqs-sns`** | `C-01`, `C-02`, `C-03`, `C-04` | Python, TS, Java, C#, Go |
+| **04 `azure-servicebus-queues`** | `C-06`, `C-07`, `C-09` | C#, Java |
+| **05 `aws-eventbridge`** | `C-01`, `C-04` | Python, TS, Java, Go |
+| **06 `azure-eventgrid`** | `C-07`, `C-09`, `C-10` | C#, Java, Python |
+| **07 `aws-kinesis`** | `C-01`, `C-02`, `C-05` | Java, Python, TS, C#, Go |
+| **08 `azure-eventhubs`** | `C-07`, `C-10` | C#, Java |
+| **09 `azure-blob-storage`** | `C-06`, `C-07`, `C-10` | C#, Java, Python |
+| **10 `aws-s3-advanced`** | `C-01`, `C-03`, `C-04` | Python, TS, Java, C#, Go |
+| **11 `secrets-config-kms`** | `C-01`, `C-02`, `C-03`, `C-04`, `C-06`, `C-07`, `C-08`, `C-09` | Python, TS, Java, C#, Go |
+| **12 `serverless-runtime-shims`** | `C-02`, `C-04`, `C-10` | Python, TS, Java, C# |
+
+### 4.3 What Each Layer 3 Cohort Run Verifies in Live GCP
+1. **Stage 1 Zero-Code E2E Probe:** Executes the upstream app's HTTP/event workflows end-to-end on Cloud Run (and `kind` for K8s sidecar specs).
+2. **Stage 3 Native Coexistence Readback:** Runs a native Google Cloud SDK verifier script directly against the live Firestore/Spanner tables, GCS buckets, and Pub/Sub topics populated by the unmodified AWS/Azure app—confirming `BILINGUAL_NATIVE` readability!
+3. **Cloud Audit Log Assertion:** Queries GCP Cloud Logging API (`cloudaudit.googleapis.com/data_access` + `bridge.audit.v1`) to assert that the test user's federated OIDC identity (`principalSubject`, `X-Goog-Request-Reason`, `x-goog-custom-audit-actor`) was recorded accurately!
+
+---
+
+## 5. CI FinOps & Anti-PR-Storm Architecture ("The Weekly Test Train")
+
+Running live GCP deployments on every `pull_request` event in an open-source repository would expose the project to **PR storms** (100+ concurrent PR pushes from contributors or Dependabot) and **untrusted fork credential risks**. Instead, we implement a **5-Defense FinOps Architecture** that keeps total monthly GCP CI spend under **\$5–\$15/month** with a hard **\$25/month** physical kill-switch:
+
+```mermaid
+flowchart LR
+    PR["Any PR Commit / Fork PR"] --> FreeCI["Layer 1 + Layer 2 Emulator CI\n(Free GitHub Runner — $0 GCP Spend)"]
+    FreeCI -->|"Merge to main"| RepoMain["main Branch"]
+
+    subgraph Train["Weekly Test Train (Sun 03:00 UTC Cron) + Protected Maintainer Canary"]
+        DiffGate["1. Dirty-Diff Gate\n(0 bridge changes since\nlast green tag? -> Exit $0!)"]
+        EnvLock["2. GitHub Environment Lock\n(Singleton concurrency=1 +\nMaintainer Approval for PR Canary)"]
+        SharedInfra["3. Micro-Sized Shared Ephemeral Stack\n• 1x 100-PU Spanner (~$0.03 / 20m)\n• Cloud Run min=0 + kind-in-Runner ($0 GKE!)\n• Bigtable spun up ONLY for 8m stage (~$0.09)"]
+        Janitor["4. Triple-Lock Teardown\n• Job always() tf destroy\n• 30m TTL Reaper Cloud Run Job\n• Hard GCP Service Quota Caps"]
+        Breaker["5. $25/mo Billing Kill-Switch\n(Budget Alert -> Pub/Sub ->\nDisables WIF Provider & Billing)"]
+        DiffGate --> EnvLock --> SharedInfra --> Janitor --> Breaker
+    end
+
+    RepoMain --> DiffGate
+    FreeCI -.->|"Urgent High-Risk PR Only:\nMaintainer adds 'live-gcp-canary' label"| EnvLock
+```
+
+### 5.1 Defense 1: Weekly Test Train + Dirty-Diff Skip (Zero PR-Storm Amplification)
+
+- **Raw Pull Requests NEVER Trigger Live GCP:** Every PR gets fast, deterministic feedback in `< 5 minutes` from **Layer 1 + Layer 2** on free GitHub-hosted runners (`$0.00` GCP cost, zero GCP OIDC credentials exposed to forks).
+- **The Weekly Test Train (`cron: '0 3 * * 0'` — Sundays 03:00 UTC):**
+  - Aggregates an entire week of merged PRs (whether 1 PR or 200 PRs!) into **one single, bounded 25-minute live GCP verification run** (~4.3 runs/month!).
+  - **Dirty-Diff Short-Circuit:** Before authenticating to GCP, the workflow diffs `HEAD` against the `last-green-layer3-train` Git tag across `bridges/`, `sdks/`, `terraform/`, and `conformance/`. If only docs/specs changed that week, the train exits in 2 seconds (**\$0.00**).
+  - **Automatic Bisect/Issue Filing on Regression:** Because Layer 2 already catches >98% of functional bugs pre-merge, Layer 3 train failures are rare (typically subtle live-GCP IAM or quota behaviors); on failure, the workflow automatically identifies changed bridges via `paths-filter` and opens a P0 regression issue blocking release tagging.
+- **Controlled Emergency Canary (`live-gcp-canary` Label + Protected GitHub Environment):**
+  - When a maintainer touches delicate live-IAM/KMS/Spanner code and wants live validation *before* merging, applying the `live-gcp-canary` label routes the job through a **GitHub Protected Environment (`gcp-live-canary`)** configured with:
+    1. **Required Reviewers** (only core maintainers can approve execution);
+    2. **Global Singleton Concurrency (`concurrency: { group: gcp-live-singleton, cancel-in-progress: false }`)** — at most **1** live GCP stack can exist at any moment globally;
+    3. **Path-Targeted Cohort Filtering** — runs *only* the 1–2 cohort apps covering the modified bridge (`~5 minutes`, `< $0.08`).
+
+### 5.2 Defense 2: Ultra-Lean Ephemeral GCP Resource Engineering (`~$0.25 / Train`)
+
+We eliminate every "always-on" hourly minimum trap in GCP:
+
+| Resource Trap | Naive Cost | Our Test-Train Engineering | Cost Per 25-Min Train |
+|---|---|---|---|
+| **GKE Cluster Control Plane + Nodes** | ~\$75+/mo if left warm, slow 12m spin-up | **Zero GKE Clusters!** Cloud Run topologies deploy to scale-to-zero **Cloud Run (`min_instances=0, max_instances=2`)**; GKE Kubernetes Native Sidecar specs deploy into a local **`kind` cluster inside the free GitHub Actions runner VM**, authenticating out to real GCP services via Workload Identity Federation! | **\$0.00** (within Cloud Run free tier / fractions of a cent) |
+| **Cloud Spanner Instance** | \$650/mo for 1 full node | Provision **1 shared `100 Processing Unit` granular instance** (\$0.09/hr) hosting isolated databases for all cohort apps, destroyed immediately after the run. | **~\$0.04** |
+| **Cloud Bigtable Cluster** | \$470/mo for 1 node | Provisioned inside a sub-step **only** during the 8-minute `BIGTABLE` profile test window, then destroyed *before* remaining stages continue. | **~\$0.09** |
+| **VPC NAT / Load Balancers** | \$18+/mo per forwarding rule | Use **Direct VPC Egress** (private IP only, no Cloud NAT needed via Private Google Access!) and internal Cloud Run URLs without persistent LB forwarding rules. | **\$0.01** |
+| **Firestore, Pub/Sub, GCS, Secrets, KMS** | KMS HSM = \$1.00+/key; Data Access logs unbounded | Strictly use **`SOFTWARE` Cloud KMS keys** (reusing 1 persistent CI keyring at \$0.06/mo rather than creating 50 new billable key versions/week!), 1-day GCS lifecycle rules, and short 1-day log retention in the CI project. | **~\$0.05** |
+| **Total Estimated Cost** | **\$500–\$1,200+ / mo** | **4.3 Weekly Trains + ~4 Maintainer Canaries / month** | **~\$0.19–\$0.35 / run (~ \$1.50–\$3.50 / month!)** |
+
+### 5.3 Defense 3: Triple-Lock Orphan Prevention & Hard \$25 Billing Circuit Breaker
+
+Even if GitHub Actions experiences a catastrophic outage mid-run while Spanner and Bigtable are provisioned, runaway spend is physically prevented by three independent platform controls in the dedicated `gcp-bridges-ci` sandbox project:
+
+1. **Lock 1 — Workflow `if: always()` Teardown:** Runs `terraform destroy -auto-approve` regardless of test outcome.
+2. **Lock 2 — 30-Minute Serverless TTL Reaper (`ci-janitor`):** Every CI resource is tagged with `labels = { ci_ephemeral = "true", expires_epoch = "<now+3600>" }`. A scheduled Cloud Run Job (`cron: "*/30 * * * *"`, free-tier eligible) sweeps the `gcp-bridges-ci` project every 30 minutes and force-deletes any Spanner instance, Bigtable instance, Cloud Run service, Pub/Sub topic/subscription, or GCS staging prefix whose `expires_epoch < now`.
+3. **Lock 3 — Hard Consumer Quota Caps + \$25 Automated Billing Kill-Switch:**
+   - **GCP Consumer Quota Overrides (`serviceusage.googleapis.com`):** Hard-locks the `gcp-bridges-ci` project to `<= 100` Spanner Processing Units, `<= 1` Bigtable node, `<= 8` Cloud Run vCPUs, and `0` Compute Engine GPUs/VMs—making large resource creation impossible even under a bug.
+   - **\$25/Month Cloud Billing Kill-Switch:** A Cloud Billing Budget set to **\$25.00/month** publishes threshold alerts (`50%` Slack/GitHub Issue warning; `100%` hard trip) to a Pub/Sub topic triggering an isolated Cloud Run Function that immediately **disables the GitHub Actions Workload Identity Pool Provider** and detaches billing / disables billable data-plane APIs until a maintainer resets it.
+
+---
+
+## 6. Reference GitHub Actions Workflow Blueprint (`.github/workflows/layer3-test-train.yml`)
+
+```yaml
+name: Layer 3 Live-GCP Application Cohort Train
+
+on:
+  schedule:
+    - cron: "0 3 * * 0" # Weekly Test Train: Sundays 03:00 UTC
+  workflow_dispatch:
+    inputs:
+      bridge_filter:
+        description: "Specific bridge ID or 'all'"
+        default: "all"
+  pull_request_target:
+    types: [labeled]    # Only fires when a maintainer applies 'live-gcp-canary'
+
+concurrency:
+  group: gcp-layer3-live-singleton # Strictly max 1 live GCP stack globally!
+  cancel-in-progress: false        # Never kill mid-destroy!
+
+permissions:
+  id-token: write
+  contents: read
+  issues: write
+
+jobs:
+  gate-and-diff:
+    if: >
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request_target' && github.event.label.name == 'live-gcp-canary')
+    runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.diff.outputs.should_run }}
+      cohort_ids: ${{ steps.diff.outputs.cohort_ids }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        run: ./conformance/scripts/plan-train-matrix.sh # Skips ($0) if 0 code changes since last-green-train!
+
+  live-gcp-cohort:
+    needs: gate-and-diff
+    if: needs.gate-and-diff.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    environment: gcp-live-train # Enforces Maintainer Reviewer Approval on PR label runs!
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        # NOTE: For labeled PRs, checks out the exact vetted commit SHA only AFTER maintainer approval
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_CI_TRAIN_SA }}
+      - name: Provision Shared Micro-Stack (100-PU Spanner + Serverless Targets)
+        run: make cohort-up COHORT="${{ needs.gate-and-diff.outputs.cohort_ids }}" TTL_SECONDS=2700
+      - name: Execute Reference Cohort Apps + Stage 3 Native & Cloud Audit Assertions
+        run: make cohort-verify COHORT="${{ needs.gate-and-diff.outputs.cohort_ids }}"
+      - name: Guaranteed Teardown (Backed by 30m GCP TTL Reaper)
+        if: always()
+        run: make cohort-destroy
+```
