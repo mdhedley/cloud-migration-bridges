@@ -418,6 +418,9 @@ func VerifyAccountOrServiceSAS(
 	if sv == "" || se == "" || sp == "" || sigB64 == "" {
 		return nil, nil, ErrInvalidSAS
 	}
+	if err := protocol.ValidateAzureVersion(sv); err != nil {
+		return nil, nil, ErrInvalidSAS
+	}
 
 	now := clock().UTC()
 	seTime, err := parseAzureSASTime(se)
@@ -607,31 +610,69 @@ func firstVal(m map[string][]string, k string) string {
 	return ""
 }
 
+const maxAzurePathUnescapePasses = 8
+
 func hasUnsafeAzureStoragePath(r *http.Request) bool {
 	if r == nil || r.URL == nil {
 		return true
 	}
-	if checkUnsafePathSegments(r.URL.Path) {
+	if r.URL.Path != "" && hasUnsafeEncodedAzurePath(r.URL.Path) {
 		return true
 	}
-	if raw := r.URL.RawPath; raw != "" {
-		if strings.ContainsAny(raw, "\\\x00") {
-			return true
-		}
-		for _, rawSeg := range strings.Split(raw, "/") {
-			if rawSeg == "." || rawSeg == ".." {
-				return true
-			}
-			decoded, err := url.PathUnescape(rawSeg)
-			if err != nil {
-				return true
-			}
-			if checkUnsafePathSegments(decoded) {
-				return true
-			}
-		}
+	if r.URL.RawPath != "" && hasUnsafeEncodedAzurePath(r.URL.RawPath) {
+		return true
 	}
 	return false
+}
+
+// hasUnsafeEncodedAzurePath iteratively percent-unescapes raw up to
+// maxAzurePathUnescapePasses until fixed-point convergence, checking both whole
+// paths and individual '/' segments at every layer. It fails closed on any
+// traversal segment ('.', '..'), backslash, NUL byte, encoded slash inside a
+// segment, malformed '%' escape, or non-converging nested encoding bomb.
+func hasUnsafeEncodedAzurePath(raw string) bool {
+	cur := raw
+	for pass := 0; pass <= maxAzurePathUnescapePasses; pass++ {
+		if checkUnsafePathSegments(cur) {
+			return true
+		}
+		for _, seg := range strings.Split(cur, "/") {
+			if hasUnsafeEncodedSegment(seg) {
+				return true
+			}
+		}
+		next, err := url.PathUnescape(cur)
+		if err != nil {
+			return true
+		}
+		if next == cur {
+			return false
+		}
+		cur = next
+	}
+	// Did not converge within the bounded unescape cap (obfuscation bomb).
+	return true
+}
+
+func hasUnsafeEncodedSegment(seg string) bool {
+	cur := seg
+	for pass := 0; pass <= maxAzurePathUnescapePasses; pass++ {
+		if cur == "." || cur == ".." || strings.ContainsAny(cur, "/\\\x00") {
+			return true
+		}
+		if pass > 0 && checkUnsafePathSegments(cur) {
+			return true
+		}
+		next, err := url.PathUnescape(cur)
+		if err != nil {
+			return true
+		}
+		if next == cur {
+			return false
+		}
+		cur = next
+	}
+	return true
 }
 
 func checkUnsafePathSegments(p string) bool {

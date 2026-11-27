@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -129,6 +130,7 @@ func (b *STSBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (b *STSBroker) ServeHTTPWithResult(w http.ResponseWriter, r *http.Request) (*CallerPrincipal, error) {
 	params, err := parseQueryOrFormParams(r)
 	if err != nil {
+		b.notifyDecision(r.Context(), "", nil, err)
 		b.writeSTSError(w, http.StatusBadRequest, "MalformedQueryString", err.Error())
 		return nil, err
 	}
@@ -157,6 +159,21 @@ func (b *STSBroker) notifyDecision(ctx context.Context, action string, p *Caller
 
 func (b *STSBroker) handleAssumeRoleWithWebIdentity(w http.ResponseWriter, r *http.Request, params url.Values) (*CallerPrincipal, error) {
 	ctx := r.Context()
+	if r != nil {
+		rawActor, err := extractActorTokenHeader(r.Header)
+		if err != nil {
+			b.notifyDecision(ctx, "AssumeRoleWithWebIdentity", nil, err)
+			b.writeAuthError(w, err)
+			return nil, err
+		}
+		if rawActor != "" {
+			if err := verifyAndApplyActorToken(ctx, b.cfg.JWKSVerifier, nil, rawActor); err != nil {
+				b.notifyDecision(ctx, "AssumeRoleWithWebIdentity", nil, err)
+				b.writeAuthError(w, err)
+				return nil, err
+			}
+		}
+	}
 	roleARN := strings.TrimSpace(params.Get("RoleArn"))
 	sessionName := strings.TrimSpace(params.Get("RoleSessionName"))
 	webToken := strings.TrimSpace(params.Get("WebIdentityToken"))
@@ -561,14 +578,26 @@ func (b *STSBroker) resolveCaller(ctx context.Context, r *http.Request) (*Caller
 		return p, err
 	}
 	if b.cfg.Mode == AuthModeWorkloadPassthrough {
-		return &CallerPrincipal{
+		p := &CallerPrincipal{
 			AuthMode:        AuthModeWorkloadPassthrough,
 			AuthMethod:      AuthMethodWorkloadPassthrough,
 			ActorVerified:   false,
 			Cloud:           CloudAWS,
 			AccountID:       b.cfg.AccountID,
 			GCPIdentityType: GCPIdentityWorkloadADC,
-		}, nil
+		}
+		if r != nil {
+			rawActor, err := extractActorTokenHeader(r.Header)
+			if err != nil {
+				return nil, err
+			}
+			if rawActor != "" {
+				if err := verifyAndApplyActorToken(ctx, b.cfg.JWKSVerifier, p, rawActor); err != nil {
+					return nil, err
+				}
+			}
+		}
+		return p, nil
 	}
 	return nil, ErrInvalidClientTokenId
 }
@@ -640,14 +669,25 @@ func (b *STSBroker) writeSTSError(w http.ResponseWriter, status int, code, msg s
 
 func parseQueryOrFormParams(r *http.Request) (url.Values, error) {
 	vals := url.Values{}
+	var qVals url.Values
 	if r.URL != nil {
-		for k, vs := range r.URL.Query() {
+		qVals = r.URL.Query()
+		for k, vs := range qVals {
 			vals[k] = append(vals[k], vs...)
 		}
 	}
+	qAction, err := singleNonEmptySTSParam(qVals, "Action")
+	if err != nil {
+		return nil, err
+	}
+	qVersion, err := singleNonEmptySTSParam(qVals, "Version")
+	if err != nil {
+		return nil, err
+	}
+
+	var formAction, formVersion string
 	if r.Method == http.MethodPost && r.Body != nil {
-		ct := strings.ToLower(r.Header.Get("Content-Type"))
-		if ct == "" || strings.HasPrefix(ct, "application/x-www-form-urlencoded") {
+		if isFormURLEncodedOrEmpty(r.Header.Get("Content-Type")) {
 			raw, err := io.ReadAll(io.LimitReader(r.Body, protocol.MaxQueryFormBytes+1))
 			if err != nil {
 				return nil, err
@@ -664,12 +704,73 @@ func parseQueryOrFormParams(r *http.Request) (url.Values, error) {
 			if err != nil {
 				return nil, err
 			}
+			formAction, err = singleNonEmptySTSParam(formVals, "Action")
+			if err != nil {
+				return nil, err
+			}
+			formVersion, err = singleNonEmptySTSParam(formVals, "Version")
+			if err != nil {
+				return nil, err
+			}
+			if qAction != "" && formAction != "" && qAction != formAction {
+				return nil, protocol.ErrConflictingQueryParams
+			}
+			if qVersion != "" && formVersion != "" && qVersion != formVersion {
+				return nil, protocol.ErrConflictingQueryParams
+			}
 			for k, vs := range formVals {
+				if k == "Action" || k == "Version" {
+					continue
+				}
 				vals[k] = vs
 			}
 		}
 	}
+
+	action := qAction
+	if action == "" {
+		action = formAction
+	}
+	if action != "" {
+		vals.Set("Action", action)
+	}
+	version := qVersion
+	if version == "" {
+		version = formVersion
+	}
+	if version != "" {
+		vals.Set("Version", version)
+	}
 	return vals, nil
+}
+
+func singleNonEmptySTSParam(vals url.Values, key string) (string, error) {
+	var found string
+	for _, v := range vals[key] {
+		if v == "" {
+			continue
+		}
+		if found != "" && found != v {
+			return "", protocol.ErrConflictingQueryParams
+		}
+		found = v
+	}
+	return found, nil
+}
+
+func isFormURLEncodedOrEmpty(rawCT string) bool {
+	rawCT = strings.TrimSpace(rawCT)
+	if rawCT == "" {
+		return true
+	}
+	mt, _, err := mime.ParseMediaType(rawCT)
+	if err == nil {
+		return strings.EqualFold(strings.TrimSpace(mt), "application/x-www-form-urlencoded")
+	}
+	if semi := strings.IndexByte(rawCT, ';'); semi >= 0 {
+		rawCT = rawCT[:semi]
+	}
+	return strings.EqualFold(strings.TrimSpace(rawCT), "application/x-www-form-urlencoded")
 }
 
 func parseRoleARN(roleARN, defaultAccount string) (accountID, roleName string, err error) {

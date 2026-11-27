@@ -1188,32 +1188,52 @@ func TestAzureSASPathTraversalAndHeaderValidation(t *testing.T) {
 		return q.Encode()
 	}
 
-	// Valid blob inside /docs succeeds.
-	okReq := httptest.NewRequest(http.MethodGet, "http://myacct.blob.core.windows.net/docs/readme.txt?"+buildQuery(nil), nil)
-	if _, err := auth.VerifyUserDelegationSAS(context.Background(), okReq, "myacct", deriver, clock); err != nil {
-		t.Fatalf("valid sr=c blob inside /docs failed: %v", err)
+	// Valid blobs inside /docs (including URL-encoded spaces) succeed.
+	for _, validURL := range []string{
+		"http://myacct.blob.core.windows.net/docs/readme.txt?" + buildQuery(nil),
+		"http://myacct.blob.core.windows.net/docs/sub/file.txt?" + buildQuery(nil),
+		"http://myacct.blob.core.windows.net/docs/my%20file.txt?" + buildQuery(nil),
+	} {
+		okReq := httptest.NewRequest(http.MethodGet, validURL, nil)
+		if _, err := auth.VerifyUserDelegationSAS(context.Background(), okReq, "myacct", deriver, clock); err != nil {
+			t.Fatalf("valid sr=c blob %q failed: %v", validURL, err)
+		}
 	}
 
-	// Path traversal vectors MUST be rejected with ErrInvalidSAS!
+	// Path traversal & obfuscation vectors MUST be rejected with ErrInvalidSAS!
 	traversalCases := []struct {
 		name    string
+		rawURL  string // If non-empty, parsed via httptest.NewRequest to exercise Go's real URL parser.
 		path    string
 		rawPath string
 	}{
 		{name: "dotdot_path", path: "/docs/../secret-container/key.txt"},
 		{name: "encoded_dotdot_rawpath", path: "/docs/../secret-container/key.txt", rawPath: "/docs/%2e%2e/secret-container/key.txt"},
 		{name: "encoded_dotdot_only_rawpath", path: "/docs/safe/key.txt", rawPath: "/docs/%2e%2e/secret-container/key.txt"},
+		{name: "double_encoded_dotdot_empty_rawpath", rawURL: "http://myacct.blob.core.windows.net/docs/%252e%252e/secret/key.txt?" + buildQuery(nil)},
+		{name: "double_encoded_dotdot_explicit_rawpath", path: "/docs/%2e%2e/secret/key.txt", rawPath: "/docs/%252e%252e/secret/key.txt"},
+		{name: "triple_encoded_dotdot", rawURL: "http://myacct.blob.core.windows.net/docs/%25252e%25252e/secret/key.txt?" + buildQuery(nil)},
+		{name: "nested_encoding_obfuscation_bomb", path: "/docs/%252525252525252525252e%252525252525252525252e/secret/key.txt"},
 		{name: "single_dot_segment", path: "/docs/./secret.txt"},
 		{name: "backslash_in_path", path: `/docs/foo\..\secret.txt`},
 		{name: "encoded_backslash_rawpath", path: "/docs/foo/bar.txt", rawPath: "/docs/foo%5c..%5csecret.txt"},
+		{name: "double_encoded_backslash", rawURL: "http://myacct.blob.core.windows.net/docs/a%255c..%255csecret?" + buildQuery(nil)},
+		{name: "double_encoded_nul_byte", rawURL: "http://myacct.blob.core.windows.net/docs/file%2500.txt?" + buildQuery(nil)},
+		{name: "malformed_percent_escape", path: "/docs/bad%ZZ.txt"},
+		{name: "encoded_slash_in_segment", path: "/docs/a/b.txt", rawPath: "/docs/a%2Fb.txt"},
 	}
 	for _, tc := range traversalCases {
 		t.Run("UDK_"+tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "http://myacct.blob.core.windows.net/docs/ok.txt?"+buildQuery(nil), nil)
-			req.URL.Path = tc.path
-			req.URL.RawPath = tc.rawPath
+			var req *http.Request
+			if tc.rawURL != "" {
+				req = httptest.NewRequest(http.MethodGet, tc.rawURL, nil)
+			} else {
+				req = httptest.NewRequest(http.MethodGet, "http://myacct.blob.core.windows.net/docs/ok.txt?"+buildQuery(nil), nil)
+				req.URL.Path = tc.path
+				req.URL.RawPath = tc.rawPath
+			}
 			if _, err := auth.VerifyUserDelegationSAS(context.Background(), req, "myacct", deriver, clock); !errors.Is(err, auth.ErrInvalidSAS) {
-				t.Fatalf("UDK traversal %s (%q / %q): err = %v, want ErrInvalidSAS", tc.name, tc.path, tc.rawPath, err)
+				t.Fatalf("UDK traversal %s (Path=%q RawPath=%q): err = %v, want ErrInvalidSAS", tc.name, req.URL.Path, req.URL.RawPath, err)
 			}
 		})
 	}
@@ -1230,7 +1250,7 @@ func TestAzureSASPathTraversalAndHeaderValidation(t *testing.T) {
 		}
 	}
 
-	// Account/Service SAS sr=c traversal MUST also be rejected with ErrInvalidSAS.
+	// Account/Service SAS sr=c traversal & sv validation MUST also be rejected with ErrInvalidSAS.
 	acctKey := bytes.Repeat([]byte{0x77}, 32)
 	secrets := auth.NewStaticSecretProvider(&auth.HMACKeyRecord{
 		KeyID:  "myacct",
@@ -1239,29 +1259,54 @@ func TestAzureSASPathTraversalAndHeaderValidation(t *testing.T) {
 	})
 	defer secrets.Close()
 
-	svcQ := url.Values{
-		"sv": {"2022-11-02"},
-		"sr": {"c"},
-		"sp": {"rl"},
-		"se": {now.Add(time.Hour).Format("2006-01-02T15:04:05Z")},
+	signServiceSAS := func(sv string) url.Values {
+		svcQ := url.Values{
+			"sv": {sv},
+			"sr": {"c"},
+			"sp": {"rl"},
+			"se": {now.Add(time.Hour).Format("2006-01-02T15:04:05Z")},
+		}
+		svcSTS := strings.Join([]string{
+			svcQ.Get("sp"), "", svcQ.Get("se"), "/blob/myacct/docs",
+			"", "", "", svcQ.Get("sv"), svcQ.Get("sr"), "", "", "", "", "", "", "",
+		}, "\n")
+		svcMac := hmac.New(sha256.New, acctKey)
+		svcMac.Write([]byte(svcSTS))
+		svcQ.Set("sig", base64.StdEncoding.EncodeToString(svcMac.Sum(nil)))
+		return svcQ
 	}
-	svcSTS := strings.Join([]string{
-		svcQ.Get("sp"), "", svcQ.Get("se"), "/blob/myacct/docs",
-		"", "", "", svcQ.Get("sv"), svcQ.Get("sr"), "", "", "", "", "", "", "",
-	}, "\n")
-	svcMac := hmac.New(sha256.New, acctKey)
-	svcMac.Write([]byte(svcSTS))
-	svcQ.Set("sig", base64.StdEncoding.EncodeToString(svcMac.Sum(nil)))
 
-	okSvcReq := httptest.NewRequest(http.MethodGet, "http://myacct.blob.core.windows.net/docs/ok.txt?"+svcQ.Encode(), nil)
-	if _, _, err := auth.VerifyAccountOrServiceSAS(context.Background(), okSvcReq, "myacct", secrets, clock); err != nil {
-		t.Fatalf("valid Service SAS failed: %v", err)
+	svcQ := signServiceSAS("2022-11-02")
+	for _, validPath := range []string{"/docs/ok.txt", "/docs/sub/file.txt", "/docs/my%20file.txt"} {
+		okSvcReq := httptest.NewRequest(http.MethodGet, "http://myacct.blob.core.windows.net"+validPath+"?"+svcQ.Encode(), nil)
+		if _, _, err := auth.VerifyAccountOrServiceSAS(context.Background(), okSvcReq, "myacct", secrets, clock); err != nil {
+			t.Fatalf("valid Service SAS %q failed: %v", validPath, err)
+		}
 	}
-	badSvcReq := httptest.NewRequest(http.MethodGet, "http://myacct.blob.core.windows.net/docs/ok.txt?"+svcQ.Encode(), nil)
-	badSvcReq.URL.Path = "/docs/../secret-container/key.txt"
-	badSvcReq.URL.RawPath = "/docs/%2e%2e/secret-container/key.txt"
-	if _, _, err := auth.VerifyAccountOrServiceSAS(context.Background(), badSvcReq, "myacct", secrets, clock); !errors.Is(err, auth.ErrInvalidSAS) {
-		t.Fatalf("Service SAS traversal err = %v, want ErrInvalidSAS", err)
+
+	for _, tc := range traversalCases {
+		t.Run("ServiceSAS_"+tc.name, func(t *testing.T) {
+			var req *http.Request
+			if tc.rawURL != "" {
+				// Replace query string with valid Service SAS query.
+				base := strings.SplitN(tc.rawURL, "?", 2)[0]
+				req = httptest.NewRequest(http.MethodGet, base+"?"+svcQ.Encode(), nil)
+			} else {
+				req = httptest.NewRequest(http.MethodGet, "http://myacct.blob.core.windows.net/docs/ok.txt?"+svcQ.Encode(), nil)
+				req.URL.Path = tc.path
+				req.URL.RawPath = tc.rawPath
+			}
+			if _, _, err := auth.VerifyAccountOrServiceSAS(context.Background(), req, "myacct", secrets, clock); !errors.Is(err, auth.ErrInvalidSAS) {
+				t.Fatalf("Service SAS traversal %s (Path=%q RawPath=%q): err = %v, want ErrInvalidSAS", tc.name, req.URL.Path, req.URL.RawPath, err)
+			}
+		})
+	}
+
+	// Invalid sv=9999-99-99 on VerifyAccountOrServiceSAS (even with valid HMAC!) MUST be rejected.
+	badSVQ := signServiceSAS("9999-99-99")
+	badSVReq := httptest.NewRequest(http.MethodGet, "http://myacct.blob.core.windows.net/docs/ok.txt?"+badSVQ.Encode(), nil)
+	if _, _, err := auth.VerifyAccountOrServiceSAS(context.Background(), badSVReq, "myacct", secrets, clock); !errors.Is(err, auth.ErrInvalidSAS) {
+		t.Fatalf("Service SAS invalid sv=9999-99-99 err = %v, want ErrInvalidSAS", err)
 	}
 }
 
@@ -1608,5 +1653,79 @@ func TestKMSEnvelopeSealerOpenReturnsErrSealerClosedAndVerifiedHMACTargSAFallsBa
 	}
 	if p.GCPPrincipal != "mapped-role-sa@prod.iam.gserviceaccount.com" || p.GCPAccessToken() != "ya29.target-sa-impersonated" {
 		t.Fatalf("unexpected TargetSA fallback principal: %+v tok=%q", p, p.GCPAccessToken())
+	}
+}
+
+func TestSTSBrokerDirectConflictAndPassthroughActorDefense(t *testing.T) {
+	kp := newTestKeyPair(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
+		StaticJWKS:        kp.jwksJSON(t),
+		Clock:             func() time.Time { return now },
+		DisableBackground: true,
+	})
+	if err != nil {
+		t.Fatalf("NewJWKSVerifier: %v", err)
+	}
+	defer jwks.Close()
+
+	broker, err := auth.NewSTSBroker(auth.STSBrokerConfig{
+		Mode:         auth.AuthModeWorkloadPassthrough,
+		AccountID:    "123456789012",
+		JWKSVerifier: jwks,
+		Clock:        func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewSTSBroker: %v", err)
+	}
+
+	// 1. Direct STSBroker rejects conflicting query-vs-form Action with 400 MalformedQueryString.
+	conflictReq := httptest.NewRequest(
+		http.MethodPost,
+		"http://sts.local/?Action=AssumeRoleWithWebIdentity&Version=2011-06-15",
+		strings.NewReader("Action=GetSessionToken&Version=2011-06-15"),
+	)
+	conflictReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	conflictRec := httptest.NewRecorder()
+	_, err = broker.ServeHTTPWithResult(conflictRec, conflictReq)
+	if !errors.Is(err, protocol.ErrConflictingQueryParams) || conflictRec.Code != http.StatusBadRequest || !strings.Contains(conflictRec.Body.String(), "MalformedQueryString") {
+		t.Fatalf("direct STS conflict: code=%d err=%v body=%s", conflictRec.Code, err, conflictRec.Body.String())
+	}
+
+	// 2. Direct STSBroker in WORKLOAD_PASSTHROUGH (without Pipeline/Authenticator) rejects forged X-Bridge-Actor-Token fail-closed!
+	forgedReq := httptest.NewRequest(
+		http.MethodPost,
+		"http://sts.local/",
+		strings.NewReader("Action=GetSessionToken&Version=2011-06-15"),
+	)
+	forgedReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	forgedReq.Header.Set(auth.HeaderBridgeActorToken, "forged.invalid.jwt")
+	forgedRec := httptest.NewRecorder()
+	_, err = broker.ServeHTTPWithResult(forgedRec, forgedReq)
+	if !errors.Is(err, auth.ErrInvalidActorToken) || forgedRec.Code < 400 || strings.Contains(forgedRec.Body.String(), "ASIA") {
+		t.Fatalf("direct STS passthrough forged actor: code=%d err=%v body=%s", forgedRec.Code, err, forgedRec.Body.String())
+	}
+
+	// 3. Direct STSBroker AssumeRoleWithWebIdentity ALSO rejects forged X-Bridge-Actor-Token fail-closed!
+	validWebJWT := kp.signJWT(t, "RS256", kp.rsaKID, map[string]any{
+		"sub":   "alice@corp.com",
+		"email": "alice@corp.com",
+		"exp":   now.Add(time.Hour).Unix(),
+	})
+	arwiBody := url.Values{
+		"Action":           {"AssumeRoleWithWebIdentity"},
+		"Version":          {"2011-06-15"},
+		"RoleArn":          {"arn:aws:iam::123456789012:role/Orders"},
+		"RoleSessionName":  {"alice"},
+		"WebIdentityToken": {validWebJWT},
+	}.Encode()
+	arwiForged := httptest.NewRequest(http.MethodPost, "http://sts.local/", strings.NewReader(arwiBody))
+	arwiForged.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	arwiForged.Header.Set(auth.HeaderBridgeActorToken, "forged.invalid.jwt")
+	arwiRec := httptest.NewRecorder()
+	_, err = broker.ServeHTTPWithResult(arwiRec, arwiForged)
+	if !errors.Is(err, auth.ErrInvalidActorToken) || arwiRec.Code < 400 || strings.Contains(arwiRec.Body.String(), "ASIA") {
+		t.Fatalf("direct STS ARWI forged actor: code=%d err=%v body=%s", arwiRec.Code, err, arwiRec.Body.String())
 	}
 }

@@ -455,27 +455,33 @@ func (a *Authenticator) buildImpersonatedPrincipal(ctx context.Context, method A
 }
 
 func (a *Authenticator) applyActorToken(ctx context.Context, p *CallerPrincipal, raw string) error {
-	if a.cfg.JWKSVerifier == nil {
+	return verifyAndApplyActorToken(ctx, a.cfg.JWKSVerifier, p, raw)
+}
+
+func verifyAndApplyActorToken(ctx context.Context, verifier *JWKSVerifier, p *CallerPrincipal, raw string) error {
+	if verifier == nil {
 		return ErrInvalidActorToken
 	}
 	if len(raw) > 7 && strings.EqualFold(raw[:7], "Bearer ") {
 		raw = strings.TrimSpace(raw[7:])
 	}
-	claims, err := a.cfg.JWKSVerifier.Verify(ctx, raw)
+	claims, err := verifier.Verify(ctx, raw)
 	if err != nil {
 		return newAuthError(ErrInvalidActorToken, errmap.KindUnauthenticated, http.StatusUnauthorized, "InvalidClientTokenId", "AuthenticationFailed", "X-Bridge-Actor-Token verification failed: "+err.Error())
 	}
-	p.ActorVerified = true
-	if sub := claims.PrimarySubject(); sub != "" {
-		p.FederatedSubject = sub
+	if p != nil {
+		p.ActorVerified = true
+		if sub := claims.PrimarySubject(); sub != "" {
+			p.FederatedSubject = sub
+		}
+		if claims.ObjectID != "" {
+			p.ObjectID = claims.ObjectID
+		}
+		if claims.TenantID != "" {
+			p.TenantID = claims.TenantID
+		}
+		p.ActorClaims = claims
 	}
-	if claims.ObjectID != "" {
-		p.ObjectID = claims.ObjectID
-	}
-	if claims.TenantID != "" {
-		p.TenantID = claims.TenantID
-	}
-	p.ActorClaims = claims
 	return nil
 }
 

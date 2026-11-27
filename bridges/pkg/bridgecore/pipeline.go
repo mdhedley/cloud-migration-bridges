@@ -253,22 +253,61 @@ func (p *Pipeline) servePipeline(w http.ResponseWriter, r *http.Request) {
 	// [2] Protocol Demux (+ Azure x-ms-version validation).
 	cls, err := protocol.Classify(r)
 	if err != nil {
+		var (
+			errCode  string
+			de       *errmap.DomainError
+			wireCls  = protocol.Classification{Protocol: protocol.ProtocolUnknown}
+			auditSvc = "protocol"
+		)
+		switch {
+		case errors.Is(err, protocol.ErrConflictingQueryParams):
+			errCode = "MalformedQueryString"
+			de = &errmap.DomainError{
+				Kind:       errmap.KindInvalidArgument,
+				HTTPStatus: http.StatusBadRequest,
+				Code:       "MalformedQueryString",
+				Message:    err.Error(),
+				Cause:      err,
+			}
+			svc := "sts"
+			if r.URL != nil {
+				switch r.URL.Query().Get("Version") {
+				case "2010-03-31":
+					svc = "sns"
+				case "2012-11-05":
+					svc = "sqs"
+				}
+			}
+			wireCls = protocol.Classification{Protocol: protocol.ProtocolAWSQuery, Service: svc}
+		case errors.Is(err, protocol.ErrQueryFormTooLarge):
+			errCode = "PayloadTooLarge"
+			de = &errmap.DomainError{
+				Kind:       errmap.KindPayloadTooLarge,
+				HTTPStatus: http.StatusRequestEntityTooLarge,
+				Message:    err.Error(),
+				Cause:      err,
+			}
+		default:
+			errCode = "MalformedQueryString"
+			de = &errmap.DomainError{
+				Kind:       errmap.KindInvalidArgument,
+				HTTPStatus: http.StatusBadRequest,
+				Code:       "MalformedQueryString",
+				Message:    err.Error(),
+				Cause:      err,
+			}
+		}
 		_ = p.AuditEmitter.EmitDeny(ctx, audit.Record{
 			Category: audit.CategoryDeny,
 			AuthMode: string(p.Config.AuthMode),
 			SourceOperation: audit.SourceOperation{
-				Service: "protocol",
+				Service: auditSvc,
 				Action:  r.Method,
 			},
 			Reason:    err.Error(),
-			ErrorCode: "PayloadTooLarge",
+			ErrorCode: errCode,
 		})
-		_ = WriteWireError(scw, r, protocol.Classification{Protocol: protocol.ProtocolUnknown}, &errmap.DomainError{
-			Kind:       errmap.KindPayloadTooLarge,
-			HTTPStatus: http.StatusRequestEntityTooLarge,
-			Message:    err.Error(),
-			Cause:      err,
-		})
+		_ = WriteWireError(scw, r, wireCls, de)
 		return
 	}
 	sourceOp = formatSourceOp(cls, r)
@@ -685,7 +724,11 @@ func WriteWireError(w http.ResponseWriter, r *http.Request, cls protocol.Classif
 				status = http.StatusInternalServerError
 			}
 		}
-		return protocol.WriteAWSJSONError(w, status, string(de.Kind), de.Message, protocol.AWSJSONResponseOptions{Version: "1.1"})
+		code := de.Code
+		if code == "" {
+			code = string(de.Kind)
+		}
+		return protocol.WriteAWSJSONError(w, status, code, de.Message, protocol.AWSJSONResponseOptions{Version: "1.1"})
 	}
 }
 

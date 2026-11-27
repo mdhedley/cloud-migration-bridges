@@ -1302,3 +1302,223 @@ func TestPipelineAzureRESTInvalidAndExpiredBearerJWTReturns401AndEmitsDeny(t *te
 		}
 	}
 }
+
+func TestPipelineSTSQueryVsFormActionSmugglingRejected(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	fix := newPipelineOIDCFixture(t)
+
+	// --- Scenario A: WORKLOAD_PASSTHROUGH + forged X-Bridge-Actor-Token ---
+	t.Run("WorkloadPassthrough_ForgedActorToken_SmuggledGetSessionToken", func(t *testing.T) {
+		sink := audit.NewMemorySink()
+		emitter, err := audit.NewEmitter(audit.Config{
+			Profile: audit.ProfileMinimal,
+			Sink:    sink,
+		})
+		if err != nil {
+			t.Fatalf("NewEmitter: %v", err)
+		}
+		authn, err := auth.NewAuthenticator(auth.AuthenticatorConfig{
+			Mode:         auth.AuthModeWorkloadPassthrough,
+			AccountID:    "123456789012",
+			JWKSVerifier: fix.verifier,
+		})
+		if err != nil {
+			t.Fatalf("NewAuthenticator: %v", err)
+		}
+		broker, err := auth.NewSTSBroker(auth.STSBrokerConfig{
+			Mode:         auth.AuthModeWorkloadPassthrough,
+			AccountID:    "123456789012",
+			Sealer:       fix.sealer,
+			JWKSVerifier: fix.verifier,
+		})
+		if err != nil {
+			t.Fatalf("NewSTSBroker: %v", err)
+		}
+		pipeline, err := bridgecore.NewPipeline(context.Background(), bridgecore.PipelineOptions{
+			Config: bridgecore.Config{
+				BridgeName: "sts-smuggle-passthrough",
+				ListenAddr: "127.0.0.1:0",
+				AuthMode:   auth.AuthModeWorkloadPassthrough,
+				Audit:      audit.Config{Profile: audit.ProfileMinimal},
+			},
+			Authenticator: authn,
+			STSBroker:     broker,
+			AuditEmitter:  emitter,
+		})
+		if err != nil {
+			t.Fatalf("NewPipeline: %v", err)
+		}
+		defer pipeline.Telemetry.Shutdown(context.Background())
+
+		for _, ct := range []string{"application/x-www-form-urlencoded", ""} {
+			req := httptest.NewRequest(
+				http.MethodPost,
+				"http://127.0.0.1:8080/?Action=AssumeRoleWithWebIdentity&Version=2011-06-15",
+				strings.NewReader("Action=GetSessionToken&Version=2011-06-15"),
+			)
+			if ct != "" {
+				req.Header.Set("Content-Type", ct)
+			}
+			req.Header.Set(auth.HeaderBridgeActorToken, "forged.invalid.jwt")
+			rec := httptest.NewRecorder()
+			pipeline.ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("ct=%q: status = %d, want 400 (body=%s)", ct, rec.Code, rec.Body.String())
+			}
+			if strings.Contains(rec.Body.String(), "ASIA") || strings.Contains(rec.Body.String(), "<Credentials>") {
+				t.Fatalf("ct=%q: credentials were minted on smuggled request! body=%s", ct, rec.Body.String())
+			}
+			if !strings.Contains(rec.Body.String(), "MalformedQueryString") {
+				t.Fatalf("ct=%q: expected MalformedQueryString in body=%s", ct, rec.Body.String())
+			}
+		}
+
+		recs := sink.Records()
+		if len(recs) != 2 {
+			t.Fatalf("L4 DENY records = %d, want 2 (%+v)", len(recs), recs)
+		}
+		for i, r := range recs {
+			if r.Decision != audit.DecisionDeny || r.ErrorCode != "MalformedQueryString" {
+				t.Errorf("record[%d] = %+v, want Decision=DENY ErrorCode=MalformedQueryString", i, r)
+			}
+		}
+	})
+
+	// --- Scenario B: FEDERATED_PRINCIPAL smuggled AssumeRole & GetCallerIdentity + valid identical control ---
+	t.Run("FederatedPrincipal_SmuggledAssumeRoleAndGetCallerIdentity_PlusControl", func(t *testing.T) {
+		sink := audit.NewMemorySink()
+		emitter, err := audit.NewEmitter(audit.Config{
+			Profile: audit.ProfileMinimal,
+			Sink:    sink,
+		})
+		if err != nil {
+			t.Fatalf("NewEmitter: %v", err)
+		}
+		authn, err := auth.NewAuthenticator(auth.AuthenticatorConfig{
+			Mode:           auth.AuthModeFederatedPrincipal,
+			AccountID:      "123456789012",
+			JWKSVerifier:   fix.verifier,
+			TokenExchanger: fix.exchanger,
+			Sealer:         fix.sealer,
+		})
+		if err != nil {
+			t.Fatalf("NewAuthenticator: %v", err)
+		}
+		broker, err := auth.NewSTSBroker(auth.STSBrokerConfig{
+			Mode:           auth.AuthModeFederatedPrincipal,
+			AccountID:      "123456789012",
+			Sealer:         fix.sealer,
+			JWKSVerifier:   fix.verifier,
+			TokenExchanger: fix.exchanger,
+			Authenticator:  authn,
+		})
+		if err != nil {
+			t.Fatalf("NewSTSBroker: %v", err)
+		}
+		pipeline, err := bridgecore.NewPipeline(context.Background(), bridgecore.PipelineOptions{
+			Config: bridgecore.Config{
+				BridgeName: "sts-smuggle-federated",
+				ListenAddr: "127.0.0.1:0",
+				AuthMode:   auth.AuthModeFederatedPrincipal,
+				Audit:      audit.Config{Profile: audit.ProfileMinimal},
+			},
+			Authenticator: authn,
+			STSBroker:     broker,
+			AuditEmitter:  emitter,
+		})
+		if err != nil {
+			t.Fatalf("NewPipeline: %v", err)
+		}
+		defer pipeline.Telemetry.Shutdown(context.Background())
+
+		// Mint valid STS session via legitimate AssumeRoleWithWebIdentity first.
+		validJWT := fix.signRS256(t, "alice@corp.example", "oid-alice", "tid-corp", now.Add(time.Hour))
+		arwiForm := url.Values{
+			"Action":           {"AssumeRoleWithWebIdentity"},
+			"Version":          {"2011-06-15"},
+			"RoleArn":          {"arn:aws:iam::123456789012:role/Orders"},
+			"RoleSessionName":  {"alice-session"},
+			"WebIdentityToken": {validJWT},
+		}.Encode()
+		arwiReq := httptest.NewRequest(http.MethodPost, "http://sts.local/", strings.NewReader(arwiForm))
+		arwiReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		arwiRec := httptest.NewRecorder()
+		pipeline.ServeHTTP(arwiRec, arwiReq)
+		if arwiRec.Code != http.StatusOK {
+			t.Fatalf("seed ARWI failed: status=%d body=%s", arwiRec.Code, arwiRec.Body.String())
+		}
+		var arwiResp struct {
+			Result struct {
+				Credentials struct {
+					AccessKeyId     string `xml:"AccessKeyId"`
+					SecretAccessKey string `xml:"SecretAccessKey"`
+					SessionToken    string `xml:"SessionToken"`
+				} `xml:"Credentials"`
+			} `xml:"AssumeRoleWithWebIdentityResult"`
+		}
+		if err := xml.Unmarshal(arwiRec.Body.Bytes(), &arwiResp); err != nil {
+			t.Fatalf("unmarshal ARWI resp: %v", err)
+		}
+		creds := arwiResp.Result.Credentials
+
+		// 1. Valid SigV4-signed smuggled AssumeRole in POST body with ?Action=AssumeRoleWithWebIdentity -> 400 + zero credentials + L4 DENY!
+		assumeBody := []byte(url.Values{
+			"Action":          {"AssumeRole"},
+			"Version":         {"2011-06-15"},
+			"RoleArn":         {"arn:aws:iam::123456789012:role/Admin"},
+			"RoleSessionName": {"escalate"},
+		}.Encode())
+		smuggleAssume := httptest.NewRequest(
+			http.MethodPost,
+			"http://sts.local/?Action=AssumeRoleWithWebIdentity&Version=2011-06-15",
+			bytes.NewReader(assumeBody),
+		)
+		smuggleAssume.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		auth.SignAWSV4Request(smuggleAssume, assumeBody, creds.AccessKeyId, creds.SecretAccessKey, creds.SessionToken, "us-east-1", "sts", now)
+		recAssume := httptest.NewRecorder()
+		pipeline.ServeHTTP(recAssume, smuggleAssume)
+		if recAssume.Code != http.StatusBadRequest || strings.Contains(recAssume.Body.String(), "ASIA") || strings.Contains(recAssume.Body.String(), "<AssumeRoleResponse") {
+			t.Fatalf("smuggled AssumeRole: status=%d body=%s, want 400 without credentials", recAssume.Code, recAssume.Body.String())
+		}
+
+		// 2. Smuggled GetCallerIdentity in POST body with ?Action=AssumeRoleWithWebIdentity -> 400 + L4 DENY!
+		gciBody := []byte("Action=GetCallerIdentity&Version=2011-06-15")
+		smuggleGCI := httptest.NewRequest(
+			http.MethodPost,
+			"http://sts.local/?Action=AssumeRoleWithWebIdentity&Version=2011-06-15",
+			bytes.NewReader(gciBody),
+		)
+		smuggleGCI.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		auth.SignAWSV4Request(smuggleGCI, gciBody, creds.AccessKeyId, creds.SecretAccessKey, creds.SessionToken, "us-east-1", "sts", now)
+		recGCI := httptest.NewRecorder()
+		pipeline.ServeHTTP(recGCI, smuggleGCI)
+		if recGCI.Code != http.StatusBadRequest || strings.Contains(recGCI.Body.String(), "<GetCallerIdentityResponse") {
+			t.Fatalf("smuggled GetCallerIdentity: status=%d body=%s, want 400", recGCI.Code, recGCI.Body.String())
+		}
+
+		// Verify BOTH smuggled attempts produced L4 DENY records under AUDIT_PROFILE=minimal!
+		denyCount := 0
+		for _, r := range sink.Records() {
+			if r.Decision == audit.DecisionDeny && r.ErrorCode == "MalformedQueryString" {
+				denyCount++
+			}
+		}
+		if denyCount != 2 {
+			t.Fatalf("L4 DENY MalformedQueryString count = %d, want 2 (records=%+v)", denyCount, sink.Records())
+		}
+
+		// 3. Control: identical query + form Action=GetCallerIdentity&Version=2011-06-15 with valid SigV4 MUST succeed (200 OK)!
+		ctrlReq := httptest.NewRequest(
+			http.MethodPost,
+			"http://sts.local/?Action=GetCallerIdentity&Version=2011-06-15",
+			bytes.NewReader(gciBody),
+		)
+		ctrlReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		auth.SignAWSV4Request(ctrlReq, gciBody, creds.AccessKeyId, creds.SecretAccessKey, creds.SessionToken, "us-east-1", "sts", now)
+		ctrlRec := httptest.NewRecorder()
+		pipeline.ServeHTTP(ctrlRec, ctrlReq)
+		if ctrlRec.Code != http.StatusOK || !strings.Contains(ctrlRec.Body.String(), "<GetCallerIdentityResponse") {
+			t.Fatalf("control identical query+form GetCallerIdentity: status=%d body=%s, want 200 OK", ctrlRec.Code, ctrlRec.Body.String())
+		}
+	})
+}
