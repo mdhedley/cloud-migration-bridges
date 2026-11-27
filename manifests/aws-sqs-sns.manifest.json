@@ -1,0 +1,301 @@
+{
+  "$schema": "./schema.json",
+  "manifestVersion": "1.0.0",
+  "bridgeId": "aws-sqs-sns",
+  "displayName": "Amazon SQS & Amazon SNS to Google Cloud Pub/Sub & Cloud Tasks Bridge",
+  "specPaths": [
+    "docs/specs/tier-1/03-aws-sqs-sns.md"
+  ],
+  "terraformModules": [
+    "//terraform/modules/aws-sqs-sns"
+  ],
+  "tier": "tier-1",
+  "sourceCloud": "aws",
+  "sourceService": "Amazon SQS & Amazon SNS",
+  "authModes": {
+    "defaultMode": "FEDERATED_PRINCIPAL",
+    "supportedModes": [
+      "FEDERATED_PRINCIPAL",
+      "VERIFIED_HMAC_MAPPING",
+      "WORKLOAD_PASSTHROUGH"
+    ],
+    "defaultAuditProfile": "mutations_and_denials",
+    "auditSchemaVersion": "bridge.audit.v1",
+    "callerVerificationMechanism": "Verifies STS-issued ephemeral ASIA... SigV4 signatures (FEDERATED_PRINCIPAL) or Secret Manager AKIA... HMAC keys (VERIFIED_HMAC_MAPPING), propagating signed ce-actorsubject message attributes, X-Goog-Request-Reason, and bridge.audit.v1 records."
+  },
+  "wireProtocols": [
+    {
+      "name": "Amazon SQS JSON-RPC 1.0 (SDK Default since 2023)",
+      "sourceCloud": "aws",
+      "transport": "http-json-rpc",
+      "defaultSidecarPort": 8083,
+      "routingMatch": "X-Amz-Target: AmazonSQS.*",
+      "defaultAuthMode": "FEDERATED_PRINCIPAL"
+    },
+    {
+      "name": "Amazon SQS & SNS Legacy Query XML",
+      "sourceCloud": "aws",
+      "transport": "http-query-xml",
+      "defaultSidecarPort": 8083,
+      "routingMatch": "Content-Type: application/x-www-form-urlencoded with Action=* (SQS v2012-11-05 & SNS v2010-03-31)",
+      "defaultAuthMode": "FEDERATED_PRINCIPAL"
+    }
+  ],
+  "envOverrides": [
+    {
+      "variable": "AWS_ENDPOINT_URL_SQS",
+      "sourceCloud": "aws",
+      "sidecarDefaultValue": "http://127.0.0.1:8083",
+      "required": true,
+      "description": "Redirects all SQS producer and long-polling consumer calls to the Go bridge."
+    },
+    {
+      "variable": "AWS_ENDPOINT_URL_SNS",
+      "sourceCloud": "aws",
+      "sidecarDefaultValue": "http://127.0.0.1:8083",
+      "required": true,
+      "description": "Redirects all SNS Publish and topic discovery calls to the Go bridge."
+    },
+    {
+      "variable": "AWS_ENDPOINT_URL_STS",
+      "sourceCloud": "aws",
+      "sidecarDefaultValue": "http://127.0.0.1:8083",
+      "required": false,
+      "description": "Built-in STS Identity Broker minting AEAD-sealed session tokens for SigV4 verification in FEDERATED_PRINCIPAL mode."
+    }
+  ],
+  "gcpTargets": {
+    "defaultDataMode": "BILINGUAL_NATIVE",
+    "strictEnvelopeOptIn": true,
+    "defaultTopology": "localhost_sidecar",
+    "supportedTopologies": [
+      "localhost_sidecar",
+      "vpc_internal_cloud_run"
+    ],
+    "defaultProfile": {
+      "profileId": "cloud-pubsub",
+      "name": "Google Cloud Pub/Sub (Topics, Pull Subscriptions, Ordering Keys & DLQ)",
+      "gcpServices": [
+        "pubsub.googleapis.com"
+      ],
+      "whenToUse": "Default high-throughput asynchronous queues, SNS fan-out topics, subscription filter policies, FIFO ordering keys (.fifo), and dead-letter topics.",
+      "leastPrivilegeIamRoles": [
+        "roles/pubsub.publisher",
+        "roles/pubsub.subscriber",
+        "roles/pubsub.viewer"
+      ],
+      "devAutoProvisionIamRoles": [
+        "roles/pubsub.editor"
+      ]
+    },
+    "pluggableProfiles": [
+      {
+        "profileId": "pubsub-plus-cloud-tasks",
+        "name": "Cloud Pub/Sub + Cloud Tasks (Exact Per-Message DelaySeconds Profile)",
+        "gcpServices": [
+          "pubsub.googleapis.com",
+          "cloudtasks.googleapis.com"
+        ],
+        "whenToUse": "Workloads relying on SQS per-message DelaySeconds (1s to 900s) without holding open subscriber visibility leases.",
+        "leastPrivilegeIamRoles": [
+          "roles/pubsub.publisher",
+          "roles/pubsub.subscriber",
+          "roles/cloudtasks.enqueuer",
+          "roles/cloudtasks.viewer"
+        ],
+        "devAutoProvisionIamRoles": [
+          "roles/pubsub.editor",
+          "roles/cloudtasks.admin"
+        ]
+      }
+    ]
+  },
+  "sdkIdentifiers": {
+    "python": {
+      "packageNames": ["boto3", "aioboto3", "kombu", "celery"],
+      "astImportPatterns": ["boto3", "aioboto3", "kombu.transport.SQS"],
+      "clientInitSignatures": ["boto3.client('sqs')", "boto3.resource('sqs')", "boto3.client('sns')"],
+      "stage2WrapperPackage": "gcp-migration-bridges-messaging",
+      "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.pubsub_v1.SubscriberClient"
+    },
+    "typescript": {
+      "packageNames": ["@aws-sdk/client-sqs", "@aws-sdk/client-sns", "sqs-consumer"],
+      "astImportPatterns": ["@aws-sdk/client-sqs", "@aws-sdk/client-sns", "sqs-consumer"],
+      "clientInitSignatures": ["new SQSClient(", "new SNSClient(", "Consumer.create("],
+      "stage2WrapperPackage": "@gcp-bridges/aws-sqs-sns",
+      "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
+    },
+    "java": {
+      "packageNames": ["software.amazon.awssdk:sqs", "software.amazon.awssdk:sns", "io.awspring.cloud:spring-cloud-aws-starter-sqs"],
+      "astImportPatterns": ["software.amazon.awssdk.services.sqs", "software.amazon.awssdk.services.sns", "io.awspring.cloud.sqs"],
+      "clientInitSignatures": ["SqsClient.builder()", "SqsAsyncClient.builder()", "SnsClient.builder()"],
+      "stage2WrapperPackage": "dev.gcpbridges:aws-sqs-sns",
+      "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
+    },
+    "csharp": {
+      "packageNames": ["AWSSDK.SQS", "AWSSDK.SimpleNotificationService"],
+      "astImportPatterns": ["Amazon.SQS", "Amazon.SimpleNotificationService"],
+      "clientInitSignatures": ["new AmazonSQSClient(", "new AmazonSimpleNotificationServiceClient("],
+      "stage2WrapperPackage": "GcpMigrationBridges.Aws.SqsSns",
+      "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
+    },
+    "go": {
+      "packageNames": ["github.com/aws/aws-sdk-go-v2/service/sqs", "github.com/aws/aws-sdk-go-v2/service/sns"],
+      "astImportPatterns": ["github.com/aws/aws-sdk-go-v2/service/sqs", "github.com/aws/aws-sdk-go-v2/service/sns"],
+      "clientInitSignatures": ["sqs.NewFromConfig(", "sns.NewFromConfig("],
+      "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/sqssns",
+      "nativeEscapeHatchType": "*pubsub.Client"
+    }
+  },
+  "operations": [
+    {
+      "operation": "SendMessage",
+      "subService": "SQS",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Pub/Sub Publish to backing topic (MessageGroupId -> ordering_key for .fifo; MessageAttributes -> Pub/Sub attributes; computes MD5OfMessageBody)."
+    },
+    {
+      "operation": "SendMessageBatch",
+      "subService": "SQS",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Pub/Sub batched Publish (up to 10 entries) returning Successful[] and Failed[] per entry ID."
+    },
+    {
+      "operation": "ReceiveMessage",
+      "subService": "SQS",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Pub/Sub Pull / buffered StreamingPull honoring MaxNumberOfMessages (1-10), WaitTimeSeconds (0-20s), and VisibilityTimeout via ModifyAckDeadline."
+    },
+    {
+      "operation": "DeleteMessage",
+      "subService": "SQS",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Pub/Sub Acknowledge using ReceiptHandle -> ack_id mapping."
+    },
+    {
+      "operation": "DeleteMessageBatch",
+      "subService": "SQS",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Pub/Sub batched Acknowledge."
+    },
+    {
+      "operation": "ChangeMessageVisibility",
+      "subService": "SQS",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Pub/Sub ModifyAckDeadline (VisibilityTimeout=0 immediately NACKs message for instant redelivery!)."
+    },
+    {
+      "operation": "GetQueueUrl",
+      "subService": "SQS",
+      "plane": "control_read",
+      "status": "discovery_only",
+      "gcpMapping": "Verifies Pub/Sub subscription exists and returns deterministic http://127.0.0.1:8083/000000000000/{QueueName}."
+    },
+    {
+      "operation": "GetQueueAttributes",
+      "subService": "SQS",
+      "plane": "control_read",
+      "status": "discovery_only",
+      "gcpMapping": "Reads Pub/Sub subscription config + Cloud Monitoring num_undelivered_messages metric cache for ApproximateNumberOfMessages."
+    },
+    {
+      "operation": "Publish",
+      "subService": "SNS",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Pub/Sub Publish to fan-out topic; subscription FilterPolicy maps directly to Pub/Sub native subscription message filters."
+    },
+    {
+      "operation": "PublishBatch",
+      "subService": "SNS",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Pub/Sub batched Publish."
+    },
+    {
+      "operation": "ListQueues",
+      "subService": "SQS",
+      "plane": "control_read",
+      "status": "discovery_only",
+      "gcpMapping": "Pub/Sub ListSubscriptions filtered by QueueNamePrefix."
+    },
+    {
+      "operation": "CreateQueue",
+      "subService": "SQS",
+      "plane": "control_write",
+      "status": "dev_only",
+      "gcpMapping": "Creates backing Pub/Sub topic + pull subscription when AUTO_PROVISION_DEV=true; owned by Terraform in prod."
+    },
+    {
+      "operation": "PurgeQueue",
+      "subService": "SQS",
+      "plane": "control_write",
+      "status": "dev_only",
+      "gcpMapping": "Pub/Sub Seek subscription to current timestamp (SeekRequest.time = now)."
+    },
+    {
+      "operation": "CreateTopic",
+      "subService": "SNS",
+      "plane": "control_write",
+      "status": "dev_only",
+      "gcpMapping": "Idempotent Pub/Sub CreateTopic when AUTO_PROVISION_DEV=true."
+    },
+    {
+      "operation": "PublishSMSOrMobilePush",
+      "subService": "SNS",
+      "plane": "data",
+      "status": "unsupported",
+      "gcpMapping": "Direct PhoneNumber SMS or PlatformApplicationArn APNS/FCM delivery is out of scope; use Firebase Cloud Messaging (FCM) or Twilio/Bird."
+    }
+  ],
+  "knownLimitations": [
+    {
+      "id": "SQS-LIM-01",
+      "severity": "medium",
+      "summary": "Per-message DelaySeconds (1s-900s) is not natively supported on pure Pub/Sub topics without Cloud Tasks.",
+      "detail": "Cloud Pub/Sub delivers published messages immediately to subscribers. On the default 'cloud-pubsub' profile, DelaySeconds > 0 stamps a hold-until attribute enforced by subscriber-side ModifyAckDeadline.",
+      "mitigation": "Enable the pluggable 'pubsub-plus-cloud-tasks' profile when exact broker-side scheduled enqueueing is required at high volume.",
+      "resolvedByStrictEnvelope": false
+    },
+    {
+      "id": "SQS-LIM-02",
+      "severity": "low",
+      "summary": "SNS-to-SQS raw message delivery is the default in BILINGUAL_NATIVE mode.",
+      "detail": "In AWS, SNS-to-SQS wraps payloads in an outer SNS JSON envelope unless RawMessageDelivery=true. In BILINGUAL_NATIVE, Pub/Sub fan-out delivers clean payloads directly.",
+      "mitigation": "Set STRICT_ENVELOPE (or topic flag sns_wrap_envelope=true) if legacy SQS consumers double-parse JSON.parse(JSON.parse(body).Message).",
+      "resolvedByStrictEnvelope": true
+    },
+    {
+      "id": "SQS-LIM-03",
+      "severity": "medium",
+      "summary": "SQS FIFO 5-minute producer MessageDeduplicationId cache is sidecar-scoped unless Firestore dedup is enabled.",
+      "detail": "Pub/Sub provides exactly-once delivery on pull subscriptions (subscriber side) rather than a 5-minute broker-side producer deduplication window.",
+      "mitigation": "Enable Pub/Sub exactly-once delivery on the subscription plus optional Redis/Firestore producer deduplication for strict FIFO parity.",
+      "resolvedByStrictEnvelope": false
+    }
+  ],
+  "scalingAlerts": [
+    {
+      "id": "SQS-SCALE-01",
+      "severity": "critical",
+      "title": "Pub/Sub 600-Second Max Ack Deadline vs SQS 12-Hour VisibilityTimeout",
+      "gcpLimitOrQuota": "Cloud Pub/Sub ModifyAckDeadline accepts a maximum of 600 seconds (10 minutes) per call, whereas SQS VisibilityTimeout allows up to 43,200 seconds (12 hours).",
+      "triggerPattern": "Workers requesting VisibilityTimeout > 600s without calling ChangeMessageVisibility periodically.",
+      "recommendation": "Stage 1 sidecar and Stage 2 SDK automatically run an in-memory lease-renewal heartbeat up to the requested VisibilityTimeout while the consumer pod remains alive; ensure pod graceful shutdown NACKs in-flight leases."
+    },
+    {
+      "id": "SQS-SCALE-02",
+      "severity": "warning",
+      "title": "Pub/Sub Attributes Quota (Max 100 Attributes, 256 B Key, 1024 B Value)",
+      "gcpLimitOrQuota": "Pub/Sub limits message attributes to 1,024 bytes per value, whereas SQS MessageAttributes allow up to 256 KiB total.",
+      "triggerPattern": "Producers stuffing multi-kilobyte JSON blobs inside SQS MessageAttributes instead of MessageBody.",
+      "recommendation": "Keep metadata attributes <1 KiB, or enable STRICT_ENVELOPE to pack oversize MessageAttributes inside the 10 MiB Pub/Sub message body."
+    }
+  ]
+}
