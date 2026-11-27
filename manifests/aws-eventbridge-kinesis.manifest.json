@@ -4,10 +4,12 @@
   "bridgeId": "aws-eventbridge-kinesis",
   "displayName": "Amazon EventBridge & Kinesis Data Streams to Eventarc & Cloud Pub/Sub Bridge",
   "specPaths": [
-    "docs/specs/tier-1/05-aws-eventbridge-kinesis.md"
+    "docs/specs/tier-1/05-aws-eventbridge.md",
+    "docs/specs/tier-1/07-aws-kinesis.md"
   ],
   "terraformModules": [
-    "//terraform/modules/aws-eventbridge-kinesis"
+    "//terraform/modules/aws-eventbridge",
+    "//terraform/modules/aws-kinesis"
   ],
   "tier": "tier-1",
   "sourceCloud": "aws",
@@ -25,19 +27,19 @@
   },
   "wireProtocols": [
     {
-      "name": "Amazon EventBridge JSON-RPC 1.1",
+      "name": "Amazon EventBridge JSON-RPC 1.1 (+ Smithy rpc-v2-cbor)",
       "sourceCloud": "aws",
       "transport": "http-json-rpc",
       "defaultSidecarPort": 8085,
-      "routingMatch": "X-Amz-Target: AWSEvents.*",
+      "routingMatch": "X-Amz-Target: AWSEvents.* (JSON 1.1 & Smithy rpc-v2-cbor)",
       "defaultAuthMode": "FEDERATED_PRINCIPAL"
     },
     {
-      "name": "Amazon Kinesis Data Streams JSON-RPC 1.1 (+ CBOR)",
+      "name": "Amazon Kinesis Data Streams x-amz-cbor-1.1 / JSON-RPC 1.1, HTTP/2 EventStream & CloudWatch PutMetricData Sink",
       "sourceCloud": "aws",
       "transport": "http-json-rpc",
-      "defaultSidecarPort": 8085,
-      "routingMatch": "X-Amz-Target: Kinesis_20131202.*",
+      "defaultSidecarPort": 8087,
+      "routingMatch": "X-Amz-Target: Kinesis_20131202.* (x-amz-cbor-1.1, JSON 1.1, HTTP/2 EventStream SubscribeToShard) or CloudWatch PutMetricData (KCL sink)",
       "defaultAuthMode": "FEDERATED_PRINCIPAL"
     }
   ],
@@ -47,21 +49,28 @@
       "sourceCloud": "aws",
       "sidecarDefaultValue": "http://127.0.0.1:8085",
       "required": true,
-      "description": "Redirects EventBridge PutEvents and bus discovery calls to the Go bridge."
+      "description": "Redirects EventBridge PutEvents, TestEventPattern, and bus discovery calls to the aws-eventbridge Go bridge (official AWS SDK service-specific endpoint env var derived from Smithy serviceId 'EventBridge')."
     },
     {
       "variable": "AWS_ENDPOINT_URL_KINESIS",
       "sourceCloud": "aws",
-      "sidecarDefaultValue": "http://127.0.0.1:8085",
+      "sidecarDefaultValue": "http://127.0.0.1:8087",
       "required": true,
-      "description": "Redirects Kinesis PutRecord/PutRecords/GetRecords/KCL calls to the Go bridge."
+      "description": "Redirects Kinesis PutRecord/PutRecords/GetRecords/SubscribeToShard/KCL calls to the aws-kinesis Go bridge."
+    },
+    {
+      "variable": "AWS_ENDPOINT_URL_CLOUDWATCH",
+      "sourceCloud": "aws",
+      "sidecarDefaultValue": "http://127.0.0.1:8087",
+      "required": false,
+      "description": "Redirects Kinesis Client Library (KCL) CloudWatch PutMetricData metrics to the built-in CloudWatch sink on the aws-kinesis bridge."
     },
     {
       "variable": "AWS_ENDPOINT_URL_STS",
       "sourceCloud": "aws",
       "sidecarDefaultValue": "http://127.0.0.1:8085",
       "required": false,
-      "description": "Built-in STS Identity Broker minting AEAD-sealed session tokens for SigV4 verification in FEDERATED_PRINCIPAL mode."
+      "description": "Built-in STS Identity Broker (served on both :8085 for aws-eventbridge and :8087 for aws-kinesis) minting AEAD-sealed session tokens for SigV4 verification in FEDERATED_PRINCIPAL mode."
     }
   ],
   "gcpTargets": {
@@ -80,7 +89,7 @@
         "eventarcpublishing.googleapis.com",
         "pubsub.googleapis.com"
       ],
-      "whenToUse": "Default serverless event routing (CloudEvents v1.0) and partition-ordered streaming up to 31-day message retention with zero shard management.",
+      "whenToUse": "Default serverless event routing (CloudEvents v1.0) and partition-ordered streaming up to 31-day message retention with zero shard management (Kinesis Seek replay uses a Terraform custom IAM role granting pubsub.subscriptions.seek).",
       "leastPrivilegeIamRoles": [
         "roles/eventarc.publisher",
         "roles/pubsub.publisher",
@@ -131,35 +140,35 @@
       "packageNames": ["boto3", "aioboto3"],
       "astImportPatterns": ["boto3", "aioboto3"],
       "clientInitSignatures": ["boto3.client('events')", "boto3.client('kinesis')"],
-      "stage2WrapperPackage": "gcp-migration-bridges-events-streams",
+      "stage2WrapperPackage": "gcp-migration-bridges-aws-eventbridge & gcp-migration-bridges-aws-kinesis",
       "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.eventarc_publishing_v1.PublisherClient"
     },
     "typescript": {
       "packageNames": ["@aws-sdk/client-eventbridge", "@aws-sdk/client-kinesis"],
       "astImportPatterns": ["@aws-sdk/client-eventbridge", "@aws-sdk/client-kinesis"],
       "clientInitSignatures": ["new EventBridgeClient(", "new KinesisClient("],
-      "stage2WrapperPackage": "@gcp-bridges/aws-eventbridge-kinesis",
+      "stage2WrapperPackage": "@gcp-migration-bridges/aws-eventbridge & @gcp-migration-bridges/aws-kinesis",
       "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
     },
     "java": {
       "packageNames": ["software.amazon.awssdk:eventbridge", "software.amazon.awssdk:kinesis", "software.amazon.kinesis:amazon-kinesis-client"],
       "astImportPatterns": ["software.amazon.awssdk.services.eventbridge", "software.amazon.awssdk.services.kinesis", "software.amazon.kinesis"],
       "clientInitSignatures": ["EventBridgeClient.builder()", "KinesisClient.builder()", "KinesisAsyncClient.builder()"],
-      "stage2WrapperPackage": "dev.gcpbridges:aws-eventbridge-kinesis",
+      "stage2WrapperPackage": "dev.gcpbridges:aws-eventbridge & dev.gcpbridges:aws-kinesis",
       "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
     },
     "csharp": {
       "packageNames": ["AWSSDK.EventBridge", "AWSSDK.Kinesis"],
       "astImportPatterns": ["Amazon.EventBridge", "Amazon.Kinesis"],
       "clientInitSignatures": ["new AmazonEventBridgeClient(", "new AmazonKinesisClient("],
-      "stage2WrapperPackage": "GcpMigrationBridges.Aws.EventBridgeKinesis",
+      "stage2WrapperPackage": "GcpMigrationBridges.Aws.EventBridge & GcpMigrationBridges.Aws.Kinesis",
       "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
     },
     "go": {
       "packageNames": ["github.com/aws/aws-sdk-go-v2/service/eventbridge", "github.com/aws/aws-sdk-go-v2/service/kinesis"],
       "astImportPatterns": ["github.com/aws/aws-sdk-go-v2/service/eventbridge", "github.com/aws/aws-sdk-go-v2/service/kinesis"],
       "clientInitSignatures": ["eventbridge.NewFromConfig(", "kinesis.NewFromConfig("],
-      "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/eventskinesis",
+      "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/awseventbridge & github.com/mdhedley/gcp-migration-bridges/sdks/go/awskinesis",
       "nativeEscapeHatchType": "*pubsub.Client"
     }
   },
@@ -170,6 +179,13 @@
       "plane": "data",
       "status": "supported",
       "gcpMapping": "Eventarc Advanced PublishEvents (CloudEvents v1.0: source=Source, type=DetailType, data=Detail) or Pub/Sub topic publish with attribute-based routing."
+    },
+    {
+      "operation": "TestEventPattern",
+      "subService": "EventBridge",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Local EventPattern AST-to-CEL evaluator verifying whether a sample EventBridge JSON event matches a pattern with zero cloud RPC cost."
     },
     {
       "operation": "PutRecord",

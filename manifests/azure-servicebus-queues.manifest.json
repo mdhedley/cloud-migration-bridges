@@ -25,11 +25,11 @@
   },
   "wireProtocols": [
     {
-      "name": "Azure Service Bus AMQP 1.0 over WebSockets",
+      "name": "Azure Service Bus AMQP 1.0 over WebSockets (and optional TCP)",
       "sourceCloud": "azure",
       "transport": "amqp-1.0-websockets",
       "defaultSidecarPort": 8084,
-      "routingMatch": "WebSocket upgrade /$servicebus/websocket (Sec-WebSocket-Protocol: AMQPWSB10)",
+      "routingMatch": "WebSocket upgrade /$servicebus/websocket (Sec-WebSocket-Protocol: AMQPWSB10) or optional AMQP 1.0 TCP AMQP_TCP_ADDR=127.0.0.1:5672",
       "defaultAuthMode": "FEDERATED_PRINCIPAL"
     },
     {
@@ -45,7 +45,7 @@
       "sourceCloud": "azure",
       "transport": "http-rest-xml",
       "defaultSidecarPort": 8084,
-      "routingMatch": "Path /{account}/{queue}/messages with x-ms-version header",
+      "routingMatch": "Path /{account}/{queue}/messages with x-ms-version: 2019-02-02..2026-10-06+ (dynamic YYYY-MM-DD echo)",
       "defaultAuthMode": "FEDERATED_PRINCIPAL"
     }
   ],
@@ -125,14 +125,14 @@
       "packageNames": ["azure-servicebus", "azure-storage-queue"],
       "astImportPatterns": ["azure.servicebus", "azure.servicebus.aio", "azure.storage.queue"],
       "clientInitSignatures": ["ServiceBusClient.from_connection_string(", "ServiceBusClient(", "QueueClient.from_connection_string("],
-      "stage2WrapperPackage": "gcp-migration-bridges-servicebus",
+      "stage2WrapperPackage": "gcp-migration-bridges-azure-servicebus-queues",
       "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.pubsub_v1.SubscriberClient"
     },
     "typescript": {
       "packageNames": ["@azure/service-bus", "@azure/storage-queue"],
       "astImportPatterns": ["@azure/service-bus", "@azure/storage-queue"],
       "clientInitSignatures": ["new ServiceBusClient(", "new QueueServiceClient(", "new QueueClient("],
-      "stage2WrapperPackage": "@gcp-bridges/azure-servicebus-queues",
+      "stage2WrapperPackage": "@gcp-migration-bridges/azure-servicebus-queues",
       "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
     },
     "java": {

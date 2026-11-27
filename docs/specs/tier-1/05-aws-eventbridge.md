@@ -17,7 +17,7 @@
 
 `aws-eventbridge` translates **Amazon EventBridge** custom and default event buses, content-based Event Patterns, input transformations, and target deliveries onto **Google Cloud Eventarc Advanced** (Message Buses, CEL Enrollments, and Pipelines) and **Google Cloud Pub/Sub**.
 
-1. **Stage 1 — Zero-Code Go Wire-Protocol Bridge**: Unmodified applications using AWS EventBridge SDKs configure `AWS_ENDPOINT_URL_EVENTS=http://127.0.0.1:4567` (and `AWS_ENDPOINT_URL_STS=http://127.0.0.1:4567` when using STS session federation). The Go bridge accepts `X-Amz-Target: AWSEvents.*` (`application/x-amz-json-1.1`) as well as Smithy RPC v2 CBOR (`application/cbor`), enforces 3-mode caller identity verification and 4-layer Cloud Audit attribution (`FEDERATED_PRINCIPAL`, `VERIFIED_HMAC_MAPPING`, or `127.0.0.1`-only `WORKLOAD_PASSTHROUGH`), validates entry sizes and JSON `Detail` objects, converts events into clean **CloudEvents v1.0** (`BILINGUAL_NATIVE`), and publishes them over gRPC to Eventarc Advanced (`Publisher.PublishEvents`) or Cloud Pub/Sub.
+1. **Stage 1 — Zero-Code Go Wire-Protocol Bridge**: Unmodified applications using AWS EventBridge SDKs configure `AWS_ENDPOINT_URL_EVENTBRIDGE=http://127.0.0.1:4567` (and `AWS_ENDPOINT_URL_STS=http://127.0.0.1:4567` when using STS session federation). The Go bridge accepts `X-Amz-Target: AWSEvents.*` (`application/x-amz-json-1.1`) as well as Smithy RPC v2 CBOR (`application/cbor`), enforces 3-mode caller identity verification and 4-layer Cloud Audit attribution (`FEDERATED_PRINCIPAL`, `VERIFIED_HMAC_MAPPING`, or `127.0.0.1`-only `WORKLOAD_PASSTHROUGH`), validates entry sizes and JSON `Detail` objects, converts events into clean **CloudEvents v1.0** (`BILINGUAL_NATIVE`), and publishes them over gRPC to Eventarc Advanced (`Publisher.PublishEvents`) or Cloud Pub/Sub.
 2. **Stage 2 — Source-Compatible Multi-Language Wrappers**: Drop-in client libraries in Python, TypeScript/Node.js, Java, C#/.NET, and Go replicate `put_events` / `PutEventsCommand` signatures in-process over gRPC while supporting verified actor propagation (`.with_audit_actor(...)`) and exposing `.native` to access Google Cloud's native Eventarc Publishing & Pub/Sub clients.
 3. **Stage 3 — Pure Native Eventarc & CloudEvents**: Cloud Run services, GKE workloads, Cloud Workflows, and Pub/Sub consumers emit and receive standard **CloudEvents v1.0** natively on the exact same Eventarc Message Bus—zero dual-bus bridging or schema translation required.
 
@@ -70,10 +70,10 @@ flowchart LR
 
 ### 2.1 Environment Variable Endpoint Injection
 > [!NOTE]
-> In all official AWS SDKs, the service identifier for Amazon EventBridge is **`events`** (inherited from CloudWatch Events), **not** `eventbridge`. Therefore, the service-specific endpoint override variable is **`AWS_ENDPOINT_URL_EVENTS`**.
+> Per the AWS SDK Service-Specific Endpoints SEP, all official AWS SDKs (`botocore`/Python, JS v3, Java v2, Go v2, .NET, AWS CLI v2) derive service-specific endpoint environment variables from the Smithy **`serviceId`** (uppercased with spaces replaced by `_`), **not** from the client constructor name (`events`). Because Amazon EventBridge's Smithy `serviceId` is **`"EventBridge"`**, the official service-specific endpoint override variable is **`AWS_ENDPOINT_URL_EVENTBRIDGE`** (empirically verified with `botocore`; `AWS_ENDPOINT_URL_EVENTS` is silently ignored).
 
 ```bash
-export AWS_ENDPOINT_URL_EVENTS="http://127.0.0.1:4567"
+export AWS_ENDPOINT_URL_EVENTBRIDGE="http://127.0.0.1:4567"
 export AWS_ENDPOINT_URL_STS="http://127.0.0.1:4567" # Built-in STS Broker for FEDERATED_PRINCIPAL
 export AWS_DEFAULT_REGION="us-east-1"
 
@@ -434,7 +434,7 @@ The Terraform module provisions **Eventarc Advanced Message Buses**, compiles AW
 | Output | Description |
 | :--- | :--- |
 | `sidecar_container_spec` | Container definition (`gcr.io/.../aws-eventbridge`, port `4567`, `< 30 MB` distroless) |
-| `client_env_vars` | `{ AWS_ENDPOINT_URL_EVENTS = "http://127.0.0.1:4567", ... }` |
+| `client_env_vars` | `{ AWS_ENDPOINT_URL_EVENTBRIDGE = "http://127.0.0.1:4567", ... }` |
 | `message_bus_ids` | Map of logical bus name -> `projects/<id>/locations/<region>/messageBuses/<name>` |
 | `compiled_cel_expressions` | Diagnostic map showing each rule's AWS EventPattern -> compiled Eventarc CEL expression |
 

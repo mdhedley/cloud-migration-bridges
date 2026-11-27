@@ -20,36 +20,77 @@ jobs:
           python-version: "3.12"
       - uses: hashicorp/setup-terraform@v3
         with:
+          terraform_version: "1.9.8"
           terraform_wrapper: false
+
+      - name: Install JSON Schema Validator
+        run: pip install --quiet "jsonschema>=4.23,<5"
 
       - name: Validate Manifests, Cohort Coverage & Markdown Links
         run: |
           python3 - << 'EOF'
           import glob, json, os, re
+          from jsonschema import Draft202012Validator
 
-          with open("manifests/schema.json") as f:
+          with open("manifests/schema.json", encoding="utf-8") as f:
               schema = json.load(f)
-          req = set(schema["required"])
-          for p in sorted(glob.glob("manifests/*.manifest.json")):
-              with open(p) as f:
-                  m = json.load(f)
-              missing = req - set(m.keys())
-              assert not missing, f"{p} missing {missing}"
+          Draft202012Validator.check_schema(schema)
+          validator = Draft202012Validator(schema)
 
-          with open("conformance/cohort/cohort-catalog.json") as f:
+          manifest_paths = sorted(glob.glob("manifests/*.manifest.json"))
+          assert manifest_paths, "No manifests/*.manifest.json files found"
+
+          seen_bridge_ids = set()
+          for p in manifest_paths:
+              with open(p, encoding="utf-8") as f:
+                  raw = f.read()
+              assert "AWS_ENDPOINT_URL_EVENTS" not in raw, f"{p} contains invalid AWS_ENDPOINT_URL_EVENTS (use AWS_ENDPOINT_URL_EVENTBRIDGE per Smithy serviceId)"
+              assert "AWS_ENDPOINT_URL_DYNAMODBSTREAMS" not in raw, f"{p} contains invalid AWS_ENDPOINT_URL_DYNAMODBSTREAMS (use AWS_ENDPOINT_URL_DYNAMODB_STREAMS per Smithy serviceId)"
+              assert "@gcp-bridges/" not in raw, f"{p} contains deprecated @gcp-bridges/ scope"
+
+              m = json.loads(raw)
+              errors = sorted(validator.iter_errors(m), key=lambda e: list(e.path))
+              assert not errors, f"{p} failed schema validation:\n" + "\n".join(
+                  f"  {'/'.join(str(x) for x in e.path) or '<root>'}: {e.message}" for e in errors
+              )
+
+              bid = m["bridgeId"]
+              assert bid not in seen_bridge_ids, f"Duplicate bridgeId: {bid}"
+              seen_bridge_ids.add(bid)
+
+              seen_ops = set()
+              for op in m["operations"]:
+                  key = (op["subService"], op["operation"])
+                  assert key not in seen_ops, f"{p} has duplicate operation entry {key}"
+                  seen_ops.add(key)
+
+              for sp in m["specPaths"]:
+                  assert os.path.isfile(sp), f"{p} references missing specPath: {sp}"
+
+          with open("conformance/cohort/cohort-catalog.json", encoding="utf-8") as f:
               cat = json.load(f)
-          assert len(cat["cohortApplications"]) >= 10
+          assert len(cat["cohortApplications"]) >= 10, "Expected at least 10 cohort applications"
 
-          for md in sorted(glob.glob("**/*.md", recursive=True)):
-              base = os.path.dirname(md)
-              with open(md) as f:
-                  txt = f.read()
-              for match in re.finditer(r"\[[^\]]+\]\(([^)#]+)(?:#[^)]*)?\)", txt):
-                  link = match.group(1).strip()
-                  if link.startswith(("http://", "https://", "mailto:", "file://")):
+          skip_dirs = {".git", ".agents", "node_modules", ".venv", "dist", "target", "build", "vendor"}
+          local_only_root_mds = {"PROJECT.md", "TEST_INFRA.md", "TEST_READY.md"}
+          for root, dirs, files in os.walk("."):
+              dirs[:] = sorted(d for d in dirs if d not in skip_dirs)
+              for fname in sorted(files):
+                  if not fname.endswith(".md"):
                       continue
-                  assert os.path.exists(os.path.normpath(os.path.join(base, link))), f"Broken link in {md}: {link}"
-          print("All manifests, cohort definitions, and Markdown links verified.")
+                  md = os.path.normpath(os.path.join(root, fname))
+                  if md in local_only_root_mds:
+                      continue
+                  base = os.path.dirname(md)
+                  with open(md, encoding="utf-8") as f:
+                      txt = f.read()
+                  for match in re.finditer(r"\[[^\]]+\]\(([^)#]+)(?:#[^)]*)?\)", txt):
+                      link = match.group(1).strip()
+                      if not link or link.startswith(("http://", "https://", "mailto:", "file://")):
+                          continue
+                      assert os.path.exists(os.path.normpath(os.path.join(base, link))), f"Broken link in {md}: {link}"
+
+          print(f"Verified {len(manifest_paths)} manifests, cohort coverage, and Markdown links.")
           EOF
 
       - name: Check Terraform Formatting
@@ -61,11 +102,22 @@ jobs:
     needs: spec-and-manifest-integrity
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
       - name: Run Go Bridge Unit & Emulator Tests (When Wave 0+ Code Present)
         run: |
-          if [ -f "bridges/go.work" ] || compgen -G "bridges/**/go.mod" >/dev/null; then
-            echo "Running Go unit and local emulator conformance tests..."
-            (cd bridges && go test -race ./...)
-          else
+          go version
+          found=0
+          if [ -d "bridges" ]; then
+            while IFS= read -r mod_file; do
+              found=1
+              mod_dir="$(dirname "${mod_file}")"
+              echo "Testing Go module in ${mod_dir}..."
+              (cd "${mod_dir}" && go vet ./... && go test -race -count=1 ./...)
+            done < <(find bridges -name 'go.mod' -type f | sort)
+          fi
+          if [ "${found}" -eq 0 ]; then
             echo "Wave 0 Go workspace not yet initialized; spec checks passed."
           fi
