@@ -66,6 +66,15 @@ class HttpResponse:
                 f"Expected JSON body (HTTP {self.status}), got decode error {exc}: {snippet!r}"
             ) from exc
 
+    def json_dict(self) -> dict[str, Any]:
+        val = self.json()
+        if not isinstance(val, dict):
+            snippet = self.text()[:300]
+            raise AssertionError(
+                f"Expected JSON object (HTTP {self.status}), got {type(val).__name__}: {snippet!r}"
+            )
+        return val
+
     def header(self, name: str, default: str | None = None) -> str | None:
         return self.headers.get(name.lower(), default)
 
@@ -422,7 +431,7 @@ class TestContext:
     def tcp_connect(self, host: str, port: int, timeout: float | None = None) -> socket.socket:
         eff_timeout = self.timeout if timeout is None else float(timeout)
         try:
-            sock = socket.create_connection((host, port), timeout=eff_timeout)
+            sock = socket.create_connection((_raw_host(host), port), timeout=eff_timeout)
             sock.settimeout(eff_timeout)
             return sock
         except OSError as exc:
