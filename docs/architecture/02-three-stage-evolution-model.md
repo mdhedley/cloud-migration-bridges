@@ -1,0 +1,159 @@
+# The 3-Stage Evolution Model & Bilingual Storage Contract
+
+## 1. Philosophy: Migration Without Dead Ends
+
+Traditional compatibility proxies trap engineering teams in a painful dilemma:
+- Either stay on the proxy forever (paying perpetual translation CPU/memory overhead and missing out on target-cloud native features), **or**
+- Perform a second "mini-migration" later because the proxy stored data inside an opaque compatibility blob that native GCP SDKs cannot read cleanly.
+
+`gcp-migration-bridges` eliminates that dead end by coupling a **3-Stage Application Evolution Path** with a **Babelfish-inspired `BILINGUAL_NATIVE` Data & Message Contract**.
+
+```mermaid
+flowchart TD
+    subgraph Stage1["Stage 1: Drop-In Wire Bridge (Day 1 Lift & Shift)"]
+        S1App["Unmodified App Code\n(boto3 / @aws-sdk / Azure.*)"]
+        S1Proxy["Go Wire-Protocol Sidecar\n(127.0.0.1)"]
+        S1App -->|"HTTP / AMQP"| S1Proxy
+    end
+
+    subgraph Stage2["Stage 2: Source-Compatible Wrapper SDK (Retire Sidecar)"]
+        S2App["1-Line Import Swap\n(Python, TS, Java, C#, Go)\n+ .native Escape Hatch"]
+    end
+
+    subgraph Stage3["Stage 3: Full Native GCP Implementation"]
+        S3App["Idiomatic Google Cloud SDK\n(Spanner SQL, Firestore Pipelines,\nPub/Sub Streaming, GCS gRPC)"]
+    end
+
+    subgraph LiveGCP["Shared Live GCP Backing Resource (Zero ETL Between Stages!)"]
+        Store[("Bilingual Native Schema / Topic / Bucket\n(Firestore | Spanner | Bigtable | Pub/Sub | GCS)")]
+    end
+
+    S1Proxy -->|"gRPC (BILINGUAL_NATIVE)"| Store
+    S2App -->|"Direct In-Process gRPC"| Store
+    S3App -->|"Direct Native gRPC"| Store
+
+    Stage1 -.->|"Rolling Deploy:\nSwap Import & Drop Sidecar"| Stage2
+    Stage2 -.->|"Method-by-Method Refactor\nvia client.native"| Stage3
+```
+
+---
+
+## 2. Detailed Breakdown of the Three Stages
+
+### 2.1 Stage 1: Zero-Code Wire-Protocol Bridge (Day 1 Cutover)
+
+- **Code Changes Required:** **Zero lines of application code.**
+- **Configuration:** Inject `AWS_ENDPOINT_URL_<SERVICE>` or Azure connection-string environment variables via Terraform and attach the Go bridge sidecar container (`127.0.0.1:<port>`).
+- **When to Use:**
+  - Immediate datacenter/cloud exit deadlines;
+  - Third-party COTS binaries, closed-source agents, or legacy services where modifying source code is risky or slow;
+  - Complex framework ecosystems (e.g., KCL, MassTransit, Spring Cloud AWS) during initial GCP stabilization.
+- **Trade-offs:** Adds ~0.4–1.5ms localhost serialization overhead and ~32–64 MB sidecar memory per pod; restricts application to the source cloud's API semantics.
+
+### 2.2 Stage 2: Source-Compatible Wrapper Libraries (5 Languages + `.native` Escape Hatch)
+
+Once workloads are running stably on GCP, teams can eliminate the sidecar container and HTTP/AMQP serialization hop **without rewriting business logic** by adopting the Stage 2 library in any of our **5 Day-1 supported languages**:
+
+- **Python** (`gcp-migration-bridges-dynamodb`, `gcp-migration-bridges-sqs`, `gcp-migration-bridges-servicebus`, ...)
+- **TypeScript / Node.js** (`@gcp-migration-bridges/aws-dynamodb`, `@gcp-migration-bridges/azure-cosmos`, ...)
+- **Java** (`dev.gcpbridges:aws-dynamodb-v2`, `dev.gcpbridges:azure-servicebus`, ...)
+- **C# / .NET** (`GcpMigrationBridges.Azure.ServiceBus`, `GcpMigrationBridges.Azure.Cosmos`, `GcpMigrationBridges.Aws.DynamoDB`, ...)
+- **Go** (`github.com/mdhedley/gcp-migration-bridges/sdks/go/...` — directly importing the exact same `bridgecore` translation packages in-process!)
+
+#### Key Capabilities of Stage 2 Libraries
+
+1. **Drop-In Method & Type Signatures:**
+   Matches the idiomatic client classes, request/response builders, pagination iterators, and exception hierarchies of the official AWS/Azure SDKs (`boto3` Table/Client, AWS SDK v3 `SendCommand`, Java v2 `DynamoDbClient`, .NET `ServiceBusClient` / `CosmosClient` / `BlobServiceClient`).
+2. **Direct In-Process gRPC to GCP:**
+   Uses official native Google Cloud SDKs (`google-cloud-*`, `@google-cloud/*`, `Google.Cloud.*`) directly inside the application process—removing loopback HTTP/XML/AMQP marshaling, cutting CPU/memory overhead, and simplifying container deployments back to a single container.
+3. **The `.native` Progressive Escape Hatch:**
+   Every Stage 2 client exposes the underlying initialized, authenticated native GCP client via a typed `.native` property (`client.native` / `client.getNativeClient()` / `client.NativeClient`). Developers can keep 95% of legacy CRUD/queue operations untouched while writing *new* features (e.g., a Spanner SQL join, Firestore vector search, or GCS gRPC direct read) on the exact same connection pool!
+4. **In-Process Federated Identity & Non-Repudiable User Audit (`with_audit_actor`):**
+   Preserves end-user Cloud Audit Logs attribution after retiring the Stage 1 sidecar—supporting both per-call GCP Workforce/Workload Identity Federation token exchange (`sts.googleapis.com` cached in-process) and verified OIDC actor propagation (`X-Goog-Request-Reason`, GCS `x-goog-custom-audit-actor`, Spanner `RequestTag`). See [`06-identity-and-audit-architecture.md`](06-identity-and-audit-architecture.md).
+
+#### Concrete Cross-Language Progression Example (DynamoDB → Firestore / Spanner)
+
+```python
+# STAGE 1 (Python - Zero Code Change):
+# Uses unmodified boto3 + AWS_ENDPOINT_URL_DYNAMODB=http://127.0.0.1:8001
+import boto3
+ddb = boto3.resource("dynamodb").Table("Orders")
+item = ddb.get_item(Key={"pk": "ORD#1001", "sk": "META"})["Item"]
+
+# STAGE 2 (Python - 1-Line Import Swap + .native Escape Hatch, No Sidecar!):
+from gcp_migration_bridges.aws import dynamodb
+ddb = dynamodb.Table("Orders", backend="spanner", instance="prod", database="commerce")
+# Legacy code continues working unchanged:
+item = ddb.get_item(Key={"pk": "ORD#1001", "sk": "META"})["Item"]
+# New feature uses native Cloud Spanner SQL on the EXACT SAME live table:
+with ddb.native.snapshot() as snap:
+    rows = snap.execute_sql("SELECT pk, total_cents FROM Orders WHERE status = @s", params={"s": "OPEN"})
+
+# STAGE 3 (Python - Pure Native Google Cloud SDK):
+from google.cloud import spanner
+db = spanner.Client().instance("prod").database("commerce")
+```
+
+```csharp
+// STAGE 2 (C# / .NET - Azure Service Bus Wrapper + .NativeClient Escape Hatch):
+// Replaces: using Azure.Messaging.ServiceBus;
+using GcpMigrationBridges.Azure.ServiceBus;
+
+await using var client = new ServiceBusClient(
+    new GcpServiceBusOptions { ProjectId = "my-gcp-prod", Mode = SchemaMode.BilingualNative });
+
+ServiceBusSender sender = client.CreateSender("orders-topic");
+await sender.SendMessageAsync(new ServiceBusMessage(BinaryData.FromObjectAsJson(order)) {
+    SessionId = order.CustomerId,
+    Subject = "OrderCreated"
+});
+
+// Incremental Stage 3 access to underlying Google.Cloud.PubSub.V1.PublisherClient:
+PublisherClient nativePublisher = sender.NativeClient;
+```
+
+### 2.3 Stage 3: Full Native GCP Implementation
+
+When a team is ready to retire AWS/Azure idioms completely in a microservice (or builds net-new greenfield consumers), they use standard `@google-cloud/*` / `Google.Cloud.*` SDKs directly against the existing tables, topics, and buckets—unlocking capabilities that have no AWS/Azure 1:1 equivalent (Spanner Graph & distributed SQL joins, Firestore real-time listeners & vector search, BigQuery federated zero-ETL external tables, Pub/Sub BigQuery/GCS direct subscriptions).
+
+---
+
+## 3. Data & Message Representation: `BILINGUAL_NATIVE` vs. `STRICT_ENVELOPE`
+
+To guarantee seamless **concurrent interoperability** across Stage 1, Stage 2, and Stage 3 microservices, every bridge implements a dual-mode codec controlled per resource/table/topic via configuration (`SCHEMA_MODE=BILINGUAL_NATIVE` by default, or `SCHEMA_MODE=STRICT_ENVELOPE`).
+
+### 3.1 Mode A: `BILINGUAL_NATIVE` (Default Recommended)
+
+Payloads are stored as **first-class, idiomatic GCP records, objects, and messages**. Source-specific metadata that has no direct native field is stored in a non-intrusive reserved companion attribute/column (`_bridge_meta` or `x-bridge-*` attributes) which native Stage 3 clients can safely ignore:
+
+| Bridge Pillar | `BILINGUAL_NATIVE` Representation in GCP | How Stage 3 Native GCP Clients Use It Directly |
+|---|---|---|
+| **NoSQL (`aws-dynamodb`, `azure-cosmos-nosql`)** | **Firestore:** Native top-level document fields (`string`, `int64`, `double`, `bool`, `bytes`, `map`, `array`, `timestamp` for TTL) + optional `_bridge_types` map *only* for non-JSON types (e.g., distinguishing DynamoDB String Set `SS` from List `L`).<br>**Spanner:** Native typed key/GSI columns + `JSON` body column (or explicit typed columns) + native `TIMESTAMP` TTL row deletion policy. | Native Firestore queries, BigQuery Firestore/Spanner federated queries, and Spanner SQL (`JSON_VALUE(doc, '$.status')` or typed columns) work out-of-the-box with zero deserialization! |
+| **Messaging (`aws-sqs-sns`, `azure-servicebus`, `eventbridge`, `eventgrid`, `kinesis`, `eventhubs`)** | **Pub/Sub:** Raw application message body placed directly in `PubsubMessage.data` (no wrapper JSON envelope!). Source message attributes, correlation IDs, `Subject`/`DetailType`, and content types mapped to standard `PubsubMessage.attributes` (`ce-type`, `ce-source`, `sqs.attr.<name>`, `sb.correlation_id`). Ordering keys mapped to `PubsubMessage.ordering_key`. | Native GCP Cloud Run Eventarc triggers, Dataflow streaming pipelines, and Pub/Sub BigQuery/Cloud Storage subscriptions ingest raw `data` payloads directly without unwrapping proxy envelopes! |
+| **Object Storage (`azure-blob-storage`, `aws-s3-advanced`)** | **Cloud Storage:** Raw object bytes stored directly at `<container-or-bucket>/<blob-key>`. S3 Object Tags and Azure `x-ms-meta-*` / Blob Tags mapped to native GCS `Object.metadata` (`s3-tag-<k>`, `<meta-k>`). | Native GCS gRPC readers, BigLake/BigQuery Object Tables, Vertex AI training jobs, and Cloud CDN serve the exact objects directly. |
+| **Secrets & Config (`secrets-config-kms`)** | **Secret Manager:** Raw UTF-8 `SecretString` or raw binary `SecretBinary` stored directly as the GCP `SecretVersion` payload; staging labels mapped to Secret Manager Version Aliases. | Native GCP Cloud Run secret volume/env mounts (`value_from.secret_key_ref`) inject the secret directly into Stage 3 containers! |
+
+### 3.2 Mode B: `STRICT_ENVELOPE` (Opt-In High-Fidelity Escape Hatch)
+
+In rare workloads where 100% lossless round-tripping of exotic source types outweighs native GCP readability, operators can set `SCHEMA_MODE=STRICT_ENVELOPE` on specific tables, queues, or keys:
+
+| Edge Case | Why `BILINGUAL_NATIVE` Approximates | What `STRICT_ENVELOPE` Does Instead |
+|---|---|---|
+| **DynamoDB 38-digit `Number` (`N`) on Firestore** | Firestore native numbers are 64-bit `int64` / IEEE-754 `float64` (~15–17 decimal digits); Spanner `NUMERIC` supports 38 digits natively, but Firestore does not. | Stores exact DynamoDB `AttributeValue` tagged AST (`{"N": "123456789012345678901234567890.12345678"}`) alongside indexed sortable byte-encoded key fields. |
+| **AWS KMS Keyless `Decrypt(CiphertextBlob)`** | Cloud KMS `Decrypt` requires knowing which `CryptoKey` encrypted the blob, whereas AWS KMS embeds key metadata inside `CiphertextBlob`. | Prepends a compact versioned binary envelope header (`GCPKMS\x01<key-id-len><key-alias><raw-kms-ciphertext>`) so keyless `Decrypt` works across multi-key estates. *(In `BILINGUAL_NATIVE`, single-key workloads can pass raw Cloud KMS ciphertext using a configured default key).* |
+| **Azure Service Bus Complex AMQP Typed Annotations** | Pub/Sub `attributes` are `map<string, string>` (max 256 keys, 1 KB value). | Encodes typed AMQP `application-properties` (`uuid`, `decimal128`, `timestamp`, >1 KB headers) in a compressed protobuf/CBOR envelope. |
+
+> **Migration Guidance:** Even when `STRICT_ENVELOPE` is enabled for a single high-precision table, all other tables and topics in the same application can remain `BILINGUAL_NATIVE`. Stage 2 wrapper SDKs support reading and writing both modes transparently.
+
+---
+
+## 4. SDK Architecture Across All 5 Supported Languages
+
+Supporting **Python, TypeScript/Node.js, Java, C#/.NET, and Go** uniformly from Day 1 without 5x maintenance drift requires disciplined architecture:
+
+1. **Shared Specification & Golden Test Vectors (`conformance/vectors/`):**
+   Every expression grammar (DynamoDB Expressions, Cosmos SQL subset), error mapping, key encoding, and `BILINGUAL_NATIVE` / `STRICT_ENVELOPE` payload transformation is defined via language-neutral YAML/JSON golden test vectors run across `pytest`, `vitest`, `JUnit 5`, `xUnit`, and `go test`.
+2. **Native Idiomatic gRPC Transport Per Language (No Cgo/FFI Headaches):**
+   Rather than wrapping a C-shared Go library via FFI (which breaks pure-wheel Python builds, Serverless JS bundlers, JVM GC ergonomics, and Alpine/musl containers), each Stage 2 SDK uses that language's **official first-party Google Cloud gRPC SDK** directly, sharing a cleanly ported, zero-dependency AST/codec layer (<2,500 LOC per bridge) verified 1:1 against the golden conformance vectors.
+3. **Drop-In Package Naming & Dependency Isolation:**
+   Each bridge is published as an independent micro-package (e.g., `@gcp-migration-bridges/aws-sqs` only pulls `@google-cloud/pubsub`, never `@google-cloud/spanner`), keeping serverless bundle sizes minimal.

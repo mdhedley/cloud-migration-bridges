@@ -1,1 +1,102 @@
-# gcp-migration-bridges
+# `gcp-migration-bridges`
+
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Status: Architecture & Specs v0.1](https://img.shields.io/badge/Phase-Architecture_%26_Specs-success.svg)](ROADMAP.md)
+
+**Open-source wire-protocol migration bridges, 5-language progressive compatibility SDKs, composable Terraform modules, and pre-flight assessment tooling for migrating AWS and Microsoft Azure workloads to Google Cloud Platform—fast, safely, and without dead ends.**
+
+---
+
+## Why `gcp-migration-bridges`?
+
+Moving compute containers or VMs from AWS and Azure to GCP is straightforward; rewriting thousands of call sites coupled to proprietary data planes (`DynamoDB`, `Cosmos DB`, `SQS/SNS`, `Service Bus`, `Kinesis`, `Event Hubs`, `Azure Blob Storage`, `Secrets Manager`, `Key Vault`, `Lambda`, `Azure Functions`) is what stalls cloud migrations for quarters.
+
+Inspired by AWS's own migration bridge playbook—such as **Babelfish for Aurora PostgreSQL** (bilingual wire-protocol + native storage coexistence), **Babelfish Compass** (static readiness scanning), and **AWS Lambda Web Adapter** (localhost protocol shims)—`gcp-migration-bridges` decouples **Day-1 cloud cutover** from **application code modernization**:
+
+```mermaid
+flowchart LR
+    S1["Stage 1: Drop-In Go Wire Bridge\n• Zero code changes\n• Env-var endpoint override\n• 127.0.0.1 sidecar + Workload Identity"]
+    S2["Stage 2: Source-Compatible SDKs\n• Python, TS, Java, C#/.NET, Go\n• Retire sidecar via 1-line import swap\n• .native client escape hatch"]
+    S3["Stage 3: Native Google Cloud\n• Idiomatic GCP SDKs\n• Unlock Spanner SQL, Firestore,\n  Eventarc, BigQuery zero-ETL"]
+
+    Store[("Shared Live GCP Resources\n(BILINGUAL_NATIVE Schema Contract — Zero Re-Migration!)")]
+
+    S1 --> Store
+    S2 --> Store
+    S3 --> Store
+    S1 -.->|"Zero-ETL Rolling Upgrade"| S2 -.->|"Method-by-Method Refactor"| S3
+```
+
+---
+
+## Key Architectural Pillars
+
+1. **Non-Repudiable User Identity & 4-Layer Cloud Audit Attribution (Zero Static Secrets):**
+   Route unmodified SDKs via standard `AWS_ENDPOINT_URL_<SERVICE>` or Azure env vars without brittle DNS hijacking. Supports **`FEDERATED_PRINCIPAL`** (validating Entra/OIDC JWTs and AWS STS `AssumeRole*` + `AWS4-HMAC-SHA256` signatures into **GCP Workforce/Workload Identity Federation** `principalSubject` audit logs, `X-Goog-Request-Reason`, GCS `x-goog-custom-audit-*`, and locked audit sinks), **`VERIFIED_HMAC_MAPPING`** (Secret Manager-backed SA impersonation), and **`WORKLOAD_PASSTHROUGH`** (`127.0.0.1` headless background workers).
+2. **Babelfish-Style `BILINGUAL_NATIVE` Storage & Messaging:**
+   By default, Stage 1 wire bridges and Stage 2 wrapper libraries write clean, idiomatic GCP schemas, objects, and Pub/Sub messages (with an opt-in `STRICT_ENVELOPE` mode for exotic edge-case types). Legacy Stage 1 services and newly refactored Stage 3 native GCP services operate on the **exact same live tables, buckets, and topics concurrently**.
+3. **Composable GCP Terraform Templates:**
+   Every bridge ships with a direct Git-subpath Terraform module (`//terraform/modules/<bridge>`) provisioning backing GCP resources, least-privilege IAM, and **Cloud Run / GKE localhost sidecars** (`127.0.0.1` default) or **VPC-internal standalone Cloud Run** gateways—with a 1-line `resources_only` switch when upgrading to Stage 2/3.
+4. **Uniform 5-Language Stage 2 Ecosystem:**
+   First-class source-compatible wrapper SDKs across **Python, TypeScript/Node.js, Java, C#/.NET, and Go**, each exposing a `.native` / `.NativeClient` escape hatch and `with_audit_actor(...)` principal attribution.
+5. **Explicit Scaling & Quota Engineering:**
+   Every bridge documents and mitigates cloud-to-cloud physics mismatches (Pub/Sub `1 MB/s` ordering keys, `>600s` visibility-timeout heartbeats, GCS `1 write/sec/object` & 32-ary `Compose` trees, Cloud Run `cpu_idle` throttling, STS token exchange `singleflight` caching, and Secret Manager/KMS TTL caching).
+6. **`bridge-compass` Static Readiness Scanner:**
+   Machine-readable compatibility manifests (`manifests/*.manifest.json`) power pre-migration repository scanning, readiness scoring, and starter Terraform generation.
+
+---
+
+## Documentation & Specification Index
+
+### 1. Research & Gap Analysis
+- [**Review of Migration Bridges at AWS & Lessons for GCP**](docs/research/01-aws-migration-bridges-analysis.md) — Analysis of Babelfish, DocumentDB/Keyspaces, Lambda Web Adapter, and Babelfish Compass.
+- [**AWS & Azure → GCP Platform Gap Analysis & Master Catalog**](docs/research/02-platform-gap-analysis-and-catalog.md) — Separates **Category 0** (services already natively compatible on GCP like Firestore MongoDB compatibility, Bigtable Cassandra proxy, Managed Kafka, Memorystore) from **Tier-1** and **Tier-2** bridge gaps.
+
+### 2. Core Architecture & Engineering Guides
+- [**01 — System Architecture**](docs/architecture/01-system-architecture.md) — Multi-protocol Go router (JSON, Smithy CBOR, XML, REST, AMQP 1.0), Identity & Audit engine, Control-Plane Guard (`AUTO_PROVISION_DEV`), and OpenTelemetry observability.
+- [**02 — The 3-Stage Evolution Model & Bilingual Contract**](docs/architecture/02-three-stage-evolution-model.md) — Stage 1 → Stage 2 (5 languages + `.native`) → Stage 3 progression and `BILINGUAL_NATIVE` vs. `STRICT_ENVELOPE` codecs.
+- [**03 — Terraform Modules & Deployment Topologies**](docs/architecture/03-terraform-and-deployment-topologies.md) — Cloud Run multi-container sidecar, GKE native sidecar, and VPC-internal Cloud Run patterns.
+- [**04 — Scaling Concerns, Quotas & Performance Guide**](docs/architecture/04-scaling-and-performance-guide.md) — Bottleneck analysis, GCP service limits, performance budgets (`<1.2ms` p99 sidecar overhead), and mitigations.
+- [**05 — `bridge-compass` CLI & Conformance Testing**](docs/architecture/05-bridge-compass-and-conformance.md) — Static compatibility scanner design and 3-ring GCP Emulator conformance CI.
+- [**06 — Identity, Principal Attribution & Cloud Audit Architecture**](docs/architecture/06-identity-and-audit-architecture.md) — `FEDERATED_PRINCIPAL` (GCP Workforce/Workload Identity Federation + Built-in AWS STS & SigV4 verifier), `VERIFIED_HMAC_MAPPING`, `WORKLOAD_PASSTHROUGH`, and 4-layer Cloud Audit Logs attribution.
+- [**Execution Plan & Open-Source Launch Roadmap**](docs/plan/execution-and-oss-launch-plan.md) — Wave 0–4 engineering plan, release channels, SLSA security, and OSS launch checklist.
+
+### 3. Tier-1 Service Bridge Requirement Specifications (`docs/specs/tier-1/`)
+
+| # | Bridge | Source Service(s) | GCP Backing Target (Default + Pluggable Profiles) | Specification |
+|---|---|---|---|---|
+| **01** | `aws-dynamodb` | AWS DynamoDB + Streams | **Firestore Enterprise** *(+ Spanner, Bigtable)* | [Spec](docs/specs/tier-1/01-aws-dynamodb.md) |
+| **02** | `azure-cosmos-nosql` | Azure Cosmos DB (NoSQL SQL, Table & Change Feed) | **Firestore Enterprise** *(+ Spanner, Bigtable)* | [Spec](docs/specs/tier-1/02-azure-cosmos-nosql.md) |
+| **03** | `aws-sqs-sns` | AWS SQS (Standard & FIFO) + SNS | **Cloud Pub/Sub** *(+ Cloud Tasks, Firestore)* | [Spec](docs/specs/tier-1/03-aws-sqs-sns.md) |
+| **04** | `azure-servicebus-queues` | Azure Service Bus (AMQP 1.0 & REST) + Queue Storage | **Cloud Pub/Sub** *(+ Firestore Sessions, Cloud Tasks)* | [Spec](docs/specs/tier-1/04-azure-servicebus-queues.md) |
+| **05** | `aws-eventbridge` | AWS EventBridge | **Eventarc + Cloud Pub/Sub** | [Spec](docs/specs/tier-1/05-aws-eventbridge.md) |
+| **06** | `azure-eventgrid` | Azure Event Grid (Topics, Domains & Namespaces) | **Eventarc + Cloud Pub/Sub** | [Spec](docs/specs/tier-1/06-azure-eventgrid.md) |
+| **07** | `aws-kinesis` | AWS Kinesis Data Streams (+ KCL v2/v3) | **Cloud Pub/Sub** *(Alt: Managed Kafka)* | [Spec](docs/specs/tier-1/07-aws-kinesis.md) |
+| **08** | `azure-eventhubs` | Azure Event Hubs (Native AMQP 1.0 & REST) | **Cloud Pub/Sub** *(Alt: Managed Kafka)* | [Spec](docs/specs/tier-1/08-azure-eventhubs.md) |
+| **09** | `azure-blob-storage` | Azure Blob Storage (Block, Append & Page Blobs) | **Cloud Storage (GCS)** | [Spec](docs/specs/tier-1/09-azure-blob-storage.md) |
+| **10** | `aws-s3-advanced` | AWS S3 (Workload Identity, `aws-chunked`, Tagging, Batch) | **Cloud Storage (GCS)** | [Spec](docs/specs/tier-1/10-aws-s3-advanced.md) |
+| **11** | `secrets-config-kms` | AWS Secrets Mgr / SSM / KMS + Azure Key Vault / App Config | **Secret Manager + Parameter Manager + Cloud KMS** | [Spec](docs/specs/tier-1/11-secrets-config-kms.md) |
+| **12** | `serverless-runtime-shims` | AWS Lambda Runtime/Event Shim + Azure Functions Shim | **Cloud Run + Cloud Run Functions + Eventarc** | [Spec](docs/specs/tier-1/12-serverless-runtime-shims.md) |
+
+### 4. Tier-2 Roadmap Specifications (`docs/specs/tier-2/`)
+- [**GenAI (`genai-bedrock-aoai`), Workflows (`workflows-stepfunctions`), and Identity (`identity-cognito-entra`)**](docs/specs/tier-2/roadmap-genai-workflows-identity.md)
+
+### 5. Machine-Readable Compatibility Manifests & Workspaces
+- [`manifests/`](manifests/) — JSON Schema ([`schema.json`](manifests/schema.json)) + per-bridge compatibility manifests consumed by `bridge-compass`.
+- [`bridges/`](bridges/) — Stage 1 Go wire-protocol bridge workspace.
+- [`sdks/`](sdks/) — Stage 2 source-compatible wrapper SDK workspace (Python, TypeScript, Java, C#/.NET, Go).
+- [`terraform/`](terraform/) — Composable GCP Terraform module catalog.
+- [`tools/bridge-compass/`](tools/bridge-compass/) — Pre-migration compatibility assessment & evolution CLI workspace.
+- [`conformance/`](conformance/) — Golden codec vectors & GCP Emulator SDK conformance suite.
+
+---
+
+## Community & Governance
+
+- **License:** [Apache License 2.0](LICENSE)
+- **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md)
+- **Governance:** [GOVERNANCE.md](GOVERNANCE.md)
+- **Security & Threat Model:** [SECURITY.md](SECURITY.md)
+- **Roadmap:** [ROADMAP.md](ROADMAP.md)
+
+*Disclaimer: `gcp-migration-bridges` is an independent open-source interoperability project. Amazon Web Services (AWS), Microsoft Azure, Google Cloud Platform (GCP), and related service names are trademarks of their respective owners, referenced strictly to describe protocol and API compatibility.*

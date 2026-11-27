@@ -1,0 +1,296 @@
+{
+  "$schema": "./schema.json",
+  "manifestVersion": "1.0.0",
+  "bridgeId": "azure-servicebus-queues",
+  "displayName": "Azure Service Bus & Azure Queue Storage to Google Cloud Pub/Sub Bridge",
+  "specPaths": [
+    "docs/specs/tier-1/04-azure-servicebus-queues.md"
+  ],
+  "terraformModules": [
+    "//terraform/modules/azure-servicebus-queues"
+  ],
+  "tier": "tier-1",
+  "sourceCloud": "azure",
+  "sourceService": "Azure Service Bus (Queues & Topics) & Azure Queue Storage",
+  "authModes": {
+    "defaultMode": "FEDERATED_PRINCIPAL",
+    "supportedModes": [
+      "FEDERATED_PRINCIPAL",
+      "VERIFIED_HMAC_MAPPING",
+      "WORKLOAD_PASSTHROUGH"
+    ],
+    "defaultAuditProfile": "mutations_and_denials",
+    "auditSchemaVersion": "bridge.audit.v1",
+    "callerVerificationMechanism": "Verifies Entra ID OAuth 2.0 Bearer JWTs (AMQP CBS / HTTP Authorization) via JWKS + GCP Workforce/Workload Identity Federation in FEDERATED_PRINCIPAL, or SharedAccessSignature / SharedKey HMAC-SHA256 via Secret Manager in VERIFIED_HMAC_MAPPING."
+  },
+  "wireProtocols": [
+    {
+      "name": "Azure Service Bus AMQP 1.0 over WebSockets",
+      "sourceCloud": "azure",
+      "transport": "amqp-1.0-websockets",
+      "defaultSidecarPort": 8084,
+      "routingMatch": "WebSocket upgrade /$servicebus/websocket (Sec-WebSocket-Protocol: AMQPWSB10)",
+      "defaultAuthMode": "FEDERATED_PRINCIPAL"
+    },
+    {
+      "name": "Azure Service Bus HTTP REST API",
+      "sourceCloud": "azure",
+      "transport": "http-rest-json",
+      "defaultSidecarPort": 8084,
+      "routingMatch": "Path /{entity}/messages* with BrokerProperties header",
+      "defaultAuthMode": "FEDERATED_PRINCIPAL"
+    },
+    {
+      "name": "Azure Queue Storage XML REST API",
+      "sourceCloud": "azure",
+      "transport": "http-rest-xml",
+      "defaultSidecarPort": 8084,
+      "routingMatch": "Path /{account}/{queue}/messages with x-ms-version header",
+      "defaultAuthMode": "FEDERATED_PRINCIPAL"
+    }
+  ],
+  "envOverrides": [
+    {
+      "variable": "AZURE_SERVICEBUS_FULLY_QUALIFIED_NAMESPACE",
+      "sourceCloud": "azure",
+      "sidecarDefaultValue": "127.0.0.1:8084",
+      "required": true,
+      "description": "Used with DefaultAzureCredential / OnBehalfOfCredential (AmqpWebSockets) to send verified Entra Bearer JWTs in FEDERATED_PRINCIPAL mode."
+    },
+    {
+      "variable": "AZURE_SERVICEBUS_CONNECTION_STRING",
+      "sourceCloud": "azure",
+      "sidecarDefaultValue": "Endpoint=sb://127.0.0.1:8084/;SharedAccessKeyName=AppPolicy;SharedAccessKey=<secret-manager-hmac-key>;",
+      "required": false,
+      "description": "SAS connection string verified via Secret Manager in VERIFIED_HMAC_MAPPING mode (or emulator flag on 127.0.0.1 WORKLOAD_PASSTHROUGH)."
+    },
+    {
+      "variable": "AZURE_STORAGE_QUEUE_ENDPOINT",
+      "sourceCloud": "azure",
+      "sidecarDefaultValue": "http://127.0.0.1:8084/devstoreaccount1",
+      "required": false,
+      "description": "Redirects Azure.Storage.Queues / @azure/storage-queue clients with Entra Bearer JWT or verified SharedKey/SAS."
+    }
+  ],
+  "gcpTargets": {
+    "defaultDataMode": "BILINGUAL_NATIVE",
+    "strictEnvelopeOptIn": true,
+    "defaultTopology": "localhost_sidecar",
+    "supportedTopologies": [
+      "localhost_sidecar",
+      "vpc_internal_cloud_run"
+    ],
+    "defaultProfile": {
+      "profileId": "cloud-pubsub",
+      "name": "Google Cloud Pub/Sub (Ordered Topics, Subscriptions & Dead-Lettering)",
+      "gcpServices": [
+        "pubsub.googleapis.com"
+      ],
+      "whenToUse": "Default enterprise messaging queues, pub/sub topics with SQL-subset correlation filters, PeekLock settlement, and dead-letter subqueues.",
+      "leastPrivilegeIamRoles": [
+        "roles/pubsub.publisher",
+        "roles/pubsub.subscriber",
+        "roles/pubsub.viewer"
+      ],
+      "devAutoProvisionIamRoles": [
+        "roles/pubsub.editor"
+      ]
+    },
+    "pluggableProfiles": [
+      {
+        "profileId": "pubsub-sessions-cloudtasks",
+        "name": "Cloud Pub/Sub + Cloud Tasks + Firestore Session Coordinator",
+        "gcpServices": [
+          "pubsub.googleapis.com",
+          "cloudtasks.googleapis.com",
+          "firestore.googleapis.com"
+        ],
+        "whenToUse": "Workloads using ScheduledEnqueueTimeUtc (cancellable SequenceNumber scheduling), DeferMessage state lookup, or stateful Service Bus Session state blobs.",
+        "leastPrivilegeIamRoles": [
+          "roles/pubsub.publisher",
+          "roles/pubsub.subscriber",
+          "roles/cloudtasks.enqueuer",
+          "roles/cloudtasks.taskDeleter",
+          "roles/datastore.user"
+        ],
+        "devAutoProvisionIamRoles": [
+          "roles/pubsub.editor",
+          "roles/cloudtasks.admin"
+        ]
+      }
+    ]
+  },
+  "sdkIdentifiers": {
+    "python": {
+      "packageNames": ["azure-servicebus", "azure-storage-queue"],
+      "astImportPatterns": ["azure.servicebus", "azure.servicebus.aio", "azure.storage.queue"],
+      "clientInitSignatures": ["ServiceBusClient.from_connection_string(", "ServiceBusClient(", "QueueClient.from_connection_string("],
+      "stage2WrapperPackage": "gcp-migration-bridges-servicebus",
+      "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.pubsub_v1.SubscriberClient"
+    },
+    "typescript": {
+      "packageNames": ["@azure/service-bus", "@azure/storage-queue"],
+      "astImportPatterns": ["@azure/service-bus", "@azure/storage-queue"],
+      "clientInitSignatures": ["new ServiceBusClient(", "new QueueServiceClient(", "new QueueClient("],
+      "stage2WrapperPackage": "@gcp-bridges/azure-servicebus-queues",
+      "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
+    },
+    "java": {
+      "packageNames": ["com.azure:azure-messaging-servicebus", "com.azure:azure-storage-queue", "com.azure.spring:spring-cloud-azure-starter-servicebus"],
+      "astImportPatterns": ["com.azure.messaging.servicebus", "com.azure.storage.queue"],
+      "clientInitSignatures": ["new ServiceBusClientBuilder()", "new QueueServiceClientBuilder()"],
+      "stage2WrapperPackage": "dev.gcpbridges:azure-servicebus-queues",
+      "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
+    },
+    "csharp": {
+      "packageNames": ["Azure.Messaging.ServiceBus", "Azure.Storage.Queues", "MassTransit.Azure.ServiceBus.Core"],
+      "astImportPatterns": ["Azure.Messaging.ServiceBus", "Azure.Storage.Queues"],
+      "clientInitSignatures": ["new ServiceBusClient(", "new QueueClient("],
+      "stage2WrapperPackage": "GcpMigrationBridges.Azure.ServiceBusQueues",
+      "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
+    },
+    "go": {
+      "packageNames": ["github.com/Azure/azure-sdk-for-go/sdk/messaging/azservicebus", "github.com/Azure/azure-sdk-for-go/sdk/storage/azqueue"],
+      "astImportPatterns": ["github.com/Azure/azure-sdk-for-go/sdk/messaging/azservicebus", "github.com/Azure/azure-sdk-for-go/sdk/storage/azqueue"],
+      "clientInitSignatures": ["azservicebus.NewClientFromConnectionString(", "azservicebus.NewClient(", "azqueue.NewServiceClient("],
+      "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/azservicebus",
+      "nativeEscapeHatchType": "*pubsub.Client"
+    }
+  },
+  "operations": [
+    {
+      "operation": "SendMessage",
+      "subService": "ServiceBus",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Pub/Sub Publish mapping SessionId/PartitionKey -> ordering_key, CorrelationId/Subject/ApplicationProperties -> attributes."
+    },
+    {
+      "operation": "SendMessageBatch",
+      "subService": "ServiceBus",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Pub/Sub batched Publish."
+    },
+    {
+      "operation": "ReceiveMessages",
+      "subService": "ServiceBus",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Pub/Sub StreamingPull supporting PeekLock (default) and ReceiveAndDelete (auto-ACK upon receipt)."
+    },
+    {
+      "operation": "CompleteMessage",
+      "subService": "ServiceBus",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Pub/Sub Acknowledge for the message LockToken -> ack_id."
+    },
+    {
+      "operation": "AbandonMessage",
+      "subService": "ServiceBus",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Pub/Sub ModifyAckDeadline(ackDeadlineSeconds=0) triggering immediate redelivery with incremented DeliveryCount."
+    },
+    {
+      "operation": "DeadLetterMessage",
+      "subService": "ServiceBus",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Explicitly publishes message with DeadLetterReason & DeadLetterErrorDescription to {entity}-dlq Pub/Sub topic and ACKs primary subscription."
+    },
+    {
+      "operation": "RenewMessageLock",
+      "subService": "ServiceBus",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Pub/Sub ModifyAckDeadline extending lease by configured LockDuration."
+    },
+    {
+      "operation": "ScheduleMessages",
+      "subService": "ServiceBus",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Enqueues Cloud Task with scheduleTime = ScheduledEnqueueTimeUtc targeting Pub/Sub publish endpoint; returns deterministic int64 SequenceNumber for CancelScheduledMessages."
+    },
+    {
+      "operation": "AcceptNextSession",
+      "subService": "ServiceBus",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Pub/Sub ordered subscription delivery pinned per SessionId ordering_key (+ Firestore session state when GetSessionState/SetSessionState is used)."
+    },
+    {
+      "operation": "EnqueueMessage",
+      "subService": "QueueStorage",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Pub/Sub Publish (auto-unwrapping legacy Base64 queue message encoding in BILINGUAL_NATIVE or preserving in STRICT_ENVELOPE)."
+    },
+    {
+      "operation": "DequeueMessages",
+      "subService": "QueueStorage",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Pub/Sub Pull returning MessageId and PopReceipt mapped to ack_id."
+    },
+    {
+      "operation": "GetQueueRuntimeProperties",
+      "subService": "ServiceBus",
+      "plane": "control_read",
+      "status": "discovery_only",
+      "gcpMapping": "Queries Pub/Sub subscription metadata and Cloud Monitoring backlog metrics."
+    },
+    {
+      "operation": "CreateQueue",
+      "subService": "ServiceBus",
+      "plane": "control_write",
+      "status": "dev_only",
+      "gcpMapping": "Creates Pub/Sub topic, subscription, and DLQ topic when AUTO_PROVISION_DEV=true."
+    },
+    {
+      "operation": "CrossEntityTransaction",
+      "subService": "ServiceBus",
+      "plane": "data",
+      "status": "unsupported",
+      "gcpMapping": "Atomic two-phase commit across incoming Receive queue Ack and multiple outgoing Topic sends is unsupported in Cloud Pub/Sub; use idempotent outbox/consumer deduplication."
+    }
+  ],
+  "knownLimitations": [
+    {
+      "id": "ASB-LIM-01",
+      "severity": "medium",
+      "summary": "Service Bus SQLRuleAction (`SET sys.Label = ...`) subscription mutations are not natively executed inside Pub/Sub filters.",
+      "detail": "Cloud Pub/Sub supports boolean filter expressions (`attributes:priority = \"high\"`) on subscriptions, whereas Service Bus SqlRuleAction can mutate message properties during fan-out.",
+      "mitigation": "Boolean SQL filter predicates transpile 1:1 to Pub/Sub filter syntax in Terraform; property-mutating SqlRuleActions require Stage 2 consumer enrichment.",
+      "resolvedByStrictEnvelope": false
+    },
+    {
+      "id": "ASB-LIM-02",
+      "severity": "medium",
+      "summary": "Atomic Cross-Entity Transactions (`EnableCrossEntityTransactions`) are not supported.",
+      "detail": "Pub/Sub does not coordinate distributed ACID transactions spanning an inbound subscription ACK and outbound topic publishes.",
+      "mitigation": "Ensure downstream consumers process messages idempotently using MessageId deduplication.",
+      "resolvedByStrictEnvelope": false
+    }
+  ],
+  "scalingAlerts": [
+    {
+      "id": "ASB-SCALE-01",
+      "severity": "warning",
+      "title": "Ordered Delivery Throughput Per SessionId (1 MB/s per Ordering Key)",
+      "gcpLimitOrQuota": "Cloud Pub/Sub enforces a 1 MB/s publish throughput limit per distinct ordering_key (100x+ across distinct keys).",
+      "triggerPattern": "Funneling all Service Bus messages into a single static SessionId ('global-session') at >1,000 messages/second.",
+      "recommendation": "Shard SessionId by natural business entity (orderId, customerId, deviceId) to scale horizontally across thousands of ordering keys."
+    },
+    {
+      "id": "ASB-SCALE-02",
+      "severity": "info",
+      "title": "Payload Headroom Upgrade (64 KiB Queue Storage / 256 KiB Service Bus Standard -> 10 MiB Pub/Sub)",
+      "gcpLimitOrQuota": "Cloud Pub/Sub supports up to 10 MiB per message natively.",
+      "triggerPattern": "Workloads previously forced to chunk or claim-check 500 KiB messages on Service Bus Standard.",
+      "recommendation": "Payloads up to 10 MiB flow natively without chunking."
+    }
+  ]
+}

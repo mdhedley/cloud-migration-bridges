@@ -1,0 +1,39 @@
+# Binaries & build outputs
+bin/
+dist/
+target/
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Go
+*.test
+*.out
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+
+# Node / TypeScript
+node_modules/
+.turbo/
+
+# .NET
+[Bb]in/
+[Oo]bj/
+
+# Terraform
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+crash.log
+*.tfvars
+!*.tfvars.example
+
+# IDEs & OS
+.idea/
+.vscode/
+.DS_Store

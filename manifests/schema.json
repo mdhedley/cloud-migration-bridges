@@ -1,0 +1,420 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/mdhedley/gcp-migration-bridges/manifests/schema.json",
+  "title": "GCP Migration Bridge Compatibility Manifest",
+  "description": "Machine-readable capability, AST SDK detection, cryptographic identity/audit mode, operation parity, known limitation, and scaling quota manifest consumed by bridge-compass and migration CI tooling.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "manifestVersion",
+    "bridgeId",
+    "displayName",
+    "specPaths",
+    "terraformModules",
+    "tier",
+    "sourceCloud",
+    "sourceService",
+    "authModes",
+    "wireProtocols",
+    "envOverrides",
+    "gcpTargets",
+    "sdkIdentifiers",
+    "operations",
+    "knownLimitations",
+    "scalingAlerts"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Relative or canonical URI reference to this JSON Schema."
+    },
+    "manifestVersion": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+      "description": "Semantic version of the manifest specification."
+    },
+    "bridgeId": {
+      "type": "string",
+      "pattern": "^[a-z0-9-]+$",
+      "description": "Unique kebab-case identifier for the migration bridge."
+    },
+    "displayName": {
+      "type": "string",
+      "minLength": 3,
+      "description": "Human-readable title of the migration bridge."
+    },
+    "specPaths": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "pattern": "^docs/specs/.+\\.md$"
+      },
+      "description": "Repository-relative paths to authoritative engineering specifications."
+    },
+    "terraformModules": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "pattern": "^//terraform/modules/[a-z0-9-]+$"
+      },
+      "description": "Composable Terraform module paths provisioning GCP backing resources, IAM, audit sinks, and sidecar topologies."
+    },
+    "tier": {
+      "type": "string",
+      "enum": ["tier-1", "tier-2"],
+      "description": "Support and roadmap maturity tier."
+    },
+    "sourceCloud": {
+      "type": "string",
+      "enum": ["aws", "azure", "multi-cloud"],
+      "description": "Origin cloud provider(s) emulated by the bridge."
+    },
+    "sourceService": {
+      "type": "string",
+      "minLength": 2,
+      "description": "Canonical name(s) of the source cloud service(s)."
+    },
+    "authModes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "defaultMode",
+        "supportedModes",
+        "defaultAuditProfile",
+        "auditSchemaVersion",
+        "callerVerificationMechanism"
+      ],
+      "properties": {
+        "defaultMode": {
+          "type": "string",
+          "enum": [
+            "FEDERATED_PRINCIPAL",
+            "VERIFIED_HMAC_MAPPING",
+            "WORKLOAD_PASSTHROUGH"
+          ],
+          "description": "Default AUTH_MODE for production user-attributed and regulated workloads."
+        },
+        "supportedModes": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": [
+              "FEDERATED_PRINCIPAL",
+              "VERIFIED_HMAC_MAPPING",
+              "WORKLOAD_PASSTHROUGH"
+            ]
+          },
+          "description": "Supported AUTH_MODE configurations (WORKLOAD_PASSTHROUGH is strictly restricted to 127.0.0.1 headless workers)."
+        },
+        "defaultAuditProfile": {
+          "type": "string",
+          "enum": ["compliance_strict", "mutations_and_denials", "minimal"],
+          "description": "Default Cloud Audit Logs and immutable bridge.audit.v1 sink profile provisioned by Terraform."
+        },
+        "auditSchemaVersion": {
+          "type": "string",
+          "const": "bridge.audit.v1"
+        },
+        "callerVerificationMechanism": {
+          "type": "string",
+          "minLength": 10,
+          "description": "Summary of how caller identity (SigV4 via STS/Secret Manager, Entra/OIDC Bearer JWT via JWKS, or User-Delegation SAS) is cryptographically verified and attributed in GCP Cloud Audit Logs."
+        }
+      },
+      "description": "3-Mode Identity, Principal Federation, and 4-Layer Cloud Audit Log Attribution specification."
+    },
+    "wireProtocols": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/wireProtocol"
+      },
+      "description": "Stage 1 Go container wire-protocol listeners and routing discriminators."
+    },
+    "envOverrides": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/envOverride"
+      },
+      "description": "Official source SDK environment variables used to redirect traffic without DNS or CA MITM."
+    },
+    "gcpTargets": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "defaultDataMode",
+        "strictEnvelopeOptIn",
+        "defaultTopology",
+        "supportedTopologies",
+        "defaultProfile",
+        "pluggableProfiles"
+      ],
+      "properties": {
+        "defaultDataMode": {
+          "type": "string",
+          "const": "BILINGUAL_NATIVE",
+          "description": "Default data representation allowing concurrent Stage 1, Stage 2, and Stage 3 access."
+        },
+        "strictEnvelopeOptIn": {
+          "type": "boolean",
+          "description": "Whether STRICT_ENVELOPE mode is available for 100% edge-case wire metadata fidelity."
+        },
+        "defaultTopology": {
+          "type": "string",
+          "enum": ["localhost_sidecar", "cloud_run_entrypoint_shim"]
+        },
+        "supportedTopologies": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": [
+              "localhost_sidecar",
+              "vpc_internal_cloud_run",
+              "cloud_run_entrypoint_shim"
+            ]
+          }
+        },
+        "defaultProfile": {
+          "$ref": "#/$defs/gcpProfile"
+        },
+        "pluggableProfiles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/gcpProfile"
+          },
+          "description": "Alternative pluggable GCP backend engines selectable per workload latency/scale profile."
+        }
+      }
+    },
+    "sdkIdentifiers": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["python", "typescript", "java", "csharp", "go"],
+      "properties": {
+        "python": { "$ref": "#/$defs/languageSdkIdentifier" },
+        "typescript": { "$ref": "#/$defs/languageSdkIdentifier" },
+        "java": { "$ref": "#/$defs/languageSdkIdentifier" },
+        "csharp": { "$ref": "#/$defs/languageSdkIdentifier" },
+        "go": { "$ref": "#/$defs/languageSdkIdentifier" }
+      },
+      "description": "AST import, package dependency, and constructor signatures used by bridge-compass static scanners across all 5 supported languages."
+    },
+    "operations": {
+      "type": "array",
+      "minItems": 5,
+      "items": {
+        "$ref": "#/$defs/operationEntry"
+      },
+      "description": "Per-operation compatibility matrix across Data Plane and Control Plane."
+    },
+    "knownLimitations": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/knownLimitation"
+      },
+      "description": "Semantic differences, unsupported edge features, and architectural mitigations."
+    },
+    "scalingAlerts": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/scalingAlert"
+      },
+      "description": "GCP quota ceilings, payload limits, throughput hotspots, and cost-optimization advisories."
+    }
+  },
+  "$defs": {
+    "wireProtocol": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "sourceCloud",
+        "transport",
+        "defaultSidecarPort",
+        "routingMatch",
+        "defaultAuthMode"
+      ],
+      "properties": {
+        "name": { "type": "string" },
+        "sourceCloud": { "type": "string", "enum": ["aws", "azure"] },
+        "transport": {
+          "type": "string",
+          "enum": [
+            "http-json-rpc",
+            "http-rest-json",
+            "http-rest-xml",
+            "http-query-xml",
+            "http-cloudevents",
+            "amqp-1.0-websockets",
+            "grpc-worker-rpc",
+            "lambda-runtime-http"
+          ]
+        },
+        "defaultSidecarPort": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 65535
+        },
+        "routingMatch": { "type": "string" },
+        "defaultAuthMode": {
+          "type": "string",
+          "enum": [
+            "FEDERATED_PRINCIPAL",
+            "VERIFIED_HMAC_MAPPING",
+            "WORKLOAD_PASSTHROUGH"
+          ]
+        }
+      }
+    },
+    "envOverride": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "variable",
+        "sourceCloud",
+        "sidecarDefaultValue",
+        "required",
+        "description"
+      ],
+      "properties": {
+        "variable": { "type": "string", "minLength": 2 },
+        "sourceCloud": { "type": "string", "enum": ["aws", "azure"] },
+        "sidecarDefaultValue": { "type": "string" },
+        "required": { "type": "boolean" },
+        "description": { "type": "string" }
+      }
+    },
+    "gcpProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "profileId",
+        "name",
+        "gcpServices",
+        "whenToUse",
+        "leastPrivilegeIamRoles",
+        "devAutoProvisionIamRoles"
+      ],
+      "properties": {
+        "profileId": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+        "name": { "type": "string" },
+        "gcpServices": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" }
+        },
+        "whenToUse": { "type": "string" },
+        "leastPrivilegeIamRoles": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "pattern": "^roles/[a-zA-Z0-9._-]+$" }
+        },
+        "devAutoProvisionIamRoles": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^roles/[a-zA-Z0-9._-]+$" }
+        }
+      }
+    },
+    "languageSdkIdentifier": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "packageNames",
+        "astImportPatterns",
+        "clientInitSignatures",
+        "stage2WrapperPackage",
+        "nativeEscapeHatchType"
+      ],
+      "properties": {
+        "packageNames": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" }
+        },
+        "astImportPatterns": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" }
+        },
+        "clientInitSignatures": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" }
+        },
+        "stage2WrapperPackage": { "type": "string" },
+        "nativeEscapeHatchType": { "type": "string" }
+      }
+    },
+    "operationEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation", "subService", "plane", "status", "gcpMapping"],
+      "properties": {
+        "operation": { "type": "string", "minLength": 2 },
+        "subService": { "type": "string", "minLength": 2 },
+        "plane": {
+          "type": "string",
+          "enum": ["data", "control_read", "control_write"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["supported", "discovery_only", "dev_only", "unsupported"]
+        },
+        "gcpMapping": { "type": "string" },
+        "notes": { "type": "string" }
+      }
+    },
+    "knownLimitation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "severity",
+        "summary",
+        "detail",
+        "mitigation",
+        "resolvedByStrictEnvelope"
+      ],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[A-Z0-9_-]+$" },
+        "severity": { "type": "string", "enum": ["low", "medium", "high"] },
+        "summary": { "type": "string" },
+        "detail": { "type": "string" },
+        "mitigation": { "type": "string" },
+        "resolvedByStrictEnvelope": { "type": "boolean" }
+      }
+    },
+    "scalingAlert": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "severity",
+        "title",
+        "gcpLimitOrQuota",
+        "triggerPattern",
+        "recommendation"
+      ],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[A-Z0-9_-]+$" },
+        "severity": {
+          "type": "string",
+          "enum": ["info", "warning", "critical"]
+        },
+        "title": { "type": "string" },
+        "gcpLimitOrQuota": { "type": "string" },
+        "triggerPattern": { "type": "string" },
+        "recommendation": { "type": "string" }
+      }
+    }
+  }
+}

@@ -1,0 +1,288 @@
+{
+  "$schema": "./schema.json",
+  "manifestVersion": "1.0.0",
+  "bridgeId": "aws-eventbridge-kinesis",
+  "displayName": "Amazon EventBridge & Kinesis Data Streams to Eventarc & Cloud Pub/Sub Bridge",
+  "specPaths": [
+    "docs/specs/tier-1/05-aws-eventbridge-kinesis.md"
+  ],
+  "terraformModules": [
+    "//terraform/modules/aws-eventbridge-kinesis"
+  ],
+  "tier": "tier-1",
+  "sourceCloud": "aws",
+  "sourceService": "Amazon EventBridge & Amazon Kinesis Data Streams",
+  "authModes": {
+    "defaultMode": "FEDERATED_PRINCIPAL",
+    "supportedModes": [
+      "FEDERATED_PRINCIPAL",
+      "VERIFIED_HMAC_MAPPING",
+      "WORKLOAD_PASSTHROUGH"
+    ],
+    "defaultAuditProfile": "mutations_and_denials",
+    "auditSchemaVersion": "bridge.audit.v1",
+    "callerVerificationMechanism": "Verifies STS-minted ephemeral ASIA... + AEAD SessionToken SigV4 signatures (FEDERATED_PRINCIPAL) or Secret Manager AKIA... keys (VERIFIED_HMAC_MAPPING), stamping signed ce-actorsubject CloudEvents attributes, X-Goog-Request-Reason, and bridge.audit.v1 logs."
+  },
+  "wireProtocols": [
+    {
+      "name": "Amazon EventBridge JSON-RPC 1.1",
+      "sourceCloud": "aws",
+      "transport": "http-json-rpc",
+      "defaultSidecarPort": 8085,
+      "routingMatch": "X-Amz-Target: AWSEvents.*",
+      "defaultAuthMode": "FEDERATED_PRINCIPAL"
+    },
+    {
+      "name": "Amazon Kinesis Data Streams JSON-RPC 1.1 (+ CBOR)",
+      "sourceCloud": "aws",
+      "transport": "http-json-rpc",
+      "defaultSidecarPort": 8085,
+      "routingMatch": "X-Amz-Target: Kinesis_20131202.*",
+      "defaultAuthMode": "FEDERATED_PRINCIPAL"
+    }
+  ],
+  "envOverrides": [
+    {
+      "variable": "AWS_ENDPOINT_URL_EVENTBRIDGE",
+      "sourceCloud": "aws",
+      "sidecarDefaultValue": "http://127.0.0.1:8085",
+      "required": true,
+      "description": "Redirects EventBridge PutEvents and bus discovery calls to the Go bridge."
+    },
+    {
+      "variable": "AWS_ENDPOINT_URL_KINESIS",
+      "sourceCloud": "aws",
+      "sidecarDefaultValue": "http://127.0.0.1:8085",
+      "required": true,
+      "description": "Redirects Kinesis PutRecord/PutRecords/GetRecords/KCL calls to the Go bridge."
+    },
+    {
+      "variable": "AWS_ENDPOINT_URL_STS",
+      "sourceCloud": "aws",
+      "sidecarDefaultValue": "http://127.0.0.1:8085",
+      "required": false,
+      "description": "Built-in STS Identity Broker minting AEAD-sealed session tokens for SigV4 verification in FEDERATED_PRINCIPAL mode."
+    }
+  ],
+  "gcpTargets": {
+    "defaultDataMode": "BILINGUAL_NATIVE",
+    "strictEnvelopeOptIn": true,
+    "defaultTopology": "localhost_sidecar",
+    "supportedTopologies": [
+      "localhost_sidecar",
+      "vpc_internal_cloud_run"
+    ],
+    "defaultProfile": {
+      "profileId": "eventarc-pubsub-ordered",
+      "name": "Eventarc Advanced + Cloud Pub/Sub (Ordered Topics & Retention Replay)",
+      "gcpServices": [
+        "eventarc.googleapis.com",
+        "eventarcpublishing.googleapis.com",
+        "pubsub.googleapis.com"
+      ],
+      "whenToUse": "Default serverless event routing (CloudEvents v1.0) and partition-ordered streaming up to 31-day message retention with zero shard management.",
+      "leastPrivilegeIamRoles": [
+        "roles/eventarc.publisher",
+        "roles/pubsub.publisher",
+        "roles/pubsub.subscriber",
+        "roles/pubsub.viewer"
+      ],
+      "devAutoProvisionIamRoles": [
+        "roles/eventarc.admin",
+        "roles/pubsub.editor"
+      ]
+    },
+    "pluggableProfiles": [
+      {
+        "profileId": "managed-kafka",
+        "name": "Google Cloud Managed Service for Apache Kafka (Exact Shard/Partition Offset Profile)",
+        "gcpServices": [
+          "managedkafka.googleapis.com"
+        ],
+        "whenToUse": "Stateful Kinesis KCL consumers requiring deterministic numeric AT_SEQUENCE_NUMBER / TRIM_HORIZON partition-offset seeks across dozens of independent consumer groups.",
+        "leastPrivilegeIamRoles": [
+          "roles/managedkafka.client"
+        ],
+        "devAutoProvisionIamRoles": [
+          "roles/managedkafka.admin"
+        ]
+      },
+      {
+        "profileId": "pubsub-bigquery-direct",
+        "name": "Cloud Pub/Sub + BigQuery Subscriptions (Kinesis Firehose Analytics Profile)",
+        "gcpServices": [
+          "pubsub.googleapis.com",
+          "bigquery.googleapis.com"
+        ],
+        "whenToUse": "High-volume analytical telemetry ingestion writing directly into BigQuery tables without Dataflow/Lambda glue.",
+        "leastPrivilegeIamRoles": [
+          "roles/pubsub.publisher",
+          "roles/bigquery.dataEditor"
+        ],
+        "devAutoProvisionIamRoles": [
+          "roles/pubsub.editor",
+          "roles/bigquery.admin"
+        ]
+      }
+    ]
+  },
+  "sdkIdentifiers": {
+    "python": {
+      "packageNames": ["boto3", "aioboto3"],
+      "astImportPatterns": ["boto3", "aioboto3"],
+      "clientInitSignatures": ["boto3.client('events')", "boto3.client('kinesis')"],
+      "stage2WrapperPackage": "gcp-migration-bridges-events-streams",
+      "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.eventarc_publishing_v1.PublisherClient"
+    },
+    "typescript": {
+      "packageNames": ["@aws-sdk/client-eventbridge", "@aws-sdk/client-kinesis"],
+      "astImportPatterns": ["@aws-sdk/client-eventbridge", "@aws-sdk/client-kinesis"],
+      "clientInitSignatures": ["new EventBridgeClient(", "new KinesisClient("],
+      "stage2WrapperPackage": "@gcp-bridges/aws-eventbridge-kinesis",
+      "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
+    },
+    "java": {
+      "packageNames": ["software.amazon.awssdk:eventbridge", "software.amazon.awssdk:kinesis", "software.amazon.kinesis:amazon-kinesis-client"],
+      "astImportPatterns": ["software.amazon.awssdk.services.eventbridge", "software.amazon.awssdk.services.kinesis", "software.amazon.kinesis"],
+      "clientInitSignatures": ["EventBridgeClient.builder()", "KinesisClient.builder()", "KinesisAsyncClient.builder()"],
+      "stage2WrapperPackage": "dev.gcpbridges:aws-eventbridge-kinesis",
+      "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
+    },
+    "csharp": {
+      "packageNames": ["AWSSDK.EventBridge", "AWSSDK.Kinesis"],
+      "astImportPatterns": ["Amazon.EventBridge", "Amazon.Kinesis"],
+      "clientInitSignatures": ["new AmazonEventBridgeClient(", "new AmazonKinesisClient("],
+      "stage2WrapperPackage": "GcpMigrationBridges.Aws.EventBridgeKinesis",
+      "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
+    },
+    "go": {
+      "packageNames": ["github.com/aws/aws-sdk-go-v2/service/eventbridge", "github.com/aws/aws-sdk-go-v2/service/kinesis"],
+      "astImportPatterns": ["github.com/aws/aws-sdk-go-v2/service/eventbridge", "github.com/aws/aws-sdk-go-v2/service/kinesis"],
+      "clientInitSignatures": ["eventbridge.NewFromConfig(", "kinesis.NewFromConfig("],
+      "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/eventskinesis",
+      "nativeEscapeHatchType": "*pubsub.Client"
+    }
+  },
+  "operations": [
+    {
+      "operation": "PutEvents",
+      "subService": "EventBridge",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Eventarc Advanced PublishEvents (CloudEvents v1.0: source=Source, type=DetailType, data=Detail) or Pub/Sub topic publish with attribute-based routing."
+    },
+    {
+      "operation": "PutRecord",
+      "subService": "Kinesis",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Pub/Sub Publish with ordering_key = PartitionKey (or Managed Kafka partition publish), returning ShardId and SequenceNumber."
+    },
+    {
+      "operation": "PutRecords",
+      "subService": "Kinesis",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Batched concurrent Pub/Sub Publish (up to 500 records) returning FailedRecordCount and per-record SequenceNumber."
+    },
+    {
+      "operation": "GetShardIterator",
+      "subService": "Kinesis",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Creates/binds Stateful Subscription Cursor; AT_TIMESTAMP triggers Pub/Sub Seek(time), LATEST seeks to now, TRIM_HORIZON seeks to retention start (or exact Kafka offset on managed-kafka profile)."
+    },
+    {
+      "operation": "GetRecords",
+      "subService": "Kinesis",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Reads batch from bound Pub/Sub subscription / Kafka partition, advancing NextShardIterator and computing MillisBehindLatest."
+    },
+    {
+      "operation": "SubscribeToShard",
+      "subService": "Kinesis",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "HTTP/2 EventStream Enhanced Fan-Out backed by dedicated Pub/Sub StreamingPull gRPC stream."
+    },
+    {
+      "operation": "ListShards",
+      "subService": "Kinesis",
+      "plane": "control_read",
+      "status": "discovery_only",
+      "gcpMapping": "Synthesizes configured virtual shards (default VirtualShardCount=4 on Pub/Sub or actual partition metadata on Managed Kafka) so KCL lease tables initialize cleanly."
+    },
+    {
+      "operation": "DescribeStreamSummary",
+      "subService": "Kinesis",
+      "plane": "control_read",
+      "status": "discovery_only",
+      "gcpMapping": "Returns StreamStatus=ACTIVE, RetentionPeriodHours, and OpenShardCount."
+    },
+    {
+      "operation": "DescribeEventBus",
+      "subService": "EventBridge",
+      "plane": "control_read",
+      "status": "discovery_only",
+      "gcpMapping": "Eventarc GetMessageBus / Pub/Sub GetTopic."
+    },
+    {
+      "operation": "CreateStream",
+      "subService": "Kinesis",
+      "plane": "control_write",
+      "status": "dev_only",
+      "gcpMapping": "Creates Pub/Sub topic with message_retention_duration when AUTO_PROVISION_DEV=true; owned by Terraform in prod."
+    },
+    {
+      "operation": "PutRule",
+      "subService": "EventBridge",
+      "plane": "control_write",
+      "status": "dev_only",
+      "gcpMapping": "EventBridge content-based rules are transpiled to Eventarc Enrollments / Pub/Sub subscription filters in Terraform."
+    },
+    {
+      "operation": "UpdateShardCount",
+      "subService": "Kinesis",
+      "plane": "control_write",
+      "status": "unsupported",
+      "gcpMapping": "Cloud Pub/Sub auto-scales shard capacity transparently without manual resharding."
+    }
+  ],
+  "knownLimitations": [
+    {
+      "id": "EBK-LIM-01",
+      "severity": "medium",
+      "summary": "Deeply nested JSON-body EventBridge content filters (`detail.nested.array` numeric range/wildcard) vs Pub/Sub attribute filters.",
+      "detail": "Pub/Sub subscription filters operate on top-level attributes, while Eventarc Advanced CEL enrollments inspect full CloudEvent JSON payloads.",
+      "mitigation": "Terraform transpiler maps top-level fields to Pub/Sub attributes and compiles nested JSON predicates into Eventarc Advanced CEL match expressions.",
+      "resolvedByStrictEnvelope": false
+    },
+    {
+      "id": "EBK-LIM-02",
+      "severity": "medium",
+      "summary": "Exact arbitrary historic AT_SEQUENCE_NUMBER random-access replay on the default Pub/Sub profile.",
+      "detail": "Pub/Sub Seek operates at timestamp or named snapshot granularity rather than per-record integer offset seeks within a shard.",
+      "mitigation": "Select the pluggable 'managed-kafka' profile when applications require exact per-offset random-access cursor seeks.",
+      "resolvedByStrictEnvelope": false
+    }
+  ],
+  "scalingAlerts": [
+    {
+      "id": "EBK-SCALE-01",
+      "severity": "warning",
+      "title": "Ordered PartitionKey Throughput Ceiling (1 MB/s per Distinct PartitionKey)",
+      "gcpLimitOrQuota": "Pub/Sub ordering_key enforces 1 MB/s publish rate per single key (matching Kinesis's 1 MB/s per shard write limit!).",
+      "triggerPattern": "Using a low-cardinality PartitionKey (e.g., 'US' vs 'EU') above 1 MB/s.",
+      "recommendation": "Use high-cardinality PartitionKeys (userId, deviceId, sessionId) so Pub/Sub distributes load across hundreds of internal shards automatically."
+    },
+    {
+      "id": "EBK-SCALE-02",
+      "severity": "info",
+      "title": "KCL DynamoDB Lease Table Co-Migration",
+      "gcpLimitOrQuota": "Java/Python Kinesis Client Library (KCL) coordinates shard leases via DynamoDB API calls.",
+      "triggerPattern": "Deploying KCL consumers on GKE/Cloud Run without migrating their lease coordinator.",
+      "recommendation": "Point KCL's DynamoDB client at the aws-dynamodb sidecar (or migrate stream consumers directly to Eventarc / Pub/Sub Push via aws-lambda-shim)."
+    }
+  ]
+}
