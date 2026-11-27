@@ -1,0 +1,71 @@
+name: PR CI — Layer 1 (Unit & Specs) & Layer 2 (Local Emulators)
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  spec-and-manifest-integrity:
+    name: Manifests, Cohort, Links & Terraform Format ($0)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Validate Manifests, Cohort Coverage & Markdown Links
+        run: |
+          python3 - << 'EOF'
+          import glob, json, os, re
+
+          with open("manifests/schema.json") as f:
+              schema = json.load(f)
+          req = set(schema["required"])
+          for p in sorted(glob.glob("manifests/*.manifest.json")):
+              with open(p) as f:
+                  m = json.load(f)
+              missing = req - set(m.keys())
+              assert not missing, f"{p} missing {missing}"
+
+          with open("conformance/cohort/cohort-catalog.json") as f:
+              cat = json.load(f)
+          assert len(cat["cohortApplications"]) >= 10
+
+          for md in sorted(glob.glob("**/*.md", recursive=True)):
+              base = os.path.dirname(md)
+              with open(md) as f:
+                  txt = f.read()
+              for match in re.finditer(r"\[[^\]]+\]\(([^)#]+)(?:#[^)]*)?\)", txt):
+                  link = match.group(1).strip()
+                  if link.startswith(("http://", "https://", "mailto:", "file://")):
+                      continue
+                  assert os.path.exists(os.path.normpath(os.path.join(base, link))), f"Broken link in {md}: {link}"
+          print("All manifests, cohort definitions, and Markdown links verified.")
+          EOF
+
+      - name: Check Terraform Formatting
+        run: terraform fmt -check -recursive
+
+  layer1-and-layer2-local:
+    name: Layer 1 Unit & Layer 2 Emulator Suite ($0)
+    runs-on: ubuntu-latest
+    needs: spec-and-manifest-integrity
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Go Bridge Unit & Emulator Tests (When Wave 0+ Code Present)
+        run: |
+          if [ -f "bridges/go.work" ] || compgen -G "bridges/**/go.mod" >/dev/null; then
+            echo "Running Go unit and local emulator conformance tests..."
+            (cd bridges && go test -race ./...)
+          else
+            echo "Wave 0 Go workspace not yet initialized; spec checks passed."
+          fi

@@ -1,0 +1,204 @@
+name: Weekly Golden Test Vectors & Upstream API Drift Monitor
+
+on:
+  schedule:
+    - cron: "0 2 * * 6" # Every Saturday at 02:00 UTC (25h before Sunday's Layer 3 Train)
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "'verify' (open issue on drift) or 'seed_pr' (capture initial/updated golden vectors & open PR)"
+        required: true
+        default: "verify"
+        type: choice
+        options:
+          - verify
+          - seed_pr
+      cloud:
+        description: "Target cloud(s) for live wire recording"
+        required: true
+        default: "both"
+        type: choice
+        options:
+          - both
+          - aws
+          - azure
+
+concurrency:
+  group: golden-vector-singleton
+  cancel-in-progress: false
+
+permissions:
+  id-token: write
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  # ----------------------------------------------------------------------------
+  # Job 1: Zero-Cost Upstream Botocore/Smithy Spec Drift Monitor
+  # ----------------------------------------------------------------------------
+  upstream-spec-drift:
+    name: Upstream AWS/Azure Spec Diff ($0)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Latest Upstream Botocore Service Models
+        run: pip install --upgrade botocore
+
+      - name: Check Upstream API Specifications
+        id: spec_check
+        continue-on-error: true
+        run: |
+          if [ "${{ inputs.mode }}" = "seed_pr" ]; then
+            python3 conformance/scripts/check_upstream_api_drift.py --update-lock
+          else
+            python3 conformance/scripts/check_upstream_api_drift.py --report-out /tmp/upstream-drift-report.md
+          fi
+
+      - name: Open or Update Deduplicated GitHub Issue on Upstream Spec Drift
+        if: steps.spec_check.outcome == 'failure' && inputs.mode != 'seed_pr'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const body = fs.existsSync('/tmp/upstream-drift-report.md')
+              ? fs.readFileSync('/tmp/upstream-drift-report.md', 'utf8')
+              : 'Upstream API drift detected. Check workflow logs.';
+            const title = '📡 [Automated] Upstream AWS/Azure API Specification Drift Detected';
+            const { data: openIssues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              labels: 'upstream-api-drift'
+            });
+            if (openIssues.length > 0) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: openIssues[0].number,
+                body: `### Weekly Re-Scan (${new Date().toISOString().slice(0, 10)})\n\n${body}`
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                labels: ['upstream-api-drift'],
+                body
+              });
+            }
+
+  # ----------------------------------------------------------------------------
+  # Job 2: Live AWS & Azure Wire-Trace Golden Vector Capture / Drift Detection
+  # ----------------------------------------------------------------------------
+  live-wire-golden-vectors:
+    name: Live AWS & Azure Wire-Vector Probe (<$0.05)
+    runs-on: ubuntu-latest
+    environment: golden-vector-capture
+    if: vars.AWS_VECTOR_ROLE_ARN != '' || vars.AZURE_CLIENT_ID != ''
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Official Upstream Cloud SDKs (Latest Release)
+        run: |
+          pip install --upgrade boto3 azure-identity azure-mgmt-storage azure-storage-blob
+
+      - name: Authenticate to AWS via Keyless OIDC
+        if: (inputs.cloud == 'aws' || inputs.cloud == 'both' || github.event_name == 'schedule') && vars.AWS_VECTOR_ROLE_ARN != ''
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_VECTOR_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_VECTOR_REGION || 'us-east-1' }}
+
+      - name: Authenticate to Azure via Keyless Entra OIDC
+        if: (inputs.cloud == 'azure' || inputs.cloud == 'both' || github.event_name == 'schedule') && vars.AZURE_CLIENT_ID != ''
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Capture or Verify Golden Wire Vectors
+        id: wire_probe
+        continue-on-error: true
+        env:
+          AWS_VECTOR_REGION: ${{ vars.AWS_VECTOR_REGION }}
+          AWS_VECTOR_KMS_KEY_ARN: ${{ vars.AWS_VECTOR_KMS_KEY_ARN }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          AZURE_VECTOR_RG: ${{ vars.AZURE_VECTOR_RG }}
+          AZURE_VECTOR_LOCATION: ${{ vars.AZURE_VECTOR_LOCATION }}
+        run: |
+          RUN_MODE="verify"
+          if [ "${{ inputs.mode }}" = "seed_pr" ]; then
+            RUN_MODE="seed"
+            python3 conformance/scripts/check_upstream_api_drift.py --update-lock
+          fi
+          CLOUD_TARGET="${{ inputs.cloud || 'both' }}"
+          if [ -z "${{ vars.AWS_VECTOR_ROLE_ARN }}" ]; then CLOUD_TARGET="azure"; fi
+          if [ -z "${{ vars.AZURE_CLIENT_ID }}" ]; then CLOUD_TARGET="aws"; fi
+          python3 conformance/scripts/record_golden_vectors.py \
+            --mode "${RUN_MODE}" \
+            --cloud "${CLOUD_TARGET}" \
+            --diff-report /tmp/golden-vector-diff.md
+
+      - name: Open Seed / Refresh Pull Request (mode == seed_pr)
+        if: inputs.mode == 'seed_pr'
+        run: |
+          if git diff --quiet conformance/vectors/; then
+            echo "Golden vectors are already up to date; no PR needed."
+            exit 0
+          fi
+          BRANCH="chore/seed-golden-vectors-${GITHUB_RUN_NUMBER}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "${BRANCH}"
+          git add conformance/vectors/
+          git commit -m "chore(vectors): seed/refresh live AWS & Azure golden wire vectors"
+          git push origin "${BRANCH}"
+          gh pr create \
+            --title "chore(vectors): refresh live AWS & Azure golden test vectors" \
+            --body "Automated golden wire-vector capture from live AWS & Azure APIs (`run #${GITHUB_RUN_NUMBER}`)." \
+            --head "${BRANCH}" \
+            --base main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Open or Update Deduplicated GitHub Issue on Wire Vector Drift
+        if: steps.wire_probe.outcome == 'failure' && inputs.mode != 'seed_pr'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const body = fs.existsSync('/tmp/golden-vector-diff.md')
+              ? fs.readFileSync('/tmp/golden-vector-diff.md', 'utf8')
+              : `Golden vector probe failed in run ${context.runId}. Inspect workflow logs.`;
+            const title = '🚨 [Automated] Live Cloud Golden Wire-Vector Drift Detected';
+            const { data: openIssues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              labels: 'golden-vector-drift'
+            });
+            if (openIssues.length > 0) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: openIssues[0].number,
+                body: `### Weekly Wire Probe (${new Date().toISOString().slice(0, 10)})\n\n${body}`
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                labels: ['golden-vector-drift'],
+                body
+              });
+            }
