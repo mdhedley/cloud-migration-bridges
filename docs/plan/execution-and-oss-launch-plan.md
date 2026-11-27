@@ -34,11 +34,12 @@ flowchart LR
   - Base `BridgeClient<TNative>` generic interface pattern standardizing `.native` / `.NativeClient` escape hatches, `with_audit_actor(...)` principal propagation, and `BILINGUAL_NATIVE` / `STRICT_ENVELOPE` configuration.
 - **Workstream 0.3 — Composable Terraform Blueprints (`terraform/`):**
   - Reusable sidecar rendering helpers (`sidecar_cloud_run`, `sidecar_gke`), `cloud_run_internal` service template, Workforce/Workload Identity Pool + Locked Audit Bucket modules (`audit_profile`), and `tflint` + `terraform test` validation gates.
-- **Workstream 0.4 — Emulator Conformance & `bridge-compass` v0.1 (`conformance/`, `tools/bridge-compass/`):**
-  - Docker Compose stack orchestrating Cloud Spanner, Firestore, Bigtable, Pub/Sub, and GCS emulators.
+- **Workstream 0.4 — 3-Layer Testing Harness, FinOps Train & `bridge-compass` v0.1 (`conformance/`, `tools/bridge-compass/`):**
+  - **Layer 1 & 2 Local/PR Harness (`$0` cloud cost):** Cross-language golden vector runner + Docker Compose stack (Spanner, Firestore, Bigtable, Pub/Sub, GCS emulators) + deterministic `mockgcp` gRPC contract & audit-header verifier for Cloud KMS, Secret Manager, Cloud Tasks, and GCP STS.
+  - **Layer 3 Weekly Test Train & FinOps Guardrails (`conformance/cohort/cohort-catalog.json`):** GitHub Actions Weekly Test Train (`cron` + dirty-diff skip + `gcp-live-train` protected singleton environment), `kind`-in-runner K8s sidecar harness, 30-minute TTL Reaper Cloud Run Job, GCP Consumer Quota hard caps (`<=100` Spanner PUs, `<=1` Bigtable node), and `$25/month` Cloud Billing kill-switch.
   - `bridge-compass scan` CLI reading `manifests/*.manifest.json` to detect AWS/Azure imports and method calls across all 5 languages.
 
-**Exit Criteria:** A dummy echo bridge passes full CI across all 5 SDK ecosystems, Terraform `plan`/`validate`, and `bridge-compass` scanning.
+**Exit Criteria:** A reference bridge passes Layer 1 & Layer 2 offline across all 5 SDK ecosystems, Terraform `test` mock validation, `bridge-compass` scanning, and a dry-run Weekly Test Train cycle (`<$0.25` spend) with verified TTL Reaper cleanup.
 
 ---
 
