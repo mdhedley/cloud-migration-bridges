@@ -189,7 +189,7 @@ resource "google_iam_workload_identity_pool_provider" "entra_test_oidc" {
 
   oidc {
     issuer_uri        = "https://login.microsoftonline.com/${var.entra_tenant_id}/v2.0"
-    allowed_audiences = [var.entra_audience_uri]
+    allowed_audiences = distinct([var.entra_audience_uri, "api://${var.entra_tenant_id}/gcp-migration-bridges-ci"])
   }
 }
 

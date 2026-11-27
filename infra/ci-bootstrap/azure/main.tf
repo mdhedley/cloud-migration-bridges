@@ -53,8 +53,12 @@ data "azuread_client_config" "current" {}
 # 1. Entra ID Resource App ($0 Free Tier — Works WITHOUT an Azure Subscription!)
 resource "azuread_application" "bridge_resource" {
   display_name     = "gcp-migration-bridges-resource"
-  identifier_uris  = ["api://gcp-migration-bridges-ci"]
+  identifier_uris  = ["api://${data.azuread_client_config.current.tenant_id}/gcp-migration-bridges-ci"]
   sign_in_audience = "AzureADMyOrg"
+
+  api {
+    requested_access_token_version = 2
+  }
 }
 
 resource "azuread_service_principal" "bridge_resource" {
@@ -133,7 +137,11 @@ resource "azurerm_consumption_budget_resource_group" "vector_cap" {
   time_grain        = "Monthly"
 
   time_period {
-    start_date = "2026-11-01T00:00:00Z"
+    start_date = formatdate("YYYY-MM-01'T'00:00:00Z", timestamp())
+  }
+
+  lifecycle {
+    ignore_changes = [time_period]
   }
 
   notification {
