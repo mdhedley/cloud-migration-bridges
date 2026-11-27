@@ -6,15 +6,18 @@ Verifies:
   2. All 31 live AWS golden wire vectors + all 8 live Azure golden wire vectors (39 total).
   3. All pure-Python wire.py codecs against independent known vectors & tamper tests.
   4. Ephemeral loopback HTTP + WebSocket contract server dry-run (both PASS and FAIL paths).
-  5. CLI exit codes (0 / 2) and JSON report output schema.
+  5. CLI exit codes (0 / 1 / 2) and JSON report output schema.
 """
 
 from __future__ import annotations
 
+import ast
 import http.server
+import inspect
 import json
 import re
 import socket
+import struct
 import sys
 import tempfile
 import threading
@@ -139,6 +142,92 @@ def _st_catalog(ctx: TestContext) -> None:
 
     ctx.assert_true(tier3_count >= MIN_TIER3_TOTAL, f"Tier 3 count {tier3_count} < {MIN_TIER3_TOTAL}")
     ctx.assert_true(tier4_count >= MIN_TIER4_TOTAL, f"Tier 4 count {tier4_count} < {MIN_TIER4_TOTAL}")
+    _audit_suite_call_signatures(ctx)
+
+
+def _audit_suite_call_signatures(ctx: TestContext) -> None:
+    """AST + inspect.signature audit of every ctx.*, ctx.targets.*, and wire.* call across suites."""
+    suites_dir = ctx.repo_path("conformance", "e2e", "suites")
+    suite_files = sorted(suites_dir.glob("*.py"))
+    ctx.assert_true(len(suite_files) >= 1, f"No suite files found under {suites_dir}")
+
+    sig_cache: dict[tuple[str, str], inspect.Signature] = {}
+    errors: list[str] = []
+
+    def _resolve_target(recv: str, attr: str) -> Any:
+        if recv == "ctx":
+            return getattr(ctx, attr, None)
+        if recv == "ctx.targets":
+            return getattr(ctx.targets, attr, None)
+        if recv == "wire":
+            return getattr(wire, attr, None)
+        return None
+
+    for path in suite_files:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            attr = node.func.attr
+            recv: str | None = None
+            if isinstance(node.func.value, ast.Name) and node.func.value.id in ("ctx", "wire"):
+                recv = node.func.value.id
+            elif (
+                isinstance(node.func.value, ast.Attribute)
+                and isinstance(node.func.value.value, ast.Name)
+                and node.func.value.value.id == "ctx"
+                and node.func.value.attr == "targets"
+            ):
+                recv = "ctx.targets"
+            if recv is None:
+                continue
+
+            target = _resolve_target(recv, attr)
+            if target is None or not callable(target):
+                errors.append(f"{path.name}:{node.lineno}: unknown/non-callable {recv}.{attr}")
+                continue
+
+            key = (recv, attr)
+            sig = sig_cache.get(key)
+            if sig is None:
+                sig = inspect.signature(target)
+                sig_cache[key] = sig
+
+            has_star = any(isinstance(a, ast.Starred) for a in node.args)
+            has_kwstar = any(kw.arg is None for kw in node.keywords)
+            if not has_star and not has_kwstar:
+                pos_args = [object() for _ in node.args]
+                kw_args: dict[str, Any] = {}
+                dup_kw = False
+                for kw in node.keywords:
+                    assert kw.arg is not None
+                    if kw.arg in kw_args:
+                        errors.append(f"{path.name}:{node.lineno}: duplicate keyword {kw.arg!r} in {recv}.{attr}")
+                        dup_kw = True
+                        break
+                    kw_args[kw.arg] = object()
+                if dup_kw:
+                    continue
+                try:
+                    sig.bind(*pos_args, **kw_args)
+                except TypeError as exc:
+                    errors.append(f"{path.name}:{node.lineno}: {recv}.{attr}(...) -> {exc}")
+            else:
+                accepts_var_kw = any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                )
+                if not accepts_var_kw:
+                    for kw in node.keywords:
+                        if kw.arg is not None and kw.arg not in sig.parameters:
+                            errors.append(
+                                f"{path.name}:{node.lineno}: unexpected keyword {kw.arg!r} in {recv}.{attr}"
+                            )
+
+    ctx.assert_eq(
+        errors,
+        [],
+        f"Static AST/signature audit found {len(errors)} mismatch(es): {errors[:5]}",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -302,6 +391,26 @@ def _st_wire_codecs(ctx: TestContext) -> None:
         "f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41",
         "Official AWS SigV4 vector",
     )
+    # 2b. SigV4 duplicate case-insensitive header merging ([MED-1])
+    dup_hdrs, dup_sig, _, _ = wire.sigv4_sign_headers(
+        method="GET",
+        path="/",
+        query="",
+        headers={"Host": "example.amazonaws.com", "X-Custom": "alpha", "x-custom": "beta"},
+        payload_hash=wire.EMPTY_SHA256,
+        access_key="AKIDEXAMPLE",
+        secret_key="wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+        region="us-east-1",
+        service="service",
+        amz_date="20150830T123600Z",
+        include_content_sha256=False,
+    )
+    ctx.assert_in("SignedHeaders=host;x-amz-date;x-custom", dup_hdrs["Authorization"], "SigV4 deduplicated SignedHeaders")
+    ctx.assert_eq(
+        dup_sig,
+        "c1ea4e867c92127829e6d8c041c32c19f2f9a73841f4087f66da7de1b87e72c7",
+        "SigV4 duplicate header merge vector",
+    )
 
     # 3. All 3 aws-chunked modes + tamper rejection
     sample = b"chunked-streaming-payload-" * 400
@@ -380,6 +489,138 @@ def _st_wire_codecs(ctx: TestContext) -> None:
         caught_trailer = "SignatureDoesNotMatch" in str(exc)
     ctx.assert_true(caught_trailer, "aws-chunked failed to detect tampered trailer")
 
+    # Stripped trailers + x-amz-trailer-signature in AWS_CHUNKED_SIGNED_TRAILER MUST fail ([HIGH-1])
+    zero_marker = b"\r\n0;chunk-signature="
+    z_idx = bytes(signed_framed).index(zero_marker)
+    z_end = bytes(signed_framed).index(b"\r\n", z_idx + 2)
+    stripped_framed = bytes(signed_framed)[: z_end + 2] + b"\r\n"
+    caught_stripped = False
+    try:
+        wire.decode_aws_chunked(
+            stripped_framed,
+            mode=wire.AWS_CHUNKED_SIGNED_TRAILER,
+            seed_sig=sig,
+            k_sign=k_sign,
+            amz_date="20130524T000000Z",
+            scope=scope,
+        )
+    except ValueError as exc:
+        caught_stripped = "SignatureDoesNotMatch" in str(exc)
+    ctx.assert_true(caught_stripped, "aws-chunked failed to reject stripped x-amz-trailer-signature")
+
+    # Empty trailers in AWS_CHUNKED_SIGNED_TRAILER still emit & verify x-amz-trailer-signature
+    empty_t_framed = wire.encode_aws_chunked(
+        b"abc",
+        chunk_size=8,
+        mode=wire.AWS_CHUNKED_SIGNED_TRAILER,
+        seed_sig=sig,
+        k_sign=k_sign,
+        amz_date="20130524T000000Z",
+        scope=scope,
+        trailers=None,
+    )
+    ctx.assert_in(b"x-amz-trailer-signature:", empty_t_framed, "Empty trailers must emit x-amz-trailer-signature")
+    ctx.assert_eq(
+        wire.decode_aws_chunked(
+            empty_t_framed,
+            mode=wire.AWS_CHUNKED_SIGNED_TRAILER,
+            seed_sig=sig,
+            k_sign=k_sign,
+            amz_date="20130524T000000Z",
+            scope=scope,
+        ),
+        (b"abc", {}),
+        "Empty-trailer signed aws-chunked round-trip",
+    )
+
+    # Missing terminating CRLF, trailing garbage, unexpected trailers & negative chunk length ([HIGH-2])
+    sp_framed = wire.encode_aws_chunked(
+        b"hello",
+        chunk_size=8,
+        mode=wire.AWS_CHUNKED_SIGNED_PAYLOAD,
+        seed_sig=sig,
+        k_sign=k_sign,
+        amz_date="20130524T000000Z",
+        scope=scope,
+    )
+    for bad_label, bad_bytes, bad_mode in (
+        ("missing terminating CRLF", sp_framed[:-2], wire.AWS_CHUNKED_SIGNED_PAYLOAD),
+        ("trailing garbage", sp_framed + b"EXTRA_GARBAGE", wire.AWS_CHUNKED_SIGNED_PAYLOAD),
+        ("unexpected trailer in SIGNED_PAYLOAD", sp_framed[:-2] + b"x-foo:bar\r\n\r\n", wire.AWS_CHUNKED_SIGNED_PAYLOAD),
+        ("negative chunk length", b"-1\r\n0\r\n\r\n", wire.AWS_CHUNKED_UNSIGNED_TRAILER),
+    ):
+        caught = False
+        try:
+            wire.decode_aws_chunked(
+                bad_bytes,
+                mode=bad_mode,
+                seed_sig=sig,
+                k_sign=k_sign,
+                amz_date="20130524T000000Z",
+                scope=scope,
+            )
+        except ValueError:
+            caught = True
+        ctx.assert_true(caught, f"aws-chunked failed to reject {bad_label}")
+
+    # 3b. Azure User-Delegation SAS 24-line GA (2024-11-04) & 28-line SDK (2026-04-06) vectors
+    udk_common: dict[str, Any] = {
+        "account_name": "e2e",
+        "container_name": "testcontainer",
+        "blob_name": "missing.txt",
+        "permissions": "r",
+        "start": "2026-01-01T00:00:00Z",
+        "expiry": "2026-01-01T01:00:00Z",
+        "skoid": "11111111-2222-3333-4444-555555555555",
+        "sktid": "66666666-7777-8888-9999-aaaaaaaaaaaa",
+        "skt": "2026-01-01T00:00:00Z",
+        "ske": "2026-01-02T00:00:00Z",
+        "sks": "b",
+        "delegation_key_b64": "dGVzdC11c2VyLWRlbGVnYXRpb24ta2V5LTMyLWJ5dGVz",
+        "spr": "https,http",
+    }
+    qs_24, sig_24, sts_24 = wire.azure_user_delegation_sas_sign(**udk_common, sv="2024-11-04", skv="2024-11-04")
+    ctx.assert_eq(len(sts_24.split("\n")), 24, "Azure UDK SAS 2024-11-04 line count")
+    ctx.assert_eq(sig_24, "6ihqMUcNb4lWyG/Baz6eH5cf7X2epbjL+TRKu3cLYo0=", "Azure UDK SAS 2024-11-04 known-answer sig")
+    ctx.assert_in("spr=https%2Chttp", qs_24, "Azure UDK SAS query includes spr")
+    ctx.assert_true(
+        wire.azure_user_delegation_sas_verify(
+            account_name="e2e",
+            container_name="testcontainer",
+            blob_name="missing.txt",
+            query_string=qs_24,
+            delegation_key_b64=udk_common["delegation_key_b64"],
+        ),
+        "Azure UDK SAS 2024-11-04 verify",
+    )
+    qs_28, sig_28, sts_28 = wire.azure_user_delegation_sas_sign(**udk_common, sv="2026-04-06", skv="2026-04-06")
+    ctx.assert_eq(len(sts_28.split("\n")), 28, "Azure UDK SAS 2026-04-06 line count")
+    ctx.assert_eq(sig_28, "sHfoB3huEuVpgthM/Z9MgrNcvRbyMPfw9HVFd8zzqLY=", "Azure UDK SAS 2026-04-06 known-answer sig")
+    ctx.assert_true(
+        wire.azure_user_delegation_sas_verify(
+            account_name="e2e",
+            container_name="testcontainer",
+            blob_name="missing.txt",
+            query_string=qs_28,
+            delegation_key_b64=udk_common["delegation_key_b64"],
+        ),
+        "Azure UDK SAS 2026-04-06 verify",
+    )
+    for tampered_label, tampered_qs in (
+        ("stripped spr", qs_24.replace("&spr=https%2Chttp", "")),
+        ("escalated permissions", qs_24.replace("sp=r&", "sp=rw&")),
+    ):
+        ctx.assert_false(
+            wire.azure_user_delegation_sas_verify(
+                account_name="e2e",
+                container_name="testcontainer",
+                blob_name="missing.txt",
+                query_string=tampered_qs,
+                delegation_key_b64=udk_common["delegation_key_b64"],
+            ),
+            f"Azure UDK SAS verify must reject {tampered_label}",
+        )
+
     # 4. RFC 8949 CBOR
     ctx.assert_eq(wire.cbor_encode(-1000).hex(), "3903e7", "CBOR -1000")
     ctx.assert_eq(wire.cbor_encode(wire.CborTag(1, 1363896240)).hex(), "c11a514b67b0", "CBOR Tag 1")
@@ -401,6 +642,23 @@ def _st_wire_codecs(ctx: TestContext) -> None:
     ctx.assert_eq(wire.cbor_decode(b"\x9f\x01\x62hi\xff"), [1, "hi"], "CBOR indefinite array")
     # Indefinite-length map {"a": 1}
     ctx.assert_eq(wire.cbor_decode(b"\xbf\x61a\x01\xff"), {"a": 1}, "CBOR indefinite map")
+    # Valid definite-chunked indefinite strings & simple value >= 32
+    ctx.assert_eq(wire.cbor_decode(b"\x5f\x41\xaa\x41\xbb\xff"), b"\xaa\xbb", "CBOR valid indefinite bstr")
+    ctx.assert_eq(wire.cbor_decode(b"\x7f\x61a\x61b\xff"), "ab", "CBOR valid indefinite tstr")
+    ctx.assert_eq(wire.cbor_decode(b"\xf8\x20"), 32, "CBOR valid 1-byte simple value 32")
+    # RFC 8949 §3.2.3 & §3.3 rejections ([MED-2] + [LOW])
+    for bad_label, bad_cbor in (
+        ("nested indefinite bstr", b"\x5f\x5f\x41\xaa\xff\xff"),
+        ("nested indefinite tstr", b"\x7f\x7f\x61a\xff\xff"),
+        ("1-byte simple value 16", b"\xf8\x10"),
+        ("1-byte simple value 31", b"\xf8\x1f"),
+    ):
+        caught = False
+        try:
+            wire.cbor_decode(bad_cbor)
+        except ValueError:
+            caught = True
+        ctx.assert_true(caught, f"CBOR decoder failed to reject {bad_label}")
 
     # 5. AWS Binary EventStream + CRC32 tamper rejection
     es_uid = uuid.UUID("01020304-0506-0708-090a-0b0c0d0e0f10")
@@ -427,6 +685,20 @@ def _st_wire_codecs(ctx: TestContext) -> None:
     except ValueError:
         es_tamper_caught = True
     ctx.assert_true(es_tamper_caught, "EventStream failed to reject corrupted message CRC32")
+    # Valid-CRC header bleed past hend into payload MUST be rejected ([MED-3])
+    bleed_hdrs = b"\x01a\x06\x00\x0aXX"
+    bleed_payload = b"SECRET_PAYLOAD_BYTES"
+    bleed_total = 12 + len(bleed_hdrs) + len(bleed_payload) + 4
+    bleed_prelude = struct.pack(">II", bleed_total, len(bleed_hdrs))
+    bleed_pcrc = struct.pack(">I", wire.crc32_ieee(bleed_prelude))
+    bleed_body = bleed_prelude + bleed_pcrc + bleed_hdrs + bleed_payload
+    bleed_frame = bleed_body + struct.pack(">I", wire.crc32_ieee(bleed_body))
+    es_bleed_caught = False
+    try:
+        wire.eventstream_decode(bleed_frame)
+    except ValueError:
+        es_bleed_caught = True
+    ctx.assert_true(es_bleed_caught, "EventStream failed to reject header bleed past hend")
 
     # 6. Mixed-endian .NET Guid
     raw_guid = wire.dotnet_guid_encode("01020304-0506-0708-090a-0b0c0d0e0f10")
@@ -459,13 +731,14 @@ def _st_wire_codecs(ctx: TestContext) -> None:
     ctx.assert_eq(wire.kms_canonical_aad(None), b"", "KMS empty AAD")
     ctx.assert_eq(wire.kms_canonical_aad({"z": "1", "a": "2"}), b'{"a":"2","z":"1"}', "KMS canonical AAD")
 
-    # 10. Azure OpenAI SSE parser
+    # 10. Azure OpenAI SSE parser (including standalone CR per WHATWG §9.2.6)
     sse_raw = ': keepalive\n\ndata: {"id":"1","choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n'
     sse_events, sse_done = wire.parse_sse_stream(sse_raw)
     ctx.assert_eq(len(sse_events), 1, "SSE event count")
     ctx.assert_true(sse_done, "SSE [DONE] sentinel")
+    ctx.assert_eq(wire.parse_sse_stream('data: {"a":1}\r\rdata: [DONE]\r\r'), ([{"a": 1}], True), "SSE standalone CR")
 
-    # 11. Azure OData $batch encode + decode
+    # 11. Azure OData $batch encode + decode (including extra parameters before boundary=)
     ct, batch_body = wire.odata_batch_encode(
         [{"method": "POST", "url": "http://127.0.0.1:8082/t", "body": {"PartitionKey": "p", "RowKey": "r"}}]
     )
@@ -473,7 +746,7 @@ def _st_wire_codecs(ctx: TestContext) -> None:
     ctx.assert_in(b"Content-Type: application/http", batch_body, "OData batch inner part")
     mock_resp = (
         b"--batchresp\r\n"
-        b"Content-Type: multipart/mixed; boundary=csresp\r\n\r\n"
+        b"Content-Type: multipart/mixed; charset=utf-8; boundary=csresp\r\n\r\n"
         b"--csresp\r\n"
         b"Content-Type: application/http\r\n\r\n"
         b"HTTP/1.1 201 Created\r\nETag: W/\"1\"\r\n\r\n{\"PartitionKey\":\"p\"}\r\n"
@@ -491,6 +764,56 @@ def _st_wire_codecs(ctx: TestContext) -> None:
     dec_frame = wire.amqp_decode_frame(frame)
     ctx.assert_eq(dec_frame["descriptor"], 0x10, "AMQP open descriptor")
     ctx.assert_eq(dec_frame["fields"][0], "container-e2e", "AMQP open container-id")
+
+    # AMQP negative int round-trip, attach, TRANSFER + message sections, array8, uuid & bounds checks ([MED-4] + OASIS)
+    neg_vals = [-1, -128, -50000, -(1 << 40)]
+    neg_dec = wire.amqp_decode_frame(wire.amqp_encode_frame(0x10, neg_vals, channel=0))
+    ctx.assert_eq(neg_dec["fields"], neg_vals, "AMQP negative ints round-trip")
+
+    att_frame = wire.amqp_encode_frame(
+        0x12,
+        ["rx-1", 0, True, ("ubyte", 0), ("ubyte", 1), ("described", 0x28, ["orders"]), ("described", 0x29, [])],
+        channel=0,
+    )
+    att_dec = wire.amqp_decode_frame(att_frame)
+    ctx.assert_eq(att_dec["descriptor"], 0x12, "AMQP attach descriptor")
+    ctx.assert_eq(att_dec["fields"][3], 0, "AMQP attach snd-settle-mode ubyte")
+    ctx.assert_eq(att_dec["fields"][4], 1, "AMQP attach rcv-settle-mode ubyte")
+    ctx.assert_eq(att_dec["fields"][5], ("described", 0x28, ["orders"]), "AMQP attach source")
+    ctx.assert_eq(att_dec["fields"][6], ("described", 0x29, []), "AMQP attach target")
+
+    tag_bytes = wire.dotnet_guid_encode("12345678-9abc-def0-1234-56789abcdef0")
+    ann_sec = wire._amqp_encode_value(("described", 0x72, {("symbol", "x-opt-sequence-number"): ("long", 42)}))
+    xfer_frame = wire.amqp_encode_frame(0x14, [0, 0, tag_bytes, 0, False], channel=0, payload=ann_sec)
+    xfer_dec = wire.amqp_decode_frame(xfer_frame)
+    ctx.assert_eq(xfer_dec["fields"][2], tag_bytes, "AMQP TRANSFER 16-byte .NET Guid delivery-tag")
+    sections = wire.amqp_decode_message_sections(xfer_dec["payload"])
+    ctx.assert_eq(sections[0x72]["x-opt-sequence-number"], 42, "AMQP TRANSFER message-annotations seq")
+
+    # AMQP array8 of symbols (offered-capabilities) & uuid (0x98)
+    cap_sym = b"\x04cap1\x04cap2"
+    arr8_buf = bytes([0xE0, 1 + 1 + len(cap_sym), 2, 0xA3]) + cap_sym
+    ctx.assert_eq(wire._amqp_decode_value(arr8_buf, 0), (["cap1", "cap2"], len(arr8_buf)), "AMQP array8 symbols")
+    uuid_raw = bytes(range(16))
+    ctx.assert_eq(wire._amqp_decode_value(b"\x98" + uuid_raw, 0), (uuid_raw, 17), "AMQP uuid 0x98")
+
+    # Truncated AMQP frames/values MUST raise ValueError (never silently truncate or leak IndexError/struct.error)
+    bad_vbin_body = b"\x00\x53\x10\xc0\x06\x01\xa0\x10abc"
+    bad_vbin_frame = struct.pack(">IBBH", 8 + len(bad_vbin_body), 2, 0, 0) + bad_vbin_body
+    for bad_label, fn in (
+        ("truncated vbin8 frame", lambda: wire.amqp_decode_frame(bad_vbin_frame)),
+        ("invalid doff<2 frame", lambda: wire.amqp_decode_frame(struct.pack(">IBBH", 8, 1, 0, 0))),
+        ("truncated uint32", lambda: wire._amqp_decode_value(b"\x70\x00\x01", 0)),
+        ("truncated str8", lambda: wire._amqp_decode_value(b"\xa1\x05hi", 0)),
+        ("odd map8 count", lambda: wire._amqp_decode_value(b"\xc1\x02\x01\x40", 0)),
+    ):
+        caught = False
+        try:
+            fn()
+        except ValueError:
+            caught = True
+        ctx.assert_true(caught, f"AMQP decoder failed to raise ValueError on {bad_label}")
+
     ctx.assert_eq(
         wire.ws_accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
         "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=",
@@ -564,6 +887,19 @@ def _st_loopback_contract(ctx: TestContext) -> None:
                             self.connection.sendall(wire.ws_encode_frame(wire.AMQP_PROTO_HEADER, opcode=0x02, masked=False))
                     except Exception:
                         pass
+                return
+            if self.path == "/$servicebus/websocket-coalesced":
+                ws_key = self.headers.get("Sec-WebSocket-Key", "")
+                accept = wire.ws_accept_key(ws_key)
+                resp = (
+                    "HTTP/1.1 101 Switching Protocols\r\n"
+                    "Upgrade: websocket\r\n"
+                    "Connection: Upgrade\r\n"
+                    f"Sec-WebSocket-Accept: {accept}\r\n"
+                    f"Sec-WebSocket-Protocol: {wire.AMQP_WS_SUBPROTOCOL}\r\n\r\n"
+                ).encode("ascii")
+                # Coalesce 101 upgrade headers + first WS frame in a single TCP sendall ([HIGH-3])
+                self.connection.sendall(resp + wire.ws_encode_frame(wire.AMQP_PROTO_HEADER, opcode=0x02, masked=False))
                 return
             self._send(404, {"Content-Type": "text/plain"}, b"not found")
 
@@ -692,6 +1028,17 @@ def _st_loopback_contract(ctx: TestContext) -> None:
             finally:
                 sock.close()
 
+        def tc_ws_coalesced(c: TestContext) -> None:
+            sock, status, hdrs = c.ws_handshake(c.url("azure-servicebus-queues", "/$servicebus/websocket-coalesced"))
+            try:
+                c.assert_eq(status, 101, "Coalesced WS upgrade status")
+                c.assert_eq(hdrs.get("sec-websocket-protocol"), wire.AMQP_WS_SUBPROTOCOL, "Coalesced WS subprotocol")
+                op, data = wire.ws_decode_frame(sock)
+                c.assert_eq(op, 0x02, "Coalesced WS binary opcode")
+                c.assert_eq(data, wire.AMQP_PROTO_HEADER, "Coalesced AMQP protocol header preserved")
+            finally:
+                sock.close()
+
         happy_cases = [
             TestCase("ST-LB-1", 1, "ST", "aws-dynamodb", "health", "health", tc_health),
             TestCase("ST-LB-2", 1, "ST", "aws-dynamodb", "metrics", "metrics", tc_metrics),
@@ -699,6 +1046,7 @@ def _st_loopback_contract(ctx: TestContext) -> None:
             TestCase("ST-LB-4", 1, "ST", "aws-dynamodb", "ddb-err", "ddb-err", tc_ddb_err),
             TestCase("ST-LB-5", 1, "ST", "azure-blob-storage", "azure-put", "azure", tc_azure_put),
             TestCase("ST-LB-6", 1, "ST", "azure-servicebus-queues", "ws-amqp", "ws", tc_ws_amqp),
+            TestCase("ST-LB-7", 1, "ST", "azure-servicebus-queues", "ws-coalesced", "ws-coalesced", tc_ws_coalesced),
         ]
         happy_results = Runner(happy_cases, local_ctx).run(happy_cases)
         for res in happy_results:
@@ -768,8 +1116,48 @@ def _st_cli_and_report(ctx: TestContext) -> None:
     r_bad_timeout = ctx.run_cmd([sys.executable, runner_script, "--list", "--timeout", "0"])
     ctx.assert_exit_code(r_bad_timeout, 2, "--timeout 0")
 
-    # 6. JSON report writer schema check
+    # 6. Closed-port real --tier run exits 1 and writes valid e2e.report.v1 JSON report
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as closed_sock:
+        closed_sock.bind(("127.0.0.1", 0))
+        closed_port = closed_sock.getsockname()[1]
+
     with tempfile.TemporaryDirectory(prefix="e2e-selftest-report-") as tmp:
+        fail_report_path = Path(tmp) / "fail-report.json"
+        closed_url = f"http://127.0.0.1:{closed_port}"
+        r_fail = ctx.run_cmd(
+            [
+                sys.executable,
+                runner_script,
+                "--tier",
+                "1",
+                "--feature",
+                "F13",
+                "--timeout",
+                "1.0",
+                "--json-report",
+                str(fail_report_path),
+            ],
+            env={
+                "AWS_ENDPOINT_URL_DYNAMODB": closed_url,
+                "AWS_ENDPOINT_URL_DYNAMODB_STREAMS": closed_url,
+            },
+            timeout=max(ctx.timeout, 15.0),
+        )
+        ctx.assert_exit_code(r_fail, 1, "CLI closed-port F13 run must exit 1")
+        fail_parsed = json.loads(fail_report_path.read_text(encoding="utf-8"))
+        ctx.assert_eq(fail_parsed["schemaVersion"], "e2e.report.v1", "fail report schemaVersion")
+        ctx.assert_eq(fail_parsed["mode"], "e2e", "fail report mode")
+        ctx.assert_json_keys(
+            fail_parsed,
+            ("schemaVersion", "mode", "timestampUtc", "repoRoot", "summary", "results"),
+            "fail report top-level",
+        )
+        ctx.assert_eq(fail_parsed["summary"]["total"], 5, "closed-port F13 T1 total")
+        ctx.assert_eq(fail_parsed["summary"]["passed"], 0, "closed-port F13 T1 passed")
+        ctx.assert_eq(fail_parsed["summary"]["failed"], 5, "closed-port F13 T1 failed")
+        ctx.assert_eq(fail_parsed["summary"]["errored"], 0, "closed-port F13 T1 errored")
+
+        # 7. Direct self-test report writer schema check
         report_path = Path(tmp) / "report.json"
         sample_res = [TestResult("ST-SAMPLE", 1, "F01", "bridgecore", "sample", "PASS", 1.2)]
         Runner([], ctx).write_json_report(report_path, sample_res, mode="self-test")
@@ -784,11 +1172,11 @@ def _st_cli_and_report(ctx: TestContext) -> None:
 def run_selftest(ctx: TestContext) -> list[TestResult]:
     """Execute all harness self-test groups and return structured ``TestResult``s."""
     cases = [
-        TestCase("ST-01-CATALOG", 1, "SELF", "e2e-harness", "Catalog completeness & schema hygiene (F01-F16)", "Verify >=5 T1 & >=5 T2 per feature, unique IDs, valid slugs.", _st_catalog),
+        TestCase("ST-01-CATALOG", 1, "SELF", "e2e-harness", "Catalog completeness & schema hygiene (F01-F16)", "Verify >=5 T1 & >=5 T2 per feature, unique IDs, valid slugs, static AST arity.", _st_catalog),
         TestCase("ST-02-GOLDEN-AWS", 1, "SELF", "e2e-harness", "31 live AWS golden wire vectors parity", "Validate all 31 live AWS probes & S3 CRC32 math.", _st_golden_aws),
         TestCase("ST-03-GOLDEN-AZURE", 1, "SELF", "e2e-harness", "8 live Azure golden wire vectors parity", "Validate all 8 live Azure probes & CRC64/MD5 math.", _st_golden_azure),
-        TestCase("ST-04-WIRE-CODECS", 1, "SELF", "e2e-harness", "Pure-Python wire.py codec known-answer & tamper checks", "Verify CRC32/32C/64, SigV4, aws-chunked, CBOR, EventStream, Guid, SQS MD5, EB, KMS, SSE, OData, AMQP/WS.", _st_wire_codecs),
+        TestCase("ST-04-WIRE-CODECS", 1, "SELF", "e2e-harness", "Pure-Python wire.py codec known-answer & tamper checks", "Verify CRC32/32C/64, SigV4, aws-chunked, Azure UDK SAS, CBOR, EventStream, Guid, SQS MD5, EB, KMS, SSE, OData, AMQP/WS.", _st_wire_codecs),
         TestCase("ST-05-LOOPBACK", 1, "SELF", "e2e-harness", "Loopback HTTP + WebSocket contract dry-run (PASS & FAIL)", "Verify real socket assertions pass on valid wire responses and fail on injected faults.", _st_loopback_contract),
-        TestCase("ST-06-CLI-REPORT", 1, "SELF", "e2e-harness", "CLI exit codes (0/2) & JSON report schema", "Verify run_e2e.py CLI flag handling, exit codes, and report output.", _st_cli_and_report),
+        TestCase("ST-06-CLI-REPORT", 1, "SELF", "e2e-harness", "CLI exit codes (0/1/2) & JSON report schema", "Verify run_e2e.py CLI flag handling, exit codes, and report output.", _st_cli_and_report),
     ]
     return Runner(cases, ctx).run(cases)

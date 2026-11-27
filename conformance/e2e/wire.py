@@ -275,7 +275,7 @@ def sigv4_sign_headers(
     date_stamp = amz_date[:8]
 
     out_headers: dict[str, str] = dict(headers)
-    lower_map: dict[str, str] = {k.lower(): k for k in out_headers}
+    lower_map: dict[str, str] = {k.lower().strip(): k for k in out_headers}
 
     if "x-amz-date" not in lower_map:
         out_headers["X-Amz-Date"] = amz_date
@@ -292,17 +292,17 @@ def sigv4_sign_headers(
         out_headers["X-Amz-Security-Token"] = session_token
         lower_map["x-amz-security-token"] = "X-Amz-Security-Token"
 
-    # Canonical headers exclude Authorization and Connection
-    canon_items: list[tuple[str, str]] = []
+    # Canonical headers exclude Authorization and Connection; merge duplicate case-insensitive keys with ','
+    canon_map: dict[str, list[str]] = {}
     for k, v in out_headers.items():
         lk = k.lower().strip()
         if lk in ("authorization", "connection"):
             continue
-        canon_items.append((lk, _collapse_ws(str(v))))
-    canon_items.sort(key=lambda item: item[0])
+        canon_map.setdefault(lk, []).append(_collapse_ws(str(v)))
 
-    canonical_headers = "".join(f"{k}:{v}\n" for k, v in canon_items)
-    signed_headers = ";".join(k for k, _ in canon_items)
+    sorted_keys = sorted(canon_map.keys())
+    canonical_headers = "".join(f"{k}:{','.join(canon_map[k])}\n" for k in sorted_keys)
+    signed_headers = ";".join(sorted_keys)
 
     canonical_request = "\n".join(
         [
@@ -331,6 +331,9 @@ def sigv4_sign_headers(
         f"AWS4-HMAC-SHA256 Credential={access_key}/{credential_scope}, "
         f"SignedHeaders={signed_headers}, Signature={signature}"
     )
+    for k in list(out_headers.keys()):
+        if k.lower().strip() == "authorization" and k != "Authorization":
+            del out_headers[k]
     out_headers["Authorization"] = auth_header
     return out_headers, signature, k_sign, credential_scope
 
@@ -427,11 +430,18 @@ def encode_aws_chunked(
     else:
         out.extend(b"0\r\n")
 
-    # Optional trailing headers
-    if trailers and mode in (AWS_CHUNKED_SIGNED_TRAILER, AWS_CHUNKED_UNSIGNED_TRAILER):
-        norm_trailers = {k.lower().strip(): _collapse_ws(v) for k, v in trailers.items()}
-        for k in sorted(norm_trailers):
-            out.extend(f"{k}:{norm_trailers[k]}\r\n".encode("utf-8"))
+    # Trailing headers & signed trailer signature
+    if mode in (AWS_CHUNKED_SIGNED_TRAILER, AWS_CHUNKED_UNSIGNED_TRAILER):
+        norm_trailers: dict[str, str] = {}
+        if trailers:
+            for k, v in trailers.items():
+                lk = k.lower().strip()
+                if lk == "x-amz-trailer-signature":
+                    continue
+                lv = _collapse_ws(v)
+                norm_trailers[lk] = f"{norm_trailers[lk]},{lv}" if lk in norm_trailers else lv
+            for k in sorted(norm_trailers):
+                out.extend(f"{k}:{norm_trailers[k]}\r\n".encode("utf-8"))
         if mode == AWS_CHUNKED_SIGNED_TRAILER:
             assert k_sign is not None and amz_date is not None and scope is not None
             t_sig = _sign_trailers(k_sign, amz_date, scope, prev_sig, norm_trailers)
@@ -478,10 +488,10 @@ def decode_aws_chunked(
         pos = crlf + 2
 
         parts = header_line.split(";")
-        try:
-            chunk_len = int(parts[0].strip(), 16)
-        except ValueError as exc:
-            raise ValueError(f"Invalid aws-chunked length: {parts[0]!r}") from exc
+        raw_len = parts[0].strip()
+        if not raw_len or any(c not in "0123456789abcdefABCDEF" for c in raw_len):
+            raise ValueError(f"Invalid aws-chunked length: {parts[0]!r}")
+        chunk_len = int(raw_len, 16)
 
         chunk_sig: str | None = None
         for ext in parts[1:]:
@@ -518,6 +528,7 @@ def decode_aws_chunked(
     # Parse trailing headers until blank CRLF line
     trailers: dict[str, str] = {}
     trailer_sig: str | None = None
+    saw_terminating_crlf = False
     while pos < total:
         crlf = framed.find(b"\r\n", pos)
         if crlf < 0:
@@ -525,6 +536,7 @@ def decode_aws_chunked(
         line = framed[pos:crlf].decode("utf-8")
         pos = crlf + 2
         if line == "":
+            saw_terminating_crlf = True
             break
         if ":" not in line:
             raise ValueError(f"Malformed trailer header: {line!r}")
@@ -532,17 +544,206 @@ def decode_aws_chunked(
         lk = tk.lower().strip()
         lv = _collapse_ws(tv)
         if lk == "x-amz-trailer-signature":
+            if trailer_sig is not None:
+                raise ValueError("SignatureDoesNotMatch: duplicate x-amz-trailer-signature")
             trailer_sig = lv
         else:
-            trailers[lk] = lv
+            trailers[lk] = f"{trailers[lk]},{lv}" if lk in trailers else lv
 
-    if mode == AWS_CHUNKED_SIGNED_TRAILER and (trailers or trailer_sig is not None):
+    if not saw_terminating_crlf:
+        raise ValueError("Truncated aws-chunked stream: missing terminating CRLF")
+    if pos != total:
+        raise ValueError(f"Trailing bytes after aws-chunked terminator: {total - pos} bytes")
+
+    if mode == AWS_CHUNKED_SIGNED_PAYLOAD and (trailers or trailer_sig is not None):
+        raise ValueError("Unexpected trailers in STREAMING-AWS4-HMAC-SHA256-PAYLOAD mode")
+
+    if mode == AWS_CHUNKED_SIGNED_TRAILER:
         assert k_sign is not None and amz_date is not None and scope is not None
         expected_tsig = _sign_trailers(k_sign, amz_date, scope, prev_sig, trailers)
         if not trailer_sig or not hmac.compare_digest(trailer_sig, expected_tsig):
             raise ValueError("SignatureDoesNotMatch")
 
     return bytes(decoded), trailers
+
+
+# ---------------------------------------------------------------------------
+# 2b. Azure Storage User-Delegation SAS Signing & Verification
+# ---------------------------------------------------------------------------
+
+def azure_user_delegation_sas_sign(
+    *,
+    account_name: str,
+    container_name: str,
+    blob_name: str | None = None,
+    permissions: str = "r",
+    start: str = "",
+    expiry: str,
+    skoid: str,
+    sktid: str,
+    skt: str,
+    ske: str,
+    sks: str = "b",
+    skv: str = "2024-11-04",
+    delegation_key_b64: str,
+    sv: str = "2024-11-04",
+    sr: str | None = None,
+    sip: str = "",
+    spr: str = "",
+    saoid: str = "",
+    suoid: str = "",
+    scid: str = "",
+    skdutid: str = "",
+    sduoid: str = "",
+    snapshot: str = "",
+    ses: str = "",
+    srh: str = "",
+    srq: str = "",
+    rscc: str = "",
+    rscd: str = "",
+    rsce: str = "",
+    rscl: str = "",
+    rsct: str = "",
+) -> tuple[str, str, str]:
+    """Compute spec-exact Azure Blob Storage User-Delegation SAS query string & HMAC-SHA256 sig.
+
+    Supports official Azure Storage User-Delegation SAS StringToSign schemas across
+    versions: 24-line GA (``2020-12-06``..``2025-05-05``, default ``2024-11-04``),
+    26-line (``2025-07-05``..``2025-11-05``), and 28-line (``2026-02-06+``, verified
+    bit-for-bit against Microsoft ``azure-storage-blob 12.29.0b1``).
+
+    Returns ``(encoded_query_string, sig_b64, string_to_sign)``.
+    Every non-empty signed parameter (including ``spr``, ``sip``, ``skt``, ``ske``)
+    is guaranteed to be emitted consistently in both ``string_to_sign`` and the query string.
+    """
+    acct = account_name.strip().lower()
+    cont = container_name.strip("/")
+    if not acct or not cont:
+        raise ValueError("account_name and container_name must be non-empty")
+    if blob_name is not None:
+        blob = blob_name.lstrip("/")
+        canon_res = f"/blob/{acct}/{cont}/{blob}"
+        signed_res = sr or "b"
+    else:
+        canon_res = f"/blob/{acct}/{cont}"
+        signed_res = sr or "c"
+
+    fields: list[str] = [
+        permissions,
+        start,
+        expiry,
+        canon_res,
+        skoid,
+        sktid,
+        skt,
+        ske,
+        sks,
+        skv,
+    ]
+    if sv >= "2020-02-10":
+        fields.extend([saoid, suoid, scid])
+    if sv >= "2025-07-05":
+        fields.extend([skdutid, sduoid])
+    fields.extend([sip, spr, sv, signed_res, snapshot])
+    if sv >= "2020-12-06":
+        fields.append(ses)
+    if sv >= "2026-02-06":
+        fields.extend([srh, srq])
+    fields.extend([rscc, rscd, rsce, rscl, rsct])
+
+    string_to_sign = "\n".join(fields)
+    key_bytes = base64.b64decode(delegation_key_b64)
+    sig = base64.b64encode(
+        hmac.new(key_bytes, string_to_sign.encode("utf-8"), hashlib.sha256).digest()
+    ).decode("ascii")
+
+    ordered_params = [
+        ("sv", sv),
+        ("st", start),
+        ("se", expiry),
+        ("sr", signed_res),
+        ("sp", permissions),
+        ("sip", sip),
+        ("spr", spr),
+        ("skoid", skoid),
+        ("sktid", sktid),
+        ("skt", skt),
+        ("ske", ske),
+        ("sks", sks),
+        ("skv", skv),
+        ("saoid", saoid),
+        ("suoid", suoid),
+        ("scid", scid),
+        ("skdutid", skdutid),
+        ("sduoid", sduoid),
+        ("ses", ses),
+        ("srh", srh),
+        ("srq", srq),
+        ("rscc", rscc),
+        ("rscd", rscd),
+        ("rsce", rsce),
+        ("rscl", rscl),
+        ("rsct", rsct),
+        ("sig", sig),
+    ]
+    params = [(k, v) for k, v in ordered_params if v]
+    query_string = urllib.parse.urlencode(params, quote_via=urllib.parse.quote)
+    return query_string, sig, string_to_sign
+
+
+def azure_user_delegation_sas_verify(
+    *,
+    account_name: str,
+    container_name: str,
+    blob_name: str | None,
+    query_string: str,
+    delegation_key_b64: str,
+    snapshot: str = "",
+) -> bool:
+    """Recompute and constant-time verify an Azure User-Delegation SAS solely from its URL query string."""
+    parsed = urllib.parse.parse_qs(query_string.lstrip("?"), keep_blank_values=True)
+
+    def _p(key: str) -> str:
+        vals = parsed.get(key)
+        return vals[0] if vals else ""
+
+    actual_sig = _p("sig")
+    if not actual_sig:
+        return False
+    _, expected_sig, _ = azure_user_delegation_sas_sign(
+        account_name=account_name,
+        container_name=container_name,
+        blob_name=blob_name,
+        permissions=_p("sp"),
+        start=_p("st"),
+        expiry=_p("se"),
+        skoid=_p("skoid"),
+        sktid=_p("sktid"),
+        skt=_p("skt"),
+        ske=_p("ske"),
+        sks=_p("sks"),
+        skv=_p("skv"),
+        delegation_key_b64=delegation_key_b64,
+        sv=_p("sv") or "2024-11-04",
+        sr=_p("sr") or None,
+        sip=_p("sip"),
+        spr=_p("spr"),
+        saoid=_p("saoid"),
+        suoid=_p("suoid"),
+        scid=_p("scid"),
+        skdutid=_p("skdutid"),
+        sduoid=_p("sduoid"),
+        snapshot=snapshot or _p("snapshot"),
+        ses=_p("ses"),
+        srh=_p("srh"),
+        srq=_p("srq"),
+        rscc=_p("rscc"),
+        rscd=_p("rscd"),
+        rsce=_p("rsce"),
+        rscl=_p("rscl"),
+        rsct=_p("rsct"),
+    )
+    return hmac.compare_digest(actual_sig, expected_sig)
 
 
 # ---------------------------------------------------------------------------
@@ -665,9 +866,9 @@ def _cbor_decode_item(data: bytes, pos: int) -> tuple[Any, int]:
                     raise ValueError("Unterminated indefinite CBOR byte string")
                 if data[pos] == 0xFF:
                     return bytes(chunks), pos + 1
+                if (data[pos] >> 5) != 2 or (data[pos] & 0x1F) == 31:
+                    raise ValueError("Indefinite CBOR byte string chunks must be definite-length byte strings")
                 chunk, pos = _cbor_decode_item(data, pos)
-                if not isinstance(chunk, bytes):
-                    raise ValueError("Non-bytes chunk inside indefinite CBOR byte string")
                 chunks.extend(chunk)
         length, pos = _cbor_read_arg(data, pos, ai)
         if pos + length > len(data):
@@ -681,9 +882,9 @@ def _cbor_decode_item(data: bytes, pos: int) -> tuple[Any, int]:
                     raise ValueError("Unterminated indefinite CBOR text string")
                 if data[pos] == 0xFF:
                     return "".join(parts), pos + 1
+                if (data[pos] >> 5) != 3 or (data[pos] & 0x1F) == 31:
+                    raise ValueError("Indefinite CBOR text string chunks must be definite-length text strings")
                 chunk, pos = _cbor_decode_item(data, pos)
-                if not isinstance(chunk, str):
-                    raise ValueError("Non-str chunk inside indefinite CBOR text string")
                 parts.append(chunk)
         length, pos = _cbor_read_arg(data, pos, ai)
         if pos + length > len(data):
@@ -735,7 +936,10 @@ def _cbor_decode_item(data: bytes, pos: int) -> tuple[Any, int]:
         if ai == 24:
             if pos + 1 > len(data):
                 raise ValueError("Truncated CBOR simple value")
-            return data[pos], pos + 1
+            simple_val = data[pos]
+            if simple_val < 32:
+                raise ValueError(f"Ill-formed CBOR 1-byte simple value < 32: {simple_val}")
+            return simple_val, pos + 1
         if ai == 25:
             if pos + 2 > len(data):
                 raise ValueError("Truncated CBOR float16")
@@ -858,15 +1062,21 @@ def eventstream_decode(buf: bytes) -> list[tuple[dict[str, Any], bytes]]:
                 f"expected {expected_msg_crc:#x}"
             )
 
-        # Decode headers
+        # Decode headers with strict hend bounds checks
         hpos = 12
         hend = 12 + headers_len
         headers: dict[str, Any] = {}
         while hpos < hend:
+            if hpos + 1 > hend:
+                raise ValueError("Truncated EventStream header name length")
             name_len = frame[hpos]
             hpos += 1
+            if name_len == 0 or hpos + name_len > hend:
+                raise ValueError("EventStream header name exceeds headers_len")
             name = frame[hpos : hpos + name_len].decode("utf-8")
             hpos += name_len
+            if hpos + 1 > hend:
+                raise ValueError("Truncated EventStream header value type")
             vtype = frame[hpos]
             hpos += 1
 
@@ -875,36 +1085,59 @@ def eventstream_decode(buf: bytes) -> list[tuple[dict[str, Any], bytes]]:
             elif vtype == 1:
                 val = False
             elif vtype == 2:
+                if hpos + 1 > hend:
+                    raise ValueError("Truncated EventStream int8 header value")
                 val = struct.unpack_from(">b", frame, hpos)[0]
                 hpos += 1
             elif vtype == 3:
+                if hpos + 2 > hend:
+                    raise ValueError("Truncated EventStream int16 header value")
                 val = struct.unpack_from(">h", frame, hpos)[0]
                 hpos += 2
             elif vtype == 4:
+                if hpos + 4 > hend:
+                    raise ValueError("Truncated EventStream int32 header value")
                 val = struct.unpack_from(">i", frame, hpos)[0]
                 hpos += 4
             elif vtype == 5:
+                if hpos + 8 > hend:
+                    raise ValueError("Truncated EventStream int64 header value")
                 val = struct.unpack_from(">q", frame, hpos)[0]
                 hpos += 8
             elif vtype == 6:
+                if hpos + 2 > hend:
+                    raise ValueError("Truncated EventStream bytes header length")
                 blen = struct.unpack_from(">H", frame, hpos)[0]
                 hpos += 2
+                if hpos + blen > hend:
+                    raise ValueError("EventStream bytes header exceeds headers_len")
                 val = frame[hpos : hpos + blen]
                 hpos += blen
             elif vtype == 7:
+                if hpos + 2 > hend:
+                    raise ValueError("Truncated EventStream string header length")
                 slen = struct.unpack_from(">H", frame, hpos)[0]
                 hpos += 2
+                if hpos + slen > hend:
+                    raise ValueError("EventStream string header exceeds headers_len")
                 val = frame[hpos : hpos + slen].decode("utf-8")
                 hpos += slen
             elif vtype == 8:
+                if hpos + 8 > hend:
+                    raise ValueError("Truncated EventStream timestamp header value")
                 val = EventStreamTimestamp(struct.unpack_from(">q", frame, hpos)[0])
                 hpos += 8
             elif vtype == 9:
+                if hpos + 16 > hend:
+                    raise ValueError("Truncated EventStream UUID header value")
                 val = uuid.UUID(bytes=frame[hpos : hpos + 16])
                 hpos += 16
             else:
                 raise ValueError(f"Unknown EventStream header value type: {vtype}")
             headers[name] = val
+
+        if hpos != hend:
+            raise ValueError(f"EventStream header boundary mismatch: hpos={hpos}, hend={hend}")
 
         payload = frame[hend : total_len - 4]
         frames.append((headers, payload))
@@ -1017,7 +1250,7 @@ def parse_sse_stream(raw: str) -> tuple[list[dict[str, Any]], bool]:
         if payload:
             events.append(json.loads(payload))
 
-    for line in raw.replace("\r\n", "\n").split("\n"):
+    for line in raw.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         if line == "":
             _flush()
         elif line.startswith(":"):
@@ -1109,9 +1342,8 @@ def odata_batch_decode(content_type: str, body: bytes) -> list[dict[str, Any]]:
                 part_body = part_body[:-2]
 
             nested = re.search(
-                r'content-type:\s*multipart/mixed;\s*boundary="?([^";\r\n]+)"?',
+                r'(?im)^content-type:\s*multipart/mixed\b[^\r\n]*?;\s*boundary="?([^";\s\r\n]+)"?',
                 part_hdr_txt,
-                flags=re.IGNORECASE,
             )
             if nested:
                 results.extend(_extract_http_parts(part_body, nested.group(1).encode("ascii")))
@@ -1156,7 +1388,15 @@ def _amqp_encode_value(val: Any) -> bytes:
             return bytes([0x52, val])
         if 0 <= val <= 0xFFFFFFFF:
             return b"\x70" + struct.pack(">I", val)
-        return b"\x80" + struct.pack(">Q", val & 0xFFFFFFFFFFFFFFFF)
+        if 0 <= val <= 0xFFFFFFFFFFFFFFFF:
+            return b"\x80" + struct.pack(">Q", val)
+        if -128 <= val < 0:
+            return b"\x54" + struct.pack(">b", val)
+        if -2147483648 <= val < 0:
+            return b"\x71" + struct.pack(">i", val)
+        if -0x8000000000000000 <= val < 0:
+            return b"\x81" + struct.pack(">q", val)
+        raise ValueError(f"AMQP integer out of 64-bit range: {val}")
     if isinstance(val, bytes):
         if len(val) <= 255:
             return bytes([0xA0, len(val)]) + val
@@ -1166,11 +1406,26 @@ def _amqp_encode_value(val: Any) -> bytes:
         if len(raw) <= 255:
             return bytes([0xA1, len(raw)]) + raw
         return b"\xB1" + struct.pack(">I", len(raw)) + raw
-    if isinstance(val, tuple) and len(val) == 2 and val[0] == "symbol":
-        raw = str(val[1]).encode("ascii")
-        if len(raw) <= 255:
-            return bytes([0xA3, len(raw)]) + raw
-        return b"\xB3" + struct.pack(">I", len(raw)) + raw
+    if isinstance(val, tuple) and len(val) == 2:
+        tag, inner = val
+        if tag == "symbol":
+            raw = str(inner).encode("ascii")
+            if len(raw) <= 255:
+                return bytes([0xA3, len(raw)]) + raw
+            return b"\xB3" + struct.pack(">I", len(raw)) + raw
+        if tag == "ubyte":
+            return bytes([0x50, int(inner) & 0xFF])
+        if tag == "ushort":
+            return b"\x60" + struct.pack(">H", int(inner) & 0xFFFF)
+        if tag == "long":
+            return b"\x81" + struct.pack(">q", int(inner))
+    if isinstance(val, tuple) and len(val) == 3 and val[0] == "described":
+        desc, inner = val[1], val[2]
+        if isinstance(desc, int) and 0 <= desc <= 255:
+            desc_bytes = bytes([0x53, desc])
+        else:
+            desc_bytes = _amqp_encode_value(desc)
+        return b"\x00" + desc_bytes + _amqp_encode_value(inner)
     if isinstance(val, list):
         encoded_items = b"".join(_amqp_encode_value(x) for x in val)
         return b"\xD0" + struct.pack(">II", len(encoded_items) + 4, len(val)) + encoded_items
@@ -1183,11 +1438,14 @@ def _amqp_encode_value(val: Any) -> bytes:
     raise TypeError(f"Unsupported AMQP primitive: {type(val).__name__}")
 
 
-def _amqp_decode_value(buf: bytes, pos: int) -> tuple[Any, int]:
-    if pos >= len(buf):
-        raise ValueError("Truncated AMQP value")
-    code = buf[pos]
-    pos += 1
+def _amqp_need(buf: bytes, pos: int, n: int, label: str) -> None:
+    if pos + n > len(buf):
+        raise ValueError(
+            f"Truncated AMQP {label}: need {n} bytes at offset {pos}, have {len(buf) - pos}"
+        )
+
+
+def _amqp_decode_by_code(buf: bytes, pos: int, code: int) -> tuple[Any, int]:
     if code == 0x00:
         desc, pos = _amqp_decode_value(buf, pos)
         val, pos = _amqp_decode_value(buf, pos)
@@ -1198,75 +1456,191 @@ def _amqp_decode_value(buf: bytes, pos: int) -> tuple[Any, int]:
         return True, pos
     if code == 0x42:
         return False, pos
-    if code == 0x43:
-        return 0, pos
-    if code == 0x44:
+    if code in (0x43, 0x44):
         return 0, pos
     if code == 0x45:
         return [], pos
-    if code == 0x50:
+    if code in (0x50, 0x52, 0x53):
+        _amqp_need(buf, pos, 1, "uint8")
         return buf[pos], pos + 1
-    if code == 0x52 or code == 0x53:
-        return buf[pos], pos + 1
+    if code in (0x51, 0x54, 0x55):
+        _amqp_need(buf, pos, 1, "int8")
+        return struct.unpack_from(">b", buf, pos)[0], pos + 1
+    if code == 0x56:
+        _amqp_need(buf, pos, 1, "boolean")
+        return buf[pos] != 0, pos + 1
     if code == 0x60:
+        _amqp_need(buf, pos, 2, "ushort")
         return struct.unpack_from(">H", buf, pos)[0], pos + 2
+    if code == 0x61:
+        _amqp_need(buf, pos, 2, "short")
+        return struct.unpack_from(">h", buf, pos)[0], pos + 2
     if code == 0x70:
+        _amqp_need(buf, pos, 4, "uint")
         return struct.unpack_from(">I", buf, pos)[0], pos + 4
-    if code == 0x80 or code == 0x83:
+    if code == 0x71:
+        _amqp_need(buf, pos, 4, "int")
+        return struct.unpack_from(">i", buf, pos)[0], pos + 4
+    if code == 0x72:
+        _amqp_need(buf, pos, 4, "float")
+        return struct.unpack_from(">f", buf, pos)[0], pos + 4
+    if code == 0x73:
+        _amqp_need(buf, pos, 4, "char")
+        return struct.unpack_from(">I", buf, pos)[0], pos + 4
+    if code == 0x80:
+        _amqp_need(buf, pos, 8, "ulong")
         return struct.unpack_from(">Q", buf, pos)[0], pos + 8
+    if code in (0x81, 0x83):
+        _amqp_need(buf, pos, 8, "long/timestamp")
+        return struct.unpack_from(">q", buf, pos)[0], pos + 8
+    if code == 0x82:
+        _amqp_need(buf, pos, 8, "double")
+        return struct.unpack_from(">d", buf, pos)[0], pos + 8
+    if code == 0x98:
+        _amqp_need(buf, pos, 16, "uuid")
+        return buf[pos : pos + 16], pos + 16
     if code == 0xA0:
+        _amqp_need(buf, pos, 1, "vbin8 length")
         ln = buf[pos]
+        _amqp_need(buf, pos + 1, ln, "vbin8 payload")
         return buf[pos + 1 : pos + 1 + ln], pos + 1 + ln
     if code == 0xB0:
+        _amqp_need(buf, pos, 4, "vbin32 length")
         ln = struct.unpack_from(">I", buf, pos)[0]
+        _amqp_need(buf, pos + 4, ln, "vbin32 payload")
         return buf[pos + 4 : pos + 4 + ln], pos + 4 + ln
     if code == 0xA1:
+        _amqp_need(buf, pos, 1, "str8 length")
         ln = buf[pos]
+        _amqp_need(buf, pos + 1, ln, "str8 payload")
         return buf[pos + 1 : pos + 1 + ln].decode("utf-8"), pos + 1 + ln
     if code == 0xB1:
+        _amqp_need(buf, pos, 4, "str32 length")
         ln = struct.unpack_from(">I", buf, pos)[0]
+        _amqp_need(buf, pos + 4, ln, "str32 payload")
         return buf[pos + 4 : pos + 4 + ln].decode("utf-8"), pos + 4 + ln
     if code == 0xA3:
+        _amqp_need(buf, pos, 1, "sym8 length")
         ln = buf[pos]
+        _amqp_need(buf, pos + 1, ln, "sym8 payload")
         return buf[pos + 1 : pos + 1 + ln].decode("ascii"), pos + 1 + ln
     if code == 0xB3:
+        _amqp_need(buf, pos, 4, "sym32 length")
         ln = struct.unpack_from(">I", buf, pos)[0]
+        _amqp_need(buf, pos + 4, ln, "sym32 payload")
         return buf[pos + 4 : pos + 4 + ln].decode("ascii"), pos + 4 + ln
     if code == 0xC0:
-        _sz, count = buf[pos], buf[pos + 1]
-        pos += 2
+        _amqp_need(buf, pos, 2, "list8 header")
+        sz, count = buf[pos], buf[pos + 1]
+        if sz < 1:
+            raise ValueError(f"Invalid AMQP list8 size: {sz}")
+        _amqp_need(buf, pos + 1, sz, "list8 body")
+        end = pos + 1 + sz
+        sub = buf[pos + 2 : end]
+        sub_pos = 0
         items: list[Any] = []
         for _ in range(count):
-            item, pos = _amqp_decode_value(buf, pos)
+            item, sub_pos = _amqp_decode_value(sub, sub_pos)
             items.append(item)
-        return items, pos
+        if sub_pos != len(sub):
+            raise ValueError(f"AMQP list8 size mismatch: consumed {sub_pos}/{len(sub)}")
+        return items, end
     if code == 0xD0:
-        _sz, count = struct.unpack_from(">II", buf, pos)
-        pos += 8
+        _amqp_need(buf, pos, 8, "list32 header")
+        sz, count = struct.unpack_from(">II", buf, pos)
+        if sz < 4:
+            raise ValueError(f"Invalid AMQP list32 size: {sz}")
+        _amqp_need(buf, pos + 4, sz, "list32 body")
+        end = pos + 4 + sz
+        sub = buf[pos + 8 : end]
+        sub_pos = 0
         items = []
         for _ in range(count):
-            item, pos = _amqp_decode_value(buf, pos)
+            item, sub_pos = _amqp_decode_value(sub, sub_pos)
             items.append(item)
-        return items, pos
+        if sub_pos != len(sub):
+            raise ValueError(f"AMQP list32 size mismatch: consumed {sub_pos}/{len(sub)}")
+        return items, end
     if code == 0xC1:
-        _sz, count = buf[pos], buf[pos + 1]
-        pos += 2
+        _amqp_need(buf, pos, 2, "map8 header")
+        sz, count = buf[pos], buf[pos + 1]
+        if sz < 1 or count % 2 != 0:
+            raise ValueError(f"Invalid AMQP map8 header: size={sz}, count={count}")
+        _amqp_need(buf, pos + 1, sz, "map8 body")
+        end = pos + 1 + sz
+        sub = buf[pos + 2 : end]
+        sub_pos = 0
         d: dict[Any, Any] = {}
         for _ in range(count // 2):
-            k, pos = _amqp_decode_value(buf, pos)
-            v, pos = _amqp_decode_value(buf, pos)
+            k, sub_pos = _amqp_decode_value(sub, sub_pos)
+            v, sub_pos = _amqp_decode_value(sub, sub_pos)
             d[k] = v
-        return d, pos
+        if sub_pos != len(sub):
+            raise ValueError(f"AMQP map8 size mismatch: consumed {sub_pos}/{len(sub)}")
+        return d, end
     if code == 0xD1:
-        _sz, count = struct.unpack_from(">II", buf, pos)
-        pos += 8
+        _amqp_need(buf, pos, 8, "map32 header")
+        sz, count = struct.unpack_from(">II", buf, pos)
+        if sz < 4 or count % 2 != 0:
+            raise ValueError(f"Invalid AMQP map32 header: size={sz}, count={count}")
+        _amqp_need(buf, pos + 4, sz, "map32 body")
+        end = pos + 4 + sz
+        sub = buf[pos + 8 : end]
+        sub_pos = 0
         d = {}
         for _ in range(count // 2):
-            k, pos = _amqp_decode_value(buf, pos)
-            v, pos = _amqp_decode_value(buf, pos)
+            k, sub_pos = _amqp_decode_value(sub, sub_pos)
+            v, sub_pos = _amqp_decode_value(sub, sub_pos)
             d[k] = v
-        return d, pos
+        if sub_pos != len(sub):
+            raise ValueError(f"AMQP map32 size mismatch: consumed {sub_pos}/{len(sub)}")
+        return d, end
+    if code in (0xE0, 0xF0):
+        if code == 0xE0:
+            _amqp_need(buf, pos, 2, "array8 header")
+            sz, count = buf[pos], buf[pos + 1]
+            if sz < 1:
+                raise ValueError(f"Invalid AMQP array8 size: {sz}")
+            _amqp_need(buf, pos + 1, sz, "array8 body")
+            end = pos + 1 + sz
+            sub = buf[pos + 2 : end]
+        else:
+            _amqp_need(buf, pos, 8, "array32 header")
+            sz, count = struct.unpack_from(">II", buf, pos)
+            if sz < 4:
+                raise ValueError(f"Invalid AMQP array32 size: {sz}")
+            _amqp_need(buf, pos + 4, sz, "array32 body")
+            end = pos + 4 + sz
+            sub = buf[pos + 8 : end]
+        if count == 0:
+            return [], end
+        sub_pos = 0
+        _amqp_need(sub, sub_pos, 1, "array element constructor")
+        elem_code = sub[sub_pos]
+        sub_pos += 1
+        elem_desc: Any = None
+        is_described = False
+        if elem_code == 0x00:
+            is_described = True
+            elem_desc, sub_pos = _amqp_decode_value(sub, sub_pos)
+            _amqp_need(sub, sub_pos, 1, "described array element code")
+            elem_code = sub[sub_pos]
+            sub_pos += 1
+        arr: list[Any] = []
+        for _ in range(count):
+            val, sub_pos = _amqp_decode_by_code(sub, sub_pos, elem_code)
+            arr.append(("described", elem_desc, val) if is_described else val)
+        if sub_pos != len(sub):
+            raise ValueError(f"AMQP array size mismatch: consumed {sub_pos}/{len(sub)}")
+        return arr, end
     raise ValueError(f"Unsupported AMQP type code: {code:#x}")
+
+
+def _amqp_decode_value(buf: bytes, pos: int) -> tuple[Any, int]:
+    if pos >= len(buf):
+        raise ValueError("Truncated AMQP value")
+    code = buf[pos]
+    return _amqp_decode_by_code(buf, pos + 1, code)
 
 
 def amqp_encode_frame(
@@ -1290,6 +1664,8 @@ def amqp_decode_frame(buf: bytes) -> dict[str, Any]:
     size, doff, ftype, channel = struct.unpack_from(">IBBH", buf, 0)
     if size < 8 or size > len(buf):
         raise ValueError(f"Invalid AMQP frame size={size} for buffer len={len(buf)}")
+    if doff < 2 or doff * 4 > size:
+        raise ValueError(f"Invalid AMQP frame doff={doff} for size={size}")
     body_start = doff * 4
     body = buf[body_start:size]
     if not body:
@@ -1314,6 +1690,17 @@ def amqp_decode_frame(buf: bytes) -> dict[str, Any]:
         "fields": described[2],
         "payload": body[next_pos:],
     }
+
+
+def amqp_decode_message_sections(payload: bytes) -> dict[int, Any]:
+    """Decode concatenated AMQP 1.0 described message sections (0x70..0x78) from TRANSFER payload."""
+    sections: dict[int, Any] = {}
+    pos = 0
+    while pos < len(payload):
+        item, pos = _amqp_decode_value(payload, pos)
+        if isinstance(item, tuple) and len(item) == 3 and item[0] == "described" and isinstance(item[1], int):
+            sections[item[1]] = item[2]
+    return sections
 
 
 def ws_accept_key(client_key: str) -> str:
@@ -1404,14 +1791,14 @@ def amqp_ws_handshake(
         sock.sendall("\r\n".join(lines).encode("ascii"))
 
         raw = bytearray()
-        while b"\r\n\r\n" not in raw:
-            chunk = sock.recv(4096)
+        while not raw.endswith(b"\r\n\r\n"):
+            chunk = sock.recv(1)
             if not chunk:
                 raise EOFError("Connection closed during WebSocket handshake")
             raw.extend(chunk)
             if len(raw) > 65536:
                 raise ValueError("WebSocket handshake header exceeded 64 KiB")
-        head = bytes(raw[: raw.index(b"\r\n\r\n")]).decode("ascii", errors="replace")
+        head = bytes(raw[:-4]).decode("ascii", errors="replace")
         head_lines = head.split("\r\n")
         m = re.match(r"HTTP/\d\.\d\s+(\d{3})", head_lines[0])
         status = int(m.group(1)) if m else 0

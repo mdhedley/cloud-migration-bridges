@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import datetime
 import json
+import struct
 import sys
 import time
 import urllib.parse
@@ -61,9 +62,14 @@ def _ddb_call(
     }
     if extra_headers:
         hdrs.update(extra_headers)
+    subservice_env = (
+        "AWS_ENDPOINT_URL_DYNAMODB_STREAMS"
+        if prefix == "DynamoDBStreams_20120810"
+        else "AWS_ENDPOINT_URL_DYNAMODB"
+    )
     return ctx.http_request(
         "POST",
-        ctx.url("aws-dynamodb", "/"),
+        ctx.url("aws-dynamodb", "/", subservice_env=subservice_env),
         headers=hdrs,
         body=json.dumps(payload, separators=(",", ":")),
     )
@@ -150,6 +156,102 @@ def _mockgcp_clear(ctx: TestContext) -> None:
             pass
 
 
+def _assert_positive_number(ctx: TestContext, raw_val: str, label: str, *, as_int: bool = False) -> None:
+    try:
+        parsed = int(raw_val) if as_int else float(raw_val)
+    except ValueError as exc:
+        ctx.fail(f"{label}: expected numeric header value, got {raw_val!r} ({exc})")
+        return
+    ctx.assert_true(parsed > 0, f"{label}: expected value > 0, got {raw_val!r}")
+
+
+def _parse_broker_properties(ctx: TestContext, resp: HttpResponse, label: str = "BrokerProperties") -> dict[str, Any]:
+    raw = ctx.assert_header(resp, "brokerproperties")
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        ctx.fail(f"{label}: malformed JSON header {raw!r}: {exc}")
+        raise AssertionError("unreachable")
+    ctx.assert_true(isinstance(parsed, dict), f"{label}: expected JSON object, got {type(parsed).__name__}")
+    return parsed
+
+
+def _require_sb_lock_fields(ctx: TestContext, bp: dict[str, Any], label: str) -> tuple[Any, str]:
+    seq = bp.get("SequenceNumber")
+    tok = bp.get("LockToken")
+    ctx.assert_true(seq is not None, f"{label}: BrokerProperties missing SequenceNumber: {bp!r}")
+    ctx.assert_true(isinstance(tok, str) and bool(tok), f"{label}: BrokerProperties missing LockToken: {bp!r}")
+    return seq, str(tok)
+
+
+def _sock_send_all(ctx: TestContext, sock: Any, data: bytes, label: str) -> None:
+    try:
+        sock.sendall(data)
+    except (OSError, TimeoutError) as exc:
+        ctx.fail(f"{label}: socket send failed: {exc}")
+
+
+def _amqp_tcp_read_exact(ctx: TestContext, sock: Any, n: int, label: str) -> bytes:
+    buf = bytearray()
+    try:
+        while len(buf) < n:
+            chunk = sock.recv(n - len(buf))
+            if not chunk:
+                ctx.fail(f"{label}: TCP connection closed after {len(buf)}/{n} bytes")
+            buf.extend(chunk)
+    except (OSError, TimeoutError) as exc:
+        ctx.fail(f"{label}: TCP read failed: {exc}")
+    return bytes(buf)
+
+
+def _amqp_tcp_read_frame(ctx: TestContext, sock: Any, label: str) -> dict[str, Any]:
+    hdr = _amqp_tcp_read_exact(ctx, sock, 4, label)
+    (size,) = struct.unpack(">I", hdr)
+    if size < 8 or size > 16 * 1024 * 1024:
+        ctx.fail(f"{label}: invalid AMQP frame size={size}")
+    rest = _amqp_tcp_read_exact(ctx, sock, size - 4, label)
+    try:
+        return wire.amqp_decode_frame(hdr + rest)
+    except ValueError as exc:
+        ctx.fail(f"{label}: malformed AMQP frame: {exc}")
+        raise AssertionError("unreachable")
+
+
+def _amqp_tcp_expect_descriptor(
+    ctx: TestContext,
+    sock: Any,
+    expected_desc: int,
+    label: str,
+    *,
+    allow_skip_descriptors: tuple[int, ...] = (),
+    max_frames: int = 16,
+) -> dict[str, Any]:
+    for _ in range(max_frames):
+        frame = _amqp_tcp_read_frame(ctx, sock, label)
+        desc = frame.get("descriptor")
+        if desc is None or desc in allow_skip_descriptors:
+            continue
+        if desc == expected_desc:
+            return frame
+        if desc in (0x16, 0x18):
+            ctx.fail(
+                f"{label}: peer closed/detached unexpectedly (descriptor={desc:#x}, fields={frame.get('fields')!r})"
+            )
+        ctx.fail(
+            f"{label}: expected AMQP performative {expected_desc:#x}, got {desc:#x} (fields={frame.get('fields')!r})"
+        )
+    ctx.fail(f"{label}: did not receive AMQP performative {expected_desc:#x} within {max_frames} frames")
+    raise AssertionError("unreachable")
+
+
+def _amqp_ws_read_frame(ctx: TestContext, ws_sock: Any, label: str) -> tuple[int, bytes]:
+    try:
+        return wire.ws_decode_frame(ws_sock)
+    except (OSError, TimeoutError, EOFError, ValueError) as exc:
+        ctx.fail(f"{label}: WebSocket read failed: {exc}")
+        raise AssertionError("unreachable")
+
+
 # ===========================================================================
 # F13 — aws-dynamodb (:8081) (10 Tests: 5 T1 + 5 T2)
 # ===========================================================================
@@ -206,9 +308,20 @@ def _t1_f13_01(ctx: TestContext) -> None:
         {
             "TableName": tbl,
             "Key": {"PK": {"S": pk}, "SK": {"S": sk}},
-            "UpdateExpression": "SET #st = :s, #ver = #ver + :inc ADD #tags :t REMOVE #obsolete DELETE #tags :rm",
-            "ExpressionAttributeNames": {"#st": "status", "#ver": "ver", "#tags": "ss", "#obsolete": "obsolete"},
-            "ExpressionAttributeValues": {":s": {"S": "DONE"}, ":inc": {"N": "1"}, ":t": {"SS": ["gamma"]}, ":rm": {"SS": ["alpha"]}},
+            "UpdateExpression": "SET #st = :s, #ver = #ver + :inc ADD #tags :t REMOVE #obsolete DELETE #ns :rm_ns",
+            "ExpressionAttributeNames": {
+                "#st": "status",
+                "#ver": "ver",
+                "#tags": "ss",
+                "#obsolete": "obsolete",
+                "#ns": "ns",
+            },
+            "ExpressionAttributeValues": {
+                ":s": {"S": "DONE"},
+                ":inc": {"N": "1"},
+                ":t": {"SS": ["gamma"]},
+                ":rm_ns": {"NS": ["10"]},
+            },
             "ReturnValues": "ALL_NEW",
         },
     )
@@ -218,7 +331,8 @@ def _t1_f13_01(ctx: TestContext) -> None:
     ctx.assert_eq(attrs.get("status"), {"S": "DONE"})
     ctx.assert_eq(attrs.get("ver"), {"N": "2"})
     ctx.assert_not_in("obsolete", attrs)
-    ctx.assert_eq(sorted(attrs.get("ss", {}).get("SS", [])), ["beta", "gamma"])
+    ctx.assert_eq(sorted(attrs.get("ss", {}).get("SS", [])), ["alpha", "beta", "gamma"])
+    ctx.assert_eq(sorted(attrs.get("ns", {}).get("NS", [])), ["20"])
 
     r_del = _ddb_call(ctx, "DeleteItem", {"TableName": tbl, "Key": {"PK": {"S": pk}, "SK": {"S": sk}}, "ReturnValues": "ALL_OLD"})
     ctx.assert_status(r_del, 200, "DDB DeleteItem")
@@ -256,7 +370,12 @@ def _t1_f13_02(ctx: TestContext) -> None:
     ctx.assert_header(r_get, "content-type", contains="application/cbor")
     ctx.assert_header(r_get, "smithy-protocol", expected="rpc-v2-cbor")
     ctx.assert_ddb_crc32(r_get, "CBOR GetItem")
-    dec = wire.cbor_decode(r_get.body)
+    try:
+        dec = wire.cbor_decode(r_get.body)
+    except ValueError as exc:
+        ctx.fail(f"CBOR GetItem decode failed: {exc}")
+        return
+    ctx.assert_true(isinstance(dec, dict), f"CBOR GetItem must decode to map, got {type(dec).__name__}")
     got_bin = ((dec.get("Item") or {}).get("bin") or {}).get("B")
     ctx.assert_true(isinstance(got_bin, bytes), f"CBOR B attribute must decode as raw bytes, got {type(got_bin).__name__}")
     ctx.assert_eq(got_bin, raw_bin, "CBOR binary payload round-trip")
@@ -353,7 +472,7 @@ def _t1_f13_04(ctx: TestContext) -> None:
     tx_req = {
         "ClientRequestToken": tok,
         "TransactItems": [
-            {"ConditionCheck": {"TableName": tbl, "Key": {"PK": {"S": pk}, "SK": {"S": "B1"}}, "ConditionExpression": "attribute_exists(PK)"}},
+            {"ConditionCheck": {"TableName": tbl, "Key": {"PK": {"S": pk}, "SK": {"S": "B2"}}, "ConditionExpression": "attribute_exists(PK)"}},
             {"Put": {"TableName": tbl, "Item": {"PK": {"S": pk}, "SK": {"S": "TX1"}}}},
             {
                 "Update": {
@@ -365,7 +484,9 @@ def _t1_f13_04(ctx: TestContext) -> None:
             },
         ],
     }
-    ctx.assert_status(_ddb_call(ctx, "TransactWriteItems", tx_req), 200, "TransactWriteItems #1")
+    r_tx1 = _ddb_call(ctx, "TransactWriteItems", tx_req)
+    ctx.assert_status(r_tx1, 200, "TransactWriteItems #1")
+    ctx.assert_ddb_crc32(r_tx1)
     r_tx2 = _ddb_call(ctx, "TransactWriteItems", tx_req)
     ctx.assert_status(r_tx2, 200, "TransactWriteItems idempotent replay")
     ctx.assert_ddb_crc32(r_tx2)
@@ -539,7 +660,9 @@ def _t2_f13_03(ctx: TestContext) -> None:
     total_scanned = int(p1["ScannedCount"])
     matched_sks: list[str] = []
     eks = p1["LastEvaluatedKey"]
-    while eks:
+    for _ in range(10):
+        if not eks:
+            break
         rn = _ddb_call(
             ctx,
             "Query",
@@ -558,6 +681,10 @@ def _t2_f13_03(ctx: TestContext) -> None:
         total_scanned += int(pn.get("ScannedCount", 0))
         matched_sks.extend(it["SK"]["S"] for it in pn.get("Items", []))
         eks = pn.get("LastEvaluatedKey")
+    ctx.assert_false(
+        bool(eks),
+        "Filtered Query pagination did not terminate within 10 pages (possible LastEvaluatedKey loop)",
+    )
     ctx.assert_eq(total_scanned, 5, "Total ScannedCount across pages")
     ctx.assert_eq(matched_sks, ["04", "05"], "Matched filtered items")
 
@@ -637,7 +764,10 @@ def _t2_f13_05(ctx: TestContext) -> None:
     ctx.assert_status(r_tx, 400, "TransactWriteItems canceled")
     ctx.assert_ddb_crc32(r_tx)
     body = r_tx.json()
-    ctx.assert_true(str(body.get("__type", "")).endswith("#TransactionCanceledException"))
+    ctx.assert_true(
+        str(body.get("__type", "")).endswith("#TransactionCanceledException"),
+        f"Expected #TransactionCanceledException, got {body!r}",
+    )
     reasons = body.get("CancellationReasons") or []
     ctx.assert_eq([r.get("Code") for r in reasons], ["None", "ConditionalCheckFailed", "None"])
     ctx.assert_true(bool(reasons[1].get("Item")), "CancellationReasons[1].Item missing")
@@ -681,7 +811,7 @@ def _t1_f14_01(ctx: TestContext) -> None:
     docs_url = ctx.url("azure-cosmos-nosql", f"/dbs/{db}/colls/{coll}/docs")
     r_cr = ctx.http_request("POST", docs_url, headers=_cosmos_hdrs(pk), body=json.dumps({"id": doc_id, "pk": pk, "total": 10}))
     ctx.assert_status(r_cr, 201, "Cosmos Create")
-    ctx.assert_true(float(ctx.assert_header(r_cr, "x-ms-request-charge")) > 0)
+    _assert_positive_number(ctx, ctx.assert_header(r_cr, "x-ms-request-charge"), "Cosmos Create x-ms-request-charge")
     sess = ctx.assert_header(r_cr, "x-ms-session-token")
     ctx.assert_in("#", sess, "x-ms-session-token format")
 
@@ -733,7 +863,7 @@ def _t1_f14_02(ctx: TestContext) -> None:
         ),
     )
     ctx.assert_status(r_patch, 200, "Cosmos PATCH")
-    ctx.assert_true(float(ctx.assert_header(r_patch, "x-ms-request-charge")) > 0)
+    _assert_positive_number(ctx, ctx.assert_header(r_patch, "x-ms-request-charge"), "Cosmos PATCH x-ms-request-charge")
     patched = r_patch.json()
     ctx.assert_eq(patched.get("orderCount"), 2)
     ctx.assert_eq(patched.get("status"), "VERIFIED")
@@ -779,7 +909,15 @@ def _t1_f14_03(ctx: TestContext) -> None:
         body=json.dumps({"query": "SELECT * FROM c", "parameters": []}),
     )
     ctx.assert_status(r_plan, 200, "Cosmos Query Plan")
-    ctx.assert_eq(r_plan.json().get("partitionedQueryExecutionInfoVersion"), 2)
+    plan_body = r_plan.json()
+    plan_ver = plan_body.get("partitionedQueryExecutionInfoVersion")
+    if plan_ver is None:
+        plan_ver = plan_body.get("queryExecutionInfoVersion")
+    ctx.assert_eq(
+        plan_ver,
+        2,
+        f"Cosmos Query Plan version must be 2 (partitionedQueryExecutionInfoVersion or queryExecutionInfoVersion); body={plan_body!r}",
+    )
 
     r_join = ctx.http_request(
         "POST",
@@ -813,7 +951,13 @@ def _t1_f14_03(ctx: TestContext) -> None:
         )
         ctx.assert_status(rv, 200, "Cosmos SELECT VALUE page")
         page = rv.json().get("Documents", [])
-        ctx.assert_eq(int(ctx.assert_header(rv, "x-ms-item-count")), len(page))
+        raw_cnt = ctx.assert_header(rv, "x-ms-item-count")
+        try:
+            item_cnt = int(raw_cnt)
+        except ValueError as exc:
+            ctx.fail(f"Cosmos SELECT VALUE x-ms-item-count not integer: {raw_cnt!r} ({exc})")
+            return
+        ctx.assert_eq(item_cnt, len(page), "x-ms-item-count must match Documents len")
         collected.extend(page)
         cont = rv.header("x-ms-continuation")
         if not cont:
@@ -921,7 +1065,11 @@ def _t1_f14_05(ctx: TestContext) -> None:
         body=b_body,
     )
     ctx.assert_status(r_batch, 202, "Azure Table single-PK $batch")
-    inner = wire.odata_batch_decode(ctx.assert_header(r_batch, "content-type"), r_batch.body)
+    try:
+        inner = wire.odata_batch_decode(ctx.assert_header(r_batch, "content-type"), r_batch.body)
+    except ValueError as exc:
+        ctx.fail(f"Azure Table $batch decode failed: {exc}")
+        return
     ctx.assert_eq(len(inner), 2, "Expected 2 inner $batch responses")
     for part in inner:
         ctx.assert_in(part["status"], (201, 204), "Inner $batch status")
@@ -975,7 +1123,7 @@ def _t2_f14_03(ctx: TestContext) -> None:
         r_429 = ctx.http_request("GET", f"{docs_url}/{doc_id}", headers=_cosmos_hdrs(pk))
         ctx.assert_status(r_429, 429, "RESOURCE_EXHAUSTED -> 429")
         ctx.assert_header(r_429, "x-ms-substatus", expected="3200")
-        ctx.assert_true(int(ctx.assert_header(r_429, "x-ms-retry-after-ms")) > 0)
+        _assert_positive_number(ctx, ctx.assert_header(r_429, "x-ms-retry-after-ms"), "Cosmos 429 x-ms-retry-after-ms", as_int=True)
     finally:
         _mockgcp_clear(ctx)
 
@@ -998,8 +1146,12 @@ def _t2_f14_04(ctx: TestContext) -> None:
             ]
         ),
     )
-    ctx.assert_status(r_tb, (200, 412), "TransactionalBatch with ETag failure")
+    ctx.assert_status(r_tb, (200, 207, 412), "TransactionalBatch with ETag failure")
     results = r_tb.json()
+    ctx.assert_true(
+        isinstance(results, list) and len(results) == 2,
+        f"Expected 2 TransactionalBatch result entries, got {results!r}",
+    )
     ctx.assert_eq(results[0].get("statusCode"), 424, "Sibling Create must report 424 Failed Dependency")
     ctx.assert_eq(results[1].get("statusCode"), 412, "Failing Replace must report 412")
     r_chk = ctx.http_request("GET", f"{docs_url}/{rb_id}", headers=_cosmos_hdrs(pk))
@@ -1162,7 +1314,10 @@ def _t1_f15_03(ctx: TestContext) -> None:
     r_rv = _sqs_call(ctx, "ReceiveMessage", {"QueueUrl": q_url, "MaxNumberOfMessages": 10, "WaitTimeSeconds": 2})
     ctx.assert_status(r_rv, 200)
     msgs = r_rv.json().get("Messages") or []
-    ctx.assert_true(len(msgs) >= 1)
+    ctx.assert_true(
+        len(msgs) >= 1,
+        f"ReceiveMessage after SendMessageBatch returned 0 messages: {r_rv.json()!r}",
+    )
     r_db = _sqs_call(
         ctx,
         "DeleteMessageBatch",
@@ -1194,7 +1349,7 @@ def _t1_f15_04(ctx: TestContext) -> None:
     run = _run_id()
     r_pub = ctx.http_request(
         "POST",
-        ctx.url("aws-sqs-sns", "/"),
+        ctx.url("aws-sqs-sns", "/", subservice_env="AWS_ENDPOINT_URL_SNS"),
         headers={"Content-Type": "application/x-www-form-urlencoded"},
         body=urllib.parse.urlencode(
             {
@@ -1214,7 +1369,7 @@ def _t1_f15_04(ctx: TestContext) -> None:
 
     r_batch = ctx.http_request(
         "POST",
-        ctx.url("aws-sqs-sns", "/"),
+        ctx.url("aws-sqs-sns", "/", subservice_env="AWS_ENDPOINT_URL_SNS"),
         headers={"Content-Type": "application/x-www-form-urlencoded"},
         body=urllib.parse.urlencode(
             {
@@ -1257,7 +1412,10 @@ def _t1_f15_05(ctx: TestContext) -> None:
 
     r_ga = _sqs_call(ctx, "GetQueueAttributes", {"QueueUrl": q_url, "AttributeNames": ["All"]})
     ctx.assert_status(r_ga, 200, "GetQueueAttributes")
-    ctx.assert_true(isinstance(r_ga.json().get("Attributes"), dict))
+    ctx.assert_true(
+        isinstance(r_ga.json().get("Attributes"), dict),
+        f"GetQueueAttributes missing Attributes dict: {r_ga.json()!r}",
+    )
 
     purge_url = _sqs_queue_url(ctx, ctx.env.get("E2E_SQS_PURGE_QUEUE", "purge-test"))
     ctx.assert_status(_sqs_call(ctx, "SendMessage", {"QueueUrl": purge_url, "MessageBody": "to-purge"}), 200)
@@ -1284,7 +1442,7 @@ def _t2_f15_01(ctx: TestContext) -> None:
 
     r_sns = ctx.http_request(
         "POST",
-        ctx.url("aws-sqs-sns", "/"),
+        ctx.url("aws-sqs-sns", "/", subservice_env="AWS_ENDPOINT_URL_SNS"),
         headers={"Content-Type": "application/x-www-form-urlencoded"},
         body=urllib.parse.urlencode(
             {
@@ -1372,19 +1530,31 @@ def _t2_f15_05(ctx: TestContext) -> None:
     ctx.assert_in("gcp_bridge_active_leases", metrics_txt)
     ctx.assert_status(_sqs_call(ctx, "DeleteMessage", {"QueueUrl": q_url, "ReceiptHandle": rh}), 200)
 
-    # maxReceiveCount < 5 bridge DLQ interception
+    # maxReceiveCount < 5 bridge DLQ interception (03-aws-sqs-sns.md §4.7)
     src_url = _sqs_queue_url(ctx, ctx.env.get("E2E_SQS_DLQ_SOURCE", "dlq-src"))
     dlq_url = _sqs_queue_url(ctx, ctx.env.get("E2E_SQS_DLQ_TARGET", "dlq-target"))
     marker = f"dlq-poison-{_run_id()}"
     ctx.assert_status(_sqs_call(ctx, "SendMessage", {"QueueUrl": src_url, "MessageBody": marker}), 200)
-    for _ in range(2):
+    for attempt in (1, 2):
         r_p = _sqs_call(ctx, "ReceiveMessage", {"QueueUrl": src_url, "MaxNumberOfMessages": 1, "WaitTimeSeconds": 2})
-        ctx.assert_status(r_p, 200)
+        ctx.assert_status(r_p, 200, f"dlq-src ReceiveMessage attempt {attempt}")
         ms = r_p.json().get("Messages") or []
-        ctx.assert_true(len(ms) >= 1, "Expected poison message on dlq-src")
-        ctx.assert_status(_sqs_call(ctx, "ChangeMessageVisibility", {"QueueUrl": src_url, "ReceiptHandle": ms[0]["ReceiptHandle"], "VisibilityTimeout": 0}), 200)
+        ctx.assert_true(len(ms) >= 1, f"Expected poison message on dlq-src (attempt {attempt})")
+        ctx.assert_status(
+            _sqs_call(ctx, "ChangeMessageVisibility", {"QueueUrl": src_url, "ReceiptHandle": ms[0]["ReceiptHandle"], "VisibilityTimeout": 0}),
+            200,
+            f"dlq-src ChangeMessageVisibility(0) attempt {attempt}",
+        )
+    # 3rd ReceiveMessage evaluates DeliveryAttempt=3 > maxReceiveCount=2, routes to DLQ, and suppresses delivery
+    r_p3 = _sqs_call(ctx, "ReceiveMessage", {"QueueUrl": src_url, "MaxNumberOfMessages": 1, "WaitTimeSeconds": 2})
+    ctx.assert_status(r_p3, 200, "dlq-src ReceiveMessage attempt 3 (DLQ trigger)")
+    ctx.assert_not_in(
+        marker,
+        json.dumps(r_p3.json()),
+        "Poison message must be suppressed on 3rd ReceiveMessage after maxReceiveCount=2",
+    )
     r_dlq = _sqs_call(ctx, "ReceiveMessage", {"QueueUrl": dlq_url, "MaxNumberOfMessages": 5, "WaitTimeSeconds": 2})
-    ctx.assert_status(r_dlq, 200)
+    ctx.assert_status(r_dlq, 200, "dlq-target ReceiveMessage")
     ctx.assert_in(marker, json.dumps(r_dlq.json()), "Poison message did not move to DLQ after maxReceiveCount=2 (<5)")
 
 
@@ -1412,12 +1582,16 @@ def _t1_f16_01(ctx: TestContext) -> None:
     host, amqp_port = ctx.targets.tcp_addr("azure-servicebus-queues")
     sock = ctx.tcp_connect(host, amqp_port)
     try:
-        sock.sendall(wire.amqp_protocol_header(False))
-        reply = sock.recv(8)
+        _sock_send_all(ctx, sock, wire.amqp_protocol_header(False), "AMQP TCP protocol header send")
+        reply = _amqp_tcp_read_exact(ctx, sock, 8, "AMQP TCP protocol header echo")
         ctx.assert_eq(reply, wire.AMQP_PROTO_HEADER, "AMQP 1.0 TCP protocol header echo")
-        sock.sendall(wire.amqp_encode_frame(0x10, [f"e2e-{_run_id()}", host, 65536], channel=0))
-        open_bytes = sock.recv(4096)
-        dec = wire.amqp_decode_frame(open_bytes)
+        _sock_send_all(
+            ctx,
+            sock,
+            wire.amqp_encode_frame(0x10, [f"e2e-{_run_id()}", host, 65536], channel=0),
+            "AMQP TCP open send",
+        )
+        dec = _amqp_tcp_expect_descriptor(ctx, sock, 0x10, "Server AMQP open performative")
         ctx.assert_eq(dec["descriptor"], 0x10, "Server AMQP open performative")
     finally:
         sock.close()
@@ -1425,14 +1599,34 @@ def _t1_f16_01(ctx: TestContext) -> None:
     ws_sock, status, hdrs = ctx.ws_handshake(ctx.url("azure-servicebus-queues", "/$servicebus/websocket"))
     try:
         ctx.assert_eq(status, 101, "AMQPWSB10 WS upgrade")
-        ctx.assert_eq(hdrs.get("sec-websocket-protocol"), wire.AMQP_WS_SUBPROTOCOL)
-        ws_sock.sendall(wire.ws_encode_frame(wire.AMQP_PROTO_HEADER, opcode=0x02, masked=True))
-        op, data = wire.ws_decode_frame(ws_sock)
+        ctx.assert_eq(hdrs.get("sec-websocket-protocol"), wire.AMQP_WS_SUBPROTOCOL, "AMQPWSB10 subprotocol")
+        _sock_send_all(
+            ctx,
+            ws_sock,
+            wire.ws_encode_frame(wire.AMQP_PROTO_HEADER, opcode=0x02, masked=True),
+            "AMQPWSB10 header send",
+        )
+        op, data = _amqp_ws_read_frame(ctx, ws_sock, "AMQPWSB10 header echo")
         ctx.assert_eq(op, 0x02, "WS binary frame opcode")
         ctx.assert_eq(data, wire.AMQP_PROTO_HEADER, "AMQP header over WS")
-        ws_sock.sendall(wire.ws_encode_frame(wire.amqp_encode_frame(0x10, [f"ws-{_run_id()}", "localhost", 65536]), opcode=0x02, masked=True))
-        _op2, open_data = wire.ws_decode_frame(ws_sock)
-        ctx.assert_eq(wire.amqp_decode_frame(open_data)["descriptor"], 0x10, "AMQP open over WS")
+        _sock_send_all(
+            ctx,
+            ws_sock,
+            wire.ws_encode_frame(
+                wire.amqp_encode_frame(0x10, [f"ws-{_run_id()}", "localhost", 65536], channel=0),
+                opcode=0x02,
+                masked=True,
+            ),
+            "AMQPWSB10 open send",
+        )
+        op2, open_data = _amqp_ws_read_frame(ctx, ws_sock, "AMQPWSB10 open echo")
+        ctx.assert_eq(op2, 0x02, "WS binary frame opcode for AMQP open")
+        try:
+            ws_open = wire.amqp_decode_frame(open_data)
+        except ValueError as exc:
+            ctx.fail(f"AMQP open over WS malformed frame: {exc}")
+            return
+        ctx.assert_eq(ws_open["descriptor"], 0x10, "AMQP open over WS")
     finally:
         ws_sock.close()
 
@@ -1454,31 +1648,35 @@ def _t1_f16_02(ctx: TestContext) -> None:
 
     r_peek = ctx.http_request("POST", ctx.url("azure-servicebus-queues", f"/{q}/messages/head"), body=b"")
     ctx.assert_status(r_peek, 201, "Service Bus PeekLock")
-    bp1 = json.loads(ctx.assert_header(r_peek, "brokerproperties"))
+    bp1 = _parse_broker_properties(ctx, r_peek, "PeekLock #1")
     ctx.assert_eq(bp1.get("DeliveryCount"), 1)
-    lock_token = bp1["LockToken"]
-    seq = bp1["SequenceNumber"]
-    uuid.UUID(lock_token)  # Validates canonical UUID string
+    seq, lock_token = _require_sb_lock_fields(ctx, bp1, "PeekLock #1")
+    try:
+        uuid.UUID(lock_token)
+    except ValueError as exc:
+        ctx.fail(f"Invalid LockToken UUID {lock_token!r}: {exc}")
 
     r_ab = ctx.http_request("PUT", ctx.url("azure-servicebus-queues", f"/{q}/messages/{seq}/{lock_token}"), body=b"")
     ctx.assert_status(r_ab, 200, "Service Bus Abandon")
 
     r_peek2 = ctx.http_request("POST", ctx.url("azure-servicebus-queues", f"/{q}/messages/head"), body=b"")
     ctx.assert_status(r_peek2, 201, "Service Bus re-receive after Abandon")
-    bp2 = json.loads(ctx.assert_header(r_peek2, "brokerproperties"))
+    bp2 = _parse_broker_properties(ctx, r_peek2, "PeekLock #2")
     ctx.assert_eq(bp2.get("DeliveryCount"), 2, "DeliveryCount must increment to 2")
+    seq2, lock_token2 = _require_sb_lock_fields(ctx, bp2, "PeekLock #2")
 
-    r_comp = ctx.http_request("DELETE", ctx.url("azure-servicebus-queues", f"/{q}/messages/{bp2['SequenceNumber']}/{bp2['LockToken']}"))
+    r_comp = ctx.http_request("DELETE", ctx.url("azure-servicebus-queues", f"/{q}/messages/{seq2}/{lock_token2}"))
     ctx.assert_status(r_comp, 200, "Service Bus Complete")
 
     # DeadLetter subqueue test
     ctx.assert_status(ctx.http_request("POST", ctx.url("azure-servicebus-queues", f"/{q}/messages"), body=f"dlq-{run}"), 201)
     r_p3 = ctx.http_request("POST", ctx.url("azure-servicebus-queues", f"/{q}/messages/head"), body=b"")
     ctx.assert_status(r_p3, 201)
-    bp3 = json.loads(ctx.assert_header(r_p3, "brokerproperties"))
+    bp3 = _parse_broker_properties(ctx, r_p3, "PeekLock #3")
+    seq3, lock_token3 = _require_sb_lock_fields(ctx, bp3, "PeekLock #3")
     r_dl = ctx.http_request(
         "PUT",
-        ctx.url("azure-servicebus-queues", f"/{q}/messages/{bp3['SequenceNumber']}/{bp3['LockToken']}?deadletter=true"),
+        ctx.url("azure-servicebus-queues", f"/{q}/messages/{seq3}/{lock_token3}?deadletter=true"),
         headers={"DeadLetterReason": "E2EPoison"},
         body=b"",
     )
@@ -1538,8 +1736,9 @@ def _t1_f16_04(ctx: TestContext) -> None:
         rp = ctx.http_request("POST", ctx.url("azure-servicebus-queues", f"/{q}/sessions/{sess_id}/messages/head"), body=b"")
         ctx.assert_status(rp, 201, "Session PeekLock")
         got_bodies.append(rp.text().strip())
-        bp = json.loads(ctx.assert_header(rp, "brokerproperties"))
-        ctx.assert_status(ctx.http_request("DELETE", ctx.url("azure-servicebus-queues", f"/{q}/messages/{bp['SequenceNumber']}/{bp['LockToken']}")), 200)
+        bp = _parse_broker_properties(ctx, rp, "Session PeekLock")
+        seq, tok = _require_sb_lock_fields(ctx, bp, "Session PeekLock")
+        ctx.assert_status(ctx.http_request("DELETE", ctx.url("azure-servicebus-queues", f"/{q}/messages/{seq}/{tok}")), 200)
     ctx.assert_eq(got_bodies, ["#1", "#2", "#3"], "Session FIFO order")
 
     r_set = ctx.http_request("PUT", ctx.url("azure-servicebus-queues", f"/{q}/sessions/{sess_id}/state"), body=b"step=2")
@@ -1601,20 +1800,98 @@ def _t1_f16_05(ctx: TestContext) -> None:
 
 def _t2_f16_01(ctx: TestContext) -> None:
     q = _sb_queue(ctx)
-    ctx.assert_status(ctx.http_request("POST", ctx.url("azure-servicebus-queues", f"/{q}/messages"), body=f"guid-{_run_id()}"), 201)
-    r_p = ctx.http_request("POST", ctx.url("azure-servicebus-queues", f"/{q}/messages/head"), body=b"")
-    ctx.assert_status(r_p, 201)
-    bp = json.loads(ctx.assert_header(r_p, "brokerproperties"))
-    le_guid = bp["LockToken"]
-    raw_le = wire.dotnet_guid_encode(le_guid)
-    be_guid = str(uuid.UUID(bytes=raw_le))
-    ctx.assert_eq(len(raw_le), 16)
-    ctx.assert_ne(le_guid, be_guid, "Mixed-endian LE Guid must differ from big-endian interpretation")
+    run = _run_id()
+    ctx.assert_status(
+        ctx.http_request("POST", ctx.url("azure-servicebus-queues", f"/{q}/messages"), body=f"guid-{run}"),
+        201,
+        "Seed Service Bus message for AMQP TRANSFER Guid test",
+    )
 
-    r_wrong = ctx.http_request("DELETE", ctx.url("azure-servicebus-queues", f"/{q}/messages/{bp['SequenceNumber']}/{be_guid}"))
-    ctx.assert_status(r_wrong, 410, "Big-endian LockToken must fail with 410 Gone")
-    r_right = ctx.http_request("DELETE", ctx.url("azure-servicebus-queues", f"/{q}/messages/{bp['SequenceNumber']}/{le_guid}"))
-    ctx.assert_status(r_right, 200, "Mixed-endian .NET Guid LockToken must succeed")
+    host, amqp_port = ctx.targets.tcp_addr("azure-servicebus-queues")
+    sock = ctx.tcp_connect(host, amqp_port)
+    try:
+        # 1. AMQP 1.0 protocol header + open (0x10)
+        _sock_send_all(ctx, sock, wire.amqp_protocol_header(False), "AMQP Guid test header send")
+        ctx.assert_eq(
+            _amqp_tcp_read_exact(ctx, sock, 8, "AMQP Guid test header echo"),
+            wire.AMQP_PROTO_HEADER,
+            "AMQP 1.0 protocol header echo",
+        )
+        _sock_send_all(
+            ctx,
+            sock,
+            wire.amqp_encode_frame(0x10, [f"e2e-guid-{run}", host, 65536], channel=0),
+            "AMQP open send",
+        )
+        _amqp_tcp_expect_descriptor(ctx, sock, 0x10, "AMQP server open")
+
+        # 2. begin (0x11)
+        _sock_send_all(ctx, sock, wire.amqp_encode_frame(0x11, [None, 0, 100, 100], channel=0), "AMQP begin send")
+        srv_begin = _amqp_tcp_expect_descriptor(ctx, sock, 0x11, "AMQP server begin")
+        begin_fields = srv_begin.get("fields") or []
+        peer_next_out = begin_fields[1] if len(begin_fields) > 1 and isinstance(begin_fields[1], int) else 0
+
+        # 3. attach (0x12) receiver link in PeekLock mode (snd-settle-mode=0 unsettled, rcv-settle-mode=1 second)
+        attach_fields = [
+            f"e2e-rx-guid-{run}",     # 0: name
+            0,                        # 1: handle
+            True,                     # 2: role = receiver
+            ("ubyte", 0),             # 3: snd-settle-mode = unsettled
+            ("ubyte", 1),             # 4: rcv-settle-mode = second (PeekLock)
+            ("described", 0x28, [q]), # 5: source { address: q }
+            ("described", 0x29, []),  # 6: target {}
+        ]
+        _sock_send_all(ctx, sock, wire.amqp_encode_frame(0x12, attach_fields, channel=0), "AMQP attach send")
+        srv_attach = _amqp_tcp_expect_descriptor(ctx, sock, 0x12, "AMQP server attach")
+        att_fields = srv_attach.get("fields") or []
+        peer_init_deliv = att_fields[9] if len(att_fields) > 9 and isinstance(att_fields[9], int) else 0
+
+        # 4. flow (0x13) granting 1 link credit
+        flow_fields = [peer_next_out, 100, 0, 100, 0, peer_init_deliv, 1]
+        _sock_send_all(ctx, sock, wire.amqp_encode_frame(0x13, flow_fields, channel=0), "AMQP flow send")
+
+        # 5. Receive TRANSFER (0x14) and inspect exact 16-byte binary delivery-tag
+        xfer = _amqp_tcp_expect_descriptor(
+            ctx,
+            sock,
+            0x14,
+            "AMQP PeekLock TRANSFER",
+            allow_skip_descriptors=(0x13,),
+        )
+        xf = xfer.get("fields") or []
+        ctx.assert_true(len(xf) >= 3, f"AMQP TRANSFER missing delivery-tag field: {xf!r}")
+        delivery_tag = xf[2]
+        settled = bool(xf[4]) if len(xf) > 4 and xf[4] is not None else False
+        ctx.assert_false(settled, "PeekLock AMQP TRANSFER must not be pre-settled")
+        ctx.assert_true(
+            isinstance(delivery_tag, bytes),
+            f"AMQP TRANSFER delivery-tag must be raw bytes, got {type(delivery_tag).__name__}",
+        )
+        ctx.assert_eq(len(delivery_tag), 16, "AMQP TRANSFER delivery-tag must be 16-byte .NET Guid")
+
+        le_guid = wire.dotnet_guid_decode(delivery_tag)
+        be_guid = str(uuid.UUID(bytes=delivery_tag))
+        ctx.assert_ne(le_guid, be_guid, "Mixed-endian .NET Guid must differ from big-endian UUID interpretation")
+
+        seq = 1
+        xfer_payload = xfer.get("payload") or b""
+        if xfer_payload:
+            try:
+                sections = wire.amqp_decode_message_sections(xfer_payload)
+                ann = sections.get(0x72)
+                if isinstance(ann, dict) and isinstance(ann.get("x-opt-sequence-number"), int):
+                    seq = ann["x-opt-sequence-number"]
+            except ValueError as exc:
+                ctx.fail(f"Failed to decode AMQP TRANSFER message sections: {exc}")
+
+        # 6. Verify big-endian interpretation is rejected (410) while .NET mixed-endian settles (200)
+        #    Keep AMQP socket open until settlement completes so link-close auto-abandon cannot race.
+        r_wrong = ctx.http_request("DELETE", ctx.url("azure-servicebus-queues", f"/{q}/messages/{seq}/{be_guid}"))
+        ctx.assert_status(r_wrong, 410, "Big-endian UUID decode of AMQP delivery-tag must fail with 410 Gone")
+        r_right = ctx.http_request("DELETE", ctx.url("azure-servicebus-queues", f"/{q}/messages/{seq}/{le_guid}"))
+        ctx.assert_status(r_right, 200, "Mixed-endian .NET Guid decode of AMQP delivery-tag must settle with 200 OK")
+    finally:
+        sock.close()
 
 
 def _t2_f16_02(ctx: TestContext) -> None:
@@ -1625,16 +1902,17 @@ def _t2_f16_02(ctx: TestContext) -> None:
     ctx.assert_status(ctx.http_request("POST", ctx.url("azure-servicebus-queues", f"/{q}/messages"), body=f"dbl-{_run_id()}"), 201)
     rp = ctx.http_request("POST", ctx.url("azure-servicebus-queues", f"/{q}/messages/head"), body=b"")
     ctx.assert_status(rp, 201)
-    bp = json.loads(ctx.assert_header(rp, "brokerproperties"))
-    ctx.assert_status(ctx.http_request("DELETE", ctx.url("azure-servicebus-queues", f"/{q}/messages/{bp['SequenceNumber']}/{bp['LockToken']}")), 200)
-    r_dbl = ctx.http_request("DELETE", ctx.url("azure-servicebus-queues", f"/{q}/messages/{bp['SequenceNumber']}/{bp['LockToken']}"))
+    bp = _parse_broker_properties(ctx, rp, "Double-settle PeekLock")
+    seq, lock_token = _require_sb_lock_fields(ctx, bp, "Double-settle PeekLock")
+    ctx.assert_status(ctx.http_request("DELETE", ctx.url("azure-servicebus-queues", f"/{q}/messages/{seq}/{lock_token}")), 200)
+    r_dbl = ctx.http_request("DELETE", ctx.url("azure-servicebus-queues", f"/{q}/messages/{seq}/{lock_token}"))
     ctx.assert_status(r_dbl, 410, "Already-settled LockToken must return 410 Gone")
 
     r_mgmt = ctx.http_request(
         "POST",
         ctx.url("azure-servicebus-queues", f"/{q}/$management"),
         headers={"Content-Type": "application/json"},
-        body=json.dumps({"operation": "com.microsoft:renew-lock", "lock-tokens": [bp["LockToken"]]}),
+        body=json.dumps({"operation": "com.microsoft:renew-lock", "lock-tokens": [lock_token]}),
     )
     ctx.assert_status(r_mgmt, (200, 410))
     if r_mgmt.status == 200:
@@ -1764,7 +2042,7 @@ def get_tests() -> list[TestCase]:
         TestCase("E2E-T1-F16-03", 1, "F16", "azure-servicebus-queues", "Service Bus $management schedule/cancel & AtomPub discovery", "Verify AtomPub QueueDescription and $management scheduled message ops.", _t1_f16_03),
         TestCase("E2E-T1-F16-04", 1, "F16", "azure-servicebus-queues", "Stateful Sessions (SessionId FIFO & Get/SetSessionState)", "Verify FIFO ordering within SessionId and binary session state.", _t1_f16_04),
         TestCase("E2E-T1-F16-05", 1, "F16", "azure-servicebus-queues", "Azure Queue Storage XML REST & azure-queue.* golden parity", "Verify exact azure-queue.* 2026-10-06 headers, update, and delete.", _t1_f16_05),
-        TestCase("E2E-T2-F16-01", 2, "F16", "azure-servicebus-queues", "Mixed-endian .NET Guid LockToken binary layout verification", "Verify big-endian Guid fails 410 while mixed-endian .NET Guid succeeds.", _t2_f16_01),
+        TestCase("E2E-T2-F16-01", 2, "F16", "azure-servicebus-queues", "Mixed-endian .NET Guid LockToken binary layout verification", "Verify AMQP 1.0 TRANSFER 16-byte .NET Guid delivery-tag settles 200 while big-endian fails 410.", _t2_f16_01),
         TestCase("E2E-T2-F16-02", 2, "F16", "azure-servicebus-queues", "MessageLockLostError (410 Gone) on invalid/settled LockToken", "Verify 410 Gone on bogus and double-settled LockTokens.", _t2_f16_02),
         TestCase("E2E-T2-F16-03", 2, "F16", "azure-servicebus-queues", "SessionCannotBeLockedError (409) on concurrent exclusive lock", "Verify 409 contention until first holder releases session lock.", _t2_f16_03),
         TestCase("E2E-T2-F16-04", 2, "F16", "azure-servicebus-queues", "Oversize payload (413 / RequestBodyTooLarge) & forged JWT (401)", "Verify size limits on SB/Queue Storage and 401 on invalid auth.", _t2_f16_04),

@@ -104,14 +104,14 @@ class TestResult:
 CANONICAL_HTTP_TARGETS: dict[str, tuple[int, tuple[str, ...]]] = {
     "serverless-runtime-shims": (8080, ("SERVERLESS_SHIM_ENDPOINT",)),
     "serverless-lambda-runtime": (9001, ("LAMBDA_RUNTIME_ENDPOINT",)),
-    "aws-dynamodb": (8081, ("AWS_ENDPOINT_URL_DYNAMODB", "AWS_ENDPOINT_URL_DYNAMODBSTREAMS")),
+    "aws-dynamodb": (8081, ("AWS_ENDPOINT_URL_DYNAMODB", "AWS_ENDPOINT_URL_DYNAMODB_STREAMS")),
     "azure-cosmos-nosql": (8082, ("COSMOS_ENDPOINT", "AZURE_TABLE_ENDPOINT")),
     "aws-sqs-sns": (8083, ("AWS_ENDPOINT_URL_SQS", "AWS_ENDPOINT_URL_SNS")),
     "azure-servicebus-queues": (
         8084,
         ("AZURE_SERVICEBUS_ENDPOINT", "AZURE_STORAGE_QUEUE_ENDPOINT"),
     ),
-    "aws-eventbridge": (8085, ("AWS_ENDPOINT_URL_EVENTS",)),
+    "aws-eventbridge": (8085, ("AWS_ENDPOINT_URL_EVENTBRIDGE",)),
     "azure-eventgrid": (8086, ("AZURE_EVENTGRID_ENDPOINT",)),
     "aws-kinesis": (8087, ("AWS_ENDPOINT_URL_KINESIS", "AWS_ENDPOINT_URL_CLOUDWATCH")),
     "azure-eventhubs": (8088, ("AZURE_EVENTHUBS_ENDPOINT",)),

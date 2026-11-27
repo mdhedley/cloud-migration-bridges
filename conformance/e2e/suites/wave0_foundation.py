@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import base64
 import concurrent.futures
+import contextlib
 import datetime
 import glob
 import hashlib
@@ -38,13 +39,14 @@ import time
 import urllib.parse
 import uuid
 import xml.etree.ElementTree as ET
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 sys.dont_write_bytecode = True
 
 from .. import wire
-from ..framework import HttpResponse, TestCase, TestContext
+from ..framework import CANONICAL_HTTP_TARGETS, CmdResult, HttpResponse, TestCase, TestContext
 
 MANDATORY_METRICS = (
     "gcp_bridge_requests_total",
@@ -88,13 +90,15 @@ def _aws_query(
     params: dict[str, str],
     *,
     path: str = "/",
+    base_url: str | None = None,
     extra_headers: dict[str, str] | None = None,
 ) -> HttpResponse:
     body = urllib.parse.urlencode(params)
     hdrs = {"Content-Type": "application/x-www-form-urlencoded"}
     if extra_headers:
         hdrs.update(extra_headers)
-    return ctx.http_request("POST", ctx.url(slug, path), headers=hdrs, body=body)
+    url = f"{base_url.rstrip('/')}{path}" if base_url is not None else ctx.url(slug, path)
+    return ctx.http_request("POST", url, headers=hdrs, body=body)
 
 
 def _xml_text(xml_bytes: bytes, local_tag: str) -> str | None:
@@ -109,7 +113,12 @@ def _xml_text(xml_bytes: bytes, local_tag: str) -> str | None:
     return None
 
 
-def _parse_prom_metric_sum(metrics_text: str, metric_name: str) -> float:
+def _parse_prom_metric_sum(
+    metrics_text: str,
+    metric_name: str,
+    *,
+    default: float | None = None,
+) -> float:
     total = 0.0
     found = False
     for line in metrics_text.splitlines():
@@ -127,6 +136,8 @@ def _parse_prom_metric_sum(metrics_text: str, metric_name: str) -> float:
                 except ValueError:
                     pass
     if not found:
+        if default is not None:
+            return default
         raise AssertionError(f"Prometheus metric {metric_name!r} not found in /metrics output")
     return total
 
@@ -141,11 +152,15 @@ def _resolve_bridge_binary(ctx: TestContext, slug: str, build_dir: Path) -> Path
     env_key = f"E2E_BIN_{slug.upper().replace('-', '_')}"
     for key in (env_key, "E2E_BRIDGE_BIN"):
         cand = ctx.env.get(key, "").strip()
-        if cand and Path(cand).is_file():
-            return Path(cand)
+        if cand:
+            p = Path(cand)
+            if not p.is_file():
+                ctx.fail(f"{key} points to missing binary: {cand!r}")
+            return p
     local_bin = ctx.repo_path("bin", slug)
     if local_bin.is_file():
         return local_bin
+    ctx.require_file("bridges", "go.mod")
     cmd_dir = ctx.repo_path("bridges", "cmd", slug)
     if not cmd_dir.is_dir():
         ctx.fail(
@@ -158,6 +173,7 @@ def _resolve_bridge_binary(ctx: TestContext, slug: str, build_dir: Path) -> Path
         timeout=max(ctx.timeout, 60.0),
     )
     ctx.assert_exit_code(res, 0, f"go build {slug}")
+    ctx.assert_true(out_bin.is_file(), f"go build did not produce binary at {out_bin}")
     return out_bin
 
 
@@ -185,14 +201,88 @@ def _start_ephemeral_bridge(
     deadline = time.monotonic() + min(ctx.timeout, 8.0)
     while time.monotonic() < deadline:
         if proc.poll() is not None:
-            break
+            out, err = proc.communicate(timeout=2)
+            ctx.fail(
+                f"Ephemeral bridge {slug!r} exited early with rc={proc.returncode}; "
+                f"stdout={out[:200]!r}; stderr={err[:300]!r}"
+            )
         try:
             r = ctx.http_request("GET", f"{base_url}/healthz/live", timeout=0.5)
             if r.status == 200:
                 return proc, base_url
         except AssertionError:
             time.sleep(0.1)
-    return proc, base_url
+    proc.terminate()
+    try:
+        out, err = proc.communicate(timeout=3)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        out, err = proc.communicate()
+    ctx.fail(
+        f"Ephemeral bridge {slug!r} failed to become live at {base_url}/healthz/live; "
+        f"stdout={out[:200]!r}; stderr={err[:300]!r}"
+    )
+    raise AssertionError("unreachable")
+
+
+_FEDERATED_ENV_ALIASES: dict[str, tuple[str, ...]] = {
+    "aws-dynamodb": ("E2E_FEDERATED_AWS_DYNAMODB_ENDPOINT", "E2E_FEDERATED_DYNAMODB_ENDPOINT"),
+    "azure-blob-storage": ("E2E_FEDERATED_AZURE_BLOB_STORAGE_ENDPOINT", "E2E_FEDERATED_BLOB_ENDPOINT"),
+}
+
+
+def _has_local_bridge_artifact(ctx: TestContext, slug: str) -> bool:
+    env_key = f"E2E_BIN_{slug.upper().replace('-', '_')}"
+    for key in (env_key, "E2E_BRIDGE_BIN"):
+        cand = ctx.env.get(key, "").strip()
+        if cand and Path(cand).is_file():
+            return True
+    if ctx.repo_path("bin", slug).is_file():
+        return True
+    return ctx.repo_path("bridges", "go.mod").is_file() and ctx.repo_path("bridges", "cmd", slug).is_dir()
+
+
+@contextlib.contextmanager
+def _federated_endpoint(ctx: TestContext, slug: str) -> Iterator[str]:
+    aliases = _FEDERATED_ENV_ALIASES.get(
+        slug, (f"E2E_FEDERATED_{slug.upper().replace('-', '_')}_ENDPOINT",)
+    )
+    for env_name in aliases:
+        val = ctx.env.get(env_name, "").strip()
+        if val:
+            url = val if val.startswith(("http://", "https://")) else f"http://{val}"
+            yield url.rstrip("/")
+            return
+
+    auth_mode = ctx.env.get("E2E_AUTH_MODE", "").strip().upper()
+    if auth_mode == "FEDERATED_PRINCIPAL":
+        yield ctx.targets.endpoint(slug)
+        return
+
+    default_env_overridden = slug in ctx.targets.overrides or any(
+        bool(ctx.env.get(k, "").strip())
+        for k in CANONICAL_HTTP_TARGETS.get(slug, (0, ()))[1]
+    )
+    if auth_mode == "WORKLOAD_PASSTHROUGH" or (_has_local_bridge_artifact(ctx, slug) and not default_env_overridden):
+        with tempfile.TemporaryDirectory(prefix=f"e2e-fed-{slug}-") as tmp:
+            extra_env = {
+                "AUTH_MODE": "FEDERATED_PRINCIPAL",
+                "MOCKGCP_ENDPOINT": ctx.targets.endpoint("mockgcp"),
+                "OIDC_ISSUER": ctx.env.get("OIDC_ISSUER", "https://issuer.e2e.local"),
+            }
+            proc, base_url = _start_ephemeral_bridge(ctx, slug, Path(tmp), extra_env)
+            try:
+                yield base_url.rstrip("/")
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+        return
+
+    yield ctx.targets.endpoint(slug)
 
 
 def _mockgcp_get_audit(ctx: TestContext) -> Any:
@@ -251,8 +341,10 @@ def _signed_ddb_headers(
     secret_key: str,
     session_token: str | None = None,
     amz_date: str | None = None,
+    *,
+    base_url: str | None = None,
 ) -> dict[str, str]:
-    parsed = urllib.parse.urlparse(ctx.url("aws-dynamodb", "/"))
+    parsed = urllib.parse.urlparse(base_url if base_url is not None else ctx.url("aws-dynamodb", "/"))
     host = parsed.netloc
     base = {
         "Host": host,
@@ -425,7 +517,12 @@ def _t2_f01_05(ctx: TestContext) -> None:
 # F02 — bridgecore/auth 3-Mode Identity (10 Tests: 5 T1 + 5 T2)
 # ===========================================================================
 
-def _sts_assume_web_identity(ctx: TestContext, session_name: str = "alice@corp.com") -> tuple[str, str, str]:
+def _sts_assume_web_identity(
+    ctx: TestContext,
+    session_name: str = "alice@corp.com",
+    *,
+    base_url: str | None = None,
+) -> tuple[str, str, str]:
     resp = _aws_query(
         ctx,
         "aws-dynamodb",
@@ -436,6 +533,7 @@ def _sts_assume_web_identity(ctx: TestContext, session_name: str = "alice@corp.c
             "RoleSessionName": session_name,
             "WebIdentityToken": _valid_test_oidc_jwt(session_name),
         },
+        base_url=base_url,
     )
     ctx.assert_status(resp, 200, "STS AssumeRoleWithWebIdentity")
     ak = _xml_text(resp.body, "AccessKeyId") or ""
@@ -447,33 +545,44 @@ def _sts_assume_web_identity(ctx: TestContext, session_name: str = "alice@corp.c
 
 
 def _t1_f02_01(ctx: TestContext) -> None:
-    ak, sk, st = _sts_assume_web_identity(ctx)
-    body = b"{}"
-    hdrs = _signed_ddb_headers(ctx, "ListTables", body, ak, sk, session_token=st)
-    resp = ctx.http_request("POST", ctx.url("aws-dynamodb", "/"), headers=hdrs, body=body)
-    ctx.assert_status(resp, 200, "SigV4 ListTables with STS credentials")
-    ctx.assert_ddb_crc32(resp)
+    with _federated_endpoint(ctx, "aws-dynamodb") as base_url:
+        ak, sk, st = _sts_assume_web_identity(ctx, base_url=base_url)
+        body = b"{}"
+        hdrs = _signed_ddb_headers(ctx, "ListTables", body, ak, sk, session_token=st, base_url=base_url)
+        resp = ctx.http_request("POST", f"{base_url}/", headers=hdrs, body=body)
+        ctx.assert_status(resp, 200, "SigV4 ListTables with STS credentials")
+        ctx.assert_ddb_crc32(resp)
 
 
 def _t1_f02_02(ctx: TestContext) -> None:
-    token = _valid_test_oidc_jwt("cache-burst@corp.com")
-    url = ctx.url("azure-blob-storage", "/?comp=list")
+    with _federated_endpoint(ctx, "azure-blob-storage") as base_url:
+        token = _valid_test_oidc_jwt(f"cache-burst-{uuid.uuid4().hex[:8]}@corp.com")
+        url = f"{base_url}/?comp=list"
 
-    def _call() -> HttpResponse:
-        return ctx.http_request(
-            "GET",
-            url,
-            headers={"Authorization": f"Bearer {token}", "x-ms-version": "2026-10-06"},
+        stats_before = ctx.http_request("GET", ctx.url("mockgcp", "/_debug/stats"))
+        ctx.assert_status(stats_before, 200, "mockgcp /_debug/stats before")
+        before_sts = int(stats_before.json().get("sts_exchanges", 0))
+
+        def _call() -> HttpResponse:
+            return ctx.http_request(
+                "GET",
+                url,
+                headers={"Authorization": f"Bearer {token}", "x-ms-version": "2026-10-06"},
+            )
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+            resps = list(pool.map(lambda _: _call(), range(5)))
+        for r in resps:
+            ctx.assert_status(r, 200, "Concurrent Bearer list containers")
+
+        stats_after = ctx.http_request("GET", ctx.url("mockgcp", "/_debug/stats"))
+        ctx.assert_status(stats_after, 200, "mockgcp /_debug/stats after")
+        after_sts = int(stats_after.json().get("sts_exchanges", 0))
+        delta = after_sts - before_sts
+        ctx.assert_true(
+            delta <= 1,
+            f"Expected <= 1 singleflight STS exchange delta, got {delta} ({before_sts} -> {after_sts})",
         )
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
-        resps = list(pool.map(lambda _: _call(), range(5)))
-    for r in resps:
-        ctx.assert_status(r, 200, "Concurrent Bearer list containers")
-    stats = ctx.http_request("GET", ctx.url("mockgcp", "/_debug/stats"))
-    if stats.status == 200:
-        sts_calls = int(stats.json().get("sts_exchanges", 0))
-        ctx.assert_true(sts_calls <= 1, f"Expected <= 1 singleflight STS exchange, got {sts_calls}")
 
 
 def _t1_f02_03(ctx: TestContext) -> None:
@@ -486,156 +595,177 @@ def _t1_f02_03(ctx: TestContext) -> None:
 
 
 def _t1_f02_04(ctx: TestContext) -> None:
-    now = datetime.datetime.now(datetime.timezone.utc)
-    start = (now - datetime.timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    expiry = (now + datetime.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    key_req = f"<KeyInfo><Start>{start}</Start><Expiry>{expiry}</Expiry></KeyInfo>"
-    r_key = ctx.http_request(
-        "POST",
-        ctx.url("azure-blob-storage", "/?restype=service&comp=userdelegationkey"),
-        headers={
-            "Authorization": f"Bearer {_valid_test_oidc_jwt('sas-minter@corp.com')}",
-            "x-ms-version": "2026-10-06",
-            "Content-Type": "application/xml",
-        },
-        body=key_req,
-    )
-    ctx.assert_status(r_key, 200, "Mint UserDelegationKey")
-    skoid = _xml_text(r_key.body, "SignedOid") or ""
-    sktid = _xml_text(r_key.body, "SignedTid") or ""
-    skv = _xml_text(r_key.body, "SignedVersion") or "2026-10-06"
-    key_val = _xml_text(r_key.body, "Value") or ""
-    ctx.assert_true(bool(skoid) and bool(key_val), "UserDelegationKey missing SignedOid/Value")
+    with _federated_endpoint(ctx, "azure-blob-storage") as base_url:
+        acct = ctx.env.get("E2E_AZURE_ACCOUNT", "e2e")
+        now = datetime.datetime.now(datetime.timezone.utc)
+        start = (now - datetime.timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        expiry = (now + datetime.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        key_req = f"<KeyInfo><Start>{start}</Start><Expiry>{expiry}</Expiry></KeyInfo>"
+        r_key = ctx.http_request(
+            "POST",
+            f"{base_url}/?restype=service&comp=userdelegationkey",
+            headers={
+                "Authorization": f"Bearer {_valid_test_oidc_jwt('sas-minter@corp.com')}",
+                "x-ms-version": "2024-11-04",
+                "Content-Type": "application/xml",
+            },
+            body=key_req,
+        )
+        ctx.assert_status(r_key, 200, "Mint UserDelegationKey")
+        skoid = _xml_text(r_key.body, "SignedOid") or ""
+        sktid = _xml_text(r_key.body, "SignedTid") or ""
+        raw_skt = _xml_text(r_key.body, "SignedStart") or ""
+        raw_ske = _xml_text(r_key.body, "SignedExpiry") or ""
+        skt = raw_skt or start
+        ske = raw_ske or expiry
+        sks = _xml_text(r_key.body, "SignedService") or "b"
+        skv = _xml_text(r_key.body, "SignedVersion") or "2024-11-04"
+        key_val = _xml_text(r_key.body, "Value") or ""
+        ctx.assert_true(
+            bool(skoid) and bool(sktid) and bool(key_val),
+            "UserDelegationKey missing SignedOid/SignedTid/Value",
+        )
+        ctx.assert_true(
+            bool(raw_skt) and bool(raw_ske),
+            "UserDelegationKey missing SignedStart/SignedExpiry",
+        )
 
-    sts_str = f"r\n{start}\n{expiry}\n/blob/e2e/testcontainer/missing.txt\n{skoid}\n{sktid}\n{start}\n{expiry}\nb\n{skv}\n\n\n\nhttps,http\n{skv}\nb\n\n\n\n\n\n\n"
-    sig = base64.b64encode(
-        hmac.new(base64.b64decode(key_val), sts_str.encode("utf-8"), hashlib.sha256).digest()
-    ).decode("ascii")
-    qs = urllib.parse.urlencode(
-        {
-            "sv": skv,
-            "st": start,
-            "se": expiry,
-            "sr": "b",
-            "sp": "r",
-            "skoid": skoid,
-            "sktid": sktid,
-            "skt": start,
-            "ske": expiry,
-            "sks": "b",
-            "skv": skv,
-            "sig": sig,
-        }
-    )
-    r_sas = ctx.http_request("GET", ctx.url("azure-blob-storage", f"/testcontainer/missing.txt?{qs}"))
-    ctx.assert_status(r_sas, (200, 404), "User-Delegation SAS must be authorized (not 403)")
+        qs, _, _ = wire.azure_user_delegation_sas_sign(
+            account_name=acct,
+            container_name="testcontainer",
+            blob_name="missing.txt",
+            permissions="r",
+            start=start,
+            expiry=expiry,
+            skoid=skoid,
+            sktid=sktid,
+            skt=skt,
+            ske=ske,
+            sks=sks,
+            skv=skv,
+            delegation_key_b64=key_val,
+            sv="2024-11-04",
+            spr="https,http",
+        )
+        r_sas = ctx.http_request(
+            "GET",
+            f"{base_url}/{acct}/testcontainer/missing.txt?{qs}",
+            headers={"x-ms-version": "2024-11-04"},
+        )
+        ctx.assert_status(r_sas, (200, 404), "User-Delegation SAS must be authorized (not 403)")
 
 
 def _t1_f02_05(ctx: TestContext) -> None:
-    r_ass = _aws_query(
-        ctx,
-        "aws-dynamodb",
-        {
-            "Action": "AssumeRole",
-            "Version": "2011-06-15",
-            "RoleArn": "arn:aws:iam::000000000000:role/e2e-svc",
-            "RoleSessionName": "svc-e2e",
-            "Tags.member.1.Key": "tenant",
-            "Tags.member.1.Value": "acme",
-        },
-    )
-    ctx.assert_status(r_ass, 200, "STS AssumeRole")
-    ak = _xml_text(r_ass.body, "AccessKeyId") or ""
-    sk = _xml_text(r_ass.body, "SecretAccessKey") or ""
-    st = _xml_text(r_ass.body, "SessionToken") or ""
-    ctx.assert_true(bool(ak) and bool(sk) and bool(st), "AssumeRole credentials missing")
+    with _federated_endpoint(ctx, "aws-dynamodb") as base_url:
+        r_ass = _aws_query(
+            ctx,
+            "aws-dynamodb",
+            {
+                "Action": "AssumeRole",
+                "Version": "2011-06-15",
+                "RoleArn": "arn:aws:iam::000000000000:role/e2e-svc",
+                "RoleSessionName": "svc-e2e",
+                "Tags.member.1.Key": "tenant",
+                "Tags.member.1.Value": "acme",
+            },
+            base_url=base_url,
+        )
+        ctx.assert_status(r_ass, 200, "STS AssumeRole")
+        ak = _xml_text(r_ass.body, "AccessKeyId") or ""
+        sk = _xml_text(r_ass.body, "SecretAccessKey") or ""
+        st = _xml_text(r_ass.body, "SessionToken") or ""
+        ctx.assert_true(bool(ak) and bool(sk) and bool(st), "AssumeRole credentials missing")
 
-    body_b = urllib.parse.urlencode({"Action": "GetCallerIdentity", "Version": "2011-06-15"}).encode("utf-8")
-    parsed = urllib.parse.urlparse(ctx.url("aws-dynamodb", "/"))
-    hdrs, _, _, _ = wire.sigv4_sign_headers(
-        method="POST",
-        path="/",
-        query="",
-        headers={"Host": parsed.netloc, "Content-Type": "application/x-www-form-urlencoded"},
-        payload_hash=wire.sha256_hex(body_b),
-        access_key=ak,
-        secret_key=sk,
-        region="us-east-1",
-        service="sts",
-        session_token=st,
-    )
-    r_id = ctx.http_request("POST", ctx.url("aws-dynamodb", "/"), headers=hdrs, body=body_b)
-    ctx.assert_status(r_id, 200, "STS GetCallerIdentity")
-    arn = _xml_text(r_id.body, "Arn") or ""
-    ctx.assert_in("svc-e2e", arn, "GetCallerIdentity Arn should include session name")
-    ctx.assert_true(bool(_xml_text(r_id.body, "Account")), "Missing Account")
-    ctx.assert_true(bool(_xml_text(r_id.body, "UserId")), "Missing UserId")
+        body_b = urllib.parse.urlencode({"Action": "GetCallerIdentity", "Version": "2011-06-15"}).encode("utf-8")
+        parsed = urllib.parse.urlparse(f"{base_url}/")
+        hdrs, _, _, _ = wire.sigv4_sign_headers(
+            method="POST",
+            path="/",
+            query="",
+            headers={"Host": parsed.netloc, "Content-Type": "application/x-www-form-urlencoded"},
+            payload_hash=wire.sha256_hex(body_b),
+            access_key=ak,
+            secret_key=sk,
+            region="us-east-1",
+            service="sts",
+            session_token=st,
+        )
+        r_id = ctx.http_request("POST", f"{base_url}/", headers=hdrs, body=body_b)
+        ctx.assert_status(r_id, 200, "STS GetCallerIdentity")
+        arn = _xml_text(r_id.body, "Arn") or ""
+        ctx.assert_in("svc-e2e", arn, "GetCallerIdentity Arn should include session name")
+        ctx.assert_true(bool(_xml_text(r_id.body, "Account")), "Missing Account")
+        ctx.assert_true(bool(_xml_text(r_id.body, "UserId")), "Missing UserId")
 
 
 def _t2_f02_01(ctx: TestContext) -> None:
-    ak, sk, st = _sts_assume_web_identity(ctx)
-    body = b"{}"
-    hdrs = _signed_ddb_headers(ctx, "ListTables", body, ak, sk, session_token=st)
-    auth = hdrs["Authorization"]
-    flipped = ("0" if auth[-1] != "0" else "1")
-    hdrs["Authorization"] = auth[:-1] + flipped
-    resp = ctx.http_request("POST", ctx.url("aws-dynamodb", "/"), headers=hdrs, body=body)
-    ctx.assert_status(resp, (400, 403), "Tampered SigV4 signature must be rejected")
-    txt = resp.text()
-    ctx.assert_true(
-        "SignatureDoesNotMatch" in txt or "InvalidSignatureException" in txt,
-        f"Expected SignatureDoesNotMatch/InvalidSignatureException, got: {txt[:250]!r}",
-    )
+    with _federated_endpoint(ctx, "aws-dynamodb") as base_url:
+        ak, sk, st = _sts_assume_web_identity(ctx, base_url=base_url)
+        body = b"{}"
+        hdrs = _signed_ddb_headers(ctx, "ListTables", body, ak, sk, session_token=st, base_url=base_url)
+        auth = hdrs["Authorization"]
+        flipped = ("0" if auth[-1] != "0" else "1")
+        hdrs["Authorization"] = auth[:-1] + flipped
+        resp = ctx.http_request("POST", f"{base_url}/", headers=hdrs, body=body)
+        ctx.assert_status(resp, (400, 403), "Tampered SigV4 signature must be rejected")
+        txt = resp.text()
+        ctx.assert_true(
+            "SignatureDoesNotMatch" in txt or "InvalidSignatureException" in txt,
+            f"Expected SignatureDoesNotMatch/InvalidSignatureException, got: {txt[:250]!r}",
+        )
 
 
 def _t2_f02_02(ctx: TestContext) -> None:
-    ak, sk, st = _sts_assume_web_identity(ctx)
-    skewed = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=10)).strftime("%Y%m%dT%H%M%SZ")
-    body = b"{}"
-    hdrs = _signed_ddb_headers(ctx, "ListTables", body, ak, sk, session_token=st, amz_date=skewed)
-    resp = ctx.http_request("POST", ctx.url("aws-dynamodb", "/"), headers=hdrs, body=body)
-    ctx.assert_status(resp, (400, 403), "Skewed X-Amz-Date (>5m) must be rejected")
-    txt = resp.text()
-    ctx.assert_true(
-        "RequestTimeTooSkewed" in txt or "InvalidSignatureException" in txt,
-        f"Expected RequestTimeTooSkewed/InvalidSignatureException, got: {txt[:250]!r}",
-    )
+    with _federated_endpoint(ctx, "aws-dynamodb") as base_url:
+        ak, sk, st = _sts_assume_web_identity(ctx, base_url=base_url)
+        skewed = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=10)).strftime("%Y%m%dT%H%M%SZ")
+        body = b"{}"
+        hdrs = _signed_ddb_headers(ctx, "ListTables", body, ak, sk, session_token=st, amz_date=skewed, base_url=base_url)
+        resp = ctx.http_request("POST", f"{base_url}/", headers=hdrs, body=body)
+        ctx.assert_status(resp, (400, 403), "Skewed X-Amz-Date (>5m) must be rejected")
+        txt = resp.text()
+        ctx.assert_true(
+            "RequestTimeTooSkewed" in txt or "InvalidSignatureException" in txt,
+            f"Expected RequestTimeTooSkewed/InvalidSignatureException, got: {txt[:250]!r}",
+        )
 
 
 def _t2_f02_03(ctx: TestContext) -> None:
-    ak, sk, st = _sts_assume_web_identity(ctx)
-    tampered_st = st[:-2] + ("AA" if not st.endswith("AA") else "BB")
-    body = b"{}"
-    hdrs = _signed_ddb_headers(ctx, "ListTables", body, ak, sk, session_token=tampered_st)
-    resp = ctx.http_request("POST", ctx.url("aws-dynamodb", "/"), headers=hdrs, body=body)
-    ctx.assert_status(resp, (400, 403), "Tampered AEAD X-Amz-Security-Token must be rejected")
-    txt = resp.text()
-    ctx.assert_true(
-        any(e in txt for e in ("InvalidClientTokenId", "ExpiredTokenException", "UnrecognizedClientException")),
-        f"Expected STS token error, got: {txt[:250]!r}",
-    )
+    with _federated_endpoint(ctx, "aws-dynamodb") as base_url:
+        ak, sk, st = _sts_assume_web_identity(ctx, base_url=base_url)
+        tampered_st = st[:-2] + ("AA" if not st.endswith("AA") else "BB")
+        body = b"{}"
+        hdrs = _signed_ddb_headers(ctx, "ListTables", body, ak, sk, session_token=tampered_st, base_url=base_url)
+        resp = ctx.http_request("POST", f"{base_url}/", headers=hdrs, body=body)
+        ctx.assert_status(resp, (400, 403), "Tampered AEAD X-Amz-Security-Token must be rejected")
+        txt = resp.text()
+        ctx.assert_true(
+            any(e in txt for e in ("InvalidClientTokenId", "ExpiredTokenException", "UnrecognizedClientException")),
+            f"Expected STS token error, got: {txt[:250]!r}",
+        )
 
 
 def _t2_f02_04(ctx: TestContext) -> None:
-    url = ctx.url("azure-blob-storage", "/?comp=list")
-    expired_jwt = wire.make_test_jwt({"sub": "expired@corp.com", "exp": int(time.time()) - 3600}, alg="HS256")
-    none_jwt = wire.make_test_jwt({"sub": "none@corp.com", "exp": int(time.time()) + 3600}, alg="none")
+    with _federated_endpoint(ctx, "azure-blob-storage") as base_url:
+        url = f"{base_url}/?comp=list"
+        expired_jwt = wire.make_test_jwt({"sub": "expired@corp.com", "exp": int(time.time()) - 3600}, alg="HS256")
+        none_jwt = wire.make_test_jwt({"sub": "none@corp.com", "exp": int(time.time()) + 3600}, alg="none")
 
-    for label, tok in (("expired JWT", expired_jwt), ("alg=none JWT", none_jwt)):
-        r = ctx.http_request("GET", url, headers={"Authorization": f"Bearer {tok}", "x-ms-version": "2026-10-06"})
-        ctx.assert_status(r, (401, 403), f"{label} must be rejected")
+        for label, tok in (("expired JWT", expired_jwt), ("alg=none JWT", none_jwt)):
+            r = ctx.http_request("GET", url, headers={"Authorization": f"Bearer {tok}", "x-ms-version": "2026-10-06"})
+            ctx.assert_status(r, (401, 403), f"{label} must be rejected")
 
-    for idx in range(5):
-        unk = wire.make_test_jwt(
-            {"sub": f"u{idx}@corp.com", "exp": int(time.time()) + 3600},
-            kid=f"unknown-kid-{idx}-{uuid.uuid4().hex[:6]}",
-            alg="RS256",
-        )
-        r = ctx.http_request("GET", url, headers={"Authorization": f"Bearer {unk}", "x-ms-version": "2026-10-06"})
-        ctx.assert_status(r, (401, 403), f"Unknown kid #{idx} must be rejected")
+        for idx in range(5):
+            unk = wire.make_test_jwt(
+                {"sub": f"u{idx}@corp.com", "exp": int(time.time()) + 3600},
+                kid=f"unknown-kid-{idx}-{uuid.uuid4().hex[:6]}",
+                alg="RS256",
+            )
+            r = ctx.http_request("GET", url, headers={"Authorization": f"Bearer {unk}", "x-ms-version": "2026-10-06"})
+            ctx.assert_status(r, (401, 403), f"Unknown kid #{idx} must be rejected")
 
-    live = ctx.http_request("GET", ctx.url("azure-blob-storage", "/healthz/live"))
-    ctx.assert_status(live, 200, "Bridge must stay healthy after unknown-kid burst")
+        live = ctx.http_request("GET", f"{base_url}/healthz/live")
+        ctx.assert_status(live, 200, "Bridge must stay healthy after unknown-kid burst")
 
 
 def _t2_f02_05(ctx: TestContext) -> None:
@@ -653,6 +783,11 @@ def _t2_f02_05(ctx: TestContext) -> None:
         )
         ctx.assert_ne(res.returncode, 0, "WORKLOAD_PASSTHROUGH on 0.0.0.0 must FATAL exit non-zero")
         combined = (res.stderr + res.stdout).lower()
+        ctx.assert_not_in(
+            "panic:",
+            combined,
+            "Non-loopback passthrough guard must exit cleanly via FATAL log, not Go panic",
+        )
         ctx.assert_true(
             "passthrough" in combined or "loopback" in combined,
             f"Expected WORKLOAD_PASSTHROUGH/loopback guard message, got: {combined[:300]!r}",
@@ -752,16 +887,17 @@ def _t1_f03_04(ctx: TestContext) -> None:
 
 
 def _t1_f03_05(ctx: TestContext) -> None:
-    body = b"{}"
-    hdrs = _signed_ddb_headers(ctx, "ListTables", body, "AKIAFAKE000000000000", "bad-secret")
-    hdrs["Authorization"] = hdrs["Authorization"][:-4] + "0000"
-    resp = ctx.http_request("POST", ctx.url("aws-dynamodb", "/"), headers=hdrs, body=body)
-    ctx.assert_status(resp, (400, 403), "Tampered SigV4 must be denied")
-    logs = _mockgcp_get_audit(ctx)
-    records = logs if isinstance(logs, list) else logs.get("records", logs.get("logs", []))
-    denies = [r for r in records if isinstance(r, dict) and r.get("schemaVersion") == "bridge.audit.v1" and r.get("decision") == "DENY"]
-    ctx.assert_true(len(denies) >= 1, "Expected bridge.audit.v1 DENY record after auth failure")
-    ctx.assert_eq(denies[-1].get("actorVerified"), False, "DENY record must set actorVerified=false")
+    with _federated_endpoint(ctx, "aws-dynamodb") as base_url:
+        body = b"{}"
+        hdrs = _signed_ddb_headers(ctx, "ListTables", body, "AKIAFAKE000000000000", "bad-secret", base_url=base_url)
+        hdrs["Authorization"] = hdrs["Authorization"][:-4] + "0000"
+        resp = ctx.http_request("POST", f"{base_url}/", headers=hdrs, body=body)
+        ctx.assert_status(resp, (400, 403), "Tampered SigV4 must be denied")
+        logs = _mockgcp_get_audit(ctx)
+        records = logs if isinstance(logs, list) else logs.get("records", logs.get("logs", []))
+        denies = [r for r in records if isinstance(r, dict) and r.get("schemaVersion") == "bridge.audit.v1" and r.get("decision") == "DENY"]
+        ctx.assert_true(len(denies) >= 1, "Expected bridge.audit.v1 DENY record after auth failure")
+        ctx.assert_eq(denies[-1].get("actorVerified"), False, "DENY record must set actorVerified=false")
 
 
 def _t2_f03_01(ctx: TestContext) -> None:
@@ -780,19 +916,20 @@ def _t2_f03_01(ctx: TestContext) -> None:
 
 
 def _t2_f03_02(ctx: TestContext) -> None:
-    resp = ctx.http_request(
-        "GET",
-        ctx.url("azure-blob-storage", "/?comp=list"),
-        headers={
-            "x-ms-version": "2026-10-06",
-            "x-goog-custom-audit-actor": "ceo@corp.com",
-            "X-Goog-Request-Reason": "actor=ceo@corp.com",
-            "X-Bridge-Actor-Token": "forged.jwt.token",
-        },
-    )
-    ctx.assert_status(resp, (401, 403), "Spoofed audit headers + forged token must be rejected")
-    dump = json.dumps(_mockgcp_get_audit(ctx))
-    ctx.assert_not_in('"actor": "ceo@corp.com"', dump, "Spoofed ceo@corp.com must not be trusted")
+    with _federated_endpoint(ctx, "azure-blob-storage") as base_url:
+        resp = ctx.http_request(
+            "GET",
+            f"{base_url}/?comp=list",
+            headers={
+                "x-ms-version": "2026-10-06",
+                "x-goog-custom-audit-actor": "ceo@corp.com",
+                "X-Goog-Request-Reason": "actor=ceo@corp.com",
+                "X-Bridge-Actor-Token": "forged.jwt.token",
+            },
+        )
+        ctx.assert_status(resp, (401, 403), "Spoofed audit headers + forged token must be rejected")
+        dump = json.dumps(_mockgcp_get_audit(ctx))
+        ctx.assert_not_in('"actor": "ceo@corp.com"', dump, "Spoofed ceo@corp.com must not be trusted")
 
 
 def _t2_f03_03(ctx: TestContext) -> None:
@@ -1095,23 +1232,42 @@ def _t1_f05_03(ctx: TestContext) -> None:
 
 
 def _t1_f05_04(ctx: TestContext) -> None:
-    hdrs = {"x-ms-version": "2020-07-15", "x-ms-documentdb-partitionkey": '["TENANT#1"]'}
+    pk = f"TENANT#{uuid.uuid4().hex[:8]}"
+    doc_id = f"existing-{uuid.uuid4().hex[:8]}"
+    hdrs = {
+        "x-ms-version": "2020-07-15",
+        "x-ms-documentdb-partitionkey": json.dumps([pk]),
+    }
+    r_seed = ctx.http_request(
+        "POST",
+        ctx.url("azure-cosmos-nosql", "/dbs/shop/colls/orders/docs"),
+        headers={**hdrs, "Content-Type": "application/json"},
+        body=json.dumps({"id": doc_id, "pk": pk, "v": 1}),
+    )
+    ctx.assert_status(r_seed, 201, "Seed Cosmos document before stale If-Match check")
+
     r_412 = ctx.http_request(
         "PUT",
-        ctx.url("azure-cosmos-nosql", "/dbs/shop/colls/orders/docs/existing"),
-        headers={**hdrs, "If-Match": '"stale-etag"', "Content-Type": "application/json"},
-        body=json.dumps({"id": "existing", "pk": "TENANT#1"}),
+        ctx.url("azure-cosmos-nosql", f"/dbs/shop/colls/orders/docs/{doc_id}"),
+        headers={**hdrs, "If-Match": '"stale-etag-0000"', "Content-Type": "application/json"},
+        body=json.dumps({"id": doc_id, "pk": pk, "v": 2}),
     )
-    ctx.assert_status(r_412, (412, 404), "Stale If-Match")
-    if r_412.status != 412:
-        ctx.fail(f"Expected 412 PreconditionFailed for stale If-Match, got {r_412.status}")
+    ctx.assert_status(r_412, 412, "Stale If-Match on existing Cosmos document must return 412 PreconditionFailed")
 
-    r_doc_404 = ctx.http_request("GET", ctx.url("azure-cosmos-nosql", f"/dbs/shop/colls/orders/docs/missing-{uuid.uuid4().hex[:8]}"), headers=hdrs)
-    ctx.assert_status(r_doc_404, 404)
+    r_doc_404 = ctx.http_request(
+        "GET",
+        ctx.url("azure-cosmos-nosql", f"/dbs/shop/colls/orders/docs/missing-{uuid.uuid4().hex[:8]}"),
+        headers=hdrs,
+    )
+    ctx.assert_status(r_doc_404, 404, "Missing Cosmos doc must return 404")
     ctx.assert_header(r_doc_404, "x-ms-substatus", expected="0")
 
-    r_coll_404 = ctx.http_request("GET", ctx.url("azure-cosmos-nosql", f"/dbs/shop/colls/missing-coll-{uuid.uuid4().hex[:8]}/docs/d1"), headers=hdrs)
-    ctx.assert_status(r_coll_404, 404)
+    r_coll_404 = ctx.http_request(
+        "GET",
+        ctx.url("azure-cosmos-nosql", f"/dbs/shop/colls/missing-coll-{uuid.uuid4().hex[:8]}/docs/d1"),
+        headers=hdrs,
+    )
+    ctx.assert_status(r_coll_404, 404, "Missing Cosmos collection must return 404")
     ctx.assert_header(r_coll_404, "x-ms-substatus", expected="1003")
 
 
@@ -1309,13 +1465,18 @@ def _t2_f06_02(ctx: TestContext) -> None:
 
 
 def _t2_f06_03(ctx: TestContext) -> None:
+    r_m_before = ctx.http_request("GET", ctx.url("aws-dynamodb", "/metrics"))
+    ctx.assert_status(r_m_before, 200, "/metrics before")
     before = _parse_prom_metric_sum(
-        ctx.http_request("GET", ctx.url("aws-dynamodb", "/metrics")).text(),
+        r_m_before.text(),
         "gcp_bridge_requests_total",
+        default=0.0,
     )
     for _ in range(3):
         ctx.assert_status(_ddb_rpc(ctx, "ListTables", {}), 200)
-    after_txt = ctx.http_request("GET", ctx.url("aws-dynamodb", "/metrics")).text()
+    r_m_after = ctx.http_request("GET", ctx.url("aws-dynamodb", "/metrics"))
+    ctx.assert_status(r_m_after, 200, "/metrics after")
+    after_txt = r_m_after.text()
     after = _parse_prom_metric_sum(after_txt, "gcp_bridge_requests_total")
     ctx.assert_true(after >= before + 3.0, f"Expected requests_total to rise by >=3 ({before} -> {after})")
     for label in ("bridge=", "source_op=", "status_code=", "gcp_backend="):
@@ -1348,8 +1509,13 @@ def _t2_f06_04(ctx: TestContext) -> None:
 
 
 def _t2_f06_05(ctx: TestContext) -> None:
-    before_txt = ctx.http_request("GET", ctx.url("aws-dynamodb", "/metrics")).text()
-    before = _parse_prom_metric_sum(before_txt, "gcp_bridge_unmapped_feature_warnings_total")
+    r_m_before = ctx.http_request("GET", ctx.url("aws-dynamodb", "/metrics"))
+    ctx.assert_status(r_m_before, 200, "/metrics before")
+    before = _parse_prom_metric_sum(
+        r_m_before.text(),
+        "gcp_bridge_unmapped_feature_warnings_total",
+        default=0.0,
+    )
     r = _ddb_rpc(
         ctx,
         "GetItem",
@@ -1360,8 +1526,10 @@ def _t2_f06_05(ctx: TestContext) -> None:
         },
     )
     ctx.assert_status(r, 200)
+    r_m_after = ctx.http_request("GET", ctx.url("aws-dynamodb", "/metrics"))
+    ctx.assert_status(r_m_after, 200, "/metrics after")
     after = _parse_prom_metric_sum(
-        ctx.http_request("GET", ctx.url("aws-dynamodb", "/metrics")).text(),
+        r_m_after.text(),
         "gcp_bridge_unmapped_feature_warnings_total",
     )
     ctx.assert_true(after >= before + 1.0, f"Expected unmapped_feature_warnings_total to increment ({before} -> {after})")
@@ -1391,10 +1559,15 @@ def _t1_f07_01(ctx: TestContext) -> None:
     )
     ctx.assert_status(r_put, 200)
     proj = ctx.env.get("GCP_PROJECT_ID", "demo-project")
-    fs_url = ctx.url("firestore-emulator", f"/v1/projects/{proj}/databases/(default)/documents/{_ddb_table(ctx)}")
+    fs_url = ctx.url(
+        "firestore-emulator",
+        f"/v1/projects/{proj}/databases/(default)/documents/{_ddb_table(ctx)}?pageSize=1000",
+    )
     r_fs = ctx.http_request("GET", fs_url)
     ctx.assert_status(r_fs, 200, "Direct Firestore emulator readback for BILINGUAL_NATIVE")
-    ctx.assert_in("native-visible", r_fs.text(), "BILINGUAL_NATIVE must store readable top-level fields in GCP")
+    fs_txt = r_fs.text()
+    ctx.assert_in(pk, fs_txt, "BILINGUAL_NATIVE document PK missing in Firestore readback")
+    ctx.assert_in("native-visible", fs_txt, "BILINGUAL_NATIVE must store readable top-level fields in GCP")
 
 
 def _t1_f07_02(ctx: TestContext) -> None:
@@ -1421,7 +1594,8 @@ def _t1_f07_03(ctx: TestContext) -> None:
         "X-Bridge-Actor-Token": _valid_test_oidc_jwt("cache-user@corp.com"),
     }
     stats_before = ctx.http_request("GET", ctx.url("mockgcp", "/_debug/stats"))
-    before_calls = int(stats_before.json().get("secret_access_calls", 0)) if stats_before.status == 200 else 0
+    ctx.assert_status(stats_before, 200, "mockgcp /_debug/stats before")
+    before_calls = int(stats_before.json().get("secret_access_calls", 0))
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=20) as pool:
         resps = list(pool.map(lambda _: ctx.http_request("POST", url, headers=hdrs, body=body), range(20)))
@@ -1442,7 +1616,9 @@ def _t1_f07_04(ctx: TestContext) -> None:
     h_send = {"Content-Type": "application/x-amz-json-1.0", "X-Amz-Target": "AmazonSQS.SendMessage"}
     ctx.assert_status(ctx.http_request("POST", sqs_url, headers=h_send, body=json.dumps({"QueueUrl": q_url, "MessageBody": "lease-900"})), 200)
 
-    base_leases = _parse_prom_metric_sum(ctx.http_request("GET", ctx.url("aws-sqs-sns", "/metrics")).text(), "gcp_bridge_active_leases")
+    r_m_base = ctx.http_request("GET", ctx.url("aws-sqs-sns", "/metrics"))
+    ctx.assert_status(r_m_base, 200, "SQS /metrics baseline")
+    base_leases = _parse_prom_metric_sum(r_m_base.text(), "gcp_bridge_active_leases", default=0.0)
     r_recv = ctx.http_request(
         "POST",
         sqs_url,
@@ -1453,7 +1629,9 @@ def _t1_f07_04(ctx: TestContext) -> None:
     msgs = r_recv.json().get("Messages") or []
     ctx.assert_true(len(msgs) >= 1, "Expected received message for >600s lease test")
     rh = msgs[0]["ReceiptHandle"]
-    during_leases = _parse_prom_metric_sum(ctx.http_request("GET", ctx.url("aws-sqs-sns", "/metrics")).text(), "gcp_bridge_active_leases")
+    r_m_during = ctx.http_request("GET", ctx.url("aws-sqs-sns", "/metrics"))
+    ctx.assert_status(r_m_during, 200, "SQS /metrics during lease")
+    during_leases = _parse_prom_metric_sum(r_m_during.text(), "gcp_bridge_active_leases")
     ctx.assert_true(during_leases >= base_leases + 1.0, f"Active leases did not increment ({base_leases} -> {during_leases})")
 
     ctx.assert_status(
@@ -1465,7 +1643,9 @@ def _t1_f07_04(ctx: TestContext) -> None:
         ),
         200,
     )
-    after_leases = _parse_prom_metric_sum(ctx.http_request("GET", ctx.url("aws-sqs-sns", "/metrics")).text(), "gcp_bridge_active_leases")
+    r_m_after = ctx.http_request("GET", ctx.url("aws-sqs-sns", "/metrics"))
+    ctx.assert_status(r_m_after, 200, "SQS /metrics after delete")
+    after_leases = _parse_prom_metric_sum(r_m_after.text(), "gcp_bridge_active_leases", default=0.0)
     ctx.assert_true(after_leases <= base_leases, f"Active leases did not return to baseline ({after_leases} > {base_leases})")
 
 
@@ -1565,7 +1745,9 @@ def _t2_f07_04(ctx: TestContext) -> None:
     ctx.assert_status(ctx.http_request("POST", sqs_url, headers=h_del, body=json.dumps({"QueueUrl": q_url, "ReceiptHandle": rh})), 200)
     r_del2 = ctx.http_request("POST", sqs_url, headers=h_del, body=json.dumps({"QueueUrl": q_url, "ReceiptHandle": rh}))
     ctx.assert_status(r_del2, (200, 400), "Second DeleteMessage must not 500")
-    leases = _parse_prom_metric_sum(ctx.http_request("GET", ctx.url("aws-sqs-sns", "/metrics")).text(), "gcp_bridge_active_leases")
+    r_m_leases = ctx.http_request("GET", ctx.url("aws-sqs-sns", "/metrics"))
+    ctx.assert_status(r_m_leases, 200, "SQS /metrics after double delete")
+    leases = _parse_prom_metric_sum(r_m_leases.text(), "gcp_bridge_active_leases", default=0.0)
     ctx.assert_true(leases >= 0.0, f"gcp_bridge_active_leases must never go negative: {leases}")
 
 
@@ -1596,6 +1778,15 @@ def _t2_f07_05(ctx: TestContext) -> None:
 # F08 — 5-Language Stage 2 SDK Workspaces & Core (10 Tests: 5 T1 + 5 T2)
 # ===========================================================================
 
+def _run_py_sdk_snippet(ctx: TestContext, snippet: str, label: str) -> CmdResult:
+    py_dir = ctx.require_dir("sdks", "python")
+    core_src = ctx.require_dir("sdks", "python", "packages", "core", "src")
+    cmd = ["uv", "run", "python", "-c", snippet] if shutil.which("uv") else [sys.executable, "-c", snippet]
+    res = ctx.run_cmd(cmd, cwd=py_dir, env={"PYTHONPATH": str(core_src)}, timeout=max(ctx.timeout, 60.0))
+    ctx.assert_exit_code(res, 0, label)
+    return res
+
+
 def _t1_f08_01(ctx: TestContext) -> None:
     ctx.require_file("sdks", "python", "pyproject.toml")
     core_toml = ctx.require_file("sdks", "python", "packages", "core", "pyproject.toml").read_text(encoding="utf-8")
@@ -1607,7 +1798,6 @@ def _t1_f08_01(ctx: TestContext) -> None:
         res = ctx.run_cmd([sys.executable, "-m", "pytest"], cwd=py_dir, timeout=max(ctx.timeout, 90.0))
     ctx.assert_exit_code(res, 0, "Python SDK core tests")
 
-    core_src = py_dir / "packages" / "core" / "src"
     snippet = (
         "import inspect\n"
         "import gcp_migration_bridges_core as core\n"
@@ -1618,9 +1808,7 @@ def _t1_f08_01(ctx: TestContext) -> None:
         "assert hasattr(core.BridgeClient, 'native') or 'native' in dir(core.BridgeClient)\n"
         "assert hasattr(core.BridgeClient, 'with_audit_actor') or hasattr(core, 'with_audit_actor')\n"
     )
-    probe_env = {"PYTHONPATH": str(core_src)}
-    r_snip = ctx.run_cmd([sys.executable, "-c", snippet], cwd=py_dir, env=probe_env)
-    ctx.assert_exit_code(r_snip, 0, "Python core public API contract")
+    _run_py_sdk_snippet(ctx, snippet, "Python core public API contract")
 
 
 def _t1_f08_02(ctx: TestContext) -> None:
@@ -1701,19 +1889,24 @@ def _t2_f08_01(ctx: TestContext) -> None:
         r'(import\s+"C"|\bctypes\b|\bcffi\b|ffi-napi|node-gyp|\bkoffi\b|com\.sun\.jna|System\.loadLibrary|\[DllImport)'
     )
     for d in sdk_dirs:
+        scanned = 0
         for p in d.rglob("*"):
             if not p.is_file() or p.suffix not in (".py", ".ts", ".js", ".java", ".cs", ".go"):
                 continue
             if "test" in p.name.lower() or "node_modules" in p.parts:
                 continue
+            scanned += 1
             txt = p.read_text(encoding="utf-8", errors="ignore")
             m = forbidden.search(txt)
             if m:
                 ctx.fail(f"Forbidden FFI/Cgo pattern {m.group(0)!r} found in {p.relative_to(ctx.repo_root)}")
+        ctx.assert_true(
+            scanned >= 1,
+            f"SDK core dir {d.relative_to(ctx.repo_root)} contains 0 source files to scan",
+        )
 
 
 def _t2_f08_02(ctx: TestContext) -> None:
-    core_src = ctx.require_dir("sdks", "python", "packages", "core", "src")
     py_check = (
         "import gcp_migration_bridges_core as core\n"
         "mode = getattr(core, 'DEFAULT_SCHEMA_MODE', core.SchemaMode.BILINGUAL_NATIVE)\n"
@@ -1724,8 +1917,7 @@ def _t2_f08_02(ctx: TestContext) -> None:
         "except (ValueError, KeyError):\n"
         "    pass\n"
     )
-    r_py = ctx.run_cmd([sys.executable, "-c", py_check], env={"PYTHONPATH": str(core_src)})
-    ctx.assert_exit_code(r_py, 0, "Python SchemaMode default & invalid rejection")
+    _run_py_sdk_snippet(ctx, py_check, "Python SchemaMode default & invalid rejection")
 
     go_core = ctx.require_dir("sdks", "go", "core")
     go_txt = "\n".join(p.read_text(encoding="utf-8", errors="ignore") for p in go_core.rglob("*.go"))
@@ -1744,21 +1936,27 @@ def _t2_f08_02(ctx: TestContext) -> None:
 
 
 def _t2_f08_03(ctx: TestContext) -> None:
-    core_src = ctx.require_dir("sdks", "python", "packages", "core", "src")
     secret_sig = "SuperSecretSignatureSegmentXYZ999"
     fake_jwt = f"eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJhbGljZSJ9.{secret_sig}"
     py_check = (
         "import gcp_migration_bridges_core as core\n"
         f"tok = {fake_jwt!r}\n"
+        f"sig = {secret_sig!r}\n"
         "fn = getattr(core, 'with_audit_actor', None) or getattr(core.BridgeClient, 'with_audit_actor', None)\n"
-        "assert fn is not None\n"
-        "obj = getattr(core, 'AuditActor', None)\n"
-        "if obj is not None:\n"
-        "    a = obj(oidc_token=tok, reason='test')\n"
-        f"    assert {secret_sig!r} not in repr(a) and {secret_sig!r} not in str(a)\n"
+        "assert fn is not None, 'with_audit_actor missing'\n"
+        "checked = False\n"
+        "actor_cls = getattr(core, 'AuditActor', None)\n"
+        "if actor_cls is not None:\n"
+        "    a = actor_cls(oidc_token=tok, reason='test')\n"
+        "    assert sig not in repr(a) and sig not in str(a), 'AuditActor leaked raw JWT signature'\n"
+        "    checked = True\n"
+        "if not checked and callable(getattr(core, 'with_audit_actor', None)):\n"
+        "    ctx_obj = core.with_audit_actor(oidc_token=tok, reason='test')\n"
+        "    assert sig not in repr(ctx_obj) and sig not in str(ctx_obj), 'with_audit_actor leaked raw JWT signature'\n"
+        "    checked = True\n"
+        "assert checked, 'No inspectable AuditActor or top-level with_audit_actor found to verify redaction'\n"
     )
-    r_py = ctx.run_cmd([sys.executable, "-c", py_check], env={"PYTHONPATH": str(core_src)})
-    ctx.assert_exit_code(r_py, 0, "Python audit actor secret redaction")
+    _run_py_sdk_snippet(ctx, py_check, "Python audit actor secret redaction")
 
 
 def _t2_f08_04(ctx: TestContext) -> None:
@@ -1831,10 +2029,17 @@ def _tf_copy_and_init(ctx: TestContext, tmp_dir: Path) -> Path:
         timeout=max(ctx.timeout, 60.0),
     )
     ctx.assert_exit_code(r_init, 0, "terraform init _shared")
+    r_val = ctx.run_cmd(
+        ["terraform", "validate", "-no-color"],
+        cwd=dst,
+        env=_tf_hermetic_env(ctx),
+        timeout=max(ctx.timeout, 60.0),
+    )
+    ctx.assert_exit_code(r_val, 0, "terraform validate _shared")
     return dst
 
 
-def _tf_run_dynamic_test(ctx: TestContext, hcl_content: str, label: str) -> Any:
+def _tf_run_dynamic_test(ctx: TestContext, hcl_content: str, label: str) -> CmdResult:
     with tempfile.TemporaryDirectory(prefix="e2e-f09-tf-") as tmp:
         dst = _tf_copy_and_init(ctx, Path(tmp))
         test_file = dst / "e2e_dynamic.tftest.hcl"
@@ -1845,6 +2050,33 @@ def _tf_run_dynamic_test(ctx: TestContext, hcl_content: str, label: str) -> Any:
             env=_tf_hermetic_env(ctx),
             timeout=max(ctx.timeout, 60.0),
         )
+
+
+def _tf_assert_validation_failure(
+    ctx: TestContext,
+    res: CmdResult,
+    expected_tokens: tuple[str, ...],
+    label: str,
+) -> None:
+    ctx.assert_ne(res.returncode, 0, f"{label}: Terraform must reject invalid configuration")
+    combined = (res.stdout + "\n" + res.stderr).strip()
+    low = combined.lower()
+    ctx.assert_true(
+        any(
+            marker in low
+            for marker in (
+                "invalid value for variable",
+                "precondition failed",
+                "checked by the validation rule",
+                "custom condition",
+            )
+        ),
+        f"{label}: expected Terraform validation/precondition error (not syntax/runtime error); got:\n{combined[:500]}",
+    )
+    ctx.assert_true(
+        any(tok in low for tok in expected_tokens),
+        f"{label}: validation error must reference {expected_tokens!r}; got:\n{combined[:500]}",
+    )
 
 
 def _t1_f09_01(ctx: TestContext) -> None:
@@ -1996,21 +2228,22 @@ run "reject_internal_passthrough" {
 }
 """
     res = _tf_run_dynamic_test(ctx, hcl, "reject cloud_run_internal + WORKLOAD_PASSTHROUGH")
-    ctx.assert_ne(
-        res.returncode,
-        0,
-        "Terraform MUST reject deployment_topology='cloud_run_internal' with auth_mode='WORKLOAD_PASSTHROUGH'",
+    _tf_assert_validation_failure(
+        ctx,
+        res,
+        ("passthrough", "workload_passthrough", "cloud_run_internal"),
+        "reject cloud_run_internal + WORKLOAD_PASSTHROUGH",
     )
 
 
 def _t2_f09_02(ctx: TestContext) -> None:
     invalid_cases = (
-        ("topology", 'deployment_topology = "public_internet"'),
-        ("auth", 'auth_mode = "ANONYMOUS"'),
-        ("audit", 'audit_profile = "debug_all"'),
-        ("schema", 'schema_mode = "LEGACY_BLOB"'),
+        ("topology", "deployment_topology", 'deployment_topology = "public_internet"'),
+        ("auth", "auth_mode", 'auth_mode = "ANONYMOUS"'),
+        ("audit", "audit_profile", 'audit_profile = "debug_all"'),
+        ("schema", "schema_mode", 'schema_mode = "LEGACY_BLOB"'),
     )
-    for label, override in invalid_cases:
+    for label, var_name, override in invalid_cases:
         hcl = f"""
 mock_provider "google" {{}}
 run "invalid_{label}" {{
@@ -2023,10 +2256,13 @@ run "invalid_{label}" {{
     workload_sa_email = "sa@e2e-proj.iam.gserviceaccount.com"
     {override}
   }}
+  expect_failures = [var.{var_name}]
 }}
 """
         res = _tf_run_dynamic_test(ctx, hcl, f"invalid {label}")
-        ctx.assert_ne(res.returncode, 0, f"Terraform must reject invalid {label}: {override}")
+        ctx.assert_exit_code(res, 0, f"Terraform expect_failures[var.{var_name}] for {override}")
+        ctx.assert_in("1 passed", res.stdout.lower(), f"invalid {label} passed summary")
+        ctx.assert_in("0 failed", res.stdout.lower(), f"invalid {label} failed summary")
 
 
 def _t2_f09_03(ctx: TestContext) -> None:
@@ -2047,7 +2283,12 @@ run "internal_missing_vpc" {
 }
 """
     r_bad = _tf_run_dynamic_test(ctx, hcl_missing_vpc, "cloud_run_internal missing vpc")
-    ctx.assert_ne(r_bad.returncode, 0, "cloud_run_internal without vpc_network_id must fail validation")
+    _tf_assert_validation_failure(
+        ctx,
+        r_bad,
+        ("vpc_network_id", "vpc", "cloud_run_internal"),
+        "cloud_run_internal missing vpc_network_id",
+    )
 
     hcl_ok = """
 mock_provider "google" {}
@@ -2105,7 +2346,13 @@ run "retention_zero_invalid" {
   }
 }
 """
-    ctx.assert_ne(_tf_run_dynamic_test(ctx, hcl_bad, "retention 0").returncode, 0, "retention_days=0 must fail")
+    r_bad = _tf_run_dynamic_test(ctx, hcl_bad, "retention 0")
+    _tf_assert_validation_failure(
+        ctx,
+        r_bad,
+        ("retention", "immutable_audit_retention_days", "compliance_strict"),
+        "immutable_audit_retention_days=0",
+    )
 
 
 def _t2_f09_05(ctx: TestContext) -> None:
@@ -2359,16 +2606,34 @@ def _t2_f10_05(ctx: TestContext) -> None:
 # F11 — bridge-compass CLI MVP (10 Tests: 5 T1 + 5 T2)
 # ===========================================================================
 
-def _run_compass(ctx: TestContext, args: list[str], cwd: Path | None = None) -> Any:
+def _resolve_compass_binary(ctx: TestContext, build_dir: Path) -> Path:
     env_bin = ctx.env.get("BRIDGE_COMPASS_BIN", "").strip()
-    if env_bin and Path(env_bin).is_file():
-        return ctx.run_cmd([env_bin, *args], cwd=cwd, timeout=max(ctx.timeout, 30.0))
+    if env_bin:
+        p = Path(env_bin)
+        if not p.is_file():
+            ctx.fail(f"BRIDGE_COMPASS_BIN points to missing file: {env_bin!r}")
+        return p
     local_bin = ctx.repo_path("bin", "bridge-compass")
     if local_bin.is_file():
-        return ctx.run_cmd([str(local_bin), *args], cwd=cwd, timeout=max(ctx.timeout, 30.0))
+        return local_bin
     tool_dir = ctx.require_dir("tools", "bridge-compass")
+    ctx.require_file("tools", "bridge-compass", "go.mod")
     cmd_pkg = "./cmd/bridge-compass" if (tool_dir / "cmd" / "bridge-compass").is_dir() else "."
-    return ctx.run_cmd(["go", "run", cmd_pkg, *args], cwd=tool_dir, timeout=max(ctx.timeout, 60.0))
+    out_bin = build_dir / "bridge-compass"
+    res = ctx.run_cmd(
+        ["go", "build", "-o", str(out_bin), cmd_pkg],
+        cwd=tool_dir,
+        timeout=max(ctx.timeout, 60.0),
+    )
+    ctx.assert_exit_code(res, 0, "go build bridge-compass")
+    ctx.assert_true(out_bin.is_file(), f"go build did not produce binary at {out_bin}")
+    return out_bin
+
+
+def _run_compass(ctx: TestContext, args: list[str], cwd: Path | None = None) -> CmdResult:
+    with tempfile.TemporaryDirectory(prefix="e2e-f11-bin-") as tmp:
+        bin_path = _resolve_compass_binary(ctx, Path(tmp))
+        return ctx.run_cmd([str(bin_path), *args], cwd=cwd, timeout=max(ctx.timeout, 30.0))
 
 
 def _seed_5lang_repo(root: Path) -> None:
@@ -2486,14 +2751,44 @@ def _t2_f11_01(ctx: TestContext) -> None:
         ctx.assert_eq(len(findings or []), 0, "Expected 0 findings on empty repo")
 
 
+def _assert_compass_cli_error(
+    ctx: TestContext,
+    res: CmdResult,
+    expected_tokens: tuple[str, ...],
+    label: str,
+) -> None:
+    ctx.assert_ne(res.returncode, 0, f"{label}: must exit non-zero")
+    combined = (res.stderr + "\n" + res.stdout).strip()
+    ctx.assert_true(bool(combined), f"{label}: non-zero exit must emit CLI diagnostic message")
+    ctx.assert_not_in("panic:", combined, f"{label}: must not Go panic")
+    ctx.assert_false(
+        combined.lstrip().startswith("go:"),
+        f"{label}: unexpected Go toolchain error instead of CLI diagnostic: {combined[:200]!r}",
+    )
+    low = combined.lower()
+    ctx.assert_true(
+        any(tok in low for tok in expected_tokens),
+        f"{label}: CLI diagnostic missing expected keywords {expected_tokens!r}; got {combined[:250]!r}",
+    )
+
+
 def _t2_f11_02(ctx: TestContext) -> None:
-    r_missing = _run_compass(ctx, ["scan", f"/tmp/nonexistent-e2e-{uuid.uuid4().hex}", "--format", "json"])
-    ctx.assert_ne(r_missing.returncode, 0, "Missing path must exit non-zero")
-    ctx.assert_not_in("panic:", r_missing.stderr, "Must not Go panic")
+    missing_path = f"/tmp/nonexistent-e2e-{uuid.uuid4().hex}"
+    r_missing = _run_compass(ctx, ["scan", missing_path, "--format", "json"])
+    _assert_compass_cli_error(
+        ctx,
+        r_missing,
+        ("no such file", "not found", "does not exist", "nonexistent", "stat ", "path", "open "),
+        "Missing path scan",
+    )
     with tempfile.TemporaryDirectory(prefix="e2e-f11-badfmt-") as tmp:
         r_fmt = _run_compass(ctx, ["scan", tmp, "--format", "bogus"])
-        ctx.assert_ne(r_fmt.returncode, 0, "Invalid --format must exit non-zero")
-        ctx.assert_not_in("panic:", r_fmt.stderr, "Must not Go panic")
+        _assert_compass_cli_error(
+            ctx,
+            r_fmt,
+            ("format", "bogus", "unsupported", "invalid", "unknown"),
+            "Invalid --format scan",
+        )
 
 
 def _t2_f11_03(ctx: TestContext) -> None:
@@ -2631,11 +2926,29 @@ def _t1_f12_03(ctx: TestContext) -> None:
     for p, m in manifests:
         for eo in m.get("envOverrides", []):
             var = eo.get("variable", "")
-            ctx.assert_ne(var, "AWS_ENDPOINT_URL_EVENTBRIDGE", f"Legacy non-canonical env var in {p.name}")
+            ctx.assert_ne(
+                var,
+                "AWS_ENDPOINT_URL_EVENTS",
+                f"Invalid non-botocore env var AWS_ENDPOINT_URL_EVENTS in {p.name} (must be AWS_ENDPOINT_URL_EVENTBRIDGE)",
+            )
+            ctx.assert_ne(
+                var,
+                "AWS_ENDPOINT_URL_DYNAMODBSTREAMS",
+                f"Invalid non-botocore env var AWS_ENDPOINT_URL_DYNAMODBSTREAMS in {p.name} (must be AWS_ENDPOINT_URL_DYNAMODB_STREAMS)",
+            )
             all_env_vars.add(var)
         for mod in m.get("terraformModules", []):
             all_tf_mods.add(mod)
-    ctx.assert_in("AWS_ENDPOINT_URL_EVENTS", all_env_vars, "Canonical AWS_ENDPOINT_URL_EVENTS missing from manifests")
+    ctx.assert_in(
+        "AWS_ENDPOINT_URL_EVENTBRIDGE",
+        all_env_vars,
+        "Canonical botocore env var AWS_ENDPOINT_URL_EVENTBRIDGE missing from manifests",
+    )
+    ctx.assert_in(
+        "AWS_ENDPOINT_URL_DYNAMODB_STREAMS",
+        all_env_vars,
+        "Canonical botocore env var AWS_ENDPOINT_URL_DYNAMODB_STREAMS missing from manifests",
+    )
 
     expected_mods = {
         "//terraform/modules/aws-dynamodb",
@@ -2924,7 +3237,7 @@ def get_tests() -> list[TestCase]:
         # F12 — Manifest Reconciliation & Wave 0 CI Upgrade
         TestCase("E2E-T1-F12-01", 1, "F12", "manifests-ci", "All manifests conform strictly to manifests/schema.json", "Validate every manifest against schema.json constraints.", _t1_f12_01),
         TestCase("E2E-T1-F12-02", 1, "F12", "manifests-ci", "Zero broken specPaths & 100% Tier-1 spec coverage", "Verify all specPaths exist and all 12 Tier-1 specs are referenced.", _t1_f12_02),
-        TestCase("E2E-T1-F12-03", 1, "F12", "manifests-ci", "Canonical AWS_ENDPOINT_URL_EVENTS & 12 individual modules", "Verify zero legacy combined modules or EVENTBRIDGE env var.", _t1_f12_03),
+        TestCase("E2E-T1-F12-03", 1, "F12", "manifests-ci", "Canonical AWS_ENDPOINT_URL_EVENTBRIDGE / DYNAMODB_STREAMS & 12 modules", "Verify botocore canonical env vars and zero legacy combined modules.", _t1_f12_03),
         TestCase("E2E-T1-F12-04", 1, "F12", "manifests-ci", "Collision-free canonical sidecar ports (D-5)", "Verify distinct sidecar ports 8081..8091 across Tier-1 bridges.", _t1_f12_04),
         TestCase("E2E-T1-F12-05", 1, "F12", "manifests-ci", "pr-layer1-layer2.yml Wave 0 CI gates & $0 invariant", "Verify Go 1.24, bridge-compass, mockgcp, SDKs, tf test, zero live GCP auth.", _t1_f12_05),
         TestCase("E2E-T2-F12-01", 2, "F12", "manifests-ci", "Reconciled feature parity (no Phase-1 contradictions)", "Verify PageBlob/AppendBlob, Table API, S3 Tagging/Copy/Lock, TestEventPattern, PurgeQueue.", _t2_f12_01),
