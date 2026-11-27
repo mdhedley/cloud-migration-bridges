@@ -1,0 +1,794 @@
+"""Strictly isolated harness self-test suite (``run_e2e.py --self-test``).
+
+NEVER consulted or used during normal ``--tier`` E2E execution.
+Verifies:
+  1. Catalog completeness & schema hygiene (F01-F16 >= 5 Tier 1 & >= 5 Tier 2 each).
+  2. All 31 live AWS golden wire vectors + all 8 live Azure golden wire vectors (39 total).
+  3. All pure-Python wire.py codecs against independent known vectors & tamper tests.
+  4. Ephemeral loopback HTTP + WebSocket contract server dry-run (both PASS and FAIL paths).
+  5. CLI exit codes (0 / 2) and JSON report output schema.
+"""
+
+from __future__ import annotations
+
+import http.server
+import json
+import re
+import socket
+import sys
+import tempfile
+import threading
+import uuid
+from pathlib import Path
+from typing import Any
+
+sys.dont_write_bytecode = True
+
+from . import wire
+from .framework import Runner, TargetConfig, TestCase, TestContext, TestResult
+from .suites import all_tests
+
+# E2E-1 catalog enforcement constants (expanded to F01-F28 + T3/T4 in E2E-2).
+EXPECTED_FEATURES: tuple[str, ...] = tuple(f"F{i:02d}" for i in range(1, 17))
+MIN_TIER1_PER_FEATURE = 5
+MIN_TIER2_PER_FEATURE = 5
+MIN_TIER3_TOTAL = 0
+MIN_TIER4_TOTAL = 0
+
+EXPECTED_AWS_PROBES: tuple[str, ...] = (
+    "dynamodb.CreateTable.200",
+    "dynamodb.DeleteTable.200",
+    "dynamodb.DescribeTable.200",
+    "dynamodb.GetItem.200",
+    "dynamodb.PutItem.200",
+    "dynamodb.PutItem.400",
+    "events.CreateEventBus.200",
+    "events.DeleteEventBus.200",
+    "events.PutEvents.200",
+    "kms.Decrypt.200",
+    "kms.Encrypt.200",
+    "s3.CreateBucket.200",
+    "s3.DeleteBucket.204",
+    "s3.DeleteObject.204",
+    "s3.GetObject.200",
+    "s3.PutObject.200",
+    "secretsmanager.CreateSecret.200",
+    "secretsmanager.DeleteSecret.200",
+    "secretsmanager.GetSecretValue.200",
+    "sns.CreateTopic.200",
+    "sns.DeleteTopic.200",
+    "sns.Publish.200",
+    "sqs.CreateQueue.200",
+    "sqs.DeleteMessage.200",
+    "sqs.DeleteQueue.200",
+    "sqs.ReceiveMessage.200",
+    "sqs.SendMessage.200",
+    "ssm.DeleteParameter.200",
+    "ssm.GetParameter.200",
+    "ssm.PutParameter.200",
+    "sts.GetCallerIdentity.200",
+)
+
+EXPECTED_AZURE_PROBES: tuple[str, ...] = (
+    "azure-blob.GET.206.2026-10-06",
+    "azure-blob.PUT.201.2026-10-06",
+    "azure-queue.DELETE.204.2026-10-06",
+    "azure-queue.POST.201.2026-10-06",
+    "azure-queue.PUT.201.2026-10-06",
+    "azure-table.GET.200.2019-02-02",
+    "azure-table.PATCH.204.2019-02-02",
+    "azure-table.POST.201.2019-02-02",
+)
+
+MANDATORY_PROMETHEUS_METRICS: tuple[str, ...] = (
+    "gcp_bridge_requests_total",
+    "gcp_bridge_translation_duration_seconds",
+    "gcp_bridge_backend_duration_seconds",
+    "gcp_bridge_unmapped_feature_warnings_total",
+    "gcp_bridge_active_leases",
+)
+
+
+# ---------------------------------------------------------------------------
+# ST-01: Catalog Completeness & Hygiene
+# ---------------------------------------------------------------------------
+
+def _st_catalog(ctx: TestContext) -> None:
+    tests = all_tests()
+    ctx.assert_true(len(tests) >= len(EXPECTED_FEATURES) * (MIN_TIER1_PER_FEATURE + MIN_TIER2_PER_FEATURE),
+                    f"Expected at least {len(EXPECTED_FEATURES) * 10} tests, found {len(tests)}")
+
+    seen_ids: set[str] = set()
+    slug_re = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+    per_feature_tier: dict[str, dict[int, int]] = {}
+    tier3_count = 0
+    tier4_count = 0
+
+    for tc in tests:
+        ctx.assert_true(isinstance(tc, TestCase), f"Non-TestCase entry: {tc!r}")
+        ctx.assert_not_in(tc.id, seen_ids, label="duplicate TestCase.id")
+        seen_ids.add(tc.id)
+        ctx.assert_in(tc.tier, (1, 2, 3, 4), label=f"{tc.id}.tier")
+        ctx.assert_true(bool(tc.name.strip()), f"{tc.id} empty name")
+        ctx.assert_true(bool(tc.description.strip()), f"{tc.id} empty description")
+        ctx.assert_true(bool(slug_re.match(tc.bridge)), f"{tc.id} invalid bridge slug: {tc.bridge!r}")
+        ctx.assert_true(callable(tc.run), f"{tc.id}.run is not callable")
+
+        if tc.tier in (1, 2):
+            per_feature_tier.setdefault(tc.feature, {1: 0, 2: 0})
+            per_feature_tier[tc.feature][tc.tier] += 1
+        elif tc.tier == 3:
+            tier3_count += 1
+        elif tc.tier == 4:
+            tier4_count += 1
+
+    for feat in EXPECTED_FEATURES:
+        counts = per_feature_tier.get(feat, {1: 0, 2: 0})
+        ctx.assert_true(
+            counts[1] >= MIN_TIER1_PER_FEATURE,
+            f"Feature {feat} has {counts[1]} Tier 1 tests (need >= {MIN_TIER1_PER_FEATURE})",
+        )
+        ctx.assert_true(
+            counts[2] >= MIN_TIER2_PER_FEATURE,
+            f"Feature {feat} has {counts[2]} Tier 2 tests (need >= {MIN_TIER2_PER_FEATURE})",
+        )
+
+    for feat, counts in per_feature_tier.items():
+        ctx.assert_true(counts[1] >= MIN_TIER1_PER_FEATURE, f"{feat} T1 count {counts[1]} < 5")
+        ctx.assert_true(counts[2] >= MIN_TIER2_PER_FEATURE, f"{feat} T2 count {counts[2]} < 5")
+
+    ctx.assert_true(tier3_count >= MIN_TIER3_TOTAL, f"Tier 3 count {tier3_count} < {MIN_TIER3_TOTAL}")
+    ctx.assert_true(tier4_count >= MIN_TIER4_TOTAL, f"Tier 4 count {tier4_count} < {MIN_TIER4_TOTAL}")
+
+
+# ---------------------------------------------------------------------------
+# ST-02: All 31 Live AWS Golden Wire Vectors
+# ---------------------------------------------------------------------------
+
+def _st_golden_aws(ctx: TestContext) -> None:
+    vectors = ctx.load_golden_vectors()
+    probes = vectors["aws"]
+    ctx.assert_true(len(probes) >= 31, f"Expected >= 31 AWS golden probes, got {len(probes)}")
+    for name in EXPECTED_AWS_PROBES:
+        ctx.assert_in(name, probes, label="missing AWS golden probe")
+        p = probes[name]
+        ctx.assert_true(isinstance(p.get("httpStatusCode"), int), f"{name}: missing httpStatusCode")
+        ctx.assert_true(isinstance(p.get("headers"), dict), f"{name}: missing headers")
+        ctx.assert_true(isinstance(p.get("topLevelKeys"), list), f"{name}: missing topLevelKeys")
+
+    # DynamoDB (6 probes)
+    for op in ("CreateTable.200", "DeleteTable.200", "DescribeTable.200", "GetItem.200", "PutItem.200", "PutItem.400"):
+        p = probes[f"dynamodb.{op}"]
+        ctx.assert_eq(p["headers"]["content-type"], "application/x-amz-json-1.0", f"dynamodb.{op} ct")
+        ctx.assert_eq(p["headers"]["x-amz-crc32"], "<CRC32_PRESENT>", f"dynamodb.{op} crc32")
+        ctx.assert_in("x-amzn-requestid", p["headers"], f"dynamodb.{op} reqid")
+    ctx.assert_eq(
+        probes["dynamodb.PutItem.400"]["errorShape"]["Code"],
+        "ConditionalCheckFailedException",
+        "dynamodb.PutItem.400 errorShape.Code",
+    )
+
+    # S3 (5 probes) + mathematical CRC32 cross-check
+    expected_s3_crc = wire.s3_crc32_b64(b"hello-s3-bridge")
+    ctx.assert_eq(expected_s3_crc, "Jjiemw==", "s3_crc32_b64(hello-s3-bridge)")
+    for op in ("PutObject.200", "GetObject.200"):
+        hdrs = probes[f"s3.{op}"]["headers"]
+        ctx.assert_eq(hdrs["x-amz-checksum-crc32"], expected_s3_crc, f"s3.{op} crc32")
+        ctx.assert_eq(hdrs["x-amz-checksum-type"], "FULL_OBJECT", f"s3.{op} checksum-type")
+        ctx.assert_eq(hdrs["x-amz-server-side-encryption"], "AES256", f"s3.{op} sse")
+    ctx.assert_eq(probes["s3.DeleteBucket.204"]["httpStatusCode"], 204, "s3.DeleteBucket.204")
+    ctx.assert_eq(probes["s3.DeleteObject.204"]["httpStatusCode"], 204, "s3.DeleteObject.204")
+
+    # SQS (5 probes)
+    for op in ("CreateQueue.200", "DeleteMessage.200", "DeleteQueue.200", "ReceiveMessage.200", "SendMessage.200"):
+        ctx.assert_eq(probes[f"sqs.{op}"]["headers"]["content-type"], "application/x-amz-json-1.0", f"sqs.{op}")
+    ctx.assert_eq(
+        probes["sqs.SendMessage.200"]["topLevelKeys"],
+        ["MD5OfMessageAttributes", "MD5OfMessageBody", "MessageId"],
+        "sqs.SendMessage.200 keys",
+    )
+
+    # SNS (3 probes) + STS (1 probe)
+    for key in ("sns.CreateTopic.200", "sns.DeleteTopic.200", "sns.Publish.200", "sts.GetCallerIdentity.200"):
+        ctx.assert_eq(probes[key]["headers"]["content-type"], "text/xml", f"{key} ct")
+    ctx.assert_eq(probes["sts.GetCallerIdentity.200"]["topLevelKeys"], ["Account", "Arn", "UserId"], "sts keys")
+
+    # JSON 1.1 services (EventBridge, KMS, Secrets Manager, SSM)
+    for key in (
+        "events.CreateEventBus.200",
+        "events.DeleteEventBus.200",
+        "events.PutEvents.200",
+        "kms.Encrypt.200",
+        "kms.Decrypt.200",
+        "secretsmanager.CreateSecret.200",
+        "secretsmanager.DeleteSecret.200",
+        "secretsmanager.GetSecretValue.200",
+        "ssm.DeleteParameter.200",
+        "ssm.GetParameter.200",
+        "ssm.PutParameter.200",
+    ):
+        ctx.assert_eq(probes[key]["headers"]["content-type"], "application/x-amz-json-1.1", f"{key} ct")
+    for key in ("kms.Encrypt.200", "kms.Decrypt.200"):
+        ctx.assert_in("no-store", probes[key]["headers"]["cache-control"], f"{key} cache-control")
+        ctx.assert_eq(probes[key]["headers"]["pragma"], "no-cache", f"{key} pragma")
+    for key in ("ssm.DeleteParameter.200", "ssm.GetParameter.200", "ssm.PutParameter.200"):
+        ctx.assert_eq(probes[key]["headers"]["cache-control"], "no-store", f"{key} cache-control")
+
+
+# ---------------------------------------------------------------------------
+# ST-03: All 8 Live Azure Golden Wire Vectors
+# ---------------------------------------------------------------------------
+
+def _st_golden_azure(ctx: TestContext) -> None:
+    vectors = ctx.load_golden_vectors()
+    probes = vectors["azure"]
+    ctx.assert_true(len(probes) >= 8, f"Expected >= 8 Azure golden probes, got {len(probes)}")
+    for name in EXPECTED_AZURE_PROBES:
+        ctx.assert_in(name, probes, label="missing Azure golden probe")
+        p = probes[name]
+        ctx.assert_true(isinstance(p.get("statusCode"), int), f"{name}: missing statusCode")
+        ctx.assert_true(isinstance(p.get("headers"), dict), f"{name}: missing headers")
+
+    # Mathematical checksum parity with live Azure Storage responses
+    blob_put = probes["azure-blob.PUT.201.2026-10-06"]
+    ctx.assert_eq(blob_put["statusCode"], 201, "azure-blob PUT status")
+    ctx.assert_eq(
+        blob_put["headers"]["x-ms-content-crc64"],
+        wire.azure_crc64_b64(b"hello-gcp-bridge"),
+        "azure-blob PUT x-ms-content-crc64",
+    )
+    ctx.assert_eq(blob_put["headers"]["x-ms-content-crc64"], "z+QzxxH3fnY=", "azure-blob PUT crc64 literal")
+
+    blob_get = probes["azure-blob.GET.206.2026-10-06"]
+    ctx.assert_eq(blob_get["statusCode"], 206, "azure-blob GET status")
+    ctx.assert_eq(
+        blob_get["headers"]["x-ms-blob-content-md5"],
+        wire.md5_b64(b"hello-gcp-bridge"),
+        "azure-blob GET md5",
+    )
+    ctx.assert_eq(blob_get["headers"]["x-ms-blob-content-md5"], "jNFT8+OvEZ6lVVfsE7+3Cg==", "azure-blob GET md5 literal")
+
+    # Azure Queue & Table invariants
+    ctx.assert_eq(probes["azure-queue.POST.201.2026-10-06"]["headers"]["content-type"], "application/xml", "azure-queue POST ct")
+    for qname in ("azure-queue.PUT.201.2026-10-06", "azure-queue.POST.201.2026-10-06", "azure-queue.DELETE.204.2026-10-06"):
+        ctx.assert_eq(probes[qname]["headers"]["x-ms-version"], "2026-10-06", f"{qname} version")
+    for tname in ("azure-table.GET.200.2019-02-02", "azure-table.PATCH.204.2019-02-02", "azure-table.POST.201.2019-02-02"):
+        ctx.assert_eq(probes[tname]["headers"]["x-ms-version"], "2019-02-02", f"{tname} version")
+    for tname in ("azure-table.GET.200.2019-02-02", "azure-table.POST.201.2019-02-02"):
+        ctx.assert_eq(
+            probes[tname]["headers"]["content-type"],
+            "application/json;odata=minimalmetadata;streaming=true;charset=utf-8",
+            f"{tname} ct",
+        )
+
+
+# ---------------------------------------------------------------------------
+# ST-04: Pure-Python Wire Codecs Known-Answer & Round-Trip Verification
+# ---------------------------------------------------------------------------
+
+def _st_wire_codecs(ctx: TestContext) -> None:
+    # 1. Checksums
+    ctx.assert_eq(wire.crc32_ieee_table(b"hello-s3-bridge"), wire.crc32_ieee(b"hello-s3-bridge"), "crc32 table vs zlib")
+    ctx.assert_eq(wire.crc32_ieee_decimal(b"hello-s3-bridge"), "641244827", "crc32 decimal")
+    ctx.assert_eq(wire.crc32_ieee_decimal(b'{"Table":{}}'), "1173196994", "crc32 ddb sample")
+    ctx.assert_eq(wire.s3_crc32_b64(b"hello-s3-bridge"), "Jjiemw==", "s3 crc32 b64")
+    ctx.assert_eq(wire.crc32c(b"123456789"), 0xE3069283, "crc32c standard check")
+    ctx.assert_eq(wire.s3_crc32c_b64(b"123456789"), "4waSgw==", "s3 crc32c b64")
+    ctx.assert_eq(wire.crc64_nvme(b"123456789"), 0xAE8B14860A799888, "crc64_nvme check")
+    ctx.assert_eq(wire.s3_crc64nvme_b64(b"123456789"), "rosUhgp5mIg=", "s3 crc64nvme b64")
+    ctx.assert_eq(wire.s3_crc64nvme_b64(b"hello-gcp-bridge"), "dn73Eccz5M8=", "s3 crc64nvme BE")
+    ctx.assert_eq(wire.azure_crc64_b64(b"hello-gcp-bridge"), "z+QzxxH3fnY=", "azure crc64 LE")
+    ctx.assert_eq(wire.md5_b64(b"hello-gcp-bridge"), "jNFT8+OvEZ6lVVfsE7+3Cg==", "md5 b64")
+    ctx.assert_true(len(wire.sha1_b64(b"abc")) > 0 and len(wire.sha256_b64(b"abc")) > 0, "sha1/sha256 b64")
+
+    # 2. Official AWS SigV4 S3 GetObject known-answer vector
+    _, sig, k_sign, scope = wire.sigv4_sign_headers(
+        method="GET",
+        path="/test.txt",
+        query="",
+        headers={
+            "Host": "examplebucket.s3.amazonaws.com",
+            "Range": "bytes=0-9",
+        },
+        payload_hash=wire.EMPTY_SHA256,
+        access_key="AKIAIOSFODNN7EXAMPLE",
+        secret_key="wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        region="us-east-1",
+        service="s3",
+        amz_date="20130524T000000Z",
+    )
+    ctx.assert_eq(
+        sig,
+        "f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41",
+        "Official AWS SigV4 vector",
+    )
+
+    # 3. All 3 aws-chunked modes + tamper rejection
+    sample = b"chunked-streaming-payload-" * 400
+    trailers = {"x-amz-checksum-crc32c": wire.s3_crc32c_b64(sample)}
+    for mode in (
+        wire.AWS_CHUNKED_SIGNED_PAYLOAD,
+        wire.AWS_CHUNKED_SIGNED_TRAILER,
+        wire.AWS_CHUNKED_UNSIGNED_TRAILER,
+    ):
+        framed = wire.encode_aws_chunked(
+            sample,
+            chunk_size=1024,
+            mode=mode,
+            seed_sig=sig,
+            k_sign=k_sign,
+            amz_date="20130524T000000Z",
+            scope=scope,
+            trailers=trailers if mode != wire.AWS_CHUNKED_SIGNED_PAYLOAD else None,
+        )
+        decoded, dec_trailers = wire.decode_aws_chunked(
+            framed,
+            mode=mode,
+            seed_sig=sig,
+            k_sign=k_sign,
+            amz_date="20130524T000000Z",
+            scope=scope,
+        )
+        ctx.assert_eq(decoded, sample, f"aws-chunked round-trip ({mode})")
+        if mode != wire.AWS_CHUNKED_SIGNED_PAYLOAD:
+            ctx.assert_eq(dec_trailers.get("x-amz-checksum-crc32c"), trailers["x-amz-checksum-crc32c"], f"trailer ({mode})")
+
+    # Tamper a signed chunk byte and confirm SignatureDoesNotMatch
+    signed_framed = bytearray(
+        wire.encode_aws_chunked(
+            b"abcdef0123456789",
+            chunk_size=8,
+            mode=wire.AWS_CHUNKED_SIGNED_TRAILER,
+            seed_sig=sig,
+            k_sign=k_sign,
+            amz_date="20130524T000000Z",
+            scope=scope,
+            trailers={"x-amz-checksum-crc32": wire.s3_crc32_b64(b"abcdef0123456789")},
+        )
+    )
+    tampered_chunk = bytes(signed_framed).replace(b"abcdef01", b"Xbcdef01", 1)
+    caught_chunk = False
+    try:
+        wire.decode_aws_chunked(
+            tampered_chunk,
+            mode=wire.AWS_CHUNKED_SIGNED_TRAILER,
+            seed_sig=sig,
+            k_sign=k_sign,
+            amz_date="20130524T000000Z",
+            scope=scope,
+        )
+    except ValueError as exc:
+        caught_chunk = "SignatureDoesNotMatch" in str(exc)
+    ctx.assert_true(caught_chunk, "aws-chunked failed to detect tampered chunk data")
+
+    tampered_trailer = bytes(signed_framed).replace(
+        wire.s3_crc32_b64(b"abcdef0123456789").encode("ascii"),
+        b"AAAAAAAA",
+        1,
+    )
+    caught_trailer = False
+    try:
+        wire.decode_aws_chunked(
+            tampered_trailer,
+            mode=wire.AWS_CHUNKED_SIGNED_TRAILER,
+            seed_sig=sig,
+            k_sign=k_sign,
+            amz_date="20130524T000000Z",
+            scope=scope,
+        )
+    except ValueError as exc:
+        caught_trailer = "SignatureDoesNotMatch" in str(exc)
+    ctx.assert_true(caught_trailer, "aws-chunked failed to detect tampered trailer")
+
+    # 4. RFC 8949 CBOR
+    ctx.assert_eq(wire.cbor_encode(-1000).hex(), "3903e7", "CBOR -1000")
+    ctx.assert_eq(wire.cbor_encode(wire.CborTag(1, 1363896240)).hex(), "c11a514b67b0", "CBOR Tag 1")
+    ddb_obj = {
+        "Item": {
+            "pk": {"S": "v1"},
+            "bin": {"B": b"\x00\xde\xad\xbe\xef"},
+            "flag": True,
+            "nil": None,
+            "neg": -42,
+            "flt": 3.5,
+            "ts": wire.CborTag(1, 1700000000),
+        }
+    }
+    dec_ddb = wire.cbor_decode(wire.cbor_encode(ddb_obj))
+    ctx.assert_eq(dec_ddb, ddb_obj, "CBOR round-trip")
+    ctx.assert_true(isinstance(dec_ddb["Item"]["bin"]["B"], bytes), "CBOR B attribute must stay bytes")
+    # Indefinite-length array [1, "hi"]
+    ctx.assert_eq(wire.cbor_decode(b"\x9f\x01\x62hi\xff"), [1, "hi"], "CBOR indefinite array")
+    # Indefinite-length map {"a": 1}
+    ctx.assert_eq(wire.cbor_decode(b"\xbf\x61a\x01\xff"), {"a": 1}, "CBOR indefinite map")
+
+    # 5. AWS Binary EventStream + CRC32 tamper rejection
+    es_uid = uuid.UUID("01020304-0506-0708-090a-0b0c0d0e0f10")
+    es_hdrs = {
+        ":message-type": "event",
+        ":event-type": "chunk",
+        "flag_t": True,
+        "flag_f": False,
+        "count": 42,
+        "raw": b"\x01\x02",
+        "ts": wire.EventStreamTimestamp(1700000000123),
+        "id": es_uid,
+    }
+    es_frame = wire.eventstream_encode(es_hdrs, b'{"delta":"hello"}')
+    decoded_frames = wire.eventstream_decode(es_frame + es_frame)
+    ctx.assert_eq(len(decoded_frames), 2, "EventStream multi-frame count")
+    ctx.assert_eq(decoded_frames[0][0], es_hdrs, "EventStream headers round-trip")
+    ctx.assert_eq(decoded_frames[0][1], b'{"delta":"hello"}', "EventStream payload round-trip")
+    bad_es = bytearray(es_frame)
+    bad_es[-5] ^= 0xFF
+    es_tamper_caught = False
+    try:
+        wire.eventstream_decode(bytes(bad_es))
+    except ValueError:
+        es_tamper_caught = True
+    ctx.assert_true(es_tamper_caught, "EventStream failed to reject corrupted message CRC32")
+
+    # 6. Mixed-endian .NET Guid
+    raw_guid = wire.dotnet_guid_encode("01020304-0506-0708-090a-0b0c0d0e0f10")
+    ctx.assert_eq(raw_guid.hex(), "0403020106050807090a0b0c0d0e0f10", ".NET Guid mixed-endian bytes")
+    ctx.assert_eq(wire.dotnet_guid_decode(raw_guid), "01020304-0506-0708-090a-0b0c0d0e0f10", ".NET Guid decode")
+
+    # 7. SQS MD5OfMessageAttributes & internal-attribute exclusion
+    user_attrs = {"env": {"DataType": "String", "StringValue": "ci"}}
+    with_internal = {
+        "env": {"DataType": "String", "StringValue": "ci"},
+        "_bridge_meta": {"DataType": "String", "StringValue": "skip"},
+        "ce-actorsubject": {"DataType": "String", "StringValue": "alice@corp.com"},
+        "googclient_trace": {"DataType": "String", "StringValue": "123"},
+        "x-bridge-hop": {"DataType": "String", "StringValue": "1"},
+    }
+    ctx.assert_eq(wire.sqs_md5_attributes(user_attrs), "f10dda4726058489b97ca26e2fb9d0e1", "SQS MD5 exact vector")
+    ctx.assert_eq(wire.sqs_md5_attributes(with_internal), "f10dda4726058489b97ca26e2fb9d0e1", "SQS internal exclusion")
+    ctx.assert_eq(
+        wire.sqs_md5_attributes({"ce-actorsubject": {"DataType": "String", "StringValue": "a"}}),
+        None,
+        "SQS empty after exclusion returns None",
+    )
+
+    # 8. EventBridge 256 KiB calculator
+    eb_entry = {"Time": 1700000000, "Source": "a" * 10, "DetailType": "b" * 10, "Detail": "c" * 262110}
+    ctx.assert_eq(wire.eventbridge_entry_size(eb_entry), 262144, "EventBridge exact 262144 boundary")
+    ctx.assert_eq(wire.eventbridge_batch_size([eb_entry, {"Detail": "x"}]), 262145, "EventBridge 262145 overflow")
+
+    # 9. KMS RFC 8785 AAD
+    ctx.assert_eq(wire.kms_canonical_aad(None), b"", "KMS empty AAD")
+    ctx.assert_eq(wire.kms_canonical_aad({"z": "1", "a": "2"}), b'{"a":"2","z":"1"}', "KMS canonical AAD")
+
+    # 10. Azure OpenAI SSE parser
+    sse_raw = ': keepalive\n\ndata: {"id":"1","choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n'
+    sse_events, sse_done = wire.parse_sse_stream(sse_raw)
+    ctx.assert_eq(len(sse_events), 1, "SSE event count")
+    ctx.assert_true(sse_done, "SSE [DONE] sentinel")
+
+    # 11. Azure OData $batch encode + decode
+    ct, batch_body = wire.odata_batch_encode(
+        [{"method": "POST", "url": "http://127.0.0.1:8082/t", "body": {"PartitionKey": "p", "RowKey": "r"}}]
+    )
+    ctx.assert_in("multipart/mixed; boundary=", ct, "OData batch Content-Type")
+    ctx.assert_in(b"Content-Type: application/http", batch_body, "OData batch inner part")
+    mock_resp = (
+        b"--batchresp\r\n"
+        b"Content-Type: multipart/mixed; boundary=csresp\r\n\r\n"
+        b"--csresp\r\n"
+        b"Content-Type: application/http\r\n\r\n"
+        b"HTTP/1.1 201 Created\r\nETag: W/\"1\"\r\n\r\n{\"PartitionKey\":\"p\"}\r\n"
+        b"--csresp--\r\n"
+        b"--batchresp--\r\n"
+    )
+    decoded_batch = wire.odata_batch_decode("multipart/mixed; boundary=batchresp", mock_resp)
+    ctx.assert_eq(len(decoded_batch), 1, "OData batch decode count")
+    ctx.assert_eq(decoded_batch[0]["status"], 201, "OData batch inner status")
+
+    # 12. AMQP 1.0 + RFC 6455 AMQPWSB10 + Trace helpers
+    ctx.assert_eq(wire.amqp_protocol_header(False), b"AMQP\x00\x01\x00\x00", "AMQP core header")
+    ctx.assert_eq(wire.amqp_protocol_header(True), b"AMQP\x03\x01\x00\x00", "AMQP SASL header")
+    frame = wire.amqp_encode_frame(0x10, ["container-e2e", "localhost", 65536], channel=0)
+    dec_frame = wire.amqp_decode_frame(frame)
+    ctx.assert_eq(dec_frame["descriptor"], 0x10, "AMQP open descriptor")
+    ctx.assert_eq(dec_frame["fields"][0], "container-e2e", "AMQP open container-id")
+    ctx.assert_eq(
+        wire.ws_accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
+        "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=",
+        "RFC 6455 Sec-WebSocket-Accept vector",
+    )
+    ctx.assert_eq(
+        wire.xray_to_w3c_trace_id("Root=1-6747a1b2-abcdef0123456789abcdef01;Parent=53995c3f42cd8ad8"),
+        "6747a1b2abcdef0123456789abcdef01",
+        "X-Ray -> W3C trace ID",
+    )
+    ctx.assert_eq(
+        wire.diagnostic_id_to_w3c_trace_id("|a1b2c3d4e5f60718293a4b5c6d7e8f90.12345678."),
+        "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "Azure Diagnostic-Id -> W3C trace ID",
+    )
+
+
+# ---------------------------------------------------------------------------
+# ST-05: Ephemeral Loopback HTTP + WebSocket Contract Server (PASS + FAIL)
+# ---------------------------------------------------------------------------
+
+def _st_loopback_contract(ctx: TestContext) -> None:
+    faults: dict[str, bool] = {
+        "bad_status": False,
+        "bad_crc32": False,
+        "bad_x_ms_version": False,
+        "bad_error_body": False,
+        "bad_ws_proto": False,
+    }
+
+    class _ContractHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def _send(self, status: int, headers: dict[str, str], body: bytes) -> None:
+            self.send_response(status)
+            for k, v in headers.items():
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if body:
+                self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            if self.path == "/healthz/ready":
+                status = 503 if faults["bad_status"] else 200
+                self._send(status, {"Content-Type": "application/json"}, b'{"status":"ok"}')
+                return
+            if self.path == "/metrics":
+                lines = "\n".join(f"{m} 1" for m in MANDATORY_PROMETHEUS_METRICS) + "\n"
+                self._send(200, {"Content-Type": "text/plain; version=0.0.4"}, lines.encode("utf-8"))
+                return
+            if self.path == "/$servicebus/websocket":
+                ws_key = self.headers.get("Sec-WebSocket-Key", "")
+                accept = wire.ws_accept_key(ws_key)
+                proto = "WRONG-PROTO" if faults["bad_ws_proto"] else wire.AMQP_WS_SUBPROTOCOL
+                resp = (
+                    "HTTP/1.1 101 Switching Protocols\r\n"
+                    "Upgrade: websocket\r\n"
+                    "Connection: Upgrade\r\n"
+                    f"Sec-WebSocket-Accept: {accept}\r\n"
+                    f"Sec-WebSocket-Protocol: {proto}\r\n\r\n"
+                ).encode("ascii")
+                self.connection.sendall(resp)
+                if not faults["bad_ws_proto"]:
+                    try:
+                        _op, data = wire.ws_decode_frame(self.connection)
+                        if data == wire.AMQP_PROTO_HEADER:
+                            self.connection.sendall(wire.ws_encode_frame(wire.AMQP_PROTO_HEADER, opcode=0x02, masked=False))
+                    except Exception:
+                        pass
+                return
+            self._send(404, {"Content-Type": "text/plain"}, b"not found")
+
+        def do_PUT(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length) if length else b""
+            req_ver = self.headers.get("x-ms-version", "2026-10-06")
+            echo_ver = "1999-01-01" if faults["bad_x_ms_version"] else req_ver
+            self._send(
+                201,
+                {
+                    "x-ms-version": echo_ver,
+                    "x-ms-request-id": "req-selftest-1",
+                    "x-ms-client-request-id": self.headers.get("x-ms-client-request-id", "cid-1"),
+                    "x-ms-content-crc64": wire.azure_crc64_b64(body),
+                    "ETag": '"0x1"',
+                },
+                b"",
+            )
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            _ = self.rfile.read(length) if length else b""
+            target = self.headers.get("X-Amz-Target", "")
+            if target == "DynamoDB_20120810.PutItem":
+                err_body = (
+                    b'{"__type":"WrongError","message":"bad"}'
+                    if faults["bad_error_body"]
+                    else b'{"__type":"com.amazonaws.dynamodb.v20120810#ConditionalCheckFailedException","message":"cond failed"}'
+                )
+                self._send(
+                    400,
+                    {
+                        "Content-Type": "application/x-amz-json-1.0",
+                        "x-amzn-requestid": "req-ddb-err",
+                        "x-amz-crc32": wire.crc32_ieee_decimal(err_body),
+                    },
+                    err_body,
+                )
+                return
+            payload = b'{"TableNames":["Orders"]}'
+            crc = "0" if faults["bad_crc32"] else wire.crc32_ieee_decimal(payload)
+            self._send(
+                200,
+                {
+                    "Content-Type": "application/x-amz-json-1.0",
+                    "x-amzn-requestid": "req-ddb-ok",
+                    "x-amz-crc32": crc,
+                },
+                payload,
+            )
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _ContractHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    # Reserve and close a port for deterministic connection-refused negative test
+    closed_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    closed_sock.bind(("127.0.0.1", 0))
+    closed_port = closed_sock.getsockname()[1]
+    closed_sock.close()
+
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        local_ctx = TestContext(
+            repo_root=ctx.repo_root,
+            targets=TargetConfig(overrides={"aws-dynamodb": base_url, "azure-blob-storage": base_url, "azure-servicebus-queues": base_url}),
+            timeout=5.0,
+        )
+
+        def tc_health(c: TestContext) -> None:
+            r = c.http_request("GET", c.url("aws-dynamodb", "/healthz/ready"))
+            c.assert_status(r, 200)
+            c.assert_eq(r.json().get("status"), "ok")
+
+        def tc_metrics(c: TestContext) -> None:
+            r = c.http_request("GET", c.url("aws-dynamodb", "/metrics"))
+            c.assert_status(r, 200)
+            txt = r.text()
+            for metric in MANDATORY_PROMETHEUS_METRICS:
+                c.assert_in(metric, txt, label="missing prometheus metric")
+
+        def tc_ddb_json(c: TestContext) -> None:
+            r = c.http_request(
+                "POST",
+                c.url("aws-dynamodb", "/"),
+                headers={"Content-Type": "application/x-amz-json-1.0", "X-Amz-Target": "DynamoDB_20120810.ListTables"},
+                body=b"{}",
+            )
+            c.assert_status(r, 200)
+            c.assert_ddb_crc32(r)
+            c.assert_eq(r.json().get("TableNames"), ["Orders"])
+
+        def tc_ddb_err(c: TestContext) -> None:
+            r = c.http_request(
+                "POST",
+                c.url("aws-dynamodb", "/"),
+                headers={"Content-Type": "application/x-amz-json-1.0", "X-Amz-Target": "DynamoDB_20120810.PutItem"},
+                body=b"{}",
+            )
+            c.assert_status(r, 400)
+            c.assert_ddb_crc32(r)
+            c.assert_in("ConditionalCheckFailedException", r.json().get("__type", ""))
+
+        def tc_azure_put(c: TestContext) -> None:
+            r = c.http_request(
+                "PUT",
+                c.url("azure-blob-storage", "/c/b"),
+                headers={"x-ms-version": "2026-10-06", "x-ms-client-request-id": "cid-1"},
+                body=b"hello-gcp-bridge",
+            )
+            c.assert_status(r, 201)
+            c.assert_header(r, "x-ms-version", expected="2026-10-06")
+            c.assert_header(r, "x-ms-content-crc64", expected="z+QzxxH3fnY=")
+
+        def tc_ws_amqp(c: TestContext) -> None:
+            sock, status, hdrs = c.ws_handshake(c.url("azure-servicebus-queues", "/$servicebus/websocket"))
+            try:
+                c.assert_eq(status, 101, "WS upgrade status")
+                c.assert_eq(hdrs.get("sec-websocket-protocol"), wire.AMQP_WS_SUBPROTOCOL, "WS subprotocol")
+                sock.sendall(wire.ws_encode_frame(wire.AMQP_PROTO_HEADER, opcode=0x02, masked=True))
+                op, data = wire.ws_decode_frame(sock)
+                c.assert_eq(op, 0x02, "WS binary opcode")
+                c.assert_eq(data, wire.AMQP_PROTO_HEADER, "AMQP protocol header echo")
+            finally:
+                sock.close()
+
+        happy_cases = [
+            TestCase("ST-LB-1", 1, "ST", "aws-dynamodb", "health", "health", tc_health),
+            TestCase("ST-LB-2", 1, "ST", "aws-dynamodb", "metrics", "metrics", tc_metrics),
+            TestCase("ST-LB-3", 1, "ST", "aws-dynamodb", "ddb-json", "ddb", tc_ddb_json),
+            TestCase("ST-LB-4", 1, "ST", "aws-dynamodb", "ddb-err", "ddb-err", tc_ddb_err),
+            TestCase("ST-LB-5", 1, "ST", "azure-blob-storage", "azure-put", "azure", tc_azure_put),
+            TestCase("ST-LB-6", 1, "ST", "azure-servicebus-queues", "ws-amqp", "ws", tc_ws_amqp),
+        ]
+        happy_results = Runner(happy_cases, local_ctx).run(happy_cases)
+        for res in happy_results:
+            ctx.assert_eq(res.status, "PASS", f"Loopback happy path {res.id} failed: {res.message}")
+
+        # Intentional negative fault injection: EVERY broken contract MUST FAIL!
+        fault_matrix = [
+            ("bad_status", happy_cases[0]),
+            ("bad_crc32", happy_cases[2]),
+            ("bad_error_body", happy_cases[3]),
+            ("bad_x_ms_version", happy_cases[4]),
+            ("bad_ws_proto", happy_cases[5]),
+        ]
+        for flag, case in fault_matrix:
+            faults[flag] = True
+            try:
+                neg = Runner([case], local_ctx).run([case])[0]
+                ctx.assert_eq(
+                    neg.status,
+                    "FAIL",
+                    f"Loopback negative fault {flag!r} was NOT caught (got {neg.status})",
+                )
+            finally:
+                faults[flag] = False
+
+        # Closed port MUST fail cleanly
+        closed_ctx = TestContext(
+            repo_root=ctx.repo_root,
+            targets=TargetConfig(overrides={"aws-dynamodb": f"http://127.0.0.1:{closed_port}"}),
+            timeout=1.5,
+        )
+        closed_res = Runner([happy_cases[0]], closed_ctx).run([happy_cases[0]])[0]
+        ctx.assert_eq(closed_res.status, "FAIL", "Closed port probe must FAIL")
+        ctx.assert_in("Target unreachable", closed_res.message, "Closed port diagnostic")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+# ---------------------------------------------------------------------------
+# ST-06: CLI Exit Codes & JSON Report Output Schema
+# ---------------------------------------------------------------------------
+
+def _st_cli_and_report(ctx: TestContext) -> None:
+    runner_script = str(ctx.repo_path("conformance", "e2e", "run_e2e.py"))
+
+    # 1. --list exits 0 and prints >= 160 tests
+    r_list = ctx.run_cmd([sys.executable, runner_script, "--list", "--list-format", "json"])
+    ctx.assert_exit_code(r_list, 0, "--list json")
+    listed = json.loads(r_list.stdout)
+    ctx.assert_true(len(listed) >= 160, f"Expected >= 160 listed tests, got {len(listed)}")
+
+    # 2. --list --feature F08 exits 0 with >= 10 tests
+    r_f08 = ctx.run_cmd([sys.executable, runner_script, "--list", "--feature", "F08", "--list-format", "json"])
+    ctx.assert_exit_code(r_f08, 0, "--list F08")
+    ctx.assert_true(len(json.loads(r_f08.stdout)) >= 10, "F08 should have >= 10 tests")
+
+    # 3. Unknown feature exits 2
+    r_bad_feat = ctx.run_cmd([sys.executable, runner_script, "--list", "--feature", "F99"])
+    ctx.assert_exit_code(r_bad_feat, 2, "--list unknown feature F99")
+
+    # 4. Invalid --tier exits 2
+    r_bad_tier = ctx.run_cmd([sys.executable, runner_script, "--tier", "bogus"])
+    ctx.assert_exit_code(r_bad_tier, 2, "--tier bogus")
+
+    # 5. Invalid --timeout exits 2
+    r_bad_timeout = ctx.run_cmd([sys.executable, runner_script, "--list", "--timeout", "0"])
+    ctx.assert_exit_code(r_bad_timeout, 2, "--timeout 0")
+
+    # 6. JSON report writer schema check
+    with tempfile.TemporaryDirectory(prefix="e2e-selftest-report-") as tmp:
+        report_path = Path(tmp) / "report.json"
+        sample_res = [TestResult("ST-SAMPLE", 1, "F01", "bridgecore", "sample", "PASS", 1.2)]
+        Runner([], ctx).write_json_report(report_path, sample_res, mode="self-test")
+        parsed = json.loads(report_path.read_text(encoding="utf-8"))
+        ctx.assert_eq(parsed["schemaVersion"], "e2e.report.v1", "report schemaVersion")
+        ctx.assert_eq(parsed["mode"], "self-test", "report mode")
+        ctx.assert_json_keys(parsed, ("schemaVersion", "mode", "timestampUtc", "repoRoot", "summary", "results"))
+        ctx.assert_eq(parsed["summary"]["passed"], 1, "report summary.passed")
+        ctx.assert_eq(len(parsed["results"]), 1, "report results len")
+
+
+def run_selftest(ctx: TestContext) -> list[TestResult]:
+    """Execute all harness self-test groups and return structured ``TestResult``s."""
+    cases = [
+        TestCase("ST-01-CATALOG", 1, "SELF", "e2e-harness", "Catalog completeness & schema hygiene (F01-F16)", "Verify >=5 T1 & >=5 T2 per feature, unique IDs, valid slugs.", _st_catalog),
+        TestCase("ST-02-GOLDEN-AWS", 1, "SELF", "e2e-harness", "31 live AWS golden wire vectors parity", "Validate all 31 live AWS probes & S3 CRC32 math.", _st_golden_aws),
+        TestCase("ST-03-GOLDEN-AZURE", 1, "SELF", "e2e-harness", "8 live Azure golden wire vectors parity", "Validate all 8 live Azure probes & CRC64/MD5 math.", _st_golden_azure),
+        TestCase("ST-04-WIRE-CODECS", 1, "SELF", "e2e-harness", "Pure-Python wire.py codec known-answer & tamper checks", "Verify CRC32/32C/64, SigV4, aws-chunked, CBOR, EventStream, Guid, SQS MD5, EB, KMS, SSE, OData, AMQP/WS.", _st_wire_codecs),
+        TestCase("ST-05-LOOPBACK", 1, "SELF", "e2e-harness", "Loopback HTTP + WebSocket contract dry-run (PASS & FAIL)", "Verify real socket assertions pass on valid wire responses and fail on injected faults.", _st_loopback_contract),
+        TestCase("ST-06-CLI-REPORT", 1, "SELF", "e2e-harness", "CLI exit codes (0/2) & JSON report schema", "Verify run_e2e.py CLI flag handling, exit codes, and report output.", _st_cli_and_report),
+    ]
+    return Runner(cases, ctx).run(cases)
