@@ -31,6 +31,7 @@ VOLATILE_HEADERS = {
     "date",
     "last-modified",
     "x-amzn-requestid",
+    "x-amz-sts-extended-request-id",
     "x-amz-request-id",
     "x-amz-id-2",
     "x-ms-request-id",
@@ -61,7 +62,7 @@ def normalize_headers(headers: dict[str, Any]) -> dict[str, str]:
 
 
 def capture_aws_vectors(run_id: str, region: str, kms_key_arn: str) -> dict[str, Any]:
-    """Captures raw wire traces across DynamoDB, SQS, S3, SSM, SecretsManager & KMS using botocore hooks."""
+    """Captures raw wire traces across STS, DynamoDB, SQS, SNS, S3, SSM, SecretsManager & KMS using botocore hooks."""
     import boto3  # type: ignore
 
     session = boto3.Session(region_name=region)
@@ -69,11 +70,14 @@ def capture_aws_vectors(run_id: str, region: str, kms_key_arn: str) -> dict[str,
 
     def attach_recorder(client: Any, probe_prefix: str) -> None:
         def _on_after_call(parsed: dict, context: dict, **kwargs: Any) -> None:
+            err = parsed.get("Error")
+            if isinstance(err, dict) and "service control policy" in str(err.get("Message", "")).lower():
+                return
             http_resp = parsed.get("ResponseMetadata", {})
-            op_name = context.get("operation_model").name if context.get("operation_model") else "Unknown"
+            op_model = kwargs.get("model") or context.get("operation_model")
+            op_name = op_model.name if op_model else "Unknown"
             status_code = http_resp.get("HTTPStatusCode", 0)
             clean_parsed = {k: v for k, v in parsed.items() if k != "ResponseMetadata"}
-            err = clean_parsed.get("Error")
             clean_err = {"Code": err.get("Code"), "Type": err.get("Type")} if isinstance(err, dict) else None
             recorded["probes"][f"{probe_prefix}.{op_name}.{status_code}"] = {
                 "httpStatusCode": status_code,
