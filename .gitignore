@@ -27,6 +27,8 @@ node_modules/
 
 # Terraform
 **/.terraform/*
+**/.terraform.lock.hcl
+**/.build/
 *.tfstate
 *.tfstate.*
 crash.log

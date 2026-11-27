@@ -5,14 +5,6 @@ terraform {
       source  = "hashicorp/google"
       version = ">= 6.0.0"
     }
-    google-beta = {
-      source  = "hashicorp/google-beta"
-      version = ">= 6.0.0"
-    }
-    archive = {
-      source  = "hashicorp/archive"
-      version = ">= 2.4.0"
-    }
   }
 }
 
@@ -61,11 +53,6 @@ provider "google" {
   region  = var.region
 }
 
-provider "google-beta" {
-  project = var.project_id
-  region  = var.region
-}
-
 data "google_project" "ci" {
   project_id = var.project_id
 }
@@ -88,8 +75,6 @@ locals {
     "cloudkms.googleapis.com",
     "cloudtasks.googleapis.com",
     "run.googleapis.com",
-    "cloudfunctions.googleapis.com",
-    "cloudbuild.googleapis.com",
     "artifactregistry.googleapis.com",
     "iam.googleapis.com",
     "iamcredentials.googleapis.com",
@@ -144,6 +129,7 @@ resource "google_iam_workload_identity_pool_provider" "github_oidc" {
 resource "google_service_account" "ci_train_runner" {
   account_id   = "ci-train-runner"
   display_name = "Layer 3 Weekly Test Train Runner"
+  depends_on   = [google_project_service.apis]
 }
 
 resource "google_service_account_iam_member" "github_wif_binding" {
@@ -183,7 +169,7 @@ resource "google_project_iam_member" "train_runner_perms" {
 # ------------------------------------------------------------------------------
 resource "google_iam_workload_identity_pool" "bridge_test_principals" {
   workload_identity_pool_id = "bridge-federated-test-pool"
-  display_name              = "Bridge Federated Principal Test Pool"
+  display_name              = "Bridge Federated Test Pool"
   depends_on                = [google_project_service.apis]
 }
 
@@ -191,7 +177,7 @@ resource "google_iam_workload_identity_pool_provider" "entra_test_oidc" {
   count                              = var.entra_tenant_id != "" ? 1 : 0
   workload_identity_pool_id          = google_iam_workload_identity_pool.bridge_test_principals.workload_identity_pool_id
   workload_identity_pool_provider_id = "entra-id-oidc"
-  display_name                       = "Microsoft Entra ID Test Tenant"
+  display_name                       = "Microsoft Entra ID Test"
 
   attribute_mapping = {
     "google.subject" = "assertion.sub"
@@ -209,8 +195,6 @@ resource "google_iam_workload_identity_pool_provider" "entra_test_oidc" {
 
 # ------------------------------------------------------------------------------
 # 4. Persistent Shared Base Artifacts (KMS KeyRing, Artifact Registry, TF State)
-#    NOTE: GCP KMS KeyRings/Keys cannot be deleted once created, so provisioning
-#    one persistent SOFTWARE KeyRing here prevents leaking 52 keyrings/year!
 # ------------------------------------------------------------------------------
 resource "google_storage_bucket" "tfstate" {
   name                        = "${var.project_id}-tfstate"
@@ -251,7 +235,7 @@ resource "google_kms_crypto_key" "sts_session_aead" {
   rotation_period = "2592000s" # 30 days
   version_template {
     algorithm        = "GOOGLE_SYMMETRIC_ENCRYPTION"
-    protection_level = "SOFTWARE" # $0.06/mo; strictly avoid HSM in CI
+    protection_level = "SOFTWARE"
   }
 }
 
@@ -297,28 +281,13 @@ resource "google_project_iam_audit_config" "ci_data_access" {
 resource "google_logging_project_bucket_config" "default_short_retention" {
   project        = var.project_id
   location       = "global"
-  retention_days = 1 # Keeps CI Data Access log storage cost at $0.00
+  retention_days = 1
   bucket_id      = "_Default"
   depends_on     = [google_project_service.apis]
 }
 
 # ------------------------------------------------------------------------------
-# 6. Hard FinOps Consumer Quota Caps (Prevents Runaway Cluster Sizing)
-# ------------------------------------------------------------------------------
-resource "google_service_usage_consumer_quota_override" "spanner_max_100_pu" {
-  provider       = google-beta
-  project        = var.project_id
-  service        = "spanner.googleapis.com"
-  metric         = urlencode("spanner.googleapis.com/regional_processing_units")
-  limit          = urlencode("/project/region")
-  dimensions     = { region = var.region }
-  override_value = "100"
-  force          = true
-  depends_on     = [google_project_service.apis]
-}
-
-# ------------------------------------------------------------------------------
-# 7. FinOps Billing Budget ($25/mo Default) -> Pub/Sub -> Kill-Switch Function
+# 6. FinOps Billing Budget ($25/mo Default) -> Pub/Sub Push -> Kill-Switch Run
 # ------------------------------------------------------------------------------
 resource "google_pubsub_topic" "budget_alerts" {
   name       = "ci-budget-killswitch-alerts"
@@ -355,21 +324,17 @@ resource "google_billing_budget" "ci_hard_cap" {
   depends_on = [google_project_service.apis]
 }
 
-data "archive_file" "killswitch_zip" {
-  type        = "zip"
-  source_dir  = "${path.module}/killswitch"
-  output_path = "${path.module}/.build/killswitch.zip"
-}
-
-resource "google_storage_bucket_object" "killswitch_archive" {
-  name   = "killswitch-${data.archive_file.killswitch_zip.output_sha256}.zip"
-  bucket = google_storage_bucket.tfstate.name
-  source = data.archive_file.killswitch_zip.output_path
+resource "google_pubsub_topic_iam_member" "billing_budget_publisher" {
+  project = var.project_id
+  topic   = google_pubsub_topic.budget_alerts.name
+  role    = "roles/pubsub.publisher"
+  member  = "serviceAccount:billing-budget-alert@system.gserviceaccount.com"
 }
 
 resource "google_service_account" "killswitch_sa" {
   account_id   = "ci-budget-killswitch"
   display_name = "CI Budget Kill-Switch Enforcer"
+  depends_on   = [google_project_service.apis]
 }
 
 resource "google_project_iam_member" "killswitch_wif_admin" {
@@ -384,48 +349,67 @@ resource "google_project_iam_member" "killswitch_billing" {
   member  = "serviceAccount:${google_service_account.killswitch_sa.email}"
 }
 
-resource "google_cloudfunctions2_function" "budget_killswitch" {
-  name        = "ci-budget-killswitch"
-  location    = var.region
-  description = "Disables GitHub WIF provider and detaches project billing if monthly CI spend >= cap"
+resource "google_cloud_run_v2_service" "budget_killswitch" {
+  name                = "ci-budget-killswitch"
+  location            = var.region
+  ingress             = "INGRESS_TRAFFIC_ALL"
+  deletion_protection = false
 
-  build_config {
-    runtime     = "python312"
-    entry_point = "enforce_budget_cap"
-    source {
-      storage_source {
-        bucket = google_storage_bucket.tfstate.name
-        object = google_storage_bucket_object.killswitch_archive.name
+  template {
+    service_account = google_service_account.killswitch_sa.email
+    scaling {
+      min_instance_count = 0
+      max_instance_count = 1
+    }
+    containers {
+      image   = "mirror.gcr.io/library/python:3.12-slim"
+      command = ["python3", "-c"]
+      args    = [file("${path.module}/killswitch/main.py")]
+      env {
+        name  = "GCP_PROJECT_ID"
+        value = var.project_id
+      }
+      env {
+        name  = "WIF_POOL_ID"
+        value = google_iam_workload_identity_pool.github_ci.workload_identity_pool_id
+      }
+      env {
+        name  = "WIF_PROVIDER_ID"
+        value = google_iam_workload_identity_pool_provider.github_oidc.workload_identity_pool_provider_id
       }
     }
   }
+  depends_on = [google_project_service.apis]
+}
 
-  service_config {
-    max_instance_count    = 1
-    available_memory      = "256M"
-    timeout_seconds       = 60
-    service_account_email = google_service_account.killswitch_sa.email
-    environment_variables = {
-      GCP_PROJECT_ID  = var.project_id
-      WIF_POOL_ID     = google_iam_workload_identity_pool.github_ci.workload_identity_pool_id
-      WIF_PROVIDER_ID = google_iam_workload_identity_pool_provider.github_oidc.workload_identity_pool_provider_id
+resource "google_cloud_run_v2_service_iam_member" "killswitch_pubsub_invoker" {
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_service.budget_killswitch.name
+  role     = "roles/run.invoker"
+  member   = "serviceAccount:${google_service_account.killswitch_sa.email}"
+}
+
+resource "google_pubsub_subscription" "budget_killswitch_push" {
+  name  = "ci-budget-killswitch-push"
+  topic = google_pubsub_topic.budget_alerts.id
+
+  push_config {
+    push_endpoint = google_cloud_run_v2_service.budget_killswitch.uri
+    oidc_token {
+      service_account_email = google_service_account.killswitch_sa.email
     }
   }
-
-  event_trigger {
-    trigger_region = var.region
-    event_type     = "google.cloud.pubsub.topic.v1.messagePublished"
-    pubsub_topic   = google_pubsub_topic.budget_alerts.id
-    retry_policy   = "RETRY_POLICY_DO_NOT_RETRY"
-  }
+  depends_on = [google_cloud_run_v2_service_iam_member.killswitch_pubsub_invoker]
 }
 
 # ------------------------------------------------------------------------------
-# 8. 30-Minute TTL Reaper Cloud Run Job + Cloud Scheduler (Orphan Cleanup)
+# 7. 30-Minute TTL Reaper Cloud Run Job + Cloud Scheduler (Orphan Cleanup)
 # ------------------------------------------------------------------------------
 resource "google_service_account" "reaper_sa" {
   account_id   = "ci-ttl-reaper"
   display_name = "CI Ephemeral Resource TTL Reaper"
+  depends_on   = [google_project_service.apis]
 }
 
 resource "google_project_iam_member" "reaper_perms" {
@@ -442,8 +426,9 @@ resource "google_project_iam_member" "reaper_perms" {
 }
 
 resource "google_cloud_run_v2_job" "ttl_reaper" {
-  name     = "ci-ttl-reaper"
-  location = var.region
+  name                = "ci-ttl-reaper"
+  location            = var.region
+  deletion_protection = false
 
   template {
     template {
@@ -492,7 +477,7 @@ resource "google_cloud_scheduler_job" "ttl_reaper_cron" {
 }
 
 # ------------------------------------------------------------------------------
-# Outputs Consumed Automatically by setup-github-env.sh
+# Outputs Consumed Automatically by bootstrap-all.sh
 # ------------------------------------------------------------------------------
 output "gcp_ci_project_id" {
   value = var.project_id

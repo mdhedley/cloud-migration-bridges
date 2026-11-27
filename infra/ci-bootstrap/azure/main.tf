@@ -14,13 +14,14 @@ terraform {
 
 variable "subscription_id" {
   type        = string
-  description = "Azure Subscription ID for ephemeral weekly golden vector recording."
+  default     = ""
+  description = "Optional Azure Subscription ID. Leave empty ('') for $0 Entra-ID-only OIDC federation mode!"
 }
 
 variable "location" {
   type        = string
   default     = "eastus"
-  description = "Azure region for ephemeral golden vector recording."
+  description = "Azure region for ephemeral golden vector recording (when subscription_id is provided)."
 }
 
 variable "github_repo" {
@@ -31,7 +32,8 @@ variable "github_repo" {
 
 variable "alert_email" {
   type        = string
-  description = "Email address for the $10/month Azure Consumption Budget alert."
+  default     = ""
+  description = "Email address for the $10/month Azure Consumption Budget alert (when subscription_id is provided)."
 }
 
 provider "azurerm" {
@@ -40,23 +42,15 @@ provider "azurerm" {
       purge_soft_delete_on_destroy = true
     }
   }
-  subscription_id = var.subscription_id
+  subscription_id                 = var.subscription_id != "" ? var.subscription_id : null
+  resource_provider_registrations = "none"
 }
 
 provider "azuread" {}
 
 data "azuread_client_config" "current" {}
 
-# 1. Dedicated Isolated Resource Group for Weekly Ephemeral Vector Recording
-resource "azurerm_resource_group" "vectors" {
-  name     = "rg-gcp-bridge-vectors"
-  location = var.location
-  tags = {
-    purpose = "gcp-migration-bridges-weekly-golden-vectors"
-  }
-}
-
-# 2. Entra ID Resource App (Defines Audience URI for Layer 3 FEDERATED_PRINCIPAL Tests)
+# 1. Entra ID Resource App ($0 Free Tier — Works WITHOUT an Azure Subscription!)
 resource "azuread_application" "bridge_resource" {
   display_name     = "gcp-migration-bridges-resource"
   identifier_uris  = ["api://gcp-migration-bridges-ci"]
@@ -67,7 +61,7 @@ resource "azuread_service_principal" "bridge_resource" {
   client_id = azuread_application.bridge_resource.client_id
 }
 
-# 3. Entra ID CI Client App + Keyless GitHub OIDC Federated Credentials
+# 2. Entra ID CI Client App + Keyless GitHub OIDC Federated Credentials ($0 Free Tier)
 resource "azuread_application" "ci_client" {
   display_name = "gcp-migration-bridges-ci-client"
 }
@@ -94,15 +88,25 @@ resource "azuread_application_federated_identity_credential" "github_layer3_trai
   subject        = "repo:${var.github_repo}:environment:gcp-live-train"
 }
 
-# 4. Least-Privilege RBAC Scoped Strictly to rg-gcp-bridge-vectors
+# 3. Optional Resource Group, RBAC & $10 Budget (Only created when subscription_id != "")
+resource "azurerm_resource_group" "vectors" {
+  count    = var.subscription_id != "" ? 1 : 0
+  name     = "rg-gcp-bridge-vectors"
+  location = var.location
+  tags = {
+    purpose = "gcp-migration-bridges-weekly-golden-vectors"
+  }
+}
+
 resource "azurerm_role_assignment" "vectors_rg_contributor" {
-  scope                = azurerm_resource_group.vectors.id
+  count                = var.subscription_id != "" ? 1 : 0
+  scope                = azurerm_resource_group.vectors[0].id
   role_definition_name = "Contributor"
   principal_id         = azuread_service_principal.ci_client.object_id
 }
 
 locals {
-  data_plane_roles = toset([
+  data_plane_roles = var.subscription_id != "" ? toset([
     "Storage Blob Data Contributor",
     "Storage Queue Data Contributor",
     "Storage Table Data Contributor",
@@ -111,20 +115,20 @@ locals {
     "EventGrid Data Sender",
     "App Configuration Data Owner",
     "Key Vault Administrator",
-  ])
+  ]) : toset([])
 }
 
 resource "azurerm_role_assignment" "vectors_data_plane" {
   for_each             = local.data_plane_roles
-  scope                = azurerm_resource_group.vectors.id
+  scope                = azurerm_resource_group.vectors[0].id
   role_definition_name = each.value
   principal_id         = azuread_service_principal.ci_client.object_id
 }
 
-# 5. $10/Month Azure Consumption Budget Alert
 resource "azurerm_consumption_budget_resource_group" "vector_cap" {
+  count             = var.subscription_id != "" && var.alert_email != "" ? 1 : 0
   name              = "gcp-bridge-vectors-10usd"
-  resource_group_id = azurerm_resource_group.vectors.id
+  resource_group_id = azurerm_resource_group.vectors[0].id
   amount            = 10.0
   time_grain        = "Monthly"
 
@@ -153,5 +157,5 @@ output "azure_client_id" {
 }
 
 output "azure_resource_group" {
-  value = azurerm_resource_group.vectors.name
+  value = var.subscription_id != "" ? azurerm_resource_group.vectors[0].name : ""
 }

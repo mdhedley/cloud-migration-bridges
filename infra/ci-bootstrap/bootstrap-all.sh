@@ -12,13 +12,14 @@ BOOTSTRAP_DIR="${ROOT_DIR}/infra/ci-bootstrap"
 GITHUB_REPO="${GITHUB_REPO:-mdhedley/gcp-migration-bridges}"
 GCP_PROJECT_ID="${GCP_PROJECT_ID:?Set GCP_PROJECT_ID (e.g. export GCP_PROJECT_ID=gcp-migration-bridges-ci)}"
 GCP_BILLING_ACCOUNT="${GCP_BILLING_ACCOUNT:?Set GCP_BILLING_ACCOUNT (e.g. export GCP_BILLING_ACCOUNT=012345-6789AB-CDEF01)}"
-AZURE_SUBSCRIPTION_ID="${AZURE_SUBSCRIPTION_ID:?Set AZURE_SUBSCRIPTION_ID (from 'az account show --query id -o tsv')}"
-ALERT_EMAIL="${ALERT_EMAIL:?Set ALERT_EMAIL for AWS/Azure $10 and GCP $25 budget notifications}"
+AZURE_SUBSCRIPTION_ID="${AZURE_SUBSCRIPTION_ID:-}"
+ALERT_EMAIL="${ALERT_EMAIL:-}"
+SKIP_AWS="${SKIP_AWS:-false}"
 GCP_REGION="${GCP_REGION:-us-central1}"
 AWS_REGION="${AWS_REGION:-us-east-1}"
 AZURE_LOCATION="${AZURE_LOCATION:-eastus}"
 
-echo "==> [1/4] Bootstrapping Azure Entra ID OIDC + Isolated Vector Resource Group..."
+echo "==> [1/4] Bootstrapping Azure Entra ID OIDC (+ Isolated Vector Resource Group if subscription set)..."
 terraform -chdir="${BOOTSTRAP_DIR}/azure" init
 terraform -chdir="${BOOTSTRAP_DIR}/azure" apply -auto-approve \
   -var="subscription_id=${AZURE_SUBSCRIPTION_ID}" \
@@ -30,17 +31,26 @@ AZURE_TENANT_ID="$(terraform -chdir="${BOOTSTRAP_DIR}/azure" output -raw azure_t
 AZURE_CLIENT_ID="$(terraform -chdir="${BOOTSTRAP_DIR}/azure" output -raw azure_client_id)"
 AZURE_RG="$(terraform -chdir="${BOOTSTRAP_DIR}/azure" output -raw azure_resource_group)"
 
-echo "==> [2/4] Bootstrapping AWS IAM GitHub OIDC + Scoped Vector Recorder Role..."
-terraform -chdir="${BOOTSTRAP_DIR}/aws" init
-terraform -chdir="${BOOTSTRAP_DIR}/aws" apply -auto-approve \
-  -var="aws_region=${AWS_REGION}" \
-  -var="github_repo=${GITHUB_REPO}" \
-  -var="alert_email=${ALERT_EMAIL}"
+if [[ "${SKIP_AWS}" != "true" ]]; then
+  : "${ALERT_EMAIL:?Set ALERT_EMAIL for AWS $10 budget notifications (or set SKIP_AWS=true)}"
+  echo "==> [2/4] Bootstrapping AWS IAM GitHub OIDC + Scoped Vector Recorder Role..."
+  terraform -chdir="${BOOTSTRAP_DIR}/aws" init
+  terraform -chdir="${BOOTSTRAP_DIR}/aws" apply -auto-approve \
+    -var="aws_region=${AWS_REGION}" \
+    -var="github_repo=${GITHUB_REPO}" \
+    -var="alert_email=${ALERT_EMAIL}"
 
-AWS_VECTOR_ROLE_ARN="$(terraform -chdir="${BOOTSTRAP_DIR}/aws" output -raw aws_vector_role_arn)"
-AWS_VECTOR_KMS_KEY_ARN="$(terraform -chdir="${BOOTSTRAP_DIR}/aws" output -raw aws_vector_kms_key_arn)"
+  AWS_VECTOR_ROLE_ARN="$(terraform -chdir="${BOOTSTRAP_DIR}/aws" output -raw aws_vector_role_arn)"
+  AWS_VECTOR_KMS_KEY_ARN="$(terraform -chdir="${BOOTSTRAP_DIR}/aws" output -raw aws_vector_kms_key_arn)"
+else
+  echo "==> [2/4] Skipping AWS bootstrap (SKIP_AWS=true)..."
+  AWS_VECTOR_ROLE_ARN=""
+  AWS_VECTOR_KMS_KEY_ARN=""
+fi
 
 echo "==> [3/4] Bootstrapping GCP CI Sandbox (WIF, Persistent KMS, 30m Reaper, \$25 Kill-Switch)..."
+export USER_PROJECT_OVERRIDE=true
+export GOOGLE_BILLING_PROJECT="${GCP_PROJECT_ID}"
 terraform -chdir="${BOOTSTRAP_DIR}/gcp" init
 terraform -chdir="${BOOTSTRAP_DIR}/gcp" apply -auto-approve \
   -var="project_id=${GCP_PROJECT_ID}" \
@@ -96,15 +106,19 @@ gh variable set GCP_CI_TRAIN_SA         --repo "${GITHUB_REPO}" --body "${GCP_CI
 gh variable set GCP_STS_KMS_KEY_ID      --repo "${GITHUB_REPO}" --body "${GCP_STS_KMS_KEY_ID}"
 gh variable set GCP_FEDERATED_TEST_POOL --repo "${GITHUB_REPO}" --body "${GCP_FEDERATED_POOL}"
 
-gh variable set AWS_VECTOR_REGION       --repo "${GITHUB_REPO}" --body "${AWS_REGION}"
-gh variable set AWS_VECTOR_ROLE_ARN     --repo "${GITHUB_REPO}" --body "${AWS_VECTOR_ROLE_ARN}"
-gh variable set AWS_VECTOR_KMS_KEY_ARN  --repo "${GITHUB_REPO}" --body "${AWS_VECTOR_KMS_KEY_ARN}"
+if [[ -n "${AWS_VECTOR_ROLE_ARN}" ]]; then
+  gh variable set AWS_VECTOR_REGION       --repo "${GITHUB_REPO}" --body "${AWS_REGION}"
+  gh variable set AWS_VECTOR_ROLE_ARN     --repo "${GITHUB_REPO}" --body "${AWS_VECTOR_ROLE_ARN}"
+  gh variable set AWS_VECTOR_KMS_KEY_ARN  --repo "${GITHUB_REPO}" --body "${AWS_VECTOR_KMS_KEY_ARN}"
+fi
 
 gh variable set AZURE_TENANT_ID         --repo "${GITHUB_REPO}" --body "${AZURE_TENANT_ID}"
-gh variable set AZURE_SUBSCRIPTION_ID   --repo "${GITHUB_REPO}" --body "${AZURE_SUBSCRIPTION_ID}"
 gh variable set AZURE_CLIENT_ID         --repo "${GITHUB_REPO}" --body "${AZURE_CLIENT_ID}"
-gh variable set AZURE_VECTOR_RG         --repo "${GITHUB_REPO}" --body "${AZURE_RG}"
-gh variable set AZURE_VECTOR_LOCATION   --repo "${GITHUB_REPO}" --body "${AZURE_LOCATION}"
+if [[ -n "${AZURE_SUBSCRIPTION_ID}" ]]; then
+  gh variable set AZURE_SUBSCRIPTION_ID --repo "${GITHUB_REPO}" --body "${AZURE_SUBSCRIPTION_ID}"
+  gh variable set AZURE_VECTOR_RG       --repo "${GITHUB_REPO}" --body "${AZURE_RG}"
+  gh variable set AZURE_VECTOR_LOCATION --repo "${GITHUB_REPO}" --body "${AZURE_LOCATION}"
+fi
 
 echo ""
 echo "✅ Bootstrap complete! Zero static cloud keys created."
