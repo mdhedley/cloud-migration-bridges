@@ -30,6 +30,12 @@ variable "github_repo" {
   description = "GitHub owner/repo allowed to federate via OIDC."
 }
 
+variable "github_sub_prefix" {
+  type        = string
+  default     = "repo:mdhedley@4700683/gcp-migration-bridges@1474715489"
+  description = "GitHub Actions OIDC sub_claim_prefix (supports GitHub 2026 immutable subjects owner@id/repo@id)."
+}
+
 variable "alert_email" {
   type        = string
   default     = ""
@@ -80,7 +86,7 @@ resource "azuread_application_federated_identity_credential" "github_vectors" {
   description    = "Keyless OIDC for weekly Azure golden vector capture"
   audiences      = ["api://AzureADTokenExchange"]
   issuer         = "https://token.actions.githubusercontent.com"
-  subject        = "repo:${var.github_repo}:environment:golden-vector-capture"
+  subject        = "${var.github_sub_prefix}:environment:golden-vector-capture"
 }
 
 resource "azuread_application_federated_identity_credential" "github_layer3_train" {
@@ -89,7 +95,7 @@ resource "azuread_application_federated_identity_credential" "github_layer3_trai
   description    = "Keyless OIDC for minting Entra JWTs during GCP Layer 3 FEDERATED_PRINCIPAL tests"
   audiences      = ["api://AzureADTokenExchange"]
   issuer         = "https://token.actions.githubusercontent.com"
-  subject        = "repo:${var.github_repo}:environment:gcp-live-train"
+  subject        = "${var.github_sub_prefix}:environment:gcp-live-train"
 }
 
 # 3. Optional Resource Group, RBAC & $10 Budget (Only created when subscription_id != "")
