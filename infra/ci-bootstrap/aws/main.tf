@@ -120,11 +120,11 @@ resource "aws_iam_role_policy" "vector_recorder" {
 
 # 3. $10/Month AWS Cost Budget Guardrail
 resource "aws_budgets_budget" "vector_cap" {
-  name              = "gcp-bridge-vector-monthly-10usd"
-  budget_type       = "COST"
-  limit_amount      = "10.0"
-  limit_unit        = "USD"
-  time_unit         = "MONTHLY"
+  name         = "gcp-bridge-vector-monthly-10usd"
+  budget_type  = "COST"
+  limit_amount = "10.0"
+  limit_unit   = "USD"
+  time_unit    = "MONTHLY"
 
   notification {
     comparison_operator        = "GREATER_THAN"
