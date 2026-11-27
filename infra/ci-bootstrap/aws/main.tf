@@ -20,6 +20,12 @@ variable "github_repo" {
   description = "GitHub owner/repo allowed to assume the golden vector recorder role."
 }
 
+variable "github_sub_prefix" {
+  type        = string
+  default     = "repo:mdhedley@4700683/gcp-migration-bridges@1474715489"
+  description = "GitHub Actions OIDC sub_claim_prefix (supports GitHub 2026 immutable subjects owner@id/repo@id)."
+}
+
 variable "alert_email" {
   type        = string
   description = "Email address to receive the $10/month AWS Budget alert."
@@ -37,9 +43,13 @@ provider "aws" {
 
 # 1. Keyless GitHub Actions OIDC Provider in AWS IAM
 resource "aws_iam_openid_connect_provider" "github" {
-  url             = "https://token.actions.githubusercontent.com"
-  client_id_list  = ["sts.amazonaws.com"]
-  thumbprint_list = ["6938fd4d98bab03faadb97b34396831e3780aea1"]
+  url            = "https://token.actions.githubusercontent.com"
+  client_id_list = ["sts.amazonaws.com"]
+  thumbprint_list = [
+    "6938fd4d98bab03faadb97b34396831e3780aea1",
+    "ab9d0263244dd0326eb67015705a667e79cfe998",
+    "cbcfd09ce3cd22d99d94e58f92e9898fbee51a5e",
+  ]
 }
 
 data "aws_iam_policy_document" "github_assume_role" {
@@ -56,9 +66,12 @@ data "aws_iam_policy_document" "github_assume_role" {
       values   = ["sts.amazonaws.com"]
     }
     condition {
-      test     = "StringLike"
+      test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:${var.github_repo}:environment:golden-vector-capture"]
+      values = distinct([
+        "${var.github_sub_prefix}:environment:golden-vector-capture",
+        "repo:${var.github_repo}:environment:golden-vector-capture",
+      ])
     }
   }
 }

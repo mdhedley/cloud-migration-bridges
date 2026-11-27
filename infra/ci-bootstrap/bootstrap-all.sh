@@ -19,12 +19,16 @@ GCP_REGION="${GCP_REGION:-us-central1}"
 AWS_REGION="${AWS_REGION:-us-east-1}"
 AZURE_LOCATION="${AZURE_LOCATION:-eastus}"
 
+GITHUB_SUB_PREFIX="$(gh api "repos/${GITHUB_REPO}/actions/oidc/customization/sub" --jq '.sub_claim_prefix // empty' 2>/dev/null || true)"
+GITHUB_SUB_PREFIX="${GITHUB_SUB_PREFIX:-repo:${GITHUB_REPO}}"
+
 echo "==> [1/4] Bootstrapping Azure Entra ID OIDC (+ Isolated Vector Resource Group if subscription set)..."
 terraform -chdir="${BOOTSTRAP_DIR}/azure" init
 terraform -chdir="${BOOTSTRAP_DIR}/azure" apply -auto-approve \
   -var="subscription_id=${AZURE_SUBSCRIPTION_ID}" \
   -var="location=${AZURE_LOCATION}" \
   -var="github_repo=${GITHUB_REPO}" \
+  -var="github_sub_prefix=${GITHUB_SUB_PREFIX}" \
   -var="alert_email=${ALERT_EMAIL}"
 
 AZURE_TENANT_ID="$(terraform -chdir="${BOOTSTRAP_DIR}/azure" output -raw azure_tenant_id)"
@@ -38,6 +42,7 @@ if [[ "${SKIP_AWS}" != "true" ]]; then
   terraform -chdir="${BOOTSTRAP_DIR}/aws" apply -auto-approve \
     -var="aws_region=${AWS_REGION}" \
     -var="github_repo=${GITHUB_REPO}" \
+    -var="github_sub_prefix=${GITHUB_SUB_PREFIX}" \
     -var="alert_email=${ALERT_EMAIL}"
 
   AWS_VECTOR_ROLE_ARN="$(terraform -chdir="${BOOTSTRAP_DIR}/aws" output -raw aws_vector_role_arn)"
