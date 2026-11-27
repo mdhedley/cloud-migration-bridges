@@ -1,0 +1,163 @@
+{
+  "probes": {
+    "dynamodb.Unknown.400": {
+      "errorShape": {
+        "Code": "AccessDeniedException",
+        "Type": null
+      },
+      "headers": {
+        "connection": "keep-alive",
+        "content-length": "<VOLATILE>",
+        "content-type": "application/x-amz-json-1.0",
+        "date": "<VOLATILE>",
+        "server": "<VOLATILE>",
+        "x-amz-crc32": "<CRC32_PRESENT>",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 400,
+      "topLevelKeys": [
+        "Error"
+      ]
+    },
+    "events.Unknown.400": {
+      "errorShape": {
+        "Code": "AccessDeniedException",
+        "Type": null
+      },
+      "headers": {
+        "connection": "close",
+        "content-length": "<VOLATILE>",
+        "content-type": "application/x-amz-json-1.1",
+        "date": "<VOLATILE>",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 400,
+      "topLevelKeys": [
+        "Error"
+      ]
+    },
+    "s3.Unknown.403": {
+      "errorShape": {
+        "Code": "AccessDenied",
+        "Type": null
+      },
+      "headers": {
+        "content-type": "application/xml",
+        "date": "<VOLATILE>",
+        "server": "<VOLATILE>",
+        "transfer-encoding": "chunked",
+        "x-amz-id-2": "<VOLATILE>",
+        "x-amz-request-id": "<VOLATILE>"
+      },
+      "httpStatusCode": 403,
+      "topLevelKeys": [
+        "Error"
+      ]
+    },
+    "s3.Unknown.404": {
+      "errorShape": {
+        "Code": "NoSuchBucket",
+        "Type": null
+      },
+      "headers": {
+        "content-type": "application/xml",
+        "date": "<VOLATILE>",
+        "server": "<VOLATILE>",
+        "transfer-encoding": "chunked",
+        "x-amz-id-2": "<VOLATILE>",
+        "x-amz-request-id": "<VOLATILE>"
+      },
+      "httpStatusCode": 404,
+      "topLevelKeys": [
+        "Error"
+      ]
+    },
+    "secretsmanager.Unknown.400": {
+      "errorShape": {
+        "Code": "AccessDeniedException",
+        "Type": null
+      },
+      "headers": {
+        "connection": "close",
+        "content-length": "<VOLATILE>",
+        "content-type": "application/x-amz-json-1.1",
+        "date": "<VOLATILE>",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 400,
+      "topLevelKeys": [
+        "Error"
+      ]
+    },
+    "sns.Unknown.403": {
+      "errorShape": {
+        "Code": "AuthorizationError",
+        "Type": "Sender"
+      },
+      "headers": {
+        "connection": "keep-alive",
+        "content-length": "<VOLATILE>",
+        "content-type": "text/xml",
+        "date": "<VOLATILE>",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 403,
+      "topLevelKeys": [
+        "Error"
+      ]
+    },
+    "sqs.Unknown.403": {
+      "errorShape": {
+        "Code": "AccessDenied",
+        "Type": "Sender"
+      },
+      "headers": {
+        "connection": "close",
+        "content-length": "<VOLATILE>",
+        "content-type": "application/x-amz-json-1.0",
+        "date": "<VOLATILE>",
+        "x-amzn-query-error": "AccessDenied;Sender",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 403,
+      "topLevelKeys": [
+        "Error"
+      ]
+    },
+    "ssm.Unknown.400": {
+      "errorShape": {
+        "Code": "AccessDeniedException",
+        "Type": null
+      },
+      "headers": {
+        "connection": "keep-alive",
+        "content-length": "<VOLATILE>",
+        "content-type": "application/x-amz-json-1.1",
+        "date": "<VOLATILE>",
+        "server": "<VOLATILE>",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 400,
+      "topLevelKeys": [
+        "Error",
+        "Message"
+      ]
+    },
+    "sts.Unknown.200": {
+      "errorShape": null,
+      "headers": {
+        "content-length": "<VOLATILE>",
+        "content-type": "text/xml",
+        "date": "<VOLATILE>",
+        "x-amz-sts-extended-request-id": "MTp1cy1lYXN0LTE6UzoxNzk1ODEwMTU3ODg0OlI6d0IwNm5FS0I=",
+        "x-amzn-requestid": "<VOLATILE>"
+      },
+      "httpStatusCode": 200,
+      "topLevelKeys": [
+        "Account",
+        "Arn",
+        "UserId"
+      ]
+    }
+  }
+}
