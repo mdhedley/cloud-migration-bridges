@@ -422,7 +422,7 @@ class TestContext:
     def tcp_connect(self, host: str, port: int, timeout: float | None = None) -> socket.socket:
         eff_timeout = self.timeout if timeout is None else float(timeout)
         try:
-            sock = socket.create_connection((host, port), timeout=eff_timeout)
+            sock = socket.create_connection((_raw_host(host), port), timeout=eff_timeout)
             sock.settimeout(eff_timeout)
             return sock
         except OSError as exc:
