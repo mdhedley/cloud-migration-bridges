@@ -78,7 +78,7 @@
       "gcpServices": [
         "pubsub.googleapis.com"
       ],
-      "whenToUse": "Default high-throughput asynchronous queues, SNS fan-out topics, subscription filter policies, FIFO ordering keys (.fifo), and dead-letter topics.",
+      "whenToUse": "Default high-throughput asynchronous queues, SNS fan-out topics, subscription filter policies, FIFO ordering keys (.fifo), PurgeQueue Seek (via Terraform custom IAM role granting pubsub.subscriptions.seek), and dead-letter topics.",
       "leastPrivilegeIamRoles": [
         "roles/pubsub.publisher",
         "roles/pubsub.subscriber",
@@ -115,14 +115,14 @@
       "packageNames": ["boto3", "aioboto3", "kombu", "celery"],
       "astImportPatterns": ["boto3", "aioboto3", "kombu.transport.SQS"],
       "clientInitSignatures": ["boto3.client('sqs')", "boto3.resource('sqs')", "boto3.client('sns')"],
-      "stage2WrapperPackage": "gcp-migration-bridges-messaging",
+      "stage2WrapperPackage": "gcp-migration-bridges-aws-sqs-sns",
       "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.pubsub_v1.SubscriberClient"
     },
     "typescript": {
       "packageNames": ["@aws-sdk/client-sqs", "@aws-sdk/client-sns", "sqs-consumer"],
       "astImportPatterns": ["@aws-sdk/client-sqs", "@aws-sdk/client-sns", "sqs-consumer"],
       "clientInitSignatures": ["new SQSClient(", "new SNSClient(", "Consumer.create("],
-      "stage2WrapperPackage": "@gcp-bridges/aws-sqs-sns",
+      "stage2WrapperPackage": "@gcp-migration-bridges/aws-sqs-sns",
       "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
     },
     "java": {
@@ -143,7 +143,7 @@
       "packageNames": ["github.com/aws/aws-sdk-go-v2/service/sqs", "github.com/aws/aws-sdk-go-v2/service/sns"],
       "astImportPatterns": ["github.com/aws/aws-sdk-go-v2/service/sqs", "github.com/aws/aws-sdk-go-v2/service/sns"],
       "clientInitSignatures": ["sqs.NewFromConfig(", "sns.NewFromConfig("],
-      "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/sqssns",
+      "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/awssqssns",
       "nativeEscapeHatchType": "*pubsub.Client"
     }
   },
@@ -235,9 +235,10 @@
     {
       "operation": "PurgeQueue",
       "subService": "SQS",
-      "plane": "control_write",
-      "status": "dev_only",
-      "gcpMapping": "Pub/Sub Seek subscription to current timestamp (SeekRequest.time = now)."
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Pub/Sub Seek subscription to current timestamp (SeekRequest.time = now) with 60-second PurgeQueueInProgress (HTTP 403) cooldown guard.",
+      "notes": "Requires the Terraform custom IAM role granting pubsub.subscriptions.consume, pubsub.subscriptions.get, and pubsub.subscriptions.seek."
     },
     {
       "operation": "CreateTopic",

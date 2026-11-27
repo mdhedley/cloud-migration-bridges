@@ -25,11 +25,11 @@
   },
   "wireProtocols": [
     {
-      "name": "DynamoDB JSON-RPC 1.0",
+      "name": "DynamoDB JSON-RPC 1.0 & Smithy rpc-v2-cbor",
       "sourceCloud": "aws",
       "transport": "http-json-rpc",
       "defaultSidecarPort": 8081,
-      "routingMatch": "X-Amz-Target: DynamoDB_20120810.*",
+      "routingMatch": "X-Amz-Target: DynamoDB_20120810.* or /service/DynamoDB_20120810/operation/* (Smithy rpc-v2-cbor) with IEEE x-amz-crc32",
       "defaultAuthMode": "FEDERATED_PRINCIPAL"
     },
     {
@@ -48,6 +48,13 @@
       "sidecarDefaultValue": "http://127.0.0.1:8081",
       "required": true,
       "description": "Service-scoped endpoint override supported natively by boto3 >=1.28, AWS SDK JS v3, Java v2, .NET v3.7+, and Go v2."
+    },
+    {
+      "variable": "AWS_ENDPOINT_URL_DYNAMODB_STREAMS",
+      "sourceCloud": "aws",
+      "sidecarDefaultValue": "http://127.0.0.1:8081",
+      "required": false,
+      "description": "Redirects DynamoDB Streams (DescribeStream, GetShardIterator, GetRecords) calls to the Go bridge (official AWS SDK service-specific endpoint env var derived from Smithy serviceId 'DynamoDB Streams')."
     },
     {
       "variable": "AWS_ENDPOINT_URL_STS",
@@ -124,14 +131,14 @@
       "packageNames": ["boto3", "botocore", "aioboto3", "pynamodb"],
       "astImportPatterns": ["boto3", "aioboto3", "pynamodb.models", "boto3.dynamodb.conditions"],
       "clientInitSignatures": ["boto3.client('dynamodb')", "boto3.resource('dynamodb')", "session.client('dynamodb')"],
-      "stage2WrapperPackage": "gcp-migration-bridges-dynamodb",
+      "stage2WrapperPackage": "gcp-migration-bridges-aws-dynamodb",
       "nativeEscapeHatchType": "google.cloud.firestore_v1.Client"
     },
     "typescript": {
       "packageNames": ["@aws-sdk/client-dynamodb", "@aws-sdk/lib-dynamodb", "aws-sdk", "dynamoose"],
       "astImportPatterns": ["@aws-sdk/client-dynamodb", "@aws-sdk/lib-dynamodb", "aws-sdk/clients/dynamodb"],
       "clientInitSignatures": ["new DynamoDBClient(", "DynamoDBDocumentClient.from(", "new AWS.DynamoDB("],
-      "stage2WrapperPackage": "@gcp-bridges/aws-dynamodb",
+      "stage2WrapperPackage": "@gcp-migration-bridges/aws-dynamodb",
       "nativeEscapeHatchType": "@google-cloud/firestore.Firestore"
     },
     "java": {
@@ -152,7 +159,7 @@
       "packageNames": ["github.com/aws/aws-sdk-go-v2/service/dynamodb", "github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue", "github.com/aws/aws-sdk-go/service/dynamodb"],
       "astImportPatterns": ["github.com/aws/aws-sdk-go-v2/service/dynamodb", "github.com/aws/aws-sdk-go-v2/service/dynamodbstreams"],
       "clientInitSignatures": ["dynamodb.NewFromConfig(", "dynamodb.New("],
-      "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/dynamodb",
+      "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/awsdynamodb",
       "nativeEscapeHatchType": "*firestore.Client"
     }
   },

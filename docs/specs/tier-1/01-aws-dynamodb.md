@@ -73,7 +73,7 @@ flowchart LR
 All identity verification and non-repudiable audit behaviors follow [06-identity-and-audit-architecture.md](../../architecture/06-identity-and-audit-architecture.md):
 
 - **Endpoint Environment Variables:**
-  - `AWS_ENDPOINT_URL_DYNAMODB=http://127.0.0.1:8000` and `AWS_ENDPOINT_URL_DYNAMODBSTREAMS=http://127.0.0.1:8000`.
+  - `AWS_ENDPOINT_URL_DYNAMODB=http://127.0.0.1:8000` and `AWS_ENDPOINT_URL_DYNAMODB_STREAMS=http://127.0.0.1:8000` (derived from Smithy `serviceId: "DynamoDB Streams"`).
   - `AWS_ENDPOINT_URL_STS=http://127.0.0.1:8000` routes `AssumeRoleWithWebIdentity` / `AssumeRole` to the bridge's built-in **AWS STS Identity Broker**.
 - **Configurable `AUTH_MODE` Enforcement:**
   1. **`FEDERATED_PRINCIPAL` *(Recommended Default for User-Attributed Workloads & `CLOUD_RUN_INTERNAL` Gateways)*:**

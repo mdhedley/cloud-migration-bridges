@@ -2,6 +2,7 @@
 bin/
 dist/
 target/
+build/
 *.exe
 *.dll
 *.so
@@ -10,20 +11,45 @@ target/
 # Go
 *.test
 *.out
+*.coverprofile
+coverage.html
+coverage.txt
 
 # Python
 __pycache__/
 *.py[cod]
 .venv/
 *.egg-info/
+.eggs/
+*.whl
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
 
 # Node / TypeScript
 node_modules/
 .turbo/
+*.tsbuildinfo
+.vitest/
+.pnpm-store/
+coverage/
+
+# Java (Maven / Gradle)
+*.class
+.gradle/
 
 # .NET
 [Bb]in/
 [Oo]bj/
+TestResults/
+.vs/
+*.user
+*.suo
+*.nupkg
 
 # Terraform
 **/.terraform/*
@@ -31,11 +57,29 @@ node_modules/
 **/.build/
 *.tfstate
 *.tfstate.*
+*.tfplan
 crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
 *.tfvars
 !*.tfvars.example
+
+# Local environment overrides
+.env
+.env.local
+.env.*.local
+!.env.example
 
 # IDEs & OS
 .idea/
 .vscode/
 .DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
