@@ -83,6 +83,11 @@ def capture_aws_vectors(run_id: str, region: str, kms_key_arn: str) -> dict[str,
     def _is_scp_deny(exc: Exception) -> bool:
         return isinstance(exc, ClientError) and "service control policy" in str(exc).lower()
 
+    # 0. STS (captures live AWS Query XML + SigV4 wire headers for the Stage 1 STS Broker)
+    sts = session.client("sts")
+    attach_recorder(sts, "sts")
+    sts.get_caller_identity()
+
     # 1. DynamoDB (On-Demand PAY_PER_REQUEST — Free Tier / fractions of a cent, deleted in finally)
     ddb = session.client("dynamodb")
     attach_recorder(ddb, "dynamodb")

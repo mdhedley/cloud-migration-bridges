@@ -151,7 +151,7 @@ jobs:
       - name: Open Seed / Refresh Pull Request (mode == seed_pr)
         if: inputs.mode == 'seed_pr'
         run: |
-          if git diff --quiet conformance/vectors/; then
+          if [ -z "$(git status --porcelain conformance/vectors/)" ]; then
             echo "Golden vectors are already up to date; no PR needed."
             exit 0
           fi
