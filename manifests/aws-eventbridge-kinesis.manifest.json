@@ -45,11 +45,11 @@
   ],
   "envOverrides": [
     {
-      "variable": "AWS_ENDPOINT_URL_EVENTS",
+      "variable": "AWS_ENDPOINT_URL_EVENTBRIDGE",
       "sourceCloud": "aws",
       "sidecarDefaultValue": "http://127.0.0.1:8085",
       "required": true,
-      "description": "Redirects EventBridge PutEvents, TestEventPattern, and bus discovery calls to the aws-eventbridge Go bridge."
+      "description": "Redirects EventBridge PutEvents, TestEventPattern, and bus discovery calls to the aws-eventbridge Go bridge (official AWS SDK service-specific endpoint env var derived from Smithy serviceId 'EventBridge')."
     },
     {
       "variable": "AWS_ENDPOINT_URL_KINESIS",

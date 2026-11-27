@@ -50,11 +50,11 @@
       "description": "Service-scoped endpoint override supported natively by boto3 >=1.28, AWS SDK JS v3, Java v2, .NET v3.7+, and Go v2."
     },
     {
-      "variable": "AWS_ENDPOINT_URL_DYNAMODBSTREAMS",
+      "variable": "AWS_ENDPOINT_URL_DYNAMODB_STREAMS",
       "sourceCloud": "aws",
       "sidecarDefaultValue": "http://127.0.0.1:8081",
       "required": false,
-      "description": "Redirects DynamoDB Streams (DescribeStream, GetShardIterator, GetRecords) calls to the Go bridge."
+      "description": "Redirects DynamoDB Streams (DescribeStream, GetShardIterator, GetRecords) calls to the Go bridge (official AWS SDK service-specific endpoint env var derived from Smithy serviceId 'DynamoDB Streams')."
     },
     {
       "variable": "AWS_ENDPOINT_URL_STS",

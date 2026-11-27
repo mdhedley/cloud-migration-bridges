@@ -44,7 +44,8 @@ jobs:
           for p in manifest_paths:
               with open(p, encoding="utf-8") as f:
                   raw = f.read()
-              assert "AWS_ENDPOINT_URL_EVENTBRIDGE" not in raw, f"{p} contains deprecated AWS_ENDPOINT_URL_EVENTBRIDGE"
+              assert "AWS_ENDPOINT_URL_EVENTS" not in raw, f"{p} contains invalid AWS_ENDPOINT_URL_EVENTS (use AWS_ENDPOINT_URL_EVENTBRIDGE per Smithy serviceId)"
+              assert "AWS_ENDPOINT_URL_DYNAMODBSTREAMS" not in raw, f"{p} contains invalid AWS_ENDPOINT_URL_DYNAMODBSTREAMS (use AWS_ENDPOINT_URL_DYNAMODB_STREAMS per Smithy serviceId)"
               assert "@gcp-bridges/" not in raw, f"{p} contains deprecated @gcp-bridges/ scope"
 
               m = json.loads(raw)
@@ -109,12 +110,14 @@ jobs:
         run: |
           go version
           found=0
-          while IFS= read -r mod_file; do
-            found=1
-            mod_dir="$(dirname "${mod_file}")"
-            echo "Testing Go module in ${mod_dir}..."
-            (cd "${mod_dir}" && go vet ./... && go test -race -count=1 ./...)
-          done < <(find bridges -name 'go.mod' -type f | sort)
+          if [ -d "bridges" ]; then
+            while IFS= read -r mod_file; do
+              found=1
+              mod_dir="$(dirname "${mod_file}")"
+              echo "Testing Go module in ${mod_dir}..."
+              (cd "${mod_dir}" && go vet ./... && go test -race -count=1 ./...)
+            done < <(find bridges -name 'go.mod' -type f | sort)
+          fi
           if [ "${found}" -eq 0 ]; then
             echo "Wave 0 Go workspace not yet initialized; spec checks passed."
           fi
