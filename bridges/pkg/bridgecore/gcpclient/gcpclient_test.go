@@ -1,0 +1,270 @@
+package gcpclient
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net"
+	"strings"
+	"sync"
+	"testing"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/test/bufconn"
+)
+
+func TestPoolSizeDirectPathAndEmulators(t *testing.T) {
+	poolCases := map[int]int{
+		-1: 4,
+		0:  4,
+		1:  4,
+		2:  4,
+		3:  6,
+		8:  16,
+	}
+	for in, want := range poolCases {
+		if got := PoolSizeFor(in); got != want {
+			t.Errorf("PoolSizeFor(%d) = %d, want %d", in, got, want)
+		}
+	}
+	if DefaultPoolSize() < 4 {
+		t.Errorf("DefaultPoolSize() = %d, want >= 4", DefaultPoolSize())
+	}
+
+	makeLookup := func(m map[string]string) func(string) (string, bool) {
+		return func(k string) (string, bool) { v, ok := m[k]; return v, ok }
+	}
+
+	// DirectPath enabled in prod, auto-disabled when emulator is active or unsupported service
+	dpProd := makeLookup(map[string]string{
+		EnvDirectPathXDS: "true",
+	})
+	if !DirectPathEnabledFromLookup(dpProd) {
+		t.Fatalf("DirectPathEnabledFromLookup expected true")
+	}
+	if !EffectiveDirectPath(ServiceSpanner, dpProd) || !EffectiveDirectPath(ServiceBigtable, dpProd) || !EffectiveDirectPath(ServiceStorage, dpProd) || !EffectiveDirectPath(ServiceFirestore, dpProd) {
+		t.Errorf("expected EffectiveDirectPath true for supported prod services")
+	}
+	if EffectiveDirectPath(ServicePubSub, dpProd) || EffectiveDirectPath(ServiceMockGCP, dpProd) {
+		t.Errorf("expected EffectiveDirectPath false for non-DirectPath services")
+	}
+
+	dpWithEmu := makeLookup(map[string]string{
+		EnvDirectPathXDS:     "1",
+		EnvFirestoreEmulator: "http://127.0.0.1:8080/",
+		EnvSpannerEmulator:   "127.0.0.1:9010",
+		EnvBigtableEmulator:  "localhost:8086",
+		EnvPubSubEmulator:    "127.0.0.1:8085",
+		EnvStorageEmulator:   "https://127.0.0.1:4443/",
+		EnvMockGCPEndpoint:   "127.0.0.1:9099",
+	})
+	if EffectiveDirectPath(ServiceFirestore, dpWithEmu) {
+		t.Errorf("EffectiveDirectPath MUST be false when emulator is active")
+	}
+
+	em := EmulatorEndpointsFromLookup(dpWithEmu)
+	wantTargets := map[TargetService][2]string{
+		ServiceFirestore: {"127.0.0.1:8080", "http://127.0.0.1:8080"},
+		ServiceSpanner:   {"127.0.0.1:9010", "http://127.0.0.1:9010"},
+		ServiceBigtable:  {"localhost:8086", "http://localhost:8086"},
+		ServicePubSub:    {"127.0.0.1:8085", "http://127.0.0.1:8085"},
+		ServiceStorage:   {"127.0.0.1:4443", "https://127.0.0.1:4443"},
+		ServiceMockGCP:   {"127.0.0.1:9099", "http://127.0.0.1:9099"},
+	}
+	for svc, want := range wantTargets {
+		gt, ok := em.GRPCTarget(svc)
+		if !ok || gt != want[0] {
+			t.Errorf("%s GRPCTarget = (%q, %v), want %q", svc, gt, ok, want[0])
+		}
+		he, ok := em.HTTPEndpoint(svc)
+		if !ok || he != want[1] {
+			t.Errorf("%s HTTPEndpoint = (%q, %v), want %q", svc, he, ok, want[1])
+		}
+	}
+
+	// BuildDialConfig for emulator vs prod
+	emuCfg, err := BuildDialConfig(ServiceSpanner, WithEnvLookup(dpWithEmu), WithPoolSize(10))
+	if err != nil {
+		t.Fatalf("BuildDialConfig(emulator) err: %v", err)
+	}
+	if !emuCfg.IsEmulator || emuCfg.DirectPath || emuCfg.Endpoint != "127.0.0.1:9010" || emuCfg.PoolSize != 10 {
+		t.Fatalf("unexpected emulator DialConfig: %+v", emuCfg)
+	}
+
+	prodCfg, err := BuildDialConfig(ServiceSpanner, WithEnvLookup(dpProd))
+	if err != nil {
+		t.Fatalf("BuildDialConfig(prod) err: %v", err)
+	}
+	if prodCfg.IsEmulator || !prodCfg.DirectPath || prodCfg.Endpoint != "spanner.googleapis.com:443" {
+		t.Fatalf("unexpected prod DialConfig: %+v", prodCfg)
+	}
+}
+
+func TestBearerTokenCredentialsAndBufconnGRPC(t *testing.T) {
+	// Defaults: TLS required, fail closed on missing token
+	creds := NewContextBearerCredentials()
+	if !creds.RequireTransportSecurity() {
+		t.Fatalf("RequireTransportSecurity default must be true")
+	}
+	if _, err := creds.GetRequestMetadata(context.Background()); !errors.Is(err, ErrMissingBearerToken) {
+		t.Fatalf("missing token err = %v, want ErrMissingBearerToken", err)
+	}
+
+	// WithAllowEmptyToken(true)
+	emptyOK := NewContextBearerCredentials(WithAllowEmptyToken(true))
+	md, err := emptyOK.GetRequestMetadata(WithRequestReason(context.Background(), "op=GetItem"))
+	if err != nil || md["authorization"] != "" || md["x-goog-request-reason"] != "op=GetItem" {
+		t.Fatalf("allowEmpty metadata = (%+v, %v)", md, err)
+	}
+
+	// Provider error must NOT leak raw secret token
+	secretTok := "ya29.super-secret-token-value"
+	leaky := NewBearerTokenCredentials(func(context.Context) (string, error) {
+		return secretTok, errors.New("upstream rejected " + secretTok)
+	})
+	_, err = leaky.GetRequestMetadata(context.Background())
+	if err == nil || strings.Contains(err.Error(), secretTok) {
+		t.Fatalf("token leaked in error message: %v", err)
+	}
+
+	// Bearer prefix deduplication + concurrent real bufconn gRPC multiplexing
+	insecureCreds := NewContextBearerCredentials(WithAllowInsecureTransport(true))
+	if insecureCreds.RequireTransportSecurity() {
+		t.Fatalf("expected RequireTransportSecurity == false when allowInsecure=true")
+	}
+
+	lis := bufconn.Listen(1 << 20)
+	var mu sync.Mutex
+	seenAuth := make(map[string]string)
+	grpcSrv := grpc.NewServer(grpc.UnknownServiceHandler(func(_ any, stream grpc.ServerStream) error {
+		inMD, ok := metadata.FromIncomingContext(stream.Context())
+		if !ok {
+			return errors.New("missing incoming metadata")
+		}
+		authVals := inMD.Get("authorization")
+		reasonVals := inMD.Get("x-goog-request-reason")
+		if len(authVals) != 1 || len(reasonVals) != 1 {
+			return errors.New("unexpected metadata counts")
+		}
+		mu.Lock()
+		seenAuth[reasonVals[0]] = authVals[0]
+		mu.Unlock()
+		return nil
+	}))
+	go func() { _ = grpcSrv.Serve(lis) }()
+	defer grpcSrv.Stop()
+
+	conn, err := grpc.NewClient(
+		"passthrough:///bufnet",
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithPerRPCCredentials(insecureCreds),
+	)
+	if err != nil {
+		t.Fatalf("grpc.NewClient err: %v", err)
+	}
+	defer conn.Close()
+
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			reason := "caller-" + string(rune('a'+idx))
+			rawTok := "tok-" + string(rune('a'+idx))
+			if idx%2 == 0 {
+				rawTok = "Bearer " + rawTok // exercise deduplication
+			}
+			ctx := WithBearerToken(WithRequestReason(context.Background(), reason), rawTok)
+			st, err := conn.NewStream(ctx, &grpc.StreamDesc{}, "/test.Svc/Call")
+			if err != nil {
+				t.Errorf("NewStream(%s) err: %v", reason, err)
+				return
+			}
+			_ = st.CloseSend()
+			var dummy []byte
+			_ = st.RecvMsg(&dummy)
+		}(i)
+	}
+	wg.Wait()
+
+	if len(seenAuth) != 16 {
+		t.Fatalf("seenAuth count = %d, want 16", len(seenAuth))
+	}
+	for i := 0; i < 16; i++ {
+		reason := "caller-" + string(rune('a'+i))
+		want := "Bearer tok-" + string(rune('a'+i))
+		if seenAuth[reason] != want {
+			t.Errorf("caller %s got auth %q, want %q", reason, seenAuth[reason], want)
+		}
+	}
+}
+
+func TestBufferPoolsZeroLeakAndConcurrency(t *testing.T) {
+	b64 := Get64KiB()
+	if len(b64.Bytes()) != BufSize64KiB {
+		t.Fatalf("64KiB len = %d", len(b64.Bytes()))
+	}
+	b64.Release()
+	// Double release must be a safe no-op and Bytes() must return nil after release.
+	b64.Release()
+	if b64.Bytes() != nil {
+		t.Fatalf("Bytes() after Release must be nil")
+	}
+
+	b256 := Get256KiB()
+	if len(b256.Bytes()) != BufSize256KiB {
+		t.Fatalf("256KiB len = %d", len(b256.Bytes()))
+	}
+	b256.Release()
+
+	// zeroOnRelease clears sensitive contents before returning to pool.
+	zeroPool := NewBufferPool(1024, true)
+	p1 := zeroPool.Get()
+	for i := range p1.Bytes() {
+		p1.Bytes()[i] = 0xAA
+	}
+	rawRef := p1.Bytes()
+	p1.Release()
+	for i, v := range rawRef {
+		if v != 0 {
+			t.Fatalf("zeroOnRelease failed at index %d: got 0x%02x", i, v)
+		}
+	}
+
+	// CopyBuffered 2 MiB stream
+	src := bytes.Repeat([]byte("0123456789abcdef"), 128*1024)
+	var dst bytes.Buffer
+	n, err := CopyBuffered(&dst, bytes.NewReader(src), BufSize256KiB)
+	if err != nil || n != int64(len(src)) || !bytes.Equal(dst.Bytes(), src) {
+		t.Fatalf("CopyBuffered failed: n=%d err=%v", n, err)
+	}
+
+	// 64-goroutine concurrency stress under -race detecting any aliasing bug.
+	pool := NewBufferPool(4096, true)
+	var wg sync.WaitGroup
+	for g := 0; g < 64; g++ {
+		wg.Add(1)
+		go func(id byte) {
+			defer wg.Done()
+			for iter := 0; iter < 50; iter++ {
+				pb := pool.Get()
+				buf := pb.Bytes()
+				for i := range buf {
+					buf[i] = id
+				}
+				for i := range buf {
+					if buf[i] != id {
+						t.Errorf("buffer aliasing detected: got %d, want %d", buf[i], id)
+						break
+					}
+				}
+				pb.Release()
+				pb.Release() // idempotent double release under concurrency
+			}
+		}(byte(g + 1))
+	}
+	wg.Wait()
+}
