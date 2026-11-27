@@ -53,7 +53,7 @@ jobs:
           EOF
 
       - name: Check Terraform Formatting
-        run: terraform fmt -check -recursive
+        run: terraform fmt -check -recursive -diff
 
   layer1-and-layer2-local:
     name: Layer 1 Unit & Layer 2 Emulator Suite ($0)
