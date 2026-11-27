@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -241,6 +242,7 @@ func HandleUserDelegationKey(w http.ResponseWriter, r *http.Request, deriver UDK
 		_ = protocol.WriteAzureXMLError(w, r, http.StatusInternalServerError, "InternalError", "Failed to derive user delegation key", protocol.AzureHeaderOptions{})
 		return
 	}
+	defer clear(keyBytes)
 	udk.Value = base64.StdEncoding.EncodeToString(keyBytes)
 
 	xmlBytes, err := xml.Marshal(udk)
@@ -297,7 +299,13 @@ func VerifyUserDelegationSAS(
 	if sks != "b" {
 		return nil, ErrInvalidSAS
 	}
+	if strings.ContainsAny(skoid, "\r\n") || strings.ContainsAny(sktid, "\r\n") {
+		return nil, ErrInvalidSAS
+	}
 	if err := protocol.ValidateAzureVersion(sv); err != nil {
+		return nil, ErrInvalidSAS
+	}
+	if err := protocol.ValidateAzureVersion(skv); err != nil {
 		return nil, ErrInvalidSAS
 	}
 
@@ -327,8 +335,8 @@ func VerifyUserDelegationSAS(
 		return nil, ErrExpiredToken
 	}
 
-	acct, container, blob := extractAzureStoragePath(r, accountName)
-	if acct == "" || container == "" {
+	acct, container, blob, pathOK := extractAzureStoragePath(r, accountName)
+	if !pathOK || acct == "" || container == "" {
 		return nil, ErrInvalidSAS
 	}
 	// Enforce resource scope: sr=b/bs/bv requires blob path; sr=c allows container or blob inside it.
@@ -358,6 +366,11 @@ func VerifyUserDelegationSAS(
 	if err != nil {
 		return nil, ErrInvalidSAS
 	}
+	defer func() {
+		for _, k := range candidates {
+			clear(k)
+		}
+	}()
 	matched := false
 	for _, key := range candidates {
 		expected := hmacSHA256(key, []byte(sts))
@@ -418,13 +431,16 @@ func VerifyAccountOrServiceSAS(
 		}
 	}
 
-	acct, container, blob := extractAzureStoragePath(r, accountName)
-	if acct == "" {
+	acct, container, blob, pathOK := extractAzureStoragePath(r, accountName)
+	if !pathOK || acct == "" {
 		return nil, nil, ErrInvalidSAS
 	}
 	rec, err := secrets.LookupKey(ctx, acct)
 	if err != nil || rec == nil {
 		return nil, nil, ErrInvalidSAS
+	}
+	if !rec.ExpiresAt.IsZero() && now.After(rec.ExpiresAt) {
+		return nil, nil, ErrExpiredToken
 	}
 
 	rawSig, err := base64.StdEncoding.DecodeString(sigB64)
@@ -471,6 +487,7 @@ func SignUserDelegationSAS(udk UserDelegationKey, accountName, container, blob s
 	if err != nil {
 		return "", err
 	}
+	defer clear(keyBytes)
 	q := make(map[string][]string, len(params)+6)
 	for k, v := range params {
 		q[k] = []string{v}
@@ -590,7 +607,49 @@ func firstVal(m map[string][]string, k string) string {
 	return ""
 }
 
-func extractAzureStoragePath(r *http.Request, defaultAccount string) (account, container, blob string) {
+func hasUnsafeAzureStoragePath(r *http.Request) bool {
+	if r == nil || r.URL == nil {
+		return true
+	}
+	if checkUnsafePathSegments(r.URL.Path) {
+		return true
+	}
+	if raw := r.URL.RawPath; raw != "" {
+		if strings.ContainsAny(raw, "\\\x00") {
+			return true
+		}
+		for _, rawSeg := range strings.Split(raw, "/") {
+			if rawSeg == "." || rawSeg == ".." {
+				return true
+			}
+			decoded, err := url.PathUnescape(rawSeg)
+			if err != nil {
+				return true
+			}
+			if checkUnsafePathSegments(decoded) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func checkUnsafePathSegments(p string) bool {
+	if strings.ContainsAny(p, "\\\x00") {
+		return true
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "." || seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func extractAzureStoragePath(r *http.Request, defaultAccount string) (account, container, blob string, ok bool) {
+	if hasUnsafeAzureStoragePath(r) {
+		return "", "", "", false
+	}
 	acct := strings.TrimSpace(defaultAccount)
 	host := r.Host
 	if host == "" && r.URL != nil {
@@ -605,25 +664,25 @@ func extractAzureStoragePath(r *http.Request, defaultAccount string) (account, c
 
 	p := strings.TrimPrefix(r.URL.Path, "/")
 	if p == "" {
-		return acct, "", ""
+		return acct, "", "", true
 	}
 	parts := strings.SplitN(p, "/", 2)
 	if acct == "" {
 		// Path-style Azurite/localhost URL: /<account>/<container>/<blob>
 		acct = parts[0]
 		if len(parts) < 2 {
-			return acct, "", ""
+			return acct, "", "", true
 		}
 		rest := strings.SplitN(parts[1], "/", 2)
 		if len(rest) == 1 {
-			return acct, rest[0], ""
+			return acct, rest[0], "", true
 		}
-		return acct, rest[0], rest[1]
+		return acct, rest[0], rest[1], true
 	}
 	if len(parts) == 1 {
-		return acct, parts[0], ""
+		return acct, parts[0], "", true
 	}
-	return acct, parts[0], parts[1]
+	return acct, parts[0], parts[1], true
 }
 
 func parseAzureSASTime(s string) (time.Time, error) {

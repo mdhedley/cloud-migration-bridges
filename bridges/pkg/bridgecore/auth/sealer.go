@@ -321,6 +321,9 @@ func (s *KMSEnvelopeSealer) Open(ctx context.Context, token string, aad []byte) 
 
 	dek, err := s.getOrUnwrapDEK(ctx, wrapped)
 	if err != nil {
+		if errors.Is(err, ErrSealerClosed) {
+			return nil, ErrSealerClosed
+		}
 		return nil, ErrInvalidSealedToken
 	}
 	defer clear(dek)

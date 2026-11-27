@@ -328,7 +328,8 @@ func TestJWKSVerifierCryptoConfusionStaleAndRateLimiter(t *testing.T) {
 		t.Errorf("bad aud err = %v, want ErrInvalidAudience", err)
 	}
 
-	// Strict 1 req / 10s rate limiter on unknown kid DoS.
+	// Strict 1 req / 10s rate limiter on unknown kid DoS (advance past initial fetch cooldown).
+	now = now.Add(11 * time.Second)
 	beforeFetches := fetchCount.Load()
 	for i := 0; i < 10; i++ {
 		forged := kp.signJWT(t, "RS256", fmt.Sprintf("forged-kid-%d", i), baseClaims())
@@ -1036,5 +1037,576 @@ func TestVerifiedHMACMappingImpersonationActorTokenAndPerRPCCredentials(t *testi
 	forgedActorReq.Header.Set(auth.HeaderBridgeActorToken, "eyJhbGciOiJub25lIn0.eyJzdWIiOiJldmlsIn0.x")
 	if _, _, err := passAuth.Authenticate(context.Background(), forgedActorReq); !errors.Is(err, auth.ErrInvalidActorToken) {
 		t.Fatalf("forged X-Bridge-Actor-Token in passthrough = %v, want ErrInvalidActorToken", err)
+	}
+
+	// 5. Duplicate X-Bridge-Actor-Token headers (leading empty + forged, or conflicting values) MUST fail closed.
+	dupEmptyReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8081/", nil)
+	dupEmptyReq.Header.Add(auth.HeaderBridgeActorToken, "")
+	dupEmptyReq.Header.Add(auth.HeaderBridgeActorToken, "eyJhbGciOiJub25lIn0.eyJzdWIiOiJldmlsIn0.x")
+	if _, _, err := passAuth.Authenticate(context.Background(), dupEmptyReq); !errors.Is(err, auth.ErrInvalidActorToken) {
+		t.Fatalf("leading empty + forged X-Bridge-Actor-Token = %v, want ErrInvalidActorToken", err)
+	}
+
+	validActor2 := kp.signJWT(t, "RS256", kp.rsaKID, map[string]any{
+		"sub":   "carol@corp.com",
+		"email": "carol@corp.com",
+		"exp":   now.Add(time.Hour).Unix(),
+	})
+	dupConflictReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8081/", nil)
+	dupConflictReq.Header.Add(auth.HeaderBridgeActorToken, actorJWT)
+	dupConflictReq.Header.Add(auth.HeaderBridgeActorToken, validActor2)
+	if _, _, err := passAuth.Authenticate(context.Background(), dupConflictReq); !errors.Is(err, auth.ErrInvalidActorToken) {
+		t.Fatalf("conflicting X-Bridge-Actor-Token headers = %v, want ErrInvalidActorToken", err)
+	}
+}
+
+// --- Round 2 Regression Tests ---
+
+func TestEncryptedTokenCacheProactiveRefreshCloseRace(t *testing.T) {
+	// Stress-test concurrent proactive refreshes racing with Close() under -race.
+	for iter := 0; iter < 40; iter++ {
+		var mu sync.Mutex
+		now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+		getNow := func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return now
+		}
+
+		tc, err := auth.NewEncryptedTokenCache(auth.TokenCacheConfig{
+			ProactiveRefreshRatio: 0.80,
+			Clock:                 getNow,
+		})
+		if err != nil {
+			t.Fatalf("iter %d NewEncryptedTokenCache: %v", iter, err)
+		}
+
+		// Populate initial entry.
+		_, err = tc.GetOrFetch(context.Background(), "race-key", func(context.Context) (auth.CachedToken, error) {
+			return auth.CachedToken{
+				AccessToken: "ya29.initial",
+				IssuedAt:    getNow(),
+				ExpiresAt:   getNow().Add(time.Hour),
+			}, nil
+		})
+		if err != nil {
+			t.Fatalf("iter %d initial GetOrFetch: %v", iter, err)
+		}
+
+		// Advance past 80% TTL so every GetOrFetch triggers triggerProactiveRefresh.
+		mu.Lock()
+		now = now.Add(50 * time.Minute)
+		mu.Unlock()
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for g := 0; g < 16; g++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				_, _ = tc.GetOrFetch(context.Background(), "race-key", func(ctx context.Context) (auth.CachedToken, error) {
+					select {
+					case <-ctx.Done():
+						return auth.CachedToken{}, ctx.Err()
+					case <-time.After(time.Millisecond):
+						return auth.CachedToken{
+							AccessToken: "ya29.refreshed",
+							IssuedAt:    getNow(),
+							ExpiresAt:   getNow().Add(time.Hour),
+						}, nil
+					}
+				})
+			}()
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = tc.Close()
+		}()
+		close(start)
+		wg.Wait()
+	}
+}
+
+func TestAzureSASPathTraversalAndHeaderValidation(t *testing.T) {
+	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	deriver, err := auth.NewHMACUDKDeriver(bytes.Repeat([]byte{0x44}, 32))
+	if err != nil {
+		t.Fatalf("NewHMACUDKDeriver: %v", err)
+	}
+	defer deriver.Close()
+
+	udk := auth.UserDelegationKey{
+		SignedOid:     "oid-alice",
+		SignedTid:     "tid-corp",
+		SignedStart:   now.Add(-5 * time.Minute).Format("2006-01-02T15:04:05Z"),
+		SignedExpiry:  now.Add(2 * time.Hour).Format("2006-01-02T15:04:05Z"),
+		SignedService: "b",
+		SignedVersion: "2022-11-02",
+	}
+	derivedKey, err := deriver.DeriveUDK(context.Background(), udk)
+	if err != nil {
+		t.Fatalf("DeriveUDK: %v", err)
+	}
+	udk.Value = base64.StdEncoding.EncodeToString(derivedKey)
+
+	// Mint a legitimate container-scoped User Delegation SAS (sr=c) for /docs.
+	sasParams := map[string]string{
+		"sv": "2022-11-02",
+		"sr": "c",
+		"sp": "rl",
+		"st": now.Add(-1 * time.Minute).Format("2006-01-02T15:04:05Z"),
+		"se": now.Add(1 * time.Hour).Format("2006-01-02T15:04:05Z"),
+	}
+	sig, err := auth.SignUserDelegationSAS(udk, "myacct", "docs", "", sasParams)
+	if err != nil {
+		t.Fatalf("SignUserDelegationSAS: %v", err)
+	}
+
+	buildQuery := func(overrides map[string]string) string {
+		q := url.Values{
+			"sv":    {"2022-11-02"},
+			"sr":    {"c"},
+			"sp":    {"rl"},
+			"st":    {sasParams["st"]},
+			"se":    {sasParams["se"]},
+			"skoid": {udk.SignedOid},
+			"sktid": {udk.SignedTid},
+			"skt":   {udk.SignedStart},
+			"ske":   {udk.SignedExpiry},
+			"sks":   {udk.SignedService},
+			"skv":   {udk.SignedVersion},
+			"sig":   {sig},
+		}
+		for k, v := range overrides {
+			q.Set(k, v)
+		}
+		return q.Encode()
+	}
+
+	// Valid blob inside /docs succeeds.
+	okReq := httptest.NewRequest(http.MethodGet, "http://myacct.blob.core.windows.net/docs/readme.txt?"+buildQuery(nil), nil)
+	if _, err := auth.VerifyUserDelegationSAS(context.Background(), okReq, "myacct", deriver, clock); err != nil {
+		t.Fatalf("valid sr=c blob inside /docs failed: %v", err)
+	}
+
+	// Path traversal vectors MUST be rejected with ErrInvalidSAS!
+	traversalCases := []struct {
+		name    string
+		path    string
+		rawPath string
+	}{
+		{name: "dotdot_path", path: "/docs/../secret-container/key.txt"},
+		{name: "encoded_dotdot_rawpath", path: "/docs/../secret-container/key.txt", rawPath: "/docs/%2e%2e/secret-container/key.txt"},
+		{name: "encoded_dotdot_only_rawpath", path: "/docs/safe/key.txt", rawPath: "/docs/%2e%2e/secret-container/key.txt"},
+		{name: "single_dot_segment", path: "/docs/./secret.txt"},
+		{name: "backslash_in_path", path: `/docs/foo\..\secret.txt`},
+		{name: "encoded_backslash_rawpath", path: "/docs/foo/bar.txt", rawPath: "/docs/foo%5c..%5csecret.txt"},
+	}
+	for _, tc := range traversalCases {
+		t.Run("UDK_"+tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "http://myacct.blob.core.windows.net/docs/ok.txt?"+buildQuery(nil), nil)
+			req.URL.Path = tc.path
+			req.URL.RawPath = tc.rawPath
+			if _, err := auth.VerifyUserDelegationSAS(context.Background(), req, "myacct", deriver, clock); !errors.Is(err, auth.ErrInvalidSAS) {
+				t.Fatalf("UDK traversal %s (%q / %q): err = %v, want ErrInvalidSAS", tc.name, tc.path, tc.rawPath, err)
+			}
+		})
+	}
+
+	// Invalid skv and CR/LF in skoid/sktid MUST be rejected with ErrInvalidSAS.
+	for name, ov := range map[string]map[string]string{
+		"invalid_skv": {"skv": "not-a-version"},
+		"lf_in_skoid": {"skoid": "oid-alice\ninjected"},
+		"cr_in_sktid": {"sktid": "tid-corp\rinjected"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "http://myacct.blob.core.windows.net/docs/readme.txt?"+buildQuery(ov), nil)
+		if _, err := auth.VerifyUserDelegationSAS(context.Background(), req, "myacct", deriver, clock); !errors.Is(err, auth.ErrInvalidSAS) {
+			t.Errorf("UDK %s: err = %v, want ErrInvalidSAS", name, err)
+		}
+	}
+
+	// Account/Service SAS sr=c traversal MUST also be rejected with ErrInvalidSAS.
+	acctKey := bytes.Repeat([]byte{0x77}, 32)
+	secrets := auth.NewStaticSecretProvider(&auth.HMACKeyRecord{
+		KeyID:  "myacct",
+		Secret: acctKey,
+		Cloud:  auth.CloudAzure,
+	})
+	defer secrets.Close()
+
+	svcQ := url.Values{
+		"sv": {"2022-11-02"},
+		"sr": {"c"},
+		"sp": {"rl"},
+		"se": {now.Add(time.Hour).Format("2006-01-02T15:04:05Z")},
+	}
+	svcSTS := strings.Join([]string{
+		svcQ.Get("sp"), "", svcQ.Get("se"), "/blob/myacct/docs",
+		"", "", "", svcQ.Get("sv"), svcQ.Get("sr"), "", "", "", "", "", "", "",
+	}, "\n")
+	svcMac := hmac.New(sha256.New, acctKey)
+	svcMac.Write([]byte(svcSTS))
+	svcQ.Set("sig", base64.StdEncoding.EncodeToString(svcMac.Sum(nil)))
+
+	okSvcReq := httptest.NewRequest(http.MethodGet, "http://myacct.blob.core.windows.net/docs/ok.txt?"+svcQ.Encode(), nil)
+	if _, _, err := auth.VerifyAccountOrServiceSAS(context.Background(), okSvcReq, "myacct", secrets, clock); err != nil {
+		t.Fatalf("valid Service SAS failed: %v", err)
+	}
+	badSvcReq := httptest.NewRequest(http.MethodGet, "http://myacct.blob.core.windows.net/docs/ok.txt?"+svcQ.Encode(), nil)
+	badSvcReq.URL.Path = "/docs/../secret-container/key.txt"
+	badSvcReq.URL.RawPath = "/docs/%2e%2e/secret-container/key.txt"
+	if _, _, err := auth.VerifyAccountOrServiceSAS(context.Background(), badSvcReq, "myacct", secrets, clock); !errors.Is(err, auth.ErrInvalidSAS) {
+		t.Fatalf("Service SAS traversal err = %v, want ErrInvalidSAS", err)
+	}
+}
+
+func TestVerifyCosmosMasterKeyBase64PlusRawAndEncoded(t *testing.T) {
+	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	masterKey := bytes.Repeat([]byte{0x5A}, 32)
+
+	secrets := auth.NewStaticSecretProvider(&auth.HMACKeyRecord{
+		KeyID:                "mycosmos",
+		Secret:               masterKey,
+		TargetServiceAccount: "cosmos@prod.iam.gserviceaccount.com",
+		Cloud:                auth.CloudAzure,
+	})
+	defer secrets.Close()
+
+	// Find a deterministic document ID whose valid HMAC-SHA256 Base64 signature contains '+', '/', AND '='!
+	dateStr := now.Format(http.TimeFormat)
+	var docPath, sigB64 string
+	for i := 0; i < 10000; i++ {
+		candPath := fmt.Sprintf("/dbs/ordersdb/colls/items/docs/item-%d", i)
+		sts := "get\ndocs\ndbs/ordersdb/colls/items/docs/item-" + fmt.Sprintf("%d", i) + "\n" + strings.ToLower(dateStr) + "\n\n"
+		mac := hmac.New(sha256.New, masterKey)
+		mac.Write([]byte(sts))
+		s := base64.StdEncoding.EncodeToString(mac.Sum(nil))
+		if strings.Contains(s, "+") && strings.Contains(s, "/") && strings.Contains(s, "=") {
+			docPath = candPath
+			sigB64 = s
+			break
+		}
+	}
+	if docPath == "" {
+		t.Fatalf("failed to find Cosmos test vector containing '+', '/', and '=' in Base64 signature")
+	}
+
+	// 1. Standard Azure Cosmos SDK URL-encoded Authorization header (type%3Dmaster%26ver%3D1.0%26sig%3D...).
+	encodedAuth := url.QueryEscape("type=master&ver=1.0&sig=" + sigB64)
+	reqEncoded := httptest.NewRequest(http.MethodGet, "https://mycosmos.documents.azure.com"+docPath, nil)
+	reqEncoded.Header.Set("x-ms-date", dateStr)
+	reqEncoded.Header.Set("Authorization", encodedAuth)
+	rec, err := auth.VerifyCosmosMasterKey(context.Background(), reqEncoded, "mycosmos", secrets, 15*time.Minute, clock)
+	if err != nil || rec.KeyID != "mycosmos" {
+		t.Fatalf("URL-encoded Cosmos MasterKey with '+'/'/'/'=' (sig=%q) failed: rec=%+v err=%v", sigB64, rec, err)
+	}
+
+	// 2. Raw unencoded Authorization header (type=master&ver=1.0&sig=...+.../...=).
+	rawAuth := "type=master&ver=1.0&sig=" + sigB64
+	reqRaw := httptest.NewRequest(http.MethodGet, "https://mycosmos.documents.azure.com"+docPath, nil)
+	reqRaw.Header.Set("x-ms-date", dateStr)
+	reqRaw.Header.Set("Authorization", rawAuth)
+	recRaw, err := auth.VerifyCosmosMasterKey(context.Background(), reqRaw, "mycosmos", secrets, 15*time.Minute, clock)
+	if err != nil || recRaw.KeyID != "mycosmos" {
+		t.Fatalf("raw Cosmos MasterKey with '+'/'/'/'=' (sig=%q) failed: rec=%+v err=%v", sigB64, recRaw, err)
+	}
+
+	// 3. Tampered signature MUST be rejected with ErrInvalidSharedKey.
+	badSig := strings.Replace(sigB64, "+", "A", 1)
+	reqBad := httptest.NewRequest(http.MethodGet, "https://mycosmos.documents.azure.com"+docPath, nil)
+	reqBad.Header.Set("x-ms-date", dateStr)
+	reqBad.Header.Set("Authorization", url.QueryEscape("type=master&ver=1.0&sig="+badSig))
+	if _, err := auth.VerifyCosmosMasterKey(context.Background(), reqBad, "mycosmos", secrets, 15*time.Minute, clock); !errors.Is(err, auth.ErrInvalidSharedKey) {
+		t.Fatalf("tampered Cosmos MasterKey err = %v, want ErrInvalidSharedKey", err)
+	}
+
+	// 4. Clock skew outside maxSkew MUST be rejected with ErrRequestTimeTooSkewed.
+	reqSkew := httptest.NewRequest(http.MethodGet, "https://mycosmos.documents.azure.com"+docPath, nil)
+	reqSkew.Header.Set("x-ms-date", now.Add(-20*time.Minute).Format(http.TimeFormat))
+	reqSkew.Header.Set("Authorization", encodedAuth)
+	if _, err := auth.VerifyCosmosMasterKey(context.Background(), reqSkew, "mycosmos", secrets, 15*time.Minute, clock); !errors.Is(err, auth.ErrRequestTimeTooSkewed) {
+		t.Fatalf("skewed Cosmos MasterKey err = %v, want ErrRequestTimeTooSkewed", err)
+	}
+}
+
+func TestHMACKeyRecordExpiresAtAllFiveVerifiers(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	clock := func() time.Time { return now }
+	expiredAt := now.Add(-time.Minute)
+
+	sharedKey := bytes.Repeat([]byte{0x22}, 32)
+	sbKey := []byte("sb-expired-key-secret")
+	cosmosKey := bytes.Repeat([]byte{0x33}, 32)
+	apiKey := []byte("expired-eventgrid-key")
+
+	secrets := auth.NewStaticSecretProvider(
+		&auth.HMACKeyRecord{KeyID: "expacct", Secret: sharedKey, Cloud: auth.CloudAzure, ExpiresAt: expiredAt},
+		&auth.HMACKeyRecord{KeyID: "expkeyname", Secret: sbKey, Cloud: auth.CloudAzure, ExpiresAt: expiredAt},
+		&auth.HMACKeyRecord{KeyID: "expcosmos", Secret: cosmosKey, Cloud: auth.CloudAzure, ExpiresAt: expiredAt},
+		&auth.HMACKeyRecord{KeyID: "aeg-sas-key", Secret: apiKey, Cloud: auth.CloudAzure, ExpiresAt: expiredAt},
+	)
+	defer secrets.Close()
+
+	// 1. VerifyAzureSharedKey
+	skReq := httptest.NewRequest(http.MethodGet, "http://expacct.blob.core.windows.net/c1/b1", nil)
+	skReq.Header.Set("x-ms-date", now.Format(http.TimeFormat))
+	skReq.Header.Set("x-ms-version", "2026-10-06")
+	skMac := hmac.New(sha256.New, sharedKey)
+	skMac.Write([]byte(auth.BuildAzureSharedKeyStringToSign(skReq, "expacct")))
+	skReq.Header.Set("Authorization", "SharedKey expacct:"+base64.StdEncoding.EncodeToString(skMac.Sum(nil)))
+	if _, err := auth.VerifyAzureSharedKey(context.Background(), skReq, secrets, 15*time.Minute, clock); !errors.Is(err, auth.ErrExpiredToken) {
+		t.Errorf("VerifyAzureSharedKey expired key = %v, want ErrExpiredToken", err)
+	}
+
+	// 2. VerifyAzureSharedAccessSignature
+	sr := url.QueryEscape("https://expbus.servicebus.windows.net/q1")
+	se := fmt.Sprintf("%d", now.Add(time.Hour).Unix())
+	sbMac := hmac.New(sha256.New, sbKey)
+	sbMac.Write([]byte(sr + "\n" + se))
+	sbHdr := fmt.Sprintf("SharedAccessSignature sr=%s&sig=%s&se=%s&skn=expkeyname", sr, url.QueryEscape(base64.StdEncoding.EncodeToString(sbMac.Sum(nil))), se)
+	if _, err := auth.VerifyAzureSharedAccessSignature(context.Background(), sbHdr, secrets, clock); !errors.Is(err, auth.ErrExpiredToken) {
+		t.Errorf("VerifyAzureSharedAccessSignature expired key = %v, want ErrExpiredToken", err)
+	}
+
+	// 3. VerifyCosmosMasterKey
+	dateStr := now.Format(http.TimeFormat)
+	cSTS := "get\ndocs\ndbs/d1/colls/c1/docs/i1\n" + strings.ToLower(dateStr) + "\n\n"
+	cMac := hmac.New(sha256.New, cosmosKey)
+	cMac.Write([]byte(cSTS))
+	cReq := httptest.NewRequest(http.MethodGet, "https://expcosmos.documents.azure.com/dbs/d1/colls/c1/docs/i1", nil)
+	cReq.Header.Set("x-ms-date", dateStr)
+	cReq.Header.Set("Authorization", url.QueryEscape("type=master&ver=1.0&sig="+base64.StdEncoding.EncodeToString(cMac.Sum(nil))))
+	if _, err := auth.VerifyCosmosMasterKey(context.Background(), cReq, "expcosmos", secrets, 15*time.Minute, clock); !errors.Is(err, auth.ErrExpiredToken) {
+		t.Errorf("VerifyCosmosMasterKey expired key = %v, want ErrExpiredToken", err)
+	}
+
+	// 4. VerifyAPIKey
+	if _, err := auth.VerifyAPIKey(context.Background(), "aeg-sas-key", string(apiKey), secrets); !errors.Is(err, auth.ErrExpiredToken) {
+		t.Errorf("VerifyAPIKey expired key = %v, want ErrExpiredToken", err)
+	}
+
+	// 5. VerifyAccountOrServiceSAS
+	sasQ := url.Values{
+		"sv": {"2022-11-02"},
+		"sr": {"c"},
+		"sp": {"r"},
+		"se": {now.Add(time.Hour).Format("2006-01-02T15:04:05Z")},
+	}
+	svcSTS := strings.Join([]string{
+		sasQ.Get("sp"), "", sasQ.Get("se"), "/blob/expacct/c1",
+		"", "", "", sasQ.Get("sv"), sasQ.Get("sr"), "", "", "", "", "", "", "",
+	}, "\n")
+	sMac := hmac.New(sha256.New, sharedKey)
+	sMac.Write([]byte(svcSTS))
+	sasQ.Set("sig", base64.StdEncoding.EncodeToString(sMac.Sum(nil)))
+	sasReq := httptest.NewRequest(http.MethodGet, "http://expacct.blob.core.windows.net/c1/b1?"+sasQ.Encode(), nil)
+	if _, _, err := auth.VerifyAccountOrServiceSAS(context.Background(), sasReq, "expacct", secrets, clock); !errors.Is(err, auth.ErrExpiredToken) {
+		t.Errorf("VerifyAccountOrServiceSAS expired key = %v, want ErrExpiredToken", err)
+	}
+}
+
+func TestJWKSColdStartFloodSingleHitAndCloseCancelsInFlightRefresh(t *testing.T) {
+	kp := newTestKeyPair(t)
+	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+
+	// 1. Cold-start 50-concurrent unknown-kid flood hits IdP strictly 1 time per 10s.
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(kp.jwksJSON(t))
+	}))
+	defer srv.Close()
+
+	v, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
+		JWKSURI:            srv.URL,
+		UnknownKIDCooldown: 10 * time.Second,
+		Clock:              func() time.Time { return now },
+		DisableBackground:  true,
+	})
+	if err != nil {
+		t.Fatalf("NewJWKSVerifier: %v", err)
+	}
+	defer v.Close()
+
+	forged := kp.signJWT(t, "RS256", "unknown-cold-kid", map[string]any{
+		"sub": "attacker",
+		"exp": now.Add(time.Hour).Unix(),
+	})
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 50; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, _ = v.Verify(context.Background(), forged)
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("cold-start 50-concurrent unknown-kid flood hit IdP %d times, want strictly 1", got)
+	}
+
+	// 2. Close() cancels an in-flight background refresh promptly instead of blocking 10s.
+	started := make(chan struct{})
+	release := make(chan struct{})
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer func() {
+		close(release)
+		slowSrv.Close()
+	}()
+
+	vSlow, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
+		JWKSURI:         slowSrv.URL,
+		RefreshInterval: 10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewJWKSVerifier slow: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("background refresh did not start")
+	}
+
+	closeStart := time.Now()
+	_ = vSlow.Close()
+	if elapsed := time.Since(closeStart); elapsed > time.Second {
+		t.Fatalf("JWKSVerifier.Close blocked for %v waiting on slow IdP, want prompt cancel", elapsed)
+	}
+}
+
+func TestKMSEnvelopeSealerOpenReturnsErrSealerClosedAndVerifiedHMACTargSAFallsBack(t *testing.T) {
+	// 1. KMSEnvelopeSealer.Open propagates ErrSealerClosed after Close().
+	kmsClient := newMockKMSClient()
+	sealer, err := auth.NewKMSEnvelopeSealer(auth.KMSEnvelopeConfig{
+		Client:  kmsClient,
+		KeyName: "projects/p/locations/l/keyRings/r/cryptoKeys/k",
+	})
+	if err != nil {
+		t.Fatalf("NewKMSEnvelopeSealer: %v", err)
+	}
+	tok, err := sealer.Seal(context.Background(), []byte("secret-payload"), []byte("aad"))
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	_ = sealer.Close()
+	if _, err := sealer.Open(context.Background(), tok, []byte("aad")); !errors.Is(err, auth.ErrSealerClosed) {
+		t.Fatalf("KMSEnvelopeSealer.Open after Close = %v, want ErrSealerClosed", err)
+	}
+
+	// 2. authenticateVerifiedHMAC falls back to Impersonator when sealed STS session has TargetSA without GCPAccessToken.
+	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+	kp := newTestKeyPair(t)
+	swSealer, err := auth.NewSoftwareAEADSealer("v1", map[string][]byte{"v1": bytes.Repeat([]byte{0xAB}, 32)})
+	if err != nil {
+		t.Fatalf("NewSoftwareAEADSealer: %v", err)
+	}
+	defer swSealer.Close()
+
+	jwksV, _ := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
+		StaticJWKS:        kp.jwksJSON(t),
+		Clock:             func() time.Time { return now },
+		DisableBackground: true,
+	})
+	defer jwksV.Close()
+
+	broker, err := auth.NewSTSBroker(auth.STSBrokerConfig{
+		Mode:         auth.AuthModeVerifiedHMACMapping,
+		AccountID:    "123456789012",
+		Sealer:       swSealer,
+		JWKSVerifier: jwksV,
+		RolePolicyMapper: func(context.Context, string, *auth.JWTClaims) (string, bool, error) {
+			return "mapped-role-sa@prod.iam.gserviceaccount.com", true, nil
+		},
+		Clock: func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewSTSBroker: %v", err)
+	}
+
+	jwtTok := kp.signJWT(t, "RS256", kp.rsaKID, map[string]any{
+		"sub":   "alice@corp.com",
+		"email": "alice@corp.com",
+		"exp":   now.Add(time.Hour).Unix(),
+	})
+	form := url.Values{
+		"Action":           {"AssumeRoleWithWebIdentity"},
+		"Version":          {"2011-06-15"},
+		"RoleArn":          {"arn:aws:iam::123456789012:role/Orders"},
+		"RoleSessionName":  {"sess-1"},
+		"WebIdentityToken": {jwtTok},
+	}.Encode()
+	stsReq := httptest.NewRequest(http.MethodPost, "http://sts.local/", strings.NewReader(form))
+	stsReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	stsRec := httptest.NewRecorder()
+	broker.ServeHTTP(stsRec, stsReq)
+	if stsRec.Code != http.StatusOK {
+		t.Fatalf("STS AssumeRoleWithWebIdentity status=%d body=%s", stsRec.Code, stsRec.Body.String())
+	}
+	var stsResp struct {
+		Result struct {
+			Credentials struct {
+				AccessKeyId     string `xml:"AccessKeyId"`
+				SecretAccessKey string `xml:"SecretAccessKey"`
+				SessionToken    string `xml:"SessionToken"`
+			} `xml:"Credentials"`
+		} `xml:"AssumeRoleWithWebIdentityResult"`
+	}
+	if err := xml.Unmarshal(stsRec.Body.Bytes(), &stsResp); err != nil {
+		t.Fatalf("xml.Unmarshal STS resp: %v", err)
+	}
+
+	iamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"accessToken":"ya29.target-sa-impersonated","expireTime":%q}`, now.Add(time.Hour).Format(time.RFC3339))
+	}))
+	defer iamSrv.Close()
+	imp, err := auth.NewIAMCredentialsClient(auth.IAMCredentialsClientConfig{
+		Endpoint: iamSrv.URL,
+		Clock:    func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewIAMCredentialsClient: %v", err)
+	}
+	defer imp.Close()
+
+	authn, err := auth.NewAuthenticator(auth.AuthenticatorConfig{
+		Mode:         auth.AuthModeVerifiedHMACMapping,
+		Sealer:       swSealer,
+		Impersonator: imp,
+		Clock:        func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewAuthenticator: %v", err)
+	}
+	s3Req := httptest.NewRequest(http.MethodGet, "http://s3.local/bucket/obj", nil)
+	c := stsResp.Result.Credentials
+	auth.SignAWSV4Request(s3Req, nil, c.AccessKeyId, c.SecretAccessKey, c.SessionToken, "us-east-1", "s3", now)
+	p, _, err := authn.Authenticate(context.Background(), s3Req)
+	if err != nil {
+		t.Fatalf("Authenticate sealed TargetSA session: %v", err)
+	}
+	if p.GCPPrincipal != "mapped-role-sa@prod.iam.gserviceaccount.com" || p.GCPAccessToken() != "ya29.target-sa-impersonated" {
+		t.Fatalf("unexpected TargetSA fallback principal: %+v tok=%q", p, p.GCPAccessToken())
 	}
 }

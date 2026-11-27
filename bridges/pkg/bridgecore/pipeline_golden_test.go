@@ -684,13 +684,13 @@ func TestPipelineDenyAuditUnderMinimalProfileAndCPGuard(t *testing.T) {
 		t.Fatalf("tampered S3: status=%d body=%s", rec2.Code, rec2.Body.String())
 	}
 
-	// 3. alg:none / expired Entra Bearer JWT on Azure Blob GET -> 403 Azure Storage XML + L4 DENY.
+	// 3. alg:none / expired Entra Bearer JWT on Azure Blob GET -> 401 Azure Storage XML + L4 DENY.
 	badAz := httptest.NewRequest(http.MethodGet, "http://acct.blob.core.windows.net/c/b", nil)
 	badAz.Header.Set("x-ms-version", "2026-10-06")
 	badAz.Header.Set("Authorization", "Bearer eyJhbGciOiJub25lIn0.eyJzdWIiOiJldmlsIn0.sig")
 	rec3 := httptest.NewRecorder()
 	pipeline.ServeHTTP(rec3, badAz)
-	if rec3.Code != http.StatusForbidden || rec3.Header().Get("X-Ms-Error-Code") != "AuthenticationFailed" {
+	if rec3.Code != http.StatusUnauthorized || rec3.Header().Get("X-Ms-Error-Code") != "AuthenticationFailed" {
 		t.Fatalf("forged Azure JWT: status=%d hdrs=%v body=%s", rec3.Code, rec3.Header(), rec3.Body.String())
 	}
 
@@ -1000,5 +1000,305 @@ func TestServerHealthReadinessDrainMetricsAndGracefulShutdown(t *testing.T) {
 	pipeline.ServeHTTP(drainRec, httptest.NewRequest(http.MethodGet, "/healthz/ready", nil))
 	if drainRec.Code != http.StatusServiceUnavailable || !strings.Contains(drainRec.Body.String(), "draining") {
 		t.Fatalf("post-shutdown /healthz/ready status=%d body=%s", drainRec.Code, drainRec.Body.String())
+	}
+}
+
+// --- Round 2 Regression Tests ---
+
+func TestPipelineSTSAssumeRoleWithWebIdentityAuditNonRepudiation(t *testing.T) {
+	now := time.Now().UTC()
+	fix := newPipelineOIDCFixture(t)
+	sink := audit.NewMemorySink()
+	emitter, err := audit.NewEmitter(audit.Config{
+		Profile: audit.ProfileComplianceStrict,
+		Sink:    sink,
+	})
+	if err != nil {
+		t.Fatalf("NewEmitter: %v", err)
+	}
+	authenticator, err := auth.NewAuthenticator(auth.AuthenticatorConfig{
+		Mode:            auth.AuthModeFederatedPrincipal,
+		AccountID:       "123456789012",
+		WorkforcePoolID: "corp-workforce-pool",
+		JWKSVerifier:    fix.verifier,
+		TokenExchanger:  fix.exchanger,
+		Sealer:          fix.sealer,
+	})
+	if err != nil {
+		t.Fatalf("NewAuthenticator: %v", err)
+	}
+	stsBroker, err := auth.NewSTSBroker(auth.STSBrokerConfig{
+		Mode:            auth.AuthModeFederatedPrincipal,
+		AccountID:       "123456789012",
+		WorkforcePoolID: "corp-workforce-pool",
+		Sealer:          fix.sealer,
+		JWKSVerifier:    fix.verifier,
+		TokenExchanger:  fix.exchanger,
+	})
+	if err != nil {
+		t.Fatalf("NewSTSBroker: %v", err)
+	}
+
+	pipeline, err := bridgecore.NewPipeline(context.Background(), bridgecore.PipelineOptions{
+		Config: bridgecore.Config{
+			BridgeName: "sts-audit-bridge",
+			ListenAddr: "127.0.0.1:0",
+			AuthMode:   auth.AuthModeFederatedPrincipal,
+			Audit:      audit.Config{Profile: audit.ProfileComplianceStrict},
+		},
+		Authenticator: authenticator,
+		STSBroker:     stsBroker,
+		AuditEmitter:  emitter,
+	})
+	if err != nil {
+		t.Fatalf("NewPipeline: %v", err)
+	}
+
+	// Verified JWT belongs to real-alice@corp.example, while caller submits spoofed RoleSessionName!
+	realJWT := fix.signRS256(t, "real-alice@corp.example", "oid-real-alice", "tid-corp-1", now.Add(time.Hour))
+	form := url.Values{
+		"Action":           {"AssumeRoleWithWebIdentity"},
+		"Version":          {"2011-06-15"},
+		"RoleArn":          {"arn:aws:iam::123456789012:role/FinanceReadOnly"},
+		"RoleSessionName":  {"spoofed-cfo@corp.example"},
+		"WebIdentityToken": {realJWT},
+	}.Encode()
+	req := httptest.NewRequest(http.MethodPost, "http://sts.local/", strings.NewReader(form))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	pipeline.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("AssumeRoleWithWebIdentity status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	records := sink.Records()
+	if len(records) != 1 {
+		t.Fatalf("expected 1 L4 audit record, got %d (%+v)", len(records), records)
+	}
+	got := records[0]
+	if got.Decision != audit.DecisionAllow || !got.ActorVerified {
+		t.Fatalf("expected ALLOW + ActorVerified=true, got %+v", got)
+	}
+	if got.SourcePrincipal.FederatedSubject != "real-alice@corp.example" {
+		t.Fatalf("audit spoofing! FederatedSubject = %q, want %q", got.SourcePrincipal.FederatedSubject, "real-alice@corp.example")
+	}
+	if got.SourcePrincipal.ARN == "" || got.SourcePrincipal.AccessKeyID == "" {
+		t.Fatalf("expected non-empty ARN and AccessKeyID, got %+v", got.SourcePrincipal)
+	}
+	if got.SourcePrincipal.ObjectID != "oid-real-alice" || got.SourcePrincipal.TenantID != "tid-corp-1" {
+		t.Fatalf("expected verified oid/tid, got %+v", got.SourcePrincipal)
+	}
+	if got.GCPIdentity.Principal == "" {
+		t.Fatalf("expected non-empty GCPIdentity.Principal, got %+v", got.GCPIdentity)
+	}
+}
+
+func TestPipelineDomainError403And401WithoutKindEmitL4DenyUnderMinimal(t *testing.T) {
+	now := time.Now().UTC()
+	fix := newPipelineOIDCFixture(t)
+	sink := audit.NewMemorySink()
+	emitter, err := audit.NewEmitter(audit.Config{
+		Profile: audit.ProfileMinimal,
+		Sink:    sink,
+	})
+	if err != nil {
+		t.Fatalf("NewEmitter: %v", err)
+	}
+	authenticator, err := auth.NewAuthenticator(auth.AuthenticatorConfig{
+		Mode:           auth.AuthModeFederatedPrincipal,
+		JWKSVerifier:   fix.verifier,
+		TokenExchanger: fix.exchanger,
+		Sealer:         fix.sealer,
+	})
+	if err != nil {
+		t.Fatalf("NewAuthenticator: %v", err)
+	}
+
+	var returnStatus int
+	pipeline, err := bridgecore.NewPipeline(context.Background(), bridgecore.PipelineOptions{
+		Config: bridgecore.Config{
+			BridgeName: "deny-minimal-bridge",
+			ListenAddr: "127.0.0.1:0",
+			AuthMode:   auth.AuthModeFederatedPrincipal,
+			Audit:      audit.Config{Profile: audit.ProfileMinimal},
+		},
+		Authenticator: authenticator,
+		AuditEmitter:  emitter,
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request) error {
+			// Deliberately omit Kind to verify HTTPStatus/written status still emits L4 DENY!
+			return &errmap.DomainError{
+				HTTPStatus: returnStatus,
+				Code:       "AuthorizationFailure",
+				Message:    "denied by backend policy",
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewPipeline: %v", err)
+	}
+
+	validJWT := fix.signRS256(t, "alice@corp.example", "oid-1", "tid-1", now.Add(time.Hour))
+
+	for idx, status := range []int{http.StatusForbidden, http.StatusUnauthorized} {
+		returnStatus = status
+		req := httptest.NewRequest(http.MethodGet, "http://acct.blob.core.windows.net/c1/b1", nil)
+		req.Header.Set("x-ms-version", "2026-10-06")
+		req.Header.Set("Authorization", "Bearer "+validJWT)
+		rec := httptest.NewRecorder()
+		pipeline.ServeHTTP(rec, req)
+		if rec.Code != status {
+			t.Fatalf("case %d: HTTP status = %d, want %d (body=%s)", idx, rec.Code, status, rec.Body.String())
+		}
+	}
+
+	recs := sink.Records()
+	if len(recs) != 2 {
+		t.Fatalf("expected 2 L4 DENY records under AUDIT_PROFILE=minimal, got %d (%+v)", len(recs), recs)
+	}
+	for i, r := range recs {
+		if r.Decision != audit.DecisionDeny {
+			t.Errorf("record[%d].Decision = %q, want DENY", i, r.Decision)
+		}
+		if r.ErrorCode != "AuthorizationFailure" {
+			t.Errorf("record[%d].ErrorCode = %q, want AuthorizationFailure", i, r.ErrorCode)
+		}
+	}
+}
+
+func TestPipelineMetricsBypassBlocksAzureSASAndBearerCollisions(t *testing.T) {
+	fix := newPipelineOIDCFixture(t)
+	sink := audit.NewMemorySink()
+	emitter, err := audit.NewEmitter(audit.Config{
+		Profile: audit.ProfileMinimal,
+		Sink:    sink,
+	})
+	if err != nil {
+		t.Fatalf("NewEmitter: %v", err)
+	}
+	authenticator, err := auth.NewAuthenticator(auth.AuthenticatorConfig{
+		Mode:           auth.AuthModeFederatedPrincipal,
+		JWKSVerifier:   fix.verifier,
+		TokenExchanger: fix.exchanger,
+		Sealer:         fix.sealer,
+	})
+	if err != nil {
+		t.Fatalf("NewAuthenticator: %v", err)
+	}
+
+	pipeline, err := bridgecore.NewPipeline(context.Background(), bridgecore.PipelineOptions{
+		Config: bridgecore.Config{
+			BridgeName: "metrics-guard-bridge",
+			ListenAddr: "127.0.0.1:0",
+			AuthMode:   auth.AuthModeFederatedPrincipal,
+			Audit:      audit.Config{Profile: audit.ProfileMinimal},
+		},
+		Authenticator: authenticator,
+		AuditEmitter:  emitter,
+	})
+	if err != nil {
+		t.Fatalf("NewPipeline: %v", err)
+	}
+
+	// 1. Plain unauthenticated probes bypass cleanly with 200 OK.
+	for _, ep := range []string{"/healthz/live", "/healthz/ready", "/metrics"} {
+		rec := httptest.NewRecorder()
+		pipeline.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8081"+ep, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("plain GET %s status = %d, want 200", ep, rec.Code)
+		}
+	}
+
+	// 2. Azure Blob SAS targeting container named "metrics" (without x-ms-version header!) MUST NOT leak Prometheus metrics!
+	azSASReq := httptest.NewRequest(http.MethodGet, "http://myacct.blob.core.windows.net/metrics?restype=container&comp=list&sv=2022-11-02&skoid=oid-1&sig=fakesig", nil)
+	azSASRec := httptest.NewRecorder()
+	pipeline.ServeHTTP(azSASRec, azSASReq)
+	if azSASRec.Code == http.StatusOK || strings.Contains(azSASRec.Body.String(), "go_goroutines") || strings.Contains(azSASRec.Body.String(), "gcp_bridge_") {
+		t.Fatalf("Azure Blob SAS GET /metrics leaked Prometheus metrics! status=%d body=%s", azSASRec.Code, azSASRec.Body.String())
+	}
+
+	// 3. Azure Bearer JWT targeting container named "metrics" MUST NOT leak Prometheus metrics!
+	azBearerReq := httptest.NewRequest(http.MethodGet, "http://myacct.blob.core.windows.net/metrics", nil)
+	azBearerReq.Header.Set("Authorization", "Bearer malformed.jwt")
+	azBearerRec := httptest.NewRecorder()
+	pipeline.ServeHTTP(azBearerRec, azBearerReq)
+	if azBearerRec.Code != http.StatusUnauthorized || strings.Contains(azBearerRec.Body.String(), "go_goroutines") {
+		t.Fatalf("Azure Bearer GET /metrics status=%d body=%s, want 401 without metrics leak", azBearerRec.Code, azBearerRec.Body.String())
+	}
+
+	// 4. S3 list-type=2 query targeting bucket named "metrics" MUST NOT leak Prometheus metrics!
+	s3ListReq := httptest.NewRequest(http.MethodGet, "http://s3.local/metrics?list-type=2", nil)
+	s3ListRec := httptest.NewRecorder()
+	pipeline.ServeHTTP(s3ListRec, s3ListReq)
+	if s3ListRec.Code == http.StatusOK || strings.Contains(s3ListRec.Body.String(), "go_goroutines") {
+		t.Fatalf("S3 list-type=2 GET /metrics leaked Prometheus metrics! status=%d body=%s", s3ListRec.Code, s3ListRec.Body.String())
+	}
+}
+
+func TestPipelineAzureRESTInvalidAndExpiredBearerJWTReturns401AndEmitsDeny(t *testing.T) {
+	now := time.Now().UTC()
+	fix := newPipelineOIDCFixture(t)
+	sink := audit.NewMemorySink()
+	emitter, err := audit.NewEmitter(audit.Config{
+		Profile: audit.ProfileMinimal,
+		Sink:    sink,
+	})
+	if err != nil {
+		t.Fatalf("NewEmitter: %v", err)
+	}
+	authenticator, err := auth.NewAuthenticator(auth.AuthenticatorConfig{
+		Mode:           auth.AuthModeFederatedPrincipal,
+		JWKSVerifier:   fix.verifier,
+		TokenExchanger: fix.exchanger,
+		Sealer:         fix.sealer,
+	})
+	if err != nil {
+		t.Fatalf("NewAuthenticator: %v", err)
+	}
+
+	pipeline, err := bridgecore.NewPipeline(context.Background(), bridgecore.PipelineOptions{
+		Config: bridgecore.Config{
+			BridgeName: "azure-401-bridge",
+			ListenAddr: "127.0.0.1:0",
+			AuthMode:   auth.AuthModeFederatedPrincipal,
+			Audit:      audit.Config{Profile: audit.ProfileMinimal},
+		},
+		Authenticator: authenticator,
+		AuditEmitter:  emitter,
+	})
+	if err != nil {
+		t.Fatalf("NewPipeline: %v", err)
+	}
+
+	expiredJWT := fix.signRS256(t, "alice@corp.example", "oid-1", "tid-1", now.Add(-10*time.Minute))
+	cases := []struct {
+		name string
+		url  string
+		tok  string
+	}{
+		{name: "malformed_blob", url: "http://acct.blob.core.windows.net/c1/b1", tok: "not-a-valid-jwt"},
+		{name: "expired_blob", url: "http://acct.blob.core.windows.net/c1/b1", tok: expiredJWT},
+		{name: "malformed_cosmos", url: "http://acct.documents.azure.com/dbs/d1/colls/c1/docs", tok: "not-a-valid-jwt"},
+		{name: "expired_servicebus", url: "http://bus.servicebus.windows.net/orders/messages", tok: expiredJWT},
+	}
+
+	for _, tc := range cases {
+		req := httptest.NewRequest(http.MethodGet, tc.url, nil)
+		req.Header.Set("x-ms-version", "2026-10-06")
+		req.Header.Set("Authorization", "Bearer "+tc.tok)
+		rec := httptest.NewRecorder()
+		pipeline.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s: HTTP status = %d, want 401 (body=%s)", tc.name, rec.Code, rec.Body.String())
+		}
+	}
+
+	recs := sink.Records()
+	if len(recs) != len(cases) {
+		t.Fatalf("L4 DENY count = %d, want %d", len(recs), len(cases))
+	}
+	for i, r := range recs {
+		if r.Decision != audit.DecisionDeny {
+			t.Errorf("record[%d].Decision = %q, want DENY", i, r.Decision)
+		}
 	}
 }

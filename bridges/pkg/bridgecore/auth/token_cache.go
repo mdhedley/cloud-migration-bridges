@@ -194,14 +194,14 @@ func (c *EncryptedTokenCache) GetOrFetch(
 
 func (c *EncryptedTokenCache) triggerProactiveRefresh(cacheKey [sha256.Size]byte, fetch func(context.Context) (CachedToken, error)) {
 	c.keyMu.RLock()
-	closed := c.closed
-	c.keyMu.RUnlock()
-	if closed {
+	if c.closed {
+		c.keyMu.RUnlock()
 		return
 	}
+	c.wg.Add(1)
+	c.keyMu.RUnlock()
 
 	flightKey := hex.EncodeToString(cacheKey[:])
-	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
 		_, _, _ = c.refreshFG.Do(c.bgCtx, flightKey, func(rctx context.Context) (struct{}, error) {

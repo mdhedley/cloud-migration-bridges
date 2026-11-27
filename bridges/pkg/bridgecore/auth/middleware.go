@@ -132,13 +132,36 @@ func (a *Authenticator) Authenticate(ctx context.Context, r *http.Request) (*Cal
 	}
 
 	// Verify X-Bridge-Actor-Token whenever present (FAIL-CLOSED in ALL modes!).
-	if rawActor := strings.TrimSpace(r.Header.Get(HeaderBridgeActorToken)); rawActor != "" {
+	rawActor, err := extractActorTokenHeader(r.Header)
+	if err != nil {
+		return nil, nil, err
+	}
+	if rawActor != "" {
 		if err := a.applyActorToken(ctx, principal, rawActor); err != nil {
 			return nil, nil, err
 		}
 	}
 
 	return principal, streaming, nil
+}
+
+func extractActorTokenHeader(h http.Header) (string, error) {
+	vals := h.Values(HeaderBridgeActorToken)
+	if len(vals) == 0 {
+		return "", nil
+	}
+	var token string
+	for _, v := range vals {
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			continue
+		}
+		if token != "" && token != trimmed {
+			return "", ErrInvalidActorToken
+		}
+		token = trimmed
+	}
+	return token, nil
 }
 
 func (a *Authenticator) authenticateFederated(ctx context.Context, r *http.Request) (*CallerPrincipal, *StreamingSigV4Verifier, error) {
@@ -264,14 +287,20 @@ func (a *Authenticator) authenticateFederated(ctx context.Context, r *http.Reque
 	}
 
 	// 4. Optional X-Bridge-Actor-Token-only mode on authenticated workload pools.
-	if a.cfg.AllowActorTokenOnly && strings.TrimSpace(r.Header.Get(HeaderBridgeActorToken)) != "" {
-		return &CallerPrincipal{
-			AuthMode:        AuthModeFederatedPrincipal,
-			AuthMethod:      AuthMethodActorToken,
-			Cloud:           inferCloud(r),
-			AccountID:       a.cfg.AccountID,
-			GCPIdentityType: GCPIdentityWorkloadFederation,
-		}, nil, nil
+	if a.cfg.AllowActorTokenOnly {
+		actorTok, err := extractActorTokenHeader(r.Header)
+		if err != nil {
+			return nil, nil, err
+		}
+		if actorTok != "" {
+			return &CallerPrincipal{
+				AuthMode:        AuthModeFederatedPrincipal,
+				AuthMethod:      AuthMethodActorToken,
+				Cloud:           inferCloud(r),
+				AccountID:       a.cfg.AccountID,
+				GCPIdentityType: GCPIdentityWorkloadFederation,
+			}, nil, nil
+		}
 	}
 
 	return nil, nil, ErrUnauthenticated
@@ -299,11 +328,25 @@ func (a *Authenticator) authenticateVerifiedHMAC(ctx context.Context, r *http.Re
 				UserID:           sess.AssumedRoleID,
 				AccessKeyID:      sess.AccessKeyID,
 				FederatedSubject: sess.FederatedSubject,
+				ObjectID:         sess.ObjectID,
+				TenantID:         sess.TenantID,
+				RoleSessionName:  sess.RoleSessionName,
+				SessionTags:      sess.SessionTags,
 				GCPIdentityType:  GCPIdentitySAImpersonation,
 				GCPPrincipal:     sess.GCPPrincipal,
 			}
 			if sess.GCPAccessToken != "" {
 				p.SetGCPAccessToken(sess.GCPAccessToken, time.Unix(sess.ExpiresAt, 0).UTC())
+			} else if sess.TargetSA != "" && a.cfg.Impersonator != nil {
+				tok, err := a.cfg.Impersonator.GenerateAccessToken(ctx, ImpersonateRequest{
+					TargetServiceAccount: sess.TargetSA,
+				})
+				if err != nil {
+					return nil, nil, err
+				}
+				p.GCPIdentityType = GCPIdentitySAImpersonation
+				p.GCPPrincipal = sess.TargetSA
+				p.SetGCPAccessToken(tok.AccessToken, tok.ExpiresAt)
 			}
 			return p, res.Streaming, nil
 		}
@@ -358,7 +401,7 @@ func (a *Authenticator) authenticateVerifiedHMAC(ctx context.Context, r *http.Re
 
 	// 5. Event Grid / API Key (aeg-sas-key)
 	if apiKey := strings.TrimSpace(r.Header.Get("aeg-sas-key")); apiKey != "" {
-		rec, err := VerifyAPIKey(ctx, "aeg-sas-key", apiKey, a.cfg.SecretProvider)
+		rec, err := verifyAPIKeyWithClock(ctx, "aeg-sas-key", apiKey, a.cfg.SecretProvider, a.clock)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -505,20 +548,31 @@ func WriteAuthError(w http.ResponseWriter, r *http.Request, cls protocol.Classif
 		switch cls.AzureSurface {
 		case "cosmos":
 			flavor = errmap.AzureFlavorCosmos
-			if de.HTTPStatus == http.StatusForbidden {
-				de.HTTPStatus = http.StatusUnauthorized
-			}
 		case "blob", "queue":
 			flavor = errmap.AzureFlavorStorageXML
-		default:
-			if de.HTTPStatus == http.StatusForbidden {
-				de.HTTPStatus = http.StatusUnauthorized
-			}
+		}
+		isBearer := false
+		if r != nil {
+			authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
+			isBearer = len(authHdr) > 7 && strings.EqualFold(authHdr[:7], "Bearer ")
+		}
+		if (ae.Kind == errmap.KindUnauthenticated || ae.Kind == errmap.KindExpiredToken) &&
+			(isBearer || ae.HTTPStatus == http.StatusBadRequest) {
+			de.HTTPStatus = http.StatusUnauthorized
+		} else if cls.AzureSurface != "blob" && cls.AzureSurface != "queue" && de.HTTPStatus == http.StatusForbidden {
+			de.HTTPStatus = http.StatusUnauthorized
 		}
 		return errmap.WriteAzureREST(w, r, de, errmap.AzureRESTOptions{Flavor: flavor})
 
 	default:
 		de := ae.ToDomainError(CloudAWS)
+		if r != nil {
+			authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
+			if len(authHdr) > 7 && strings.EqualFold(authHdr[:7], "Bearer ") &&
+				(ae.Kind == errmap.KindUnauthenticated || ae.Kind == errmap.KindExpiredToken) {
+				de.HTTPStatus = http.StatusUnauthorized
+			}
+		}
 		return errmap.WriteAWSJSON(w, de, errmap.AWSJSONOptions{Service: errmap.AWSJSONGeneric})
 	}
 }

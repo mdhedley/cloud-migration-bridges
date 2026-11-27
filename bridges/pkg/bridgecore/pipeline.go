@@ -192,16 +192,43 @@ func (p *Pipeline) tryServeBypass(w http.ResponseWriter, r *http.Request) bool {
 
 func hasCloudProtocolHeaders(r *http.Request) bool {
 	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
-	if strings.HasPrefix(authHdr, "AWS4-") ||
-		strings.HasPrefix(authHdr, "SharedKey ") ||
-		strings.HasPrefix(authHdr, "SharedKeyLite ") {
+	lowerAuth := strings.ToLower(authHdr)
+	if strings.HasPrefix(lowerAuth, "aws4-") ||
+		strings.HasPrefix(lowerAuth, "sharedkey ") ||
+		strings.HasPrefix(lowerAuth, "sharedkeylite ") ||
+		strings.HasPrefix(lowerAuth, "sharedaccesssignature ") ||
+		strings.HasPrefix(lowerAuth, "bearer ") ||
+		strings.Contains(lowerAuth, "type=master") ||
+		strings.Contains(lowerAuth, "type%3dmaster") {
 		return true
 	}
-	if r.Header.Get("X-Amz-Target") != "" || r.Header.Get("x-ms-version") != "" || r.Header.Get("X-Amz-Date") != "" {
+	if r.Header.Get("X-Amz-Target") != "" ||
+		r.Header.Get("X-Amz-Date") != "" ||
+		r.Header.Get("X-Amz-Security-Token") != "" ||
+		r.Header.Get("X-Ms-Version") != "" ||
+		r.Header.Get("X-Ms-Date") != "" ||
+		r.Header.Get("Aeg-Sas-Key") != "" ||
+		r.Header.Get("Aeg-Sas-Token") != "" {
 		return true
 	}
-	if r.URL != nil && (r.URL.Query().Get("X-Amz-Algorithm") != "" || r.URL.Query().Get("Action") != "") {
+	for _, v := range r.Header.Values(auth.HeaderBridgeActorToken) {
+		if strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	if auth.IsAzureSASRequest(r) || auth.IsUserDelegationSASRequest(r) {
 		return true
+	}
+	if r.URL != nil {
+		q := r.URL.Query()
+		if q.Get("X-Amz-Signature") != "" ||
+			q.Get("X-Amz-Algorithm") != "" ||
+			q.Get("Action") != "" ||
+			q.Has("restype") ||
+			q.Has("comp") ||
+			q.Has("list-type") {
+			return true
+		}
 	}
 	return false
 }
@@ -389,8 +416,21 @@ func (p *Pipeline) servePipeline(w http.ResponseWriter, r *http.Request) {
 
 	if handlerErr != nil {
 		de := errmap.FromError(handlerErr)
-		isDeny := de.Kind == errmap.KindPermissionDenied || de.Kind == errmap.KindUnauthenticated || de.Kind == errmap.KindExpiredToken
+		// Write directly to scw (errmap already sets exact wire framing including DynamoDB CRC32 / Azure headers).
+		_ = WriteWireError(scw, r, cls, handlerErr)
+		status := scw.StatusCode()
+		isDeny := de.Kind == errmap.KindPermissionDenied ||
+			de.Kind == errmap.KindUnauthenticated ||
+			de.Kind == errmap.KindExpiredToken ||
+			de.HTTPStatus == http.StatusUnauthorized ||
+			de.HTTPStatus == http.StatusForbidden ||
+			status == http.StatusUnauthorized ||
+			status == http.StatusForbidden
 		if isDeny {
+			errCode := de.Code
+			if errCode == "" {
+				errCode = http.StatusText(status)
+			}
 			_ = p.AuditEmitter.EmitDeny(ctx, audit.Record{
 				Category:        audit.CategoryDeny,
 				AuthMode:        string(principal.AuthMode),
@@ -408,13 +448,11 @@ func (p *Pipeline) servePipeline(w http.ResponseWriter, r *http.Request) {
 					Resource: targetInfo.GCPResource,
 				},
 				Reason:    de.Message,
-				ErrorCode: de.Code,
+				ErrorCode: errCode,
 			})
 		} else {
 			p.emitAllowRecord(ctx, principal, l1Identity, cls, r, cpRes, targetInfo)
 		}
-		// Write directly to scw (errmap already sets exact wire framing including DynamoDB CRC32 / Azure headers).
-		_ = WriteWireError(scw, r, cls, handlerErr)
 		return
 	}
 
@@ -493,10 +531,17 @@ func (p *Pipeline) serveSTSBroker(scw *statusCapturingWriter, r *http.Request, c
 		r = r.WithContext(ctx)
 	}
 
-	p.STSBroker.ServeHTTP(scw, r)
+	stsPrincipal, stsErr := p.STSBroker.ServeHTTPWithResult(scw, r)
+	if stsPrincipal != nil {
+		principal = stsPrincipal
+	}
 
 	status := scw.StatusCode()
-	if status >= 400 {
+	if status >= 400 || stsErr != nil {
+		reason := ""
+		if stsErr != nil {
+			reason = stsErr.Error()
+		}
 		_ = p.AuditEmitter.EmitDeny(ctx, audit.Record{
 			Category:        audit.CategoryDeny,
 			AuthMode:        string(p.Config.AuthMode),
@@ -507,28 +552,18 @@ func (p *Pipeline) serveSTSBroker(scw *statusCapturingWriter, r *http.Request, c
 				Service: "sts",
 				Action:  action,
 			},
+			Reason:    reason,
 			ErrorCode: http.StatusText(status),
 		})
 		return
 	}
 
 	sp := buildSourcePrincipal(principal)
+	if sp.Cloud == "" {
+		sp.Cloud = "aws"
+	}
 	actorVerified := principal != nil && principal.ActorVerified
 	l1 := buildLayer1Identity(principal)
-	if action == "AssumeRoleWithWebIdentity" && principal == nil {
-		// Extract verified subject from form RoleSessionName/WebIdentityToken outcome for L4 ALLOW.
-		actorVerified = true
-		sp.Cloud = "aws"
-		if r.Body != nil {
-			// Best-effort subject enrichment from restored form body.
-			if err := r.ParseForm(); err == nil {
-				if rsn := r.FormValue("RoleSessionName"); rsn != "" {
-					sp.FederatedSubject = rsn
-				}
-			}
-		}
-		l1 = audit.GCPIdentity{Type: audit.GCPIdentityWorkforceFederation}
-	}
 	_, _ = p.AuditEmitter.EmitAllow(ctx, audit.Record{
 		Category:        audit.CategoryAuth,
 		AuthMode:        string(p.Config.AuthMode),

@@ -451,3 +451,29 @@ func TestConcurrentJSONWriterSink(t *testing.T) {
 		t.Fatalf("lines = %d, want %d", lines, goroutines)
 	}
 }
+
+func TestEmitCPGuardDenyActorVerifiedWithAccessKeyID(t *testing.T) {
+	sink := &audit.MemorySink{}
+	emitter, err := audit.NewEmitter(audit.Config{
+		Profile: audit.ProfileMinimal,
+		Sink:    sink,
+	})
+	if err != nil {
+		t.Fatalf("NewEmitter: %v", err)
+	}
+	err = emitter.EmitCPGuardDeny(
+		context.Background(),
+		cpguard.Result{Operation: "CreateTable", Resource: "orders", Reason: "blocked"},
+		"VERIFIED_HMAC_MAPPING",
+		audit.SourcePrincipal{Cloud: "aws", AccessKeyID: "AKIAIOSFODNN7EXAMPLE"},
+		audit.GCPIdentity{Type: audit.GCPIdentitySAImpersonation, Principal: "sa@prod.iam.gserviceaccount.com"},
+		"dynamodb",
+	)
+	if err != nil {
+		t.Fatalf("EmitCPGuardDeny: %v", err)
+	}
+	recs := sink.Records()
+	if len(recs) != 1 || !recs[0].ActorVerified || recs[0].Decision != audit.DecisionDeny {
+		t.Fatalf("unexpected CPGuard DENY record: %+v", recs)
+	}
+}

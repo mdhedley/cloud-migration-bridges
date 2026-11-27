@@ -257,7 +257,8 @@ func VerifyAzureSharedKey(
 	if err != nil {
 		return nil, ErrInvalidSharedKey
 	}
-	diff := clock().UTC().Sub(reqTime.UTC())
+	now := clock().UTC()
+	diff := now.Sub(reqTime.UTC())
 	if diff < 0 {
 		diff = -diff
 	}
@@ -268,6 +269,9 @@ func VerifyAzureSharedKey(
 	rec, err := secrets.LookupKey(ctx, account)
 	if err != nil || rec == nil {
 		return nil, ErrInvalidSharedKey
+	}
+	if !rec.ExpiresAt.IsZero() && now.After(rec.ExpiresAt) {
+		return nil, ErrExpiredToken
 	}
 	rawSig, err := base64.StdEncoding.DecodeString(sigB64)
 	if err != nil || len(rawSig) != 32 {
@@ -448,7 +452,8 @@ func VerifyAzureSharedAccessSignature(
 	if err != nil {
 		return nil, ErrInvalidSAS
 	}
-	if clock().UTC().Unix() > seEpoch {
+	now := clock().UTC()
+	if now.Unix() > seEpoch {
 		return nil, ErrExpiredToken
 	}
 
@@ -460,8 +465,11 @@ func VerifyAzureSharedAccessSignature(
 	if err != nil || rec == nil {
 		return nil, ErrInvalidSAS
 	}
+	if !rec.ExpiresAt.IsZero() && now.After(rec.ExpiresAt) {
+		return nil, ErrExpiredToken
+	}
 
-	sigUnescaped, err := url.QueryUnescape(sigEncoded)
+	sigUnescaped, err := url.PathUnescape(sigEncoded)
 	if err != nil {
 		return nil, ErrInvalidSAS
 	}
@@ -499,15 +507,27 @@ func VerifyCosmosMasterKey(
 	}
 
 	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
-	if unescaped, err := url.QueryUnescape(authHdr); err == nil {
-		authHdr = unescaped
-	}
-	vals, err := url.ParseQuery(authHdr)
-	if err != nil || !strings.EqualFold(vals.Get("type"), "master") {
+	if authHdr == "" {
 		return nil, ErrInvalidSharedKey
 	}
-	sigB64 := vals.Get("sig")
-	if sigB64 == "" {
+	unescaped, err := url.PathUnescape(authHdr)
+	if err != nil {
+		return nil, ErrInvalidSharedKey
+	}
+	var authType, sigB64 string
+	for _, part := range strings.Split(unescaped, "&") {
+		k, v, ok := strings.Cut(part, "=")
+		if !ok {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "type":
+			authType = strings.TrimSpace(v)
+		case "sig":
+			sigB64 = strings.TrimSpace(v)
+		}
+	}
+	if !strings.EqualFold(authType, "master") || sigB64 == "" {
 		return nil, ErrInvalidSharedKey
 	}
 
@@ -522,7 +542,8 @@ func VerifyCosmosMasterKey(
 	if err != nil {
 		return nil, ErrInvalidSharedKey
 	}
-	diff := clock().UTC().Sub(reqTime.UTC())
+	now := clock().UTC()
+	diff := now.Sub(reqTime.UTC())
 	if diff < 0 {
 		diff = -diff
 	}
@@ -537,6 +558,9 @@ func VerifyCosmosMasterKey(
 	rec, err := secrets.LookupKey(ctx, keyID)
 	if err != nil || rec == nil {
 		return nil, ErrInvalidSharedKey
+	}
+	if !rec.ExpiresAt.IsZero() && now.After(rec.ExpiresAt) {
+		return nil, ErrExpiredToken
 	}
 
 	rawSig, err := base64.StdEncoding.DecodeString(sigB64)
@@ -572,8 +596,15 @@ func parseCosmosResourceLink(p string) (resType, resLink string) {
 
 // VerifyAPIKey compares an inbound API key header (e.g., aeg-sas-key) in constant time.
 func VerifyAPIKey(ctx context.Context, keyID, provided string, secrets SecretVerifierProvider) (*HMACKeyRecord, error) {
+	return verifyAPIKeyWithClock(ctx, keyID, provided, secrets, time.Now)
+}
+
+func verifyAPIKeyWithClock(ctx context.Context, keyID, provided string, secrets SecretVerifierProvider, clock func() time.Time) (*HMACKeyRecord, error) {
 	if secrets == nil || provided == "" {
 		return nil, ErrInvalidSharedKey
+	}
+	if clock == nil {
+		clock = time.Now
 	}
 	if keyID == "" {
 		keyID = "aeg-sas-key"
@@ -581,6 +612,9 @@ func VerifyAPIKey(ctx context.Context, keyID, provided string, secrets SecretVer
 	rec, err := secrets.LookupKey(ctx, keyID)
 	if err != nil || rec == nil {
 		return nil, ErrInvalidSharedKey
+	}
+	if !rec.ExpiresAt.IsZero() && clock().UTC().After(rec.ExpiresAt) {
+		return nil, ErrExpiredToken
 	}
 	if subtle.ConstantTimeCompare(rec.Secret, []byte(provided)) != 1 {
 		return nil, ErrInvalidSharedKey

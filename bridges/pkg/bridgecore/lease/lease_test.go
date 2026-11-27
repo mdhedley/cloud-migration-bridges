@@ -395,3 +395,58 @@ func TestMetricsScrapeAndHighConcurrencyShutdown(t *testing.T) {
 		t.Fatalf("expected gauge == 0 after Shutdown, got:\n%s", scrape2.Body.String())
 	}
 }
+
+func TestAcquireInitialExtendClosedAndDuplicateSkipsRPC(t *testing.T) {
+	var rpcCalls atomic.Int32
+	mgr, err := lease.NewManager(lease.Config{
+		BridgeName:     "initial-extend-guard",
+		RenewInterval:  time.Second,
+		ExtendDuration: 2 * time.Second,
+		MaxLifetime:    time.Minute,
+		ModifyAckDeadline: func(context.Context, lease.LeaseInfo, time.Duration) error {
+			rpcCalls.Add(1)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	// Acquire a lease with explicit LeaseID (without InitialExtend).
+	if _, err := mgr.Acquire(context.Background(), lease.AcquireRequest{
+		LeaseID:  "dup-lease-1",
+		AckID:    "ack-1",
+		Duration: 30 * time.Second,
+	}); err != nil {
+		t.Fatalf("initial Acquire: %v", err)
+	}
+
+	// Duplicate LeaseID with InitialExtend: true MUST return ErrLeaseAlreadyExists with 0 RPCs!
+	if _, err := mgr.Acquire(context.Background(), lease.AcquireRequest{
+		LeaseID:       "dup-lease-1",
+		AckID:         "ack-2",
+		Duration:      30 * time.Second,
+		InitialExtend: true,
+	}); !errors.Is(err, lease.ErrLeaseAlreadyExists) {
+		t.Fatalf("duplicate Acquire err = %v, want ErrLeaseAlreadyExists", err)
+	}
+	if got := rpcCalls.Load(); got != 0 {
+		t.Fatalf("ModifyAckDeadline calls on duplicate lease = %d, want 0", got)
+	}
+
+	if err := mgr.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+
+	// Closed Manager with InitialExtend: true MUST return ErrManagerClosed with 0 RPCs!
+	if _, err := mgr.Acquire(context.Background(), lease.AcquireRequest{
+		AckID:         "ack-post-close",
+		Duration:      30 * time.Second,
+		InitialExtend: true,
+	}); !errors.Is(err, lease.ErrManagerClosed) {
+		t.Fatalf("closed Acquire err = %v, want ErrManagerClosed", err)
+	}
+	if got := rpcCalls.Load(); got != 0 {
+		t.Fatalf("ModifyAckDeadline calls on closed manager = %d, want 0", got)
+	}
+}

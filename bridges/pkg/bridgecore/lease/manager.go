@@ -254,6 +254,17 @@ func (m *Manager) Acquire(ctx context.Context, req AcquireRequest) (LeaseInfo, e
 	}
 
 	if req.InitialExtend {
+		m.mu.Lock()
+		if m.closed {
+			m.mu.Unlock()
+			return LeaseInfo{}, ErrManagerClosed
+		}
+		if _, exists := m.leases[leaseID]; exists {
+			m.mu.Unlock()
+			return LeaseInfo{}, ErrLeaseAlreadyExists
+		}
+		m.mu.Unlock()
+
 		extend := min(m.cfg.ExtendDuration, req.Duration)
 		if err := m.cfg.ModifyAckDeadline(ctx, cloneLeaseInfo(info), extend); err != nil {
 			return LeaseInfo{}, err

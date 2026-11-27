@@ -122,9 +122,11 @@ type JWKSVerifier struct {
 	nextKIDRefresh time.Time
 	closed         bool
 
-	fetchFG cache.FlightGroup[*jwksSnapshot]
-	stopCh  chan struct{}
-	wg      sync.WaitGroup
+	fetchFG  cache.FlightGroup[*jwksSnapshot]
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
+	stopCh   chan struct{}
+	wg       sync.WaitGroup
 }
 
 // NewJWKSVerifier validates cfg, optionally loads StaticJWKS, and starts the
@@ -170,18 +172,22 @@ func NewJWKSVerifier(cfg JWKSVerifierConfig) (*JWKSVerifier, error) {
 		clock = time.Now
 	}
 
+	bgCtx, bgCancel := context.WithCancel(context.Background())
 	v := &JWKSVerifier{
 		cfg:        cfg,
 		allowedAlg: allowedAlg,
 		httpClient: httpClient,
 		clock:      clock,
 		fetchFG:    cache.FlightGroup[*jwksSnapshot]{Timeout: 10 * time.Second},
+		bgCtx:      bgCtx,
+		bgCancel:   bgCancel,
 		stopCh:     make(chan struct{}),
 	}
 
 	if len(cfg.StaticJWKS) > 0 {
 		snap, err := parseJWKS(cfg.StaticJWKS, clock())
 		if err != nil {
+			bgCancel()
 			return nil, err
 		}
 		v.snapshot = snap
@@ -202,6 +208,7 @@ func (v *JWKSVerifier) Close() error {
 		return nil
 	}
 	v.closed = true
+	v.bgCancel()
 	close(v.stopCh)
 	v.mu.Unlock()
 	v.wg.Wait()
@@ -217,7 +224,7 @@ func (v *JWKSVerifier) refreshLoop() {
 		case <-v.stopCh:
 			return
 		case <-ticker.C:
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			ctx, cancel := context.WithTimeout(v.bgCtx, 10*time.Second)
 			_ = v.RefreshNow(ctx)
 			cancel()
 		}
@@ -230,11 +237,11 @@ func (v *JWKSVerifier) RefreshNow(ctx context.Context) error {
 	if strings.TrimSpace(v.cfg.JWKSURI) == "" {
 		return nil
 	}
-	_, err := v.fetchAndStore(ctx)
+	_, err := v.fetchAndStore(ctx, true)
 	return err
 }
 
-func (v *JWKSVerifier) fetchAndStore(ctx context.Context) (*jwksSnapshot, error) {
+func (v *JWKSVerifier) fetchAndStore(ctx context.Context, force bool) (*jwksSnapshot, error) {
 	if strings.TrimSpace(v.cfg.JWKSURI) == "" {
 		v.mu.RLock()
 		snap := v.snapshot
@@ -246,6 +253,14 @@ func (v *JWKSVerifier) fetchAndStore(ctx context.Context) (*jwksSnapshot, error)
 	}
 
 	snap, err, _ := v.fetchFG.Do(ctx, "jwks", func(fctx context.Context) (*jwksSnapshot, error) {
+		if !force {
+			v.mu.RLock()
+			existing := v.snapshot
+			v.mu.RUnlock()
+			if existing != nil && v.clock().Sub(existing.fetchedAt) <= v.cfg.MaxStaleAge {
+				return existing, nil
+			}
+		}
 		req, err := http.NewRequestWithContext(fctx, http.MethodGet, v.cfg.JWKSURI, nil)
 		if err != nil {
 			return nil, err
@@ -272,6 +287,10 @@ func (v *JWKSVerifier) fetchAndStore(ctx context.Context) (*jwksSnapshot, error)
 		}
 		v.mu.Lock()
 		v.snapshot = parsed
+		nextCooldown := v.clock().Add(v.cfg.UnknownKIDCooldown)
+		if nextCooldown.After(v.nextKIDRefresh) {
+			v.nextKIDRefresh = nextCooldown
+		}
 		v.mu.Unlock()
 		return parsed, nil
 	})
@@ -327,7 +346,7 @@ func (v *JWKSVerifier) Verify(ctx context.Context, rawJWT string) (*JWTClaims, e
 	if len(candidates) == 0 && strings.TrimSpace(v.cfg.JWKSURI) != "" {
 		// Unknown kid miss: consult strict 1 req / UnknownKIDCooldown token bucket.
 		if v.allowUnknownKIDRefresh() {
-			if refreshed, rerr := v.fetchAndStore(ctx); rerr == nil && refreshed != nil {
+			if refreshed, rerr := v.fetchAndStore(ctx, true); rerr == nil && refreshed != nil {
 				candidates = selectCandidateKeys(refreshed, hdr.Kid, hdr.Alg)
 			}
 		}
@@ -365,14 +384,14 @@ func (v *JWKSVerifier) getFreshSnapshot(ctx context.Context) (*jwksSnapshot, err
 	v.mu.RUnlock()
 
 	if snap == nil {
-		return v.fetchAndStore(ctx)
+		return v.fetchAndStore(ctx, false)
 	}
 	// Static-only JWKS never goes stale.
 	if strings.TrimSpace(v.cfg.JWKSURI) == "" {
 		return snap, nil
 	}
 	if now.Sub(snap.fetchedAt) > v.cfg.MaxStaleAge {
-		refreshed, err := v.fetchAndStore(ctx)
+		refreshed, err := v.fetchAndStore(ctx, false)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrJWKSStale, err)
 		}

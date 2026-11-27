@@ -369,7 +369,7 @@ func (e *Emitter) EmitCPGuardDeny(
 		Decision:        DecisionDeny,
 		Category:        CategoryDeny,
 		AuthMode:        authMode,
-		ActorVerified:   sp.FederatedSubject != "" || sp.ObjectID != "",
+		ActorVerified:   sp.FederatedSubject != "" || sp.ObjectID != "" || sp.AccessKeyID != "",
 		SourcePrincipal: sp,
 		GCPIdentity:     gcpID,
 		SourceOperation: SourceOperation{

@@ -120,24 +120,32 @@ func (b *STSBroker) Sealer() Sealer {
 
 // ServeHTTP dispatches AWS STS Query/XML requests.
 func (b *STSBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	_, _ = b.ServeHTTPWithResult(w, r)
+}
+
+// ServeHTTPWithResult dispatches AWS STS Query/XML requests and returns the
+// cryptographically verified *CallerPrincipal (when established) along with any
+// error encountered during authentication, authorization, or session minting.
+func (b *STSBroker) ServeHTTPWithResult(w http.ResponseWriter, r *http.Request) (*CallerPrincipal, error) {
 	params, err := parseQueryOrFormParams(r)
 	if err != nil {
 		b.writeSTSError(w, http.StatusBadRequest, "MalformedQueryString", err.Error())
-		return
+		return nil, err
 	}
 	action := params.Get("Action")
 	switch action {
 	case "AssumeRoleWithWebIdentity":
-		b.handleAssumeRoleWithWebIdentity(w, r, params)
+		return b.handleAssumeRoleWithWebIdentity(w, r, params)
 	case "AssumeRole":
-		b.handleAssumeRole(w, r, params)
+		return b.handleAssumeRole(w, r, params)
 	case "GetCallerIdentity":
-		b.handleGetCallerIdentity(w, r)
+		return b.handleGetCallerIdentity(w, r)
 	case "GetSessionToken":
-		b.handleGetSessionToken(w, r, params)
+		return b.handleGetSessionToken(w, r, params)
 	default:
 		b.notifyDecision(r.Context(), action, nil, ErrIncompleteSignature)
 		b.writeSTSError(w, http.StatusBadRequest, "InvalidAction", fmt.Sprintf("Could not find operation %s for version 2011-06-15", action))
+		return nil, ErrIncompleteSignature
 	}
 }
 
@@ -147,7 +155,7 @@ func (b *STSBroker) notifyDecision(ctx context.Context, action string, p *Caller
 	}
 }
 
-func (b *STSBroker) handleAssumeRoleWithWebIdentity(w http.ResponseWriter, r *http.Request, params url.Values) {
+func (b *STSBroker) handleAssumeRoleWithWebIdentity(w http.ResponseWriter, r *http.Request, params url.Values) (*CallerPrincipal, error) {
 	ctx := r.Context()
 	roleARN := strings.TrimSpace(params.Get("RoleArn"))
 	sessionName := strings.TrimSpace(params.Get("RoleSessionName"))
@@ -158,31 +166,31 @@ func (b *STSBroker) handleAssumeRoleWithWebIdentity(w http.ResponseWriter, r *ht
 	if err != nil {
 		b.notifyDecision(ctx, "AssumeRoleWithWebIdentity", nil, err)
 		b.writeSTSError(w, http.StatusBadRequest, "ValidationError", err.Error())
-		return
+		return nil, err
 	}
 	if !roleSessionNameRe.MatchString(sessionName) {
 		ve := errors.New("RoleSessionName must match ^[\\w+=,.@-]{2,64}$")
 		b.notifyDecision(ctx, "AssumeRoleWithWebIdentity", nil, ve)
 		b.writeSTSError(w, http.StatusBadRequest, "ValidationError", ve.Error())
-		return
+		return nil, ve
 	}
 	if webToken == "" {
 		b.notifyDecision(ctx, "AssumeRoleWithWebIdentity", nil, ErrInvalidIdentityToken)
 		b.writeSTSError(w, http.StatusBadRequest, "InvalidIdentityToken", "WebIdentityToken is required")
-		return
+		return nil, ErrInvalidIdentityToken
 	}
 	durSec, err := parseDurationSeconds(params.Get("DurationSeconds"), int(b.cfg.DefaultDuration.Seconds()))
 	if err != nil {
 		b.notifyDecision(ctx, "AssumeRoleWithWebIdentity", nil, err)
 		b.writeSTSError(w, http.StatusBadRequest, "ValidationError", err.Error())
-		return
+		return nil, err
 	}
 
 	if b.cfg.JWKSVerifier == nil {
 		err := errors.New("JWKS verifier is not configured")
 		b.notifyDecision(ctx, "AssumeRoleWithWebIdentity", nil, err)
 		b.writeSTSError(w, http.StatusBadRequest, "InvalidIdentityToken", err.Error())
-		return
+		return nil, err
 	}
 	claims, err := b.cfg.JWKSVerifier.Verify(ctx, webToken)
 	if err != nil {
@@ -192,7 +200,22 @@ func (b *STSBroker) handleAssumeRoleWithWebIdentity(w http.ResponseWriter, r *ht
 		} else {
 			b.writeSTSError(w, http.StatusBadRequest, "InvalidIdentityToken", err.Error())
 		}
-		return
+		return nil, err
+	}
+
+	subject := claims.PrimarySubject()
+	verifiedPrincipal := &CallerPrincipal{
+		AuthMode:         b.cfg.Mode,
+		AuthMethod:       AuthMethodAWSSigV4STS,
+		ActorVerified:    true,
+		Cloud:            CloudAWS,
+		AccountID:        accountID,
+		FederatedSubject: subject,
+		ObjectID:         claims.ObjectID,
+		TenantID:         claims.TenantID,
+		RoleSessionName:  sessionName,
+		GCPIdentityType:  GCPIdentityWorkforceFederation,
+		ActorClaims:      claims,
 	}
 
 	var targetSA string
@@ -204,9 +227,9 @@ func (b *STSBroker) handleAssumeRoleWithWebIdentity(w http.ResponseWriter, r *ht
 			if err != nil {
 				denyErr = err
 			}
-			b.notifyDecision(ctx, "AssumeRoleWithWebIdentity", nil, denyErr)
+			b.notifyDecision(ctx, "AssumeRoleWithWebIdentity", verifiedPrincipal, denyErr)
 			b.writeSTSError(w, http.StatusForbidden, "AccessDenied", "Not authorized to perform sts:AssumeRoleWithWebIdentity for the requested role.")
-			return
+			return verifiedPrincipal, denyErr
 		}
 	}
 
@@ -217,11 +240,12 @@ func (b *STSBroker) handleAssumeRoleWithWebIdentity(w http.ResponseWriter, r *ht
 	}
 
 	var gcpAccessToken, gcpPrincipal string
-	subject := claims.PrimarySubject()
+	gcpIdentityType := GCPIdentityWorkforceFederation
 	if b.cfg.WorkforcePoolID != "" && subject != "" {
 		gcpPrincipal = formatPoolPrincipal(b.cfg.WorkforcePoolID, "workforcePools", subject)
 	} else if b.cfg.WorkloadPoolID != "" && subject != "" {
 		gcpPrincipal = formatPoolPrincipal(b.cfg.WorkloadPoolID, "workloadIdentityPools", subject)
+		gcpIdentityType = GCPIdentityWorkloadFederation
 	}
 
 	if b.cfg.TokenExchanger != nil {
@@ -230,9 +254,9 @@ func (b *STSBroker) handleAssumeRoleWithWebIdentity(w http.ResponseWriter, r *ht
 			SubjectExpiry: claims.ExpiresAt,
 		})
 		if err != nil {
-			b.notifyDecision(ctx, "AssumeRoleWithWebIdentity", nil, err)
+			b.notifyDecision(ctx, "AssumeRoleWithWebIdentity", verifiedPrincipal, err)
 			b.writeSTSError(w, http.StatusForbidden, "AccessDenied", "Federated GCP STS token exchange failed.")
-			return
+			return verifiedPrincipal, err
 		}
 		gcpAccessToken = exchanged.AccessToken
 		if exchanged.Principal != "" {
@@ -260,9 +284,9 @@ func (b *STSBroker) handleAssumeRoleWithWebIdentity(w http.ResponseWriter, r *ht
 		ExpiresAt:        exp.Unix(),
 	})
 	if err != nil {
-		b.notifyDecision(ctx, "AssumeRoleWithWebIdentity", nil, err)
+		b.notifyDecision(ctx, "AssumeRoleWithWebIdentity", verifiedPrincipal, err)
 		b.writeSTSError(w, http.StatusInternalServerError, "InternalFailure", "Failed to seal STS session token.")
-		return
+		return verifiedPrincipal, err
 	}
 
 	principal := &CallerPrincipal{
@@ -278,8 +302,9 @@ func (b *STSBroker) handleAssumeRoleWithWebIdentity(w http.ResponseWriter, r *ht
 		ObjectID:         sess.ObjectID,
 		TenantID:         sess.TenantID,
 		RoleSessionName:  sess.RoleSessionName,
-		GCPIdentityType:  GCPIdentityWorkforceFederation,
+		GCPIdentityType:  gcpIdentityType,
 		GCPPrincipal:     sess.GCPPrincipal,
+		ActorClaims:      claims,
 	}
 	b.notifyDecision(ctx, "AssumeRoleWithWebIdentity", principal, nil)
 
@@ -316,15 +341,16 @@ func (b *STSBroker) handleAssumeRoleWithWebIdentity(w http.ResponseWriter, r *ht
 		RequestID:         reqID,
 		ExtendedRequestID: newSTSExtendedRequestID(),
 	})
+	return principal, nil
 }
 
-func (b *STSBroker) handleAssumeRole(w http.ResponseWriter, r *http.Request, params url.Values) {
+func (b *STSBroker) handleAssumeRole(w http.ResponseWriter, r *http.Request, params url.Values) (*CallerPrincipal, error) {
 	ctx := r.Context()
 	caller, err := b.resolveCaller(ctx, r)
 	if err != nil {
 		b.notifyDecision(ctx, "AssumeRole", nil, err)
 		b.writeAuthError(w, err)
-		return
+		return nil, err
 	}
 
 	roleARN := strings.TrimSpace(params.Get("RoleArn"))
@@ -333,26 +359,26 @@ func (b *STSBroker) handleAssumeRole(w http.ResponseWriter, r *http.Request, par
 	if err != nil {
 		b.notifyDecision(ctx, "AssumeRole", caller, err)
 		b.writeSTSError(w, http.StatusBadRequest, "ValidationError", err.Error())
-		return
+		return caller, err
 	}
 	if !roleSessionNameRe.MatchString(sessionName) {
 		ve := errors.New("RoleSessionName must match ^[\\w+=,.@-]{2,64}$")
 		b.notifyDecision(ctx, "AssumeRole", caller, ve)
 		b.writeSTSError(w, http.StatusBadRequest, "ValidationError", ve.Error())
-		return
+		return caller, ve
 	}
 	durSec, err := parseDurationSeconds(params.Get("DurationSeconds"), int(b.cfg.DefaultDuration.Seconds()))
 	if err != nil {
 		b.notifyDecision(ctx, "AssumeRole", caller, err)
 		b.writeSTSError(w, http.StatusBadRequest, "ValidationError", err.Error())
-		return
+		return caller, err
 	}
 
 	tags, err := parseSTSSessionTags(params)
 	if err != nil {
 		b.notifyDecision(ctx, "AssumeRole", caller, err)
 		b.writeSTSError(w, http.StatusBadRequest, "ValidationError", err.Error())
-		return
+		return caller, err
 	}
 
 	var targetSA string
@@ -360,9 +386,13 @@ func (b *STSBroker) handleAssumeRole(w http.ResponseWriter, r *http.Request, par
 		var allowed bool
 		targetSA, allowed, err = b.cfg.RolePolicyMapper(ctx, roleARN, caller.ActorClaims)
 		if err != nil || !allowed {
-			b.notifyDecision(ctx, "AssumeRole", caller, ErrAccessDenied)
+			denyErr := ErrAccessDenied
+			if err != nil {
+				denyErr = err
+			}
+			b.notifyDecision(ctx, "AssumeRole", caller, denyErr)
 			b.writeSTSError(w, http.StatusForbidden, "AccessDenied", "Not authorized to perform sts:AssumeRole.")
-			return
+			return caller, denyErr
 		}
 	}
 
@@ -388,7 +418,7 @@ func (b *STSBroker) handleAssumeRole(w http.ResponseWriter, r *http.Request, par
 	if err != nil {
 		b.notifyDecision(ctx, "AssumeRole", caller, err)
 		b.writeSTSError(w, http.StatusInternalServerError, "InternalFailure", "Failed to seal STS session token.")
-		return
+		return caller, err
 	}
 
 	b.notifyDecision(ctx, "AssumeRole", caller, nil)
@@ -415,21 +445,22 @@ func (b *STSBroker) handleAssumeRole(w http.ResponseWriter, r *http.Request, par
 		RequestID:         reqID,
 		ExtendedRequestID: newSTSExtendedRequestID(),
 	})
+	return caller, nil
 }
 
-func (b *STSBroker) handleGetSessionToken(w http.ResponseWriter, r *http.Request, params url.Values) {
+func (b *STSBroker) handleGetSessionToken(w http.ResponseWriter, r *http.Request, params url.Values) (*CallerPrincipal, error) {
 	ctx := r.Context()
 	caller, err := b.resolveCaller(ctx, r)
 	if err != nil {
 		b.notifyDecision(ctx, "GetSessionToken", nil, err)
 		b.writeAuthError(w, err)
-		return
+		return nil, err
 	}
 	durSec, err := parseDurationSeconds(params.Get("DurationSeconds"), int(b.cfg.DefaultDuration.Seconds()))
 	if err != nil {
 		b.notifyDecision(ctx, "GetSessionToken", caller, err)
 		b.writeSTSError(w, http.StatusBadRequest, "ValidationError", err.Error())
-		return
+		return caller, err
 	}
 	now := b.clock().UTC()
 	exp := now.Add(time.Duration(durSec) * time.Second)
@@ -457,7 +488,7 @@ func (b *STSBroker) handleGetSessionToken(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		b.notifyDecision(ctx, "GetSessionToken", caller, err)
 		b.writeSTSError(w, http.StatusInternalServerError, "InternalFailure", "Failed to seal STS session token.")
-		return
+		return caller, err
 	}
 	b.notifyDecision(ctx, "GetSessionToken", caller, nil)
 
@@ -478,15 +509,16 @@ func (b *STSBroker) handleGetSessionToken(w http.ResponseWriter, r *http.Request
 		RequestID:         reqID,
 		ExtendedRequestID: newSTSExtendedRequestID(),
 	})
+	return caller, nil
 }
 
-func (b *STSBroker) handleGetCallerIdentity(w http.ResponseWriter, r *http.Request) {
+func (b *STSBroker) handleGetCallerIdentity(w http.ResponseWriter, r *http.Request) (*CallerPrincipal, error) {
 	ctx := r.Context()
 	caller, err := b.resolveCaller(ctx, r)
 	if err != nil {
 		b.notifyDecision(ctx, "GetCallerIdentity", nil, err)
 		b.writeAuthError(w, err)
-		return
+		return nil, err
 	}
 	b.notifyDecision(ctx, "GetCallerIdentity", caller, nil)
 
@@ -517,6 +549,7 @@ func (b *STSBroker) handleGetCallerIdentity(w http.ResponseWriter, r *http.Reque
 		RequestID:         reqID,
 		ExtendedRequestID: newSTSExtendedRequestID(),
 	})
+	return caller, nil
 }
 
 func (b *STSBroker) resolveCaller(ctx context.Context, r *http.Request) (*CallerPrincipal, error) {

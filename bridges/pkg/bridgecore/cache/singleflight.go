@@ -112,7 +112,9 @@ func (g *FlightGroup[V]) do(ctx context.Context, key string, fn func(context.Con
 		g.mu.Lock()
 		c.val = res
 		c.err = err
-		delete(g.calls, key)
+		if g.calls[key] == c {
+			delete(g.calls, key)
+		}
 		close(c.done)
 		g.mu.Unlock()
 	}()
@@ -214,7 +216,9 @@ func (g *bytesFlightGroup) do(
 		c.fromCache = cached
 		c.err = lerr
 		c.finished = true
-		delete(g.calls, key)
+		if g.calls[key] == c {
+			delete(g.calls, key)
+		}
 		// If every waiter already cancelled before completion, zero-wipe now.
 		if c.waiters == 0 && c.val != nil {
 			clear(c.val)
