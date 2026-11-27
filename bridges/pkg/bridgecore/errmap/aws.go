@@ -131,7 +131,21 @@ func FormatAWSJSON(err error, opts AWSJSONOptions) WireResponse {
 		Item:                de.Item,
 	}
 
-	body, _ := json.Marshal(payload)
+	body, err := json.Marshal(payload)
+	if err != nil {
+		payload.Item = nil
+		if len(payload.CancellationReasons) > 0 {
+			cleaned := make([]CancellationReason, len(payload.CancellationReasons))
+			for i, cr := range payload.CancellationReasons {
+				cleaned[i] = CancellationReason{
+					Code:    cr.Code,
+					Message: cr.Message,
+				}
+			}
+			payload.CancellationReasons = cleaned
+		}
+		body, _ = json.Marshal(payload)
+	}
 
 	ct := protocol.ContentTypeAWSJSON10
 	if version == "1.1" {

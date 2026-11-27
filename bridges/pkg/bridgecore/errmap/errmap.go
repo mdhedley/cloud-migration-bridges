@@ -229,13 +229,13 @@ func FromGRPCStatus(st *status.Status) *DomainError {
 }
 
 func normalizeDomainError(err error) *DomainError {
-	if err == nil {
-		return &DomainError{
-			Kind:    KindInternal,
-			Message: "internal error",
-		}
+	if de := FromError(err); de != nil {
+		return de
 	}
-	return FromError(err)
+	return &DomainError{
+		Kind:    KindInternal,
+		Message: "internal error",
+	}
 }
 
 func applyExtraHeaders(h http.Header, extra map[string]string) {

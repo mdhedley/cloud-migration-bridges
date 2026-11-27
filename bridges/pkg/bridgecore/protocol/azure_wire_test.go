@@ -38,10 +38,25 @@ func TestAzureVersionValidationAndDynamicEcho(t *testing.T) {
 		}
 	}
 
-	invalidVersions := []string{"2026-13-01", "2026-02-30", "2026/10/06", "latest", "2026-1-1"}
+	invalidVersions := []string{
+		"2026-13-01",
+		"2026-02-30",
+		"2026/10/06",
+		"latest",
+		"2026-1-1",
+		"2026-10-06\r\n",
+		"2026-10-06\n",
+		"\r\n2026-10-06",
+		"2026-10-06\r\nX-Injected: 1",
+	}
 	for _, v := range invalidVersions {
 		if err := ValidateAzureVersion(v); !errors.Is(err, ErrInvalidAzureVersion) {
 			t.Errorf("ValidateAzureVersion(%q) = %v, want ErrInvalidAzureVersion", v, err)
+		}
+		req := httptest.NewRequest(http.MethodGet, "/c/b", nil)
+		req.Header["X-Ms-Version"] = []string{v}
+		if _, err := ResolveAzureVersion(req); !errors.Is(err, ErrInvalidAzureVersion) {
+			t.Errorf("ResolveAzureVersion(%q) = %v, want ErrInvalidAzureVersion", v, err)
 		}
 	}
 }

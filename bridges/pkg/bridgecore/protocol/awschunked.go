@@ -69,6 +69,16 @@ func RequiresChunkSignatures(contentSHA256 string) bool {
 	}
 }
 
+func isECDSAStreamingMode(contentSHA256 string) bool {
+	switch strings.ToUpper(strings.TrimSpace(contentSHA256)) {
+	case ContentSHA256StreamingECDSA,
+		ContentSHA256StreamingECDSATrailer:
+		return true
+	default:
+		return false
+	}
+}
+
 // IsAWSChunkedRequest reports whether an HTTP request uses aws-chunked transfer framing.
 func IsAWSChunkedRequest(r *http.Request) bool {
 	if r == nil {
@@ -120,8 +130,11 @@ type AWSChunkedOptions struct {
 	// ExpectedDecodedLength enforces exact decoded byte count when >= 0.
 	// Set to -1 to disable length verification.
 	ExpectedDecodedLength int64
-	// RequireChunkSignatures rejects any chunk missing a valid 64-hex chunk-signature.
+	// RequireChunkSignatures rejects any chunk missing a valid chunk-signature.
 	RequireChunkSignatures bool
+	// AllowECDSAChunkSignatures permits SigV4A ECDSA-P256 hex chunk signatures
+	// (even-length 64..256 hex chars) in addition to 64-hex HMAC-SHA256 signatures.
+	AllowECDSAChunkSignatures bool
 	// ExpectedTrailers lists lowercased header names declared via x-amz-trailer.
 	ExpectedTrailers []string
 	// VerifyTrailerChecksum enables streaming verification of trailing checksum headers.
@@ -147,8 +160,12 @@ func AWSChunkedOptionsFromRequest(r *http.Request) (AWSChunkedOptions, error) {
 	}
 	shaHeader := strings.TrimSpace(r.Header.Get("x-amz-content-sha256"))
 	opts.RequireChunkSignatures = RequiresChunkSignatures(shaHeader)
+	opts.AllowECDSAChunkSignatures = isECDSAStreamingMode(shaHeader)
 
 	if decLen := strings.TrimSpace(r.Header.Get("x-amz-decoded-content-length")); decLen != "" {
+		if !isStrictASCIIDigits(decLen) {
+			return opts, fmt.Errorf("%w: invalid x-amz-decoded-content-length %q", ErrInvalidAWSChunked, decLen)
+		}
 		n, err := strconv.ParseInt(decLen, 10, 64)
 		if err != nil || n < 0 {
 			return opts, fmt.Errorf("%w: invalid x-amz-decoded-content-length %q", ErrInvalidAWSChunked, decLen)
@@ -205,23 +222,21 @@ func NewAWSChunkedDecoder(r io.Reader, opts AWSChunkedOptions) *AWSChunkedDecode
 
 	hashes := make(map[ChecksumAlgorithm]hash.Hash)
 	if opts.VerifyTrailerChecksum {
-		if len(opts.ExpectedTrailers) > 0 {
-			for _, name := range opts.ExpectedTrailers {
-				if algo, ok := ParseChecksumHeaderName(name); ok {
-					if _, exists := hashes[algo]; !exists {
-						if h, ok := NewChecksumHash(algo); ok {
-							hashes[algo] = h
-						}
-					}
-				}
+		// Always track all 5 standard S3 checksum trailers in O(1) RAM (~400 B total)
+		// so undeclared tampered x-amz-checksum-* trailers can never bypass verification.
+		for _, algo := range []ChecksumAlgorithm{
+			ChecksumCRC32, ChecksumCRC32C, ChecksumCRC64NVME, ChecksumSHA1, ChecksumSHA256,
+		} {
+			if h, ok := NewChecksumHash(algo); ok {
+				hashes[algo] = h
 			}
-		} else {
-			// Track all standard S3 checksum trailers in O(1) RAM (~400 B total).
-			for _, algo := range []ChecksumAlgorithm{
-				ChecksumCRC32, ChecksumCRC32C, ChecksumCRC64NVME, ChecksumSHA1, ChecksumSHA256,
-			} {
-				if h, ok := NewChecksumHash(algo); ok {
-					hashes[algo] = h
+		}
+		for _, name := range opts.ExpectedTrailers {
+			if algo, ok := ParseChecksumHeaderName(name); ok {
+				if _, exists := hashes[algo]; !exists {
+					if h, ok := NewChecksumHash(algo); ok {
+						hashes[algo] = h
+					}
 				}
 			}
 		}
@@ -346,7 +361,11 @@ func (d *AWSChunkedDecoder) readChunkHeader() (int64, string, error) {
 			}
 			if strings.EqualFold(strings.TrimSpace(k), "chunk-signature") {
 				sig = strings.TrimSpace(v)
-				if !isValidHex(sig, 64) {
+				validSig := isValidHex(sig, 64)
+				if !validSig && d.opts.AllowECDSAChunkSignatures {
+					validSig = len(sig) >= 64 && len(sig) <= 256 && len(sig)%2 == 0 && isStrictASCIIHex(sig)
+				}
+				if !validSig {
 					return 0, "", fmt.Errorf("%w: invalid chunk-signature format", ErrChunkSignatureRequired)
 				}
 			}
@@ -359,8 +378,8 @@ func (d *AWSChunkedDecoder) readChunkHeader() (int64, string, error) {
 		return 0, "", fmt.Errorf("%w: chunk %d missing chunk-signature", ErrChunkSignatureRequired, d.chunkIdx)
 	}
 
-	if sizePart == "" {
-		return 0, "", fmt.Errorf("%w: missing chunk size", ErrInvalidAWSChunked)
+	if !isStrictASCIIHex(sizePart) {
+		return 0, "", fmt.Errorf("%w: invalid hex chunk size %q", ErrInvalidAWSChunked, sizePart)
 	}
 	size, err := strconv.ParseInt(sizePart, 16, 64)
 	if err != nil || size < 0 {
@@ -415,6 +434,14 @@ func (d *AWSChunkedDecoder) finishFinalChunk() error {
 		}
 	}
 
+	// Reject any trailing garbage bytes after the final terminating CRLF.
+	if _, err := d.br.ReadByte(); err != io.EOF {
+		if err == nil {
+			return fmt.Errorf("%w: trailing bytes after final chunk", ErrInvalidAWSChunked)
+		}
+		return fmt.Errorf("%w: reading EOF after final chunk: %v", ErrInvalidAWSChunked, err)
+	}
+
 	if d.opts.ExpectedDecodedLength >= 0 && d.decoded != d.opts.ExpectedDecodedLength {
 		return fmt.Errorf("%w: got %d bytes, expected %d", ErrDecodedLengthMismatch, d.decoded, d.opts.ExpectedDecodedLength)
 	}
@@ -429,20 +456,24 @@ func (d *AWSChunkedDecoder) finishFinalChunk() error {
 	// Verify trailing checksums against incrementally computed hashes.
 	if d.opts.VerifyTrailerChecksum {
 		for k, vals := range d.trailers {
-			algo, ok := ParseChecksumHeaderName(k)
+			lowerK := strings.ToLower(k)
+			algo, ok := ParseChecksumHeaderName(lowerK)
 			if !ok {
+				if strings.HasPrefix(lowerK, "x-amz-checksum-") {
+					return fmt.Errorf("%w: unsupported checksum trailer %s", ErrChecksumMismatch, lowerK)
+				}
 				continue
+			}
+			if len(vals) != 1 {
+				return fmt.Errorf("%w: duplicate checksum trailer %s (%d values)", ErrInvalidAWSChunked, lowerK, len(vals))
 			}
 			computed, ok := d.Checksum(algo)
 			if !ok {
-				continue
+				return fmt.Errorf("%w: unverified checksum trailer %s", ErrChecksumMismatch, lowerK)
 			}
-			expected := ""
-			if len(vals) > 0 {
-				expected = strings.TrimSpace(vals[0])
-			}
+			expected := strings.TrimSpace(vals[0])
 			if expected != computed {
-				return fmt.Errorf("%w: %s mismatch: got %q, computed %q", ErrChecksumMismatch, strings.ToLower(k), expected, computed)
+				return fmt.Errorf("%w: %s mismatch: got %q, computed %q", ErrChecksumMismatch, lowerK, expected, computed)
 			}
 		}
 	}
@@ -511,9 +542,28 @@ func isValidHex(s string, exactLen int) bool {
 	if len(s) != exactLen {
 		return false
 	}
+	return isStrictASCIIHex(s)
+}
+
+func isStrictASCIIHex(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isStrictASCIIDigits(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
 			return false
 		}
 	}

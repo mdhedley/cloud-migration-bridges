@@ -343,6 +343,9 @@ var _ propagation.TextMapPropagator = BridgePropagator{}
 
 // Inject writes the active SpanContext from ctx into carrier.
 func (p BridgePropagator) Inject(ctx context.Context, carrier propagation.TextMapCarrier) {
+	if carrier == nil {
+		return
+	}
 	sc := trace.SpanContextFromContext(ctx)
 	if !sc.IsValid() {
 		return

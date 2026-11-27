@@ -279,3 +279,91 @@ func TestAzureRESTAndAMQPFormatting(t *testing.T) {
 		}
 	}
 }
+
+type okGRPCStatusErr struct{}
+
+func (okGRPCStatusErr) Error() string { return "wrapped ok status" }
+func (okGRPCStatusErr) GRPCStatus() *status.Status {
+	return status.New(codes.OK, "ok")
+}
+
+func TestNilTypedDomainErrorAndGRPCStatusOKNoPanic(t *testing.T) {
+	var typedNil *DomainError
+	inputs := []struct {
+		name string
+		err  error
+	}{
+		{"typed_nil_domain_error", typedNil},
+		{"non_nil_grpc_status_ok", okGRPCStatusErr{}},
+	}
+
+	for _, tc := range inputs {
+		t.Run(tc.name, func(t *testing.T) {
+			if wr := FormatAWSJSON(tc.err, AWSJSONOptions{Service: AWSJSONDynamoDB}); wr.StatusCode != http.StatusInternalServerError {
+				t.Errorf("FormatAWSJSON status = %d, want 500", wr.StatusCode)
+			}
+			if wr := FormatAWSQueryXML(tc.err, AWSQueryXMLOptions{}); wr.StatusCode != http.StatusInternalServerError {
+				t.Errorf("FormatAWSQueryXML status = %d, want 500", wr.StatusCode)
+			}
+			if wr := FormatAWSS3XML(tc.err); wr.StatusCode != http.StatusInternalServerError {
+				t.Errorf("FormatAWSS3XML status = %d, want 500", wr.StatusCode)
+			}
+			if wr := FormatAzureREST(tc.err, AzureRESTOptions{Flavor: AzureFlavorCosmos}); wr.StatusCode != http.StatusInternalServerError {
+				t.Errorf("FormatAzureREST status = %d, want 500", wr.StatusCode)
+			}
+			if ae := ToAMQPError(tc.err); ae.Condition != AMQPConditionInternalError {
+				t.Errorf("ToAMQPError condition = %q, want %q", ae.Condition, AMQPConditionInternalError)
+			}
+		})
+	}
+}
+
+func TestFormatAzureRESTHeadOnlyAndHardening(t *testing.T) {
+	// FormatAzureREST must honor AzureRESTOptions.HeadOnly across all 3 flavors.
+	for _, flavor := range []AzureFlavor{AzureFlavorCosmos, AzureFlavorStorageXML, AzureFlavorJSON} {
+		wr := FormatAzureREST(&DomainError{Kind: KindNotFound, Message: "missing"}, AzureRESTOptions{
+			Flavor:   flavor,
+			Version:  "2026-10-06",
+			HeadOnly: true,
+		})
+		if len(wr.Body) != 0 {
+			t.Errorf("FormatAzureREST(%s, HeadOnly=true) body len = %d, want 0", flavor, len(wr.Body))
+		}
+		if cl := wr.Headers.Get("Content-Length"); cl != "" {
+			t.Errorf("FormatAzureREST(%s, HeadOnly=true) Content-Length = %q, want empty", flavor, cl)
+		}
+		if wr.Headers.Get("X-Ms-Error-Code") == "" || wr.Headers.Get("X-Ms-Request-Id") == "" {
+			t.Errorf("FormatAzureREST(%s, HeadOnly=true) missing x-ms-* error/request headers: %v", flavor, wr.Headers)
+		}
+	}
+
+	// WriteAzureREST validates malformed x-ms-version and falls back to DefaultAzureStorageVersion.
+	req := httptest.NewRequest(http.MethodGet, "/c/b", nil)
+	req.Header["X-Ms-Version"] = []string{"2026-10-06\r\nX-Injected: 1"}
+	rec := httptest.NewRecorder()
+	if err := WriteAzureREST(rec, req, &DomainError{Kind: KindNotFound}, AzureRESTOptions{Flavor: AzureFlavorStorageXML}); err != nil {
+		t.Fatalf("WriteAzureREST err: %v", err)
+	}
+	if got := rec.Header().Get("X-Ms-Version"); got != protocol.DefaultAzureStorageVersion {
+		t.Errorf("WriteAzureREST invalid version echoed %q, want fallback %q", got, protocol.DefaultAzureStorageVersion)
+	}
+
+	// FormatAWSJSON defensive fallback when Item contains an unmarshalable value.
+	badItemErr := &DomainError{
+		Kind:    KindConditionalCheckFailed,
+		Message: "conditional failed",
+		Item:    map[string]any{"bad": func() {}},
+	}
+	wr := FormatAWSJSON(badItemErr, AWSJSONOptions{Service: AWSJSONDynamoDB})
+	var parsed map[string]any
+	if err := json.Unmarshal(wr.Body, &parsed); err != nil {
+		t.Fatalf("FormatAWSJSON fallback produced invalid JSON: %v (raw=%q)", err, string(wr.Body))
+	}
+	if parsed["__type"] != "com.amazonaws.dynamodb.v20120810#ConditionalCheckFailedException" || parsed["message"] != "conditional failed" {
+		t.Errorf("unexpected fallback payload: %+v", parsed)
+	}
+	wantCRC := protocol.FormatAWSCrc32Header(protocol.CRC32IEEE(wr.Body))
+	if got := wr.Headers.Get("X-Amz-Crc32"); got != wantCRC {
+		t.Errorf("X-Amz-Crc32 = %q, want %q", got, wantCRC)
+	}
+}

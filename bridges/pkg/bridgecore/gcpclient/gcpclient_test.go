@@ -268,3 +268,73 @@ func TestBufferPoolsZeroLeakAndConcurrency(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestBearerNormalizationAndSecretRedaction(t *testing.T) {
+	creds := NewContextBearerCredentials()
+
+	// Repeated case-insensitive Bearer prefixes normalize cleanly.
+	normCases := []struct {
+		in   string
+		want string
+	}{
+		{"Bearer Bearer tok", "Bearer tok"},
+		{"  bearer  BEARER  tok  ", "Bearer tok"},
+		{"Bearer\ttok", "Bearer tok"},
+		{"BearerToken123", "Bearer BearerToken123"},
+	}
+	for _, tc := range normCases {
+		md, err := creds.GetRequestMetadata(WithBearerToken(context.Background(), tc.in))
+		if err != nil {
+			t.Fatalf("GetRequestMetadata(%q) unexpected err: %v", tc.in, err)
+		}
+		if md["authorization"] != tc.want {
+			t.Errorf("GetRequestMetadata(%q) authorization = %q, want %q", tc.in, md["authorization"], tc.want)
+		}
+	}
+
+	// Bare "Bearer" (with or without whitespace / repetition) fails closed with ErrMissingBearerToken.
+	for _, bare := range []string{"Bearer", "Bearer   ", "bearer", "Bearer Bearer", "  BEARER  "} {
+		if _, err := creds.GetRequestMetadata(WithBearerToken(context.Background(), bare)); !errors.Is(err, ErrMissingBearerToken) {
+			t.Errorf("GetRequestMetadata(%q) err = %v, want ErrMissingBearerToken", bare, err)
+		}
+	}
+
+	// Secret redaction when provider returns "Bearer " + secret and error embeds raw secret.
+	rawSecret := "ya29.TOP_SECRET_TOKEN_DO_NOT_LEAK_998877"
+	leaky := NewBearerTokenCredentials(func(context.Context) (string, error) {
+		return "Bearer " + rawSecret, errors.New("sts failed for token " + rawSecret)
+	})
+	_, err := leaky.GetRequestMetadata(context.Background())
+	if err == nil {
+		t.Fatalf("expected error from leaky provider")
+	}
+	if strings.Contains(err.Error(), rawSecret) {
+		t.Fatalf("raw secret leaked in error: %v", err)
+	}
+}
+
+func TestPooledBufferConcurrentBytesAndRelease(t *testing.T) {
+	for _, zeroOnRelease := range []bool{false, true} {
+		pool := NewBufferPool(1024, zeroOnRelease)
+		for iter := 0; iter < 200; iter++ {
+			pb := pool.Get()
+			var wg sync.WaitGroup
+			for g := 0; g < 8; g++ {
+				wg.Add(1)
+				go func(id int) {
+					defer wg.Done()
+					if id%2 == 0 {
+						_ = pb.Bytes()
+					} else {
+						pb.Release()
+					}
+				}(g)
+			}
+			wg.Wait()
+			pb.Release()
+			if pb.Bytes() != nil {
+				t.Fatalf("Bytes() after Release() must be nil")
+			}
+		}
+	}
+}

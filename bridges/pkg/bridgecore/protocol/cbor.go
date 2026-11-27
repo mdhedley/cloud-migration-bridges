@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/google/uuid"
@@ -80,8 +81,8 @@ func MarshalCBOR(mode CBORMode, v any) ([]byte, error) {
 
 // UnmarshalCBOR decodes RFC 8949 CBOR data into dst using the timestamp conventions of mode:
 //   - CBORModeSmithyRPCv2: Tag 1 integer/float is always Unix seconds.
-//   - CBORModeAWS11: Tag 1 integer with |v| >= 1e11 is decoded as Unix milliseconds;
-//     Tag 1 integer < 1e11 or float64 is decoded as Unix seconds.
+//   - CBORModeAWS11: Tag 1 integers (major 0 and major 1) are always decoded as Unix milliseconds
+//     (matching MarshalCBOR(CBORModeAWS11) and AWS Java SDK CBOR 1.1); Tag 1 floats remain Unix seconds.
 func UnmarshalCBOR(mode CBORMode, data []byte, dst any) error {
 	if mode == CBORModeAWS11 {
 		normalized, err := rewriteCBORTag1(data, false)
@@ -143,7 +144,8 @@ func WriteCBORError(w http.ResponseWriter, mode CBORMode, status int, errType, m
 // rewriteCBORTag1 walks a valid RFC 8949 CBOR byte stream and converts CBOR Tag 1
 // (epoch-based date/time) values:
 //   - when toMillis == true: Tag 1 seconds (uint/nint/float64) -> Tag 1 int64 milliseconds.
-//   - when toMillis == false: Tag 1 integer with |v| >= 1e11 (millis) -> Tag 1 float64 seconds.
+//   - when toMillis == false: Tag 1 integers (millis) -> Tag 1 seconds (exact int64 when
+//     divisible by 1000, float64 otherwise); Tag 1 floats remain Unix seconds.
 func rewriteCBORTag1(src []byte, toMillis bool) ([]byte, error) {
 	if len(src) == 0 {
 		return src, nil
@@ -159,8 +161,6 @@ func rewriteCBORTag1(src []byte, toMillis bool) ([]byte, error) {
 	}
 	return dst.Bytes(), nil
 }
-
-const awsCBORMillisThreshold = 100_000_000_000 // 1e11
 
 func walkCBORItem(src []byte, pos *int, dst *bytes.Buffer, toMillis bool, depth int) error {
 	if depth > 64 {
@@ -288,7 +288,7 @@ func walkCBORItem(src []byte, pos *int, dst *bytes.Buffer, toMillis bool, depth 
 			dst.Write(src[start:*pos])
 			return walkCBORItem(src, pos, dst, toMillis, depth+1)
 		}
-		return rewriteSingleTag1(src, pos, dst, toMillis)
+		return rewriteSingleTag1(src, pos, dst, toMillis, depth+1)
 
 	case 7: // simple / float
 		_, err := readCBORSimpleOrFloat(src, pos)
@@ -301,7 +301,10 @@ func walkCBORItem(src []byte, pos *int, dst *bytes.Buffer, toMillis bool, depth 
 	return nil
 }
 
-func rewriteSingleTag1(src []byte, pos *int, dst *bytes.Buffer, toMillis bool) error {
+func rewriteSingleTag1(src []byte, pos *int, dst *bytes.Buffer, toMillis bool, depth int) error {
+	if depth > 64 {
+		return errors.New("protocol: cbor nesting depth exceeded")
+	}
 	if *pos >= len(src) {
 		return errors.New("protocol: truncated cbor tag 1 payload")
 	}
@@ -310,9 +313,6 @@ func rewriteSingleTag1(src []byte, pos *int, dst *bytes.Buffer, toMillis bool) e
 	major := ib >> 5
 	ai := ib & 0x1f
 
-	// Emit Tag 1 header (0xC1).
-	dst.WriteByte(0xc1)
-
 	switch major {
 	case 0: // positive integer
 		u, err := readCBORArg(src, pos)
@@ -320,14 +320,21 @@ func rewriteSingleTag1(src []byte, pos *int, dst *bytes.Buffer, toMillis bool) e
 			return err
 		}
 		if toMillis {
+			dst.WriteByte(0xc1)
 			writeCBORSignedInt(dst, int64(u)*1000)
 			return nil
 		}
-		if u >= awsCBORMillisThreshold {
-			writeCBORFloat64(dst, float64(u)/1000.0)
+		if u%1000 == 0 {
+			dst.WriteByte(0xc1)
+			writeCBORSignedInt(dst, int64(u/1000))
 			return nil
 		}
-		dst.Write(src[valStart:*pos])
+		if u <= maxRFC3339Millis {
+			writeCBORTag0Millis(dst, int64(u))
+			return nil
+		}
+		dst.WriteByte(0xc1)
+		writeCBORFloat64(dst, float64(u)/1000.0)
 		return nil
 
 	case 1: // negative integer: value = -1 - u
@@ -337,17 +344,25 @@ func rewriteSingleTag1(src []byte, pos *int, dst *bytes.Buffer, toMillis bool) e
 		}
 		v := -1 - int64(u)
 		if toMillis {
+			dst.WriteByte(0xc1)
 			writeCBORSignedInt(dst, v*1000)
 			return nil
 		}
-		if v <= -awsCBORMillisThreshold {
-			writeCBORFloat64(dst, float64(v)/1000.0)
+		if v%1000 == 0 {
+			dst.WriteByte(0xc1)
+			writeCBORSignedInt(dst, v/1000)
 			return nil
 		}
-		dst.Write(src[valStart:*pos])
+		if u <= math.MaxInt64 && v >= minRFC3339Millis {
+			writeCBORTag0Millis(dst, v)
+			return nil
+		}
+		dst.WriteByte(0xc1)
+		writeCBORFloat64(dst, float64(v)/1000.0)
 		return nil
 
 	case 7: // float32 / float64
+		dst.WriteByte(0xc1)
 		if ai == 26 || ai == 27 {
 			f, err := readCBORFloat(src, pos)
 			if err != nil {
@@ -369,8 +384,33 @@ func rewriteSingleTag1(src []byte, pos *int, dst *bytes.Buffer, toMillis bool) e
 		return nil
 
 	default:
-		return walkCBORItem(src, pos, dst, toMillis, 1)
+		dst.WriteByte(0xc1)
+		return walkCBORItem(src, pos, dst, toMillis, depth+1)
 	}
+}
+
+const (
+	minRFC3339Millis = -62135596800000 // 0001-01-01T00:00:00.000Z
+	maxRFC3339Millis = 253402300799999 // 9999-12-31T23:59:59.999Z
+)
+
+func writeCBORTag0Millis(dst *bytes.Buffer, ms int64) {
+	s := time.UnixMilli(ms).UTC().Format(time.RFC3339Nano)
+	dst.WriteByte(0xc0) // CBOR Tag 0 (RFC 3339 date/time string)
+	n := len(s)
+	switch {
+	case n < 24:
+		dst.WriteByte((3 << 5) | byte(n))
+	case n <= math.MaxUint8:
+		dst.WriteByte((3 << 5) | 24)
+		dst.WriteByte(byte(n))
+	default:
+		dst.WriteByte((3 << 5) | 25)
+		var b [2]byte
+		binary.BigEndian.PutUint16(b[:], uint16(n))
+		dst.Write(b[:])
+	}
+	dst.WriteString(s)
 }
 
 func readCBORArg(src []byte, pos *int) (uint64, error) {

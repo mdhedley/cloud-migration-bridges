@@ -3,7 +3,6 @@ package gcpclient
 import (
 	"io"
 	"sync"
-	"sync/atomic"
 )
 
 const (
@@ -43,11 +42,11 @@ func NewBufferPool(size int, zeroOnRelease bool) *BufferPool {
 	return bp
 }
 
-// PooledBuffer is a leased fixed-size byte buffer with idempotent Release semantics.
+// PooledBuffer is a leased fixed-size byte buffer with idempotent, race-free Release semantics.
 type PooledBuffer struct {
-	pool     *BufferPool
-	buf      *[]byte
-	released atomic.Bool
+	mu   sync.Mutex
+	pool *BufferPool
+	buf  *[]byte
 }
 
 // Get leases a PooledBuffer from p. Callers MUST invoke Release() when finished.
@@ -82,34 +81,44 @@ func Get256KiB() *PooledBuffer {
 
 // Bytes returns the underlying fixed-size byte slice, or nil if already released.
 func (b *PooledBuffer) Bytes() []byte {
-	if b == nil || b.released.Load() || b.buf == nil {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.buf == nil {
 		return nil
 	}
 	return *b.buf
 }
 
 // Release returns the buffer to its BufferPool. Calling Release multiple times
-// is safe and idempotent (guarded by atomic.Bool CAS) to prevent pool aliasing
-// and data races.
+// is safe and idempotent to prevent pool aliasing and data races.
 func (b *PooledBuffer) Release() {
-	if b == nil || !b.released.CompareAndSwap(false, true) {
+	if b == nil {
 		return
 	}
+	b.mu.Lock()
 	bp := b.buf
 	b.buf = nil
-	if bp == nil || b.pool == nil {
+	pool := b.pool
+	b.mu.Unlock()
+
+	if bp == nil || pool == nil {
 		return
 	}
 	// Never return capacity-mismatched slices back into the pool.
-	if cap(*bp) != b.pool.size {
+	if cap(*bp) != pool.size {
 		return
 	}
-	full := (*bp)[:b.pool.size]
-	if b.pool.zeroOnRelease {
+	full := (*bp)[:pool.size]
+	if pool.zeroOnRelease {
 		clear(full)
 	}
-	*bp = full
-	b.pool.pool.Put(bp)
+	if len(*bp) != pool.size {
+		*bp = full
+	}
+	pool.pool.Put(bp)
 }
 
 // CopyBuffered copies from src to dst using a pooled 64 KiB or 256 KiB buffer

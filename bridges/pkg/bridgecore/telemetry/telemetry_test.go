@@ -326,3 +326,84 @@ func TestHealthAndPrometheusMetricsAndConcurrency(t *testing.T) {
 		}
 	}
 }
+
+func TestReadinessContextCancellationAndHungCheck(t *testing.T) {
+	// 1. Hung check ignoring ctx.Done() must NOT block /healthz/ready past request timeout.
+	unblock := make(chan struct{})
+	defer close(unblock)
+
+	rr := NewReadinessRegistry()
+	rr.Register("hung", func(context.Context) error {
+		<-unblock
+		return nil
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	req := httptest.NewRequest(http.MethodGet, "/healthz/ready", nil).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	start := time.Now()
+	rr.Handler().ServeHTTP(rec, req)
+	elapsed := time.Since(start)
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("hung check status = %d, want 503 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("hung check blocked for %v past 50ms timeout", elapsed)
+	}
+
+	// 2. Pre-canceled context with fast check ignoring ctx must return 503 (not 200).
+	rr2 := NewReadinessRegistry()
+	rr2.Register("fast_ignoring_ctx", func(context.Context) error {
+		return nil
+	})
+	canceledCtx, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+
+	rec2 := httptest.NewRecorder()
+	rr2.Handler().ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/healthz/ready", nil).WithContext(canceledCtx))
+	if rec2.Code != http.StatusServiceUnavailable {
+		t.Fatalf("pre-canceled ctx status = %d, want 503 (body=%s)", rec2.Code, rec2.Body.String())
+	}
+}
+
+func TestBridgePropagatorNilCarrierAndNestedLogGroup(t *testing.T) {
+	sc, err := ParseW3CTraceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+	if err != nil {
+		t.Fatalf("ParseW3CTraceparent err: %v", err)
+	}
+	ctx := trace.ContextWithRemoteSpanContext(context.Background(), sc)
+
+	prop := BridgePropagator{
+		InjectXRay:            true,
+		InjectAzureDiagnostic: true,
+		InjectCloudTrace:      true,
+	}
+	// Must not panic on nil carrier.
+	prop.Inject(ctx, nil)
+
+	// Nested slog.Group attributes named time/level/msg must NOT be renamed.
+	var buf bytes.Buffer
+	logger := NewLogger(&buf, slog.LevelInfo, "test-svc")
+	logger.Info("outer", slog.Group("nested",
+		slog.String("time", "inner-time"),
+		slog.String("level", "inner-level"),
+		slog.String("msg", "inner-msg"),
+	))
+	var entry map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &entry); err != nil {
+		t.Fatalf("unmarshal log json: %v", err)
+	}
+	if entry["message"] != "outer" || entry["severity"] != "INFO" || entry["timestamp"] == "" {
+		t.Fatalf("top-level Cloud Logging fields wrong: %+v", entry)
+	}
+	nested, ok := entry["nested"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing nested group in %+v", entry)
+	}
+	if nested["time"] != "inner-time" || nested["level"] != "inner-level" || nested["msg"] != "inner-msg" {
+		t.Fatalf("nested group attributes were unexpectedly modified: %+v", nested)
+	}
+}

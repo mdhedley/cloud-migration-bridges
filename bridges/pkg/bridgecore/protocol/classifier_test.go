@@ -198,6 +198,7 @@ func TestClassifyAll11Tiers(t *testing.T) {
 			wantChunked: true,
 			wantBucket:  "my-bucket",
 			wantKey:     "dir/object.bin",
+			wantSubres:  "partNumber",
 		},
 		{
 			name: "11_unknown_healthz",
@@ -241,7 +242,92 @@ func TestClassifyAll11Tiers(t *testing.T) {
 			if tc.wantKey != "" && got.Key != tc.wantKey {
 				t.Errorf("Key = %q, want %q", got.Key, tc.wantKey)
 			}
+			if tc.wantSubres != "" && got.Subresource != tc.wantSubres {
+				t.Errorf("Subresource = %q, want %q", got.Subresource, tc.wantSubres)
+			}
 		})
+	}
+}
+
+func TestClassifyS3SubresourceDeterminism(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPut, "http://example/my-bucket/my-key?partNumber=1&uploadId=abc123", nil)
+	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=AKIA/20261127/us-east-2/s3/aws4_request, SignedHeaders=host, Signature=abc")
+
+	for i := 0; i < 100; i++ {
+		got, err := Classify(req)
+		if err != nil {
+			t.Fatalf("iteration %d: Classify() err = %v", i, err)
+		}
+		if got.Protocol != ProtocolAWSS3RESTXML || got.Subresource != "partNumber" {
+			t.Fatalf("iteration %d: got (%s, %q), want (aws_s3_rest_xml, %q)", i, got.Protocol, got.Subresource, "partNumber")
+		}
+	}
+
+	// uploadId alone should still classify as uploadId.
+	uploadOnly := httptest.NewRequest(http.MethodPost, "http://example/my-bucket/my-key?uploadId=abc123", nil)
+	uploadOnly.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=AKIA/20261127/us-east-2/s3/aws4_request, SignedHeaders=host, Signature=abc")
+	got, err := Classify(uploadOnly)
+	if err != nil || got.Subresource != "uploadId" {
+		t.Fatalf("uploadId-only classification = (%+v, %v), want Subresource=uploadId", got, err)
+	}
+}
+
+type trackingReadCloser struct {
+	io.Reader
+	closed bool
+}
+
+func (trc *trackingReadCloser) Close() error {
+	trc.closed = true
+	return nil
+}
+
+func TestClassifyHardening(t *testing.T) {
+	// Nil URL must not panic in Classify or IsAMQPWebSocketUpgrade.
+	nilURLReq := &http.Request{Method: http.MethodPost, Header: make(http.Header)}
+	if IsAMQPWebSocketUpgrade(nilURLReq) {
+		t.Fatalf("IsAMQPWebSocketUpgrade(nil URL) = true, want false")
+	}
+	c, err := Classify(nilURLReq)
+	if err != nil || c.Protocol != ProtocolUnknown {
+		t.Fatalf("Classify(nil URL) = (%+v, %v), want (unknown, nil)", c, err)
+	}
+
+	// URL-encoded Cosmos DB Authorization headers on root GET / (GetDatabaseAccount).
+	for _, auth := range []string{
+		"type%3dmaster%26ver%3d1.0%26sig%3dabcdef",
+		"type%3daad%26ver%3d1.0%26sig%3dabcdef",
+	} {
+		req := httptest.NewRequest(http.MethodGet, "http://localhost/", nil)
+		req.Header.Set("Authorization", auth)
+		req.Header.Set("x-ms-version", "2018-12-31")
+		got, err := Classify(req)
+		if err != nil {
+			t.Fatalf("Classify(%q) err = %v", auth, err)
+		}
+		if got.Protocol != ProtocolAzureREST || got.AzureSurface != "cosmos" || got.Service != "azure-cosmos" {
+			t.Fatalf("Classify(%q) = %+v, want azure-cosmos", auth, got)
+		}
+	}
+
+	// Oversized query form restores exact bytes AND preserves origBody.Close().
+	oversized := bytes.Repeat([]byte("z"), MaxQueryFormBytes+32)
+	trc := &trackingReadCloser{Reader: bytes.NewReader(oversized)}
+	req := httptest.NewRequest(http.MethodPost, "http://localhost/", nil)
+	req.Body = trc
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if _, err := Classify(req); err != ErrQueryFormTooLarge {
+		t.Fatalf("Classify(oversized) err = %v, want ErrQueryFormTooLarge", err)
+	}
+	gotBytes, err := io.ReadAll(req.Body)
+	if err != nil || !bytes.Equal(gotBytes, oversized) {
+		t.Fatalf("restored oversized body len=%d err=%v, want %d", len(gotBytes), err, len(oversized))
+	}
+	if err := req.Body.Close(); err != nil {
+		t.Fatalf("Close() err = %v", err)
+	}
+	if !trc.closed {
+		t.Fatalf("origBody.Close() was not propagated on ErrQueryFormTooLarge")
 	}
 }
 

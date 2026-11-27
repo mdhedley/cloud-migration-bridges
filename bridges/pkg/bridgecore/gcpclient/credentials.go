@@ -146,16 +146,30 @@ func (c *BearerTokenCredentials) RequireTransportSecurity() bool {
 
 func stripBearerPrefix(tok string) string {
 	tok = strings.TrimSpace(tok)
-	if len(tok) >= 7 && strings.EqualFold(tok[:7], "bearer ") {
-		return strings.TrimSpace(tok[7:])
+	for {
+		if strings.EqualFold(tok, "bearer") {
+			return ""
+		}
+		if len(tok) >= 7 && strings.EqualFold(tok[:7], "bearer ") {
+			tok = strings.TrimSpace(tok[7:])
+			continue
+		}
+		if len(tok) > 6 && strings.EqualFold(tok[:6], "bearer") && (tok[6] == '\t' || tok[6] == '\r' || tok[6] == '\n') {
+			tok = strings.TrimSpace(tok[6:])
+			continue
+		}
+		return tok
 	}
-	return tok
 }
 
 func sanitizeTokenError(err error, maybeToken string) string {
 	msg := err.Error()
-	maybeToken = strings.TrimSpace(maybeToken)
-	if maybeToken != "" && strings.Contains(msg, maybeToken) {
+	trimmed := strings.TrimSpace(maybeToken)
+	if trimmed != "" && strings.Contains(msg, trimmed) {
+		return "[redacted]"
+	}
+	stripped := stripBearerPrefix(maybeToken)
+	if stripped != "" && strings.Contains(msg, stripped) {
 		return "[redacted]"
 	}
 	return msg

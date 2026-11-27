@@ -140,3 +140,109 @@ func TestWriteCBORResponseAndError(t *testing.T) {
 		t.Errorf("decoded error = %+v", decoded)
 	}
 }
+
+func TestCBORTag1DepthGuard(t *testing.T) {
+	for _, n := range []int{200, 10_000} {
+		payload := make([]byte, n+1)
+		for i := 0; i < n; i++ {
+			payload[i] = 0xc1 // CBOR Tag 1
+		}
+		payload[n] = 0x00 // uint 0
+
+		var dst any
+		err := UnmarshalCBOR(CBORModeAWS11, payload, &dst)
+		if err == nil {
+			t.Fatalf("UnmarshalCBOR(AWS11, %d nested 0xC1) succeeded, want nesting depth error", n)
+		}
+	}
+}
+
+func TestCBORAWS11NearEpochAndPre1970RoundTrip(t *testing.T) {
+	cases := []struct {
+		name string
+		ts   time.Time
+	}{
+		{"epoch_zero", time.Unix(0, 0).UTC()},
+		{"pre_1970_minus_1s", time.Date(1969, 12, 31, 23, 59, 59, 0, time.UTC)},
+		{"pre_1970_minus_500ms", time.Date(1969, 12, 31, 23, 59, 59, 500_000_000, time.UTC)},
+		{"near_epoch_plus_1d", time.Date(1970, 1, 2, 0, 0, 0, 0, time.UTC)},
+		{"near_epoch_plus_123ms", time.Date(1970, 1, 1, 0, 0, 0, 123_000_000, time.UTC)},
+		{"modern_2026_250ms", time.Date(2026, 11, 27, 21, 0, 0, 250_000_000, time.UTC)},
+		{"modern_2026_123ms", time.Date(2026, 11, 27, 21, 0, 0, 123_000_000, time.UTC)},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := sampleCBORRecord{
+				Data:                        []byte("payload"),
+				ApproximateArrivalTimestamp: tc.ts,
+				PartitionKey:                tc.name,
+			}
+			raw, err := MarshalCBOR(CBORModeAWS11, in)
+			if err != nil {
+				t.Fatalf("MarshalCBOR(AWS11) err: %v", err)
+			}
+			var out sampleCBORRecord
+			if err := UnmarshalCBOR(CBORModeAWS11, raw, &out); err != nil {
+				t.Fatalf("UnmarshalCBOR(AWS11) err: %v", err)
+			}
+			if !out.ApproximateArrivalTimestamp.Equal(tc.ts) {
+				t.Errorf("round-trip mismatch: got %v (%d ms), want %v (%d ms)",
+					out.ApproximateArrivalTimestamp.UTC(), out.ApproximateArrivalTimestamp.UnixMilli(),
+					tc.ts.UTC(), tc.ts.UnixMilli())
+			}
+			var generic map[string]any
+			if err := UnmarshalCBOR(CBORModeAWS11, raw, &generic); err != nil {
+				t.Fatalf("UnmarshalCBOR(AWS11) into map[string]any err: %v", err)
+			}
+			gotAnyTS, ok := generic["ApproximateArrivalTimestamp"].(time.Time)
+			if !ok || !gotAnyTS.Equal(tc.ts) {
+				t.Errorf("generic time.Time = (%T, %v), want %v", generic["ApproximateArrivalTimestamp"], gotAnyTS, tc.ts)
+			}
+		})
+	}
+
+	// Verify Tag 1 float64 seconds still decode accurately in CBORModeAWS11 (including pre-1970).
+	t.Run("float64_seconds_pre_1970", func(t *testing.T) {
+		want := time.Date(1969, 12, 31, 23, 59, 59, 500_000_000, time.UTC)
+		rawSec, err := MarshalCBOR(CBORModeSmithyRPCv2, sampleCBORRecord{
+			Data:                        []byte("x"),
+			ApproximateArrivalTimestamp: want,
+			PartitionKey:                "f64",
+		})
+		if err != nil {
+			t.Fatalf("MarshalCBOR(Smithy) err: %v", err)
+		}
+		var out sampleCBORRecord
+		if err := UnmarshalCBOR(CBORModeAWS11, rawSec, &out); err != nil {
+			t.Fatalf("UnmarshalCBOR(AWS11) on float64 err: %v", err)
+		}
+		if out.ApproximateArrivalTimestamp.UnixMilli() != want.UnixMilli() {
+			t.Errorf("float64 decode mismatch: got %v, want %v", out.ApproximateArrivalTimestamp.UTC(), want)
+		}
+	})
+}
+
+func FuzzUnmarshalCBOR(f *testing.F) {
+	sample := sampleCBORRecord{
+		Data:                        []byte{0xde, 0xad, 0xbe, 0xef},
+		ApproximateArrivalTimestamp: time.Date(2026, 11, 27, 21, 0, 0, 250_000_000, time.UTC),
+		PartitionKey:                "pk",
+	}
+	if b, err := MarshalCBOR(CBORModeSmithyRPCv2, sample); err == nil {
+		f.Add(b)
+	}
+	if b, err := MarshalCBOR(CBORModeAWS11, sample); err == nil {
+		f.Add(b)
+	}
+	f.Add(bytes.Repeat([]byte{0xc1}, 128))
+	f.Add([]byte{0xc1, 0x00})
+	f.Add([]byte{0xc1, 0x20})
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		var dst1 any
+		_ = UnmarshalCBOR(CBORModeAWS11, data, &dst1)
+		var dst2 any
+		_ = UnmarshalCBOR(CBORModeSmithyRPCv2, data, &dst2)
+	})
+}

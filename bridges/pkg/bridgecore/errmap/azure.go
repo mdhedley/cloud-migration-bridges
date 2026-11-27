@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -63,6 +64,7 @@ func FormatAzureREST(err error, opts AzureRESTOptions) WireResponse {
 		h.Set("X-Ms-Client-Request-Id", opts.ClientRequestID)
 	}
 
+	var wr WireResponse
 	switch flavor {
 	case AzureFlavorCosmos:
 		mapped := mapAzureCosmosError(de.Kind)
@@ -105,7 +107,7 @@ func FormatAzureREST(err error, opts AzureRESTOptions) WireResponse {
 			Message: msg,
 		})
 		h.Set("Content-Length", strconv.Itoa(len(body)))
-		return WireResponse{
+		wr = WireResponse{
 			StatusCode: statusCode,
 			Headers:    h,
 			Body:       body,
@@ -146,7 +148,7 @@ func FormatAzureREST(err error, opts AzureRESTOptions) WireResponse {
 		rawXML, _ := xml.Marshal(env)
 		body := append([]byte(xml.Header), rawXML...)
 		h.Set("Content-Length", strconv.Itoa(len(body)))
-		return WireResponse{
+		wr = WireResponse{
 			StatusCode: statusCode,
 			Headers:    h,
 			Body:       body,
@@ -187,12 +189,18 @@ func FormatAzureREST(err error, opts AzureRESTOptions) WireResponse {
 			},
 		})
 		h.Set("Content-Length", strconv.Itoa(len(body)))
-		return WireResponse{
+		wr = WireResponse{
 			StatusCode: statusCode,
 			Headers:    h,
 			Body:       body,
 		}
 	}
+
+	if opts.HeadOnly {
+		wr.Headers.Del("Content-Length")
+		wr.Body = nil
+	}
+	return wr
 }
 
 // WriteAzureREST formats and writes an Azure REST error response to w.
@@ -202,9 +210,15 @@ func FormatAzureREST(err error, opts AzureRESTOptions) WireResponse {
 func WriteAzureREST(w http.ResponseWriter, r *http.Request, err error, opts AzureRESTOptions) error {
 	if r != nil {
 		if opts.Version == "" {
-			if v := r.Header.Get("x-ms-version"); v != "" {
-				opts.Version = v
+			if rawV := r.Header.Get("x-ms-version"); rawV != "" {
+				if protocol.ValidateAzureVersion(rawV) == nil {
+					opts.Version = strings.TrimSpace(rawV)
+				} else {
+					opts.Version = protocol.DefaultAzureStorageVersion
+				}
 			}
+		} else if protocol.ValidateAzureVersion(opts.Version) != nil {
+			opts.Version = protocol.DefaultAzureStorageVersion
 		}
 		if opts.ClientRequestID == "" {
 			opts.ClientRequestID = r.Header.Get("x-ms-client-request-id")
@@ -212,11 +226,10 @@ func WriteAzureREST(w http.ResponseWriter, r *http.Request, err error, opts Azur
 		if r.Method == http.MethodHead {
 			opts.HeadOnly = true
 		}
+	} else if opts.Version != "" && protocol.ValidateAzureVersion(opts.Version) != nil {
+		opts.Version = protocol.DefaultAzureStorageVersion
 	}
 	wr := FormatAzureREST(err, opts)
-	if opts.HeadOnly {
-		wr.Headers.Del("Content-Length")
-	}
 	return wr.WriteTo(w, opts.HeadOnly)
 }
 

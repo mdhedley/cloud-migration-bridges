@@ -179,7 +179,10 @@ func NewLogger(w io.Writer, level slog.Level, serviceName string) *slog.Logger {
 	}
 	h := slog.NewJSONHandler(w, &slog.HandlerOptions{
 		Level: level,
-		ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+			if len(groups) > 0 {
+				return a
+			}
 			switch a.Key {
 			case slog.TimeKey:
 				a.Key = "timestamp"

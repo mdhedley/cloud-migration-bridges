@@ -71,22 +71,30 @@ func ClassificationFromContext(ctx context.Context) (Classification, bool) {
 	return c, ok
 }
 
-var s3Subresources = map[string]struct{}{
-	"uploads":      {},
-	"uploadId":     {},
-	"partNumber":   {},
-	"delete":       {},
-	"tagging":      {},
-	"list-type":    {},
-	"versions":     {},
-	"versioning":   {},
-	"location":     {},
-	"lifecycle":    {},
-	"acl":          {},
-	"retention":    {},
-	"legal-hold":   {},
-	"object-lock":  {},
-	"notification": {},
+// s3Subresources lists S3 query subresources in deterministic precedence order.
+// "partNumber" precedes "uploadId" so UploadPart / UploadPartCopy requests
+// (?partNumber=N&uploadId=...) deterministically classify as "partNumber".
+var s3Subresources = []string{
+	"partNumber",
+	"uploads",
+	"uploadId",
+	"delete",
+	"tagging",
+	"list-type",
+	"versions",
+	"versioning",
+	"location",
+	"lifecycle",
+	"acl",
+	"retention",
+	"legal-hold",
+	"object-lock",
+	"notification",
+}
+
+type readCloser struct {
+	io.Reader
+	io.Closer
 }
 
 // Classify deterministically classifies an HTTP request across the 11-tier
@@ -97,7 +105,7 @@ var s3Subresources = map[string]struct{}{
 // r.Body and r.GetBody with the exact original bytes so downstream handlers and
 // SigV4 verifiers observe the untouched body stream.
 func Classify(r *http.Request) (Classification, error) {
-	if r == nil {
+	if r == nil || r.URL == nil {
 		return Classification{Protocol: ProtocolUnknown}, nil
 	}
 
@@ -248,7 +256,10 @@ func classifyAWSQuery(r *http.Request, mediaType string) (Classification, bool, 
 		// Always restore r.Body so downstream readers see untouched bytes.
 		origBody := r.Body
 		if int64(len(raw)) > MaxQueryFormBytes {
-			r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(raw), origBody))
+			r.Body = readCloser{
+				Reader: io.MultiReader(bytes.NewReader(raw), origBody),
+				Closer: origBody,
+			}
 			return Classification{}, false, ErrQueryFormTooLarge
 		}
 		_ = origBody.Close()
@@ -316,8 +327,7 @@ func classifyAzureREST(r *http.Request, mediaType string) (Classification, bool)
 		strings.HasPrefix(auth, "SharedKey ") ||
 		strings.HasPrefix(auth, "SharedKeyLite ") ||
 		strings.HasPrefix(auth, "SharedAccessSignature ") ||
-		strings.HasPrefix(strings.ToLower(auth), "type=aad") ||
-		strings.HasPrefix(strings.ToLower(auth), "type=master")
+		isCosmosAuthHeader(auth)
 
 	if !isAzure {
 		return Classification{}, false
@@ -337,14 +347,21 @@ func classifyAzureREST(r *http.Request, mediaType string) (Classification, bool)
 	}, true
 }
 
+func isCosmosAuthHeader(auth string) bool {
+	lower := strings.ToLower(strings.TrimSpace(auth))
+	return strings.HasPrefix(lower, "type=master") ||
+		strings.HasPrefix(lower, "type=aad") ||
+		strings.HasPrefix(lower, "type%3dmaster") ||
+		strings.HasPrefix(lower, "type%3daad")
+}
+
 func detectAzureSurface(r *http.Request, mediaType string) string {
 	path := strings.ToLower(r.URL.Path)
 	q := r.URL.Query()
 
 	switch {
 	case hasHeaderPrefix(r.Header, "X-Ms-Documentdb-") ||
-		strings.HasPrefix(strings.ToLower(r.Header.Get("Authorization")), "type=master") ||
-		strings.HasPrefix(strings.ToLower(r.Header.Get("Authorization")), "type=aad") ||
+		isCosmosAuthHeader(r.Header.Get("Authorization")) ||
 		strings.HasPrefix(path, "/dbs"):
 		return "cosmos"
 	case r.Header.Get("aeg-sas-key") != "" || r.Header.Get("aeg-sas-token") != "" ||
@@ -387,7 +404,7 @@ func classifyAWSS3(r *http.Request, mediaType string) (Classification, bool) {
 		hasHeaderPrefix(r.Header, "X-Amz-Meta-")
 
 	subresource := ""
-	for k := range s3Subresources {
+	for _, k := range s3Subresources {
 		if q.Has(k) {
 			subresource = k
 			matched = true

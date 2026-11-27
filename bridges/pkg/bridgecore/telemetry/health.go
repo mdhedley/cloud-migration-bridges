@@ -64,9 +64,14 @@ func (r *ReadinessRegistry) IsDraining() bool {
 	return r.draining.Load()
 }
 
-// Evaluate runs all registered checks (with panic recovery) and returns overall
-// readiness alongside per-check status strings.
+// Evaluate runs all registered checks (with panic recovery and strict context
+// deadline/cancellation enforcement) and returns overall readiness alongside
+// per-check status strings.
 func (r *ReadinessRegistry) Evaluate(ctx context.Context) (ready bool, results map[string]string) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
 	r.mu.RLock()
 	snapshot := make(map[string]ReadinessCheckFunc, len(r.checks))
 	for name, fn := range r.checks {
@@ -80,9 +85,25 @@ func (r *ReadinessRegistry) Evaluate(ctx context.Context) (ready bool, results m
 		return false, results
 	}
 
+	if err := ctx.Err(); err != nil {
+		if len(snapshot) == 0 {
+			results["context"] = "error: " + err.Error()
+		} else {
+			for name := range snapshot {
+				results[name] = "error: " + err.Error()
+			}
+		}
+		return false, results
+	}
+
 	ready = true
 	for name, fn := range snapshot {
-		if err := runCheckSafely(ctx, fn); err != nil {
+		if err := ctx.Err(); err != nil {
+			ready = false
+			results[name] = "error: " + err.Error()
+			continue
+		}
+		if err := runCheckWithContext(ctx, fn); err != nil {
 			ready = false
 			results[name] = "error: " + err.Error()
 		} else {
@@ -90,6 +111,20 @@ func (r *ReadinessRegistry) Evaluate(ctx context.Context) (ready bool, results m
 		}
 	}
 	return ready, results
+}
+
+func runCheckWithContext(ctx context.Context, fn ReadinessCheckFunc) error {
+	done := make(chan error, 1)
+	go func() {
+		done <- runCheckSafely(ctx, fn)
+	}()
+
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func runCheckSafely(ctx context.Context, fn ReadinessCheckFunc) (err error) {

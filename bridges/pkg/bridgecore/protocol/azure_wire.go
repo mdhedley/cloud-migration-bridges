@@ -28,6 +28,9 @@ var ErrInvalidAzureVersion = errors.New("protocol: invalid Azure x-ms-version (e
 // ValidateAzureVersion validates that version is strictly formatted as YYYY-MM-DD
 // representing a real calendar date (supporting 2019-02-02 through 2026-10-06 and beyond).
 func ValidateAzureVersion(version string) error {
+	if strings.ContainsAny(version, "\r\n") {
+		return fmt.Errorf("%w: %q", ErrInvalidAzureVersion, version)
+	}
 	v := strings.TrimSpace(version)
 	if len(v) != 10 || v[4] != '-' || v[7] != '-' {
 		return fmt.Errorf("%w: %q", ErrInvalidAzureVersion, version)
@@ -44,14 +47,18 @@ func ResolveAzureVersion(r *http.Request) (string, error) {
 	if r == nil {
 		return DefaultAzureStorageVersion, nil
 	}
-	raw := strings.TrimSpace(r.Header.Get("x-ms-version"))
-	if raw == "" {
+	raw := r.Header.Get("x-ms-version")
+	if strings.ContainsAny(raw, "\r\n") {
+		return "", fmt.Errorf("%w: %q", ErrInvalidAzureVersion, raw)
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
 		return DefaultAzureStorageVersion, nil
 	}
-	if err := ValidateAzureVersion(raw); err != nil {
+	if err := ValidateAzureVersion(trimmed); err != nil {
 		return "", err
 	}
-	return raw, nil
+	return trimmed, nil
 }
 
 // AzureHeaderOptions configures standard Azure REST response headers.

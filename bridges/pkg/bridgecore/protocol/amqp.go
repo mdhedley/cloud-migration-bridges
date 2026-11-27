@@ -264,7 +264,7 @@ func WriteAMQPHeartbeat(w io.Writer) error {
 // IsAMQPWebSocketUpgrade reports whether r is an AMQP-over-WebSockets (AMQPWSB10)
 // upgrade handshake request.
 func IsAMQPWebSocketUpgrade(r *http.Request) bool {
-	if r == nil {
+	if r == nil || r.URL == nil {
 		return false
 	}
 	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") {

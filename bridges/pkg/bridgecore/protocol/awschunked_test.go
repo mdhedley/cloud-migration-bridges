@@ -229,6 +229,113 @@ func TestAWSChunkedDecoderErrors(t *testing.T) {
 	})
 }
 
+func TestAWSChunkedDecoderAdversarialHardening(t *testing.T) {
+	payload := []byte("hello")
+
+	t.Run("duplicate_checksum_trailer_rejected", func(t *testing.T) {
+		validSHA := ChecksumSHA256Base64(payload)
+		wire := fmt.Sprintf(
+			"5\r\nhello\r\n0\r\nx-amz-checksum-sha256:%s\r\nx-amz-checksum-sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\r\n\r\n",
+			validSHA,
+		)
+		dec := NewAWSChunkedDecoder(strings.NewReader(wire), AWSChunkedOptions{
+			ExpectedDecodedLength: 5,
+			ExpectedTrailers:      []string{"x-amz-checksum-sha256"},
+			VerifyTrailerChecksum: true,
+		})
+		if _, err := io.ReadAll(dec); !errors.Is(err, ErrInvalidAWSChunked) {
+			t.Fatalf("duplicate checksum trailer err = %v, want ErrInvalidAWSChunked", err)
+		}
+	})
+
+	t.Run("undeclared_tampered_checksum_trailer_rejected", func(t *testing.T) {
+		wireA := fmt.Sprintf(
+			"5\r\nhello\r\n0\r\nx-amz-checksum-crc32c:%s\r\nx-amz-checksum-sha256:TAMPERED_INVALID_BASE64==\r\n\r\n",
+			ChecksumCRC32CBase64(payload),
+		)
+		decA := NewAWSChunkedDecoder(strings.NewReader(wireA), AWSChunkedOptions{
+			ExpectedDecodedLength: 5,
+			ExpectedTrailers:      []string{"x-amz-checksum-crc32c"},
+			VerifyTrailerChecksum: true,
+		})
+		if _, err := io.ReadAll(decA); !errors.Is(err, ErrChecksumMismatch) {
+			t.Fatalf("undeclared tampered sha256 err = %v, want ErrChecksumMismatch", err)
+		}
+
+		wireB := "5\r\nhello\r\n0\r\nx-amz-custom:ok\r\nx-amz-checksum-crc32:INVALID_CRC==\r\n\r\n"
+		decB := NewAWSChunkedDecoder(strings.NewReader(wireB), AWSChunkedOptions{
+			ExpectedDecodedLength: 5,
+			ExpectedTrailers:      []string{"x-amz-custom"},
+			VerifyTrailerChecksum: true,
+		})
+		if _, err := io.ReadAll(decB); !errors.Is(err, ErrChecksumMismatch) {
+			t.Fatalf("undeclared tampered crc32 err = %v, want ErrChecksumMismatch", err)
+		}
+
+		wireC := "5\r\nhello\r\n0\r\nx-amz-checksum-unknown:AAAA\r\n\r\n"
+		decC := NewAWSChunkedDecoder(strings.NewReader(wireC), AWSChunkedOptions{
+			ExpectedDecodedLength: 5,
+			VerifyTrailerChecksum: true,
+		})
+		if _, err := io.ReadAll(decC); !errors.Is(err, ErrChecksumMismatch) {
+			t.Fatalf("unsupported checksum trailer err = %v, want ErrChecksumMismatch", err)
+		}
+	})
+
+	t.Run("trailing_garbage_after_final_chunk_rejected", func(t *testing.T) {
+		wire := "5\r\nhello\r\n0\r\n\r\nSMUGGLED_TRAILING_GARBAGE"
+		dec := NewAWSChunkedDecoder(strings.NewReader(wire), AWSChunkedOptions{
+			ExpectedDecodedLength: 5,
+		})
+		if _, err := io.ReadAll(dec); !errors.Is(err, ErrInvalidAWSChunked) {
+			t.Fatalf("trailing garbage err = %v, want ErrInvalidAWSChunked", err)
+		}
+	})
+
+	t.Run("non_rfc_leading_plus_rejected", func(t *testing.T) {
+		dec := NewAWSChunkedDecoder(strings.NewReader("+5\r\nhello\r\n0\r\n\r\n"), AWSChunkedOptions{
+			ExpectedDecodedLength: -1,
+		})
+		if _, err := io.ReadAll(dec); !errors.Is(err, ErrInvalidAWSChunked) {
+			t.Fatalf("leading '+' chunk size err = %v, want ErrInvalidAWSChunked", err)
+		}
+
+		req := httptest.NewRequest(http.MethodPut, "/b/k", nil)
+		req.Header.Set("x-amz-content-sha256", ContentSHA256StreamingUnsignedTrailer)
+		req.Header.Set("x-amz-decoded-content-length", "+5")
+		if _, err := AWSChunkedOptionsFromRequest(req); !errors.Is(err, ErrInvalidAWSChunked) {
+			t.Fatalf("leading '+' decoded-content-length err = %v, want ErrInvalidAWSChunked", err)
+		}
+	})
+
+	t.Run("sigv4a_ecdsa_chunk_signature_length_supported", func(t *testing.T) {
+		ecdsaSig := strings.Repeat("ab", 72) // 144 hex chars (typical P-256 DER hex length)
+		wire := fmt.Sprintf("5;chunk-signature=%s\r\nhello\r\n0;chunk-signature=%s\r\n\r\n", ecdsaSig, ecdsaSig)
+
+		req := httptest.NewRequest(http.MethodPut, "/b/k", nil)
+		req.Header.Set("x-amz-content-sha256", ContentSHA256StreamingECDSA)
+		req.Header.Set("x-amz-decoded-content-length", "5")
+		opts, err := AWSChunkedOptionsFromRequest(req)
+		if err != nil {
+			t.Fatalf("AWSChunkedOptionsFromRequest(ECDSA) err: %v", err)
+		}
+		dec := NewAWSChunkedDecoder(strings.NewReader(wire), opts)
+		got, err := io.ReadAll(dec)
+		if err != nil || string(got) != "hello" {
+			t.Fatalf("ECDSA stream decoded=(%q, %v), want (\"hello\", nil)", string(got), err)
+		}
+
+		// HMAC mode must still strictly require 64 hex chars.
+		hmacDec := NewAWSChunkedDecoder(strings.NewReader(wire), AWSChunkedOptions{
+			ExpectedDecodedLength:  5,
+			RequireChunkSignatures: true,
+		})
+		if _, err := io.ReadAll(hmacDec); !errors.Is(err, ErrChunkSignatureRequired) {
+			t.Fatalf("HMAC mode accepted 144-hex ECDSA signature: err = %v, want ErrChunkSignatureRequired", err)
+		}
+	})
+}
+
 func TestAWSChunkedMultiMiBStreaming(t *testing.T) {
 	// Stream 4 MiB in 64 KiB chunks verifying O(1) incremental CRC32C verification.
 	chunk := bytes.Repeat([]byte("A"), 64*1024)
