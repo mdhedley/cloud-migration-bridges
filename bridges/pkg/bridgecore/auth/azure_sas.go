@@ -1,0 +1,642 @@
+package auth
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
+)
+
+const (
+	maxUDKValidity    = 7 * 24 * time.Hour
+	defaultSASSkew    = 5 * time.Minute
+	maxUDKRequestSize = 64 << 10
+)
+
+// UserDelegationKey is the canonical Azure Blob Storage XML response for
+// POST /?restype=service&comp=userdelegationkey.
+type UserDelegationKey struct {
+	XMLName       xml.Name `xml:"UserDelegationKey"`
+	SignedOid     string   `xml:"SignedOid"`
+	SignedTid     string   `xml:"SignedTid"`
+	SignedStart   string   `xml:"SignedStart"`
+	SignedExpiry  string   `xml:"SignedExpiry"`
+	SignedService string   `xml:"SignedService"`
+	SignedVersion string   `xml:"SignedVersion"`
+	Value         string   `xml:"Value"`
+}
+
+type keyInfoXML struct {
+	XMLName xml.Name `xml:"KeyInfo"`
+	Start   string   `xml:"Start"`
+	Expiry  string   `xml:"Expiry"`
+}
+
+// UDKKeyDeriver deterministically derives 32-byte User-Delegation signing keys
+// from cluster-shared key material so any stateless bridge replica verifies
+// User-Delegation SAS signatures with zero shared Redis/DB state.
+type UDKKeyDeriver interface {
+	DeriveUDK(ctx context.Context, k UserDelegationKey) ([]byte, error)
+	DeriveCandidateUDKs(ctx context.Context, k UserDelegationKey) ([][]byte, error)
+}
+
+// HMACUDKDeriver implements UDKKeyDeriver using a primary and optional previous
+// 32-byte master keys for zero-downtime key rotation.
+type HMACUDKDeriver struct {
+	mu           sync.RWMutex
+	closed       bool
+	primaryKey   []byte
+	previousKeys [][]byte
+}
+
+// NewHMACUDKDeriver constructs an HMACUDKDeriver. If primaryKey is nil, a fresh
+// random 32-byte key is generated.
+func NewHMACUDKDeriver(primaryKey []byte, previousKeys ...[]byte) (*HMACUDKDeriver, error) {
+	var pk []byte
+	if len(primaryKey) == 0 {
+		pk = make([]byte, aes256KeySize)
+		if _, err := rand.Read(pk); err != nil {
+			return nil, fmt.Errorf("auth: generating UDK master key: %w", err)
+		}
+	} else {
+		if len(primaryKey) < 16 {
+			return nil, errors.New("auth: UDK master key must be at least 16 bytes")
+		}
+		pk = bytes.Clone(primaryKey)
+	}
+	prev := make([][]byte, 0, len(previousKeys))
+	for _, k := range previousKeys {
+		if len(k) >= 16 {
+			prev = append(prev, bytes.Clone(k))
+		}
+	}
+	return &HMACUDKDeriver{
+		primaryKey:   pk,
+		previousKeys: prev,
+	}, nil
+}
+
+// DeriveUDK derives the active 32-byte User-Delegation signing key for k.
+func (d *HMACUDKDeriver) DeriveUDK(_ context.Context, k UserDelegationKey) ([]byte, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.closed {
+		return nil, ErrSealerClosed
+	}
+	return hmacSHA256(d.primaryKey, udkDerivationMessage(k)), nil
+}
+
+// DeriveCandidateUDKs returns derived keys for the active master key and all
+// configured previous master keys so SAS tokens remain valid across rotations.
+func (d *HMACUDKDeriver) DeriveCandidateUDKs(_ context.Context, k UserDelegationKey) ([][]byte, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.closed {
+		return nil, ErrSealerClosed
+	}
+	msg := udkDerivationMessage(k)
+	out := make([][]byte, 0, 1+len(d.previousKeys))
+	out = append(out, hmacSHA256(d.primaryKey, msg))
+	for _, prev := range d.previousKeys {
+		out = append(out, hmacSHA256(prev, msg))
+	}
+	return out, nil
+}
+
+// Close zeroizes all master keys.
+func (d *HMACUDKDeriver) Close() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return nil
+	}
+	d.closed = true
+	clear(d.primaryKey)
+	for _, k := range d.previousKeys {
+		clear(k)
+	}
+	d.previousKeys = nil
+	return nil
+}
+
+func udkDerivationMessage(k UserDelegationKey) []byte {
+	return []byte("bridgecore:azure-udk:v1\n" +
+		k.SignedOid + "\n" +
+		k.SignedTid + "\n" +
+		k.SignedStart + "\n" +
+		k.SignedExpiry + "\n" +
+		k.SignedService + "\n" +
+		k.SignedVersion)
+}
+
+// SASPrincipal holds the verified claims of an Azure User-Delegation or
+// Account/Service SAS request.
+type SASPrincipal struct {
+	SignedOid       string
+	SignedTid       string
+	Permissions     string
+	ResourceType    string
+	AccountName     string
+	Expiry          time.Time
+	IsUserDelegated bool
+}
+
+// HasSASPermission reports whether sp contains the required single-char Azure
+// SAS permission flag (e.g., 'r', 'w', 'd', 'l', 'c', 'a').
+func HasSASPermission(sp string, required byte) bool {
+	return strings.IndexByte(sp, required) >= 0
+}
+
+// IsUserDelegationSASRequest reports whether r carries Azure User-Delegation SAS query params.
+func IsUserDelegationSASRequest(r *http.Request) bool {
+	if r == nil || r.URL == nil {
+		return false
+	}
+	q := r.URL.Query()
+	return q.Get("sig") != "" && q.Get("skoid") != ""
+}
+
+// IsAzureSASRequest reports whether r carries any Azure Storage SAS query params (?sv=...&sig=...).
+func IsAzureSASRequest(r *http.Request) bool {
+	if r == nil || r.URL == nil {
+		return false
+	}
+	q := r.URL.Query()
+	return q.Get("sig") != "" && q.Get("sv") != ""
+}
+
+// HandleUserDelegationKey mints a stateless <UserDelegationKey> XML response
+// for POST /?restype=service&comp=userdelegationkey.
+func HandleUserDelegationKey(w http.ResponseWriter, r *http.Request, deriver UDKKeyDeriver, clock func() time.Time) {
+	if deriver == nil {
+		_ = protocol.WriteAzureXMLError(w, r, http.StatusInternalServerError, "InternalError", "UDK key deriver not configured", protocol.AzureHeaderOptions{})
+		return
+	}
+	if clock == nil {
+		clock = time.Now
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxUDKRequestSize+1))
+	if err != nil || len(raw) > maxUDKRequestSize {
+		_ = protocol.WriteAzureXMLError(w, r, http.StatusBadRequest, "InvalidXmlDocument", "Invalid or oversized KeyInfo XML body", protocol.AzureHeaderOptions{})
+		return
+	}
+	var ki keyInfoXML
+	if err := xml.Unmarshal(raw, &ki); err != nil {
+		_ = protocol.WriteAzureXMLError(w, r, http.StatusBadRequest, "InvalidXmlDocument", "Malformed KeyInfo XML", protocol.AzureHeaderOptions{})
+		return
+	}
+	startT, err := parseAzureSASTime(ki.Start)
+	if err != nil {
+		_ = protocol.WriteAzureXMLError(w, r, http.StatusBadRequest, "InvalidQueryParameterValue", "Invalid KeyInfo Start timestamp", protocol.AzureHeaderOptions{})
+		return
+	}
+	expiryT, err := parseAzureSASTime(ki.Expiry)
+	if err != nil || !expiryT.After(startT) || expiryT.Sub(startT) > maxUDKValidity {
+		_ = protocol.WriteAzureXMLError(w, r, http.StatusBadRequest, "InvalidQueryParameterValue", "KeyInfo Expiry must be after Start and within 7 days", protocol.AzureHeaderOptions{})
+		return
+	}
+
+	version, err := protocol.ResolveAzureVersion(r)
+	if err != nil {
+		_ = protocol.WriteAzureXMLError(w, r, http.StatusBadRequest, "InvalidHeaderValue", err.Error(), protocol.AzureHeaderOptions{})
+		return
+	}
+
+	oid := "00000000-0000-0000-0000-000000000000"
+	tid := "00000000-0000-0000-0000-000000000000"
+	if p, ok := PrincipalFromContext(r.Context()); ok {
+		if p.ObjectID != "" {
+			oid = p.ObjectID
+		} else if p.FederatedSubject != "" {
+			oid = p.FederatedSubject
+		}
+		if p.TenantID != "" {
+			tid = p.TenantID
+		}
+	}
+
+	udk := UserDelegationKey{
+		SignedOid:     oid,
+		SignedTid:     tid,
+		SignedStart:   startT.UTC().Format("2006-01-02T15:04:05Z"),
+		SignedExpiry:  expiryT.UTC().Format("2006-01-02T15:04:05Z"),
+		SignedService: "b",
+		SignedVersion: version,
+	}
+	keyBytes, err := deriver.DeriveUDK(r.Context(), udk)
+	if err != nil {
+		_ = protocol.WriteAzureXMLError(w, r, http.StatusInternalServerError, "InternalError", "Failed to derive user delegation key", protocol.AzureHeaderOptions{})
+		return
+	}
+	udk.Value = base64.StdEncoding.EncodeToString(keyBytes)
+
+	xmlBytes, err := xml.Marshal(udk)
+	if err != nil {
+		_ = protocol.WriteAzureXMLError(w, r, http.StatusInternalServerError, "InternalError", "Failed to marshal UserDelegationKey", protocol.AzureHeaderOptions{})
+		return
+	}
+	full := append([]byte(xml.Header), xmlBytes...)
+	if _, _, err := protocol.SetAzureCommonHeaders(w.Header(), r, protocol.AzureHeaderOptions{Version: version}); err != nil {
+		_ = protocol.WriteAzureXMLError(w, r, http.StatusBadRequest, "InvalidHeaderValue", err.Error(), protocol.AzureHeaderOptions{})
+		return
+	}
+	w.Header().Set("Content-Type", protocol.ContentTypeAzureXML)
+	w.Header().Set("Content-Length", strconv.Itoa(len(full)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(full)
+}
+
+// VerifyUserDelegationSAS verifies an Azure Blob User-Delegation SAS query
+// string (sig, skoid, sktid, skt, ske, sks, skv, sv, sr, se, sp) across all
+// Azure SAS string-to-sign versions (<2020-02-10, 2020-02-10..2020-10-02, >=2020-12-06)
+// and enforces resource scope boundaries (sr=b vs sr=c).
+func VerifyUserDelegationSAS(
+	ctx context.Context,
+	r *http.Request,
+	accountName string,
+	deriver UDKKeyDeriver,
+	clock func() time.Time,
+) (*SASPrincipal, error) {
+	if r == nil || r.URL == nil || deriver == nil {
+		return nil, ErrInvalidSAS
+	}
+	if clock == nil {
+		clock = time.Now
+	}
+
+	q := r.URL.Query()
+	sv := q.Get("sv")
+	sr := q.Get("sr")
+	se := q.Get("se")
+	sp := q.Get("sp")
+	sigB64 := q.Get("sig")
+	skoid := q.Get("skoid")
+	sktid := q.Get("sktid")
+	skt := q.Get("skt")
+	ske := q.Get("ske")
+	sks := q.Get("sks")
+	skv := q.Get("skv")
+
+	if sv == "" || sr == "" || se == "" || sp == "" || sigB64 == "" ||
+		skoid == "" || sktid == "" || skt == "" || ske == "" || sks == "" || skv == "" {
+		return nil, ErrInvalidSAS
+	}
+	if sks != "b" {
+		return nil, ErrInvalidSAS
+	}
+	if err := protocol.ValidateAzureVersion(sv); err != nil {
+		return nil, ErrInvalidSAS
+	}
+
+	now := clock().UTC()
+	sktTime, err := parseAzureSASTime(skt)
+	if err != nil {
+		return nil, ErrInvalidSAS
+	}
+	skeTime, err := parseAzureSASTime(ske)
+	if err != nil {
+		return nil, ErrInvalidSAS
+	}
+	seTime, err := parseAzureSASTime(se)
+	if err != nil {
+		return nil, ErrInvalidSAS
+	}
+	if now.Before(sktTime.Add(-defaultSASSkew)) || now.After(skeTime) {
+		return nil, ErrExpiredToken
+	}
+	if stRaw := q.Get("st"); stRaw != "" {
+		stTime, err := parseAzureSASTime(stRaw)
+		if err != nil || now.Before(stTime.Add(-defaultSASSkew)) {
+			return nil, ErrInvalidSAS
+		}
+	}
+	if now.After(seTime) {
+		return nil, ErrExpiredToken
+	}
+
+	acct, container, blob := extractAzureStoragePath(r, accountName)
+	if acct == "" || container == "" {
+		return nil, ErrInvalidSAS
+	}
+	// Enforce resource scope: sr=b/bs/bv requires blob path; sr=c allows container or blob inside it.
+	if (sr == "b" || sr == "bs" || sr == "bv") && blob == "" {
+		return nil, ErrInvalidSAS
+	}
+	canonResource := "/blob/" + strings.ToLower(acct) + "/" + container
+	if sr != "c" && blob != "" {
+		canonResource += "/" + blob
+	}
+
+	sts := buildUserDelegationSASStringToSign(q, canonResource)
+	rawSig, err := base64.StdEncoding.DecodeString(sigB64)
+	if err != nil || len(rawSig) != 32 {
+		return nil, ErrInvalidSAS
+	}
+
+	udk := UserDelegationKey{
+		SignedOid:     skoid,
+		SignedTid:     sktid,
+		SignedStart:   skt,
+		SignedExpiry:  ske,
+		SignedService: sks,
+		SignedVersion: skv,
+	}
+	candidates, err := deriver.DeriveCandidateUDKs(ctx, udk)
+	if err != nil {
+		return nil, ErrInvalidSAS
+	}
+	matched := false
+	for _, key := range candidates {
+		expected := hmacSHA256(key, []byte(sts))
+		if subtle.ConstantTimeCompare(expected, rawSig) == 1 {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return nil, ErrInvalidSAS
+	}
+
+	return &SASPrincipal{
+		SignedOid:       skoid,
+		SignedTid:       sktid,
+		Permissions:     sp,
+		ResourceType:    sr,
+		AccountName:     acct,
+		Expiry:          seTime,
+		IsUserDelegated: true,
+	}, nil
+}
+
+// VerifyAccountOrServiceSAS verifies an Azure Storage Account SAS (?ss=...&srt=...)
+// or Service SAS (?sr=...) signed with the storage account's shared key.
+func VerifyAccountOrServiceSAS(
+	ctx context.Context,
+	r *http.Request,
+	accountName string,
+	secrets SecretVerifierProvider,
+	clock func() time.Time,
+) (*SASPrincipal, *HMACKeyRecord, error) {
+	if r == nil || r.URL == nil || secrets == nil {
+		return nil, nil, ErrInvalidSAS
+	}
+	if clock == nil {
+		clock = time.Now
+	}
+
+	q := r.URL.Query()
+	sv := q.Get("sv")
+	se := q.Get("se")
+	sp := q.Get("sp")
+	sigB64 := q.Get("sig")
+	if sv == "" || se == "" || sp == "" || sigB64 == "" {
+		return nil, nil, ErrInvalidSAS
+	}
+
+	now := clock().UTC()
+	seTime, err := parseAzureSASTime(se)
+	if err != nil || now.After(seTime) {
+		return nil, nil, ErrExpiredToken
+	}
+	if stRaw := q.Get("st"); stRaw != "" {
+		stTime, err := parseAzureSASTime(stRaw)
+		if err != nil || now.Before(stTime.Add(-defaultSASSkew)) {
+			return nil, nil, ErrInvalidSAS
+		}
+	}
+
+	acct, container, blob := extractAzureStoragePath(r, accountName)
+	if acct == "" {
+		return nil, nil, ErrInvalidSAS
+	}
+	rec, err := secrets.LookupKey(ctx, acct)
+	if err != nil || rec == nil {
+		return nil, nil, ErrInvalidSAS
+	}
+
+	rawSig, err := base64.StdEncoding.DecodeString(sigB64)
+	if err != nil || len(rawSig) != 32 {
+		return nil, nil, ErrInvalidSAS
+	}
+
+	var sts string
+	sr := q.Get("sr")
+	if q.Get("ss") != "" && q.Get("srt") != "" {
+		// Account SAS string-to-sign.
+		sts = buildAccountSASStringToSign(acct, q)
+	} else {
+		if container == "" {
+			return nil, nil, ErrInvalidSAS
+		}
+		if (sr == "b" || sr == "bs" || sr == "bv") && blob == "" {
+			return nil, nil, ErrInvalidSAS
+		}
+		canonRes := "/blob/" + strings.ToLower(acct) + "/" + container
+		if sr != "c" && blob != "" {
+			canonRes += "/" + blob
+		}
+		sts = buildServiceSASStringToSign(q, canonRes)
+	}
+
+	expected := hmacSHA256(rec.Secret, []byte(sts))
+	if subtle.ConstantTimeCompare(expected, rawSig) != 1 {
+		return nil, nil, ErrInvalidSAS
+	}
+	return &SASPrincipal{
+		Permissions:     sp,
+		ResourceType:    sr,
+		AccountName:     acct,
+		Expiry:          seTime,
+		IsUserDelegated: false,
+	}, rec, nil
+}
+
+// SignUserDelegationSAS signs query parameters using a UserDelegationKey's
+// Base64 Value and appends sig=... (exported helper for tests).
+func SignUserDelegationSAS(udk UserDelegationKey, accountName, container, blob string, params map[string]string) (string, error) {
+	keyBytes, err := base64.StdEncoding.DecodeString(udk.Value)
+	if err != nil {
+		return "", err
+	}
+	q := make(map[string][]string, len(params)+6)
+	for k, v := range params {
+		q[k] = []string{v}
+	}
+	q["skoid"] = []string{udk.SignedOid}
+	q["sktid"] = []string{udk.SignedTid}
+	q["skt"] = []string{udk.SignedStart}
+	q["ske"] = []string{udk.SignedExpiry}
+	q["sks"] = []string{udk.SignedService}
+	q["skv"] = []string{udk.SignedVersion}
+	if _, ok := q["sv"]; !ok {
+		q["sv"] = []string{udk.SignedVersion}
+	}
+
+	sr := firstVal(q, "sr")
+	canonRes := "/blob/" + strings.ToLower(accountName) + "/" + container
+	if sr != "c" && blob != "" {
+		canonRes += "/" + blob
+	}
+	sts := buildUserDelegationSASStringToSign(q, canonRes)
+	sig := base64.StdEncoding.EncodeToString(hmacSHA256(keyBytes, []byte(sts)))
+	return sig, nil
+}
+
+func buildUserDelegationSASStringToSign(q map[string][]string, canonicalizedResource string) string {
+	sv := firstVal(q, "sv")
+	lines := []string{
+		firstVal(q, "sp"),
+		firstVal(q, "st"),
+		firstVal(q, "se"),
+		canonicalizedResource,
+		firstVal(q, "skoid"),
+		firstVal(q, "sktid"),
+		firstVal(q, "skt"),
+		firstVal(q, "ske"),
+		firstVal(q, "sks"),
+		firstVal(q, "skv"),
+	}
+	if sv >= "2020-02-10" {
+		lines = append(lines,
+			firstVal(q, "saoid"),
+			firstVal(q, "suoid"),
+			firstVal(q, "scid"),
+		)
+	}
+	lines = append(lines,
+		firstVal(q, "sip"),
+		firstVal(q, "spr"),
+		sv,
+		firstVal(q, "sr"),
+		firstVal(q, "snapshot"),
+	)
+	if sv >= "2020-12-06" {
+		lines = append(lines, firstVal(q, "ses"))
+	}
+	lines = append(lines,
+		firstVal(q, "rscc"),
+		firstVal(q, "rscd"),
+		firstVal(q, "rsce"),
+		firstVal(q, "rscl"),
+		firstVal(q, "rsct"),
+	)
+	return strings.Join(lines, "\n")
+}
+
+func buildServiceSASStringToSign(q map[string][]string, canonicalizedResource string) string {
+	sv := firstVal(q, "sv")
+	lines := []string{
+		firstVal(q, "sp"),
+		firstVal(q, "st"),
+		firstVal(q, "se"),
+		canonicalizedResource,
+		firstVal(q, "si"),
+		firstVal(q, "sip"),
+		firstVal(q, "spr"),
+		sv,
+		firstVal(q, "sr"),
+		firstVal(q, "snapshot"),
+	}
+	if sv >= "2020-12-06" {
+		lines = append(lines, firstVal(q, "ses"))
+	}
+	lines = append(lines,
+		firstVal(q, "rscc"),
+		firstVal(q, "rscd"),
+		firstVal(q, "rsce"),
+		firstVal(q, "rscl"),
+		firstVal(q, "rsct"),
+	)
+	return strings.Join(lines, "\n")
+}
+
+func buildAccountSASStringToSign(accountName string, q map[string][]string) string {
+	sv := firstVal(q, "sv")
+	lines := []string{
+		strings.ToLower(accountName),
+		firstVal(q, "sp"),
+		firstVal(q, "ss"),
+		firstVal(q, "srt"),
+		firstVal(q, "st"),
+		firstVal(q, "se"),
+		firstVal(q, "sip"),
+		firstVal(q, "spr"),
+		sv,
+	}
+	if sv >= "2020-12-06" {
+		lines = append(lines, firstVal(q, "ses"))
+	}
+	lines = append(lines, "") // Trailing newline per Azure Account SAS spec.
+	return strings.Join(lines, "\n")
+}
+
+func firstVal(m map[string][]string, k string) string {
+	if vs := m[k]; len(vs) > 0 {
+		return vs[0]
+	}
+	return ""
+}
+
+func extractAzureStoragePath(r *http.Request, defaultAccount string) (account, container, blob string) {
+	acct := strings.TrimSpace(defaultAccount)
+	host := r.Host
+	if host == "" && r.URL != nil {
+		host = r.URL.Host
+	}
+	if idx := strings.IndexByte(host, ':'); idx >= 0 {
+		host = host[:idx]
+	}
+	if acct == "" && strings.Contains(host, ".") {
+		acct = strings.SplitN(host, ".", 2)[0]
+	}
+
+	p := strings.TrimPrefix(r.URL.Path, "/")
+	if p == "" {
+		return acct, "", ""
+	}
+	parts := strings.SplitN(p, "/", 2)
+	if acct == "" {
+		// Path-style Azurite/localhost URL: /<account>/<container>/<blob>
+		acct = parts[0]
+		if len(parts) < 2 {
+			return acct, "", ""
+		}
+		rest := strings.SplitN(parts[1], "/", 2)
+		if len(rest) == 1 {
+			return acct, rest[0], ""
+		}
+		return acct, rest[0], rest[1]
+	}
+	if len(parts) == 1 {
+		return acct, parts[0], ""
+	}
+	return acct, parts[0], parts[1]
+}
+
+func parseAzureSASTime(s string) (time.Time, error) {
+	s = strings.TrimSpace(s)
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02T15:04Z",
+		"2006-01-02",
+	} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC(), nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("invalid Azure timestamp %q", s)
+}

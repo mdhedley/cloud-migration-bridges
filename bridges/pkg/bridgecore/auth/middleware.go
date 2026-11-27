@@ -1,0 +1,561 @@
+package auth
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
+)
+
+// HeaderBridgeActorToken is the optional verified OIDC actor assertion header
+// propagated by Stage 2 SDKs or sidecar callers for human/user attribution.
+const HeaderBridgeActorToken = "X-Bridge-Actor-Token"
+
+// OnAuthDecisionFunc is an observer callback invoked on BOTH ALLOW and DENY
+// decisions so bridgecore/audit can record non-repudiable Layer 4 events
+// without introducing an import cycle between auth and audit.
+type OnAuthDecisionFunc func(ctx context.Context, r *http.Request, principal *CallerPrincipal, err error)
+
+// AuthenticatorConfig configures the unified 3-mode Authenticator.
+type AuthenticatorConfig struct {
+	Mode                AuthMode
+	AccountID           string
+	AzureAccountName    string
+	WorkloadPrincipal   string // Optional explicit workload SA email in WORKLOAD_PASSTHROUGH
+	WorkforcePoolID     string
+	WorkloadPoolID      string
+	AllowActorTokenOnly bool
+	JWKSVerifier        *JWKSVerifier
+	TokenExchanger      TokenExchanger
+	SigV4Verifier       *SigV4Verifier
+	Sealer              Sealer
+	UDKDeriver          UDKKeyDeriver
+	SecretProvider      SecretVerifierProvider
+	Impersonator        ServiceAccountImpersonator
+	OnAuthDecision      OnAuthDecisionFunc
+	Clock               func() time.Time
+}
+
+// Authenticator enforces AUTH_MODE (FEDERATED_PRINCIPAL, VERIFIED_HMAC_MAPPING,
+// or WORKLOAD_PASSTHROUGH), verifies optional X-Bridge-Actor-Token fail-closed,
+// and injects per-principal GCP bearer tokens into request context.
+type Authenticator struct {
+	cfg   AuthenticatorConfig
+	sigv4 *SigV4Verifier
+	clock func() time.Time
+}
+
+// NewAuthenticator validates cfg and returns an Authenticator.
+func NewAuthenticator(cfg AuthenticatorConfig) (*Authenticator, error) {
+	if cfg.Mode == "" {
+		cfg.Mode = AuthModeFederatedPrincipal
+	}
+	if !cfg.Mode.Valid() {
+		return nil, ErrInvalidAuthMode
+	}
+	clock := cfg.Clock
+	if clock == nil {
+		clock = time.Now
+	}
+
+	sigv4 := cfg.SigV4Verifier
+	if sigv4 == nil && (cfg.Sealer != nil || cfg.SecretProvider != nil) {
+		var err error
+		sigv4, err = NewSigV4Verifier(SigV4Config{
+			Resolver: &CompositeSigV4Resolver{
+				Sealer:  cfg.Sealer,
+				Secrets: cfg.SecretProvider,
+				Clock:   clock,
+			},
+			Clock: clock,
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return &Authenticator{
+		cfg:   cfg,
+		sigv4: sigv4,
+		clock: clock,
+	}, nil
+}
+
+// Mode returns the configured AuthMode.
+func (a *Authenticator) Mode() AuthMode {
+	return a.cfg.Mode
+}
+
+// Authenticate authenticates r according to the configured AuthMode and returns
+// the resolved *CallerPrincipal and optional *StreamingSigV4Verifier.
+func (a *Authenticator) Authenticate(ctx context.Context, r *http.Request) (*CallerPrincipal, *StreamingSigV4Verifier, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	var (
+		principal *CallerPrincipal
+		streaming *StreamingSigV4Verifier
+		err       error
+	)
+
+	switch a.cfg.Mode {
+	case AuthModeWorkloadPassthrough:
+		principal = &CallerPrincipal{
+			AuthMode:        AuthModeWorkloadPassthrough,
+			AuthMethod:      AuthMethodWorkloadPassthrough,
+			ActorVerified:   false,
+			Cloud:           inferCloud(r),
+			AccountID:       a.cfg.AccountID,
+			GCPIdentityType: GCPIdentityWorkloadADC,
+			GCPPrincipal:    a.cfg.WorkloadPrincipal,
+		}
+
+	case AuthModeFederatedPrincipal:
+		principal, streaming, err = a.authenticateFederated(ctx, r)
+		if err != nil {
+			return nil, nil, err
+		}
+
+	case AuthModeVerifiedHMACMapping:
+		principal, streaming, err = a.authenticateVerifiedHMAC(ctx, r)
+		if err != nil {
+			return nil, nil, err
+		}
+
+	default:
+		return nil, nil, ErrInvalidAuthMode
+	}
+
+	// Verify X-Bridge-Actor-Token whenever present (FAIL-CLOSED in ALL modes!).
+	if rawActor := strings.TrimSpace(r.Header.Get(HeaderBridgeActorToken)); rawActor != "" {
+		if err := a.applyActorToken(ctx, principal, rawActor); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	return principal, streaming, nil
+}
+
+func (a *Authenticator) authenticateFederated(ctx context.Context, r *http.Request) (*CallerPrincipal, *StreamingSigV4Verifier, error) {
+	// 1. Authorization: Bearer <JWT> (Azure Entra ID / OIDC)
+	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(authHdr) > 7 && strings.EqualFold(authHdr[:7], "Bearer ") {
+		rawJWT := strings.TrimSpace(authHdr[7:])
+		if a.cfg.JWKSVerifier == nil {
+			return nil, nil, ErrInvalidIdentityToken
+		}
+		claims, err := a.cfg.JWKSVerifier.Verify(ctx, rawJWT)
+		if err != nil {
+			return nil, nil, err
+		}
+		sub := claims.PrimarySubject()
+		gcpPrincipal := ""
+		gcpIDType := GCPIdentityWorkforceFederation
+		if a.cfg.WorkforcePoolID != "" && sub != "" {
+			gcpPrincipal = formatPoolPrincipal(a.cfg.WorkforcePoolID, "workforcePools", sub)
+		} else if a.cfg.WorkloadPoolID != "" && sub != "" {
+			gcpPrincipal = formatPoolPrincipal(a.cfg.WorkloadPoolID, "workloadIdentityPools", sub)
+			gcpIDType = GCPIdentityWorkloadFederation
+		}
+
+		p := &CallerPrincipal{
+			AuthMode:         AuthModeFederatedPrincipal,
+			AuthMethod:       AuthMethodAzureBearerJWT,
+			ActorVerified:    true,
+			Cloud:            CloudAzure,
+			FederatedSubject: sub,
+			ObjectID:         claims.ObjectID,
+			TenantID:         claims.TenantID,
+			GCPIdentityType:  gcpIDType,
+			GCPPrincipal:     gcpPrincipal,
+			ActorClaims:      claims,
+		}
+		if a.cfg.TokenExchanger != nil {
+			exchanged, err := a.cfg.TokenExchanger.ExchangeToken(ctx, TokenExchangeRequest{
+				SubjectToken:  rawJWT,
+				SubjectExpiry: claims.ExpiresAt,
+			})
+			if err != nil {
+				return nil, nil, err
+			}
+			p.SetGCPAccessToken(exchanged.AccessToken, exchanged.ExpiresAt)
+			if exchanged.Principal != "" {
+				p.GCPPrincipal = exchanged.Principal
+			}
+		}
+		return p, nil, nil
+	}
+
+	// 2. AWS SigV4 (header or presigned URL with sealed ASIA... X-Amz-Security-Token)
+	if IsSigV4Request(r) {
+		if a.sigv4 == nil {
+			return nil, nil, ErrInvalidClientTokenId
+		}
+		res, err := a.sigv4.VerifyRequest(ctx, r)
+		if err != nil {
+			return nil, nil, err
+		}
+		if res.Credential.Session == nil {
+			// FEDERATED_PRINCIPAL requires an STS-brokered sealed session, not static AKIA.
+			return nil, nil, ErrInvalidClientTokenId
+		}
+		sess := res.Credential.Session
+		p := &CallerPrincipal{
+			AuthMode:         AuthModeFederatedPrincipal,
+			AuthMethod:       AuthMethodAWSSigV4STS,
+			ActorVerified:    sess.FederatedSubject != "",
+			Cloud:            CloudAWS,
+			AccountID:        sess.AccountID,
+			ARN:              sess.AssumedRoleARN,
+			UserID:           sess.AssumedRoleID,
+			AccessKeyID:      sess.AccessKeyID,
+			FederatedSubject: sess.FederatedSubject,
+			ObjectID:         sess.ObjectID,
+			TenantID:         sess.TenantID,
+			RoleSessionName:  sess.RoleSessionName,
+			SessionTags:      sess.SessionTags,
+			GCPIdentityType:  GCPIdentityWorkforceFederation,
+			GCPPrincipal:     sess.GCPPrincipal,
+		}
+		if sess.GCPAccessToken != "" {
+			p.SetGCPAccessToken(sess.GCPAccessToken, time.Unix(sess.ExpiresAt, 0).UTC())
+		} else if sess.TargetSA != "" && a.cfg.Impersonator != nil {
+			tok, err := a.cfg.Impersonator.GenerateAccessToken(ctx, ImpersonateRequest{
+				TargetServiceAccount: sess.TargetSA,
+			})
+			if err != nil {
+				return nil, nil, err
+			}
+			p.GCPIdentityType = GCPIdentitySAImpersonation
+			p.GCPPrincipal = sess.TargetSA
+			p.SetGCPAccessToken(tok.AccessToken, tok.ExpiresAt)
+		}
+		return p, res.Streaming, nil
+	}
+
+	// 3. Azure User-Delegation SAS (?sig=...&skoid=...)
+	if IsUserDelegationSASRequest(r) {
+		sasP, err := VerifyUserDelegationSAS(ctx, r, a.cfg.AzureAccountName, a.cfg.UDKDeriver, a.clock)
+		if err != nil {
+			return nil, nil, err
+		}
+		gcpPrincipal := ""
+		if a.cfg.WorkforcePoolID != "" {
+			gcpPrincipal = formatPoolPrincipal(a.cfg.WorkforcePoolID, "workforcePools", sasP.SignedOid)
+		}
+		p := &CallerPrincipal{
+			AuthMode:         AuthModeFederatedPrincipal,
+			AuthMethod:       AuthMethodAzureUserDelegationSAS,
+			ActorVerified:    true,
+			Cloud:            CloudAzure,
+			FederatedSubject: sasP.SignedOid,
+			ObjectID:         sasP.SignedOid,
+			TenantID:         sasP.SignedTid,
+			SASPermissions:   sasP.Permissions,
+			GCPIdentityType:  GCPIdentityWorkforceFederation,
+			GCPPrincipal:     gcpPrincipal,
+		}
+		return p, nil, nil
+	}
+
+	// 4. Optional X-Bridge-Actor-Token-only mode on authenticated workload pools.
+	if a.cfg.AllowActorTokenOnly && strings.TrimSpace(r.Header.Get(HeaderBridgeActorToken)) != "" {
+		return &CallerPrincipal{
+			AuthMode:        AuthModeFederatedPrincipal,
+			AuthMethod:      AuthMethodActorToken,
+			Cloud:           inferCloud(r),
+			AccountID:       a.cfg.AccountID,
+			GCPIdentityType: GCPIdentityWorkloadFederation,
+		}, nil, nil
+	}
+
+	return nil, nil, ErrUnauthenticated
+}
+
+func (a *Authenticator) authenticateVerifiedHMAC(ctx context.Context, r *http.Request) (*CallerPrincipal, *StreamingSigV4Verifier, error) {
+	// 1. Static AWS SigV4 (AKIA... or sealed ASIA...)
+	if IsSigV4Request(r) {
+		if a.sigv4 == nil {
+			return nil, nil, ErrInvalidClientTokenId
+		}
+		res, err := a.sigv4.VerifyRequest(ctx, r)
+		if err != nil {
+			return nil, nil, err
+		}
+		if res.Credential.Session != nil {
+			sess := res.Credential.Session
+			p := &CallerPrincipal{
+				AuthMode:         AuthModeVerifiedHMACMapping,
+				AuthMethod:       AuthMethodAWSSigV4STS,
+				ActorVerified:    sess.FederatedSubject != "",
+				Cloud:            CloudAWS,
+				AccountID:        sess.AccountID,
+				ARN:              sess.AssumedRoleARN,
+				UserID:           sess.AssumedRoleID,
+				AccessKeyID:      sess.AccessKeyID,
+				FederatedSubject: sess.FederatedSubject,
+				GCPIdentityType:  GCPIdentitySAImpersonation,
+				GCPPrincipal:     sess.GCPPrincipal,
+			}
+			if sess.GCPAccessToken != "" {
+				p.SetGCPAccessToken(sess.GCPAccessToken, time.Unix(sess.ExpiresAt, 0).UTC())
+			}
+			return p, res.Streaming, nil
+		}
+		rec := res.Credential.HMACRecord
+		if rec == nil {
+			return nil, nil, ErrInvalidClientTokenId
+		}
+		p, err := a.buildImpersonatedPrincipal(ctx, AuthMethodAWSSigV4Static, CloudAWS, rec)
+		if err != nil {
+			return nil, nil, err
+		}
+		p.AccessKeyID = rec.KeyID
+		p.AccountID = a.cfg.AccountID
+		return p, res.Streaming, nil
+	}
+
+	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
+
+	// 2. Azure Storage SharedKey / SharedKeyLite
+	if strings.HasPrefix(authHdr, "SharedKey ") || strings.HasPrefix(authHdr, "SharedKeyLite ") {
+		rec, err := VerifyAzureSharedKey(ctx, r, a.cfg.SecretProvider, 15*time.Minute, a.clock)
+		if err != nil {
+			return nil, nil, err
+		}
+		p, err := a.buildImpersonatedPrincipal(ctx, AuthMethodAzureSharedKey, CloudAzure, rec)
+		return p, nil, err
+	}
+
+	// 3. Azure Service Bus / Event Hubs SharedAccessSignature or Event Grid aeg-sas-token
+	if strings.HasPrefix(authHdr, "SharedAccessSignature ") || r.Header.Get("aeg-sas-token") != "" {
+		tokHdr := authHdr
+		if tokHdr == "" {
+			tokHdr = r.Header.Get("aeg-sas-token")
+		}
+		rec, err := VerifyAzureSharedAccessSignature(ctx, tokHdr, a.cfg.SecretProvider, a.clock)
+		if err != nil {
+			return nil, nil, err
+		}
+		p, err := a.buildImpersonatedPrincipal(ctx, AuthMethodAzureSAS, CloudAzure, rec)
+		return p, nil, err
+	}
+
+	// 4. Azure Cosmos DB Master Key
+	if strings.Contains(strings.ToLower(authHdr), "type=master") || strings.Contains(strings.ToLower(authHdr), "type%3dmaster") {
+		rec, err := VerifyCosmosMasterKey(ctx, r, a.cfg.AzureAccountName, a.cfg.SecretProvider, 15*time.Minute, a.clock)
+		if err != nil {
+			return nil, nil, err
+		}
+		p, err := a.buildImpersonatedPrincipal(ctx, AuthMethodAPIKey, CloudAzure, rec)
+		return p, nil, err
+	}
+
+	// 5. Event Grid / API Key (aeg-sas-key)
+	if apiKey := strings.TrimSpace(r.Header.Get("aeg-sas-key")); apiKey != "" {
+		rec, err := VerifyAPIKey(ctx, "aeg-sas-key", apiKey, a.cfg.SecretProvider)
+		if err != nil {
+			return nil, nil, err
+		}
+		p, err := a.buildImpersonatedPrincipal(ctx, AuthMethodAPIKey, CloudAzure, rec)
+		return p, nil, err
+	}
+
+	// 6. Azure Storage Account / Service SAS (?sv=...&sig=...)
+	if IsAzureSASRequest(r) {
+		sasP, rec, err := VerifyAccountOrServiceSAS(ctx, r, a.cfg.AzureAccountName, a.cfg.SecretProvider, a.clock)
+		if err != nil {
+			return nil, nil, err
+		}
+		p, err := a.buildImpersonatedPrincipal(ctx, AuthMethodAzureSAS, CloudAzure, rec)
+		if err != nil {
+			return nil, nil, err
+		}
+		p.SASPermissions = sasP.Permissions
+		return p, nil, nil
+	}
+
+	return nil, nil, ErrUnauthenticated
+}
+
+func (a *Authenticator) buildImpersonatedPrincipal(ctx context.Context, method AuthMethod, cloud Cloud, rec *HMACKeyRecord) (*CallerPrincipal, error) {
+	p := &CallerPrincipal{
+		AuthMode:        AuthModeVerifiedHMACMapping,
+		AuthMethod:      method,
+		ActorVerified:   true,
+		Cloud:           cloud,
+		AccessKeyID:     rec.KeyID,
+		GCPIdentityType: GCPIdentitySAImpersonation,
+		GCPPrincipal:    rec.TargetServiceAccount,
+	}
+	if rec.PrincipalLabel != "" {
+		p.FederatedSubject = rec.PrincipalLabel
+	}
+	if rec.TargetServiceAccount != "" {
+		p.DelegationChain = []string{rec.TargetServiceAccount}
+		if a.cfg.Impersonator != nil {
+			tok, err := a.cfg.Impersonator.GenerateAccessToken(ctx, ImpersonateRequest{
+				TargetServiceAccount: rec.TargetServiceAccount,
+			})
+			if err != nil {
+				return nil, err
+			}
+			p.SetGCPAccessToken(tok.AccessToken, tok.ExpiresAt)
+		}
+	}
+	return p, nil
+}
+
+func (a *Authenticator) applyActorToken(ctx context.Context, p *CallerPrincipal, raw string) error {
+	if a.cfg.JWKSVerifier == nil {
+		return ErrInvalidActorToken
+	}
+	if len(raw) > 7 && strings.EqualFold(raw[:7], "Bearer ") {
+		raw = strings.TrimSpace(raw[7:])
+	}
+	claims, err := a.cfg.JWKSVerifier.Verify(ctx, raw)
+	if err != nil {
+		return newAuthError(ErrInvalidActorToken, errmap.KindUnauthenticated, http.StatusUnauthorized, "InvalidClientTokenId", "AuthenticationFailed", "X-Bridge-Actor-Token verification failed: "+err.Error())
+	}
+	p.ActorVerified = true
+	if sub := claims.PrimarySubject(); sub != "" {
+		p.FederatedSubject = sub
+	}
+	if claims.ObjectID != "" {
+		p.ObjectID = claims.ObjectID
+	}
+	if claims.TenantID != "" {
+		p.TenantID = claims.TenantID
+	}
+	p.ActorClaims = claims
+	return nil
+}
+
+// Middleware returns an HTTP middleware that authenticates every request,
+// fires OnAuthDecision on ALLOW and DENY, injects CallerPrincipal,
+// gcpclient.WithBearerToken, and optional StreamingSigV4Verifier into ctx, and
+// writes protocol-accurate wire errors on denial.
+func (a *Authenticator) Middleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		principal, streaming, err := a.Authenticate(ctx, r)
+		if a.cfg.OnAuthDecision != nil {
+			a.cfg.OnAuthDecision(ctx, r, principal, err)
+		}
+		if err != nil {
+			cls, ok := protocol.ClassificationFromContext(ctx)
+			if !ok {
+				cls, _ = protocol.Classify(r)
+			}
+			_ = WriteAuthError(w, r, cls, err)
+			return
+		}
+
+		ctx = ContextWithPrincipal(ctx, principal)
+		if tok := principal.GCPAccessToken(); tok != "" {
+			ctx = gcpclient.WithBearerToken(ctx, tok)
+		}
+		if streaming != nil {
+			ctx = ContextWithStreamingSigV4(ctx, streaming)
+		}
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+// WriteAuthError writes an authentication error onto w in the exact wire format
+// of cls (AWS JSON, AWS Query/XML, S3 REST-XML, Azure Storage XML/Cosmos/JSON).
+func WriteAuthError(w http.ResponseWriter, r *http.Request, cls protocol.Classification, err error) error {
+	ae := AsAuthError(err)
+
+	switch cls.Protocol {
+	case protocol.ProtocolAWSS3RESTXML:
+		return errmap.WriteAWSS3XML(w, r, ae.ToDomainError(CloudAWS), r != nil && r.Method == http.MethodHead)
+
+	case protocol.ProtocolAWSQuery:
+		xmlns := "http://sns.amazonaws.com/doc/2010-03-31/"
+		if cls.Service == "sts" {
+			xmlns = STSXMLNamespace
+		} else if cls.Service == "sqs" {
+			xmlns = "http://queue.amazonaws.com/doc/2012-11-05/"
+		}
+		return errmap.WriteAWSQueryXML(w, ae.ToDomainError(CloudAWS), errmap.AWSQueryXMLOptions{Xmlns: xmlns})
+
+	case protocol.ProtocolAWSJSON10, protocol.ProtocolAWSJSON11, protocol.ProtocolAWSJSONGeneric:
+		de := ae.ToDomainError(CloudAWS)
+		// AWS JSON services (DynamoDB, SQS, KMS, etc.) return 400 on auth/signature errors.
+		if de.HTTPStatus == http.StatusForbidden || de.HTTPStatus == 0 {
+			de.HTTPStatus = http.StatusBadRequest
+		}
+		if cls.Service == "dynamodb" && de.Code == "SignatureDoesNotMatch" {
+			de.Code = "InvalidSignatureException"
+		}
+		return errmap.WriteAWSJSON(w, de, errmap.AWSJSONOptions{
+			Service:   awsJSONServiceFor(cls.Service),
+			QueryMode: protocol.IsAWSQueryMode(r),
+		})
+
+	case protocol.ProtocolAzureREST:
+		de := ae.ToDomainError(CloudAzure)
+		flavor := errmap.AzureFlavorJSON
+		switch cls.AzureSurface {
+		case "cosmos":
+			flavor = errmap.AzureFlavorCosmos
+			if de.HTTPStatus == http.StatusForbidden {
+				de.HTTPStatus = http.StatusUnauthorized
+			}
+		case "blob", "queue":
+			flavor = errmap.AzureFlavorStorageXML
+		default:
+			if de.HTTPStatus == http.StatusForbidden {
+				de.HTTPStatus = http.StatusUnauthorized
+			}
+		}
+		return errmap.WriteAzureREST(w, r, de, errmap.AzureRESTOptions{Flavor: flavor})
+
+	default:
+		de := ae.ToDomainError(CloudAWS)
+		return errmap.WriteAWSJSON(w, de, errmap.AWSJSONOptions{Service: errmap.AWSJSONGeneric})
+	}
+}
+
+func awsJSONServiceFor(svc string) errmap.AWSJSONService {
+	switch svc {
+	case "dynamodb":
+		return errmap.AWSJSONDynamoDB
+	case "sqs":
+		return errmap.AWSJSONSQS
+	case "events":
+		return errmap.AWSJSONEventBridge
+	case "kinesis":
+		return errmap.AWSJSONKinesis
+	case "secretsmanager":
+		return errmap.AWSJSONSecretsManager
+	case "ssm":
+		return errmap.AWSJSONSSM
+	case "kms":
+		return errmap.AWSJSONKMS
+	default:
+		return errmap.AWSJSONGeneric
+	}
+}
+
+func inferCloud(r *http.Request) Cloud {
+	if r == nil {
+		return CloudAWS
+	}
+	if cls, ok := protocol.ClassificationFromContext(r.Context()); ok {
+		if cls.Protocol == protocol.ProtocolAzureREST || cls.Protocol == protocol.ProtocolAMQPWebSocket {
+			return CloudAzure
+		}
+		return CloudAWS
+	}
+	if r.Header.Get("x-ms-version") != "" || r.Header.Get("x-ms-date") != "" {
+		return CloudAzure
+	}
+	return CloudAWS
+}
