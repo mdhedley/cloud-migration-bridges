@@ -99,7 +99,7 @@ jobs:
     name: Live AWS & Azure Wire-Vector Probe (<$0.05)
     runs-on: ubuntu-latest
     environment: golden-vector-capture
-    if: vars.AWS_VECTOR_ROLE_ARN != '' || vars.AZURE_CLIENT_ID != ''
+    if: vars.AWS_VECTOR_ROLE_ARN != '' || vars.AZURE_SUBSCRIPTION_ID != ''
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -118,7 +118,7 @@ jobs:
           aws-region: ${{ vars.AWS_VECTOR_REGION || 'us-east-1' }}
 
       - name: Authenticate to Azure via Keyless Entra OIDC
-        if: (inputs.cloud == 'azure' || inputs.cloud == 'both' || github.event_name == 'schedule') && vars.AZURE_CLIENT_ID != ''
+        if: (inputs.cloud == 'azure' || inputs.cloud == 'both' || github.event_name == 'schedule') && vars.AZURE_SUBSCRIPTION_ID != ''
         uses: azure/login@v2
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
@@ -142,7 +142,7 @@ jobs:
           fi
           CLOUD_TARGET="${{ inputs.cloud || 'both' }}"
           if [ -z "${{ vars.AWS_VECTOR_ROLE_ARN }}" ]; then CLOUD_TARGET="azure"; fi
-          if [ -z "${{ vars.AZURE_CLIENT_ID }}" ]; then CLOUD_TARGET="aws"; fi
+          if [ -z "${{ vars.AZURE_SUBSCRIPTION_ID }}" ]; then CLOUD_TARGET="aws"; fi
           python3 conformance/scripts/record_golden_vectors.py \
             --mode "${RUN_MODE}" \
             --cloud "${CLOUD_TARGET}" \
