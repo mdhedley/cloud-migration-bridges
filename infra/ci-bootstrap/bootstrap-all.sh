@@ -109,7 +109,9 @@ gh variable set GCP_FEDERATED_TEST_POOL --repo "${GITHUB_REPO}" --body "${GCP_FE
 if [[ -n "${AWS_VECTOR_ROLE_ARN}" ]]; then
   gh variable set AWS_VECTOR_REGION       --repo "${GITHUB_REPO}" --body "${AWS_REGION}"
   gh variable set AWS_VECTOR_ROLE_ARN     --repo "${GITHUB_REPO}" --body "${AWS_VECTOR_ROLE_ARN}"
-  gh variable set AWS_VECTOR_KMS_KEY_ARN  --repo "${GITHUB_REPO}" --body "${AWS_VECTOR_KMS_KEY_ARN}"
+  if [[ -n "${AWS_VECTOR_KMS_KEY_ARN}" ]]; then
+    gh variable set AWS_VECTOR_KMS_KEY_ARN --repo "${GITHUB_REPO}" --body "${AWS_VECTOR_KMS_KEY_ARN}"
+  fi
 fi
 
 gh variable set AZURE_TENANT_ID         --repo "${GITHUB_REPO}" --body "${AZURE_TENANT_ID}"

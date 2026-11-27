@@ -164,7 +164,7 @@ jobs:
           git push origin "${BRANCH}"
           gh pr create \
             --title "chore(vectors): refresh live AWS & Azure golden test vectors" \
-            --body "Automated golden wire-vector capture from live AWS & Azure APIs (`run #${GITHUB_RUN_NUMBER}`)." \
+            --body "Automated golden wire-vector capture from live AWS & Azure APIs (run #${GITHUB_RUN_NUMBER})." \
             --head "${BRANCH}" \
             --base main
         env:

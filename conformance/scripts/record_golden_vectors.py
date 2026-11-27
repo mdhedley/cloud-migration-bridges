@@ -65,17 +65,25 @@ def capture_aws_vectors(run_id: str, region: str, kms_key_arn: str) -> dict[str,
         def _on_after_call(parsed: dict, context: dict, **kwargs: Any) -> None:
             http_resp = parsed.get("ResponseMetadata", {})
             op_name = context.get("operation_model").name if context.get("operation_model") else "Unknown"
+            status_code = http_resp.get("HTTPStatusCode", 0)
             clean_parsed = {k: v for k, v in parsed.items() if k != "ResponseMetadata"}
-            recorded["probes"][f"{probe_prefix}.{op_name}"] = {
-                "httpStatusCode": http_resp.get("HTTPStatusCode"),
+            err = clean_parsed.get("Error")
+            clean_err = {"Code": err.get("Code"), "Type": err.get("Type")} if isinstance(err, dict) else None
+            recorded["probes"][f"{probe_prefix}.{op_name}.{status_code}"] = {
+                "httpStatusCode": status_code,
                 "headers": normalize_headers(http_resp.get("HTTPHeaders", {})),
-                "errorShape": clean_parsed.get("Error"),
+                "errorShape": clean_err,
                 "topLevelKeys": sorted(clean_parsed.keys()),
             }
 
         client.meta.events.register("after-call.*.*", _on_after_call)
 
-    # 1. DynamoDB (On-Demand PAY_PER_REQUEST — fractions of a cent, deleted in finally)
+    from botocore.exceptions import ClientError  # type: ignore
+
+    def _is_scp_deny(exc: Exception) -> bool:
+        return isinstance(exc, ClientError) and "service control policy" in str(exc).lower()
+
+    # 1. DynamoDB (On-Demand PAY_PER_REQUEST — Free Tier / fractions of a cent, deleted in finally)
     ddb = session.client("dynamodb")
     attach_recorder(ddb, "dynamodb")
     table_name = f"gcp-bridge-vec-{run_id}"
@@ -97,6 +105,10 @@ def capture_aws_vectors(run_id: str, region: str, kms_key_arn: str) -> dict[str,
             )
         except ddb.exceptions.ConditionalCheckFailedException:
             pass
+    except Exception as exc:
+        if not _is_scp_deny(exc):
+            raise
+        print(f"[scp-skip] DynamoDB skipped due to AWS Org SCP: {exc}")
     finally:
         try:
             ddb.delete_table(TableName=table_name)
@@ -117,6 +129,10 @@ def capture_aws_vectors(run_id: str, region: str, kms_key_arn: str) -> dict[str,
         msgs = sqs.receive_message(QueueUrl=q_url, MaxNumberOfMessages=1, MessageAttributeNames=["All"]).get("Messages", [])
         if msgs:
             sqs.delete_message(QueueUrl=q_url, ReceiptHandle=msgs[0]["ReceiptHandle"])
+    except Exception as exc:
+        if not _is_scp_deny(exc):
+            raise
+        print(f"[scp-skip] SQS skipped due to AWS Org SCP: {exc}")
     finally:
         if q_url:
             try:
@@ -124,7 +140,106 @@ def capture_aws_vectors(run_id: str, region: str, kms_key_arn: str) -> dict[str,
             except Exception:
                 pass
 
-    # 3. KMS (uses the single persistent CI KMS key — $0 additional monthly key charge)
+    # 3. SNS (captures AWS Query XML wire response & TopicArn envelope)
+    sns = session.client("sns")
+    attach_recorder(sns, "sns")
+    topic_arn = ""
+    try:
+        topic_arn = sns.create_topic(Name=f"gcp-bridge-vec-{run_id}")["TopicArn"]
+        sns.publish(TopicArn=topic_arn, Message="hello-sns-bridge")
+    except Exception as exc:
+        if not _is_scp_deny(exc):
+            raise
+        print(f"[scp-skip] SNS skipped due to AWS Org SCP: {exc}")
+    finally:
+        if topic_arn:
+            try:
+                sns.delete_topic(TopicArn=topic_arn)
+            except Exception:
+                pass
+
+    # 4. S3 (captures REST-XML headers, ETag quoting, and default x-amz-checksum-* behavior)
+    s3 = session.client("s3")
+    attach_recorder(s3, "s3")
+    bucket_name = f"gcp-bridge-vec-{run_id}"
+    try:
+        create_kwargs: dict[str, Any] = {"Bucket": bucket_name}
+        if region != "us-east-1":
+            create_kwargs["CreateBucketConfiguration"] = {"LocationConstraint": region}
+        s3.create_bucket(**create_kwargs)
+        s3.put_object(Bucket=bucket_name, Key="probe.txt", Body=b"hello-s3-bridge")
+        obj = s3.get_object(Bucket=bucket_name, Key="probe.txt")
+        obj["Body"].read()
+        s3.delete_object(Bucket=bucket_name, Key="probe.txt")
+    except Exception as exc:
+        if not _is_scp_deny(exc):
+            raise
+        print(f"[scp-skip] S3 skipped due to AWS Org SCP: {exc}")
+    finally:
+        try:
+            s3.delete_bucket(Bucket=bucket_name)
+        except Exception:
+            pass
+
+    # 5. EventBridge, SSM Parameter Store & Secrets Manager
+    ev = session.client("events")
+    attach_recorder(ev, "events")
+    bus_name = f"gcp-bridge-vec-{run_id}"
+    try:
+        ev.create_event_bus(Name=bus_name)
+        ev.put_events(
+            Entries=[
+                {
+                    "Source": "com.gcp.bridge.ci",
+                    "DetailType": "VectorProbe",
+                    "Detail": '{"ok":true}',
+                    "EventBusName": bus_name,
+                }
+            ]
+        )
+    except Exception as exc:
+        if not _is_scp_deny(exc):
+            raise
+        print(f"[scp-skip] EventBridge skipped due to AWS Org SCP: {exc}")
+    finally:
+        try:
+            ev.delete_event_bus(Name=bus_name)
+        except Exception:
+            pass
+
+    ssm = session.client("ssm")
+    attach_recorder(ssm, "ssm")
+    param_name = f"/gcp-bridge-vec/{run_id}/cfg"
+    try:
+        ssm.put_parameter(Name=param_name, Value="v1", Type="String", Overwrite=True)
+        ssm.get_parameter(Name=param_name)
+    except Exception as exc:
+        if not _is_scp_deny(exc):
+            raise
+        print(f"[scp-skip] SSM skipped due to AWS Org SCP: {exc}")
+    finally:
+        try:
+            ssm.delete_parameter(Name=param_name)
+        except Exception:
+            pass
+
+    sm = session.client("secretsmanager")
+    attach_recorder(sm, "secretsmanager")
+    sec_name = f"gcp-bridge-vec-{run_id}"
+    try:
+        sm.create_secret(Name=sec_name, SecretString='{"token":"test"}')
+        sm.get_secret_value(SecretId=sec_name)
+    except Exception as exc:
+        if not _is_scp_deny(exc):
+            raise
+        print(f"[scp-skip] SecretsManager skipped due to AWS Org SCP: {exc}")
+    finally:
+        try:
+            sm.delete_secret(SecretId=sec_name, ForceDeleteWithoutRecovery=True)
+        except Exception:
+            pass
+
+    # 6. KMS (uses persistent CI KMS key when create_kms_key=true)
     if kms_key_arn:
         kms = session.client("kms")
         attach_recorder(kms, "kms")
