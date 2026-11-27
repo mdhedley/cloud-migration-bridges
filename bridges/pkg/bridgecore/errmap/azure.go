@@ -58,7 +58,11 @@ func FormatAzureREST(err error, opts AzureRESTOptions) WireResponse {
 	h := make(http.Header)
 	h.Set("X-Ms-Request-Id", reqID)
 	if opts.Version != "" {
-		h.Set("X-Ms-Version", opts.Version)
+		if protocol.ValidateAzureVersion(opts.Version) == nil {
+			h.Set("X-Ms-Version", strings.TrimSpace(opts.Version))
+		} else {
+			h.Set("X-Ms-Version", protocol.DefaultAzureStorageVersion)
+		}
 	}
 	if opts.ClientRequestID != "" {
 		h.Set("X-Ms-Client-Request-Id", opts.ClientRequestID)

@@ -2,8 +2,11 @@ package protocol
 
 import (
 	"bytes"
+	"encoding/binary"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"testing"
 	"time"
 
@@ -221,6 +224,107 @@ func TestCBORAWS11NearEpochAndPre1970RoundTrip(t *testing.T) {
 			t.Errorf("float64 decode mismatch: got %v, want %v", out.ApproximateArrivalTimestamp.UTC(), want)
 		}
 	})
+}
+
+func TestCBORTag1OverflowAndSignFlipProtection(t *testing.T) {
+	// Crafted Tag 1 major-1 negative integers with u > math.MaxInt64 must return
+	// an explicit overflow error and never wrap to epoch 0 or positive timestamps.
+	craftedMajor1 := []struct {
+		name string
+		u    uint64
+	}{
+		{"u_max_uint64", math.MaxUint64},
+		{"u_0xfffffffffffffc17", 0xfffffffffffffc17},
+		{"u_1_shl_63", 1 << 63},
+	}
+	for _, tc := range craftedMajor1 {
+		t.Run("decode_"+tc.name, func(t *testing.T) {
+			var wire [10]byte
+			wire[0] = 0xc1 // Tag 1
+			wire[1] = 0x3b // Major 1 (nint), additional info 27 (8-byte uint64)
+			binary.BigEndian.PutUint64(wire[2:], tc.u)
+
+			var ts time.Time
+			if err := UnmarshalCBOR(CBORModeAWS11, wire[:], &ts); err == nil {
+				t.Fatalf("UnmarshalCBOR(AWS11, major1 u=%#x) succeeded with ts=%v (Unix=%d), want overflow error", tc.u, ts, ts.Unix())
+			}
+		})
+	}
+
+	// Extreme timestamps whose Unix milliseconds overflow int64 must fall back to
+	// Tag 1 float64 seconds and round-trip with preserved sign and magnitude.
+	extremeTimes := []struct {
+		name      string
+		ts        time.Time
+		wantSign  int // +1 positive, -1 negative
+		exactWant bool
+	}{
+		{"max_int64_ms_boundary", time.Unix(math.MaxInt64/1000, 0).UTC(), +1, true},
+		{"min_int64_ms_boundary", time.Unix(math.MinInt64/1000, 0).UTC(), -1, true},
+		{"pos_overflow_int", time.Unix(math.MaxInt64/1000+10, 0).UTC(), +1, false},
+		{"neg_overflow_int", time.Unix(math.MinInt64/1000-10, 0).UTC(), -1, false},
+		{"pos_overflow_float", time.Unix(math.MaxInt64/1000+1000, 500_000_000).UTC(), +1, false},
+	}
+	for _, tc := range extremeTimes {
+		t.Run("encode_"+tc.name, func(t *testing.T) {
+			raw, err := MarshalCBOR(CBORModeAWS11, tc.ts)
+			if err != nil {
+				t.Fatalf("MarshalCBOR(AWS11, %v) err: %v", tc.ts, err)
+			}
+			var got time.Time
+			if err := UnmarshalCBOR(CBORModeAWS11, raw, &got); err != nil {
+				t.Fatalf("UnmarshalCBOR(AWS11) err: %v", err)
+			}
+			if tc.exactWant {
+				if !got.Equal(tc.ts) {
+					t.Fatalf("boundary round-trip mismatch: got %v (Unix=%d), want %v (Unix=%d)", got, got.Unix(), tc.ts, tc.ts.Unix())
+				}
+				return
+			}
+			if tc.wantSign > 0 && got.Unix() <= 0 {
+				t.Fatalf("sign flip on positive extreme timestamp: got Unix=%d, want > 0", got.Unix())
+			}
+			if tc.wantSign < 0 && got.Unix() >= 0 {
+				t.Fatalf("sign flip on negative extreme timestamp: got Unix=%d, want < 0", got.Unix())
+			}
+			diff := got.Unix() - tc.ts.Unix()
+			if diff < 0 {
+				diff = -diff
+			}
+			if diff > 2 {
+				t.Fatalf("extreme timestamp magnitude drift too large: got Unix=%d, want ~%d (diff=%d)", got.Unix(), tc.ts.Unix(), diff)
+			}
+		})
+	}
+}
+
+func TestCBORTag1DepthBombBoundedAllocation(t *testing.T) {
+	// A 6,000,000-byte 0xC1 depth bomb must fail at depth 65 with O(1) heap
+	// allocation (< 64 KiB) rather than pre-allocating len(src).
+	payload := make([]byte, 6_000_001)
+	for i := 0; i < 6_000_000; i++ {
+		payload[i] = 0xc1
+	}
+	payload[6_000_000] = 0x00
+
+	// Warm up one call so any one-time initialization does not skew measurement.
+	var dst any
+	if err := UnmarshalCBOR(CBORModeAWS11, payload, &dst); err == nil {
+		t.Fatalf("expected depth error on 6MB 0xC1 bomb")
+	}
+
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	err := UnmarshalCBOR(CBORModeAWS11, payload, &dst)
+	runtime.ReadMemStats(&after)
+	if err == nil {
+		t.Fatalf("expected depth error on 6MB 0xC1 bomb")
+	}
+	allocDelta := after.TotalAlloc - before.TotalAlloc
+	if allocDelta >= 64*1024 {
+		t.Fatalf("6MB depth bomb allocated %d bytes (>= 64 KiB cap); initial dst.Grow is unbounded", allocDelta)
+	}
 }
 
 func FuzzUnmarshalCBOR(f *testing.F) {

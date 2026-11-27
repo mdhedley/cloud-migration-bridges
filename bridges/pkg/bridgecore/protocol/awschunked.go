@@ -347,8 +347,9 @@ func (d *AWSChunkedDecoder) readChunkHeader() (int64, string, error) {
 
 	sizePart := line
 	sig := ""
+	hasSig := false
 	if semi := strings.IndexByte(line, ';'); semi >= 0 {
-		sizePart = strings.TrimSpace(line[:semi])
+		sizePart = line[:semi]
 		params := strings.Split(line[semi+1:], ";")
 		for _, param := range params {
 			param = strings.TrimSpace(param)
@@ -360,6 +361,10 @@ func (d *AWSChunkedDecoder) readChunkHeader() (int64, string, error) {
 				return 0, "", fmt.Errorf("%w: malformed chunk parameter %q", ErrInvalidAWSChunked, param)
 			}
 			if strings.EqualFold(strings.TrimSpace(k), "chunk-signature") {
+				if hasSig {
+					return 0, "", fmt.Errorf("%w: duplicate chunk-signature parameter", ErrInvalidAWSChunked)
+				}
+				hasSig = true
 				sig = strings.TrimSpace(v)
 				validSig := isValidHex(sig, 64)
 				if !validSig && d.opts.AllowECDSAChunkSignatures {
@@ -370,8 +375,6 @@ func (d *AWSChunkedDecoder) readChunkHeader() (int64, string, error) {
 				}
 			}
 		}
-	} else {
-		sizePart = strings.TrimSpace(sizePart)
 	}
 
 	if d.opts.RequireChunkSignatures && sig == "" {
@@ -516,8 +519,8 @@ func (d *AWSChunkedDecoder) Checksum(algo ChecksumAlgorithm) (string, bool) {
 	return base64.StdEncoding.EncodeToString(h.Sum(nil)), true
 }
 
-// readStrictCRLFLine reads a line terminated strictly by \r\n (rejecting bare \n)
-// and enforces a maximum byte length to prevent unbounded memory growth.
+// readStrictCRLFLine reads a line terminated strictly by \r\n (rejecting bare \n
+// and bare \r) and enforces a maximum byte length to prevent unbounded memory growth.
 func readStrictCRLFLine(br *bufio.Reader, maxLen int) (string, error) {
 	buf := make([]byte, 0, 128)
 	for {
@@ -525,11 +528,18 @@ func readStrictCRLFLine(br *bufio.Reader, maxLen int) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("%w: %v", ErrInvalidAWSChunked, err)
 		}
-		if b == '\n' {
-			if len(buf) == 0 || buf[len(buf)-1] != '\r' {
-				return "", fmt.Errorf("%w: bare LF without CR", ErrInvalidAWSChunked)
+		if b == '\r' {
+			next, err := br.ReadByte()
+			if err != nil {
+				return "", fmt.Errorf("%w: bare CR before %v", ErrInvalidAWSChunked, err)
 			}
-			return string(buf[:len(buf)-1]), nil
+			if next != '\n' {
+				return "", fmt.Errorf("%w: bare CR without LF", ErrInvalidAWSChunked)
+			}
+			return string(buf), nil
+		}
+		if b == '\n' {
+			return "", fmt.Errorf("%w: bare LF without CR", ErrInvalidAWSChunked)
 		}
 		buf = append(buf, b)
 		if len(buf) > maxLen {

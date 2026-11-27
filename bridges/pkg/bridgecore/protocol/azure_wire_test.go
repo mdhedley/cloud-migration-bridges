@@ -58,6 +58,12 @@ func TestAzureVersionValidationAndDynamicEcho(t *testing.T) {
 		if _, err := ResolveAzureVersion(req); !errors.Is(err, ErrInvalidAzureVersion) {
 			t.Errorf("ResolveAzureVersion(%q) = %v, want ErrInvalidAzureVersion", v, err)
 		}
+		if _, _, err := SetAzureCommonHeaders(make(http.Header), nil, AzureHeaderOptions{Version: v}); !errors.Is(err, ErrInvalidAzureVersion) {
+			t.Errorf("SetAzureCommonHeaders(opts.Version=%q) = %v, want ErrInvalidAzureVersion", v, err)
+		}
+	}
+	if _, _, err := SetAzureCommonHeaders(make(http.Header), nil, AzureHeaderOptions{Version: "\r\n"}); !errors.Is(err, ErrInvalidAzureVersion) {
+		t.Errorf("SetAzureCommonHeaders(opts.Version=CRLF) = %v, want ErrInvalidAzureVersion", err)
 	}
 }
 

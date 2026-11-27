@@ -334,6 +334,35 @@ func TestAWSChunkedDecoderAdversarialHardening(t *testing.T) {
 			t.Fatalf("HMAC mode accepted 144-hex ECDSA signature: err = %v, want ErrChunkSignatureRequired", err)
 		}
 	})
+
+	t.Run("chunk_size_whitespace_and_bare_cr_rejected", func(t *testing.T) {
+		sig := strings.Repeat("a", 64)
+		cases := []struct {
+			name string
+			wire string
+		}{
+			{"leading_space_size", " 5\r\nhello\r\n0\r\n\r\n"},
+			{"trailing_space_size", "5 \r\nhello\r\n0\r\n\r\n"},
+			{"leading_tab_size", "\t5\r\nhello\r\n0\r\n\r\n"},
+			{"leading_space_before_semi", fmt.Sprintf(" 5;chunk-signature=%s\r\nhello\r\n0;chunk-signature=%s\r\n\r\n", sig, sig)},
+			{"trailing_space_before_semi", fmt.Sprintf("5 ;chunk-signature=%s\r\nhello\r\n0;chunk-signature=%s\r\n\r\n", sig, sig)},
+			{"bare_cr_in_chunk_size", "5\r\r\nhello\r\n0\r\n\r\n"},
+			{"bare_cr_mid_chunk_size", "5\rx\r\nhello\r\n0\r\n\r\n"},
+			{"bare_cr_in_trailer", fmt.Sprintf("5\r\nhello\r\n0\r\nx-amz-checksum-crc32:%s\r\r\n\r\n", ChecksumCRC32Base64(payload))},
+			{"duplicate_chunk_signature", fmt.Sprintf("5;chunk-signature=%s;chunk-signature=%s\r\nhello\r\n0;chunk-signature=%s\r\n\r\n", sig, strings.Repeat("b", 64), sig)},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				dec := NewAWSChunkedDecoder(strings.NewReader(tc.wire), AWSChunkedOptions{
+					ExpectedDecodedLength: -1,
+					VerifyTrailerChecksum: true,
+				})
+				if _, err := io.ReadAll(dec); !errors.Is(err, ErrInvalidAWSChunked) {
+					t.Fatalf("%s: err = %v, want ErrInvalidAWSChunked", tc.name, err)
+				}
+			})
+		}
+	})
 }
 
 func TestAWSChunkedMultiMiBStreaming(t *testing.T) {

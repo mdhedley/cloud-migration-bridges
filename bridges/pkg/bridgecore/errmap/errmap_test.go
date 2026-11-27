@@ -348,6 +348,17 @@ func TestFormatAzureRESTHeadOnlyAndHardening(t *testing.T) {
 		t.Errorf("WriteAzureREST invalid version echoed %q, want fallback %q", got, protocol.DefaultAzureStorageVersion)
 	}
 
+	// FormatAzureREST called directly must also validate opts.Version and fall back on malformed/CRLF input.
+	for _, badVer := range []string{"2026-10-06\r\nEvil: 1", "2026-13-45", "../etc/passwd"} {
+		directWR := FormatAzureREST(&DomainError{Kind: KindNotFound}, AzureRESTOptions{
+			Flavor:  AzureFlavorStorageXML,
+			Version: badVer,
+		})
+		if got := directWR.Headers.Get("X-Ms-Version"); got != protocol.DefaultAzureStorageVersion {
+			t.Errorf("FormatAzureREST(Version=%q) set X-Ms-Version=%q, want fallback %q", badVer, got, protocol.DefaultAzureStorageVersion)
+		}
+	}
+
 	// FormatAWSJSON defensive fallback when Item contains an unmarshalable value.
 	badItemErr := &DomainError{
 		Kind:    KindConditionalCheckFailed,

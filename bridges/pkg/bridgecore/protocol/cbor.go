@@ -151,7 +151,11 @@ func rewriteCBORTag1(src []byte, toMillis bool) ([]byte, error) {
 		return src, nil
 	}
 	var dst bytes.Buffer
-	dst.Grow(len(src) + 16)
+	initCap := len(src) + 16
+	if initCap > 4096 {
+		initCap = 4096
+	}
+	dst.Grow(initCap)
 	pos := 0
 	if err := walkCBORItem(src, &pos, &dst, toMillis, 0); err != nil {
 		return nil, err
@@ -321,7 +325,13 @@ func rewriteSingleTag1(src []byte, pos *int, dst *bytes.Buffer, toMillis bool, d
 		}
 		if toMillis {
 			dst.WriteByte(0xc1)
-			writeCBORSignedInt(dst, int64(u)*1000)
+			if u <= uint64(math.MaxInt64/1000) {
+				writeCBORSignedInt(dst, int64(u)*1000)
+			} else {
+				// Preserve positive sign and magnitude as Tag 1 float64 seconds
+				// instead of overflowing int64 milliseconds.
+				writeCBORFloat64(dst, float64(u))
+			}
 			return nil
 		}
 		if u%1000 == 0 {
@@ -342,18 +352,30 @@ func rewriteSingleTag1(src []byte, pos *int, dst *bytes.Buffer, toMillis bool, d
 		if err != nil {
 			return err
 		}
-		v := -1 - int64(u)
 		if toMillis {
 			dst.WriteByte(0xc1)
-			writeCBORSignedInt(dst, v*1000)
+			if u <= uint64(math.MaxInt64) {
+				v := -1 - int64(u)
+				if v >= math.MinInt64/1000 {
+					writeCBORSignedInt(dst, v*1000)
+					return nil
+				}
+			}
+			// Preserve negative sign and magnitude as Tag 1 float64 seconds
+			// instead of overflowing int64 milliseconds.
+			writeCBORFloat64(dst, -(float64(u) + 1.0))
 			return nil
 		}
+		if u > math.MaxInt64 {
+			return errors.New("protocol: cbor tag 1 timestamp overflow")
+		}
+		v := -1 - int64(u)
 		if v%1000 == 0 {
 			dst.WriteByte(0xc1)
 			writeCBORSignedInt(dst, v/1000)
 			return nil
 		}
-		if u <= math.MaxInt64 && v >= minRFC3339Millis {
+		if v >= minRFC3339Millis {
 			writeCBORTag0Millis(dst, v)
 			return nil
 		}
@@ -369,7 +391,15 @@ func rewriteSingleTag1(src []byte, pos *int, dst *bytes.Buffer, toMillis bool, d
 				return err
 			}
 			if toMillis {
-				writeCBORSignedInt(dst, int64(math.Round(f*1000.0)))
+				ms := math.Round(f * 1000.0)
+				if !math.IsNaN(f) && !math.IsInf(f, 0) &&
+					!math.IsNaN(ms) && !math.IsInf(ms, 0) &&
+					ms >= -9223372036854775808.0 && ms < 9223372036854775808.0 {
+					writeCBORSignedInt(dst, int64(ms))
+					return nil
+				}
+				// Preserve original Tag 1 float seconds without int64 wraparound.
+				dst.Write(src[valStart:*pos])
 				return nil
 			}
 			// Decoding AWS CBOR 1.1: float64 Tag 1 is already Unix seconds.

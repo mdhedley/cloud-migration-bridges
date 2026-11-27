@@ -74,14 +74,16 @@ type AzureHeaderOptions struct {
 // (x-ms-version, x-ms-request-id, optional x-ms-client-request-id, optional
 // x-ms-error-code, optional ETag). Returns the resolved request ID and version.
 func SetAzureCommonHeaders(h http.Header, r *http.Request, opts AzureHeaderOptions) (requestID, version string, err error) {
-	version = strings.TrimSpace(opts.Version)
-	if version == "" {
+	if opts.Version == "" {
 		version, err = ResolveAzureVersion(r)
 		if err != nil {
 			return "", "", err
 		}
-	} else if err := ValidateAzureVersion(version); err != nil {
-		return "", "", err
+	} else {
+		if err := ValidateAzureVersion(opts.Version); err != nil {
+			return "", "", err
+		}
+		version = strings.TrimSpace(opts.Version)
 	}
 
 	requestID = strings.TrimSpace(opts.RequestID)
