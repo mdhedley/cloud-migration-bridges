@@ -25,6 +25,12 @@ variable "alert_email" {
   description = "Email address to receive the $10/month AWS Budget alert."
 }
 
+variable "create_kms_key" {
+  type        = bool
+  default     = false
+  description = "Whether to create a persistent $1/mo customer-managed KMS key (false respects AWS Free Tier SCPs at $0/mo)."
+}
+
 provider "aws" {
   region = var.aws_region
 }
@@ -94,22 +100,27 @@ data "aws_iam_policy_document" "vector_scoped_perms" {
     ]
   }
 
-  statement {
-    sid       = "PersistentSingleVectorKmsKey"
-    effect    = "Allow"
-    actions   = ["kms:Encrypt", "kms:Decrypt", "kms:GenerateDataKey*", "kms:DescribeKey", "kms:Sign", "kms:Verify", "kms:GetPublicKey"]
-    resources = [aws_kms_key.vector_capture.arn]
+  dynamic "statement" {
+    for_each = var.create_kms_key ? [1] : []
+    content {
+      sid       = "PersistentSingleVectorKmsKey"
+      effect    = "Allow"
+      actions   = ["kms:Encrypt", "kms:Decrypt", "kms:GenerateDataKey*", "kms:DescribeKey", "kms:Sign", "kms:Verify", "kms:GetPublicKey"]
+      resources = [aws_kms_key.vector_capture[0].arn]
+    }
   }
 }
 
 resource "aws_kms_key" "vector_capture" {
+  count                   = var.create_kms_key ? 1 : 0
   description             = "Persistent KMS key for gcp-migration-bridges weekly golden vector capture"
   deletion_window_in_days = 7
 }
 
 resource "aws_kms_alias" "vector_capture" {
+  count         = var.create_kms_key ? 1 : 0
   name          = "alias/gcp-bridge-vec-key"
-  target_key_id = aws_kms_key.vector_capture.key_id
+  target_key_id = aws_kms_key.vector_capture[0].key_id
 }
 
 resource "aws_iam_role_policy" "vector_recorder" {
@@ -140,5 +151,5 @@ output "aws_vector_role_arn" {
 }
 
 output "aws_vector_kms_key_arn" {
-  value = aws_kms_key.vector_capture.arn
+  value = var.create_kms_key ? aws_kms_key.vector_capture[0].arn : ""
 }
