@@ -13,6 +13,7 @@ module "sqs_bridge" {
 
 | Subpath | Provisions Backing GCP Resources | Supported `deployment_topology` Modes | Specification |
 |---|---|---|---|
+| [`terraform/modules/_shared`](modules/_shared/README.md) | Reusable base module: hardened sidecar specs, VPC-internal Cloud Run service, Layer 4 audit bucket/sink, WIF/KMS IAM, custom Pub/Sub Seek role | `sidecar_spec`, `cloud_run_internal`, `resources_only` | [`03-terraform-and-deployment-topologies.md`](../docs/architecture/03-terraform-and-deployment-topologies.md) |
 | `terraform/modules/aws-dynamodb` | Firestore Enterprise / Spanner / Bigtable + GSIs + TTL + Change Streams | `sidecar_spec`, `cloud_run_internal`, `resources_only` | [`01-aws-dynamodb.md`](../docs/specs/tier-1/01-aws-dynamodb.md) |
 | `terraform/modules/azure-cosmos-nosql` | Firestore Enterprise / Spanner / Bigtable + Indexes + Change Feed | `sidecar_spec`, `cloud_run_internal`, `resources_only` | [`02-azure-cosmos-nosql.md`](../docs/specs/tier-1/02-azure-cosmos-nosql.md) |
 | `terraform/modules/aws-sqs-sns` | Pub/Sub Topics, Subscriptions, DLQs, Filters (+ Cloud Tasks delay queue) | `sidecar_spec`, `cloud_run_internal`, `resources_only` | [`03-aws-sqs-sns.md`](../docs/specs/tier-1/03-aws-sqs-sns.md) |
