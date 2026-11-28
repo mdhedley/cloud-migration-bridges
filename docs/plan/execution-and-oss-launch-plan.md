@@ -89,9 +89,9 @@ flowchart LR
 
 ---
 
-## 3. Cross-Wave Track: Platform Drift & Real-World Resilience Hardening (`F31`–`F36`)
+## 3. Cross-Wave Track: Platform Drift & Real-World Resilience Hardening (`F31`–`F37`)
 
-Full architectural contracts, wire schemas, error-origin taxonomies, and semantic guard matrices are specified in **[`docs/architecture/08-platform-drift-and-production-resilience.md`](../architecture/08-platform-drift-and-production-resilience.md)**. Below are the concrete implementation workstreams, repository paths, runtime interfaces, and exit criteria integrated across **Waves 2–4** and gating **`v1.0.0` (GA)**.
+Full architectural contracts, wire schemas, error-origin taxonomies, semantic guard matrices, and differential query oracle specifications are defined in **[`docs/architecture/08-platform-drift-and-production-resilience.md`](../architecture/08-platform-drift-and-production-resilience.md)**. Below are the concrete implementation workstreams, repository paths, runtime interfaces, and exit criteria integrated across **Waves 2–4** and gating **`v1.0.0` (GA)**.
 
 ### Workstream 3.1 (`F31`) — Multi-Cloud Spec Lock & Expanded Live Golden Wire Probes (Target: Wave 2–3)
 - **Deliverables & Paths:**
@@ -153,6 +153,18 @@ Full architectural contracts, wire schemas, error-origin taxonomies, and semanti
   - **Exit-Ramp Graduation Telemetry (`bridges/pkg/bridgecore/telemetry` & `bridge-compass plan-evolution`):**
     - Export `gcp_bridge_graduation_ops_total{bridge, source_op, complexity_class}` (`trivial_1to1`, `moderate_query_or_batch`, `stateful_or_complex`) and add `--metrics-url` / `--metrics-snapshot` to `bridge-compass plan-evolution` to rank services by lowest Graduation Effort Score per QPS saved.
 - **Exit Criteria:** Hermetic `terraform test` verifies startup dependency and drain config in `terraform/modules/_shared`; all HTTP `>= 400` bridge responses assert `X-Bridge-Error-Origin`; `bridge-compass doctor` and metric-weighted `plan-evolution` pass Layer 1 & Layer 2 integration tests.
+
+### Workstream 3.7 (`F37`) — Differential Query, Expression & Filter Conformance Corpus (Target: Wave 2–3)
+- **Deliverables & Paths:**
+  - **Upstream `Apache-2.0`/`MIT` Corpus Importer (`conformance/queries/import_upstream_suites.py` & `THIRD_PARTY_NOTICES.md`):**
+    - Import and normalize query/filter vectors from pinned commits of `partiql/partiql-tests` (`Apache-2.0`), `aws/event-ruler` (`Apache-2.0`), `architect/dynalite` (`MIT`), `getmoto/moto` (`Apache-2.0`), `vercel/cosmosdb-query` (`MIT`), and `Azure/azure-sdk-for-net` / `azure-cosmos-dotnet-v3` (`MIT`)—strictly excluding `AGPL-3.0`/`SSPL`/`BSL` repositories (such as `scylladb/scylla`).
+  - **Torture Dataset & Combinatorial Synthetic Matrix (`conformance/queries/datasets/torture-seed.v1.json` & `generate_synthetic_matrix.py`):**
+    - Build the 50-record pathological fixture (`MISSING` vs `NULL` vs empty, 38-digit DynamoDB & `2^53+1` `elen.go` numeric boundaries, emoji/NFC-NFD Unicode, SQL/OData injection literals, reserved keywords, 16-level nested heterogeneous structures) and generate `>= 1,500` Function × Type and operator-precedence vectors across all 7 DSLs (`ddb-expr`, `ddb-partiql`, `cosmos-sql`, `cosmos-patch`, `table-odata`, `sns-eventbridge-pattern`, `servicebus-eventgrid-filter`).
+  - **Differential Oracle Recorder & Committed Golden Vectors (`conformance/queries/record_query_oracle.py`, `docker-compose.oracles.yml`, `conformance/vectors/queries/*.golden.json`):**
+    - Record ground-truth results and exact error/substatus codes against local `$0` upstream oracles (`amazon/dynamodb-local`, `azure-cosmos-emulator:vnext-preview`, `azurite`, `aws/event-ruler`) cross-checked via live OIDC cloud runs in `.github/workflows/weekly-golden-vectors.yml`.
+  - **4-Way Backend Pushdown Equivalence & Filter Soundness Gate (`make test-queries`):**
+    - Assert `memory == firestore == spanner == bigtable == oracle` across all data-bridge query vectors in Layer 1/2 CI, and run `go test -fuzz=FuzzFilterPushdownSoundness` proving zero false negatives in `<= 256B` GCP Pub/Sub filter compilation (`sqssns/filter.go` & `servicebus/sql_filter.go`).
+- **Exit Criteria:** `make test-queries` runs `>= 1,500` oracle-verified golden vectors green across `memory`, `firestore`, `spanner`, `bigtable`, and Stage 2 Tier-A SDKs in `.github/workflows/pr-layer1-layer2.yml` (`$0` cloud spend), with zero false negatives in `FuzzFilterPushdownSoundness`.
 
 ---
 
