@@ -540,12 +540,33 @@ func WriteAuthError(w http.ResponseWriter, r *http.Request, cls protocol.Classif
 		if de.HTTPStatus == http.StatusForbidden || de.HTTPStatus == 0 {
 			de.HTTPStatus = http.StatusBadRequest
 		}
-		if cls.Service == "dynamodb" && de.Code == "SignatureDoesNotMatch" {
+		if (cls.Service == "dynamodb" || cls.Service == "dynamodbstreams") && de.Code == "SignatureDoesNotMatch" {
 			de.Code = "InvalidSignatureException"
 		}
 		return errmap.WriteAWSJSON(w, de, errmap.AWSJSONOptions{
 			Service:   awsJSONServiceFor(cls.Service),
 			QueryMode: protocol.IsAWSQueryMode(r),
+		})
+
+	case protocol.ProtocolSmithyRPCv2CBOR, protocol.ProtocolAWSCBOR11:
+		de := ae.ToDomainError(CloudAWS)
+		if de.HTTPStatus == http.StatusForbidden || de.HTTPStatus == 0 {
+			de.HTTPStatus = http.StatusBadRequest
+		}
+		isDDB := cls.Service == "dynamodb" || cls.Service == "dynamodbstreams"
+		if isDDB && de.Code == "SignatureDoesNotMatch" {
+			de.Code = "InvalidSignatureException"
+		}
+		code := de.Code
+		if code == "" {
+			code = string(de.Kind)
+		}
+		mode := protocol.CBORModeSmithyRPCv2
+		if cls.Protocol == protocol.ProtocolAWSCBOR11 {
+			mode = protocol.CBORModeAWS11
+		}
+		return protocol.WriteCBORError(w, mode, de.HTTPStatus, code, de.Message, protocol.CBORResponseOptions{
+			IncludeCRC32: isDDB,
 		})
 
 	case protocol.ProtocolAzureREST:
@@ -585,7 +606,7 @@ func WriteAuthError(w http.ResponseWriter, r *http.Request, cls protocol.Classif
 
 func awsJSONServiceFor(svc string) errmap.AWSJSONService {
 	switch svc {
-	case "dynamodb":
+	case "dynamodb", "dynamodbstreams":
 		return errmap.AWSJSONDynamoDB
 	case "sqs":
 		return errmap.AWSJSONSQS

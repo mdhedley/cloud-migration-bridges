@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/codec"
@@ -428,8 +430,9 @@ func (p *Pipeline) servePipeline(w http.ResponseWriter, r *http.Request) {
 	// Wire Framing Guard:
 	// - DynamoDB JSON 1.0: ensure X-Amz-Crc32 is present (buffered only for DynamoDB JSON 1.0).
 	// - Azure REST: ensure X-Ms-Version (validated echo) and X-Ms-Request-Id are present without buffering streaming downloads!
-	if cls.Protocol == protocol.ProtocolAWSJSON10 && cls.Service == "dynamodb" {
-		ddbBuf = newDynamoFramingWriter(scw)
+	isDynamo := cls.Service == "dynamodb" || cls.Service == "dynamodbstreams"
+	if isDynamo && (cls.Protocol == protocol.ProtocolAWSJSON10 || cls.Protocol == protocol.ProtocolSmithyRPCv2CBOR) {
+		ddbBuf = newDynamoFramingWriter(scw, cls.Protocol == protocol.ProtocolSmithyRPCv2CBOR)
 		framingW = ddbBuf
 	} else if cls.Protocol == protocol.ProtocolAzureREST {
 		ver, _ := protocol.ResolveAzureVersion(r)
@@ -681,34 +684,49 @@ func WriteWireError(w http.ResponseWriter, r *http.Request, cls protocol.Classif
 		return errmap.WriteAzureREST(w, r, err, errmap.AzureRESTOptions{Flavor: flavor})
 
 	case protocol.ProtocolSmithyRPCv2CBOR, protocol.ProtocolAWSCBOR11:
-		de := errmap.FromError(err)
+		de := errmap.NormalizeDomainError(err)
 		status := de.HTTPStatus
+		code := de.Code
+		if cls.Service == "dynamodb" || cls.Service == "dynamodbstreams" {
+			mapped := errmap.FormatAWSJSON(de, errmap.AWSJSONOptions{
+				Service: errmap.AWSJSONDynamoDB,
+			})
+			if status == 0 {
+				status = mapped.StatusCode
+			}
+		}
 		if status == 0 {
 			status = http.StatusBadRequest
 		}
-		code := de.Code
 		if code == "" {
-			code = string(de.Kind)
+			if cls.Service == "dynamodb" || cls.Service == "dynamodbstreams" {
+				code = errmap.DynamoDBErrorCode(de.Kind)
+			} else {
+				code = string(de.Kind)
+			}
 		}
 		mode := protocol.CBORModeSmithyRPCv2
 		if cls.Protocol == protocol.ProtocolAWSCBOR11 {
 			mode = protocol.CBORModeAWS11
 		}
-		body, merr := protocol.MarshalCBOR(mode, map[string]any{
+		payload := map[string]any{
 			"__type":  code,
-			"message": de.Message,
-		})
-		if merr != nil {
-			return merr
+			"message": errmap.SanitizeWireMessage(de.Message),
 		}
-		w.Header().Set("Content-Type", mode.ContentType())
-		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
-		w.WriteHeader(status)
-		_, werr := w.Write(body)
-		return werr
+		if len(de.CancellationReasons) > 0 {
+			payload["CancellationReasons"] = de.CancellationReasons
+		}
+		if len(de.Item) > 0 {
+			payload["Item"] = de.Item
+		}
+		isDDB := cls.Service == "dynamodb" || cls.Service == "dynamodbstreams"
+		return protocol.WriteCBORResponseWithOptions(w, mode, status, payload, protocol.CBORResponseOptions{
+			IncludeCRC32: isDDB,
+			RequestID:    de.RequestID,
+		})
 
 	default:
-		de := errmap.FromError(err)
+		de := errmap.NormalizeDomainError(err)
 		status := de.HTTPStatus
 		if status == 0 {
 			switch de.Kind {
@@ -728,13 +746,13 @@ func WriteWireError(w http.ResponseWriter, r *http.Request, cls protocol.Classif
 		if code == "" {
 			code = string(de.Kind)
 		}
-		return protocol.WriteAWSJSONError(w, status, code, de.Message, protocol.AWSJSONResponseOptions{Version: "1.1"})
+		return protocol.WriteAWSJSONError(w, status, code, errmap.SanitizeWireMessage(de.Message), protocol.AWSJSONResponseOptions{Version: "1.1"})
 	}
 }
 
 func awsJSONServiceFromName(svc string) errmap.AWSJSONService {
 	switch svc {
-	case "dynamodb":
+	case "dynamodb", "dynamodbstreams":
 		return errmap.AWSJSONDynamoDB
 	case "sqs":
 		return errmap.AWSJSONSQS
@@ -901,21 +919,23 @@ func (w *statusCapturingWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }
 
-// dynamoFramingWriter buffers DynamoDB AWS JSON 1.0 responses ONLY to guarantee
-// X-Amz-Crc32 is stamped even if a handler forgot to call protocol.WriteAWSJSONResponse.
+// dynamoFramingWriter buffers DynamoDB JSON 1.0 and Smithy rpc-v2-cbor responses
+// to guarantee X-Amz-Crc32, X-Amzn-RequestId, and Smithy-Protocol are stamped.
 type dynamoFramingWriter struct {
 	dst         http.ResponseWriter
 	header      http.Header
 	buf         bytes.Buffer
 	status      int
 	wroteHeader bool
+	smithyCBOR  bool
 }
 
-func newDynamoFramingWriter(dst http.ResponseWriter) *dynamoFramingWriter {
+func newDynamoFramingWriter(dst http.ResponseWriter, smithyCBOR bool) *dynamoFramingWriter {
 	return &dynamoFramingWriter{
-		dst:    dst,
-		header: make(http.Header),
-		status: http.StatusOK,
+		dst:        dst,
+		header:     make(http.Header),
+		status:     http.StatusOK,
+		smithyCBOR: smithyCBOR,
 	}
 }
 
@@ -943,6 +963,17 @@ func (w *dynamoFramingWriter) flush(headOnly bool) {
 		dst[k] = cp
 	}
 	body := w.buf.Bytes()
+	if w.smithyCBOR {
+		if dst.Get("Smithy-Protocol") == "" {
+			dst.Set("Smithy-Protocol", protocol.SmithyProtocolRPCv2CBOR)
+		}
+		if dst.Get("Content-Type") == "" {
+			dst.Set("Content-Type", protocol.ContentTypeCBOR)
+		}
+	}
+	if dst.Get("X-Amzn-RequestId") == "" {
+		dst.Set("X-Amzn-RequestId", uuid.NewString())
+	}
 	if dst.Get("X-Amz-Crc32") == "" {
 		dst.Set("X-Amz-Crc32", protocol.FormatAWSCrc32Header(protocol.CRC32IEEE(body)))
 	}

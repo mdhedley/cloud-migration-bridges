@@ -186,6 +186,11 @@ func WriteAWSJSON(w http.ResponseWriter, err error, opts AWSJSONOptions) error {
 	return FormatAWSJSON(err, opts).WriteTo(w, false)
 }
 
+// DynamoDBErrorCode returns the canonical DynamoDB wire exception name for kind.
+func DynamoDBErrorCode(kind ErrorKind) string {
+	return mapAWSJSONServiceError(AWSJSONDynamoDB, kind).code
+}
+
 func mapAWSJSONServiceError(svc AWSJSONService, kind ErrorKind) awsJSONMapping {
 	switch svc {
 	case AWSJSONDynamoDB:

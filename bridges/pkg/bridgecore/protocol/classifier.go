@@ -147,7 +147,8 @@ func Classify(r *http.Request) (Classification, error) {
 		svc, op := parseSmithyRPCPath(r.URL.Path)
 		return Classification{
 			Protocol:           ProtocolSmithyRPCv2CBOR,
-			Service:            svc,
+			Service:            serviceFromTargetPrefix(svc),
+			TargetPrefix:       svc,
 			Operation:          op,
 			ExpectsEventStream: expectsEventStream || isEventStreamOp(op),
 			ContentType:        mediaType,
@@ -414,7 +415,9 @@ func detectAzureSurface(r *http.Request, mediaType string) string {
 	switch {
 	case hasHeaderPrefix(r.Header, "X-Ms-Documentdb-") ||
 		isCosmosAuthHeader(r.Header.Get("Authorization")) ||
-		strings.HasPrefix(path, "/dbs"):
+		strings.HasPrefix(path, "/dbs") ||
+		path == "/addresses" ||
+		(path == "/" && q.Get("comp") == "" && q.Get("restype") == "" && !hasHeaderPrefix(r.Header, "X-Ms-Blob-")):
 		return "cosmos"
 	case r.Header.Get("aeg-sas-key") != "" || r.Header.Get("aeg-sas-token") != "" ||
 		strings.Contains(path, "/topics/") && strings.Contains(path, ":receive"):
@@ -422,7 +425,11 @@ func detectAzureSurface(r *http.Request, mediaType string) string {
 	case strings.Contains(r.Header.Get("Accept"), "odata=") ||
 		strings.Contains(r.Header.Get("Content-Type"), "odata=") ||
 		r.Header.Get("DataServiceVersion") != "" ||
-		path == "/tables" || strings.HasPrefix(path, "/tables("):
+		path == "/tables" || strings.HasPrefix(path, "/tables(") ||
+		strings.HasSuffix(path, "/$batch") ||
+		strings.Contains(mediaType, "multipart/mixed") ||
+		strings.HasSuffix(path, "()") ||
+		isTableEntityPath(path):
 		return "table"
 	case strings.HasPrefix(path, "/secrets") || strings.HasPrefix(path, "/keys") || strings.HasPrefix(path, "/certificates"):
 		return "keyvault"
@@ -437,6 +444,12 @@ func detectAzureSurface(r *http.Request, mediaType string) string {
 	default:
 		return "blob"
 	}
+}
+
+func isTableEntityPath(path string) bool {
+	return strings.Contains(path, "(") &&
+		strings.HasSuffix(path, ")") &&
+		(strings.Contains(path, "partitionkey=") || strings.Contains(path, "rowkey="))
 }
 
 func classifyAWSS3(r *http.Request, mediaType string) (Classification, bool) {

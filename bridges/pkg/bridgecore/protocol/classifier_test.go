@@ -60,7 +60,7 @@ func TestClassifyAll11Tiers(t *testing.T) {
 				return r
 			},
 			wantProto:   ProtocolSmithyRPCv2CBOR,
-			wantService: "DynamoDB_20120810",
+			wantService: "dynamodb",
 			wantOp:      "GetItem",
 		},
 		{
@@ -71,7 +71,7 @@ func TestClassifyAll11Tiers(t *testing.T) {
 				return r
 			},
 			wantProto:   ProtocolSmithyRPCv2CBOR,
-			wantService: "CloudWatch",
+			wantService: "cloudwatch",
 			wantOp:      "PutMetricData",
 		},
 		{
@@ -528,4 +528,34 @@ func TestClassifyAWSQueryConflictingActionAndVersion(t *testing.T) {
 			t.Fatalf("GetBody() = %q, want %q", string(got2), rawBody)
 		}
 	})
+}
+
+func TestDetectAzureSurfaceCosmosAndTable(t *testing.T) {
+	cases := []struct {
+		name        string
+		method      string
+		url         string
+		contentType string
+		wantSurface string
+	}{
+		{"cosmos_root_get", http.MethodGet, "http://localhost/", "application/json", "cosmos"},
+		{"cosmos_addresses", http.MethodPost, "http://localhost/addresses", "application/json", "cosmos"},
+		{"table_batch", http.MethodPost, "http://localhost/$batch", "multipart/mixed; boundary=batch_1", "table"},
+		{"table_query_parens", http.MethodGet, "http://localhost/vectable()", "application/json", "table"},
+		{"table_entity_pk_rk", http.MethodPatch, "http://localhost/vectable(PartitionKey='pk1',RowKey='rk1')", "application/json", "table"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.url, nil)
+			req.Header.Set("x-ms-version", "2020-07-15")
+			req.Header.Set("Content-Type", tc.contentType)
+			got, err := Classify(req)
+			if err != nil {
+				t.Fatalf("Classify() err = %v", err)
+			}
+			if got.Protocol != ProtocolAzureREST || got.AzureSurface != tc.wantSurface {
+				t.Errorf("Classify() = (%s, %q), want (%s, %q)", got.Protocol, got.AzureSurface, ProtocolAzureREST, tc.wantSurface)
+			}
+		})
+	}
 }

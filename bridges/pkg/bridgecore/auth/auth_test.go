@@ -1729,3 +1729,66 @@ func TestSTSBrokerDirectConflictAndPassthroughActorDefense(t *testing.T) {
 		t.Fatalf("direct STS ARWI forged actor: code=%d err=%v body=%s", arwiRec.Code, err, arwiRec.Body.String())
 	}
 }
+
+func TestJWKSVerifierOptInTestHMACSecret(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	secret := []byte("e2e-test-hmac-secret")
+
+	v, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
+		AllowedIssuers:   []string{"https://issuer.e2e.local"},
+		AllowedAudiences: []string{"gcp-migration-bridges"},
+		TestHMACSecret:   secret,
+		TestHMACKeyID:    "e2e-test-key",
+		Clock:            func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewJWKSVerifier(TestHMACSecret): %v", err)
+	}
+	defer v.Close()
+
+	signHS := func(alg, kid string, sec []byte, claims map[string]any) string {
+		hb, _ := json.Marshal(map[string]any{"alg": alg, "typ": "JWT", "kid": kid})
+		pb, _ := json.Marshal(claims)
+		si := base64.RawURLEncoding.EncodeToString(hb) + "." + base64.RawURLEncoding.EncodeToString(pb)
+		if alg == "none" {
+			return si + ".c2ln"
+		}
+		mac := hmac.New(sha256.New, sec)
+		_, _ = mac.Write([]byte(si))
+		return si + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	}
+
+	validClaims := map[string]any{
+		"sub":   "alice@corp.com",
+		"email": "alice@corp.com",
+		"iss":   "https://issuer.e2e.local",
+		"aud":   "gcp-migration-bridges",
+		"exp":   now.Add(time.Hour).Unix(),
+	}
+
+	got, err := v.Verify(context.Background(), signHS("HS256", "e2e-test-key", secret, validClaims))
+	if err != nil || got.PrimarySubject() != "alice@corp.com" {
+		t.Fatalf("Verify valid HS256: got=%+v err=%v", got, err)
+	}
+	if _, err := v.Verify(context.Background(), signHS("HS256", "e2e-test-key", []byte("wrong-secret"), validClaims)); !errors.Is(err, auth.ErrSignatureDoesNotMatch) {
+		t.Errorf("wrong secret err = %v, want ErrSignatureDoesNotMatch", err)
+	}
+	if _, err := v.Verify(context.Background(), signHS("HS256", "wrong-kid", secret, validClaims)); !errors.Is(err, auth.ErrUnknownKeyID) {
+		t.Errorf("wrong kid err = %v, want ErrUnknownKeyID", err)
+	}
+	if _, err := v.Verify(context.Background(), signHS("none", "e2e-test-key", secret, validClaims)); !errors.Is(err, auth.ErrUnsupportedAlgorithm) {
+		t.Errorf("alg=none err = %v, want ErrUnsupportedAlgorithm", err)
+	}
+	expClaims := map[string]any{
+		"sub": "alice@corp.com",
+		"iss": "https://issuer.e2e.local",
+		"aud": "gcp-migration-bridges",
+		"exp": now.Add(-time.Minute).Unix(),
+	}
+	if _, err := v.Verify(context.Background(), signHS("HS256", "e2e-test-key", secret, expClaims)); !errors.Is(err, auth.ErrExpiredToken) {
+		t.Errorf("expired HS256 err = %v, want ErrExpiredToken", err)
+	}
+	if _, err := v.Verify(context.Background(), signHS("RS256", "unknown-rsa-kid", secret, validClaims)); !errors.Is(err, auth.ErrUnknownKeyID) {
+		t.Errorf("RS256 without JWKS err = %v, want ErrUnknownKeyID", err)
+	}
+}

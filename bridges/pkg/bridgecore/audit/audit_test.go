@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -475,5 +476,80 @@ func TestEmitCPGuardDenyActorVerifiedWithAccessKeyID(t *testing.T) {
 	recs := sink.Records()
 	if len(recs) != 1 || !recs[0].ActorVerified || recs[0].Decision != audit.DecisionDeny {
 		t.Fatalf("unexpected CPGuard DENY record: %+v", recs)
+	}
+}
+
+func TestHTTPPostSinkForwardsRecordAndHeaders(t *testing.T) {
+	var (
+		gotPath     string
+		gotReason   string
+		gotTrace    string
+		gotCEActor  string
+		gotGCSActor string
+		gotBody     audit.Record
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotReason = r.Header.Get("X-Goog-Request-Reason")
+		gotTrace = r.Header.Get("traceparent")
+		gotCEActor = r.Header.Get("ce-actorsubject")
+		gotGCSActor = r.Header.Get("x-goog-custom-audit-actor")
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	sink, err := audit.NewHTTPPostSink(srv.URL)
+	if err != nil {
+		t.Fatalf("NewHTTPPostSink: %v", err)
+	}
+	emitter, err := audit.NewEmitter(audit.Config{
+		Profile: audit.ProfileMutationsAndDenials,
+		Sink:    sink,
+	})
+	if err != nil {
+		t.Fatalf("NewEmitter: %v", err)
+	}
+
+	tid := "4bf92f3577b34da6a3ce929d0e0e4736"
+	attr := audit.BuildAttribution(context.Background(), audit.AttributionInput{
+		Actor:    "alice@corp.com",
+		SourceOp: "dynamodb.PutItem",
+		TraceID:  tid,
+	})
+	ctx := attr.InjectContext(context.Background())
+
+	emitted, err := emitter.EmitAllow(ctx, audit.Record{
+		Category:      audit.CategoryDataWrite,
+		AuthMode:      "FEDERATED_PRINCIPAL",
+		ActorVerified: true,
+		TraceID:       tid,
+		SourcePrincipal: audit.SourcePrincipal{
+			Cloud:            "aws",
+			FederatedSubject: "alice@corp.com",
+		},
+		SourceOperation: audit.SourceOperation{
+			Service: "dynamodb",
+			Action:  "PutItem",
+			RawKey:  "pk#sk",
+		},
+	})
+	if err != nil || !emitted {
+		t.Fatalf("EmitAllow: emitted=%v err=%v", emitted, err)
+	}
+	if gotPath != "/_debug/audit-logs" {
+		t.Errorf("path = %q, want /_debug/audit-logs", gotPath)
+	}
+	if !strings.Contains(gotReason, "actor=alice@corp.com") || !strings.Contains(gotReason, "trace="+tid) {
+		t.Errorf("X-Goog-Request-Reason = %q", gotReason)
+	}
+	if !strings.Contains(gotTrace, tid) {
+		t.Errorf("traceparent = %q, want trace %q", gotTrace, tid)
+	}
+	if gotCEActor != "alice@corp.com" || gotGCSActor != "alice@corp.com" {
+		t.Errorf("L3 headers ce=%q gcs=%q", gotCEActor, gotGCSActor)
+	}
+	if gotBody.SchemaVersion != audit.SchemaVersionV1 || gotBody.SourceOperation.RawKey != "" || !strings.HasPrefix(gotBody.SourceOperation.KeyHash, "sha256:") {
+		t.Errorf("unexpected posted record: %+v", gotBody)
 	}
 }
