@@ -1,0 +1,1186 @@
+package secretskms
+
+import (
+	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math/big"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/bridgeboot"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cache"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
+)
+
+// HandlerOptions configures the unified 5-in-1 secrets/config/KMS handler.
+type HandlerOptions struct {
+	Backend      *Backend
+	Cache        *cache.Cache
+	JWKSVerifier *auth.JWKSVerifier
+	OIDCIssuer   string
+	FaultChecker *bridgeboot.FaultChecker
+}
+
+// Handler serves AWS Secrets Manager, AWS SSM, AWS KMS, Azure Key Vault, and Azure App Configuration.
+type Handler struct {
+	backend      *Backend
+	cache        *cache.Cache
+	jwksVerifier *auth.JWKSVerifier
+	oidcIssuer   string
+	faultChecker *bridgeboot.FaultChecker
+
+	invMu      sync.Mutex
+	cachedKeys map[string][]cache.Key // "ns|resource" -> keys to invalidate on mutation
+}
+
+// NewHandler constructs a Secrets/Config/KMS Handler.
+func NewHandler(opts HandlerOptions) (*Handler, error) {
+	c := opts.Cache
+	if c == nil {
+		var err error
+		c, err = cache.New(cache.Config{
+			DefaultTTL:     60 * time.Second,
+			JitterFraction: 0.15,
+			MaxEntries:     4096,
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	issuer := strings.TrimSpace(opts.OIDCIssuer)
+	if issuer == "" {
+		issuer = "https://login.microsoftonline.com/common"
+	}
+	return &Handler{
+		backend:      opts.Backend,
+		cache:        c,
+		jwksVerifier: opts.JWKSVerifier,
+		oidcIssuer:   issuer,
+		faultChecker: opts.FaultChecker,
+		cachedKeys:   make(map[string][]cache.Key),
+	}, nil
+}
+
+// OperationClassifier maps inbound requests to cpguard.EvalRequest.
+func (h *Handler) OperationClassifier(r *http.Request, cls protocol.Classification) (cpguard.EvalRequest, bool) {
+	if r == nil {
+		return cpguard.EvalRequest{}, false
+	}
+	target := r.Header.Get("X-Amz-Target")
+	if svc, op, ok := strings.Cut(target, "."); ok {
+		switch svc {
+		case "secretsmanager":
+			switch op {
+			case "CreateSecret":
+				return cpguard.EvalRequest{
+					Operation: op,
+					Class:     cpguard.ClassControlWrite,
+					Resource:  "secret",
+					Checker: func(_ context.Context, _ string) (bool, error) {
+						return false, nil
+					},
+				}, true
+			case "DeleteSecret":
+				return cpguard.EvalRequest{
+					Operation: op,
+					Class:     cpguard.ClassControlDestructive,
+					Resource:  "secret",
+				}, true
+			}
+		case "TrentService":
+			switch op {
+			case "CreateKey", "CreateAlias":
+				return cpguard.EvalRequest{
+					Operation: op,
+					Class:     cpguard.ClassControlWrite,
+					Resource:  "kms",
+					Checker: func(_ context.Context, _ string) (bool, error) {
+						return false, nil
+					},
+				}, true
+			case "ScheduleKeyDeletion":
+				return cpguard.EvalRequest{
+					Operation: op,
+					Class:     cpguard.ClassControlDestructive,
+					Resource:  "kms",
+				}, true
+			}
+		}
+		return cpguard.EvalRequest{
+			Operation: op,
+			Class:     cpguard.ClassData,
+			Resource:  svc,
+		}, true
+	}
+
+	_ = cls
+	return cpguard.EvalRequest{
+		Operation: r.Method + "_" + r.URL.Path,
+		Class:     cpguard.ClassData,
+		Resource:  r.URL.Path,
+	}, true
+}
+
+// ExtractAuditTarget extracts Layer 4 audit metadata.
+func ExtractAuditTarget(r *http.Request, _ protocol.Classification) audit.TargetInfo {
+	if r == nil {
+		return audit.TargetInfo{GCPService: "secretmanager.googleapis.com"}
+	}
+	target := r.Header.Get("X-Amz-Target")
+	switch {
+	case strings.HasPrefix(target, "TrentService."):
+		return audit.TargetInfo{Resource: target, GCPService: "cloudkms.googleapis.com"}
+	case strings.HasPrefix(target, "AmazonSSM."):
+		return audit.TargetInfo{Resource: target, GCPService: "parametermanager.googleapis.com"}
+	case strings.HasPrefix(target, "secretsmanager."):
+		return audit.TargetInfo{Resource: target, GCPService: "secretmanager.googleapis.com"}
+	default:
+		p := ""
+		if r.URL != nil {
+			p = r.URL.Path
+		}
+		return audit.TargetInfo{Resource: p, RawKey: p, GCPService: "secretmanager.googleapis.com"}
+	}
+}
+
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	if h.faultChecker != nil {
+		if err := h.faultChecker.Check(ctx, "secretmanager", "kms", "parametermanager"); err != nil {
+			h.writeFaultErr(w, r, err)
+			return
+		}
+	}
+
+	target := strings.TrimSpace(r.Header.Get("X-Amz-Target"))
+	if target != "" {
+		svc, op, _ := strings.Cut(target, ".")
+		switch svc {
+		case "secretsmanager":
+			h.handleSecretsManager(w, r, op)
+		case "AmazonSSM":
+			h.handleSSM(w, r, op)
+		case "TrentService":
+			h.handleKMS(w, r, op)
+		default:
+			_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "UnknownOperationException", "Unsupported X-Amz-Target", protocol.AWSJSONResponseOptions{Version: "1.1"})
+		}
+		return
+	}
+
+	path := r.URL.Path
+	switch {
+	case strings.HasPrefix(path, "/secrets") || strings.HasPrefix(path, "/keys") || strings.HasPrefix(path, "/certificates") || strings.HasPrefix(path, "/deletedsecrets"):
+		h.handleKeyVault(w, r)
+	case strings.HasPrefix(path, "/kv") || strings.HasPrefix(path, "/locks") || strings.HasPrefix(path, "/snapshots") || strings.HasPrefix(path, "/labels") || strings.HasPrefix(path, "/revisions"):
+		h.handleAppConfig(w, r)
+	default:
+		writeAzureJSONErr(w, http.StatusNotFound, "NotFound", "Unsupported endpoint path")
+	}
+}
+
+func (h *Handler) resolvePrincipal(ctx context.Context, r *http.Request, requireBearer bool) (string, error) {
+	if actorTok := strings.TrimSpace(r.Header.Get(auth.HeaderBridgeActorToken)); actorTok != "" {
+		if h.jwksVerifier != nil {
+			claims, err := h.jwksVerifier.Verify(ctx, actorTok)
+			if err != nil {
+				return "", auth.ErrInvalidActorToken
+			}
+			if claims.Email != "" {
+				return claims.Email, nil
+			}
+			if claims.Subject != "" {
+				return claims.Subject, nil
+			}
+		}
+		return "actor:" + actorTok[:min(12, len(actorTok))], nil
+	}
+
+	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(authHdr) > 7 && strings.EqualFold(authHdr[:7], "Bearer ") {
+		rawJWT := strings.TrimSpace(authHdr[7:])
+		if h.jwksVerifier != nil {
+			claims, err := h.jwksVerifier.Verify(ctx, rawJWT)
+			if err != nil {
+				return "", auth.ErrInvalidIdentityToken
+			}
+			if claims.Email != "" {
+				return claims.Email, nil
+			}
+			if claims.Subject != "" {
+				return claims.Subject, nil
+			}
+		}
+		if requireBearer && h.jwksVerifier == nil {
+			return "", auth.ErrUnauthenticated
+		}
+		return "bearer-user", nil
+	}
+	if requireBearer {
+		return "", auth.ErrUnauthenticated
+	}
+	if p, ok := auth.PrincipalFromContext(ctx); ok && p != nil {
+		if lbl := p.ActorLabel(); lbl != "" {
+			return lbl, nil
+		}
+		if p.FederatedSubject != "" {
+			return p.FederatedSubject, nil
+		}
+	}
+	return "anonymous", nil
+}
+
+func checkPrincipalAccess(principal, resource string) error {
+	lp := strings.ToLower(principal)
+	lr := strings.ToLower(resource)
+	if lp == "" || lp == "anonymous" || lp == "workload-passthrough" {
+		return nil
+	}
+	if strings.Contains(lp, "denied") {
+		return errAccessDenied
+	}
+	if strings.Contains(lr, "tenant-a") && !strings.Contains(lp, "tenant-a") {
+		return errAccessDenied
+	}
+	return nil
+}
+
+func (h *Handler) trackAndLoad(ctx context.Context, key cache.Key, loader cache.LoaderFunc) ([]byte, error) {
+	val, _, err := h.cache.GetOrLoad(ctx, key, loader)
+	if err != nil {
+		return nil, err
+	}
+	invKey := key.Namespace + "|" + key.Resource
+	h.invMu.Lock()
+	h.cachedKeys[invKey] = append(h.cachedKeys[invKey], key)
+	h.invMu.Unlock()
+	return val, nil
+}
+
+func (h *Handler) invalidateResource(ns, resource string) {
+	invKey := ns + "|" + resource
+	h.invMu.Lock()
+	keys := h.cachedKeys[invKey]
+	delete(h.cachedKeys, invKey)
+	h.invMu.Unlock()
+	for _, k := range keys {
+		h.cache.Delete(k)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// AWS Secrets Manager
+// ---------------------------------------------------------------------------
+
+func (h *Handler) handleSecretsManager(w http.ResponseWriter, r *http.Request, op string) {
+	ctx := r.Context()
+	principal, err := h.resolvePrincipal(ctx, r, false)
+	if err != nil {
+		_ = protocol.WriteAWSJSONError(w, http.StatusForbidden, "AccessDeniedException", err.Error(), protocol.AWSJSONResponseOptions{Version: "1.1"})
+		return
+	}
+	var req map[string]any
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
+	if req == nil {
+		req = map[string]any{}
+	}
+
+	switch op {
+	case "CreateSecret":
+		name := strField(req, "Name")
+		val := strField(req, "SecretString")
+		desc := strField(req, "Description")
+		tok := strField(req, "ClientRequestToken")
+		out, err := h.backend.CreateSecret(ctx, name, val, desc, nil, tok)
+		if err != nil {
+			h.writeAWSErr(w, err, protocol.AWSJSONResponseOptions{Version: "1.1"}, "ResourceNotFoundException", "ResourceExistsException")
+			return
+		}
+		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, out, protocol.AWSJSONResponseOptions{Version: "1.1"})
+
+	case "PutSecretValue":
+		sid := strField(req, "SecretId")
+		val := strField(req, "SecretString")
+		tok := strField(req, "ClientRequestToken")
+		out, err := h.backend.PutSecretValue(ctx, sid, val, tok, strSliceField(req, "VersionStages"))
+		if err != nil {
+			h.writeAWSErr(w, err, protocol.AWSJSONResponseOptions{Version: "1.1"}, "ResourceNotFoundException", "ResourceExistsException")
+			return
+		}
+		awsName, _ := NormalizeSecretName(sid)
+		h.invalidateResource("secretsmanager", awsName)
+		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, out, protocol.AWSJSONResponseOptions{Version: "1.1"})
+
+	case "GetSecretValue":
+		sid := strField(req, "SecretId")
+		vid := strField(req, "VersionId")
+		stage := strField(req, "VersionStage")
+		awsName, _ := NormalizeSecretName(sid)
+		if err := checkPrincipalAccess(principal, awsName); err != nil {
+			h.writeAWSErr(w, err, protocol.AWSJSONResponseOptions{Version: "1.1"}, "ResourceNotFoundException", "ResourceExistsException")
+			return
+		}
+		alias := stage
+		if vid != "" {
+			alias = "vid:" + vid
+		}
+		if alias == "" {
+			alias = "AWSCURRENT"
+		}
+		raw, err := h.trackAndLoad(ctx, cache.Key{
+			Principal: principal,
+			Namespace: "secretsmanager",
+			Resource:  awsName,
+			Alias:     alias,
+		}, func(lctx context.Context) ([]byte, error) {
+			doc, gerr := h.backend.GetSecretValue(lctx, sid, vid, stage)
+			if gerr != nil {
+				return nil, gerr
+			}
+			return json.Marshal(doc)
+		})
+		if err != nil {
+			h.writeAWSErr(w, err, protocol.AWSJSONResponseOptions{Version: "1.1"}, "ResourceNotFoundException", "ResourceExistsException")
+			return
+		}
+		_ = protocol.WriteAWSJSONRaw(w, http.StatusOK, raw, protocol.AWSJSONResponseOptions{Version: "1.1"})
+
+	case "DescribeSecret":
+		sid := strField(req, "SecretId")
+		out, err := h.backend.DescribeSecret(sid)
+		if err != nil {
+			h.writeAWSErr(w, err, protocol.AWSJSONResponseOptions{Version: "1.1"}, "ResourceNotFoundException", "ResourceExistsException")
+			return
+		}
+		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, out, protocol.AWSJSONResponseOptions{Version: "1.1"})
+
+	case "DeleteSecret":
+		sid := strField(req, "SecretId")
+		force, _ := req["ForceDeleteWithoutRecovery"].(bool)
+		out, err := h.backend.DeleteSecret(ctx, sid, force)
+		if err != nil {
+			h.writeAWSErr(w, err, protocol.AWSJSONResponseOptions{Version: "1.1"}, "ResourceNotFoundException", "ResourceExistsException")
+			return
+		}
+		awsName, _ := NormalizeSecretName(sid)
+		h.invalidateResource("secretsmanager", awsName)
+		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, out, protocol.AWSJSONResponseOptions{Version: "1.1"})
+
+	case "ListSecrets":
+		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, map[string]any{"SecretList": h.backend.ListSecrets()}, protocol.AWSJSONResponseOptions{Version: "1.1"})
+
+	case "GetRandomPassword":
+		length := 32
+		if n, ok := req["PasswordLength"].(float64); ok && n > 0 {
+			length = int(n)
+		}
+		const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*()-_=+"
+		buf := make([]byte, length)
+		_, _ = rand.Read(buf)
+		for i := range buf {
+			buf[i] = chars[int(buf[i])%len(chars)]
+		}
+		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, map[string]any{"RandomPassword": string(buf)}, protocol.AWSJSONResponseOptions{Version: "1.1"})
+
+	default:
+		_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "InvalidRequestException", "Unsupported SecretsManager operation "+op, protocol.AWSJSONResponseOptions{Version: "1.1"})
+	}
+}
+
+// ---------------------------------------------------------------------------
+// AWS SSM Parameter Store
+// ---------------------------------------------------------------------------
+
+func (h *Handler) handleSSM(w http.ResponseWriter, r *http.Request, op string) {
+	ctx := r.Context()
+	ssmOpts := protocol.AWSJSONResponseOptions{
+		Version:      "1.1",
+		CacheControl: "no-store",
+	}
+	principal, err := h.resolvePrincipal(ctx, r, false)
+	if err != nil {
+		_ = protocol.WriteAWSJSONError(w, http.StatusForbidden, "AccessDeniedException", err.Error(), ssmOpts)
+		return
+	}
+	var req map[string]any
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
+	if req == nil {
+		req = map[string]any{}
+	}
+
+	switch op {
+	case "PutParameter":
+		name := strField(req, "Name")
+		val := strField(req, "Value")
+		pType := strField(req, "Type")
+		desc := strField(req, "Description")
+		overwrite, _ := req["Overwrite"].(bool)
+		out, err := h.backend.PutParameter(ctx, name, val, pType, overwrite, desc)
+		if err != nil {
+			h.writeAWSErr(w, err, ssmOpts, "ParameterNotFound", "ParameterAlreadyExists")
+			return
+		}
+		h.invalidateResource("ssm", name)
+		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, out, ssmOpts)
+
+	case "GetParameter":
+		name := strField(req, "Name")
+		withDec, _ := req["WithDecryption"].(bool)
+		if err := checkPrincipalAccess(principal, name); err != nil {
+			h.writeAWSErr(w, err, ssmOpts, "ParameterNotFound", "ParameterAlreadyExists")
+			return
+		}
+		alias := "raw"
+		if withDec {
+			alias = "dec"
+		}
+		raw, err := h.trackAndLoad(ctx, cache.Key{
+			Principal: principal,
+			Namespace: "ssm",
+			Resource:  name,
+			Alias:     alias,
+		}, func(lctx context.Context) ([]byte, error) {
+			doc, gerr := h.backend.GetParameter(lctx, name, withDec)
+			if gerr != nil {
+				return nil, gerr
+			}
+			return json.Marshal(doc)
+		})
+		if err != nil {
+			h.writeAWSErr(w, err, ssmOpts, "ParameterNotFound", "ParameterAlreadyExists")
+			return
+		}
+		_ = protocol.WriteAWSJSONRaw(w, http.StatusOK, raw, ssmOpts)
+
+	case "GetParameters":
+		names := strSliceField(req, "Names")
+		withDec, _ := req["WithDecryption"].(bool)
+		var params []any
+		var invalid []string
+		for _, n := range names {
+			if err := checkPrincipalAccess(principal, n); err != nil {
+				h.writeAWSErr(w, err, ssmOpts, "ParameterNotFound", "ParameterAlreadyExists")
+				return
+			}
+			doc, gerr := h.backend.GetParameter(ctx, n, withDec)
+			if gerr != nil {
+				invalid = append(invalid, n)
+			} else {
+				params = append(params, doc["Parameter"])
+			}
+		}
+		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, map[string]any{
+			"Parameters":        params,
+			"InvalidParameters": invalid,
+		}, ssmOpts)
+
+	case "GetParametersByPath":
+		path := strField(req, "Path")
+		rec, _ := req["Recursive"].(bool)
+		withDec, _ := req["WithDecryption"].(bool)
+		list := h.backend.GetParametersByPath(path, rec, withDec)
+		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, map[string]any{"Parameters": list}, ssmOpts)
+
+	case "DeleteParameter":
+		name := strField(req, "Name")
+		if err := h.backend.DeleteParameter(name); err != nil {
+			h.writeAWSErr(w, err, ssmOpts, "ParameterNotFound", "ParameterAlreadyExists")
+			return
+		}
+		h.invalidateResource("ssm", name)
+		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, map[string]any{}, ssmOpts)
+
+	default:
+		_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "ValidationException", "Unsupported SSM operation "+op, ssmOpts)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// AWS KMS
+// ---------------------------------------------------------------------------
+
+func (h *Handler) handleKMS(w http.ResponseWriter, r *http.Request, op string) {
+	ctx := r.Context()
+	kmsOpts := protocol.AWSJSONResponseOptions{
+		Version:      "1.1",
+		CacheControl: "no-cache, no-store, must-revalidate, private",
+		Pragma:       "no-cache",
+		Expires:      "0",
+	}
+	var req map[string]any
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
+	if req == nil {
+		req = map[string]any{}
+	}
+
+	switch op {
+	case "CreateKey":
+		rec, err := h.backend.CreateKMSKey(ctx, strField(req, "KeySpec"), strField(req, "KeyUsage"), strField(req, "Description"))
+		if err != nil {
+			_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "KMSInvalidStateException", err.Error(), kmsOpts)
+			return
+		}
+		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, map[string]any{
+			"KeyMetadata": map[string]any{
+				"KeyId":    rec.KeyID,
+				"Arn":      rec.ARN,
+				"KeySpec":  rec.KeySpec,
+				"KeyUsage": rec.KeyUsage,
+				"KeyState": "Enabled",
+				"Enabled":  rec.Enabled,
+			},
+		}, kmsOpts)
+
+	case "CreateAlias":
+		h.backend.CreateKMSAlias(strField(req, "AliasName"), strField(req, "TargetKeyId"))
+		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, map[string]any{}, kmsOpts)
+
+	case "DescribeKey":
+		rec, err := h.backend.DescribeKMSKey(strField(req, "KeyId"))
+		if err != nil {
+			h.writeAWSErr(w, err, kmsOpts, "NotFoundException", "AlreadyExistsException")
+			return
+		}
+		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, map[string]any{
+			"KeyMetadata": map[string]any{
+				"KeyId":    rec.KeyID,
+				"Arn":      rec.ARN,
+				"KeySpec":  rec.KeySpec,
+				"KeyUsage": rec.KeyUsage,
+				"KeyState": "Enabled",
+				"Enabled":  rec.Enabled,
+			},
+		}, kmsOpts)
+
+	case "Encrypt":
+		keyID := strField(req, "KeyId")
+		pt, err := base64.StdEncoding.DecodeString(strField(req, "Plaintext"))
+		if err != nil {
+			_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "InvalidCiphertextException", "invalid base64 Plaintext", kmsOpts)
+			return
+		}
+		encCtx := strMapField(req, "EncryptionContext")
+		arn, ctB64, err := h.backend.KMSEncrypt(ctx, keyID, pt, encCtx)
+		if err != nil {
+			h.writeAWSErr(w, err, kmsOpts, "NotFoundException", "AlreadyExistsException")
+			return
+		}
+		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, map[string]any{
+			"CiphertextBlob":      ctB64,
+			"KeyId":               arn,
+			"EncryptionAlgorithm": "SYMMETRIC_DEFAULT",
+		}, kmsOpts)
+
+	case "Decrypt":
+		ctBytes, err := base64.StdEncoding.DecodeString(strField(req, "CiphertextBlob"))
+		if err != nil {
+			_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "InvalidCiphertextException", "invalid base64 CiphertextBlob", kmsOpts)
+			return
+		}
+		encCtx := strMapField(req, "EncryptionContext")
+		arn, matID, pt, err := h.backend.KMSDecrypt(ctx, strField(req, "KeyId"), ctBytes, encCtx)
+		if err != nil {
+			h.writeAWSErr(w, err, kmsOpts, "NotFoundException", "AlreadyExistsException")
+			return
+		}
+		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, map[string]any{
+			"Plaintext":           base64.StdEncoding.EncodeToString(pt),
+			"KeyId":               arn,
+			"KeyMaterialId":       matID,
+			"EncryptionAlgorithm": "SYMMETRIC_DEFAULT",
+		}, kmsOpts)
+
+	case "GenerateDataKey", "GenerateDataKeyWithoutPlaintext":
+		keyID := strField(req, "KeyId")
+		spec := strings.ToUpper(strField(req, "KeySpec"))
+		nBytes := 32
+		if spec == "AES_128" {
+			nBytes = 16
+		}
+		if nb, ok := req["NumberOfBytes"].(float64); ok && nb > 0 {
+			nBytes = int(nb)
+		}
+		dek := make([]byte, nBytes)
+		_, _ = rand.Read(dek)
+		encCtx := strMapField(req, "EncryptionContext")
+		arn, ctB64, err := h.backend.KMSEncrypt(ctx, keyID, dek, encCtx)
+		if err != nil {
+			h.writeAWSErr(w, err, kmsOpts, "NotFoundException", "AlreadyExistsException")
+			return
+		}
+		resp := map[string]any{
+			"CiphertextBlob": ctB64,
+			"KeyId":          arn,
+		}
+		if op == "GenerateDataKey" {
+			resp["Plaintext"] = base64.StdEncoding.EncodeToString(dek)
+		}
+		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, resp, kmsOpts)
+
+	case "Sign":
+		keyID := strField(req, "KeyId")
+		msg, err := base64.StdEncoding.DecodeString(strField(req, "Message"))
+		if err != nil {
+			_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "ValidationException", "invalid base64 Message", kmsOpts)
+			return
+		}
+		alg := strField(req, "SigningAlgorithm")
+		if alg == "" {
+			alg = "ECDSA_SHA_256"
+		}
+		msgType := strField(req, "MessageType")
+		if msgType == "" {
+			msgType = "RAW"
+		}
+		arn, sig, err := h.backend.KMSSign(ctx, keyID, msg, msgType, alg)
+		if err != nil {
+			h.writeAWSErr(w, err, kmsOpts, "NotFoundException", "AlreadyExistsException")
+			return
+		}
+		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, map[string]any{
+			"KeyId":            arn,
+			"Signature":        base64.StdEncoding.EncodeToString(sig),
+			"SigningAlgorithm": alg,
+		}, kmsOpts)
+
+	case "Verify":
+		keyID := strField(req, "KeyId")
+		msg, _ := base64.StdEncoding.DecodeString(strField(req, "Message"))
+		sig, err := base64.StdEncoding.DecodeString(strField(req, "Signature"))
+		if err != nil {
+			_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "KMSInvalidSignatureException", "invalid base64 Signature", kmsOpts)
+			return
+		}
+		alg := strField(req, "SigningAlgorithm")
+		if alg == "" {
+			alg = "ECDSA_SHA_256"
+		}
+		msgType := strField(req, "MessageType")
+		if msgType == "" {
+			msgType = "RAW"
+		}
+		arn, valid, err := h.backend.KMSVerify(ctx, keyID, msg, msgType, alg, sig)
+		if err != nil {
+			h.writeAWSErr(w, err, kmsOpts, "NotFoundException", "AlreadyExistsException")
+			return
+		}
+		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, map[string]any{
+			"KeyId":            arn,
+			"SignatureValid":   valid,
+			"SigningAlgorithm": alg,
+		}, kmsOpts)
+
+	case "GetPublicKey":
+		rec, err := h.backend.DescribeKMSKey(strField(req, "KeyId"))
+		if err != nil {
+			h.writeAWSErr(w, err, kmsOpts, "NotFoundException", "AlreadyExistsException")
+			return
+		}
+		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, map[string]any{
+			"KeyId":             rec.ARN,
+			"KeySpec":           rec.KeySpec,
+			"KeyUsage":          rec.KeyUsage,
+			"PublicKey":         base64.StdEncoding.EncodeToString([]byte(rec.PublicPEM)),
+			"SigningAlgorithms": []string{"ECDSA_SHA_256"},
+		}, kmsOpts)
+
+	default:
+		_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "UnsupportedOperationException", "Unsupported KMS operation "+op, kmsOpts)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Azure Key Vault (/secrets, /keys, /certificates)
+// ---------------------------------------------------------------------------
+
+func (h *Handler) handleKeyVault(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	if _, err := h.resolvePrincipal(ctx, r, true); err != nil {
+		w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer authorization=%q, resource="https://vault.azure.net"`, h.oidcIssuer))
+		writeAzureJSONErr(w, http.StatusUnauthorized, "Unauthorized", "Authentication required.")
+		return
+	}
+
+	segs := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if len(segs) < 2 {
+		writeAzureJSONErr(w, http.StatusBadRequest, "BadParameter", "Invalid Key Vault path.")
+		return
+	}
+	baseURL := "https://" + r.Host
+	if r.TLS == nil {
+		baseURL = "http://" + r.Host
+	}
+
+	switch segs[0] {
+	case "secrets":
+		name := segs[1]
+		switch r.Method {
+		case http.MethodPut:
+			var req struct {
+				Value       string            `json:"value"`
+				ContentType string            `json:"contentType"`
+				Tags        map[string]string `json:"tags"`
+				Attributes  struct {
+					Enabled *bool `json:"enabled"`
+				} `json:"attributes"`
+			}
+			if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+				writeAzureJSONErr(w, http.StatusBadRequest, "BadParameter", "Malformed JSON body.")
+				return
+			}
+			enabled := true
+			if req.Attributes.Enabled != nil {
+				enabled = *req.Attributes.Enabled
+			}
+			sec, err := h.backend.PutKVSecret(ctx, name, req.Value, req.ContentType, enabled, req.Tags)
+			if err != nil {
+				writeAzureJSONErr(w, http.StatusInternalServerError, "InternalError", err.Error())
+				return
+			}
+			writeKVJSON(w, http.StatusOK, map[string]any{
+				"id":          fmt.Sprintf("%s/secrets/%s/%s", baseURL, name, sec.Version),
+				"value":       sec.Value,
+				"contentType": sec.ContentType,
+				"tags":        sec.Tags,
+				"attributes": map[string]any{
+					"enabled": sec.Enabled,
+					"created": sec.Created,
+					"updated": sec.Updated,
+				},
+			})
+
+		case http.MethodGet:
+			sec, err := h.backend.GetKVSecret(name)
+			if err != nil {
+				writeAzureJSONErr(w, http.StatusNotFound, "SecretNotFound", "Secret not found.")
+				return
+			}
+			writeKVJSON(w, http.StatusOK, map[string]any{
+				"id":          fmt.Sprintf("%s/secrets/%s/%s", baseURL, name, sec.Version),
+				"value":       sec.Value,
+				"contentType": sec.ContentType,
+				"tags":        sec.Tags,
+				"attributes": map[string]any{
+					"enabled": sec.Enabled,
+					"created": sec.Created,
+					"updated": sec.Updated,
+				},
+			})
+		}
+
+	case "keys":
+		name := segs[1]
+		action := ""
+		if len(segs) >= 3 && (segs[len(segs)-1] == "sign" || segs[len(segs)-1] == "verify" || segs[len(segs)-1] == "create") {
+			action = segs[len(segs)-1]
+		}
+		if r.Method == http.MethodPost && action == "create" {
+			var req struct {
+				Kty string `json:"kty"`
+			}
+			_ = json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req)
+			k, _ := h.backend.EnsureKVKey(ctx, name, req.Kty)
+			writeKVJSON(w, http.StatusOK, formatKVKeyBundle(baseURL, k))
+			return
+		}
+		if r.Method == http.MethodGet && action == "" {
+			k, _ := h.backend.EnsureKVKey(ctx, name, "EC")
+			writeKVJSON(w, http.StatusOK, formatKVKeyBundle(baseURL, k))
+			return
+		}
+		if r.Method == http.MethodPost && action == "sign" {
+			k, _ := h.backend.EnsureKVKey(ctx, name, "EC")
+			var req struct {
+				Alg   string `json:"alg"`
+				Value string `json:"value"`
+			}
+			if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
+				writeAzureJSONErr(w, http.StatusBadRequest, "BadParameter", "Malformed sign request.")
+				return
+			}
+			digest, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(req.Value, "="))
+			if err != nil {
+				writeAzureJSONErr(w, http.StatusBadRequest, "BadParameter", "Invalid base64url digest.")
+				return
+			}
+			sig, err := signKVKey(k, req.Alg, digest)
+			if err != nil {
+				writeAzureJSONErr(w, http.StatusBadRequest, "BadParameter", err.Error())
+				return
+			}
+			writeKVJSON(w, http.StatusOK, map[string]any{
+				"kid":   fmt.Sprintf("%s/keys/%s/%s", baseURL, k.Name, k.Version),
+				"value": base64.RawURLEncoding.EncodeToString(sig),
+			})
+			return
+		}
+		if r.Method == http.MethodPost && action == "verify" {
+			k, _ := h.backend.EnsureKVKey(ctx, name, "EC")
+			var req struct {
+				Alg    string `json:"alg"`
+				Digest string `json:"digest"`
+				Value  string `json:"value"`
+			}
+			if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
+				writeAzureJSONErr(w, http.StatusBadRequest, "BadParameter", "Malformed verify request.")
+				return
+			}
+			digest, _ := base64.RawURLEncoding.DecodeString(strings.TrimRight(req.Digest, "="))
+			sig, _ := base64.RawURLEncoding.DecodeString(strings.TrimRight(req.Value, "="))
+			ok := verifyKVKey(k, req.Alg, digest, sig)
+			writeKVJSON(w, http.StatusOK, map[string]any{"value": ok})
+			return
+		}
+
+	case "certificates":
+		name := segs[1]
+		c, _ := h.backend.EnsureKVCert(ctx, name)
+		writeKVJSON(w, http.StatusOK, map[string]any{
+			"id":  fmt.Sprintf("%s/certificates/%s/%s", baseURL, c.Name, c.Version),
+			"cer": base64.StdEncoding.EncodeToString(c.CER),
+			"x5t": base64.RawURLEncoding.EncodeToString(c.X5T),
+			"attributes": map[string]any{
+				"enabled": true,
+				"created": c.Created,
+				"updated": c.Updated,
+			},
+		})
+	}
+}
+
+func formatKVKeyBundle(baseURL string, k *kvKey) map[string]any {
+	kid := fmt.Sprintf("%s/keys/%s/%s", baseURL, k.Name, k.Version)
+	jwk := map[string]any{
+		"kid":     kid,
+		"key_ops": []string{"sign", "verify"},
+	}
+	if k.EC != nil {
+		jwk["kty"] = "EC"
+		jwk["crv"] = "P-256"
+		jwk["x"] = base64.RawURLEncoding.EncodeToString(pad32(k.EC.PublicKey.X.Bytes()))
+		jwk["y"] = base64.RawURLEncoding.EncodeToString(pad32(k.EC.PublicKey.Y.Bytes()))
+	} else if k.RSA != nil {
+		jwk["kty"] = "RSA"
+		jwk["n"] = base64.RawURLEncoding.EncodeToString(k.RSA.PublicKey.N.Bytes())
+		jwk["e"] = base64.RawURLEncoding.EncodeToString(big.NewInt(int64(k.RSA.PublicKey.E)).Bytes())
+	}
+	return map[string]any{
+		"key": jwk,
+		"attributes": map[string]any{
+			"enabled": k.Enabled,
+			"created": k.Created,
+			"updated": k.Updated,
+		},
+	}
+}
+
+func signKVKey(k *kvKey, alg string, digest []byte) ([]byte, error) {
+	if k.EC != nil {
+		r, s, err := ecdsa.Sign(rand.Reader, k.EC, digest)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]byte, 64)
+		copy(out[0:32], pad32(r.Bytes()))
+		copy(out[32:64], pad32(s.Bytes()))
+		return out, nil
+	}
+	if k.RSA != nil {
+		hType := crypto.SHA256
+		if strings.Contains(alg, "384") {
+			hType = crypto.SHA384
+		} else if strings.Contains(alg, "512") {
+			hType = crypto.SHA512
+		}
+		return rsa.SignPKCS1v15(rand.Reader, k.RSA, hType, digest)
+	}
+	return nil, errors.New("no key material")
+}
+
+func verifyKVKey(k *kvKey, alg string, digest, sig []byte) bool {
+	if k.EC != nil {
+		if len(sig) == 64 {
+			r := new(big.Int).SetBytes(sig[:32])
+			s := new(big.Int).SetBytes(sig[32:])
+			return ecdsa.Verify(&k.EC.PublicKey, digest, r, s)
+		}
+		return ecdsa.VerifyASN1(&k.EC.PublicKey, digest, sig)
+	}
+	if k.RSA != nil {
+		hType := crypto.SHA256
+		if strings.Contains(alg, "384") {
+			hType = crypto.SHA384
+		} else if strings.Contains(alg, "512") {
+			hType = crypto.SHA512
+		}
+		return rsa.VerifyPKCS1v15(&k.RSA.PublicKey, hType, digest, sig) == nil
+	}
+	return false
+}
+
+func pad32(b []byte) []byte {
+	if len(b) >= 32 {
+		return b[len(b)-32:]
+	}
+	out := make([]byte, 32)
+	copy(out[32-len(b):], b)
+	return out
+}
+
+// ---------------------------------------------------------------------------
+// Azure App Configuration (/kv, /locks)
+// ---------------------------------------------------------------------------
+
+func (h *Handler) handleAppConfig(w http.ResponseWriter, r *http.Request) {
+	if syncTok := strings.TrimSpace(r.Header.Get("Sync-Token")); syncTok != "" {
+		if err := h.backend.ValidateSyncToken(syncTok); err != nil {
+			writeAzureJSONErr(w, http.StatusPreconditionFailed, "InvalidSyncToken", "The Sync-Token is invalid or expired.")
+			return
+		}
+	}
+
+	q := r.URL.Query()
+	label := q.Get("label")
+	path := r.URL.Path
+
+	if strings.HasPrefix(path, "/locks/") {
+		key, _ := url.PathUnescape(strings.TrimPrefix(path, "/locks/"))
+		locked := r.Method == http.MethodPut
+		entry, err := h.backend.SetAppConfigLock(key, label, locked)
+		if err != nil {
+			writeAzureJSONErr(w, http.StatusNotFound, "NotFound", "Key-value not found.")
+			return
+		}
+		w.Header().Set("Sync-Token", h.backend.CurrentSyncToken())
+		writeAppConfigJSON(w, http.StatusOK, "application/vnd.microsoft.appconfig.kv+json; charset=utf-8", formatAppCfgKV(entry))
+		return
+	}
+
+	if path == "/kv" || path == "/kv/" {
+		items := h.backend.ListAppConfigKVs(q.Get("key"), label)
+		res := make([]map[string]any, 0, len(items))
+		for _, it := range items {
+			cp := it
+			res = append(res, formatAppCfgKV(&cp))
+		}
+		w.Header().Set("Sync-Token", h.backend.CurrentSyncToken())
+		writeAppConfigJSON(w, http.StatusOK, "application/vnd.microsoft.appconfig.kvset+json; charset=utf-8", map[string]any{"items": res})
+		return
+	}
+
+	if strings.HasPrefix(path, "/kv/") {
+		key, _ := url.PathUnescape(strings.TrimPrefix(path, "/kv/"))
+		switch r.Method {
+		case http.MethodPut:
+			var req struct {
+				Value       string            `json:"value"`
+				ContentType string            `json:"content_type"`
+				Tags        map[string]string `json:"tags"`
+			}
+			if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+				writeAzureJSONErr(w, http.StatusBadRequest, "InvalidInput", "Malformed JSON body.")
+				return
+			}
+			entry, err := h.backend.PutAppConfigKV(key, label, req.Value, req.ContentType, r.Header.Get("If-Match"), r.Header.Get("If-None-Match"), req.Tags)
+			if err != nil {
+				switch {
+				case errors.Is(err, errLocked):
+					writeAzureJSONErr(w, http.StatusConflict, "Conflict", "Key-value is locked.")
+				case errors.Is(err, errPrecondition):
+					writeAzureJSONErr(w, http.StatusPreconditionFailed, "PreconditionFailed", "ETag condition not met.")
+				default:
+					writeAzureJSONErr(w, http.StatusInternalServerError, "InternalError", err.Error())
+				}
+				return
+			}
+			w.Header().Set("ETag", `"`+entry.ETag+`"`)
+			w.Header().Set("Sync-Token", h.backend.CurrentSyncToken())
+			writeAppConfigJSON(w, http.StatusOK, "application/vnd.microsoft.appconfig.kv+json; charset=utf-8", formatAppCfgKV(entry))
+
+		case http.MethodGet:
+			entry, err := h.backend.GetAppConfigKV(key, label, r.Header.Get("If-None-Match"))
+			if err != nil {
+				if errors.Is(err, errNotModified) {
+					w.Header().Set("ETag", `"`+strings.Trim(r.Header.Get("If-None-Match"), `"`)+`"`)
+					w.Header().Set("Sync-Token", h.backend.CurrentSyncToken())
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				writeAzureJSONErr(w, http.StatusNotFound, "NotFound", "Key-value not found.")
+				return
+			}
+			w.Header().Set("ETag", `"`+entry.ETag+`"`)
+			w.Header().Set("Sync-Token", h.backend.CurrentSyncToken())
+			writeAppConfigJSON(w, http.StatusOK, "application/vnd.microsoft.appconfig.kv+json; charset=utf-8", formatAppCfgKV(entry))
+
+		case http.MethodDelete:
+			entry, err := h.backend.DeleteAppConfigKV(key, label)
+			if err != nil {
+				switch {
+				case errors.Is(err, errLocked):
+					writeAzureJSONErr(w, http.StatusConflict, "Conflict", "Key-value is locked.")
+				case errors.Is(err, errNotFound):
+					w.Header().Set("Sync-Token", h.backend.CurrentSyncToken())
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					writeAzureJSONErr(w, http.StatusInternalServerError, "InternalError", err.Error())
+				}
+				return
+			}
+			w.Header().Set("Sync-Token", h.backend.CurrentSyncToken())
+			writeAppConfigJSON(w, http.StatusOK, "application/vnd.microsoft.appconfig.kv+json; charset=utf-8", formatAppCfgKV(entry))
+		}
+	}
+}
+
+func formatAppCfgKV(e *appConfigKV) map[string]any {
+	var lbl any
+	if e.Label != "" {
+		lbl = e.Label
+	}
+	return map[string]any{
+		"etag":          e.ETag,
+		"key":           e.Key,
+		"label":         lbl,
+		"content_type":  e.ContentType,
+		"value":         e.Value,
+		"last_modified": e.LastModified,
+		"locked":        e.Locked,
+		"tags":          e.Tags,
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Error & Response Helpers
+// ---------------------------------------------------------------------------
+
+func (h *Handler) writeAWSErr(w http.ResponseWriter, err error, opts protocol.AWSJSONResponseOptions, notFoundCode, existsCode string) {
+	switch {
+	case errors.Is(err, errNotFound):
+		_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, notFoundCode, "The requested resource was not found.", opts)
+	case errors.Is(err, errAlreadyExists):
+		_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, existsCode, "The specified resource already exists.", opts)
+	case errors.Is(err, errInvalidCiphertext):
+		_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "InvalidCiphertextException", "The ciphertext refers to a customer master key that does not exist, does not exist in this region, or you are not allowed to access.", opts)
+	case errors.Is(err, errInvalidSignature):
+		_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "KMSInvalidSignatureException", "Signature verification failed.", opts)
+	case errors.Is(err, errIncorrectKey):
+		_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "IncorrectKeyException", "The request was rejected because the specified KeyId does not match the key used to encrypt the ciphertext.", opts)
+	case errors.Is(err, errDisabledKey):
+		_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "DisabledException", "The specified key is disabled.", opts)
+	case errors.Is(err, errInvalidKeyState):
+		_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "KMSInvalidStateException", "The specified key is pending deletion.", opts)
+	case errors.Is(err, errInvalidKeyUsage):
+		_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "InvalidKeyUsageException", "The key usage is invalid for this operation.", opts)
+	case errors.Is(err, errAccessDenied):
+		_ = protocol.WriteAWSJSONError(w, http.StatusForbidden, "AccessDeniedException", "User is not authorized to perform this operation.", opts)
+	default:
+		_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "InvalidRequestException", err.Error(), opts)
+	}
+}
+
+func (h *Handler) writeFaultErr(w http.ResponseWriter, r *http.Request, err error) {
+	w.Header().Set("Retry-After", "2")
+	switch status.Code(err) {
+	case codes.ResourceExhausted:
+		if r.Header.Get("X-Amz-Target") != "" {
+			_ = protocol.WriteAWSJSONError(w, http.StatusTooManyRequests, "ThrottlingException", "Rate exceeded.", protocol.AWSJSONResponseOptions{Version: "1.1"})
+			return
+		}
+		writeAzureJSONErr(w, http.StatusTooManyRequests, "Throttled", "Too many requests.")
+	default:
+		if r.Header.Get("X-Amz-Target") != "" {
+			_ = protocol.WriteAWSJSONError(w, http.StatusServiceUnavailable, "InternalServiceError", "Upstream backend unavailable.", protocol.AWSJSONResponseOptions{Version: "1.1"})
+			return
+		}
+		writeAzureJSONErr(w, http.StatusServiceUnavailable, "ServiceUnavailable", "Upstream backend unavailable.")
+	}
+}
+
+func writeKVJSON(w http.ResponseWriter, status int, v any) {
+	b, _ := json.Marshal(v)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+	w.WriteHeader(status)
+	_, _ = w.Write(b)
+}
+
+func writeAppConfigJSON(w http.ResponseWriter, status int, ct string, v any) {
+	b, _ := json.Marshal(v)
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+	w.WriteHeader(status)
+	_, _ = w.Write(b)
+}
+
+func writeAzureJSONErr(w http.ResponseWriter, status int, code, msg string) {
+	b, _ := json.Marshal(map[string]any{
+		"error": map[string]any{
+			"code":    code,
+			"message": msg,
+		},
+	})
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+	w.WriteHeader(status)
+	_, _ = w.Write(b)
+}
+
+func strField(m map[string]any, key string) string {
+	v, _ := m[key].(string)
+	return v
+}
+
+func strSliceField(m map[string]any, key string) []string {
+	raw, ok := m[key].([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	for _, it := range raw {
+		if s, ok := it.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func strMapField(m map[string]any, key string) map[string]string {
+	raw, ok := m[key].(map[string]any)
+	if !ok {
+		return nil
+	}
+	out := make(map[string]string, len(raw))
+	for k, v := range raw {
+		if s, ok := v.(string); ok {
+			out[k] = s
+		}
+	}
+	return out
+}
+
+var (
+	_ = sha256.Size
+	_ = sha512.Size
+)

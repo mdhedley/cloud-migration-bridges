@@ -1,0 +1,156 @@
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace GcpMigrationBridges.SecretsConfigKms;
+
+public static partial class SecretsKmsCrypto
+{
+    private static readonly byte[] GkmsMagic = Encoding.Latin1.GetBytes("GKMS\u0001");
+
+    [GeneratedRegex("-[A-Za-z0-9]{6}$")]
+    private static partial Regex ArnSuffixRegex();
+
+    public static (string AwsName, string GcpId) NormalizeSecretName(string raw)
+    {
+        string s = (raw ?? string.Empty).Trim();
+        const string marker = ":secret:";
+        if (s.StartsWith("arn:aws:secretsmanager:", StringComparison.Ordinal))
+        {
+            int idx = s.IndexOf(marker, StringComparison.Ordinal);
+            if (idx >= 0)
+            {
+                s = ArnSuffixRegex().Replace(s[(idx + marker.Length)..], "");
+            }
+        }
+        string gcpId = s.TrimStart('/').Replace("/", "_--_");
+        return (s, gcpId);
+    }
+
+    private static readonly JsonSerializerOptions JcsOptions = new()
+    {
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
+    private static void AppendJcsString(StringBuilder sb, string s)
+    {
+        sb.Append('"');
+        int start = 0;
+        for (int i = 0; i < s.Length; i++)
+        {
+            if (char.IsHighSurrogate(s[i]) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]))
+            {
+                if (i > start)
+                {
+                    string chunk = JsonSerializer.Serialize(s[start..i], JcsOptions);
+                    sb.Append(chunk, 1, chunk.Length - 2);
+                }
+                sb.Append(s[i]).Append(s[i + 1]);
+                i++;
+                start = i + 1;
+            }
+        }
+        if (start < s.Length)
+        {
+            string chunk = JsonSerializer.Serialize(s[start..], JcsOptions);
+            sb.Append(chunk, 1, chunk.Length - 2);
+        }
+        sb.Append('"');
+    }
+
+    public static byte[] CanonicalAad(IDictionary<string, string>? ctx)
+    {
+        if (ctx is null || ctx.Count == 0) return Array.Empty<byte>();
+        var ordered = ctx.OrderBy(kv => kv.Key, StringComparer.Ordinal).ToList();
+        var sb = new StringBuilder("{");
+        for (int i = 0; i < ordered.Count; i++)
+        {
+            if (i > 0) sb.Append(',');
+            AppendJcsString(sb, ordered[i].Key);
+            sb.Append(':');
+            AppendJcsString(sb, ordered[i].Value);
+        }
+        sb.Append('}');
+        return Encoding.UTF8.GetBytes(sb.ToString());
+    }
+
+    public static byte[] WrapGkms(string keyName, ReadOnlySpan<byte> ciphertext)
+    {
+        byte[] hdr = Encoding.UTF8.GetBytes(keyName + "|");
+        byte[] outBuf = new byte[GkmsMagic.Length + hdr.Length + ciphertext.Length];
+        GkmsMagic.CopyTo(outBuf, 0);
+        hdr.CopyTo(outBuf, GkmsMagic.Length);
+        ciphertext.CopyTo(outBuf.AsSpan(GkmsMagic.Length + hdr.Length));
+        return outBuf;
+    }
+
+    public static (string KeyName, byte[] Ciphertext) UnwrapGkms(ReadOnlySpan<byte> blob)
+    {
+        if (blob.Length <= GkmsMagic.Length || !blob[..GkmsMagic.Length].SequenceEqual(GkmsMagic))
+            throw new FormatException("InvalidCiphertextException: missing GKMS magic");
+        var rest = blob[GkmsMagic.Length..];
+        int sep = rest.IndexOf((byte)'|');
+        if (sep <= 0 || sep >= rest.Length - 1)
+            throw new FormatException("InvalidCiphertextException: malformed GKMS envelope");
+        string key = Encoding.UTF8.GetString(rest[..sep]);
+        byte[] ct = rest[(sep + 1)..].ToArray();
+        return (key, ct);
+    }
+}
+
+public sealed class PrincipalCache<T>
+{
+    private readonly byte[] _bootKey;
+    private readonly TimeSpan _ttl;
+    private readonly ConcurrentDictionary<string, (DateTimeOffset ExpiresAt, T Value)> _entries = new();
+    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> _byResource = new();
+
+    public PrincipalCache(byte[]? bootKey = null, TimeSpan? ttl = null)
+    {
+        _bootKey = bootKey is { Length: >= 16 } ? (byte[])bootKey.Clone() : RandomNumberGenerator.GetBytes(32);
+        _ttl = ttl is { TotalMilliseconds: > 0 } ? ttl.Value : TimeSpan.FromSeconds(60);
+    }
+
+    private string DeriveKey(string principal, string ns, string resource, string variant)
+    {
+        byte[] msg = Encoding.UTF8.GetBytes($"{principal}\0{ns}\0{resource}\0{variant}");
+        return Convert.ToHexString(HMACSHA256.HashData(_bootKey, msg));
+    }
+
+    public bool TryGet(string principal, string ns, string resource, out T? value, string variant = "")
+    {
+        string dk = DeriveKey(principal, ns, resource, variant);
+        if (_entries.TryGetValue(dk, out var item))
+        {
+            if (DateTimeOffset.UtcNow < item.ExpiresAt)
+            {
+                value = item.Value;
+                return true;
+            }
+            _entries.TryRemove(dk, out _);
+        }
+        value = default;
+        return false;
+    }
+
+    public void Set(string principal, string ns, string resource, T value, string variant = "")
+    {
+        string dk = DeriveKey(principal, ns, resource, variant);
+        _entries[dk] = (DateTimeOffset.UtcNow.Add(_ttl), value);
+        var set = _byResource.GetOrAdd($"{ns}|{resource}", _ => new ConcurrentDictionary<string, byte>());
+        set[dk] = 0;
+    }
+
+    public void InvalidateResource(string ns, string resource)
+    {
+        if (_byResource.TryRemove($"{ns}|{resource}", out var keys))
+        {
+            foreach (string dk in keys.Keys)
+            {
+                _entries.TryRemove(dk, out _);
+            }
+        }
+    }
+}

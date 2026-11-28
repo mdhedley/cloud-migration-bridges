@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -536,6 +537,12 @@ func buildUserDelegationSASStringToSign(q map[string][]string, canonicalizedReso
 			firstVal(q, "scid"),
 		)
 	}
+	if sv >= "2025-07-05" {
+		lines = append(lines,
+			firstVal(q, "skdutid"),
+			firstVal(q, "sduoid"),
+		)
+	}
 	lines = append(lines,
 		firstVal(q, "sip"),
 		firstVal(q, "spr"),
@@ -545,6 +552,12 @@ func buildUserDelegationSASStringToSign(q map[string][]string, canonicalizedReso
 	)
 	if sv >= "2020-12-06" {
 		lines = append(lines, firstVal(q, "ses"))
+	}
+	if sv >= "2026-02-06" {
+		lines = append(lines,
+			firstVal(q, "srh"),
+			firstVal(q, "srq"),
+		)
 	}
 	lines = append(lines,
 		firstVal(q, "rscc"),
@@ -696,10 +709,12 @@ func extractAzureStoragePath(r *http.Request, defaultAccount string) (account, c
 	if host == "" && r.URL != nil {
 		host = r.URL.Host
 	}
-	if idx := strings.IndexByte(host, ':'); idx >= 0 {
-		host = host[:idx]
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	} else {
+		host = strings.Trim(host, "[]")
 	}
-	if acct == "" && strings.Contains(host, ".") {
+	if acct == "" && net.ParseIP(host) == nil && strings.Contains(host, ".") {
 		acct = strings.SplitN(host, ".", 2)[0]
 	}
 
@@ -708,7 +723,7 @@ func extractAzureStoragePath(r *http.Request, defaultAccount string) (account, c
 		return acct, "", "", true
 	}
 	parts := strings.SplitN(p, "/", 2)
-	if acct == "" {
+	if acct == "" || strings.EqualFold(parts[0], acct) {
 		// Path-style Azurite/localhost URL: /<account>/<container>/<blob>
 		acct = parts[0]
 		if len(parts) < 2 {
