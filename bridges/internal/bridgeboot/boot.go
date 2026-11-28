@@ -12,6 +12,7 @@ import (
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/telemetry"
 )
 
@@ -30,6 +31,12 @@ type Options struct {
 	GCPBackendName       string
 	PrimaryEmulator      gcpclient.TargetService
 	EnableSTSBroker      bool
+	AllowActorTokenOnly  bool
+	DefaultProtocol      protocol.Protocol
+	DefaultService       string
+	DefaultAzureSurface  string
+	UDKDeriver           auth.UDKKeyDeriver
+	SecretProvider       auth.SecretVerifierProvider
 	OperationClassifier  bridgecore.OperationClassifier
 	AuditTargetExtractor bridgecore.AuditTargetExtractor
 	BackendReadiness     telemetry.ReadinessCheckFunc
@@ -45,6 +52,8 @@ type Runtime struct {
 	JWKSVerifier  *auth.JWKSVerifier
 	STSBroker     *auth.STSBroker
 	Authenticator *auth.Authenticator
+	Sealer        auth.Sealer
+	UDKDeriver    auth.UDKKeyDeriver
 	FaultChecker  *FaultChecker
 	Pipeline      *bridgecore.Pipeline
 	Server        *bridgecore.Server
@@ -186,14 +195,28 @@ func NewRuntime(ctx context.Context, cfg bridgecore.Config, opts Options) (*Runt
 		workforcePoolID = "locations/global/workforcePools/e2e-pool"
 	}
 
+	udkDeriver := opts.UDKDeriver
+	if udkDeriver == nil {
+		d, err := auth.NewHMACUDKDeriver(nil)
+		if err != nil {
+			_ = runHooks(shutdownHooks)
+			_ = tel.Shutdown(context.Background())
+			return nil, fmt.Errorf("bridgeboot: init udk deriver: %w", err)
+		}
+		udkDeriver = d
+	}
+
 	authenticator, err := auth.NewAuthenticator(auth.AuthenticatorConfig{
-		Mode:            cfg.AuthMode,
-		AccountID:       cfg.STS.AWSAccountID,
-		WorkforcePoolID: workforcePoolID,
-		WorkloadPoolID:  cfg.OIDC.WorkloadIdentityPoolID,
-		JWKSVerifier:    jwksVerifier,
-		TokenExchanger:  tokenExchanger,
-		Sealer:          sealer,
+		Mode:                cfg.AuthMode,
+		AccountID:           cfg.STS.AWSAccountID,
+		WorkforcePoolID:     workforcePoolID,
+		WorkloadPoolID:      cfg.OIDC.WorkloadIdentityPoolID,
+		AllowActorTokenOnly: opts.AllowActorTokenOnly,
+		JWKSVerifier:        jwksVerifier,
+		TokenExchanger:      tokenExchanger,
+		Sealer:              sealer,
+		UDKDeriver:          udkDeriver,
+		SecretProvider:      opts.SecretProvider,
 	})
 	if err != nil {
 		_ = runHooks(shutdownHooks)
@@ -230,6 +253,9 @@ func NewRuntime(ctx context.Context, cfg bridgecore.Config, opts Options) (*Runt
 		OperationClassifier:  opts.OperationClassifier,
 		AuditTargetExtractor: opts.AuditTargetExtractor,
 		GCPBackendName:       backendName,
+		DefaultProtocol:      opts.DefaultProtocol,
+		DefaultService:       opts.DefaultService,
+		DefaultAzureSurface:  opts.DefaultAzureSurface,
 		Handler:              opts.Handler,
 		ErrorHandler:         opts.ErrorHandler,
 	})
@@ -256,6 +282,8 @@ func NewRuntime(ctx context.Context, cfg bridgecore.Config, opts Options) (*Runt
 		JWKSVerifier:  jwksVerifier,
 		STSBroker:     stsBroker,
 		Authenticator: authenticator,
+		Sealer:        sealer,
+		UDKDeriver:    udkDeriver,
 		FaultChecker:  NewFaultChecker(cfg.Emulators.MockGCP),
 		Pipeline:      pipeline,
 		Server:        srv,

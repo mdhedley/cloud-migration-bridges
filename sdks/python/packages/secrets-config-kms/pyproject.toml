@@ -1,0 +1,18 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "gcp-migration-bridges-secrets-config-kms"
+version = "0.1.0"
+description = "Stage 2 source-compatible Secrets Manager, SSM, KMS, Key Vault & App Configuration SDK backed by Secret Manager & Cloud KMS"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "gcp-migration-bridges-core",
+    "google-cloud-secret-manager>=2.20,<3",
+    "google-cloud-kms>=3.0,<4",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/gcp_migration_bridges"]

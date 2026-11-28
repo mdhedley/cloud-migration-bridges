@@ -6,9 +6,12 @@ requires-python = ">=3.11"
 dependencies = [
     "gcp-migration-bridges-core",
     "gcp-migration-bridges-aws-dynamodb",
+    "gcp-migration-bridges-aws-s3-advanced",
     "gcp-migration-bridges-aws-sqs-sns",
+    "gcp-migration-bridges-azure-blob-storage",
     "gcp-migration-bridges-azure-cosmos-nosql",
     "gcp-migration-bridges-azure-servicebus-queues",
+    "gcp-migration-bridges-secrets-config-kms",
 ]
 
 [dependency-groups]
@@ -25,9 +28,12 @@ members = ["packages/*"]
 [tool.uv.sources]
 gcp-migration-bridges-core = { workspace = true }
 gcp-migration-bridges-aws-dynamodb = { workspace = true }
+gcp-migration-bridges-aws-s3-advanced = { workspace = true }
 gcp-migration-bridges-aws-sqs-sns = { workspace = true }
+gcp-migration-bridges-azure-blob-storage = { workspace = true }
 gcp-migration-bridges-azure-cosmos-nosql = { workspace = true }
 gcp-migration-bridges-azure-servicebus-queues = { workspace = true }
+gcp-migration-bridges-secrets-config-kms = { workspace = true }
 
 [tool.pytest.ini_options]
 testpaths = ["packages"]

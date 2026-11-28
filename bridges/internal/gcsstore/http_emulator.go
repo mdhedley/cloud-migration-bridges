@@ -1,0 +1,1201 @@
+package gcsstore
+
+import (
+	"bytes"
+	"context"
+	"crypto/md5"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"hash/crc32"
+	"hash/crc64"
+	"io"
+	"maps"
+	"net/http"
+	"net/url"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
+)
+
+const (
+	metaTagPrefix     = "_bridge_tag_"
+	metaChkCRC32      = "_bridge_chk_crc32"
+	metaChkCRC32C     = "_bridge_chk_crc32c"
+	metaChkCRC64NVME  = "_bridge_chk_crc64nvme"
+	metaChkCRC64Azure = "_bridge_chk_crc64azure"
+	metaChkSHA1       = "_bridge_chk_sha1"
+	metaChkSHA256     = "_bridge_chk_sha256"
+	metaChkMD5        = "_bridge_chk_md5"
+	metaETagOverride  = "_bridge_etag"
+	metaRetMode       = "_bridge_ret_mode"
+	metaRetUntil      = "_bridge_ret_until"
+	metaLegalHold     = "_bridge_legal_hold"
+	metaContentEnc    = "_bridge_ce"
+	metaContentDisp   = "_bridge_cd"
+	metaContentLang   = "_bridge_cl"
+	metaCacheControl  = "_bridge_cc"
+)
+
+// ComposeTree performs a balanced 32-ary compose tree over b so compose lists
+// exceeding GCS's 32-source-object limit succeed cleanly and remove intermediates.
+func ComposeTree(ctx context.Context, b Backend, in ComposeInput) (ObjectMetadata, error) {
+	if len(in.Sources) == 0 {
+		return ObjectMetadata{}, ErrInvalidArgument
+	}
+	if len(in.Sources) <= MaxComposeSources {
+		return b.ComposeObjects(ctx, in)
+	}
+
+	var intermediates []ComposeSource
+	cleanup := func() {
+		for _, tmp := range intermediates {
+			_, _ = b.DeleteObject(ctx, DeleteObjectInput{
+				Bucket:     tmp.Bucket,
+				Name:       tmp.Name,
+				HardDelete: true,
+			})
+		}
+	}
+	defer cleanup()
+
+	layer := append([]ComposeSource(nil), in.Sources...)
+	level := 0
+	for len(layer) > MaxComposeSources {
+		var next []ComposeSource
+		for i := 0; i < len(layer); i += MaxComposeSources {
+			end := i + MaxComposeSources
+			if end > len(layer) {
+				end = len(layer)
+			}
+			tmpName := fmt.Sprintf("%scompose/%d/%d-%d", StagingPrefix, time.Now().UnixNano(), level, i/MaxComposeSources)
+			_, err := b.ComposeObjects(ctx, ComposeInput{
+				Bucket:      in.Bucket,
+				DestName:    tmpName,
+				Sources:     layer[i:end],
+				ContentType: in.ContentType,
+			})
+			if err != nil {
+				return ObjectMetadata{}, err
+			}
+			src := ComposeSource{Bucket: in.Bucket, Name: tmpName}
+			intermediates = append(intermediates, src)
+			next = append(next, src)
+		}
+		layer = next
+		level++
+	}
+
+	finalIn := in
+	finalIn.Sources = layer
+	return b.ComposeObjects(ctx, finalIn)
+}
+
+// Config selects either HTTP GCS JSON API (STORAGE_EMULATOR_HOST / real GCS)
+// or the in-memory GCS-parity backend.
+type Config struct {
+	EmulatorEndpoint string
+	ProjectID        string
+	HTTPClient       *http.Client
+	SeedBuckets      []string
+	SeedLockBuckets  []string
+}
+
+// NewBackend constructs a Backend from cfg, pre-seeding configured default buckets.
+func NewBackend(ctx context.Context, cfg Config) (Backend, error) {
+	var b Backend
+	ep := strings.TrimSpace(cfg.EmulatorEndpoint)
+	if ep == "" {
+		ep = strings.TrimSpace(os.Getenv("STORAGE_EMULATOR_HOST"))
+	}
+	if ep != "" {
+		if !strings.HasPrefix(ep, "http://") && !strings.HasPrefix(ep, "https://") {
+			ep = "http://" + ep
+		}
+		hc := cfg.HTTPClient
+		if hc == nil {
+			hc = &http.Client{Timeout: 60 * time.Second}
+		}
+		proj := strings.TrimSpace(cfg.ProjectID)
+		if proj == "" {
+			proj = strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_PROJECT"))
+		}
+		if proj == "" {
+			proj = "e2e-project"
+		}
+		b = NewHTTPEmulatorBackend(ep, proj, hc)
+	} else {
+		b = NewMemoryBackend()
+	}
+
+	for _, name := range cfg.SeedBuckets {
+		if strings.TrimSpace(name) == "" {
+			continue
+		}
+		if _, err := b.EnsureBucket(ctx, name, false); err != nil {
+			return nil, err
+		}
+	}
+	for _, name := range cfg.SeedLockBuckets {
+		if strings.TrimSpace(name) == "" {
+			continue
+		}
+		if _, err := b.EnsureBucket(ctx, name, true); err != nil {
+			return nil, err
+		}
+	}
+	return b, nil
+}
+
+// HTTPEmulatorBackend implements Backend against a GCS JSON HTTP endpoint
+// (such as fake-gcs-server on STORAGE_EMULATOR_HOST) while storing extended
+// bucket configs (tags, lock, versioning) alongside GCS bucket state.
+type HTTPEmulatorBackend struct {
+	baseURL   string
+	projectID string
+	client    *http.Client
+
+	mu      sync.RWMutex
+	buckets map[string]*BucketInfo
+}
+
+// NewHTTPEmulatorBackend creates a GCS JSON HTTP backend targeting baseURL.
+func NewHTTPEmulatorBackend(baseURL, projectID string, client *http.Client) *HTTPEmulatorBackend {
+	if client == nil {
+		client = &http.Client{Timeout: 60 * time.Second}
+	}
+	return &HTTPEmulatorBackend{
+		baseURL:   strings.TrimRight(baseURL, "/"),
+		projectID: projectID,
+		client:    client,
+		buckets:   make(map[string]*BucketInfo),
+	}
+}
+
+type gcsBucketJSON struct {
+	Name        string            `json:"name"`
+	TimeCreated string            `json:"timeCreated,omitempty"`
+	Labels      map[string]string `json:"labels,omitempty"`
+	Versioning  *struct {
+		Enabled bool `json:"enabled"`
+	} `json:"versioning,omitempty"`
+}
+
+type gcsObjectJSON struct {
+	Bucket         string            `json:"bucket,omitempty"`
+	Name           string            `json:"name,omitempty"`
+	Generation     string            `json:"generation,omitempty"`
+	Metageneration string            `json:"metageneration,omitempty"`
+	Size           string            `json:"size,omitempty"`
+	ContentType    string            `json:"contentType,omitempty"`
+	Md5Hash        string            `json:"md5Hash,omitempty"`
+	Crc32c         string            `json:"crc32c,omitempty"`
+	Etag           string            `json:"etag,omitempty"`
+	StorageClass   string            `json:"storageClass,omitempty"`
+	TimeCreated    string            `json:"timeCreated,omitempty"`
+	Updated        string            `json:"updated,omitempty"`
+	CustomTime     string            `json:"customTime,omitempty"`
+	Metadata       map[string]string `json:"metadata,omitempty"`
+}
+
+func (h *HTTPEmulatorBackend) doReq(ctx context.Context, method, rawURL string, body io.Reader, headers map[string]string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, body)
+	if err != nil {
+		return nil, err
+	}
+	if tok, ok := gcpclient.BearerTokenFromContext(ctx); ok && tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	return h.client.Do(req)
+}
+
+func (h *HTTPEmulatorBackend) CreateBucket(ctx context.Context, bucket string, lockEnabled bool) (BucketInfo, error) {
+	payload, _ := json.Marshal(map[string]any{"name": bucket})
+	u := fmt.Sprintf("%s/storage/v1/b?project=%s", h.baseURL, url.QueryEscape(h.projectID))
+	resp, err := h.doReq(ctx, http.MethodPost, u, bytes.NewReader(payload), map[string]string{"Content-Type": "application/json"})
+	if err != nil {
+		return BucketInfo{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusConflict {
+		return BucketInfo{}, ErrBucketAlreadyExists
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return BucketInfo{}, ErrTooManyRequests
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return BucketInfo{}, fmt.Errorf("gcsstore: create bucket %s: status %d: %s", bucket, resp.StatusCode, string(b))
+	}
+	info := BucketInfo{
+		Name:       bucket,
+		Created:    time.Now().UTC(),
+		ObjectLock: BucketLockConfig{Enabled: lockEnabled},
+		Tags:       map[string]string{},
+	}
+	if lockEnabled {
+		info.Versioning = "Enabled"
+	}
+	h.mu.Lock()
+	h.buckets[bucket] = &info
+	h.mu.Unlock()
+	return cloneBucketInfo(info), nil
+}
+
+func (h *HTTPEmulatorBackend) EnsureBucket(ctx context.Context, bucket string, lockEnabled bool) (BucketInfo, error) {
+	info, err := h.HeadBucket(ctx, bucket)
+	if err == nil {
+		if lockEnabled && !info.ObjectLock.Enabled {
+			_ = h.SetBucketObjectLock(ctx, bucket, BucketLockConfig{Enabled: true})
+			info.ObjectLock.Enabled = true
+			info.Versioning = "Enabled"
+		}
+		return info, nil
+	}
+	if errors.Is(err, ErrBucketNotFound) {
+		created, cerr := h.CreateBucket(ctx, bucket, lockEnabled)
+		if errors.Is(cerr, ErrBucketAlreadyExists) {
+			return h.HeadBucket(ctx, bucket)
+		}
+		return created, cerr
+	}
+	return BucketInfo{}, err
+}
+
+func (h *HTTPEmulatorBackend) HeadBucket(ctx context.Context, bucket string) (BucketInfo, error) {
+	u := fmt.Sprintf("%s/storage/v1/b/%s", h.baseURL, url.PathEscape(bucket))
+	resp, err := h.doReq(ctx, http.MethodGet, u, nil, nil)
+	if err != nil {
+		return BucketInfo{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return BucketInfo{}, ErrBucketNotFound
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return BucketInfo{}, ErrTooManyRequests
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return BucketInfo{}, fmt.Errorf("gcsstore: head bucket %s: status %d", bucket, resp.StatusCode)
+	}
+	var gb gcsBucketJSON
+	_ = json.NewDecoder(resp.Body).Decode(&gb)
+
+	h.mu.RLock()
+	cached, ok := h.buckets[bucket]
+	h.mu.RUnlock()
+	if ok {
+		return cloneBucketInfo(*cached), nil
+	}
+	created := time.Now().UTC()
+	if t, perr := time.Parse(time.RFC3339Nano, gb.TimeCreated); perr == nil {
+		created = t
+	}
+	info := BucketInfo{
+		Name:    bucket,
+		Created: created,
+		Tags:    cloneMap(gb.Labels),
+	}
+	if gb.Versioning != nil && gb.Versioning.Enabled {
+		info.Versioning = "Enabled"
+	}
+	h.mu.Lock()
+	h.buckets[bucket] = &info
+	h.mu.Unlock()
+	return cloneBucketInfo(info), nil
+}
+
+func (h *HTTPEmulatorBackend) DeleteBucket(ctx context.Context, bucket string) error {
+	u := fmt.Sprintf("%s/storage/v1/b/%s", h.baseURL, url.PathEscape(bucket))
+	resp, err := h.doReq(ctx, http.MethodDelete, u, nil, nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusNotFound:
+		return ErrBucketNotFound
+	case http.StatusConflict, http.StatusPreconditionFailed:
+		return ErrBucketNotEmpty
+	case http.StatusTooManyRequests:
+		return ErrTooManyRequests
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("gcsstore: delete bucket %s: status %d", bucket, resp.StatusCode)
+	}
+	h.mu.Lock()
+	delete(h.buckets, bucket)
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *HTTPEmulatorBackend) ListBuckets(ctx context.Context) ([]BucketInfo, error) {
+	u := fmt.Sprintf("%s/storage/v1/b?project=%s", h.baseURL, url.QueryEscape(h.projectID))
+	resp, err := h.doReq(ctx, http.MethodGet, u, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("gcsstore: list buckets: status %d", resp.StatusCode)
+	}
+	var out struct {
+		Items []gcsBucketJSON `json:"items"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	res := make([]BucketInfo, 0, len(out.Items))
+	for _, it := range out.Items {
+		res = append(res, BucketInfo{Name: it.Name, Tags: cloneMap(it.Labels)})
+	}
+	return res, nil
+}
+
+func (h *HTTPEmulatorBackend) ensureBucketCached(ctx context.Context, bucket string) (*BucketInfo, error) {
+	info, err := h.HeadBucket(ctx, bucket)
+	if err != nil {
+		return nil, err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if b, ok := h.buckets[bucket]; ok {
+		return b, nil
+	}
+	cp := cloneBucketInfo(info)
+	h.buckets[bucket] = &cp
+	return &cp, nil
+}
+
+func (h *HTTPEmulatorBackend) SetBucketVersioning(ctx context.Context, bucket, status string) error {
+	b, err := h.ensureBucketCached(ctx, bucket)
+	if err != nil {
+		return err
+	}
+	h.mu.Lock()
+	b.Versioning = status
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *HTTPEmulatorBackend) SetBucketTags(ctx context.Context, bucket string, tags map[string]string) error {
+	b, err := h.ensureBucketCached(ctx, bucket)
+	if err != nil {
+		return err
+	}
+	h.mu.Lock()
+	b.Tags = cloneMap(tags)
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *HTTPEmulatorBackend) GetBucketTags(ctx context.Context, bucket string) (map[string]string, error) {
+	b, err := h.ensureBucketCached(ctx, bucket)
+	if err != nil {
+		return nil, err
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return cloneMap(b.Tags), nil
+}
+
+func (h *HTTPEmulatorBackend) SetBucketObjectLock(ctx context.Context, bucket string, cfg BucketLockConfig) error {
+	b, err := h.ensureBucketCached(ctx, bucket)
+	if err != nil {
+		return err
+	}
+	h.mu.Lock()
+	b.ObjectLock = cfg
+	if cfg.Enabled && b.Versioning == "" {
+		b.Versioning = "Enabled"
+	}
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *HTTPEmulatorBackend) GetBucketObjectLock(ctx context.Context, bucket string) (BucketLockConfig, error) {
+	b, err := h.ensureBucketCached(ctx, bucket)
+	if err != nil {
+		return BucketLockConfig{}, err
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return b.ObjectLock, nil
+}
+
+func (h *HTTPEmulatorBackend) SetBucketLifecycle(ctx context.Context, bucket string, raw []byte) error {
+	b, err := h.ensureBucketCached(ctx, bucket)
+	if err != nil {
+		return err
+	}
+	h.mu.Lock()
+	b.Lifecycle = bytes.Clone(raw)
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *HTTPEmulatorBackend) GetBucketLifecycle(ctx context.Context, bucket string) ([]byte, error) {
+	b, err := h.ensureBucketCached(ctx, bucket)
+	if err != nil {
+		return nil, err
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return bytes.Clone(b.Lifecycle), nil
+}
+
+func (h *HTTPEmulatorBackend) PutObject(ctx context.Context, in PutObjectInput) (ObjectMetadata, error) {
+	bInfo, err := h.HeadBucket(ctx, in.Bucket)
+	if err != nil {
+		return ObjectMetadata{}, err
+	}
+	isStaging := strings.HasPrefix(in.Name, StagingPrefix)
+	if !isStaging && !in.BypassPrecondition && (in.IfMatch != "" || in.IfNoneMatch != "") {
+		cur, herr := h.HeadObject(ctx, in.Bucket, in.Name, "")
+		if herr != nil && !errors.Is(herr, ErrObjectNotFound) {
+			return ObjectMetadata{}, herr
+		}
+		var ptr *storedObject
+		if herr == nil {
+			ptr = &storedObject{meta: cur}
+		}
+		if perr := checkPreconditions(ptr, in.IfMatch, in.IfNoneMatch, true); perr != nil {
+			return ObjectMetadata{}, perr
+		}
+	}
+
+	// Stream body O(1) directly into GCS upload endpoint via io.Pipe while hashing on the fly.
+	hMD5 := md5.New()
+	hSHA1 := sha1.New()
+	hSHA256 := sha256.New()
+	hCRC32 := crc32.NewIEEE()
+	hCRC32C := crc32.New(crc32cTable)
+	hCRC64 := crc64.New(crc64nvmeTable)
+
+	pr, pw := io.Pipe()
+	type digestResult struct {
+		size int64
+		sums Checksums
+		err  error
+	}
+	digestCh := make(chan digestResult, 1)
+	go func() {
+		src := in.Body
+		if src == nil {
+			src = bytes.NewReader(nil)
+		}
+		mw := io.MultiWriter(pw, hMD5, hSHA1, hSHA256, hCRC32, hCRC32C, hCRC64)
+		buf := make([]byte, streamBufSize)
+		n, copyErr := io.CopyBuffer(mw, src, buf)
+		if copyErr != nil {
+			_ = pw.CloseWithError(copyErr)
+			digestCh <- digestResult{err: copyErr}
+			return
+		}
+		_ = pw.Close()
+		sums := finalizeChecksums(hMD5.Sum(nil), hSHA1.Sum(nil), hSHA256.Sum(nil), hCRC32.Sum32(), hCRC32C.Sum32(), hCRC64.Sum64())
+		digestCh <- digestResult{size: n, sums: sums}
+	}()
+
+	ct := in.ContentType
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	u := fmt.Sprintf("%s/upload/storage/v1/b/%s/o?uploadType=media&name=%s",
+		h.baseURL, url.PathEscape(in.Bucket), url.QueryEscape(in.Name))
+	resp, err := h.doReq(ctx, http.MethodPost, u, pr, map[string]string{"Content-Type": ct})
+	dr := <-digestCh
+	if err != nil {
+		return ObjectMetadata{}, err
+	}
+	defer resp.Body.Close()
+	if dr.err != nil {
+		return ObjectMetadata{}, dr.err
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return ObjectMetadata{}, ErrBucketNotFound
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return ObjectMetadata{}, ErrTooManyRequests
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return ObjectMetadata{}, fmt.Errorf("gcsstore: put object: status %d: %s", resp.StatusCode, string(b))
+	}
+
+	if verr := verifyExpectedChecksums(dr.sums, in); verr != nil {
+		_, _ = h.DeleteObject(ctx, DeleteObjectInput{Bucket: in.Bucket, Name: in.Name, HardDelete: true})
+		return ObjectMetadata{}, verr
+	}
+
+	var goj gcsObjectJSON
+	_ = json.NewDecoder(resp.Body).Decode(&goj)
+
+	ret := cloneRetention(in.Retention)
+	if ret == nil && !isStaging && bInfo.ObjectLock.Enabled && bInfo.ObjectLock.DefaultMode != "" {
+		until := time.Now().UTC().AddDate(bInfo.ObjectLock.DefaultYears, 0, bInfo.ObjectLock.DefaultDays)
+		ret = &ObjectRetention{Mode: bInfo.ObjectLock.DefaultMode, RetainUntil: until}
+	}
+
+	metaMap := encodeAuxMetadata(in.Metadata, in.Tags, dr.sums, in.ETagOverride, ret, in.LegalHold,
+		in.ContentEncoding, in.ContentDisposition, in.ContentLanguage, in.CacheControl)
+
+	if len(metaMap) > 0 {
+		_ = h.patchObjectMetadata(ctx, in.Bucket, in.Name, goj.ContentType, in.StorageClass, metaMap)
+	}
+
+	return fromGCSObjectJSON(in.Bucket, in.Name, goj, dr.size, dr.sums, in.ETagOverride, in.Metadata, in.Tags, ret, in.LegalHold, in), nil
+}
+
+func (h *HTTPEmulatorBackend) patchObjectMetadata(ctx context.Context, bucket, name, contentType, storageClass string, meta map[string]string) error {
+	patch := map[string]any{"metadata": meta}
+	if contentType != "" {
+		patch["contentType"] = contentType
+	}
+	if storageClass != "" {
+		patch["storageClass"] = storageClass
+	}
+	raw, _ := json.Marshal(patch)
+	u := fmt.Sprintf("%s/storage/v1/b/%s/o/%s", h.baseURL, url.PathEscape(bucket), url.PathEscape(name))
+	resp, err := h.doReq(ctx, http.MethodPatch, u, bytes.NewReader(raw), map[string]string{"Content-Type": "application/json"})
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	return nil
+}
+
+func (h *HTTPEmulatorBackend) HeadObject(ctx context.Context, bucket, name, versionID string) (ObjectMetadata, error) {
+	if _, err := h.HeadBucket(ctx, bucket); err != nil {
+		return ObjectMetadata{}, err
+	}
+	u := fmt.Sprintf("%s/storage/v1/b/%s/o/%s", h.baseURL, url.PathEscape(bucket), url.PathEscape(name))
+	if versionID != "" {
+		u += "?generation=" + url.QueryEscape(versionID)
+	}
+	resp, err := h.doReq(ctx, http.MethodGet, u, nil, nil)
+	if err != nil {
+		return ObjectMetadata{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return ObjectMetadata{}, ErrObjectNotFound
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return ObjectMetadata{}, ErrTooManyRequests
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return ObjectMetadata{}, fmt.Errorf("gcsstore: head object: status %d", resp.StatusCode)
+	}
+	var goj gcsObjectJSON
+	if err := json.NewDecoder(resp.Body).Decode(&goj); err != nil {
+		return ObjectMetadata{}, err
+	}
+	return decodeGCSObjectJSON(bucket, name, goj), nil
+}
+
+func (h *HTTPEmulatorBackend) GetObject(ctx context.Context, in GetObjectInput) (*GetObjectOutput, error) {
+	meta, err := h.HeadObject(ctx, in.Bucket, in.Name, in.VersionID)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkPreconditions(&storedObject{meta: meta}, in.IfMatch, in.IfNoneMatch, false); err != nil {
+		return nil, err
+	}
+	start, length, partial, err := resolveRange(meta.Size, in.HasRange, in.RangeStart, in.RangeEnd)
+	if err != nil {
+		return nil, err
+	}
+	u := fmt.Sprintf("%s/storage/v1/b/%s/o/%s?alt=media", h.baseURL, url.PathEscape(in.Bucket), url.PathEscape(in.Name))
+	if in.VersionID != "" {
+		u += "&generation=" + url.QueryEscape(in.VersionID)
+	}
+	hdrs := map[string]string{}
+	if partial {
+		end := start + length - 1
+		hdrs["Range"] = fmt.Sprintf("bytes=%d-%d", start, end)
+	}
+	resp, err := h.doReq(ctx, http.MethodGet, u, nil, hdrs)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		_ = resp.Body.Close()
+		return nil, ErrObjectNotFound
+	}
+	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		_ = resp.Body.Close()
+		return nil, ErrInvalidRange
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("gcsstore: get object: status %d", resp.StatusCode)
+	}
+	end := int64(0)
+	if length > 0 {
+		end = start + length - 1
+	}
+	return &GetObjectOutput{
+		Metadata:     meta,
+		Body:         resp.Body,
+		PartialRange: partial,
+		RangeStart:   start,
+		RangeEnd:     end,
+		TotalSize:    meta.Size,
+	}, nil
+}
+
+func (h *HTTPEmulatorBackend) DeleteObject(ctx context.Context, in DeleteObjectInput) (DeleteObjectOutput, error) {
+	if _, err := h.HeadBucket(ctx, in.Bucket); err != nil {
+		return DeleteObjectOutput{}, err
+	}
+	if !in.HardDelete {
+		meta, err := h.HeadObject(ctx, in.Bucket, in.Name, in.VersionID)
+		if err == nil && isLocked(meta, time.Now().UTC(), in.BypassGovernance) {
+			return DeleteObjectOutput{}, ErrAccessDenied
+		}
+	}
+	u := fmt.Sprintf("%s/storage/v1/b/%s/o/%s", h.baseURL, url.PathEscape(in.Bucket), url.PathEscape(in.Name))
+	resp, err := h.doReq(ctx, http.MethodDelete, u, nil, nil)
+	if err != nil {
+		return DeleteObjectOutput{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return DeleteObjectOutput{}, nil
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return DeleteObjectOutput{}, fmt.Errorf("gcsstore: delete object: status %d", resp.StatusCode)
+	}
+	return DeleteObjectOutput{VersionID: in.VersionID}, nil
+}
+
+func (h *HTTPEmulatorBackend) CopyObject(ctx context.Context, in CopyObjectInput) (ObjectMetadata, error) {
+	getOut, err := h.GetObject(ctx, GetObjectInput{
+		Bucket:     in.SrcBucket,
+		Name:       in.SrcName,
+		VersionID:  in.SrcVersionID,
+		HasRange:   in.HasSrcRange,
+		RangeStart: in.SrcRangeStart,
+		RangeEnd:   in.SrcRangeEnd,
+	})
+	if err != nil {
+		return ObjectMetadata{}, err
+	}
+	defer getOut.Body.Close()
+
+	meta := getOut.Metadata.Metadata
+	if in.ReplaceMetadata {
+		meta = in.Metadata
+	}
+	tags := getOut.Metadata.Tags
+	if in.ReplaceTags {
+		tags = in.Tags
+	}
+	ct := getOut.Metadata.ContentType
+	if in.ContentType != "" {
+		ct = in.ContentType
+	}
+	sc := getOut.Metadata.StorageClass
+	if in.StorageClass != "" {
+		sc = in.StorageClass
+	}
+	lh := getOut.Metadata.LegalHold
+	if in.LegalHold != nil {
+		lh = *in.LegalHold
+	}
+	return h.PutObject(ctx, PutObjectInput{
+		Bucket:             in.DstBucket,
+		Name:               in.DstName,
+		Body:               getOut.Body,
+		ContentType:        ct,
+		ContentEncoding:    firstNonEmpty(in.ContentEncoding, getOut.Metadata.ContentEncoding),
+		ContentDisposition: firstNonEmpty(in.ContentDisposition, getOut.Metadata.ContentDisposition),
+		ContentLanguage:    firstNonEmpty(in.ContentLanguage, getOut.Metadata.ContentLanguage),
+		CacheControl:       firstNonEmpty(in.CacheControl, getOut.Metadata.CacheControl),
+		StorageClass:       sc,
+		Metadata:           meta,
+		Tags:               tags,
+		Retention:          in.Retention,
+		LegalHold:          lh,
+	})
+}
+
+func (h *HTTPEmulatorBackend) ComposeObjects(ctx context.Context, in ComposeInput) (ObjectMetadata, error) {
+	if len(in.Sources) == 0 {
+		return ObjectMetadata{}, ErrInvalidArgument
+	}
+	if len(in.Sources) > MaxComposeSources {
+		return ObjectMetadata{}, ErrTooManyComposeSources
+	}
+	// Stream compose through GCS compose endpoint when same bucket; fall back to streaming multi-reader if cross-bucket.
+	sameBucket := true
+	for _, s := range in.Sources {
+		if s.Bucket != "" && s.Bucket != in.Bucket {
+			sameBucket = false
+			break
+		}
+	}
+	if sameBucket {
+		type srcObj struct {
+			Name string `json:"name"`
+		}
+		srcs := make([]srcObj, len(in.Sources))
+		for i, s := range in.Sources {
+			srcs[i] = srcObj{Name: s.Name}
+		}
+		ct := in.ContentType
+		if ct == "" {
+			ct = "application/octet-stream"
+		}
+		reqBody, _ := json.Marshal(map[string]any{
+			"sourceObjects": srcs,
+			"destination": map[string]any{
+				"contentType": ct,
+			},
+		})
+		u := fmt.Sprintf("%s/storage/v1/b/%s/o/%s/compose", h.baseURL, url.PathEscape(in.Bucket), url.PathEscape(in.DestName))
+		resp, err := h.doReq(ctx, http.MethodPost, u, bytes.NewReader(reqBody), map[string]string{"Content-Type": "application/json"})
+		if err == nil {
+			defer resp.Body.Close()
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				var goj gcsObjectJSON
+				_ = json.NewDecoder(resp.Body).Decode(&goj)
+				// Compute checksums streaming from composed object & stamp metadata.
+				got, gerr := h.GetObject(ctx, GetObjectInput{Bucket: in.Bucket, Name: in.DestName})
+				if gerr == nil {
+					sums, serr := computeChecksumsFromReader(got.Body)
+					_ = got.Body.Close()
+					if serr == nil {
+						metaMap := encodeAuxMetadata(in.Metadata, in.Tags, sums, in.ETagOverride, in.Retention, in.LegalHold,
+							in.ContentEncoding, in.ContentDisposition, in.ContentLanguage, in.CacheControl)
+						_ = h.patchObjectMetadata(ctx, in.Bucket, in.DestName, ct, in.StorageClass, metaMap)
+						size, _ := strconv.ParseInt(goj.Size, 10, 64)
+						return fromGCSObjectJSON(in.Bucket, in.DestName, goj, size, sums, in.ETagOverride, in.Metadata, in.Tags, in.Retention, in.LegalHold, PutObjectInput{
+							ContentType:        ct,
+							ContentEncoding:    in.ContentEncoding,
+							ContentDisposition: in.ContentDisposition,
+							ContentLanguage:    in.ContentLanguage,
+							CacheControl:       in.CacheControl,
+							StorageClass:       in.StorageClass,
+						}), nil
+					}
+				}
+			}
+		}
+	}
+
+	// Fallback streaming concatenation via io.Pipe for emulators/cross-bucket.
+	pr, pw := io.Pipe()
+	go func() {
+		buf := make([]byte, streamBufSize)
+		for _, src := range in.Sources {
+			sb := src.Bucket
+			if sb == "" {
+				sb = in.Bucket
+			}
+			got, err := h.GetObject(ctx, GetObjectInput{Bucket: sb, Name: src.Name, VersionID: src.VersionID})
+			if err != nil {
+				_ = pw.CloseWithError(err)
+				return
+			}
+			_, cerr := io.CopyBuffer(pw, got.Body, buf)
+			_ = got.Body.Close()
+			if cerr != nil {
+				_ = pw.CloseWithError(cerr)
+				return
+			}
+		}
+		_ = pw.Close()
+	}()
+	return h.PutObject(ctx, PutObjectInput{
+		Bucket:             in.Bucket,
+		Name:               in.DestName,
+		Body:               pr,
+		ContentType:        in.ContentType,
+		ContentEncoding:    in.ContentEncoding,
+		ContentDisposition: in.ContentDisposition,
+		ContentLanguage:    in.ContentLanguage,
+		CacheControl:       in.CacheControl,
+		StorageClass:       in.StorageClass,
+		Metadata:           in.Metadata,
+		Tags:               in.Tags,
+		ETagOverride:       in.ETagOverride,
+		Retention:          in.Retention,
+		LegalHold:          in.LegalHold,
+		BypassPrecondition: true,
+	})
+}
+
+func (h *HTTPEmulatorBackend) UpdateObject(ctx context.Context, in UpdateObjectInput) (ObjectMetadata, error) {
+	cur, err := h.HeadObject(ctx, in.Bucket, in.Name, in.VersionID)
+	if err != nil {
+		return ObjectMetadata{}, err
+	}
+	now := time.Now().UTC()
+	if in.ReplaceMetadata {
+		cur.Metadata = cloneMap(in.Metadata)
+	}
+	if in.ReplaceTags {
+		cur.Tags = cloneMap(in.Tags)
+	}
+	if in.StorageClass != nil {
+		cur.StorageClass = *in.StorageClass
+	}
+	if in.ContentType != nil {
+		cur.ContentType = *in.ContentType
+	}
+	if in.ContentEncoding != nil {
+		cur.ContentEncoding = *in.ContentEncoding
+	}
+	if in.ContentDisposition != nil {
+		cur.ContentDisposition = *in.ContentDisposition
+	}
+	if in.ContentLanguage != nil {
+		cur.ContentLanguage = *in.ContentLanguage
+	}
+	if in.CacheControl != nil {
+		cur.CacheControl = *in.CacheControl
+	}
+	if in.LegalHold != nil {
+		cur.LegalHold = *in.LegalHold
+	}
+	if in.ClearRetention {
+		if cur.Retention != nil && cur.Retention.RetainUntil.After(now) {
+			if cur.Retention.Mode == RetentionCompliance || !in.BypassGovernance {
+				return ObjectMetadata{}, ErrAccessDenied
+			}
+		}
+		cur.Retention = nil
+	} else if in.Retention != nil {
+		cur.Retention = cloneRetention(in.Retention)
+	}
+	metaMap := encodeAuxMetadata(cur.Metadata, cur.Tags, cur.Checksums, strings.Trim(cur.ETag, `"`), cur.Retention, cur.LegalHold,
+		cur.ContentEncoding, cur.ContentDisposition, cur.ContentLanguage, cur.CacheControl)
+	if err := h.patchObjectMetadata(ctx, in.Bucket, in.Name, cur.ContentType, cur.StorageClass, metaMap); err != nil {
+		return ObjectMetadata{}, err
+	}
+	cur.Metageneration++
+	cur.Updated = now
+	return cur, nil
+}
+
+func (h *HTTPEmulatorBackend) ListObjects(ctx context.Context, in ListObjectsInput) (ListObjectsOutput, error) {
+	if _, err := h.HeadBucket(ctx, in.Bucket); err != nil {
+		return ListObjectsOutput{}, err
+	}
+	q := url.Values{}
+	if in.Prefix != "" {
+		q.Set("prefix", in.Prefix)
+	}
+	if in.Delimiter != "" {
+		q.Set("delimiter", in.Delimiter)
+	}
+	if in.MaxKeys > 0 {
+		q.Set("maxResults", strconv.Itoa(in.MaxKeys))
+	}
+	if in.ContinuationToken != "" {
+		q.Set("pageToken", in.ContinuationToken)
+	}
+	if in.IncludeVersions {
+		q.Set("versions", "true")
+	}
+	u := fmt.Sprintf("%s/storage/v1/b/%s/o?%s", h.baseURL, url.PathEscape(in.Bucket), q.Encode())
+	resp, err := h.doReq(ctx, http.MethodGet, u, nil, nil)
+	if err != nil {
+		return ListObjectsOutput{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return ListObjectsOutput{}, ErrBucketNotFound
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return ListObjectsOutput{}, fmt.Errorf("gcsstore: list objects: status %d", resp.StatusCode)
+	}
+	var payload struct {
+		Items         []gcsObjectJSON `json:"items"`
+		Prefixes      []string        `json:"prefixes"`
+		NextPageToken string          `json:"nextPageToken"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return ListObjectsOutput{}, err
+	}
+	var out ListObjectsOutput
+	out.CommonPrefixes = payload.Prefixes
+	out.NextToken = payload.NextPageToken
+	out.IsTruncated = payload.NextPageToken != ""
+	for _, it := range payload.Items {
+		if !in.IncludeStaging && strings.HasPrefix(it.Name, StagingPrefix) {
+			continue
+		}
+		out.Objects = append(out.Objects, decodeGCSObjectJSON(in.Bucket, it.Name, it))
+	}
+	sort.Strings(out.CommonPrefixes)
+	return out, nil
+}
+
+func encodeAuxMetadata(
+	userMeta, tags map[string]string,
+	sums Checksums,
+	etagOverride string,
+	ret *ObjectRetention,
+	legalHold bool,
+	ce, cd, cl, cc string,
+) map[string]string {
+	out := make(map[string]string, len(userMeta)+len(tags)+12)
+	for k, v := range userMeta {
+		out[k] = v
+	}
+	for k, v := range tags {
+		out[metaTagPrefix+k] = v
+	}
+	if sums.MD5Base64 != "" {
+		out[metaChkMD5] = sums.MD5Base64
+	}
+	if sums.CRC32Base64 != "" {
+		out[metaChkCRC32] = sums.CRC32Base64
+	}
+	if sums.CRC32CBase64 != "" {
+		out[metaChkCRC32C] = sums.CRC32CBase64
+	}
+	if sums.CRC64NVMEBase64 != "" {
+		out[metaChkCRC64NVME] = sums.CRC64NVMEBase64
+	}
+	if sums.CRC64AzureLEBase64 != "" {
+		out[metaChkCRC64Azure] = sums.CRC64AzureLEBase64
+	}
+	if sums.SHA1Base64 != "" {
+		out[metaChkSHA1] = sums.SHA1Base64
+	}
+	if sums.SHA256Base64 != "" {
+		out[metaChkSHA256] = sums.SHA256Base64
+	}
+	if etagOverride != "" {
+		out[metaETagOverride] = etagOverride
+	}
+	if ret != nil {
+		out[metaRetMode] = string(ret.Mode)
+		out[metaRetUntil] = ret.RetainUntil.UTC().Format(time.RFC3339Nano)
+	}
+	if legalHold {
+		out[metaLegalHold] = "true"
+	}
+	if ce != "" {
+		out[metaContentEnc] = ce
+	}
+	if cd != "" {
+		out[metaContentDisp] = cd
+	}
+	if cl != "" {
+		out[metaContentLang] = cl
+	}
+	if cc != "" {
+		out[metaCacheControl] = cc
+	}
+	return out
+}
+
+func decodeGCSObjectJSON(bucket, name string, g gcsObjectJSON) ObjectMetadata {
+	size, _ := strconv.ParseInt(g.Size, 10, 64)
+	gen, _ := strconv.ParseInt(g.Generation, 10, 64)
+	mgen, _ := strconv.ParseInt(g.Metageneration, 10, 64)
+	if mgen == 0 {
+		mgen = 1
+	}
+	userMeta := map[string]string{}
+	tags := map[string]string{}
+	sums := Checksums{
+		MD5Base64:    g.Md5Hash,
+		CRC32CBase64: g.Crc32c,
+	}
+	var ret *ObjectRetention
+	var retMode RetentionMode
+	var retUntil time.Time
+	legalHold := false
+	etagOverride := ""
+	var ce, cd, cl, cc string
+	for k, v := range g.Metadata {
+		switch {
+		case strings.HasPrefix(k, metaTagPrefix):
+			tags[strings.TrimPrefix(k, metaTagPrefix)] = v
+		case k == metaChkMD5:
+			sums.MD5Base64 = v
+		case k == metaChkCRC32:
+			sums.CRC32Base64 = v
+		case k == metaChkCRC32C:
+			sums.CRC32CBase64 = v
+		case k == metaChkCRC64NVME:
+			sums.CRC64NVMEBase64 = v
+		case k == metaChkCRC64Azure:
+			sums.CRC64AzureLEBase64 = v
+		case k == metaChkSHA1:
+			sums.SHA1Base64 = v
+		case k == metaChkSHA256:
+			sums.SHA256Base64 = v
+		case k == metaETagOverride:
+			etagOverride = v
+		case k == metaRetMode:
+			retMode = RetentionMode(v)
+		case k == metaRetUntil:
+			if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
+				retUntil = t
+			}
+		case k == metaLegalHold:
+			legalHold = (v == "true")
+		case k == metaContentEnc:
+			ce = v
+		case k == metaContentDisp:
+			cd = v
+		case k == metaContentLang:
+			cl = v
+		case k == metaCacheControl:
+			cc = v
+		case strings.HasPrefix(k, "_bridge_"):
+			// ignore internal keys
+		default:
+			userMeta[k] = v
+		}
+	}
+	if retMode != "" && !retUntil.IsZero() {
+		ret = &ObjectRetention{Mode: retMode, RetainUntil: retUntil}
+	}
+	etag := g.Etag
+	if etagOverride != "" {
+		etag = ensureQuotedETag(etagOverride)
+	} else if sums.MD5Base64 != "" {
+		if raw, err := decodeB64(sums.MD5Base64); err == nil {
+			sums.MD5Hex = fmt.Sprintf("%x", raw)
+			etag = `"` + sums.MD5Hex + `"`
+		}
+	}
+	if etag == "" {
+		etag = `"` + strconv.FormatInt(gen, 10) + `"`
+	}
+	created := time.Now().UTC()
+	if t, err := time.Parse(time.RFC3339Nano, g.TimeCreated); err == nil {
+		created = t
+	}
+	updated := created
+	if t, err := time.Parse(time.RFC3339Nano, g.Updated); err == nil {
+		updated = t
+	}
+	sc := g.StorageClass
+	if sc == "" {
+		sc = "STANDARD"
+	}
+	ct := g.ContentType
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	return ObjectMetadata{
+		Bucket:             bucket,
+		Name:               name,
+		VersionID:          g.Generation,
+		Generation:         gen,
+		Metageneration:     mgen,
+		Size:               size,
+		ContentType:        ct,
+		ContentEncoding:    ce,
+		ContentDisposition: cd,
+		ContentLanguage:    cl,
+		CacheControl:       cc,
+		ETag:               etag,
+		StorageClass:       sc,
+		Metadata:           userMeta,
+		Tags:               tags,
+		Checksums:          sums,
+		Created:            created,
+		Updated:            updated,
+		Retention:          ret,
+		LegalHold:          legalHold,
+		IsLatest:           true,
+	}
+}
+
+func fromGCSObjectJSON(
+	bucket, name string,
+	g gcsObjectJSON,
+	size int64,
+	sums Checksums,
+	etagOverride string,
+	userMeta, tags map[string]string,
+	ret *ObjectRetention,
+	legalHold bool,
+	in PutObjectInput,
+) ObjectMetadata {
+	gen, _ := strconv.ParseInt(g.Generation, 10, 64)
+	mgen, _ := strconv.ParseInt(g.Metageneration, 10, 64)
+	if mgen == 0 {
+		mgen = 1
+	}
+	etag := `"` + sums.MD5Hex + `"`
+	if etagOverride != "" {
+		etag = ensureQuotedETag(etagOverride)
+	}
+	created := time.Now().UTC()
+	if t, err := time.Parse(time.RFC3339Nano, g.TimeCreated); err == nil {
+		created = t
+	}
+	sc := in.StorageClass
+	if sc == "" {
+		sc = g.StorageClass
+	}
+	if sc == "" {
+		sc = "STANDARD"
+	}
+	ct := in.ContentType
+	if ct == "" {
+		ct = g.ContentType
+	}
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	return ObjectMetadata{
+		Bucket:             bucket,
+		Name:               name,
+		VersionID:          g.Generation,
+		Generation:         gen,
+		Metageneration:     mgen,
+		Size:               size,
+		ContentType:        ct,
+		ContentEncoding:    in.ContentEncoding,
+		ContentDisposition: in.ContentDisposition,
+		ContentLanguage:    in.ContentLanguage,
+		CacheControl:       in.CacheControl,
+		ETag:               etag,
+		StorageClass:       sc,
+		Metadata:           maps.Clone(userMeta),
+		Tags:               maps.Clone(tags),
+		Checksums:          sums,
+		Created:            created,
+		Updated:            created,
+		Retention:          cloneRetention(ret),
+		LegalHold:          legalHold,
+		IsLatest:           true,
+	}
+}
+
+func decodeB64(s string) ([]byte, error) {
+	if b, err := base64.StdEncoding.DecodeString(s); err == nil {
+		return b, nil
+	}
+	return base64.RawStdEncoding.DecodeString(s)
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}

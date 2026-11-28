@@ -1,0 +1,62 @@
+package main
+
+import (
+	"context"
+	"net/http"
+	"os/signal"
+	"syscall"
+
+	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/bridgeboot"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/secretskms"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	var h *secretskms.Handler
+	opts := bridgeboot.Options{
+		BridgeName:          "secrets-config-kms",
+		DefaultListenAddr:   "127.0.0.1:8091",
+		TerraformModule:     "//terraform/modules/secrets-config-kms",
+		GCPBackendName:      "secretmanager",
+		PrimaryEmulator:     gcpclient.ServiceMockGCP,
+		EnableSTSBroker:     true,
+		AllowActorTokenOnly: true,
+		OperationClassifier: func(r *http.Request, cls protocol.Classification) (cpguard.EvalRequest, bool) {
+			return h.OperationClassifier(r, cls)
+		},
+		AuditTargetExtractor: secretskms.ExtractAuditTarget,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h.ServeHTTP(w, r)
+		}),
+	}
+
+	cfg, err := bridgeboot.LoadConfig(opts)
+	if err != nil {
+		bridgeboot.FatalConfigError(err)
+	}
+
+	rt, err := bridgeboot.NewRuntime(ctx, cfg, opts)
+	if err != nil {
+		bridgeboot.FatalConfigError(err)
+	}
+
+	backend := secretskms.NewBackend(ctx, cfg.Emulators.MockGCP, cfg.Emulators.MockGCP != "")
+	h, err = secretskms.NewHandler(secretskms.HandlerOptions{
+		Backend:      backend,
+		JWKSVerifier: rt.JWKSVerifier,
+		OIDCIssuer:   cfg.OIDC.Issuer,
+		FaultChecker: rt.FaultChecker,
+	})
+	if err != nil {
+		bridgeboot.FatalConfigError(err)
+	}
+
+	if err := rt.Server.Start(ctx); err != nil {
+		bridgeboot.FatalConfigError(err)
+	}
+}

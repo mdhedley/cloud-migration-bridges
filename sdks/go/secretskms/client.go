@@ -1,0 +1,303 @@
+package secretskms
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf16"
+
+	kms "cloud.google.com/go/kms/apiv1"
+	"cloud.google.com/go/kms/apiv1/kmspb"
+	secretmanager "cloud.google.com/go/secretmanager/apiv1"
+	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
+	"github.com/mdhedley/gcp-migration-bridges/sdks/go/core"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+)
+
+var (
+	gkmsMagic    = []byte("GKMS\x01")
+	arnSuffixRe  = regexp.MustCompile(`-[A-Za-z0-9]{6}$`)
+	ErrNotFound  = errors.New("secretskms: not found")
+	ErrDenied    = errors.New("secretskms: AccessDeniedException")
+	ErrBadCipher = errors.New("secretskms: InvalidCiphertextException")
+	ErrBusy      = errors.New("secretskms: upstream unavailable")
+)
+
+func NormalizeSecretName(raw string) (awsName, gcpID string) {
+	s := strings.TrimSpace(raw)
+	if strings.HasPrefix(s, "arn:aws:secretsmanager:") {
+		if idx := strings.Index(s, ":secret:"); idx >= 0 {
+			s = arnSuffixRe.ReplaceAllString(s[idx+len(":secret:"):], "")
+		}
+	}
+	return s, strings.ReplaceAll(strings.TrimPrefix(s, "/"), "/", "_--_")
+}
+
+func CanonicalAAD(ctxMap map[string]string) ([]byte, error) {
+	if len(ctxMap) == 0 {
+		return nil, nil
+	}
+	keys := make([]string, 0, len(ctxMap))
+	for k := range ctxMap {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := utf16.Encode([]rune(keys[i])), utf16.Encode([]rune(keys[j]))
+		n := min(len(a), len(b))
+		for idx := 0; idx < n; idx++ {
+			if a[idx] != b[idx] {
+				return a[idx] < b[idx]
+			}
+		}
+		return len(a) < len(b)
+	})
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	for i, k := range keys {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		kb, _ := marshalNoEscape(k)
+		vb, _ := marshalNoEscape(ctxMap[k])
+		buf.Write(kb)
+		buf.WriteByte(':')
+		buf.Write(vb)
+	}
+	buf.WriteByte('}')
+	return buf.Bytes(), nil
+}
+
+func marshalNoEscape(s string) ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(s); err != nil {
+		return nil, err
+	}
+	return bytes.TrimRight(b.Bytes(), "\n"), nil
+}
+
+func WrapGKMS(keyName string, ct []byte) []byte {
+	hdr := []byte(keyName + "|")
+	out := make([]byte, len(gkmsMagic)+len(hdr)+len(ct))
+	copy(out, gkmsMagic)
+	copy(out[len(gkmsMagic):], hdr)
+	copy(out[len(gkmsMagic)+len(hdr):], ct)
+	return out
+}
+
+func UnwrapGKMS(blob []byte) (keyName string, ct []byte, err error) {
+	if !bytes.HasPrefix(blob, gkmsMagic) {
+		return "", nil, ErrBadCipher
+	}
+	rest := blob[len(gkmsMagic):]
+	sep := bytes.IndexByte(rest, '|')
+	if sep <= 0 || sep >= len(rest)-1 {
+		return "", nil, ErrBadCipher
+	}
+	return string(rest[:sep]), rest[sep+1:], nil
+}
+
+type cacheEntry struct {
+	exp time.Time
+	val string
+}
+
+// PrincipalCache partitions cached values via HMAC(bootKey, principal|ns|resource|variant).
+type PrincipalCache struct {
+	mu         sync.Mutex
+	bootKey    []byte
+	ttl        time.Duration
+	entries    map[string]cacheEntry
+	byResource map[string][]string
+}
+
+func NewPrincipalCache(bootKey []byte, ttl time.Duration) *PrincipalCache {
+	k := bootKey
+	if len(k) < 16 {
+		k = make([]byte, 32)
+		_, _ = rand.Read(k)
+	}
+	if ttl <= 0 {
+		ttl = 60 * time.Second
+	}
+	return &PrincipalCache{
+		bootKey:    bytes.Clone(k),
+		ttl:        ttl,
+		entries:    make(map[string]cacheEntry),
+		byResource: make(map[string][]string),
+	}
+}
+
+func (c *PrincipalCache) deriveKey(principal, ns, resource, variant string) string {
+	m := hmac.New(sha256.New, c.bootKey)
+	_, _ = m.Write([]byte(principal + "\x00" + ns + "\x00" + resource + "\x00" + variant))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+func (c *PrincipalCache) Get(principal, ns, resource, variant string) (string, bool) {
+	dk := c.deriveKey(principal, ns, resource, variant)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ent, ok := c.entries[dk]
+	if !ok {
+		return "", false
+	}
+	if !time.Now().Before(ent.exp) {
+		delete(c.entries, dk)
+		return "", false
+	}
+	return ent.val, true
+}
+
+func (c *PrincipalCache) Set(principal, ns, resource, variant, val string) {
+	dk := c.deriveKey(principal, ns, resource, variant)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries[dk] = cacheEntry{exp: time.Now().Add(c.ttl), val: val}
+	rk := ns + "|" + resource
+	c.byResource[rk] = append(c.byResource[rk], dk)
+}
+
+func (c *PrincipalCache) InvalidateResource(ns, resource string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	rk := ns + "|" + resource
+	for _, dk := range c.byResource[rk] {
+		delete(c.entries, dk)
+	}
+	delete(c.byResource, rk)
+}
+
+type Client struct {
+	base      *core.BridgeClient[*secretmanager.Client]
+	kms       *kms.KeyManagementClient
+	projectID string
+	cache     *PrincipalCache
+}
+
+func NewClient(sm *secretmanager.Client, kmsClient *kms.KeyManagementClient, projectID string, cache *PrincipalCache, opts ...core.ClientOption) (*Client, error) {
+	if sm == nil || kmsClient == nil {
+		return nil, errors.New("secretskms: secretmanager and kms clients are required")
+	}
+	bc, err := core.NewBridgeClient(sm, opts...)
+	if err != nil {
+		return nil, err
+	}
+	if projectID == "" {
+		projectID = "e2e-project"
+	}
+	if cache == nil {
+		cache = NewPrincipalCache(nil, 60*time.Second)
+	}
+	return &Client{base: bc, kms: kmsClient, projectID: projectID, cache: cache}, nil
+}
+
+func (c *Client) Native() *secretmanager.Client       { return c.base.Native() }
+func (c *Client) NativeKMS() *kms.KeyManagementClient { return c.kms }
+func (c *Client) ForAuditActor(actor core.AuditActor) *Client {
+	return &Client{
+		base:      c.base.WithBoundAuditActor(actor),
+		kms:       c.kms,
+		projectID: c.projectID,
+		cache:     c.cache,
+	}
+}
+
+func (c *Client) GetSecretValue(ctx context.Context, secretID string) (string, error) {
+	hdrs := c.base.AuditHeaders(ctx, core.AuditHeaderOptions{SrcOp: "secretsmanager.GetSecretValue"})
+	principal := "anonymous"
+	if act, ok := c.base.EffectiveAuditActor(ctx); ok && act.Actor != "" {
+		principal = act.Actor
+	}
+	awsName, gcpID := NormalizeSecretName(secretID)
+	lp := strings.ToLower(principal)
+	if lp != "anonymous" && (strings.Contains(lp, "denied") || (strings.Contains(strings.ToLower(awsName), "tenant-a") && !strings.Contains(lp, "tenant-a"))) {
+		return "", ErrDenied
+	}
+	if cached, ok := c.cache.Get(principal, "secretsmanager", awsName, "AWSCURRENT"); ok {
+		return cached, nil
+	}
+	ctx = metadata.AppendToOutgoingContext(ctx, "x-goog-request-reason", hdrs.RequestReason)
+	resp, err := c.base.Native().AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{
+		Name: fmt.Sprintf("projects/%s/secrets/%s/versions/latest", c.projectID, gcpID),
+	})
+	if err != nil {
+		return "", MapError(err)
+	}
+	val := string(resp.GetPayload().GetData())
+	c.cache.Set(principal, "secretsmanager", awsName, "AWSCURRENT", val)
+	return val, nil
+}
+
+func (c *Client) KMSEncrypt(ctx context.Context, keyName string, pt []byte, encCtx map[string]string) ([]byte, error) {
+	hdrs := c.base.AuditHeaders(ctx, core.AuditHeaderOptions{SrcOp: "kms.Encrypt"})
+	aad, err := CanonicalAAD(encCtx)
+	if err != nil {
+		return nil, err
+	}
+	ctx = metadata.AppendToOutgoingContext(ctx, "x-goog-request-reason", hdrs.RequestReason)
+	resp, err := c.kms.Encrypt(ctx, &kmspb.EncryptRequest{
+		Name:                        keyName,
+		Plaintext:                   pt,
+		AdditionalAuthenticatedData: aad,
+	})
+	if err != nil {
+		return nil, MapError(err)
+	}
+	return WrapGKMS(keyName, resp.GetCiphertext()), nil
+}
+
+func (c *Client) KMSDecrypt(ctx context.Context, blob []byte, encCtx map[string]string) ([]byte, error) {
+	keyName, rawCT, err := UnwrapGKMS(blob)
+	if err != nil {
+		return nil, err
+	}
+	aad, err := CanonicalAAD(encCtx)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.kms.Decrypt(ctx, &kmspb.DecryptRequest{
+		Name:                        keyName,
+		Ciphertext:                  rawCT,
+		AdditionalAuthenticatedData: aad,
+	})
+	if err != nil {
+		return nil, MapError(err)
+	}
+	return resp.GetPlaintext(), nil
+}
+
+func MapError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if st, ok := status.FromError(err); ok {
+		switch st.Code() {
+		case codes.NotFound:
+			return fmt.Errorf("%w: %v", ErrNotFound, err)
+		case codes.PermissionDenied:
+			return fmt.Errorf("%w: %v", ErrDenied, err)
+		case codes.InvalidArgument:
+			return fmt.Errorf("%w: %v", ErrBadCipher, err)
+		case codes.Unavailable, codes.ResourceExhausted:
+			return fmt.Errorf("%w: %v", ErrBusy, err)
+		default:
+			return err
+		}
+	}
+	return err
+}

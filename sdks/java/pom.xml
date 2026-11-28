@@ -15,9 +15,12 @@
     <modules>
         <module>core</module>
         <module>aws-dynamodb</module>
+        <module>aws-s3-advanced</module>
         <module>aws-sqs-sns</module>
+        <module>azure-blob-storage</module>
         <module>azure-cosmos-nosql</module>
         <module>azure-servicebus-queues</module>
+        <module>secrets-config-kms</module>
     </modules>
 
     <properties>
@@ -28,6 +31,9 @@
         <jackson.version>2.18.3</jackson.version>
         <firestore.version>3.30.6</firestore.version>
         <pubsub.version>1.133.0</pubsub.version>
+        <storage-bom.version>2.43.1</storage-bom.version>
+        <secretmanager-bom.version>2.51.0</secretmanager-bom.version>
+        <kms-bom.version>2.54.0</kms-bom.version>
     </properties>
 
     <dependencyManagement>
@@ -36,6 +42,27 @@
                 <groupId>org.junit</groupId>
                 <artifactId>junit-bom</artifactId>
                 <version>${junit.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>com.google.cloud</groupId>
+                <artifactId>google-cloud-storage-bom</artifactId>
+                <version>${storage-bom.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>com.google.cloud</groupId>
+                <artifactId>google-cloud-secretmanager-bom</artifactId>
+                <version>${secretmanager-bom.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>com.google.cloud</groupId>
+                <artifactId>google-cloud-kms-bom</artifactId>
+                <version>${kms-bom.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>

@@ -106,6 +106,25 @@ func (a *Authenticator) Authenticate(ctx context.Context, r *http.Request) (*Cal
 
 	switch a.cfg.Mode {
 	case AuthModeWorkloadPassthrough:
+		if IsUserDelegationSASRequest(r) && a.cfg.UDKDeriver != nil {
+			sasP, sasErr := VerifyUserDelegationSAS(ctx, r, a.cfg.AzureAccountName, a.cfg.UDKDeriver, a.clock)
+			if sasErr != nil {
+				return nil, nil, sasErr
+			}
+			principal = &CallerPrincipal{
+				AuthMode:         AuthModeWorkloadPassthrough,
+				AuthMethod:       AuthMethodAzureUserDelegationSAS,
+				ActorVerified:    true,
+				Cloud:            CloudAzure,
+				FederatedSubject: sasP.SignedOid,
+				ObjectID:         sasP.SignedOid,
+				TenantID:         sasP.SignedTid,
+				SASPermissions:   sasP.Permissions,
+				GCPIdentityType:  GCPIdentityWorkloadADC,
+				GCPPrincipal:     a.cfg.WorkloadPrincipal,
+			}
+			break
+		}
 		principal = &CallerPrincipal{
 			AuthMode:        AuthModeWorkloadPassthrough,
 			AuthMethod:      AuthMethodWorkloadPassthrough,

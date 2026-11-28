@@ -1,0 +1,31 @@
+{
+  "name": "@gcp-migration-bridges/secrets-config-kms",
+  "version": "0.1.0",
+  "description": "Stage 2 source-compatible Secrets Manager, SSM, KMS, Key Vault & App Configuration SDK backed by Secret Manager & Cloud KMS",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.test.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@gcp-migration-bridges/core": "workspace:*",
+    "@google-cloud/kms": "^6.0.0",
+    "@google-cloud/secret-manager": "^8.0.0"
+  }
+}
