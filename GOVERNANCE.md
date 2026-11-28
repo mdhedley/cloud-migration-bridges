@@ -23,3 +23,19 @@
 Because production workloads rely on `BILINGUAL_NATIVE` schemas to run Stage 1 wire bridges alongside Stage 2 and Stage 3 services simultaneously:
 - **Storage & Message Wire Layouts** in `BILINGUAL_NATIVE` mode are **strictly backward- and forward-compatible** within a major version (`v1.x`).
 - Any schema evolution requires an explicit schema version marker and dual-read support across both Go bridges and all 5 Stage 2 language SDKs.
+
+## 4. Scope Boundaries, Anti-Drift & Category 0 Graduation Policy
+
+To prevent maintenance-surface explosion and keep reliability high across releases (see [`docs/architecture/08-platform-drift-and-production-resilience.md`](docs/architecture/08-platform-drift-and-production-resilience.md)):
+
+1. **Data-Plane 80/20 Scope Freeze:**
+   - Bridges intentionally implement the **stable core data-plane subset** plus read-only startup discovery operations (`Describe*`, `GetQueueUrl`, `Head*`).
+   - Mutating DDL, account/billing administration, cross-region replication management, and niche proprietary extensions are owned by Terraform or Stage 3 native GCP services and MUST be explicitly recorded as `"ddl_guarded"` or `"unsupported"` (with remediation guidance) in `manifests/*.manifest.json`.
+2. **Tiered Stage 2 SDK Sustainability:**
+   - Full hand-crafted 5-language Stage 2 wrapper SDKs (**Tier-A**) are reserved for high-call-site-density stateful data planes (`01`–`04`, `09`–`11`).
+   - Low-call-site-density event buses, streaming adapters, and serverless runtime shims (**Tier-B**: `05`–`08`, `12`, and Tier-2 bridges) use deterministic manifest-generated envelopes (`tools/sdkgen`) exposing `stage2_sdk_config` binding, `.native` / `.NativeClient` escape hatches, and `with_audit_actor(...)`, or transition directly from Stage 1 (`sidecar_spec`) to Stage 3 (`resources_only`).
+3. **Strict Semantic Fidelity Over Silent Approximation:**
+   - Bridges MUST default to `BRIDGE_SEMANTIC_MODE=strict`, returning structured `400`/`501` errors (`X-Bridge-Error-Origin: bridge-semantic-strict`) whenever a requested consistency, atomicity, or isolation guarantee cannot be honored by the active `BACKEND_PROFILE`. Relaxed approximations require explicit operator opt-in via `BRIDGE_ALLOW_RELAXED_SEMANTICS`.
+4. **Category 0 Native GCP Graduation & Retirement SLA:**
+   - Retiring a bridge because Google Cloud shipped general-availability (GA) native protocol compatibility (**Category 0**) is an explicit project success milestone.
+   - Upon GA of a Category 0 native GCP capability, the corresponding manifest transitions to `"lifecycleStatus": "maintenance_category0_available"`, `bridge-compass scan` steers new migrations directly to the native GCP endpoint, and existing bridge users receive **at least 12 months (or 2 minor release cycles)** of security and bug-fix support before deprecation/archival.
