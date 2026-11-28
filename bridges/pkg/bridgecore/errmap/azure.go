@@ -20,6 +20,7 @@ type AzureFlavor string
 
 const (
 	AzureFlavorCosmos     AzureFlavor = "cosmos"
+	AzureFlavorTable      AzureFlavor = "table"
 	AzureFlavorStorageXML AzureFlavor = "storage_xml"
 	AzureFlavorJSON       AzureFlavor = "json"
 )
@@ -96,6 +97,7 @@ func FormatAzureREST(err error, opts AzureRESTOptions) WireResponse {
 		}
 
 		h.Set("Content-Type", "application/json")
+		h.Set("X-Ms-Activity-Id", reqID)
 		h.Set("X-Ms-Error-Code", errCode)
 		h.Set("X-Ms-Substatus", strconv.Itoa(subStatus))
 		if retryAfter > 0 {
@@ -109,6 +111,50 @@ func FormatAzureREST(err error, opts AzureRESTOptions) WireResponse {
 		}{
 			Code:    bodyCode,
 			Message: msg,
+		})
+		h.Set("Content-Length", strconv.Itoa(len(body)))
+		wr = WireResponse{
+			StatusCode: statusCode,
+			Headers:    h,
+			Body:       body,
+		}
+
+	case AzureFlavorTable:
+		statusCode, code, defRetry := mapAzureTableError(de.Kind)
+		if de.HTTPStatus != 0 {
+			statusCode = de.HTTPStatus
+		}
+		if de.Code != "" {
+			code = de.Code
+		}
+		retryAfter := de.RetryAfter
+		if retryAfter == 0 {
+			retryAfter = defRetry
+		}
+		msg := de.Message
+		if msg == "" {
+			msg = code
+		}
+
+		h.Set("Content-Type", protocol.ContentTypeAzureODataMinimal)
+		h.Set("X-Ms-Error-Code", code)
+		if de.HasSubStatus || de.SubStatus != 0 {
+			h.Set("X-Ms-Substatus", strconv.Itoa(de.SubStatus))
+		}
+		if retryAfter > 0 {
+			h.Set("X-Ms-Retry-After-Ms", strconv.FormatInt(retryAfter.Milliseconds(), 10))
+			h.Set("Retry-After", strconv.Itoa(ceilSeconds(retryAfter)))
+		}
+		applyExtraHeaders(h, de.ExtraHeaders)
+
+		body, _ := json.Marshal(map[string]any{
+			"odata.error": map[string]any{
+				"code": code,
+				"message": map[string]string{
+					"lang":  "en-US",
+					"value": fmt.Sprintf("%s\nRequestId:%s\nTime:%s", msg, reqID, time.Now().UTC().Format(time.RFC3339Nano)),
+				},
+			},
 		})
 		h.Set("Content-Length", strconv.Itoa(len(body)))
 		wr = WireResponse{
@@ -294,6 +340,33 @@ func mapAzureStorageError(kind ErrorKind) (int, string, time.Duration) {
 		return http.StatusNotFound, "PopReceiptMismatch", 0
 	case KindThrottled, KindUnavailable, KindDeadlineExceeded:
 		return http.StatusServiceUnavailable, "ServerBusy", 1 * time.Second
+	default:
+		return http.StatusInternalServerError, "InternalError", 0
+	}
+}
+
+func mapAzureTableError(kind ErrorKind) (int, string, time.Duration) {
+	switch kind {
+	case KindNotFound:
+		return http.StatusNotFound, "ResourceNotFound", 0
+	case KindContainerNotFound:
+		return http.StatusNotFound, "TableNotFound", 0
+	case KindAlreadyExists:
+		return http.StatusConflict, "EntityAlreadyExists", 0
+	case KindConditionalCheckFailed:
+		return http.StatusPreconditionFailed, "UpdateConditionNotSatisfied", 0
+	case KindPayloadTooLarge:
+		return http.StatusRequestEntityTooLarge, "RequestBodyTooLarge", 0
+	case KindInvalidArgument, KindChecksumMismatch, KindInvalidRange:
+		return http.StatusBadRequest, "InvalidInput", 0
+	case KindUnauthenticated, KindExpiredToken:
+		return http.StatusUnauthorized, "AuthenticationFailed", 0
+	case KindPermissionDenied:
+		return http.StatusForbidden, "InsufficientAccountPermissions", 0
+	case KindThrottled:
+		return http.StatusServiceUnavailable, "ServerBusy", 250 * time.Millisecond
+	case KindUnavailable, KindDeadlineExceeded:
+		return http.StatusServiceUnavailable, "ServerBusy", 500 * time.Millisecond
 	default:
 		return http.StatusInternalServerError, "InternalError", 0
 	}

@@ -541,6 +541,9 @@ func TestDetectAzureSurfaceCosmosAndTable(t *testing.T) {
 		{"cosmos_root_get", http.MethodGet, "http://localhost/", "application/json", "cosmos"},
 		{"cosmos_addresses", http.MethodPost, "http://localhost/addresses", "application/json", "cosmos"},
 		{"table_batch", http.MethodPost, "http://localhost/$batch", "multipart/mixed; boundary=batch_1", "table"},
+		{"table_bridge_batch", http.MethodPost, "http://localhost/bridge/$batch", "multipart/mixed; boundary=batch_1", "table"},
+		{"table_bridge_tables", http.MethodGet, "http://localhost/bridge/Tables", "application/json", "table"},
+		{"table_bridge_entity", http.MethodPost, "http://localhost/bridge/vectable", "application/json", "table"},
 		{"table_query_parens", http.MethodGet, "http://localhost/vectable()", "application/json", "table"},
 		{"table_entity_pk_rk", http.MethodPatch, "http://localhost/vectable(PartitionKey='pk1',RowKey='rk1')", "application/json", "table"},
 	}
