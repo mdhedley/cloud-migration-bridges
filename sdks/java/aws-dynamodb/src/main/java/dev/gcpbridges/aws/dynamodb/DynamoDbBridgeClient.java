@@ -2,8 +2,10 @@ package dev.gcpbridges.aws.dynamodb;
 
 import com.google.api.core.ApiFuture;
 import com.google.api.core.ForwardingApiFuture;
+import com.google.api.gax.core.CredentialsProvider;
 import com.google.api.gax.core.FixedCredentialsProvider;
 import com.google.api.gax.grpc.GrpcCallContext;
+import com.google.api.gax.grpc.GrpcTransportChannel;
 import com.google.api.gax.grpc.InstantiatingGrpcChannelProvider;
 import com.google.api.gax.rpc.ApiCallContext;
 import com.google.api.gax.rpc.BidiStreamingCallable;
@@ -12,8 +14,12 @@ import com.google.api.gax.rpc.ClientStreamReadyObserver;
 import com.google.api.gax.rpc.ResponseObserver;
 import com.google.api.gax.rpc.ServerStreamingCallable;
 import com.google.api.gax.rpc.StreamController;
+import com.google.api.gax.rpc.TransportChannel;
+import com.google.api.gax.rpc.TransportChannelProvider;
 import com.google.api.gax.rpc.UnaryCallable;
+import com.google.auth.CredentialTypeForMetrics;
 import com.google.auth.Credentials;
+import com.google.auth.RequestMetadataCallback;
 import com.google.auth.oauth2.AccessToken;
 import com.google.auth.oauth2.GoogleCredentials;
 import com.google.auth.oauth2.OAuth2Credentials;
@@ -25,6 +31,7 @@ import com.google.cloud.firestore.FirestoreRpcFactory;
 import com.google.cloud.firestore.spi.v1.FirestoreRpc;
 import com.google.cloud.firestore.spi.v1.GrpcFirestoreRpc;
 import com.google.cloud.firestore.v1.FirestoreClient;
+import com.google.cloud.firestore.v1.stub.FirestoreStubSettings;
 import com.google.firestore.v1.BatchGetDocumentsRequest;
 import com.google.firestore.v1.BatchGetDocumentsResponse;
 import com.google.firestore.v1.BatchWriteRequest;
@@ -63,9 +70,12 @@ import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.lang.reflect.Field;
+import java.net.URI;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -332,29 +342,55 @@ public final class DynamoDbBridgeClient extends BridgeClient<Firestore> implemen
             FirestoreRpc sharedDelegate = null;
             boolean ownsFs = false;
             if (fs == null) {
-                String effectiveEmulatorHost = this.emulatorHost;
-                if (effectiveEmulatorHost == null || effectiveEmulatorHost.isEmpty()) {
-                    effectiveEmulatorHost = System.getenv("FIRESTORE_EMULATOR_HOST");
+                String envEmulatorHost = System.getenv("FIRESTORE_EMULATOR_HOST");
+                boolean hasExplicitEmulator = this.emulatorHost != null && !this.emulatorHost.isEmpty();
+                boolean hasExplicitEndpoint = this.firestoreEndpoint != null && !this.firestoreEndpoint.isEmpty();
+                String effectiveEmulatorHost = null;
+                if (hasExplicitEmulator) {
+                    effectiveEmulatorHost = this.emulatorHost;
+                } else if (!hasExplicitEndpoint && envEmulatorHost != null && !envEmulatorHost.isEmpty()) {
+                    effectiveEmulatorHost = envEmulatorHost;
                 }
+
+                boolean emulatorMode = effectiveEmulatorHost != null;
+                Credentials creds = emulatorMode
+                        ? new EmulatorSafeCredentials(new FirestoreOptions.EmulatorCredentials())
+                        : resolveCredentials(firestoreEndpoint);
+                CredentialsProvider credsProvider = FixedCredentialsProvider.create(creds);
+                TransportChannelProvider channelProvider = emulatorMode
+                        ? buildChannelProvider(effectiveEmulatorHost, true)
+                        : buildChannelProvider(firestoreEndpoint, plaintextEndpoint);
+
                 AtomicReference<FirestoreRpc> delegateRef = new AtomicReference<>();
                 FirestoreOptions.Builder optsBuilder = FirestoreOptions.newBuilder()
                         .setProjectId(projectId)
                         .setDatabaseId(databaseId)
+                        .setCredentials(creds)
+                        .setCredentialsProvider(credsProvider)
                         .setServiceRpcFactory((FirestoreRpcFactory) opts -> {
                             FirestoreRpc raw = createGrpcFirestoreRpc(opts);
                             delegateRef.set(raw);
                             return new RequestReasonFirestoreRpc(raw, null, true);
                         });
-                if (effectiveEmulatorHost != null && !effectiveEmulatorHost.isEmpty()) {
-                    optsBuilder.setEmulatorHost(effectiveEmulatorHost);
-                } else {
-                    Credentials creds = resolveCredentials(firestoreEndpoint);
-                    optsBuilder
-                            .setCredentials(creds)
-                            .setCredentialsProvider(FixedCredentialsProvider.create(creds))
-                            .setChannelProvider(buildChannelProvider(firestoreEndpoint, plaintextEndpoint));
+                if (hasExplicitEndpoint) {
+                    optsBuilder.setHost(firestoreEndpoint);
                 }
-                baseOpts = optsBuilder.build();
+                if (channelProvider instanceof InstantiatingGrpcChannelProvider) {
+                    optsBuilder.setChannelProvider(channelProvider);
+                }
+                if (emulatorMode) {
+                    optsBuilder.setEmulatorHost(
+                            effectiveEmulatorHost.contains("://") ? "127.0.0.1:1" : effectiveEmulatorHost);
+                } else if (envEmulatorHost != null) {
+                    // Prevent FirestoreOptions.Builder.build() from reading FIRESTORE_EMULATOR_HOST
+                    // (which hijacks non-emulator endpoints or throws on FIRESTORE_EMULATOR_HOST="").
+                    optsBuilder.setEmulatorHost("127.0.0.1:1");
+                }
+                baseOpts = normalizeFirestoreOptions(
+                        optsBuilder.build(),
+                        effectiveEmulatorHost,
+                        channelProvider,
+                        credsProvider);
                 fs = baseOpts.getService();
                 backendFs = fs;
                 sharedDelegate = delegateRef.get();
@@ -368,10 +404,10 @@ public final class DynamoDbBridgeClient extends BridgeClient<Firestore> implemen
                             : callerRpc;
                     if (this.backend == null) {
                         final FirestoreRpc delegateRpc = sharedDelegate;
-                        backendFs = baseOpts.toBuilder()
-                                .setServiceRpcFactory((FirestoreRpcFactory) ignored ->
+                        backendFs = cloneOptionsWithRpcFactory(
+                                baseOpts,
+                                (FirestoreRpcFactory) ignored ->
                                         new RequestReasonFirestoreRpc(delegateRpc, null, false))
-                                .build()
                                 .getService();
                     }
                 }
@@ -393,7 +429,25 @@ public final class DynamoDbBridgeClient extends BridgeClient<Firestore> implemen
 
         private static FirestoreRpc createGrpcFirestoreRpc(FirestoreOptions opts) {
             try {
-                return new GrpcFirestoreRpc(opts);
+                FirestoreOptions rpcOpts = opts;
+                if (opts.getHost() != null && opts.getHost().contains("localhost")) {
+                    // GrpcFirestoreRpc.<init> ignores TransportChannelProvider and forces plaintext
+                    // whenever options.getHost() contains "localhost". Swap host on an internal copy
+                    // while keeping opts.getHost() intact on client.nativeClient().getOptions().
+                    FirestoreOptions.Builder rpcBuilder = opts.toBuilder()
+                            .setHost(FirestoreStubSettings.getDefaultEndpoint())
+                            .setServiceRpcFactory(null);
+                    if ((opts.getEmulatorHost() == null && System.getenv("FIRESTORE_EMULATOR_HOST") != null)
+                            || (opts.getEmulatorHost() != null && opts.getEmulatorHost().contains("://"))) {
+                        rpcBuilder.setEmulatorHost("127.0.0.1:1");
+                    }
+                    rpcOpts = normalizeFirestoreOptions(
+                            rpcBuilder.build(),
+                            opts.getEmulatorHost(),
+                            opts.getTransportChannelProvider(),
+                            opts.getCredentialsProvider());
+                }
+                return new GrpcFirestoreRpc(rpcOpts);
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
@@ -411,7 +465,10 @@ public final class DynamoDbBridgeClient extends BridgeClient<Firestore> implemen
         }
 
         @SuppressWarnings("rawtypes")
-        private static InstantiatingGrpcChannelProvider buildChannelProvider(String endpoint, boolean plaintext) {
+        private static TransportChannelProvider buildChannelProvider(String endpoint, boolean plaintext) {
+            if (endpoint != null && endpoint.contains("://")) {
+                return new TargetGrpcChannelProvider(endpoint, plaintext, null, null);
+            }
             InstantiatingGrpcChannelProvider.Builder channelBuilder =
                     FirestoreOptions.getDefaultTransportChannelProviderBuilder()
                             .setInterceptorProvider(() -> List.of(REQUEST_REASON_INTERCEPTOR));
@@ -423,6 +480,281 @@ public final class DynamoDbBridgeClient extends BridgeClient<Firestore> implemen
             }
             return channelBuilder.build();
         }
+    }
+
+    private static final Field FIRESTORE_OPTS_EMULATOR_HOST_FIELD =
+            declaredFirestoreOptionField("emulatorHost");
+    private static final Field FIRESTORE_OPTS_CHANNEL_PROVIDER_FIELD =
+            declaredFirestoreOptionField("channelProvider");
+    private static final Field FIRESTORE_OPTS_CREDENTIALS_PROVIDER_FIELD =
+            declaredFirestoreOptionField("credentialsProvider");
+
+    private static Field declaredFirestoreOptionField(String name) {
+        try {
+            Field f = FirestoreOptions.class.getDeclaredField(name);
+            f.setAccessible(true);
+            return f;
+        } catch (NoSuchFieldException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
+
+    private static FirestoreOptions normalizeFirestoreOptions(
+            FirestoreOptions options,
+            String emulatorHost,
+            TransportChannelProvider channelProvider,
+            CredentialsProvider credentialsProvider) {
+        try {
+            FIRESTORE_OPTS_EMULATOR_HOST_FIELD.set(options, emulatorHost);
+            if (channelProvider != null) {
+                FIRESTORE_OPTS_CHANNEL_PROVIDER_FIELD.set(options, channelProvider);
+            }
+            if (credentialsProvider != null) {
+                FIRESTORE_OPTS_CREDENTIALS_PROVIDER_FIELD.set(options, credentialsProvider);
+            }
+            return options;
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException("Failed to configure FirestoreOptions", e);
+        }
+    }
+
+    private static ClientInterceptor staticHeadersInterceptor(Map<String, String> headers) {
+        return new ClientInterceptor() {
+            @Override
+            public <ReqT, RespT> ClientCall<ReqT, RespT> interceptCall(
+                    MethodDescriptor<ReqT, RespT> method, CallOptions callOptions, Channel next) {
+                ClientCall<ReqT, RespT> delegate = next.newCall(method, callOptions);
+                return new ForwardingClientCall.SimpleForwardingClientCall<>(delegate) {
+                    @Override
+                    public void start(Listener<RespT> responseListener, Metadata callHeaders) {
+                        for (Map.Entry<String, String> entry : headers.entrySet()) {
+                            if (entry.getKey() != null
+                                    && entry.getValue() != null
+                                    && !entry.getKey().endsWith(Metadata.BINARY_HEADER_SUFFIX)) {
+                                Metadata.Key<String> key =
+                                        Metadata.Key.of(entry.getKey(), Metadata.ASCII_STRING_MARSHALLER);
+                                if (!callHeaders.containsKey(key)) {
+                                    callHeaders.put(key, entry.getValue());
+                                }
+                            }
+                        }
+                        super.start(responseListener, callHeaders);
+                    }
+                };
+            }
+        };
+    }
+
+    private static final class TargetGrpcChannelProvider implements TransportChannelProvider {
+        private final String target;
+        private final boolean plaintext;
+        private final Executor executor;
+        private final Map<String, String> headers;
+
+        private TargetGrpcChannelProvider(
+                String target, boolean plaintext, Executor executor, Map<String, String> headers) {
+            this.target = Objects.requireNonNull(target, "target must not be null");
+            this.plaintext = plaintext;
+            this.executor = executor;
+            this.headers = headers;
+        }
+
+        @Override
+        public boolean shouldAutoClose() {
+            return true;
+        }
+
+        @Override
+        @Deprecated
+        @SuppressWarnings("deprecation")
+        public boolean needsExecutor() {
+            return executor == null;
+        }
+
+        @Override
+        public TransportChannelProvider withExecutor(Executor executor) {
+            return new TargetGrpcChannelProvider(target, plaintext, executor, headers);
+        }
+
+        @Override
+        @Deprecated
+        @SuppressWarnings("deprecation")
+        public TransportChannelProvider withExecutor(ScheduledExecutorService executor) {
+            return withExecutor((Executor) executor);
+        }
+
+        @Override
+        public boolean needsHeaders() {
+            return headers == null;
+        }
+
+        @Override
+        public TransportChannelProvider withHeaders(Map<String, String> headers) {
+            return new TargetGrpcChannelProvider(
+                    target,
+                    plaintext,
+                    executor,
+                    headers == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(headers)));
+        }
+
+        @Override
+        public boolean needsEndpoint() {
+            return false;
+        }
+
+        @Override
+        public TransportChannelProvider withEndpoint(String endpoint) {
+            return this;
+        }
+
+        @Override
+        @Deprecated
+        @SuppressWarnings("deprecation")
+        public boolean acceptsPoolSize() {
+            return false;
+        }
+
+        @Override
+        @Deprecated
+        @SuppressWarnings("deprecation")
+        public TransportChannelProvider withPoolSize(int size) {
+            return this;
+        }
+
+        @Override
+        public boolean needsCredentials() {
+            return false;
+        }
+
+        @Override
+        public TransportChannelProvider withCredentials(Credentials credentials) {
+            return this;
+        }
+
+        @Override
+        public TransportChannel getTransportChannel() {
+            ManagedChannelBuilder<?> builder =
+                    ManagedChannelBuilder.forTarget(target).intercept(REQUEST_REASON_INTERCEPTOR);
+            if (headers != null && !headers.isEmpty()) {
+                builder.intercept(staticHeadersInterceptor(headers));
+            }
+            if (executor != null) {
+                builder.executor(executor);
+            }
+            if (plaintext) {
+                builder.usePlaintext();
+            }
+            return GrpcTransportChannel.create(builder.build());
+        }
+
+        @Override
+        public String getTransportName() {
+            return GrpcTransportChannel.getGrpcTransportName();
+        }
+
+        @Override
+        public String getEndpoint() {
+            return target;
+        }
+    }
+
+    private static final class EmulatorSafeCredentials extends Credentials {
+        private static final long serialVersionUID = 1L;
+        private final Credentials delegate;
+
+        private EmulatorSafeCredentials(Credentials delegate) {
+            this.delegate = Objects.requireNonNull(delegate, "delegate must not be null");
+        }
+
+        @Override
+        public String getAuthenticationType() {
+            return "Emulator";
+        }
+
+        @Override
+        public String getUniverseDomain() throws IOException {
+            return delegate.getUniverseDomain();
+        }
+
+        @Override
+        public CredentialTypeForMetrics getMetricsCredentialType() {
+            return delegate.getMetricsCredentialType();
+        }
+
+        @Override
+        public Map<String, List<String>> getRequestMetadata() throws IOException {
+            return delegate.getRequestMetadata();
+        }
+
+        @Override
+        public void getRequestMetadata(URI uri, Executor executor, RequestMetadataCallback callback) {
+            delegate.getRequestMetadata(uri, executor, callback);
+        }
+
+        @Override
+        public Map<String, List<String>> getRequestMetadata(URI uri) throws IOException {
+            return delegate.getRequestMetadata(uri);
+        }
+
+        @Override
+        public boolean hasRequestMetadata() {
+            return delegate.hasRequestMetadata();
+        }
+
+        @Override
+        public boolean hasRequestMetadataOnly() {
+            return delegate.hasRequestMetadataOnly();
+        }
+
+        @Override
+        public void refresh() throws IOException {
+            delegate.refresh();
+        }
+    }
+
+    private static FirestoreOptions cloneOptionsWithRpcFactory(
+            FirestoreOptions baseOpts, FirestoreRpcFactory rpcFactory) {
+        String preservedEmulatorHost = baseOpts.getEmulatorHost();
+        TransportChannelProvider preservedChannelProvider = baseOpts.getTransportChannelProvider();
+        CredentialsProvider preservedCredsProvider = baseOpts.getCredentialsProvider();
+
+        FirestoreOptions.Builder builder = baseOpts.toBuilder().setServiceRpcFactory(rpcFactory);
+        Credentials currentCreds = baseOpts.getCredentials();
+        CredentialsProvider effectiveCredsProvider = preservedCredsProvider;
+        if (currentCreds instanceof FirestoreOptions.EmulatorCredentials) {
+            builder.setCredentials(new EmulatorSafeCredentials(currentCreds));
+        } else if (currentCreds == null && preservedCredsProvider != null) {
+            try {
+                Credentials provided = preservedCredsProvider.getCredentials();
+                if (provided instanceof FirestoreOptions.EmulatorCredentials) {
+                    builder.setCredentials(new EmulatorSafeCredentials(provided));
+                }
+            } catch (IOException ignored) {
+                // Preserve default FirestoreOptions behavior for non-emulator providers.
+            }
+        }
+        if (preservedCredsProvider != null) {
+            try {
+                Credentials provided = preservedCredsProvider.getCredentials();
+                if (provided instanceof FirestoreOptions.EmulatorCredentials) {
+                    effectiveCredsProvider = FixedCredentialsProvider.create(new EmulatorSafeCredentials(provided));
+                }
+            } catch (IOException ignored) {
+                // Preserve default FirestoreOptions behavior for non-emulator providers.
+            }
+        }
+        if (effectiveCredsProvider != null) {
+            builder.setCredentialsProvider(effectiveCredsProvider);
+        }
+        if ((preservedEmulatorHost == null && System.getenv("FIRESTORE_EMULATOR_HOST") != null)
+                || (preservedEmulatorHost != null && preservedEmulatorHost.contains("://"))) {
+            builder.setEmulatorHost("127.0.0.1:1");
+        }
+        return normalizeFirestoreOptions(
+                builder.build(),
+                preservedEmulatorHost,
+                preservedChannelProvider,
+                effectiveCredsProvider);
     }
 
     /**
@@ -572,10 +904,10 @@ public final class DynamoDbBridgeClient extends BridgeClient<Firestore> implemen
         }
         if (effectiveBaseOpts != null && effectiveDelegate != null) {
             final FirestoreRpc delegateRpc = effectiveDelegate;
-            FirestoreOptions childOpts = effectiveBaseOpts.toBuilder()
-                    .setServiceRpcFactory((FirestoreRpcFactory) ignored ->
-                            new RequestReasonFirestoreRpc(delegateRpc, actor, false))
-                    .build();
+            FirestoreOptions childOpts = cloneOptionsWithRpcFactory(
+                    effectiveBaseOpts,
+                    (FirestoreRpcFactory) ignored ->
+                            new RequestReasonFirestoreRpc(delegateRpc, actor, false));
             childFs = childOpts.getService();
             if (backend instanceof FirestoreBackend) {
                 childBackend = new FirestoreBackend(childFs);

@@ -3,6 +3,7 @@ package dev.gcpbridges.aws.dynamodb;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.google.api.core.ApiFuture;
+import com.google.auth.Credentials;
 import com.google.cloud.firestore.Firestore;
 import com.google.cloud.firestore.FirestoreOptions;
 import com.google.cloud.firestore.spi.v1.FirestoreRpc;
@@ -44,9 +45,18 @@ import io.grpc.stub.ServerCalls;
 import io.grpc.stub.StreamObserver;
 import io.opentelemetry.context.ContextKey;
 import io.opentelemetry.context.Scope;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -61,7 +71,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.logging.Handler;
 import java.util.logging.Level;
@@ -1588,6 +1600,584 @@ class DynamoDbBridgeClientTest {
         } finally {
             grpcCtxLogger.removeHandler(logCapture);
             bridgeCtxLogger.removeHandler(logCapture);
+        }
+    }
+
+    @Test
+    void explicitEmulatorCredentialsWrapperAndForAuditActorPropagateReasonSafely() throws Exception {
+        String secret = "explicit-emu-secret";
+        AuditActor alice = AuditActor.builder().actor("alice@corp.com").oidcToken(secret).build();
+        AuditActor bob = AuditActor.builder().actor("bob@corp.com").oidcToken(secret).build();
+
+        try (FakeFirestoreHarness harness = new FakeFirestoreHarness()) {
+            Firestore explicitEmulatorFs = FirestoreOptions.newBuilder()
+                    .setProjectId("test-proj")
+                    .setEmulatorHost("127.0.0.1:" + harness.port())
+                    .setCredentials(new FirestoreOptions.EmulatorCredentials())
+                    .build()
+                    .getService();
+            try {
+                try (DynamoDbBridgeClient wrapper = DynamoDbBridgeClient.builder()
+                        .projectId("test-proj")
+                        .firestore(explicitEmulatorFs)
+                        .build()) {
+                    assertSame(explicitEmulatorFs, wrapper.nativeClient(Firestore.class));
+
+                    try (AuditScope scope = wrapper.withAuditActor(alice)) {
+                        assertEquals("alice@corp.com", scope.actor().actor());
+                        wrapper.putItem("Orders", Map.of(
+                                "PK", DynamoAttributeValue.fromS("EXP_EMU_1"),
+                                "v", DynamoAttributeValue.fromN("42")));
+                        Map<String, DynamoAttributeValue> got = wrapper.getItem(
+                                "Orders", Map.of("PK", DynamoAttributeValue.fromS("EXP_EMU_1")));
+                        assertNotNull(got);
+                        assertEquals("42", got.get("v").n());
+                    }
+
+                    assertAllCapturedHaveReasonAndNoSecret(harness.captured, secret, "explicit-emu:stage2");
+                    assertTrue(harness.captured.stream()
+                            .anyMatch(r -> r.method().endsWith("/Commit")
+                                    && r.requestReason().contains("actor=alice@corp.com")
+                                    && r.requestReason().contains("src=dynamodb.PutItem")));
+                    assertTrue(harness.captured.stream()
+                            .anyMatch(r -> r.method().endsWith("/BatchGetDocuments")
+                                    && r.requestReason().contains("actor=alice@corp.com")
+                                    && r.requestReason().contains("src=dynamodb.GetItem")));
+                    assertTrue(harness.captured.stream()
+                            .allMatch(r -> r.allHeaderValues().contains("Bearer owner")),
+                            "EmulatorCredentials Authorization header must be preserved");
+
+                    harness.captured.clear();
+                    try (DynamoDbBridgeClient bobWrapper = wrapper.forAuditActor(bob)) {
+                        Firestore bobFs = bobWrapper.nativeClient(Firestore.class);
+                        assertEquals("Emulator", bobFs.getOptions().getCredentials().getAuthenticationType());
+                        var snap = bobFs.collection("Orders").whereEqualTo("v", 42L).get().get();
+                        assertFalse(snap.isEmpty());
+                    }
+
+                    assertAllCapturedHaveReasonAndNoSecret(harness.captured, secret, "explicit-emu:forAuditActor");
+                    assertEquals(1, harness.captured.size());
+                    assertTrue(harness.captured.get(0).method().endsWith("/RunQuery"));
+                    assertTrue(harness.captured.get(0).requestReason().contains("actor=bob@corp.com"));
+                    assertTrue(harness.captured.get(0).requestReason().contains("src=dynamodb.NativeFirestore"));
+                    assertTrue(harness.captured.get(0).allHeaderValues().contains("Bearer owner"));
+                }
+
+                // Caller-supplied explicitEmulatorFs channel must remain open and usable after wrapper.close().
+                harness.captured.clear();
+                FirestoreRpc rawRpc = (FirestoreRpc) explicitEmulatorFs.getOptions().getRpc();
+                assertFalse(rawRpc.beginTransactionCallable()
+                        .futureCall(BeginTransactionRequest.newBuilder()
+                                .setDatabase("projects/test-proj/databases/(default)")
+                                .build())
+                        .get()
+                        .getTransaction()
+                        .isEmpty());
+                assertEquals(1, harness.captured.size());
+                assertTrue(harness.captured.get(0).method().endsWith("/BeginTransaction"));
+                assertNull(harness.captured.get(0).requestReason());
+            } finally {
+                explicitEmulatorFs.close();
+            }
+        }
+    }
+
+    @Test
+    void firestoreEndpointOptionsAndDnsTargetWorkInProcessWithoutEmulatorLeak() throws Exception {
+        String secret = "inproc-secret";
+        AuditActor alice = AuditActor.builder().actor("alice@corp.com").oidcToken(secret).build();
+
+        // 1. In-process TLS ClientHello check for both 127.0.0.1 and localhost (guards GrpcFirestoreRpc localhost branch).
+        for (String host : List.of("127.0.0.1", "localhost")) {
+            try (ServerSocket tlsProbe = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))) {
+                tlsProbe.setSoTimeout(10_000);
+                AtomicReference<byte[]> helloBytes = new AtomicReference<>();
+                AtomicReference<Throwable> probeErr = new AtomicReference<>();
+                ExecutorService acceptExec = Executors.newSingleThreadExecutor();
+                try {
+                    Future<?> accepted = acceptExec.submit(() -> {
+                        try (Socket sock = tlsProbe.accept()) {
+                            sock.setSoTimeout(5_000);
+                            InputStream in = sock.getInputStream();
+                            int b0 = in.read();
+                            int b1 = in.read();
+                            helloBytes.set(new byte[] {(byte) b0, (byte) b1});
+                        } catch (Throwable t) {
+                            probeErr.set(t);
+                        }
+                    });
+                    String endpoint = host + ":" + tlsProbe.getLocalPort();
+                    try (DynamoDbBridgeClient client = DynamoDbBridgeClient.builder()
+                            .projectId("test-proj")
+                            .firestoreEndpoint(endpoint, false)
+                            .build()) {
+                        FirestoreOptions opts = client.nativeClient(Firestore.class).getOptions();
+                        assertNull(opts.getEmulatorHost(), endpoint);
+                        assertEquals(endpoint, opts.getHost());
+                        assertEquals(endpoint, opts.getTransportChannelProvider().getEndpoint());
+                        assertFalse(opts.getCredentials() instanceof FirestoreOptions.EmulatorCredentials);
+                        assertFalse(opts.getCredentialsProvider().getCredentials()
+                                instanceof FirestoreOptions.EmulatorCredentials);
+
+                        try (DynamoDbBridgeClient child = client.forAuditActor(alice)) {
+                            FirestoreOptions childOpts = child.nativeClient(Firestore.class).getOptions();
+                            assertNull(childOpts.getEmulatorHost(), endpoint);
+                            assertEquals(endpoint, childOpts.getHost());
+                            assertEquals(endpoint, childOpts.getTransportChannelProvider().getEndpoint());
+                            assertFalse(childOpts.getCredentials() instanceof FirestoreOptions.EmulatorCredentials);
+                            assertFalse(childOpts.getCredentialsProvider().getCredentials()
+                                    instanceof FirestoreOptions.EmulatorCredentials);
+                        }
+
+                        try {
+                            client.nativeClient(Firestore.class)
+                                    .collection("Orders")
+                                    .document("TLS_INPROC")
+                                    .get()
+                                    .get(2, TimeUnit.SECONDS);
+                        } catch (ExecutionException | TimeoutException ignored) {
+                            // Expected once probe closes socket after TLS ClientHello.
+                        }
+                    }
+                    accepted.get(10, TimeUnit.SECONDS);
+                    assertNull(probeErr.get(), () -> "TLS probe error: " + probeErr.get());
+                    byte[] got = helloBytes.get();
+                    assertNotNull(got);
+                    assertEquals((byte) 0x16, got[0], "expected TLS handshake record 0x16 for " + endpoint);
+                    assertEquals((byte) 0x03, got[1], "expected TLS major version 0x03 for " + endpoint);
+                } finally {
+                    acceptExec.shutdownNow();
+                    assertTrue(acceptExec.awaitTermination(5, TimeUnit.SECONDS));
+                }
+            }
+        }
+
+        // 2. In-process dns:/// target & emulatorHost options consistency.
+        try (FakeFirestoreHarness harness = new FakeFirestoreHarness()) {
+            String dnsTarget = "dns:///localhost:" + harness.port();
+            try (DynamoDbBridgeClient dnsClient = DynamoDbBridgeClient.builder()
+                    .projectId("test-proj")
+                    .firestoreEndpoint(dnsTarget, true)
+                    .build()) {
+                FirestoreOptions opts = dnsClient.nativeClient(Firestore.class).getOptions();
+                assertNull(opts.getEmulatorHost());
+                assertEquals(dnsTarget, opts.getHost());
+                assertEquals(dnsTarget, opts.getTransportChannelProvider().getEndpoint());
+                assertFalse(opts.getCredentials() instanceof FirestoreOptions.EmulatorCredentials);
+                assertFalse(opts.getCredentialsProvider().getCredentials()
+                        instanceof FirestoreOptions.EmulatorCredentials);
+
+                try (AuditScope scope = dnsClient.withAuditActor(alice)) {
+                    assertEquals("alice@corp.com", scope.actor().actor());
+                    dnsClient.putItem("Orders", Map.of(
+                            "PK", DynamoAttributeValue.fromS("DNS_1"),
+                            "v", DynamoAttributeValue.fromN("42")));
+                    Map<String, DynamoAttributeValue> got = dnsClient.getItem(
+                            "Orders", Map.of("PK", DynamoAttributeValue.fromS("DNS_1")));
+                    assertNotNull(got);
+                    assertEquals("42", got.get("v").n());
+                }
+                try (DynamoDbBridgeClient child = dnsClient.forAuditActor(alice)) {
+                    var snap = child.nativeClient(Firestore.class)
+                            .collection("Orders")
+                            .whereEqualTo("v", 42L)
+                            .get()
+                            .get();
+                    assertFalse(snap.isEmpty());
+                }
+                assertAllCapturedHaveReasonAndNoSecret(harness.captured, secret, "inproc:dns");
+                assertTrue(harness.captured.stream().noneMatch(r -> r.allHeaderValues().contains("Bearer owner")));
+            }
+
+            String emuAddr = "127.0.0.1:" + harness.port();
+            try (DynamoDbBridgeClient emuClient = DynamoDbBridgeClient.builder()
+                    .projectId("test-proj")
+                    .emulatorHost(emuAddr)
+                    .build()) {
+                FirestoreOptions opts = emuClient.nativeClient(Firestore.class).getOptions();
+                assertEquals(emuAddr, opts.getEmulatorHost());
+                assertEquals(emuAddr, opts.getTransportChannelProvider().getEndpoint());
+                assertEquals("Emulator", opts.getCredentials().getAuthenticationType());
+                assertEquals("Emulator", opts.getCredentialsProvider().getCredentials().getAuthenticationType());
+            }
+        }
+    }
+
+    @Test
+    void firestoreEmulatorHostEnvMatrixAndTlsImmunitySubprocess() throws Exception {
+        Path tempHome = Files.createTempDirectory("dynamodb-env-probe-");
+        try {
+            // 1 & 2. tls-endpoint and tls-localhost-endpoint: TLS ClientHello on tlsProbe, 0 on hijackTrapPort.
+            for (String mode : List.of("tls-endpoint", "tls-localhost-endpoint")) {
+                try (ServerSocket tlsProbe = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"));
+                     ServerSocket hijackTrap = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))) {
+                    tlsProbe.setSoTimeout(15_000);
+                    hijackTrap.setSoTimeout(200);
+                    AtomicReference<byte[]> helloBytes = new AtomicReference<>();
+                    AtomicReference<Throwable> probeErr = new AtomicReference<>();
+                    AtomicInteger hijackCount = new AtomicInteger();
+                    AtomicInteger stopTrap = new AtomicInteger();
+
+                    ExecutorService exec = Executors.newFixedThreadPool(2);
+                    try {
+                        Future<?> tlsFuture = exec.submit(() -> {
+                            try (Socket sock = tlsProbe.accept()) {
+                                sock.setSoTimeout(5_000);
+                                InputStream in = sock.getInputStream();
+                                int b0 = in.read();
+                                int b1 = in.read();
+                                helloBytes.set(new byte[] {(byte) b0, (byte) b1});
+                            } catch (Throwable t) {
+                                probeErr.set(t);
+                            }
+                        });
+                        Future<?> trapFuture = exec.submit(() -> {
+                            while (stopTrap.get() == 0) {
+                                try (Socket sock = hijackTrap.accept()) {
+                                    if (sock.getLocalPort() >= 0) {
+                                        hijackCount.incrementAndGet();
+                                    }
+                                } catch (SocketTimeoutException ignored) {
+                                    // Poll stop flag.
+                                } catch (IOException ignored) {
+                                    break;
+                                }
+                            }
+                        });
+
+                        String output = runEnvProbe(
+                                tempHome,
+                                "127.0.0.1:" + hijackTrap.getLocalPort(),
+                                mode,
+                                "test-proj",
+                                String.valueOf(tlsProbe.getLocalPort()));
+                        stopTrap.set(1);
+                        tlsFuture.get(15, TimeUnit.SECONDS);
+                        trapFuture.get(5, TimeUnit.SECONDS);
+
+                        assertNull(probeErr.get(), () -> mode + " TLS probe error: " + probeErr.get() + "\n" + output);
+                        byte[] got = helloBytes.get();
+                        assertNotNull(got, mode + ": expected TLS ClientHello bytes\n" + output);
+                        assertEquals((byte) 0x16, got[0], mode + ": expected 0x16 TLS record\n" + output);
+                        assertEquals((byte) 0x03, got[1], mode + ": expected 0x03 TLS version\n" + output);
+                        assertEquals(0, hijackCount.get(), mode + ": hijackTrapPort must receive 0 connections\n" + output);
+                    } finally {
+                        stopTrap.set(1);
+                        exec.shutdownNow();
+                        assertTrue(exec.awaitTermination(5, TimeUnit.SECONDS));
+                    }
+                }
+            }
+
+            // 3, 4, 5. plaintext-endpoint, dns-endpoint, emulator-precedence against FakeFirestoreHarness + hijackTrapPort.
+            for (String mode : List.of("plaintext-endpoint", "dns-endpoint", "emulator-precedence")) {
+                try (FakeFirestoreHarness harness = new FakeFirestoreHarness();
+                     ServerSocket hijackTrap = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))) {
+                    hijackTrap.setSoTimeout(200);
+                    AtomicInteger hijackCount = new AtomicInteger();
+                    AtomicInteger stopTrap = new AtomicInteger();
+                    ExecutorService trapExec = Executors.newSingleThreadExecutor();
+                    try {
+                        Future<?> trapFuture = trapExec.submit(() -> {
+                            while (stopTrap.get() == 0) {
+                                try (Socket sock = hijackTrap.accept()) {
+                                    if (sock.getLocalPort() >= 0) {
+                                        hijackCount.incrementAndGet();
+                                    }
+                                } catch (SocketTimeoutException ignored) {
+                                    // Poll stop flag.
+                                } catch (IOException ignored) {
+                                    break;
+                                }
+                            }
+                        });
+
+                        String output = runEnvProbe(
+                                tempHome,
+                                "127.0.0.1:" + hijackTrap.getLocalPort(),
+                                mode,
+                                "test-proj",
+                                String.valueOf(harness.port()));
+                        stopTrap.set(1);
+                        trapFuture.get(5, TimeUnit.SECONDS);
+
+                        assertEquals(0, hijackCount.get(), mode + ": hijackTrapPort must receive 0 connections\n" + output);
+                        assertAllCapturedHaveReasonAndNoSecret(harness.captured, "env-probe-secret", mode);
+                        assertTrue(harness.captured.stream()
+                                .allMatch(r -> r.requestReason().contains("actor=alice@corp.com")),
+                                mode + ": missing actor=alice@corp.com in " + harness.captured);
+                        if ("emulator-precedence".equals(mode)) {
+                            assertTrue(harness.captured.stream()
+                                    .allMatch(r -> r.allHeaderValues().contains("Bearer owner")),
+                                    mode + ": expected Bearer owner header in " + harness.captured);
+                        } else {
+                            assertTrue(harness.captured.stream()
+                                    .noneMatch(r -> r.allHeaderValues().contains("Bearer owner")),
+                                    mode + ": unexpected Bearer owner on firestoreEndpoint in " + harness.captured);
+                        }
+                    } finally {
+                        stopTrap.set(1);
+                        trapExec.shutdownNow();
+                        assertTrue(trapExec.awaitTermination(5, TimeUnit.SECONDS));
+                    }
+                }
+            }
+
+            // 6. env-fallback: FIRESTORE_EMULATOR_HOST=127.0.0.1:<harnessPort>, no builder override.
+            try (FakeFirestoreHarness harness = new FakeFirestoreHarness()) {
+                String output = runEnvProbe(
+                        tempHome,
+                        "127.0.0.1:" + harness.port(),
+                        "env-fallback",
+                        "test-proj",
+                        String.valueOf(harness.port()));
+                assertAllCapturedHaveReasonAndNoSecret(harness.captured, "env-probe-secret", "env-fallback");
+                assertTrue(harness.captured.stream()
+                        .allMatch(r -> r.requestReason().contains("actor=alice@corp.com")),
+                        "env-fallback: missing actor in " + output + " / " + harness.captured);
+                assertTrue(harness.captured.stream()
+                        .allMatch(r -> r.allHeaderValues().contains("Bearer owner")),
+                        "env-fallback: expected Bearer owner in " + harness.captured);
+            }
+
+            // 7. empty-env: FIRESTORE_EMULATOR_HOST="" must not throw IllegalArgumentException.
+            String emptyOut = runEnvProbe(tempHome, "", "empty-env", "test-proj", "0");
+            assertTrue(emptyOut.contains("ENV_PROBE_OK:empty-env"), emptyOut);
+        } finally {
+            try (var stream = Files.walk(tempHome)) {
+                stream.sorted(Comparator.reverseOrder()).forEach(path -> {
+                    try {
+                        Files.deleteIfExists(path);
+                    } catch (IOException ignored) {
+                        // Best-effort temp cleanup.
+                    }
+                });
+            }
+        }
+    }
+
+    private static String runEnvProbe(
+            Path tempHome, String envEmulatorHost, String mode, String projectId, String portArg)
+            throws Exception {
+        String javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        String classpath = System.getProperty("java.class.path");
+        ProcessBuilder pb = new ProcessBuilder(
+                javaBin,
+                "-Duser.home=" + tempHome.toAbsolutePath(),
+                "-cp",
+                classpath,
+                EnvProbe.class.getName(),
+                mode,
+                projectId,
+                portArg);
+        Map<String, String> env = pb.environment();
+        env.put("HOME", tempHome.toAbsolutePath().toString());
+        env.put("NO_GCE_CHECK", "true");
+        env.put("GCE_METADATA_HOST", "127.0.0.1:1");
+        if (envEmulatorHost == null) {
+            env.remove("FIRESTORE_EMULATOR_HOST");
+        } else {
+            env.put("FIRESTORE_EMULATOR_HOST", envEmulatorHost);
+        }
+        pb.redirectErrorStream(true);
+        Process proc = pb.start();
+        try {
+            byte[] outBytes = proc.getInputStream().readAllBytes();
+            boolean finished = proc.waitFor(30, TimeUnit.SECONDS);
+            String output = new String(outBytes, StandardCharsets.UTF_8);
+            assertTrue(finished, "EnvProbe timed out for mode=" + mode + "\n" + output);
+            assertEquals(0, proc.exitValue(), "EnvProbe failed for mode=" + mode + "\n" + output);
+            return output;
+        } finally {
+            if (proc.isAlive()) {
+                proc.destroyForcibly();
+            }
+        }
+    }
+
+    public static final class EnvProbe {
+        private EnvProbe() {}
+
+        public static void main(String[] args) throws Exception {
+            if (args.length < 3) {
+                throw new IllegalArgumentException("Usage: EnvProbe <mode> <projectId> <port>");
+            }
+            String mode = args[0];
+            String projectId = args[1];
+            int port = Integer.parseInt(args[2]);
+            AuditActor alice = AuditActor.builder()
+                    .actor("alice@corp.com")
+                    .oidcToken("env-probe-secret")
+                    .build();
+
+            switch (mode) {
+                case "tls-endpoint" -> runTlsProbe(projectId, "127.0.0.1:" + port, alice);
+                case "tls-localhost-endpoint" -> runTlsProbe(projectId, "localhost:" + port, alice);
+                case "plaintext-endpoint" -> runEndpointCrudProbe(projectId, "127.0.0.1:" + port, alice);
+                case "dns-endpoint" -> runEndpointCrudProbe(projectId, "dns:///localhost:" + port, alice);
+                case "emulator-precedence" -> runEmulatorProbe(
+                        DynamoDbBridgeClient.builder()
+                                .projectId(projectId)
+                                .emulatorHost("127.0.0.1:" + port)
+                                .build(),
+                        "127.0.0.1:" + port,
+                        alice);
+                case "env-fallback" -> runEmulatorProbe(
+                        DynamoDbBridgeClient.builder()
+                                .projectId(projectId)
+                                .build(),
+                        "127.0.0.1:" + port,
+                        alice);
+                case "empty-env" -> runEmptyEnvProbe(projectId, alice);
+                default -> throw new IllegalArgumentException("Unknown mode: " + mode);
+            }
+            System.out.println("ENV_PROBE_OK:" + mode);
+        }
+
+        private static void runTlsProbe(String projectId, String endpoint, AuditActor alice) throws Exception {
+            try (DynamoDbBridgeClient client = DynamoDbBridgeClient.builder()
+                    .projectId(projectId)
+                    .firestoreEndpoint(endpoint, false)
+                    .build()) {
+                assertNonEmulatorOptions(client.nativeClient(Firestore.class).getOptions(), endpoint);
+                try (DynamoDbBridgeClient child = client.forAuditActor(alice)) {
+                    assertNonEmulatorOptions(child.nativeClient(Firestore.class).getOptions(), endpoint);
+                }
+                try {
+                    client.nativeClient(Firestore.class)
+                            .collection("Orders")
+                            .document("TLS_PROBE")
+                            .get()
+                            .get(2, TimeUnit.SECONDS);
+                } catch (ExecutionException | TimeoutException ignored) {
+                    // Expected once parent probe closes socket after verifying TLS ClientHello.
+                }
+            }
+        }
+
+        private static void runEndpointCrudProbe(String projectId, String endpoint, AuditActor alice)
+                throws Exception {
+            try (DynamoDbBridgeClient client = DynamoDbBridgeClient.builder()
+                    .projectId(projectId)
+                    .firestoreEndpoint(endpoint, true)
+                    .build()) {
+                assertNonEmulatorOptions(client.nativeClient(Firestore.class).getOptions(), endpoint);
+                exerciseCrudAndChild(client, alice, true, endpoint);
+            }
+        }
+
+        private static void runEmulatorProbe(
+                DynamoDbBridgeClient client, String expectedEmulator, AuditActor alice) throws Exception {
+            try (client) {
+                assertEmulatorOptions(client.nativeClient(Firestore.class).getOptions(), expectedEmulator);
+                exerciseCrudAndChild(client, alice, false, expectedEmulator);
+            }
+        }
+
+        private static void runEmptyEnvProbe(String projectId, AuditActor alice) throws Exception {
+            try (DynamoDbBridgeClient client = DynamoDbBridgeClient.builder()
+                    .projectId(projectId)
+                    .build()) {
+                FirestoreOptions opts = client.nativeClient(Firestore.class).getOptions();
+                if (opts.getEmulatorHost() != null) {
+                    throw new AssertionError("Expected null emulatorHost, got " + opts.getEmulatorHost());
+                }
+                if (opts.getCredentials() instanceof FirestoreOptions.EmulatorCredentials) {
+                    throw new AssertionError("Unexpected EmulatorCredentials on empty-env");
+                }
+                if (opts.getCredentialsProvider().getCredentials() instanceof FirestoreOptions.EmulatorCredentials) {
+                    throw new AssertionError("Unexpected EmulatorCredentials in provider on empty-env");
+                }
+                try (DynamoDbBridgeClient child = client.forAuditActor(alice)) {
+                    FirestoreOptions childOpts = child.nativeClient(Firestore.class).getOptions();
+                    if (childOpts.getEmulatorHost() != null) {
+                        throw new AssertionError(
+                                "Expected null emulatorHost on child, got " + childOpts.getEmulatorHost());
+                    }
+                    if (childOpts.getCredentials() instanceof FirestoreOptions.EmulatorCredentials) {
+                        throw new AssertionError("Unexpected EmulatorCredentials on child");
+                    }
+                }
+            }
+        }
+
+        private static void exerciseCrudAndChild(
+                DynamoDbBridgeClient client, AuditActor alice, boolean expectNonEmulator, String expectedEndpoint)
+                throws Exception {
+            try (AuditScope scope = client.withAuditActor(alice)) {
+                if (!"alice@corp.com".equals(scope.actor().actor())) {
+                    throw new AssertionError("Unexpected actor: " + scope.actor().actor());
+                }
+                client.putItem("Orders", Map.of(
+                        "PK", DynamoAttributeValue.fromS("PROBE_1"),
+                        "v", DynamoAttributeValue.fromN("42")));
+                Map<String, DynamoAttributeValue> got = client.getItem(
+                        "Orders", Map.of("PK", DynamoAttributeValue.fromS("PROBE_1")));
+                if (got == null || !"42".equals(got.get("v").n())) {
+                    throw new AssertionError("Expected v=42 from getItem, got " + got);
+                }
+            }
+            try (DynamoDbBridgeClient child = client.forAuditActor(alice)) {
+                FirestoreOptions childOpts = child.nativeClient(Firestore.class).getOptions();
+                if (expectNonEmulator) {
+                    assertNonEmulatorOptions(childOpts, expectedEndpoint);
+                } else {
+                    assertEmulatorOptions(childOpts, expectedEndpoint);
+                }
+                var snap = child.nativeClient(Firestore.class)
+                        .collection("Orders")
+                        .whereEqualTo("v", 42L)
+                        .get()
+                        .get();
+                if (snap.isEmpty()) {
+                    throw new AssertionError("Expected non-empty query result from child nativeClient");
+                }
+            }
+        }
+
+        private static void assertNonEmulatorOptions(FirestoreOptions opts, String expectedEndpoint)
+                throws Exception {
+            if (opts.getEmulatorHost() != null) {
+                throw new AssertionError("Expected emulatorHost==null, got " + opts.getEmulatorHost());
+            }
+            if (!expectedEndpoint.equals(opts.getHost())) {
+                throw new AssertionError("Expected host=" + expectedEndpoint + ", got " + opts.getHost());
+            }
+            String channelEndpoint = opts.getTransportChannelProvider().getEndpoint();
+            if (!expectedEndpoint.equals(channelEndpoint)) {
+                throw new AssertionError(
+                        "Expected channelEndpoint=" + expectedEndpoint + ", got " + channelEndpoint);
+            }
+            Credentials creds = opts.getCredentials();
+            if (creds instanceof FirestoreOptions.EmulatorCredentials) {
+                throw new AssertionError("Unexpected EmulatorCredentials in getCredentials()");
+            }
+            Credentials provided = opts.getCredentialsProvider().getCredentials();
+            if (provided instanceof FirestoreOptions.EmulatorCredentials) {
+                throw new AssertionError("Unexpected EmulatorCredentials in getCredentialsProvider()");
+            }
+        }
+
+        private static void assertEmulatorOptions(FirestoreOptions opts, String expectedEmulator)
+                throws Exception {
+            if (!expectedEmulator.equals(opts.getEmulatorHost())) {
+                throw new AssertionError(
+                        "Expected emulatorHost=" + expectedEmulator + ", got " + opts.getEmulatorHost());
+            }
+            String channelEndpoint = opts.getTransportChannelProvider().getEndpoint();
+            if (!expectedEmulator.equals(channelEndpoint)) {
+                throw new AssertionError(
+                        "Expected channelEndpoint=" + expectedEmulator + ", got " + channelEndpoint);
+            }
+            if (!"Emulator".equals(opts.getCredentials().getAuthenticationType())) {
+                throw new AssertionError(
+                        "Expected Emulator auth type, got " + opts.getCredentials().getAuthenticationType());
+            }
+            if (!"Emulator".equals(opts.getCredentialsProvider().getCredentials().getAuthenticationType())) {
+                throw new AssertionError(
+                        "Expected Emulator provider auth type, got "
+                                + opts.getCredentialsProvider().getCredentials().getAuthenticationType());
+            }
         }
     }
 }
