@@ -11,6 +11,7 @@ members = [
     "gcp-migration-bridges-aws-dynamodb",
     "gcp-migration-bridges-aws-sqs-sns",
     "gcp-migration-bridges-azure-cosmos-nosql",
+    "gcp-migration-bridges-azure-servicebus-queues",
     "gcp-migration-bridges-core",
     "gcp-migration-bridges-workspace",
 ]
@@ -393,6 +394,21 @@ requires-dist = [
 ]
 
 [[package]]
+name = "gcp-migration-bridges-azure-servicebus-queues"
+version = "0.1.0"
+source = { editable = "packages/azure-servicebus-queues" }
+dependencies = [
+    { name = "gcp-migration-bridges-core" },
+    { name = "google-cloud-pubsub" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "gcp-migration-bridges-core", editable = "packages/core" },
+    { name = "google-cloud-pubsub", specifier = ">=2.23,<3" },
+]
+
+[[package]]
 name = "gcp-migration-bridges-core"
 version = "0.1.0"
 source = { editable = "packages/core" }
@@ -405,6 +421,7 @@ dependencies = [
     { name = "gcp-migration-bridges-aws-dynamodb" },
     { name = "gcp-migration-bridges-aws-sqs-sns" },
     { name = "gcp-migration-bridges-azure-cosmos-nosql" },
+    { name = "gcp-migration-bridges-azure-servicebus-queues" },
     { name = "gcp-migration-bridges-core" },
 ]
 
@@ -418,6 +435,7 @@ requires-dist = [
     { name = "gcp-migration-bridges-aws-dynamodb", editable = "packages/aws-dynamodb" },
     { name = "gcp-migration-bridges-aws-sqs-sns", editable = "packages/aws-sqs-sns" },
     { name = "gcp-migration-bridges-azure-cosmos-nosql", editable = "packages/azure-cosmos-nosql" },
+    { name = "gcp-migration-bridges-azure-servicebus-queues", editable = "packages/azure-servicebus-queues" },
     { name = "gcp-migration-bridges-core", editable = "packages/core" },
 ]
 

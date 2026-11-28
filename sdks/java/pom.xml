@@ -17,6 +17,7 @@
         <module>aws-dynamodb</module>
         <module>aws-sqs-sns</module>
         <module>azure-cosmos-nosql</module>
+        <module>azure-servicebus-queues</module>
     </modules>
 
     <properties>
