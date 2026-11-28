@@ -168,7 +168,50 @@ Full architectural contracts, wire schemas, error-origin taxonomies, semantic gu
 
 ---
 
-## 4. Open-Source Launch & Ecosystem Strategy
+## 4. Cross-Wave Track: Adversarial Battle-Testing & Concurrency Chaos Gauntlets (`F38`–`F43`)
+
+Full mathematical invariants, fuzzing harnesses, upstream `Apache-2.0`/`MIT` test imports, and directory layouts are specified in **[`docs/architecture/09-adversarial-battle-testing-and-chaos-gauntlets.md`](../architecture/09-adversarial-battle-testing-and-chaos-gauntlets.md)**. Every gauntlet executes locally and in CI at **`$0.00` cloud spend**:
+
+### Workstream 4.1 (`F38`) — Cryptographic Canonicalization Vectors & Differential Signer Fuzzing (Target: Wave 2–3)
+- **Deliverables & Paths:**
+  - **`conformance/scripts/import_crypto_vectors.py` & `conformance/vectors/crypto/`:** Import official AWS CRT SigV4 vectors (`awslabs/aws-c-auth`, `Apache-2.0`—covering S3 single-encoding vs DynamoDB/SQS RFC 3986 double-encoding, duplicate query sorting, folded/padded headers, presigned URLs) and `Azure/Azurite` (`MIT`) SAS/SharedKey vectors across `sv=2019-02-02`..`2024-11-04`+ (`ses` encryption scope, `UserDelegationKey` `HMACUDKDeriver` key rotation).
+  - **`bridges/pkg/bridgecore/auth/{crypto_golden_test.go,fuzz_differential_test.go}` (`make test-crypto-fuzz`):** Implement `FuzzSigV4Differential`, `FuzzAWSChunkedSigV4Differential`, and `FuzzAzureSASAndSharedKeyDifferential` signing randomized pathological requests with official `aws-sdk-go-v2/aws/signer/v4` and `azure-sdk-for-go/sdk/storage/azblob`, asserting **100% valid acceptance** and **100% 1-bit tamper / AKID-token-swap / clock-skew rejection** (`X-Bridge-Error-Origin: bridge-auth`).
+- **Exit Criteria:** `make test-crypto-fuzz` passes 100% of golden vectors + corpus fuzzing in `.github/workflows/pr-layer1-layer2.yml` (`< 20s`).
+
+### Workstream 4.2 (`F39`) — "Mini-Jepsen" Linearizability & Lease-Expiry Nemesis Chaos (Target: Wave 3)
+- **Deliverables & Paths:**
+  - **`conformance/chaos/nosql_linearizability_test.go`:** 50 concurrent workers executing 1,000 contending DynamoDB `TransactWriteItems` / `ConditionExpression` and Cosmos `TransactionalBatch` / `If-Match` `_etag` bank-account transfers across `firestore` and `spanner` emulators while `nosqlstore/fault_wrapper.go` injects `10%` `codes.Aborted` and `5%` `codes.Unavailable`. Verifies `history/checker.go` invariants: exact conservation of mass ($\sum B_i == 20{,}000$), $\forall i\, B_i \ge 0$, strict version monotonicity, and 1:1 positional `CancellationReasons`.
+  - **`conformance/chaos/messaging_nemesis_test.go`:** 8 producers × 16 consumers over compressed leases (`VisibilityTimeout = 1500ms`, `RenewInterval = 400ms`) on `aws-sqs-sns` and `azure-servicebus-queues` (HTTP + AMQP + `sb_sessions.go` + `lease/{manager,tombstone}.go`) while a Nemesis injects `ExpiresAt ± 5ms` boundary acks, mid-session TCP/AMQP socket kills, concurrent `ChangeMessageVisibility(0)` + `DeleteMessage` collisions, and `ModifyAckDeadline` RPC faults. Verifies zero lost messages, strict per-group/session FIFO monotonicity, exact-once DLQ routing, and `gcp_bridge_active_leases == 0` on drain.
+- **Exit Criteria:** `make test-chaos` passes under `go test -race` in `< 90s` gating `v0.9.0` (RC) and `v1.0.0` (GA).
+
+### Workstream 4.3 (`F40`) — Object Storage Protocol Gauntlet & Ecosystem CLI Dogfooding (Target: Wave 2–3)
+- **Deliverables & Paths:**
+  - **`conformance/storage-gauntlet/s3_protocol_suite.py` (adapted from `ceph/s3-tests` [`MIT`] & `versity/versitygw` [`Apache-2.0`]):** Pathological UTF-8/URL-encoded keys, `ListObjectsV2` `Delimiter` + `StartAfter` + `EncodingType=url` byte-order pagination, out-of-order/overwritten `UploadPart` composite ETags, RFC 9110 conditional header precedence (`If-Match` → `If-Unmodified-Since` → `If-None-Match` → `If-Modified-Since`), and suffix/open/`416` byte ranges.
+  - **`conformance/storage-gauntlet/azblob_compose_suite.py` (adapted from `Azure/Azurite` [`MIT`]):** Exercises `PutBlockList` across `1, 31, 32, 33, 64, 65, 150` blocks (crossing GCS's 32-object `Compose` boundary with mixed `<Committed>` + `<Uncommitted>` blocks), `AppendBlob` `appendpos`/`maxsize` preconditions, and full Blob Lease state transitions.
+  - **`run_rclone_torture.sh` & `run_terraform_backend_dogfood.sh`:** Runs unmodified `rclone sync` / `rclone check --download` across `:8090` (S3) ↔ GCS ↔ `:8089` (Azure Blob), and runs real `terraform` (`backend "s3"` pointing at `:8090` + `:8081`) with two concurrent `terraform apply` processes to prove live DynamoDB `.tfstate` state-locking (`ConditionalCheckFailedException`) and MD5/ETag integrity.
+- **Exit Criteria:** `make test-storage-gauntlet` passes all 4 suites green against local emulators in PR CI and live GCS in the Weekly Layer 3 Train.
+
+### Workstream 4.4 (`F41`) — Binary Framing, Byte-Dribble & Aborted-Stream Leak Gauntlet (Target: Wave 3–4)
+- **Deliverables & Paths:**
+  - **`bridges/pkg/bridgecore/protocol/torture_fuzz_test.go`:** `FuzzCBORDualMode` (verifying `< 8 MiB` allocation cap against CBOR length-prefix bombs across `CBORModeSmithyRPCv2` & `CBORModeAWS11`), `FuzzEventStreamFraming` (prelude/message CRC32 tamper checks), and `FuzzAWSChunkedSplitReads` (`1..7`-byte split reads across chunk signatures, `\r\n`, and trailers).
+  - **`bridges/internal/servicebus/amqp/torture_test.go` & `bridges/pkg/bridgecore/leak_torture_test.go`:** Multi-frame `TRANSFER` (`more=true` > 256 KiB), `FLOW` `link-credit=0` backpressure, mid-stream `/$cbs` JWT refresh, 1-byte fragmented WebSocket frames (`ws_conn.go`), Slowloris timeout checks, and 200 concurrent mid-upload hard TCP `RST` disconnects asserting **0 leaked goroutines (`goleak`)** and **`< 16 MiB` `HeapAlloc` delta**.
+- **Exit Criteria:** `make test-protocol-torture` passes in `.github/workflows/pr-layer1-layer2.yml` (`< 25s`).
+
+### Workstream 4.5 (`F42`) — Stateful Cross-Stage `BILINGUAL_NATIVE` Ping-Pong Fuzzer (Target: Wave 3–4)
+- **Deliverables & Paths:**
+  - **`conformance/bilingual-fuzz/{model_nosql_test.go,model_storage_test.go,model_messaging_test.go}` (`make test-bilingual-fuzz`):** Executes 100 deterministic PRNG seeds × 50 randomized steps interleaving `Stage 3` direct native GCP SDK writes/patches (including Stage-3-only native fields and zero bridge metadata) with `Stage 1` wire updates (`UpdateItem`, `PatchItem`, `PutObjectTagging`, `ReceiveMessage`) and `Stage 2` SDK calls across `firestore`, `spanner`, `fake-gcs-server`, and `pubsub` emulators.
+  - Enforces 4 step-by-step invariants: zero clobbering of Stage-3-only native fields, 100% readability/updatability of native-born records, cross-stage stale `_etag` / `ConditionExpression` rejection (`412` / `ConditionalCheckFailedException`), and native GCS/PubSub metadata preservation.
+- **Exit Criteria:** `make test-bilingual-fuzz` passes 5,000+ stateful cross-stage transitions with zero invariant violations in Layer 2 CI.
+
+### Workstream 4.6 (`F43`) — Step Functions ASL & Serverless Event-Envelope Conformance Corpus (Target: Wave 3–4)
+- **Deliverables & Paths:**
+  - **`conformance/asl-and-events/events/`:** Imports canonical trigger payloads from `aws-powertools` (`MIT-0`) and `aws/aws-lambda-go` (`Apache-2.0`) verifying 100% deserialization parity across all 5 languages' official handler types (`aws-lambda-go/events`, `aws-lambda-java-events`, `@types/aws-lambda`, `Amazon.Lambda.*`, `Microsoft.Azure.Functions.Worker`) and partial `batchItemFailures` propagation in `12-serverless-runtime-shims`.
+  - **`conformance/asl-and-events/asl/`:** Imports `.asl.json` state machines from `aws-samples/aws-stepfunctions-examples` (`MIT-0`/`Apache-2.0`) covering all `Choice` comparators, `Retry`/`Catch` backoff/merging, `Map`/`Parallel`, 5-stage I/O path processing (`InputPath` → `Parameters` → `ResultSelector` → `ResultPath` → `OutputPath`), and all 18 `States.*` intrinsics for `bridge-asl-transpiler` & `workflows-stepfunctions`.
+- **Exit Criteria:** `make test-asl-events` passes 100% of event-envelope and ASL state-transition conformance vectors gating Wave 3 (`v0.9.0`) and Wave 4 (`v1.0.0`).
+
+---
+
+## 5. Open-Source Launch & Ecosystem Strategy
 
 | Dimension | Decision & Rationale |
 |---|---|
