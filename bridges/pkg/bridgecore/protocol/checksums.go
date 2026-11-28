@@ -186,13 +186,17 @@ func isInternalSQSAttribute(name string) bool {
 	return strings.HasPrefix(lower, "googclient_") ||
 		strings.HasPrefix(lower, "_bridge_") ||
 		strings.HasPrefix(lower, "x-bridge-") ||
+		strings.HasPrefix(lower, "_t.") ||
+		strings.HasPrefix(lower, "_sqs_") ||
+		strings.HasPrefix(lower, "_dedup_id") ||
+		strings.HasPrefix(lower, "_dlq_") ||
 		lower == "ce-actorsubject"
 }
 
 // SQSMessageAttributesMD5 computes the canonical AWS SQS MD5OfMessageAttributes
 // lowercase hex digest across user attributes sorted in ascending UTF-8 byte
 // order, excluding internal bridge attributes (googclient_*, _bridge_*,
-// x-bridge-*, ce-actorsubject).
+// x-bridge-*, _t.*, _sqs_*, _dedup_id*, _dlq_*, ce-actorsubject).
 //
 // Returns "" if no user attributes remain after filtering (per AWS wire spec,
 // MD5OfMessageAttributes is omitted when empty).

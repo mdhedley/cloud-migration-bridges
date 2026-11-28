@@ -103,6 +103,10 @@ func TestSQSMessageAttributesMD5(t *testing.T) {
 		"googclient_foo":  {DataType: "String", StringValue: "bar"},
 		"ce-actorsubject": {DataType: "String", StringValue: "user:alice"},
 		"x-bridge-mode":   {DataType: "String", StringValue: "BILINGUAL_NATIVE"},
+		"_t.count":        {DataType: "String", StringValue: "Number.int"},
+		"_sqs_id":         {DataType: "String", StringValue: "123"},
+		"_dedup_id":       {DataType: "String", StringValue: "d1"},
+		"_dlq_source_sub": {DataType: "String", StringValue: "sub-1"},
 	}
 	if got := SQSMessageAttributesMD5(internalOnly); got != "" {
 		t.Fatalf("internal-only attrs MD5 = %q, want empty", got)
@@ -115,6 +119,10 @@ func TestSQSMessageAttributesMD5(t *testing.T) {
 		"ce-actorsubject": {DataType: "String", StringValue: "ignored"},
 		"X-Bridge-Trace":  {DataType: "String", StringValue: "ignored"},
 		"googclient_seq":  {DataType: "Number", StringValue: "1"},
+		"_t.env":          {DataType: "String", StringValue: "String"},
+		"_sqs_id":         {DataType: "String", StringValue: "ignored"},
+		"_dedup_id":       {DataType: "String", StringValue: "ignored"},
+		"_dlq_attempt":    {DataType: "String", StringValue: "ignored"},
 	}
 	got := SQSMessageAttributesMD5(attrs)
 	const want = "f10dda4726058489b97ca26e2fb9d0e1"

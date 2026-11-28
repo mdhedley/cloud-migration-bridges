@@ -147,6 +147,29 @@ func TestClassifyAll11Tiers(t *testing.T) {
 			wantVersion: "2010-03-31",
 		},
 		{
+			name: "8_aws_query_post_queue_path_purge",
+			req: func() *http.Request {
+				r := httptest.NewRequest(http.MethodPost, "http://localhost/000000000000/orders", strings.NewReader("Action=PurgeQueue&Version=2012-11-05"))
+				r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				return r
+			},
+			wantProto:   ProtocolAWSQuery,
+			wantService: "sqs",
+			wantOp:      "PurgeQueue",
+			wantVersion: "2012-11-05",
+		},
+		{
+			name: "8_aws_query_post_queue_path_list_dlq",
+			req: func() *http.Request {
+				r := httptest.NewRequest(http.MethodPost, "http://localhost/000000000000/dlq-target", strings.NewReader("Action=ListDeadLetterSourceQueues"))
+				r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				return r
+			},
+			wantProto:   ProtocolAWSQuery,
+			wantService: "sqs",
+			wantOp:      "ListDeadLetterSourceQueues",
+		},
+		{
 			name: "9_azure_rest_blob_versioned",
 			req: func() *http.Request {
 				r := httptest.NewRequest(http.MethodPut, "http://localhost/mycontainer/hello.txt", nil)
