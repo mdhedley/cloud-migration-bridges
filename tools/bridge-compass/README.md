@@ -2,14 +2,23 @@
 
 Inspired by AWS **Babelfish Compass**, `bridge-compass` statically analyzes AWS and Microsoft Azure application repositories and Infrastructure-as-Code templates against our machine-readable compatibility manifests in [`manifests/`](../../manifests/).
 
-## Capabilities
+## Build & Test
 
-1. **`bridge-compass scan <path>`:**
-   - Detects AWS (`boto3`, `@aws-sdk/*`, AWS Java SDK v2, AWS Go SDK v2, `AWSSDK.*`) and Azure (`Azure.*`, `Microsoft.Azure.Cosmos`) SDK calls across Python, TypeScript/JS, Java, C#/.NET, and Go.
-   - Outputs an exact **Stage 1 Wire-Bridge Readiness Score**, flags Category 0 native GCP opportunities (e.g., MongoDB → Firestore Mongo compatibility), highlights required backend profiles or scaling alerts, and identifies any unsupported blockers before cutover.
-2. **`bridge-compass init-terraform <path>`:**
-   - Generates starter Terraform module blocks (`//terraform/modules/<bridge>`) and `app_env_vars` wiring from discovered resources.
-3. **`bridge-compass plan-evolution <path>`:**
-   - Maps call sites for incremental migration from **Stage 1 (Wire Bridge)** → **Stage 2 (Wrapper SDK)** → **Stage 3 (Native GCP)**.
+```bash
+cd tools/bridge-compass
+CGO_ENABLED=0 go vet ./...
+go test -race -count=1 ./...
+CGO_ENABLED=0 go build -o ../../bin/bridge-compass ./cmd/bridge-compass
+```
+
+## CLI Reference
+
+1. **`bridge-compass scan <path> [--format json|markdown|html] [--output <file>] [--manifests-dir <dir>]`**
+   - Detects AWS (`boto3`, `@aws-sdk/*`, AWS Java SDK v2, AWS Go SDK v2, `AWSSDK.*`) and Azure (`Azure.*`, `Microsoft.Azure.Cosmos`, `@azure/*`) SDK calls across Python, TypeScript/JS, Java, C#/.NET, and Go (`go/parser` AST), plus Terraform, CloudFormation/SAM, and Bicep/ARM templates.
+   - Scores every call site into 4 deterministic tiers: `PASS_NATIVE_GCP`, `PASS_STAGE1`, `WARN_CONFIG_OR_SCALE`, `BLOCKER_UNSUPPORTED`.
+2. **`bridge-compass init-terraform <path> --out-dir <dir> [--topology sidecar_spec|cloud_run_internal|resources_only]`**
+   - Generates `terraform fmt`-compliant starter HCL (`versions.tf`, `variables.tf`, `main.tf`, `outputs.tf`) referencing `//terraform/modules/<bridge>` and exporting `app_env_vars` and `stage2_sdk_config`.
+3. **`bridge-compass plan-evolution <path> [--target-stage 1|2|3|all] [--format markdown|json] [--output <file>]`**
+   - Maps file/line call sites from **Stage 1 (Wire Bridge)** → **Stage 2 (Wrapper SDK, e.g., `gcp-migration-bridges-*` / `@gcp-migration-bridges/*`)** → **Stage 3 (`deployment_topology = "resources_only"` Native GCP)**.
 
 See [`docs/architecture/05-bridge-compass-and-conformance.md`](../../docs/architecture/05-bridge-compass-and-conformance.md) and [`manifests/schema.json`](../../manifests/schema.json).
