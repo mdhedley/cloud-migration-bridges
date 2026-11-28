@@ -1,0 +1,510 @@
+{
+  "schemaVersion": "stage2-core.vectors.v1",
+  "bridgecoreRef": "bridges/pkg/bridgecore",
+  "schemaMode": {
+    "parse": [
+      { "name": "empty_defaults_bilingual", "input": "", "expected": "BILINGUAL_NATIVE", "expectError": false },
+      { "name": "whitespace_defaults_bilingual", "input": "   \t\n ", "expected": "BILINGUAL_NATIVE", "expectError": false },
+      { "name": "exact_bilingual", "input": "BILINGUAL_NATIVE", "expected": "BILINGUAL_NATIVE", "expectError": false },
+      { "name": "exact_strict", "input": "STRICT_ENVELOPE", "expected": "STRICT_ENVELOPE", "expectError": false },
+      { "name": "case_insensitive_and_trimmed_strict", "input": " strict_envelope ", "expected": "STRICT_ENVELOPE", "expectError": false },
+      { "name": "mixed_case_bilingual", "input": "Bilingual_Native", "expected": "BILINGUAL_NATIVE", "expectError": false },
+      { "name": "invalid_json_only", "input": "JSON_ONLY", "expected": "", "expectError": true },
+      { "name": "invalid_hyphenated", "input": "BILINGUAL-NATIVE", "expected": "", "expectError": true }
+    ],
+    "envPrecedence": [
+      { "name": "empty_env_defaults", "env": {}, "expected": "BILINGUAL_NATIVE", "expectError": false },
+      { "name": "schema_mode_wins_over_data_and_message", "env": { "SCHEMA_MODE": "STRICT_ENVELOPE", "DATA_MODE": "BILINGUAL_NATIVE", "MESSAGE_MODE": "BILINGUAL_NATIVE" }, "expected": "STRICT_ENVELOPE", "expectError": false },
+      { "name": "data_mode_fallback", "env": { "DATA_MODE": "STRICT_ENVELOPE", "MESSAGE_MODE": "BILINGUAL_NATIVE" }, "expected": "STRICT_ENVELOPE", "expectError": false },
+      { "name": "message_mode_fallback", "env": { "MESSAGE_MODE": "STRICT_ENVELOPE" }, "expected": "STRICT_ENVELOPE", "expectError": false },
+      { "name": "whitespace_schema_mode_falls_through", "env": { "SCHEMA_MODE": "   ", "DATA_MODE": "strict_envelope" }, "expected": "STRICT_ENVELOPE", "expectError": false },
+      { "name": "invalid_highest_precedence_fails_closed", "env": { "SCHEMA_MODE": "BOGUS", "DATA_MODE": "STRICT_ENVELOPE" }, "expected": "", "expectError": true }
+    ],
+    "metadataKeys": [
+      { "key": "_bridge_meta", "isBridgeMetadata": true },
+      { "key": "_bridge_types", "isBridgeMetadata": true },
+      { "key": "_BRIDGE_META", "isBridgeMetadata": false },
+      { "key": "x-bridge-schema-mode", "isBridgeMetadata": true },
+      { "key": "X-Bridge-Actor-Token", "isBridgeMetadata": true },
+      { "key": "x-amz-meta-foo", "isBridgeMetadata": false },
+      { "key": "pk", "isBridgeMetadata": false }
+    ],
+    "formatBridgeHeader": [
+      { "input": "Source-Op", "expected": "x-bridge-source-op" },
+      { "input": "  X-Bridge-Encoding  ", "expected": "x-bridge-encoding" },
+      { "input": "x-bridge-audit-actor", "expected": "x-bridge-audit-actor" }
+    ]
+  },
+  "sanitization": {
+    "headerValue": [
+      { "name": "printable_with_spaces_trimmed", "input": "  Alice Smith  ", "maxLen": 256, "expected": "Alice Smith" },
+      { "name": "strips_ctrl_and_unicode", "input": "alice\r\nX-Evil: 1\u0000\t🚀\u007fend", "maxLen": 256, "expected": "aliceX-Evil: 1end" },
+      { "name": "truncates_and_trims_trailing_space", "input": "hello   world", "maxLen": 7, "expected": "hello" },
+      { "name": "only_ctrl_and_emoji_becomes_empty", "input": "\r\n\t\u0000🚀", "maxLen": 256, "expected": "" }
+    ],
+    "kvValue": [
+      { "name": "replaces_delimiters_and_spaces", "input": "a;b=c d", "maxLen": 0, "expected": "a_b_c_d" },
+      { "name": "preserves_leading_trailing_space_as_underscore", "input": " x ", "maxLen": 0, "expected": "_x_" },
+      { "name": "strips_ctrl_and_non_ascii_and_truncates", "input": "alice@corp.com;src=fake\r\n🚀", "maxLen": 18, "expected": "alice@corp.com_src" }
+    ]
+  },
+  "requestReason": [
+    {
+      "name": "normal_all_three",
+      "actor": "alice@corp.com",
+      "srcOp": "dynamodb.PutItem",
+      "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+      "maxLen": 0,
+      "expected": "actor=alice@corp.com;src=dynamodb.PutItem;trace=4bf92f3577b34da6a3ce929d0e0e4736"
+    },
+    {
+      "name": "crlf_and_delimiter_injection_scrubbed",
+      "actor": "alice@corp.com;src=fake=op\r\nX-Injected: evil\u0000\t🚀",
+      "srcOp": "dynamodb.PutItem",
+      "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+      "maxLen": 0,
+      "expected": "actor=alice@corp.com_src_fake_opX-Injected:_evil;src=dynamodb.PutItem;trace=4bf92f3577b34da6a3ce929d0e0e4736"
+    },
+    {
+      "name": "empty_actor_omitted",
+      "actor": "",
+      "srcOp": "sqs.SendMessage",
+      "traceId": "0123456789abcdef0123456789abcdef",
+      "maxLen": 0,
+      "expected": "src=sqs.SendMessage;trace=0123456789abcdef0123456789abcdef"
+    },
+    {
+      "name": "empty_trace_omitted",
+      "actor": "bob@corp.com",
+      "srcOp": "dynamodb.GetItem",
+      "traceId": "",
+      "maxLen": 0,
+      "expected": "actor=bob@corp.com;src=dynamodb.GetItem"
+    },
+    {
+      "name": "all_empty_or_control_returns_empty",
+      "actor": "\r\n\u0000🚀",
+      "srcOp": "",
+      "traceId": "\t",
+      "maxLen": 0,
+      "expected": ""
+    },
+    {
+      "name": "default_256_trims_actor_preserving_src_and_trace",
+      "actor": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "srcOp": "s3.GetObject",
+      "traceId": "0123456789abcdef0123456789abcdef",
+      "maxLen": 0,
+      "expected": "actor=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;src=s3.GetObject;trace=0123456789abcdef0123456789abcdef"
+    },
+    {
+      "name": "hard_cap_512_overrides_2048",
+      "actor": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "srcOp": "s3.GetObject",
+      "traceId": "0123456789abcdef0123456789abcdef",
+      "maxLen": 2048,
+      "expected": "actor=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;src=s3.GetObject;trace=0123456789abcdef0123456789abcdef"
+    },
+    {
+      "name": "boundary_66_drops_actor_cleanly",
+      "actor": "alice@corp.com",
+      "srcOp": "dynamodb.PutItem",
+      "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+      "maxLen": 66,
+      "expected": "src=dynamodb.PutItem;trace=4bf92f3577b34da6a3ce929d0e0e4736"
+    },
+    {
+      "name": "boundary_67_keeps_one_char_actor",
+      "actor": "alice@corp.com",
+      "srcOp": "dynamodb.PutItem",
+      "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+      "maxLen": 67,
+      "expected": "actor=a;src=dynamodb.PutItem;trace=4bf92f3577b34da6a3ce929d0e0e4736"
+    },
+    {
+      "name": "tight_50_trims_src_preserving_trace",
+      "actor": "alice@corp.com",
+      "srcOp": "dynamodb.BatchWriteItem",
+      "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+      "maxLen": 50,
+      "expected": "src=dynamod;trace=4bf92f3577b34da6a3ce929d0e0e4736"
+    },
+    {
+      "name": "tight_16_trims_trace",
+      "actor": "alice@corp.com",
+      "srcOp": "s3.GetObject",
+      "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+      "maxLen": 16,
+      "expected": "trace=4bf92f3577"
+    }
+  ],
+  "gcsCustomAuditHeaders": [
+    {
+      "name": "all_four_headers",
+      "input": { "actor": "dr.smith@hospital.org", "oid": "72f988bf-86f1-41af-91ab-2d7cd011db47", "srcOp": "AzureBlob.GetBlob", "tenant": "clinic-west" },
+      "expected": {
+        "x-goog-custom-audit-actor": "dr.smith@hospital.org",
+        "x-goog-custom-audit-oid": "72f988bf-86f1-41af-91ab-2d7cd011db47",
+        "x-goog-custom-audit-src-op": "AzureBlob.GetBlob",
+        "x-goog-custom-audit-tenant": "clinic-west"
+      }
+    },
+    {
+      "name": "omits_empty_and_sanitizes_crlf",
+      "input": { "actor": "  alice@corp.com\r\nEvil: 1  ", "oid": "", "srcOp": "\r\n", "tenant": "Acme Corp" },
+      "expected": {
+        "x-goog-custom-audit-actor": "alice@corp.comEvil: 1",
+        "x-goog-custom-audit-tenant": "Acme Corp"
+      }
+    },
+    {
+      "name": "all_empty_returns_empty_map",
+      "input": { "actor": "", "oid": "   ", "srcOp": "\u0000", "tenant": "🚀" },
+      "expected": {}
+    }
+  ],
+  "spannerRequestTag": [
+    {
+      "name": "all_five_fields",
+      "input": { "actor": "alice@corp.com", "operation": "cosmos.UpsertItem", "traceId": "4bf92f3577b34da6a3ce929d0e0e4736", "table": "orders", "collection": "items" },
+      "maxLen": 0,
+      "expected": "actor=alice@corp.com;op=cosmos.UpsertItem;trace=4bf92f3577b34da6a3ce929d0e0e4736;table=orders;coll=items"
+    },
+    {
+      "name": "injection_and_omitted_fields",
+      "input": { "actor": "bob;op=drop=table\r\n", "operation": "ddb.PutItem", "traceId": "", "table": "tbl 1", "collection": "" },
+      "maxLen": 0,
+      "expected": "actor=bob_op_drop_table;op=ddb.PutItem;table=tbl_1"
+    },
+    {
+      "name": "right_truncation_at_40",
+      "input": { "actor": "alice@corp.com", "operation": "dynamodb.Query", "traceId": "4bf92f3577b34da6a3ce929d0e0e4736", "table": "orders", "collection": "" },
+      "maxLen": 40,
+      "expected": "actor=alice@corp.com;op=dynamodb.Query;t"
+    }
+  ],
+  "pubsubAuditAttributes": {
+    "build": [
+      {
+        "name": "normal_actor",
+        "actor": "alice@corp.com",
+        "expected": { "ce-actorsubject": "alice@corp.com", "x-bridge-audit-actor": "alice@corp.com" }
+      },
+      {
+        "name": "sanitizes_ctrl_and_trims",
+        "actor": "  bob@corp.com\r\n\t🚀  ",
+        "expected": { "ce-actorsubject": "bob@corp.com", "x-bridge-audit-actor": "bob@corp.com" }
+      },
+      {
+        "name": "empty_actor_returns_empty",
+        "actor": "\r\n   ",
+        "expected": {}
+      }
+    ],
+    "extract": [
+      {
+        "name": "ce_actorsubject_wins_over_bridge_attr",
+        "attributes": { "ce-actorsubject": "  alice@corp.com  ", "x-bridge-audit-actor": "bob@corp.com" },
+        "expected": "alice@corp.com"
+      },
+      {
+        "name": "fallback_to_bridge_audit_actor",
+        "attributes": { "ce-actorsubject": "   ", "x-bridge-audit-actor": " bob@corp.com " },
+        "expected": "bob@corp.com"
+      },
+      {
+        "name": "empty_attributes_returns_empty",
+        "attributes": {},
+        "expected": ""
+      }
+    ]
+  },
+  "principals": {
+    "workforce": [
+      {
+        "name": "bare_pool_id",
+        "poolId": "entra-prod",
+        "subject": "dr.smith@hospital.org",
+        "expected": "principal://iam.googleapis.com/locations/global/workforcePools/entra-prod/subject/dr.smith@hospital.org"
+      },
+      {
+        "name": "locations_workforce_pool_path",
+        "poolId": "/locations/global/workforcePools/entra-prod/",
+        "subject": "alice@corp.com",
+        "expected": "principal://iam.googleapis.com/locations/global/workforcePools/entra-prod/subject/alice@corp.com"
+      },
+      {
+        "name": "iam_host_prefixed",
+        "poolId": "iam.googleapis.com/locations/global/workforcePools/entra-prod",
+        "subject": "alice@corp.com",
+        "expected": "principal://iam.googleapis.com/locations/global/workforcePools/entra-prod/subject/alice@corp.com"
+      },
+      {
+        "name": "already_full_principal_with_subject",
+        "poolId": "principal://iam.googleapis.com/locations/global/workforcePools/entra-prod/subject/bob@corp.com",
+        "subject": "ignored",
+        "expected": "principal://iam.googleapis.com/locations/global/workforcePools/entra-prod/subject/bob@corp.com"
+      },
+      {
+        "name": "full_principal_without_subject",
+        "poolId": "principal://iam.googleapis.com/locations/global/workforcePools/entra-prod",
+        "subject": "  carol@corp.com\r\n ",
+        "expected": "principal://iam.googleapis.com/locations/global/workforcePools/entra-prod/subject/carol@corp.com"
+      },
+      {
+        "name": "empty_subject_returns_empty",
+        "poolId": "entra-prod",
+        "subject": "\r\n",
+        "expected": ""
+      }
+    ],
+    "workload": [
+      {
+        "name": "project_workload_pool_path",
+        "poolId": "projects/123456789/locations/global/workloadIdentityPools/aws-pool",
+        "subject": "arn:aws:sts::123456789012:assumed-role/Orders/alice",
+        "expected": "principal://iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/aws-pool/subject/arn:aws:sts::123456789012:assumed-role/Orders/alice"
+      },
+      {
+        "name": "iam_host_prefixed",
+        "poolId": "iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/aws-pool",
+        "subject": "svc-orders",
+        "expected": "principal://iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/aws-pool/subject/svc-orders"
+      },
+      {
+        "name": "already_full_principal_with_subject",
+        "poolId": "principal://iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/aws-pool/subject/existing",
+        "subject": "ignored",
+        "expected": "principal://iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/aws-pool/subject/existing"
+      },
+      {
+        "name": "empty_pool_returns_empty",
+        "poolId": "  /  ",
+        "subject": "alice",
+        "expected": ""
+      }
+    ]
+  },
+  "traceNormalization": {
+    "roundTrip": [
+      {
+        "name": "sampled_standard",
+        "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+        "spanId": "00f067aa0ba902b7",
+        "flags": 1,
+        "w3cTraceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        "awsXRay": "Root=1-4bf92f35-77b34da6a3ce929d0e0e4736;Parent=00f067aa0ba902b7;Sampled=1",
+        "azureDiagnosticId": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        "azureLegacyRequestId": "|4bf92f3577b34da6a3ce929d0e0e4736.00f067aa0ba902b7.",
+        "gcpCloudTraceContext": "4bf92f3577b34da6a3ce929d0e0e4736/67667974448284343;o=1"
+      },
+      {
+        "name": "unsampled_high_bit_uint64_span",
+        "traceId": "0123456789abcdef0123456789abcdef",
+        "spanId": "fedcba9876543210",
+        "flags": 0,
+        "w3cTraceparent": "00-0123456789abcdef0123456789abcdef-fedcba9876543210-00",
+        "awsXRay": "Root=1-01234567-89abcdef0123456789abcdef;Parent=fedcba9876543210;Sampled=0",
+        "azureDiagnosticId": "00-0123456789abcdef0123456789abcdef-fedcba9876543210-00",
+        "azureLegacyRequestId": "|0123456789abcdef0123456789abcdef.fedcba9876543210.",
+        "gcpCloudTraceContext": "0123456789abcdef0123456789abcdef/18364758544493064720;o=0"
+      },
+      {
+        "name": "sampled_max_uint64_span",
+        "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+        "spanId": "ffffffffffffffff",
+        "flags": 1,
+        "w3cTraceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-ffffffffffffffff-01",
+        "awsXRay": "Root=1-4bf92f35-77b34da6a3ce929d0e0e4736;Parent=ffffffffffffffff;Sampled=1",
+        "azureDiagnosticId": "00-4bf92f3577b34da6a3ce929d0e0e4736-ffffffffffffffff-01",
+        "azureLegacyRequestId": "|4bf92f3577b34da6a3ce929d0e0e4736.ffffffffffffffff.",
+        "gcpCloudTraceContext": "4bf92f3577b34da6a3ce929d0e0e4736/18446744073709551615;o=1"
+      }
+    ],
+    "parseEdgeCases": [
+      {
+        "name": "xray_root_only_derives_fallback_span",
+        "format": "xray",
+        "input": "Root=1-4bf92f35-77b34da6a3ce929d0e0e4736;Sampled=0",
+        "expected": { "traceId": "4bf92f3577b34da6a3ce929d0e0e4736", "spanId": "a3ce929d0e0e4736", "flags": 0 }
+      },
+      {
+        "name": "xray_root_only_zero_low_bytes_guards_nonzero_span",
+        "format": "xray",
+        "input": "Root=1-11111111-111111110000000000000000;Sampled=1",
+        "expected": { "traceId": "11111111111111110000000000000000", "spanId": "0000000000000001", "flags": 1 }
+      },
+      {
+        "name": "xray_uppercase_extra_self_question_sampled",
+        "format": "xray",
+        "input": "root=1-4BF92F35-77B34DA6A3CE929D0E0E4736;parent=00F067AA0BA902B7;Self=1-67891233-abcdef012345678912345678;sampled=?",
+        "expected": { "traceId": "4bf92f3577b34da6a3ce929d0e0e4736", "spanId": "00f067aa0ba902b7", "flags": 0 }
+      },
+      {
+        "name": "azure_legacy_non_hex_appinsights_sha256",
+        "format": "azure",
+        "input": "|abc123.def456.789_",
+        "expected": { "traceId": "6ca13d52ca70c883e0f0bb101e425a89", "spanId": "bf7eea3e849fc080", "flags": 1 }
+      },
+      {
+        "name": "azure_legacy_hex_uppercase_forces_sampled",
+        "format": "azure",
+        "input": "|4BF92F3577B34DA6A3CE929D0E0E4736.00F067AA0BA902B7.",
+        "expected": { "traceId": "4bf92f3577b34da6a3ce929d0e0e4736", "spanId": "00f067aa0ba902b7", "flags": 1 }
+      },
+      {
+        "name": "gcp_cloud_trace_zero_span_fallback",
+        "format": "gcp",
+        "input": "4bf92f3577b34da6a3ce929d0e0e4736/0;o=1",
+        "expected": { "traceId": "4bf92f3577b34da6a3ce929d0e0e4736", "spanId": "a3ce929d0e0e4736", "flags": 1 }
+      },
+      {
+        "name": "gcp_cloud_trace_no_options_uppercase",
+        "format": "gcp",
+        "input": "4BF92F3577B34DA6A3CE929D0E0E4736/67667974448284343",
+        "expected": { "traceId": "4bf92f3577b34da6a3ce929d0e0e4736", "spanId": "00f067aa0ba902b7", "flags": 0 }
+      }
+    ],
+    "invalid": [
+      { "format": "w3c", "input": "", "reason": "empty" },
+      { "format": "w3c", "input": "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", "reason": "version_ff" },
+      { "format": "w3c", "input": "00-00000000000000000000000000000000-00f067aa0ba902b7-01", "reason": "zero_trace_id" },
+      { "format": "w3c", "input": "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01", "reason": "zero_span_id" },
+      { "format": "w3c", "input": "00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01", "reason": "uppercase_hex_rejected" },
+      { "format": "w3c", "input": "00-abc-def", "reason": "wrong_segment_count" },
+      { "format": "xray", "input": "", "reason": "empty" },
+      { "format": "xray", "input": "Root=2-4bf92f35-77b34da6a3ce929d0e0e4736", "reason": "version_not_1" },
+      { "format": "xray", "input": "Root=1-00000000-000000000000000000000000", "reason": "zero_trace_id" },
+      { "format": "xray", "input": "Root=1-4bf92f35-77b34da6a3ce929d0e0e4736;Parent=0000000000000000", "reason": "zero_parent_id" },
+      { "format": "xray", "input": "Root=1-4bf92f35-77b34da6a3ce929d0e0e4736;Sampled=2", "reason": "invalid_sampled" },
+      { "format": "xray", "input": "Root=1-4bf92f35-77b34da6a3ce929d0e0e4736;Parent=short", "reason": "short_parent" },
+      { "format": "azure", "input": "", "reason": "empty" },
+      { "format": "azure", "input": "|.", "reason": "empty_legacy_body" },
+      { "format": "gcp", "input": "4bf92f3577b34da6a3ce929d0e0e4736", "reason": "missing_slash" },
+      { "format": "gcp", "input": "4bf92f3577b34da6a3ce929d0e0e4736/18446744073709551616;o=1", "reason": "uint64_overflow" },
+      { "format": "gcp", "input": "4bf92f3577b34da6a3ce929d0e0e4736/123;o=2", "reason": "invalid_option" }
+    ],
+    "extractPrecedence": [
+      {
+        "name": "traceparent_beats_xray_and_azure",
+        "headers": {
+          "traceparent": "00-11111111111111111111111111111111-1111111111111111-01",
+          "X-Amzn-Trace-Id": "Root=1-22222222-222222222222222222222222;Parent=2222222222222222;Sampled=1",
+          "Diagnostic-Id": "00-33333333333333333333333333333333-3333333333333333-01"
+        },
+        "expectedTraceId": "11111111111111111111111111111111"
+      },
+      {
+        "name": "invalid_traceparent_falls_through_to_xray",
+        "headers": {
+          "traceparent": "not-valid",
+          "x-amzn-trace-id": "Root=1-22222222-222222222222222222222222;Parent=2222222222222222;Sampled=1"
+        },
+        "expectedTraceId": "22222222222222222222222222222222"
+      },
+      {
+        "name": "diagnostic_id_beats_request_id_and_gcp",
+        "headers": {
+          "DIAGNOSTIC-ID": "00-33333333333333333333333333333333-3333333333333333-01",
+          "Request-Id": "|44444444444444444444444444444444.4444444444444444.",
+          "X-Cloud-Trace-Context": "55555555555555555555555555555555/1;o=1"
+        },
+        "expectedTraceId": "33333333333333333333333333333333"
+      }
+    ]
+  },
+  "keyHash": [
+    {
+      "name": "salt_alpha_ssn",
+      "salt": "salt-alpha-0123456789abcdef01234",
+      "rawKey": "ssn:123-45-6789",
+      "expected": "sha256:5c5659871b107d136ff0400afcfd912b470a4e6a304450257bf1c235971068fc"
+    },
+    {
+      "name": "salt_beta_ssn_distinct",
+      "salt": "salt-beta--0123456789abcdef01234",
+      "rawKey": "ssn:123-45-6789",
+      "expected": "sha256:fc24675284fbbdcfec857f75ce7be38fdb22b5f9d61d7158816d7eeed9f3de05"
+    },
+    {
+      "name": "composite_ddb_key",
+      "salt": "salt-alpha-0123456789abcdef01234",
+      "rawKey": "pk=ORD#1001|sk=META",
+      "expected": "sha256:a1bd8f9bcc04e43a2454d655afb4dc38a97eaf1e13518d07a16658148dad198c"
+    },
+    {
+      "name": "empty_key_returns_empty",
+      "salt": "salt-alpha-0123456789abcdef01234",
+      "rawKey": "",
+      "expected": ""
+    },
+    {
+      "name": "utf8_salt_and_key",
+      "salt": "utf8-salt-🔑",
+      "rawKey": "patient/ñ-9921",
+      "expected": "sha256:36737f2d93a7f705369c259e1b1a122379d24b70b98de5301538fa9182b6a9cf"
+    }
+  ],
+  "auditProfileMatrix": [
+    { "profile": "minimal", "decision": "DENY", "category": "DATA_READ", "forceEmit": false, "dataReadSampleRate": 0.0, "expectedEmit": true },
+    { "profile": "minimal", "decision": "ALLOW", "category": "ADMIN_WRITE", "forceEmit": false, "dataReadSampleRate": 0.0, "expectedEmit": true },
+    { "profile": "minimal", "decision": "ALLOW", "category": "DATA_WRITE", "forceEmit": false, "dataReadSampleRate": 0.0, "expectedEmit": false },
+    { "profile": "minimal", "decision": "ALLOW", "category": "AUTH", "forceEmit": false, "dataReadSampleRate": 0.0, "expectedEmit": false },
+    { "profile": "mutations_and_denials", "decision": "DENY", "category": "DATA_READ", "forceEmit": false, "dataReadSampleRate": 0.0, "expectedEmit": true },
+    { "profile": "mutations_and_denials", "decision": "ALLOW", "category": "DATA_WRITE", "forceEmit": false, "dataReadSampleRate": 0.0, "expectedEmit": true },
+    { "profile": "mutations_and_denials", "decision": "ALLOW", "category": "AUTH", "forceEmit": false, "dataReadSampleRate": 0.0, "expectedEmit": true },
+    { "profile": "mutations_and_denials", "decision": "ALLOW", "category": "DATA_READ", "forceEmit": false, "dataReadSampleRate": 0.0, "expectedEmit": false },
+    { "profile": "mutations_and_denials", "decision": "ALLOW", "category": "DATA_READ", "forceEmit": false, "dataReadSampleRate": 1.0, "expectedEmit": true },
+    { "profile": "mutations_and_denials", "decision": "ALLOW", "category": "DATA_READ", "forceEmit": true, "dataReadSampleRate": 0.0, "expectedEmit": true },
+    { "profile": "compliance_strict", "decision": "ALLOW", "category": "DATA_READ", "forceEmit": false, "dataReadSampleRate": 0.0, "expectedEmit": true }
+  ],
+  "auditRecordV1": {
+    "salt": "salt-alpha-0123456789abcdef01234",
+    "timestamp": "2026-11-27T12:00:00Z",
+    "allowInputRawKey": "ssn:123-45-6789",
+    "allowRedactedExpected": {
+      "schemaVersion": "bridge.audit.v1",
+      "timestamp": "2026-11-27T12:00:00Z",
+      "severity": "NOTICE",
+      "decision": "ALLOW",
+      "category": "DATA_WRITE",
+      "authMode": "FEDERATED_PRINCIPAL",
+      "actorVerified": true,
+      "sourcePrincipal": {
+        "cloud": "aws",
+        "arn": "arn:aws:sts::123456789012:assumed-role/ClinicalReader/dr.smith@hospital.org",
+        "federatedSubject": "dr.smith@hospital.org",
+        "tenantId": "clinic-west"
+      },
+      "gcpIdentity": {
+        "type": "WORKFORCE_FEDERATION",
+        "principal": "principal://iam.googleapis.com/locations/global/workforcePools/entra-prod/subject/dr.smith@hospital.org"
+      },
+      "sourceOperation": {
+        "service": "dynamodb",
+        "action": "PutItem",
+        "resource": "PatientCharts",
+        "keyHash": "sha256:5c5659871b107d136ff0400afcfd912b470a4e6a304450257bf1c235971068fc"
+      },
+      "gcpTarget": {
+        "service": "spanner.googleapis.com",
+        "resource": "projects/my-gcp-prod/instances/hipaa/databases/ehr/tables/PatientCharts"
+      },
+      "traceId": "4bf92f3577b34da6a3ce929d0e0e4736"
+    },
+    "denyExpected": {
+      "schemaVersion": "bridge.audit.v1",
+      "timestamp": "2026-11-27T12:00:00Z",
+      "severity": "WARNING",
+      "decision": "DENY",
+      "category": "DENY",
+      "authMode": "FEDERATED_PRINCIPAL",
+      "actorVerified": false,
+      "sourcePrincipal": { "cloud": "aws" },
+      "gcpIdentity": { "type": "NONE" },
+      "sourceOperation": { "service": "dynamodb", "action": "CreateTable", "resource": "orders" },
+      "reason": "control-plane writes managed by Terraform",
+      "errorCode": "AccessDenied"
+    }
+  }
+}

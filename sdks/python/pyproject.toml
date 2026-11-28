@@ -1,0 +1,26 @@
+[project]
+name = "gcp-migration-bridges-workspace"
+version = "0.1.0"
+description = "Python Stage 2 source-compatible GCP Migration Bridges SDK workspace"
+requires-python = ">=3.11"
+dependencies = [
+    "gcp-migration-bridges-core",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3,<10",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.uv.sources]
+gcp-migration-bridges-core = { workspace = true }
+
+[tool.pytest.ini_options]
+testpaths = ["packages/core/tests"]
+addopts = "-ra"
