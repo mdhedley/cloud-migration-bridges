@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -165,10 +166,9 @@ func extractActorTokenHeader(h http.Header) (string, error) {
 }
 
 func (a *Authenticator) authenticateFederated(ctx context.Context, r *http.Request) (*CallerPrincipal, *StreamingSigV4Verifier, error) {
-	// 1. Authorization: Bearer <JWT> (Azure Entra ID / OIDC)
+	// 1. Authorization: Bearer <JWT> (Azure Entra ID / OIDC) or Cosmos RBAC type=aad&ver=1.0&sig=<JWT>
 	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
-	if len(authHdr) > 7 && strings.EqualFold(authHdr[:7], "Bearer ") {
-		rawJWT := strings.TrimSpace(authHdr[7:])
+	if rawJWT, ok := extractFederatedJWT(authHdr); ok {
 		if a.cfg.JWKSVerifier == nil {
 			return nil, nil, ErrInvalidIdentityToken
 		}
@@ -575,13 +575,15 @@ func WriteAuthError(w http.ResponseWriter, r *http.Request, cls protocol.Classif
 		switch cls.AzureSurface {
 		case "cosmos":
 			flavor = errmap.AzureFlavorCosmos
+		case "table":
+			flavor = errmap.AzureFlavorTable
 		case "blob", "queue":
 			flavor = errmap.AzureFlavorStorageXML
 		}
 		isBearer := false
 		if r != nil {
 			authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
-			isBearer = len(authHdr) > 7 && strings.EqualFold(authHdr[:7], "Bearer ")
+			_, isBearer = extractFederatedJWT(authHdr)
 		}
 		if (ae.Kind == errmap.KindUnauthenticated || ae.Kind == errmap.KindExpiredToken) &&
 			(isBearer || ae.HTTPStatus == http.StatusBadRequest) {
@@ -623,6 +625,39 @@ func awsJSONServiceFor(svc string) errmap.AWSJSONService {
 	default:
 		return errmap.AWSJSONGeneric
 	}
+}
+
+func extractFederatedJWT(authHdr string) (string, bool) {
+	if len(authHdr) > 7 && strings.EqualFold(authHdr[:7], "Bearer ") {
+		return strings.TrimSpace(authHdr[7:]), true
+	}
+	lower := strings.ToLower(authHdr)
+	if !strings.HasPrefix(lower, "type=aad") && !strings.HasPrefix(lower, "type%3daad") {
+		return "", false
+	}
+	decoded := authHdr
+	if strings.Contains(lower, "%3d") || strings.Contains(lower, "%26") {
+		if u, err := url.QueryUnescape(authHdr); err == nil {
+			decoded = u
+		}
+	}
+	var typ, sig string
+	for _, part := range strings.Split(decoded, "&") {
+		k, v, ok := strings.Cut(part, "=")
+		if !ok {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "type":
+			typ = strings.ToLower(strings.TrimSpace(v))
+		case "sig":
+			sig = strings.TrimSpace(v)
+		}
+	}
+	if typ != "aad" {
+		return "", false
+	}
+	return sig, true
 }
 
 func inferCloud(r *http.Request) Cloud {

@@ -1,0 +1,1167 @@
+package cosmos
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/nosqlstore"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/codec"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/telemetry"
+)
+
+// Config configures the Azure Cosmos NoSQL & Azure Table HTTP Handler.
+type Config struct {
+	BridgeName         string
+	TerraformModule    string
+	SchemaMode         codec.SchemaMode
+	OverflowMode       OverflowMode
+	StrictLimit        bool
+	AdvertisedEndpoint string
+	Metrics            *telemetry.Metrics
+}
+
+// Handler translates Cosmos DB SQL REST (Gateway mode) and Azure Table OData REST
+// requests onto nosqlstore.Store.
+type Handler struct {
+	store          nosqlstore.Store
+	catalog        *Catalog
+	bridgeName     string
+	tfModule       string
+	schemaMode     codec.SchemaMode
+	overflowMode   OverflowMode
+	strictLimit    bool
+	advertisedHost string
+	metrics        *telemetry.Metrics
+	lastLSN        atomic.Int64
+}
+
+// NewHandler constructs a Cosmos & Azure Table Handler.
+func NewHandler(store nosqlstore.Store, catalog *Catalog, cfg Config) *Handler {
+	if catalog == nil {
+		catalog = NewDefaultCatalog()
+	}
+	if cfg.BridgeName == "" {
+		cfg.BridgeName = "azure-cosmos-nosql"
+	}
+	if cfg.TerraformModule == "" {
+		cfg.TerraformModule = "//terraform/modules/azure-cosmos-nosql"
+	}
+	if cfg.SchemaMode == "" {
+		cfg.SchemaMode = codec.SchemaModeBilingualNative
+	}
+	if cfg.OverflowMode == "" {
+		cfg.OverflowMode = OverflowModeFromEnv()
+	}
+	return &Handler{
+		store:          store,
+		catalog:        catalog,
+		bridgeName:     cfg.BridgeName,
+		tfModule:       cfg.TerraformModule,
+		schemaMode:     cfg.SchemaMode,
+		overflowMode:   cfg.OverflowMode,
+		strictLimit:    cfg.StrictLimit,
+		advertisedHost: strings.TrimSpace(cfg.AdvertisedEndpoint),
+		metrics:        cfg.Metrics,
+	}
+}
+
+// Catalog returns the Cosmos/Table catalog.
+func (h *Handler) Catalog() *Catalog {
+	return h.catalog
+}
+
+func (h *Handler) observeBackend(ctx context.Context, op string, start time.Time) {
+	if h.metrics == nil {
+		return
+	}
+	_ = ctx
+	h.metrics.ObserveBackendDuration(h.bridgeName, op, h.store.BackendName(), time.Since(start))
+}
+
+func (h *Handler) bumpLSN() int64 {
+	return h.lastLSN.Add(1)
+}
+
+func (h *Handler) recordLSN(lsn int64) {
+	for {
+		cur := h.lastLSN.Load()
+		if lsn <= cur {
+			return
+		}
+		if h.lastLSN.CompareAndSwap(cur, lsn) {
+			return
+		}
+	}
+}
+
+func (h *Handler) currentLSN() int64 {
+	return h.lastLSN.Load()
+}
+
+// OperationClassifier implements bridgecore.OperationClassifier for cpguard.
+func (h *Handler) OperationClassifier(r *http.Request, cls protocol.Classification) (cpguard.EvalRequest, bool) {
+	if cls.AzureSurface == "table" {
+		_, isTablesMeta, tbl, _, _, _, ok := parseTablePath(r.URL.Path)
+		if !ok {
+			return cpguard.EvalRequest{}, false
+		}
+		if isTablesMeta {
+			switch r.Method {
+			case http.MethodPost:
+				tableName := peekJSONStringField(r, "TableName")
+				return cpguard.EvalRequest{
+					Class:     cpguard.ClassControlWrite,
+					Operation: "CreateTable",
+					Resource:  "table:" + tableName,
+					Checker:   h.catalog.Exists,
+				}, true
+			case http.MethodDelete:
+				return cpguard.EvalRequest{
+					Class:     cpguard.ClassControlDestructive,
+					Operation: "DeleteTable",
+					Resource:  "table:" + tbl,
+				}, true
+			default:
+				return cpguard.EvalRequest{
+					Class:     cpguard.ClassControlRead,
+					Operation: "ListTables",
+				}, true
+			}
+		}
+		return cpguard.EvalRequest{Class: cpguard.ClassData, Operation: "TableData"}, true
+	}
+
+	segs := splitPathSegments(r.URL.Path)
+	if len(segs) == 0 || (len(segs) == 1 && segs[0] == "addresses") {
+		return cpguard.EvalRequest{Class: cpguard.ClassControlRead, Operation: "GetDatabaseAccount"}, true
+	}
+	if segs[0] == "dbs" {
+		switch len(segs) {
+		case 1:
+			if r.Method == http.MethodPost {
+				dbName := peekJSONStringField(r, "id")
+				return cpguard.EvalRequest{
+					Class:     cpguard.ClassControlWrite,
+					Operation: "CreateDatabase",
+					Resource:  dbName,
+					Checker:   h.catalog.Exists,
+				}, true
+			}
+			return cpguard.EvalRequest{Class: cpguard.ClassControlRead, Operation: "ListDatabases"}, true
+		case 2:
+			if r.Method == http.MethodDelete {
+				return cpguard.EvalRequest{
+					Class:     cpguard.ClassControlDestructive,
+					Operation: "DeleteDatabase",
+					Resource:  segs[1],
+				}, true
+			}
+			return cpguard.EvalRequest{Class: cpguard.ClassControlRead, Operation: "ReadDatabase", Resource: segs[1]}, true
+		case 3:
+			if segs[2] == "colls" {
+				if r.Method == http.MethodPost {
+					collName := peekJSONStringField(r, "id")
+					return cpguard.EvalRequest{
+						Class:     cpguard.ClassControlWrite,
+						Operation: "CreateContainer",
+						Resource:  segs[1] + "/" + collName,
+						Checker:   h.catalog.Exists,
+					}, true
+				}
+				return cpguard.EvalRequest{Class: cpguard.ClassControlRead, Operation: "ListContainers", Resource: segs[1]}, true
+			}
+		case 4:
+			if segs[2] == "colls" {
+				switch r.Method {
+				case http.MethodPut:
+					return cpguard.EvalRequest{
+						Class:     cpguard.ClassControlWrite,
+						Operation: "ReplaceContainer",
+						Resource:  segs[1] + "/" + segs[3],
+						Checker:   h.catalog.Exists,
+					}, true
+				case http.MethodDelete:
+					return cpguard.EvalRequest{
+						Class:     cpguard.ClassControlDestructive,
+						Operation: "DeleteContainer",
+						Resource:  segs[1] + "/" + segs[3],
+					}, true
+				default:
+					return cpguard.EvalRequest{Class: cpguard.ClassControlRead, Operation: "ReadContainer", Resource: segs[1] + "/" + segs[3]}, true
+				}
+			}
+		case 5:
+			if segs[2] == "colls" && segs[4] == "pkranges" {
+				return cpguard.EvalRequest{Class: cpguard.ClassControlRead, Operation: "ReadPartitionKeyRanges", Resource: segs[1] + "/" + segs[3]}, true
+			}
+		}
+	}
+	return cpguard.EvalRequest{Class: cpguard.ClassData, Operation: "CosmosData"}, true
+}
+
+// AuditTargetExtractor populates resource, rawKey, gcpService, gcpResource, and category.
+func (h *Handler) AuditTargetExtractor(r *http.Request, cls protocol.Classification) audit.TargetInfo {
+	if cls.AzureSurface == "table" {
+		isBatch, isTablesMeta, tbl, pk, rk, _, _ := parseTablePath(r.URL.Path)
+		cat := audit.CategoryDataRead
+		if isTablesMeta {
+			if r.Method == http.MethodPost || r.Method == http.MethodDelete {
+				cat = audit.CategoryAdminWrite
+			} else {
+				cat = audit.CategoryAdminRead
+			}
+		} else if isBatch || r.Method != http.MethodGet && r.Method != http.MethodHead {
+			cat = audit.CategoryDataWrite
+		}
+		rawKey := ""
+		if pk != "" || rk != "" {
+			rawKey = pk + "#" + rk
+		}
+		return audit.TargetInfo{
+			Resource:    tbl,
+			RawKey:      rawKey,
+			GCPService:  h.store.BackendName(),
+			GCPResource: tbl,
+			Category:    cat,
+		}
+	}
+
+	segs := splitPathSegments(r.URL.Path)
+	var db, coll, docID string
+	if len(segs) >= 2 && segs[0] == "dbs" {
+		db = segs[1]
+	}
+	if len(segs) >= 4 && segs[2] == "colls" {
+		coll = segs[3]
+	}
+	if len(segs) >= 6 && segs[4] == "docs" {
+		docID = segs[5]
+	}
+	pkKey, _, _ := ExtractPartitionKey(r)
+	rawKey := ""
+	if pkKey != "" || docID != "" {
+		rawKey = pkKey + "#" + docID
+	}
+	resource := db
+	if coll != "" {
+		resource = db + "/" + coll
+	}
+	cat := audit.CategoryDataRead
+	if len(segs) <= 4 || (len(segs) == 5 && segs[4] == "pkranges") {
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			cat = audit.CategoryAdminRead
+		} else {
+			cat = audit.CategoryAdminWrite
+		}
+	} else if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		if strings.EqualFold(strings.TrimSpace(r.Header.Get("x-ms-documentdb-isquery")), "true") {
+			cat = audit.CategoryDataRead
+		} else {
+			cat = audit.CategoryDataWrite
+		}
+	}
+	return audit.TargetInfo{
+		Resource:    resource,
+		RawKey:      rawKey,
+		GCPService:  h.store.BackendName(),
+		GCPResource: coll,
+		Category:    cat,
+	}
+}
+
+// HandleError implements bridgecore.ErrorHandler.
+func (h *Handler) HandleError(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	cls, ok := protocol.ClassificationFromContext(ctx)
+	if !ok {
+		var err error
+		cls, err = protocol.Classify(r)
+		if err != nil {
+			return err
+		}
+	}
+
+	if cls.Protocol != protocol.ProtocolAzureREST {
+		return badRequestErr("Unsupported protocol for azure-cosmos-nosql bridge; expected Azure REST")
+	}
+
+	if cls.AzureSurface == "table" {
+		return h.handleTableREST(ctx, w, r)
+	}
+	return h.handleCosmosREST(ctx, w, r)
+}
+
+func (h *Handler) handleCosmosREST(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
+	segs := splitPathSegments(r.URL.Path)
+
+	// GET / -> DatabaseAccount discovery
+	if len(segs) == 0 {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			return badRequestErr("Unsupported method on Cosmos root endpoint")
+		}
+		return h.handleGetDatabaseAccount(ctx, w, r)
+	}
+
+	// POST /addresses -> Direct TCP (rntbd) guardrail
+	if len(segs) == 1 && segs[0] == "addresses" {
+		return badRequestErr("Direct TCP (rntbd) is not supported by gcp-migration-bridges; configure ConnectionMode.Gateway.")
+	}
+
+	if segs[0] != "dbs" {
+		return badRequestErr(fmt.Sprintf("Unknown Cosmos resource path %q", r.URL.Path))
+	}
+
+	// /dbs
+	if len(segs) == 1 {
+		switch r.Method {
+		case http.MethodGet:
+			dbs := h.catalog.ListDatabases()
+			out := make([]map[string]any, 0, len(dbs))
+			for _, d := range dbs {
+				out = append(out, databaseWireMap(d))
+			}
+			setCosmosHeaders(w.Header(), r, "1.00", FormatCosmosSessionToken(h.currentLSN()))
+			return writeJSONWithStatus(w, r, http.StatusOK, map[string]any{
+				"_rid":      "",
+				"Databases": out,
+				"_count":    len(out),
+			})
+		case http.MethodPost:
+			body, err := readBoundedBody(r, 1<<20)
+			if err != nil {
+				return err
+			}
+			var req struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(body, &req); err != nil || strings.TrimSpace(req.ID) == "" {
+				return badRequestErr("Database id is required")
+			}
+			db := h.catalog.EnsureDatabase(strings.TrimSpace(req.ID))
+			setCosmosHeaders(w.Header(), r, "5.00", FormatCosmosSessionToken(h.currentLSN()))
+			return writeJSONWithStatus(w, r, http.StatusCreated, databaseWireMap(db))
+		default:
+			return badRequestErr("Unsupported method on /dbs")
+		}
+	}
+
+	dbName, _ := url.PathUnescape(segs[1])
+
+	// /dbs/{db}
+	if len(segs) == 2 {
+		switch r.Method {
+		case http.MethodGet:
+			dbSchema, ok := h.catalog.GetDatabase(dbName)
+			if !ok {
+				return containerNotFoundErr(dbName, "")
+			}
+			setCosmosHeaders(w.Header(), r, "1.00", FormatCosmosSessionToken(h.currentLSN()))
+			return writeJSONWithStatus(w, r, http.StatusOK, databaseWireMap(dbSchema))
+		case http.MethodDelete:
+			if !h.catalog.DeleteDatabase(dbName) {
+				return containerNotFoundErr(dbName, "")
+			}
+			setCosmosHeaders(w.Header(), r, "5.00", FormatCosmosSessionToken(h.currentLSN()))
+			w.WriteHeader(http.StatusNoContent)
+			return nil
+		default:
+			return badRequestErr("Unsupported method on /dbs/{db}")
+		}
+	}
+
+	if segs[2] != "colls" {
+		return badRequestErr("Unsupported Cosmos resource under database")
+	}
+
+	// /dbs/{db}/colls
+	if len(segs) == 3 {
+		switch r.Method {
+		case http.MethodGet:
+			colls, ok := h.catalog.ListContainers(dbName)
+			if !ok {
+				return containerNotFoundErr(dbName, "")
+			}
+			out := make([]map[string]any, 0, len(colls))
+			for _, c := range colls {
+				out = append(out, containerWireMap(dbName, c))
+			}
+			setCosmosHeaders(w.Header(), r, "1.00", FormatCosmosSessionToken(h.currentLSN()))
+			return writeJSONWithStatus(w, r, http.StatusOK, map[string]any{
+				"_rid":                deterministicRID("db", dbName),
+				"DocumentCollections": out,
+				"_count":              len(out),
+			})
+		case http.MethodPost:
+			if _, ok := h.catalog.GetDatabase(dbName); !ok {
+				return containerNotFoundErr(dbName, "")
+			}
+			body, err := readBoundedBody(r, 1<<20)
+			if err != nil {
+				return err
+			}
+			var req struct {
+				ID           string          `json:"id"`
+				PartitionKey PartitionKeyDef `json:"partitionKey"`
+				DefaultTTL   int64           `json:"defaultTtl"`
+			}
+			if err := json.Unmarshal(body, &req); err != nil || strings.TrimSpace(req.ID) == "" {
+				return badRequestErr("Container id is required")
+			}
+			cs := h.catalog.EnsureContainer(dbName, ContainerSchema{
+				ID:           strings.TrimSpace(req.ID),
+				PartitionKey: req.PartitionKey,
+				DefaultTTL:   req.DefaultTTL,
+			})
+			_ = h.store.EnsureCollection(ctx, cs.ID)
+			setCosmosHeaders(w.Header(), r, "5.00", FormatCosmosSessionToken(h.currentLSN()))
+			return writeJSONWithStatus(w, r, http.StatusCreated, containerWireMap(dbName, cs))
+		default:
+			return badRequestErr("Unsupported method on /colls")
+		}
+	}
+
+	collName, _ := url.PathUnescape(segs[3])
+
+	// /dbs/{db}/colls/{coll}
+	if len(segs) == 4 {
+		switch r.Method {
+		case http.MethodGet:
+			cs, ok := h.catalog.GetContainer(dbName, collName)
+			if !ok {
+				return containerNotFoundErr(dbName, collName)
+			}
+			setCosmosHeaders(w.Header(), r, "1.00", FormatCosmosSessionToken(h.currentLSN()))
+			return writeJSONWithStatus(w, r, http.StatusOK, containerWireMap(dbName, cs))
+		case http.MethodPut:
+			if _, ok := h.catalog.GetContainer(dbName, collName); !ok {
+				return containerNotFoundErr(dbName, collName)
+			}
+			cs, _ := h.catalog.GetContainer(dbName, collName)
+			setCosmosHeaders(w.Header(), r, "5.00", FormatCosmosSessionToken(h.currentLSN()))
+			return writeJSONWithStatus(w, r, http.StatusOK, containerWireMap(dbName, cs))
+		case http.MethodDelete:
+			if !h.catalog.DeleteContainer(dbName, collName) {
+				return containerNotFoundErr(dbName, collName)
+			}
+			_ = h.store.DeleteCollection(ctx, collName)
+			setCosmosHeaders(w.Header(), r, "5.00", FormatCosmosSessionToken(h.currentLSN()))
+			w.WriteHeader(http.StatusNoContent)
+			return nil
+		default:
+			return badRequestErr("Unsupported method on /colls/{coll}")
+		}
+	}
+
+	subRes := segs[4]
+	// Stored procedures, triggers, UDFs -> 501 NotImplemented
+	if subRes == "sprocs" || subRes == "triggers" || subRes == "udfs" {
+		return &errmap.DomainError{
+			Kind:       errmap.KindInternal,
+			Code:       "NotImplemented",
+			HTTPStatus: http.StatusNotImplemented,
+			Message:    fmt.Sprintf("Server-side %s are not supported; migrate to TransactionalBatch or Stage 2 transactions.", subRes),
+		}
+	}
+
+	// Verify container exists before pkranges/docs operations (404 substatus 1003 if missing!).
+	schema, ok := h.catalog.GetContainer(dbName, collName)
+	if !ok {
+		return containerNotFoundErr(dbName, collName)
+	}
+
+	if subRes == "pkranges" {
+		ranges := make([]map[string]any, 0, schema.ChangeFeedVirtualRanges)
+		n := schema.ChangeFeedVirtualRanges
+		if n <= 1 {
+			ranges = append(ranges, map[string]any{
+				"id":           "0",
+				"minInclusive": "",
+				"maxExclusive": "FF",
+				"ridPrefix":    0,
+				"status":       "online",
+				"parents":      []any{},
+			})
+		} else {
+			bounds := make([]string, n+1)
+			bounds[0] = ""
+			bounds[n] = "FF"
+			for i := 1; i < n; i++ {
+				bounds[i] = fmt.Sprintf("%02X", (i*256)/n)
+			}
+			for i := 0; i < n; i++ {
+				ranges = append(ranges, map[string]any{
+					"id":           strconv.Itoa(i),
+					"minInclusive": bounds[i],
+					"maxExclusive": bounds[i+1],
+					"ridPrefix":    i,
+					"status":       "online",
+					"parents":      []any{},
+				})
+			}
+		}
+		setCosmosHeaders(w.Header(), r, "1.00", FormatCosmosSessionToken(h.currentLSN()))
+		return writeJSONWithStatus(w, r, http.StatusOK, map[string]any{
+			"_rid":               schema.RID,
+			"PartitionKeyRanges": ranges,
+			"_count":             len(ranges),
+		})
+	}
+
+	if subRes != "docs" {
+		return badRequestErr(fmt.Sprintf("Unsupported Cosmos sub-resource %q", subRes))
+	}
+
+	// /dbs/{db}/colls/{coll}/docs
+	if len(segs) == 5 {
+		switch r.Method {
+		case http.MethodGet:
+			if aim := strings.ToLower(r.Header.Get("A-IM")); strings.Contains(aim, "feed") {
+				return h.handleChangeFeed(ctx, w, r, dbName, schema)
+			}
+			return h.handleListDocs(ctx, w, r, dbName, schema)
+		case http.MethodPost:
+			return h.handlePostDocs(ctx, w, r, dbName, schema)
+		default:
+			return badRequestErr("Unsupported method on /docs")
+		}
+	}
+
+	// /dbs/{db}/colls/{coll}/docs/{id}
+	docID, _ := url.PathUnescape(segs[5])
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		return h.handleGetDoc(ctx, w, r, dbName, schema, docID)
+	case http.MethodPut:
+		return h.handleReplaceDoc(ctx, w, r, dbName, schema, docID)
+	case http.MethodPatch:
+		return h.handlePatchDoc(ctx, w, r, dbName, schema, docID)
+	case http.MethodDelete:
+		return h.handleDeleteDoc(ctx, w, r, dbName, schema, docID)
+	default:
+		return badRequestErr("Unsupported method on /docs/{id}")
+	}
+}
+
+func (h *Handler) handleGetDatabaseAccount(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
+	start := time.Now()
+	_ = h.store.HealthCheck(ctx)
+	h.observeBackend(ctx, "GetDatabaseAccount", start)
+
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	host := r.Host
+	if host == "" {
+		host = h.advertisedHost
+	}
+	if host == "" {
+		host = "127.0.0.1:8082"
+	}
+	endpoint := fmt.Sprintf("%s://%s/", scheme, host)
+
+	setCosmosHeaders(w.Header(), r, "1.00", FormatCosmosSessionToken(h.currentLSN()))
+	return writeJSONWithStatus(w, r, http.StatusOK, map[string]any{
+		"_self": "",
+		"id":    "gcp-migration-bridge-cosmos",
+		"_rid":  "gcp-cosmos",
+		"writableLocations": []map[string]any{
+			{"name": "Local", "databaseAccountEndpoint": endpoint},
+		},
+		"readableLocations": []map[string]any{
+			{"name": "Local", "databaseAccountEndpoint": endpoint},
+		},
+		"enableMultipleWriteLocations": false,
+		"userConsistencyPolicy": map[string]any{
+			"defaultConsistencyLevel": "Session",
+			"maxStalenessPrefix":      100,
+			"maxIntervalInSeconds":    5,
+		},
+		"defaultConsistencyLevel":  "Session",
+		"addressesLink":            "/addresses",
+		"databasesLink":            "/dbs/",
+		"queryEngineConfiguration": json.RawMessage(`{"maxSqlQueryInputLength":262144}`),
+	})
+}
+
+func (h *Handler) handlePostDocs(ctx context.Context, w http.ResponseWriter, r *http.Request, db string, schema ContainerSchema) error {
+	body, err := readBoundedBody(r, MaxCosmosItemBytes+64*1024)
+	if err != nil {
+		return err
+	}
+
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("x-ms-cosmos-is-query-plan-request")), "true") {
+		var req SQLQueryRequest
+		if err := json.Unmarshal(body, &req); err != nil {
+			return badRequestErr("Invalid query plan JSON")
+		}
+		plan, err := BuildQueryPlanV2(req.Query)
+		if err != nil {
+			return err
+		}
+		setCosmosHeaders(w.Header(), r, "1.00", FormatCosmosSessionToken(h.currentLSN()))
+		return writeJSONWithStatus(w, r, http.StatusOK, plan)
+	}
+
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("x-ms-documentdb-isquery")), "true") {
+		return h.handleSQLQuery(ctx, w, r, db, schema, body)
+	}
+
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("x-ms-cosmos-is-batch-request")), "true") {
+		pkKey, hasPK, err := ExtractPartitionKey(r)
+		if err != nil {
+			return err
+		}
+		if !hasPK {
+			return badRequestErr("x-ms-documentdb-partitionkey header is required for TransactionalBatch")
+		}
+		return h.handleTransactionalBatch(ctx, w, r, db, schema, pkKey, body)
+	}
+
+	// Create or Upsert
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return badRequestErr("Invalid document JSON")
+	}
+
+	pkKey, hasPK, err := ExtractPartitionKey(r)
+	if err != nil {
+		return err
+	}
+	if !hasPK {
+		derived, ok := DerivePartitionKeyFromDoc(schema, payload)
+		if !ok {
+			return badRequestErr("x-ms-documentdb-partitionkey header is required")
+		}
+		pkKey = derived
+	}
+
+	isUpsert := strings.EqualFold(strings.TrimSpace(r.Header.Get("x-ms-documentdb-is-upsert")), "true")
+	now := time.Now().UTC()
+	doc, overflow, err := EncodeCosmosDocument(schema, pkKey, payload, h.schemaMode, h.overflowMode, h.strictLimit, now)
+	if err != nil {
+		return err
+	}
+
+	var (
+		saved   *nosqlstore.Document
+		existed bool
+	)
+	start := time.Now()
+	if isUpsert {
+		err = h.store.RunTx(ctx, func(tctx context.Context, tx nosqlstore.Tx) error {
+			existing, gerr := tx.Get(tctx, schema.ID, doc.ID)
+			existed = gerr == nil
+			var precond nosqlstore.Precondition
+			if im := strings.TrimSpace(r.Header.Get("If-Match")); im != "" {
+				var cerr error
+				precond, cerr = CheckIfMatch(im, existing)
+				if cerr != nil {
+					return cerr
+				}
+			}
+			return SaveCosmosDocWithOverflow(tctx, tx, doc, overflow, precond)
+		})
+		if err == nil {
+			saved, _ = h.store.Get(ctx, schema.ID, doc.ID)
+		}
+	} else if len(overflow) == 0 {
+		saved, err = h.store.Put(ctx, doc, nosqlstore.Precondition{MustNotExist: true})
+	} else {
+		err = h.store.RunTx(ctx, func(tctx context.Context, tx nosqlstore.Tx) error {
+			return SaveCosmosDocWithOverflow(tctx, tx, doc, overflow, nosqlstore.Precondition{MustNotExist: true})
+		})
+		if err == nil {
+			saved, _ = h.store.Get(ctx, schema.ID, doc.ID)
+		}
+	}
+	h.observeBackend(ctx, "CreateOrUpsertItem", start)
+	if err != nil {
+		if errors.Is(err, nosqlstore.ErrAlreadyExists) {
+			return conflictErr(fmt.Sprintf("Entity with the specified id %q already exists.", doc.Fields["id"]))
+		}
+		if errors.Is(err, nosqlstore.ErrPreconditionFailed) {
+			return preconditionFailedErr("Precondition failed")
+		}
+		return err
+	}
+	if saved == nil {
+		saved = doc
+		saved.UpdateTime = now
+	}
+	lsn := saved.LSN
+	if lsn == 0 {
+		lsn = h.bumpLSN()
+	} else {
+		h.recordLSN(lsn)
+	}
+
+	out, derr := DecodeCosmosDocument(ctx, h.store, nil, db, schema, saved)
+	if derr != nil {
+		return derr
+	}
+	status := http.StatusCreated
+	if isUpsert && existed {
+		status = http.StatusOK
+	}
+	etag := FormatCosmosETag(saved.UpdateTime)
+	setCosmosHeaders(w.Header(), r, ComputeRequestCharge(len(body), true, 0), FormatCosmosSessionToken(lsn))
+	w.Header().Set("ETag", etag)
+	return writeJSONWithStatus(w, r, status, out)
+}
+
+func (h *Handler) handleGetDoc(ctx context.Context, w http.ResponseWriter, r *http.Request, db string, schema ContainerSchema, docID string) error {
+	pkKey, hasPK, err := ExtractPartitionKey(r)
+	if err != nil {
+		return err
+	}
+	if !hasPK {
+		return badRequestErr("x-ms-documentdb-partitionkey header is required")
+	}
+
+	start := time.Now()
+	stored, err := h.store.Get(ctx, schema.ID, CosmosDocID(pkKey, docID))
+	h.observeBackend(ctx, "ReadItem", start)
+	if err != nil {
+		if errors.Is(err, nosqlstore.ErrNotFound) {
+			return docNotFoundErr(docID)
+		}
+		return err
+	}
+
+	if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" {
+		if FormatCosmosETag(stored.UpdateTime) == inm {
+			setCosmosHeaders(w.Header(), r, "1.00", FormatCosmosSessionToken(stored.LSN))
+			w.Header().Set("ETag", FormatCosmosETag(stored.UpdateTime))
+			w.WriteHeader(http.StatusNotModified)
+			return nil
+		}
+	}
+
+	out, derr := DecodeCosmosDocument(ctx, h.store, nil, db, schema, stored)
+	if derr != nil {
+		return derr
+	}
+	lsn := stored.LSN
+	if lsn == 0 {
+		lsn = h.currentLSN()
+	} else {
+		h.recordLSN(lsn)
+	}
+	etag := FormatCosmosETag(stored.UpdateTime)
+	setCosmosHeaders(w.Header(), r, ComputeRequestCharge(1024, false, 0), FormatCosmosSessionToken(lsn))
+	w.Header().Set("ETag", etag)
+	return writeJSONWithStatus(w, r, http.StatusOK, out)
+}
+
+func (h *Handler) handleReplaceDoc(ctx context.Context, w http.ResponseWriter, r *http.Request, db string, schema ContainerSchema, docID string) error {
+	pkKey, hasPK, err := ExtractPartitionKey(r)
+	if err != nil {
+		return err
+	}
+	if !hasPK {
+		return badRequestErr("x-ms-documentdb-partitionkey header is required")
+	}
+	body, err := readBoundedBody(r, MaxCosmosItemBytes+64*1024)
+	if err != nil {
+		return err
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return badRequestErr("Invalid document JSON")
+	}
+	if pid, ok := payload["id"].(string); !ok || pid == "" {
+		payload["id"] = docID
+	} else if pid != docID {
+		return badRequestErr("Document id in body does not match URL id")
+	}
+
+	now := time.Now().UTC()
+	doc, overflow, err := EncodeCosmosDocument(schema, pkKey, payload, h.schemaMode, h.overflowMode, h.strictLimit, now)
+	if err != nil {
+		return err
+	}
+
+	ifMatch := strings.TrimSpace(r.Header.Get("If-Match"))
+	var saved *nosqlstore.Document
+	start := time.Now()
+	err = h.store.RunTx(ctx, func(tctx context.Context, tx nosqlstore.Tx) error {
+		existing, gerr := tx.Get(tctx, schema.ID, doc.ID)
+		if gerr != nil {
+			if errors.Is(gerr, nosqlstore.ErrNotFound) {
+				if ifMatch != "" {
+					return preconditionFailedErr("Precondition failed: document not found")
+				}
+				return docNotFoundErr(docID)
+			}
+			return gerr
+		}
+		precond, cerr := CheckIfMatch(ifMatch, existing)
+		if cerr != nil {
+			return cerr
+		}
+		return SaveCosmosDocWithOverflow(tctx, tx, doc, overflow, precond)
+	})
+	h.observeBackend(ctx, "ReplaceItem", start)
+	if err != nil {
+		if errors.Is(err, nosqlstore.ErrPreconditionFailed) {
+			return preconditionFailedErr("Precondition failed")
+		}
+		return err
+	}
+
+	saved, _ = h.store.Get(ctx, schema.ID, doc.ID)
+	if saved == nil {
+		saved = doc
+		saved.UpdateTime = now
+	}
+	lsn := saved.LSN
+	if lsn == 0 {
+		lsn = h.bumpLSN()
+	} else {
+		h.recordLSN(lsn)
+	}
+	out, derr := DecodeCosmosDocument(ctx, h.store, nil, db, schema, saved)
+	if derr != nil {
+		return derr
+	}
+	etag := FormatCosmosETag(saved.UpdateTime)
+	setCosmosHeaders(w.Header(), r, ComputeRequestCharge(len(body), true, 0), FormatCosmosSessionToken(lsn))
+	w.Header().Set("ETag", etag)
+	return writeJSONWithStatus(w, r, http.StatusOK, out)
+}
+
+func (h *Handler) handlePatchDoc(ctx context.Context, w http.ResponseWriter, r *http.Request, db string, schema ContainerSchema, docID string) error {
+	pkKey, hasPK, err := ExtractPartitionKey(r)
+	if err != nil {
+		return err
+	}
+	if !hasPK {
+		return badRequestErr("x-ms-documentdb-partitionkey header is required")
+	}
+	body, err := readBoundedBody(r, MaxCosmosItemBytes)
+	if err != nil {
+		return err
+	}
+	var patchReq PatchRequest
+	if err := json.Unmarshal(body, &patchReq); err != nil {
+		return badRequestErr("Invalid patch JSON payload")
+	}
+	if err := ValidatePatchRequest(patchReq); err != nil {
+		return err
+	}
+
+	ifMatch := strings.TrimSpace(r.Header.Get("If-Match"))
+	storeID := CosmosDocID(pkKey, docID)
+
+	start := time.Now()
+	err = h.store.RunTx(ctx, func(tctx context.Context, tx nosqlstore.Tx) error {
+		existing, gerr := tx.Get(tctx, schema.ID, storeID)
+		if gerr != nil {
+			if errors.Is(gerr, nosqlstore.ErrNotFound) {
+				return docNotFoundErr(docID)
+			}
+			return gerr
+		}
+		precond, cerr := CheckIfMatch(ifMatch, existing)
+		if cerr != nil {
+			return cerr
+		}
+		decoded, derr := DecodeCosmosDocument(ctx, h.store, tx, db, schema, existing)
+		if derr != nil {
+			return derr
+		}
+		patched, perr := ApplyPatch(StripSystemFields(decoded), patchReq)
+		if perr != nil {
+			return perr
+		}
+		patched["id"] = docID
+		now := time.Now().UTC()
+		doc, overflow, encErr := EncodeCosmosDocument(schema, pkKey, patched, h.schemaMode, h.overflowMode, h.strictLimit, now)
+		if encErr != nil {
+			return encErr
+		}
+		return SaveCosmosDocWithOverflow(tctx, tx, doc, overflow, precond)
+	})
+	h.observeBackend(ctx, "PatchItem", start)
+	if err != nil {
+		if errors.Is(err, nosqlstore.ErrPreconditionFailed) {
+			return preconditionFailedErr("Precondition failed")
+		}
+		return err
+	}
+
+	saved, gerr := h.store.Get(ctx, schema.ID, storeID)
+	if gerr != nil {
+		return gerr
+	}
+	lsn := saved.LSN
+	if lsn == 0 {
+		lsn = h.bumpLSN()
+	} else {
+		h.recordLSN(lsn)
+	}
+	out, derr := DecodeCosmosDocument(ctx, h.store, nil, db, schema, saved)
+	if derr != nil {
+		return derr
+	}
+	etag := FormatCosmosETag(saved.UpdateTime)
+	setCosmosHeaders(w.Header(), r, ComputeRequestCharge(len(body), true, 0), FormatCosmosSessionToken(lsn))
+	w.Header().Set("ETag", etag)
+	return writeJSONWithStatus(w, r, http.StatusOK, out)
+}
+
+func (h *Handler) handleDeleteDoc(ctx context.Context, w http.ResponseWriter, r *http.Request, _ string, schema ContainerSchema, docID string) error {
+	pkKey, hasPK, err := ExtractPartitionKey(r)
+	if err != nil {
+		return err
+	}
+	if !hasPK {
+		return badRequestErr("x-ms-documentdb-partitionkey header is required")
+	}
+
+	ifMatch := strings.TrimSpace(r.Header.Get("If-Match"))
+	storeID := CosmosDocID(pkKey, docID)
+
+	start := time.Now()
+	err = h.store.RunTx(ctx, func(tctx context.Context, tx nosqlstore.Tx) error {
+		existing, gerr := tx.Get(tctx, schema.ID, storeID)
+		if gerr != nil {
+			if errors.Is(gerr, nosqlstore.ErrNotFound) {
+				if ifMatch != "" {
+					return preconditionFailedErr("Precondition failed: document not found")
+				}
+				return docNotFoundErr(docID)
+			}
+			return gerr
+		}
+		precond, cerr := CheckIfMatch(ifMatch, existing)
+		if cerr != nil {
+			return cerr
+		}
+		return tx.Delete(tctx, schema.ID, storeID, precond)
+	})
+	h.observeBackend(ctx, "DeleteItem", start)
+	if err != nil {
+		if errors.Is(err, nosqlstore.ErrPreconditionFailed) {
+			return preconditionFailedErr("Precondition failed")
+		}
+		return err
+	}
+
+	lsn := h.bumpLSN()
+	setCosmosHeaders(w.Header(), r, "5.00", FormatCosmosSessionToken(lsn))
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (h *Handler) handleListDocs(ctx context.Context, w http.ResponseWriter, r *http.Request, db string, schema ContainerSchema) error {
+	pkKey, hasPK, err := ExtractPartitionKey(r)
+	if err != nil {
+		return err
+	}
+	prefix := ""
+	if hasPK {
+		prefix = nosqlstore.EncodeDocKeyComponent(pkKey) + "#~#"
+	}
+	start := time.Now()
+	docs, _, err := h.store.ScanRange(ctx, nosqlstore.KeyRange{
+		Collection: schema.ID,
+		PrefixID:   prefix,
+	})
+	h.observeBackend(ctx, "ReadFeed", start)
+	if err != nil {
+		return err
+	}
+	out := make([]map[string]any, 0, len(docs))
+	for _, d := range docs {
+		decoded, derr := DecodeCosmosDocument(ctx, h.store, nil, db, schema, d)
+		if derr != nil {
+			continue
+		}
+		out = append(out, decoded)
+	}
+	setCosmosHeaders(w.Header(), r, ComputeRequestCharge(1024, false, len(docs)), FormatCosmosSessionToken(h.currentLSN()))
+	w.Header().Set("x-ms-item-count", strconv.Itoa(len(out)))
+	return writeJSONWithStatus(w, r, http.StatusOK, map[string]any{
+		"_rid":      schema.RID,
+		"Documents": out,
+		"_count":    len(out),
+	})
+}
+
+func (h *Handler) handleSQLQuery(ctx context.Context, w http.ResponseWriter, r *http.Request, db string, schema ContainerSchema, body []byte) error {
+	var req SQLQueryRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		return badRequestErr("Invalid SQL query JSON payload")
+	}
+	pkKey, hasPK, err := ExtractPartitionKey(r)
+	if err != nil {
+		return err
+	}
+	prefix := ""
+	if hasPK {
+		prefix = nosqlstore.EncodeDocKeyComponent(pkKey) + "#~#"
+	}
+
+	start := time.Now()
+	rawDocs, _, err := h.store.ScanRange(ctx, nosqlstore.KeyRange{
+		Collection: schema.ID,
+		PrefixID:   prefix,
+	})
+	h.observeBackend(ctx, "QueryItems", start)
+	if err != nil {
+		return err
+	}
+
+	docs := make([]map[string]any, 0, len(rawDocs))
+	for _, d := range rawDocs {
+		decoded, derr := DecodeCosmosDocument(ctx, h.store, nil, db, schema, d)
+		if derr != nil {
+			continue
+		}
+		docs = append(docs, decoded)
+	}
+
+	maxItems := ParseMaxItemCount(r.Header.Get("x-ms-max-item-count"))
+	cont := strings.TrimSpace(r.Header.Get("x-ms-continuation"))
+
+	results, nextCont, qerr := ExecuteCosmosSQL(req, docs, maxItems, cont)
+	if qerr != nil {
+		return qerr
+	}
+
+	setCosmosHeaders(w.Header(), r, ComputeRequestCharge(1024, false, len(docs)), FormatCosmosSessionToken(h.currentLSN()))
+	w.Header().Set("x-ms-item-count", strconv.Itoa(len(results)))
+	if nextCont != "" {
+		w.Header().Set("x-ms-continuation", nextCont)
+	}
+	return writeJSONWithStatus(w, r, http.StatusOK, map[string]any{
+		"_rid":      schema.RID,
+		"Documents": results,
+		"_count":    len(results),
+	})
+}
+
+func setCosmosHeaders(h http.Header, r *http.Request, charge string, sessionTok string) {
+	_, _, _ = protocol.SetAzureCommonHeaders(h, r, protocol.AzureHeaderOptions{})
+	if h.Get("X-Ms-Activity-Id") == "" {
+		h.Set("X-Ms-Activity-Id", uuid.NewString())
+	}
+	if charge != "" {
+		h.Set("X-Ms-Request-Charge", charge)
+	}
+	if sessionTok != "" {
+		h.Set("X-Ms-Session-Token", sessionTok)
+	}
+}
+
+func writeJSONWithStatus(w http.ResponseWriter, r *http.Request, status int, v any) error {
+	body, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(status)
+	if r != nil && r.Method == http.MethodHead {
+		return nil
+	}
+	_, err = w.Write(body)
+	return err
+}
+
+func databaseWireMap(d DatabaseSchema) map[string]any {
+	return map[string]any{
+		"id":     d.ID,
+		"_rid":   d.RID,
+		"_self":  fmt.Sprintf("dbs/%s/", url.PathEscape(d.ID)),
+		"_etag":  FormatCosmosETag(d.CreatedAt),
+		"_ts":    d.CreatedAt.Unix(),
+		"_colls": "colls/",
+		"_users": "users/",
+	}
+}
+
+func containerWireMap(db string, c ContainerSchema) map[string]any {
+	return map[string]any{
+		"id":           c.ID,
+		"_rid":         c.RID,
+		"_self":        fmt.Sprintf("dbs/%s/colls/%s/", url.PathEscape(db), url.PathEscape(c.ID)),
+		"_etag":        FormatCosmosETag(c.CreatedAt),
+		"_ts":          c.CreatedAt.Unix(),
+		"partitionKey": c.PartitionKey,
+		"defaultTtl":   c.DefaultTTL,
+		"indexingPolicy": map[string]any{
+			"indexingMode":  "consistent",
+			"automatic":     true,
+			"includedPaths": []map[string]any{{"path": "/*"}},
+			"excludedPaths": []map[string]any{{"path": `/"_etag"/?`}},
+		},
+		"_docs":      "docs/",
+		"_sprocs":    "sprocs/",
+		"_triggers":  "triggers/",
+		"_udfs":      "udfs/",
+		"_conflicts": "conflicts/",
+	}
+}
+
+func splitPathSegments(p string) []string {
+	trimmed := strings.Trim(p, "/")
+	if trimmed == "" {
+		return nil
+	}
+	return strings.Split(trimmed, "/")
+}
+
+func readBoundedBody(r *http.Request, limit int64) ([]byte, error) {
+	if r == nil || r.Body == nil {
+		return nil, nil
+	}
+	limited := io.LimitReader(r.Body, limit+1)
+	b, err := io.ReadAll(limited)
+	if err != nil {
+		return nil, badRequestErr("Failed reading request body")
+	}
+	if int64(len(b)) > limit {
+		return nil, payloadTooLargeErr("Request payload exceeds maximum allowed size")
+	}
+	return b, nil
+}
+
+func peekJSONStringField(r *http.Request, field string) string {
+	if r == nil || r.Body == nil {
+		return ""
+	}
+	b, err := io.ReadAll(io.LimitReader(r.Body, 256<<10))
+	if err != nil {
+		return ""
+	}
+	_ = r.Body.Close()
+	r.Body = io.NopCloser(strings.NewReader(string(b)))
+	r.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader(string(b))), nil
+	}
+	var m map[string]any
+	if json.Unmarshal(b, &m) == nil {
+		if v, ok := m[field].(string); ok {
+			return v
+		}
+	}
+	return ""
+}

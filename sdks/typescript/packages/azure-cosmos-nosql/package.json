@@ -1,0 +1,30 @@
+{
+  "name": "@gcp-migration-bridges/azure-cosmos-nosql",
+  "version": "0.1.0",
+  "description": "Stage 2 source-compatible Azure Cosmos DB NoSQL & Azure Table API wrapper backed by Cloud Firestore with 4-layer audit attribution",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.test.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@gcp-migration-bridges/core": "workspace:*",
+    "@google-cloud/firestore": "^7.11.0"
+  }
+}

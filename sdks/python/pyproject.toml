@@ -6,6 +6,7 @@ requires-python = ">=3.11"
 dependencies = [
     "gcp-migration-bridges-core",
     "gcp-migration-bridges-aws-dynamodb",
+    "gcp-migration-bridges-azure-cosmos-nosql",
 ]
 
 [dependency-groups]
@@ -22,6 +23,7 @@ members = ["packages/*"]
 [tool.uv.sources]
 gcp-migration-bridges-core = { workspace = true }
 gcp-migration-bridges-aws-dynamodb = { workspace = true }
+gcp-migration-bridges-azure-cosmos-nosql = { workspace = true }
 
 [tool.pytest.ini_options]
 testpaths = ["packages"]

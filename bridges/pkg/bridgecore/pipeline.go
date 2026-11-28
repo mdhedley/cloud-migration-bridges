@@ -201,7 +201,9 @@ func hasCloudProtocolHeaders(r *http.Request) bool {
 		strings.HasPrefix(lowerAuth, "sharedaccesssignature ") ||
 		strings.HasPrefix(lowerAuth, "bearer ") ||
 		strings.Contains(lowerAuth, "type=master") ||
-		strings.Contains(lowerAuth, "type%3dmaster") {
+		strings.Contains(lowerAuth, "type%3dmaster") ||
+		strings.Contains(lowerAuth, "type=aad") ||
+		strings.Contains(lowerAuth, "type%3daad") {
 		return true
 	}
 	if r.Header.Get("X-Amz-Target") != "" ||
@@ -678,6 +680,8 @@ func WriteWireError(w http.ResponseWriter, r *http.Request, cls protocol.Classif
 		switch cls.AzureSurface {
 		case "cosmos":
 			flavor = errmap.AzureFlavorCosmos
+		case "table":
+			flavor = errmap.AzureFlavorTable
 		case "blob", "queue":
 			flavor = errmap.AzureFlavorStorageXML
 		}

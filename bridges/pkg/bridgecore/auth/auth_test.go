@@ -1792,3 +1792,59 @@ func TestJWKSVerifierOptInTestHMACSecret(t *testing.T) {
 		t.Errorf("RS256 without JWKS err = %v, want ErrUnknownKeyID", err)
 	}
 }
+
+func TestCosmosAADAuthorizationFederated(t *testing.T) {
+	secret := []byte("e2e-test-hmac-secret")
+	now := time.Now().UTC()
+	v, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
+		AllowedIssuers:   []string{"https://issuer.e2e.local"},
+		AllowedAudiences: []string{"gcp-migration-bridges"},
+		TestHMACSecret:   secret,
+		TestHMACKeyID:    "e2e-test-key",
+	})
+	if err != nil {
+		t.Fatalf("NewJWKSVerifier: %v", err)
+	}
+	defer v.Close()
+
+	a, err := auth.NewAuthenticator(auth.AuthenticatorConfig{
+		Mode:            auth.AuthModeFederatedPrincipal,
+		WorkforcePoolID: "locations/global/workforcePools/e2e-pool",
+		JWKSVerifier:    v,
+	})
+	if err != nil {
+		t.Fatalf("NewAuthenticator: %v", err)
+	}
+
+	signHS := func(alg, kid string, sec []byte, claims map[string]any) string {
+		hb, _ := json.Marshal(map[string]any{"alg": alg, "typ": "JWT", "kid": kid})
+		pb, _ := json.Marshal(claims)
+		si := base64.RawURLEncoding.EncodeToString(hb) + "." + base64.RawURLEncoding.EncodeToString(pb)
+		mac := hmac.New(sha256.New, sec)
+		_, _ = mac.Write([]byte(si))
+		return si + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	}
+
+	tok := signHS("HS256", "e2e-test-key", secret, map[string]any{
+		"sub": "cosmos-user@corp.com",
+		"iss": "https://issuer.e2e.local",
+		"aud": "gcp-migration-bridges",
+		"exp": now.Add(time.Hour).Unix(),
+	})
+
+	for _, hdr := range []string{
+		"type=aad&ver=1.0&sig=" + tok,
+		"type%3daad%26ver%3d1.0%26sig%3d" + tok,
+	} {
+		req := httptest.NewRequest(http.MethodGet, "http://localhost/dbs/shop/colls/orders/docs/d1", nil)
+		req.Header.Set("x-ms-version", "2020-07-15")
+		req.Header.Set("Authorization", hdr)
+		p, _, err := a.Authenticate(context.Background(), req)
+		if err != nil {
+			t.Fatalf("Authenticate(%q) err = %v", hdr[:20], err)
+		}
+		if p.FederatedSubject != "cosmos-user@corp.com" || !p.ActorVerified {
+			t.Fatalf("unexpected principal: %+v", p)
+		}
+	}
+}

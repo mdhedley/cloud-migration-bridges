@@ -97,7 +97,9 @@ func (f *FaultChecker) Check(ctx context.Context, services ...string) error {
 		return nil
 	}
 
-	for _, rule := range rules {
+	// Evaluate newest-added fault rule first so sequential fault overrides take effect immediately.
+	for i := len(rules) - 1; i >= 0; i-- {
+		rule := rules[i]
 		if !matchesFaultService(rule.Service, services) {
 			continue
 		}
