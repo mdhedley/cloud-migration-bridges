@@ -8,6 +8,7 @@ dependencies = [
     "gcp-migration-bridges-aws-dynamodb",
     "gcp-migration-bridges-aws-sqs-sns",
     "gcp-migration-bridges-azure-cosmos-nosql",
+    "gcp-migration-bridges-azure-servicebus-queues",
 ]
 
 [dependency-groups]
@@ -26,6 +27,7 @@ gcp-migration-bridges-core = { workspace = true }
 gcp-migration-bridges-aws-dynamodb = { workspace = true }
 gcp-migration-bridges-aws-sqs-sns = { workspace = true }
 gcp-migration-bridges-azure-cosmos-nosql = { workspace = true }
+gcp-migration-bridges-azure-servicebus-queues = { workspace = true }
 
 [tool.pytest.ini_options]
 testpaths = ["packages"]
