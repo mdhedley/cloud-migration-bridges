@@ -39,3 +39,5 @@ To prevent maintenance-surface explosion and keep reliability high across releas
 4. **Category 0 Native GCP Graduation & Retirement SLA:**
    - Retiring a bridge because Google Cloud shipped general-availability (GA) native protocol compatibility (**Category 0**) is an explicit project success milestone.
    - Upon GA of a Category 0 native GCP capability, the corresponding manifest transitions to `"lifecycleStatus": "maintenance_category0_available"`, `bridge-compass scan` steers new migrations directly to the native GCP endpoint, and existing bridge users receive **at least 12 months (or 2 minor release cycles)** of security and bug-fix support before deprecation/archival.
+5. **Clean-Room Permissive Test Corpus Licensing (`conformance/`):**
+   - External query, expression, filter, or application conformance suites imported into `conformance/` MUST originate exclusively from repositories under `Apache-2.0`, `MIT`, `MIT-0`, or `BSD-3-Clause` licenses with preserved attribution in `THIRD_PARTY_NOTICES.md`. Importing or translating test cases from copyleft (`AGPL-3.0`/`GPL`) or source-available (`SSPL`/`BSL`) repositories is strictly prohibited.
