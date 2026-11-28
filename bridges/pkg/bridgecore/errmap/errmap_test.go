@@ -260,6 +260,15 @@ func TestAzureRESTAndAMQPFormatting(t *testing.T) {
 		t.Fatalf("Azure JSON mismatch: status=%d body=%s", aj.StatusCode, string(aj.Body))
 	}
 
+	// Azure Table OData flavor
+	tbl := FormatAzureREST(&DomainError{Kind: KindAlreadyExists, Message: "entity exists"}, AzureRESTOptions{Flavor: AzureFlavorTable, Version: "2019-02-02"})
+	if tbl.StatusCode != 409 ||
+		tbl.Headers.Get("Content-Type") != protocol.ContentTypeAzureODataMinimal ||
+		tbl.Headers.Get("X-Ms-Error-Code") != "EntityAlreadyExists" ||
+		!strings.Contains(string(tbl.Body), `"odata.error"`) {
+		t.Fatalf("Azure Table mismatch: status=%d headers=%v body=%s", tbl.StatusCode, tbl.Headers, string(tbl.Body))
+	}
+
 	// AMQP condition symbols
 	amqpCases := map[ErrorKind]string{
 		KindThrottled:             AMQPConditionServerBusy,

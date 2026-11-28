@@ -376,6 +376,7 @@ func classifyAzureREST(r *http.Request, mediaType string) (Classification, bool)
 		r.Header.Get("aeg-sas-key") != "" ||
 		r.Header.Get("aeg-sas-token") != "" ||
 		hasHeaderPrefix(r.Header, "X-Ms-Documentdb-") ||
+		hasHeaderPrefix(r.Header, "X-Ms-Cosmos-") ||
 		hasHeaderPrefix(r.Header, "X-Ms-Blob-") ||
 		strings.HasPrefix(auth, "SharedKey ") ||
 		strings.HasPrefix(auth, "SharedKeyLite ") ||
@@ -414,6 +415,7 @@ func detectAzureSurface(r *http.Request, mediaType string) string {
 
 	switch {
 	case hasHeaderPrefix(r.Header, "X-Ms-Documentdb-") ||
+		hasHeaderPrefix(r.Header, "X-Ms-Cosmos-") ||
 		isCosmosAuthHeader(r.Header.Get("Authorization")) ||
 		strings.HasPrefix(path, "/dbs") ||
 		path == "/addresses" ||
@@ -426,10 +428,12 @@ func detectAzureSurface(r *http.Request, mediaType string) string {
 		strings.Contains(r.Header.Get("Content-Type"), "odata=") ||
 		r.Header.Get("DataServiceVersion") != "" ||
 		path == "/tables" || strings.HasPrefix(path, "/tables(") ||
+		strings.HasSuffix(path, "/tables") || strings.Contains(path, "/tables(") ||
 		strings.HasSuffix(path, "/$batch") ||
 		strings.Contains(mediaType, "multipart/mixed") ||
 		strings.HasSuffix(path, "()") ||
-		isTableEntityPath(path):
+		isTableEntityPath(path) ||
+		(strings.HasPrefix(path, "/bridge/") && !hasHeaderPrefix(r.Header, "X-Ms-Blob-")):
 		return "table"
 	case strings.HasPrefix(path, "/secrets") || strings.HasPrefix(path, "/keys") || strings.HasPrefix(path, "/certificates"):
 		return "keyvault"

@@ -1,0 +1,971 @@
+package cosmos
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"unicode"
+)
+
+// SelectQuery represents a parsed Cosmos SQL query AST.
+type SelectQuery struct {
+	Distinct      bool
+	Top           *int
+	IsSelectValue bool
+	SelectStar    bool
+	Projections   []ProjectionItem
+	ValueExpr     SQLExpr
+	RootAlias     string
+	FromExpr      SQLExpr // optional collection/sub-path
+	Joins         []JoinClause
+	Where         SQLExpr
+	GroupBy       []SQLExpr
+	OrderBy       []OrderByClause
+	Offset        *int
+	Limit         *int
+}
+
+type ProjectionItem struct {
+	Expr  SQLExpr
+	Alias string
+}
+
+type JoinClause struct {
+	Alias string
+	Path  SQLExpr
+}
+
+type OrderByClause struct {
+	Expr SQLExpr
+	Desc bool
+}
+
+type SQLExpr interface {
+	isSQLExpr()
+}
+
+type LiteralExpr struct {
+	Val any
+}
+
+func (LiteralExpr) isSQLExpr() {}
+
+type ParamExpr struct {
+	Name string
+}
+
+func (ParamExpr) isSQLExpr() {}
+
+type IdentExpr struct {
+	Name string
+}
+
+func (IdentExpr) isSQLExpr() {}
+
+type MemberExpr struct {
+	Object SQLExpr
+	Field  string
+}
+
+func (MemberExpr) isSQLExpr() {}
+
+type IndexExpr struct {
+	Object SQLExpr
+	Index  SQLExpr
+}
+
+func (IndexExpr) isSQLExpr() {}
+
+type CallExpr struct {
+	Name string
+	Args []SQLExpr
+}
+
+func (CallExpr) isSQLExpr() {}
+
+type UnaryExpr struct {
+	Op   string
+	Expr SQLExpr
+}
+
+func (UnaryExpr) isSQLExpr() {}
+
+type BinaryExpr struct {
+	Op    string
+	Left  SQLExpr
+	Right SQLExpr
+}
+
+func (BinaryExpr) isSQLExpr() {}
+
+type InExpr struct {
+	Left SQLExpr
+	List []SQLExpr
+	Not  bool
+}
+
+func (InExpr) isSQLExpr() {}
+
+type BetweenExpr struct {
+	Expr SQLExpr
+	Low  SQLExpr
+	High SQLExpr
+	Not  bool
+}
+
+func (BetweenExpr) isSQLExpr() {}
+
+type ArrayLiteralExpr struct {
+	Elements []SQLExpr
+}
+
+func (ArrayLiteralExpr) isSQLExpr() {}
+
+type ObjectLiteralExpr struct {
+	Fields []ObjectField
+}
+
+type ObjectField struct {
+	Key string
+	Val SQLExpr
+}
+
+func (ObjectLiteralExpr) isSQLExpr() {}
+
+// --- Lexer ---
+
+type sqlTokKind int
+
+const (
+	tokEOF sqlTokKind = iota
+	tokIdent
+	tokParam
+	tokString
+	tokNumber
+	tokLParen
+	tokRParen
+	tokLBracket
+	tokRBracket
+	tokLBrace
+	tokRBrace
+	tokComma
+	tokDot
+	tokColon
+	tokStar
+	tokPlus
+	tokMinus
+	tokSlash
+	tokPercent
+	tokEq
+	tokNEq
+	tokLT
+	tokLE
+	tokGT
+	tokGE
+	tokConcat
+	tokCoalesce
+)
+
+type sqlToken struct {
+	kind sqlTokKind
+	lit  string
+}
+
+type sqlParser struct {
+	tokens []sqlToken
+	pos    int
+}
+
+func newSQLParser(input string) *sqlParser {
+	return &sqlParser{tokens: tokenizeSQL(input)}
+}
+
+func tokenizeSQL(s string) []sqlToken {
+	var out []sqlToken
+	i := 0
+	n := len(s)
+	for i < n {
+		c := s[i]
+		if unicode.IsSpace(rune(c)) {
+			i++
+			continue
+		}
+		if c == '-' && i+1 < n && s[i+1] == '-' {
+			for i < n && s[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		switch c {
+		case '(':
+			out = append(out, sqlToken{tokLParen, "("})
+			i++
+		case ')':
+			out = append(out, sqlToken{tokRParen, ")"})
+			i++
+		case '[':
+			out = append(out, sqlToken{tokLBracket, "["})
+			i++
+		case ']':
+			out = append(out, sqlToken{tokRBracket, "]"})
+			i++
+		case '{':
+			out = append(out, sqlToken{tokLBrace, "{"})
+			i++
+		case '}':
+			out = append(out, sqlToken{tokRBrace, "}"})
+			i++
+		case ',':
+			out = append(out, sqlToken{tokComma, ","})
+			i++
+		case '.':
+			out = append(out, sqlToken{tokDot, "."})
+			i++
+		case ':':
+			out = append(out, sqlToken{tokColon, ":"})
+			i++
+		case '*':
+			out = append(out, sqlToken{tokStar, "*"})
+			i++
+		case '+':
+			out = append(out, sqlToken{tokPlus, "+"})
+			i++
+		case '-':
+			out = append(out, sqlToken{tokMinus, "-"})
+			i++
+		case '/':
+			out = append(out, sqlToken{tokSlash, "/"})
+			i++
+		case '%':
+			out = append(out, sqlToken{tokPercent, "%"})
+			i++
+		case '=':
+			out = append(out, sqlToken{tokEq, "="})
+			i++
+		case '!':
+			if i+1 < n && s[i+1] == '=' {
+				out = append(out, sqlToken{tokNEq, "!="})
+				i += 2
+			} else {
+				i++
+			}
+		case '<':
+			if i+1 < n && s[i+1] == '=' {
+				out = append(out, sqlToken{tokLE, "<="})
+				i += 2
+			} else if i+1 < n && s[i+1] == '>' {
+				out = append(out, sqlToken{tokNEq, "<>"})
+				i += 2
+			} else {
+				out = append(out, sqlToken{tokLT, "<"})
+				i++
+			}
+		case '>':
+			if i+1 < n && s[i+1] == '=' {
+				out = append(out, sqlToken{tokGE, ">="})
+				i += 2
+			} else {
+				out = append(out, sqlToken{tokGT, ">"})
+				i++
+			}
+		case '|':
+			if i+1 < n && s[i+1] == '|' {
+				out = append(out, sqlToken{tokConcat, "||"})
+				i += 2
+			} else {
+				i++
+			}
+		case '?':
+			if i+1 < n && s[i+1] == '?' {
+				out = append(out, sqlToken{tokCoalesce, "??"})
+				i += 2
+			} else {
+				i++
+			}
+		case '\'', '"':
+			quote := c
+			i++
+			var sb strings.Builder
+			for i < n {
+				ch := s[i]
+				if ch == '\\' && i+1 < n {
+					next := s[i+1]
+					switch next {
+					case 'n':
+						sb.WriteByte('\n')
+					case 't':
+						sb.WriteByte('\t')
+					case 'r':
+						sb.WriteByte('\r')
+					default:
+						sb.WriteByte(next)
+					}
+					i += 2
+					continue
+				}
+				if ch == quote {
+					if i+1 < n && s[i+1] == quote {
+						sb.WriteByte(quote)
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				sb.WriteByte(ch)
+				i++
+			}
+			out = append(out, sqlToken{tokString, sb.String()})
+		case '@':
+			start := i
+			i++
+			for i < n && (isIdentChar(s[i])) {
+				i++
+			}
+			out = append(out, sqlToken{tokParam, s[start:i]})
+		default:
+			if c >= '0' && c <= '9' {
+				start := i
+				for i < n && (s[i] >= '0' && s[i] <= '9') {
+					i++
+				}
+				if i < n && s[i] == '.' && i+1 < n && s[i+1] >= '0' && s[i+1] <= '9' {
+					i++
+					for i < n && s[i] >= '0' && s[i] <= '9' {
+						i++
+					}
+				}
+				if i < n && (s[i] == 'e' || s[i] == 'E') {
+					i++
+					if i < n && (s[i] == '+' || s[i] == '-') {
+						i++
+					}
+					for i < n && s[i] >= '0' && s[i] <= '9' {
+						i++
+					}
+				}
+				out = append(out, sqlToken{tokNumber, s[start:i]})
+			} else if isIdentStart(c) {
+				start := i
+				i++
+				for i < n && isIdentChar(s[i]) {
+					i++
+				}
+				out = append(out, sqlToken{tokIdent, s[start:i]})
+			} else {
+				i++
+			}
+		}
+	}
+	out = append(out, sqlToken{tokEOF, ""})
+	return out
+}
+
+func isIdentStart(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$'
+}
+
+func isIdentChar(c byte) bool {
+	return isIdentStart(c) || (c >= '0' && c <= '9')
+}
+
+func (p *sqlParser) peek() sqlToken {
+	if p.pos >= len(p.tokens) {
+		return sqlToken{tokEOF, ""}
+	}
+	return p.tokens[p.pos]
+}
+
+func (p *sqlParser) next() sqlToken {
+	t := p.peek()
+	if p.pos < len(p.tokens) {
+		p.pos++
+	}
+	return t
+}
+
+func (p *sqlParser) atEOF() bool {
+	return p.peek().kind == tokEOF
+}
+
+func (p *sqlParser) peekKeyword(kw string) bool {
+	t := p.peek()
+	return t.kind == tokIdent && strings.EqualFold(t.lit, kw)
+}
+
+func (p *sqlParser) matchKeyword(kw string) bool {
+	if p.peekKeyword(kw) {
+		p.pos++
+		return true
+	}
+	return false
+}
+
+// ParseCosmosSQL parses a Cosmos SQL SELECT statement.
+func ParseCosmosSQL(query string) (*SelectQuery, error) {
+	p := newSQLParser(query)
+	if !p.matchKeyword("SELECT") {
+		return nil, fmt.Errorf("expected SELECT")
+	}
+	q := &SelectQuery{RootAlias: "c"}
+
+	if p.matchKeyword("DISTINCT") {
+		q.Distinct = true
+	}
+	if p.matchKeyword("TOP") {
+		tok := p.next()
+		if tok.kind != tokNumber {
+			return nil, fmt.Errorf("expected integer after TOP, got %q", tok.lit)
+		}
+		n, err := strconv.Atoi(tok.lit)
+		if err != nil || n < 0 {
+			return nil, fmt.Errorf("invalid TOP value %q", tok.lit)
+		}
+		q.Top = &n
+	}
+
+	if p.matchKeyword("VALUE") {
+		q.IsSelectValue = true
+		expr, err := p.parseExpr()
+		if err != nil {
+			return nil, err
+		}
+		q.ValueExpr = expr
+	} else if p.peek().kind == tokStar {
+		p.next()
+		q.SelectStar = true
+	} else {
+		for {
+			expr, err := p.parseExpr()
+			if err != nil {
+				return nil, err
+			}
+			alias := ""
+			if p.matchKeyword("AS") {
+				tok := p.next()
+				if tok.kind != tokIdent {
+					return nil, fmt.Errorf("expected alias after AS, got %q", tok.lit)
+				}
+				alias = tok.lit
+			} else if p.peek().kind == tokIdent && !p.peekKeyword("FROM") && !p.peekKeyword("WHERE") && !p.peekKeyword("ORDER") && !p.peekKeyword("GROUP") && !p.peekKeyword("OFFSET") {
+				alias = p.next().lit
+			}
+			q.Projections = append(q.Projections, ProjectionItem{Expr: expr, Alias: alias})
+			if p.peek().kind == tokComma {
+				p.next()
+				continue
+			}
+			break
+		}
+	}
+
+	if p.matchKeyword("FROM") {
+		tok := p.next()
+		if tok.kind != tokIdent {
+			return nil, fmt.Errorf("expected root identifier after FROM, got %q", tok.lit)
+		}
+		q.RootAlias = tok.lit
+		if p.matchKeyword("IN") {
+			fe, err := p.parseExpr()
+			if err != nil {
+				return nil, err
+			}
+			q.FromExpr = fe
+		} else if p.peek().kind == tokDot {
+			// Handle FROM root.subpath
+			var base SQLExpr = IdentExpr{Name: tok.lit}
+			for p.peek().kind == tokDot {
+				p.next()
+				fld := p.next()
+				base = MemberExpr{Object: base, Field: fld.lit}
+			}
+			q.FromExpr = base
+		} else if p.peek().kind == tokIdent && !p.peekKeyword("JOIN") && !p.peekKeyword("WHERE") && !p.peekKeyword("GROUP") && !p.peekKeyword("ORDER") && !p.peekKeyword("OFFSET") {
+			// Handle FROM collection alias
+			q.RootAlias = p.next().lit
+		}
+	}
+
+	for p.matchKeyword("JOIN") {
+		aliasTok := p.next()
+		if aliasTok.kind != tokIdent {
+			return nil, fmt.Errorf("expected alias after JOIN, got %q", aliasTok.lit)
+		}
+		if !p.matchKeyword("IN") {
+			return nil, fmt.Errorf("expected IN after JOIN %s", aliasTok.lit)
+		}
+		pathExpr, err := p.parseExpr()
+		if err != nil {
+			return nil, err
+		}
+		q.Joins = append(q.Joins, JoinClause{Alias: aliasTok.lit, Path: pathExpr})
+	}
+
+	if p.matchKeyword("WHERE") {
+		whereExpr, err := p.parseExpr()
+		if err != nil {
+			return nil, err
+		}
+		q.Where = whereExpr
+	}
+
+	if p.matchKeyword("GROUP") {
+		if !p.matchKeyword("BY") {
+			return nil, fmt.Errorf("expected BY after GROUP")
+		}
+		for {
+			ge, err := p.parseExpr()
+			if err != nil {
+				return nil, err
+			}
+			q.GroupBy = append(q.GroupBy, ge)
+			if p.peek().kind == tokComma {
+				p.next()
+				continue
+			}
+			break
+		}
+	}
+
+	if p.matchKeyword("ORDER") {
+		if !p.matchKeyword("BY") {
+			return nil, fmt.Errorf("expected BY after ORDER")
+		}
+		for {
+			oe, err := p.parseExpr()
+			if err != nil {
+				return nil, err
+			}
+			desc := false
+			if p.matchKeyword("DESC") {
+				desc = true
+			} else {
+				_ = p.matchKeyword("ASC")
+			}
+			q.OrderBy = append(q.OrderBy, OrderByClause{Expr: oe, Desc: desc})
+			if p.peek().kind == tokComma {
+				p.next()
+				continue
+			}
+			break
+		}
+	}
+
+	if p.matchKeyword("OFFSET") {
+		tok := p.next()
+		if tok.kind != tokNumber {
+			return nil, fmt.Errorf("expected integer after OFFSET, got %q", tok.lit)
+		}
+		off, err := strconv.Atoi(tok.lit)
+		if err != nil || off < 0 {
+			return nil, fmt.Errorf("invalid OFFSET %q", tok.lit)
+		}
+		q.Offset = &off
+		if p.matchKeyword("LIMIT") {
+			ltok := p.next()
+			if ltok.kind != tokNumber {
+				return nil, fmt.Errorf("expected integer after LIMIT, got %q", ltok.lit)
+			}
+			lim, err := strconv.Atoi(ltok.lit)
+			if err != nil || lim < 0 {
+				return nil, fmt.Errorf("invalid LIMIT %q", ltok.lit)
+			}
+			q.Limit = &lim
+		}
+	}
+
+	if !p.atEOF() {
+		return nil, fmt.Errorf("unexpected token %q", p.peek().lit)
+	}
+	return q, nil
+}
+
+func (p *sqlParser) parseExpr() (SQLExpr, error) {
+	return p.parseOr()
+}
+
+func (p *sqlParser) parseOr() (SQLExpr, error) {
+	left, err := p.parseAnd()
+	if err != nil {
+		return nil, err
+	}
+	for p.matchKeyword("OR") {
+		right, err := p.parseAnd()
+		if err != nil {
+			return nil, err
+		}
+		left = BinaryExpr{Op: "OR", Left: left, Right: right}
+	}
+	return left, nil
+}
+
+func (p *sqlParser) parseAnd() (SQLExpr, error) {
+	left, err := p.parseNot()
+	if err != nil {
+		return nil, err
+	}
+	for p.matchKeyword("AND") {
+		right, err := p.parseNot()
+		if err != nil {
+			return nil, err
+		}
+		left = BinaryExpr{Op: "AND", Left: left, Right: right}
+	}
+	return left, nil
+}
+
+func (p *sqlParser) parseNot() (SQLExpr, error) {
+	if p.matchKeyword("NOT") {
+		e, err := p.parseNot()
+		if err != nil {
+			return nil, err
+		}
+		return UnaryExpr{Op: "NOT", Expr: e}, nil
+	}
+	return p.parseComparison()
+}
+
+func (p *sqlParser) parseComparison() (SQLExpr, error) {
+	left, err := p.parseCoalesce()
+	if err != nil {
+		return nil, err
+	}
+	for {
+		if p.peekKeyword("NOT") && p.pos+1 < len(p.tokens) {
+			nextKW := strings.ToUpper(p.tokens[p.pos+1].lit)
+			if nextKW == "IN" || nextKW == "BETWEEN" || nextKW == "LIKE" {
+				p.next() // consume NOT
+				if p.matchKeyword("IN") {
+					list, err := p.parseInList()
+					if err != nil {
+						return nil, err
+					}
+					left = InExpr{Left: left, List: list, Not: true}
+					continue
+				}
+				if p.matchKeyword("BETWEEN") {
+					low, err := p.parseCoalesce()
+					if err != nil {
+						return nil, err
+					}
+					if !p.matchKeyword("AND") {
+						return nil, fmt.Errorf("expected AND in BETWEEN")
+					}
+					high, err := p.parseCoalesce()
+					if err != nil {
+						return nil, err
+					}
+					left = BetweenExpr{Expr: left, Low: low, High: high, Not: true}
+					continue
+				}
+				if p.matchKeyword("LIKE") {
+					right, err := p.parseCoalesce()
+					if err != nil {
+						return nil, err
+					}
+					left = UnaryExpr{Op: "NOT", Expr: BinaryExpr{Op: "LIKE", Left: left, Right: right}}
+					continue
+				}
+			}
+		}
+		if p.matchKeyword("IN") {
+			list, err := p.parseInList()
+			if err != nil {
+				return nil, err
+			}
+			left = InExpr{Left: left, List: list}
+			continue
+		}
+		if p.matchKeyword("BETWEEN") {
+			low, err := p.parseCoalesce()
+			if err != nil {
+				return nil, err
+			}
+			if !p.matchKeyword("AND") {
+				return nil, fmt.Errorf("expected AND in BETWEEN")
+			}
+			high, err := p.parseCoalesce()
+			if err != nil {
+				return nil, err
+			}
+			left = BetweenExpr{Expr: left, Low: low, High: high}
+			continue
+		}
+		if p.matchKeyword("LIKE") {
+			right, err := p.parseCoalesce()
+			if err != nil {
+				return nil, err
+			}
+			left = BinaryExpr{Op: "LIKE", Left: left, Right: right}
+			continue
+		}
+
+		t := p.peek()
+		var op string
+		switch t.kind {
+		case tokEq:
+			op = "="
+		case tokNEq:
+			op = "!="
+		case tokLT:
+			op = "<"
+		case tokLE:
+			op = "<="
+		case tokGT:
+			op = ">"
+		case tokGE:
+			op = ">="
+		}
+		if op == "" {
+			break
+		}
+		p.next()
+		right, err := p.parseCoalesce()
+		if err != nil {
+			return nil, err
+		}
+		left = BinaryExpr{Op: op, Left: left, Right: right}
+	}
+	return left, nil
+}
+
+func (p *sqlParser) parseInList() ([]SQLExpr, error) {
+	if p.next().kind != tokLParen {
+		return nil, fmt.Errorf("expected '(' after IN")
+	}
+	var list []SQLExpr
+	if p.peek().kind == tokRParen {
+		p.next()
+		return list, nil
+	}
+	for {
+		e, err := p.parseExpr()
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, e)
+		if p.peek().kind == tokComma {
+			p.next()
+			continue
+		}
+		break
+	}
+	if p.next().kind != tokRParen {
+		return nil, fmt.Errorf("expected ')' after IN list")
+	}
+	return list, nil
+}
+
+func (p *sqlParser) parseCoalesce() (SQLExpr, error) {
+	left, err := p.parseAdd()
+	if err != nil {
+		return nil, err
+	}
+	for p.peek().kind == tokCoalesce {
+		p.next()
+		right, err := p.parseAdd()
+		if err != nil {
+			return nil, err
+		}
+		left = BinaryExpr{Op: "??", Left: left, Right: right}
+	}
+	return left, nil
+}
+
+func (p *sqlParser) parseAdd() (SQLExpr, error) {
+	left, err := p.parseMul()
+	if err != nil {
+		return nil, err
+	}
+	for p.peek().kind == tokPlus || p.peek().kind == tokMinus || p.peek().kind == tokConcat {
+		op := p.next().lit
+		right, err := p.parseMul()
+		if err != nil {
+			return nil, err
+		}
+		left = BinaryExpr{Op: op, Left: left, Right: right}
+	}
+	return left, nil
+}
+
+func (p *sqlParser) parseMul() (SQLExpr, error) {
+	left, err := p.parseUnary()
+	if err != nil {
+		return nil, err
+	}
+	for p.peek().kind == tokStar || p.peek().kind == tokSlash || p.peek().kind == tokPercent {
+		op := p.next().lit
+		right, err := p.parseUnary()
+		if err != nil {
+			return nil, err
+		}
+		left = BinaryExpr{Op: op, Left: left, Right: right}
+	}
+	return left, nil
+}
+
+func (p *sqlParser) parseUnary() (SQLExpr, error) {
+	if p.peek().kind == tokMinus || p.peek().kind == tokPlus {
+		op := p.next().lit
+		e, err := p.parseUnary()
+		if err != nil {
+			return nil, err
+		}
+		return UnaryExpr{Op: op, Expr: e}, nil
+	}
+	return p.parsePostfix()
+}
+
+func (p *sqlParser) parsePostfix() (SQLExpr, error) {
+	expr, err := p.parsePrimary()
+	if err != nil {
+		return nil, err
+	}
+	for {
+		switch p.peek().kind {
+		case tokDot:
+			p.next()
+			fld := p.next()
+			if fld.kind != tokIdent {
+				return nil, fmt.Errorf("expected field name after '.', got %q", fld.lit)
+			}
+			expr = MemberExpr{Object: expr, Field: fld.lit}
+		case tokLBracket:
+			p.next()
+			idxExpr, err := p.parseExpr()
+			if err != nil {
+				return nil, err
+			}
+			if p.next().kind != tokRBracket {
+				return nil, fmt.Errorf("expected ']'")
+			}
+			expr = IndexExpr{Object: expr, Index: idxExpr}
+		default:
+			return expr, nil
+		}
+	}
+}
+
+func (p *sqlParser) parsePrimary() (SQLExpr, error) {
+	t := p.peek()
+	switch t.kind {
+	case tokLParen:
+		p.next()
+		e, err := p.parseExpr()
+		if err != nil {
+			return nil, err
+		}
+		if p.next().kind != tokRParen {
+			return nil, fmt.Errorf("expected ')'")
+		}
+		return e, nil
+	case tokLBracket:
+		p.next()
+		var elems []SQLExpr
+		if p.peek().kind != tokRBracket {
+			for {
+				e, err := p.parseExpr()
+				if err != nil {
+					return nil, err
+				}
+				elems = append(elems, e)
+				if p.peek().kind == tokComma {
+					p.next()
+					continue
+				}
+				break
+			}
+		}
+		if p.next().kind != tokRBracket {
+			return nil, fmt.Errorf("expected ']'")
+		}
+		return ArrayLiteralExpr{Elements: elems}, nil
+	case tokLBrace:
+		p.next()
+		var fields []ObjectField
+		if p.peek().kind != tokRBrace {
+			for {
+				kt := p.next()
+				if kt.kind != tokIdent && kt.kind != tokString {
+					return nil, fmt.Errorf("expected object key, got %q", kt.lit)
+				}
+				if p.next().kind != tokColon {
+					return nil, fmt.Errorf("expected ':' after object key %q", kt.lit)
+				}
+				val, err := p.parseExpr()
+				if err != nil {
+					return nil, err
+				}
+				fields = append(fields, ObjectField{Key: kt.lit, Val: val})
+				if p.peek().kind == tokComma {
+					p.next()
+					continue
+				}
+				break
+			}
+		}
+		if p.next().kind != tokRBrace {
+			return nil, fmt.Errorf("expected '}'")
+		}
+		return ObjectLiteralExpr{Fields: fields}, nil
+	case tokParam:
+		p.next()
+		return ParamExpr{Name: t.lit}, nil
+	case tokString:
+		p.next()
+		return LiteralExpr{Val: t.lit}, nil
+	case tokNumber:
+		p.next()
+		if !strings.ContainsAny(t.lit, ".eE") {
+			if iv, err := strconv.ParseInt(t.lit, 10, 64); err == nil {
+				return LiteralExpr{Val: iv}, nil
+			}
+		}
+		fv, err := strconv.ParseFloat(t.lit, 64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid number %q", t.lit)
+		}
+		return LiteralExpr{Val: fv}, nil
+	case tokStar:
+		p.next()
+		return LiteralExpr{Val: int64(1)}, nil
+	case tokIdent:
+		p.next()
+		low := strings.ToLower(t.lit)
+		switch low {
+		case "true":
+			return LiteralExpr{Val: true}, nil
+		case "false":
+			return LiteralExpr{Val: false}, nil
+		case "null":
+			return LiteralExpr{Val: nil}, nil
+		case "undefined":
+			return LiteralExpr{Val: undefinedVal}, nil
+		}
+		if p.peek().kind == tokLParen {
+			p.next()
+			var args []SQLExpr
+			if p.peek().kind != tokRParen {
+				for {
+					a, err := p.parseExpr()
+					if err != nil {
+						return nil, err
+					}
+					args = append(args, a)
+					if p.peek().kind == tokComma {
+						p.next()
+						continue
+					}
+					break
+				}
+			}
+			if p.next().kind != tokRParen {
+				return nil, fmt.Errorf("expected ')' after function %s arguments", t.lit)
+			}
+			return CallExpr{Name: t.lit, Args: args}, nil
+		}
+		return IdentExpr{Name: t.lit}, nil
+	default:
+		return nil, fmt.Errorf("unexpected token %q", t.lit)
+	}
+}

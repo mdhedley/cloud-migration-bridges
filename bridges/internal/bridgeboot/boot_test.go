@@ -42,6 +42,21 @@ func TestFaultCheckerAndReadiness(t *testing.T) {
 		t.Fatalf("unexpected fault status: %v", err)
 	}
 
+	// Sequential fault rules: newest matching rule must win.
+	seqSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/_debug/faults" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode([]FaultRule{
+				{Code: "ABORTED", Service: "*"},
+				{Code: "RESOURCE_EXHAUSTED", Service: "*"},
+			})
+		}
+	}))
+	defer seqSrv.Close()
+	if st2, ok2 := status.FromError(NewFaultChecker(seqSrv.URL).Check(context.Background(), "firestore")); !ok2 || st2.Code() != codes.ResourceExhausted {
+		t.Fatalf("expected newest fault RESOURCE_EXHAUSTED, got %v", st2)
+	}
+
 	cfg := bridgecore.Config{
 		BridgeName: "test-bridge",
 		ListenAddr: "127.0.0.1:0",
