@@ -26,10 +26,10 @@ jobs:
       - name: Install JSON Schema Validator
         run: pip install --quiet "jsonschema>=4.23,<5"
 
-      - name: Validate Manifests, Cohort Coverage & Markdown Links
+      - name: Validate Manifests, Cohort Coverage, Markdown Links & Repo Hygiene
         run: |
           python3 - << 'EOF'
-          import glob, json, os, re
+          import glob, json, os, re, subprocess
           from jsonschema import Draft202012Validator
 
           with open("manifests/schema.json", encoding="utf-8") as f:
@@ -44,8 +44,8 @@ jobs:
           for p in manifest_paths:
               with open(p, encoding="utf-8") as f:
                   raw = f.read()
-              assert "AWS_ENDPOINT_URL_EVENTS" not in raw, f"{p} contains invalid AWS_ENDPOINT_URL_EVENTS (use AWS_ENDPOINT_URL_EVENTBRIDGE per Smithy serviceId)"
-              assert "AWS_ENDPOINT_URL_DYNAMODBSTREAMS" not in raw, f"{p} contains invalid AWS_ENDPOINT_URL_DYNAMODBSTREAMS (use AWS_ENDPOINT_URL_DYNAMODB_STREAMS per Smithy serviceId)"
+              assert "AWS_ENDPOINT_URL_EVENTS" not in raw, f"{p} contains invalid AWS_ENDPOINT_URL_EVENTS"
+              assert "AWS_ENDPOINT_URL_DYNAMODBSTREAMS" not in raw, f"{p} contains invalid AWS_ENDPOINT_URL_DYNAMODBSTREAMS"
               assert "@gcp-bridges/" not in raw, f"{p} contains deprecated @gcp-bridges/ scope"
 
               m = json.loads(raw)
@@ -90,34 +90,220 @@ jobs:
                           continue
                       assert os.path.exists(os.path.normpath(os.path.join(base, link))), f"Broken link in {md}: {link}"
 
-          print(f"Verified {len(manifest_paths)} manifests, cohort coverage, and Markdown links.")
+          tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          bad = [f for f in tracked if f.endswith((".tfstate", ".pyc")) or "/.terraform/" in f or "/__pycache__/" in f]
+          assert not bad, f"Forbidden tracked artifacts: {bad}"
+
+          print(f"Verified {len(manifest_paths)} manifests, cohort coverage, Markdown links, and git hygiene.")
           EOF
 
       - name: Check Terraform Formatting
         run: terraform fmt -check -recursive -diff
 
-  layer1-and-layer2-local:
-    name: Layer 1 Unit & Layer 2 Emulator Suite ($0)
+      - name: Validate Emulator Compose File
+        run: docker compose -f conformance/emulators/docker-compose.emulators.yml config --quiet
+
+  go-bridges-tools-and-mockgcp:
+    name: Go Bridges, bridge-compass & mockgcp ($0)
     runs-on: ubuntu-latest
-    needs: spec-and-manifest-integrity
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: "1.24"
           cache: false
-      - name: Run Go Bridge Unit & Emulator Tests (When Wave 0+ Code Present)
+
+      - name: Vet & Race-Test All Go Modules (bridges, tools/bridge-compass, conformance/mockgcp)
         run: |
+          set -euo pipefail
           go version
-          found=0
-          if [ -d "bridges" ]; then
-            while IFS= read -r mod_file; do
-              found=1
-              mod_dir="$(dirname "${mod_file}")"
-              echo "Testing Go module in ${mod_dir}..."
-              (cd "${mod_dir}" && go vet ./... && go test -race -count=1 ./...)
-            done < <(find bridges -name 'go.mod' -type f | sort)
+          for root_dir in bridges tools/bridge-compass conformance/mockgcp; do
+            if [ -d "${root_dir}" ]; then
+              while IFS= read -r mod_file; do
+                mod_dir="$(dirname "${mod_file}")"
+                echo "Testing Go module in ${mod_dir}..."
+                (cd "${mod_dir}" && GOWORK=off go vet ./... && GOWORK=off go test -race -count=1 ./...)
+              done < <(find "${root_dir}" -name 'go.mod' -type f | sort)
+            fi
+          done
+
+      - name: Verify Pure-Go Static Builds (bridge-compass & mockgcp)
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/go-bin"
+          (cd tools/bridge-compass && CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/go-bin/bridge-compass" ./cmd/bridge-compass)
+          (cd conformance/mockgcp && CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/go-bin/mockgcp" ./cmd/mockgcp)
+
+  sdks-stage2-5lang:
+    name: Stage 2 5-Language SDK Cores ($0)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+      - name: Test Python SDK Workspace
+        run: |
+          cd sdks/python
+          uv sync --frozen
+          uv run --frozen pytest -v
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Test TypeScript SDK Workspace
+        run: |
+          cd sdks/typescript
+          pnpm install --frozen-lockfile
+          pnpm run build
+          pnpm run typecheck
+          pnpm test
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Test Java 21 SDK Workspace
+        run: |
+          cd sdks/java
+          mvn -B test
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Test C#/.NET 8 SDK Solution
+        run: |
+          cd sdks/dotnet
+          dotnet test GcpMigrationBridges.sln --configuration Release --nologo
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+      - name: Test Go 1.24 SDK Workspace
+        run: |
+          set -euo pipefail
+          while IFS= read -r mod_file; do
+            mod_dir="$(dirname "${mod_file}")"
+            echo "Testing Go SDK module in ${mod_dir}..."
+            (cd "${mod_dir}" && GOTOOLCHAIN=local go vet ./... && GOTOOLCHAIN=local go test -race -count=1 ./...)
+          done < <(find sdks/go -name 'go.mod' -type f | sort)
+          (cd sdks/go/core && GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=0 go test -count=1 ./...)
+
+  terraform-hermetic-tests:
+    name: Hermetic Terraform Validate & Tests ($0)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - name: Check Formatting, Validate & Run Hermetic Terraform Tests
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ""
+          GOOGLE_OAUTH_ACCESS_TOKEN: ""
+          CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: ""
+          TF_IN_AUTOMATION: "1"
+        run: |
+          set -euo pipefail
+          terraform fmt -check -recursive -diff
+          cp -R terraform "${RUNNER_TEMP}/terraform"
+          for mod in "${RUNNER_TEMP}"/terraform/modules/*; do
+            if [ -d "${mod}" ] && [ -f "${mod}/versions.tf" ]; then
+              echo "Testing Terraform module $(basename "${mod}")..."
+              (
+                cd "${mod}"
+                terraform init -backend=false -input=false -no-color
+                terraform validate -no-color
+                terraform test -no-color
+              )
+            fi
+          done
+
+  layer2-conformance-e2e:
+    name: Layer 2 Conformance & Opaque-Box E2E ($0)
+    runs-on: ubuntu-latest
+    needs:
+      - spec-and-manifest-integrity
+      - go-bridges-tools-and-mockgcp
+      - sdks-stage2-5lang
+      - terraform-hermetic-tests
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - name: Prepare SDK Dependencies & Verify Makefile Targets
+        run: |
+          (cd sdks/python && uv sync --frozen)
+          (cd sdks/typescript && pnpm install --frozen-lockfile)
+          make -n test-unit
+          make -n fmt-check
+          make -n lint
+          make -n bench
+
+      - name: Run Opaque-Box E2E Self-Test & Wave 0 Tiers 1-2 Against mockgcp
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --self-test
+
+          mkdir -p "${RUNNER_TEMP}/bin"
+          (cd conformance/mockgcp && CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/bin/mockgcp" ./cmd/mockgcp)
+          (cd tools/bridge-compass && CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/bin/bridge-compass" ./cmd/bridge-compass)
+
+          export BRIDGE_COMPASS_BIN="${RUNNER_TEMP}/bin/bridge-compass"
+          export MOCKGCP_ENDPOINT="http://127.0.0.1:8099"
+
+          "${RUNNER_TEMP}/bin/mockgcp" --listen 127.0.0.1:8099 &
+          MOCK_PID=$!
+          trap 'kill "${MOCK_PID}" 2>/dev/null || true' EXIT
+
+          READY=0
+          for i in $(seq 1 40); do
+            if ! kill -0 "${MOCK_PID}" 2>/dev/null; then
+              echo "mockgcp exited prematurely" >&2
+              exit 1
+            fi
+            if curl -fsS "http://127.0.0.1:8099/healthz/ready" >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            sleep 0.25
+          done
+          if [ "${READY}" -ne 1 ]; then
+            echo "mockgcp failed readiness check within 10s" >&2
+            exit 1
           fi
-          if [ "${found}" -eq 0 ]; then
-            echo "Wave 0 Go workspace not yet initialized; spec checks passed."
-          fi
+
+          PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --tier 1 --feature F08 --feature F09 --feature F10 --feature F11 --feature F12
+          PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --tier 2 --feature F08 --feature F09 --feature F10 --feature F11 --feature F12

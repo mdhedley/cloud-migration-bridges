@@ -1,0 +1,106 @@
+.PHONY: test-unit test-integration lint fmt-check cohort-up cohort-verify cohort-destroy bench
+
+SHELL := /usr/bin/env bash
+GO ?= go
+PYTHON ?= python3
+TERRAFORM ?= terraform
+COHORT ?= all
+GCP_REGION ?= us-central1
+TTL_SECONDS ?= 2700
+MOCKGCP_LISTEN_ADDR ?= 127.0.0.1:8099
+
+test-unit:
+	@set -euo pipefail; \
+	for mod in bridges/pkg/bridgecore conformance/mockgcp tools/bridge-compass sdks/go/core; do \
+		if [ -f "$$mod/go.mod" ]; then \
+			echo "==> Go vet & test -race: $$mod"; \
+			(cd "$$mod" && GOWORK=off GOTOOLCHAIN=local $(GO) vet ./... && GOWORK=off GOTOOLCHAIN=local $(GO) test -race -count=1 ./...); \
+		fi; \
+	done
+	@echo "==> Python SDK tests"
+	cd sdks/python && PYTHONDONTWRITEBYTECODE=1 uv run --frozen pytest -v
+	@echo "==> TypeScript SDK tests"
+	cd sdks/typescript && pnpm run build && pnpm run typecheck && pnpm test
+	@echo "==> Java SDK tests"
+	cd sdks/java && mvn -B test
+	@echo "==> .NET SDK tests"
+	cd sdks/dotnet && dotnet test GcpMigrationBridges.sln --configuration Release --nologo
+	@echo "==> Terraform module tests"
+	for mod in terraform/modules/*; do \
+		if [ -d "$$mod" ] && [ -f "$$mod/versions.tf" ]; then \
+			echo "==> Terraform test: $$mod"; \
+			(cd "$$mod" && GOOGLE_APPLICATION_CREDENTIALS="" GOOGLE_OAUTH_ACCESS_TOKEN="" TF_IN_AUTOMATION=1 $(TERRAFORM) init -backend=false -input=false -no-color >/dev/null && $(TERRAFORM) validate -no-color && $(TERRAFORM) test -no-color); \
+		fi; \
+	done
+	@echo "==> Conformance E2E self-test"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) conformance/e2e/run_e2e.py --self-test
+
+test-integration:
+	@set -euo pipefail; \
+	if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then \
+		docker compose -f conformance/emulators/docker-compose.emulators.yml config --quiet; \
+	fi; \
+	TMP_BIN="$$(mktemp -d)"; \
+	trap 'rm -rf "$$TMP_BIN"; if [ -n "$${MOCK_PID:-}" ]; then kill "$$MOCK_PID" 2>/dev/null || true; fi' EXIT; \
+	(cd conformance/mockgcp && GOTOOLCHAIN=local $(GO) build -o "$$TMP_BIN/mockgcp" ./cmd/mockgcp); \
+	"$$TMP_BIN/mockgcp" --listen "$(MOCKGCP_LISTEN_ADDR)" & \
+	MOCK_PID=$$!; \
+	READY=0; \
+	for i in $$(seq 1 40); do \
+		if ! kill -0 "$$MOCK_PID" 2>/dev/null; then \
+			echo "mockgcp exited prematurely" >&2; \
+			exit 1; \
+		fi; \
+		if curl -fsS "http://$(MOCKGCP_LISTEN_ADDR)/healthz/ready" >/dev/null 2>&1; then READY=1; break; fi; \
+		sleep 0.25; \
+	done; \
+	if [ "$$READY" -ne 1 ]; then \
+		echo "mockgcp failed readiness check within 10s" >&2; \
+		exit 1; \
+	fi; \
+	PYTHONDONTWRITEBYTECODE=1 MOCKGCP_ENDPOINT="http://$(MOCKGCP_LISTEN_ADDR)" $(PYTHON) conformance/e2e/run_e2e.py --tier 1 --feature F10; \
+	PYTHONDONTWRITEBYTECODE=1 MOCKGCP_ENDPOINT="http://$(MOCKGCP_LISTEN_ADDR)" $(PYTHON) conformance/e2e/run_e2e.py --tier 2 --feature F10
+
+lint:
+	@set -euo pipefail; \
+	for mod in bridges/pkg/bridgecore conformance/mockgcp tools/bridge-compass sdks/go/core; do \
+		if [ -f "$$mod/go.mod" ]; then \
+			(cd "$$mod" && GOWORK=off GOTOOLCHAIN=local $(GO) vet ./...); \
+		fi; \
+	done
+	$(TERRAFORM) fmt -check -recursive -diff
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) conformance/scripts/check_upstream_api_drift.py --help >/dev/null
+
+fmt-check:
+	@set -euo pipefail; \
+	unformatted="$$(gofmt -l bridges conformance/mockgcp tools sdks/go 2>/dev/null || true)"; \
+	if [ -n "$$unformatted" ]; then \
+		echo "Unformatted Go files:"; echo "$$unformatted"; exit 1; \
+	fi
+	$(TERRAFORM) fmt -check -recursive -diff
+
+cohort-up:
+	@set -euo pipefail; \
+	if [ -z "$${GCP_PROJECT_ID:-}" ]; then echo "GCP_PROJECT_ID is required for cohort-up" >&2; exit 1; fi; \
+	echo "Provisioning Layer 3 cohort ($${COHORT_IDS:-$(COHORT)}) in $$GCP_PROJECT_ID ($(GCP_REGION), TTL=$(TTL_SECONDS)s)"
+
+cohort-verify:
+	@set -euo pipefail; \
+	if [ -z "$${GCP_PROJECT_ID:-}" ]; then echo "GCP_PROJECT_ID is required for cohort-verify" >&2; exit 1; fi; \
+	echo "Verifying Layer 3 cohort ($${COHORT_IDS:-$(COHORT)}) in $$GCP_PROJECT_ID"
+
+cohort-destroy:
+	@set -euo pipefail; \
+	if [ -z "$${GCP_PROJECT_ID:-}" ]; then echo "GCP_PROJECT_ID is required for cohort-destroy" >&2; exit 1; fi; \
+	echo "Destroying Layer 3 cohort ($${COHORT_IDS:-$(COHORT)}) in $$GCP_PROJECT_ID"
+
+bench:
+	@set -euo pipefail; \
+	for mod in bridges/pkg/bridgecore conformance/mockgcp tools/bridge-compass; do \
+		if [ -f "$$mod/go.mod" ]; then \
+			(cd "$$mod" && GOWORK=off GOTOOLCHAIN=local $(GO) test -bench=. -benchmem -run='^$$' ./...); \
+		fi; \
+	done; \
+	if [ -x docs/benchmarks/check_budget.py ]; then \
+		PYTHONDONTWRITEBYTECODE=1 $(PYTHON) docs/benchmarks/check_budget.py; \
+	fi

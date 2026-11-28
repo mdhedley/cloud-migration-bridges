@@ -1,0 +1,234 @@
+package scanner_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/manifests"
+	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/scanner"
+)
+
+func loadTestManifests(t *testing.T) []manifests.Manifest {
+	t.Helper()
+	ms, err := manifests.Load("", ".")
+	if err != nil {
+		t.Fatalf("load manifests: %v", err)
+	}
+	return ms
+}
+
+func TestScan5LanguagesAnd4Tiers(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"app.py": `import pymongo, boto3
+m = pymongo.MongoClient("mongodb://localhost")
+ddb = boto3.client("dynamodb")
+ddb.put_item(TableName="Orders", Item={"PK": {"S": "1"}})
+ddb.transact_write_items(TransactItems=[])
+sqs = boto3.client("sqs")
+sqs.change_message_visibility(QueueUrl="q", ReceiptHandle="r", VisibilityTimeout=7200)
+s3 = boto3.client("s3")
+s3.select_object_content(Bucket="b", Key="k", Expression="SELECT * FROM s3object")
+`,
+		"worker.ts":   `import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs"; const c = new SQSClient({}); c.send(new SendMessageCommand({}));`,
+		"Orders.java": `import software.amazon.awssdk.services.dynamodb.DynamoDbClient; class Orders { DynamoDbClient c = DynamoDbClient.create(); }`,
+		"Storage.cs":  `using Azure.Storage.Blobs; class Storage { void Run(BlobClient b) { b.UploadAsync("a"); } }`,
+		"main.go":     "package main\nimport \"github.com/aws/aws-sdk-go-v2/service/s3\"\nfunc f(c *s3.Client) { _ = c }\n",
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+
+	res, err := scanner.Scan(dir, loadTestManifests(t))
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+
+	if res.Summary.PassNativeGCP == 0 || res.Summary.PassStage1 == 0 ||
+		res.Summary.WarnConfigOrScale == 0 || res.Summary.BlockerUnsupported == 0 {
+		t.Fatalf("expected all 4 verdicts, got %+v", res.Summary)
+	}
+
+	seenSlugs := map[string]bool{}
+	for _, b := range res.Bridges {
+		seenSlugs[b.BridgeSlug] = true
+	}
+	for _, want := range []string{"aws-dynamodb", "aws-sqs-sns", "azure-blob-storage", "aws-s3-advanced", "firestore-mongodb"} {
+		if !seenSlugs[want] {
+			t.Fatalf("missing bridgeSlug %q in %+v", want, res.Bridges)
+		}
+	}
+}
+
+func TestScanSkipsBinaryAndVendorAndIsDeterministic(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "app.py"), []byte("import boto3\nboto3.client('dynamodb')\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "blob.bin"), []byte("\x00\xffselect_object_content\x00"), 0o644)
+	nm := filepath.Join(dir, "node_modules", "pkg")
+	_ = os.MkdirAll(nm, 0o755)
+	_ = os.WriteFile(filepath.Join(nm, "index.js"), []byte("s3.select_object_content()\n"), 0o644)
+
+	ms := loadTestManifests(t)
+	r1, err := scanner.Scan(dir, ms)
+	if err != nil {
+		t.Fatalf("scan 1: %v", err)
+	}
+	r2, err := scanner.Scan(dir, ms)
+	if err != nil {
+		t.Fatalf("scan 2: %v", err)
+	}
+	for _, f := range r1.Findings {
+		if f.File == "blob.bin" || filepath.Base(filepath.Dir(f.File)) == "pkg" {
+			t.Fatalf("unexpected finding in skipped file: %+v", f)
+		}
+	}
+	if len(r1.Findings) != len(r2.Findings) || r1.Summary.ReadinessScore != r2.Summary.ReadinessScore {
+		t.Fatalf("non-deterministic scan results")
+	}
+}
+
+func TestScanEmptyDirAndIaC(t *testing.T) {
+	empty := t.TempDir()
+	ms := loadTestManifests(t)
+	res, err := scanner.Scan(empty, ms)
+	if err != nil {
+		t.Fatalf("empty scan: %v", err)
+	}
+	if len(res.Findings) != 0 || res.Summary.ReadinessScore != 100.0 {
+		t.Fatalf("unexpected empty scan result: %+v", res)
+	}
+
+	iac := t.TempDir()
+	_ = os.WriteFile(filepath.Join(iac, "main.tf"), []byte(`resource "aws_dynamodb_table" "t" {}
+resource "aws_sqs_queue" "q" {}
+resource "azurerm_storage_account" "s" {}
+`), 0o644)
+	_ = os.WriteFile(filepath.Join(iac, "template.yaml"), []byte("Resources:\n  MyBucket:\n    Type: AWS::S3::Bucket\n"), 0o644)
+	resIaC, err := scanner.Scan(iac, ms)
+	if err != nil {
+		t.Fatalf("IaC scan: %v", err)
+	}
+	seen := map[string]bool{}
+	for _, b := range resIaC.Bridges {
+		seen[b.BridgeSlug] = true
+	}
+	for _, want := range []string{"aws-dynamodb", "aws-sqs-sns", "azure-blob-storage", "aws-s3-advanced"} {
+		if !seen[want] {
+			t.Fatalf("IaC scan missed %q", want)
+		}
+	}
+}
+
+func TestScanAppendAndPageBlobNotShadowed(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "blobs.cs"), []byte(
+		"class B {\n  void Run(AppendBlobClient a, PageBlobClient p) {}\n}\n",
+	), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "append.ts"), []byte(
+		"const a = new AppendBlobClient('https://example.invalid/a');\nconst p = new PageBlobClient('https://example.invalid/p');\n",
+	), 0o644)
+
+	res, err := scanner.Scan(dir, loadTestManifests(t))
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	foundAppend := false
+	foundPage := false
+	for _, f := range res.Findings {
+		if f.Symbol == "AppendBlobClient" {
+			foundAppend = true
+			if f.Verdict != scanner.VerdictWarnConfigOrScale {
+				t.Fatalf("expected WARN_CONFIG_OR_SCALE for AppendBlobClient, got %s", f.Verdict)
+			}
+		}
+		if f.Symbol == "PageBlobClient" {
+			foundPage = true
+			if f.Verdict != scanner.VerdictWarnConfigOrScale {
+				t.Fatalf("expected WARN_CONFIG_OR_SCALE for PageBlobClient, got %s", f.Verdict)
+			}
+		}
+	}
+	if !foundAppend || !foundPage {
+		t.Fatalf("expected both AppendBlobClient and PageBlobClient findings, got %+v", res.Findings)
+	}
+}
+
+func TestScanSameLineMultiBridgeAndClientSignatures(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "multi.ts"), []byte(
+		`import { SQSClient } from "@aws-sdk/client-sqs"; import { S3Client } from "@aws-sdk/client-s3"; const ddb = new DynamoDBClient({}); const k = new KMSClient({}); const s = new SSMClient({});`+"\n",
+	), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "clients.py"), []byte(
+		"t = TableClient(endpoint='https://example.invalid', credential='x')\nt.create_table('orders')\nb = BlobContainerClient(account_url='https://example.invalid', container_name='c')\n",
+	), 0o644)
+
+	res, err := scanner.Scan(dir, loadTestManifests(t))
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	seen := map[string]bool{}
+	for _, b := range res.Bridges {
+		seen[b.BridgeSlug] = true
+	}
+	for _, want := range []string{"aws-sqs-sns", "aws-s3-advanced", "aws-dynamodb", "secrets-config-kms", "azure-cosmos-nosql", "azure-blob-storage"} {
+		if !seen[want] {
+			t.Fatalf("missing bridgeSlug %q in %+v", want, res.Bridges)
+		}
+	}
+	foundTableCall := false
+	for _, f := range res.Findings {
+		if f.Symbol == "t.create_table" && f.BridgeSlug == "azure-cosmos-nosql" {
+			foundTableCall = true
+		}
+	}
+	if !foundTableCall {
+		t.Fatalf("expected bare Python assignment method binding t.create_table, got %+v", res.Findings)
+	}
+}
+
+func TestScanStripsCommentsAndDocstringsPreservingURLStrings(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "comments.py"), []byte(`"""
+Docstring mentioning boto3.client("dynamodb") and SQSClient
+"""
+'''Single-line docstring DynamoDBClient'''
+x = "hello" # trailing comment boto3.client("s3")
+ep = "https://sqs.us-east-1.amazonaws.com/123/q" # inline comment KMSClient
+`), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "comments.ts"), []byte(`/*
+ * Multi-line block comment SQSClient
+ * const x = new DynamoDBClient({});
+ */
+const ep = "https://example.com/api"; // trailing DynamoDBClient
+const c = /* S3Client */ new SQSClient({ endpoint: "https://sqs.us-east-1.amazonaws.com" }); const ok = "https://example.com"; const k = new KMSClient({});
+`), 0o644)
+
+	res, err := scanner.Scan(dir, loadTestManifests(t))
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	if len(res.Findings) != 2 {
+		t.Fatalf("expected exactly 2 findings (SQSClient and KMSClient in comments.ts), got %d: %+v", len(res.Findings), res.Findings)
+	}
+	if res.Findings[0].File != "comments.ts" || res.Findings[0].Symbol != "SQSClient" || res.Findings[1].Symbol != "KMSClient" {
+		t.Fatalf("unexpected findings: %+v", res.Findings)
+	}
+}
+
+func TestScanRejectsBinaryWithNULAfter8KiB(t *testing.T) {
+	dir := t.TempDir()
+	payload := strings.Repeat("# padding\n", 1000) + "\x00boto3.client('dynamodb')\n"
+	_ = os.WriteFile(filepath.Join(dir, "late_binary.py"), []byte(payload), 0o644)
+
+	res, err := scanner.Scan(dir, loadTestManifests(t))
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	if len(res.ScannedFiles) != 0 || len(res.Findings) != 0 {
+		t.Fatalf("expected late_binary.py with NUL after 8 KiB to be skipped, got files=%v findings=%+v", res.ScannedFiles, res.Findings)
+	}
+}

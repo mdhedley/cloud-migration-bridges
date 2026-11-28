@@ -1,0 +1,322 @@
+package scanner
+
+import (
+	"math"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/manifests"
+)
+
+const (
+	VerdictPassNativeGCP      = "PASS_NATIVE_GCP"
+	VerdictPassStage1         = "PASS_STAGE1"
+	VerdictWarnConfigOrScale  = "WARN_CONFIG_OR_SCALE"
+	VerdictBlockerUnsupported = "BLOCKER_UNSUPPORTED"
+)
+
+// Finding represents a single detected SDK import, client init, API call, or IaC resource.
+type Finding struct {
+	File            string `json:"file"`
+	Line            int    `json:"line"`
+	Column          int    `json:"column"`
+	Language        string `json:"language"`
+	BridgeID        string `json:"bridgeId"`
+	BridgeSlug      string `json:"bridgeSlug"`
+	TerraformModule string `json:"terraformModule,omitempty"`
+	Symbol          string `json:"symbol"`
+	Operation       string `json:"operation,omitempty"`
+	Verdict         string `json:"verdict"`
+	Reason          string `json:"reason"`
+	Recommendation  string `json:"recommendation"`
+}
+
+// BridgeSummary aggregates findings per canonical bridge slug.
+type BridgeSummary struct {
+	BridgeID        string         `json:"bridgeId"`
+	BridgeSlug      string         `json:"bridgeSlug"`
+	TerraformModule string         `json:"terraformModule,omitempty"`
+	FindingsCount   int            `json:"findingsCount"`
+	Verdicts        map[string]int `json:"verdicts"`
+}
+
+// Summary holds deterministic readiness totals.
+type Summary struct {
+	TotalFindings      int     `json:"totalFindings"`
+	PassNativeGCP      int     `json:"passNativeGcp"`
+	PassStage1         int     `json:"passStage1"`
+	WarnConfigOrScale  int     `json:"warnConfigOrScale"`
+	BlockerUnsupported int     `json:"blockerUnsupported"`
+	ReadinessScore     float64 `json:"readinessScore"`
+}
+
+// ScanResult is the top-level deterministic output of Scan.
+type ScanResult struct {
+	TargetPath   string          `json:"targetPath"`
+	ScannedFiles []string        `json:"scannedFiles"`
+	Bridges      []BridgeSummary `json:"bridges"`
+	Findings     []Finding       `json:"findings"`
+	Summary      Summary         `json:"summary"`
+}
+
+type serviceTarget struct {
+	BridgeID        string
+	BridgeSlug      string
+	TerraformModule string
+	SubService      string
+}
+
+var (
+	targetDynamoDB    = serviceTarget{BridgeID: "aws-dynamodb", BridgeSlug: "aws-dynamodb", TerraformModule: "//terraform/modules/aws-dynamodb", SubService: "DynamoDB"}
+	targetCosmos      = serviceTarget{BridgeID: "azure-cosmos-nosql", BridgeSlug: "azure-cosmos-nosql", TerraformModule: "//terraform/modules/azure-cosmos-nosql", SubService: "CosmosDB"}
+	targetSQSSNS      = serviceTarget{BridgeID: "aws-sqs-sns", BridgeSlug: "aws-sqs-sns", TerraformModule: "//terraform/modules/aws-sqs-sns", SubService: "SQS"}
+	targetServiceBus  = serviceTarget{BridgeID: "azure-servicebus-queues", BridgeSlug: "azure-servicebus-queues", TerraformModule: "//terraform/modules/azure-servicebus-queues", SubService: "ServiceBus"}
+	targetEventBridge = serviceTarget{BridgeID: "aws-eventbridge-kinesis", BridgeSlug: "aws-eventbridge", TerraformModule: "//terraform/modules/aws-eventbridge", SubService: "EventBridge"}
+	targetKinesis     = serviceTarget{BridgeID: "aws-eventbridge-kinesis", BridgeSlug: "aws-kinesis", TerraformModule: "//terraform/modules/aws-kinesis", SubService: "Kinesis"}
+	targetEventGrid   = serviceTarget{BridgeID: "azure-eventgrid-eventhubs", BridgeSlug: "azure-eventgrid", TerraformModule: "//terraform/modules/azure-eventgrid", SubService: "EventGrid"}
+	targetEventHubs   = serviceTarget{BridgeID: "azure-eventgrid-eventhubs", BridgeSlug: "azure-eventhubs", TerraformModule: "//terraform/modules/azure-eventhubs", SubService: "EventHubs"}
+	targetS3          = serviceTarget{BridgeID: "storage-s3-azureblob", BridgeSlug: "aws-s3-advanced", TerraformModule: "//terraform/modules/aws-s3-advanced", SubService: "S3"}
+	targetAzureBlob   = serviceTarget{BridgeID: "storage-s3-azureblob", BridgeSlug: "azure-blob-storage", TerraformModule: "//terraform/modules/azure-blob-storage", SubService: "AzureBlob"}
+	targetSecretsKMS  = serviceTarget{BridgeID: "secrets-kms-serverless", BridgeSlug: "secrets-config-kms", TerraformModule: "//terraform/modules/secrets-config-kms", SubService: "SecretsKMS"}
+	targetServerless  = serviceTarget{BridgeID: "secrets-kms-serverless", BridgeSlug: "serverless-runtime-shims", TerraformModule: "//terraform/modules/serverless-runtime-shims", SubService: "Serverless"}
+	targetNativeMongo = serviceTarget{BridgeID: "native-gcp", BridgeSlug: "firestore-mongodb", SubService: "MongoDB"}
+)
+
+type opRule struct {
+	Entry  manifests.OperationEntry
+	Target serviceTarget
+}
+
+type ruleEngine struct {
+	opsByNorm map[string][]opRule
+}
+
+func newRuleEngine(ms []manifests.Manifest) *ruleEngine {
+	re := &ruleEngine{opsByNorm: make(map[string][]opRule)}
+	for _, m := range ms {
+		for _, op := range m.Operations {
+			t := targetForManifestOp(m.BridgeID, op.SubService)
+			norm := normalizeOpName(op.Operation)
+			re.opsByNorm[norm] = append(re.opsByNorm[norm], opRule{Entry: op, Target: t})
+		}
+	}
+	return re
+}
+
+func targetForManifestOp(bridgeID, subService string) serviceTarget {
+	sub := strings.ToLower(subService)
+	switch bridgeID {
+	case "aws-dynamodb":
+		return targetDynamoDB
+	case "azure-cosmos-nosql":
+		return targetCosmos
+	case "aws-sqs-sns":
+		return targetSQSSNS
+	case "azure-servicebus-queues":
+		return targetServiceBus
+	case "aws-eventbridge-kinesis":
+		if strings.Contains(sub, "kinesis") {
+			return targetKinesis
+		}
+		return targetEventBridge
+	case "azure-eventgrid-eventhubs":
+		if strings.Contains(sub, "eventhub") {
+			return targetEventHubs
+		}
+		return targetEventGrid
+	case "storage-s3-azureblob":
+		if strings.Contains(sub, "azure") || strings.Contains(sub, "blob") {
+			return targetAzureBlob
+		}
+		return targetS3
+	case "secrets-kms-serverless":
+		if strings.Contains(sub, "lambda") || strings.Contains(sub, "func") || strings.Contains(sub, "serverless") {
+			return targetServerless
+		}
+		return targetSecretsKMS
+	default:
+		return serviceTarget{BridgeID: bridgeID, BridgeSlug: bridgeID, TerraformModule: "//terraform/modules/" + bridgeID}
+	}
+}
+
+func normalizeOpName(name string) string {
+	s := strings.TrimSpace(name)
+	s = strings.TrimSuffix(s, "Command")
+	s = strings.TrimSuffix(s, "Async")
+	s = strings.ReplaceAll(s, "_", "")
+	s = strings.ReplaceAll(s, "-", "")
+	return strings.ToLower(s)
+}
+
+var visibilityTimeoutRe = regexp.MustCompile(`(?i)VisibilityTimeout\s*[:=]\s*(\d+)`)
+
+func (e *ruleEngine) classifyOperation(target serviceTarget, opName, lineText string) (verdict, canonicalOp, reason, rec string) {
+	norm := normalizeOpName(opName)
+	lowerLine := strings.ToLower(lineText)
+
+	// Explicit high-signal scale/limitation triggers from specs & manifests.
+	switch norm {
+	case "selectobjectcontent":
+		return VerdictBlockerUnsupported, "SelectObjectContent",
+			"S3 SelectObjectContent is deprecated/unsupported by wire bridge.",
+			"Use BigQuery BigLake External Tables to query Parquet/CSV/JSON in place on GCS."
+	case "createglobaltable", "exporttabletopointintime":
+		return VerdictBlockerUnsupported, opName,
+			"Control-plane DynamoDB feature outside Stage 1 wire bridge scope.",
+			"Manage multi-region replication via Spanner/Firestore Terraform and GCP native exports."
+	case "executestoredprocedure", "createstoredprocedure":
+		return VerdictBlockerUnsupported, opName,
+			"Cosmos DB server-side JavaScript stored procedures are not emulated.",
+			"Move stored-procedure logic to Cloud Run / Firestore transactions in Stage 2/3."
+	case "updateshardcount":
+		return VerdictBlockerUnsupported, opName,
+			"Kinesis manual shard splitting/merging is unsupported (Pub/Sub auto-scales).",
+			"Remove resharding calls; Pub/Sub automatically scales throughput."
+	case "importkeymaterial", "getparametersforimport":
+		return VerdictBlockerUnsupported, opName,
+			"BYOK key-material import is a Terraform/IAM control-plane operation.",
+			"Import KMS key material via Terraform or Cloud KMS API directly."
+	case "changemessagevisibility", "receivemessage":
+		if m := visibilityTimeoutRe.FindStringSubmatch(lineText); len(m) == 2 {
+			if secs, err := strconv.Atoi(m[1]); err == nil && secs > 600 {
+				return VerdictWarnConfigOrScale, "ChangeMessageVisibility",
+					"SQS VisibilityTimeout > 600s exceeds native Pub/Sub 600s ackDeadline (SQS-SCALE-01).",
+					"Bridge maintains lease heartbeat; ensure Cloud Run cpu_idle = false (always-on sidecar)."
+			}
+		}
+	case "transactwriteitems":
+		return VerdictWarnConfigOrScale, "TransactWriteItems",
+			"DynamoDB multi-item ACID transactions require Spanner or Firestore Enterprise backend profile (DDB-SCALE-01).",
+			"Set backend_profile = \"spanner\" or \"firestore_enterprise\" instead of \"bigtable\"."
+	case "appendblock", "putpage":
+		return VerdictWarnConfigOrScale, opName,
+			"Azure AppendBlob/PageBlob writes require COALESCED_COMPOSE (1 Hz) or ZONAL_APPENDABLE/SPARSE_EXTENTS config (STOR-LIM-03).",
+			"Configure GCS Rapid Storage ZONAL_APPENDABLE for >1 Hz append streams."
+	case "generatepresignedurl", "getsignedurl", "getsasuri":
+		return VerdictWarnConfigOrScale, opName,
+			"Offline client-side presigned/SAS URLs encode 127.0.0.1 in localhost sidecar mode (STOR-LIM-01).",
+			"Use Stage 2 presignExternalUrl() or Stage 1 /_bridge/presign to mint direct GCS Signed URLs."
+	}
+
+	if strings.Contains(lowerLine, "connectionmode.direct") {
+		return VerdictWarnConfigOrScale, "ConnectionMode.Direct",
+			"Cosmos Direct TCP mode is incompatible with HTTP wire bridge (COSMOS-LIM-01).",
+			"Switch CosmosClientOptions to ConnectionMode.Gateway."
+	}
+
+	if rules, ok := e.opsByNorm[norm]; ok {
+		for _, r := range rules {
+			if target.BridgeID == "" || r.Target.BridgeID == target.BridgeID {
+				switch r.Entry.Status {
+				case "unsupported":
+					return VerdictBlockerUnsupported, r.Entry.Operation,
+						"Unsupported operation in manifest " + r.Target.BridgeID + ".",
+						r.Entry.GCPMapping
+				case "dev_only":
+					return VerdictWarnConfigOrScale, r.Entry.Operation,
+						"DDL operation blocked when AUTO_PROVISION_DEV=false (dev_only).",
+						"Provision resource via Terraform module " + r.Target.TerraformModule + "."
+				default:
+					return VerdictPassStage1, r.Entry.Operation,
+						"Supported by Stage 1 Go wire bridge (" + r.Target.BridgeSlug + ").",
+						r.Entry.GCPMapping
+				}
+			}
+		}
+	}
+
+	return VerdictPassStage1, opName,
+		"Supported by Stage 1 Go wire bridge (" + target.BridgeSlug + ").",
+		"Deploy " + target.TerraformModule + " in sidecar_spec topology."
+}
+
+// Scan inspects targetPath against loaded manifests and produces a deterministic ScanResult.
+func Scan(targetPath string, ms []manifests.Manifest) (*ScanResult, error) {
+	files, err := WalkFiles(targetPath)
+	if err != nil {
+		return nil, err
+	}
+	engine := newRuleEngine(ms)
+
+	scannedFiles := make([]string, 0, len(files))
+	findings := make([]Finding, 0)
+	for _, f := range files {
+		scannedFiles = append(scannedFiles, f.RelPath)
+		if f.Language == "go" {
+			findings = append(findings, scanGoFile(f, engine)...)
+		} else {
+			findings = append(findings, scanTextFile(f, engine)...)
+		}
+	}
+
+	sort.Slice(findings, func(i, j int) bool {
+		if findings[i].File != findings[j].File {
+			return findings[i].File < findings[j].File
+		}
+		if findings[i].Line != findings[j].Line {
+			return findings[i].Line < findings[j].Line
+		}
+		if findings[i].Column != findings[j].Column {
+			return findings[i].Column < findings[j].Column
+		}
+		if findings[i].BridgeSlug != findings[j].BridgeSlug {
+			return findings[i].BridgeSlug < findings[j].BridgeSlug
+		}
+		return findings[i].Symbol < findings[j].Symbol
+	})
+
+	bridgeMap := make(map[string]*BridgeSummary)
+	var sum Summary
+	for _, fn := range findings {
+		sum.TotalFindings++
+		switch fn.Verdict {
+		case VerdictPassNativeGCP:
+			sum.PassNativeGCP++
+		case VerdictPassStage1:
+			sum.PassStage1++
+		case VerdictWarnConfigOrScale:
+			sum.WarnConfigOrScale++
+		case VerdictBlockerUnsupported:
+			sum.BlockerUnsupported++
+		}
+		bs, ok := bridgeMap[fn.BridgeSlug]
+		if !ok {
+			bs = &BridgeSummary{
+				BridgeID:        fn.BridgeID,
+				BridgeSlug:      fn.BridgeSlug,
+				TerraformModule: fn.TerraformModule,
+				Verdicts:        make(map[string]int),
+			}
+			bridgeMap[fn.BridgeSlug] = bs
+		}
+		bs.FindingsCount++
+		bs.Verdicts[fn.Verdict]++
+	}
+
+	if sum.TotalFindings == 0 {
+		sum.ReadinessScore = 100.0
+	} else {
+		weighted := float64(sum.PassNativeGCP+sum.PassStage1) + 0.5*float64(sum.WarnConfigOrScale)
+		sum.ReadinessScore = math.Round((weighted/float64(sum.TotalFindings))*1000.0) / 10.0
+	}
+
+	slugs := make([]string, 0, len(bridgeMap))
+	for k := range bridgeMap {
+		slugs = append(slugs, k)
+	}
+	sort.Strings(slugs)
+	bridges := make([]BridgeSummary, 0, len(slugs))
+	for _, k := range slugs {
+		bridges = append(bridges, *bridgeMap[k])
+	}
+
+	return &ScanResult{
+		TargetPath:   targetPath,
+		ScannedFiles: scannedFiles,
+		Bridges:      bridges,
+		Findings:     findings,
+		Summary:      sum,
+	}, nil
+}

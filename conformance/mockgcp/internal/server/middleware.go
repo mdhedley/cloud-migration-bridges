@@ -1,0 +1,116 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/mdhedley/gcp-migration-bridges/conformance/mockgcp/internal/state"
+)
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (sr *statusRecorder) WriteHeader(code int) {
+	sr.status = code
+	sr.ResponseWriter.WriteHeader(code)
+}
+
+func (sr *statusRecorder) Flush() {
+	if f, ok := sr.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func hasCollection(path, name string) bool {
+	return strings.Contains(path, "/"+name+"/") ||
+		strings.HasSuffix(path, "/"+name) ||
+		strings.Contains(path, "/"+name+":")
+}
+
+// ClassifyService maps an HTTP path to a canonical mockgcp service name.
+func ClassifyService(path string) string {
+	switch {
+	case strings.HasPrefix(path, "/_debug/") ||
+		path == "/_mockgcp/audit" ||
+		path == "/_mockgcp/faults" ||
+		path == "/_mockgcp/stats" ||
+		path == "/audit/records":
+		return "debug"
+	case strings.HasPrefix(path, "/healthz"):
+		return "health"
+	case path == "/v1/token":
+		return "sts"
+	case strings.Contains(path, "/serviceAccounts/") && strings.HasSuffix(path, ":generateAccessToken"):
+		return "iamcredentials"
+	case strings.HasPrefix(path, "/v2/") && (hasCollection(path, "queues") || hasCollection(path, "tasks")):
+		return "tasks"
+	case strings.HasPrefix(path, "/_mockgcp/workflows/callbacks/") ||
+		(strings.Contains(path, "/workflows/") && (strings.Contains(path, "/executions") || strings.Contains(path, "/stepEntries"))):
+		return "workflows"
+	case strings.HasSuffix(path, ":publishEvents") || strings.Contains(path, "/messageBuses/") || strings.Contains(path, "/channels/"):
+		return "eventarc"
+	case strings.Contains(path, "/publishers/") || strings.Contains(path, "/endpoints/openapi/"):
+		return "aiplatform"
+	case strings.Contains(path, "/templates/") && (strings.HasSuffix(path, ":sanitizeUserPrompt") || strings.HasSuffix(path, ":sanitizeModelResponse")):
+		return "modelarmor"
+	case hasCollection(path, "keyRings") || (hasCollection(path, "cryptoKeys") && !hasCollection(path, "secrets") && !hasCollection(path, "parameters")):
+		return "kms"
+	case hasCollection(path, "secrets"):
+		return "secretmanager"
+	case hasCollection(path, "parameters"):
+		return "parametermanager"
+	case strings.HasPrefix(path, "/v1/accounts:") || strings.Contains(path, "/accounts:"):
+		return "identitytoolkit"
+	case strings.HasPrefix(path, "/storage/"):
+		return "storage"
+	default:
+		return "unknown"
+	}
+}
+
+func withMiddleware(
+	audit *state.AuditStore,
+	faults *state.FaultStore,
+	stats *state.Stats,
+	next http.Handler,
+) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stats.TotalRequests.Add(1)
+		svc := ClassifyService(r.URL.Path)
+
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		defer func() {
+			audit.CaptureHTTPRequest(r, svc, rec.status)
+		}()
+
+		// Never inject faults on debug/health control paths so teardown & polling always succeed.
+		if svc != "debug" && svc != "health" {
+			if rule, matched := faults.Match(svc); matched {
+				stats.FaultsInjected.Add(1)
+				if rule.DelayMs > 0 {
+					select {
+					case <-time.After(time.Duration(rule.DelayMs) * time.Millisecond):
+					case <-r.Context().Done():
+						return
+					}
+				}
+				rec.Header().Set("Content-Type", "application/json; charset=utf-8")
+				rec.WriteHeader(rule.HTTPStatus)
+				_ = json.NewEncoder(rec).Encode(map[string]any{
+					"error": map[string]any{
+						"code":    rule.HTTPStatus,
+						"message": rule.Message,
+						"status":  rule.Code,
+					},
+				})
+				return
+			}
+		}
+
+		next.ServeHTTP(rec, r)
+	})
+}
