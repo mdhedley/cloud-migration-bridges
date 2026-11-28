@@ -259,6 +259,20 @@
       "gcpMapping": "Toggles GCS object temporaryHold boolean via UpdateObject to enforce or release S3 Object Lock Legal Hold."
     },
     {
+      "operation": "GetObjectLockConfiguration",
+      "subService": "S3",
+      "plane": "control_read",
+      "status": "discovery_only",
+      "gcpMapping": "Reads GCS bucket Object Retention configuration and renders S3 ObjectLockConfiguration XML."
+    },
+    {
+      "operation": "PutObjectLockConfiguration",
+      "subService": "S3",
+      "plane": "control_write",
+      "status": "dev_only",
+      "gcpMapping": "Updates GCS bucket Object Retention policy when AUTO_PROVISION_DEV=true; managed via Terraform in prod."
+    },
+    {
       "operation": "UploadBlob",
       "subService": "AzureBlob",
       "plane": "data",

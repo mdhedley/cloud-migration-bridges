@@ -1,0 +1,301 @@
+{
+  "$schema": "./schema.json",
+  "manifestVersion": "1.0.0",
+  "bridgeId": "azure-eventgrid-eventhubs",
+  "displayName": "Azure Event Grid & Azure Event Hubs to Eventarc, Pub/Sub & Managed Kafka Bridge",
+  "specPaths": [
+    "docs/specs/tier-1/06-azure-eventgrid.md",
+    "docs/specs/tier-1/08-azure-eventhubs.md"
+  ],
+  "terraformModules": [
+    "//terraform/modules/azure-eventgrid",
+    "//terraform/modules/azure-eventhubs"
+  ],
+  "tier": "tier-1",
+  "sourceCloud": "azure",
+  "sourceService": "Azure Event Grid & Azure Event Hubs",
+  "authModes": {
+    "defaultMode": "FEDERATED_PRINCIPAL",
+    "supportedModes": [
+      "FEDERATED_PRINCIPAL",
+      "VERIFIED_HMAC_MAPPING",
+      "WORKLOAD_PASSTHROUGH"
+    ],
+    "defaultAuditProfile": "mutations_and_denials",
+    "auditSchemaVersion": "bridge.audit.v1",
+    "callerVerificationMechanism": "Verifies Entra ID Bearer JWTs via JWKS + GCP Workforce/Workload Identity Federation in FEDERATED_PRINCIPAL, or aeg-sas-key / SharedAccessSignature HMAC-SHA256 via Secret Manager in VERIFIED_HMAC_MAPPING, stamping ce-actorsubject and bridge.audit.v1 logs."
+  },
+  "wireProtocols": [
+    {
+      "name": "Azure Event Grid HTTP REST (Custom Topics, Domains & Namespaces 2024-06-01 Pull Delivery)",
+      "sourceCloud": "azure",
+      "transport": "http-cloudevents",
+      "defaultSidecarPort": 8086,
+      "routingMatch": "POST /api/events (EventGridSchema/CloudEvents v1.0) and Namespaces 2024-06-01 /topics/{t}:publish, /topics/{t}/eventsubscriptions/{s}:{receive|acknowledge|release|reject|renewLock}",
+      "defaultAuthMode": "FEDERATED_PRINCIPAL"
+    },
+    {
+      "name": "Azure Event Hubs AMQP 1.0 over WebSockets (and optional TCP) & REST",
+      "sourceCloud": "azure",
+      "transport": "amqp-1.0-websockets",
+      "defaultSidecarPort": 8088,
+      "routingMatch": "WebSocket /$servicebus/websocket (Sec-WebSocket-Protocol: AMQPWSB10), optional AMQP 1.0 TCP AMQP_TCP_ADDR=127.0.0.1:5673, or POST /{eventHub}/messages",
+      "defaultAuthMode": "FEDERATED_PRINCIPAL"
+    }
+  ],
+  "envOverrides": [
+    {
+      "variable": "EVENTGRID_TOPIC_ENDPOINT",
+      "sourceCloud": "azure",
+      "sidecarDefaultValue": "http://127.0.0.1:8086/api/events",
+      "required": true,
+      "description": "Redirects EventGridPublisherClient (using DefaultAzureCredential Bearer JWT or Secret Manager-verified AzureKeyCredential)."
+    },
+    {
+      "variable": "AZURE_EVENTGRID_NAMESPACE_ENDPOINT",
+      "sourceCloud": "azure",
+      "sidecarDefaultValue": "http://127.0.0.1:8086",
+      "required": false,
+      "description": "Redirects Azure Event Grid Namespaces 2024-06-01 publisher and pull-delivery consumer clients (:publish, :receive, :acknowledge, :release, :reject, :renewLock)."
+    },
+    {
+      "variable": "EVENTHUB_FULLY_QUALIFIED_NAMESPACE",
+      "sourceCloud": "azure",
+      "sidecarDefaultValue": "127.0.0.1:8088",
+      "required": true,
+      "description": "Used with DefaultAzureCredential (AmqpWebSockets) to send verified Entra Bearer JWTs in FEDERATED_PRINCIPAL mode."
+    },
+    {
+      "variable": "EVENTHUB_CONNECTION_STRING",
+      "sourceCloud": "azure",
+      "sidecarDefaultValue": "Endpoint=sb://127.0.0.1:8088/;SharedAccessKeyName=ProducerPolicy;SharedAccessKey=<secret-manager-hmac-key>;",
+      "required": false,
+      "description": "SAS connection string verified via Secret Manager in VERIFIED_HMAC_MAPPING mode."
+    }
+  ],
+  "gcpTargets": {
+    "defaultDataMode": "BILINGUAL_NATIVE",
+    "strictEnvelopeOptIn": true,
+    "defaultTopology": "localhost_sidecar",
+    "supportedTopologies": [
+      "localhost_sidecar",
+      "vpc_internal_cloud_run"
+    ],
+    "defaultProfile": {
+      "profileId": "eventarc-pubsub",
+      "name": "Eventarc + Google Cloud Pub/Sub",
+      "gcpServices": [
+        "eventarc.googleapis.com",
+        "eventarcpublishing.googleapis.com",
+        "pubsub.googleapis.com"
+      ],
+      "whenToUse": "Default zero-ops CloudEvents routing (Event Grid Custom Topics, Domains & Namespaces Pull Delivery) and multi-subscriber telemetry streaming (Event Hubs Consumer Groups mapped 1:1 to Pub/Sub Subscriptions; replay uses a Terraform custom IAM role granting pubsub.subscriptions.seek).",
+      "leastPrivilegeIamRoles": [
+        "roles/eventarc.publisher",
+        "roles/pubsub.publisher",
+        "roles/pubsub.subscriber",
+        "roles/pubsub.viewer"
+      ],
+      "devAutoProvisionIamRoles": [
+        "roles/eventarc.admin",
+        "roles/pubsub.editor"
+      ]
+    },
+    "pluggableProfiles": [
+      {
+        "profileId": "managed-kafka-direct",
+        "name": "Google Cloud Managed Service for Apache Kafka (Zero-Proxy Kafka Surface Profile)",
+        "gcpServices": [
+          "managedkafka.googleapis.com"
+        ],
+        "whenToUse": "Event Hubs workloads already using the Event Hubs for Apache Kafka surface (port 9093) or requiring explicit numeric partition-offset commits.",
+        "leastPrivilegeIamRoles": [
+          "roles/managedkafka.client"
+        ],
+        "devAutoProvisionIamRoles": [
+          "roles/managedkafka.admin"
+        ]
+      }
+    ]
+  },
+  "sdkIdentifiers": {
+    "python": {
+      "packageNames": ["azure-eventgrid", "azure-eventhub", "azure-eventhub-checkpointstoreblob-aio"],
+      "astImportPatterns": ["azure.eventgrid", "azure.eventgrid.namespaces", "azure.eventhub", "azure.eventhub.aio"],
+      "clientInitSignatures": ["EventGridPublisherClient(", "EventGridConsumerClient(", "EventHubProducerClient.from_connection_string(", "EventHubConsumerClient.from_connection_string("],
+      "stage2WrapperPackage": "gcp-migration-bridges-azure-eventgrid & gcp-migration-bridges-azure-eventhubs",
+      "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.eventarc_publishing_v1.PublisherClient"
+    },
+    "typescript": {
+      "packageNames": ["@azure/eventgrid", "@azure/eventgrid-namespaces", "@azure/event-hubs", "@azure/eventhubs-checkpointstore-blob"],
+      "astImportPatterns": ["@azure/eventgrid", "@azure/eventgrid-namespaces", "@azure/event-hubs"],
+      "clientInitSignatures": ["new EventGridPublisherClient(", "new EventGridSenderClient(", "new EventGridReceiverClient(", "new EventHubProducerClient(", "new EventHubConsumerClient("],
+      "stage2WrapperPackage": "@gcp-migration-bridges/azure-eventgrid & @gcp-migration-bridges/azure-eventhubs",
+      "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
+    },
+    "java": {
+      "packageNames": ["com.azure:azure-messaging-eventgrid", "com.azure:azure-messaging-eventgrid-namespaces", "com.azure:azure-messaging-eventhubs", "com.azure:azure-messaging-eventhubs-checkpointstore-blob"],
+      "astImportPatterns": ["com.azure.messaging.eventgrid", "com.azure.messaging.eventgrid.namespaces", "com.azure.messaging.eventhubs"],
+      "clientInitSignatures": ["new EventGridPublisherClientBuilder()", "new EventGridSenderClientBuilder()", "new EventGridReceiverClientBuilder()", "new EventHubClientBuilder()"],
+      "stage2WrapperPackage": "dev.gcpbridges:azure-eventgrid & dev.gcpbridges:azure-eventhubs",
+      "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
+    },
+    "csharp": {
+      "packageNames": ["Azure.Messaging.EventGrid", "Azure.Messaging.EventGrid.Namespaces", "Azure.Messaging.EventHubs", "Azure.Messaging.EventHubs.Processor"],
+      "astImportPatterns": ["Azure.Messaging.EventGrid", "Azure.Messaging.EventGrid.Namespaces", "Azure.Messaging.EventHubs", "Azure.Messaging.EventHubs.Producer"],
+      "clientInitSignatures": ["new EventGridPublisherClient(", "new EventGridSenderClient(", "new EventGridReceiverClient(", "new EventHubProducerClient(", "new EventProcessorClient("],
+      "stage2WrapperPackage": "GcpMigrationBridges.Azure.EventGrid & GcpMigrationBridges.Azure.EventHubs",
+      "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
+    },
+    "go": {
+      "packageNames": ["github.com/Azure/azure-sdk-for-go/sdk/messaging/azeventgrid", "github.com/Azure/azure-sdk-for-go/sdk/messaging/eventgrid/aznamespaces", "github.com/Azure/azure-sdk-for-go/sdk/messaging/azeventhubs"],
+      "astImportPatterns": ["github.com/Azure/azure-sdk-for-go/sdk/messaging/azeventgrid", "github.com/Azure/azure-sdk-for-go/sdk/messaging/eventgrid/aznamespaces", "github.com/Azure/azure-sdk-for-go/sdk/messaging/azeventhubs"],
+      "clientInitSignatures": ["azeventgrid.NewClientWithSharedKeyCredential(", "aznamespaces.NewSenderClient(", "aznamespaces.NewReceiverClient(", "azeventhubs.NewProducerClientFromConnectionString(", "azeventhubs.NewConsumerClientFromConnectionString("],
+      "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/azeventgrid & github.com/mdhedley/gcp-migration-bridges/sdks/go/azeventhubs",
+      "nativeEscapeHatchType": "*pubsub.Client"
+    }
+  },
+  "operations": [
+    {
+      "operation": "SendEventsCloudEventSchema",
+      "subService": "EventGrid",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Native 1:1 CloudEvents v1.0 pass-through to Eventarc Advanced PublishEvents / Pub/Sub topic."
+    },
+    {
+      "operation": "SendEventsEventGridSchema",
+      "subService": "EventGrid",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Normalizes EventGridEvent (id, eventType -> type, subject, topic -> source, eventTime -> time, data) into CloudEvents v1.0 in BILINGUAL_NATIVE."
+    },
+    {
+      "operation": "PublishNamespaceEvents",
+      "subService": "EventGridNamespaces",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Event Grid Namespaces POST /topics/{topic}:publish forwarding CloudEvents v1.0 batches to Eventarc / Pub/Sub namespace topic."
+    },
+    {
+      "operation": "ReceiveCloudEvents",
+      "subService": "EventGridNamespaces",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Event Grid Namespaces :receive backed by Pub/Sub Pull returning CloudEvents and EgV1 lockTokens bound to ack_id."
+    },
+    {
+      "operation": "AcknowledgeCloudEvents",
+      "subService": "EventGridNamespaces",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Event Grid Namespaces :acknowledge calling Pub/Sub Acknowledge for each EgV1 lockToken and returning succeededLockTokens / failedLockTokens."
+    },
+    {
+      "operation": "ReleaseCloudEvents",
+      "subService": "EventGridNamespaces",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Event Grid Namespaces :release calling Pub/Sub ModifyAckDeadline (0s or releaseDelayInSeconds) to requeue CloudEvents."
+    },
+    {
+      "operation": "RejectCloudEvents",
+      "subService": "EventGridNamespaces",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Event Grid Namespaces :reject publishing rejected CloudEvents to the subscription dead-letter topic and acknowledging the primary subscription."
+    },
+    {
+      "operation": "RenewCloudEventLocks",
+      "subService": "EventGridNamespaces",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Event Grid Namespaces :renewLock calling Pub/Sub ModifyAckDeadline to extend lock expiry for active EgV1 lockTokens."
+    },
+    {
+      "operation": "SendEventBatch",
+      "subService": "EventHubs",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Pub/Sub batched Publish (PartitionKey / PartitionId mapped to ordering_key) or Managed Kafka batch produce."
+    },
+    {
+      "operation": "ReadEvents",
+      "subService": "EventHubs",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Streams messages from consumer-group-specific Pub/Sub subscription ({hub}--cg--{consumerGroup}) or Managed Kafka consumer group."
+    },
+    {
+      "operation": "UpdateCheckpoint",
+      "subService": "EventHubs",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Translates BlobCheckpointStore ownership/offset writes via azure-blob-storage GCS bridge AND commits Pub/Sub Acknowledge!"
+    },
+    {
+      "operation": "GetEventHubProperties",
+      "subService": "EventHubs",
+      "plane": "control_read",
+      "status": "discovery_only",
+      "gcpMapping": "Returns EventHub name, CreatedOn timestamp, and configured PartitionIds (e.g. ['0','1','2','3'])."
+    },
+    {
+      "operation": "GetPartitionProperties",
+      "subService": "EventHubs",
+      "plane": "control_read",
+      "status": "discovery_only",
+      "gcpMapping": "Returns partition sequence watermarks (or real Kafka watermarks on managed-kafka-direct profile)."
+    },
+    {
+      "operation": "CreateEventSubscription",
+      "subService": "EventGrid",
+      "plane": "control_write",
+      "status": "dev_only",
+      "gcpMapping": "Provisioned declaratively as google_eventarc_trigger / google_eventarc_enrollment in Terraform."
+    },
+    {
+      "operation": "EventHubsCaptureAvroParquet",
+      "subService": "EventHubs",
+      "plane": "control_write",
+      "status": "unsupported",
+      "gcpMapping": "Replace Event Hubs Capture DDL with native Pub/Sub Cloud Storage Subscriptions (writes Avro/Text batches directly to GCS with zero compute!)."
+    }
+  ],
+  "knownLimitations": [
+    {
+      "id": "AEG-LIM-01",
+      "severity": "low",
+      "summary": "EventGrid Subscription Webhook ValidationHandshake (`Microsoft.EventGrid.SubscriptionValidationEvent`) is replaced by Google OIDC Invoker auth.",
+      "detail": "Azure Event Grid sends a synchronous validationCode echo handshake when registering webhook URLs, whereas Eventarc authenticates push deliveries cryptographically using IAM OIDC JWTs.",
+      "mitigation": "azure-functions-shim and Eventarc Terraform modules handle OIDC verification automatically without public unauthenticated validation endpoints.",
+      "resolvedByStrictEnvelope": false
+    },
+    {
+      "id": "AEG-LIM-02",
+      "severity": "medium",
+      "summary": "Explicit PartitionId pin (`SendBatchOptions.PartitionId = \"2\"`) vs PartitionKey hashing on Pub/Sub.",
+      "detail": "Pub/Sub routes ordered streams via string ordering_key ('partition-2') rather than fixed physical shard slots unless Managed Kafka is used.",
+      "mitigation": "Bridge maps explicit PartitionId to ordering_key='__part_2' or select 'managed-kafka-direct' for physical partition affinity.",
+      "resolvedByStrictEnvelope": false
+    }
+  ],
+  "scalingAlerts": [
+    {
+      "id": "AEG-SCALE-01",
+      "severity": "warning",
+      "title": "EventProcessorClient BlobCheckpointStore Chatter on GCS",
+      "gcpLimitOrQuota": "Google Cloud Storage enforces a 1 mutation/second rate limit per single identical object name.",
+      "triggerPattern": "EventProcessorClient calling UpdateCheckpointAsync() on every single event (100x/sec) to the same blob path '{container}/ownership/{partitionId}'.",
+      "recommendation": "Checkpoint per batch or every 5 seconds (Azure's own best practice), or use the Stage 2 SDK which maps checkpoints directly to Pub/Sub ACKs with zero GCS writes!"
+    },
+    {
+      "id": "AEG-SCALE-02",
+      "severity": "info",
+      "title": "Dynamic Consumer Group Provisioning",
+      "gcpLimitOrQuota": "In Pub/Sub, each independent Consumer Group requires its own Pub/Sub Subscription resource so message delivery is fanned out independently.",
+      "triggerPattern": "Adding a new ConsumerGroup string in application code without declaring it in Terraform.",
+      "recommendation": "Declare all consumer_groups in //terraform/modules/azure-eventhubs (default ['$Default'] is always created automatically)."
+    }
+  ]
+}

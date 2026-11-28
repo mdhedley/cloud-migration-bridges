@@ -1,0 +1,346 @@
+{
+  "$schema": "./schema.json",
+  "manifestVersion": "1.0.0",
+  "bridgeId": "aws-dynamodb",
+  "displayName": "Amazon DynamoDB & DynamoDB Streams to Google Cloud Bridge",
+  "specPaths": [
+    "docs/specs/tier-1/01-aws-dynamodb.md"
+  ],
+  "terraformModules": [
+    "//terraform/modules/aws-dynamodb"
+  ],
+  "tier": "tier-1",
+  "sourceCloud": "aws",
+  "sourceService": "Amazon DynamoDB & DynamoDB Streams",
+  "authModes": {
+    "defaultMode": "FEDERATED_PRINCIPAL",
+    "supportedModes": [
+      "FEDERATED_PRINCIPAL",
+      "VERIFIED_HMAC_MAPPING",
+      "WORKLOAD_PASSTHROUGH"
+    ],
+    "defaultAuditProfile": "mutations_and_denials",
+    "auditSchemaVersion": "bridge.audit.v1",
+    "callerVerificationMechanism": "Built-in STS Identity Broker (AssumeRoleWithWebIdentity / AssumeRole) mints ASIA... + KMS AEAD-sealed SessionToken and cryptographically verifies SigV4 AWS4-HMAC-SHA256 (plus X-Bridge-Actor-Token OIDC JWT verification for shared pools), attributing principalSubject, X-Goog-Request-Reason, Spanner RequestTag, and locked bridge.audit.v1 records."
+  },
+  "wireProtocols": [
+    {
+      "name": "DynamoDB JSON-RPC 1.0 & Smithy rpc-v2-cbor",
+      "sourceCloud": "aws",
+      "transport": "http-json-rpc",
+      "defaultSidecarPort": 8081,
+      "routingMatch": "X-Amz-Target: DynamoDB_20120810.* or /service/DynamoDB_20120810/operation/* (Smithy rpc-v2-cbor) with IEEE x-amz-crc32",
+      "defaultAuthMode": "FEDERATED_PRINCIPAL"
+    },
+    {
+      "name": "DynamoDB Streams JSON-RPC 1.0",
+      "sourceCloud": "aws",
+      "transport": "http-json-rpc",
+      "defaultSidecarPort": 8081,
+      "routingMatch": "X-Amz-Target: DynamoDBStreams_20120810.*",
+      "defaultAuthMode": "FEDERATED_PRINCIPAL"
+    }
+  ],
+  "envOverrides": [
+    {
+      "variable": "AWS_ENDPOINT_URL_DYNAMODB",
+      "sourceCloud": "aws",
+      "sidecarDefaultValue": "http://127.0.0.1:8081",
+      "required": true,
+      "description": "Service-scoped endpoint override supported natively by boto3 >=1.28, AWS SDK JS v3, Java v2, .NET v3.7+, and Go v2."
+    },
+    {
+      "variable": "AWS_ENDPOINT_URL_DYNAMODB_STREAMS",
+      "sourceCloud": "aws",
+      "sidecarDefaultValue": "http://127.0.0.1:8081",
+      "required": false,
+      "description": "Redirects DynamoDB Streams (DescribeStream, GetShardIterator, GetRecords) calls to the Go bridge (official AWS SDK service-specific endpoint env var derived from Smithy serviceId 'DynamoDB Streams')."
+    },
+    {
+      "variable": "AWS_ENDPOINT_URL_STS",
+      "sourceCloud": "aws",
+      "sidecarDefaultValue": "http://127.0.0.1:8081",
+      "required": false,
+      "description": "Points AssumeRoleWithWebIdentity / AssumeRole at the built-in bridge STS broker to mint SigV4-verified user/role sessions in FEDERATED_PRINCIPAL mode."
+    },
+    {
+      "variable": "AWS_ENDPOINT_URL",
+      "sourceCloud": "aws",
+      "sidecarDefaultValue": "http://127.0.0.1:8081",
+      "required": false,
+      "description": "Global fallback endpoint override when routing through a unified multiplexer sidecar."
+    }
+  ],
+  "gcpTargets": {
+    "defaultDataMode": "BILINGUAL_NATIVE",
+    "strictEnvelopeOptIn": true,
+    "defaultTopology": "localhost_sidecar",
+    "supportedTopologies": [
+      "localhost_sidecar",
+      "vpc_internal_cloud_run"
+    ],
+    "defaultProfile": {
+      "profileId": "firestore-native",
+      "name": "Cloud Firestore (Native / Enterprise Edition)",
+      "gcpServices": [
+        "firestore.googleapis.com",
+        "eventarc.googleapis.com"
+      ],
+      "whenToUse": "Default zero-ops serverless document store for general OLTP, composite key queries, secondary indexes, TTL, and ACID transactions up to 500 documents.",
+      "leastPrivilegeIamRoles": [
+        "roles/datastore.user"
+      ],
+      "devAutoProvisionIamRoles": [
+        "roles/datastore.indexAdmin",
+        "roles/datastore.owner"
+      ]
+    },
+    "pluggableProfiles": [
+      {
+        "profileId": "cloud-spanner",
+        "name": "Google Cloud Spanner (Global Strong Consistency Profile)",
+        "gcpServices": [
+          "spanner.googleapis.com"
+        ],
+        "whenToUse": "Workloads requiring >10,000 writes/sec to hot partition ranges, strongly consistent global secondary indexes (GSIs), items >1 MiB, or Change Streams at massive scale.",
+        "leastPrivilegeIamRoles": [
+          "roles/spanner.databaseUser"
+        ],
+        "devAutoProvisionIamRoles": [
+          "roles/spanner.databaseAdmin"
+        ]
+      },
+      {
+        "profileId": "cloud-bigtable",
+        "name": "Google Cloud Bigtable (Sub-5ms Ultra-High Throughput KV Profile)",
+        "gcpServices": [
+          "bigtable.googleapis.com"
+        ],
+        "whenToUse": "Pure key-value and single-partition range-scan workloads exceeding 100,000 QPS that do not require multi-row ACID transactions or secondary index projections.",
+        "leastPrivilegeIamRoles": [
+          "roles/bigtable.user"
+        ],
+        "devAutoProvisionIamRoles": [
+          "roles/bigtable.admin"
+        ]
+      }
+    ]
+  },
+  "sdkIdentifiers": {
+    "python": {
+      "packageNames": ["boto3", "botocore", "aioboto3", "pynamodb"],
+      "astImportPatterns": ["boto3", "aioboto3", "pynamodb.models", "boto3.dynamodb.conditions"],
+      "clientInitSignatures": ["boto3.client('dynamodb')", "boto3.resource('dynamodb')", "session.client('dynamodb')"],
+      "stage2WrapperPackage": "gcp-migration-bridges-aws-dynamodb",
+      "nativeEscapeHatchType": "google.cloud.firestore_v1.Client"
+    },
+    "typescript": {
+      "packageNames": ["@aws-sdk/client-dynamodb", "@aws-sdk/lib-dynamodb", "aws-sdk", "dynamoose"],
+      "astImportPatterns": ["@aws-sdk/client-dynamodb", "@aws-sdk/lib-dynamodb", "aws-sdk/clients/dynamodb"],
+      "clientInitSignatures": ["new DynamoDBClient(", "DynamoDBDocumentClient.from(", "new AWS.DynamoDB("],
+      "stage2WrapperPackage": "@gcp-migration-bridges/aws-dynamodb",
+      "nativeEscapeHatchType": "@google-cloud/firestore.Firestore"
+    },
+    "java": {
+      "packageNames": ["software.amazon.awssdk:dynamodb", "software.amazon.awssdk:dynamodb-enhanced", "com.amazonaws:aws-java-sdk-dynamodb"],
+      "astImportPatterns": ["software.amazon.awssdk.services.dynamodb", "software.amazon.awssdk.enhanced.dynamodb", "com.amazonaws.services.dynamodbv2"],
+      "clientInitSignatures": ["DynamoDbClient.builder()", "DynamoDbAsyncClient.builder()", "DynamoDbEnhancedClient.builder()"],
+      "stage2WrapperPackage": "dev.gcpbridges:aws-dynamodb",
+      "nativeEscapeHatchType": "com.google.cloud.firestore.Firestore"
+    },
+    "csharp": {
+      "packageNames": ["AWSSDK.DynamoDBv2"],
+      "astImportPatterns": ["Amazon.DynamoDBv2", "Amazon.DynamoDBv2.DataModel", "Amazon.DynamoDBv2.DocumentModel"],
+      "clientInitSignatures": ["new AmazonDynamoDBClient(", "new DynamoDBContext("],
+      "stage2WrapperPackage": "GcpMigrationBridges.Aws.DynamoDb",
+      "nativeEscapeHatchType": "Google.Cloud.Firestore.FirestoreDb"
+    },
+    "go": {
+      "packageNames": ["github.com/aws/aws-sdk-go-v2/service/dynamodb", "github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue", "github.com/aws/aws-sdk-go/service/dynamodb"],
+      "astImportPatterns": ["github.com/aws/aws-sdk-go-v2/service/dynamodb", "github.com/aws/aws-sdk-go-v2/service/dynamodbstreams"],
+      "clientInitSignatures": ["dynamodb.NewFromConfig(", "dynamodb.New("],
+      "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/awsdynamodb",
+      "nativeEscapeHatchType": "*firestore.Client"
+    }
+  },
+  "operations": [
+    {
+      "operation": "GetItem",
+      "subService": "DynamoDB",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Firestore GetDocument (projects/{p}/databases/{db}/documents/{table}/{encodedPkSk}) with ProjectionExpression field mask."
+    },
+    {
+      "operation": "PutItem",
+      "subService": "DynamoDB",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Firestore Commit / RunTransaction evaluating ConditionExpression AST (attribute_not_exists, =, <, begins_with) and ReturnValues (ALL_OLD)."
+    },
+    {
+      "operation": "UpdateItem",
+      "subService": "DynamoDB",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Firestore RunTransaction or atomic FieldTransform (increment, append_missing_elements, remove_all_from_array) for SET, ADD, REMOVE, DELETE clauses."
+    },
+    {
+      "operation": "DeleteItem",
+      "subService": "DynamoDB",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Firestore Delete / transactional conditional delete returning ALL_OLD when requested."
+    },
+    {
+      "operation": "Query",
+      "subService": "DynamoDB",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Firestore RunQuery translating KeyConditionExpression (=, <, <=, >, >=, BETWEEN, begins_with), FilterExpression, ScanIndexForward, and ExclusiveStartKey cursors."
+    },
+    {
+      "operation": "Scan",
+      "subService": "DynamoDB",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Firestore collection RunQuery with deterministic __name__ range partitioning for Parallel Scan (Segment / TotalSegments)."
+    },
+    {
+      "operation": "BatchGetItem",
+      "subService": "DynamoDB",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Firestore BatchGetDocuments streaming RPC (up to 100 keys per request, empty UnprocessedKeys on full completion)."
+    },
+    {
+      "operation": "BatchWriteItem",
+      "subService": "DynamoDB",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Firestore BatchWrite non-transactional atomic per-document writes (up to 25 PutRequest/DeleteRequest items)."
+    },
+    {
+      "operation": "TransactWriteItems",
+      "subService": "DynamoDB",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Firestore RunTransaction executing ConditionCheck, Put, Update, and Delete atomically; maps contention/condition failures to TransactionCanceledException with CancellationReasons[]."
+    },
+    {
+      "operation": "TransactGetItems",
+      "subService": "DynamoDB",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Firestore ReadOnly RunTransaction + BatchGetDocuments snapshot read."
+    },
+    {
+      "operation": "ExecuteStatement",
+      "subService": "DynamoDB",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "PartiQL SELECT/INSERT/UPDATE/DELETE AST parser compiled to Firestore RunQuery / RunTransaction."
+    },
+    {
+      "operation": "DescribeTable",
+      "subService": "DynamoDB",
+      "plane": "control_read",
+      "status": "discovery_only",
+      "gcpMapping": "Reads bridge table schema registry (Terraform config map or _bridge_schema collection) returning TableStatus=ACTIVE, KeySchema, and GSI definitions."
+    },
+    {
+      "operation": "ListTables",
+      "subService": "DynamoDB",
+      "plane": "control_read",
+      "status": "discovery_only",
+      "gcpMapping": "Firestore ListCollectionIds filtered to registered application tables."
+    },
+    {
+      "operation": "GetRecords",
+      "subService": "DynamoDBStreams",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Spanner Change Streams or Firestore Eventarc -> Pub/Sub ordered change topic consumer."
+    },
+    {
+      "operation": "CreateTable",
+      "subService": "DynamoDB",
+      "plane": "control_write",
+      "status": "dev_only",
+      "gcpMapping": "Registers key schema in _bridge_schema and creates composite indexes when AUTO_PROVISION_DEV=true; rejected in prod (provision via Terraform)."
+    },
+    {
+      "operation": "DeleteTable",
+      "subService": "DynamoDB",
+      "plane": "control_write",
+      "status": "dev_only",
+      "gcpMapping": "Deletes documents and schema entry only when AUTO_PROVISION_DEV=true."
+    },
+    {
+      "operation": "CreateGlobalTable",
+      "subService": "DynamoDB",
+      "plane": "control_write",
+      "status": "unsupported",
+      "gcpMapping": "Multi-region replication (nam5 / eur3 Firestore or multi-region Spanner) is configured declaratively in Terraform."
+    },
+    {
+      "operation": "ExportTableToPointInTime",
+      "subService": "DynamoDB",
+      "plane": "control_write",
+      "status": "unsupported",
+      "gcpMapping": "Use native Firestore PITR / Managed Export to GCS or BigQuery Firestore Export extension."
+    }
+  ],
+  "knownLimitations": [
+    {
+      "id": "DDB-LIM-01",
+      "severity": "medium",
+      "summary": "Numeric precision difference between DynamoDB Number (38 digits) and Firestore int64/float64 in BILINGUAL_NATIVE mode.",
+      "detail": "DynamoDB stores numbers as exact variable-precision decimals up to 38 significant digits. In BILINGUAL_NATIVE mode, integers fitting signed 64-bit map to native int64 and decimals map to IEEE-754 float64 (or Decimal128 on Enterprise/Spanner); >19-digit arbitrary decimals lose precision if cast to float64.",
+      "mitigation": "Numbers exceeding int64/exact float64 representation are automatically stored as lexicographically sortable strings or enable STRICT_ENVELOPE / Spanner NUMERIC.",
+      "resolvedByStrictEnvelope": true
+    },
+    {
+      "id": "DDB-LIM-02",
+      "severity": "low",
+      "summary": "Number Set (NS), String Set (SS), and Binary Set (BS) vs Native Arrays in BILINGUAL_NATIVE.",
+      "detail": "Firestore represents sets as deduplicated ArrayValues in BILINGUAL_NATIVE mode, meaning an empty set vs empty list is indistinguishable to Stage 1 readers without type hints.",
+      "mitigation": "Bridge enforces set deduplication on ADD/DELETE mutations; enable STRICT_ENVELOPE if empty-set type tags must round-trip distinctly from lists.",
+      "resolvedByStrictEnvelope": true
+    },
+    {
+      "id": "DDB-LIM-03",
+      "severity": "medium",
+      "summary": "Composite GSI indexes must exist prior to executing multi-attribute Query calls.",
+      "detail": "Firestore requires composite indexes for multi-field equality + inequality/sort queries, whereas DynamoDB creates GSIs asynchronously via table DDL.",
+      "mitigation": "Declare all GSIs and LSIs in //terraform/modules/aws-dynamodb so google_firestore_index resources build during deployment.",
+      "resolvedByStrictEnvelope": false
+    }
+  ],
+  "scalingAlerts": [
+    {
+      "id": "DDB-SCALE-01",
+      "severity": "critical",
+      "title": "Single-Document Sustained Write Contention (>1 write/sec per identical PK+SK)",
+      "gcpLimitOrQuota": "Cloud Firestore sustains ~1 write/second to a single document before transaction contention latency increases.",
+      "triggerPattern": "Hot counter items updated via UpdateItem ADD dozens of times per second on the exact same key.",
+      "recommendation": "Use distributed counter sharding, or select the pluggable 'cloud-spanner' or 'cloud-bigtable' profile for high-frequency single-key mutations."
+    },
+    {
+      "id": "DDB-SCALE-02",
+      "severity": "warning",
+      "title": "Sequential Monotonic Key Hotspot (500/50/5 Rule)",
+      "gcpLimitOrQuota": "Firestore tablet splits ramp from 500 ops/sec on sequential lexicographical keys (e.g., ISO timestamps as Partition Keys).",
+      "triggerPattern": "High-ingest PutItem streams using unprefixed timestamps or sequential auto-increment IDs as Partition Key.",
+      "recommendation": "Enable the bridge's built-in deterministic hash-prefix key mapping or select the 'cloud-spanner' profile."
+    },
+    {
+      "id": "DDB-SCALE-03",
+      "severity": "info",
+      "title": "Item Size Headroom (400 KiB DynamoDB vs 1 MiB Firestore)",
+      "gcpLimitOrQuota": "Firestore max document size is 1 MiB (1,048,576 bytes) vs DynamoDB's 400 KiB limit.",
+      "triggerPattern": "All valid DynamoDB items fit comfortably in BILINGUAL_NATIVE; deeply nested STRICT_ENVELOPE type wrappers add ~18% byte overhead.",
+      "recommendation": "Keep default BILINGUAL_NATIVE mode enabled to retain >2.5x item size headroom."
+    }
+  ]
+}
