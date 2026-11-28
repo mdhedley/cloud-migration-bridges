@@ -89,7 +89,29 @@ flowchart LR
 
 ---
 
-## 3. Open-Source Launch & Ecosystem Strategy
+## 3. Cross-Wave Track: Platform Drift & Real-World Resilience Hardening
+
+Wire-protocol migration bridges typically fail either from **upstream drift / maintenance-surface explosion** or from **real-world production brittleness** (framework quirks, silent semantic mismatches, and Day-2 operational friction). The following workstreams are integrated across Waves 2–4 and serve as explicit `v1.0.0` GA exit criteria:
+
+### 3.1 Anti-Drift & Bounded Maintenance Surface
+- **Azure Spec-Lock & Expanded Live Probes (Wave 2–3):** Extend `conformance/scripts/check_upstream_api_drift.py` beyond AWS `botocore` to track `Azure/azure-rest-api-specs` (TypeSpec/OpenAPI) for Cosmos DB, Service Bus, Event Grid, Event Hubs, Key Vault, and App Config, and expand `record_golden_vectors.py` live probes beyond Azure Storage.
+- **Weekly Polyglot "Latest-SDK" Wire Canary (Wave 2–3):** Run a `$0`-cost weekly CI matrix using *unpinned* `latest` AWS/Azure SDKs across Go, Java, TypeScript/Node.js, C#/.NET, and Python against local Stage 1 bridges to catch independent SDK wire changes (`rpc-v2-cbor`, default CRC32 checksums, `aws-chunked` trailers, retry headers) the week they ship.
+- **Data-Plane 80/20 Freeze & Category 0 Retirement Policy (Ongoing):** Freeze bridge scope to the stable core data-plane subset; mark newly added control-plane/niche APIs as `unsupported` in `manifests/*.manifest.json` rather than chasing 100% control-plane parity. Establish a formal Category 0 graduation path to deprecate/retire bridges as GCP ships native wire compatibility.
+- **Stage 2 SDK Maintenance Sustainability (Wave 2–3 Review):** Before completing all 15 bridges × 5 languages (75 SDK packages), evaluate manifest-driven code generation for Stage 2 wrappers or scoping full 5-language Stage 2 parity to the highest-gravity services while steering lower-gravity bridges directly from Stage 1 → Stage 3 native GCP.
+
+### 3.2 Real-World Fidelity, Operability & Exit-Ramp Enforcement
+- **ORM/Framework Cohort Gate (Wave 3–4):** Require Layer 3 Cohort (`conformance/cohort/cohort-catalog.json`) validation against real frameworks/ORMs (`Spring Cloud AWS`, `DynamoDBMapper`, `PynamoDB`, `ElectroDB`, `EF Core Cosmos`, `MassTransit`, `NServiceBus`, `Celery`, `KCL`) as a hard Beta/GA gate per bridge—not just synthetic SDK CRUD tests.
+- **Strict Semantic Fidelity by Default (Wave 3–4):** Audit all bridges to fail loudly with structured errors when requested semantics cannot be faithfully preserved (e.g., strong consistency on eventually consistent profiles, unsupported query functions, partial batch atomicity), requiring explicit opt-in downgrade flags (`BRIDGE_ALLOW_RELAXED_SEMANTICS`).
+- **Traffic Record/Replay & Runtime Discovery Mode (Wave 4):** Add a passive/observe mode to Stage 1 bridges (and sanitized staging wire-trace record/replay) so teams can validate real production payloads pre-cutover and feed dynamic runtime operations/expressions back into `bridge-compass` readiness reports.
+- **Day-2 Lifecycle, Diagnostics & Pre-Flight Checks (Wave 4):**
+  - Embed GKE native sidecar startup ordering, Cloud Run startup probes, and graceful `preStop` drain delays into `terraform/modules/_shared` to prevent boot races and dropped in-flight acks.
+  - Emit `X-Bridge-Error-Origin` (`gcp-iam`, `gcp-quota`, `bridge-unsupported`, `bridge-translation`) and structured error-origin logs on all non-2xx responses.
+  - Ship `bridge-compass doctor` to verify WIF federation, IAM bindings, KMS access, and backing resource connectivity in one pre-cutover check.
+- **Exit-Ramp Graduation Telemetry (Wave 4):** Export per-service/operation legacy call burn-down metrics from Stage 1 bridges and integrate them into `bridge-compass plan-evolution` to rank services by lowest effort to graduate to Stage 3 native GCP.
+
+---
+
+## 4. Open-Source Launch & Ecosystem Strategy
 
 | Dimension | Decision & Rationale |
 |---|---|
