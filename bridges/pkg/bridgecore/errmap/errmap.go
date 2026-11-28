@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -228,14 +229,49 @@ func FromGRPCStatus(st *status.Status) *DomainError {
 	return de
 }
 
-func normalizeDomainError(err error) *DomainError {
+// NormalizeDomainError converts err into a *DomainError with its wire Message sanitized.
+func NormalizeDomainError(err error) *DomainError {
 	if de := FromError(err); de != nil {
-		return de
+		cp := *de
+		cp.Message = SanitizeWireMessage(cp.Message)
+		return &cp
 	}
 	return &DomainError{
 		Kind:    KindInternal,
 		Message: "internal error",
 	}
+}
+
+func normalizeDomainError(err error) *DomainError {
+	return NormalizeDomainError(err)
+}
+
+// SanitizeWireMessage strips Go stack traces ("goroutine ...") and raw gRPC
+// status wrappers ("rpc error: code =") from wire-facing error messages.
+func SanitizeWireMessage(msg string) string {
+	if msg == "" {
+		return ""
+	}
+	if idx := strings.Index(msg, "goroutine "); idx >= 0 {
+		msg = strings.TrimSpace(msg[:idx])
+		if msg == "" {
+			return "internal backend error"
+		}
+	}
+	if strings.Contains(msg, "rpc error: code =") {
+		if descIdx := strings.Index(msg, "desc = "); descIdx >= 0 {
+			cleaned := strings.TrimSpace(msg[descIdx+len("desc = "):])
+			if cleaned != "" && !strings.Contains(cleaned, "rpc error: code =") {
+				return cleaned
+			}
+		}
+		return "backend service unavailable"
+	}
+	return msg
+}
+
+func sanitizeWireMessage(msg string) string {
+	return SanitizeWireMessage(msg)
 }
 
 func applyExtraHeaders(h http.Header, extra map[string]string) {

@@ -1,0 +1,254 @@
+# =============================================================================
+# Canonical 18 Inputs (Matching ../_shared/variables.tf)
+# =============================================================================
+
+variable "project_id" {
+  description = "Target GCP Project ID hosting backing resources, audit sinks, IAM bindings, and optional internal Cloud Run services."
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{1,28}[a-z0-9]$", var.project_id))
+    error_message = "project_id must be a non-empty lowercase GCP project ID matching ^[a-z][a-z0-9-]{1,28}[a-z0-9]$."
+  }
+}
+
+variable "region" {
+  description = "Primary GCP region (for example, us-central1) for regional Cloud Run services and backing resources."
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[a-z]+-[a-z0-9]+[0-9]$", var.region))
+    error_message = "region must be a valid GCP region identifier (for example, us-central1 or europe-west4)."
+  }
+}
+
+variable "name_prefix" {
+  description = "Naming prefix applied to managed resources for multi-environment isolation."
+  type        = string
+  default     = "bridge"
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[a-z]([a-z0-9-]{0,29}[a-z0-9])?$", var.name_prefix))
+    error_message = "name_prefix must start with a lowercase letter, end with a lowercase letter or digit, and contain only lowercase letters, digits, and hyphens (max 31 chars)."
+  }
+}
+
+variable "deployment_topology" {
+  description = "Bridge deployment topology: sidecar_spec, cloud_run_internal, or resources_only."
+  type        = string
+  default     = "sidecar_spec"
+  nullable    = false
+
+  validation {
+    condition     = contains(["sidecar_spec", "cloud_run_internal", "resources_only"], var.deployment_topology)
+    error_message = "deployment_topology must be one of: \"sidecar_spec\", \"cloud_run_internal\", \"resources_only\"."
+  }
+}
+
+variable "auth_mode" {
+  description = "3-mode cryptographic caller identity: FEDERATED_PRINCIPAL, VERIFIED_HMAC_MAPPING, or WORKLOAD_PASSTHROUGH."
+  type        = string
+  default     = "FEDERATED_PRINCIPAL"
+  nullable    = false
+
+  validation {
+    condition     = contains(["FEDERATED_PRINCIPAL", "VERIFIED_HMAC_MAPPING", "WORKLOAD_PASSTHROUGH"], var.auth_mode)
+    error_message = "auth_mode must be one of: \"FEDERATED_PRINCIPAL\", \"VERIFIED_HMAC_MAPPING\", \"WORKLOAD_PASSTHROUGH\"."
+  }
+
+  validation {
+    condition     = !(var.deployment_topology == "cloud_run_internal" && var.auth_mode == "WORKLOAD_PASSTHROUGH")
+    error_message = "auth_mode \"WORKLOAD_PASSTHROUGH\" is strictly forbidden with deployment_topology \"cloud_run_internal\"."
+  }
+}
+
+variable "workforce_identity_pool_id" {
+  description = "Optional GCP Workforce Identity Pool ID for FEDERATED_PRINCIPAL RFC 8693 token exchange."
+  type        = string
+  default     = null
+}
+
+variable "oidc_jwks_uri" {
+  description = "Optional upstream IdP HTTPS OIDC JWKS URI."
+  type        = string
+  default     = null
+}
+
+variable "oidc_issuer" {
+  description = "Optional expected HTTPS OIDC issuer URL."
+  type        = string
+  default     = null
+}
+
+variable "sts_session_kms_key_id" {
+  description = "Optional Cloud KMS CryptoKey resource ID used to AEAD-seal stateless AWS STS X-Amz-Security-Token envelopes."
+  type        = string
+  default     = null
+}
+
+variable "audit_profile" {
+  description = "Cloud Audit Logs & Layer 4 profile: mutations_and_denials, compliance_strict, or minimal."
+  type        = string
+  default     = "mutations_and_denials"
+  nullable    = false
+
+  validation {
+    condition     = contains(["mutations_and_denials", "compliance_strict", "minimal"], var.audit_profile)
+    error_message = "audit_profile must be one of: \"mutations_and_denials\", \"compliance_strict\", \"minimal\"."
+  }
+}
+
+variable "immutable_audit_retention_days" {
+  description = "Retention period in days (1-3650) for the Cloud Logging audit bucket."
+  type        = number
+  default     = 365
+  nullable    = false
+}
+
+variable "backend_profile" {
+  description = "Target GCP NoSQL profile: firestore-native (default), cloud-spanner, or cloud-bigtable."
+  type        = string
+  default     = "firestore-native"
+  nullable    = false
+
+  validation {
+    condition     = contains(["firestore-native", "cloud-spanner", "cloud-bigtable"], var.backend_profile)
+    error_message = "backend_profile must be one of: \"firestore-native\", \"cloud-spanner\", \"cloud-bigtable\"."
+  }
+}
+
+variable "schema_mode" {
+  description = "Data representation mode: BILINGUAL_NATIVE (default) or STRICT_ENVELOPE."
+  type        = string
+  default     = "BILINGUAL_NATIVE"
+  nullable    = false
+
+  validation {
+    condition     = contains(["BILINGUAL_NATIVE", "STRICT_ENVELOPE"], var.schema_mode)
+    error_message = "schema_mode must be one of: \"BILINGUAL_NATIVE\", \"STRICT_ENVELOPE\"."
+  }
+}
+
+variable "auto_provision_dev" {
+  description = "Enables AUTO_PROVISION_DEV=true for ephemeral dev/emulator environments. Must remain false in production."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "workload_sa_email" {
+  description = "Optional existing workload GCP Service Account email granted least-privilege database IAM."
+  type        = string
+  default     = null
+}
+
+variable "bridge_image_tag" {
+  description = "Pinned immutable OCI image tag or sha256 digest (floating 'latest' rejected)."
+  type        = string
+  default     = "v0.1.0"
+  nullable    = false
+}
+
+variable "vpc_network_id" {
+  description = "VPC network resource ID required when deployment_topology == \"cloud_run_internal\"."
+  type        = string
+  default     = null
+}
+
+variable "labels" {
+  description = "User GCP resource labels applied to all managed resources."
+  type        = map(string)
+  default     = {}
+  nullable    = false
+}
+
+# =============================================================================
+# DynamoDB-Specific Backing & Schema Inputs
+# =============================================================================
+
+variable "tables" {
+  description = "Declarative DynamoDB table definitions provisioned into backing collections/indexes/tables and wired to BRIDGE_DDB_TABLES_JSON."
+  type = list(object({
+    name           = string
+    hash_key       = string
+    hash_key_type  = optional(string, "S")
+    range_key      = optional(string)
+    range_key_type = optional(string, "S")
+    ttl_attribute  = optional(string)
+    stream_enabled = optional(bool, false)
+    global_secondary_indexes = optional(list(object({
+      name            = string
+      hash_key        = string
+      hash_key_type   = optional(string, "S")
+      range_key       = optional(string)
+      range_key_type  = optional(string, "S")
+      projection_type = optional(string, "ALL")
+    })), [])
+  }))
+  default  = []
+  nullable = false
+}
+
+variable "firestore_database_id" {
+  description = "Target Cloud Firestore Enterprise database ID when backend_profile == \"firestore-native\"."
+  type        = string
+  default     = "(default)"
+  nullable    = false
+}
+
+variable "create_firestore_database" {
+  description = "When true, creates google_firestore_database for firestore_database_id."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "spanner_processing_units" {
+  description = "Cloud Spanner processing units when backend_profile == \"cloud-spanner\" (min 100)."
+  type        = number
+  default     = 100
+  nullable    = false
+}
+
+variable "bigtable_num_nodes" {
+  description = "Cloud Bigtable cluster node count when backend_profile == \"cloud-bigtable\"."
+  type        = number
+  default     = 1
+  nullable    = false
+}
+
+variable "bigtable_zone" {
+  description = "Optional GCP compute zone for the Cloud Bigtable cluster (defaults to <region>-a)."
+  type        = string
+  default     = null
+}
+
+variable "hash_prefix_buckets" {
+  description = "Enables xxhash32(PK)%256 shard bucketing prefixing for monotonic PK hotspot mitigation."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "listen_port" {
+  description = "Optional bridge HTTP listen port override (defaults to D-5 canonical port 8081)."
+  type        = number
+  default     = null
+}
+
+variable "enable_immutable_audit_sink" {
+  description = "When true and audit_profile != \"minimal\", provisions the Cloud Logging audit bucket and sink."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
+variable "allow_destructive_dev" {
+  description = "Enables ALLOW_DESTRUCTIVE_DEV=true when auto_provision_dev = true."
+  type        = bool
+  default     = false
+  nullable    = false
+}

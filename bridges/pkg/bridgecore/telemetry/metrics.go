@@ -162,3 +162,16 @@ func (m *Metrics) DecActiveLeases(bridge string) {
 	}
 	m.activeLeases.WithLabelValues(bridge).Dec()
 }
+
+// InitBridgeMetrics pre-initializes zero-valued Prometheus metric series so all
+// mandatory gcp_bridge_* metric families appear in /metrics before traffic arrives.
+func (m *Metrics) InitBridgeMetrics(bridge, gcpBackend string) {
+	if m == nil {
+		return
+	}
+	_, _ = m.unmappedWarnings.GetMetricWithLabelValues(bridge, "none")
+	_, _ = m.backendDuration.GetMetricWithLabelValues(bridge, "healthz", gcpBackend)
+	_, _ = m.translationDuration.GetMetricWithLabelValues(bridge, "healthz")
+	_, _ = m.requestsTotal.GetMetricWithLabelValues(bridge, "healthz", "200", gcpBackend)
+	m.activeLeases.WithLabelValues(bridge).Set(0)
+}

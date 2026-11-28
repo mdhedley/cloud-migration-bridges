@@ -16,13 +16,17 @@ public final class AuditContext {
     private AuditContext() {}
 
     public static AuditScope open(AuditActor actor) {
+        return open(actor, null);
+    }
+
+    public static AuditScope open(AuditActor actor, Runnable onClose) {
         Objects.requireNonNull(actor, "actor must not be null");
         Deque<AuditScope> stack = SCOPES.get();
         if (stack == null) {
             stack = new ArrayDeque<>();
             SCOPES.set(stack);
         }
-        AuditScope scope = new AuditScope(actor);
+        AuditScope scope = new AuditScope(actor, onClose);
         stack.push(scope);
         return scope;
     }

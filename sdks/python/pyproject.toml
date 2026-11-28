@@ -5,6 +5,7 @@ description = "Python Stage 2 source-compatible GCP Migration Bridges SDK worksp
 requires-python = ">=3.11"
 dependencies = [
     "gcp-migration-bridges-core",
+    "gcp-migration-bridges-aws-dynamodb",
 ]
 
 [dependency-groups]
@@ -20,7 +21,8 @@ members = ["packages/*"]
 
 [tool.uv.sources]
 gcp-migration-bridges-core = { workspace = true }
+gcp-migration-bridges-aws-dynamodb = { workspace = true }
 
 [tool.pytest.ini_options]
-testpaths = ["packages/core/tests"]
+testpaths = ["packages"]
 addopts = "-ra"

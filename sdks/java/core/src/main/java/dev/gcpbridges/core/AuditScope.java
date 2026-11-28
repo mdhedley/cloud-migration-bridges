@@ -8,10 +8,16 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class AuditScope implements AutoCloseable {
     private final AuditActor actor;
+    private final Runnable onClose;
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
     AuditScope(AuditActor actor) {
+        this(actor, null);
+    }
+
+    AuditScope(AuditActor actor, Runnable onClose) {
         this.actor = Objects.requireNonNull(actor, "actor must not be null");
+        this.onClose = onClose;
     }
 
     public AuditActor actor() {
@@ -25,7 +31,13 @@ public final class AuditScope implements AutoCloseable {
     @Override
     public void close() {
         if (closed.compareAndSet(false, true)) {
-            AuditContext.pop(this);
+            try {
+                AuditContext.pop(this);
+            } finally {
+                if (onClose != null) {
+                    onClose.run();
+                }
+            }
         }
     }
 }
