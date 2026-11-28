@@ -353,7 +353,7 @@ func inferAWSQueryService(version, action string) string {
 	switch {
 	case strings.HasPrefix(action, "AssumeRole") || action == "GetCallerIdentity" || action == "GetSessionToken":
 		return "sts"
-	case strings.Contains(action, "Topic") || action == "Publish" || action == "PublishBatch" || strings.Contains(action, "Subscription"):
+	case strings.Contains(action, "Topic") || action == "Publish" || action == "PublishBatch" || strings.Contains(action, "Subscription") || action == "Subscribe" || action == "Unsubscribe":
 		return "sns"
 	case strings.Contains(action, "Queue") || strings.Contains(action, "Message"):
 		return "sqs"
