@@ -14,6 +14,7 @@ build/
 *.coverprofile
 coverage.html
 coverage.txt
+go.work.sum
 
 # Python
 __pycache__/

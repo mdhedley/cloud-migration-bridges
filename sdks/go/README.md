@@ -1,6 +1,26 @@
 # Go Stage 2 Compatibility SDKs (`sdks/go/`)
 
-Go 1.23+ source-compatible wrapper libraries matching `aws-sdk-go-v2` API client interfaces and `az*` client structs, directly sharing the in-process codec and AST packages from `bridges/pkg/bridgecore` without a sidecar hop and exposing `.Native()` accessors.
+Go 1.24+ pure-Go (`CGO_ENABLED=0`) source-compatible wrapper libraries matching `aws-sdk-go-v2` API client interfaces and `az*` client structs, exposing typed `.Native()` escape hatches with zero sidecar hop.
 
-- **Module Convention:** `github.com/mdhedley/gcp-migration-bridges/sdks/go/<bridge>`
-- **Architecture:** See [`docs/architecture/02-three-stage-evolution-model.md`](../../docs/architecture/02-three-stage-evolution-model.md).
+- **Workspace:** `go.work` (`go 1.24.0`, independent from `bridges/go.work`)
+- **Core Module:** `github.com/mdhedley/gcp-migration-bridges/sdks/go/core` (zero external dependencies, pure Go stdlib)
+- **Bridge Convention:** `github.com/mdhedley/gcp-migration-bridges/sdks/go/<bridge>`
+- **Scoped Audit Propagation:** `context.Context` via `core.WithAuditActor(ctx, actor)` / `core.AuditActorFromContext(ctx)` and immutable `client.WithBoundAuditActor(actor)`
+
+## Build & Test
+
+```bash
+# Workspace mode
+cd sdks/go
+GOTOOLCHAIN=local go vet ./core/...
+GOTOOLCHAIN=local go test -race -count=1 ./core/...
+
+# Standalone module mode (pure Go, CGO_ENABLED=0)
+cd sdks/go/core
+GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=0 go vet ./...
+GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=0 go test -count=1 ./...
+GOWORK=off GOTOOLCHAIN=local go test -race -count=1 ./...
+```
+
+- **Golden Vectors:** [`conformance/vectors/stage2-core.golden.json`](../../conformance/vectors/stage2-core.golden.json)
+- **Architecture:** [`docs/architecture/02-three-stage-evolution-model.md`](../../docs/architecture/02-three-stage-evolution-model.md), [`docs/architecture/06-identity-and-audit-architecture.md`](../../docs/architecture/06-identity-and-audit-architecture.md)
