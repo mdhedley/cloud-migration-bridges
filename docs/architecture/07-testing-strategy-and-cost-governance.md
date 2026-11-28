@@ -45,8 +45,10 @@ flowchart TB
 
 Layer 1 runs entirely in memory with zero external processes or containers in under 60 seconds:
 
-1. **Protocol & Codec Unit Tests (`bridges/` & `sdks/`):**
+1. **Protocol, Crypto & Framing Torture Unit Tests (`bridges/` & `sdks/` — `F38`, `F41`):**
    - Fuzzing and table-driven tests (`go test -race -fuzz`) for AWS JSON 1.0/1.1, Smithy `rpc-v2-cbor`, Query/XML, `aws-chunked` streaming signature verification, Azure versioned REST, AMQP 1.0 frame codecs, DynamoDB Expression AST compilation, and Cosmos SQL AST compilation.
+   - **Differential Crypto Fuzzing & Official Vectors (`F38` — `make test-crypto-fuzz`):** Executes official `awslabs/aws-c-auth` (`Apache-2.0`) SigV4 and `Azure/Azurite` (`MIT`) multi-version SAS/SharedKey vectors, plus differential signer fuzzing against official AWS/Azure SDK signers with 1-bit tamper rejection.
+   - **Binary Framing, Split-Read & Aborted-Stream Leak Gauntlet (`F41` — `make test-protocol-torture`):** Enforces `< 8 MiB` CBOR OOM-bomb caps, `1..7`-byte split `aws-chunked`/WS-AMQP frame reassembly, and `0` leaked goroutines (`goleak`) across 200 mid-upload TCP `RST` disconnects. See [`09-adversarial-battle-testing-and-chaos-gauntlets.md`](09-adversarial-battle-testing-and-chaos-gauntlets.md).
 2. **Cross-Language Golden Vector & Differential Query Corpus Parity (`conformance/vectors/` & `conformance/queries/`):**
    - Identical YAML/JSON input/output test vectors executed across `go test`, `pytest`, `vitest`, `JUnit 5`, and `dotnet test` to prove all 5 Stage 2 language SDKs and Stage 1 Go bridges produce byte-identical `BILINGUAL_NATIVE` and `STRICT_ENVELOPE` representations and error codes.
    - **Differential Query, Expression & Filter Corpus (`F37` — `conformance/vectors/queries/*.golden.json`, `>= 1,500` vectors):** Combines permissively licensed (`Apache-2.0`/`MIT`) upstream suites (`partiql/partiql-tests`, `aws/event-ruler`, `architect/dynalite`, `getmoto/moto`, `vercel/cosmosdb-query`, `Azure/azure-sdk-for-net`) with a 50-record pathological Torture Dataset (`torture-seed.v1.json`) and oracle-recorded ground-truth results across all 7 query/filter DSLs (`ddb-expr`, `ddb-partiql`, `cosmos-sql`, `cosmos-patch`, `table-odata`, `sns-eventbridge-pattern`, `servicebus-eventgrid-filter`). Layer 1 validates AST/in-memory evaluation and Pub/Sub filter pushdown soundness (`FuzzFilterPushdownSoundness`), while Layer 2 enforces **4-way backend pushdown equivalence** (`memory == firestore == spanner == bigtable == oracle`). See [`08-platform-drift-and-production-resilience.md` (§8)](08-platform-drift-and-production-resilience.md).
@@ -82,6 +84,14 @@ Google Cloud does not ship official local emulators for **Cloud KMS**, **Secret 
   1. `X-Goog-Request-Reason`, `x-goog-custom-audit-actor`, Spanner `RequestTag`, and `Authorization: Bearer <federated-token>` headers are attached as specified in [`06-identity-and-audit-architecture.md`](06-identity-and-audit-architecture.md);
   2. Secret Manager / STS `singleflight` caches issue **1** backend RPC under 100 concurrent identical client requests;
   3. Simulated GCP `codes.ResourceExhausted` (`429`) and `codes.Aborted` faults injected by `mockgcp` trigger automatic retries inside unmodified `boto3` and `Azure.*` clients!
+
+### 3.3 Adversarial Layer 2 Chaos, Storage & Coexistence Gauntlets (`F39`, `F40`, `F42`, `F43`)
+
+Detailed implementation blueprints live in **[`09-adversarial-battle-testing-and-chaos-gauntlets.md`](09-adversarial-battle-testing-and-chaos-gauntlets.md)**:
+- **`F39` Mini-Jepsen Linearizability & Lease Nemesis (`make test-chaos`):** 50-worker contending multi-key NoSQL transfers under `10%` `codes.Aborted` faults ($\sum B_i == 20{,}000$ invariant) + `ExpiresAt ± 5ms` queue ack races, mid-session worker socket kills, and FIFO/session monotonicity checks.
+- **`F40` Object Storage Gauntlet & CLI Dogfooding (`make test-storage-gauntlet`):** Curated `ceph/s3-tests` (`MIT`) + `versitygw` (`Apache-2.0`) S3 edge cases, `1..150`-block Azure Blob GCS `Compose` tree & Lease checks, unmodified `rclone` sync/check, and concurrent `terraform` S3 + DynamoDB `.tfstate` state-locking dogfooding.
+- **`F42` Stateful `BILINGUAL_NATIVE` Ping-Pong Fuzzer (`make test-bilingual-fuzz`):** 50-step PRNG state machines interleaving Stage 3 direct native GCP SDK writes/patches with Stage 1/2 partial updates—proving zero clobbering of Stage-3-only fields and cross-stage `_etag` precondition integrity.
+- **`F43` Step Functions ASL & Event-Envelope Corpus (`make test-asl-events`):** `aws-powertools` (`MIT-0`) & `aws-lambda-go` (`Apache-2.0`) trigger deserialization across 5 languages + `aws-stepfunctions-examples` `.asl.json` state-transition conformance.
 
 ---
 
