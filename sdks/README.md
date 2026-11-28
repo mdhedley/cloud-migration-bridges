@@ -1,21 +1,42 @@
 # Stage 2 Source-Compatible Wrapper SDKs (`sdks/`)
 
-This workspace will house the **Stage 2 Source-Compatible Wrapper Libraries** uniformly across all **5 Day-1 supported languages**, allowing teams to drop the Stage 1 sidecar proxy with a 1-line import swap and incrementally adopt Stage 3 Native GCP APIs via `.native` escape hatches.
+This directory houses the **Stage 2 Source-Compatible Wrapper Libraries** across all **5 Day-1 supported languages**, allowing teams to drop the Stage 1 sidecar proxy with a 1-line import swap and incrementally adopt Stage 3 Native GCP APIs via typed native escape hatches.
 
-## Supported Languages & Package Ecosystems
+## Supported Languages & Workspaces
 
-| Language | Workspace Path | Package Namespace Convention | Native Escape Hatch Accessor |
-|---|---|---|---|
-| **Python** (3.11+) | `sdks/python/` | `gcp-migration-bridges-<bridge>` (`from gcp_migration_bridges.aws import dynamodb`) | `client.native` |
-| **TypeScript / Node.js** (20+) | `sdks/typescript/` | `@gcp-migration-bridges/<bridge>` | `client.native` |
-| **Java** (21+) | `sdks/java/` | `dev.gcpbridges:<bridge>` | `client.nativeClient()` |
-| **C# / .NET** (8.0+) | `sdks/dotnet/` | `GcpMigrationBridges.<Cloud>.<Service>` | `client.NativeClient` |
-| **Go** (1.23+) | `sdks/go/` | `github.com/mdhedley/gcp-migration-bridges/sdks/go/<bridge>` | `client.Native()` |
+| Language | Workspace | Core Package | Bridge Naming Convention | Native Escape Hatch |
+|---|---|---|---|---|
+| **Python** (3.11+) | [`sdks/python/`](python/README.md) | `gcp-migration-bridges-core` (`gcp_migration_bridges.core`) | `gcp-migration-bridges-<bridge>` | `client.native` |
+| **TypeScript / Node.js** (20+) | [`sdks/typescript/`](typescript/README.md) | `@gcp-migration-bridges/core` | `@gcp-migration-bridges/<bridge>` | `client.native` |
+| **Java** (21+) | [`sdks/java/`](java/README.md) | `dev.gcpbridges:core` (`dev.gcpbridges.core`) | `dev.gcpbridges:<bridge>` | `client.nativeClient()` |
+| **C# / .NET** (8.0+) | [`sdks/dotnet/`](dotnet/README.md) | `GcpMigrationBridges.Core` | `GcpMigrationBridges.<Cloud>.<Service>` | `client.NativeClient` |
+| **Go** (1.24+) | [`sdks/go/`](go/README.md) | `github.com/mdhedley/gcp-migration-bridges/sdks/go/core` | `.../sdks/go/<bridge>` | `client.Native()` |
 
-## Architectural Contract
+## Shared Core Capabilities & Parity Contract
 
-1. **Zero Data Re-Migration from Stage 1:** Every Stage 2 SDK implements the exact same `BILINGUAL_NATIVE` (default) and `STRICT_ENVELOPE` codecs verified against [`conformance/`](../conformance/) golden test vectors.
-2. **Pure Native gRPC Transport:** Each language workspace calls Google's official first-party gRPC client libraries directly in-process (no Cgo/FFI cross-compilation friction).
-3. **Micro-Package Dependency Isolation:** Each bridge SDK depends *only* on the specific Google Cloud client library it targets.
+1. **Zero Data Re-Migration from Stage 1:** Every Stage 2 `core` package implements byte-for-byte parity with Stage 1 `bridges/pkg/bridgecore` for `SchemaMode` (`BILINGUAL_NATIVE` default, `STRICT_ENVELOPE` opt-in), 4-layer audit attribution, salted HMAC-SHA256 `keyHash`, `bridge.audit.v1` JSON records, and bidirectional trace normalization, all verified against [`conformance/vectors/stage2-core.golden.json`](../conformance/vectors/stage2-core.golden.json).
+2. **Pure Native Transport (Zero Cgo / Zero FFI):** Every `core` package uses pure language standard libraries with zero external runtime dependencies and zero native FFI bindings.
+3. **Scoped Audit Actor Propagation & Secret Redaction:** Each language provides idiomatic scoped ambient propagation (`contextvars`, `AsyncLocalStorage`, `ThreadLocal`, immutable-frame `AsyncLocal`, `context.Context`) plus immutable bound views, and strictly redacts caller OIDC bearer tokens from string representations, JSON, and synthesized GCP audit headers.
+4. **Micro-Package Dependency Isolation:** Future service bridge packages depend only on their language's `core` package and the specific first-party Google Cloud client library they target.
 
-See [`docs/architecture/02-three-stage-evolution-model.md`](../docs/architecture/02-three-stage-evolution-model.md).
+## Quick Verification Commands
+
+```bash
+# Python (uv)
+cd sdks/python && uv sync && uv run pytest
+
+# TypeScript (pnpm)
+cd sdks/typescript && pnpm install --frozen-lockfile && pnpm run build && pnpm run typecheck && pnpm test
+
+# Java 21 (Maven)
+cd sdks/java && mvn -B test
+
+# C# / .NET 8
+cd sdks/dotnet && dotnet test GcpMigrationBridges.sln --configuration Release
+
+# Go 1.24 (workspace + standalone pure-Go)
+cd sdks/go && GOTOOLCHAIN=local go vet ./core/... && GOTOOLCHAIN=local go test -race -count=1 ./core/...
+cd sdks/go/core && GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=0 go test -count=1 ./...
+```
+
+See [`docs/architecture/02-three-stage-evolution-model.md`](../docs/architecture/02-three-stage-evolution-model.md) and [`docs/architecture/06-identity-and-audit-architecture.md`](../docs/architecture/06-identity-and-audit-architecture.md).
