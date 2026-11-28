@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -425,4 +426,106 @@ func TestDemuxerRoutingAndConcurrency(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+func TestClassifyAWSQueryConflictingActionAndVersion(t *testing.T) {
+	conflictCases := []struct {
+		name        string
+		method      string
+		url         string
+		contentType string
+		body        string
+	}{
+		{
+			name:        "query_vs_form_action_form_urlencoded",
+			method:      http.MethodPost,
+			url:         "http://sts.local/?Action=AssumeRoleWithWebIdentity&Version=2011-06-15",
+			contentType: "application/x-www-form-urlencoded",
+			body:        "Action=GetSessionToken&Version=2011-06-15",
+		},
+		{
+			name:        "query_vs_form_action_empty_content_type",
+			method:      http.MethodPost,
+			url:         "http://sts.local/?Action=AssumeRoleWithWebIdentity&Version=2011-06-15",
+			contentType: "",
+			body:        "Action=AssumeRole&Version=2011-06-15",
+		},
+		{
+			name:        "query_vs_form_version_mismatch",
+			method:      http.MethodPost,
+			url:         "http://sts.local/?Action=GetCallerIdentity&Version=2011-06-15",
+			contentType: "application/x-www-form-urlencoded",
+			body:        "Action=GetCallerIdentity&Version=2010-03-31",
+		},
+		{
+			name:   "duplicate_conflicting_query_action",
+			method: http.MethodGet,
+			url:    "http://sts.local/?Action=AssumeRoleWithWebIdentity&Action=GetSessionToken&Version=2011-06-15",
+		},
+		{
+			name:   "duplicate_conflicting_query_version",
+			method: http.MethodGet,
+			url:    "http://sts.local/?Action=GetCallerIdentity&Version=2011-06-15&Version=2012-11-05",
+		},
+		{
+			name:        "duplicate_conflicting_form_action",
+			method:      http.MethodPost,
+			url:         "http://sts.local/",
+			contentType: "application/x-www-form-urlencoded",
+			body:        "Action=AssumeRoleWithWebIdentity&Action=GetSessionToken&Version=2011-06-15",
+		},
+		{
+			name:        "duplicate_conflicting_form_version",
+			method:      http.MethodPost,
+			url:         "http://sts.local/",
+			contentType: "application/x-www-form-urlencoded",
+			body:        "Action=GetCallerIdentity&Version=2011-06-15&Version=2010-03-31",
+		},
+	}
+
+	for _, tc := range conflictCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var body io.Reader
+			if tc.body != "" {
+				body = strings.NewReader(tc.body)
+			}
+			req := httptest.NewRequest(tc.method, tc.url, body)
+			if tc.contentType != "" {
+				req.Header.Set("Content-Type", tc.contentType)
+			}
+			_, err := Classify(req)
+			if !errors.Is(err, ErrConflictingQueryParams) {
+				t.Fatalf("Classify(%s) err = %v, want ErrConflictingQueryParams", tc.name, err)
+			}
+		})
+	}
+
+	// Control: identical Action and Version in both query and POST form body MUST succeed
+	// and preserve exact r.Body + r.GetBody bytes for downstream SigV4/STS handlers.
+	t.Run("identical_query_and_form_succeeds", func(t *testing.T) {
+		rawBody := "Action=GetCallerIdentity&Version=2011-06-15"
+		req := httptest.NewRequest(http.MethodPost, "http://sts.local/?Action=GetCallerIdentity&Version=2011-06-15", strings.NewReader(rawBody))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+		cls, err := Classify(req)
+		if err != nil {
+			t.Fatalf("Classify(identical query+form) err = %v", err)
+		}
+		if cls.Protocol != ProtocolAWSQuery || cls.Service != "sts" || cls.Operation != "GetCallerIdentity" || cls.APIVersion != "2011-06-15" {
+			t.Fatalf("unexpected classification: %+v", cls)
+		}
+		got, err := io.ReadAll(req.Body)
+		if err != nil || string(got) != rawBody {
+			t.Fatalf("restored body = %q (err=%v), want %q", string(got), err, rawBody)
+		}
+		rc, err := req.GetBody()
+		if err != nil {
+			t.Fatalf("GetBody() err = %v", err)
+		}
+		defer rc.Close()
+		got2, _ := io.ReadAll(rc)
+		if string(got2) != rawBody {
+			t.Fatalf("GetBody() = %q, want %q", string(got2), rawBody)
+		}
+	})
 }

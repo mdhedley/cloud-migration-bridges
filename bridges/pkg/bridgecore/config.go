@@ -1,0 +1,285 @@
+package bridgecore
+
+import (
+	"fmt"
+	"log/slog"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/codec"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
+)
+
+// ErrNonLoopbackPassthrough is shared with auth.ErrNonLoopbackPassthrough so
+// errors.Is matches identically against either package sentinel.
+var ErrNonLoopbackPassthrough = auth.ErrNonLoopbackPassthrough
+
+const (
+	EnvBridgeName             = "BRIDGE_NAME"
+	EnvGCPProjectID           = "GCP_PROJECT_ID"
+	EnvGCPRegion              = "GCP_REGION"
+	EnvLogLevel               = "LOG_LEVEL"
+	EnvSTSEndpoint            = "STS_ENDPOINT"
+	EnvSTSRegion              = "STS_REGION"
+	EnvSTSAccountID           = "STS_ACCOUNT_ID"
+	EnvSTSDefaultDurationSecs = "STS_DEFAULT_DURATION_SECONDS"
+)
+
+// OIDCConfig holds external IdP / Workforce & Workload Identity Federation settings.
+type OIDCConfig struct {
+	WorkforceIdentityPoolID string
+	WorkloadIdentityPoolID  string
+	JWKSURI                 string
+	Issuer                  string
+	Audiences               []string
+}
+
+// STSConfig holds built-in AWS STS Broker and GCP RFC 8693 STS settings.
+type STSConfig struct {
+	SessionKMSKeyID string
+	GCPEndpoint     string
+	AWSRegion       string
+	AWSAccountID    string
+	DefaultDuration time.Duration
+}
+
+// Config aggregates all canonical bridge runtime environment settings from PROJECT.md.
+type Config struct {
+	BridgeName                  string
+	ServiceVersion              string
+	ListenAddr                  string
+	AuthMode                    auth.AuthMode
+	AllowNonLoopbackPassthrough bool
+	SchemaMode                  codec.SchemaMode
+	CPGuard                     cpguard.Config
+	Audit                       audit.Config
+	GCPProjectID                string
+	GCPRegion                   string
+	LogLevel                    slog.Level
+	DirectPathEnabled           bool
+	OIDC                        OIDCConfig
+	STS                         STSConfig
+	Emulators                   gcpclient.EmulatorEndpoints
+}
+
+type configDefaults struct {
+	bridgeName      string
+	serviceVersion  string
+	listenAddr      string
+	terraformModule string
+}
+
+// ConfigOption customizes per-bridge defaults used by ConfigFromEnv / ConfigFromLookup.
+type ConfigOption func(*configDefaults)
+
+// WithBridgeName overrides the default BridgeName when BRIDGE_NAME is unset.
+func WithBridgeName(name string) ConfigOption {
+	return func(d *configDefaults) { d.bridgeName = name }
+}
+
+// WithDefaultListenAddr overrides the default ListenAddr when BRIDGE_LISTEN_ADDR is unset.
+func WithDefaultListenAddr(addr string) ConfigOption {
+	return func(d *configDefaults) { d.listenAddr = addr }
+}
+
+// WithTerraformModule sets the default CPGuard.TerraformModule remediation reference.
+func WithTerraformModule(mod string) ConfigOption {
+	return func(d *configDefaults) { d.terraformModule = mod }
+}
+
+// WithServiceVersion sets Config.ServiceVersion for OpenTelemetry resource attributes.
+func WithServiceVersion(v string) ConfigOption {
+	return func(d *configDefaults) { d.serviceVersion = v }
+}
+
+// ConfigFromEnv parses canonical runtime configuration from the process environment.
+func ConfigFromEnv(opts ...ConfigOption) (Config, error) {
+	return ConfigFromLookup(os.LookupEnv, opts...)
+}
+
+// ConfigFromLookup parses canonical runtime configuration via lookup, failing
+// closed on malformed values or unsafe WORKLOAD_PASSTHROUGH non-loopback binds.
+func ConfigFromLookup(lookup func(string) (string, bool), opts ...ConfigOption) (Config, error) {
+	defs := configDefaults{
+		bridgeName: "gcp-migration-bridge",
+		listenAddr: "127.0.0.1:8080",
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&defs)
+		}
+	}
+	if lookup == nil {
+		lookup = func(string) (string, bool) { return "", false }
+	}
+
+	cfg := Config{
+		BridgeName:     defs.bridgeName,
+		ServiceVersion: defs.serviceVersion,
+		ListenAddr:     defs.listenAddr,
+		AuthMode:       auth.AuthModeFederatedPrincipal,
+		GCPRegion:      "us-central1",
+		LogLevel:       slog.LevelInfo,
+		STS: STSConfig{
+			GCPEndpoint:     auth.DefaultGCPSTSEndpoint,
+			AWSRegion:       "us-east-1",
+			AWSAccountID:    "000000000000",
+			DefaultDuration: time.Hour,
+		},
+	}
+
+	if raw, ok := lookup(EnvBridgeName); ok && strings.TrimSpace(raw) != "" {
+		cfg.BridgeName = strings.TrimSpace(raw)
+	}
+	if raw, ok := lookup(auth.EnvListenAddr); ok && strings.TrimSpace(raw) != "" {
+		cfg.ListenAddr = strings.TrimSpace(raw)
+	}
+	if raw, ok := lookup(auth.EnvAuthMode); ok && strings.TrimSpace(raw) != "" {
+		mode, err := auth.ParseAuthMode(raw)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.AuthMode = mode
+	}
+	if raw, ok := lookup(auth.EnvAllowNonLoopbackPassthrough); ok && strings.TrimSpace(raw) != "" {
+		v, err := strconv.ParseBool(strings.TrimSpace(raw))
+		if err != nil {
+			return Config{}, fmt.Errorf("bridgecore: invalid boolean for %s=%q: %w", auth.EnvAllowNonLoopbackPassthrough, raw, err)
+		}
+		cfg.AllowNonLoopbackPassthrough = v
+	}
+
+	schemaMode, err := codec.SchemaModeFromLookup(lookup)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.SchemaMode = schemaMode
+
+	cpCfg, err := cpguard.ConfigFromLookup(lookup)
+	if err != nil {
+		return Config{}, err
+	}
+	cpCfg.BridgeName = cfg.BridgeName
+	cpCfg.TerraformModule = defs.terraformModule
+	cfg.CPGuard = cpCfg
+
+	auditCfg, err := audit.ConfigFromLookup(lookup)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.Audit = auditCfg
+
+	if raw, ok := lookup(EnvGCPProjectID); ok {
+		cfg.GCPProjectID = strings.TrimSpace(raw)
+	}
+	if raw, ok := lookup(EnvGCPRegion); ok && strings.TrimSpace(raw) != "" {
+		cfg.GCPRegion = strings.TrimSpace(raw)
+	}
+	if raw, ok := lookup(EnvLogLevel); ok && strings.TrimSpace(raw) != "" {
+		lvl, err := parseLogLevel(raw)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.LogLevel = lvl
+	}
+
+	cfg.DirectPathEnabled = gcpclient.DirectPathEnabledFromLookup(lookup)
+	cfg.Emulators = gcpclient.EmulatorEndpointsFromLookup(lookup)
+
+	// OIDC / Workforce & Workload Identity settings.
+	if raw, ok := lookup(auth.EnvWorkforceIdentityPoolID); ok {
+		cfg.OIDC.WorkforceIdentityPoolID = strings.TrimSpace(raw)
+	}
+	if raw, ok := lookup(auth.EnvWorkloadIdentityPoolID); ok {
+		cfg.OIDC.WorkloadIdentityPoolID = strings.TrimSpace(raw)
+	}
+	if raw, ok := lookup(auth.EnvOIDCJWKSURI); ok {
+		cfg.OIDC.JWKSURI = strings.TrimSpace(raw)
+	}
+	if raw, ok := lookup(auth.EnvOIDCIssuer); ok {
+		cfg.OIDC.Issuer = strings.TrimSpace(raw)
+	}
+	if raw, ok := lookup(auth.EnvOIDCAudience); ok && strings.TrimSpace(raw) != "" {
+		for _, part := range strings.Split(raw, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				cfg.OIDC.Audiences = append(cfg.OIDC.Audiences, p)
+			}
+		}
+	}
+
+	// STS settings.
+	if raw, ok := lookup(auth.EnvSTSSessionKMSKeyID); ok {
+		cfg.STS.SessionKMSKeyID = strings.TrimSpace(raw)
+	}
+	if raw, ok := lookup(EnvSTSEndpoint); ok && strings.TrimSpace(raw) != "" {
+		cfg.STS.GCPEndpoint = strings.TrimSpace(raw)
+	} else if raw, ok := lookup(auth.EnvGCPSTSEndpoint); ok && strings.TrimSpace(raw) != "" {
+		cfg.STS.GCPEndpoint = strings.TrimSpace(raw)
+	}
+	if raw, ok := lookup(EnvSTSRegion); ok && strings.TrimSpace(raw) != "" {
+		cfg.STS.AWSRegion = strings.TrimSpace(raw)
+	}
+	if raw, ok := lookup(EnvSTSAccountID); ok && strings.TrimSpace(raw) != "" {
+		cfg.STS.AWSAccountID = strings.TrimSpace(raw)
+	}
+	if raw, ok := lookup(EnvSTSDefaultDurationSecs); ok && strings.TrimSpace(raw) != "" {
+		secs, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err != nil || secs < 900 || secs > 43200 {
+			return Config{}, fmt.Errorf("bridgecore: %s must be an integer in [900, 43200], got %q", EnvSTSDefaultDurationSecs, raw)
+		}
+		cfg.STS.DefaultDuration = time.Duration(secs) * time.Second
+	}
+
+	if err := cfg.Validate(); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+// IsLoopbackListenAddr reports whether listenAddr binds strictly to a loopback
+// address (delegating to auth.IsLoopbackListenAddr).
+func IsLoopbackListenAddr(listenAddr string) (bool, error) {
+	return auth.IsLoopbackListenAddr(listenAddr)
+}
+
+// Validate enforces all runtime invariants, including the fatal
+// WORKLOAD_PASSTHROUGH non-loopback startup guard.
+func (c Config) Validate() error {
+	mode := c.AuthMode
+	if mode == "" {
+		mode = auth.AuthModeFederatedPrincipal
+	}
+	if !mode.Valid() {
+		return fmt.Errorf("%w: %q", auth.ErrInvalidAuthMode, mode)
+	}
+	if err := auth.ValidateListenAddr(mode, c.ListenAddr, c.AllowNonLoopbackPassthrough); err != nil {
+		return err
+	}
+	if err := c.Audit.Validate(); err != nil {
+		return err
+	}
+	if c.STS.DefaultDuration != 0 && (c.STS.DefaultDuration < 900*time.Second || c.STS.DefaultDuration > 43200*time.Second) {
+		return fmt.Errorf("bridgecore: STS.DefaultDuration must be in [900s, 43200s], got %v", c.STS.DefaultDuration)
+	}
+	return nil
+}
+
+func parseLogLevel(raw string) (slog.Level, error) {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "DEBUG":
+		return slog.LevelDebug, nil
+	case "INFO":
+		return slog.LevelInfo, nil
+	case "WARN", "WARNING":
+		return slog.LevelWarn, nil
+	case "ERROR":
+		return slog.LevelError, nil
+	default:
+		return slog.LevelInfo, fmt.Errorf("bridgecore: invalid LOG_LEVEL %q (expected DEBUG, INFO, WARN, or ERROR)", raw)
+	}
+}

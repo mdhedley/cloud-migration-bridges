@@ -1,0 +1,208 @@
+package bridgecore
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"sync"
+	"time"
+)
+
+const (
+	defaultReadHeaderTimeout = 10 * time.Second
+	defaultIdleTimeout       = 120 * time.Second
+)
+
+// ShutdownHook is invoked during Server.Shutdown after active HTTP requests
+// have drained (e.g., stopping lease.Manager, zero-wiping caches, closing JWKS).
+type ShutdownHook func(ctx context.Context) error
+
+// ServerOptions configures NewServer.
+type ServerOptions struct {
+	Pipeline          *Pipeline
+	ReadHeaderTimeout time.Duration // Default: 10s
+	IdleTimeout       time.Duration // Default: 120s
+	DrainDelay        time.Duration // Default: 0 (set >0 in prod for LB readiness propagation)
+	DisableH2C        bool          // Default false => Go 1.24 native HTTP/1.1 + h2c enabled
+	ShutdownHooks     []ShutdownHook
+}
+
+// Server wraps Pipeline in a Go 1.24 native HTTP/1.1 + h2c http.Server with
+// immediate /healthz/ready drain (503), graceful connection draining, ordered
+// shutdown hooks, and telemetry flushing.
+type Server struct {
+	pipeline   *Pipeline
+	httpServer *http.Server
+	drainDelay time.Duration
+
+	mu           sync.Mutex
+	listenAddr   string
+	hooks        []ShutdownHook
+	shutdownOnce sync.Once
+	shutdownErr  error
+}
+
+// NewServer validates opts.Pipeline.Config (including WORKLOAD_PASSTHROUGH
+// loopback enforcement) and configures Go 1.24 native HTTP/1.1 + h2c protocols.
+func NewServer(opts ServerOptions) (*Server, error) {
+	if opts.Pipeline == nil {
+		return nil, errors.New("bridgecore: Server requires a non-nil Pipeline")
+	}
+	if err := opts.Pipeline.Config.Validate(); err != nil {
+		return nil, err
+	}
+
+	readHeaderTimeout := opts.ReadHeaderTimeout
+	if readHeaderTimeout <= 0 {
+		readHeaderTimeout = defaultReadHeaderTimeout
+	}
+	idleTimeout := opts.IdleTimeout
+	if idleTimeout <= 0 {
+		idleTimeout = defaultIdleTimeout
+	}
+
+	protos := new(http.Protocols)
+	protos.SetHTTP1(true)
+	protos.SetHTTP2(true)
+	if !opts.DisableH2C {
+		// Go 1.24 native unencrypted HTTP/2 (h2c) with zero x/net dependency.
+		protos.SetUnencryptedHTTP2(true)
+	}
+
+	srv := &http.Server{
+		Addr:              opts.Pipeline.Config.ListenAddr,
+		Handler:           opts.Pipeline,
+		ReadHeaderTimeout: readHeaderTimeout,
+		IdleTimeout:       idleTimeout,
+		Protocols:         protos,
+	}
+
+	hooks := make([]ShutdownHook, len(opts.ShutdownHooks))
+	copy(hooks, opts.ShutdownHooks)
+
+	return &Server{
+		pipeline:   opts.Pipeline,
+		httpServer: srv,
+		drainDelay: opts.DrainDelay,
+		listenAddr: opts.Pipeline.Config.ListenAddr,
+		hooks:      hooks,
+	}, nil
+}
+
+// Addr returns the bound listener address once Start/Serve is running (or the
+// configured ListenAddr before bind).
+func (s *Server) Addr() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.listenAddr
+}
+
+// RegisterShutdownHook registers a cleanup hook executed during Shutdown.
+func (s *Server) RegisterShutdownHook(fn ShutdownHook) {
+	if fn == nil {
+		return
+	}
+	s.mu.Lock()
+	s.hooks = append(s.hooks, fn)
+	s.mu.Unlock()
+}
+
+// Start validates config, opens the TCP listener on Config.ListenAddr, and
+// serves HTTP/1.1 + h2c traffic until ctx is cancelled or Shutdown is called.
+func (s *Server) Start(ctx context.Context) error {
+	if err := s.pipeline.Config.Validate(); err != nil {
+		return err
+	}
+	ln, err := net.Listen("tcp", s.pipeline.Config.ListenAddr)
+	if err != nil {
+		return err
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- s.Serve(ln)
+	}()
+
+	select {
+	case err := <-errCh:
+		return err
+	case <-ctx.Done():
+		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		shutErr := s.Shutdown(shutCtx)
+		serveErr := <-errCh
+		return errors.Join(serveErr, shutErr)
+	}
+}
+
+// Serve accepts incoming connections on ln (ideal for ephemeral :0 tests).
+// Returns nil on graceful http.ErrServerClosed.
+func (s *Server) Serve(ln net.Listener) error {
+	s.mu.Lock()
+	s.listenAddr = ln.Addr().String()
+	s.mu.Unlock()
+
+	err := s.httpServer.Serve(ln)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+// Shutdown executes the deterministic graceful shutdown sequence:
+//  1. Immediately transition /healthz/ready to 503 Service Unavailable ("draining").
+//  2. Optionally wait DrainDelay (respecting ctx.Done).
+//  3. Drain in-flight HTTP/1.1 & h2c requests via httpServer.Shutdown(ctx).
+//  4. Run registered ShutdownHooks in LIFO order.
+//  5. Flush and shut down Telemetry providers last.
+func (s *Server) Shutdown(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.shutdownOnce.Do(func() {
+		var errs []error
+
+		// 1. Immediate readiness drain -> /healthz/ready returns 503.
+		if s.pipeline.Telemetry != nil && s.pipeline.Telemetry.Readiness != nil {
+			s.pipeline.Telemetry.Readiness.SetDraining(true)
+		}
+
+		// 2. Optional load-balancer drain delay.
+		if s.drainDelay > 0 {
+			timer := time.NewTimer(s.drainDelay)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				errs = append(errs, ctx.Err())
+			}
+		}
+
+		// 3. Graceful HTTP drain.
+		if err := s.httpServer.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
+
+		// 4. Execute shutdown hooks in LIFO order.
+		s.mu.Lock()
+		hooks := make([]ShutdownHook, len(s.hooks))
+		copy(hooks, s.hooks)
+		s.mu.Unlock()
+		for i := len(hooks) - 1; i >= 0; i-- {
+			if err := hooks[i](ctx); err != nil {
+				errs = append(errs, err)
+			}
+		}
+
+		// 5. Flush telemetry last.
+		if s.pipeline.Telemetry != nil {
+			if err := s.pipeline.Telemetry.Shutdown(ctx); err != nil {
+				errs = append(errs, err)
+			}
+		}
+
+		s.shutdownErr = errors.Join(errs...)
+	})
+	return s.shutdownErr
+}

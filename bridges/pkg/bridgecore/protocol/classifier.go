@@ -37,6 +37,11 @@ const MaxQueryFormBytes = 1 << 20 // 1 MiB
 // ErrQueryFormTooLarge is returned when an AWS Query form body exceeds MaxQueryFormBytes.
 var ErrQueryFormTooLarge = errors.New("protocol: aws query form body exceeds maximum inspectable size")
 
+// ErrConflictingQueryParams is returned when an AWS Query request specifies
+// conflicting Action or Version values across URL query parameters and/or an
+// application/x-www-form-urlencoded POST form body.
+var ErrConflictingQueryParams = errors.New("protocol: conflicting Action or Version between URL query and form body")
+
 // Classification holds the deterministic protocol classification and routing
 // metadata extracted from an HTTP request.
 type Classification struct {
@@ -235,19 +240,22 @@ func Classify(r *http.Request) (Classification, error) {
 }
 
 func classifyAWSQuery(r *http.Request, mediaType string) (Classification, bool, error) {
-	q := r.URL.Query()
-	if action := q.Get("Action"); action != "" && (r.Method == http.MethodGet || r.Method == http.MethodPost) {
-		version := q.Get("Version")
-		return Classification{
-			Protocol:    ProtocolAWSQuery,
-			Service:     inferAWSQueryService(version, action),
-			Operation:   action,
-			APIVersion:  version,
-			ContentType: mediaType,
-		}, true, nil
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		return Classification{}, false, nil
 	}
 
-	if r.Method == http.MethodPost && mediaType == "application/x-www-form-urlencoded" && r.Body != nil {
+	q := r.URL.Query()
+	qAction, err := singleNonEmptyQueryValue(q, "Action")
+	if err != nil {
+		return Classification{}, false, err
+	}
+	qVersion, err := singleNonEmptyQueryValue(q, "Version")
+	if err != nil {
+		return Classification{}, false, err
+	}
+
+	var formAction, formVersion string
+	if r.Method == http.MethodPost && r.Body != nil && (mediaType == "application/x-www-form-urlencoded" || mediaType == "") {
 		limited := io.LimitReader(r.Body, MaxQueryFormBytes+1)
 		raw, err := io.ReadAll(limited)
 		if err != nil {
@@ -260,7 +268,10 @@ func classifyAWSQuery(r *http.Request, mediaType string) (Classification, bool, 
 				Reader: io.MultiReader(bytes.NewReader(raw), origBody),
 				Closer: origBody,
 			}
-			return Classification{}, false, ErrQueryFormTooLarge
+			if mediaType == "application/x-www-form-urlencoded" || qAction != "" {
+				return Classification{}, false, ErrQueryFormTooLarge
+			}
+			return Classification{}, false, nil
 		}
 		_ = origBody.Close()
 		r.Body = io.NopCloser(bytes.NewReader(raw))
@@ -268,22 +279,63 @@ func classifyAWSQuery(r *http.Request, mediaType string) (Classification, bool, 
 			return io.NopCloser(bytes.NewReader(raw)), nil
 		}
 
-		vals, err := url.ParseQuery(string(raw))
-		if err == nil {
-			if action := vals.Get("Action"); action != "" {
-				version := vals.Get("Version")
-				return Classification{
-					Protocol:    ProtocolAWSQuery,
-					Service:     inferAWSQueryService(version, action),
-					Operation:   action,
-					APIVersion:  version,
-					ContentType: mediaType,
-				}, true, nil
+		if len(raw) > 0 {
+			vals, parseErr := url.ParseQuery(string(raw))
+			formAction, err = singleNonEmptyQueryValue(vals, "Action")
+			if err != nil {
+				return Classification{}, false, err
+			}
+			formVersion, err = singleNonEmptyQueryValue(vals, "Version")
+			if err != nil {
+				return Classification{}, false, err
+			}
+			if parseErr != nil && formAction == "" && qAction == "" {
+				return Classification{}, false, nil
 			}
 		}
 	}
 
-	return Classification{}, false, nil
+	if qAction != "" && formAction != "" && qAction != formAction {
+		return Classification{}, false, ErrConflictingQueryParams
+	}
+	if qVersion != "" && formVersion != "" && qVersion != formVersion {
+		return Classification{}, false, ErrConflictingQueryParams
+	}
+
+	action := qAction
+	if action == "" {
+		action = formAction
+	}
+	if action == "" {
+		return Classification{}, false, nil
+	}
+
+	version := qVersion
+	if version == "" {
+		version = formVersion
+	}
+
+	return Classification{
+		Protocol:    ProtocolAWSQuery,
+		Service:     inferAWSQueryService(version, action),
+		Operation:   action,
+		APIVersion:  version,
+		ContentType: mediaType,
+	}, true, nil
+}
+
+func singleNonEmptyQueryValue(vals url.Values, key string) (string, error) {
+	var found string
+	for _, v := range vals[key] {
+		if v == "" {
+			continue
+		}
+		if found != "" && found != v {
+			return "", ErrConflictingQueryParams
+		}
+		found = v
+	}
+	return found, nil
 }
 
 func inferAWSQueryService(version, action string) string {
