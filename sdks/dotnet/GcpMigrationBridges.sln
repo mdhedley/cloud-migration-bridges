@@ -27,6 +27,18 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GcpMigrationBridges.Azure.S
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GcpMigrationBridges.Azure.ServiceBus.Tests", "tests\GcpMigrationBridges.Azure.ServiceBus.Tests\GcpMigrationBridges.Azure.ServiceBus.Tests.csproj", "{E7C63E45-F6B0-4E04-90EB-09271BC21467}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GcpMigrationBridges.Azure.BlobStorage", "src\GcpMigrationBridges.Azure.BlobStorage\GcpMigrationBridges.Azure.BlobStorage.csproj", "{23C300C5-5DC4-414B-A501-212D6A7264E0}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GcpMigrationBridges.Aws.S3Advanced", "src\GcpMigrationBridges.Aws.S3Advanced\GcpMigrationBridges.Aws.S3Advanced.csproj", "{C7BBCDBE-BD9B-48BC-A4C6-5DFF857B0A0C}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GcpMigrationBridges.SecretsConfigKms", "src\GcpMigrationBridges.SecretsConfigKms\GcpMigrationBridges.SecretsConfigKms.csproj", "{D3201864-2365-4B55-92F7-53067191C447}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GcpMigrationBridges.Azure.BlobStorage.Tests", "tests\GcpMigrationBridges.Azure.BlobStorage.Tests\GcpMigrationBridges.Azure.BlobStorage.Tests.csproj", "{74FDBCF1-E2D4-4193-AD0C-1578F293917B}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GcpMigrationBridges.Aws.S3Advanced.Tests", "tests\GcpMigrationBridges.Aws.S3Advanced.Tests\GcpMigrationBridges.Aws.S3Advanced.Tests.csproj", "{E1D49489-5CE7-43D7-AAB2-11F2B24E8B08}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GcpMigrationBridges.SecretsConfigKms.Tests", "tests\GcpMigrationBridges.SecretsConfigKms.Tests\GcpMigrationBridges.SecretsConfigKms.Tests.csproj", "{9C237473-05FD-4D67-9B5C-459BC1A36F0A}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -73,6 +85,30 @@ Global
 		{E7C63E45-F6B0-4E04-90EB-09271BC21467}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{E7C63E45-F6B0-4E04-90EB-09271BC21467}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{E7C63E45-F6B0-4E04-90EB-09271BC21467}.Release|Any CPU.Build.0 = Release|Any CPU
+		{23C300C5-5DC4-414B-A501-212D6A7264E0}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{23C300C5-5DC4-414B-A501-212D6A7264E0}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{23C300C5-5DC4-414B-A501-212D6A7264E0}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{23C300C5-5DC4-414B-A501-212D6A7264E0}.Release|Any CPU.Build.0 = Release|Any CPU
+		{C7BBCDBE-BD9B-48BC-A4C6-5DFF857B0A0C}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{C7BBCDBE-BD9B-48BC-A4C6-5DFF857B0A0C}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{C7BBCDBE-BD9B-48BC-A4C6-5DFF857B0A0C}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{C7BBCDBE-BD9B-48BC-A4C6-5DFF857B0A0C}.Release|Any CPU.Build.0 = Release|Any CPU
+		{D3201864-2365-4B55-92F7-53067191C447}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{D3201864-2365-4B55-92F7-53067191C447}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{D3201864-2365-4B55-92F7-53067191C447}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{D3201864-2365-4B55-92F7-53067191C447}.Release|Any CPU.Build.0 = Release|Any CPU
+		{74FDBCF1-E2D4-4193-AD0C-1578F293917B}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{74FDBCF1-E2D4-4193-AD0C-1578F293917B}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{74FDBCF1-E2D4-4193-AD0C-1578F293917B}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{74FDBCF1-E2D4-4193-AD0C-1578F293917B}.Release|Any CPU.Build.0 = Release|Any CPU
+		{E1D49489-5CE7-43D7-AAB2-11F2B24E8B08}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{E1D49489-5CE7-43D7-AAB2-11F2B24E8B08}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{E1D49489-5CE7-43D7-AAB2-11F2B24E8B08}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{E1D49489-5CE7-43D7-AAB2-11F2B24E8B08}.Release|Any CPU.Build.0 = Release|Any CPU
+		{9C237473-05FD-4D67-9B5C-459BC1A36F0A}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{9C237473-05FD-4D67-9B5C-459BC1A36F0A}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{9C237473-05FD-4D67-9B5C-459BC1A36F0A}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{9C237473-05FD-4D67-9B5C-459BC1A36F0A}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -86,5 +122,11 @@ Global
 		{0162189E-FD83-4EE1-95C6-A92033395D2C} = {362E0F57-1E11-4A1B-A3E4-01B74088CF5D}
 		{4879E403-9838-4339-907B-93EBB39CB3F8} = {6E2F8B55-D7F3-46C9-8C14-46455A42DE23}
 		{E7C63E45-F6B0-4E04-90EB-09271BC21467} = {362E0F57-1E11-4A1B-A3E4-01B74088CF5D}
+		{23C300C5-5DC4-414B-A501-212D6A7264E0} = {6E2F8B55-D7F3-46C9-8C14-46455A42DE23}
+		{C7BBCDBE-BD9B-48BC-A4C6-5DFF857B0A0C} = {6E2F8B55-D7F3-46C9-8C14-46455A42DE23}
+		{D3201864-2365-4B55-92F7-53067191C447} = {6E2F8B55-D7F3-46C9-8C14-46455A42DE23}
+		{74FDBCF1-E2D4-4193-AD0C-1578F293917B} = {362E0F57-1E11-4A1B-A3E4-01B74088CF5D}
+		{E1D49489-5CE7-43D7-AAB2-11F2B24E8B08} = {362E0F57-1E11-4A1B-A3E4-01B74088CF5D}
+		{9C237473-05FD-4D67-9B5C-459BC1A36F0A} = {362E0F57-1E11-4A1B-A3E4-01B74088CF5D}
 	EndGlobalSection
 EndGlobal

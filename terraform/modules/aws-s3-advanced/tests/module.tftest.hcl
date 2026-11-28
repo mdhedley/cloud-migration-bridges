@@ -1,0 +1,91 @@
+mock_provider "google" {}
+
+run "sidecar_spec_object_lock_mpu_lifecycle_and_sts" {
+  command = plan
+
+  variables {
+    project_id             = "demo-migration-proj"
+    region                 = "us-central1"
+    name_prefix            = "archive"
+    deployment_topology    = "sidecar_spec"
+    auth_mode              = "FEDERATED_PRINCIPAL"
+    audit_profile          = "mutations_and_denials"
+    sts_session_kms_key_id = "projects/demo-migration-proj/locations/us-central1/keyRings/ring/cryptoKeys/s3cmek"
+
+    buckets = [
+      {
+        name                            = "worm-ledger"
+        object_lock_enabled             = true
+        default_retention_days          = 30
+        default_retention_mode          = "COMPLIANCE"
+        abort_incomplete_multipart_days = 5
+      }
+    ]
+  }
+
+  assert {
+    condition     = output.cloud_run_sidecar_container.ports.container_port == 8090
+    error_message = "Expected sidecar container port 8090."
+  }
+
+  assert {
+    condition     = output.app_env_vars["AWS_ENDPOINT_URL_S3"] == "http://127.0.0.1:8090" && output.app_env_vars["AWS_ENDPOINT_URL_STS"] == "http://127.0.0.1:8090"
+    error_message = "Expected loopback AWS_ENDPOINT_URL_S3 and AWS_ENDPOINT_URL_STS."
+  }
+
+  assert {
+    condition     = one(google_storage_bucket.s3_bucket["worm-ledger"].versioning).enabled == true && one(google_storage_bucket.s3_bucket["worm-ledger"].retention_policy).is_locked == true && tonumber(one(google_storage_bucket.s3_bucket["worm-ledger"].retention_policy).retention_period) == 2592000
+    error_message = "Expected Object Lock COMPLIANCE bucket to enable versioning and locked 30-day retention."
+  }
+
+  assert {
+    condition     = length(google_storage_bucket.s3_bucket["worm-ledger"].lifecycle_rule) == 1 && one(one(google_storage_bucket.s3_bucket["worm-ledger"].lifecycle_rule).condition).age == 5
+    error_message = "Expected _bridge_staging/ MPU lifecycle rule with 5-day expiry."
+  }
+}
+
+run "reject_cloud_run_internal_with_workload_passthrough" {
+  command = plan
+
+  variables {
+    project_id          = "demo-migration-proj"
+    region              = "us-central1"
+    deployment_topology = "cloud_run_internal"
+    auth_mode           = "WORKLOAD_PASSTHROUGH"
+    vpc_network_id      = "projects/demo-migration-proj/global/networks/vpc-main"
+  }
+
+  expect_failures = [
+    var.auth_mode,
+  ]
+}
+
+run "cloud_run_internal_with_resource_level_iam" {
+  command = plan
+
+  variables {
+    project_id          = "demo-migration-proj"
+    region              = "us-central1"
+    name_prefix         = "s3"
+    deployment_topology = "cloud_run_internal"
+    auth_mode           = "VERIFIED_HMAC_MAPPING"
+    vpc_network_id      = "projects/demo-migration-proj/global/networks/vpc-main"
+    workload_sa_email   = "app@demo-migration-proj.iam.gserviceaccount.com"
+
+    buckets = [
+      {
+        name = "artifacts"
+      }
+    ]
+  }
+
+  assert {
+    condition     = output.internal_service_uri != null && output.bridge_env_vars["S3_MPU_STAGING_PREFIX"] == "_bridge_staging/"
+    error_message = "Expected internal_service_uri and S3_MPU_STAGING_PREFIX."
+  }
+
+  assert {
+    condition     = google_storage_bucket_iam_member.workload_object_user["artifacts"].role == "roles/storage.objectUser" && google_storage_bucket_iam_member.workload_bucket_reader["artifacts"].role == "roles/storage.legacyBucketReader"
+    error_message = "Expected resource-level roles/storage.objectUser and roles/storage.legacyBucketReader."
+  }
+}

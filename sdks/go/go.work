@@ -4,6 +4,9 @@ use (
 	./core
 	./awsdynamodb
 	./awssqssns
+	./azblob
 	./azcosmos
 	./azservicebus
+	./s3adv
+	./secretskms
 )

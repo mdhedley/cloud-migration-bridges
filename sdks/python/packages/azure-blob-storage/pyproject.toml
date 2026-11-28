@@ -1,0 +1,17 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "gcp-migration-bridges-azure-blob-storage"
+version = "0.1.0"
+description = "Stage 2 source-compatible Azure Blob Storage SDK backed by Cloud Storage with 4-layer audit attribution"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "gcp-migration-bridges-core",
+    "google-cloud-storage>=2.18,<4",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/gcp_migration_bridges"]

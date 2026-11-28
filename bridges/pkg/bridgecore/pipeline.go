@@ -48,6 +48,9 @@ type PipelineOptions struct {
 	OperationClassifier  OperationClassifier
 	AuditTargetExtractor AuditTargetExtractor
 	GCPBackendName       string
+	DefaultProtocol      protocol.Protocol
+	DefaultService       string
+	DefaultAzureSurface  string
 	Handler              http.Handler
 	ErrorHandler         ErrorHandler
 }
@@ -70,12 +73,15 @@ type Pipeline struct {
 	AuditEmitter  *audit.Emitter
 	CPGuard       *cpguard.Guard
 
-	opClassifier   OperationClassifier
-	auditExtractor AuditTargetExtractor
-	gcpBackend     string
-	handler        http.Handler
-	errHandler     ErrorHandler
-	otelWrapped    http.Handler
+	opClassifier        OperationClassifier
+	auditExtractor      AuditTargetExtractor
+	gcpBackend          string
+	defaultProtocol     protocol.Protocol
+	defaultService      string
+	defaultAzureSurface string
+	handler             http.Handler
+	errHandler          ErrorHandler
+	otelWrapped         http.Handler
 }
 
 // NewPipeline validates opts.Config (including the strict WORKLOAD_PASSTHROUGH
@@ -143,17 +149,20 @@ func NewPipeline(ctx context.Context, opts PipelineOptions) (*Pipeline, error) {
 	}
 
 	p := &Pipeline{
-		Config:         cfg,
-		Telemetry:      tel,
-		Authenticator:  authenticator,
-		STSBroker:      opts.STSBroker,
-		AuditEmitter:   emitter,
-		CPGuard:        guard,
-		opClassifier:   opts.OperationClassifier,
-		auditExtractor: opts.AuditTargetExtractor,
-		gcpBackend:     backend,
-		handler:        opts.Handler,
-		errHandler:     opts.ErrorHandler,
+		Config:              cfg,
+		Telemetry:           tel,
+		Authenticator:       authenticator,
+		STSBroker:           opts.STSBroker,
+		AuditEmitter:        emitter,
+		CPGuard:             guard,
+		opClassifier:        opts.OperationClassifier,
+		auditExtractor:      opts.AuditTargetExtractor,
+		gcpBackend:          backend,
+		defaultProtocol:     opts.DefaultProtocol,
+		defaultService:      opts.DefaultService,
+		defaultAzureSurface: opts.DefaultAzureSurface,
+		handler:             opts.Handler,
+		errHandler:          opts.ErrorHandler,
 	}
 
 	p.otelWrapped = tel.WrapHTTPHandler(http.HandlerFunc(p.servePipeline), cfg.BridgeName)
@@ -316,6 +325,20 @@ func (p *Pipeline) servePipeline(w http.ResponseWriter, r *http.Request) {
 	}
 	sourceOp = formatSourceOp(cls, r)
 
+	if cls.Protocol == protocol.ProtocolUnknown && p.defaultProtocol != "" {
+		cls.Protocol = p.defaultProtocol
+		if cls.Service == "" {
+			cls.Service = p.defaultService
+		}
+		if cls.AzureSurface == "" {
+			cls.AzureSurface = p.defaultAzureSurface
+		}
+		if cls.Protocol == protocol.ProtocolAWSS3RESTXML && r.URL != nil {
+			cls.Bucket, cls.Key = protocol.SplitBucketKey(r.URL.Path)
+		}
+		sourceOp = formatSourceOp(cls, r)
+	}
+
 	if cls.Protocol == protocol.ProtocolAzureREST {
 		if rawVer := strings.TrimSpace(r.Header.Get("x-ms-version")); rawVer != "" {
 			if verr := protocol.ValidateAzureVersion(rawVer); verr != nil {
@@ -369,6 +392,13 @@ func (p *Pipeline) servePipeline(w http.ResponseWriter, r *http.Request) {
 			Reason:    ae.Message,
 			ErrorCode: ae.WireCode(),
 		})
+		if cls.Protocol == protocol.ProtocolAzureREST && cls.AzureSurface == "keyvault" {
+			issuer := strings.TrimSpace(p.Config.OIDC.Issuer)
+			if issuer == "" {
+				issuer = "https://login.microsoftonline.com/common"
+			}
+			scw.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer authorization=%q, resource="https://vault.azure.net"`, issuer))
+		}
 		_ = auth.WriteAuthError(scw, r, cls, err)
 		return
 	}

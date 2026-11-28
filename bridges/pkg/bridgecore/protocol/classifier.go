@@ -435,9 +435,9 @@ func detectAzureSurface(r *http.Request, mediaType string) string {
 		isTableEntityPath(path) ||
 		(strings.HasPrefix(path, "/bridge/") && !hasHeaderPrefix(r.Header, "X-Ms-Blob-")):
 		return "table"
-	case strings.HasPrefix(path, "/secrets") || strings.HasPrefix(path, "/keys") || strings.HasPrefix(path, "/certificates"):
+	case strings.HasPrefix(path, "/secrets") || strings.HasPrefix(path, "/keys") || strings.HasPrefix(path, "/certificates") || strings.HasPrefix(path, "/deletedsecrets"):
 		return "keyvault"
-	case strings.HasPrefix(path, "/kv") || strings.HasPrefix(path, "/locks"):
+	case strings.HasPrefix(path, "/kv") || strings.HasPrefix(path, "/locks") || strings.HasPrefix(path, "/snapshots") || strings.HasPrefix(path, "/labels") || strings.HasPrefix(path, "/revisions"):
 		return "appconfig"
 	case hasHeaderPrefix(r.Header, "X-Ms-Blob-") || q.Get("restype") == "container" || q.Get("comp") == "block" || q.Get("comp") == "blocklist":
 		return "blob"
@@ -489,7 +489,7 @@ func classifyAWSS3(r *http.Request, mediaType string) (Classification, bool) {
 		return Classification{}, false
 	}
 
-	bucket, key := splitBucketKey(r.URL.Path)
+	bucket, key := SplitBucketKey(r.URL.Path)
 	return Classification{
 		Protocol:     ProtocolAWSS3RESTXML,
 		Service:      "s3",
@@ -501,7 +501,8 @@ func classifyAWSS3(r *http.Request, mediaType string) (Classification, bool) {
 	}, true
 }
 
-func splitBucketKey(path string) (bucket, key string) {
+// SplitBucketKey splits a path-style URL path into bucket and object key.
+func SplitBucketKey(path string) (bucket, key string) {
 	trimmed := strings.TrimPrefix(path, "/")
 	if trimmed == "" {
 		return "", ""

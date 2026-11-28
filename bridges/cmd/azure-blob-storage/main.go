@@ -1,0 +1,95 @@
+package main
+
+import (
+	"context"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+
+	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/azblob"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/bridgeboot"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/gcsstore"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	var h *azblob.Handler
+	udkDeriver, err := auth.NewHMACUDKDeriver(nil)
+	if err != nil {
+		bridgeboot.FatalConfigError(err)
+	}
+
+	opts := bridgeboot.Options{
+		BridgeName:          "azure-blob-storage",
+		DefaultListenAddr:   "127.0.0.1:8089",
+		TerraformModule:     "//terraform/modules/azure-blob-storage",
+		GCPBackendName:      "gcs",
+		PrimaryEmulator:     gcpclient.ServiceStorage,
+		AllowActorTokenOnly: true,
+		UDKDeriver:          udkDeriver,
+		DefaultProtocol:     protocol.ProtocolAzureREST,
+		DefaultAzureSurface: "blob",
+		OperationClassifier: func(r *http.Request, cls protocol.Classification) (cpguard.EvalRequest, bool) {
+			return h.OperationClassifier(r, cls)
+		},
+		AuditTargetExtractor: azblob.ExtractAuditTarget,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h.ServeHTTP(w, r)
+		}),
+	}
+
+	cfg, err := bridgeboot.LoadConfig(opts)
+	if err != nil {
+		bridgeboot.FatalConfigError(err)
+	}
+
+	seedContainers := []string{}
+	if cfg.Emulators.MockGCP != "" || strings.TrimSpace(os.Getenv("STORAGE_EMULATOR_HOST")) != "" {
+		seedContainers = append(seedContainers, "testcontainer")
+		if v := strings.TrimSpace(os.Getenv("E2E_AZURE_BLOB_CONTAINER")); v != "" && v != "testcontainer" {
+			seedContainers = append(seedContainers, v)
+		}
+		if v := strings.TrimSpace(os.Getenv("E2E_BLOB_CONTAINER")); v != "" && v != "testcontainer" {
+			seedContainers = append(seedContainers, v)
+		}
+	}
+
+	store, err := gcsstore.NewBackend(ctx, gcsstore.Config{
+		SeedBuckets: seedContainers,
+	})
+	if err != nil {
+		bridgeboot.FatalConfigError(err)
+	}
+
+	var allowedCopyHosts []string
+	if ep := strings.TrimSpace(os.Getenv("BRIDGE_LISTEN_ADDR")); ep != "" {
+		allowedCopyHosts = append(allowedCopyHosts, ep)
+	}
+
+	rt, err := bridgeboot.NewRuntime(ctx, cfg, opts)
+	if err != nil {
+		bridgeboot.FatalConfigError(err)
+	}
+
+	h = azblob.NewHandler(azblob.HandlerOptions{
+		Store:            store,
+		AccountName:      strings.TrimSpace(os.Getenv("AZURE_STORAGE_ACCOUNT")),
+		UDKDeriver:       rt.UDKDeriver,
+		FaultChecker:     rt.FaultChecker,
+		AllowedCopyHosts: allowedCopyHosts,
+	})
+	_ = audit.TargetInfo{}
+
+	if err := rt.Server.Start(ctx); err != nil {
+		bridgeboot.FatalConfigError(err)
+	}
+}
