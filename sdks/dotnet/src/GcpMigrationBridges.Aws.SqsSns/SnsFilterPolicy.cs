@@ -1,0 +1,308 @@
+using System.Globalization;
+using System.Net;
+using System.Text.Json;
+
+namespace GcpMigrationBridges.Aws.SqsSns;
+
+public static class SnsFilterPolicy
+{
+    private static readonly HashSet<string> OpKeys = new(StringComparer.Ordinal)
+    {
+        "exists", "prefix", "suffix", "anything-but", "numeric", "cidr", "equals-ignore-case",
+    };
+
+    public static bool MatchesFilterPolicy(
+        string? policyJson,
+        IReadOnlyDictionary<string, SqsMessageAttributeValue>? attributes = null,
+        string body = "",
+        string scope = "MessageAttributes")
+    {
+        if (string.IsNullOrWhiteSpace(policyJson))
+        {
+            return true;
+        }
+        try
+        {
+            using var doc = JsonDocument.Parse(policyJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+            var isBody = string.Equals(scope, "MessageBody", StringComparison.Ordinal);
+            if (isBody)
+            {
+                if (string.IsNullOrWhiteSpace(body))
+                {
+                    return false;
+                }
+                using var bodyDoc = JsonDocument.Parse(body);
+                return EvalPolicy(doc.RootElement, bodyDoc.RootElement, null, true);
+            }
+            return EvalPolicy(doc.RootElement, default, attributes ?? new Dictionary<string, SqsMessageAttributeValue>(), false);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    public static string CompilePubSubFilter(string? policyJson)
+    {
+        if (string.IsNullOrWhiteSpace(policyJson))
+        {
+            return "";
+        }
+        try
+        {
+            using var doc = JsonDocument.Parse(policyJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return "";
+            }
+            var parts = new List<string>();
+            foreach (var prop in doc.RootElement.EnumerateObject().OrderBy(p => p.Name, StringComparer.Ordinal))
+            {
+                if (prop.Name == "$or" || prop.Value.ValueKind != JsonValueKind.Array)
+                {
+                    return "";
+                }
+                var orClauses = new List<string>();
+                foreach (var clause in prop.Value.EnumerateArray())
+                {
+                    if (clause.ValueKind == JsonValueKind.String)
+                    {
+                        var val = (clause.GetString() ?? "").Replace("\"", "\\\"", StringComparison.Ordinal);
+                        orClauses.Add($"attributes.{prop.Name} = \"{val}\"");
+                    }
+                    else if (clause.ValueKind == JsonValueKind.Object
+                        && clause.TryGetProperty("prefix", out var prefEl)
+                        && prefEl.ValueKind == JsonValueKind.String)
+                    {
+                        var p = (prefEl.GetString() ?? "").Replace("\"", "\\\"", StringComparison.Ordinal);
+                        orClauses.Add($"hasPrefix(attributes.{prop.Name}, \"{p}\")");
+                    }
+                    else
+                    {
+                        return "";
+                    }
+                }
+                if (orClauses.Count > 0)
+                {
+                    var joined = string.Join(" OR ", orClauses);
+                    parts.Add(orClauses.Count > 1 ? $"({joined})" : joined);
+                }
+            }
+            return string.Join(" AND ", parts);
+        }
+        catch (JsonException)
+        {
+            return "";
+        }
+    }
+
+    private static bool EvalPolicy(
+        JsonElement policyObj,
+        JsonElement bodyEl,
+        IReadOnlyDictionary<string, SqsMessageAttributeValue>? attrs,
+        bool isBody)
+    {
+        foreach (var prop in policyObj.EnumerateObject())
+        {
+            if (prop.Name == "$or")
+            {
+                if (prop.Value.ValueKind != JsonValueKind.Array || prop.Value.GetArrayLength() == 0)
+                {
+                    return false;
+                }
+                var matched = false;
+                foreach (var branch in prop.Value.EnumerateArray())
+                {
+                    if (branch.ValueKind == JsonValueKind.Object && EvalPolicy(branch, bodyEl, attrs, isBody))
+                    {
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched) return false;
+                continue;
+            }
+            if (isBody && prop.Value.ValueKind == JsonValueKind.Object && !LooksLikeOpObject(prop.Value))
+            {
+                if (bodyEl.ValueKind != JsonValueKind.Object || !bodyEl.TryGetProperty(prop.Name, out var nested) || nested.ValueKind != JsonValueKind.Object)
+                {
+                    return false;
+                }
+                if (!EvalPolicy(prop.Value, nested, null, true))
+                {
+                    return false;
+                }
+                continue;
+            }
+            if (prop.Value.ValueKind != JsonValueKind.Array)
+            {
+                return false;
+            }
+            if (!MatchKeyRules(prop.Name, prop.Value, bodyEl, attrs, isBody))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static bool LooksLikeOpObject(JsonElement obj)
+    {
+        foreach (var p in obj.EnumerateObject())
+        {
+            if (OpKeys.Contains(p.Name)) return true;
+        }
+        return false;
+    }
+
+    private static bool MatchKeyRules(
+        string key,
+        JsonElement rules,
+        JsonElement bodyEl,
+        IReadOnlyDictionary<string, SqsMessageAttributeValue>? attrs,
+        bool isBody)
+    {
+        var values = new List<string?>();
+        bool present;
+        if (isBody)
+        {
+            JsonElement valEl = default;
+            present = bodyEl.ValueKind == JsonValueKind.Object && bodyEl.TryGetProperty(key, out valEl);
+            if (present)
+            {
+                if (valEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in valEl.EnumerateArray()) values.Add(ElementToString(item));
+                }
+                else
+                {
+                    values.Add(ElementToString(valEl));
+                }
+            }
+        }
+        else
+        {
+            present = attrs is not null && attrs.TryGetValue(key, out var mav);
+            if (present && attrs!.TryGetValue(key, out var attr))
+            {
+                values.Add(attr.StringValue ?? "");
+            }
+        }
+
+        foreach (var clause in rules.EnumerateArray())
+        {
+            if (clause.ValueKind == JsonValueKind.Object && clause.TryGetProperty("exists", out var existsEl))
+            {
+                if (present == existsEl.GetBoolean()) return true;
+                continue;
+            }
+            if (!present) continue;
+            foreach (var v in values)
+            {
+                if (MatchSingleClause(clause, v)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static string? ElementToString(JsonElement el) => el.ValueKind switch
+    {
+        JsonValueKind.String => el.GetString(),
+        JsonValueKind.Number => el.GetRawText(),
+        JsonValueKind.True => "true",
+        JsonValueKind.False => "false",
+        JsonValueKind.Null => null,
+        _ => el.GetRawText(),
+    };
+
+    private static bool MatchSingleClause(JsonElement clause, string? actual)
+    {
+        if (clause.ValueKind == JsonValueKind.String)
+        {
+            return string.Equals(actual, clause.GetString(), StringComparison.Ordinal);
+        }
+        if (clause.ValueKind == JsonValueKind.Number)
+        {
+            return double.TryParse(actual, NumberStyles.Float, CultureInfo.InvariantCulture, out var d)
+                && Math.Abs(d - clause.GetDouble()) < 1e-12;
+        }
+        if (clause.ValueKind != JsonValueKind.Object) return false;
+        if (clause.TryGetProperty("prefix", out var pref))
+        {
+            return (actual ?? "").StartsWith(pref.GetString() ?? "", StringComparison.Ordinal);
+        }
+        if (clause.TryGetProperty("suffix", out var suf))
+        {
+            return (actual ?? "").EndsWith(suf.GetString() ?? "", StringComparison.Ordinal);
+        }
+        if (clause.TryGetProperty("equals-ignore-case", out var eic))
+        {
+            return string.Equals(actual, eic.GetString(), StringComparison.OrdinalIgnoreCase);
+        }
+        if (clause.TryGetProperty("anything-but", out var ab))
+        {
+            if (ab.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in ab.EnumerateArray())
+                {
+                    if (string.Equals(actual, ElementToString(item), StringComparison.Ordinal)) return false;
+                }
+                return true;
+            }
+            return !string.Equals(actual, ElementToString(ab), StringComparison.Ordinal);
+        }
+        if (clause.TryGetProperty("numeric", out var numArr) && numArr.ValueKind == JsonValueKind.Array)
+        {
+            if (!double.TryParse(actual, NumberStyles.Float, CultureInfo.InvariantCulture, out var num)) return false;
+            var list = numArr.EnumerateArray().ToList();
+            if (list.Count < 2 || list.Count % 2 != 0) return false;
+            for (int i = 0; i < list.Count; i += 2)
+            {
+                var cmp = list[i].GetString();
+                var bound = list[i + 1].GetDouble();
+                var ok = cmp switch
+                {
+                    "=" => num == bound,
+                    ">" => num > bound,
+                    ">=" => num >= bound,
+                    "<" => num < bound,
+                    "<=" => num <= bound,
+                    _ => false,
+                };
+                if (!ok) return false;
+            }
+            return true;
+        }
+        if (clause.TryGetProperty("cidr", out var cidrEl))
+        {
+            return MatchCidr(cidrEl.GetString() ?? "", actual ?? "");
+        }
+        return false;
+    }
+
+    private static bool MatchCidr(string cidr, string ip)
+    {
+        var parts = cidr.Split('/', 2);
+        if (parts.Length != 2 || !int.TryParse(parts[1], out var prefix)) return false;
+        if (!IPAddress.TryParse(parts[0], out var net) || !IPAddress.TryParse(ip, out var addr)) return false;
+        var nb = net.GetAddressBytes();
+        var ab = addr.GetAddressBytes();
+        if (nb.Length != ab.Length || prefix < 0 || prefix > nb.Length * 8) return false;
+        int full = prefix / 8;
+        for (int i = 0; i < full; i++)
+        {
+            if (nb[i] != ab[i]) return false;
+        }
+        int rem = prefix % 8;
+        if (rem > 0)
+        {
+            byte mask = (byte)(0xff << (8 - rem));
+            return (nb[full] & mask) == (ab[full] & mask);
+        }
+        return true;
+    }
+}
