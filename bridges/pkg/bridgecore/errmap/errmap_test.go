@@ -378,3 +378,15 @@ func TestFormatAzureRESTHeadOnlyAndHardening(t *testing.T) {
 		t.Errorf("X-Amz-Crc32 = %q, want %q", got, wantCRC)
 	}
 }
+
+func TestSanitizeWireErrorMessages(t *testing.T) {
+	leakErr := errors.New("rpc error: code = Unavailable desc = firestore unreachable\ngoroutine 42 [running]:\nmain.foo()")
+	wr := FormatAWSJSON(leakErr, AWSJSONOptions{Service: AWSJSONDynamoDB})
+	txt := string(wr.Body)
+	if strings.Contains(txt, "goroutine ") || strings.Contains(txt, "rpc error: code =") {
+		t.Fatalf("wire error leaked internal detail: %s", txt)
+	}
+	if !strings.Contains(txt, "firestore unreachable") {
+		t.Errorf("expected sanitized description in wire error, got: %s", txt)
+	}
+}

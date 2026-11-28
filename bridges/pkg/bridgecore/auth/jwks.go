@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/hmac"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/sha512"
@@ -92,6 +93,11 @@ type JWKSVerifierConfig struct {
 	StaticJWKS         []byte
 	Clock              func() time.Time
 	DisableBackground  bool
+	// TestHMACSecret & TestHMACKeyID enable opt-in HS256 verification ONLY when
+	// populated by local mockgcp/E2E runners (MOCKGCP_ENDPOINT != "" && OIDC_JWKS_URI == "").
+	// Default production paths leave these nil, keeping JWKSVerifier strictly asymmetric.
+	TestHMACSecret []byte
+	TestHMACKeyID  string
 }
 
 type parsedJWK struct {
@@ -132,7 +138,7 @@ type JWKSVerifier struct {
 // NewJWKSVerifier validates cfg, optionally loads StaticJWKS, and starts the
 // background refresh loop unless DisableBackground is true.
 func NewJWKSVerifier(cfg JWKSVerifierConfig) (*JWKSVerifier, error) {
-	if strings.TrimSpace(cfg.JWKSURI) == "" && len(cfg.StaticJWKS) == 0 {
+	if strings.TrimSpace(cfg.JWKSURI) == "" && len(cfg.StaticJWKS) == 0 && len(cfg.TestHMACSecret) == 0 {
 		return nil, errors.New("auth: JWKSVerifier requires JWKSURI or StaticJWKS")
 	}
 
@@ -324,6 +330,33 @@ func (v *JWKSVerifier) Verify(ctx context.Context, rawJWT string) (*JWTClaims, e
 	if err := json.Unmarshal(headerBytes, &hdr); err != nil {
 		return nil, ErrInvalidIdentityToken
 	}
+	if hdr.Alg == "HS256" && len(v.cfg.TestHMACSecret) > 0 {
+		if v.cfg.TestHMACKeyID != "" && hdr.Kid != v.cfg.TestHMACKeyID {
+			return nil, ErrUnknownKeyID
+		}
+		payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+		if err != nil {
+			return nil, ErrInvalidIdentityToken
+		}
+		sigBytes, err := base64.RawURLEncoding.DecodeString(parts[2])
+		if err != nil || len(sigBytes) == 0 {
+			return nil, ErrInvalidIdentityToken
+		}
+		mac := hmac.New(sha256.New, v.cfg.TestHMACSecret)
+		_, _ = mac.Write([]byte(parts[0] + "." + parts[1]))
+		if !hmac.Equal(sigBytes, mac.Sum(nil)) {
+			return nil, ErrSignatureDoesNotMatch
+		}
+		claims, err := parseJWTClaims(payloadBytes)
+		if err != nil {
+			return nil, err
+		}
+		if err := v.validateClaims(claims); err != nil {
+			return nil, err
+		}
+		return claims, nil
+	}
+
 	if _, ok := v.allowedAlg[hdr.Alg]; !ok {
 		return nil, fmt.Errorf("%w: %q", ErrUnsupportedAlgorithm, hdr.Alg)
 	}
@@ -384,6 +417,9 @@ func (v *JWKSVerifier) getFreshSnapshot(ctx context.Context) (*jwksSnapshot, err
 	v.mu.RUnlock()
 
 	if snap == nil {
+		if strings.TrimSpace(v.cfg.JWKSURI) == "" {
+			return nil, ErrUnknownKeyID
+		}
 		return v.fetchAndStore(ctx, false)
 	}
 	// Static-only JWKS never goes stale.

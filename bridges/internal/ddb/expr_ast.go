@@ -1,0 +1,929 @@
+package ddb
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"unicode"
+)
+
+// PathSeg represents one segment of a DynamoDB document path (field name or list index).
+type PathSeg struct {
+	Attr    string
+	IsIndex bool
+	Index   int
+}
+
+// DocPath is a parsed DynamoDB attribute path (e.g. a.b[0].#st).
+type DocPath []PathSeg
+
+// ResolveName substitutes #alias via exprAttrNames if present.
+func ResolveAttrName(raw string, names map[string]string) (string, error) {
+	if strings.HasPrefix(raw, "#") {
+		if names == nil {
+			return "", validationErr(fmt.Sprintf("ExpressionAttributeNames missing entry for %q", raw))
+		}
+		v, ok := names[raw]
+		if !ok {
+			return "", validationErr(fmt.Sprintf("An expression attribute name used in the document path is not defined: %q", raw))
+		}
+		return v, nil
+	}
+	return raw, nil
+}
+
+// ResolveAttrValue looks up :val in exprAttrValues.
+func ResolveAttrValue(raw string, values map[string]AttributeValue) (AttributeValue, error) {
+	if values == nil {
+		return AttributeValue{}, validationErr(fmt.Sprintf("ExpressionAttributeValues missing entry for %q", raw))
+	}
+	v, ok := values[raw]
+	if !ok {
+		return AttributeValue{}, validationErr(fmt.Sprintf("An expression attribute value used in expression is not defined: %q", raw))
+	}
+	return ValidateAndNormalize(v)
+}
+
+type tokKind int
+
+const (
+	tokEOF tokKind = iota
+	tokIdent
+	tokNameAlias // #foo
+	tokValAlias  // :foo
+	tokNumber
+	tokComma
+	tokDot
+	tokLBracket
+	tokRBracket
+	tokLParen
+	tokRParen
+	tokEq
+	tokNe // <>
+	tokLt
+	tokLe
+	tokGt
+	tokGe
+	tokPlus
+	tokMinus
+)
+
+type exprTok struct {
+	kind tokKind
+	val  string
+	pos  int
+}
+
+func tokenizeExpr(input string) ([]exprTok, error) {
+	var toks []exprTok
+	i := 0
+	n := len(input)
+	for i < n {
+		c := input[i]
+		if unicode.IsSpace(rune(c)) {
+			i++
+			continue
+		}
+		start := i
+		switch c {
+		case ',':
+			toks = append(toks, exprTok{tokComma, ",", start})
+			i++
+		case '.':
+			toks = append(toks, exprTok{tokDot, ".", start})
+			i++
+		case '[':
+			toks = append(toks, exprTok{tokLBracket, "[", start})
+			i++
+		case ']':
+			toks = append(toks, exprTok{tokRBracket, "]", start})
+			i++
+		case '(':
+			toks = append(toks, exprTok{tokLParen, "(", start})
+			i++
+		case ')':
+			toks = append(toks, exprTok{tokRParen, ")", start})
+			i++
+		case '=':
+			toks = append(toks, exprTok{tokEq, "=", start})
+			i++
+		case '+':
+			toks = append(toks, exprTok{tokPlus, "+", start})
+			i++
+		case '-':
+			toks = append(toks, exprTok{tokMinus, "-", start})
+			i++
+		case '<':
+			if i+1 < n && input[i+1] == '>' {
+				toks = append(toks, exprTok{tokNe, "<>", start})
+				i += 2
+			} else if i+1 < n && input[i+1] == '=' {
+				toks = append(toks, exprTok{tokLe, "<=", start})
+				i += 2
+			} else {
+				toks = append(toks, exprTok{tokLt, "<", start})
+				i++
+			}
+		case '>':
+			if i+1 < n && input[i+1] == '=' {
+				toks = append(toks, exprTok{tokGe, ">=", start})
+				i += 2
+			} else {
+				toks = append(toks, exprTok{tokGt, ">", start})
+				i++
+			}
+		case '#':
+			i++
+			for i < n && isIdentCont(input[i]) {
+				i++
+			}
+			if i == start+1 {
+				return nil, validationErr(fmt.Sprintf("Invalid '#' token at position %d", start))
+			}
+			toks = append(toks, exprTok{tokNameAlias, input[start:i], start})
+		case ':':
+			i++
+			for i < n && isIdentCont(input[i]) {
+				i++
+			}
+			if i == start+1 {
+				return nil, validationErr(fmt.Sprintf("Invalid ':' token at position %d", start))
+			}
+			toks = append(toks, exprTok{tokValAlias, input[start:i], start})
+		default:
+			if c >= '0' && c <= '9' {
+				for i < n && input[i] >= '0' && input[i] <= '9' {
+					i++
+				}
+				toks = append(toks, exprTok{tokNumber, input[start:i], start})
+			} else if isIdentStart(c) {
+				for i < n && isIdentCont(input[i]) {
+					i++
+				}
+				toks = append(toks, exprTok{tokIdent, input[start:i], start})
+			} else {
+				return nil, validationErr(fmt.Sprintf("Unexpected character %q at position %d in expression", c, start))
+			}
+		}
+	}
+	toks = append(toks, exprTok{tokEOF, "", n})
+	return toks, nil
+}
+
+func isIdentStart(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+}
+
+func isIdentCont(c byte) bool {
+	return isIdentStart(c) || (c >= '0' && c <= '9')
+}
+
+type exprParser struct {
+	toks   []exprTok
+	pos    int
+	names  map[string]string
+	values map[string]AttributeValue
+}
+
+func (p *exprParser) peek() exprTok {
+	if p.pos >= len(p.toks) {
+		return exprTok{kind: tokEOF}
+	}
+	return p.toks[p.pos]
+}
+
+func (p *exprParser) next() exprTok {
+	t := p.peek()
+	if p.pos < len(p.toks) {
+		p.pos++
+	}
+	return t
+}
+
+func (p *exprParser) isKeyword(kw string) bool {
+	t := p.peek()
+	return t.kind == tokIdent && strings.EqualFold(t.val, kw)
+}
+
+func (p *exprParser) consumeKeyword(kw string) bool {
+	if p.isKeyword(kw) {
+		p.pos++
+		return true
+	}
+	return false
+}
+
+func (p *exprParser) parsePath() (DocPath, error) {
+	t := p.next()
+	var segs DocPath
+	switch t.kind {
+	case tokIdent:
+		segs = append(segs, PathSeg{Attr: t.val})
+	case tokNameAlias:
+		resolved, err := ResolveAttrName(t.val, p.names)
+		if err != nil {
+			return nil, err
+		}
+		segs = append(segs, PathSeg{Attr: resolved})
+	default:
+		return nil, validationErr(fmt.Sprintf("Expected attribute name at position %d, got %q", t.pos, t.val))
+	}
+
+	for {
+		switch p.peek().kind {
+		case tokDot:
+			p.next()
+			nt := p.next()
+			switch nt.kind {
+			case tokIdent:
+				segs = append(segs, PathSeg{Attr: nt.val})
+			case tokNameAlias:
+				resolved, err := ResolveAttrName(nt.val, p.names)
+				if err != nil {
+					return nil, err
+				}
+				segs = append(segs, PathSeg{Attr: resolved})
+			default:
+				return nil, validationErr(fmt.Sprintf("Expected attribute name after '.' at position %d", nt.pos))
+			}
+		case tokLBracket:
+			p.next()
+			idxTok := p.next()
+			if idxTok.kind != tokNumber {
+				return nil, validationErr(fmt.Sprintf("Expected list index number at position %d", idxTok.pos))
+			}
+			idx, err := strconv.Atoi(idxTok.val)
+			if err != nil || idx < 0 {
+				return nil, validationErr(fmt.Sprintf("Invalid list index %q", idxTok.val))
+			}
+			if closeTok := p.next(); closeTok.kind != tokRBracket {
+				return nil, validationErr(fmt.Sprintf("Expected ']' at position %d", closeTok.pos))
+			}
+			segs = append(segs, PathSeg{IsIndex: true, Index: idx})
+		default:
+			return segs, nil
+		}
+	}
+}
+
+// --- Condition / Filter AST ---
+
+// CondNode evaluates a boolean predicate against an Item.
+type CondNode interface {
+	Eval(item Item) (bool, error)
+}
+
+type condOr struct{ left, right CondNode }
+type condAnd struct{ left, right CondNode }
+type condNot struct{ inner CondNode }
+type condCmp struct {
+	op    string
+	left  Operand
+	right Operand
+}
+type condBetween struct {
+	val, lo, hi Operand
+}
+type condIn struct {
+	val  Operand
+	list []Operand
+}
+type condAttrExists struct{ path DocPath }
+type condAttrNotExists struct{ path DocPath }
+type condAttrType struct {
+	path     DocPath
+	wantType Operand
+}
+type condBeginsWith struct {
+	path   DocPath
+	prefix Operand
+}
+type condContains struct {
+	path    DocPath
+	operand Operand
+}
+
+// Operand produces an AttributeValue (from Item path, literal alias, or size()).
+type Operand interface {
+	EvalOp(item Item) (AttributeValue, bool, error)
+}
+
+type opPath struct{ path DocPath }
+type opVal struct{ val AttributeValue }
+type opSize struct{ path DocPath }
+
+// ParseConditionExpression parses ConditionExpression or FilterExpression.
+func ParseConditionExpression(expr string, names map[string]string, values map[string]AttributeValue) (CondNode, error) {
+	if strings.TrimSpace(expr) == "" {
+		return nil, nil
+	}
+	toks, err := tokenizeExpr(expr)
+	if err != nil {
+		return nil, err
+	}
+	p := &exprParser{toks: toks, names: names, values: values}
+	node, err := p.parseOr()
+	if err != nil {
+		return nil, err
+	}
+	if p.peek().kind != tokEOF {
+		return nil, validationErr(fmt.Sprintf("Unexpected token %q at position %d in expression", p.peek().val, p.peek().pos))
+	}
+	return node, nil
+}
+
+func (p *exprParser) parseOr() (CondNode, error) {
+	left, err := p.parseAnd()
+	if err != nil {
+		return nil, err
+	}
+	for p.consumeKeyword("OR") {
+		right, err := p.parseAnd()
+		if err != nil {
+			return nil, err
+		}
+		left = &condOr{left: left, right: right}
+	}
+	return left, nil
+}
+
+func (p *exprParser) parseAnd() (CondNode, error) {
+	left, err := p.parseNot()
+	if err != nil {
+		return nil, err
+	}
+	for p.consumeKeyword("AND") {
+		right, err := p.parseNot()
+		if err != nil {
+			return nil, err
+		}
+		left = &condAnd{left: left, right: right}
+	}
+	return left, nil
+}
+
+func (p *exprParser) parseNot() (CondNode, error) {
+	if p.consumeKeyword("NOT") {
+		inner, err := p.parseNot()
+		if err != nil {
+			return nil, err
+		}
+		return &condNot{inner: inner}, nil
+	}
+	return p.parseCondPrimary()
+}
+
+func (p *exprParser) parseCondPrimary() (CondNode, error) {
+	if p.peek().kind == tokLParen {
+		p.next()
+		inner, err := p.parseOr()
+		if err != nil {
+			return nil, err
+		}
+		if closeTok := p.next(); closeTok.kind != tokRParen {
+			return nil, validationErr(fmt.Sprintf("Expected ')' at position %d", closeTok.pos))
+		}
+		return inner, nil
+	}
+
+	// Check boolean functions (attribute_exists, attribute_not_exists, attribute_type, begins_with, contains).
+	if p.peek().kind == tokIdent && p.pos+1 < len(p.toks) && p.toks[p.pos+1].kind == tokLParen {
+		fnName := strings.ToLower(p.peek().val)
+		switch fnName {
+		case "attribute_exists", "attribute_not_exists", "attribute_type", "begins_with", "contains":
+			p.next() // ident
+			p.next() // (
+			path, err := p.parsePath()
+			if err != nil {
+				return nil, err
+			}
+			switch fnName {
+			case "attribute_exists":
+				if closeTok := p.next(); closeTok.kind != tokRParen {
+					return nil, validationErr("Expected ')' after attribute_exists")
+				}
+				return &condAttrExists{path: path}, nil
+			case "attribute_not_exists":
+				if closeTok := p.next(); closeTok.kind != tokRParen {
+					return nil, validationErr("Expected ')' after attribute_not_exists")
+				}
+				return &condAttrNotExists{path: path}, nil
+			default:
+				if comma := p.next(); comma.kind != tokComma {
+					return nil, validationErr(fmt.Sprintf("Expected ',' in %s()", fnName))
+				}
+				arg, err := p.parseOperand()
+				if err != nil {
+					return nil, err
+				}
+				if closeTok := p.next(); closeTok.kind != tokRParen {
+					return nil, validationErr(fmt.Sprintf("Expected ')' after %s()", fnName))
+				}
+				switch fnName {
+				case "attribute_type":
+					return &condAttrType{path: path, wantType: arg}, nil
+				case "begins_with":
+					return &condBeginsWith{path: path, prefix: arg}, nil
+				case "contains":
+					return &condContains{path: path, operand: arg}, nil
+				}
+			}
+		}
+	}
+
+	left, err := p.parseOperand()
+	if err != nil {
+		return nil, err
+	}
+
+	if p.consumeKeyword("BETWEEN") {
+		lo, err := p.parseOperand()
+		if err != nil {
+			return nil, err
+		}
+		if !p.consumeKeyword("AND") {
+			return nil, validationErr("Expected AND in BETWEEN expression")
+		}
+		hi, err := p.parseOperand()
+		if err != nil {
+			return nil, err
+		}
+		return &condBetween{val: left, lo: lo, hi: hi}, nil
+	}
+
+	if p.consumeKeyword("IN") {
+		if lp := p.next(); lp.kind != tokLParen {
+			return nil, validationErr("Expected '(' after IN")
+		}
+		var list []Operand
+		for {
+			op, err := p.parseOperand()
+			if err != nil {
+				return nil, err
+			}
+			list = append(list, op)
+			if p.peek().kind == tokComma {
+				p.next()
+				continue
+			}
+			break
+		}
+		if rp := p.next(); rp.kind != tokRParen {
+			return nil, validationErr("Expected ')' closing IN list")
+		}
+		return &condIn{val: left, list: list}, nil
+	}
+
+	opTok := p.next()
+	var cmpOp string
+	switch opTok.kind {
+	case tokEq:
+		cmpOp = "="
+	case tokNe:
+		cmpOp = "<>"
+	case tokLt:
+		cmpOp = "<"
+	case tokLe:
+		cmpOp = "<="
+	case tokGt:
+		cmpOp = ">"
+	case tokGe:
+		cmpOp = ">="
+	default:
+		return nil, validationErr(fmt.Sprintf("Expected comparison operator at position %d, got %q", opTok.pos, opTok.val))
+	}
+	right, err := p.parseOperand()
+	if err != nil {
+		return nil, err
+	}
+	return &condCmp{op: cmpOp, left: left, right: right}, nil
+}
+
+func (p *exprParser) parseOperand() (Operand, error) {
+	t := p.peek()
+	if t.kind == tokValAlias {
+		p.next()
+		av, err := ResolveAttrValue(t.val, p.values)
+		if err != nil {
+			return nil, err
+		}
+		return &opVal{val: av}, nil
+	}
+	if t.kind == tokIdent && strings.EqualFold(t.val, "size") && p.pos+1 < len(p.toks) && p.toks[p.pos+1].kind == tokLParen {
+		p.next() // size
+		p.next() // (
+		path, err := p.parsePath()
+		if err != nil {
+			return nil, err
+		}
+		if rp := p.next(); rp.kind != tokRParen {
+			return nil, validationErr("Expected ')' after size()")
+		}
+		return &opSize{path: path}, nil
+	}
+	path, err := p.parsePath()
+	if err != nil {
+		return nil, err
+	}
+	return &opPath{path: path}, nil
+}
+
+// --- KeyConditionExpression ---
+
+// ParsedKeyCondition represents `pk = :pk [AND sk_cond]`.
+type ParsedKeyCondition struct {
+	PKName  string
+	PKValue AttributeValue
+	HasSK   bool
+	SKName  string
+	SKOp    string // "=", "<", "<=", ">", ">=", "BETWEEN", "begins_with"
+	SKVal1  AttributeValue
+	SKVal2  AttributeValue // for BETWEEN
+}
+
+// ParseKeyConditionExpression parses DynamoDB KeyConditionExpression against pkName/skName.
+func ParseKeyConditionExpression(expr, pkName, skName string, names map[string]string, values map[string]AttributeValue) (*ParsedKeyCondition, error) {
+	if strings.TrimSpace(expr) == "" {
+		return nil, validationErr("KeyConditionExpression is required")
+	}
+	toks, err := tokenizeExpr(expr)
+	if err != nil {
+		return nil, err
+	}
+	p := &exprParser{toks: toks, names: names, values: values}
+
+	cond, err := p.parseOr()
+	if err != nil {
+		return nil, err
+	}
+	if p.peek().kind != tokEOF {
+		return nil, validationErr("Unexpected trailing tokens in KeyConditionExpression")
+	}
+
+	var clauses []CondNode
+	switch c := cond.(type) {
+	case *condAnd:
+		clauses = flattenAnd(c)
+	default:
+		clauses = []CondNode{cond}
+	}
+
+	out := &ParsedKeyCondition{}
+	for _, cl := range clauses {
+		switch node := cl.(type) {
+		case *condCmp:
+			name, val, swapped, err := extractKeyCmp(node)
+			if err != nil {
+				return nil, err
+			}
+			op := node.op
+			if swapped {
+				op = flipCmpOp(op)
+			}
+			if name == pkName {
+				if op != "=" {
+					return nil, validationErr("Query key condition on partition key must use '='")
+				}
+				out.PKName = name
+				out.PKValue = val
+			} else if skName != "" && name == skName {
+				if out.HasSK {
+					return nil, validationErr("Multiple sort key conditions in KeyConditionExpression")
+				}
+				out.HasSK = true
+				out.SKName = name
+				out.SKOp = op
+				out.SKVal1 = val
+			} else {
+				return nil, validationErr(fmt.Sprintf("KeyConditionExpression references non-key attribute %q", name))
+			}
+		case *condBetween:
+			lp, ok := node.val.(*opPath)
+			if !ok || len(lp.path) != 1 || lp.path[0].IsIndex {
+				return nil, validationErr("Invalid BETWEEN target in KeyConditionExpression")
+			}
+			v1, ok1 := node.lo.(*opVal)
+			v2, ok2 := node.hi.(*opVal)
+			if !ok1 || !ok2 {
+				return nil, validationErr("BETWEEN bounds in KeyConditionExpression must be expression values")
+			}
+			if lp.path[0].Attr != skName {
+				return nil, validationErr("BETWEEN is only supported on sort key in KeyConditionExpression")
+			}
+			out.HasSK = true
+			out.SKName = skName
+			out.SKOp = "BETWEEN"
+			out.SKVal1 = v1.val
+			out.SKVal2 = v2.val
+		case *condBeginsWith:
+			if len(node.path) != 1 || node.path[0].IsIndex || node.path[0].Attr != skName {
+				return nil, validationErr("begins_with in KeyConditionExpression must target sort key")
+			}
+			v, ok := node.prefix.(*opVal)
+			if !ok {
+				return nil, validationErr("begins_with prefix must be an expression value")
+			}
+			out.HasSK = true
+			out.SKName = skName
+			out.SKOp = "begins_with"
+			out.SKVal1 = v.val
+		default:
+			return nil, validationErr("Unsupported clause in KeyConditionExpression")
+		}
+	}
+	if out.PKName == "" {
+		return nil, validationErr("KeyConditionExpression must include partition key equality condition")
+	}
+	return out, nil
+}
+
+func flattenAnd(c *condAnd) []CondNode {
+	var out []CondNode
+	if la, ok := c.left.(*condAnd); ok {
+		out = append(out, flattenAnd(la)...)
+	} else {
+		out = append(out, c.left)
+	}
+	if ra, ok := c.right.(*condAnd); ok {
+		out = append(out, flattenAnd(ra)...)
+	} else {
+		out = append(out, c.right)
+	}
+	return out
+}
+
+func extractKeyCmp(c *condCmp) (name string, val AttributeValue, swapped bool, err error) {
+	if lp, ok := c.left.(*opPath); ok {
+		if rv, ok2 := c.right.(*opVal); ok2 && len(lp.path) == 1 && !lp.path[0].IsIndex {
+			return lp.path[0].Attr, rv.val, false, nil
+		}
+	}
+	if rp, ok := c.right.(*opPath); ok {
+		if lv, ok2 := c.left.(*opVal); ok2 && len(rp.path) == 1 && !rp.path[0].IsIndex {
+			return rp.path[0].Attr, lv.val, true, nil
+		}
+	}
+	return "", AttributeValue{}, false, validationErr("Invalid key comparison in KeyConditionExpression")
+}
+
+func flipCmpOp(op string) string {
+	switch op {
+	case "<":
+		return ">"
+	case "<=":
+		return ">="
+	case ">":
+		return "<"
+	case ">=":
+		return "<="
+	default:
+		return op
+	}
+}
+
+// --- UpdateExpression AST ---
+
+type UpdatePlan struct {
+	Sets    []SetAction
+	Removes []DocPath
+	Adds    []AddDeleteAction
+	Deletes []AddDeleteAction
+}
+
+type SetAction struct {
+	Path DocPath
+	Expr SetRHS
+}
+
+type SetRHS interface {
+	EvalSet(item Item) (AttributeValue, error)
+}
+
+type setVal struct{ val AttributeValue }
+type setPath struct{ path DocPath }
+type setArith struct {
+	op          string // "+" or "-"
+	left, right SetRHS
+}
+type setIfNotExists struct {
+	path DocPath
+	def  SetRHS
+}
+type setListAppend struct {
+	first, second SetRHS
+}
+
+type AddDeleteAction struct {
+	Path DocPath
+	Val  AttributeValue
+}
+
+// ParseUpdateExpression parses SET, REMOVE, ADD, and DELETE clauses in any order.
+func ParseUpdateExpression(expr string, names map[string]string, values map[string]AttributeValue) (*UpdatePlan, error) {
+	if strings.TrimSpace(expr) == "" {
+		return nil, validationErr("UpdateExpression cannot be empty")
+	}
+	toks, err := tokenizeExpr(expr)
+	if err != nil {
+		return nil, err
+	}
+	p := &exprParser{toks: toks, names: names, values: values}
+	plan := &UpdatePlan{}
+	seenClause := make(map[string]bool)
+
+	for p.peek().kind != tokEOF {
+		t := p.next()
+		if t.kind != tokIdent {
+			return nil, validationErr(fmt.Sprintf("Expected UPDATE clause keyword at position %d, got %q", t.pos, t.val))
+		}
+		kw := strings.ToUpper(t.val)
+		if seenClause[kw] {
+			return nil, validationErr(fmt.Sprintf("Duplicate %s section in UpdateExpression", kw))
+		}
+		seenClause[kw] = true
+
+		switch kw {
+		case "SET":
+			for {
+				path, err := p.parsePath()
+				if err != nil {
+					return nil, err
+				}
+				if eq := p.next(); eq.kind != tokEq {
+					return nil, validationErr("Expected '=' in SET clause")
+				}
+				rhs, err := p.parseSetRHS()
+				if err != nil {
+					return nil, err
+				}
+				plan.Sets = append(plan.Sets, SetAction{Path: path, Expr: rhs})
+				if p.peek().kind == tokComma {
+					p.next()
+					continue
+				}
+				break
+			}
+		case "REMOVE":
+			for {
+				path, err := p.parsePath()
+				if err != nil {
+					return nil, err
+				}
+				plan.Removes = append(plan.Removes, path)
+				if p.peek().kind == tokComma {
+					p.next()
+					continue
+				}
+				break
+			}
+		case "ADD":
+			for {
+				path, err := p.parsePath()
+				if err != nil {
+					return nil, err
+				}
+				vt := p.next()
+				if vt.kind != tokValAlias {
+					return nil, validationErr("Expected value placeholder in ADD clause")
+				}
+				av, err := ResolveAttrValue(vt.val, p.values)
+				if err != nil {
+					return nil, err
+				}
+				plan.Adds = append(plan.Adds, AddDeleteAction{Path: path, Val: av})
+				if p.peek().kind == tokComma {
+					p.next()
+					continue
+				}
+				break
+			}
+		case "DELETE":
+			for {
+				path, err := p.parsePath()
+				if err != nil {
+					return nil, err
+				}
+				vt := p.next()
+				if vt.kind != tokValAlias {
+					return nil, validationErr("Expected value placeholder in DELETE clause")
+				}
+				av, err := ResolveAttrValue(vt.val, p.values)
+				if err != nil {
+					return nil, err
+				}
+				plan.Deletes = append(plan.Deletes, AddDeleteAction{Path: path, Val: av})
+				if p.peek().kind == tokComma {
+					p.next()
+					continue
+				}
+				break
+			}
+		default:
+			return nil, validationErr(fmt.Sprintf("Invalid UpdateExpression clause keyword %q", t.val))
+		}
+	}
+	return plan, nil
+}
+
+func (p *exprParser) parseSetRHS() (SetRHS, error) {
+	left, err := p.parseSetTerm()
+	if err != nil {
+		return nil, err
+	}
+	for p.peek().kind == tokPlus || p.peek().kind == tokMinus {
+		opTok := p.next()
+		right, err := p.parseSetTerm()
+		if err != nil {
+			return nil, err
+		}
+		left = &setArith{op: opTok.val, left: left, right: right}
+	}
+	return left, nil
+}
+
+func (p *exprParser) parseSetTerm() (SetRHS, error) {
+	t := p.peek()
+	if t.kind == tokValAlias {
+		p.next()
+		av, err := ResolveAttrValue(t.val, p.values)
+		if err != nil {
+			return nil, err
+		}
+		return &setVal{val: av}, nil
+	}
+	if t.kind == tokIdent && p.pos+1 < len(p.toks) && p.toks[p.pos+1].kind == tokLParen {
+		fn := strings.ToLower(t.val)
+		switch fn {
+		case "if_not_exists":
+			p.next()
+			p.next()
+			path, err := p.parsePath()
+			if err != nil {
+				return nil, err
+			}
+			if c := p.next(); c.kind != tokComma {
+				return nil, validationErr("Expected ',' in if_not_exists()")
+			}
+			def, err := p.parseSetRHS()
+			if err != nil {
+				return nil, err
+			}
+			if rp := p.next(); rp.kind != tokRParen {
+				return nil, validationErr("Expected ')' after if_not_exists()")
+			}
+			return &setIfNotExists{path: path, def: def}, nil
+		case "list_append":
+			p.next()
+			p.next()
+			first, err := p.parseSetRHS()
+			if err != nil {
+				return nil, err
+			}
+			if c := p.next(); c.kind != tokComma {
+				return nil, validationErr("Expected ',' in list_append()")
+			}
+			second, err := p.parseSetRHS()
+			if err != nil {
+				return nil, err
+			}
+			if rp := p.next(); rp.kind != tokRParen {
+				return nil, validationErr("Expected ')' after list_append()")
+			}
+			return &setListAppend{first: first, second: second}, nil
+		}
+	}
+	path, err := p.parsePath()
+	if err != nil {
+		return nil, err
+	}
+	return &setPath{path: path}, nil
+}
+
+// ParseProjectionPaths parses ProjectionExpression into a slice of DocPaths.
+func ParseProjectionPaths(expr string, names map[string]string) ([]DocPath, error) {
+	if strings.TrimSpace(expr) == "" {
+		return nil, nil
+	}
+	toks, err := tokenizeExpr(expr)
+	if err != nil {
+		return nil, err
+	}
+	p := &exprParser{toks: toks, names: names}
+	var paths []DocPath
+	for {
+		path, err := p.parsePath()
+		if err != nil {
+			return nil, err
+		}
+		paths = append(paths, path)
+		if p.peek().kind == tokComma {
+			p.next()
+			continue
+		}
+		break
+	}
+	if p.peek().kind != tokEOF {
+		return nil, validationErr("Unexpected token in ProjectionExpression")
+	}
+	return paths, nil
+}
