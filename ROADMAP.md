@@ -25,21 +25,15 @@ For full engineering workstreams, staffing breakdown, and milestone exit criteri
 
 ---
 
-## Cross-Wave Track: Platform Drift & Real-World Resilience
+## Cross-Wave Track: Platform Drift & Real-World Resilience (`F31`–`F36`)
 
-To prevent maintenance-surface explosion and production brittleness, the following hardening workstreams run across Waves 2–4 and gate `v1.0.0` (GA):
+Authoritative engineering specifications, CLI/env contracts, wire schemas, and error taxonomies live in **[`docs/architecture/08-platform-drift-and-production-resilience.md`](docs/architecture/08-platform-drift-and-production-resilience.md)** and **[`docs/plan/execution-and-oss-launch-plan.md` (§3)](docs/plan/execution-and-oss-launch-plan.md)**.
 
-- **Expanded Drift Detection (`Wave 2–3`):**
-  - Add **Azure REST API / TypeSpec (`azure-rest-api-specs`)** spec-lock drift detection alongside AWS `botocore` in `conformance/scripts/check_upstream_api_drift.py`, and expand live golden wire probes beyond Azure Storage to Cosmos DB, Service Bus, and Key Vault.
-  - Add a **weekly unpinned polyglot SDK wire canary** (latest Go v2, Java v2, JS v3, .NET, Python SDKs against local Stage 1 bridges at `$0` cloud cost) to catch wire-protocol shifts (`rpc-v2-cbor`, default checksums, `aws-chunked` trailers) on release week.
-- **Bounded Maintenance Surface (`Wave 2–4`):**
-  - Enforce a **Data-Plane 80/20 Freeze Policy**: keep bridges scoped to stable core data-plane operations; explicitly mark niche/new control-plane operations `unsupported` in `manifests/*.manifest.json`.
-  - Evaluate **Stage 2 SDK code generation or tiering** before scaling across all 15 bridges × 5 languages, and treat **Category 0 graduation** (retiring a bridge once GCP ships native parity) as an explicit lifecycle milestone.
-- **Real-World Fidelity & Strict Semantics (`Wave 3–4`):**
-  - Gate Beta/GA per bridge on **ORM & framework integration tests** in the Layer 3 Cohort (`Spring Cloud AWS`, `DynamoDBMapper`, `PynamoDB`, `ElectroDB`, `EF Core Cosmos`, `MassTransit`, `Celery`, `KCL`).
-  - Enforce **fail-loudly strict semantic fidelity** by default on untranslatable behaviors (consistency, atomicity, throttling) with explicit opt-in downgrade flags (`BRIDGE_ALLOW_RELAXED_SEMANTICS`).
-  - Add **Traffic Record & Replay / Passive Observe Mode** so teams can capture sanitized staging traffic to validate real payloads and feed runtime telemetry back into `bridge-compass`.
-- **Day-2 Operability & Exit-Ramp Telemetry (`Wave 4 / GA`):**
-  - Bake sidecar startup ordering and graceful `preStop` request-drain hooks into `terraform/modules/_shared`.
-  - Emit **`X-Bridge-Error-Origin`** (`gcp-iam`, `gcp-quota`, `bridge-unsupported`, `bridge-translation`) on all non-2xx responses and ship **`bridge-compass doctor`** for pre-cutover WIF/IAM/connectivity verification.
-  - Export **legacy-usage burn-down metrics** and `bridge-compass plan-evolution` rankings so workloads actively graduate off Stage 1 to native GCP.
+| Feature ID | Target Wave | Subsystem & Repository Paths | Concrete Engineering Deliverables & Verification Gate |
+|---|---|---|---|
+| **`F31`** | **Wave 2–3** | **Multi-Cloud Spec Lock & Live Probes**<br>`conformance/scripts/check_upstream_api_drift.py`<br>`conformance/scripts/record_golden_vectors.py`<br>`conformance/vectors/upstream-spec-lock.json` | Lock `Azure/azure-rest-api-specs` (Cosmos DB, Service Bus, Event Grid, Event Hubs, Storage, Key Vault, App Config) + AWS Tier-1/Tier-2 `botocore` Smithy models (`httpChecksum` traits); require 100% operation classification in `manifests/*.manifest.json`; add live ephemeral Serverless/Basic probes for Cosmos DB, Service Bus (AMQP/WS/REST), Key Vault, App Config & Kinesis. |
+| **`F32`** | **Wave 2–3** | **Unpinned Polyglot SDK Wire Canary**<br>`conformance/canary/polyglot/{py,ts,java,dotnet,go}/`<br>`.github/workflows/weekly-polyglot-sdk-canary.yml` | `$0`-cost weekly CI (`make test-sdk-canary`) running floating `@latest` AWS & Azure SDKs across all 5 languages through a wire-tap recorder into local Stage 1 bridges + `mockgcp`/emulators; catches `rpc-v2-cbor`, default CRC32 checksums, `aws-chunked` trailers & `x-ms-version` shifts on release week (`sdk-wire-drift` auto-issue). |
+| **`F33`** | **Wave 3** | **Data-Plane 80/20 Freeze & Stage 2 Codegen**<br>`tools/sdkgen/cmd/sdkgen`<br>`manifests/schema.json` · `GOVERNANCE.md` | Split Stage 2 into **Tier-A Rich Idiomatic SDKs** (7 high-call-density stateful bridges) and **Tier-B Manifest-Generated Thin Envelopes** (`tools/sdkgen --check` in PR CI for event/stream/shim bridges, avoiding ~40 bespoke hand-maintained packages); add `lifecycleStatus` & `category0Target` to `manifests/schema.json` with a 12-month Category 0 graduation SLA. |
+| **`F34`** | **Wave 3–4** | **Strict Semantic Guards & ORM Suite**<br>`bridges/pkg/bridgecore/semantics/`<br>`conformance/frameworks/{java,py,ts,dotnet,go}/` | Enforce fail-loudly `BRIDGE_SEMANTIC_MODE=strict` (default) with granular `BRIDGE_ALLOW_RELAXED_SEMANTICS=<guard_csv>` opt-ins and `gcp_bridge_semantic_rejections_total` metrics; gate RC/GA on `make test-frameworks` (`Spring Cloud AWS/Azure`, `DynamoDbEnhancedClient`, `PynamoDB`, `Celery`, `ElectroDB`, `EF Core Cosmos`, `MassTransit`, `NServiceBus`). |
+| **`F35`** | **Wave 4** | **Runtime Observe & Traffic Replay**<br>`bridges/pkg/bridgecore/observe/`<br>`tools/bridge-compass` (`--runtime-profile`, `replay`) | Add zero-PII `BRIDGE_OBSERVE_MODE=passive` (`bridge.observe.summary.v1` AST skeletons) and scalar-redacted `record_sanitized` (`bridge.capture.v1` NDJSON, fuzz-verified); add `bridge-compass scan --runtime-profile` and `bridge-compass replay --capture` pre-cutover regression diffing. |
+| **`F36`** | **Wave 4 (GA)** | **Day-2 Lifecycle, `X-Bridge-Error-Origin`, `doctor` & Exit-Ramp Metrics**<br>`bridges/pkg/bridgecore/{errmap,telemetry}/`<br>`terraform/modules/_shared/` · `tools/bridge-compass` | Wire `BRIDGE_SHUTDOWN_DRAIN_DELAY=5s` + Cloud Run `depends_on` + GKE native sidecar ordering; emit `X-Bridge-Error-Origin` (`gcp-iam`, `gcp-quota`, `bridge-cpguard`, `bridge-semantic-strict`, etc.) on all HTTP `>= 400` responses; ship `bridge-compass doctor` 6-stage pre-flight verifier and `gcp_bridge_graduation_ops_total` burn-down scoring in `plan-evolution`. |

@@ -89,25 +89,70 @@ flowchart LR
 
 ---
 
-## 3. Cross-Wave Track: Platform Drift & Real-World Resilience Hardening
+## 3. Cross-Wave Track: Platform Drift & Real-World Resilience Hardening (`F31`–`F36`)
 
-Wire-protocol migration bridges typically fail either from **upstream drift / maintenance-surface explosion** or from **real-world production brittleness** (framework quirks, silent semantic mismatches, and Day-2 operational friction). The following workstreams are integrated across Waves 2–4 and serve as explicit `v1.0.0` GA exit criteria:
+Full architectural contracts, wire schemas, error-origin taxonomies, and semantic guard matrices are specified in **[`docs/architecture/08-platform-drift-and-production-resilience.md`](../architecture/08-platform-drift-and-production-resilience.md)**. Below are the concrete implementation workstreams, repository paths, runtime interfaces, and exit criteria integrated across **Waves 2–4** and gating **`v1.0.0` (GA)**.
 
-### 3.1 Anti-Drift & Bounded Maintenance Surface
-- **Azure Spec-Lock & Expanded Live Probes (Wave 2–3):** Extend `conformance/scripts/check_upstream_api_drift.py` beyond AWS `botocore` to track `Azure/azure-rest-api-specs` (TypeSpec/OpenAPI) for Cosmos DB, Service Bus, Event Grid, Event Hubs, Key Vault, and App Config, and expand `record_golden_vectors.py` live probes beyond Azure Storage.
-- **Weekly Polyglot "Latest-SDK" Wire Canary (Wave 2–3):** Run a `$0`-cost weekly CI matrix using *unpinned* `latest` AWS/Azure SDKs across Go, Java, TypeScript/Node.js, C#/.NET, and Python against local Stage 1 bridges to catch independent SDK wire changes (`rpc-v2-cbor`, default CRC32 checksums, `aws-chunked` trailers, retry headers) the week they ship.
-- **Data-Plane 80/20 Freeze & Category 0 Retirement Policy (Ongoing):** Freeze bridge scope to the stable core data-plane subset; mark newly added control-plane/niche APIs as `unsupported` in `manifests/*.manifest.json` rather than chasing 100% control-plane parity. Establish a formal Category 0 graduation path to deprecate/retire bridges as GCP ships native wire compatibility.
-- **Stage 2 SDK Maintenance Sustainability (Wave 2–3 Review):** Before completing all 15 bridges × 5 languages (75 SDK packages), evaluate manifest-driven code generation for Stage 2 wrappers or scoping full 5-language Stage 2 parity to the highest-gravity services while steering lower-gravity bridges directly from Stage 1 → Stage 3 native GCP.
+### Workstream 3.1 (`F31`) — Multi-Cloud Spec Lock & Expanded Live Golden Wire Probes (Target: Wave 2–3)
+- **Deliverables & Paths:**
+  - **`conformance/scripts/check_upstream_api_drift.py` & `conformance/vectors/upstream-spec-lock.json`:**
+    - Extend AWS `botocore` Smithy tracking to include Tier-2 services (`bedrock-runtime`, `states`, `cognito-idp`) plus `httpChecksum` traits (`requestChecksumRequired`).
+    - Add `$0`-cost `Azure/azure-rest-api-specs` (OpenAPI/TypeSpec) specification locking across `cosmos-db`, `servicebus` (`2021-05` + `$management`), `eventgrid`, `eventhubs`, `storage`, `keyvault` (`7.4`–`7.6`+), and `azconfig` (`2023-11-01`+).
+    - Enforce 100% manifest coverage: exit `2` if any upstream data-plane operation in `upstream-spec-lock.json` lacks an explicit classification (`supported`, `discovery_only`, `ddl_guarded`, or `unsupported`) in `manifests/*.manifest.json`.
+  - **`conformance/scripts/record_golden_vectors.py`:**
+    - Expand live ephemeral probes (`try ... finally:` cleanup within `$10/mo` cloud budgets) beyond Azure Storage to include **Azure Cosmos DB Serverless** (SQL query headers, `_etag` preconditions, `x-ms-substatus`), **Azure Service Bus** (AMQP `5671`, WS-AMQP `443`, REST `PeekLock`), **Azure Key Vault & App Configuration**, and **AWS Kinesis** (JSON 1.1 + CBOR framing).
+- **Exit Criteria:** `python3 conformance/scripts/check_upstream_api_drift.py --cloud both --manifests-dir manifests` exits `0` in `.github/workflows/weekly-golden-vectors.yml`, and `conformance/vectors/golden/{aws,azure}-live-wire.golden.json` covers all active Tier-1 service families.
 
-### 3.2 Real-World Fidelity, Operability & Exit-Ramp Enforcement
-- **ORM/Framework Cohort Gate (Wave 3–4):** Require Layer 3 Cohort (`conformance/cohort/cohort-catalog.json`) validation against real frameworks/ORMs (`Spring Cloud AWS`, `DynamoDBMapper`, `PynamoDB`, `ElectroDB`, `EF Core Cosmos`, `MassTransit`, `NServiceBus`, `Celery`, `KCL`) as a hard Beta/GA gate per bridge—not just synthetic SDK CRUD tests.
-- **Strict Semantic Fidelity by Default (Wave 3–4):** Audit all bridges to fail loudly with structured errors when requested semantics cannot be faithfully preserved (e.g., strong consistency on eventually consistent profiles, unsupported query functions, partial batch atomicity), requiring explicit opt-in downgrade flags (`BRIDGE_ALLOW_RELAXED_SEMANTICS`).
-- **Traffic Record/Replay & Runtime Discovery Mode (Wave 4):** Add a passive/observe mode to Stage 1 bridges (and sanitized staging wire-trace record/replay) so teams can validate real production payloads pre-cutover and feed dynamic runtime operations/expressions back into `bridge-compass` readiness reports.
-- **Day-2 Lifecycle, Diagnostics & Pre-Flight Checks (Wave 4):**
-  - Embed GKE native sidecar startup ordering, Cloud Run startup probes, and graceful `preStop` drain delays into `terraform/modules/_shared` to prevent boot races and dropped in-flight acks.
-  - Emit `X-Bridge-Error-Origin` (`gcp-iam`, `gcp-quota`, `bridge-unsupported`, `bridge-translation`) and structured error-origin logs on all non-2xx responses.
-  - Ship `bridge-compass doctor` to verify WIF federation, IAM bindings, KMS access, and backing resource connectivity in one pre-cutover check.
-- **Exit-Ramp Graduation Telemetry (Wave 4):** Export per-service/operation legacy call burn-down metrics from Stage 1 bridges and integrate them into `bridge-compass plan-evolution` to rank services by lowest effort to graduate to Stage 3 native GCP.
+### Workstream 3.2 (`F32`) — Weekly Unpinned Polyglot "Latest-SDK" Wire Canary (Target: Wave 2–3)
+- **Deliverables & Paths:**
+  - **`conformance/canary/polyglot/{run_canary.py,python,typescript,java,dotnet,go}/`:**
+    - Build a `$0`-cloud-cost polyglot test suite installing *unpinned* `@latest` stable upstream packages (`aws-sdk-go-v2`, `software.amazon.awssdk:*`, `@aws-sdk/client-*`, `AWSSDK.*`, `boto3`, `Azure.*`, `com.azure:*`, `@azure/*`, `azure-sdk-for-go`, `azure-*`) against local Stage 1 Go bridges + `mockgcp` + local GCP emulators.
+    - Route all traffic through an in-process wire-tap recorder in `run_canary.py` that inspects and diffs outbound SDK framing (`Content-Type`, `smithy-protocol: rpc-v2-cbor`, `x-amz-checksum-*`, `aws-chunked` trailers, `x-amzn-query-mode`, `x-ms-version`).
+  - **`.github/workflows/weekly-polyglot-sdk-canary.yml` & Root `Makefile` (`make test-sdk-canary`):**
+    - Scheduled Saturday `02:30 UTC` workflow; automatically opens/updates a deduplicated GitHub Issue labeled `sdk-wire-drift` with sanitized raw HTTP/AMQP wire dumps whenever an upstream SDK release changes default wire behavior.
+- **Exit Criteria:** `make test-sdk-canary` passes green across all 5 language runners against Wave 1–2 Stage 1 bridges with zero external cloud credentials.
+
+### Workstream 3.3 (`F33`) — Data-Plane 80/20 Freeze, Manifest-Driven Stage 2 Codegen & Category 0 Policy (Target: Wave 3)
+- **Deliverables & Paths:**
+  - **Tiered Stage 2 SDK Architecture (`tools/sdkgen/` + `sdks/`):**
+    - **Tier-A Rich Idiomatic Stage 2 SDKs** (maintained across all 5 languages for high call-site-density data planes): `01-aws-dynamodb`, `02-azure-cosmos-nosql`, `03-aws-sqs-sns`, `04-azure-servicebus-queues`, `09-azure-blob-storage`, `10-aws-s3-advanced`, `11-secrets-config-kms`.
+    - **Tier-B Manifest-Generated Stage 2 Envelopes** (`05-aws-eventbridge`, `06-azure-eventgrid`, `07-aws-kinesis`, `08-azure-eventhubs`, `12-serverless-runtime-shims`, and Tier-2 bridges): generated deterministically by `tools/sdkgen/cmd/sdkgen` from `manifests/*.manifest.json` (providing typed `stage2_sdk_config` binding, `.native` / `.NativeClient` escape hatches, `with_audit_actor(...)`, and thin publish/invoke wrappers) alongside direct Stage 1 → Stage 3 (`resources_only`) Terraform cutover—eliminating ~40 hand-maintained wrapper libraries.
+  - **`manifests/schema.json` & `GOVERNANCE.md`:**
+    - Add optional `lifecycleStatus` (`"active" | "maintenance_category0_available" | "deprecated"`) and `category0Target` metadata to `manifests/schema.json` so `bridge-compass scan` automatically steers new workloads to Category 0 native GCP endpoints once available, backed by a 12-month security/bug-fix support window.
+- **Exit Criteria:** `go -C tools/sdkgen run ./cmd/sdkgen --check` runs in `.github/workflows/pr-layer1-layer2.yml` verifying zero drift between `manifests/*.manifest.json` and generated Tier-B Stage 2 SDK files + conformance matrices.
+
+### Workstream 3.4 (`F34`) — Fail-Loudly Strict Semantic Guards & ORM/Framework Conformance Gate (Target: Wave 3–4)
+- **Deliverables & Paths:**
+  - **`bridges/pkg/bridgecore/semantics/`:**
+    - Implement shared semantic guard evaluation enforcing `BRIDGE_SEMANTIC_MODE=strict` (default) and granular opt-in `BRIDGE_ALLOW_RELAXED_SEMANTICS=<guard_id_csv>` across all bridges (`ddb.gsi_consistent_read`, `ddb.transact_limit_exceeded`, `cosmos.unsupported_sql_builtin`, `cosmos.consistency_level_mismatch`, `sqs.visibility_exceeds_max_heartbeat`, `s3.non_uniform_acl_grant`, `azblob.pageblob_unaligned_or_unsupported`).
+    - Reject unpermitted approximations immediately with wire-accurate `400`/`501` status codes and `X-Bridge-Error-Origin: bridge-semantic-strict`; record `gcp_bridge_semantic_rejections_total{bridge, source_op, semantic_guard, mode}` (`strict_rejected` vs `relaxed_allowed`).
+  - **`conformance/frameworks/{java,python,typescript,dotnet,go}/` & `make test-frameworks`:**
+    - Local emulator + `mockgcp` integration suite exercising real unmodified ORMs and frameworks: `Spring Cloud AWS 3.x`, `DynamoDbEnhancedClient`, `Spring Cloud Azure 5.x`, `PynamoDB`, `boto3.resource`, `Celery` (`kombu` SQS), `ElectroDB`, `@aws-sdk/lib-dynamodb`, `@aws-sdk/lib-storage`, `EF Core Cosmos`, `DynamoDBContext`, `MassTransit` (SQS/SNS + Service Bus), `NServiceBus`, and `gocloud.dev`.
+- **Exit Criteria:** 100% of canonical semantic guards verified in unit/E2E tests (`strict` rejection + `relaxed` metric emission where permitted); `make test-frameworks` passes in CI as a mandatory release gate for `v0.9.0` (RC) and `v1.0.0` (GA).
+
+### Workstream 3.5 (`F35`) — Passive Runtime Observe, Sanitized Traffic Replay & Dynamic `bridge-compass` (Target: Wave 4)
+- **Deliverables & Paths:**
+  - **`bridges/pkg/bridgecore/observe/`:**
+    - Implement zero-overhead-when-off (`BRIDGE_OBSERVE_MODE=off` default) observation middleware supporting:
+      - `BRIDGE_OBSERVE_MODE=passive`: flushes zero-PII `bridge.observe.summary.v1` JSON records (`sourceOp`, value-stripped DynamoDB/Cosmos AST skeletons, header key sets, payload size buckets, triggered semantic guards) to `BRIDGE_OBSERVE_OUT`.
+      - `BRIDGE_OBSERVE_MODE=record_sanitized`: samples (`BRIDGE_OBSERVE_SAMPLE_RATE`, default `0.1`) structure-preserving, scalar-redacted `bridge.capture.v1` NDJSON wire request/response pairs with mandatory cryptographic/secret scrubbing (`FuzzSanitizeCapture` verified).
+  - **`tools/bridge-compass` (`scan --runtime-profile` & `replay` subcommand):**
+    - Extend `bridge-compass scan <path> --runtime-profile <observe.ndjson>` to combine static AST call sites with runtime-discovered dynamic queries/expressions.
+    - Add `bridge-compass replay --capture <capture.ndjson> --target <url> [--concurrency N] [--max-p99-regression-ms M] --report-out <md>` to replay sanitized staging captures against candidate bridge builds and assert status-code, wire-header, error-origin, and latency parity.
+- **Exit Criteria:** `go test -fuzz=FuzzSanitizeCapture` proves zero raw secret/token/literal leakage across randomized JSON/XML/CBOR/form inputs; `bridge-compass replay` passes end-to-end against Stage 1 bridges.
+
+### Workstream 3.6 (`F36`) — Day-2 Lifecycle Drain, `X-Bridge-Error-Origin`, `doctor` CLI & Exit-Ramp Telemetry (Target: Wave 4 / GA)
+- **Deliverables & Paths:**
+  - **Container Startup & Graceful `SIGTERM` Drain (`terraform/modules/_shared` & `bridges/internal/bridgeboot`):**
+    - Wire `BRIDGE_SHUTDOWN_DRAIN_DELAY` (default `5s` for `sidecar_spec`, `3s` for `cloud_run_internal`) and `BRIDGE_SHUTDOWN_TIMEOUT` (default `25s`) into `bridgecore.ServerOptions.DrainDelay` so sidecars flip `/healthz/ready` → `503` while keeping `127.0.0.1:<port>` alive until the main app finishes in-flight SQS/Service Bus acks and DB writes.
+    - Export `app_container_depends_on` for Cloud Run multi-container services and native sidecar (`initContainers` `restartPolicy: Always` + `terminationGracePeriodSeconds`) defaults in `terraform/modules/_shared`.
+  - **Deterministic Fault Attribution (`bridges/pkg/bridgecore/errmap`):**
+    - Add `Origin ErrorOrigin` (`bridge-auth`, `bridge-cpguard`, `bridge-unsupported`, `bridge-semantic-strict`, `bridge-validation`, `gcp-iam`, `gcp-quota`, `gcp-backend`, `bridge-internal`) to `errmap.DomainError`, emitting `X-Bridge-Error-Origin` on all HTTP `>= 400` responses (unless `BRIDGE_SUPPRESS_DIAGNOSTIC_HEADERS=true`), AMQP error `info` maps, structured Cloud Logging (`errorOrigin`), and `gcp_bridge_error_origins_total`.
+  - **Pre-Cutover Verifier (`bridge-compass doctor`):**
+    - Implement `bridge-compass doctor --bridge <slug> --bridge-url <url> --config <stage2_sdk_config.json> [--format json|markdown] [--strict]` executing the 6-stage verification pipeline (sidecar health/metrics, ADC & WIF/JWKS reachability, KMS AEAD round-trip, `testIamPermissions` across `gcp_resource_ids`, resource profile/ordering settings, and `bridge.audit.v1` sink check).
+  - **Exit-Ramp Graduation Telemetry (`bridges/pkg/bridgecore/telemetry` & `bridge-compass plan-evolution`):**
+    - Export `gcp_bridge_graduation_ops_total{bridge, source_op, complexity_class}` (`trivial_1to1`, `moderate_query_or_batch`, `stateful_or_complex`) and add `--metrics-url` / `--metrics-snapshot` to `bridge-compass plan-evolution` to rank services by lowest Graduation Effort Score per QPS saved.
+- **Exit Criteria:** Hermetic `terraform test` verifies startup dependency and drain config in `terraform/modules/_shared`; all HTTP `>= 400` bridge responses assert `X-Bridge-Error-Origin`; `bridge-compass doctor` and metric-weighted `plan-evolution` pass Layer 1 & Layer 2 integration tests.
 
 ---
 
