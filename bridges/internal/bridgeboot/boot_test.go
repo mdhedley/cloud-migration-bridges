@@ -115,3 +115,24 @@ func TestTestHMACSecretGatedOnNoJWKSURI(t *testing.T) {
 		t.Fatal("expected HS256 to be rejected when OIDC_JWKS_URI is set")
 	}
 }
+
+func TestE2ETestJWTSecretIgnoredWithoutMockGCPEndpoint(t *testing.T) {
+	t.Setenv("BRIDGE_E2E_TEST_JWT_SECRET", E2ETestHMACSecret)
+	cfg := bridgecore.Config{
+		BridgeName: "test-no-mockgcp",
+		ListenAddr: "127.0.0.1:0",
+		AuthMode:   auth.AuthModeFederatedPrincipal,
+	}
+	rt, err := NewRuntime(context.Background(), cfg, Options{
+		BridgeName: "test-no-mockgcp",
+		Handler:    http.NotFoundHandler(),
+	})
+	if err != nil {
+		t.Fatalf("NewRuntime: %v", err)
+	}
+	defer rt.Server.Shutdown(context.Background())
+
+	if rt.JWKSVerifier != nil {
+		t.Fatal("expected JWKSVerifier to remain nil when MOCKGCP_ENDPOINT and OIDC_JWKS_URI are empty, even if BRIDGE_E2E_TEST_JWT_SECRET is set")
+	}
+}

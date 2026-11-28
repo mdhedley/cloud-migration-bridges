@@ -1,0 +1,33 @@
+export {
+  DEFAULT_LOCK_DURATION_SECONDS,
+  MAX_PUBSUB_ACK_DEADLINE_SECONDS,
+  MAX_QUEUE_MESSAGE_BYTES,
+  MAX_SB_MESSAGE_BYTES,
+  QueueClient,
+  type QueueClientOptions,
+  type QueueMessage,
+  ServiceBusClient,
+  ServiceBusReceiver,
+  ServiceBusSender,
+  type PubSubSubscriberLike,
+  type ServiceBusBridgeOptions,
+  type ServiceBusMessage,
+  type ServiceBusReceivedMessage,
+  clampAckDeadline,
+} from "./clients.js";
+export {
+  InvalidArgumentError,
+  MessageLockLostError,
+  MessageSizeExceededError,
+  MessagingEntityAlreadyExistsError,
+  MessagingEntityNotFoundError,
+  PopReceiptMismatchError,
+  ServiceBusBridgeError,
+  ServiceBusyError,
+  ServiceTimeoutError,
+  SessionCannotBeLockedError,
+  UnauthorizedAccessError,
+  isAlreadyExistsError,
+  mapPubSubError,
+} from "./errors.js";
+export { dotNetGuidBytesToUuid, uuidToDotNetGuidBytes } from "./guid.js";

@@ -1,0 +1,1122 @@
+package servicebus
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	pubsub "cloud.google.com/go/pubsub/v2/apiv1"
+	"cloud.google.com/go/pubsub/v2/apiv1/pubsubpb"
+	"github.com/google/uuid"
+	"google.golang.org/api/option"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/fieldmaskpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/codec"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
+)
+
+// PubSubDriver implements ServiceBusBackend against Cloud Pub/Sub (or PUBSUB_EMULATOR_HOST)
+// plus Firestore (sessions/deferred state) and Cloud Tasks (scheduled messages).
+type PubSubDriver struct {
+	cfg        Config
+	topicAdmin *pubsub.TopicAdminClient
+	subAdmin   *pubsub.SubscriptionAdminClient
+	fsState    *FirestoreStateStore
+	tasks      *CloudTasksClient
+	clock      func() time.Time
+	seq        atomic.Int64
+
+	mu            sync.RWMutex
+	queues        map[string]QueueMeta
+	topics        map[string]TopicMeta
+	subs          map[string]SubscriptionMeta
+	storageQueues map[string]StorageQueueMeta
+	rules         map[string][]RuleMeta
+	sessions      map[string]*memSessionLock
+	sessionState  map[string][]byte
+	deferred      map[string]map[int64]Message
+	peekBuf       map[string][]Message
+	scheduled     map[int64]string // seq -> taskName
+}
+
+var _ ServiceBusBackend = (*PubSubDriver)(nil)
+
+// NewPubSubDriver initializes Pub/Sub gRPC clients via gcpclient.BuildDialConfig and
+// optional FirestoreStateStore + CloudTasksClient.
+func NewPubSubDriver(ctx context.Context, cfg Config) (*PubSubDriver, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	var dialOpts []gcpclient.Option
+	if cfg.PubSubEmulatorHost != "" {
+		dialOpts = append(dialOpts, gcpclient.WithEnvLookup(func(k string) (string, bool) {
+			if k == gcpclient.EnvPubSubEmulator {
+				return cfg.PubSubEmulatorHost, true
+			}
+			return "", false
+		}))
+	} else {
+		creds := gcpclient.NewContextBearerCredentials(gcpclient.WithAllowEmptyToken(true))
+		dialOpts = append(dialOpts, gcpclient.WithPerRPCCredentials(creds))
+	}
+
+	dc, err := gcpclient.BuildDialConfig(gcpclient.ServicePubSub, dialOpts...)
+	if err != nil {
+		return nil, fmt.Errorf("servicebus: build pubsub dial config: %w", err)
+	}
+
+	clientOpts := []option.ClientOption{
+		option.WithEndpoint(dc.Endpoint),
+	}
+	if dc.IsEmulator {
+		clientOpts = append(clientOpts, option.WithoutAuthentication())
+	}
+	for _, dOpt := range dc.GRPCDialOptions {
+		clientOpts = append(clientOpts, option.WithGRPCDialOption(dOpt))
+	}
+
+	topicAdmin, err := pubsub.NewTopicAdminClient(ctx, clientOpts...)
+	if err != nil {
+		return nil, fmt.Errorf("servicebus: NewTopicAdminClient: %w", err)
+	}
+	subAdmin, err := pubsub.NewSubscriptionAdminClient(ctx, clientOpts...)
+	if err != nil {
+		_ = topicAdmin.Close()
+		return nil, fmt.Errorf("servicebus: NewSubscriptionAdminClient: %w", err)
+	}
+
+	var fsState *FirestoreStateStore
+	if cfg.EnableFirestoreState && (cfg.FirestoreEmulatorHost != "" || strings.EqualFold(cfg.LeaseStoreMode, "firestore")) {
+		fsClient, err := newFirestoreClient(ctx, cfg)
+		if err != nil {
+			_ = topicAdmin.Close()
+			_ = subAdmin.Close()
+			return nil, fmt.Errorf("servicebus: init firestore state store: %w", err)
+		}
+		fsState = NewFirestoreStateStore(fsClient)
+	}
+
+	var tasks *CloudTasksClient
+	if cfg.EnableCloudTasks || cfg.MockGCPEndpoint != "" {
+		tasks = NewCloudTasksClient(cfg.MockGCPEndpoint, cfg.GCPProjectID, cfg.GCPRegion, cfg.CloudTasksQueueName)
+	}
+
+	d := &PubSubDriver{
+		cfg:           cfg,
+		topicAdmin:    topicAdmin,
+		subAdmin:      subAdmin,
+		fsState:       fsState,
+		tasks:         tasks,
+		clock:         time.Now,
+		queues:        make(map[string]QueueMeta),
+		topics:        make(map[string]TopicMeta),
+		subs:          make(map[string]SubscriptionMeta),
+		storageQueues: make(map[string]StorageQueueMeta),
+		rules:         make(map[string][]RuleMeta),
+		sessions:      make(map[string]*memSessionLock),
+		sessionState:  make(map[string][]byte),
+		deferred:      make(map[string]map[int64]Message),
+		peekBuf:       make(map[string][]Message),
+		scheduled:     make(map[int64]string),
+	}
+
+	seedCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	for _, q := range cfg.SeedQueues {
+		if _, err := d.EnsureQueue(seedCtx, q); err != nil {
+			d.registerQueueLocal(q)
+		}
+	}
+	for _, t := range cfg.SeedTopics {
+		if _, err := d.EnsureTopic(seedCtx, t); err != nil {
+			d.registerTopicLocal(t)
+		}
+	}
+	for _, sq := range cfg.SeedStorageQueues {
+		if _, err := d.EnsureStorageQueue(seedCtx, cfg.StorageAccountName, sq); err != nil {
+			d.registerStorageQueueLocal(cfg.StorageAccountName, sq)
+		}
+	}
+	return d, nil
+}
+
+func (d *PubSubDriver) BackendName() string { return "pubsub" }
+
+func (d *PubSubDriver) HealthCheck(ctx context.Context) error {
+	if d.cfg.PubSubEmulatorHost != "" {
+		dialer := net.Dialer{Timeout: 250 * time.Millisecond}
+		conn, err := dialer.DialContext(ctx, "tcp", d.cfg.PubSubEmulatorHost)
+		if err != nil {
+			return fmt.Errorf("pubsub emulator unreachable at %s: %w", d.cfg.PubSubEmulatorHost, err)
+		}
+		_ = conn.Close()
+	}
+	return nil
+}
+
+func (d *PubSubDriver) Close() error {
+	var err1, err2, err3 error
+	if d.topicAdmin != nil {
+		err1 = d.topicAdmin.Close()
+	}
+	if d.subAdmin != nil {
+		err2 = d.subAdmin.Close()
+	}
+	if d.fsState != nil {
+		err3 = d.fsState.Close()
+	}
+	if err1 != nil {
+		return err1
+	}
+	if err2 != nil {
+		return err2
+	}
+	return err3
+}
+
+func (d *PubSubDriver) fullTopic(short string) string {
+	return fmt.Sprintf("projects/%s/topics/%s", d.cfg.GCPProjectID, short)
+}
+
+func (d *PubSubDriver) fullSub(short string) string {
+	return fmt.Sprintf("projects/%s/subscriptions/%s", d.cfg.GCPProjectID, short)
+}
+
+func (d *PubSubDriver) nextSeq() int64 {
+	nowMicro := d.clock().UTC().UnixMicro()
+	cnt := d.seq.Add(1) & 0xfff
+	s := (nowMicro << 12) | cnt
+	if s <= 0 {
+		s = d.seq.Add(1)
+	}
+	return s
+}
+
+func (d *PubSubDriver) ensureTopicAndSub(ctx context.Context, topicShort, subShort string, ordered bool, ackSecs int32, dlqTopicShort string, maxDeliv int32, filter string) error {
+	tFull := d.fullTopic(topicShort)
+	if _, err := d.topicAdmin.CreateTopic(ctx, &pubsubpb.Topic{Name: tFull}); err != nil && status.Code(err) != codes.AlreadyExists {
+		return err
+	}
+	if dlqTopicShort != "" {
+		dlqFull := d.fullTopic(dlqTopicShort)
+		if _, err := d.topicAdmin.CreateTopic(ctx, &pubsubpb.Topic{Name: dlqFull}); err != nil && status.Code(err) != codes.AlreadyExists {
+			return err
+		}
+		dlqSubFull := d.fullSub(dlqTopicShort + "-sub")
+		if _, err := d.subAdmin.CreateSubscription(ctx, &pubsubpb.Subscription{
+			Name:               dlqSubFull,
+			Topic:              dlqFull,
+			AckDeadlineSeconds: 60,
+		}); err != nil && status.Code(err) != codes.AlreadyExists {
+			return err
+		}
+	}
+	if subShort == "" {
+		return nil
+	}
+	if ackSecs < 10 {
+		ackSecs = 10
+	} else if ackSecs > 600 {
+		ackSecs = 600
+	}
+	subReq := &pubsubpb.Subscription{
+		Name:                  d.fullSub(subShort),
+		Topic:                 tFull,
+		AckDeadlineSeconds:    ackSecs,
+		EnableMessageOrdering: ordered,
+		Filter:                filter,
+	}
+	if dlqTopicShort != "" && maxDeliv >= 5 && maxDeliv <= 100 {
+		subReq.DeadLetterPolicy = &pubsubpb.DeadLetterPolicy{
+			DeadLetterTopic:     d.fullTopic(dlqTopicShort),
+			MaxDeliveryAttempts: maxDeliv,
+		}
+	}
+	if _, err := d.subAdmin.CreateSubscription(ctx, subReq); err != nil && status.Code(err) != codes.AlreadyExists {
+		return err
+	}
+	return nil
+}
+
+func (d *PubSubDriver) buildQueueMeta(seed QueueSeed) QueueMeta {
+	lockDur := DefaultLockDuration
+	if seed.LockDurationSeconds > 0 {
+		lockDur = time.Duration(seed.LockDurationSeconds) * time.Second
+	}
+	maxDeliv := seed.MaxDeliveryCount
+	if maxDeliv <= 0 {
+		maxDeliv = 10
+	}
+	ttl := DefaultMessageTTL
+	if seed.DefaultTTLSeconds > 0 {
+		ttl = time.Duration(seed.DefaultTTLSeconds) * time.Second
+	}
+	target := ParseEntityTarget(seed.Name)
+	return QueueMeta{
+		Name:                       seed.Name,
+		PubSubTopic:                target.TopicShort,
+		PubSubSub:                  target.SubShort,
+		DLQTopic:                   target.DLQTopic,
+		DLQSub:                     target.DLQSub,
+		RequiresSession:            seed.RequiresSession,
+		LockDuration:               lockDur,
+		MaxDeliveryCount:           maxDeliv,
+		DefaultMessageTTL:          ttl,
+		RequiresDuplicateDetection: seed.RequiresDuplicateDetection,
+		CreatedAt:                  d.clock().UTC(),
+	}
+}
+
+func (d *PubSubDriver) registerQueueLocal(seed QueueSeed) QueueMeta {
+	meta := d.buildQueueMeta(seed)
+	d.mu.Lock()
+	d.queues[strings.ToLower(seed.Name)] = meta
+	d.mu.Unlock()
+	return meta
+}
+
+func (d *PubSubDriver) EnsureQueue(ctx context.Context, seed QueueSeed) (QueueMeta, error) {
+	meta := d.buildQueueMeta(seed)
+	if err := d.ensureTopicAndSub(ctx, meta.PubSubTopic, meta.PubSubSub, meta.RequiresSession, int32(meta.LockDuration.Seconds()), meta.DLQTopic, int32(meta.MaxDeliveryCount), ""); err != nil {
+		return QueueMeta{}, err
+	}
+	d.mu.Lock()
+	d.queues[strings.ToLower(seed.Name)] = meta
+	d.mu.Unlock()
+	return meta, nil
+}
+
+func (d *PubSubDriver) GetQueue(_ context.Context, name string) (QueueMeta, bool) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	m, ok := d.queues[strings.ToLower(strings.TrimSpace(name))]
+	return m, ok
+}
+
+func (d *PubSubDriver) QueueExists(ctx context.Context, name string) bool {
+	_, ok := d.GetQueue(ctx, name)
+	return ok
+}
+
+func (d *PubSubDriver) ListQueues(_ context.Context) []QueueMeta {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	out := make([]QueueMeta, 0, len(d.queues))
+	for _, q := range d.queues {
+		out = append(out, q)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func (d *PubSubDriver) DeleteQueue(ctx context.Context, name string) error {
+	d.mu.Lock()
+	key := strings.ToLower(strings.TrimSpace(name))
+	q, ok := d.queues[key]
+	if ok {
+		delete(d.queues, key)
+	}
+	d.mu.Unlock()
+	if !ok {
+		return entityNotFoundErr(name)
+	}
+	_ = d.subAdmin.DeleteSubscription(ctx, &pubsubpb.DeleteSubscriptionRequest{Subscription: d.fullSub(q.PubSubSub)})
+	_ = d.topicAdmin.DeleteTopic(ctx, &pubsubpb.DeleteTopicRequest{Topic: d.fullTopic(q.PubSubTopic)})
+	return nil
+}
+
+func (d *PubSubDriver) registerTopicLocal(seed TopicSeed) TopicMeta {
+	tShort := "sb-" + sanitizePubSubID(seed.Name)
+	meta := TopicMeta{
+		Name:        seed.Name,
+		PubSubTopic: tShort,
+		DefaultTTL:  DefaultMessageTTL,
+		CreatedAt:   d.clock().UTC(),
+	}
+	d.mu.Lock()
+	d.topics[strings.ToLower(seed.Name)] = meta
+	d.mu.Unlock()
+	return meta
+}
+
+func (d *PubSubDriver) EnsureTopic(ctx context.Context, seed TopicSeed) (TopicMeta, error) {
+	meta := d.registerTopicLocal(seed)
+	if err := d.ensureTopicAndSub(ctx, meta.PubSubTopic, "", false, 60, "", 0, ""); err != nil {
+		return TopicMeta{}, err
+	}
+	for _, s := range seed.Subscriptions {
+		_, _ = d.EnsureSubscription(ctx, seed.Name, s)
+	}
+	return meta, nil
+}
+
+func (d *PubSubDriver) GetTopic(_ context.Context, name string) (TopicMeta, bool) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	m, ok := d.topics[strings.ToLower(strings.TrimSpace(name))]
+	return m, ok
+}
+
+func (d *PubSubDriver) TopicExists(ctx context.Context, name string) bool {
+	_, ok := d.GetTopic(ctx, name)
+	return ok
+}
+
+func (d *PubSubDriver) ListTopics(_ context.Context) []TopicMeta {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	out := make([]TopicMeta, 0, len(d.topics))
+	for _, t := range d.topics {
+		out = append(out, t)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func (d *PubSubDriver) DeleteTopic(ctx context.Context, name string) error {
+	d.mu.Lock()
+	key := strings.ToLower(strings.TrimSpace(name))
+	t, ok := d.topics[key]
+	if ok {
+		delete(d.topics, key)
+	}
+	d.mu.Unlock()
+	if !ok {
+		return entityNotFoundErr(name)
+	}
+	_ = d.topicAdmin.DeleteTopic(ctx, &pubsubpb.DeleteTopicRequest{Topic: d.fullTopic(t.PubSubTopic)})
+	return nil
+}
+
+func (d *PubSubDriver) EnsureSubscription(ctx context.Context, topicName string, seed SubscriptionSeed) (SubscriptionMeta, error) {
+	t, ok := d.GetTopic(ctx, topicName)
+	if !ok {
+		return SubscriptionMeta{}, entityNotFoundErr(topicName)
+	}
+	target := ParseEntityTarget(topicName + "/Subscriptions/" + seed.Name)
+	maxDeliv := seed.MaxDeliveryCount
+	if maxDeliv <= 0 {
+		maxDeliv = 10
+	}
+	psFilter := CompileSQLFilterToPubSub(seed.FilterExpression)
+	if err := d.ensureTopicAndSub(ctx, t.PubSubTopic, target.SubShort, seed.RequiresSession, 60, target.DLQTopic, int32(maxDeliv), psFilter); err != nil {
+		return SubscriptionMeta{}, err
+	}
+	var rules []RuleMeta
+	if strings.TrimSpace(seed.FilterExpression) != "" {
+		rules = append(rules, RuleMeta{Name: "$Default", FilterType: RuleFilterSql, SqlFilter: seed.FilterExpression})
+	} else {
+		rules = append(rules, RuleMeta{Name: "$Default", FilterType: RuleFilterTrue, SqlFilter: "1=1"})
+	}
+	meta := SubscriptionMeta{
+		TopicName:        topicName,
+		Name:             seed.Name,
+		PubSubSub:        target.SubShort,
+		DLQTopic:         target.DLQTopic,
+		DLQSub:           target.DLQSub,
+		RequiresSession:  seed.RequiresSession,
+		LockDuration:     DefaultLockDuration,
+		MaxDeliveryCount: maxDeliv,
+		Rules:            rules,
+		PubSubFilter:     psFilter,
+		CreatedAt:        d.clock().UTC(),
+	}
+	d.mu.Lock()
+	d.subs[strings.ToLower(target.Entity)] = meta
+	d.rules[strings.ToLower(target.Entity)] = rules
+	d.mu.Unlock()
+	return meta, nil
+}
+
+func (d *PubSubDriver) GetSubscription(_ context.Context, topicName, subName string) (SubscriptionMeta, bool) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	target := ParseEntityTarget(topicName + "/Subscriptions/" + subName)
+	m, ok := d.subs[strings.ToLower(target.Entity)]
+	return m, ok
+}
+
+func (d *PubSubDriver) SubscriptionExists(ctx context.Context, topicName, subName string) bool {
+	_, ok := d.GetSubscription(ctx, topicName, subName)
+	return ok
+}
+
+func (d *PubSubDriver) ListSubscriptions(_ context.Context, topicName string) []SubscriptionMeta {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	var out []SubscriptionMeta
+	for _, s := range d.subs {
+		if strings.EqualFold(s.TopicName, topicName) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (d *PubSubDriver) DeleteSubscription(ctx context.Context, topicName, subName string) error {
+	target := ParseEntityTarget(topicName + "/Subscriptions/" + subName)
+	d.mu.Lock()
+	key := strings.ToLower(target.Entity)
+	s, ok := d.subs[key]
+	if ok {
+		delete(d.subs, key)
+	}
+	d.mu.Unlock()
+	if !ok {
+		return entityNotFoundErr(target.Entity)
+	}
+	_ = d.subAdmin.DeleteSubscription(ctx, &pubsubpb.DeleteSubscriptionRequest{Subscription: d.fullSub(s.PubSubSub)})
+	return nil
+}
+
+func (d *PubSubDriver) GetRules(_ context.Context, topicName, subName string) ([]RuleMeta, error) {
+	target := ParseEntityTarget(topicName + "/Subscriptions/" + subName)
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	key := strings.ToLower(target.Entity)
+	if _, ok := d.subs[key]; !ok {
+		return nil, entityNotFoundErr(target.Entity)
+	}
+	return append([]RuleMeta(nil), d.rules[key]...), nil
+}
+
+func (d *PubSubDriver) AddRule(ctx context.Context, topicName, subName string, rule RuleMeta) error {
+	target := ParseEntityTarget(topicName + "/Subscriptions/" + subName)
+	key := strings.ToLower(target.Entity)
+	d.mu.Lock()
+	subMeta, ok := d.subs[key]
+	if !ok {
+		d.mu.Unlock()
+		return entityNotFoundErr(target.Entity)
+	}
+	rs := append([]RuleMeta(nil), d.rules[key]...)
+	replaced := false
+	for i, r := range rs {
+		if r.Name == rule.Name {
+			rs[i] = rule
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		rs = append(rs, rule)
+	}
+	d.rules[key] = rs
+	d.mu.Unlock()
+
+	if len(rs) == 1 {
+		var filter string
+		if rs[0].Correlation != nil {
+			filter = CompileCorrelationFilter(rs[0].Correlation)
+		} else {
+			filter = CompileSQLFilterToPubSub(rs[0].SqlFilter)
+		}
+		if filter != "" {
+			_, _ = d.subAdmin.UpdateSubscription(ctx, &pubsubpb.UpdateSubscriptionRequest{
+				Subscription: &pubsubpb.Subscription{
+					Name:   d.fullSub(subMeta.PubSubSub),
+					Filter: filter,
+				},
+				UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"filter"}},
+			})
+		}
+	}
+	return nil
+}
+
+func (d *PubSubDriver) RemoveRule(_ context.Context, topicName, subName, ruleName string) error {
+	target := ParseEntityTarget(topicName + "/Subscriptions/" + subName)
+	key := strings.ToLower(target.Entity)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, ok := d.subs[key]; !ok {
+		return entityNotFoundErr(target.Entity)
+	}
+	rs := d.rules[key]
+	for i, r := range rs {
+		if r.Name == ruleName {
+			d.rules[key] = append(rs[:i], rs[i+1:]...)
+			return nil
+		}
+	}
+	return entityNotFoundErr(ruleName)
+}
+
+func (d *PubSubDriver) registerStorageQueueLocal(account string, seed StorageQueueSeed) StorageQueueMeta {
+	if account == "" {
+		account = d.cfg.StorageAccountName
+	}
+	ttl := DefaultStorageQueueTTL
+	if seed.MessageTTLSeconds > 0 {
+		ttl = time.Duration(seed.MessageTTLSeconds) * time.Second
+	}
+	vis := 30 * time.Second
+	if seed.VisibilityTimeoutSeconds > 0 {
+		vis = time.Duration(seed.VisibilityTimeoutSeconds) * time.Second
+	}
+	tShort := "azq-" + sanitizePubSubID(account) + "-" + sanitizePubSubID(seed.Name)
+	sShort := tShort + "-sub"
+	meta := StorageQueueMeta{
+		Account:           account,
+		Name:              seed.Name,
+		PubSubTopic:       tShort,
+		PubSubSub:         sShort,
+		MessageTTL:        ttl,
+		VisibilityTimeout: vis,
+		Metadata:          make(map[string]string),
+		CreatedAt:         d.clock().UTC(),
+	}
+	d.mu.Lock()
+	d.storageQueues[storageKey(account, seed.Name)] = meta
+	d.mu.Unlock()
+	return meta
+}
+
+func (d *PubSubDriver) EnsureStorageQueue(ctx context.Context, account string, seed StorageQueueSeed) (StorageQueueMeta, error) {
+	meta := d.registerStorageQueueLocal(account, seed)
+	if err := d.ensureTopicAndSub(ctx, meta.PubSubTopic, meta.PubSubSub, false, int32(meta.VisibilityTimeout.Seconds()), "", 0, ""); err != nil {
+		return StorageQueueMeta{}, err
+	}
+	return meta, nil
+}
+
+func (d *PubSubDriver) GetStorageQueue(_ context.Context, account, name string) (StorageQueueMeta, bool) {
+	if account == "" {
+		account = d.cfg.StorageAccountName
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	m, ok := d.storageQueues[storageKey(account, name)]
+	return m, ok
+}
+
+func (d *PubSubDriver) StorageQueueExists(ctx context.Context, account, name string) bool {
+	_, ok := d.GetStorageQueue(ctx, account, name)
+	return ok
+}
+
+func (d *PubSubDriver) SetStorageQueueMetadata(_ context.Context, account, name string, meta map[string]string) error {
+	if account == "" {
+		account = d.cfg.StorageAccountName
+	}
+	k := storageKey(account, name)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	sq, ok := d.storageQueues[k]
+	if !ok {
+		return storageQueueNotFoundErr(name)
+	}
+	sq.Metadata = make(map[string]string, len(meta))
+	for mk, mv := range meta {
+		sq.Metadata[mk] = mv
+	}
+	d.storageQueues[k] = sq
+	return nil
+}
+
+func (d *PubSubDriver) ListStorageQueues(_ context.Context, account string) []StorageQueueMeta {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	var out []StorageQueueMeta
+	for _, sq := range d.storageQueues {
+		if account == "" || strings.EqualFold(sq.Account, account) {
+			out = append(out, sq)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func (d *PubSubDriver) DeleteStorageQueue(ctx context.Context, account, name string) error {
+	if account == "" {
+		account = d.cfg.StorageAccountName
+	}
+	k := storageKey(account, name)
+	d.mu.Lock()
+	sq, ok := d.storageQueues[k]
+	if ok {
+		delete(d.storageQueues, k)
+	}
+	d.mu.Unlock()
+	if !ok {
+		return storageQueueNotFoundErr(name)
+	}
+	_ = d.subAdmin.DeleteSubscription(ctx, &pubsubpb.DeleteSubscriptionRequest{Subscription: d.fullSub(sq.PubSubSub)})
+	_ = d.topicAdmin.DeleteTopic(ctx, &pubsubpb.DeleteTopicRequest{Topic: d.fullTopic(sq.PubSubTopic)})
+	return nil
+}
+
+func (d *PubSubDriver) ApproxStorageQueueCount(_ context.Context, _ string, _ string) int {
+	return 0
+}
+
+func (d *PubSubDriver) resolveTopicShort(entity string) (string, bool) {
+	if strings.HasPrefix(entity, "azq-") {
+		return entity, true
+	}
+	target := ParseEntityTarget(entity)
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if q, ok := d.queues[strings.ToLower(target.QueueOrTopic)]; ok {
+		if target.IsDLQ {
+			return q.DLQTopic, true
+		}
+		return q.PubSubTopic, true
+	}
+	if t, ok := d.topics[strings.ToLower(target.QueueOrTopic)]; ok {
+		return t.PubSubTopic, true
+	}
+	if sq, ok := d.storageQueues[storageKey(d.cfg.StorageAccountName, entity)]; ok {
+		return sq.PubSubTopic, true
+	}
+	return "", false
+}
+
+func (d *PubSubDriver) Publish(ctx context.Context, entity string, msg Message) (int64, error) {
+	seqs, err := d.PublishBatch(ctx, entity, []Message{msg})
+	if err != nil {
+		return 0, err
+	}
+	return seqs[0], nil
+}
+
+func (d *PubSubDriver) PublishBatch(ctx context.Context, entity string, msgs []Message) ([]int64, error) {
+	topicShort, ok := d.resolveTopicShort(entity)
+	if !ok {
+		return nil, entityNotFoundErr(entity)
+	}
+	pbMsgs := make([]*pubsubpb.PubsubMessage, 0, len(msgs))
+	seqs := make([]int64, 0, len(msgs))
+	for _, msg := range msgs {
+		seq := msg.SequenceNumber
+		if seq <= 0 {
+			seq = d.nextSeq()
+		}
+		msg.SequenceNumber = seq
+		if msg.MessageID == "" {
+			msg.MessageID = uuid.NewString()
+		}
+		data, attrs, ordKey := encodeMessageToPubSub(msg, d.cfg.SchemaMode)
+		pbMsgs = append(pbMsgs, &pubsubpb.PubsubMessage{
+			Data:        data,
+			Attributes:  attrs,
+			OrderingKey: ordKey,
+		})
+		seqs = append(seqs, seq)
+
+		d.mu.Lock()
+		target := ParseEntityTarget(entity)
+		buf := append(d.peekBuf[target.SubShort], msg)
+		if len(buf) > 512 {
+			buf = buf[len(buf)-512:]
+		}
+		d.peekBuf[target.SubShort] = buf
+		d.mu.Unlock()
+	}
+
+	_, err := d.topicAdmin.Publish(ctx, &pubsubpb.PublishRequest{
+		Topic:    d.fullTopic(topicShort),
+		Messages: pbMsgs,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return seqs, nil
+}
+
+func (d *PubSubDriver) Pull(ctx context.Context, target SubTarget, maxMessages int, sessionID string, wait time.Duration) ([]PulledMessage, error) {
+	if maxMessages <= 0 {
+		maxMessages = 1
+	}
+	deadline := d.clock().Add(wait)
+	for {
+		resp, err := d.subAdmin.Pull(ctx, &pubsubpb.PullRequest{
+			Subscription: d.fullSub(target.SubShort),
+			MaxMessages:  int32(maxMessages),
+		})
+		if err != nil {
+			if status.Code(err) == codes.NotFound {
+				return nil, entityNotFoundErr(target.Entity)
+			}
+			return nil, err
+		}
+		var out []PulledMessage
+		for _, rm := range resp.GetReceivedMessages() {
+			if rm.GetMessage() == nil {
+				continue
+			}
+			m := rm.GetMessage()
+			attempt := int(rm.GetDeliveryAttempt())
+			if attempt <= 0 {
+				attempt = 1
+			}
+			pubTime := d.clock().UTC()
+			if m.GetPublishTime() != nil {
+				pubTime = m.GetPublishTime().AsTime()
+			}
+			msg := decodePubSubToMessage(m.GetData(), m.GetAttributes(), m.GetMessageId(), pubTime, attempt, 0, m.GetOrderingKey())
+			if sessionID != "" && msg.Properties.SessionId != sessionID && m.GetOrderingKey() != sessionID {
+				_ = d.ModifyAckDeadline(ctx, target.SubShort, rm.GetAckId(), 0)
+				continue
+			}
+			out = append(out, PulledMessage{
+				AckID:           rm.GetAckId(),
+				SubName:         target.SubShort,
+				DeliveryAttempt: attempt,
+				Message:         msg,
+			})
+		}
+		if len(out) > 0 || wait <= 0 || !d.clock().Before(deadline) {
+			return out, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+func (d *PubSubDriver) Acknowledge(ctx context.Context, subShort string, ackIDs ...string) error {
+	if len(ackIDs) == 0 {
+		return nil
+	}
+	return d.subAdmin.Acknowledge(ctx, &pubsubpb.AcknowledgeRequest{
+		Subscription: d.fullSub(subShort),
+		AckIds:       ackIDs,
+	})
+}
+
+func (d *PubSubDriver) ModifyAckDeadline(ctx context.Context, subShort, ackID string, deadline time.Duration) error {
+	secs := int32(deadline.Seconds())
+	if secs < 0 {
+		secs = 0
+	} else if secs > 600 {
+		secs = 600
+	}
+	return d.subAdmin.ModifyAckDeadline(ctx, &pubsubpb.ModifyAckDeadlineRequest{
+		Subscription:       d.fullSub(subShort),
+		AckIds:             []string{ackID},
+		AckDeadlineSeconds: secs,
+	})
+}
+
+func (d *PubSubDriver) DeadLetter(ctx context.Context, target SubTarget, ackID string, msg Message, reason, desc string) error {
+	if msg.Attributes == nil {
+		msg.Attributes = make(map[string]string)
+	}
+	if reason != "" {
+		msg.Properties.DeadLetterReason = reason
+		msg.Attributes["DeadLetterReason"] = reason
+	}
+	if desc != "" {
+		msg.Properties.DeadLetterErrorDescription = desc
+		msg.Attributes["DeadLetterErrorDescription"] = desc
+	}
+	msg.Attributes["_sb_original_seq"] = strconv.FormatInt(msg.SequenceNumber, 10)
+	data, attrs, ordKey := encodeMessageToPubSub(msg, codec.SchemaModeBilingualNative)
+	if _, err := d.topicAdmin.Publish(ctx, &pubsubpb.PublishRequest{
+		Topic: d.fullTopic(target.DLQTopic),
+		Messages: []*pubsubpb.PubsubMessage{{
+			Data:        data,
+			Attributes:  attrs,
+			OrderingKey: ordKey,
+		}},
+	}); err != nil {
+		return err
+	}
+	if ackID != "" {
+		return d.Acknowledge(ctx, target.SubShort, ackID)
+	}
+	return nil
+}
+
+func (d *PubSubDriver) Seek(ctx context.Context, subShort string, t time.Time) error {
+	_, err := d.subAdmin.Seek(ctx, &pubsubpb.SeekRequest{
+		Subscription: d.fullSub(subShort),
+		Target:       &pubsubpb.SeekRequest_Time{Time: timestamppb.New(t)},
+	})
+	return err
+}
+
+func (d *PubSubDriver) UpdateStorageQueueMessage(ctx context.Context, account, queueName, subShort, ackID, newText string, hasBody, textChanged bool, deadline time.Duration) error {
+	if hasBody && textChanged {
+		sq, ok := d.GetStorageQueue(ctx, account, queueName)
+		if !ok {
+			return storageQueueNotFoundErr(queueName)
+		}
+		now := d.clock().UTC()
+		m := Message{
+			MessageID: uuid.NewString(),
+			Body:      []byte(newText),
+			Attributes: map[string]string{
+				"_qs_account": account,
+				"_qs_queue":   queueName,
+			},
+			EnqueuedTimeUtc: now,
+		}
+		if deadline > 0 {
+			if _, err := d.ScheduleMessage(ctx, sq.PubSubTopic, m, now.Add(deadline)); err != nil {
+				return err
+			}
+		} else {
+			if _, err := d.Publish(ctx, sq.PubSubTopic, m); err != nil {
+				return err
+			}
+		}
+		return d.Acknowledge(ctx, subShort, ackID)
+	}
+	return d.ModifyAckDeadline(ctx, subShort, ackID, deadline)
+}
+
+func (d *PubSubDriver) ScheduleMessage(ctx context.Context, entity string, msg Message, enqueueAt time.Time) (int64, error) {
+	if enqueueAt.Sub(d.clock().UTC()) > MaxScheduleHorizon {
+		return 0, &errmap.DomainError{
+			Kind:       errmap.KindInvalidArgument,
+			HTTPStatus: 400,
+			Code:       "InvalidOperationException",
+			Message:    "ScheduledEnqueueTimeUtc exceeds Cloud Tasks 30-day maximum schedule horizon.",
+		}
+	}
+	topicShort, ok := d.resolveTopicShort(entity)
+	if !ok {
+		return 0, entityNotFoundErr(entity)
+	}
+	seq := d.nextSeq()
+	msg.SequenceNumber = seq
+	data, attrs, ordKey := encodeMessageToPubSub(msg, d.cfg.SchemaMode)
+	if d.tasks != nil {
+		name, err := d.tasks.EnqueueScheduledPublish(ctx, seq, d.fullTopic(topicShort), data, attrs, ordKey, enqueueAt)
+		if err != nil {
+			return 0, err
+		}
+		d.mu.Lock()
+		d.scheduled[seq] = name
+		d.mu.Unlock()
+	}
+	return seq, nil
+}
+
+func (d *PubSubDriver) CancelScheduledMessage(ctx context.Context, _ string, seq int64) error {
+	d.mu.Lock()
+	taskName, ok := d.scheduled[seq]
+	delete(d.scheduled, seq)
+	d.mu.Unlock()
+	if !ok && d.tasks == nil {
+		return &errmap.DomainError{
+			Kind:       errmap.KindNotFound,
+			HTTPStatus: 404,
+			Code:       "com.microsoft:MessageNotFoundError",
+			Message:    fmt.Sprintf("Scheduled message %d not found.", seq),
+			Cause:      ErrScheduledNotFound,
+		}
+	}
+	if d.tasks != nil {
+		found, err := d.tasks.CancelScheduledTask(ctx, taskName, seq)
+		if err != nil {
+			return err
+		}
+		if !found && !ok {
+			return &errmap.DomainError{
+				Kind:       errmap.KindNotFound,
+				HTTPStatus: 404,
+				Code:       "com.microsoft:MessageNotFoundError",
+				Message:    fmt.Sprintf("Scheduled message %d not found.", seq),
+				Cause:      ErrScheduledNotFound,
+			}
+		}
+	}
+	return nil
+}
+
+func (d *PubSubDriver) DeferMessage(ctx context.Context, target SubTarget, ackID string, msg Message) error {
+	if d.fsState != nil {
+		if err := d.fsState.SaveDeferred(ctx, target.Entity, msg); err != nil {
+			return err
+		}
+	} else {
+		d.mu.Lock()
+		entKey := strings.ToLower(target.Entity)
+		m := d.deferred[entKey]
+		if m == nil {
+			m = make(map[int64]Message)
+			d.deferred[entKey] = m
+		}
+		m[msg.SequenceNumber] = msg
+		d.mu.Unlock()
+	}
+	if ackID != "" {
+		return d.Acknowledge(ctx, target.SubShort, ackID)
+	}
+	return nil
+}
+
+func (d *PubSubDriver) ReceiveDeferred(ctx context.Context, target SubTarget, seqs []int64) ([]Message, error) {
+	if d.fsState != nil {
+		var out []Message
+		for _, seq := range seqs {
+			m, err := d.fsState.PopDeferred(ctx, target.Entity, seq)
+			if err != nil {
+				return nil, err
+			}
+			if m == nil {
+				return nil, &errmap.DomainError{
+					Kind:       errmap.KindNotFound,
+					HTTPStatus: 404,
+					Code:       "com.microsoft:MessageNotFoundError",
+					Message:    fmt.Sprintf("Deferred message %d not found.", seq),
+					Cause:      ErrDeferredNotFound,
+				}
+			}
+			out = append(out, *m)
+		}
+		return out, nil
+	}
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	entKey := strings.ToLower(target.Entity)
+	m := d.deferred[entKey]
+	var out []Message
+	for _, seq := range seqs {
+		msg, ok := m[seq]
+		if !ok {
+			return nil, &errmap.DomainError{
+				Kind:       errmap.KindNotFound,
+				HTTPStatus: 404,
+				Code:       "com.microsoft:MessageNotFoundError",
+				Message:    fmt.Sprintf("Deferred message %d not found.", seq),
+				Cause:      ErrDeferredNotFound,
+			}
+		}
+		delete(m, seq)
+		out = append(out, msg)
+	}
+	return out, nil
+}
+
+func (d *PubSubDriver) PeekMessages(_ context.Context, target SubTarget, fromSeq int64, count int) ([]Message, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if count <= 0 {
+		count = 1
+	}
+	var out []Message
+	for _, m := range d.peekBuf[target.SubShort] {
+		if m.SequenceNumber >= fromSeq {
+			out = append(out, m)
+			if len(out) >= count {
+				return out, nil
+			}
+		}
+	}
+	return out, nil
+}
+
+func (d *PubSubDriver) AcquireSessionLock(_ context.Context, entity, sessionID, owner string, ttl time.Duration) (SessionLockInfo, error) {
+	if ttl <= 0 {
+		ttl = DefaultLockDuration
+	}
+	if owner == "" {
+		owner = "anonymous"
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	now := d.clock().UTC()
+	k := sessionKey(entity, sessionID)
+	cur := d.sessions[k]
+	if cur != nil && now.Before(cur.lockedUntil) && cur.owner != owner {
+		return SessionLockInfo{}, sessionCannotBeLockedErr(entity, sessionID)
+	}
+	if cur == nil {
+		cur = &memSessionLock{state: d.sessionState[k]}
+		d.sessions[k] = cur
+	}
+	cur.owner = owner
+	cur.lockedUntil = now.Add(ttl)
+	return SessionLockInfo{
+		Entity:      entity,
+		SessionID:   sessionID,
+		Owner:       owner,
+		LockedUntil: cur.lockedUntil,
+	}, nil
+}
+
+func (d *PubSubDriver) RenewSessionLock(_ context.Context, entity, sessionID, owner string, ttl time.Duration) (SessionLockInfo, error) {
+	if ttl <= 0 {
+		ttl = DefaultLockDuration
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	now := d.clock().UTC()
+	k := sessionKey(entity, sessionID)
+	cur := d.sessions[k]
+	if cur == nil || !now.Before(cur.lockedUntil) || (owner != "" && cur.owner != owner) {
+		return SessionLockInfo{}, sessionCannotBeLockedErr(entity, sessionID)
+	}
+	cur.lockedUntil = now.Add(ttl)
+	return SessionLockInfo{
+		Entity:      entity,
+		SessionID:   sessionID,
+		Owner:       cur.owner,
+		LockedUntil: cur.lockedUntil,
+	}, nil
+}
+
+func (d *PubSubDriver) ReleaseSessionLock(_ context.Context, entity, sessionID, owner string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	k := sessionKey(entity, sessionID)
+	cur := d.sessions[k]
+	if cur == nil {
+		return nil
+	}
+	if owner == "" || cur.owner == owner {
+		cur.lockedUntil = time.Time{}
+		cur.owner = ""
+	}
+	return nil
+}
+
+func (d *PubSubDriver) GetSessionState(ctx context.Context, entity, sessionID string) ([]byte, error) {
+	if d.fsState != nil {
+		return d.fsState.GetSessionState(ctx, entity, sessionID)
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return append([]byte(nil), d.sessionState[sessionKey(entity, sessionID)]...), nil
+}
+
+func (d *PubSubDriver) SetSessionState(ctx context.Context, entity, sessionID string, state []byte) error {
+	if len(state) > DefaultMaxSessionStateSize {
+		return &errmap.DomainError{
+			Kind:       errmap.KindPayloadTooLarge,
+			HTTPStatus: 413,
+			Code:       "PayloadTooLarge",
+			Message:    "Session state exceeds 256 KiB limit.",
+		}
+	}
+	if d.fsState != nil {
+		return d.fsState.SetSessionState(ctx, entity, sessionID, state)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	k := sessionKey(entity, sessionID)
+	cp := append([]byte(nil), state...)
+	d.sessionState[k] = cp
+	if cur := d.sessions[k]; cur != nil {
+		cur.state = cp
+	}
+	return nil
+}
