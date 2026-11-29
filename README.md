@@ -16,15 +16,16 @@ Inspired by AWS's own migration bridge playbook—such as **Babelfish for Aurora
 ```mermaid
 flowchart LR
     S1["Stage 1: Drop-In Go Wire Bridge\n• Zero code changes\n• Env-var endpoint override\n• 127.0.0.1 sidecar + Workload Identity"]
-    S2["Stage 2: Source-Compatible SDKs\n• Python, TS, Java, C#/.NET, Go\n• Retire sidecar via 1-line import swap\n• .native client escape hatch"]
-    S3["Stage 3: Native Google Cloud\n• Idiomatic GCP SDKs\n• Unlock Spanner SQL, Firestore,\n  Eventarc, BigQuery zero-ETL"]
+    S2["Stage 2 (Optional): Source-Compatible SDKs\n• core + Tier-A stateful (01-04, 09-11)\n• tools/sdkgen Tier-B thin envelopes\n• .native client escape hatch"]
+    S3["Stage 3 (Default Target): Native Google Cloud\n• Idiomatic GCP SDKs + resources_only\n• Unlock Spanner SQL, Firestore,\n  Eventarc, BigQuery zero-ETL"]
 
     Store[("Shared Live GCP Resources\n(BILINGUAL_NATIVE Schema Contract — Zero Re-Migration!)")]
 
     S1 --> Store
     S2 --> Store
     S3 --> Store
-    S1 -.->|"Zero-ETL Rolling Upgrade"| S2 -.->|"Method-by-Method Refactor"| S3
+    S1 ==>|"Default Recommended Path (resources_only)"| S3
+    S1 -.->|"Optional Stage 2 Accelerator"| S2 -.->|"Method-by-Method Refactor"| S3
 ```
 
 ---
@@ -35,14 +36,14 @@ flowchart LR
    Route unmodified SDKs via standard `AWS_ENDPOINT_URL_<SERVICE>` or Azure env vars without brittle DNS hijacking. Supports **`FEDERATED_PRINCIPAL`** (validating Entra/OIDC JWTs and AWS STS `AssumeRole*` + `AWS4-HMAC-SHA256` signatures into **GCP Workforce/Workload Identity Federation** `principalSubject` audit logs, `X-Goog-Request-Reason`, GCS `x-goog-custom-audit-*`, and locked audit sinks), **`VERIFIED_HMAC_MAPPING`** (Secret Manager-backed SA impersonation), and **`WORKLOAD_PASSTHROUGH`** (`127.0.0.1` headless background workers).
 2. **Babelfish-Style `BILINGUAL_NATIVE` Storage & Messaging:**
    By default, Stage 1 wire bridges and Stage 2 wrapper libraries write clean, idiomatic GCP schemas, objects, and Pub/Sub messages (with an opt-in `STRICT_ENVELOPE` mode for exotic edge-case types). Legacy Stage 1 services and newly refactored Stage 3 native GCP services operate on the **exact same live tables, buckets, and topics concurrently**.
-3. **Composable GCP Terraform Templates:**
-   Every bridge ships with a direct Git-subpath Terraform module (`//terraform/modules/<bridge>`) provisioning backing GCP resources, least-privilege IAM, and **Cloud Run / GKE localhost sidecars** (`127.0.0.1` default) or **VPC-internal standalone Cloud Run** gateways—with a 1-line `resources_only` switch when upgrading to Stage 2/3.
-4. **Uniform 5-Language Stage 2 Ecosystem:**
-   First-class source-compatible wrapper SDKs across **Python, TypeScript/Node.js, Java, C#/.NET, and Go**, each exposing a `.native` / `.NativeClient` escape hatch and `with_audit_actor(...)` principal attribution.
+3. **Composable GCP Terraform Templates (`Stage 1 → Stage 3` `resources_only` Default):**
+   Every bridge ships with a direct Git-subpath Terraform module (`//terraform/modules/<bridge>`) provisioning backing GCP resources, least-privilege IAM, and **Cloud Run / GKE localhost sidecars** (`127.0.0.1` default) or **VPC-internal standalone Cloud Run** gateways—with a 1-line `deployment_topology = "resources_only"` switch when graduating directly from Stage 1 to Stage 3 (or via optional Stage 2).
+4. **Tiered 5-Language Stage 2 Ecosystem (Optional Accelerator):**
+   Supports **Python, TypeScript/Node.js, Java, C#/.NET, and Go** via shared `sdks/*/core` packages, rich **Tier-A** stateful bridges (`01`–`04`, `09`–`11`), and deterministic `tools/sdkgen`-generated **Tier-B** thin envelopes (`05`–`08`, `12`, Tier-2; see [`sdks/TIER_B_CONFORMANCE_MATRIX.md`](sdks/TIER_B_CONFORMANCE_MATRIX.md)), each exposing a `.native` / `.NativeClient` escape hatch and `with_audit_actor(...)` principal attribution.
 5. **Explicit Scaling & Quota Engineering:**
    Every bridge documents and mitigates cloud-to-cloud physics mismatches (Pub/Sub `1 MB/s` ordering keys, `>600s` visibility-timeout heartbeats, GCS `1 write/sec/object` & 32-ary `Compose` trees, Cloud Run `cpu_idle` throttling, STS token exchange `singleflight` caching, and Secret Manager/KMS TTL caching).
-6. **`bridge-compass` Static Readiness Scanner:**
-   Machine-readable compatibility manifests (`manifests/*.manifest.json`) power pre-migration repository scanning, readiness scoring, and starter Terraform generation.
+6. **`bridge-compass` Static Readiness Scanner & Category 0 Graduation:**
+   Machine-readable compatibility manifests (`manifests/*.manifest.json`, including `lifecycleStatus` and `category0Target`) power pre-migration repository scanning, readiness scoring, starter Terraform generation, and `bridge-compass plan-evolution --to-category0` native GCP graduation checklists.
 
 ---
 
@@ -95,9 +96,10 @@ flowchart LR
 ### 5. Machine-Readable Compatibility Manifests & Workspaces
 - [`manifests/`](manifests/) — JSON Schema ([`schema.json`](manifests/schema.json)) + per-bridge compatibility manifests consumed by `bridge-compass`.
 - [`bridges/`](bridges/) — Stage 1 Go wire-protocol bridge workspace.
-- [`sdks/`](sdks/) — Stage 2 source-compatible wrapper SDK workspace (Python, TypeScript, Java, C#/.NET, Go).
+- [`sdks/`](sdks/) — Optional Stage 2 source-compatible wrapper SDK workspace (Python, TypeScript, Java, C#/.NET, Go) including `core`, Tier-A stateful bridges, and [`TIER_B_CONFORMANCE_MATRIX.md`](sdks/TIER_B_CONFORMANCE_MATRIX.md).
 - [`terraform/`](terraform/) — Composable GCP Terraform module catalog.
-- [`tools/bridge-compass/`](tools/bridge-compass/) — Pre-migration compatibility assessment & evolution CLI workspace.
+- [`tools/bridge-compass/`](tools/bridge-compass/) — Pre-migration compatibility assessment, Category 0 graduation & evolution CLI workspace.
+- [`tools/sdkgen/`](tools/sdkgen/cmd/sdkgen/main.go) — Pure-Go deterministic generator for Tier-B Stage 2 thin envelopes (`--check` enforced in PR CI).
 - [`conformance/`](conformance/) — 3-Layer test suite: Golden vectors + weekly live AWS/Azure drift recorder, Local GCP Emulators + `mockgcp`, and [`cohort-catalog.json`](conformance/cohort/cohort-catalog.json) (10 live-GCP reference apps).
 - [`infra/ci-bootstrap/`](infra/ci-bootstrap/) — One-command keyless OIDC, TTL Reaper, and budget-guardrail Terraform bootstrap across GCP (`$25` kill-switch), AWS (`$10`), Azure (`$10`), and GitHub Actions.
 

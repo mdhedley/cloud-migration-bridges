@@ -288,5 +288,146 @@
       "triggerPattern": "Step Functions Distributed Map state machines fanning out over >1,000 S3 objects in a single execution.",
       "recommendation": "Enable the cloud-workflows-plus-cloud-tasks profile or Cloud Run Jobs fan-out for >1,000-item Distributed Map workloads."
     }
-  ]
+  ],
+  "lifecycleStatus": "active",
+  "upstreamClassifications": {
+    "aws:stepfunctions": {
+      "CreateActivity": {
+        "status": "dev_only"
+      },
+      "CreateStateMachine": {
+        "status": "dev_only",
+        "manifestOperation": "StepFunctions.CreateStateMachine"
+      },
+      "CreateStateMachineAlias": {
+        "status": "unsupported",
+        "remediation": "Manage Step Functions state machine versioning, aliases, and KMS configuration via Terraform //terraform/modules/workflows-stepfunctions."
+      },
+      "DeleteActivity": {
+        "status": "dev_only"
+      },
+      "DeleteStateMachine": {
+        "status": "dev_only"
+      },
+      "DeleteStateMachineAlias": {
+        "status": "unsupported",
+        "remediation": "Manage Step Functions state machine versioning, aliases, and KMS configuration via Terraform //terraform/modules/workflows-stepfunctions."
+      },
+      "DeleteStateMachineVersion": {
+        "status": "unsupported",
+        "remediation": "Manage Step Functions state machine versioning, aliases, and KMS configuration via Terraform //terraform/modules/workflows-stepfunctions."
+      },
+      "DescribeActivity": {
+        "status": "discovery_only"
+      },
+      "DescribeExecution": {
+        "status": "supported",
+        "manifestOperation": "StepFunctions.DescribeExecution"
+      },
+      "DescribeMapRun": {
+        "status": "unsupported",
+        "remediation": "Manage Step Functions state machine versioning, aliases, and KMS configuration via Terraform //terraform/modules/workflows-stepfunctions."
+      },
+      "DescribeStateMachine": {
+        "status": "discovery_only",
+        "manifestOperation": "StepFunctions.DescribeStateMachine"
+      },
+      "DescribeStateMachineAlias": {
+        "status": "unsupported",
+        "remediation": "Manage Step Functions state machine versioning, aliases, and KMS configuration via Terraform //terraform/modules/workflows-stepfunctions."
+      },
+      "DescribeStateMachineForExecution": {
+        "status": "unsupported",
+        "remediation": "Manage Step Functions state machine versioning, aliases, and KMS configuration via Terraform //terraform/modules/workflows-stepfunctions."
+      },
+      "GetActivityTask": {
+        "status": "unsupported",
+        "remediation": "Manage Step Functions state machine versioning, aliases, and KMS configuration via Terraform //terraform/modules/workflows-stepfunctions."
+      },
+      "GetExecutionHistory": {
+        "status": "supported",
+        "manifestOperation": "StepFunctions.GetExecutionHistory"
+      },
+      "ListActivities": {
+        "status": "discovery_only"
+      },
+      "ListExecutions": {
+        "status": "supported",
+        "manifestOperation": "StepFunctions.ListExecutions"
+      },
+      "ListMapRuns": {
+        "status": "unsupported",
+        "remediation": "Manage Step Functions state machine versioning, aliases, and KMS configuration via Terraform //terraform/modules/workflows-stepfunctions."
+      },
+      "ListStateMachineAliases": {
+        "status": "unsupported",
+        "remediation": "Manage Step Functions state machine versioning, aliases, and KMS configuration via Terraform //terraform/modules/workflows-stepfunctions."
+      },
+      "ListStateMachineVersions": {
+        "status": "unsupported",
+        "remediation": "Manage Step Functions state machine versioning, aliases, and KMS configuration via Terraform //terraform/modules/workflows-stepfunctions."
+      },
+      "ListStateMachines": {
+        "status": "discovery_only"
+      },
+      "ListTagsForResource": {
+        "status": "discovery_only"
+      },
+      "PublishStateMachineVersion": {
+        "status": "unsupported",
+        "remediation": "Manage Step Functions state machine versioning, aliases, and KMS configuration via Terraform //terraform/modules/workflows-stepfunctions."
+      },
+      "RedriveExecution": {
+        "status": "unsupported",
+        "remediation": "Manage Step Functions state machine versioning, aliases, and KMS configuration via Terraform //terraform/modules/workflows-stepfunctions."
+      },
+      "SendTaskFailure": {
+        "status": "supported",
+        "manifestOperation": "StepFunctions.SendTaskFailure"
+      },
+      "SendTaskHeartbeat": {
+        "status": "supported",
+        "manifestOperation": "StepFunctions.SendTaskHeartbeat"
+      },
+      "SendTaskSuccess": {
+        "status": "supported",
+        "manifestOperation": "StepFunctions.SendTaskSuccess"
+      },
+      "StartExecution": {
+        "status": "supported",
+        "manifestOperation": "StepFunctions.StartExecution"
+      },
+      "StartSyncExecution": {
+        "status": "supported",
+        "manifestOperation": "StepFunctions.StartSyncExecution"
+      },
+      "StopExecution": {
+        "status": "supported",
+        "manifestOperation": "StepFunctions.StopExecution"
+      },
+      "TagResource": {
+        "status": "unsupported",
+        "remediation": "Manage Step Functions state machine versioning, aliases, and KMS configuration via Terraform //terraform/modules/workflows-stepfunctions."
+      },
+      "TestState": {
+        "status": "unsupported",
+        "remediation": "Manage Step Functions state machine versioning, aliases, and KMS configuration via Terraform //terraform/modules/workflows-stepfunctions."
+      },
+      "UntagResource": {
+        "status": "unsupported",
+        "remediation": "Manage Step Functions state machine versioning, aliases, and KMS configuration via Terraform //terraform/modules/workflows-stepfunctions."
+      },
+      "UpdateMapRun": {
+        "status": "unsupported",
+        "remediation": "Manage Step Functions state machine versioning, aliases, and KMS configuration via Terraform //terraform/modules/workflows-stepfunctions."
+      },
+      "UpdateStateMachine": {
+        "status": "dev_only"
+      },
+      "UpdateStateMachineAlias": {
+        "status": "unsupported",
+        "remediation": "Manage Step Functions state machine versioning, aliases, and KMS configuration via Terraform //terraform/modules/workflows-stepfunctions."
+      }
+    }
+  }
 }

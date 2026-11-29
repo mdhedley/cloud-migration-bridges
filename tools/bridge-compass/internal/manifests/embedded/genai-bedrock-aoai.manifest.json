@@ -271,7 +271,8 @@
       "plane": "control_write",
       "status": "unsupported",
       "gcpMapping": "Vertex AI Supervised Tuning Jobs (Stage 3 / Terraform)",
-      "notes": "Offline model fine-tuning jobs are control-plane workflows outside runtime inference bridge scope."
+      "notes": "Offline model fine-tuning jobs are control-plane workflows outside runtime inference bridge scope.",
+      "remediation": "Manage Vertex AI model fine-tuning pipelines via Terraform or Vertex AI Pipelines outside the runtime wire bridge."
     }
   ],
   "knownLimitations": [
@@ -301,5 +302,127 @@
       "triggerPattern": "High-concurrency LLM streaming or batch RAG ingestion against a single region without fallback or Provisioned Throughput.",
       "recommendation": "Configure VERTEX_FALLBACK_LOCATIONS (e.g., us-east5, global) on the bridge for automatic 429 regional failover, or purchase Vertex Provisioned Throughput for deterministic latency SLAs."
     }
-  ]
+  ],
+  "lifecycleStatus": "active",
+  "upstreamClassifications": {
+    "aws:bedrock": {
+      "CreateModelCustomizationJob": {
+        "status": "unsupported",
+        "manifestOperation": "BedrockControlPlane.CreateModelCustomizationJob",
+        "remediation": "Manage Vertex AI model fine-tuning pipelines via Terraform or Vertex AI Pipelines outside the runtime wire bridge."
+      },
+      "CreateProvisionedModelThroughput": {
+        "status": "unsupported",
+        "remediation": "Manage Vertex AI model provisioning, guardrails, and custom training jobs via Terraform //terraform/modules/genai-bedrock-aoai or Vertex AI APIs."
+      },
+      "DeleteCustomModel": {
+        "status": "unsupported",
+        "remediation": "Manage Vertex AI model provisioning, guardrails, and custom training jobs via Terraform //terraform/modules/genai-bedrock-aoai or Vertex AI APIs."
+      },
+      "DeleteModelInvocationLoggingConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage Vertex AI model provisioning, guardrails, and custom training jobs via Terraform //terraform/modules/genai-bedrock-aoai or Vertex AI APIs."
+      },
+      "DeleteProvisionedModelThroughput": {
+        "status": "unsupported",
+        "remediation": "Manage Vertex AI model provisioning, guardrails, and custom training jobs via Terraform //terraform/modules/genai-bedrock-aoai or Vertex AI APIs."
+      },
+      "GetCustomModel": {
+        "status": "unsupported",
+        "remediation": "Manage Vertex AI model provisioning, guardrails, and custom training jobs via Terraform //terraform/modules/genai-bedrock-aoai or Vertex AI APIs."
+      },
+      "GetFoundationModel": {
+        "status": "unsupported",
+        "remediation": "Manage Vertex AI model provisioning, guardrails, and custom training jobs via Terraform //terraform/modules/genai-bedrock-aoai or Vertex AI APIs."
+      },
+      "GetModelCustomizationJob": {
+        "status": "unsupported",
+        "remediation": "Manage Vertex AI model provisioning, guardrails, and custom training jobs via Terraform //terraform/modules/genai-bedrock-aoai or Vertex AI APIs."
+      },
+      "GetModelInvocationLoggingConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage Vertex AI model provisioning, guardrails, and custom training jobs via Terraform //terraform/modules/genai-bedrock-aoai or Vertex AI APIs."
+      },
+      "GetProvisionedModelThroughput": {
+        "status": "unsupported",
+        "remediation": "Manage Vertex AI model provisioning, guardrails, and custom training jobs via Terraform //terraform/modules/genai-bedrock-aoai or Vertex AI APIs."
+      },
+      "ListCustomModels": {
+        "status": "unsupported",
+        "remediation": "Manage Vertex AI model provisioning, guardrails, and custom training jobs via Terraform //terraform/modules/genai-bedrock-aoai or Vertex AI APIs."
+      },
+      "ListFoundationModels": {
+        "status": "unsupported",
+        "remediation": "Manage Vertex AI model provisioning, guardrails, and custom training jobs via Terraform //terraform/modules/genai-bedrock-aoai or Vertex AI APIs."
+      },
+      "ListModelCustomizationJobs": {
+        "status": "unsupported",
+        "remediation": "Manage Vertex AI model provisioning, guardrails, and custom training jobs via Terraform //terraform/modules/genai-bedrock-aoai or Vertex AI APIs."
+      },
+      "ListProvisionedModelThroughputs": {
+        "status": "unsupported",
+        "remediation": "Manage Vertex AI model provisioning, guardrails, and custom training jobs via Terraform //terraform/modules/genai-bedrock-aoai or Vertex AI APIs."
+      },
+      "ListTagsForResource": {
+        "status": "unsupported",
+        "remediation": "Manage Vertex AI model provisioning, guardrails, and custom training jobs via Terraform //terraform/modules/genai-bedrock-aoai or Vertex AI APIs."
+      },
+      "PutModelInvocationLoggingConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage Vertex AI model provisioning, guardrails, and custom training jobs via Terraform //terraform/modules/genai-bedrock-aoai or Vertex AI APIs."
+      },
+      "StopModelCustomizationJob": {
+        "status": "unsupported",
+        "remediation": "Manage Vertex AI model provisioning, guardrails, and custom training jobs via Terraform //terraform/modules/genai-bedrock-aoai or Vertex AI APIs."
+      },
+      "TagResource": {
+        "status": "unsupported",
+        "remediation": "Manage Vertex AI model provisioning, guardrails, and custom training jobs via Terraform //terraform/modules/genai-bedrock-aoai or Vertex AI APIs."
+      },
+      "UntagResource": {
+        "status": "unsupported",
+        "remediation": "Manage Vertex AI model provisioning, guardrails, and custom training jobs via Terraform //terraform/modules/genai-bedrock-aoai or Vertex AI APIs."
+      },
+      "UpdateProvisionedModelThroughput": {
+        "status": "unsupported",
+        "remediation": "Manage Vertex AI model provisioning, guardrails, and custom training jobs via Terraform //terraform/modules/genai-bedrock-aoai or Vertex AI APIs."
+      }
+    },
+    "aws:bedrock-runtime": {
+      "ApplyGuardrail": {
+        "status": "supported",
+        "manifestOperation": "BedrockRuntime.ApplyGuardrail"
+      },
+      "Converse": {
+        "status": "supported",
+        "manifestOperation": "BedrockRuntime.Converse"
+      },
+      "ConverseStream": {
+        "status": "supported",
+        "manifestOperation": "BedrockRuntime.ConverseStream"
+      },
+      "InvokeModel": {
+        "status": "supported",
+        "manifestOperation": "BedrockRuntime.InvokeModel"
+      },
+      "InvokeModelWithResponseStream": {
+        "status": "supported",
+        "manifestOperation": "BedrockRuntime.InvokeModelWithResponseStream"
+      }
+    },
+    "azure:openai": {
+      "ChatCompletionsCreate": {
+        "status": "supported",
+        "manifestOperation": "AzureOpenAI.ChatCompletionsCreate"
+      },
+      "EmbeddingsCreate": {
+        "status": "supported",
+        "manifestOperation": "AzureOpenAI.EmbeddingsCreate"
+      },
+      "ResponsesCreate": {
+        "status": "supported",
+        "manifestOperation": "AzureOpenAI.ResponsesCreate"
+      }
+    }
+  }
 }

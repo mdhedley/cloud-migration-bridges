@@ -861,3 +861,142 @@ func TestServiceBusHTTPLikeDoSRegression(t *testing.T) {
 		t.Fatalf("received body = %q, want matched-payload", string(hitBody))
 	}
 }
+
+func TestVerifyCBSTokenPrincipalSASUnderJWTType(t *testing.T) {
+	sas := "SharedAccessSignature sr=sb%3A%2F%2Flocalhost%2Forders&sig=ZmFrZXNpZw%3D%3D&se=4102444800&skn=RootManageSharedAccessKey"
+
+	// 1. WORKLOAD_PASSTHROUGH accepts valid SAS sent with type="jwt" (Python azure-servicebus 7.15.0),
+	//    while still rejecting missing sig= and forged JWT strings.
+	wtSvc, err := servicebus.NewService(servicebus.Config{
+		BridgeName: "azure-servicebus-queues",
+		AuthMode:   auth.AuthModeWorkloadPassthrough,
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wtSvc.LeaseManager().Shutdown(context.Background())
+	defer wtSvc.Close()
+
+	p, err := wtSvc.VerifyCBSTokenPrincipal(context.Background(), protocol.AMQPCBSTypeJWT, "orders", sas)
+	if err != nil || p == nil || p.AuthMode != auth.AuthModeWorkloadPassthrough {
+		t.Fatalf("WORKLOAD_PASSTHROUGH type=jwt SAS failed: p=%v err=%v", p, err)
+	}
+	if err := wtSvc.VerifyCBSToken(context.Background(), protocol.AMQPCBSTypeJWT, "orders", "SharedAccessSignature sr=orders&se=4102444800"); err == nil {
+		t.Fatal("expected missing sig= in SharedAccessSignature to be rejected")
+	}
+	if err := wtSvc.VerifyCBSToken(context.Background(), protocol.AMQPCBSTypeJWT, "orders", "bad.jwt.sig"); err == nil {
+		t.Fatal("expected forged JWT with nil JWKSVerifier to fail closed")
+	}
+
+	// 2. FEDERATED_PRINCIPAL rejects SAS even when sent with type="jwt".
+	fedSvc, err := servicebus.NewService(servicebus.Config{
+		BridgeName: "azure-servicebus-queues",
+		AuthMode:   auth.AuthModeFederatedPrincipal,
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fedSvc.LeaseManager().Shutdown(context.Background())
+	defer fedSvc.Close()
+
+	if err := fedSvc.VerifyCBSToken(context.Background(), protocol.AMQPCBSTypeJWT, "orders", sas); err == nil {
+		t.Fatal("expected FEDERATED_PRINCIPAL to reject SAS token under type=jwt")
+	}
+
+	// 3. VERIFIED_HMAC_MAPPING fails closed without SecretProvider, and enforces HMAC signature when configured.
+	hmacNilSvc, err := servicebus.NewService(servicebus.Config{
+		BridgeName: "azure-servicebus-queues",
+		AuthMode:   auth.AuthModeVerifiedHMACMapping,
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hmacNilSvc.LeaseManager().Shutdown(context.Background())
+	defer hmacNilSvc.Close()
+
+	if err := hmacNilSvc.VerifyCBSToken(context.Background(), protocol.AMQPCBSTypeJWT, "orders", sas); err == nil {
+		t.Fatal("expected VERIFIED_HMAC_MAPPING with nil SecretProvider to fail closed")
+	}
+
+	secrets := auth.NewStaticSecretProvider(&auth.HMACKeyRecord{
+		KeyID:          "RootManageSharedAccessKey",
+		Secret:         []byte("super-secret-sas-signing-key-32b"),
+		Cloud:          auth.CloudAzure,
+		PrincipalLabel: "sas-py@contoso.com",
+	})
+	defer secrets.Close()
+	hmacSvc, err := servicebus.NewService(servicebus.Config{
+		BridgeName:     "azure-servicebus-queues",
+		AuthMode:       auth.AuthModeVerifiedHMACMapping,
+		SecretProvider: secrets,
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hmacSvc.LeaseManager().Shutdown(context.Background())
+	defer hmacSvc.Close()
+
+	if err := hmacSvc.VerifyCBSToken(context.Background(), protocol.AMQPCBSTypeJWT, "orders", sas); err == nil {
+		t.Fatal("expected VERIFIED_HMAC_MAPPING to reject invalid SAS signature under type=jwt")
+	}
+}
+
+func TestParseEntityTargetStripsSchemeAuthority(t *testing.T) {
+	cases := []struct {
+		name     string
+		raw      string
+		entity   string
+		qOrTopic string
+		sub      string
+		isTopic  bool
+		isDLQ    bool
+	}{
+		{
+			name:     "python_amqps_queue",
+			raw:      "amqps://127.0.0.1:5672/canary-python",
+			entity:   "canary-python",
+			qOrTopic: "canary-python",
+		},
+		{
+			name:     "amqp_queue_trailing_slash",
+			raw:      "amqp://localhost:5672/orders/",
+			entity:   "orders",
+			qOrTopic: "orders",
+		},
+		{
+			name:     "sb_topic_subscription",
+			raw:      "sb://ns.servicebus.windows.net/order-events/Subscriptions/all",
+			entity:   "order-events/Subscriptions/all",
+			qOrTopic: "order-events",
+			sub:      "all",
+			isTopic:  true,
+		},
+		{
+			name:     "amqps_topic_subscription_dlq",
+			raw:      "amqps://127.0.0.1:15672/order-events/Subscriptions/all/$DeadLetterQueue",
+			entity:   "order-events/Subscriptions/all",
+			qOrTopic: "order-events",
+			sub:      "all",
+			isTopic:  true,
+			isDLQ:    true,
+		},
+		{
+			name:     "plain_queue_dlq",
+			raw:      "/orders/$DeadLetterQueue",
+			entity:   "orders",
+			qOrTopic: "orders",
+			isDLQ:    true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := servicebus.ParseEntityTarget(tc.raw)
+			if got.Entity != tc.entity || got.QueueOrTopic != tc.qOrTopic || got.Subscription != tc.sub ||
+				got.IsTopic != tc.isTopic || got.IsDLQ != tc.isDLQ {
+				t.Fatalf("ParseEntityTarget(%q) = %+v, want entity=%q qOrTopic=%q sub=%q isTopic=%v isDLQ=%v",
+					tc.raw, got, tc.entity, tc.qOrTopic, tc.sub, tc.isTopic, tc.isDLQ)
+			}
+		})
+	}
+}

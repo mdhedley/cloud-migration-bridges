@@ -1,0 +1,144 @@
+name: Weekly Polyglot Latest-SDK Wire-Tap Canary
+
+on:
+  schedule:
+    - cron: "30 2 * * 6" # Every Saturday at 02:30 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: weekly-polyglot-sdk-canary
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  polyglot-sdk-wire-canary:
+    name: Unpinned @latest 5-Language SDK Wire-Tap Canary ($0)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Run Unpinned @latest Polyglot SDK Wire-Tap Canary
+        id: canary
+        continue-on-error: true
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python3 conformance/canary/polyglot/run_canary.py \
+            --unpinned \
+            --report-out /tmp/sdk-canary-report.md \
+            --wire-dump-out /tmp/sdk-wire-dump.json
+
+      - name: Upload Canary Report and Sanitized Wire Dump
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: polyglot-sdk-canary-artifacts
+          path: |
+            /tmp/sdk-canary-report.md
+            /tmp/sdk-wire-dump.json
+          if-no-files-found: ignore
+
+      - name: Create or Update Deduplicated GitHub Issue on SDK Wire Drift
+        if: steps.canary.outcome == 'failure'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const report = fs.existsSync('/tmp/sdk-canary-report.md')
+              ? fs.readFileSync('/tmp/sdk-canary-report.md', 'utf8')
+              : 'Polyglot @latest SDK wire-tap canary failed before writing a report. Inspect workflow logs.';
+
+            let dumpExcerpt = '';
+            if (fs.existsSync('/tmp/sdk-wire-dump.json')) {
+              const rawDump = fs.readFileSync('/tmp/sdk-wire-dump.json', 'utf8');
+              const parsed = JSON.parse(rawDump);
+              const excerptObj = {
+                mode: parsed.mode,
+                invariantErrors: parsed.invariantErrors || [],
+                results: parsed.results || {},
+                sampleHttpEvents: (parsed.wireDump?.httpEvents || []).slice(0, 25),
+                amqpSessions: parsed.wireDump?.amqpSessions || [],
+              };
+              const serialized = JSON.stringify(excerptObj, null, 2);
+              dumpExcerpt = serialized.length > 24000
+                ? serialized.slice(0, 24000) + '\n... (truncated)'
+                : serialized;
+            }
+
+            const bodyParts = [
+              report,
+              '',
+              `Workflow run: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+            ];
+            if (dumpExcerpt) {
+              bodyParts.push(
+                '',
+                '<details>',
+                '<summary>Sanitized Wire-Dump Excerpt</summary>',
+                '',
+                '```json',
+                dumpExcerpt,
+                '```',
+                '',
+                '</details>',
+              );
+            }
+            const body = bodyParts.join('\n');
+            const title = '🚨 [Automated] Polyglot @latest SDK Wire-Tap Canary Drift Detected';
+
+            const { data: openIssues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              labels: 'sdk-wire-drift',
+            });
+
+            if (openIssues.length > 0) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: openIssues[0].number,
+                body: `### Weekly Canary Re-Scan (${new Date().toISOString().slice(0, 10)})\n\n${body}`,
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                labels: ['sdk-wire-drift'],
+                body,
+              });
+            }
+
+      - name: Fail Job if Canary Detected Drift
+        if: steps.canary.outcome == 'failure'
+        run: |
+          echo "Polyglot @latest SDK wire-tap canary failed. See report and sdk-wire-drift issue." >&2
+          exit 1

@@ -122,37 +122,88 @@
   },
   "sdkIdentifiers": {
     "python": {
-      "packageNames": ["azure-servicebus", "azure-storage-queue"],
-      "astImportPatterns": ["azure.servicebus", "azure.servicebus.aio", "azure.storage.queue"],
-      "clientInitSignatures": ["ServiceBusClient.from_connection_string(", "ServiceBusClient(", "QueueClient.from_connection_string("],
+      "packageNames": [
+        "azure-servicebus",
+        "azure-storage-queue"
+      ],
+      "astImportPatterns": [
+        "azure.servicebus",
+        "azure.servicebus.aio",
+        "azure.storage.queue"
+      ],
+      "clientInitSignatures": [
+        "ServiceBusClient.from_connection_string(",
+        "ServiceBusClient(",
+        "QueueClient.from_connection_string("
+      ],
       "stage2WrapperPackage": "gcp-migration-bridges-azure-servicebus-queues",
       "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.pubsub_v1.SubscriberClient"
     },
     "typescript": {
-      "packageNames": ["@azure/service-bus", "@azure/storage-queue"],
-      "astImportPatterns": ["@azure/service-bus", "@azure/storage-queue"],
-      "clientInitSignatures": ["new ServiceBusClient(", "new QueueServiceClient(", "new QueueClient("],
+      "packageNames": [
+        "@azure/service-bus",
+        "@azure/storage-queue"
+      ],
+      "astImportPatterns": [
+        "@azure/service-bus",
+        "@azure/storage-queue"
+      ],
+      "clientInitSignatures": [
+        "new ServiceBusClient(",
+        "new QueueServiceClient(",
+        "new QueueClient("
+      ],
       "stage2WrapperPackage": "@gcp-migration-bridges/azure-servicebus-queues",
       "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
     },
     "java": {
-      "packageNames": ["com.azure:azure-messaging-servicebus", "com.azure:azure-storage-queue", "com.azure.spring:spring-cloud-azure-starter-servicebus"],
-      "astImportPatterns": ["com.azure.messaging.servicebus", "com.azure.storage.queue"],
-      "clientInitSignatures": ["new ServiceBusClientBuilder()", "new QueueServiceClientBuilder()"],
+      "packageNames": [
+        "com.azure:azure-messaging-servicebus",
+        "com.azure:azure-storage-queue",
+        "com.azure.spring:spring-cloud-azure-starter-servicebus"
+      ],
+      "astImportPatterns": [
+        "com.azure.messaging.servicebus",
+        "com.azure.storage.queue"
+      ],
+      "clientInitSignatures": [
+        "new ServiceBusClientBuilder()",
+        "new QueueServiceClientBuilder()"
+      ],
       "stage2WrapperPackage": "dev.gcpbridges:azure-servicebus-queues",
       "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
     },
     "csharp": {
-      "packageNames": ["Azure.Messaging.ServiceBus", "Azure.Storage.Queues", "MassTransit.Azure.ServiceBus.Core"],
-      "astImportPatterns": ["Azure.Messaging.ServiceBus", "Azure.Storage.Queues"],
-      "clientInitSignatures": ["new ServiceBusClient(", "new QueueClient("],
+      "packageNames": [
+        "Azure.Messaging.ServiceBus",
+        "Azure.Storage.Queues",
+        "MassTransit.Azure.ServiceBus.Core"
+      ],
+      "astImportPatterns": [
+        "Azure.Messaging.ServiceBus",
+        "Azure.Storage.Queues"
+      ],
+      "clientInitSignatures": [
+        "new ServiceBusClient(",
+        "new QueueClient("
+      ],
       "stage2WrapperPackage": "GcpMigrationBridges.Azure.ServiceBusQueues",
       "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
     },
     "go": {
-      "packageNames": ["github.com/Azure/azure-sdk-for-go/sdk/messaging/azservicebus", "github.com/Azure/azure-sdk-for-go/sdk/storage/azqueue"],
-      "astImportPatterns": ["github.com/Azure/azure-sdk-for-go/sdk/messaging/azservicebus", "github.com/Azure/azure-sdk-for-go/sdk/storage/azqueue"],
-      "clientInitSignatures": ["azservicebus.NewClientFromConnectionString(", "azservicebus.NewClient(", "azqueue.NewServiceClient("],
+      "packageNames": [
+        "github.com/Azure/azure-sdk-for-go/sdk/messaging/azservicebus",
+        "github.com/Azure/azure-sdk-for-go/sdk/storage/azqueue"
+      ],
+      "astImportPatterns": [
+        "github.com/Azure/azure-sdk-for-go/sdk/messaging/azservicebus",
+        "github.com/Azure/azure-sdk-for-go/sdk/storage/azqueue"
+      ],
+      "clientInitSignatures": [
+        "azservicebus.NewClientFromConnectionString(",
+        "azservicebus.NewClient(",
+        "azqueue.NewServiceClient("
+      ],
       "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/azservicebus",
       "nativeEscapeHatchType": "*pubsub.Client"
     }
@@ -226,35 +277,49 @@
       "subService": "QueueStorage",
       "plane": "data",
       "status": "supported",
-      "gcpMapping": "Pub/Sub Publish (auto-unwrapping legacy Base64 queue message encoding in BILINGUAL_NATIVE or preserving in STRICT_ENVELOPE)."
+      "gcpMapping": "Pub/Sub Publish (auto-unwrapping legacy Base64 queue message encoding in BILINGUAL_NATIVE or preserving in STRICT_ENVELOPE).",
+      "upstreamOperations": [
+        "azure:storage-queue:Messages_Enqueue"
+      ]
     },
     {
       "operation": "DequeueMessages",
       "subService": "QueueStorage",
       "plane": "data",
       "status": "supported",
-      "gcpMapping": "Pub/Sub Pull returning MessageId and PopReceipt mapped to ack_id."
+      "gcpMapping": "Pub/Sub Pull returning MessageId and PopReceipt mapped to ack_id.",
+      "upstreamOperations": [
+        "azure:storage-queue:Messages_Dequeue",
+        "azure:storage-queue:MessageId_Delete"
+      ]
     },
     {
       "operation": "GetQueueRuntimeProperties",
       "subService": "ServiceBus",
       "plane": "control_read",
       "status": "discovery_only",
-      "gcpMapping": "Queries Pub/Sub subscription metadata and Cloud Monitoring backlog metrics."
+      "gcpMapping": "Queries Pub/Sub subscription metadata and Cloud Monitoring backlog metrics.",
+      "upstreamOperations": [
+        "azure:servicebus-admin:Entity_Get"
+      ]
     },
     {
       "operation": "CreateQueue",
       "subService": "ServiceBus",
       "plane": "control_write",
       "status": "dev_only",
-      "gcpMapping": "Creates Pub/Sub topic, subscription, and DLQ topic when AUTO_PROVISION_DEV=true."
+      "gcpMapping": "Creates Pub/Sub topic, subscription, and DLQ topic when AUTO_PROVISION_DEV=true.",
+      "upstreamOperations": [
+        "azure:servicebus-admin:Entity_Put"
+      ]
     },
     {
       "operation": "CrossEntityTransaction",
       "subService": "ServiceBus",
       "plane": "data",
       "status": "unsupported",
-      "gcpMapping": "Atomic two-phase commit across incoming Receive queue Ack and multiple outgoing Topic sends is unsupported in Cloud Pub/Sub; use idempotent outbox/consumer deduplication."
+      "gcpMapping": "Atomic two-phase commit across incoming Receive queue Ack and multiple outgoing Topic sends is unsupported in Cloud Pub/Sub; use idempotent outbox/consumer deduplication.",
+      "remediation": "Use an idempotent transactional outbox pattern with Cloud Pub/Sub deduplication instead of cross-entity two-phase commit."
     }
   ],
   "knownLimitations": [
@@ -292,5 +357,160 @@
       "triggerPattern": "Workloads previously forced to chunk or claim-check 500 KiB messages on Service Bus Standard.",
       "recommendation": "Payloads up to 10 MiB flow natively without chunking."
     }
-  ]
+  ],
+  "lifecycleStatus": "active",
+  "upstreamClassifications": {
+    "azure:servicebus-admin": {
+      "Entity_Delete": {
+        "status": "dev_only"
+      },
+      "Entity_Get": {
+        "status": "discovery_only",
+        "manifestOperation": "ServiceBus.GetQueueRuntimeProperties"
+      },
+      "Entity_Put": {
+        "status": "dev_only",
+        "manifestOperation": "ServiceBus.CreateQueue"
+      },
+      "Namespace_Get": {
+        "status": "discovery_only"
+      },
+      "Rule_Delete": {
+        "status": "dev_only"
+      },
+      "Rule_Get": {
+        "status": "discovery_only"
+      },
+      "Rule_Put": {
+        "status": "dev_only"
+      },
+      "Subscription_Delete": {
+        "status": "dev_only"
+      },
+      "Subscription_Get": {
+        "status": "discovery_only"
+      },
+      "Subscription_Put": {
+        "status": "dev_only"
+      },
+      "listEntities": {
+        "status": "discovery_only"
+      },
+      "listRules": {
+        "status": "discovery_only"
+      },
+      "listSubscriptions": {
+        "status": "discovery_only"
+      }
+    },
+    "azure:servicebus-runtime": {
+      "AbandonMessage": {
+        "status": "supported",
+        "manifestOperation": "ServiceBus.AbandonMessage"
+      },
+      "AcceptNextSession": {
+        "status": "supported",
+        "manifestOperation": "ServiceBus.AcceptNextSession"
+      },
+      "CompleteMessage": {
+        "status": "supported",
+        "manifestOperation": "ServiceBus.CompleteMessage"
+      },
+      "CrossEntityTransaction": {
+        "status": "unsupported",
+        "manifestOperation": "ServiceBus.CrossEntityTransaction",
+        "remediation": "Use an idempotent transactional outbox pattern with Cloud Pub/Sub deduplication instead of cross-entity two-phase commit."
+      },
+      "DeadLetterMessage": {
+        "status": "supported",
+        "manifestOperation": "ServiceBus.DeadLetterMessage"
+      },
+      "PeekMessages": {
+        "status": "supported"
+      },
+      "ReceiveMessages": {
+        "status": "supported",
+        "manifestOperation": "ServiceBus.ReceiveMessages"
+      },
+      "RenewMessageLock": {
+        "status": "supported",
+        "manifestOperation": "ServiceBus.RenewMessageLock"
+      },
+      "ScheduleMessages": {
+        "status": "supported",
+        "manifestOperation": "ServiceBus.ScheduleMessages"
+      },
+      "SendMessage": {
+        "status": "supported",
+        "manifestOperation": "ServiceBus.SendMessage"
+      },
+      "SendMessageBatch": {
+        "status": "supported",
+        "manifestOperation": "ServiceBus.SendMessageBatch"
+      }
+    },
+    "azure:storage-queue": {
+      "MessageId_Delete": {
+        "status": "supported",
+        "manifestOperation": "QueueStorage.DequeueMessages"
+      },
+      "MessageId_Update": {
+        "status": "supported"
+      },
+      "Messages_Clear": {
+        "status": "supported"
+      },
+      "Messages_Dequeue": {
+        "status": "supported",
+        "manifestOperation": "QueueStorage.DequeueMessages"
+      },
+      "Messages_Enqueue": {
+        "status": "supported",
+        "manifestOperation": "QueueStorage.EnqueueMessage"
+      },
+      "Messages_Peek": {
+        "status": "supported"
+      },
+      "Queue_Create": {
+        "status": "dev_only"
+      },
+      "Queue_Delete": {
+        "status": "dev_only"
+      },
+      "Queue_GetAccessPolicy": {
+        "status": "unsupported",
+        "remediation": "Manage Queue Storage ACLs, CORS, and service statistics via Terraform //terraform/modules/azure-servicebus-queues or Cloud Pub/Sub."
+      },
+      "Queue_GetProperties": {
+        "status": "discovery_only"
+      },
+      "Queue_SetAccessPolicy": {
+        "status": "unsupported",
+        "remediation": "Manage Queue Storage ACLs, CORS, and service statistics via Terraform //terraform/modules/azure-servicebus-queues or Cloud Pub/Sub."
+      },
+      "Queue_SetMetadata": {
+        "status": "unsupported",
+        "remediation": "Manage Queue Storage ACLs, CORS, and service statistics via Terraform //terraform/modules/azure-servicebus-queues or Cloud Pub/Sub."
+      },
+      "Service_GetProperties": {
+        "status": "unsupported",
+        "remediation": "Manage Queue Storage ACLs, CORS, and service statistics via Terraform //terraform/modules/azure-servicebus-queues or Cloud Pub/Sub."
+      },
+      "Service_GetStatistics": {
+        "status": "unsupported",
+        "remediation": "Manage Queue Storage ACLs, CORS, and service statistics via Terraform //terraform/modules/azure-servicebus-queues or Cloud Pub/Sub."
+      },
+      "Service_GetUserDelegationKey": {
+        "status": "unsupported",
+        "remediation": "Manage Queue Storage ACLs, CORS, and service statistics via Terraform //terraform/modules/azure-servicebus-queues or Cloud Pub/Sub."
+      },
+      "Service_ListQueuesSegment": {
+        "status": "discovery_only"
+      },
+      "Service_SetProperties": {
+        "status": "unsupported",
+        "remediation": "Manage Queue Storage ACLs, CORS, and service statistics via Terraform //terraform/modules/azure-servicebus-queues or Cloud Pub/Sub."
+      }
+    }
+  }
 }

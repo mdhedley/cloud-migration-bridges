@@ -73,6 +73,7 @@
         op.subService,
         op.gcpMapping,
         op.notes || "",
+        op.remediation || "",
       ]
         .join(" ")
         .toLowerCase();
@@ -248,6 +249,7 @@
     badges.appendChild(makeBadge(bridge.tier, bridge.tier));
     badges.appendChild(makeBadge(bridge.sourceCloud, "neutral"));
     badges.appendChild(makeBadge(bridge.authModes.defaultMode, "neutral"));
+    badges.appendChild(makeBadge("lifecycle:" + (bridge.lifecycleStatus || "active"), "neutral"));
     header.appendChild(badges);
     container.appendChild(header);
 
@@ -257,6 +259,13 @@
     tfCard.appendChild(el("strong", "", "Terraform Modules & Specs"));
     tfCard.appendChild(el("div", "", "Modules: " + bridge.terraformModules.join(", ")));
     tfCard.appendChild(el("div", "", "Specs: " + bridge.specPaths.join(", ")));
+    if (bridge.category0Target) {
+      const c0 =
+        typeof bridge.category0Target === "string"
+          ? bridge.category0Target
+          : bridge.category0Target.targetService + " (" + bridge.category0Target.guidePath + ")";
+      tfCard.appendChild(el("div", "", "Category 0 Target: " + c0));
+    }
     metaCards.appendChild(tfCard);
 
     const authCard = el("div", "meta-card");
@@ -434,6 +443,9 @@
       mapTd.appendChild(el("div", "", op.gcpMapping));
       if (op.notes) {
         mapTd.appendChild(el("div", "muted-note", op.notes));
+      }
+      if (op.remediation) {
+        mapTd.appendChild(el("div", "muted-note", "Remediation: " + op.remediation));
       }
       tr.appendChild(mapTd);
       opBody.appendChild(tr);

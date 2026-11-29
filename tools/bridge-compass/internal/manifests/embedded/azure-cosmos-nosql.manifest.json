@@ -121,37 +121,96 @@
   },
   "sdkIdentifiers": {
     "python": {
-      "packageNames": ["azure-cosmos", "azure-data-tables"],
-      "astImportPatterns": ["azure.cosmos", "azure.cosmos.aio", "azure.data.tables", "azure.data.tables.aio"],
-      "clientInitSignatures": ["CosmosClient(", "CosmosClient.from_connection_string(", "TableServiceClient(", "TableClient("],
+      "packageNames": [
+        "azure-cosmos",
+        "azure-data-tables"
+      ],
+      "astImportPatterns": [
+        "azure.cosmos",
+        "azure.cosmos.aio",
+        "azure.data.tables",
+        "azure.data.tables.aio"
+      ],
+      "clientInitSignatures": [
+        "CosmosClient(",
+        "CosmosClient.from_connection_string(",
+        "TableServiceClient(",
+        "TableClient("
+      ],
       "stage2WrapperPackage": "gcp-migration-bridges-azure-cosmos-nosql",
       "nativeEscapeHatchType": "google.cloud.firestore_v1.Client"
     },
     "typescript": {
-      "packageNames": ["@azure/cosmos", "@azure/data-tables"],
-      "astImportPatterns": ["@azure/cosmos", "@azure/data-tables"],
-      "clientInitSignatures": ["new CosmosClient(", "new TableServiceClient(", "new TableClient("],
+      "packageNames": [
+        "@azure/cosmos",
+        "@azure/data-tables"
+      ],
+      "astImportPatterns": [
+        "@azure/cosmos",
+        "@azure/data-tables"
+      ],
+      "clientInitSignatures": [
+        "new CosmosClient(",
+        "new TableServiceClient(",
+        "new TableClient("
+      ],
       "stage2WrapperPackage": "@gcp-migration-bridges/azure-cosmos-nosql",
       "nativeEscapeHatchType": "@google-cloud/firestore.Firestore"
     },
     "java": {
-      "packageNames": ["com.azure:azure-cosmos", "com.azure.spring:spring-cloud-azure-starter-data-cosmos", "com.azure:azure-data-tables"],
-      "astImportPatterns": ["com.azure.cosmos", "com.azure.spring.data.cosmos", "com.azure.data.tables"],
-      "clientInitSignatures": ["new CosmosClientBuilder()", "new TableServiceClientBuilder()", "new TableClientBuilder()"],
+      "packageNames": [
+        "com.azure:azure-cosmos",
+        "com.azure.spring:spring-cloud-azure-starter-data-cosmos",
+        "com.azure:azure-data-tables"
+      ],
+      "astImportPatterns": [
+        "com.azure.cosmos",
+        "com.azure.spring.data.cosmos",
+        "com.azure.data.tables"
+      ],
+      "clientInitSignatures": [
+        "new CosmosClientBuilder()",
+        "new TableServiceClientBuilder()",
+        "new TableClientBuilder()"
+      ],
       "stage2WrapperPackage": "dev.gcpbridges:azure-cosmos-nosql",
       "nativeEscapeHatchType": "com.google.cloud.firestore.Firestore"
     },
     "csharp": {
-      "packageNames": ["Microsoft.Azure.Cosmos", "Microsoft.EntityFrameworkCore.Cosmos", "Azure.Data.Tables"],
-      "astImportPatterns": ["Microsoft.Azure.Cosmos", "Microsoft.Azure.Cosmos.Linq", "Azure.Data.Tables"],
-      "clientInitSignatures": ["new CosmosClient(", "new TableServiceClient(", "new TableClient("],
+      "packageNames": [
+        "Microsoft.Azure.Cosmos",
+        "Microsoft.EntityFrameworkCore.Cosmos",
+        "Azure.Data.Tables"
+      ],
+      "astImportPatterns": [
+        "Microsoft.Azure.Cosmos",
+        "Microsoft.Azure.Cosmos.Linq",
+        "Azure.Data.Tables"
+      ],
+      "clientInitSignatures": [
+        "new CosmosClient(",
+        "new TableServiceClient(",
+        "new TableClient("
+      ],
       "stage2WrapperPackage": "GcpMigrationBridges.Azure.Cosmos",
       "nativeEscapeHatchType": "Google.Cloud.Firestore.FirestoreDb"
     },
     "go": {
-      "packageNames": ["github.com/Azure/azure-sdk-for-go/sdk/data/azcosmos", "github.com/Azure/azure-sdk-for-go/sdk/data/aztables"],
-      "astImportPatterns": ["github.com/Azure/azure-sdk-for-go/sdk/data/azcosmos", "github.com/Azure/azure-sdk-for-go/sdk/data/aztables"],
-      "clientInitSignatures": ["azcosmos.NewClientFromConnectionString(", "azcosmos.NewClientWithKey(", "azcosmos.NewClient(", "aztables.NewServiceClient(", "aztables.NewClient("],
+      "packageNames": [
+        "github.com/Azure/azure-sdk-for-go/sdk/data/azcosmos",
+        "github.com/Azure/azure-sdk-for-go/sdk/data/aztables"
+      ],
+      "astImportPatterns": [
+        "github.com/Azure/azure-sdk-for-go/sdk/data/azcosmos",
+        "github.com/Azure/azure-sdk-for-go/sdk/data/aztables"
+      ],
+      "clientInitSignatures": [
+        "azcosmos.NewClientFromConnectionString(",
+        "azcosmos.NewClientWithKey(",
+        "azcosmos.NewClient(",
+        "aztables.NewServiceClient(",
+        "aztables.NewClient("
+      ],
       "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/azcosmos",
       "nativeEscapeHatchType": "*firestore.Client"
     }
@@ -260,56 +319,81 @@
       "subService": "CosmosNoSQL",
       "plane": "data",
       "status": "unsupported",
-      "gcpMapping": "Server-side JavaScript V8 stored procedures, triggers, and UDFs are unsupported; refactor to client-side TransactionalBatch or Stage 2 RunTransaction."
+      "gcpMapping": "Server-side JavaScript V8 stored procedures, triggers, and UDFs are unsupported; refactor to client-side TransactionalBatch or Stage 2 RunTransaction.",
+      "remediation": "Refactor server-side JavaScript stored procedures to client-side TransactionalBatch or Stage 2/3 Firestore/Spanner transactions."
     },
     {
       "operation": "GetEntity",
       "subService": "AzureTableAPI",
       "plane": "data",
       "status": "supported",
-      "gcpMapping": "Firestore GetDocument / Bigtable ReadRow keyed by encoded (PartitionKey, RowKey) returning OData JSON entity with ETag and odata.type annotations."
+      "gcpMapping": "Firestore GetDocument / Bigtable ReadRow keyed by encoded (PartitionKey, RowKey) returning OData JSON entity with ETag and odata.type annotations.",
+      "upstreamOperations": [
+        "azure:cosmos-table:Table_QueryEntityWithPartitionAndRowKey"
+      ]
     },
     {
       "operation": "InsertEntity",
       "subService": "AzureTableAPI",
       "plane": "data",
       "status": "supported",
-      "gcpMapping": "Firestore CreateDocument (currentDocument.exists = false -> 409 EntityAlreadyExists) storing PartitionKey, RowKey, Timestamp, and typed OData properties."
+      "gcpMapping": "Firestore CreateDocument (currentDocument.exists = false -> 409 EntityAlreadyExists) storing PartitionKey, RowKey, Timestamp, and typed OData properties.",
+      "upstreamOperations": [
+        "azure:cosmos-table:Table_InsertEntity"
+      ]
     },
     {
       "operation": "UpdateOrMergeEntity",
       "subService": "AzureTableAPI",
       "plane": "data",
       "status": "supported",
-      "gcpMapping": "Firestore UpdateDocument (PUT replace or MERGE/PATCH field mask) honoring If-Match ETag optimistic concurrency (412 Precondition Failed)."
+      "gcpMapping": "Firestore UpdateDocument (PUT replace or MERGE/PATCH field mask) honoring If-Match ETag optimistic concurrency (412 Precondition Failed).",
+      "upstreamOperations": [
+        "azure:cosmos-table:Table_UpdateEntity",
+        "azure:cosmos-table:Table_MergeEntity"
+      ]
     },
     {
       "operation": "DeleteEntity",
       "subService": "AzureTableAPI",
       "plane": "data",
       "status": "supported",
-      "gcpMapping": "Firestore DeleteDocument / Bigtable DeleteFromRow honoring If-Match ETag precondition."
+      "gcpMapping": "Firestore DeleteDocument / Bigtable DeleteFromRow honoring If-Match ETag precondition.",
+      "upstreamOperations": [
+        "azure:cosmos-table:Table_DeleteEntity"
+      ]
     },
     {
       "operation": "QueryEntities",
       "subService": "AzureTableAPI",
       "plane": "data",
       "status": "supported",
-      "gcpMapping": "OData v3 $filter / $select / $top parser compiled to Firestore RunQuery or Bigtable row-key prefix range scans with x-ms-continuation-NextPartitionKey / NextRowKey headers."
+      "gcpMapping": "OData v3 $filter / $select / $top parser compiled to Firestore RunQuery or Bigtable row-key prefix range scans with x-ms-continuation-NextPartitionKey / NextRowKey headers.",
+      "upstreamOperations": [
+        "azure:cosmos-table:Table_QueryEntities"
+      ]
     },
     {
       "operation": "SubmitTransactionBatch",
       "subService": "AzureTableAPI",
       "plane": "data",
       "status": "supported",
-      "gcpMapping": "Multipart/mixed changeset ($batch) executed atomically inside a single-PartitionKey Firestore RunTransaction (up to 100 entity operations)."
+      "gcpMapping": "Multipart/mixed changeset ($batch) executed atomically inside a single-PartitionKey Firestore RunTransaction (up to 100 entity operations).",
+      "upstreamOperations": [
+        "azure:cosmos-table:Table_InsertEntity",
+        "azure:cosmos-table:Table_UpdateEntity",
+        "azure:cosmos-table:Table_DeleteEntity"
+      ]
     },
     {
       "operation": "CreateTable",
       "subService": "AzureTableAPI",
       "plane": "control_write",
       "status": "dev_only",
-      "gcpMapping": "Registers table metadata in _bridge_tables when AUTO_PROVISION_DEV=true; provisioned via Terraform in prod."
+      "gcpMapping": "Registers table metadata in _bridge_tables when AUTO_PROVISION_DEV=true; provisioned via Terraform in prod.",
+      "upstreamOperations": [
+        "azure:cosmos-table:Table_Create"
+      ]
     }
   ],
   "knownLimitations": [
@@ -355,5 +439,127 @@
       "triggerPattern": "Unindexed cross-partition SQL queries scanning >10,000 documents per request.",
       "recommendation": "Extract Cosmos SQL query patterns via bridge-compass to pre-provision google_firestore_index definitions in Terraform."
     }
-  ]
+  ],
+  "lifecycleStatus": "active",
+  "upstreamClassifications": {
+    "azure:cosmos-nosql": {
+      "CreateContainer": {
+        "status": "dev_only",
+        "manifestOperation": "CosmosNoSQL.CreateContainer"
+      },
+      "CreateDatabase": {
+        "status": "dev_only",
+        "manifestOperation": "CosmosNoSQL.CreateDatabase"
+      },
+      "CreateItem": {
+        "status": "supported",
+        "manifestOperation": "CosmosNoSQL.CreateItem"
+      },
+      "DeleteItem": {
+        "status": "supported",
+        "manifestOperation": "CosmosNoSQL.DeleteItem"
+      },
+      "ExecuteStoredProcedure": {
+        "status": "unsupported",
+        "manifestOperation": "CosmosNoSQL.ExecuteStoredProcedure",
+        "remediation": "Refactor server-side JavaScript stored procedures to client-side TransactionalBatch or Stage 2/3 Firestore/Spanner transactions."
+      },
+      "GetDatabaseAccount": {
+        "status": "discovery_only",
+        "manifestOperation": "CosmosNoSQL.GetDatabaseAccount"
+      },
+      "PatchItem": {
+        "status": "supported",
+        "manifestOperation": "CosmosNoSQL.PatchItem"
+      },
+      "QueryItems": {
+        "status": "supported",
+        "manifestOperation": "CosmosNoSQL.QueryItems"
+      },
+      "ReadChangeFeed": {
+        "status": "supported",
+        "manifestOperation": "CosmosNoSQL.ReadChangeFeed"
+      },
+      "ReadContainer": {
+        "status": "discovery_only",
+        "manifestOperation": "CosmosNoSQL.ReadContainer"
+      },
+      "ReadItem": {
+        "status": "supported",
+        "manifestOperation": "CosmosNoSQL.ReadItem"
+      },
+      "ReadPartitionKeyRanges": {
+        "status": "discovery_only",
+        "manifestOperation": "CosmosNoSQL.ReadPartitionKeyRanges"
+      },
+      "ReplaceItem": {
+        "status": "supported",
+        "manifestOperation": "CosmosNoSQL.ReplaceItem"
+      },
+      "TransactionalBatch": {
+        "status": "supported",
+        "manifestOperation": "CosmosNoSQL.TransactionalBatch"
+      },
+      "UpsertItem": {
+        "status": "supported",
+        "manifestOperation": "CosmosNoSQL.UpsertItem"
+      }
+    },
+    "azure:cosmos-table": {
+      "Service_GetProperties": {
+        "status": "unsupported",
+        "remediation": "Manage Cosmos Table settings via Terraform //terraform/modules/azure-cosmos-nosql."
+      },
+      "Service_GetStatistics": {
+        "status": "unsupported",
+        "remediation": "Manage Cosmos Table settings via Terraform //terraform/modules/azure-cosmos-nosql."
+      },
+      "Service_SetProperties": {
+        "status": "unsupported",
+        "remediation": "Manage Cosmos Table settings via Terraform //terraform/modules/azure-cosmos-nosql."
+      },
+      "Table_Create": {
+        "status": "dev_only",
+        "manifestOperation": "AzureTableAPI.CreateTable"
+      },
+      "Table_Delete": {
+        "status": "dev_only"
+      },
+      "Table_DeleteEntity": {
+        "status": "supported",
+        "manifestOperation": "AzureTableAPI.SubmitTransactionBatch"
+      },
+      "Table_GetAccessPolicy": {
+        "status": "unsupported",
+        "remediation": "Manage Cosmos Table settings via Terraform //terraform/modules/azure-cosmos-nosql."
+      },
+      "Table_InsertEntity": {
+        "status": "supported",
+        "manifestOperation": "AzureTableAPI.SubmitTransactionBatch"
+      },
+      "Table_MergeEntity": {
+        "status": "supported",
+        "manifestOperation": "AzureTableAPI.UpdateOrMergeEntity"
+      },
+      "Table_Query": {
+        "status": "discovery_only"
+      },
+      "Table_QueryEntities": {
+        "status": "supported",
+        "manifestOperation": "AzureTableAPI.QueryEntities"
+      },
+      "Table_QueryEntityWithPartitionAndRowKey": {
+        "status": "supported",
+        "manifestOperation": "AzureTableAPI.GetEntity"
+      },
+      "Table_SetAccessPolicy": {
+        "status": "unsupported",
+        "remediation": "Manage Cosmos Table settings via Terraform //terraform/modules/azure-cosmos-nosql."
+      },
+      "Table_UpdateEntity": {
+        "status": "supported",
+        "manifestOperation": "AzureTableAPI.SubmitTransactionBatch"
+      }
+    }
+  }
 }

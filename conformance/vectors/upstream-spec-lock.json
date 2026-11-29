@@ -1,6 +1,210 @@
 {
+  "aws:bedrock-runtime:2023-09-30": {
+    "checksumFormat": "",
+    "httpChecksumTraits": {},
+    "operationCount": 5,
+    "operations": [
+      "ApplyGuardrail",
+      "Converse",
+      "ConverseStream",
+      "InvokeModel",
+      "InvokeModelWithResponseStream"
+    ],
+    "protocol": "rest-json",
+    "protocols": [
+      "rest-json"
+    ],
+    "service": "bedrock-runtime",
+    "targetPrefix": ""
+  },
+  "aws:bedrock:2023-04-20": {
+    "checksumFormat": "",
+    "httpChecksumTraits": {},
+    "operationCount": 20,
+    "operations": [
+      "CreateModelCustomizationJob",
+      "CreateProvisionedModelThroughput",
+      "DeleteCustomModel",
+      "DeleteModelInvocationLoggingConfiguration",
+      "DeleteProvisionedModelThroughput",
+      "GetCustomModel",
+      "GetFoundationModel",
+      "GetModelCustomizationJob",
+      "GetModelInvocationLoggingConfiguration",
+      "GetProvisionedModelThroughput",
+      "ListCustomModels",
+      "ListFoundationModels",
+      "ListModelCustomizationJobs",
+      "ListProvisionedModelThroughputs",
+      "ListTagsForResource",
+      "PutModelInvocationLoggingConfiguration",
+      "StopModelCustomizationJob",
+      "TagResource",
+      "UntagResource",
+      "UpdateProvisionedModelThroughput"
+    ],
+    "protocol": "rest-json",
+    "protocols": [
+      "rest-json"
+    ],
+    "service": "bedrock",
+    "targetPrefix": ""
+  },
+  "aws:cognito-identity:2014-06-30": {
+    "checksumFormat": "",
+    "httpChecksumTraits": {},
+    "operationCount": 23,
+    "operations": [
+      "CreateIdentityPool",
+      "DeleteIdentities",
+      "DeleteIdentityPool",
+      "DescribeIdentity",
+      "DescribeIdentityPool",
+      "GetCredentialsForIdentity",
+      "GetId",
+      "GetIdentityPoolRoles",
+      "GetOpenIdToken",
+      "GetOpenIdTokenForDeveloperIdentity",
+      "GetPrincipalTagAttributeMap",
+      "ListIdentities",
+      "ListIdentityPools",
+      "ListTagsForResource",
+      "LookupDeveloperIdentity",
+      "MergeDeveloperIdentities",
+      "SetIdentityPoolRoles",
+      "SetPrincipalTagAttributeMap",
+      "TagResource",
+      "UnlinkDeveloperIdentity",
+      "UnlinkIdentity",
+      "UntagResource",
+      "UpdateIdentityPool"
+    ],
+    "protocol": "json",
+    "protocols": [
+      "json"
+    ],
+    "service": "cognito-identity",
+    "targetPrefix": "AWSCognitoIdentityService"
+  },
+  "aws:cognito-idp:2016-04-18": {
+    "checksumFormat": "",
+    "httpChecksumTraits": {},
+    "operationCount": 103,
+    "operations": [
+      "AddCustomAttributes",
+      "AdminAddUserToGroup",
+      "AdminConfirmSignUp",
+      "AdminCreateUser",
+      "AdminDeleteUser",
+      "AdminDeleteUserAttributes",
+      "AdminDisableProviderForUser",
+      "AdminDisableUser",
+      "AdminEnableUser",
+      "AdminForgetDevice",
+      "AdminGetDevice",
+      "AdminGetUser",
+      "AdminInitiateAuth",
+      "AdminLinkProviderForUser",
+      "AdminListDevices",
+      "AdminListGroupsForUser",
+      "AdminListUserAuthEvents",
+      "AdminRemoveUserFromGroup",
+      "AdminResetUserPassword",
+      "AdminRespondToAuthChallenge",
+      "AdminSetUserMFAPreference",
+      "AdminSetUserPassword",
+      "AdminSetUserSettings",
+      "AdminUpdateAuthEventFeedback",
+      "AdminUpdateDeviceStatus",
+      "AdminUpdateUserAttributes",
+      "AdminUserGlobalSignOut",
+      "AssociateSoftwareToken",
+      "ChangePassword",
+      "ConfirmDevice",
+      "ConfirmForgotPassword",
+      "ConfirmSignUp",
+      "CreateGroup",
+      "CreateIdentityProvider",
+      "CreateResourceServer",
+      "CreateUserImportJob",
+      "CreateUserPool",
+      "CreateUserPoolClient",
+      "CreateUserPoolDomain",
+      "DeleteGroup",
+      "DeleteIdentityProvider",
+      "DeleteResourceServer",
+      "DeleteUser",
+      "DeleteUserAttributes",
+      "DeleteUserPool",
+      "DeleteUserPoolClient",
+      "DeleteUserPoolDomain",
+      "DescribeIdentityProvider",
+      "DescribeResourceServer",
+      "DescribeRiskConfiguration",
+      "DescribeUserImportJob",
+      "DescribeUserPool",
+      "DescribeUserPoolClient",
+      "DescribeUserPoolDomain",
+      "ForgetDevice",
+      "ForgotPassword",
+      "GetCSVHeader",
+      "GetDevice",
+      "GetGroup",
+      "GetIdentityProviderByIdentifier",
+      "GetLogDeliveryConfiguration",
+      "GetSigningCertificate",
+      "GetUICustomization",
+      "GetUser",
+      "GetUserAttributeVerificationCode",
+      "GetUserPoolMfaConfig",
+      "GlobalSignOut",
+      "InitiateAuth",
+      "ListDevices",
+      "ListGroups",
+      "ListIdentityProviders",
+      "ListResourceServers",
+      "ListTagsForResource",
+      "ListUserImportJobs",
+      "ListUserPoolClients",
+      "ListUserPools",
+      "ListUsers",
+      "ListUsersInGroup",
+      "ResendConfirmationCode",
+      "RespondToAuthChallenge",
+      "RevokeToken",
+      "SetLogDeliveryConfiguration",
+      "SetRiskConfiguration",
+      "SetUICustomization",
+      "SetUserMFAPreference",
+      "SetUserPoolMfaConfig",
+      "SetUserSettings",
+      "SignUp",
+      "StartUserImportJob",
+      "StopUserImportJob",
+      "TagResource",
+      "UntagResource",
+      "UpdateAuthEventFeedback",
+      "UpdateDeviceStatus",
+      "UpdateGroup",
+      "UpdateIdentityProvider",
+      "UpdateResourceServer",
+      "UpdateUserAttributes",
+      "UpdateUserPool",
+      "UpdateUserPoolClient",
+      "UpdateUserPoolDomain",
+      "VerifySoftwareToken",
+      "VerifyUserAttribute"
+    ],
+    "protocol": "json",
+    "protocols": [
+      "json"
+    ],
+    "service": "cognito-idp",
+    "targetPrefix": "AWSCognitoIdentityProviderService"
+  },
   "aws:dynamodb:2012-08-10": {
     "checksumFormat": "",
+    "httpChecksumTraits": {},
     "operationCount": 62,
     "operations": [
       "BatchExecuteStatement",
@@ -70,10 +274,12 @@
     "protocols": [
       "json"
     ],
+    "service": "dynamodb",
     "targetPrefix": "DynamoDB_20120810"
   },
   "aws:dynamodbstreams:2012-08-10": {
     "checksumFormat": "",
+    "httpChecksumTraits": {},
     "operationCount": 4,
     "operations": [
       "DescribeStream",
@@ -85,10 +291,12 @@
     "protocols": [
       "json"
     ],
+    "service": "dynamodbstreams",
     "targetPrefix": "DynamoDBStreams_20120810"
   },
   "aws:events:2015-10-07": {
     "checksumFormat": "",
+    "httpChecksumTraits": {},
     "operationCount": 57,
     "operations": [
       "ActivateEventSource",
@@ -153,10 +361,12 @@
     "protocols": [
       "json"
     ],
+    "service": "events",
     "targetPrefix": "AWSEvents"
   },
   "aws:kinesis:2013-12-02": {
     "checksumFormat": "",
+    "httpChecksumTraits": {},
     "operationCount": 57,
     "operations": [
       "AcknowledgeDeadLetterQueueRecords",
@@ -221,10 +431,12 @@
     "protocols": [
       "json"
     ],
+    "service": "kinesis",
     "targetPrefix": "Kinesis_20131202"
   },
   "aws:kms:2014-11-01": {
     "checksumFormat": "",
+    "httpChecksumTraits": {},
     "operationCount": 56,
     "operations": [
       "CancelKeyDeletion",
@@ -288,10 +500,121 @@
     "protocols": [
       "json"
     ],
+    "service": "kms",
     "targetPrefix": "TrentService"
   },
   "aws:s3:2006-03-01": {
     "checksumFormat": "md5",
+    "httpChecksumTraits": {
+      "DeleteObjects": {
+        "requestAlgorithmMember": "ChecksumAlgorithm",
+        "requestChecksumRequired": true
+      },
+      "GetObject": {
+        "requestValidationModeMember": "ChecksumMode",
+        "responseAlgorithms": [
+          "CRC32",
+          "CRC32C",
+          "SHA256",
+          "SHA1"
+        ]
+      },
+      "PutBucketAccelerateConfiguration": {
+        "requestAlgorithmMember": "ChecksumAlgorithm",
+        "requestChecksumRequired": false
+      },
+      "PutBucketAcl": {
+        "requestAlgorithmMember": "ChecksumAlgorithm",
+        "requestChecksumRequired": true
+      },
+      "PutBucketCors": {
+        "requestAlgorithmMember": "ChecksumAlgorithm",
+        "requestChecksumRequired": true
+      },
+      "PutBucketEncryption": {
+        "requestAlgorithmMember": "ChecksumAlgorithm",
+        "requestChecksumRequired": true
+      },
+      "PutBucketLifecycle": {
+        "requestAlgorithmMember": "ChecksumAlgorithm",
+        "requestChecksumRequired": true
+      },
+      "PutBucketLifecycleConfiguration": {
+        "requestAlgorithmMember": "ChecksumAlgorithm",
+        "requestChecksumRequired": true
+      },
+      "PutBucketLogging": {
+        "requestAlgorithmMember": "ChecksumAlgorithm",
+        "requestChecksumRequired": true
+      },
+      "PutBucketNotification": {
+        "requestAlgorithmMember": "ChecksumAlgorithm",
+        "requestChecksumRequired": true
+      },
+      "PutBucketOwnershipControls": {
+        "requestChecksumRequired": true
+      },
+      "PutBucketPolicy": {
+        "requestAlgorithmMember": "ChecksumAlgorithm",
+        "requestChecksumRequired": true
+      },
+      "PutBucketReplication": {
+        "requestAlgorithmMember": "ChecksumAlgorithm",
+        "requestChecksumRequired": true
+      },
+      "PutBucketRequestPayment": {
+        "requestAlgorithmMember": "ChecksumAlgorithm",
+        "requestChecksumRequired": true
+      },
+      "PutBucketTagging": {
+        "requestAlgorithmMember": "ChecksumAlgorithm",
+        "requestChecksumRequired": true
+      },
+      "PutBucketVersioning": {
+        "requestAlgorithmMember": "ChecksumAlgorithm",
+        "requestChecksumRequired": true
+      },
+      "PutBucketWebsite": {
+        "requestAlgorithmMember": "ChecksumAlgorithm",
+        "requestChecksumRequired": true
+      },
+      "PutObject": {
+        "requestAlgorithmMember": "ChecksumAlgorithm",
+        "requestChecksumRequired": false
+      },
+      "PutObjectAcl": {
+        "requestAlgorithmMember": "ChecksumAlgorithm",
+        "requestChecksumRequired": true
+      },
+      "PutObjectLegalHold": {
+        "requestAlgorithmMember": "ChecksumAlgorithm",
+        "requestChecksumRequired": true
+      },
+      "PutObjectLockConfiguration": {
+        "requestAlgorithmMember": "ChecksumAlgorithm",
+        "requestChecksumRequired": true
+      },
+      "PutObjectRetention": {
+        "requestAlgorithmMember": "ChecksumAlgorithm",
+        "requestChecksumRequired": true
+      },
+      "PutObjectTagging": {
+        "requestAlgorithmMember": "ChecksumAlgorithm",
+        "requestChecksumRequired": true
+      },
+      "PutPublicAccessBlock": {
+        "requestAlgorithmMember": "ChecksumAlgorithm",
+        "requestChecksumRequired": true
+      },
+      "RestoreObject": {
+        "requestAlgorithmMember": "ChecksumAlgorithm",
+        "requestChecksumRequired": false
+      },
+      "UploadPart": {
+        "requestAlgorithmMember": "ChecksumAlgorithm",
+        "requestChecksumRequired": false
+      }
+    },
     "operationCount": 116,
     "operations": [
       "AbortMultipartUpload",
@@ -415,10 +738,12 @@
     "protocols": [
       "rest-xml"
     ],
+    "service": "s3",
     "targetPrefix": ""
   },
   "aws:secretsmanager:2017-10-17": {
     "checksumFormat": "",
+    "httpChecksumTraits": {},
     "operationCount": 26,
     "operations": [
       "AssociateCrossAccountReplica",
@@ -452,10 +777,12 @@
     "protocols": [
       "json"
     ],
+    "service": "secretsmanager",
     "targetPrefix": "secretsmanager"
   },
   "aws:sns:2010-03-31": {
     "checksumFormat": "",
+    "httpChecksumTraits": {},
     "operationCount": 42,
     "operations": [
       "AddPermission",
@@ -505,10 +832,12 @@
     "protocols": [
       "query"
     ],
+    "service": "sns",
     "targetPrefix": ""
   },
   "aws:sqs:2012-11-05": {
     "checksumFormat": "",
+    "httpChecksumTraits": {},
     "operationCount": 23,
     "operations": [
       "AddPermission",
@@ -539,10 +868,12 @@
     "protocols": [
       "json"
     ],
+    "service": "sqs",
     "targetPrefix": "AmazonSQS"
   },
   "aws:ssm:2014-11-06": {
     "checksumFormat": "",
+    "httpChecksumTraits": {},
     "operationCount": 154,
     "operations": [
       "AddTagsToResource",
@@ -704,6 +1035,675 @@
     "protocols": [
       "json"
     ],
+    "service": "ssm",
     "targetPrefix": "AmazonSSM"
-  }
+  },
+  "aws:stepfunctions:2016-11-23": {
+    "aliases": [
+      "states"
+    ],
+    "checksumFormat": "",
+    "httpChecksumTraits": {},
+    "operationCount": 36,
+    "operations": [
+      "CreateActivity",
+      "CreateStateMachine",
+      "CreateStateMachineAlias",
+      "DeleteActivity",
+      "DeleteStateMachine",
+      "DeleteStateMachineAlias",
+      "DeleteStateMachineVersion",
+      "DescribeActivity",
+      "DescribeExecution",
+      "DescribeMapRun",
+      "DescribeStateMachine",
+      "DescribeStateMachineAlias",
+      "DescribeStateMachineForExecution",
+      "GetActivityTask",
+      "GetExecutionHistory",
+      "ListActivities",
+      "ListExecutions",
+      "ListMapRuns",
+      "ListStateMachineAliases",
+      "ListStateMachineVersions",
+      "ListStateMachines",
+      "ListTagsForResource",
+      "PublishStateMachineVersion",
+      "RedriveExecution",
+      "SendTaskFailure",
+      "SendTaskHeartbeat",
+      "SendTaskSuccess",
+      "StartExecution",
+      "StartSyncExecution",
+      "StopExecution",
+      "TagResource",
+      "TestState",
+      "UntagResource",
+      "UpdateMapRun",
+      "UpdateStateMachine",
+      "UpdateStateMachineAlias"
+    ],
+    "protocol": "json",
+    "protocols": [
+      "json"
+    ],
+    "service": "stepfunctions",
+    "targetPrefix": "AWSStepFunctions"
+  },
+  "aws:sts:2011-06-15": {
+    "checksumFormat": "",
+    "httpChecksumTraits": {},
+    "operationCount": 8,
+    "operations": [
+      "AssumeRole",
+      "AssumeRoleWithSAML",
+      "AssumeRoleWithWebIdentity",
+      "DecodeAuthorizationMessage",
+      "GetAccessKeyInfo",
+      "GetCallerIdentity",
+      "GetFederationToken",
+      "GetSessionToken"
+    ],
+    "protocol": "query",
+    "protocols": [
+      "query"
+    ],
+    "service": "sts",
+    "targetPrefix": ""
+  },
+  "azure:appconfiguration:2026-04-01": {
+    "errorSchemas": [
+      "Azure.Core.Foundations.Error",
+      "Azure.Core.Foundations.InnerError",
+      "Error"
+    ],
+    "latestStableVersion": "2026-04-01",
+    "operationCount": 21,
+    "operations": [
+      "CheckKeyValue",
+      "CheckKeyValues",
+      "CheckKeys",
+      "CheckLabels",
+      "CheckRevisions",
+      "CheckSnapshot",
+      "CheckSnapshots",
+      "CreateSnapshot",
+      "DeleteKeyValue",
+      "DeleteLock",
+      "GetKeyValue",
+      "GetKeyValues",
+      "GetKeys",
+      "GetLabels",
+      "GetOperationDetails",
+      "GetRevisions",
+      "GetSnapshot",
+      "GetSnapshots",
+      "PutKeyValue",
+      "PutLock",
+      "UpdateSnapshot"
+    ],
+    "requiredHeaders": [
+      "x-ms-client-request-id"
+    ],
+    "service": "appconfiguration",
+    "serviceArea": "azconfig",
+    "source": "azure-rest-api-specs",
+    "specPath": "specification/appconfiguration/data-plane/AppConfiguration/stable/2026-04-01/appconfiguration.json",
+    "xMsVersion": ""
+  },
+  "azure:cosmos-nosql:2020-07-15": {
+    "errorSchemas": [
+      "CosmosErrorResponse"
+    ],
+    "latestStableVersion": "2020-07-15",
+    "operationCount": 15,
+    "operations": [
+      "CreateContainer",
+      "CreateDatabase",
+      "CreateItem",
+      "DeleteItem",
+      "ExecuteStoredProcedure",
+      "GetDatabaseAccount",
+      "PatchItem",
+      "QueryItems",
+      "ReadChangeFeed",
+      "ReadContainer",
+      "ReadItem",
+      "ReadPartitionKeyRanges",
+      "ReplaceItem",
+      "TransactionalBatch",
+      "UpsertItem"
+    ],
+    "requiredHeaders": [
+      "x-ms-continuation",
+      "x-ms-date",
+      "x-ms-documentdb-isquery",
+      "x-ms-documentdb-partitionkey",
+      "x-ms-documentdb-query-enablecrosspartition",
+      "x-ms-version"
+    ],
+    "service": "cosmos-nosql",
+    "serviceArea": "cosmos-db",
+    "source": "supplemental-data-plane-contract",
+    "xMsVersion": "2020-07-15"
+  },
+  "azure:cosmos-table:2019-02-02": {
+    "errorSchemas": [
+      "TablesError",
+      "TablesServiceError"
+    ],
+    "latestStableVersion": "2019-02-02",
+    "operationCount": 14,
+    "operations": [
+      "Service_GetProperties",
+      "Service_GetStatistics",
+      "Service_SetProperties",
+      "Table_Create",
+      "Table_Delete",
+      "Table_DeleteEntity",
+      "Table_GetAccessPolicy",
+      "Table_InsertEntity",
+      "Table_MergeEntity",
+      "Table_Query",
+      "Table_QueryEntities",
+      "Table_QueryEntityWithPartitionAndRowKey",
+      "Table_SetAccessPolicy",
+      "Table_UpdateEntity"
+    ],
+    "requiredHeaders": [
+      "x-ms-client-request-id",
+      "x-ms-version"
+    ],
+    "service": "cosmos-table",
+    "serviceArea": "cosmos-db",
+    "source": "azure-rest-api-specs",
+    "specPath": "specification/cosmos-db/data-plane/Tables/stable/2019-02-02/table.json",
+    "xMsVersion": "2019-02-02"
+  },
+  "azure:eventgrid-namespaces:2024-06-01": {
+    "errorSchemas": [
+      "Azure.Core.Foundations.Error",
+      "Azure.Core.Foundations.ErrorResponse",
+      "Azure.Core.Foundations.InnerError"
+    ],
+    "latestStableVersion": "2024-06-01",
+    "operationCount": 7,
+    "operations": [
+      "AcknowledgeCloudEvents",
+      "PublishCloudEvent",
+      "PublishCloudEvents",
+      "ReceiveCloudEvents",
+      "RejectCloudEvents",
+      "ReleaseCloudEvents",
+      "RenewCloudEventLocks"
+    ],
+    "requiredHeaders": [],
+    "service": "eventgrid-namespaces",
+    "serviceArea": "eventgrid",
+    "source": "azure-rest-api-specs",
+    "specPath": "specification/eventgrid/data-plane/EventGridNamespace/stable/2024-06-01/EventGrid.json",
+    "xMsVersion": ""
+  },
+  "azure:eventgrid:2018-01-01": {
+    "errorSchemas": [],
+    "latestStableVersion": "2018-01-01",
+    "operationCount": 3,
+    "operations": [
+      "PublishCloudEventEvents",
+      "PublishCustomEventEvents",
+      "PublishEventGridEvents"
+    ],
+    "requiredHeaders": [],
+    "service": "eventgrid",
+    "serviceArea": "eventgrid",
+    "source": "azure-rest-api-specs",
+    "specPath": "specification/eventgrid/data-plane/EventGrid/stable/2018-01-01/EventGrid.json",
+    "xMsVersion": ""
+  },
+  "azure:eventhubs:2021-11": {
+    "errorSchemas": [
+      "AmqpError"
+    ],
+    "latestStableVersion": "2021-11",
+    "operationCount": 6,
+    "operations": [
+      "EventHubsCaptureAvroParquet",
+      "GetEventHubProperties",
+      "GetPartitionProperties",
+      "ReadEvents",
+      "SendEventBatch",
+      "UpdateCheckpoint"
+    ],
+    "requiredHeaders": [
+      "amqp-target",
+      "x-opt-offset",
+      "x-opt-sequence-number"
+    ],
+    "service": "eventhubs",
+    "serviceArea": "eventhubs",
+    "source": "supplemental-data-plane-contract",
+    "xMsVersion": ""
+  },
+  "azure:keyvault-certificates:2026-04-01": {
+    "errorSchemas": [
+      "Error",
+      "KeyVaultError"
+    ],
+    "latestStableVersion": "2026-04-01",
+    "operationCount": 27,
+    "operations": [
+      "BackupCertificate",
+      "CreateCertificate",
+      "DeleteCertificate",
+      "DeleteCertificateContacts",
+      "DeleteCertificateIssuer",
+      "DeleteCertificateOperation",
+      "GetCertificate",
+      "GetCertificateContacts",
+      "GetCertificateIssuer",
+      "GetCertificateIssuers",
+      "GetCertificateOperation",
+      "GetCertificatePolicy",
+      "GetCertificateVersions",
+      "GetCertificates",
+      "GetDeletedCertificate",
+      "GetDeletedCertificates",
+      "ImportCertificate",
+      "MergeCertificate",
+      "PurgeDeletedCertificate",
+      "RecoverDeletedCertificate",
+      "RestoreCertificate",
+      "SetCertificateContacts",
+      "SetCertificateIssuer",
+      "UpdateCertificate",
+      "UpdateCertificateIssuer",
+      "UpdateCertificateOperation",
+      "UpdateCertificatePolicy"
+    ],
+    "requiredHeaders": [],
+    "service": "keyvault-certificates",
+    "serviceArea": "keyvault",
+    "source": "azure-rest-api-specs",
+    "specPath": "specification/keyvault/data-plane/Certificates/stable/2026-04-01/certificates.json",
+    "xMsVersion": ""
+  },
+  "azure:keyvault-keys:2026-04-01": {
+    "errorSchemas": [
+      "Error",
+      "KeyVaultError"
+    ],
+    "latestStableVersion": "2026-04-01",
+    "operationCount": 27,
+    "operations": [
+      "BackupKey",
+      "CreateKey",
+      "DeleteKey",
+      "GetDeletedKey",
+      "GetDeletedKeys",
+      "GetKey",
+      "GetKeyAttestation",
+      "GetKeyRotationPolicy",
+      "GetKeyVersions",
+      "GetKeys",
+      "GetRandomBytes",
+      "ImportKey",
+      "PurgeDeletedKey",
+      "RecoverDeletedKey",
+      "RestoreKey",
+      "RotateKey",
+      "UpdateKey",
+      "UpdateKeyRotationPolicy",
+      "decrypt",
+      "encrypt",
+      "release",
+      "secureunwrapkey",
+      "securewrapkey",
+      "sign",
+      "unwrapKey",
+      "verify",
+      "wrapKey"
+    ],
+    "requiredHeaders": [],
+    "service": "keyvault-keys",
+    "serviceArea": "keyvault",
+    "source": "azure-rest-api-specs",
+    "specPath": "specification/keyvault/data-plane/Keys/stable/2026-04-01/keys.json",
+    "xMsVersion": ""
+  },
+  "azure:keyvault-secrets:2026-04-01": {
+    "errorSchemas": [
+      "Error",
+      "KeyVaultError"
+    ],
+    "latestStableVersion": "2026-04-01",
+    "operationCount": 12,
+    "operations": [
+      "BackupSecret",
+      "DeleteSecret",
+      "GetDeletedSecret",
+      "GetDeletedSecrets",
+      "GetSecret",
+      "GetSecretVersions",
+      "GetSecrets",
+      "PurgeDeletedSecret",
+      "RecoverDeletedSecret",
+      "RestoreSecret",
+      "SetSecret",
+      "UpdateSecret"
+    ],
+    "requiredHeaders": [],
+    "service": "keyvault-secrets",
+    "serviceArea": "keyvault",
+    "source": "azure-rest-api-specs",
+    "specPath": "specification/keyvault/data-plane/Secrets/stable/2026-04-01/secrets.json",
+    "xMsVersion": ""
+  },
+  "azure:openai:2024-10-21": {
+    "errorSchemas": [
+      "AzureOpenAIError"
+    ],
+    "latestStableVersion": "2024-10-21",
+    "operationCount": 3,
+    "operations": [
+      "ChatCompletionsCreate",
+      "EmbeddingsCreate",
+      "ResponsesCreate"
+    ],
+    "requiredHeaders": [
+      "api-key"
+    ],
+    "service": "openai",
+    "serviceArea": "openai",
+    "source": "supplemental-data-plane-contract",
+    "xMsVersion": ""
+  },
+  "azure:servicebus-admin:2021-05": {
+    "errorSchemas": [
+      "ServiceBusManagementError"
+    ],
+    "latestStableVersion": "2021-05",
+    "operationCount": 13,
+    "operations": [
+      "Entity_Delete",
+      "Entity_Get",
+      "Entity_Put",
+      "Namespace_Get",
+      "Rule_Delete",
+      "Rule_Get",
+      "Rule_Put",
+      "Subscription_Delete",
+      "Subscription_Get",
+      "Subscription_Put",
+      "listEntities",
+      "listRules",
+      "listSubscriptions"
+    ],
+    "requiredHeaders": [],
+    "service": "servicebus-admin",
+    "serviceArea": "servicebus",
+    "source": "azure-rest-api-specs",
+    "specPath": "specification/servicebus/data-plane/ServiceBus/stable/2021-05/servicebus.json",
+    "xMsVersion": ""
+  },
+  "azure:servicebus-runtime:2021-05": {
+    "errorSchemas": [
+      "AmqpError",
+      "ServiceBusMessagingError"
+    ],
+    "latestStableVersion": "2021-05",
+    "operationCount": 11,
+    "operations": [
+      "AbandonMessage",
+      "AcceptNextSession",
+      "CompleteMessage",
+      "CrossEntityTransaction",
+      "DeadLetterMessage",
+      "PeekMessages",
+      "ReceiveMessages",
+      "RenewMessageLock",
+      "ScheduleMessages",
+      "SendMessage",
+      "SendMessageBatch"
+    ],
+    "requiredHeaders": [
+      "BrokerProperties",
+      "ServiceBusSupplementaryAuthorization"
+    ],
+    "service": "servicebus-runtime",
+    "serviceArea": "servicebus",
+    "source": "supplemental-data-plane-contract",
+    "xMsVersion": ""
+  },
+  "azure:storage-blob:2027-03-07": {
+    "errorSchemas": [
+      "ErrorCode",
+      "StorageError"
+    ],
+    "latestStableVersion": "2027-03-07",
+    "operationCount": 73,
+    "operations": [
+      "AppendBlob_AppendBlock",
+      "AppendBlob_AppendBlockFromUrl",
+      "AppendBlob_Create",
+      "AppendBlob_Seal",
+      "Blob_AbortCopyFromURL",
+      "Blob_AcquireLease",
+      "Blob_BreakLease",
+      "Blob_ChangeLease",
+      "Blob_CopyFromURL",
+      "Blob_CreateSnapshot",
+      "Blob_Delete",
+      "Blob_DeleteImmutabilityPolicy",
+      "Blob_Download",
+      "Blob_GetAccountInfo",
+      "Blob_GetLayout",
+      "Blob_GetProperties",
+      "Blob_GetTags",
+      "Blob_Query",
+      "Blob_ReleaseLease",
+      "Blob_RenewLease",
+      "Blob_SetExpiry",
+      "Blob_SetHTTPHeaders",
+      "Blob_SetImmutabilityPolicy",
+      "Blob_SetLegalHold",
+      "Blob_SetMetadata",
+      "Blob_SetTags",
+      "Blob_SetTier",
+      "Blob_StartCopyFromURL",
+      "Blob_Undelete",
+      "BlockBlob_CommitBlockList",
+      "BlockBlob_GetBlockList",
+      "BlockBlob_PutBlobFromUrl",
+      "BlockBlob_StageBlock",
+      "BlockBlob_StageBlockFromURL",
+      "BlockBlob_Upload",
+      "Container_AcquireLease",
+      "Container_BreakLease",
+      "Container_ChangeLease",
+      "Container_Create",
+      "Container_CreateSession",
+      "Container_Delete",
+      "Container_FilterBlobs",
+      "Container_GetAccessPolicy",
+      "Container_GetAccountInfo",
+      "Container_GetProperties",
+      "Container_ListBlobFlatSegment",
+      "Container_ListBlobFlatSegment_ApacheArrow",
+      "Container_ListBlobHierarchySegment",
+      "Container_ListBlobHierarchySegment_ApacheArrow",
+      "Container_ReleaseLease",
+      "Container_Rename",
+      "Container_RenewLease",
+      "Container_Restore",
+      "Container_SetAccessPolicy",
+      "Container_SetMetadata",
+      "Container_SubmitBatch",
+      "PageBlob_ClearPages",
+      "PageBlob_CopyIncremental",
+      "PageBlob_Create",
+      "PageBlob_GetPageRanges",
+      "PageBlob_GetPageRangesDiff",
+      "PageBlob_Resize",
+      "PageBlob_UpdateSequenceNumber",
+      "PageBlob_UploadPages",
+      "PageBlob_UploadPagesFromURL",
+      "Service_FilterBlobs",
+      "Service_GetAccountInfo",
+      "Service_GetProperties",
+      "Service_GetStatistics",
+      "Service_GetUserDelegationKey",
+      "Service_ListContainersSegment",
+      "Service_SetProperties",
+      "Service_SubmitBatch"
+    ],
+    "requiredHeaders": [
+      "x-ms-access-tier",
+      "x-ms-access-tier-if-modified-since",
+      "x-ms-access-tier-if-unmodified-since",
+      "x-ms-blob-cache-control",
+      "x-ms-blob-condition-appendpos",
+      "x-ms-blob-condition-maxsize",
+      "x-ms-blob-content-disposition",
+      "x-ms-blob-content-encoding",
+      "x-ms-blob-content-language",
+      "x-ms-blob-content-length",
+      "x-ms-blob-content-md5",
+      "x-ms-blob-content-type",
+      "x-ms-blob-if-match",
+      "x-ms-blob-if-modified-since",
+      "x-ms-blob-if-none-match",
+      "x-ms-blob-if-unmodified-since",
+      "x-ms-blob-public-access",
+      "x-ms-blob-sequence-number",
+      "x-ms-blob-type",
+      "x-ms-client-request-id",
+      "x-ms-content-crc64",
+      "x-ms-copy-action",
+      "x-ms-copy-source",
+      "x-ms-copy-source-authorization",
+      "x-ms-copy-source-blob-properties",
+      "x-ms-copy-source-tag-option",
+      "x-ms-default-encryption-scope",
+      "x-ms-delete-snapshots",
+      "x-ms-deleted-container-name",
+      "x-ms-deleted-container-version",
+      "x-ms-deny-encryption-scope-override",
+      "x-ms-encryption-algorithm",
+      "x-ms-encryption-key",
+      "x-ms-encryption-key-sha256",
+      "x-ms-encryption-scope",
+      "x-ms-expiry-option",
+      "x-ms-expiry-time",
+      "x-ms-file-request-intent",
+      "x-ms-if-sequence-number-eq",
+      "x-ms-if-sequence-number-le",
+      "x-ms-if-sequence-number-lt",
+      "x-ms-if-tags",
+      "x-ms-immutability-policy-mode",
+      "x-ms-immutability-policy-until-date",
+      "x-ms-lease-action",
+      "x-ms-lease-break-period",
+      "x-ms-lease-duration",
+      "x-ms-lease-id",
+      "x-ms-legal-hold",
+      "x-ms-meta",
+      "x-ms-or",
+      "x-ms-or-policy-id",
+      "x-ms-page-write",
+      "x-ms-previous-snapshot-url",
+      "x-ms-proposed-lease-id",
+      "x-ms-range",
+      "x-ms-range-get-content-crc64",
+      "x-ms-range-get-content-md5",
+      "x-ms-rehydrate-priority",
+      "x-ms-requires-sync",
+      "x-ms-seal-blob",
+      "x-ms-sequence-number-action",
+      "x-ms-source-container-name",
+      "x-ms-source-content-crc64",
+      "x-ms-source-content-md5",
+      "x-ms-source-encryption-algorithm",
+      "x-ms-source-encryption-key",
+      "x-ms-source-encryption-key-sha256",
+      "x-ms-source-if-match",
+      "x-ms-source-if-modified-since",
+      "x-ms-source-if-none-match",
+      "x-ms-source-if-tags",
+      "x-ms-source-if-unmodified-since",
+      "x-ms-source-lease-id",
+      "x-ms-source-range",
+      "x-ms-structured-body",
+      "x-ms-structured-content-length",
+      "x-ms-tags",
+      "x-ms-version"
+    ],
+    "service": "storage-blob",
+    "serviceArea": "storage",
+    "source": "azure-rest-api-specs",
+    "specPath": "specification/storage/data-plane/BlobStorage/stable/2027-03-07/blob.json",
+    "xMsVersion": "2027-03-07"
+  },
+  "azure:storage-queue:2026-04-06": {
+    "errorSchemas": [
+      "ErrorCode",
+      "StorageError"
+    ],
+    "latestStableVersion": "2026-04-06",
+    "operationCount": 17,
+    "operations": [
+      "MessageId_Delete",
+      "MessageId_Update",
+      "Messages_Clear",
+      "Messages_Dequeue",
+      "Messages_Enqueue",
+      "Messages_Peek",
+      "Queue_Create",
+      "Queue_Delete",
+      "Queue_GetAccessPolicy",
+      "Queue_GetProperties",
+      "Queue_SetAccessPolicy",
+      "Queue_SetMetadata",
+      "Service_GetProperties",
+      "Service_GetStatistics",
+      "Service_GetUserDelegationKey",
+      "Service_ListQueuesSegment",
+      "Service_SetProperties"
+    ],
+    "requiredHeaders": [
+      "x-ms-client-request-id",
+      "x-ms-meta",
+      "x-ms-version"
+    ],
+    "service": "storage-queue",
+    "serviceArea": "storage",
+    "source": "azure-rest-api-specs",
+    "specPath": "specification/storage/data-plane/QueueStorage/stable/2026-04-06/queue.json",
+    "xMsVersion": "2026-04-06"
+  },
+  "gcp": {
+    "emulatorComposePath": "conformance/emulators/docker-compose.emulators.yml",
+    "emulatorImages": {
+      "bigtable": "gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators",
+      "fake-gcs-server": "fsouza/fake-gcs-server:1.52.2",
+      "firestore": "gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators",
+      "mockgcp": "golang:1.24-bookworm",
+      "pubsub": "gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators",
+      "spanner": "gcr.io/cloud-spanner-emulator/emulator:latest"
+    },
+    "goModPath": "bridges/go.mod",
+    "goModules": {
+      "cloud.google.com/go": "v0.123.0",
+      "cloud.google.com/go/auth": "v0.18.0",
+      "cloud.google.com/go/auth/oauth2adapt": "v0.2.8",
+      "cloud.google.com/go/bigtable": "v1.40.1",
+      "cloud.google.com/go/compute/metadata": "v0.9.0",
+      "cloud.google.com/go/firestore": "v1.20.0",
+      "cloud.google.com/go/iam": "v1.5.3",
+      "cloud.google.com/go/longrunning": "v0.7.0",
+      "cloud.google.com/go/monitoring": "v1.24.3",
+      "cloud.google.com/go/pubsub/v2": "v2.4.0",
+      "cloud.google.com/go/spanner": "v1.86.1"
+    }
+  },
+  "schemaVersion": "2.0"
 }
