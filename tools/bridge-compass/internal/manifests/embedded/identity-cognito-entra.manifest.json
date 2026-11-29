@@ -1,0 +1,298 @@
+{
+  "$schema": "./schema.json",
+  "manifestVersion": "1.0.0",
+  "bridgeId": "identity-cognito-entra",
+  "displayName": "AWS Cognito User Pools & Microsoft Entra External ID / B2C to GCP Identity Platform Bridge",
+  "specPaths": [
+    "docs/specs/tier-2/03-identity-cognito-entra.md",
+    "docs/specs/tier-2/roadmap-genai-workflows-identity.md"
+  ],
+  "terraformModules": [
+    "//terraform/modules/identity-cognito-entra"
+  ],
+  "tier": "tier-2",
+  "sourceCloud": "multi-cloud",
+  "sourceService": "AWS Cognito User Pools & Microsoft Entra External ID / Azure AD B2C",
+  "authModes": {
+    "defaultMode": "FEDERATED_PRINCIPAL",
+    "supportedModes": [
+      "FEDERATED_PRINCIPAL",
+      "VERIFIED_HMAC_MAPPING",
+      "WORKLOAD_PASSTHROUGH"
+    ],
+    "defaultAuditProfile": "compliance_strict",
+    "auditSchemaVersion": "bridge.audit.v1",
+    "callerVerificationMechanism": "Verifies AWS Cognito Admin* SigV4 calls via built-in STS Identity Broker (ASIA... + KMS AEAD SessionToken) and user/resource-server OAuth2/OIDC Bearer JWTs via RS256 JWKS signature verification, stamping verified principalSubject and locked bridge.audit.v1 records on all authentication, token, and user-administration actions."
+  },
+  "wireProtocols": [
+    {
+      "name": "AWS Cognito Identity Provider JSON-RPC 1.1 (+ STS Broker)",
+      "sourceCloud": "aws",
+      "transport": "http-json-rpc",
+      "defaultSidecarPort": 8094,
+      "routingMatch": "X-Amz-Target: AWSCognitoIdentityProviderService.* (application/x-amz-json-1.1, plus STS Action=AssumeRole*)",
+      "defaultAuthMode": "FEDERATED_PRINCIPAL"
+    },
+    {
+      "name": "OIDC Discovery, JWKS, OAuth 2.0 & Identity Platform Blocking Webhook",
+      "sourceCloud": "azure",
+      "transport": "http-rest-json",
+      "defaultSidecarPort": 8094,
+      "routingMatch": "GET /.well-known/openid-configuration, /{poolId}/.well-known/openid-configuration, /{tenant}/{policy}/v2.0/.well-known/openid-configuration, /jwks.json, /oauth2/*, and POST /_blocking/*",
+      "defaultAuthMode": "FEDERATED_PRINCIPAL"
+    }
+  ],
+  "envOverrides": [
+    {
+      "variable": "AWS_ENDPOINT_URL_COGNITO_IDP",
+      "sourceCloud": "aws",
+      "sidecarDefaultValue": "http://127.0.0.1:8094",
+      "required": true,
+      "description": "Official AWS SDK service-scoped endpoint override redirecting cognito-idp user and admin calls to the Stage 1 Go bridge."
+    },
+    {
+      "variable": "AWS_ENDPOINT_URL_STS",
+      "sourceCloud": "aws",
+      "sidecarDefaultValue": "http://127.0.0.1:8094",
+      "required": false,
+      "description": "Points AssumeRoleWithWebIdentity / AssumeRole at the built-in bridge STS broker for SigV4 caller verification on Admin* Cognito operations."
+    },
+    {
+      "variable": "ENTRA_AUTHORITY_ENDPOINT",
+      "sourceCloud": "azure",
+      "sidecarDefaultValue": "http://127.0.0.1:8094",
+      "required": false,
+      "description": "Redirects MSAL, ASP.NET Core, and Spring Security OIDC discovery and OAuth2 token/userInfo endpoints during Stage 1 cutover."
+    }
+  ],
+  "gcpTargets": {
+    "defaultDataMode": "BILINGUAL_NATIVE",
+    "strictEnvelopeOptIn": true,
+    "defaultTopology": "localhost_sidecar",
+    "supportedTopologies": [
+      "localhost_sidecar",
+      "vpc_internal_cloud_run"
+    ],
+    "defaultProfile": {
+      "profileId": "identity-platform-multi-tenant",
+      "name": "Google Cloud Identity Platform (Multi-Tenant CIAM + Cloud Run Blocking Functions)",
+      "gcpServices": [
+        "identitytoolkit.googleapis.com",
+        "run.googleapis.com"
+      ],
+      "whenToUse": "Default enterprise CIAM target preserving sub/oid 1:1, federating SAML/OIDC IdPs, and injecting Cognito/Entra custom claims via beforeSignIn Blocking Functions.",
+      "leastPrivilegeIamRoles": [
+        "roles/identityplatform.viewer"
+      ],
+      "devAutoProvisionIamRoles": [
+        "roles/identityplatform.admin"
+      ]
+    },
+    "pluggableProfiles": [
+      {
+        "profileId": "identity-platform-firestore-claims-overflow",
+        "name": "Identity Platform + Cloud Firestore >1,000B Claims Overflow & Group Reverse-Index",
+        "gcpServices": [
+          "identitytoolkit.googleapis.com",
+          "firestore.googleapis.com",
+          "run.googleapis.com"
+        ],
+        "whenToUse": "Enterprise B2B/SaaS tenants where users belong to >20 groups/roles exceeding Identity Platform's 1,000-byte JWT customClaims ceiling or requiring fast ListUsersInGroup queries.",
+        "leastPrivilegeIamRoles": [
+          "roles/identityplatform.viewer",
+          "roles/datastore.user"
+        ],
+        "devAutoProvisionIamRoles": [
+          "roles/identityplatform.admin",
+          "roles/datastore.indexAdmin"
+        ]
+      }
+    ]
+  },
+  "sdkIdentifiers": {
+    "python": {
+      "packageNames": [
+        "boto3",
+        "msal"
+      ],
+      "astImportPatterns": [
+        "boto3.client(\"cognito-idp\")",
+        "boto3.client('cognito-idp')",
+        "import msal"
+      ],
+      "clientInitSignatures": [
+        "client(\"cognito-idp\"",
+        "ConfidentialClientApplication("
+      ],
+      "stage2WrapperPackage": "gcp-migration-bridges-identity-cognito-entra",
+      "nativeEscapeHatchType": "firebase_admin.auth.Client"
+    },
+    "typescript": {
+      "packageNames": [
+        "@aws-sdk/client-cognito-identity-provider",
+        "@azure/msal-node"
+      ],
+      "astImportPatterns": [
+        "@aws-sdk/client-cognito-identity-provider",
+        "@azure/msal-node"
+      ],
+      "clientInitSignatures": [
+        "new CognitoIdentityProviderClient(",
+        "new ConfidentialClientApplication("
+      ],
+      "stage2WrapperPackage": "@gcp-migration-bridges/identity-cognito-entra",
+      "nativeEscapeHatchType": "Auth (firebase-admin/auth)"
+    },
+    "java": {
+      "packageNames": [
+        "software.amazon.awssdk:cognitoidentityprovider",
+        "com.microsoft.azure:msal4j"
+      ],
+      "astImportPatterns": [
+        "software.amazon.awssdk.services.cognitoidentityprovider",
+        "com.microsoft.aad.msal4j"
+      ],
+      "clientInitSignatures": [
+        "CognitoIdentityProviderClient.builder(",
+        "ConfidentialClientApplication.builder("
+      ],
+      "stage2WrapperPackage": "dev.gcpbridges:identity-cognito-entra",
+      "nativeEscapeHatchType": "com.google.firebase.auth.FirebaseAuth"
+    },
+    "csharp": {
+      "packageNames": [
+        "AWSSDK.CognitoIdentityProvider",
+        "Microsoft.Identity.Web"
+      ],
+      "astImportPatterns": [
+        "Amazon.CognitoIdentityProvider",
+        "Microsoft.Identity.Web"
+      ],
+      "clientInitSignatures": [
+        "new AmazonCognitoIdentityProviderClient(",
+        "AddMicrosoftIdentityWebApi("
+      ],
+      "stage2WrapperPackage": "GcpMigrationBridges.Identity.Cognito.Entra",
+      "nativeEscapeHatchType": "FirebaseAdmin.Auth.FirebaseAuth"
+    },
+    "go": {
+      "packageNames": [
+        "github.com/aws/aws-sdk-go-v2/service/cognitoidentityprovider",
+        "github.com/AzureAD/microsoft-authentication-library-for-go"
+      ],
+      "astImportPatterns": [
+        "github.com/aws/aws-sdk-go-v2/service/cognitoidentityprovider",
+        "github.com/AzureAD/microsoft-authentication-library-for-go/apps/confidential"
+      ],
+      "clientInitSignatures": [
+        "cognitoidentityprovider.NewFromConfig(",
+        "confidential.New("
+      ],
+      "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/identitycognitoentra",
+      "nativeEscapeHatchType": "*auth.Client (firebase.google.com/go/v4/auth)"
+    }
+  },
+  "operations": [
+    {
+      "operation": "InitiateAuth",
+      "subService": "CognitoUserPools",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Identity Platform accounts:signInWithPassword / securetoken v1 refresh",
+      "notes": "Returns IdToken, AccessToken, and RefreshToken; maps invalid credentials to 400 NotAuthorizedException."
+    },
+    {
+      "operation": "RespondToAuthChallenge",
+      "subService": "CognitoUserPools",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Identity Platform accounts/mfaSignIn:finalize & accounts:update",
+      "notes": "Supports NEW_PASSWORD_REQUIRED, SOFTWARE_TOKEN_MFA (TOTP), and SMS_MFA."
+    },
+    {
+      "operation": "SignUp",
+      "subService": "CognitoUserPools",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Identity Platform accounts:signUp + accounts:sendOobCode"
+    },
+    {
+      "operation": "ForgotPassword",
+      "subService": "CognitoUserPools",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Identity Platform accounts:sendOobCode (PASSWORD_RESET) + accounts:resetPassword"
+    },
+    {
+      "operation": "GetUser",
+      "subService": "CognitoUserPools",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "RS256 AccessToken verification + Identity Platform accounts:lookup",
+      "notes": "Cryptographically verifies AccessToken and validSince revocation; rejects forged tokens with 400 NotAuthorizedException."
+    },
+    {
+      "operation": "GlobalSignOut",
+      "subService": "CognitoUserPools",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Identity Platform projects.accounts:revokeRefreshTokens"
+    },
+    {
+      "operation": "AdminGetUser",
+      "subService": "CognitoUserPools",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Identity Platform accounts:lookup (IAM authenticated)"
+    },
+    {
+      "operation": "AdminCreateUser",
+      "subService": "CognitoUserPools",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Identity Platform projects.accounts:batchCreate / accounts:update"
+    },
+    {
+      "operation": "AdminAddUserToGroup",
+      "subService": "CognitoUserPools",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Identity Platform customAttributes update + Firestore group index"
+    },
+    {
+      "operation": "OidcDiscoveryAndUserInfo",
+      "subService": "CognitoAndEntraOIDC",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "OIDC /.well-known/openid-configuration, /jwks.json, /oauth2/token, /oauth2/userInfo & /_blocking/beforeSignIn",
+      "notes": "Serves Cognito and Entra B2C v2.0 discovery metadata, rejects forged Bearer tokens on /oauth2/userInfo with 401, and enforces <=1,000B claims_overflow."
+    },
+    {
+      "operation": "CreateUserPool",
+      "subService": "CognitoUserPools",
+      "plane": "control_write",
+      "status": "dev_only",
+      "gcpMapping": "Provisioned via //terraform/modules/identity-cognito-entra (google_identity_platform_tenant)"
+    }
+  ],
+  "knownLimitations": [
+    {
+      "id": "LIM-T203-01",
+      "severity": "medium",
+      "summary": "Cognito USER_SRP_AUTH zero-knowledge verifier cannot validate directly against Identity Platform SCRYPT hashes",
+      "detail": "AWS Cognito SRP computes verifier math salted by UserPoolName+Username, whereas Google Cloud Identity Platform stores salted SCRYPT/BCRYPT password hashes.",
+      "mitigation": "Use TLS-protected USER_PASSWORD_AUTH (automatic in Stage 2 SDKs) or OIDC/PKCE flows; migrate existing passwords seamlessly via the progressive beforeSignIn verification hook.",
+      "resolvedByStrictEnvelope": false
+    }
+  ],
+  "scalingAlerts": [
+    {
+      "id": "SCALE-T203-01",
+      "severity": "critical",
+      "title": "Identity Platform 1,000-Byte Custom Claims Hard Ceiling",
+      "gcpLimitOrQuota": "Maximum 1,000 UTF-8 bytes of serialized customAttributes / sessionClaims per Identity Platform JWT",
+      "triggerPattern": "Enterprise B2B users assigned >20 verbose cognito:groups or Entra roles strings.",
+      "recommendation": "Handled automatically by /_blocking/beforeSignIn: truncates oversized claim arrays under 950B, sets claims_overflow=true, and stores full membership in Firestore."
+    }
+  ]
+}

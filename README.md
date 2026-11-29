@@ -81,8 +81,15 @@ flowchart LR
 | **11** | `secrets-config-kms` | AWS Secrets Mgr / SSM / KMS + Azure Key Vault / App Config | **Secret Manager + Parameter Manager + Cloud KMS** | [Spec](docs/specs/tier-1/11-secrets-config-kms.md) |
 | **12** | `serverless-runtime-shims` | AWS Lambda Runtime/Event Shim + Azure Functions Shim | **Cloud Run + Cloud Run Functions + Eventarc** | [Spec](docs/specs/tier-1/12-serverless-runtime-shims.md) |
 
-### 4. Tier-2 Roadmap Specifications (`docs/specs/tier-2/`)
-- [**GenAI (`genai-bedrock-aoai`), Workflows (`workflows-stepfunctions`), and Identity (`identity-cognito-entra`)**](docs/specs/tier-2/roadmap-genai-workflows-identity.md)
+### 4. Tier-2 Service Bridge Requirement Specifications (`docs/specs/tier-2/`)
+
+| # | Bridge | Source Service(s) | GCP Backing Target (Default + Pluggable Profiles) | Specification |
+|---|---|---|---|---|
+| **T2-01** | `genai-bedrock-aoai` | AWS Bedrock Runtime + Azure OpenAI Service | **Vertex AI + Model Armor** *(Gemini 2.5 + Model Garden)* | [Spec](docs/specs/tier-2/01-genai-bedrock-aoai.md) |
+| **T2-02** | `workflows-stepfunctions` | AWS Step Functions (`ASL`) + Azure Logic Apps | **Google Cloud Workflows** *(+ Cloud Tasks, `bridge-asl-transpiler`)* | [Spec](docs/specs/tier-2/02-workflows-stepfunctions.md) |
+| **T2-03** | `identity-cognito-entra` | AWS Cognito User Pools + Microsoft Entra External ID / B2C | **Cloud Identity Platform** *(+ Cloud Run Blocking Functions, Firestore)* | [Spec](docs/specs/tier-2/03-identity-cognito-entra.md) |
+
+- [**Tier-2 Master Architectural Overview & Cross-Bridge Index**](docs/specs/tier-2/roadmap-genai-workflows-identity.md)
 
 ### 5. Machine-Readable Compatibility Manifests & Workspaces
 - [`manifests/`](manifests/) — JSON Schema ([`schema.json`](manifests/schema.json)) + per-bridge compatibility manifests consumed by `bridge-compass`.

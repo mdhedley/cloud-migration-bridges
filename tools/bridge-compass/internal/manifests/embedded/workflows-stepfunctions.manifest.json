@@ -1,0 +1,292 @@
+{
+  "$schema": "./schema.json",
+  "manifestVersion": "1.0.0",
+  "bridgeId": "workflows-stepfunctions",
+  "displayName": "AWS Step Functions & Azure Logic Apps to Google Cloud Workflows Bridge & ASL Transpiler",
+  "specPaths": [
+    "docs/specs/tier-2/02-workflows-stepfunctions.md",
+    "docs/specs/tier-2/roadmap-genai-workflows-identity.md"
+  ],
+  "terraformModules": [
+    "//terraform/modules/workflows-stepfunctions"
+  ],
+  "tier": "tier-2",
+  "sourceCloud": "multi-cloud",
+  "sourceService": "AWS Step Functions & Azure Logic Apps / Durable Functions",
+  "authModes": {
+    "defaultMode": "FEDERATED_PRINCIPAL",
+    "supportedModes": [
+      "FEDERATED_PRINCIPAL",
+      "VERIFIED_HMAC_MAPPING",
+      "WORKLOAD_PASSTHROUGH"
+    ],
+    "defaultAuditProfile": "mutations_and_denials",
+    "auditSchemaVersion": "bridge.audit.v1",
+    "callerVerificationMechanism": "Verifies AWS Step Functions SigV4 signatures via built-in STS Identity Broker (ASIA... + KMS AEAD SessionToken) and Azure / OIDC Bearer JWTs via JWKS + GCP Workforce/Workload Identity Federation, attributing every workflow StartExecution, StopExecution, and SendTaskSuccess callback to principalSubject and locked bridge.audit.v1 logs."
+  },
+  "wireProtocols": [
+    {
+      "name": "AWS Step Functions Dual-Target JSON-RPC 1.0 (+ STS Broker)",
+      "sourceCloud": "aws",
+      "transport": "http-json-rpc",
+      "defaultSidecarPort": 8093,
+      "routingMatch": "X-Amz-Target: AWSStepFunctions.* | AmazonStatesService.* (application/x-amz-json-1.0, plus STS Action=AssumeRole*)",
+      "defaultAuthMode": "FEDERATED_PRINCIPAL"
+    },
+    {
+      "name": "Azure Logic Apps / Durable Functions HTTP Webhook & Callback Trigger Adapter",
+      "sourceCloud": "azure",
+      "transport": "http-rest-json",
+      "defaultSidecarPort": 8093,
+      "routingMatch": "POST /workflows/{workflowName}/triggers/manual/paths/invoke and /runtime/webhooks/durabletask/*",
+      "defaultAuthMode": "FEDERATED_PRINCIPAL"
+    }
+  ],
+  "envOverrides": [
+    {
+      "variable": "AWS_ENDPOINT_URL_STATES",
+      "sourceCloud": "aws",
+      "sidecarDefaultValue": "http://127.0.0.1:8093",
+      "required": true,
+      "description": "Official AWS SDK service-scoped endpoint override redirecting Step Functions (stepfunctions / sfn) client calls to the Stage 1 Go bridge."
+    },
+    {
+      "variable": "AWS_ENDPOINT_URL_STS",
+      "sourceCloud": "aws",
+      "sidecarDefaultValue": "http://127.0.0.1:8093",
+      "required": false,
+      "description": "Points AssumeRoleWithWebIdentity / AssumeRole at the built-in bridge STS broker for SigV4 caller verification."
+    },
+    {
+      "variable": "AZURE_LOGICAPPS_TRIGGER_ENDPOINT",
+      "sourceCloud": "azure",
+      "sidecarDefaultValue": "http://127.0.0.1:8093",
+      "required": false,
+      "description": "Redirects Azure Logic Apps HTTP trigger and Durable Functions external-event webhook callers to the Stage 1 Go bridge."
+    }
+  ],
+  "gcpTargets": {
+    "defaultDataMode": "BILINGUAL_NATIVE",
+    "strictEnvelopeOptIn": true,
+    "defaultTopology": "localhost_sidecar",
+    "supportedTopologies": [
+      "localhost_sidecar",
+      "vpc_internal_cloud_run"
+    ],
+    "defaultProfile": {
+      "profileId": "cloud-workflows-native",
+      "name": "Google Cloud Workflows (Transpiled Idiomatic YAML + Native Callbacks)",
+      "gcpServices": [
+        "workflows.googleapis.com",
+        "workflowexecutions.googleapis.com"
+      ],
+      "whenToUse": "Default zero-idle-cost stateful orchestration profile compiling ASL .asl.json definitions directly into native Google Cloud Workflows YAML via bridge-asl-transpiler.",
+      "leastPrivilegeIamRoles": [
+        "roles/workflows.invoker",
+        "roles/workflows.viewer"
+      ],
+      "devAutoProvisionIamRoles": [
+        "roles/workflows.admin"
+      ]
+    },
+    "pluggableProfiles": [
+      {
+        "profileId": "cloud-workflows-plus-cloud-tasks",
+        "name": "Google Cloud Workflows + Cloud Tasks High-Fanout Queue Profile",
+        "gcpServices": [
+          "workflows.googleapis.com",
+          "workflowexecutions.googleapis.com",
+          "cloudtasks.googleapis.com"
+        ],
+        "whenToUse": "Workloads using Step Functions Distributed Map (>1,000 items) or rate-limited delayed sub-task dispatches exceeding Cloud Workflows' 20-branch parallel concurrency cap.",
+        "leastPrivilegeIamRoles": [
+          "roles/workflows.invoker",
+          "roles/workflows.viewer",
+          "roles/cloudtasks.enqueuer"
+        ],
+        "devAutoProvisionIamRoles": [
+          "roles/workflows.admin",
+          "roles/cloudtasks.admin"
+        ]
+      }
+    ]
+  },
+  "sdkIdentifiers": {
+    "python": {
+      "packageNames": [
+        "boto3"
+      ],
+      "astImportPatterns": [
+        "boto3.client(\"stepfunctions\")",
+        "boto3.client('stepfunctions')"
+      ],
+      "clientInitSignatures": [
+        "client(\"stepfunctions\"",
+        "client('stepfunctions'"
+      ],
+      "stage2WrapperPackage": "gcp-migration-bridges-workflows-stepfunctions",
+      "nativeEscapeHatchType": "google.cloud.workflows.executions_v1.ExecutionsClient"
+    },
+    "typescript": {
+      "packageNames": [
+        "@aws-sdk/client-sfn"
+      ],
+      "astImportPatterns": [
+        "@aws-sdk/client-sfn"
+      ],
+      "clientInitSignatures": [
+        "new SFNClient("
+      ],
+      "stage2WrapperPackage": "@gcp-migration-bridges/workflows-stepfunctions",
+      "nativeEscapeHatchType": "ExecutionsClient (@google-cloud/workflows)"
+    },
+    "java": {
+      "packageNames": [
+        "software.amazon.awssdk:sfn"
+      ],
+      "astImportPatterns": [
+        "software.amazon.awssdk.services.sfn"
+      ],
+      "clientInitSignatures": [
+        "SfnClient.builder(",
+        "SfnAsyncClient.builder("
+      ],
+      "stage2WrapperPackage": "dev.gcpbridges:workflows-stepfunctions",
+      "nativeEscapeHatchType": "com.google.cloud.workflows.executions.v1.ExecutionsClient"
+    },
+    "csharp": {
+      "packageNames": [
+        "AWSSDK.StepFunctions",
+        "Microsoft.DurableTask.Client"
+      ],
+      "astImportPatterns": [
+        "Amazon.StepFunctions",
+        "Microsoft.DurableTask.Client"
+      ],
+      "clientInitSignatures": [
+        "new AmazonStepFunctionsClient(",
+        "DurableTaskClient"
+      ],
+      "stage2WrapperPackage": "GcpMigrationBridges.Workflows.Stepfunctions",
+      "nativeEscapeHatchType": "Google.Cloud.Workflows.Executions.V1.ExecutionsClient"
+    },
+    "go": {
+      "packageNames": [
+        "github.com/aws/aws-sdk-go-v2/service/sfn"
+      ],
+      "astImportPatterns": [
+        "github.com/aws/aws-sdk-go-v2/service/sfn"
+      ],
+      "clientInitSignatures": [
+        "sfn.NewFromConfig("
+      ],
+      "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/workflowsstepfunctions",
+      "nativeEscapeHatchType": "*executions.Client (cloud.google.com/go/workflows/executions/apiv1)"
+    }
+  },
+  "operations": [
+    {
+      "operation": "StartExecution",
+      "subService": "StepFunctions",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Cloud Workflows executions.create",
+      "notes": "Validates JSON input (400 InvalidExecutionInput) and enforces 90-day (stateMachineArn, name) idempotency (400 ExecutionAlreadyExists on mismatched input)."
+    },
+    {
+      "operation": "StartSyncExecution",
+      "subService": "StepFunctions",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Cloud Workflows executions.create (LOG_ERRORS_ONLY) + bounded completion wait",
+      "notes": "Emulates Express Workflows synchronous execution returning inline output and SUCCEEDED/FAILED status."
+    },
+    {
+      "operation": "DescribeExecution",
+      "subService": "StepFunctions",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Cloud Workflows executions.get",
+      "notes": "Supports both AWSStepFunctions.DescribeExecution and AmazonStatesService.DescribeExecution."
+    },
+    {
+      "operation": "GetExecutionHistory",
+      "subService": "StepFunctions",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Cloud Workflows executions.get + stepEntries.list",
+      "notes": "Synthesizes ordered ExecutionStarted, TaskStateEntered, TaskStateExited, and terminal history events."
+    },
+    {
+      "operation": "ListExecutions",
+      "subService": "StepFunctions",
+      "plane": "control_read",
+      "status": "supported",
+      "gcpMapping": "Cloud Workflows executions.list",
+      "notes": "Supports statusFilter (RUNNING, SUCCEEDED, FAILED, ABORTED)."
+    },
+    {
+      "operation": "StopExecution",
+      "subService": "StepFunctions",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Cloud Workflows executions.cancel"
+    },
+    {
+      "operation": "SendTaskSuccess",
+      "subService": "StepFunctions",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "POST to Cloud Workflows events.create_callback_endpoint URL decoded from taskToken",
+      "notes": "Wakes suspended .waitForTaskToken workflow steps immediately with zero polling."
+    },
+    {
+      "operation": "SendTaskFailure",
+      "subService": "StepFunctions",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "POST error/cause payload to Cloud Workflows callback URL"
+    },
+    {
+      "operation": "SendTaskHeartbeat",
+      "subService": "StepFunctions",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Execution ACTIVE state check + callback heartbeat lease update"
+    },
+    {
+      "operation": "DescribeStateMachine",
+      "subService": "StepFunctions",
+      "plane": "control_read",
+      "status": "discovery_only",
+      "gcpMapping": "Cloud Workflows workflows.get metadata synthesis"
+    },
+    {
+      "operation": "CreateStateMachine",
+      "subService": "StepFunctions",
+      "plane": "control_write",
+      "status": "dev_only",
+      "gcpMapping": "Provisioned via bridge-asl-transpiler + //terraform/modules/workflows-stepfunctions (google_workflows_workflow)"
+    }
+  ],
+  "knownLimitations": [
+    {
+      "id": "LIM-T202-01",
+      "severity": "medium",
+      "summary": "Cloud Workflows 512 KiB variable memory ceiling across active execution variables",
+      "detail": "AWS Step Functions enforces 256 KiB per state payload, whereas Google Cloud Workflows caps total active variable memory at 512 KiB (with 1 MiB max HTTP response prior to assignment).",
+      "mitigation": "Use the Claim-Check pattern (store large payloads in GCS and pass object URIs); bridge-asl-transpiler flags unbounded ResultPath accumulation in loops.",
+      "resolvedByStrictEnvelope": false
+    }
+  ],
+  "scalingAlerts": [
+    {
+      "id": "SCALE-T202-01",
+      "severity": "warning",
+      "title": "Cloud Workflows Parallel Branch & Inline Map Concurrency Limits",
+      "gcpLimitOrQuota": "Max 1,000 parallel loop iterations and max 20 concurrent active branches per Cloud Workflows execution",
+      "triggerPattern": "Step Functions Distributed Map state machines fanning out over >1,000 S3 objects in a single execution.",
+      "recommendation": "Enable the cloud-workflows-plus-cloud-tasks profile or Cloud Run Jobs fan-out for >1,000-item Distributed Map workloads."
+    }
+  ]
+}

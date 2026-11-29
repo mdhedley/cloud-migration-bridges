@@ -1,0 +1,305 @@
+{
+  "$schema": "./schema.json",
+  "manifestVersion": "1.0.0",
+  "bridgeId": "genai-bedrock-aoai",
+  "displayName": "AWS Bedrock Runtime & Azure OpenAI to Vertex AI & Model Armor Bridge",
+  "specPaths": [
+    "docs/specs/tier-2/01-genai-bedrock-aoai.md",
+    "docs/specs/tier-2/roadmap-genai-workflows-identity.md"
+  ],
+  "terraformModules": [
+    "//terraform/modules/genai-bedrock-aoai"
+  ],
+  "tier": "tier-2",
+  "sourceCloud": "multi-cloud",
+  "sourceService": "AWS Bedrock Runtime & Azure OpenAI Service",
+  "authModes": {
+    "defaultMode": "FEDERATED_PRINCIPAL",
+    "supportedModes": [
+      "FEDERATED_PRINCIPAL",
+      "VERIFIED_HMAC_MAPPING",
+      "WORKLOAD_PASSTHROUGH"
+    ],
+    "defaultAuditProfile": "mutations_and_denials",
+    "auditSchemaVersion": "bridge.audit.v1",
+    "callerVerificationMechanism": "Verifies Azure OpenAI / OIDC Bearer JWTs via cached JWKS + GCP Workforce/Workload Identity Federation (sts.googleapis.com) and AWS Bedrock Runtime SigV4 signatures via built-in STS Identity Broker (ASIA... + KMS AEAD SessionToken), recording verified principalSubject, X-Goog-Request-Reason, and locked bridge.audit.v1 per-user/tenant token & Model Armor audit logs."
+  },
+  "wireProtocols": [
+    {
+      "name": "AWS Bedrock Runtime REST JSON & Binary EventStream (+ STS Broker)",
+      "sourceCloud": "aws",
+      "transport": "http-rest-json",
+      "defaultSidecarPort": 8092,
+      "routingMatch": "POST /model/{modelId}/converse, /converse-stream (application/vnd.amazon.eventstream), /invoke, /invoke-with-response-stream (+ STS Action=AssumeRole*)",
+      "defaultAuthMode": "FEDERATED_PRINCIPAL"
+    },
+    {
+      "name": "Azure OpenAI Service REST JSON & Server-Sent Events (SSE)",
+      "sourceCloud": "azure",
+      "transport": "http-rest-json",
+      "defaultSidecarPort": 8092,
+      "routingMatch": "POST /openai/deployments/{deployment}/chat/completions, /responses, /embeddings (?api-version=*)",
+      "defaultAuthMode": "FEDERATED_PRINCIPAL"
+    }
+  ],
+  "envOverrides": [
+    {
+      "variable": "AWS_ENDPOINT_URL_BEDROCK_RUNTIME",
+      "sourceCloud": "aws",
+      "sidecarDefaultValue": "http://127.0.0.1:8092",
+      "required": true,
+      "description": "Official AWS SDK service-scoped endpoint override redirecting bedrock-runtime Converse, ConverseStream, and InvokeModel* calls to the Stage 1 Go bridge."
+    },
+    {
+      "variable": "AWS_ENDPOINT_URL_STS",
+      "sourceCloud": "aws",
+      "sidecarDefaultValue": "http://127.0.0.1:8092",
+      "required": false,
+      "description": "Points AssumeRoleWithWebIdentity / AssumeRole at the built-in bridge STS broker to mint SigV4-verified sessions in FEDERATED_PRINCIPAL mode."
+    },
+    {
+      "variable": "AZURE_OPENAI_ENDPOINT",
+      "sourceCloud": "azure",
+      "sidecarDefaultValue": "http://127.0.0.1:8092",
+      "required": false,
+      "description": "Redirects AzureOpenAI and Azure.AI.OpenAI client SDKs (Chat Completions, Responses API, Embeddings) to the Stage 1 Go bridge."
+    }
+  ],
+  "gcpTargets": {
+    "defaultDataMode": "BILINGUAL_NATIVE",
+    "strictEnvelopeOptIn": true,
+    "defaultTopology": "localhost_sidecar",
+    "supportedTopologies": [
+      "localhost_sidecar",
+      "vpc_internal_cloud_run"
+    ],
+    "defaultProfile": {
+      "profileId": "vertex-gemini-and-model-armor",
+      "name": "Vertex AI (Gemini 2.5 + OpenAI-Compatible Endpoint + Embeddings) & Google Cloud Model Armor",
+      "gcpServices": [
+        "aiplatform.googleapis.com",
+        "modelarmor.googleapis.com"
+      ],
+      "whenToUse": "Default production profile consolidating AWS Bedrock and Azure OpenAI chat, tool-calling, structured outputs, and embeddings onto Vertex AI Gemini 2.5+ with Model Armor prompt-injection and safety guardrails.",
+      "leastPrivilegeIamRoles": [
+        "roles/aiplatform.user",
+        "roles/modelarmor.user"
+      ],
+      "devAutoProvisionIamRoles": [
+        "roles/aiplatform.admin",
+        "roles/modelarmor.admin"
+      ]
+    },
+    "pluggableProfiles": [
+      {
+        "profileId": "vertex-model-garden-same-weights",
+        "name": "Vertex AI Model Garden Partner Endpoints (Anthropic Claude, Meta Llama, Mistral)",
+        "gcpServices": [
+          "aiplatform.googleapis.com",
+          "modelarmor.googleapis.com"
+        ],
+        "whenToUse": "Zero-prompt-drift migrations preserving exact Anthropic Claude or open-weights model behavior via Vertex AI Model Garden rawPredict / streamRawPredict.",
+        "leastPrivilegeIamRoles": [
+          "roles/aiplatform.user",
+          "roles/modelarmor.user"
+        ],
+        "devAutoProvisionIamRoles": [
+          "roles/aiplatform.admin"
+        ]
+      }
+    ]
+  },
+  "sdkIdentifiers": {
+    "python": {
+      "packageNames": [
+        "boto3",
+        "openai",
+        "langchain-aws",
+        "langchain-openai"
+      ],
+      "astImportPatterns": [
+        "boto3.client(\"bedrock-runtime\")",
+        "boto3.client('bedrock-runtime')",
+        "from openai import AzureOpenAI",
+        "from openai import AsyncAzureOpenAI"
+      ],
+      "clientInitSignatures": [
+        "client(\"bedrock-runtime\"",
+        "AzureOpenAI(",
+        "AsyncAzureOpenAI("
+      ],
+      "stage2WrapperPackage": "gcp-migration-bridges-genai-bedrock-aoai",
+      "nativeEscapeHatchType": "google.genai.Client"
+    },
+    "typescript": {
+      "packageNames": [
+        "@aws-sdk/client-bedrock-runtime",
+        "openai",
+        "@azure/openai"
+      ],
+      "astImportPatterns": [
+        "@aws-sdk/client-bedrock-runtime",
+        "AzureOpenAI"
+      ],
+      "clientInitSignatures": [
+        "new BedrockRuntimeClient(",
+        "new AzureOpenAI(",
+        "new OpenAIClient("
+      ],
+      "stage2WrapperPackage": "@gcp-migration-bridges/genai-bedrock-aoai",
+      "nativeEscapeHatchType": "GoogleGenAI (@google/genai)"
+    },
+    "java": {
+      "packageNames": [
+        "software.amazon.awssdk:bedrockruntime",
+        "com.azure:azure-ai-openai"
+      ],
+      "astImportPatterns": [
+        "software.amazon.awssdk.services.bedrockruntime",
+        "com.azure.ai.openai"
+      ],
+      "clientInitSignatures": [
+        "BedrockRuntimeClient.builder(",
+        "BedrockRuntimeAsyncClient.builder(",
+        "new OpenAIClientBuilder("
+      ],
+      "stage2WrapperPackage": "dev.gcpbridges:genai-bedrock-aoai",
+      "nativeEscapeHatchType": "com.google.genai.Client"
+    },
+    "csharp": {
+      "packageNames": [
+        "AWSSDK.BedrockRuntime",
+        "Azure.AI.OpenAI"
+      ],
+      "astImportPatterns": [
+        "Amazon.BedrockRuntime",
+        "Azure.AI.OpenAI"
+      ],
+      "clientInitSignatures": [
+        "new AmazonBedrockRuntimeClient(",
+        "new AzureOpenAIClient("
+      ],
+      "stage2WrapperPackage": "GcpMigrationBridges.Genai.Bedrock.Aoai",
+      "nativeEscapeHatchType": "Google.GenAI.Client"
+    },
+    "go": {
+      "packageNames": [
+        "github.com/aws/aws-sdk-go-v2/service/bedrockruntime",
+        "github.com/openai/openai-go",
+        "github.com/Azure/azure-sdk-for-go/sdk/ai/azopenai"
+      ],
+      "astImportPatterns": [
+        "github.com/aws/aws-sdk-go-v2/service/bedrockruntime",
+        "github.com/Azure/azure-sdk-for-go/sdk/ai/azopenai"
+      ],
+      "clientInitSignatures": [
+        "bedrockruntime.NewFromConfig(",
+        "azopenai.NewClient("
+      ],
+      "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/genaibedrockaoai",
+      "nativeEscapeHatchType": "*genai.Client (google.golang.org/genai)"
+    }
+  },
+  "operations": [
+    {
+      "operation": "Converse",
+      "subService": "BedrockRuntime",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Vertex AI :generateContent (+ Model Armor :sanitizeUserPrompt)",
+      "notes": "Maps messages, system prompts, toolConfig JSON Schemas, token usage, and guardrail_intervened stopReason."
+    },
+    {
+      "operation": "ConverseStream",
+      "subService": "BedrockRuntime",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Vertex AI :streamGenerateContent -> AWS binary application/vnd.amazon.eventstream",
+      "notes": "Frames streaming text, reasoning, and toolUse deltas with IEEE CRC32 prelude and message checksums."
+    },
+    {
+      "operation": "InvokeModel",
+      "subService": "BedrockRuntime",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Vertex Model Garden :rawPredict (Anthropic Claude) or :generateContent / :predict",
+      "notes": "Rewrites anthropic_version to vertex-2023-10-16 for same-weights Claude parity or translates via MODEL_ROUTING_MAP."
+    },
+    {
+      "operation": "InvokeModelWithResponseStream",
+      "subService": "BedrockRuntime",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Vertex Model Garden :streamRawPredict / :streamGenerateContent -> binary EventStream",
+      "notes": "Encodes base64 chunk.bytes payloads inside RFC-compliant EventStream frames."
+    },
+    {
+      "operation": "ApplyGuardrail",
+      "subService": "BedrockRuntime",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Google Cloud Model Armor v1 :sanitizeUserPrompt / :sanitizeModelResponse",
+      "notes": "Evaluates prompt injection, jailbreak, RAI harm categories, and SDP PII templates standalone or inline."
+    },
+    {
+      "operation": "ChatCompletionsCreate",
+      "subService": "AzureOpenAI",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Vertex AI OpenAI-Compatible chat/completions or :generateContent / :streamGenerateContent",
+      "notes": "Supports JSON mode, strict structured outputs, parallel tool_calls, stream=true SSE [DONE], and 400 content_filter Model Armor blocks."
+    },
+    {
+      "operation": "ResponsesCreate",
+      "subService": "AzureOpenAI",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Vertex AI :generateContent / :streamGenerateContent",
+      "notes": "Translates OpenAI Responses API input[], instructions, tools, and json_schema text formats."
+    },
+    {
+      "operation": "EmbeddingsCreate",
+      "subService": "AzureOpenAI",
+      "plane": "data",
+      "status": "supported",
+      "gcpMapping": "Vertex AI :predict (gemini-embedding-001 / text-embedding-005)",
+      "notes": "Passes dimensions -> outputDimensionality (e.g., 1536, 3072, 768) to preserve vector table column widths."
+    },
+    {
+      "operation": "CreateModelCustomizationJob",
+      "subService": "BedrockControlPlane",
+      "plane": "control_write",
+      "status": "unsupported",
+      "gcpMapping": "Vertex AI Supervised Tuning Jobs (Stage 3 / Terraform)",
+      "notes": "Offline model fine-tuning jobs are control-plane workflows outside runtime inference bridge scope."
+    }
+  ],
+  "knownLimitations": [
+    {
+      "id": "LIM-T201-01",
+      "severity": "high",
+      "summary": "Cross-family embedding vector spaces are not cosine-compatible despite matching dimensions",
+      "detail": "Generating 1536-dimensional embeddings via Vertex gemini-embedding-001 matches the schema width of OpenAI text-embedding-3-small / ada-002 or Titan Embeddings, but vectors from different model families cannot be mixed in similarity search.",
+      "mitigation": "Run a one-time offline Vertex AI Batch Prediction re-embedding job over stored corpus vectors before switching live query-time embeddings.",
+      "resolvedByStrictEnvelope": false
+    },
+    {
+      "id": "LIM-T201-02",
+      "severity": "low",
+      "summary": "Stateful server-side Assistants / Threads API is superseded by Responses API",
+      "detail": "Legacy Azure OpenAI Assistants v2 server-stored threads/runs have no 1:1 stateful storage equivalent inside stateless Vertex generateContent endpoints.",
+      "mitigation": "Use Chat Completions, the Responses API, or Vertex AI Agent Engine in Stage 3.",
+      "resolvedByStrictEnvelope": false
+    }
+  ],
+  "scalingAlerts": [
+    {
+      "id": "SCALE-T201-01",
+      "severity": "warning",
+      "title": "Vertex AI Dynamic Shared Quota (DSQ) & Partner Model TPM Bursting",
+      "gcpLimitOrQuota": "Regional TPM / DSQ fair-share capacity on aiplatform.googleapis.com (429 RESOURCE_EXHAUSTED)",
+      "triggerPattern": "High-concurrency LLM streaming or batch RAG ingestion against a single region without fallback or Provisioned Throughput.",
+      "recommendation": "Configure VERTEX_FALLBACK_LOCATIONS (e.g., us-east5, global) on the bridge for automatic 429 regional failover, or purchase Vertex Provisioned Throughput for deterministic latency SLAs."
+    }
+  ]
+}
