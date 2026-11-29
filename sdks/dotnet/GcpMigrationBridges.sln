@@ -39,6 +39,10 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GcpMigrationBridges.Aws.S3A
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GcpMigrationBridges.SecretsConfigKms.Tests", "tests\GcpMigrationBridges.SecretsConfigKms.Tests\GcpMigrationBridges.SecretsConfigKms.Tests.csproj", "{9C237473-05FD-4D67-9B5C-459BC1A36F0A}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GcpMigrationBridges.Aws.EventBridge", "src\GcpMigrationBridges.Aws.EventBridge\GcpMigrationBridges.Aws.EventBridge.csproj", "{D8503658-DD7E-4965-8079-F653D4AD60B1}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GcpMigrationBridges.Aws.EventBridge.Tests", "tests\GcpMigrationBridges.Aws.EventBridge.Tests\GcpMigrationBridges.Aws.EventBridge.Tests.csproj", "{04E595D8-6C97-4797-824C-1D1226F38C41}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -109,6 +113,14 @@ Global
 		{9C237473-05FD-4D67-9B5C-459BC1A36F0A}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{9C237473-05FD-4D67-9B5C-459BC1A36F0A}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{9C237473-05FD-4D67-9B5C-459BC1A36F0A}.Release|Any CPU.Build.0 = Release|Any CPU
+		{D8503658-DD7E-4965-8079-F653D4AD60B1}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{D8503658-DD7E-4965-8079-F653D4AD60B1}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{D8503658-DD7E-4965-8079-F653D4AD60B1}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{D8503658-DD7E-4965-8079-F653D4AD60B1}.Release|Any CPU.Build.0 = Release|Any CPU
+		{04E595D8-6C97-4797-824C-1D1226F38C41}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{04E595D8-6C97-4797-824C-1D1226F38C41}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{04E595D8-6C97-4797-824C-1D1226F38C41}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{04E595D8-6C97-4797-824C-1D1226F38C41}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -128,5 +140,7 @@ Global
 		{74FDBCF1-E2D4-4193-AD0C-1578F293917B} = {362E0F57-1E11-4A1B-A3E4-01B74088CF5D}
 		{E1D49489-5CE7-43D7-AAB2-11F2B24E8B08} = {362E0F57-1E11-4A1B-A3E4-01B74088CF5D}
 		{9C237473-05FD-4D67-9B5C-459BC1A36F0A} = {362E0F57-1E11-4A1B-A3E4-01B74088CF5D}
+		{D8503658-DD7E-4965-8079-F653D4AD60B1} = {6E2F8B55-D7F3-46C9-8C14-46455A42DE23}
+		{04E595D8-6C97-4797-824C-1D1226F38C41} = {362E0F57-1E11-4A1B-A3E4-01B74088CF5D}
 	EndGlobalSection
 EndGlobal
