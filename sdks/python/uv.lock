@@ -9,6 +9,7 @@ resolution-markers = [
 [manifest]
 members = [
     "gcp-migration-bridges-aws-dynamodb",
+    "gcp-migration-bridges-aws-eventbridge",
     "gcp-migration-bridges-aws-s3-advanced",
     "gcp-migration-bridges-aws-sqs-sns",
     "gcp-migration-bridges-azure-blob-storage",
@@ -367,6 +368,21 @@ requires-dist = [
 ]
 
 [[package]]
+name = "gcp-migration-bridges-aws-eventbridge"
+version = "0.1.0"
+source = { editable = "packages/aws-eventbridge" }
+dependencies = [
+    { name = "gcp-migration-bridges-core" },
+    { name = "google-cloud-pubsub" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "gcp-migration-bridges-core", editable = "packages/core" },
+    { name = "google-cloud-pubsub", specifier = ">=2.23,<3" },
+]
+
+[[package]]
 name = "gcp-migration-bridges-aws-s3-advanced"
 version = "0.1.0"
 source = { editable = "packages/aws-s3-advanced" }
@@ -469,6 +485,7 @@ version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
     { name = "gcp-migration-bridges-aws-dynamodb" },
+    { name = "gcp-migration-bridges-aws-eventbridge" },
     { name = "gcp-migration-bridges-aws-s3-advanced" },
     { name = "gcp-migration-bridges-aws-sqs-sns" },
     { name = "gcp-migration-bridges-azure-blob-storage" },
@@ -486,6 +503,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "gcp-migration-bridges-aws-dynamodb", editable = "packages/aws-dynamodb" },
+    { name = "gcp-migration-bridges-aws-eventbridge", editable = "packages/aws-eventbridge" },
     { name = "gcp-migration-bridges-aws-s3-advanced", editable = "packages/aws-s3-advanced" },
     { name = "gcp-migration-bridges-aws-sqs-sns", editable = "packages/aws-sqs-sns" },
     { name = "gcp-migration-bridges-azure-blob-storage", editable = "packages/azure-blob-storage" },
