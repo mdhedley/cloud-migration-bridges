@@ -106,7 +106,7 @@ func (a *amqpAdapter) AttachReceiver(ctx context.Context, addr, linkID, selector
 			if a.svc.metrics != nil {
 				a.svc.metrics.EpochSteals.WithLabelValues(hub.Name, cg).Inc()
 			}
-			go prevEvict(reason)
+			prevEvict(reason)
 		}
 	}
 

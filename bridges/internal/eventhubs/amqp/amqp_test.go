@@ -606,6 +606,137 @@ func TestEpochEvictSynchronizedWithInFlightFlowAndNoReceiverLeak(t *testing.T) {
 	}
 }
 
+func TestEpochStealSameConnectionHandleReuseNoDeadlock(t *testing.T) {
+	cfg := eventhubs.Config{
+		BridgeName:      "azure-eventhubs",
+		GCPProjectID:    "test-proj",
+		GCPRegion:       "us-central1",
+		AuthMode:        auth.AuthModeWorkloadPassthrough,
+		MaxMessageBytes: 1 << 20,
+		SeedHubs:        eventhubs.DefaultE2ESeedTopology(4),
+	}
+	backend := eventhubs.NewMemoryDriver(cfg, nil)
+	defer backend.Close()
+	svc, err := eventhubs.NewService(cfg, backend, nil)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+
+	spy := &spyAMQPAdapter{
+		BridgeAdapter: eventhubs.NewAMQPAdapter(svc),
+		inReceiveCh:   make(chan string, 1),
+		releaseRxCh:   make(chan struct{}),
+	}
+	close(spy.releaseRxCh)
+
+	srv := amqp.NewServer(spy, cfg.MaxMessageBytes)
+	tcpLn := eventhubs.NewAMQPTCPListener("127.0.0.1:0", srv)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	boundAddr, err := tcpLn.Start(ctx)
+	if err != nil {
+		t.Fatalf("tcpLn.Start: %v", err)
+	}
+	defer tcpLn.Close()
+
+	c1, err := net.Dial("tcp", boundAddr)
+	if err != nil {
+		t.Fatalf("dial c1: %v", err)
+	}
+	defer c1.Close()
+	openAMQPSession(t, c1)
+
+	// Attach initial receiver on handle=0 with epoch=5.
+	rx1Att, _ := amqp.EncodeFrame(amqp.DescAttach, []any{
+		"rx-reuse-1", amqp.UInt(0), true, amqp.UByte(0), amqp.UByte(0),
+		amqp.Described{Descriptor: amqp.DescSource, Value: []any{"e2e-eh/ConsumerGroups/$Default/Partitions/2"}},
+		amqp.Described{Descriptor: amqp.DescTarget, Value: []any{}},
+		nil, nil, nil, nil, nil, nil,
+		map[amqp.Symbol]any{"com.microsoft:epoch": int64(5)},
+	}, 0, nil, protocol.AMQPFrameTypeAMQP)
+	_, _ = c1.Write(rx1Att)
+	_ = c1.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := protocol.ReadAMQPFrame(c1, 0); err != nil {
+		t.Fatalf("read initial attach: %v", err)
+	}
+
+	spy.mu.Lock()
+	firstLinkID := spy.firstLinkID
+	spy.mu.Unlock()
+	if firstLinkID == "" {
+		t.Fatalf("expected firstLinkID to be recorded")
+	}
+
+	if _, err := svc.SendEvents(ctx, "e2e-eh", "2", []eventhubs.EventData{{Body: []byte("same-conn-steal")}}); err != nil {
+		t.Fatalf("SendEvents: %v", err)
+	}
+
+	// Reuse handle=0 on the SAME connection with higher epoch=6 without detaching first.
+	rx2Att, _ := amqp.EncodeFrame(amqp.DescAttach, []any{
+		"rx-reuse-2", amqp.UInt(0), true, amqp.UByte(0), amqp.UByte(0),
+		amqp.Described{Descriptor: amqp.DescSource, Value: []any{
+			"e2e-eh/ConsumerGroups/$Default/Partitions/2",
+			nil, nil, nil, false, nil, nil,
+			map[amqp.Symbol]any{
+				"apache.org:selector-filter:string": amqp.Described{
+					Descriptor: uint64(0x0000468C00000004),
+					Value:      "amqp.annotation.x-opt-offset > '-1'",
+				},
+			},
+		}},
+		amqp.Described{Descriptor: amqp.DescTarget, Value: []any{}},
+		nil, nil, nil, nil, nil, nil,
+		map[amqp.Symbol]any{"com.microsoft:epoch": int64(6)},
+	}, 0, nil, protocol.AMQPFrameTypeAMQP)
+	_, _ = c1.Write(rx2Att)
+
+	// Expect DETACH(amqp:link:stolen) for rx-reuse-1 followed by ATTACH for rx-reuse-2 without deadlock.
+	_ = c1.SetReadDeadline(time.Now().Add(2 * time.Second))
+	f1, err := protocol.ReadAMQPFrame(c1, 0)
+	if err != nil {
+		t.Fatalf("expected DETACH for stolen handle=0, got err=%v", err)
+	}
+	d1, fields1, _, _ := amqp.DecodePerformative(f1)
+	if d1 != amqp.DescDetach || !strings.Contains(fmt.Sprint(fields1), "amqp:link:stolen") {
+		t.Fatalf("expected DETACH(amqp:link:stolen), got desc=0x%x fields=%v", d1, fields1)
+	}
+
+	f2, err := protocol.ReadAMQPFrame(c1, 0)
+	if err != nil {
+		t.Fatalf("expected ATTACH for replacement handle=0, got err=%v", err)
+	}
+	d2, fields2, _, _ := amqp.DecodePerformative(f2)
+	if d2 != amqp.DescAttach || fmt.Sprint(fields2[0]) != "rx-reuse-2" {
+		t.Fatalf("expected ATTACH(rx-reuse-2), got desc=0x%x fields=%v", d2, fields2)
+	}
+
+	spy.mu.Lock()
+	detached := spy.detachedLinks[firstLinkID]
+	spy.mu.Unlock()
+	if !detached {
+		t.Fatalf("expected DetachReceiver called for stolen link %s", firstLinkID)
+	}
+
+	// Verify handle=0 remains mapped to the replacement link and delivers messages on FLOW.
+	flow2, _ := amqp.EncodeFrame(amqp.DescFlow, []any{
+		amqp.UInt(0), amqp.UInt(100), amqp.UInt(0), amqp.UInt(100), amqp.UInt(0), amqp.UInt(0), amqp.UInt(1),
+	}, 0, nil, protocol.AMQPFrameTypeAMQP)
+	_, _ = c1.Write(flow2)
+	xf, err := protocol.ReadAMQPFrame(c1, 0)
+	if err != nil {
+		t.Fatalf("expected TRANSFER on replacement handle=0: %v", err)
+	}
+	xd, _, xPay, _ := amqp.DecodePerformative(xf)
+	if xd != amqp.DescTransfer {
+		t.Fatalf("expected TRANSFER on replacement handle=0, got 0x%x", xd)
+	}
+	xSecs, _ := amqp.DecodeMessageSections(xPay)
+	if body, _ := xSecs[amqp.DescData].([]byte); string(body) != "same-conn-steal" {
+		t.Fatalf("expected 'same-conn-steal', got %q", string(body))
+	}
+}
+
 func TestEventHubsAMQPWebSocketHandshake(t *testing.T) {
 	t.Setenv("BRIDGE_E2E_TEST_JWT_SECRET", bridgeboot.E2ETestHMACSecret)
 	var router *eventhubs.Router

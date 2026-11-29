@@ -382,19 +382,28 @@ func (c *connState) EvictLink(ch uint16, handle uint32, ae errmap.AMQPError) {
 	var evicted *amqpLink
 	if sess := c.sessions[ch]; sess != nil {
 		evicted = sess.linksByHandle[handle]
-		delete(sess.linksByHandle, handle)
 	}
 	c.mu.Unlock()
+	c.evictLink(ch, evicted, ae)
+}
+
+func (c *connState) evictLink(ch uint16, evicted *amqpLink, ae errmap.AMQPError) {
 	if evicted == nil {
 		return
 	}
+	c.mu.Lock()
+	if sess := c.sessions[ch]; sess != nil && sess.linksByHandle[evicted.handle] == evicted {
+		delete(sess.linksByHandle, evicted.handle)
+	}
+	c.mu.Unlock()
+
 	evicted.evicted.Store(true)
 	evicted.cancelFlow()
 
 	evicted.sendMu.Lock()
 	if evicted.detached.CompareAndSwap(false, true) {
 		detFrame, err := EncodeFrame(DescDetach, []any{
-			UInt(handle),
+			UInt(evicted.handle),
 			true,
 			Described{Descriptor: DescError, Value: []any{
 				Symbol(ae.Condition),
@@ -727,7 +736,7 @@ func (c *connState) handleAttach(ctx context.Context, ch uint16, fields []any) e
 		} else if !isMgmt && addr != "" && c.srv.adapter != nil {
 			if clientIsReceiver {
 				evictFn := func(reason string) {
-					c.EvictLink(ch, handle, errmap.AMQPError{
+					c.evictLink(ch, lnk, errmap.AMQPError{
 						Condition:   errmap.AMQPConditionLinkStolen,
 						Description: reason,
 					})
@@ -747,7 +756,9 @@ func (c *connState) handleAttach(ctx context.Context, ch uint16, fields []any) e
 
 	if attachErr != nil {
 		c.mu.Lock()
-		delete(sess.linksByHandle, handle)
+		if sess.linksByHandle[handle] == lnk {
+			delete(sess.linksByHandle, handle)
+		}
 		c.mu.Unlock()
 	}
 
