@@ -71,6 +71,7 @@ lint:
 	done
 	$(TERRAFORM) fmt -check -recursive -diff
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) conformance/scripts/check_upstream_api_drift.py --help >/dev/null
+	if [ -f scripts/generate_portal.py ]; then PYTHONDONTWRITEBYTECODE=1 $(PYTHON) scripts/generate_portal.py --check; fi;
 
 fmt-check:
 	@set -euo pipefail; \
