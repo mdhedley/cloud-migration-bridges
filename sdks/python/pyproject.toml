@@ -13,6 +13,7 @@ dependencies = [
     "gcp-migration-bridges-azure-blob-storage",
     "gcp-migration-bridges-azure-cosmos-nosql",
     "gcp-migration-bridges-azure-eventgrid",
+    "gcp-migration-bridges-azure-eventhubs",
     "gcp-migration-bridges-azure-servicebus-queues",
     "gcp-migration-bridges-secrets-config-kms",
 ]
@@ -38,6 +39,7 @@ gcp-migration-bridges-aws-sqs-sns = { workspace = true }
 gcp-migration-bridges-azure-blob-storage = { workspace = true }
 gcp-migration-bridges-azure-cosmos-nosql = { workspace = true }
 gcp-migration-bridges-azure-eventgrid = { workspace = true }
+gcp-migration-bridges-azure-eventhubs = { workspace = true }
 gcp-migration-bridges-azure-servicebus-queues = { workspace = true }
 gcp-migration-bridges-secrets-config-kms = { workspace = true }
 
