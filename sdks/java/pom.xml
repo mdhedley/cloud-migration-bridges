@@ -22,6 +22,7 @@
         <module>azure-blob-storage</module>
         <module>azure-cosmos-nosql</module>
         <module>azure-eventgrid</module>
+        <module>azure-eventhubs</module>
         <module>azure-servicebus-queues</module>
         <module>secrets-config-kms</module>
     </modules>

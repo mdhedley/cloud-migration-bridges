@@ -16,6 +16,7 @@ members = [
     "gcp-migration-bridges-azure-blob-storage",
     "gcp-migration-bridges-azure-cosmos-nosql",
     "gcp-migration-bridges-azure-eventgrid",
+    "gcp-migration-bridges-azure-eventhubs",
     "gcp-migration-bridges-azure-servicebus-queues",
     "gcp-migration-bridges-core",
     "gcp-migration-bridges-secrets-config-kms",
@@ -477,6 +478,21 @@ requires-dist = [
 ]
 
 [[package]]
+name = "gcp-migration-bridges-azure-eventhubs"
+version = "0.1.0"
+source = { editable = "packages/azure-eventhubs" }
+dependencies = [
+    { name = "gcp-migration-bridges-core" },
+    { name = "google-cloud-pubsub" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "gcp-migration-bridges-core", editable = "packages/core" },
+    { name = "google-cloud-pubsub", specifier = ">=2.23,<3" },
+]
+
+[[package]]
 name = "gcp-migration-bridges-azure-servicebus-queues"
 version = "0.1.0"
 source = { editable = "packages/azure-servicebus-queues" }
@@ -526,6 +542,7 @@ dependencies = [
     { name = "gcp-migration-bridges-azure-blob-storage" },
     { name = "gcp-migration-bridges-azure-cosmos-nosql" },
     { name = "gcp-migration-bridges-azure-eventgrid" },
+    { name = "gcp-migration-bridges-azure-eventhubs" },
     { name = "gcp-migration-bridges-azure-servicebus-queues" },
     { name = "gcp-migration-bridges-core" },
     { name = "gcp-migration-bridges-secrets-config-kms" },
@@ -546,6 +563,7 @@ requires-dist = [
     { name = "gcp-migration-bridges-azure-blob-storage", editable = "packages/azure-blob-storage" },
     { name = "gcp-migration-bridges-azure-cosmos-nosql", editable = "packages/azure-cosmos-nosql" },
     { name = "gcp-migration-bridges-azure-eventgrid", editable = "packages/azure-eventgrid" },
+    { name = "gcp-migration-bridges-azure-eventhubs", editable = "packages/azure-eventhubs" },
     { name = "gcp-migration-bridges-azure-servicebus-queues", editable = "packages/azure-servicebus-queues" },
     { name = "gcp-migration-bridges-core", editable = "packages/core" },
     { name = "gcp-migration-bridges-secrets-config-kms", editable = "packages/secrets-config-kms" },
