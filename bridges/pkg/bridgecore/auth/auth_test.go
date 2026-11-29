@@ -1848,3 +1848,60 @@ func TestCosmosAADAuthorizationFederated(t *testing.T) {
 		}
 	}
 }
+
+func TestAzureOpenAIAPIKeyAndBedrockAuthErrors(t *testing.T) {
+	secrets := auth.NewStaticSecretProvider(&auth.HMACKeyRecord{
+		KeyID:                "api-key",
+		Secret:               []byte("aoai-test-key-123"),
+		TargetServiceAccount: "aoai-sa@proj.iam.gserviceaccount.com",
+		Cloud:                auth.CloudAzure,
+		PrincipalLabel:       "aoai-client",
+	})
+	defer secrets.Close()
+
+	a, err := auth.NewAuthenticator(auth.AuthenticatorConfig{
+		Mode:           auth.AuthModeVerifiedHMACMapping,
+		SecretProvider: secrets,
+	})
+	if err != nil {
+		t.Fatalf("NewAuthenticator: %v", err)
+	}
+
+	reqOK := httptest.NewRequest(http.MethodPost, "http://localhost/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21", nil)
+	reqOK.Header.Set("api-key", "aoai-test-key-123")
+	p, _, err := a.Authenticate(context.Background(), reqOK)
+	if err != nil {
+		t.Fatalf("Authenticate valid api-key err = %v", err)
+	}
+	if !p.ActorVerified || p.AuthMethod != auth.AuthMethodAPIKey || p.GCPPrincipal != "aoai-sa@proj.iam.gserviceaccount.com" {
+		t.Fatalf("unexpected api-key principal: %+v", p)
+	}
+
+	reqBad := httptest.NewRequest(http.MethodPost, "http://localhost/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21", nil)
+	reqBad.Header.Set("api-key", "wrong-key")
+	if _, _, err := a.Authenticate(context.Background(), reqBad); !errors.Is(err, auth.ErrInvalidSharedKey) {
+		t.Fatalf("invalid api-key err = %v, want ErrInvalidSharedKey", err)
+	}
+
+	// WriteAuthError for Azure OpenAI MUST emit JSON (NOT Blob Storage XML).
+	clsAOAI, _ := protocol.Classify(reqBad)
+	rrAOAI := httptest.NewRecorder()
+	if err := auth.WriteAuthError(rrAOAI, reqBad, clsAOAI, auth.ErrInvalidSharedKey); err != nil {
+		t.Fatalf("WriteAuthError(AOAI): %v", err)
+	}
+	if rrAOAI.Code != http.StatusUnauthorized || !strings.Contains(rrAOAI.Header().Get("Content-Type"), "application/json") {
+		t.Fatalf("AOAI auth error status=%d ct=%q body=%s", rrAOAI.Code, rrAOAI.Header().Get("Content-Type"), rrAOAI.Body.String())
+	}
+
+	// WriteAuthError for Bedrock Bearer JWT failure MUST emit AWS JSON 401 (NOT S3 XML).
+	reqBR := httptest.NewRequest(http.MethodPost, "http://localhost/model/anthropic.claude-sonnet-4/converse", nil)
+	reqBR.Header.Set("Authorization", "Bearer bad.jwt.token")
+	clsBR, _ := protocol.Classify(reqBR)
+	rrBR := httptest.NewRecorder()
+	if err := auth.WriteAuthError(rrBR, reqBR, clsBR, auth.ErrInvalidIdentityToken); err != nil {
+		t.Fatalf("WriteAuthError(Bedrock): %v", err)
+	}
+	if rrBR.Code != http.StatusUnauthorized || !strings.Contains(rrBR.Header().Get("Content-Type"), "x-amz-json") {
+		t.Fatalf("Bedrock auth error status=%d ct=%q body=%s", rrBR.Code, rrBR.Header().Get("Content-Type"), rrBR.Body.String())
+	}
+}

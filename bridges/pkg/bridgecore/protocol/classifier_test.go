@@ -640,3 +640,86 @@ func TestDetectAzureSurfaceBlobExclusionGuardOnEventGridPaths(t *testing.T) {
 		t.Fatalf("Classify(egReq) = (%s, %q), want (azure_rest, eventgrid)", gotEG.Protocol, gotEG.AzureSurface)
 	}
 }
+
+func TestClassifyBedrockAndAzureOpenAI(t *testing.T) {
+	// 1. Bedrock SigV4 Converse MUST classify as bedrock JSON, NEVER S3 REST-XML (even with x-amz-content-sha256).
+	brSigV4 := httptest.NewRequest(http.MethodPost, "http://localhost/model/us.anthropic.claude-sonnet-4/converse", strings.NewReader(`{"messages":[]}`))
+	brSigV4.Header.Set("Content-Type", "application/json")
+	brSigV4.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=ASIA123/20261129/us-east-1/bedrock/aws4_request, SignedHeaders=host;x-amz-date, Signature=deadbeef")
+	brSigV4.Header.Set("X-Amz-Content-Sha256", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+	got, err := Classify(brSigV4)
+	if err != nil {
+		t.Fatalf("Classify(brSigV4) err = %v", err)
+	}
+	if got.Protocol != ProtocolAWSJSONGeneric || got.Service != "bedrock" || got.Operation != "Converse" || got.ExpectsEventStream {
+		t.Fatalf("Classify(brSigV4) = %+v, want (aws_json_generic, bedrock, Converse, stream=false)", got)
+	}
+
+	// 2. Bedrock ConverseStream with Bearer JWT + Accept EventStream -> bedrock + ExpectsEventStream=true.
+	brStream := httptest.NewRequest(http.MethodPost, "http://localhost/model/anthropic.claude-sonnet-4-20250514-v1%3A0/converse-stream", strings.NewReader(`{}`))
+	brStream.Header.Set("Content-Type", "application/json")
+	brStream.Header.Set("Accept", ContentTypeEventStream)
+	brStream.Header.Set("Authorization", "Bearer tok")
+	gotStream, err := Classify(brStream)
+	if err != nil {
+		t.Fatalf("Classify(brStream) err = %v", err)
+	}
+	if gotStream.Protocol != ProtocolAWSJSONGeneric || gotStream.Service != "bedrock" || gotStream.Operation != "ConverseStream" || !gotStream.ExpectsEventStream {
+		t.Fatalf("Classify(brStream) = %+v, want (aws_json_generic, bedrock, ConverseStream, stream=true)", gotStream)
+	}
+
+	// 3. Bedrock ApplyGuardrail -> bedrock ApplyGuardrail.
+	brGuard := httptest.NewRequest(http.MethodPost, "http://localhost/guardrail/e2e-armor/version/DRAFT/apply", strings.NewReader(`{}`))
+	brGuard.Header.Set("Content-Type", "application/json")
+	gotGuard, err := Classify(brGuard)
+	if err != nil {
+		t.Fatalf("Classify(brGuard) err = %v", err)
+	}
+	if gotGuard.Protocol != ProtocolAWSJSONGeneric || gotGuard.Service != "bedrock" || gotGuard.Operation != "ApplyGuardrail" {
+		t.Fatalf("Classify(brGuard) = %+v, want (aws_json_generic, bedrock, ApplyGuardrail)", gotGuard)
+	}
+
+	// 4. S3 request targeting a bucket named "model" with /s3/aws4_request MUST still classify as S3!
+	s3ModelBucket := httptest.NewRequest(http.MethodPut, "http://localhost/model/foo/invoke", strings.NewReader("data"))
+	s3ModelBucket.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=AKIA123/20261129/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=abc")
+	gotS3, err := Classify(s3ModelBucket)
+	if err != nil {
+		t.Fatalf("Classify(s3ModelBucket) err = %v", err)
+	}
+	if gotS3.Protocol != ProtocolAWSS3RESTXML || gotS3.Service != "s3" {
+		t.Fatalf("Classify(s3ModelBucket) = %+v, want S3", gotS3)
+	}
+
+	// 5. Azure OpenAI /openai/deployments/...?api-version=... MUST classify as surface "openai" (NOT "blob").
+	aoaiReq := httptest.NewRequest(http.MethodPost, "http://localhost/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21", strings.NewReader(`{}`))
+	aoaiReq.Header.Set("Content-Type", "application/json")
+	gotAOAI, err := Classify(aoaiReq)
+	if err != nil {
+		t.Fatalf("Classify(aoaiReq) err = %v", err)
+	}
+	if gotAOAI.Protocol != ProtocolAzureREST || gotAOAI.AzureSurface != "openai" || gotAOAI.Service != "azure-openai" {
+		t.Fatalf("Classify(aoaiReq) = %+v, want (azure_rest, azure-openai, openai)", gotAOAI)
+	}
+
+	// 6. Azure OpenAI with api-key header and no ?api-version= MUST also classify as azure-openai.
+	aoaiKeyReq := httptest.NewRequest(http.MethodPost, "http://localhost/openai/deployments/gpt-4o/embeddings", strings.NewReader(`{}`))
+	aoaiKeyReq.Header.Set("api-key", "secret-key")
+	gotAOAIKey, err := Classify(aoaiKeyReq)
+	if err != nil {
+		t.Fatalf("Classify(aoaiKeyReq) err = %v", err)
+	}
+	if gotAOAIKey.Protocol != ProtocolAzureREST || gotAOAIKey.AzureSurface != "openai" || gotAOAIKey.Service != "azure-openai" {
+		t.Fatalf("Classify(aoaiKeyReq) = %+v, want (azure_rest, azure-openai, openai)", gotAOAIKey)
+	}
+
+	// 7. S3 PUT targeting a bucket named "openai" with /s3/aws4_request MUST classify as S3, not azure-openai.
+	s3OpenAIBucket := httptest.NewRequest(http.MethodPut, "http://localhost/openai/obj", strings.NewReader("data"))
+	s3OpenAIBucket.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=AKIA123/20261129/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=abc")
+	gotS3OpenAI, err := Classify(s3OpenAIBucket)
+	if err != nil {
+		t.Fatalf("Classify(s3OpenAIBucket) err = %v", err)
+	}
+	if gotS3OpenAI.Protocol != ProtocolAWSS3RESTXML || gotS3OpenAI.Service != "s3" {
+		t.Fatalf("Classify(s3OpenAIBucket) = %+v, want (aws_s3_rest_xml, s3)", gotS3OpenAI)
+	}
+}

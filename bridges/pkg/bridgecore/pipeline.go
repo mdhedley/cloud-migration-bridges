@@ -251,7 +251,8 @@ func hasCloudProtocolHeaders(r *http.Request) bool {
 		r.Header.Get("X-Ms-Version") != "" ||
 		r.Header.Get("X-Ms-Date") != "" ||
 		r.Header.Get("Aeg-Sas-Key") != "" ||
-		r.Header.Get("Aeg-Sas-Token") != "" {
+		r.Header.Get("Aeg-Sas-Token") != "" ||
+		r.Header.Get("Api-Key") != "" {
 		return true
 	}
 	for _, v := range r.Header.Values(auth.HeaderBridgeActorToken) {
