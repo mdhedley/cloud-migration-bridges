@@ -743,23 +743,21 @@ func WriteWireError(w http.ResponseWriter, r *http.Request, cls protocol.Classif
 		de := errmap.NormalizeDomainError(err)
 		status := de.HTTPStatus
 		code := de.Code
-		if cls.Service == "dynamodb" || cls.Service == "dynamodbstreams" {
-			mapped := errmap.FormatAWSJSON(de, errmap.AWSJSONOptions{
-				Service: errmap.AWSJSONDynamoDB,
-			})
+		awsSvc := awsJSONServiceFromName(cls.Service)
+		if awsSvc != errmap.AWSJSONGeneric {
+			mappedStatus, mappedCode := errmap.AWSJSONErrorMapping(awsSvc, de.Kind)
 			if status == 0 {
-				status = mapped.StatusCode
+				status = mappedStatus
+			}
+			if code == "" {
+				code = mappedCode
 			}
 		}
 		if status == 0 {
 			status = http.StatusBadRequest
 		}
 		if code == "" {
-			if cls.Service == "dynamodb" || cls.Service == "dynamodbstreams" {
-				code = errmap.DynamoDBErrorCode(de.Kind)
-			} else {
-				code = string(de.Kind)
-			}
+			code = string(de.Kind)
 		}
 		mode := protocol.CBORModeSmithyRPCv2
 		if cls.Protocol == protocol.ProtocolAWSCBOR11 {

@@ -191,6 +191,12 @@ func DynamoDBErrorCode(kind ErrorKind) string {
 	return mapAWSJSONServiceError(AWSJSONDynamoDB, kind).code
 }
 
+// AWSJSONErrorMapping returns the canonical HTTP status and wire error code for (svc, kind).
+func AWSJSONErrorMapping(svc AWSJSONService, kind ErrorKind) (int, string) {
+	m := mapAWSJSONServiceError(svc, kind)
+	return m.status, m.code
+}
+
 func mapAWSJSONServiceError(svc AWSJSONService, kind ErrorKind) awsJSONMapping {
 	switch svc {
 	case AWSJSONDynamoDB:

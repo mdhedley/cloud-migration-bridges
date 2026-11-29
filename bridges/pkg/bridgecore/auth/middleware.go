@@ -559,8 +559,16 @@ func WriteAuthError(w http.ResponseWriter, r *http.Request, cls protocol.Classif
 		if de.HTTPStatus == http.StatusForbidden || de.HTTPStatus == 0 {
 			de.HTTPStatus = http.StatusBadRequest
 		}
-		if (cls.Service == "dynamodb" || cls.Service == "dynamodbstreams") && de.Code == "SignatureDoesNotMatch" {
+		isDDB := cls.Service == "dynamodb" || cls.Service == "dynamodbstreams"
+		isKinesis := cls.Service == "kinesis"
+		if (isDDB || isKinesis) && de.Code == "SignatureDoesNotMatch" {
 			de.Code = "InvalidSignatureException"
+		}
+		if isKinesis && de.Code == "AccessDenied" {
+			de.Code = "AccessDeniedException"
+		}
+		if isKinesis && de.Code == "ExpiredToken" {
+			de.Code = "ExpiredTokenException"
 		}
 		return errmap.WriteAWSJSON(w, de, errmap.AWSJSONOptions{
 			Service:   awsJSONServiceFor(cls.Service),
@@ -573,12 +581,24 @@ func WriteAuthError(w http.ResponseWriter, r *http.Request, cls protocol.Classif
 			de.HTTPStatus = http.StatusBadRequest
 		}
 		isDDB := cls.Service == "dynamodb" || cls.Service == "dynamodbstreams"
-		if isDDB && de.Code == "SignatureDoesNotMatch" {
+		isKinesis := cls.Service == "kinesis"
+		if (isDDB || isKinesis) && de.Code == "SignatureDoesNotMatch" {
 			de.Code = "InvalidSignatureException"
+		}
+		if isKinesis && de.Code == "AccessDenied" {
+			de.Code = "AccessDeniedException"
+		}
+		if isKinesis && de.Code == "ExpiredToken" {
+			de.Code = "ExpiredTokenException"
 		}
 		code := de.Code
 		if code == "" {
-			code = string(de.Kind)
+			if svc := awsJSONServiceFor(cls.Service); svc != errmap.AWSJSONGeneric {
+				_, code = errmap.AWSJSONErrorMapping(svc, de.Kind)
+			}
+			if code == "" {
+				code = string(de.Kind)
+			}
 		}
 		mode := protocol.CBORModeSmithyRPCv2
 		if cls.Protocol == protocol.ProtocolAWSCBOR11 {
