@@ -13,21 +13,27 @@ For full engineering workstreams, staffing breakdown, and milestone exit criteri
 
 ---
 
-## Upcoming Implementation Waves
+## Implementation Waves & Pre-`v1.0.0` Certification Milestones
 
-| Wave | Target Release | Scope |
-|---|---|---|
-| **Wave 0** | `v0.1.0` | Shared Go `bridgecore` (JSON/CBOR/XML/REST/AMQP router, `cpguard`, OpenTelemetry), 5-language SDK workspace build pipelines, Terraform sidecar/internal templates, GCP Emulator CI harness, and `bridge-compass scan` CLI MVP. |
-| **Wave 1** | `v0.2.0` (Alpha) | **NoSQL & Queues Flagships:** `01-aws-dynamodb`, `02-azure-cosmos-nosql`, `03-aws-sqs-sns`, `04-azure-servicebus-queues` (Go bridges + Python/TS/Java/C#/Go Stage 2 SDKs + Terraform). |
-| **Wave 2** | `v0.5.0` (Beta) | **Storage, Secrets & KMS:** `09-azure-blob-storage`, `10-aws-s3-advanced`, `11-secrets-config-kms` (including streaming zero-copy compose trees & LRU+TTL secret caching). |
-| **Wave 3** | `v0.9.0` (RC) | **Event Buses, Streaming & Serverless Shims:** `05-aws-eventbridge`, `06-azure-eventgrid`, `07-aws-kinesis`, `08-azure-eventhubs`, `12-serverless-runtime-shims`. |
-| **Wave 4** | `v1.0.0` (GA) | Scale benchmark certification (`<1.2ms` p99 sidecar overhead), SLSA L3 + `cosign` supply-chain signing, interactive compatibility portal, **Platform Drift & Production Resilience GA gates**, and **Tier-2 Bridges** (`genai-bedrock-aoai`, `workflows-stepfunctions`, `identity-cognito-entra`). |
+| Wave / Milestone | Target Release | Status | Scope |
+|---|---|---|---|
+| **Wave 0 (`M1`)** | `v0.1.0` | **Complete** (`PRs #4, #6, #8, #10–#12`) | Shared Go `bridgecore` (JSON/CBOR/XML/REST/AMQP router, `cpguard`, OpenTelemetry), 5-language SDK workspace build pipelines, Terraform sidecar/internal templates, GCP Emulator + `mockgcp` CI harness, and `bridge-compass` CLI MVP (`F01`–`F12`). |
+| **Wave 1 (`M2`)** | `v0.2.0` (Alpha) | **Complete** (`PRs #13–#16`) | **NoSQL & Queues Flagships:** `01-aws-dynamodb`, `02-azure-cosmos-nosql`, `03-aws-sqs-sns`, `04-azure-servicebus-queues` (Go bridges + Python/TS/Java/C#/Go Stage 2 SDKs + Terraform, `F13`–`F16`). |
+| **Wave 2 (`M3`)** | `v0.5.0` (Beta) | **Complete** (`PR #21`) | **Storage, Secrets & KMS:** `09-azure-blob-storage`, `10-aws-s3-advanced`, `11-secrets-config-kms` (including streaming zero-copy compose trees & LRU+TTL secret caching, `F17`–`F19`). |
+| **Wave 3 (`M4`)** | `v0.9.0` (RC) | **Complete** (`PRs #22–#24, #26, #27`) | **Event Buses, Streaming & Serverless Shims:** `05-aws-eventbridge`, `06-azure-eventgrid`, `07-aws-kinesis`, `08-azure-eventhubs`, `12-serverless-runtime-shims` (`F20`–`F24`). |
+| **Wave 4 (`M5`)** | Core GA Build | **Complete** (`PRs #28–#33, #35`) | Scale benchmark certification (`<1.2ms` p99 sidecar overhead), SLSA L3 + `cosign` supply-chain container & release CI, interactive compatibility portal & multi-cloud playbooks, and all 3 **Tier-2 Bridges** (`genai-bedrock-aoai`, `workflows-stepfunctions` + `bridge-asl-transpiler`, `identity-cognito-entra`, `F25`–`F28`). |
+| **`M6` (`F30`)** | Pre-`v1.0.0` Gate | **Phase 1 Done** (`PR #34`) · **Phase 2 In Progress** | **Phase 1 (Done):** `328/328` opaque-box E2E certification (Tiers 1–4 local emulators). **Phase 2 (In Progress):** Tier 5 white-box adversarial security, protocol, and concurrency hardening loop until zero open gaps. |
+| **`M7` (`F31`–`F37`)** | **Mandatory Pre-`v1.0.0` Gate** | **Not Started** | **Platform Drift, Production Resilience & Query Conformance:** Azure/Tier-2 spec lock, weekly unpinned polyglot canary, Stage 2 `tools/sdkgen` + Category 0 policy, strict semantic guards + ORM suite, passive observe/replay, drain/`X-Bridge-Error-Origin`/`doctor`, and `>= 1,500`-vector 4-way differential query corpus. |
+| **`M8` (`F38`–`F43`)** | **Mandatory Pre-`v1.0.0` Gate** | **Not Started** | **Adversarial Battle-Testing & Chaos Gauntlets:** SigV4/Azurite crypto differential fuzzing, Mini-Jepsen linearizability & lease nemesis chaos, S3/Azurite/`rclone`/`terraform` state-locking gauntlet, binary framing & zero-leak TCP `RST` torture, `BILINGUAL_NATIVE` ping-pong fuzzer, and ASL/Lambda event corpus. |
+| **`M9` (`F44`)** | **Mandatory Pre-`v1.0.0` Gate** | **Not Started** | **Live-GCP Layer 3 Full E2E Cohort Certification:** Implement `conformance/cohort/{terraform,runner}/`, wire real `Makefile` `cohort-*` targets, fix `.github/workflows/weekly-layer3-train.yml`, and pass **>= 1 full 100% green Layer 3 Live-GCP cohort + live E2E Tier 3/4 run** (`cohort_filter=all` in `gcp-migration-bridges-ci`) before tagging `v1.0.0`. |
+
+> **Release Policy:** Tagging `v1.0.0` GA (and triggering [`.github/workflows/release.yml`](.github/workflows/release.yml)) is strictly blocked until **`M6`–`M9` are all 100% complete and verified green on `main`**.
 
 ---
 
-## Cross-Wave Track: Platform Drift, Production Resilience & Adversarial Battle-Testing (`F31`–`F43`)
+## Cross-Wave Track: Platform Drift, Production Resilience, Battle-Testing & Live-GCP Certification (`F31`–`F44`)
 
-Authoritative engineering specifications, CLI/env contracts, wire schemas, error taxonomies, differential query oracles, and chaos/fuzzing invariants live in **[`docs/architecture/08-platform-drift-and-production-resilience.md`](docs/architecture/08-platform-drift-and-production-resilience.md)**, **[`docs/architecture/09-adversarial-battle-testing-and-chaos-gauntlets.md`](docs/architecture/09-adversarial-battle-testing-and-chaos-gauntlets.md)**, and **[`docs/plan/execution-and-oss-launch-plan.md` (§3–§4)](docs/plan/execution-and-oss-launch-plan.md)**.
+Authoritative engineering specifications, CLI/env contracts, wire schemas, error taxonomies, differential query oracles, chaos/fuzzing invariants, and live-GCP cohort certification gates live in **[`docs/architecture/08-platform-drift-and-production-resilience.md`](docs/architecture/08-platform-drift-and-production-resilience.md)**, **[`docs/architecture/09-adversarial-battle-testing-and-chaos-gauntlets.md`](docs/architecture/09-adversarial-battle-testing-and-chaos-gauntlets.md)**, **[`docs/architecture/07-testing-strategy-and-cost-governance.md`](docs/architecture/07-testing-strategy-and-cost-governance.md) (§7)**, and **[`docs/plan/execution-and-oss-launch-plan.md`](docs/plan/execution-and-oss-launch-plan.md) (§3–§5)**.
 
 | Feature ID | Target Wave | Subsystem & Repository Paths | Concrete Engineering Deliverables & Verification Gate |
 |---|---|---|---|
@@ -44,3 +50,4 @@ Authoritative engineering specifications, CLI/env contracts, wire schemas, error
 | **`F41`** | **Wave 3–4** | **Binary Framing & Aborted-Stream Leak Gauntlet**<br>`bridges/pkg/bridgecore/{protocol/torture_fuzz_test.go,leak_torture_test.go}`<br>`bridges/internal/servicebus/amqp/torture_test.go` | `make test-protocol-torture`: CBOR OOM-bomb guards, EventStream CRC tamper checks, `1..7`-byte split `aws-chunked` & WS-AMQP frames, mid-stream `/$cbs` refresh, and 200 mid-upload TCP `RST` disconnects asserting `0` leaked goroutines (`goleak`) and `< 16 MiB` heap delta. |
 | **`F42`** | **Wave 3–4** | **Stateful `BILINGUAL_NATIVE` Ping-Pong Fuzzer**<br>`conformance/bilingual-fuzz/` | `make test-bilingual-fuzz`: 50-step stateful PRNG sequences interleaving Stage 3 direct native GCP SDK writes/patches with Stage 1/2 partial updates across Firestore, Spanner, GCS & Pub/Sub—proving zero clobbering of Stage-3-only fields and cross-stage `_etag` integrity. |
 | **`F43`** | **Wave 3–4** | **ASL State-Machine & Event-Envelope Corpus**<br>`conformance/asl-and-events/{events,asl}/` | `make test-asl-events`: `aws-powertools` (`MIT-0`) & `aws-lambda-go` (`Apache-2.0`) trigger deserialization across all 5 languages + `aws-stepfunctions-examples` `.asl.json` `Choice`/`Retry`/`Map`/`States.*` conformance for `bridge-asl-transpiler`. |
+| **`F44`** | **Pre-`v1.0.0` (`M9`)** | **Live-GCP Layer 3 Full E2E Cohort Certification**<br>`conformance/cohort/{terraform,runner}/`<br>`Makefile` · `.github/workflows/weekly-layer3-train.yml` | Implement ephemeral live-GCP Terraform micro-stack (`100`-PU Spanner, Firestore, Pub/Sub, GCS, KMS, Cloud Run Distroless + `kind` sidecars) & 3-gate runner (`cohort-up`/`cohort-verify`/`cohort-destroy`); fix `weekly-layer3-train.yml` teardown `env:`, numeric `EXPIRES_EPOCH`, and toolchains; pass **>= 1 full 100% green Layer 3 Live-GCP cohort + live E2E Tier 3/4 run** (`cohort_filter=all` in `gcp-migration-bridges-ci`) with Stage 3 readback, Cloud Audit Logs & zero-orphan teardown before tagging `v1.0.0`. |

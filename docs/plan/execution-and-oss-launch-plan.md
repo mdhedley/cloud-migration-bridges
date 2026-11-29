@@ -76,7 +76,9 @@ flowchart LR
 
 ---
 
-### Wave 4: Hardening, Scale Benchmarks, Security Audit & Open-Source v1.0 Launch (Weeks 18–20)
+### Wave 4: Core GA Bridges, Scale Benchmarks, Security Audit & Portal Assets (`M5`, Weeks 18–20)
+
+> **Release-Gate Rule:** Wave 4 (`M5`, `F25`–`F28`) delivers the GA binaries, containers, documentation, and Tier-2 bridges (**merged in PRs #28–#33 and #35**), while **declaring and tagging `v1.0.0` is strictly gated on completing Milestones `M6`, `M7`, `M8`, and `M9`** in §5 below.
 
 - **Performance & Chaos Certification:** Publish reproducible `k6`/`ghz` load-test reports in `docs/benchmarks/` verifying `<1.2ms` p99 sidecar translation overhead and graceful `429`/`SlowDown` backpressure under simulated GCP quota exhaustion.
 - **Supply-Chain & Security Hardening:**
@@ -95,7 +97,7 @@ flowchart LR
   - **Sub-Wave `M5.4c` — Bridge `T2-03` (`identity-cognito-entra` `:8094`, [Spec](../specs/tier-2/03-identity-cognito-entra.md), [Manifest](../../manifests/identity-cognito-entra.manifest.json)):**
     - `bridges/cmd/identity-cognito-entra` + `bridges/internal/identity/`: `AWSCognitoIdentityProviderService.*` (`InitiateAuth`, `RespondToAuthChallenge`, `SignUp`, `ForgotPassword`, RS256-verified `GetUser`, `GlobalSignOut`, `AdminGetUser`, `AdminCreateUser`, group ops; `400 NotAuthorizedException` on invalid credentials or forged `AccessToken`), Cognito & Entra B2C OIDC discovery (`/.well-known/openid-configuration`, `/{poolId}/...`, `/{tenant}/{policy}/v2.0/...`), `/jwks.json`, `/oauth2/{token,userInfo}` (`401` on forged Bearer JWT), and `/_blocking/beforeSignIn` enforcing Identity Platform's `<= 1,000`-byte `customClaims` ceiling (`claims_overflow = true`), plus 5-language Stage 2 SDKs and `//terraform/modules/identity-cognito-entra`.
 
-**Wave 4 Exit Criteria:** Passes all 40 Wave 4 opaque-box E2E tests (`E2E-T1-F25..F28` & `E2E-T2-F25..F28`) plus full-stack scenarios `E2E-T4-11` (GenAI RAG + Model Armor), `E2E-T4-12` (Workflow Saga + `SendTaskSuccess`), `E2E-T4-13` (Multi-Tenant SaaS Identity + `claims_overflow`), and `E2E-T4-14` (3-Stage Evolution & SLSA Supply Chain).
+**Wave 4 (`M5`) Exit Criteria:** Passes all 40 Wave 4 opaque-box E2E tests (`E2E-T1-F25..F28` & `E2E-T2-F25..F28`) plus full-stack scenarios `E2E-T4-11` (GenAI RAG + Model Armor), `E2E-T4-12` (Workflow Saga + `SendTaskSuccess`), `E2E-T4-13` (Multi-Tenant SaaS Identity + `claims_overflow`), and `E2E-T4-14` (3-Stage Evolution & SLSA Supply Chain). (`v1.0.0` tag cutover remains blocked until `M6`–`M9` pass.)
 
 ---
 
@@ -221,7 +223,22 @@ Full mathematical invariants, fuzzing harnesses, upstream `Apache-2.0`/`MIT` tes
 
 ---
 
-## 5. Open-Source Launch & Ecosystem Strategy
+## 5. Mandatory Pre-`v1.0.0` Certification Milestones (`M6`–`M9`)
+
+Declaring and tagging **`v1.0.0` GA** (which triggers [`.github/workflows/release.yml`](../../.github/workflows/release.yml) for multi-arch Distroless OCI publishing, SLSA L3 provenance, `cosign` signatures, and SPDX-JSON SBOMs) is **strictly gated** on completing every conformance, hardening, battle-testing, and live-GCP verification milestone below on `main`:
+
+| Milestone | Scope | Authoritative Spec / Harness | Current Status & Exit Gate |
+|---|---|---|---|
+| **`M6` (`F30`)** | **Opaque-Box 328/328 E2E + Tier 5 Adversarial Hardening** | [`conformance/e2e/run_e2e.py`](../../conformance/e2e/run_e2e.py) | **Phase 1 DONE** (`328/328` Tiers 1–4 in PR #34). **Phase 2 IN PROGRESS:** Tier 5 white-box adversarial security, protocol, and concurrency hardening loop until zero open gaps. |
+| **`M7` (`F31`–`F37`)** | **Platform Drift, Production Resilience & Differential Query Conformance** | [`docs/architecture/08-platform-drift-and-production-resilience.md`](../architecture/08-platform-drift-and-production-resilience.md) (§3 Workstreams `3.1`–`3.7`) | **NOT STARTED (Mandatory Gate):** Multi-cloud spec lock + live probes (`F31`), weekly polyglot `@latest` canary (`F32`), Stage 2 `tools/sdkgen` + Category 0 policy (`F33`), strict semantic guards + ORM suite `make test-frameworks` (`F34`), passive observe/sanitized replay (`F35`), drain/`X-Bridge-Error-Origin`/`doctor` (`F36`), and `>= 1,500`-vector 4-way differential query conformance `make test-queries` (`F37`). |
+| **`M8` (`F38`–`F43`)** | **Adversarial Battle-Testing & Concurrency Chaos Gauntlets** | [`docs/architecture/09-adversarial-battle-testing-and-chaos-gauntlets.md`](../architecture/09-adversarial-battle-testing-and-chaos-gauntlets.md) (§4 Workstreams `4.1`–`4.6`) | **NOT STARTED (Mandatory Gate):** Official SigV4/Azurite crypto differential fuzzing `make test-crypto-fuzz` (`F38`), Mini-Jepsen linearizability & lease nemesis `make test-chaos` (`F39`), S3/Azurite/`rclone`/`terraform` state-lock storage gauntlet `make test-storage-gauntlet` (`F40`), binary framing & zero-leak RST torture `make test-protocol-torture` (`F41`), Stage 1–3 `BILINGUAL_NATIVE` ping-pong fuzzer `make test-bilingual-fuzz` (`F42`), and ASL/Lambda event corpus `make test-asl-events` (`F43`). |
+| **`M9` (`F44`)** | **Live-GCP Layer 3 Full E2E Application Cohort Certification** | [`docs/architecture/07-testing-strategy-and-cost-governance.md`](../architecture/07-testing-strategy-and-cost-governance.md) (§7) | **NOT STARTED (Mandatory Gate):** Replace placeholder `echo` stubs in [`Makefile`](../../Makefile) (`cohort-up`, `cohort-verify`, `cohort-destroy`), build `conformance/cohort/{terraform,runner}/`, fix [`.github/workflows/weekly-layer3-train.yml`](../../.github/workflows/weekly-layer3-train.yml) (teardown `env:`, numeric `EXPIRES_EPOCH`, runner toolchains, `workflow_dispatch` full-run tagging), and execute **at least one 100% green full Layer 3 live-GCP run** (`cohort_filter=all` in `gcp-migration-bridges-ci`) passing Gate A (Stage 1 cohort + live E2E Tier 3/4), Gate B (Stage 3 native readback), Gate C (Cloud Audit Logs), and verified clean teardown. |
+
+**Cutover Policy:** `git tag v1.0.0` is permitted **only after** `M6` (Phase 2), `M7`, `M8`, and `M9` are all merged and verified 100% green on `main`.
+
+---
+
+## 6. Open-Source Launch & Ecosystem Strategy
 
 | Dimension | Decision & Rationale |
 |---|---|
