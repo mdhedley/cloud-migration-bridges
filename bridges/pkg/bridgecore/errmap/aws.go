@@ -23,6 +23,7 @@ const (
 	AWSJSONSecretsManager AWSJSONService = "secretsmanager"
 	AWSJSONSSM            AWSJSONService = "ssm"
 	AWSJSONKMS            AWSJSONService = "kms"
+	AWSJSONStepFunctions  AWSJSONService = "states"
 	AWSJSONGeneric        AWSJSONService = "generic"
 )
 
@@ -86,6 +87,13 @@ func FormatAWSJSON(err error, opts AWSJSONOptions) WireResponse {
 	case AWSJSONKMS:
 		if version == "" {
 			version = "1.1"
+		}
+	case AWSJSONStepFunctions:
+		if version == "" {
+			version = "1.0"
+		}
+		if typePrefix == "" {
+			typePrefix = "com.amazonaws.swf.service.v2.model#"
 		}
 	default:
 		if version == "" {
@@ -349,6 +357,30 @@ func mapAWSJSONServiceError(svc AWSJSONService, kind ErrorKind) awsJSONMapping {
 			return awsJSONMapping{http.StatusBadRequest, "ExpiredTokenException", ""}
 		default:
 			return awsJSONMapping{http.StatusInternalServerError, "KMSInternalException", ""}
+		}
+
+	case AWSJSONStepFunctions:
+		switch kind {
+		case KindNotFound:
+			return awsJSONMapping{http.StatusBadRequest, "ExecutionDoesNotExist", ""}
+		case KindContainerNotFound:
+			return awsJSONMapping{http.StatusBadRequest, "StateMachineDoesNotExist", ""}
+		case KindAlreadyExists:
+			return awsJSONMapping{http.StatusBadRequest, "ExecutionAlreadyExists", ""}
+		case KindInvalidArgument, KindPayloadTooLarge:
+			return awsJSONMapping{http.StatusBadRequest, "InvalidExecutionInput", ""}
+		case KindLockLost:
+			return awsJSONMapping{http.StatusBadRequest, "TaskTimedOut", ""}
+		case KindThrottled:
+			return awsJSONMapping{http.StatusBadRequest, "ThrottlingException", ""}
+		case KindPermissionDenied:
+			return awsJSONMapping{http.StatusBadRequest, "AccessDeniedException", ""}
+		case KindUnauthenticated:
+			return awsJSONMapping{http.StatusBadRequest, "InvalidSignatureException", ""}
+		case KindExpiredToken:
+			return awsJSONMapping{http.StatusBadRequest, "ExpiredTokenException", ""}
+		default:
+			return awsJSONMapping{http.StatusInternalServerError, "InternalServerError", ""}
 		}
 
 	default:

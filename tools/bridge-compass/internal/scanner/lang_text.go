@@ -208,6 +208,23 @@ var sdkAndIaCRules = []patternRule{
 	{Pattern: "azurerm_cognitive_deployment", Target: targetGenAI},
 	{Pattern: "azurerm_ai_services", Target: targetGenAI},
 	{Pattern: "Microsoft.CognitiveServices/accounts", Target: targetGenAI},
+
+	// Tier-2 Workflows (AWS Step Functions & Azure Logic Apps / Durable Functions)
+	{Pattern: "@aws-sdk/client-sfn", Target: targetWorkflows},
+	{Pattern: "SFNClient", Target: targetWorkflows},
+	{Pattern: "software.amazon.awssdk.services.sfn", Target: targetWorkflows},
+	{Pattern: "SfnClient", Target: targetWorkflows},
+	{Pattern: "SfnAsyncClient", Target: targetWorkflows},
+	{Pattern: "Amazon.StepFunctions", Target: targetWorkflows},
+	{Pattern: "AmazonStepFunctionsClient", Target: targetWorkflows},
+	{Pattern: "Microsoft.DurableTask.Client", Target: targetWorkflows},
+	{Pattern: "DurableTaskClient", Target: targetWorkflows},
+	{Pattern: "aws-sdk-go-v2/service/sfn", Target: targetWorkflows},
+	{Pattern: "aws_sfn_state_machine", Target: targetWorkflows},
+	{Pattern: "aws_sfn_activity", Target: targetWorkflows},
+	{Pattern: "AWS::StepFunctions::", Target: targetWorkflows},
+	{Pattern: "azurerm_logic_app_", Target: targetWorkflows},
+	{Pattern: "Microsoft.Logic/workflows", Target: targetWorkflows},
 }
 
 var (
@@ -236,6 +253,8 @@ func botoServiceTarget(svc string) (serviceTarget, bool) {
 		return targetServerless, true
 	case "bedrock-runtime", "bedrock":
 		return targetGenAI, true
+	case "stepfunctions", "sfn":
+		return targetWorkflows, true
 	default:
 		return serviceTarget{}, false
 	}

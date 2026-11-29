@@ -576,13 +576,14 @@ func WriteAuthError(w http.ResponseWriter, r *http.Request, cls protocol.Classif
 		}
 		isDDB := cls.Service == "dynamodb" || cls.Service == "dynamodbstreams"
 		isKinesis := cls.Service == "kinesis"
-		if (isDDB || isKinesis) && de.Code == "SignatureDoesNotMatch" {
+		isStates := cls.Service == "states" || cls.Service == "awsstepfunctions" || cls.Service == "amazonstatesservice"
+		if (isDDB || isKinesis || isStates) && de.Code == "SignatureDoesNotMatch" {
 			de.Code = "InvalidSignatureException"
 		}
-		if isKinesis && de.Code == "AccessDenied" {
+		if (isKinesis || isStates) && de.Code == "AccessDenied" {
 			de.Code = "AccessDeniedException"
 		}
-		if isKinesis && de.Code == "ExpiredToken" {
+		if (isKinesis || isStates) && de.Code == "ExpiredToken" {
 			de.Code = "ExpiredTokenException"
 		}
 		return errmap.WriteAWSJSON(w, de, errmap.AWSJSONOptions{
@@ -597,13 +598,14 @@ func WriteAuthError(w http.ResponseWriter, r *http.Request, cls protocol.Classif
 		}
 		isDDB := cls.Service == "dynamodb" || cls.Service == "dynamodbstreams"
 		isKinesis := cls.Service == "kinesis"
-		if (isDDB || isKinesis) && de.Code == "SignatureDoesNotMatch" {
+		isStates := cls.Service == "states" || cls.Service == "awsstepfunctions" || cls.Service == "amazonstatesservice"
+		if (isDDB || isKinesis || isStates) && de.Code == "SignatureDoesNotMatch" {
 			de.Code = "InvalidSignatureException"
 		}
-		if isKinesis && de.Code == "AccessDenied" {
+		if (isKinesis || isStates) && de.Code == "AccessDenied" {
 			de.Code = "AccessDeniedException"
 		}
-		if isKinesis && de.Code == "ExpiredToken" {
+		if (isKinesis || isStates) && de.Code == "ExpiredToken" {
 			de.Code = "ExpiredTokenException"
 		}
 		code := de.Code
@@ -676,6 +678,8 @@ func awsJSONServiceFor(svc string) errmap.AWSJSONService {
 		return errmap.AWSJSONSSM
 	case "kms":
 		return errmap.AWSJSONKMS
+	case "states", "awsstepfunctions", "amazonstatesservice":
+		return errmap.AWSJSONStepFunctions
 	default:
 		return errmap.AWSJSONGeneric
 	}

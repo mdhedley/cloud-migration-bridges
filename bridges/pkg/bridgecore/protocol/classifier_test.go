@@ -723,3 +723,46 @@ func TestClassifyBedrockAndAzureOpenAI(t *testing.T) {
 		t.Fatalf("Classify(s3OpenAIBucket) = %+v, want (aws_s3_rest_xml, s3)", gotS3OpenAI)
 	}
 }
+
+func TestClassifyStepFunctionsAndAzureLogicApps(t *testing.T) {
+	// 1. Both AWSStepFunctions and AmazonStatesService classify as ProtocolAWSJSON10, Service "states".
+	for _, target := range []string{"AWSStepFunctions.StartExecution", "AmazonStatesService.DescribeExecution"} {
+		req := httptest.NewRequest(http.MethodPost, "http://localhost/", strings.NewReader(`{}`))
+		req.Header.Set("Content-Type", ContentTypeAWSJSON10)
+		req.Header.Set("X-Amz-Target", target)
+		got, err := Classify(req)
+		if err != nil {
+			t.Fatalf("Classify(%s) err = %v", target, err)
+		}
+		if got.Protocol != ProtocolAWSJSON10 || got.Service != "states" {
+			t.Fatalf("Classify(%s) = %+v, want (aws_json_1_0, states)", target, got)
+		}
+	}
+
+	// 2. Azure Logic Apps trigger & Durable Functions webhook classify as azure-logicapps (NOT blob).
+	for _, path := range []string{
+		"http://localhost/workflows/order-wf/triggers/manual/paths/invoke?api-version=2016-06-01",
+		"http://localhost/runtime/webhooks/durabletask/orchestrators/OrderSaga",
+	} {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
+		req.Header.Set("Content-Type", "application/json")
+		got, err := Classify(req)
+		if err != nil {
+			t.Fatalf("Classify(%s) err = %v", path, err)
+		}
+		if got.Protocol != ProtocolAzureREST || got.Service != "azure-logicapps" || got.AzureSurface != "logicapps" {
+			t.Fatalf("Classify(%s) = %+v, want (azure_rest, azure-logicapps, logicapps)", path, got)
+		}
+	}
+
+	// 3. S3 bucket named "workflows" with S3 SigV4 MUST still classify as S3.
+	s3Req := httptest.NewRequest(http.MethodPut, "http://localhost/workflows/order-wf/triggers/manual", strings.NewReader("data"))
+	s3Req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=AKIA123/20261129/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=abc")
+	gotS3, err := Classify(s3Req)
+	if err != nil {
+		t.Fatalf("Classify(s3Req) err = %v", err)
+	}
+	if gotS3.Protocol != ProtocolAWSS3RESTXML || gotS3.Service != "s3" {
+		t.Fatalf("Classify(s3Req) = %+v, want S3", gotS3)
+	}
+}

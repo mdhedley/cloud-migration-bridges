@@ -39,6 +39,8 @@ func goImportTarget(impPath string) (serviceTarget, bool) {
 		return targetSecretsKMS, true
 	case strings.Contains(impPath, "service/bedrockruntime"), strings.Contains(impPath, "ai/azopenai"), strings.Contains(impPath, "github.com/openai/openai-go"):
 		return targetGenAI, true
+	case strings.Contains(impPath, "service/sfn"):
+		return targetWorkflows, true
 	default:
 		return serviceTarget{}, false
 	}

@@ -23,6 +23,7 @@ members = [
     "gcp-migration-bridges-genai-bedrock-aoai",
     "gcp-migration-bridges-secrets-config-kms",
     "gcp-migration-bridges-serverless-runtime-shims",
+    "gcp-migration-bridges-workflows-stepfunctions",
     "gcp-migration-bridges-workspace",
 ]
 
@@ -590,6 +591,21 @@ dependencies = [
 requires-dist = [{ name = "gcp-migration-bridges-core", editable = "packages/core" }]
 
 [[package]]
+name = "gcp-migration-bridges-workflows-stepfunctions"
+version = "0.1.0"
+source = { editable = "packages/workflows-stepfunctions" }
+dependencies = [
+    { name = "gcp-migration-bridges-core" },
+    { name = "google-cloud-workflows" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "gcp-migration-bridges-core", editable = "packages/core" },
+    { name = "google-cloud-workflows", specifier = ">=1.14,<2" },
+]
+
+[[package]]
 name = "gcp-migration-bridges-workspace"
 version = "0.1.0"
 source = { virtual = "." }
@@ -608,6 +624,7 @@ dependencies = [
     { name = "gcp-migration-bridges-genai-bedrock-aoai" },
     { name = "gcp-migration-bridges-secrets-config-kms" },
     { name = "gcp-migration-bridges-serverless-runtime-shims" },
+    { name = "gcp-migration-bridges-workflows-stepfunctions" },
 ]
 
 [package.dev-dependencies]
@@ -631,6 +648,7 @@ requires-dist = [
     { name = "gcp-migration-bridges-genai-bedrock-aoai", editable = "packages/genai-bedrock-aoai" },
     { name = "gcp-migration-bridges-secrets-config-kms", editable = "packages/secrets-config-kms" },
     { name = "gcp-migration-bridges-serverless-runtime-shims", editable = "packages/serverless-runtime-shims" },
+    { name = "gcp-migration-bridges-workflows-stepfunctions", editable = "packages/workflows-stepfunctions" },
 ]
 
 [package.metadata.requires-dev]
@@ -792,6 +810,22 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/32/88/b90f3c94896ee5a8ae3eda9af98a6847c395eb15e9917fb43ffeb48a584e/google_cloud_storage-3.17.2.tar.gz", hash = "sha256:ef92d6520abd37c757a962f8702c72786ff833f8d5aa6ebeb528a0688189f64c", size = 17359031, upload-time = "2026-11-23T18:19:56.097Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/94/00/0fe4cb53eb14046ad9ea5462f683491a43128646b6d3656cb3f58e337a77/google_cloud_storage-3.17.2-py3-none-any.whl", hash = "sha256:5d5a1d0c9d6a4f96180a35a958bbfe81bf57ad2fab87e4ee9f78117b8d5f5f68", size = 346718, upload-time = "2026-11-23T18:19:54.215Z" },
+]
+
+[[package]]
+name = "google-cloud-workflows"
+version = "1.24.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "google-api-core", extra = ["grpc"] },
+    { name = "google-auth" },
+    { name = "grpcio" },
+    { name = "proto-plus" },
+    { name = "protobuf" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/4a/d8/e1d799e1ed5d42d25dcd52f1c1e30619ccef295481384d1a58266bcc7d2d/google_cloud_workflows-1.24.0.tar.gz", hash = "sha256:00fdd782402af20aa823d81aae03ddf894b1bb761c7d94cbb2a91059a06d8422", size = 224218, upload-time = "2026-10-01T18:18:53.059Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/62/8f/b20920f0c095b451914f37fcdbfbc75262018739cd8192837b43acbce04c/google_cloud_workflows-1.24.0-py3-none-any.whl", hash = "sha256:b5a13be5dd539a192e9e2fe48de18f5498fe65063b26532512d71daf23f363df", size = 210172, upload-time = "2026-10-01T18:13:10.408Z" },
 ]
 
 [[package]]

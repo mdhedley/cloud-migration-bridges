@@ -82,6 +82,7 @@ var (
 	targetSecretsKMS  = serviceTarget{BridgeID: "secrets-kms-serverless", BridgeSlug: "secrets-config-kms", TerraformModule: "//terraform/modules/secrets-config-kms", SubService: "SecretsKMS"}
 	targetServerless  = serviceTarget{BridgeID: "secrets-kms-serverless", BridgeSlug: "serverless-runtime-shims", TerraformModule: "//terraform/modules/serverless-runtime-shims", SubService: "Serverless"}
 	targetGenAI       = serviceTarget{BridgeID: "genai-bedrock-aoai", BridgeSlug: "genai-bedrock-aoai", TerraformModule: "//terraform/modules/genai-bedrock-aoai", SubService: "BedrockRuntime"}
+	targetWorkflows   = serviceTarget{BridgeID: "workflows-stepfunctions", BridgeSlug: "workflows-stepfunctions", TerraformModule: "//terraform/modules/workflows-stepfunctions", SubService: "StepFunctions"}
 	targetNativeMongo = serviceTarget{BridgeID: "native-gcp", BridgeSlug: "firestore-mongodb", SubService: "MongoDB"}
 )
 
@@ -139,6 +140,8 @@ func targetForManifestOp(bridgeID, subService string) serviceTarget {
 		return targetSecretsKMS
 	case "genai-bedrock-aoai":
 		return targetGenAI
+	case "workflows-stepfunctions":
+		return targetWorkflows
 	default:
 		return serviceTarget{BridgeID: bridgeID, BridgeSlug: bridgeID, TerraformModule: "//terraform/modules/" + bridgeID}
 	}
@@ -201,6 +204,14 @@ func (e *ruleEngine) classifyOperation(target serviceTarget, opName, lineText st
 		return VerdictWarnConfigOrScale, opName,
 			"Offline client-side presigned/SAS URLs encode 127.0.0.1 in localhost sidecar mode (STOR-LIM-01).",
 			"Use Stage 2 presignExternalUrl() or Stage 1 /_bridge/presign to mint direct GCS Signed URLs."
+	case "createactivity", "getactivitytask":
+		return VerdictWarnConfigOrScale, opName,
+			"Step Functions polling activities should be migrated to Cloud Workflows event callbacks.",
+			"Use .waitForTaskToken (events.create_callback_endpoint + events.await_callback) with SendTaskSuccess."
+	case "updatestatemachine", "deletestatemachine":
+		return VerdictWarnConfigOrScale, opName,
+			"DDL operation blocked when AUTO_PROVISION_DEV=false (dev_only).",
+			"Provision and manage workflow YAML via bridge-asl-transpiler and //terraform/modules/workflows-stepfunctions."
 	}
 
 	if strings.Contains(lowerLine, "connectionmode.direct") {
