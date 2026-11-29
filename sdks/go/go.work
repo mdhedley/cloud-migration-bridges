@@ -8,6 +8,7 @@ use (
 	./azblob
 	./azcosmos
 	./azeventgrid
+	./azeventhubs
 	./azservicebus
 	./core
 	./s3adv
