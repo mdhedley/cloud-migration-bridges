@@ -275,3 +275,45 @@ aoai = AzureOpenAI(azure_endpoint="https://example.openai.azure.com", api_versio
 		}
 	}
 }
+
+func TestScanTier2WorkflowsStepFunctions(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"flow.py": `import boto3
+sfn = boto3.client("stepfunctions")
+sfn.start_execution(stateMachineArn="arn:aws:states:us-east-1:123456789012:stateMachine:order-saga", input='{"orderId":"1"}')
+sfn.create_state_machine(name="order-saga", definition="{}", roleArn="arn:aws:iam::123456789012:role/r")
+`,
+		"flow.ts":   `import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn"; const c = new SFNClient({}); c.send(new StartExecutionCommand({ stateMachineArn: "arn:aws:states:us-east-1:123456789012:stateMachine:order" }));`,
+		"Flow.java": `import software.amazon.awssdk.services.sfn.SfnClient; class Flow { SfnClient c = SfnClient.create(); }`,
+		"Flow.cs":   `using Amazon.StepFunctions; using Microsoft.DurableTask.Client; class Flow { void Run(AmazonStepFunctionsClient sfn, DurableTaskClient dt) { _, _ = sfn, dt; } }`,
+		"flow.go":   "package main\nimport \"github.com/aws/aws-sdk-go-v2/service/sfn\"\nfunc f(c *sfn.Client) { _ = c }\n",
+		"flow.tf":   "resource \"aws_sfn_state_machine\" \"saga\" {}\nresource \"azurerm_logic_app_workflow\" \"la\" {}\n",
+		"cfn.yaml":  "Resources:\n  Saga:\n    Type: AWS::StepFunctions::StateMachine\n",
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+
+	res, err := scanner.Scan(dir, loadTestManifests(t))
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	if len(res.Bridges) != 1 || res.Bridges[0].BridgeSlug != "workflows-stepfunctions" {
+		t.Fatalf("expected single workflows-stepfunctions bridge summary, got %+v", res.Bridges)
+	}
+	if res.Summary.PassStage1 == 0 || res.Summary.WarnConfigOrScale == 0 {
+		t.Fatalf("expected both PASS_STAGE1 and WARN_CONFIG_OR_SCALE findings, got %+v", res.Summary)
+	}
+	seenFiles := map[string]bool{}
+	for _, f := range res.Findings {
+		seenFiles[f.File] = true
+	}
+	for name := range files {
+		if !seenFiles[name] {
+			t.Fatalf("expected finding in %s, got %+v", name, res.Findings)
+		}
+	}
+}

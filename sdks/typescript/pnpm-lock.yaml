@@ -140,6 +140,15 @@ importers:
         specifier: workspace:*
         version: link:../core
 
+  packages/workflows-stepfunctions:
+    dependencies:
+      '@gcp-migration-bridges/core':
+        specifier: workspace:*
+        version: link:../core
+      '@google-cloud/workflows':
+        specifier: ^6.0.0
+        version: 6.2.0
+
 packages:
 
   '@esbuild/aix-ppc64@0.28.2':
@@ -337,6 +346,10 @@ packages:
   '@google-cloud/storage@7.22.0':
     resolution: {integrity: sha512-W98gTQOAntEeEQ7/pZxSQXxfUO5CiQcXJRsxBpUa6UU25n8YN/VtogPBi0H+MAmUrn/6bY/sBhFansoWEsr2/g==}
     engines: {node: '>=18'}
+
+  '@google-cloud/workflows@6.2.0':
+    resolution: {integrity: sha512-171BfA/wiEB+FWRsSqrCbEKGZH4uiKC/28iPhNgvmnlmQomktKses62XodD/gxXX3dnvrTmQ1m+Bt8YxcGyM4A==}
+    engines: {node: '>=22'}
 
   '@google/genai@3.6.1':
     resolution: {integrity: sha512-DQIkZkl+VoZc+RUSaJ41vRuywjQDpP0t/oUf5/ddQhNW6JsPjVULW2EgHmuJ1mrr6ACtrmUdPlqtNXF1yfKySg==}
@@ -1441,6 +1454,12 @@ snapshots:
       teeny-request: 9.0.0
     transitivePeerDependencies:
       - encoding
+      - supports-color
+
+  '@google-cloud/workflows@6.2.0':
+    dependencies:
+      google-gax: 6.17.0
+    transitivePeerDependencies:
       - supports-color
 
   '@google/genai@3.6.1':

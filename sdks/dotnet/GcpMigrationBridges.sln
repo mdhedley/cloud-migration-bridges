@@ -63,6 +63,10 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GcpMigrationBridges.Genai.B
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GcpMigrationBridges.Genai.Bedrock.Aoai.Tests", "tests\GcpMigrationBridges.Genai.Bedrock.Aoai.Tests\GcpMigrationBridges.Genai.Bedrock.Aoai.Tests.csproj", "{E6B17D1C-FAC5-4263-AAB9-46B8F33931A1}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GcpMigrationBridges.Workflows.Stepfunctions", "src\GcpMigrationBridges.Workflows.Stepfunctions\GcpMigrationBridges.Workflows.Stepfunctions.csproj", "{95CFCDEE-9E07-4D42-BF39-79FA519790D2}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GcpMigrationBridges.Workflows.Stepfunctions.Tests", "tests\GcpMigrationBridges.Workflows.Stepfunctions.Tests\GcpMigrationBridges.Workflows.Stepfunctions.Tests.csproj", "{E4B40CD2-065B-40EF-995B-3FC8533C2256}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -181,6 +185,14 @@ Global
 		{E6B17D1C-FAC5-4263-AAB9-46B8F33931A1}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{E6B17D1C-FAC5-4263-AAB9-46B8F33931A1}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{E6B17D1C-FAC5-4263-AAB9-46B8F33931A1}.Release|Any CPU.Build.0 = Release|Any CPU
+		{95CFCDEE-9E07-4D42-BF39-79FA519790D2}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{95CFCDEE-9E07-4D42-BF39-79FA519790D2}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{95CFCDEE-9E07-4D42-BF39-79FA519790D2}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{95CFCDEE-9E07-4D42-BF39-79FA519790D2}.Release|Any CPU.Build.0 = Release|Any CPU
+		{E4B40CD2-065B-40EF-995B-3FC8533C2256}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{E4B40CD2-065B-40EF-995B-3FC8533C2256}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{E4B40CD2-065B-40EF-995B-3FC8533C2256}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{E4B40CD2-065B-40EF-995B-3FC8533C2256}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -212,5 +224,7 @@ Global
 		{5C0510AD-DD38-4DDE-9BB7-0A6D4B451301} = {362E0F57-1E11-4A1B-A3E4-01B74088CF5D}
 		{F06C553D-45E6-4E9A-886A-A9216B27DA0D} = {6E2F8B55-D7F3-46C9-8C14-46455A42DE23}
 		{E6B17D1C-FAC5-4263-AAB9-46B8F33931A1} = {362E0F57-1E11-4A1B-A3E4-01B74088CF5D}
+		{95CFCDEE-9E07-4D42-BF39-79FA519790D2} = {6E2F8B55-D7F3-46C9-8C14-46455A42DE23}
+		{E4B40CD2-065B-40EF-995B-3FC8533C2256} = {362E0F57-1E11-4A1B-A3E4-01B74088CF5D}
 	EndGlobalSection
 EndGlobal

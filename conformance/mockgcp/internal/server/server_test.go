@@ -585,4 +585,66 @@ func TestClassifyServicePrecedence(t *testing.T) {
 			t.Errorf("ClassifyService(%q) = %q, want %q", tc.path, got, tc.want)
 		}
 	}
+
+	// Additional Workflows resource CRUD classification & parameter-named-workflows collision safety.
+	wfCases := []struct {
+		path string
+		want string
+	}{
+		{"/v1/projects/p/locations/l/workflows", "workflows"},
+		{"/v1/projects/p/locations/l/workflows/secrets", "workflows"},
+		{"/v1/projects/p/locations/l/parameters/workflows/versions/v1:render", "parametermanager"},
+	}
+	for _, tc := range wfCases {
+		if got := server.ClassifyService(tc.path); got != tc.want {
+			t.Errorf("ClassifyService(%q) = %q, want %q", tc.path, got, tc.want)
+		}
+	}
+}
+
+func TestWorkflowsCRUDAndCallbackFailure(t *testing.T) {
+	base, stop := startTestServer(t)
+	defer stop()
+
+	// 1. Create, get, list, update, and delete workflow definition.
+	code, created, _ := doJSON(t, http.MethodPost, base+"/v1/projects/p1/locations/us-central1/workflows?workflowId=wf-crud", nil, map[string]any{
+		"description":    "test workflow",
+		"sourceContents": "main:\n  steps:\n    - done:\n        return: ok\n",
+	})
+	if code != 200 || created["name"] != "projects/p1/locations/us-central1/workflows/wf-crud" {
+		t.Fatalf("create workflow: %d %v", code, created)
+	}
+	code, got, _ := doJSON(t, http.MethodGet, base+"/v1/projects/p1/locations/us-central1/workflows/wf-crud", nil, nil)
+	if code != 200 || got["state"] != "ACTIVE" {
+		t.Fatalf("get workflow: %d %v", code, got)
+	}
+	code, listed, _ := doJSON(t, http.MethodGet, base+"/v1/projects/p1/locations/us-central1/workflows", nil, nil)
+	if code != 200 || len(listed["workflows"].([]any)) != 1 {
+		t.Fatalf("list workflows: %d %v", code, listed)
+	}
+	code, _, _ = doJSON(t, http.MethodDelete, base+"/v1/projects/p1/locations/us-central1/workflows/wf-crud", nil, nil)
+	if code != 200 {
+		t.Fatalf("delete workflow: %d", code)
+	}
+
+	// 2. Callback failure transitions execution to FAILED with error payload.
+	code, wf, _ := doJSON(t, http.MethodPost, base+"/v1/projects/p1/locations/us-central1/workflows/wf-fail/executions", nil, map[string]any{
+		"argument": `{"waitForCallback":true}`,
+	})
+	if code != 200 || wf["state"] != "ACTIVE" {
+		t.Fatalf("workflow start: %d %v", code, wf)
+	}
+	cbID := wf["callbackId"].(string)
+	code, failed, _ := doJSON(t, http.MethodPost, base+"/_mockgcp/workflows/callbacks/"+cbID, nil, map[string]any{
+		"ok":    false,
+		"error": "PaymentDeclined",
+		"cause": "insufficient funds",
+	})
+	if code != 200 || failed["state"] != "FAILED" {
+		t.Fatalf("callback failure: %d %v", code, failed)
+	}
+	errMap, _ := failed["error"].(map[string]any)
+	if errMap["payload"] != "PaymentDeclined" || errMap["context"] != "insufficient funds" {
+		t.Fatalf("callback error payload mismatch: %v", failed)
+	}
 }

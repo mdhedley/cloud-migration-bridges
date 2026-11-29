@@ -384,6 +384,7 @@ func classifyAzureREST(r *http.Request, mediaType string) (Classification, bool)
 		r.Header.Get("aeg-event-type") != "" ||
 		r.Header.Get("api-key") != "" ||
 		(strings.HasPrefix(lowerPath, "/openai/") && extractSigV4Service(r) == "") ||
+		(isAzureWorkflowsPath(lowerPath) && extractSigV4Service(r) == "") ||
 		isEventGridPath(r, lowerPath) ||
 		hasHeaderPrefix(r.Header, "X-Ms-Documentdb-") ||
 		hasHeaderPrefix(r.Header, "X-Ms-Cosmos-") ||
@@ -456,6 +457,8 @@ func detectAzureSurface(r *http.Request, mediaType string) string {
 		return "appconfig"
 	case strings.HasPrefix(path, "/openai/"):
 		return "openai"
+	case isAzureWorkflowsPath(path):
+		return "logicapps"
 	case hasHeaderPrefix(r.Header, "X-Ms-Blob-") || q.Get("restype") == "container" || q.Get("comp") == "block" || q.Get("comp") == "blocklist":
 		return "blob"
 	case strings.Contains(path, "/messages") && (q.Get("popreceipt") != "" || q.Get("numofmessages") != "" || mediaType == "application/xml" || r.Method == http.MethodPost || r.Method == http.MethodDelete):
@@ -467,6 +470,11 @@ func detectAzureSurface(r *http.Request, mediaType string) string {
 	default:
 		return "blob"
 	}
+}
+
+func isAzureWorkflowsPath(lowerPath string) bool {
+	return (strings.HasPrefix(lowerPath, "/workflows/") && strings.Contains(lowerPath, "/triggers/")) ||
+		strings.HasPrefix(lowerPath, "/runtime/webhooks/durabletask")
 }
 
 func isTableEntityPath(path string) bool {
@@ -708,6 +716,8 @@ func serviceFromTargetPrefix(prefix string) string {
 		return "kms"
 	case strings.HasPrefix(p, "graniteservice"):
 		return "cloudwatch"
+	case p == "awsstepfunctions" || p == "amazonstatesservice":
+		return "states"
 	default:
 		return p
 	}

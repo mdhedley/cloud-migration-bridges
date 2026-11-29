@@ -15,4 +15,5 @@ use (
 	./s3adv
 	./secretskms
 	./serverless
+	./workflowsstepfunctions
 )

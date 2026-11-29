@@ -356,3 +356,50 @@ func TestHasCloudProtocolHeadersRecognizesAPIKeyAndAzureOpenAIErrorsJSON(t *test
 		t.Fatalf("AOAI error leaked XML: %s", rr.Body.String())
 	}
 }
+
+func TestWriteWireErrorStepFunctionsAndLogicApps(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	clsSFN := protocol.Classification{
+		Protocol:  protocol.ProtocolAWSJSON10,
+		Service:   "states",
+		Operation: "StartExecution",
+	}
+	rr := httptest.NewRecorder()
+	if err := WriteWireError(rr, req, clsSFN, &errmap.DomainError{
+		Kind:    errmap.KindAlreadyExists,
+		Message: "duplicate execution",
+	}); err != nil {
+		t.Fatalf("WriteWireError(SFN): %v", err)
+	}
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("SFN status = %d, want 400", rr.Code)
+	}
+	if ct := rr.Header().Get("Content-Type"); ct != protocol.ContentTypeAWSJSON10 {
+		t.Fatalf("SFN Content-Type = %q, want %q", ct, protocol.ContentTypeAWSJSON10)
+	}
+	var sfnBody map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &sfnBody); err != nil {
+		t.Fatalf("unmarshal SFN body: %v", err)
+	}
+	if sfnBody["__type"] != "com.amazonaws.swf.service.v2.model#ExecutionAlreadyExists" {
+		t.Fatalf("SFN __type = %v", sfnBody["__type"])
+	}
+
+	// Azure Logic Apps error must emit JSON (not Storage XML).
+	clsLA := protocol.Classification{
+		Protocol:     protocol.ProtocolAzureREST,
+		Service:      "azure-logicapps",
+		AzureSurface: "logicapps",
+	}
+	rrLA := httptest.NewRecorder()
+	if err := WriteWireError(rrLA, req, clsLA, &errmap.DomainError{
+		Kind:       errmap.KindInvalidArgument,
+		HTTPStatus: http.StatusBadRequest,
+		Message:    "invalid trigger payload",
+	}); err != nil {
+		t.Fatalf("WriteWireError(LogicApps): %v", err)
+	}
+	if rrLA.Code != http.StatusBadRequest || strings.Contains(rrLA.Body.String(), "<Error>") {
+		t.Fatalf("LogicApps error status=%d body=%s", rrLA.Code, rrLA.Body.String())
+	}
+}

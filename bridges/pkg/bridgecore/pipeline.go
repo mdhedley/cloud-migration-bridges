@@ -488,6 +488,7 @@ func (p *Pipeline) servePipeline(w http.ResponseWriter, r *http.Request) {
 					l1Identity,
 					serviceNameForClassification(cls),
 				)
+				scw.Header().Set("X-Bridge-Error-Origin", "bridge-cpguard")
 				_ = WriteWireError(scw, r, cls, cpErr)
 				return
 			}
@@ -843,6 +844,8 @@ func awsJSONServiceFromName(svc string) errmap.AWSJSONService {
 		return errmap.AWSJSONSSM
 	case "kms":
 		return errmap.AWSJSONKMS
+	case "states", "awsstepfunctions", "amazonstatesservice":
+		return errmap.AWSJSONStepFunctions
 	default:
 		return errmap.AWSJSONGeneric
 	}
