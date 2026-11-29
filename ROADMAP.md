@@ -6,9 +6,9 @@ For full engineering workstreams, staffing breakdown, and milestone exit criteri
 
 - [x] Review of AWS migration bridge archetypes & architectural lessons
 - [x] Full AWS & Azure → GCP capability gap analysis (filtering Category 0 native GCP services)
-- [x] Exhaustive API surface, wire protocol, user contract & scaling specs for all **12 Tier-1 Bridges**
-- [x] Tier-2 architectural & API roadmap specs (GenAI, Workflows, Identity)
-- [x] Machine-readable `bridge-compass` compatibility manifests (`manifests/*.manifest.json`)
+- [x] Exhaustive API surface, wire protocol, user contract & scaling specs for all **12 Tier-1 Bridges** (`docs/specs/tier-1/`)
+- [x] Exhaustive individual engineering specs & compatibility manifests for all **3 Tier-2 Bridges** (`docs/specs/tier-2/01..03-*.md` + `manifests/{genai-bedrock-aoai,workflows-stepfunctions,identity-cognito-entra}.manifest.json`)
+- [x] Machine-readable `bridge-compass` compatibility manifests across Tier-1 & Tier-2 (`manifests/*.manifest.json`)
 - [x] 3-Stage Evolution (`Stage 1 Go Wire Bridge` → `Stage 2 5-Language SDKs` → `Stage 3 Native GCP`) & `BILINGUAL_NATIVE` contract
 
 ---

@@ -95,10 +95,10 @@ The matrix below details the exact architectural and semantic mismatches between
 | **11** | `secrets-config-kms` | AWS Secrets Mgr, SSM, KMS + Azure Key Vault, App Config | Secret Manager + Cloud KMS | + Parameter Manager / Runtime Config | [11-secrets-config-kms.md](../specs/tier-1/11-secrets-config-kms.md) |
 | **12** | `serverless-runtime-shims` | AWS Lambda Runtime/Event Shim + Azure Functions Binding Shim | Cloud Run + Eventarc | Cloud Run Functions, GKE Knative | [12-serverless-runtime-shims.md](../specs/tier-1/12-serverless-runtime-shims.md) |
 
-### 4.2 Tier 2 Roadmap Bridges (Specification in [`docs/specs/tier-2/`](../specs/tier-2/))
+### 4.2 Tier 2 Bridges (Full Specifications in [`docs/specs/tier-2/`](../specs/tier-2/))
 
-| ID | Bridge Slug | Source Cloud & Service(s) | Target GCP Service(s) | Roadmap Document |
+| ID | Bridge Slug | Source Cloud & Service(s) | Target GCP Service(s) | Spec Document |
 |---|---|---|---|---|
-| **T2-01** | `genai-bedrock-aoai` | AWS Bedrock Runtime (`Converse` / `InvokeModel`) & Azure OpenAI | Vertex AI (`GenerateContent` / OpenAI-compatible endpoint / Model Armor) | [roadmap-genai-workflows-identity.md](../specs/tier-2/roadmap-genai-workflows-identity.md) |
-| **T2-02** | `workflows-stepfunctions` | AWS Step Functions (ASL transpiler + API) & Azure Logic Apps | Cloud Workflows + Cloud Tasks | [roadmap-genai-workflows-identity.md](../specs/tier-2/roadmap-genai-workflows-identity.md) |
-| **T2-03** | `identity-cognito-entra` | AWS Cognito User Pools & Microsoft Entra External ID / B2C | Google Cloud Identity Platform (Firebase Auth) | [roadmap-genai-workflows-identity.md](../specs/tier-2/roadmap-genai-workflows-identity.md) |
+| **T2-01** | `genai-bedrock-aoai` | AWS Bedrock Runtime (`Converse` / `InvokeModel*`) & Azure OpenAI | Vertex AI (`GenerateContent` / OpenAI-compatible endpoint / Model Armor) | [01-genai-bedrock-aoai.md](../specs/tier-2/01-genai-bedrock-aoai.md) |
+| **T2-02** | `workflows-stepfunctions` | AWS Step Functions (ASL transpiler + API) & Azure Logic Apps | Cloud Workflows + Cloud Tasks | [02-workflows-stepfunctions.md](../specs/tier-2/02-workflows-stepfunctions.md) |
+| **T2-03** | `identity-cognito-entra` | AWS Cognito User Pools & Microsoft Entra External ID / B2C | Google Cloud Identity Platform (Firebase Auth) + Firestore | [03-identity-cognito-entra.md](../specs/tier-2/03-identity-cognito-entra.md) |
