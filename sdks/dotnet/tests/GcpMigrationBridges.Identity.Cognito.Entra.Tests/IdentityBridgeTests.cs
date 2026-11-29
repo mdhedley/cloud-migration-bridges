@@ -297,4 +297,93 @@ public sealed class IdentityBridgeTests
         Assert.NotNull(((Dictionary<string, object?>)ref2["AuthenticationResult"]!)["AccessToken"]);
         await Assert.ThrowsAsync<NotAuthorizedException>(() => client.GetUserAsync(tok1));
     }
+
+    [Fact]
+    public async Task AdversarialDeleteCustomAttributesAndWhitespaceTrim()
+    {
+        using var transport = new InMemoryIdentityTransport("http://127.0.0.1:8094");
+        transport.SeedUser("uid-tenant-cs", "tenant@corp.com", "E2e-Pass-1234!", confirmed: true);
+        transport.SetCustomAttributes("uid-tenant-cs", new Dictionary<string, object?>
+        {
+            ["tenant"] = "acme-corp",
+            ["scp"] = new List<object?> { "read" },
+        });
+        transport.SeedUser("uid-del-cs", "del@corp.com", "E2e-Pass-1234!", confirmed: true, ["readers"]);
+
+        using var client = new CognitoIdentityProviderBridgeClient(new IdentityBridgeClientOptions
+        {
+            ProjectId = "demo-ciam-cs",
+            SchemaMode = SchemaMode.BilingualNative,
+            Transport = transport,
+        });
+
+        for (int i = 0; i < 45; i++)
+        {
+            await client.AdminAddUserToGroupAsync("pool", "tenant@corp.com", $"enterprise-role-permission-group-{i:D3}");
+        }
+        var ov = await transport.GetOverflowClaimsAsync("uid-tenant-cs", new Dictionary<string, string>());
+        Assert.NotNull(ov);
+        Assert.Equal("acme-corp", ov["tenant"]);
+
+        var auth = await client.InitiateAuthAsync("USER_PASSWORD_AUTH", "e2e-client", new Dictionary<string, string>
+        {
+            ["USERNAME"] = "del@corp.com",
+            ["PASSWORD"] = "E2e-Pass-1234!",
+        });
+        var res = (Dictionary<string, object?>)auth["AuthenticationResult"]!;
+        var delAcc = res["AccessToken"]!.ToString()!;
+        var delId = res["IdToken"]!.ToString()!;
+        var delRt = res["RefreshToken"]!.ToString()!;
+
+        await client.AdminDeleteUserAsync("pool", "del@corp.com");
+        await Assert.ThrowsAsync<NotAuthorizedException>(() => client.GetUserAsync(delAcc));
+        await Assert.ThrowsAsync<UnauthorizedException>(() => client.GetUserInfoAsync(delAcc));
+        await Assert.ThrowsAsync<UnauthorizedException>(() => client.VerifyBearerTokenAsync(delId));
+        await Assert.ThrowsAsync<NotAuthorizedException>(() => client.InitiateAuthAsync("REFRESH_TOKEN_AUTH", "e2e-client", new Dictionary<string, string>
+        {
+            ["REFRESH_TOKEN"] = delRt,
+        }));
+
+        var wsOid = ClaimsOverflowEngine.EnforceClaimsBudget(
+            string.Empty,
+            new Dictionary<string, object?>
+            {
+                ["sub"] = "   ",
+                ["oid"] = "  oid-1  ",
+                ["pad"] = new string('A', 1000),
+            },
+            950);
+        Assert.True(wsOid.Overflow);
+        Assert.Equal("oid-1", wsOid.ClaimsRef);
+        Assert.Equal("oid-1", wsOid.TrimmedClaims["claims_ref"]);
+
+        var wsSub = ClaimsOverflowEngine.EnforceClaimsBudget(
+            "   ",
+            new Dictionary<string, object?>
+            {
+                ["sub"] = "  sub-1  ",
+                ["oid"] = "oid-2",
+                ["pad"] = new string('A', 1000),
+            },
+            950);
+        Assert.True(wsSub.Overflow);
+        Assert.Equal("sub-1", wsSub.ClaimsRef);
+        Assert.Equal("sub-1", wsSub.TrimmedClaims["claims_ref"]);
+
+        // Null / non-object JSON JWT header & payload must throw NotAuthorizedException / UnauthorizedException
+        foreach (var badJwt in new[]
+                 {
+                     "bnVsbA.bnVsbA.c2ln",
+                     "bnVsbA.e30.c2ln",
+                     "e30.bnVsbA.c2ln",
+                     "W10.W10.c2ln",
+                 })
+        {
+            await Assert.ThrowsAsync<NotAuthorizedException>(() =>
+                transport.VerifyTokenAsync(badJwt, null, new Dictionary<string, string>()));
+            await Assert.ThrowsAsync<NotAuthorizedException>(() => client.GetUserAsync(badJwt));
+            await Assert.ThrowsAsync<UnauthorizedException>(() => client.GetUserInfoAsync(badJwt));
+            await Assert.ThrowsAsync<UnauthorizedException>(() => client.VerifyBearerTokenAsync(badJwt));
+        }
+    }
 }

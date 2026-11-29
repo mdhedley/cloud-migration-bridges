@@ -253,12 +253,65 @@ public final class CloudRunLambdaServer {
                     "{\"error\":\"invalid Pub/Sub JSON\"}".getBytes(StandardCharsets.UTF_8));
         }
 
-        JsonNode msg = push.path("message");
-        String b64Data = msg.path("data").asText("");
-        String decoded = b64Data.isEmpty()
-                ? ""
-                : new String(Base64.getDecoder().decode(b64Data), StandardCharsets.UTF_8);
-        String msgId = msg.path("messageId").asText(ctx.awsRequestId());
+        JsonNode msgNode = push.get("message");
+        if (msgNode != null && !msgNode.isNull() && !msgNode.isObject()) {
+            return new HttpShimResponse(
+                    400,
+                    Map.of("content-type", "application/json"),
+                    "{\"error\":\"invalid Pub/Sub message\"}".getBytes(StandardCharsets.UTF_8));
+        }
+        JsonNode msg = (msgNode != null && msgNode.isObject()) ? msgNode : MAPPER.createObjectNode();
+
+        String decoded = "";
+        JsonNode dataNode = msg.get("data");
+        if (dataNode != null && !dataNode.isNull()) {
+            if (!dataNode.isTextual()) {
+                return new HttpShimResponse(
+                        400,
+                        Map.of("content-type", "application/json"),
+                        "{\"error\":\"invalid base64 message.data\"}".getBytes(StandardCharsets.UTF_8));
+            }
+            String b64Data = dataNode.asText();
+            if (!b64Data.isEmpty()) {
+                try {
+                    byte[] rawBytes = Base64.getDecoder().decode(b64Data);
+                    decoded = StandardCharsets.UTF_8.newDecoder()
+                            .onMalformedInput(CodingErrorAction.REPORT)
+                            .onUnmappableCharacter(CodingErrorAction.REPORT)
+                            .decode(ByteBuffer.wrap(rawBytes))
+                            .toString();
+                } catch (IllegalArgumentException | CharacterCodingException e) {
+                    return new HttpShimResponse(
+                            400,
+                            Map.of("content-type", "application/json"),
+                            "{\"error\":\"invalid base64 message.data\"}".getBytes(StandardCharsets.UTF_8));
+                }
+            }
+        }
+
+        JsonNode attrsNode = msg.get("attributes");
+        if (attrsNode != null && !attrsNode.isNull() && !attrsNode.isObject()) {
+            return new HttpShimResponse(
+                    400,
+                    Map.of("content-type", "application/json"),
+                    "{\"error\":\"invalid Pub/Sub attributes\"}".getBytes(StandardCharsets.UTF_8));
+        }
+
+        int deliveryAttempt = 1;
+        JsonNode attemptNode = push.get("deliveryAttempt");
+        if (attemptNode != null && !attemptNode.isNull()) {
+            if (!attemptNode.isIntegralNumber() || !attemptNode.canConvertToInt()) {
+                return new HttpShimResponse(
+                        400,
+                        Map.of("content-type", "application/json"),
+                        "{\"error\":\"invalid Pub/Sub deliveryAttempt\"}".getBytes(StandardCharsets.UTF_8));
+            }
+            deliveryAttempt = attemptNode.asInt();
+        }
+
+        JsonNode msgIdNode = msg.get("messageId");
+        String rawMsgId = (msgIdNode != null && msgIdNode.isTextual()) ? msgIdNode.asText() : "";
+        String msgId = rawMsgId.isBlank() ? ctx.awsRequestId() : rawMsgId;
 
         ObjectNode event = MAPPER.createObjectNode();
         ArrayNode records = event.putArray("Records");
@@ -266,7 +319,7 @@ public final class CloudRunLambdaServer {
         rec.put("messageId", msgId);
         rec.put("receiptHandle", "pubsub-push-" + msgId);
         ObjectNode attrs = rec.putObject("attributes");
-        attrs.put("ApproximateReceiveCount", String.valueOf(push.path("deliveryAttempt").asInt(1)));
+        attrs.put("ApproximateReceiveCount", String.valueOf(deliveryAttempt));
         String ord = msg.path("orderingKey").asText("");
         if (!ord.isEmpty()) {
             attrs.put("MessageGroupId", ord);

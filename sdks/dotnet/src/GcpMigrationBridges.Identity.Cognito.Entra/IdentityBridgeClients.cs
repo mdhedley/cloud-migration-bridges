@@ -349,15 +349,14 @@ public sealed class CognitoIdentityProviderBridgeClient : BridgeClient<FirebaseA
         var headers = OutgoingHeaders("cognito-idp.AdminAddUserToGroup");
         await _transport.AdminAddUserToGroupAsync(username, groupName, headers, ct).ConfigureAwait(false);
         var rec = await _transport.LookupUserAsync(username, headers, ct).ConfigureAwait(false);
+        var claims = ClaimsOverflowEngine.DeepCopyMap(rec.CustomAttributes);
+        claims["sub"] = rec.LocalId;
+        claims["oid"] = rec.LocalId;
+        claims["cognito:username"] = rec.Username;
+        claims["cognito:groups"] = rec.Groups.Cast<object?>().ToList();
         var budget = ClaimsOverflowEngine.EnforceClaimsBudget(
             rec.LocalId,
-            new Dictionary<string, object?>(StringComparer.Ordinal)
-            {
-                ["sub"] = rec.LocalId,
-                ["oid"] = rec.LocalId,
-                ["cognito:username"] = rec.Username,
-                ["cognito:groups"] = rec.Groups.Cast<object?>().ToList(),
-            },
+            claims,
             _claimsOverflowMaxBytes);
         if (budget.Overflow)
         {

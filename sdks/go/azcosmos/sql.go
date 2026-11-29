@@ -2,6 +2,7 @@ package azcosmos
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -537,13 +538,20 @@ func (p *sqlParser) parsePrimary() (sqlExpr, error) {
 		p.next()
 		if strings.ContainsAny(t.lit, ".eE") {
 			f, err := strconv.ParseFloat(t.lit, 64)
-			if err != nil {
+			if err != nil || math.IsInf(f, 0) || math.IsNaN(f) {
 				return nil, &BridgeError{Sentinel: ErrBadRequest, StatusCode: 400, Message: "invalid number"}
 			}
 			expr = sqlLitExpr{val: f}
 		} else {
 			iv, err := strconv.ParseInt(t.lit, 10, 64)
 			if err != nil {
+				if errors.Is(err, strconv.ErrRange) {
+					f, ferr := strconv.ParseFloat(t.lit, 64)
+					if ferr == nil && !math.IsInf(f, 0) && !math.IsNaN(f) {
+						expr = sqlLitExpr{val: f}
+						break
+					}
+				}
 				return nil, &BridgeError{Sentinel: ErrBadRequest, StatusCode: 400, Message: "invalid integer"}
 			}
 			expr = sqlLitExpr{val: iv}
@@ -707,11 +715,10 @@ func ExecuteCosmosSQL(query string, docs []map[string]any, params map[string]any
 	}
 	var topN *int
 	if p.matchKw("TOP") {
-		t := p.next()
-		if t.kind != sqlTokNumber || strings.Contains(t.lit, ".") {
-			return nil, &BridgeError{Sentinel: ErrBadRequest, StatusCode: 400, Message: "expected integer after TOP"}
+		v, err := parseSQLNonNegativeInt(p.next(), "TOP")
+		if err != nil {
+			return nil, err
 		}
-		v, _ := strconv.Atoi(t.lit)
 		topN = &v
 	}
 
@@ -829,18 +836,16 @@ func ExecuteCosmosSQL(query string, docs []map[string]any, params map[string]any
 
 	var offsetN, limitN *int
 	if p.matchKw("OFFSET") {
-		ot := p.next()
-		if ot.kind != sqlTokNumber || strings.Contains(ot.lit, ".") {
-			return nil, &BridgeError{Sentinel: ErrBadRequest, StatusCode: 400, Message: "expected integer after OFFSET"}
+		ov, err := parseSQLNonNegativeInt(p.next(), "OFFSET")
+		if err != nil {
+			return nil, err
 		}
-		ov, _ := strconv.Atoi(ot.lit)
 		offsetN = &ov
 		if p.matchKw("LIMIT") {
-			lt := p.next()
-			if lt.kind != sqlTokNumber || strings.Contains(lt.lit, ".") {
-				return nil, &BridgeError{Sentinel: ErrBadRequest, StatusCode: 400, Message: "expected integer after LIMIT"}
+			lv, err := parseSQLNonNegativeInt(p.next(), "LIMIT")
+			if err != nil {
+				return nil, err
 			}
-			lv, _ := strconv.Atoi(lt.lit)
 			limitN = &lv
 		}
 	}
@@ -928,6 +933,29 @@ func ExecuteCosmosSQL(query string, docs []map[string]any, params map[string]any
 		out = out[:*limitN]
 	}
 	return out, nil
+}
+
+func isASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func parseSQLNonNegativeInt(t sqlToken, clause string) (int, error) {
+	if t.kind != sqlTokNumber || !isASCIIDigits(t.lit) {
+		return 0, &BridgeError{Sentinel: ErrBadRequest, StatusCode: 400, Message: "expected non-negative integer after " + clause}
+	}
+	v, err := strconv.ParseInt(t.lit, 10, 32)
+	if err != nil || v < 0 {
+		return 0, &BridgeError{Sentinel: ErrBadRequest, StatusCode: 400, Message: "integer out of range after " + clause}
+	}
+	return int(v), nil
 }
 
 func sqlProjectionName(proj sqlProjItem, idx int) string {

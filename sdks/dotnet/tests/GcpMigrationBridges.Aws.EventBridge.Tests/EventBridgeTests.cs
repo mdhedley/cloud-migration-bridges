@@ -157,6 +157,10 @@ public class EventBridgeTests
             client.TestEventPattern("{\"detail\":{\"x\":[{\"bogus-op\":1}]}}", "{\"detail\":{\"x\":1}}"));
         Assert.Throws<InvalidEventPatternException>(() =>
             client.TestEventPattern("{\"detail\":{\"x\":[{\"numeric\":[\"==\",\"bad\"]}]}}", "{\"detail\":{\"x\":1}}"));
+        Assert.Throws<InvalidEventPatternException>(() =>
+            client.TestEventPattern("{\"detail\":{\"x\":[{\"numeric\":[\"=\",1e309]}]}}", "{\"detail\":{\"x\":1}}"));
+        Assert.Throws<InvalidEventPatternException>(() =>
+            client.TestEventPattern("{\"detail\":{\"x\":[{\"numeric\":[\">\",0,\"<\",1e309]}]}}", "{\"detail\":{\"x\":1}}"));
 
         Assert.Equal("default", (await client.DescribeEventBusAsync("default")).Name);
         await Assert.ThrowsAsync<ResourceNotFoundException>(() => client.DescribeEventBusAsync("missing-bus"));

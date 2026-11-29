@@ -377,5 +377,10 @@ class GcpEventBridgeClientTest {
         assertTrue(EventPatternMatcher.matches(
                 "{\"detail\":{\"v\":[{\"anything-but\":{\"equals-ignore-case\":\"\\u212A\"}}]}}",
                 "{\"detail\":{\"v\":\"x\"}}"));
+
+        assertThrows(InvalidEventPatternException.class, () ->
+                EventPatternMatcher.validate("{\"a\":[{\"numeric\":[\"=\",1e309]}]}"));
+        assertThrows(InvalidEventPatternException.class, () ->
+                EventPatternMatcher.validate("{\"a\":[{\"numeric\":[\">=\",0,\"<=\",1e309]}]}"));
     }
 }

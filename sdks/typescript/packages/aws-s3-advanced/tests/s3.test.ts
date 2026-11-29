@@ -20,6 +20,28 @@ describe("aws-s3-advanced Stage 2 SDK", () => {
     expect(decoded).toEqual(vec);
     expect(trailers["x-amz-checksum-crc32c"]).toBe(c32c);
     expect(stripAwsChunkedEncoding("aws-chunked, gzip")).toBe("gzip");
+
+    // Empty body valid framing
+    const empty = decodeAwsChunked(Buffer.from("0\r\n\r\n"));
+    expect(empty.decoded).toEqual(Buffer.alloc(0));
+    expect(empty.trailers).toEqual({});
+  });
+
+  it("rejects malformed, negative, non-hex, and truncated aws-chunked frames", () => {
+    for (const bad of [
+      "-6\r\nhi\r\n",
+      "-5\r\nhello\r\n0\r\n\r\n",
+      "10\r\nhi\r\n0\r\n\r\n",
+      "nothex\r\n",
+      "ffffffff\r\nhi\r\n0\r\n\r\n",
+      "2\r\nhiXX0\r\n\r\n",
+      "2\r\nhi\r\n",
+      "0\r\n",
+      "0\r\nx-amz-checksum-crc32c:AAAA\r\n",
+      "",
+    ]) {
+      expect(() => decodeAwsChunked(Buffer.from(bad))).toThrow();
+    }
   });
 
   it("redacts oidcToken, returns empty TagSet, and enforces MPU order/size", async () => {

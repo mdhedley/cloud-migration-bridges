@@ -17,6 +17,9 @@ func MatchesFilterPolicy(policyJSON string, attrs map[string]MessageAttributeVal
 	if err := json.Unmarshal([]byte(policyJSON), &policy); err != nil {
 		return false
 	}
+	if policy == nil {
+		return false
+	}
 	if len(policy) == 0 {
 		return true
 	}
@@ -24,6 +27,9 @@ func MatchesFilterPolicy(policyJSON string, attrs map[string]MessageAttributeVal
 	var bodyMap map[string]any
 	if isBody {
 		if err := json.Unmarshal([]byte(body), &bodyMap); err != nil {
+			return false
+		}
+		if bodyMap == nil {
 			return false
 		}
 	}

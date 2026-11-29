@@ -305,4 +305,70 @@ class GcpIdentityClientsTest {
             assertThrows(NotAuthorizedException.class, () -> client.getUser(tok1));
         }
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void adversarialDeleteCustomAttributesAndWhitespaceTrim() {
+        InMemoryIdentityTransport tr = new InMemoryIdentityTransport("http://127.0.0.1:8094");
+        tr.seedUser("uid-tenant-java", "tenant@corp.com", "E2e-Pass-1234!", true, List.of());
+        tr.setCustomAttributes("uid-tenant-java", Map.of("tenant", "acme-corp", "scp", List.of("read")));
+        tr.seedUser("uid-del-java", "del@corp.com", "E2e-Pass-1234!", true, List.of("readers"));
+
+        try (GcpCognitoIdpClient client = GcpCognitoIdpClient.builder()
+                .projectId("demo-ciam-java")
+                .schemaMode(SchemaMode.BILINGUAL_NATIVE)
+                .transport(tr)
+                .build()) {
+            for (int i = 0; i < 45; i++) {
+                client.adminAddUserToGroup(
+                        "pool", "tenant@corp.com", String.format("enterprise-role-permission-group-%03d", i));
+            }
+            Map<String, Object> ov = tr.getOverflowClaims("uid-tenant-java", Map.of());
+            assertTrue(ov != null && "acme-corp".equals(ov.get("tenant")));
+
+            Map<String, Object> auth = client.initiateAuth(
+                    "USER_PASSWORD_AUTH",
+                    "e2e-client",
+                    Map.of("USERNAME", "del@corp.com", "PASSWORD", "E2e-Pass-1234!"));
+            Map<String, Object> res = (Map<String, Object>) auth.get("AuthenticationResult");
+            String delAcc = String.valueOf(res.get("AccessToken"));
+            String delId = String.valueOf(res.get("IdToken"));
+            String delRt = String.valueOf(res.get("RefreshToken"));
+
+            client.adminDeleteUser("pool", "del@corp.com");
+            assertThrows(NotAuthorizedException.class, () -> client.getUser(delAcc));
+            assertThrows(UnauthorizedException.class, () -> client.getUserInfo(delAcc));
+            assertThrows(UnauthorizedException.class, () -> client.verifyBearerToken(delId));
+            assertThrows(NotAuthorizedException.class, () -> client.initiateAuth(
+                    "REFRESH_TOKEN_AUTH", "e2e-client", Map.of("REFRESH_TOKEN", delRt)));
+
+            var wsOid = ClaimsOverflowEngine.enforceClaimsBudget(
+                    "",
+                    Map.of("sub", "   ", "oid", "  oid-1  ", "pad", "A".repeat(1000)),
+                    950);
+            assertTrue(wsOid.overflow());
+            assertEquals("oid-1", wsOid.claimsRef());
+            assertEquals("oid-1", wsOid.trimmedClaims().get("claims_ref"));
+
+            var wsSub = ClaimsOverflowEngine.enforceClaimsBudget(
+                    "   ",
+                    Map.of("sub", "  sub-1  ", "oid", "oid-2", "pad", "A".repeat(1000)),
+                    950);
+            assertTrue(wsSub.overflow());
+            assertEquals("sub-1", wsSub.claimsRef());
+            assertEquals("sub-1", wsSub.trimmedClaims().get("claims_ref"));
+
+            // Null / non-object JSON JWT header & payload must throw NotAuthorizedException / UnauthorizedException
+            for (String badJwt : List.of(
+                    "bnVsbA.bnVsbA.c2ln",
+                    "bnVsbA.e30.c2ln",
+                    "e30.bnVsbA.c2ln",
+                    "W10.W10.c2ln")) {
+                assertThrows(NotAuthorizedException.class, () -> tr.verifyToken(badJwt, null, Map.of()));
+                assertThrows(NotAuthorizedException.class, () -> client.getUser(badJwt));
+                assertThrows(UnauthorizedException.class, () -> client.getUserInfo(badJwt));
+                assertThrows(UnauthorizedException.class, () -> client.verifyBearerToken(badJwt));
+            }
+        }
+    }
 }

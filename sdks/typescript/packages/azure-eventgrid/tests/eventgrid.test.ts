@@ -371,4 +371,37 @@ describe("EventGrid Stage 2 TypeScript SDK", () => {
       else process.env["GOOGLE_APPLICATION_CREDENTIALS"] = prevCreds;
     }
   });
+
+  it("receiveCloudEvents handles null or non-object JSON message payloads without throwing TypeError", async () => {
+    const { pubsub, published } = makeFakePubSub();
+    published.push(
+      { topic: "orders-ns", data: Buffer.from("null", "utf8"), attributes: { "ce-id": "null-msg-1" } },
+      { topic: "orders-ns", data: Buffer.from("[1,2]", "utf8"), attributes: { "ce-id": "arr-msg-2" } },
+    );
+    const nonObjSub: PubSubPullLike = {
+      async pull(req) {
+        return [
+          {
+            receivedMessages: published.slice(0, req.maxMessages).map((m, idx) => ({
+              ackId: `ack-nonobj-${idx + 1}`,
+              deliveryAttempt: 1,
+              message: { messageId: `mid-${idx + 1}`, data: m.data, attributes: m.attributes },
+            })),
+          },
+        ];
+      },
+      async acknowledge() {},
+      async modifyAckDeadline() {},
+    };
+    const ns = new EventGridNamespaceClient({
+      projectId: "proj-ts",
+      topicName: "orders-ns",
+      pubsub,
+      subscriberClient: nonObjSub,
+    });
+    const rcv = await ns.receiveCloudEvents("orders-ns", "orders-pull-sub", { maxEvents: 2 });
+    expect(rcv.value).toHaveLength(2);
+    expect(rcv.value[0]?.event.id).toBe("null-msg-1");
+    expect(rcv.value[1]?.event.id).toBe("arr-msg-2");
+  });
 });

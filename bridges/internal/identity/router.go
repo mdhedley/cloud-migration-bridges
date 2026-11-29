@@ -49,6 +49,15 @@ func NewHandler(
 	}
 }
 
+func hasAnyHeaderValue(h http.Header, name string) bool {
+	for _, v := range h.Values(name) {
+		if strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // SkipAuth selectively permits public OIDC/JWKS/OAuth2, Blocking webhooks, and
 // public user-facing Cognito operations (verified in-handler) to reach the
 // handler without outer STS/Bearer bridge headers, while keeping Admin* and
@@ -57,7 +66,7 @@ func (h *Handler) SkipAuth(r *http.Request, cls protocol.Classification) bool {
 	if r == nil || r.URL == nil || cls.Service == "sts" {
 		return false
 	}
-	if strings.TrimSpace(r.Header.Get(auth.HeaderBridgeActorToken)) != "" {
+	if hasAnyHeaderValue(r.Header, auth.HeaderBridgeActorToken) {
 		return false
 	}
 	if auth.IsSigV4Request(r) {
@@ -68,7 +77,7 @@ func (h *Handler) SkipAuth(r *http.Request, cls protocol.Classification) bool {
 
 	// 1. OIDC Discovery & JWKS (public GET/HEAD).
 	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && isOIDCDiscoveryOrJWKSPath(lowerPath) {
-		if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
+		if !hasAnyHeaderValue(r.Header, "Authorization") {
 			return true
 		}
 	}
@@ -81,12 +90,12 @@ func (h *Handler) SkipAuth(r *http.Request, cls protocol.Classification) bool {
 
 	// 3. Identity Platform Blocking Function webhooks (when no Authorization header is attached).
 	if (lowerPath == "/_blocking/beforesignin" || lowerPath == "/_blocking/beforecreate") &&
-		strings.TrimSpace(r.Header.Get("Authorization")) == "" {
+		!hasAnyHeaderValue(r.Header, "Authorization") {
 		return true
 	}
 
 	// 4. Public Cognito user-facing operations (when no outer Authorization header is attached).
-	if cls.Service == "cognito-idp" && strings.TrimSpace(r.Header.Get("Authorization")) == "" {
+	if cls.Service == "cognito-idp" && !hasAnyHeaderValue(r.Header, "Authorization") {
 		switch cls.Operation {
 		case "InitiateAuth",
 			"RespondToAuthChallenge",

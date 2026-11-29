@@ -451,7 +451,14 @@ def adapt_lambda_sqs_handler(
 
         msg_id = str(msg.get("messageId") or ctx.aws_request_id)
         raw_attempt = payload.get("deliveryAttempt")
-        delivery_attempt = 1 if raw_attempt is None else raw_attempt
+        if raw_attempt is None:
+            delivery_attempt = 1
+        elif isinstance(raw_attempt, bool) or not isinstance(raw_attempt, int):
+            return HttpShimResponse(
+                400, {"content-type": "application/json"}, b'{"error":"invalid Pub/Sub deliveryAttempt"}'
+            )
+        else:
+            delivery_attempt = raw_attempt
         attrs: dict[str, str] = {"ApproximateReceiveCount": str(delivery_attempt)}
         if msg.get("orderingKey"):
             attrs["MessageGroupId"] = str(msg["orderingKey"])

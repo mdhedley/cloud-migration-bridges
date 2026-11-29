@@ -303,4 +303,75 @@ describe("@gcp-migration-bridges/identity-cognito-entra", () => {
       await client.close();
     }
   });
+
+  it("rejects deleted-user tokens, preserves CustomAttributes in adminAddUserToGroup, and trims whitespace claims_ref", async () => {
+    const transport = new InMemoryIdentityTransport("http://127.0.0.1:8094");
+    transport.seedUser("uid-tenant-ts", "tenant@corp.com", "E2e-Pass-1234!", true);
+    transport.setCustomAttributes("uid-tenant-ts", { tenant: "acme-corp", scp: ["read"] });
+    transport.seedUser("uid-del-ts", "del@corp.com", "E2e-Pass-1234!", true, ["readers"]);
+
+    const client = new CognitoIdentityProviderBridgeClient(undefined, {
+      projectId: "demo-ciam-ts",
+      schemaMode: SchemaMode.BILINGUAL_NATIVE,
+      transport,
+    });
+
+    try {
+      for (let i = 0; i < 45; i += 1) {
+        await client.adminAddUserToGroup({
+          Username: "tenant@corp.com",
+          GroupName: `enterprise-role-permission-group-${String(i).padStart(3, "0")}`,
+        });
+      }
+      const ov = await transport.getOverflowClaims("uid-tenant-ts", {});
+      expect(ov?.["tenant"]).toBe("acme-corp");
+
+      const auth = await client.initiateAuth({
+        AuthFlow: "USER_PASSWORD_AUTH",
+        ClientId: "e2e-client",
+        AuthParameters: { USERNAME: "del@corp.com", PASSWORD: "E2e-Pass-1234!" },
+      });
+      const res = auth["AuthenticationResult"] as Record<string, unknown>;
+      const delAcc = String(res["AccessToken"]);
+      const delId = String(res["IdToken"]);
+      const delRt = String(res["RefreshToken"]);
+
+      await client.adminDeleteUser({ Username: "del@corp.com" });
+      await expect(client.getUser({ AccessToken: delAcc })).rejects.toBeInstanceOf(NotAuthorizedException);
+      await expect(client.getUserInfo(delAcc)).rejects.toBeInstanceOf(UnauthorizedException);
+      await expect(client.verifyBearerToken(delId)).rejects.toBeInstanceOf(UnauthorizedException);
+      await expect(
+        client.initiateAuth({
+          AuthFlow: "REFRESH_TOKEN_AUTH",
+          ClientId: "e2e-client",
+          AuthParameters: { REFRESH_TOKEN: delRt },
+        }),
+      ).rejects.toBeInstanceOf(NotAuthorizedException);
+
+      const wsOid = enforceClaimsBudget("", { sub: "   ", oid: "  oid-1  ", pad: "A".repeat(1000) }, 950);
+      expect(wsOid.overflow).toBe(true);
+      expect(wsOid.claimsRef).toBe("oid-1");
+      expect(wsOid.trimmedClaims["claims_ref"]).toBe("oid-1");
+
+      const wsSub = enforceClaimsBudget("   ", { sub: "  sub-1  ", oid: "oid-2", pad: "A".repeat(1000) }, 950);
+      expect(wsSub.overflow).toBe(true);
+      expect(wsSub.claimsRef).toBe("sub-1");
+      expect(wsSub.trimmedClaims["claims_ref"]).toBe("sub-1");
+
+      // Null / non-object JSON JWT header & payload must raise NotAuthorizedException / UnauthorizedException (never TypeError)
+      for (const badJwt of [
+        "bnVsbA.bnVsbA.c2ln",
+        "bnVsbA.e30.c2ln",
+        "e30.bnVsbA.c2ln",
+        "W10.W10.c2ln",
+      ]) {
+        await expect(transport.verifyToken(badJwt, undefined, {})).rejects.toBeInstanceOf(NotAuthorizedException);
+        await expect(client.getUser({ AccessToken: badJwt })).rejects.toBeInstanceOf(NotAuthorizedException);
+        await expect(client.getUserInfo(badJwt)).rejects.toBeInstanceOf(UnauthorizedException);
+        await expect(client.verifyBearerToken(badJwt)).rejects.toBeInstanceOf(UnauthorizedException);
+      }
+    } finally {
+      await client.close();
+    }
+  });
 });

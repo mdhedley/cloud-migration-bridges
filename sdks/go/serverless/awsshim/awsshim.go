@@ -308,34 +308,76 @@ func SQSPushHandlerWithOptions(
 ) http.Handler {
 	mode, bound, region, _ := resolveOptions(opts)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var push struct {
-			DeliveryAttempt int `json:"deliveryAttempt"`
-			Message         struct {
-				Data        string            `json:"data"`
-				MessageID   string            `json:"messageId"`
-				OrderingKey string            `json:"orderingKey"`
-				Attributes  map[string]string `json:"attributes"`
-			} `json:"message"`
-		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 10*1024*1024)).Decode(&push); err != nil {
+		body, err := io.ReadAll(io.LimitReader(r.Body, 10*1024*1024))
+		if err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid Pub/Sub JSON")
 			return
 		}
-		decodedBytes, _ := base64.StdEncoding.DecodeString(push.Message.Data)
-		decoded := string(decodedBytes)
-		msgID := push.Message.MessageID
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(body, &raw); err != nil || raw == nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid Pub/Sub JSON")
+			return
+		}
+		var msgMap map[string]json.RawMessage
+		if rawMsg, ok := raw["message"]; ok && string(bytes.TrimSpace(rawMsg)) != "null" {
+			if err := json.Unmarshal(rawMsg, &msgMap); err != nil || msgMap == nil {
+				writeJSONError(w, http.StatusBadRequest, "invalid Pub/Sub message")
+				return
+			}
+		}
+		var decodedBytes []byte
+		if rawData, ok := msgMap["data"]; ok && string(bytes.TrimSpace(rawData)) != "null" {
+			var dataStr string
+			if err := json.Unmarshal(rawData, &dataStr); err != nil {
+				writeJSONError(w, http.StatusBadRequest, "invalid base64 message.data")
+				return
+			}
+			if dataStr != "" {
+				if strings.ContainsAny(dataStr, "\r\n") {
+					writeJSONError(w, http.StatusBadRequest, "invalid base64 message.data")
+					return
+				}
+				dec, err := base64.StdEncoding.DecodeString(dataStr)
+				if err != nil || !utf8.Valid(dec) {
+					writeJSONError(w, http.StatusBadRequest, "invalid base64 message.data")
+					return
+				}
+				decodedBytes = dec
+			}
+		}
+		if rawAttrs, ok := msgMap["attributes"]; ok && string(bytes.TrimSpace(rawAttrs)) != "null" {
+			var msgAttrs map[string]any
+			if err := json.Unmarshal(rawAttrs, &msgAttrs); err != nil || msgAttrs == nil {
+				writeJSONError(w, http.StatusBadRequest, "invalid Pub/Sub attributes")
+				return
+			}
+		}
+		attempt := 1
+		if rawAttempt, ok := raw["deliveryAttempt"]; ok && string(bytes.TrimSpace(rawAttempt)) != "null" {
+			var parsedAttempt int
+			if err := json.Unmarshal(rawAttempt, &parsedAttempt); err != nil {
+				writeJSONError(w, http.StatusBadRequest, "invalid Pub/Sub deliveryAttempt")
+				return
+			}
+			attempt = parsedAttempt
+		}
+		var msgID string
+		if rawID, ok := msgMap["messageId"]; ok && string(bytes.TrimSpace(rawID)) != "null" {
+			_ = json.Unmarshal(rawID, &msgID)
+		}
 		if msgID == "" {
 			msgID = serverless.NewUUID()
 		}
-		attempt := push.DeliveryAttempt
-		if attempt <= 0 {
-			attempt = 1
+		var orderingKey string
+		if rawOrd, ok := msgMap["orderingKey"]; ok && string(bytes.TrimSpace(rawOrd)) != "null" {
+			_ = json.Unmarshal(rawOrd, &orderingKey)
 		}
+		decoded := string(decodedBytes)
 		attrs := map[string]string{
 			"ApproximateReceiveCount": strconv.Itoa(attempt),
 		}
-		if push.Message.OrderingKey != "" {
-			attrs["MessageGroupId"] = push.Message.OrderingKey
+		if orderingKey != "" {
+			attrs["MessageGroupId"] = orderingKey
 		}
 		if mode == core.StrictEnvelope {
 			attrs["MessageEnvelopeMode"] = "STRICT_ENVELOPE"

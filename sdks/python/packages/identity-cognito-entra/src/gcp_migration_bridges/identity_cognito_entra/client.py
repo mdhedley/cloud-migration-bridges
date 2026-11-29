@@ -536,14 +536,18 @@ class CognitoIdpBridgeClient(_IdentityBaseClient):
             username=Username, group_name=GroupName, headers=headers
         )
         rec = self._transport.lookup_user(identifier=Username, headers=headers)
-        _, full_claims, overflow, _ = enforce_claims_budget(
-            str(rec["localId"]),
+        claims = copy.deepcopy(rec.get("customAttributes") or {})
+        claims.update(
             {
                 "sub": rec["localId"],
                 "oid": rec["localId"],
                 "cognito:username": rec["username"],
-                "cognito:groups": rec.get("groups", []),
-            },
+                "cognito:groups": list(rec.get("groups", [])),
+            }
+        )
+        _, full_claims, overflow, _ = enforce_claims_budget(
+            str(rec["localId"]),
+            claims,
             max_bytes=self._claims_overflow_max_bytes,
         )
         if overflow:

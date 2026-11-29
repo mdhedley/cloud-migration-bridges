@@ -219,8 +219,14 @@ func (p *PubSubEmulator) ListTopics(_ context.Context, req *pubsubpb.ListTopicsR
 	sort.Slice(matched, func(i, j int) bool { return matched[i].Name < matched[j].Name })
 	startIdx := 0
 	if req.PageToken != "" {
-		if idx, err := strconv.Atoi(req.PageToken); err == nil && idx >= 0 && idx <= len(matched) {
-			startIdx = idx
+		if idx, err := strconv.Atoi(req.PageToken); err == nil && idx >= 0 {
+			if idx > len(matched) {
+				startIdx = len(matched)
+			} else {
+				startIdx = idx
+			}
+		} else {
+			startIdx = len(matched)
 		}
 	}
 	matched = matched[startIdx:]
@@ -249,6 +255,11 @@ func (p *PubSubEmulator) Publish(_ context.Context, req *pubsubpb.PublishRequest
 	if req == nil || req.Topic == "" {
 		return nil, status.Error(codes.InvalidArgument, "topic is required")
 	}
+	for i, raw := range req.Messages {
+		if raw == nil {
+			return nil, status.Errorf(codes.InvalidArgument, "messages[%d] must not be nil", i)
+		}
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	t, ok := p.topics[req.Topic]
@@ -262,6 +273,9 @@ func (p *PubSubEmulator) Publish(_ context.Context, req *pubsubpb.PublishRequest
 func (p *PubSubEmulator) publishLocked(t *psTopic, msgs []*pubsubpb.PubsubMessage) []string {
 	ids := make([]string, 0, len(msgs))
 	for _, raw := range msgs {
+		if raw == nil {
+			continue
+		}
 		seq := p.msgSeq.Add(1)
 		now := time.Now().UTC()
 		msgID := fmt.Sprintf("msg-%d", seq)
@@ -303,6 +317,11 @@ func (p *PubSubEmulator) publishLocked(t *psTopic, msgs []*pubsubpb.PubsubMessag
 func (p *PubSubEmulator) CreateSubscription(_ context.Context, req *pubsubpb.Subscription) (*pubsubpb.Subscription, error) {
 	if req == nil || strings.TrimSpace(req.Name) == "" || strings.TrimSpace(req.Topic) == "" {
 		return nil, status.Error(codes.InvalidArgument, "subscription name and topic are required")
+	}
+	if strings.TrimSpace(req.Filter) != "" {
+		if _, err := parsePSFilter(req.Filter); err != nil {
+			return nil, status.Errorf(codes.InvalidArgument, "invalid subscription filter: %v", err)
+		}
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -380,8 +399,14 @@ func (p *PubSubEmulator) ListSubscriptions(_ context.Context, req *pubsubpb.List
 	sort.Slice(matched, func(i, j int) bool { return matched[i].Name < matched[j].Name })
 	startIdx := 0
 	if req.PageToken != "" {
-		if idx, err := strconv.Atoi(req.PageToken); err == nil && idx >= 0 && idx <= len(matched) {
-			startIdx = idx
+		if idx, err := strconv.Atoi(req.PageToken); err == nil && idx >= 0 {
+			if idx > len(matched) {
+				startIdx = len(matched)
+			} else {
+				startIdx = idx
+			}
+		} else {
+			startIdx = len(matched)
 		}
 	}
 	matched = matched[startIdx:]
@@ -429,17 +454,52 @@ func (p *PubSubEmulator) Pull(ctx context.Context, req *pubsubpb.PullRequest) (*
 		}
 		received := p.pullLocked(sub, maxMsgs)
 		notifyCh := sub.notifyCh
+		nextExp, hasExp := nextPendingExpiryLocked(sub, time.Now().UTC())
 		p.mu.Unlock()
 
 		if len(received) > 0 || req.ReturnImmediately {
 			return &pubsubpb.PullResponse{ReceivedMessages: received}, nil
 		}
+
+		var timer *time.Timer
+		var timerCh <-chan time.Time
+		if hasExp {
+			d := time.Until(nextExp)
+			if d <= 0 {
+				d = time.Millisecond
+			}
+			timer = time.NewTimer(d)
+			timerCh = timer.C
+		}
+
 		select {
 		case <-ctx.Done():
+			if timer != nil {
+				timer.Stop()
+			}
 			return &pubsubpb.PullResponse{}, nil
 		case <-notifyCh:
+			if timer != nil {
+				timer.Stop()
+			}
+		case <-timerCh:
 		}
 	}
+}
+
+func nextPendingExpiryLocked(sub *psSub, now time.Time) (time.Time, bool) {
+	var earliest time.Time
+	has := false
+	for _, m := range sub.deliveries {
+		if m.acked || !m.outstandingUntil.After(now) {
+			continue
+		}
+		if !has || m.outstandingUntil.Before(earliest) {
+			earliest = m.outstandingUntil
+			has = true
+		}
+	}
+	return earliest, has
 }
 
 func (p *PubSubEmulator) pullLocked(sub *psSub, maxMsgs int) []*pubsubpb.ReceivedMessage {
@@ -582,14 +642,286 @@ func matchesPSFilter(msg *pubsubpb.PubsubMessage, filter string) bool {
 	if f == "" {
 		return true
 	}
-	// Support simple AIP-160 attribute equality expressions like: attributes.k = "v"
-	if strings.HasPrefix(f, "attributes.") {
-		rest := strings.TrimPrefix(f, "attributes.")
-		if k, v, ok := strings.Cut(rest, "="); ok {
-			key := strings.TrimSpace(k)
-			val := strings.Trim(strings.TrimSpace(v), `"'`)
-			return msg != nil && msg.Attributes[key] == val
+	node, err := parsePSFilter(f)
+	if err != nil {
+		return false
+	}
+	return node.eval(msg)
+}
+
+type psFilterNode interface {
+	eval(msg *pubsubpb.PubsubMessage) bool
+}
+
+type psFilterAnd struct{ left, right psFilterNode }
+
+func (n psFilterAnd) eval(msg *pubsubpb.PubsubMessage) bool {
+	return n.left.eval(msg) && n.right.eval(msg)
+}
+
+type psFilterOr struct{ left, right psFilterNode }
+
+func (n psFilterOr) eval(msg *pubsubpb.PubsubMessage) bool {
+	return n.left.eval(msg) || n.right.eval(msg)
+}
+
+type psFilterNot struct{ inner psFilterNode }
+
+func (n psFilterNot) eval(msg *pubsubpb.PubsubMessage) bool {
+	return !n.inner.eval(msg)
+}
+
+type psFilterAttrEq struct {
+	key    string
+	val    string
+	negate bool
+}
+
+func (n psFilterAttrEq) eval(msg *pubsubpb.PubsubMessage) bool {
+	if msg == nil {
+		return n.negate
+	}
+	v, ok := msg.Attributes[n.key]
+	eq := ok && v == n.val
+	if n.negate {
+		return !eq
+	}
+	return eq
+}
+
+type psFilterHasAttr struct{ key string }
+
+func (n psFilterHasAttr) eval(msg *pubsubpb.PubsubMessage) bool {
+	if msg == nil || msg.Attributes == nil {
+		return false
+	}
+	_, ok := msg.Attributes[n.key]
+	return ok
+}
+
+type psFilterHasPrefix struct {
+	key    string
+	prefix string
+}
+
+func (n psFilterHasPrefix) eval(msg *pubsubpb.PubsubMessage) bool {
+	if msg == nil || msg.Attributes == nil {
+		return false
+	}
+	v, ok := msg.Attributes[n.key]
+	return ok && strings.HasPrefix(v, n.prefix)
+}
+
+type psFilterParser struct {
+	s   string
+	pos int
+}
+
+func parsePSFilter(raw string) (psFilterNode, error) {
+	p := &psFilterParser{s: strings.TrimSpace(raw)}
+	node, err := p.parseOr()
+	if err != nil {
+		return nil, err
+	}
+	p.skipSpace()
+	if p.pos < len(p.s) {
+		return nil, fmt.Errorf("unexpected trailing token at %q", p.s[p.pos:])
+	}
+	return node, nil
+}
+
+func (p *psFilterParser) skipSpace() {
+	for p.pos < len(p.s) && (p.s[p.pos] == ' ' || p.s[p.pos] == '\t' || p.s[p.pos] == '\n' || p.s[p.pos] == '\r') {
+		p.pos++
+	}
+}
+
+func (p *psFilterParser) matchKeyword(kw string) bool {
+	p.skipSpace()
+	if !strings.HasPrefix(p.s[p.pos:], kw) {
+		return false
+	}
+	after := p.pos + len(kw)
+	if after < len(p.s) {
+		ch := p.s[after]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' {
+			return false
 		}
 	}
+	p.pos = after
 	return true
+}
+
+func (p *psFilterParser) parseOr() (psFilterNode, error) {
+	left, err := p.parseAnd()
+	if err != nil {
+		return nil, err
+	}
+	for p.matchKeyword("OR") {
+		right, err := p.parseAnd()
+		if err != nil {
+			return nil, err
+		}
+		left = psFilterOr{left: left, right: right}
+	}
+	return left, nil
+}
+
+func (p *psFilterParser) parseAnd() (psFilterNode, error) {
+	left, err := p.parseNot()
+	if err != nil {
+		return nil, err
+	}
+	for p.matchKeyword("AND") {
+		right, err := p.parseNot()
+		if err != nil {
+			return nil, err
+		}
+		left = psFilterAnd{left: left, right: right}
+	}
+	return left, nil
+}
+
+func (p *psFilterParser) parseNot() (psFilterNode, error) {
+	if p.matchKeyword("NOT") {
+		inner, err := p.parseNot()
+		if err != nil {
+			return nil, err
+		}
+		return psFilterNot{inner: inner}, nil
+	}
+	return p.parsePrimary()
+}
+
+func (p *psFilterParser) parsePrimary() (psFilterNode, error) {
+	p.skipSpace()
+	if p.pos >= len(p.s) {
+		return nil, fmt.Errorf("unexpected end of filter")
+	}
+	if p.s[p.pos] == '(' {
+		p.pos++
+		inner, err := p.parseOr()
+		if err != nil {
+			return nil, err
+		}
+		p.skipSpace()
+		if p.pos >= len(p.s) || p.s[p.pos] != ')' {
+			return nil, fmt.Errorf("expected closing ')'")
+		}
+		p.pos++
+		return inner, nil
+	}
+	if strings.HasPrefix(p.s[p.pos:], "hasPrefix(") {
+		p.pos += len("hasPrefix(")
+		key, err := p.parseAttrRef()
+		if err != nil {
+			return nil, err
+		}
+		p.skipSpace()
+		if p.pos >= len(p.s) || p.s[p.pos] != ',' {
+			return nil, fmt.Errorf("expected ',' in hasPrefix")
+		}
+		p.pos++
+		prefix, err := p.parseStringLit()
+		if err != nil {
+			return nil, err
+		}
+		p.skipSpace()
+		if p.pos >= len(p.s) || p.s[p.pos] != ')' {
+			return nil, fmt.Errorf("expected ')' in hasPrefix")
+		}
+		p.pos++
+		return psFilterHasPrefix{key: key, prefix: prefix}, nil
+	}
+	if strings.HasPrefix(p.s[p.pos:], "attributes:") {
+		p.pos += len("attributes:")
+		key, err := p.parseAttrKey()
+		if err != nil {
+			return nil, err
+		}
+		return psFilterHasAttr{key: key}, nil
+	}
+	if strings.HasPrefix(p.s[p.pos:], "attributes.") {
+		key, err := p.parseAttrRef()
+		if err != nil {
+			return nil, err
+		}
+		p.skipSpace()
+		negate := false
+		if strings.HasPrefix(p.s[p.pos:], "!=") {
+			negate = true
+			p.pos += 2
+		} else if p.pos < len(p.s) && p.s[p.pos] == '=' {
+			p.pos++
+		} else {
+			return nil, fmt.Errorf("expected '=' or '!=' after attributes.%s", key)
+		}
+		val, err := p.parseStringLit()
+		if err != nil {
+			return nil, err
+		}
+		return psFilterAttrEq{key: key, val: val, negate: negate}, nil
+	}
+	return nil, fmt.Errorf("unsupported filter expression near %q", p.s[p.pos:])
+}
+
+func (p *psFilterParser) parseAttrRef() (string, error) {
+	p.skipSpace()
+	if !strings.HasPrefix(p.s[p.pos:], "attributes.") {
+		return "", fmt.Errorf("expected attributes.<key> near %q", p.s[p.pos:])
+	}
+	p.pos += len("attributes.")
+	return p.parseAttrKey()
+}
+
+func (p *psFilterParser) parseAttrKey() (string, error) {
+	p.skipSpace()
+	if p.pos >= len(p.s) {
+		return "", fmt.Errorf("expected attribute key")
+	}
+	if p.s[p.pos] == '"' || p.s[p.pos] == '\'' {
+		return p.parseStringLit()
+	}
+	start := p.pos
+	for p.pos < len(p.s) {
+		ch := p.s[p.pos]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.' {
+			p.pos++
+		} else {
+			break
+		}
+	}
+	if p.pos == start {
+		return "", fmt.Errorf("expected attribute key near %q", p.s[p.pos:])
+	}
+	return p.s[start:p.pos], nil
+}
+
+func (p *psFilterParser) parseStringLit() (string, error) {
+	p.skipSpace()
+	if p.pos >= len(p.s) || (p.s[p.pos] != '"' && p.s[p.pos] != '\'') {
+		return "", fmt.Errorf("expected quoted string literal")
+	}
+	quote := p.s[p.pos]
+	p.pos++
+	var b strings.Builder
+	escaped := false
+	for p.pos < len(p.s) {
+		ch := p.s[p.pos]
+		p.pos++
+		if escaped {
+			b.WriteByte(ch)
+			escaped = false
+			continue
+		}
+		if ch == '\\' {
+			escaped = true
+			continue
+		}
+		if ch == quote {
+			return b.String(), nil
+		}
+		b.WriteByte(ch)
+	}
+	return "", fmt.Errorf("unterminated string literal")
 }

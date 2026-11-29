@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/mdhedley/gcp-migration-bridges/sdks/go/core"
@@ -561,5 +562,150 @@ func TestGlobalSignOutImmediateSameSecondReLogin(t *testing.T) {
 	// Pre-logout token must remain revoked
 	if _, err := client.GetUser(ctx, tok1); !errors.Is(err, ErrNotAuthorized) {
 		t.Fatalf("expected pre-logout tok1 to remain revoked, got %v", err)
+	}
+}
+
+func TestAdversarialRaceDeleteCustomAttributesAndWhitespaceTrim(t *testing.T) {
+	ctx := context.Background()
+	tr := NewInMemoryIdentityTransport("http://127.0.0.1:8094")
+	tr.SeedUser("uid-race-go", "race@corp.com", "E2e-Pass-1234!", true, "initial")
+	tr.SetCustomAttributes("uid-race-go", map[string]any{"tenant": "acme-corp"})
+
+	client, err := NewClient(ctx, ClientOptions{
+		ProjectID:  "demo-ciam-go",
+		SchemaMode: core.BilingualNative,
+		Transport:  tr,
+	})
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	// 1. Concurrent LookupUser (mutating returned record) + AdminAddUserToGroup under -race
+	var wg sync.WaitGroup
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			for i := 0; i < 10; i++ {
+				rec, lerr := tr.LookupUser(ctx, "uid-race-go", nil)
+				if lerr != nil {
+					t.Errorf("LookupUser failed: %v", lerr)
+					return
+				}
+				rec.CustomAttributes["mutated"] = idx
+				if len(rec.Groups) > 0 {
+					rec.Groups[0] = "tampered"
+				}
+			}
+		}(g)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 10; i++ {
+			if err := tr.AdminAddUserToGroup(ctx, "uid-race-go", fmt.Sprintf("grp-race-%02d", i), nil); err != nil {
+				t.Errorf("AdminAddUserToGroup failed: %v", err)
+				return
+			}
+		}
+	}()
+	wg.Wait()
+
+	// 2. AdminAddUserToGroup preserves pre-existing CustomAttributes on overflow
+	tr.SeedUser("uid-tenant-go", "tenant@corp.com", "E2e-Pass-1234!", true)
+	tr.SetCustomAttributes("uid-tenant-go", map[string]any{"tenant": "acme-corp", "scp": []string{"read"}})
+	for i := 0; i < 45; i++ {
+		if _, err := client.AdminAddUserToGroup(ctx, "pool", "tenant@corp.com", fmt.Sprintf("enterprise-role-permission-group-%03d", i)); err != nil {
+			t.Fatalf("AdminAddUserToGroup %d failed: %v", i, err)
+		}
+	}
+	ovClaims, found, err := tr.GetOverflowClaims(ctx, "uid-tenant-go", nil)
+	if err != nil || !found || ovClaims["tenant"] != "acme-corp" {
+		t.Fatalf("expected preserved tenant=acme-corp in overflow claims, found=%v claims=%+v err=%v", found, ovClaims, err)
+	}
+
+	// 3. AdminDeleteUser rejects prior AccessToken, IdToken, RefreshToken and purges JTI/code state
+	tr.SeedUser("uid-del-go", "del@corp.com", "E2e-Pass-1234!", true, "readers")
+	authResp, err := client.InitiateAuth(ctx, InitiateAuthInput{
+		AuthFlow:       "USER_PASSWORD_AUTH",
+		ClientID:       "e2e-client",
+		AuthParameters: map[string]string{"USERNAME": "del@corp.com", "PASSWORD": "E2e-Pass-1234!"},
+	})
+	if err != nil {
+		t.Fatalf("InitiateAuth failed: %v", err)
+	}
+	resMap := authResp["AuthenticationResult"].(map[string]any)
+	delAcc := resMap["AccessToken"].(string)
+	delID := resMap["IdToken"].(string)
+	delRT := resMap["RefreshToken"].(string)
+
+	if _, err := client.AdminDeleteUser(ctx, "pool", "del@corp.com"); err != nil {
+		t.Fatalf("AdminDeleteUser failed: %v", err)
+	}
+	if _, err := client.GetUser(ctx, delAcc); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("expected ErrNotAuthorized on GetUser for deleted user, got %v", err)
+	}
+	if _, err := client.GetUserInfo(ctx, delAcc); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized on GetUserInfo for deleted user, got %v", err)
+	}
+	if _, err := client.VerifyBearerToken(ctx, delID); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized on VerifyBearerToken for deleted user, got %v", err)
+	}
+	if _, err := client.InitiateAuth(ctx, InitiateAuthInput{
+		AuthFlow:       "REFRESH_TOKEN_AUTH",
+		ClientID:       "e2e-client",
+		AuthParameters: map[string]string{"REFRESH_TOKEN": delRT},
+	}); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("expected ErrNotAuthorized on REFRESH_TOKEN_AUTH for deleted user, got %v", err)
+	}
+	for _, owner := range tr.refreshTokens {
+		if owner == "uid-del-go" {
+			t.Fatalf("expected refreshTokens purged for deleted user")
+		}
+	}
+	for _, owner := range tr.ownerByJTI {
+		if owner == "uid-del-go" {
+			t.Fatalf("expected issuedSeqByJTI/ownerByJTI purged for deleted user")
+		}
+	}
+
+	// 4. EnforceClaimsBudget trims whitespace sub/oid before assigning claims_ref
+	wsOid, _, ovOid, err := EnforceClaimsBudget("", map[string]any{
+		"sub": "   ",
+		"oid": "  oid-1  ",
+		"pad": strings.Repeat("A", 1000),
+	}, 950)
+	if err != nil || !ovOid || wsOid["claims_ref"] != "oid-1" {
+		t.Fatalf("expected claims_ref=oid-1, got ov=%v ref=%v err=%v", ovOid, wsOid["claims_ref"], err)
+	}
+	wsSub, _, ovSub, err := EnforceClaimsBudget("   ", map[string]any{
+		"sub": "  sub-1  ",
+		"oid": "oid-2",
+		"pad": strings.Repeat("A", 1000),
+	}, 950)
+	if err != nil || !ovSub || wsSub["claims_ref"] != "sub-1" {
+		t.Fatalf("expected claims_ref=sub-1, got ov=%v ref=%v err=%v", ovSub, wsSub["claims_ref"], err)
+	}
+
+	// 5. Null / non-object JSON JWT header & payload must return ErrNotAuthorized / ErrUnauthorized
+	for _, badJWT := range []string{
+		"bnVsbA.bnVsbA.c2ln",
+		"bnVsbA.e30.c2ln",
+		"e30.bnVsbA.c2ln",
+		"W10.W10.c2ln",
+	} {
+		if _, err := tr.VerifyToken(ctx, badJWT, "", nil); !errors.Is(err, ErrNotAuthorized) {
+			t.Fatalf("expected ErrNotAuthorized for VerifyToken(%q), got %v", badJWT, err)
+		}
+		if _, err := client.GetUser(ctx, badJWT); !errors.Is(err, ErrNotAuthorized) {
+			t.Fatalf("expected ErrNotAuthorized for GetUser(%q), got %v", badJWT, err)
+		}
+		if _, err := client.GetUserInfo(ctx, badJWT); !errors.Is(err, ErrUnauthorized) {
+			t.Fatalf("expected ErrUnauthorized for GetUserInfo(%q), got %v", badJWT, err)
+		}
+		if _, err := client.VerifyBearerToken(ctx, badJWT); !errors.Is(err, ErrUnauthorized) {
+			t.Fatalf("expected ErrUnauthorized for VerifyBearerToken(%q), got %v", badJWT, err)
+		}
 	}
 }

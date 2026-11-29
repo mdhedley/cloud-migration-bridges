@@ -384,14 +384,28 @@ export class BedrockRuntimeBridgeClient extends BridgeClient<GoogleGenAI> {
     body: string | Uint8Array | Record<string, unknown>;
   }): Promise<Record<string, unknown>> {
     const headers = this.outgoingHeaders("bedrock.InvokeModel");
-    let parsed: Record<string, unknown>;
+    let rawParsed: unknown;
     if (typeof params.body === "string") {
-      parsed = JSON.parse(params.body) as Record<string, unknown>;
+      try {
+        rawParsed = JSON.parse(params.body) as unknown;
+      } catch (err) {
+        throw new ValidationException(`Invalid InvokeModel JSON: ${(err as Error).message}`);
+      }
     } else if (params.body instanceof Uint8Array) {
-      parsed = JSON.parse(Buffer.from(params.body).toString("utf8")) as Record<string, unknown>;
+      try {
+        rawParsed = JSON.parse(Buffer.from(params.body).toString("utf8")) as unknown;
+      } catch (err) {
+        throw new ValidationException(`Invalid InvokeModel JSON: ${(err as Error).message}`);
+      }
+    } else if (params.body && typeof params.body === "object" && !Array.isArray(params.body)) {
+      rawParsed = { ...params.body };
     } else {
-      parsed = { ...params.body };
+      throw new ValidationException("InvokeModel body must be a JSON object");
     }
+    if (!rawParsed || typeof rawParsed !== "object" || Array.isArray(rawParsed)) {
+      throw new ValidationException("InvokeModel body must be a JSON object");
+    }
+    const parsed = rawParsed as Record<string, unknown>;
 
     const target = resolveModelTarget(params.modelId, {
       projectId: this.projectId,

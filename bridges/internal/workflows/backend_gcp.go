@@ -503,8 +503,12 @@ func (g *GCPBackend) StopExecution(ctx context.Context, execARN, errCode, cause 
 	}
 	nowEpoch := EpochSeconds(time.Now().UTC())
 	g.store.Update(execARN, func(r *ExecutionRecord) {
+		if isCallbackTerminatedLocked(r) {
+			return
+		}
 		r.Status = "ABORTED"
 		r.StatusOverride = true
+		r.CallbackInFlight = false
 		r.StopDate = nowEpoch
 		r.Error = errCode
 		r.Cause = cause
@@ -551,11 +555,9 @@ func (g *GCPBackend) SendTaskSuccess(ctx context.Context, rawToken, output strin
 	}
 
 	nowEpoch := EpochSeconds(time.Now().UTC())
-	g.store.Update(rec.ExecutionARN, func(r *ExecutionRecord) {
+	if err := g.store.CompleteCallback(rec.ExecutionARN, func(r *ExecutionRecord) {
 		r.Status = "SUCCEEDED"
 		r.StatusOverride = true
-		r.CallbackInFlight = false
-		r.CallbackResolved = true
 		r.Output = output
 		r.StopDate = nowEpoch
 		prev := int64(len(r.Events))
@@ -568,7 +570,9 @@ func (g *GCPBackend) SendTaskSuccess(ctx context.Context, rawToken, output strin
 				Output: output,
 			},
 		})
-	})
+	}); err != nil {
+		return err
+	}
 	cbCompleted = true
 	return nil
 }
@@ -614,11 +618,9 @@ func (g *GCPBackend) SendTaskFailure(ctx context.Context, rawToken, errCode, cau
 	}
 
 	nowEpoch := EpochSeconds(time.Now().UTC())
-	g.store.Update(rec.ExecutionARN, func(r *ExecutionRecord) {
+	if err := g.store.CompleteCallback(rec.ExecutionARN, func(r *ExecutionRecord) {
 		r.Status = "FAILED"
 		r.StatusOverride = true
-		r.CallbackInFlight = false
-		r.CallbackResolved = true
 		r.Error = errCode
 		r.Cause = cause
 		r.StopDate = nowEpoch
@@ -633,7 +635,9 @@ func (g *GCPBackend) SendTaskFailure(ctx context.Context, rawToken, errCode, cau
 				Cause: cause,
 			},
 		})
-	})
+	}); err != nil {
+		return err
+	}
 	cbCompleted = true
 	return nil
 }

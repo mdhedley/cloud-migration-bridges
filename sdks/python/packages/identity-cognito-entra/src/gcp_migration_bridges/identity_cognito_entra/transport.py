@@ -162,6 +162,7 @@ class InMemoryIdentityTransport:
         self._users_by_id: dict[str, dict[str, Any]] = {}
         self._passwords: dict[str, str] = {}
         self._id_by_email: dict[str, str] = {}
+        self._deleted_users: set[str] = set()
         self._confirm_codes: dict[str, str] = {}
         self._reset_codes: dict[str, str] = {}
         self._refresh_tokens: dict[str, str] = {}
@@ -171,6 +172,7 @@ class InMemoryIdentityTransport:
         self._overflow: dict[str, dict[str, Any]] = {}
         self._token_seq = 0
         self._issued_seq_by_jti: dict[str, int] = {}
+        self._owner_by_jti: dict[str, str] = {}
         self._revoked_seq_by_user: dict[str, int] = {}
 
     def _next_seq_locked(self) -> int:
@@ -203,12 +205,21 @@ class InMemoryIdentityTransport:
                 "groups": grp_list,
                 "mfaEnabled": bool(mfa_enabled),
             }
+            self._deleted_users.discard(local_id)
             self._users_by_id[local_id] = rec
             self._passwords[local_id] = password
             self._id_by_email[email.lower()] = local_id
             for g in grp_list:
                 self._groups.setdefault(g, set()).add(local_id)
             return copy.deepcopy(rec)
+
+    def set_custom_attributes(self, uid: str, custom_attributes: dict[str, Any]) -> None:
+        with self._lock:
+            u = self._users_by_id.get(uid)
+            if u is not None:
+                u["customAttributes"] = copy.deepcopy(custom_attributes)
+                if u.get("groups"):
+                    u["customAttributes"]["cognito:groups"] = list(u["groups"])
 
     def mint_test_token(self, claims: dict[str, Any]) -> str:
         with self._lock:
@@ -223,6 +234,8 @@ class InMemoryIdentityTransport:
                 jti = raw_jti if isinstance(raw_jti, str) and raw_jti else str(uuid.uuid4())
                 payload["jti"] = jti
                 self._issued_seq_by_jti[jti] = self._next_seq_locked()
+                if isinstance(payload.get("sub"), str) and payload["sub"]:
+                    self._owner_by_jti[jti] = payload["sub"]
             return self._sign_jwt(payload)
 
     def _record_locked(self, op: str, target: str, headers: dict[str, str]) -> None:
@@ -279,6 +292,8 @@ class InMemoryIdentityTransport:
         acc_tok = self._sign_jwt({**trimmed, "token_use": "access", "jti": acc_jti})
         self._issued_seq_by_jti[id_jti] = seq
         self._issued_seq_by_jti[acc_jti] = seq
+        self._owner_by_jti[id_jti] = u["localId"]
+        self._owner_by_jti[acc_jti] = u["localId"]
         rt = f"rt-{uuid.uuid4()}"
         self._refresh_tokens[rt] = u["localId"]
         return {
@@ -516,14 +531,27 @@ class InMemoryIdentityTransport:
             u = self._find_user_locked(username)
             if u is None:
                 raise UserNotFoundException()
+            uid = u["localId"]
+            self._deleted_users.add(uid)
             self._id_by_email.pop(u["email"].lower(), None)
             self._id_by_email.pop(u["username"].lower(), None)
-            self._users_by_id.pop(u["localId"], None)
-            self._passwords.pop(u["localId"], None)
-            self._overflow.pop(u["localId"], None)
-            self._revoked_seq_by_user.pop(u["localId"], None)
+            self._users_by_id.pop(uid, None)
+            self._passwords.pop(uid, None)
+            self._overflow.pop(uid, None)
+            self._revoked_seq_by_user.pop(uid, None)
+            self._confirm_codes.pop(u["username"].lower(), None)
+            self._confirm_codes.pop(u["email"].lower(), None)
+            self._reset_codes.pop(u["username"].lower(), None)
+            self._reset_codes.pop(u["email"].lower(), None)
+            for rt in [k for k, v in self._refresh_tokens.items() if v == uid]:
+                self._refresh_tokens.pop(rt, None)
+            for sess in [k for k, v in self._mfa_sessions.items() if v == uid]:
+                self._mfa_sessions.pop(sess, None)
+            for jti in [k for k, v in self._owner_by_jti.items() if v == uid]:
+                self._owner_by_jti.pop(jti, None)
+                self._issued_seq_by_jti.pop(jti, None)
             for members in self._groups.values():
-                members.discard(u["localId"])
+                members.discard(uid)
 
     def list_users(
         self, *, filter_str: str, limit: int, headers: dict[str, str]
@@ -667,6 +695,8 @@ class InMemoryIdentityTransport:
                 sig = _b64url_decode(parts[2])
             except Exception as exc:
                 raise NotAuthorizedException("Malformed JWT") from exc
+            if not isinstance(hdr, dict) or not isinstance(claims, dict):
+                raise NotAuthorizedException("Malformed JWT")
             if hdr.get("alg") != "RS256":
                 raise NotAuthorizedException("Unsupported JWT algorithm")
             try:
@@ -687,20 +717,23 @@ class InMemoryIdentityTransport:
                 raise NotAuthorizedException("Unexpected token_use")
 
             sub = claims.get("sub")
-            if isinstance(sub, str) and sub in self._users_by_id:
-                u = self._users_by_id[sub]
-                if not u.get("enabled", True):
-                    raise NotAuthorizedException("User disabled")
-                rev_seq = self._revoked_seq_by_user.get(sub, 0)
-                jti = claims.get("jti")
-                issued_seq = self._issued_seq_by_jti.get(jti) if isinstance(jti, str) else None
-                if rev_seq > 0 and issued_seq is not None:
-                    if issued_seq <= rev_seq:
-                        raise NotAuthorizedException("Access Token has been revoked")
-                else:
-                    iat = claims.get("iat", 0)
-                    if isinstance(iat, (int, float)) and int(iat) < int(u.get("validSince", 0)):
-                        raise NotAuthorizedException("Access Token has been revoked")
+            if isinstance(sub, str) and sub:
+                if sub in self._deleted_users:
+                    raise NotAuthorizedException("User has been deleted")
+                if sub in self._users_by_id:
+                    u = self._users_by_id[sub]
+                    if not u.get("enabled", True):
+                        raise NotAuthorizedException("User disabled")
+                    rev_seq = self._revoked_seq_by_user.get(sub, 0)
+                    jti = claims.get("jti")
+                    issued_seq = self._issued_seq_by_jti.get(jti) if isinstance(jti, str) else None
+                    if rev_seq > 0 and issued_seq is not None:
+                        if issued_seq <= rev_seq:
+                            raise NotAuthorizedException("Access Token has been revoked")
+                    else:
+                        iat = claims.get("iat", 0)
+                        if isinstance(iat, (int, float)) and int(iat) < int(u.get("validSince", 0)):
+                            raise NotAuthorizedException("Access Token has been revoked")
             return claims
 
     def put_overflow_claims(

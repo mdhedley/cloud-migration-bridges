@@ -854,3 +854,57 @@ func TestClassifyCognitoEntraAndS3CollisionSafety(t *testing.T) {
 		t.Fatalf("restored /oauth2/token body = %q, want %q", string(restored), formBody)
 	}
 }
+
+func TestClassifyCosmosReorderedAADAndMultiAuthHeader(t *testing.T) {
+	for _, hdr := range []string{
+		"ver=1.0&type=aad&sig=forged.bad.jwt",
+		"ver%3D1.0%26type%3Daad%26sig%3Dforged.bad.jwt",
+		"ver=1.0&type%3daad&sig=forged%ZZ",
+		"ver%3D1.0%26type%3Daad%26sig%3Dforged%ZZ",
+		"type=aad&ver=1.0&sig=forged.bad.jwt&type=master",
+		"sig=abc&ver=1.0&type=master",
+	} {
+		req := httptest.NewRequest(http.MethodGet, "http://localhost/dbs", nil)
+		req.Header.Set("Authorization", hdr)
+		cls, err := Classify(req)
+		if err != nil {
+			t.Fatalf("Classify(%q) err = %v", hdr, err)
+		}
+		if cls.Protocol != ProtocolAzureREST || cls.AzureSurface != "cosmos" {
+			t.Fatalf("Classify(%q) = %+v, want (azure_rest, cosmos)", hdr, cls)
+		}
+	}
+
+	reqDual := httptest.NewRequest(http.MethodGet, "http://localhost/mycontainer/myblob", nil)
+	reqDual.Header.Add("Authorization", "Custom dummy")
+	reqDual.Header.Add("Authorization", "SharedKey acct:sig")
+	clsDual, err := Classify(reqDual)
+	if err != nil {
+		t.Fatalf("Classify(dual) err = %v", err)
+	}
+	if clsDual.Protocol != ProtocolAzureREST {
+		t.Fatalf("Classify(dual) = %+v, want ProtocolAzureREST", clsDual)
+	}
+
+	// Bearer and Bearer<HTAB> prefixes must NOT be misclassified as Cosmos auth headers even if payload contains type=aad/master.
+	for _, bearerHdr := range []string{
+		"Bearer",
+		"Bearer\t",
+		"Bearer\tver=1.0&type=aad&sig=tok",
+		"bEaReR\tver=1.0&type=master&sig=tok",
+		"Bearer ver=1.0&type=aad&sig=tok",
+	} {
+		if isCosmosAuthHeader(bearerHdr) {
+			t.Fatalf("isCosmosAuthHeader(%q) = true, want false", bearerHdr)
+		}
+		reqBearer := httptest.NewRequest(http.MethodGet, "http://localhost/dbs", nil)
+		reqBearer.Header.Set("Authorization", bearerHdr)
+		clsBearer, err := Classify(reqBearer)
+		if err != nil {
+			t.Fatalf("Classify(%q) err = %v", bearerHdr, err)
+		}
+		if clsBearer.Protocol != ProtocolUnknown {
+			t.Fatalf("Classify(%q) = %+v, want ProtocolUnknown", bearerHdr, clsBearer)
+		}
+	}
+}

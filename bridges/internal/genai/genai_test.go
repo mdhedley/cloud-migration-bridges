@@ -1059,16 +1059,28 @@ func TestGenAIWorkloadPassthroughActorTokenPlusForgedBearerFailsClosed(t *testin
 	defer func() { _ = p.Telemetry.Shutdown(t.Context()) }()
 
 	// Valid X-Bridge-Actor-Token sets p.ActorVerified=true in WORKLOAD_PASSTHROUGH,
-	// yet a forged Authorization: Bearer header MUST still fail closed with 401.
+	// yet forged/bare/tab Authorization: Bearer headers MUST still fail closed with 401.
 	actorTok := signTestHS256JWT(secret, "e2e-test-key", "actor@corp.com")
-	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8092/model/us.anthropic.claude-sonnet-4/converse", strings.NewReader(`{"messages":[{"role":"user","content":[{"text":"Hello"}]}]}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(auth.HeaderBridgeActorToken, actorTok)
-	req.Header.Set("Authorization", "Bearer forged.bad.jwt")
-	rr := httptest.NewRecorder()
-	p.ServeHTTP(rr, req)
-	if rr.Code != http.StatusUnauthorized {
-		t.Fatalf("valid X-Bridge-Actor-Token + forged Bearer status=%d, want 401 body=%s", rr.Code, rr.Body.String())
+	for _, badAuth := range []string{"Bearer forged.bad.jwt", "Bearer", "Bearer\t", "Bearer\tforged.bad.jwt"} {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8092/model/us.anthropic.claude-sonnet-4/converse", strings.NewReader(`{"messages":[{"role":"user","content":[{"text":"Hello"}]}]}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(auth.HeaderBridgeActorToken, actorTok)
+		req.Header.Set("Authorization", badAuth)
+		rr := httptest.NewRecorder()
+		p.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("valid X-Bridge-Actor-Token + %q status=%d, want 401 body=%s", badAuth, rr.Code, rr.Body.String())
+		}
+	}
+
+	// Valid Bearer\t<jwt> succeeds on AOAI and Bedrock in WORKLOAD_PASSTHROUGH.
+	reqTabOK := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8092/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21", strings.NewReader(`{"messages":[{"role":"user","content":"hi"}]}`))
+	reqTabOK.Header.Set("Content-Type", "application/json")
+	reqTabOK.Header.Set("Authorization", "Bearer\t"+actorTok)
+	rrTabOK := httptest.NewRecorder()
+	p.ServeHTTP(rrTabOK, reqTabOK)
+	if rrTabOK.Code != http.StatusOK {
+		t.Fatalf("AOAI Bearer\\t valid status=%d, want 200 body=%s", rrTabOK.Code, rrTabOK.Body.String())
 	}
 
 	var sawDeny bool
@@ -1079,5 +1091,114 @@ func TestGenAIWorkloadPassthroughActorTokenPlusForgedBearerFailsClosed(t *testin
 	}
 	if !sawDeny {
 		t.Fatalf("expected L4 deny audit record for forged Bearer, got %+v", sink.records)
+	}
+}
+
+func TestGenAIMultiAuthHeaderAndAOAIStreamSanitization(t *testing.T) {
+	// 1. Multi-header Authorization smuggling in WORKLOAD_PASSTHROUGH MUST return 401.
+	cfg := testConfig()
+	h := NewHandler(cfg, NewMemoryBackend())
+	p, err := bridgecore.NewPipeline(t.Context(), bridgecore.PipelineOptions{
+		Config: bridgecore.Config{
+			BridgeName: "genai-bedrock-aoai",
+			AuthMode:   auth.AuthModeWorkloadPassthrough,
+			ListenAddr: "127.0.0.1:8092",
+		},
+		OperationClassifier:  h.OperationClassifier,
+		AuditTargetExtractor: ExtractAuditTarget,
+		ErrorHandler:         h.HandleError,
+	})
+	if err != nil {
+		t.Fatalf("NewPipeline: %v", err)
+	}
+	defer func() { _ = p.Telemetry.Shutdown(t.Context()) }()
+
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8092/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21", strings.NewReader(`{"messages":[{"role":"user","content":"hi"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Add("Authorization", "Custom dummy")
+	req.Header.Add("Authorization", "Bearer forged.bad.jwt")
+	rr := httptest.NewRecorder()
+	p.ServeHTTP(rr, req)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("multi-Auth header status = %d, want 401 (body=%s)", rr.Code, rr.Body.String())
+	}
+
+	// 2. handleAOAIChatCompletions streaming error MUST sanitize raw rpc error & goroutine stack traces.
+	errBackend := &midStreamErrBackend{
+		MemoryBackend: NewMemoryBackend(),
+		genStreamErr:  fmt.Errorf("rpc error: code = Unavailable desc = upstream vertex /home/internal/secret/path failed\ngoroutine 99 [running]:\nruntime/debug.Stack()"),
+	}
+	hErr := NewHandler(testConfig(), errBackend)
+	streamReq := httptest.NewRequest(http.MethodPost, "/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21", strings.NewReader(`{"messages":[{"role":"user","content":"hi"}],"stream":true}`))
+	streamRR := httptest.NewRecorder()
+	if err := hErr.HandleError(streamRR, streamReq); err != nil {
+		t.Fatalf("AOAI chat stream mid-stream err: %v", err)
+	}
+	body := streamRR.Body.String()
+	if strings.Contains(body, "rpc error:") || strings.Contains(body, "goroutine ") || strings.Contains(body, "runtime/debug.Stack") {
+		t.Fatalf("AOAI chat stream leaked raw error/stack trace: %s", body)
+	}
+	if !strings.Contains(body, `"type":"server_error"`) || !strings.HasSuffix(body, "data: [DONE]\n\n") {
+		t.Fatalf("unexpected AOAI chat stream error SSE output: %s", body)
+	}
+}
+
+func TestBedrockEmbedDimensionsValidation(t *testing.T) {
+	mem := NewMemoryBackend()
+	h := NewHandler(testConfig(), mem)
+
+	// 1. Omitted & valid boundary dimensions (1, 256, 4096) succeed.
+	for _, tc := range []struct {
+		name     string
+		body     string
+		wantDims int
+	}{
+		{name: "omitted-default", body: `{"inputText":"hello"}`, wantDims: 768},
+		{name: "null-default", body: `{"inputText":"hello","dimensions":null}`, wantDims: 768},
+		{name: "min-1", body: `{"inputText":"hello","dimensions":1}`, wantDims: 1},
+		{name: "mid-256", body: `{"inputText":"hello","dimensions":256}`, wantDims: 256},
+		{name: "max-4096", body: `{"inputText":"hello","dimensions":4096}`, wantDims: 4096},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/model/amazon.titan-embed-text-v2%3A0/invoke", strings.NewReader(tc.body))
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("Bedrock embed(%s) status=%d, want 200 (body=%s)", tc.name, rr.Code, rr.Body.String())
+		}
+		var resp struct {
+			Embedding []float64 `json:"embedding"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("Bedrock embed(%s) unmarshal: %v", tc.name, err)
+		}
+		if len(resp.Embedding) != tc.wantDims {
+			t.Fatalf("Bedrock embed(%s) dims=%d, want %d", tc.name, len(resp.Embedding), tc.wantDims)
+		}
+	}
+
+	// 2. Invalid/out-of-range/non-integer/wrong-type dimensions fail closed with 400 ValidationException without calling backend.
+	mem.VertexCalls.Store(0)
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "huge-1e18", body: `{"inputText":"hello","dimensions":1e18}`},
+		{name: "above-max-4097", body: `{"inputText":"hello","dimensions":4097}`},
+		{name: "zero", body: `{"inputText":"hello","dimensions":0}`},
+		{name: "negative", body: `{"inputText":"hello","dimensions":-5}`},
+		{name: "fractional", body: `{"inputText":"hello","dimensions":1.5}`},
+		{name: "string", body: `{"inputText":"hello","dimensions":"512"}`},
+		{name: "array", body: `{"inputText":"hello","dimensions":[512]}`},
+		{name: "bool", body: `{"inputText":"hello","dimensions":true}`},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/model/amazon.titan-embed-text-v2%3A0/invoke", strings.NewReader(tc.body))
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "ValidationException") {
+			t.Fatalf("Bedrock embed(%s) status=%d body=%s, want 400 ValidationException", tc.name, rr.Code, rr.Body.String())
+		}
+	}
+	if mem.VertexCalls.Load() != 0 {
+		t.Fatalf("expected 0 backend calls for invalid dimensions, got %d", mem.VertexCalls.Load())
 	}
 }

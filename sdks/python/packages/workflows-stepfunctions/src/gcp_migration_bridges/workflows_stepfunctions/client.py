@@ -278,7 +278,8 @@ class StepFunctionsBridgeClient(BridgeClient[ExecutionsClient]):
         wf_id = self._workflow_id_from_sm_arn(stateMachineArn)
         raw_input = "{}" if (input is None or input == "") else input
         _canonical_json_hash(raw_input)
-        exec_name = (name or "").strip() or f"sync-{uuid.uuid4().hex[:12]}"
+        explicit_name = (name or "").strip()
+        exec_name = explicit_name or f"sync-{uuid.uuid4().hex[:12]}"
 
         headers = self._outgoing_headers("sfn.StartSyncExecution")
         resp = self._transport.create_execution(
@@ -302,7 +303,7 @@ class StepFunctionsBridgeClient(BridgeClient[ExecutionsClient]):
         out: dict[str, Any] = {
             "executionArn": exec_arn,
             "stateMachineArn": self._sm_arn(wf_id),
-            "name": exec_name,
+            "name": explicit_name or exec_id,
             "status": status,
             "startDate": _parse_iso_epoch(resp.get("startTime")),
             "stopDate": _parse_iso_epoch(resp.get("endTime")) if resp.get("endTime") else time.time(),

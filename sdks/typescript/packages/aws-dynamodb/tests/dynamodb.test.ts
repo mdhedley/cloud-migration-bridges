@@ -197,6 +197,24 @@ describe("@gcp-migration-bridges/aws-dynamodb", () => {
     expect(() => encodeElen("100000000000000000000000000000000000001")).toThrow(ValidationException);
     expect(() => itemToDocumentFields({ PK: { S: "1" }, bad: { SS: [] } })).toThrow(ValidationException);
     expect(() => itemToDocumentFields({ PK: { S: "1" }, bad: { NULL: false } })).toThrow(ValidationException);
+    for (const badAv of [
+      { L: "not-a-list" },
+      { M: "not-a-dict" },
+      { B: "not-base64!" },
+      { SS: "not-a-list" },
+      { NS: "not-a-list" },
+      { BS: "not-a-list" },
+      { BS: ["not-base64!"] },
+      { SS: [123] },
+      { NS: ["not-a-num"] },
+      { S: 123 },
+      { N: "not-a-num" },
+      { BOOL: "true" },
+    ]) {
+      expect(() =>
+        itemToDocumentFields({ PK: { S: "1" }, bad: badAv } as unknown as Record<string, never>),
+      ).toThrow(ValidationException);
+    }
     expect(() =>
       itemToDocumentFields({ PK: { S: "1" }, big: { S: "x".repeat(MAX_DYNAMODB_ITEM_BYTES + 1) } }),
     ).toThrow(ValidationException);
@@ -244,6 +262,14 @@ describe("@gcp-migration-bridges/aws-dynamodb", () => {
         new PutItemCommand({
           TableName: "Orders",
           Item: {},
+        }),
+      ),
+    ).rejects.toThrow(ValidationException);
+    await expect(
+      raw.send(
+        new PutItemCommand({
+          TableName: "Orders",
+          Item: { PK: { B: "not-base64!" } },
         }),
       ),
     ).rejects.toThrow(ValidationException);

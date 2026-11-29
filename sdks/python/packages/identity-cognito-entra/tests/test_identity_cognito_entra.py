@@ -343,3 +343,87 @@ def test_global_sign_out_allows_immediate_same_second_relogin_and_mfa() -> None:
         assert client.get_user(AccessToken=mfa_tok)["Username"] == "mfa@corp.com"
     finally:
         client.close()
+
+
+def test_adversarial_delete_custom_attributes_and_whitespace_trim() -> None:
+    transport = InMemoryIdentityTransport("http://127.0.0.1:8094")
+    transport.seed_user("uid-tenant-py", "tenant@corp.com", "E2e-Pass-1234!", confirmed=True)
+    transport.set_custom_attributes("uid-tenant-py", {"tenant": "acme-corp", "scp": ["read"]})
+    transport.seed_user("uid-del-py", "del@corp.com", "E2e-Pass-1234!", confirmed=True, groups=["readers"])
+
+    client = CognitoIdpBridgeClient(
+        project_id="demo-ciam-py",
+        schema_mode=SchemaMode.BILINGUAL_NATIVE,
+        transport=transport,
+    )
+    try:
+        # 1. admin_add_user_to_group preserves pre-existing customAttributes on overflow
+        for i in range(45):
+            client.admin_add_user_to_group(
+                Username="tenant@corp.com",
+                GroupName=f"enterprise-role-permission-group-{i:03d}",
+            )
+        ov = transport.get_overflow_claims(uid="uid-tenant-py", headers={})
+        assert ov is not None
+        assert ov["tenant"] == "acme-corp"
+
+        # 2. admin_delete_user invalidates prior AccessToken, IdToken, RefreshToken and purges state
+        auth = client.initiate_auth(
+            AuthFlow="USER_PASSWORD_AUTH",
+            ClientId="e2e-client",
+            AuthParameters={"USERNAME": "del@corp.com", "PASSWORD": "E2e-Pass-1234!"},
+        )
+        res = auth["AuthenticationResult"]
+        del_acc = res["AccessToken"]
+        del_id = res["IdToken"]
+        del_rt = res["RefreshToken"]
+
+        client.admin_delete_user(Username="del@corp.com")
+        with pytest.raises(NotAuthorizedException):
+            client.get_user(AccessToken=del_acc)
+        with pytest.raises(UnauthorizedException):
+            client.get_user_info(del_acc)
+        with pytest.raises(UnauthorizedException):
+            client.verify_bearer_token(del_id)
+        with pytest.raises(NotAuthorizedException):
+            client.initiate_auth(
+                AuthFlow="REFRESH_TOKEN_AUTH",
+                ClientId="e2e-client",
+                AuthParameters={"REFRESH_TOKEN": del_rt},
+            )
+        assert "uid-del-py" not in transport._refresh_tokens.values()
+        assert "uid-del-py" not in transport._owner_by_jti.values()
+        assert len(transport._issued_seq_by_jti) == 0
+
+        # 3. enforce_claims_budget trims whitespace sub/oid before assigning claims_ref
+        ws_oid, _, ov_oid, ref_oid = enforce_claims_budget(
+            "", {"sub": "   ", "oid": "  oid-1  ", "pad": "A" * 1000}, max_bytes=950
+        )
+        assert ov_oid is True
+        assert ref_oid == "oid-1"
+        assert ws_oid["claims_ref"] == "oid-1"
+
+        ws_sub, _, ov_sub, ref_sub = enforce_claims_budget(
+            "   ", {"sub": "  sub-1  ", "oid": "oid-2", "pad": "A" * 1000}, max_bytes=950
+        )
+        assert ov_sub is True
+        assert ref_sub == "sub-1"
+        assert ws_sub["claims_ref"] == "sub-1"
+
+        # Null / non-object JSON JWT header & payload must raise NotAuthorizedException / UnauthorizedException
+        for bad_jwt in (
+            "bnVsbA.bnVsbA.c2ln",
+            "bnVsbA.e30.c2ln",
+            "e30.bnVsbA.c2ln",
+            "W10.W10.c2ln",
+        ):
+            with pytest.raises(NotAuthorizedException):
+                transport.verify_token(token=bad_jwt, expected_use=None, headers={})
+            with pytest.raises(NotAuthorizedException):
+                client.get_user(AccessToken=bad_jwt)
+            with pytest.raises(UnauthorizedException):
+                client.get_user_info(bad_jwt)
+            with pytest.raises(UnauthorizedException):
+                client.verify_bearer_token(bad_jwt)
+    finally:
+        client.close()

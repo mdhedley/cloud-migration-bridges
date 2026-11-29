@@ -545,3 +545,149 @@ func TestPubSubEmulatorDeleteSubscriptionWakesBlockedPull(t *testing.T) {
 		t.Fatal("blocked Pull did not wake up promptly after DeleteSubscription")
 	}
 }
+
+func TestFirestoreAndPubSubAdversarialRegressions(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Firestore Commit nil write entry and RunQuery nil From selector return InvalidArgument (no panic).
+	fs := NewFirestoreEmulator()
+	if _, err := fs.Commit(ctx, &firestorepb.CommitRequest{
+		Database: "projects/demo/databases/(default)",
+		Writes:   []*firestorepb.Write{nil},
+	}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("Commit with nil write = %v, want InvalidArgument", err)
+	}
+	if err := fs.RunQuery(&firestorepb.RunQueryRequest{
+		Parent: "projects/demo/databases/(default)/documents",
+		QueryType: &firestorepb.RunQueryRequest_StructuredQuery{
+			StructuredQuery: &firestorepb.StructuredQuery{
+				From: []*firestorepb.StructuredQuery_CollectionSelector{nil},
+			},
+		},
+	}, nil); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("RunQuery with nil From[0] = %v, want InvalidArgument", err)
+	}
+	for _, sq := range []*firestorepb.StructuredQuery{
+		{
+			From:    []*firestorepb.StructuredQuery_CollectionSelector{{CollectionId: "items"}},
+			OrderBy: []*firestorepb.StructuredQuery_Order{nil},
+		},
+		{
+			From: []*firestorepb.StructuredQuery_CollectionSelector{{CollectionId: "items"}},
+			OrderBy: []*firestorepb.StructuredQuery_Order{
+				{Field: &firestorepb.StructuredQuery_FieldReference{FieldPath: "__name__"}},
+				nil,
+			},
+		},
+		{
+			From:    []*firestorepb.StructuredQuery_CollectionSelector{{CollectionId: "items"}},
+			OrderBy: []*firestorepb.StructuredQuery_Order{{Field: nil}},
+		},
+		{
+			From:   []*firestorepb.StructuredQuery_CollectionSelector{{CollectionId: "items"}},
+			Select: &firestorepb.StructuredQuery_Projection{Fields: []*firestorepb.StructuredQuery_FieldReference{nil}},
+		},
+	} {
+		if err := fs.RunQuery(&firestorepb.RunQueryRequest{
+			Parent:    "projects/demo/databases/(default)/documents",
+			QueryType: &firestorepb.RunQueryRequest_StructuredQuery{StructuredQuery: sq},
+		}, nil); status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("RunQuery(%+v) = %v, want InvalidArgument", sq, err)
+		}
+	}
+
+	// 2. Out-of-range PageToken ("999") clamps to 0 items instead of looping back to page 0.
+	_, err := fs.CreateDocument(ctx, &firestorepb.CreateDocumentRequest{
+		Parent:       "projects/demo/databases/(default)/documents",
+		CollectionId: "items",
+		DocumentId:   "d1",
+		Document:     &firestorepb.Document{},
+	})
+	if err != nil {
+		t.Fatalf("CreateDocument: %v", err)
+	}
+	listDocs, err := fs.ListDocuments(ctx, &firestorepb.ListDocumentsRequest{
+		Parent:       "projects/demo/databases/(default)/documents",
+		CollectionId: "items",
+		PageToken:    "999",
+	})
+	if err != nil || len(listDocs.Documents) != 0 {
+		t.Fatalf("ListDocuments(PageToken=999) = (%d docs, %v), want (0, nil)", len(listDocs.Documents), err)
+	}
+
+	ps := NewPubSubEmulator()
+	defer func() { _ = ps.Close() }()
+	topic := "projects/demo/topics/t1"
+	sub := "projects/demo/subscriptions/s1"
+	if _, err := ps.CreateTopic(ctx, &pubsubpb.Topic{Name: topic}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ps.CreateSubscription(ctx, &pubsubpb.Subscription{
+		Name:               sub,
+		Topic:              topic,
+		AckDeadlineSeconds: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	listTops, err := ps.ListTopics(ctx, &pubsubpb.ListTopicsRequest{Project: "projects/demo", PageToken: "999"})
+	if err != nil || len(listTops.Topics) != 0 {
+		t.Fatalf("ListTopics(PageToken=999) = (%d, %v), want (0, nil)", len(listTops.Topics), err)
+	}
+	listSubs, err := ps.ListSubscriptions(ctx, &pubsubpb.ListSubscriptionsRequest{Project: "projects/demo", PageToken: "999"})
+	if err != nil || len(listSubs.Subscriptions) != 0 {
+		t.Fatalf("ListSubscriptions(PageToken=999) = (%d, %v), want (0, nil)", len(listSubs.Subscriptions), err)
+	}
+
+	// 3. Blocking Pull wakes up passively when 1s ackDeadline expires.
+	if _, err := ps.Publish(ctx, &pubsubpb.PublishRequest{
+		Topic:    topic,
+		Messages: []*pubsubpb.PubsubMessage{{Data: []byte("redeliver-me")}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	firstPull, err := ps.Pull(ctx, &pubsubpb.PullRequest{Subscription: sub, MaxMessages: 1, ReturnImmediately: true})
+	if err != nil || len(firstPull.ReceivedMessages) != 1 {
+		t.Fatalf("first Pull = (%v, %v)", firstPull, err)
+	}
+	pullCtx, pullCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	defer pullCancel()
+	secondPull, err := ps.Pull(pullCtx, &pubsubpb.PullRequest{Subscription: sub, MaxMessages: 1, ReturnImmediately: false})
+	if err != nil || len(secondPull.ReceivedMessages) != 1 {
+		t.Fatalf("blocking Pull after ackDeadline expiry = (%d msgs, %v), want 1", len(secondPull.ReceivedMessages), err)
+	}
+
+	// 4. Pub/Sub filter evaluation: NOT attributes:env + invalid syntax rejected.
+	if _, err := ps.CreateSubscription(ctx, &pubsubpb.Subscription{
+		Name:   "projects/demo/subscriptions/bad-filter",
+		Topic:  topic,
+		Filter: "UNSUPPORTED_FUNC(attributes.x)",
+	}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("CreateSubscription invalid filter = %v, want InvalidArgument", err)
+	}
+	if matchesPSFilter(&pubsubpb.PubsubMessage{Attributes: map[string]string{"env": "prod"}}, "NOT attributes:env") {
+		t.Fatal("NOT attributes:env matched message that HAS env attribute")
+	}
+	if !matchesPSFilter(&pubsubpb.PubsubMessage{Attributes: map[string]string{"tier": "1"}}, "NOT attributes:env") {
+		t.Fatal("NOT attributes:env did not match message lacking env attribute")
+	}
+	if matchesPSFilter(&pubsubpb.PubsubMessage{Attributes: map[string]string{"a": "1"}}, "UNSUPPORTED_FUNC(x)") {
+		t.Fatal("matchesPSFilter silently returned true on unsupported filter")
+	}
+
+	// 5. PubSubEmulator.Publish rejects nil message elements with InvalidArgument (no panic).
+	if _, err := ps.Publish(ctx, &pubsubpb.PublishRequest{
+		Topic:    topic,
+		Messages: []*pubsubpb.PubsubMessage{nil},
+	}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("Publish([nil]) = %v, want InvalidArgument", err)
+	}
+	if _, err := ps.Publish(ctx, &pubsubpb.PublishRequest{
+		Topic:    topic,
+		Messages: []*pubsubpb.PubsubMessage{{Data: []byte("ok")}, nil},
+	}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("Publish([msg, nil]) = %v, want InvalidArgument", err)
+	}
+	if ids := ps.publishLocked(ps.topics[topic], []*pubsubpb.PubsubMessage{nil}); len(ids) != 0 {
+		t.Fatalf("publishLocked([nil]) = %v, want empty", ids)
+	}
+}

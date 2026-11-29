@@ -301,3 +301,54 @@ func TestGoParityAdaptersIdempotentCloseActorPropagationAndStrictEnvelope(t *tes
 		t.Fatalf("S3 s3:TestEvent = %d %s", recTestEv.Code, recTestEv.Body.String())
 	}
 }
+
+func TestSQSPushValidationNegativeCases(t *testing.T) {
+	sqsH := awsshim.SQSPushHandler(func(_ context.Context, ev map[string]any) (awsshim.SQSBatchResponse, error) {
+		return awsshim.SQSBatchResponse{}, nil
+	})
+	badPayloads := []string{
+		`null`,
+		`{"message":"bad"}`,
+		`{"message":{"data":1234}}`,
+		`{"message":{"data":"not-valid-b64!!!"}}`,
+		`{"message":{"data":"aGVsbG8=\n"}}`,
+		`{"message":{"data":"aGVsbG8=\r\n"}}`,
+		`{"message":{"data":"//4="}}`,
+		`{"message":{"data":"","attributes":"bad"}}`,
+		`{"message":{"data":""},"deliveryAttempt":{"bad":1}}`,
+		`{"message":{"data":""},"deliveryAttempt":true}`,
+		`{"message":{"data":""},"deliveryAttempt":"2"}`,
+	}
+	for _, payload := range badPayloads {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(payload))
+		sqsH.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("payload %s returned status %d, want 400 (body=%s)", payload, rec.Code, rec.Body.String())
+		}
+	}
+
+	cosH := azureshim.CosmosTriggerHandler(func(_ context.Context, docs []map[string]any) error {
+		return nil
+	})
+	for _, payload := range []string{`null`, `[null]`, `123`, `{"Documents":"bad"}`, `{"Documents":[null]}`} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(payload))
+		cosH.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("cosmos payload %s returned status %d, want 400 (body=%s)", payload, rec.Code, rec.Body.String())
+		}
+	}
+
+	whH := azureshim.EventGridWebhookHandler(func(_ context.Context, events []map[string]any) error {
+		return nil
+	})
+	for _, payload := range []string{`null`, `[null]`, `123`} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(payload))
+		whH.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("webhook payload %s returned status %d, want 400 (body=%s)", payload, rec.Code, rec.Body.String())
+		}
+	}
+}

@@ -181,17 +181,22 @@ func (h *Handler) verifyExplicitBearerToken(ctx context.Context, r *http.Request
 	if r == nil {
 		return nil
 	}
+	authHdr, err := auth.ExtractSingleAuthorizationHeader(r.Header)
+	if err != nil {
+		return &errmap.DomainError{
+			Kind:       errmap.KindUnauthenticated,
+			HTTPStatus: http.StatusUnauthorized,
+			Code:       "Unauthorized",
+			Message:    "Conflicting or multiple Authorization headers are not permitted.",
+			Cause:      err,
+		}
+	}
 	if p, ok := auth.PrincipalFromContext(ctx); ok && p != nil && p.AuthMethod == auth.AuthMethodAzureBearerJWT {
 		return nil
 	}
-	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
-	if !strings.EqualFold(authHdr, "Bearer") &&
-		!(len(authHdr) > 7 && strings.EqualFold(authHdr[:7], "Bearer ")) {
+	rawTok, isBearer := auth.ParseBearerToken(authHdr)
+	if !isBearer {
 		return nil
-	}
-	rawTok := ""
-	if len(authHdr) > 7 {
-		rawTok = strings.TrimSpace(authHdr[7:])
 	}
 	if rawTok == "" || h.cfg.JWKSVerifier == nil {
 		return &errmap.DomainError{

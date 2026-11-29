@@ -153,6 +153,7 @@ export class InMemoryIdentityTransport implements IdentityTransport {
   private readonly issuerBase: string;
   private readonly usersById = new Map<string, StoredUser>();
   private readonly idByEmail = new Map<string, string>();
+  private readonly deletedUsers = new Set<string>();
   private readonly confirmCodes = new Map<string, string>();
   private readonly resetCodes = new Map<string, string>();
   private readonly refreshTokens = new Map<string, string>();
@@ -162,6 +163,7 @@ export class InMemoryIdentityTransport implements IdentityTransport {
   private readonly overflow = new Map<string, Record<string, unknown>>();
   private tokenSeq = 0;
   private readonly issuedSeqByJti = new Map<string, number>();
+  private readonly ownerByJti = new Map<string, string>();
   private readonly revokedSeqByUser = new Map<string, number>();
 
   private nextSeq(): number {
@@ -191,6 +193,7 @@ export class InMemoryIdentityTransport implements IdentityTransport {
       customAttributes: groups.length > 0 ? { "cognito:groups": [...groups] } : {},
       groups: [...groups],
     };
+    this.deletedUsers.delete(id);
     this.usersById.set(id, { rec, password });
     this.idByEmail.set(email.toLowerCase(), id);
     for (const g of groups) {
@@ -204,6 +207,15 @@ export class InMemoryIdentityTransport implements IdentityTransport {
     return deepCopyClaims(rec);
   }
 
+  setCustomAttributes(uid: string, customAttributes: Record<string, unknown>): void {
+    const u = this.usersById.get(uid);
+    if (!u) return;
+    u.rec.customAttributes = deepCopyClaims(customAttributes);
+    if (u.rec.groups.length > 0) {
+      u.rec.customAttributes["cognito:groups"] = [...u.rec.groups];
+    }
+  }
+
   mintTestToken(claims: Record<string, unknown>): string {
     const now = Math.floor(Date.now() / 1000);
     const payload = deepCopyClaims(claims);
@@ -215,6 +227,9 @@ export class InMemoryIdentityTransport implements IdentityTransport {
       const jti = typeof payload["jti"] === "string" && payload["jti"] ? payload["jti"] : randomUUID();
       payload["jti"] = jti;
       this.issuedSeqByJti.set(jti, this.nextSeq());
+      if (typeof payload["sub"] === "string" && payload["sub"]) {
+        this.ownerByJti.set(jti, payload["sub"]);
+      }
     }
     return this.signJwt(payload);
   }
@@ -279,6 +294,8 @@ export class InMemoryIdentityTransport implements IdentityTransport {
     const accessToken = this.signJwt({ ...trimmedClaims, token_use: "access", jti: accJti });
     this.issuedSeqByJti.set(idJti, seq);
     this.issuedSeqByJti.set(accJti, seq);
+    this.ownerByJti.set(idJti, u.rec.localId);
+    this.ownerByJti.set(accJti, u.rec.localId);
     const refreshToken = `rt-${randomUUID()}`;
     this.refreshTokens.set(refreshToken, u.rec.localId);
     return {
@@ -504,12 +521,30 @@ export class InMemoryIdentityTransport implements IdentityTransport {
     this.record("adminDeleteUser", username, headers);
     const u = this.findUser(username);
     if (!u) throw new UserNotFoundException();
+    const uid = u.rec.localId;
+    this.deletedUsers.add(uid);
     this.idByEmail.delete(u.rec.email.toLowerCase());
     this.idByEmail.delete(u.rec.username.toLowerCase());
-    this.usersById.delete(u.rec.localId);
-    this.overflow.delete(u.rec.localId);
-    this.revokedSeqByUser.delete(u.rec.localId);
-    for (const set of this.groups.values()) set.delete(u.rec.localId);
+    this.usersById.delete(uid);
+    this.overflow.delete(uid);
+    this.revokedSeqByUser.delete(uid);
+    this.confirmCodes.delete(u.rec.username.toLowerCase());
+    this.confirmCodes.delete(u.rec.email.toLowerCase());
+    this.resetCodes.delete(u.rec.username.toLowerCase());
+    this.resetCodes.delete(u.rec.email.toLowerCase());
+    for (const [rt, owner] of this.refreshTokens.entries()) {
+      if (owner === uid) this.refreshTokens.delete(rt);
+    }
+    for (const [sess, owner] of this.mfaSessions.entries()) {
+      if (owner === uid) this.mfaSessions.delete(sess);
+    }
+    for (const [jti, owner] of this.ownerByJti.entries()) {
+      if (owner === uid) {
+        this.ownerByJti.delete(jti);
+        this.issuedSeqByJti.delete(jti);
+      }
+    }
+    for (const set of this.groups.values()) set.delete(uid);
   }
 
   async listUsers(filter: string, limit: number, headers: Record<string, string>): Promise<UserRecord[]> {
@@ -641,9 +676,22 @@ export class InMemoryIdentityTransport implements IdentityTransport {
     let hdr: Record<string, unknown>;
     let claims: Record<string, unknown>;
     try {
-      hdr = JSON.parse(Buffer.from(parts[0]!, "base64url").toString("utf8")) as Record<string, unknown>;
-      claims = JSON.parse(Buffer.from(parts[1]!, "base64url").toString("utf8")) as Record<string, unknown>;
-    } catch {
+      const rawHdr: unknown = JSON.parse(Buffer.from(parts[0]!, "base64url").toString("utf8"));
+      const rawClaims: unknown = JSON.parse(Buffer.from(parts[1]!, "base64url").toString("utf8"));
+      if (
+        !rawHdr ||
+        typeof rawHdr !== "object" ||
+        Array.isArray(rawHdr) ||
+        !rawClaims ||
+        typeof rawClaims !== "object" ||
+        Array.isArray(rawClaims)
+      ) {
+        throw new NotAuthorizedException("Malformed JWT");
+      }
+      hdr = rawHdr as Record<string, unknown>;
+      claims = rawClaims as Record<string, unknown>;
+    } catch (err) {
+      if (err instanceof NotAuthorizedException) throw err;
       throw new NotAuthorizedException("Malformed JWT");
     }
     if (hdr["alg"] !== "RS256") throw new NotAuthorizedException("Unsupported JWT alg");
@@ -662,6 +710,9 @@ export class InMemoryIdentityTransport implements IdentityTransport {
     }
     const sub = typeof claims["sub"] === "string" ? claims["sub"] : undefined;
     if (sub) {
+      if (this.deletedUsers.has(sub)) {
+        throw new NotAuthorizedException("User has been deleted");
+      }
       const u = this.usersById.get(sub);
       if (u) {
         if (!u.rec.enabled) throw new NotAuthorizedException("User disabled");

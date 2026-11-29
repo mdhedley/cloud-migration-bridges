@@ -18,6 +18,23 @@ public class S3BridgeClientTests
         Assert.Equal(vec, body);
         Assert.Equal(c32c, trailers["x-amz-checksum-crc32c"]);
         Assert.Equal("gzip", S3BridgeChecksums.StripAwsChunkedEncoding("aws-chunked, gzip"));
+        var empty = S3BridgeChecksums.DecodeAwsChunked(Encoding.ASCII.GetBytes("0\r\n\r\n"));
+        Assert.Empty(empty.Body);
+        Assert.Empty(empty.Trailers);
+    }
+
+    [Theory]
+    [InlineData("-6\r\nhi\r\n")]
+    [InlineData("-5\r\nhello\r\n0\r\n\r\n")]
+    [InlineData("10\r\nhi\r\n0\r\n\r\n")]
+    [InlineData("nothex\r\n")]
+    [InlineData("ffffffff\r\nhi\r\n0\r\n\r\n")]
+    [InlineData("2\r\nhiXX0\r\n\r\n")]
+    [InlineData("0\r\n")]
+    [InlineData("")]
+    public void DecodeAwsChunkedRejectsMalformedFramesWithS3BridgeException(string raw)
+    {
+        Assert.Throws<S3BridgeException>(() => S3BridgeChecksums.DecodeAwsChunked(Encoding.ASCII.GetBytes(raw)));
     }
 
     [Fact]

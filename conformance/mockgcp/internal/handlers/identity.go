@@ -107,6 +107,10 @@ func (h *IdentityHandler) Handle(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func normalizeIdentityEmail(email string) string {
+	return strings.ToLower(strings.TrimSpace(email))
+}
+
 func (h *IdentityHandler) signUp(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Email       string `json:"email"`
@@ -118,9 +122,11 @@ func (h *IdentityHandler) signUp(w http.ResponseWriter, r *http.Request) {
 		writeGoogleError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "email is required")
 		return
 	}
+	email := strings.TrimSpace(req.Email)
+	emailKey := normalizeIdentityEmail(email)
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if _, exists := h.usersByEmail[req.Email]; exists {
+	if _, exists := h.usersByEmail[emailKey]; exists {
 		writeGoogleError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "EMAIL_EXISTS")
 		return
 	}
@@ -131,13 +137,13 @@ func (h *IdentityHandler) signUp(w http.ResponseWriter, r *http.Request) {
 	}
 	u := &identityUser{
 		LocalID:     id,
-		Email:       req.Email,
+		Email:       email,
 		DisplayName: req.DisplayName,
 		Password:    req.Password,
 		TenantID:    tenantID,
 	}
 	h.usersByID[id] = u
-	h.usersByEmail[req.Email] = u
+	h.usersByEmail[emailKey] = u
 	idTok := fmt.Sprintf("mock-id-token-%s-%d", id, h.seq.Add(1))
 	refTok := fmt.Sprintf("mock-refresh-token-%s-%d", id, h.seq.Add(1))
 	h.tokens[idTok] = id
@@ -162,7 +168,7 @@ func (h *IdentityHandler) signInWithPassword(w http.ResponseWriter, r *http.Requ
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	u, ok := h.usersByEmail[req.Email]
+	u, ok := h.usersByEmail[normalizeIdentityEmail(req.Email)]
 	if !ok {
 		writeGoogleError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "EMAIL_NOT_FOUND")
 		return
@@ -215,7 +221,7 @@ func (h *IdentityHandler) signInWithCustomToken(w http.ResponseWriter, r *http.R
 	isNew := false
 	u, ok := h.usersByID[uid]
 	if !ok {
-		if byEmail, okEmail := h.usersByEmail[uid]; okEmail {
+		if byEmail, okEmail := h.usersByEmail[normalizeIdentityEmail(uid)]; okEmail {
 			u = byEmail
 			ok = true
 		}
@@ -327,7 +333,7 @@ func (h *IdentityHandler) mfaSignInFinalize(w http.ResponseWriter, r *http.Reque
 		u = h.usersByID[uid]
 	}
 	if u == nil && req.Email != "" {
-		u = h.usersByEmail[req.Email]
+		u = h.usersByEmail[normalizeIdentityEmail(req.Email)]
 	}
 	if u == nil {
 		writeGoogleError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "USER_NOT_FOUND")
@@ -387,7 +393,7 @@ func (h *IdentityHandler) lookup(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, em := range req.Email {
-		if u, ok := h.usersByEmail[em]; ok {
+		if u, ok := h.usersByEmail[normalizeIdentityEmail(em)]; ok {
 			addUser(u)
 		}
 	}
@@ -425,12 +431,17 @@ func (h *IdentityHandler) update(w http.ResponseWriter, r *http.Request) {
 	if req.DisplayName != "" {
 		u.DisplayName = req.DisplayName
 	}
-	if req.Email != "" && req.Email != u.Email {
-		if u.Email != "" {
-			delete(h.usersByEmail, u.Email)
+	if newEmail := strings.TrimSpace(req.Email); newEmail != "" {
+		newKey := normalizeIdentityEmail(newEmail)
+		if existing, exists := h.usersByEmail[newKey]; exists && existing.LocalID != u.LocalID {
+			writeGoogleError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "EMAIL_EXISTS")
+			return
 		}
-		u.Email = req.Email
-		h.usersByEmail[u.Email] = u
+		if u.Email != "" {
+			delete(h.usersByEmail, normalizeIdentityEmail(u.Email))
+		}
+		u.Email = newEmail
+		h.usersByEmail[newKey] = u
 	}
 	if req.Password != "" {
 		u.Password = req.Password
@@ -470,7 +481,7 @@ func (h *IdentityHandler) deleteUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if u, ok := h.usersByID[uid]; ok {
 		if u.Email != "" {
-			delete(h.usersByEmail, u.Email)
+			delete(h.usersByEmail, normalizeIdentityEmail(u.Email))
 		}
 		delete(h.usersByID, uid)
 		for tok, owner := range h.tokens {
@@ -496,7 +507,7 @@ func (h *IdentityHandler) sendOobCode(w http.ResponseWriter, r *http.Request) {
 	defer h.mu.Unlock()
 	var u *identityUser
 	if req.Email != "" {
-		u = h.usersByEmail[req.Email]
+		u = h.usersByEmail[normalizeIdentityEmail(req.Email)]
 	} else if req.IDToken != "" {
 		if uid, ok := h.tokens[req.IDToken]; ok {
 			u = h.usersByID[uid]
@@ -541,7 +552,7 @@ func (h *IdentityHandler) resetPassword(w http.ResponseWriter, r *http.Request) 
 	}
 	u := h.usersByID[entry.LocalID]
 	if u == nil && entry.Email != "" {
-		u = h.usersByEmail[entry.Email]
+		u = h.usersByEmail[normalizeIdentityEmail(entry.Email)]
 	}
 	if u == nil {
 		writeGoogleError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "USER_NOT_FOUND")
@@ -595,7 +606,7 @@ func (h *IdentityHandler) batchCreate(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if item.Email != "" {
-			if _, dupEmail := h.usersByEmail[item.Email]; dupEmail {
+			if _, dupEmail := h.usersByEmail[normalizeIdentityEmail(item.Email)]; dupEmail {
 				errs = append(errs, map[string]any{"index": i, "message": "EMAIL_EXISTS"})
 				continue
 			}
@@ -610,7 +621,7 @@ func (h *IdentityHandler) batchCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		u := &identityUser{
 			LocalID:          id,
-			Email:            item.Email,
+			Email:            strings.TrimSpace(item.Email),
 			DisplayName:      item.DisplayName,
 			Password:         pw,
 			EmailVerified:    item.EmailVerified,
@@ -622,8 +633,8 @@ func (h *IdentityHandler) batchCreate(w http.ResponseWriter, r *http.Request) {
 			MfaInfo:          item.MfaInfo,
 		}
 		h.usersByID[id] = u
-		if item.Email != "" {
-			h.usersByEmail[item.Email] = u
+		if u.Email != "" {
+			h.usersByEmail[normalizeIdentityEmail(u.Email)] = u
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"error": errs})

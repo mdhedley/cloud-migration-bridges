@@ -231,8 +231,12 @@ func (m *MemoryBackend) ListExecutions(_ context.Context, smARN string, statusFi
 func (m *MemoryBackend) StopExecution(_ context.Context, execARN, errCode, cause string) (float64, error) {
 	nowEpoch := EpochSeconds(time.Now().UTC())
 	_, ok := m.store.Update(execARN, func(r *ExecutionRecord) {
+		if isCallbackTerminatedLocked(r) {
+			return
+		}
 		r.Status = "ABORTED"
 		r.StatusOverride = true
+		r.CallbackInFlight = false
 		r.StopDate = nowEpoch
 		r.Error = errCode
 		r.Cause = cause
@@ -273,11 +277,9 @@ func (m *MemoryBackend) SendTaskSuccess(_ context.Context, rawToken, output stri
 		}
 	}()
 	nowEpoch := EpochSeconds(time.Now().UTC())
-	m.store.Update(rec.ExecutionARN, func(r *ExecutionRecord) {
+	if err := m.store.CompleteCallback(rec.ExecutionARN, func(r *ExecutionRecord) {
 		r.Status = "SUCCEEDED"
 		r.StatusOverride = true
-		r.CallbackInFlight = false
-		r.CallbackResolved = true
 		r.Output = output
 		r.StopDate = nowEpoch
 		prev := int64(len(r.Events))
@@ -301,7 +303,9 @@ func (m *MemoryBackend) SendTaskSuccess(_ context.Context, rawToken, output stri
 				},
 			},
 		)
-	})
+	}); err != nil {
+		return err
+	}
 	cbCompleted = true
 	return nil
 }
@@ -322,11 +326,9 @@ func (m *MemoryBackend) SendTaskFailure(_ context.Context, rawToken, errCode, ca
 		}
 	}()
 	nowEpoch := EpochSeconds(time.Now().UTC())
-	m.store.Update(rec.ExecutionARN, func(r *ExecutionRecord) {
+	if err := m.store.CompleteCallback(rec.ExecutionARN, func(r *ExecutionRecord) {
 		r.Status = "FAILED"
 		r.StatusOverride = true
-		r.CallbackInFlight = false
-		r.CallbackResolved = true
 		r.Error = errCode
 		r.Cause = cause
 		r.StopDate = nowEpoch
@@ -353,7 +355,9 @@ func (m *MemoryBackend) SendTaskFailure(_ context.Context, rawToken, errCode, ca
 				},
 			},
 		)
-	})
+	}); err != nil {
+		return err
+	}
 	cbCompleted = true
 	return nil
 }

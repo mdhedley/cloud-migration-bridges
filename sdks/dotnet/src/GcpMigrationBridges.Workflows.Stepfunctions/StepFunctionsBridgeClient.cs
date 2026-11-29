@@ -284,6 +284,19 @@ public sealed class StepFunctionsBridgeClient : BridgeClient<ExecutionsClient>, 
         }
     }
 
+    private static string ReadOptionalStringProperty(JsonElement obj, string name)
+    {
+        if (!obj.TryGetProperty(name, out var prop) || prop.ValueKind == JsonValueKind.Null)
+        {
+            return string.Empty;
+        }
+        if (prop.ValueKind != JsonValueKind.String)
+        {
+            throw new InvalidTokenException($"taskToken field '{name}' must be a string");
+        }
+        return prop.GetString() ?? string.Empty;
+    }
+
     private static (string ExecArn, string CallbackId) DecodeTaskToken(string taskToken)
     {
         var raw = (taskToken ?? string.Empty).Trim();
@@ -296,19 +309,27 @@ public sealed class StepFunctionsBridgeClient : BridgeClient<ExecutionsClient>, 
             try
             {
                 using var doc = JsonDocument.Parse(raw);
-                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                if (doc.RootElement.ValueKind != JsonValueKind.Object)
                 {
-                    var cbId = doc.RootElement.TryGetProperty("callbackId", out var c) ? c.GetString() ?? string.Empty : string.Empty;
-                    var execArn = doc.RootElement.TryGetProperty("execArn", out var ea)
-                        ? ea.GetString() ?? string.Empty
-                        : (doc.RootElement.TryGetProperty("executionArn", out var ea2) ? ea2.GetString() ?? string.Empty : string.Empty);
-                    if (!string.IsNullOrEmpty(cbId) || !string.IsNullOrEmpty(execArn))
-                    {
-                        return (execArn, cbId);
-                    }
+                    throw new InvalidTokenException("taskToken JSON must be an object");
                 }
+                var cbId = ReadOptionalStringProperty(doc.RootElement, "callbackId");
+                var execArn = ReadOptionalStringProperty(doc.RootElement, "execArn");
+                if (string.IsNullOrEmpty(execArn))
+                {
+                    execArn = ReadOptionalStringProperty(doc.RootElement, "executionArn");
+                }
+                if (string.IsNullOrEmpty(cbId) && string.IsNullOrEmpty(execArn))
+                {
+                    throw new InvalidTokenException("taskToken missing execArn and callbackId");
+                }
+                return (execArn, cbId);
             }
-            catch (JsonException ex)
+            catch (InvalidTokenException)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException)
             {
                 throw new InvalidTokenException($"Malformed JSON taskToken: {ex.Message}");
             }
@@ -324,10 +345,12 @@ public sealed class StepFunctionsBridgeClient : BridgeClient<ExecutionsClient>, 
                 {
                     throw new InvalidTokenException("taskToken JSON must be an object");
                 }
-                var cbId = doc.RootElement.TryGetProperty("callbackId", out var c) ? c.GetString() ?? string.Empty : string.Empty;
-                var execArn = doc.RootElement.TryGetProperty("execArn", out var ea)
-                    ? ea.GetString() ?? string.Empty
-                    : (doc.RootElement.TryGetProperty("executionArn", out var ea2) ? ea2.GetString() ?? string.Empty : string.Empty);
+                var cbId = ReadOptionalStringProperty(doc.RootElement, "callbackId");
+                var execArn = ReadOptionalStringProperty(doc.RootElement, "execArn");
+                if (string.IsNullOrEmpty(execArn))
+                {
+                    execArn = ReadOptionalStringProperty(doc.RootElement, "executionArn");
+                }
                 if (string.IsNullOrEmpty(cbId) && string.IsNullOrEmpty(execArn))
                 {
                     throw new InvalidTokenException("taskToken missing execArn and callbackId");
@@ -338,7 +361,7 @@ public sealed class StepFunctionsBridgeClient : BridgeClient<ExecutionsClient>, 
             {
                 throw;
             }
-            catch (JsonException ex)
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException)
             {
                 throw new InvalidTokenException($"Malformed taskToken JSON: {ex.Message}");
             }
@@ -429,7 +452,8 @@ public sealed class StepFunctionsBridgeClient : BridgeClient<ExecutionsClient>, 
         var wfId = WorkflowIdFromSmArn(stateMachineArn);
         var rawInput = string.IsNullOrEmpty(input) ? "{}" : input;
         CanonicalJsonHash(rawInput);
-        var execName = string.IsNullOrWhiteSpace(name) ? $"sync-{Guid.NewGuid():N}"[..17] : name.Trim();
+        var explicitName = string.IsNullOrWhiteSpace(name) ? string.Empty : name.Trim();
+        var execName = string.IsNullOrEmpty(explicitName) ? $"sync-{Guid.NewGuid():N}"[..17] : explicitName;
 
         var headers = OutgoingHeaders("sfn.StartSyncExecution");
         var resp = _transport.CreateExecution(WorkflowPath(wfId), rawInput, "LOG_ERRORS_ONLY", headers);
@@ -453,7 +477,7 @@ public sealed class StepFunctionsBridgeClient : BridgeClient<ExecutionsClient>, 
         {
             ["executionArn"] = ExecArn(wfId, execId),
             ["stateMachineArn"] = SmArn(wfId),
-            ["name"] = execName,
+            ["name"] = string.IsNullOrEmpty(explicitName) ? execId : explicitName,
             ["status"] = status,
             ["startDate"] = ParseIsoEpoch(resp.StartTime),
             ["stopDate"] = ParseIsoEpoch(resp.EndTime),

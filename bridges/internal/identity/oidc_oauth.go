@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
 )
 
 func (h *Handler) handleOIDCDiscovery(w http.ResponseWriter, r *http.Request, issuer, jwksURI, authEP, tokenEP, userInfoEP string) error {
@@ -64,18 +66,31 @@ func (h *Handler) handleOAuth2Authorize(w http.ResponseWriter, r *http.Request) 
 	state := strings.TrimSpace(q.Get("state"))
 	scope := strings.TrimSpace(q.Get("scope"))
 	nonce := strings.TrimSpace(q.Get("nonce"))
-	username := strings.TrimSpace(q.Get("login_hint"))
+	loginHint := strings.TrimSpace(q.Get("login_hint"))
+	username := loginHint
 	if username == "" {
 		username = DefaultE2EUser
 	}
 	u, err := h.backend.LookupByEmailOrUsername(r.Context(), username)
 	if err != nil {
+		if loginHint != "" {
+			writeOAuth2Error(w, http.StatusBadRequest, "invalid_request", "user not found")
+			return nil
+		}
 		users, lerr := h.backend.ListUsers(r.Context(), "", 1)
 		if lerr != nil || len(users) == 0 {
 			writeOAuth2Error(w, http.StatusBadRequest, "invalid_request", "no user available for authorization")
 			return nil
 		}
 		u = users[0]
+	}
+	if u.Disabled {
+		writeOAuth2Error(w, http.StatusForbidden, "access_denied", "user is disabled")
+		return nil
+	}
+	if u.ForceChangePassword {
+		writeOAuth2Error(w, http.StatusForbidden, "access_denied", "password change required before authorization")
+		return nil
 	}
 
 	code := h.signer.CreateAuthCode(u, clientID, redirectURI, scope, nonce)
@@ -134,8 +149,13 @@ func (h *Handler) handleOAuth2Token(w http.ResponseWriter, r *http.Request, issu
 		}
 	}
 
+	authHdr, hdrErr := auth.ExtractSingleAuthorizationHeader(r.Header)
+	if hdrErr != nil {
+		writeOAuth2Error(w, http.StatusUnauthorized, "invalid_client", "conflicting or multiple Authorization headers")
+		return nil
+	}
 	clientID := strings.TrimSpace(params["client_id"])
-	if basicID, _, ok := parseBasicAuth(r.Header.Get("Authorization")); ok && clientID == "" {
+	if basicID, _, ok := parseBasicAuth(authHdr); ok && clientID == "" {
 		clientID = basicID
 	}
 	if clientID == "" {
@@ -157,6 +177,10 @@ func (h *Handler) handleOAuth2Token(w http.ResponseWriter, r *http.Request, issu
 			writeOAuth2Error(w, http.StatusBadRequest, "invalid_grant", "invalid username or password")
 			return nil
 		}
+		if u.ForceChangePassword {
+			writeOAuth2Error(w, http.StatusBadRequest, "invalid_grant", "Password change required before OAuth2 password grant")
+			return nil
+		}
 		return h.writeOAuth2TokenResponse(w, u, issuer, clientID, "")
 
 	case "refresh_token":
@@ -167,7 +191,7 @@ func (h *Handler) handleOAuth2Token(w http.ResponseWriter, r *http.Request, issu
 		}
 		entry, err := h.signer.ValidateRefreshToken(rtok, func(uid string) int64 {
 			u, lerr := h.backend.LookupByID(r.Context(), uid)
-			if lerr != nil || u.Disabled {
+			if lerr != nil || u.Disabled || u.ForceChangePassword {
 				return 1<<62 - 1
 			}
 			return u.ValidSince
@@ -177,7 +201,7 @@ func (h *Handler) handleOAuth2Token(w http.ResponseWriter, r *http.Request, issu
 			return nil
 		}
 		u, err := h.backend.LookupByID(r.Context(), entry.UID)
-		if err != nil || u.Disabled {
+		if err != nil || u.Disabled || u.ForceChangePassword {
 			writeOAuth2Error(w, http.StatusBadRequest, "invalid_grant", "user unavailable")
 			return nil
 		}
@@ -195,7 +219,7 @@ func (h *Handler) handleOAuth2Token(w http.ResponseWriter, r *http.Request, issu
 			return nil
 		}
 		u, err := h.backend.LookupByID(r.Context(), entry.UID)
-		if err != nil || u.Disabled {
+		if err != nil || u.Disabled || u.ForceChangePassword {
 			writeOAuth2Error(w, http.StatusBadRequest, "invalid_grant", "user unavailable")
 			return nil
 		}
@@ -203,7 +227,7 @@ func (h *Handler) handleOAuth2Token(w http.ResponseWriter, r *http.Request, issu
 
 	case "client_credentials":
 		cid := strings.TrimSpace(params["client_id"])
-		if basicID, _, ok := parseBasicAuth(r.Header.Get("Authorization")); ok && cid == "" {
+		if basicID, _, ok := parseBasicAuth(authHdr); ok && cid == "" {
 			cid = basicID
 		}
 		if cid == "" {
@@ -260,14 +284,23 @@ func (h *Handler) handleOAuth2UserInfo(w http.ResponseWriter, r *http.Request) e
 		writeOAuth2Error(w, http.StatusMethodNotAllowed, "invalid_request", "GET or POST is required")
 		return nil
 	}
-	rawAuth := strings.TrimSpace(r.Header.Get("Authorization"))
-	if len(rawAuth) <= 7 || !strings.EqualFold(rawAuth[:7], "Bearer ") {
+	rawAuth, err := auth.ExtractSingleAuthorizationHeader(r.Header)
+	if err != nil {
+		writeUserInfoUnauthorized(w, "conflicting or multiple Authorization headers")
+		return nil
+	}
+	token, isBearer := auth.ParseBearerToken(rawAuth)
+	if !isBearer || token == "" {
 		writeUserInfoUnauthorized(w, "missing or malformed bearer token")
 		return nil
 	}
-	token := strings.TrimSpace(rawAuth[7:])
 	claims, err := h.signer.VerifyToken(r.Context(), token)
 	if err != nil {
+		writeUserInfoUnauthorized(w, "invalid or expired access token")
+		return nil
+	}
+	tokenUse, _ := claims.Raw["token_use"].(string)
+	if !strings.EqualFold(strings.TrimSpace(tokenUse), "access") {
 		writeUserInfoUnauthorized(w, "invalid or expired access token")
 		return nil
 	}

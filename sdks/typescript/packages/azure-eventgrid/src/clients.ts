@@ -542,7 +542,10 @@ export class EventGridNamespaceClient extends BridgeClient<{
           : "{}";
         let parsed: Record<string, unknown> = {};
         try {
-          parsed = JSON.parse(rawText) as Record<string, unknown>;
+          const rawParsed: unknown = JSON.parse(rawText);
+          if (rawParsed && typeof rawParsed === "object" && !Array.isArray(rawParsed)) {
+            parsed = rawParsed as Record<string, unknown>;
+          }
         } catch {
           parsed = {};
         }

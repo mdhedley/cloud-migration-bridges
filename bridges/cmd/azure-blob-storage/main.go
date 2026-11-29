@@ -84,6 +84,7 @@ func main() {
 		Store:            store,
 		AccountName:      strings.TrimSpace(os.Getenv("AZURE_STORAGE_ACCOUNT")),
 		UDKDeriver:       rt.UDKDeriver,
+		JWKSVerifier:     rt.JWKSVerifier,
 		FaultChecker:     rt.FaultChecker,
 		AllowedCopyHosts: allowedCopyHosts,
 	})

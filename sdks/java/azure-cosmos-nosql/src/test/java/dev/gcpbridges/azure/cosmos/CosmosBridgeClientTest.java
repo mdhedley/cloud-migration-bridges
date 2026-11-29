@@ -502,6 +502,21 @@ class CosmosBridgeClientTest {
                     orders.queryItems("SELECT * FROM c WHERE UNKNOWN_FN(c.id) = 1", Map.of(), "TENANT#77"));
             assertThrows(CosmosBridgeException.BadRequestException.class, () ->
                     orders.queryItems("SELECT * FROM c WHERE (c.total = 1", Map.of(), "TENANT#77"));
+            for (String badSql : List.of(
+                    "SELECT TOP 1e2 * FROM c",
+                    "SELECT TOP 1e-2 * FROM c",
+                    "SELECT TOP 99999999999 * FROM c",
+                    "SELECT * FROM c OFFSET 1e2 LIMIT 1",
+                    "SELECT * FROM c OFFSET 0 LIMIT 1e2",
+                    "SELECT * FROM c OFFSET 99999999999 LIMIT 1",
+                    "SELECT * FROM c OFFSET 0 LIMIT 99999999999",
+                    "SELECT * FROM c WHERE c.total = 1e500")) {
+                assertThrows(CosmosBridgeException.BadRequestException.class, () ->
+                        orders.queryItems(badSql, Map.of(), "TENANT#77"));
+            }
+            assertEquals(List.of(), orders.queryItems(
+                    "SELECT * FROM c WHERE c.total = 999999999999999999999999999",
+                    Map.of(), "TENANT#77"));
 
             // TransactionalBatch Upsert + Patch success
             List<CosmosBridgeException.BatchResultEntry> batchOk = orders.executeTransactionalBatch(List.of(

@@ -373,8 +373,19 @@ func classifyAzureREST(r *http.Request, mediaType string) (Classification, bool)
 	q := r.URL.Query()
 	xmsVer := strings.TrimSpace(r.Header.Get("x-ms-version"))
 	apiVer := strings.TrimSpace(q.Get("api-version"))
-	auth := strings.TrimSpace(r.Header.Get("Authorization"))
 	lowerPath := strings.ToLower(r.URL.Path)
+
+	hasAzureAuth := false
+	for _, rawAuth := range r.Header.Values("Authorization") {
+		a := strings.TrimSpace(rawAuth)
+		if strings.HasPrefix(a, "SharedKey ") ||
+			strings.HasPrefix(a, "SharedKeyLite ") ||
+			strings.HasPrefix(a, "SharedAccessSignature ") ||
+			isCosmosAuthHeader(a) {
+			hasAzureAuth = true
+			break
+		}
+	}
 
 	isAzure := xmsVer != "" ||
 		apiVer != "" ||
@@ -390,10 +401,7 @@ func classifyAzureREST(r *http.Request, mediaType string) (Classification, bool)
 		hasHeaderPrefix(r.Header, "X-Ms-Documentdb-") ||
 		hasHeaderPrefix(r.Header, "X-Ms-Cosmos-") ||
 		hasHeaderPrefix(r.Header, "X-Ms-Blob-") ||
-		strings.HasPrefix(auth, "SharedKey ") ||
-		strings.HasPrefix(auth, "SharedKeyLite ") ||
-		strings.HasPrefix(auth, "SharedAccessSignature ") ||
-		isCosmosAuthHeader(auth)
+		hasAzureAuth
 
 	if !isAzure {
 		return Classification{}, false
@@ -413,12 +421,100 @@ func classifyAzureREST(r *http.Request, mediaType string) (Classification, bool)
 	}, true
 }
 
+func hasAnyCosmosAuthHeader(h http.Header) bool {
+	for _, rawAuth := range h.Values("Authorization") {
+		if isCosmosAuthHeader(rawAuth) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasAnyAuthPrefix(h http.Header, prefix string) bool {
+	for _, rawAuth := range h.Values("Authorization") {
+		if strings.HasPrefix(strings.TrimSpace(rawAuth), prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isBearerAuthHeader(authHdr string) bool {
+	trimmed := strings.TrimSpace(authHdr)
+	if trimmed == "" {
+		return false
+	}
+	if strings.EqualFold(trimmed, "Bearer") {
+		return true
+	}
+	return len(trimmed) > 6 && strings.EqualFold(trimmed[:6], "Bearer") && (trimmed[6] == ' ' || trimmed[6] == '\t')
+}
+
 func isCosmosAuthHeader(auth string) bool {
-	lower := strings.ToLower(strings.TrimSpace(auth))
-	return strings.HasPrefix(lower, "type=master") ||
-		strings.HasPrefix(lower, "type=aad") ||
-		strings.HasPrefix(lower, "type%3dmaster") ||
-		strings.HasPrefix(lower, "type%3daad")
+	trimmed := strings.TrimSpace(auth)
+	if trimmed == "" {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	if !strings.Contains(lower, "=") && !strings.Contains(lower, "%3d") {
+		return false
+	}
+	if isBearerAuthHeader(trimmed) ||
+		strings.HasPrefix(lower, "aws4-") ||
+		strings.HasPrefix(lower, "sharedkey ") ||
+		strings.HasPrefix(lower, "sharedkeylite ") ||
+		strings.HasPrefix(lower, "sharedaccesssignature ") {
+		return false
+	}
+	for _, part := range strings.Split(strings.ReplaceAll(trimmed, "%26", "&"), "&") {
+		k, v, ok := splitCosmosAuthKV(part)
+		if !ok {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(k), "type") {
+			tv := strings.ToLower(strings.TrimSpace(v))
+			if tv == "master" || tv == "aad" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func splitCosmosAuthKV(part string) (string, string, bool) {
+	eqIdx := strings.IndexByte(part, '=')
+	pctIdx := indexFoldASCII(part, "%3d")
+	var rawK, rawV string
+	switch {
+	case eqIdx >= 0 && (pctIdx < 0 || eqIdx < pctIdx):
+		rawK, rawV = part[:eqIdx], part[eqIdx+1:]
+	case pctIdx >= 0:
+		rawK, rawV = part[:pctIdx], part[pctIdx+3:]
+	default:
+		return "", "", false
+	}
+	if uk, err := url.PathUnescape(rawK); err == nil {
+		rawK = uk
+	}
+	if uv, err := url.PathUnescape(rawV); err == nil {
+		rawV = uv
+	}
+	return rawK, rawV, true
+}
+
+func indexFoldASCII(s, sub string) int {
+	if len(sub) == 0 {
+		return 0
+	}
+	if len(s) < len(sub) {
+		return -1
+	}
+	for i := 0; i <= len(s)-len(sub); i++ {
+		if strings.EqualFold(s[i:i+len(sub)], sub) {
+			return i
+		}
+	}
+	return -1
 }
 
 func detectAzureSurface(r *http.Request, mediaType string) string {
@@ -428,7 +524,7 @@ func detectAzureSurface(r *http.Request, mediaType string) string {
 	switch {
 	case hasHeaderPrefix(r.Header, "X-Ms-Documentdb-") ||
 		hasHeaderPrefix(r.Header, "X-Ms-Cosmos-") ||
-		isCosmosAuthHeader(r.Header.Get("Authorization")) ||
+		hasAnyCosmosAuthHeader(r.Header) ||
 		strings.HasPrefix(path, "/dbs") ||
 		path == "/addresses" ||
 		(path == "/" && q.Get("comp") == "" && q.Get("restype") == "" && !hasHeaderPrefix(r.Header, "X-Ms-Blob-")):
@@ -466,7 +562,7 @@ func detectAzureSurface(r *http.Request, mediaType string) string {
 		return "blob"
 	case strings.Contains(path, "/messages") && (q.Get("popreceipt") != "" || q.Get("numofmessages") != "" || mediaType == "application/xml" || r.Method == http.MethodPost || r.Method == http.MethodDelete):
 		return "queue"
-	case strings.HasPrefix(r.Header.Get("Authorization"), "SharedAccessSignature "):
+	case hasAnyAuthPrefix(r.Header, "SharedAccessSignature "):
 		return "servicebus-rest"
 	case r.Header.Get("api-key") != "":
 		return "openai"
@@ -605,14 +701,16 @@ func extractSigV4Service(r *http.Request) string {
 	if r == nil {
 		return ""
 	}
-	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
-	if strings.HasPrefix(authHdr, "AWS4-HMAC-SHA256 ") {
-		rest := strings.TrimSpace(authHdr[len("AWS4-HMAC-SHA256"):])
-		for _, field := range strings.Split(rest, ",") {
-			k, v, ok := strings.Cut(strings.TrimSpace(field), "=")
-			if ok && strings.TrimSpace(k) == "Credential" {
-				if svc := sigV4ServiceFromCredential(strings.TrimSpace(v)); svc != "" {
-					return svc
+	for _, rawAuth := range r.Header.Values("Authorization") {
+		authHdr := strings.TrimSpace(rawAuth)
+		if strings.HasPrefix(authHdr, "AWS4-HMAC-SHA256 ") {
+			rest := strings.TrimSpace(authHdr[len("AWS4-HMAC-SHA256"):])
+			for _, field := range strings.Split(rest, ",") {
+				k, v, ok := strings.Cut(strings.TrimSpace(field), "=")
+				if ok && strings.TrimSpace(k) == "Credential" {
+					if svc := sigV4ServiceFromCredential(strings.TrimSpace(v)); svc != "" {
+						return svc
+					}
 				}
 			}
 		}
@@ -645,10 +743,20 @@ func classifyAWSS3(r *http.Request, mediaType string) (Classification, bool) {
 	}
 
 	q := r.URL.Query()
-	auth := r.Header.Get("Authorization")
+	hasS3Auth := false
+	hasSigV4Auth := false
+	for _, rawAuth := range r.Header.Values("Authorization") {
+		trimmedAuth := strings.TrimSpace(rawAuth)
+		if strings.Contains(trimmedAuth, "/s3/aws4_request") {
+			hasS3Auth = true
+		}
+		if strings.HasPrefix(trimmedAuth, "AWS4-HMAC-SHA256 ") {
+			hasSigV4Auth = true
+		}
+	}
 	isChunked := IsAWSChunkedRequest(r)
 
-	matched := strings.Contains(auth, "/s3/aws4_request") ||
+	matched := hasS3Auth ||
 		strings.Contains(q.Get("X-Amz-Credential"), "/s3/aws4_request") ||
 		isChunked ||
 		r.Header.Get("x-amz-content-sha256") != "" ||
@@ -668,7 +776,7 @@ func classifyAWSS3(r *http.Request, mediaType string) (Classification, bool) {
 		}
 	}
 
-	if !matched && strings.HasPrefix(auth, "AWS4-HMAC-SHA256 ") {
+	if !matched && hasSigV4Auth {
 		matched = true
 	}
 

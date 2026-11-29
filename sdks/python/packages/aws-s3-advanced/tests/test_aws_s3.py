@@ -24,6 +24,21 @@ def test_s3_checksums_and_aws_chunked() -> None:
     assert decoded == vec
     assert trailers["x-amz-checksum-crc32c"] == c32c
     assert strip_aws_chunked_encoding("aws-chunked, gzip") == "gzip"
+    assert decode_aws_chunked(b"0\r\n\r\n") == (b"", {})
+
+    for bad in (
+        b"-6\r\nhi\r\n",
+        b"-2\r\n-2\r\n",
+        b"-5\r\nhello\r\n0\r\n\r\n",
+        b"0x2\r\nhi\r\n0\r\n\r\n",
+        b"10\r\nhi\r\n0\r\n\r\n",
+        b"nothex\r\n",
+        b"ffffffff\r\nhi\r\n0\r\n\r\n",
+        b"0\r\n",
+        b"",
+    ):
+        with pytest.raises(ValueError):
+            decode_aws_chunked(bad)
 
 
 def test_s3_client_untagged_bucket_mpu_and_errors() -> None:
@@ -73,3 +88,23 @@ def test_s3_client_untagged_bucket_mpu_and_errors() -> None:
     blobs["missing"].download_as_bytes.side_effect = gexc.NotFound("missing")
     with pytest.raises(NoSuchKeyError):
         c.get_object(Bucket="b", Key="missing")
+
+    blobs["ok"] = MagicMock()
+    blobs["ok"].download_as_bytes.return_value = b"abcd"
+    r_ok = c.get_object(Bucket="b", Key="ok", Range="bytes=0-3")
+    assert r_ok["Body"] == b"abcd"
+    blobs["ok"].download_as_bytes.assert_called_with(start=0, end=3)
+
+    for bad_range in (
+        "bytes=abc-def",
+        "bytes=bad",
+        "bytes=10-5",
+        "bytes=-0",
+        "bytes=0--1",
+        "bytes=-",
+        "items=0-3",
+        "",
+    ):
+        with pytest.raises(S3ClientError) as e_rng:
+            c.get_object(Bucket="b", Key="ok", Range=bad_range)
+        assert e_rng.value.code == "InvalidRange"

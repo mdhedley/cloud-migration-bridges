@@ -83,11 +83,9 @@ export function enforceClaimsBudget(
 
   const fullClaims = deepCopyClaims(normalized);
   const trimmed = deepCopyClaims(normalized);
-  const ref =
-    cleanUid ||
-    (typeof trimmed["sub"] === "string" ? trimmed["sub"] : undefined) ||
-    (typeof trimmed["oid"] === "string" ? trimmed["oid"] : undefined) ||
-    "unknown";
+  const cleanSub = typeof trimmed["sub"] === "string" ? trimmed["sub"].trim() : "";
+  const cleanOid = typeof trimmed["oid"] === "string" ? trimmed["oid"].trim() : "";
+  const ref = cleanUid || cleanSub || cleanOid || "unknown";
 
   trimmed["claims_overflow"] = true;
   trimmed["claims_ref"] = ref;

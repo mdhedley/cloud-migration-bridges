@@ -1111,16 +1111,68 @@ func emitResultAndOutputAssign(b *strings.Builder, indent int, st *State, resVar
 }
 
 func buildNestedMergeExpr(rootVar, resultPath, valVar string) string {
-	trimmed := strings.TrimPrefix(strings.TrimSpace(resultPath), "$.")
-	if trimmed == "" || trimmed == "$" {
+	parts := parseReferencePathSegments(resultPath)
+	if len(parts) == 0 {
 		return valVar
 	}
-	parts := strings.Split(trimmed, ".")
 	expr := valVar
 	for i := len(parts) - 1; i >= 0; i-- {
 		expr = fmt.Sprintf("{%s: %s}", quoteCWString(parts[i]), expr)
 	}
 	return fmt.Sprintf("map.merge(%s, %s)", rootVar, expr)
+}
+
+func parseReferencePathSegments(resultPath string) []string {
+	s := strings.TrimSpace(resultPath)
+	if s == "" || s == "$" {
+		return nil
+	}
+	if strings.HasPrefix(s, "$$") {
+		s = strings.TrimPrefix(s, "$$")
+	} else {
+		s = strings.TrimPrefix(s, "$")
+	}
+	var parts []string
+	i := 0
+	for i < len(s) {
+		switch s[i] {
+		case '.':
+			i++
+			start := i
+			for i < len(s) && s[i] != '.' && s[i] != '[' {
+				i++
+			}
+			if seg := s[start:i]; seg != "" {
+				parts = append(parts, seg)
+			}
+		case '[':
+			closeIdx := findClosingBracket(s, i)
+			if closeIdx < 0 {
+				if rest := strings.TrimSpace(s[i+1:]); rest != "" {
+					parts = append(parts, rest)
+				}
+				i = len(s)
+				continue
+			}
+			inner := strings.TrimSpace(s[i+1 : closeIdx])
+			if len(inner) >= 2 && ((inner[0] == '\'' && inner[len(inner)-1] == '\'') || (inner[0] == '"' && inner[len(inner)-1] == '"')) {
+				inner = unquoteIntrinsicString(inner)
+			}
+			if inner != "" {
+				parts = append(parts, inner)
+			}
+			i = closeIdx + 1
+		default:
+			start := i
+			for i < len(s) && s[i] != '.' && s[i] != '[' {
+				i++
+			}
+			if seg := s[start:i]; seg != "" {
+				parts = append(parts, seg)
+			}
+		}
+	}
+	return parts
 }
 
 func emitTransitionStep(b *strings.Builder, indent int, st *State, ctx EvalContext) {

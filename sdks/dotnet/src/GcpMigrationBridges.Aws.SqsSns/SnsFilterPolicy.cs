@@ -36,6 +36,10 @@ public static class SnsFilterPolicy
                     return false;
                 }
                 using var bodyDoc = JsonDocument.Parse(body);
+                if (bodyDoc.RootElement.ValueKind != JsonValueKind.Object)
+                {
+                    return false;
+                }
                 return EvalPolicy(doc.RootElement, bodyDoc.RootElement, null, true);
             }
             return EvalPolicy(doc.RootElement, default, attributes ?? new Dictionary<string, SqsMessageAttributeValue>(), false);
@@ -197,7 +201,11 @@ public static class SnsFilterPolicy
         {
             if (clause.ValueKind == JsonValueKind.Object && clause.TryGetProperty("exists", out var existsEl))
             {
-                if (present == existsEl.GetBoolean()) return true;
+                if (existsEl.ValueKind is JsonValueKind.True or JsonValueKind.False
+                    && present == existsEl.GetBoolean())
+                {
+                    return true;
+                }
                 continue;
             }
             if (!present) continue;
@@ -227,21 +235,25 @@ public static class SnsFilterPolicy
         }
         if (clause.ValueKind == JsonValueKind.Number)
         {
-            return double.TryParse(actual, NumberStyles.Float, CultureInfo.InvariantCulture, out var d)
-                && Math.Abs(d - clause.GetDouble()) < 1e-12;
+            return clause.TryGetDouble(out var expected)
+                && double.TryParse(actual, NumberStyles.Float, CultureInfo.InvariantCulture, out var d)
+                && Math.Abs(d - expected) < 1e-12;
         }
         if (clause.ValueKind != JsonValueKind.Object) return false;
         if (clause.TryGetProperty("prefix", out var pref))
         {
-            return (actual ?? "").StartsWith(pref.GetString() ?? "", StringComparison.Ordinal);
+            return pref.ValueKind == JsonValueKind.String
+                && (actual ?? "").StartsWith(pref.GetString() ?? "", StringComparison.Ordinal);
         }
         if (clause.TryGetProperty("suffix", out var suf))
         {
-            return (actual ?? "").EndsWith(suf.GetString() ?? "", StringComparison.Ordinal);
+            return suf.ValueKind == JsonValueKind.String
+                && (actual ?? "").EndsWith(suf.GetString() ?? "", StringComparison.Ordinal);
         }
         if (clause.TryGetProperty("equals-ignore-case", out var eic))
         {
-            return string.Equals(actual, eic.GetString(), StringComparison.OrdinalIgnoreCase);
+            return eic.ValueKind == JsonValueKind.String
+                && string.Equals(actual, eic.GetString(), StringComparison.OrdinalIgnoreCase);
         }
         if (clause.TryGetProperty("anything-but", out var ab))
         {
@@ -262,8 +274,13 @@ public static class SnsFilterPolicy
             if (list.Count < 2 || list.Count % 2 != 0) return false;
             for (int i = 0; i < list.Count; i += 2)
             {
+                if (list[i].ValueKind != JsonValueKind.String
+                    || list[i + 1].ValueKind != JsonValueKind.Number
+                    || !list[i + 1].TryGetDouble(out var bound))
+                {
+                    return false;
+                }
                 var cmp = list[i].GetString();
-                var bound = list[i + 1].GetDouble();
                 var ok = cmp switch
                 {
                     "=" => num == bound,
@@ -279,7 +296,8 @@ public static class SnsFilterPolicy
         }
         if (clause.TryGetProperty("cidr", out var cidrEl))
         {
-            return MatchCidr(cidrEl.GetString() ?? "", actual ?? "");
+            return cidrEl.ValueKind == JsonValueKind.String
+                && MatchCidr(cidrEl.GetString() ?? "", actual ?? "");
         }
         return false;
     }

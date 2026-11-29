@@ -108,14 +108,39 @@ public final class AzureFunctionsAdapter {
                         Map.of("content-type", "application/json"),
                         "{\"error\":\"invalid cosmos trigger JSON\"}".getBytes(StandardCharsets.UTF_8));
             }
+            if (parsed == null || (!parsed.isArray() && !parsed.isObject())) {
+                return new HttpShimResponse(
+                        400,
+                        Map.of("content-type", "application/json"),
+                        "{\"error\":\"invalid cosmos trigger JSON\"}".getBytes(StandardCharsets.UTF_8));
+            }
             if (parsed.isArray()) {
                 for (JsonNode item : parsed) {
+                    if (item == null || !item.isObject()) {
+                        return new HttpShimResponse(
+                                400,
+                                Map.of("content-type", "application/json"),
+                                "{\"error\":\"invalid cosmos trigger JSON\"}".getBytes(StandardCharsets.UTF_8));
+                    }
                     docs.add(item);
                 }
-            } else if (parsed.isObject()) {
+            } else {
                 JsonNode embedded = parsed.get("Documents");
-                if (embedded != null && embedded.isArray()) {
+                if (embedded != null && !embedded.isNull()) {
+                    if (!embedded.isArray()) {
+                        return new HttpShimResponse(
+                                400,
+                                Map.of("content-type", "application/json"),
+                                "{\"error\":\"invalid cosmos trigger Documents\"}".getBytes(StandardCharsets.UTF_8));
+                    }
                     for (JsonNode item : embedded) {
+                        if (item == null || !item.isObject()) {
+                            return new HttpShimResponse(
+                                    400,
+                                    Map.of("content-type", "application/json"),
+                                    "{\"error\":\"invalid cosmos trigger Documents\"}"
+                                            .getBytes(StandardCharsets.UTF_8));
+                        }
                         docs.add(item);
                     }
                 } else {
@@ -165,8 +190,20 @@ public final class AzureFunctionsAdapter {
         final ArrayNode events = MAPPER.createArrayNode();
         try {
             JsonNode parsed = MAPPER.readTree(req.body() == null ? new byte[0] : req.body());
+            if (parsed == null || (!parsed.isArray() && !parsed.isObject())) {
+                return new HttpShimResponse(
+                        400,
+                        Map.of("content-type", "application/json"),
+                        "{\"error\":\"invalid webhook JSON\"}".getBytes(StandardCharsets.UTF_8));
+            }
             if (parsed.isArray()) {
                 for (JsonNode item : parsed) {
+                    if (item == null || !item.isObject()) {
+                        return new HttpShimResponse(
+                                400,
+                                Map.of("content-type", "application/json"),
+                                "{\"error\":\"invalid webhook event object\"}".getBytes(StandardCharsets.UTF_8));
+                    }
                     events.add(item);
                 }
             } else {
@@ -179,19 +216,43 @@ public final class AzureFunctionsAdapter {
                     "{\"error\":\"invalid webhook JSON\"}".getBytes(StandardCharsets.UTF_8));
         }
 
+        boolean isValidationHeader = "SubscriptionValidation"
+                .equalsIgnoreCase(LambdaContext.headerCI(req.headers(), "aeg-event-type"));
         for (JsonNode ev : events) {
-            String evType = ev.path("eventType").asText("");
-            if ("Microsoft.EventGrid.SubscriptionValidationEvent".equals(evType)
-                    || "SubscriptionValidation".equalsIgnoreCase(LambdaContext.headerCI(req.headers(), "aeg-event-type"))) {
-                String code = ev.path("data").path("validationCode").asText("");
-                if (!code.isEmpty()) {
-                    try {
+            JsonNode evTypeNode = ev.get("eventType");
+            if (evTypeNode != null && !evTypeNode.isNull() && !evTypeNode.isTextual()) {
+                return new HttpShimResponse(
+                        400,
+                        Map.of("content-type", "application/json"),
+                        "{\"error\":\"invalid webhook eventType\"}".getBytes(StandardCharsets.UTF_8));
+            }
+            String evType = (evTypeNode != null && evTypeNode.isTextual()) ? evTypeNode.asText() : "";
+            JsonNode dataNode = ev.get("data");
+            if (dataNode != null && !dataNode.isNull() && !dataNode.isObject()) {
+                return new HttpShimResponse(
+                        400,
+                        Map.of("content-type", "application/json"),
+                        "{\"error\":\"invalid webhook event data\"}".getBytes(StandardCharsets.UTF_8));
+            }
+            if ("Microsoft.EventGrid.SubscriptionValidationEvent".equals(evType) || isValidationHeader) {
+                if (dataNode != null && dataNode.isObject()) {
+                    JsonNode codeNode = dataNode.get("validationCode");
+                    if (codeNode != null && !codeNode.isNull() && !codeNode.isTextual()) {
                         return new HttpShimResponse(
-                                200,
+                                400,
                                 Map.of("content-type", "application/json"),
-                                MAPPER.writeValueAsBytes(Map.of("validationResponse", code)));
-                    } catch (Exception ignored) {
-                        // unreachable for Map<String, String>
+                                "{\"error\":\"invalid webhook validationCode\"}".getBytes(StandardCharsets.UTF_8));
+                    }
+                    String code = (codeNode != null && codeNode.isTextual()) ? codeNode.asText() : "";
+                    if (!code.isEmpty()) {
+                        try {
+                            return new HttpShimResponse(
+                                    200,
+                                    Map.of("content-type", "application/json"),
+                                    MAPPER.writeValueAsBytes(Map.of("validationResponse", code)));
+                        } catch (Exception ignored) {
+                            // unreachable for Map<String, String>
+                        }
                     }
                 }
             }

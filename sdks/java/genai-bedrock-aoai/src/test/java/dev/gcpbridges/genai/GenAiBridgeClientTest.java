@@ -281,6 +281,15 @@ class GenAiBridgeClientTest {
             Map<String, Object> invUsage = (Map<String, Object>) inv.get("usage");
             assertEquals(42, invUsage.get("input_tokens"));
             assertEquals(17, invUsage.get("output_tokens"));
+
+            // Non-object / null / invalid JSON InvokeModel body guards (New Blocking D)
+            for (String badBody : List.of("null", "[1]", "123", "{bad-json")) {
+                GenAiBridgeException ex = assertThrows(
+                        GenAiBridgeException.class,
+                        () -> bedrock.invokeModel("anthropic.claude-3-5-sonnet-20241022-v2:0", badBody));
+                assertEquals("ValidationException", ex.code());
+                assertEquals(400, ex.statusCode());
+            }
         }
     }
 }

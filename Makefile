@@ -9,10 +9,11 @@ GCP_REGION ?= us-central1
 TTL_SECONDS ?= 2700
 MOCKGCP_LISTEN_ADDR ?= 127.0.0.1:8099
 BENCHTIME ?= 250ms
+GO_MODULES := bridges bridges/pkg/bridgecore conformance/mockgcp tools/bridge-compass docs/benchmarks $(patsubst %/go.mod,%,$(wildcard sdks/go/*/go.mod))
 
 test-unit:
 	@set -euo pipefail; \
-	for mod in bridges/pkg/bridgecore conformance/mockgcp tools/bridge-compass sdks/go/core; do \
+	for mod in $(GO_MODULES); do \
 		if [ -f "$$mod/go.mod" ]; then \
 			echo "==> Go vet & test -race: $$mod"; \
 			(cd "$$mod" && GOWORK=off GOTOOLCHAIN=local $(GO) vet ./... && GOWORK=off GOTOOLCHAIN=local $(GO) test -race -count=1 ./...); \
@@ -26,10 +27,14 @@ test-unit:
 	cd sdks/java && mvn -B test
 	@echo "==> .NET SDK tests"
 	cd sdks/dotnet && dotnet test GcpMigrationBridges.sln --configuration Release --nologo
-	@echo "==> Terraform module tests"
-	for mod in terraform/modules/*; do \
+	@echo "==> Terraform module tests (isolated temp copy)"
+	@set -euo pipefail; \
+	TMP_TF="$$(mktemp -d)"; \
+	trap 'rm -rf "$$TMP_TF"' EXIT; \
+	cp -R terraform/modules "$$TMP_TF/modules"; \
+	for mod in "$$TMP_TF"/modules/*; do \
 		if [ -d "$$mod" ] && [ -f "$$mod/versions.tf" ]; then \
-			echo "==> Terraform test: $$mod"; \
+			echo "==> Terraform test: terraform/modules/$$(basename "$$mod")"; \
 			(cd "$$mod" && GOOGLE_APPLICATION_CREDENTIALS="" GOOGLE_OAUTH_ACCESS_TOKEN="" TF_IN_AUTOMATION=1 $(TERRAFORM) init -backend=false -input=false -no-color >/dev/null && $(TERRAFORM) validate -no-color && $(TERRAFORM) test -no-color); \
 		fi; \
 	done
@@ -64,22 +69,22 @@ test-integration:
 
 lint:
 	@set -euo pipefail; \
-	for mod in bridges/pkg/bridgecore conformance/mockgcp tools/bridge-compass sdks/go/core; do \
+	for mod in $(GO_MODULES); do \
 		if [ -f "$$mod/go.mod" ]; then \
 			(cd "$$mod" && GOWORK=off GOTOOLCHAIN=local $(GO) vet ./...); \
 		fi; \
 	done
-	$(TERRAFORM) fmt -check -recursive -diff
+	$(TERRAFORM) fmt -check -recursive -diff terraform/
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) conformance/scripts/check_upstream_api_drift.py --help >/dev/null
 	if [ -f scripts/generate_portal.py ]; then PYTHONDONTWRITEBYTECODE=1 $(PYTHON) scripts/generate_portal.py --check; fi;
 
 fmt-check:
 	@set -euo pipefail; \
-	unformatted="$$(gofmt -l bridges conformance/mockgcp tools sdks/go 2>/dev/null || true)"; \
+	unformatted="$$(gofmt -l bridges conformance/mockgcp tools sdks/go docs/benchmarks 2>/dev/null || true)"; \
 	if [ -n "$$unformatted" ]; then \
 		echo "Unformatted Go files:"; echo "$$unformatted"; exit 1; \
 	fi
-	$(TERRAFORM) fmt -check -recursive -diff
+	$(TERRAFORM) fmt -check -recursive -diff terraform/
 
 cohort-up:
 	@set -euo pipefail; \

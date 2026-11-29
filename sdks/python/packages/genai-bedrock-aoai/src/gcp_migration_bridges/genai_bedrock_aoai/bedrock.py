@@ -331,14 +331,23 @@ class BedrockRuntimeBridgeClient(BridgeClient[genai.Client]):
     def invoke_model(self, *, modelId: str, body: bytes | str | dict[str, Any]) -> dict[str, Any]:
         headers = self._outgoing_headers("bedrock.InvokeModel")
         if isinstance(body, (bytes, bytearray)):
-            raw_str = body.decode("utf-8")
-            parsed = json.loads(raw_str)
+            try:
+                raw_str = body.decode("utf-8")
+                raw_parsed = json.loads(raw_str)
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValidationException(f"Invalid InvokeModel JSON: {exc}") from exc
         elif isinstance(body, str):
-            parsed = json.loads(body)
+            try:
+                raw_parsed = json.loads(body)
+            except json.JSONDecodeError as exc:
+                raise ValidationException(f"Invalid InvokeModel JSON: {exc}") from exc
         elif isinstance(body, dict):
-            parsed = dict(body)
+            raw_parsed = dict(body)
         else:
             raise ValidationException("body must be JSON bytes, str, or dict")
+        if not isinstance(raw_parsed, dict):
+            raise ValidationException("InvokeModel body must be a JSON object")
+        parsed: dict[str, Any] = raw_parsed
 
         target = resolve_model_target(
             modelId,
@@ -348,15 +357,36 @@ class BedrockRuntimeBridgeClient(BridgeClient[genai.Client]):
             force_gemini_translation=self._force_gemini_translation,
         )
         if target.endpoint_mode == "predict":
-            text_in = str(parsed.get("inputText", parsed.get("texts", "")))
-            dims = resolve_embedding_dimensions(modelId, parsed.get("dimensions"))
-            emb = self._transport.predict_embeddings(
-                resource_path=target.resource_path,
-                texts=[text_in],
-                output_dimensionality=dims,
-                headers=headers,
-            )
-            vec = emb["predictions"][0]["embeddings"]["values"]
+            if "inputText" in parsed:
+                raw_text = parsed["inputText"]
+                if not isinstance(raw_text, str):
+                    raise ValidationException("inputText must be a string")
+                texts_in = [raw_text]
+            elif "texts" in parsed:
+                raw_texts = parsed["texts"]
+                if isinstance(raw_texts, str):
+                    texts_in = [raw_texts]
+                elif isinstance(raw_texts, list) and all(isinstance(t, str) for t in raw_texts):
+                    texts_in = list(raw_texts) if raw_texts else [""]
+                else:
+                    raise ValidationException("texts must be a string or list of strings")
+            else:
+                texts_in = [""]
+            raw_dims = parsed.get("dimensions")
+            if raw_dims is not None and (not isinstance(raw_dims, int) or isinstance(raw_dims, bool)):
+                raise ValidationException("dimensions must be an integer between 1 and 4096")
+            dims = resolve_embedding_dimensions(modelId, raw_dims)
+            try:
+                emb = self._transport.predict_embeddings(
+                    resource_path=target.resource_path,
+                    texts=texts_in,
+                    output_dimensionality=dims,
+                    headers=headers,
+                )
+            except Exception as exc:
+                raise _map_vertex_error(exc) from exc
+            preds = emb.get("predictions", [])
+            vec = preds[0]["embeddings"]["values"] if preds else []
             return {"embedding": vec, "inputTextTokenCount": 4}
 
         rewritten = rewrite_anthropic_version(parsed)

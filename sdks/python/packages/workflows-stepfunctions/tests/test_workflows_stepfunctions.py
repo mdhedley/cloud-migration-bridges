@@ -243,3 +243,8 @@ def test_callbacks_padded_unpadded_base64url_failure_heartbeat_and_custom_transp
         c2.send_task_heartbeat(taskToken=padded_tok)
     with pytest.raises(InvalidToken):
         c2.send_task_success(taskToken="not-valid-b64!!!", output="{}")
+    anon_sync = c2.start_sync_execution(
+        stateMachineArn="arn:aws:states:us-east-1:123456789012:stateMachine:saga",
+        input='{"anon":true}',
+    )
+    assert anon_sync["executionArn"].endswith(f":{anon_sync['name']}")

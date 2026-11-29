@@ -398,6 +398,14 @@ class CoreTest {
 
         assertFalse(actor.toString().contains(secretJwt));
         assertTrue(actor.toString().contains("[REDACTED]"));
+        try {
+            String json = MAPPER.writeValueAsString(actor);
+            assertFalse(json.contains(secretJwt));
+            assertFalse(json.contains("oidcToken"));
+            assertTrue(json.contains("\"actor\":\"alice@corp.com\""));
+        } catch (Exception e) {
+            throw new AssertionError("AuditActor JSON serialization failed", e);
+        }
 
         AuditHeaders hdrs = AuditHeaders.build(AuditHeaderOptions.builder().actor(actor).build());
         assertFalse(hdrs.requestReason().contains(secretJwt));

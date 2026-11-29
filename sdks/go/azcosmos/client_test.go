@@ -290,6 +290,24 @@ func TestCodecCrudPatchQueryBatchAndTables(t *testing.T) {
 	if _, err := orders.QueryItems(ctx, "SELECT * FROM c WHERE (c.total = 1", nil, "TENANT#77"); !errors.Is(err, azcosmos.ErrBadRequest) {
 		t.Fatalf("expected ErrBadRequest for malformed SQL, got %v", err)
 	}
+	for _, badSQL := range []string{
+		"SELECT TOP 1e2 * FROM c",
+		"SELECT TOP 1e-2 * FROM c",
+		"SELECT TOP 99999999999 * FROM c",
+		"SELECT TOP 99999999999999999999999 * FROM c",
+		"SELECT * FROM c OFFSET 1e2 LIMIT 1",
+		"SELECT * FROM c OFFSET 0 LIMIT 1e2",
+		"SELECT * FROM c OFFSET 99999999999 LIMIT 1",
+		"SELECT * FROM c OFFSET 0 LIMIT 99999999999",
+		"SELECT * FROM c WHERE c.total = 1e500",
+	} {
+		if _, err := orders.QueryItems(ctx, badSQL, nil, "TENANT#77"); !errors.Is(err, azcosmos.ErrBadRequest) {
+			t.Fatalf("expected ErrBadRequest for %q, got %v", badSQL, err)
+		}
+	}
+	if bigRes, err := orders.QueryItems(ctx, "SELECT * FROM c WHERE c.total = 999999999999999999999999999", nil, "TENANT#77"); err != nil || len(bigRes) != 0 {
+		t.Fatalf("expected empty result without error for big integer literal, got res=%v err=%v", bigRes, err)
+	}
 
 	// ExecuteTransactionalBatch Upsert + Patch
 	batchOk, err := orders.ExecuteTransactionalBatch(ctx, "TENANT#77", []azcosmos.BatchOp{

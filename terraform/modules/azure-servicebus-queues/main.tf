@@ -256,11 +256,13 @@ module "shared" {
 
   app_env_var_keys = [
     "AZURE_SERVICEBUS_ENDPOINT",
+    "AZURE_SERVICEBUS_FULLY_QUALIFIED_NAMESPACE",
     "AZURE_STORAGE_QUEUE_ENDPOINT",
   ]
 
   app_endpoint_env_vars = {
-    SERVICEBUS_CONNECTION_STRING = "Endpoint=__BRIDGE_ENDPOINT__/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=bridge-managed"
+    SERVICEBUS_CONNECTION_STRING       = "Endpoint=__BRIDGE_ENDPOINT__/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=bridge-managed"
+    AZURE_SERVICEBUS_CONNECTION_STRING = "Endpoint=__BRIDGE_ENDPOINT__/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=bridge-managed"
   }
 
   extra_env_vars = merge(

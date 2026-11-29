@@ -73,8 +73,8 @@ run "sidecar_spec_filter_dlq_and_amqp_port_exposure" {
   }
 
   assert {
-    condition     = output.bridge_env_vars["AMQP_TCP_ADDR"] == "127.0.0.1:5672" && output.app_env_vars["AZURE_SERVICEBUS_ENDPOINT"] == "http://127.0.0.1:8084"
-    error_message = "Expected loopback AMQP_TCP_ADDR and AZURE_SERVICEBUS_ENDPOINT."
+    condition     = output.bridge_env_vars["AMQP_TCP_ADDR"] == "127.0.0.1:5672" && output.app_env_vars["AZURE_SERVICEBUS_ENDPOINT"] == "http://127.0.0.1:8084" && output.app_env_vars["AZURE_SERVICEBUS_FULLY_QUALIFIED_NAMESPACE"] == "http://127.0.0.1:8084" && can(regex("^Endpoint=http://127\\.0\\.0\\.1:8084/;", output.app_env_vars["AZURE_SERVICEBUS_CONNECTION_STRING"])) && output.app_env_vars["AZURE_STORAGE_QUEUE_ENDPOINT"] == "http://127.0.0.1:8084"
+    error_message = "Expected loopback AMQP_TCP_ADDR, AZURE_SERVICEBUS_ENDPOINT, AZURE_SERVICEBUS_FULLY_QUALIFIED_NAMESPACE, AZURE_SERVICEBUS_CONNECTION_STRING, and AZURE_STORAGE_QUEUE_ENDPOINT."
   }
 
   assert {

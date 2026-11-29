@@ -809,3 +809,104 @@ func TestGCPBackendListExecutionsPropagatesTransportError(t *testing.T) {
 		t.Fatalf("ListExecutions on closed upstream = %d %s, want 503 ServiceUnavailable", rList.Code, rList.Body.String())
 	}
 }
+
+func TestStopExecutionWinsOverInFlightCallbackRace(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		failMode bool
+	}{
+		{name: "SendTaskSuccess_vs_StopExecution", failMode: false},
+		{name: "SendTaskFailure_vs_StopExecution", failMode: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cbEntered := make(chan struct{})
+			cbRelease := make(chan struct{})
+			var cbOnce sync.Once
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.Contains(r.URL.Path, "/callbacks/"):
+					cbOnce.Do(func() { close(cbEntered) })
+					<-cbRelease
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"ok":true}`))
+				case strings.HasSuffix(r.URL.Path, ":cancel"):
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"state":"CANCELLED"}`))
+				case strings.HasSuffix(r.URL.Path, "/executions"):
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"name":"projects/demo-project/locations/us-central1/workflows/wf1/executions/exec-1","state":"ACTIVE"}`))
+				default:
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{}`))
+				}
+			}))
+			defer srv.Close()
+
+			cfg, err := LoadConfigFromLookup(bridgecore.Config{
+				BridgeName:   "workflows-stepfunctions",
+				AuthMode:     auth.AuthModeWorkloadPassthrough,
+				GCPProjectID: "demo-project",
+				GCPRegion:    "us-central1",
+			}, func(k string) (string, bool) {
+				if k == EnvWorkflowsEndpoint {
+					return srv.URL, true
+				}
+				return "", false
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			gb := NewGCPBackend(cfg, nil)
+			smARN := "arn:aws:states:us-east-1:000000000000:stateMachine:wf1"
+			rec, err := gb.StartExecution(t.Context(), StartExecutionInput{
+				StateMachineARN: smARN,
+				Name:            "race-exec-1",
+				Input:           `{"waitForCallback":true}`,
+			})
+			if err != nil {
+				t.Fatalf("StartExecution: %v", err)
+			}
+			// Ensure CallbackURL is set to the mock server callback endpoint.
+			gb.store.Update(rec.ExecutionARN, func(r *ExecutionRecord) {
+				r.CallbackURL = srv.URL + "/_mockgcp/workflows/callbacks/cb-race-1"
+			})
+			tok, err := gb.codec.Seal(TokenPayload{
+				ExecARN:     rec.ExecutionARN,
+				CallbackID:  rec.CallbackID,
+				CallbackURL: srv.URL + "/_mockgcp/workflows/callbacks/cb-race-1",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			cbErrCh := make(chan error, 1)
+			go func() {
+				if tc.failMode {
+					cbErrCh <- gb.SendTaskFailure(t.Context(), tok, "Err", "Cause")
+				} else {
+					cbErrCh <- gb.SendTaskSuccess(t.Context(), tok, `{"done":true}`)
+				}
+			}()
+
+			<-cbEntered
+			if _, err := gb.StopExecution(t.Context(), rec.ExecutionARN, "UserAbort", "aborted by operator"); err != nil {
+				t.Fatalf("StopExecution: %v", err)
+			}
+			close(cbRelease)
+
+			cbErr := <-cbErrCh
+			if cbErr == nil {
+				t.Fatalf("expected callback after StopExecution to return error, got nil")
+			}
+
+			desc, err := gb.DescribeExecution(t.Context(), rec.ExecutionARN)
+			if err != nil {
+				t.Fatalf("DescribeExecution: %v", err)
+			}
+			if desc.Status != "ABORTED" || desc.Error != "UserAbort" {
+				t.Fatalf("execution status overwritten after StopExecution: got status=%q error=%q, want ABORTED/UserAbort", desc.Status, desc.Error)
+			}
+		})
+	}
+}
