@@ -26,6 +26,7 @@
         <module>azure-servicebus-queues</module>
         <module>secrets-config-kms</module>
         <module>serverless-runtime-shims</module>
+        <module>genai-bedrock-aoai</module>
     </modules>
 
     <properties>
@@ -40,6 +41,7 @@
         <storage-bom.version>2.43.1</storage-bom.version>
         <secretmanager-bom.version>2.51.0</secretmanager-bom.version>
         <kms-bom.version>2.54.0</kms-bom.version>
+        <genai.version>2.6.0</genai.version>
     </properties>
 
     <dependencyManagement>
@@ -93,6 +95,11 @@
                 <groupId>com.google.cloud</groupId>
                 <artifactId>google-cloud-pubsub</artifactId>
                 <version>${pubsub.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.google.genai</groupId>
+                <artifactId>google-genai</artifactId>
+                <version>${genai.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

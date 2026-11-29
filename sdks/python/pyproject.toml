@@ -17,6 +17,7 @@ dependencies = [
     "gcp-migration-bridges-azure-servicebus-queues",
     "gcp-migration-bridges-secrets-config-kms",
     "gcp-migration-bridges-serverless-runtime-shims",
+    "gcp-migration-bridges-genai-bedrock-aoai",
 ]
 
 [dependency-groups]
@@ -44,6 +45,7 @@ gcp-migration-bridges-azure-eventhubs = { workspace = true }
 gcp-migration-bridges-azure-servicebus-queues = { workspace = true }
 gcp-migration-bridges-secrets-config-kms = { workspace = true }
 gcp-migration-bridges-serverless-runtime-shims = { workspace = true }
+gcp-migration-bridges-genai-bedrock-aoai = { workspace = true }
 
 [tool.pytest.ini_options]
 testpaths = ["packages"]

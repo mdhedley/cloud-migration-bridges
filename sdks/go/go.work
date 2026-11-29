@@ -11,6 +11,7 @@ use (
 	./azeventhubs
 	./azservicebus
 	./core
+	./genaibedrockaoai
 	./s3adv
 	./secretskms
 	./serverless

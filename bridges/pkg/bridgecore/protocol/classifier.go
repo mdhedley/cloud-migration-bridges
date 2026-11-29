@@ -219,6 +219,11 @@ func Classify(r *http.Request) (Classification, error) {
 		return c, nil
 	}
 
+	// Priority 9.5: AWS Bedrock Runtime REST JSON & EventStream
+	if c, matched := classifyAWSBedrock(r, mediaType, expectsEventStream); matched {
+		return c, nil
+	}
+
 	// Priority 10: AWS S3 REST-XML
 	if c, matched := classifyAWSS3(r, mediaType); matched {
 		return c, nil
@@ -377,6 +382,8 @@ func classifyAzureREST(r *http.Request, mediaType string) (Classification, bool)
 		r.Header.Get("aeg-sas-key") != "" ||
 		r.Header.Get("aeg-sas-token") != "" ||
 		r.Header.Get("aeg-event-type") != "" ||
+		r.Header.Get("api-key") != "" ||
+		(strings.HasPrefix(lowerPath, "/openai/") && extractSigV4Service(r) == "") ||
 		isEventGridPath(r, lowerPath) ||
 		hasHeaderPrefix(r.Header, "X-Ms-Documentdb-") ||
 		hasHeaderPrefix(r.Header, "X-Ms-Cosmos-") ||
@@ -447,12 +454,16 @@ func detectAzureSurface(r *http.Request, mediaType string) string {
 		return "keyvault"
 	case strings.HasPrefix(path, "/kv") || strings.HasPrefix(path, "/locks") || strings.HasPrefix(path, "/snapshots") || strings.HasPrefix(path, "/labels") || strings.HasPrefix(path, "/revisions"):
 		return "appconfig"
+	case strings.HasPrefix(path, "/openai/"):
+		return "openai"
 	case hasHeaderPrefix(r.Header, "X-Ms-Blob-") || q.Get("restype") == "container" || q.Get("comp") == "block" || q.Get("comp") == "blocklist":
 		return "blob"
 	case strings.Contains(path, "/messages") && (q.Get("popreceipt") != "" || q.Get("numofmessages") != "" || mediaType == "application/xml" || r.Method == http.MethodPost || r.Method == http.MethodDelete):
 		return "queue"
 	case strings.HasPrefix(r.Header.Get("Authorization"), "SharedAccessSignature "):
 		return "servicebus-rest"
+	case r.Header.Get("api-key") != "":
+		return "openai"
 	default:
 		return "blob"
 	}
@@ -488,7 +499,87 @@ func isEventGridPath(r *http.Request, path string) bool {
 	return strings.HasPrefix(path, "/topics/") || strings.HasPrefix(path, "/domains/") || strings.Contains(path, "/eventsubscriptions")
 }
 
+func classifyAWSBedrock(r *http.Request, mediaType string, expectsEventStream bool) (Classification, bool) {
+	sigv4Svc := extractSigV4Service(r)
+	lowerPath := strings.ToLower(r.URL.Path)
+	op, expectsStream, isBedrockRoute := bedrockOperationFromPath(lowerPath)
+
+	isBedrockSigV4 := sigv4Svc == "bedrock" || sigv4Svc == "bedrock-runtime"
+	isBedrockREST := r.Method == http.MethodPost && isBedrockRoute && sigv4Svc != "s3"
+
+	if !isBedrockSigV4 && !isBedrockREST {
+		return Classification{}, false
+	}
+
+	return Classification{
+		Protocol:           ProtocolAWSJSONGeneric,
+		Service:            "bedrock",
+		Operation:          op,
+		ExpectsEventStream: expectsEventStream || expectsStream,
+		ContentType:        mediaType,
+	}, true
+}
+
+func bedrockOperationFromPath(lowerPath string) (op string, expectsStream bool, isPath bool) {
+	switch {
+	case strings.HasPrefix(lowerPath, "/model/") && strings.HasSuffix(lowerPath, "/converse"):
+		return "Converse", false, true
+	case strings.HasPrefix(lowerPath, "/model/") && strings.HasSuffix(lowerPath, "/converse-stream"):
+		return "ConverseStream", true, true
+	case strings.HasPrefix(lowerPath, "/model/") && strings.HasSuffix(lowerPath, "/invoke"):
+		return "InvokeModel", false, true
+	case strings.HasPrefix(lowerPath, "/model/") && strings.HasSuffix(lowerPath, "/invoke-with-response-stream"):
+		return "InvokeModelWithResponseStream", true, true
+	case strings.HasPrefix(lowerPath, "/guardrail/") && strings.HasSuffix(lowerPath, "/apply"):
+		return "ApplyGuardrail", false, true
+	default:
+		return "", false, false
+	}
+}
+
+func extractSigV4Service(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
+	if strings.HasPrefix(authHdr, "AWS4-HMAC-SHA256 ") {
+		rest := strings.TrimSpace(authHdr[len("AWS4-HMAC-SHA256"):])
+		for _, field := range strings.Split(rest, ",") {
+			k, v, ok := strings.Cut(strings.TrimSpace(field), "=")
+			if ok && strings.TrimSpace(k) == "Credential" {
+				if svc := sigV4ServiceFromCredential(strings.TrimSpace(v)); svc != "" {
+					return svc
+				}
+			}
+		}
+	}
+	if r.URL != nil {
+		if cred := strings.TrimSpace(r.URL.Query().Get("X-Amz-Credential")); cred != "" {
+			return sigV4ServiceFromCredential(cred)
+		}
+	}
+	return ""
+}
+
+func sigV4ServiceFromCredential(cred string) string {
+	parts := strings.Split(cred, "/")
+	if len(parts) == 5 && parts[4] == "aws4_request" {
+		return strings.ToLower(strings.TrimSpace(parts[3]))
+	}
+	return ""
+}
+
 func classifyAWSS3(r *http.Request, mediaType string) (Classification, bool) {
+	sigv4Svc := extractSigV4Service(r)
+	if sigv4Svc != "" && sigv4Svc != "s3" {
+		return Classification{}, false
+	}
+	if r.Method == http.MethodPost && sigv4Svc != "s3" {
+		if _, _, isBedrock := bedrockOperationFromPath(strings.ToLower(r.URL.Path)); isBedrock {
+			return Classification{}, false
+		}
+	}
+
 	q := r.URL.Query()
 	auth := r.Header.Get("Authorization")
 	isChunked := IsAWSChunkedRequest(r)

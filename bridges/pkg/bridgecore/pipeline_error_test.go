@@ -322,3 +322,37 @@ func TestPipelineKinesisCBORErrorCodesAndStreamingFlusher(t *testing.T) {
 		t.Fatalf("override CBOR __type = %v, want ExpiredIteratorException", ovDecoded["__type"])
 	}
 }
+
+func TestHasCloudProtocolHeadersRecognizesAPIKeyAndAzureOpenAIErrorsJSON(t *testing.T) {
+	reqMetrics := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8092/metrics", nil)
+	reqMetrics.Header.Set("api-key", "some-secret")
+	if !hasCloudProtocolHeaders(reqMetrics) {
+		t.Fatalf("hasCloudProtocolHeaders should return true when api-key header is present")
+	}
+
+	// Unauthenticated Azure OpenAI request through Pipeline MUST return JSON 401, not Storage XML.
+	p, err := NewPipeline(t.Context(), PipelineOptions{
+		Config: Config{
+			BridgeName: "test-genai",
+			AuthMode:   auth.AuthModeFederatedPrincipal,
+			ListenAddr: "127.0.0.1:8092",
+		},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}),
+	})
+	if err != nil {
+		t.Fatalf("NewPipeline: %v", err)
+	}
+	defer func() { _ = p.Telemetry.Shutdown(t.Context()) }()
+
+	reqAOAI := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8092/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21", strings.NewReader(`{}`))
+	rr := httptest.NewRecorder()
+	p.ServeHTTP(rr, reqAOAI)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth AOAI status = %d, want 401 (body=%s)", rr.Code, rr.Body.String())
+	}
+	if strings.Contains(rr.Body.String(), "<Error>") {
+		t.Fatalf("AOAI error leaked XML: %s", rr.Body.String())
+	}
+}
