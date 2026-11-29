@@ -20,6 +20,7 @@ members = [
     "gcp-migration-bridges-azure-servicebus-queues",
     "gcp-migration-bridges-core",
     "gcp-migration-bridges-secrets-config-kms",
+    "gcp-migration-bridges-serverless-runtime-shims",
     "gcp-migration-bridges-workspace",
 ]
 
@@ -530,6 +531,17 @@ requires-dist = [
 ]
 
 [[package]]
+name = "gcp-migration-bridges-serverless-runtime-shims"
+version = "0.1.0"
+source = { editable = "packages/serverless-runtime-shims" }
+dependencies = [
+    { name = "gcp-migration-bridges-core" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "gcp-migration-bridges-core", editable = "packages/core" }]
+
+[[package]]
 name = "gcp-migration-bridges-workspace"
 version = "0.1.0"
 source = { virtual = "." }
@@ -546,6 +558,7 @@ dependencies = [
     { name = "gcp-migration-bridges-azure-servicebus-queues" },
     { name = "gcp-migration-bridges-core" },
     { name = "gcp-migration-bridges-secrets-config-kms" },
+    { name = "gcp-migration-bridges-serverless-runtime-shims" },
 ]
 
 [package.dev-dependencies]
@@ -567,6 +580,7 @@ requires-dist = [
     { name = "gcp-migration-bridges-azure-servicebus-queues", editable = "packages/azure-servicebus-queues" },
     { name = "gcp-migration-bridges-core", editable = "packages/core" },
     { name = "gcp-migration-bridges-secrets-config-kms", editable = "packages/secrets-config-kms" },
+    { name = "gcp-migration-bridges-serverless-runtime-shims", editable = "packages/serverless-runtime-shims" },
 ]
 
 [package.metadata.requires-dev]

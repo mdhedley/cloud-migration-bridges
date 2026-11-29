@@ -1,0 +1,16 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "gcp-migration-bridges-serverless-runtime-shims"
+version = "0.1.0"
+description = "Stage 2 source-compatible AWS Lambda and Azure Functions adapters for Cloud Run with .native escape hatches and 4-layer audit attribution"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "gcp-migration-bridges-core",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/gcp_migration_bridges"]
