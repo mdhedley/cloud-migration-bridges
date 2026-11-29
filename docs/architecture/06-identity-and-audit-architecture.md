@@ -1,5 +1,8 @@
 # Identity, Principal Attribution & Cloud Audit Architecture
 
+> [!TIP]
+> Looking for step-by-step Terraform, `gcloud`, `az`, and `aws` setup instructions across all three clouds? See the [**Identity Federation Setup Guide (Google Cloud, AWS & Azure)**](../playbooks/identity-federation-setup.md).
+
 ## 1. Problem Statement: Why Ignoring Caller Identity Breaks Enterprise Auditability
 
 In a naive lift-and-shift proxy (`WORKLOAD_PASSTHROUGH`), the bridge ignores incoming AWS SigV4 headers or Azure `Bearer`/SAS tokens and executes every outbound GCP call solely as the pod's attached GCP Service Account (e.g., `orders-service@prod.iam.gserviceaccount.com`).
