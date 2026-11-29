@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "catalogVersion": "1.0.0",
-  "description": "Curated Layer 3 live-GCP reference application cohort from permissively licensed GitHub repositories providing 100% feature coverage across all 12 Tier-1 migration bridges and 5 SDK languages.",
+  "catalogVersion": "1.1.0",
+  "description": "Curated Layer 3 live-GCP reference application cohort from permissively licensed GitHub repositories providing 100% feature coverage across all 15 migration bridges (12 Tier-1 + 3 Tier-2) and 5 SDK languages.",
   "allowedLicenses": [
     "Apache-2.0",
     "MIT",
@@ -17,7 +17,8 @@
     "kubernetesSidecarRunner": "kind_in_github_runner_with_gcp_wif",
     "resourceTtlSeconds": 2700,
     "reaperCronMinutes": 30,
-    "hardMonthlyBudgetKillSwitchUsd": 25.0
+    "hardMonthlyBudgetKillSwitchUsd": 25.0,
+    "requirePinnedCommitSha": true
   },
   "cohortApplications": [
     {
@@ -228,6 +229,92 @@
         "Azure Functions Isolated Worker / Python v2 shim on Cloud Run",
         "Event Hubs AMQP batch ingestion + BlobCheckpointStore coordination",
         "Event Grid SubscriptionValidationEvent webhook handshake"
+      ]
+    },
+    {
+      "cohortId": "C-11",
+      "name": "Tier-2 Live Suite: GenAI, Step Functions & Identity",
+      "repository": "https://github.com/aws-samples/aws-stepfunctions-examples",
+      "companionRepositories": [
+        "https://github.com/openai/openai-python",
+        "https://github.com/AzureAD/microsoft-authentication-library-for-js"
+      ],
+      "subpaths": ["."],
+      "spdxLicense": "MIT-0",
+      "languages": ["python", "typescript", "go"],
+      "bridgesCovered": [
+        "genai-bedrock-aoai",
+        "workflows-stepfunctions",
+        "identity-cognito-entra"
+      ],
+      "verifies": [
+        "Bedrock /converse-stream and Azure OpenAI SSE / tool-calling with live Google Cloud Model Armor guardrails",
+        "Transpiled .asl.json state-machine callback saga (StartExecution + SendTaskSuccess) on Cloud Workflows",
+        "Cognito and Entra OIDC discovery / JWKS verification plus Identity Platform <= 1,000B claims_overflow enforcement on live GCP"
+      ]
+    },
+    {
+      "cohortId": "C-12",
+      "name": "Enterprise Frameworks & Single-Table NoSQL (Firestore + Spanner + Bigtable Profiles)",
+      "repository": "https://github.com/tywalch/electrodb",
+      "companionRepositories": [
+        "https://github.com/MassTransit/MassTransit",
+        "https://github.com/dotnet/EntityFramework.Docs"
+      ],
+      "subpaths": ["examples"],
+      "spdxLicense": "MIT",
+      "languages": ["typescript", "dotnet"],
+      "bridgesCovered": [
+        "aws-dynamodb",
+        "azure-cosmos-nosql",
+        "azure-servicebus-queues"
+      ],
+      "verifies": [
+        "Single-table DynamoDB GSI + LastEvaluatedKey pagination over 200+ items + TransactWriteItems across BOTH live FIRESTORE and SPANNER profiles (plus ephemeral BIGTABLE window)",
+        ".NET EF Core Azure Cosmos _etag optimistic concurrency and MassTransit Azure Service Bus AMQP session/lock renewal"
+      ]
+    },
+    {
+      "cohortId": "C-13",
+      "name": "Ecosystem Storage CLIs & Analytics Engine Dogfooding (Live GCS + DynamoDB)",
+      "repository": "https://github.com/rclone/rclone",
+      "companionRepositories": [
+        "https://github.com/Azure/azure-storage-azcopy",
+        "https://github.com/duckdb/duckdb"
+      ],
+      "subpaths": ["."],
+      "spdxLicense": "MIT",
+      "languages": ["go", "python"],
+      "bridgesCovered": [
+        "aws-s3-advanced",
+        "azure-blob-storage",
+        "aws-dynamodb"
+      ],
+      "verifies": [
+        "Unmodified aws s3 sync, azcopy, rclone sync/check, and concurrent terraform S3+DynamoDB .tfstate state-locking",
+        "DuckDB/s3fs Parquet byte-range reads across > 100 MB S3 multipart uploads and > 32-block Azure Blob GCS Compose trees on live GCS"
+      ]
+    },
+    {
+      "cohortId": "C-14",
+      "name": "Live Day-2 Cloud Run Graceful Drain & Cross-Stage BILINGUAL_NATIVE Coexistence",
+      "repository": "https://github.com/mdhedley/gcp-migration-bridges",
+      "subpaths": [
+        "conformance/bilingual-fuzz",
+        "conformance/cohort/runner"
+      ],
+      "spdxLicense": "Apache-2.0",
+      "languages": ["go", "python"],
+      "bridgesCovered": [
+        "aws-dynamodb",
+        "azure-cosmos-nosql",
+        "aws-sqs-sns",
+        "azure-servicebus-queues",
+        "aws-s3-advanced"
+      ],
+      "verifies": [
+        "Live Cloud Run rolling revision drain (BRIDGE_SHUTDOWN_DRAIN_DELAY) under in-flight SQS/Service Bus load with zero dropped messages",
+        "Live OIDC/STS token refresh and concurrent Stage 1 <-> Stage 3 native GCP reads/writes (BILINGUAL_NATIVE) across live Firestore, Spanner, GCS, and Pub/Sub"
       ]
     }
   ]
