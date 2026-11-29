@@ -273,7 +273,7 @@ func (h *Handler) AuditTargetExtractor(r *http.Request, cls protocol.Classificat
 			cat = audit.CategoryAdminWrite
 		}
 	} else if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		if strings.EqualFold(strings.TrimSpace(r.Header.Get("x-ms-documentdb-isquery")), "true") {
+		if isCosmosQueryRequest(r) {
 			cat = audit.CategoryDataRead
 		} else {
 			cat = audit.CategoryDataWrite
@@ -535,22 +535,24 @@ func (h *Handler) handleCosmosREST(ctx context.Context, w http.ResponseWriter, r
 	if len(segs) == 3 {
 		switch r.Method {
 		case http.MethodGet:
-			colls, ok := h.catalog.ListContainers(dbName)
+			dbSchema, ok := h.catalog.GetDatabase(dbName)
 			if !ok {
 				return containerNotFoundErr(dbName, "")
 			}
+			colls, _ := h.catalog.ListContainers(dbSchema.ID)
 			out := make([]map[string]any, 0, len(colls))
 			for _, c := range colls {
-				out = append(out, containerWireMap(dbName, c))
+				out = append(out, containerWireMap(dbSchema.ID, c))
 			}
 			setCosmosHeaders(w.Header(), r, "1.00", FormatCosmosSessionToken(h.currentLSN()))
 			return writeJSONWithStatus(w, r, http.StatusOK, map[string]any{
-				"_rid":                deterministicRID("db", dbName),
+				"_rid":                dbSchema.RID,
 				"DocumentCollections": out,
 				"_count":              len(out),
 			})
 		case http.MethodPost:
-			if _, ok := h.catalog.GetDatabase(dbName); !ok {
+			dbSchema, ok := h.catalog.GetDatabase(dbName)
+			if !ok {
 				return containerNotFoundErr(dbName, "")
 			}
 			body, err := readBoundedBody(r, 1<<20)
@@ -565,14 +567,14 @@ func (h *Handler) handleCosmosREST(ctx context.Context, w http.ResponseWriter, r
 			if err := json.Unmarshal(body, &req); err != nil || strings.TrimSpace(req.ID) == "" {
 				return badRequestErr("Container id is required")
 			}
-			cs := h.catalog.EnsureContainer(dbName, ContainerSchema{
+			cs := h.catalog.EnsureContainer(dbSchema.ID, ContainerSchema{
 				ID:           strings.TrimSpace(req.ID),
 				PartitionKey: req.PartitionKey,
 				DefaultTTL:   req.DefaultTTL,
 			})
 			_ = h.store.EnsureCollection(ctx, cs.ID)
 			setCosmosHeaders(w.Header(), r, "5.00", FormatCosmosSessionToken(h.currentLSN()))
-			return writeJSONWithStatus(w, r, http.StatusCreated, containerWireMap(dbName, cs))
+			return writeJSONWithStatus(w, r, http.StatusCreated, containerWireMap(dbSchema.ID, cs))
 		default:
 			return badRequestErr("Unsupported method on /colls")
 		}
@@ -588,20 +590,36 @@ func (h *Handler) handleCosmosREST(ctx context.Context, w http.ResponseWriter, r
 			if !ok {
 				return containerNotFoundErr(dbName, collName)
 			}
+			canonDB := cs.Database
+			if canonDB == "" {
+				canonDB = dbName
+			}
 			setCosmosHeaders(w.Header(), r, "1.00", FormatCosmosSessionToken(h.currentLSN()))
-			return writeJSONWithStatus(w, r, http.StatusOK, containerWireMap(dbName, cs))
+			return writeJSONWithStatus(w, r, http.StatusOK, containerWireMap(canonDB, cs))
 		case http.MethodPut:
-			if _, ok := h.catalog.GetContainer(dbName, collName); !ok {
+			cs, ok := h.catalog.GetContainer(dbName, collName)
+			if !ok {
 				return containerNotFoundErr(dbName, collName)
 			}
-			cs, _ := h.catalog.GetContainer(dbName, collName)
+			canonDB := cs.Database
+			if canonDB == "" {
+				canonDB = dbName
+			}
 			setCosmosHeaders(w.Header(), r, "5.00", FormatCosmosSessionToken(h.currentLSN()))
-			return writeJSONWithStatus(w, r, http.StatusOK, containerWireMap(dbName, cs))
+			return writeJSONWithStatus(w, r, http.StatusOK, containerWireMap(canonDB, cs))
 		case http.MethodDelete:
-			if !h.catalog.DeleteContainer(dbName, collName) {
+			cs, ok := h.catalog.GetContainer(dbName, collName)
+			if !ok {
 				return containerNotFoundErr(dbName, collName)
 			}
-			_ = h.store.DeleteCollection(ctx, collName)
+			canonDB := cs.Database
+			if canonDB == "" {
+				canonDB = dbName
+			}
+			if !h.catalog.DeleteContainer(canonDB, cs.ID) {
+				return containerNotFoundErr(dbName, collName)
+			}
+			_ = h.store.DeleteCollection(ctx, cs.ID)
 			setCosmosHeaders(w.Header(), r, "5.00", FormatCosmosSessionToken(h.currentLSN()))
 			w.WriteHeader(http.StatusNoContent)
 			return nil
@@ -623,14 +641,39 @@ func (h *Handler) handleCosmosREST(ctx context.Context, w http.ResponseWriter, r
 
 	// Verify container exists before pkranges/docs operations (404 substatus 1003 if missing!).
 	schema, ok := h.catalog.GetContainer(dbName, collName)
+	if !ok && subRes == "pkranges" {
+		if dbSchema, dbOk := h.catalog.GetDatabase(dbName); dbOk && collName == dbSchema.RID && len(dbSchema.Containers) == 1 {
+			for _, cs := range dbSchema.Containers {
+				schema = cs
+				ok = true
+				break
+			}
+		}
+	}
 	if !ok {
 		return containerNotFoundErr(dbName, collName)
 	}
+	canonDB := schema.Database
+	if canonDB == "" {
+		canonDB = dbName
+	}
 
 	if subRes == "pkranges" {
-		ranges := make([]map[string]any, 0, schema.ChangeFeedVirtualRanges)
 		n := schema.ChangeFeedVirtualRanges
 		if n <= 1 {
+			n = 1
+		}
+		etag := fmt.Sprintf(`"%s-pkranges-%d"`, schema.RID, n)
+		setCosmosHeaders(w.Header(), r, "1.00", FormatCosmosSessionToken(h.currentLSN()))
+		w.Header().Set("ETag", etag)
+		if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" && etagMatches(inm, etag) {
+			w.Header().Set("x-ms-item-count", "0")
+			w.WriteHeader(http.StatusNotModified)
+			return nil
+		}
+
+		ranges := make([]map[string]any, 0, n)
+		if n == 1 {
 			ranges = append(ranges, map[string]any{
 				"id":           "0",
 				"minInclusive": "",
@@ -638,6 +681,8 @@ func (h *Handler) handleCosmosREST(ctx context.Context, w http.ResponseWriter, r
 				"ridPrefix":    0,
 				"status":       "online",
 				"parents":      []any{},
+				"_etag":        etag,
+				"lsn":          int64(1),
 			})
 		} else {
 			bounds := make([]string, n+1)
@@ -654,10 +699,12 @@ func (h *Handler) handleCosmosREST(ctx context.Context, w http.ResponseWriter, r
 					"ridPrefix":    i,
 					"status":       "online",
 					"parents":      []any{},
+					"_etag":        etag,
+					"lsn":          int64(1),
 				})
 			}
 		}
-		setCosmosHeaders(w.Header(), r, "1.00", FormatCosmosSessionToken(h.currentLSN()))
+		w.Header().Set("x-ms-item-count", strconv.Itoa(len(ranges)))
 		return writeJSONWithStatus(w, r, http.StatusOK, map[string]any{
 			"_rid":               schema.RID,
 			"PartitionKeyRanges": ranges,
@@ -674,11 +721,11 @@ func (h *Handler) handleCosmosREST(ctx context.Context, w http.ResponseWriter, r
 		switch r.Method {
 		case http.MethodGet:
 			if aim := strings.ToLower(r.Header.Get("A-IM")); strings.Contains(aim, "feed") {
-				return h.handleChangeFeed(ctx, w, r, dbName, schema)
+				return h.handleChangeFeed(ctx, w, r, canonDB, schema)
 			}
-			return h.handleListDocs(ctx, w, r, dbName, schema)
+			return h.handleListDocs(ctx, w, r, canonDB, schema)
 		case http.MethodPost:
-			return h.handlePostDocs(ctx, w, r, dbName, schema)
+			return h.handlePostDocs(ctx, w, r, canonDB, schema)
 		default:
 			return badRequestErr("Unsupported method on /docs")
 		}
@@ -688,13 +735,13 @@ func (h *Handler) handleCosmosREST(ctx context.Context, w http.ResponseWriter, r
 	docID, _ := url.PathUnescape(segs[5])
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
-		return h.handleGetDoc(ctx, w, r, dbName, schema, docID)
+		return h.handleGetDoc(ctx, w, r, canonDB, schema, docID)
 	case http.MethodPut:
-		return h.handleReplaceDoc(ctx, w, r, dbName, schema, docID)
+		return h.handleReplaceDoc(ctx, w, r, canonDB, schema, docID)
 	case http.MethodPatch:
-		return h.handlePatchDoc(ctx, w, r, dbName, schema, docID)
+		return h.handlePatchDoc(ctx, w, r, canonDB, schema, docID)
 	case http.MethodDelete:
-		return h.handleDeleteDoc(ctx, w, r, dbName, schema, docID)
+		return h.handleDeleteDoc(ctx, w, r, canonDB, schema, docID)
 	default:
 		return badRequestErr("Unsupported method on /docs/{id}")
 	}
@@ -706,7 +753,8 @@ func (h *Handler) handleGetDatabaseAccount(ctx context.Context, w http.ResponseW
 	h.observeBackend(ctx, "GetDatabaseAccount", start)
 
 	scheme := "http"
-	if r.TLS != nil {
+	xfp := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])
+	if r.TLS != nil || strings.EqualFold(xfp, "https") {
 		scheme = "https"
 	}
 	host := r.Host
@@ -722,7 +770,7 @@ func (h *Handler) handleGetDatabaseAccount(ctx context.Context, w http.ResponseW
 	return writeJSONWithStatus(w, r, http.StatusOK, map[string]any{
 		"_self": "",
 		"id":    "gcp-migration-bridge-cosmos",
-		"_rid":  "gcp-cosmos",
+		"_rid":  deterministicRID("db", "gcp-cosmos"),
 		"writableLocations": []map[string]any{
 			{"name": "Local", "databaseAccountEndpoint": endpoint},
 		},
@@ -738,8 +786,28 @@ func (h *Handler) handleGetDatabaseAccount(ctx context.Context, w http.ResponseW
 		"defaultConsistencyLevel":  "Session",
 		"addressesLink":            "/addresses",
 		"databasesLink":            "/dbs/",
-		"queryEngineConfiguration": json.RawMessage(`{"maxSqlQueryInputLength":262144}`),
+		"queryEngineConfiguration": `{"maxSqlQueryInputLength":262144}`,
 	})
+}
+
+func isCosmosQueryRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("x-ms-documentdb-isquery")), "true") ||
+		strings.EqualFold(strings.TrimSpace(r.Header.Get("x-ms-documentdb-query")), "true") {
+		return true
+	}
+	ct := strings.TrimSpace(r.Header.Get("Content-Type"))
+	if ct != "" {
+		if semi := strings.IndexByte(ct, ';'); semi >= 0 {
+			ct = strings.TrimSpace(ct[:semi])
+		}
+		if strings.EqualFold(ct, "application/query+json") {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *Handler) handlePostDocs(ctx context.Context, w http.ResponseWriter, r *http.Request, db string, schema ContainerSchema) error {
@@ -761,7 +829,7 @@ func (h *Handler) handlePostDocs(ctx context.Context, w http.ResponseWriter, r *
 		return writeJSONWithStatus(w, r, http.StatusOK, plan)
 	}
 
-	if strings.EqualFold(strings.TrimSpace(r.Header.Get("x-ms-documentdb-isquery")), "true") {
+	if isCosmosQueryRequest(r) {
 		return h.handleSQLQuery(ctx, w, r, db, schema, body)
 	}
 
@@ -1199,6 +1267,26 @@ func (h *Handler) handleSQLQuery(ctx context.Context, w http.ResponseWriter, r *
 		"Documents": results,
 		"_count":    len(results),
 	})
+}
+
+func etagMatches(headerVal, etag string) bool {
+	normalize := func(s string) string {
+		s = strings.TrimSpace(s)
+		s = strings.TrimPrefix(s, "W/")
+		s = strings.TrimPrefix(s, "w/")
+		s = strings.Trim(s, `"`)
+		return s
+	}
+	want := normalize(etag)
+	if want == "" {
+		return false
+	}
+	for _, part := range strings.Split(headerVal, ",") {
+		if got := normalize(part); got != "" && got == want {
+			return true
+		}
+	}
+	return false
 }
 
 func setCosmosHeaders(h http.Header, r *http.Request, charge string, sessionTok string) {

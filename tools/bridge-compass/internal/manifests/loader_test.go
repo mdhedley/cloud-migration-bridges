@@ -2,6 +2,7 @@ package manifests_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -66,5 +67,55 @@ func TestLoadFromOutOfTreeFallsBackToEmbedded(t *testing.T) {
 	}
 	if len(loaded) < 8 {
 		t.Fatalf("expected >= 8 manifests, got %d", len(loaded))
+	}
+}
+
+func TestManifestCategory0TargetAndLifecycleUnmarshal(t *testing.T) {
+	rawObj := `{
+		"manifestVersion": "1.0.0",
+		"bridgeId": "test-bridge",
+		"displayName": "Test Bridge",
+		"specPaths": ["docs/specs/tier-1/01-aws-dynamodb.md"],
+		"terraformModules": ["//terraform/modules/aws-dynamodb"],
+		"tier": "tier-1",
+		"sourceCloud": "aws",
+		"sourceService": "Test",
+		"lifecycleStatus": "maintenance_category0_available",
+		"category0Target": {
+			"targetService": "Cloud Firestore MongoDB Compatibility",
+			"minSdkVersion": "4.0.0",
+			"guidePath": "docs/playbooks/stage1-to-stage3-evolution.md"
+		},
+		"operations": [
+			{
+				"operation": "DeleteGlobalTable",
+				"subService": "DynamoDB",
+				"plane": "control_write",
+				"status": "unsupported",
+				"gcpMapping": "Terraform",
+				"remediation": "Manage multi-region replication via Terraform."
+			}
+		]
+	}`
+	var m manifests.Manifest
+	if err := json.Unmarshal([]byte(rawObj), &m); err != nil {
+		t.Fatalf("unmarshal object manifest: %v", err)
+	}
+	if m.LifecycleStatus != "maintenance_category0_available" {
+		t.Fatalf("unexpected lifecycleStatus: %q", m.LifecycleStatus)
+	}
+	if m.Category0Target == nil || m.Category0Target.TargetService != "Cloud Firestore MongoDB Compatibility" || m.Category0Target.MinSDKVersion != "4.0.0" {
+		t.Fatalf("unexpected Category0Target: %+v", m.Category0Target)
+	}
+	if m.Operations[0].Remediation != "Manage multi-region replication via Terraform." {
+		t.Fatalf("unexpected Remediation: %q", m.Operations[0].Remediation)
+	}
+
+	var strTgt manifests.Category0Target
+	if err := json.Unmarshal([]byte(`"Cloud Bigtable Cassandra Proxy"`), &strTgt); err != nil {
+		t.Fatalf("unmarshal string category0Target: %v", err)
+	}
+	if strTgt.TargetService != "Cloud Bigtable Cassandra Proxy" {
+		t.Fatalf("unexpected string Category0Target: %+v", strTgt)
 	}
 }

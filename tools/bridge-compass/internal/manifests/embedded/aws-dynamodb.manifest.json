@@ -128,37 +128,95 @@
   },
   "sdkIdentifiers": {
     "python": {
-      "packageNames": ["boto3", "botocore", "aioboto3", "pynamodb"],
-      "astImportPatterns": ["boto3", "aioboto3", "pynamodb.models", "boto3.dynamodb.conditions"],
-      "clientInitSignatures": ["boto3.client('dynamodb')", "boto3.resource('dynamodb')", "session.client('dynamodb')"],
+      "packageNames": [
+        "boto3",
+        "botocore",
+        "aioboto3",
+        "pynamodb"
+      ],
+      "astImportPatterns": [
+        "boto3",
+        "aioboto3",
+        "pynamodb.models",
+        "boto3.dynamodb.conditions"
+      ],
+      "clientInitSignatures": [
+        "boto3.client('dynamodb')",
+        "boto3.resource('dynamodb')",
+        "session.client('dynamodb')"
+      ],
       "stage2WrapperPackage": "gcp-migration-bridges-aws-dynamodb",
       "nativeEscapeHatchType": "google.cloud.firestore_v1.Client"
     },
     "typescript": {
-      "packageNames": ["@aws-sdk/client-dynamodb", "@aws-sdk/lib-dynamodb", "aws-sdk", "dynamoose"],
-      "astImportPatterns": ["@aws-sdk/client-dynamodb", "@aws-sdk/lib-dynamodb", "aws-sdk/clients/dynamodb"],
-      "clientInitSignatures": ["new DynamoDBClient(", "DynamoDBDocumentClient.from(", "new AWS.DynamoDB("],
+      "packageNames": [
+        "@aws-sdk/client-dynamodb",
+        "@aws-sdk/lib-dynamodb",
+        "aws-sdk",
+        "dynamoose"
+      ],
+      "astImportPatterns": [
+        "@aws-sdk/client-dynamodb",
+        "@aws-sdk/lib-dynamodb",
+        "aws-sdk/clients/dynamodb"
+      ],
+      "clientInitSignatures": [
+        "new DynamoDBClient(",
+        "DynamoDBDocumentClient.from(",
+        "new AWS.DynamoDB("
+      ],
       "stage2WrapperPackage": "@gcp-migration-bridges/aws-dynamodb",
       "nativeEscapeHatchType": "@google-cloud/firestore.Firestore"
     },
     "java": {
-      "packageNames": ["software.amazon.awssdk:dynamodb", "software.amazon.awssdk:dynamodb-enhanced", "com.amazonaws:aws-java-sdk-dynamodb"],
-      "astImportPatterns": ["software.amazon.awssdk.services.dynamodb", "software.amazon.awssdk.enhanced.dynamodb", "com.amazonaws.services.dynamodbv2"],
-      "clientInitSignatures": ["DynamoDbClient.builder()", "DynamoDbAsyncClient.builder()", "DynamoDbEnhancedClient.builder()"],
+      "packageNames": [
+        "software.amazon.awssdk:dynamodb",
+        "software.amazon.awssdk:dynamodb-enhanced",
+        "com.amazonaws:aws-java-sdk-dynamodb"
+      ],
+      "astImportPatterns": [
+        "software.amazon.awssdk.services.dynamodb",
+        "software.amazon.awssdk.enhanced.dynamodb",
+        "com.amazonaws.services.dynamodbv2"
+      ],
+      "clientInitSignatures": [
+        "DynamoDbClient.builder()",
+        "DynamoDbAsyncClient.builder()",
+        "DynamoDbEnhancedClient.builder()"
+      ],
       "stage2WrapperPackage": "dev.gcpbridges:aws-dynamodb",
       "nativeEscapeHatchType": "com.google.cloud.firestore.Firestore"
     },
     "csharp": {
-      "packageNames": ["AWSSDK.DynamoDBv2"],
-      "astImportPatterns": ["Amazon.DynamoDBv2", "Amazon.DynamoDBv2.DataModel", "Amazon.DynamoDBv2.DocumentModel"],
-      "clientInitSignatures": ["new AmazonDynamoDBClient(", "new DynamoDBContext("],
+      "packageNames": [
+        "AWSSDK.DynamoDBv2"
+      ],
+      "astImportPatterns": [
+        "Amazon.DynamoDBv2",
+        "Amazon.DynamoDBv2.DataModel",
+        "Amazon.DynamoDBv2.DocumentModel"
+      ],
+      "clientInitSignatures": [
+        "new AmazonDynamoDBClient(",
+        "new DynamoDBContext("
+      ],
       "stage2WrapperPackage": "GcpMigrationBridges.Aws.DynamoDb",
       "nativeEscapeHatchType": "Google.Cloud.Firestore.FirestoreDb"
     },
     "go": {
-      "packageNames": ["github.com/aws/aws-sdk-go-v2/service/dynamodb", "github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue", "github.com/aws/aws-sdk-go/service/dynamodb"],
-      "astImportPatterns": ["github.com/aws/aws-sdk-go-v2/service/dynamodb", "github.com/aws/aws-sdk-go-v2/service/dynamodbstreams"],
-      "clientInitSignatures": ["dynamodb.NewFromConfig(", "dynamodb.New("],
+      "packageNames": [
+        "github.com/aws/aws-sdk-go-v2/service/dynamodb",
+        "github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue",
+        "github.com/aws/aws-sdk-go/service/dynamodb"
+      ],
+      "astImportPatterns": [
+        "github.com/aws/aws-sdk-go-v2/service/dynamodb",
+        "github.com/aws/aws-sdk-go-v2/service/dynamodbstreams"
+      ],
+      "clientInitSignatures": [
+        "dynamodb.NewFromConfig(",
+        "dynamodb.New("
+      ],
       "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/awsdynamodb",
       "nativeEscapeHatchType": "*firestore.Client"
     }
@@ -281,14 +339,16 @@
       "subService": "DynamoDB",
       "plane": "control_write",
       "status": "unsupported",
-      "gcpMapping": "Multi-region replication (nam5 / eur3 Firestore or multi-region Spanner) is configured declaratively in Terraform."
+      "gcpMapping": "Multi-region replication (nam5 / eur3 Firestore or multi-region Spanner) is configured declaratively in Terraform.",
+      "remediation": "Use Terraform //terraform/modules/aws-dynamodb with Spanner multi-region config or Firestore Enterprise cross-region replication."
     },
     {
       "operation": "ExportTableToPointInTime",
       "subService": "DynamoDB",
       "plane": "control_write",
       "status": "unsupported",
-      "gcpMapping": "Use native Firestore PITR / Managed Export to GCS or BigQuery Firestore Export extension."
+      "gcpMapping": "Use native Firestore PITR / Managed Export to GCS or BigQuery Firestore Export extension.",
+      "remediation": "Use native GCP Firestore/Spanner export to Cloud Storage via Terraform or gcloud CLI."
     }
   ],
   "knownLimitations": [
@@ -342,5 +402,265 @@
       "triggerPattern": "All valid DynamoDB items fit comfortably in BILINGUAL_NATIVE; deeply nested STRICT_ENVELOPE type wrappers add ~18% byte overhead.",
       "recommendation": "Keep default BILINGUAL_NATIVE mode enabled to retain >2.5x item size headroom."
     }
-  ]
+  ],
+  "lifecycleStatus": "active",
+  "upstreamClassifications": {
+    "aws:dynamodb": {
+      "BatchExecuteStatement": {
+        "status": "supported"
+      },
+      "BatchGetItem": {
+        "status": "supported",
+        "manifestOperation": "DynamoDB.BatchGetItem"
+      },
+      "BatchWriteItem": {
+        "status": "supported",
+        "manifestOperation": "DynamoDB.BatchWriteItem"
+      },
+      "CancelBulkOperation": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "CreateBackup": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "CreateGlobalTable": {
+        "status": "unsupported",
+        "manifestOperation": "DynamoDB.CreateGlobalTable",
+        "remediation": "Use Terraform //terraform/modules/aws-dynamodb with Spanner multi-region config or Firestore Enterprise cross-region replication."
+      },
+      "CreateTable": {
+        "status": "dev_only",
+        "manifestOperation": "DynamoDB.CreateTable"
+      },
+      "DeleteBackup": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "DeleteItem": {
+        "status": "supported",
+        "manifestOperation": "DynamoDB.DeleteItem"
+      },
+      "DeleteResourcePolicy": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "DeleteTable": {
+        "status": "dev_only",
+        "manifestOperation": "DynamoDB.DeleteTable"
+      },
+      "DescribeBackup": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "DescribeBulkOperation": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "DescribeContinuousBackups": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "DescribeContributorInsights": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "DescribeEndpoints": {
+        "status": "discovery_only"
+      },
+      "DescribeExport": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "DescribeGlobalTable": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "DescribeGlobalTableSettings": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "DescribeImport": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "DescribeKinesisStreamingDestination": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "DescribeLimits": {
+        "status": "discovery_only"
+      },
+      "DescribeTable": {
+        "status": "discovery_only",
+        "manifestOperation": "DynamoDB.DescribeTable"
+      },
+      "DescribeTableReplicaAutoScaling": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "DescribeTimeToLive": {
+        "status": "discovery_only"
+      },
+      "DisableKinesisStreamingDestination": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "EnableKinesisStreamingDestination": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "ExecuteStatement": {
+        "status": "supported",
+        "manifestOperation": "DynamoDB.ExecuteStatement"
+      },
+      "ExecuteTransaction": {
+        "status": "supported"
+      },
+      "ExportTableToPointInTime": {
+        "status": "unsupported",
+        "manifestOperation": "DynamoDB.ExportTableToPointInTime",
+        "remediation": "Use native GCP Firestore/Spanner export to Cloud Storage via Terraform or gcloud CLI."
+      },
+      "GetItem": {
+        "status": "supported",
+        "manifestOperation": "DynamoDB.GetItem"
+      },
+      "GetResourcePolicy": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "ImportTable": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "ListBackups": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "ListBulkOperations": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "ListContributorInsights": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "ListExports": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "ListGlobalTables": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "ListImports": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "ListTables": {
+        "status": "discovery_only",
+        "manifestOperation": "DynamoDB.ListTables"
+      },
+      "ListTagsOfResource": {
+        "status": "discovery_only"
+      },
+      "PutItem": {
+        "status": "supported",
+        "manifestOperation": "DynamoDB.PutItem"
+      },
+      "PutResourcePolicy": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "Query": {
+        "status": "supported",
+        "manifestOperation": "DynamoDB.Query"
+      },
+      "RestoreTableFromBackup": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "RestoreTableToPointInTime": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "Scan": {
+        "status": "supported",
+        "manifestOperation": "DynamoDB.Scan"
+      },
+      "SearchVectors": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "StartBulkPutItems": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "TagResource": {
+        "status": "dev_only"
+      },
+      "TransactGetItems": {
+        "status": "supported",
+        "manifestOperation": "DynamoDB.TransactGetItems"
+      },
+      "TransactWriteItems": {
+        "status": "supported",
+        "manifestOperation": "DynamoDB.TransactWriteItems"
+      },
+      "UntagResource": {
+        "status": "dev_only"
+      },
+      "UpdateContinuousBackups": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "UpdateContributorInsights": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "UpdateGlobalTable": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "UpdateGlobalTableSettings": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "UpdateItem": {
+        "status": "supported",
+        "manifestOperation": "DynamoDB.UpdateItem"
+      },
+      "UpdateKinesisStreamingDestination": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "UpdateTable": {
+        "status": "dev_only"
+      },
+      "UpdateTableReplicaAutoScaling": {
+        "status": "unsupported",
+        "remediation": "Manage DynamoDB backups, global tables, exports, and resource policies via Terraform (//terraform/modules/aws-dynamodb) or native GCP Firestore/Spanner APIs."
+      },
+      "UpdateTimeToLive": {
+        "status": "dev_only"
+      }
+    },
+    "aws:dynamodbstreams": {
+      "DescribeStream": {
+        "status": "discovery_only"
+      },
+      "GetRecords": {
+        "status": "supported",
+        "manifestOperation": "DynamoDBStreams.GetRecords"
+      },
+      "GetShardIterator": {
+        "status": "supported"
+      },
+      "ListStreams": {
+        "status": "discovery_only"
+      }
+    }
+  }
 }

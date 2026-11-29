@@ -199,6 +199,9 @@ func (s *Service) VerifyCBSTokenPrincipal(ctx context.Context, tokenType, audien
 		if tok == "" {
 			return nil, auth.ErrInvalidIdentityToken
 		}
+		if isSharedAccessSignatureToken(tok) {
+			return s.verifyCBSSASToken(ctx, mode, tok)
+		}
 		if s.cfg.JWKSVerifier == nil {
 			return nil, auth.ErrInvalidIdentityToken
 		}
@@ -220,37 +223,7 @@ func (s *Service) VerifyCBSTokenPrincipal(ctx context.Context, tokenType, audien
 		}, nil
 
 	case protocol.AMQPCBSTypeSASToken:
-		if mode == auth.AuthModeFederatedPrincipal {
-			return nil, auth.ErrUnauthenticated
-		}
-		if mode == auth.AuthModeVerifiedHMACMapping {
-			// Fail closed whenever SecretProvider is nil or SAS signature verification fails.
-			if s.cfg.SecretProvider == nil {
-				return nil, auth.ErrInvalidSAS
-			}
-			rec, err := auth.VerifyAzureSharedAccessSignature(ctx, tok, s.cfg.SecretProvider, s.clock)
-			if err != nil {
-				return nil, err
-			}
-			return principalFromHMACRecord(rec), nil
-		}
-		// WORKLOAD_PASSTHROUGH
-		if s.cfg.SecretProvider != nil {
-			rec, err := auth.VerifyAzureSharedAccessSignature(ctx, tok, s.cfg.SecretProvider, s.clock)
-			if err != nil {
-				return nil, err
-			}
-			return principalFromHMACRecord(rec), nil
-		}
-		if tok == "" || !strings.Contains(strings.ToLower(tok), "sig=") {
-			return nil, auth.ErrSignatureDoesNotMatch
-		}
-		return &auth.CallerPrincipal{
-			AuthMode:        auth.AuthModeWorkloadPassthrough,
-			AuthMethod:      auth.AuthMethodWorkloadPassthrough,
-			Cloud:           auth.CloudAzure,
-			GCPIdentityType: auth.GCPIdentityWorkloadADC,
-		}, nil
+		return s.verifyCBSSASToken(ctx, mode, tok)
 
 	default:
 		if mode == auth.AuthModeWorkloadPassthrough {
@@ -263,6 +236,48 @@ func (s *Service) VerifyCBSTokenPrincipal(ctx context.Context, tokenType, audien
 		}
 		return nil, auth.ErrUnauthenticated
 	}
+}
+
+func isSharedAccessSignatureToken(tok string) bool {
+	const prefix = "sharedaccesssignature"
+	if len(tok) < len(prefix) || !strings.EqualFold(tok[:len(prefix)], prefix) {
+		return false
+	}
+	return len(tok) == len(prefix) || tok[len(prefix)] == ' ' || tok[len(prefix)] == '\t'
+}
+
+func (s *Service) verifyCBSSASToken(ctx context.Context, mode auth.AuthMode, tok string) (*auth.CallerPrincipal, error) {
+	if mode == auth.AuthModeFederatedPrincipal {
+		return nil, auth.ErrUnauthenticated
+	}
+	if mode == auth.AuthModeVerifiedHMACMapping {
+		// Fail closed whenever SecretProvider is nil or SAS signature verification fails.
+		if s.cfg.SecretProvider == nil {
+			return nil, auth.ErrInvalidSAS
+		}
+		rec, err := auth.VerifyAzureSharedAccessSignature(ctx, tok, s.cfg.SecretProvider, s.clock)
+		if err != nil {
+			return nil, err
+		}
+		return principalFromHMACRecord(rec), nil
+	}
+	// WORKLOAD_PASSTHROUGH
+	if s.cfg.SecretProvider != nil {
+		rec, err := auth.VerifyAzureSharedAccessSignature(ctx, tok, s.cfg.SecretProvider, s.clock)
+		if err != nil {
+			return nil, err
+		}
+		return principalFromHMACRecord(rec), nil
+	}
+	if tok == "" || !strings.Contains(strings.ToLower(tok), "sig=") {
+		return nil, auth.ErrSignatureDoesNotMatch
+	}
+	return &auth.CallerPrincipal{
+		AuthMode:        auth.AuthModeWorkloadPassthrough,
+		AuthMethod:      auth.AuthMethodWorkloadPassthrough,
+		Cloud:           auth.CloudAzure,
+		GCPIdentityType: auth.GCPIdentityWorkloadADC,
+	}, nil
 }
 
 func principalFromHMACRecord(rec *auth.HMACKeyRecord) *auth.CallerPrincipal {

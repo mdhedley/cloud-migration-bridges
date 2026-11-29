@@ -65,9 +65,66 @@ func StrictCosmosLimitFromEnv() bool {
 }
 
 func deterministicRID(parts ...string) string {
+	encodeRIDBytes := func(raw []byte) string {
+		// Azure Cosmos ResourceId strings use standard padded Base64 with '/' replaced by '-'.
+		return strings.ReplaceAll(base64.StdEncoding.EncodeToString(raw), "/", "-")
+	}
+	dbBytes := func(db string) [4]byte {
+		h := sha256.Sum256([]byte("db\x00" + db))
+		var b [4]byte
+		copy(b[:], h[:4])
+		b[0] |= 1    // non-zero database id
+		b[3] &= 0x7f // positive int32 in little-endian
+		return b
+	}
+	collBytes := func(db, coll string) [4]byte {
+		h := sha256.Sum256([]byte("coll\x00" + db + "\x00" + coll))
+		var b [4]byte
+		copy(b[:], h[:4])
+		b[0] |= 0x81 // non-zero with DocumentCollection flag bit (0x80 on byte 4 of 8-byte RID)
+		return b
+	}
+	docBytes := func(db, coll, docID string) [8]byte {
+		h := sha256.Sum256([]byte("doc\x00" + db + "\x00" + coll + "\x00" + docID))
+		var b [8]byte
+		copy(b[:], h[:8])
+		b[0] |= 1
+		b[7] &= 0x0f // top nibble 0x0 denotes Document in Cosmos ResourceId
+		return b
+	}
+
+	if len(parts) >= 2 && parts[0] == "db" {
+		b := dbBytes(parts[1])
+		return encodeRIDBytes(b[:])
+	}
+	if len(parts) >= 3 && parts[0] == "coll" {
+		var raw [8]byte
+		db := dbBytes(parts[1])
+		cl := collBytes(parts[1], parts[2])
+		copy(raw[0:4], db[:])
+		copy(raw[4:8], cl[:])
+		return encodeRIDBytes(raw[:])
+	}
+	if len(parts) >= 4 && parts[0] == "doc" {
+		var raw [16]byte
+		db := dbBytes(parts[1])
+		cl := collBytes(parts[1], parts[2])
+		dc := docBytes(parts[1], parts[2], parts[3])
+		copy(raw[0:4], db[:])
+		copy(raw[4:8], cl[:])
+		copy(raw[8:16], dc[:])
+		return encodeRIDBytes(raw[:])
+	}
+
 	h := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
-	enc := base64.RawURLEncoding.EncodeToString(h[:9])
-	return enc
+	var raw [16]byte
+	copy(raw[:], h[:16])
+	raw[0] |= 1
+	raw[3] &= 0x7f
+	raw[4] |= 0x81
+	raw[8] |= 1
+	raw[15] &= 0x0f
+	return encodeRIDBytes(raw[:])
 }
 
 // FormatCosmosETag formats doc.UpdateTime into a quoted 20-digit nanosecond ETag.

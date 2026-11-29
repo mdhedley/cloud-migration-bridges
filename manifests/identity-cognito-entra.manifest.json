@@ -265,7 +265,10 @@
       "plane": "data",
       "status": "supported",
       "gcpMapping": "OIDC /.well-known/openid-configuration, /jwks.json, /oauth2/token, /oauth2/userInfo & /_blocking/beforeSignIn",
-      "notes": "Serves Cognito and Entra B2C v2.0 discovery metadata, rejects forged Bearer tokens on /oauth2/userInfo with 401, and enforces <=1,000B claims_overflow."
+      "notes": "Serves Cognito and Entra B2C v2.0 discovery metadata, rejects forged Bearer tokens on /oauth2/userInfo with 401, and enforces <=1,000B claims_overflow.",
+      "upstreamOperations": [
+        "protocol:oidc-discovery-v2"
+      ]
     },
     {
       "operation": "CreateUserPool",
@@ -294,5 +297,524 @@
       "triggerPattern": "Enterprise B2B users assigned >20 verbose cognito:groups or Entra roles strings.",
       "recommendation": "Handled automatically by /_blocking/beforeSignIn: truncates oversized claim arrays under 950B, sets claims_overflow=true, and stores full membership in Firestore."
     }
-  ]
+  ],
+  "lifecycleStatus": "active",
+  "upstreamClassifications": {
+    "aws:cognito-identity": {
+      "CreateIdentityPool": {
+        "status": "unsupported",
+        "remediation": "Use GCP Identity Platform and Workforce/Workload Identity Federation instead of Cognito Identity Pools."
+      },
+      "DeleteIdentities": {
+        "status": "unsupported",
+        "remediation": "Use GCP Identity Platform and Workforce/Workload Identity Federation instead of Cognito Identity Pools."
+      },
+      "DeleteIdentityPool": {
+        "status": "unsupported",
+        "remediation": "Use GCP Identity Platform and Workforce/Workload Identity Federation instead of Cognito Identity Pools."
+      },
+      "DescribeIdentity": {
+        "status": "unsupported",
+        "remediation": "Use GCP Identity Platform and Workforce/Workload Identity Federation instead of Cognito Identity Pools."
+      },
+      "DescribeIdentityPool": {
+        "status": "unsupported",
+        "remediation": "Use GCP Identity Platform and Workforce/Workload Identity Federation instead of Cognito Identity Pools."
+      },
+      "GetCredentialsForIdentity": {
+        "status": "unsupported",
+        "remediation": "Use GCP Identity Platform and Workforce/Workload Identity Federation instead of Cognito Identity Pools."
+      },
+      "GetId": {
+        "status": "unsupported",
+        "remediation": "Use GCP Identity Platform and Workforce/Workload Identity Federation instead of Cognito Identity Pools."
+      },
+      "GetIdentityPoolRoles": {
+        "status": "unsupported",
+        "remediation": "Use GCP Identity Platform and Workforce/Workload Identity Federation instead of Cognito Identity Pools."
+      },
+      "GetOpenIdToken": {
+        "status": "unsupported",
+        "remediation": "Use GCP Identity Platform and Workforce/Workload Identity Federation instead of Cognito Identity Pools."
+      },
+      "GetOpenIdTokenForDeveloperIdentity": {
+        "status": "unsupported",
+        "remediation": "Use GCP Identity Platform and Workforce/Workload Identity Federation instead of Cognito Identity Pools."
+      },
+      "GetPrincipalTagAttributeMap": {
+        "status": "unsupported",
+        "remediation": "Use GCP Identity Platform and Workforce/Workload Identity Federation instead of Cognito Identity Pools."
+      },
+      "ListIdentities": {
+        "status": "unsupported",
+        "remediation": "Use GCP Identity Platform and Workforce/Workload Identity Federation instead of Cognito Identity Pools."
+      },
+      "ListIdentityPools": {
+        "status": "unsupported",
+        "remediation": "Use GCP Identity Platform and Workforce/Workload Identity Federation instead of Cognito Identity Pools."
+      },
+      "ListTagsForResource": {
+        "status": "unsupported",
+        "remediation": "Use GCP Identity Platform and Workforce/Workload Identity Federation instead of Cognito Identity Pools."
+      },
+      "LookupDeveloperIdentity": {
+        "status": "unsupported",
+        "remediation": "Use GCP Identity Platform and Workforce/Workload Identity Federation instead of Cognito Identity Pools."
+      },
+      "MergeDeveloperIdentities": {
+        "status": "unsupported",
+        "remediation": "Use GCP Identity Platform and Workforce/Workload Identity Federation instead of Cognito Identity Pools."
+      },
+      "SetIdentityPoolRoles": {
+        "status": "unsupported",
+        "remediation": "Use GCP Identity Platform and Workforce/Workload Identity Federation instead of Cognito Identity Pools."
+      },
+      "SetPrincipalTagAttributeMap": {
+        "status": "unsupported",
+        "remediation": "Use GCP Identity Platform and Workforce/Workload Identity Federation instead of Cognito Identity Pools."
+      },
+      "TagResource": {
+        "status": "unsupported",
+        "remediation": "Use GCP Identity Platform and Workforce/Workload Identity Federation instead of Cognito Identity Pools."
+      },
+      "UnlinkDeveloperIdentity": {
+        "status": "unsupported",
+        "remediation": "Use GCP Identity Platform and Workforce/Workload Identity Federation instead of Cognito Identity Pools."
+      },
+      "UnlinkIdentity": {
+        "status": "unsupported",
+        "remediation": "Use GCP Identity Platform and Workforce/Workload Identity Federation instead of Cognito Identity Pools."
+      },
+      "UntagResource": {
+        "status": "unsupported",
+        "remediation": "Use GCP Identity Platform and Workforce/Workload Identity Federation instead of Cognito Identity Pools."
+      },
+      "UpdateIdentityPool": {
+        "status": "unsupported",
+        "remediation": "Use GCP Identity Platform and Workforce/Workload Identity Federation instead of Cognito Identity Pools."
+      }
+    },
+    "aws:cognito-idp": {
+      "AddCustomAttributes": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "AdminAddUserToGroup": {
+        "status": "supported",
+        "manifestOperation": "CognitoUserPools.AdminAddUserToGroup"
+      },
+      "AdminConfirmSignUp": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "AdminCreateUser": {
+        "status": "supported",
+        "manifestOperation": "CognitoUserPools.AdminCreateUser"
+      },
+      "AdminDeleteUser": {
+        "status": "supported"
+      },
+      "AdminDeleteUserAttributes": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "AdminDisableProviderForUser": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "AdminDisableUser": {
+        "status": "supported"
+      },
+      "AdminEnableUser": {
+        "status": "supported"
+      },
+      "AdminForgetDevice": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "AdminGetDevice": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "AdminGetUser": {
+        "status": "supported",
+        "manifestOperation": "CognitoUserPools.AdminGetUser"
+      },
+      "AdminInitiateAuth": {
+        "status": "supported"
+      },
+      "AdminLinkProviderForUser": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "AdminListDevices": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "AdminListGroupsForUser": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "AdminListUserAuthEvents": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "AdminRemoveUserFromGroup": {
+        "status": "supported"
+      },
+      "AdminResetUserPassword": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "AdminRespondToAuthChallenge": {
+        "status": "supported"
+      },
+      "AdminSetUserMFAPreference": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "AdminSetUserPassword": {
+        "status": "supported"
+      },
+      "AdminSetUserSettings": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "AdminUpdateAuthEventFeedback": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "AdminUpdateDeviceStatus": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "AdminUpdateUserAttributes": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "AdminUserGlobalSignOut": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "AssociateSoftwareToken": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "ChangePassword": {
+        "status": "supported"
+      },
+      "ConfirmDevice": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "ConfirmForgotPassword": {
+        "status": "supported"
+      },
+      "ConfirmSignUp": {
+        "status": "supported"
+      },
+      "CreateGroup": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "CreateIdentityProvider": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "CreateResourceServer": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "CreateUserImportJob": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "CreateUserPool": {
+        "status": "dev_only",
+        "manifestOperation": "CognitoUserPools.CreateUserPool"
+      },
+      "CreateUserPoolClient": {
+        "status": "dev_only"
+      },
+      "CreateUserPoolDomain": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "DeleteGroup": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "DeleteIdentityProvider": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "DeleteResourceServer": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "DeleteUser": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "DeleteUserAttributes": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "DeleteUserPool": {
+        "status": "dev_only"
+      },
+      "DeleteUserPoolClient": {
+        "status": "dev_only"
+      },
+      "DeleteUserPoolDomain": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "DescribeIdentityProvider": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "DescribeResourceServer": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "DescribeRiskConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "DescribeUserImportJob": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "DescribeUserPool": {
+        "status": "discovery_only"
+      },
+      "DescribeUserPoolClient": {
+        "status": "discovery_only"
+      },
+      "DescribeUserPoolDomain": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "ForgetDevice": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "ForgotPassword": {
+        "status": "supported",
+        "manifestOperation": "CognitoUserPools.ForgotPassword"
+      },
+      "GetCSVHeader": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "GetDevice": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "GetGroup": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "GetIdentityProviderByIdentifier": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "GetLogDeliveryConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "GetSigningCertificate": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "GetUICustomization": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "GetUser": {
+        "status": "supported",
+        "manifestOperation": "CognitoUserPools.GetUser"
+      },
+      "GetUserAttributeVerificationCode": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "GetUserPoolMfaConfig": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "GlobalSignOut": {
+        "status": "supported",
+        "manifestOperation": "CognitoUserPools.GlobalSignOut"
+      },
+      "InitiateAuth": {
+        "status": "supported",
+        "manifestOperation": "CognitoUserPools.InitiateAuth"
+      },
+      "ListDevices": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "ListGroups": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "ListIdentityProviders": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "ListResourceServers": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "ListTagsForResource": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "ListUserImportJobs": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "ListUserPoolClients": {
+        "status": "discovery_only"
+      },
+      "ListUserPools": {
+        "status": "discovery_only"
+      },
+      "ListUsers": {
+        "status": "supported"
+      },
+      "ListUsersInGroup": {
+        "status": "discovery_only"
+      },
+      "ResendConfirmationCode": {
+        "status": "supported"
+      },
+      "RespondToAuthChallenge": {
+        "status": "supported",
+        "manifestOperation": "CognitoUserPools.RespondToAuthChallenge"
+      },
+      "RevokeToken": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "SetLogDeliveryConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "SetRiskConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "SetUICustomization": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "SetUserMFAPreference": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "SetUserPoolMfaConfig": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "SetUserSettings": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "SignUp": {
+        "status": "supported",
+        "manifestOperation": "CognitoUserPools.SignUp"
+      },
+      "StartUserImportJob": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "StopUserImportJob": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "TagResource": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "UntagResource": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "UpdateAuthEventFeedback": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "UpdateDeviceStatus": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "UpdateGroup": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "UpdateIdentityProvider": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "UpdateResourceServer": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "UpdateUserAttributes": {
+        "status": "supported"
+      },
+      "UpdateUserPool": {
+        "status": "dev_only"
+      },
+      "UpdateUserPoolClient": {
+        "status": "dev_only"
+      },
+      "UpdateUserPoolDomain": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "VerifySoftwareToken": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      },
+      "VerifyUserAttribute": {
+        "status": "unsupported",
+        "remediation": "Manage Cognito user pool schemas, custom domains, triggers, and identity provider federation via Terraform //terraform/modules/identity-cognito-entra or Identity Platform."
+      }
+    },
+    "aws:sts": {
+      "AssumeRole": {
+        "status": "supported"
+      },
+      "AssumeRoleWithSAML": {
+        "status": "unsupported",
+        "remediation": "Use GCP Security Token Service (//terraform/modules/_shared Workforce/Workload Identity) or native IAM impersonation."
+      },
+      "AssumeRoleWithWebIdentity": {
+        "status": "supported"
+      },
+      "DecodeAuthorizationMessage": {
+        "status": "unsupported",
+        "remediation": "Use GCP Security Token Service (//terraform/modules/_shared Workforce/Workload Identity) or native IAM impersonation."
+      },
+      "GetAccessKeyInfo": {
+        "status": "unsupported",
+        "remediation": "Use GCP Security Token Service (//terraform/modules/_shared Workforce/Workload Identity) or native IAM impersonation."
+      },
+      "GetCallerIdentity": {
+        "status": "supported"
+      },
+      "GetFederationToken": {
+        "status": "unsupported",
+        "remediation": "Use GCP Security Token Service (//terraform/modules/_shared Workforce/Workload Identity) or native IAM impersonation."
+      },
+      "GetSessionToken": {
+        "status": "unsupported",
+        "remediation": "Use GCP Security Token Service (//terraform/modules/_shared Workforce/Workload Identity) or native IAM impersonation."
+      }
+    }
+  }
 }

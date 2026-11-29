@@ -240,6 +240,7 @@ code {
 
 .badge-supported { background: var(--supported-bg); color: var(--supported-fg); }
 .badge-discovery_only { background: var(--discovery-bg); color: var(--discovery-fg); }
+.badge-ddl_guarded,
 .badge-dev_only { background: var(--dev-bg); color: var(--dev-fg); }
 .badge-unsupported { background: var(--unsupported-bg); color: var(--unsupported-fg); }
 .badge-tier-1 { background: var(--tier1-bg); color: var(--tier1-fg); }

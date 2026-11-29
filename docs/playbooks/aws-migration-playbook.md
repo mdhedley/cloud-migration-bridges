@@ -1,8 +1,8 @@
 # AWS to Google Cloud Migration Playbook
 
-End-to-end migration playbook for moving an AWS workload (`DynamoDB`, `SQS`/`SNS`, `EventBridge`, `S3`, `Secrets Manager`/`KMS`, and `Lambda`) onto Google Cloud Platform (`Cloud Run`, `Firestore`/`Cloud Spanner`, `Cloud Pub/Sub`, `Eventarc`, `Cloud Storage`, and `Secret Manager`/`Cloud KMS`) without a Day-1 rewrite.
+End-to-end migration playbook for moving an AWS workload (`DynamoDB`, `SQS`/`SNS`, `EventBridge`, `S3`, `Secrets Manager`/`KMS`, and `Lambda`) onto Google Cloud Platform (`Cloud Run`, `Firestore`/`Cloud Spanner`, `Cloud Pub/Sub`, `Eventarc`, `Cloud Storage`, and `Secret Manager`/`Cloud KMS`) without a Day-1 rewrite. The default recommended evolution path is **Stage 1 (`sidecar_spec`) &rarr; Stage 3 (`resources_only`)**, with **Stage 2** (`core` + Tier-A stateful SDKs + `tools/sdkgen`-generated Tier-B thin envelopes) as an optional accelerator.
 
-For Stage 1 &rarr; Stage 3 mechanics, see the [Stage 1 to Stage 3 Evolution Walkthrough](stage1-to-stage3-evolution.md) and the [Compatibility Portal](../portal/index.html).
+For Stage 1 &rarr; Stage 3 mechanics, see the [Stage 1 to Stage 3 Evolution Walkthrough](stage1-to-stage3-evolution.md), the [Tier-B Conformance Matrix](../../sdks/TIER_B_CONFORMANCE_MATRIX.md), and the [Compatibility Portal](../portal/index.html).
 
 ---
 
@@ -26,7 +26,7 @@ Run `bridge-compass` against your AWS service codebase before provisioning GCP i
 ```bash
 bridge-compass scan ./services/aws-orders --format markdown --output aws-orders-readiness.md
 bridge-compass init-terraform ./services/aws-orders --out-dir ./infra/aws-orders-tf --topology sidecar_spec
-bridge-compass plan-evolution ./services/aws-orders --target-stage all --format markdown
+bridge-compass plan-evolution ./services/aws-orders --target-stage 3 --to-category0 --format markdown
 ```
 
 ---
@@ -116,9 +116,9 @@ module "orders_lambda_shim" {
 
 ---
 
-## Stage 2: Retire Sidecars with Stage 2 SDKs (1-Line Import Swap)
+## Stage 2 (Optional): Retire Sidecars with Stage 2 SDKs (1-Line Import Swap)
 
-Swap `boto3` / `@aws-sdk/*` / `aws-sdk-go-v2` imports for the Stage 2 packages to move directly onto in-process gRPC against the **same** live `BILINGUAL_NATIVE` Firestore/Spanner tables, Pub/Sub topics, and GCS buckets:
+For low-call-density event/serverless bridges (`EventBridge`, `Kinesis`, `Lambda` shim), you can cut over directly from Stage 1 to Stage 3 (`resources_only`), or use the deterministic `tools/sdkgen`-generated Tier-B thin envelopes. For high-call-density stateful services (`DynamoDB`, `SQS`/`SNS`, `S3`, `Secrets`/`KMS`), swap `boto3` / `@aws-sdk/*` / `aws-sdk-go-v2` imports for the Tier-A Stage 2 packages to move directly onto in-process gRPC against the **same** live `BILINGUAL_NATIVE` Firestore/Spanner tables, Pub/Sub topics, and GCS buckets:
 
 | Service | Python | TypeScript | Java 21 | C# / .NET 8 | Go 1.24 |
 |---|---|---|---|---|---|

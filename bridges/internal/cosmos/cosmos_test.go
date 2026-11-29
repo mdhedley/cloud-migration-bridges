@@ -715,3 +715,402 @@ func TestCosmosMultiHeaderAuthSmugglingAndReorderedAAD(t *testing.T) {
 		}
 	}
 }
+
+func TestCosmosDatabaseAccountQueryEngineConfigStringAndGoSDKQueryHeaders(t *testing.T) {
+	p, _, _ := newTestPipeline(t, codec.SchemaModeBilingualNative, OverflowAutoChunk)
+
+	// 1. GET / must serialize queryEngineConfiguration as a JSON-encoded string (for .NET Newtonsoft.Json).
+	rAcct := doReq(p, http.MethodGet, "/", map[string]string{"Content-Type": "application/json"}, nil)
+	if rAcct.Code != http.StatusOK {
+		t.Fatalf("GET / status=%d body=%s", rAcct.Code, rAcct.Body.String())
+	}
+	var acct map[string]any
+	if err := json.Unmarshal(rAcct.Body.Bytes(), &acct); err != nil {
+		t.Fatalf("unmarshal GET /: %v", err)
+	}
+	qecRaw, ok := acct["queryEngineConfiguration"]
+	if !ok {
+		t.Fatalf("missing queryEngineConfiguration in GET / response: %+v", acct)
+	}
+	qecStr, ok := qecRaw.(string)
+	if !ok {
+		t.Fatalf("queryEngineConfiguration must be a JSON string, got %T (%#v)", qecRaw, qecRaw)
+	}
+	var qecParsed map[string]any
+	if err := json.Unmarshal([]byte(qecStr), &qecParsed); err != nil {
+		t.Fatalf("queryEngineConfiguration string %q is not valid JSON: %v", qecStr, err)
+	}
+	if qecParsed["maxSqlQueryInputLength"] != float64(262144) {
+		t.Fatalf("unexpected parsed queryEngineConfiguration: %+v", qecParsed)
+	}
+
+	// 2. Seed item and verify azcosmos Go SDK query headers (x-ms-documentdb-query: True + application/query+json).
+	rSeed := doReq(p, http.MethodPost, "/dbs/shop/colls/orders/docs", map[string]string{
+		"Content-Type":                 "application/json",
+		"x-ms-documentdb-partitionkey": `["tenant-go"]`,
+	}, []byte(`{"id":"go-q1","pk":"tenant-go","val":123}`))
+	if rSeed.Code != http.StatusCreated {
+		t.Fatalf("seed doc failed: %d %s", rSeed.Code, rSeed.Body.String())
+	}
+
+	for _, hdrs := range []map[string]string{
+		{
+			"Content-Type":                 "application/query+json",
+			"x-ms-documentdb-query":        "True",
+			"x-ms-documentdb-partitionkey": `["tenant-go"]`,
+		},
+		{
+			"Content-Type":                 "application/query+json; charset=utf-8",
+			"x-ms-documentdb-partitionkey": `["tenant-go"]`,
+		},
+	} {
+		rQuery := doReq(p, http.MethodPost, "/dbs/shop/colls/orders/docs", hdrs,
+			[]byte(`{"query":"SELECT * FROM c WHERE c.pk = @pk","parameters":[{"name":"@pk","value":"tenant-go"}]}`))
+		if rQuery.Code != http.StatusOK {
+			t.Fatalf("query with headers %v failed: %d %s", hdrs, rQuery.Code, rQuery.Body.String())
+		}
+		var res struct {
+			Documents []map[string]any `json:"Documents"`
+			Count     int              `json:"_count"`
+		}
+		if err := json.Unmarshal(rQuery.Body.Bytes(), &res); err != nil {
+			t.Fatalf("unmarshal query response: %v", err)
+		}
+		if res.Count != 1 || len(res.Documents) != 1 || res.Documents[0]["id"] != "go-q1" {
+			t.Fatalf("unexpected query result for %v: %+v", hdrs, res)
+		}
+	}
+
+	// 3. Normal document insert without query headers still rejects missing id with 400.
+	rBadInsert := doReq(p, http.MethodPost, "/dbs/shop/colls/orders/docs", map[string]string{
+		"Content-Type":                 "application/json",
+		"x-ms-documentdb-partitionkey": `["tenant-go"]`,
+	}, []byte(`{"query":"SELECT * FROM c"}`))
+	if rBadInsert.Code != http.StatusBadRequest {
+		t.Fatalf("non-query insert without id expected 400, got %d %s", rBadInsert.Code, rBadInsert.Body.String())
+	}
+}
+
+func decodeCosmosRID(t *testing.T, rid string) []byte {
+	t.Helper()
+	if len(rid) == 0 || len(rid)%4 != 0 {
+		t.Fatalf("cosmos _rid %q length=%d must be non-empty and divisible by 4", rid, len(rid))
+	}
+	if strings.Contains(rid, "_") {
+		t.Fatalf("cosmos _rid %q must not contain URL-base64 '_' character", rid)
+	}
+	b, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(rid, "-", "/"))
+	if err != nil {
+		t.Fatalf("cosmos _rid %q failed base64 decode: %v", rid, err)
+	}
+	return b
+}
+
+func TestCosmosResourceIdFormatAndForwardedProtoScheme(t *testing.T) {
+	p, _, _ := newTestPipeline(t, codec.SchemaModeBilingualNative, OverflowAutoChunk)
+
+	// 1. X-Forwarded-Proto: https produces https:// endpoint URLs and valid 4-byte _rid on GET /.
+	rAcct := doReq(p, http.MethodGet, "/", map[string]string{
+		"Content-Type":      "application/json",
+		"X-Forwarded-Proto": "https",
+	}, nil)
+	if rAcct.Code != http.StatusOK {
+		t.Fatalf("GET / status=%d body=%s", rAcct.Code, rAcct.Body.String())
+	}
+	var acct struct {
+		RID               string `json:"_rid"`
+		WritableLocations []struct {
+			DatabaseAccountEndpoint string `json:"databaseAccountEndpoint"`
+		} `json:"writableLocations"`
+		ReadableLocations []struct {
+			DatabaseAccountEndpoint string `json:"databaseAccountEndpoint"`
+		} `json:"readableLocations"`
+	}
+	if err := json.Unmarshal(rAcct.Body.Bytes(), &acct); err != nil {
+		t.Fatalf("unmarshal GET /: %v", err)
+	}
+	acctRIDBytes := decodeCosmosRID(t, acct.RID)
+	if len(acctRIDBytes) != 4 {
+		t.Fatalf("GET / _rid decoded length=%d, want 4", len(acctRIDBytes))
+	}
+	if len(acct.WritableLocations) == 0 || !strings.HasPrefix(acct.WritableLocations[0].DatabaseAccountEndpoint, "https://") {
+		t.Fatalf("expected https:// writableLocation with X-Forwarded-Proto=https, got %+v", acct.WritableLocations)
+	}
+	if len(acct.ReadableLocations) == 0 || !strings.HasPrefix(acct.ReadableLocations[0].DatabaseAccountEndpoint, "https://") {
+		t.Fatalf("expected https:// readableLocation with X-Forwarded-Proto=https, got %+v", acct.ReadableLocations)
+	}
+
+	// 2. Database (4 bytes), Container (8 bytes, coll flag bit), and Document (16 bytes) _rid format & prefix hierarchy.
+	rDB := doReq(p, http.MethodGet, "/dbs/shop", nil, nil)
+	if rDB.Code != http.StatusOK {
+		t.Fatalf("GET /dbs/shop status=%d", rDB.Code)
+	}
+	var dbObj struct {
+		RID string `json:"_rid"`
+	}
+	_ = json.Unmarshal(rDB.Body.Bytes(), &dbObj)
+	dbRIDBytes := decodeCosmosRID(t, dbObj.RID)
+	if len(dbRIDBytes) != 4 {
+		t.Fatalf("DB _rid decoded length=%d, want 4", len(dbRIDBytes))
+	}
+
+	rColl := doReq(p, http.MethodGet, "/dbs/shop/colls/orders", nil, nil)
+	if rColl.Code != http.StatusOK {
+		t.Fatalf("GET /dbs/shop/colls/orders status=%d", rColl.Code)
+	}
+	var collObj struct {
+		RID string `json:"_rid"`
+	}
+	_ = json.Unmarshal(rColl.Body.Bytes(), &collObj)
+	collRIDBytes := decodeCosmosRID(t, collObj.RID)
+	if len(collRIDBytes) != 8 || (collRIDBytes[4]&0x80) == 0 || !bytes.Equal(collRIDBytes[0:4], dbRIDBytes) {
+		t.Fatalf("Container _rid invalid: %x (db=%x)", collRIDBytes, dbRIDBytes)
+	}
+
+	rDoc := doReq(p, http.MethodPost, "/dbs/shop/colls/orders/docs", map[string]string{
+		"Content-Type":                 "application/json",
+		"x-ms-documentdb-partitionkey": `["pk-rid"]`,
+	}, []byte(`{"id":"rid-doc-1","pk":"pk-rid"}`))
+	if rDoc.Code != http.StatusCreated {
+		t.Fatalf("POST doc status=%d %s", rDoc.Code, rDoc.Body.String())
+	}
+	var docObj struct {
+		RID string `json:"_rid"`
+	}
+	_ = json.Unmarshal(rDoc.Body.Bytes(), &docObj)
+	docRIDBytes := decodeCosmosRID(t, docObj.RID)
+	if len(docRIDBytes) != 16 || (docRIDBytes[15]&0xf0) != 0 || !bytes.Equal(docRIDBytes[0:8], collRIDBytes) {
+		t.Fatalf("Document _rid invalid: %x (coll=%x)", docRIDBytes, collRIDBytes)
+	}
+}
+
+func TestCosmosRIDRoutingAndPKRangesFallback(t *testing.T) {
+	p, h, _ := newTestPipeline(t, codec.SchemaModeBilingualNative, OverflowAutoChunk)
+
+	// Provision a single-container database to verify both _rid routing and db.RID pkranges fallback.
+	db := h.Catalog().EnsureDatabase("canary_db")
+	coll := h.Catalog().EnsureContainer("canary_db", ContainerSchema{
+		ID: "items",
+		PartitionKey: PartitionKeyDef{
+			Paths:   []string{"/pk"},
+			Kind:    "Hash",
+			Version: 2,
+		},
+	})
+
+	// 1. Resolve database and container via _rid across GET, /colls, /pkranges, /docs, and SQL query.
+	rDB := doReq(p, http.MethodGet, "/dbs/"+db.RID, nil, nil)
+	if rDB.Code != http.StatusOK {
+		t.Fatalf("GET /dbs/{rid} status=%d body=%s", rDB.Code, rDB.Body.String())
+	}
+	rColls := doReq(p, http.MethodGet, "/dbs/"+db.RID+"/colls", nil, nil)
+	if rColls.Code != http.StatusOK {
+		t.Fatalf("GET /dbs/{rid}/colls status=%d body=%s", rColls.Code, rColls.Body.String())
+	}
+	var collsBody struct {
+		RID                 string           `json:"_rid"`
+		DocumentCollections []map[string]any `json:"DocumentCollections"`
+		Count               int              `json:"_count"`
+	}
+	if err := json.Unmarshal(rColls.Body.Bytes(), &collsBody); err != nil {
+		t.Fatalf("unmarshal /colls: %v", err)
+	}
+	if collsBody.RID != db.RID || collsBody.Count != 1 {
+		t.Fatalf("unexpected /colls body: %+v", collsBody)
+	}
+
+	rColl := doReq(p, http.MethodGet, "/dbs/"+db.RID+"/colls/"+coll.RID, nil, nil)
+	if rColl.Code != http.StatusOK {
+		t.Fatalf("GET /dbs/{rid}/colls/{collRid} status=%d body=%s", rColl.Code, rColl.Body.String())
+	}
+	rPutColl := doReq(p, http.MethodPut, "/dbs/"+db.RID+"/colls/"+coll.RID, nil, []byte(`{"id":"items"}`))
+	if rPutColl.Code != http.StatusOK {
+		t.Fatalf("PUT /dbs/{rid}/colls/{collRid} status=%d body=%s", rPutColl.Code, rPutColl.Body.String())
+	}
+
+	rPK := doReq(p, http.MethodGet, "/dbs/"+db.RID+"/colls/"+coll.RID+"/pkranges", nil, nil)
+	if rPK.Code != http.StatusOK {
+		t.Fatalf("GET /dbs/{rid}/colls/{collRid}/pkranges status=%d body=%s", rPK.Code, rPK.Body.String())
+	}
+	var pkBody struct {
+		RID                string           `json:"_rid"`
+		PartitionKeyRanges []map[string]any `json:"PartitionKeyRanges"`
+		Count              int              `json:"_count"`
+	}
+	if err := json.Unmarshal(rPK.Body.Bytes(), &pkBody); err != nil {
+		t.Fatalf("unmarshal pkranges: %v", err)
+	}
+	if pkBody.RID != coll.RID || pkBody.Count != 1 || len(pkBody.PartitionKeyRanges) != 1 {
+		t.Fatalf("unexpected pkranges body: %+v", pkBody)
+	}
+
+	// 2. Single-container fallback when client requests /dbs/{db.RID}/colls/{db.RID}/pkranges.
+	rPKFallback := doReq(p, http.MethodGet, "/dbs/"+db.RID+"/colls/"+db.RID+"/pkranges", nil, nil)
+	if rPKFallback.Code != http.StatusOK {
+		t.Fatalf("GET /dbs/{rid}/colls/{dbRid}/pkranges single-container fallback status=%d body=%s", rPKFallback.Code, rPKFallback.Body.String())
+	}
+	var pkFB struct {
+		RID   string `json:"_rid"`
+		Count int    `json:"_count"`
+	}
+	_ = json.Unmarshal(rPKFallback.Body.Bytes(), &pkFB)
+	if pkFB.RID != coll.RID || pkFB.Count != 1 {
+		t.Fatalf("unexpected pkranges fallback body: %+v", pkFB)
+	}
+
+	// Multi-container DB ("shop" has orders + leases) MUST NOT guess on collName == db.RID -> 404 substatus 1003.
+	shopDB, _ := h.Catalog().GetDatabase("shop")
+	rPKMulti := doReq(p, http.MethodGet, "/dbs/"+shopDB.RID+"/colls/"+shopDB.RID+"/pkranges", nil, nil)
+	if rPKMulti.Code != http.StatusNotFound || rPKMulti.Header().Get("X-Ms-Substatus") != "1003" {
+		t.Fatalf("multi-container pkranges with db.RID expected 404 substatus 1003, got %d substatus=%q", rPKMulti.Code, rPKMulti.Header().Get("X-Ms-Substatus"))
+	}
+
+	// 3. Document CRUD and query via _rid paths preserve canonical _self and _rid.
+	rDoc := doReq(p, http.MethodPost, "/dbs/"+db.RID+"/colls/"+coll.RID+"/docs", map[string]string{
+		"Content-Type":                 "application/json",
+		"x-ms-documentdb-partitionkey": `["t1"]`,
+	}, []byte(`{"id":"doc-1","pk":"t1","val":42}`))
+	if rDoc.Code != http.StatusCreated {
+		t.Fatalf("POST /docs via _rid status=%d body=%s", rDoc.Code, rDoc.Body.String())
+	}
+	var created map[string]any
+	_ = json.Unmarshal(rDoc.Body.Bytes(), &created)
+	if self, _ := created["_self"].(string); !strings.HasPrefix(self, "dbs/canary_db/colls/items/docs/") {
+		t.Fatalf("expected canonical _self prefix, got %q", self)
+	}
+	docRID := decodeCosmosRID(t, created["_rid"].(string))
+	collRID := decodeCosmosRID(t, coll.RID)
+	if len(docRID) != 16 || !bytes.Equal(docRID[:8], collRID) {
+		t.Fatalf("doc _rid %x does not share 8-byte prefix with coll _rid %x", docRID, collRID)
+	}
+
+	rGet := doReq(p, http.MethodGet, "/dbs/"+db.RID+"/colls/"+coll.RID+"/docs/doc-1", map[string]string{
+		"x-ms-documentdb-partitionkey": `["t1"]`,
+	}, nil)
+	if rGet.Code != http.StatusOK {
+		t.Fatalf("GET /docs/doc-1 via _rid status=%d body=%s", rGet.Code, rGet.Body.String())
+	}
+
+	rQ := doReq(p, http.MethodPost, "/dbs/"+db.RID+"/colls/"+coll.RID+"/docs", map[string]string{
+		"Content-Type":                 "application/query+json",
+		"x-ms-documentdb-isquery":      "True",
+		"x-ms-documentdb-partitionkey": `["t1"]`,
+	}, []byte(`{"query":"SELECT * FROM c WHERE c.pk = @pk","parameters":[{"name":"@pk","value":"t1"}]}`))
+	if rQ.Code != http.StatusOK {
+		t.Fatalf("query via _rid status=%d body=%s", rQ.Code, rQ.Body.String())
+	}
+	var qRes struct {
+		Documents []map[string]any `json:"Documents"`
+	}
+	_ = json.Unmarshal(rQ.Body.Bytes(), &qRes)
+	if len(qRes.Documents) != 1 || qRes.Documents[0]["id"] != "doc-1" {
+		t.Fatalf("unexpected query result via _rid: %+v", qRes.Documents)
+	}
+}
+
+func TestCosmosPKRangesETagAndIfNoneMatch304(t *testing.T) {
+	p, h, _ := newTestPipeline(t, codec.SchemaModeBilingualNative, OverflowAutoChunk)
+
+	db := h.Catalog().EnsureDatabase("pkr_db")
+	coll := h.Catalog().EnsureContainer("pkr_db", ContainerSchema{
+		ID: "items",
+		PartitionKey: PartitionKeyDef{
+			Paths:   []string{"/pk"},
+			Kind:    "Hash",
+			Version: 2,
+		},
+	})
+
+	pkPath := "/dbs/" + db.RID + "/colls/" + coll.RID + "/pkranges"
+
+	// 1. Initial A-IM: Incremental Feed request returns 200 OK with ETag header, _etag and lsn on range.
+	r1 := doReq(p, http.MethodGet, pkPath, map[string]string{
+		"A-IM": "Incremental Feed",
+	}, nil)
+	if r1.Code != http.StatusOK {
+		t.Fatalf("initial GET pkranges status=%d body=%s", r1.Code, r1.Body.String())
+	}
+	etag := r1.Header().Get("ETag")
+	if etag == "" || !strings.HasPrefix(etag, `"`) || !strings.HasSuffix(etag, `"`) {
+		t.Fatalf("expected quoted ETag header on pkranges 200 response, got %q", etag)
+	}
+	if cnt := r1.Header().Get("x-ms-item-count"); cnt != "1" {
+		t.Fatalf("expected x-ms-item-count=1, got %q", cnt)
+	}
+	var body1 struct {
+		RID                string           `json:"_rid"`
+		PartitionKeyRanges []map[string]any `json:"PartitionKeyRanges"`
+		Count              int              `json:"_count"`
+	}
+	if err := json.Unmarshal(r1.Body.Bytes(), &body1); err != nil {
+		t.Fatalf("unmarshal pkranges: %v", err)
+	}
+	if body1.RID != coll.RID || body1.Count != 1 || len(body1.PartitionKeyRanges) != 1 {
+		t.Fatalf("unexpected pkranges body: %+v", body1)
+	}
+	if rngETag, _ := body1.PartitionKeyRanges[0]["_etag"].(string); rngETag != etag {
+		t.Fatalf("range _etag=%q, want header ETag %q", rngETag, etag)
+	}
+	if lsnVal, ok := body1.PartitionKeyRanges[0]["lsn"].(float64); !ok || lsnVal < 1 {
+		t.Fatalf("expected positive lsn on PartitionKeyRanges[0], got %#v", body1.PartitionKeyRanges[0]["lsn"])
+	}
+
+	// 2. Subsequent A-IM: Incremental Feed with matching If-None-Match returns 304 Not Modified, ETag, x-ms-item-count=0, empty body.
+	unquoted := strings.Trim(etag, `"`)
+	for _, inm := range []string{etag, unquoted, "W/" + etag, `"other-tag", ` + etag} {
+		r304 := doReq(p, http.MethodGet, pkPath, map[string]string{
+			"A-IM":          "Incremental Feed",
+			"If-None-Match": inm,
+		}, nil)
+		if r304.Code != http.StatusNotModified {
+			t.Fatalf("If-None-Match=%q expected 304, got %d body=%s", inm, r304.Code, r304.Body.String())
+		}
+		if r304.Header().Get("ETag") != etag {
+			t.Fatalf("304 ETag=%q, want %q", r304.Header().Get("ETag"), etag)
+		}
+		if r304.Header().Get("x-ms-item-count") != "0" {
+			t.Fatalf("304 x-ms-item-count=%q, want 0", r304.Header().Get("x-ms-item-count"))
+		}
+		if r304.Body.Len() != 0 {
+			t.Fatalf("304 response must have empty body, got %q", r304.Body.String())
+		}
+	}
+
+	// 3. Stale/non-matching or wildcard If-None-Match returns 200 OK with full ranges.
+	for _, inm := range []string{`"stale-etag"`, `*`} {
+		r200 := doReq(p, http.MethodGet, pkPath, map[string]string{
+			"A-IM":          "Incremental Feed",
+			"If-None-Match": inm,
+		}, nil)
+		if r200.Code != http.StatusOK {
+			t.Fatalf("If-None-Match=%q expected 200, got %d body=%s", inm, r200.Code, r200.Body.String())
+		}
+		if r200.Header().Get("ETag") != etag || r200.Header().Get("x-ms-item-count") != "1" {
+			t.Fatalf("expected ETag=%q x-ms-item-count=1, got etag=%q count=%q", etag, r200.Header().Get("ETag"), r200.Header().Get("x-ms-item-count"))
+		}
+	}
+
+	// 4. Multi-range container also returns matching ETag and 304 on If-None-Match.
+	multi := h.Catalog().EnsureContainer("pkr_db", ContainerSchema{
+		ID: "multi",
+		PartitionKey: PartitionKeyDef{
+			Paths:   []string{"/pk"},
+			Kind:    "Hash",
+			Version: 2,
+		},
+		ChangeFeedVirtualRanges: 4,
+	})
+	multiPath := "/dbs/" + db.RID + "/colls/" + multi.RID + "/pkranges"
+	rMulti := doReq(p, http.MethodGet, multiPath, map[string]string{"A-IM": "Incremental Feed"}, nil)
+	if rMulti.Code != http.StatusOK || rMulti.Header().Get("x-ms-item-count") != "4" {
+		t.Fatalf("multi-range pkranges status=%d count=%q", rMulti.Code, rMulti.Header().Get("x-ms-item-count"))
+	}
+	multiETag := rMulti.Header().Get("ETag")
+	rMulti304 := doReq(p, http.MethodGet, multiPath, map[string]string{
+		"A-IM":          "Incremental Feed",
+		"If-None-Match": multiETag,
+	}, nil)
+	if rMulti304.Code != http.StatusNotModified || rMulti304.Body.Len() != 0 {
+		t.Fatalf("multi-range 304 status=%d len=%d", rMulti304.Code, rMulti304.Body.Len())
+	}
+}

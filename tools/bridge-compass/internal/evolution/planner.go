@@ -27,11 +27,31 @@ type PlanStep struct {
 	Stage3Topology        string `json:"stage3Topology"`
 }
 
-// Plan represents the full Stage 1 -> Stage 2 -> Stage 3 migration checklist.
+// Category0Graduation captures Category 0 native GCP graduation guidance for a bridge.
+type Category0Graduation struct {
+	BridgeID        string `json:"bridgeId"`
+	BridgeSlug      string `json:"bridgeSlug"`
+	LifecycleStatus string `json:"lifecycleStatus"`
+	TargetService   string `json:"targetService"`
+	MinSDKVersion   string `json:"minSdkVersion,omitempty"`
+	GuidePath       string `json:"guidePath"`
+	Stage3Topology  string `json:"stage3Topology"`
+	SupportSLA      string `json:"supportSla"`
+}
+
+// Options configures evolution Plan construction.
+type Options struct {
+	TargetStage string
+	ToCategory0 bool
+}
+
+// Plan represents the full Stage 1 -> Stage 3 (optional Stage 2) migration checklist.
 type Plan struct {
-	TargetPath  string     `json:"targetPath"`
-	TargetStage string     `json:"targetStage"`
-	Steps       []PlanStep `json:"steps"`
+	TargetPath           string                `json:"targetPath"`
+	TargetStage          string                `json:"targetStage"`
+	ToCategory0          bool                  `json:"toCategory0,omitempty"`
+	Category0Graduations []Category0Graduation `json:"category0Graduations,omitempty"`
+	Steps                []PlanStep            `json:"steps"`
 }
 
 // ValidateTargetStage verifies that targetStage is one of 1, 2, 3, or all.
@@ -46,7 +66,12 @@ func ValidateTargetStage(targetStage string) error {
 
 // Build constructs a deterministic evolution Plan from scan findings and manifests.
 func Build(res *scanner.ScanResult, ms []manifests.Manifest, targetStage string) *Plan {
-	targetStage = strings.ToLower(strings.TrimSpace(targetStage))
+	return BuildWithOptions(res, ms, Options{TargetStage: targetStage})
+}
+
+// BuildWithOptions constructs a deterministic evolution Plan with optional Category 0 graduation guidance.
+func BuildWithOptions(res *scanner.ScanResult, ms []manifests.Manifest, opts Options) *Plan {
+	targetStage := strings.ToLower(strings.TrimSpace(opts.TargetStage))
 	if targetStage == "" {
 		targetStage = "all"
 	}
@@ -56,12 +81,14 @@ func Build(res *scanner.ScanResult, ms []manifests.Manifest, targetStage string)
 	}
 
 	steps := make([]PlanStep, 0, len(res.Findings))
+	seenGraduations := make(map[string]Category0Graduation)
 	for _, f := range res.Findings {
 		if f.BridgeID == "native-gcp" {
 			continue
 		}
-		wrapperPkg := wrapperPackageFor(f.Language, f.BridgeSlug, byID[f.BridgeID])
-		escapeType := nativeEscapeFor(f.Language, byID[f.BridgeID])
+		m := byID[f.BridgeID]
+		wrapperPkg := wrapperPackageFor(f.Language, f.BridgeSlug, m)
+		escapeType := nativeEscapeFor(f.Language, m)
 		steps = append(steps, PlanStep{
 			File:                  f.File,
 			Line:                  f.Line,
@@ -76,6 +103,12 @@ func Build(res *scanner.ScanResult, ms []manifests.Manifest, targetStage string)
 			NativeEscapeHatchType: escapeType,
 			Stage3Topology:        "resources_only",
 		})
+
+		if opts.ToCategory0 || m.LifecycleStatus == "maintenance_category0_available" {
+			if _, ok := seenGraduations[f.BridgeSlug]; !ok {
+				seenGraduations[f.BridgeSlug] = buildCategory0Graduation(f.BridgeID, f.BridgeSlug, m)
+			}
+		}
 	}
 
 	sort.Slice(steps, func(i, j int) bool {
@@ -88,10 +121,49 @@ func Build(res *scanner.ScanResult, ms []manifests.Manifest, targetStage string)
 		return steps[i].Symbol < steps[j].Symbol
 	})
 
+	graduations := make([]Category0Graduation, 0, len(seenGraduations))
+	for _, g := range seenGraduations {
+		graduations = append(graduations, g)
+	}
+	sort.Slice(graduations, func(i, j int) bool {
+		return graduations[i].BridgeSlug < graduations[j].BridgeSlug
+	})
+
 	return &Plan{
-		TargetPath:  res.TargetPath,
-		TargetStage: targetStage,
-		Steps:       steps,
+		TargetPath:           res.TargetPath,
+		TargetStage:          targetStage,
+		ToCategory0:          opts.ToCategory0,
+		Category0Graduations: graduations,
+		Steps:                steps,
+	}
+}
+
+func buildCategory0Graduation(bridgeID, bridgeSlug string, m manifests.Manifest) Category0Graduation {
+	lifecycle := strings.TrimSpace(m.LifecycleStatus)
+	if lifecycle == "" {
+		lifecycle = "active"
+	}
+	targetService := "Native Google Cloud SDK (Stage 1 -> Stage 3 cutover)"
+	minSDK := ""
+	guidePath := "docs/playbooks/stage1-to-stage3-evolution.md"
+	if m.Category0Target != nil {
+		if strings.TrimSpace(m.Category0Target.TargetService) != "" {
+			targetService = m.Category0Target.TargetService
+		}
+		minSDK = strings.TrimSpace(m.Category0Target.MinSDKVersion)
+		if strings.TrimSpace(m.Category0Target.GuidePath) != "" {
+			guidePath = m.Category0Target.GuidePath
+		}
+	}
+	return Category0Graduation{
+		BridgeID:        bridgeID,
+		BridgeSlug:      bridgeSlug,
+		LifecycleStatus: lifecycle,
+		TargetService:   targetService,
+		MinSDKVersion:   minSDK,
+		GuidePath:       guidePath,
+		Stage3Topology:  "resources_only",
+		SupportSLA:      "12 months (or 2 minor release cycles) security and bug-fix support",
 	}
 }
 
@@ -116,8 +188,28 @@ func renderMarkdown(plan *Plan) []byte {
 	buf.WriteString("# `bridge-compass` Stage 1 -> Stage 2 -> Stage 3 Evolution Plan\n\n")
 	fmt.Fprintf(&buf, "- **Target**: `%s`\n", plan.TargetPath)
 	fmt.Fprintf(&buf, "- **Target Stage**: `%s`\n", plan.TargetStage)
+	buf.WriteString("- **Recommended Default Path**: `Stage 1 -> Stage 3` (`deployment_topology = \"resources_only\"`, with Stage 2 optional for high-call-density Tier-A or `tools/sdkgen` Tier-B envelopes)\n")
 	buf.WriteString("- **Stage 1 Topology**: `deployment_topology = \"sidecar_spec\"` (`SCHEMA_MODE=BILINGUAL_NATIVE`, `AUTH_MODE=FEDERATED_PRINCIPAL`)\n")
 	buf.WriteString("- **Stage 3 Retirement Topology**: `deployment_topology = \"resources_only\"` (retires Stage 1 sidecar compute with zero data migration)\n\n")
+
+	if plan.ToCategory0 || len(plan.Category0Graduations) > 0 {
+		buf.WriteString("## Category 0 Native GCP Graduation Checklist\n\n")
+		if len(plan.Category0Graduations) == 0 {
+			buf.WriteString("- No bridged services detected; cut over directly to native Google Cloud SDKs (`deployment_topology = \"resources_only\"`).\n\n")
+		} else {
+			buf.WriteString("| Bridge | Lifecycle | Native Category 0 Target | Min SDK | Guide | Retirement Topology | Support SLA |\n")
+			buf.WriteString("|---|---|---|---|---|---|---|\n")
+			for _, g := range plan.Category0Graduations {
+				minVer := g.MinSDKVersion
+				if minVer == "" {
+					minVer = "latest"
+				}
+				fmt.Fprintf(&buf, "| `%s` | `%s` | %s | `%s` | `%s` | `%s` | %s |\n",
+					g.BridgeSlug, g.LifecycleStatus, g.TargetService, minVer, g.GuidePath, g.Stage3Topology, g.SupportSLA)
+			}
+			buf.WriteString("\n")
+		}
+	}
 
 	if len(plan.Steps) == 0 {
 		buf.WriteString("_No Stage 1 -> Stage 2 -> Stage 3 call-site steps required._\n")

@@ -76,6 +76,30 @@
       "minLength": 2,
       "description": "Canonical name(s) of the source cloud service(s)."
     },
+    "lifecycleStatus": {
+      "type": "string",
+      "enum": ["active", "maintenance_category0_available", "deprecated"],
+      "description": "Lifecycle posture governing Category 0 native GCP graduation recommendations."
+    },
+    "category0Target": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 3
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["targetService", "guidePath"],
+          "properties": {
+            "targetService": { "type": "string", "minLength": 2 },
+            "minSdkVersion": { "type": "string", "minLength": 1 },
+            "guidePath": { "type": "string", "minLength": 2 }
+          }
+        }
+      ],
+      "description": "Native GCP Category 0 target service and migration guide metadata when lifecycleStatus is maintenance_category0_available."
+    },
     "authModes": {
       "type": "object",
       "additionalProperties": false,
@@ -229,6 +253,16 @@
         "$ref": "#/$defs/scalingAlert"
       },
       "description": "GCP quota ceilings, payload limits, throughput hotspots, and cost-optimization advisories."
+    },
+    "upstreamClassifications": {
+      "type": "object",
+      "description": "Explicit classification map of all upstream API operations in conformance/vectors/upstream-spec-lock.json owned by this bridge.",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "$ref": "#/$defs/upstreamClassificationEntry"
+        }
+      }
     }
   },
   "$defs": {
@@ -367,10 +401,30 @@
         },
         "status": {
           "type": "string",
-          "enum": ["supported", "discovery_only", "dev_only", "unsupported"]
+          "enum": ["supported", "discovery_only", "ddl_guarded", "dev_only", "unsupported"]
         },
         "gcpMapping": { "type": "string" },
-        "notes": { "type": "string" }
+        "notes": { "type": "string" },
+        "remediation": { "type": "string", "minLength": 5 },
+        "upstreamOperations": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 2 }
+        }
+      }
+    },
+    "upstreamClassificationEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status"],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["supported", "discovery_only", "ddl_guarded", "dev_only", "unsupported"]
+        },
+        "manifestOperation": { "type": "string", "minLength": 2 },
+        "remediation": { "type": "string", "minLength": 5 }
       }
     },
     "knownLimitation": {

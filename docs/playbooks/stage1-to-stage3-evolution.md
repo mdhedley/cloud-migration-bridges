@@ -1,8 +1,8 @@
-# Stage 1 &rarr; Stage 2 &rarr; Stage 3 Evolution Walkthrough
+# Stage 1 &rarr; Stage 3 Evolution Walkthrough (`resources_only` Default, Optional Stage 2)
 
-This guide details the zero-ETL progression from **Stage 1** (drop-in Go wire sidecar), through **Stage 2** (in-process 5-language wrapper SDKs with `.native` escape hatches and `with_audit_actor`), to **Stage 3** (pure Google Cloud SDKs with `deployment_topology = "resources_only"` sidecar retirement).
+This guide details the zero-ETL progression from **Stage 1** (drop-in Go wire sidecar) directly to **Stage 3** (pure Google Cloud SDKs with `deployment_topology = "resources_only"` sidecar retirement) as the **default recommended migration path**, with **Stage 2** (in-process 5-language wrapper SDKs with `.native` escape hatches and `with_audit_actor`) available as an optional accelerator for high-call-density stateful workloads.
 
-For architectural background, see [Three-Stage Evolution Model](../architecture/02-three-stage-evolution-model.md) and [`bridge-compass` Architecture](../architecture/05-bridge-compass-and-conformance.md).
+For architectural background, see [Three-Stage Evolution Model](../architecture/02-three-stage-evolution-model.md), [`bridge-compass` Architecture](../architecture/05-bridge-compass-and-conformance.md), and the [Tier-B Stage 2 Conformance Matrix](../../sdks/TIER_B_CONFORMANCE_MATRIX.md).
 
 ---
 
@@ -18,15 +18,16 @@ bridge-compass scan ./my-service --format json --output readiness-report.json
 # 2. Generate starter composable Terraform targeting Stage 1 localhost sidecar
 bridge-compass init-terraform ./my-service --out-dir ./infra/gcp-bridges --topology sidecar_spec
 
-# 3. Generate a Stage 1 -> Stage 2 -> Stage 3 evolution plan
-bridge-compass plan-evolution ./my-service --target-stage all --format markdown --output evolution-plan.md
+# 3. Generate a Stage 1 -> Stage 3 evolution plan (or Category 0 native GCP graduation checklist)
+bridge-compass plan-evolution ./my-service --target-stage 3 --format markdown --output evolution-plan.md
+bridge-compass plan-evolution ./my-service --to-category0 --format markdown --output category0-plan.md
 ```
 
 `bridge-compass scan` classifies each detected SDK call into four verdicts:
-- `PASS_NATIVE_GCP`: Native or direct GCP equivalent with no behavioral blockers.
-- `PASS_STAGE1`: Fully supported via Stage 1 Go sidecar and Stage 2 wrapper.
-- `WARN_CONFIG_OR_SCALE`: Supported with explicit scaling/config considerations (for example, Pub/Sub ordering throughput, GCS 32-ary `Compose`, or `cpu_idle = false`).
-- `BLOCKER_UNSUPPORTED`: Requires redesign or explicit Stage 2/Stage 3 refactoring prior to cutover.
+- `PASS_NATIVE_GCP`: Native or Category 0 GCP endpoint (`lifecycleStatus: "maintenance_category0_available"`, steered via `category0Target`) with no bridge sidecar needed for greenfield cutovers.
+- `PASS_STAGE1`: Fully supported via Stage 1 Go sidecar and optional Stage 2 wrapper.
+- `WARN_CONFIG_OR_SCALE`: Supported with explicit scaling/config considerations (for example, Pub/Sub ordering throughput, GCS 32-ary `Compose`, `ddl_guarded` DDL operations, or `cpu_idle = false`).
+- `BLOCKER_UNSUPPORTED`: Requires redesign or explicit Stage 3 refactoring prior to cutover (surfaced with manifest `remediation` guidance).
 
 ---
 
@@ -40,9 +41,9 @@ Because `SCHEMA_MODE=BILINGUAL_NATIVE` is the default, every Stage 1 write lands
 
 ---
 
-## Stage 2: Retire the Sidecar with 5-Language Wrapper SDKs
+## Stage 2 (Optional Accelerator): Retire the Sidecar with 5-Language Wrapper SDKs
 
-Stage 2 replaces the localhost Go sidecar hop with in-process gRPC wrappers across all 5 languages while preserving source-cloud idioms, `with_audit_actor` principal attribution, and typed `.native` escape hatches:
+For stateless, event-driven, and low-call-density workloads (including Tier-B services `05`–`08`, `12`, and Tier-2), **skip directly from Stage 1 (`sidecar_spec`) to Stage 3 (`resources_only`)**. For high-call-density stateful data planes (`01`–`04`, `09`–`11` **Tier-A** packages + `sdks/*/core`) or teams needing typed `stage2_sdk_config` binding (**Tier-B** thin envelopes generated deterministically by `tools/sdkgen`), Stage 2 replaces the localhost Go sidecar hop with in-process gRPC wrappers across all 5 languages while preserving source-cloud idioms, `with_audit_actor` principal attribution, and typed `.native` escape hatches:
 
 | Language | Package / Module Pattern | Escape Hatch | Scoped Principal Attribution |
 |---|---|---|---|

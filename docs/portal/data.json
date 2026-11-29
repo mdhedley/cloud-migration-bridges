@@ -16,6 +16,7 @@
     "statusCounts": {
       "supported": 125,
       "discovery_only": 18,
+      "ddl_guarded": 0,
       "dev_only": 16,
       "unsupported": 10
     },
@@ -200,6 +201,7 @@
       "bridgeId": "aws-dynamodb",
       "displayName": "Amazon DynamoDB & DynamoDB Streams to Google Cloud Bridge",
       "manifestVersion": "1.0.0",
+      "lifecycleStatus": "active",
       "tier": "tier-1",
       "sourceCloud": "aws",
       "sourceService": "Amazon DynamoDB & DynamoDB Streams",
@@ -219,6 +221,7 @@
       "statusCounts": {
         "supported": 12,
         "discovery_only": 2,
+        "ddl_guarded": 0,
         "dev_only": 2,
         "unsupported": 2
       },
@@ -554,14 +557,16 @@
           "subService": "DynamoDB",
           "plane": "control_write",
           "status": "unsupported",
-          "gcpMapping": "Multi-region replication (nam5 / eur3 Firestore or multi-region Spanner) is configured declaratively in Terraform."
+          "gcpMapping": "Multi-region replication (nam5 / eur3 Firestore or multi-region Spanner) is configured declaratively in Terraform.",
+          "remediation": "Use Terraform //terraform/modules/aws-dynamodb with Spanner multi-region config or Firestore Enterprise cross-region replication."
         },
         {
           "operation": "ExportTableToPointInTime",
           "subService": "DynamoDB",
           "plane": "control_write",
           "status": "unsupported",
-          "gcpMapping": "Use native Firestore PITR / Managed Export to GCS or BigQuery Firestore Export extension."
+          "gcpMapping": "Use native Firestore PITR / Managed Export to GCS or BigQuery Firestore Export extension.",
+          "remediation": "Use native GCP Firestore/Spanner export to Cloud Storage via Terraform or gcloud CLI."
         }
       ],
       "knownLimitations": [
@@ -621,6 +626,7 @@
       "bridgeId": "aws-eventbridge-kinesis",
       "displayName": "Amazon EventBridge & Kinesis Data Streams to Eventarc & Cloud Pub/Sub Bridge",
       "manifestVersion": "1.0.0",
+      "lifecycleStatus": "active",
       "tier": "tier-1",
       "sourceCloud": "aws",
       "sourceService": "Amazon EventBridge & Amazon Kinesis Data Streams",
@@ -644,6 +650,7 @@
       "statusCounts": {
         "supported": 7,
         "discovery_only": 3,
+        "ddl_guarded": 0,
         "dev_only": 2,
         "unsupported": 1
       },
@@ -948,7 +955,8 @@
           "subService": "Kinesis",
           "plane": "control_write",
           "status": "unsupported",
-          "gcpMapping": "Cloud Pub/Sub auto-scales shard capacity transparently without manual resharding."
+          "gcpMapping": "Cloud Pub/Sub auto-scales shard capacity transparently without manual resharding.",
+          "remediation": "Remove manual shard resharding calls; Google Cloud Pub/Sub automatically scales throughput without shard management."
         }
       ],
       "knownLimitations": [
@@ -992,6 +1000,7 @@
       "bridgeId": "aws-sqs-sns",
       "displayName": "Amazon SQS & Amazon SNS to Google Cloud Pub/Sub & Cloud Tasks Bridge",
       "manifestVersion": "1.0.0",
+      "lifecycleStatus": "active",
       "tier": "tier-1",
       "sourceCloud": "aws",
       "sourceService": "Amazon SQS & Amazon SNS",
@@ -1011,6 +1020,7 @@
       "statusCounts": {
         "supported": 9,
         "discovery_only": 3,
+        "ddl_guarded": 0,
         "dev_only": 2,
         "unsupported": 1
       },
@@ -1314,7 +1324,12 @@
           "subService": "SNS",
           "plane": "data",
           "status": "unsupported",
-          "gcpMapping": "Direct PhoneNumber SMS or PlatformApplicationArn APNS/FCM delivery is out of scope; use Firebase Cloud Messaging (FCM) or Twilio/Bird."
+          "gcpMapping": "Direct PhoneNumber SMS or PlatformApplicationArn APNS/FCM delivery is out of scope; use Firebase Cloud Messaging (FCM) or Twilio/Bird.",
+          "remediation": "Integrate Firebase Cloud Messaging (FCM) or a dedicated SMS provider directly in Stage 3 instead of SNS SMS/APNS push.",
+          "upstreamOperations": [
+            "aws:sns:CreatePlatformEndpoint",
+            "aws:sns:SetSMSAttributes"
+          ]
         }
       ],
       "knownLimitations": [
@@ -1366,6 +1381,7 @@
       "bridgeId": "azure-cosmos-nosql",
       "displayName": "Azure Cosmos DB for NoSQL (SQL API) & Azure Table API to Google Cloud Bridge",
       "manifestVersion": "1.0.0",
+      "lifecycleStatus": "active",
       "tier": "tier-1",
       "sourceCloud": "azure",
       "sourceService": "Azure Cosmos DB for NoSQL & Azure Table API",
@@ -1385,6 +1401,7 @@
       "statusCounts": {
         "supported": 15,
         "discovery_only": 3,
+        "ddl_guarded": 0,
         "dev_only": 3,
         "unsupported": 1
       },
@@ -1700,56 +1717,81 @@
           "subService": "CosmosNoSQL",
           "plane": "data",
           "status": "unsupported",
-          "gcpMapping": "Server-side JavaScript V8 stored procedures, triggers, and UDFs are unsupported; refactor to client-side TransactionalBatch or Stage 2 RunTransaction."
+          "gcpMapping": "Server-side JavaScript V8 stored procedures, triggers, and UDFs are unsupported; refactor to client-side TransactionalBatch or Stage 2 RunTransaction.",
+          "remediation": "Refactor server-side JavaScript stored procedures to client-side TransactionalBatch or Stage 2/3 Firestore/Spanner transactions."
         },
         {
           "operation": "GetEntity",
           "subService": "AzureTableAPI",
           "plane": "data",
           "status": "supported",
-          "gcpMapping": "Firestore GetDocument / Bigtable ReadRow keyed by encoded (PartitionKey, RowKey) returning OData JSON entity with ETag and odata.type annotations."
+          "gcpMapping": "Firestore GetDocument / Bigtable ReadRow keyed by encoded (PartitionKey, RowKey) returning OData JSON entity with ETag and odata.type annotations.",
+          "upstreamOperations": [
+            "azure:cosmos-table:Table_QueryEntityWithPartitionAndRowKey"
+          ]
         },
         {
           "operation": "InsertEntity",
           "subService": "AzureTableAPI",
           "plane": "data",
           "status": "supported",
-          "gcpMapping": "Firestore CreateDocument (currentDocument.exists = false -> 409 EntityAlreadyExists) storing PartitionKey, RowKey, Timestamp, and typed OData properties."
+          "gcpMapping": "Firestore CreateDocument (currentDocument.exists = false -> 409 EntityAlreadyExists) storing PartitionKey, RowKey, Timestamp, and typed OData properties.",
+          "upstreamOperations": [
+            "azure:cosmos-table:Table_InsertEntity"
+          ]
         },
         {
           "operation": "UpdateOrMergeEntity",
           "subService": "AzureTableAPI",
           "plane": "data",
           "status": "supported",
-          "gcpMapping": "Firestore UpdateDocument (PUT replace or MERGE/PATCH field mask) honoring If-Match ETag optimistic concurrency (412 Precondition Failed)."
+          "gcpMapping": "Firestore UpdateDocument (PUT replace or MERGE/PATCH field mask) honoring If-Match ETag optimistic concurrency (412 Precondition Failed).",
+          "upstreamOperations": [
+            "azure:cosmos-table:Table_UpdateEntity",
+            "azure:cosmos-table:Table_MergeEntity"
+          ]
         },
         {
           "operation": "DeleteEntity",
           "subService": "AzureTableAPI",
           "plane": "data",
           "status": "supported",
-          "gcpMapping": "Firestore DeleteDocument / Bigtable DeleteFromRow honoring If-Match ETag precondition."
+          "gcpMapping": "Firestore DeleteDocument / Bigtable DeleteFromRow honoring If-Match ETag precondition.",
+          "upstreamOperations": [
+            "azure:cosmos-table:Table_DeleteEntity"
+          ]
         },
         {
           "operation": "QueryEntities",
           "subService": "AzureTableAPI",
           "plane": "data",
           "status": "supported",
-          "gcpMapping": "OData v3 $filter / $select / $top parser compiled to Firestore RunQuery or Bigtable row-key prefix range scans with x-ms-continuation-NextPartitionKey / NextRowKey headers."
+          "gcpMapping": "OData v3 $filter / $select / $top parser compiled to Firestore RunQuery or Bigtable row-key prefix range scans with x-ms-continuation-NextPartitionKey / NextRowKey headers.",
+          "upstreamOperations": [
+            "azure:cosmos-table:Table_QueryEntities"
+          ]
         },
         {
           "operation": "SubmitTransactionBatch",
           "subService": "AzureTableAPI",
           "plane": "data",
           "status": "supported",
-          "gcpMapping": "Multipart/mixed changeset ($batch) executed atomically inside a single-PartitionKey Firestore RunTransaction (up to 100 entity operations)."
+          "gcpMapping": "Multipart/mixed changeset ($batch) executed atomically inside a single-PartitionKey Firestore RunTransaction (up to 100 entity operations).",
+          "upstreamOperations": [
+            "azure:cosmos-table:Table_InsertEntity",
+            "azure:cosmos-table:Table_UpdateEntity",
+            "azure:cosmos-table:Table_DeleteEntity"
+          ]
         },
         {
           "operation": "CreateTable",
           "subService": "AzureTableAPI",
           "plane": "control_write",
           "status": "dev_only",
-          "gcpMapping": "Registers table metadata in _bridge_tables when AUTO_PROVISION_DEV=true; provisioned via Terraform in prod."
+          "gcpMapping": "Registers table metadata in _bridge_tables when AUTO_PROVISION_DEV=true; provisioned via Terraform in prod.",
+          "upstreamOperations": [
+            "azure:cosmos-table:Table_Create"
+          ]
         }
       ],
       "knownLimitations": [
@@ -1801,6 +1843,7 @@
       "bridgeId": "azure-eventgrid-eventhubs",
       "displayName": "Azure Event Grid & Azure Event Hubs to Eventarc, Pub/Sub & Managed Kafka Bridge",
       "manifestVersion": "1.0.0",
+      "lifecycleStatus": "active",
       "tier": "tier-1",
       "sourceCloud": "azure",
       "sourceService": "Azure Event Grid & Azure Event Hubs",
@@ -1825,6 +1868,7 @@
       "statusCounts": {
         "supported": 11,
         "discovery_only": 2,
+        "ddl_guarded": 0,
         "dev_only": 1,
         "unsupported": 1
       },
@@ -2053,21 +2097,30 @@
           "subService": "EventGrid",
           "plane": "data",
           "status": "supported",
-          "gcpMapping": "Native 1:1 CloudEvents v1.0 pass-through to Eventarc Advanced PublishEvents / Pub/Sub topic."
+          "gcpMapping": "Native 1:1 CloudEvents v1.0 pass-through to Eventarc Advanced PublishEvents / Pub/Sub topic.",
+          "upstreamOperations": [
+            "azure:eventgrid:PublishCloudEventEvents"
+          ]
         },
         {
           "operation": "SendEventsEventGridSchema",
           "subService": "EventGrid",
           "plane": "data",
           "status": "supported",
-          "gcpMapping": "Normalizes EventGridEvent (id, eventType -> type, subject, topic -> source, eventTime -> time, data) into CloudEvents v1.0 in BILINGUAL_NATIVE."
+          "gcpMapping": "Normalizes EventGridEvent (id, eventType -> type, subject, topic -> source, eventTime -> time, data) into CloudEvents v1.0 in BILINGUAL_NATIVE.",
+          "upstreamOperations": [
+            "azure:eventgrid:PublishEventGridEvents"
+          ]
         },
         {
           "operation": "PublishNamespaceEvents",
           "subService": "EventGridNamespaces",
           "plane": "data",
           "status": "supported",
-          "gcpMapping": "Event Grid Namespaces POST /topics/{topic}:publish forwarding CloudEvents v1.0 batches to Eventarc / Pub/Sub namespace topic."
+          "gcpMapping": "Event Grid Namespaces POST /topics/{topic}:publish forwarding CloudEvents v1.0 batches to Eventarc / Pub/Sub namespace topic.",
+          "upstreamOperations": [
+            "azure:eventgrid-namespaces:PublishCloudEvent"
+          ]
         },
         {
           "operation": "ReceiveCloudEvents",
@@ -2144,14 +2197,18 @@
           "subService": "EventGrid",
           "plane": "control_write",
           "status": "dev_only",
-          "gcpMapping": "Provisioned declaratively as google_eventarc_trigger / google_eventarc_enrollment in Terraform."
+          "gcpMapping": "Provisioned declaratively as google_eventarc_trigger / google_eventarc_enrollment in Terraform.",
+          "upstreamOperations": [
+            "protocol:azure-eventgrid-arm-subscription"
+          ]
         },
         {
           "operation": "EventHubsCaptureAvroParquet",
           "subService": "EventHubs",
           "plane": "control_write",
           "status": "unsupported",
-          "gcpMapping": "Replace Event Hubs Capture DDL with native Pub/Sub Cloud Storage Subscriptions (writes Avro/Text batches directly to GCS with zero compute!)."
+          "gcpMapping": "Replace Event Hubs Capture DDL with native Pub/Sub Cloud Storage Subscriptions (writes Avro/Text batches directly to GCS with zero compute!).",
+          "remediation": "Use Cloud Pub/Sub Cloud Storage Subscriptions or Dataflow Pub/Sub-to-GCS templates for Avro/Parquet archival."
         }
       ],
       "knownLimitations": [
@@ -2195,6 +2252,7 @@
       "bridgeId": "azure-servicebus-queues",
       "displayName": "Azure Service Bus & Azure Queue Storage to Google Cloud Pub/Sub Bridge",
       "manifestVersion": "1.0.0",
+      "lifecycleStatus": "active",
       "tier": "tier-1",
       "sourceCloud": "azure",
       "sourceService": "Azure Service Bus (Queues & Topics) & Azure Queue Storage",
@@ -2215,6 +2273,7 @@
       "statusCounts": {
         "supported": 11,
         "discovery_only": 1,
+        "ddl_guarded": 0,
         "dev_only": 1,
         "unsupported": 1
       },
@@ -2488,35 +2547,49 @@
           "subService": "QueueStorage",
           "plane": "data",
           "status": "supported",
-          "gcpMapping": "Pub/Sub Publish (auto-unwrapping legacy Base64 queue message encoding in BILINGUAL_NATIVE or preserving in STRICT_ENVELOPE)."
+          "gcpMapping": "Pub/Sub Publish (auto-unwrapping legacy Base64 queue message encoding in BILINGUAL_NATIVE or preserving in STRICT_ENVELOPE).",
+          "upstreamOperations": [
+            "azure:storage-queue:Messages_Enqueue"
+          ]
         },
         {
           "operation": "DequeueMessages",
           "subService": "QueueStorage",
           "plane": "data",
           "status": "supported",
-          "gcpMapping": "Pub/Sub Pull returning MessageId and PopReceipt mapped to ack_id."
+          "gcpMapping": "Pub/Sub Pull returning MessageId and PopReceipt mapped to ack_id.",
+          "upstreamOperations": [
+            "azure:storage-queue:Messages_Dequeue",
+            "azure:storage-queue:MessageId_Delete"
+          ]
         },
         {
           "operation": "GetQueueRuntimeProperties",
           "subService": "ServiceBus",
           "plane": "control_read",
           "status": "discovery_only",
-          "gcpMapping": "Queries Pub/Sub subscription metadata and Cloud Monitoring backlog metrics."
+          "gcpMapping": "Queries Pub/Sub subscription metadata and Cloud Monitoring backlog metrics.",
+          "upstreamOperations": [
+            "azure:servicebus-admin:Entity_Get"
+          ]
         },
         {
           "operation": "CreateQueue",
           "subService": "ServiceBus",
           "plane": "control_write",
           "status": "dev_only",
-          "gcpMapping": "Creates Pub/Sub topic, subscription, and DLQ topic when AUTO_PROVISION_DEV=true."
+          "gcpMapping": "Creates Pub/Sub topic, subscription, and DLQ topic when AUTO_PROVISION_DEV=true.",
+          "upstreamOperations": [
+            "azure:servicebus-admin:Entity_Put"
+          ]
         },
         {
           "operation": "CrossEntityTransaction",
           "subService": "ServiceBus",
           "plane": "data",
           "status": "unsupported",
-          "gcpMapping": "Atomic two-phase commit across incoming Receive queue Ack and multiple outgoing Topic sends is unsupported in Cloud Pub/Sub; use idempotent outbox/consumer deduplication."
+          "gcpMapping": "Atomic two-phase commit across incoming Receive queue Ack and multiple outgoing Topic sends is unsupported in Cloud Pub/Sub; use idempotent outbox/consumer deduplication.",
+          "remediation": "Use an idempotent transactional outbox pattern with Cloud Pub/Sub deduplication instead of cross-entity two-phase commit."
         }
       ],
       "knownLimitations": [
@@ -2560,6 +2633,7 @@
       "bridgeId": "genai-bedrock-aoai",
       "displayName": "AWS Bedrock Runtime & Azure OpenAI to Vertex AI & Model Armor Bridge",
       "manifestVersion": "1.0.0",
+      "lifecycleStatus": "active",
       "tier": "tier-2",
       "sourceCloud": "multi-cloud",
       "sourceService": "AWS Bedrock Runtime & Azure OpenAI Service",
@@ -2580,6 +2654,7 @@
       "statusCounts": {
         "supported": 8,
         "discovery_only": 0,
+        "ddl_guarded": 0,
         "dev_only": 0,
         "unsupported": 1
       },
@@ -2846,7 +2921,8 @@
           "plane": "control_write",
           "status": "unsupported",
           "gcpMapping": "Vertex AI Supervised Tuning Jobs (Stage 3 / Terraform)",
-          "notes": "Offline model fine-tuning jobs are control-plane workflows outside runtime inference bridge scope."
+          "notes": "Offline model fine-tuning jobs are control-plane workflows outside runtime inference bridge scope.",
+          "remediation": "Manage Vertex AI model fine-tuning pipelines via Terraform or Vertex AI Pipelines outside the runtime wire bridge."
         }
       ],
       "knownLimitations": [
@@ -2882,6 +2958,7 @@
       "bridgeId": "identity-cognito-entra",
       "displayName": "AWS Cognito User Pools & Microsoft Entra External ID / B2C to GCP Identity Platform Bridge",
       "manifestVersion": "1.0.0",
+      "lifecycleStatus": "active",
       "tier": "tier-2",
       "sourceCloud": "multi-cloud",
       "sourceService": "AWS Cognito User Pools & Microsoft Entra External ID / Azure AD B2C",
@@ -2902,6 +2979,7 @@
       "statusCounts": {
         "supported": 10,
         "discovery_only": 0,
+        "ddl_guarded": 0,
         "dev_only": 1,
         "unsupported": 0
       },
@@ -3162,7 +3240,10 @@
           "plane": "data",
           "status": "supported",
           "gcpMapping": "OIDC /.well-known/openid-configuration, /jwks.json, /oauth2/token, /oauth2/userInfo & /_blocking/beforeSignIn",
-          "notes": "Serves Cognito and Entra B2C v2.0 discovery metadata, rejects forged Bearer tokens on /oauth2/userInfo with 401, and enforces <=1,000B claims_overflow."
+          "notes": "Serves Cognito and Entra B2C v2.0 discovery metadata, rejects forged Bearer tokens on /oauth2/userInfo with 401, and enforces <=1,000B claims_overflow.",
+          "upstreamOperations": [
+            "protocol:oidc-discovery-v2"
+          ]
         },
         {
           "operation": "CreateUserPool",
@@ -3197,6 +3278,7 @@
       "bridgeId": "secrets-kms-serverless",
       "displayName": "Unified Secrets, Parameter Config, Cryptographic KMS & Serverless Runtime Shims",
       "manifestVersion": "1.0.0",
+      "lifecycleStatus": "active",
       "tier": "tier-1",
       "sourceCloud": "multi-cloud",
       "sourceService": "AWS Secrets Manager, SSM Parameter Store, KMS, Lambda & Azure Key Vault, App Config, Functions",
@@ -3221,6 +3303,7 @@
       "statusCounts": {
         "supported": 11,
         "discovery_only": 1,
+        "ddl_guarded": 0,
         "dev_only": 1,
         "unsupported": 1
       },
@@ -3593,7 +3676,12 @@
           "subService": "KMS",
           "plane": "data",
           "status": "supported",
-          "gcpMapping": "Cloud KMS Encrypt / Decrypt with RFC 8785 canonical JSON EncryptionContext -> additional_authenticated_data (AAD) and CRC32C verification."
+          "gcpMapping": "Cloud KMS Encrypt / Decrypt with RFC 8785 canonical JSON EncryptionContext -> additional_authenticated_data (AAD) and CRC32C verification.",
+          "upstreamOperations": [
+            "aws:kms:Encrypt",
+            "aws:kms:Decrypt",
+            "aws:kms:ReEncrypt"
+          ]
         },
         {
           "operation": "GenerateDataKey",
@@ -3607,56 +3695,99 @@
           "subService": "KMS",
           "plane": "data",
           "status": "supported",
-          "gcpMapping": "Cloud KMS AsymmetricSign / MacSign; asymmetric Verify executes locally in <0.1ms using cached GetPublicKey PEM with zero RPC cost!"
+          "gcpMapping": "Cloud KMS AsymmetricSign / MacSign; asymmetric Verify executes locally in <0.1ms using cached GetPublicKey PEM with zero RPC cost!",
+          "upstreamOperations": [
+            "aws:kms:Sign",
+            "aws:kms:Verify"
+          ]
         },
         {
           "operation": "KeyVaultSecretsKeysCertificates",
           "subService": "AzureKeyVault",
           "plane": "data",
           "status": "supported",
-          "gcpMapping": "Zero-mangling 1:1 Secret Manager secret access + Cloud KMS JWK RSA-OAEP/A256GCM/ES256/PS256 operations + Secret Manager PKCS#12/PEM cert bundles."
+          "gcpMapping": "Zero-mangling 1:1 Secret Manager secret access + Cloud KMS JWK RSA-OAEP/A256GCM/ES256/PS256 operations + Secret Manager PKCS#12/PEM cert bundles.",
+          "upstreamOperations": [
+            "azure:keyvault-secrets:GetSecret",
+            "azure:keyvault-secrets:SetSecret",
+            "azure:keyvault-secrets:DeleteSecret",
+            "azure:keyvault-keys:GetKey",
+            "azure:keyvault-keys:CreateKey",
+            "azure:keyvault-keys:encrypt",
+            "azure:keyvault-keys:decrypt",
+            "azure:keyvault-keys:sign",
+            "azure:keyvault-keys:verify",
+            "azure:keyvault-certificates:GetCertificate",
+            "azure:keyvault-certificates:CreateCertificate"
+          ]
         },
         {
           "operation": "AppConfigGetKvAndFeatureFlags",
           "subService": "AzureAppConfig",
           "plane": "data",
           "status": "supported",
-          "gcpMapping": "Parameter Manager key-value lookup, ETag 304 Not Modified sentinel polling, Key Vault secret ref chaining, and .appconfig.featureflag/* JSON parity."
+          "gcpMapping": "Parameter Manager key-value lookup, ETag 304 Not Modified sentinel polling, Key Vault secret ref chaining, and .appconfig.featureflag/* JSON parity.",
+          "upstreamOperations": [
+            "azure:appconfiguration:GetKeyValue",
+            "azure:appconfiguration:GetKeyValues",
+            "azure:appconfiguration:PutKeyValue",
+            "azure:appconfiguration:DeleteKeyValue",
+            "azure:appconfiguration:CheckKeyValue"
+          ]
         },
         {
           "operation": "LambdaRuntimeApiAndEventTranslators",
           "subService": "AWSLambdaShim",
           "plane": "data",
           "status": "supported",
-          "gcpMapping": "Cloud Run PID-1 Runtime API (2018-06-01) + Extensions API translating HTTP (APIGW v1/v2/ALB), Pub/Sub (SQS/SNS/Kinesis), and Eventarc (S3/EventBridge/DDB Streams)."
+          "gcpMapping": "Cloud Run PID-1 Runtime API (2018-06-01) + Extensions API translating HTTP (APIGW v1/v2/ALB), Pub/Sub (SQS/SNS/Kinesis), and Eventarc (S3/EventBridge/DDB Streams).",
+          "upstreamOperations": [
+            "protocol:aws-lambda-runtime-2018-06-01"
+          ]
         },
         {
           "operation": "AzureFunctionsIsolatedWorkerTriggersAndBindings",
           "subService": "AzureFunctionsShim",
           "plane": "data",
           "status": "supported",
-          "gcpMapping": "Cloud Run FunctionRpc gRPC host translating HTTP, Timer (Cloud Scheduler), Blob (GCS), Queue/ServiceBus (Pub/Sub), and CosmosDB (Firestore) bindings."
+          "gcpMapping": "Cloud Run FunctionRpc gRPC host translating HTTP, Timer (Cloud Scheduler), Blob (GCS), Queue/ServiceBus (Pub/Sub), and CosmosDB (Firestore) bindings.",
+          "upstreamOperations": [
+            "protocol:azure-functions-isolated-worker-grpc"
+          ]
         },
         {
           "operation": "DescribeSecretAndDescribeKey",
           "subService": "SecretsAndKMS",
           "plane": "control_read",
           "status": "discovery_only",
-          "gcpMapping": "Secret Manager GetSecret / Cloud KMS GetCryptoKey metadata projection."
+          "gcpMapping": "Secret Manager GetSecret / Cloud KMS GetCryptoKey metadata projection.",
+          "upstreamOperations": [
+            "aws:secretsmanager:DescribeSecret",
+            "aws:kms:DescribeKey"
+          ]
         },
         {
           "operation": "CreateSecretAndCreateKey",
           "subService": "SecretsAndKMS",
           "plane": "control_write",
           "status": "dev_only",
-          "gcpMapping": "Idempotent resource creation only when AUTO_PROVISION_DEV=true; strictly managed via Terraform in production."
+          "gcpMapping": "Idempotent resource creation only when AUTO_PROVISION_DEV=true; strictly managed via Terraform in production.",
+          "upstreamOperations": [
+            "aws:secretsmanager:CreateSecret",
+            "aws:kms:CreateKey"
+          ]
         },
         {
           "operation": "KmsImportKeyMaterialRuntime",
           "subService": "KMS",
           "plane": "control_write",
           "status": "unsupported",
-          "gcpMapping": "BYOK key material import (GetParametersForImport / ImportKeyMaterial) is an offline security ceremony executed via gcloud kms keys versions import / Terraform."
+          "gcpMapping": "BYOK key material import (GetParametersForImport / ImportKeyMaterial) is an offline security ceremony executed via gcloud kms keys versions import / Terraform.",
+          "remediation": "Import BYOK key material via Terraform google_kms_crypto_key_version or Cloud KMS import jobs API directly.",
+          "upstreamOperations": [
+            "aws:kms:ImportKeyMaterial",
+            "aws:kms:GetParametersForImport"
+          ]
         }
       ],
       "knownLimitations": [
@@ -3716,6 +3847,7 @@
       "bridgeId": "storage-s3-azureblob",
       "displayName": "Unified Object Storage Bridge (Amazon S3 & Azure Blob Storage to Google Cloud Storage)",
       "manifestVersion": "1.0.0",
+      "lifecycleStatus": "active",
       "tier": "tier-1",
       "sourceCloud": "multi-cloud",
       "sourceService": "Amazon S3 & Azure Blob Storage",
@@ -3739,6 +3871,7 @@
       "statusCounts": {
         "supported": 22,
         "discovery_only": 2,
+        "ddl_guarded": 0,
         "dev_only": 2,
         "unsupported": 1
       },
@@ -4072,35 +4205,57 @@
           "subService": "AzureBlob",
           "plane": "data",
           "status": "supported",
-          "gcpMapping": "Streaming GCS WriteObject mapping x-ms-meta-* -> GCS metadata and x-ms-blob-content-type -> Content-Type."
+          "gcpMapping": "Streaming GCS WriteObject mapping x-ms-meta-* -> GCS metadata and x-ms-blob-content-type -> Content-Type.",
+          "upstreamOperations": [
+            "azure:storage-blob:BlockBlob_Upload"
+          ]
         },
         {
           "operation": "DownloadBlob",
           "subService": "AzureBlob",
           "plane": "data",
           "status": "supported",
-          "gcpMapping": "Streaming GCS ReadObject supporting x-ms-range partial reads (206 Partial Content)."
+          "gcpMapping": "Streaming GCS ReadObject supporting x-ms-range partial reads (206 Partial Content).",
+          "upstreamOperations": [
+            "azure:storage-blob:Blob_Download"
+          ]
         },
         {
           "operation": "StageBlockAndCommitBlockList",
           "subService": "AzureBlob",
           "plane": "data",
           "status": "supported",
-          "gcpMapping": "Stages uncommitted blocks under _bridge_blocks/{blob}/{base64BlockId} (or native GCS XML MPU when ordered) and assembles via server-side GCS ComposeObject tree!"
+          "gcpMapping": "Stages uncommitted blocks under _bridge_blocks/{blob}/{base64BlockId} (or native GCS XML MPU when ordered) and assembles via server-side GCS ComposeObject tree!",
+          "upstreamOperations": [
+            "azure:storage-blob:BlockBlob_StageBlock",
+            "azure:storage-blob:BlockBlob_CommitBlockList",
+            "azure:storage-blob:BlockBlob_GetBlockList"
+          ]
         },
         {
           "operation": "ListBlobsHierarchySegment",
           "subService": "AzureBlob",
           "plane": "data",
           "status": "supported",
-          "gcpMapping": "GCS ListObjects with prefix + delimiter returning BlobItem and BlobPrefix XML elements."
+          "gcpMapping": "GCS ListObjects with prefix + delimiter returning BlobItem and BlobPrefix XML elements.",
+          "upstreamOperations": [
+            "azure:storage-blob:Container_ListBlobHierarchySegment",
+            "azure:storage-blob:Container_ListBlobFlatSegment"
+          ]
         },
         {
           "operation": "AcquireBlobLease",
           "subService": "AzureBlob",
           "plane": "data",
           "status": "supported",
-          "gcpMapping": "Atomic optimistic metageneration CAS update stamping custom metadata lock token + expiry on the GCS object."
+          "gcpMapping": "Atomic optimistic metageneration CAS update stamping custom metadata lock token + expiry on the GCS object.",
+          "upstreamOperations": [
+            "azure:storage-blob:Blob_AcquireLease",
+            "azure:storage-blob:Blob_RenewLease",
+            "azure:storage-blob:Blob_ReleaseLease",
+            "azure:storage-blob:Blob_BreakLease",
+            "azure:storage-blob:Blob_ChangeLease"
+          ]
         },
         {
           "operation": "ListBuckets",
@@ -4121,7 +4276,8 @@
           "subService": "S3",
           "plane": "data",
           "status": "unsupported",
-          "gcpMapping": "AWS deprecated S3 Select; query Parquet/CSV/JSON objects directly in place via BigQuery BigLake External Tables."
+          "gcpMapping": "AWS deprecated S3 Select; query Parquet/CSV/JSON objects directly in place via BigQuery BigLake External Tables.",
+          "remediation": "Query Parquet, CSV, and JSON objects in place on Cloud Storage using BigQuery BigLake External Tables."
         },
         {
           "operation": "PageBlobAndAppendBlob",
@@ -4129,7 +4285,15 @@
           "plane": "data",
           "status": "supported",
           "gcpMapping": "AppendBlob supported via COALESCED_COMPOSE (1 Hz coalesced append up to 31 segments on standard GCS buckets) and ZONAL_APPENDABLE (GCS Rapid Storage native BidiWriteObject); PageBlob supported via SPARSE_EXTENTS (512-byte aligned app-level sparse extents).",
-          "notes": "Application-level PageBlob and AppendBlob workloads are supported; VM *.vhd OS/data disks and SQL Server database files are excluded (use Persistent Disk / Hyperdisk instead)."
+          "notes": "Application-level PageBlob and AppendBlob workloads are supported; VM *.vhd OS/data disks and SQL Server database files are excluded (use Persistent Disk / Hyperdisk instead).",
+          "upstreamOperations": [
+            "azure:storage-blob:AppendBlob_Create",
+            "azure:storage-blob:AppendBlob_AppendBlock",
+            "azure:storage-blob:PageBlob_Create",
+            "azure:storage-blob:PageBlob_UploadPages",
+            "azure:storage-blob:PageBlob_GetPageRanges",
+            "azure:storage-blob:PageBlob_ClearPages"
+          ]
         }
       ],
       "knownLimitations": [
@@ -4181,6 +4345,7 @@
       "bridgeId": "workflows-stepfunctions",
       "displayName": "AWS Step Functions & Azure Logic Apps to Google Cloud Workflows Bridge & ASL Transpiler",
       "manifestVersion": "1.0.0",
+      "lifecycleStatus": "active",
       "tier": "tier-2",
       "sourceCloud": "multi-cloud",
       "sourceService": "AWS Step Functions & Azure Logic Apps / Durable Functions",
@@ -4201,6 +4366,7 @@
       "statusCounts": {
         "supported": 9,
         "discovery_only": 1,
+        "ddl_guarded": 0,
         "dev_only": 1,
         "unsupported": 0
       },

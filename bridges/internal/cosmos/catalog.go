@@ -252,6 +252,30 @@ func (c *Catalog) loadEnvJSON(now time.Time) {
 	}
 }
 
+func (c *Catalog) getDatabaseLocked(db string) (DatabaseSchema, bool) {
+	if d, ok := c.databases[db]; ok {
+		return d, true
+	}
+	for _, d := range c.databases {
+		if d.RID != "" && d.RID == db {
+			return d, true
+		}
+	}
+	return DatabaseSchema{}, false
+}
+
+func (c *Catalog) getContainerLocked(dbSchema DatabaseSchema, coll string) (ContainerSchema, bool) {
+	if cs, ok := dbSchema.Containers[coll]; ok {
+		return cs, true
+	}
+	for _, cs := range dbSchema.Containers {
+		if cs.RID != "" && cs.RID == coll {
+			return cs, true
+		}
+	}
+	return ContainerSchema{}, false
+}
+
 // Exists implements cpguard.ExistenceChecker for databases ("db"), containers ("db/coll"),
 // and Azure tables ("table:<name>" or "<name>").
 func (c *Catalog) Exists(_ context.Context, resource string) (bool, error) {
@@ -269,26 +293,25 @@ func (c *Catalog) Exists(_ context.Context, resource string) (bool, error) {
 	}
 	if strings.Contains(res, "/") {
 		db, coll, _ := strings.Cut(res, "/")
-		dbSchema, ok := c.databases[db]
+		dbSchema, ok := c.getDatabaseLocked(db)
 		if !ok {
 			return false, nil
 		}
-		_, cok := dbSchema.Containers[coll]
+		_, cok := c.getContainerLocked(dbSchema, coll)
 		return cok, nil
 	}
-	if _, ok := c.databases[res]; ok {
+	if _, ok := c.getDatabaseLocked(res); ok {
 		return true, nil
 	}
 	_, ok := c.tables[res]
 	return ok, nil
 }
 
-// GetDatabase returns a Cosmos database schema if registered.
+// GetDatabase returns a Cosmos database schema if registered (by id or _rid).
 func (c *Catalog) GetDatabase(db string) (DatabaseSchema, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	d, ok := c.databases[db]
-	return d, ok
+	return c.getDatabaseLocked(db)
 }
 
 // ListDatabases returns all registered Cosmos databases sorted by ID.
@@ -307,7 +330,7 @@ func (c *Catalog) ListDatabases() []DatabaseSchema {
 func (c *Catalog) EnsureDatabase(db string) DatabaseSchema {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if existing, ok := c.databases[db]; ok {
+	if existing, ok := c.getDatabaseLocked(db); ok {
 		return existing
 	}
 	d := DatabaseSchema{
@@ -320,34 +343,34 @@ func (c *Catalog) EnsureDatabase(db string) DatabaseSchema {
 	return d
 }
 
-// DeleteDatabase removes a Cosmos database from the catalog.
+// DeleteDatabase removes a Cosmos database from the catalog (by id or _rid).
 func (c *Catalog) DeleteDatabase(db string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if _, ok := c.databases[db]; !ok {
+	d, ok := c.getDatabaseLocked(db)
+	if !ok {
 		return false
 	}
-	delete(c.databases, db)
+	delete(c.databases, d.ID)
 	return true
 }
 
-// GetContainer returns a Cosmos container schema if both database and container exist.
+// GetContainer returns a Cosmos container schema if both database and container exist (by id or _rid).
 func (c *Catalog) GetContainer(db, coll string) (ContainerSchema, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	d, ok := c.databases[db]
+	d, ok := c.getDatabaseLocked(db)
 	if !ok {
 		return ContainerSchema{}, false
 	}
-	cs, ok := d.Containers[coll]
-	return cs, ok
+	return c.getContainerLocked(d, coll)
 }
 
-// ListContainers returns all containers in db sorted by ID.
+// ListContainers returns all containers in db sorted by ID (resolving db by id or _rid).
 func (c *Catalog) ListContainers(db string) ([]ContainerSchema, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	d, ok := c.databases[db]
+	d, ok := c.getDatabaseLocked(db)
 	if !ok {
 		return nil, false
 	}
@@ -363,7 +386,7 @@ func (c *Catalog) ListContainers(db string) ([]ContainerSchema, bool) {
 func (c *Catalog) EnsureContainer(db string, spec ContainerSchema) ContainerSchema {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	d, ok := c.databases[db]
+	d, ok := c.getDatabaseLocked(db)
 	if !ok {
 		d = DatabaseSchema{
 			ID:         db,
@@ -373,7 +396,7 @@ func (c *Catalog) EnsureContainer(db string, spec ContainerSchema) ContainerSche
 		}
 		c.databases[db] = d
 	}
-	if existing, exists := d.Containers[spec.ID]; exists {
+	if existing, exists := c.getContainerLocked(d, spec.ID); exists {
 		return existing
 	}
 	if len(spec.PartitionKey.Paths) == 0 {
@@ -393,28 +416,29 @@ func (c *Catalog) EnsureContainer(db string, spec ContainerSchema) ContainerSche
 		spec.ChangeFeedVirtualRanges = c.numRanges
 	}
 	if spec.RID == "" {
-		spec.RID = deterministicRID("coll", db, spec.ID)
+		spec.RID = deterministicRID("coll", d.ID, spec.ID)
 	}
 	if spec.CreatedAt.IsZero() {
 		spec.CreatedAt = time.Now().UTC()
 	}
-	spec.Database = db
+	spec.Database = d.ID
 	d.Containers[spec.ID] = spec
 	return spec
 }
 
-// DeleteContainer removes a container from db.
+// DeleteContainer removes a container from db (resolving db and coll by id or _rid).
 func (c *Catalog) DeleteContainer(db, coll string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	d, ok := c.databases[db]
+	d, ok := c.getDatabaseLocked(db)
 	if !ok {
 		return false
 	}
-	if _, exists := d.Containers[coll]; !exists {
+	cs, exists := c.getContainerLocked(d, coll)
+	if !exists {
 		return false
 	}
-	delete(d.Containers, coll)
+	delete(d.Containers, cs.ID)
 	return true
 }
 

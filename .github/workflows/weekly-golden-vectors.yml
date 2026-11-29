@@ -54,9 +54,9 @@ jobs:
         continue-on-error: true
         run: |
           if [ "${{ inputs.mode }}" = "seed_pr" ]; then
-            python3 conformance/scripts/check_upstream_api_drift.py --update-lock
+            python3 conformance/scripts/check_upstream_api_drift.py --cloud both --manifests-dir manifests --update-lock
           else
-            python3 conformance/scripts/check_upstream_api_drift.py --report-out /tmp/upstream-drift-report.md
+            python3 conformance/scripts/check_upstream_api_drift.py --cloud both --live-upstream --manifests-dir manifests --report-out /tmp/upstream-drift-report.md
           fi
 
       - name: Open or Update Deduplicated GitHub Issue on Upstream Spec Drift
@@ -108,14 +108,14 @@ jobs:
 
       - name: Install Official Upstream Cloud SDKs (Latest Release)
         run: |
-          pip install --upgrade boto3 azure-identity azure-mgmt-storage azure-storage-blob azure-storage-queue azure-data-tables
+          pip install --upgrade boto3 azure-identity azure-mgmt-storage azure-storage-blob azure-storage-queue azure-data-tables azure-mgmt-cosmosdb azure-cosmos azure-mgmt-servicebus azure-servicebus azure-mgmt-keyvault azure-keyvault-secrets azure-keyvault-keys azure-mgmt-appconfiguration azure-appconfiguration
 
       - name: Authenticate to AWS via Keyless OIDC
         if: (inputs.cloud == 'aws' || inputs.cloud == 'both' || github.event_name == 'schedule') && vars.AWS_VECTOR_ROLE_ARN != ''
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_VECTOR_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_VECTOR_REGION || 'us-east-1' }}
+          aws-region: ${{ vars.AWS_VECTOR_REGION || 'us-east-2' }}
 
       - name: Authenticate to Azure via Keyless Entra OIDC
         if: (inputs.cloud == 'azure' || inputs.cloud == 'both' || github.event_name == 'schedule') && vars.AZURE_SUBSCRIPTION_ID != ''
@@ -129,7 +129,7 @@ jobs:
         id: wire_probe
         continue-on-error: true
         env:
-          AWS_VECTOR_REGION: ${{ vars.AWS_VECTOR_REGION }}
+          AWS_VECTOR_REGION: ${{ vars.AWS_VECTOR_REGION || 'us-east-2' }}
           AWS_VECTOR_KMS_KEY_ARN: ${{ vars.AWS_VECTOR_KMS_KEY_ARN }}
           AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           AZURE_VECTOR_RG: ${{ vars.AZURE_VECTOR_RG }}
@@ -138,7 +138,7 @@ jobs:
           RUN_MODE="verify"
           if [ "${{ inputs.mode }}" = "seed_pr" ]; then
             RUN_MODE="seed"
-            python3 conformance/scripts/check_upstream_api_drift.py --update-lock
+            python3 conformance/scripts/check_upstream_api_drift.py --cloud both --manifests-dir manifests --update-lock
           fi
           CLOUD_TARGET="${{ inputs.cloud || 'both' }}"
           if [ "${CLOUD_TARGET}" = "both" ]; then

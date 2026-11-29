@@ -1113,7 +1113,11 @@ func (d *MemoryDriver) PeekMessages(_ context.Context, target SubTarget, fromSeq
 }
 
 func sessionKey(entity, sessionID string) string {
-	return strings.ToLower(strings.TrimSpace(entity)) + "\x00" + sessionID
+	norm := ParseEntityTarget(entity).Entity
+	if norm == "" {
+		norm = strings.TrimSpace(entity)
+	}
+	return strings.ToLower(norm) + "\x00" + sessionID
 }
 
 func (d *MemoryDriver) AcquireSessionLock(_ context.Context, entity, sessionID, owner string, ttl time.Duration) (SessionLockInfo, error) {

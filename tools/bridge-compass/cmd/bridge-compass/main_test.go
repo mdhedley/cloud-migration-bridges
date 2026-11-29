@@ -54,6 +54,16 @@ func TestCLIScanInitAndEvolution(t *testing.T) {
 	if !strings.Contains(out.String(), "orders.py") || !strings.Contains(out.String(), "resources_only") || strings.Contains(out.String(), "@gcp-bridges/") {
 		t.Fatalf("unexpected plan-evolution output:\n%s", out.String())
 	}
+
+	// plan-evolution --to-category0
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"plan-evolution", appDir, "--to-category0", "--format", "markdown"}, &out, &errBuf); code != 0 {
+		t.Fatalf("plan-evolution --to-category0 failed: %s", errBuf.String())
+	}
+	if !strings.Contains(out.String(), "Category 0 Native GCP Graduation Checklist") || !strings.Contains(out.String(), "resources_only") {
+		t.Fatalf("unexpected plan-evolution --to-category0 output:\n%s", out.String())
+	}
 }
 
 func TestCLIErrorsExitNonZeroWithoutPanic(t *testing.T) {

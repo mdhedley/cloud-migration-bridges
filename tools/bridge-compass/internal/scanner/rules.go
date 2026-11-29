@@ -1,6 +1,7 @@
 package scanner
 
 import (
+	"fmt"
 	"math"
 	"regexp"
 	"sort"
@@ -93,12 +94,17 @@ type opRule struct {
 }
 
 type ruleEngine struct {
-	opsByNorm map[string][]opRule
+	opsByNorm     map[string][]opRule
+	manifestsByID map[string]manifests.Manifest
 }
 
 func newRuleEngine(ms []manifests.Manifest) *ruleEngine {
-	re := &ruleEngine{opsByNorm: make(map[string][]opRule)}
+	re := &ruleEngine{
+		opsByNorm:     make(map[string][]opRule),
+		manifestsByID: make(map[string]manifests.Manifest, len(ms)),
+	}
 	for _, m := range ms {
+		re.manifestsByID[m.BridgeID] = m
 		for _, op := range m.Operations {
 			t := targetForManifestOp(m.BridgeID, op.SubService)
 			norm := normalizeOpName(op.Operation)
@@ -106,6 +112,23 @@ func newRuleEngine(ms []manifests.Manifest) *ruleEngine {
 		}
 	}
 	return re
+}
+
+func category0VerdictDetails(m manifests.Manifest, fallbackReason string) (string, string) {
+	reason := fallbackReason
+	rec := "Adopt native Google Cloud Category 0 endpoint directly (Stage 1 -> Stage 3 resources_only retirement)."
+	if m.Category0Target != nil && strings.TrimSpace(m.Category0Target.TargetService) != "" {
+		reason = fmt.Sprintf("Bridge %s has graduated to Category 0 native GCP compatibility (%s).", m.BridgeID, m.Category0Target.TargetService)
+		rec = fmt.Sprintf("Use native GCP target %s", m.Category0Target.TargetService)
+		if m.Category0Target.MinSDKVersion != "" {
+			rec += fmt.Sprintf(" (min SDK %s)", m.Category0Target.MinSDKVersion)
+		}
+		if m.Category0Target.GuidePath != "" {
+			rec += fmt.Sprintf("; see %s", m.Category0Target.GuidePath)
+		}
+		rec += "."
+	}
+	return reason, rec
 }
 
 func targetForManifestOp(bridgeID, subService string) serviceTarget {
@@ -238,20 +261,33 @@ func (e *ruleEngine) classifyOperation(target serviceTarget, opName, lineText st
 			if target.BridgeID == "" || r.Target.BridgeID == target.BridgeID {
 				switch r.Entry.Status {
 				case "unsupported":
+					rec := strings.TrimSpace(r.Entry.Remediation)
+					if rec == "" {
+						rec = r.Entry.GCPMapping
+					}
 					return VerdictBlockerUnsupported, r.Entry.Operation,
 						"Unsupported operation in manifest " + r.Target.BridgeID + ".",
-						r.Entry.GCPMapping
-				case "dev_only":
+						rec
+				case "ddl_guarded", "dev_only":
 					return VerdictWarnConfigOrScale, r.Entry.Operation,
-						"DDL operation blocked when AUTO_PROVISION_DEV=false (dev_only).",
+						"DDL operation blocked when AUTO_PROVISION_DEV=false (" + r.Entry.Status + ").",
 						"Provision resource via Terraform module " + r.Target.TerraformModule + "."
 				default:
+					if m, ok := e.manifestsByID[r.Target.BridgeID]; ok && m.LifecycleStatus == "maintenance_category0_available" {
+						reason, rec := category0VerdictDetails(m, "Supported by native GCP Category 0 target ("+r.Target.BridgeSlug+").")
+						return VerdictPassNativeGCP, r.Entry.Operation, reason, rec
+					}
 					return VerdictPassStage1, r.Entry.Operation,
 						"Supported by Stage 1 Go wire bridge (" + r.Target.BridgeSlug + ").",
 						r.Entry.GCPMapping
 				}
 			}
 		}
+	}
+
+	if m, ok := e.manifestsByID[target.BridgeID]; ok && m.LifecycleStatus == "maintenance_category0_available" {
+		reason, rec := category0VerdictDetails(m, "Supported by native GCP Category 0 target ("+target.BridgeSlug+").")
+		return VerdictPassNativeGCP, opName, reason, rec
 	}
 
 	return VerdictPassStage1, opName,
@@ -275,6 +311,18 @@ func Scan(targetPath string, ms []manifests.Manifest) (*ScanResult, error) {
 			findings = append(findings, scanGoFile(f, engine)...)
 		} else {
 			findings = append(findings, scanTextFile(f, engine)...)
+		}
+	}
+
+	for i := range findings {
+		if findings[i].Verdict != VerdictPassStage1 {
+			continue
+		}
+		if m, ok := engine.manifestsByID[findings[i].BridgeID]; ok && m.LifecycleStatus == "maintenance_category0_available" {
+			reason, rec := category0VerdictDetails(m, findings[i].Reason)
+			findings[i].Verdict = VerdictPassNativeGCP
+			findings[i].Reason = reason
+			findings[i].Recommendation = rec
 		}
 	}
 

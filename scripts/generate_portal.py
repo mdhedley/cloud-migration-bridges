@@ -65,6 +65,7 @@ REQUIRED_MANIFEST_FIELDS: tuple[str, ...] = (
 REQUIRED_PORTAL_TOKENS: tuple[str, ...] = (
     "supported",
     "discovery_only",
+    "ddl_guarded",
     "dev_only",
     "unsupported",
     "tier-1",
@@ -250,6 +251,7 @@ def build_portal_data(manifests: list[dict[str, Any]]) -> dict[str, Any]:
     status_counts: dict[str, int] = {
         "supported": 0,
         "discovery_only": 0,
+        "ddl_guarded": 0,
         "dev_only": 0,
         "unsupported": 0,
     }
@@ -273,6 +275,7 @@ def build_portal_data(manifests: list[dict[str, Any]]) -> dict[str, Any]:
         bridge_status_counts: dict[str, int] = {
             "supported": 0,
             "discovery_only": 0,
+            "ddl_guarded": 0,
             "dev_only": 0,
             "unsupported": 0,
         }
@@ -315,31 +318,33 @@ def build_portal_data(manifests: list[dict[str, Any]]) -> dict[str, Any]:
                 "specPath": _resolve_spec_for_slug(m, slug),
             }
 
-        bridges_out.append(
-            {
-                "bridgeId": bid,
-                "displayName": m["displayName"],
-                "manifestVersion": m["manifestVersion"],
-                "tier": tier,
-                "sourceCloud": cloud,
-                "sourceService": m["sourceService"],
-                "canonicalSlugs": bridge_slugs,
-                "ports": bridge_ports,
-                "specPaths": m["specPaths"],
-                "terraformModules": m["terraformModules"],
-                "operationCount": len(ops),
-                "statusCounts": bridge_status_counts,
-                "planeCounts": bridge_plane_counts,
-                "authModes": m["authModes"],
-                "wireProtocols": m["wireProtocols"],
-                "envOverrides": m["envOverrides"],
-                "gcpTargets": m["gcpTargets"],
-                "sdkIdentifiers": m["sdkIdentifiers"],
-                "operations": ops,
-                "knownLimitations": m["knownLimitations"],
-                "scalingAlerts": m["scalingAlerts"],
-            }
-        )
+        bridge_entry: dict[str, Any] = {
+            "bridgeId": bid,
+            "displayName": m["displayName"],
+            "manifestVersion": m["manifestVersion"],
+            "lifecycleStatus": m.get("lifecycleStatus", "active"),
+            "tier": tier,
+            "sourceCloud": cloud,
+            "sourceService": m["sourceService"],
+            "canonicalSlugs": bridge_slugs,
+            "ports": bridge_ports,
+            "specPaths": m["specPaths"],
+            "terraformModules": m["terraformModules"],
+            "operationCount": len(ops),
+            "statusCounts": bridge_status_counts,
+            "planeCounts": bridge_plane_counts,
+            "authModes": m["authModes"],
+            "wireProtocols": m["wireProtocols"],
+            "envOverrides": m["envOverrides"],
+            "gcpTargets": m["gcpTargets"],
+            "sdkIdentifiers": m["sdkIdentifiers"],
+            "operations": ops,
+            "knownLimitations": m["knownLimitations"],
+            "scalingAlerts": m["scalingAlerts"],
+        }
+        if "category0Target" in m:
+            bridge_entry["category0Target"] = m["category0Target"]
+        bridges_out.append(bridge_entry)
 
     canonical_slugs = [slug_entries_by_slug[s] for s in CANONICAL_ALL_15_BRIDGES]
 
@@ -425,6 +430,7 @@ def render_index_html() -> str:
             <option value="all">All Statuses</option>
             <option value="supported">supported</option>
             <option value="discovery_only">discovery_only</option>
+            <option value="ddl_guarded">ddl_guarded</option>
             <option value="dev_only">dev_only</option>
             <option value="unsupported">unsupported</option>
           </select>
@@ -451,6 +457,7 @@ def render_index_html() -> str:
       <div class="status-legend" aria-label="Compatibility status summary">
         <span class="badge badge-supported">supported</span>
         <span class="badge badge-discovery_only">discovery_only</span>
+        <span class="badge badge-ddl_guarded">ddl_guarded</span>
         <span class="badge badge-dev_only">dev_only</span>
         <span class="badge badge-unsupported">unsupported</span>
         <span id="filter-result-summary" class="result-summary">Loading manifest matrix...</span>
@@ -733,6 +740,7 @@ code {
 
 .badge-supported { background: var(--supported-bg); color: var(--supported-fg); }
 .badge-discovery_only { background: var(--discovery-bg); color: var(--discovery-fg); }
+.badge-ddl_guarded,
 .badge-dev_only { background: var(--dev-bg); color: var(--dev-fg); }
 .badge-unsupported { background: var(--unsupported-bg); color: var(--unsupported-fg); }
 .badge-tier-1 { background: var(--tier1-bg); color: var(--tier1-fg); }
@@ -1008,6 +1016,7 @@ def render_app_js() -> str:
         op.subService,
         op.gcpMapping,
         op.notes || "",
+        op.remediation || "",
       ]
         .join(" ")
         .toLowerCase();
@@ -1183,6 +1192,7 @@ def render_app_js() -> str:
     badges.appendChild(makeBadge(bridge.tier, bridge.tier));
     badges.appendChild(makeBadge(bridge.sourceCloud, "neutral"));
     badges.appendChild(makeBadge(bridge.authModes.defaultMode, "neutral"));
+    badges.appendChild(makeBadge("lifecycle:" + (bridge.lifecycleStatus || "active"), "neutral"));
     header.appendChild(badges);
     container.appendChild(header);
 
@@ -1192,6 +1202,13 @@ def render_app_js() -> str:
     tfCard.appendChild(el("strong", "", "Terraform Modules & Specs"));
     tfCard.appendChild(el("div", "", "Modules: " + bridge.terraformModules.join(", ")));
     tfCard.appendChild(el("div", "", "Specs: " + bridge.specPaths.join(", ")));
+    if (bridge.category0Target) {
+      const c0 =
+        typeof bridge.category0Target === "string"
+          ? bridge.category0Target
+          : bridge.category0Target.targetService + " (" + bridge.category0Target.guidePath + ")";
+      tfCard.appendChild(el("div", "", "Category 0 Target: " + c0));
+    }
     metaCards.appendChild(tfCard);
 
     const authCard = el("div", "meta-card");
@@ -1369,6 +1386,9 @@ def render_app_js() -> str:
       mapTd.appendChild(el("div", "", op.gcpMapping));
       if (op.notes) {
         mapTd.appendChild(el("div", "muted-note", op.notes));
+      }
+      if (op.remediation) {
+        mapTd.appendChild(el("div", "muted-note", "Remediation: " + op.remediation));
       }
       tr.appendChild(mapTd);
       opBody.appendChild(tr);

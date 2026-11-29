@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -53,7 +54,23 @@ type SubTarget struct {
 
 // ParseEntityTarget resolves Service Bus entity paths (queues, topics, subscriptions, $DeadLetterQueue).
 func ParseEntityTarget(raw string) SubTarget {
-	clean := strings.Trim(strings.TrimSpace(raw), "/")
+	clean := strings.TrimSpace(raw)
+	if idx := strings.Index(clean, "://"); idx > 0 {
+		scheme := strings.ToLower(clean[:idx])
+		if scheme == "amqps" || scheme == "amqp" || scheme == "sb" || scheme == "https" || scheme == "http" {
+			if u, err := url.Parse(clean); err == nil {
+				clean = u.Path
+			} else {
+				rest := clean[idx+3:]
+				if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+					clean = rest[slash:]
+				} else {
+					clean = ""
+				}
+			}
+		}
+	}
+	clean = strings.Trim(clean, "/")
 	isDLQ := false
 	lower := strings.ToLower(clean)
 	if strings.HasSuffix(lower, "/$deadletterqueue") {
