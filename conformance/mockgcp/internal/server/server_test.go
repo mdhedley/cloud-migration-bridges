@@ -594,6 +594,10 @@ func TestClassifyServicePrecedence(t *testing.T) {
 		{"/v1/projects/p/locations/l/workflows", "workflows"},
 		{"/v1/projects/p/locations/l/workflows/secrets", "workflows"},
 		{"/v1/projects/p/locations/l/parameters/workflows/versions/v1:render", "parametermanager"},
+		{"/v1/accounts/mfaSignIn:start", "identitytoolkit"},
+		{"/v1/accounts/mfaSignIn:finalize", "identitytoolkit"},
+		{"/v1/projects/p/accounts/mfaSignIn:finalize", "identitytoolkit"},
+		{"/v1/accounts:signInWithCustomToken", "identitytoolkit"},
 	}
 	for _, tc := range wfCases {
 		if got := server.ClassifyService(tc.path); got != tc.want {

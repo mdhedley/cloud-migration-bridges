@@ -12,6 +12,7 @@ use (
 	./azservicebus
 	./core
 	./genaibedrockaoai
+	./identitycognitoentra
 	./s3adv
 	./secretskms
 	./serverless

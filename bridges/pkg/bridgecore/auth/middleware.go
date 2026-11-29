@@ -586,6 +586,18 @@ func WriteAuthError(w http.ResponseWriter, r *http.Request, cls protocol.Classif
 		if (isKinesis || isStates) && de.Code == "ExpiredToken" {
 			de.Code = "ExpiredTokenException"
 		}
+		if cls.Service == "cognito-idp" || cls.Service == "cognito-identity" {
+			switch de.Code {
+			case "AccessDenied":
+				if cls.Service == "cognito-idp" {
+					de.Code = "AccessDeniedException"
+				} else {
+					de.Code = "NotAuthorizedException"
+				}
+			case "MissingAuthenticationToken", "InvalidClientTokenId", "SignatureDoesNotMatch", "ExpiredToken", "InvalidIdentityToken", "IncompleteSignature":
+				de.Code = "NotAuthorizedException"
+			}
+		}
 		return errmap.WriteAWSJSON(w, de, errmap.AWSJSONOptions{
 			Service:   awsJSONServiceFor(cls.Service),
 			QueryMode: protocol.IsAWSQueryMode(r),
@@ -680,6 +692,10 @@ func awsJSONServiceFor(svc string) errmap.AWSJSONService {
 		return errmap.AWSJSONKMS
 	case "states", "awsstepfunctions", "amazonstatesservice":
 		return errmap.AWSJSONStepFunctions
+	case "cognito-idp", "awscognitoidentityproviderservice":
+		return errmap.AWSJSONCognitoIDP
+	case "cognito-identity", "awscognitoidentityservice":
+		return errmap.AWSJSONCognitoIdentity
 	default:
 		return errmap.AWSJSONGeneric
 	}

@@ -766,3 +766,91 @@ func TestClassifyStepFunctionsAndAzureLogicApps(t *testing.T) {
 		t.Fatalf("Classify(s3Req) = %+v, want S3", gotS3)
 	}
 }
+
+func TestClassifyCognitoEntraAndS3CollisionSafety(t *testing.T) {
+	// 1. Cognito IDP & Cognito Identity JSON 1.1 / Generic.
+	cogIDP := httptest.NewRequest(http.MethodPost, "http://localhost/", strings.NewReader(`{}`))
+	cogIDP.Header.Set("Content-Type", ContentTypeAWSJSON11)
+	cogIDP.Header.Set("X-Amz-Target", "AWSCognitoIdentityProviderService.InitiateAuth")
+	gotIDP, err := Classify(cogIDP)
+	if err != nil {
+		t.Fatalf("Classify(CognitoIDP) err = %v", err)
+	}
+	if gotIDP.Protocol != ProtocolAWSJSON11 || gotIDP.Service != "cognito-idp" || gotIDP.Operation != "InitiateAuth" {
+		t.Fatalf("Classify(CognitoIDP) = %+v, want (aws_json_1_1, cognito-idp, InitiateAuth)", gotIDP)
+	}
+
+	cogIdentity := httptest.NewRequest(http.MethodPost, "http://localhost/", strings.NewReader(`{}`))
+	cogIdentity.Header.Set("Content-Type", "application/json")
+	cogIdentity.Header.Set("X-Amz-Target", "AWSCognitoIdentityService.GetId")
+	gotIdentity, err := Classify(cogIdentity)
+	if err != nil {
+		t.Fatalf("Classify(CognitoIdentity) err = %v", err)
+	}
+	if gotIdentity.Protocol != ProtocolAWSJSONGeneric || gotIdentity.Service != "cognito-identity" || gotIdentity.Operation != "GetId" {
+		t.Fatalf("Classify(CognitoIdentity) = %+v, want (aws_json_generic, cognito-identity, GetId)", gotIdentity)
+	}
+
+	// 2. Entra OIDC / JWKS / OAuth2 with ?api-version= or x-ms-date MUST classify as "entra", NOT "blob".
+	entraPaths := []string{
+		"/.well-known/openid-configuration?api-version=1.0",
+		"/contoso.onmicrosoft.com/B2C_1_susi/v2.0/.well-known/openid-configuration?api-version=2020-01-01",
+		"/jwks.json?api-version=1.0",
+		"/contoso.onmicrosoft.com/B2C_1_susi/discovery/v2.0/keys?api-version=1.0",
+		"/oauth2/token?api-version=1.0",
+		"/oauth2/userInfo?api-version=1.0",
+		"/_blocking/beforeSignIn?api-version=1.0",
+	}
+	for _, p := range entraPaths {
+		req := httptest.NewRequest(http.MethodGet, "http://localhost"+p, nil)
+		got, err := Classify(req)
+		if err != nil {
+			t.Fatalf("Classify(%s) err = %v", p, err)
+		}
+		if got.Protocol != ProtocolAzureREST || got.AzureSurface != "entra" || got.Service != "azure-entra" {
+			t.Fatalf("Classify(%s) = %+v, want (azure_rest, azure-entra, entra)", p, got)
+		}
+	}
+
+	// 3. Microsoft Graph /v1.0/ and /beta/ classify as "entra" even without ?api-version=.
+	for _, gp := range []string{"/v1.0/users", "/beta/users/alice"} {
+		req := httptest.NewRequest(http.MethodGet, "http://localhost"+gp, nil)
+		got, err := Classify(req)
+		if err != nil {
+			t.Fatalf("Classify(%s) err = %v", gp, err)
+		}
+		if got.Protocol != ProtocolAzureREST || got.AzureSurface != "entra" || got.Service != "azure-entra" {
+			t.Fatalf("Classify(%s) = %+v, want (azure_rest, azure-entra, entra)", gp, got)
+		}
+	}
+
+	// 4. S3 requests to buckets named v1.0, oauth2, jwks.json, .well-known MUST classify as S3, NOT entra.
+	for _, s3p := range []string{"/v1.0/object", "/oauth2/token", "/jwks.json", "/.well-known/openid-configuration"} {
+		s3Req := httptest.NewRequest(http.MethodPut, "http://localhost"+s3p, strings.NewReader("payload"))
+		s3Req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=AKIA123/20261129/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=abc")
+		s3Req.Header.Set("x-amz-content-sha256", "UNSIGNED-PAYLOAD")
+		gotS3, err := Classify(s3Req)
+		if err != nil {
+			t.Fatalf("Classify(s3 %s) err = %v", s3p, err)
+		}
+		if gotS3.Protocol != ProtocolAWSS3RESTXML || gotS3.Service != "s3" {
+			t.Fatalf("Classify(s3 %s) = %+v, want S3", s3p, gotS3)
+		}
+	}
+
+	// 5. POST /oauth2/token form-urlencoded without Action= must NOT match AWSQuery and must preserve body.
+	formBody := "grant_type=authorization_code&code=abc123&client_id=c1"
+	tokReq := httptest.NewRequest(http.MethodPost, "http://localhost/oauth2/token", strings.NewReader(formBody))
+	tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	gotTok, err := Classify(tokReq)
+	if err != nil {
+		t.Fatalf("Classify(/oauth2/token) err = %v", err)
+	}
+	if gotTok.Protocol != ProtocolUnknown {
+		t.Fatalf("Classify(/oauth2/token) = %+v, want ProtocolUnknown", gotTok)
+	}
+	restored, _ := io.ReadAll(tokReq.Body)
+	if string(restored) != formBody {
+		t.Fatalf("restored /oauth2/token body = %q, want %q", string(restored), formBody)
+	}
+}
