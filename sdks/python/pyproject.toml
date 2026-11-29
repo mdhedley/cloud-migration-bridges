@@ -6,6 +6,7 @@ requires-python = ">=3.11"
 dependencies = [
     "gcp-migration-bridges-core",
     "gcp-migration-bridges-aws-dynamodb",
+    "gcp-migration-bridges-aws-eventbridge",
     "gcp-migration-bridges-aws-s3-advanced",
     "gcp-migration-bridges-aws-sqs-sns",
     "gcp-migration-bridges-azure-blob-storage",
@@ -28,6 +29,7 @@ members = ["packages/*"]
 [tool.uv.sources]
 gcp-migration-bridges-core = { workspace = true }
 gcp-migration-bridges-aws-dynamodb = { workspace = true }
+gcp-migration-bridges-aws-eventbridge = { workspace = true }
 gcp-migration-bridges-aws-s3-advanced = { workspace = true }
 gcp-migration-bridges-aws-sqs-sns = { workspace = true }
 gcp-migration-bridges-azure-blob-storage = { workspace = true }

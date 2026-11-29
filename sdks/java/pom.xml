@@ -15,6 +15,7 @@
     <modules>
         <module>core</module>
         <module>aws-dynamodb</module>
+        <module>aws-eventbridge</module>
         <module>aws-s3-advanced</module>
         <module>aws-sqs-sns</module>
         <module>azure-blob-storage</module>
