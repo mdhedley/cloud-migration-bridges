@@ -17,6 +17,7 @@ import (
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/nosqlstore"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/codec"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
@@ -33,6 +34,7 @@ type Config struct {
 	StrictLimit        bool
 	AdvertisedEndpoint string
 	Metrics            *telemetry.Metrics
+	JWKSVerifier       *auth.JWKSVerifier
 }
 
 // Handler translates Cosmos DB SQL REST (Gateway mode) and Azure Table OData REST
@@ -47,6 +49,7 @@ type Handler struct {
 	strictLimit    bool
 	advertisedHost string
 	metrics        *telemetry.Metrics
+	jwksVerifier   *auth.JWKSVerifier
 	lastLSN        atomic.Int64
 }
 
@@ -77,6 +80,7 @@ func NewHandler(store nosqlstore.Store, catalog *Catalog, cfg Config) *Handler {
 		strictLimit:    cfg.StrictLimit,
 		advertisedHost: strings.TrimSpace(cfg.AdvertisedEndpoint),
 		metrics:        cfg.Metrics,
+		jwksVerifier:   cfg.JWKSVerifier,
 	}
 }
 
@@ -300,10 +304,94 @@ func (h *Handler) HandleError(w http.ResponseWriter, r *http.Request) error {
 		return badRequestErr("Unsupported protocol for azure-cosmos-nosql bridge; expected Azure REST")
 	}
 
+	// Enforce explicit Authorization: Bearer / type=aad token verification even in
+	// WORKLOAD_PASSTHROUGH so forged JWTs always fail closed with 401 Unauthorized.
+	if err := h.verifyExplicitBearerToken(ctx, r); err != nil {
+		return err
+	}
+
 	if cls.AzureSurface == "table" {
 		return h.handleTableREST(ctx, w, r)
 	}
 	return h.handleCosmosREST(ctx, w, r)
+}
+
+func (h *Handler) verifyExplicitBearerToken(ctx context.Context, r *http.Request) error {
+	if r == nil {
+		return nil
+	}
+	rawTok, hasToken := extractExplicitCosmosJWT(r.Header.Get("Authorization"))
+	if !hasToken {
+		return nil
+	}
+	if rawTok == "" || h.jwksVerifier == nil {
+		return &errmap.DomainError{
+			Kind:       errmap.KindUnauthenticated,
+			HTTPStatus: http.StatusUnauthorized,
+			Code:       "Unauthorized",
+			Message:    "Invalid or unauthorized Bearer token.",
+		}
+	}
+	claims, err := h.jwksVerifier.Verify(ctx, rawTok)
+	if err != nil {
+		return &errmap.DomainError{
+			Kind:       errmap.KindUnauthenticated,
+			HTTPStatus: http.StatusUnauthorized,
+			Code:       "Unauthorized",
+			Message:    "Invalid or unauthorized Bearer token.",
+			Cause:      err,
+		}
+	}
+	if p, ok := auth.PrincipalFromContext(ctx); ok && p != nil {
+		if sub := claims.PrimarySubject(); sub != "" {
+			p.FederatedSubject = sub
+			p.ObjectID = claims.ObjectID
+			p.TenantID = claims.TenantID
+			p.ActorVerified = true
+			p.ActorClaims = claims
+		}
+	}
+	return nil
+}
+
+func extractExplicitCosmosJWT(authHdr string) (string, bool) {
+	trimmed := strings.TrimSpace(authHdr)
+	if trimmed == "" {
+		return "", false
+	}
+	if strings.EqualFold(trimmed, "Bearer") {
+		return "", true
+	}
+	if len(trimmed) > 7 && strings.EqualFold(trimmed[:7], "Bearer ") {
+		return strings.TrimSpace(trimmed[7:]), true
+	}
+	lower := strings.ToLower(trimmed)
+	if !strings.HasPrefix(lower, "type=aad") && !strings.HasPrefix(lower, "type%3daad") {
+		return "", false
+	}
+	decoded := trimmed
+	if strings.Contains(lower, "%3d") || strings.Contains(lower, "%26") {
+		if u, err := url.QueryUnescape(trimmed); err == nil {
+			decoded = u
+		}
+	}
+	var typ, sig string
+	for _, part := range strings.Split(decoded, "&") {
+		k, v, ok := strings.Cut(part, "=")
+		if !ok {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "type":
+			typ = strings.ToLower(strings.TrimSpace(v))
+		case "sig":
+			sig = strings.TrimSpace(v)
+		}
+	}
+	if typ != "aad" {
+		return "", false
+	}
+	return sig, true
 }
 
 func (h *Handler) handleCosmosREST(ctx context.Context, w http.ResponseWriter, r *http.Request) error {

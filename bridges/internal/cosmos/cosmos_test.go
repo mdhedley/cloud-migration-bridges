@@ -3,12 +3,17 @@ package cosmos
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/nosqlstore"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
@@ -505,5 +510,171 @@ func TestAzureTableODataAndBatchAtomicity(t *testing.T) {
 	}, []byte(okBatch))
 	if rOK.Code != http.StatusAccepted || !strings.Contains(rOK.Body.String(), "HTTP/1.1 201 Created") {
 		t.Fatalf("Single-PK $batch expected 202, got %d %s", rOK.Code, rOK.Body.String())
+	}
+}
+
+type captureAuditSink struct {
+	mu      sync.Mutex
+	records []audit.Record
+}
+
+func (s *captureAuditSink) Emit(_ context.Context, rec audit.Record) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.records = append(s.records, rec)
+	return nil
+}
+
+func (s *captureAuditSink) Records() []audit.Record {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]audit.Record, len(s.records))
+	copy(out, s.records)
+	return out
+}
+
+func makeCosmosTestHS256JWT(kid, secret, sub string) string {
+	hdr, _ := json.Marshal(map[string]string{"alg": "HS256", "typ": "JWT", "kid": kid})
+	claims, _ := json.Marshal(map[string]any{
+		"sub": sub,
+		"aud": "gcp-migration-bridges",
+		"iss": "https://issuer.e2e.local",
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+	input := base64.RawURLEncoding.EncodeToString(hdr) + "." + base64.RawURLEncoding.EncodeToString(claims)
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte(input))
+	return input + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func TestCosmosWorkloadPassthroughExplicitBearerVerification(t *testing.T) {
+	store := nosqlstore.NewMemoryStore()
+	defer func() { _ = store.Close() }()
+
+	sink := &captureAuditSink{}
+	emitter, err := audit.NewEmitter(audit.Config{
+		Profile: audit.ProfileMutationsAndDenials,
+		Sink:    sink,
+	})
+	if err != nil {
+		t.Fatalf("NewEmitter: %v", err)
+	}
+
+	jwksVerifier, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
+		TestHMACSecret:   []byte("e2e-test-hmac-secret"),
+		TestHMACKeyID:    "e2e-test-key",
+		AllowedAudiences: []string{"gcp-migration-bridges"},
+	})
+	if err != nil {
+		t.Fatalf("NewJWKSVerifier: %v", err)
+	}
+	defer func() { _ = jwksVerifier.Close() }()
+
+	var h *Handler
+	cfg := bridgecore.Config{
+		BridgeName: "azure-cosmos-nosql",
+		ListenAddr: "127.0.0.1:8082",
+		AuthMode:   auth.AuthModeWorkloadPassthrough,
+		SchemaMode: codec.SchemaModeBilingualNative,
+		CPGuard: cpguard.Config{
+			TerraformModule: "//terraform/modules/azure-cosmos-nosql",
+		},
+	}
+	p, err := bridgecore.NewPipeline(context.Background(), bridgecore.PipelineOptions{
+		Config:         cfg,
+		AuditEmitter:   emitter,
+		GCPBackendName: "firestore",
+		OperationClassifier: func(r *http.Request, cls protocol.Classification) (cpguard.EvalRequest, bool) {
+			return h.OperationClassifier(r, cls)
+		},
+		AuditTargetExtractor: func(r *http.Request, cls protocol.Classification) audit.TargetInfo {
+			return h.AuditTargetExtractor(r, cls)
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request) error {
+			return h.HandleError(w, r)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewPipeline: %v", err)
+	}
+	h = NewHandler(store, NewDefaultCatalog(), Config{
+		BridgeName:   "azure-cosmos-nosql",
+		SchemaMode:   codec.SchemaModeBilingualNative,
+		OverflowMode: OverflowAutoChunk,
+		StrictLimit:  true,
+		Metrics:      p.Telemetry.Metrics,
+		JWKSVerifier: jwksVerifier,
+	})
+
+	// 1. Unauthenticated request succeeds in WORKLOAD_PASSTHROUGH.
+	rAnon := doReq(p, http.MethodPost, "/dbs/shop/colls/orders/docs", map[string]string{
+		"Content-Type":                 "application/json",
+		"x-ms-documentdb-partitionkey": `["pk-anon"]`,
+	}, []byte(`{"id":"d-anon","pk":"pk-anon"}`))
+	if rAnon.Code != http.StatusCreated {
+		t.Fatalf("unauthenticated WORKLOAD_PASSTHROUGH expected 201, got %d %s", rAnon.Code, rAnon.Body.String())
+	}
+
+	// 2. Forged Bearer token MUST fail closed with 401 and emit L4 deny audit.
+	rForged := doReq(p, http.MethodPost, "/dbs/shop/colls/orders/docs", map[string]string{
+		"Content-Type":                 "application/json",
+		"x-ms-documentdb-partitionkey": `["pk-bad"]`,
+		"Authorization":                "Bearer forged.bad.jwt",
+	}, []byte(`{"id":"d-bad","pk":"pk-bad"}`))
+	if rForged.Code != http.StatusUnauthorized {
+		t.Fatalf("forged Bearer expected 401, got %d %s", rForged.Code, rForged.Body.String())
+	}
+
+	// 3. Empty Bearer or forged type=aad MUST fail closed with 401.
+	rEmpty := doReq(p, http.MethodGet, "/dbs/shop/colls/orders/docs", map[string]string{
+		"Authorization": "Bearer",
+	}, nil)
+	if rEmpty.Code != http.StatusUnauthorized {
+		t.Fatalf("empty Bearer expected 401, got %d %s", rEmpty.Code, rEmpty.Body.String())
+	}
+	rAAD := doReq(p, http.MethodGet, "/dbs/shop/colls/orders/docs", map[string]string{
+		"Authorization": "type=aad&ver=1.0&sig=forged.bad.jwt",
+	}, nil)
+	if rAAD.Code != http.StatusUnauthorized {
+		t.Fatalf("forged type=aad expected 401, got %d %s", rAAD.Code, rAAD.Body.String())
+	}
+
+	// 4. Valid Bearer token succeeds and attributes CallerPrincipal in L4 allow audit.
+	tok := makeCosmosTestHS256JWT("e2e-test-key", "e2e-test-hmac-secret", "alice@corp.com")
+	rValid := doReq(p, http.MethodPost, "/dbs/shop/colls/orders/docs", map[string]string{
+		"Content-Type":                 "application/json",
+		"x-ms-documentdb-partitionkey": `["pk-good"]`,
+		"Authorization":                "Bearer " + tok,
+	}, []byte(`{"id":"d-good","pk":"pk-good"}`))
+	if rValid.Code != http.StatusCreated {
+		t.Fatalf("valid Bearer expected 201, got %d %s", rValid.Code, rValid.Body.String())
+	}
+
+	recs := sink.Records()
+	var sawDeny, sawVerifiedAllow bool
+	for _, rec := range recs {
+		if rec.Category == audit.CategoryDeny && rec.ErrorCode == "Unauthorized" {
+			sawDeny = true
+		}
+		if rec.Category == audit.CategoryDataWrite && rec.ActorVerified && rec.SourcePrincipal.FederatedSubject == "alice@corp.com" {
+			sawVerifiedAllow = true
+		}
+	}
+	if !sawDeny {
+		t.Fatalf("expected L4 deny audit record for forged Bearer, got %+v", recs)
+	}
+	if !sawVerifiedAllow {
+		t.Fatalf("expected L4 allow audit record with ActorVerified=true and alice@corp.com, got %+v", recs)
+	}
+
+	// 5. Even when JWKSVerifier is nil, explicit Bearer tokens MUST fail closed.
+	pNoJWKS, _, _ := newTestPipeline(t, codec.SchemaModeBilingualNative, OverflowAutoChunk)
+	rNoJWKS := doReq(pNoJWKS, http.MethodPost, "/dbs/shop/colls/orders/docs", map[string]string{
+		"Content-Type":                 "application/json",
+		"x-ms-documentdb-partitionkey": `["pk-nil"]`,
+		"Authorization":                "Bearer " + tok,
+	}, []byte(`{"id":"d-nil","pk":"pk-nil"}`))
+	if rNoJWKS.Code != http.StatusUnauthorized {
+		t.Fatalf("Bearer with nil JWKSVerifier expected 401, got %d %s", rNoJWKS.Code, rNoJWKS.Body.String())
 	}
 }

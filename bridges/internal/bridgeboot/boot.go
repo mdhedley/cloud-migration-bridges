@@ -18,7 +18,7 @@ import (
 
 const (
 	// E2ETestHMACSecret and E2ETestHMACKeyID match conformance/e2e/wire.py's make_test_jwt.
-	// They are strictly gated to MOCKGCP_ENDPOINT != "" && OIDC_JWKS_URI == "".
+	// They are strictly gated to MOCKGCP_ENDPOINT != "" && (OIDC_JWKS_URI == "" || BRIDGE_E2E_TEST_JWT_SECRET != "").
 	E2ETestHMACSecret = "e2e-test-hmac-secret"
 	E2ETestHMACKeyID  = "e2e-test-key"
 )
@@ -124,7 +124,8 @@ func NewRuntime(ctx context.Context, cfg bridgecore.Config, opts Options) (*Runt
 		return nil, fmt.Errorf("bridgeboot: init audit emitter: %w", err)
 	}
 
-	// OIDC / JWKS verifier (+ strictly mock-gated E2E TestHMACSecret ONLY when MOCKGCP_ENDPOINT != "" && OIDC_JWKS_URI == "").
+	// OIDC / JWKS verifier (+ strictly mock-gated E2E TestHMACSecret when MOCKGCP_ENDPOINT != ""
+	// and either OIDC_JWKS_URI == "" or BRIDGE_E2E_TEST_JWT_SECRET is explicitly set).
 	var jwksVerifier *auth.JWKSVerifier
 	if cfg.OIDC.JWKSURI != "" || cfg.Emulators.MockGCP != "" {
 		jwksCfg := auth.JWKSVerifierConfig{
@@ -134,14 +135,16 @@ func NewRuntime(ctx context.Context, cfg bridgecore.Config, opts Options) (*Runt
 		if cfg.OIDC.Issuer != "" {
 			jwksCfg.AllowedIssuers = []string{cfg.OIDC.Issuer}
 		}
-		if cfg.Emulators.MockGCP != "" && strings.TrimSpace(cfg.OIDC.JWKSURI) == "" {
-			sec := strings.TrimSpace(os.Getenv("BRIDGE_E2E_TEST_JWT_SECRET"))
+		explicitTestSecret := strings.TrimSpace(os.Getenv("BRIDGE_E2E_TEST_JWT_SECRET"))
+		hasJWKSURI := strings.TrimSpace(cfg.OIDC.JWKSURI) != ""
+		if cfg.Emulators.MockGCP != "" && (!hasJWKSURI || explicitTestSecret != "") {
+			sec := explicitTestSecret
 			if sec == "" {
 				sec = E2ETestHMACSecret
 			}
 			jwksCfg.TestHMACSecret = []byte(sec)
 			jwksCfg.TestHMACKeyID = E2ETestHMACKeyID
-			if len(jwksCfg.AllowedAudiences) == 0 {
+			if len(jwksCfg.AllowedAudiences) == 0 && !hasJWKSURI {
 				jwksCfg.AllowedAudiences = []string{"gcp-migration-bridges"}
 			}
 		}
