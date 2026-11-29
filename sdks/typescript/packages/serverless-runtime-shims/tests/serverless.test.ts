@@ -245,5 +245,76 @@ describe("ServerlessShimClient & Adapters (Stage 2 TypeScript)", () => {
     expect(JSON.parse((await s3St({ body: '{"bucket":"b","name":"k"}' })).body.toString("utf8"))).toEqual({
       cfg: "strict-envelope",
     });
+
+    // SQS push input validation (must return 400 JSON error, never uncaught crash)
+    const sqsVal = adaptLambdaSqsHandler(() => ({ status: "ok" }));
+    for (const badBody of [
+      "null",
+      '{"message":"bad"}',
+      '{"message":{"data":1234}}',
+      '{"message":{"data":"not-valid-b64!!!"}}',
+      '{"message":{"data":"//4="}}',
+      '{"message":{"data":"","attributes":"bad"}}',
+      '{"message":{"data":""},"deliveryAttempt":{"bad":1}}',
+      '{"message":{"data":""},"deliveryAttempt":true}',
+      '{"message":{"data":""},"deliveryAttempt":"2"}',
+    ]) {
+      const resp = await sqsVal({ body: badBody });
+      expect(resp.statusCode).toBe(400);
+    }
+
+    // S3, DynamoDB, Azure Cosmos, and EventGrid Webhook JSON-object & type guards (New Blocking A)
+    let capturedS3Size = -1;
+    const s3Val = adaptLambdaS3Handler((ev) => {
+      const recs = ev["Records"] as Array<{ s3: { object: { size: number } } }>;
+      capturedS3Size = recs[0]!.s3.object.size;
+      return {};
+    });
+    for (const badBody of ["null", "[]", "123", '"str"']) {
+      expect((await s3Val({ body: badBody })).statusCode).toBe(400);
+    }
+    const rS3Nan = await s3Val({ body: '{"bucket":"b","name":"k","size":"abc"}' });
+    expect(rS3Nan.statusCode).toBe(200);
+    expect(capturedS3Size).toBe(0);
+
+    const ddbVal = adaptLambdaDynamoDBHandler(() => ({ ok: true }));
+    for (const badBody of [
+      "null",
+      "[]",
+      "123",
+      '{"value":"bad"}',
+      '{"oldValue":[]}',
+      '{"value":{"fields":"bad"}}',
+      '{"oldValue":{"fields":123}}',
+    ]) {
+      expect((await ddbVal({ body: badBody })).statusCode).toBe(400);
+    }
+    const ddbNested = adaptLambdaDynamoDBHandler((ev) => ev);
+    const rDdbBadNested = await ddbNested({
+      body: '{"value":{"fields":{"x":{"arrayValue":{"values":123}},"m":{"mapValue":{"fields":null}}}}}',
+    });
+    expect(rDdbBadNested.statusCode).toBe(200);
+    const ddbNestedDoc = JSON.parse(rDdbBadNested.body.toString("utf8")) as {
+      Records: Array<{ dynamodb: { NewImage: Record<string, unknown> } }>;
+    };
+    expect(ddbNestedDoc.Records[0]?.dynamodb.NewImage["x"]).toEqual({ L: [] });
+    expect(ddbNestedDoc.Records[0]?.dynamodb.NewImage["m"]).toEqual({ M: {} });
+
+    const cosVal = adaptAzureCosmos(() => ({ ok: true }));
+    for (const badBody of ["null", "123", "[null]", '{"Documents":"bad"}', '{"Documents":[null]}']) {
+      expect((await cosVal({ body: badBody })).statusCode).toBe(400);
+    }
+
+    const whVal = adaptAzureEventGridWebhook(() => ({ ok: true }));
+    for (const badBody of [
+      "null",
+      "123",
+      "[null]",
+      '{"eventType":123,"data":{}}',
+      '{"eventType":"t","data":"bad"}',
+      '{"eventType":"Microsoft.EventGrid.SubscriptionValidationEvent","data":{"validationCode":123}}',
+    ]) {
+      expect((await whVal({ body: badBody })).statusCode).toBe(400);
+    }
   });
 });

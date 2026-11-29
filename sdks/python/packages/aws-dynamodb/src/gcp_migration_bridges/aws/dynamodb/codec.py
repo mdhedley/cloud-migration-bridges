@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import json
 import re
 from decimal import Decimal
@@ -121,50 +122,91 @@ def encode_elen(raw_num: str | int | float | Decimal) -> str:
 
 
 def _av_bytes_size(av: dict[str, Any]) -> int:
+    if not isinstance(av, dict):
+        raise ValidationException(f"AttributeValue must be a dict, got {type(av).__name__}")
     if len(av) != 1:
         raise ValidationException(f"AttributeValue must contain exactly 1 type key, got {list(av.keys())}")
     if "S" in av:
-        return len(str(av["S"]).encode("utf-8"))
+        if not isinstance(av["S"], str):
+            raise ValidationException("AttributeValue 'S' must be a string")
+        return len(av["S"].encode("utf-8"))
     if "N" in av:
-        return len(str(av["N"]).encode("utf-8"))
+        if not isinstance(av["N"], str) or not _NUM_RE.match(av["N"].strip()):
+            raise ValidationException("AttributeValue 'N' must be a valid number string")
+        return len(av["N"].encode("utf-8"))
     if "B" in av:
         b_val = av["B"]
         if isinstance(b_val, (bytes, bytearray)):
             return len(b_val)
-        return len(base64.b64decode(str(b_val), validate=True))
+        if not isinstance(b_val, str):
+            raise ValidationException("AttributeValue 'B' must be bytes or a base64 string")
+        try:
+            return len(base64.b64decode(b_val, validate=True))
+        except (ValueError, binascii.Error) as exc:
+            raise ValidationException(f"Invalid base64 in AttributeValue 'B': {exc}") from exc
     if "BOOL" in av:
+        if not isinstance(av["BOOL"], bool):
+            raise ValidationException("AttributeValue 'BOOL' must be a boolean")
         return 1
     if "NULL" in av:
         if av["NULL"] is not True:
             raise ValidationException("NULL attribute value cannot be false")
         return 1
     if "L" in av:
-        return 3 + sum(1 + _av_bytes_size(el) for el in av["L"])
+        lst = av["L"]
+        if not isinstance(lst, list):
+            raise ValidationException("AttributeValue 'L' must be a list")
+        return 3 + sum(1 + _av_bytes_size(el) for el in lst)
     if "M" in av:
-        return 3 + sum(len(k.encode("utf-8")) + _av_bytes_size(v) for k, v in av["M"].items())
+        mp = av["M"]
+        if not isinstance(mp, dict):
+            raise ValidationException("AttributeValue 'M' must be a dict")
+        total_m = 3
+        for mk, mv in mp.items():
+            if not isinstance(mk, str):
+                raise ValidationException("AttributeValue 'M' keys must be strings")
+            total_m += len(mk.encode("utf-8")) + _av_bytes_size(mv)
+        return total_m
     if "SS" in av:
         ss = av["SS"]
-        if not ss:
-            raise ValidationException("An AttributeValue of type SS cannot be empty")
-        return sum(len(str(s).encode("utf-8")) for s in ss)
+        if not isinstance(ss, list) or not ss:
+            raise ValidationException("An AttributeValue of type SS must be a non-empty list")
+        if not all(isinstance(s, str) for s in ss):
+            raise ValidationException("An AttributeValue of type SS must contain only strings")
+        return sum(len(s.encode("utf-8")) for s in ss)
     if "NS" in av:
         ns = av["NS"]
-        if not ns:
-            raise ValidationException("An AttributeValue of type NS cannot be empty")
-        return sum(len(str(n).encode("utf-8")) for n in ns)
+        if not isinstance(ns, list) or not ns:
+            raise ValidationException("An AttributeValue of type NS must be a non-empty list")
+        if not all(isinstance(n, str) and bool(_NUM_RE.match(n.strip())) for n in ns):
+            raise ValidationException("An AttributeValue of type NS must contain only valid number strings")
+        return sum(len(n.encode("utf-8")) for n in ns)
     if "BS" in av:
         bs = av["BS"]
-        if not bs:
-            raise ValidationException("An AttributeValue of type BS cannot be empty")
-        return sum(len(x) if isinstance(x, (bytes, bytearray)) else len(base64.b64decode(str(x))) for x in bs)
+        if not isinstance(bs, list) or not bs:
+            raise ValidationException("An AttributeValue of type BS must be a non-empty list")
+        total_bs = 0
+        for x in bs:
+            if isinstance(x, (bytes, bytearray)):
+                total_bs += len(x)
+            elif isinstance(x, str):
+                try:
+                    total_bs += len(base64.b64decode(x, validate=True))
+                except (ValueError, binascii.Error) as exc:
+                    raise ValidationException(f"Invalid base64 in AttributeValue 'BS': {exc}") from exc
+            else:
+                raise ValidationException("An AttributeValue of type BS must contain only bytes or base64 strings")
+        return total_bs
     raise ValidationException(f"Unsupported AttributeValue type keys: {list(av.keys())}")
 
 
 def validate_typed_item(item: dict[str, dict[str, Any]], *, strict_item_limit: bool = True) -> int:
     """Validate all 10 AttributeValue rules and calculate DynamoDB item byte size."""
+    if not isinstance(item, dict):
+        raise ValidationException("Item must be a dict")
     total = 0
     for k, av in item.items():
-        if k == "":
+        if not isinstance(k, str) or k == "":
             raise ValidationException("Attribute name cannot be empty")
         total += len(k.encode("utf-8")) + _av_bytes_size(av)
     if strict_item_limit and total > MAX_DYNAMODB_ITEM_BYTES:
@@ -177,7 +219,12 @@ def validate_typed_item(item: dict[str, dict[str, Any]], *, strict_item_limit: b
 def _decode_bytes(val: bytes | bytearray | str) -> bytes:
     if isinstance(val, (bytes, bytearray)):
         return bytes(val)
-    return base64.b64decode(val)
+    if not isinstance(val, str):
+        raise ValidationException("Binary AttributeValue must be bytes or a base64 string")
+    try:
+        return base64.b64decode(val, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise ValidationException(f"Invalid base64 binary AttributeValue: {exc}") from exc
 
 
 def _short_float64_or_none(raw: str) -> float | None:
@@ -446,4 +493,5 @@ def _unmarshal_av(av: dict[str, Any]) -> Any:
 
 def unmarshal_typed_item(item: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """Unmarshal DynamoDB typed Item into plain Python types for boto3 Table Resource."""
+    validate_typed_item(item, strict_item_limit=False)
     return {k: _unmarshal_av(av) for k, av in item.items()}

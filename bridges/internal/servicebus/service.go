@@ -145,11 +145,14 @@ func (s *Service) verifyBearerOrActorToken(ctx context.Context, r *http.Request)
 	if r == nil {
 		return nil, nil
 	}
-	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
-	if len(authHdr) <= 7 || !strings.EqualFold(authHdr[:7], "Bearer ") {
+	authHdr, err := auth.ExtractSingleAuthorizationHeader(r.Header)
+	if err != nil {
+		return nil, err
+	}
+	rawTok, isBearer := auth.ParseBearerToken(authHdr)
+	if !isBearer {
 		return nil, nil
 	}
-	rawTok := strings.TrimSpace(authHdr[7:])
 	if rawTok == "" {
 		return nil, auth.ErrInvalidIdentityToken
 	}

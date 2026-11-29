@@ -795,3 +795,80 @@ func TestBackendLockExpirySweepAndDomainProvisioning(t *testing.T) {
 		t.Fatalf("PublishDomainEvents failed: %v", pErr)
 	}
 }
+
+func TestEventGridMultiAuthHeaderSmugglingRejected(t *testing.T) {
+	p, _, _ := newTestPipeline(t, auth.AuthModeWorkloadPassthrough, codec.SchemaModeBilingualNative, false, "", "")
+
+	// 1. POST /api/events with [Custom dummy, Bearer forged.bad.jwt] MUST return 401.
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8086/api/events", strings.NewReader(`[{"id":"1","subject":"s","eventType":"t","eventTime":"2026-11-29T00:00:00Z","data":{}}]`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Add("Authorization", "Custom dummy")
+	req.Header.Add("Authorization", "Bearer forged.bad.jwt")
+	rr := httptest.NewRecorder()
+	p.ServeHTTP(rr, req)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("multi-Auth header on /api/events status = %d, want 401 (body=%s)", rr.Code, rr.Body.String())
+	}
+
+	// 2. Webhook with leading empty + forged Bearer header MUST NOT SkipAuth.
+	reqWH := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8086/_shim/webhook", strings.NewReader(`[{"eventType":"Microsoft.EventGrid.SubscriptionValidationEvent","data":{"validationCode":"abc"}}]`))
+	reqWH.Header.Set("Content-Type", "application/json")
+	reqWH.Header.Add("Authorization", "")
+	reqWH.Header.Add("Authorization", "Bearer forged.bad.jwt")
+	rrWH := httptest.NewRecorder()
+	p.ServeHTTP(rrWH, reqWH)
+	if rrWH.Code != http.StatusUnauthorized {
+		t.Fatalf("leading empty + forged Bearer on /_shim/webhook status = %d, want 401 (body=%s)", rrWH.Code, rrWH.Body.String())
+	}
+
+	// 3. Reviewer Minor 2: extractForwardHeaders picks non-empty Authorization after leading empty entry and rejects multi-header.
+	reqLeadEmpty := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8086/api/events", nil)
+	reqLeadEmpty.Header.Add("Authorization", "")
+	reqLeadEmpty.Header.Add("Authorization", "Bearer valid.tok")
+	if got := extractForwardHeaders(reqLeadEmpty).Authorization; got != "Bearer valid.tok" {
+		t.Fatalf("extractForwardHeaders leading empty Authorization = %q, want %q", got, "Bearer valid.tok")
+	}
+	reqMulti := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8086/api/events", nil)
+	reqMulti.Header.Add("Authorization", "Bearer a")
+	reqMulti.Header.Add("Authorization", "Bearer b")
+	if got := extractForwardHeaders(reqMulti).Authorization; got != "" {
+		t.Fatalf("extractForwardHeaders multi Authorization = %q, want empty", got)
+	}
+}
+
+func TestEventGridBareAndTabBearerRegressions(t *testing.T) {
+	p, _, _ := newTestPipeline(t, auth.AuthModeWorkloadPassthrough, codec.SchemaModeBilingualNative, false, "", "")
+
+	for _, hdr := range []string{"Bearer", "Bearer\t", "Bearer\tforged.bad.jwt", "Bearer forged.bad.jwt"} {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8086/api/events", strings.NewReader(`[{"id":"1","subject":"s","eventType":"t","eventTime":"2026-11-29T00:00:00Z","data":{}}]`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", hdr)
+		rr := httptest.NewRecorder()
+		p.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("EventGrid %q status = %d, want 401 (body=%s)", hdr, rr.Code, rr.Body.String())
+		}
+	}
+
+	// Valid Bearer\t token succeeds.
+	hdrJSON, _ := json.Marshal(map[string]string{"alg": "HS256", "typ": "JWT", "kid": bridgeboot.E2ETestHMACKeyID})
+	claimsJSON, _ := json.Marshal(map[string]any{
+		"iss": "https://issuer.e2e.local",
+		"sub": "eg-user@corp.com",
+		"aud": "gcp-migration-bridges",
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+	sigIn := base64.RawURLEncoding.EncodeToString(hdrJSON) + "." + base64.RawURLEncoding.EncodeToString(claimsJSON)
+	mac := hmac.New(sha256.New, []byte(bridgeboot.E2ETestHMACSecret))
+	_, _ = mac.Write([]byte(sigIn))
+	validTok := sigIn + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+
+	reqOK := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8086/api/events", strings.NewReader(`[{"id":"1","subject":"s","eventType":"t","eventTime":"2026-11-29T00:00:00Z","dataVersion":"1.0","data":{}}]`))
+	reqOK.Header.Set("Content-Type", "application/json")
+	reqOK.Header.Set("Authorization", "Bearer\t"+validTok)
+	rrOK := httptest.NewRecorder()
+	p.ServeHTTP(rrOK, reqOK)
+	if rrOK.Code != http.StatusOK {
+		t.Fatalf("EventGrid Bearer\\t valid status = %d, want 200 (body=%s)", rrOK.Code, rrOK.Body.String())
+	}
+}

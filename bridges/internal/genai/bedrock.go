@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -560,7 +561,11 @@ func (h *Handler) handleBedrockEmbedInvoke(w http.ResponseWriter, r *http.Reques
 		return validationErr("embedding inputText or texts is required")
 	}
 	dims := DefaultEmbeddingDimensions(route.SourceModel)
-	if d, ok := payload["dimensions"].(float64); ok && int(d) > 0 {
+	if rawDims, exists := payload["dimensions"]; exists && rawDims != nil {
+		d, ok := rawDims.(float64)
+		if !ok || math.IsNaN(d) || math.IsInf(d, 0) || math.Trunc(d) != d || d < 1 || d > 4096 {
+			return validationErr("dimensions must be between 1 and 4096")
+		}
 		dims = int(d)
 	}
 	resp, err := h.backend.PredictEmbeddings(r.Context(), EmbedRequest{

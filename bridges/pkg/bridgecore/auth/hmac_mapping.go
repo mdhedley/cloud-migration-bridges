@@ -224,7 +224,10 @@ func VerifyAzureSharedKey(
 		clock = time.Now
 	}
 
-	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
+	authHdr, err := ExtractSingleAuthorizationHeader(r.Header)
+	if err != nil {
+		return nil, ErrInvalidSharedKey
+	}
 	var (
 		scheme string
 		creds  string
@@ -506,7 +509,10 @@ func VerifyCosmosMasterKey(
 		clock = time.Now
 	}
 
-	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
+	authHdr, err := ExtractSingleAuthorizationHeader(r.Header)
+	if err != nil {
+		return nil, ErrInvalidSharedKey
+	}
 	if authHdr == "" {
 		return nil, ErrInvalidSharedKey
 	}
@@ -515,6 +521,7 @@ func VerifyCosmosMasterKey(
 		return nil, ErrInvalidSharedKey
 	}
 	var authType, sigB64 string
+	var typeCount int
 	for _, part := range strings.Split(unescaped, "&") {
 		k, v, ok := strings.Cut(part, "=")
 		if !ok {
@@ -522,12 +529,13 @@ func VerifyCosmosMasterKey(
 		}
 		switch strings.ToLower(strings.TrimSpace(k)) {
 		case "type":
+			typeCount++
 			authType = strings.TrimSpace(v)
 		case "sig":
 			sigB64 = strings.TrimSpace(v)
 		}
 	}
-	if !strings.EqualFold(authType, "master") || sigB64 == "" {
+	if typeCount != 1 || !strings.EqualFold(authType, "master") || sigB64 == "" {
 		return nil, ErrInvalidSharedKey
 	}
 

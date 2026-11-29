@@ -124,23 +124,50 @@ export function encodeElen(rawNum: string | number | bigint): string {
   return `0${String(compExp).padStart(3, "0")}${complementDigits(sigDigits)}~`;
 }
 
-function bytesFromValue(val: Uint8Array | string): Uint8Array {
+const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+export function bytesFromValue(val: unknown): Uint8Array {
   if (val instanceof Uint8Array) {
     return val;
+  }
+  if (typeof val !== "string" || !BASE64_RE.test(val)) {
+    throw new ValidationException("Binary AttributeValue must be a Uint8Array or valid base64 string");
   }
   return new Uint8Array(Buffer.from(val, "base64"));
 }
 
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return val !== null && typeof val === "object" && !Array.isArray(val) && !(val instanceof Uint8Array);
+}
+
 function avByteSize(av: DynamoAttributeValue): number {
+  if (!isPlainObject(av)) {
+    throw new ValidationException("AttributeValue must be a plain object");
+  }
   const keys = Object.keys(av);
   if (keys.length !== 1) {
     throw new ValidationException(`AttributeValue must contain exactly 1 key, got ${keys.join(",")}`);
   }
   const obj = av as Record<string, unknown>;
-  if ("S" in obj) return Buffer.byteLength(String(obj["S"]), "utf8");
-  if ("N" in obj) return Buffer.byteLength(String(obj["N"]), "utf8");
-  if ("B" in obj) return bytesFromValue(obj["B"] as Uint8Array | string).byteLength;
-  if ("BOOL" in obj) return 1;
+  if ("S" in obj) {
+    if (typeof obj["S"] !== "string") {
+      throw new ValidationException("AttributeValue 'S' must be a string");
+    }
+    return Buffer.byteLength(obj["S"], "utf8");
+  }
+  if ("N" in obj) {
+    if (typeof obj["N"] !== "string" || !NUM_RE.test(obj["N"].trim())) {
+      throw new ValidationException("AttributeValue 'N' must be a valid number string");
+    }
+    return Buffer.byteLength(obj["N"], "utf8");
+  }
+  if ("B" in obj) return bytesFromValue(obj["B"]).byteLength;
+  if ("BOOL" in obj) {
+    if (typeof obj["BOOL"] !== "boolean") {
+      throw new ValidationException("AttributeValue 'BOOL' must be a boolean");
+    }
+    return 1;
+  }
   if ("NULL" in obj) {
     if (obj["NULL"] !== true) {
       throw new ValidationException("NULL attribute value cannot be false");
@@ -148,32 +175,59 @@ function avByteSize(av: DynamoAttributeValue): number {
     return 1;
   }
   if ("L" in obj) {
-    const arr = obj["L"] as readonly DynamoAttributeValue[];
-    return 3 + arr.reduce((acc, el) => acc + 1 + avByteSize(el), 0);
+    const arr = obj["L"];
+    if (!Array.isArray(arr)) {
+      throw new ValidationException("AttributeValue 'L' must be an array");
+    }
+    return 3 + arr.reduce((acc, el) => acc + 1 + avByteSize(el as DynamoAttributeValue), 0);
   }
   if ("M" in obj) {
-    const m = obj["M"] as Readonly<Record<string, DynamoAttributeValue>>;
-    return 3 + Object.entries(m).reduce((acc, [k, v]) => acc + Buffer.byteLength(k, "utf8") + avByteSize(v), 0);
+    const m = obj["M"];
+    if (!isPlainObject(m)) {
+      throw new ValidationException("AttributeValue 'M' must be a plain object");
+    }
+    return (
+      3 +
+      Object.entries(m).reduce(
+        (acc, [k, v]) => acc + Buffer.byteLength(k, "utf8") + avByteSize(v as DynamoAttributeValue),
+        0,
+      )
+    );
   }
   if ("SS" in obj) {
-    const ss = obj["SS"] as readonly string[];
-    if (ss.length === 0) throw new ValidationException("An AttributeValue of type SS cannot be empty");
+    const ss = obj["SS"];
+    if (!Array.isArray(ss) || ss.length === 0) {
+      throw new ValidationException("An AttributeValue of type SS must be a non-empty array");
+    }
+    if (!ss.every((s) => typeof s === "string")) {
+      throw new ValidationException("An AttributeValue of type SS must contain only strings");
+    }
     return ss.reduce((acc, s) => acc + Buffer.byteLength(s, "utf8"), 0);
   }
   if ("NS" in obj) {
-    const ns = obj["NS"] as readonly string[];
-    if (ns.length === 0) throw new ValidationException("An AttributeValue of type NS cannot be empty");
+    const ns = obj["NS"];
+    if (!Array.isArray(ns) || ns.length === 0) {
+      throw new ValidationException("An AttributeValue of type NS must be a non-empty array");
+    }
+    if (!ns.every((n) => typeof n === "string" && NUM_RE.test(n.trim()))) {
+      throw new ValidationException("An AttributeValue of type NS must contain only valid number strings");
+    }
     return ns.reduce((acc, n) => acc + Buffer.byteLength(n, "utf8"), 0);
   }
   if ("BS" in obj) {
-    const bs = obj["BS"] as readonly (Uint8Array | string)[];
-    if (bs.length === 0) throw new ValidationException("An AttributeValue of type BS cannot be empty");
+    const bs = obj["BS"];
+    if (!Array.isArray(bs) || bs.length === 0) {
+      throw new ValidationException("An AttributeValue of type BS must be a non-empty array");
+    }
     return bs.reduce((acc, b) => acc + bytesFromValue(b).byteLength, 0);
   }
   throw new ValidationException(`Unsupported AttributeValue keys: ${keys.join(",")}`);
 }
 
 export function validateTypedItem(item: AttributeValueMap, strictItemLimit = true): number {
+  if (!isPlainObject(item)) {
+    throw new ValidationException("Item must be a plain object");
+  }
   let total = 0;
   for (const [k, v] of Object.entries(item)) {
     if (k === "") {
@@ -453,6 +507,7 @@ function unmarshalAv(av: DynamoAttributeValue): unknown {
 }
 
 export function unmarshalTypedItem(item: AttributeValueMap): Record<string, unknown> {
+  validateTypedItem(item, false);
   const out: Record<string, unknown> = {};
   for (const [k, av] of Object.entries(item)) {
     out[k] = unmarshalAv(av);

@@ -393,5 +393,19 @@ class SqsSnsBridgeClientTest {
                         "ip", MessageAttributeValue.ofString("10.1.2.3")),
                 "",
                 "MessageAttributes"));
+
+        // Non-object / null JSON policy & body guards (New Blocking C)
+        assertFalse(SnsFilterPolicy.matchesFilterPolicy(
+                "null", Map.of("a", MessageAttributeValue.ofString("1")), "", "MessageAttributes"));
+        assertFalse(SnsFilterPolicy.matchesFilterPolicy(
+                "[1]", Map.of("a", MessageAttributeValue.ofString("1")), "", "MessageAttributes"));
+        assertFalse(SnsFilterPolicy.matchesFilterPolicy(
+                Map.of("a", List.of("1")), null, "null", "MessageBody"));
+        assertFalse(SnsFilterPolicy.matchesFilterPolicy(
+                Map.of("a", List.of("1")), null, "[1]", "MessageBody"));
+        assertFalse(SnsFilterPolicy.matchesFilterPolicy(
+                Map.of("a", List.of(Map.of("exists", "yes"))), Map.of(), "", "MessageAttributes"));
+        assertEquals("", SnsFilterPolicy.compilePubSubFilter("null"));
+        assertEquals("", SnsFilterPolicy.compilePubSubFilter("[1]"));
     }
 }

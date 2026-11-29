@@ -194,6 +194,36 @@ describe("azure-cosmos-nosql Stage 2 TypeScript SDK", () => {
       container.items.query({ query: "SELECT * FROM c WHERE BAD_FN(c.id) = 1" }, "TENANT#1").fetchAll(),
     ).rejects.toThrow(CosmosBadRequestError);
 
+    for (const badSql of [
+      "SELECT TOP 1e2 * FROM c",
+      "SELECT TOP 1e-2 * FROM c",
+      "SELECT TOP 99999999999 * FROM c",
+      "SELECT * FROM c OFFSET 1e2 LIMIT 1",
+      "SELECT * FROM c OFFSET 0 LIMIT 1e2",
+      "SELECT * FROM c OFFSET 99999999999 LIMIT 1",
+      "SELECT * FROM c OFFSET 0 LIMIT 99999999999",
+      "SELECT * FROM c WHERE c.count = 1e500",
+    ]) {
+      await expect(container.items.query({ query: badSql }, "TENANT#1").fetchAll()).rejects.toThrow(
+        CosmosBadRequestError,
+      );
+    }
+    await expect(
+      container.items
+        .query(
+          {
+            query: "SELECT * FROM c WHERE c.count = @x",
+            parameters: [{ name: "@x" } as unknown as { name: string; value: unknown }],
+          },
+          "TENANT#1",
+        )
+        .fetchAll(),
+    ).rejects.toThrow(CosmosBadRequestError);
+    const bigNumRes = await container.items
+      .query({ query: "SELECT * FROM c WHERE c.count = 999999999999999999999999999" }, "TENANT#1")
+      .fetchAll();
+    expect(bigNumRes.resources).toEqual([]);
+
     await expect(
       container.items.batch(
         [

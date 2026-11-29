@@ -474,12 +474,11 @@ func (c *Client) AdminAddUserToGroup(ctx context.Context, _, username, groupName
 		return nil, err
 	}
 	if len(rec.Groups) > 0 {
-		claims := map[string]any{
-			"sub":              rec.LocalID,
-			"oid":              rec.LocalID,
-			"cognito:username": rec.Username,
-			"cognito:groups":   rec.Groups,
-		}
+		claims := deepCopyClaims(rec.CustomAttributes)
+		claims["sub"] = rec.LocalID
+		claims["oid"] = rec.LocalID
+		claims["cognito:username"] = rec.Username
+		claims["cognito:groups"] = rec.Groups
 		_, fullCopy, overflow, berr := EnforceClaimsBudget(rec.LocalID, claims, c.claimsOverflowMaxBytes)
 		if berr != nil {
 			return nil, berr

@@ -67,7 +67,11 @@ def enforce_claims_budget(
 
     full_claims = copy.deepcopy(normalized)
     trimmed = copy.deepcopy(normalized)
-    ref = clean_uid or str(trimmed.get("sub") or trimmed.get("oid") or "unknown")
+    sub_val = trimmed.get("sub")
+    oid_val = trimmed.get("oid")
+    clean_sub = sub_val.strip() if isinstance(sub_val, str) else ""
+    clean_oid = oid_val.strip() if isinstance(oid_val, str) else ""
+    ref = clean_uid or clean_sub or clean_oid or "unknown"
     trimmed["claims_overflow"] = True
     trimmed["claims_ref"] = ref
 

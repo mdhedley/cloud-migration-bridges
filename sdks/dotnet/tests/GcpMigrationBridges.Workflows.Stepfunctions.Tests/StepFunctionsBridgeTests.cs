@@ -158,5 +158,28 @@ public sealed class StepFunctionsBridgeTests
         Assert.Equal("PaymentDeclined", fDesc["error"]);
         Assert.Throws<TaskTimedOutException>(() => c2.SendTaskHeartbeat(padded));
         Assert.Throws<InvalidTokenException>(() => c2.SendTaskSuccess("bad!token!", "{}"));
+        var anonSync = c2.StartSyncExecution("arn:aws:states:us-east-1:123456789012:stateMachine:saga", input: "{\"anon\":true}");
+        Assert.EndsWith($":{anonSync["name"]}", Assert.IsType<string>(anonSync["executionArn"]));
+    }
+
+    [Fact]
+    public void NonStringTaskTokenFieldsThrowInvalidTokenExceptionAcrossAllTaskApis()
+    {
+        using var client = new StepFunctionsBridgeClient(transport: new InMemoryWorkflowsTransport());
+        string b64NonStringCb = Convert.ToBase64String(Encoding.UTF8.GetBytes("{\"callbackId\":123}"))
+            .Replace('+', '-').Replace('/', '_').TrimEnd('=');
+
+        foreach (var badToken in new[]
+        {
+            "{\"callbackId\":123}",
+            b64NonStringCb,
+            "{\"callbackId\":\"cb1\",\"execArn\":123}",
+            "{\"callbackId\":\"cb1\",\"executionArn\":true}",
+        })
+        {
+            Assert.Throws<InvalidTokenException>(() => client.SendTaskHeartbeat(badToken));
+            Assert.Throws<InvalidTokenException>(() => client.SendTaskSuccess(badToken, "{}"));
+            Assert.Throws<InvalidTokenException>(() => client.SendTaskFailure(badToken, "err", "cause"));
+        }
     }
 }

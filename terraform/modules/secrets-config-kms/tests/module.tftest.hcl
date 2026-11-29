@@ -44,7 +44,7 @@ run "sidecar_spec_secrets_kms_and_unified_endpoints" {
   }
 
   assert {
-    condition     = output.app_env_vars["AWS_ENDPOINT_URL_SECRETSMANAGER"] == "http://127.0.0.1:8091" && output.app_env_vars["AWS_ENDPOINT_URL_SSM"] == "http://127.0.0.1:8091" && output.app_env_vars["AWS_ENDPOINT_URL_KMS"] == "http://127.0.0.1:8091" && output.app_env_vars["AWS_ENDPOINT_URL_STS"] == "http://127.0.0.1:8091" && output.app_env_vars["AZURE_KEYVAULT_ENDPOINT"] == "http://127.0.0.1:8091" && output.app_env_vars["AZURE_APPCONFIG_ENDPOINT"] == "http://127.0.0.1:8091"
+    condition     = output.app_env_vars["AWS_ENDPOINT_URL_SECRETS_MANAGER"] == "http://127.0.0.1:8091" && output.app_env_vars["AWS_ENDPOINT_URL_SSM"] == "http://127.0.0.1:8091" && output.app_env_vars["AWS_ENDPOINT_URL_KMS"] == "http://127.0.0.1:8091" && output.app_env_vars["AWS_ENDPOINT_URL_STS"] == "http://127.0.0.1:8091" && output.app_env_vars["AZURE_KEYVAULT_URL"] == "http://127.0.0.1:8091" && output.app_env_vars["AZURE_APPCONFIG_ENDPOINT"] == "http://127.0.0.1:8091"
     error_message = "Expected all 6 unified AWS/Azure secrets, config, and KMS loopback endpoints."
   }
 

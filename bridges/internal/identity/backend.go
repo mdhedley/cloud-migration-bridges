@@ -19,18 +19,19 @@ var (
 
 // UserRecord represents a canonical CIAM user across Identity Platform and Cognito/Entra.
 type UserRecord struct {
-	LocalID          string            `json:"localId"`
-	Email            string            `json:"email"`
-	Username         string            `json:"username"`
-	DisplayName      string            `json:"displayName,omitempty"`
-	EmailVerified    bool              `json:"emailVerified"`
-	Disabled         bool              `json:"disabled"`
-	ValidSince       int64             `json:"validSince,omitempty"`
-	TenantID         string            `json:"tenantId,omitempty"`
-	PhoneNumber      string            `json:"phoneNumber,omitempty"`
-	Groups           []string          `json:"groups,omitempty"`
-	Attributes       map[string]string `json:"attributes,omitempty"`
-	CustomAttributes map[string]any    `json:"customAttributes,omitempty"`
+	LocalID             string            `json:"localId"`
+	Email               string            `json:"email"`
+	Username            string            `json:"username"`
+	DisplayName         string            `json:"displayName,omitempty"`
+	EmailVerified       bool              `json:"emailVerified"`
+	Disabled            bool              `json:"disabled"`
+	ForceChangePassword bool              `json:"forceChangePassword,omitempty"`
+	ValidSince          int64             `json:"validSince,omitempty"`
+	TenantID            string            `json:"tenantId,omitempty"`
+	PhoneNumber         string            `json:"phoneNumber,omitempty"`
+	Groups              []string          `json:"groups,omitempty"`
+	Attributes          map[string]string `json:"attributes,omitempty"`
+	CustomAttributes    map[string]any    `json:"customAttributes,omitempty"`
 }
 
 // SignUpInput carries Cognito SignUp / registration fields.
@@ -46,29 +47,31 @@ type SignUpInput struct {
 
 // AdminCreateUserInput carries Cognito AdminCreateUser fields.
 type AdminCreateUserInput struct {
-	LocalID           string
-	Username          string
-	Email             string
-	TemporaryPassword string
-	DisplayName       string
-	PhoneNumber       string
-	EmailVerified     bool
-	Disabled          bool
-	TenantID          string
-	Attributes        map[string]string
-	Groups            []string
+	LocalID             string
+	Username            string
+	Email               string
+	TemporaryPassword   string
+	ForceChangePassword bool
+	DisplayName         string
+	PhoneNumber         string
+	EmailVerified       bool
+	Disabled            bool
+	TenantID            string
+	Attributes          map[string]string
+	Groups              []string
 }
 
 // UserUpdateInput carries partial updates for an existing user.
 type UserUpdateInput struct {
-	Email            *string
-	DisplayName      *string
-	Password         *string
-	PhoneNumber      *string
-	Disabled         *bool
-	EmailVerified    *bool
-	Attributes       map[string]string
-	CustomAttributes map[string]any
+	Email               *string
+	DisplayName         *string
+	Password            *string
+	ForceChangePassword *bool
+	PhoneNumber         *string
+	Disabled            *bool
+	EmailVerified       *bool
+	Attributes          map[string]string
+	CustomAttributes    map[string]any
 }
 
 // MFAFinalizeInput carries Cognito RespondToAuthChallenge MFA finalization fields.

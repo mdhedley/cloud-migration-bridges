@@ -145,6 +145,17 @@ func (h *Handler) cognitoInitiateAuth(w http.ResponseWriter, r *http.Request) er
 				return mapBackendError(err)
 			}
 		}
+		if u.ForceChangePassword {
+			sess := h.signer.CreateChallengeSession("NEW_PASSWORD_REQUIRED", u.Email, u.LocalID, clientID, 5*time.Minute)
+			writeCognitoJSON(w, http.StatusOK, map[string]any{
+				"ChallengeName": "NEW_PASSWORD_REQUIRED",
+				"Session":       sess,
+				"ChallengeParameters": map[string]string{
+					"USER_ID_FOR_SRP": u.Email,
+				},
+			})
+			return nil
+		}
 		return h.writeAuthResult(w, u, poolID, clientID)
 
 	case "REFRESH_TOKEN_AUTH", "REFRESH_TOKEN":
@@ -154,7 +165,7 @@ func (h *Handler) cognitoInitiateAuth(w http.ResponseWriter, r *http.Request) er
 		}
 		entry, err := h.signer.ValidateRefreshToken(rtok, func(uid string) int64 {
 			u, lerr := h.backend.LookupByID(r.Context(), uid)
-			if lerr != nil || u.Disabled {
+			if lerr != nil || u.Disabled || u.ForceChangePassword {
 				return time.Now().UTC().Unix() + 3600
 			}
 			return u.ValidSince
@@ -168,6 +179,9 @@ func (h *Handler) cognitoInitiateAuth(w http.ResponseWriter, r *http.Request) er
 		}
 		if u.Disabled {
 			return cognitoNotAuthorized("User is disabled.")
+		}
+		if u.ForceChangePassword {
+			return cognitoNotAuthorized("Password change required.")
 		}
 		idTok, accTok, _, err := h.signer.MintCognitoTokens(u, h.poolIssuer(poolID), clientID, nil, defaultTokenTTL)
 		if err != nil {
@@ -220,17 +234,33 @@ func (h *Handler) cognitoRespondToAuthChallenge(w http.ResponseWriter, r *http.R
 		if newPW == "" {
 			return cognitoInvalidParam("ChallengeResponses.NEW_PASSWORD is required")
 		}
+		if strings.TrimSpace(req.Session) == "" {
+			return cognitoNotAuthorized("Session is required for NEW_PASSWORD_REQUIRED challenge.")
+		}
 		u, err := h.backend.LookupByEmailOrUsername(r.Context(), username)
 		if err != nil {
 			return mapBackendError(err)
 		}
-		u, err = h.backend.UpdateUser(r.Context(), u.LocalID, UserUpdateInput{Password: &newPW})
+		if u.Disabled {
+			return cognitoNotAuthorized("User is disabled.")
+		}
+		if err := h.signer.ConsumeChallengeSession(req.Session, "NEW_PASSWORD_REQUIRED", username, u.LocalID, clientID); err != nil {
+			return cognitoNotAuthorized("Invalid session for the user, session is expired or already used.")
+		}
+		forceFalse := false
+		u, err = h.backend.UpdateUser(r.Context(), u.LocalID, UserUpdateInput{
+			Password:            &newPW,
+			ForceChangePassword: &forceFalse,
+		})
 		if err != nil {
 			return mapBackendError(err)
 		}
 		return h.writeAuthResult(w, u, poolID, clientID)
 
 	case "SOFTWARE_TOKEN_MFA":
+		if strings.TrimSpace(req.Session) == "" {
+			return cognitoNotAuthorized("Session is required for SOFTWARE_TOKEN_MFA challenge.")
+		}
 		code := req.ChallengeResponses["SOFTWARE_TOKEN_MFA_CODE"]
 		u, err := h.backend.FinalizeMFASignIn(r.Context(), MFAFinalizeInput{
 			Username:      username,
@@ -241,9 +271,18 @@ func (h *Handler) cognitoRespondToAuthChallenge(w http.ResponseWriter, r *http.R
 		if err != nil {
 			return mapBackendError(err)
 		}
+		if u.Disabled {
+			return cognitoNotAuthorized("User is disabled.")
+		}
+		if u.ForceChangePassword {
+			return cognitoNotAuthorized("Password change required.")
+		}
 		return h.writeAuthResult(w, u, poolID, clientID)
 
 	case "SMS_MFA":
+		if strings.TrimSpace(req.Session) == "" {
+			return cognitoNotAuthorized("Session is required for SMS_MFA challenge.")
+		}
 		code := req.ChallengeResponses["SMS_MFA_CODE"]
 		u, err := h.backend.FinalizeMFASignIn(r.Context(), MFAFinalizeInput{
 			Username:      username,
@@ -253,6 +292,12 @@ func (h *Handler) cognitoRespondToAuthChallenge(w http.ResponseWriter, r *http.R
 		})
 		if err != nil {
 			return mapBackendError(err)
+		}
+		if u.Disabled {
+			return cognitoNotAuthorized("User is disabled.")
+		}
+		if u.ForceChangePassword {
+			return cognitoNotAuthorized("Password change required.")
 		}
 		return h.writeAuthResult(w, u, poolID, clientID)
 
@@ -536,13 +581,14 @@ func (h *Handler) cognitoAdminCreateUser(w http.ResponseWriter, r *http.Request)
 		email = strings.TrimSpace(req.Username)
 	}
 	u, err := h.backend.AdminCreateUser(r.Context(), AdminCreateUserInput{
-		Username:          strings.TrimSpace(req.Username),
-		Email:             email,
-		TemporaryPassword: req.TemporaryPassword,
-		DisplayName:       displayName,
-		PhoneNumber:       phone,
-		EmailVerified:     true,
-		Attributes:        attrs,
+		Username:            strings.TrimSpace(req.Username),
+		Email:               email,
+		TemporaryPassword:   req.TemporaryPassword,
+		ForceChangePassword: true,
+		DisplayName:         displayName,
+		PhoneNumber:         phone,
+		EmailVerified:       true,
+		Attributes:          attrs,
 	})
 	if err != nil {
 		return mapBackendError(err)
@@ -570,8 +616,18 @@ func (h *Handler) cognitoAdminSetUserPassword(w http.ResponseWriter, r *http.Req
 	if err != nil {
 		return mapBackendError(err)
 	}
-	if _, err := h.backend.UpdateUser(r.Context(), u.LocalID, UserUpdateInput{Password: &req.Password}); err != nil {
+	forceChange := !req.Permanent
+	if _, err := h.backend.UpdateUser(r.Context(), u.LocalID, UserUpdateInput{
+		Password:            &req.Password,
+		ForceChangePassword: &forceChange,
+	}); err != nil {
 		return mapBackendError(err)
+	}
+	if !req.Permanent {
+		if err := h.backend.RevokeRefreshTokens(r.Context(), u.LocalID); err != nil {
+			return mapBackendError(err)
+		}
+		h.signer.RevokeUser(u.LocalID)
 	}
 	writeCognitoJSON(w, http.StatusOK, map[string]any{})
 	return nil
@@ -592,6 +648,12 @@ func (h *Handler) cognitoAdminSetUserEnabled(w http.ResponseWriter, r *http.Requ
 	disabled := !enabled
 	if _, err := h.backend.UpdateUser(r.Context(), u.LocalID, UserUpdateInput{Disabled: &disabled}); err != nil {
 		return mapBackendError(err)
+	}
+	if disabled {
+		if err := h.backend.RevokeRefreshTokens(r.Context(), u.LocalID); err != nil {
+			return mapBackendError(err)
+		}
+		h.signer.RevokeUser(u.LocalID)
 	}
 	writeCognitoJSON(w, http.StatusOK, map[string]any{})
 	return nil
@@ -783,6 +845,10 @@ func (h *Handler) verifyCognitoAccessToken(ctx context.Context, accessToken stri
 	if err != nil {
 		return nil, cognitoNotAuthorized("Invalid Access Token")
 	}
+	tokenUse, _ := claims.Raw["token_use"].(string)
+	if !strings.EqualFold(strings.TrimSpace(tokenUse), "access") {
+		return nil, cognitoNotAuthorized("Invalid Access Token")
+	}
 	u, err := h.backend.LookupByID(ctx, claims.Subject)
 	if err != nil {
 		return nil, cognitoNotAuthorized("Invalid Access Token")
@@ -797,6 +863,15 @@ func (h *Handler) verifyCognitoAccessToken(ctx context.Context, accessToken stri
 }
 
 func (h *Handler) writeAuthResult(w http.ResponseWriter, u *UserRecord, poolID, clientID string) error {
+	if u == nil {
+		return cognitoNotAuthorized("User does not exist.")
+	}
+	if u.Disabled {
+		return cognitoNotAuthorized("User is disabled.")
+	}
+	if u.ForceChangePassword {
+		return cognitoNotAuthorized("Password change required.")
+	}
 	idTok, accTok, refTok, err := h.signer.MintCognitoTokens(u, h.poolIssuer(poolID), clientID, nil, defaultTokenTTL)
 	if err != nil {
 		return err
@@ -873,6 +948,9 @@ func buildCognitoUserSummary(u *UserRecord) map[string]any {
 }
 
 func cognitoUserStatus(u *UserRecord) string {
+	if u != nil && u.ForceChangePassword {
+		return "FORCE_CHANGE_PASSWORD"
+	}
 	if u != nil && !u.EmailVerified && u.Disabled {
 		return "UNCONFIRMED"
 	}

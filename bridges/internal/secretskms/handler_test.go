@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
 func newTestSKHandler(t *testing.T) (*Handler, string) {
@@ -350,5 +352,272 @@ func TestKMSDecryptValidationSignVerifyMismatchAndRawFallback(t *testing.T) {
 	}, nil)
 	if delDec.Code != http.StatusBadRequest || !strings.Contains(delDec.Body.String(), "KMSInvalidStateException") {
 		t.Fatalf("Pending deletion Decrypt = %d body=%s", delDec.Code, delDec.Body.String())
+	}
+}
+
+func TestSecretsKMSMultiAuthHeaderSmugglingRejected(t *testing.T) {
+	h, sec := newTestSKHandler(t)
+	validTok := mintHMACJWT(t, sec, "alice@corp.com")
+
+	// 1. Secrets Manager CreateSecret with [Custom dummy, Bearer forged.bad.jwt] MUST fail closed.
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"Name":"smuggled-sec","SecretString":"v"}`))
+	req.Header.Set("Content-Type", "application/x-amz-json-1.1")
+	req.Header.Set("X-Amz-Target", "secretsmanager.CreateSecret")
+	req.Header.Add("Authorization", "Custom dummy")
+	req.Header.Add("Authorization", "Bearer forged.bad.jwt")
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code == http.StatusOK {
+		t.Fatalf("multi-Auth header on secretsmanager.CreateSecret succeeded (200), want error")
+	}
+
+	// 2. Key Vault GET with [Custom dummy, Bearer validTok] MUST fail closed with 401.
+	kvReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8091/secrets/my-sec?api-version=7.4", nil)
+	kvReq.Header.Add("Authorization", "Custom dummy")
+	kvReq.Header.Add("Authorization", "Bearer "+validTok)
+	kvRR := httptest.NewRecorder()
+	h.ServeHTTP(kvRR, kvReq)
+	if kvRR.Code != http.StatusUnauthorized {
+		t.Fatalf("multi-Auth header on Key Vault status = %d, want 401 (body=%s)", kvRR.Code, kvRR.Body.String())
+	}
+}
+
+func TestSecretsKMSNilJWKSVerifierAndErrorSanitization(t *testing.T) {
+	backend := NewBackend(context.Background(), "", true)
+	h, err := NewHandler(HandlerOptions{
+		Backend:    backend,
+		OIDCIssuer: "https://issuer.e2e.local",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Explicit Authorization: Bearer (including bare "Bearer") and X-Bridge-Actor-Token MUST fail closed (401) when JWKSVerifier == nil.
+	for _, tc := range []struct {
+		name string
+		hdrs map[string]string
+	}{
+		{"forged-bearer", map[string]string{"Authorization": "Bearer forged.bad.jwt"}},
+		{"bare-bearer", map[string]string{"Authorization": "Bearer"}},
+		{"tab-bearer", map[string]string{"Authorization": "Bearer\tforged.bad.jwt"}},
+		{"actor-token", map[string]string{"X-Bridge-Actor-Token": "forged-actor-token"}},
+	} {
+		for _, target := range []string{"secretsmanager.ListSecrets", "AmazonSSM.GetParameter", "TrentService.CreateKey"} {
+			rr := doAWSJSON(h, target, map[string]any{"Name": "x"}, tc.hdrs)
+			if rr.Code != http.StatusUnauthorized {
+				t.Fatalf("%s %s with nil JWKSVerifier = %d, want 401 (body=%s)", target, tc.name, rr.Code, rr.Body.String())
+			}
+		}
+		acRR := doREST(h, http.MethodPut, "/kv/app:flag?api-version=1.0", tc.hdrs, map[string]any{"value": "on"})
+		if acRR.Code != http.StatusUnauthorized {
+			t.Fatalf("AppConfig %s with nil JWKSVerifier = %d, want 401 (body=%s)", tc.name, acRR.Code, acRR.Body.String())
+		}
+		kvRR := doREST(h, http.MethodGet, "/secrets/test?api-version=7.5", tc.hdrs, nil)
+		if kvRR.Code != http.StatusUnauthorized {
+			t.Fatalf("KeyVault %s with nil JWKSVerifier = %d, want 401 (body=%s)", tc.name, kvRR.Code, kvRR.Body.String())
+		}
+	}
+
+	// 2. Unauthenticated WORKLOAD_PASSTHROUGH without Bearer/Actor headers still works on AWS Secrets Manager.
+	okRR := doAWSJSON(h, "secretsmanager.ListSecrets", map[string]any{}, nil)
+	if okRR.Code != http.StatusOK {
+		t.Fatalf("SecretsManager ListSecrets without Bearer = %d, want 200", okRR.Code)
+	}
+
+	// 3. writeAWSErr sanitizes raw gRPC / goroutine stack strings.
+	errRR := httptest.NewRecorder()
+	h.writeAWSErr(errRR, errors.New("rpc error: code = Unavailable desc = backend down\ngoroutine 1 [running]:\nsecret-leak"), protocol.AWSJSONResponseOptions{Version: "1.1"}, "NotFound", "Exists")
+	if strings.Contains(errRR.Body.String(), "goroutine ") || strings.Contains(errRR.Body.String(), "rpc error: code =") {
+		t.Fatalf("writeAWSErr leaked internal details: %s", errRR.Body.String())
+	}
+}
+
+func TestSecretsKMSDualTokenAndTabBearerRegressions(t *testing.T) {
+	h, sec := newTestSKHandler(t)
+	validTok := mintHMACJWT(t, sec, "alice@corp.com")
+	actorTok := mintHMACJWT(t, sec, "actor@corp.com")
+
+	// 1. Valid X-Bridge-Actor-Token paired with forged/bare/tab Authorization: Bearer MUST fail closed (401).
+	for _, badAuth := range []string{"Bearer forged.bad.jwt", "Bearer", "Bearer\t", "Bearer\tforged.bad.jwt"} {
+		hdrs := map[string]string{
+			auth.HeaderBridgeActorToken: actorTok,
+			"Authorization":             badAuth,
+		}
+		for _, target := range []string{"secretsmanager.ListSecrets", "AmazonSSM.GetParameter", "TrentService.CreateKey"} {
+			rr := doAWSJSON(h, target, map[string]any{"Name": "x"}, hdrs)
+			if rr.Code != http.StatusUnauthorized {
+				t.Fatalf("%s dual-token (%q) = %d, want 401 (body=%s)", target, badAuth, rr.Code, rr.Body.String())
+			}
+		}
+		kvRR := doREST(h, http.MethodGet, "/secrets/test?api-version=7.5", hdrs, nil)
+		if kvRR.Code != http.StatusUnauthorized {
+			t.Fatalf("KeyVault dual-token (%q) = %d, want 401", badAuth, kvRR.Code)
+		}
+		acRR := doREST(h, http.MethodPut, "/kv/app:flag?api-version=1.0", hdrs, map[string]any{"value": "on"})
+		if acRR.Code != http.StatusUnauthorized {
+			t.Fatalf("AppConfig dual-token (%q) = %d, want 401", badAuth, acRR.Code)
+		}
+	}
+
+	// 2. Bearer\tforged.bad.jwt MUST fail closed (401) across all 5 surfaces; Bearer\t<validTok> succeeds.
+	for _, target := range []string{"secretsmanager.ListSecrets", "AmazonSSM.GetParametersByPath"} {
+		if rr := doAWSJSON(h, target, map[string]any{}, map[string]string{"Authorization": "Bearer\tforged.bad.jwt"}); rr.Code != http.StatusUnauthorized {
+			t.Fatalf("%s Bearer\\t forged = %d, want 401", target, rr.Code)
+		}
+		if rr := doAWSJSON(h, target, map[string]any{}, map[string]string{"Authorization": "Bearer\t" + validTok}); rr.Code != http.StatusOK {
+			t.Fatalf("%s Bearer\\t valid = %d, want 200 (body=%s)", target, rr.Code, rr.Body.String())
+		}
+	}
+
+	// 3. Valid X-Bridge-Actor-Token + valid Authorization: Bearer succeeds.
+	dualOK := doAWSJSON(h, "secretsmanager.ListSecrets", map[string]any{}, map[string]string{
+		auth.HeaderBridgeActorToken: actorTok,
+		"Authorization":             "Bearer " + validTok,
+	})
+	if dualOK.Code != http.StatusOK {
+		t.Fatalf("dual valid tokens = %d, want 200 (body=%s)", dualOK.Code, dualOK.Body.String())
+	}
+}
+
+func TestSecretsKMSRandomLengthAndDataKeyBytesBounds(t *testing.T) {
+	h, _ := newTestSKHandler(t)
+
+	// 1. GetRandomPassword defaults & valid boundaries (1, 64, 4096).
+	for _, tc := range []struct {
+		name    string
+		payload map[string]any
+		wantLen int
+	}{
+		{name: "omitted-default", payload: map[string]any{}, wantLen: 32},
+		{name: "null-default", payload: map[string]any{"PasswordLength": nil}, wantLen: 32},
+		{name: "min-1", payload: map[string]any{"PasswordLength": 1}, wantLen: 1},
+		{name: "mid-64", payload: map[string]any{"PasswordLength": 64}, wantLen: 64},
+		{name: "max-4096", payload: map[string]any{"PasswordLength": 4096}, wantLen: 4096},
+	} {
+		rr := doAWSJSON(h, "secretsmanager.GetRandomPassword", tc.payload, nil)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GetRandomPassword(%s) status=%d, want 200 (body=%s)", tc.name, rr.Code, rr.Body.String())
+		}
+		var out struct {
+			RandomPassword string `json:"RandomPassword"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+			t.Fatalf("GetRandomPassword(%s) unmarshal: %v", tc.name, err)
+		}
+		if len(out.RandomPassword) != tc.wantLen {
+			t.Fatalf("GetRandomPassword(%s) len=%d, want %d", tc.name, len(out.RandomPassword), tc.wantLen)
+		}
+	}
+
+	// 2. GetRandomPassword invalid/out-of-range/non-integer/wrong-type -> HTTP 400 InvalidParameterException.
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{name: "huge-1e18", raw: `{"PasswordLength":1e18}`},
+		{name: "above-max-4097", raw: `{"PasswordLength":4097}`},
+		{name: "zero", raw: `{"PasswordLength":0}`},
+		{name: "negative", raw: `{"PasswordLength":-5}`},
+		{name: "fractional", raw: `{"PasswordLength":1.5}`},
+		{name: "string", raw: `{"PasswordLength":"32"}`},
+		{name: "array", raw: `{"PasswordLength":[32]}`},
+		{name: "bool", raw: `{"PasswordLength":true}`},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tc.raw))
+		req.Header.Set("Content-Type", "application/x-amz-json-1.1")
+		req.Header.Set("X-Amz-Target", "secretsmanager.GetRandomPassword")
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "InvalidParameterException") {
+			t.Fatalf("GetRandomPassword(%s) status=%d body=%s, want 400 InvalidParameterException", tc.name, rr.Code, rr.Body.String())
+		}
+	}
+
+	// 3. GenerateDataKey & GenerateDataKeyWithoutPlaintext defaults & valid boundaries (1, 64, 1024).
+	for _, tc := range []struct {
+		name    string
+		target  string
+		payload map[string]any
+		wantLen int
+		wantPT  bool
+	}{
+		{name: "default-aes256", target: "TrentService.GenerateDataKey", payload: map[string]any{"KeyId": "alias/e2e-sym-key"}, wantLen: 32, wantPT: true},
+		{name: "aes128", target: "TrentService.GenerateDataKey", payload: map[string]any{"KeyId": "alias/e2e-sym-key", "KeySpec": "AES_128"}, wantLen: 16, wantPT: true},
+		{name: "min-1", target: "TrentService.GenerateDataKey", payload: map[string]any{"KeyId": "alias/e2e-sym-key", "NumberOfBytes": 1}, wantLen: 1, wantPT: true},
+		{name: "mid-64", target: "TrentService.GenerateDataKey", payload: map[string]any{"KeyId": "alias/e2e-sym-key", "NumberOfBytes": 64}, wantLen: 64, wantPT: true},
+		{name: "max-1024", target: "TrentService.GenerateDataKey", payload: map[string]any{"KeyId": "alias/e2e-sym-key", "NumberOfBytes": 1024}, wantLen: 1024, wantPT: true},
+		{name: "without-pt-1024", target: "TrentService.GenerateDataKeyWithoutPlaintext", payload: map[string]any{"KeyId": "alias/e2e-sym-key", "NumberOfBytes": 1024}, wantLen: 0, wantPT: false},
+	} {
+		rr := doAWSJSON(h, tc.target, tc.payload, nil)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("%s(%s) status=%d, want 200 (body=%s)", tc.target, tc.name, rr.Code, rr.Body.String())
+		}
+		var out map[string]string
+		if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+			t.Fatalf("%s(%s) unmarshal: %v", tc.target, tc.name, err)
+		}
+		if out["CiphertextBlob"] == "" {
+			t.Fatalf("%s(%s) missing CiphertextBlob", tc.target, tc.name)
+		}
+		if tc.wantPT {
+			pt, err := base64.StdEncoding.DecodeString(out["Plaintext"])
+			if err != nil || len(pt) != tc.wantLen {
+				t.Fatalf("%s(%s) plaintext len=%d err=%v, want %d", tc.target, tc.name, len(pt), err, tc.wantLen)
+			}
+		} else if _, hasPT := out["Plaintext"]; hasPT {
+			t.Fatalf("%s(%s) unexpectedly returned Plaintext", tc.target, tc.name)
+		}
+	}
+
+	// 4. GenerateDataKey & GenerateDataKeyWithoutPlaintext invalid NumberOfBytes -> HTTP 400 ValidationException.
+	for _, target := range []string{"TrentService.GenerateDataKey", "TrentService.GenerateDataKeyWithoutPlaintext"} {
+		for _, tc := range []struct {
+			name string
+			raw  string
+		}{
+			{name: "huge-1e18", raw: `{"KeyId":"alias/e2e-sym-key","NumberOfBytes":1e18}`},
+			{name: "above-max-1025", raw: `{"KeyId":"alias/e2e-sym-key","NumberOfBytes":1025}`},
+			{name: "zero", raw: `{"KeyId":"alias/e2e-sym-key","NumberOfBytes":0}`},
+			{name: "negative", raw: `{"KeyId":"alias/e2e-sym-key","NumberOfBytes":-5}`},
+			{name: "fractional", raw: `{"KeyId":"alias/e2e-sym-key","NumberOfBytes":1.5}`},
+			{name: "string", raw: `{"KeyId":"alias/e2e-sym-key","NumberOfBytes":"32"}`},
+			{name: "array", raw: `{"KeyId":"alias/e2e-sym-key","NumberOfBytes":[32]}`},
+			{name: "bool", raw: `{"KeyId":"alias/e2e-sym-key","NumberOfBytes":true}`},
+		} {
+			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tc.raw))
+			req.Header.Set("Content-Type", "application/x-amz-json-1.1")
+			req.Header.Set("X-Amz-Target", target)
+			rr := httptest.NewRecorder()
+			h.ServeHTTP(rr, req)
+			if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "ValidationException") {
+				t.Fatalf("%s(%s) status=%d body=%s, want 400 ValidationException", target, tc.name, rr.Code, rr.Body.String())
+			}
+		}
+	}
+
+	// 5. Real httptest.Server TCP roundtrip for 1e18 confirms clean HTTP 400 without server panic/EOF.
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	for _, tc := range []struct {
+		target string
+		body   string
+	}{
+		{target: "secretsmanager.GetRandomPassword", body: `{"PasswordLength":1e18}`},
+		{target: "TrentService.GenerateDataKey", body: `{"KeyId":"alias/e2e-sym-key","NumberOfBytes":1e18}`},
+	} {
+		req, err := http.NewRequest(http.MethodPost, srv.URL+"/", strings.NewReader(tc.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/x-amz-json-1.1")
+		req.Header.Set("X-Amz-Target", tc.target)
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatalf("live httptest %s failed (panic/EOF?): %v", tc.target, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("live httptest %s status=%d, want 400", tc.target, resp.StatusCode)
+		}
 	}
 }

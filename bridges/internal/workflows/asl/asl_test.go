@@ -477,3 +477,35 @@ func TestCompileTranspilerEdgeCases(t *testing.T) {
 		t.Errorf("expected exactly 1 '- Step_1:' step definition:\n%s", res.YAML)
 	}
 }
+
+func TestASLCompilerAndJSONPathRegressions(t *testing.T) {
+	// 1. Bracketed ResultPath with dots ($['a.b']) preserves literal key "a.b" in map.merge.
+	gotMerge := buildNestedMergeExpr("state_data", "$['a.b']", "res")
+	wantMerge := `map.merge(state_data, {"a.b": res})`
+	if gotMerge != wantMerge {
+		t.Fatalf("buildNestedMergeExpr($['a.b']) = %q, want %q", gotMerge, wantMerge)
+	}
+	gotNested := buildNestedMergeExpr("state_data", "$.outer['a.b'].leaf", "res")
+	wantNested := `map.merge(state_data, {"outer": {"a.b": {"leaf": res}}})`
+	if gotNested != wantNested {
+		t.Fatalf("buildNestedMergeExpr($.outer['a.b'].leaf) = %q, want %q", gotNested, wantNested)
+	}
+
+	// 2. Quote-aware bracket JSONPath with literal ']' inside quotes ($['a]b']).
+	gotPath, err := CompileJSONPath("$['a]b']", "state_data", EvalContext{})
+	if err != nil {
+		t.Fatalf("CompileJSONPath($['a]b']) err = %v", err)
+	}
+	if gotPath != `state_data["a]b"]` {
+		t.Fatalf("CompileJSONPath($['a]b']) = %q, want %q", gotPath, `state_data["a]b"]`)
+	}
+
+	// 3. Dynamic multi-placeholder States.Format preserves ALL arguments (never drops $.b).
+	gotFmt, err := CompileIntrinsic("States.Format($.tmpl, $.a, $.b)", "state_data", EvalContext{})
+	if err != nil {
+		t.Fatalf("CompileIntrinsic(States.Format) err = %v", err)
+	}
+	if !strings.Contains(gotFmt, "string(state_data.a)") || !strings.Contains(gotFmt, "string(state_data.b)") {
+		t.Fatalf("States.Format dropped argument(s): %q", gotFmt)
+	}
+}

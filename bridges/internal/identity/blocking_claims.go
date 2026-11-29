@@ -301,14 +301,18 @@ func enforceClaimsByteBudget(claims map[string]any, maxBytes int) (map[string]an
 		}
 	}
 
-	// Step 3: Ultimate safety guard against absurdly huge reserved strings (>900B).
-	if compactJSONByteLen(trimmed) > maxBytes {
-		for _, k := range []string{"cognito:username", "email", "tid", "oid", "claims_ref"} {
+	// Step 3: Ultimate safety guard against absurdly huge reserved strings (>900B),
+	// including "sub", "iss", and "aud" so total serialized claims always obey maxBytes.
+	for _, limit := range []int{64, 16} {
+		if compactJSONByteLen(trimmed) <= maxBytes {
+			break
+		}
+		for _, k := range []string{"cognito:username", "email", "tid", "oid", "claims_ref", "sub", "iss", "aud"} {
 			if compactJSONByteLen(trimmed) <= maxBytes {
 				break
 			}
-			if s, ok := trimmed[k].(string); ok && len(s) > 64 {
-				trimmed[k] = truncateUTF8(s, 64)
+			if s, ok := trimmed[k].(string); ok && len(s) > limit {
+				trimmed[k] = truncateUTF8(s, limit)
 			}
 		}
 	}

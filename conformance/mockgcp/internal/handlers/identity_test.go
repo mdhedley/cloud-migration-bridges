@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/mdhedley/gcp-migration-bridges/conformance/mockgcp/internal/state"
@@ -224,5 +225,53 @@ func TestIdentityHandlerFullLifecycleAndHardening(t *testing.T) {
 	})
 	if rrMFAOk.Code != http.StatusOK || decodeMap(t, rrMFAOk)["idToken"] == "" {
 		t.Fatalf("mfaSignIn:finalize valid failed: %d %s", rrMFAOk.Code, rrMFAOk.Body.String())
+	}
+}
+
+func TestIdentityHandlerCaseInsensitiveEmailUniqueness(t *testing.T) {
+	h := NewIdentityHandler(&state.Stats{})
+
+	// 1. signUp Alice@example.com succeeds, alice@example.com MUST fail with EMAIL_EXISTS.
+	rrAlice := invokeIdentity(t, h, "/v1/accounts:signUp", map[string]any{
+		"email":    "Alice@example.com",
+		"password": "Password-123!",
+	})
+	if rrAlice.Code != http.StatusOK {
+		t.Fatalf("signUp Alice = %d %s", rrAlice.Code, rrAlice.Body.String())
+	}
+	aliceID := decodeMap(t, rrAlice)["localId"].(string)
+
+	rrDup := invokeIdentity(t, h, "/v1/accounts:signUp", map[string]any{
+		"email":    "alice@example.com",
+		"password": "Password-123!",
+	})
+	if rrDup.Code != http.StatusBadRequest || !strings.Contains(rrDup.Body.String(), "EMAIL_EXISTS") {
+		t.Fatalf("case-variant duplicate signUp = %d %s, want 400 EMAIL_EXISTS", rrDup.Code, rrDup.Body.String())
+	}
+
+	// 2. signUp bob@example.com, then update email to ALICE@example.com MUST fail with EMAIL_EXISTS and NOT hijack Alice.
+	rrBob := invokeIdentity(t, h, "/v1/accounts:signUp", map[string]any{
+		"email":    "bob@example.com",
+		"password": "Password-123!",
+	})
+	if rrBob.Code != http.StatusOK {
+		t.Fatalf("signUp Bob = %d %s", rrBob.Code, rrBob.Body.String())
+	}
+	bobID := decodeMap(t, rrBob)["localId"].(string)
+
+	rrHijack := invokeIdentity(t, h, "/v1/accounts:update", map[string]any{
+		"localId": bobID,
+		"email":   "ALICE@example.com",
+	})
+	if rrHijack.Code != http.StatusBadRequest || !strings.Contains(rrHijack.Body.String(), "EMAIL_EXISTS") {
+		t.Fatalf("case-variant email hijack update = %d %s, want 400 EMAIL_EXISTS", rrHijack.Code, rrHijack.Body.String())
+	}
+
+	rrLU := invokeIdentity(t, h, "/v1/accounts:lookup", map[string]any{
+		"email": []string{"alice@example.com"},
+	})
+	users := decodeMap(t, rrLU)["users"].([]any)
+	if len(users) != 1 || users[0].(map[string]any)["localId"] != aliceID {
+		t.Fatalf("Alice email lookup after Bob hijack attempt = %v, want %s", users, aliceID)
 	}
 }

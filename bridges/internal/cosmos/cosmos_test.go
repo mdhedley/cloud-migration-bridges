@@ -678,3 +678,40 @@ func TestCosmosWorkloadPassthroughExplicitBearerVerification(t *testing.T) {
 		t.Fatalf("Bearer with nil JWKSVerifier expected 401, got %d %s", rNoJWKS.Code, rNoJWKS.Body.String())
 	}
 }
+
+func TestCosmosMultiHeaderAuthSmugglingAndReorderedAAD(t *testing.T) {
+	p, _, _ := newTestPipeline(t, codec.SchemaModeBilingualNative, OverflowAutoChunk)
+
+	// 1. Multi-header Authorization smuggling [Custom dummy, Bearer forged.bad.jwt] MUST return 401.
+	reqDual := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8082/", nil)
+	reqDual.Header.Set("x-ms-version", "2020-07-15")
+	reqDual.Header.Add("Authorization", "Custom dummy")
+	reqDual.Header.Add("Authorization", "Bearer forged.bad.jwt")
+	rrDual := httptest.NewRecorder()
+	p.ServeHTTP(rrDual, reqDual)
+	if rrDual.Code != http.StatusUnauthorized {
+		t.Fatalf("multi-Auth header status = %d, want 401 (body=%s)", rrDual.Code, rrDual.Body.String())
+	}
+
+	// 2. Reordered type=aad, type%3daad with invalid %ZZ in sig, duplicate type= masking,
+	//    and bare/HTAB Bearer headers MUST all fail closed with 401.
+	for _, hdr := range []string{
+		"ver=1.0&type=aad&sig=forged.bad.jwt",
+		"ver=1.0&type%3daad&sig=forged%ZZ",
+		"ver%3D1.0%26type%3Daad%26sig%3Dforged%ZZ",
+		"type=aad&ver=1.0&sig=forged.bad.jwt&type=master",
+		"type=master&ver=1.0&sig=forged.bad.jwt&type=aad",
+		"Bearer",
+		"Bearer\t",
+		"Bearer\tforged.bad.jwt",
+	} {
+		reqReordered := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8082/", nil)
+		reqReordered.Header.Set("x-ms-version", "2020-07-15")
+		reqReordered.Header.Set("Authorization", hdr)
+		rrReordered := httptest.NewRecorder()
+		p.ServeHTTP(rrReordered, reqReordered)
+		if rrReordered.Code != http.StatusUnauthorized {
+			t.Fatalf("Cosmos AAD header %q status = %d, want 401 (body=%s)", hdr, rrReordered.Code, rrReordered.Body.String())
+		}
+	}
+}

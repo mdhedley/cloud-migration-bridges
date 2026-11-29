@@ -352,5 +352,9 @@ public class GenAiBridgeTests
         Assert.Equal("guardrail_intervened", blocked["stopReason"]);
         var blockedUsage = Assert.IsType<Dictionary<string, object?>>(blocked["usage"]);
         Assert.Equal(0, blockedUsage["totalTokens"]);
+
+        // InvokeModel rejects JSON "null" with ValidationException (New Blocking D parity)
+        Assert.Throws<ValidationException>(() =>
+            textBedrock.InvokeModel("anthropic.claude-3-5-sonnet-20241022-v2:0", "null"));
     }
 }

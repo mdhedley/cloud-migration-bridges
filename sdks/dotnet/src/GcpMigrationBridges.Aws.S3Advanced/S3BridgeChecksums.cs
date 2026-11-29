@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Text;
 
 namespace GcpMigrationBridges.Aws.S3Advanced;
@@ -75,29 +76,80 @@ public static class S3BridgeChecksums
         using var ms = new MemoryStream();
         var trailers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         int pos = 0;
+        bool sawTerminator = false;
         while (pos < raw.Length)
         {
             int crlf = IndexOfCrlf(raw, pos);
-            if (crlf < 0) throw new FormatException("Malformed aws-chunked stream");
+            if (crlf < 0) throw new S3BridgeException("InvalidRequest", "Malformed aws-chunked stream: missing CRLF");
             string line = Encoding.ASCII.GetString(raw[pos..crlf]);
             pos = crlf + 2;
             string hex = line.Split(';', 2)[0].Trim();
-            int len = Convert.ToInt32(hex, 16);
-            if (len == 0) break;
+            if (hex.Length == 0 || !IsAsciiHex(hex))
+            {
+                throw new S3BridgeException("InvalidRequest", "Malformed aws-chunked stream: invalid chunk size");
+            }
+            if (!ulong.TryParse(hex, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out ulong ulen) || ulen > int.MaxValue)
+            {
+                throw new S3BridgeException("InvalidRequest", "Malformed aws-chunked stream: chunk size out of range");
+            }
+            int len = (int)ulen;
+            if (len == 0)
+            {
+                sawTerminator = true;
+                break;
+            }
+            if (len > raw.Length - pos - 2)
+            {
+                throw new S3BridgeException("InvalidRequest", "Malformed aws-chunked stream: truncated chunk");
+            }
+            if (raw[pos + len] != (byte)'\r' || raw[pos + len + 1] != (byte)'\n')
+            {
+                throw new S3BridgeException("InvalidRequest", "Malformed aws-chunked stream: missing chunk terminator");
+            }
             ms.Write(raw.Slice(pos, len));
             pos += len + 2;
         }
+        if (!sawTerminator)
+        {
+            throw new S3BridgeException("InvalidRequest", "Malformed aws-chunked stream: missing terminating zero chunk");
+        }
+        bool sawEndCrlf = false;
         while (pos < raw.Length)
         {
             int crlf = IndexOfCrlf(raw, pos);
-            if (crlf < 0) break;
+            if (crlf < 0) throw new S3BridgeException("InvalidRequest", "Malformed aws-chunked stream: missing terminating CRLF");
             string tline = Encoding.UTF8.GetString(raw[pos..crlf]);
             pos = crlf + 2;
-            if (string.IsNullOrEmpty(tline)) break;
+            if (string.IsNullOrEmpty(tline))
+            {
+                sawEndCrlf = true;
+                break;
+            }
             int idx = tline.IndexOf(':');
-            if (idx > 0) trailers[tline[..idx].Trim().ToLowerInvariant()] = tline[(idx + 1)..].Trim();
+            if (idx <= 0)
+            {
+                throw new S3BridgeException("InvalidRequest", "Malformed aws-chunked stream: invalid trailer header");
+            }
+            trailers[tline[..idx].Trim().ToLowerInvariant()] = tline[(idx + 1)..].Trim();
+        }
+        if (!sawEndCrlf)
+        {
+            throw new S3BridgeException("InvalidRequest", "Malformed aws-chunked stream: missing terminating CRLF");
+        }
+        if (pos != raw.Length)
+        {
+            throw new S3BridgeException("InvalidRequest", "Malformed aws-chunked stream: trailing bytes after terminator");
         }
         return (ms.ToArray(), trailers);
+    }
+
+    private static bool IsAsciiHex(string hex)
+    {
+        foreach (char c in hex)
+        {
+            if (!char.IsAsciiHexDigit(c)) return false;
+        }
+        return true;
     }
 
     private static int IndexOfCrlf(ReadOnlySpan<byte> data, int from)

@@ -371,6 +371,36 @@ def test_sns_filter_policy_and_pubsub_compiler() -> None:
         body='{"nested":{"kind":"vip"}}',
         scope="MessageBody",
     )
+    # Non-object / null / malformed JSON policy & body guards (New Blocking C)
+    assert not matches_filter_policy("null", {"a": "1"})
+    assert not matches_filter_policy("[1]", {"a": "1"})
+    assert not matches_filter_policy("123", {"a": "1"})
+    assert not matches_filter_policy("{bad-json", {"a": "1"})
+    assert not matches_filter_policy('{"a":["1"]}', {}, body="null", scope="MessageBody")
+    assert not matches_filter_policy('{"a":["1"]}', {}, body="[1]", scope="MessageBody")
+    assert not matches_filter_policy(
+        {"n": [{"numeric": [">=", "bad-bound"]}]},
+        {"n": {"DataType": "Number", "StringValue": "10"}},
+    )
+    assert not matches_filter_policy(
+        {"n": [{"numeric": ["!=", 10]}]},
+        {"n": {"DataType": "Number", "StringValue": "42"}},
+    )
+    assert not matches_filter_policy(
+        {"n": [{"numeric": [">=", 10, "!=", 20]}]},
+        {"n": {"DataType": "Number", "StringValue": "42"}},
+    )
+    assert not matches_filter_policy(
+        {"n": [{"numeric": [123, 10]}]},
+        {"n": {"DataType": "Number", "StringValue": "42"}},
+    )
+    assert not matches_filter_policy(
+        {"n": [{"numeric": [">=", True]}]},
+        {"n": {"DataType": "Number", "StringValue": "42"}},
+    )
+    assert compile_pubsub_filter("null") == ""
+    assert compile_pubsub_filter("[1]") == ""
+    assert compile_pubsub_filter("{bad-json") == ""
 
 
 def test_receive_message_clamps_visibility_timeout_to_600() -> None:

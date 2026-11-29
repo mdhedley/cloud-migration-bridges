@@ -329,7 +329,7 @@ func (s *Service) mgmtPeekMessage(ctx context.Context, target SubTarget, body ma
 		return perr
 	})
 	if err != nil {
-		return ManagementResult{StatusCode: 404, StatusDescription: err.Error(), ErrorCondition: errmap.AMQPConditionNotFound}
+		return ManagementResult{StatusCode: 404, StatusDescription: errmap.NormalizeDomainError(err).Message, ErrorCondition: errmap.AMQPConditionNotFound}
 	}
 	out := make([]map[string]any, 0, len(msgs))
 	for _, m := range msgs {
@@ -370,7 +370,7 @@ func (s *Service) mgmtUpdateDisposition(ctx context.Context, target SubTarget, b
 			return ManagementResult{StatusCode: 400, StatusDescription: "Unknown disposition-status", ErrorCondition: errmap.AMQPConditionInvalidField}
 		}
 		if err != nil {
-			return ManagementResult{StatusCode: 410, StatusDescription: err.Error(), ErrorCondition: "com.microsoft:MessageLockLostError"}
+			return ManagementResult{StatusCode: 410, StatusDescription: errmap.NormalizeDomainError(err).Message, ErrorCondition: "com.microsoft:MessageLockLostError"}
 		}
 	}
 	return ManagementResult{StatusCode: 200, StatusDescription: "OK", Body: map[string]any{}}
@@ -388,7 +388,7 @@ func (s *Service) mgmtRenewSessionLock(ctx context.Context, target SubTarget, bo
 		return serr
 	})
 	if err != nil {
-		return ManagementResult{StatusCode: 409, StatusDescription: err.Error(), ErrorCondition: errmap.AMQPConditionSessionCannotBeLocked}
+		return ManagementResult{StatusCode: 409, StatusDescription: errmap.NormalizeDomainError(err).Message, ErrorCondition: errmap.AMQPConditionSessionCannotBeLocked}
 	}
 	return ManagementResult{
 		StatusCode:        200,
@@ -409,7 +409,7 @@ func (s *Service) mgmtGetSessionState(ctx context.Context, target SubTarget, bod
 		return serr
 	})
 	if err != nil {
-		return ManagementResult{StatusCode: 500, StatusDescription: err.Error(), ErrorCondition: errmap.AMQPConditionInternalError}
+		return ManagementResult{StatusCode: 500, StatusDescription: errmap.NormalizeDomainError(err).Message, ErrorCondition: errmap.AMQPConditionInternalError}
 	}
 	return ManagementResult{
 		StatusCode:        200,
@@ -434,7 +434,7 @@ func (s *Service) mgmtSetSessionState(ctx context.Context, target SubTarget, bod
 		return s.backend.SetSessionState(ctx, target.Entity, sid, state)
 	})
 	if err != nil {
-		return ManagementResult{StatusCode: 400, StatusDescription: err.Error(), ErrorCondition: errmap.AMQPConditionInvalidField}
+		return ManagementResult{StatusCode: 400, StatusDescription: errmap.NormalizeDomainError(err).Message, ErrorCondition: errmap.AMQPConditionInvalidField}
 	}
 	return ManagementResult{StatusCode: 200, StatusDescription: "OK", Body: map[string]any{}}
 }
@@ -447,7 +447,7 @@ func (s *Service) mgmtGetRules(ctx context.Context, target SubTarget) Management
 		return rerr
 	})
 	if err != nil {
-		return ManagementResult{StatusCode: 404, StatusDescription: err.Error(), ErrorCondition: errmap.AMQPConditionNotFound}
+		return ManagementResult{StatusCode: 404, StatusDescription: errmap.NormalizeDomainError(err).Message, ErrorCondition: errmap.AMQPConditionNotFound}
 	}
 	encoded := make([]any, 0, len(rules))
 	for _, r := range rules {
@@ -486,7 +486,7 @@ func (s *Service) mgmtAddRule(ctx context.Context, target SubTarget, body map[st
 		return s.backend.AddRule(ctx, target.QueueOrTopic, target.Subscription, rule)
 	})
 	if err != nil {
-		return ManagementResult{StatusCode: 404, StatusDescription: err.Error(), ErrorCondition: errmap.AMQPConditionNotFound}
+		return ManagementResult{StatusCode: 404, StatusDescription: errmap.NormalizeDomainError(err).Message, ErrorCondition: errmap.AMQPConditionNotFound}
 	}
 	return ManagementResult{StatusCode: 200, StatusDescription: "OK", Body: map[string]any{}}
 }
@@ -500,7 +500,7 @@ func (s *Service) mgmtRemoveRule(ctx context.Context, target SubTarget, body map
 		return s.backend.RemoveRule(ctx, target.QueueOrTopic, target.Subscription, ruleName)
 	})
 	if err != nil {
-		return ManagementResult{StatusCode: 404, StatusDescription: err.Error(), ErrorCondition: errmap.AMQPConditionNotFound}
+		return ManagementResult{StatusCode: 404, StatusDescription: errmap.NormalizeDomainError(err).Message, ErrorCondition: errmap.AMQPConditionNotFound}
 	}
 	return ManagementResult{StatusCode: 200, StatusDescription: "OK", Body: map[string]any{}}
 }

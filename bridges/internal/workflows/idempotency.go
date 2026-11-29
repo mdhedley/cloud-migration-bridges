@@ -283,6 +283,12 @@ func (s *ExecutionStore) AcquireIdempotency(
 	}
 }
 
+func isCallbackTerminatedLocked(rec *ExecutionRecord) bool {
+	return rec.Status == "ABORTED" || rec.Status == "FAILED" || rec.Status == "TIMED_OUT" ||
+		rec.CallbackResolved ||
+		(rec.Status == "SUCCEEDED" && (rec.CallbackID != "" || rec.StatusOverride))
+}
+
 // ClaimCallback atomically verifies token metadata and terminal/replay state and
 // marks the execution's callback in-flight so concurrent or replayed callbacks fail closed.
 func (s *ExecutionStore) ClaimCallback(tok TokenPayload) (*ExecutionRecord, error) {
@@ -298,13 +304,30 @@ func (s *ExecutionStore) ClaimCallback(tok TokenPayload) (*ExecutionRecord, erro
 	if tok.CallbackID != "" && rec.CallbackID != "" && tok.CallbackID != rec.CallbackID {
 		return nil, invalidTokenErr("Invalid Token: callbackId mismatch")
 	}
-	if rec.Status == "ABORTED" || rec.Status == "FAILED" || rec.Status == "TIMED_OUT" ||
-		rec.CallbackResolved || rec.CallbackInFlight ||
-		(rec.Status == "SUCCEEDED" && (rec.CallbackID != "" || rec.StatusOverride)) {
+	if isCallbackTerminatedLocked(rec) || rec.CallbackInFlight {
 		return nil, taskTimedOutErr("Task timed out or execution already terminated")
 	}
 	rec.CallbackInFlight = true
 	return cloneExecutionRecord(rec), nil
+}
+
+// CompleteCallback atomically verifies that the execution has not entered a
+// terminal state (e.g. ABORTED via concurrent StopExecution) before applying fn.
+func (s *ExecutionStore) CompleteCallback(execARN string, fn func(*ExecutionRecord)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.byARN[execARN]
+	if !ok {
+		return invalidTokenErr("Invalid Token: execution not found for taskToken")
+	}
+	if isCallbackTerminatedLocked(rec) {
+		rec.CallbackInFlight = false
+		return taskTimedOutErr("Task timed out or execution already terminated")
+	}
+	fn(rec)
+	rec.CallbackInFlight = false
+	rec.CallbackResolved = true
+	return nil
 }
 
 // AbortCallbackClaim clears CallbackInFlight if an upstream callback POST fails before completion.

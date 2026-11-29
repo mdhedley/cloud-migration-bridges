@@ -320,7 +320,17 @@ func (h *Handler) verifyExplicitBearerToken(ctx context.Context, r *http.Request
 	if r == nil {
 		return nil
 	}
-	rawTok, hasToken := extractExplicitCosmosJWT(r.Header.Get("Authorization"))
+	authHdr, err := auth.ExtractSingleAuthorizationHeader(r.Header)
+	if err != nil {
+		return &errmap.DomainError{
+			Kind:       errmap.KindUnauthenticated,
+			HTTPStatus: http.StatusUnauthorized,
+			Code:       "Unauthorized",
+			Message:    "Conflicting or multiple Authorization headers are not permitted.",
+			Cause:      err,
+		}
+	}
+	rawTok, hasToken := extractExplicitCosmosJWT(authHdr)
 	if !hasToken {
 		return nil
 	}
@@ -355,43 +365,88 @@ func (h *Handler) verifyExplicitBearerToken(ctx context.Context, r *http.Request
 }
 
 func extractExplicitCosmosJWT(authHdr string) (string, bool) {
+	if tok, isBearer := auth.ParseBearerToken(authHdr); isBearer {
+		return tok, true
+	}
 	trimmed := strings.TrimSpace(authHdr)
 	if trimmed == "" {
 		return "", false
 	}
-	if strings.EqualFold(trimmed, "Bearer") {
-		return "", true
-	}
-	if len(trimmed) > 7 && strings.EqualFold(trimmed[:7], "Bearer ") {
-		return strings.TrimSpace(trimmed[7:]), true
-	}
 	lower := strings.ToLower(trimmed)
-	if !strings.HasPrefix(lower, "type=aad") && !strings.HasPrefix(lower, "type%3daad") {
+	if !strings.Contains(lower, "=") && !strings.Contains(lower, "%3d") {
 		return "", false
 	}
-	decoded := trimmed
-	if strings.Contains(lower, "%3d") || strings.Contains(lower, "%26") {
-		if u, err := url.QueryUnescape(trimmed); err == nil {
-			decoded = u
-		}
+	if strings.HasPrefix(lower, "aws4-") ||
+		strings.HasPrefix(lower, "sharedkey ") ||
+		strings.HasPrefix(lower, "sharedkeylite ") ||
+		strings.HasPrefix(lower, "sharedaccesssignature ") {
+		return "", false
 	}
-	var typ, sig string
-	for _, part := range strings.Split(decoded, "&") {
-		k, v, ok := strings.Cut(part, "=")
+	// Parse key=value pairs individually so an invalid percent escape in sig
+	// (e.g. %ZZ) never aborts unescaping type%3daad, and fail closed if any
+	// type= parameter is aad or duplicate type= parameters appear.
+	var hasAAD bool
+	var typeCount int
+	var sig string
+	for _, part := range strings.Split(strings.ReplaceAll(trimmed, "%26", "&"), "&") {
+		k, v, ok := splitCosmosAuthKV(part)
 		if !ok {
 			continue
 		}
 		switch strings.ToLower(strings.TrimSpace(k)) {
 		case "type":
-			typ = strings.ToLower(strings.TrimSpace(v))
+			typeCount++
+			if strings.EqualFold(strings.TrimSpace(v), "aad") {
+				hasAAD = true
+			}
 		case "sig":
 			sig = strings.TrimSpace(v)
 		}
 	}
-	if typ != "aad" {
+	if !hasAAD {
 		return "", false
 	}
+	if typeCount > 1 {
+		return "", true
+	}
 	return sig, true
+}
+
+func splitCosmosAuthKV(part string) (string, string, bool) {
+	eqIdx := strings.IndexByte(part, '=')
+	pctIdx := indexFold(part, "%3d")
+	var rawK, rawV string
+	switch {
+	case eqIdx >= 0 && (pctIdx < 0 || eqIdx < pctIdx):
+		rawK, rawV = part[:eqIdx], part[eqIdx+1:]
+	case pctIdx >= 0:
+		rawK, rawV = part[:pctIdx], part[pctIdx+3:]
+	default:
+		return "", "", false
+	}
+	return unescapeCosmosComponent(rawK), unescapeCosmosComponent(rawV), true
+}
+
+func unescapeCosmosComponent(s string) string {
+	if u, err := url.PathUnescape(s); err == nil {
+		return u
+	}
+	return s
+}
+
+func indexFold(s, sub string) int {
+	if len(sub) == 0 {
+		return 0
+	}
+	if len(s) < len(sub) {
+		return -1
+	}
+	for i := 0; i <= len(s)-len(sub); i++ {
+		if strings.EqualFold(s[i:i+len(sub)], sub) {
+			return i
+		}
+	}
+	return -1
 }
 
 func (h *Handler) handleCosmosREST(ctx context.Context, w http.ResponseWriter, r *http.Request) error {

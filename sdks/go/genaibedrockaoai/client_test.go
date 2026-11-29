@@ -465,4 +465,14 @@ func TestCustomTransportUsageToolCallsSchemaSanitizationAndOutputArmor(t *testin
 	if blockedOut["usage"].(map[string]any)["totalTokens"] != 0 {
 		t.Fatalf("expected 0 usage on output guardrail_intervened, got %+v", blockedOut["usage"])
 	}
+
+	// InvokeModel handles JSON "null" safely and rejects non-object/invalid JSON (New Blocking D parity)
+	if _, err := textClient.Bedrock().InvokeModel(context.Background(), "anthropic.claude-3-5-sonnet-20241022-v2:0", []byte("null")); err != nil {
+		t.Fatalf("InvokeModel(null) unexpected error: %v", err)
+	}
+	for _, bad := range []string{"[1]", "{bad-json"} {
+		if _, err := textClient.Bedrock().InvokeModel(context.Background(), "anthropic.claude-3-5-sonnet-20241022-v2:0", []byte(bad)); !errors.Is(err, ErrValidation) {
+			t.Fatalf("InvokeModel(%s) = %v, want ErrValidation", bad, err)
+		}
+	}
 }

@@ -1065,6 +1065,12 @@ func (h *Handler) handleUploadPart(w http.ResponseWriter, r *http.Request, bucke
 			return
 		}
 		h.mu.Lock()
+		if cur, stillExists := h.uploads[uploadID]; !stillExists || cur != u {
+			h.mu.Unlock()
+			_, _ = h.store.DeleteObject(ctx, gcsstore.DeleteObjectInput{Bucket: bucket, Name: stagingName, HardDelete: true})
+			h.writeS3Err(w, r, http.StatusNotFound, "NoSuchUpload", "The specified multipart upload does not exist.", bucket, key)
+			return
+		}
 		u.Parts[partNum] = multipartPart{
 			PartNumber:  partNum,
 			StagingName: stagingName,
@@ -1102,6 +1108,12 @@ func (h *Handler) handleUploadPart(w http.ResponseWriter, r *http.Request, bucke
 		return
 	}
 	h.mu.Lock()
+	if cur, stillExists := h.uploads[uploadID]; !stillExists || cur != u {
+		h.mu.Unlock()
+		_, _ = h.store.DeleteObject(ctx, gcsstore.DeleteObjectInput{Bucket: bucket, Name: stagingName, HardDelete: true})
+		h.writeS3Err(w, r, http.StatusNotFound, "NoSuchUpload", "The specified multipart upload does not exist.", bucket, key)
+		return
+	}
 	u.Parts[partNum] = multipartPart{
 		PartNumber:  partNum,
 		StagingName: stagingName,
@@ -1138,6 +1150,11 @@ func (h *Handler) handleCompleteMultipart(w http.ResponseWriter, r *http.Request
 	}
 
 	h.mu.Lock()
+	if cur, stillExists := h.uploads[uploadID]; !stillExists || cur != u {
+		h.mu.Unlock()
+		h.writeS3Err(w, r, http.StatusNotFound, "NoSuchUpload", "The specified multipart upload does not exist.", bucket, key)
+		return
+	}
 	partsCopy := make(map[int]multipartPart, len(u.Parts))
 	for k, v := range u.Parts {
 		partsCopy[k] = v
@@ -1229,16 +1246,19 @@ func (h *Handler) handleCompleteMultipart(w http.ResponseWriter, r *http.Request
 func (h *Handler) handleAbortMultipart(w http.ResponseWriter, r *http.Request, bucket, key, uploadID string) {
 	h.mu.Lock()
 	u, ok := h.uploads[uploadID]
-	if ok && u.Bucket == bucket && u.Key == key {
-		delete(h.uploads, uploadID)
-	}
-	h.mu.Unlock()
-	if !ok {
+	if !ok || u.Bucket != bucket || u.Key != key {
+		h.mu.Unlock()
 		h.writeS3Err(w, r, http.StatusNotFound, "NoSuchUpload", "The specified multipart upload does not exist.", bucket, key)
 		return
 	}
+	stagingNames := make([]string, 0, len(u.Parts))
 	for _, p := range u.Parts {
-		_, _ = h.store.DeleteObject(r.Context(), gcsstore.DeleteObjectInput{Bucket: bucket, Name: p.StagingName, HardDelete: true})
+		stagingNames = append(stagingNames, p.StagingName)
+	}
+	delete(h.uploads, uploadID)
+	h.mu.Unlock()
+	for _, stagingName := range stagingNames {
+		_, _ = h.store.DeleteObject(r.Context(), gcsstore.DeleteObjectInput{Bucket: bucket, Name: stagingName, HardDelete: true})
 	}
 	protocol.SetS3CommonHeaders(w.Header(), "", "")
 	w.WriteHeader(http.StatusNoContent)
@@ -1247,29 +1267,29 @@ func (h *Handler) handleAbortMultipart(w http.ResponseWriter, r *http.Request, b
 func (h *Handler) handleListParts(w http.ResponseWriter, r *http.Request, bucket, key, uploadID string) {
 	h.mu.Lock()
 	u, ok := h.uploads[uploadID]
-	var parts []s3PartXML
-	if ok && u.Bucket == bucket && u.Key == key {
-		for _, p := range u.Parts {
-			parts = append(parts, s3PartXML{
-				PartNumber:   p.PartNumber,
-				LastModified: p.Updated.UTC().Format(time.RFC3339),
-				ETag:         p.ETag,
-				Size:         p.Size,
-			})
-		}
-	}
-	h.mu.Unlock()
-	if !ok {
+	if !ok || u.Bucket != bucket || u.Key != key {
+		h.mu.Unlock()
 		h.writeS3Err(w, r, http.StatusNotFound, "NoSuchUpload", "The specified multipart upload does not exist.", bucket, key)
 		return
 	}
+	storageClass := u.StorageClass
+	parts := make([]s3PartXML, 0, len(u.Parts))
+	for _, p := range u.Parts {
+		parts = append(parts, s3PartXML{
+			PartNumber:   p.PartNumber,
+			LastModified: p.Updated.UTC().Format(time.RFC3339),
+			ETag:         p.ETag,
+			Size:         p.Size,
+		})
+	}
+	h.mu.Unlock()
 	sort.Slice(parts, func(i, j int) bool { return parts[i].PartNumber < parts[j].PartNumber })
 	h.writeXMLOK(w, http.StatusOK, listPartsResult{
 		Xmlns:        s3XMLNS,
 		Bucket:       bucket,
 		Key:          key,
 		UploadId:     uploadID,
-		StorageClass: u.StorageClass,
+		StorageClass: storageClass,
 		MaxParts:     1000,
 		Parts:        parts,
 	})

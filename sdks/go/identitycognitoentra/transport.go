@@ -116,6 +116,7 @@ type InMemoryIdentityTransport struct {
 	Calls            []RecordedCall
 	usersByID        map[string]*storedUser
 	idByEmail        map[string]string
+	deletedUsers     map[string]bool
 	confirmCodes     map[string]string
 	resetCodes       map[string]string
 	refreshTokens    map[string]string
@@ -125,8 +126,21 @@ type InMemoryIdentityTransport struct {
 	overflow         map[string]map[string]any
 	tokenSeq         uint64
 	issuedSeqByJTI   map[string]uint64
+	ownerByJTI       map[string]string
 	revokedSeqByUser map[string]uint64
 	NextError        error
+}
+
+func cloneUserRecord(rec UserRecord) UserRecord {
+	cp := rec
+	if rec.Attributes != nil {
+		cp.Attributes = append([]UserAttribute(nil), rec.Attributes...)
+	}
+	if rec.Groups != nil {
+		cp.Groups = append([]string(nil), rec.Groups...)
+	}
+	cp.CustomAttributes = deepCopyClaims(rec.CustomAttributes)
+	return cp
 }
 
 func NewInMemoryIdentityTransport(issuerBase ...string) *InMemoryIdentityTransport {
@@ -144,6 +158,7 @@ func NewInMemoryIdentityTransport(issuerBase ...string) *InMemoryIdentityTranspo
 		issuerBase:       base,
 		usersByID:        make(map[string]*storedUser),
 		idByEmail:        make(map[string]string),
+		deletedUsers:     make(map[string]bool),
 		confirmCodes:     make(map[string]string),
 		resetCodes:       make(map[string]string),
 		refreshTokens:    make(map[string]string),
@@ -152,6 +167,7 @@ func NewInMemoryIdentityTransport(issuerBase ...string) *InMemoryIdentityTranspo
 		pools:            make(map[string]map[string]any),
 		overflow:         make(map[string]map[string]any),
 		issuedSeqByJTI:   make(map[string]uint64),
+		ownerByJTI:       make(map[string]string),
 		revokedSeqByUser: make(map[string]uint64),
 	}
 	return t
@@ -184,8 +200,9 @@ func (t *InMemoryIdentityTransport) SeedUser(uid, email, password string, confir
 		Groups:           append([]string(nil), groups...),
 	}
 	if len(groups) > 0 {
-		rec.CustomAttributes["cognito:groups"] = groups
+		rec.CustomAttributes["cognito:groups"] = append([]string(nil), groups...)
 	}
+	delete(t.deletedUsers, uid)
 	t.usersByID[uid] = &storedUser{rec: rec, password: password}
 	t.idByEmail[strings.ToLower(email)] = uid
 	for _, g := range groups {
@@ -194,7 +211,18 @@ func (t *InMemoryIdentityTransport) SeedUser(uid, email, password string, confir
 		}
 		t.groups[g][uid] = true
 	}
-	return rec
+	return cloneUserRecord(rec)
+}
+
+func (t *InMemoryIdentityTransport) SetCustomAttributes(uid string, attrs map[string]any) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if u, ok := t.usersByID[uid]; ok {
+		u.rec.CustomAttributes = deepCopyClaims(attrs)
+		if len(u.rec.Groups) > 0 {
+			u.rec.CustomAttributes["cognito:groups"] = append([]string(nil), u.rec.Groups...)
+		}
+	}
 }
 
 func (t *InMemoryIdentityTransport) recordLocked(op, target string, headers map[string]string) error {
@@ -276,6 +304,7 @@ func (t *InMemoryIdentityTransport) mintTokensLocked(u *storedUser, clientID str
 		return AuthTokens{}, err
 	}
 	t.issuedSeqByJTI[idJTI] = seq
+	t.ownerByJTI[idJTI] = u.rec.LocalID
 
 	accJTI := uuid.NewString()
 	accClaims := deepCopyClaims(trimmed)
@@ -286,6 +315,7 @@ func (t *InMemoryIdentityTransport) mintTokensLocked(u *storedUser, clientID str
 		return AuthTokens{}, err
 	}
 	t.issuedSeqByJTI[accJTI] = seq
+	t.ownerByJTI[accJTI] = u.rec.LocalID
 
 	refresh := "rt-" + uuid.NewString()
 	t.refreshTokens[refresh] = u.rec.LocalID
@@ -322,6 +352,9 @@ func (t *InMemoryIdentityTransport) MintTestToken(claims map[string]any) (string
 			cp["jti"] = jti
 		}
 		t.issuedSeqByJTI[jti] = t.nextSeqLocked()
+		if sub, ok := cp["sub"].(string); ok && sub != "" {
+			t.ownerByJTI[jti] = sub
+		}
 	}
 	return t.signJWT(cp)
 }
@@ -506,7 +539,7 @@ func (t *InMemoryIdentityTransport) LookupUser(_ context.Context, identifier str
 	if !ok {
 		return UserRecord{}, &BridgeError{Code: "UserNotFoundException", Message: "User does not exist.", StatusCode: 400, ErrorOrigin: "gcp-identityplatform", Sentinel: ErrUserNotFound}
 	}
-	return u.rec, nil
+	return cloneUserRecord(u.rec), nil
 }
 
 func (t *InMemoryIdentityTransport) UpdateUserAttributes(_ context.Context, uid string, attrs []UserAttribute, headers map[string]string) error {
@@ -598,7 +631,7 @@ func (t *InMemoryIdentityTransport) AdminCreateUser(_ context.Context, username,
 	t.usersByID[uid] = &storedUser{rec: rec, password: tempPassword}
 	t.idByEmail[strings.ToLower(username)] = uid
 	t.idByEmail[strings.ToLower(email)] = uid
-	return rec, nil
+	return cloneUserRecord(rec), nil
 }
 
 func (t *InMemoryIdentityTransport) AdminSetUserPassword(_ context.Context, username, password string, permanent bool, headers map[string]string) error {
@@ -644,11 +677,32 @@ func (t *InMemoryIdentityTransport) AdminDeleteUser(_ context.Context, username 
 	if !ok {
 		return &BridgeError{Code: "UserNotFoundException", Message: "User does not exist.", StatusCode: 400, ErrorOrigin: "gcp-identityplatform", Sentinel: ErrUserNotFound}
 	}
+	t.deletedUsers[u.rec.LocalID] = true
 	delete(t.idByEmail, strings.ToLower(u.rec.Email))
 	delete(t.idByEmail, strings.ToLower(u.rec.Username))
 	delete(t.usersByID, u.rec.LocalID)
 	delete(t.overflow, u.rec.LocalID)
 	delete(t.revokedSeqByUser, u.rec.LocalID)
+	delete(t.confirmCodes, strings.ToLower(u.rec.Username))
+	delete(t.confirmCodes, strings.ToLower(u.rec.Email))
+	delete(t.resetCodes, strings.ToLower(u.rec.Username))
+	delete(t.resetCodes, strings.ToLower(u.rec.Email))
+	for rt, owner := range t.refreshTokens {
+		if owner == u.rec.LocalID {
+			delete(t.refreshTokens, rt)
+		}
+	}
+	for sess, owner := range t.mfaSessions {
+		if owner == u.rec.LocalID {
+			delete(t.mfaSessions, sess)
+		}
+	}
+	for jti, owner := range t.ownerByJTI {
+		if owner == u.rec.LocalID {
+			delete(t.issuedSeqByJTI, jti)
+			delete(t.ownerByJTI, jti)
+		}
+	}
 	for _, members := range t.groups {
 		delete(members, u.rec.LocalID)
 	}
@@ -666,7 +720,7 @@ func (t *InMemoryIdentityTransport) ListUsers(_ context.Context, filter string, 
 		if filter != "" && !strings.Contains(strings.ToLower(u.rec.Email), strings.ToLower(filter)) && !strings.Contains(strings.ToLower(u.rec.Username), strings.ToLower(filter)) {
 			continue
 		}
-		out = append(out, u.rec)
+		out = append(out, cloneUserRecord(u.rec))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Email < out[j].Email })
 	if limit > 0 && len(out) > limit {
@@ -742,7 +796,7 @@ func (t *InMemoryIdentityTransport) ListUsersInGroup(_ context.Context, groupNam
 	out := make([]UserRecord, 0, len(members))
 	for uid := range members {
 		if u, ok := t.usersByID[uid]; ok {
-			out = append(out, u.rec)
+			out = append(out, cloneUserRecord(u.rec))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Email < out[j].Email })
@@ -867,8 +921,19 @@ func (t *InMemoryIdentityTransport) VerifyToken(_ context.Context, token, expect
 		return nil, &BridgeError{Code: "NotAuthorizedException", Message: "Invalid JWT header", StatusCode: 400, ErrorOrigin: "bridge-jwt", Sentinel: ErrNotAuthorized}
 	}
 	var hdr map[string]any
-	if err := json.Unmarshal(hdrRaw, &hdr); err != nil || hdr["alg"] != "RS256" {
+	if err := json.Unmarshal(hdrRaw, &hdr); err != nil || hdr == nil {
+		return nil, &BridgeError{Code: "NotAuthorizedException", Message: "Malformed JWT", StatusCode: 400, ErrorOrigin: "bridge-jwt", Sentinel: ErrNotAuthorized}
+	}
+	if hdr["alg"] != "RS256" {
 		return nil, &BridgeError{Code: "NotAuthorizedException", Message: "Unsupported JWT algorithm", StatusCode: 400, ErrorOrigin: "bridge-jwt", Sentinel: ErrNotAuthorized}
+	}
+	payRaw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return nil, &BridgeError{Code: "NotAuthorizedException", Message: "Invalid JWT payload", StatusCode: 400, ErrorOrigin: "bridge-jwt", Sentinel: ErrNotAuthorized}
+	}
+	var claims map[string]any
+	if err := json.Unmarshal(payRaw, &claims); err != nil || claims == nil {
+		return nil, &BridgeError{Code: "NotAuthorizedException", Message: "Malformed JWT", StatusCode: 400, ErrorOrigin: "bridge-jwt", Sentinel: ErrNotAuthorized}
 	}
 	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil {
@@ -877,14 +942,6 @@ func (t *InMemoryIdentityTransport) VerifyToken(_ context.Context, token, expect
 	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
 	if err := rsa.VerifyPKCS1v15(&t.key.PublicKey, crypto.SHA256, digest[:], sig); err != nil {
 		return nil, &BridgeError{Code: "NotAuthorizedException", Message: "Invalid JWT signature", StatusCode: 400, ErrorOrigin: "bridge-jwt", Sentinel: ErrNotAuthorized}
-	}
-	payRaw, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return nil, &BridgeError{Code: "NotAuthorizedException", Message: "Invalid JWT payload", StatusCode: 400, ErrorOrigin: "bridge-jwt", Sentinel: ErrNotAuthorized}
-	}
-	var claims map[string]any
-	if err := json.Unmarshal(payRaw, &claims); err != nil {
-		return nil, &BridgeError{Code: "NotAuthorizedException", Message: "Malformed JWT claims", StatusCode: 400, ErrorOrigin: "bridge-jwt", Sentinel: ErrNotAuthorized}
 	}
 	now := time.Now().UTC().Unix()
 	if expVal, ok := claims["exp"].(float64); !ok || int64(expVal) <= now {
@@ -896,6 +953,9 @@ func (t *InMemoryIdentityTransport) VerifyToken(_ context.Context, token, expect
 		}
 	}
 	if sub, ok := claims["sub"].(string); ok && sub != "" {
+		if t.deletedUsers[sub] {
+			return nil, &BridgeError{Code: "NotAuthorizedException", Message: "User has been deleted", StatusCode: 400, ErrorOrigin: "gcp-identityplatform", Sentinel: ErrNotAuthorized}
+		}
 		if u, exists := t.usersByID[sub]; exists {
 			if !u.rec.Enabled {
 				return nil, &BridgeError{Code: "NotAuthorizedException", Message: "User disabled", StatusCode: 400, ErrorOrigin: "gcp-identityplatform", Sentinel: ErrNotAuthorized}

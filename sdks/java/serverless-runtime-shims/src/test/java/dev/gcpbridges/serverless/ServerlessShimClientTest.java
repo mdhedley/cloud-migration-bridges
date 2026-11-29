@@ -374,5 +374,69 @@ class ServerlessShimClientTest {
                 null);
         assertEquals(200, s3TestEv.statusCode());
         assertTrue(new String(s3TestEv.body(), StandardCharsets.UTF_8).contains("s3:TestEvent"));
+
+        // 7. SQS push validation negative cases (must return HTTP 400, never uncaught exception)
+        for (String badSqs : List.of(
+                "null",
+                "{\"message\":\"bad\"}",
+                "{\"message\":{\"data\":1234}}",
+                "{\"message\":{\"data\":\"not-valid-b64!!!\"}}",
+                "{\"message\":{\"data\":\"//4=\"}}",
+                "{\"message\":{\"data\":\"\",\"attributes\":\"bad\"}}",
+                "{\"message\":{\"data\":\"\"},\"deliveryAttempt\":{\"bad\":1}}",
+                "{\"message\":{\"data\":\"\"},\"deliveryAttempt\":true}",
+                "{\"message\":{\"data\":\"\"},\"deliveryAttempt\":\"2\"}",
+                "{\"message\":{\"data\":\"\"},\"deliveryAttempt\":2147483648}")) {
+            HttpShimResponse badResp = CloudRunLambdaServer.invokeSqsPush(
+                    new NativeInvocation("POST", "/", "", Map.of(), badSqs.getBytes(StandardCharsets.UTF_8)),
+                    (ev, ctx) -> MAPPER.createObjectNode());
+            assertEquals(400, badResp.statusCode(), "Expected 400 for payload: " + badSqs);
+        }
+
+        // Blank messageId falls back to ctx.awsRequestId()
+        HttpShimResponse blankMsgIdResp = CloudRunLambdaServer.invokeSqsPush(
+                new NativeInvocation(
+                        "POST",
+                        "/",
+                        "",
+                        Map.of(),
+                        "{\"message\":{\"data\":\"\",\"messageId\":\"\"}}".getBytes(StandardCharsets.UTF_8)),
+                (ev, ctx) -> MAPPER.createObjectNode()
+                        .put("messageId", ev.path("Records").get(0).path("messageId").asText())
+                        .put("awsRequestId", ctx.awsRequestId()));
+        assertEquals(200, blankMsgIdResp.statusCode());
+        JsonNode blankMsgIdDoc = MAPPER.readTree(blankMsgIdResp.body());
+        assertFalse(blankMsgIdDoc.path("messageId").asText().isBlank());
+        assertEquals(
+                blankMsgIdDoc.path("awsRequestId").asText(),
+                blankMsgIdDoc.path("messageId").asText());
+
+        // 8. Azure Cosmos & EventGrid Webhook negative cases ("null", "[null]", primitives) -> 400
+        for (String badCosmos : List.of("null", "[null]", "123", "{\"Documents\":\"bad\"}", "{\"Documents\":[null]}")) {
+            assertEquals(
+                    400,
+                    AzureFunctionsAdapter.invokeCosmosTrigger(
+                                    new NativeInvocation(
+                                            "POST", "/", "", Map.of(), badCosmos.getBytes(StandardCharsets.UTF_8)),
+                                    (docs, ctx) -> MAPPER.createObjectNode())
+                            .statusCode(),
+                    "Expected 400 for cosmos payload: " + badCosmos);
+        }
+        for (String badWebhook : List.of(
+                "null",
+                "[null]",
+                "123",
+                "{\"eventType\":123,\"data\":{}}",
+                "{\"eventType\":\"t\",\"data\":\"bad\"}",
+                "{\"eventType\":\"Microsoft.EventGrid.SubscriptionValidationEvent\",\"data\":{\"validationCode\":123}}")) {
+            assertEquals(
+                    400,
+                    AzureFunctionsAdapter.handleEventGridWebhook(
+                                    new NativeInvocation(
+                                            "POST", "/", "", Map.of(), badWebhook.getBytes(StandardCharsets.UTF_8)),
+                                    (events, ctx) -> MAPPER.createObjectNode())
+                            .statusCode(),
+                    "Expected 400 for webhook payload: " + badWebhook);
+        }
     }
 }

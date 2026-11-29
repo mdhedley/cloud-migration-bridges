@@ -251,5 +251,10 @@ describe("Stage 2 workflows-stepfunctions TypeScript SDK", () => {
     expect(String(fDesc["error"])).toContain("PaymentDeclined");
     await expect(c2.sendTaskHeartbeat({ taskToken: padded })).rejects.toThrow(TaskTimedOut);
     await expect(c2.sendTaskSuccess({ taskToken: "bad!token!", output: "{}" })).rejects.toThrow(InvalidToken);
+    const anonSync = await c2.startSyncExecution({
+      stateMachineArn: "arn:aws:states:us-east-1:123456789012:stateMachine:saga",
+      input: '{"anon":true}',
+    });
+    expect(String(anonSync["executionArn"]).endsWith(`:${String(anonSync["name"])}`)).toBe(true);
   });
 });

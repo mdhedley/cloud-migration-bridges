@@ -50,6 +50,15 @@ type authCodeEntry struct {
 	ExpiresAt   time.Time
 }
 
+type challengeSessionEntry struct {
+	Session       string
+	ChallengeName string
+	Username      string
+	LocalID       string
+	ClientID      string
+	ExpiresAt     time.Time
+}
+
 // TokenSigner mints >=2048-bit RS256 JWTs, serves RFC 7517 JWKS, and performs
 // strict cryptographic + validSince revocation verification.
 type TokenSigner struct {
@@ -59,12 +68,13 @@ type TokenSigner struct {
 	localVerifier    *auth.JWKSVerifier
 	externalVerifier *auth.JWKSVerifier
 
-	mu            sync.RWMutex
-	revokedAt     map[string]time.Time
-	issuedAtByJTI map[string]time.Time
-	jtiOrder      []string
-	refreshTokens map[string]refreshEntry
-	authCodes     map[string]authCodeEntry
+	mu                sync.RWMutex
+	revokedAt         map[string]time.Time
+	issuedAtByJTI     map[string]time.Time
+	jtiOrder          []string
+	refreshTokens     map[string]refreshEntry
+	authCodes         map[string]authCodeEntry
+	challengeSessions map[string]challengeSessionEntry
 }
 
 // NewTokenSigner constructs a TokenSigner from optional PEM key material (or
@@ -119,15 +129,16 @@ func NewTokenSigner(pemStr string, externalVerifier *auth.JWKSVerifier) (*TokenS
 	}
 
 	return &TokenSigner{
-		priv:             priv,
-		kid:              kid,
-		jwksJSON:         jwksBytes,
-		localVerifier:    localVerifier,
-		externalVerifier: externalVerifier,
-		revokedAt:        make(map[string]time.Time),
-		issuedAtByJTI:    make(map[string]time.Time),
-		refreshTokens:    make(map[string]refreshEntry),
-		authCodes:        make(map[string]authCodeEntry),
+		priv:              priv,
+		kid:               kid,
+		jwksJSON:          jwksBytes,
+		localVerifier:     localVerifier,
+		externalVerifier:  externalVerifier,
+		revokedAt:         make(map[string]time.Time),
+		issuedAtByJTI:     make(map[string]time.Time),
+		refreshTokens:     make(map[string]refreshEntry),
+		authCodes:         make(map[string]authCodeEntry),
+		challengeSessions: make(map[string]challengeSessionEntry),
 	}, nil
 }
 
@@ -377,6 +388,74 @@ func (s *TokenSigner) CreateAuthCode(u *UserRecord, clientID, redirectURI, scope
 	return code
 }
 
+// CreateChallengeSession mints a single-use, time-bounded Cognito challenge session.
+func (s *TokenSigner) CreateChallengeSession(challengeName, username, localID, clientID string, ttl time.Duration) string {
+	if ttl <= 0 {
+		ttl = 5 * time.Minute
+	}
+	sess := "cs_" + uuid.NewString()
+	now := time.Now().UTC()
+	s.mu.Lock()
+	if s.challengeSessions == nil {
+		s.challengeSessions = make(map[string]challengeSessionEntry)
+	}
+	if len(s.challengeSessions) >= maxTrackedTokens {
+		for k, v := range s.challengeSessions {
+			if now.After(v.ExpiresAt) || len(s.challengeSessions) >= maxTrackedTokens {
+				delete(s.challengeSessions, k)
+				if len(s.challengeSessions) < maxTrackedTokens {
+					break
+				}
+			}
+		}
+	}
+	s.challengeSessions[sess] = challengeSessionEntry{
+		Session:       sess,
+		ChallengeName: strings.ToUpper(strings.TrimSpace(challengeName)),
+		Username:      strings.TrimSpace(username),
+		LocalID:       strings.TrimSpace(localID),
+		ClientID:      strings.TrimSpace(clientID),
+		ExpiresAt:     now.Add(ttl),
+	}
+	s.mu.Unlock()
+	return sess
+}
+
+// ConsumeChallengeSession validates and atomically consumes a single-use challenge session.
+func (s *TokenSigner) ConsumeChallengeSession(session, challengeName, username, localID, clientID string) error {
+	sess := strings.TrimSpace(session)
+	if sess == "" {
+		return errors.New("missing challenge session")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, ok := s.challengeSessions[sess]
+	if !ok {
+		return errors.New("invalid or already consumed challenge session")
+	}
+	if time.Now().UTC().After(entry.ExpiresAt) {
+		delete(s.challengeSessions, sess)
+		return errors.New("expired challenge session")
+	}
+	if !strings.EqualFold(entry.ChallengeName, strings.TrimSpace(challengeName)) {
+		return errors.New("challenge name mismatch")
+	}
+	userMatched := false
+	if localID != "" && entry.LocalID != "" && localID == entry.LocalID {
+		userMatched = true
+	} else if username != "" && entry.Username != "" && strings.EqualFold(strings.TrimSpace(username), entry.Username) {
+		userMatched = true
+	}
+	if !userMatched {
+		return errors.New("challenge session user mismatch")
+	}
+	if entry.ClientID != "" && strings.TrimSpace(clientID) != entry.ClientID {
+		return errors.New("challenge session client mismatch")
+	}
+	delete(s.challengeSessions, sess)
+	return nil
+}
+
 // ConsumeAuthCode atomically validates and deletes an OAuth2 authorization code.
 func (s *TokenSigner) ConsumeAuthCode(code, clientID, redirectURI string) (authCodeEntry, error) {
 	s.mu.Lock()
@@ -445,7 +524,7 @@ func (s *TokenSigner) VerifyToken(ctx context.Context, rawJWT string) (*auth.JWT
 			if !issuedExact.After(revAt) {
 				return nil, auth.ErrExpiredToken
 			}
-		} else if !claims.IssuedAt.IsZero() && claims.IssuedAt.Unix() <= revAt.Unix() {
+		} else if claims.IssuedAt.IsZero() || claims.IssuedAt.Unix() <= revAt.Unix() {
 			return nil, auth.ErrExpiredToken
 		}
 	}
@@ -468,7 +547,7 @@ func (s *TokenSigner) CheckValidSince(claims *auth.JWTClaims, validSinceUnix int
 		if hasExact && !revAt.IsZero() && issuedExact.After(revAt) {
 			return nil
 		}
-		if !claims.IssuedAt.IsZero() && claims.IssuedAt.Unix() < validSinceUnix {
+		if claims.IssuedAt.IsZero() || claims.IssuedAt.Unix() < validSinceUnix {
 			return auth.ErrExpiredToken
 		}
 	}

@@ -41,6 +41,7 @@ type HandlerOptions struct {
 	Store            gcsstore.Backend
 	AccountName      string
 	UDKDeriver       auth.UDKKeyDeriver
+	JWKSVerifier     *auth.JWKSVerifier
 	FaultChecker     *bridgeboot.FaultChecker
 	AllowedCopyHosts []string
 	Clock            func() time.Time
@@ -51,6 +52,7 @@ type Handler struct {
 	store            gcsstore.Backend
 	accountName      string
 	udkDeriver       auth.UDKKeyDeriver
+	jwksVerifier     *auth.JWKSVerifier
 	faultChecker     *bridgeboot.FaultChecker
 	allowedCopyHosts map[string]bool
 	state            *stateStore
@@ -80,6 +82,7 @@ func NewHandler(opts HandlerOptions) *Handler {
 		store:            opts.Store,
 		accountName:      acct,
 		udkDeriver:       opts.UDKDeriver,
+		jwksVerifier:     opts.JWKSVerifier,
 		faultChecker:     opts.FaultChecker,
 		allowedCopyHosts: allowed,
 		state:            newStateStore(clock),
@@ -221,6 +224,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		acct = h.accountName
 	}
 
+	// Enforce explicit Authorization: Bearer JWT validation in ALL auth modes
+	// (including WORKLOAD_PASSTHROUGH) so forged/bare/tab Bearer headers ALWAYS fail closed.
+	if err := h.verifyExplicitBearerToken(ctx, r); err != nil {
+		h.writeXMLErr(w, r, http.StatusUnauthorized, "AuthenticationFailed", "Invalid or unauthorized Bearer token.")
+		return
+	}
+
 	// Enforce User-Delegation SAS even in WORKLOAD_PASSTHROUGH when ?sig=&skoid= are supplied.
 	if auth.IsUserDelegationSASRequest(r) {
 		sasP, err := auth.VerifyUserDelegationSAS(ctx, r, acct, h.udkDeriver, h.clock)
@@ -266,6 +276,40 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.handleBlob(w, r, acct, cont, blob, comp, q)
+}
+
+func (h *Handler) verifyExplicitBearerToken(ctx context.Context, r *http.Request) error {
+	if r == nil {
+		return nil
+	}
+	authHdr, err := auth.ExtractSingleAuthorizationHeader(r.Header)
+	if err != nil {
+		return err
+	}
+	if p, ok := auth.PrincipalFromContext(ctx); ok && p != nil && p.AuthMethod == auth.AuthMethodAzureBearerJWT {
+		return nil
+	}
+	rawTok, isBearer := auth.ParseBearerToken(authHdr)
+	if !isBearer {
+		return nil
+	}
+	if rawTok == "" || h.jwksVerifier == nil {
+		return auth.ErrInvalidIdentityToken
+	}
+	claims, err := h.jwksVerifier.Verify(ctx, rawTok)
+	if err != nil {
+		return auth.ErrInvalidIdentityToken
+	}
+	if p, ok := auth.PrincipalFromContext(ctx); ok && p != nil {
+		if sub := claims.PrimarySubject(); sub != "" {
+			p.FederatedSubject = sub
+			p.ObjectID = claims.ObjectID
+			p.TenantID = claims.TenantID
+			p.ActorVerified = true
+			p.ActorClaims = claims
+		}
+	}
+	return nil
 }
 
 func (h *Handler) handleListContainers(w http.ResponseWriter, r *http.Request, acct string) {

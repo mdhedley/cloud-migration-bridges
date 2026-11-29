@@ -168,8 +168,10 @@ func IsSigV4Request(r *http.Request) bool {
 	if r == nil {
 		return false
 	}
-	if strings.HasPrefix(strings.TrimSpace(r.Header.Get("Authorization")), sigV4Algorithm+" ") {
-		return true
+	for _, v := range r.Header.Values("Authorization") {
+		if strings.HasPrefix(strings.TrimSpace(v), sigV4Algorithm+" ") {
+			return true
+		}
 	}
 	if r.URL != nil && strings.EqualFold(r.URL.Query().Get("X-Amz-Algorithm"), sigV4Algorithm) {
 		return true
@@ -202,7 +204,10 @@ func (v *SigV4Verifier) VerifyRequest(ctx context.Context, r *http.Request) (*Si
 		params *parsedSigV4Params
 		err    error
 	)
-	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
+	authHdr, hdrErr := ExtractSingleAuthorizationHeader(r.Header)
+	if hdrErr != nil {
+		return nil, hdrErr
+	}
 	if strings.HasPrefix(authHdr, sigV4Algorithm+" ") {
 		params, err = v.parseHeaderParams(r, authHdr)
 	} else if r.URL.Query().Get("X-Amz-Algorithm") != "" {

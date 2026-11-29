@@ -3,7 +3,9 @@ package identity
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
@@ -12,12 +14,22 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"cloud.google.com/go/firestore"
+	"cloud.google.com/go/firestore/apiv1/firestorepb"
+	"google.golang.org/api/option"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
@@ -615,15 +627,60 @@ func TestMigrationHookProgressiveImport(t *testing.T) {
 }
 
 func TestRespondToAuthChallengeAndIdentityToolkitBackendHTTP(t *testing.T) {
-	p, _, _, _ := newTestPipeline(t, auth.AuthModeFederatedPrincipal, false, nil)
+	p, _, _, _ := newTestPipeline(t, auth.AuthModeWorkloadPassthrough, false, nil)
 
-	// RespondToAuthChallenge NEW_PASSWORD_REQUIRED & SOFTWARE_TOKEN_MFA & SMS_MFA.
+	// 1. AdminCreateUser -> InitiateAuth returns NEW_PASSWORD_REQUIRED + real Session -> RespondToAuthChallenge succeeds.
+	rrCreate := doCognito(t, p, "AdminCreateUser", map[string]any{
+		"UserPoolId":        DefaultE2EPoolID,
+		"Username":          "tempuser@corp.com",
+		"TemporaryPassword": "Temp-Pass-123!",
+	})
+	if rrCreate.Code != http.StatusOK {
+		t.Fatalf("AdminCreateUser = %d %s", rrCreate.Code, rrCreate.Body.String())
+	}
+	rrInit := doCognito(t, p, "InitiateAuth", map[string]any{
+		"AuthFlow": "USER_PASSWORD_AUTH",
+		"ClientId": DefaultE2EClientID,
+		"AuthParameters": map[string]string{
+			"USERNAME": "tempuser@corp.com",
+			"PASSWORD": "Temp-Pass-123!",
+		},
+	})
+	if rrInit.Code != http.StatusOK {
+		t.Fatalf("InitiateAuth temp user = %d %s", rrInit.Code, rrInit.Body.String())
+	}
+	initDoc := decodeJSONRecorder(t, rrInit)
+	if initDoc["ChallengeName"] != "NEW_PASSWORD_REQUIRED" {
+		t.Fatalf("expected NEW_PASSWORD_REQUIRED challenge, got %v", initDoc)
+	}
+	challengeSess, _ := initDoc["Session"].(string)
+	if challengeSess == "" {
+		t.Fatalf("expected non-empty challenge Session, got %v", initDoc)
+	}
+
+	rrNewPW := doCognito(t, p, "RespondToAuthChallenge", map[string]any{
+		"ChallengeName": "NEW_PASSWORD_REQUIRED",
+		"ClientId":      DefaultE2EClientID,
+		"Session":       challengeSess,
+		"ChallengeResponses": map[string]string{
+			"USERNAME":     "tempuser@corp.com",
+			"NEW_PASSWORD": "Updated-Pass-789!",
+		},
+	})
+	if rrNewPW.Code != http.StatusOK {
+		t.Fatalf("RespondToAuthChallenge(NEW_PASSWORD_REQUIRED) = %d %s", rrNewPW.Code, rrNewPW.Body.String())
+	}
+	arNewPW, _ := decodeJSONRecorder(t, rrNewPW)["AuthenticationResult"].(map[string]any)
+	if arNewPW["IdToken"] == "" || arNewPW["AccessToken"] == "" {
+		t.Fatalf("RespondToAuthChallenge(NEW_PASSWORD_REQUIRED) missing tokens: %v", arNewPW)
+	}
+
+	// 2. SOFTWARE_TOKEN_MFA & SMS_MFA.
 	for _, tc := range []struct {
 		challenge string
 		respKey   string
 		respVal   string
 	}{
-		{"NEW_PASSWORD_REQUIRED", "NEW_PASSWORD", "Updated-Pass-789!"},
 		{"SOFTWARE_TOKEN_MFA", "SOFTWARE_TOKEN_MFA_CODE", "123456"},
 		{"SMS_MFA", "SMS_MFA_CODE", "654321"},
 	} {
@@ -691,5 +748,778 @@ func TestRespondToAuthChallengeAndIdentityToolkitBackendHTTP(t *testing.T) {
 	}
 	if err := bk.ReadinessCheck(t.Context()); err == nil {
 		t.Fatalf("expected ReadinessCheck error when /healthz/ready returns 404")
+	}
+}
+
+type mockOverflowFirestoreServer struct {
+	firestorepb.UnimplementedFirestoreServer
+}
+
+func (m *mockOverflowFirestoreServer) Commit(context.Context, *firestorepb.CommitRequest) (*firestorepb.CommitResponse, error) {
+	return nil, status.Error(codes.PermissionDenied, "permission denied")
+}
+
+func (m *mockOverflowFirestoreServer) BatchGetDocuments(_ *firestorepb.BatchGetDocumentsRequest, stream firestorepb.Firestore_BatchGetDocumentsServer) error {
+	return status.Error(codes.NotFound, "not found")
+}
+
+func (m *mockOverflowFirestoreServer) GetDocument(context.Context, *firestorepb.GetDocumentRequest) (*firestorepb.Document, error) {
+	return nil, status.Error(codes.NotFound, "not found")
+}
+
+func TestIdentityAdversarialSecurityRegressions(t *testing.T) {
+	p, signer, _, _ := newTestPipeline(t, auth.AuthModeFederatedPrincipal, false, nil)
+
+	// Gap 1: Multi-header Authorization on /oauth2/userInfo & SkipAuth bypass check.
+	rrAuth := doCognito(t, p, "InitiateAuth", map[string]any{
+		"AuthFlow": "USER_PASSWORD_AUTH",
+		"ClientId": DefaultE2EClientID,
+		"AuthParameters": map[string]string{
+			"USERNAME": DefaultE2EUser,
+			"PASSWORD": DefaultE2EPassword,
+		},
+	})
+	if rrAuth.Code != http.StatusOK {
+		t.Fatalf("InitiateAuth = %d %s", rrAuth.Code, rrAuth.Body.String())
+	}
+	ar := decodeJSONRecorder(t, rrAuth)["AuthenticationResult"].(map[string]any)
+	accTok := ar["AccessToken"].(string)
+	idTok := ar["IdToken"].(string)
+
+	reqDualUI := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8094/oauth2/userInfo", nil)
+	reqDualUI.Header.Add("Authorization", "Custom dummy")
+	reqDualUI.Header.Add("Authorization", "Bearer "+accTok)
+	rrDualUI := httptest.NewRecorder()
+	p.ServeHTTP(rrDualUI, reqDualUI)
+	if rrDualUI.Code != http.StatusUnauthorized {
+		t.Fatalf("dual Auth on /oauth2/userInfo = %d, want 401", rrDualUI.Code)
+	}
+
+	reqSmuggleCognito := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8094/", strings.NewReader(`{"AccessToken":"`+accTok+`"}`))
+	reqSmuggleCognito.Header.Set("Content-Type", "application/x-amz-json-1.1")
+	reqSmuggleCognito.Header.Set("X-Amz-Target", "AWSCognitoIdentityProviderService.GetUser")
+	reqSmuggleCognito.Header.Add("Authorization", "")
+	reqSmuggleCognito.Header.Add("Authorization", "Bearer forged.bad.jwt")
+	rrSmuggleCognito := httptest.NewRecorder()
+	p.ServeHTTP(rrSmuggleCognito, reqSmuggleCognito)
+	if rrSmuggleCognito.Code != http.StatusBadRequest {
+		t.Fatalf("leading empty + forged Bearer on Cognito GetUser = %d, want 400", rrSmuggleCognito.Code)
+	}
+
+	// Gap 2b: IdToken (token_use: "id") MUST be rejected on GetUser, UpdateUserAttributes, ChangePassword, GlobalSignOut.
+	for _, tc := range []struct {
+		op   string
+		body map[string]any
+	}{
+		{"GetUser", map[string]any{"AccessToken": idTok}},
+		{"UpdateUserAttributes", map[string]any{"AccessToken": idTok, "UserAttributes": []map[string]string{{"Name": "name", "Value": "Evil"}}}},
+		{"ChangePassword", map[string]any{"AccessToken": idTok, "PreviousPassword": DefaultE2EPassword, "ProposedPassword": "New-Password-1!"}},
+		{"GlobalSignOut", map[string]any{"AccessToken": idTok}},
+	} {
+		rr := doCognito(t, p, tc.op, tc.body)
+		if rr.Code != http.StatusBadRequest || decodeJSONRecorder(t, rr)["__type"] != "NotAuthorizedException" {
+			t.Fatalf("%s accepted IdToken (%d %s), want 400 NotAuthorizedException", tc.op, rr.Code, rr.Body.String())
+		}
+	}
+
+	// Gap 2a: RespondToAuthChallenge(NEW_PASSWORD_REQUIRED) requires active single-use matching Session.
+	pPass, _, _, _ := newTestPipeline(t, auth.AuthModeWorkloadPassthrough, false, nil)
+	if rr := doCognito(t, pPass, "AdminCreateUser", map[string]any{
+		"UserPoolId":        DefaultE2EPoolID,
+		"Username":          "chal-user@corp.com",
+		"TemporaryPassword": "Temp-Password-1!",
+	}); rr.Code != http.StatusOK {
+		t.Fatalf("AdminCreateUser = %d %s", rr.Code, rr.Body.String())
+	}
+	rrInit := doCognito(t, pPass, "InitiateAuth", map[string]any{
+		"AuthFlow": "USER_PASSWORD_AUTH",
+		"ClientId": DefaultE2EClientID,
+		"AuthParameters": map[string]string{
+			"USERNAME": "chal-user@corp.com",
+			"PASSWORD": "Temp-Password-1!",
+		},
+	})
+	realSess, _ := decodeJSONRecorder(t, rrInit)["Session"].(string)
+	if realSess == "" {
+		t.Fatalf("missing Session from InitiateAuth: %s", rrInit.Body.String())
+	}
+
+	// Empty session, forged session, wrong-user session, wrong-client session all fail closed.
+	for _, badCase := range []struct {
+		name     string
+		session  string
+		username string
+		clientID string
+	}{
+		{"empty_session", "", "chal-user@corp.com", DefaultE2EClientID},
+		{"forged_session", "sess-1", "chal-user@corp.com", DefaultE2EClientID},
+		{"wrong_user", realSess, DefaultE2EUser, DefaultE2EClientID},
+		{"wrong_client", realSess, "chal-user@corp.com", "other-client"},
+	} {
+		rrBad := doCognito(t, pPass, "RespondToAuthChallenge", map[string]any{
+			"ChallengeName": "NEW_PASSWORD_REQUIRED",
+			"ClientId":      badCase.clientID,
+			"Session":       badCase.session,
+			"ChallengeResponses": map[string]string{
+				"USERNAME":     badCase.username,
+				"NEW_PASSWORD": "Hijacked-Password-1!",
+			},
+		})
+		if rrBad.Code != http.StatusBadRequest || decodeJSONRecorder(t, rrBad)["__type"] != "NotAuthorizedException" {
+			t.Fatalf("%s = %d %s, want 400 NotAuthorizedException", badCase.name, rrBad.Code, rrBad.Body.String())
+		}
+	}
+	// Real session succeeds once, then replay fails.
+	rrGood := doCognito(t, pPass, "RespondToAuthChallenge", map[string]any{
+		"ChallengeName": "NEW_PASSWORD_REQUIRED",
+		"ClientId":      DefaultE2EClientID,
+		"Session":       realSess,
+		"ChallengeResponses": map[string]string{
+			"USERNAME":     "chal-user@corp.com",
+			"NEW_PASSWORD": "Real-New-Password-1!",
+		},
+	})
+	if rrGood.Code != http.StatusOK {
+		t.Fatalf("valid RespondToAuthChallenge = %d %s", rrGood.Code, rrGood.Body.String())
+	}
+	rrReplay := doCognito(t, pPass, "RespondToAuthChallenge", map[string]any{
+		"ChallengeName": "NEW_PASSWORD_REQUIRED",
+		"ClientId":      DefaultE2EClientID,
+		"Session":       realSess,
+		"ChallengeResponses": map[string]string{
+			"USERNAME":     "chal-user@corp.com",
+			"NEW_PASSWORD": "Replay-Password-2!",
+		},
+	})
+	if rrReplay.Code != http.StatusBadRequest {
+		t.Fatalf("replayed RespondToAuthChallenge = %d, want 400", rrReplay.Code)
+	}
+
+	// Gap 2c: External JWT lacking iat MUST fail VerifyToken after RevokeUser and CheckValidSince when validSince > 0.
+	extPriv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extNB64 := base64.RawURLEncoding.EncodeToString(extPriv.N.Bytes())
+	extEB64 := base64.RawURLEncoding.EncodeToString(big.NewInt(int64(extPriv.E)).Bytes())
+	extJWKS, _ := json.Marshal(map[string]any{
+		"keys": []map[string]any{{"kty": "RSA", "kid": "ext-1", "use": "sig", "alg": "RS256", "n": extNB64, "e": extEB64}},
+	})
+	extVerifier, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{StaticJWKS: extJWKS, DisableBackground: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = extVerifier.Close() }()
+	extSigner, err := NewTokenSigner("", extVerifier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = extSigner.Close() }()
+
+	hdrB, _ := json.Marshal(map[string]string{"alg": "RS256", "typ": "JWT", "kid": "ext-1"})
+	payB, _ := json.Marshal(map[string]any{
+		"sub": "ext-user-1",
+		"iss": "https://external.example",
+		"aud": "client-1",
+		"exp": time.Now().UTC().Add(time.Hour).Unix(),
+		// Intentionally NO "iat" claim
+	})
+	si := base64.RawURLEncoding.EncodeToString(hdrB) + "." + base64.RawURLEncoding.EncodeToString(payB)
+	sum := sha256.Sum256([]byte(si))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, extPriv, crypto.SHA256, sum[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	noIatJWT := si + "." + base64.RawURLEncoding.EncodeToString(sig)
+
+	claimsBefore, err := extSigner.VerifyToken(context.Background(), noIatJWT)
+	if err != nil {
+		t.Fatalf("VerifyToken before revoke err = %v", err)
+	}
+	if err := extSigner.CheckValidSince(claimsBefore, time.Now().UTC().Unix()+60); err == nil {
+		t.Fatal("CheckValidSince accepted iat-less JWT with future validSince, want ErrExpiredToken")
+	}
+	extSigner.RevokeUser("ext-user-1")
+	if _, err := extSigner.VerifyToken(context.Background(), noIatJWT); err == nil {
+		t.Fatal("VerifyToken accepted iat-less JWT after RevokeUser, want ErrExpiredToken")
+	}
+	_ = signer
+
+	// Gap 2d: >900B sub + tid + issueToken=true MUST stay <= 1000B in idToken claims.
+	longUID := strings.Repeat("u", 950)
+	reqBig := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8094/_blocking/beforeSignIn", strings.NewReader(fmt.Sprintf(`{"uid":%q,"tenantId":"tenant-1","issueToken":true}`, longUID)))
+	reqBig.Header.Set("Content-Type", "application/json")
+	rrBig := httptest.NewRecorder()
+	p.ServeHTTP(rrBig, reqBig)
+	if rrBig.Code != http.StatusOK {
+		t.Fatalf("blocking long sub = %d %s", rrBig.Code, rrBig.Body.String())
+	}
+	bigDoc := decodeJSONRecorder(t, rrBig)
+	tokStr, _ := bigDoc["idToken"].(string)
+	parts := strings.Split(tokStr, ".")
+	if len(parts) != 3 {
+		t.Fatalf("expected JWT idToken, got %q", tokStr)
+	}
+	payloadRaw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(payloadRaw) > HardClaimsOverflowCeilingBytes {
+		t.Fatalf("idToken claims payload = %d bytes (> %d ceiling): %s", len(payloadRaw), HardClaimsOverflowCeilingBytes, string(payloadRaw))
+	}
+
+	// Gap 2e: GetOverflowClaims falls back to b.overflow[uid] when Firestore returns NotFound.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gs := grpc.NewServer()
+	firestorepb.RegisterFirestoreServer(gs, &mockOverflowFirestoreServer{})
+	go func() { _ = gs.Serve(ln) }()
+	defer gs.Stop()
+
+	fsClient, err := firestore.NewClient(context.Background(), "demo-project",
+		option.WithEndpoint(ln.Addr().String()),
+		option.WithoutAuthentication(),
+		option.WithGRPCDialOption(grpc.WithTransportCredentials(insecure.NewCredentials())),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fsClient.Close() }()
+
+	bkFS := &IdentityToolkitBackend{
+		cfg:        Config{ProjectID: "demo-project"},
+		httpClient: &http.Client{Timeout: time.Second},
+		fsClient:   fsClient,
+		overflow:   make(map[string]map[string]any),
+	}
+	if err := bkFS.PutOverflowClaims(context.Background(), "uid-fallback", map[string]any{"roles": []string{"admin"}}); err != nil {
+		t.Fatalf("PutOverflowClaims: %v", err)
+	}
+	gotOverflow, err := bkFS.GetOverflowClaims(context.Background(), "uid-fallback")
+	if err != nil {
+		t.Fatalf("GetOverflowClaims after Firestore PermissionDenied+NotFound err = %v", err)
+	}
+	if roles, _ := gotOverflow["roles"].([]string); len(roles) != 1 || roles[0] != "admin" {
+		t.Fatalf("unexpected fallback overflow claims: %#v", gotOverflow)
+	}
+
+	// Gap B: /oauth2/token grant_type=password MUST reject ForceChangePassword users with 400 invalid_grant.
+	if rr := doCognito(t, pPass, "AdminCreateUser", map[string]any{
+		"UserPoolId":        DefaultE2EPoolID,
+		"Username":          "oauth-forced@corp.com",
+		"TemporaryPassword": "Temp-Password-99!",
+	}); rr.Code != http.StatusOK {
+		t.Fatalf("AdminCreateUser(oauth-forced) = %d %s", rr.Code, rr.Body.String())
+	}
+	form := url.Values{
+		"grant_type": {"password"},
+		"username":   {"oauth-forced@corp.com"},
+		"password":   {"Temp-Password-99!"},
+		"client_id":  {DefaultE2EClientID},
+	}.Encode()
+	reqPWGrant := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8094/oauth2/token", strings.NewReader(form))
+	reqPWGrant.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rrPWGrant := httptest.NewRecorder()
+	pPass.ServeHTTP(rrPWGrant, reqPWGrant)
+	if rrPWGrant.Code != http.StatusBadRequest {
+		t.Fatalf("oauth2 password grant for ForceChangePassword user = %d %s, want 400", rrPWGrant.Code, rrPWGrant.Body.String())
+	}
+	pwGrantDoc := decodeJSONRecorder(t, rrPWGrant)
+	if pwGrantDoc["error"] != "invalid_grant" || pwGrantDoc["access_token"] != nil {
+		t.Fatalf("expected invalid_grant with no tokens, got %v", pwGrantDoc)
+	}
+
+	// Also verify grant_type=password succeeds once ForceChangePassword is cleared via RespondToAuthChallenge.
+	formCleared := url.Values{
+		"grant_type": {"password"},
+		"username":   {"chal-user@corp.com"},
+		"password":   {"Real-New-Password-1!"},
+		"client_id":  {DefaultE2EClientID},
+	}.Encode()
+	reqPWOK := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8094/oauth2/token", strings.NewReader(formCleared))
+	reqPWOK.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rrPWOK := httptest.NewRecorder()
+	pPass.ServeHTTP(rrPWOK, reqPWOK)
+	if rrPWOK.Code != http.StatusOK || decodeJSONRecorder(t, rrPWOK)["access_token"] == nil {
+		t.Fatalf("oauth2 password grant after NEW_PASSWORD_REQUIRED = %d %s, want 200 with tokens", rrPWOK.Code, rrPWOK.Body.String())
+	}
+
+	// Reviewer Minor 1: ConsumeChallengeSession rejects empty clientID when entry.ClientID is non-empty.
+	pinnedSess := extSigner.CreateChallengeSession("NEW_PASSWORD_REQUIRED", "oauth-forced@corp.com", "uid-pinned", "expected-client", 5*time.Minute)
+	if err := extSigner.ConsumeChallengeSession(pinnedSess, "NEW_PASSWORD_REQUIRED", "oauth-forced@corp.com", "uid-pinned", ""); err == nil {
+		t.Fatal("ConsumeChallengeSession accepted empty clientID for non-empty entry.ClientID")
+	}
+	if err := extSigner.ConsumeChallengeSession(pinnedSess, "NEW_PASSWORD_REQUIRED", "oauth-forced@corp.com", "uid-pinned", "expected-client"); err != nil {
+		t.Fatalf("ConsumeChallengeSession with matching clientID failed: %v", err)
+	}
+}
+
+func TestIdentityForceChangePasswordAndUserInfoTokenUseRegressions(t *testing.T) {
+	p, _, _, _ := newTestPipeline(t, auth.AuthModeWorkloadPassthrough, false, nil)
+
+	// 1. ForceChangePassword user MUST be rejected on /oauth2/authorize.
+	if rr := doCognito(t, p, "AdminCreateUser", map[string]any{
+		"UserPoolId":        DefaultE2EPoolID,
+		"Username":          "forced-authz@corp.com",
+		"TemporaryPassword": "Temp-Password-99!",
+	}); rr.Code != http.StatusOK {
+		t.Fatalf("AdminCreateUser = %d %s", rr.Code, rr.Body.String())
+	}
+	reqForcedAuthz := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8094/oauth2/authorize?response_type=code&client_id="+DefaultE2EClientID+"&login_hint=forced-authz@corp.com", nil)
+	rrForcedAuthz := httptest.NewRecorder()
+	p.ServeHTTP(rrForcedAuthz, reqForcedAuthz)
+	if rrForcedAuthz.Code == http.StatusOK {
+		t.Fatalf("/oauth2/authorize for ForceChangePassword user succeeded: %s", rrForcedAuthz.Body.String())
+	}
+
+	// 2. Disabled user MUST be rejected on /oauth2/authorize.
+	if rr := doCognito(t, p, "AdminCreateUser", map[string]any{
+		"UserPoolId":        DefaultE2EPoolID,
+		"Username":          "disabled-authz@corp.com",
+		"TemporaryPassword": "Temp-Password-99!",
+	}); rr.Code != http.StatusOK {
+		t.Fatalf("AdminCreateUser(disabled) = %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := doCognito(t, p, "AdminSetUserPassword", map[string]any{
+		"UserPoolId": DefaultE2EPoolID,
+		"Username":   "disabled-authz@corp.com",
+		"Password":   "Perm-Password-1!",
+		"Permanent":  true,
+	}); rr.Code != http.StatusOK {
+		t.Fatalf("AdminSetUserPassword(permanent) = %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := doCognito(t, p, "AdminDisableUser", map[string]any{
+		"UserPoolId": DefaultE2EPoolID,
+		"Username":   "disabled-authz@corp.com",
+	}); rr.Code != http.StatusOK {
+		t.Fatalf("AdminDisableUser = %d %s", rr.Code, rr.Body.String())
+	}
+	reqDisAuthz := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8094/oauth2/authorize?response_type=code&client_id="+DefaultE2EClientID+"&login_hint=disabled-authz@corp.com", nil)
+	rrDisAuthz := httptest.NewRecorder()
+	p.ServeHTTP(rrDisAuthz, reqDisAuthz)
+	if rrDisAuthz.Code == http.StatusOK {
+		t.Fatalf("/oauth2/authorize for Disabled user succeeded: %s", rrDisAuthz.Body.String())
+	}
+
+	// 3. Pre-issued auth code AND pre-issued RefreshToken/AccessToken MUST fail after AdminSetUserPassword(Permanent: false).
+	if rr := doCognito(t, p, "AdminCreateUser", map[string]any{
+		"UserPoolId":        DefaultE2EPoolID,
+		"Username":          "refuser@corp.com",
+		"TemporaryPassword": "Temp-Password-99!",
+	}); rr.Code != http.StatusOK {
+		t.Fatalf("AdminCreateUser(refuser) = %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := doCognito(t, p, "AdminSetUserPassword", map[string]any{
+		"UserPoolId": DefaultE2EPoolID,
+		"Username":   "refuser@corp.com",
+		"Password":   "Perm-Password-1!",
+		"Permanent":  true,
+	}); rr.Code != http.StatusOK {
+		t.Fatalf("AdminSetUserPassword(permanent refuser) = %d %s", rr.Code, rr.Body.String())
+	}
+	rrLogin := doCognito(t, p, "InitiateAuth", map[string]any{
+		"AuthFlow": "USER_PASSWORD_AUTH",
+		"ClientId": DefaultE2EClientID,
+		"AuthParameters": map[string]string{
+			"USERNAME": "refuser@corp.com",
+			"PASSWORD": "Perm-Password-1!",
+		},
+	})
+	if rrLogin.Code != http.StatusOK {
+		t.Fatalf("InitiateAuth(refuser) = %d %s", rrLogin.Code, rrLogin.Body.String())
+	}
+	authRes := decodeJSONRecorder(t, rrLogin)["AuthenticationResult"].(map[string]any)
+	accTok := authRes["AccessToken"].(string)
+	idTok := authRes["IdToken"].(string)
+	refTok := authRes["RefreshToken"].(string)
+
+	// Mint an authorization code while active, before forcing password change.
+	rrCode := httptest.NewRecorder()
+	p.ServeHTTP(rrCode, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8094/oauth2/authorize?response_type=code&client_id="+DefaultE2EClientID+"&login_hint=refuser@corp.com", nil))
+	if rrCode.Code != http.StatusOK {
+		t.Fatalf("authorize(active refuser) = %d %s", rrCode.Code, rrCode.Body.String())
+	}
+	preCode := decodeJSONRecorder(t, rrCode)["code"].(string)
+
+	// /oauth2/userInfo accepts AccessToken (space or tab) and MUST reject IdToken (token_use=="id"), bare Bearer, and Bearer\tforged.
+	for _, hdr := range []string{"Bearer " + accTok, "Bearer\t" + accTok} {
+		reqUI := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8094/oauth2/userInfo", nil)
+		reqUI.Header.Set("Authorization", hdr)
+		rrUI := httptest.NewRecorder()
+		p.ServeHTTP(rrUI, reqUI)
+		if rrUI.Code != http.StatusOK {
+			t.Fatalf("/oauth2/userInfo with valid AccessToken (%q) = %d %s", hdr[:8], rrUI.Code, rrUI.Body.String())
+		}
+	}
+	for _, badHdr := range []string{"Bearer " + idTok, "Bearer", "Bearer\t", "Bearer\tforged.bad.jwt"} {
+		reqUI := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8094/oauth2/userInfo", nil)
+		reqUI.Header.Set("Authorization", badHdr)
+		rrUI := httptest.NewRecorder()
+		p.ServeHTTP(rrUI, reqUI)
+		if rrUI.Code != http.StatusUnauthorized {
+			t.Fatalf("/oauth2/userInfo with invalid/IdToken (%q) = %d, want 401 (body=%s)", badHdr[:min(len(badHdr), 16)], rrUI.Code, rrUI.Body.String())
+		}
+	}
+
+	// AdminSetUserPassword(Permanent: false) sets ForceChangePassword=true AND revokes existing tokens.
+	if rr := doCognito(t, p, "AdminSetUserPassword", map[string]any{
+		"UserPoolId": DefaultE2EPoolID,
+		"Username":   "refuser@corp.com",
+		"Password":   "Reset-Temp-2!",
+		"Permanent":  false,
+	}); rr.Code != http.StatusOK {
+		t.Fatalf("AdminSetUserPassword(Permanent: false) = %d %s", rr.Code, rr.Body.String())
+	}
+
+	// Pre-issued auth code MUST fail grant_type=authorization_code.
+	acForm := url.Values{
+		"grant_type": {"authorization_code"},
+		"code":       {preCode},
+		"client_id":  {DefaultE2EClientID},
+	}.Encode()
+	reqAC := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8094/oauth2/token", strings.NewReader(acForm))
+	reqAC.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rrAC := httptest.NewRecorder()
+	p.ServeHTTP(rrAC, reqAC)
+	if rrAC.Code != http.StatusBadRequest || decodeJSONRecorder(t, rrAC)["error"] != "invalid_grant" {
+		t.Fatalf("authorization_code after ForceChangePassword = %d %s, want 400 invalid_grant", rrAC.Code, rrAC.Body.String())
+	}
+
+	// Cognito REFRESH_TOKEN_AUTH MUST fail.
+	rrRef := doCognito(t, p, "InitiateAuth", map[string]any{
+		"AuthFlow":       "REFRESH_TOKEN_AUTH",
+		"ClientId":       DefaultE2EClientID,
+		"AuthParameters": map[string]string{"REFRESH_TOKEN": refTok},
+	})
+	if rrRef.Code != http.StatusBadRequest {
+		t.Fatalf("REFRESH_TOKEN_AUTH after AdminSetUserPassword(Permanent:false) = %d %s, want 400", rrRef.Code, rrRef.Body.String())
+	}
+
+	// OAuth2 grant_type=refresh_token MUST fail.
+	rtForm := url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {refTok},
+		"client_id":     {DefaultE2EClientID},
+	}.Encode()
+	reqRT := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8094/oauth2/token", strings.NewReader(rtForm))
+	reqRT.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rrRT := httptest.NewRecorder()
+	p.ServeHTTP(rrRT, reqRT)
+	if rrRT.Code != http.StatusBadRequest || decodeJSONRecorder(t, rrRT)["error"] != "invalid_grant" {
+		t.Fatalf("oauth2 refresh_token after AdminSetUserPassword(Permanent:false) = %d %s, want 400 invalid_grant", rrRT.Code, rrRT.Body.String())
+	}
+
+	// Existing AccessToken MUST be revoked on both GetUser and /oauth2/userInfo.
+	if rrGetU := doCognito(t, p, "GetUser", map[string]any{"AccessToken": accTok}); rrGetU.Code != http.StatusBadRequest {
+		t.Fatalf("GetUser with pre-reset AccessToken = %d %s, want 400", rrGetU.Code, rrGetU.Body.String())
+	}
+	reqUIAfter := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8094/oauth2/userInfo", nil)
+	reqUIAfter.Header.Set("Authorization", "Bearer "+accTok)
+	rrUIAfter := httptest.NewRecorder()
+	p.ServeHTTP(rrUIAfter, reqUIAfter)
+	if rrUIAfter.Code != http.StatusUnauthorized {
+		t.Fatalf("/oauth2/userInfo with pre-reset AccessToken = %d, want 401", rrUIAfter.Code)
+	}
+}
+
+func TestRespondToAuthChallengeMFASiblingAndAdminDisableRevocationRegressions(t *testing.T) {
+	p, _, _, _ := newTestPipeline(t, auth.AuthModeWorkloadPassthrough, false, nil)
+
+	// 1. ForceChangePassword user MUST be rejected on SOFTWARE_TOKEN_MFA & SMS_MFA (no tokens minted).
+	if rr := doCognito(t, p, "AdminCreateUser", map[string]any{
+		"UserPoolId":        DefaultE2EPoolID,
+		"Username":          "mfa-forced@corp.com",
+		"TemporaryPassword": "Temp-Password-1!",
+	}); rr.Code != http.StatusOK {
+		t.Fatalf("AdminCreateUser(mfa-forced) = %d %s", rr.Code, rr.Body.String())
+	}
+	for _, tc := range []struct {
+		challenge string
+		codeKey   string
+	}{
+		{"SOFTWARE_TOKEN_MFA", "SOFTWARE_TOKEN_MFA_CODE"},
+		{"SMS_MFA", "SMS_MFA_CODE"},
+	} {
+		rr := doCognito(t, p, "RespondToAuthChallenge", map[string]any{
+			"ChallengeName": tc.challenge,
+			"ClientId":      DefaultE2EClientID,
+			"Session":       "sess-any",
+			"ChallengeResponses": map[string]string{
+				"USERNAME": "mfa-forced@corp.com",
+				tc.codeKey: "123456",
+			},
+		})
+		if rr.Code != http.StatusBadRequest || decodeJSONRecorder(t, rr)["__type"] != "NotAuthorizedException" {
+			t.Fatalf("%s for ForceChangePassword user = %d %s, want 400 NotAuthorizedException", tc.challenge, rr.Code, rr.Body.String())
+		}
+		if decodeJSONRecorder(t, rr)["AuthenticationResult"] != nil {
+			t.Fatalf("%s for ForceChangePassword user minted tokens: %s", tc.challenge, rr.Body.String())
+		}
+	}
+
+	// 2. Empty/whitespace Session MUST be rejected on SOFTWARE_TOKEN_MFA & SMS_MFA even for active non-forced user.
+	for _, sess := range []string{"", "   "} {
+		for _, tc := range []struct {
+			challenge string
+			codeKey   string
+		}{
+			{"SOFTWARE_TOKEN_MFA", "SOFTWARE_TOKEN_MFA_CODE"},
+			{"SMS_MFA", "SMS_MFA_CODE"},
+		} {
+			rr := doCognito(t, p, "RespondToAuthChallenge", map[string]any{
+				"ChallengeName": tc.challenge,
+				"ClientId":      DefaultE2EClientID,
+				"Session":       sess,
+				"ChallengeResponses": map[string]string{
+					"USERNAME": DefaultE2EUser,
+					tc.codeKey: "123456",
+				},
+			})
+			if rr.Code != http.StatusBadRequest || decodeJSONRecorder(t, rr)["__type"] != "NotAuthorizedException" {
+				t.Fatalf("%s with empty session %q = %d %s, want 400 NotAuthorizedException", tc.challenge, sess, rr.Code, rr.Body.String())
+			}
+		}
+	}
+
+	// 3. Disabled user MUST be rejected on SOFTWARE_TOKEN_MFA & SMS_MFA.
+	if rr := doCognito(t, p, "AdminCreateUser", map[string]any{
+		"UserPoolId":        DefaultE2EPoolID,
+		"Username":          "mfa-disabled@corp.com",
+		"TemporaryPassword": "Temp-Password-1!",
+	}); rr.Code != http.StatusOK {
+		t.Fatalf("AdminCreateUser(mfa-disabled) = %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := doCognito(t, p, "AdminSetUserPassword", map[string]any{
+		"UserPoolId": DefaultE2EPoolID,
+		"Username":   "mfa-disabled@corp.com",
+		"Password":   "Perm-Password-1!",
+		"Permanent":  true,
+	}); rr.Code != http.StatusOK {
+		t.Fatalf("AdminSetUserPassword(mfa-disabled) = %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := doCognito(t, p, "AdminDisableUser", map[string]any{
+		"UserPoolId": DefaultE2EPoolID,
+		"Username":   "mfa-disabled@corp.com",
+	}); rr.Code != http.StatusOK {
+		t.Fatalf("AdminDisableUser(mfa-disabled) = %d %s", rr.Code, rr.Body.String())
+	}
+	for _, tc := range []struct {
+		challenge string
+		codeKey   string
+	}{
+		{"SOFTWARE_TOKEN_MFA", "SOFTWARE_TOKEN_MFA_CODE"},
+		{"SMS_MFA", "SMS_MFA_CODE"},
+	} {
+		rr := doCognito(t, p, "RespondToAuthChallenge", map[string]any{
+			"ChallengeName": tc.challenge,
+			"ClientId":      DefaultE2EClientID,
+			"Session":       "sess-1",
+			"ChallengeResponses": map[string]string{
+				"USERNAME": "mfa-disabled@corp.com",
+				tc.codeKey: "123456",
+			},
+		})
+		if rr.Code != http.StatusBadRequest || decodeJSONRecorder(t, rr)["__type"] != "NotAuthorizedException" {
+			t.Fatalf("%s for Disabled user = %d %s, want 400 NotAuthorizedException", tc.challenge, rr.Code, rr.Body.String())
+		}
+	}
+
+	// 4. NEW_PASSWORD_REQUIRED MUST reject Disabled user BEFORE consuming session or updating password.
+	if rr := doCognito(t, p, "AdminCreateUser", map[string]any{
+		"UserPoolId":        DefaultE2EPoolID,
+		"Username":          "npw-disabled@corp.com",
+		"TemporaryPassword": "Temp-Password-1!",
+	}); rr.Code != http.StatusOK {
+		t.Fatalf("AdminCreateUser(npw-disabled) = %d %s", rr.Code, rr.Body.String())
+	}
+	rrInit := doCognito(t, p, "InitiateAuth", map[string]any{
+		"AuthFlow": "USER_PASSWORD_AUTH",
+		"ClientId": DefaultE2EClientID,
+		"AuthParameters": map[string]string{
+			"USERNAME": "npw-disabled@corp.com",
+			"PASSWORD": "Temp-Password-1!",
+		},
+	})
+	if rrInit.Code != http.StatusOK {
+		t.Fatalf("InitiateAuth(npw-disabled) = %d %s", rrInit.Code, rrInit.Body.String())
+	}
+	npwSess, _ := decodeJSONRecorder(t, rrInit)["Session"].(string)
+	if npwSess == "" {
+		t.Fatalf("missing Session for npw-disabled: %s", rrInit.Body.String())
+	}
+	if rr := doCognito(t, p, "AdminDisableUser", map[string]any{
+		"UserPoolId": DefaultE2EPoolID,
+		"Username":   "npw-disabled@corp.com",
+	}); rr.Code != http.StatusOK {
+		t.Fatalf("AdminDisableUser(npw-disabled) = %d %s", rr.Code, rr.Body.String())
+	}
+	rrNPWDis := doCognito(t, p, "RespondToAuthChallenge", map[string]any{
+		"ChallengeName": "NEW_PASSWORD_REQUIRED",
+		"ClientId":      DefaultE2EClientID,
+		"Session":       npwSess,
+		"ChallengeResponses": map[string]string{
+			"USERNAME":     "npw-disabled@corp.com",
+			"NEW_PASSWORD": "Hijacked-Disabled-1!",
+		},
+	})
+	if rrNPWDis.Code != http.StatusBadRequest || decodeJSONRecorder(t, rrNPWDis)["__type"] != "NotAuthorizedException" {
+		t.Fatalf("NEW_PASSWORD_REQUIRED for Disabled user = %d %s, want 400 NotAuthorizedException", rrNPWDis.Code, rrNPWDis.Body.String())
+	}
+	if decodeJSONRecorder(t, rrNPWDis)["AuthenticationResult"] != nil {
+		t.Fatalf("NEW_PASSWORD_REQUIRED for Disabled user minted tokens: %s", rrNPWDis.Body.String())
+	}
+	// Re-enable user: attempted hijacked password MUST NOT work, while original unconsumed session still works.
+	if rr := doCognito(t, p, "AdminEnableUser", map[string]any{
+		"UserPoolId": DefaultE2EPoolID,
+		"Username":   "npw-disabled@corp.com",
+	}); rr.Code != http.StatusOK {
+		t.Fatalf("AdminEnableUser(npw-disabled) = %d %s", rr.Code, rr.Body.String())
+	}
+	rrBadLogin := doCognito(t, p, "InitiateAuth", map[string]any{
+		"AuthFlow": "USER_PASSWORD_AUTH",
+		"ClientId": DefaultE2EClientID,
+		"AuthParameters": map[string]string{
+			"USERNAME": "npw-disabled@corp.com",
+			"PASSWORD": "Hijacked-Disabled-1!",
+		},
+	})
+	if rrBadLogin.Code != http.StatusBadRequest {
+		t.Fatalf("hijacked password was persisted for disabled user: %d %s", rrBadLogin.Code, rrBadLogin.Body.String())
+	}
+	rrNPWOk := doCognito(t, p, "RespondToAuthChallenge", map[string]any{
+		"ChallengeName": "NEW_PASSWORD_REQUIRED",
+		"ClientId":      DefaultE2EClientID,
+		"Session":       npwSess,
+		"ChallengeResponses": map[string]string{
+			"USERNAME":     "npw-disabled@corp.com",
+			"NEW_PASSWORD": "Legit-Enabled-1!",
+		},
+	})
+	if rrNPWOk.Code != http.StatusOK || decodeJSONRecorder(t, rrNPWOk)["AuthenticationResult"] == nil {
+		t.Fatalf("NEW_PASSWORD_REQUIRED after re-enable with unconsumed session = %d %s, want 200", rrNPWOk.Code, rrNPWOk.Body.String())
+	}
+
+	// 5. AdminDisableUser revokes existing AccessToken & RefreshToken even if user is later re-enabled.
+	if rr := doCognito(t, p, "AdminCreateUser", map[string]any{
+		"UserPoolId":        DefaultE2EPoolID,
+		"Username":          "dis-revoke@corp.com",
+		"TemporaryPassword": "Temp-Password-1!",
+	}); rr.Code != http.StatusOK {
+		t.Fatalf("AdminCreateUser(dis-revoke) = %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := doCognito(t, p, "AdminSetUserPassword", map[string]any{
+		"UserPoolId": DefaultE2EPoolID,
+		"Username":   "dis-revoke@corp.com",
+		"Password":   "Perm-Password-1!",
+		"Permanent":  true,
+	}); rr.Code != http.StatusOK {
+		t.Fatalf("AdminSetUserPassword(dis-revoke) = %d %s", rr.Code, rr.Body.String())
+	}
+	rrSign := doCognito(t, p, "InitiateAuth", map[string]any{
+		"AuthFlow": "USER_PASSWORD_AUTH",
+		"ClientId": DefaultE2EClientID,
+		"AuthParameters": map[string]string{
+			"USERNAME": "dis-revoke@corp.com",
+			"PASSWORD": "Perm-Password-1!",
+		},
+	})
+	if rrSign.Code != http.StatusOK {
+		t.Fatalf("InitiateAuth(dis-revoke) = %d %s", rrSign.Code, rrSign.Body.String())
+	}
+	disAR := decodeJSONRecorder(t, rrSign)["AuthenticationResult"].(map[string]any)
+	disAcc := disAR["AccessToken"].(string)
+	disRef := disAR["RefreshToken"].(string)
+
+	if rr := doCognito(t, p, "AdminDisableUser", map[string]any{
+		"UserPoolId": DefaultE2EPoolID,
+		"Username":   "dis-revoke@corp.com",
+	}); rr.Code != http.StatusOK {
+		t.Fatalf("AdminDisableUser(dis-revoke) = %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := doCognito(t, p, "AdminEnableUser", map[string]any{
+		"UserPoolId": DefaultE2EPoolID,
+		"Username":   "dis-revoke@corp.com",
+	}); rr.Code != http.StatusOK {
+		t.Fatalf("AdminEnableUser(dis-revoke) = %d %s", rr.Code, rr.Body.String())
+	}
+	if rrGU := doCognito(t, p, "GetUser", map[string]any{"AccessToken": disAcc}); rrGU.Code != http.StatusBadRequest {
+		t.Fatalf("GetUser with pre-disable AccessToken after re-enable = %d %s, want 400", rrGU.Code, rrGU.Body.String())
+	}
+	reqUI := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8094/oauth2/userInfo", nil)
+	reqUI.Header.Set("Authorization", "Bearer "+disAcc)
+	rrUI := httptest.NewRecorder()
+	p.ServeHTTP(rrUI, reqUI)
+	if rrUI.Code != http.StatusUnauthorized {
+		t.Fatalf("/oauth2/userInfo with pre-disable AccessToken after re-enable = %d, want 401", rrUI.Code)
+	}
+	rrRef := doCognito(t, p, "InitiateAuth", map[string]any{
+		"AuthFlow":       "REFRESH_TOKEN_AUTH",
+		"ClientId":       DefaultE2EClientID,
+		"AuthParameters": map[string]string{"REFRESH_TOKEN": disRef},
+	})
+	if rrRef.Code != http.StatusBadRequest {
+		t.Fatalf("REFRESH_TOKEN_AUTH with pre-disable RefreshToken after re-enable = %d %s, want 400", rrRef.Code, rrRef.Body.String())
+	}
+
+	// 6. IdentityToolkitBackend.FinalizeMFASignIn rejects empty Session, Disabled, and ForceChangePassword users.
+	var lookupUserJSON string
+	fakeMFA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "mfaSignIn:finalize"):
+			_, _ = w.Write([]byte(`{"localId":"uid-mfa-1","email":"mfa@corp.com"}`))
+		case strings.HasSuffix(r.URL.Path, "accounts:lookup"):
+			_, _ = w.Write([]byte(lookupUserJSON))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer fakeMFA.Close()
+
+	bkMFA := NewIdentityToolkitBackend(t.Context(), Config{
+		ProjectID:               "demo-project",
+		IdentityToolkitEndpoint: fakeMFA.URL,
+		TargetingMockGCP:        true,
+	}, nil)
+	defer func() { _ = bkMFA.Close() }()
+
+	if _, err := bkMFA.FinalizeMFASignIn(t.Context(), MFAFinalizeInput{
+		Username:      "mfa@corp.com",
+		ChallengeName: "SOFTWARE_TOKEN_MFA",
+		Code:          "123456",
+	}); err == nil {
+		t.Fatal("IdentityToolkitBackend.FinalizeMFASignIn accepted empty Session & MfaPendingCredential")
+	}
+
+	lookupUserJSON = `{"users":[{"localId":"uid-mfa-1","email":"mfa@corp.com","customAttributes":"{\"bridge:force_change_password\":true}"}]}`
+	if _, err := bkMFA.FinalizeMFASignIn(t.Context(), MFAFinalizeInput{
+		Username:      "mfa@corp.com",
+		ChallengeName: "SOFTWARE_TOKEN_MFA",
+		Session:       "sess-1",
+		Code:          "123456",
+	}); err == nil {
+		t.Fatal("IdentityToolkitBackend.FinalizeMFASignIn accepted ForceChangePassword user")
+	}
+
+	lookupUserJSON = `{"users":[{"localId":"uid-mfa-1","email":"mfa@corp.com","disabled":true}]}`
+	if _, err := bkMFA.FinalizeMFASignIn(t.Context(), MFAFinalizeInput{
+		Username:      "mfa@corp.com",
+		ChallengeName: "SMS_MFA",
+		Session:       "sess-1",
+		Code:          "123456",
+	}); err == nil {
+		t.Fatal("IdentityToolkitBackend.FinalizeMFASignIn accepted Disabled user")
+	}
+
+	lookupUserJSON = `{"users":[{"localId":"uid-mfa-1","email":"mfa@corp.com","emailVerified":true}]}`
+	if uOK, err := bkMFA.FinalizeMFASignIn(t.Context(), MFAFinalizeInput{
+		Username:      "mfa@corp.com",
+		ChallengeName: "SOFTWARE_TOKEN_MFA",
+		Session:       "sess-1",
+		Code:          "123456",
+	}); err != nil || uOK.LocalID != "uid-mfa-1" {
+		t.Fatalf("IdentityToolkitBackend.FinalizeMFASignIn valid user = (%+v, %v)", uOK, err)
 	}
 }

@@ -27,6 +27,9 @@ public final class SnsFilterPolicy {
         }
         try {
             Map<String, Object> parsed = MAPPER.readValue(policyJson, MAP_TYPE);
+            if (parsed == null) {
+                return false;
+            }
             return matchesFilterPolicy(parsed, attributes, body, scope);
         } catch (Exception e) {
             return false;
@@ -44,6 +47,9 @@ public final class SnsFilterPolicy {
             try {
                 target = (body == null || body.isBlank()) ? Map.of() : MAPPER.readValue(body, MAP_TYPE);
             } catch (Exception e) {
+                return false;
+            }
+            if (target == null) {
                 return false;
             }
         } else {
@@ -148,8 +154,7 @@ public final class SnsFilterPolicy {
         List<Object> values = extractValues(key, target, isBody);
         for (Object clause : rules) {
             if (clause instanceof Map<?, ?> m && m.containsKey("exists")) {
-                boolean want = Boolean.TRUE.equals(m.get("exists"));
-                if (present == want) {
+                if (m.get("exists") instanceof Boolean want && present == want) {
                     return true;
                 }
                 continue;
@@ -177,7 +182,10 @@ public final class SnsFilterPolicy {
         if (!isBody && raw instanceof MessageAttributeValue mav) {
             if ("String.Array".equals(mav.dataType()) && mav.stringValue() != null) {
                 try {
-                    return MAPPER.readValue(mav.stringValue(), LIST_TYPE);
+                    List<Object> parsedArr = MAPPER.readValue(mav.stringValue(), LIST_TYPE);
+                    if (parsedArr != null) {
+                        return parsedArr;
+                    }
                 } catch (Exception ignored) {
                     // fall through
                 }
@@ -223,7 +231,7 @@ public final class SnsFilterPolicy {
                     return !String.valueOf(actual).endsWith(String.valueOf(bm.get("suffix")));
                 }
             }
-            List<?> items = banned instanceof List<?> l ? l : List.of(banned);
+            List<?> items = banned instanceof List<?> l ? l : Collections.singletonList(banned);
             String act = String.valueOf(actual);
             for (Object item : items) {
                 if (act.equals(String.valueOf(item))) {

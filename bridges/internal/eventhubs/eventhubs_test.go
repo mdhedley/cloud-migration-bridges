@@ -771,3 +771,81 @@ func TestPubSubDriverErrorsNotFoundAndFilteredPullDedup(t *testing.T) {
 		t.Fatalf("DeleteConsumerGroup cleanup failed: %v", err)
 	}
 }
+
+func TestEventHubsMultiAuthHeaderSmugglingRejected(t *testing.T) {
+	p, _, cleanup := newTestPipeline(t, auth.AuthModeWorkloadPassthrough, false, "")
+	defer cleanup()
+
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8088/eh1/messages", strings.NewReader(`{"Body":"hi"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Add("Authorization", "Custom dummy")
+	req.Header.Add("Authorization", "Bearer forged.bad.jwt")
+	rr := httptest.NewRecorder()
+	p.ServeHTTP(rr, req)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("multi-Auth header status = %d, want 401 (body=%s)", rr.Code, rr.Body.String())
+	}
+}
+
+func TestEventHubsBareAndTabBearerRegressions(t *testing.T) {
+	// 1. JWKSVerifier == nil in WORKLOAD_PASSTHROUGH: bare "Bearer", "Bearer\t", and "Bearer\tforged" MUST fail closed (401).
+	pNil, _, cleanupNil := newTestPipeline(t, auth.AuthModeWorkloadPassthrough, false, "")
+	defer cleanupNil()
+
+	for _, hdr := range []string{"Bearer", "Bearer\t", "Bearer\tforged.bad.jwt", "Bearer forged.bad.jwt"} {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8088/eh1/messages", strings.NewReader(`{"Body":"hi"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", hdr)
+		rr := httptest.NewRecorder()
+		pNil.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("nil JWKSVerifier %q status = %d, want 401 (body=%s)", hdr, rr.Code, rr.Body.String())
+		}
+	}
+
+	// Unauthenticated request in WORKLOAD_PASSTHROUGH on missing hub returns 404 (not 401).
+	reqAnon := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8088/eh1/messages", strings.NewReader(`{"Body":"hi"}`))
+	reqAnon.Header.Set("Content-Type", "application/json")
+	rrAnon := httptest.NewRecorder()
+	pNil.ServeHTTP(rrAnon, reqAnon)
+	if rrAnon.Code == http.StatusUnauthorized {
+		t.Fatalf("unauthenticated request unexpectedly returned 401")
+	}
+
+	// 2. JWKSVerifier != nil in WORKLOAD_PASSTHROUGH: bare/tab-forged fail closed (401), valid Bearer\t reaches backend (not 401).
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/_debug/faults" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer mockSrv.Close()
+
+	pJWKS, _, cleanupJWKS := newTestPipeline(t, auth.AuthModeWorkloadPassthrough, false, mockSrv.URL)
+	defer cleanupJWKS()
+
+	for _, hdr := range []string{"Bearer", "Bearer\t", "Bearer\tforged.bad.jwt", "Bearer forged.bad.jwt"} {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8088/eh1/messages", strings.NewReader(`{"Body":"hi"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", hdr)
+		rr := httptest.NewRecorder()
+		pJWKS.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("JWKS %q status = %d, want 401 (body=%s)", hdr, rr.Code, rr.Body.String())
+		}
+	}
+
+	validTok := makeTestHS256JWT(t, "eh-user@corp.com")
+	for _, hdr := range []string{"Bearer " + validTok, "Bearer\t" + validTok} {
+		reqOK := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8088/e2e-eh/messages", strings.NewReader(`{"Body":"hi"}`))
+		reqOK.Header.Set("Content-Type", "application/json")
+		reqOK.Header.Set("Authorization", hdr)
+		rrOK := httptest.NewRecorder()
+		pJWKS.ServeHTTP(rrOK, reqOK)
+		if rrOK.Code != http.StatusCreated {
+			t.Fatalf("JWKS valid %q status = %d, want 201 (body=%s)", hdr[:8], rrOK.Code, rrOK.Body.String())
+		}
+	}
+}

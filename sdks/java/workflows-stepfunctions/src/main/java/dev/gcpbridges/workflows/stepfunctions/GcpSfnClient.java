@@ -449,9 +449,10 @@ public final class GcpSfnClient extends BridgeClient<ExecutionsClient> implement
         String wfId = workflowIdFromSmArn(stateMachineArn);
         String rawInput = (input == null || input.isEmpty()) ? "{}" : input;
         canonicalJsonHash(rawInput);
-        String execName = (name == null || name.isBlank())
+        String explicitName = name == null ? "" : name.trim();
+        String execName = explicitName.isEmpty()
                 ? "sync-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12)
-                : name.trim();
+                : explicitName;
 
         Map<String, String> headers = outgoingHeaders("sfn.StartSyncExecution");
         WorkflowExecutionRecord resp = transport.createExecution(
@@ -480,7 +481,7 @@ public final class GcpSfnClient extends BridgeClient<ExecutionsClient> implement
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("executionArn", execArn(wfId, execId));
         out.put("stateMachineArn", smArn(wfId));
-        out.put("name", execName);
+        out.put("name", explicitName.isEmpty() ? execId : explicitName);
         out.put("status", status);
         out.put("startDate", parseIsoEpoch(resp.startTime()));
         out.put("stopDate", parseIsoEpoch(resp.endTime()));

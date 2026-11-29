@@ -760,7 +760,11 @@ class SqlParser {
       expr = { kind: "lit", val: t.lit };
     } else if (t.kind === "NUM") {
       this.next();
-      expr = { kind: "lit", val: Number(t.lit) };
+      const num = Number(t.lit);
+      if (!Number.isFinite(num)) {
+        throw new CosmosBadRequestError(`Numeric literal out of range: '${t.lit}'`);
+      }
+      expr = { kind: "lit", val: num };
     } else if (t.kind === "PARAM") {
       this.next();
       expr = { kind: "param", name: t.lit };
@@ -1097,13 +1101,29 @@ function projectionName(ast: SqlAst, alias: string, idx: number): string {
   return `$${idx + 1}`;
 }
 
+function parseSqlNonNegativeInt(t: SqlToken, clause: string): number {
+  if (t.kind !== "NUM" || !/^[0-9]+$/.test(t.lit)) {
+    throw new CosmosBadRequestError(`Expected non-negative integer after ${clause}`);
+  }
+  const val = Number(t.lit);
+  if (!Number.isSafeInteger(val) || val > 0x7fffffff) {
+    throw new CosmosBadRequestError(`Integer out of range after ${clause}`);
+  }
+  return val;
+}
+
 export function executeCosmosSql(
   query: string,
   docs: readonly Record<string, unknown>[],
   parameters?: readonly { name: string; value: unknown }[],
 ): unknown[] {
   const params: Record<string, unknown> = {};
-  for (const param of parameters ?? []) params[param.name] = param.value;
+  for (const param of parameters ?? []) {
+    if (!param || typeof param !== "object" || typeof param.name !== "string" || !("value" in param)) {
+      throw new CosmosBadRequestError("Each SQL parameter must contain 'name' and 'value'");
+    }
+    params[param.name] = param.value;
+  }
 
   const p = new SqlParser(tokenizeSql(query));
   if (!p.matchKw("SELECT")) {
@@ -1111,9 +1131,7 @@ export function executeCosmosSql(
   }
   let topN: number | undefined;
   if (p.matchKw("TOP")) {
-    const t = p.next();
-    if (t.kind !== "NUM" || t.lit.includes(".")) throw new CosmosBadRequestError("Expected integer after TOP");
-    topN = Number(t.lit);
+    topN = parseSqlNonNegativeInt(p.next(), "TOP");
   }
   let isValue = false;
   let selectStar = false;
@@ -1201,13 +1219,9 @@ export function executeCosmosSql(
   let offsetN: number | undefined;
   let limitN: number | undefined;
   if (p.matchKw("OFFSET")) {
-    const ot = p.next();
-    if (ot.kind !== "NUM" || ot.lit.includes(".")) throw new CosmosBadRequestError("Expected integer after OFFSET");
-    offsetN = Number(ot.lit);
+    offsetN = parseSqlNonNegativeInt(p.next(), "OFFSET");
     if (p.matchKw("LIMIT")) {
-      const lt = p.next();
-      if (lt.kind !== "NUM" || lt.lit.includes(".")) throw new CosmosBadRequestError("Expected integer after LIMIT");
-      limitN = Number(lt.lit);
+      limitN = parseSqlNonNegativeInt(p.next(), "LIMIT");
     }
   }
 

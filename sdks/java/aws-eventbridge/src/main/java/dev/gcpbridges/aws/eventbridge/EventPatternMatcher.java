@@ -161,6 +161,9 @@ public final class EventPatternMatcher {
             if (!op.isTextual() || !NUMERIC_OPS.contains(op.asText()) || !num.isNumber()) {
                 throw new InvalidEventPatternException("invalid numeric clause");
             }
+            if (!Double.isFinite(num.doubleValue())) {
+                throw new InvalidEventPatternException("numeric bound must be finite");
+            }
             return;
         }
         if (arg.size() == 4) {
@@ -178,6 +181,9 @@ public final class EventPatternMatcher {
             }
             double d1 = n1.doubleValue();
             double d2 = n2.doubleValue();
+            if (!Double.isFinite(d1) || !Double.isFinite(d2)) {
+                throw new InvalidEventPatternException("numeric bound must be finite");
+            }
             if (d1 > d2 || (d1 == d2 && (!">=".equals(s1) || !"<=".equals(s2)))) {
                 throw new InvalidEventPatternException("numeric lower bound exceeds upper bound");
             }

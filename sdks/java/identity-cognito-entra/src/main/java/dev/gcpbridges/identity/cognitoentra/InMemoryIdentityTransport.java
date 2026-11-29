@@ -70,6 +70,7 @@ public class InMemoryIdentityTransport implements IdentityTransport {
     private final List<RecordedCall> calls = new ArrayList<>();
     private final Map<String, StoredUser> usersById = new LinkedHashMap<>();
     private final Map<String, String> idByEmail = new LinkedHashMap<>();
+    private final Set<String> deletedUsers = new LinkedHashSet<>();
     private final Map<String, String> confirmCodes = new LinkedHashMap<>();
     private final Map<String, String> resetCodes = new LinkedHashMap<>();
     private final Map<String, String> refreshTokens = new LinkedHashMap<>();
@@ -79,6 +80,7 @@ public class InMemoryIdentityTransport implements IdentityTransport {
     private final Map<String, Map<String, Object>> overflow = new LinkedHashMap<>();
     private long tokenSeq = 0L;
     private final Map<String, Long> issuedSeqByJti = new LinkedHashMap<>();
+    private final Map<String, String> ownerByJti = new LinkedHashMap<>();
     private final Map<String, Long> revokedSeqByUser = new LinkedHashMap<>();
     private RuntimeException nextError;
 
@@ -130,9 +132,23 @@ public class InMemoryIdentityTransport implements IdentityTransport {
                 groups.computeIfAbsent(g, ignored -> new LinkedHashSet<>()).add(id);
             }
         }
+        deletedUsers.remove(id);
         usersById.put(id, u);
         idByEmail.put(email.toLowerCase(Locale.ROOT), id);
         return u.toRecord();
+    }
+
+    public synchronized void setCustomAttributes(String uid, Map<String, Object> customAttributes) {
+        StoredUser u = usersById.get(uid);
+        if (u != null) {
+            u.customAttributes.clear();
+            if (customAttributes != null) {
+                u.customAttributes.putAll(ClaimsOverflowEngine.deepCopyMap(customAttributes));
+            }
+            if (!u.groups.isEmpty()) {
+                u.customAttributes.put("cognito:groups", new ArrayList<>(u.groups));
+            }
+        }
     }
 
     public synchronized String mintTestToken(Map<String, Object> claims) {
@@ -148,6 +164,9 @@ public class InMemoryIdentityTransport implements IdentityTransport {
                     : UUID.randomUUID().toString();
             payload.put("jti", jti);
             issuedSeqByJti.put(jti, nextSeqLocked());
+            if (payload.get("sub") instanceof String sub && !sub.isEmpty()) {
+                ownerByJti.put(jti, sub);
+            }
         }
         return signJwt(payload);
     }
@@ -219,6 +238,8 @@ public class InMemoryIdentityTransport implements IdentityTransport {
         accClaims.put("jti", accJti);
         issuedSeqByJti.put(idJti, seq);
         issuedSeqByJti.put(accJti, seq);
+        ownerByJti.put(idJti, u.localId);
+        ownerByJti.put(accJti, u.localId);
 
         String rt = "rt-" + UUID.randomUUID();
         refreshTokens.put(rt, u.localId);
@@ -496,13 +517,29 @@ public class InMemoryIdentityTransport implements IdentityTransport {
         if (u == null) {
             throw new UserNotFoundException("User does not exist.");
         }
+        String uid = u.localId;
+        deletedUsers.add(uid);
         idByEmail.remove(u.email.toLowerCase(Locale.ROOT));
         idByEmail.remove(u.username.toLowerCase(Locale.ROOT));
-        usersById.remove(u.localId);
-        overflow.remove(u.localId);
-        revokedSeqByUser.remove(u.localId);
+        usersById.remove(uid);
+        overflow.remove(uid);
+        revokedSeqByUser.remove(uid);
+        confirmCodes.remove(u.username.toLowerCase(Locale.ROOT));
+        confirmCodes.remove(u.email.toLowerCase(Locale.ROOT));
+        resetCodes.remove(u.username.toLowerCase(Locale.ROOT));
+        resetCodes.remove(u.email.toLowerCase(Locale.ROOT));
+        refreshTokens.entrySet().removeIf(e -> uid.equals(e.getValue()));
+        mfaSessions.entrySet().removeIf(e -> uid.equals(e.getValue()));
+        var jtiIt = ownerByJti.entrySet().iterator();
+        while (jtiIt.hasNext()) {
+            var entry = jtiIt.next();
+            if (uid.equals(entry.getValue())) {
+                issuedSeqByJti.remove(entry.getKey());
+                jtiIt.remove();
+            }
+        }
         for (Set<String> members : groups.values()) {
-            members.remove(u.localId);
+            members.remove(uid);
         }
     }
 
@@ -661,6 +698,9 @@ public class InMemoryIdentityTransport implements IdentityTransport {
         } catch (Exception e) {
             throw new NotAuthorizedException("Malformed JWT");
         }
+        if (hdr == null || claims == null) {
+            throw new NotAuthorizedException("Malformed JWT");
+        }
         if (!"RS256".equals(hdr.get("alg"))) {
             throw new NotAuthorizedException("Unsupported JWT algorithm");
         }
@@ -683,21 +723,26 @@ public class InMemoryIdentityTransport implements IdentityTransport {
         if (expectedUse != null && claims.get("token_use") instanceof String tu && !tu.equals(expectedUse)) {
             throw new NotAuthorizedException("Unexpected token_use");
         }
-        if (claims.get("sub") instanceof String sub && usersById.containsKey(sub)) {
-            StoredUser u = usersById.get(sub);
-            if (!u.enabled) {
-                throw new NotAuthorizedException("User disabled");
+        if (claims.get("sub") instanceof String sub && !sub.isEmpty()) {
+            if (deletedUsers.contains(sub)) {
+                throw new NotAuthorizedException("User has been deleted");
             }
-            Long revSeq = revokedSeqByUser.get(sub);
-            Long issuedSeq = claims.get("jti") instanceof String jti ? issuedSeqByJti.get(jti) : null;
-            if (revSeq != null && revSeq > 0L && issuedSeq != null) {
-                if (issuedSeq <= revSeq) {
-                    throw new NotAuthorizedException("Access Token has been revoked");
+            if (usersById.containsKey(sub)) {
+                StoredUser u = usersById.get(sub);
+                if (!u.enabled) {
+                    throw new NotAuthorizedException("User disabled");
                 }
-            } else {
-                long iat = claims.get("iat") instanceof Number n ? n.longValue() : 0L;
-                if (iat < u.validSince) {
-                    throw new NotAuthorizedException("Access Token has been revoked");
+                Long revSeq = revokedSeqByUser.get(sub);
+                Long issuedSeq = claims.get("jti") instanceof String jti ? issuedSeqByJti.get(jti) : null;
+                if (revSeq != null && revSeq > 0L && issuedSeq != null) {
+                    if (issuedSeq <= revSeq) {
+                        throw new NotAuthorizedException("Access Token has been revoked");
+                    }
+                } else {
+                    long iat = claims.get("iat") instanceof Number n ? n.longValue() : 0L;
+                    if (iat < u.validSince) {
+                        throw new NotAuthorizedException("Access Token has been revoked");
+                    }
                 }
             }
         }

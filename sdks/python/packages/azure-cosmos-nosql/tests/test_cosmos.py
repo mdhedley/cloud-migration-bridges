@@ -260,6 +260,53 @@ def test_cosmos_crud_ttl_patch_query_batch_and_exact_collection_name() -> None:
         container.query_items("SELECT * FROM c WHERE UNKNOWN_FUNC(c.id) = 1", partition_key="TENANT#1")
     with pytest.raises(CosmosBadRequestError):
         container.query_items("SELECT * FROM c WHERE (c.count = 1", partition_key="TENANT#1")
+    for bad_sql in (
+        "SELECT TOP 1e2 * FROM c",
+        "SELECT TOP 1e-2 * FROM c",
+        "SELECT TOP 99999999999 * FROM c",
+        "SELECT * FROM c OFFSET 1e2 LIMIT 1",
+        "SELECT * FROM c OFFSET 0 LIMIT 1e2",
+        "SELECT * FROM c OFFSET 99999999999 LIMIT 1",
+        "SELECT * FROM c OFFSET 0 LIMIT 99999999999",
+        "SELECT * FROM c WHERE c.count = 1e500",
+    ):
+        with pytest.raises(CosmosBadRequestError):
+            container.query_items(bad_sql, partition_key="TENANT#1")
+    with pytest.raises(CosmosBadRequestError):
+        container.query_items(
+            "SELECT * FROM c WHERE c.count = @x",
+            parameters=[{"name": "@x"}],
+            partition_key="TENANT#1",
+        )
+    assert (
+        container.query_items(
+            "SELECT * FROM c WHERE c.count = 999999999999999999999999999",
+            partition_key="TENANT#1",
+        )
+        == []
+    )
+
+    # >308-digit integer literals must fail closed with CosmosBadRequestError (never OverflowError)
+    big_int = "9" * 400
+    for huge_sql in (
+        f"SELECT * FROM c WHERE c.count = {big_int}",
+        f"SELECT * FROM c WHERE c.count < {big_int}",
+        f"SELECT * FROM c WHERE c.count = {big_int} / 2",
+        f"SELECT * FROM c WHERE c.count = {big_int} + 1.0",
+        f"SELECT * FROM c WHERE c.count = {'9' * 5000}",
+    ):
+        with pytest.raises(CosmosBadRequestError):
+            container.query_items(huge_sql, partition_key="TENANT#1")
+
+    # Arbitrary-precision integer field values in stored docs must not raise OverflowError
+    container.create_item(
+        {"id": "big-num-doc", "tenantId": "TENANT#1", "bigN": int(big_int)},
+        partition_key="TENANT#1",
+    )
+    assert container.query_items("SELECT VALUE c.id FROM c WHERE c.bigN = 1", partition_key="TENANT#1") == []
+    assert container.query_items("SELECT VALUE c.id FROM c WHERE c.bigN > 1", partition_key="TENANT#1") == ["big-num-doc"]
+    assert container.query_items("SELECT VALUE c.id FROM c WHERE c.bigN / 2 = 1", partition_key="TENANT#1") == []
+    assert container.query_items("SELECT VALUE c.id FROM c WHERE c.bigN + 1.0 = 1", partition_key="TENANT#1") == []
 
     # TransactionalBatch atomic rollback (424 sibling + 412 failure)
     with pytest.raises(CosmosBatchError) as exc_info:

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -29,6 +30,7 @@ import (
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cache"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
@@ -174,6 +176,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	target := strings.TrimSpace(r.Header.Get("X-Amz-Target"))
+	if _, err := auth.ExtractSingleAuthorizationHeader(r.Header); err != nil {
+		if target != "" {
+			_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "IncompleteSignature", "Conflicting or multiple Authorization headers are not permitted.", protocol.AWSJSONResponseOptions{Version: "1.1"})
+			return
+		}
+		writeAzureJSONErr(w, http.StatusUnauthorized, "Unauthorized", "Conflicting or multiple Authorization headers are not permitted.")
+		return
+	}
 	if target != "" {
 		svc, op, _ := strings.Cut(target, ".")
 		switch svc {
@@ -201,41 +211,74 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) resolvePrincipal(ctx context.Context, r *http.Request, requireBearer bool) (string, error) {
-	if actorTok := strings.TrimSpace(r.Header.Get(auth.HeaderBridgeActorToken)); actorTok != "" {
-		if h.jwksVerifier != nil {
-			claims, err := h.jwksVerifier.Verify(ctx, actorTok)
-			if err != nil {
-				return "", auth.ErrInvalidActorToken
-			}
-			if claims.Email != "" {
-				return claims.Email, nil
-			}
-			if claims.Subject != "" {
-				return claims.Subject, nil
-			}
-		}
-		return "actor:" + actorTok[:min(12, len(actorTok))], nil
+	authHdr, err := auth.ExtractSingleAuthorizationHeader(r.Header)
+	if err != nil {
+		return "", err
 	}
 
-	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
-	if len(authHdr) > 7 && strings.EqualFold(authHdr[:7], "Bearer ") {
-		rawJWT := strings.TrimSpace(authHdr[7:])
-		if h.jwksVerifier != nil {
-			claims, err := h.jwksVerifier.Verify(ctx, rawJWT)
-			if err != nil {
-				return "", auth.ErrInvalidIdentityToken
-			}
-			if claims.Email != "" {
-				return claims.Email, nil
-			}
-			if claims.Subject != "" {
-				return claims.Subject, nil
-			}
+	var bearerPrincipal string
+	var hasBearer bool
+	if rawJWT, isBearer := auth.ParseBearerToken(authHdr); isBearer {
+		hasBearer = true
+		if rawJWT == "" || h.jwksVerifier == nil {
+			return "", auth.ErrInvalidIdentityToken
 		}
-		if requireBearer && h.jwksVerifier == nil {
-			return "", auth.ErrUnauthenticated
+		claims, err := h.jwksVerifier.Verify(ctx, rawJWT)
+		if err != nil {
+			return "", auth.ErrInvalidIdentityToken
 		}
-		return "bearer-user", nil
+		switch {
+		case claims.Email != "":
+			bearerPrincipal = claims.Email
+		case claims.Subject != "":
+			bearerPrincipal = claims.Subject
+		default:
+			bearerPrincipal = claims.PrimarySubject()
+		}
+		if bearerPrincipal == "" {
+			return "", auth.ErrInvalidIdentityToken
+		}
+	}
+
+	var actorTok string
+	for _, v := range r.Header.Values(auth.HeaderBridgeActorToken) {
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			continue
+		}
+		if actorTok != "" {
+			return "", auth.ErrInvalidActorToken
+		}
+		actorTok = trimmed
+	}
+	if actorTok != "" {
+		if h.jwksVerifier == nil {
+			return "", auth.ErrInvalidActorToken
+		}
+		if tok, isBearer := auth.ParseBearerToken(actorTok); isBearer {
+			actorTok = tok
+		}
+		if actorTok == "" {
+			return "", auth.ErrInvalidActorToken
+		}
+		claims, err := h.jwksVerifier.Verify(ctx, actorTok)
+		if err != nil {
+			return "", auth.ErrInvalidActorToken
+		}
+		if claims.Email != "" {
+			return claims.Email, nil
+		}
+		if claims.Subject != "" {
+			return claims.Subject, nil
+		}
+		if sub := claims.PrimarySubject(); sub != "" {
+			return sub, nil
+		}
+		return "", auth.ErrInvalidActorToken
+	}
+
+	if hasBearer {
+		return bearerPrincipal, nil
 	}
 	if requireBearer {
 		return "", auth.ErrUnauthenticated
@@ -297,7 +340,7 @@ func (h *Handler) handleSecretsManager(w http.ResponseWriter, r *http.Request, o
 	ctx := r.Context()
 	principal, err := h.resolvePrincipal(ctx, r, false)
 	if err != nil {
-		_ = protocol.WriteAWSJSONError(w, http.StatusForbidden, "AccessDeniedException", err.Error(), protocol.AWSJSONResponseOptions{Version: "1.1"})
+		_ = protocol.WriteAWSJSONError(w, http.StatusUnauthorized, "InvalidIdentityToken", errmap.SanitizeWireMessage(err.Error()), protocol.AWSJSONResponseOptions{Version: "1.1"})
 		return
 	}
 	var req map[string]any
@@ -392,8 +435,11 @@ func (h *Handler) handleSecretsManager(w http.ResponseWriter, r *http.Request, o
 
 	case "GetRandomPassword":
 		length := 32
-		if n, ok := req["PasswordLength"].(float64); ok && n > 0 {
-			length = int(n)
+		if n, present, err := parseBoundedIntField(req, "PasswordLength", 1, 4096); err != nil {
+			_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "InvalidParameterException", err.Error(), protocol.AWSJSONResponseOptions{Version: "1.1"})
+			return
+		} else if present {
+			length = n
 		}
 		const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*()-_=+"
 		buf := make([]byte, length)
@@ -420,7 +466,7 @@ func (h *Handler) handleSSM(w http.ResponseWriter, r *http.Request, op string) {
 	}
 	principal, err := h.resolvePrincipal(ctx, r, false)
 	if err != nil {
-		_ = protocol.WriteAWSJSONError(w, http.StatusForbidden, "AccessDeniedException", err.Error(), ssmOpts)
+		_ = protocol.WriteAWSJSONError(w, http.StatusUnauthorized, "InvalidIdentityToken", errmap.SanitizeWireMessage(err.Error()), ssmOpts)
 		return
 	}
 	var req map[string]any
@@ -528,6 +574,10 @@ func (h *Handler) handleKMS(w http.ResponseWriter, r *http.Request, op string) {
 		Pragma:       "no-cache",
 		Expires:      "0",
 	}
+	if _, err := h.resolvePrincipal(ctx, r, false); err != nil {
+		_ = protocol.WriteAWSJSONError(w, http.StatusUnauthorized, "InvalidIdentityToken", errmap.SanitizeWireMessage(err.Error()), kmsOpts)
+		return
+	}
 	var req map[string]any
 	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
 	if req == nil {
@@ -538,7 +588,7 @@ func (h *Handler) handleKMS(w http.ResponseWriter, r *http.Request, op string) {
 	case "CreateKey":
 		rec, err := h.backend.CreateKMSKey(ctx, strField(req, "KeySpec"), strField(req, "KeyUsage"), strField(req, "Description"))
 		if err != nil {
-			_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "KMSInvalidStateException", err.Error(), kmsOpts)
+			_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "KMSInvalidStateException", errmap.SanitizeWireMessage(err.Error()), kmsOpts)
 			return
 		}
 		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, map[string]any{
@@ -618,8 +668,11 @@ func (h *Handler) handleKMS(w http.ResponseWriter, r *http.Request, op string) {
 		if spec == "AES_128" {
 			nBytes = 16
 		}
-		if nb, ok := req["NumberOfBytes"].(float64); ok && nb > 0 {
-			nBytes = int(nb)
+		if nb, present, err := parseBoundedIntField(req, "NumberOfBytes", 1, 1024); err != nil {
+			_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "ValidationException", err.Error(), kmsOpts)
+			return
+		} else if present {
+			nBytes = nb
 		}
 		dek := make([]byte, nBytes)
 		_, _ = rand.Read(dek)
@@ -755,7 +808,7 @@ func (h *Handler) handleKeyVault(w http.ResponseWriter, r *http.Request) {
 			}
 			sec, err := h.backend.PutKVSecret(ctx, name, req.Value, req.ContentType, enabled, req.Tags)
 			if err != nil {
-				writeAzureJSONErr(w, http.StatusInternalServerError, "InternalError", err.Error())
+				writeAzureJSONErr(w, http.StatusInternalServerError, "InternalError", errmap.NormalizeDomainError(err).Message)
 				return
 			}
 			writeKVJSON(w, http.StatusOK, map[string]any{
@@ -826,7 +879,7 @@ func (h *Handler) handleKeyVault(w http.ResponseWriter, r *http.Request) {
 			}
 			sig, err := signKVKey(k, req.Alg, digest)
 			if err != nil {
-				writeAzureJSONErr(w, http.StatusBadRequest, "BadParameter", err.Error())
+				writeAzureJSONErr(w, http.StatusBadRequest, "BadParameter", errmap.SanitizeWireMessage(err.Error()))
 				return
 			}
 			writeKVJSON(w, http.StatusOK, map[string]any{
@@ -953,6 +1006,10 @@ func pad32(b []byte) []byte {
 // ---------------------------------------------------------------------------
 
 func (h *Handler) handleAppConfig(w http.ResponseWriter, r *http.Request) {
+	if _, err := h.resolvePrincipal(r.Context(), r, false); err != nil {
+		writeAzureJSONErr(w, http.StatusUnauthorized, "Unauthorized", "Authentication required.")
+		return
+	}
 	if syncTok := strings.TrimSpace(r.Header.Get("Sync-Token")); syncTok != "" {
 		if err := h.backend.ValidateSyncToken(syncTok); err != nil {
 			writeAzureJSONErr(w, http.StatusPreconditionFailed, "InvalidSyncToken", "The Sync-Token is invalid or expired.")
@@ -1010,7 +1067,7 @@ func (h *Handler) handleAppConfig(w http.ResponseWriter, r *http.Request) {
 				case errors.Is(err, errPrecondition):
 					writeAzureJSONErr(w, http.StatusPreconditionFailed, "PreconditionFailed", "ETag condition not met.")
 				default:
-					writeAzureJSONErr(w, http.StatusInternalServerError, "InternalError", err.Error())
+					writeAzureJSONErr(w, http.StatusInternalServerError, "InternalError", errmap.NormalizeDomainError(err).Message)
 				}
 				return
 			}
@@ -1044,7 +1101,7 @@ func (h *Handler) handleAppConfig(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Sync-Token", h.backend.CurrentSyncToken())
 					w.WriteHeader(http.StatusNoContent)
 				default:
-					writeAzureJSONErr(w, http.StatusInternalServerError, "InternalError", err.Error())
+					writeAzureJSONErr(w, http.StatusInternalServerError, "InternalError", errmap.NormalizeDomainError(err).Message)
 				}
 				return
 			}
@@ -1096,7 +1153,7 @@ func (h *Handler) writeAWSErr(w http.ResponseWriter, err error, opts protocol.AW
 	case errors.Is(err, errAccessDenied):
 		_ = protocol.WriteAWSJSONError(w, http.StatusForbidden, "AccessDeniedException", "User is not authorized to perform this operation.", opts)
 	default:
-		_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "InvalidRequestException", err.Error(), opts)
+		_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "InvalidRequestException", errmap.SanitizeWireMessage(err.Error()), opts)
 	}
 }
 
@@ -1150,6 +1207,21 @@ func writeAzureJSONErr(w http.ResponseWriter, status int, code, msg string) {
 func strField(m map[string]any, key string) string {
 	v, _ := m[key].(string)
 	return v
+}
+
+func parseBoundedIntField(req map[string]any, key string, minVal, maxVal int) (int, bool, error) {
+	raw, exists := req[key]
+	if !exists || raw == nil {
+		return 0, false, nil
+	}
+	n, ok := raw.(float64)
+	if !ok || math.IsNaN(n) || math.IsInf(n, 0) || math.Trunc(n) != n {
+		return 0, true, fmt.Errorf("%s must be an integer between %d and %d", key, minVal, maxVal)
+	}
+	if n < float64(minVal) || n > float64(maxVal) {
+		return 0, true, fmt.Errorf("%s must be between %d and %d", key, minVal, maxVal)
+	}
+	return int(n), true, nil
 }
 
 func strSliceField(m map[string]any, key string) []string {

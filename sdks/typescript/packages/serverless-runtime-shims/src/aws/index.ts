@@ -86,10 +86,11 @@ function firestoreValueToDdb(val: Record<string, unknown>): Record<string, unkno
   if ("timestampValue" in val) return { S: String(val["timestampValue"]) };
   if ("referenceValue" in val) return { S: String(val["referenceValue"]) };
   if ("arrayValue" in val) {
-    const arr = (val["arrayValue"] as { values?: unknown[] } | undefined)?.values ?? [];
+    const rawVals = (val["arrayValue"] as { values?: unknown } | undefined)?.values;
+    const arr = Array.isArray(rawVals) ? rawVals : [];
     const list: Record<string, unknown>[] = [];
     for (const item of arr) {
-      if (item && typeof item === "object") {
+      if (item && typeof item === "object" && !Array.isArray(item)) {
         const conv = firestoreValueToDdb(item as Record<string, unknown>);
         if (conv) list.push(conv);
       }
@@ -97,7 +98,11 @@ function firestoreValueToDdb(val: Record<string, unknown>): Record<string, unkno
     return { L: list };
   }
   if ("mapValue" in val) {
-    const fields = (val["mapValue"] as { fields?: Record<string, unknown> } | undefined)?.fields ?? {};
+    const rawFields = (val["mapValue"] as { fields?: unknown } | undefined)?.fields;
+    const fields =
+      rawFields && typeof rawFields === "object" && !Array.isArray(rawFields)
+        ? (rawFields as Record<string, unknown>)
+        : {};
     return { M: firestoreFieldsToDdb(fields) };
   }
   return undefined;
@@ -363,12 +368,17 @@ export function adaptLambdaSqsHandler(
 ): (req: NativeInvocation) => Promise<HttpShimResponse> {
   return async (req: NativeInvocation): Promise<HttpShimResponse> => {
     const ctx = new BridgeLambdaContext(req, options);
-    let parsed: {
-      message?: { data?: string; messageId?: string; orderingKey?: string; attributes?: Record<string, string> };
-      deliveryAttempt?: number;
-    };
+    let parsed: Record<string, unknown>;
     try {
-      parsed = JSON.parse(bodyToBuffer(req.body).toString("utf8")) as typeof parsed;
+      const rawParsed: unknown = JSON.parse(bodyToBuffer(req.body).toString("utf8"));
+      if (!rawParsed || typeof rawParsed !== "object" || Array.isArray(rawParsed)) {
+        return {
+          statusCode: 400,
+          headers: { "content-type": "application/json" },
+          body: Buffer.from('{"error":"invalid Pub/Sub JSON"}', "utf8"),
+        };
+      }
+      parsed = rawParsed as Record<string, unknown>;
     } catch {
       return {
         statusCode: 400,
@@ -376,13 +386,79 @@ export function adaptLambdaSqsHandler(
         body: Buffer.from('{"error":"invalid Pub/Sub JSON"}', "utf8"),
       };
     }
-    const msg = parsed.message ?? {};
-    let decoded = msg.data ? Buffer.from(msg.data, "base64").toString("utf8") : "";
-    const msgId = msg.messageId ?? ctx.awsRequestId;
+    const rawMsg = parsed["message"];
+    if (rawMsg !== undefined && rawMsg !== null && (typeof rawMsg !== "object" || Array.isArray(rawMsg))) {
+      return {
+        statusCode: 400,
+        headers: { "content-type": "application/json" },
+        body: Buffer.from('{"error":"invalid Pub/Sub message"}', "utf8"),
+      };
+    }
+    const msg = (rawMsg && typeof rawMsg === "object" ? rawMsg : {}) as Record<string, unknown>;
+    let decoded = "";
+    const rawData = msg["data"];
+    if (rawData !== undefined && rawData !== null) {
+      if (typeof rawData !== "string") {
+        return {
+          statusCode: 400,
+          headers: { "content-type": "application/json" },
+          body: Buffer.from('{"error":"invalid base64 message.data"}', "utf8"),
+        };
+      }
+      if (rawData.length > 0) {
+        if (rawData.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(rawData)) {
+          return {
+            statusCode: 400,
+            headers: { "content-type": "application/json" },
+            body: Buffer.from('{"error":"invalid base64 message.data"}', "utf8"),
+          };
+        }
+        const rawBytes = Buffer.from(rawData, "base64");
+        if (rawBytes.toString("base64") !== rawData) {
+          return {
+            statusCode: 400,
+            headers: { "content-type": "application/json" },
+            body: Buffer.from('{"error":"invalid base64 message.data"}', "utf8"),
+          };
+        }
+        try {
+          decoded = new TextDecoder("utf-8", { fatal: true }).decode(rawBytes);
+        } catch {
+          return {
+            statusCode: 400,
+            headers: { "content-type": "application/json" },
+            body: Buffer.from('{"error":"invalid base64 message.data"}', "utf8"),
+          };
+        }
+      }
+    }
+    const rawAttrs = msg["attributes"];
+    if (rawAttrs !== undefined && rawAttrs !== null && (typeof rawAttrs !== "object" || Array.isArray(rawAttrs))) {
+      return {
+        statusCode: 400,
+        headers: { "content-type": "application/json" },
+        body: Buffer.from('{"error":"invalid Pub/Sub attributes"}', "utf8"),
+      };
+    }
+    let deliveryAttempt = 1;
+    const rawAttempt = parsed["deliveryAttempt"];
+    if (rawAttempt !== undefined && rawAttempt !== null) {
+      if (typeof rawAttempt !== "number" || !Number.isInteger(rawAttempt)) {
+        return {
+          statusCode: 400,
+          headers: { "content-type": "application/json" },
+          body: Buffer.from('{"error":"invalid Pub/Sub deliveryAttempt"}', "utf8"),
+        };
+      }
+      deliveryAttempt = rawAttempt;
+    }
+    const msgId = typeof msg["messageId"] === "string" && msg["messageId"] ? msg["messageId"] : ctx.awsRequestId;
     const attrs: Record<string, string> = {
-      ApproximateReceiveCount: String(parsed.deliveryAttempt ?? 1),
+      ApproximateReceiveCount: String(deliveryAttempt),
     };
-    if (msg.orderingKey) attrs["MessageGroupId"] = msg.orderingKey;
+    if (typeof msg["orderingKey"] === "string" && msg["orderingKey"]) {
+      attrs["MessageGroupId"] = msg["orderingKey"];
+    }
     if (ctx.schemaMode === SchemaMode.STRICT_ENVELOPE) {
       attrs["MessageEnvelopeMode"] = "STRICT_ENVELOPE";
     } else {
@@ -445,9 +521,17 @@ export function adaptLambdaS3Handler(
 ): (req: NativeInvocation) => Promise<HttpShimResponse> {
   return async (req: NativeInvocation): Promise<HttpShimResponse> => {
     const ctx = new BridgeLambdaContext(req, options);
-    let obj: { Event?: string; bucket?: string; name?: string; size?: string | number; generation?: string };
+    let obj: Record<string, unknown>;
     try {
-      obj = JSON.parse(bodyToBuffer(req.body).toString("utf8")) as typeof obj;
+      const rawParsed: unknown = JSON.parse(bodyToBuffer(req.body).toString("utf8"));
+      if (!rawParsed || typeof rawParsed !== "object" || Array.isArray(rawParsed)) {
+        return {
+          statusCode: 400,
+          headers: { "content-type": "application/json" },
+          body: Buffer.from('{"error":"invalid CloudEvent JSON"}', "utf8"),
+        };
+      }
+      obj = rawParsed as Record<string, unknown>;
     } catch {
       return {
         statusCode: 400,
@@ -455,7 +539,7 @@ export function adaptLambdaS3Handler(
         body: Buffer.from('{"error":"invalid CloudEvent JSON"}', "utf8"),
       };
     }
-    if (ctx.schemaMode === SchemaMode.STRICT_ENVELOPE && obj.Event === "s3:TestEvent") {
+    if (ctx.schemaMode === SchemaMode.STRICT_ENVELOPE && obj["Event"] === "s3:TestEvent") {
       return {
         statusCode: 200,
         headers: { "content-type": "application/json" },
@@ -463,12 +547,23 @@ export function adaptLambdaS3Handler(
       };
     }
     const ceType = headerCI(req.headers, "ce-type", "google.cloud.storage.object.v1.finalized");
+    const bucketName = obj["bucket"] === undefined || obj["bucket"] === null ? "" : String(obj["bucket"]);
+    const objectName = obj["name"] === undefined || obj["name"] === null ? "" : String(obj["name"]);
+    const generation = obj["generation"] === undefined || obj["generation"] === null ? "" : String(obj["generation"]);
+    const rawSize = obj["size"];
+    let safeSize = 0;
+    if (typeof rawSize === "number") {
+      safeSize = Number.isFinite(rawSize) ? Math.trunc(rawSize) : 0;
+    } else if (typeof rawSize === "string" && rawSize.trim().length > 0) {
+      const n = Number(rawSize.trim());
+      safeSize = Number.isFinite(n) ? Math.trunc(n) : 0;
+    }
     const s3Block: Record<string, unknown> = {
-      bucket: { name: obj.bucket ?? "" },
+      bucket: { name: bucketName },
       object: {
-        key: encodeS3ObjectKey(obj.name ?? ""),
-        size: Number(obj.size ?? 0),
-        versionId: obj.generation ?? "",
+        key: encodeS3ObjectKey(objectName),
+        size: safeSize,
+        versionId: generation,
       },
     };
     if (ctx.schemaMode === SchemaMode.STRICT_ENVELOPE) {
@@ -506,12 +601,17 @@ export function adaptLambdaDynamoDBHandler(
 ): (req: NativeInvocation) => Promise<HttpShimResponse> {
   return async (req: NativeInvocation): Promise<HttpShimResponse> => {
     const ctx = new BridgeLambdaContext(req, options);
-    let docEv: {
-      value?: { fields?: Record<string, unknown> };
-      oldValue?: { fields?: Record<string, unknown> };
-    };
+    let docEv: Record<string, unknown>;
     try {
-      docEv = JSON.parse(bodyToBuffer(req.body).toString("utf8")) as typeof docEv;
+      const rawDocEv: unknown = JSON.parse(bodyToBuffer(req.body).toString("utf8"));
+      if (!rawDocEv || typeof rawDocEv !== "object" || Array.isArray(rawDocEv)) {
+        return {
+          statusCode: 400,
+          headers: { "content-type": "application/json" },
+          body: Buffer.from('{"error":"invalid CloudEvent JSON"}', "utf8"),
+        };
+      }
+      docEv = rawDocEv as Record<string, unknown>;
     } catch {
       return {
         statusCode: 400,
@@ -519,8 +619,56 @@ export function adaptLambdaDynamoDBHandler(
         body: Buffer.from('{"error":"invalid CloudEvent JSON"}', "utf8"),
       };
     }
-    const newImg = docEv.value?.fields ? firestoreFieldsToDdb(docEv.value.fields) : undefined;
-    const oldImg = docEv.oldValue?.fields ? firestoreFieldsToDdb(docEv.oldValue.fields) : undefined;
+    const rawVal = docEv["value"];
+    if (rawVal !== undefined && rawVal !== null && (typeof rawVal !== "object" || Array.isArray(rawVal))) {
+      return {
+        statusCode: 400,
+        headers: { "content-type": "application/json" },
+        body: Buffer.from('{"error":"invalid CloudEvent value"}', "utf8"),
+      };
+    }
+    const rawOld = docEv["oldValue"];
+    if (rawOld !== undefined && rawOld !== null && (typeof rawOld !== "object" || Array.isArray(rawOld))) {
+      return {
+        statusCode: 400,
+        headers: { "content-type": "application/json" },
+        body: Buffer.from('{"error":"invalid CloudEvent oldValue"}', "utf8"),
+      };
+    }
+    const valObj = rawVal && typeof rawVal === "object" ? (rawVal as Record<string, unknown>) : undefined;
+    const oldObj = rawOld && typeof rawOld === "object" ? (rawOld as Record<string, unknown>) : undefined;
+    const rawNewFields = valObj?.["fields"];
+    if (
+      rawNewFields !== undefined &&
+      rawNewFields !== null &&
+      (typeof rawNewFields !== "object" || Array.isArray(rawNewFields))
+    ) {
+      return {
+        statusCode: 400,
+        headers: { "content-type": "application/json" },
+        body: Buffer.from('{"error":"invalid CloudEvent value.fields"}', "utf8"),
+      };
+    }
+    const rawOldFields = oldObj?.["fields"];
+    if (
+      rawOldFields !== undefined &&
+      rawOldFields !== null &&
+      (typeof rawOldFields !== "object" || Array.isArray(rawOldFields))
+    ) {
+      return {
+        statusCode: 400,
+        headers: { "content-type": "application/json" },
+        body: Buffer.from('{"error":"invalid CloudEvent oldValue.fields"}', "utf8"),
+      };
+    }
+    const newImg =
+      rawNewFields && typeof rawNewFields === "object"
+        ? firestoreFieldsToDdb(rawNewFields as Record<string, unknown>)
+        : undefined;
+    const oldImg =
+      rawOldFields && typeof rawOldFields === "object"
+        ? firestoreFieldsToDdb(rawOldFields as Record<string, unknown>)
+        : undefined;
     const event = {
       Records: [
         {

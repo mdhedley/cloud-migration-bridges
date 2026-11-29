@@ -232,18 +232,29 @@ func (p *Pipeline) tryServeBypass(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func hasCloudProtocolHeaders(r *http.Request) bool {
-	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
-	lowerAuth := strings.ToLower(authHdr)
-	if strings.HasPrefix(lowerAuth, "aws4-") ||
-		strings.HasPrefix(lowerAuth, "sharedkey ") ||
-		strings.HasPrefix(lowerAuth, "sharedkeylite ") ||
-		strings.HasPrefix(lowerAuth, "sharedaccesssignature ") ||
-		strings.HasPrefix(lowerAuth, "bearer ") ||
-		strings.Contains(lowerAuth, "type=master") ||
-		strings.Contains(lowerAuth, "type%3dmaster") ||
-		strings.Contains(lowerAuth, "type=aad") ||
-		strings.Contains(lowerAuth, "type%3daad") {
-		return true
+	nonEmptyAuth := 0
+	for _, raw := range r.Header.Values("Authorization") {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		nonEmptyAuth++
+		if nonEmptyAuth > 1 {
+			return true
+		}
+		_, isBearer := auth.ParseBearerToken(trimmed)
+		lowerAuth := strings.ToLower(trimmed)
+		if isBearer ||
+			strings.HasPrefix(lowerAuth, "aws4-") ||
+			strings.HasPrefix(lowerAuth, "sharedkey ") ||
+			strings.HasPrefix(lowerAuth, "sharedkeylite ") ||
+			strings.HasPrefix(lowerAuth, "sharedaccesssignature ") ||
+			strings.Contains(lowerAuth, "type=master") ||
+			strings.Contains(lowerAuth, "type%3dmaster") ||
+			strings.Contains(lowerAuth, "type=aad") ||
+			strings.Contains(lowerAuth, "type%3daad") {
+			return true
+		}
 	}
 	if r.Header.Get("X-Amz-Target") != "" ||
 		r.Header.Get("X-Amz-Date") != "" ||

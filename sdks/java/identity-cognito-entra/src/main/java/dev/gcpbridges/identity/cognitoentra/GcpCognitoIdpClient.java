@@ -386,7 +386,7 @@ public final class GcpCognitoIdpClient extends BridgeClient<FirebaseAuth> implem
         Map<String, String> headers = outgoingHeaders("cognito-idp.AdminAddUserToGroup");
         transport.adminAddUserToGroup(username, groupName, headers);
         UserRecord rec = transport.lookupUser(username, headers);
-        Map<String, Object> claims = new LinkedHashMap<>();
+        Map<String, Object> claims = ClaimsOverflowEngine.deepCopyMap(rec.customAttributes());
         claims.put("sub", rec.localId());
         claims.put("oid", rec.localId());
         claims.put("cognito:username", rec.username());

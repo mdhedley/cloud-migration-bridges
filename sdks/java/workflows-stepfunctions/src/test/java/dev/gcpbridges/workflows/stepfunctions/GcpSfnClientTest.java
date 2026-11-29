@@ -303,6 +303,12 @@ class GcpSfnClientTest {
             assertEquals("PaymentDeclined", fDesc.get("error"));
             assertThrows(TaskTimedOut.class, () -> c2.sendTaskHeartbeat(padded));
             assertThrows(InvalidToken.class, () -> c2.sendTaskSuccess("bad!token!", "{}"));
+            Map<String, Object> anonSync = c2.startSyncExecution(
+                    "arn:aws:states:us-east-1:123456789012:stateMachine:saga",
+                    null,
+                    "{\"anon\":true}");
+            assertTrue(String.valueOf(anonSync.get("executionArn"))
+                    .endsWith(":" + anonSync.get("name")));
         }
     }
 }

@@ -68,42 +68,90 @@ public final class S3BridgeChecksums {
     public record DecodedChunked(byte[] body, Map<String, String> trailers) {}
 
     public static DecodedChunked decodeAwsChunked(byte[] raw) {
+        if (raw == null) {
+            throw new IllegalArgumentException("Malformed aws-chunked stream: null payload");
+        }
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         int pos = 0;
+        boolean sawTerminator = false;
         while (pos < raw.length) {
             int crlf = indexOfCrlf(raw, pos);
             if (crlf < 0) {
-                throw new IllegalArgumentException("Malformed aws-chunked stream");
+                throw new IllegalArgumentException("Malformed aws-chunked stream: missing CRLF");
             }
             String line = new String(raw, pos, crlf - pos, StandardCharsets.US_ASCII);
             pos = crlf + 2;
             String sizeHex = line.split(";", 2)[0].trim();
-            int len = Integer.parseInt(sizeHex, 16);
+            if (sizeHex.isEmpty() || !isAsciiHex(sizeHex)) {
+                throw new IllegalArgumentException("Malformed aws-chunked stream: invalid chunk size");
+            }
+            final long ulen;
+            try {
+                ulen = Long.parseLong(sizeHex, 16);
+            } catch (NumberFormatException ex) {
+                throw new IllegalArgumentException("Malformed aws-chunked stream: chunk size out of range", ex);
+            }
+            if (ulen < 0 || ulen > Integer.MAX_VALUE) {
+                throw new IllegalArgumentException("Malformed aws-chunked stream: chunk size out of range");
+            }
+            int len = (int) ulen;
             if (len == 0) {
+                sawTerminator = true;
                 break;
+            }
+            if (len > raw.length - pos - 2) {
+                throw new IllegalArgumentException("Malformed aws-chunked stream: truncated chunk");
+            }
+            if (raw[pos + len] != '\r' || raw[pos + len + 1] != '\n') {
+                throw new IllegalArgumentException("Malformed aws-chunked stream: missing chunk terminator");
             }
             out.write(raw, pos, len);
             pos += len + 2;
         }
+        if (!sawTerminator) {
+            throw new IllegalArgumentException("Malformed aws-chunked stream: missing terminating zero chunk");
+        }
         Map<String, String> trailers = new LinkedHashMap<>();
+        boolean sawEndCrlf = false;
         while (pos < raw.length) {
             int crlf = indexOfCrlf(raw, pos);
             if (crlf < 0) {
-                break;
+                throw new IllegalArgumentException("Malformed aws-chunked stream: missing terminating CRLF");
             }
             String tline = new String(raw, pos, crlf - pos, StandardCharsets.UTF_8);
             pos = crlf + 2;
             if (tline.isEmpty()) {
+                sawEndCrlf = true;
                 break;
             }
             int colon = tline.indexOf(':');
-            if (colon > 0) {
-                trailers.put(
-                        tline.substring(0, colon).trim().toLowerCase(),
-                        tline.substring(colon + 1).trim());
+            if (colon <= 0) {
+                throw new IllegalArgumentException("Malformed aws-chunked stream: invalid trailer header");
             }
+            trailers.put(
+                    tline.substring(0, colon).trim().toLowerCase(),
+                    tline.substring(colon + 1).trim());
+        }
+        if (!sawEndCrlf) {
+            throw new IllegalArgumentException("Malformed aws-chunked stream: missing terminating CRLF");
+        }
+        if (pos != raw.length) {
+            throw new IllegalArgumentException("Malformed aws-chunked stream: trailing bytes after terminator");
         }
         return new DecodedChunked(out.toByteArray(), trailers);
+    }
+
+    private static boolean isAsciiHex(String hex) {
+        for (int i = 0; i < hex.length(); i++) {
+            char c = hex.charAt(i);
+            boolean isHex = (c >= '0' && c <= '9')
+                    || (c >= 'a' && c <= 'f')
+                    || (c >= 'A' && c <= 'F');
+            if (!isHex) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static int indexOfCrlf(byte[] buf, int from) {

@@ -46,11 +46,15 @@ func (h *Handler) SkipAuth(r *http.Request, _ protocol.Classification) bool {
 	if !strings.EqualFold(r.URL.Path, "/_shim/webhook") {
 		return false
 	}
-	if strings.TrimSpace(r.Header.Get("Authorization")) != "" {
-		return false
+	for _, v := range r.Header.Values("Authorization") {
+		if strings.TrimSpace(v) != "" {
+			return false
+		}
 	}
-	if strings.TrimSpace(r.Header.Get(auth.HeaderBridgeActorToken)) != "" {
-		return false
+	for _, v := range r.Header.Values(auth.HeaderBridgeActorToken) {
+		if strings.TrimSpace(v) != "" {
+			return false
+		}
 	}
 	if len(r.Header.Values("aeg-sas-key")) > 0 {
 		return false
@@ -252,9 +256,11 @@ func (h *Handler) HandleError(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *Handler) verifyExplicitAuthHeaders(ctx context.Context, r *http.Request) error {
-	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
-	if len(authHdr) > 7 && strings.EqualFold(authHdr[:7], "Bearer ") {
-		rawTok := strings.TrimSpace(authHdr[7:])
+	authHdr, err := auth.ExtractSingleAuthorizationHeader(r.Header)
+	if err != nil {
+		return unauthErr("Conflicting or multiple Authorization headers are not permitted.")
+	}
+	if rawTok, isBearer := auth.ParseBearerToken(authHdr); isBearer {
 		if rawTok == "" || h.cfg.JWKSVerifier == nil {
 			return unauthErr("Invalid or unauthorized Bearer token.")
 		}
@@ -773,8 +779,12 @@ func classifyDataOp(r *http.Request) string {
 }
 
 func extractForwardHeaders(r *http.Request) ForwardAuthHeaders {
+	if r == nil {
+		return ForwardAuthHeaders{}
+	}
+	authHdr, _ := auth.ExtractSingleAuthorizationHeader(r.Header)
 	return ForwardAuthHeaders{
-		Authorization: r.Header.Get("Authorization"),
+		Authorization: authHdr,
 		ActorToken:    r.Header.Get(auth.HeaderBridgeActorToken),
 		Traceparent:   r.Header.Get("traceparent"),
 	}

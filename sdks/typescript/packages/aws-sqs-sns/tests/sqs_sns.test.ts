@@ -332,5 +332,24 @@ describe("Stage 2 TypeScript SQS & SNS bridge clients", () => {
         { body: '{"nested":{"kind":"vip"}}', scope: "MessageBody" },
       ),
     ).toBe(true);
+
+    // Non-object / null / malformed JSON policy & body guards (New Blocking C)
+    expect(matchesFilterPolicy("null", { a: "1" })).toBe(false);
+    expect(matchesFilterPolicy("[1]", { a: "1" })).toBe(false);
+    expect(matchesFilterPolicy("123", { a: "1" })).toBe(false);
+    expect(matchesFilterPolicy("{bad-json", { a: "1" })).toBe(false);
+    expect(matchesFilterPolicy('{"a":["1"]}', {}, { scope: "MessageBody", body: "null" })).toBe(false);
+    expect(matchesFilterPolicy('{"a":["1"]}', {}, { scope: "MessageBody", body: "[1]" })).toBe(false);
+    expect(compilePubSubFilter("null")).toBe("");
+    expect(compilePubSubFilter("[1]")).toBe("");
+    expect(compilePubSubFilter("{bad-json")).toBe("");
+
+    // Unknown / malformed numeric comparator guards
+    const numAttr = { amount: { DataType: "Number", StringValue: "42" } };
+    expect(matchesFilterPolicy({ amount: [{ numeric: ["!=", 10] }] }, numAttr)).toBe(false);
+    expect(matchesFilterPolicy({ amount: [{ numeric: [">=", 10, "!=", 20] }] }, numAttr)).toBe(false);
+    expect(matchesFilterPolicy({ amount: [{ numeric: [123, 10] }] }, numAttr)).toBe(false);
+    expect(matchesFilterPolicy({ amount: [{ numeric: [">=", "bad-bound"] }] }, numAttr)).toBe(false);
+    expect(matchesFilterPolicy({ amount: [{ numeric: [">=", true] }] }, numAttr)).toBe(false);
   });
 });
