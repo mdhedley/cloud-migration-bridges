@@ -1,0 +1,4490 @@
+{
+  "schemaVersion": "1.0.0",
+  "summary": {
+    "manifestCount": 11,
+    "canonicalSlugCount": 15,
+    "totalOperations": 169,
+    "tierCounts": {
+      "tier-1": 8,
+      "tier-2": 3
+    },
+    "cloudCounts": {
+      "aws": 3,
+      "azure": 3,
+      "multi-cloud": 5
+    },
+    "statusCounts": {
+      "supported": 125,
+      "discovery_only": 18,
+      "dev_only": 16,
+      "unsupported": 10
+    },
+    "planeCounts": {
+      "data": 128,
+      "control_read": 19,
+      "control_write": 22
+    }
+  },
+  "canonicalSlugs": [
+    {
+      "slug": "aws-dynamodb",
+      "bridgeId": "aws-dynamodb",
+      "tier": "tier-1",
+      "sourceCloud": "aws",
+      "ports": [
+        8081
+      ],
+      "terraformModule": "//terraform/modules/aws-dynamodb",
+      "specPath": "docs/specs/tier-1/01-aws-dynamodb.md"
+    },
+    {
+      "slug": "azure-cosmos-nosql",
+      "bridgeId": "azure-cosmos-nosql",
+      "tier": "tier-1",
+      "sourceCloud": "azure",
+      "ports": [
+        8082
+      ],
+      "terraformModule": "//terraform/modules/azure-cosmos-nosql",
+      "specPath": "docs/specs/tier-1/02-azure-cosmos-nosql.md"
+    },
+    {
+      "slug": "aws-sqs-sns",
+      "bridgeId": "aws-sqs-sns",
+      "tier": "tier-1",
+      "sourceCloud": "aws",
+      "ports": [
+        8083
+      ],
+      "terraformModule": "//terraform/modules/aws-sqs-sns",
+      "specPath": "docs/specs/tier-1/03-aws-sqs-sns.md"
+    },
+    {
+      "slug": "azure-servicebus-queues",
+      "bridgeId": "azure-servicebus-queues",
+      "tier": "tier-1",
+      "sourceCloud": "azure",
+      "ports": [
+        5672,
+        8084
+      ],
+      "terraformModule": "//terraform/modules/azure-servicebus-queues",
+      "specPath": "docs/specs/tier-1/04-azure-servicebus-queues.md"
+    },
+    {
+      "slug": "aws-eventbridge",
+      "bridgeId": "aws-eventbridge-kinesis",
+      "tier": "tier-1",
+      "sourceCloud": "aws",
+      "ports": [
+        8085
+      ],
+      "terraformModule": "//terraform/modules/aws-eventbridge",
+      "specPath": "docs/specs/tier-1/05-aws-eventbridge.md"
+    },
+    {
+      "slug": "azure-eventgrid",
+      "bridgeId": "azure-eventgrid-eventhubs",
+      "tier": "tier-1",
+      "sourceCloud": "azure",
+      "ports": [
+        8086
+      ],
+      "terraformModule": "//terraform/modules/azure-eventgrid",
+      "specPath": "docs/specs/tier-1/06-azure-eventgrid.md"
+    },
+    {
+      "slug": "aws-kinesis",
+      "bridgeId": "aws-eventbridge-kinesis",
+      "tier": "tier-1",
+      "sourceCloud": "aws",
+      "ports": [
+        8087
+      ],
+      "terraformModule": "//terraform/modules/aws-kinesis",
+      "specPath": "docs/specs/tier-1/07-aws-kinesis.md"
+    },
+    {
+      "slug": "azure-eventhubs",
+      "bridgeId": "azure-eventgrid-eventhubs",
+      "tier": "tier-1",
+      "sourceCloud": "azure",
+      "ports": [
+        5673,
+        8088
+      ],
+      "terraformModule": "//terraform/modules/azure-eventhubs",
+      "specPath": "docs/specs/tier-1/08-azure-eventhubs.md"
+    },
+    {
+      "slug": "azure-blob-storage",
+      "bridgeId": "storage-s3-azureblob",
+      "tier": "tier-1",
+      "sourceCloud": "azure",
+      "ports": [
+        8089
+      ],
+      "terraformModule": "//terraform/modules/azure-blob-storage",
+      "specPath": "docs/specs/tier-1/09-azure-blob-storage.md"
+    },
+    {
+      "slug": "aws-s3-advanced",
+      "bridgeId": "storage-s3-azureblob",
+      "tier": "tier-1",
+      "sourceCloud": "aws",
+      "ports": [
+        8090
+      ],
+      "terraformModule": "//terraform/modules/aws-s3-advanced",
+      "specPath": "docs/specs/tier-1/10-aws-s3-advanced.md"
+    },
+    {
+      "slug": "secrets-config-kms",
+      "bridgeId": "secrets-kms-serverless",
+      "tier": "tier-1",
+      "sourceCloud": "multi-cloud",
+      "ports": [
+        8091
+      ],
+      "terraformModule": "//terraform/modules/secrets-config-kms",
+      "specPath": "docs/specs/tier-1/11-secrets-config-kms.md"
+    },
+    {
+      "slug": "serverless-runtime-shims",
+      "bridgeId": "secrets-kms-serverless",
+      "tier": "tier-1",
+      "sourceCloud": "multi-cloud",
+      "ports": [
+        8080,
+        9001
+      ],
+      "terraformModule": "//terraform/modules/serverless-runtime-shims",
+      "specPath": "docs/specs/tier-1/12-serverless-runtime-shims.md"
+    },
+    {
+      "slug": "genai-bedrock-aoai",
+      "bridgeId": "genai-bedrock-aoai",
+      "tier": "tier-2",
+      "sourceCloud": "multi-cloud",
+      "ports": [
+        8092
+      ],
+      "terraformModule": "//terraform/modules/genai-bedrock-aoai",
+      "specPath": "docs/specs/tier-2/01-genai-bedrock-aoai.md"
+    },
+    {
+      "slug": "workflows-stepfunctions",
+      "bridgeId": "workflows-stepfunctions",
+      "tier": "tier-2",
+      "sourceCloud": "multi-cloud",
+      "ports": [
+        8093
+      ],
+      "terraformModule": "//terraform/modules/workflows-stepfunctions",
+      "specPath": "docs/specs/tier-2/02-workflows-stepfunctions.md"
+    },
+    {
+      "slug": "identity-cognito-entra",
+      "bridgeId": "identity-cognito-entra",
+      "tier": "tier-2",
+      "sourceCloud": "multi-cloud",
+      "ports": [
+        8094
+      ],
+      "terraformModule": "//terraform/modules/identity-cognito-entra",
+      "specPath": "docs/specs/tier-2/03-identity-cognito-entra.md"
+    }
+  ],
+  "bridges": [
+    {
+      "bridgeId": "aws-dynamodb",
+      "displayName": "Amazon DynamoDB & DynamoDB Streams to Google Cloud Bridge",
+      "manifestVersion": "1.0.0",
+      "tier": "tier-1",
+      "sourceCloud": "aws",
+      "sourceService": "Amazon DynamoDB & DynamoDB Streams",
+      "canonicalSlugs": [
+        "aws-dynamodb"
+      ],
+      "ports": [
+        8081
+      ],
+      "specPaths": [
+        "docs/specs/tier-1/01-aws-dynamodb.md"
+      ],
+      "terraformModules": [
+        "//terraform/modules/aws-dynamodb"
+      ],
+      "operationCount": 18,
+      "statusCounts": {
+        "supported": 12,
+        "discovery_only": 2,
+        "dev_only": 2,
+        "unsupported": 2
+      },
+      "planeCounts": {
+        "data": 12,
+        "control_read": 2,
+        "control_write": 4
+      },
+      "authModes": {
+        "defaultMode": "FEDERATED_PRINCIPAL",
+        "supportedModes": [
+          "FEDERATED_PRINCIPAL",
+          "VERIFIED_HMAC_MAPPING",
+          "WORKLOAD_PASSTHROUGH"
+        ],
+        "defaultAuditProfile": "mutations_and_denials",
+        "auditSchemaVersion": "bridge.audit.v1",
+        "callerVerificationMechanism": "Built-in STS Identity Broker (AssumeRoleWithWebIdentity / AssumeRole) mints ASIA... + KMS AEAD-sealed SessionToken and cryptographically verifies SigV4 AWS4-HMAC-SHA256 (plus X-Bridge-Actor-Token OIDC JWT verification for shared pools), attributing principalSubject, X-Goog-Request-Reason, Spanner RequestTag, and locked bridge.audit.v1 records."
+      },
+      "wireProtocols": [
+        {
+          "name": "DynamoDB JSON-RPC 1.0 & Smithy rpc-v2-cbor",
+          "sourceCloud": "aws",
+          "transport": "http-json-rpc",
+          "defaultSidecarPort": 8081,
+          "routingMatch": "X-Amz-Target: DynamoDB_20120810.* or /service/DynamoDB_20120810/operation/* (Smithy rpc-v2-cbor) with IEEE x-amz-crc32",
+          "defaultAuthMode": "FEDERATED_PRINCIPAL"
+        },
+        {
+          "name": "DynamoDB Streams JSON-RPC 1.0",
+          "sourceCloud": "aws",
+          "transport": "http-json-rpc",
+          "defaultSidecarPort": 8081,
+          "routingMatch": "X-Amz-Target: DynamoDBStreams_20120810.*",
+          "defaultAuthMode": "FEDERATED_PRINCIPAL"
+        }
+      ],
+      "envOverrides": [
+        {
+          "variable": "AWS_ENDPOINT_URL_DYNAMODB",
+          "sourceCloud": "aws",
+          "sidecarDefaultValue": "http://127.0.0.1:8081",
+          "required": true,
+          "description": "Service-scoped endpoint override supported natively by boto3 >=1.28, AWS SDK JS v3, Java v2, .NET v3.7+, and Go v2."
+        },
+        {
+          "variable": "AWS_ENDPOINT_URL_DYNAMODB_STREAMS",
+          "sourceCloud": "aws",
+          "sidecarDefaultValue": "http://127.0.0.1:8081",
+          "required": false,
+          "description": "Redirects DynamoDB Streams (DescribeStream, GetShardIterator, GetRecords) calls to the Go bridge (official AWS SDK service-specific endpoint env var derived from Smithy serviceId 'DynamoDB Streams')."
+        },
+        {
+          "variable": "AWS_ENDPOINT_URL_STS",
+          "sourceCloud": "aws",
+          "sidecarDefaultValue": "http://127.0.0.1:8081",
+          "required": false,
+          "description": "Points AssumeRoleWithWebIdentity / AssumeRole at the built-in bridge STS broker to mint SigV4-verified user/role sessions in FEDERATED_PRINCIPAL mode."
+        },
+        {
+          "variable": "AWS_ENDPOINT_URL",
+          "sourceCloud": "aws",
+          "sidecarDefaultValue": "http://127.0.0.1:8081",
+          "required": false,
+          "description": "Global fallback endpoint override when routing through a unified multiplexer sidecar."
+        }
+      ],
+      "gcpTargets": {
+        "defaultDataMode": "BILINGUAL_NATIVE",
+        "strictEnvelopeOptIn": true,
+        "defaultTopology": "localhost_sidecar",
+        "supportedTopologies": [
+          "localhost_sidecar",
+          "vpc_internal_cloud_run"
+        ],
+        "defaultProfile": {
+          "profileId": "firestore-native",
+          "name": "Cloud Firestore (Native / Enterprise Edition)",
+          "gcpServices": [
+            "firestore.googleapis.com",
+            "eventarc.googleapis.com"
+          ],
+          "whenToUse": "Default zero-ops serverless document store for general OLTP, composite key queries, secondary indexes, TTL, and ACID transactions up to 500 documents.",
+          "leastPrivilegeIamRoles": [
+            "roles/datastore.user"
+          ],
+          "devAutoProvisionIamRoles": [
+            "roles/datastore.indexAdmin",
+            "roles/datastore.owner"
+          ]
+        },
+        "pluggableProfiles": [
+          {
+            "profileId": "cloud-spanner",
+            "name": "Google Cloud Spanner (Global Strong Consistency Profile)",
+            "gcpServices": [
+              "spanner.googleapis.com"
+            ],
+            "whenToUse": "Workloads requiring >10,000 writes/sec to hot partition ranges, strongly consistent global secondary indexes (GSIs), items >1 MiB, or Change Streams at massive scale.",
+            "leastPrivilegeIamRoles": [
+              "roles/spanner.databaseUser"
+            ],
+            "devAutoProvisionIamRoles": [
+              "roles/spanner.databaseAdmin"
+            ]
+          },
+          {
+            "profileId": "cloud-bigtable",
+            "name": "Google Cloud Bigtable (Sub-5ms Ultra-High Throughput KV Profile)",
+            "gcpServices": [
+              "bigtable.googleapis.com"
+            ],
+            "whenToUse": "Pure key-value and single-partition range-scan workloads exceeding 100,000 QPS that do not require multi-row ACID transactions or secondary index projections.",
+            "leastPrivilegeIamRoles": [
+              "roles/bigtable.user"
+            ],
+            "devAutoProvisionIamRoles": [
+              "roles/bigtable.admin"
+            ]
+          }
+        ]
+      },
+      "sdkIdentifiers": {
+        "python": {
+          "packageNames": [
+            "boto3",
+            "botocore",
+            "aioboto3",
+            "pynamodb"
+          ],
+          "astImportPatterns": [
+            "boto3",
+            "aioboto3",
+            "pynamodb.models",
+            "boto3.dynamodb.conditions"
+          ],
+          "clientInitSignatures": [
+            "boto3.client('dynamodb')",
+            "boto3.resource('dynamodb')",
+            "session.client('dynamodb')"
+          ],
+          "stage2WrapperPackage": "gcp-migration-bridges-aws-dynamodb",
+          "nativeEscapeHatchType": "google.cloud.firestore_v1.Client"
+        },
+        "typescript": {
+          "packageNames": [
+            "@aws-sdk/client-dynamodb",
+            "@aws-sdk/lib-dynamodb",
+            "aws-sdk",
+            "dynamoose"
+          ],
+          "astImportPatterns": [
+            "@aws-sdk/client-dynamodb",
+            "@aws-sdk/lib-dynamodb",
+            "aws-sdk/clients/dynamodb"
+          ],
+          "clientInitSignatures": [
+            "new DynamoDBClient(",
+            "DynamoDBDocumentClient.from(",
+            "new AWS.DynamoDB("
+          ],
+          "stage2WrapperPackage": "@gcp-migration-bridges/aws-dynamodb",
+          "nativeEscapeHatchType": "@google-cloud/firestore.Firestore"
+        },
+        "java": {
+          "packageNames": [
+            "software.amazon.awssdk:dynamodb",
+            "software.amazon.awssdk:dynamodb-enhanced",
+            "com.amazonaws:aws-java-sdk-dynamodb"
+          ],
+          "astImportPatterns": [
+            "software.amazon.awssdk.services.dynamodb",
+            "software.amazon.awssdk.enhanced.dynamodb",
+            "com.amazonaws.services.dynamodbv2"
+          ],
+          "clientInitSignatures": [
+            "DynamoDbClient.builder()",
+            "DynamoDbAsyncClient.builder()",
+            "DynamoDbEnhancedClient.builder()"
+          ],
+          "stage2WrapperPackage": "dev.gcpbridges:aws-dynamodb",
+          "nativeEscapeHatchType": "com.google.cloud.firestore.Firestore"
+        },
+        "csharp": {
+          "packageNames": [
+            "AWSSDK.DynamoDBv2"
+          ],
+          "astImportPatterns": [
+            "Amazon.DynamoDBv2",
+            "Amazon.DynamoDBv2.DataModel",
+            "Amazon.DynamoDBv2.DocumentModel"
+          ],
+          "clientInitSignatures": [
+            "new AmazonDynamoDBClient(",
+            "new DynamoDBContext("
+          ],
+          "stage2WrapperPackage": "GcpMigrationBridges.Aws.DynamoDb",
+          "nativeEscapeHatchType": "Google.Cloud.Firestore.FirestoreDb"
+        },
+        "go": {
+          "packageNames": [
+            "github.com/aws/aws-sdk-go-v2/service/dynamodb",
+            "github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue",
+            "github.com/aws/aws-sdk-go/service/dynamodb"
+          ],
+          "astImportPatterns": [
+            "github.com/aws/aws-sdk-go-v2/service/dynamodb",
+            "github.com/aws/aws-sdk-go-v2/service/dynamodbstreams"
+          ],
+          "clientInitSignatures": [
+            "dynamodb.NewFromConfig(",
+            "dynamodb.New("
+          ],
+          "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/awsdynamodb",
+          "nativeEscapeHatchType": "*firestore.Client"
+        }
+      },
+      "operations": [
+        {
+          "operation": "GetItem",
+          "subService": "DynamoDB",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Firestore GetDocument (projects/{p}/databases/{db}/documents/{table}/{encodedPkSk}) with ProjectionExpression field mask."
+        },
+        {
+          "operation": "PutItem",
+          "subService": "DynamoDB",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Firestore Commit / RunTransaction evaluating ConditionExpression AST (attribute_not_exists, =, <, begins_with) and ReturnValues (ALL_OLD)."
+        },
+        {
+          "operation": "UpdateItem",
+          "subService": "DynamoDB",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Firestore RunTransaction or atomic FieldTransform (increment, append_missing_elements, remove_all_from_array) for SET, ADD, REMOVE, DELETE clauses."
+        },
+        {
+          "operation": "DeleteItem",
+          "subService": "DynamoDB",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Firestore Delete / transactional conditional delete returning ALL_OLD when requested."
+        },
+        {
+          "operation": "Query",
+          "subService": "DynamoDB",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Firestore RunQuery translating KeyConditionExpression (=, <, <=, >, >=, BETWEEN, begins_with), FilterExpression, ScanIndexForward, and ExclusiveStartKey cursors."
+        },
+        {
+          "operation": "Scan",
+          "subService": "DynamoDB",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Firestore collection RunQuery with deterministic __name__ range partitioning for Parallel Scan (Segment / TotalSegments)."
+        },
+        {
+          "operation": "BatchGetItem",
+          "subService": "DynamoDB",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Firestore BatchGetDocuments streaming RPC (up to 100 keys per request, empty UnprocessedKeys on full completion)."
+        },
+        {
+          "operation": "BatchWriteItem",
+          "subService": "DynamoDB",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Firestore BatchWrite non-transactional atomic per-document writes (up to 25 PutRequest/DeleteRequest items)."
+        },
+        {
+          "operation": "TransactWriteItems",
+          "subService": "DynamoDB",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Firestore RunTransaction executing ConditionCheck, Put, Update, and Delete atomically; maps contention/condition failures to TransactionCanceledException with CancellationReasons[]."
+        },
+        {
+          "operation": "TransactGetItems",
+          "subService": "DynamoDB",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Firestore ReadOnly RunTransaction + BatchGetDocuments snapshot read."
+        },
+        {
+          "operation": "ExecuteStatement",
+          "subService": "DynamoDB",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "PartiQL SELECT/INSERT/UPDATE/DELETE AST parser compiled to Firestore RunQuery / RunTransaction."
+        },
+        {
+          "operation": "DescribeTable",
+          "subService": "DynamoDB",
+          "plane": "control_read",
+          "status": "discovery_only",
+          "gcpMapping": "Reads bridge table schema registry (Terraform config map or _bridge_schema collection) returning TableStatus=ACTIVE, KeySchema, and GSI definitions."
+        },
+        {
+          "operation": "ListTables",
+          "subService": "DynamoDB",
+          "plane": "control_read",
+          "status": "discovery_only",
+          "gcpMapping": "Firestore ListCollectionIds filtered to registered application tables."
+        },
+        {
+          "operation": "GetRecords",
+          "subService": "DynamoDBStreams",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Spanner Change Streams or Firestore Eventarc -> Pub/Sub ordered change topic consumer."
+        },
+        {
+          "operation": "CreateTable",
+          "subService": "DynamoDB",
+          "plane": "control_write",
+          "status": "dev_only",
+          "gcpMapping": "Registers key schema in _bridge_schema and creates composite indexes when AUTO_PROVISION_DEV=true; rejected in prod (provision via Terraform)."
+        },
+        {
+          "operation": "DeleteTable",
+          "subService": "DynamoDB",
+          "plane": "control_write",
+          "status": "dev_only",
+          "gcpMapping": "Deletes documents and schema entry only when AUTO_PROVISION_DEV=true."
+        },
+        {
+          "operation": "CreateGlobalTable",
+          "subService": "DynamoDB",
+          "plane": "control_write",
+          "status": "unsupported",
+          "gcpMapping": "Multi-region replication (nam5 / eur3 Firestore or multi-region Spanner) is configured declaratively in Terraform."
+        },
+        {
+          "operation": "ExportTableToPointInTime",
+          "subService": "DynamoDB",
+          "plane": "control_write",
+          "status": "unsupported",
+          "gcpMapping": "Use native Firestore PITR / Managed Export to GCS or BigQuery Firestore Export extension."
+        }
+      ],
+      "knownLimitations": [
+        {
+          "id": "DDB-LIM-01",
+          "severity": "medium",
+          "summary": "Numeric precision difference between DynamoDB Number (38 digits) and Firestore int64/float64 in BILINGUAL_NATIVE mode.",
+          "detail": "DynamoDB stores numbers as exact variable-precision decimals up to 38 significant digits. In BILINGUAL_NATIVE mode, integers fitting signed 64-bit map to native int64 and decimals map to IEEE-754 float64 (or Decimal128 on Enterprise/Spanner); >19-digit arbitrary decimals lose precision if cast to float64.",
+          "mitigation": "Numbers exceeding int64/exact float64 representation are automatically stored as lexicographically sortable strings or enable STRICT_ENVELOPE / Spanner NUMERIC.",
+          "resolvedByStrictEnvelope": true
+        },
+        {
+          "id": "DDB-LIM-02",
+          "severity": "low",
+          "summary": "Number Set (NS), String Set (SS), and Binary Set (BS) vs Native Arrays in BILINGUAL_NATIVE.",
+          "detail": "Firestore represents sets as deduplicated ArrayValues in BILINGUAL_NATIVE mode, meaning an empty set vs empty list is indistinguishable to Stage 1 readers without type hints.",
+          "mitigation": "Bridge enforces set deduplication on ADD/DELETE mutations; enable STRICT_ENVELOPE if empty-set type tags must round-trip distinctly from lists.",
+          "resolvedByStrictEnvelope": true
+        },
+        {
+          "id": "DDB-LIM-03",
+          "severity": "medium",
+          "summary": "Composite GSI indexes must exist prior to executing multi-attribute Query calls.",
+          "detail": "Firestore requires composite indexes for multi-field equality + inequality/sort queries, whereas DynamoDB creates GSIs asynchronously via table DDL.",
+          "mitigation": "Declare all GSIs and LSIs in //terraform/modules/aws-dynamodb so google_firestore_index resources build during deployment.",
+          "resolvedByStrictEnvelope": false
+        }
+      ],
+      "scalingAlerts": [
+        {
+          "id": "DDB-SCALE-01",
+          "severity": "critical",
+          "title": "Single-Document Sustained Write Contention (>1 write/sec per identical PK+SK)",
+          "gcpLimitOrQuota": "Cloud Firestore sustains ~1 write/second to a single document before transaction contention latency increases.",
+          "triggerPattern": "Hot counter items updated via UpdateItem ADD dozens of times per second on the exact same key.",
+          "recommendation": "Use distributed counter sharding, or select the pluggable 'cloud-spanner' or 'cloud-bigtable' profile for high-frequency single-key mutations."
+        },
+        {
+          "id": "DDB-SCALE-02",
+          "severity": "warning",
+          "title": "Sequential Monotonic Key Hotspot (500/50/5 Rule)",
+          "gcpLimitOrQuota": "Firestore tablet splits ramp from 500 ops/sec on sequential lexicographical keys (e.g., ISO timestamps as Partition Keys).",
+          "triggerPattern": "High-ingest PutItem streams using unprefixed timestamps or sequential auto-increment IDs as Partition Key.",
+          "recommendation": "Enable the bridge's built-in deterministic hash-prefix key mapping or select the 'cloud-spanner' profile."
+        },
+        {
+          "id": "DDB-SCALE-03",
+          "severity": "info",
+          "title": "Item Size Headroom (400 KiB DynamoDB vs 1 MiB Firestore)",
+          "gcpLimitOrQuota": "Firestore max document size is 1 MiB (1,048,576 bytes) vs DynamoDB's 400 KiB limit.",
+          "triggerPattern": "All valid DynamoDB items fit comfortably in BILINGUAL_NATIVE; deeply nested STRICT_ENVELOPE type wrappers add ~18% byte overhead.",
+          "recommendation": "Keep default BILINGUAL_NATIVE mode enabled to retain >2.5x item size headroom."
+        }
+      ]
+    },
+    {
+      "bridgeId": "aws-eventbridge-kinesis",
+      "displayName": "Amazon EventBridge & Kinesis Data Streams to Eventarc & Cloud Pub/Sub Bridge",
+      "manifestVersion": "1.0.0",
+      "tier": "tier-1",
+      "sourceCloud": "aws",
+      "sourceService": "Amazon EventBridge & Amazon Kinesis Data Streams",
+      "canonicalSlugs": [
+        "aws-eventbridge",
+        "aws-kinesis"
+      ],
+      "ports": [
+        8085,
+        8087
+      ],
+      "specPaths": [
+        "docs/specs/tier-1/05-aws-eventbridge.md",
+        "docs/specs/tier-1/07-aws-kinesis.md"
+      ],
+      "terraformModules": [
+        "//terraform/modules/aws-eventbridge",
+        "//terraform/modules/aws-kinesis"
+      ],
+      "operationCount": 13,
+      "statusCounts": {
+        "supported": 7,
+        "discovery_only": 3,
+        "dev_only": 2,
+        "unsupported": 1
+      },
+      "planeCounts": {
+        "data": 7,
+        "control_read": 3,
+        "control_write": 3
+      },
+      "authModes": {
+        "defaultMode": "FEDERATED_PRINCIPAL",
+        "supportedModes": [
+          "FEDERATED_PRINCIPAL",
+          "VERIFIED_HMAC_MAPPING",
+          "WORKLOAD_PASSTHROUGH"
+        ],
+        "defaultAuditProfile": "mutations_and_denials",
+        "auditSchemaVersion": "bridge.audit.v1",
+        "callerVerificationMechanism": "Verifies STS-minted ephemeral ASIA... + AEAD SessionToken SigV4 signatures (FEDERATED_PRINCIPAL) or Secret Manager AKIA... keys (VERIFIED_HMAC_MAPPING), stamping signed ce-actorsubject CloudEvents attributes, X-Goog-Request-Reason, and bridge.audit.v1 logs."
+      },
+      "wireProtocols": [
+        {
+          "name": "Amazon EventBridge JSON-RPC 1.1 (+ Smithy rpc-v2-cbor)",
+          "sourceCloud": "aws",
+          "transport": "http-json-rpc",
+          "defaultSidecarPort": 8085,
+          "routingMatch": "X-Amz-Target: AWSEvents.* (JSON 1.1 & Smithy rpc-v2-cbor)",
+          "defaultAuthMode": "FEDERATED_PRINCIPAL"
+        },
+        {
+          "name": "Amazon Kinesis Data Streams x-amz-cbor-1.1 / JSON-RPC 1.1, HTTP/2 EventStream & CloudWatch PutMetricData Sink",
+          "sourceCloud": "aws",
+          "transport": "http-json-rpc",
+          "defaultSidecarPort": 8087,
+          "routingMatch": "X-Amz-Target: Kinesis_20131202.* (x-amz-cbor-1.1, JSON 1.1, HTTP/2 EventStream SubscribeToShard) or CloudWatch PutMetricData (KCL sink)",
+          "defaultAuthMode": "FEDERATED_PRINCIPAL"
+        }
+      ],
+      "envOverrides": [
+        {
+          "variable": "AWS_ENDPOINT_URL_EVENTBRIDGE",
+          "sourceCloud": "aws",
+          "sidecarDefaultValue": "http://127.0.0.1:8085",
+          "required": true,
+          "description": "Redirects EventBridge PutEvents, TestEventPattern, and bus discovery calls to the aws-eventbridge Go bridge (official AWS SDK service-specific endpoint env var derived from Smithy serviceId 'EventBridge')."
+        },
+        {
+          "variable": "AWS_ENDPOINT_URL_KINESIS",
+          "sourceCloud": "aws",
+          "sidecarDefaultValue": "http://127.0.0.1:8087",
+          "required": true,
+          "description": "Redirects Kinesis PutRecord/PutRecords/GetRecords/SubscribeToShard/KCL calls to the aws-kinesis Go bridge."
+        },
+        {
+          "variable": "AWS_ENDPOINT_URL_CLOUDWATCH",
+          "sourceCloud": "aws",
+          "sidecarDefaultValue": "http://127.0.0.1:8087",
+          "required": false,
+          "description": "Redirects Kinesis Client Library (KCL) CloudWatch PutMetricData metrics to the built-in CloudWatch sink on the aws-kinesis bridge."
+        },
+        {
+          "variable": "AWS_ENDPOINT_URL_STS",
+          "sourceCloud": "aws",
+          "sidecarDefaultValue": "http://127.0.0.1:8085",
+          "required": false,
+          "description": "Built-in STS Identity Broker (served on both :8085 for aws-eventbridge and :8087 for aws-kinesis) minting AEAD-sealed session tokens for SigV4 verification in FEDERATED_PRINCIPAL mode."
+        }
+      ],
+      "gcpTargets": {
+        "defaultDataMode": "BILINGUAL_NATIVE",
+        "strictEnvelopeOptIn": true,
+        "defaultTopology": "localhost_sidecar",
+        "supportedTopologies": [
+          "localhost_sidecar",
+          "vpc_internal_cloud_run"
+        ],
+        "defaultProfile": {
+          "profileId": "eventarc-pubsub-ordered",
+          "name": "Eventarc Advanced + Cloud Pub/Sub (Ordered Topics & Retention Replay)",
+          "gcpServices": [
+            "eventarc.googleapis.com",
+            "eventarcpublishing.googleapis.com",
+            "pubsub.googleapis.com"
+          ],
+          "whenToUse": "Default serverless event routing (CloudEvents v1.0) and partition-ordered streaming up to 31-day message retention with zero shard management (Kinesis Seek replay uses a Terraform custom IAM role granting pubsub.subscriptions.seek).",
+          "leastPrivilegeIamRoles": [
+            "roles/eventarc.publisher",
+            "roles/pubsub.publisher",
+            "roles/pubsub.subscriber",
+            "roles/pubsub.viewer"
+          ],
+          "devAutoProvisionIamRoles": [
+            "roles/eventarc.admin",
+            "roles/pubsub.editor"
+          ]
+        },
+        "pluggableProfiles": [
+          {
+            "profileId": "managed-kafka",
+            "name": "Google Cloud Managed Service for Apache Kafka (Exact Shard/Partition Offset Profile)",
+            "gcpServices": [
+              "managedkafka.googleapis.com"
+            ],
+            "whenToUse": "Stateful Kinesis KCL consumers requiring deterministic numeric AT_SEQUENCE_NUMBER / TRIM_HORIZON partition-offset seeks across dozens of independent consumer groups.",
+            "leastPrivilegeIamRoles": [
+              "roles/managedkafka.client"
+            ],
+            "devAutoProvisionIamRoles": [
+              "roles/managedkafka.admin"
+            ]
+          },
+          {
+            "profileId": "pubsub-bigquery-direct",
+            "name": "Cloud Pub/Sub + BigQuery Subscriptions (Kinesis Firehose Analytics Profile)",
+            "gcpServices": [
+              "pubsub.googleapis.com",
+              "bigquery.googleapis.com"
+            ],
+            "whenToUse": "High-volume analytical telemetry ingestion writing directly into BigQuery tables without Dataflow/Lambda glue.",
+            "leastPrivilegeIamRoles": [
+              "roles/pubsub.publisher",
+              "roles/bigquery.dataEditor"
+            ],
+            "devAutoProvisionIamRoles": [
+              "roles/pubsub.editor",
+              "roles/bigquery.admin"
+            ]
+          }
+        ]
+      },
+      "sdkIdentifiers": {
+        "python": {
+          "packageNames": [
+            "boto3",
+            "aioboto3"
+          ],
+          "astImportPatterns": [
+            "boto3",
+            "aioboto3"
+          ],
+          "clientInitSignatures": [
+            "boto3.client('events')",
+            "boto3.client('kinesis')"
+          ],
+          "stage2WrapperPackage": "gcp-migration-bridges-aws-eventbridge & gcp-migration-bridges-aws-kinesis",
+          "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.eventarc_publishing_v1.PublisherClient"
+        },
+        "typescript": {
+          "packageNames": [
+            "@aws-sdk/client-eventbridge",
+            "@aws-sdk/client-kinesis"
+          ],
+          "astImportPatterns": [
+            "@aws-sdk/client-eventbridge",
+            "@aws-sdk/client-kinesis"
+          ],
+          "clientInitSignatures": [
+            "new EventBridgeClient(",
+            "new KinesisClient("
+          ],
+          "stage2WrapperPackage": "@gcp-migration-bridges/aws-eventbridge & @gcp-migration-bridges/aws-kinesis",
+          "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
+        },
+        "java": {
+          "packageNames": [
+            "software.amazon.awssdk:eventbridge",
+            "software.amazon.awssdk:kinesis",
+            "software.amazon.kinesis:amazon-kinesis-client"
+          ],
+          "astImportPatterns": [
+            "software.amazon.awssdk.services.eventbridge",
+            "software.amazon.awssdk.services.kinesis",
+            "software.amazon.kinesis"
+          ],
+          "clientInitSignatures": [
+            "EventBridgeClient.builder()",
+            "KinesisClient.builder()",
+            "KinesisAsyncClient.builder()"
+          ],
+          "stage2WrapperPackage": "dev.gcpbridges:aws-eventbridge & dev.gcpbridges:aws-kinesis",
+          "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
+        },
+        "csharp": {
+          "packageNames": [
+            "AWSSDK.EventBridge",
+            "AWSSDK.Kinesis"
+          ],
+          "astImportPatterns": [
+            "Amazon.EventBridge",
+            "Amazon.Kinesis"
+          ],
+          "clientInitSignatures": [
+            "new AmazonEventBridgeClient(",
+            "new AmazonKinesisClient("
+          ],
+          "stage2WrapperPackage": "GcpMigrationBridges.Aws.EventBridge & GcpMigrationBridges.Aws.Kinesis",
+          "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
+        },
+        "go": {
+          "packageNames": [
+            "github.com/aws/aws-sdk-go-v2/service/eventbridge",
+            "github.com/aws/aws-sdk-go-v2/service/kinesis"
+          ],
+          "astImportPatterns": [
+            "github.com/aws/aws-sdk-go-v2/service/eventbridge",
+            "github.com/aws/aws-sdk-go-v2/service/kinesis"
+          ],
+          "clientInitSignatures": [
+            "eventbridge.NewFromConfig(",
+            "kinesis.NewFromConfig("
+          ],
+          "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/awseventbridge & github.com/mdhedley/gcp-migration-bridges/sdks/go/awskinesis",
+          "nativeEscapeHatchType": "*pubsub.Client"
+        }
+      },
+      "operations": [
+        {
+          "operation": "PutEvents",
+          "subService": "EventBridge",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Eventarc Advanced PublishEvents (CloudEvents v1.0: source=Source, type=DetailType, data=Detail) or Pub/Sub topic publish with attribute-based routing."
+        },
+        {
+          "operation": "TestEventPattern",
+          "subService": "EventBridge",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Local EventPattern AST-to-CEL evaluator verifying whether a sample EventBridge JSON event matches a pattern with zero cloud RPC cost."
+        },
+        {
+          "operation": "PutRecord",
+          "subService": "Kinesis",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Pub/Sub Publish with ordering_key = PartitionKey (or Managed Kafka partition publish), returning ShardId and SequenceNumber."
+        },
+        {
+          "operation": "PutRecords",
+          "subService": "Kinesis",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Batched concurrent Pub/Sub Publish (up to 500 records) returning FailedRecordCount and per-record SequenceNumber."
+        },
+        {
+          "operation": "GetShardIterator",
+          "subService": "Kinesis",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Creates/binds Stateful Subscription Cursor; AT_TIMESTAMP triggers Pub/Sub Seek(time), LATEST seeks to now, TRIM_HORIZON seeks to retention start (or exact Kafka offset on managed-kafka profile)."
+        },
+        {
+          "operation": "GetRecords",
+          "subService": "Kinesis",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Reads batch from bound Pub/Sub subscription / Kafka partition, advancing NextShardIterator and computing MillisBehindLatest."
+        },
+        {
+          "operation": "SubscribeToShard",
+          "subService": "Kinesis",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "HTTP/2 EventStream Enhanced Fan-Out backed by dedicated Pub/Sub StreamingPull gRPC stream."
+        },
+        {
+          "operation": "ListShards",
+          "subService": "Kinesis",
+          "plane": "control_read",
+          "status": "discovery_only",
+          "gcpMapping": "Synthesizes configured virtual shards (default VirtualShardCount=4 on Pub/Sub or actual partition metadata on Managed Kafka) so KCL lease tables initialize cleanly."
+        },
+        {
+          "operation": "DescribeStreamSummary",
+          "subService": "Kinesis",
+          "plane": "control_read",
+          "status": "discovery_only",
+          "gcpMapping": "Returns StreamStatus=ACTIVE, RetentionPeriodHours, and OpenShardCount."
+        },
+        {
+          "operation": "DescribeEventBus",
+          "subService": "EventBridge",
+          "plane": "control_read",
+          "status": "discovery_only",
+          "gcpMapping": "Eventarc GetMessageBus / Pub/Sub GetTopic."
+        },
+        {
+          "operation": "CreateStream",
+          "subService": "Kinesis",
+          "plane": "control_write",
+          "status": "dev_only",
+          "gcpMapping": "Creates Pub/Sub topic with message_retention_duration when AUTO_PROVISION_DEV=true; owned by Terraform in prod."
+        },
+        {
+          "operation": "PutRule",
+          "subService": "EventBridge",
+          "plane": "control_write",
+          "status": "dev_only",
+          "gcpMapping": "EventBridge content-based rules are transpiled to Eventarc Enrollments / Pub/Sub subscription filters in Terraform."
+        },
+        {
+          "operation": "UpdateShardCount",
+          "subService": "Kinesis",
+          "plane": "control_write",
+          "status": "unsupported",
+          "gcpMapping": "Cloud Pub/Sub auto-scales shard capacity transparently without manual resharding."
+        }
+      ],
+      "knownLimitations": [
+        {
+          "id": "EBK-LIM-01",
+          "severity": "medium",
+          "summary": "Deeply nested JSON-body EventBridge content filters (`detail.nested.array` numeric range/wildcard) vs Pub/Sub attribute filters.",
+          "detail": "Pub/Sub subscription filters operate on top-level attributes, while Eventarc Advanced CEL enrollments inspect full CloudEvent JSON payloads.",
+          "mitigation": "Terraform transpiler maps top-level fields to Pub/Sub attributes and compiles nested JSON predicates into Eventarc Advanced CEL match expressions.",
+          "resolvedByStrictEnvelope": false
+        },
+        {
+          "id": "EBK-LIM-02",
+          "severity": "medium",
+          "summary": "Exact arbitrary historic AT_SEQUENCE_NUMBER random-access replay on the default Pub/Sub profile.",
+          "detail": "Pub/Sub Seek operates at timestamp or named snapshot granularity rather than per-record integer offset seeks within a shard.",
+          "mitigation": "Select the pluggable 'managed-kafka' profile when applications require exact per-offset random-access cursor seeks.",
+          "resolvedByStrictEnvelope": false
+        }
+      ],
+      "scalingAlerts": [
+        {
+          "id": "EBK-SCALE-01",
+          "severity": "warning",
+          "title": "Ordered PartitionKey Throughput Ceiling (1 MB/s per Distinct PartitionKey)",
+          "gcpLimitOrQuota": "Pub/Sub ordering_key enforces 1 MB/s publish rate per single key (matching Kinesis's 1 MB/s per shard write limit!).",
+          "triggerPattern": "Using a low-cardinality PartitionKey (e.g., 'US' vs 'EU') above 1 MB/s.",
+          "recommendation": "Use high-cardinality PartitionKeys (userId, deviceId, sessionId) so Pub/Sub distributes load across hundreds of internal shards automatically."
+        },
+        {
+          "id": "EBK-SCALE-02",
+          "severity": "info",
+          "title": "KCL DynamoDB Lease Table Co-Migration",
+          "gcpLimitOrQuota": "Java/Python Kinesis Client Library (KCL) coordinates shard leases via DynamoDB API calls.",
+          "triggerPattern": "Deploying KCL consumers on GKE/Cloud Run without migrating their lease coordinator.",
+          "recommendation": "Point KCL's DynamoDB client at the aws-dynamodb sidecar (or migrate stream consumers directly to Eventarc / Pub/Sub Push via aws-lambda-shim)."
+        }
+      ]
+    },
+    {
+      "bridgeId": "aws-sqs-sns",
+      "displayName": "Amazon SQS & Amazon SNS to Google Cloud Pub/Sub & Cloud Tasks Bridge",
+      "manifestVersion": "1.0.0",
+      "tier": "tier-1",
+      "sourceCloud": "aws",
+      "sourceService": "Amazon SQS & Amazon SNS",
+      "canonicalSlugs": [
+        "aws-sqs-sns"
+      ],
+      "ports": [
+        8083
+      ],
+      "specPaths": [
+        "docs/specs/tier-1/03-aws-sqs-sns.md"
+      ],
+      "terraformModules": [
+        "//terraform/modules/aws-sqs-sns"
+      ],
+      "operationCount": 15,
+      "statusCounts": {
+        "supported": 9,
+        "discovery_only": 3,
+        "dev_only": 2,
+        "unsupported": 1
+      },
+      "planeCounts": {
+        "data": 10,
+        "control_read": 3,
+        "control_write": 2
+      },
+      "authModes": {
+        "defaultMode": "FEDERATED_PRINCIPAL",
+        "supportedModes": [
+          "FEDERATED_PRINCIPAL",
+          "VERIFIED_HMAC_MAPPING",
+          "WORKLOAD_PASSTHROUGH"
+        ],
+        "defaultAuditProfile": "mutations_and_denials",
+        "auditSchemaVersion": "bridge.audit.v1",
+        "callerVerificationMechanism": "Verifies STS-issued ephemeral ASIA... SigV4 signatures (FEDERATED_PRINCIPAL) or Secret Manager AKIA... HMAC keys (VERIFIED_HMAC_MAPPING), propagating signed ce-actorsubject message attributes, X-Goog-Request-Reason, and bridge.audit.v1 records."
+      },
+      "wireProtocols": [
+        {
+          "name": "Amazon SQS JSON-RPC 1.0 (SDK Default since 2023)",
+          "sourceCloud": "aws",
+          "transport": "http-json-rpc",
+          "defaultSidecarPort": 8083,
+          "routingMatch": "X-Amz-Target: AmazonSQS.*",
+          "defaultAuthMode": "FEDERATED_PRINCIPAL"
+        },
+        {
+          "name": "Amazon SQS & SNS Legacy Query XML",
+          "sourceCloud": "aws",
+          "transport": "http-query-xml",
+          "defaultSidecarPort": 8083,
+          "routingMatch": "Content-Type: application/x-www-form-urlencoded with Action=* (SQS v2012-11-05 & SNS v2010-03-31)",
+          "defaultAuthMode": "FEDERATED_PRINCIPAL"
+        }
+      ],
+      "envOverrides": [
+        {
+          "variable": "AWS_ENDPOINT_URL_SQS",
+          "sourceCloud": "aws",
+          "sidecarDefaultValue": "http://127.0.0.1:8083",
+          "required": true,
+          "description": "Redirects all SQS producer and long-polling consumer calls to the Go bridge."
+        },
+        {
+          "variable": "AWS_ENDPOINT_URL_SNS",
+          "sourceCloud": "aws",
+          "sidecarDefaultValue": "http://127.0.0.1:8083",
+          "required": true,
+          "description": "Redirects all SNS Publish and topic discovery calls to the Go bridge."
+        },
+        {
+          "variable": "AWS_ENDPOINT_URL_STS",
+          "sourceCloud": "aws",
+          "sidecarDefaultValue": "http://127.0.0.1:8083",
+          "required": false,
+          "description": "Built-in STS Identity Broker minting AEAD-sealed session tokens for SigV4 verification in FEDERATED_PRINCIPAL mode."
+        }
+      ],
+      "gcpTargets": {
+        "defaultDataMode": "BILINGUAL_NATIVE",
+        "strictEnvelopeOptIn": true,
+        "defaultTopology": "localhost_sidecar",
+        "supportedTopologies": [
+          "localhost_sidecar",
+          "vpc_internal_cloud_run"
+        ],
+        "defaultProfile": {
+          "profileId": "cloud-pubsub",
+          "name": "Google Cloud Pub/Sub (Topics, Pull Subscriptions, Ordering Keys & DLQ)",
+          "gcpServices": [
+            "pubsub.googleapis.com"
+          ],
+          "whenToUse": "Default high-throughput asynchronous queues, SNS fan-out topics, subscription filter policies, FIFO ordering keys (.fifo), PurgeQueue Seek (via Terraform custom IAM role granting pubsub.subscriptions.seek), and dead-letter topics.",
+          "leastPrivilegeIamRoles": [
+            "roles/pubsub.publisher",
+            "roles/pubsub.subscriber",
+            "roles/pubsub.viewer"
+          ],
+          "devAutoProvisionIamRoles": [
+            "roles/pubsub.editor"
+          ]
+        },
+        "pluggableProfiles": [
+          {
+            "profileId": "pubsub-plus-cloud-tasks",
+            "name": "Cloud Pub/Sub + Cloud Tasks (Exact Per-Message DelaySeconds Profile)",
+            "gcpServices": [
+              "pubsub.googleapis.com",
+              "cloudtasks.googleapis.com"
+            ],
+            "whenToUse": "Workloads relying on SQS per-message DelaySeconds (1s to 900s) without holding open subscriber visibility leases.",
+            "leastPrivilegeIamRoles": [
+              "roles/pubsub.publisher",
+              "roles/pubsub.subscriber",
+              "roles/cloudtasks.enqueuer",
+              "roles/cloudtasks.viewer"
+            ],
+            "devAutoProvisionIamRoles": [
+              "roles/pubsub.editor",
+              "roles/cloudtasks.admin"
+            ]
+          }
+        ]
+      },
+      "sdkIdentifiers": {
+        "python": {
+          "packageNames": [
+            "boto3",
+            "aioboto3",
+            "kombu",
+            "celery"
+          ],
+          "astImportPatterns": [
+            "boto3",
+            "aioboto3",
+            "kombu.transport.SQS"
+          ],
+          "clientInitSignatures": [
+            "boto3.client('sqs')",
+            "boto3.resource('sqs')",
+            "boto3.client('sns')"
+          ],
+          "stage2WrapperPackage": "gcp-migration-bridges-aws-sqs-sns",
+          "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.pubsub_v1.SubscriberClient"
+        },
+        "typescript": {
+          "packageNames": [
+            "@aws-sdk/client-sqs",
+            "@aws-sdk/client-sns",
+            "sqs-consumer"
+          ],
+          "astImportPatterns": [
+            "@aws-sdk/client-sqs",
+            "@aws-sdk/client-sns",
+            "sqs-consumer"
+          ],
+          "clientInitSignatures": [
+            "new SQSClient(",
+            "new SNSClient(",
+            "Consumer.create("
+          ],
+          "stage2WrapperPackage": "@gcp-migration-bridges/aws-sqs-sns",
+          "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
+        },
+        "java": {
+          "packageNames": [
+            "software.amazon.awssdk:sqs",
+            "software.amazon.awssdk:sns",
+            "io.awspring.cloud:spring-cloud-aws-starter-sqs"
+          ],
+          "astImportPatterns": [
+            "software.amazon.awssdk.services.sqs",
+            "software.amazon.awssdk.services.sns",
+            "io.awspring.cloud.sqs"
+          ],
+          "clientInitSignatures": [
+            "SqsClient.builder()",
+            "SqsAsyncClient.builder()",
+            "SnsClient.builder()"
+          ],
+          "stage2WrapperPackage": "dev.gcpbridges:aws-sqs-sns",
+          "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
+        },
+        "csharp": {
+          "packageNames": [
+            "AWSSDK.SQS",
+            "AWSSDK.SimpleNotificationService"
+          ],
+          "astImportPatterns": [
+            "Amazon.SQS",
+            "Amazon.SimpleNotificationService"
+          ],
+          "clientInitSignatures": [
+            "new AmazonSQSClient(",
+            "new AmazonSimpleNotificationServiceClient("
+          ],
+          "stage2WrapperPackage": "GcpMigrationBridges.Aws.SqsSns",
+          "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
+        },
+        "go": {
+          "packageNames": [
+            "github.com/aws/aws-sdk-go-v2/service/sqs",
+            "github.com/aws/aws-sdk-go-v2/service/sns"
+          ],
+          "astImportPatterns": [
+            "github.com/aws/aws-sdk-go-v2/service/sqs",
+            "github.com/aws/aws-sdk-go-v2/service/sns"
+          ],
+          "clientInitSignatures": [
+            "sqs.NewFromConfig(",
+            "sns.NewFromConfig("
+          ],
+          "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/awssqssns",
+          "nativeEscapeHatchType": "*pubsub.Client"
+        }
+      },
+      "operations": [
+        {
+          "operation": "SendMessage",
+          "subService": "SQS",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Pub/Sub Publish to backing topic (MessageGroupId -> ordering_key for .fifo; MessageAttributes -> Pub/Sub attributes; computes MD5OfMessageBody)."
+        },
+        {
+          "operation": "SendMessageBatch",
+          "subService": "SQS",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Pub/Sub batched Publish (up to 10 entries) returning Successful[] and Failed[] per entry ID."
+        },
+        {
+          "operation": "ReceiveMessage",
+          "subService": "SQS",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Pub/Sub Pull / buffered StreamingPull honoring MaxNumberOfMessages (1-10), WaitTimeSeconds (0-20s), and VisibilityTimeout via ModifyAckDeadline."
+        },
+        {
+          "operation": "DeleteMessage",
+          "subService": "SQS",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Pub/Sub Acknowledge using ReceiptHandle -> ack_id mapping."
+        },
+        {
+          "operation": "DeleteMessageBatch",
+          "subService": "SQS",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Pub/Sub batched Acknowledge."
+        },
+        {
+          "operation": "ChangeMessageVisibility",
+          "subService": "SQS",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Pub/Sub ModifyAckDeadline (VisibilityTimeout=0 immediately NACKs message for instant redelivery!)."
+        },
+        {
+          "operation": "GetQueueUrl",
+          "subService": "SQS",
+          "plane": "control_read",
+          "status": "discovery_only",
+          "gcpMapping": "Verifies Pub/Sub subscription exists and returns deterministic http://127.0.0.1:8083/000000000000/{QueueName}."
+        },
+        {
+          "operation": "GetQueueAttributes",
+          "subService": "SQS",
+          "plane": "control_read",
+          "status": "discovery_only",
+          "gcpMapping": "Reads Pub/Sub subscription config + Cloud Monitoring num_undelivered_messages metric cache for ApproximateNumberOfMessages."
+        },
+        {
+          "operation": "Publish",
+          "subService": "SNS",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Pub/Sub Publish to fan-out topic; subscription FilterPolicy maps directly to Pub/Sub native subscription message filters."
+        },
+        {
+          "operation": "PublishBatch",
+          "subService": "SNS",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Pub/Sub batched Publish."
+        },
+        {
+          "operation": "ListQueues",
+          "subService": "SQS",
+          "plane": "control_read",
+          "status": "discovery_only",
+          "gcpMapping": "Pub/Sub ListSubscriptions filtered by QueueNamePrefix."
+        },
+        {
+          "operation": "CreateQueue",
+          "subService": "SQS",
+          "plane": "control_write",
+          "status": "dev_only",
+          "gcpMapping": "Creates backing Pub/Sub topic + pull subscription when AUTO_PROVISION_DEV=true; owned by Terraform in prod."
+        },
+        {
+          "operation": "PurgeQueue",
+          "subService": "SQS",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Pub/Sub Seek subscription to current timestamp (SeekRequest.time = now) with 60-second PurgeQueueInProgress (HTTP 403) cooldown guard.",
+          "notes": "Requires the Terraform custom IAM role granting pubsub.subscriptions.consume, pubsub.subscriptions.get, and pubsub.subscriptions.seek."
+        },
+        {
+          "operation": "CreateTopic",
+          "subService": "SNS",
+          "plane": "control_write",
+          "status": "dev_only",
+          "gcpMapping": "Idempotent Pub/Sub CreateTopic when AUTO_PROVISION_DEV=true."
+        },
+        {
+          "operation": "PublishSMSOrMobilePush",
+          "subService": "SNS",
+          "plane": "data",
+          "status": "unsupported",
+          "gcpMapping": "Direct PhoneNumber SMS or PlatformApplicationArn APNS/FCM delivery is out of scope; use Firebase Cloud Messaging (FCM) or Twilio/Bird."
+        }
+      ],
+      "knownLimitations": [
+        {
+          "id": "SQS-LIM-01",
+          "severity": "medium",
+          "summary": "Per-message DelaySeconds (1s-900s) is not natively supported on pure Pub/Sub topics without Cloud Tasks.",
+          "detail": "Cloud Pub/Sub delivers published messages immediately to subscribers. On the default 'cloud-pubsub' profile, DelaySeconds > 0 stamps a hold-until attribute enforced by subscriber-side ModifyAckDeadline.",
+          "mitigation": "Enable the pluggable 'pubsub-plus-cloud-tasks' profile when exact broker-side scheduled enqueueing is required at high volume.",
+          "resolvedByStrictEnvelope": false
+        },
+        {
+          "id": "SQS-LIM-02",
+          "severity": "low",
+          "summary": "SNS-to-SQS raw message delivery is the default in BILINGUAL_NATIVE mode.",
+          "detail": "In AWS, SNS-to-SQS wraps payloads in an outer SNS JSON envelope unless RawMessageDelivery=true. In BILINGUAL_NATIVE, Pub/Sub fan-out delivers clean payloads directly.",
+          "mitigation": "Set STRICT_ENVELOPE (or topic flag sns_wrap_envelope=true) if legacy SQS consumers double-parse JSON.parse(JSON.parse(body).Message).",
+          "resolvedByStrictEnvelope": true
+        },
+        {
+          "id": "SQS-LIM-03",
+          "severity": "medium",
+          "summary": "SQS FIFO 5-minute producer MessageDeduplicationId cache is sidecar-scoped unless Firestore dedup is enabled.",
+          "detail": "Pub/Sub provides exactly-once delivery on pull subscriptions (subscriber side) rather than a 5-minute broker-side producer deduplication window.",
+          "mitigation": "Enable Pub/Sub exactly-once delivery on the subscription plus optional Redis/Firestore producer deduplication for strict FIFO parity.",
+          "resolvedByStrictEnvelope": false
+        }
+      ],
+      "scalingAlerts": [
+        {
+          "id": "SQS-SCALE-01",
+          "severity": "critical",
+          "title": "Pub/Sub 600-Second Max Ack Deadline vs SQS 12-Hour VisibilityTimeout",
+          "gcpLimitOrQuota": "Cloud Pub/Sub ModifyAckDeadline accepts a maximum of 600 seconds (10 minutes) per call, whereas SQS VisibilityTimeout allows up to 43,200 seconds (12 hours).",
+          "triggerPattern": "Workers requesting VisibilityTimeout > 600s without calling ChangeMessageVisibility periodically.",
+          "recommendation": "Stage 1 sidecar and Stage 2 SDK automatically run an in-memory lease-renewal heartbeat up to the requested VisibilityTimeout while the consumer pod remains alive; ensure pod graceful shutdown NACKs in-flight leases."
+        },
+        {
+          "id": "SQS-SCALE-02",
+          "severity": "warning",
+          "title": "Pub/Sub Attributes Quota (Max 100 Attributes, 256 B Key, 1024 B Value)",
+          "gcpLimitOrQuota": "Pub/Sub limits message attributes to 1,024 bytes per value, whereas SQS MessageAttributes allow up to 256 KiB total.",
+          "triggerPattern": "Producers stuffing multi-kilobyte JSON blobs inside SQS MessageAttributes instead of MessageBody.",
+          "recommendation": "Keep metadata attributes <1 KiB, or enable STRICT_ENVELOPE to pack oversize MessageAttributes inside the 10 MiB Pub/Sub message body."
+        }
+      ]
+    },
+    {
+      "bridgeId": "azure-cosmos-nosql",
+      "displayName": "Azure Cosmos DB for NoSQL (SQL API) & Azure Table API to Google Cloud Bridge",
+      "manifestVersion": "1.0.0",
+      "tier": "tier-1",
+      "sourceCloud": "azure",
+      "sourceService": "Azure Cosmos DB for NoSQL & Azure Table API",
+      "canonicalSlugs": [
+        "azure-cosmos-nosql"
+      ],
+      "ports": [
+        8082
+      ],
+      "specPaths": [
+        "docs/specs/tier-1/02-azure-cosmos-nosql.md"
+      ],
+      "terraformModules": [
+        "//terraform/modules/azure-cosmos-nosql"
+      ],
+      "operationCount": 22,
+      "statusCounts": {
+        "supported": 15,
+        "discovery_only": 3,
+        "dev_only": 3,
+        "unsupported": 1
+      },
+      "planeCounts": {
+        "data": 16,
+        "control_read": 3,
+        "control_write": 3
+      },
+      "authModes": {
+        "defaultMode": "FEDERATED_PRINCIPAL",
+        "supportedModes": [
+          "FEDERATED_PRINCIPAL",
+          "VERIFIED_HMAC_MAPPING",
+          "WORKLOAD_PASSTHROUGH"
+        ],
+        "defaultAuditProfile": "mutations_and_denials",
+        "auditSchemaVersion": "bridge.audit.v1",
+        "callerVerificationMechanism": "Cryptographically verifies Cosmos DB RBAC Entra ID Bearer JWTs via JWKS and exchanges via GCP Workforce/Workload Identity Federation (or verifies MasterKey HMAC-SHA256 via Secret Manager in VERIFIED_HMAC_MAPPING), stamping principalSubject, X-Goog-Request-Reason, and bridge.audit.v1 records."
+      },
+      "wireProtocols": [
+        {
+          "name": "Cosmos DB SQL REST API (Gateway Mode)",
+          "sourceCloud": "azure",
+          "transport": "http-rest-json",
+          "defaultSidecarPort": 8082,
+          "routingMatch": "Path /dbs/* or / with x-ms-version header (Gateway HTTP/HTTPS mode)",
+          "defaultAuthMode": "FEDERATED_PRINCIPAL"
+        },
+        {
+          "name": "Azure Table Storage / Cosmos Table API OData REST",
+          "sourceCloud": "azure",
+          "transport": "http-rest-json",
+          "defaultSidecarPort": 8082,
+          "routingMatch": "Path /Tables, /{table}(PartitionKey='...',RowKey='...'), or /$batch with x-ms-version: 2019-02-02..2026-10-06+ (dynamic YYYY-MM-DD echo)",
+          "defaultAuthMode": "FEDERATED_PRINCIPAL"
+        }
+      ],
+      "envOverrides": [
+        {
+          "variable": "COSMOS_ENDPOINT",
+          "sourceCloud": "azure",
+          "sidecarDefaultValue": "http://127.0.0.1:8082",
+          "required": true,
+          "description": "AccountEndpoint URL passed to CosmosClient (Gateway mode) with DefaultAzureCredential / OnBehalfOfCredential Entra Bearer tokens in FEDERATED_PRINCIPAL mode."
+        },
+        {
+          "variable": "COSMOS_CONNECTION_STRING",
+          "sourceCloud": "azure",
+          "sidecarDefaultValue": "AccountEndpoint=http://127.0.0.1:8082/;AccountKey=<secret-manager-verified-hmac-key>;",
+          "required": false,
+          "description": "Connection string override for legacy MasterKey apps; AccountKey HMAC-SHA256 signature is verified against Secret Manager in VERIFIED_HMAC_MAPPING mode."
+        },
+        {
+          "variable": "AZURE_STORAGE_TABLE_ENDPOINT",
+          "sourceCloud": "azure",
+          "sidecarDefaultValue": "http://127.0.0.1:8082/bridge",
+          "required": false,
+          "description": "Redirects Azure Table Storage and Cosmos Table API SDK clients (azure-data-tables, @azure/data-tables, Azure.Data.Tables, aztables) with Entra Bearer JWT or verified SharedKey/SAS."
+        }
+      ],
+      "gcpTargets": {
+        "defaultDataMode": "BILINGUAL_NATIVE",
+        "strictEnvelopeOptIn": true,
+        "defaultTopology": "localhost_sidecar",
+        "supportedTopologies": [
+          "localhost_sidecar",
+          "vpc_internal_cloud_run"
+        ],
+        "defaultProfile": {
+          "profileId": "firestore-native",
+          "name": "Cloud Firestore (Document & SQL Subset Transpiler Profile)",
+          "gcpServices": [
+            "firestore.googleapis.com",
+            "eventarc.googleapis.com"
+          ],
+          "whenToUse": "Default serverless JSON document workloads using point reads/writes, partition-scoped SQL queries, optimistic ETag concurrency, and TransactionalBatch.",
+          "leastPrivilegeIamRoles": [
+            "roles/datastore.user"
+          ],
+          "devAutoProvisionIamRoles": [
+            "roles/datastore.indexAdmin",
+            "roles/datastore.owner"
+          ]
+        },
+        "pluggableProfiles": [
+          {
+            "profileId": "cloud-spanner",
+            "name": "Google Cloud Spanner (JSONB + Full SQL Aggregation/Subquery Profile)",
+            "gcpServices": [
+              "spanner.googleapis.com"
+            ],
+            "whenToUse": "Cosmos DB workloads relying heavily on complex cross-partition GROUP BY aggregations, ARRAY_CONTAINS subqueries, JOIN self-unnesting, items up to 2 MiB, or Change Feed at high throughput.",
+            "leastPrivilegeIamRoles": [
+              "roles/spanner.databaseUser"
+            ],
+            "devAutoProvisionIamRoles": [
+              "roles/spanner.databaseAdmin"
+            ]
+          },
+          {
+            "profileId": "cloud-bigtable",
+            "name": "Google Cloud Bigtable (High-Throughput Key-Value & Azure Table API Profile)",
+            "gcpServices": [
+              "bigtable.googleapis.com"
+            ],
+            "whenToUse": "High-throughput Cosmos NoSQL point-lookup or Azure Table API PartitionKey/RowKey range-scan workloads exceeding 50,000 QPS prioritizing sub-5ms tail latency over secondary indexes.",
+            "leastPrivilegeIamRoles": [
+              "roles/bigtable.user"
+            ],
+            "devAutoProvisionIamRoles": [
+              "roles/bigtable.admin"
+            ]
+          }
+        ]
+      },
+      "sdkIdentifiers": {
+        "python": {
+          "packageNames": [
+            "azure-cosmos",
+            "azure-data-tables"
+          ],
+          "astImportPatterns": [
+            "azure.cosmos",
+            "azure.cosmos.aio",
+            "azure.data.tables",
+            "azure.data.tables.aio"
+          ],
+          "clientInitSignatures": [
+            "CosmosClient(",
+            "CosmosClient.from_connection_string(",
+            "TableServiceClient(",
+            "TableClient("
+          ],
+          "stage2WrapperPackage": "gcp-migration-bridges-azure-cosmos-nosql",
+          "nativeEscapeHatchType": "google.cloud.firestore_v1.Client"
+        },
+        "typescript": {
+          "packageNames": [
+            "@azure/cosmos",
+            "@azure/data-tables"
+          ],
+          "astImportPatterns": [
+            "@azure/cosmos",
+            "@azure/data-tables"
+          ],
+          "clientInitSignatures": [
+            "new CosmosClient(",
+            "new TableServiceClient(",
+            "new TableClient("
+          ],
+          "stage2WrapperPackage": "@gcp-migration-bridges/azure-cosmos-nosql",
+          "nativeEscapeHatchType": "@google-cloud/firestore.Firestore"
+        },
+        "java": {
+          "packageNames": [
+            "com.azure:azure-cosmos",
+            "com.azure.spring:spring-cloud-azure-starter-data-cosmos",
+            "com.azure:azure-data-tables"
+          ],
+          "astImportPatterns": [
+            "com.azure.cosmos",
+            "com.azure.spring.data.cosmos",
+            "com.azure.data.tables"
+          ],
+          "clientInitSignatures": [
+            "new CosmosClientBuilder()",
+            "new TableServiceClientBuilder()",
+            "new TableClientBuilder()"
+          ],
+          "stage2WrapperPackage": "dev.gcpbridges:azure-cosmos-nosql",
+          "nativeEscapeHatchType": "com.google.cloud.firestore.Firestore"
+        },
+        "csharp": {
+          "packageNames": [
+            "Microsoft.Azure.Cosmos",
+            "Microsoft.EntityFrameworkCore.Cosmos",
+            "Azure.Data.Tables"
+          ],
+          "astImportPatterns": [
+            "Microsoft.Azure.Cosmos",
+            "Microsoft.Azure.Cosmos.Linq",
+            "Azure.Data.Tables"
+          ],
+          "clientInitSignatures": [
+            "new CosmosClient(",
+            "new TableServiceClient(",
+            "new TableClient("
+          ],
+          "stage2WrapperPackage": "GcpMigrationBridges.Azure.Cosmos",
+          "nativeEscapeHatchType": "Google.Cloud.Firestore.FirestoreDb"
+        },
+        "go": {
+          "packageNames": [
+            "github.com/Azure/azure-sdk-for-go/sdk/data/azcosmos",
+            "github.com/Azure/azure-sdk-for-go/sdk/data/aztables"
+          ],
+          "astImportPatterns": [
+            "github.com/Azure/azure-sdk-for-go/sdk/data/azcosmos",
+            "github.com/Azure/azure-sdk-for-go/sdk/data/aztables"
+          ],
+          "clientInitSignatures": [
+            "azcosmos.NewClientFromConnectionString(",
+            "azcosmos.NewClientWithKey(",
+            "azcosmos.NewClient(",
+            "aztables.NewServiceClient(",
+            "aztables.NewClient("
+          ],
+          "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/azcosmos",
+          "nativeEscapeHatchType": "*firestore.Client"
+        }
+      },
+      "operations": [
+        {
+          "operation": "ReadItem",
+          "subService": "CosmosNoSQL",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Firestore GetDocument verifying x-ms-documentdb-partitionkey and returning synthesized _etag, _ts, and x-ms-request-charge: 1.0."
+        },
+        {
+          "operation": "CreateItem",
+          "subService": "CosmosNoSQL",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Firestore CreateDocument (currentDocument.exists = false precondition -> 409 Conflict if exists)."
+        },
+        {
+          "operation": "UpsertItem",
+          "subService": "CosmosNoSQL",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Firestore UpdateDocument without existence precondition, honoring If-Match ETag concurrency."
+        },
+        {
+          "operation": "ReplaceItem",
+          "subService": "CosmosNoSQL",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Firestore UpdateDocument (currentDocument.exists = true + optional updateTime ETag precondition -> 412 Precondition Failed)."
+        },
+        {
+          "operation": "PatchItem",
+          "subService": "CosmosNoSQL",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Firestore RunTransaction / FieldTransform applying JSON Patch ops (add, set, replace, remove, incr) with optional filterPredicate."
+        },
+        {
+          "operation": "DeleteItem",
+          "subService": "CosmosNoSQL",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Firestore DeleteDocument checking partition key match and If-Match ETag."
+        },
+        {
+          "operation": "QueryItems",
+          "subService": "CosmosNoSQL",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Cosmos SQL AST parser (SELECT, WHERE, IN, ARRAY_CONTAINS, STARTSWITH, ORDER BY, OFFSET/LIMIT, COUNT/SUM/AVG) transpiled to Firestore RunQuery / RunAggregationQuery (or Spanner GSQL)."
+        },
+        {
+          "operation": "TransactionalBatch",
+          "subService": "CosmosNoSQL",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Firestore RunTransaction scoped to single logical partition key (up to 100 operations)."
+        },
+        {
+          "operation": "ReadChangeFeed",
+          "subService": "CosmosNoSQL",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Incremental timestamp/checkpoint feed query or Spanner Change Stream / Firestore Eventarc feed."
+        },
+        {
+          "operation": "GetDatabaseAccount",
+          "subService": "CosmosNoSQL",
+          "plane": "control_read",
+          "status": "discovery_only",
+          "gcpMapping": "Synthesizes Cosmos account topology JSON (writableLocations, readableLocations, consistencyPolicy=Session) required during Cosmos SDK startup handshake."
+        },
+        {
+          "operation": "ReadContainer",
+          "subService": "CosmosNoSQL",
+          "plane": "control_read",
+          "status": "discovery_only",
+          "gcpMapping": "Returns registered partitionKey definition (/tenantId) and indexingPolicy required by SDK query planner."
+        },
+        {
+          "operation": "ReadPartitionKeyRanges",
+          "subService": "CosmosNoSQL",
+          "plane": "control_read",
+          "status": "discovery_only",
+          "gcpMapping": "Returns single virtual full-keyspace PartitionKeyRange (minInclusive='', maxExclusive='FF') routing SDK queries cleanly through Gateway HTTP."
+        },
+        {
+          "operation": "CreateDatabase",
+          "subService": "CosmosNoSQL",
+          "plane": "control_write",
+          "status": "dev_only",
+          "gcpMapping": "Idempotent no-op / metadata registration when AUTO_PROVISION_DEV=true; managed by Terraform in prod."
+        },
+        {
+          "operation": "CreateContainer",
+          "subService": "CosmosNoSQL",
+          "plane": "control_write",
+          "status": "dev_only",
+          "gcpMapping": "Registers partition key path in _bridge_cosmos_containers when AUTO_PROVISION_DEV=true."
+        },
+        {
+          "operation": "ExecuteStoredProcedure",
+          "subService": "CosmosNoSQL",
+          "plane": "data",
+          "status": "unsupported",
+          "gcpMapping": "Server-side JavaScript V8 stored procedures, triggers, and UDFs are unsupported; refactor to client-side TransactionalBatch or Stage 2 RunTransaction."
+        },
+        {
+          "operation": "GetEntity",
+          "subService": "AzureTableAPI",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Firestore GetDocument / Bigtable ReadRow keyed by encoded (PartitionKey, RowKey) returning OData JSON entity with ETag and odata.type annotations."
+        },
+        {
+          "operation": "InsertEntity",
+          "subService": "AzureTableAPI",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Firestore CreateDocument (currentDocument.exists = false -> 409 EntityAlreadyExists) storing PartitionKey, RowKey, Timestamp, and typed OData properties."
+        },
+        {
+          "operation": "UpdateOrMergeEntity",
+          "subService": "AzureTableAPI",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Firestore UpdateDocument (PUT replace or MERGE/PATCH field mask) honoring If-Match ETag optimistic concurrency (412 Precondition Failed)."
+        },
+        {
+          "operation": "DeleteEntity",
+          "subService": "AzureTableAPI",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Firestore DeleteDocument / Bigtable DeleteFromRow honoring If-Match ETag precondition."
+        },
+        {
+          "operation": "QueryEntities",
+          "subService": "AzureTableAPI",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "OData v3 $filter / $select / $top parser compiled to Firestore RunQuery or Bigtable row-key prefix range scans with x-ms-continuation-NextPartitionKey / NextRowKey headers."
+        },
+        {
+          "operation": "SubmitTransactionBatch",
+          "subService": "AzureTableAPI",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Multipart/mixed changeset ($batch) executed atomically inside a single-PartitionKey Firestore RunTransaction (up to 100 entity operations)."
+        },
+        {
+          "operation": "CreateTable",
+          "subService": "AzureTableAPI",
+          "plane": "control_write",
+          "status": "dev_only",
+          "gcpMapping": "Registers table metadata in _bridge_tables when AUTO_PROVISION_DEV=true; provisioned via Terraform in prod."
+        }
+      ],
+      "knownLimitations": [
+        {
+          "id": "COSMOS-LIM-01",
+          "severity": "high",
+          "summary": "Cosmos SDKs MUST use Gateway ConnectionMode (HTTP/HTTPS) rather than Direct TCP (`rntbd://`) mode in Stage 1.",
+          "detail": ".NET and Java Cosmos SDKs default to Direct TCP mode using Microsoft's proprietary binary RNTBD protocol. Stage 1 translates the documented Gateway REST protocol.",
+          "mitigation": "Configure ConnectionMode.Gateway in .NET/Java CosmosClientOptions (Python, JS/TS, and Go SDKs already use Gateway HTTP exclusively!).",
+          "resolvedByStrictEnvelope": false
+        },
+        {
+          "id": "COSMOS-LIM-02",
+          "severity": "medium",
+          "summary": "JavaScript Stored Procedures, Pre/Post Triggers, and User-Defined Functions (UDFs) are not executed.",
+          "detail": "GCP Firestore and Spanner do not embed a server-side JavaScript V8 runtime inside database nodes.",
+          "mitigation": "Replace stored procedures with Cosmos TransactionalBatch (100% supported) or Cloud Run service logic.",
+          "resolvedByStrictEnvelope": false
+        },
+        {
+          "id": "COSMOS-LIM-03",
+          "severity": "low",
+          "summary": "Cosmos system properties (_rid, _self, _attachments) are synthesized dynamically in BILINGUAL_NATIVE mode.",
+          "detail": "Firestore documents remain clean domain JSON without polluting fields with internal Cosmos underscore metadata.",
+          "mitigation": "Enable STRICT_ENVELOPE only if legacy code persists and queries exact _rid hierarchical resource tokens.",
+          "resolvedByStrictEnvelope": true
+        }
+      ],
+      "scalingAlerts": [
+        {
+          "id": "COSMOS-SCALE-01",
+          "severity": "warning",
+          "title": "Maximum Document Size Disparity (2 MiB Cosmos DB vs 1 MiB Cloud Firestore)",
+          "gcpLimitOrQuota": "Cloud Firestore enforces a hard 1 MiB (1,048,576 bytes) document ceiling vs Cosmos DB's 2 MiB limit.",
+          "triggerPattern": "Documents between 1 MiB and 2 MiB fail with 413 RequestEntityTooLarge on the default Firestore profile.",
+          "recommendation": "Select the pluggable 'cloud-spanner' profile (supports up to 10 MiB per JSON column) or offload large blobs to GCS."
+        },
+        {
+          "id": "COSMOS-SCALE-02",
+          "severity": "info",
+          "title": "Elimination of Provisioned RU/s 429 Throttling vs Composite Index Requirements",
+          "gcpLimitOrQuota": "Firestore scales automatically without manual RU/s provisioning, returning x-ms-retry-after-ms only on true resource contention.",
+          "triggerPattern": "Unindexed cross-partition SQL queries scanning >10,000 documents per request.",
+          "recommendation": "Extract Cosmos SQL query patterns via bridge-compass to pre-provision google_firestore_index definitions in Terraform."
+        }
+      ]
+    },
+    {
+      "bridgeId": "azure-eventgrid-eventhubs",
+      "displayName": "Azure Event Grid & Azure Event Hubs to Eventarc, Pub/Sub & Managed Kafka Bridge",
+      "manifestVersion": "1.0.0",
+      "tier": "tier-1",
+      "sourceCloud": "azure",
+      "sourceService": "Azure Event Grid & Azure Event Hubs",
+      "canonicalSlugs": [
+        "azure-eventgrid",
+        "azure-eventhubs"
+      ],
+      "ports": [
+        5673,
+        8086,
+        8088
+      ],
+      "specPaths": [
+        "docs/specs/tier-1/06-azure-eventgrid.md",
+        "docs/specs/tier-1/08-azure-eventhubs.md"
+      ],
+      "terraformModules": [
+        "//terraform/modules/azure-eventgrid",
+        "//terraform/modules/azure-eventhubs"
+      ],
+      "operationCount": 15,
+      "statusCounts": {
+        "supported": 11,
+        "discovery_only": 2,
+        "dev_only": 1,
+        "unsupported": 1
+      },
+      "planeCounts": {
+        "data": 11,
+        "control_read": 2,
+        "control_write": 2
+      },
+      "authModes": {
+        "defaultMode": "FEDERATED_PRINCIPAL",
+        "supportedModes": [
+          "FEDERATED_PRINCIPAL",
+          "VERIFIED_HMAC_MAPPING",
+          "WORKLOAD_PASSTHROUGH"
+        ],
+        "defaultAuditProfile": "mutations_and_denials",
+        "auditSchemaVersion": "bridge.audit.v1",
+        "callerVerificationMechanism": "Verifies Entra ID Bearer JWTs via JWKS + GCP Workforce/Workload Identity Federation in FEDERATED_PRINCIPAL, or aeg-sas-key / SharedAccessSignature HMAC-SHA256 via Secret Manager in VERIFIED_HMAC_MAPPING, stamping ce-actorsubject and bridge.audit.v1 logs."
+      },
+      "wireProtocols": [
+        {
+          "name": "Azure Event Grid HTTP REST (Custom Topics, Domains & Namespaces 2024-06-01 Pull Delivery)",
+          "sourceCloud": "azure",
+          "transport": "http-cloudevents",
+          "defaultSidecarPort": 8086,
+          "routingMatch": "POST /api/events (EventGridSchema/CloudEvents v1.0) and Namespaces 2024-06-01 /topics/{t}:publish, /topics/{t}/eventsubscriptions/{s}:{receive|acknowledge|release|reject|renewLock}",
+          "defaultAuthMode": "FEDERATED_PRINCIPAL"
+        },
+        {
+          "name": "Azure Event Hubs AMQP 1.0 over WebSockets (and optional TCP) & REST",
+          "sourceCloud": "azure",
+          "transport": "amqp-1.0-websockets",
+          "defaultSidecarPort": 8088,
+          "routingMatch": "WebSocket /$servicebus/websocket (Sec-WebSocket-Protocol: AMQPWSB10), optional AMQP 1.0 TCP AMQP_TCP_ADDR=127.0.0.1:5673, or POST /{eventHub}/messages",
+          "defaultAuthMode": "FEDERATED_PRINCIPAL"
+        }
+      ],
+      "envOverrides": [
+        {
+          "variable": "EVENTGRID_TOPIC_ENDPOINT",
+          "sourceCloud": "azure",
+          "sidecarDefaultValue": "http://127.0.0.1:8086/api/events",
+          "required": true,
+          "description": "Redirects EventGridPublisherClient (using DefaultAzureCredential Bearer JWT or Secret Manager-verified AzureKeyCredential)."
+        },
+        {
+          "variable": "AZURE_EVENTGRID_NAMESPACE_ENDPOINT",
+          "sourceCloud": "azure",
+          "sidecarDefaultValue": "http://127.0.0.1:8086",
+          "required": false,
+          "description": "Redirects Azure Event Grid Namespaces 2024-06-01 publisher and pull-delivery consumer clients (:publish, :receive, :acknowledge, :release, :reject, :renewLock)."
+        },
+        {
+          "variable": "EVENTHUB_FULLY_QUALIFIED_NAMESPACE",
+          "sourceCloud": "azure",
+          "sidecarDefaultValue": "127.0.0.1:8088",
+          "required": true,
+          "description": "Used with DefaultAzureCredential (AmqpWebSockets) to send verified Entra Bearer JWTs in FEDERATED_PRINCIPAL mode."
+        },
+        {
+          "variable": "EVENTHUB_CONNECTION_STRING",
+          "sourceCloud": "azure",
+          "sidecarDefaultValue": "Endpoint=sb://127.0.0.1:8088/;SharedAccessKeyName=ProducerPolicy;SharedAccessKey=<secret-manager-hmac-key>;",
+          "required": false,
+          "description": "SAS connection string verified via Secret Manager in VERIFIED_HMAC_MAPPING mode."
+        }
+      ],
+      "gcpTargets": {
+        "defaultDataMode": "BILINGUAL_NATIVE",
+        "strictEnvelopeOptIn": true,
+        "defaultTopology": "localhost_sidecar",
+        "supportedTopologies": [
+          "localhost_sidecar",
+          "vpc_internal_cloud_run"
+        ],
+        "defaultProfile": {
+          "profileId": "eventarc-pubsub",
+          "name": "Eventarc + Google Cloud Pub/Sub",
+          "gcpServices": [
+            "eventarc.googleapis.com",
+            "eventarcpublishing.googleapis.com",
+            "pubsub.googleapis.com"
+          ],
+          "whenToUse": "Default zero-ops CloudEvents routing (Event Grid Custom Topics, Domains & Namespaces Pull Delivery) and multi-subscriber telemetry streaming (Event Hubs Consumer Groups mapped 1:1 to Pub/Sub Subscriptions; replay uses a Terraform custom IAM role granting pubsub.subscriptions.seek).",
+          "leastPrivilegeIamRoles": [
+            "roles/eventarc.publisher",
+            "roles/pubsub.publisher",
+            "roles/pubsub.subscriber",
+            "roles/pubsub.viewer"
+          ],
+          "devAutoProvisionIamRoles": [
+            "roles/eventarc.admin",
+            "roles/pubsub.editor"
+          ]
+        },
+        "pluggableProfiles": [
+          {
+            "profileId": "managed-kafka-direct",
+            "name": "Google Cloud Managed Service for Apache Kafka (Zero-Proxy Kafka Surface Profile)",
+            "gcpServices": [
+              "managedkafka.googleapis.com"
+            ],
+            "whenToUse": "Event Hubs workloads already using the Event Hubs for Apache Kafka surface (port 9093) or requiring explicit numeric partition-offset commits.",
+            "leastPrivilegeIamRoles": [
+              "roles/managedkafka.client"
+            ],
+            "devAutoProvisionIamRoles": [
+              "roles/managedkafka.admin"
+            ]
+          }
+        ]
+      },
+      "sdkIdentifiers": {
+        "python": {
+          "packageNames": [
+            "azure-eventgrid",
+            "azure-eventhub",
+            "azure-eventhub-checkpointstoreblob-aio"
+          ],
+          "astImportPatterns": [
+            "azure.eventgrid",
+            "azure.eventgrid.namespaces",
+            "azure.eventhub",
+            "azure.eventhub.aio"
+          ],
+          "clientInitSignatures": [
+            "EventGridPublisherClient(",
+            "EventGridConsumerClient(",
+            "EventHubProducerClient.from_connection_string(",
+            "EventHubConsumerClient.from_connection_string("
+          ],
+          "stage2WrapperPackage": "gcp-migration-bridges-azure-eventgrid & gcp-migration-bridges-azure-eventhubs",
+          "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.eventarc_publishing_v1.PublisherClient"
+        },
+        "typescript": {
+          "packageNames": [
+            "@azure/eventgrid",
+            "@azure/eventgrid-namespaces",
+            "@azure/event-hubs",
+            "@azure/eventhubs-checkpointstore-blob"
+          ],
+          "astImportPatterns": [
+            "@azure/eventgrid",
+            "@azure/eventgrid-namespaces",
+            "@azure/event-hubs"
+          ],
+          "clientInitSignatures": [
+            "new EventGridPublisherClient(",
+            "new EventGridSenderClient(",
+            "new EventGridReceiverClient(",
+            "new EventHubProducerClient(",
+            "new EventHubConsumerClient("
+          ],
+          "stage2WrapperPackage": "@gcp-migration-bridges/azure-eventgrid & @gcp-migration-bridges/azure-eventhubs",
+          "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
+        },
+        "java": {
+          "packageNames": [
+            "com.azure:azure-messaging-eventgrid",
+            "com.azure:azure-messaging-eventgrid-namespaces",
+            "com.azure:azure-messaging-eventhubs",
+            "com.azure:azure-messaging-eventhubs-checkpointstore-blob"
+          ],
+          "astImportPatterns": [
+            "com.azure.messaging.eventgrid",
+            "com.azure.messaging.eventgrid.namespaces",
+            "com.azure.messaging.eventhubs"
+          ],
+          "clientInitSignatures": [
+            "new EventGridPublisherClientBuilder()",
+            "new EventGridSenderClientBuilder()",
+            "new EventGridReceiverClientBuilder()",
+            "new EventHubClientBuilder()"
+          ],
+          "stage2WrapperPackage": "dev.gcpbridges:azure-eventgrid & dev.gcpbridges:azure-eventhubs",
+          "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
+        },
+        "csharp": {
+          "packageNames": [
+            "Azure.Messaging.EventGrid",
+            "Azure.Messaging.EventGrid.Namespaces",
+            "Azure.Messaging.EventHubs",
+            "Azure.Messaging.EventHubs.Processor"
+          ],
+          "astImportPatterns": [
+            "Azure.Messaging.EventGrid",
+            "Azure.Messaging.EventGrid.Namespaces",
+            "Azure.Messaging.EventHubs",
+            "Azure.Messaging.EventHubs.Producer"
+          ],
+          "clientInitSignatures": [
+            "new EventGridPublisherClient(",
+            "new EventGridSenderClient(",
+            "new EventGridReceiverClient(",
+            "new EventHubProducerClient(",
+            "new EventProcessorClient("
+          ],
+          "stage2WrapperPackage": "GcpMigrationBridges.Azure.EventGrid & GcpMigrationBridges.Azure.EventHubs",
+          "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
+        },
+        "go": {
+          "packageNames": [
+            "github.com/Azure/azure-sdk-for-go/sdk/messaging/azeventgrid",
+            "github.com/Azure/azure-sdk-for-go/sdk/messaging/eventgrid/aznamespaces",
+            "github.com/Azure/azure-sdk-for-go/sdk/messaging/azeventhubs"
+          ],
+          "astImportPatterns": [
+            "github.com/Azure/azure-sdk-for-go/sdk/messaging/azeventgrid",
+            "github.com/Azure/azure-sdk-for-go/sdk/messaging/eventgrid/aznamespaces",
+            "github.com/Azure/azure-sdk-for-go/sdk/messaging/azeventhubs"
+          ],
+          "clientInitSignatures": [
+            "azeventgrid.NewClientWithSharedKeyCredential(",
+            "aznamespaces.NewSenderClient(",
+            "aznamespaces.NewReceiverClient(",
+            "azeventhubs.NewProducerClientFromConnectionString(",
+            "azeventhubs.NewConsumerClientFromConnectionString("
+          ],
+          "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/azeventgrid & github.com/mdhedley/gcp-migration-bridges/sdks/go/azeventhubs",
+          "nativeEscapeHatchType": "*pubsub.Client"
+        }
+      },
+      "operations": [
+        {
+          "operation": "SendEventsCloudEventSchema",
+          "subService": "EventGrid",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Native 1:1 CloudEvents v1.0 pass-through to Eventarc Advanced PublishEvents / Pub/Sub topic."
+        },
+        {
+          "operation": "SendEventsEventGridSchema",
+          "subService": "EventGrid",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Normalizes EventGridEvent (id, eventType -> type, subject, topic -> source, eventTime -> time, data) into CloudEvents v1.0 in BILINGUAL_NATIVE."
+        },
+        {
+          "operation": "PublishNamespaceEvents",
+          "subService": "EventGridNamespaces",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Event Grid Namespaces POST /topics/{topic}:publish forwarding CloudEvents v1.0 batches to Eventarc / Pub/Sub namespace topic."
+        },
+        {
+          "operation": "ReceiveCloudEvents",
+          "subService": "EventGridNamespaces",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Event Grid Namespaces :receive backed by Pub/Sub Pull returning CloudEvents and EgV1 lockTokens bound to ack_id."
+        },
+        {
+          "operation": "AcknowledgeCloudEvents",
+          "subService": "EventGridNamespaces",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Event Grid Namespaces :acknowledge calling Pub/Sub Acknowledge for each EgV1 lockToken and returning succeededLockTokens / failedLockTokens."
+        },
+        {
+          "operation": "ReleaseCloudEvents",
+          "subService": "EventGridNamespaces",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Event Grid Namespaces :release calling Pub/Sub ModifyAckDeadline (0s or releaseDelayInSeconds) to requeue CloudEvents."
+        },
+        {
+          "operation": "RejectCloudEvents",
+          "subService": "EventGridNamespaces",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Event Grid Namespaces :reject publishing rejected CloudEvents to the subscription dead-letter topic and acknowledging the primary subscription."
+        },
+        {
+          "operation": "RenewCloudEventLocks",
+          "subService": "EventGridNamespaces",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Event Grid Namespaces :renewLock calling Pub/Sub ModifyAckDeadline to extend lock expiry for active EgV1 lockTokens."
+        },
+        {
+          "operation": "SendEventBatch",
+          "subService": "EventHubs",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Pub/Sub batched Publish (PartitionKey / PartitionId mapped to ordering_key) or Managed Kafka batch produce."
+        },
+        {
+          "operation": "ReadEvents",
+          "subService": "EventHubs",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Streams messages from consumer-group-specific Pub/Sub subscription ({hub}--cg--{consumerGroup}) or Managed Kafka consumer group."
+        },
+        {
+          "operation": "UpdateCheckpoint",
+          "subService": "EventHubs",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Translates BlobCheckpointStore ownership/offset writes via azure-blob-storage GCS bridge AND commits Pub/Sub Acknowledge!"
+        },
+        {
+          "operation": "GetEventHubProperties",
+          "subService": "EventHubs",
+          "plane": "control_read",
+          "status": "discovery_only",
+          "gcpMapping": "Returns EventHub name, CreatedOn timestamp, and configured PartitionIds (e.g. ['0','1','2','3'])."
+        },
+        {
+          "operation": "GetPartitionProperties",
+          "subService": "EventHubs",
+          "plane": "control_read",
+          "status": "discovery_only",
+          "gcpMapping": "Returns partition sequence watermarks (or real Kafka watermarks on managed-kafka-direct profile)."
+        },
+        {
+          "operation": "CreateEventSubscription",
+          "subService": "EventGrid",
+          "plane": "control_write",
+          "status": "dev_only",
+          "gcpMapping": "Provisioned declaratively as google_eventarc_trigger / google_eventarc_enrollment in Terraform."
+        },
+        {
+          "operation": "EventHubsCaptureAvroParquet",
+          "subService": "EventHubs",
+          "plane": "control_write",
+          "status": "unsupported",
+          "gcpMapping": "Replace Event Hubs Capture DDL with native Pub/Sub Cloud Storage Subscriptions (writes Avro/Text batches directly to GCS with zero compute!)."
+        }
+      ],
+      "knownLimitations": [
+        {
+          "id": "AEG-LIM-01",
+          "severity": "low",
+          "summary": "EventGrid Subscription Webhook ValidationHandshake (`Microsoft.EventGrid.SubscriptionValidationEvent`) is replaced by Google OIDC Invoker auth.",
+          "detail": "Azure Event Grid sends a synchronous validationCode echo handshake when registering webhook URLs, whereas Eventarc authenticates push deliveries cryptographically using IAM OIDC JWTs.",
+          "mitigation": "azure-functions-shim and Eventarc Terraform modules handle OIDC verification automatically without public unauthenticated validation endpoints.",
+          "resolvedByStrictEnvelope": false
+        },
+        {
+          "id": "AEG-LIM-02",
+          "severity": "medium",
+          "summary": "Explicit PartitionId pin (`SendBatchOptions.PartitionId = \"2\"`) vs PartitionKey hashing on Pub/Sub.",
+          "detail": "Pub/Sub routes ordered streams via string ordering_key ('partition-2') rather than fixed physical shard slots unless Managed Kafka is used.",
+          "mitigation": "Bridge maps explicit PartitionId to ordering_key='__part_2' or select 'managed-kafka-direct' for physical partition affinity.",
+          "resolvedByStrictEnvelope": false
+        }
+      ],
+      "scalingAlerts": [
+        {
+          "id": "AEG-SCALE-01",
+          "severity": "warning",
+          "title": "EventProcessorClient BlobCheckpointStore Chatter on GCS",
+          "gcpLimitOrQuota": "Google Cloud Storage enforces a 1 mutation/second rate limit per single identical object name.",
+          "triggerPattern": "EventProcessorClient calling UpdateCheckpointAsync() on every single event (100x/sec) to the same blob path '{container}/ownership/{partitionId}'.",
+          "recommendation": "Checkpoint per batch or every 5 seconds (Azure's own best practice), or use the Stage 2 SDK which maps checkpoints directly to Pub/Sub ACKs with zero GCS writes!"
+        },
+        {
+          "id": "AEG-SCALE-02",
+          "severity": "info",
+          "title": "Dynamic Consumer Group Provisioning",
+          "gcpLimitOrQuota": "In Pub/Sub, each independent Consumer Group requires its own Pub/Sub Subscription resource so message delivery is fanned out independently.",
+          "triggerPattern": "Adding a new ConsumerGroup string in application code without declaring it in Terraform.",
+          "recommendation": "Declare all consumer_groups in //terraform/modules/azure-eventhubs (default ['$Default'] is always created automatically)."
+        }
+      ]
+    },
+    {
+      "bridgeId": "azure-servicebus-queues",
+      "displayName": "Azure Service Bus & Azure Queue Storage to Google Cloud Pub/Sub Bridge",
+      "manifestVersion": "1.0.0",
+      "tier": "tier-1",
+      "sourceCloud": "azure",
+      "sourceService": "Azure Service Bus (Queues & Topics) & Azure Queue Storage",
+      "canonicalSlugs": [
+        "azure-servicebus-queues"
+      ],
+      "ports": [
+        5672,
+        8084
+      ],
+      "specPaths": [
+        "docs/specs/tier-1/04-azure-servicebus-queues.md"
+      ],
+      "terraformModules": [
+        "//terraform/modules/azure-servicebus-queues"
+      ],
+      "operationCount": 14,
+      "statusCounts": {
+        "supported": 11,
+        "discovery_only": 1,
+        "dev_only": 1,
+        "unsupported": 1
+      },
+      "planeCounts": {
+        "data": 12,
+        "control_read": 1,
+        "control_write": 1
+      },
+      "authModes": {
+        "defaultMode": "FEDERATED_PRINCIPAL",
+        "supportedModes": [
+          "FEDERATED_PRINCIPAL",
+          "VERIFIED_HMAC_MAPPING",
+          "WORKLOAD_PASSTHROUGH"
+        ],
+        "defaultAuditProfile": "mutations_and_denials",
+        "auditSchemaVersion": "bridge.audit.v1",
+        "callerVerificationMechanism": "Verifies Entra ID OAuth 2.0 Bearer JWTs (AMQP CBS / HTTP Authorization) via JWKS + GCP Workforce/Workload Identity Federation in FEDERATED_PRINCIPAL, or SharedAccessSignature / SharedKey HMAC-SHA256 via Secret Manager in VERIFIED_HMAC_MAPPING."
+      },
+      "wireProtocols": [
+        {
+          "name": "Azure Service Bus AMQP 1.0 over WebSockets (and optional TCP)",
+          "sourceCloud": "azure",
+          "transport": "amqp-1.0-websockets",
+          "defaultSidecarPort": 8084,
+          "routingMatch": "WebSocket upgrade /$servicebus/websocket (Sec-WebSocket-Protocol: AMQPWSB10) or optional AMQP 1.0 TCP AMQP_TCP_ADDR=127.0.0.1:5672",
+          "defaultAuthMode": "FEDERATED_PRINCIPAL"
+        },
+        {
+          "name": "Azure Service Bus HTTP REST API",
+          "sourceCloud": "azure",
+          "transport": "http-rest-json",
+          "defaultSidecarPort": 8084,
+          "routingMatch": "Path /{entity}/messages* with BrokerProperties header",
+          "defaultAuthMode": "FEDERATED_PRINCIPAL"
+        },
+        {
+          "name": "Azure Queue Storage XML REST API",
+          "sourceCloud": "azure",
+          "transport": "http-rest-xml",
+          "defaultSidecarPort": 8084,
+          "routingMatch": "Path /{account}/{queue}/messages with x-ms-version: 2019-02-02..2026-10-06+ (dynamic YYYY-MM-DD echo)",
+          "defaultAuthMode": "FEDERATED_PRINCIPAL"
+        }
+      ],
+      "envOverrides": [
+        {
+          "variable": "AZURE_SERVICEBUS_FULLY_QUALIFIED_NAMESPACE",
+          "sourceCloud": "azure",
+          "sidecarDefaultValue": "127.0.0.1:8084",
+          "required": true,
+          "description": "Used with DefaultAzureCredential / OnBehalfOfCredential (AmqpWebSockets) to send verified Entra Bearer JWTs in FEDERATED_PRINCIPAL mode."
+        },
+        {
+          "variable": "AZURE_SERVICEBUS_CONNECTION_STRING",
+          "sourceCloud": "azure",
+          "sidecarDefaultValue": "Endpoint=sb://127.0.0.1:8084/;SharedAccessKeyName=AppPolicy;SharedAccessKey=<secret-manager-hmac-key>;",
+          "required": false,
+          "description": "SAS connection string verified via Secret Manager in VERIFIED_HMAC_MAPPING mode (or emulator flag on 127.0.0.1 WORKLOAD_PASSTHROUGH)."
+        },
+        {
+          "variable": "AZURE_STORAGE_QUEUE_ENDPOINT",
+          "sourceCloud": "azure",
+          "sidecarDefaultValue": "http://127.0.0.1:8084/devstoreaccount1",
+          "required": false,
+          "description": "Redirects Azure.Storage.Queues / @azure/storage-queue clients with Entra Bearer JWT or verified SharedKey/SAS."
+        }
+      ],
+      "gcpTargets": {
+        "defaultDataMode": "BILINGUAL_NATIVE",
+        "strictEnvelopeOptIn": true,
+        "defaultTopology": "localhost_sidecar",
+        "supportedTopologies": [
+          "localhost_sidecar",
+          "vpc_internal_cloud_run"
+        ],
+        "defaultProfile": {
+          "profileId": "cloud-pubsub",
+          "name": "Google Cloud Pub/Sub (Ordered Topics, Subscriptions & Dead-Lettering)",
+          "gcpServices": [
+            "pubsub.googleapis.com"
+          ],
+          "whenToUse": "Default enterprise messaging queues, pub/sub topics with SQL-subset correlation filters, PeekLock settlement, and dead-letter subqueues.",
+          "leastPrivilegeIamRoles": [
+            "roles/pubsub.publisher",
+            "roles/pubsub.subscriber",
+            "roles/pubsub.viewer"
+          ],
+          "devAutoProvisionIamRoles": [
+            "roles/pubsub.editor"
+          ]
+        },
+        "pluggableProfiles": [
+          {
+            "profileId": "pubsub-sessions-cloudtasks",
+            "name": "Cloud Pub/Sub + Cloud Tasks + Firestore Session Coordinator",
+            "gcpServices": [
+              "pubsub.googleapis.com",
+              "cloudtasks.googleapis.com",
+              "firestore.googleapis.com"
+            ],
+            "whenToUse": "Workloads using ScheduledEnqueueTimeUtc (cancellable SequenceNumber scheduling), DeferMessage state lookup, or stateful Service Bus Session state blobs.",
+            "leastPrivilegeIamRoles": [
+              "roles/pubsub.publisher",
+              "roles/pubsub.subscriber",
+              "roles/cloudtasks.enqueuer",
+              "roles/cloudtasks.taskDeleter",
+              "roles/datastore.user"
+            ],
+            "devAutoProvisionIamRoles": [
+              "roles/pubsub.editor",
+              "roles/cloudtasks.admin"
+            ]
+          }
+        ]
+      },
+      "sdkIdentifiers": {
+        "python": {
+          "packageNames": [
+            "azure-servicebus",
+            "azure-storage-queue"
+          ],
+          "astImportPatterns": [
+            "azure.servicebus",
+            "azure.servicebus.aio",
+            "azure.storage.queue"
+          ],
+          "clientInitSignatures": [
+            "ServiceBusClient.from_connection_string(",
+            "ServiceBusClient(",
+            "QueueClient.from_connection_string("
+          ],
+          "stage2WrapperPackage": "gcp-migration-bridges-azure-servicebus-queues",
+          "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.pubsub_v1.SubscriberClient"
+        },
+        "typescript": {
+          "packageNames": [
+            "@azure/service-bus",
+            "@azure/storage-queue"
+          ],
+          "astImportPatterns": [
+            "@azure/service-bus",
+            "@azure/storage-queue"
+          ],
+          "clientInitSignatures": [
+            "new ServiceBusClient(",
+            "new QueueServiceClient(",
+            "new QueueClient("
+          ],
+          "stage2WrapperPackage": "@gcp-migration-bridges/azure-servicebus-queues",
+          "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
+        },
+        "java": {
+          "packageNames": [
+            "com.azure:azure-messaging-servicebus",
+            "com.azure:azure-storage-queue",
+            "com.azure.spring:spring-cloud-azure-starter-servicebus"
+          ],
+          "astImportPatterns": [
+            "com.azure.messaging.servicebus",
+            "com.azure.storage.queue"
+          ],
+          "clientInitSignatures": [
+            "new ServiceBusClientBuilder()",
+            "new QueueServiceClientBuilder()"
+          ],
+          "stage2WrapperPackage": "dev.gcpbridges:azure-servicebus-queues",
+          "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
+        },
+        "csharp": {
+          "packageNames": [
+            "Azure.Messaging.ServiceBus",
+            "Azure.Storage.Queues",
+            "MassTransit.Azure.ServiceBus.Core"
+          ],
+          "astImportPatterns": [
+            "Azure.Messaging.ServiceBus",
+            "Azure.Storage.Queues"
+          ],
+          "clientInitSignatures": [
+            "new ServiceBusClient(",
+            "new QueueClient("
+          ],
+          "stage2WrapperPackage": "GcpMigrationBridges.Azure.ServiceBusQueues",
+          "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
+        },
+        "go": {
+          "packageNames": [
+            "github.com/Azure/azure-sdk-for-go/sdk/messaging/azservicebus",
+            "github.com/Azure/azure-sdk-for-go/sdk/storage/azqueue"
+          ],
+          "astImportPatterns": [
+            "github.com/Azure/azure-sdk-for-go/sdk/messaging/azservicebus",
+            "github.com/Azure/azure-sdk-for-go/sdk/storage/azqueue"
+          ],
+          "clientInitSignatures": [
+            "azservicebus.NewClientFromConnectionString(",
+            "azservicebus.NewClient(",
+            "azqueue.NewServiceClient("
+          ],
+          "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/azservicebus",
+          "nativeEscapeHatchType": "*pubsub.Client"
+        }
+      },
+      "operations": [
+        {
+          "operation": "SendMessage",
+          "subService": "ServiceBus",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Pub/Sub Publish mapping SessionId/PartitionKey -> ordering_key, CorrelationId/Subject/ApplicationProperties -> attributes."
+        },
+        {
+          "operation": "SendMessageBatch",
+          "subService": "ServiceBus",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Pub/Sub batched Publish."
+        },
+        {
+          "operation": "ReceiveMessages",
+          "subService": "ServiceBus",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Pub/Sub StreamingPull supporting PeekLock (default) and ReceiveAndDelete (auto-ACK upon receipt)."
+        },
+        {
+          "operation": "CompleteMessage",
+          "subService": "ServiceBus",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Pub/Sub Acknowledge for the message LockToken -> ack_id."
+        },
+        {
+          "operation": "AbandonMessage",
+          "subService": "ServiceBus",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Pub/Sub ModifyAckDeadline(ackDeadlineSeconds=0) triggering immediate redelivery with incremented DeliveryCount."
+        },
+        {
+          "operation": "DeadLetterMessage",
+          "subService": "ServiceBus",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Explicitly publishes message with DeadLetterReason & DeadLetterErrorDescription to {entity}-dlq Pub/Sub topic and ACKs primary subscription."
+        },
+        {
+          "operation": "RenewMessageLock",
+          "subService": "ServiceBus",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Pub/Sub ModifyAckDeadline extending lease by configured LockDuration."
+        },
+        {
+          "operation": "ScheduleMessages",
+          "subService": "ServiceBus",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Enqueues Cloud Task with scheduleTime = ScheduledEnqueueTimeUtc targeting Pub/Sub publish endpoint; returns deterministic int64 SequenceNumber for CancelScheduledMessages."
+        },
+        {
+          "operation": "AcceptNextSession",
+          "subService": "ServiceBus",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Pub/Sub ordered subscription delivery pinned per SessionId ordering_key (+ Firestore session state when GetSessionState/SetSessionState is used)."
+        },
+        {
+          "operation": "EnqueueMessage",
+          "subService": "QueueStorage",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Pub/Sub Publish (auto-unwrapping legacy Base64 queue message encoding in BILINGUAL_NATIVE or preserving in STRICT_ENVELOPE)."
+        },
+        {
+          "operation": "DequeueMessages",
+          "subService": "QueueStorage",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Pub/Sub Pull returning MessageId and PopReceipt mapped to ack_id."
+        },
+        {
+          "operation": "GetQueueRuntimeProperties",
+          "subService": "ServiceBus",
+          "plane": "control_read",
+          "status": "discovery_only",
+          "gcpMapping": "Queries Pub/Sub subscription metadata and Cloud Monitoring backlog metrics."
+        },
+        {
+          "operation": "CreateQueue",
+          "subService": "ServiceBus",
+          "plane": "control_write",
+          "status": "dev_only",
+          "gcpMapping": "Creates Pub/Sub topic, subscription, and DLQ topic when AUTO_PROVISION_DEV=true."
+        },
+        {
+          "operation": "CrossEntityTransaction",
+          "subService": "ServiceBus",
+          "plane": "data",
+          "status": "unsupported",
+          "gcpMapping": "Atomic two-phase commit across incoming Receive queue Ack and multiple outgoing Topic sends is unsupported in Cloud Pub/Sub; use idempotent outbox/consumer deduplication."
+        }
+      ],
+      "knownLimitations": [
+        {
+          "id": "ASB-LIM-01",
+          "severity": "medium",
+          "summary": "Service Bus SQLRuleAction (`SET sys.Label = ...`) subscription mutations are not natively executed inside Pub/Sub filters.",
+          "detail": "Cloud Pub/Sub supports boolean filter expressions (`attributes:priority = \"high\"`) on subscriptions, whereas Service Bus SqlRuleAction can mutate message properties during fan-out.",
+          "mitigation": "Boolean SQL filter predicates transpile 1:1 to Pub/Sub filter syntax in Terraform; property-mutating SqlRuleActions require Stage 2 consumer enrichment.",
+          "resolvedByStrictEnvelope": false
+        },
+        {
+          "id": "ASB-LIM-02",
+          "severity": "medium",
+          "summary": "Atomic Cross-Entity Transactions (`EnableCrossEntityTransactions`) are not supported.",
+          "detail": "Pub/Sub does not coordinate distributed ACID transactions spanning an inbound subscription ACK and outbound topic publishes.",
+          "mitigation": "Ensure downstream consumers process messages idempotently using MessageId deduplication.",
+          "resolvedByStrictEnvelope": false
+        }
+      ],
+      "scalingAlerts": [
+        {
+          "id": "ASB-SCALE-01",
+          "severity": "warning",
+          "title": "Ordered Delivery Throughput Per SessionId (1 MB/s per Ordering Key)",
+          "gcpLimitOrQuota": "Cloud Pub/Sub enforces a 1 MB/s publish throughput limit per distinct ordering_key (100x+ across distinct keys).",
+          "triggerPattern": "Funneling all Service Bus messages into a single static SessionId ('global-session') at >1,000 messages/second.",
+          "recommendation": "Shard SessionId by natural business entity (orderId, customerId, deviceId) to scale horizontally across thousands of ordering keys."
+        },
+        {
+          "id": "ASB-SCALE-02",
+          "severity": "info",
+          "title": "Payload Headroom Upgrade (64 KiB Queue Storage / 256 KiB Service Bus Standard -> 10 MiB Pub/Sub)",
+          "gcpLimitOrQuota": "Cloud Pub/Sub supports up to 10 MiB per message natively.",
+          "triggerPattern": "Workloads previously forced to chunk or claim-check 500 KiB messages on Service Bus Standard.",
+          "recommendation": "Payloads up to 10 MiB flow natively without chunking."
+        }
+      ]
+    },
+    {
+      "bridgeId": "genai-bedrock-aoai",
+      "displayName": "AWS Bedrock Runtime & Azure OpenAI to Vertex AI & Model Armor Bridge",
+      "manifestVersion": "1.0.0",
+      "tier": "tier-2",
+      "sourceCloud": "multi-cloud",
+      "sourceService": "AWS Bedrock Runtime & Azure OpenAI Service",
+      "canonicalSlugs": [
+        "genai-bedrock-aoai"
+      ],
+      "ports": [
+        8092
+      ],
+      "specPaths": [
+        "docs/specs/tier-2/01-genai-bedrock-aoai.md",
+        "docs/specs/tier-2/roadmap-genai-workflows-identity.md"
+      ],
+      "terraformModules": [
+        "//terraform/modules/genai-bedrock-aoai"
+      ],
+      "operationCount": 9,
+      "statusCounts": {
+        "supported": 8,
+        "discovery_only": 0,
+        "dev_only": 0,
+        "unsupported": 1
+      },
+      "planeCounts": {
+        "data": 8,
+        "control_read": 0,
+        "control_write": 1
+      },
+      "authModes": {
+        "defaultMode": "FEDERATED_PRINCIPAL",
+        "supportedModes": [
+          "FEDERATED_PRINCIPAL",
+          "VERIFIED_HMAC_MAPPING",
+          "WORKLOAD_PASSTHROUGH"
+        ],
+        "defaultAuditProfile": "mutations_and_denials",
+        "auditSchemaVersion": "bridge.audit.v1",
+        "callerVerificationMechanism": "Verifies Azure OpenAI / OIDC Bearer JWTs via cached JWKS + GCP Workforce/Workload Identity Federation (sts.googleapis.com) and AWS Bedrock Runtime SigV4 signatures via built-in STS Identity Broker (ASIA... + KMS AEAD SessionToken), recording verified principalSubject, X-Goog-Request-Reason, and locked bridge.audit.v1 per-user/tenant token & Model Armor audit logs."
+      },
+      "wireProtocols": [
+        {
+          "name": "AWS Bedrock Runtime REST JSON & Binary EventStream (+ STS Broker)",
+          "sourceCloud": "aws",
+          "transport": "http-rest-json",
+          "defaultSidecarPort": 8092,
+          "routingMatch": "POST /model/{modelId}/converse, /converse-stream (application/vnd.amazon.eventstream), /invoke, /invoke-with-response-stream (+ STS Action=AssumeRole*)",
+          "defaultAuthMode": "FEDERATED_PRINCIPAL"
+        },
+        {
+          "name": "Azure OpenAI Service REST JSON & Server-Sent Events (SSE)",
+          "sourceCloud": "azure",
+          "transport": "http-rest-json",
+          "defaultSidecarPort": 8092,
+          "routingMatch": "POST /openai/deployments/{deployment}/chat/completions, /responses, /embeddings (?api-version=*)",
+          "defaultAuthMode": "FEDERATED_PRINCIPAL"
+        }
+      ],
+      "envOverrides": [
+        {
+          "variable": "AWS_ENDPOINT_URL_BEDROCK_RUNTIME",
+          "sourceCloud": "aws",
+          "sidecarDefaultValue": "http://127.0.0.1:8092",
+          "required": true,
+          "description": "Official AWS SDK service-scoped endpoint override redirecting bedrock-runtime Converse, ConverseStream, and InvokeModel* calls to the Stage 1 Go bridge."
+        },
+        {
+          "variable": "AWS_ENDPOINT_URL_STS",
+          "sourceCloud": "aws",
+          "sidecarDefaultValue": "http://127.0.0.1:8092",
+          "required": false,
+          "description": "Points AssumeRoleWithWebIdentity / AssumeRole at the built-in bridge STS broker to mint SigV4-verified sessions in FEDERATED_PRINCIPAL mode."
+        },
+        {
+          "variable": "AZURE_OPENAI_ENDPOINT",
+          "sourceCloud": "azure",
+          "sidecarDefaultValue": "http://127.0.0.1:8092",
+          "required": false,
+          "description": "Redirects AzureOpenAI and Azure.AI.OpenAI client SDKs (Chat Completions, Responses API, Embeddings) to the Stage 1 Go bridge."
+        }
+      ],
+      "gcpTargets": {
+        "defaultDataMode": "BILINGUAL_NATIVE",
+        "strictEnvelopeOptIn": true,
+        "defaultTopology": "localhost_sidecar",
+        "supportedTopologies": [
+          "localhost_sidecar",
+          "vpc_internal_cloud_run"
+        ],
+        "defaultProfile": {
+          "profileId": "vertex-gemini-and-model-armor",
+          "name": "Vertex AI (Gemini 2.5 + OpenAI-Compatible Endpoint + Embeddings) & Google Cloud Model Armor",
+          "gcpServices": [
+            "aiplatform.googleapis.com",
+            "modelarmor.googleapis.com"
+          ],
+          "whenToUse": "Default production profile consolidating AWS Bedrock and Azure OpenAI chat, tool-calling, structured outputs, and embeddings onto Vertex AI Gemini 2.5+ with Model Armor prompt-injection and safety guardrails.",
+          "leastPrivilegeIamRoles": [
+            "roles/aiplatform.user",
+            "roles/modelarmor.user"
+          ],
+          "devAutoProvisionIamRoles": [
+            "roles/aiplatform.admin",
+            "roles/modelarmor.admin"
+          ]
+        },
+        "pluggableProfiles": [
+          {
+            "profileId": "vertex-model-garden-same-weights",
+            "name": "Vertex AI Model Garden Partner Endpoints (Anthropic Claude, Meta Llama, Mistral)",
+            "gcpServices": [
+              "aiplatform.googleapis.com",
+              "modelarmor.googleapis.com"
+            ],
+            "whenToUse": "Zero-prompt-drift migrations preserving exact Anthropic Claude or open-weights model behavior via Vertex AI Model Garden rawPredict / streamRawPredict.",
+            "leastPrivilegeIamRoles": [
+              "roles/aiplatform.user",
+              "roles/modelarmor.user"
+            ],
+            "devAutoProvisionIamRoles": [
+              "roles/aiplatform.admin"
+            ]
+          }
+        ]
+      },
+      "sdkIdentifiers": {
+        "python": {
+          "packageNames": [
+            "boto3",
+            "openai",
+            "langchain-aws",
+            "langchain-openai"
+          ],
+          "astImportPatterns": [
+            "boto3.client(\"bedrock-runtime\")",
+            "boto3.client('bedrock-runtime')",
+            "from openai import AzureOpenAI",
+            "from openai import AsyncAzureOpenAI"
+          ],
+          "clientInitSignatures": [
+            "client(\"bedrock-runtime\"",
+            "AzureOpenAI(",
+            "AsyncAzureOpenAI("
+          ],
+          "stage2WrapperPackage": "gcp-migration-bridges-genai-bedrock-aoai",
+          "nativeEscapeHatchType": "google.genai.Client"
+        },
+        "typescript": {
+          "packageNames": [
+            "@aws-sdk/client-bedrock-runtime",
+            "openai",
+            "@azure/openai"
+          ],
+          "astImportPatterns": [
+            "@aws-sdk/client-bedrock-runtime",
+            "AzureOpenAI"
+          ],
+          "clientInitSignatures": [
+            "new BedrockRuntimeClient(",
+            "new AzureOpenAI(",
+            "new OpenAIClient("
+          ],
+          "stage2WrapperPackage": "@gcp-migration-bridges/genai-bedrock-aoai",
+          "nativeEscapeHatchType": "GoogleGenAI (@google/genai)"
+        },
+        "java": {
+          "packageNames": [
+            "software.amazon.awssdk:bedrockruntime",
+            "com.azure:azure-ai-openai"
+          ],
+          "astImportPatterns": [
+            "software.amazon.awssdk.services.bedrockruntime",
+            "com.azure.ai.openai"
+          ],
+          "clientInitSignatures": [
+            "BedrockRuntimeClient.builder(",
+            "BedrockRuntimeAsyncClient.builder(",
+            "new OpenAIClientBuilder("
+          ],
+          "stage2WrapperPackage": "dev.gcpbridges:genai-bedrock-aoai",
+          "nativeEscapeHatchType": "com.google.genai.Client"
+        },
+        "csharp": {
+          "packageNames": [
+            "AWSSDK.BedrockRuntime",
+            "Azure.AI.OpenAI"
+          ],
+          "astImportPatterns": [
+            "Amazon.BedrockRuntime",
+            "Azure.AI.OpenAI"
+          ],
+          "clientInitSignatures": [
+            "new AmazonBedrockRuntimeClient(",
+            "new AzureOpenAIClient("
+          ],
+          "stage2WrapperPackage": "GcpMigrationBridges.Genai.Bedrock.Aoai",
+          "nativeEscapeHatchType": "Google.GenAI.Client"
+        },
+        "go": {
+          "packageNames": [
+            "github.com/aws/aws-sdk-go-v2/service/bedrockruntime",
+            "github.com/openai/openai-go",
+            "github.com/Azure/azure-sdk-for-go/sdk/ai/azopenai"
+          ],
+          "astImportPatterns": [
+            "github.com/aws/aws-sdk-go-v2/service/bedrockruntime",
+            "github.com/Azure/azure-sdk-for-go/sdk/ai/azopenai"
+          ],
+          "clientInitSignatures": [
+            "bedrockruntime.NewFromConfig(",
+            "azopenai.NewClient("
+          ],
+          "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/genaibedrockaoai",
+          "nativeEscapeHatchType": "*genai.Client (google.golang.org/genai)"
+        }
+      },
+      "operations": [
+        {
+          "operation": "Converse",
+          "subService": "BedrockRuntime",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Vertex AI :generateContent (+ Model Armor :sanitizeUserPrompt)",
+          "notes": "Maps messages, system prompts, toolConfig JSON Schemas, token usage, and guardrail_intervened stopReason."
+        },
+        {
+          "operation": "ConverseStream",
+          "subService": "BedrockRuntime",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Vertex AI :streamGenerateContent -> AWS binary application/vnd.amazon.eventstream",
+          "notes": "Frames streaming text, reasoning, and toolUse deltas with IEEE CRC32 prelude and message checksums."
+        },
+        {
+          "operation": "InvokeModel",
+          "subService": "BedrockRuntime",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Vertex Model Garden :rawPredict (Anthropic Claude) or :generateContent / :predict",
+          "notes": "Rewrites anthropic_version to vertex-2023-10-16 for same-weights Claude parity or translates via MODEL_ROUTING_MAP."
+        },
+        {
+          "operation": "InvokeModelWithResponseStream",
+          "subService": "BedrockRuntime",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Vertex Model Garden :streamRawPredict / :streamGenerateContent -> binary EventStream",
+          "notes": "Encodes base64 chunk.bytes payloads inside RFC-compliant EventStream frames."
+        },
+        {
+          "operation": "ApplyGuardrail",
+          "subService": "BedrockRuntime",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Google Cloud Model Armor v1 :sanitizeUserPrompt / :sanitizeModelResponse",
+          "notes": "Evaluates prompt injection, jailbreak, RAI harm categories, and SDP PII templates standalone or inline."
+        },
+        {
+          "operation": "ChatCompletionsCreate",
+          "subService": "AzureOpenAI",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Vertex AI OpenAI-Compatible chat/completions or :generateContent / :streamGenerateContent",
+          "notes": "Supports JSON mode, strict structured outputs, parallel tool_calls, stream=true SSE [DONE], and 400 content_filter Model Armor blocks."
+        },
+        {
+          "operation": "ResponsesCreate",
+          "subService": "AzureOpenAI",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Vertex AI :generateContent / :streamGenerateContent",
+          "notes": "Translates OpenAI Responses API input[], instructions, tools, and json_schema text formats."
+        },
+        {
+          "operation": "EmbeddingsCreate",
+          "subService": "AzureOpenAI",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Vertex AI :predict (gemini-embedding-001 / text-embedding-005)",
+          "notes": "Passes dimensions -> outputDimensionality (e.g., 1536, 3072, 768) to preserve vector table column widths."
+        },
+        {
+          "operation": "CreateModelCustomizationJob",
+          "subService": "BedrockControlPlane",
+          "plane": "control_write",
+          "status": "unsupported",
+          "gcpMapping": "Vertex AI Supervised Tuning Jobs (Stage 3 / Terraform)",
+          "notes": "Offline model fine-tuning jobs are control-plane workflows outside runtime inference bridge scope."
+        }
+      ],
+      "knownLimitations": [
+        {
+          "id": "LIM-T201-01",
+          "severity": "high",
+          "summary": "Cross-family embedding vector spaces are not cosine-compatible despite matching dimensions",
+          "detail": "Generating 1536-dimensional embeddings via Vertex gemini-embedding-001 matches the schema width of OpenAI text-embedding-3-small / ada-002 or Titan Embeddings, but vectors from different model families cannot be mixed in similarity search.",
+          "mitigation": "Run a one-time offline Vertex AI Batch Prediction re-embedding job over stored corpus vectors before switching live query-time embeddings.",
+          "resolvedByStrictEnvelope": false
+        },
+        {
+          "id": "LIM-T201-02",
+          "severity": "low",
+          "summary": "Stateful server-side Assistants / Threads API is superseded by Responses API",
+          "detail": "Legacy Azure OpenAI Assistants v2 server-stored threads/runs have no 1:1 stateful storage equivalent inside stateless Vertex generateContent endpoints.",
+          "mitigation": "Use Chat Completions, the Responses API, or Vertex AI Agent Engine in Stage 3.",
+          "resolvedByStrictEnvelope": false
+        }
+      ],
+      "scalingAlerts": [
+        {
+          "id": "SCALE-T201-01",
+          "severity": "warning",
+          "title": "Vertex AI Dynamic Shared Quota (DSQ) & Partner Model TPM Bursting",
+          "gcpLimitOrQuota": "Regional TPM / DSQ fair-share capacity on aiplatform.googleapis.com (429 RESOURCE_EXHAUSTED)",
+          "triggerPattern": "High-concurrency LLM streaming or batch RAG ingestion against a single region without fallback or Provisioned Throughput.",
+          "recommendation": "Configure VERTEX_FALLBACK_LOCATIONS (e.g., us-east5, global) on the bridge for automatic 429 regional failover, or purchase Vertex Provisioned Throughput for deterministic latency SLAs."
+        }
+      ]
+    },
+    {
+      "bridgeId": "identity-cognito-entra",
+      "displayName": "AWS Cognito User Pools & Microsoft Entra External ID / B2C to GCP Identity Platform Bridge",
+      "manifestVersion": "1.0.0",
+      "tier": "tier-2",
+      "sourceCloud": "multi-cloud",
+      "sourceService": "AWS Cognito User Pools & Microsoft Entra External ID / Azure AD B2C",
+      "canonicalSlugs": [
+        "identity-cognito-entra"
+      ],
+      "ports": [
+        8094
+      ],
+      "specPaths": [
+        "docs/specs/tier-2/03-identity-cognito-entra.md",
+        "docs/specs/tier-2/roadmap-genai-workflows-identity.md"
+      ],
+      "terraformModules": [
+        "//terraform/modules/identity-cognito-entra"
+      ],
+      "operationCount": 11,
+      "statusCounts": {
+        "supported": 10,
+        "discovery_only": 0,
+        "dev_only": 1,
+        "unsupported": 0
+      },
+      "planeCounts": {
+        "data": 10,
+        "control_read": 0,
+        "control_write": 1
+      },
+      "authModes": {
+        "defaultMode": "FEDERATED_PRINCIPAL",
+        "supportedModes": [
+          "FEDERATED_PRINCIPAL",
+          "VERIFIED_HMAC_MAPPING",
+          "WORKLOAD_PASSTHROUGH"
+        ],
+        "defaultAuditProfile": "compliance_strict",
+        "auditSchemaVersion": "bridge.audit.v1",
+        "callerVerificationMechanism": "Verifies AWS Cognito Admin* SigV4 calls via built-in STS Identity Broker (ASIA... + KMS AEAD SessionToken) and user/resource-server OAuth2/OIDC Bearer JWTs via RS256 JWKS signature verification, stamping verified principalSubject and locked bridge.audit.v1 records on all authentication, token, and user-administration actions."
+      },
+      "wireProtocols": [
+        {
+          "name": "AWS Cognito Identity Provider JSON-RPC 1.1 (+ STS Broker)",
+          "sourceCloud": "aws",
+          "transport": "http-json-rpc",
+          "defaultSidecarPort": 8094,
+          "routingMatch": "X-Amz-Target: AWSCognitoIdentityProviderService.* (application/x-amz-json-1.1, plus STS Action=AssumeRole*)",
+          "defaultAuthMode": "FEDERATED_PRINCIPAL"
+        },
+        {
+          "name": "OIDC Discovery, JWKS, OAuth 2.0 & Identity Platform Blocking Webhook",
+          "sourceCloud": "azure",
+          "transport": "http-rest-json",
+          "defaultSidecarPort": 8094,
+          "routingMatch": "GET /.well-known/openid-configuration, /{poolId}/.well-known/openid-configuration, /{tenant}/{policy}/v2.0/.well-known/openid-configuration, /jwks.json, /oauth2/*, and POST /_blocking/*",
+          "defaultAuthMode": "FEDERATED_PRINCIPAL"
+        }
+      ],
+      "envOverrides": [
+        {
+          "variable": "AWS_ENDPOINT_URL_COGNITO_IDP",
+          "sourceCloud": "aws",
+          "sidecarDefaultValue": "http://127.0.0.1:8094",
+          "required": true,
+          "description": "Official AWS SDK service-scoped endpoint override redirecting cognito-idp user and admin calls to the Stage 1 Go bridge."
+        },
+        {
+          "variable": "AWS_ENDPOINT_URL_STS",
+          "sourceCloud": "aws",
+          "sidecarDefaultValue": "http://127.0.0.1:8094",
+          "required": false,
+          "description": "Points AssumeRoleWithWebIdentity / AssumeRole at the built-in bridge STS broker for SigV4 caller verification on Admin* Cognito operations."
+        },
+        {
+          "variable": "ENTRA_AUTHORITY_ENDPOINT",
+          "sourceCloud": "azure",
+          "sidecarDefaultValue": "http://127.0.0.1:8094",
+          "required": false,
+          "description": "Redirects MSAL, ASP.NET Core, and Spring Security OIDC discovery and OAuth2 token/userInfo endpoints during Stage 1 cutover."
+        }
+      ],
+      "gcpTargets": {
+        "defaultDataMode": "BILINGUAL_NATIVE",
+        "strictEnvelopeOptIn": true,
+        "defaultTopology": "localhost_sidecar",
+        "supportedTopologies": [
+          "localhost_sidecar",
+          "vpc_internal_cloud_run"
+        ],
+        "defaultProfile": {
+          "profileId": "identity-platform-multi-tenant",
+          "name": "Google Cloud Identity Platform (Multi-Tenant CIAM + Cloud Run Blocking Functions)",
+          "gcpServices": [
+            "identitytoolkit.googleapis.com",
+            "run.googleapis.com"
+          ],
+          "whenToUse": "Default enterprise CIAM target preserving sub/oid 1:1, federating SAML/OIDC IdPs, and injecting Cognito/Entra custom claims via beforeSignIn Blocking Functions.",
+          "leastPrivilegeIamRoles": [
+            "roles/identityplatform.viewer"
+          ],
+          "devAutoProvisionIamRoles": [
+            "roles/identityplatform.admin"
+          ]
+        },
+        "pluggableProfiles": [
+          {
+            "profileId": "identity-platform-firestore-claims-overflow",
+            "name": "Identity Platform + Cloud Firestore >1,000B Claims Overflow & Group Reverse-Index",
+            "gcpServices": [
+              "identitytoolkit.googleapis.com",
+              "firestore.googleapis.com",
+              "run.googleapis.com"
+            ],
+            "whenToUse": "Enterprise B2B/SaaS tenants where users belong to >20 groups/roles exceeding Identity Platform's 1,000-byte JWT customClaims ceiling or requiring fast ListUsersInGroup queries.",
+            "leastPrivilegeIamRoles": [
+              "roles/identityplatform.viewer",
+              "roles/datastore.user"
+            ],
+            "devAutoProvisionIamRoles": [
+              "roles/identityplatform.admin",
+              "roles/datastore.indexAdmin"
+            ]
+          }
+        ]
+      },
+      "sdkIdentifiers": {
+        "python": {
+          "packageNames": [
+            "boto3",
+            "msal"
+          ],
+          "astImportPatterns": [
+            "boto3.client(\"cognito-idp\")",
+            "boto3.client('cognito-idp')",
+            "import msal"
+          ],
+          "clientInitSignatures": [
+            "client(\"cognito-idp\"",
+            "ConfidentialClientApplication("
+          ],
+          "stage2WrapperPackage": "gcp-migration-bridges-identity-cognito-entra",
+          "nativeEscapeHatchType": "firebase_admin.auth.Client"
+        },
+        "typescript": {
+          "packageNames": [
+            "@aws-sdk/client-cognito-identity-provider",
+            "@azure/msal-node"
+          ],
+          "astImportPatterns": [
+            "@aws-sdk/client-cognito-identity-provider",
+            "@azure/msal-node"
+          ],
+          "clientInitSignatures": [
+            "new CognitoIdentityProviderClient(",
+            "new ConfidentialClientApplication("
+          ],
+          "stage2WrapperPackage": "@gcp-migration-bridges/identity-cognito-entra",
+          "nativeEscapeHatchType": "Auth (firebase-admin/auth)"
+        },
+        "java": {
+          "packageNames": [
+            "software.amazon.awssdk:cognitoidentityprovider",
+            "com.microsoft.azure:msal4j"
+          ],
+          "astImportPatterns": [
+            "software.amazon.awssdk.services.cognitoidentityprovider",
+            "com.microsoft.aad.msal4j"
+          ],
+          "clientInitSignatures": [
+            "CognitoIdentityProviderClient.builder(",
+            "ConfidentialClientApplication.builder("
+          ],
+          "stage2WrapperPackage": "dev.gcpbridges:identity-cognito-entra",
+          "nativeEscapeHatchType": "com.google.firebase.auth.FirebaseAuth"
+        },
+        "csharp": {
+          "packageNames": [
+            "AWSSDK.CognitoIdentityProvider",
+            "Microsoft.Identity.Web"
+          ],
+          "astImportPatterns": [
+            "Amazon.CognitoIdentityProvider",
+            "Microsoft.Identity.Web"
+          ],
+          "clientInitSignatures": [
+            "new AmazonCognitoIdentityProviderClient(",
+            "AddMicrosoftIdentityWebApi("
+          ],
+          "stage2WrapperPackage": "GcpMigrationBridges.Identity.Cognito.Entra",
+          "nativeEscapeHatchType": "FirebaseAdmin.Auth.FirebaseAuth"
+        },
+        "go": {
+          "packageNames": [
+            "github.com/aws/aws-sdk-go-v2/service/cognitoidentityprovider",
+            "github.com/AzureAD/microsoft-authentication-library-for-go"
+          ],
+          "astImportPatterns": [
+            "github.com/aws/aws-sdk-go-v2/service/cognitoidentityprovider",
+            "github.com/AzureAD/microsoft-authentication-library-for-go/apps/confidential"
+          ],
+          "clientInitSignatures": [
+            "cognitoidentityprovider.NewFromConfig(",
+            "confidential.New("
+          ],
+          "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/identitycognitoentra",
+          "nativeEscapeHatchType": "*auth.Client (firebase.google.com/go/v4/auth)"
+        }
+      },
+      "operations": [
+        {
+          "operation": "InitiateAuth",
+          "subService": "CognitoUserPools",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Identity Platform accounts:signInWithPassword / securetoken v1 refresh",
+          "notes": "Returns IdToken, AccessToken, and RefreshToken; maps invalid credentials to 400 NotAuthorizedException."
+        },
+        {
+          "operation": "RespondToAuthChallenge",
+          "subService": "CognitoUserPools",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Identity Platform accounts/mfaSignIn:finalize & accounts:update",
+          "notes": "Supports NEW_PASSWORD_REQUIRED, SOFTWARE_TOKEN_MFA (TOTP), and SMS_MFA."
+        },
+        {
+          "operation": "SignUp",
+          "subService": "CognitoUserPools",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Identity Platform accounts:signUp + accounts:sendOobCode"
+        },
+        {
+          "operation": "ForgotPassword",
+          "subService": "CognitoUserPools",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Identity Platform accounts:sendOobCode (PASSWORD_RESET) + accounts:resetPassword"
+        },
+        {
+          "operation": "GetUser",
+          "subService": "CognitoUserPools",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "RS256 AccessToken verification + Identity Platform accounts:lookup",
+          "notes": "Cryptographically verifies AccessToken and validSince revocation; rejects forged tokens with 400 NotAuthorizedException."
+        },
+        {
+          "operation": "GlobalSignOut",
+          "subService": "CognitoUserPools",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Identity Platform projects.accounts:revokeRefreshTokens"
+        },
+        {
+          "operation": "AdminGetUser",
+          "subService": "CognitoUserPools",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Identity Platform accounts:lookup (IAM authenticated)"
+        },
+        {
+          "operation": "AdminCreateUser",
+          "subService": "CognitoUserPools",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Identity Platform projects.accounts:batchCreate / accounts:update"
+        },
+        {
+          "operation": "AdminAddUserToGroup",
+          "subService": "CognitoUserPools",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Identity Platform customAttributes update + Firestore group index"
+        },
+        {
+          "operation": "OidcDiscoveryAndUserInfo",
+          "subService": "CognitoAndEntraOIDC",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "OIDC /.well-known/openid-configuration, /jwks.json, /oauth2/token, /oauth2/userInfo & /_blocking/beforeSignIn",
+          "notes": "Serves Cognito and Entra B2C v2.0 discovery metadata, rejects forged Bearer tokens on /oauth2/userInfo with 401, and enforces <=1,000B claims_overflow."
+        },
+        {
+          "operation": "CreateUserPool",
+          "subService": "CognitoUserPools",
+          "plane": "control_write",
+          "status": "dev_only",
+          "gcpMapping": "Provisioned via //terraform/modules/identity-cognito-entra (google_identity_platform_tenant)"
+        }
+      ],
+      "knownLimitations": [
+        {
+          "id": "LIM-T203-01",
+          "severity": "medium",
+          "summary": "Cognito USER_SRP_AUTH zero-knowledge verifier cannot validate directly against Identity Platform SCRYPT hashes",
+          "detail": "AWS Cognito SRP computes verifier math salted by UserPoolName+Username, whereas Google Cloud Identity Platform stores salted SCRYPT/BCRYPT password hashes.",
+          "mitigation": "Use TLS-protected USER_PASSWORD_AUTH (automatic in Stage 2 SDKs) or OIDC/PKCE flows; migrate existing passwords seamlessly via the progressive beforeSignIn verification hook.",
+          "resolvedByStrictEnvelope": false
+        }
+      ],
+      "scalingAlerts": [
+        {
+          "id": "SCALE-T203-01",
+          "severity": "critical",
+          "title": "Identity Platform 1,000-Byte Custom Claims Hard Ceiling",
+          "gcpLimitOrQuota": "Maximum 1,000 UTF-8 bytes of serialized customAttributes / sessionClaims per Identity Platform JWT",
+          "triggerPattern": "Enterprise B2B users assigned >20 verbose cognito:groups or Entra roles strings.",
+          "recommendation": "Handled automatically by /_blocking/beforeSignIn: truncates oversized claim arrays under 950B, sets claims_overflow=true, and stores full membership in Firestore."
+        }
+      ]
+    },
+    {
+      "bridgeId": "secrets-kms-serverless",
+      "displayName": "Unified Secrets, Parameter Config, Cryptographic KMS & Serverless Runtime Shims",
+      "manifestVersion": "1.0.0",
+      "tier": "tier-1",
+      "sourceCloud": "multi-cloud",
+      "sourceService": "AWS Secrets Manager, SSM Parameter Store, KMS, Lambda & Azure Key Vault, App Config, Functions",
+      "canonicalSlugs": [
+        "secrets-config-kms",
+        "serverless-runtime-shims"
+      ],
+      "ports": [
+        8080,
+        8091,
+        9001
+      ],
+      "specPaths": [
+        "docs/specs/tier-1/11-secrets-config-kms.md",
+        "docs/specs/tier-1/12-serverless-runtime-shims.md"
+      ],
+      "terraformModules": [
+        "//terraform/modules/secrets-config-kms",
+        "//terraform/modules/serverless-runtime-shims"
+      ],
+      "operationCount": 14,
+      "statusCounts": {
+        "supported": 11,
+        "discovery_only": 1,
+        "dev_only": 1,
+        "unsupported": 1
+      },
+      "planeCounts": {
+        "data": 11,
+        "control_read": 1,
+        "control_write": 2
+      },
+      "authModes": {
+        "defaultMode": "FEDERATED_PRINCIPAL",
+        "supportedModes": [
+          "FEDERATED_PRINCIPAL",
+          "VERIFIED_HMAC_MAPPING",
+          "WORKLOAD_PASSTHROUGH"
+        ],
+        "defaultAuditProfile": "compliance_strict",
+        "auditSchemaVersion": "bridge.audit.v1",
+        "callerVerificationMechanism": "Verifies Azure Key Vault / App Config / HTTP Bearer JWTs via Entra/OIDC JWKS + GCP Workforce/Workload Identity Federation (sts.googleapis.com) and AWS KMS / Secrets Manager / SSM SigV4 signatures via built-in STS Identity Broker (ASIA... + KMS AEAD SessionToken), recording verified principalSubject in Secret Manager & Cloud KMS Data Access Cloud Audit Logs plus locked bridge.audit.v1 records."
+      },
+      "wireProtocols": [
+        {
+          "name": "AWS Secrets Manager, SSM & KMS JSON-RPC 1.1 (+ STS Broker)",
+          "sourceCloud": "aws",
+          "transport": "http-json-rpc",
+          "defaultSidecarPort": 8091,
+          "routingMatch": "X-Amz-Target: secretsmanager.* | AmazonSSM.* | TrentService.* (plus Action=AssumeRole*)",
+          "defaultAuthMode": "FEDERATED_PRINCIPAL"
+        },
+        {
+          "name": "Azure Key Vault & App Configuration REST JSON",
+          "sourceCloud": "azure",
+          "transport": "http-rest-json",
+          "defaultSidecarPort": 8091,
+          "routingMatch": "Paths /secrets*, /keys*, /certificates* (?api-version=7.4..2025-07-01) and /kv*, /locks*",
+          "defaultAuthMode": "FEDERATED_PRINCIPAL"
+        },
+        {
+          "name": "AWS Lambda Runtime & Extensions API (Entrypoint Shim)",
+          "sourceCloud": "aws",
+          "transport": "lambda-runtime-http",
+          "defaultSidecarPort": 9001,
+          "routingMatch": "Inbound Cloud Run :8080 OIDC/JWT/SigV4 HTTP/CloudEvents -> Internal 127.0.0.1:9001 /2018-06-01/runtime/invocation/*",
+          "defaultAuthMode": "FEDERATED_PRINCIPAL"
+        },
+        {
+          "name": "Azure Functions Isolated Worker gRPC & Trigger Shim",
+          "sourceCloud": "azure",
+          "transport": "grpc-worker-rpc",
+          "defaultSidecarPort": 8080,
+          "routingMatch": "Inbound Cloud Run :8080 OIDC/JWT/FunctionKey HTTP/Eventarc/Scheduler -> FunctionRpc InvocationRequest",
+          "defaultAuthMode": "FEDERATED_PRINCIPAL"
+        }
+      ],
+      "envOverrides": [
+        {
+          "variable": "AWS_ENDPOINT_URL_STS",
+          "sourceCloud": "aws",
+          "sidecarDefaultValue": "http://127.0.0.1:8091",
+          "required": true,
+          "description": "Built-in STS Identity Broker minting AEAD-sealed session tokens for cryptographic SigV4 verification on KMS, Secrets Manager, and SSM."
+        },
+        {
+          "variable": "AWS_ENDPOINT_URL_SECRETS_MANAGER",
+          "sourceCloud": "aws",
+          "sidecarDefaultValue": "http://127.0.0.1:8091",
+          "required": true,
+          "description": "Redirects AWS Secrets Manager SDK calls to the Go bridge with principal-partitioned TTL + jitter caching."
+        },
+        {
+          "variable": "AWS_ENDPOINT_URL_SSM",
+          "sourceCloud": "aws",
+          "sidecarDefaultValue": "http://127.0.0.1:8091",
+          "required": true,
+          "description": "Redirects AWS SSM Parameter Store SDK calls to the Go bridge."
+        },
+        {
+          "variable": "AWS_ENDPOINT_URL_KMS",
+          "sourceCloud": "aws",
+          "sidecarDefaultValue": "http://127.0.0.1:8091",
+          "required": true,
+          "description": "Redirects AWS KMS cryptographic calls to the Go bridge with SigV4 verification and Cloud KMS Data Access Audit attribution."
+        },
+        {
+          "variable": "AZURE_KEYVAULT_URL",
+          "sourceCloud": "azure",
+          "sidecarDefaultValue": "http://127.0.0.1:8091",
+          "required": false,
+          "description": "Vault endpoint URI passed to SecretClient, KeyClient, and CertificateClient with Entra Bearer JWT JWKS verification and Workforce Federation."
+        },
+        {
+          "variable": "AZURE_APPCONFIG_ENDPOINT",
+          "sourceCloud": "azure",
+          "sidecarDefaultValue": "http://127.0.0.1:8091",
+          "required": false,
+          "description": "Redirects Azure App Configuration clients and dynamic sentinel refreshers with Entra Bearer JWT or Secret Manager-verified HMAC."
+        },
+        {
+          "variable": "AWS_LAMBDA_RUNTIME_API",
+          "sourceCloud": "aws",
+          "sidecarDefaultValue": "127.0.0.1:9001",
+          "required": false,
+          "description": "Injected automatically by aws-lambda-shim PID 1 when launching unmodified aws-lambda-ric handlers on Cloud Run."
+        }
+      ],
+      "gcpTargets": {
+        "defaultDataMode": "BILINGUAL_NATIVE",
+        "strictEnvelopeOptIn": true,
+        "defaultTopology": "localhost_sidecar",
+        "supportedTopologies": [
+          "localhost_sidecar",
+          "vpc_internal_cloud_run",
+          "cloud_run_entrypoint_shim"
+        ],
+        "defaultProfile": {
+          "profileId": "secretmanager-parammanager-kms-cloudrun",
+          "name": "Secret Manager + Parameter Manager + Cloud KMS + Cloud Run / Eventarc",
+          "gcpServices": [
+            "secretmanager.googleapis.com",
+            "parametermanager.googleapis.com",
+            "cloudkms.googleapis.com",
+            "run.googleapis.com",
+            "eventarc.googleapis.com",
+            "cloudscheduler.googleapis.com"
+          ],
+          "whenToUse": "Default production stack for secrets, application parameters/feature flags, software/HSM cryptography, and zero-code Lambda/Azure Functions execution on Cloud Run.",
+          "leastPrivilegeIamRoles": [
+            "roles/secretmanager.secretAccessor",
+            "roles/secretmanager.viewer",
+            "roles/parametermanager.parameterViewer",
+            "roles/cloudkms.cryptoKeyEncrypterDecrypter",
+            "roles/cloudkms.signerVerifier",
+            "roles/cloudkms.publicKeyViewer",
+            "roles/run.invoker"
+          ],
+          "devAutoProvisionIamRoles": [
+            "roles/secretmanager.admin",
+            "roles/parametermanager.admin",
+            "roles/cloudkms.admin"
+          ]
+        },
+        "pluggableProfiles": [
+          {
+            "profileId": "firestore-hierarchical-config-index",
+            "name": "Secret Manager + Parameter Manager + Firestore Prefix Index (>2,000 SSM Parameters)",
+            "gcpServices": [
+              "secretmanager.googleapis.com",
+              "parametermanager.googleapis.com",
+              "firestore.googleapis.com"
+            ],
+            "whenToUse": "Large monorepos storing >2,000 hierarchical SSM / App Configuration parameters queried frequently via deep GetParametersByPath prefixes.",
+            "leastPrivilegeIamRoles": [
+              "roles/secretmanager.secretAccessor",
+              "roles/parametermanager.parameterViewer",
+              "roles/datastore.user"
+            ],
+            "devAutoProvisionIamRoles": [
+              "roles/secretmanager.admin",
+              "roles/parametermanager.admin"
+            ]
+          },
+          {
+            "profileId": "cloudrun-cloudtasks-long-async",
+            "name": "Cloud Run + Cloud Tasks / StreamingPull (10m-60m Async Serverless Profile)",
+            "gcpServices": [
+              "run.googleapis.com",
+              "cloudtasks.googleapis.com",
+              "pubsub.googleapis.com"
+            ],
+            "whenToUse": "Asynchronous event-driven Lambda or Azure Functions requiring execution durations between 10 minutes (Pub/Sub Push ceiling) and 60 minutes.",
+            "leastPrivilegeIamRoles": [
+              "roles/run.invoker",
+              "roles/cloudtasks.enqueuer",
+              "roles/pubsub.subscriber"
+            ],
+            "devAutoProvisionIamRoles": [
+              "roles/run.admin",
+              "roles/cloudtasks.admin"
+            ]
+          }
+        ]
+      },
+      "sdkIdentifiers": {
+        "python": {
+          "packageNames": [
+            "boto3",
+            "aws-lambda-powertools",
+            "awslambdaric",
+            "azure-keyvault-secrets",
+            "azure-keyvault-keys",
+            "azure-appconfiguration",
+            "azure-functions"
+          ],
+          "astImportPatterns": [
+            "boto3",
+            "aws_lambda_powertools",
+            "azure.keyvault.secrets",
+            "azure.keyvault.keys",
+            "azure.appconfiguration",
+            "azure.functions"
+          ],
+          "clientInitSignatures": [
+            "boto3.client('secretsmanager')",
+            "boto3.client('ssm')",
+            "boto3.client('kms')",
+            "SecretClient(",
+            "KeyClient(",
+            "AzureAppConfigurationClient",
+            "func.FunctionApp("
+          ],
+          "stage2WrapperPackage": "gcp-migration-bridges-secrets-config-kms & gcp-migration-bridges-serverless-runtime-shims",
+          "nativeEscapeHatchType": "google.cloud.secretmanager_v1.SecretManagerServiceClient | google.cloud.kms_v1.KeyManagementServiceClient"
+        },
+        "typescript": {
+          "packageNames": [
+            "@aws-sdk/client-secrets-manager",
+            "@aws-sdk/client-ssm",
+            "@aws-sdk/client-kms",
+            "aws-lambda",
+            "@azure/keyvault-secrets",
+            "@azure/keyvault-keys",
+            "@azure/app-configuration",
+            "@azure/functions"
+          ],
+          "astImportPatterns": [
+            "@aws-sdk/client-secrets-manager",
+            "@aws-sdk/client-ssm",
+            "@aws-sdk/client-kms",
+            "aws-lambda",
+            "@azure/keyvault-secrets",
+            "@azure/keyvault-keys",
+            "@azure/app-configuration",
+            "@azure/functions"
+          ],
+          "clientInitSignatures": [
+            "new SecretsManagerClient(",
+            "new SSMClient(",
+            "new KMSClient(",
+            "new SecretClient(",
+            "new KeyClient(",
+            "new AppConfigurationClient(",
+            "app.http(",
+            "app.storageBlob("
+          ],
+          "stage2WrapperPackage": "@gcp-migration-bridges/secrets-config-kms & @gcp-migration-bridges/serverless-runtime-shims",
+          "nativeEscapeHatchType": "@google-cloud/secret-manager.SecretManagerServiceClient | @google-cloud/kms.KeyManagementServiceClient"
+        },
+        "java": {
+          "packageNames": [
+            "software.amazon.awssdk:secretsmanager",
+            "software.amazon.awssdk:ssm",
+            "software.amazon.awssdk:kms",
+            "com.amazonaws:aws-lambda-java-core",
+            "com.azure:azure-security-keyvault-secrets",
+            "com.azure:azure-security-keyvault-keys",
+            "com.azure:azure-data-appconfiguration",
+            "com.microsoft.azure.functions:azure-functions-java-library"
+          ],
+          "astImportPatterns": [
+            "software.amazon.awssdk.services.secretsmanager",
+            "software.amazon.awssdk.services.ssm",
+            "software.amazon.awssdk.services.kms",
+            "com.amazonaws.services.lambda.runtime",
+            "com.azure.security.keyvault",
+            "com.microsoft.azure.functions.annotation"
+          ],
+          "clientInitSignatures": [
+            "SecretsManagerClient.builder()",
+            "SsmClient.builder()",
+            "KmsClient.builder()",
+            "new SecretClientBuilder()",
+            "new KeyClientBuilder()",
+            "implements RequestHandler<",
+            "@FunctionName("
+          ],
+          "stage2WrapperPackage": "dev.gcpbridges:secrets-config-kms & dev.gcpbridges:serverless-runtime-shims",
+          "nativeEscapeHatchType": "com.google.cloud.secretmanager.v1.SecretManagerServiceClient | com.google.cloud.kms.v1.KeyManagementServiceClient"
+        },
+        "csharp": {
+          "packageNames": [
+            "AWSSDK.SecretsManager",
+            "AWSSDK.SimpleSystemsManagement",
+            "AWSSDK.KeyManagementService",
+            "Amazon.Lambda.Core",
+            "Azure.Security.KeyVault.Secrets",
+            "Azure.Security.KeyVault.Keys",
+            "Azure.Data.AppConfiguration",
+            "Microsoft.Azure.Functions.Worker"
+          ],
+          "astImportPatterns": [
+            "Amazon.SecretsManager",
+            "Amazon.SimpleSystemsManagement",
+            "Amazon.KeyManagementService",
+            "Amazon.Lambda.Core",
+            "Azure.Security.KeyVault",
+            "Azure.Data.AppConfiguration",
+            "Microsoft.Azure.Functions.Worker"
+          ],
+          "clientInitSignatures": [
+            "new AmazonSecretsManagerClient(",
+            "new AmazonSimpleSystemsManagementClient(",
+            "new AmazonKeyManagementServiceClient(",
+            "new SecretClient(",
+            "new KeyClient(",
+            "[Function("
+          ],
+          "stage2WrapperPackage": "GcpMigrationBridges.SecretsConfigKms & GcpMigrationBridges.Serverless",
+          "nativeEscapeHatchType": "Google.Cloud.SecretManager.V1.SecretManagerServiceClient | Google.Cloud.Kms.V1.KeyManagementServiceClient"
+        },
+        "go": {
+          "packageNames": [
+            "github.com/aws/aws-sdk-go-v2/service/secretsmanager",
+            "github.com/aws/aws-sdk-go-v2/service/ssm",
+            "github.com/aws/aws-sdk-go-v2/service/kms",
+            "github.com/aws/aws-lambda-go/lambda",
+            "github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azsecrets",
+            "github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys",
+            "github.com/Azure/azure-sdk-for-go/sdk/data/azappconfig"
+          ],
+          "astImportPatterns": [
+            "github.com/aws/aws-sdk-go-v2/service/secretsmanager",
+            "github.com/aws/aws-sdk-go-v2/service/ssm",
+            "github.com/aws/aws-sdk-go-v2/service/kms",
+            "github.com/aws/aws-lambda-go/lambda",
+            "github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azsecrets",
+            "github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys"
+          ],
+          "clientInitSignatures": [
+            "secretsmanager.NewFromConfig(",
+            "ssm.NewFromConfig(",
+            "kms.NewFromConfig(",
+            "lambda.Start(",
+            "azsecrets.NewClient(",
+            "azkeys.NewClient("
+          ],
+          "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/secretskms & github.com/mdhedley/gcp-migration-bridges/sdks/go/serverless",
+          "nativeEscapeHatchType": "*secretmanager.Client | *kms.KeyManagementClient"
+        }
+      },
+      "operations": [
+        {
+          "operation": "GetSecretValue",
+          "subService": "SecretsManager",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Secret Manager AccessSecretVersion with bijective '/' -> '__' name normalization, AWSCURRENT/AWSPREVIOUS version_aliases, and TTL+jitter cache."
+        },
+        {
+          "operation": "PutSecretValue",
+          "subService": "SecretsManager",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Secret Manager AddSecretVersion + atomic version_aliases shift (awscurrent -> awsprevious) + ClientRequestToken idempotency alias."
+        },
+        {
+          "operation": "GetParametersByPath",
+          "subService": "SSMParameterStore",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Parameter Manager (String/StringList) + Secret Manager (SecureString) filtered via hierarchical depth labels or Firestore prefix index."
+        },
+        {
+          "operation": "PutParameter",
+          "subService": "SSMParameterStore",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Creates new ParameterVersion in Parameter Manager or SecretVersion in Secret Manager honoring Overwrite=true|false."
+        },
+        {
+          "operation": "EncryptAndDecrypt",
+          "subService": "KMS",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Cloud KMS Encrypt / Decrypt with RFC 8785 canonical JSON EncryptionContext -> additional_authenticated_data (AAD) and CRC32C verification."
+        },
+        {
+          "operation": "GenerateDataKey",
+          "subService": "KMS",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "FIPS crypto/rand 32-byte/16-byte DEK generation + Cloud KMS Encrypt(DEK, canonicalAAD); zeroes plaintext buffer for WithoutPlaintext."
+        },
+        {
+          "operation": "SignAndVerify",
+          "subService": "KMS",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Cloud KMS AsymmetricSign / MacSign; asymmetric Verify executes locally in <0.1ms using cached GetPublicKey PEM with zero RPC cost!"
+        },
+        {
+          "operation": "KeyVaultSecretsKeysCertificates",
+          "subService": "AzureKeyVault",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Zero-mangling 1:1 Secret Manager secret access + Cloud KMS JWK RSA-OAEP/A256GCM/ES256/PS256 operations + Secret Manager PKCS#12/PEM cert bundles."
+        },
+        {
+          "operation": "AppConfigGetKvAndFeatureFlags",
+          "subService": "AzureAppConfig",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Parameter Manager key-value lookup, ETag 304 Not Modified sentinel polling, Key Vault secret ref chaining, and .appconfig.featureflag/* JSON parity."
+        },
+        {
+          "operation": "LambdaRuntimeApiAndEventTranslators",
+          "subService": "AWSLambdaShim",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Cloud Run PID-1 Runtime API (2018-06-01) + Extensions API translating HTTP (APIGW v1/v2/ALB), Pub/Sub (SQS/SNS/Kinesis), and Eventarc (S3/EventBridge/DDB Streams)."
+        },
+        {
+          "operation": "AzureFunctionsIsolatedWorkerTriggersAndBindings",
+          "subService": "AzureFunctionsShim",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Cloud Run FunctionRpc gRPC host translating HTTP, Timer (Cloud Scheduler), Blob (GCS), Queue/ServiceBus (Pub/Sub), and CosmosDB (Firestore) bindings."
+        },
+        {
+          "operation": "DescribeSecretAndDescribeKey",
+          "subService": "SecretsAndKMS",
+          "plane": "control_read",
+          "status": "discovery_only",
+          "gcpMapping": "Secret Manager GetSecret / Cloud KMS GetCryptoKey metadata projection."
+        },
+        {
+          "operation": "CreateSecretAndCreateKey",
+          "subService": "SecretsAndKMS",
+          "plane": "control_write",
+          "status": "dev_only",
+          "gcpMapping": "Idempotent resource creation only when AUTO_PROVISION_DEV=true; strictly managed via Terraform in production."
+        },
+        {
+          "operation": "KmsImportKeyMaterialRuntime",
+          "subService": "KMS",
+          "plane": "control_write",
+          "status": "unsupported",
+          "gcpMapping": "BYOK key material import (GetParametersForImport / ImportKeyMaterial) is an offline security ceremony executed via gcloud kms keys versions import / Terraform."
+        }
+      ],
+      "knownLimitations": [
+        {
+          "id": "SKS-LIM-01",
+          "severity": "medium",
+          "summary": "AWS KMS Decrypt without KeyId across multi-key workloads requires DEFAULT_KMS_CRYPTO_KEY or STRICT_ENVELOPE.",
+          "detail": "AWS KMS embeds key ARNs inside CiphertextBlob, whereas raw BILINGUAL_NATIVE Google Cloud KMS ciphertext requires passing the CryptoKey resource name on Decrypt.",
+          "mitigation": "Pass KeyId on Decrypt, set DEFAULT_KMS_CRYPTO_KEY for single-key services, or enable KMS_CIPHERTEXT_MODE=SELF_DESCRIBING (STRICT_ENVELOPE 5-byte 'GKMS\\x01' header).",
+          "resolvedByStrictEnvelope": true
+        },
+        {
+          "id": "SKS-LIM-02",
+          "severity": "low",
+          "summary": "STRICT_ENVELOPE reduces maximum binary Secret Manager payload from 64 KiB to ~47 KiB.",
+          "detail": "Both AWS Secrets Manager and GCP Secret Manager enforce a 64 KiB payload ceiling; JSON + Base64 wrapping in STRICT_ENVELOPE consumes ~27% overhead on binary secrets.",
+          "mitigation": "Use default BILINGUAL_NATIVE mode, which stores raw bytes directly in GCP Secret Manager and preserves the full 65,536-byte limit.",
+          "resolvedByStrictEnvelope": false
+        }
+      ],
+      "scalingAlerts": [
+        {
+          "id": "SKS-SCALE-01",
+          "severity": "critical",
+          "title": "AWS Lambda Concurrency=1 Thread-Safety Hazard on Cloud Run",
+          "gcpLimitOrQuota": "Cloud Run defaults to maxInstanceRequestConcurrency=80, whereas AWS Lambda guarantees concurrency=1 per execution environment.",
+          "triggerPattern": "Deploying an unmodified Stage 1 AWS Lambda container with concurrency > 1 causes module-level globals and /tmp scratch files to collide across concurrent requests.",
+          "recommendation": "Keep max_instance_request_concurrency = 1 (enforced by default in //terraform/modules/serverless-runtime-shims for aws-lambda) until global mutable state is audited or SHIM_WORKER_PROCESSES isolation is used."
+        },
+        {
+          "id": "SKS-SCALE-02",
+          "severity": "critical",
+          "title": "Secret Manager Regional QPS Quota (1,500 QPS) & Per-Access Cost ($0.03 / 10k)",
+          "gcpLimitOrQuota": "Secret Manager AccessSecretVersion is capped at 90,000 RPM (1,500 QPS) per project/region and billed per 10,000 accesses.",
+          "triggerPattern": "Calling GetSecretValue or GetParameter inside per-request middleware at >1,000 RPS without caching.",
+          "recommendation": "Keep the sidecar/SDK bounded in-memory TTL + randomized jitter + singleflight cache enabled (CACHE_ENABLED=true, default 60s TTL), cutting RPC volume and cost by >99.9%."
+        },
+        {
+          "id": "SKS-SCALE-03",
+          "severity": "warning",
+          "title": "10-Minute Pub/Sub Push ACK Ceiling vs 60-Minute Cloud Run Timeout",
+          "gcpLimitOrQuota": "Eventarc and Pub/Sub Push enforce a hard 600s max ack_deadline_seconds even when Cloud Run timeout_seconds is set up to 3,600s.",
+          "triggerPattern": "Async S3/SQS-shimmed functions running longer than 10 minutes experience duplicate redelivery at t=600s.",
+          "recommendation": "For async functions requiring 10m-60m execution, select the 'cloudrun-cloudtasks-long-async' profile (StreamingPull lease extension or Cloud Tasks) or Cloud Run Jobs."
+        },
+        {
+          "id": "SKS-SCALE-04",
+          "severity": "warning",
+          "title": "Cloud HSM Asymmetric/Symmetric QPS Ceilings",
+          "gcpLimitOrQuota": "Cloud HSM hardware keys have stricter QPM limits (500-2,500 QPM for RSA-3072/4096) than software KMS keys.",
+          "triggerPattern": "Calling KMS Encrypt/Decrypt per database row instead of envelope encryption.",
+          "recommendation": "Use GenerateDataKey + local AES-256-GCM with DataKeyCache for high-throughput encryption, and rely on the bridge's built-in 0-RPC cached public-key Verify."
+        }
+      ]
+    },
+    {
+      "bridgeId": "storage-s3-azureblob",
+      "displayName": "Unified Object Storage Bridge (Amazon S3 & Azure Blob Storage to Google Cloud Storage)",
+      "manifestVersion": "1.0.0",
+      "tier": "tier-1",
+      "sourceCloud": "multi-cloud",
+      "sourceService": "Amazon S3 & Azure Blob Storage",
+      "canonicalSlugs": [
+        "azure-blob-storage",
+        "aws-s3-advanced"
+      ],
+      "ports": [
+        8089,
+        8090
+      ],
+      "specPaths": [
+        "docs/specs/tier-1/09-azure-blob-storage.md",
+        "docs/specs/tier-1/10-aws-s3-advanced.md"
+      ],
+      "terraformModules": [
+        "//terraform/modules/azure-blob-storage",
+        "//terraform/modules/aws-s3-advanced"
+      ],
+      "operationCount": 27,
+      "statusCounts": {
+        "supported": 22,
+        "discovery_only": 2,
+        "dev_only": 2,
+        "unsupported": 1
+      },
+      "planeCounts": {
+        "data": 23,
+        "control_read": 2,
+        "control_write": 2
+      },
+      "authModes": {
+        "defaultMode": "FEDERATED_PRINCIPAL",
+        "supportedModes": [
+          "FEDERATED_PRINCIPAL",
+          "VERIFIED_HMAC_MAPPING",
+          "WORKLOAD_PASSTHROUGH"
+        ],
+        "defaultAuditProfile": "compliance_strict",
+        "auditSchemaVersion": "bridge.audit.v1",
+        "callerVerificationMechanism": "Verifies STS ASIA... + AEAD SessionToken SigV4 (including streaming aws-chunked HMACs) and Azure Entra Bearer JWTs / User-Delegation SAS (skoid) via GCP Workforce/Workload Federation, stamping GCS x-goog-custom-audit-actor, X-Goog-Request-Reason, and locked bridge.audit.v1 records."
+      },
+      "wireProtocols": [
+        {
+          "name": "Amazon S3 REST-XML API (Path-Style & Loopback Virtual-Hosted)",
+          "sourceCloud": "aws",
+          "transport": "http-rest-xml",
+          "defaultSidecarPort": 8090,
+          "routingMatch": "S3 REST paths /{bucket}/{key} without x-ms-version header (or x-amz-* headers)",
+          "defaultAuthMode": "FEDERATED_PRINCIPAL"
+        },
+        {
+          "name": "Azure Blob Storage REST-XML API",
+          "sourceCloud": "azure",
+          "transport": "http-rest-xml",
+          "defaultSidecarPort": 8089,
+          "routingMatch": "Header x-ms-version: 2019-02-02..2026-10-06+ (dynamic YYYY-MM-DD echo) on /{account}/{container}/{blob}",
+          "defaultAuthMode": "FEDERATED_PRINCIPAL"
+        }
+      ],
+      "envOverrides": [
+        {
+          "variable": "AWS_ENDPOINT_URL_S3",
+          "sourceCloud": "aws",
+          "sidecarDefaultValue": "http://127.0.0.1:8090",
+          "required": true,
+          "description": "Redirects S3 clients to the Go streaming bridge (pair with AWS_S3_FORCE_PATH_STYLE=true or SDK path-style auto-fallback on IP literals)."
+        },
+        {
+          "variable": "AWS_ENDPOINT_URL_STS",
+          "sourceCloud": "aws",
+          "sidecarDefaultValue": "http://127.0.0.1:8090",
+          "required": false,
+          "description": "Built-in STS Identity Broker minting AEAD-sealed session tokens for SigV4 header and aws-chunked payload verification in FEDERATED_PRINCIPAL mode."
+        },
+        {
+          "variable": "AZURE_STORAGE_BLOB_ENDPOINT",
+          "sourceCloud": "azure",
+          "sidecarDefaultValue": "http://127.0.0.1:8089/gcpbridge",
+          "required": false,
+          "description": "Used with DefaultAzureCredential / OnBehalfOfCredential or User-Delegation SAS in FEDERATED_PRINCIPAL mode (or SharedKey connection string in VERIFIED_HMAC_MAPPING)."
+        }
+      ],
+      "gcpTargets": {
+        "defaultDataMode": "BILINGUAL_NATIVE",
+        "strictEnvelopeOptIn": true,
+        "defaultTopology": "localhost_sidecar",
+        "supportedTopologies": [
+          "localhost_sidecar",
+          "vpc_internal_cloud_run"
+        ],
+        "defaultProfile": {
+          "profileId": "gcs-native",
+          "name": "Google Cloud Storage (Zero-Copy Native Objects & Native Multipart API)",
+          "gcpServices": [
+            "storage.googleapis.com"
+          ],
+          "whenToUse": "Default zero-overhead object storage: every S3 object and Azure BlockBlob is stored as a 100% raw, unwrapped GCS object with exact key/name parity for BigQuery, Vertex AI, and Stage 3 apps!",
+          "leastPrivilegeIamRoles": [
+            "roles/storage.objectUser"
+          ],
+          "devAutoProvisionIamRoles": [
+            "roles/storage.admin"
+          ]
+        },
+        "pluggableProfiles": [
+          {
+            "profileId": "gcs-signed-urls-cdn",
+            "name": "Google Cloud Storage + IAM Credentials SignBlob (External Presigned URL Profile)",
+            "gcpServices": [
+              "storage.googleapis.com",
+              "iamcredentials.googleapis.com"
+            ],
+            "whenToUse": "Workloads generating external browser-accessible S3 Presigned URLs or Azure Blob SAS URLs via IAM V4 signing.",
+            "leastPrivilegeIamRoles": [
+              "roles/storage.objectUser",
+              "roles/iam.serviceAccountTokenCreator"
+            ],
+            "devAutoProvisionIamRoles": [
+              "roles/storage.admin"
+            ]
+          }
+        ]
+      },
+      "sdkIdentifiers": {
+        "python": {
+          "packageNames": [
+            "boto3",
+            "s3fs",
+            "smart-open",
+            "azure-storage-blob"
+          ],
+          "astImportPatterns": [
+            "boto3",
+            "s3fs",
+            "azure.storage.blob",
+            "azure.storage.blob.aio"
+          ],
+          "clientInitSignatures": [
+            "boto3.client('s3')",
+            "boto3.resource('s3')",
+            "BlobServiceClient.from_connection_string(",
+            "BlobServiceClient("
+          ],
+          "stage2WrapperPackage": "gcp-migration-bridges-azure-blob-storage & gcp-migration-bridges-aws-s3-advanced",
+          "nativeEscapeHatchType": "google.cloud.storage.Client"
+        },
+        "typescript": {
+          "packageNames": [
+            "@aws-sdk/client-s3",
+            "@aws-sdk/lib-storage",
+            "@aws-sdk/s3-request-presigner",
+            "@azure/storage-blob"
+          ],
+          "astImportPatterns": [
+            "@aws-sdk/client-s3",
+            "@aws-sdk/lib-storage",
+            "@azure/storage-blob"
+          ],
+          "clientInitSignatures": [
+            "new S3Client(",
+            "new Upload(",
+            "BlobServiceClient.fromConnectionString(",
+            "new BlobServiceClient("
+          ],
+          "stage2WrapperPackage": "@gcp-migration-bridges/azure-blob-storage & @gcp-migration-bridges/aws-s3-advanced",
+          "nativeEscapeHatchType": "@google-cloud/storage.Storage"
+        },
+        "java": {
+          "packageNames": [
+            "software.amazon.awssdk:s3",
+            "software.amazon.awssdk:s3-transfer-manager",
+            "com.azure:azure-storage-blob"
+          ],
+          "astImportPatterns": [
+            "software.amazon.awssdk.services.s3",
+            "com.azure.storage.blob"
+          ],
+          "clientInitSignatures": [
+            "S3Client.builder()",
+            "S3AsyncClient.builder()",
+            "new BlobServiceClientBuilder()"
+          ],
+          "stage2WrapperPackage": "dev.gcpbridges:azure-blob-storage & dev.gcpbridges:aws-s3-advanced",
+          "nativeEscapeHatchType": "com.google.cloud.storage.Storage"
+        },
+        "csharp": {
+          "packageNames": [
+            "AWSSDK.S3",
+            "Azure.Storage.Blobs"
+          ],
+          "astImportPatterns": [
+            "Amazon.S3",
+            "Amazon.S3.Transfer",
+            "Azure.Storage.Blobs"
+          ],
+          "clientInitSignatures": [
+            "new AmazonS3Client(",
+            "new BlobServiceClient(",
+            "new BlobContainerClient("
+          ],
+          "stage2WrapperPackage": "GcpMigrationBridges.Azure.BlobStorage & GcpMigrationBridges.Aws.S3",
+          "nativeEscapeHatchType": "Google.Cloud.Storage.V1.StorageClient"
+        },
+        "go": {
+          "packageNames": [
+            "github.com/aws/aws-sdk-go-v2/service/s3",
+            "github.com/aws/aws-sdk-go-v2/feature/s3/manager",
+            "github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
+          ],
+          "astImportPatterns": [
+            "github.com/aws/aws-sdk-go-v2/service/s3",
+            "github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
+          ],
+          "clientInitSignatures": [
+            "s3.NewFromConfig(",
+            "azblob.NewClientFromConnectionString(",
+            "azblob.NewClient("
+          ],
+          "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/azblob & github.com/mdhedley/gcp-migration-bridges/sdks/go/awss3",
+          "nativeEscapeHatchType": "*storage.Client"
+        }
+      },
+      "operations": [
+        {
+          "operation": "GetObject",
+          "subService": "S3",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Zero-copy streaming GCS ReadObject supporting HTTP Range: bytes=start-end, If-Match, If-None-Match, and VersionId -> generation."
+        },
+        {
+          "operation": "PutObject",
+          "subService": "S3",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Streaming GCS WriteObject mapping x-amz-meta-* -> GCS custom metadata, Content-Type, Cache-Control, and If-None-Match: * -> ifGenerationMatch=0!"
+        },
+        {
+          "operation": "HeadObject",
+          "subService": "S3",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "GCS GetObject metadata returning Content-Length, ETag, Last-Modified, x-amz-version-id, and x-amz-meta-*."
+        },
+        {
+          "operation": "DeleteObject",
+          "subService": "S3",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "GCS DeleteObject (idempotent 204 No Content on NOT_FOUND per S3 spec)."
+        },
+        {
+          "operation": "DeleteObjects",
+          "subService": "S3",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Bounded concurrent worker pool deleting up to 1,000 keys and returning Deleted[] / Error[] XML."
+        },
+        {
+          "operation": "CopyObject",
+          "subService": "S3",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Server-side GCS RewriteObject loop (zero network egress across multi-GiB objects!)."
+        },
+        {
+          "operation": "ListObjectsV2",
+          "subService": "S3",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "GCS ListObjects mapping Prefix, Delimiter ('/' -> CommonPrefixes[]), StartAfter, MaxKeys, and ContinuationToken -> pageToken."
+        },
+        {
+          "operation": "CreateMultipartUpload",
+          "subService": "S3",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "GCS native XML Multipart Upload API InitiateMultipartUpload (1:1 wire-compatible with S3 UploadId, UploadPart, CompleteMultipartUpload, and AbortMultipartUpload!)."
+        },
+        {
+          "operation": "UploadPartCopy",
+          "subService": "S3",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Server-side GCS range read/rewrite into multipart upload part with x-amz-copy-source and x-amz-copy-source-range support."
+        },
+        {
+          "operation": "GetObjectTagging",
+          "subService": "S3",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Reads GCS object custom metadata tag keys (x-goog-meta-s3-tag-*) and renders S3 Tagging XML.",
+          "notes": "Returns HTTP 200 OK with empty <Tagging><TagSet/></Tagging> on untagged objects per S3 wire semantics."
+        },
+        {
+          "operation": "PutObjectTagging",
+          "subService": "S3",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Atomically replaces GCS object custom metadata tag entries (up to 10 S3 tags) via metageneration-checked UpdateObject."
+        },
+        {
+          "operation": "DeleteObjectTagging",
+          "subService": "S3",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Removes all S3 tag custom metadata entries from the GCS object and returns 204 No Content."
+        },
+        {
+          "operation": "GetObjectRetention",
+          "subService": "S3",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Projects GCS Object Retention (Locked -> COMPLIANCE, Unlocked -> GOVERNANCE, retainUntilTime) into S3 Object Lock Retention XML."
+        },
+        {
+          "operation": "PutObjectRetention",
+          "subService": "S3",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Updates GCS Object Retention configuration (honoring x-amz-bypass-governance-retention -> overrideUnlockedRetention)."
+        },
+        {
+          "operation": "GetObjectLegalHold",
+          "subService": "S3",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Reads GCS object temporaryHold boolean and maps to S3 LegalHold Status ON or OFF."
+        },
+        {
+          "operation": "PutObjectLegalHold",
+          "subService": "S3",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Toggles GCS object temporaryHold boolean via UpdateObject to enforce or release S3 Object Lock Legal Hold."
+        },
+        {
+          "operation": "GetObjectLockConfiguration",
+          "subService": "S3",
+          "plane": "control_read",
+          "status": "discovery_only",
+          "gcpMapping": "Reads GCS bucket Object Retention configuration and renders S3 ObjectLockConfiguration XML."
+        },
+        {
+          "operation": "PutObjectLockConfiguration",
+          "subService": "S3",
+          "plane": "control_write",
+          "status": "dev_only",
+          "gcpMapping": "Updates GCS bucket Object Retention policy when AUTO_PROVISION_DEV=true; managed via Terraform in prod."
+        },
+        {
+          "operation": "UploadBlob",
+          "subService": "AzureBlob",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Streaming GCS WriteObject mapping x-ms-meta-* -> GCS metadata and x-ms-blob-content-type -> Content-Type."
+        },
+        {
+          "operation": "DownloadBlob",
+          "subService": "AzureBlob",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Streaming GCS ReadObject supporting x-ms-range partial reads (206 Partial Content)."
+        },
+        {
+          "operation": "StageBlockAndCommitBlockList",
+          "subService": "AzureBlob",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Stages uncommitted blocks under _bridge_blocks/{blob}/{base64BlockId} (or native GCS XML MPU when ordered) and assembles via server-side GCS ComposeObject tree!"
+        },
+        {
+          "operation": "ListBlobsHierarchySegment",
+          "subService": "AzureBlob",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "GCS ListObjects with prefix + delimiter returning BlobItem and BlobPrefix XML elements."
+        },
+        {
+          "operation": "AcquireBlobLease",
+          "subService": "AzureBlob",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Atomic optimistic metageneration CAS update stamping custom metadata lock token + expiry on the GCS object."
+        },
+        {
+          "operation": "ListBuckets",
+          "subService": "S3",
+          "plane": "control_read",
+          "status": "discovery_only",
+          "gcpMapping": "GCS ListBuckets scoped to configured project (or declared bucket allowlist)."
+        },
+        {
+          "operation": "CreateBucket",
+          "subService": "S3",
+          "plane": "control_write",
+          "status": "dev_only",
+          "gcpMapping": "Creates GCS bucket when AUTO_PROVISION_DEV=true; rejected in prod because GCS bucket names share a global namespace managed by Terraform."
+        },
+        {
+          "operation": "SelectObjectContent",
+          "subService": "S3",
+          "plane": "data",
+          "status": "unsupported",
+          "gcpMapping": "AWS deprecated S3 Select; query Parquet/CSV/JSON objects directly in place via BigQuery BigLake External Tables."
+        },
+        {
+          "operation": "PageBlobAndAppendBlob",
+          "subService": "AzureBlob",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "AppendBlob supported via COALESCED_COMPOSE (1 Hz coalesced append up to 31 segments on standard GCS buckets) and ZONAL_APPENDABLE (GCS Rapid Storage native BidiWriteObject); PageBlob supported via SPARSE_EXTENTS (512-byte aligned app-level sparse extents).",
+          "notes": "Application-level PageBlob and AppendBlob workloads are supported; VM *.vhd OS/data disks and SQL Server database files are excluded (use Persistent Disk / Hyperdisk instead)."
+        }
+      ],
+      "knownLimitations": [
+        {
+          "id": "STOR-LIM-01",
+          "severity": "high",
+          "summary": "Client-Side Offline Presigned URLs (`generate_presigned_url` / `getSignedUrl` / Blob SAS) cannot target `127.0.0.1` for external browsers!",
+          "detail": "When deployed in localhost sidecar topology (`http://127.0.0.1:8090` for S3 or `http://127.0.0.1:8089` for Azure Blob), offline client-generated presigned/SAS URLs encode `127.0.0.1` as the host, which external browsers cannot reach (whereas internal callers or User-Delegation SAS against a reachable bridge URL verify `sig` + `skoid` cleanly).",
+          "mitigation": "For external browser uploads/downloads without an exposed bridge gateway, call the Stage 2 SDK's `presignExternalUrl()` helper (or Stage 1 `/_bridge/presign` endpoint), which calls GCP IAM `signBlob` to mint a direct `https://storage.googleapis.com/...` V4 Signed URL!",
+          "resolvedByStrictEnvelope": false
+        },
+        {
+          "id": "STOR-LIM-02",
+          "severity": "low",
+          "summary": "GCS Bucket Names are Globally Unique and Normalized.",
+          "detail": "If an AWS S3 bucket name (`acme-prod-assets`) is already registered globally on GCS by another party, Terraform provisions `acme-prod-assets-{project_id}` and injects a transparent `BUCKET_NAME_MAP` into the bridge.",
+          "mitigation": "Configure `bucket_name_map` in `//terraform/modules/aws-s3-advanced` or `//terraform/modules/azure-blob-storage` so application code keeps referencing original logical bucket/container names.",
+          "resolvedByStrictEnvelope": false
+        },
+        {
+          "id": "STOR-LIM-03",
+          "severity": "medium",
+          "summary": "Application-level PageBlob (`SPARSE_EXTENTS`) and 1 Hz Standard-Bucket AppendBlob (`COALESCED_COMPOSE`) tradeoffs.",
+          "detail": "Standard GCS buckets enforce a 1 mutation/sec ceiling per object name (AppendBlob `COALESCED_COMPOSE` buffers up to 31 segments at 1 Hz unless `ZONAL_APPENDABLE` GCS Rapid Storage is enabled), and `SPARSE_EXTENTS` PageBlob emulation targets application-level sparse binary files rather than block-device IOPS.",
+          "mitigation": "Enable `ZONAL_APPENDABLE` on GCS Rapid Storage buckets for high-frequency AppendBlob streams, and migrate VM `*.vhd` disks or SQL Server database files to Persistent Disk / Hyperdisk.",
+          "resolvedByStrictEnvelope": false
+        }
+      ],
+      "scalingAlerts": [
+        {
+          "id": "STOR-SCALE-01",
+          "severity": "critical",
+          "title": "Single-Object Overwrite Rate Limit (1 Mutation/Second per Identical Object Key)",
+          "gcpLimitOrQuota": "Google Cloud Storage enforces a 1 write/metadata-update per second sustained limit on the exact same object name (buckets scale to >50,000+ RPS across distinct keys!).",
+          "triggerPattern": "Tight loops overwriting a single lock/heartbeat/counter file (`s3://bucket/status.json`) multiple times per second.",
+          "recommendation": "Move high-frequency mutable state/locks (>1 Hz per key) to Firestore or Memorystore, or include timestamps/UUIDs in object keys."
+        },
+        {
+          "id": "STOR-SCALE-02",
+          "severity": "info",
+          "title": "Zero-Buffering Sidecar Memory Profile on Multi-GiB Streaming SigV4 Transfers",
+          "gcpLimitOrQuota": "Cloud Run sidecar memory is shared with the application container (`512Mi` - `2Gi` typical).",
+          "triggerPattern": "Uploading or downloading 5 GiB Parquet/video files through a proxy that buffers entire HTTP bodies in RAM to compute SHA-256 digests causes OOMKills.",
+          "recommendation": "The Go storage bridge uses strictly bounded 64 KiB streaming pipes verifying `STREAMING-AWS4-HMAC-SHA256-PAYLOAD` chunk signatures incrementally before `storage.Writer.Close()`, maintaining <35 MiB constant RSS regardless of object size."
+        }
+      ]
+    },
+    {
+      "bridgeId": "workflows-stepfunctions",
+      "displayName": "AWS Step Functions & Azure Logic Apps to Google Cloud Workflows Bridge & ASL Transpiler",
+      "manifestVersion": "1.0.0",
+      "tier": "tier-2",
+      "sourceCloud": "multi-cloud",
+      "sourceService": "AWS Step Functions & Azure Logic Apps / Durable Functions",
+      "canonicalSlugs": [
+        "workflows-stepfunctions"
+      ],
+      "ports": [
+        8093
+      ],
+      "specPaths": [
+        "docs/specs/tier-2/02-workflows-stepfunctions.md",
+        "docs/specs/tier-2/roadmap-genai-workflows-identity.md"
+      ],
+      "terraformModules": [
+        "//terraform/modules/workflows-stepfunctions"
+      ],
+      "operationCount": 11,
+      "statusCounts": {
+        "supported": 9,
+        "discovery_only": 1,
+        "dev_only": 1,
+        "unsupported": 0
+      },
+      "planeCounts": {
+        "data": 8,
+        "control_read": 2,
+        "control_write": 1
+      },
+      "authModes": {
+        "defaultMode": "FEDERATED_PRINCIPAL",
+        "supportedModes": [
+          "FEDERATED_PRINCIPAL",
+          "VERIFIED_HMAC_MAPPING",
+          "WORKLOAD_PASSTHROUGH"
+        ],
+        "defaultAuditProfile": "mutations_and_denials",
+        "auditSchemaVersion": "bridge.audit.v1",
+        "callerVerificationMechanism": "Verifies AWS Step Functions SigV4 signatures via built-in STS Identity Broker (ASIA... + KMS AEAD SessionToken) and Azure / OIDC Bearer JWTs via JWKS + GCP Workforce/Workload Identity Federation, attributing every workflow StartExecution, StopExecution, and SendTaskSuccess callback to principalSubject and locked bridge.audit.v1 logs."
+      },
+      "wireProtocols": [
+        {
+          "name": "AWS Step Functions Dual-Target JSON-RPC 1.0 (+ STS Broker)",
+          "sourceCloud": "aws",
+          "transport": "http-json-rpc",
+          "defaultSidecarPort": 8093,
+          "routingMatch": "X-Amz-Target: AWSStepFunctions.* | AmazonStatesService.* (application/x-amz-json-1.0, plus STS Action=AssumeRole*)",
+          "defaultAuthMode": "FEDERATED_PRINCIPAL"
+        },
+        {
+          "name": "Azure Logic Apps / Durable Functions HTTP Webhook & Callback Trigger Adapter",
+          "sourceCloud": "azure",
+          "transport": "http-rest-json",
+          "defaultSidecarPort": 8093,
+          "routingMatch": "POST /workflows/{workflowName}/triggers/manual/paths/invoke and /runtime/webhooks/durabletask/*",
+          "defaultAuthMode": "FEDERATED_PRINCIPAL"
+        }
+      ],
+      "envOverrides": [
+        {
+          "variable": "AWS_ENDPOINT_URL_STATES",
+          "sourceCloud": "aws",
+          "sidecarDefaultValue": "http://127.0.0.1:8093",
+          "required": true,
+          "description": "Official AWS SDK service-scoped endpoint override redirecting Step Functions (stepfunctions / sfn) client calls to the Stage 1 Go bridge."
+        },
+        {
+          "variable": "AWS_ENDPOINT_URL_STS",
+          "sourceCloud": "aws",
+          "sidecarDefaultValue": "http://127.0.0.1:8093",
+          "required": false,
+          "description": "Points AssumeRoleWithWebIdentity / AssumeRole at the built-in bridge STS broker for SigV4 caller verification."
+        },
+        {
+          "variable": "AZURE_LOGICAPPS_TRIGGER_ENDPOINT",
+          "sourceCloud": "azure",
+          "sidecarDefaultValue": "http://127.0.0.1:8093",
+          "required": false,
+          "description": "Redirects Azure Logic Apps HTTP trigger and Durable Functions external-event webhook callers to the Stage 1 Go bridge."
+        }
+      ],
+      "gcpTargets": {
+        "defaultDataMode": "BILINGUAL_NATIVE",
+        "strictEnvelopeOptIn": true,
+        "defaultTopology": "localhost_sidecar",
+        "supportedTopologies": [
+          "localhost_sidecar",
+          "vpc_internal_cloud_run"
+        ],
+        "defaultProfile": {
+          "profileId": "cloud-workflows-native",
+          "name": "Google Cloud Workflows (Transpiled Idiomatic YAML + Native Callbacks)",
+          "gcpServices": [
+            "workflows.googleapis.com",
+            "workflowexecutions.googleapis.com"
+          ],
+          "whenToUse": "Default zero-idle-cost stateful orchestration profile compiling ASL .asl.json definitions directly into native Google Cloud Workflows YAML via bridge-asl-transpiler.",
+          "leastPrivilegeIamRoles": [
+            "roles/workflows.invoker",
+            "roles/workflows.viewer"
+          ],
+          "devAutoProvisionIamRoles": [
+            "roles/workflows.admin"
+          ]
+        },
+        "pluggableProfiles": [
+          {
+            "profileId": "cloud-workflows-plus-cloud-tasks",
+            "name": "Google Cloud Workflows + Cloud Tasks High-Fanout Queue Profile",
+            "gcpServices": [
+              "workflows.googleapis.com",
+              "workflowexecutions.googleapis.com",
+              "cloudtasks.googleapis.com"
+            ],
+            "whenToUse": "Workloads using Step Functions Distributed Map (>1,000 items) or rate-limited delayed sub-task dispatches exceeding Cloud Workflows' 20-branch parallel concurrency cap.",
+            "leastPrivilegeIamRoles": [
+              "roles/workflows.invoker",
+              "roles/workflows.viewer",
+              "roles/cloudtasks.enqueuer"
+            ],
+            "devAutoProvisionIamRoles": [
+              "roles/workflows.admin",
+              "roles/cloudtasks.admin"
+            ]
+          }
+        ]
+      },
+      "sdkIdentifiers": {
+        "python": {
+          "packageNames": [
+            "boto3"
+          ],
+          "astImportPatterns": [
+            "boto3.client(\"stepfunctions\")",
+            "boto3.client('stepfunctions')"
+          ],
+          "clientInitSignatures": [
+            "client(\"stepfunctions\"",
+            "client('stepfunctions'"
+          ],
+          "stage2WrapperPackage": "gcp-migration-bridges-workflows-stepfunctions",
+          "nativeEscapeHatchType": "google.cloud.workflows.executions_v1.ExecutionsClient"
+        },
+        "typescript": {
+          "packageNames": [
+            "@aws-sdk/client-sfn"
+          ],
+          "astImportPatterns": [
+            "@aws-sdk/client-sfn"
+          ],
+          "clientInitSignatures": [
+            "new SFNClient("
+          ],
+          "stage2WrapperPackage": "@gcp-migration-bridges/workflows-stepfunctions",
+          "nativeEscapeHatchType": "ExecutionsClient (@google-cloud/workflows)"
+        },
+        "java": {
+          "packageNames": [
+            "software.amazon.awssdk:sfn"
+          ],
+          "astImportPatterns": [
+            "software.amazon.awssdk.services.sfn"
+          ],
+          "clientInitSignatures": [
+            "SfnClient.builder(",
+            "SfnAsyncClient.builder("
+          ],
+          "stage2WrapperPackage": "dev.gcpbridges:workflows-stepfunctions",
+          "nativeEscapeHatchType": "com.google.cloud.workflows.executions.v1.ExecutionsClient"
+        },
+        "csharp": {
+          "packageNames": [
+            "AWSSDK.StepFunctions",
+            "Microsoft.DurableTask.Client"
+          ],
+          "astImportPatterns": [
+            "Amazon.StepFunctions",
+            "Microsoft.DurableTask.Client"
+          ],
+          "clientInitSignatures": [
+            "new AmazonStepFunctionsClient(",
+            "DurableTaskClient"
+          ],
+          "stage2WrapperPackage": "GcpMigrationBridges.Workflows.Stepfunctions",
+          "nativeEscapeHatchType": "Google.Cloud.Workflows.Executions.V1.ExecutionsClient"
+        },
+        "go": {
+          "packageNames": [
+            "github.com/aws/aws-sdk-go-v2/service/sfn"
+          ],
+          "astImportPatterns": [
+            "github.com/aws/aws-sdk-go-v2/service/sfn"
+          ],
+          "clientInitSignatures": [
+            "sfn.NewFromConfig("
+          ],
+          "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/workflowsstepfunctions",
+          "nativeEscapeHatchType": "*executions.Client (cloud.google.com/go/workflows/executions/apiv1)"
+        }
+      },
+      "operations": [
+        {
+          "operation": "StartExecution",
+          "subService": "StepFunctions",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Cloud Workflows executions.create",
+          "notes": "Validates JSON input (400 InvalidExecutionInput) and enforces 90-day (stateMachineArn, name) idempotency (400 ExecutionAlreadyExists on mismatched input)."
+        },
+        {
+          "operation": "StartSyncExecution",
+          "subService": "StepFunctions",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Cloud Workflows executions.create (LOG_ERRORS_ONLY) + bounded completion wait",
+          "notes": "Emulates Express Workflows synchronous execution returning inline output and SUCCEEDED/FAILED status."
+        },
+        {
+          "operation": "DescribeExecution",
+          "subService": "StepFunctions",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Cloud Workflows executions.get",
+          "notes": "Supports both AWSStepFunctions.DescribeExecution and AmazonStatesService.DescribeExecution."
+        },
+        {
+          "operation": "GetExecutionHistory",
+          "subService": "StepFunctions",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Cloud Workflows executions.get + stepEntries.list",
+          "notes": "Synthesizes ordered ExecutionStarted, TaskStateEntered, TaskStateExited, and terminal history events."
+        },
+        {
+          "operation": "ListExecutions",
+          "subService": "StepFunctions",
+          "plane": "control_read",
+          "status": "supported",
+          "gcpMapping": "Cloud Workflows executions.list",
+          "notes": "Supports statusFilter (RUNNING, SUCCEEDED, FAILED, ABORTED)."
+        },
+        {
+          "operation": "StopExecution",
+          "subService": "StepFunctions",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Cloud Workflows executions.cancel"
+        },
+        {
+          "operation": "SendTaskSuccess",
+          "subService": "StepFunctions",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "POST to Cloud Workflows events.create_callback_endpoint URL decoded from taskToken",
+          "notes": "Wakes suspended .waitForTaskToken workflow steps immediately with zero polling."
+        },
+        {
+          "operation": "SendTaskFailure",
+          "subService": "StepFunctions",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "POST error/cause payload to Cloud Workflows callback URL"
+        },
+        {
+          "operation": "SendTaskHeartbeat",
+          "subService": "StepFunctions",
+          "plane": "data",
+          "status": "supported",
+          "gcpMapping": "Execution ACTIVE state check + callback heartbeat lease update"
+        },
+        {
+          "operation": "DescribeStateMachine",
+          "subService": "StepFunctions",
+          "plane": "control_read",
+          "status": "discovery_only",
+          "gcpMapping": "Cloud Workflows workflows.get metadata synthesis"
+        },
+        {
+          "operation": "CreateStateMachine",
+          "subService": "StepFunctions",
+          "plane": "control_write",
+          "status": "dev_only",
+          "gcpMapping": "Provisioned via bridge-asl-transpiler + //terraform/modules/workflows-stepfunctions (google_workflows_workflow)"
+        }
+      ],
+      "knownLimitations": [
+        {
+          "id": "LIM-T202-01",
+          "severity": "medium",
+          "summary": "Cloud Workflows 512 KiB variable memory ceiling across active execution variables",
+          "detail": "AWS Step Functions enforces 256 KiB per state payload, whereas Google Cloud Workflows caps total active variable memory at 512 KiB (with 1 MiB max HTTP response prior to assignment).",
+          "mitigation": "Use the Claim-Check pattern (store large payloads in GCS and pass object URIs); bridge-asl-transpiler flags unbounded ResultPath accumulation in loops.",
+          "resolvedByStrictEnvelope": false
+        }
+      ],
+      "scalingAlerts": [
+        {
+          "id": "SCALE-T202-01",
+          "severity": "warning",
+          "title": "Cloud Workflows Parallel Branch & Inline Map Concurrency Limits",
+          "gcpLimitOrQuota": "Max 1,000 parallel loop iterations and max 20 concurrent active branches per Cloud Workflows execution",
+          "triggerPattern": "Step Functions Distributed Map state machines fanning out over >1,000 S3 objects in a single execution.",
+          "recommendation": "Enable the cloud-workflows-plus-cloud-tasks profile or Cloud Run Jobs fan-out for >1,000-item Distributed Map workloads."
+        }
+      ]
+    }
+  ]
+}

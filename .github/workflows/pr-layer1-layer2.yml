@@ -97,6 +97,9 @@ jobs:
           print(f"Verified {len(manifest_paths)} manifests, cohort coverage, Markdown links, and git hygiene.")
           EOF
 
+      - name: Check Portal Manifest Sync
+        run: PYTHONDONTWRITEBYTECODE=1 python3 scripts/generate_portal.py --check
+
       - name: Check Terraform Formatting
         run: terraform fmt -check -recursive -diff
 
@@ -441,5 +444,5 @@ jobs:
           fi
 
           PYTHONDONTWRITEBYTECODE=1 python3 docs/benchmarks/check_budget.py
-          PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --tier 1 --feature F08 --feature F09 --feature F10 --feature F11 --feature F12 --feature F25 --feature F26
-          PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --tier 2 --feature F08 --feature F09 --feature F10 --feature F11 --feature F12 --feature F25 --feature F26
+          PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --tier 1 --feature F08 --feature F09 --feature F10 --feature F11 --feature F12 --feature F25 --feature F26 --feature F27
+          PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --tier 2 --feature F08 --feature F09 --feature F10 --feature F11 --feature F12 --feature F25 --feature F26 --feature F27
