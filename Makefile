@@ -8,6 +8,7 @@ COHORT ?= all
 GCP_REGION ?= us-central1
 TTL_SECONDS ?= 2700
 MOCKGCP_LISTEN_ADDR ?= 127.0.0.1:8099
+BENCHTIME ?= 250ms
 
 test-unit:
 	@set -euo pipefail; \
@@ -96,11 +97,11 @@ cohort-destroy:
 
 bench:
 	@set -euo pipefail; \
-	for mod in bridges/pkg/bridgecore conformance/mockgcp tools/bridge-compass; do \
+	for mod in bridges bridges/pkg/bridgecore conformance/mockgcp tools/bridge-compass; do \
 		if [ -f "$$mod/go.mod" ]; then \
-			(cd "$$mod" && GOWORK=off GOTOOLCHAIN=local $(GO) test -bench=. -benchmem -run='^$$' ./...); \
+			(cd "$$mod" && GOWORK=off GOTOOLCHAIN=local $(GO) test -bench=. -benchmem -benchtime=$(BENCHTIME) -run='^$$' ./...); \
 		fi; \
 	done; \
-	if [ -x docs/benchmarks/check_budget.py ]; then \
+	if [ -f docs/benchmarks/check_budget.py ]; then \
 		PYTHONDONTWRITEBYTECODE=1 $(PYTHON) docs/benchmarks/check_budget.py; \
 	fi
