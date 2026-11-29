@@ -60,6 +60,7 @@ type Config struct {
 	ModelArmorScanOutput   bool
 	ModelRoutingMap        map[string]string
 	SchemaMode             codec.SchemaMode
+	JWKSVerifier           *auth.JWKSVerifier
 }
 
 // LoadConfig builds Config from bridgecore.Config and process environment variables.

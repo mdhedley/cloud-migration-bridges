@@ -2,10 +2,18 @@ package bridgeboot
 
 import (
 	"context"
+	"crypto"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -134,5 +142,110 @@ func TestE2ETestJWTSecretIgnoredWithoutMockGCPEndpoint(t *testing.T) {
 
 	if rt.JWKSVerifier != nil {
 		t.Fatal("expected JWKSVerifier to remain nil when MOCKGCP_ENDPOINT and OIDC_JWKS_URI are empty, even if BRIDGE_E2E_TEST_JWT_SECRET is set")
+	}
+}
+
+func signHS256TestToken(t *testing.T, kid, secret, sub, aud string) string {
+	t.Helper()
+	hdr, _ := json.Marshal(map[string]string{"alg": "HS256", "typ": "JWT", "kid": kid})
+	claims, _ := json.Marshal(map[string]any{
+		"sub": sub,
+		"aud": aud,
+		"iss": "https://issuer.e2e.local",
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+	signingInput := base64.RawURLEncoding.EncodeToString(hdr) + "." + base64.RawURLEncoding.EncodeToString(claims)
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte(signingInput))
+	return signingInput + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func signRS256TestToken(t *testing.T, kid string, priv *rsa.PrivateKey, sub, aud string) string {
+	t.Helper()
+	hdr, _ := json.Marshal(map[string]string{"alg": "RS256", "typ": "JWT", "kid": kid})
+	claims, _ := json.Marshal(map[string]any{
+		"sub": sub,
+		"aud": aud,
+		"iss": "http://127.0.0.1:8094",
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+	signingInput := base64.RawURLEncoding.EncodeToString(hdr) + "." + base64.RawURLEncoding.EncodeToString(claims)
+	sum := sha256.Sum256([]byte(signingInput))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, priv, crypto.SHA256, sum[:])
+	if err != nil {
+		t.Fatalf("rsa.SignPKCS1v15: %v", err)
+	}
+	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig)
+}
+
+func TestHS256AndJWKSCoexistenceWithExplicitSecret(t *testing.T) {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("rsa.GenerateKey: %v", err)
+	}
+	const rsaKid = "e2e-rsa-kid"
+	jwksSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"keys": []map[string]any{
+				{
+					"kty": "RSA",
+					"use": "sig",
+					"alg": "RS256",
+					"kid": rsaKid,
+					"n":   base64.RawURLEncoding.EncodeToString(priv.N.Bytes()),
+					"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(priv.E)).Bytes()),
+				},
+			},
+		})
+	}))
+	defer jwksSrv.Close()
+
+	t.Setenv("BRIDGE_E2E_TEST_JWT_SECRET", E2ETestHMACSecret)
+	cfg := bridgecore.Config{
+		BridgeName: "test-coexist",
+		ListenAddr: "127.0.0.1:0",
+		AuthMode:   auth.AuthModeFederatedPrincipal,
+		OIDC: bridgecore.OIDCConfig{
+			JWKSURI: jwksSrv.URL,
+		},
+		Emulators: gcpclient.EmulatorEndpoints{
+			MockGCP: "http://127.0.0.1:8099",
+		},
+	}
+	rt, err := NewRuntime(context.Background(), cfg, Options{
+		BridgeName: "test-coexist",
+		Handler:    http.NotFoundHandler(),
+	})
+	if err != nil {
+		t.Fatalf("NewRuntime: %v", err)
+	}
+	defer rt.Server.Shutdown(context.Background())
+
+	hsTok := signHS256TestToken(t, E2ETestHMACKeyID, E2ETestHMACSecret, "alice-hs", "gcp-migration-bridges")
+	hsClaims, err := rt.JWKSVerifier.Verify(context.Background(), hsTok)
+	if err != nil {
+		t.Fatalf("expected HS256 token to verify in coexistence mode, got: %v", err)
+	}
+	if hsClaims.PrimarySubject() != "alice-hs" {
+		t.Fatalf("HS256 subject = %q, want alice-hs", hsClaims.PrimarySubject())
+	}
+
+	rsTok := signRS256TestToken(t, rsaKid, priv, "alice-rs", "e2e-client-id")
+	rsClaims, err := rt.JWKSVerifier.Verify(context.Background(), rsTok)
+	if err != nil {
+		t.Fatalf("expected RS256 token to verify in coexistence mode, got: %v", err)
+	}
+	if rsClaims.PrimarySubject() != "alice-rs" {
+		t.Fatalf("RS256 subject = %q, want alice-rs", rsClaims.PrimarySubject())
+	}
+
+	// Forged tokens must still fail closed.
+	badHSTok := signHS256TestToken(t, E2ETestHMACKeyID, "wrong-secret", "mallory", "gcp-migration-bridges")
+	if _, err := rt.JWKSVerifier.Verify(context.Background(), badHSTok); err == nil {
+		t.Fatal("expected forged HS256 token to fail verification")
+	}
+	if _, err := rt.JWKSVerifier.Verify(context.Background(), "forged.bad.jwt"); err == nil {
+		t.Fatal("expected malformed JWT to fail verification")
 	}
 }

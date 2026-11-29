@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
@@ -114,6 +115,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // HandleError dispatches the request and returns domain/upstream errors to bridgecore.Pipeline.
 func (h *Handler) HandleError(w http.ResponseWriter, r *http.Request) error {
+	if err := h.verifyExplicitBearerToken(r.Context(), r); err != nil {
+		return err
+	}
 	if r.Method != http.MethodPost {
 		return &errmap.DomainError{
 			Kind:       errmap.KindInvalidArgument,
@@ -171,6 +175,52 @@ func (h *Handler) HandleError(w http.ResponseWriter, r *http.Request) error {
 			"X-Bridge-Error-Origin": "bridge-validation",
 		},
 	}
+}
+
+func (h *Handler) verifyExplicitBearerToken(ctx context.Context, r *http.Request) error {
+	if r == nil {
+		return nil
+	}
+	if p, ok := auth.PrincipalFromContext(ctx); ok && p != nil && p.AuthMethod == auth.AuthMethodAzureBearerJWT {
+		return nil
+	}
+	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
+	if !strings.EqualFold(authHdr, "Bearer") &&
+		!(len(authHdr) > 7 && strings.EqualFold(authHdr[:7], "Bearer ")) {
+		return nil
+	}
+	rawTok := ""
+	if len(authHdr) > 7 {
+		rawTok = strings.TrimSpace(authHdr[7:])
+	}
+	if rawTok == "" || h.cfg.JWKSVerifier == nil {
+		return &errmap.DomainError{
+			Kind:       errmap.KindUnauthenticated,
+			HTTPStatus: http.StatusUnauthorized,
+			Code:       "Unauthorized",
+			Message:    "Invalid or unauthorized Bearer token.",
+		}
+	}
+	claims, err := h.cfg.JWKSVerifier.Verify(ctx, rawTok)
+	if err != nil {
+		return &errmap.DomainError{
+			Kind:       errmap.KindUnauthenticated,
+			HTTPStatus: http.StatusUnauthorized,
+			Code:       "Unauthorized",
+			Message:    "Invalid or unauthorized Bearer token.",
+			Cause:      err,
+		}
+	}
+	if p, ok := auth.PrincipalFromContext(ctx); ok && p != nil {
+		if sub := claims.PrimarySubject(); sub != "" {
+			p.FederatedSubject = sub
+			p.ObjectID = claims.ObjectID
+			p.TenantID = claims.TenantID
+			p.ActorVerified = true
+			p.ActorClaims = claims
+		}
+	}
+	return nil
 }
 
 func parseBedrockModelRoute(rawPath string) (modelID, action string, ok bool) {

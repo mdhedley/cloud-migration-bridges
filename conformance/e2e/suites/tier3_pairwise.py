@@ -1093,6 +1093,21 @@ def _t3_21(ctx: TestContext) -> None:
         body=json.dumps({"flag": f"t3-flag-{run}", "enabled": True}),
     )
     ctx.assert_status(r_enq, 201, "Service Bus enqueue gated by feature flag")
+    r_peek = ctx.http_request(
+        "POST",
+        ctx.url("azure-servicebus-queues", f"/{q}/messages/head?timeout=5"),
+        headers=auth,
+    )
+    ctx.assert_status(r_peek, 201, "Service Bus PeekLock feature-flag message")
+    ctx.assert_in(f"t3-flag-{run}", r_peek.text(), "Service Bus message must contain feature flag")
+    bp = _safe_json_loads(ctx, ctx.assert_header(r_peek, "brokerproperties"), "BrokerProperties header")
+    ctx.assert_json_keys(bp, ("SequenceNumber", "LockToken"), "BrokerProperties")
+    r_del = ctx.http_request(
+        "DELETE",
+        ctx.url("azure-servicebus-queues", f"/{q}/messages/{bp['SequenceNumber']}/{bp['LockToken']}"),
+        headers=auth,
+    )
+    ctx.assert_status(r_del, 200, "Service Bus complete feature-flag message")
 
 
 def _t3_22(ctx: TestContext) -> None:

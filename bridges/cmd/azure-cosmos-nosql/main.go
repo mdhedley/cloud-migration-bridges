@@ -79,6 +79,7 @@ func main() {
 		StrictLimit:        cosmos.StrictCosmosLimitFromEnv(),
 		AdvertisedEndpoint: cfg.ListenAddr,
 		Metrics:            rt.Telemetry.Metrics,
+		JWKSVerifier:       rt.JWKSVerifier,
 	})
 
 	if err := rt.Server.Start(ctx); err != nil {

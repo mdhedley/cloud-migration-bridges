@@ -283,6 +283,15 @@ func DefaultE2ESeedTopology() ([]QueueSeed, []TopicSeed) {
 				},
 			},
 		},
+		{
+			Name: "e2e-topic",
+			Subscriptions: []SubscriptionSeed{
+				{
+					QueueName:          "e2e-orders",
+					RawMessageDelivery: true,
+				},
+			},
+		},
 	}
 	return queues, topics
 }
