@@ -1,17 +1,25 @@
 package bridgecore
 
 import (
+	"bufio"
+	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
@@ -156,5 +164,161 @@ func TestPipelineSkipAuthFuncScopedAndFailClosed(t *testing.T) {
 	}
 	if egErr.Error.Code == "" {
 		t.Fatalf("EventGrid 401 JSON missing error.code: %s", rrEG.Body.String())
+	}
+}
+
+func TestPipelineKinesisCBORErrorCodesAndStreamingFlusher(t *testing.T) {
+	// 1. Verify WriteWireError maps cpguard denial & gRPC NotFound to Kinesis __type codes in CBOR 1.1.
+	g := cpguard.New(cpguard.Config{})
+	_, cpErr := g.Evaluate(context.Background(), cpguard.EvalRequest{
+		Operation: "DeleteStream",
+		Class:     cpguard.ClassControlDestructive,
+		Resource:  "e2e-stream",
+	})
+	clsKinesisCBOR := protocol.Classification{
+		Protocol:  protocol.ProtocolAWSCBOR11,
+		Service:   "kinesis",
+		Operation: "DeleteStream",
+	}
+
+	rrCP := httptest.NewRecorder()
+	reqCP := httptest.NewRequest(http.MethodPost, "/", nil)
+	if err := WriteWireError(rrCP, reqCP, clsKinesisCBOR, cpErr); err != nil {
+		t.Fatalf("WriteWireError(cpguard): %v", err)
+	}
+	if rrCP.Code != http.StatusBadRequest {
+		t.Fatalf("cpguard CBOR status = %d, want 400", rrCP.Code)
+	}
+	var cpDecoded map[string]any
+	if err := protocol.UnmarshalCBOR(protocol.CBORModeAWS11, rrCP.Body.Bytes(), &cpDecoded); err != nil {
+		t.Fatalf("UnmarshalCBOR(cpguard): %v", err)
+	}
+	if cpDecoded["__type"] != "AccessDeniedException" {
+		t.Fatalf("cpguard CBOR __type = %v, want AccessDeniedException", cpDecoded["__type"])
+	}
+
+	rrNF := httptest.NewRecorder()
+	if err := WriteWireError(rrNF, reqCP, clsKinesisCBOR, status.Error(codes.NotFound, "stream missing")); err != nil {
+		t.Fatalf("WriteWireError(NotFound): %v", err)
+	}
+	var nfDecoded map[string]any
+	if err := protocol.UnmarshalCBOR(protocol.CBORModeAWS11, rrNF.Body.Bytes(), &nfDecoded); err != nil {
+		t.Fatalf("UnmarshalCBOR(NotFound): %v", err)
+	}
+	if nfDecoded["__type"] != "ResourceNotFoundException" {
+		t.Fatalf("NotFound CBOR __type = %v, want ResourceNotFoundException", nfDecoded["__type"])
+	}
+
+	// 2. Verify auth.WriteAuthError maps SignatureDoesNotMatch -> InvalidSignatureException in CBOR 1.1.
+	rrAuth := httptest.NewRecorder()
+	if err := auth.WriteAuthError(rrAuth, reqCP, clsKinesisCBOR, auth.ErrSignatureDoesNotMatch); err != nil {
+		t.Fatalf("auth.WriteAuthError: %v", err)
+	}
+	var authDecoded map[string]any
+	if err := protocol.UnmarshalCBOR(protocol.CBORModeAWS11, rrAuth.Body.Bytes(), &authDecoded); err != nil {
+		t.Fatalf("UnmarshalCBOR(auth): %v", err)
+	}
+	if authDecoded["__type"] != "InvalidSignatureException" {
+		t.Fatalf("auth CBOR __type = %v, want InvalidSignatureException", authDecoded["__type"])
+	}
+
+	// 3. Verify http.NewResponseController(w).Flush() incrementally streams chunks through Pipeline + otelhttp + statusCapturingWriter over HTTP/1.1 & h2c!
+	chunkGate := make(chan struct{})
+	p, err := NewPipeline(t.Context(), PipelineOptions{
+		Config: Config{
+			BridgeName: "test-kinesis-stream",
+			AuthMode:   auth.AuthModeWorkloadPassthrough,
+			ListenAddr: "127.0.0.1:0",
+		},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", protocol.ContentTypeEventStream)
+			w.WriteHeader(http.StatusOK)
+			rc := http.NewResponseController(w)
+			_, _ = w.Write([]byte("chunk1\n"))
+			if err := rc.Flush(); err != nil {
+				t.Errorf("first Flush failed: %v", err)
+				return
+			}
+			select {
+			case <-chunkGate:
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = w.Write([]byte("chunk2\n"))
+			if err := rc.Flush(); err != nil {
+				t.Errorf("second Flush failed: %v", err)
+			}
+		}),
+	})
+	if err != nil {
+		t.Fatalf("NewPipeline: %v", err)
+	}
+	srv, err := NewServer(ServerOptions{Pipeline: p})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+	}()
+
+	verifyStream := func(name string, client *http.Client) {
+		t.Helper()
+		resp, err := client.Post("http://"+ln.Addr().String()+"/", protocol.ContentTypeAWSJSON11, strings.NewReader("{}"))
+		if err != nil {
+			t.Fatalf("%s POST: %v", name, err)
+		}
+		defer resp.Body.Close()
+		reader := bufio.NewReader(resp.Body)
+		line1, err := reader.ReadString('\n')
+		if err != nil || line1 != "chunk1\n" {
+			t.Fatalf("%s first flushed chunk = %q, err=%v", name, line1, err)
+		}
+		close(chunkGate)
+		rest, err := io.ReadAll(reader)
+		if err != nil || string(rest) != "chunk2\n" {
+			t.Fatalf("%s second flushed chunk = %q, err=%v", name, string(rest), err)
+		}
+	}
+
+	verifyStream("http1", &http.Client{Timeout: 5 * time.Second})
+
+	// Reset gate and test h2c (HTTP/2 unencrypted) streaming flush as well.
+	chunkGate = make(chan struct{})
+	protos := new(http.Protocols)
+	protos.SetUnencryptedHTTP2(true)
+	h2cClient := &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: &http.Transport{
+			Protocols: protos,
+			TLSClientConfig: &tls.Config{
+				InsecureSkipVerify: true, // unused for h2c
+			},
+		},
+	}
+	verifyStream("h2c", h2cClient)
+
+	// Confirm errmap.DomainError unused import isn't triggered; check Code override preserved.
+	rrOverride := httptest.NewRecorder()
+	if err := WriteWireError(rrOverride, reqCP, clsKinesisCBOR, &errmap.DomainError{
+		Kind:       errmap.KindInvalidArgument,
+		Code:       "ExpiredIteratorException",
+		HTTPStatus: http.StatusBadRequest,
+		Message:    "expired",
+	}); err != nil {
+		t.Fatalf("WriteWireError(override): %v", err)
+	}
+	var ovDecoded map[string]any
+	if err := protocol.UnmarshalCBOR(protocol.CBORModeAWS11, rrOverride.Body.Bytes(), &ovDecoded); err != nil {
+		t.Fatalf("UnmarshalCBOR(override): %v", err)
+	}
+	if ovDecoded["__type"] != "ExpiredIteratorException" {
+		t.Fatalf("override CBOR __type = %v, want ExpiredIteratorException", ovDecoded["__type"])
 	}
 }

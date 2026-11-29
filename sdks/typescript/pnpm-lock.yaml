@@ -36,6 +36,15 @@ importers:
         specifier: ^4.9.0
         version: 4.11.0
 
+  packages/aws-kinesis:
+    dependencies:
+      '@gcp-migration-bridges/core':
+        specifier: workspace:*
+        version: link:../core
+      '@google-cloud/pubsub':
+        specifier: ^4.9.0
+        version: 4.11.0
+
   packages/aws-s3-advanced:
     dependencies:
       '@gcp-migration-bridges/core':
