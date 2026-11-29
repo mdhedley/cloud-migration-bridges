@@ -263,3 +263,49 @@ jobs:
         if: always()
         run: make cohort-destroy
 ```
+
+---
+
+## 7. Live-GCP Layer 3 Full E2E Cohort Harness Specification (`F44` — Mandatory Pre-`v1.0.0` Gate)
+
+### 7.1 Explicit Clarification: Opaque-Box E2E Tier 3 vs. Layer 3 Live-GCP
+
+Do not confuse **E2E Tier 3** with **Layer 3 Live-GCP**:
+
+| Dimension | Opaque-Box E2E Tier 3 & Tier 4 (Local) | Layer 3 Live-GCP Cohort Certification (`F44` / `M9`) |
+|---|---|---|
+| **Harness & Scope** | [`conformance/e2e/suites/tier3_pairwise.py`](../../conformance/e2e/suites/tier3_pairwise.py) (`34` cross-feature pairwise tests) + [`tier4_scenarios.py`](../../conformance/e2e/suites/tier4_scenarios.py) (`14` scenarios) + Tiers 1–2 (`280` tests) = `328` tests | [`conformance/cohort/cohort-catalog.json`](../../conformance/cohort/cohort-catalog.json) (`C-01`..`C-10` unmodified third-party AWS/Azure apps) + live Tier 3/4 E2E probes + Stage 3 native SDK readback + Cloud Audit Logs |
+| **Execution Target** | Local Stage 1 Go binaries backed by local emulators & `conformance/mockgcp/` (`$0.00`) | Real provisioned Terraform stacks (`100`-PU Cloud Spanner, Firestore, Pub/Sub, GCS, KMS, `kind` + Cloud Run Distroless containers, ephemeral Bigtable window) in `gcp-migration-bridges-ci` (`us-central1`) |
+| **Current Status** | **COMPLETE** (`328/328 PASS` in PR #34 / `M6 Phase 1`) | **NOT YET IMPLEMENTED** (`Makefile` `cohort-*` targets are currently placeholder `echo` stubs; scheduled run `#46219249375` failed on teardown) |
+| **Release Policy** | Required on every PR / `M6` | At least **1 full 100% green Layer 3 Live-GCP run (`cohort_filter=all`)** is a **hard blocker before tagging `v1.0.0`** |
+
+### 7.2 Concrete Engineering Deliverables for `F44` (`M9`)
+
+1. **Ephemeral Live-GCP Terraform Micro-Stack (`conformance/cohort/terraform/`):**
+   - Composes `//terraform/modules/*` against project `gcp-migration-bridges-ci` (`us-central1`) using remote GCS backend bucket `gcp-migration-bridges-ci-tfstate` with key prefix `layer3-train/${RUN_ID}` (keeping concurrent/sequential run state isolated while respecting singleton concurrency).
+   - Reuses persistent `SOFTWARE` KMS keys in `bridge-ci-persistent-ring` (`bridge-sts-session-aead`, `bridge-cohort-test-key`) and pushes ephemeral release-grade Distroless bridge container images to `us-central1-docker.pkg.dev/${GCP_PROJECT_ID}/bridge-ci-images/<bridge>:<git_sha>` (`3-day` Artifact Registry cleanup policy).
+   - Tags every ephemeral resource (Cloud Spanner `100` PU instance, Bigtable `1`-node ephemeral stage cluster, Cloud Run `min_instance_count=0`/`max_instance_count=2` services, Pub/Sub topics/subscriptions, GCS buckets, Firestore test namespaces) with `labels = { ci_ephemeral = "true", expires_epoch = "<unix_epoch_int>", run_id = "<run_id>" }` so [`infra/ci-bootstrap/gcp/janitor/reap.sh`](../../infra/ci-bootstrap/gcp/janitor/reap.sh) can deterministically reap expired orphans.
+
+2. **Cohort Orchestrator & 3-Gate Live Verifier (`conformance/cohort/runner/`):**
+   - **`up.py` / `up.sh`:** Validates `GCP_PROJECT_ID`, `GCP_REGION`, and numeric `EXPIRES_EPOCH`; builds and pushes Stage 1 Distroless images (`bridges/Dockerfile.bridge`) for active bridges in `COHORT_IDS`; runs `terraform init` and `terraform apply -auto-approve`; waits for `/healthz/ready` on every deployed Cloud Run bridge service (plus `kind`-in-runner GKE Native Sidecar pods where specified); writes a structured live endpoint manifest JSON (containing service URLs, bearer/WIF wiring, resource IDs, and `RUN_ID`) for downstream verification and teardown.
+   - **`verify.py` (3 Mandatory Live Verification Gates):**
+     - **Gate A — Stage 1 Zero-Code Live Cohort & E2E Tier 3/4 Probes:** Clones pinned commits of selected `C-01`..`C-10` repositories from [`conformance/cohort/cohort-catalog.json`](../../conformance/cohort/cohort-catalog.json), injects unmodified upstream AWS/Azure SDK `app_env_vars` pointing at live deployed bridges, and executes end-to-end application workflows **plus** live targeted opaque-box E2E Tier 3 and Tier 4 checks via [`conformance/e2e/run_e2e.py`](../../conformance/e2e/run_e2e.py) (including Tier-2 live smoke validation for `genai-bedrock-aoai`, `workflows-stepfunctions`, and `identity-cognito-entra`).
+     - **Gate B — Stage 3 Native GCP Coexistence Readback:** Connects native Google Cloud SDKs directly to the live Firestore databases, Cloud Spanner tables, GCS buckets, and Cloud Pub/Sub subscriptions populated during Gate A, asserting `BILINGUAL_NATIVE` readability, intact native types, and zero opaque-wrapper corruption.
+     - **Gate C — Cloud Audit Log & Identity Attribution Assertion:** Queries GCP Cloud Logging (`cloudaudit.googleapis.com/data_access` and structured `bridge.audit.v1` entries) via `ci-train-runner` (`roles/logging.privateLogViewer`) to assert `X-Goog-Request-Reason`, `x-goog-custom-audit-actor`, Spanner `RequestTag`, and `FEDERATED_PRINCIPAL` subject attribution against `bridge-federated-test-pool`.
+   - **`destroy.py` / `destroy.sh`:** Runs `terraform destroy -auto-approve` against `layer3-train/${RUN_ID}` regardless of `verify.py` exit status, then queries `gcloud` across Spanner, Bigtable, Cloud Run, Pub/Sub, and GCS to verify zero resources tagged with `labels.ci_ephemeral=true` and `labels.run_id=${RUN_ID}` remain in `gcp-migration-bridges-ci`.
+
+3. **`Makefile` Target Implementation ([`Makefile`](../../Makefile)):**
+   - Replace the current `echo` placeholder stubs in `cohort-up`, `cohort-verify`, and `cohort-destroy` with direct invocations of `conformance/cohort/runner/` (`up`, `verify`, `destroy`), keeping `GCP_PROJECT_ID`, `GCP_REGION`, `COHORT_IDS`/`COHORT`, `TTL_SECONDS`, and `EXPIRES_EPOCH` contracts backward-compatible with CI and local sandbox invocations.
+
+4. **Required [`.github/workflows/weekly-layer3-train.yml`](../../.github/workflows/weekly-layer3-train.yml) Workflow Fixes (Identified in Scheduled Run `#46219249375`):**
+   1. **Teardown Environment Propagation:** Pass `GCP_PROJECT_ID`, `GCP_REGION`, `COHORT_IDS`, and `RUN_ID` inside the `Guaranteed Ephemeral Stack Teardown` step's `env:` block (missing `GCP_PROJECT_ID` in that separate step caused exit code `2` in run `#46219249375`).
+   2. **Numeric Unix Epoch for `EXPIRES_EPOCH`:** Compute numeric epoch seconds (e.g., `EXPIRES_EPOCH=$(( $(date +%s) + 2700 ))`) instead of ISO-8601 `${{ github.run_started_at }}`, because GCP resource labels forbid `:` characters and [`reap.sh`](../../infra/ci-bootstrap/gcp/janitor/reap.sh) evaluates numeric comparison `$2 < now`.
+   3. **Runner Toolchains & Full Manual Certification Tagging:** Install/configure `terraform`, `go`, `python`, `gcloud`, Docker Buildx, and `kind` (for K8s sidecar cohorts) inside `live-gcp-cohort`, and advance `last-green-layer3-train` on successful full `workflow_dispatch` certification runs (`inputs.cohort_filter == 'all'`) as well as `schedule` runs.
+
+### 7.3 Mandatory Pre-`v1.0.0` `M9` Certification Exit Criteria
+
+Before cutting the `v1.0.0` release tag, maintainers MUST execute and archive **at least one complete, 100% green full Layer 3 Live-GCP cohort run** (`workflow_dispatch` with `cohort_filter=all` on `gcp-migration-bridges-ci`, spending `<= $0.45`):
+- All applicable cohort applications (`C-01`..`C-10`) and live E2E Tier 3 / Tier 4 probes pass Gate A against live Cloud Run / `kind` Distroless bridges;
+- Stage 3 native GCP readback passes Gate B across Firestore, Spanner, GCS, and Pub/Sub;
+- Cloud Audit Logs (`cloudaudit.googleapis.com/data_access` + `bridge.audit.v1`) pass Gate C;
+- Verified `cohort-destroy` leaves zero `run_id`-scoped ephemeral resources behind in `gcp-migration-bridges-ci` and advances `last-green-layer3-train`.
