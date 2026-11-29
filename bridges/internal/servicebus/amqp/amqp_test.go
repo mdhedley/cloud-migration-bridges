@@ -919,3 +919,653 @@ func TestAMQPAuthEnforcementSecretProviderCPGuardAuditAndFlowError(t *testing.T)
 		_ = drv.Close()
 	}
 }
+
+func TestAMQPSymbolArrayEncodingAndPostSASLHandshake(t *testing.T) {
+	// 1. []amqp.Symbol must encode as AMQP array (0xe0 / 0xf0), not list (0xd0).
+	var buf bytes.Buffer
+	if err := amqp.EncodeValue(&buf, []amqp.Symbol{"ANONYMOUS", "PLAIN", "MSSBCBS"}); err != nil {
+		t.Fatalf("EncodeValue []Symbol: %v", err)
+	}
+	raw := buf.Bytes()
+	if len(raw) < 4 || raw[0] != 0xe0 || raw[3] != 0xa3 {
+		t.Fatalf("expected 0xe0 array with 0xa3 symbol ctor, got %x", raw)
+	}
+	decoded, next, err := amqp.DecodeValue(raw, 0)
+	if err != nil || next != len(raw) {
+		t.Fatalf("DecodeValue []Symbol array: err=%v next=%d len=%d", err, next, len(raw))
+	}
+	arr, ok := decoded.([]any)
+	if !ok || len(arr) != 3 || arr[0] != amqp.Symbol("ANONYMOUS") || arr[1] != amqp.Symbol("PLAIN") || arr[2] != amqp.Symbol("MSSBCBS") {
+		t.Fatalf("unexpected decoded symbol array: %#v", decoded)
+	}
+
+	// Empty and >255-byte symbol arrays also round-trip as AMQP arrays.
+	var emptyBuf bytes.Buffer
+	if err := amqp.EncodeValue(&emptyBuf, []amqp.Symbol{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := emptyBuf.Bytes(); !bytes.Equal(got, []byte{0xe0, 0x02, 0x00, 0xa3}) {
+		t.Fatalf("empty []Symbol encoded as %x, want e00200a3", got)
+	}
+	var wideBuf bytes.Buffer
+	longSym := amqp.Symbol(strings.Repeat("S", 300))
+	if err := amqp.EncodeValue(&wideBuf, []amqp.Symbol{longSym}); err != nil {
+		t.Fatal(err)
+	}
+	if wideBuf.Bytes()[0] != 0xf0 {
+		t.Fatalf("expected 0xf0 wide array for 300-byte symbol, got 0x%02x", wideBuf.Bytes()[0])
+	}
+	wideDec, _, err := amqp.DecodeValue(wideBuf.Bytes(), 0)
+	if err != nil {
+		t.Fatalf("DecodeValue wide symbol array: %v", err)
+	}
+	if wArr, ok := wideDec.([]any); !ok || len(wArr) != 1 || wArr[0] != longSym {
+		t.Fatalf("unexpected wide decoded array: %#v", wideDec)
+	}
+
+	// 2. Full SASL handshake where client waits for server AMQPHeaderBare after SASL_OUTCOME (qpid-proton-j / go-amqp pattern).
+	cfg := servicebus.Config{
+		BridgeName: "azure-servicebus-queues",
+		AuthMode:   auth.AuthModeWorkloadPassthrough,
+		SeedQueues: []servicebus.QueueSeed{{Name: "orders"}},
+	}
+	drv, err := servicebus.NewMemoryDriver(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer drv.Close()
+	svc, err := servicebus.NewService(cfg, drv, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.LeaseManager().Shutdown(context.Background())
+	defer svc.Close()
+
+	srv := amqp.NewServer(servicebus.NewAMQPAdapter(svc), 1<<20)
+	defer srv.Close()
+
+	cConn, sConn := net.Pipe()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_ = srv.ServeConn(ctx, sConn)
+	}()
+	defer func() {
+		_ = cConn.Close()
+		wg.Wait()
+	}()
+	_ = cConn.SetDeadline(time.Now().Add(4 * time.Second))
+
+	if _, err := cConn.Write(protocol.AMQPHeaderSASL[:]); err != nil {
+		t.Fatal(err)
+	}
+	gotSASLHdr, err := protocol.ReadAMQPProtocolHeader(cConn)
+	if err != nil || gotSASLHdr != protocol.AMQPHeaderSASL {
+		t.Fatalf("SASL header = %v err=%v", gotSASLHdr, err)
+	}
+
+	mechFrame, err := protocol.ReadAMQPFrame(cConn, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mDesc, mFields, _, err := amqp.DecodePerformative(mechFrame)
+	if err != nil || mDesc != amqp.DescSASLMechanisms || len(mFields) < 1 {
+		t.Fatalf("expected SASL_MECHANISMS, got desc=0x%x fields=%v err=%v", mDesc, mFields, err)
+	}
+	// Confirm wire bytes encode sasl-server-mechanisms as 0xe0 array (not 0xd0 list).
+	if !bytes.Contains(mechFrame.Payload, []byte{0xe0, 0x1a, 0x03, 0xa3}) {
+		t.Fatalf("expected SASL_MECHANISMS payload to contain 0xe0 symbol array, got %x", mechFrame.Payload)
+	}
+
+	initBytes, _ := amqp.EncodeFrame(amqp.DescSASLInit, []any{amqp.Symbol("ANONYMOUS"), []byte{}}, 0, nil, protocol.AMQPFrameTypeSASL)
+	if _, err := cConn.Write(initBytes); err != nil {
+		t.Fatal(err)
+	}
+	outFrame, err := protocol.ReadAMQPFrame(cConn, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oDesc, oFields, _, err := amqp.DecodePerformative(outFrame)
+	if err != nil || oDesc != amqp.DescSASLOutcome || len(oFields) < 1 {
+		t.Fatalf("expected SASL_OUTCOME, got desc=0x%x fields=%v err=%v", oDesc, oFields, err)
+	}
+
+	// Wait-for-server read BEFORE client writes AMQPHeaderBare (must not deadlock!).
+	gotBareHdr, err := protocol.ReadAMQPProtocolHeader(cConn)
+	if err != nil || gotBareHdr != protocol.AMQPHeaderBare {
+		t.Fatalf("post-SASL server AMQP header = %v err=%v", gotBareHdr, err)
+	}
+	if _, err := cConn.Write(protocol.AMQPHeaderBare[:]); err != nil {
+		t.Fatal(err)
+	}
+
+	openBytes, _ := amqp.EncodeFrame(amqp.DescOpen, []any{"proton-client", "localhost", amqp.UInt(65536)}, 0, nil, protocol.AMQPFrameTypeAMQP)
+	if _, err := cConn.Write(openBytes); err != nil {
+		t.Fatal(err)
+	}
+	openResp, err := protocol.ReadAMQPFrame(cConn, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, _, _, _ := amqp.DecodePerformative(openResp); d != amqp.DescOpen {
+		t.Fatalf("expected OPEN response after post-SASL exchange, got 0x%x", d)
+	}
+}
+
+func TestAMQPDispositionSettlementEchoAndCBSUUIDBinary(t *testing.T) {
+	cfg := servicebus.Config{
+		BridgeName:        "azure-servicebus-queues",
+		GCPProjectID:      "test-proj",
+		AuthMode:          auth.AuthModeWorkloadPassthrough,
+		MaxSBMessageBytes: 1 << 20,
+		SeedQueues:        []servicebus.QueueSeed{{Name: "orders", LockDurationSeconds: 60, MaxDeliveryCount: 10}},
+	}
+	drv, err := servicebus.NewMemoryDriver(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer drv.Close()
+	svc, err := servicebus.NewService(cfg, drv, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.LeaseManager().Shutdown(context.Background())
+	defer svc.Close()
+
+	srv := amqp.NewServer(servicebus.NewAMQPAdapter(svc), 1<<20)
+	defer srv.Close()
+
+	cConn, done := openTestAMQPConn(t, srv)
+	defer done()
+	_ = cConn.SetDeadline(time.Now().Add(4 * time.Second))
+	attachCBSLinks(t, cConn)
+
+	// 1. $cbs put-token with UUID (0x98) message_id, []byte application_properties, type="jwt", and []byte SAS token body.
+	rawUUID := uuid.New()
+	var amqpUUID amqp.UUID
+	copy(amqpUUID[:], rawUUID[:])
+	sasToken := makeTestSASToken("sb://localhost/orders", "RootManageSharedAccessKey", []byte("secret-key"), time.Now().Add(time.Hour))
+
+	cbsBody, _ := amqp.EncodeMessageSections([]amqp.Described{
+		{Descriptor: amqp.DescProperties, Value: []any{amqpUUID, nil, "cbs-reply"}},
+		{Descriptor: amqp.DescApplicationProperties, Value: map[string]any{
+			"operation": []byte("put-token"),
+			"type":      []byte("jwt"),
+			"name":      []byte("orders"),
+		}},
+		{Descriptor: amqp.DescAmqpValue, Value: []byte(sasToken)},
+	})
+	cbsXfer, _ := amqp.EncodeFrame(amqp.DescTransfer, []any{amqp.UInt(0), amqp.UInt(0), []byte{1}, amqp.UInt(0), false}, 0, cbsBody, protocol.AMQPFrameTypeAMQP)
+	if _, err := cConn.Write(cbsXfer); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = protocol.ReadAMQPFrame(cConn, 0) // disposition
+	cbsRespFrame, err := protocol.ReadAMQPFrame(cConn, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, cbsRespPayload, err := amqp.DecodePerformative(cbsRespFrame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cbsSecs, err := amqp.DecodeMessageSections(cbsRespPayload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cbsProps, _ := cbsSecs[amqp.DescProperties].([]any)
+	if len(cbsProps) <= 5 || cbsProps[5] != amqpUUID {
+		t.Fatalf("expected $cbs response correlation_id=%v (%T), got %+v", amqpUUID, amqpUUID, cbsProps)
+	}
+	cbsApp, _ := cbsSecs[amqp.DescApplicationProperties].(map[string]any)
+	if code, ok := cbsApp["status-code"]; !ok || (code != int32(202) && code != int64(202)) {
+		t.Fatalf("expected $cbs status-code 202 for type=jwt SAS token in WORKLOAD_PASSTHROUGH, got %v", cbsApp)
+	}
+
+	// 2. Publish message with UUID MessageID -> Verify PeekLock DISPOSITION(settled=false) echoes settled DISPOSITION(settled=true).
+	txAtt, _ := amqp.EncodeFrame(amqp.DescAttach, []any{
+		"tx-orders", amqp.UInt(2), false, amqp.UByte(0), amqp.UByte(0),
+		amqp.Described{Descriptor: amqp.DescSource, Value: []any{""}},
+		amqp.Described{Descriptor: amqp.DescTarget, Value: []any{"orders"}},
+	}, 0, nil, protocol.AMQPFrameTypeAMQP)
+	_, _ = cConn.Write(txAtt)
+	_, _ = protocol.ReadAMQPFrame(cConn, 0) // attach
+	_, _ = protocol.ReadAMQPFrame(cConn, 0) // flow
+
+	msgUUID := uuid.New()
+	var msgAMQPUUID amqp.UUID
+	copy(msgAMQPUUID[:], msgUUID[:])
+	msgBody, _ := amqp.EncodeMessageSections([]amqp.Described{
+		{Descriptor: amqp.DescProperties, Value: []any{msgAMQPUUID}},
+		{Descriptor: amqp.DescData, Value: []byte("settle-me")},
+	})
+	pubXfer, _ := amqp.EncodeFrame(amqp.DescTransfer, []any{amqp.UInt(2), amqp.UInt(1), []byte{2}, amqp.UInt(0), false}, 0, msgBody, protocol.AMQPFrameTypeAMQP)
+	_, _ = cConn.Write(pubXfer)
+	pubDisp, err := protocol.ReadAMQPFrame(cConn, 0) // publish disposition
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, df, _, _ := amqp.DecodePerformative(pubDisp); len(df) < 5 {
+		t.Fatalf("unexpected publish disposition: %v", df)
+	} else if st, ok := df[4].(amqp.Described); !ok || st.Descriptor != amqp.DescAccepted {
+		t.Fatalf("publish not accepted: %#v", df)
+	}
+
+	rxAtt, _ := amqp.EncodeFrame(amqp.DescAttach, []any{
+		"rx-orders", amqp.UInt(3), true, amqp.UByte(0), amqp.UByte(1),
+		amqp.Described{Descriptor: amqp.DescSource, Value: []any{"orders"}},
+		amqp.Described{Descriptor: amqp.DescTarget, Value: []any{""}},
+	}, 0, nil, protocol.AMQPFrameTypeAMQP)
+	_, _ = cConn.Write(rxAtt)
+	_, _ = protocol.ReadAMQPFrame(cConn, 0) // attach
+
+	flowBytes, _ := amqp.EncodeFrame(amqp.DescFlow, []any{
+		amqp.UInt(0), amqp.UInt(100), amqp.UInt(0), amqp.UInt(100), amqp.UInt(3), amqp.UInt(0), amqp.UInt(1),
+	}, 0, nil, protocol.AMQPFrameTypeAMQP)
+	_, _ = cConn.Write(flowBytes)
+
+	rxXfer, err := protocol.ReadAMQPFrame(cConn, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	xDesc, xFields, xPayload, err := amqp.DecodePerformative(rxXfer)
+	if err != nil || xDesc != amqp.DescTransfer || len(xFields) < 5 {
+		t.Fatalf("expected TRANSFER, got 0x%x fields=%v err=%v", xDesc, xFields, err)
+	}
+	if settled, _ := xFields[4].(bool); settled {
+		t.Fatalf("expected unsettled TRANSFER for rcvSettleMode=1")
+	}
+	rxSecs, err := amqp.DecodeMessageSections(xPayload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rxProps, _ := rxSecs[amqp.DescProperties].([]any)
+	if len(rxProps) == 0 || rxProps[0] != msgUUID.String() {
+		t.Fatalf("expected inbound UUID MessageID formatted as %q, got %v", msgUUID.String(), rxProps)
+	}
+
+	delivID, _ := xFields[1].(uint32)
+	clientDisp, _ := amqp.EncodeFrame(amqp.DescDisposition, []any{
+		true,
+		amqp.UInt(delivID),
+		amqp.UInt(delivID),
+		false,
+		amqp.Described{Descriptor: amqp.DescAccepted, Value: []any{}},
+	}, 0, nil, protocol.AMQPFrameTypeAMQP)
+	if _, err := cConn.Write(clientDisp); err != nil {
+		t.Fatal(err)
+	}
+
+	echoFrame, err := protocol.ReadAMQPFrame(cConn, 0)
+	if err != nil {
+		t.Fatalf("expected broker DISPOSITION settlement echo, got err=%v", err)
+	}
+	eDesc, eFields, _, err := amqp.DecodePerformative(echoFrame)
+	if err != nil || eDesc != amqp.DescDisposition || len(eFields) < 5 {
+		t.Fatalf("expected DISPOSITION echo, got desc=0x%x fields=%v err=%v", eDesc, eFields, err)
+	}
+	if role, ok := eFields[0].(bool); !ok || role {
+		t.Fatalf("expected server role=false in DISPOSITION echo, got %v", eFields[0])
+	}
+	if settled, ok := eFields[3].(bool); !ok || !settled {
+		t.Fatalf("expected settled=true in DISPOSITION echo, got %v", eFields[3])
+	}
+	if st, ok := eFields[4].(amqp.Described); !ok || st.Descriptor != amqp.DescAccepted {
+		t.Fatalf("expected Accepted state in DISPOSITION echo, got %#v", eFields[4])
+	}
+}
+
+func TestAMQPAttachMaxMessageSizeSettleModesAndURIAddress(t *testing.T) {
+	const maxMsg = 1 << 20
+	cfg := servicebus.Config{
+		BridgeName:        "azure-servicebus-queues",
+		GCPProjectID:      "test-proj",
+		AuthMode:          auth.AuthModeWorkloadPassthrough,
+		MaxSBMessageBytes: maxMsg,
+		SeedQueues:        []servicebus.QueueSeed{{Name: "canary-python", LockDurationSeconds: 60, MaxDeliveryCount: 10}},
+	}
+	drv, err := servicebus.NewMemoryDriver(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer drv.Close()
+	svc, err := servicebus.NewService(cfg, drv, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.LeaseManager().Shutdown(context.Background())
+	defer svc.Close()
+
+	srv := amqp.NewServer(servicebus.NewAMQPAdapter(svc), cfg.MaxSBMessageBytes)
+	defer srv.Close()
+
+	cConn, done := openTestAMQPConn(t, srv)
+	defer done()
+	_ = cConn.SetDeadline(time.Now().Add(4 * time.Second))
+
+	// 1. $cbs attach using full URI address (amqps://127.0.0.1:5672/$cbs) as Python SDK sends.
+	cbsTxAtt, _ := amqp.EncodeFrame(amqp.DescAttach, []any{
+		"cbs-tx", amqp.UInt(0), false, amqp.UByte(0), amqp.UByte(0),
+		amqp.Described{Descriptor: amqp.DescSource, Value: []any{"cbs-reply"}},
+		amqp.Described{Descriptor: amqp.DescTarget, Value: []any{"amqps://127.0.0.1:5672/$cbs"}},
+	}, 0, nil, protocol.AMQPFrameTypeAMQP)
+	if _, err := cConn.Write(cbsTxAtt); err != nil {
+		t.Fatal(err)
+	}
+	cbsAttachResp, err := protocol.ReadAMQPFrame(cConn, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aDesc, aFields, _, err := amqp.DecodePerformative(cbsAttachResp)
+	if err != nil || aDesc != amqp.DescAttach {
+		t.Fatalf("expected ATTACH, got 0x%x err=%v", aDesc, err)
+	}
+	if len(aFields) <= 10 {
+		t.Fatalf("expected ATTACH response to include max-message-size at field[10], got len=%d fields=%v", len(aFields), aFields)
+	}
+	if gotMax, ok := aFields[10].(uint64); !ok || gotMax != uint64(maxMsg) {
+		t.Fatalf("attach field[10] max-message-size = %#v (%T), want %d", aFields[10], aFields[10], maxMsg)
+	}
+	_, _ = protocol.ReadAMQPFrame(cConn, 0) // flow
+
+	cbsRxAtt, _ := amqp.EncodeFrame(amqp.DescAttach, []any{
+		"cbs-rx", amqp.UInt(1), true, amqp.UByte(1), amqp.UByte(0),
+		amqp.Described{Descriptor: amqp.DescSource, Value: []any{"amqps://127.0.0.1:5672/$cbs"}},
+		amqp.Described{Descriptor: amqp.DescTarget, Value: []any{"cbs-reply"}},
+	}, 0, nil, protocol.AMQPFrameTypeAMQP)
+	_, _ = cConn.Write(cbsRxAtt)
+	cbsRxResp, err := protocol.ReadAMQPFrame(cConn, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rxF, _, _ := amqp.DecodePerformative(cbsRxResp)
+	if gotSnd, _ := rxF[3].(uint8); gotSnd != 1 {
+		t.Fatalf("expected echoed snd-settle-mode=1, got %#v", rxF[3])
+	}
+	if gotRcv, _ := rxF[4].(uint8); gotRcv != 0 {
+		t.Fatalf("expected echoed rcv-settle-mode=0, got %#v", rxF[4])
+	}
+
+	sasToken := makeTestSASToken("sb://127.0.0.1/canary-python", "RootManageSharedAccessKey", []byte("secret-key"), time.Now().Add(time.Hour))
+	if code := sendCBSPutToken(t, cConn, 0, "jwt", "amqps://127.0.0.1:5672/canary-python", sasToken); code != 202 {
+		t.Fatalf("expected $cbs status-code 202 for URI audience, got %d", code)
+	}
+
+	// 2. Verify snd-settle-mode echoing for 1 (settled), 2 (mixed), 0 (unsettled), and nil (default 0),
+	//    plus full URI target address amqps://127.0.0.1:5672/canary-python.
+	modeCases := []struct {
+		name       string
+		handle     uint32
+		isReceiver bool
+		reqSnd     any
+		reqRcv     any
+		wantSnd    uint8
+		wantRcv    uint8
+	}{
+		{"sender_settled", 2, false, amqp.UByte(1), amqp.UByte(0), 1, 0},
+		{"sender_mixed", 3, false, amqp.UByte(2), amqp.UByte(0), 2, 0},
+		{"sender_nil_defaults", 4, false, nil, nil, 0, 1},
+		{"receiver_peeklock", 5, true, amqp.UByte(0), amqp.UByte(1), 0, 1},
+	}
+	for _, tc := range modeCases {
+		addr := "amqps://127.0.0.1:5672/canary-python"
+		src, dst := "", addr
+		if tc.isReceiver {
+			src, dst = addr, ""
+		}
+		att, _ := amqp.EncodeFrame(amqp.DescAttach, []any{
+			tc.name, amqp.UInt(tc.handle), tc.isReceiver, tc.reqSnd, tc.reqRcv,
+			amqp.Described{Descriptor: amqp.DescSource, Value: []any{src}},
+			amqp.Described{Descriptor: amqp.DescTarget, Value: []any{dst}},
+		}, 0, nil, protocol.AMQPFrameTypeAMQP)
+		if _, err := cConn.Write(att); err != nil {
+			t.Fatal(err)
+		}
+		respFrame, err := protocol.ReadAMQPFrame(cConn, 0)
+		if err != nil {
+			t.Fatalf("%s read attach: %v", tc.name, err)
+		}
+		desc, f, _, err := amqp.DecodePerformative(respFrame)
+		if err != nil || desc != amqp.DescAttach {
+			t.Fatalf("%s expected ATTACH, got 0x%x err=%v", tc.name, desc, err)
+		}
+		if len(f) <= 10 {
+			t.Fatalf("%s missing field[10] max-message-size: %v", tc.name, f)
+		}
+		if gotMax, ok := f[10].(uint64); !ok || gotMax != uint64(maxMsg) {
+			t.Fatalf("%s field[10] max-message-size=%#v, want %d", tc.name, f[10], maxMsg)
+		}
+		if gotSnd, ok := f[3].(uint8); !ok || gotSnd != tc.wantSnd {
+			t.Fatalf("%s snd-settle-mode=%#v, want %d", tc.name, f[3], tc.wantSnd)
+		}
+		if gotRcv, ok := f[4].(uint8); !ok || gotRcv != tc.wantRcv {
+			t.Fatalf("%s rcv-settle-mode=%#v, want %d", tc.name, f[4], tc.wantRcv)
+		}
+		if !tc.isReceiver {
+			flowF, err := protocol.ReadAMQPFrame(cConn, 0)
+			if err != nil {
+				t.Fatalf("%s read flow: %v", tc.name, err)
+			}
+			if fd, _, _, _ := amqp.DecodePerformative(flowF); fd != amqp.DescFlow {
+				t.Fatalf("%s expected FLOW after sender attach, got 0x%x", tc.name, fd)
+			}
+		}
+	}
+
+	// 3. Publish via URI-attached sender (handle=2, settled=true) and receive via URI-attached receiver (handle=5).
+	pubBody, _ := amqp.EncodeMessageSections([]amqp.Described{
+		{Descriptor: amqp.DescProperties, Value: []any{"py-msg-1"}},
+		{Descriptor: amqp.DescData, Value: []byte("hello-uri")},
+	})
+	pubXfer, _ := amqp.EncodeFrame(amqp.DescTransfer, []any{
+		amqp.UInt(2), amqp.UInt(1), []byte{1}, amqp.UInt(0), true,
+	}, 0, pubBody, protocol.AMQPFrameTypeAMQP)
+	if _, err := cConn.Write(pubXfer); err != nil {
+		t.Fatal(err)
+	}
+
+	rxFlow, _ := amqp.EncodeFrame(amqp.DescFlow, []any{
+		amqp.UInt(0), amqp.UInt(100), amqp.UInt(0), amqp.UInt(100), amqp.UInt(5), amqp.UInt(0), amqp.UInt(1),
+	}, 0, nil, protocol.AMQPFrameTypeAMQP)
+	if _, err := cConn.Write(rxFlow); err != nil {
+		t.Fatal(err)
+	}
+
+	rxFrame, err := protocol.ReadAMQPFrame(cConn, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	xDesc, _, xPayload, err := amqp.DecodePerformative(rxFrame)
+	if err != nil || xDesc != amqp.DescTransfer {
+		t.Fatalf("expected TRANSFER on URI receiver, got 0x%x err=%v", xDesc, err)
+	}
+	rxSecs, err := amqp.DecodeMessageSections(xPayload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bodyBytes, _ := rxSecs[amqp.DescData].([]byte); string(bodyBytes) != "hello-uri" {
+		t.Fatalf("received body=%q, want hello-uri", string(bodyBytes))
+	}
+}
+
+func TestAMQPPropertiesSymbolContentTypeNilEmptyAndGroupID(t *testing.T) {
+	cfg := servicebus.Config{
+		BridgeName:        "azure-servicebus-queues",
+		GCPProjectID:      "test-proj",
+		AuthMode:          auth.AuthModeWorkloadPassthrough,
+		MaxSBMessageBytes: 1 << 20,
+		SeedQueues:        []servicebus.QueueSeed{{Name: "orders", LockDurationSeconds: 60, MaxDeliveryCount: 10}},
+	}
+	drv, err := servicebus.NewMemoryDriver(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer drv.Close()
+	svc, err := servicebus.NewService(cfg, drv, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.LeaseManager().Shutdown(context.Background())
+	defer svc.Close()
+
+	srv := amqp.NewServer(servicebus.NewAMQPAdapter(svc), cfg.MaxSBMessageBytes)
+	defer srv.Close()
+
+	cConn, done := openTestAMQPConn(t, srv)
+	defer done()
+	_ = cConn.SetDeadline(time.Now().Add(4 * time.Second))
+
+	txAtt, _ := amqp.EncodeFrame(amqp.DescAttach, []any{
+		"tx-orders", amqp.UInt(0), false, amqp.UByte(1), amqp.UByte(0),
+		amqp.Described{Descriptor: amqp.DescSource, Value: []any{""}},
+		amqp.Described{Descriptor: amqp.DescTarget, Value: []any{"orders"}},
+	}, 0, nil, protocol.AMQPFrameTypeAMQP)
+	if _, err := cConn.Write(txAtt); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = protocol.ReadAMQPFrame(cConn, 0) // attach
+	_, _ = protocol.ReadAMQPFrame(cConn, 0) // flow
+
+	rxAtt, _ := amqp.EncodeFrame(amqp.DescAttach, []any{
+		"rx-orders", amqp.UInt(1), true, amqp.UByte(0), amqp.UByte(1),
+		amqp.Described{Descriptor: amqp.DescSource, Value: []any{"orders"}},
+		amqp.Described{Descriptor: amqp.DescTarget, Value: []any{""}},
+	}, 0, nil, protocol.AMQPFrameTypeAMQP)
+	if _, err := cConn.Write(rxAtt); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = protocol.ReadAMQPFrame(cConn, 0) // attach
+
+	// 1. Message with empty Subject, CorrelationID, ContentType, SessionID -> Properties MUST encode nil (0x40), never STR8 empty string (0xa1 0x00).
+	emptyPropsBody, err := amqp.EncodeMessageSections([]amqp.Described{
+		{Descriptor: amqp.DescProperties, Value: []any{"msg-empty-props"}},
+		{Descriptor: amqp.DescData, Value: []byte("plain-body")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub1, _ := amqp.EncodeFrame(amqp.DescTransfer, []any{
+		amqp.UInt(0), amqp.UInt(0), []byte{1}, amqp.UInt(0), true,
+	}, 0, emptyPropsBody, protocol.AMQPFrameTypeAMQP)
+	if _, err := cConn.Write(pub1); err != nil {
+		t.Fatal(err)
+	}
+
+	flow1, _ := amqp.EncodeFrame(amqp.DescFlow, []any{
+		amqp.UInt(0), amqp.UInt(100), amqp.UInt(0), amqp.UInt(100), amqp.UInt(1), amqp.UInt(0), amqp.UInt(1),
+	}, 0, nil, protocol.AMQPFrameTypeAMQP)
+	if _, err := cConn.Write(flow1); err != nil {
+		t.Fatal(err)
+	}
+
+	rx1, err := protocol.ReadAMQPFrame(cConn, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, payload1, err := amqp.DecodePerformative(rx1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secs1, err := amqp.DecodeMessageSections(payload1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	props1, ok := secs1[amqp.DescProperties].([]any)
+	if !ok || len(props1) < 13 {
+		t.Fatalf("expected 13-field Properties section, got %#v", secs1[amqp.DescProperties])
+	}
+	if props1[0] != "msg-empty-props" {
+		t.Fatalf("props1[0] message-id = %#v, want msg-empty-props", props1[0])
+	}
+	for _, idx := range []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12} {
+		if props1[idx] != nil {
+			t.Fatalf("props1[%d] = %#v (%T), want nil for empty/unset AMQP Properties field", idx, props1[idx], props1[idx])
+		}
+	}
+	// Verify raw wire bytes of DescProperties contain zero empty-STR8 (0xa1 0x00) encodings.
+	if bytes.Contains(payload1, []byte{0xa1, 0x00}) {
+		t.Fatalf("wire payload unexpectedly contains empty STR8 (0xa1 0x00): %x", payload1)
+	}
+
+	// 2. Message with non-empty ContentType (Symbol), Subject, CorrelationID, and SessionID (at group-id index 10).
+	fullPropsBody, err := amqp.EncodeMessageSections([]amqp.Described{
+		{Descriptor: amqp.DescProperties, Value: []any{
+			"msg-full-props",                // 0: message-id
+			nil,                             // 1: user-id
+			nil,                             // 2: to
+			"order.created",                 // 3: subject
+			nil,                             // 4: reply-to
+			"corr-42",                       // 5: correlation-id
+			amqp.Symbol("application/json"), // 6: content-type (symbol)
+			nil, nil, nil,                   // 7..9
+			"sess-99", // 10: group-id
+		}},
+		{Descriptor: amqp.DescData, Value: []byte(`{"ok":true}`)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub2, _ := amqp.EncodeFrame(amqp.DescTransfer, []any{
+		amqp.UInt(0), amqp.UInt(1), []byte{2}, amqp.UInt(0), true,
+	}, 0, fullPropsBody, protocol.AMQPFrameTypeAMQP)
+	if _, err := cConn.Write(pub2); err != nil {
+		t.Fatal(err)
+	}
+
+	flow2, _ := amqp.EncodeFrame(amqp.DescFlow, []any{
+		amqp.UInt(0), amqp.UInt(100), amqp.UInt(0), amqp.UInt(100), amqp.UInt(1), amqp.UInt(1), amqp.UInt(1),
+	}, 0, nil, protocol.AMQPFrameTypeAMQP)
+	if _, err := cConn.Write(flow2); err != nil {
+		t.Fatal(err)
+	}
+
+	rx2, err := protocol.ReadAMQPFrame(cConn, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, payload2, err := amqp.DecodePerformative(rx2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secs2, err := amqp.DecodeMessageSections(payload2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	props2, ok := secs2[amqp.DescProperties].([]any)
+	if !ok || len(props2) < 13 {
+		t.Fatalf("expected 13-field Properties section, got %#v", secs2[amqp.DescProperties])
+	}
+	if props2[0] != "msg-full-props" {
+		t.Fatalf("props2[0] message-id = %#v, want msg-full-props", props2[0])
+	}
+	if props2[3] != "order.created" {
+		t.Fatalf("props2[3] subject = %#v, want order.created", props2[3])
+	}
+	if props2[5] != "corr-42" {
+		t.Fatalf("props2[5] correlation-id = %#v, want corr-42", props2[5])
+	}
+	ctSym, ok := props2[6].(amqp.Symbol)
+	if !ok || ctSym != amqp.Symbol("application/json") {
+		t.Fatalf("props2[6] content-type = %#v (%T), want amqp.Symbol(\"application/json\")", props2[6], props2[6])
+	}
+	if props2[7] != nil {
+		t.Fatalf("props2[7] content-encoding = %#v, want nil", props2[7])
+	}
+	if props2[10] != "sess-99" {
+		t.Fatalf("props2[10] group-id (SessionID) = %#v, want sess-99", props2[10])
+	}
+	if props2[12] != nil {
+		t.Fatalf("props2[12] reply-to-group-id = %#v, want nil", props2[12])
+	}
+	// Verify raw wire encoding uses SYM8 (0xa3) for content-type, never STR8 (0xa1).
+	wantSymWire := append([]byte{0xa3, byte(len("application/json"))}, []byte("application/json")...)
+	badStrWire := append([]byte{0xa1, byte(len("application/json"))}, []byte("application/json")...)
+	if !bytes.Contains(payload2, wantSymWire) {
+		t.Fatalf("expected raw wire payload to contain SYM8 content-type %x, got %x", wantSymWire, payload2)
+	}
+	if bytes.Contains(payload2, badStrWire) {
+		t.Fatalf("raw wire payload must not encode content-type as STR8 %x: %x", badStrWire, payload2)
+	}
+}

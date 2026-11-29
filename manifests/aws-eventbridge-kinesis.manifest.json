@@ -137,37 +137,85 @@
   },
   "sdkIdentifiers": {
     "python": {
-      "packageNames": ["boto3", "aioboto3"],
-      "astImportPatterns": ["boto3", "aioboto3"],
-      "clientInitSignatures": ["boto3.client('events')", "boto3.client('kinesis')"],
+      "packageNames": [
+        "boto3",
+        "aioboto3"
+      ],
+      "astImportPatterns": [
+        "boto3",
+        "aioboto3"
+      ],
+      "clientInitSignatures": [
+        "boto3.client('events')",
+        "boto3.client('kinesis')"
+      ],
       "stage2WrapperPackage": "gcp-migration-bridges-aws-eventbridge & gcp-migration-bridges-aws-kinesis",
       "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.eventarc_publishing_v1.PublisherClient"
     },
     "typescript": {
-      "packageNames": ["@aws-sdk/client-eventbridge", "@aws-sdk/client-kinesis"],
-      "astImportPatterns": ["@aws-sdk/client-eventbridge", "@aws-sdk/client-kinesis"],
-      "clientInitSignatures": ["new EventBridgeClient(", "new KinesisClient("],
+      "packageNames": [
+        "@aws-sdk/client-eventbridge",
+        "@aws-sdk/client-kinesis"
+      ],
+      "astImportPatterns": [
+        "@aws-sdk/client-eventbridge",
+        "@aws-sdk/client-kinesis"
+      ],
+      "clientInitSignatures": [
+        "new EventBridgeClient(",
+        "new KinesisClient("
+      ],
       "stage2WrapperPackage": "@gcp-migration-bridges/aws-eventbridge & @gcp-migration-bridges/aws-kinesis",
       "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
     },
     "java": {
-      "packageNames": ["software.amazon.awssdk:eventbridge", "software.amazon.awssdk:kinesis", "software.amazon.kinesis:amazon-kinesis-client"],
-      "astImportPatterns": ["software.amazon.awssdk.services.eventbridge", "software.amazon.awssdk.services.kinesis", "software.amazon.kinesis"],
-      "clientInitSignatures": ["EventBridgeClient.builder()", "KinesisClient.builder()", "KinesisAsyncClient.builder()"],
+      "packageNames": [
+        "software.amazon.awssdk:eventbridge",
+        "software.amazon.awssdk:kinesis",
+        "software.amazon.kinesis:amazon-kinesis-client"
+      ],
+      "astImportPatterns": [
+        "software.amazon.awssdk.services.eventbridge",
+        "software.amazon.awssdk.services.kinesis",
+        "software.amazon.kinesis"
+      ],
+      "clientInitSignatures": [
+        "EventBridgeClient.builder()",
+        "KinesisClient.builder()",
+        "KinesisAsyncClient.builder()"
+      ],
       "stage2WrapperPackage": "dev.gcpbridges:aws-eventbridge & dev.gcpbridges:aws-kinesis",
       "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
     },
     "csharp": {
-      "packageNames": ["AWSSDK.EventBridge", "AWSSDK.Kinesis"],
-      "astImportPatterns": ["Amazon.EventBridge", "Amazon.Kinesis"],
-      "clientInitSignatures": ["new AmazonEventBridgeClient(", "new AmazonKinesisClient("],
+      "packageNames": [
+        "AWSSDK.EventBridge",
+        "AWSSDK.Kinesis"
+      ],
+      "astImportPatterns": [
+        "Amazon.EventBridge",
+        "Amazon.Kinesis"
+      ],
+      "clientInitSignatures": [
+        "new AmazonEventBridgeClient(",
+        "new AmazonKinesisClient("
+      ],
       "stage2WrapperPackage": "GcpMigrationBridges.Aws.EventBridge & GcpMigrationBridges.Aws.Kinesis",
       "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
     },
     "go": {
-      "packageNames": ["github.com/aws/aws-sdk-go-v2/service/eventbridge", "github.com/aws/aws-sdk-go-v2/service/kinesis"],
-      "astImportPatterns": ["github.com/aws/aws-sdk-go-v2/service/eventbridge", "github.com/aws/aws-sdk-go-v2/service/kinesis"],
-      "clientInitSignatures": ["eventbridge.NewFromConfig(", "kinesis.NewFromConfig("],
+      "packageNames": [
+        "github.com/aws/aws-sdk-go-v2/service/eventbridge",
+        "github.com/aws/aws-sdk-go-v2/service/kinesis"
+      ],
+      "astImportPatterns": [
+        "github.com/aws/aws-sdk-go-v2/service/eventbridge",
+        "github.com/aws/aws-sdk-go-v2/service/kinesis"
+      ],
+      "clientInitSignatures": [
+        "eventbridge.NewFromConfig(",
+        "kinesis.NewFromConfig("
+      ],
       "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/awseventbridge & github.com/mdhedley/gcp-migration-bridges/sdks/go/awskinesis",
       "nativeEscapeHatchType": "*pubsub.Client"
     }
@@ -262,7 +310,8 @@
       "subService": "Kinesis",
       "plane": "control_write",
       "status": "unsupported",
-      "gcpMapping": "Cloud Pub/Sub auto-scales shard capacity transparently without manual resharding."
+      "gcpMapping": "Cloud Pub/Sub auto-scales shard capacity transparently without manual resharding.",
+      "remediation": "Remove manual shard resharding calls; Google Cloud Pub/Sub automatically scales throughput without shard management."
     }
   ],
   "knownLimitations": [
@@ -300,5 +349,457 @@
       "triggerPattern": "Deploying KCL consumers on GKE/Cloud Run without migrating their lease coordinator.",
       "recommendation": "Point KCL's DynamoDB client at the aws-dynamodb sidecar (or migrate stream consumers directly to Eventarc / Pub/Sub Push via aws-lambda-shim)."
     }
-  ]
+  ],
+  "lifecycleStatus": "active",
+  "upstreamClassifications": {
+    "aws:events": {
+      "ActivateEventSource": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "CancelReplay": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "CreateApiDestination": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "CreateArchive": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "CreateConnection": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "CreateEndpoint": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "CreateEventBus": {
+        "status": "dev_only"
+      },
+      "CreatePartnerEventSource": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "DeactivateEventSource": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "DeauthorizeConnection": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "DeleteApiDestination": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "DeleteArchive": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "DeleteConnection": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "DeleteEndpoint": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "DeleteEventBus": {
+        "status": "dev_only"
+      },
+      "DeletePartnerEventSource": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "DeleteRule": {
+        "status": "dev_only"
+      },
+      "DescribeApiDestination": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "DescribeArchive": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "DescribeConnection": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "DescribeEndpoint": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "DescribeEventBus": {
+        "status": "discovery_only",
+        "manifestOperation": "EventBridge.DescribeEventBus"
+      },
+      "DescribeEventSource": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "DescribePartnerEventSource": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "DescribeReplay": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "DescribeRule": {
+        "status": "discovery_only"
+      },
+      "DisableRule": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "EnableRule": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "ListApiDestinations": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "ListArchives": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "ListConnections": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "ListEndpoints": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "ListEventBuses": {
+        "status": "discovery_only"
+      },
+      "ListEventSources": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "ListPartnerEventSourceAccounts": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "ListPartnerEventSources": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "ListReplays": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "ListRuleNamesByTarget": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "ListRules": {
+        "status": "discovery_only"
+      },
+      "ListTagsForResource": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "ListTargetsByRule": {
+        "status": "discovery_only"
+      },
+      "PutEvents": {
+        "status": "supported",
+        "manifestOperation": "EventBridge.PutEvents"
+      },
+      "PutPartnerEvents": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "PutPermission": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "PutRule": {
+        "status": "dev_only",
+        "manifestOperation": "EventBridge.PutRule"
+      },
+      "PutTargets": {
+        "status": "dev_only"
+      },
+      "RemovePermission": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "RemoveTargets": {
+        "status": "dev_only"
+      },
+      "StartReplay": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "TagResource": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "TestEventPattern": {
+        "status": "supported",
+        "manifestOperation": "EventBridge.TestEventPattern"
+      },
+      "UntagResource": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "UpdateApiDestination": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "UpdateArchive": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "UpdateConnection": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "UpdateEndpoint": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      },
+      "UpdateEventBus": {
+        "status": "unsupported",
+        "remediation": "Manage EventBridge archives, API destinations, rules, and partner event sources via Terraform //terraform/modules/aws-eventbridge or Eventarc."
+      }
+    },
+    "aws:kinesis": {
+      "AcknowledgeDeadLetterQueueRecords": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "AcknowledgeQueueRecords": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "AddTagsToStream": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "CreateChannel": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "CreateQueue": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "CreateStream": {
+        "status": "dev_only",
+        "manifestOperation": "Kinesis.CreateStream"
+      },
+      "DecreaseStreamRetentionPeriod": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "DeleteChannel": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "DeleteQueue": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "DeleteResourcePolicy": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "DeleteStream": {
+        "status": "dev_only"
+      },
+      "DeregisterStreamConsumer": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "DescribeAccountSettings": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "DescribeChannel": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "DescribeLimits": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "DescribeQueue": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "DescribeStream": {
+        "status": "discovery_only"
+      },
+      "DescribeStreamConsumer": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "DescribeStreamSummary": {
+        "status": "discovery_only",
+        "manifestOperation": "Kinesis.DescribeStreamSummary"
+      },
+      "DisableEnhancedMonitoring": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "EnableEnhancedMonitoring": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "GetRecords": {
+        "status": "supported",
+        "manifestOperation": "Kinesis.GetRecords"
+      },
+      "GetResourcePolicy": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "GetShardIterator": {
+        "status": "supported",
+        "manifestOperation": "Kinesis.GetShardIterator"
+      },
+      "IncreaseStreamRetentionPeriod": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "ListChannels": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "ListQueues": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "ListShards": {
+        "status": "discovery_only",
+        "manifestOperation": "Kinesis.ListShards"
+      },
+      "ListStreamConsumers": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "ListStreams": {
+        "status": "discovery_only"
+      },
+      "ListTagsForResource": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "ListTagsForStream": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "MergeShards": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "PutRecord": {
+        "status": "supported",
+        "manifestOperation": "Kinesis.PutRecord"
+      },
+      "PutRecords": {
+        "status": "supported",
+        "manifestOperation": "Kinesis.PutRecords"
+      },
+      "PutResourcePolicy": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "ReceiveDeadLetterQueueRecords": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "ReceiveQueueRecords": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "RegisterStreamConsumer": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "RemoveTagsFromStream": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "RestoreDeadLetterQueueRecords": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "SplitShard": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "StartStreamEncryption": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "StopStreamEncryption": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "SubscribeToShard": {
+        "status": "supported",
+        "manifestOperation": "Kinesis.SubscribeToShard"
+      },
+      "TagResource": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "UntagResource": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "UpdateAccountSettings": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "UpdateChannel": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "UpdateDeadLetterQueueRecordsVisibility": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "UpdateMaxRecordSize": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "UpdateQueue": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "UpdateQueueRecordsVisibility": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "UpdateShardCount": {
+        "status": "unsupported",
+        "manifestOperation": "Kinesis.UpdateShardCount",
+        "remediation": "Remove manual shard resharding calls; Google Cloud Pub/Sub automatically scales throughput without shard management."
+      },
+      "UpdateStreamMode": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "UpdateStreamRecordDistributionStrategy": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      },
+      "UpdateStreamWarmThroughput": {
+        "status": "unsupported",
+        "remediation": "Manage Kinesis control-plane scaling, encryption, and consumer registration via Terraform //terraform/modules/aws-kinesis or native Cloud Pub/Sub."
+      }
+    }
+  }
 }

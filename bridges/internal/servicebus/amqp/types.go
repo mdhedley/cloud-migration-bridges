@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"time"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
@@ -215,11 +216,7 @@ func EncodeValue(buf *bytes.Buffer, val any) error {
 		}
 		buf.Write(raw)
 	case []Symbol:
-		items := make([]any, len(v))
-		for i, s := range v {
-			items[i] = s
-		}
-		return EncodeValue(buf, items)
+		encodeSymbolArray(buf, v)
 	case []string:
 		items := make([]any, len(v))
 		for i, s := range v {
@@ -733,12 +730,56 @@ func asInt64(v any) (int64, bool) {
 	return 0, false
 }
 
+func encodeSymbolArray(buf *bytes.Buffer, v []Symbol) {
+	useLongSym := false
+	for _, s := range v {
+		if len(s) > math.MaxUint8 {
+			useLongSym = true
+			break
+		}
+	}
+	var elems bytes.Buffer
+	if useLongSym {
+		elems.WriteByte(0xb3)
+		for _, s := range v {
+			var lb [4]byte
+			binary.BigEndian.PutUint32(lb[:], uint32(len(s)))
+			elems.Write(lb[:])
+			elems.WriteString(string(s))
+		}
+	} else {
+		elems.WriteByte(0xa3)
+		for _, s := range v {
+			elems.WriteByte(byte(len(s)))
+			elems.WriteString(string(s))
+		}
+	}
+	if len(v) <= math.MaxUint8 && 1+elems.Len() <= math.MaxUint8 {
+		buf.Write([]byte{0xe0, byte(1 + elems.Len()), byte(len(v))})
+	} else {
+		var hdr [9]byte
+		hdr[0] = 0xf0
+		binary.BigEndian.PutUint32(hdr[1:5], uint32(4+elems.Len()))
+		binary.BigEndian.PutUint32(hdr[5:9], uint32(len(v)))
+		buf.Write(hdr[:])
+	}
+	buf.Write(elems.Bytes())
+}
+
 func asString(v any) string {
 	switch tv := v.(type) {
 	case string:
 		return tv
 	case Symbol:
 		return string(tv)
+	case []byte:
+		return string(tv)
+	case UUID:
+		return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", tv[0:4], tv[4:6], tv[6:8], tv[8:10], tv[10:16])
+	case uint64:
+		return strconv.FormatUint(tv, 10)
+	case uint32:
+		return strconv.FormatUint(uint64(tv), 10)
 	default:
 		return ""
 	}

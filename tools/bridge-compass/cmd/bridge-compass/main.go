@@ -47,7 +47,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage:")
 	fmt.Fprintln(w, "  bridge-compass scan <path> [--format json|markdown|html] [--output <file>] [--manifests-dir <dir>]")
 	fmt.Fprintln(w, "  bridge-compass init-terraform <path> --out-dir <dir> [--topology sidecar_spec|cloud_run_internal|resources_only] [--manifests-dir <dir>]")
-	fmt.Fprintln(w, "  bridge-compass plan-evolution <path> [--target-stage 1|2|3|all] [--format markdown|json] [--output <file>] [--manifests-dir <dir>]")
+	fmt.Fprintln(w, "  bridge-compass plan-evolution <path> [--target-stage 1|2|3|all] [--to-category0] [--format markdown|json] [--output <file>] [--manifests-dir <dir>]")
 }
 
 // splitFlagsAndPositionals separates flags (whether before or after positional args)
@@ -225,6 +225,7 @@ func runPlanEvolution(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("plan-evolution", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	targetStage := fs.String("target-stage", "all", "Target migration stage (1, 2, 3, or all)")
+	toCategory0 := fs.Bool("to-category0", false, "Emit Category 0 Native GCP Graduation checklist")
 	format := fs.String("format", "markdown", "Output format (markdown or json)")
 	output := fs.String("output", "", "Output file path")
 	outputShort := fs.String("o", "", "Output file path")
@@ -266,7 +267,10 @@ func runPlanEvolution(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	plan := evolution.Build(res, ms, *targetStage)
+	plan := evolution.BuildWithOptions(res, ms, evolution.Options{
+		TargetStage: *targetStage,
+		ToCategory0: *toCategory0,
+	})
 	rendered, err := evolution.Render(plan, *format)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)

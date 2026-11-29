@@ -59,12 +59,44 @@ func (s SDKIdentifiers) ByLanguage(lang string) (LanguageSDKIdentifier, bool) {
 
 // OperationEntry describes one source-cloud API operation's compatibility status.
 type OperationEntry struct {
-	Operation  string `json:"operation"`
-	SubService string `json:"subService"`
-	Plane      string `json:"plane"`
-	Status     string `json:"status"`
-	GCPMapping string `json:"gcpMapping"`
-	Notes      string `json:"notes,omitempty"`
+	Operation   string `json:"operation"`
+	SubService  string `json:"subService"`
+	Plane       string `json:"plane"`
+	Status      string `json:"status"`
+	GCPMapping  string `json:"gcpMapping"`
+	Notes       string `json:"notes,omitempty"`
+	Remediation string `json:"remediation,omitempty"`
+}
+
+// Category0Target describes a native GCP Category 0 replacement target.
+// Accepts either a string or an object {targetService, minSdkVersion, guidePath} in JSON.
+type Category0Target struct {
+	TargetService string `json:"targetService"`
+	MinSDKVersion string `json:"minSdkVersion,omitempty"`
+	GuidePath     string `json:"guidePath"`
+}
+
+// UnmarshalJSON supports both string and structured object Category0Target values.
+func (c *Category0Target) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "\"") {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		c.TargetService = s
+		return nil
+	}
+	type alias Category0Target
+	var obj alias
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return err
+	}
+	*c = Category0Target(obj)
+	return nil
 }
 
 // KnownLimitation describes a semantic difference and its mitigation.
@@ -97,6 +129,8 @@ type Manifest struct {
 	Tier             string            `json:"tier"`
 	SourceCloud      string            `json:"sourceCloud"`
 	SourceService    string            `json:"sourceService"`
+	LifecycleStatus  string            `json:"lifecycleStatus,omitempty"`
+	Category0Target  *Category0Target  `json:"category0Target,omitempty"`
 	EnvOverrides     []EnvOverride     `json:"envOverrides"`
 	SDKIdentifiers   SDKIdentifiers    `json:"sdkIdentifiers"`
 	Operations       []OperationEntry  `json:"operations"`

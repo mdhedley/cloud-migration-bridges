@@ -120,37 +120,110 @@
   },
   "sdkIdentifiers": {
     "python": {
-      "packageNames": ["azure-eventgrid", "azure-eventhub", "azure-eventhub-checkpointstoreblob-aio"],
-      "astImportPatterns": ["azure.eventgrid", "azure.eventgrid.namespaces", "azure.eventhub", "azure.eventhub.aio"],
-      "clientInitSignatures": ["EventGridPublisherClient(", "EventGridConsumerClient(", "EventHubProducerClient.from_connection_string(", "EventHubConsumerClient.from_connection_string("],
+      "packageNames": [
+        "azure-eventgrid",
+        "azure-eventhub",
+        "azure-eventhub-checkpointstoreblob-aio"
+      ],
+      "astImportPatterns": [
+        "azure.eventgrid",
+        "azure.eventgrid.namespaces",
+        "azure.eventhub",
+        "azure.eventhub.aio"
+      ],
+      "clientInitSignatures": [
+        "EventGridPublisherClient(",
+        "EventGridConsumerClient(",
+        "EventHubProducerClient.from_connection_string(",
+        "EventHubConsumerClient.from_connection_string("
+      ],
       "stage2WrapperPackage": "gcp-migration-bridges-azure-eventgrid & gcp-migration-bridges-azure-eventhubs",
       "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.eventarc_publishing_v1.PublisherClient"
     },
     "typescript": {
-      "packageNames": ["@azure/eventgrid", "@azure/eventgrid-namespaces", "@azure/event-hubs", "@azure/eventhubs-checkpointstore-blob"],
-      "astImportPatterns": ["@azure/eventgrid", "@azure/eventgrid-namespaces", "@azure/event-hubs"],
-      "clientInitSignatures": ["new EventGridPublisherClient(", "new EventGridSenderClient(", "new EventGridReceiverClient(", "new EventHubProducerClient(", "new EventHubConsumerClient("],
+      "packageNames": [
+        "@azure/eventgrid",
+        "@azure/eventgrid-namespaces",
+        "@azure/event-hubs",
+        "@azure/eventhubs-checkpointstore-blob"
+      ],
+      "astImportPatterns": [
+        "@azure/eventgrid",
+        "@azure/eventgrid-namespaces",
+        "@azure/event-hubs"
+      ],
+      "clientInitSignatures": [
+        "new EventGridPublisherClient(",
+        "new EventGridSenderClient(",
+        "new EventGridReceiverClient(",
+        "new EventHubProducerClient(",
+        "new EventHubConsumerClient("
+      ],
       "stage2WrapperPackage": "@gcp-migration-bridges/azure-eventgrid & @gcp-migration-bridges/azure-eventhubs",
       "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
     },
     "java": {
-      "packageNames": ["com.azure:azure-messaging-eventgrid", "com.azure:azure-messaging-eventgrid-namespaces", "com.azure:azure-messaging-eventhubs", "com.azure:azure-messaging-eventhubs-checkpointstore-blob"],
-      "astImportPatterns": ["com.azure.messaging.eventgrid", "com.azure.messaging.eventgrid.namespaces", "com.azure.messaging.eventhubs"],
-      "clientInitSignatures": ["new EventGridPublisherClientBuilder()", "new EventGridSenderClientBuilder()", "new EventGridReceiverClientBuilder()", "new EventHubClientBuilder()"],
+      "packageNames": [
+        "com.azure:azure-messaging-eventgrid",
+        "com.azure:azure-messaging-eventgrid-namespaces",
+        "com.azure:azure-messaging-eventhubs",
+        "com.azure:azure-messaging-eventhubs-checkpointstore-blob"
+      ],
+      "astImportPatterns": [
+        "com.azure.messaging.eventgrid",
+        "com.azure.messaging.eventgrid.namespaces",
+        "com.azure.messaging.eventhubs"
+      ],
+      "clientInitSignatures": [
+        "new EventGridPublisherClientBuilder()",
+        "new EventGridSenderClientBuilder()",
+        "new EventGridReceiverClientBuilder()",
+        "new EventHubClientBuilder()"
+      ],
       "stage2WrapperPackage": "dev.gcpbridges:azure-eventgrid & dev.gcpbridges:azure-eventhubs",
       "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
     },
     "csharp": {
-      "packageNames": ["Azure.Messaging.EventGrid", "Azure.Messaging.EventGrid.Namespaces", "Azure.Messaging.EventHubs", "Azure.Messaging.EventHubs.Processor"],
-      "astImportPatterns": ["Azure.Messaging.EventGrid", "Azure.Messaging.EventGrid.Namespaces", "Azure.Messaging.EventHubs", "Azure.Messaging.EventHubs.Producer"],
-      "clientInitSignatures": ["new EventGridPublisherClient(", "new EventGridSenderClient(", "new EventGridReceiverClient(", "new EventHubProducerClient(", "new EventProcessorClient("],
+      "packageNames": [
+        "Azure.Messaging.EventGrid",
+        "Azure.Messaging.EventGrid.Namespaces",
+        "Azure.Messaging.EventHubs",
+        "Azure.Messaging.EventHubs.Processor"
+      ],
+      "astImportPatterns": [
+        "Azure.Messaging.EventGrid",
+        "Azure.Messaging.EventGrid.Namespaces",
+        "Azure.Messaging.EventHubs",
+        "Azure.Messaging.EventHubs.Producer"
+      ],
+      "clientInitSignatures": [
+        "new EventGridPublisherClient(",
+        "new EventGridSenderClient(",
+        "new EventGridReceiverClient(",
+        "new EventHubProducerClient(",
+        "new EventProcessorClient("
+      ],
       "stage2WrapperPackage": "GcpMigrationBridges.Azure.EventGrid & GcpMigrationBridges.Azure.EventHubs",
       "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
     },
     "go": {
-      "packageNames": ["github.com/Azure/azure-sdk-for-go/sdk/messaging/azeventgrid", "github.com/Azure/azure-sdk-for-go/sdk/messaging/eventgrid/aznamespaces", "github.com/Azure/azure-sdk-for-go/sdk/messaging/azeventhubs"],
-      "astImportPatterns": ["github.com/Azure/azure-sdk-for-go/sdk/messaging/azeventgrid", "github.com/Azure/azure-sdk-for-go/sdk/messaging/eventgrid/aznamespaces", "github.com/Azure/azure-sdk-for-go/sdk/messaging/azeventhubs"],
-      "clientInitSignatures": ["azeventgrid.NewClientWithSharedKeyCredential(", "aznamespaces.NewSenderClient(", "aznamespaces.NewReceiverClient(", "azeventhubs.NewProducerClientFromConnectionString(", "azeventhubs.NewConsumerClientFromConnectionString("],
+      "packageNames": [
+        "github.com/Azure/azure-sdk-for-go/sdk/messaging/azeventgrid",
+        "github.com/Azure/azure-sdk-for-go/sdk/messaging/eventgrid/aznamespaces",
+        "github.com/Azure/azure-sdk-for-go/sdk/messaging/azeventhubs"
+      ],
+      "astImportPatterns": [
+        "github.com/Azure/azure-sdk-for-go/sdk/messaging/azeventgrid",
+        "github.com/Azure/azure-sdk-for-go/sdk/messaging/eventgrid/aznamespaces",
+        "github.com/Azure/azure-sdk-for-go/sdk/messaging/azeventhubs"
+      ],
+      "clientInitSignatures": [
+        "azeventgrid.NewClientWithSharedKeyCredential(",
+        "aznamespaces.NewSenderClient(",
+        "aznamespaces.NewReceiverClient(",
+        "azeventhubs.NewProducerClientFromConnectionString(",
+        "azeventhubs.NewConsumerClientFromConnectionString("
+      ],
       "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/azeventgrid & github.com/mdhedley/gcp-migration-bridges/sdks/go/azeventhubs",
       "nativeEscapeHatchType": "*pubsub.Client"
     }
@@ -161,21 +234,30 @@
       "subService": "EventGrid",
       "plane": "data",
       "status": "supported",
-      "gcpMapping": "Native 1:1 CloudEvents v1.0 pass-through to Eventarc Advanced PublishEvents / Pub/Sub topic."
+      "gcpMapping": "Native 1:1 CloudEvents v1.0 pass-through to Eventarc Advanced PublishEvents / Pub/Sub topic.",
+      "upstreamOperations": [
+        "azure:eventgrid:PublishCloudEventEvents"
+      ]
     },
     {
       "operation": "SendEventsEventGridSchema",
       "subService": "EventGrid",
       "plane": "data",
       "status": "supported",
-      "gcpMapping": "Normalizes EventGridEvent (id, eventType -> type, subject, topic -> source, eventTime -> time, data) into CloudEvents v1.0 in BILINGUAL_NATIVE."
+      "gcpMapping": "Normalizes EventGridEvent (id, eventType -> type, subject, topic -> source, eventTime -> time, data) into CloudEvents v1.0 in BILINGUAL_NATIVE.",
+      "upstreamOperations": [
+        "azure:eventgrid:PublishEventGridEvents"
+      ]
     },
     {
       "operation": "PublishNamespaceEvents",
       "subService": "EventGridNamespaces",
       "plane": "data",
       "status": "supported",
-      "gcpMapping": "Event Grid Namespaces POST /topics/{topic}:publish forwarding CloudEvents v1.0 batches to Eventarc / Pub/Sub namespace topic."
+      "gcpMapping": "Event Grid Namespaces POST /topics/{topic}:publish forwarding CloudEvents v1.0 batches to Eventarc / Pub/Sub namespace topic.",
+      "upstreamOperations": [
+        "azure:eventgrid-namespaces:PublishCloudEvent"
+      ]
     },
     {
       "operation": "ReceiveCloudEvents",
@@ -252,14 +334,18 @@
       "subService": "EventGrid",
       "plane": "control_write",
       "status": "dev_only",
-      "gcpMapping": "Provisioned declaratively as google_eventarc_trigger / google_eventarc_enrollment in Terraform."
+      "gcpMapping": "Provisioned declaratively as google_eventarc_trigger / google_eventarc_enrollment in Terraform.",
+      "upstreamOperations": [
+        "protocol:azure-eventgrid-arm-subscription"
+      ]
     },
     {
       "operation": "EventHubsCaptureAvroParquet",
       "subService": "EventHubs",
       "plane": "control_write",
       "status": "unsupported",
-      "gcpMapping": "Replace Event Hubs Capture DDL with native Pub/Sub Cloud Storage Subscriptions (writes Avro/Text batches directly to GCS with zero compute!)."
+      "gcpMapping": "Replace Event Hubs Capture DDL with native Pub/Sub Cloud Storage Subscriptions (writes Avro/Text batches directly to GCS with zero compute!).",
+      "remediation": "Use Cloud Pub/Sub Cloud Storage Subscriptions or Dataflow Pub/Sub-to-GCS templates for Avro/Parquet archival."
     }
   ],
   "knownLimitations": [
@@ -297,5 +383,79 @@
       "triggerPattern": "Adding a new ConsumerGroup string in application code without declaring it in Terraform.",
       "recommendation": "Declare all consumer_groups in //terraform/modules/azure-eventhubs (default ['$Default'] is always created automatically)."
     }
-  ]
+  ],
+  "lifecycleStatus": "active",
+  "upstreamClassifications": {
+    "azure:eventgrid": {
+      "PublishCloudEventEvents": {
+        "status": "supported",
+        "manifestOperation": "EventGrid.SendEventsCloudEventSchema"
+      },
+      "PublishCustomEventEvents": {
+        "status": "unsupported",
+        "remediation": "Use CloudEvents / EventGrid data-plane ingestion or Terraform //terraform/modules/azure-eventgrid."
+      },
+      "PublishEventGridEvents": {
+        "status": "supported",
+        "manifestOperation": "EventGrid.SendEventsEventGridSchema"
+      }
+    },
+    "azure:eventgrid-namespaces": {
+      "AcknowledgeCloudEvents": {
+        "status": "supported",
+        "manifestOperation": "EventGridNamespaces.AcknowledgeCloudEvents"
+      },
+      "PublishCloudEvent": {
+        "status": "supported",
+        "manifestOperation": "EventGridNamespaces.PublishNamespaceEvents"
+      },
+      "PublishCloudEvents": {
+        "status": "unsupported",
+        "remediation": "Use EventGridNamespace data-plane publish/receive/ack/reject/release/renew operations or Terraform //terraform/modules/azure-eventgrid."
+      },
+      "ReceiveCloudEvents": {
+        "status": "supported",
+        "manifestOperation": "EventGridNamespaces.ReceiveCloudEvents"
+      },
+      "RejectCloudEvents": {
+        "status": "supported",
+        "manifestOperation": "EventGridNamespaces.RejectCloudEvents"
+      },
+      "ReleaseCloudEvents": {
+        "status": "supported",
+        "manifestOperation": "EventGridNamespaces.ReleaseCloudEvents"
+      },
+      "RenewCloudEventLocks": {
+        "status": "supported",
+        "manifestOperation": "EventGridNamespaces.RenewCloudEventLocks"
+      }
+    },
+    "azure:eventhubs": {
+      "EventHubsCaptureAvroParquet": {
+        "status": "unsupported",
+        "manifestOperation": "EventHubs.EventHubsCaptureAvroParquet",
+        "remediation": "Use Cloud Pub/Sub Cloud Storage Subscriptions or Dataflow Pub/Sub-to-GCS templates for Avro/Parquet archival."
+      },
+      "GetEventHubProperties": {
+        "status": "discovery_only",
+        "manifestOperation": "EventHubs.GetEventHubProperties"
+      },
+      "GetPartitionProperties": {
+        "status": "discovery_only",
+        "manifestOperation": "EventHubs.GetPartitionProperties"
+      },
+      "ReadEvents": {
+        "status": "supported",
+        "manifestOperation": "EventHubs.ReadEvents"
+      },
+      "SendEventBatch": {
+        "status": "supported",
+        "manifestOperation": "EventHubs.SendEventBatch"
+      },
+      "UpdateCheckpoint": {
+        "status": "supported",
+        "manifestOperation": "EventHubs.UpdateCheckpoint"
+      }
+    }
+  }
 }

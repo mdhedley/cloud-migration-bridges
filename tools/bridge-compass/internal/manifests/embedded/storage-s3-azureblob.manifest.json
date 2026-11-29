@@ -109,37 +109,99 @@
   },
   "sdkIdentifiers": {
     "python": {
-      "packageNames": ["boto3", "s3fs", "smart-open", "azure-storage-blob"],
-      "astImportPatterns": ["boto3", "s3fs", "azure.storage.blob", "azure.storage.blob.aio"],
-      "clientInitSignatures": ["boto3.client('s3')", "boto3.resource('s3')", "BlobServiceClient.from_connection_string(", "BlobServiceClient("],
+      "packageNames": [
+        "boto3",
+        "s3fs",
+        "smart-open",
+        "azure-storage-blob"
+      ],
+      "astImportPatterns": [
+        "boto3",
+        "s3fs",
+        "azure.storage.blob",
+        "azure.storage.blob.aio"
+      ],
+      "clientInitSignatures": [
+        "boto3.client('s3')",
+        "boto3.resource('s3')",
+        "BlobServiceClient.from_connection_string(",
+        "BlobServiceClient("
+      ],
       "stage2WrapperPackage": "gcp-migration-bridges-azure-blob-storage & gcp-migration-bridges-aws-s3-advanced",
       "nativeEscapeHatchType": "google.cloud.storage.Client"
     },
     "typescript": {
-      "packageNames": ["@aws-sdk/client-s3", "@aws-sdk/lib-storage", "@aws-sdk/s3-request-presigner", "@azure/storage-blob"],
-      "astImportPatterns": ["@aws-sdk/client-s3", "@aws-sdk/lib-storage", "@azure/storage-blob"],
-      "clientInitSignatures": ["new S3Client(", "new Upload(", "BlobServiceClient.fromConnectionString(", "new BlobServiceClient("],
+      "packageNames": [
+        "@aws-sdk/client-s3",
+        "@aws-sdk/lib-storage",
+        "@aws-sdk/s3-request-presigner",
+        "@azure/storage-blob"
+      ],
+      "astImportPatterns": [
+        "@aws-sdk/client-s3",
+        "@aws-sdk/lib-storage",
+        "@azure/storage-blob"
+      ],
+      "clientInitSignatures": [
+        "new S3Client(",
+        "new Upload(",
+        "BlobServiceClient.fromConnectionString(",
+        "new BlobServiceClient("
+      ],
       "stage2WrapperPackage": "@gcp-migration-bridges/azure-blob-storage & @gcp-migration-bridges/aws-s3-advanced",
       "nativeEscapeHatchType": "@google-cloud/storage.Storage"
     },
     "java": {
-      "packageNames": ["software.amazon.awssdk:s3", "software.amazon.awssdk:s3-transfer-manager", "com.azure:azure-storage-blob"],
-      "astImportPatterns": ["software.amazon.awssdk.services.s3", "com.azure.storage.blob"],
-      "clientInitSignatures": ["S3Client.builder()", "S3AsyncClient.builder()", "new BlobServiceClientBuilder()"],
+      "packageNames": [
+        "software.amazon.awssdk:s3",
+        "software.amazon.awssdk:s3-transfer-manager",
+        "com.azure:azure-storage-blob"
+      ],
+      "astImportPatterns": [
+        "software.amazon.awssdk.services.s3",
+        "com.azure.storage.blob"
+      ],
+      "clientInitSignatures": [
+        "S3Client.builder()",
+        "S3AsyncClient.builder()",
+        "new BlobServiceClientBuilder()"
+      ],
       "stage2WrapperPackage": "dev.gcpbridges:azure-blob-storage & dev.gcpbridges:aws-s3-advanced",
       "nativeEscapeHatchType": "com.google.cloud.storage.Storage"
     },
     "csharp": {
-      "packageNames": ["AWSSDK.S3", "Azure.Storage.Blobs"],
-      "astImportPatterns": ["Amazon.S3", "Amazon.S3.Transfer", "Azure.Storage.Blobs"],
-      "clientInitSignatures": ["new AmazonS3Client(", "new BlobServiceClient(", "new BlobContainerClient("],
+      "packageNames": [
+        "AWSSDK.S3",
+        "Azure.Storage.Blobs"
+      ],
+      "astImportPatterns": [
+        "Amazon.S3",
+        "Amazon.S3.Transfer",
+        "Azure.Storage.Blobs"
+      ],
+      "clientInitSignatures": [
+        "new AmazonS3Client(",
+        "new BlobServiceClient(",
+        "new BlobContainerClient("
+      ],
       "stage2WrapperPackage": "GcpMigrationBridges.Azure.BlobStorage & GcpMigrationBridges.Aws.S3",
       "nativeEscapeHatchType": "Google.Cloud.Storage.V1.StorageClient"
     },
     "go": {
-      "packageNames": ["github.com/aws/aws-sdk-go-v2/service/s3", "github.com/aws/aws-sdk-go-v2/feature/s3/manager", "github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"],
-      "astImportPatterns": ["github.com/aws/aws-sdk-go-v2/service/s3", "github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"],
-      "clientInitSignatures": ["s3.NewFromConfig(", "azblob.NewClientFromConnectionString(", "azblob.NewClient("],
+      "packageNames": [
+        "github.com/aws/aws-sdk-go-v2/service/s3",
+        "github.com/aws/aws-sdk-go-v2/feature/s3/manager",
+        "github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
+      ],
+      "astImportPatterns": [
+        "github.com/aws/aws-sdk-go-v2/service/s3",
+        "github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
+      ],
+      "clientInitSignatures": [
+        "s3.NewFromConfig(",
+        "azblob.NewClientFromConnectionString(",
+        "azblob.NewClient("
+      ],
       "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/azblob & github.com/mdhedley/gcp-migration-bridges/sdks/go/awss3",
       "nativeEscapeHatchType": "*storage.Client"
     }
@@ -277,35 +339,57 @@
       "subService": "AzureBlob",
       "plane": "data",
       "status": "supported",
-      "gcpMapping": "Streaming GCS WriteObject mapping x-ms-meta-* -> GCS metadata and x-ms-blob-content-type -> Content-Type."
+      "gcpMapping": "Streaming GCS WriteObject mapping x-ms-meta-* -> GCS metadata and x-ms-blob-content-type -> Content-Type.",
+      "upstreamOperations": [
+        "azure:storage-blob:BlockBlob_Upload"
+      ]
     },
     {
       "operation": "DownloadBlob",
       "subService": "AzureBlob",
       "plane": "data",
       "status": "supported",
-      "gcpMapping": "Streaming GCS ReadObject supporting x-ms-range partial reads (206 Partial Content)."
+      "gcpMapping": "Streaming GCS ReadObject supporting x-ms-range partial reads (206 Partial Content).",
+      "upstreamOperations": [
+        "azure:storage-blob:Blob_Download"
+      ]
     },
     {
       "operation": "StageBlockAndCommitBlockList",
       "subService": "AzureBlob",
       "plane": "data",
       "status": "supported",
-      "gcpMapping": "Stages uncommitted blocks under _bridge_blocks/{blob}/{base64BlockId} (or native GCS XML MPU when ordered) and assembles via server-side GCS ComposeObject tree!"
+      "gcpMapping": "Stages uncommitted blocks under _bridge_blocks/{blob}/{base64BlockId} (or native GCS XML MPU when ordered) and assembles via server-side GCS ComposeObject tree!",
+      "upstreamOperations": [
+        "azure:storage-blob:BlockBlob_StageBlock",
+        "azure:storage-blob:BlockBlob_CommitBlockList",
+        "azure:storage-blob:BlockBlob_GetBlockList"
+      ]
     },
     {
       "operation": "ListBlobsHierarchySegment",
       "subService": "AzureBlob",
       "plane": "data",
       "status": "supported",
-      "gcpMapping": "GCS ListObjects with prefix + delimiter returning BlobItem and BlobPrefix XML elements."
+      "gcpMapping": "GCS ListObjects with prefix + delimiter returning BlobItem and BlobPrefix XML elements.",
+      "upstreamOperations": [
+        "azure:storage-blob:Container_ListBlobHierarchySegment",
+        "azure:storage-blob:Container_ListBlobFlatSegment"
+      ]
     },
     {
       "operation": "AcquireBlobLease",
       "subService": "AzureBlob",
       "plane": "data",
       "status": "supported",
-      "gcpMapping": "Atomic optimistic metageneration CAS update stamping custom metadata lock token + expiry on the GCS object."
+      "gcpMapping": "Atomic optimistic metageneration CAS update stamping custom metadata lock token + expiry on the GCS object.",
+      "upstreamOperations": [
+        "azure:storage-blob:Blob_AcquireLease",
+        "azure:storage-blob:Blob_RenewLease",
+        "azure:storage-blob:Blob_ReleaseLease",
+        "azure:storage-blob:Blob_BreakLease",
+        "azure:storage-blob:Blob_ChangeLease"
+      ]
     },
     {
       "operation": "ListBuckets",
@@ -326,7 +410,8 @@
       "subService": "S3",
       "plane": "data",
       "status": "unsupported",
-      "gcpMapping": "AWS deprecated S3 Select; query Parquet/CSV/JSON objects directly in place via BigQuery BigLake External Tables."
+      "gcpMapping": "AWS deprecated S3 Select; query Parquet/CSV/JSON objects directly in place via BigQuery BigLake External Tables.",
+      "remediation": "Query Parquet, CSV, and JSON objects in place on Cloud Storage using BigQuery BigLake External Tables."
     },
     {
       "operation": "PageBlobAndAppendBlob",
@@ -334,7 +419,15 @@
       "plane": "data",
       "status": "supported",
       "gcpMapping": "AppendBlob supported via COALESCED_COMPOSE (1 Hz coalesced append up to 31 segments on standard GCS buckets) and ZONAL_APPENDABLE (GCS Rapid Storage native BidiWriteObject); PageBlob supported via SPARSE_EXTENTS (512-byte aligned app-level sparse extents).",
-      "notes": "Application-level PageBlob and AppendBlob workloads are supported; VM *.vhd OS/data disks and SQL Server database files are excluded (use Persistent Disk / Hyperdisk instead)."
+      "notes": "Application-level PageBlob and AppendBlob workloads are supported; VM *.vhd OS/data disks and SQL Server database files are excluded (use Persistent Disk / Hyperdisk instead).",
+      "upstreamOperations": [
+        "azure:storage-blob:AppendBlob_Create",
+        "azure:storage-blob:AppendBlob_AppendBlock",
+        "azure:storage-blob:PageBlob_Create",
+        "azure:storage-blob:PageBlob_UploadPages",
+        "azure:storage-blob:PageBlob_GetPageRanges",
+        "azure:storage-blob:PageBlob_ClearPages"
+      ]
     }
   ],
   "knownLimitations": [
@@ -380,5 +473,748 @@
       "triggerPattern": "Uploading or downloading 5 GiB Parquet/video files through a proxy that buffers entire HTTP bodies in RAM to compute SHA-256 digests causes OOMKills.",
       "recommendation": "The Go storage bridge uses strictly bounded 64 KiB streaming pipes verifying `STREAMING-AWS4-HMAC-SHA256-PAYLOAD` chunk signatures incrementally before `storage.Writer.Close()`, maintaining <35 MiB constant RSS regardless of object size."
     }
-  ]
+  ],
+  "lifecycleStatus": "active",
+  "upstreamClassifications": {
+    "aws:s3": {
+      "AbortMultipartUpload": {
+        "status": "supported"
+      },
+      "CompleteMultipartUpload": {
+        "status": "supported"
+      },
+      "CopyObject": {
+        "status": "supported",
+        "manifestOperation": "S3.CopyObject"
+      },
+      "CreateBucket": {
+        "status": "dev_only",
+        "manifestOperation": "S3.CreateBucket"
+      },
+      "CreateBucketMetadataConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "CreateBucketMetadataTableConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "CreateMultipartUpload": {
+        "status": "supported",
+        "manifestOperation": "S3.CreateMultipartUpload"
+      },
+      "CreateSession": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "DeleteBucket": {
+        "status": "dev_only"
+      },
+      "DeleteBucketAnalyticsConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "DeleteBucketCors": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "DeleteBucketEncryption": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "DeleteBucketIntelligentTieringConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "DeleteBucketInventoryConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "DeleteBucketLifecycle": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "DeleteBucketMetadataConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "DeleteBucketMetadataTableConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "DeleteBucketMetricsConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "DeleteBucketOwnershipControls": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "DeleteBucketPolicy": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "DeleteBucketReplication": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "DeleteBucketTagging": {
+        "status": "dev_only"
+      },
+      "DeleteBucketWebsite": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "DeleteObject": {
+        "status": "supported",
+        "manifestOperation": "S3.DeleteObject"
+      },
+      "DeleteObjectAnnotation": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "DeleteObjectTagging": {
+        "status": "supported",
+        "manifestOperation": "S3.DeleteObjectTagging"
+      },
+      "DeleteObjects": {
+        "status": "supported",
+        "manifestOperation": "S3.DeleteObjects"
+      },
+      "DeletePublicAccessBlock": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "GetBucketAbac": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "GetBucketAccelerateConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "GetBucketAcl": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "GetBucketAnalyticsConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "GetBucketCors": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "GetBucketEncryption": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "GetBucketIntelligentTieringConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "GetBucketInventoryConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "GetBucketLifecycle": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "GetBucketLifecycleConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "GetBucketLocation": {
+        "status": "discovery_only"
+      },
+      "GetBucketLogging": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "GetBucketMetadataConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "GetBucketMetadataTableConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "GetBucketMetricsConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "GetBucketNotification": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "GetBucketNotificationConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "GetBucketOwnershipControls": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "GetBucketPolicy": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "GetBucketPolicyStatus": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "GetBucketReplication": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "GetBucketRequestPayment": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "GetBucketTagging": {
+        "status": "discovery_only"
+      },
+      "GetBucketVersioning": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "GetBucketWebsite": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "GetObject": {
+        "status": "supported",
+        "manifestOperation": "S3.GetObject"
+      },
+      "GetObjectAcl": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "GetObjectAnnotation": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "GetObjectAttributes": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "GetObjectLegalHold": {
+        "status": "supported",
+        "manifestOperation": "S3.GetObjectLegalHold"
+      },
+      "GetObjectLockConfiguration": {
+        "status": "discovery_only",
+        "manifestOperation": "S3.GetObjectLockConfiguration"
+      },
+      "GetObjectRetention": {
+        "status": "supported",
+        "manifestOperation": "S3.GetObjectRetention"
+      },
+      "GetObjectTagging": {
+        "status": "supported",
+        "manifestOperation": "S3.GetObjectTagging"
+      },
+      "GetObjectTorrent": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "GetPublicAccessBlock": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "HeadBucket": {
+        "status": "discovery_only"
+      },
+      "HeadObject": {
+        "status": "supported",
+        "manifestOperation": "S3.HeadObject"
+      },
+      "ListBucketAnalyticsConfigurations": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "ListBucketIntelligentTieringConfigurations": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "ListBucketInventoryConfigurations": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "ListBucketMetricsConfigurations": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "ListBuckets": {
+        "status": "discovery_only",
+        "manifestOperation": "S3.ListBuckets"
+      },
+      "ListDirectoryBuckets": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "ListMultipartUploads": {
+        "status": "discovery_only"
+      },
+      "ListObjectAnnotations": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "ListObjectVersions": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "ListObjects": {
+        "status": "supported"
+      },
+      "ListObjectsV2": {
+        "status": "supported",
+        "manifestOperation": "S3.ListObjectsV2"
+      },
+      "ListParts": {
+        "status": "discovery_only"
+      },
+      "PutBucketAbac": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "PutBucketAccelerateConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "PutBucketAcl": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "PutBucketAnalyticsConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "PutBucketCors": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "PutBucketEncryption": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "PutBucketIntelligentTieringConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "PutBucketInventoryConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "PutBucketLifecycle": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "PutBucketLifecycleConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "PutBucketLogging": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "PutBucketMetricsConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "PutBucketNotification": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "PutBucketNotificationConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "PutBucketOwnershipControls": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "PutBucketPolicy": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "PutBucketReplication": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "PutBucketRequestPayment": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "PutBucketTagging": {
+        "status": "dev_only"
+      },
+      "PutBucketVersioning": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "PutBucketWebsite": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "PutObject": {
+        "status": "supported",
+        "manifestOperation": "S3.PutObject"
+      },
+      "PutObjectAcl": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "PutObjectAnnotation": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "PutObjectLegalHold": {
+        "status": "supported",
+        "manifestOperation": "S3.PutObjectLegalHold"
+      },
+      "PutObjectLockConfiguration": {
+        "status": "dev_only",
+        "manifestOperation": "S3.PutObjectLockConfiguration"
+      },
+      "PutObjectRetention": {
+        "status": "supported",
+        "manifestOperation": "S3.PutObjectRetention"
+      },
+      "PutObjectTagging": {
+        "status": "supported",
+        "manifestOperation": "S3.PutObjectTagging"
+      },
+      "PutPublicAccessBlock": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "RenameObject": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "RestoreObject": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "SelectObjectContent": {
+        "status": "unsupported",
+        "manifestOperation": "S3.SelectObjectContent",
+        "remediation": "Query Parquet, CSV, and JSON objects in place on Cloud Storage using BigQuery BigLake External Tables."
+      },
+      "UpdateBucketMetadataAnnotationTableConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "UpdateBucketMetadataInventoryTableConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "UpdateBucketMetadataJournalTableConfiguration": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "UpdateObjectEncryption": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      },
+      "UploadPart": {
+        "status": "supported"
+      },
+      "UploadPartCopy": {
+        "status": "supported",
+        "manifestOperation": "S3.UploadPartCopy"
+      },
+      "WriteGetObjectResponse": {
+        "status": "unsupported",
+        "remediation": "Manage S3 bucket policies, replication, lifecycle, analytics, and inventory via Terraform //terraform/modules/aws-s3-advanced or GCS bucket IAM/lifecycle."
+      }
+    },
+    "azure:storage-blob": {
+      "AppendBlob_AppendBlock": {
+        "status": "supported",
+        "manifestOperation": "AzureBlob.PageBlobAndAppendBlob"
+      },
+      "AppendBlob_AppendBlockFromUrl": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "AppendBlob_Create": {
+        "status": "supported",
+        "manifestOperation": "AzureBlob.PageBlobAndAppendBlob"
+      },
+      "AppendBlob_Seal": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Blob_AbortCopyFromURL": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Blob_AcquireLease": {
+        "status": "supported",
+        "manifestOperation": "AzureBlob.AcquireBlobLease"
+      },
+      "Blob_BreakLease": {
+        "status": "supported",
+        "manifestOperation": "AzureBlob.AcquireBlobLease"
+      },
+      "Blob_ChangeLease": {
+        "status": "supported",
+        "manifestOperation": "AzureBlob.AcquireBlobLease"
+      },
+      "Blob_CopyFromURL": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Blob_CreateSnapshot": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Blob_Delete": {
+        "status": "supported"
+      },
+      "Blob_DeleteImmutabilityPolicy": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Blob_Download": {
+        "status": "supported",
+        "manifestOperation": "AzureBlob.DownloadBlob"
+      },
+      "Blob_GetAccountInfo": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Blob_GetLayout": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Blob_GetProperties": {
+        "status": "discovery_only"
+      },
+      "Blob_GetTags": {
+        "status": "supported"
+      },
+      "Blob_Query": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Blob_ReleaseLease": {
+        "status": "supported",
+        "manifestOperation": "AzureBlob.AcquireBlobLease"
+      },
+      "Blob_RenewLease": {
+        "status": "supported",
+        "manifestOperation": "AzureBlob.AcquireBlobLease"
+      },
+      "Blob_SetExpiry": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Blob_SetHTTPHeaders": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Blob_SetImmutabilityPolicy": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Blob_SetLegalHold": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Blob_SetMetadata": {
+        "status": "supported"
+      },
+      "Blob_SetTags": {
+        "status": "supported"
+      },
+      "Blob_SetTier": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Blob_StartCopyFromURL": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Blob_Undelete": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "BlockBlob_CommitBlockList": {
+        "status": "supported",
+        "manifestOperation": "AzureBlob.StageBlockAndCommitBlockList"
+      },
+      "BlockBlob_GetBlockList": {
+        "status": "supported",
+        "manifestOperation": "AzureBlob.StageBlockAndCommitBlockList"
+      },
+      "BlockBlob_PutBlobFromUrl": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "BlockBlob_StageBlock": {
+        "status": "supported",
+        "manifestOperation": "AzureBlob.StageBlockAndCommitBlockList"
+      },
+      "BlockBlob_StageBlockFromURL": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "BlockBlob_Upload": {
+        "status": "supported",
+        "manifestOperation": "AzureBlob.UploadBlob"
+      },
+      "Container_AcquireLease": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Container_BreakLease": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Container_ChangeLease": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Container_Create": {
+        "status": "dev_only"
+      },
+      "Container_CreateSession": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Container_Delete": {
+        "status": "dev_only"
+      },
+      "Container_FilterBlobs": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Container_GetAccessPolicy": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Container_GetAccountInfo": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Container_GetProperties": {
+        "status": "discovery_only"
+      },
+      "Container_ListBlobFlatSegment": {
+        "status": "supported",
+        "manifestOperation": "AzureBlob.ListBlobsHierarchySegment"
+      },
+      "Container_ListBlobFlatSegment_ApacheArrow": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Container_ListBlobHierarchySegment": {
+        "status": "supported",
+        "manifestOperation": "AzureBlob.ListBlobsHierarchySegment"
+      },
+      "Container_ListBlobHierarchySegment_ApacheArrow": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Container_ReleaseLease": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Container_Rename": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Container_RenewLease": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Container_Restore": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Container_SetAccessPolicy": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Container_SetMetadata": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Container_SubmitBatch": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "PageBlob_ClearPages": {
+        "status": "supported",
+        "manifestOperation": "AzureBlob.PageBlobAndAppendBlob"
+      },
+      "PageBlob_CopyIncremental": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "PageBlob_Create": {
+        "status": "supported",
+        "manifestOperation": "AzureBlob.PageBlobAndAppendBlob"
+      },
+      "PageBlob_GetPageRanges": {
+        "status": "supported",
+        "manifestOperation": "AzureBlob.PageBlobAndAppendBlob"
+      },
+      "PageBlob_GetPageRangesDiff": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "PageBlob_Resize": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "PageBlob_UpdateSequenceNumber": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "PageBlob_UploadPages": {
+        "status": "supported",
+        "manifestOperation": "AzureBlob.PageBlobAndAppendBlob"
+      },
+      "PageBlob_UploadPagesFromURL": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Service_FilterBlobs": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Service_GetAccountInfo": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Service_GetProperties": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Service_GetStatistics": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Service_GetUserDelegationKey": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Service_ListContainersSegment": {
+        "status": "discovery_only"
+      },
+      "Service_SetProperties": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      },
+      "Service_SubmitBatch": {
+        "status": "unsupported",
+        "remediation": "Manage Azure Blob tiering, immutability, batch, and DataLake/ADLS policies via Terraform //terraform/modules/azure-blob-storage or GCS APIs."
+      }
+    }
+  }
 }

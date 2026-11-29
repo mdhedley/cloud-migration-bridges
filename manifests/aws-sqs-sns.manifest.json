@@ -112,37 +112,92 @@
   },
   "sdkIdentifiers": {
     "python": {
-      "packageNames": ["boto3", "aioboto3", "kombu", "celery"],
-      "astImportPatterns": ["boto3", "aioboto3", "kombu.transport.SQS"],
-      "clientInitSignatures": ["boto3.client('sqs')", "boto3.resource('sqs')", "boto3.client('sns')"],
+      "packageNames": [
+        "boto3",
+        "aioboto3",
+        "kombu",
+        "celery"
+      ],
+      "astImportPatterns": [
+        "boto3",
+        "aioboto3",
+        "kombu.transport.SQS"
+      ],
+      "clientInitSignatures": [
+        "boto3.client('sqs')",
+        "boto3.resource('sqs')",
+        "boto3.client('sns')"
+      ],
       "stage2WrapperPackage": "gcp-migration-bridges-aws-sqs-sns",
       "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.pubsub_v1.SubscriberClient"
     },
     "typescript": {
-      "packageNames": ["@aws-sdk/client-sqs", "@aws-sdk/client-sns", "sqs-consumer"],
-      "astImportPatterns": ["@aws-sdk/client-sqs", "@aws-sdk/client-sns", "sqs-consumer"],
-      "clientInitSignatures": ["new SQSClient(", "new SNSClient(", "Consumer.create("],
+      "packageNames": [
+        "@aws-sdk/client-sqs",
+        "@aws-sdk/client-sns",
+        "sqs-consumer"
+      ],
+      "astImportPatterns": [
+        "@aws-sdk/client-sqs",
+        "@aws-sdk/client-sns",
+        "sqs-consumer"
+      ],
+      "clientInitSignatures": [
+        "new SQSClient(",
+        "new SNSClient(",
+        "Consumer.create("
+      ],
       "stage2WrapperPackage": "@gcp-migration-bridges/aws-sqs-sns",
       "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
     },
     "java": {
-      "packageNames": ["software.amazon.awssdk:sqs", "software.amazon.awssdk:sns", "io.awspring.cloud:spring-cloud-aws-starter-sqs"],
-      "astImportPatterns": ["software.amazon.awssdk.services.sqs", "software.amazon.awssdk.services.sns", "io.awspring.cloud.sqs"],
-      "clientInitSignatures": ["SqsClient.builder()", "SqsAsyncClient.builder()", "SnsClient.builder()"],
+      "packageNames": [
+        "software.amazon.awssdk:sqs",
+        "software.amazon.awssdk:sns",
+        "io.awspring.cloud:spring-cloud-aws-starter-sqs"
+      ],
+      "astImportPatterns": [
+        "software.amazon.awssdk.services.sqs",
+        "software.amazon.awssdk.services.sns",
+        "io.awspring.cloud.sqs"
+      ],
+      "clientInitSignatures": [
+        "SqsClient.builder()",
+        "SqsAsyncClient.builder()",
+        "SnsClient.builder()"
+      ],
       "stage2WrapperPackage": "dev.gcpbridges:aws-sqs-sns",
       "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
     },
     "csharp": {
-      "packageNames": ["AWSSDK.SQS", "AWSSDK.SimpleNotificationService"],
-      "astImportPatterns": ["Amazon.SQS", "Amazon.SimpleNotificationService"],
-      "clientInitSignatures": ["new AmazonSQSClient(", "new AmazonSimpleNotificationServiceClient("],
+      "packageNames": [
+        "AWSSDK.SQS",
+        "AWSSDK.SimpleNotificationService"
+      ],
+      "astImportPatterns": [
+        "Amazon.SQS",
+        "Amazon.SimpleNotificationService"
+      ],
+      "clientInitSignatures": [
+        "new AmazonSQSClient(",
+        "new AmazonSimpleNotificationServiceClient("
+      ],
       "stage2WrapperPackage": "GcpMigrationBridges.Aws.SqsSns",
       "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
     },
     "go": {
-      "packageNames": ["github.com/aws/aws-sdk-go-v2/service/sqs", "github.com/aws/aws-sdk-go-v2/service/sns"],
-      "astImportPatterns": ["github.com/aws/aws-sdk-go-v2/service/sqs", "github.com/aws/aws-sdk-go-v2/service/sns"],
-      "clientInitSignatures": ["sqs.NewFromConfig(", "sns.NewFromConfig("],
+      "packageNames": [
+        "github.com/aws/aws-sdk-go-v2/service/sqs",
+        "github.com/aws/aws-sdk-go-v2/service/sns"
+      ],
+      "astImportPatterns": [
+        "github.com/aws/aws-sdk-go-v2/service/sqs",
+        "github.com/aws/aws-sdk-go-v2/service/sns"
+      ],
+      "clientInitSignatures": [
+        "sqs.NewFromConfig(",
+        "sns.NewFromConfig("
+      ],
       "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/awssqssns",
       "nativeEscapeHatchType": "*pubsub.Client"
     }
@@ -252,7 +307,12 @@
       "subService": "SNS",
       "plane": "data",
       "status": "unsupported",
-      "gcpMapping": "Direct PhoneNumber SMS or PlatformApplicationArn APNS/FCM delivery is out of scope; use Firebase Cloud Messaging (FCM) or Twilio/Bird."
+      "gcpMapping": "Direct PhoneNumber SMS or PlatformApplicationArn APNS/FCM delivery is out of scope; use Firebase Cloud Messaging (FCM) or Twilio/Bird.",
+      "remediation": "Integrate Firebase Cloud Messaging (FCM) or a dedicated SMS provider directly in Stage 3 instead of SNS SMS/APNS push.",
+      "upstreamOperations": [
+        "aws:sns:CreatePlatformEndpoint",
+        "aws:sns:SetSMSAttributes"
+      ]
     }
   ],
   "knownLimitations": [
@@ -298,5 +358,265 @@
       "triggerPattern": "Producers stuffing multi-kilobyte JSON blobs inside SQS MessageAttributes instead of MessageBody.",
       "recommendation": "Keep metadata attributes <1 KiB, or enable STRICT_ENVELOPE to pack oversize MessageAttributes inside the 10 MiB Pub/Sub message body."
     }
-  ]
+  ],
+  "lifecycleStatus": "active",
+  "upstreamClassifications": {
+    "aws:sns": {
+      "AddPermission": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "CheckIfPhoneNumberIsOptedOut": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "ConfirmSubscription": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "CreatePlatformApplication": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "CreatePlatformEndpoint": {
+        "status": "unsupported",
+        "manifestOperation": "SNS.PublishSMSOrMobilePush",
+        "remediation": "Integrate Firebase Cloud Messaging (FCM) or a dedicated SMS provider directly in Stage 3 instead of SNS SMS/APNS push."
+      },
+      "CreateSMSSandboxPhoneNumber": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "CreateTopic": {
+        "status": "dev_only",
+        "manifestOperation": "SNS.CreateTopic"
+      },
+      "DeleteEndpoint": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "DeletePlatformApplication": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "DeleteSMSSandboxPhoneNumber": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "DeleteTopic": {
+        "status": "dev_only"
+      },
+      "GetDataProtectionPolicy": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "GetEndpointAttributes": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "GetPlatformApplicationAttributes": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "GetSMSAttributes": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "GetSMSSandboxAccountStatus": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "GetSubscriptionAttributes": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "GetTopicAttributes": {
+        "status": "discovery_only"
+      },
+      "ListEndpointsByPlatformApplication": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "ListOriginationNumbers": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "ListPhoneNumbersOptedOut": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "ListPlatformApplications": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "ListSMSSandboxPhoneNumbers": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "ListSubscriptions": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "ListSubscriptionsByTopic": {
+        "status": "discovery_only"
+      },
+      "ListTagsForResource": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "ListTopics": {
+        "status": "discovery_only"
+      },
+      "OptInPhoneNumber": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "Publish": {
+        "status": "supported",
+        "manifestOperation": "SNS.Publish"
+      },
+      "PublishBatch": {
+        "status": "supported",
+        "manifestOperation": "SNS.PublishBatch"
+      },
+      "PutDataProtectionPolicy": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "RemovePermission": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "SetEndpointAttributes": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "SetPlatformApplicationAttributes": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "SetSMSAttributes": {
+        "status": "unsupported",
+        "manifestOperation": "SNS.PublishSMSOrMobilePush",
+        "remediation": "Integrate Firebase Cloud Messaging (FCM) or a dedicated SMS provider directly in Stage 3 instead of SNS SMS/APNS push."
+      },
+      "SetSubscriptionAttributes": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "SetTopicAttributes": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "Subscribe": {
+        "status": "dev_only"
+      },
+      "TagResource": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "Unsubscribe": {
+        "status": "dev_only"
+      },
+      "UntagResource": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      },
+      "VerifySMSSandboxPhoneNumber": {
+        "status": "unsupported",
+        "remediation": "Manage SNS SMS/push endpoints, platform applications, and subscriptions via Terraform //terraform/modules/aws-sqs-sns or Firebase Cloud Messaging."
+      }
+    },
+    "aws:sqs": {
+      "AddPermission": {
+        "status": "unsupported",
+        "remediation": "Manage SQS DLQ move tasks, permissions, and tags via Terraform //terraform/modules/aws-sqs-sns or native Cloud Pub/Sub IAM."
+      },
+      "CancelMessageMoveTask": {
+        "status": "unsupported",
+        "remediation": "Manage SQS DLQ move tasks, permissions, and tags via Terraform //terraform/modules/aws-sqs-sns or native Cloud Pub/Sub IAM."
+      },
+      "ChangeMessageVisibility": {
+        "status": "supported",
+        "manifestOperation": "SQS.ChangeMessageVisibility"
+      },
+      "ChangeMessageVisibilityBatch": {
+        "status": "supported"
+      },
+      "CreateQueue": {
+        "status": "dev_only",
+        "manifestOperation": "SQS.CreateQueue"
+      },
+      "DeleteMessage": {
+        "status": "supported",
+        "manifestOperation": "SQS.DeleteMessage"
+      },
+      "DeleteMessageBatch": {
+        "status": "supported",
+        "manifestOperation": "SQS.DeleteMessageBatch"
+      },
+      "DeleteQueue": {
+        "status": "dev_only"
+      },
+      "GetQueueAttributes": {
+        "status": "discovery_only",
+        "manifestOperation": "SQS.GetQueueAttributes"
+      },
+      "GetQueueUrl": {
+        "status": "discovery_only",
+        "manifestOperation": "SQS.GetQueueUrl"
+      },
+      "ListDeadLetterSourceQueues": {
+        "status": "unsupported",
+        "remediation": "Manage SQS DLQ move tasks, permissions, and tags via Terraform //terraform/modules/aws-sqs-sns or native Cloud Pub/Sub IAM."
+      },
+      "ListMessageMoveTasks": {
+        "status": "unsupported",
+        "remediation": "Manage SQS DLQ move tasks, permissions, and tags via Terraform //terraform/modules/aws-sqs-sns or native Cloud Pub/Sub IAM."
+      },
+      "ListQueueTags": {
+        "status": "unsupported",
+        "remediation": "Manage SQS DLQ move tasks, permissions, and tags via Terraform //terraform/modules/aws-sqs-sns or native Cloud Pub/Sub IAM."
+      },
+      "ListQueues": {
+        "status": "discovery_only",
+        "manifestOperation": "SQS.ListQueues"
+      },
+      "PurgeQueue": {
+        "status": "supported",
+        "manifestOperation": "SQS.PurgeQueue"
+      },
+      "ReceiveMessage": {
+        "status": "supported",
+        "manifestOperation": "SQS.ReceiveMessage"
+      },
+      "RemovePermission": {
+        "status": "unsupported",
+        "remediation": "Manage SQS DLQ move tasks, permissions, and tags via Terraform //terraform/modules/aws-sqs-sns or native Cloud Pub/Sub IAM."
+      },
+      "SendMessage": {
+        "status": "supported",
+        "manifestOperation": "SQS.SendMessage"
+      },
+      "SendMessageBatch": {
+        "status": "supported",
+        "manifestOperation": "SQS.SendMessageBatch"
+      },
+      "SetQueueAttributes": {
+        "status": "dev_only"
+      },
+      "StartMessageMoveTask": {
+        "status": "unsupported",
+        "remediation": "Manage SQS DLQ move tasks, permissions, and tags via Terraform //terraform/modules/aws-sqs-sns or native Cloud Pub/Sub IAM."
+      },
+      "TagQueue": {
+        "status": "unsupported",
+        "remediation": "Manage SQS DLQ move tasks, permissions, and tags via Terraform //terraform/modules/aws-sqs-sns or native Cloud Pub/Sub IAM."
+      },
+      "UntagQueue": {
+        "status": "unsupported",
+        "remediation": "Manage SQS DLQ move tasks, permissions, and tags via Terraform //terraform/modules/aws-sqs-sns or native Cloud Pub/Sub IAM."
+      }
+    }
+  }
 }

@@ -1,4 +1,4 @@
-.PHONY: test-unit test-integration lint fmt-check cohort-up cohort-verify cohort-destroy bench
+.PHONY: test-unit test-integration test-sdk-canary lint fmt-check cohort-up cohort-verify cohort-destroy bench
 
 SHELL := /usr/bin/env bash
 GO ?= go
@@ -9,7 +9,7 @@ GCP_REGION ?= us-central1
 TTL_SECONDS ?= 2700
 MOCKGCP_LISTEN_ADDR ?= 127.0.0.1:8099
 BENCHTIME ?= 250ms
-GO_MODULES := bridges bridges/pkg/bridgecore conformance/mockgcp tools/bridge-compass docs/benchmarks $(patsubst %/go.mod,%,$(wildcard sdks/go/*/go.mod))
+GO_MODULES := bridges bridges/pkg/bridgecore conformance/mockgcp tools/bridge-compass tools/sdkgen docs/benchmarks $(patsubst %/go.mod,%,$(wildcard sdks/go/*/go.mod))
 
 test-unit:
 	@set -euo pipefail; \
@@ -77,6 +77,11 @@ lint:
 	$(TERRAFORM) fmt -check -recursive -diff terraform/
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) conformance/scripts/check_upstream_api_drift.py --help >/dev/null
 	if [ -f scripts/generate_portal.py ]; then PYTHONDONTWRITEBYTECODE=1 $(PYTHON) scripts/generate_portal.py --check; fi;
+	if [ -d tools/sdkgen ]; then (cd tools/sdkgen && GOWORK=off GOTOOLCHAIN=local $(GO) run ./cmd/sdkgen --manifests-dir ../../manifests --sdks-dir ../../sdks --check); fi;
+
+test-sdk-canary:
+	@set -euo pipefail; \
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) conformance/canary/polyglot/run_canary.py --report-out /tmp/sdk-canary-report.md --wire-dump-out /tmp/sdk-wire-dump.json
 
 fmt-check:
 	@set -euo pipefail; \

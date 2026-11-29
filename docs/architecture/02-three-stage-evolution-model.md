@@ -6,7 +6,9 @@ Traditional compatibility proxies trap engineering teams in a painful dilemma:
 - Either stay on the proxy forever (paying perpetual translation CPU/memory overhead and missing out on target-cloud native features), **or**
 - Perform a second "mini-migration" later because the proxy stored data inside an opaque compatibility blob that native GCP SDKs cannot read cleanly.
 
-`gcp-migration-bridges` eliminates that dead end by coupling a **3-Stage Application Evolution Path** with a **Babelfish-inspired `BILINGUAL_NATIVE` Data & Message Contract**.
+`gcp-migration-bridges` eliminates that dead end by coupling a **Stage 1 &rarr; Stage 3 (`resources_only`) Default Evolution Path** (with **Stage 2** as an optional accelerator) and a **Babelfish-inspired `BILINGUAL_NATIVE` Data & Message Contract**.
+
+> **Default Path & Tiered Stage 2 Strategy:** For stateless, event-driven, and low-call-density workloads (**Tier-B**: `05`–`08`, `12`, and Tier-2), **`Stage 1` (`sidecar_spec`) &rarr; `Stage 3` (`resources_only`)** is the default recommended path (with deterministic `tools/sdkgen`-generated Tier-B thin envelopes in [`sdks/TIER_B_CONFORMANCE_MATRIX.md`](../../sdks/TIER_B_CONFORMANCE_MATRIX.md) when typed `stage2_sdk_config` binding is desired). Rich hand-crafted **Tier-A** Stage 2 wrapper SDKs are focused on high-call-density stateful bridges (`01`–`04`, `09`–`11`) alongside `sdks/*/core`. Whenever Google Cloud ships GA native compatibility (**Category 0**), manifests set `lifecycleStatus: "maintenance_category0_available"` + `category0Target`, and `bridge-compass plan-evolution --to-category0` generates the native graduation checklist backed by a 12-month / 2-minor-release SLA.
 
 ```mermaid
 flowchart TD

@@ -1,8 +1,8 @@
 # Microsoft Azure to Google Cloud Migration Playbook
 
-End-to-end migration playbook for moving a Microsoft Azure workload (`.NET` on `AKS`, `Cosmos DB`, `Service Bus`, `Blob Storage`, `Event Grid`, `Key Vault`, and `Azure Functions`) onto Google Cloud Platform (`GKE Autopilot` / `Cloud Run`, `Firestore` / `Cloud Spanner`, `Cloud Pub/Sub`, `Cloud Storage`, `Eventarc`, and `Secret Manager`) with zero Day-1 data migration.
+End-to-end migration playbook for moving a Microsoft Azure workload (`.NET` on `AKS`, `Cosmos DB`, `Service Bus`, `Blob Storage`, `Event Grid`, `Key Vault`, and `Azure Functions`) onto Google Cloud Platform (`GKE Autopilot` / `Cloud Run`, `Firestore` / `Cloud Spanner`, `Cloud Pub/Sub`, `Cloud Storage`, `Eventarc`, and `Secret Manager`) with zero Day-1 data migration. The default recommended evolution path is **Stage 1 (`sidecar_spec`) &rarr; Stage 3 (`resources_only`)**, with **Stage 2** (`core` + Tier-A stateful SDKs + `tools/sdkgen`-generated Tier-B thin envelopes) as an optional accelerator.
 
-For Stage 1 &rarr; Stage 3 mechanics, see the [Stage 1 to Stage 3 Evolution Walkthrough](stage1-to-stage3-evolution.md) and the [Compatibility Portal](../portal/index.html).
+For Stage 1 &rarr; Stage 3 mechanics, see the [Stage 1 to Stage 3 Evolution Walkthrough](stage1-to-stage3-evolution.md), the [Tier-B Conformance Matrix](../../sdks/TIER_B_CONFORMANCE_MATRIX.md), and the [Compatibility Portal](../portal/index.html).
 
 ---
 
@@ -26,7 +26,7 @@ Run `bridge-compass` on your `.NET` / AKS solution to score compatibility and ge
 ```bash
 bridge-compass scan ./services/azure-fulfillment --format markdown --output azure-readiness.md
 bridge-compass init-terraform ./services/azure-fulfillment --out-dir ./infra/azure-fulfillment-tf --topology sidecar_spec
-bridge-compass plan-evolution ./services/azure-fulfillment --target-stage all --format markdown
+bridge-compass plan-evolution ./services/azure-fulfillment --target-stage 3 --to-category0 --format markdown
 ```
 
 ---
@@ -104,9 +104,9 @@ module "fulfillment_functions" {
 
 ---
 
-## Stage 2: Retire Sidecars with `.NET` & Polyglot Stage 2 SDKs
+## Stage 2 (Optional): Retire Sidecars with `.NET` & Polyglot Stage 2 SDKs
 
-Replace `Azure.*` / `Microsoft.Azure.Cosmos` packages with our zero-FFI `.NET 8` Stage 2 libraries (or Python, TypeScript, Java, Go equivalents) to talk directly over gRPC to Firestore, Pub/Sub, and GCS without the sidecar container:
+For low-call-density event/serverless bridges (`Event Grid`, `Event Hubs`, `Functions` shim), you can move directly from Stage 1 to Stage 3 (`resources_only`), or use the deterministic `tools/sdkgen`-generated Tier-B thin envelopes. For high-call-density stateful services (`Cosmos DB`, `Service Bus`, `Blob Storage`, `Key Vault`), replace `Azure.*` / `Microsoft.Azure.Cosmos` packages with our zero-FFI `.NET 8` Tier-A Stage 2 libraries (or Python, TypeScript, Java, Go equivalents) to talk directly over gRPC to Firestore, Pub/Sub, and GCS without the sidecar container:
 
 | Azure Service | C# / .NET 8 Package | Python | TypeScript | Java 21 | Go 1.24 |
 |---|---|---|---|---|---|

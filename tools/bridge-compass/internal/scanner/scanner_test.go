@@ -373,3 +373,76 @@ app = msal.ConfidentialClientApplication("cid", authority="https://login.microso
 		}
 	}
 }
+
+func TestScanCategory0AvailableAndDDLGuardedWithRemediation(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "app.py"), []byte(
+		"import boto3\nddb = boto3.client(\"dynamodb\")\nddb.put_item(TableName=\"T\", Item={})\nddb.create_table(TableName=\"T\")\nddb.restore_table_from_backup(TargetTableName=\"T\")\n",
+	), 0o644)
+
+	ms := []manifests.Manifest{
+		{
+			BridgeID:         "aws-dynamodb",
+			DisplayName:      "DynamoDB",
+			TerraformModules: []string{"//terraform/modules/aws-dynamodb"},
+			LifecycleStatus:  "maintenance_category0_available",
+			Category0Target: &manifests.Category0Target{
+				TargetService: "Cloud Firestore Enterprise Native API",
+				MinSDKVersion: "2.19.0",
+				GuidePath:     "docs/playbooks/stage1-to-stage3-evolution.md",
+			},
+			Operations: []manifests.OperationEntry{
+				{
+					Operation:  "PutItem",
+					SubService: "DynamoDB",
+					Plane:      "data",
+					Status:     "supported",
+					GCPMapping: "Firestore Document.Set",
+				},
+				{
+					Operation:  "CreateTable",
+					SubService: "DynamoDB",
+					Plane:      "control_write",
+					Status:     "ddl_guarded",
+					GCPMapping: "Terraform DDL",
+				},
+				{
+					Operation:   "RestoreTableFromBackup",
+					SubService:  "DynamoDB",
+					Plane:       "control_write",
+					Status:      "unsupported",
+					GCPMapping:  "Native Firestore Restore",
+					Remediation: "Use native Cloud Firestore PITR restore via Terraform or gcloud.",
+				},
+			},
+		},
+	}
+
+	res, err := scanner.Scan(dir, ms)
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	if res.Summary.PassNativeGCP == 0 || res.Summary.PassStage1 != 0 {
+		t.Fatalf("expected PASS_STAGE1 findings to reclassify to PASS_NATIVE_GCP, got %+v", res.Summary)
+	}
+	var sawNative, sawGuarded, sawUnsupported bool
+	for _, f := range res.Findings {
+		switch f.Operation {
+		case "PutItem":
+			if f.Verdict == scanner.VerdictPassNativeGCP && strings.Contains(f.Recommendation, "Cloud Firestore Enterprise Native API") {
+				sawNative = true
+			}
+		case "CreateTable":
+			if f.Verdict == scanner.VerdictWarnConfigOrScale && strings.Contains(f.Reason, "ddl_guarded") {
+				sawGuarded = true
+			}
+		case "RestoreTableFromBackup":
+			if f.Verdict == scanner.VerdictBlockerUnsupported && strings.Contains(f.Recommendation, "native Cloud Firestore PITR restore") {
+				sawUnsupported = true
+			}
+		}
+	}
+	if !sawNative || !sawGuarded || !sawUnsupported {
+		t.Fatalf("missing expected Category 0 / ddl_guarded / remediation findings: native=%v guarded=%v unsupported=%v findings=%+v", sawNative, sawGuarded, sawUnsupported, res.Findings)
+	}
+}

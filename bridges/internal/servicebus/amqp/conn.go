@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/url"
 	"strings"
@@ -117,6 +118,7 @@ type amqpLink struct {
 	isReceiver     bool // client is receiver (server sends TRANSFERs)
 	address        string
 	targetAddress  string
+	sndSettleMode  uint8
 	rcvSettleMode  uint8
 	credit         uint32
 	deliveryCount  uint32
@@ -161,8 +163,26 @@ func (s *Server) ServeConn(ctx context.Context, conn net.Conn) error {
 		if err := s.handleSASL(conn); err != nil {
 			return err
 		}
-		if _, err := protocol.NegotiateAMQPProtocolHeader(conn, protocol.AMQPHeaderBare, protocol.AMQPHeaderBare); err != nil {
-			return err
+		// Per AMQP 1.0 Part 2 §2.2 / Part 5 §5.1, after SASL_OUTCOME both peers
+		// transition to the bare AMQP 1.0 header. Exchange headers concurrently so
+		// neither read-first clients (rhea/pyamqp) nor wait-for-server clients
+		// (qpid-proton-j/go-amqp) deadlock.
+		writeErrCh := make(chan error, 1)
+		go func() {
+			writeErrCh <- protocol.WriteAMQPProtocolHeader(conn, protocol.AMQPHeaderBare)
+		}()
+		gotHdr, rerr := protocol.ReadAMQPProtocolHeader(conn)
+		if rerr != nil {
+			_ = conn.Close()
+			<-writeErrCh
+			return rerr
+		}
+		if werr := <-writeErrCh; werr != nil {
+			return werr
+		}
+		if gotHdr != protocol.AMQPHeaderBare {
+			return fmt.Errorf("%w: unsupported header id=%d version=%d.%d.%d",
+				protocol.ErrInvalidAMQPProtocolHeader, gotHdr[4], gotHdr[5], gotHdr[6], gotHdr[7])
 		}
 	}
 
@@ -266,6 +286,26 @@ type connState struct {
 	cbsAuthenticated bool
 	cbsPrincipal     *auth.CallerPrincipal
 	cbsAudiences     map[string]*auth.CallerPrincipal
+}
+
+func stripAMQPSchemeAuthority(raw string) string {
+	s := strings.TrimSpace(raw)
+	if idx := strings.Index(s, "://"); idx > 0 {
+		scheme := strings.ToLower(s[:idx])
+		if scheme == "amqps" || scheme == "amqp" || scheme == "sb" || scheme == "https" || scheme == "http" {
+			if u, err := url.Parse(s); err == nil {
+				s = u.Path
+			} else {
+				rest := s[idx+3:]
+				if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+					s = rest[slash:]
+				} else {
+					s = ""
+				}
+			}
+		}
+	}
+	return strings.Trim(s, "/")
 }
 
 func normalizeCBSAudience(raw string) string {
@@ -496,9 +536,15 @@ func (c *connState) handleAttach(ctx context.Context, ch uint16, fields []any) e
 			clientIsReceiver = b
 		}
 	}
+	sndSettle := uint8(0) // unsettled default when omitted
+	if len(fields) > 3 {
+		if m, ok := asUint64(fields[3]); ok && m <= 2 {
+			sndSettle = uint8(m)
+		}
+	}
 	rcvSettle := uint8(1) // PeekLock default
 	if len(fields) > 4 {
-		if m, ok := asUint64(fields[4]); ok {
+		if m, ok := asUint64(fields[4]); ok && m <= 1 {
 			rcvSettle = uint8(m)
 		}
 	}
@@ -538,12 +584,13 @@ func (c *connState) handleAttach(ctx context.Context, ch uint16, fields []any) e
 		}
 	}
 
-	lowerAddr := strings.ToLower(addr)
+	normAddr := stripAMQPSchemeAuthority(addr)
+	lowerAddr := strings.ToLower(normAddr)
 	isCBS := lowerAddr == protocol.AMQPCBSAddress
 	isMgmt := lowerAddr == protocol.AMQPManagementAddress || strings.HasSuffix(lowerAddr, "/"+protocol.AMQPManagementAddress)
 	mgmtEntity := ""
 	if isMgmt && lowerAddr != protocol.AMQPManagementAddress {
-		mgmtEntity = strings.TrimSuffix(addr, "/$management")
+		mgmtEntity = strings.TrimSuffix(normAddr, "/$management")
 		mgmtEntity = strings.TrimSuffix(mgmtEntity, "/$MANAGEMENT")
 	}
 
@@ -554,6 +601,7 @@ func (c *connState) handleAttach(ctx context.Context, ch uint16, fields []any) e
 		isReceiver:    clientIsReceiver,
 		address:       addr,
 		targetAddress: dstAddr,
+		sndSettleMode: sndSettle,
 		rcvSettleMode: rcvSettle,
 		sessionID:     sessionFilter,
 		isCBS:         isCBS,
@@ -592,18 +640,23 @@ func (c *connState) handleAttach(ctx context.Context, ch uint16, fields []any) e
 		delete(sess.linksByHandle, handle)
 	}
 
+	maxMsgSize := uint64(protocol.AMQPDefaultMaxBatchBytes)
+	if c.srv != nil && c.srv.maxBatch > 0 {
+		maxMsgSize = uint64(c.srv.maxBatch)
+	}
 	serverRole := !clientIsReceiver // server is sender when client is receiver
 	respFields := []any{
 		name,
 		UInt(handle),
 		serverRole,
-		UByte(0),
+		UByte(sndSettle),
 		UByte(rcvSettle),
 		Described{Descriptor: DescSource, Value: []any{srcAddr}},
 		Described{Descriptor: DescTarget, Value: []any{dstAddr}},
 		nil,
 		nil,
-		UInt(0), // initial-delivery-count
+		UInt(0),           // initial-delivery-count
+		ULong(maxMsgSize), // max-message-size
 	}
 	attFrame, err := EncodeFrame(DescAttach, respFields, ch, nil, protocol.AMQPFrameTypeAMQP)
 	if err != nil {
@@ -675,9 +728,10 @@ func (c *connState) handleFlow(ctx context.Context, ch uint16, fields []any) err
 		return c.detachLinkWithError(ctx, ch, sess, lnk.handle, errmap.ToAMQPError(authErr))
 	}
 
+	preSettled := lnk.rcvSettleMode == 0 || lnk.sndSettleMode == 1
 	var deliveries []Delivery
 	var err error
-	if lnk.rcvSettleMode == 0 {
+	if preSettled {
 		deliveries, err = c.srv.adapter.ReceiveAndDelete(authCtx, lnk.address, maxMsgs, lnk.sessionID)
 	} else {
 		deliveries, err = c.srv.adapter.ReceivePeekLock(authCtx, lnk.address, maxMsgs, lnk.sessionID, lnk.id)
@@ -688,7 +742,7 @@ func (c *connState) handleFlow(ctx context.Context, ch uint16, fields []any) err
 
 	for _, d := range deliveries {
 		delivID := sess.nextOutID.Add(1) - 1
-		settled := lnk.rcvSettleMode == 0
+		settled := preSettled
 		if !settled {
 			c.delivMu.Lock()
 			c.deliveries[delivID] = trackedDelivery{
@@ -719,15 +773,19 @@ func (c *connState) handleFlow(ctx context.Context, ch uint16, fields []any) err
 			{
 				Descriptor: DescProperties,
 				Value: []any{
-					d.MessageID,
-					nil,
-					d.ToNil(),
-					d.Subject,
-					nil,
-					d.CorrelationID,
-					d.ContentType,
-					nil, nil, nil, nil, nil,
-					d.SessionID,
+					stringOrNil(d.MessageID),     // 0: message-id
+					nil,                          // 1: user-id
+					d.ToNil(),                    // 2: to
+					stringOrNil(d.Subject),       // 3: subject
+					nil,                          // 4: reply-to
+					stringOrNil(d.CorrelationID), // 5: correlation-id
+					symbolOrNil(d.ContentType),   // 6: content-type (AMQP symbol or nil)
+					nil,                          // 7: content-encoding (AMQP symbol or nil)
+					nil,                          // 8: absolute-expiry-time
+					nil,                          // 9: creation-time
+					stringOrNil(d.SessionID),     // 10: group-id
+					nil,                          // 11: group-sequence
+					nil,                          // 12: reply-to-group-id
 				},
 			},
 		}
@@ -769,6 +827,20 @@ func (d Delivery) ToNil() any {
 	return nil
 }
 
+func stringOrNil(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+func symbolOrNil(s string) any {
+	if s == "" {
+		return nil
+	}
+	return Symbol(s)
+}
+
 func (c *connState) handleTransfer(ctx context.Context, ch uint16, fields []any, payload []byte) error {
 	sess := c.sessions[ch]
 	if sess == nil || len(fields) < 1 {
@@ -796,6 +868,12 @@ func (c *connState) handleTransfer(ctx context.Context, ch uint16, fields []any,
 			msgFormat = uint32(mf)
 		}
 	}
+	clientSettled := false
+	if len(fields) > 4 {
+		if s, ok := fields[4].(bool); ok {
+			clientSettled = s
+		}
+	}
 
 	// 1. $cbs Claims-Based Security link
 	if lnk.isCBS {
@@ -811,7 +889,7 @@ func (c *connState) handleTransfer(ctx context.Context, ch uint16, fields []any,
 	authCtx, _, authErr := c.authorizeEntity(ctx, "AMQP.Transfer", lnk.address)
 	if authErr != nil {
 		ae := errmap.ToAMQPError(authErr)
-		if hasDelivID {
+		if hasDelivID && !clientSettled {
 			state := Described{
 				Descriptor: DescRejected,
 				Value: []any{
@@ -855,7 +933,7 @@ func (c *connState) handleTransfer(ctx context.Context, ch uint16, fields []any,
 		}
 	}
 
-	if hasDelivID {
+	if hasDelivID && !clientSettled {
 		var state Described
 		if err != nil {
 			ae := errmap.ToAMQPError(err)
@@ -887,9 +965,11 @@ func (c *connState) handleCBSTransfer(ctx context.Context, ch uint16, sess *amqp
 	if err != nil {
 		return err
 	}
+	var rawMsgID any
 	var msgID, replyTo, op, tokType, audience, token string
 	if props, ok := sections[DescProperties].([]any); ok {
 		if len(props) > 0 {
+			rawMsgID = props[0]
 			msgID = asString(props[0])
 		}
 		if len(props) > 2 {
@@ -904,12 +984,17 @@ func (c *connState) handleCBSTransfer(ctx context.Context, ch uint16, sess *amqp
 	switch bv := sections[DescAmqpValue].(type) {
 	case string:
 		token = bv
+	case Symbol:
+		token = string(bv)
 	case []byte:
 		token = string(bv)
 	}
 	if token == "" {
-		if db, ok := sections[DescData].([]byte); ok {
+		switch db := sections[DescData].(type) {
+		case []byte:
 			token = string(db)
+		case string:
+			token = db
 		}
 	}
 
@@ -946,8 +1031,9 @@ func (c *connState) handleCBSTransfer(ctx context.Context, ch uint16, sess *amqp
 			StatusCode:        statusCode,
 			StatusDescription: statusDesc,
 		}
+		corrID := correlationIDForResponse(rawMsgID, msgID)
 		respBytes, err := EncodeMessageSections([]Described{
-			{Descriptor: DescProperties, Value: []any{uuid.NewString(), nil, nil, nil, nil, msgID}},
+			{Descriptor: DescProperties, Value: []any{uuid.NewString(), nil, nil, nil, nil, corrID}},
 			{Descriptor: DescApplicationProperties, Value: resp.ApplicationProperties()},
 			{Descriptor: DescAmqpValue, Value: nil},
 		})
@@ -969,9 +1055,11 @@ func (c *connState) handleMgmtTransfer(ctx context.Context, ch uint16, sess *amq
 	if err != nil {
 		return err
 	}
+	var rawMsgID any
 	var msgID, replyTo, op string
 	if props, ok := sections[DescProperties].([]any); ok {
 		if len(props) > 0 {
+			rawMsgID = props[0]
 			msgID = asString(props[0])
 		}
 		if len(props) > 2 {
@@ -1019,8 +1107,9 @@ func (c *connState) handleMgmtTransfer(ctx context.Context, ch uint16, sess *amq
 		if mresp.ErrorCondition != "" {
 			appProps["errorCondition"] = mresp.ErrorCondition
 		}
+		corrID := correlationIDForResponse(rawMsgID, msgID)
 		respBytes, err := EncodeMessageSections([]Described{
-			{Descriptor: DescProperties, Value: []any{uuid.NewString(), nil, nil, nil, nil, msgID}},
+			{Descriptor: DescProperties, Value: []any{uuid.NewString(), nil, nil, nil, nil, corrID}},
 			{Descriptor: DescApplicationProperties, Value: appProps},
 			{Descriptor: DescAmqpValue, Value: mresp.Body},
 		})
@@ -1049,12 +1138,22 @@ func (c *connState) findReplyLink(sess *amqpSession, replyTo string) *amqpLink {
 	return nil
 }
 
-func (c *connState) handleDisposition(ctx context.Context, _ uint16, fields []any) error {
-	if len(fields) < 2 || c.srv.adapter == nil {
+func correlationIDForResponse(rawMsgID any, fallback string) any {
+	switch rawMsgID.(type) {
+	case string, Symbol, UUID, []byte, uint64, uint32, int64, int32:
+		return rawMsgID
+	default:
+		return fallback
+	}
+}
+
+func (c *connState) handleDisposition(ctx context.Context, ch uint16, fields []any) error {
+	if len(fields) < 2 {
 		return nil
 	}
+	clientRole, _ := fields[0].(bool)
 	first, ok := asUint64(fields[1])
-	if !ok {
+	if !ok || first > math.MaxUint32 {
 		return nil
 	}
 	last := first
@@ -1063,9 +1162,20 @@ func (c *connState) handleDisposition(ctx context.Context, _ uint16, fields []an
 			last = l
 		}
 	}
+	if last < first || last > math.MaxUint32 {
+		return nil
+	}
+	settled := false
+	if len(fields) > 3 {
+		if s, ok := fields[3].(bool); ok {
+			settled = s
+		}
+	}
 	var stateDesc uint64
 	var reason, desc string
+	var clientState any
 	if len(fields) > 4 {
+		clientState = fields[4]
 		if d, ok := fields[4].(Described); ok {
 			stateDesc, _ = asUint64(d.Descriptor)
 			if stateDesc == DescRejected {
@@ -1085,28 +1195,84 @@ func (c *connState) handleDisposition(ctx context.Context, _ uint16, fields []an
 		}
 	}
 
-	for id := uint32(first); id <= uint32(last); id++ {
-		c.delivMu.Lock()
-		td, exists := c.deliveries[id]
-		if exists {
-			delete(c.deliveries, id)
+	var firstErr error
+	if c.srv.adapter != nil {
+		processID := func(id uint32) {
+			c.delivMu.Lock()
+			td, exists := c.deliveries[id]
+			if exists {
+				delete(c.deliveries, id)
+			}
+			c.delivMu.Unlock()
+			if !exists {
+				return
+			}
+			authCtx, _, authErr := c.authorizeEntity(ctx, "AMQP.Disposition", td.entity)
+			if authErr != nil {
+				if firstErr == nil {
+					firstErr = authErr
+				}
+				return
+			}
+			var opErr error
+			switch stateDesc {
+			case DescAccepted:
+				opErr = c.srv.adapter.Complete(authCtx, td.lockToken)
+			case DescRejected:
+				opErr = c.srv.adapter.DeadLetter(authCtx, td.entity, td.lockToken, reason, desc)
+			case DescModified, DescReleased:
+				opErr = c.srv.adapter.Abandon(authCtx, td.lockToken)
+			}
+			if opErr != nil && firstErr == nil {
+				firstErr = opErr
+			}
 		}
-		c.delivMu.Unlock()
-		if !exists {
-			continue
+
+		if last-first <= 4096 {
+			for id64 := first; id64 <= last; id64++ {
+				processID(uint32(id64))
+			}
+		} else {
+			c.delivMu.Lock()
+			var ids []uint32
+			for id := range c.deliveries {
+				if uint64(id) >= first && uint64(id) <= last {
+					ids = append(ids, id)
+				}
+			}
+			c.delivMu.Unlock()
+			for _, id := range ids {
+				processID(id)
+			}
 		}
-		authCtx, _, authErr := c.authorizeEntity(ctx, "AMQP.Disposition", td.entity)
-		if authErr != nil {
-			continue
+	}
+
+	// Per AMQP 1.0 rcv-settle-mode=second (1), when the receiver sends an unsettled
+	// DISPOSITION (settled=false), the sender must settle and echo back DISPOSITION(settled=true).
+	if !settled {
+		echoState := clientState
+		if firstErr != nil {
+			ae := errmap.ToAMQPError(firstErr)
+			echoState = Described{
+				Descriptor: DescRejected,
+				Value: []any{
+					Described{Descriptor: DescError, Value: []any{Symbol(ae.Condition), ae.Description}},
+				},
+			}
+		} else if echoState == nil {
+			echoState = Described{Descriptor: DescAccepted, Value: []any{}}
 		}
-		switch stateDesc {
-		case DescAccepted:
-			_ = c.srv.adapter.Complete(authCtx, td.lockToken)
-		case DescRejected:
-			_ = c.srv.adapter.DeadLetter(authCtx, td.entity, td.lockToken, reason, desc)
-		case DescModified, DescReleased:
-			_ = c.srv.adapter.Abandon(authCtx, td.lockToken)
+		disp, derr := EncodeFrame(DescDisposition, []any{
+			!clientRole,
+			UInt(uint32(first)),
+			UInt(uint32(last)),
+			true,
+			echoState,
+		}, ch, nil, protocol.AMQPFrameTypeAMQP)
+		if derr != nil {
+			return derr
 		}
+		return c.writeFrame(disp)
 	}
 	return nil
 }
@@ -1162,8 +1328,8 @@ func parseAMQPMessage(payload []byte) (InboundMessage, error) {
 		if len(props) > 6 {
 			im.ContentType = asString(props[6])
 		}
-		if len(props) > 12 {
-			im.SessionID = asString(props[12])
+		if len(props) > 10 {
+			im.SessionID = asString(props[10])
 		}
 	}
 	if app, ok := sections[DescApplicationProperties].(map[string]any); ok {
