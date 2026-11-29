@@ -1,0 +1,17 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "gcp-migration-bridges-genai-bedrock-aoai"
+version = "0.1.0"
+description = "Stage 2 source-compatible AWS Bedrock Runtime & Azure OpenAI SDK backed by Vertex AI & Google Cloud Model Armor"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "gcp-migration-bridges-core",
+    "google-genai>=1.0,<4",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/gcp_migration_bridges"]

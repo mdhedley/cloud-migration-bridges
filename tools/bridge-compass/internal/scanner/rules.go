@@ -81,6 +81,7 @@ var (
 	targetAzureBlob   = serviceTarget{BridgeID: "storage-s3-azureblob", BridgeSlug: "azure-blob-storage", TerraformModule: "//terraform/modules/azure-blob-storage", SubService: "AzureBlob"}
 	targetSecretsKMS  = serviceTarget{BridgeID: "secrets-kms-serverless", BridgeSlug: "secrets-config-kms", TerraformModule: "//terraform/modules/secrets-config-kms", SubService: "SecretsKMS"}
 	targetServerless  = serviceTarget{BridgeID: "secrets-kms-serverless", BridgeSlug: "serverless-runtime-shims", TerraformModule: "//terraform/modules/serverless-runtime-shims", SubService: "Serverless"}
+	targetGenAI       = serviceTarget{BridgeID: "genai-bedrock-aoai", BridgeSlug: "genai-bedrock-aoai", TerraformModule: "//terraform/modules/genai-bedrock-aoai", SubService: "BedrockRuntime"}
 	targetNativeMongo = serviceTarget{BridgeID: "native-gcp", BridgeSlug: "firestore-mongodb", SubService: "MongoDB"}
 )
 
@@ -136,6 +137,8 @@ func targetForManifestOp(bridgeID, subService string) serviceTarget {
 			return targetServerless
 		}
 		return targetSecretsKMS
+	case "genai-bedrock-aoai":
+		return targetGenAI
 	default:
 		return serviceTarget{BridgeID: bridgeID, BridgeSlug: bridgeID, TerraformModule: "//terraform/modules/" + bridgeID}
 	}

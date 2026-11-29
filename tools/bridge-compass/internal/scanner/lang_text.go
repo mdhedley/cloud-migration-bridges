@@ -185,6 +185,29 @@ var sdkAndIaCRules = []patternRule{
 	{Pattern: "azurerm_function_app", Target: targetServerless},
 	{Pattern: "AWS::Lambda::", Target: targetServerless},
 	{Pattern: "AWS::Serverless::", Target: targetServerless},
+
+	// Tier-2 GenAI (AWS Bedrock Runtime & Azure OpenAI)
+	{Pattern: "@aws-sdk/client-bedrock-runtime", Target: targetGenAI},
+	{Pattern: "software.amazon.awssdk.services.bedrockruntime", Target: targetGenAI},
+	{Pattern: "BedrockRuntimeClient", Target: targetGenAI},
+	{Pattern: "BedrockRuntimeAsyncClient", Target: targetGenAI},
+	{Pattern: "AmazonBedrockRuntimeClient", Target: targetGenAI},
+	{Pattern: "Amazon.BedrockRuntime", Target: targetGenAI},
+	{Pattern: "aws-sdk-go-v2/service/bedrockruntime", Target: targetGenAI},
+	{Pattern: "aws_bedrock_", Target: targetGenAI},
+	{Pattern: "AWS::Bedrock::", Target: targetGenAI},
+	{Pattern: "AsyncAzureOpenAI", Target: targetGenAI},
+	{Pattern: "AzureOpenAIClient", Target: targetGenAI},
+	{Pattern: "AzureOpenAI", Target: targetGenAI},
+	{Pattern: "@azure/openai", Target: targetGenAI},
+	{Pattern: "com.azure.ai.openai", Target: targetGenAI},
+	{Pattern: "Azure.AI.OpenAI", Target: targetGenAI},
+	{Pattern: "OpenAIClientBuilder", Target: targetGenAI},
+	{Pattern: "OpenAIClient", Target: targetGenAI},
+	{Pattern: "azopenai", Target: targetGenAI},
+	{Pattern: "azurerm_cognitive_deployment", Target: targetGenAI},
+	{Pattern: "azurerm_ai_services", Target: targetGenAI},
+	{Pattern: "Microsoft.CognitiveServices/accounts", Target: targetGenAI},
 }
 
 var (
@@ -211,6 +234,8 @@ func botoServiceTarget(svc string) (serviceTarget, bool) {
 		return targetSecretsKMS, true
 	case "lambda":
 		return targetServerless, true
+	case "bedrock-runtime", "bedrock":
+		return targetGenAI, true
 	default:
 		return serviceTarget{}, false
 	}

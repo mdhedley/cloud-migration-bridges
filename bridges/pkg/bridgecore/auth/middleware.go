@@ -418,9 +418,17 @@ func (a *Authenticator) authenticateVerifiedHMAC(ctx context.Context, r *http.Re
 		return p, nil, err
 	}
 
-	// 5. Event Grid / API Key (aeg-sas-key)
+	// 5. Event Grid / Azure OpenAI / API Key (aeg-sas-key, api-key)
 	if apiKey := strings.TrimSpace(r.Header.Get("aeg-sas-key")); apiKey != "" {
 		rec, err := verifyAPIKeyWithClock(ctx, "aeg-sas-key", apiKey, a.cfg.SecretProvider, a.clock)
+		if err != nil {
+			return nil, nil, err
+		}
+		p, err := a.buildImpersonatedPrincipal(ctx, AuthMethodAPIKey, CloudAzure, rec)
+		return p, nil, err
+	}
+	if apiKey := strings.TrimSpace(r.Header.Get("api-key")); apiKey != "" {
+		rec, err := verifyAPIKeyWithClock(ctx, "api-key", apiKey, a.cfg.SecretProvider, a.clock)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -555,8 +563,15 @@ func WriteAuthError(w http.ResponseWriter, r *http.Request, cls protocol.Classif
 
 	case protocol.ProtocolAWSJSON10, protocol.ProtocolAWSJSON11, protocol.ProtocolAWSJSONGeneric:
 		de := ae.ToDomainError(CloudAWS)
-		// AWS JSON services (DynamoDB, SQS, KMS, etc.) return 400 on auth/signature errors.
-		if de.HTTPStatus == http.StatusForbidden || de.HTTPStatus == 0 {
+		isBearer := false
+		if r != nil {
+			authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
+			_, isBearer = extractFederatedJWT(authHdr)
+		}
+		if cls.Service == "bedrock" && isBearer && (ae.Kind == errmap.KindUnauthenticated || ae.Kind == errmap.KindExpiredToken) {
+			de.HTTPStatus = http.StatusUnauthorized
+		} else if de.HTTPStatus == http.StatusForbidden || de.HTTPStatus == 0 {
+			// AWS JSON services (DynamoDB, SQS, KMS, etc.) return 400 on auth/signature errors.
 			de.HTTPStatus = http.StatusBadRequest
 		}
 		isDDB := cls.Service == "dynamodb" || cls.Service == "dynamodbstreams"

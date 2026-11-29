@@ -232,3 +232,46 @@ func TestScanRejectsBinaryWithNULAfter8KiB(t *testing.T) {
 		t.Fatalf("expected late_binary.py with NUL after 8 KiB to be skipped, got files=%v findings=%+v", res.ScannedFiles, res.Findings)
 	}
 }
+
+func TestScanTier2GenAIBedrockAndAzureOpenAI(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"ai.py": `import boto3
+from openai import AzureOpenAI
+br = boto3.client("bedrock-runtime")
+br.converse(modelId="anthropic.claude-sonnet-4-20250514-v1:0", messages=[])
+br.create_model_customization_job(jobName="tune")
+aoai = AzureOpenAI(azure_endpoint="https://example.openai.azure.com", api_version="2024-10-21")
+`,
+		"ai.ts":   `import { BedrockRuntimeClient, ConverseCommand } from "@aws-sdk/client-bedrock-runtime"; const c = new BedrockRuntimeClient({}); c.send(new ConverseCommand({}));`,
+		"Ai.java": `import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeClient; class Ai { BedrockRuntimeClient c = BedrockRuntimeClient.create(); }`,
+		"Ai.cs":   `using Azure.AI.OpenAI; class Ai { void Run(AzureOpenAIClient c) { _ = c; } }`,
+		"ai.go":   "package main\nimport \"github.com/aws/aws-sdk-go-v2/service/bedrockruntime\"\nimport \"github.com/Azure/azure-sdk-for-go/sdk/ai/azopenai\"\nfunc f(b *bedrockruntime.Client, a *azopenai.Client) { _, _ = b, a }\n",
+		"ai.tf":   "resource \"aws_bedrock_guardrail\" \"g\" {}\nresource \"azurerm_cognitive_deployment\" \"d\" {}\n",
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+
+	res, err := scanner.Scan(dir, loadTestManifests(t))
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	if len(res.Bridges) != 1 || res.Bridges[0].BridgeSlug != "genai-bedrock-aoai" {
+		t.Fatalf("expected single genai-bedrock-aoai bridge summary, got %+v", res.Bridges)
+	}
+	if res.Summary.PassStage1 == 0 || res.Summary.BlockerUnsupported == 0 {
+		t.Fatalf("expected both PASS_STAGE1 and BLOCKER_UNSUPPORTED findings, got %+v", res.Summary)
+	}
+	seenFiles := map[string]bool{}
+	for _, f := range res.Findings {
+		seenFiles[f.File] = true
+	}
+	for name := range files {
+		if !seenFiles[name] {
+			t.Fatalf("expected finding in %s, got %+v", name, res.Findings)
+		}
+	}
+}
