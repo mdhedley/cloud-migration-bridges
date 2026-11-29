@@ -37,6 +37,11 @@ type OperationClassifier func(r *http.Request, cls protocol.Classification) (cpg
 // target metadata for Layer 4 audit logging.
 type AuditTargetExtractor func(r *http.Request, cls protocol.Classification) audit.TargetInfo
 
+// SkipAuthFunc returns true when a specific request is explicitly permitted to
+// bypass caller authentication (for example, unauthenticated webhook validation
+// handshakes). STS endpoints never invoke SkipAuthFunc.
+type SkipAuthFunc func(r *http.Request, cls protocol.Classification) bool
+
 // PipelineOptions configures NewPipeline.
 type PipelineOptions struct {
 	Config               Config
@@ -47,6 +52,7 @@ type PipelineOptions struct {
 	CPGuard              *cpguard.Guard
 	OperationClassifier  OperationClassifier
 	AuditTargetExtractor AuditTargetExtractor
+	SkipAuthFunc         SkipAuthFunc
 	GCPBackendName       string
 	DefaultProtocol      protocol.Protocol
 	DefaultService       string
@@ -75,6 +81,7 @@ type Pipeline struct {
 
 	opClassifier        OperationClassifier
 	auditExtractor      AuditTargetExtractor
+	skipAuthFunc        SkipAuthFunc
 	gcpBackend          string
 	defaultProtocol     protocol.Protocol
 	defaultService      string
@@ -157,6 +164,7 @@ func NewPipeline(ctx context.Context, opts PipelineOptions) (*Pipeline, error) {
 		CPGuard:             guard,
 		opClassifier:        opts.OperationClassifier,
 		auditExtractor:      opts.AuditTargetExtractor,
+		skipAuthFunc:        opts.SkipAuthFunc,
 		gcpBackend:          backend,
 		defaultProtocol:     opts.DefaultProtocol,
 		defaultService:      opts.DefaultService,
@@ -374,33 +382,47 @@ func (p *Pipeline) servePipeline(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// [3B] Standard 3-Mode Auth Middleware.
-	principal, streaming, err := p.Authenticator.Authenticate(ctx, r)
-	if err != nil {
-		ae := auth.AsAuthError(err)
-		_ = p.AuditEmitter.EmitDeny(ctx, audit.Record{
-			Category:      audit.CategoryDeny,
-			AuthMode:      string(p.Config.AuthMode),
+	var (
+		principal *auth.CallerPrincipal
+		streaming *auth.StreamingSigV4Verifier
+	)
+	if p.skipAuthFunc != nil && cls.Service != "sts" && p.skipAuthFunc(r, cls) {
+		principal = &auth.CallerPrincipal{
+			AuthMode:      p.Config.AuthMode,
+			AuthMethod:    auth.AuthMethodWorkloadPassthrough,
 			ActorVerified: false,
-			SourcePrincipal: audit.SourcePrincipal{
-				Cloud: cloudNameForClassification(cls),
-			},
-			GCPIdentity: audit.GCPIdentity{Type: audit.GCPIdentityNone},
-			SourceOperation: audit.SourceOperation{
-				Service: serviceNameForClassification(cls),
-				Action:  actionNameForClassification(cls, r),
-			},
-			Reason:    ae.Message,
-			ErrorCode: ae.WireCode(),
-		})
-		if cls.Protocol == protocol.ProtocolAzureREST && cls.AzureSurface == "keyvault" {
-			issuer := strings.TrimSpace(p.Config.OIDC.Issuer)
-			if issuer == "" {
-				issuer = "https://login.microsoftonline.com/common"
-			}
-			scw.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer authorization=%q, resource="https://vault.azure.net"`, issuer))
+			Cloud:         auth.Cloud(cloudNameForClassification(cls)),
 		}
-		_ = auth.WriteAuthError(scw, r, cls, err)
-		return
+	} else {
+		var err error
+		principal, streaming, err = p.Authenticator.Authenticate(ctx, r)
+		if err != nil {
+			ae := auth.AsAuthError(err)
+			_ = p.AuditEmitter.EmitDeny(ctx, audit.Record{
+				Category:      audit.CategoryDeny,
+				AuthMode:      string(p.Config.AuthMode),
+				ActorVerified: false,
+				SourcePrincipal: audit.SourcePrincipal{
+					Cloud: cloudNameForClassification(cls),
+				},
+				GCPIdentity: audit.GCPIdentity{Type: audit.GCPIdentityNone},
+				SourceOperation: audit.SourceOperation{
+					Service: serviceNameForClassification(cls),
+					Action:  actionNameForClassification(cls, r),
+				},
+				Reason:    ae.Message,
+				ErrorCode: ae.WireCode(),
+			})
+			if cls.Protocol == protocol.ProtocolAzureREST && cls.AzureSurface == "keyvault" {
+				issuer := strings.TrimSpace(p.Config.OIDC.Issuer)
+				if issuer == "" {
+					issuer = "https://login.microsoftonline.com/common"
+				}
+				scw.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer authorization=%q, resource="https://vault.azure.net"`, issuer))
+			}
+			_ = auth.WriteAuthError(scw, r, cls, err)
+			return
+		}
 	}
 
 	ctx = auth.ContextWithPrincipal(ctx, principal)

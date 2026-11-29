@@ -39,6 +39,7 @@ type Options struct {
 	SecretProvider       auth.SecretVerifierProvider
 	OperationClassifier  bridgecore.OperationClassifier
 	AuditTargetExtractor bridgecore.AuditTargetExtractor
+	SkipAuthFunc         bridgecore.SkipAuthFunc
 	BackendReadiness     telemetry.ReadinessCheckFunc
 	Handler              http.Handler
 	ErrorHandler         bridgecore.ErrorHandler
@@ -252,6 +253,7 @@ func NewRuntime(ctx context.Context, cfg bridgecore.Config, opts Options) (*Runt
 		AuditEmitter:         emitter,
 		OperationClassifier:  opts.OperationClassifier,
 		AuditTargetExtractor: opts.AuditTargetExtractor,
+		SkipAuthFunc:         opts.SkipAuthFunc,
 		GCPBackendName:       backendName,
 		DefaultProtocol:      opts.DefaultProtocol,
 		DefaultService:       opts.DefaultService,

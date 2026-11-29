@@ -1,13 +1,14 @@
 go 1.24.0
 
 use (
-	./core
 	./awsdynamodb
 	./awseventbridge
 	./awssqssns
 	./azblob
 	./azcosmos
+	./azeventgrid
 	./azservicebus
+	./core
 	./s3adv
 	./secretskms
 )
