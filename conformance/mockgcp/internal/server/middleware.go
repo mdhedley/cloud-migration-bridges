@@ -31,6 +31,26 @@ func hasCollection(path, name string) bool {
 		strings.Contains(path, "/"+name+":")
 }
 
+func isWorkflowsResourcePath(path string) bool {
+	if strings.HasPrefix(path, "/_mockgcp/workflows/callbacks/") {
+		return true
+	}
+	if strings.Contains(path, "/workflows/") && (strings.Contains(path, "/executions") || strings.Contains(path, "/stepEntries")) {
+		return true
+	}
+	idx := strings.Index(path, "/locations/")
+	if idx < 0 {
+		return false
+	}
+	rest := path[idx+len("/locations/"):]
+	slash := strings.IndexByte(rest, '/')
+	if slash <= 0 {
+		return false
+	}
+	afterLoc := rest[slash+1:]
+	return afterLoc == "workflows" || strings.HasPrefix(afterLoc, "workflows/")
+}
+
 // ClassifyService maps an HTTP path to a canonical mockgcp service name.
 func ClassifyService(path string) string {
 	switch {
@@ -48,8 +68,7 @@ func ClassifyService(path string) string {
 		return "iamcredentials"
 	case strings.HasPrefix(path, "/v2/") && (hasCollection(path, "queues") || hasCollection(path, "tasks")):
 		return "tasks"
-	case strings.HasPrefix(path, "/_mockgcp/workflows/callbacks/") ||
-		(strings.Contains(path, "/workflows/") && (strings.Contains(path, "/executions") || strings.Contains(path, "/stepEntries"))):
+	case isWorkflowsResourcePath(path):
 		return "workflows"
 	case strings.HasSuffix(path, ":publishEvents") || strings.Contains(path, "/messageBuses/") || strings.Contains(path, "/channels/"):
 		return "eventarc"

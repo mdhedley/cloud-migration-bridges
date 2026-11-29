@@ -27,6 +27,7 @@
         <module>secrets-config-kms</module>
         <module>serverless-runtime-shims</module>
         <module>genai-bedrock-aoai</module>
+        <module>workflows-stepfunctions</module>
     </modules>
 
     <properties>
@@ -42,6 +43,7 @@
         <secretmanager-bom.version>2.51.0</secretmanager-bom.version>
         <kms-bom.version>2.54.0</kms-bom.version>
         <genai.version>2.6.0</genai.version>
+        <workflow-executions-bom.version>2.51.0</workflow-executions-bom.version>
     </properties>
 
     <dependencyManagement>
@@ -78,6 +80,13 @@
                 <groupId>com.google.cloud</groupId>
                 <artifactId>google-cloud-eventarc-publishing-bom</artifactId>
                 <version>${eventarc-publishing-bom.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>com.google.cloud</groupId>
+                <artifactId>google-cloud-workflow-executions-bom</artifactId>
+                <version>${workflow-executions-bom.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>

@@ -1904,4 +1904,20 @@ func TestAzureOpenAIAPIKeyAndBedrockAuthErrors(t *testing.T) {
 	if rrBR.Code != http.StatusUnauthorized || !strings.Contains(rrBR.Header().Get("Content-Type"), "x-amz-json") {
 		t.Fatalf("Bedrock auth error status=%d ct=%q body=%s", rrBR.Code, rrBR.Header().Get("Content-Type"), rrBR.Body.String())
 	}
+
+	// WriteAuthError for Step Functions MUST emit AWS JSON 1.0 + 400 + com.amazonaws.swf.service.v2.model#InvalidSignatureException.
+	reqSFN := httptest.NewRequest(http.MethodPost, "http://localhost/", nil)
+	reqSFN.Header.Set("Content-Type", protocol.ContentTypeAWSJSON10)
+	reqSFN.Header.Set("X-Amz-Target", "AWSStepFunctions.StartExecution")
+	clsSFN, _ := protocol.Classify(reqSFN)
+	rrSFN := httptest.NewRecorder()
+	if err := auth.WriteAuthError(rrSFN, reqSFN, clsSFN, auth.ErrSignatureDoesNotMatch); err != nil {
+		t.Fatalf("WriteAuthError(SFN): %v", err)
+	}
+	if rrSFN.Code != http.StatusBadRequest || rrSFN.Header().Get("Content-Type") != protocol.ContentTypeAWSJSON10 {
+		t.Fatalf("SFN auth error status=%d ct=%q body=%s", rrSFN.Code, rrSFN.Header().Get("Content-Type"), rrSFN.Body.String())
+	}
+	if !strings.Contains(rrSFN.Body.String(), "com.amazonaws.swf.service.v2.model#InvalidSignatureException") {
+		t.Fatalf("SFN auth error missing SWF prefix/code: %s", rrSFN.Body.String())
+	}
 }
