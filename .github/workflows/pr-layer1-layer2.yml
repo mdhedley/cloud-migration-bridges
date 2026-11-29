@@ -23,8 +23,8 @@ jobs:
           terraform_version: "1.9.8"
           terraform_wrapper: false
 
-      - name: Install JSON Schema Validator
-        run: pip install --quiet "jsonschema>=4.23,<5"
+      - name: Install JSON Schema & YAML Validators
+        run: pip install --quiet "jsonschema>=4.23,<5" "PyYAML>=6,<7"
 
       - name: Validate Manifests, Cohort Coverage, Markdown Links & Repo Hygiene
         run: |
@@ -100,8 +100,135 @@ jobs:
       - name: Check Terraform Formatting
         run: terraform fmt -check -recursive -diff
 
+      - name: Validate Supply Chain & Release Workflow Integrity
+        run: |
+          python3 - << 'EOF'
+          import os
+          import re
+          import yaml
+
+          for wf in (".github/workflows/release.yml", ".github/workflows/pr-layer1-layer2.yml"):
+              with open(wf, encoding="utf-8") as f:
+                  yaml.safe_load(f)
+
+          df_path = "bridges/Dockerfile.bridge"
+          assert os.path.isfile(df_path), f"Missing {df_path}"
+          df = open(df_path, encoding="utf-8").read()
+          parts = re.split(r"(?im)^\s*FROM\s+", df)
+          assert len(parts) >= 3, "bridges/Dockerfile.bridge must have >= 2 FROM stages"
+          for ln in df.splitlines():
+              if ln.strip().upper().startswith("FROM "):
+                  assert ":latest" not in ln.lower(), f"Forbidden :latest in FROM: {ln}"
+          assert "CGO_ENABLED=0" in df, "bridges/Dockerfile.bridge must set CGO_ENABLED=0"
+          assert "CGO_ENABLED=1" not in df, "bridges/Dockerfile.bridge forbids CGO_ENABLED=1"
+          assert "COPY .git" not in df, "bridges/Dockerfile.bridge forbids COPY .git"
+          assert "gcr.io/distroless/static-debian12:nonroot" in df, "Missing distroless nonroot runtime stage"
+          final_stage = parts[-1]
+          for tok in ("apt-get", "apk ", "yum ", "curl ", "wget ", "/bin/sh", "/bin/bash"):
+              assert tok not in final_stage, f"Forbidden token {tok!r} in final Dockerfile stage"
+
+          rel = open(".github/workflows/release.yml", encoding="utf-8").read()
+          assert "write-all" not in rel, "release.yml forbids write-all"
+          assert "--key " not in rel, "release.yml forbids static --key signing"
+          uses_refs = re.findall(r"uses:\s*([^\s#]+)", rel)
+          assert uses_refs, "release.yml must contain pinned action uses:"
+          for ref in uses_refs:
+              if ref.startswith("./"):
+                  continue
+              assert "@" in ref, f"External action missing @pin: {ref}"
+              pin = ref.rsplit("@", 1)[1]
+              assert re.fullmatch(r"[0-9a-f]{40}", pin), f"Action in release.yml must be pinned to 40-char SHA: {ref}"
+
+          print("Verified release.yml YAML/SHA pins and Dockerfile.bridge static constraints.")
+          EOF
+
       - name: Validate Emulator Compose File
         run: docker compose -f conformance/emulators/docker-compose.emulators.yml config --quiet
+
+  docker-distroless-validate:
+    name: Distroless Container Build, Size & Runtime Hardening ($0)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build azure-servicebus-queues distroless image (largest bridge)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: bridges
+          file: bridges/Dockerfile.bridge
+          platforms: linux/amd64
+          load: true
+          push: false
+          build-args: |
+            BRIDGE=azure-servicebus-queues
+          tags: bridge-ci/azure-servicebus-queues:validate
+
+      - name: Build aws-dynamodb distroless image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: bridges
+          file: bridges/Dockerfile.bridge
+          platforms: linux/amd64
+          load: true
+          push: false
+          build-args: |
+            BRIDGE=aws-dynamodb
+          tags: bridge-ci/aws-dynamodb:validate
+
+      - name: Assert <30 MB size, UID 65532, and zero shells/pkg-managers in rootfs
+        run: |
+          set -euo pipefail
+          for img in bridge-ci/azure-servicebus-queues:validate bridge-ci/aws-dynamodb:validate; do
+            size="$(docker image inspect --format='{{.Size}}' "${img}")"
+            user_cfg="$(docker image inspect --format='{{.Config.User}}' "${img}")"
+            echo "${img}: Size=${size} bytes, Config.User=${user_cfg}"
+            if [ "${size}" -ge 30000000 ]; then
+              echo "ERROR: ${img} size ${size} >= 30000000 bytes" >&2
+              exit 1
+            fi
+            if [ "${user_cfg}" != "65532:65532" ]; then
+              echo "ERROR: ${img} expected Config.User 65532:65532, got ${user_cfg}" >&2
+              exit 1
+            fi
+            cid="$(docker create "${img}")"
+            rootfs_files="$(docker export "${cid}" | tar -t)"
+            docker rm -f "${cid}" >/dev/null
+            if printf '%s\n' "${rootfs_files}" | grep -E '(^|/)(bin/sh|bin/bash|apt-get|apk|yum|curl|wget)$' >/dev/null; then
+              echo "ERROR: forbidden binary found in ${img} rootfs" >&2
+              exit 1
+            fi
+          done
+
+      - name: Smoke-run aws-dynamodb distroless container under hardened security posture
+        run: |
+          set -euo pipefail
+          docker run -d --name ddb-smoke --rm \
+            --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+            --network host \
+            -e AUTH_MODE=WORKLOAD_PASSTHROUGH \
+            -e BRIDGE_STORE_DRIVER=memory \
+            -e GCP_PROJECT_ID=demo-project \
+            bridge-ci/aws-dynamodb:validate
+          trap 'docker stop ddb-smoke >/dev/null 2>&1 || true' EXIT
+
+          READY=0
+          for i in $(seq 1 40); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8081/healthz/ready || true)"
+            if [ "${code}" = "200" ]; then
+              READY=1
+              break
+            fi
+            sleep 0.25
+          done
+          if [ "${READY}" -ne 1 ]; then
+            echo "ERROR: aws-dynamodb distroless container failed /healthz/ready check" >&2
+            docker logs ddb-smoke || true
+            exit 1
+          fi
+          echo "aws-dynamodb distroless container returned HTTP 200 on /healthz/ready."
 
   go-bridges-tools-and-mockgcp:
     name: Go Bridges, bridge-compass & mockgcp ($0)
@@ -314,5 +441,5 @@ jobs:
           fi
 
           PYTHONDONTWRITEBYTECODE=1 python3 docs/benchmarks/check_budget.py
-          PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --tier 1 --feature F08 --feature F09 --feature F10 --feature F11 --feature F12 --feature F25
-          PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --tier 2 --feature F08 --feature F09 --feature F10 --feature F11 --feature F12 --feature F25
+          PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --tier 1 --feature F08 --feature F09 --feature F10 --feature F11 --feature F12 --feature F25 --feature F26
+          PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --tier 2 --feature F08 --feature F09 --feature F10 --feature F11 --feature F12 --feature F25 --feature F26
