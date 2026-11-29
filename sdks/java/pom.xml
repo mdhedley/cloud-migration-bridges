@@ -28,6 +28,7 @@
         <module>serverless-runtime-shims</module>
         <module>genai-bedrock-aoai</module>
         <module>workflows-stepfunctions</module>
+        <module>identity-cognito-entra</module>
     </modules>
 
     <properties>
@@ -44,6 +45,7 @@
         <kms-bom.version>2.54.0</kms-bom.version>
         <genai.version>2.6.0</genai.version>
         <workflow-executions-bom.version>2.51.0</workflow-executions-bom.version>
+        <firebase-admin.version>9.4.3</firebase-admin.version>
     </properties>
 
     <dependencyManagement>
@@ -109,6 +111,11 @@
                 <groupId>com.google.genai</groupId>
                 <artifactId>google-genai</artifactId>
                 <version>${genai.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.google.firebase</groupId>
+                <artifactId>firebase-admin</artifactId>
+                <version>${firebase-admin.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

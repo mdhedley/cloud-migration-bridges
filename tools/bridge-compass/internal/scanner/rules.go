@@ -83,6 +83,7 @@ var (
 	targetServerless  = serviceTarget{BridgeID: "secrets-kms-serverless", BridgeSlug: "serverless-runtime-shims", TerraformModule: "//terraform/modules/serverless-runtime-shims", SubService: "Serverless"}
 	targetGenAI       = serviceTarget{BridgeID: "genai-bedrock-aoai", BridgeSlug: "genai-bedrock-aoai", TerraformModule: "//terraform/modules/genai-bedrock-aoai", SubService: "BedrockRuntime"}
 	targetWorkflows   = serviceTarget{BridgeID: "workflows-stepfunctions", BridgeSlug: "workflows-stepfunctions", TerraformModule: "//terraform/modules/workflows-stepfunctions", SubService: "StepFunctions"}
+	targetIdentity    = serviceTarget{BridgeID: "identity-cognito-entra", BridgeSlug: "identity-cognito-entra", TerraformModule: "//terraform/modules/identity-cognito-entra", SubService: "CognitoUserPools"}
 	targetNativeMongo = serviceTarget{BridgeID: "native-gcp", BridgeSlug: "firestore-mongodb", SubService: "MongoDB"}
 )
 
@@ -142,6 +143,8 @@ func targetForManifestOp(bridgeID, subService string) serviceTarget {
 		return targetGenAI
 	case "workflows-stepfunctions":
 		return targetWorkflows
+	case "identity-cognito-entra":
+		return targetIdentity
 	default:
 		return serviceTarget{BridgeID: bridgeID, BridgeSlug: bridgeID, TerraformModule: "//terraform/modules/" + bridgeID}
 	}
@@ -212,6 +215,16 @@ func (e *ruleEngine) classifyOperation(target serviceTarget, opName, lineText st
 		return VerdictWarnConfigOrScale, opName,
 			"DDL operation blocked when AUTO_PROVISION_DEV=false (dev_only).",
 			"Provision and manage workflow YAML via bridge-asl-transpiler and //terraform/modules/workflows-stepfunctions."
+	case "deleteuserpool", "updateuserpool", "createuserpoolclient", "deleteuserpoolclient":
+		return VerdictWarnConfigOrScale, opName,
+			"DDL operation blocked when AUTO_PROVISION_DEV=false (dev_only).",
+			"Provision resource via Terraform module //terraform/modules/identity-cognito-entra."
+	}
+
+	if strings.Contains(lowerLine, "user_srp_auth") {
+		return VerdictWarnConfigOrScale, "InitiateAuth",
+			"Cognito USER_SRP_AUTH zero-knowledge verifier cannot validate directly against Identity Platform SCRYPT hashes (LIM-T203-01).",
+			"Use TLS-protected USER_PASSWORD_AUTH (automatic in Stage 2 SDKs) or OIDC/PKCE flows."
 	}
 
 	if strings.Contains(lowerLine, "connectionmode.direct") {

@@ -317,3 +317,59 @@ sfn.create_state_machine(name="order-saga", definition="{}", roleArn="arn:aws:ia
 		}
 	}
 }
+
+func TestScanTier2IdentityCognitoAndEntra(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"auth.py": `import boto3
+import msal
+idp = boto3.client("cognito-idp")
+idp.initiate_auth(AuthFlow="USER_SRP_AUTH", ClientId="c1", AuthParameters={"USERNAME": "alice"})
+idp.create_user_pool(PoolName="users")
+app = msal.ConfidentialClientApplication("cid", authority="https://login.microsoftonline.com/tid")
+`,
+		"auth.ts":     `import { CognitoIdentityProviderClient, InitiateAuthCommand } from "@aws-sdk/client-cognito-identity-provider"; import { ConfidentialClientApplication } from "@azure/msal-node"; const c = new CognitoIdentityProviderClient({}); c.send(new InitiateAuthCommand({ AuthFlow: "USER_PASSWORD_AUTH", ClientId: "c1" })); const m = new ConfidentialClientApplication({ auth: { clientId: "cid", authority: "https://login.microsoftonline.com/tid" } });`,
+		"Auth.java":   `import software.amazon.awssdk.services.cognitoidentityprovider.CognitoIdentityProviderClient; import com.microsoft.aad.msal4j.ConfidentialClientApplication; class Auth { CognitoIdentityProviderClient c = CognitoIdentityProviderClient.create(); }`,
+		"Auth.cs":     `using Amazon.CognitoIdentityProvider; using Microsoft.Identity.Web; class Auth { void Run(AmazonCognitoIdentityProviderClient c) { _ = c; } }`,
+		"auth.go":     "package main\nimport \"github.com/aws/aws-sdk-go-v2/service/cognitoidentityprovider\"\nimport \"github.com/AzureAD/microsoft-authentication-library-for-go/apps/confidential\"\nfunc f(c *cognitoidentityprovider.Client, m confidential.Client) { _, _ = c, m }\n",
+		"auth.tf":     "resource \"aws_cognito_user_pool\" \"users\" {}\nresource \"azurerm_aadb2c_directory\" \"b2c\" {}\n",
+		"cfn.yaml":    "Resources:\n  UserPool:\n    Type: AWS::Cognito::UserPool\n",
+		"bicep.bicep": "resource b2c 'Microsoft.AzureActiveDirectory/b2cDirectories@2021-04-01' = {}\n",
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+
+	res, err := scanner.Scan(dir, loadTestManifests(t))
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	if len(res.Bridges) != 1 || res.Bridges[0].BridgeSlug != "identity-cognito-entra" {
+		t.Fatalf("expected single identity-cognito-entra bridge summary, got %+v", res.Bridges)
+	}
+	if res.Summary.PassStage1 == 0 || res.Summary.WarnConfigOrScale == 0 {
+		t.Fatalf("expected both PASS_STAGE1 and WARN_CONFIG_OR_SCALE findings, got %+v", res.Summary)
+	}
+	seenFiles := map[string]bool{}
+	seenSrpWarn := false
+	seenCreatePoolWarn := false
+	for _, f := range res.Findings {
+		seenFiles[f.File] = true
+		if f.Operation == "InitiateAuth" && f.Verdict == scanner.VerdictWarnConfigOrScale && strings.Contains(f.Reason, "USER_SRP_AUTH") {
+			seenSrpWarn = true
+		}
+		if f.Operation == "CreateUserPool" && f.Verdict == scanner.VerdictWarnConfigOrScale {
+			seenCreatePoolWarn = true
+		}
+	}
+	if !seenSrpWarn || !seenCreatePoolWarn {
+		t.Fatalf("expected USER_SRP_AUTH and CreateUserPool warnings, got %+v", res.Findings)
+	}
+	for name := range files {
+		if !seenFiles[name] {
+			t.Fatalf("expected finding in %s, got %+v", name, res.Findings)
+		}
+	}
+}

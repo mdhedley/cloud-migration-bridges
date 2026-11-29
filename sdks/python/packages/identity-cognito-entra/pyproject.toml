@@ -1,0 +1,18 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "gcp-migration-bridges-identity-cognito-entra"
+version = "0.1.0"
+description = "Stage 2 source-compatible AWS Cognito User Pools & Microsoft Entra External ID / B2C SDK backed by Google Cloud Identity Platform & Firestore"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "gcp-migration-bridges-core",
+    "firebase-admin>=7.0,<8",
+    "google-cloud-firestore>=2.19,<3",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/gcp_migration_bridges"]

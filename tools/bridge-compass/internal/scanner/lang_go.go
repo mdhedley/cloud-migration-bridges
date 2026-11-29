@@ -41,6 +41,8 @@ func goImportTarget(impPath string) (serviceTarget, bool) {
 		return targetGenAI, true
 	case strings.Contains(impPath, "service/sfn"):
 		return targetWorkflows, true
+	case strings.Contains(impPath, "service/cognitoidentityprovider"), strings.Contains(impPath, "microsoft-authentication-library-for-go"):
+		return targetIdentity, true
 	default:
 		return serviceTarget{}, false
 	}

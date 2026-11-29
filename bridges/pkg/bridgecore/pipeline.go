@@ -512,7 +512,7 @@ func (p *Pipeline) servePipeline(w http.ResponseWriter, r *http.Request) {
 	if isDynamo && (cls.Protocol == protocol.ProtocolAWSJSON10 || cls.Protocol == protocol.ProtocolSmithyRPCv2CBOR) {
 		ddbBuf = newDynamoFramingWriter(scw, cls.Protocol == protocol.ProtocolSmithyRPCv2CBOR)
 		framingW = ddbBuf
-	} else if cls.Protocol == protocol.ProtocolAzureREST {
+	} else if cls.Protocol == protocol.ProtocolAzureREST && cls.AzureSurface != "entra" {
 		ver, _ := protocol.ResolveAzureVersion(r)
 		azureW = &azureFramingWriter{
 			ResponseWriter: scw,
@@ -846,6 +846,10 @@ func awsJSONServiceFromName(svc string) errmap.AWSJSONService {
 		return errmap.AWSJSONKMS
 	case "states", "awsstepfunctions", "amazonstatesservice":
 		return errmap.AWSJSONStepFunctions
+	case "cognito-idp", "awscognitoidentityproviderservice":
+		return errmap.AWSJSONCognitoIDP
+	case "cognito-identity", "awscognitoidentityservice":
+		return errmap.AWSJSONCognitoIdentity
 	default:
 		return errmap.AWSJSONGeneric
 	}
