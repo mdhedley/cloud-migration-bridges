@@ -3,16 +3,25 @@ package azblob
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/gcsstore"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
 func newTestAzHandler(t *testing.T) *Handler {
@@ -240,5 +249,164 @@ func TestAppendBlockAndPutPageRejectOver4MiB(t *testing.T) {
 	}, oversized)
 	if pbTooBig.Code != http.StatusRequestEntityTooLarge || pbTooBig.Header().Get("x-ms-error-code") != "RequestBodyTooLarge" {
 		t.Fatalf("PutPage >4MiB = %d err=%q, want 413 RequestBodyTooLarge", pbTooBig.Code, pbTooBig.Header().Get("x-ms-error-code"))
+	}
+}
+
+type captureAzAuditSink struct {
+	mu      sync.Mutex
+	records []audit.Record
+}
+
+func (s *captureAzAuditSink) Emit(_ context.Context, rec audit.Record) error {
+	s.mu.Lock()
+	s.records = append(s.records, rec)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *captureAzAuditSink) Records() []audit.Record {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]audit.Record, len(s.records))
+	copy(out, s.records)
+	return out
+}
+
+func makeAzTestHS256JWT(t *testing.T, kid, secret, sub string) string {
+	t.Helper()
+	hdr, _ := json.Marshal(map[string]string{"alg": "HS256", "typ": "JWT", "kid": kid})
+	now := time.Now().Unix()
+	claims, _ := json.Marshal(map[string]any{
+		"sub":   sub,
+		"email": sub,
+		"iss":   "https://issuer.e2e.local",
+		"aud":   "gcp-migration-bridges",
+		"iat":   now - 10,
+		"exp":   now + 3600,
+	})
+	sigIn := base64.RawURLEncoding.EncodeToString(hdr) + "." + base64.RawURLEncoding.EncodeToString(claims)
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte(sigIn))
+	return sigIn + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func TestAzBlobExplicitBearerAuthRegressions(t *testing.T) {
+	store := gcsstore.NewMemoryBackend()
+	if _, err := store.CreateBucket(context.Background(), "testcontainer", false); err != nil {
+		t.Fatal(err)
+	}
+	deriver, err := auth.NewHMACUDKDeriver(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
+		TestHMACSecret:   []byte("e2e-test-hmac-secret"),
+		TestHMACKeyID:    "e2e-test-key",
+		AllowedAudiences: []string{"gcp-migration-bridges"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = jwks.Close() }()
+
+	sink := &captureAzAuditSink{}
+	emitter, err := audit.NewEmitter(audit.Config{
+		Profile: audit.ProfileMutationsAndDenials,
+		Sink:    sink,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h := NewHandler(HandlerOptions{
+		Store:        store,
+		AccountName:  "e2e",
+		UDKDeriver:   deriver,
+		JWKSVerifier: jwks,
+	})
+	p, err := bridgecore.NewPipeline(context.Background(), bridgecore.PipelineOptions{
+		Config: bridgecore.Config{
+			BridgeName: "azure-blob-storage",
+			ListenAddr: "127.0.0.1:8089",
+			AuthMode:   auth.AuthModeWorkloadPassthrough,
+			CPGuard: cpguard.Config{
+				TerraformModule: "//terraform/modules/azure-blob-storage",
+			},
+		},
+		AuditEmitter:         emitter,
+		GCPBackendName:       "gcs",
+		DefaultProtocol:      protocol.ProtocolAzureREST,
+		DefaultAzureSurface:  "blob",
+		OperationClassifier:  h.OperationClassifier,
+		AuditTargetExtractor: ExtractAuditTarget,
+		Handler:              h,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Telemetry.Shutdown(context.Background()) }()
+
+	// 1. Forged, bare, and HTAB Bearer headers MUST fail closed with 401 in WORKLOAD_PASSTHROUGH.
+	for _, hdr := range []string{"Bearer forged.bad.jwt", "Bearer", "Bearer\t", "Bearer\tforged.bad.jwt"} {
+		rr := doAzReq(p, http.MethodGet, "/?comp=list", map[string]string{"Authorization": hdr}, nil)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("GET /?comp=list with %q = %d, want 401 (body=%s)", hdr, rr.Code, rr.Body.String())
+		}
+	}
+
+	// 2. Dual Authorization headers MUST fail closed with 401.
+	validTok := makeAzTestHS256JWT(t, "e2e-test-key", "e2e-test-hmac-secret", "l3-actor@corp.com")
+	dualReq := httptest.NewRequest(http.MethodGet, "/?comp=list", nil)
+	dualReq.Host = "127.0.0.1:8089"
+	dualReq.Header.Set("x-ms-version", "2026-10-06")
+	dualReq.Header.Add("Authorization", "Custom dummy")
+	dualReq.Header.Add("Authorization", "Bearer "+validTok)
+	dualRR := httptest.NewRecorder()
+	p.ServeHTTP(dualRR, dualReq)
+	if dualRR.Code != http.StatusUnauthorized {
+		t.Fatalf("dual Authorization = %d, want 401", dualRR.Code)
+	}
+
+	// 3. Valid Bearer JWT (space or tab) succeeds in WORKLOAD_PASSTHROUGH (E2E-T1-F03-03).
+	for i, hdr := range []string{"Bearer " + validTok, "Bearer\t" + validTok} {
+		putRR := doAzReq(p, http.MethodPut, fmt.Sprintf("/testcontainer/audit-%d.txt", i), map[string]string{
+			"Authorization":  hdr,
+			"x-ms-blob-type": "BlockBlob",
+		}, []byte("audit-l3"))
+		if putRR.Code != http.StatusCreated {
+			t.Fatalf("PUT with valid %q = %d, want 201 (body=%s)", hdr[:8], putRR.Code, putRR.Body.String())
+		}
+	}
+
+	// 4. Unauthenticated request in WORKLOAD_PASSTHROUGH still succeeds.
+	anonRR := doAzReq(p, http.MethodGet, "/?comp=list", nil, nil)
+	if anonRR.Code != http.StatusOK {
+		t.Fatalf("unauthenticated GET /?comp=list = %d, want 200", anonRR.Code)
+	}
+
+	// 5. L4 audit recorded DENY for forged Bearer and ALLOW with ActorVerified for valid Bearer.
+	var sawDeny, sawVerifiedAllow bool
+	for _, rec := range sink.Records() {
+		if rec.Category == audit.CategoryDeny {
+			sawDeny = true
+		}
+		if rec.Category == audit.CategoryDataWrite && rec.ActorVerified && rec.SourcePrincipal.FederatedSubject == "l3-actor@corp.com" {
+			sawVerifiedAllow = true
+		}
+	}
+	if !sawDeny || !sawVerifiedAllow {
+		t.Fatalf("expected L4 deny + verified allow audit records, got %+v", sink.Records())
+	}
+
+	// 6. Standalone handler with JWKSVerifier == nil fails closed on explicit Bearer and allows unauthenticated.
+	hNil := newTestAzHandler(t)
+	for _, hdr := range []string{"Bearer forged.bad.jwt", "Bearer", "Bearer\tforged.bad.jwt"} {
+		rr := doAzReq(hNil, http.MethodGet, "/?comp=list", map[string]string{"Authorization": hdr}, nil)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("nil JWKSVerifier %q = %d, want 401", hdr, rr.Code)
+		}
+	}
+	if rrOK := doAzReq(hNil, http.MethodGet, "/?comp=list", nil, nil); rrOK.Code != http.StatusOK {
+		t.Fatalf("nil JWKSVerifier unauthenticated = %d, want 200", rrOK.Code)
 	}
 }

@@ -376,11 +376,17 @@ public class GcpBedrockRuntimeClient extends BridgeClient<Client> implements Aut
     }
 
     public Map<String, Object> invokeModel(String modelId, String jsonBody) {
+        if (jsonBody == null) {
+            throw GenAiBridgeException.validation("InvokeModel body must be a JSON object");
+        }
         Map<String, Object> parsed;
         try {
             parsed = MAPPER.readValue(jsonBody, new TypeReference<>() {});
         } catch (Exception ex) {
             throw GenAiBridgeException.validation("Invalid InvokeModel JSON: " + ex.getMessage());
+        }
+        if (parsed == null) {
+            throw GenAiBridgeException.validation("InvokeModel body must be a JSON object");
         }
         Map<String, String> headers = outgoingHeaders("bedrock.InvokeModel");
         GenAiRouting.ModelTarget target = GenAiRouting.resolveModelTarget(

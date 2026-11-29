@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // CompileCorrelationFilter compiles a Service Bus CorrelationFilter into a
@@ -349,32 +350,69 @@ func matchSQLLike(s, pat string) bool {
 	if strings.HasSuffix(pat, "%") && !strings.ContainsAny(pat[:len(pat)-1], "%_") {
 		return strings.HasPrefix(s, pat[:len(pat)-1])
 	}
-	return matchLikeRec(s, pat)
+	return matchLikeLinear(s, pat)
 }
 
-func matchLikeRec(s, p string) bool {
-	if p == "" {
-		return s == ""
-	}
-	switch p[0] {
-	case '%':
-		for i := 0; i <= len(s); i++ {
-			if matchLikeRec(s[i:], p[1:]) {
+// matchLikeLinear evaluates SQL LIKE patterns ('%' and '_') in O(n*m) worst-case
+// bounded iterative time with two-pointer backtracking and consecutive '%' collapsing,
+// preventing exponential CPU DoS on patterns with many '%' wildcards.
+func matchLikeLinear(s, p string) bool {
+	si, pi := 0, 0
+	starPi, matchSi := -1, 0
+	for si < len(s) {
+		if pi < len(p) && p[pi] == '%' {
+			for pi < len(p) && p[pi] == '%' {
+				pi++
+			}
+			if pi == len(p) {
 				return true
 			}
+			starPi = pi - 1
+			matchSi = si
+			continue
+		}
+		if pi < len(p) {
+			if p[pi] == '_' {
+				_, si = nextRune(s, si)
+				pi++
+				continue
+			}
+			if p[pi] < utf8.RuneSelf && s[si] < utf8.RuneSelf {
+				if p[pi] == s[si] {
+					pi++
+					si++
+					continue
+				}
+			} else if p[pi] >= utf8.RuneSelf && s[si] >= utf8.RuneSelf {
+				pr, pw := utf8.DecodeRuneInString(p[pi:])
+				sr, sw := utf8.DecodeRuneInString(s[si:])
+				if pr == sr && (pr != utf8.RuneError || p[pi:pi+pw] == s[si:si+sw]) {
+					pi += pw
+					si += sw
+					continue
+				}
+			}
+		}
+		if starPi != -1 {
+			_, matchSi = nextRune(s, matchSi)
+			si = matchSi
+			pi = starPi + 1
+			continue
 		}
 		return false
-	case '_':
-		if s == "" {
-			return false
-		}
-		return matchLikeRec(s[1:], p[1:])
-	default:
-		if s == "" || s[0] != p[0] {
-			return false
-		}
-		return matchLikeRec(s[1:], p[1:])
 	}
+	for pi < len(p) && p[pi] == '%' {
+		pi++
+	}
+	return pi == len(p)
+}
+
+func nextRune(s string, i int) (rune, int) {
+	if s[i] < utf8.RuneSelf {
+		return rune(s[i]), i + 1
+	}
+	r, w := utf8.DecodeRuneInString(s[i:])
+	return r, i + w
 }
 
 func compileSQLAtom(clause string) (string, bool) {

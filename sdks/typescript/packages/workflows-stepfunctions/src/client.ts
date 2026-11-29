@@ -308,7 +308,8 @@ export class SFNBridgeClient extends BridgeClient<ExecutionsClient> {
     const wfId = this.workflowIdFromSmArn(params.stateMachineArn);
     const rawInput = !params.input ? "{}" : params.input;
     canonicalJsonHash(rawInput);
-    const execName = (params.name ?? "").trim() || `sync-${randomUUID().slice(0, 12)}`;
+    const explicitName = (params.name ?? "").trim();
+    const execName = explicitName || `sync-${randomUUID().slice(0, 12)}`;
 
     const headers = this.outgoingHeaders("sfn.StartSyncExecution");
     let resp = await this.transport.createExecution({
@@ -332,7 +333,7 @@ export class SFNBridgeClient extends BridgeClient<ExecutionsClient> {
     const out: Record<string, unknown> = {
       executionArn: this.execArn(wfId, execId),
       stateMachineArn: this.smArn(wfId),
-      name: execName,
+      name: explicitName || execId,
       status,
       startDate: parseIsoEpoch(resp.startTime),
       stopDate: parseIsoEpoch(resp.endTime),

@@ -56,7 +56,7 @@ func (rt *Router) HandleError(w http.ResponseWriter, r *http.Request) error {
 				Kind:       errmap.KindInvalidArgument,
 				HTTPStatus: http.StatusBadRequest,
 				Code:       "WebSocketUpgradeFailed",
-				Message:    err.Error(),
+				Message:    errmap.SanitizeWireMessage(err.Error()),
 			})
 			return nil
 		}

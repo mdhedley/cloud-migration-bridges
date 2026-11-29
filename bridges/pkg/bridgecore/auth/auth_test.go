@@ -1921,3 +1921,227 @@ func TestAzureOpenAIAPIKeyAndBedrockAuthErrors(t *testing.T) {
 		t.Fatalf("SFN auth error missing SWF prefix/code: %s", rrSFN.Body.String())
 	}
 }
+
+func TestMultiHeaderAuthorizationSmugglingAndCosmosAADOrder(t *testing.T) {
+	secret := []byte("e2e-test-hmac-secret")
+	now := time.Now().UTC()
+	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
+		AllowedIssuers:   []string{"https://issuer.e2e.local"},
+		AllowedAudiences: []string{"gcp-migration-bridges"},
+		TestHMACSecret:   secret,
+		TestHMACKeyID:    "e2e-test-key",
+	})
+	if err != nil {
+		t.Fatalf("NewJWKSVerifier: %v", err)
+	}
+	defer func() { _ = jwks.Close() }()
+
+	signHS := func(sub string) string {
+		hb, _ := json.Marshal(map[string]any{"alg": "HS256", "typ": "JWT", "kid": "e2e-test-key"})
+		pb, _ := json.Marshal(map[string]any{
+			"sub": sub,
+			"iss": "https://issuer.e2e.local",
+			"aud": "gcp-migration-bridges",
+			"exp": now.Add(time.Hour).Unix(),
+		})
+		si := base64.RawURLEncoding.EncodeToString(hb) + "." + base64.RawURLEncoding.EncodeToString(pb)
+		mac := hmac.New(sha256.New, secret)
+		_, _ = mac.Write([]byte(si))
+		return si + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	}
+	validJWT := signHS("alice@corp.com")
+
+	// 1. AllowActorTokenOnly + dual Authorization headers MUST fail closed.
+	aActor, err := auth.NewAuthenticator(auth.AuthenticatorConfig{
+		Mode:                auth.AuthModeFederatedPrincipal,
+		AllowActorTokenOnly: true,
+		JWKSVerifier:        jwks,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqDualActor := httptest.NewRequest(http.MethodGet, "http://localhost/test", nil)
+	reqDualActor.Header.Add("Authorization", "Custom dummy")
+	reqDualActor.Header.Add("Authorization", "Bearer forged.bad.jwt")
+	reqDualActor.Header.Set(auth.HeaderBridgeActorToken, validJWT)
+	if _, _, err := aActor.Authenticate(context.Background(), reqDualActor); !errors.Is(err, auth.ErrIncompleteSignature) {
+		t.Fatalf("AllowActorTokenOnly dual Auth err = %v, want ErrIncompleteSignature", err)
+	}
+
+	// 2. [valid Bearer, forged Bearer] MUST fail closed.
+	reqDualBearer := httptest.NewRequest(http.MethodGet, "http://localhost/test", nil)
+	reqDualBearer.Header.Add("Authorization", "Bearer "+validJWT)
+	reqDualBearer.Header.Add("Authorization", "Bearer forged.bad.jwt")
+	if _, _, err := aActor.Authenticate(context.Background(), reqDualBearer); !errors.Is(err, auth.ErrIncompleteSignature) {
+		t.Fatalf("[valid Bearer, forged Bearer] err = %v, want ErrIncompleteSignature", err)
+	}
+
+	// 3. WORKLOAD_PASSTHROUGH MUST also reject dual Authorization headers.
+	aPass, err := auth.NewAuthenticator(auth.AuthenticatorConfig{
+		Mode: auth.AuthModeWorkloadPassthrough,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqDualPass := httptest.NewRequest(http.MethodGet, "http://localhost/test", nil)
+	reqDualPass.Header.Add("Authorization", "Custom dummy")
+	reqDualPass.Header.Add("Authorization", "Bearer forged.bad.jwt")
+	if _, _, err := aPass.Authenticate(context.Background(), reqDualPass); !errors.Is(err, auth.ErrIncompleteSignature) {
+		t.Fatalf("WORKLOAD_PASSTHROUGH dual Auth err = %v, want ErrIncompleteSignature", err)
+	}
+
+	// 4. SigV4Verifier.VerifyRequest rejects dual Authorization headers.
+	sp := auth.NewStaticSecretProvider(&auth.HMACKeyRecord{
+		KeyID:  "AKIAIOSFODNN7EXAMPLE",
+		Secret: []byte("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
+	})
+	defer sp.Close()
+	sv, err := auth.NewSigV4Verifier(auth.SigV4Config{Resolver: &auth.CompositeSigV4Resolver{Secrets: sp}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sigReq := httptest.NewRequest(http.MethodPost, "http://localhost/", nil)
+	auth.SignAWSV4Request(sigReq, nil, "AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "", "us-east-1", "dynamodb", now)
+	sigReq.Header.Add("Authorization", "Bearer extra")
+	if _, err := sv.VerifyRequest(context.Background(), sigReq); !errors.Is(err, auth.ErrIncompleteSignature) {
+		t.Fatalf("SigV4 dual Auth err = %v, want ErrIncompleteSignature", err)
+	}
+
+	// 5. Cosmos reordered type=aad (ver=1.0&type=aad&sig=...) MUST be recognized and verified/rejected in FEDERATED_PRINCIPAL.
+	for _, hdr := range []string{
+		"ver=1.0&type=aad&sig=" + validJWT,
+		"ver%3D1.0%26type%3Daad%26sig%3D" + validJWT,
+	} {
+		reqOK := httptest.NewRequest(http.MethodGet, "http://localhost/", nil)
+		reqOK.Header.Set("x-ms-version", "2020-07-15")
+		reqOK.Header.Set("Authorization", hdr)
+		p, _, err := aActor.Authenticate(context.Background(), reqOK)
+		if err != nil || !p.ActorVerified || p.FederatedSubject != "alice@corp.com" {
+			t.Fatalf("reordered valid Cosmos AAD (%s) = (%+v, %v)", hdr[:16], p, err)
+		}
+	}
+	reqForgedAAD := httptest.NewRequest(http.MethodGet, "http://localhost/", nil)
+	reqForgedAAD.Header.Set("x-ms-version", "2020-07-15")
+	reqForgedAAD.Header.Set("Authorization", "ver=1.0&type=aad&sig=forged.bad.jwt")
+	if _, _, err := aActor.Authenticate(context.Background(), reqForgedAAD); err == nil {
+		t.Fatal("reordered forged Cosmos AAD succeeded, want error")
+	}
+
+	// 6. Cosmos type%3daad with invalid percent-escape in sig and duplicate type= masking MUST fail closed.
+	for _, badHdr := range []string{
+		"ver=1.0&type%3daad&sig=forged%ZZ",
+		"ver%3D1.0%26type%3Daad%26sig%3Dforged%ZZ",
+		"type=aad&ver=1.0&sig=forged.bad.jwt&type=master",
+		"type=aad&ver=1.0&sig=" + validJWT + "&type=master",
+		"type=master&ver=1.0&sig=forged.bad.jwt&type=aad",
+	} {
+		reqBad := httptest.NewRequest(http.MethodGet, "http://localhost/", nil)
+		reqBad.Header.Set("x-ms-version", "2020-07-15")
+		reqBad.Header.Set("Authorization", badHdr)
+		if _, _, err := aActor.Authenticate(context.Background(), reqBad); err == nil {
+			t.Fatalf("malformed/smuggled Cosmos AAD (%q) succeeded, want error", badHdr)
+		}
+	}
+}
+
+func TestParseBearerTokenAndHTABRegressions(t *testing.T) {
+	cases := []struct {
+		hdr      string
+		wantTok  string
+		wantBool bool
+	}{
+		{"", "", false},
+		{"   ", "", false},
+		{"Basic dXNlcjpwYXNz", "", false},
+		{"SharedKey acct:sig", "", false},
+		{"BearerToken tok123", "", false},
+		{"Bearer", "", true},
+		{"bearer", "", true},
+		{"  Bearer  ", "", true},
+		{"Bearer\t", "", true},
+		{"Bearer tok123", "tok123", true},
+		{"Bearer\ttok123", "tok123", true},
+		{"bearer\t  tok123  ", "tok123", true},
+	}
+	for _, tc := range cases {
+		gotTok, gotOK := auth.ParseBearerToken(tc.hdr)
+		if gotTok != tc.wantTok || gotOK != tc.wantBool {
+			t.Fatalf("ParseBearerToken(%q) = (%q, %v), want (%q, %v)", tc.hdr, gotTok, gotOK, tc.wantTok, tc.wantBool)
+		}
+	}
+
+	now := time.Now().UTC()
+	hmacSecret := []byte("0123456789abcdef0123456789abcdef")
+	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
+		TestHMACSecret:   hmacSecret,
+		TestHMACKeyID:    "k1",
+		AllowedIssuers:   []string{"https://issuer.test"},
+		AllowedAudiences: []string{"gcp-migration-bridges"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = jwks.Close() }()
+
+	hb, _ := json.Marshal(map[string]any{"alg": "HS256", "typ": "JWT", "kid": "k1"})
+	pb, _ := json.Marshal(map[string]any{
+		"sub": "alice@corp.com",
+		"iss": "https://issuer.test",
+		"aud": "gcp-migration-bridges",
+		"exp": now.Add(10 * time.Minute).Unix(),
+	})
+	si := base64.RawURLEncoding.EncodeToString(hb) + "." + base64.RawURLEncoding.EncodeToString(pb)
+	mac := hmac.New(sha256.New, hmacSecret)
+	_, _ = mac.Write([]byte(si))
+	validJWT := si + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	aFed, err := auth.NewAuthenticator(auth.AuthenticatorConfig{
+		Mode:         auth.AuthModeFederatedPrincipal,
+		JWKSVerifier: jwks,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Bare "Bearer" and "Bearer\tforged" fail closed in FEDERATED_PRINCIPAL.
+	for _, bad := range []string{"Bearer", "Bearer\t", "Bearer\tforged.bad.jwt"} {
+		req := httptest.NewRequest(http.MethodGet, "http://localhost/test", nil)
+		req.Header.Set("Authorization", bad)
+		if _, _, err := aFed.Authenticate(context.Background(), req); err == nil {
+			t.Fatalf("FEDERATED_PRINCIPAL Authenticate(%q) succeeded, want error", bad)
+		}
+	}
+
+	// Valid "Bearer\t<jwt>" succeeds in FEDERATED_PRINCIPAL.
+	reqOK := httptest.NewRequest(http.MethodGet, "http://localhost/test", nil)
+	reqOK.Header.Set("Authorization", "Bearer\t"+validJWT)
+	p, _, err := aFed.Authenticate(context.Background(), reqOK)
+	if err != nil || !p.ActorVerified || p.FederatedSubject != "alice@corp.com" {
+		t.Fatalf("FEDERATED_PRINCIPAL Authenticate(Bearer\\t<valid>) = (%+v, %v)", p, err)
+	}
+
+	// Actor token with Bearer\tforged or bare Bearer fails closed.
+	aPass, err := auth.NewAuthenticator(auth.AuthenticatorConfig{
+		Mode:         auth.AuthModeWorkloadPassthrough,
+		JWKSVerifier: jwks,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, badActor := range []string{"Bearer", "Bearer\t", "Bearer\tforged.bad.jwt"} {
+		req := httptest.NewRequest(http.MethodGet, "http://localhost/test", nil)
+		req.Header.Set(auth.HeaderBridgeActorToken, badActor)
+		if _, _, err := aPass.Authenticate(context.Background(), req); err == nil {
+			t.Fatalf("WORKLOAD_PASSTHROUGH actor=%q succeeded, want error", badActor)
+		}
+	}
+
+	// WriteAuthError emits 401 (not 403) when Authorization uses Bearer<HTAB>.
+	reqTab := httptest.NewRequest(http.MethodGet, "http://localhost/test", nil)
+	reqTab.Header.Set("x-ms-version", "2020-07-15")
+	reqTab.Header.Set("Authorization", "Bearer\tforged.bad.jwt")
+	rec := httptest.NewRecorder()
+	_ = auth.WriteAuthError(rec, reqTab, protocol.Classification{Protocol: protocol.ProtocolAzureREST, AzureSurface: "cosmos"}, auth.ErrInvalidIdentityToken)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("WriteAuthError(Bearer\\t) status = %d, want 401", rec.Code)
+	}
+}

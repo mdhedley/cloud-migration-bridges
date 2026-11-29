@@ -277,3 +277,46 @@ def test_aoai_chat_completions_tool_calls_json_arguments() -> None:
     assert tc["id"] == "call_8d7cfa7adf94"
     assert json.loads(tc["function"]["arguments"]) == {"city": "NYC"}
     assert res["usage"] == {"prompt_tokens": 42, "completion_tokens": 17, "total_tokens": 59}
+
+
+def test_bedrock_invoke_model_rejects_non_object_or_invalid_json() -> None:
+    bedrock = BedrockRuntimeBridgeClient(transport=InMemoryGenAiTransport())
+    for bad_body in ("null", "[1]", "123", "{bad-json", b"null", b"[1]"):
+        with pytest.raises(ValidationException):
+            bedrock.invoke_model(
+                modelId="anthropic.claude-3-5-sonnet-20241022-v2:0",
+                body=bad_body,
+            )
+
+
+def test_bedrock_invoke_model_predict_validates_dimensions_and_input_text() -> None:
+    bedrock = BedrockRuntimeBridgeClient(transport=InMemoryGenAiTransport())
+
+    ok = bedrock.invoke_model(
+        modelId="amazon.titan-embed-text-v2:0",
+        body={"inputText": "hello embeddings", "dimensions": 512},
+    )
+    assert len(ok["embedding"]) == 512
+
+    for bad_dims in ("512", True, False, 1.5, 0, -1, 5000, [512], {"v": 512}):
+        with pytest.raises(ValidationException):
+            bedrock.invoke_model(
+                modelId="amazon.titan-embed-text-v2:0",
+                body={"inputText": "hello", "dimensions": bad_dims},
+            )
+
+    for bad_payload in (
+        {"inputText": 123},
+        {"inputText": None},
+        {"inputText": ["hello"]},
+        {"inputText": {"nested": "hello"}},
+        {"texts": 123},
+        {"texts": None},
+        {"texts": [123]},
+        {"texts": {"nested": "hello"}},
+    ):
+        with pytest.raises(ValidationException):
+            bedrock.invoke_model(
+                modelId="amazon.titan-embed-text-v2:0",
+                body=bad_payload,
+            )

@@ -105,21 +105,37 @@ func CosmosTriggerHandlerWithOptions(
 		docs := []map[string]any{}
 		if len(trimmed) > 0 {
 			if bytes.HasPrefix(trimmed, []byte("[")) {
-				if err := json.Unmarshal(trimmed, &docs); err != nil {
+				if err := json.Unmarshal(trimmed, &docs); err != nil || docs == nil {
 					writeJSONError(w, http.StatusBadRequest, "invalid cosmos trigger JSON")
 					return
+				}
+				for _, d := range docs {
+					if d == nil {
+						writeJSONError(w, http.StatusBadRequest, "invalid cosmos trigger JSON")
+						return
+					}
 				}
 			} else {
 				var single map[string]any
-				if err := json.Unmarshal(trimmed, &single); err != nil {
+				if err := json.Unmarshal(trimmed, &single); err != nil || single == nil {
 					writeJSONError(w, http.StatusBadRequest, "invalid cosmos trigger JSON")
 					return
 				}
-				if rawDocs, ok := single["Documents"]; ok {
+				if rawDocs, ok := single["Documents"]; ok && rawDocs != nil {
 					rawBytes, _ := json.Marshal(rawDocs)
-					if err := json.Unmarshal(rawBytes, &docs); err != nil {
+					if !bytes.HasPrefix(bytes.TrimSpace(rawBytes), []byte("[")) {
 						writeJSONError(w, http.StatusBadRequest, "invalid cosmos Documents array")
 						return
+					}
+					if err := json.Unmarshal(rawBytes, &docs); err != nil || docs == nil {
+						writeJSONError(w, http.StatusBadRequest, "invalid cosmos Documents array")
+						return
+					}
+					for _, d := range docs {
+						if d == nil {
+							writeJSONError(w, http.StatusBadRequest, "invalid cosmos Documents array")
+							return
+						}
 					}
 				} else {
 					docs = []map[string]any{single}
@@ -169,10 +185,22 @@ func EventGridWebhookHandlerWithOptions(
 			writeJSONError(w, http.StatusBadRequest, "read body failed")
 			return
 		}
+		trimmed := bytes.TrimSpace(body)
 		var events []map[string]any
-		if err := json.Unmarshal(body, &events); err != nil {
+		if bytes.HasPrefix(trimmed, []byte("[")) {
+			if err := json.Unmarshal(trimmed, &events); err != nil || events == nil {
+				writeJSONError(w, http.StatusBadRequest, "invalid webhook JSON")
+				return
+			}
+			for _, ev := range events {
+				if ev == nil {
+					writeJSONError(w, http.StatusBadRequest, "invalid webhook event object")
+					return
+				}
+			}
+		} else {
 			var single map[string]any
-			if err2 := json.Unmarshal(body, &single); err2 != nil {
+			if err := json.Unmarshal(trimmed, &single); err != nil || single == nil {
 				writeJSONError(w, http.StatusBadRequest, "invalid webhook JSON")
 				return
 			}

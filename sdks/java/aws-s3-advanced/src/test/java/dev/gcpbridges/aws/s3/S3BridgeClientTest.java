@@ -26,6 +26,24 @@ class S3BridgeClientTest {
         assertArrayEquals(vec, dec.body());
         assertEquals(c32c, dec.trailers().get("x-amz-checksum-crc32c"));
         assertEquals("gzip", S3BridgeChecksums.stripAwsChunkedEncoding("aws-chunked, gzip"));
+        var empty = S3BridgeChecksums.decodeAwsChunked("0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+        assertArrayEquals(new byte[0], empty.body());
+        assertTrue(empty.trailers().isEmpty());
+
+        for (String bad : List.of(
+                "-6\r\nhi\r\n",
+                "-5\r\nhello\r\n0\r\n\r\n",
+                "10\r\nhi\r\n0\r\n\r\n",
+                "nothex\r\n",
+                "ffffffff\r\nhi\r\n0\r\n\r\n",
+                "2\r\nhiXX0\r\n\r\n",
+                "0\r\n",
+                "")) {
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> S3BridgeChecksums.decodeAwsChunked(bad.getBytes(StandardCharsets.US_ASCII)),
+                    () -> "Expected IllegalArgumentException for malformed chunked payload: " + bad);
+        }
     }
 
     @Test

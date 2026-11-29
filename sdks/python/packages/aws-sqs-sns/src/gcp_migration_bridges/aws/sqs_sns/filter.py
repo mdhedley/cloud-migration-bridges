@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 from collections.abc import Mapping
 from typing import Any
 
@@ -18,17 +19,31 @@ def matches_filter_policy(
     """Evaluate AWS SNS FilterPolicy against message attributes or JSON message body."""
     if not policy:
         return True
-    parsed = json.loads(policy) if isinstance(policy, str) else dict(policy)
+    if isinstance(policy, str):
+        try:
+            raw_parsed = json.loads(policy)
+        except ValueError:
+            return False
+    elif isinstance(policy, Mapping):
+        raw_parsed = dict(policy)
+    else:
+        return False
+    if not isinstance(raw_parsed, Mapping):
+        return False
+    parsed: Mapping[str, Any] = raw_parsed
     if not parsed:
         return True
 
     if scope == "MessageBody":
         try:
-            target: Mapping[str, Any] = json.loads(body) if body else {}
+            raw_target = json.loads(body) if body else {}
         except ValueError:
             return False
+        if not isinstance(raw_target, Mapping):
+            return False
+        target: Mapping[str, Any] = raw_target
     else:
-        target = attributes or {}
+        target = attributes if isinstance(attributes, Mapping) else {}
 
     return _eval_policy_object(parsed, target, is_body=(scope == "MessageBody"))
 
@@ -152,22 +167,43 @@ def _match_single_clause(clause: Any, actual: Any) -> bool:
 def _match_numeric(spec: Any, actual: Any) -> bool:
     if not isinstance(spec, list) or len(spec) < 2 or len(spec) % 2 != 0:
         return False
+    if isinstance(actual, bool):
+        return False
     try:
         num = float(actual)
     except (TypeError, ValueError):
         return False
+    if not math.isfinite(num):
+        return False
     for i in range(0, len(spec), 2):
-        op = str(spec[i])
-        bound = float(spec[i + 1])
-        if op == "=" and not (num == bound):
+        op = spec[i]
+        if not isinstance(op, str):
             return False
-        elif op == ">" and not (num > bound):
+        raw_bound = spec[i + 1]
+        if isinstance(raw_bound, bool):
             return False
-        elif op == ">=" and not (num >= bound):
+        try:
+            bound = float(raw_bound)
+        except (TypeError, ValueError):
             return False
-        elif op == "<" and not (num < bound):
+        if not math.isfinite(bound):
             return False
-        elif op == "<=" and not (num <= bound):
+        if op == "=":
+            if not (num == bound):
+                return False
+        elif op == ">":
+            if not (num > bound):
+                return False
+        elif op == ">=":
+            if not (num >= bound):
+                return False
+        elif op == "<":
+            if not (num < bound):
+                return False
+        elif op == "<=":
+            if not (num <= bound):
+                return False
+        else:
             return False
     return True
 
@@ -176,7 +212,18 @@ def compile_pubsub_filter(policy: Mapping[str, Any] | str | None) -> str:
     """Compile simple SNS MessageAttributes exact/prefix policies into a Cloud Pub/Sub Filter string."""
     if not policy:
         return ""
-    parsed = json.loads(policy) if isinstance(policy, str) else dict(policy)
+    if isinstance(policy, str):
+        try:
+            raw_parsed = json.loads(policy)
+        except ValueError:
+            return ""
+    elif isinstance(policy, Mapping):
+        raw_parsed = dict(policy)
+    else:
+        return ""
+    if not isinstance(raw_parsed, Mapping):
+        return ""
+    parsed: Mapping[str, Any] = raw_parsed
     parts: list[str] = []
     for key, rules in sorted(parsed.items()):
         if key == "$or" or not isinstance(rules, list):

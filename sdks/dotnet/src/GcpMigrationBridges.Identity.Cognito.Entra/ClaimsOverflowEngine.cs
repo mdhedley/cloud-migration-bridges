@@ -307,13 +307,13 @@ public static class ClaimsOverflowEngine
 
         var fullClaims = DeepCopyMap(normalized);
         var trimmed = DeepCopyMap(normalized);
+        var cleanSub = trimmed.TryGetValue("sub", out var subVal) && subVal is string subStr ? subStr.Trim() : string.Empty;
+        var cleanOid = trimmed.TryGetValue("oid", out var oidVal) && oidVal is string oidStr ? oidStr.Trim() : string.Empty;
         var claimsRef = !string.IsNullOrEmpty(cleanUid)
             ? cleanUid
-            : (trimmed.TryGetValue("sub", out var subVal) && subVal is string subStr && !string.IsNullOrEmpty(subStr)
-                ? subStr
-                : (trimmed.TryGetValue("oid", out var oidVal) && oidVal is string oidStr && !string.IsNullOrEmpty(oidStr)
-                    ? oidStr
-                    : "unknown"));
+            : (!string.IsNullOrEmpty(cleanSub)
+                ? cleanSub
+                : (!string.IsNullOrEmpty(cleanOid) ? cleanOid : "unknown"));
         trimmed["claims_overflow"] = true;
         trimmed["claims_ref"] = claimsRef;
 

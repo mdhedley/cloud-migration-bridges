@@ -9,6 +9,7 @@ import {
 import { Firestore } from "@google-cloud/firestore";
 import {
   type AttributeValueMap,
+  bytesFromValue,
   documentFieldsToItem,
   encodeDocKeyComponent,
   encodeElen,
@@ -141,21 +142,24 @@ export class UpdateCommand extends UpdateItemCommand {
 }
 
 function encodeKeyAv(av: AttributeValueMap[string], isSortKey: boolean): string {
+  if (!av || typeof av !== "object" || Array.isArray(av) || Object.keys(av).length !== 1) {
+    throw new ValidationException("Key AttributeValue must be a single-key object");
+  }
   const obj = av as Record<string, unknown>;
-  if (typeof obj["S"] === "string") {
+  if ("S" in obj) {
+    if (typeof obj["S"] !== "string") {
+      throw new ValidationException("Key AttributeValue 'S' must be a string");
+    }
     return isSortKey ? encodeOrderedStringKey(obj["S"]) : encodeDocKeyComponent(obj["S"]);
   }
-  if (typeof obj["N"] === "string") {
+  if ("N" in obj) {
+    if (typeof obj["N"] !== "string") {
+      throw new ValidationException("Key AttributeValue 'N' must be a string");
+    }
     return encodeElen(obj["N"]);
   }
   if ("B" in obj) {
-    const b = obj["B"];
-    if (b instanceof Uint8Array) {
-      return Buffer.from(b).toString("hex");
-    }
-    if (typeof b === "string") {
-      return Buffer.from(b, "base64").toString("hex");
-    }
+    return Buffer.from(bytesFromValue(obj["B"])).toString("hex");
   }
   throw new ValidationException("Unsupported key AttributeValue type");
 }

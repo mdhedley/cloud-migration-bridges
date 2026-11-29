@@ -227,5 +227,26 @@ public class SqsSnsBridgeClientTests
                 ["amount"] = SqsMessageAttributeValue.FromNumber("42"),
                 ["ip"] = SqsMessageAttributeValue.FromString("10.1.2.3"),
             }));
+
+        // Non-object / null JSON & mismatched clause ValueKind guards (New Blocking C)
+        var sampleAttrs = new Dictionary<string, SqsMessageAttributeValue>
+        {
+            ["a"] = SqsMessageAttributeValue.FromString("1"),
+        };
+        Assert.False(SnsFilterPolicy.MatchesFilterPolicy("null", sampleAttrs));
+        Assert.False(SnsFilterPolicy.MatchesFilterPolicy("[1]", sampleAttrs));
+        Assert.False(SnsFilterPolicy.MatchesFilterPolicy("{\"a\":[\"1\"]}", null, "null", "MessageBody"));
+        Assert.False(SnsFilterPolicy.MatchesFilterPolicy("{\"a\":[{\"exists\":false}]}", null, "null", "MessageBody"));
+        Assert.False(SnsFilterPolicy.MatchesFilterPolicy("{\"a\":[{\"exists\":false}]}", null, "[1]", "MessageBody"));
+        Assert.True(SnsFilterPolicy.MatchesFilterPolicy("{\"a\":[{\"exists\":false}]}", null, "{}", "MessageBody"));
+        Assert.False(SnsFilterPolicy.MatchesFilterPolicy("{\"a\":[{\"exists\":\"yes\"}]}", sampleAttrs));
+        Assert.False(SnsFilterPolicy.MatchesFilterPolicy("{\"a\":[{\"prefix\":123}]}", sampleAttrs));
+        Assert.False(SnsFilterPolicy.MatchesFilterPolicy("{\"a\":[{\"suffix\":123}]}", sampleAttrs));
+        Assert.False(SnsFilterPolicy.MatchesFilterPolicy("{\"a\":[{\"equals-ignore-case\":123}]}", sampleAttrs));
+        Assert.False(SnsFilterPolicy.MatchesFilterPolicy("{\"a\":[{\"numeric\":[123,10]}]}", sampleAttrs));
+        Assert.False(SnsFilterPolicy.MatchesFilterPolicy("{\"a\":[{\"numeric\":[\">=\",\"bad\"]}]}", sampleAttrs));
+        Assert.False(SnsFilterPolicy.MatchesFilterPolicy("{\"a\":[{\"cidr\":123}]}", sampleAttrs));
+        Assert.Equal("", SnsFilterPolicy.CompilePubSubFilter("null"));
+        Assert.Equal("", SnsFilterPolicy.CompilePubSubFilter("[1]"));
     }
 }

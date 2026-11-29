@@ -323,6 +323,39 @@ public class CosmosBridgeClientTests
             await badIt.ReadNextAsync();
         });
 
+        string[] badPaginationAndOverflowQueries =
+        [
+            "SELECT TOP 1e2 * FROM c",
+            "SELECT TOP 1e-2 * FROM c",
+            "SELECT TOP 99999999999 * FROM c",
+            "SELECT * FROM c OFFSET 1e2 LIMIT 1",
+            "SELECT * FROM c OFFSET 0 LIMIT 1e2",
+            "SELECT * FROM c OFFSET 99999999999 LIMIT 1",
+            "SELECT * FROM c OFFSET 0 LIMIT 99999999999",
+            "SELECT * FROM c WHERE c.total = 1e500",
+        ];
+        foreach (var badSql in badPaginationAndOverflowQueries)
+        {
+            var ex = await Assert.ThrowsAnyAsync<CosmosException>(async () =>
+            {
+                using var badIt = container.GetItemQueryIterator<Dictionary<string, object?>>(badSql);
+                await badIt.ReadNextAsync();
+            });
+            Assert.Equal(HttpStatusCode.BadRequest, ex.StatusCode);
+        }
+
+        // Large integer literals exceeding Int64 safely fall back to double without OverflowException
+        var bigNumMatched = new List<SampleOrder>();
+        using (var bigIt = container.GetItemQueryIterator<SampleOrder>(
+            "SELECT * FROM c WHERE c.total = 999999999999999999999999999"))
+        {
+            while (bigIt.HasMoreResults)
+            {
+                bigNumMatched.AddRange(await bigIt.ReadNextAsync());
+            }
+        }
+        Assert.Empty(bigNumMatched);
+
         // SDK PatchItemAsync & TransactionalBatch
         var patched = await container.PatchItemAsync<SampleOrder>(
             "ord-1",

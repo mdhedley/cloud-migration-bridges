@@ -206,15 +206,18 @@ def test_azure_exception_500_and_null_json_400() -> None:
 
 
 def test_nested_malformed_fields_and_eventbridge_parity() -> None:
-    # SQS malformed message, attributes, non-string data, invalid base64, invalid UTF-8 base64
+    # SQS malformed message, attributes, non-string data, invalid base64, invalid UTF-8 base64, non-int deliveryAttempt
     sqs_app = adapt_lambda_sqs_handler(lambda ev, _ctx: {"body": ev["Records"][0]["body"]})
     for bad_sqs in (
         b'{"message":"bad"}',
         b'{"message":[]}',
-        b'{"message":{"data":"not_valid_base64!!!"}}',
+        b'{"message":{"data":"not-valid-b64!!!"}}',
         b'{"message":{"data":"//4="}}',
         b'{"message":{"data":"","attributes":"bad"}}',
         b'{"message":{"data":1234}}',
+        b'{"message":{"data":""},"deliveryAttempt":{"bad":1}}',
+        b'{"message":{"data":""},"deliveryAttempt":true}',
+        b'{"message":{"data":""},"deliveryAttempt":"2"}',
     ):
         assert sqs_app(NativeInvocation(body=bad_sqs)).status_code == 400, bad_sqs
 

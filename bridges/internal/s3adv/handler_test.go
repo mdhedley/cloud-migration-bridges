@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -147,5 +148,109 @@ func TestS3UnsignedAWSChunkedTrailer(t *testing.T) {
 	}
 	if ce := get.Header().Get("Content-Encoding"); ce != "gzip" {
 		t.Fatalf("Content-Encoding = %q, want gzip (aws-chunked stripped)", ce)
+	}
+}
+
+func TestS3MultipartAbortRaceAndCrossBucketKeyValidation(t *testing.T) {
+	store := gcsstore.NewMemoryBackend()
+	for _, bkt := range []string{"test-bucket", "other-bucket"} {
+		if _, err := store.CreateBucket(context.Background(), bkt, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := NewHandler(HandlerOptions{Store: store})
+
+	// 1. Cross-bucket and cross-key AbortMultipartUpload & ListParts MUST return 404 NoSuchUpload
+	//    without corrupting or deleting the original upload.
+	initRes := doS3Req(h, http.MethodPost, "/test-bucket/secret.bin?uploads", nil, nil)
+	if initRes.Code != http.StatusOK {
+		t.Fatalf("CreateMPU = %d body=%s", initRes.Code, initRes.Body.String())
+	}
+	_, after, _ := strings.Cut(initRes.Body.String(), "<UploadId>")
+	uploadID, _, _ := strings.Cut(after, "</UploadId>")
+	if uploadID == "" {
+		t.Fatalf("missing UploadId in %s", initRes.Body.String())
+	}
+
+	up1 := doS3Req(h, http.MethodPut, fmt.Sprintf("/test-bucket/secret.bin?partNumber=1&uploadId=%s", uploadID), nil, []byte("part-1-data"))
+	if up1.Code != http.StatusOK {
+		t.Fatalf("UploadPart 1 = %d body=%s", up1.Code, up1.Body.String())
+	}
+
+	for _, tc := range []struct {
+		name   string
+		method string
+		target string
+	}{
+		{"abort_wrong_bucket", http.MethodDelete, "/other-bucket/secret.bin?uploadId=" + uploadID},
+		{"abort_wrong_key", http.MethodDelete, "/test-bucket/wrong-key.bin?uploadId=" + uploadID},
+		{"list_wrong_bucket", http.MethodGet, "/other-bucket/secret.bin?uploadId=" + uploadID},
+		{"list_wrong_key", http.MethodGet, "/test-bucket/wrong-key.bin?uploadId=" + uploadID},
+	} {
+		res := doS3Req(h, tc.method, tc.target, nil, nil)
+		if res.Code != http.StatusNotFound || !strings.Contains(res.Body.String(), "<Code>NoSuchUpload</Code>") {
+			t.Fatalf("%s = %d body=%s, want 404 NoSuchUpload", tc.name, res.Code, res.Body.String())
+		}
+	}
+
+	// Original upload and its part MUST still exist intact.
+	listOK := doS3Req(h, http.MethodGet, "/test-bucket/secret.bin?uploadId="+uploadID, nil, nil)
+	if listOK.Code != http.StatusOK || !strings.Contains(listOK.Body.String(), "<PartNumber>1</PartNumber>") {
+		t.Fatalf("original ListParts after cross-bucket/key abort = %d body=%s", listOK.Code, listOK.Body.String())
+	}
+
+	// Valid abort succeeds with 204 and removes the upload.
+	abortOK := doS3Req(h, http.MethodDelete, "/test-bucket/secret.bin?uploadId="+uploadID, nil, nil)
+	if abortOK.Code != http.StatusNoContent {
+		t.Fatalf("valid AbortMultipartUpload = %d body=%s", abortOK.Code, abortOK.Body.String())
+	}
+	listGone := doS3Req(h, http.MethodGet, "/test-bucket/secret.bin?uploadId="+uploadID, nil, nil)
+	if listGone.Code != http.StatusNotFound {
+		t.Fatalf("ListParts after valid abort = %d, want 404", listGone.Code)
+	}
+
+	// 2. Concurrent UploadPart + AbortMultipartUpload + ListParts under -race MUST be race-free.
+	for iter := 0; iter < 25; iter++ {
+		res := doS3Req(h, http.MethodPost, "/test-bucket/race.bin?uploads", nil, nil)
+		if res.Code != http.StatusOK {
+			t.Fatalf("iter %d CreateMPU = %d", iter, res.Code)
+		}
+		_, a, _ := strings.Cut(res.Body.String(), "<UploadId>")
+		uid, _, _ := strings.Cut(a, "</UploadId>")
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for p := 1; p <= 4; p++ {
+			partNum := p
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				r := doS3Req(h, http.MethodPut, fmt.Sprintf("/test-bucket/race.bin?partNumber=%d&uploadId=%s", partNum, uid), nil, []byte("payload"))
+				if r.Code != http.StatusOK && r.Code != http.StatusNotFound {
+					t.Errorf("concurrent UploadPart status=%d body=%s", r.Code, r.Body.String())
+				}
+			}()
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			r := doS3Req(h, http.MethodGet, "/test-bucket/race.bin?uploadId="+uid, nil, nil)
+			if r.Code != http.StatusOK && r.Code != http.StatusNotFound {
+				t.Errorf("concurrent ListParts status=%d body=%s", r.Code, r.Body.String())
+			}
+		}()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			r := doS3Req(h, http.MethodDelete, "/test-bucket/race.bin?uploadId="+uid, nil, nil)
+			if r.Code != http.StatusNoContent {
+				t.Errorf("concurrent AbortMultipartUpload status=%d body=%s", r.Code, r.Body.String())
+			}
+		}()
+		close(start)
+		wg.Wait()
 	}
 }

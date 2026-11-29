@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import re
 import struct
 import zlib
+
+_HEX_SIZE_RE = re.compile(r"[0-9a-fA-F]+")
 
 AWS_CHUNKED_SIGNED_PAYLOAD = "STREAMING-AWS4-HMAC-SHA256-PAYLOAD"
 AWS_CHUNKED_SIGNED_TRAILER = "STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER"
@@ -75,6 +78,7 @@ def decode_aws_chunked(raw: bytes) -> tuple[bytes, dict[str, str]]:
     pos = 0
     out = bytearray()
     n = len(raw)
+    saw_terminator = False
     while pos < n:
         crlf = raw.find(b"\r\n", pos)
         if crlf < 0:
@@ -82,8 +86,13 @@ def decode_aws_chunked(raw: bytes) -> tuple[bytes, dict[str, str]]:
         line = raw[pos:crlf].decode("ascii")
         pos = crlf + 2
         size_part = line.split(";", 1)[0].strip()
+        if not _HEX_SIZE_RE.fullmatch(size_part):
+            raise ValueError("malformed aws-chunked stream: invalid chunk size")
         chunk_len = int(size_part, 16)
+        if chunk_len < 0:
+            raise ValueError("malformed aws-chunked stream: negative chunk size")
         if chunk_len == 0:
+            saw_terminator = True
             break
         if pos + chunk_len + 2 > n:
             raise ValueError("malformed aws-chunked stream: truncated chunk")
@@ -93,16 +102,26 @@ def decode_aws_chunked(raw: bytes) -> tuple[bytes, dict[str, str]]:
             raise ValueError("malformed aws-chunked stream: missing chunk terminator")
         pos += 2
 
+    if not saw_terminator:
+        raise ValueError("malformed aws-chunked stream: missing terminating zero chunk")
+
     trailers: dict[str, str] = {}
+    saw_end_crlf = False
     while pos < n:
         crlf = raw.find(b"\r\n", pos)
         if crlf < 0:
-            break
+            raise ValueError("malformed aws-chunked stream: missing terminating CRLF")
         tline = raw[pos:crlf].decode("utf-8", errors="replace")
         pos = crlf + 2
         if tline == "":
+            saw_end_crlf = True
             break
-        if ":" in tline:
-            k, v = tline.split(":", 1)
-            trailers[k.strip().lower()] = v.strip()
+        if ":" not in tline:
+            raise ValueError("malformed aws-chunked stream: invalid trailer header")
+        k, v = tline.split(":", 1)
+        trailers[k.strip().lower()] = v.strip()
+    if not saw_end_crlf:
+        raise ValueError("malformed aws-chunked stream: missing terminating CRLF")
+    if pos != n:
+        raise ValueError("malformed aws-chunked stream: trailing bytes after terminator")
     return bytes(out), trailers

@@ -179,5 +179,15 @@ describe("Stage 2 genai-bedrock-aoai TypeScript SDK", () => {
     await expect(
       bedrock.converse({ modelId: "gpt-4o", messages: [{ role: "user", content: [{ text: "x" }] }] }),
     ).rejects.toThrow(ThrottlingException);
+
+    // Non-object / null / invalid JSON InvokeModel body guards (New Blocking D)
+    for (const badBody of ["null", "[1]", "123", "{bad-json", Buffer.from("null", "utf8")]) {
+      await expect(
+        bedrock.invokeModel({
+          modelId: "anthropic.claude-3-5-sonnet-20241022-v2:0",
+          body: badBody,
+        }),
+      ).rejects.toThrow(ValidationException);
+    }
   });
 });

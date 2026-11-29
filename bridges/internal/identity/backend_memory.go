@@ -206,6 +206,10 @@ func (m *MemoryBackend) UpdateUser(_ context.Context, localID string, upd UserUp
 	}
 	if upd.Password != nil && *upd.Password != "" {
 		mu.password = *upd.Password
+		mu.rec.ForceChangePassword = false
+	}
+	if upd.ForceChangePassword != nil {
+		mu.rec.ForceChangePassword = *upd.ForceChangePassword
 	}
 	if upd.PhoneNumber != nil {
 		mu.rec.PhoneNumber = *upd.PhoneNumber
@@ -305,17 +309,18 @@ func (m *MemoryBackend) AdminCreateUser(_ context.Context, in AdminCreateUserInp
 	}
 	mu := &memUser{
 		rec: UserRecord{
-			LocalID:          id,
-			Email:            email,
-			Username:         username,
-			DisplayName:      in.DisplayName,
-			EmailVerified:    in.EmailVerified,
-			Disabled:         in.Disabled,
-			TenantID:         in.TenantID,
-			PhoneNumber:      in.PhoneNumber,
-			Groups:           cloneStringSlice(in.Groups),
-			Attributes:       cloneStringMap(in.Attributes),
-			CustomAttributes: custom,
+			LocalID:             id,
+			Email:               email,
+			Username:            username,
+			DisplayName:         in.DisplayName,
+			EmailVerified:       in.EmailVerified,
+			Disabled:            in.Disabled,
+			ForceChangePassword: in.ForceChangePassword,
+			TenantID:            in.TenantID,
+			PhoneNumber:         in.PhoneNumber,
+			Groups:              cloneStringSlice(in.Groups),
+			Attributes:          cloneStringMap(in.Attributes),
+			CustomAttributes:    custom,
 		},
 		password: in.TemporaryPassword,
 	}
@@ -443,6 +448,7 @@ func (m *MemoryBackend) ResetPassword(_ context.Context, emailOrUsername, oobCod
 	}
 	entry.used = true
 	mu.password = newPassword
+	mu.rec.ForceChangePassword = false
 	return cloneUserRecord(&mu.rec), nil
 }
 
@@ -467,6 +473,9 @@ func (m *MemoryBackend) ConfirmSignUp(_ context.Context, emailOrUsername, code s
 }
 
 func (m *MemoryBackend) FinalizeMFASignIn(_ context.Context, in MFAFinalizeInput) (*UserRecord, error) {
+	if strings.TrimSpace(in.Session) == "" && strings.TrimSpace(in.MfaPendingCredential) == "" {
+		return nil, cognitoNotAuthorized("Session is required for MFA challenge.")
+	}
 	code := strings.TrimSpace(in.Code)
 	if code == "" || code == "000000" || strings.EqualFold(code, "invalid") {
 		return nil, ErrInvalidCode
@@ -483,6 +492,9 @@ func (m *MemoryBackend) FinalizeMFASignIn(_ context.Context, in MFAFinalizeInput
 	}
 	if mu.rec.Disabled {
 		return nil, ErrUserDisabled
+	}
+	if mu.rec.ForceChangePassword {
+		return nil, cognitoNotAuthorized("Password change required.")
 	}
 	return cloneUserRecord(&mu.rec), nil
 }

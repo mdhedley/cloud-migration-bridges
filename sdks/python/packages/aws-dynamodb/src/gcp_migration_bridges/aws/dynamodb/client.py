@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import os
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -86,16 +87,27 @@ def _make_firestore_client(
 
 
 def _encode_key_av(av: dict[str, Any], *, is_sort_key: bool) -> str:
+    if not isinstance(av, dict) or len(av) != 1:
+        raise ValidationException("Key AttributeValue must be a single-key dict")
     if "S" in av:
-        s = str(av["S"])
+        if not isinstance(av["S"], str):
+            raise ValidationException("Key AttributeValue 'S' must be a string")
+        s = av["S"]
         return encode_ordered_string_key(s) if is_sort_key else encode_doc_key_component(s)
     if "N" in av:
+        if not isinstance(av["N"], str):
+            raise ValidationException("Key AttributeValue 'N' must be a string")
         return encode_elen(av["N"])
     if "B" in av:
         raw = av["B"]
         if isinstance(raw, (bytes, bytearray)):
             return bytes(raw).hex()
-        return base64.b64decode(str(raw), validate=True).hex()
+        if not isinstance(raw, str):
+            raise ValidationException("Key AttributeValue 'B' must be bytes or a base64 string")
+        try:
+            return base64.b64decode(raw, validate=True).hex()
+        except (ValueError, binascii.Error) as exc:
+            raise ValidationException(f"Invalid base64 in key AttributeValue 'B': {exc}") from exc
     raise ValidationException("Unsupported key AttributeValue type")
 
 

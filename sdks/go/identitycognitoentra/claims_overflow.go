@@ -164,10 +164,10 @@ func EnforceClaimsBudget(uid string, claims map[string]any, maxBytes int) (trimm
 	trimmed["claims_overflow"] = true
 	if cleanUID != "" {
 		trimmed["claims_ref"] = cleanUID
-	} else if sub, ok := trimmed["sub"].(string); ok && sub != "" {
-		trimmed["claims_ref"] = sub
-	} else if oid, ok := trimmed["oid"].(string); ok && oid != "" {
-		trimmed["claims_ref"] = oid
+	} else if sub, ok := trimmed["sub"].(string); ok && strings.TrimSpace(sub) != "" {
+		trimmed["claims_ref"] = strings.TrimSpace(sub)
+	} else if oid, ok := trimmed["oid"].(string); ok && strings.TrimSpace(oid) != "" {
+		trimmed["claims_ref"] = strings.TrimSpace(oid)
 	} else {
 		trimmed["claims_ref"] = "unknown"
 	}

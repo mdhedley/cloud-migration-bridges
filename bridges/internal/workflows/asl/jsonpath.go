@@ -34,8 +34,31 @@ func ValidateReferencePath(p string) error {
 		return fmt.Errorf("unsupported recursive descent in JSONPath %q", p)
 	}
 	depth := 0
+	inSingle := false
+	inDouble := false
+	escaped := false
 	for i := 0; i < len(trimmed); i++ {
-		switch trimmed[i] {
+		ch := trimmed[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if (inSingle || inDouble) && ch == '\\' {
+			escaped = true
+			continue
+		}
+		if ch == '\'' && !inDouble {
+			inSingle = !inSingle
+			continue
+		}
+		if ch == '"' && !inSingle {
+			inDouble = !inDouble
+			continue
+		}
+		if inSingle || inDouble {
+			continue
+		}
+		switch ch {
 		case '[':
 			depth++
 		case ']':
@@ -44,6 +67,9 @@ func ValidateReferencePath(p string) error {
 				return fmt.Errorf("unbalanced brackets in JSONPath %q", p)
 			}
 		}
+	}
+	if inSingle || inDouble {
+		return fmt.Errorf("unclosed quote in JSONPath %q", p)
 	}
 	if depth != 0 {
 		return fmt.Errorf("unclosed bracket in JSONPath %q", p)
@@ -186,19 +212,19 @@ func compilePathSuffix(base, suffix string) string {
 				}
 			}
 		case '[':
-			end := strings.IndexByte(suffix[i:], ']')
-			if end < 0 {
+			closeIdx := findClosingBracket(suffix, i)
+			if closeIdx < 0 {
 				b.WriteString(suffix[i:])
 				i = len(suffix)
 			} else {
-				inner := strings.TrimSpace(suffix[i+1 : i+end])
-				if len(inner) >= 2 && inner[0] == '\'' && inner[len(inner)-1] == '\'' {
-					inner = quoteCWString(inner[1 : len(inner)-1])
+				inner := strings.TrimSpace(suffix[i+1 : closeIdx])
+				if len(inner) >= 2 && ((inner[0] == '\'' && inner[len(inner)-1] == '\'') || (inner[0] == '"' && inner[len(inner)-1] == '"')) {
+					inner = quoteCWString(unquoteIntrinsicString(inner))
 				}
 				b.WriteByte('[')
 				b.WriteString(inner)
 				b.WriteByte(']')
-				i += end + 1
+				i = closeIdx + 1
 			}
 		default:
 			b.WriteByte(suffix[i])
@@ -206,6 +232,44 @@ func compilePathSuffix(base, suffix string) string {
 		}
 	}
 	return b.String()
+}
+
+func findClosingBracket(s string, openIdx int) int {
+	depth := 0
+	inSingle := false
+	inDouble := false
+	escaped := false
+	for i := openIdx; i < len(s); i++ {
+		ch := s[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if (inSingle || inDouble) && ch == '\\' {
+			escaped = true
+			continue
+		}
+		if ch == '\'' && !inDouble {
+			inSingle = !inSingle
+			continue
+		}
+		if ch == '"' && !inSingle {
+			inDouble = !inDouble
+			continue
+		}
+		if inSingle || inDouble {
+			continue
+		}
+		if ch == '[' {
+			depth++
+		} else if ch == ']' {
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 func isSimpleIdent(s string) bool {
@@ -394,7 +458,16 @@ func compileStatesFormat(rawTemplate, compiledTemplate string, argExprs []string
 		}
 		return quoteCWString(tmpl)
 	}
-	return fmt.Sprintf("text.replace_all(%s, \"{}\", string(%s))", compiledTemplate, argExprs[0])
+	if len(argExprs) == 1 {
+		return fmt.Sprintf("text.replace_all(%s, \"{}\", string(%s))", compiledTemplate, argExprs[0])
+	}
+	var pieces []string
+	for i, arg := range argExprs {
+		pieces = append(pieces, fmt.Sprintf("text.split(%s, \"{}\")[%d]", compiledTemplate, i))
+		pieces = append(pieces, fmt.Sprintf("string(%s)", arg))
+	}
+	pieces = append(pieces, fmt.Sprintf("text.split(%s, \"{}\")[%d]", compiledTemplate, len(argExprs)))
+	return strings.Join(pieces, " + ")
 }
 
 func splitIntrinsicArgs(raw string) ([]string, error) {

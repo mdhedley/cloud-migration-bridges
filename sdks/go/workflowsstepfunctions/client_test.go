@@ -320,4 +320,14 @@ func TestCustomTransportCallbacksHeartbeatAndDevProvisioning(t *testing.T) {
 	if _, err := c2.SendTaskSuccess(ctx, "bad!token!", "{}"); !errors.Is(err, ErrInvalidToken) {
 		t.Fatalf("expected ErrInvalidToken, got %v", err)
 	}
+	anonSync, err := c2.StartSyncExecution(ctx, StartExecutionInput{
+		StateMachineArn: "arn:aws:states:us-east-1:123456789012:stateMachine:saga",
+		Input:           `{"anon":true}`,
+	})
+	if err != nil {
+		t.Fatalf("StartSyncExecution omitted name failed: %v", err)
+	}
+	if !strings.HasSuffix(anonSync["executionArn"].(string), ":"+anonSync["name"].(string)) {
+		t.Fatalf("expected executionArn %q to end with :%s", anonSync["executionArn"], anonSync["name"])
+	}
 }

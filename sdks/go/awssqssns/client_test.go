@@ -317,4 +317,33 @@ func TestMD5LimitsFIFOReceiptsPurgeAndTransientErrors(t *testing.T) {
 	) {
 		t.Fatal("expected FilterPolicy match")
 	}
+
+	// Regression checks for null/array/malformed JSON and mismatched clause types (New Blocking C)
+	if MatchesFilterPolicy("null", map[string]MessageAttributeValue{"a": {DataType: "String", StringValue: "1"}}, "", "MessageAttributes") {
+		t.Fatal("expected false for null policy")
+	}
+	if MatchesFilterPolicy("[1]", map[string]MessageAttributeValue{"a": {DataType: "String", StringValue: "1"}}, "", "MessageAttributes") {
+		t.Fatal("expected false for array policy")
+	}
+	if MatchesFilterPolicy(`{"a":["1"]}`, nil, "null", "MessageBody") {
+		t.Fatal("expected false for null MessageBody")
+	}
+	if MatchesFilterPolicy(`{"a":[{"exists":false}]}`, nil, "null", "MessageBody") {
+		t.Fatal("expected false for null MessageBody even with exists:false")
+	}
+	if !MatchesFilterPolicy(`{"a":[{"exists":false}]}`, nil, "{}", "MessageBody") {
+		t.Fatal("expected true for empty object MessageBody with exists:false")
+	}
+	if MatchesFilterPolicy(`{"a":[{"exists":"yes"}]}`, map[string]MessageAttributeValue{}, "", "MessageAttributes") {
+		t.Fatal("expected false for non-boolean exists clause")
+	}
+	if MatchesFilterPolicy(`{"a":[{"prefix":123}]}`, map[string]MessageAttributeValue{"a": {DataType: "String", StringValue: "123"}}, "", "MessageAttributes") {
+		t.Fatal("expected false for non-string prefix clause")
+	}
+	if got := CompilePubSubFilter("null"); got != "" {
+		t.Fatalf("expected empty compiled filter for null, got %q", got)
+	}
+	if got := CompilePubSubFilter("[1]"); got != "" {
+		t.Fatalf("expected empty compiled filter for array, got %q", got)
+	}
 }

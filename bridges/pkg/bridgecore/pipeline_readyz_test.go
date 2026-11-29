@@ -60,13 +60,27 @@ func TestPipelineExtraReadinessPathsBypassInFederatedPrincipalMode(t *testing.T)
 		t.Fatalf("GET /hello unauthenticated = %d, want 401 or 403", recAuth.Code)
 	}
 
-	// Protocol-carrying requests to /_shim/readyz must NOT bypass auth (bucket/header collision guard).
-	recProto := httptest.NewRecorder()
-	protoReq := httptest.NewRequest(http.MethodGet, "/_shim/readyz", nil)
-	protoReq.Header.Set("Authorization", "Bearer invalid-token")
-	p.ServeHTTP(recProto, protoReq)
-	if recProto.Code != http.StatusUnauthorized && recProto.Code != http.StatusForbidden {
-		t.Fatalf("GET /_shim/readyz with Bearer header = %d, want 401 or 403", recProto.Code)
+	// Protocol-carrying requests to /_shim/readyz must NOT bypass auth (bucket/header collision guard),
+	// including bare Bearer and Bearer<HTAB> forms consistent with auth.ParseBearerToken.
+	for _, hdr := range []string{"Bearer invalid-token", "Bearer", "Bearer\t", "Bearer\tinvalid-token", "bEaReR\tinvalid-token"} {
+		recProto := httptest.NewRecorder()
+		protoReq := httptest.NewRequest(http.MethodGet, "/_shim/readyz", nil)
+		protoReq.Header.Set("Authorization", hdr)
+		p.ServeHTTP(recProto, protoReq)
+		if recProto.Code != http.StatusUnauthorized && recProto.Code != http.StatusForbidden {
+			t.Fatalf("GET /_shim/readyz with Authorization=%q = %d, want 401 or 403", hdr, recProto.Code)
+		}
+	}
+	for _, path := range []string{"/healthz/live", "/healthz/ready", "/metrics"} {
+		for _, hdr := range []string{"Bearer", "Bearer\t", "bEaReR\tinvalid-token"} {
+			recProto := httptest.NewRecorder()
+			protoReq := httptest.NewRequest(http.MethodGet, path, nil)
+			protoReq.Header.Set("Authorization", hdr)
+			p.ServeHTTP(recProto, protoReq)
+			if recProto.Code != http.StatusUnauthorized && recProto.Code != http.StatusForbidden {
+				t.Fatalf("GET %s with Authorization=%q = %d, want 401 or 403", path, hdr, recProto.Code)
+			}
+		}
 	}
 }
 

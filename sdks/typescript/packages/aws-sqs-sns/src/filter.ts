@@ -20,21 +20,41 @@ export function matchesFilterPolicy(
   if (!policy) {
     return true;
   }
-  const parsed =
-    typeof policy === "string" ? (JSON.parse(policy) as Record<string, unknown>) : policy;
+  let rawParsed: unknown;
+  if (typeof policy === "string") {
+    try {
+      rawParsed = JSON.parse(policy) as unknown;
+    } catch {
+      return false;
+    }
+  } else {
+    rawParsed = policy;
+  }
+  if (!rawParsed || typeof rawParsed !== "object" || Array.isArray(rawParsed)) {
+    return false;
+  }
+  const parsed = rawParsed as Record<string, unknown>;
   if (Object.keys(parsed).length === 0) {
     return true;
   }
   const isBody = options.scope === "MessageBody";
   let target: Record<string, unknown>;
   if (isBody) {
+    let rawTarget: unknown;
     try {
-      target = options.body ? (JSON.parse(options.body) as Record<string, unknown>) : {};
+      rawTarget = options.body ? (JSON.parse(options.body) as unknown) : {};
     } catch {
       return false;
     }
+    if (!rawTarget || typeof rawTarget !== "object" || Array.isArray(rawTarget)) {
+      return false;
+    }
+    target = rawTarget as Record<string, unknown>;
   } else {
-    target = attributes ?? {};
+    target =
+      attributes && typeof attributes === "object" && !Array.isArray(attributes)
+        ? attributes
+        : {};
   }
   return evalPolicyObject(parsed, target, isBody);
 }
@@ -186,18 +206,45 @@ function matchSingleClause(clause: unknown, actual: unknown): boolean {
   }
   if ("numeric" in op && Array.isArray(op["numeric"])) {
     const spec = op["numeric"] as unknown[];
+    if (
+      actual === null ||
+      typeof actual === "boolean" ||
+      (typeof actual === "string" && actual.trim() === "")
+    ) {
+      return false;
+    }
     const num = Number(actual);
     if (!Number.isFinite(num) || spec.length < 2 || spec.length % 2 !== 0) {
       return false;
     }
     for (let i = 0; i < spec.length; i += 2) {
-      const cmp = String(spec[i]);
-      const bound = Number(spec[i + 1]);
-      if (cmp === "=" && !(num === bound)) return false;
-      if (cmp === ">" && !(num > bound)) return false;
-      if (cmp === ">=" && !(num >= bound)) return false;
-      if (cmp === "<" && !(num < bound)) return false;
-      if (cmp === "<=" && !(num <= bound)) return false;
+      const cmp = spec[i];
+      const rawBound = spec[i + 1];
+      if (
+        typeof cmp !== "string" ||
+        rawBound === null ||
+        typeof rawBound === "boolean" ||
+        (typeof rawBound !== "number" && (typeof rawBound !== "string" || rawBound.trim() === ""))
+      ) {
+        return false;
+      }
+      const bound = Number(rawBound);
+      if (!Number.isFinite(bound)) {
+        return false;
+      }
+      if (cmp === "=") {
+        if (!(num === bound)) return false;
+      } else if (cmp === ">") {
+        if (!(num > bound)) return false;
+      } else if (cmp === ">=") {
+        if (!(num >= bound)) return false;
+      } else if (cmp === "<") {
+        if (!(num < bound)) return false;
+      } else if (cmp === "<=") {
+        if (!(num <= bound)) return false;
+      } else {
+        return false;
+      }
     }
     return true;
   }
@@ -238,8 +285,20 @@ export function compilePubSubFilter(policy: Record<string, unknown> | string | u
   if (!policy) {
     return "";
   }
-  const parsed =
-    typeof policy === "string" ? (JSON.parse(policy) as Record<string, unknown>) : policy;
+  let rawParsed: unknown;
+  if (typeof policy === "string") {
+    try {
+      rawParsed = JSON.parse(policy) as unknown;
+    } catch {
+      return "";
+    }
+  } else {
+    rawParsed = policy;
+  }
+  if (!rawParsed || typeof rawParsed !== "object" || Array.isArray(rawParsed)) {
+    return "";
+  }
+  const parsed = rawParsed as Record<string, unknown>;
   const parts: string[] = [];
   for (const key of Object.keys(parsed).sort()) {
     const rules = parsed[key];

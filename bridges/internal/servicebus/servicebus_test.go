@@ -568,3 +568,296 @@ func TestSecretProviderFromEnvAndFailClosed(t *testing.T) {
 		t.Fatal("expected VerifyCBSToken to fail closed when SecretProvider is nil")
 	}
 }
+
+type failingSBManagementBackend struct {
+	servicebus.ServiceBusBackend
+	err error
+}
+
+func (f *failingSBManagementBackend) PeekMessages(context.Context, servicebus.SubTarget, int64, int) ([]servicebus.Message, error) {
+	return nil, f.err
+}
+
+func (f *failingSBManagementBackend) RenewSessionLock(context.Context, string, string, string, time.Duration) (servicebus.SessionLockInfo, error) {
+	return servicebus.SessionLockInfo{}, f.err
+}
+
+func (f *failingSBManagementBackend) GetSessionState(context.Context, string, string) ([]byte, error) {
+	return nil, f.err
+}
+
+func (f *failingSBManagementBackend) SetSessionState(context.Context, string, string, []byte) error {
+	return f.err
+}
+
+func (f *failingSBManagementBackend) GetRules(context.Context, string, string) ([]servicebus.RuleMeta, error) {
+	return nil, f.err
+}
+
+func (f *failingSBManagementBackend) AddRule(context.Context, string, string, servicebus.RuleMeta) error {
+	return f.err
+}
+
+func (f *failingSBManagementBackend) RemoveRule(context.Context, string, string, string) error {
+	return f.err
+}
+
+func TestServiceBusMultiAuthAndManagementErrorSanitization(t *testing.T) {
+	p, _, cleanup := newTestPipeline(t, false, "")
+	defer cleanup()
+
+	// 1. Multi-header Authorization smuggling MUST return 401.
+	reqDual := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8084/e2e-orders/messages", strings.NewReader(`hello`))
+	reqDual.Header.Set("Content-Type", "text/plain")
+	reqDual.Header.Add("Authorization", "Custom dummy")
+	reqDual.Header.Add("Authorization", "Bearer forged.bad.jwt")
+	rrDual := httptest.NewRecorder()
+	p.ServeHTTP(rrDual, reqDual)
+	if rrDual.Code != http.StatusUnauthorized {
+		t.Fatalf("multi-Auth header status = %d, want 401 (body=%s)", rrDual.Code, rrDual.Body.String())
+	}
+
+	// 2. $management ops MUST sanitize raw rpc error and goroutine stack traces.
+	rawLeakErr := &failingErr{msg: "rpc error: code = Unavailable desc = upstream firestore /secret/path failed\ngoroutine 12 [running]:\nruntime/debug.Stack()"}
+	mem, err := servicebus.NewMemoryDriver(servicebus.Config{BridgeName: "azure-servicebus-queues"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mem.Close()
+	failSvc, err := servicebus.NewService(servicebus.Config{BridgeName: "azure-servicebus-queues"}, &failingSBManagementBackend{
+		ServiceBusBackend: mem,
+		err:               rawLeakErr,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer failSvc.LeaseManager().Shutdown(context.Background())
+	defer failSvc.Close()
+
+	ops := []struct {
+		op   string
+		body map[string]any
+	}{
+		{protocol.AMQPOpPeekMessage, map[string]any{}},
+		{protocol.AMQPOpRenewSessionLock, map[string]any{"session-id": "s1"}},
+		{protocol.AMQPOpGetSessionState, map[string]any{"session-id": "s1"}},
+		{protocol.AMQPOpSetSessionState, map[string]any{"session-id": "s1", "session-state": "e30="}},
+		{protocol.AMQPOpGetRules, map[string]any{}},
+		{protocol.AMQPOpAddRule, map[string]any{"rule-name": "r1"}},
+		{protocol.AMQPOpRemoveRule, map[string]any{"rule-name": "r1"}},
+		{protocol.AMQPOpUpdateDisposition, map[string]any{"disposition-status": "completed", "lock-tokens": []any{"missing-lock"}}},
+	}
+	for _, tc := range ops {
+		res := failSvc.ExecuteManagement(context.Background(), "e2e-orders", tc.op, tc.body, "owner-1")
+		if strings.Contains(res.StatusDescription, "rpc error:") || strings.Contains(res.StatusDescription, "goroutine ") {
+			t.Fatalf("op %s leaked raw error/stack trace in StatusDescription: %q", tc.op, res.StatusDescription)
+		}
+	}
+}
+
+type failingErr struct{ msg string }
+
+func (e *failingErr) Error() string { return e.msg }
+
+func TestServiceBusBareAndTabBearerRegressions(t *testing.T) {
+	// 1. JWKSVerifier == nil in WORKLOAD_PASSTHROUGH: bare "Bearer", "Bearer\t", and "Bearer\tforged" MUST fail closed (401).
+	pNil, _, cleanupNil := newTestPipeline(t, false, "")
+	defer cleanupNil()
+
+	for _, hdr := range []string{"Bearer", "Bearer\t", "Bearer\tforged.bad.jwt", "Bearer forged.bad.jwt"} {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8084/e2e-orders/messages", strings.NewReader(`hello`))
+		req.Header.Set("Content-Type", "text/plain")
+		req.Header.Set("Authorization", hdr)
+		rr := httptest.NewRecorder()
+		pNil.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("nil JWKSVerifier %q status = %d, want 401 (body=%s)", hdr, rr.Code, rr.Body.String())
+		}
+	}
+
+	// Unauthenticated request in WORKLOAD_PASSTHROUGH still succeeds (201).
+	reqAnon := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8084/e2e-orders/messages", strings.NewReader(`hello`))
+	reqAnon.Header.Set("Content-Type", "text/plain")
+	rrAnon := httptest.NewRecorder()
+	pNil.ServeHTTP(rrAnon, reqAnon)
+	if rrAnon.Code != http.StatusCreated {
+		t.Fatalf("unauthenticated status = %d, want 201", rrAnon.Code)
+	}
+
+	// 2. JWKSVerifier != nil in WORKLOAD_PASSTHROUGH: bare/tab-forged fail closed (401), valid Bearer\t succeeds (201).
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/_debug/faults" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer mockSrv.Close()
+
+	pJWKS, _, cleanupJWKS := newTestPipeline(t, false, mockSrv.URL)
+	defer cleanupJWKS()
+
+	for _, hdr := range []string{"Bearer", "Bearer\t", "Bearer\tforged.bad.jwt", "Bearer forged.bad.jwt"} {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8084/e2e-orders/messages", strings.NewReader(`hello`))
+		req.Header.Set("Content-Type", "text/plain")
+		req.Header.Set("Authorization", hdr)
+		rr := httptest.NewRecorder()
+		pJWKS.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("JWKS %q status = %d, want 401 (body=%s)", hdr, rr.Code, rr.Body.String())
+		}
+	}
+
+	validTok := makeTestHS256JWT(t, "sb-user@corp.com")
+	for _, hdr := range []string{"Bearer " + validTok, "Bearer\t" + validTok} {
+		reqOK := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8084/e2e-orders/messages", strings.NewReader(`hello`))
+		reqOK.Header.Set("Content-Type", "text/plain")
+		reqOK.Header.Set("Authorization", hdr)
+		rrOK := httptest.NewRecorder()
+		pJWKS.ServeHTTP(rrOK, reqOK)
+		if rrOK.Code != http.StatusCreated {
+			t.Fatalf("JWKS valid %q status = %d, want 201 (body=%s)", hdr[:8], rrOK.Code, rrOK.Body.String())
+		}
+	}
+}
+
+func TestSQLFilterLikeSemanticsAndLinearLatency(t *testing.T) {
+	cases := []struct {
+		name    string
+		subject string
+		pattern string
+		want    bool
+	}{
+		{"exact_match", "order-created", "order-created", true},
+		{"exact_mismatch", "order-created", "order-updated", false},
+		{"empty_both", "", "", true},
+		{"empty_vs_pct", "", "%", true},
+		{"empty_vs_multi_pct", "", "%%%", true},
+		{"empty_vs_underscore", "", "_", false},
+		{"prefix", "order-123", "order-%", true},
+		{"suffix", "order-123", "%-123", true},
+		{"infix", "my-order-123", "%order%", true},
+		{"single_char_underscore", "abc", "a_c", true},
+		{"single_char_underscore_miss", "ac", "a_c", false},
+		{"combined_pct_underscore", "hello_world", "%_o_l%", true},
+		{"combined_pct_underscore_miss", "ab", "%__b", false},
+		{"multi_pct_match", "xxa11b22cyy", "%a%b%c%", true},
+		{"multi_pct_miss", "xxa11b22", "%a%b%c%", false},
+		{"unicode_underscore_match", "café", "caf_", true},
+		{"unicode_underscore_miss", "café", "caf__", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			msg := servicebus.Message{
+				AppProperties: map[string]any{"s": tc.subject},
+			}
+			rule := servicebus.RuleMeta{
+				Name:       "r1",
+				FilterType: servicebus.RuleFilterSql,
+				SqlFilter:  "s LIKE '" + tc.pattern + "'",
+			}
+			if got := servicebus.MatchesRule(rule, msg); got != tc.want {
+				t.Fatalf("MatchesRule(%q LIKE %q) = %v, want %v", tc.subject, tc.pattern, got, tc.want)
+			}
+		})
+	}
+
+	// Adversarial wildcard patterns with 25+ '%' wildcards MUST evaluate in sub-ms (well under 50ms).
+	longA := strings.Repeat("a", 100)
+	advCases := []struct {
+		name    string
+		pattern string
+		want    bool
+	}{
+		{"25_consecutive_pct_mismatch", strings.Repeat("%", 25) + "X", false},
+		{"25_interleaved_pct_mismatch", strings.Repeat("%a", 25) + "%X", false},
+		{"25_interleaved_pct_match", strings.Repeat("%a", 25) + "%", true},
+		{"50_underscores_pct_mismatch", strings.Repeat("_", 50) + "%X", false},
+	}
+	for _, tc := range advCases {
+		t.Run(tc.name, func(t *testing.T) {
+			msg := servicebus.Message{
+				Properties: servicebus.BrokerProperties{Subject: longA},
+			}
+			rule := servicebus.RuleMeta{
+				Name:       "adv",
+				FilterType: servicebus.RuleFilterSql,
+				SqlFilter:  "sys.Subject LIKE '" + tc.pattern + "'",
+			}
+			start := time.Now()
+			got := servicebus.MatchesRule(rule, msg)
+			elapsed := time.Since(start)
+			if got != tc.want {
+				t.Fatalf("MatchesRule adversarial %s = %v, want %v", tc.name, got, tc.want)
+			}
+			if elapsed > 50*time.Millisecond {
+				t.Fatalf("MatchesRule adversarial %s took %v, expected < 50ms", tc.name, elapsed)
+			}
+		})
+	}
+}
+
+func TestServiceBusHTTPLikeDoSRegression(t *testing.T) {
+	pipe, _, cleanup := newTestPipeline(t, true, "")
+	defer cleanup()
+	ts := httptest.NewServer(pipe)
+	defer ts.Close()
+
+	// Update $Default rule on seeded topic subscription order-events/Subscriptions/all via $management HTTP.
+	pat := strings.Repeat("%", 25) + "X"
+	addRuleBody, _ := json.Marshal(map[string]any{
+		"operation":      protocol.AMQPOpAddRule,
+		"rule-name":      "$Default",
+		"sql-expression": "sys.Subject LIKE '" + pat + "'",
+	})
+	mgmtReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/order-events/Subscriptions/all/$management", bytes.NewReader(addRuleBody))
+	mgmtReq.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(mgmtReq)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("$management AddRule status=%v err=%v", resp, err)
+	}
+	_ = resp.Body.Close()
+
+	// Publish non-matching message with 100 'a's — MUST complete well under 50ms (no backtracking DoS).
+	bpJSON, _ := json.Marshal(map[string]string{"Subject": strings.Repeat("a", 100)})
+	pubReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/order-events/messages", strings.NewReader("no-match"))
+	pubReq.Header.Set("BrokerProperties", string(bpJSON))
+	start := time.Now()
+	resp, err = http.DefaultClient.Do(pubReq)
+	elapsed := time.Since(start)
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("publish non-matching status=%v err=%v", resp, err)
+	}
+	_ = resp.Body.Close()
+	if elapsed > 50*time.Millisecond {
+		t.Fatalf("HTTP publish with 25-wildcard SQL LIKE took %v, expected < 50ms", elapsed)
+	}
+
+	// Non-matching message MUST be filtered out (204 No Content on receive).
+	rxMiss, err := http.Post(ts.URL+"/order-events/Subscriptions/all/messages/head", "", nil)
+	if err != nil || rxMiss.StatusCode != http.StatusNoContent {
+		t.Fatalf("expected 204 for filtered message, got %v err=%v", rxMiss, err)
+	}
+	_ = rxMiss.Body.Close()
+
+	// Publish matching message ending in 'X' -> MUST match and be delivered.
+	bpMatchJSON, _ := json.Marshal(map[string]string{"Subject": strings.Repeat("a", 20) + "X"})
+	pubMatchReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/order-events/messages", strings.NewReader("matched-payload"))
+	pubMatchReq.Header.Set("BrokerProperties", string(bpMatchJSON))
+	resp, err = http.DefaultClient.Do(pubMatchReq)
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("publish matching status=%v err=%v", resp, err)
+	}
+	_ = resp.Body.Close()
+
+	rxHit, err := http.Post(ts.URL+"/order-events/Subscriptions/all/messages/head", "", nil)
+	if err != nil || rxHit.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for matching message, got %v err=%v", rxHit, err)
+	}
+	hitBody, _ := io.ReadAll(rxHit.Body)
+	_ = rxHit.Body.Close()
+	if string(hitBody) != "matched-payload" {
+		t.Fatalf("received body = %q, want matched-payload", string(hitBody))
+	}
+}

@@ -235,9 +235,31 @@ def test_validation_and_elen_38_digit_precision() -> None:
     encoded = [encode_elen(n) for n in ordered_nums]
     assert encoded == sorted(encoded)
 
-    for bad_av in ({"SS": []}, {"NS": []}, {"BS": []}, {"NULL": False}):
+    for bad_av in (
+        {"SS": []},
+        {"NS": []},
+        {"BS": []},
+        {"NULL": False},
+        {"L": "not-a-list"},
+        {"M": "not-a-dict"},
+        {"B": "not-base64!"},
+        {"SS": "not-a-list"},
+        {"NS": "not-a-list"},
+        {"BS": "not-a-list"},
+        {"BS": ["not-base64!"]},
+        {"SS": [123]},
+        {"NS": ["not-a-number"]},
+        {"S": 123},
+        {"N": "not-a-number"},
+        {"BOOL": "true"},
+    ):
         with pytest.raises(ValidationException):
-            item_to_document_fields({"PK": {"S": "1"}, "bad": bad_av})
+            item_to_document_fields({"PK": {"S": "1"}, "bad": bad_av})  # type: ignore[dict-item]
+
+    fake_fs = _FakeFirestore()
+    ddb_cli = DynamoDBBridgeClient(project_id="p", firestore_client=fake_fs)  # type: ignore[arg-type]
+    with pytest.raises(ValidationException):
+        ddb_cli.put_item(TableName="T", Item={"PK": {"B": "not-base64!"}})
 
     with pytest.raises(ValidationException):
         item_to_document_fields({"PK": {"S": "1"}, "big": {"S": "x" * (MAX_DYNAMODB_ITEM_BYTES + 1)}})

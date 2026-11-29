@@ -323,10 +323,7 @@ internal static class CosmosSqlEngine
                     break;
                 case TokKind.Num:
                     Next();
-                    object num = (t.Lit.Contains('.') || t.Lit.Contains('e') || t.Lit.Contains('E'))
-                        ? double.Parse(t.Lit, CultureInfo.InvariantCulture)
-                        : long.Parse(t.Lit, CultureInfo.InvariantCulture);
-                    expr = new LitExpr(num);
+                    expr = new LitExpr(ParseNumericLiteral(t.Lit));
                     break;
                 case TokKind.Param:
                     Next();
@@ -445,10 +442,7 @@ internal static class CosmosSqlEngine
         int? topN = null;
         if (p.MatchKw("TOP"))
         {
-            var t = p.Next();
-            if (t.Kind != TokKind.Num || t.Lit.Contains('.'))
-                throw new CosmosBadRequestException("Expected integer after TOP");
-            topN = int.Parse(t.Lit, CultureInfo.InvariantCulture);
+            topN = ParseNonNegativeInt(p.Next(), "TOP");
         }
 
         bool isValue = false;
@@ -543,16 +537,10 @@ internal static class CosmosSqlEngine
         int? offsetN = null, limitN = null;
         if (p.MatchKw("OFFSET"))
         {
-            var ot = p.Next();
-            if (ot.Kind != TokKind.Num || ot.Lit.Contains('.'))
-                throw new CosmosBadRequestException("Expected integer after OFFSET");
-            offsetN = int.Parse(ot.Lit, CultureInfo.InvariantCulture);
+            offsetN = ParseNonNegativeInt(p.Next(), "OFFSET");
             if (p.MatchKw("LIMIT"))
             {
-                var lt = p.Next();
-                if (lt.Kind != TokKind.Num || lt.Lit.Contains('.'))
-                    throw new CosmosBadRequestException("Expected integer after LIMIT");
-                limitN = int.Parse(lt.Lit, CultureInfo.InvariantCulture);
+                limitN = ParseNonNegativeInt(p.Next(), "LIMIT");
             }
         }
 
@@ -633,6 +621,40 @@ internal static class CosmosSqlEngine
         if (offsetN.HasValue) outList = offsetN.Value >= outList.Count ? [] : outList.Skip(offsetN.Value).ToList();
         if (limitN.HasValue && limitN.Value < outList.Count) outList = outList.Take(limitN.Value).ToList();
         return outList;
+    }
+
+    private static object ParseNumericLiteral(string lit)
+    {
+        if (!lit.Contains('.') && !lit.Contains('e') && !lit.Contains('E')
+            && long.TryParse(lit, NumberStyles.None, CultureInfo.InvariantCulture, out long lv))
+        {
+            return lv;
+        }
+        if (double.TryParse(lit, NumberStyles.Float, CultureInfo.InvariantCulture, out double dv) && double.IsFinite(dv))
+        {
+            return dv;
+        }
+        throw new CosmosBadRequestException($"Numeric literal out of range: '{lit}'");
+    }
+
+    private static int ParseNonNegativeInt(Token t, string clause)
+    {
+        if (t.Kind != TokKind.Num || !IsAsciiDigits(t.Lit)
+            || !int.TryParse(t.Lit, NumberStyles.None, CultureInfo.InvariantCulture, out int val))
+        {
+            throw new CosmosBadRequestException($"Expected non-negative integer after {clause}");
+        }
+        return val;
+    }
+
+    private static bool IsAsciiDigits(string s)
+    {
+        if (string.IsNullOrEmpty(s)) return false;
+        foreach (char c in s)
+        {
+            if (c is < '0' or > '9') return false;
+        }
+        return true;
     }
 
     private static string ProjectionName(ProjItem proj, int idx)

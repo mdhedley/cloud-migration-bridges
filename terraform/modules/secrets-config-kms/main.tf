@@ -121,11 +121,11 @@ module "shared" {
   audit_read_sample_rate = var.audit_read_sample_rate
 
   app_env_var_keys = compact([
-    "AWS_ENDPOINT_URL_SECRETSMANAGER",
+    "AWS_ENDPOINT_URL_SECRETS_MANAGER",
     "AWS_ENDPOINT_URL_SSM",
     "AWS_ENDPOINT_URL_KMS",
     var.enable_sts_broker ? "AWS_ENDPOINT_URL_STS" : "",
-    "AZURE_KEYVAULT_ENDPOINT",
+    "AZURE_KEYVAULT_URL",
     "AZURE_APPCONFIG_ENDPOINT",
   ])
 

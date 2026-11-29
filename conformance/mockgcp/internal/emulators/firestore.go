@@ -307,6 +307,9 @@ func (f *FirestoreEmulator) Commit(_ context.Context, req *firestorepb.CommitReq
 
 	results := make([]*firestorepb.WriteResult, len(req.Writes))
 	for i, w := range req.Writes {
+		if w == nil {
+			return nil, status.Error(codes.InvalidArgument, "write entry is nil")
+		}
 		switch op := w.Operation.(type) {
 		case *firestorepb.Write_Update:
 			if op.Update == nil || op.Update.Name == "" {
@@ -464,8 +467,14 @@ func (f *FirestoreEmulator) ListDocuments(_ context.Context, req *firestorepb.Li
 
 	startIdx := 0
 	if req.PageToken != "" {
-		if idx, err := strconv.Atoi(req.PageToken); err == nil && idx >= 0 && idx <= len(matched) {
-			startIdx = idx
+		if idx, err := strconv.Atoi(req.PageToken); err == nil && idx >= 0 {
+			if idx > len(matched) {
+				startIdx = len(matched)
+			} else {
+				startIdx = idx
+			}
+		} else {
+			startIdx = len(matched)
 		}
 	}
 	matched = matched[startIdx:]
@@ -518,6 +527,23 @@ func (f *FirestoreEmulator) RunQuery(req *firestorepb.RunQueryRequest, stream fi
 	}
 	if len(sq.From) == 0 {
 		return status.Error(codes.InvalidArgument, "from collection is required")
+	}
+	for _, sel := range sq.From {
+		if sel == nil || strings.TrimSpace(sel.CollectionId) == "" {
+			return status.Error(codes.InvalidArgument, "from collection is required")
+		}
+	}
+	for _, o := range sq.OrderBy {
+		if o == nil || o.GetField() == nil || strings.TrimSpace(o.GetField().GetFieldPath()) == "" {
+			return status.Error(codes.InvalidArgument, "order_by field_path is required")
+		}
+	}
+	if sq.Select != nil {
+		for _, fp := range sq.Select.Fields {
+			if fp == nil || strings.TrimSpace(fp.FieldPath) == "" {
+				return status.Error(codes.InvalidArgument, "select field_path is required")
+			}
+		}
 	}
 	coll := sq.From[0].CollectionId
 	allDesc := sq.From[0].AllDescendants
@@ -885,6 +911,9 @@ func isNullVal(v *firestorepb.Value) bool {
 
 func compareDocsByOrders(a, b *firestorepb.Document, orders []*firestorepb.StructuredQuery_Order) int {
 	for _, o := range orders {
+		if o == nil {
+			continue
+		}
 		fp := o.GetField().GetFieldPath()
 		va, oka := getDocField(a, fp)
 		vb, okb := getDocField(b, fp)
@@ -919,6 +948,9 @@ func matchesCursor(doc *firestorepb.Document, orders []*firestorepb.StructuredQu
 	}
 	cmp := 0
 	for i := 0; i < n; i++ {
+		if orders[i] == nil || cur.Values[i] == nil {
+			continue
+		}
 		fp := orders[i].GetField().GetFieldPath()
 		docVal, ok := getDocField(doc, fp)
 		if !ok {

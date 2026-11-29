@@ -346,7 +346,7 @@ func (h *Handler) handleAOAIChatCompletions(w http.ResponseWriter, r *http.Reque
 		}
 		writeSSEJSON(w, rc, map[string]any{
 			"error": map[string]any{
-				"message": streamErr.Error(),
+				"message": errmap.NormalizeDomainError(streamErr).Message,
 				"type":    "server_error",
 			},
 		})

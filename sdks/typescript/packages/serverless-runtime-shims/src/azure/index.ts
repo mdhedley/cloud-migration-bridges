@@ -169,6 +169,13 @@ export function adaptAzureCosmos(
     if (raw.trim().length > 0) {
       try {
         parsed = JSON.parse(raw) as unknown;
+        if (!parsed || typeof parsed !== "object") {
+          return {
+            statusCode: 400,
+            headers: { "content-type": "application/json" },
+            body: Buffer.from('{"error":"invalid cosmos trigger JSON"}', "utf8"),
+          };
+        }
       } catch {
         return {
           statusCode: 400,
@@ -179,10 +186,39 @@ export function adaptAzureCosmos(
     }
     let docs: Record<string, unknown>[] = [];
     if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (!item || typeof item !== "object" || Array.isArray(item)) {
+          return {
+            statusCode: 400,
+            headers: { "content-type": "application/json" },
+            body: Buffer.from('{"error":"invalid cosmos trigger JSON"}', "utf8"),
+          };
+        }
+      }
       docs = parsed as Record<string, unknown>[];
-    } else if (parsed && typeof parsed === "object") {
-      const obj = parsed as { Documents?: Record<string, unknown>[] };
-      docs = Array.isArray(obj.Documents) ? obj.Documents : [obj as Record<string, unknown>];
+    } else {
+      const obj = parsed as Record<string, unknown>;
+      if ("Documents" in obj && obj["Documents"] !== undefined && obj["Documents"] !== null) {
+        if (!Array.isArray(obj["Documents"])) {
+          return {
+            statusCode: 400,
+            headers: { "content-type": "application/json" },
+            body: Buffer.from('{"error":"invalid cosmos trigger Documents"}', "utf8"),
+          };
+        }
+        for (const item of obj["Documents"]) {
+          if (!item || typeof item !== "object" || Array.isArray(item)) {
+            return {
+              statusCode: 400,
+              headers: { "content-type": "application/json" },
+              body: Buffer.from('{"error":"invalid cosmos trigger Documents"}', "utf8"),
+            };
+          }
+        }
+        docs = obj["Documents"] as Record<string, unknown>[];
+      } else {
+        docs = [obj];
+      }
     }
     try {
       const out = await invokeWithActor(ctx, req, () => handler(docs, ctx));
@@ -217,6 +253,13 @@ export function adaptAzureEventGridWebhook(
     let parsed: unknown;
     try {
       parsed = JSON.parse(bodyToBuffer(req.body).toString("utf8")) as unknown;
+      if (!parsed || typeof parsed !== "object") {
+        return {
+          statusCode: 400,
+          headers: { "content-type": "application/json" },
+          body: Buffer.from('{"error":"invalid webhook JSON"}', "utf8"),
+        };
+      }
     } catch {
       return {
         statusCode: 400,
@@ -224,22 +267,58 @@ export function adaptAzureEventGridWebhook(
         body: Buffer.from('{"error":"invalid webhook JSON"}', "utf8"),
       };
     }
-    const events = (Array.isArray(parsed) ? parsed : [parsed]) as Record<string, unknown>[];
-    for (const ev of events) {
-      const evType = String(ev["eventType"] ?? "");
-      if (
-        evType === "Microsoft.EventGrid.SubscriptionValidationEvent" ||
-        headerCI(req.headers, "aeg-event-type").toLowerCase() === "subscriptionvalidation"
-      ) {
-        const data = ev["data"] as { validationCode?: string } | undefined;
-        if (data?.validationCode) {
-          return {
-            statusCode: 200,
-            headers: { "content-type": "application/json" },
-            body: Buffer.from(JSON.stringify({ validationResponse: data.validationCode }), "utf8"),
-          };
+    const rawEvents: unknown[] = Array.isArray(parsed) ? parsed : [parsed];
+    const events: Record<string, unknown>[] = [];
+    const isValidationHdr = headerCI(req.headers, "aeg-event-type").toLowerCase() === "subscriptionvalidation";
+    for (const rawEv of rawEvents) {
+      if (!rawEv || typeof rawEv !== "object" || Array.isArray(rawEv)) {
+        return {
+          statusCode: 400,
+          headers: { "content-type": "application/json" },
+          body: Buffer.from('{"error":"invalid webhook event object"}', "utf8"),
+        };
+      }
+      const ev = rawEv as Record<string, unknown>;
+      const rawEvType = ev["eventType"];
+      if (rawEvType !== undefined && rawEvType !== null && typeof rawEvType !== "string") {
+        return {
+          statusCode: 400,
+          headers: { "content-type": "application/json" },
+          body: Buffer.from('{"error":"invalid webhook eventType"}', "utf8"),
+        };
+      }
+      const rawData = ev["data"];
+      if (rawData !== undefined && rawData !== null && (typeof rawData !== "object" || Array.isArray(rawData))) {
+        return {
+          statusCode: 400,
+          headers: { "content-type": "application/json" },
+          body: Buffer.from('{"error":"invalid webhook event data"}', "utf8"),
+        };
+      }
+      if (rawEvType === "Microsoft.EventGrid.SubscriptionValidationEvent" || isValidationHdr) {
+        const dataObj =
+          rawData && typeof rawData === "object" && !Array.isArray(rawData)
+            ? (rawData as Record<string, unknown>)
+            : undefined;
+        if (dataObj && "validationCode" in dataObj && dataObj["validationCode"] !== undefined && dataObj["validationCode"] !== null) {
+          const rawCode = dataObj["validationCode"];
+          if (typeof rawCode !== "string") {
+            return {
+              statusCode: 400,
+              headers: { "content-type": "application/json" },
+              body: Buffer.from('{"error":"invalid webhook validationCode"}', "utf8"),
+            };
+          }
+          if (rawCode.length > 0) {
+            return {
+              statusCode: 200,
+              headers: { "content-type": "application/json" },
+              body: Buffer.from(JSON.stringify({ validationResponse: rawCode }), "utf8"),
+            };
+          }
         }
       }
+      events.push(ev);
     }
     const ctx = new BridgeFunctionContext(req, options);
     try {

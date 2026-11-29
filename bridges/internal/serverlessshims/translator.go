@@ -65,9 +65,17 @@ func (h *Handler) SkipAuth(r *http.Request, _ protocol.Classification) bool {
 	if r.Method != http.MethodPost && r.Method != http.MethodOptions {
 		return false
 	}
-	if strings.TrimSpace(r.Header.Get("Authorization")) != "" ||
-		strings.TrimSpace(r.Header.Get(auth.HeaderBridgeActorToken)) != "" ||
-		len(r.Header.Values("aeg-sas-key")) > 0 ||
+	for _, v := range r.Header.Values("Authorization") {
+		if strings.TrimSpace(v) != "" {
+			return false
+		}
+	}
+	for _, v := range r.Header.Values(auth.HeaderBridgeActorToken) {
+		if strings.TrimSpace(v) != "" {
+			return false
+		}
+	}
+	if len(r.Header.Values("aeg-sas-key")) > 0 ||
 		len(r.Header.Values("aeg-sas-token")) > 0 {
 		return false
 	}

@@ -496,14 +496,16 @@ export class CognitoIdentityProviderBridgeClient extends IdentityBaseClient {
     const headers = this.outgoingHeaders("cognito-idp.AdminAddUserToGroup");
     await this.transport.adminAddUserToGroup(input.Username, input.GroupName, headers);
     const rec = await this.transport.lookupUser(input.Username, headers);
+    const claims: Record<string, unknown> = {
+      ...deepCopyClaims(rec.customAttributes ?? {}),
+      sub: rec.localId,
+      oid: rec.localId,
+      "cognito:username": rec.username,
+      "cognito:groups": rec.groups,
+    };
     const { fullClaims, overflow } = enforceClaimsBudget(
       rec.localId,
-      {
-        sub: rec.localId,
-        oid: rec.localId,
-        "cognito:username": rec.username,
-        "cognito:groups": rec.groups,
-      },
+      claims,
       this.claimsOverflowMaxBytes,
     );
     if (overflow) {

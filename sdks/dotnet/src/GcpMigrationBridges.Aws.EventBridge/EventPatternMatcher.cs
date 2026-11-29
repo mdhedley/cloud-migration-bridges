@@ -227,6 +227,10 @@ public static class EventPatternMatcher
             {
                 throw new InvalidEventPatternException("invalid numeric clause.");
             }
+            if (!double.IsFinite(num.GetDouble()))
+            {
+                throw new InvalidEventPatternException("numeric bound must be finite.");
+            }
             return;
         }
         if (len == 4)
@@ -248,6 +252,10 @@ public static class EventPatternMatcher
             }
             var d1 = n1.GetDouble();
             var d2 = n2.GetDouble();
+            if (!double.IsFinite(d1) || !double.IsFinite(d2))
+            {
+                throw new InvalidEventPatternException("numeric bounds must be finite.");
+            }
             if (d1 > d2 || (d1 == d2 && (s1 != ">=" || s2 != "<=")))
             {
                 throw new InvalidEventPatternException("numeric lower bound exceeds upper bound.");

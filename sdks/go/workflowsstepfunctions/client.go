@@ -423,7 +423,8 @@ func (c *Client) StartSyncExecution(ctx context.Context, in StartExecutionInput)
 	if _, err := canonicalJSONHash(rawInput); err != nil {
 		return nil, err
 	}
-	execName := strings.TrimSpace(in.Name)
+	explicitName := strings.TrimSpace(in.Name)
+	execName := explicitName
 	if execName == "" {
 		execName = "sync-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 	}
@@ -450,6 +451,10 @@ func (c *Client) StartSyncExecution(ctx context.Context, in StartExecutionInput)
 	if idx := strings.LastIndex(resp.Name, "/executions/"); idx >= 0 {
 		execID = resp.Name[idx+len("/executions/"):]
 	}
+	outName := explicitName
+	if outName == "" {
+		outName = execID
+	}
 	status := "TIMED_OUT"
 	if resp.State != "ACTIVE" {
 		if mapped, ok := gcpToSfnStatus[resp.State]; ok {
@@ -465,7 +470,7 @@ func (c *Client) StartSyncExecution(ctx context.Context, in StartExecutionInput)
 	out := map[string]any{
 		"executionArn":    c.execARN(wfID, execID),
 		"stateMachineArn": c.smARN(wfID),
-		"name":            execName,
+		"name":            outName,
 		"status":          status,
 		"startDate":       parseISOTime(resp.StartTime),
 		"stopDate":        parseISOTime(resp.EndTime),

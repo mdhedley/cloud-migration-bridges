@@ -71,26 +71,56 @@ export function decodeAwsChunked(raw: Uint8Array): { decoded: Buffer; trailers: 
   const buf = Buffer.from(raw);
   let pos = 0;
   const chunks: Buffer[] = [];
+  let sawTerminator = false;
   while (pos < buf.length) {
     const crlf = buf.indexOf("\r\n", pos);
-    if (crlf < 0) throw new Error("malformed aws-chunked stream");
+    if (crlf < 0) throw new Error("malformed aws-chunked stream: missing CRLF");
     const line = buf.subarray(pos, crlf).toString("ascii");
     pos = crlf + 2;
     const sizeHex = line.split(";", 1)[0]!.trim();
+    if (!/^[0-9a-fA-F]+$/.test(sizeHex)) {
+      throw new Error(`malformed aws-chunked stream: invalid chunk size ${JSON.stringify(sizeHex)}`);
+    }
     const len = Number.parseInt(sizeHex, 16);
-    if (len === 0) break;
+    if (!Number.isSafeInteger(len) || len < 0) {
+      throw new Error("malformed aws-chunked stream: chunk size out of range");
+    }
+    if (len === 0) {
+      sawTerminator = true;
+      break;
+    }
+    if (pos + len + 2 > buf.length) {
+      throw new Error("malformed aws-chunked stream: truncated chunk");
+    }
+    if (buf[pos + len] !== 0x0d || buf[pos + len + 1] !== 0x0a) {
+      throw new Error("malformed aws-chunked stream: missing chunk terminator");
+    }
     chunks.push(buf.subarray(pos, pos + len));
     pos += len + 2;
   }
+  if (!sawTerminator) {
+    throw new Error("malformed aws-chunked stream: missing terminating zero chunk");
+  }
   const trailers: Record<string, string> = {};
+  let sawEndCrlf = false;
   while (pos < buf.length) {
     const crlf = buf.indexOf("\r\n", pos);
-    if (crlf < 0) break;
+    if (crlf < 0) throw new Error("malformed aws-chunked stream: missing terminating CRLF");
     const tline = buf.subarray(pos, crlf).toString("utf8");
     pos = crlf + 2;
-    if (!tline) break;
+    if (!tline) {
+      sawEndCrlf = true;
+      break;
+    }
     const idx = tline.indexOf(":");
-    if (idx > 0) trailers[tline.slice(0, idx).trim().toLowerCase()] = tline.slice(idx + 1).trim();
+    if (idx <= 0) throw new Error("malformed aws-chunked stream: invalid trailer header");
+    trailers[tline.slice(0, idx).trim().toLowerCase()] = tline.slice(idx + 1).trim();
+  }
+  if (!sawEndCrlf) {
+    throw new Error("malformed aws-chunked stream: missing terminating CRLF");
+  }
+  if (pos !== buf.length) {
+    throw new Error("malformed aws-chunked stream: trailing bytes after terminator");
   }
   return { decoded: Buffer.concat(chunks), trailers };
 }

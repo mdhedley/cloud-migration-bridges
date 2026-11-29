@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import uuid
 from typing import Any
 
@@ -15,6 +16,38 @@ from .exceptions import S3ClientError, map_gcs_exception
 _STAGING_PREFIX = "_bridge_staging/"
 _MAX_COMPOSE = 32
 _MIN_MPU_PART = 5 * 1024 * 1024
+_DIGITS_RE = re.compile(r"^[0-9]+$")
+
+
+def _parse_byte_range(range_header: str) -> dict[str, int]:
+    if not isinstance(range_header, str):
+        raise S3ClientError("InvalidRange", "Range header must be a string", 416)
+    trimmed = range_header.strip()
+    if not trimmed.lower().startswith("bytes="):
+        raise S3ClientError("InvalidRange", f"Unsupported Range header: {range_header!r}", 416)
+    spec = trimmed[6:].strip()
+    if "-" not in spec:
+        raise S3ClientError("InvalidRange", f"Malformed Range header: {range_header!r}", 416)
+    start_s, end_s = spec.split("-", 1)
+    start_s = start_s.strip()
+    end_s = end_s.strip()
+    if not start_s and not end_s:
+        raise S3ClientError("InvalidRange", f"Empty byte range: {range_header!r}", 416)
+    kwargs: dict[str, int] = {}
+    if start_s:
+        if not _DIGITS_RE.match(start_s):
+            raise S3ClientError("InvalidRange", f"Invalid Range start: {range_header!r}", 416)
+        kwargs["start"] = int(start_s)
+    if end_s:
+        if not _DIGITS_RE.match(end_s):
+            raise S3ClientError("InvalidRange", f"Invalid Range end: {range_header!r}", 416)
+        end_val = int(end_s)
+        if not start_s and end_val == 0:
+            raise S3ClientError("InvalidRange", f"Invalid suffix Range length 0: {range_header!r}", 416)
+        kwargs["end"] = end_val
+    if "start" in kwargs and "end" in kwargs and kwargs["start"] > kwargs["end"]:
+        raise S3ClientError("InvalidRange", f"Range start exceeds end: {range_header!r}", 416)
+    return kwargs
 
 
 class S3Client(BridgeClient[storage.Client]):
@@ -71,15 +104,9 @@ class S3Client(BridgeClient[storage.Client]):
 
     def get_object(self, *, Bucket: str, Key: str, Range: str | None = None) -> dict[str, Any]:
         self.build_audit_headers(src_op="s3.GetObject", table=Bucket)
+        kwargs: dict[str, Any] = _parse_byte_range(Range) if Range is not None else {}
         blob = self._native.bucket(Bucket).blob(Key)
         try:
-            kwargs: dict[str, Any] = {}
-            if Range and Range.lower().startswith("bytes="):
-                start_s, end_s = Range[6:].split("-", 1)
-                if start_s:
-                    kwargs["start"] = int(start_s)
-                if end_s:
-                    kwargs["end"] = int(end_s)
             data = bytes(blob.download_as_bytes(**kwargs))
         except Exception as exc:
             raise map_gcs_exception(exc, bucket=Bucket, key=Key) from exc

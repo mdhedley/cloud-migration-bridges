@@ -7,6 +7,7 @@ import copy
 import datetime
 import hashlib
 import json
+import math
 import re
 from collections.abc import Callable
 from typing import Any
@@ -428,7 +429,9 @@ def _sql_values_equal(a: Any, b: Any) -> bool:
     if isinstance(a, bool) or isinstance(b, bool):
         return type(a) is type(b) and a == b
     if isinstance(a, (int, float)) and isinstance(b, (int, float)):
-        return float(a) == float(b)
+        if (isinstance(a, float) and math.isnan(a)) or (isinstance(b, float) and math.isnan(b)):
+            return False
+        return a == b
     return a == b
 
 
@@ -438,8 +441,9 @@ def _compare_sql_values(a: Any, b: Any) -> int | None:
     if isinstance(a, bool) or isinstance(b, bool):
         return None
     if isinstance(a, (int, float)) and isinstance(b, (int, float)):
-        fa, fb = float(a), float(b)
-        return -1 if fa < fb else (1 if fa > fb else 0)
+        if (isinstance(a, float) and math.isnan(a)) or (isinstance(b, float) and math.isnan(b)):
+            return None
+        return -1 if a < b else (1 if a > b else 0)
     if isinstance(a, str) and isinstance(b, str):
         return -1 if a < b else (1 if a > b else 0)
     return None
@@ -682,7 +686,21 @@ class _SQLParser:
             expr = ("LIT", lit)
         elif k == "NUM":
             self.next()
-            val: int | float = float(lit) if ("." in lit or "e" in lit.lower()) else int(lit)
+            try:
+                if "." in lit or "e" in lit.lower():
+                    val: int | float = float(lit)
+                    if not math.isfinite(val):
+                        raise CosmosBadRequestError(f"Numeric literal out of range: {lit!r}")
+                else:
+                    val = int(lit)
+                    try:
+                        fval = float(val)
+                    except OverflowError as exc:
+                        raise CosmosBadRequestError(f"Numeric literal out of range: {lit!r}") from exc
+                    if not math.isfinite(fval):
+                        raise CosmosBadRequestError(f"Numeric literal out of range: {lit!r}")
+            except ValueError as exc:
+                raise CosmosBadRequestError(f"Invalid numeric literal {lit!r}") from exc
             expr = ("LIT", val)
         elif k == "PARAM":
             self.next()
@@ -853,15 +871,18 @@ def _eval_ast(node: Any, env: dict[str, Any], params: dict[str, Any]) -> Any:
         if op in ("+", "-", "*", "/", "%"):
             if isinstance(lv, bool) or isinstance(rv, bool) or not isinstance(lv, (int, float)) or not isinstance(rv, (int, float)):
                 return _UNDEF
-            if op == "+":
-                return lv + rv
-            if op == "-":
-                return lv - rv
-            if op == "*":
-                return lv * rv
-            if rv == 0:
+            try:
+                if op == "+":
+                    return lv + rv
+                if op == "-":
+                    return lv - rv
+                if op == "*":
+                    return lv * rv
+                if rv == 0:
+                    return _UNDEF
+                return lv / rv if op == "/" else lv % rv
+            except OverflowError:
                 return _UNDEF
-            return lv / rv if op == "/" else lv % rv
     if tag == "IN":
         lv = _eval_ast(node[1], env, params)
         if lv is _UNDEF:
@@ -975,22 +996,36 @@ def _projection_name(expr_ast: Any, alias: str, idx: int) -> str:
     return f"${idx + 1}"
 
 
+def _parse_sql_uint(tok: tuple[str, str], clause: str) -> int:
+    tk, tv = tok
+    if tk != "NUM" or not tv or not tv.isascii() or not tv.isdigit():
+        raise CosmosBadRequestError(f"Expected non-negative integer after {clause}")
+    try:
+        val = int(tv)
+    except ValueError as exc:
+        raise CosmosBadRequestError(f"Integer out of range after {clause}") from exc
+    if val > 2_147_483_647:
+        raise CosmosBadRequestError(f"Integer out of range after {clause}")
+    return val
+
+
 def execute_cosmos_sql(
     query: str,
     docs: list[dict[str, Any]],
     parameters: list[dict[str, Any]] | None = None,
 ) -> list[Any]:
-    param_map = {p["name"]: p["value"] for p in (parameters or [])}
+    param_map: dict[str, Any] = {}
+    for param in parameters or []:
+        if not isinstance(param, dict) or "name" not in param or "value" not in param:
+            raise CosmosBadRequestError("Each SQL parameter must be a dict containing 'name' and 'value'")
+        param_map[str(param["name"])] = param["value"]
     tokens = _tokenize_sql(query)
     p = _SQLParser(tokens)
     if not p.match_kw("SELECT"):
         raise CosmosBadRequestError(f"Unsupported Cosmos SQL query (expected SELECT): {query!r}")
     top_n: int | None = None
     if p.match_kw("TOP"):
-        tk, tv = p.next()
-        if tk != "NUM" or "." in tv:
-            raise CosmosBadRequestError("Expected non-negative integer after TOP")
-        top_n = int(tv)
+        top_n = _parse_sql_uint(p.next(), "TOP")
     is_value = False
     select_star = False
     value_expr: Any = None
@@ -1068,15 +1103,9 @@ def execute_cosmos_sql(
     offset_n: int | None = None
     limit_n: int | None = None
     if p.match_kw("OFFSET"):
-        ok_k, ok_v = p.next()
-        if ok_k != "NUM" or "." in ok_v:
-            raise CosmosBadRequestError("Expected integer after OFFSET")
-        offset_n = int(ok_v)
+        offset_n = _parse_sql_uint(p.next(), "OFFSET")
         if p.match_kw("LIMIT"):
-            lk, lv = p.next()
-            if lk != "NUM" or "." in lv:
-                raise CosmosBadRequestError("Expected integer after LIMIT")
-            limit_n = int(lv)
+            limit_n = _parse_sql_uint(p.next(), "LIMIT")
 
     if p.peek()[0] != "EOF":
         raise CosmosBadRequestError(f"Unexpected token {p.peek()[1]!r} in SQL query")

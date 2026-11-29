@@ -16,8 +16,6 @@ import (
 
 	"cloud.google.com/go/firestore"
 	"google.golang.org/api/option"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/bridgeboot"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
@@ -369,7 +367,7 @@ func (b *IdentityToolkitBackend) UpdateUser(ctx context.Context, localID string,
 		payload["emailVerified"] = *upd.EmailVerified
 	}
 
-	if len(upd.Attributes) > 0 || upd.CustomAttributes != nil {
+	if len(upd.Attributes) > 0 || upd.CustomAttributes != nil || upd.ForceChangePassword != nil || (upd.Password != nil && *upd.Password != "") {
 		mergedCustom := cloneAnyMap(u.CustomAttributes)
 		if mergedCustom == nil {
 			mergedCustom = make(map[string]any)
@@ -386,6 +384,16 @@ func (b *IdentityToolkitBackend) UpdateUser(ctx context.Context, localID string,
 		}
 		for k, v := range upd.CustomAttributes {
 			mergedCustom[k] = v
+		}
+		if upd.Password != nil && *upd.Password != "" {
+			delete(mergedCustom, "bridge:force_change_password")
+		}
+		if upd.ForceChangePassword != nil {
+			if *upd.ForceChangePassword {
+				mergedCustom["bridge:force_change_password"] = true
+			} else {
+				delete(mergedCustom, "bridge:force_change_password")
+			}
 		}
 		if raw, merr := json.Marshal(mergedCustom); merr == nil {
 			payload["customAttributes"] = string(raw)
@@ -461,6 +469,9 @@ func (b *IdentityToolkitBackend) AdminCreateUser(ctx context.Context, in AdminCr
 	}
 	if len(in.Attributes) > 0 {
 		custom["cognito:attributes"] = cloneStringMap(in.Attributes)
+	}
+	if in.ForceChangePassword {
+		custom["bridge:force_change_password"] = true
 	}
 	customJSON := ""
 	if len(custom) > 0 {
@@ -624,12 +635,12 @@ func (b *IdentityToolkitBackend) FinalizeMFASignIn(ctx context.Context, in MFAFi
 	if code == "" || code == "000000" || strings.EqualFold(code, "invalid") {
 		return nil, ErrInvalidCode
 	}
-	pend := in.MfaPendingCredential
+	pend := strings.TrimSpace(in.MfaPendingCredential)
 	if pend == "" {
-		pend = in.Session
+		pend = strings.TrimSpace(in.Session)
 	}
 	if pend == "" {
-		pend = "mfa-pending-" + in.Username
+		return nil, cognitoNotAuthorized("Session is required for MFA challenge.")
 	}
 	reqBody := map[string]any{
 		"mfaPendingCredential": pend,
@@ -653,10 +664,25 @@ func (b *IdentityToolkitBackend) FinalizeMFASignIn(ctx context.Context, in MFAFi
 	if err := b.postJSON(ctx, "/v1/accounts/mfaSignIn:finalize", reqBody, &res); err != nil {
 		return nil, err
 	}
+	var (
+		u   *UserRecord
+		err error
+	)
 	if res.LocalID != "" {
-		return b.LookupByID(ctx, res.LocalID)
+		u, err = b.LookupByID(ctx, res.LocalID)
+	} else {
+		u, err = b.LookupByEmailOrUsername(ctx, in.Username)
 	}
-	return b.LookupByEmailOrUsername(ctx, in.Username)
+	if err != nil {
+		return nil, err
+	}
+	if u.Disabled {
+		return nil, ErrUserDisabled
+	}
+	if u.ForceChangePassword {
+		return nil, cognitoNotAuthorized("Password change required.")
+	}
+	return u, nil
 }
 
 func (b *IdentityToolkitBackend) PutOverflowClaims(ctx context.Context, uid string, claims map[string]any) error {
@@ -699,8 +725,6 @@ func (b *IdentityToolkitBackend) GetOverflowClaims(ctx context.Context, uid stri
 			if raw, ok := snap.Data()["claims"].(map[string]any); ok {
 				return raw, nil
 			}
-		} else if status.Code(err) == codes.NotFound {
-			return nil, ErrUserNotFound
 		}
 	}
 	b.mu.RLock()
@@ -838,19 +862,21 @@ func wireToUserRecord(w idToolkitUserWire) *UserRecord {
 		}
 	}
 	groups := extractGroupsFromCustomAttrs(custom)
+	forceChange, _ := custom["bridge:force_change_password"].(bool)
 	return &UserRecord{
-		LocalID:          w.LocalID,
-		Email:            w.Email,
-		Username:         username,
-		DisplayName:      w.DisplayName,
-		EmailVerified:    w.EmailVerified,
-		Disabled:         w.Disabled,
-		ValidSince:       vs,
-		TenantID:         w.TenantID,
-		PhoneNumber:      w.PhoneNumber,
-		Groups:           groups,
-		Attributes:       attrs,
-		CustomAttributes: custom,
+		LocalID:             w.LocalID,
+		Email:               w.Email,
+		Username:            username,
+		DisplayName:         w.DisplayName,
+		EmailVerified:       w.EmailVerified,
+		Disabled:            w.Disabled,
+		ForceChangePassword: forceChange,
+		ValidSince:          vs,
+		TenantID:            w.TenantID,
+		PhoneNumber:         w.PhoneNumber,
+		Groups:              groups,
+		Attributes:          attrs,
+		CustomAttributes:    custom,
 	}
 }
 

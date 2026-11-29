@@ -97,6 +97,13 @@ func (a *Authenticator) Authenticate(ctx context.Context, r *http.Request) (*Cal
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if r == nil {
+		return nil, nil, ErrUnauthenticated
+	}
+	// Reject multiple Authorization headers in ALL auth modes (defeats header smuggling).
+	if _, err := ExtractSingleAuthorizationHeader(r.Header); err != nil {
+		return nil, nil, err
+	}
 
 	var (
 		principal *CallerPrincipal
@@ -184,9 +191,37 @@ func extractActorTokenHeader(h http.Header) (string, error) {
 	return token, nil
 }
 
+// ExtractSingleAuthorizationHeader returns the single trimmed Authorization
+// header value from h, failing closed with ErrIncompleteSignature if multiple
+// non-empty Authorization headers are present (defeating multi-header smuggling).
+func ExtractSingleAuthorizationHeader(h http.Header) (string, error) {
+	if h == nil {
+		return "", nil
+	}
+	vals := h.Values("Authorization")
+	if len(vals) == 0 {
+		return "", nil
+	}
+	var found string
+	for _, v := range vals {
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			continue
+		}
+		if found != "" {
+			return "", ErrIncompleteSignature
+		}
+		found = trimmed
+	}
+	return found, nil
+}
+
 func (a *Authenticator) authenticateFederated(ctx context.Context, r *http.Request) (*CallerPrincipal, *StreamingSigV4Verifier, error) {
 	// 1. Authorization: Bearer <JWT> (Azure Entra ID / OIDC) or Cosmos RBAC type=aad&ver=1.0&sig=<JWT>
-	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
+	authHdr, err := ExtractSingleAuthorizationHeader(r.Header)
+	if err != nil {
+		return nil, nil, err
+	}
 	if rawJWT, ok := extractFederatedJWT(authHdr); ok {
 		if a.cfg.JWKSVerifier == nil {
 			return nil, nil, ErrInvalidIdentityToken
@@ -382,7 +417,10 @@ func (a *Authenticator) authenticateVerifiedHMAC(ctx context.Context, r *http.Re
 		return p, res.Streaming, nil
 	}
 
-	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
+	authHdr, err := ExtractSingleAuthorizationHeader(r.Header)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	// 2. Azure Storage SharedKey / SharedKeyLite
 	if strings.HasPrefix(authHdr, "SharedKey ") || strings.HasPrefix(authHdr, "SharedKeyLite ") {
@@ -489,8 +527,11 @@ func verifyAndApplyActorToken(ctx context.Context, verifier *JWKSVerifier, p *Ca
 	if verifier == nil {
 		return ErrInvalidActorToken
 	}
-	if len(raw) > 7 && strings.EqualFold(raw[:7], "Bearer ") {
-		raw = strings.TrimSpace(raw[7:])
+	if tok, isBearer := ParseBearerToken(raw); isBearer {
+		raw = tok
+	}
+	if strings.TrimSpace(raw) == "" {
+		return ErrInvalidActorToken
 	}
 	claims, err := verifier.Verify(ctx, raw)
 	if err != nil {
@@ -563,11 +604,7 @@ func WriteAuthError(w http.ResponseWriter, r *http.Request, cls protocol.Classif
 
 	case protocol.ProtocolAWSJSON10, protocol.ProtocolAWSJSON11, protocol.ProtocolAWSJSONGeneric:
 		de := ae.ToDomainError(CloudAWS)
-		isBearer := false
-		if r != nil {
-			authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
-			_, isBearer = extractFederatedJWT(authHdr)
-		}
+		isBearer := hasAnyBearerAuthHeader(r)
 		if cls.Service == "bedrock" && isBearer && (ae.Kind == errmap.KindUnauthenticated || ae.Kind == errmap.KindExpiredToken) {
 			de.HTTPStatus = http.StatusUnauthorized
 		} else if de.HTTPStatus == http.StatusForbidden || de.HTTPStatus == 0 {
@@ -648,11 +685,7 @@ func WriteAuthError(w http.ResponseWriter, r *http.Request, cls protocol.Classif
 		case "blob", "queue":
 			flavor = errmap.AzureFlavorStorageXML
 		}
-		isBearer := false
-		if r != nil {
-			authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
-			_, isBearer = extractFederatedJWT(authHdr)
-		}
+		isBearer := hasAnyBearerAuthHeader(r)
 		if (ae.Kind == errmap.KindUnauthenticated || ae.Kind == errmap.KindExpiredToken) &&
 			(isBearer || ae.HTTPStatus == http.StatusBadRequest) {
 			de.HTTPStatus = http.StatusUnauthorized
@@ -663,12 +696,8 @@ func WriteAuthError(w http.ResponseWriter, r *http.Request, cls protocol.Classif
 
 	default:
 		de := ae.ToDomainError(CloudAWS)
-		if r != nil {
-			authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
-			if len(authHdr) > 7 && strings.EqualFold(authHdr[:7], "Bearer ") &&
-				(ae.Kind == errmap.KindUnauthenticated || ae.Kind == errmap.KindExpiredToken) {
-				de.HTTPStatus = http.StatusUnauthorized
-			}
+		if hasAnyBearerAuthHeader(r) && (ae.Kind == errmap.KindUnauthenticated || ae.Kind == errmap.KindExpiredToken) {
+			de.HTTPStatus = http.StatusUnauthorized
 		}
 		return errmap.WriteAWSJSON(w, de, errmap.AWSJSONOptions{Service: errmap.AWSJSONGeneric})
 	}
@@ -701,37 +730,116 @@ func awsJSONServiceFor(svc string) errmap.AWSJSONService {
 	}
 }
 
-func extractFederatedJWT(authHdr string) (string, bool) {
-	if len(authHdr) > 7 && strings.EqualFold(authHdr[:7], "Bearer ") {
-		return strings.TrimSpace(authHdr[7:]), true
+func hasAnyBearerAuthHeader(r *http.Request) bool {
+	if r == nil {
+		return false
 	}
-	lower := strings.ToLower(authHdr)
-	if !strings.HasPrefix(lower, "type=aad") && !strings.HasPrefix(lower, "type%3daad") {
-		return "", false
-	}
-	decoded := authHdr
-	if strings.Contains(lower, "%3d") || strings.Contains(lower, "%26") {
-		if u, err := url.QueryUnescape(authHdr); err == nil {
-			decoded = u
+	for _, v := range r.Header.Values("Authorization") {
+		if _, ok := extractFederatedJWT(strings.TrimSpace(v)); ok {
+			return true
 		}
 	}
-	var typ, sig string
-	for _, part := range strings.Split(decoded, "&") {
-		k, v, ok := strings.Cut(part, "=")
+	return false
+}
+
+// ParseBearerToken parses an HTTP Authorization (or actor token) header for a
+// Bearer scheme prefix. It matches bare "Bearer" (case-insensitive) as well as
+// "Bearer<SP|HTAB><token>", returning ("", true) when bare or empty and
+// (token, true) when a token is present.
+func ParseBearerToken(authHdr string) (tok string, isBearer bool) {
+	trimmed := strings.TrimSpace(authHdr)
+	if trimmed == "" {
+		return "", false
+	}
+	if strings.EqualFold(trimmed, "Bearer") {
+		return "", true
+	}
+	if len(trimmed) > 6 && strings.EqualFold(trimmed[:6], "Bearer") && (trimmed[6] == ' ' || trimmed[6] == '\t') {
+		return strings.TrimSpace(trimmed[7:]), true
+	}
+	return "", false
+}
+
+func extractFederatedJWT(authHdr string) (string, bool) {
+	if tok, isBearer := ParseBearerToken(authHdr); isBearer {
+		return tok, true
+	}
+	trimmed := strings.TrimSpace(authHdr)
+	if trimmed == "" {
+		return "", false
+	}
+	lower := strings.ToLower(trimmed)
+	if !strings.Contains(lower, "=") && !strings.Contains(lower, "%3d") {
+		return "", false
+	}
+	if strings.HasPrefix(lower, "aws4-") ||
+		strings.HasPrefix(lower, "sharedkey ") ||
+		strings.HasPrefix(lower, "sharedkeylite ") ||
+		strings.HasPrefix(lower, "sharedaccesssignature ") {
+		return "", false
+	}
+	var hasAAD bool
+	var typeCount int
+	var sig string
+	for _, part := range strings.Split(strings.ReplaceAll(trimmed, "%26", "&"), "&") {
+		k, v, ok := splitCosmosAuthKV(part)
 		if !ok {
 			continue
 		}
 		switch strings.ToLower(strings.TrimSpace(k)) {
 		case "type":
-			typ = strings.ToLower(strings.TrimSpace(v))
+			typeCount++
+			if strings.EqualFold(strings.TrimSpace(v), "aad") {
+				hasAAD = true
+			}
 		case "sig":
 			sig = strings.TrimSpace(v)
 		}
 	}
-	if typ != "aad" {
+	if !hasAAD {
 		return "", false
 	}
+	if typeCount > 1 {
+		return "", true
+	}
 	return sig, true
+}
+
+func splitCosmosAuthKV(part string) (string, string, bool) {
+	eqIdx := strings.IndexByte(part, '=')
+	pctIdx := indexFoldASCII(part, "%3d")
+	var rawK, rawV string
+	switch {
+	case eqIdx >= 0 && (pctIdx < 0 || eqIdx < pctIdx):
+		rawK, rawV = part[:eqIdx], part[eqIdx+1:]
+	case pctIdx >= 0:
+		rawK, rawV = part[:pctIdx], part[pctIdx+3:]
+	default:
+		return "", "", false
+	}
+	return unescapeCosmosComponent(rawK), unescapeCosmosComponent(rawV), true
+}
+
+func unescapeCosmosComponent(s string) string {
+	if u, err := url.PathUnescape(s); err == nil {
+		return u
+	}
+	return s
+}
+
+func indexFoldASCII(s, sub string) int {
+	if len(sub) == 0 {
+		return 0
+	}
+	if len(s) < len(sub) {
+		return -1
+	}
+	for i := 0; i <= len(s)-len(sub); i++ {
+		if strings.EqualFold(s[i:i+len(sub)], sub) {
+			return i
+		}
+	}
+	return -1
 }
 
 func inferCloud(r *http.Request) Cloud {

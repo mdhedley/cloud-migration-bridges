@@ -407,10 +407,7 @@ final class CosmosSqlEngine {
                 }
                 case NUM -> {
                     next();
-                    Object numVal = (t.lit().contains(".") || t.lit().contains("e") || t.lit().contains("E"))
-                            ? Double.parseDouble(t.lit())
-                            : Long.parseLong(t.lit());
-                    expr = new LitExpr(numVal);
+                    expr = new LitExpr(parseNumericLiteral(t.lit()));
                 }
                 case PARAM -> {
                     next();
@@ -524,11 +521,7 @@ final class CosmosSqlEngine {
         }
         Integer topN = null;
         if (p.matchKw("TOP")) {
-            Token t = p.next();
-            if (t.kind() != TokKind.NUM || t.lit().contains(".")) {
-                throw new CosmosBridgeException.BadRequestException("Expected integer after TOP");
-            }
-            topN = Integer.parseInt(t.lit());
+            topN = parseNonNegativeInt(p.next(), "TOP");
         }
         boolean isValue = false;
         boolean selectStar = false;
@@ -627,17 +620,9 @@ final class CosmosSqlEngine {
         Integer offsetN = null;
         Integer limitN = null;
         if (p.matchKw("OFFSET")) {
-            Token ot = p.next();
-            if (ot.kind() != TokKind.NUM || ot.lit().contains(".")) {
-                throw new CosmosBridgeException.BadRequestException("Expected integer after OFFSET");
-            }
-            offsetN = Integer.parseInt(ot.lit());
+            offsetN = parseNonNegativeInt(p.next(), "OFFSET");
             if (p.matchKw("LIMIT")) {
-                Token lt = p.next();
-                if (lt.kind() != TokKind.NUM || lt.lit().contains(".")) {
-                    throw new CosmosBridgeException.BadRequestException("Expected integer after LIMIT");
-                }
-                limitN = Integer.parseInt(lt.lit());
+                limitN = parseNonNegativeInt(p.next(), "LIMIT");
             }
         }
 
@@ -716,6 +701,49 @@ final class CosmosSqlEngine {
             out = new ArrayList<>(out.subList(0, limitN));
         }
         return out;
+    }
+
+    private static Object parseNumericLiteral(String lit) {
+        if (!lit.contains(".") && !lit.contains("e") && !lit.contains("E")) {
+            try {
+                return Long.parseLong(lit);
+            } catch (NumberFormatException ignored) {
+                // Fall through to finite Double parsing for >64-bit integer literals.
+            }
+        }
+        try {
+            double d = Double.parseDouble(lit);
+            if (!Double.isFinite(d)) {
+                throw new CosmosBridgeException.BadRequestException("Numeric literal out of range: '" + lit + "'");
+            }
+            return d;
+        } catch (NumberFormatException ex) {
+            throw new CosmosBridgeException.BadRequestException("Invalid numeric literal: '" + lit + "'");
+        }
+    }
+
+    private static int parseNonNegativeInt(Token t, String clause) {
+        if (t.kind() != TokKind.NUM || !isAsciiDigits(t.lit())) {
+            throw new CosmosBridgeException.BadRequestException("Expected non-negative integer after " + clause);
+        }
+        try {
+            return Integer.parseInt(t.lit());
+        } catch (NumberFormatException ex) {
+            throw new CosmosBridgeException.BadRequestException("Integer out of range after " + clause);
+        }
+    }
+
+    private static boolean isAsciiDigits(String s) {
+        if (s == null || s.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static String projectionName(ProjItem proj, int idx) {

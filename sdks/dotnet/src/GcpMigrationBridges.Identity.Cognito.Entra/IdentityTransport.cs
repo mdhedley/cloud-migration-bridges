@@ -112,6 +112,7 @@ public class InMemoryIdentityTransport : IIdentityTransport, IDisposable
     private readonly List<RecordedCall> _calls = [];
     private readonly Dictionary<string, StoredUser> _usersById = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _idByEmail = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _deletedUsers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _confirmCodes = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _resetCodes = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _refreshTokens = new(StringComparer.Ordinal);
@@ -121,6 +122,7 @@ public class InMemoryIdentityTransport : IIdentityTransport, IDisposable
     private readonly Dictionary<string, Dictionary<string, object?>> _overflow = new(StringComparer.Ordinal);
     private long _tokenSeq;
     private readonly Dictionary<string, long> _issuedSeqByJti = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _ownerByJti = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> _revokedSeqByUser = new(StringComparer.Ordinal);
 
     private long NextSeqLocked() => ++_tokenSeq;
@@ -199,9 +201,30 @@ public class InMemoryIdentityTransport : IIdentityTransport, IDisposable
                     }
                 }
             }
+            _deletedUsers.Remove(id);
             _usersById[id] = u;
             _idByEmail[email] = id;
             return u.ToRecord();
+        }
+    }
+
+    public void SetCustomAttributes(string uid, IReadOnlyDictionary<string, object?> customAttributes)
+    {
+        lock (_lock)
+        {
+            if (!_usersById.TryGetValue(uid, out var u))
+            {
+                return;
+            }
+            u.CustomAttributes.Clear();
+            foreach (var kv in ClaimsOverflowEngine.DeepCopyMap(customAttributes))
+            {
+                u.CustomAttributes[kv.Key] = kv.Value;
+            }
+            if (u.Groups.Count > 0)
+            {
+                u.CustomAttributes["cognito:groups"] = u.Groups.ToList();
+            }
         }
     }
 
@@ -222,6 +245,10 @@ public class InMemoryIdentityTransport : IIdentityTransport, IDisposable
                     : Guid.NewGuid().ToString("D");
                 payload["jti"] = jti;
                 _issuedSeqByJti[jti] = NextSeqLocked();
+                if (payload.TryGetValue("sub", out var subObj) && subObj is string sub && !string.IsNullOrEmpty(sub))
+                {
+                    _ownerByJti[jti] = sub;
+                }
             }
             return SignJwt(payload);
         }
@@ -307,6 +334,8 @@ public class InMemoryIdentityTransport : IIdentityTransport, IDisposable
         accClaims["jti"] = accJti;
         _issuedSeqByJti[idJti] = seq;
         _issuedSeqByJti[accJti] = seq;
+        _ownerByJti[idJti] = u.LocalId;
+        _ownerByJti[accJti] = u.LocalId;
 
         var rt = $"rt-{Guid.NewGuid():D}";
         _refreshTokens[rt] = u.LocalId;
@@ -579,14 +608,33 @@ public class InMemoryIdentityTransport : IIdentityTransport, IDisposable
         {
             RecordLocked("adminDeleteUser", username, headers);
             var u = FindUserLocked(username) ?? throw new UserNotFoundException();
+            var uid = u.LocalId;
+            _deletedUsers.Add(uid);
             _idByEmail.Remove(u.Email);
             _idByEmail.Remove(u.Username);
-            _usersById.Remove(u.LocalId);
-            _overflow.Remove(u.LocalId);
-            _revokedSeqByUser.Remove(u.LocalId);
+            _usersById.Remove(uid);
+            _overflow.Remove(uid);
+            _revokedSeqByUser.Remove(uid);
+            _confirmCodes.Remove(u.Username);
+            _confirmCodes.Remove(u.Email);
+            _resetCodes.Remove(u.Username);
+            _resetCodes.Remove(u.Email);
+            foreach (var rt in _refreshTokens.Where(kv => kv.Value == uid).Select(kv => kv.Key).ToList())
+            {
+                _refreshTokens.Remove(rt);
+            }
+            foreach (var sess in _mfaSessions.Where(kv => kv.Value == uid).Select(kv => kv.Key).ToList())
+            {
+                _mfaSessions.Remove(sess);
+            }
+            foreach (var jti in _ownerByJti.Where(kv => kv.Value == uid).Select(kv => kv.Key).ToList())
+            {
+                _ownerByJti.Remove(jti);
+                _issuedSeqByJti.Remove(jti);
+            }
             foreach (var set in _groups.Values)
             {
-                set.Remove(u.LocalId);
+                set.Remove(uid);
             }
             return Task.CompletedTask;
         }
@@ -770,9 +818,18 @@ public class InMemoryIdentityTransport : IIdentityTransport, IDisposable
             {
                 using var hdrDoc = JsonDocument.Parse(B64UrlDecode(parts[0]));
                 using var payDoc = JsonDocument.Parse(B64UrlDecode(parts[1]));
+                if (hdrDoc.RootElement.ValueKind != JsonValueKind.Object
+                    || payDoc.RootElement.ValueKind != JsonValueKind.Object)
+                {
+                    throw new NotAuthorizedException("Malformed JWT");
+                }
                 hdr = (Dictionary<string, object?>)ClaimsOverflowEngine.ConvertJsonElement(hdrDoc.RootElement)!;
                 claims = (Dictionary<string, object?>)ClaimsOverflowEngine.ConvertJsonElement(payDoc.RootElement)!;
                 sigBytes = B64UrlDecode(parts[2]);
+            }
+            catch (NotAuthorizedException)
+            {
+                throw;
             }
             catch (Exception)
             {
@@ -802,29 +859,36 @@ public class InMemoryIdentityTransport : IIdentityTransport, IDisposable
             }
             if (claims.TryGetValue("sub", out var subObj)
                 && subObj is string sub
-                && _usersById.TryGetValue(sub, out var u))
+                && !string.IsNullOrEmpty(sub))
             {
-                if (!u.Enabled)
+                if (_deletedUsers.Contains(sub))
                 {
-                    throw new NotAuthorizedException("User disabled");
+                    throw new NotAuthorizedException("User has been deleted");
                 }
-                var revSeq = _revokedSeqByUser.TryGetValue(sub, out var rs) ? rs : 0L;
-                if (revSeq > 0
-                    && claims.TryGetValue("jti", out var jtiObj)
-                    && jtiObj is string jti
-                    && _issuedSeqByJti.TryGetValue(jti, out var issuedSeq))
+                if (_usersById.TryGetValue(sub, out var u))
                 {
-                    if (issuedSeq <= revSeq)
+                    if (!u.Enabled)
                     {
-                        throw new NotAuthorizedException("Access Token has been revoked");
+                        throw new NotAuthorizedException("User disabled");
                     }
-                }
-                else
-                {
-                    var iat = claims.TryGetValue("iat", out var iatObj) ? Convert.ToInt64(iatObj) : 0L;
-                    if (iat < u.ValidSince)
+                    var revSeq = _revokedSeqByUser.TryGetValue(sub, out var rs) ? rs : 0L;
+                    if (revSeq > 0
+                        && claims.TryGetValue("jti", out var jtiObj)
+                        && jtiObj is string jti
+                        && _issuedSeqByJti.TryGetValue(jti, out var issuedSeq))
                     {
-                        throw new NotAuthorizedException("Access Token has been revoked");
+                        if (issuedSeq <= revSeq)
+                        {
+                            throw new NotAuthorizedException("Access Token has been revoked");
+                        }
+                    }
+                    else
+                    {
+                        var iat = claims.TryGetValue("iat", out var iatObj) ? Convert.ToInt64(iatObj) : 0L;
+                        if (iat < u.ValidSince)
+                        {
+                            throw new NotAuthorizedException("Access Token has been revoked");
+                        }
                     }
                 }
             }

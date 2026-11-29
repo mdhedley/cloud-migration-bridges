@@ -302,11 +302,11 @@ public final class ClaimsOverflowEngine {
 
         Map<String, Object> fullClaims = deepCopyMap(normalized);
         Map<String, Object> trimmed = deepCopyMap(normalized);
+        String cleanSub = trimmed.get("sub") instanceof String s ? s.trim() : "";
+        String cleanOid = trimmed.get("oid") instanceof String o ? o.trim() : "";
         String ref = !cleanUid.isEmpty()
                 ? cleanUid
-                : (trimmed.get("sub") instanceof String s && !s.isEmpty()
-                        ? s
-                        : (trimmed.get("oid") instanceof String o && !o.isEmpty() ? o : "unknown"));
+                : (!cleanSub.isEmpty() ? cleanSub : (!cleanOid.isEmpty() ? cleanOid : "unknown"));
         trimmed.put("claims_overflow", true);
         trimmed.put("claims_ref", ref);
 
