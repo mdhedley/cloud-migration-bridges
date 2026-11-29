@@ -663,19 +663,35 @@ def _t1_f02_04(ctx: TestContext) -> None:
 
 def _t1_f02_05(ctx: TestContext) -> None:
     with _federated_endpoint(ctx, "aws-dynamodb") as base_url:
-        r_ass = _aws_query(
-            ctx,
-            "aws-dynamodb",
-            {
-                "Action": "AssumeRole",
-                "Version": "2011-06-15",
-                "RoleArn": "arn:aws:iam::000000000000:role/e2e-svc",
-                "RoleSessionName": "svc-e2e",
-                "Tags.member.1.Key": "tenant",
-                "Tags.member.1.Value": "acme",
-            },
-            base_url=base_url,
+        assume_params = {
+            "Action": "AssumeRole",
+            "Version": "2011-06-15",
+            "RoleArn": "arn:aws:iam::000000000000:role/e2e-svc",
+            "RoleSessionName": "svc-e2e",
+            "Tags.member.1.Key": "tenant",
+            "Tags.member.1.Value": "acme",
+        }
+        # Preserve bridgecore fail-closed 403 MissingAuthenticationToken on unsigned AssumeRole.
+        r_unsigned = _aws_query(ctx, "aws-dynamodb", assume_params, base_url=base_url)
+        ctx.assert_status(r_unsigned, 403, "Unsigned STS AssumeRole must fail closed")
+        ctx.assert_eq(_xml_text(r_unsigned.body, "Code"), "MissingAuthenticationToken", "Unsigned AssumeRole error Code")
+
+        web_ak, web_sk, web_st = _sts_assume_web_identity(ctx, base_url=base_url)
+        assume_body = urllib.parse.urlencode(assume_params).encode("utf-8")
+        parsed = urllib.parse.urlparse(f"{base_url}/")
+        ass_hdrs, _, _, _ = wire.sigv4_sign_headers(
+            method="POST",
+            path="/",
+            query="",
+            headers={"Host": parsed.netloc, "Content-Type": "application/x-www-form-urlencoded"},
+            payload_hash=wire.sha256_hex(assume_body),
+            access_key=web_ak,
+            secret_key=web_sk,
+            region="us-east-1",
+            service="sts",
+            session_token=web_st,
         )
+        r_ass = ctx.http_request("POST", f"{base_url}/", headers=ass_hdrs, body=assume_body)
         ctx.assert_status(r_ass, 200, "STS AssumeRole")
         ak = _xml_text(r_ass.body, "AccessKeyId") or ""
         sk = _xml_text(r_ass.body, "SecretAccessKey") or ""

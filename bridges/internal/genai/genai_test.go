@@ -922,3 +922,162 @@ func TestStage1Iter2ProtocolAndStreamRegressions(t *testing.T) {
 		t.Fatalf("unexpected AOAI responses mid-stream SSE output: %q", respBody)
 	}
 }
+
+type captureGenAIAuditSink struct {
+	records []audit.Record
+}
+
+func (s *captureGenAIAuditSink) Emit(_ context.Context, rec audit.Record) error {
+	s.records = append(s.records, rec)
+	return nil
+}
+
+func TestGenAIWorkloadPassthroughExplicitBearerAuditAndRejection(t *testing.T) {
+	secret := []byte("e2e-test-hmac-secret")
+	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
+		TestHMACSecret:   secret,
+		TestHMACKeyID:    "e2e-test-key",
+		AllowedAudiences: []string{"gcp-migration-bridges"},
+	})
+	if err != nil {
+		t.Fatalf("NewJWKSVerifier: %v", err)
+	}
+	defer func() { _ = jwks.Close() }()
+
+	sink := &captureGenAIAuditSink{}
+	emitter, err := audit.NewEmitter(audit.Config{
+		Profile: audit.ProfileMutationsAndDenials,
+		Sink:    sink,
+	})
+	if err != nil {
+		t.Fatalf("NewEmitter: %v", err)
+	}
+
+	cfg := testConfig()
+	cfg.JWKSVerifier = jwks
+	h := NewHandler(cfg, NewMemoryBackend())
+
+	p, err := bridgecore.NewPipeline(t.Context(), bridgecore.PipelineOptions{
+		Config: bridgecore.Config{
+			BridgeName: "genai-bedrock-aoai",
+			AuthMode:   auth.AuthModeWorkloadPassthrough,
+			ListenAddr: "127.0.0.1:8092",
+		},
+		AuditEmitter:         emitter,
+		OperationClassifier:  h.OperationClassifier,
+		AuditTargetExtractor: ExtractAuditTarget,
+		ErrorHandler:         h.HandleError,
+	})
+	if err != nil {
+		t.Fatalf("NewPipeline: %v", err)
+	}
+	defer func() { _ = p.Telemetry.Shutdown(t.Context()) }()
+
+	// Valid Bearer token in WORKLOAD_PASSTHROUGH attributes FederatedSubject in L4 audit.
+	tok := signTestHS256JWT(secret, "e2e-test-key", "t3-genai@corp.com")
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8092/model/us.anthropic.claude-sonnet-4/converse", strings.NewReader(`{"messages":[{"role":"user","content":[{"text":"Hello"}]}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rr := httptest.NewRecorder()
+	p.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("valid Bearer status=%d body=%s", rr.Code, rr.Body.String())
+	}
+
+	// Forged Bearer token MUST fail closed with 401 and emit L4 deny audit.
+	badReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8092/model/us.anthropic.claude-sonnet-4/converse", strings.NewReader(`{"messages":[{"role":"user","content":[{"text":"Hello"}]}]}`))
+	badReq.Header.Set("Content-Type", "application/json")
+	badReq.Header.Set("Authorization", "Bearer forged.bad.jwt")
+	badRR := httptest.NewRecorder()
+	p.ServeHTTP(badRR, badReq)
+	if badRR.Code != http.StatusUnauthorized {
+		t.Fatalf("forged Bearer status=%d body=%s", badRR.Code, badRR.Body.String())
+	}
+
+	var sawAllow, sawDeny bool
+	for _, rec := range sink.records {
+		if rec.Decision == audit.DecisionAllow && rec.ActorVerified && rec.SourcePrincipal.FederatedSubject == "t3-genai@corp.com" {
+			sawAllow = true
+		}
+		if rec.Category == audit.CategoryDeny && rec.ErrorCode == "Unauthorized" {
+			sawDeny = true
+		}
+	}
+	if !sawAllow || !sawDeny {
+		t.Fatalf("expected L4 allow (t3-genai@corp.com) and deny audit records, got %+v", sink.records)
+	}
+}
+
+func TestGenAIWorkloadPassthroughActorTokenPlusForgedBearerFailsClosed(t *testing.T) {
+	secret := []byte("e2e-test-hmac-secret")
+	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
+		TestHMACSecret:   secret,
+		TestHMACKeyID:    "e2e-test-key",
+		AllowedAudiences: []string{"gcp-migration-bridges"},
+	})
+	if err != nil {
+		t.Fatalf("NewJWKSVerifier: %v", err)
+	}
+	defer func() { _ = jwks.Close() }()
+
+	authenticator, err := auth.NewAuthenticator(auth.AuthenticatorConfig{
+		Mode:         auth.AuthModeWorkloadPassthrough,
+		JWKSVerifier: jwks,
+	})
+	if err != nil {
+		t.Fatalf("NewAuthenticator: %v", err)
+	}
+
+	sink := &captureGenAIAuditSink{}
+	emitter, err := audit.NewEmitter(audit.Config{
+		Profile: audit.ProfileMutationsAndDenials,
+		Sink:    sink,
+	})
+	if err != nil {
+		t.Fatalf("NewEmitter: %v", err)
+	}
+
+	cfg := testConfig()
+	cfg.JWKSVerifier = jwks
+	h := NewHandler(cfg, NewMemoryBackend())
+
+	p, err := bridgecore.NewPipeline(t.Context(), bridgecore.PipelineOptions{
+		Config: bridgecore.Config{
+			BridgeName: "genai-bedrock-aoai",
+			AuthMode:   auth.AuthModeWorkloadPassthrough,
+			ListenAddr: "127.0.0.1:8092",
+		},
+		Authenticator:        authenticator,
+		AuditEmitter:         emitter,
+		OperationClassifier:  h.OperationClassifier,
+		AuditTargetExtractor: ExtractAuditTarget,
+		ErrorHandler:         h.HandleError,
+	})
+	if err != nil {
+		t.Fatalf("NewPipeline: %v", err)
+	}
+	defer func() { _ = p.Telemetry.Shutdown(t.Context()) }()
+
+	// Valid X-Bridge-Actor-Token sets p.ActorVerified=true in WORKLOAD_PASSTHROUGH,
+	// yet a forged Authorization: Bearer header MUST still fail closed with 401.
+	actorTok := signTestHS256JWT(secret, "e2e-test-key", "actor@corp.com")
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8092/model/us.anthropic.claude-sonnet-4/converse", strings.NewReader(`{"messages":[{"role":"user","content":[{"text":"Hello"}]}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(auth.HeaderBridgeActorToken, actorTok)
+	req.Header.Set("Authorization", "Bearer forged.bad.jwt")
+	rr := httptest.NewRecorder()
+	p.ServeHTTP(rr, req)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("valid X-Bridge-Actor-Token + forged Bearer status=%d, want 401 body=%s", rr.Code, rr.Body.String())
+	}
+
+	var sawDeny bool
+	for _, rec := range sink.records {
+		if rec.Category == audit.CategoryDeny && rec.ErrorCode == "Unauthorized" {
+			sawDeny = true
+		}
+	}
+	if !sawDeny {
+		t.Fatalf("expected L4 deny audit record for forged Bearer, got %+v", sink.records)
+	}
+}

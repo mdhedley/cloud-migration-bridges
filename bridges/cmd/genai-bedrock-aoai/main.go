@@ -75,6 +75,7 @@ func main() {
 		})
 	}
 
+	genaiCfg.JWKSVerifier = rt.JWKSVerifier
 	backend = genai.NewVertexBackend(genaiCfg, rt.FaultChecker)
 	h = genai.NewHandler(genaiCfg, backend)
 
