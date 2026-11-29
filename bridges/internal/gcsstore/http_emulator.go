@@ -14,6 +14,7 @@ import (
 	"hash/crc64"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -99,6 +100,33 @@ func ComposeTree(ctx context.Context, b Backend, in ComposeInput) (ObjectMetadat
 	return b.ComposeObjects(ctx, finalIn)
 }
 
+const defaultControlTimeout = 30 * time.Second
+
+func defaultEmulatorHTTPClient() *http.Client {
+	tr := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   32,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+	}
+	return &http.Client{Transport: tr}
+}
+
+func withControlTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, defaultControlTimeout)
+}
+
 // Config selects either HTTP GCS JSON API (STORAGE_EMULATOR_HOST / real GCS)
 // or the in-memory GCS-parity backend.
 type Config struct {
@@ -122,7 +150,7 @@ func NewBackend(ctx context.Context, cfg Config) (Backend, error) {
 		}
 		hc := cfg.HTTPClient
 		if hc == nil {
-			hc = &http.Client{Timeout: 60 * time.Second}
+			hc = defaultEmulatorHTTPClient()
 		}
 		proj := strings.TrimSpace(cfg.ProjectID)
 		if proj == "" {
@@ -170,7 +198,7 @@ type HTTPEmulatorBackend struct {
 // NewHTTPEmulatorBackend creates a GCS JSON HTTP backend targeting baseURL.
 func NewHTTPEmulatorBackend(baseURL, projectID string, client *http.Client) *HTTPEmulatorBackend {
 	if client == nil {
-		client = &http.Client{Timeout: 60 * time.Second}
+		client = defaultEmulatorHTTPClient()
 	}
 	return &HTTPEmulatorBackend{
 		baseURL:   strings.TrimRight(baseURL, "/"),
@@ -221,6 +249,8 @@ func (h *HTTPEmulatorBackend) doReq(ctx context.Context, method, rawURL string, 
 }
 
 func (h *HTTPEmulatorBackend) CreateBucket(ctx context.Context, bucket string, lockEnabled bool) (BucketInfo, error) {
+	ctx, cancel := withControlTimeout(ctx)
+	defer cancel()
 	payload, _ := json.Marshal(map[string]any{"name": bucket})
 	u := fmt.Sprintf("%s/storage/v1/b?project=%s", h.baseURL, url.QueryEscape(h.projectID))
 	resp, err := h.doReq(ctx, http.MethodPost, u, bytes.NewReader(payload), map[string]string{"Content-Type": "application/json"})
@@ -274,6 +304,8 @@ func (h *HTTPEmulatorBackend) EnsureBucket(ctx context.Context, bucket string, l
 }
 
 func (h *HTTPEmulatorBackend) HeadBucket(ctx context.Context, bucket string) (BucketInfo, error) {
+	ctx, cancel := withControlTimeout(ctx)
+	defer cancel()
 	u := fmt.Sprintf("%s/storage/v1/b/%s", h.baseURL, url.PathEscape(bucket))
 	resp, err := h.doReq(ctx, http.MethodGet, u, nil, nil)
 	if err != nil {
@@ -317,6 +349,8 @@ func (h *HTTPEmulatorBackend) HeadBucket(ctx context.Context, bucket string) (Bu
 }
 
 func (h *HTTPEmulatorBackend) DeleteBucket(ctx context.Context, bucket string) error {
+	ctx, cancel := withControlTimeout(ctx)
+	defer cancel()
 	u := fmt.Sprintf("%s/storage/v1/b/%s", h.baseURL, url.PathEscape(bucket))
 	resp, err := h.doReq(ctx, http.MethodDelete, u, nil, nil)
 	if err != nil {
@@ -341,6 +375,8 @@ func (h *HTTPEmulatorBackend) DeleteBucket(ctx context.Context, bucket string) e
 }
 
 func (h *HTTPEmulatorBackend) ListBuckets(ctx context.Context) ([]BucketInfo, error) {
+	ctx, cancel := withControlTimeout(ctx)
+	defer cancel()
 	u := fmt.Sprintf("%s/storage/v1/b?project=%s", h.baseURL, url.QueryEscape(h.projectID))
 	resp, err := h.doReq(ctx, http.MethodGet, u, nil, nil)
 	if err != nil {
@@ -559,6 +595,8 @@ func (h *HTTPEmulatorBackend) PutObject(ctx context.Context, in PutObjectInput) 
 }
 
 func (h *HTTPEmulatorBackend) patchObjectMetadata(ctx context.Context, bucket, name, contentType, storageClass string, meta map[string]string) error {
+	ctx, cancel := withControlTimeout(ctx)
+	defer cancel()
 	patch := map[string]any{"metadata": meta}
 	if contentType != "" {
 		patch["contentType"] = contentType
@@ -577,6 +615,8 @@ func (h *HTTPEmulatorBackend) patchObjectMetadata(ctx context.Context, bucket, n
 }
 
 func (h *HTTPEmulatorBackend) HeadObject(ctx context.Context, bucket, name, versionID string) (ObjectMetadata, error) {
+	ctx, cancel := withControlTimeout(ctx)
+	defer cancel()
 	if _, err := h.HeadBucket(ctx, bucket); err != nil {
 		return ObjectMetadata{}, err
 	}
@@ -657,6 +697,8 @@ func (h *HTTPEmulatorBackend) GetObject(ctx context.Context, in GetObjectInput) 
 }
 
 func (h *HTTPEmulatorBackend) DeleteObject(ctx context.Context, in DeleteObjectInput) (DeleteObjectOutput, error) {
+	ctx, cancel := withControlTimeout(ctx)
+	defer cancel()
 	if _, err := h.HeadBucket(ctx, in.Bucket); err != nil {
 		return DeleteObjectOutput{}, err
 	}
@@ -766,31 +808,40 @@ func (h *HTTPEmulatorBackend) ComposeObjects(ctx context.Context, in ComposeInpu
 			},
 		})
 		u := fmt.Sprintf("%s/storage/v1/b/%s/o/%s/compose", h.baseURL, url.PathEscape(in.Bucket), url.PathEscape(in.DestName))
-		resp, err := h.doReq(ctx, http.MethodPost, u, bytes.NewReader(reqBody), map[string]string{"Content-Type": "application/json"})
-		if err == nil {
+		goj, ok := func() (gcsObjectJSON, bool) {
+			cctx, cancel := withControlTimeout(ctx)
+			defer cancel()
+			resp, err := h.doReq(cctx, http.MethodPost, u, bytes.NewReader(reqBody), map[string]string{"Content-Type": "application/json"})
+			if err != nil {
+				return gcsObjectJSON{}, false
+			}
 			defer resp.Body.Close()
-			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-				var goj gcsObjectJSON
-				_ = json.NewDecoder(resp.Body).Decode(&goj)
-				// Compute checksums streaming from composed object & stamp metadata.
-				got, gerr := h.GetObject(ctx, GetObjectInput{Bucket: in.Bucket, Name: in.DestName})
-				if gerr == nil {
-					sums, serr := computeChecksumsFromReader(got.Body)
-					_ = got.Body.Close()
-					if serr == nil {
-						metaMap := encodeAuxMetadata(in.Metadata, in.Tags, sums, in.ETagOverride, in.Retention, in.LegalHold,
-							in.ContentEncoding, in.ContentDisposition, in.ContentLanguage, in.CacheControl)
-						_ = h.patchObjectMetadata(ctx, in.Bucket, in.DestName, ct, in.StorageClass, metaMap)
-						size, _ := strconv.ParseInt(goj.Size, 10, 64)
-						return fromGCSObjectJSON(in.Bucket, in.DestName, goj, size, sums, in.ETagOverride, in.Metadata, in.Tags, in.Retention, in.LegalHold, PutObjectInput{
-							ContentType:        ct,
-							ContentEncoding:    in.ContentEncoding,
-							ContentDisposition: in.ContentDisposition,
-							ContentLanguage:    in.ContentLanguage,
-							CacheControl:       in.CacheControl,
-							StorageClass:       in.StorageClass,
-						}), nil
-					}
+			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				return gcsObjectJSON{}, false
+			}
+			var out gcsObjectJSON
+			_ = json.NewDecoder(resp.Body).Decode(&out)
+			return out, true
+		}()
+		if ok {
+			// Compute checksums streaming from composed object & stamp metadata.
+			got, gerr := h.GetObject(ctx, GetObjectInput{Bucket: in.Bucket, Name: in.DestName})
+			if gerr == nil {
+				sums, serr := computeChecksumsFromReader(got.Body)
+				_ = got.Body.Close()
+				if serr == nil {
+					metaMap := encodeAuxMetadata(in.Metadata, in.Tags, sums, in.ETagOverride, in.Retention, in.LegalHold,
+						in.ContentEncoding, in.ContentDisposition, in.ContentLanguage, in.CacheControl)
+					_ = h.patchObjectMetadata(ctx, in.Bucket, in.DestName, ct, in.StorageClass, metaMap)
+					size, _ := strconv.ParseInt(goj.Size, 10, 64)
+					return fromGCSObjectJSON(in.Bucket, in.DestName, goj, size, sums, in.ETagOverride, in.Metadata, in.Tags, in.Retention, in.LegalHold, PutObjectInput{
+						ContentType:        ct,
+						ContentEncoding:    in.ContentEncoding,
+						ContentDisposition: in.ContentDisposition,
+						ContentLanguage:    in.ContentLanguage,
+						CacheControl:       in.CacheControl,
+						StorageClass:       in.StorageClass,
+					}), nil
 				}
 			}
 		}
@@ -892,6 +943,8 @@ func (h *HTTPEmulatorBackend) UpdateObject(ctx context.Context, in UpdateObjectI
 }
 
 func (h *HTTPEmulatorBackend) ListObjects(ctx context.Context, in ListObjectsInput) (ListObjectsOutput, error) {
+	ctx, cancel := withControlTimeout(ctx)
+	defer cancel()
 	if _, err := h.HeadBucket(ctx, in.Bucket); err != nil {
 		return ListObjectsOutput{}, err
 	}

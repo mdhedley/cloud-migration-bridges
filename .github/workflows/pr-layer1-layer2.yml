@@ -113,7 +113,7 @@ jobs:
           go-version: "1.24"
           cache: false
 
-      - name: Vet & Race-Test All Go Modules (bridges, tools/bridge-compass, conformance/mockgcp)
+      - name: Vet & Race-Test All Go Modules (bridges, tools/bridge-compass, conformance/mockgcp, docs/benchmarks)
         run: |
           set -euo pipefail
           go version
@@ -126,6 +126,14 @@ jobs:
               done < <(find "${root_dir}" -name 'go.mod' -type f | sort)
             fi
           done
+          echo "Vetting & compiling docs/benchmarks..."
+          (cd docs/benchmarks && GOWORK=off go vet ./... && GOWORK=off go build ./cmd/bench)
+          rm -f docs/benchmarks/bench
+
+      - name: Smoke-Test Go Microbenchmarks (bridgecore)
+        run: |
+          set -euo pipefail
+          (cd bridges/pkg/bridgecore && GOWORK=off go test -bench=. -benchtime=10ms -run='^$' ./...)
 
       - name: Verify Pure-Go Static Builds (bridge-compass & mockgcp)
         run: |
@@ -305,5 +313,6 @@ jobs:
             exit 1
           fi
 
-          PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --tier 1 --feature F08 --feature F09 --feature F10 --feature F11 --feature F12
-          PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --tier 2 --feature F08 --feature F09 --feature F10 --feature F11 --feature F12
+          PYTHONDONTWRITEBYTECODE=1 python3 docs/benchmarks/check_budget.py
+          PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --tier 1 --feature F08 --feature F09 --feature F10 --feature F11 --feature F12 --feature F25
+          PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --tier 2 --feature F08 --feature F09 --feature F10 --feature F11 --feature F12 --feature F25

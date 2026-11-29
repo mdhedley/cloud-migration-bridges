@@ -1,0 +1,155 @@
+{
+  "provenance": {
+    "timestamp_utc": "2026-11-29T07:46:20Z",
+    "go_version": "go1.27.4",
+    "goos": "linux",
+    "goarch": "arm64",
+    "num_cpu": 2,
+    "git_commit": "13d3a41",
+    "cgo_enabled": false,
+    "methodology": "Real compiled CGO_ENABLED=0 stripped Go bridge binaries and mockgcp over 127.0.0.1 loopback HTTP/1.1"
+  },
+  "budget_thresholds": {
+    "budget_max_p50_ms": 0.35,
+    "budget_max_p99_ms": 1.2,
+    "budget_max_idle_rss_mib": 28,
+    "budget_min_stream_size_gib": 5,
+    "budget_max_heap_growth_mib": 32,
+    "budget_min_achieved_rps": 5000,
+    "budget_min_rpc_reduction_pct": 99,
+    "budget_min_cache_hit_ratio": 0.99,
+    "budget_max_unhandled_500_count": 0,
+    "budget_max_panics": 0
+  },
+  "idle_footprint": {
+    "idle_rss_mib": 17.42,
+    "per_bridge_idle_mib": {
+      "aws-dynamodb": 17.42,
+      "aws-s3-advanced": 14.09,
+      "secrets-config-kms": 14.39
+    },
+    "binary_size_mib": {
+      "aws-dynamodb": 19.1252,
+      "aws-s3-advanced": 15.6252,
+      "mockgcp": 11.6252,
+      "secrets-config-kms": 15.6252
+    },
+    "rss_source": "/proc/\u003cpid\u003e/status VmRSS"
+  },
+  "sidecar_latency": {
+    "bridge": "aws-dynamodb",
+    "operation": "GetItem",
+    "warmup_requests": 500,
+    "measured_requests": 5000,
+    "raw_p50_ms": 0.1351,
+    "raw_p99_ms": 0.3648,
+    "baseline_p50_ms": 0.0269,
+    "baseline_p99_ms": 0.0673,
+    "p50_ms": 0.1082,
+    "p99_ms": 0.2975,
+    "auth_sigv4_p50_ms": 0.1096,
+    "auth_sigv4_p99_ms": 0.6391,
+    "auth_sigv4_requests": 1000
+  },
+  "streaming_o1": {
+    "bridge": "aws-s3-advanced",
+    "backend_mode": "HTTPEmulatorBackend (STORAGE_EMULATOR_HOST)",
+    "stream_size_gib": 5,
+    "stream_size_bytes": 5368709120,
+    "duration_seconds": 23.67,
+    "throughput_mib_per_sec": 216.31,
+    "throughput_mbps": 1814.54,
+    "before_rss_mib": 14.85,
+    "after_rss_mib": 16.89,
+    "streaming_peak_rss_mib": 16.89,
+    "before_hwm_mib": 14.85,
+    "after_hwm_mib": 16.89,
+    "heap_growth_mib": 2.04,
+    "o1_bounded": true
+  },
+  "secrets_cache": {
+    "bridge": "secrets-config-kms",
+    "secret_id": "e2e/db-password",
+    "concurrency": 32,
+    "duration_seconds": 3.005,
+    "warmup_requests": 1,
+    "total_requests": 27386,
+    "errors": 0,
+    "achieved_rps": 9114.01,
+    "backend_rpc_calls": 1,
+    "rpc_reduction_pct": 99.9963,
+    "cache_hit_ratio": 0.999963
+  },
+  "chaos_backpressure": {
+    "faults_tested": [
+      "429 RESOURCE_EXHAUSTED",
+      "503 SlowDown",
+      "400 ProvisionedThroughputExceededException",
+      "503 UNAVAILABLE"
+    ],
+    "scenarios": [
+      {
+        "name": "secrets_resource_exhausted_429",
+        "bridge": "secrets-config-kms",
+        "service": "secretmanager",
+        "fault_code": "RESOURCE_EXHAUSTED",
+        "expected_status": 429,
+        "observed_status": 429,
+        "retry_after": "2",
+        "body_token": "ThrottlingException",
+        "recovered_status": 200,
+        "passed": true
+      },
+      {
+        "name": "s3_resource_exhausted_503_slowdown",
+        "bridge": "aws-s3-advanced",
+        "service": "storage",
+        "fault_code": "RESOURCE_EXHAUSTED",
+        "expected_status": 503,
+        "observed_status": 503,
+        "retry_after": "2",
+        "body_token": "SlowDown",
+        "recovered_status": 200,
+        "passed": true
+      },
+      {
+        "name": "s3_unavailable_503_slowdown",
+        "bridge": "aws-s3-advanced",
+        "service": "storage",
+        "fault_code": "UNAVAILABLE",
+        "expected_status": 503,
+        "observed_status": 503,
+        "retry_after": "2",
+        "body_token": "SlowDown",
+        "recovered_status": 200,
+        "passed": true
+      },
+      {
+        "name": "secrets_unavailable_503",
+        "bridge": "secrets-config-kms",
+        "service": "secretmanager",
+        "fault_code": "UNAVAILABLE",
+        "expected_status": 503,
+        "observed_status": 503,
+        "retry_after": "2",
+        "body_token": "InternalServiceError",
+        "recovered_status": 200,
+        "passed": true
+      },
+      {
+        "name": "dynamodb_resource_exhausted_400_throttled",
+        "bridge": "aws-dynamodb",
+        "service": "firestore",
+        "fault_code": "RESOURCE_EXHAUSTED",
+        "expected_status": 400,
+        "observed_status": 400,
+        "body_token": "ProvisionedThroughputExceededException",
+        "recovered_status": 200,
+        "passed": true
+      }
+    ],
+    "unhandled_500_count": 0,
+    "panics": 0,
+    "recovery_verified": true
+  }
+}
