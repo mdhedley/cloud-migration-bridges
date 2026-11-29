@@ -403,3 +403,129 @@ func TestWriteWireErrorStepFunctionsAndLogicApps(t *testing.T) {
 		t.Fatalf("LogicApps error status=%d body=%s", rrLA.Code, rrLA.Body.String())
 	}
 }
+
+func TestCognitoPipelineCPGuardAuthAndEntraFramingBypass(t *testing.T) {
+	// 1. Cognito cpguard denial emits HTTP 400 + X-Bridge-Error-Origin: bridge-cpguard + AWS JSON 1.1 AccessDeniedException.
+	p, err := NewPipeline(t.Context(), PipelineOptions{
+		Config: Config{
+			BridgeName: "identity-cognito-entra",
+			AuthMode:   auth.AuthModeFederatedPrincipal,
+			ListenAddr: "127.0.0.1:8094",
+		},
+		SkipAuthFunc: func(r *http.Request, cls protocol.Classification) bool {
+			return cls.AzureSurface == "entra" && strings.HasPrefix(strings.ToLower(r.URL.Path), "/.well-known/")
+		},
+		OperationClassifier: func(r *http.Request, cls protocol.Classification) (cpguard.EvalRequest, bool) {
+			if cls.Operation == "CreateUserPool" {
+				return cpguard.EvalRequest{
+					Operation: "CreateUserPool",
+					Class:     cpguard.ClassControlWrite,
+					Resource:  "pool1",
+				}, true
+			}
+			return cpguard.EvalRequest{Operation: cls.Operation, Class: cpguard.ClassData}, true
+		},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"issuer":"http://127.0.0.1:8094"}`))
+		}),
+	})
+	if err != nil {
+		t.Fatalf("NewPipeline: %v", err)
+	}
+	defer func() { _ = p.Telemetry.Shutdown(t.Context()) }()
+
+	// Unauthenticated AdminGetUser -> 400 NotAuthorizedException in application/x-amz-json-1.1.
+	reqAdmin := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8094/", strings.NewReader(`{"UserPoolId":"p1","Username":"alice"}`))
+	reqAdmin.Header.Set("Content-Type", protocol.ContentTypeAWSJSON11)
+	reqAdmin.Header.Set("X-Amz-Target", "AWSCognitoIdentityProviderService.AdminGetUser")
+	rrAdmin := httptest.NewRecorder()
+	p.ServeHTTP(rrAdmin, reqAdmin)
+	if rrAdmin.Code != http.StatusBadRequest {
+		t.Fatalf("unauth AdminGetUser status = %d, want 400 (body=%s)", rrAdmin.Code, rrAdmin.Body.String())
+	}
+	if ct := rrAdmin.Header().Get("Content-Type"); ct != protocol.ContentTypeAWSJSON11 {
+		t.Fatalf("unauth AdminGetUser Content-Type = %q, want %q", ct, protocol.ContentTypeAWSJSON11)
+	}
+	var adminErr map[string]any
+	if err := json.Unmarshal(rrAdmin.Body.Bytes(), &adminErr); err != nil {
+		t.Fatalf("unmarshal AdminGetUser err: %v", err)
+	}
+	if adminErr["__type"] != "NotAuthorizedException" {
+		t.Fatalf("unauth AdminGetUser __type = %v, want NotAuthorizedException", adminErr["__type"])
+	}
+
+	// cpguard CreateUserPool denial (tested directly via WriteWireError and through Pipeline in PASSTHROUGH).
+	pPT, err := NewPipeline(t.Context(), PipelineOptions{
+		Config: Config{
+			BridgeName: "identity-cognito-entra",
+			AuthMode:   auth.AuthModeWorkloadPassthrough,
+			ListenAddr: "127.0.0.1:8094",
+		},
+		OperationClassifier: func(r *http.Request, cls protocol.Classification) (cpguard.EvalRequest, bool) {
+			if cls.Operation == "CreateUserPool" {
+				return cpguard.EvalRequest{
+					Operation: "CreateUserPool",
+					Class:     cpguard.ClassControlWrite,
+					Resource:  "pool1",
+				}, true
+			}
+			return cpguard.EvalRequest{Operation: cls.Operation, Class: cpguard.ClassData}, true
+		},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}),
+	})
+	if err != nil {
+		t.Fatalf("NewPipeline(PT): %v", err)
+	}
+	defer func() { _ = pPT.Telemetry.Shutdown(t.Context()) }()
+
+	reqCP := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8094/", strings.NewReader(`{"PoolName":"p1"}`))
+	reqCP.Header.Set("Content-Type", protocol.ContentTypeAWSJSON11)
+	reqCP.Header.Set("X-Amz-Target", "AWSCognitoIdentityProviderService.CreateUserPool")
+	rrCP := httptest.NewRecorder()
+	pPT.ServeHTTP(rrCP, reqCP)
+	if rrCP.Code != http.StatusBadRequest {
+		t.Fatalf("cpguard CreateUserPool status = %d, want 400 (body=%s)", rrCP.Code, rrCP.Body.String())
+	}
+	if origin := rrCP.Header().Get("X-Bridge-Error-Origin"); origin != "bridge-cpguard" {
+		t.Fatalf("X-Bridge-Error-Origin = %q, want bridge-cpguard", origin)
+	}
+	if ct := rrCP.Header().Get("Content-Type"); ct != protocol.ContentTypeAWSJSON11 {
+		t.Fatalf("CreateUserPool Content-Type = %q, want %q", ct, protocol.ContentTypeAWSJSON11)
+	}
+	var cpBody map[string]any
+	if err := json.Unmarshal(rrCP.Body.Bytes(), &cpBody); err != nil {
+		t.Fatalf("unmarshal cpguard body: %v", err)
+	}
+	if cpBody["__type"] != "AccessDeniedException" {
+		t.Fatalf("cpguard __type = %v, want AccessDeniedException", cpBody["__type"])
+	}
+
+	// 2. Entra OIDC with ?api-version=1.0 must NOT have storage X-Ms-Version / X-Ms-Request-Id stamped by azureFramingWriter.
+	reqDisc := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8094/.well-known/openid-configuration?api-version=1.0", nil)
+	rrDisc := httptest.NewRecorder()
+	p.ServeHTTP(rrDisc, reqDisc)
+	if rrDisc.Code != http.StatusOK {
+		t.Fatalf("Entra discovery status = %d, want 200", rrDisc.Code)
+	}
+	if v := rrDisc.Header().Get("X-Ms-Version"); v != "" {
+		t.Fatalf("azureFramingWriter unexpectedly stamped X-Ms-Version=%q onto Entra OIDC response", v)
+	}
+	if id := rrDisc.Header().Get("X-Ms-Request-Id"); id != "" {
+		t.Fatalf("azureFramingWriter unexpectedly stamped X-Ms-Request-Id=%q onto Entra OIDC response", id)
+	}
+
+	// 3. Unauthenticated Graph /v1.0/users under FEDERATED_PRINCIPAL returns JSON 401 (never Storage XML).
+	reqGraph := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8094/v1.0/users", nil)
+	rrGraph := httptest.NewRecorder()
+	p.ServeHTTP(rrGraph, reqGraph)
+	if rrGraph.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth Graph status = %d, want 401 (body=%s)", rrGraph.Code, rrGraph.Body.String())
+	}
+	if strings.Contains(rrGraph.Body.String(), "<Error>") {
+		t.Fatalf("Graph 401 leaked Storage XML: %s", rrGraph.Body.String())
+	}
+}

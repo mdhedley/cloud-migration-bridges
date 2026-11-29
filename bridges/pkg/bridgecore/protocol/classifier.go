@@ -385,6 +385,7 @@ func classifyAzureREST(r *http.Request, mediaType string) (Classification, bool)
 		r.Header.Get("api-key") != "" ||
 		(strings.HasPrefix(lowerPath, "/openai/") && extractSigV4Service(r) == "") ||
 		(isAzureWorkflowsPath(lowerPath) && extractSigV4Service(r) == "") ||
+		(isEntraGraphPath(lowerPath) && isEntraSafe(r)) ||
 		isEventGridPath(r, lowerPath) ||
 		hasHeaderPrefix(r.Header, "X-Ms-Documentdb-") ||
 		hasHeaderPrefix(r.Header, "X-Ms-Cosmos-") ||
@@ -459,6 +460,8 @@ func detectAzureSurface(r *http.Request, mediaType string) string {
 		return "openai"
 	case isAzureWorkflowsPath(path):
 		return "logicapps"
+	case isEntraOIDCOrGraphPath(path) && isEntraSafe(r):
+		return "entra"
 	case hasHeaderPrefix(r.Header, "X-Ms-Blob-") || q.Get("restype") == "container" || q.Get("comp") == "block" || q.Get("comp") == "blocklist":
 		return "blob"
 	case strings.Contains(path, "/messages") && (q.Get("popreceipt") != "" || q.Get("numofmessages") != "" || mediaType == "application/xml" || r.Method == http.MethodPost || r.Method == http.MethodDelete):
@@ -475,6 +478,59 @@ func detectAzureSurface(r *http.Request, mediaType string) string {
 func isAzureWorkflowsPath(lowerPath string) bool {
 	return (strings.HasPrefix(lowerPath, "/workflows/") && strings.Contains(lowerPath, "/triggers/")) ||
 		strings.HasPrefix(lowerPath, "/runtime/webhooks/durabletask")
+}
+
+func isEntraSafe(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if extractSigV4Service(r) != "" {
+		return false
+	}
+	if IsAWSChunkedRequest(r) ||
+		r.Header.Get("x-amz-content-sha256") != "" ||
+		r.Header.Get("x-amz-copy-source") != "" ||
+		r.Header.Get("x-amz-tagging") != "" ||
+		r.Header.Get("x-amz-acl") != "" ||
+		hasHeaderPrefix(r.Header, "X-Amz-Checksum-") ||
+		hasHeaderPrefix(r.Header, "X-Amz-Meta-") ||
+		hasHeaderPrefix(r.Header, "X-Ms-Blob-") {
+		return false
+	}
+	if r.URL != nil {
+		q := r.URL.Query()
+		for _, k := range s3Subresources {
+			if q.Has(k) {
+				return false
+			}
+		}
+		if q.Get("restype") != "" || q.Get("comp") != "" {
+			return false
+		}
+	}
+	return true
+}
+
+func isEntraGraphPath(lowerPath string) bool {
+	return strings.HasPrefix(lowerPath, "/v1.0/") ||
+		lowerPath == "/v1.0" ||
+		strings.HasPrefix(lowerPath, "/beta/") ||
+		lowerPath == "/beta"
+}
+
+func isEntraOIDCOrGraphPath(lowerPath string) bool {
+	if isEntraGraphPath(lowerPath) {
+		return true
+	}
+	return lowerPath == "/.well-known/openid-configuration" ||
+		strings.HasSuffix(lowerPath, "/.well-known/openid-configuration") ||
+		lowerPath == "/.well-known/jwks.json" ||
+		strings.HasSuffix(lowerPath, "/.well-known/jwks.json") ||
+		lowerPath == "/jwks.json" ||
+		strings.HasSuffix(lowerPath, "/discovery/v2.0/keys") ||
+		strings.HasPrefix(lowerPath, "/oauth2/") ||
+		strings.Contains(lowerPath, "/oauth2/v2.0/") ||
+		strings.HasPrefix(lowerPath, "/_blocking/")
 }
 
 func isTableEntityPath(path string) bool {
@@ -718,6 +774,10 @@ func serviceFromTargetPrefix(prefix string) string {
 		return "cloudwatch"
 	case p == "awsstepfunctions" || p == "amazonstatesservice":
 		return "states"
+	case p == "awscognitoidentityproviderservice":
+		return "cognito-idp"
+	case p == "awscognitoidentityservice":
+		return "cognito-identity"
 	default:
 		return p
 	}

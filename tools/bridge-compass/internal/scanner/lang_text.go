@@ -225,6 +225,29 @@ var sdkAndIaCRules = []patternRule{
 	{Pattern: "AWS::StepFunctions::", Target: targetWorkflows},
 	{Pattern: "azurerm_logic_app_", Target: targetWorkflows},
 	{Pattern: "Microsoft.Logic/workflows", Target: targetWorkflows},
+
+	// Tier-2 Identity (AWS Cognito User Pools & Microsoft Entra External ID / B2C)
+	{Pattern: "@aws-sdk/client-cognito-identity-provider", Target: targetIdentity},
+	{Pattern: "CognitoIdentityProviderClient", Target: targetIdentity},
+	{Pattern: "CognitoIdentityProviderAsyncClient", Target: targetIdentity},
+	{Pattern: "software.amazon.awssdk.services.cognitoidentityprovider", Target: targetIdentity},
+	{Pattern: "Amazon.CognitoIdentityProvider", Target: targetIdentity},
+	{Pattern: "AmazonCognitoIdentityProviderClient", Target: targetIdentity},
+	{Pattern: "aws-sdk-go-v2/service/cognitoidentityprovider", Target: targetIdentity},
+	{Pattern: "aws_cognito_user_pool", Target: targetIdentity},
+	{Pattern: "AWS::Cognito::UserPool", Target: targetIdentity},
+	{Pattern: "@azure/msal-node", Target: targetIdentity},
+	{Pattern: "import msal", Target: targetIdentity},
+	{Pattern: "from msal", Target: targetIdentity},
+	{Pattern: "msal.ConfidentialClientApplication", Target: targetIdentity},
+	{Pattern: "ConfidentialClientApplication", Target: targetIdentity},
+	{Pattern: "PublicClientApplication", Target: targetIdentity},
+	{Pattern: "com.microsoft.aad.msal4j", Target: targetIdentity},
+	{Pattern: "Microsoft.Identity.Web", Target: targetIdentity},
+	{Pattern: "AddMicrosoftIdentityWebApi", Target: targetIdentity},
+	{Pattern: "microsoft-authentication-library-for-go", Target: targetIdentity},
+	{Pattern: "azurerm_aadb2c_directory", Target: targetIdentity},
+	{Pattern: "Microsoft.AzureActiveDirectory/b2cDirectories", Target: targetIdentity},
 }
 
 var (
@@ -255,6 +278,8 @@ func botoServiceTarget(svc string) (serviceTarget, bool) {
 		return targetGenAI, true
 	case "stepfunctions", "sfn":
 		return targetWorkflows, true
+	case "cognito-idp":
+		return targetIdentity, true
 	default:
 		return serviceTarget{}, false
 	}

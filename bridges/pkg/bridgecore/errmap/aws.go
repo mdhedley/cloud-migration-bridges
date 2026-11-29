@@ -16,15 +16,17 @@ import (
 type AWSJSONService string
 
 const (
-	AWSJSONDynamoDB       AWSJSONService = "dynamodb"
-	AWSJSONSQS            AWSJSONService = "sqs"
-	AWSJSONEventBridge    AWSJSONService = "events"
-	AWSJSONKinesis        AWSJSONService = "kinesis"
-	AWSJSONSecretsManager AWSJSONService = "secretsmanager"
-	AWSJSONSSM            AWSJSONService = "ssm"
-	AWSJSONKMS            AWSJSONService = "kms"
-	AWSJSONStepFunctions  AWSJSONService = "states"
-	AWSJSONGeneric        AWSJSONService = "generic"
+	AWSJSONDynamoDB        AWSJSONService = "dynamodb"
+	AWSJSONSQS             AWSJSONService = "sqs"
+	AWSJSONEventBridge     AWSJSONService = "events"
+	AWSJSONKinesis         AWSJSONService = "kinesis"
+	AWSJSONSecretsManager  AWSJSONService = "secretsmanager"
+	AWSJSONSSM             AWSJSONService = "ssm"
+	AWSJSONKMS             AWSJSONService = "kms"
+	AWSJSONStepFunctions   AWSJSONService = "states"
+	AWSJSONCognitoIDP      AWSJSONService = "cognito-idp"
+	AWSJSONCognitoIdentity AWSJSONService = "cognito-identity"
+	AWSJSONGeneric         AWSJSONService = "generic"
 )
 
 // AWSJSONOptions controls AWS JSON 1.0/1.1 wire error formatting.
@@ -94,6 +96,10 @@ func FormatAWSJSON(err error, opts AWSJSONOptions) WireResponse {
 		}
 		if typePrefix == "" {
 			typePrefix = "com.amazonaws.swf.service.v2.model#"
+		}
+	case AWSJSONCognitoIDP, AWSJSONCognitoIdentity:
+		if version == "" {
+			version = "1.1"
 		}
 	default:
 		if version == "" {
@@ -381,6 +387,42 @@ func mapAWSJSONServiceError(svc AWSJSONService, kind ErrorKind) awsJSONMapping {
 			return awsJSONMapping{http.StatusBadRequest, "ExpiredTokenException", ""}
 		default:
 			return awsJSONMapping{http.StatusInternalServerError, "InternalServerError", ""}
+		}
+
+	case AWSJSONCognitoIDP:
+		switch kind {
+		case KindNotFound, KindContainerNotFound:
+			return awsJSONMapping{http.StatusBadRequest, "UserNotFoundException", ""}
+		case KindAlreadyExists:
+			return awsJSONMapping{http.StatusBadRequest, "UsernameExistsException", ""}
+		case KindConditionalCheckFailed:
+			return awsJSONMapping{http.StatusBadRequest, "UserNotConfirmedException", ""}
+		case KindInvalidArgument, KindPayloadTooLarge, KindChecksumMismatch, KindInvalidRange:
+			return awsJSONMapping{http.StatusBadRequest, "InvalidParameterException", ""}
+		case KindThrottled:
+			return awsJSONMapping{http.StatusBadRequest, "TooManyRequestsException", ""}
+		case KindPermissionDenied:
+			return awsJSONMapping{http.StatusBadRequest, "AccessDeniedException", ""}
+		case KindUnauthenticated, KindExpiredToken:
+			return awsJSONMapping{http.StatusBadRequest, "NotAuthorizedException", ""}
+		default:
+			return awsJSONMapping{http.StatusInternalServerError, "InternalErrorException", ""}
+		}
+
+	case AWSJSONCognitoIdentity:
+		switch kind {
+		case KindNotFound, KindContainerNotFound:
+			return awsJSONMapping{http.StatusBadRequest, "ResourceNotFoundException", ""}
+		case KindAlreadyExists:
+			return awsJSONMapping{http.StatusBadRequest, "ResourceConflictException", ""}
+		case KindInvalidArgument, KindPayloadTooLarge, KindChecksumMismatch, KindInvalidRange:
+			return awsJSONMapping{http.StatusBadRequest, "InvalidParameterException", ""}
+		case KindThrottled:
+			return awsJSONMapping{http.StatusBadRequest, "TooManyRequestsException", ""}
+		case KindPermissionDenied, KindUnauthenticated, KindExpiredToken:
+			return awsJSONMapping{http.StatusBadRequest, "NotAuthorizedException", ""}
+		default:
+			return awsJSONMapping{http.StatusInternalServerError, "InternalErrorException", ""}
 		}
 
 	default:

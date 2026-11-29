@@ -53,3 +53,67 @@ func TestStepFunctionsAWSJSON10ErrorMapping(t *testing.T) {
 		t.Fatalf("override = status %d body=%v", ov.StatusCode, ovBody)
 	}
 }
+
+func TestCognitoAWSJSON11ErrorMapping(t *testing.T) {
+	cases := []struct {
+		kind       ErrorKind
+		wantStatus int
+		wantType   string
+	}{
+		{KindNotFound, http.StatusBadRequest, "UserNotFoundException"},
+		{KindAlreadyExists, http.StatusBadRequest, "UsernameExistsException"},
+		{KindConditionalCheckFailed, http.StatusBadRequest, "UserNotConfirmedException"},
+		{KindInvalidArgument, http.StatusBadRequest, "InvalidParameterException"},
+		{KindThrottled, http.StatusBadRequest, "TooManyRequestsException"},
+		{KindPermissionDenied, http.StatusBadRequest, "AccessDeniedException"},
+		{KindUnauthenticated, http.StatusBadRequest, "NotAuthorizedException"},
+		{KindExpiredToken, http.StatusBadRequest, "NotAuthorizedException"},
+		{KindInternal, http.StatusInternalServerError, "InternalErrorException"},
+	}
+
+	for _, tc := range cases {
+		wr := FormatAWSJSON(&DomainError{Kind: tc.kind, Message: "err-" + string(tc.kind)}, AWSJSONOptions{
+			Service: AWSJSONCognitoIDP,
+		})
+		if wr.StatusCode != tc.wantStatus {
+			t.Errorf("%s status = %d, want %d", tc.kind, wr.StatusCode, tc.wantStatus)
+		}
+		if ct := wr.Headers.Get("Content-Type"); ct != protocol.ContentTypeAWSJSON11 {
+			t.Errorf("%s Content-Type = %q, want %q", tc.kind, ct, protocol.ContentTypeAWSJSON11)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(wr.Body, &body); err != nil {
+			t.Fatalf("%s unmarshal: %v", tc.kind, err)
+		}
+		if body["__type"] != tc.wantType {
+			t.Errorf("%s __type = %v, want %q", tc.kind, body["__type"], tc.wantType)
+		}
+	}
+
+	// Cognito Identity Pool error mapping.
+	idCases := []struct {
+		kind     ErrorKind
+		wantType string
+	}{
+		{KindNotFound, "ResourceNotFoundException"},
+		{KindAlreadyExists, "ResourceConflictException"},
+		{KindInvalidArgument, "InvalidParameterException"},
+		{KindPermissionDenied, "NotAuthorizedException"},
+		{KindUnauthenticated, "NotAuthorizedException"},
+	}
+	for _, tc := range idCases {
+		wr := FormatAWSJSON(&DomainError{Kind: tc.kind, Message: "err"}, AWSJSONOptions{
+			Service: AWSJSONCognitoIdentity,
+		})
+		if wr.StatusCode != http.StatusBadRequest {
+			t.Errorf("cognito-identity %s status = %d, want 400", tc.kind, wr.StatusCode)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(wr.Body, &body); err != nil {
+			t.Fatalf("cognito-identity %s unmarshal: %v", tc.kind, err)
+		}
+		if body["__type"] != tc.wantType {
+			t.Errorf("cognito-identity %s __type = %v, want %q", tc.kind, body["__type"], tc.wantType)
+		}
+	}
+}

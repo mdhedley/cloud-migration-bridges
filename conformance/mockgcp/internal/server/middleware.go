@@ -82,7 +82,10 @@ func ClassifyService(path string) string {
 		return "secretmanager"
 	case hasCollection(path, "parameters"):
 		return "parametermanager"
-	case strings.HasPrefix(path, "/v1/accounts:") || strings.Contains(path, "/accounts:"):
+	case strings.HasPrefix(path, "/v1/accounts:") ||
+		strings.Contains(path, "/accounts:") ||
+		strings.HasPrefix(path, "/v1/accounts/") ||
+		strings.Contains(path, "/accounts/mfaSignIn:"):
 		return "identitytoolkit"
 	case strings.HasPrefix(path, "/storage/"):
 		return "storage"
