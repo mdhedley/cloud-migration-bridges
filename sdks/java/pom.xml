@@ -25,6 +25,7 @@
         <module>azure-eventhubs</module>
         <module>azure-servicebus-queues</module>
         <module>secrets-config-kms</module>
+        <module>serverless-runtime-shims</module>
     </modules>
 
     <properties>
