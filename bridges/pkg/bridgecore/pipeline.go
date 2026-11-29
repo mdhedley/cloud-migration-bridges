@@ -57,6 +57,7 @@ type PipelineOptions struct {
 	DefaultProtocol      protocol.Protocol
 	DefaultService       string
 	DefaultAzureSurface  string
+	ExtraReadinessPaths  []string
 	Handler              http.Handler
 	ErrorHandler         ErrorHandler
 }
@@ -86,6 +87,7 @@ type Pipeline struct {
 	defaultProtocol     protocol.Protocol
 	defaultService      string
 	defaultAzureSurface string
+	extraReadinessPaths map[string]struct{}
 	handler             http.Handler
 	errHandler          ErrorHandler
 	otelWrapped         http.Handler
@@ -155,6 +157,21 @@ func NewPipeline(ctx context.Context, opts PipelineOptions) (*Pipeline, error) {
 		backend = "gcp"
 	}
 
+	var extraReadiness map[string]struct{}
+	if len(opts.ExtraReadinessPaths) > 0 {
+		extraReadiness = make(map[string]struct{}, len(opts.ExtraReadinessPaths))
+		for _, rp := range opts.ExtraReadinessPaths {
+			trimmed := strings.TrimSpace(rp)
+			if trimmed == "" {
+				continue
+			}
+			if !strings.HasPrefix(trimmed, "/") {
+				trimmed = "/" + trimmed
+			}
+			extraReadiness[trimmed] = struct{}{}
+		}
+	}
+
 	p := &Pipeline{
 		Config:              cfg,
 		Telemetry:           tel,
@@ -169,6 +186,7 @@ func NewPipeline(ctx context.Context, opts PipelineOptions) (*Pipeline, error) {
 		defaultProtocol:     opts.DefaultProtocol,
 		defaultService:      opts.DefaultService,
 		defaultAzureSurface: opts.DefaultAzureSurface,
+		extraReadinessPaths: extraReadiness,
 		handler:             opts.Handler,
 		errHandler:          opts.ErrorHandler,
 	}
@@ -205,6 +223,10 @@ func (p *Pipeline) tryServeBypass(w http.ResponseWriter, r *http.Request) bool {
 		p.Telemetry.Metrics.Handler().ServeHTTP(w, r)
 		return true
 	default:
+		if _, ok := p.extraReadinessPaths[r.URL.Path]; ok {
+			p.Telemetry.Readiness.Handler().ServeHTTP(w, r)
+			return true
+		}
 		return false
 	}
 }

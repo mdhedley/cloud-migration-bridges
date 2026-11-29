@@ -40,6 +40,7 @@ type Options struct {
 	OperationClassifier  bridgecore.OperationClassifier
 	AuditTargetExtractor bridgecore.AuditTargetExtractor
 	SkipAuthFunc         bridgecore.SkipAuthFunc
+	ExtraReadinessPaths  []string
 	BackendReadiness     telemetry.ReadinessCheckFunc
 	Handler              http.Handler
 	ErrorHandler         bridgecore.ErrorHandler
@@ -258,6 +259,7 @@ func NewRuntime(ctx context.Context, cfg bridgecore.Config, opts Options) (*Runt
 		DefaultProtocol:      opts.DefaultProtocol,
 		DefaultService:       opts.DefaultService,
 		DefaultAzureSurface:  opts.DefaultAzureSurface,
+		ExtraReadinessPaths:  opts.ExtraReadinessPaths,
 		Handler:              opts.Handler,
 		ErrorHandler:         opts.ErrorHandler,
 	})

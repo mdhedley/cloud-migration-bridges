@@ -1,0 +1,54 @@
+output "app_env_vars" {
+  description = "Application runtime environment variables (SERVERLESS_SHIM_ENDPOINT, AWS_LAMBDA_RUNTIME_API, or Stage 2 native config)."
+  value       = module.shared.app_env_vars
+}
+
+output "cloud_run_sidecar_container" {
+  description = "Cloud Run v2 multi-container sidecar definition."
+  value       = module.shared.cloud_run_sidecar_container
+}
+
+output "k8s_native_sidecar_spec" {
+  description = "Hardened GKE 1.29+ native sidecar initContainer specification."
+  value       = module.shared.k8s_native_sidecar_spec
+}
+
+output "internal_service_uri" {
+  description = "Deterministic VPC-internal Cloud Run service URI when deployment_topology == cloud_run_internal."
+  value       = module.shared.internal_service_uri
+}
+
+output "stage2_sdk_config" {
+  description = "Stage 2 SDK configuration object for zero-downtime migration."
+  value       = module.shared.stage2_sdk_config
+}
+
+output "gcp_resource_ids" {
+  description = "Merged GCP resource IDs provisioned by this module and _shared."
+  value       = module.shared.gcp_resource_ids
+}
+
+output "cloud_run_service_uri" {
+  description = "Live Cloud Run v2 service URI populated after apply."
+  value       = module.shared.cloud_run_service_uri
+}
+
+output "audit_log_bucket_id" {
+  description = "Provisioned Cloud Logging audit bucket ID."
+  value       = module.shared.audit_log_bucket_id
+}
+
+output "effective_labels" {
+  description = "Merged FinOps and governance labels."
+  value       = module.shared.effective_labels
+}
+
+output "bridge_env_vars" {
+  description = "Resolved bridge runtime environment map."
+  value       = module.shared.bridge_env_vars
+}
+
+output "effective_max_concurrency" {
+  description = "Resolved Cloud Run max_instance_request_concurrency (defaults to 1 for aws-lambda, 80 for azure-functions)."
+  value       = local.effective_max_concurrency
+}

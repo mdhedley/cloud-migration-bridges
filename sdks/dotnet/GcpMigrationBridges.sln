@@ -55,6 +55,10 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GcpMigrationBridges.Azure.E
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GcpMigrationBridges.Azure.EventHubs.Tests", "tests\GcpMigrationBridges.Azure.EventHubs.Tests\GcpMigrationBridges.Azure.EventHubs.Tests.csproj", "{C7488F58-2DDB-4EE3-84BC-0E8A313FC3AA}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GcpMigrationBridges.Serverless", "src\GcpMigrationBridges.Serverless\GcpMigrationBridges.Serverless.csproj", "{CEF19EB9-CD29-4AF3-A0E7-10E21AE88B46}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GcpMigrationBridges.Serverless.Tests", "tests\GcpMigrationBridges.Serverless.Tests\GcpMigrationBridges.Serverless.Tests.csproj", "{5C0510AD-DD38-4DDE-9BB7-0A6D4B451301}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -157,6 +161,14 @@ Global
 		{C7488F58-2DDB-4EE3-84BC-0E8A313FC3AA}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{C7488F58-2DDB-4EE3-84BC-0E8A313FC3AA}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{C7488F58-2DDB-4EE3-84BC-0E8A313FC3AA}.Release|Any CPU.Build.0 = Release|Any CPU
+		{CEF19EB9-CD29-4AF3-A0E7-10E21AE88B46}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{CEF19EB9-CD29-4AF3-A0E7-10E21AE88B46}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{CEF19EB9-CD29-4AF3-A0E7-10E21AE88B46}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{CEF19EB9-CD29-4AF3-A0E7-10E21AE88B46}.Release|Any CPU.Build.0 = Release|Any CPU
+		{5C0510AD-DD38-4DDE-9BB7-0A6D4B451301}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{5C0510AD-DD38-4DDE-9BB7-0A6D4B451301}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{5C0510AD-DD38-4DDE-9BB7-0A6D4B451301}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{5C0510AD-DD38-4DDE-9BB7-0A6D4B451301}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -184,5 +196,7 @@ Global
 		{CD840A04-91E5-4974-A706-66DC4963235F} = {362E0F57-1E11-4A1B-A3E4-01B74088CF5D}
 		{055C135E-6612-402E-81BA-7CB41853C497} = {6E2F8B55-D7F3-46C9-8C14-46455A42DE23}
 		{C7488F58-2DDB-4EE3-84BC-0E8A313FC3AA} = {362E0F57-1E11-4A1B-A3E4-01B74088CF5D}
+		{CEF19EB9-CD29-4AF3-A0E7-10E21AE88B46} = {6E2F8B55-D7F3-46C9-8C14-46455A42DE23}
+		{5C0510AD-DD38-4DDE-9BB7-0A6D4B451301} = {362E0F57-1E11-4A1B-A3E4-01B74088CF5D}
 	EndGlobalSection
 EndGlobal
