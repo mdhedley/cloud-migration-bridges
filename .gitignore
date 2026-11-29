@@ -12,6 +12,10 @@ build/
 *.test
 *.out
 *.coverprofile
+*.prof
+*.pprof
+*.cpuprof
+*.memprof
 coverage.html
 coverage.txt
 go.work.sum
