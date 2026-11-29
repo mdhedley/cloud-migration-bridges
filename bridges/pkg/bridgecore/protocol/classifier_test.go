@@ -569,12 +569,26 @@ func TestDetectAzureSurfaceCosmosAndTable(t *testing.T) {
 		{"table_bridge_entity", http.MethodPost, "http://localhost/bridge/vectable", "application/json", "table"},
 		{"table_query_parens", http.MethodGet, "http://localhost/vectable()", "application/json", "table"},
 		{"table_entity_pk_rk", http.MethodPatch, "http://localhost/vectable(PartitionKey='pk1',RowKey='rk1')", "application/json", "table"},
+		{"eventgrid_topic_api_events", http.MethodPost, "http://localhost/topics/orders-topic/api/events?api-version=2018-01-01", "application/json", "eventgrid"},
+		{"eventgrid_domain_api_events", http.MethodPost, "http://localhost/domains/orders-domain/api/events?api-version=2018-01-01", "application/json", "eventgrid"},
+		{"eventgrid_bare_api_events", http.MethodPost, "http://localhost/api/events?api-version=2018-01-01", "application/json", "eventgrid"},
+		{"eventgrid_ns_publish", http.MethodPost, "http://localhost/topics/orders-ns:publish?api-version=2024-06-01", "application/cloudevents-batch+json", "eventgrid"},
+		{"eventgrid_ns_ack", http.MethodPost, "http://localhost/topics/orders-ns/eventsubscriptions/sub1:acknowledge?api-version=2024-06-01", "application/json", "eventgrid"},
+		{"eventgrid_ns_release", http.MethodPost, "http://localhost/topics/orders-ns/eventsubscriptions/sub1:release?api-version=2024-06-01", "application/json", "eventgrid"},
+		{"eventgrid_ns_reject", http.MethodPost, "http://localhost/topics/orders-ns/eventsubscriptions/sub1:reject?api-version=2024-06-01", "application/json", "eventgrid"},
+		{"eventgrid_ns_renew", http.MethodPost, "http://localhost/topics/orders-ns/eventsubscriptions/sub1:renewLock?api-version=2024-06-01", "application/json", "eventgrid"},
+		{"eventgrid_webhook_post", http.MethodPost, "http://localhost/_shim/webhook", "application/json", "eventgrid"},
+		{"eventgrid_webhook_options", http.MethodOptions, "http://localhost/_shim/webhook", "", "eventgrid"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(tc.method, tc.url, nil)
-			req.Header.Set("x-ms-version", "2020-07-15")
-			req.Header.Set("Content-Type", tc.contentType)
+			if tc.wantSurface != "eventgrid" {
+				req.Header.Set("x-ms-version", "2020-07-15")
+			}
+			if tc.contentType != "" {
+				req.Header.Set("Content-Type", tc.contentType)
+			}
 			got, err := Classify(req)
 			if err != nil {
 				t.Fatalf("Classify() err = %v", err)
@@ -583,5 +597,46 @@ func TestDetectAzureSurfaceCosmosAndTable(t *testing.T) {
 				t.Errorf("Classify() = (%s, %q), want (%s, %q)", got.Protocol, got.AzureSurface, ProtocolAzureREST, tc.wantSurface)
 			}
 		})
+	}
+}
+
+func TestDetectAzureSurfaceBlobExclusionGuardOnEventGridPaths(t *testing.T) {
+	blobBlockReq := httptest.NewRequest(http.MethodPut, "http://localhost/container/api/events?comp=block", nil)
+	blobBlockReq.Header.Set("X-Ms-Blob-Type", "BlockBlob")
+	blobBlockReq.Header.Set("x-ms-version", "2026-10-06")
+	gotBlock, err := Classify(blobBlockReq)
+	if err != nil {
+		t.Fatalf("Classify(blobBlockReq) err = %v", err)
+	}
+	if gotBlock.Protocol != ProtocolAzureREST || gotBlock.AzureSurface != "blob" {
+		t.Fatalf("Classify(blobBlockReq) = (%s, %q), want (azure_rest, blob)", gotBlock.Protocol, gotBlock.AzureSurface)
+	}
+
+	blobRestypeReq := httptest.NewRequest(http.MethodPut, "http://localhost/container/topics/foo:publish?restype=container", nil)
+	blobRestypeReq.Header.Set("x-ms-version", "2026-10-06")
+	gotRestype, err := Classify(blobRestypeReq)
+	if err != nil {
+		t.Fatalf("Classify(blobRestypeReq) err = %v", err)
+	}
+	if gotRestype.Protocol != ProtocolAzureREST || gotRestype.AzureSurface != "blob" {
+		t.Fatalf("Classify(blobRestypeReq) = (%s, %q), want (azure_rest, blob)", gotRestype.Protocol, gotRestype.AzureSurface)
+	}
+
+	whReq := httptest.NewRequest(http.MethodPost, "http://localhost/_shim/webhook", nil)
+	gotWH, err := Classify(whReq)
+	if err != nil {
+		t.Fatalf("Classify(whReq) err = %v", err)
+	}
+	if gotWH.Protocol != ProtocolAzureREST || gotWH.AzureSurface != "eventgrid" {
+		t.Fatalf("Classify(whReq) = (%s, %q), want (azure_rest, eventgrid)", gotWH.Protocol, gotWH.AzureSurface)
+	}
+
+	egReq := httptest.NewRequest(http.MethodPost, "http://localhost/topics/orders-topic/api/events?api-version=2018-01-01", nil)
+	gotEG, err := Classify(egReq)
+	if err != nil {
+		t.Fatalf("Classify(egReq) err = %v", err)
+	}
+	if gotEG.Protocol != ProtocolAzureREST || gotEG.AzureSurface != "eventgrid" {
+		t.Fatalf("Classify(egReq) = (%s, %q), want (azure_rest, eventgrid)", gotEG.Protocol, gotEG.AzureSurface)
 	}
 }

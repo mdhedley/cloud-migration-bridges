@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
@@ -103,5 +104,57 @@ func TestWriteWireErrorSanitizesCBORAndDefaultBranches(t *testing.T) {
 				t.Fatalf("expected non-empty sanitized default message, got %+v", decoded)
 			}
 		})
+	}
+}
+
+func TestPipelineSkipAuthFuncScopedAndFailClosed(t *testing.T) {
+	p, err := NewPipeline(t.Context(), PipelineOptions{
+		Config: Config{
+			BridgeName: "test-eventgrid",
+			AuthMode:   auth.AuthModeFederatedPrincipal,
+			ListenAddr: "127.0.0.1:8086",
+		},
+		SkipAuthFunc: func(r *http.Request, _ protocol.Classification) bool {
+			return (r.Method == http.MethodPost || r.Method == http.MethodOptions) &&
+				r.URL != nil && r.URL.Path == "/_shim/webhook" &&
+				r.Header.Get("Authorization") == ""
+		},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"validationResponse":"ok"}`))
+		}),
+	})
+	if err != nil {
+		t.Fatalf("NewPipeline: %v", err)
+	}
+	defer func() { _ = p.Telemetry.Shutdown(t.Context()) }()
+
+	// 1. Unauthenticated /_shim/webhook passes via SkipAuthFunc.
+	reqWH := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8086/_shim/webhook", strings.NewReader("[]"))
+	reqWH.Header.Set("aeg-event-type", "SubscriptionValidation")
+	rrWH := httptest.NewRecorder()
+	p.ServeHTTP(rrWH, reqWH)
+	if rrWH.Code != http.StatusOK {
+		t.Fatalf("POST /_shim/webhook status = %d, want 200 (body=%s)", rrWH.Code, rrWH.Body.String())
+	}
+
+	// 2. Unauthenticated Event Grid data-plane route MUST fail closed with 401 AzureFlavorJSON (NOT XML).
+	reqEG := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8086/topics/orders-topic/api/events?api-version=2018-01-01", strings.NewReader("[]"))
+	reqEG.Header.Set("Content-Type", "application/json")
+	rrEG := httptest.NewRecorder()
+	p.ServeHTTP(rrEG, reqEG)
+	if rrEG.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth EventGrid status = %d, want 401", rrEG.Code)
+	}
+	var egErr struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rrEG.Body.Bytes(), &egErr); err != nil {
+		t.Fatalf("EventGrid 401 body is not JSON (%v): %s", err, rrEG.Body.String())
+	}
+	if egErr.Error.Code == "" {
+		t.Fatalf("EventGrid 401 JSON missing error.code: %s", rrEG.Body.String())
 	}
 }

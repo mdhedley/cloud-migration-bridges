@@ -369,12 +369,15 @@ func classifyAzureREST(r *http.Request, mediaType string) (Classification, bool)
 	xmsVer := strings.TrimSpace(r.Header.Get("x-ms-version"))
 	apiVer := strings.TrimSpace(q.Get("api-version"))
 	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	lowerPath := strings.ToLower(r.URL.Path)
 
 	isAzure := xmsVer != "" ||
 		apiVer != "" ||
 		r.Header.Get("x-ms-date") != "" ||
 		r.Header.Get("aeg-sas-key") != "" ||
 		r.Header.Get("aeg-sas-token") != "" ||
+		r.Header.Get("aeg-event-type") != "" ||
+		isEventGridPath(r, lowerPath) ||
 		hasHeaderPrefix(r.Header, "X-Ms-Documentdb-") ||
 		hasHeaderPrefix(r.Header, "X-Ms-Cosmos-") ||
 		hasHeaderPrefix(r.Header, "X-Ms-Blob-") ||
@@ -421,8 +424,13 @@ func detectAzureSurface(r *http.Request, mediaType string) string {
 		path == "/addresses" ||
 		(path == "/" && q.Get("comp") == "" && q.Get("restype") == "" && !hasHeaderPrefix(r.Header, "X-Ms-Blob-")):
 		return "cosmos"
-	case r.Header.Get("aeg-sas-key") != "" || r.Header.Get("aeg-sas-token") != "" ||
-		strings.Contains(path, "/topics/") && strings.Contains(path, ":receive"):
+	case r.Header.Get("aeg-sas-key") != "" ||
+		r.Header.Get("aeg-sas-token") != "" ||
+		r.Header.Get("aeg-event-type") != "" ||
+		r.Header.Get("ce-specversion") != "" ||
+		mediaType == "application/cloudevents+json" ||
+		mediaType == "application/cloudevents-batch+json" ||
+		isEventGridPath(r, path):
 		return "eventgrid"
 	case strings.Contains(r.Header.Get("Accept"), "odata=") ||
 		strings.Contains(r.Header.Get("Content-Type"), "odata=") ||
@@ -454,6 +462,30 @@ func isTableEntityPath(path string) bool {
 	return strings.Contains(path, "(") &&
 		strings.HasSuffix(path, ")") &&
 		(strings.Contains(path, "partitionkey=") || strings.Contains(path, "rowkey="))
+}
+
+func isEventGridPath(r *http.Request, path string) bool {
+	if path == "/_shim/webhook" {
+		return true
+	}
+	if r == nil || r.URL == nil {
+		return false
+	}
+	q := r.URL.Query()
+	if hasHeaderPrefix(r.Header, "X-Ms-Blob-") || q.Get("restype") != "" || q.Get("comp") != "" || strings.TrimSpace(r.Header.Get("x-ms-version")) != "" {
+		return false
+	}
+	if path == "/api/events" || strings.HasSuffix(path, "/api/events") {
+		return true
+	}
+	if strings.Contains(path, "/topics/") || strings.Contains(path, "/domains/") {
+		for _, suffix := range []string{":publish", ":receive", ":acknowledge", ":release", ":reject", ":renewlock"} {
+			if strings.HasSuffix(path, suffix) {
+				return true
+			}
+		}
+	}
+	return strings.HasPrefix(path, "/topics/") || strings.HasPrefix(path, "/domains/") || strings.Contains(path, "/eventsubscriptions")
 }
 
 func classifyAWSS3(r *http.Request, mediaType string) (Classification, bool) {
