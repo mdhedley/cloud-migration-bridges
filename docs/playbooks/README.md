@@ -1,0 +1,56 @@
+# Migration Playbooks Index (`docs/playbooks/`)
+
+End-to-end operational guides for migrating AWS and Microsoft Azure workloads to Google Cloud Platform using `gcp-migration-bridges` across **Stage 1 (Drop-In Wire Sidecar)**, **Stage 2 (5-Language Source-Compatible SDKs)**, and **Stage 3 (Native Google Cloud SDKs & Sidecar Retirement)**.
+
+---
+
+## Playbook Catalog
+
+| Playbook | Target Scenario | Key Services & Bridges |
+|---|---|---|
+| [**AWS Migration Playbook**](aws-migration-playbook.md) | AWS (`DynamoDB`, `SQS`/`SNS`, `EventBridge`, `S3`, `Secrets Manager`/`KMS`, `Lambda`) &rarr; GCP (`Cloud Run`, `Firestore`/`Spanner`, `Pub/Sub`, `Eventarc`, `GCS`, `Secret Manager`/`KMS`) | `aws-dynamodb` (`:8081`), `aws-sqs-sns` (`:8083`), `aws-eventbridge` (`:8085`), `aws-s3-advanced` (`:8090`), `secrets-config-kms` (`:8091`), `serverless-runtime-shims` (`:8080` / `:9001`) |
+| [**Azure Migration Playbook**](azure-migration-playbook.md) | Azure (`.NET AKS`, `Cosmos DB`, `Service Bus`, `Blob Storage`, `Event Grid`, `Key Vault`, `Azure Functions`) &rarr; GCP (`GKE Autopilot`/`Cloud Run`, `Firestore`/`Spanner`, `Pub/Sub`, `GCS`, `Eventarc`, `Secret Manager`) | `azure-cosmos-nosql` (`:8082`), `azure-servicebus-queues` (`:8084` / AMQP `:5672`), `azure-eventgrid` (`:8086`), `azure-blob-storage` (`:8089`), `secrets-config-kms` (`:8091`), `serverless-runtime-shims` (`:8080`) |
+| [**Stage 1 &rarr; Stage 3 Evolution Walkthrough**](stage1-to-stage3-evolution.md) | Zero-ETL progressive modernization from `bridge-compass scan` and `init-terraform` to `.native` escape hatches, `BILINGUAL_NATIVE` coexistence, and `resources_only` sidecar retirement | `bridge-compass`, 5-language Stage 2 SDKs (`Python`, `TypeScript`, `Java`, `C#/.NET`, `Go`), `terraform/modules/_shared` |
+
+---
+
+## Canonical Reference Resources
+
+- **Interactive Compatibility Portal**: [Compatibility Portal (`docs/portal/index.html`)](../portal/index.html) (served locally via `python3 -m http.server --directory docs/portal 8000`) — generated 1:1 from all 11 manifests in [`manifests/`](../../manifests/schema.json).
+- **Architecture Guides**:
+  - [Three-Stage Evolution Model & `BILINGUAL_NATIVE` Contract](../architecture/02-three-stage-evolution-model.md)
+  - [Terraform Topologies & `_shared` Contract](../architecture/03-terraform-and-deployment-topologies.md)
+  - [`bridge-compass` Scanner & Conformance](../architecture/05-bridge-compass-and-conformance.md)
+  - [Identity Federation (`FEDERATED_PRINCIPAL`) & 4-Layer Audit](../architecture/06-identity-and-audit-architecture.md)
+  - [Scale & Chaos Benchmarks](../benchmarks/README.md)
+- **Tier-2 Extension Specifications & Manifests**:
+  - GenAI (`genai-bedrock-aoai`, `:8092`): [Spec](../specs/tier-2/01-genai-bedrock-aoai.md) &middot; [Manifest](../../manifests/genai-bedrock-aoai.manifest.json)
+  - Workflows (`workflows-stepfunctions`, `:8093` + `bridge-asl-transpiler`): [Spec](../specs/tier-2/02-workflows-stepfunctions.md) &middot; [Manifest](../../manifests/workflows-stepfunctions.manifest.json)
+  - Identity (`identity-cognito-entra`, `:8094`): [Spec](../specs/tier-2/03-identity-cognito-entra.md) &middot; [Manifest](../../manifests/identity-cognito-entra.manifest.json)
+
+---
+
+## Verification & Cohort Commands (`Makefile`)
+
+Run repository unit, lint, benchmark, and emulator verification from the repository root (`Makefile`):
+
+```bash
+# 1. Regenerate / verify compatibility portal sync with manifests
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/generate_portal.py --check
+
+# 2. Format, static lint, and unit tests across Go bridges, 5-language SDKs, and Terraform
+make fmt-check
+make lint
+make test-unit
+
+# 3. Local mockgcp conformance integration
+make test-integration
+
+# 4. Performance and chaos budget verification
+make bench
+
+# 5. Live-GCP Layer 3 cohort lifecycle (explicit GCP_PROJECT_ID required; never runs in PR CI)
+make cohort-up GCP_PROJECT_ID=my-sandbox-project COHORT=all
+make cohort-verify GCP_PROJECT_ID=my-sandbox-project COHORT=all
+make cohort-destroy GCP_PROJECT_ID=my-sandbox-project COHORT=all
+```

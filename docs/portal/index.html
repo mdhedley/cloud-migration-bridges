@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GCP Migration Bridges — Interactive Compatibility Portal</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="portal-header">
+    <div class="container header-inner">
+      <div class="brand-block">
+        <p class="eyebrow">gcp-migration-bridges &middot; Manifest-Synchronized Explorer</p>
+        <h1>Interactive Compatibility Portal</h1>
+        <p class="subtitle">
+          Explore AWS &amp; Azure to Google Cloud wire-protocol bridges across
+          <span class="badge badge-tier-1">tier-1</span> and
+          <span class="badge badge-tier-2">tier-2</span> manifests,
+          <code>FEDERATED_PRINCIPAL</code> identity modes, 5-language Stage 2 SDKs, and operation parity.
+        </p>
+      </div>
+      <div class="header-badges" id="header-kpis" aria-label="Portal summary KPIs">
+        <div class="kpi-card"><span class="kpi-value" id="kpi-manifests">11</span><span class="kpi-label">Manifests</span></div>
+        <div class="kpi-card"><span class="kpi-value" id="kpi-slugs">15</span><span class="kpi-label">Canonical Slugs</span></div>
+        <div class="kpi-card"><span class="kpi-value" id="kpi-ops">169</span><span class="kpi-label">Operations</span></div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container portal-main">
+    <div id="load-alert" class="alert-banner hidden" role="status"></div>
+
+    <section class="panel" aria-labelledby="filters-heading">
+      <div class="panel-header">
+        <h2 id="filters-heading">Filter &amp; Search Operations</h2>
+        <button id="reset-filters" type="button" class="btn-secondary">Reset Filters</button>
+      </div>
+      <div class="filters-grid">
+        <label class="filter-field filter-search">
+          <span>Search bridge, slug, operation, env var, or GCP target</span>
+          <input id="search-input" type="search" placeholder="e.g. PutItem, FEDERATED_PRINCIPAL, Spanner, 8081, dynamodb" autocomplete="off">
+        </label>
+        <label class="filter-field">
+          <span>Tier</span>
+          <select id="filter-tier">
+            <option value="all">All Tiers (tier-1 + tier-2)</option>
+            <option value="tier-1">tier-1</option>
+            <option value="tier-2">tier-2</option>
+          </select>
+        </label>
+        <label class="filter-field">
+          <span>Source Cloud</span>
+          <select id="filter-cloud">
+            <option value="all">All Clouds</option>
+            <option value="aws">aws</option>
+            <option value="azure">azure</option>
+            <option value="multi-cloud">multi-cloud</option>
+          </select>
+        </label>
+        <label class="filter-field">
+          <span>Compatibility Status</span>
+          <select id="filter-status">
+            <option value="all">All Statuses</option>
+            <option value="supported">supported</option>
+            <option value="discovery_only">discovery_only</option>
+            <option value="dev_only">dev_only</option>
+            <option value="unsupported">unsupported</option>
+          </select>
+        </label>
+        <label class="filter-field">
+          <span>Operation Plane</span>
+          <select id="filter-plane">
+            <option value="all">All Planes</option>
+            <option value="data">data</option>
+            <option value="control_read">control_read</option>
+            <option value="control_write">control_write</option>
+          </select>
+        </label>
+        <label class="filter-field">
+          <span>Auth Mode</span>
+          <select id="filter-auth">
+            <option value="all">All Auth Modes</option>
+            <option value="FEDERATED_PRINCIPAL">FEDERATED_PRINCIPAL</option>
+            <option value="VERIFIED_HMAC_MAPPING">VERIFIED_HMAC_MAPPING</option>
+            <option value="WORKLOAD_PASSTHROUGH">WORKLOAD_PASSTHROUGH</option>
+          </select>
+        </label>
+      </div>
+      <div class="status-legend" aria-label="Compatibility status summary">
+        <span class="badge badge-supported">supported</span>
+        <span class="badge badge-discovery_only">discovery_only</span>
+        <span class="badge badge-dev_only">dev_only</span>
+        <span class="badge badge-unsupported">unsupported</span>
+        <span id="filter-result-summary" class="result-summary">Loading manifest matrix...</span>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="slug-index-heading">
+      <div class="panel-header">
+        <h2 id="slug-index-heading">Canonical 15-Bridge Service &amp; Port Index</h2>
+        <span class="muted-note">Click any bridge slug to inspect its manifest, operations, SDKs, and limitations</span>
+      </div>
+      <div id="canonical-slugs-grid" class="slugs-grid"></div>
+    </section>
+
+    <section class="portal-workspace" aria-label="Manifest Explorer">
+      <aside class="manifest-sidebar panel">
+        <h2>Manifests (11)</h2>
+        <ul id="manifest-list" class="manifest-list"></ul>
+      </aside>
+
+      <section id="bridge-detail" class="bridge-detail panel" aria-live="polite">
+        <p class="muted-note">Select a bridge manifest from the list or canonical slug grid to view full compatibility details.</p>
+      </section>
+    </section>
+  </main>
+
+  <footer class="portal-footer">
+    <div class="container footer-inner">
+      <span>Generated deterministically from <code>manifests/*.manifest.json</code> by <code>scripts/generate_portal.py</code>.</span>
+      <span>Default security posture: <code>AUTH_MODE=FEDERATED_PRINCIPAL</code> &middot; <code>SCHEMA_MODE=BILINGUAL_NATIVE</code> &middot; <code>AUTO_PROVISION_DEV=false</code></span>
+    </div>
+  </footer>
+
+  <script defer src="./app.js"></script>
+</body>
+</html>
