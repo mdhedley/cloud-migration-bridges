@@ -676,12 +676,14 @@ class Runner:
         tier: str = "all",
         bridges: Sequence[str] = (),
         features: Sequence[str] = (),
+        ids: Sequence[str] = (),
     ) -> list[TestCase]:
         tier_norm = str(tier).lower().strip()
         if tier_norm not in self.VALID_TIERS:
             raise ValueError(f"Invalid tier {tier!r}; expected one of {self.VALID_TIERS}")
         bridge_set = {b.lower().strip() for b in bridges if b.strip()}
         feature_set = {f.upper().strip() for f in features if f.strip()}
+        id_set = {i.upper().strip() for i in ids if i.strip()}
 
         selected: list[TestCase] = []
         for tc in self.tests:
@@ -690,6 +692,8 @@ class Runner:
             if bridge_set and tc.bridge.lower() not in bridge_set:
                 continue
             if feature_set and tc.feature.upper() not in feature_set:
+                continue
+            if id_set and tc.id.upper() not in id_set:
                 continue
             selected.append(tc)
 

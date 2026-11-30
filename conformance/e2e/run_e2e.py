@@ -52,6 +52,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Filter by Feature Inventory ID (repeatable, e.g. --feature F01).",
     )
     parser.add_argument(
+        "--id",
+        action="append",
+        default=[],
+        help="Filter by exact TestCase ID (repeatable, e.g. --id E2E-T1-F07-01).",
+    )
+    parser.add_argument(
         "--list",
         action="store_true",
         help="List matching registered tests without executing them.",
@@ -120,6 +126,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             tier=args.tier,
             bridges=args.bridge,
             features=args.feature,
+            ids=args.id,
         )
     except ValueError as exc:
         sys.stderr.write(f"error: {exc}\n")
@@ -128,7 +135,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not selected:
         sys.stderr.write(
             f"error: 0 tests matched filters tier={args.tier!r} "
-            f"bridge={args.bridge!r} feature={args.feature!r}\n"
+            f"bridge={args.bridge!r} feature={args.feature!r} id={args.id!r}\n"
         )
         return 2
 

@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"cloud.google.com/go/firestore/apiv1/firestorepb"
+	"cloud.google.com/go/pubsub/v2/apiv1/pubsubpb"
+	"github.com/google/uuid"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -1126,5 +1128,98 @@ func TestDeleteQueueXMLErrorSetQueueAttributesBoundsAndDDLFaults(t *testing.T) {
 		if r.Code != http.StatusInternalServerError || !strings.Contains(r.Body.String(), "injected pubsub fault") {
 			t.Fatalf("DDL Query %s under injected fault = (%d, %s), want 500 with injected pubsub fault", form.Get("Action"), r.Code, r.Body.String())
 		}
+	}
+}
+
+type fakePubSubServer struct {
+	pubsubpb.UnimplementedPublisherServer
+	pubsubpb.UnimplementedSubscriberServer
+	mu      sync.Mutex
+	pullCnt int
+	lastMsg *pubsubpb.PubsubMessage
+}
+
+func (f *fakePubSubServer) CreateTopic(_ context.Context, t *pubsubpb.Topic) (*pubsubpb.Topic, error) {
+	return t, nil
+}
+
+func (f *fakePubSubServer) CreateSubscription(_ context.Context, s *pubsubpb.Subscription) (*pubsubpb.Subscription, error) {
+	return s, nil
+}
+
+func (f *fakePubSubServer) Publish(_ context.Context, req *pubsubpb.PublishRequest) (*pubsubpb.PublishResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(req.Messages) > 0 {
+		f.lastMsg = req.Messages[0]
+	}
+	return &pubsubpb.PublishResponse{MessageIds: []string{"1"}}, nil
+}
+
+func (f *fakePubSubServer) Pull(_ context.Context, _ *pubsubpb.PullRequest) (*pubsubpb.PullResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pullCnt++
+	return &pubsubpb.PullResponse{}, nil
+}
+
+func TestPubSubDriverUUIDMessageIDAndLongPollWait(t *testing.T) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lis.Close()
+
+	srv := grpc.NewServer()
+	fps := &fakePubSubServer{}
+	pubsubpb.RegisterPublisherServer(srv, fps)
+	pubsubpb.RegisterSubscriberServer(srv, fps)
+	go func() { _ = srv.Serve(lis) }()
+	defer srv.Stop()
+
+	t.Setenv("PUBSUB_EMULATOR_HOST", lis.Addr().String())
+	ctx := context.Background()
+	cfg := Config{
+		GCPProjectID:       "demo-project",
+		AWSAccountID:       "000000000000",
+		AWSRegion:          "us-east-1",
+		SeedE2ETopology:    false,
+		SchemaMode:         "bilingual_native",
+		PubSubEmulatorHost: lis.Addr().String(),
+	}
+	drv, err := NewPubSubDriver(ctx, cfg)
+	if err != nil {
+		t.Fatalf("NewPubSubDriver: %v", err)
+	}
+	defer drv.Close()
+
+	if _, err := drv.CreateQueue(ctx, QueueSeed{Name: "uuid-lp-q"}, nil); err != nil {
+		t.Fatalf("CreateQueue: %v", err)
+	}
+
+	// 1. PublishToQueue MUST return a valid 36-char UUID even when Pub/Sub returns "1"
+	msgID, err := drv.PublishToQueue(ctx, "uuid-lp-q", PublishReq{Body: "hello"})
+	if err != nil {
+		t.Fatalf("PublishToQueue: %v", err)
+	}
+	if _, err := uuid.Parse(msgID); err != nil {
+		t.Fatalf("PublishToQueue returned non-UUID MessageID %q: %v", msgID, err)
+	}
+	fps.mu.Lock()
+	gotAttrID := fps.lastMsg.GetAttributes()["_sqs_id"]
+	fps.mu.Unlock()
+	if gotAttrID != msgID {
+		t.Fatalf("Pub/Sub _sqs_id attr = %q, want %q", gotAttrID, msgID)
+	}
+
+	// 2. PullQueue with wait=500ms MUST wait >= 450ms when emulator returns empty immediately
+	t0 := time.Now()
+	msgs, err := drv.PullQueue(ctx, "uuid-lp-q", 1, 500*time.Millisecond)
+	elapsed := time.Since(t0)
+	if err != nil || len(msgs) != 0 {
+		t.Fatalf("PullQueue empty = (%v, %v)", msgs, err)
+	}
+	if elapsed < 450*time.Millisecond {
+		t.Fatalf("PullQueue returned too early (%v < 450ms) when wait=500ms", elapsed)
 	}
 }

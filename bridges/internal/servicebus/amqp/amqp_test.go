@@ -1652,3 +1652,414 @@ func TestAMQPDescErrorCarriesOriginInfoAndSuppression(t *testing.T) {
 		})
 	}
 }
+
+func TestAMQPContinuousReceiverLinkCreditPump(t *testing.T) {
+	cfg := servicebus.Config{
+		BridgeName:        "azure-servicebus-queues",
+		GCPProjectID:      "test-proj",
+		AuthMode:          auth.AuthModeWorkloadPassthrough,
+		MaxSBMessageBytes: 1 << 20,
+		SeedQueues:        []servicebus.QueueSeed{{Name: "orders"}},
+	}
+	drv, err := servicebus.NewMemoryDriver(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer drv.Close()
+	svc, err := servicebus.NewService(cfg, drv, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.LeaseManager().Shutdown(context.Background())
+	defer svc.Close()
+
+	srv := amqp.NewServer(servicebus.NewAMQPAdapter(svc), 1<<20)
+	defer srv.Close()
+
+	cConn, done := openTestAMQPConn(t, srv)
+	defer done()
+
+	// Attach receiver link and grant credit=1 BEFORE any message is published.
+	attRx, _ := amqp.EncodeFrame(amqp.DescAttach, []any{
+		"rx-pump", amqp.UInt(1), true, amqp.UByte(0), amqp.UByte(1),
+		amqp.Described{Descriptor: amqp.DescSource, Value: []any{"orders"}},
+		amqp.Described{Descriptor: amqp.DescTarget, Value: []any{""}},
+	}, 0, nil, protocol.AMQPFrameTypeAMQP)
+	if _, err := cConn.Write(attRx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := protocol.ReadAMQPFrame(cConn, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	flowRx, _ := amqp.EncodeFrame(amqp.DescFlow, []any{
+		amqp.UInt(0), amqp.UInt(100), amqp.UInt(0), amqp.UInt(100), amqp.UInt(1), amqp.UInt(0), amqp.UInt(1),
+	}, 0, nil, protocol.AMQPFrameTypeAMQP)
+	if _, err := cConn.Write(flowRx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Publish asynchronously after the initial FLOW returned empty.
+	pubErrCh := make(chan error, 1)
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		_, perr := svc.SendMessage(context.Background(), "orders", servicebus.Message{
+			MessageID: "pump-msg-1",
+			Body:      []byte("async-pumped-body"),
+		})
+		pubErrCh <- perr
+	}()
+
+	_ = cConn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	rxFrame, err := protocol.ReadAMQPFrame(cConn, 0)
+	if perr := <-pubErrCh; perr != nil {
+		t.Fatalf("SendMessage failed: %v", perr)
+	}
+	if err != nil {
+		t.Fatalf("expected async TRANSFER via link credit pump, got err=%v", err)
+	}
+	desc, _, payload, err := amqp.DecodePerformative(rxFrame)
+	if err != nil || desc != amqp.DescTransfer {
+		t.Fatalf("expected TRANSFER frame, got desc=0x%x err=%v", desc, err)
+	}
+	secs, err := amqp.DecodeMessageSections(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body, ok := secs[amqp.DescData].([]byte); !ok || string(body) != "async-pumped-body" {
+		t.Fatalf("pumped body = %#v, want async-pumped-body", secs[amqp.DescData])
+	}
+}
+
+func TestAMQPPumpErrorDetachNoDeadlock(t *testing.T) {
+	sasSecret := []byte("super-secret-sas-signing-key-32b")
+	secrets := auth.NewStaticSecretProvider(&auth.HMACKeyRecord{
+		KeyID:                "RootManageSharedAccessKey",
+		Secret:               sasSecret,
+		TargetServiceAccount: "legacy-sb@test-proj.iam.gserviceaccount.com",
+		Cloud:                auth.CloudAzure,
+		PrincipalLabel:       "sas-worker@contoso.com",
+	})
+	defer secrets.Close()
+
+	cfg := servicebus.Config{
+		BridgeName:        "azure-servicebus-queues",
+		GCPProjectID:      "test-proj",
+		AuthMode:          auth.AuthModeVerifiedHMACMapping,
+		MaxSBMessageBytes: 1 << 20,
+		SecretProvider:    secrets,
+		SeedQueues:        []servicebus.QueueSeed{{Name: "orders"}},
+	}
+	drv, err := servicebus.NewMemoryDriver(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer drv.Close()
+	svc, err := servicebus.NewService(cfg, drv, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.LeaseManager().Shutdown(context.Background())
+	defer svc.Close()
+
+	srv := amqp.NewServer(servicebus.NewAMQPAdapter(svc), cfg.MaxSBMessageBytes)
+	cConn, done := openTestAMQPConn(t, srv)
+	_ = cConn.SetDeadline(time.Now().Add(4 * time.Second))
+	attachCBSLinks(t, cConn)
+
+	goodSAS := makeTestSASToken("sb://localhost/orders", "RootManageSharedAccessKey", sasSecret, time.Now().Add(time.Hour))
+	if code := sendCBSPutToken(t, cConn, 0, "servicebus.windows.net:sastoken", "orders", goodSAS); code != 202 {
+		t.Fatalf("expected 202 for valid SAS token, got %d", code)
+	}
+
+	// Attach receiver link and start the background pump with credit > 0 on an empty queue.
+	rxAtt, _ := amqp.EncodeFrame(amqp.DescAttach, []any{
+		"rx-orders", amqp.UInt(2), true, amqp.UByte(0), amqp.UByte(1),
+		amqp.Described{Descriptor: amqp.DescSource, Value: []any{"orders"}},
+		amqp.Described{Descriptor: amqp.DescTarget, Value: []any{""}},
+	}, 0, nil, protocol.AMQPFrameTypeAMQP)
+	if _, err := cConn.Write(rxAtt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := protocol.ReadAMQPFrame(cConn, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	flowRx, _ := amqp.EncodeFrame(amqp.DescFlow, []any{
+		amqp.UInt(0), amqp.UInt(100), amqp.UInt(0), amqp.UInt(100), amqp.UInt(2), amqp.UInt(0), amqp.UInt(1),
+	}, 0, nil, protocol.AMQPFrameTypeAMQP)
+	if _, err := cConn.Write(flowRx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Allow pump goroutine to start and enter its polling loop.
+	time.Sleep(80 * time.Millisecond)
+
+	// Revoke CBS auth via an invalid put-token so deliverForLink errors inside ensureLinkPump.
+	badSAS := makeTestSASToken("sb://localhost/orders", "RootManageSharedAccessKey", []byte("wrong-key"), time.Now().Add(time.Hour))
+	if code := sendCBSPutToken(t, cConn, 1, "servicebus.windows.net:sastoken", "orders", badSAS); code != 401 {
+		t.Fatalf("expected 401 for invalid SAS token, got %d", code)
+	}
+
+	// Pump must emit DETACH(amqp:unauthorized-access) promptly without self-deadlocking.
+	_ = cConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	detFrame, err := protocol.ReadAMQPFrame(cConn, 0)
+	if err != nil {
+		t.Fatalf("expected DETACH frame after pump error, got err=%v", err)
+	}
+	desc, fields, _, err := amqp.DecodePerformative(detFrame)
+	if err != nil || desc != amqp.DescDetach {
+		t.Fatalf("expected DescDetach (0x16), got desc=0x%x err=%v fields=%v", desc, err, fields)
+	}
+	if h, ok := fields[0].(uint32); !ok || h != 2 {
+		t.Fatalf("expected DETACH for handle 2, got %v", fields)
+	}
+	if !strings.Contains(fmt.Sprint(fields), errmap.AMQPConditionUnauthorizedAccess) {
+		t.Fatalf("expected %s in DETACH error, got %v", errmap.AMQPConditionUnauthorizedAccess, fields)
+	}
+
+	// Verify server shutdown completes cleanly with zero leaked/deadlocked pump goroutines.
+	closedCh := make(chan struct{})
+	go func() {
+		done()
+		_ = srv.Close()
+		close(closedCh)
+	}()
+	select {
+	case <-closedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for AMQP server Close() after pump error detach")
+	}
+}
+
+func TestAMQPConcurrentFlowCreditReplenishment(t *testing.T) {
+	t.Run("overlapping_same_window_never_overdelivers", func(t *testing.T) {
+		cfg := servicebus.Config{
+			BridgeName:        "azure-servicebus-queues",
+			GCPProjectID:      "test-proj",
+			AuthMode:          auth.AuthModeWorkloadPassthrough,
+			MaxSBMessageBytes: 1 << 20,
+			SeedQueues:        []servicebus.QueueSeed{{Name: "orders", LockDurationSeconds: 60, MaxDeliveryCount: 10}},
+		}
+		drv, err := servicebus.NewMemoryDriver(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer drv.Close()
+		svc, err := servicebus.NewService(cfg, drv, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer svc.LeaseManager().Shutdown(context.Background())
+		defer svc.Close()
+
+		srv := amqp.NewServer(servicebus.NewAMQPAdapter(svc), cfg.MaxSBMessageBytes)
+		defer srv.Close()
+
+		cConn, done := openTestAMQPConn(t, srv)
+		defer done()
+
+		rxAtt, _ := amqp.EncodeFrame(amqp.DescAttach, []any{
+			"rx-orders", amqp.UInt(1), true, amqp.UByte(0), amqp.UByte(1),
+			amqp.Described{Descriptor: amqp.DescSource, Value: []any{"orders"}},
+			amqp.Described{Descriptor: amqp.DescTarget, Value: []any{""}},
+		}, 0, nil, protocol.AMQPFrameTypeAMQP)
+		if _, err := cConn.Write(rxAtt); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := protocol.ReadAMQPFrame(cConn, 0); err != nil {
+			t.Fatal(err)
+		}
+
+		// Publish 20 messages concurrently while sending overlapping FLOW frames for credit=5.
+		pubDone := make(chan error, 1)
+		go func() {
+			for i := range 20 {
+				if _, perr := svc.SendMessage(context.Background(), "orders", servicebus.Message{
+					MessageID: fmt.Sprintf("msg-%d", i),
+					Body:      []byte(fmt.Sprintf("payload-%d", i)),
+				}); perr != nil {
+					pubDone <- perr
+					return
+				}
+				if i%4 == 0 {
+					time.Sleep(5 * time.Millisecond)
+				}
+			}
+			pubDone <- nil
+		}()
+
+		const grantedCredit = 5
+		flowDone := make(chan error, 1)
+		go func() {
+			for range 6 {
+				flowBytes, _ := amqp.EncodeFrame(amqp.DescFlow, []any{
+					amqp.UInt(0), amqp.UInt(100), amqp.UInt(0), amqp.UInt(100),
+					amqp.UInt(1), amqp.UInt(0), amqp.UInt(grantedCredit),
+				}, 0, nil, protocol.AMQPFrameTypeAMQP)
+				if _, werr := cConn.Write(flowBytes); werr != nil {
+					flowDone <- werr
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			flowDone <- nil
+		}()
+
+		var delivIDs []uint32
+		for {
+			_ = cConn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+			f, rerr := protocol.ReadAMQPFrame(cConn, 0)
+			if rerr != nil {
+				var ne net.Error
+				if errors.As(rerr, &ne) && ne.Timeout() {
+					break
+				}
+				t.Fatalf("read frame: %v", rerr)
+			}
+			desc, fields, _, derr := amqp.DecodePerformative(f)
+			if derr != nil {
+				t.Fatalf("decode frame: %v", derr)
+			}
+			if desc != amqp.DescTransfer {
+				t.Fatalf("unexpected performative 0x%x fields=%v", desc, fields)
+			}
+			id, ok := fields[1].(uint32)
+			if !ok {
+				t.Fatalf("missing delivery-id in TRANSFER: %v", fields)
+			}
+			delivIDs = append(delivIDs, id)
+		}
+		_ = cConn.SetReadDeadline(time.Time{})
+
+		if perr := <-pubDone; perr != nil {
+			t.Fatalf("publisher failed: %v", perr)
+		}
+		if ferr := <-flowDone; ferr != nil {
+			t.Fatalf("flow writer failed: %v", ferr)
+		}
+		if len(delivIDs) != grantedCredit {
+			t.Fatalf("delivered %d messages, want exactly %d (never exceed granted link-credit)", len(delivIDs), grantedCredit)
+		}
+		for i, id := range delivIDs {
+			if id != uint32(i) {
+				t.Fatalf("non-monotonic delivery-id at index %d: got %d, full=%v", i, id, delivIDs)
+			}
+		}
+	})
+
+	t.Run("overlapping_advancing_replenishment_monotonic", func(t *testing.T) {
+		cfg := servicebus.Config{
+			BridgeName:        "azure-servicebus-queues",
+			GCPProjectID:      "test-proj",
+			AuthMode:          auth.AuthModeWorkloadPassthrough,
+			MaxSBMessageBytes: 1 << 20,
+			SeedQueues:        []servicebus.QueueSeed{{Name: "orders", LockDurationSeconds: 60, MaxDeliveryCount: 10}},
+		}
+		drv, err := servicebus.NewMemoryDriver(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer drv.Close()
+		svc, err := servicebus.NewService(cfg, drv, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer svc.LeaseManager().Shutdown(context.Background())
+		defer svc.Close()
+
+		for i := range 20 {
+			if _, perr := svc.SendMessage(context.Background(), "orders", servicebus.Message{
+				MessageID: fmt.Sprintf("rep-%d", i),
+				Body:      []byte(fmt.Sprintf("rep-payload-%d", i)),
+			}); perr != nil {
+				t.Fatal(perr)
+			}
+		}
+
+		srv := amqp.NewServer(servicebus.NewAMQPAdapter(svc), cfg.MaxSBMessageBytes)
+		defer srv.Close()
+
+		cConn, done := openTestAMQPConn(t, srv)
+		defer done()
+
+		rxAtt, _ := amqp.EncodeFrame(amqp.DescAttach, []any{
+			"rx-orders", amqp.UInt(1), true, amqp.UByte(0), amqp.UByte(1),
+			amqp.Described{Descriptor: amqp.DescSource, Value: []any{"orders"}},
+			amqp.Described{Descriptor: amqp.DescTarget, Value: []any{""}},
+		}, 0, nil, protocol.AMQPFrameTypeAMQP)
+		if _, err := cConn.Write(rxAtt); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := protocol.ReadAMQPFrame(cConn, 0); err != nil {
+			t.Fatal(err)
+		}
+
+		flowSteps := []struct {
+			dc     uint32
+			credit uint32
+		}{
+			{0, 3},
+			{1, 3},
+			{2, 4},
+			{4, 4},
+			{4, 4}, // overlapping duplicate window
+			{6, 5}, // final window = 6 + 5 = 11
+		}
+		const wantTotal = 11
+
+		flowDone := make(chan error, 1)
+		go func() {
+			for _, step := range flowSteps {
+				flowBytes, _ := amqp.EncodeFrame(amqp.DescFlow, []any{
+					amqp.UInt(0), amqp.UInt(100), amqp.UInt(0), amqp.UInt(100),
+					amqp.UInt(1), amqp.UInt(step.dc), amqp.UInt(step.credit),
+				}, 0, nil, protocol.AMQPFrameTypeAMQP)
+				if _, werr := cConn.Write(flowBytes); werr != nil {
+					flowDone <- werr
+					return
+				}
+				time.Sleep(2 * time.Millisecond)
+			}
+			flowDone <- nil
+		}()
+
+		var delivIDs []uint32
+		for {
+			_ = cConn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+			f, rerr := protocol.ReadAMQPFrame(cConn, 0)
+			if rerr != nil {
+				var ne net.Error
+				if errors.As(rerr, &ne) && ne.Timeout() {
+					break
+				}
+				t.Fatalf("read frame: %v", rerr)
+			}
+			desc, fields, _, derr := amqp.DecodePerformative(f)
+			if derr != nil {
+				t.Fatalf("decode frame: %v", derr)
+			}
+			if desc != amqp.DescTransfer {
+				t.Fatalf("unexpected performative 0x%x fields=%v", desc, fields)
+			}
+			id, ok := fields[1].(uint32)
+			if !ok {
+				t.Fatalf("missing delivery-id in TRANSFER: %v", fields)
+			}
+			delivIDs = append(delivIDs, id)
+		}
+		_ = cConn.SetReadDeadline(time.Time{})
+
+		if ferr := <-flowDone; ferr != nil {
+			t.Fatalf("flow writer failed: %v", ferr)
+		}
+		if len(delivIDs) != wantTotal {
+			t.Fatalf("delivered %d messages, want %d", len(delivIDs), wantTotal)
+		}
+		for i, id := range delivIDs {
+			if id != uint32(i) {
+				t.Fatalf("non-monotonic delivery-id at index %d: got %d, full=%v", i, id, delivIDs)
+			}
+		}
+	})
+}

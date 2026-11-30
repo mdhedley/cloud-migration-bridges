@@ -46,6 +46,8 @@ type SubTarget struct {
 	Subscription string // non-empty for topic subscriptions
 	IsTopic      bool
 	IsDLQ        bool
+	IsRulesList  bool   // true for <topic>/Subscriptions/<sub>/Rules
+	RuleName     string // non-empty for <topic>/Subscriptions/<sub>/Rules/<ruleName>
 	TopicShort   string // Pub/Sub topic short name
 	SubShort     string // Pub/Sub subscription short name
 	DLQTopic     string // Pub/Sub DLQ topic short name
@@ -85,6 +87,13 @@ func ParseEntityTarget(raw string) SubTarget {
 	if len(parts) >= 3 && strings.EqualFold(parts[1], "subscriptions") {
 		topic := parts[0]
 		sub := parts[2]
+		var isRulesList bool
+		var ruleName string
+		if len(parts) == 4 && strings.EqualFold(parts[3], "rules") {
+			isRulesList = true
+		} else if len(parts) >= 5 && strings.EqualFold(parts[3], "rules") {
+			ruleName = parts[4]
+		}
 		tShort := "sb-" + sanitizePubSubID(topic)
 		sShort := tShort + "-sub-" + sanitizePubSubID(sub)
 		dlqTopic := sShort + "-dlq"
@@ -93,12 +102,20 @@ func ParseEntityTarget(raw string) SubTarget {
 		if isDLQ {
 			activeSub = dlqSub
 		}
+		entity := topic + "/Subscriptions/" + sub
+		if ruleName != "" {
+			entity += "/Rules/" + ruleName
+		} else if isRulesList {
+			entity += "/Rules"
+		}
 		return SubTarget{
-			Entity:       topic + "/Subscriptions/" + sub,
+			Entity:       entity,
 			QueueOrTopic: topic,
 			Subscription: sub,
 			IsTopic:      true,
 			IsDLQ:        isDLQ,
+			IsRulesList:  isRulesList,
+			RuleName:     ruleName,
 			TopicShort:   tShort,
 			SubShort:     activeSub,
 			DLQTopic:     dlqTopic,

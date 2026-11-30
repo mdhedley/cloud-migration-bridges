@@ -282,8 +282,8 @@ func (d *MemoryDriver) ApproximateDepth(_ context.Context, queueName string) (vi
 func (d *MemoryDriver) PublishToQueue(ctx context.Context, queueName string, req PublishReq) (string, error) {
 	msgID := req.PreMessageID
 	if msgID == "" {
-		seq := d.msgSeq.Add(1)
-		msgID = fmt.Sprintf("%s-%d", uuid.NewString(), seq)
+		_ = d.msgSeq.Add(1)
+		msgID = uuid.NewString()
 	}
 
 	d.mu.Lock()

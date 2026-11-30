@@ -390,3 +390,46 @@ func TestMemoryStorePutReturnsCommittedUpdateTimeForOptimisticConcurrency(t *tes
 		t.Fatalf("expected ErrPreconditionFailed with stale d1.UpdateTime, got %v", err)
 	}
 }
+
+func TestFirestoreReservedDunderKeyEscaping(t *testing.T) {
+	in := map[string]any{
+		"PK":                  "acct#1",
+		"__edb_e__":           "order",
+		"__edb_v__":           "1",
+		"_bridge_dunder_user": "literal",
+		"nested": map[string]any{
+			"__meta__": "inner",
+			"ok":       true,
+		},
+	}
+	sanitized := sanitizeFirestoreFields(in)
+	for k := range sanitized {
+		if strings.HasPrefix(k, "__") && strings.HasSuffix(k, "__") {
+			t.Fatalf("sanitized top-level key %q still matches Firestore reserved __.*__ pattern", k)
+		}
+	}
+	nestedSan, ok := sanitized["nested"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected sanitized nested map, got %T", sanitized["nested"])
+	}
+	for k := range nestedSan {
+		if strings.HasPrefix(k, "__") && strings.HasSuffix(k, "__") {
+			t.Fatalf("sanitized nested key %q still matches Firestore reserved __.*__ pattern", k)
+		}
+	}
+
+	roundTrip := unsanitizeFirestoreFields(sanitized)
+	if roundTrip["__edb_e__"] != "order" || roundTrip["__edb_v__"] != "1" {
+		t.Fatalf("dunder fields lost on round-trip: %+v", roundTrip)
+	}
+	if roundTrip["_bridge_dunder_user"] != "literal" {
+		t.Fatalf("escaped-prefix literal lost on round-trip: %+v", roundTrip)
+	}
+	nestedRT := roundTrip["nested"].(map[string]any)
+	if nestedRT["__meta__"] != "inner" || nestedRT["ok"] != true {
+		t.Fatalf("nested dunder field lost on round-trip: %+v", nestedRT)
+	}
+	if sanitizeFirestoreKey("__edb_e__") != "_bridge_dunder___edb_e__" {
+		t.Fatalf("unexpected sanitized key: %q", sanitizeFirestoreKey("__edb_e__"))
+	}
+}
