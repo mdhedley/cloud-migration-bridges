@@ -78,3 +78,13 @@ output "workforce_principal_set" {
   description = "Formatted GCP Workforce Identity principalSet URI derived from workforce_identity_pool_id when set, else null."
   value       = local.workforce_principal_set
 }
+
+output "app_container_depends_on" {
+  description = "Cloud Run v2 app container depends_on list referencing the bridge sidecar container name in sidecar_spec topology, else empty list."
+  value       = local.app_container_depends_on
+}
+
+output "k8s_termination_grace_period_seconds" {
+  description = "Recommended Kubernetes Pod terminationGracePeriodSeconds for GKE 1.29+ native sidecar pods in sidecar_spec topology, else null."
+  value       = var.deployment_topology == "sidecar_spec" ? var.k8s_termination_grace_period_seconds : null
+}

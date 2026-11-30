@@ -1114,3 +1114,49 @@ func TestCosmosPKRangesETagAndIfNoneMatch304(t *testing.T) {
 		t.Fatalf("multi-range 304 status=%d len=%d", rMulti304.Code, rMulti304.Body.Len())
 	}
 }
+
+func TestCosmosPostCreateETagIfMatchPutAdvancesETag(t *testing.T) {
+	p, _, _ := newTestPipeline(t, codec.SchemaModeBilingualNative, OverflowAutoChunk)
+
+	hdrs := map[string]string{
+		"Content-Type":                 "application/json",
+		"x-ms-documentdb-partitionkey": `["PK-ETAG"]`,
+	}
+	rCreate := doReq(p, http.MethodPost, "/dbs/shop/colls/orders/docs", hdrs,
+		[]byte(`{"id":"etag-doc-1","pk":"PK-ETAG","done":false}`))
+	if rCreate.Code != http.StatusCreated {
+		t.Fatalf("POST create status=%d body=%s", rCreate.Code, rCreate.Body.String())
+	}
+	etag1 := rCreate.Header().Get("ETag")
+	if etag1 == "" {
+		t.Fatalf("expected non-empty ETag response header on POST create")
+	}
+
+	rPut := doReq(p, http.MethodPut, "/dbs/shop/colls/orders/docs/etag-doc-1", map[string]string{
+		"Content-Type":                 "application/json",
+		"x-ms-documentdb-partitionkey": `["PK-ETAG"]`,
+		"If-Match":                     etag1,
+	}, []byte(`{"id":"etag-doc-1","pk":"PK-ETAG","done":true}`))
+	if rPut.Code != http.StatusOK {
+		t.Fatalf("PUT with If-Match=%q expected 200, got %d body=%s", etag1, rPut.Code, rPut.Body.String())
+	}
+	etag2 := rPut.Header().Get("ETag")
+	if etag2 == "" || etag2 == etag1 {
+		t.Fatalf("expected ETag to advance after PUT: etag1=%q etag2=%q", etag1, etag2)
+	}
+	t1, err1 := ParseCosmosETag(etag1)
+	t2, err2 := ParseCosmosETag(etag2)
+	if err1 != nil || err2 != nil || !t2.After(t1) {
+		t.Fatalf("expected parsed ETag timestamp to advance: t1=(%v,%v) t2=(%v,%v)", t1, err1, t2, err2)
+	}
+
+	// Reusing stale etag1 must fail with 412.
+	rStale := doReq(p, http.MethodPut, "/dbs/shop/colls/orders/docs/etag-doc-1", map[string]string{
+		"Content-Type":                 "application/json",
+		"x-ms-documentdb-partitionkey": `["PK-ETAG"]`,
+		"If-Match":                     etag1,
+	}, []byte(`{"id":"etag-doc-1","pk":"PK-ETAG","done":false}`))
+	if rStale.Code != http.StatusPreconditionFailed {
+		t.Fatalf("PUT with stale If-Match=%q expected 412, got %d body=%s", etag1, rStale.Code, rStale.Body.String())
+	}
+}

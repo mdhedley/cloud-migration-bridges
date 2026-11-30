@@ -31,3 +31,17 @@ output "gcp_resource_ids" {
   description = "Merged backing GCP database, Cloud Run, and audit bucket/sink resource IDs."
   value       = module.shared.gcp_resource_ids
 }
+
+# =============================================================================
+# Supplementary Lifecycle Helper Outputs (Delegated to ../_shared)
+# =============================================================================
+
+output "app_container_depends_on" {
+  description = "Cloud Run v2 app container depends_on list referencing the bridge sidecar container name in sidecar_spec topology, else empty list."
+  value       = module.shared.app_container_depends_on
+}
+
+output "k8s_termination_grace_period_seconds" {
+  description = "Recommended Kubernetes Pod terminationGracePeriodSeconds for GKE 1.29+ native sidecar pods in sidecar_spec topology, else null."
+  value       = module.shared.k8s_termination_grace_period_seconds
+}

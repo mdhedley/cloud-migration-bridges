@@ -249,3 +249,10 @@ variable "audit_read_sample_rate" {
   default     = 0
   nullable    = false
 }
+
+variable "ubla_enabled" {
+  description = "When true (default), enforces GCS Uniform Bucket-Level Access (S3_UBLA_ENABLED=true) and strict non-uniform ACL rejection."
+  type        = bool
+  default     = true
+  nullable    = false
+}

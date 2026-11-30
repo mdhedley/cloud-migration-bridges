@@ -1110,6 +1110,7 @@ func mapBackendError(err error) error {
 	if !ok {
 		return &errmap.DomainError{
 			Kind:       errmap.KindUnavailable,
+			Origin:     errmap.OriginGCPBackend,
 			HTTPStatus: http.StatusServiceUnavailable,
 			Code:       "ServiceUnavailable",
 			Message:    errmap.SanitizeWireMessage(err.Error()),
@@ -1120,6 +1121,7 @@ func mapBackendError(err error) error {
 	case codes.NotFound:
 		return &errmap.DomainError{
 			Kind:       errmap.KindNotFound,
+			Origin:     errmap.OriginGCPBackend,
 			HTTPStatus: http.StatusNotFound,
 			Code:       "ResourceNotFound",
 			Message:    errmap.SanitizeWireMessage(st.Message()),
@@ -1128,6 +1130,7 @@ func mapBackendError(err error) error {
 	case codes.PermissionDenied:
 		return &errmap.DomainError{
 			Kind:       errmap.KindPermissionDenied,
+			Origin:     errmap.OriginGCPIAM,
 			HTTPStatus: http.StatusForbidden,
 			Code:       "Forbidden",
 			Message:    errmap.SanitizeWireMessage(st.Message()),
@@ -1136,6 +1139,7 @@ func mapBackendError(err error) error {
 	case codes.Unauthenticated:
 		return &errmap.DomainError{
 			Kind:       errmap.KindUnauthenticated,
+			Origin:     errmap.OriginGCPIAM,
 			HTTPStatus: http.StatusUnauthorized,
 			Code:       "Unauthorized",
 			Message:    errmap.SanitizeWireMessage(st.Message()),
@@ -1144,6 +1148,7 @@ func mapBackendError(err error) error {
 	case codes.ResourceExhausted:
 		return &errmap.DomainError{
 			Kind:       errmap.KindThrottled,
+			Origin:     errmap.OriginGCPQuota,
 			HTTPStatus: http.StatusTooManyRequests,
 			Code:       "TooManyRequests",
 			RetryAfter: time.Second,
@@ -1155,6 +1160,7 @@ func mapBackendError(err error) error {
 	default:
 		return &errmap.DomainError{
 			Kind:       errmap.KindUnavailable,
+			Origin:     errmap.OriginGCPBackend,
 			HTTPStatus: http.StatusServiceUnavailable,
 			Code:       "ServiceUnavailable",
 			Message:    errmap.SanitizeWireMessage(st.Message()),

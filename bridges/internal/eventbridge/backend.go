@@ -1062,6 +1062,7 @@ func mapBackendGRPCError(err error) error {
 	if !ok {
 		return &errmap.DomainError{
 			Kind:       errmap.KindInternal,
+			Origin:     errmap.OriginGCPBackend,
 			HTTPStatus: http.StatusInternalServerError,
 			Code:       "InternalException",
 			Message:    "internal backend error",
@@ -1071,6 +1072,7 @@ func mapBackendGRPCError(err error) error {
 	case codes.ResourceExhausted:
 		return &errmap.DomainError{
 			Kind:       errmap.KindThrottled,
+			Origin:     errmap.OriginGCPQuota,
 			HTTPStatus: http.StatusBadRequest,
 			Code:       "ThrottlingException",
 			Message:    errmap.SanitizeWireMessage(st.Message()),
@@ -1082,6 +1084,7 @@ func mapBackendGRPCError(err error) error {
 	case codes.PermissionDenied:
 		return &errmap.DomainError{
 			Kind:       errmap.KindPermissionDenied,
+			Origin:     errmap.OriginGCPIAM,
 			HTTPStatus: http.StatusBadRequest,
 			Code:       "AccessDeniedException",
 			Message:    errmap.SanitizeWireMessage(st.Message()),
@@ -1089,6 +1092,7 @@ func mapBackendGRPCError(err error) error {
 	case codes.Unavailable, codes.DeadlineExceeded:
 		return &errmap.DomainError{
 			Kind:       errmap.KindUnavailable,
+			Origin:     errmap.OriginGCPBackend,
 			HTTPStatus: http.StatusInternalServerError,
 			Code:       "InternalException",
 			Message:    "downstream service unavailable",
@@ -1096,6 +1100,7 @@ func mapBackendGRPCError(err error) error {
 	default:
 		return &errmap.DomainError{
 			Kind:       errmap.KindInternal,
+			Origin:     errmap.OriginGCPBackend,
 			HTTPStatus: http.StatusInternalServerError,
 			Code:       "InternalException",
 			Message:    "internal backend error",

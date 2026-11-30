@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
@@ -144,6 +145,6 @@ func WriteAOAIContentFilterBlocked(w http.ResponseWriter) {
 		},
 	}
 	writeJSONResponse(w, http.StatusBadRequest, payload, map[string]string{
-		"X-Bridge-Error-Origin": "gcp-modelarmor",
+		errmap.HeaderBridgeErrorOrigin: string(errmap.OriginGCPBackend),
 	})
 }

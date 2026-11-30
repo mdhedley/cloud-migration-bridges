@@ -42,6 +42,11 @@ run "sidecar_spec_object_lock_mpu_lifecycle_and_sts" {
     condition     = length(google_storage_bucket.s3_bucket["worm-ledger"].lifecycle_rule) == 1 && one(one(google_storage_bucket.s3_bucket["worm-ledger"].lifecycle_rule).condition).age == 5
     error_message = "Expected _bridge_staging/ MPU lifecycle rule with 5-day expiry."
   }
+
+  assert {
+    condition     = output.bridge_env_vars["S3_UBLA_ENABLED"] == "true" && google_storage_bucket.s3_bucket["worm-ledger"].uniform_bucket_level_access == true && output.app_container_depends_on == tolist(["bridge-aws-s3-advanced"]) && output.k8s_termination_grace_period_seconds == 30
+    error_message = "Expected default S3_UBLA_ENABLED=true, uniform_bucket_level_access=true, and F36 sidecar lifecycle outputs."
+  }
 }
 
 run "reject_cloud_run_internal_with_workload_passthrough" {
@@ -87,5 +92,25 @@ run "cloud_run_internal_with_resource_level_iam" {
   assert {
     condition     = google_storage_bucket_iam_member.workload_object_user["artifacts"].role == "roles/storage.objectUser" && google_storage_bucket_iam_member.workload_bucket_reader["artifacts"].role == "roles/storage.legacyBucketReader"
     error_message = "Expected resource-level roles/storage.objectUser and roles/storage.legacyBucketReader."
+  }
+}
+
+run "ubla_disabled_override" {
+  command = plan
+
+  variables {
+    project_id   = "demo-migration-proj"
+    region       = "us-central1"
+    ubla_enabled = false
+    buckets = [
+      {
+        name = "legacy-acl"
+      }
+    ]
+  }
+
+  assert {
+    condition     = output.bridge_env_vars["S3_UBLA_ENABLED"] == "false" && google_storage_bucket.s3_bucket["legacy-acl"].uniform_bucket_level_access == false
+    error_message = "Expected S3_UBLA_ENABLED=false and uniform_bucket_level_access=false when ubla_enabled is false."
   }
 }

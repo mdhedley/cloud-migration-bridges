@@ -82,6 +82,31 @@ run "sidecar_spec_default_aws_dynamodb" {
     condition     = !contains(keys(output.app_env_vars), "AWS_ACCESS_KEY_ID")
     error_message = "FEDERATED_PRINCIPAL must never emit synthetic AWS_ACCESS_KEY_ID placeholders."
   }
+
+  assert {
+    condition     = output.app_container_depends_on == tolist(["bridge-aws-dynamodb"])
+    error_message = "sidecar_spec must export app_container_depends_on containing the sidecar container name."
+  }
+
+  assert {
+    condition     = output.cloud_run_sidecar_container.startup_probe.period_seconds == 1 && output.cloud_run_sidecar_container.startup_probe.initial_delay_seconds == 0 && output.cloud_run_sidecar_container.startup_probe.failure_threshold == 30
+    error_message = "Cloud Run sidecar startup_probe must poll every 1s with initial_delay_seconds=0 and failure_threshold=30."
+  }
+
+  assert {
+    condition     = output.k8s_native_sidecar_spec.startupProbe.periodSeconds == 1 && output.k8s_native_sidecar_spec.startupProbe.initialDelaySeconds == 0 && output.k8s_native_sidecar_spec.startupProbe.failureThreshold == 30
+    error_message = "GKE native sidecar startupProbe must poll every 1s with initialDelaySeconds=0 and failureThreshold=30."
+  }
+
+  assert {
+    condition     = output.k8s_termination_grace_period_seconds == 30
+    error_message = "sidecar_spec must default k8s_termination_grace_period_seconds to 30."
+  }
+
+  assert {
+    condition     = output.bridge_env_vars["BRIDGE_SHUTDOWN_DRAIN_DELAY"] == "5s" && output.bridge_env_vars["BRIDGE_SHUTDOWN_TIMEOUT"] == "25s"
+    error_message = "sidecar_spec must default BRIDGE_SHUTDOWN_DRAIN_DELAY to 5s and BRIDGE_SHUTDOWN_TIMEOUT to 25s."
+  }
 }
 
 run "sidecar_spec_streaming_bridge_cpu_idle_false" {
@@ -196,6 +221,21 @@ run "cloud_run_internal_with_vpc_plan" {
     condition     = output.app_env_vars["AWS_ENDPOINT_URL_DYNAMODB"] == output.internal_service_uri
     error_message = "app_env_vars must point to internal_service_uri in cloud_run_internal topology."
   }
+
+  assert {
+    condition     = length(output.app_container_depends_on) == 0 && output.k8s_termination_grace_period_seconds == null
+    error_message = "cloud_run_internal must return empty app_container_depends_on and null k8s_termination_grace_period_seconds."
+  }
+
+  assert {
+    condition     = output.bridge_env_vars["BRIDGE_SHUTDOWN_DRAIN_DELAY"] == "3s" && output.bridge_env_vars["BRIDGE_SHUTDOWN_TIMEOUT"] == "25s"
+    error_message = "cloud_run_internal must default BRIDGE_SHUTDOWN_DRAIN_DELAY to 3s and BRIDGE_SHUTDOWN_TIMEOUT to 25s."
+  }
+
+  assert {
+    condition     = google_cloud_run_v2_service.internal[0].template[0].containers[0].startup_probe[0].period_seconds == 1 && google_cloud_run_v2_service.internal[0].template[0].containers[0].startup_probe[0].failure_threshold == 30
+    error_message = "cloud_run_internal startup_probe must poll every 1s with failure_threshold=30."
+  }
 }
 
 run "cloud_run_internal_with_vpc_apply" {
@@ -297,56 +337,64 @@ run "resources_only_stage2_migration" {
     condition     = output.app_env_vars["GCP_PROJECT_ID"] == "test-proj-01" && output.app_env_vars["SCHEMA_MODE"] == "BILINGUAL_NATIVE" && !contains(keys(output.app_env_vars), "AWS_ENDPOINT_URL_DYNAMODB")
     error_message = "resources_only app_env_vars must emit native GCP env vars and omit Stage 1 proxy overrides."
   }
+
+  assert {
+    condition     = length(output.app_container_depends_on) == 0 && output.k8s_termination_grace_period_seconds == null && output.bridge_env_vars["BRIDGE_SHUTDOWN_DRAIN_DELAY"] == "0s"
+    error_message = "resources_only must return empty app_container_depends_on, null k8s_termination_grace_period_seconds, and 0s drain delay."
+  }
 }
 
 run "null_fallback_for_non_nullable_defaulted_variables" {
   command = plan
 
   variables {
-    name_prefix                         = null
-    deployment_topology                 = null
-    auth_mode                           = null
-    audit_profile                       = null
-    immutable_audit_retention_days      = null
-    backend_profile                     = null
-    schema_mode                         = null
-    auto_provision_dev                  = null
-    bridge_image_tag                    = null
-    labels                              = null
-    bridge_slug                         = null
-    source_cloud                        = null
-    bridge_image_registry               = null
-    extra_env_vars                      = null
-    app_env_var_keys                    = null
-    app_endpoint_env_vars               = null
-    extra_app_env_vars                  = null
-    gcp_resource_ids                    = null
-    stage2_extra_config                 = null
-    enable_pubsub_seek_role             = null
-    pubsub_seek_subscription_ids        = null
-    allow_destructive_dev               = null
-    audit_log_raw_keys                  = null
-    audit_read_sample_rate              = null
-    audit_log_bucket_location           = null
-    enable_immutable_audit_sink         = null
-    audit_config_services               = null
-    enable_kms_sts_iam                  = null
-    enable_audit_log_writer_iam         = null
-    enable_pubsub_seek_subscription_iam = null
-    oidc_audiences                      = null
-    direct_path_enabled                 = null
-    vpc_egress                          = null
-    deletion_protection                 = null
-    enable_http2                        = null
-    cloud_run_max_concurrency           = null
-    min_instance_count                  = null
-    max_instance_count                  = null
-    sidecar_cpu_limit                   = null
-    sidecar_memory_limit                = null
-    sidecar_startup_cpu_boost           = null
-    k8s_cpu_request                     = null
-    k8s_memory_request                  = null
-    k8s_image_pull_policy               = null
+    name_prefix                          = null
+    deployment_topology                  = null
+    auth_mode                            = null
+    audit_profile                        = null
+    immutable_audit_retention_days       = null
+    backend_profile                      = null
+    schema_mode                          = null
+    auto_provision_dev                   = null
+    bridge_image_tag                     = null
+    labels                               = null
+    bridge_slug                          = null
+    source_cloud                         = null
+    bridge_image_registry                = null
+    extra_env_vars                       = null
+    app_env_var_keys                     = null
+    app_endpoint_env_vars                = null
+    extra_app_env_vars                   = null
+    gcp_resource_ids                     = null
+    stage2_extra_config                  = null
+    enable_pubsub_seek_role              = null
+    pubsub_seek_subscription_ids         = null
+    allow_destructive_dev                = null
+    audit_log_raw_keys                   = null
+    audit_read_sample_rate               = null
+    audit_log_bucket_location            = null
+    enable_immutable_audit_sink          = null
+    audit_config_services                = null
+    enable_kms_sts_iam                   = null
+    enable_audit_log_writer_iam          = null
+    enable_pubsub_seek_subscription_iam  = null
+    oidc_audiences                       = null
+    direct_path_enabled                  = null
+    vpc_egress                           = null
+    deletion_protection                  = null
+    enable_http2                         = null
+    cloud_run_max_concurrency            = null
+    min_instance_count                   = null
+    max_instance_count                   = null
+    sidecar_cpu_limit                    = null
+    sidecar_memory_limit                 = null
+    sidecar_startup_cpu_boost            = null
+    k8s_cpu_request                      = null
+    k8s_memory_request                   = null
+    k8s_image_pull_policy                = null
+    shutdown_timeout                     = null
+    startup_probe_period_seconds         = null
+    k8s_termination_grace_period_seconds = null
   }
 
   assert {
@@ -357,6 +405,11 @@ run "null_fallback_for_non_nullable_defaulted_variables" {
   assert {
     condition     = output.bridge_env_vars["AUTH_MODE"] == "FEDERATED_PRINCIPAL" && output.bridge_env_vars["AUDIT_PROFILE"] == "mutations_and_denials" && output.bridge_env_vars["AUDIT_READ_SAMPLE_RATE"] == "0" && output.bridge_env_vars["AUTO_PROVISION_DEV"] == "false" && output.bridge_env_vars["ALLOW_DESTRUCTIVE_DEV"] == "false"
     error_message = "Null-defaulted security and audit variables must resolve to their safe production defaults."
+  }
+
+  assert {
+    condition     = output.bridge_env_vars["BRIDGE_SHUTDOWN_DRAIN_DELAY"] == "5s" && output.bridge_env_vars["BRIDGE_SHUTDOWN_TIMEOUT"] == "25s" && output.k8s_termination_grace_period_seconds == 30 && output.cloud_run_sidecar_container.startup_probe.period_seconds == 1 && output.k8s_native_sidecar_spec.startupProbe.periodSeconds == 1
+    error_message = "Null-defaulted F36 drain and startup probe variables must resolve cleanly to defaults."
   }
 
   assert {
@@ -384,5 +437,28 @@ run "cloud_run_service_name_respects_49_char_limit_without_trailing_hyphen" {
   assert {
     condition     = google_cloud_run_v2_service.internal[0].template[0].containers[0].image == "ghcr.io/mdhedley/gcp-migration-bridges/serverless-runtime-shims:v1.2.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     error_message = "Pinned tag@sha256:<64-hex> combo must format cleanly as repo:tag@sha256:..."
+  }
+}
+
+run "sidecar_spec_custom_shutdown_and_probe_overrides" {
+  command = plan
+
+  variables {
+    deployment_topology                  = "sidecar_spec"
+    bridge_slug                          = "aws-sqs-sns"
+    shutdown_drain_delay                 = "8s"
+    shutdown_timeout                     = "40s"
+    startup_probe_period_seconds         = 2
+    k8s_termination_grace_period_seconds = 45
+  }
+
+  assert {
+    condition     = output.bridge_env_vars["BRIDGE_SHUTDOWN_DRAIN_DELAY"] == "8s" && output.bridge_env_vars["BRIDGE_SHUTDOWN_TIMEOUT"] == "40s"
+    error_message = "Custom shutdown_drain_delay and shutdown_timeout overrides must propagate to bridge_env_vars."
+  }
+
+  assert {
+    condition     = output.cloud_run_sidecar_container.startup_probe.period_seconds == 2 && output.k8s_native_sidecar_spec.startupProbe.periodSeconds == 2 && output.k8s_termination_grace_period_seconds == 45
+    error_message = "Custom startup_probe_period_seconds and k8s_termination_grace_period_seconds overrides must propagate to specs and outputs."
   }
 }

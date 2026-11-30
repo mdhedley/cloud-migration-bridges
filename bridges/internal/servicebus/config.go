@@ -72,6 +72,7 @@ type Config struct {
 	AMQPTCPAddr                 string
 	AuthMode                    auth.AuthMode
 	AllowNonLoopbackPassthrough bool
+	SuppressDiagnosticHeaders   bool
 	GCPProjectID                string
 	GCPRegion                   string
 	StorageAccountName          string
@@ -288,6 +289,7 @@ func ConfigFromEnv(cfg bridgecore.Config, rt *bridgeboot.Runtime) (Config, error
 		AMQPTCPAddr:                 amqpAddr,
 		AuthMode:                    cfg.AuthMode,
 		AllowNonLoopbackPassthrough: cfg.AllowNonLoopbackPassthrough,
+		SuppressDiagnosticHeaders:   cfg.SuppressDiagnosticHeaders,
 		GCPProjectID:                projectID,
 		GCPRegion:                   region,
 		StorageAccountName:          acct,

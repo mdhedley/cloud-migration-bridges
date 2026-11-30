@@ -399,3 +399,98 @@ func TestSanitizeWireErrorMessages(t *testing.T) {
 		t.Errorf("expected sanitized description in wire error, got: %s", txt)
 	}
 }
+
+func TestErrorOriginMappingAndWireHeaders(t *testing.T) {
+	grpcOriginCases := []struct {
+		code       codes.Code
+		wantOrigin ErrorOrigin
+	}{
+		{codes.PermissionDenied, OriginGCPIAM},
+		{codes.Unauthenticated, OriginGCPIAM},
+		{codes.ResourceExhausted, OriginGCPQuota},
+		{codes.Aborted, OriginGCPQuota},
+		{codes.NotFound, OriginGCPBackend},
+		{codes.AlreadyExists, OriginGCPBackend},
+		{codes.FailedPrecondition, OriginGCPBackend},
+		{codes.Unavailable, OriginGCPBackend},
+		{codes.DeadlineExceeded, OriginGCPBackend},
+		{codes.Internal, OriginGCPBackend},
+		{codes.Unknown, OriginGCPBackend},
+		{codes.DataLoss, OriginGCPBackend},
+		{codes.Canceled, OriginGCPBackend},
+		{codes.Unimplemented, OriginBridgeUnsupported},
+		{codes.InvalidArgument, OriginBridgeValidation},
+		{codes.OutOfRange, OriginBridgeValidation},
+	}
+	for _, tc := range grpcOriginCases {
+		de := FromGRPCStatus(status.New(tc.code, "err"))
+		if de.Origin != tc.wantOrigin {
+			t.Errorf("FromGRPCStatus(%s).Origin = %q, want %q", tc.code, de.Origin, tc.wantOrigin)
+		}
+		wr := FormatAWSJSON(de, AWSJSONOptions{Service: AWSJSONDynamoDB})
+		if got := wr.Headers.Get(HeaderBridgeErrorOrigin); got != string(tc.wantOrigin) {
+			t.Errorf("FormatAWSJSON(%s) %s = %q, want %q", tc.code, HeaderBridgeErrorOrigin, got, tc.wantOrigin)
+		}
+	}
+
+	// cpguard error -> bridge-cpguard
+	g := cpguard.New(cpguard.Config{})
+	_, cpErr := g.Evaluate(context.Background(), cpguard.EvalRequest{
+		Operation: "DeleteTable",
+		Class:     cpguard.ClassControlDestructive,
+		Resource:  "Orders",
+	})
+	cpWR := FormatAWSJSON(cpErr, AWSJSONOptions{Service: AWSJSONDynamoDB})
+	if got := cpWR.Headers.Get(HeaderBridgeErrorOrigin); got != string(OriginBridgeCPGuard) {
+		t.Errorf("cpguard %s = %q, want %q", HeaderBridgeErrorOrigin, got, OriginBridgeCPGuard)
+	}
+
+	// Explicit DomainError.Origin overrides Kind-derived origin across all wire formatters.
+	strictErr := &DomainError{
+		Kind:       KindInvalidArgument,
+		Origin:     OriginBridgeSemanticStrict,
+		HTTPStatus: http.StatusBadRequest,
+		Code:       "ValidationException",
+		Message:    "strict guard rejected",
+	}
+	if got := FormatAWSJSON(strictErr, AWSJSONOptions{Service: AWSJSONDynamoDB}).Headers.Get(HeaderBridgeErrorOrigin); got != string(OriginBridgeSemanticStrict) {
+		t.Errorf("FormatAWSJSON origin = %q", got)
+	}
+	if got := FormatAWSQueryXML(strictErr, AWSQueryXMLOptions{}).Headers.Get(HeaderBridgeErrorOrigin); got != string(OriginBridgeSemanticStrict) {
+		t.Errorf("FormatAWSQueryXML origin = %q", got)
+	}
+	if got := FormatAWSS3XML(strictErr).Headers.Get(HeaderBridgeErrorOrigin); got != string(OriginBridgeSemanticStrict) {
+		t.Errorf("FormatAWSS3XML origin = %q", got)
+	}
+	for _, flavor := range []AzureFlavor{AzureFlavorCosmos, AzureFlavorTable, AzureFlavorStorageXML, AzureFlavorJSON} {
+		if got := FormatAzureREST(strictErr, AzureRESTOptions{Flavor: flavor}).Headers.Get(HeaderBridgeErrorOrigin); got != string(OriginBridgeSemanticStrict) {
+			t.Errorf("FormatAzureREST(%s) origin = %q", flavor, got)
+		}
+	}
+
+	// ToAMQPError populates Origin and Info["x-bridge-error-origin"].
+	ae := ToAMQPError(status.Error(codes.ResourceExhausted, "quota exceeded"))
+	if ae.Origin != OriginGCPQuota {
+		t.Errorf("ToAMQPError.Origin = %q, want %q", ae.Origin, OriginGCPQuota)
+	}
+	if ae.Info == nil || ae.Info["x-bridge-error-origin"] != string(OriginGCPQuota) {
+		t.Errorf("ToAMQPError.Info = %+v, want x-bridge-error-origin=%q", ae.Info, OriginGCPQuota)
+	}
+
+	// StatusFallbackOrigin covers 4xx/5xx cleanly.
+	if got := StatusFallbackOrigin(http.StatusUnauthorized); got != OriginBridgeAuth {
+		t.Errorf("StatusFallbackOrigin(401) = %q", got)
+	}
+	if got := StatusFallbackOrigin(http.StatusTooManyRequests); got != OriginGCPQuota {
+		t.Errorf("StatusFallbackOrigin(429) = %q", got)
+	}
+	if got := StatusFallbackOrigin(http.StatusNotImplemented); got != OriginBridgeUnsupported {
+		t.Errorf("StatusFallbackOrigin(501) = %q", got)
+	}
+	if got := StatusFallbackOrigin(http.StatusBadRequest); got != OriginBridgeValidation {
+		t.Errorf("StatusFallbackOrigin(400) = %q", got)
+	}
+	if got := StatusFallbackOrigin(http.StatusInternalServerError); got != OriginBridgeInternal {
+		t.Errorf("StatusFallbackOrigin(500) = %q", got)
+	}
+}

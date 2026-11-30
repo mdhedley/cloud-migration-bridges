@@ -6,6 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"strconv"
@@ -20,7 +23,9 @@ import (
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/observe"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/semantics"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/telemetry"
 )
 
@@ -58,6 +63,7 @@ type PipelineOptions struct {
 	DefaultService       string
 	DefaultAzureSurface  string
 	ExtraReadinessPaths  []string
+	Observer             *observe.Recorder
 	Handler              http.Handler
 	ErrorHandler         ErrorHandler
 }
@@ -88,6 +94,7 @@ type Pipeline struct {
 	defaultService      string
 	defaultAzureSurface string
 	extraReadinessPaths map[string]struct{}
+	observer            *observe.Recorder
 	handler             http.Handler
 	errHandler          ErrorHandler
 	otelWrapped         http.Handler
@@ -187,6 +194,7 @@ func NewPipeline(ctx context.Context, opts PipelineOptions) (*Pipeline, error) {
 		defaultService:      opts.DefaultService,
 		defaultAzureSurface: opts.DefaultAzureSurface,
 		extraReadinessPaths: extraReadiness,
+		observer:            opts.Observer,
 		handler:             opts.Handler,
 		errHandler:          opts.ErrorHandler,
 	}
@@ -295,14 +303,70 @@ func (p *Pipeline) servePipeline(w http.ResponseWriter, r *http.Request) {
 	// [1] Telemetry context enrichment & status capture.
 	ctx = codec.WithUnmappedFeatureReporter(ctx, p.Telemetry.Metrics)
 	ctx = audit.WithEmitter(ctx, p.AuditEmitter)
+
+	var (
+		tracker *semantics.EventTracker
+		reqBody []byte
+	)
+	if p.observer != nil {
+		ctx, tracker = semantics.WithEventTracker(ctx)
+		if p.observer.CapturesBody() && r.Body != nil {
+			reqBody = peekAndRestoreBody(r, p.observer.MaxBodyBytes())
+		}
+	}
 	r = r.WithContext(ctx)
 
-	scw := newStatusCapturingWriter(w)
+	scw := newStatusCapturingWriter(
+		w,
+		p.Config.SuppressDiagnosticHeaders,
+		p.observer != nil && p.observer.CapturesResponseBody(),
+		observeMaxBody(p.observer),
+	)
 	sourceOp := "unknown"
 	defer func() {
+		elapsed := time.Since(start)
 		status := scw.StatusCode()
 		p.Telemetry.Metrics.RecordRequest(p.Config.BridgeName, sourceOp, status, p.gcpBackend)
-		p.Telemetry.Metrics.ObserveTranslationDuration(p.Config.BridgeName, sourceOp, time.Since(start))
+		p.Telemetry.Metrics.ObserveTranslationDuration(p.Config.BridgeName, sourceOp, elapsed)
+		p.Telemetry.Metrics.RecordGraduationOp(p.Config.BridgeName, sourceOp, telemetry.ClassifyOpComplexity(p.Config.BridgeName, sourceOp))
+		if status >= http.StatusBadRequest {
+			origin := scw.CapturedOrigin()
+			if origin == "" {
+				origin = string(errmap.StatusFallbackOrigin(status))
+			}
+			p.Telemetry.Metrics.RecordErrorOrigin(p.Config.BridgeName, sourceOp, origin, status)
+			telemetry.LoggerWithContext(ctx, p.Telemetry.Logger).Warn(
+				"bridge request error",
+				slog.String("sourceOp", sourceOp),
+				slog.Int("statusCode", status),
+				slog.String("errorOrigin", origin),
+			)
+		}
+		if p.observer != nil {
+			ev := tracker.Snapshot()
+			reqPath := "/"
+			rawQuery := ""
+			if r.URL != nil {
+				reqPath = r.URL.Path
+				rawQuery = r.URL.RawQuery
+			}
+			p.observer.Observe(observe.RawPair{
+				Timestamp:       start.UTC(),
+				BridgeID:        p.Config.BridgeName,
+				SourceOp:        sourceOp,
+				Method:          r.Method,
+				Path:            reqPath,
+				Query:           rawQuery,
+				RequestHeaders:  r.Header,
+				RequestBody:     reqBody,
+				StatusCode:      status,
+				ResponseHeaders: scw.Header(),
+				ResponseBody:    scw.CapturedBody(),
+				LatencyMS:       float64(elapsed.Microseconds()) / 1000.0,
+				SemanticGuard:   ev.SemanticGuard,
+				UnmappedFeature: ev.UnmappedFeature,
+			})
+		}
 	}()
 
 	// [2] Protocol Demux (+ Azure x-ms-version validation).
@@ -809,9 +873,19 @@ func WriteWireError(w http.ResponseWriter, r *http.Request, cls protocol.Classif
 			payload["Item"] = de.Item
 		}
 		isDDB := cls.Service == "dynamodb" || cls.Service == "dynamodbstreams"
+		extraHeaders := maps.Clone(de.ExtraHeaders)
+		if status >= http.StatusBadRequest {
+			if extraHeaders == nil {
+				extraHeaders = make(map[string]string, 1)
+			}
+			if extraHeaders[errmap.HeaderBridgeErrorOrigin] == "" {
+				extraHeaders[errmap.HeaderBridgeErrorOrigin] = string(errmap.OriginFromError(de, status))
+			}
+		}
 		return protocol.WriteCBORResponseWithOptions(w, mode, status, payload, protocol.CBORResponseOptions{
 			IncludeCRC32: isDDB,
 			RequestID:    de.RequestID,
+			ExtraHeaders: extraHeaders,
 		})
 
 	default:
@@ -834,6 +908,12 @@ func WriteWireError(w http.ResponseWriter, r *http.Request, cls protocol.Classif
 		code := de.Code
 		if code == "" {
 			code = string(de.Kind)
+		}
+		for k, v := range de.ExtraHeaders {
+			w.Header().Set(k, v)
+		}
+		if status >= http.StatusBadRequest && w.Header().Get(errmap.HeaderBridgeErrorOrigin) == "" {
+			errmap.SetOriginHeader(w.Header(), errmap.OriginFromError(de, status))
 		}
 		return protocol.WriteAWSJSONError(w, status, code, errmap.SanitizeWireMessage(de.Message), protocol.AWSJSONResponseOptions{Version: "1.1"})
 	}
@@ -965,14 +1045,22 @@ func cloudNameForClassification(cls protocol.Classification) string {
 
 type statusCapturingWriter struct {
 	http.ResponseWriter
-	status      int
-	wroteHeader bool
+	status         int
+	wroteHeader    bool
+	suppressDiag   bool
+	capturedOrigin string
+	captureBody    bool
+	maxBody        int
+	respBody       bytes.Buffer
 }
 
-func newStatusCapturingWriter(w http.ResponseWriter) *statusCapturingWriter {
+func newStatusCapturingWriter(w http.ResponseWriter, suppressDiag, captureBody bool, maxBody int) *statusCapturingWriter {
 	return &statusCapturingWriter{
 		ResponseWriter: w,
 		status:         http.StatusOK,
+		suppressDiag:   suppressDiag,
+		captureBody:    captureBody,
+		maxBody:        maxBody,
 	}
 }
 
@@ -980,20 +1068,89 @@ func (w *statusCapturingWriter) WriteHeader(code int) {
 	if !w.wroteHeader {
 		w.status = code
 		w.wroteHeader = true
+		if code >= http.StatusBadRequest {
+			h := w.ResponseWriter.Header()
+			origin := strings.TrimSpace(h.Get(errmap.HeaderBridgeErrorOrigin))
+			if origin == "" {
+				origin = string(errmap.StatusFallbackOrigin(code))
+			}
+			w.capturedOrigin = origin
+			if w.suppressDiag {
+				h.Del(errmap.HeaderBridgeErrorOrigin)
+			} else if h.Get(errmap.HeaderBridgeErrorOrigin) == "" {
+				h.Set(errmap.HeaderBridgeErrorOrigin, origin)
+			}
+		}
 	}
 	w.ResponseWriter.WriteHeader(code)
 }
 
 func (w *statusCapturingWriter) Write(p []byte) (int, error) {
 	if !w.wroteHeader {
-		w.status = http.StatusOK
-		w.wroteHeader = true
+		w.WriteHeader(http.StatusOK)
+	}
+	if w.captureBody && w.respBody.Len() < w.maxBody {
+		rem := w.maxBody - w.respBody.Len()
+		if len(p) <= rem {
+			_, _ = w.respBody.Write(p)
+		} else {
+			_, _ = w.respBody.Write(p[:rem])
+		}
 	}
 	return w.ResponseWriter.Write(p)
 }
 
 func (w *statusCapturingWriter) StatusCode() int {
 	return w.status
+}
+
+func (w *statusCapturingWriter) CapturedOrigin() string {
+	if w.capturedOrigin != "" {
+		return w.capturedOrigin
+	}
+	if w.status >= http.StatusBadRequest {
+		if v := strings.TrimSpace(w.ResponseWriter.Header().Get(errmap.HeaderBridgeErrorOrigin)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func (w *statusCapturingWriter) CapturedBody() []byte {
+	if !w.captureBody {
+		return nil
+	}
+	return w.respBody.Bytes()
+}
+
+func observeMaxBody(rec *observe.Recorder) int {
+	if rec == nil {
+		return 0
+	}
+	return rec.MaxBodyBytes()
+}
+
+type restoredBody struct {
+	io.Reader
+	io.Closer
+}
+
+func peekAndRestoreBody(r *http.Request, maxBytes int) []byte {
+	if r == nil || r.Body == nil || maxBytes <= 0 {
+		return nil
+	}
+	peeked, err := io.ReadAll(io.LimitReader(r.Body, int64(maxBytes)))
+	if len(peeked) > 0 {
+		if err != nil {
+			r.Body = io.NopCloser(bytes.NewReader(peeked))
+			return peeked
+		}
+		r.Body = restoredBody{
+			Reader: io.MultiReader(bytes.NewReader(peeked), r.Body),
+			Closer: r.Body,
+		}
+	}
+	return peeked
 }
 
 func (w *statusCapturingWriter) Flush() {

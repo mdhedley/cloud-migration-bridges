@@ -25,6 +25,7 @@ import (
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/codec"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
@@ -870,5 +871,37 @@ func TestEventGridBareAndTabBearerRegressions(t *testing.T) {
 	p.ServeHTTP(rrOK, reqOK)
 	if rrOK.Code != http.StatusOK {
 		t.Fatalf("EventGrid Bearer\\t valid status = %d, want 200 (body=%s)", rrOK.Code, rrOK.Body.String())
+	}
+}
+
+func TestEventGridErrorOrigins(t *testing.T) {
+	p, _, _ := newTestPipeline(t, auth.AuthModeWorkloadPassthrough, codec.SchemaModeBilingualNative, false, "", "")
+
+	// 1. Forged Bearer token -> 401 bridge-auth
+	reqUnauth := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8086/api/events", strings.NewReader(`[]`))
+	reqUnauth.Header.Set("Content-Type", "application/json")
+	reqUnauth.Header.Set("Authorization", "Bearer forged.jwt.token")
+	rrUnauth := httptest.NewRecorder()
+	p.ServeHTTP(rrUnauth, reqUnauth)
+	if rrUnauth.Code != http.StatusUnauthorized || rrUnauth.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginBridgeAuth) {
+		t.Fatalf("forged token = %d origin=%q, want 401 bridge-auth", rrUnauth.Code, rrUnauth.Header().Get(errmap.HeaderBridgeErrorOrigin))
+	}
+
+	// 2. Malformed JSON -> 400 bridge-validation
+	reqBad := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8086/api/events", strings.NewReader(`{bad-json`))
+	reqBad.Header.Set("Content-Type", "application/json")
+	rrBad := httptest.NewRecorder()
+	p.ServeHTTP(rrBad, reqBad)
+	if rrBad.Code != http.StatusBadRequest || rrBad.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginBridgeValidation) {
+		t.Fatalf("bad json = %d origin=%q, want 400 bridge-validation", rrBad.Code, rrBad.Header().Get(errmap.HeaderBridgeErrorOrigin))
+	}
+
+	// 3. Unknown topic -> 404 gcp-backend
+	reqMiss := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8086/topics/missing-topic:publish", strings.NewReader(`[{"id":"1","source":"s","type":"t","specversion":"1.0"}]`))
+	reqMiss.Header.Set("Content-Type", "application/cloudevents-batch+json")
+	rrMiss := httptest.NewRecorder()
+	p.ServeHTTP(rrMiss, reqMiss)
+	if rrMiss.Code != http.StatusNotFound || rrMiss.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginGCPBackend) {
+		t.Fatalf("missing topic = %d origin=%q, want 404 gcp-backend", rrMiss.Code, rrMiss.Header().Get(errmap.HeaderBridgeErrorOrigin))
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/codec"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/lease"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/semantics"
 )
 
 // Service implements SQS and SNS operations over QueueBroker, FIFODedupStore, and lease.Manager.
@@ -34,6 +35,16 @@ type Service struct {
 
 // NewService constructs a Service and its lease.Manager.
 func NewService(cfg Config, broker QueueBroker, dedup FIFODedupStore, leases *lease.Manager) (*Service, error) {
+	if cfg.MaxLeaseDuration <= 0 {
+		if cfg.Semantics != nil {
+			cfg.MaxLeaseDuration = cfg.Semantics.MaxLeaseDuration()
+		} else {
+			cfg.MaxLeaseDuration = semantics.DefaultMaxLeaseDuration
+		}
+	}
+	if !cfg.CPUIdle && cfg.Semantics != nil {
+		cfg.CPUIdle = cfg.Semantics.CPUIdle()
+	}
 	if dedup == nil {
 		dedup = NewMemoryFIFODedupStore(time.Now)
 	}
@@ -140,6 +151,55 @@ func payloadBytes(body string, attrs map[string]MessageAttribute) int {
 		}
 	}
 	return total
+}
+
+const cpuIdleVisibilityCeilingSecs = 900
+
+func (s *Service) effectiveVisibilityCeiling() (int, string) {
+	ceilingSecs := MaxVisibilityTimeoutSecs
+	reason := "BRIDGE_MAX_LEASE_DURATION (12h)"
+	maxDur := s.cfg.MaxLeaseDuration
+	if maxDur <= 0 && s.cfg.Semantics != nil {
+		maxDur = s.cfg.Semantics.MaxLeaseDuration()
+	}
+	if maxDur > 0 {
+		maxLeaseSecs := int(maxDur.Seconds())
+		if maxLeaseSecs < ceilingSecs {
+			ceilingSecs = maxLeaseSecs
+			reason = fmt.Sprintf("BRIDGE_MAX_LEASE_DURATION (%s)", maxDur)
+		}
+	}
+	cpuIdle := s.cfg.CPUIdle || (s.cfg.Semantics != nil && s.cfg.Semantics.CPUIdle())
+	if cpuIdle && cpuIdleVisibilityCeilingSecs < ceilingSecs {
+		ceilingSecs = cpuIdleVisibilityCeilingSecs
+		reason = "BRIDGE_CPU_IDLE=true (900s Cloud Run idle ceiling)"
+	}
+	return ceilingSecs, reason
+}
+
+func (s *Service) enforceMaxHeartbeat(ctx context.Context, sourceOp string, visSecs int) (int, error) {
+	if visSecs < 0 {
+		return visSecs, invalidParamErr("VisibilityTimeout must be between 0 and 43200.")
+	}
+	ceilingSecs, ceilingSource := s.effectiveVisibilityCeiling()
+	if visSecs <= ceilingSecs {
+		return visSecs, nil
+	}
+	msg := fmt.Sprintf("VisibilityTimeout %ds exceeds %s ceiling (%ds)", visSecs, ceilingSource, ceilingSecs)
+	if s.cfg.Semantics.IsRelaxed(semantics.GuardSQSVisibilityExceedsMaxHeartbeat) {
+		s.cfg.Semantics.RecordRelaxed(ctx, semantics.GuardSQSVisibilityExceedsMaxHeartbeat, sourceOp, msg)
+		if ceilingSecs > MaxVisibilityTimeoutSecs {
+			return MaxVisibilityTimeoutSecs, nil
+		}
+		return ceilingSecs, nil
+	}
+	return visSecs, s.cfg.Semantics.Check(
+		ctx,
+		semantics.GuardSQSVisibilityExceedsMaxHeartbeat,
+		sourceOp,
+		msg,
+		invalidParamErr(msg).(*errmap.DomainError),
+	)
 }
 
 func invalidParamErr(msg string) error {
@@ -451,10 +511,12 @@ func (s *Service) ReceiveMessage(ctx context.Context, in ReceiveMessageInput) (R
 
 	visSecs := qMeta.VisibilityTimeoutSeconds
 	if in.VisibilityTimeout != nil {
-		if *in.VisibilityTimeout < 0 || *in.VisibilityTimeout > MaxVisibilityTimeoutSecs {
-			return ReceiveMessageOutput{}, invalidParamErr("Value for parameter VisibilityTimeout is invalid. Reason: Must be between 0 and 43200.")
-		}
 		visSecs = *in.VisibilityTimeout
+	}
+	var verr error
+	visSecs, verr = s.enforceMaxHeartbeat(ctx, "ReceiveMessage", visSecs)
+	if verr != nil {
+		return ReceiveMessageOutput{}, verr
 	}
 
 	waitSecs := qMeta.ReceiveWaitTimeSeconds
@@ -634,6 +696,15 @@ func (s *Service) DeleteMessageBatch(ctx context.Context, queueName string, entr
 }
 
 func (s *Service) ChangeMessageVisibility(ctx context.Context, queueName, receiptHandle string, visSecs int) error {
+	var verr error
+	visSecs, verr = s.enforceMaxHeartbeat(ctx, "ChangeMessageVisibility", visSecs)
+	if verr != nil {
+		return verr
+	}
+	return s.changeMessageVisibilityInternal(ctx, queueName, receiptHandle, visSecs)
+}
+
+func (s *Service) changeMessageVisibilityInternal(ctx context.Context, queueName, receiptHandle string, visSecs int) error {
 	if visSecs < 0 || visSecs > MaxVisibilityTimeoutSecs {
 		return invalidParamErr("VisibilityTimeout must be between 0 and 43200.")
 	}
@@ -699,10 +770,23 @@ func (s *Service) ChangeMessageVisibilityBatch(ctx context.Context, queueName st
 	if _, ok := s.broker.GetQueue(ctx, queueName); !ok {
 		return nil, nil, queueNotFoundErr(queueName)
 	}
+	effectiveTimeouts := make([]int, len(entries))
+	ceilingSecs, _ := s.effectiveVisibilityCeiling()
+	for i, e := range entries {
+		if e.VisibilityTimeout > ceilingSecs {
+			capped, verr := s.enforceMaxHeartbeat(ctx, "ChangeMessageVisibilityBatch", e.VisibilityTimeout)
+			if verr != nil {
+				return nil, nil, verr
+			}
+			effectiveTimeouts[i] = capped
+		} else {
+			effectiveTimeouts[i] = e.VisibilityTimeout
+		}
+	}
 	var okIDs []string
 	var failed []BatchErrorEntry
-	for _, e := range entries {
-		if err := s.ChangeMessageVisibility(ctx, queueName, e.ReceiptHandle, e.VisibilityTimeout); err != nil {
+	for i, e := range entries {
+		if err := s.changeMessageVisibilityInternal(ctx, queueName, e.ReceiptHandle, effectiveTimeouts[i]); err != nil {
 			de := errmap.FromError(err)
 			failed = append(failed, BatchErrorEntry{
 				ID:          e.ID,

@@ -48,6 +48,16 @@ output "bridge_env_vars" {
   value       = module.shared.bridge_env_vars
 }
 
+output "app_container_depends_on" {
+  description = "Cloud Run v2 app container depends_on list referencing the bridge sidecar container name in sidecar_spec topology, else empty list."
+  value       = module.shared.app_container_depends_on
+}
+
+output "k8s_termination_grace_period_seconds" {
+  description = "Recommended Kubernetes Pod terminationGracePeriodSeconds for GKE 1.29+ native sidecar pods in sidecar_spec topology, else null."
+  value       = module.shared.k8s_termination_grace_period_seconds
+}
+
 output "workflow_ids" {
   description = "Map of provisioned Google Cloud Workflows resource IDs keyed by workflow name."
   value       = local.workflow_ids

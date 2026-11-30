@@ -22,6 +22,7 @@ import (
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/semantics"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/telemetry"
 )
 
@@ -35,9 +36,11 @@ type Config struct {
 	BridgeName         string
 	TerraformModule    string
 	SchemaMode         codec.SchemaMode
+	BackendProfile     string
 	StrictItemLimit    bool
 	AdvertisedEndpoint string
 	Metrics            *telemetry.Metrics
+	Semantics          *semantics.Evaluator
 }
 
 // Handler translates DynamoDB JSON 1.0, Smithy rpc-v2-cbor, and DynamoDBStreams
@@ -48,9 +51,11 @@ type Handler struct {
 	bridgeName      string
 	terraformModule string
 	schemaMode      codec.SchemaMode
+	backendProfile  string
 	strictItemLimit bool
 	advertisedHost  string
 	metrics         *telemetry.Metrics
+	semantics       *semantics.Evaluator
 }
 
 // NewHandler constructs a DynamoDB Handler.
@@ -67,15 +72,21 @@ func NewHandler(store nosqlstore.Store, catalog *Catalog, cfg Config) *Handler {
 	if cfg.SchemaMode == "" {
 		cfg.SchemaMode = codec.SchemaModeBilingualNative
 	}
+	backendProfile := strings.TrimSpace(cfg.BackendProfile)
+	if backendProfile == "" {
+		backendProfile = strings.TrimSpace(os.Getenv("BACKEND_PROFILE"))
+	}
 	return &Handler{
 		store:           store,
 		catalog:         catalog,
 		bridgeName:      cfg.BridgeName,
 		terraformModule: cfg.TerraformModule,
 		schemaMode:      cfg.SchemaMode,
+		backendProfile:  backendProfile,
 		strictItemLimit: cfg.StrictItemLimit,
 		advertisedHost:  strings.TrimSpace(cfg.AdvertisedEndpoint),
 		metrics:         cfg.Metrics,
+		semantics:       cfg.Semantics,
 	}
 }
 
@@ -282,6 +293,57 @@ func consumedCapacityMap(table string, rcc string, units float64) map[string]any
 	}
 }
 
+func (h *Handler) effectiveBackendProfile() string {
+	if h.store != nil {
+		bn := strings.ToLower(strings.TrimSpace(h.store.BackendName()))
+		if strings.Contains(bn, "bigtable") {
+			return bn
+		}
+	}
+	if bp := strings.ToLower(strings.TrimSpace(h.backendProfile)); bp != "" {
+		return bp
+	}
+	if h.store != nil {
+		return strings.ToLower(strings.TrimSpace(h.store.BackendName()))
+	}
+	return ""
+}
+
+func (h *Handler) isEventuallyConsistentBackend() bool {
+	return strings.Contains(h.effectiveBackendProfile(), "bigtable")
+}
+
+func (h *Handler) isNonTransactionalBackend() bool {
+	return strings.Contains(h.effectiveBackendProfile(), "bigtable")
+}
+
+func (h *Handler) checkConsistentRead(ctx context.Context, op string, isGSI bool, consistentRead bool) error {
+	if !consistentRead {
+		return nil
+	}
+	if isGSI {
+		msg := "Consistent reads are not supported on global secondary indexes (backend_profile=spanner required for linearizable global index reads; firestore is eventually consistent on GSIs)"
+		return h.semantics.Check(ctx, semantics.GuardDDBGSIConsistentRead, op, msg, validationErr(msg).(*errmap.DomainError))
+	}
+	if h.isEventuallyConsistentBackend() {
+		msg := fmt.Sprintf("ConsistentRead=true is not supported on eventually consistent backend_profile=%s (use firestore or spanner for strong reads)", h.effectiveBackendProfile())
+		return h.semantics.Check(ctx, semantics.GuardDDBGSIConsistentRead, op, msg, validationErr(msg).(*errmap.DomainError))
+	}
+	return nil
+}
+
+func (h *Handler) checkTransactLimit(ctx context.Context, op string, itemCount int) error {
+	if itemCount > 100 {
+		msg := fmt.Sprintf("%s item count %d exceeds DynamoDB atomic transaction limit of 100", op, itemCount)
+		return h.semantics.Check(ctx, semantics.GuardDDBTransactLimitExceeded, op, msg, validationErr(msg).(*errmap.DomainError))
+	}
+	if itemCount > 1 && h.isNonTransactionalBackend() {
+		msg := fmt.Sprintf("backend_profile=%s does not support multi-row ACID transactions; use firestore_enterprise or spanner", h.effectiveBackendProfile())
+		return h.semantics.Check(ctx, semantics.GuardDDBTransactLimitExceeded, op, msg, validationErr(msg).(*errmap.DomainError))
+	}
+	return nil
+}
+
 // --- CRUD Operations ---
 
 func (h *Handler) handleGetItem(ctx context.Context, w http.ResponseWriter, r *http.Request, cls protocol.Classification) error {
@@ -299,6 +361,9 @@ func (h *Handler) handleGetItem(ctx context.Context, w http.ResponseWriter, r *h
 	h.reportConsumedCapacityIfUnmapped(ctx, req.ReturnConsumedCapacity)
 	ts, err := h.requireTable(req.TableName)
 	if err != nil {
+		return err
+	}
+	if err := h.checkConsistentRead(ctx, "GetItem", false, req.ConsistentRead); err != nil {
 		return err
 	}
 	docID, err := DocIDForKey(ts, req.Key)
@@ -656,8 +721,8 @@ func (h *Handler) handleQuery(ctx context.Context, w http.ResponseWriter, r *htt
 	var isGSI bool
 	if req.IndexName != "" {
 		if gsi, ok := ts.GSIs[req.IndexName]; ok {
-			if req.ConsistentRead {
-				return validationErr("Consistent reads are not supported on global secondary indexes")
+			if err := h.checkConsistentRead(ctx, "Query", true, req.ConsistentRead); err != nil {
+				return err
 			}
 			isGSI = true
 			pkAttr = gsi.PK
@@ -667,6 +732,11 @@ func (h *Handler) handleQuery(ctx context.Context, w http.ResponseWriter, r *htt
 			skAttr = lsi.SK
 		} else {
 			return validationErr("The table does not have the specified index: " + req.IndexName)
+		}
+	}
+	if !isGSI {
+		if err := h.checkConsistentRead(ctx, "Query", false, req.ConsistentRead); err != nil {
+			return err
 		}
 	}
 
@@ -894,6 +964,8 @@ func itemMatchesKey(it Item, key Item) bool {
 func (h *Handler) handleScan(ctx context.Context, w http.ResponseWriter, r *http.Request, cls protocol.Classification) error {
 	var req struct {
 		TableName                 string            `json:"TableName"`
+		IndexName                 string            `json:"IndexName"`
+		ConsistentRead            bool              `json:"ConsistentRead"`
 		FilterExpression          string            `json:"FilterExpression"`
 		ProjectionExpression      string            `json:"ProjectionExpression"`
 		ExpressionAttributeNames  map[string]string `json:"ExpressionAttributeNames"`
@@ -911,6 +983,17 @@ func (h *Handler) handleScan(ctx context.Context, w http.ResponseWriter, r *http
 	h.reportConsumedCapacityIfUnmapped(ctx, req.ReturnConsumedCapacity)
 	ts, err := h.requireTable(req.TableName)
 	if err != nil {
+		return err
+	}
+	isGSI := false
+	if req.IndexName != "" {
+		if _, ok := ts.GSIs[req.IndexName]; ok {
+			isGSI = true
+		} else if _, ok := ts.LSIs[req.IndexName]; !ok {
+			return validationErr("The table does not have the specified index: " + req.IndexName)
+		}
+	}
+	if err := h.checkConsistentRead(ctx, "Scan", isGSI, req.ConsistentRead); err != nil {
 		return err
 	}
 	if req.TotalSegments < 0 || (req.TotalSegments > 0 && (req.Segment < 0 || req.Segment >= req.TotalSegments)) {
@@ -1204,8 +1287,11 @@ func (h *Handler) handleTransactWriteItems(ctx context.Context, w http.ResponseW
 		return err
 	}
 	h.reportConsumedCapacityIfUnmapped(ctx, req.ReturnConsumedCapacity)
-	if len(req.TransactItems) == 0 || len(req.TransactItems) > 100 {
+	if len(req.TransactItems) == 0 {
 		return validationErr("TransactItems must contain between 1 and 100 items")
+	}
+	if err := h.checkTransactLimit(ctx, "TransactWriteItems", len(req.TransactItems)); err != nil {
+		return err
 	}
 
 	// Pre-parse all entries and check duplicate (table, docID).
@@ -1475,8 +1561,11 @@ func (h *Handler) handleTransactGetItems(ctx context.Context, w http.ResponseWri
 	if err := decodeRequest(r, cls, &req); err != nil {
 		return err
 	}
-	if len(req.TransactItems) == 0 || len(req.TransactItems) > 100 {
+	if len(req.TransactItems) == 0 {
 		return validationErr("TransactItems must contain between 1 and 100 items")
+	}
+	if err := h.checkTransactLimit(ctx, "TransactGetItems", len(req.TransactItems)); err != nil {
+		return err
 	}
 
 	responses := make([]map[string]any, len(req.TransactItems))
@@ -1592,8 +1681,11 @@ func (h *Handler) handleExecuteTransaction(ctx context.Context, w http.ResponseW
 	if err := decodeRequest(r, cls, &req); err != nil {
 		return err
 	}
-	if len(req.TransactStatements) == 0 || len(req.TransactStatements) > 100 {
+	if len(req.TransactStatements) == 0 {
 		return validationErr("ExecuteTransaction requires between 1 and 100 statements")
+	}
+	if err := h.checkTransactLimit(ctx, "ExecuteTransaction", len(req.TransactStatements)); err != nil {
+		return err
 	}
 	var allResps []map[string]any
 	err := h.timedRunTx(ctx, "ExecuteTransaction", func(tctx context.Context, tx nosqlstore.Tx) error {

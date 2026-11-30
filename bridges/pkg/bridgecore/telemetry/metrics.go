@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -17,6 +18,16 @@ const (
 	MetricBackendDurationSeconds       = "gcp_bridge_backend_duration_seconds"
 	MetricUnmappedFeatureWarningsTotal = "gcp_bridge_unmapped_feature_warnings_total"
 	MetricActiveLeases                 = "gcp_bridge_active_leases"
+	MetricSemanticRejectionsTotal      = "gcp_bridge_semantic_rejections_total"
+	MetricErrorOriginsTotal            = "gcp_bridge_error_origins_total"
+	MetricGraduationOpsTotal           = "gcp_bridge_graduation_ops_total"
+)
+
+// Canonical Stage 3 graduation complexity classes for gcp_bridge_graduation_ops_total.
+const (
+	ComplexityTrivial1To1          = "trivial_1to1"
+	ComplexityModerateQueryOrBatch = "moderate_query_or_batch"
+	ComplexityStatefulOrComplex    = "stateful_or_complex"
 )
 
 var (
@@ -30,7 +41,7 @@ var (
 	}
 )
 
-// Metrics owns an isolated *prometheus.Registry exporting the 5 mandatory
+// Metrics owns an isolated *prometheus.Registry exporting the mandatory
 // gcp_bridge_* metrics without polluting the global Prometheus default registry.
 type Metrics struct {
 	registry            *prometheus.Registry
@@ -39,10 +50,13 @@ type Metrics struct {
 	backendDuration     *prometheus.HistogramVec
 	unmappedWarnings    *prometheus.CounterVec
 	activeLeases        *prometheus.GaugeVec
+	semanticRejections  *prometheus.CounterVec
+	errorOriginsTotal   *prometheus.CounterVec
+	graduationOpsTotal  *prometheus.CounterVec
 }
 
-// NewMetrics creates a new isolated Metrics collector and registers all 5
-// mandatory gcp_bridge_* metrics.
+// NewMetrics creates a new isolated Metrics collector and registers all
+// mandatory and M7B gcp_bridge_* metrics.
 func NewMetrics() *Metrics {
 	reg := prometheus.NewRegistry()
 
@@ -73,12 +87,30 @@ func NewMetrics() *Metrics {
 		Help: "Current number of active SQS/Service Bus visibility or peek-lock leases managed by the bridge.",
 	}, []string{"bridge"})
 
+	semanticRejections := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: MetricSemanticRejectionsTotal,
+		Help: "Total number of strict semantic fidelity guard evaluations (strict_rejected vs relaxed_allowed).",
+	}, []string{"bridge", "source_op", "semantic_guard", "mode"})
+
+	errorOriginsTotal := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: MetricErrorOriginsTotal,
+		Help: "Total number of bridge error responses (>=400) partitioned by X-Bridge-Error-Origin.",
+	}, []string{"bridge", "source_op", "origin", "status_code"})
+
+	graduationOpsTotal := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: MetricGraduationOpsTotal,
+		Help: "Total bridge operations classified by Stage 3 native GCP graduation complexity class.",
+	}, []string{"bridge", "source_op", "complexity_class"})
+
 	reg.MustRegister(
 		requestsTotal,
 		translationDuration,
 		backendDuration,
 		unmappedWarnings,
 		activeLeases,
+		semanticRejections,
+		errorOriginsTotal,
+		graduationOpsTotal,
 	)
 
 	return &Metrics{
@@ -88,6 +120,9 @@ func NewMetrics() *Metrics {
 		backendDuration:     backendDuration,
 		unmappedWarnings:    unmappedWarnings,
 		activeLeases:        activeLeases,
+		semanticRejections:  semanticRejections,
+		errorOriginsTotal:   errorOriginsTotal,
+		graduationOpsTotal:  graduationOpsTotal,
 	}
 }
 
@@ -163,6 +198,100 @@ func (m *Metrics) DecActiveLeases(bridge string) {
 	m.activeLeases.WithLabelValues(bridge).Dec()
 }
 
+// RecordSemanticRejection increments gcp_bridge_semantic_rejections_total.
+func (m *Metrics) RecordSemanticRejection(bridge, sourceOp, guardID, mode string) {
+	if m == nil {
+		return
+	}
+	m.semanticRejections.WithLabelValues(bridge, sourceOp, guardID, mode).Inc()
+}
+
+// RecordErrorOrigin increments gcp_bridge_error_origins_total.
+func (m *Metrics) RecordErrorOrigin(bridge, sourceOp, origin string, statusCode int) {
+	if m == nil {
+		return
+	}
+	m.errorOriginsTotal.WithLabelValues(bridge, sourceOp, origin, strconv.Itoa(statusCode)).Inc()
+}
+
+// RecordGraduationOp increments gcp_bridge_graduation_ops_total.
+func (m *Metrics) RecordGraduationOp(bridge, sourceOp, complexityClass string) {
+	if m == nil {
+		return
+	}
+	if complexityClass == "" {
+		complexityClass = ClassifyOpComplexity(bridge, sourceOp)
+	}
+	m.graduationOpsTotal.WithLabelValues(bridge, sourceOp, complexityClass).Inc()
+}
+
+// ClassifyOpComplexity deterministically classifies (bridge, sourceOp) into one of
+// "trivial_1to1", "moderate_query_or_batch", or "stateful_or_complex" per 08-*.md §7.4.
+func ClassifyOpComplexity(bridge, sourceOp string) string {
+	_ = bridge
+	raw := strings.TrimSpace(sourceOp)
+	if raw == "" {
+		return ComplexityTrivial1To1
+	}
+	op := raw
+	if idx := strings.LastIndex(raw, "."); idx >= 0 && idx+1 < len(raw) {
+		op = raw[idx+1:]
+	}
+	opLower := strings.ToLower(op)
+	fullLower := strings.ToLower(raw)
+
+	switch opLower {
+	case "transactwriteitems", "transactgetitems", "executetransaction", "executestatement",
+		"transactionalbatch", "submittransactionbatch",
+		"receivemessage", "changemessagevisibility", "changemessagevisibilitybatch",
+		"receivemessages", "completemessage", "abandonmessage", "deadlettermessage",
+		"renewmessagelock", "acceptnextsession", "dequeuemessages",
+		"createmultipartupload", "uploadpart", "completemultipartupload", "abortmultipartupload",
+		"uploadpartcopy", "stageblockandcommitblocklist", "putpage",
+		"subscribetoshard", "readchangefeed",
+		"conversestream", "invokemodelwithresponsestream",
+		"startexecution", "startsyncexecution", "sendtasksuccess", "sendtaskfailure", "sendtaskheartbeat":
+		return ComplexityStatefulOrComplex
+	case "query", "scan", "queryitems", "queryentities",
+		"batchgetitem", "batchwriteitem", "sendmessagebatch", "deletemessagebatch",
+		"publishbatch", "putrecords", "getrecords", "deleteobjects",
+		"listobjectsv2", "listblobshierarchysegment", "listexecutions", "getexecutionhistory",
+		"getparametersbypath", "updateitem", "patchitem", "updateormergeentity",
+		"copyobject", "schedulemessages", "sendeventbatch",
+		"receivecloudevents", "acknowledgecloudevents", "releasecloudevents",
+		"rejectcloudevents", "renewcloudeventlocks", "readevents",
+		"applyguardrail", "testeventpattern",
+		"respondtoauthchallenge", "admincreateuser", "adminaddusertogroup":
+		return ComplexityModerateQueryOrBatch
+	}
+
+	switch {
+	case strings.Contains(fullLower, "transact"),
+		strings.Contains(fullLower, "multipart"),
+		strings.Contains(fullLower, "session"),
+		strings.Contains(fullLower, "stream"),
+		strings.Contains(fullLower, "amqp"),
+		strings.Contains(fullLower, "lease"),
+		strings.Contains(fullLower, "heartbeat"),
+		strings.Contains(fullLower, "putpage"),
+		strings.Contains(fullLower, "execution"),
+		strings.Contains(fullLower, "lock"):
+		return ComplexityStatefulOrComplex
+	case strings.Contains(fullLower, "query"),
+		strings.Contains(fullLower, "scan"),
+		strings.Contains(fullLower, "batch"),
+		strings.Contains(fullLower, "list"),
+		strings.Contains(fullLower, "search"),
+		strings.Contains(fullLower, "patch"),
+		strings.Contains(fullLower, "update"),
+		strings.Contains(fullLower, "copy"),
+		strings.Contains(fullLower, "filter"):
+		return ComplexityModerateQueryOrBatch
+	default:
+		return ComplexityTrivial1To1
+	}
+}
+
 // InitBridgeMetrics pre-initializes zero-valued Prometheus metric series so all
 // mandatory gcp_bridge_* metric families appear in /metrics before traffic arrives.
 func (m *Metrics) InitBridgeMetrics(bridge, gcpBackend string) {
@@ -174,4 +303,7 @@ func (m *Metrics) InitBridgeMetrics(bridge, gcpBackend string) {
 	_, _ = m.translationDuration.GetMetricWithLabelValues(bridge, "healthz")
 	_, _ = m.requestsTotal.GetMetricWithLabelValues(bridge, "healthz", "200", gcpBackend)
 	m.activeLeases.WithLabelValues(bridge).Set(0)
+	_, _ = m.semanticRejections.GetMetricWithLabelValues(bridge, "none", "none", "strict_rejected")
+	_, _ = m.errorOriginsTotal.GetMetricWithLabelValues(bridge, "none", "none", "500")
+	_, _ = m.graduationOpsTotal.GetMetricWithLabelValues(bridge, "healthz", ComplexityTrivial1To1)
 }

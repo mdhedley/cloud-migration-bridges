@@ -1,4 +1,4 @@
-.PHONY: test-unit test-integration test-sdk-canary lint fmt-check cohort-up cohort-verify cohort-destroy bench
+.PHONY: test-unit test-integration test-sdk-canary test-frameworks lint fmt-check cohort-up cohort-verify cohort-destroy bench
 
 SHELL := /usr/bin/env bash
 GO ?= go
@@ -82,6 +82,9 @@ lint:
 test-sdk-canary:
 	@set -euo pipefail; \
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) conformance/canary/polyglot/run_canary.py --report-out /tmp/sdk-canary-report.md --wire-dump-out /tmp/sdk-wire-dump.json
+
+test-frameworks:
+	@PYTHONDONTWRITEBYTECODE=1 $(PYTHON) conformance/frameworks/run_frameworks.py --report-out /tmp/frameworks-report.md
 
 fmt-check:
 	@set -euo pipefail; \

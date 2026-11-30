@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
@@ -647,6 +648,19 @@ func (b *STSBroker) writeAuthError(w http.ResponseWriter, err error) {
 }
 
 func (b *STSBroker) writeSTSError(w http.ResponseWriter, status int, code, msg string) {
+	origin := errmap.OriginBridgeAuth
+	switch code {
+	case "MalformedQueryString", "InvalidAction", "ValidationError":
+		origin = errmap.OriginBridgeValidation
+	case "InternalFailure":
+		origin = errmap.OriginBridgeInternal
+	default:
+		if status >= 500 {
+			origin = errmap.OriginBridgeInternal
+		}
+	}
+	errmap.SetOriginHeader(w.Header(), origin)
+
 	reqID := uuid.NewString()
 	errType := "Sender"
 	if status >= 500 {

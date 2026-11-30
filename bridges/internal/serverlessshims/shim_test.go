@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
@@ -989,5 +991,88 @@ func TestGracefulShutdownDrainAndHookOrdering(t *testing.T) {
 	}
 	if !runtimeReachableDuringSupStop {
 		t.Fatal("expected :9001 to remain reachable during sup.Stop before runtimeSrv.Close")
+	}
+}
+
+func TestRuntimeAPIAndTranslatorErrorOrigins(t *testing.T) {
+	// 1. Standalone :9001 RuntimeServer stamps X-Bridge-Error-Origin and logs errorOrigin.
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+	defer slog.SetDefault(prevLogger)
+
+	baseCfg := bridgecore.Config{
+		BridgeName: "serverless-runtime-shims",
+		ListenAddr: "127.0.0.1:8080",
+		AuthMode:   auth.AuthModeWorkloadPassthrough,
+	}
+	shimCfg, err := ConfigFromLookup(baseCfg, testEnvMap(map[string]string{
+		EnvRuntimeListenAddr: "127.0.0.1:0",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	disp := NewDispatcher(shimCfg, true)
+	rs := NewRuntimeServer(shimCfg, disp)
+
+	// 404 unknown endpoint -> bridge-validation
+	rr404 := httptest.NewRecorder()
+	rs.route(rr404, httptest.NewRequest(http.MethodGet, "/2018-06-01/runtime/unknown", nil))
+	if rr404.Code != http.StatusNotFound || rr404.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginBridgeValidation) {
+		t.Fatalf(":9001 404 = %d origin=%q, want 404 bridge-validation", rr404.Code, rr404.Header().Get(errmap.HeaderBridgeErrorOrigin))
+	}
+
+	// 403 missing extension header -> bridge-auth
+	rr403 := httptest.NewRecorder()
+	rs.route(rr403, httptest.NewRequest(http.MethodPost, "/2020-01-01/extension/register", strings.NewReader("{}")))
+	if rr403.Code != http.StatusForbidden || rr403.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginBridgeAuth) {
+		t.Fatalf(":9001 403 = %d origin=%q, want 403 bridge-auth", rr403.Code, rr403.Header().Get(errmap.HeaderBridgeErrorOrigin))
+	}
+
+	if !strings.Contains(logBuf.String(), `"errorOrigin":"bridge-validation"`) || !strings.Contains(logBuf.String(), `"errorOrigin":"bridge-auth"`) {
+		t.Fatalf("expected errorOrigin in :9001 structured logs, got: %s", logBuf.String())
+	}
+
+	// 2. BRIDGE_SUPPRESS_DIAGNOSTIC_HEADERS=true suppresses header while still logging errorOrigin.
+	logBuf.Reset()
+	shimCfgSup := shimCfg
+	shimCfgSup.Base.SuppressDiagnosticHeaders = true
+	rsSup := NewRuntimeServer(shimCfgSup, disp)
+	rrSup := httptest.NewRecorder()
+	rsSup.route(rrSup, httptest.NewRequest(http.MethodPost, "/2020-01-01/extension/register", strings.NewReader("{}")))
+	if rrSup.Code != http.StatusForbidden || rrSup.Header().Get(errmap.HeaderBridgeErrorOrigin) != "" {
+		t.Fatalf(":9001 suppressed = %d origin=%q, want 403 empty", rrSup.Code, rrSup.Header().Get(errmap.HeaderBridgeErrorOrigin))
+	}
+	if !strings.Contains(logBuf.String(), `"errorOrigin":"bridge-auth"`) {
+		t.Fatalf("expected errorOrigin in suppressed :9001 structured logs, got: %s", logBuf.String())
+	}
+
+	// 3. Translator direct HTTP >= 400 responses stamp X-Bridge-Error-Origin.
+	h := NewHandler(shimCfg, disp, nil)
+
+	rrAPIGW := httptest.NewRecorder()
+	h.writeStructuredAPIGWResponse(rrAPIGW, map[string]any{
+		"statusCode": float64(http.StatusBadRequest),
+		"body":       `{"error":"bad"}`,
+	})
+	if rrAPIGW.Code != http.StatusBadRequest || rrAPIGW.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginBridgeValidation) {
+		t.Fatalf("writeStructuredAPIGWResponse(400) = %d origin=%q", rrAPIGW.Code, rrAPIGW.Header().Get(errmap.HeaderBridgeErrorOrigin))
+	}
+
+	rrStream := httptest.NewRecorder()
+	streamPayload := append([]byte(`{"statusCode":503}`), streamingPreludeDelimiter...)
+	streamPayload = append(streamPayload, []byte("unavailable")...)
+	h.writeSyncHTTPResponse(rrStream, InvocationResult{
+		ResponseMode: "streaming",
+		Payload:      streamPayload,
+	})
+	if rrStream.Code != http.StatusServiceUnavailable || rrStream.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginGCPBackend) {
+		t.Fatalf("writeSyncHTTPResponse(streaming 503) = %d origin=%q", rrStream.Code, rrStream.Header().Get(errmap.HeaderBridgeErrorOrigin))
+	}
+
+	rrClean := httptest.NewRecorder()
+	h.writeCleanJSON(rrClean, http.StatusTooManyRequests, map[string]string{"error": "rate"})
+	if rrClean.Code != http.StatusTooManyRequests || rrClean.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginGCPQuota) {
+		t.Fatalf("writeCleanJSON(429) = %d origin=%q", rrClean.Code, rrClean.Header().Get(errmap.HeaderBridgeErrorOrigin))
 	}
 }

@@ -102,6 +102,7 @@ module "shared" {
   extra_env_vars = {
     GCS_PROJECT_ID            = var.project_id
     AZURE_BLOB_STAGING_PREFIX = var.staging_prefix
+    ENABLE_PAGEBLOB_PROFILE   = tostring(var.enable_pageblob_profile)
   }
 
   gcp_resource_ids = local.bridge_resource_ids

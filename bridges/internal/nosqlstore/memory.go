@@ -123,24 +123,19 @@ func (m *MemoryStore) BatchGet(_ context.Context, collection string, ids []strin
 }
 
 func (m *MemoryStore) Put(ctx context.Context, doc *Document, precond Precondition) (*Document, error) {
-	var saved *Document
-	err := m.RunTx(ctx, func(_ context.Context, tx Tx) error {
-		if err := tx.Set(ctx, doc, precond); err != nil {
-			return err
-		}
-		if mt, ok := tx.(*memTx); ok {
-			if cols, ok := mt.staged[doc.Collection]; ok {
-				if st, ok := cols[doc.ID]; ok && !st.deleted {
-					saved = cloneDocument(st.doc)
-				}
+	var committed *Document
+	if err := m.runTxCommit(ctx, func(_ context.Context, tx Tx) error {
+		return tx.Set(ctx, doc, precond)
+	}, func() {
+		if col, ok := m.collections[doc.Collection]; ok {
+			if stored, ok := col.docs[doc.ID]; ok {
+				committed = cloneDocument(stored)
 			}
 		}
-		return nil
-	})
-	if err != nil {
+	}); err != nil {
 		return nil, err
 	}
-	return saved, nil
+	return committed, nil
 }
 
 func (m *MemoryStore) Delete(ctx context.Context, collection, id string, precond Precondition) (*Document, error) {
@@ -213,6 +208,10 @@ func (m *MemoryStore) ScanRange(_ context.Context, q KeyRange) ([]*Document, boo
 }
 
 func (m *MemoryStore) RunTx(ctx context.Context, fn func(ctx context.Context, tx Tx) error) error {
+	return m.runTxCommit(ctx, fn, nil)
+}
+
+func (m *MemoryStore) runTxCommit(ctx context.Context, fn func(ctx context.Context, tx Tx) error, afterCommit func()) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -227,6 +226,9 @@ func (m *MemoryStore) RunTx(ctx context.Context, fn func(ctx context.Context, tx
 	}
 
 	if len(tx.ops) == 0 {
+		if afterCommit != nil {
+			afterCommit()
+		}
 		return nil
 	}
 
@@ -278,6 +280,9 @@ func (m *MemoryStore) RunTx(ctx context.Context, fn func(ctx context.Context, tx
 				Timestamp:  ts,
 			})
 		}
+	}
+	if afterCommit != nil {
+		afterCommit()
 	}
 	return nil
 }

@@ -78,11 +78,12 @@ func (h *Handler) handleCognitoIDP(w http.ResponseWriter, r *http.Request, op st
 	default:
 		return &errmap.DomainError{
 			Kind:       errmap.KindInvalidArgument,
+			Origin:     errmap.OriginBridgeUnsupported,
 			Code:       "InvalidAction",
 			HTTPStatus: http.StatusBadRequest,
 			Message:    "Unsupported Cognito IDP operation: " + op,
 			ExtraHeaders: map[string]string{
-				"X-Bridge-Error-Origin": "bridge-validation",
+				errmap.HeaderBridgeErrorOrigin: string(errmap.OriginBridgeUnsupported),
 			},
 		}
 	}
@@ -968,10 +969,14 @@ func maskEmailAddress(email string) string {
 func writeCognitoJSON(w http.ResponseWriter, status int, payload any) {
 	body, err := json.Marshal(payload)
 	if err != nil {
+		errmap.SetOriginHeader(w.Header(), errmap.OriginBridgeInternal)
 		http.Error(w, "internal encoding error", http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+	if status >= http.StatusBadRequest && w.Header().Get(errmap.HeaderBridgeErrorOrigin) == "" {
+		errmap.SetOriginHeader(w.Header(), errmap.StatusFallbackOrigin(status))
+	}
 	w.WriteHeader(status)
 	_, _ = w.Write(body)
 }

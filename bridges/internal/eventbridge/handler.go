@@ -271,6 +271,7 @@ func (h *Handler) HandleError(w http.ResponseWriter, r *http.Request) error {
 	default:
 		return &errmap.DomainError{
 			Kind:       errmap.KindInvalidArgument,
+			Origin:     errmap.OriginBridgeUnsupported,
 			HTTPStatus: http.StatusBadRequest,
 			Code:       "UnknownOperationException",
 			Message:    "Unsupported EventBridge operation: " + op,

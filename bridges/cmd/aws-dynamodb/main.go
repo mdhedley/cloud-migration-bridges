@@ -13,6 +13,7 @@ import (
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/semantics"
 )
 
 func main() {
@@ -71,13 +72,20 @@ func main() {
 		return store.Close()
 	})
 
+	semEval, err := semantics.NewEvaluator(cfg.Semantics, cfg.BridgeName, rt.Telemetry.Metrics, rt.Logger)
+	if err != nil {
+		bridgeboot.FatalConfigError(err)
+	}
+
 	handler = ddb.NewHandler(store, ddb.NewDefaultCatalog(), ddb.Config{
 		BridgeName:         cfg.BridgeName,
 		TerraformModule:    cfg.CPGuard.TerraformModule,
 		SchemaMode:         cfg.SchemaMode,
+		BackendProfile:     string(storeCfg.Profile),
 		StrictItemLimit:    ddb.StrictItemLimitFromEnv(),
 		AdvertisedEndpoint: cfg.ListenAddr,
 		Metrics:            rt.Telemetry.Metrics,
+		Semantics:          semEval,
 	})
 
 	if err := rt.Server.Start(ctx); err != nil {

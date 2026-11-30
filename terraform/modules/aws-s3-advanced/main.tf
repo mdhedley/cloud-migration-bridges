@@ -5,7 +5,7 @@ resource "google_storage_bucket" "s3_bucket" {
   name                        = each.value.bucket_name
   location                    = each.value.location
   storage_class               = each.value.storage_class
-  uniform_bucket_level_access = true
+  uniform_bucket_level_access = var.ubla_enabled
   public_access_prevention    = "enforced"
   labels                      = var.labels
 
@@ -106,6 +106,7 @@ module "shared" {
     GCS_PROJECT_ID        = var.project_id
     ENABLE_STS_BROKER     = tostring(var.enable_sts_broker)
     S3_MPU_STAGING_PREFIX = var.staging_prefix
+    S3_UBLA_ENABLED       = tostring(var.ubla_enabled)
   }
 
   gcp_resource_ids = local.bridge_resource_ids

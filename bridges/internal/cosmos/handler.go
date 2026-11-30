@@ -22,6 +22,7 @@ import (
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/semantics"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/telemetry"
 )
 
@@ -35,6 +36,7 @@ type Config struct {
 	AdvertisedEndpoint string
 	Metrics            *telemetry.Metrics
 	JWKSVerifier       *auth.JWKSVerifier
+	Semantics          *semantics.Evaluator
 }
 
 // Handler translates Cosmos DB SQL REST (Gateway mode) and Azure Table OData REST
@@ -50,6 +52,7 @@ type Handler struct {
 	advertisedHost string
 	metrics        *telemetry.Metrics
 	jwksVerifier   *auth.JWKSVerifier
+	semantics      *semantics.Evaluator
 	lastLSN        atomic.Int64
 }
 
@@ -81,6 +84,7 @@ func NewHandler(store nosqlstore.Store, catalog *Catalog, cfg Config) *Handler {
 		advertisedHost: strings.TrimSpace(cfg.AdvertisedEndpoint),
 		metrics:        cfg.Metrics,
 		jwksVerifier:   cfg.JWKSVerifier,
+		semantics:      cfg.Semantics,
 	}
 }
 
@@ -324,6 +328,7 @@ func (h *Handler) verifyExplicitBearerToken(ctx context.Context, r *http.Request
 	if err != nil {
 		return &errmap.DomainError{
 			Kind:       errmap.KindUnauthenticated,
+			Origin:     errmap.OriginBridgeAuth,
 			HTTPStatus: http.StatusUnauthorized,
 			Code:       "Unauthorized",
 			Message:    "Conflicting or multiple Authorization headers are not permitted.",
@@ -337,6 +342,7 @@ func (h *Handler) verifyExplicitBearerToken(ctx context.Context, r *http.Request
 	if rawTok == "" || h.jwksVerifier == nil {
 		return &errmap.DomainError{
 			Kind:       errmap.KindUnauthenticated,
+			Origin:     errmap.OriginBridgeAuth,
 			HTTPStatus: http.StatusUnauthorized,
 			Code:       "Unauthorized",
 			Message:    "Invalid or unauthorized Bearer token.",
@@ -346,6 +352,7 @@ func (h *Handler) verifyExplicitBearerToken(ctx context.Context, r *http.Request
 	if err != nil {
 		return &errmap.DomainError{
 			Kind:       errmap.KindUnauthenticated,
+			Origin:     errmap.OriginBridgeAuth,
 			HTTPStatus: http.StatusUnauthorized,
 			Code:       "Unauthorized",
 			Message:    "Invalid or unauthorized Bearer token.",
@@ -721,6 +728,9 @@ func (h *Handler) handleCosmosREST(ctx context.Context, w http.ResponseWriter, r
 		switch r.Method {
 		case http.MethodGet:
 			if aim := strings.ToLower(r.Header.Get("A-IM")); strings.Contains(aim, "feed") {
+				if err := h.checkConsistency(ctx, r, "ReadChangeFeed"); err != nil {
+					return err
+				}
 				return h.handleChangeFeed(ctx, w, r, canonDB, schema)
 			}
 			return h.handleListDocs(ctx, w, r, canonDB, schema)
@@ -810,6 +820,48 @@ func isCosmosQueryRequest(r *http.Request) bool {
 	return false
 }
 
+func (h *Handler) checkConsistency(ctx context.Context, r *http.Request, op string) error {
+	if r == nil {
+		return nil
+	}
+	lvl := strings.TrimSpace(r.Header.Get("x-ms-consistency-level"))
+	if lvl == "" {
+		return nil
+	}
+	backend := "memory"
+	if h.store != nil && strings.TrimSpace(h.store.BackendName()) != "" {
+		backend = strings.ToLower(strings.TrimSpace(h.store.BackendName()))
+	}
+	isSpanner := backend == "spanner"
+	if strings.EqualFold(lvl, "Linearizable") || (strings.EqualFold(lvl, "Strong") && !isSpanner) {
+		if !isSpanner {
+			msg := fmt.Sprintf("x-ms-consistency-level: %s requires backend_profile=spanner (external consistency); active backend_profile=%s does not guarantee linearizable reads", lvl, backend)
+			return h.semantics.Check(ctx, semantics.GuardCosmosConsistencyLevelMismatch, op, msg, &errmap.DomainError{
+				Kind:       errmap.KindInvalidArgument,
+				Code:       "BadRequest",
+				HTTPStatus: http.StatusBadRequest,
+				Message:    msg,
+			})
+		}
+	}
+	return nil
+}
+
+func (h *Handler) validateSQLQuery(ctx context.Context, rawQuery string) error {
+	q, err := ParseCosmosSQL(rawQuery)
+	if err != nil {
+		return badRequestErr("Invalid Cosmos SQL syntax: " + err.Error())
+	}
+	if verr := ValidateCosmosSQLAST(q); verr != nil {
+		var uerr *UnsupportedSQLBuiltinError
+		if errors.As(verr, &uerr) {
+			return h.semantics.Check(ctx, semantics.GuardCosmosUnsupportedSQLBuiltin, "QueryItems", uerr.Error(), unsupportedSQLDomainErr(uerr))
+		}
+		return badRequestErr(verr.Error())
+	}
+	return nil
+}
+
 func (h *Handler) handlePostDocs(ctx context.Context, w http.ResponseWriter, r *http.Request, db string, schema ContainerSchema) error {
 	body, err := readBoundedBody(r, MaxCosmosItemBytes+64*1024)
 	if err != nil {
@@ -821,6 +873,9 @@ func (h *Handler) handlePostDocs(ctx context.Context, w http.ResponseWriter, r *
 		if err := json.Unmarshal(body, &req); err != nil {
 			return badRequestErr("Invalid query plan JSON")
 		}
+		if err := h.validateSQLQuery(ctx, req.Query); err != nil {
+			return err
+		}
 		plan, err := BuildQueryPlanV2(req.Query)
 		if err != nil {
 			return err
@@ -830,10 +885,16 @@ func (h *Handler) handlePostDocs(ctx context.Context, w http.ResponseWriter, r *
 	}
 
 	if isCosmosQueryRequest(r) {
+		if err := h.checkConsistency(ctx, r, "QueryItems"); err != nil {
+			return err
+		}
 		return h.handleSQLQuery(ctx, w, r, db, schema, body)
 	}
 
 	if strings.EqualFold(strings.TrimSpace(r.Header.Get("x-ms-cosmos-is-batch-request")), "true") {
+		if err := h.checkConsistency(ctx, r, "TransactionalBatch"); err != nil {
+			return err
+		}
 		pkKey, hasPK, err := ExtractPartitionKey(r)
 		if err != nil {
 			return err
@@ -842,6 +903,10 @@ func (h *Handler) handlePostDocs(ctx context.Context, w http.ResponseWriter, r *
 			return badRequestErr("x-ms-documentdb-partitionkey header is required for TransactionalBatch")
 		}
 		return h.handleTransactionalBatch(ctx, w, r, db, schema, pkKey, body)
+	}
+
+	if err := h.checkConsistency(ctx, r, "CreateOrUpsertItem"); err != nil {
+		return err
 	}
 
 	// Create or Upsert
@@ -937,6 +1002,9 @@ func (h *Handler) handlePostDocs(ctx context.Context, w http.ResponseWriter, r *
 }
 
 func (h *Handler) handleGetDoc(ctx context.Context, w http.ResponseWriter, r *http.Request, db string, schema ContainerSchema, docID string) error {
+	if err := h.checkConsistency(ctx, r, "ReadItem"); err != nil {
+		return err
+	}
 	pkKey, hasPK, err := ExtractPartitionKey(r)
 	if err != nil {
 		return err
@@ -981,6 +1049,9 @@ func (h *Handler) handleGetDoc(ctx context.Context, w http.ResponseWriter, r *ht
 }
 
 func (h *Handler) handleReplaceDoc(ctx context.Context, w http.ResponseWriter, r *http.Request, db string, schema ContainerSchema, docID string) error {
+	if err := h.checkConsistency(ctx, r, "ReplaceItem"); err != nil {
+		return err
+	}
 	pkKey, hasPK, err := ExtractPartitionKey(r)
 	if err != nil {
 		return err
@@ -1058,6 +1129,9 @@ func (h *Handler) handleReplaceDoc(ctx context.Context, w http.ResponseWriter, r
 }
 
 func (h *Handler) handlePatchDoc(ctx context.Context, w http.ResponseWriter, r *http.Request, db string, schema ContainerSchema, docID string) error {
+	if err := h.checkConsistency(ctx, r, "PatchItem"); err != nil {
+		return err
+	}
 	pkKey, hasPK, err := ExtractPartitionKey(r)
 	if err != nil {
 		return err
@@ -1138,6 +1212,9 @@ func (h *Handler) handlePatchDoc(ctx context.Context, w http.ResponseWriter, r *
 }
 
 func (h *Handler) handleDeleteDoc(ctx context.Context, w http.ResponseWriter, r *http.Request, _ string, schema ContainerSchema, docID string) error {
+	if err := h.checkConsistency(ctx, r, "DeleteItem"); err != nil {
+		return err
+	}
 	pkKey, hasPK, err := ExtractPartitionKey(r)
 	if err != nil {
 		return err
@@ -1182,6 +1259,9 @@ func (h *Handler) handleDeleteDoc(ctx context.Context, w http.ResponseWriter, r 
 }
 
 func (h *Handler) handleListDocs(ctx context.Context, w http.ResponseWriter, r *http.Request, db string, schema ContainerSchema) error {
+	if err := h.checkConsistency(ctx, r, "ReadFeed"); err != nil {
+		return err
+	}
 	pkKey, hasPK, err := ExtractPartitionKey(r)
 	if err != nil {
 		return err
@@ -1220,6 +1300,9 @@ func (h *Handler) handleSQLQuery(ctx context.Context, w http.ResponseWriter, r *
 	var req SQLQueryRequest
 	if err := json.Unmarshal(body, &req); err != nil {
 		return badRequestErr("Invalid SQL query JSON payload")
+	}
+	if err := h.validateSQLQuery(ctx, req.Query); err != nil {
+		return err
 	}
 	pkKey, hasPK, err := ExtractPartitionKey(r)
 	if err != nil {

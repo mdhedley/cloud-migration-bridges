@@ -12,6 +12,7 @@ import (
 const (
 	defaultReadHeaderTimeout = 10 * time.Second
 	defaultIdleTimeout       = 120 * time.Second
+	defaultShutdownTimeout   = 25 * time.Second
 )
 
 // ShutdownHook is invoked during Server.Shutdown after active HTTP requests
@@ -24,6 +25,7 @@ type ServerOptions struct {
 	ReadHeaderTimeout time.Duration // Default: 10s
 	IdleTimeout       time.Duration // Default: 120s
 	DrainDelay        time.Duration // Default: 0 (set >0 in prod for LB readiness propagation)
+	ShutdownTimeout   time.Duration // Default: 25s (must exceed DrainDelay)
 	DisableH2C        bool          // Default false => Go 1.24 native HTTP/1.1 + h2c enabled
 	ShutdownHooks     []ShutdownHook
 }
@@ -32,9 +34,10 @@ type ServerOptions struct {
 // immediate /healthz/ready drain (503), graceful connection draining, ordered
 // shutdown hooks, and telemetry flushing.
 type Server struct {
-	pipeline   *Pipeline
-	httpServer *http.Server
-	drainDelay time.Duration
+	pipeline        *Pipeline
+	httpServer      *http.Server
+	drainDelay      time.Duration
+	shutdownTimeout time.Duration
 
 	mu           sync.Mutex
 	listenAddr   string
@@ -81,12 +84,25 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	hooks := make([]ShutdownHook, len(opts.ShutdownHooks))
 	copy(hooks, opts.ShutdownHooks)
 
+	drainDelay := opts.DrainDelay
+	if drainDelay <= 0 && opts.Pipeline.Config.ShutdownDrainDelay > 0 {
+		drainDelay = opts.Pipeline.Config.ShutdownDrainDelay
+	}
+	shutTimeout := opts.ShutdownTimeout
+	if shutTimeout <= 0 {
+		shutTimeout = opts.Pipeline.Config.ShutdownTimeout
+	}
+	if shutTimeout <= 0 {
+		shutTimeout = defaultShutdownTimeout
+	}
+
 	return &Server{
-		pipeline:   opts.Pipeline,
-		httpServer: srv,
-		drainDelay: opts.DrainDelay,
-		listenAddr: opts.Pipeline.Config.ListenAddr,
-		hooks:      hooks,
+		pipeline:        opts.Pipeline,
+		httpServer:      srv,
+		drainDelay:      drainDelay,
+		shutdownTimeout: shutTimeout,
+		listenAddr:      opts.Pipeline.Config.ListenAddr,
+		hooks:           hooks,
 	}, nil
 }
 
@@ -128,7 +144,14 @@ func (s *Server) Start(ctx context.Context) error {
 	case err := <-errCh:
 		return err
 	case <-ctx.Done():
-		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutTimeout := s.shutdownTimeout
+		if shutTimeout <= 0 {
+			shutTimeout = defaultShutdownTimeout
+		}
+		if s.drainDelay > 0 && shutTimeout <= s.drainDelay {
+			shutTimeout = s.drainDelay + 5*time.Second
+		}
+		shutCtx, cancel := context.WithTimeout(context.Background(), shutTimeout)
 		defer cancel()
 		shutErr := s.Shutdown(shutCtx)
 		serveErr := <-errCh

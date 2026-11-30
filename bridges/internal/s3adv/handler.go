@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,7 +26,10 @@ import (
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/semantics"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/telemetry"
 )
 
 const streamBufSize = 64 * 1024
@@ -35,6 +39,9 @@ type HandlerOptions struct {
 	Store         gcsstore.Backend
 	FaultChecker  *bridgeboot.FaultChecker
 	SigV4Verifier *auth.SigV4Verifier
+	Metrics       *telemetry.Metrics
+	Semantics     *semantics.Evaluator
+	UBLAEnabled   bool
 	Clock         func() time.Time
 }
 
@@ -43,6 +50,9 @@ type Handler struct {
 	store        gcsstore.Backend
 	faultChecker *bridgeboot.FaultChecker
 	sigv4        *auth.SigV4Verifier
+	metrics      *telemetry.Metrics
+	semantics    *semantics.Evaluator
+	ublaEnabled  bool
 	clock        func() time.Time
 
 	mu      sync.Mutex
@@ -59,9 +69,24 @@ func NewHandler(opts HandlerOptions) *Handler {
 		store:        opts.Store,
 		faultChecker: opts.FaultChecker,
 		sigv4:        opts.SigV4Verifier,
+		metrics:      opts.Metrics,
+		semantics:    opts.Semantics,
+		ublaEnabled:  opts.UBLAEnabled,
 		clock:        clock,
 		uploads:      make(map[string]*multipartUpload),
 	}
+}
+
+// UBLAEnabledFromEnv reads S3_UBLA_ENABLED (or BRIDGE_S3_UBLA_ENABLED), defaulting to true.
+func UBLAEnabledFromEnv() bool {
+	for _, key := range []string{"S3_UBLA_ENABLED", "BRIDGE_S3_UBLA_ENABLED"} {
+		if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+			if v, err := strconv.ParseBool(raw); err == nil {
+				return v
+			}
+		}
+	}
+	return true
 }
 
 // OperationClassifier maps an S3 REST-XML request to a cpguard.EvalRequest.
@@ -164,15 +189,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.faultChecker != nil {
 		if err := h.faultChecker.Check(ctx, "storage", "gcs", "s3"); err != nil {
 			switch status.Code(err) {
-			case codes.ResourceExhausted, codes.Unavailable, codes.Aborted:
+			case codes.ResourceExhausted:
 				w.Header().Set("Retry-After", "2")
-				h.writeS3Err(w, r, http.StatusServiceUnavailable, "SlowDown", "Please reduce your request rate.", "", "")
+				h.writeS3ErrOrigin(w, r, http.StatusServiceUnavailable, "SlowDown", "Please reduce your request rate.", "", "", errmap.OriginGCPQuota)
+			case codes.Unavailable, codes.Aborted:
+				w.Header().Set("Retry-After", "2")
+				h.writeS3ErrOrigin(w, r, http.StatusServiceUnavailable, "SlowDown", "Please reduce your request rate.", "", "", errmap.OriginGCPBackend)
 			case codes.PermissionDenied:
-				h.writeS3Err(w, r, http.StatusForbidden, "AccessDenied", "Access Denied.", "", "")
+				h.writeS3ErrOrigin(w, r, http.StatusForbidden, "AccessDenied", "Access Denied.", "", "", errmap.OriginGCPIAM)
 			case codes.DeadlineExceeded:
-				h.writeS3Err(w, r, http.StatusGatewayTimeout, "RequestTimeout", "Request timed out.", "", "")
+				h.writeS3ErrOrigin(w, r, http.StatusGatewayTimeout, "RequestTimeout", "Request timed out.", "", "", errmap.OriginGCPBackend)
 			default:
-				h.writeS3Err(w, r, http.StatusInternalServerError, "InternalError", "Upstream storage failure.", "", "")
+				h.writeS3ErrOrigin(w, r, http.StatusInternalServerError, "InternalError", "Upstream storage failure.", "", "", errmap.OriginGCPBackend)
 			}
 			return
 		}
@@ -295,6 +323,22 @@ func (h *Handler) handleBucket(w http.ResponseWriter, r *http.Request, bucket st
 			}
 			protocol.SetS3CommonHeaders(w.Header(), "", "")
 			w.WriteHeader(http.StatusOK)
+			return
+		}
+
+		if q.Has("acl") {
+			if !h.checkACLGrant(ctx, w, r, "PutBucketAcl", bucket, "", true) {
+				return
+			}
+			if _, err := h.store.HeadBucket(ctx, bucket); err != nil {
+				h.writeStoreErr(w, r, bucket, "", err)
+				return
+			}
+			protocol.SetS3CommonHeaders(w.Header(), "", "")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if !h.checkACLGrant(ctx, w, r, "CreateBucket", bucket, "", false) {
 			return
 		}
 
@@ -667,6 +711,18 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, bucket, k
 		h.handleObjectLegalHold(w, r, bucket, key, q.Get("versionId"))
 		return
 	}
+	if q.Has("acl") && r.Method == http.MethodPut {
+		if !h.checkACLGrant(ctx, w, r, "PutObjectAcl", bucket, key, true) {
+			return
+		}
+		if _, err := h.store.HeadObject(ctx, bucket, key, q.Get("versionId")); err != nil {
+			h.writeStoreErr(w, r, bucket, key, err)
+			return
+		}
+		protocol.SetS3CommonHeaders(w.Header(), "", "")
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 
 	switch r.Method {
 	case http.MethodPut:
@@ -728,6 +784,9 @@ func (h *Handler) decodeObjectBody(r *http.Request) (io.Reader, *protocol.AWSChu
 
 func (h *Handler) handlePutObject(w http.ResponseWriter, r *http.Request, bucket, key string) {
 	ctx := r.Context()
+	if !h.checkACLGrant(ctx, w, r, "PutObject", bucket, key, false) {
+		return
+	}
 	if _, err := h.store.HeadBucket(ctx, bucket); err != nil {
 		h.writeStoreErr(w, r, bucket, key, err)
 		return
@@ -921,6 +980,9 @@ func (h *Handler) stampS3ObjectHeaders(
 }
 
 func (h *Handler) handleCopyObject(w http.ResponseWriter, r *http.Request, dstBucket, dstKey, rawSrc string) {
+	if !h.checkACLGrant(r.Context(), w, r, "CopyObject", dstBucket, dstKey, false) {
+		return
+	}
 	srcBucket, srcKey, srcVer, ok := parseCopySource(rawSrc)
 	if !ok {
 		h.writeS3Err(w, r, http.StatusBadRequest, "InvalidArgument", "Malformed x-amz-copy-source.", dstBucket, dstKey)
@@ -974,6 +1036,9 @@ func (h *Handler) handleCopyObject(w http.ResponseWriter, r *http.Request, dstBu
 }
 
 func (h *Handler) handleCreateMultipart(w http.ResponseWriter, r *http.Request, bucket, key string) {
+	if !h.checkACLGrant(r.Context(), w, r, "CreateMultipartUpload", bucket, key, false) {
+		return
+	}
 	if _, err := h.store.HeadBucket(r.Context(), bucket); err != nil {
 		h.writeStoreErr(w, r, bucket, key, err)
 		return
@@ -1468,7 +1533,66 @@ func (h *Handler) writeXMLOK(w http.ResponseWriter, status int, payload any) {
 	_, _ = w.Write(full)
 }
 
+func (h *Handler) checkACLGrant(ctx context.Context, w http.ResponseWriter, r *http.Request, op, bucket, key string, isSubresourceACL bool) bool {
+	if !h.ublaEnabled {
+		return true
+	}
+	acl := strings.TrimSpace(r.Header.Get("x-amz-acl"))
+	nonUniform := acl != "" && !strings.EqualFold(acl, "private") && !strings.EqualFold(acl, "bucket-owner-full-control")
+	if !isSubresourceACL && !nonUniform {
+		return true
+	}
+	var msg string
+	if isSubresourceACL {
+		msg = fmt.Sprintf("The bucket %q does not allow ACLs (%s rejected; Uniform Bucket-Level Access enforced)", bucket, op)
+	} else {
+		msg = fmt.Sprintf("The bucket %q does not allow ACLs (x-amz-acl=%q rejected; Uniform Bucket-Level Access enforced)", bucket, acl)
+	}
+	err := h.semantics.Check(ctx, semantics.GuardS3NonUniformACLGrant, op, msg, &errmap.DomainError{
+		Kind:       errmap.KindInvalidArgument,
+		Code:       "AccessControlListNotSupported",
+		HTTPStatus: http.StatusBadRequest,
+		BucketName: bucket,
+		Key:        key,
+		Message:    msg,
+	})
+	if err != nil {
+		h.writeDomainS3Err(w, r, errmap.FromError(err), bucket, key)
+		return false
+	}
+	return true
+}
+
+func (h *Handler) writeDomainS3Err(w http.ResponseWriter, r *http.Request, de *errmap.DomainError, bucket, key string) {
+	if de == nil {
+		h.writeS3ErrOrigin(w, r, http.StatusInternalServerError, "InternalError", "An internal error occurred.", bucket, key, errmap.OriginBridgeInternal)
+		return
+	}
+	for k, v := range de.ExtraHeaders {
+		w.Header().Set(k, v)
+	}
+	origin := errmap.OriginFromError(de, de.HTTPStatus)
+	status := de.HTTPStatus
+	if status == 0 {
+		status = http.StatusBadRequest
+	}
+	code := de.Code
+	if code == "" {
+		code = "InvalidRequest"
+	}
+	h.writeS3ErrOrigin(w, r, status, code, de.Message, bucket, key, origin)
+}
+
 func (h *Handler) writeS3Err(w http.ResponseWriter, r *http.Request, status int, code, msg, bucket, key string) {
+	origin := errmap.ErrorOrigin(w.Header().Get(errmap.HeaderBridgeErrorOrigin))
+	if origin == "" {
+		origin = errmap.StatusFallbackOrigin(status)
+	}
+	h.writeS3ErrOrigin(w, r, status, code, msg, bucket, key, origin)
+}
+
+func (h *Handler) writeS3ErrOrigin(w http.ResponseWriter, r *http.Request, status int, code, msg, bucket, key string, origin errmap.ErrorOrigin) {
+	errmap.SetOriginHeader(w.Header(), origin)
 	headOnly := r != nil && r.Method == http.MethodHead
 	_ = protocol.WriteS3ErrorXML(w, status, protocol.S3ErrorEnvelope{
 		Code:       code,
@@ -1481,24 +1605,24 @@ func (h *Handler) writeS3Err(w http.ResponseWriter, r *http.Request, status int,
 func (h *Handler) writeBodyDecodeErr(w http.ResponseWriter, r *http.Request, bucket, key string, err error) {
 	switch {
 	case errors.Is(err, auth.ErrSignatureDoesNotMatch), errors.Is(err, auth.ErrInvalidClientTokenId), errors.Is(err, auth.ErrExpiredToken):
-		h.writeS3Err(w, r, http.StatusForbidden, "SignatureDoesNotMatch", "The request signature we calculated does not match the signature you provided.", bucket, key)
+		h.writeS3ErrOrigin(w, r, http.StatusForbidden, "SignatureDoesNotMatch", "The request signature we calculated does not match the signature you provided.", bucket, key, errmap.OriginBridgeAuth)
 	case errors.Is(err, protocol.ErrChecksumMismatch):
-		h.writeS3Err(w, r, http.StatusBadRequest, "BadDigest", err.Error(), bucket, key)
+		h.writeS3ErrOrigin(w, r, http.StatusBadRequest, "BadDigest", err.Error(), bucket, key, errmap.OriginBridgeValidation)
 	case errors.Is(err, protocol.ErrDecodedLengthMismatch), errors.Is(err, protocol.ErrInvalidAWSChunked), errors.Is(err, protocol.ErrMissingExpectedTrailer):
-		h.writeS3Err(w, r, http.StatusBadRequest, "InvalidRequest", err.Error(), bucket, key)
+		h.writeS3ErrOrigin(w, r, http.StatusBadRequest, "InvalidRequest", err.Error(), bucket, key, errmap.OriginBridgeValidation)
 	default:
-		h.writeS3Err(w, r, http.StatusBadRequest, "InvalidRequest", err.Error(), bucket, key)
+		h.writeS3ErrOrigin(w, r, http.StatusBadRequest, "InvalidRequest", err.Error(), bucket, key, errmap.OriginBridgeValidation)
 	}
 }
 
 func (h *Handler) writePutErr(w http.ResponseWriter, r *http.Request, bucket, key string, err error) {
 	switch {
 	case errors.Is(err, auth.ErrSignatureDoesNotMatch), errors.Is(err, protocol.ErrChunkSignatureRequired):
-		h.writeS3Err(w, r, http.StatusForbidden, "SignatureDoesNotMatch", "The request signature we calculated does not match the signature you provided.", bucket, key)
+		h.writeS3ErrOrigin(w, r, http.StatusForbidden, "SignatureDoesNotMatch", "The request signature we calculated does not match the signature you provided.", bucket, key, errmap.OriginBridgeAuth)
 	case errors.Is(err, gcsstore.ErrBadDigest), errors.Is(err, protocol.ErrChecksumMismatch):
-		h.writeS3Err(w, r, http.StatusBadRequest, "BadDigest", "The Content-MD5 or checksum value you specified did not match what we received.", bucket, key)
+		h.writeS3ErrOrigin(w, r, http.StatusBadRequest, "BadDigest", "The Content-MD5 or checksum value you specified did not match what we received.", bucket, key, errmap.OriginBridgeValidation)
 	case errors.Is(err, protocol.ErrDecodedLengthMismatch), errors.Is(err, protocol.ErrInvalidAWSChunked), errors.Is(err, protocol.ErrMissingExpectedTrailer):
-		h.writeS3Err(w, r, http.StatusBadRequest, "InvalidRequest", err.Error(), bucket, key)
+		h.writeS3ErrOrigin(w, r, http.StatusBadRequest, "InvalidRequest", err.Error(), bucket, key, errmap.OriginBridgeValidation)
 	default:
 		h.writeStoreErr(w, r, bucket, key, err)
 	}
@@ -1507,27 +1631,27 @@ func (h *Handler) writePutErr(w http.ResponseWriter, r *http.Request, bucket, ke
 func (h *Handler) writeStoreErr(w http.ResponseWriter, r *http.Request, bucket, key string, err error) {
 	switch {
 	case errors.Is(err, gcsstore.ErrBucketNotFound):
-		h.writeS3Err(w, r, http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist.", bucket, key)
+		h.writeS3ErrOrigin(w, r, http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist.", bucket, key, errmap.OriginGCPBackend)
 	case errors.Is(err, gcsstore.ErrBucketAlreadyExists):
-		h.writeS3Err(w, r, http.StatusConflict, "BucketAlreadyOwnedByYou", "Your previous request to create the named bucket succeeded and you already own it.", bucket, key)
+		h.writeS3ErrOrigin(w, r, http.StatusConflict, "BucketAlreadyOwnedByYou", "Your previous request to create the named bucket succeeded and you already own it.", bucket, key, errmap.OriginGCPBackend)
 	case errors.Is(err, gcsstore.ErrBucketNotEmpty):
-		h.writeS3Err(w, r, http.StatusConflict, "BucketNotEmpty", "The bucket you tried to delete is not empty.", bucket, key)
+		h.writeS3ErrOrigin(w, r, http.StatusConflict, "BucketNotEmpty", "The bucket you tried to delete is not empty.", bucket, key, errmap.OriginGCPBackend)
 	case errors.Is(err, gcsstore.ErrObjectNotFound):
-		h.writeS3Err(w, r, http.StatusNotFound, "NoSuchKey", "The specified key does not exist.", bucket, key)
+		h.writeS3ErrOrigin(w, r, http.StatusNotFound, "NoSuchKey", "The specified key does not exist.", bucket, key, errmap.OriginGCPBackend)
 	case errors.Is(err, gcsstore.ErrPreconditionFailed):
-		h.writeS3Err(w, r, http.StatusPreconditionFailed, "PreconditionFailed", "At least one pre-condition you specified did not hold.", bucket, key)
+		h.writeS3ErrOrigin(w, r, http.StatusPreconditionFailed, "PreconditionFailed", "At least one pre-condition you specified did not hold.", bucket, key, errmap.OriginBridgeValidation)
 	case errors.Is(err, gcsstore.ErrNotModified):
 		protocol.SetS3CommonHeaders(w.Header(), "", "")
 		w.WriteHeader(http.StatusNotModified)
 	case errors.Is(err, gcsstore.ErrAccessDenied):
-		h.writeS3Err(w, r, http.StatusForbidden, "AccessDenied", "Access Denied", bucket, key)
+		h.writeS3ErrOrigin(w, r, http.StatusForbidden, "AccessDenied", "Access Denied", bucket, key, errmap.OriginGCPIAM)
 	case errors.Is(err, gcsstore.ErrInvalidRange):
-		h.writeS3Err(w, r, http.StatusRequestedRangeNotSatisfiable, "InvalidRange", "The requested range is not satisfiable.", bucket, key)
+		h.writeS3ErrOrigin(w, r, http.StatusRequestedRangeNotSatisfiable, "InvalidRange", "The requested range is not satisfiable.", bucket, key, errmap.OriginBridgeValidation)
 	case errors.Is(err, gcsstore.ErrTooManyRequests):
 		w.Header().Set("Retry-After", "2")
-		h.writeS3Err(w, r, http.StatusServiceUnavailable, "SlowDown", "Please reduce your request rate.", bucket, key)
+		h.writeS3ErrOrigin(w, r, http.StatusServiceUnavailable, "SlowDown", "Please reduce your request rate.", bucket, key, errmap.OriginGCPQuota)
 	default:
-		h.writeS3Err(w, r, http.StatusInternalServerError, "InternalError", "An internal storage error occurred.", bucket, key)
+		h.writeS3ErrOrigin(w, r, http.StatusInternalServerError, "InternalError", "An internal storage error occurred.", bucket, key, errmap.OriginBridgeInternal)
 	}
 }
 
