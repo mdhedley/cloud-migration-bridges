@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,6 +17,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 )
 
 var (
@@ -339,7 +343,7 @@ func (rs *RuntimeServer) route(w http.ResponseWriter, r *http.Request) {
 			rs.handleInvocationError(w, r, reqID)
 			return
 		}
-		writeRuntimeJSONError(w, http.StatusNotFound, "NotFound", "unsupported runtime invocation endpoint")
+		rs.writeRuntimeJSONError(w, http.StatusNotFound, "NotFound", "unsupported runtime invocation endpoint")
 	case path == "/2018-06-01/runtime/init/error" && r.Method == http.MethodPost:
 		rs.handleInitError(w, r)
 	case path == "/2020-01-01/extension/register" && r.Method == http.MethodPost:
@@ -349,7 +353,7 @@ func (rs *RuntimeServer) route(w http.ResponseWriter, r *http.Request) {
 	case (path == "/2022-07-01/telemetry" || path == "/2022-11-10/telemetry") && r.Method == http.MethodPut:
 		rs.handleTelemetrySubscribe(w, r)
 	default:
-		writeRuntimeJSONError(w, http.StatusNotFound, "NotFound", "unknown lambda runtime endpoint")
+		rs.writeRuntimeJSONError(w, http.StatusNotFound, "NotFound", "unknown lambda runtime endpoint")
 	}
 }
 
@@ -373,26 +377,26 @@ func (rs *RuntimeServer) handleInvocationNext(w http.ResponseWriter, r *http.Req
 	case <-r.Context().Done():
 		return
 	case <-rs.dispatcher.closeCh:
-		writeRuntimeJSONError(w, http.StatusServiceUnavailable, "RuntimeShuttingDown", "lambda runtime shutting down")
+		rs.writeRuntimeJSONError(w, http.StatusServiceUnavailable, "RuntimeShuttingDown", "lambda runtime shutting down")
 	}
 }
 
 func (rs *RuntimeServer) handleInvocationResponse(w http.ResponseWriter, r *http.Request, reqID string) {
 	if reqID == "" || strings.Contains(reqID, "/") {
-		writeRuntimeJSONError(w, http.StatusNotFound, "InvalidRequestId", "invocation not found")
+		rs.writeRuntimeJSONError(w, http.StatusNotFound, "InvalidRequestId", "invocation not found")
 		return
 	}
 	rs.dispatcher.mu.Lock()
 	inv, ok := rs.dispatcher.active[reqID]
 	rs.dispatcher.mu.Unlock()
 	if !ok {
-		writeRuntimeJSONError(w, http.StatusNotFound, "InvalidRequestId", "invocation not found")
+		rs.writeRuntimeJSONError(w, http.StatusNotFound, "InvalidRequestId", "invocation not found")
 		return
 	}
 
 	body, err := io.ReadAll(io.LimitReader(r.Body, int64(25*1024*1024)))
 	if err != nil {
-		writeRuntimeJSONError(w, http.StatusBadRequest, "InvalidPayload", "failed to read response body")
+		rs.writeRuntimeJSONError(w, http.StatusBadRequest, "InvalidPayload", "failed to read response body")
 		return
 	}
 
@@ -413,20 +417,20 @@ func (rs *RuntimeServer) handleInvocationResponse(w http.ResponseWriter, r *http
 
 func (rs *RuntimeServer) handleInvocationError(w http.ResponseWriter, r *http.Request, reqID string) {
 	if reqID == "" || strings.Contains(reqID, "/") {
-		writeRuntimeJSONError(w, http.StatusNotFound, "InvalidRequestId", "invocation not found")
+		rs.writeRuntimeJSONError(w, http.StatusNotFound, "InvalidRequestId", "invocation not found")
 		return
 	}
 	rs.dispatcher.mu.Lock()
 	inv, ok := rs.dispatcher.active[reqID]
 	rs.dispatcher.mu.Unlock()
 	if !ok {
-		writeRuntimeJSONError(w, http.StatusNotFound, "InvalidRequestId", "invocation not found")
+		rs.writeRuntimeJSONError(w, http.StatusNotFound, "InvalidRequestId", "invocation not found")
 		return
 	}
 
 	body, err := io.ReadAll(io.LimitReader(r.Body, int64(1024*1024)))
 	if err != nil {
-		writeRuntimeJSONError(w, http.StatusBadRequest, "InvalidPayload", "failed to read error payload")
+		rs.writeRuntimeJSONError(w, http.StatusBadRequest, "InvalidPayload", "failed to read error payload")
 		return
 	}
 
@@ -463,13 +467,13 @@ func (rs *RuntimeServer) handleInitError(w http.ResponseWriter, r *http.Request)
 func (rs *RuntimeServer) handleExtensionRegister(w http.ResponseWriter, r *http.Request) {
 	extName := strings.TrimSpace(r.Header.Get("Lambda-Extension-Name"))
 	if extName == "" {
-		writeRuntimeJSONError(w, http.StatusForbidden, "Extension.MissingHeader", "Lambda-Extension-Name header is required")
+		rs.writeRuntimeJSONError(w, http.StatusForbidden, "Extension.MissingHeader", "Lambda-Extension-Name header is required")
 		return
 	}
 
 	body, err := io.ReadAll(io.LimitReader(r.Body, 256*1024))
 	if err != nil {
-		writeRuntimeJSONError(w, http.StatusBadRequest, "Extension.InvalidBody", "invalid registration payload")
+		rs.writeRuntimeJSONError(w, http.StatusBadRequest, "Extension.InvalidBody", "invalid registration payload")
 		return
 	}
 
@@ -478,7 +482,7 @@ func (rs *RuntimeServer) handleExtensionRegister(w http.ResponseWriter, r *http.
 	}
 	if len(strings.TrimSpace(string(body))) > 0 {
 		if err := json.Unmarshal(body, &req); err != nil {
-			writeRuntimeJSONError(w, http.StatusBadRequest, "Extension.InvalidBody", "malformed registration JSON")
+			rs.writeRuntimeJSONError(w, http.StatusBadRequest, "Extension.InvalidBody", "malformed registration JSON")
 			return
 		}
 	}
@@ -513,7 +517,7 @@ func (rs *RuntimeServer) handleExtensionRegister(w http.ResponseWriter, r *http.
 func (rs *RuntimeServer) handleExtensionEventNext(w http.ResponseWriter, r *http.Request) {
 	extID := strings.TrimSpace(r.Header.Get("Lambda-Extension-Identifier"))
 	if extID == "" {
-		writeRuntimeJSONError(w, http.StatusForbidden, "Extension.MissingIdentifier", "Lambda-Extension-Identifier header is required")
+		rs.writeRuntimeJSONError(w, http.StatusForbidden, "Extension.MissingIdentifier", "Lambda-Extension-Identifier header is required")
 		return
 	}
 
@@ -521,7 +525,7 @@ func (rs *RuntimeServer) handleExtensionEventNext(w http.ResponseWriter, r *http
 	ext, ok := rs.dispatcher.extensions[extID]
 	rs.dispatcher.mu.Unlock()
 	if !ok {
-		writeRuntimeJSONError(w, http.StatusForbidden, "Extension.UnknownIdentifier", "unknown extension identifier")
+		rs.writeRuntimeJSONError(w, http.StatusForbidden, "Extension.UnknownIdentifier", "unknown extension identifier")
 		return
 	}
 
@@ -546,7 +550,7 @@ func (rs *RuntimeServer) handleExtensionEventNext(w http.ResponseWriter, r *http
 func (rs *RuntimeServer) handleTelemetrySubscribe(w http.ResponseWriter, r *http.Request) {
 	extID := strings.TrimSpace(r.Header.Get("Lambda-Extension-Identifier"))
 	if extID == "" {
-		writeRuntimeJSONError(w, http.StatusForbidden, "Telemetry.MissingIdentifier", "Lambda-Extension-Identifier header is required")
+		rs.writeRuntimeJSONError(w, http.StatusForbidden, "Telemetry.MissingIdentifier", "Lambda-Extension-Identifier header is required")
 		return
 	}
 
@@ -554,13 +558,13 @@ func (rs *RuntimeServer) handleTelemetrySubscribe(w http.ResponseWriter, r *http
 	_, ok := rs.dispatcher.extensions[extID]
 	rs.dispatcher.mu.Unlock()
 	if !ok {
-		writeRuntimeJSONError(w, http.StatusForbidden, "Telemetry.UnknownIdentifier", "unknown extension identifier")
+		rs.writeRuntimeJSONError(w, http.StatusForbidden, "Telemetry.UnknownIdentifier", "unknown extension identifier")
 		return
 	}
 
 	body, err := io.ReadAll(io.LimitReader(r.Body, 256*1024))
 	if err != nil {
-		writeRuntimeJSONError(w, http.StatusBadRequest, "Telemetry.InvalidBody", "invalid telemetry subscription")
+		rs.writeRuntimeJSONError(w, http.StatusBadRequest, "Telemetry.InvalidBody", "invalid telemetry subscription")
 		return
 	}
 
@@ -570,7 +574,7 @@ func (rs *RuntimeServer) handleTelemetrySubscribe(w http.ResponseWriter, r *http
 		Destination   map[string]any `json:"destination"`
 	}
 	if err := json.Unmarshal(body, &sub); err != nil {
-		writeRuntimeJSONError(w, http.StatusBadRequest, "Telemetry.InvalidBody", "malformed telemetry JSON")
+		rs.writeRuntimeJSONError(w, http.StatusBadRequest, "Telemetry.InvalidBody", "malformed telemetry JSON")
 		return
 	}
 
@@ -588,7 +592,41 @@ func (rs *RuntimeServer) handleTelemetrySubscribe(w http.ResponseWriter, r *http
 	_, _ = w.Write([]byte(`{"status":"OK"}`))
 }
 
-func writeRuntimeJSONError(w http.ResponseWriter, status int, errType, msg string) {
+func (rs *RuntimeServer) suppressDiagnosticHeaders() bool {
+	if rs != nil && rs.cfg.Base.SuppressDiagnosticHeaders {
+		return true
+	}
+	if raw, ok := os.LookupEnv(bridgecore.EnvSuppressDiagnosticHeaders); ok {
+		if b, err := strconv.ParseBool(strings.TrimSpace(raw)); err == nil && b {
+			return true
+		}
+	}
+	return false
+}
+
+func runtimeAPIErrorOrigin(status int) errmap.ErrorOrigin {
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return errmap.OriginBridgeAuth
+	case http.StatusServiceUnavailable:
+		return errmap.OriginGCPBackend
+	case http.StatusBadRequest, http.StatusNotFound:
+		return errmap.OriginBridgeValidation
+	default:
+		return errmap.StatusFallbackOrigin(status)
+	}
+}
+
+func (rs *RuntimeServer) writeRuntimeJSONError(w http.ResponseWriter, status int, errType, msg string) {
+	origin := runtimeAPIErrorOrigin(status)
+	if status >= http.StatusBadRequest && !rs.suppressDiagnosticHeaders() {
+		errmap.SetOriginHeader(w.Header(), origin)
+	}
+	slog.Warn("lambda runtime API error",
+		slog.Int("statusCode", status),
+		slog.String("errorType", errType),
+		slog.String("errorOrigin", string(origin)),
+	)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{

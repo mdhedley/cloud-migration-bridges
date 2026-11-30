@@ -186,6 +186,9 @@ func FormatAWSJSON(err error, opts AWSJSONOptions) WireResponse {
 		protocol.SetSSMSecurityHeaders(h)
 	}
 	applyExtraHeaders(h, de.ExtraHeaders)
+	if statusCode >= http.StatusBadRequest && h.Get(HeaderBridgeErrorOrigin) == "" {
+		SetOriginHeader(h, OriginFromError(de, statusCode))
+	}
 	h.Set("Content-Length", strconv.Itoa(len(body)))
 
 	return WireResponse{
@@ -492,6 +495,9 @@ func FormatAWSQueryXML(err error, opts AWSQueryXMLOptions) WireResponse {
 	h.Set("Content-Type", "text/xml; charset=utf-8")
 	h.Set("X-Amzn-RequestId", reqID)
 	applyExtraHeaders(h, de.ExtraHeaders)
+	if statusCode >= http.StatusBadRequest && h.Get(HeaderBridgeErrorOrigin) == "" {
+		SetOriginHeader(h, OriginFromError(de, statusCode))
+	}
 	h.Set("Content-Length", strconv.Itoa(len(body)))
 
 	return WireResponse{
@@ -562,6 +568,9 @@ func FormatAWSS3XML(err error) WireResponse {
 
 	h.Set("Content-Type", protocol.ContentTypeS3XML)
 	applyExtraHeaders(h, de.ExtraHeaders)
+	if statusCode >= http.StatusBadRequest && h.Get(HeaderBridgeErrorOrigin) == "" {
+		SetOriginHeader(h, OriginFromError(de, statusCode))
+	}
 	h.Set("Content-Length", strconv.Itoa(len(body)))
 
 	return WireResponse{

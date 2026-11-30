@@ -284,6 +284,7 @@ func writeServiceBusHTTPError(w http.ResponseWriter, err error) {
 		},
 	})
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	errmap.SetOriginHeader(w.Header(), errmap.OriginFromError(de, status))
 	w.WriteHeader(status)
 	_, _ = w.Write(body)
 }

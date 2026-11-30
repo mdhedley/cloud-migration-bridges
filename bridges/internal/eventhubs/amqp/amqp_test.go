@@ -26,6 +26,7 @@ import (
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
@@ -828,5 +829,97 @@ func TestEventHubsAMQPWebSocketHandshake(t *testing.T) {
 	_, _ = io.ReadFull(br, echoed)
 	if string(echoed) != string(protocol.AMQPHeaderBare[:]) {
 		t.Fatalf("unexpected echoed AMQP header: %v", echoed)
+	}
+}
+
+func TestEventHubsAMQPDescErrorCarriesOriginInfoAndSuppression(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		suppress     bool
+		wantInfoOrig string
+	}{
+		{name: "emits_origin_in_info", suppress: false, wantInfoOrig: string(errmap.OriginBridgeAuth)},
+		{name: "suppresses_origin_when_configured", suppress: true, wantInfoOrig: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := eventhubs.Config{
+				BridgeName:                "azure-eventhubs",
+				GCPProjectID:              "demo-proj",
+				GCPRegion:                 "us-central1",
+				AuthMode:                  auth.AuthModeFederatedPrincipal,
+				SuppressDiagnosticHeaders: tc.suppress,
+				SeedHubs:                  []eventhubs.EventHubSeed{{Name: "eh1", PartitionCount: 2, ConsumerGroups: []string{"$Default"}}},
+			}
+			drv := eventhubs.NewMemoryDriver(cfg, nil)
+			defer drv.Close()
+			svc, err := eventhubs.NewService(cfg, drv, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer svc.Close()
+
+			srv := amqp.NewServer(eventhubs.NewAMQPAdapter(svc), 1<<20)
+			defer srv.Close()
+
+			cConn, sConn := net.Pipe()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var wg sync.WaitGroup
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_ = srv.ServeConn(ctx, sConn)
+			}()
+			defer func() {
+				_ = cConn.Close()
+				wg.Wait()
+			}()
+
+			openAMQPSession(t, cConn)
+
+			att, _ := amqp.EncodeFrame(amqp.DescAttach, []any{
+				"unauth-tx", amqp.UInt(0), false, amqp.UByte(0), amqp.UByte(0),
+				amqp.Described{Descriptor: amqp.DescSource, Value: []any{""}},
+				amqp.Described{Descriptor: amqp.DescTarget, Value: []any{"eh1"}},
+			}, 0, nil, protocol.AMQPFrameTypeAMQP)
+			if _, err := cConn.Write(att); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := protocol.ReadAMQPFrame(cConn, 0); err != nil {
+				t.Fatal(err)
+			}
+			detFrame, err := protocol.ReadAMQPFrame(cConn, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			desc, fields, _, err := amqp.DecodePerformative(detFrame)
+			if err != nil || desc != amqp.DescDetach || len(fields) < 3 {
+				t.Fatalf("expected DETACH with error, got desc=0x%x fields=%v err=%v", desc, fields, err)
+			}
+			dErr, ok := fields[2].(amqp.Described)
+			if !ok {
+				t.Fatalf("expected Described DescError, got %T (%v)", fields[2], fields[2])
+			}
+			errFields, ok := dErr.Value.([]any)
+			if !ok {
+				t.Fatalf("expected []any error fields, got %T", dErr.Value)
+			}
+			if tc.wantInfoOrig == "" {
+				if len(errFields) > 2 {
+					t.Fatalf("expected info map omitted when suppressed, got %v", errFields)
+				}
+				return
+			}
+			if len(errFields) < 3 {
+				t.Fatalf("expected 3-element DescError with info map, got %v", errFields)
+			}
+			infoMap, ok := errFields[2].(map[string]any)
+			if !ok {
+				t.Fatalf("expected decoded info map, got %T (%v)", errFields[2], errFields[2])
+			}
+			if infoMap["x-bridge-error-origin"] != tc.wantInfoOrig {
+				t.Fatalf("info[x-bridge-error-origin] = %v, want %q", infoMap["x-bridge-error-origin"], tc.wantInfoOrig)
+			}
+		})
 	}
 }

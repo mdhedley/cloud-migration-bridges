@@ -3,8 +3,10 @@ package cosmos
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"reflect"
 	"regexp"
 	"sort"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/nosqlstore"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 )
 
 type undefinedMarker struct{}
@@ -38,11 +41,182 @@ type SQLQueryRequest struct {
 	} `json:"parameters"`
 }
 
+// UnsupportedSQLBuiltinError identifies an unsupported Cosmos SQL AST function
+// or window clause rejected by guard cosmos.unsupported_sql_builtin (F34).
+type UnsupportedSQLBuiltinError struct {
+	Node   string
+	Reason string
+}
+
+func (e *UnsupportedSQLBuiltinError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return fmt.Sprintf("unsupported Cosmos SQL AST node %s: %s", e.Node, e.Reason)
+}
+
+var supportedCosmosSQLBuiltins = map[string]bool{
+	"COUNT": true, "SUM": true, "AVG": true, "MIN": true, "MAX": true,
+	"IS_DEFINED": true, "IS_NULL": true, "IS_BOOL": true, "IS_NUMBER": true,
+	"IS_STRING": true, "IS_ARRAY": true, "IS_OBJECT": true,
+	"ARRAY_CONTAINS": true, "ARRAY_LENGTH": true, "ARRAY_SLICE": true, "ARRAY_CONCAT": true,
+	"STARTSWITH": true, "ENDSWITH": true, "CONTAINS": true, "STRINGEQUALS": true,
+	"LOWER": true, "UPPER": true, "TRIM": true, "LEFT": true, "RIGHT": true,
+	"SUBSTRING": true, "CONCAT": true, "LENGTH": true, "REGEXMATCH": true,
+	"ABS": true, "CEILING": true, "FLOOR": true, "ROUND": true,
+	"GETCURRENTDATETIME": true, "GETCURRENTTIMESTAMP": true, "TOSTRING": true,
+}
+
+// ValidateCosmosSQLAST walks q and rejects spatial (ST_*), UDF (udf.*),
+// window clauses (OVER), or unknown built-in function CallExpr nodes.
+func ValidateCosmosSQLAST(q *SelectQuery) error {
+	if q == nil {
+		return nil
+	}
+	var visit func(SQLExpr) error
+	visit = func(expr SQLExpr) error {
+		if expr == nil {
+			return nil
+		}
+		switch e := expr.(type) {
+		case WindowExpr:
+			return &UnsupportedSQLBuiltinError{
+				Node:   fmt.Sprintf("%s(...) OVER (%s)", e.Call.Name, e.Spec),
+				Reason: "window functions (OVER) are not supported across partitions",
+			}
+		case CallExpr:
+			up := strings.ToUpper(strings.TrimSpace(e.Name))
+			switch {
+			case strings.HasPrefix(up, "ST_"):
+				return &UnsupportedSQLBuiltinError{
+					Node:   e.Name + "(...)",
+					Reason: "spatial built-in functions (ST_*) are not supported",
+				}
+			case strings.HasPrefix(up, "UDF."):
+				return &UnsupportedSQLBuiltinError{
+					Node:   e.Name + "(...)",
+					Reason: "user-defined functions (udf.*) are not supported",
+				}
+			case !supportedCosmosSQLBuiltins[up]:
+				return &UnsupportedSQLBuiltinError{
+					Node:   e.Name + "(...)",
+					Reason: "unknown or unsupported Cosmos SQL built-in function",
+				}
+			}
+			for _, arg := range e.Args {
+				if err := visit(arg); err != nil {
+					return err
+				}
+			}
+		case MemberExpr:
+			return visit(e.Object)
+		case IndexExpr:
+			if err := visit(e.Object); err != nil {
+				return err
+			}
+			return visit(e.Index)
+		case UnaryExpr:
+			return visit(e.Expr)
+		case BinaryExpr:
+			if err := visit(e.Left); err != nil {
+				return err
+			}
+			return visit(e.Right)
+		case InExpr:
+			if err := visit(e.Left); err != nil {
+				return err
+			}
+			for _, item := range e.List {
+				if err := visit(item); err != nil {
+					return err
+				}
+			}
+		case BetweenExpr:
+			if err := visit(e.Expr); err != nil {
+				return err
+			}
+			if err := visit(e.Low); err != nil {
+				return err
+			}
+			return visit(e.High)
+		case ArrayLiteralExpr:
+			for _, el := range e.Elements {
+				if err := visit(el); err != nil {
+					return err
+				}
+			}
+		case ObjectLiteralExpr:
+			for _, f := range e.Fields {
+				if err := visit(f.Val); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+
+	if q.IsSelectValue {
+		if err := visit(q.ValueExpr); err != nil {
+			return err
+		}
+	}
+	for _, p := range q.Projections {
+		if err := visit(p.Expr); err != nil {
+			return err
+		}
+	}
+	if err := visit(q.FromExpr); err != nil {
+		return err
+	}
+	for _, j := range q.Joins {
+		if err := visit(j.Path); err != nil {
+			return err
+		}
+	}
+	if err := visit(q.Where); err != nil {
+		return err
+	}
+	for _, g := range q.GroupBy {
+		if err := visit(g); err != nil {
+			return err
+		}
+	}
+	for _, ob := range q.OrderBy {
+		if err := visit(ob.Expr); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func unsupportedSQLDomainErr(uerr *UnsupportedSQLBuiltinError) *errmap.DomainError {
+	return &errmap.DomainError{
+		Kind:         errmap.KindInvalidArgument,
+		Origin:       errmap.OriginBridgeSemanticStrict,
+		Code:         "BadRequest",
+		HTTPStatus:   http.StatusBadRequest,
+		SubStatus:    1001,
+		HasSubStatus: true,
+		Message:      uerr.Error(),
+		ExtraHeaders: map[string]string{
+			errmap.HeaderBridgeErrorOrigin: string(errmap.OriginBridgeSemanticStrict),
+		},
+		Cause: uerr,
+	}
+}
+
 // BuildQueryPlanV2 constructs a PartitionedQueryExecutionInfo v2 response for SDK Gateway queries.
 func BuildQueryPlanV2(rawQuery string) (map[string]any, error) {
 	q, err := ParseCosmosSQL(rawQuery)
 	if err != nil {
 		return nil, badRequestErr("Invalid Cosmos SQL syntax: " + err.Error())
+	}
+	if err := ValidateCosmosSQLAST(q); err != nil {
+		var uerr *UnsupportedSQLBuiltinError
+		if errors.As(err, &uerr) {
+			return nil, unsupportedSQLDomainErr(uerr)
+		}
+		return nil, badRequestErr(err.Error())
 	}
 
 	distinctType := "None"
@@ -156,6 +330,13 @@ func ExecuteCosmosSQL(
 	q, perr := ParseCosmosSQL(req.Query)
 	if perr != nil {
 		return nil, "", badRequestErr("Invalid Cosmos SQL syntax: " + perr.Error())
+	}
+	if verr := ValidateCosmosSQLAST(q); verr != nil {
+		var uerr *UnsupportedSQLBuiltinError
+		if errors.As(verr, &uerr) {
+			return nil, "", unsupportedSQLDomainErr(uerr)
+		}
+		return nil, "", badRequestErr(verr.Error())
 	}
 
 	params := make(map[string]any, len(req.Parameters))

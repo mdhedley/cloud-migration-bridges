@@ -8,6 +8,8 @@ import (
 	"math"
 	"net"
 	"net/url"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
@@ -79,12 +82,20 @@ type BridgeAdapter interface {
 
 // Server serves AMQP 1.0 connections (raw TCP and AMQPWSB10 WebSockets).
 type Server struct {
-	adapter     BridgeAdapter
-	containerID string
-	maxBatch    int
-	mu          sync.Mutex
-	conns       map[net.Conn]struct{}
-	wg          sync.WaitGroup
+	adapter      BridgeAdapter
+	containerID  string
+	maxBatch     int
+	suppressDiag bool
+	mu           sync.Mutex
+	conns        map[net.Conn]struct{}
+	wg           sync.WaitGroup
+}
+
+// SetSuppressDiagnosticHeaders configures whether AMQP error frames omit x-bridge-error-origin.
+func (s *Server) SetSuppressDiagnosticHeaders(suppress bool) {
+	s.mu.Lock()
+	s.suppressDiag = suppress
+	s.mu.Unlock()
 }
 
 // NewServer constructs an AMQP 1.0 Server backed by adapter.
@@ -415,15 +426,56 @@ func (c *connState) detachLinkWithError(ctx context.Context, ch uint16, sess *am
 	detFrame, err := EncodeFrame(DescDetach, []any{
 		UInt(handle),
 		true,
-		Described{Descriptor: DescError, Value: []any{
-			Symbol(ae.Condition),
-			ae.Description,
-		}},
+		c.encodeAMQPError(ae),
 	}, ch, nil, protocol.AMQPFrameTypeAMQP)
 	if err != nil {
 		return err
 	}
 	return c.writeFrame(detFrame)
+}
+
+func (c *connState) suppressDiagnosticHeaders() bool {
+	if c.srv != nil {
+		c.srv.mu.Lock()
+		sup := c.srv.suppressDiag
+		c.srv.mu.Unlock()
+		if sup {
+			return true
+		}
+		if sa, ok := c.srv.adapter.(interface{ SuppressDiagnosticHeaders() bool }); ok && sa.SuppressDiagnosticHeaders() {
+			return true
+		}
+	}
+	if raw, ok := os.LookupEnv(bridgecore.EnvSuppressDiagnosticHeaders); ok {
+		if b, err := strconv.ParseBool(strings.TrimSpace(raw)); err == nil && b {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *connState) encodeAMQPError(ae errmap.AMQPError) Described {
+	fields := []any{
+		Symbol(ae.Condition),
+		ae.Description,
+	}
+	if !c.suppressDiagnosticHeaders() {
+		origin := string(ae.Origin)
+		if origin == "" && ae.Info != nil {
+			if v, ok := ae.Info["x-bridge-error-origin"].(string); ok {
+				origin = v
+			}
+		}
+		if origin != "" {
+			fields = append(fields, map[Symbol]any{
+				Symbol("x-bridge-error-origin"): origin,
+			})
+		}
+	}
+	return Described{
+		Descriptor: DescError,
+		Value:      fields,
+	}
 }
 
 func (c *connState) writeFrame(b []byte) error {
@@ -670,10 +722,7 @@ func (c *connState) handleAttach(ctx context.Context, ch uint16, fields []any) e
 		detFrame, _ := EncodeFrame(DescDetach, []any{
 			UInt(handle),
 			true,
-			Described{Descriptor: DescError, Value: []any{
-				Symbol(attachErr.Condition),
-				attachErr.Description,
-			}},
+			c.encodeAMQPError(*attachErr),
 		}, ch, nil, protocol.AMQPFrameTypeAMQP)
 		return c.writeFrame(detFrame)
 	}
@@ -893,7 +942,7 @@ func (c *connState) handleTransfer(ctx context.Context, ch uint16, fields []any,
 			state := Described{
 				Descriptor: DescRejected,
 				Value: []any{
-					Described{Descriptor: DescError, Value: []any{Symbol(ae.Condition), ae.Description}},
+					c.encodeAMQPError(ae),
 				},
 			}
 			disp, derr := EncodeFrame(DescDisposition, []any{
@@ -940,7 +989,7 @@ func (c *connState) handleTransfer(ctx context.Context, ch uint16, fields []any,
 			state = Described{
 				Descriptor: DescRejected,
 				Value: []any{
-					Described{Descriptor: DescError, Value: []any{Symbol(ae.Condition), ae.Description}},
+					c.encodeAMQPError(ae),
 				},
 			}
 		} else {
@@ -1256,7 +1305,7 @@ func (c *connState) handleDisposition(ctx context.Context, ch uint16, fields []a
 			echoState = Described{
 				Descriptor: DescRejected,
 				Value: []any{
-					Described{Descriptor: DescError, Value: []any{Symbol(ae.Condition), ae.Description}},
+					c.encodeAMQPError(ae),
 				},
 			}
 		} else if echoState == nil {

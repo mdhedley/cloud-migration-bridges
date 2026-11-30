@@ -33,6 +33,7 @@ import (
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
@@ -847,5 +848,38 @@ func TestEventHubsBareAndTabBearerRegressions(t *testing.T) {
 		if rrOK.Code != http.StatusCreated {
 			t.Fatalf("JWKS valid %q status = %d, want 201 (body=%s)", hdr[:8], rrOK.Code, rrOK.Body.String())
 		}
+	}
+}
+
+func TestEventHubsHTTPErrorOrigins(t *testing.T) {
+	p, _, cleanup := newTestPipeline(t, auth.AuthModeWorkloadPassthrough, false, "")
+	defer cleanup()
+
+	// 1. Forged JWT -> 401 bridge-auth
+	reqUnauth := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8088/e2e-eh/messages", strings.NewReader(`{"Body":"hi"}`))
+	reqUnauth.Header.Set("Content-Type", "application/json")
+	reqUnauth.Header.Set("Authorization", "Bearer forged.jwt.token")
+	rrUnauth := httptest.NewRecorder()
+	p.ServeHTTP(rrUnauth, reqUnauth)
+	if rrUnauth.Code != http.StatusUnauthorized || rrUnauth.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginBridgeAuth) {
+		t.Fatalf("forged JWT = %d origin=%q, want 401 bridge-auth", rrUnauth.Code, rrUnauth.Header().Get(errmap.HeaderBridgeErrorOrigin))
+	}
+
+	// 2. Missing hub -> 404 gcp-backend
+	reqMiss := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8088/missing-hub/messages", strings.NewReader(`{"Body":"hi"}`))
+	reqMiss.Header.Set("Content-Type", "application/json")
+	rrMiss := httptest.NewRecorder()
+	p.ServeHTTP(rrMiss, reqMiss)
+	if rrMiss.Code != http.StatusNotFound || rrMiss.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginGCPBackend) {
+		t.Fatalf("missing hub = %d origin=%q, want 404 gcp-backend", rrMiss.Code, rrMiss.Header().Get(errmap.HeaderBridgeErrorOrigin))
+	}
+
+	// 3. Invalid batch JSON -> 400 bridge-validation
+	reqBad := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8088/e2e-eh/messages", strings.NewReader(`{bad-json`))
+	reqBad.Header.Set("Content-Type", "application/vnd.microsoft.servicebus.json")
+	rrBad := httptest.NewRecorder()
+	p.ServeHTTP(rrBad, reqBad)
+	if rrBad.Code != http.StatusBadRequest || rrBad.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginBridgeValidation) {
+		t.Fatalf("bad JSON = %d origin=%q, want 400 bridge-validation", rrBad.Code, rrBad.Header().Get(errmap.HeaderBridgeErrorOrigin))
 	}
 }

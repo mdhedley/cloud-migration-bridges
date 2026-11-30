@@ -16,6 +16,7 @@ import (
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
@@ -908,5 +909,19 @@ func TestStopExecutionWinsOverInFlightCallbackRace(t *testing.T) {
 				t.Fatalf("execution status overwritten after StopExecution: got status=%q error=%q, want ABORTED/UserAbort", desc.Status, desc.Error)
 			}
 		})
+	}
+}
+
+func TestWorkflowsDirectJSONErrorOrigins(t *testing.T) {
+	rrAWS := httptest.NewRecorder()
+	writeAWSJSON10(rrAWS, http.StatusBadRequest, map[string]string{"message": "bad"})
+	if rrAWS.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginBridgeValidation) {
+		t.Fatalf("writeAWSJSON10(400) origin = %q, want bridge-validation", rrAWS.Header().Get(errmap.HeaderBridgeErrorOrigin))
+	}
+
+	rrPlain := httptest.NewRecorder()
+	writePlainJSON(rrPlain, http.StatusServiceUnavailable, map[string]string{"error": "unavailable"})
+	if rrPlain.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginGCPBackend) {
+		t.Fatalf("writePlainJSON(503) origin = %q, want gcp-backend", rrPlain.Header().Get(errmap.HeaderBridgeErrorOrigin))
 	}
 }

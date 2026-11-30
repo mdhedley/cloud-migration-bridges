@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,7 +27,10 @@ import (
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/semantics"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/telemetry"
 )
 
 const (
@@ -43,6 +47,9 @@ type HandlerOptions struct {
 	UDKDeriver       auth.UDKKeyDeriver
 	JWKSVerifier     *auth.JWKSVerifier
 	FaultChecker     *bridgeboot.FaultChecker
+	Metrics          *telemetry.Metrics
+	Semantics        *semantics.Evaluator
+	PageBlobMode     bool
 	AllowedCopyHosts []string
 	Clock            func() time.Time
 }
@@ -54,6 +61,9 @@ type Handler struct {
 	udkDeriver       auth.UDKKeyDeriver
 	jwksVerifier     *auth.JWKSVerifier
 	faultChecker     *bridgeboot.FaultChecker
+	metrics          *telemetry.Metrics
+	semantics        *semantics.Evaluator
+	pageBlobMode     bool
 	allowedCopyHosts map[string]bool
 	state            *stateStore
 	clock            func() time.Time
@@ -84,10 +94,25 @@ func NewHandler(opts HandlerOptions) *Handler {
 		udkDeriver:       opts.UDKDeriver,
 		jwksVerifier:     opts.JWKSVerifier,
 		faultChecker:     opts.FaultChecker,
+		metrics:          opts.Metrics,
+		semantics:        opts.Semantics,
+		pageBlobMode:     opts.PageBlobMode,
 		allowedCopyHosts: allowed,
 		state:            newStateStore(clock),
 		clock:            clock,
 	}
+}
+
+// PageBlobModeFromEnv reads ENABLE_PAGEBLOB_PROFILE (or BRIDGE_ENABLE_PAGEBLOB_PROFILE), defaulting to false.
+func PageBlobModeFromEnv() bool {
+	for _, key := range []string{"ENABLE_PAGEBLOB_PROFILE", "BRIDGE_ENABLE_PAGEBLOB_PROFILE"} {
+		if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+			if v, err := strconv.ParseBool(raw); err == nil {
+				return v
+			}
+		}
+	}
+	return false
 }
 
 // OperationClassifier maps an Azure Blob REST request to a cpguard.EvalRequest.
@@ -204,15 +229,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.faultChecker != nil {
 		if err := h.faultChecker.Check(ctx, "storage", "gcs"); err != nil {
 			switch status.Code(err) {
-			case codes.ResourceExhausted, codes.Unavailable, codes.Aborted:
+			case codes.ResourceExhausted:
 				w.Header().Set("Retry-After", "2")
-				_ = protocol.WriteAzureXMLError(w, r, http.StatusServiceUnavailable, "ServerBusy", "Storage backend temporarily busy; please retry.", protocol.AzureHeaderOptions{})
+				h.writeXMLErrOrigin(w, r, http.StatusServiceUnavailable, "ServerBusy", "Storage backend temporarily busy; please retry.", errmap.OriginGCPQuota)
+			case codes.Unavailable, codes.Aborted:
+				w.Header().Set("Retry-After", "2")
+				h.writeXMLErrOrigin(w, r, http.StatusServiceUnavailable, "ServerBusy", "Storage backend temporarily busy; please retry.", errmap.OriginGCPBackend)
 			case codes.PermissionDenied:
-				_ = protocol.WriteAzureXMLError(w, r, http.StatusForbidden, "AuthorizationFailure", "Access denied by upstream storage policy.", protocol.AzureHeaderOptions{})
+				h.writeXMLErrOrigin(w, r, http.StatusForbidden, "AuthorizationFailure", "Access denied by upstream storage policy.", errmap.OriginGCPIAM)
 			case codes.DeadlineExceeded:
-				_ = protocol.WriteAzureXMLError(w, r, http.StatusGatewayTimeout, "OperationTimedOut", "Storage operation timed out.", protocol.AzureHeaderOptions{})
+				h.writeXMLErrOrigin(w, r, http.StatusGatewayTimeout, "OperationTimedOut", "Storage operation timed out.", errmap.OriginGCPBackend)
 			default:
-				_ = protocol.WriteAzureXMLError(w, r, http.StatusInternalServerError, "InternalError", "Upstream storage failure.", protocol.AzureHeaderOptions{})
+				h.writeXMLErrOrigin(w, r, http.StatusInternalServerError, "InternalError", "Upstream storage failure.", errmap.OriginGCPBackend)
 			}
 			return
 		}
@@ -227,7 +255,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Enforce explicit Authorization: Bearer JWT validation in ALL auth modes
 	// (including WORKLOAD_PASSTHROUGH) so forged/bare/tab Bearer headers ALWAYS fail closed.
 	if err := h.verifyExplicitBearerToken(ctx, r); err != nil {
-		h.writeXMLErr(w, r, http.StatusUnauthorized, "AuthenticationFailed", "Invalid or unauthorized Bearer token.")
+		h.writeXMLErrOrigin(w, r, http.StatusUnauthorized, "AuthenticationFailed", "Invalid or unauthorized Bearer token.", errmap.OriginBridgeAuth)
 		return
 	}
 
@@ -235,11 +263,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if auth.IsUserDelegationSASRequest(r) {
 		sasP, err := auth.VerifyUserDelegationSAS(ctx, r, acct, h.udkDeriver, h.clock)
 		if err != nil {
-			h.writeXMLErr(w, r, http.StatusForbidden, "AuthenticationFailed", err.Error())
+			h.writeXMLErrOrigin(w, r, http.StatusForbidden, "AuthenticationFailed", err.Error(), errmap.OriginBridgeAuth)
 			return
 		}
 		if !sasAllowsOp(sasP.Permissions, r.Method, q) {
-			h.writeXMLErr(w, r, http.StatusForbidden, "AuthorizationPermissionMismatch", "This request is not authorized to perform this operation using this permission.")
+			h.writeXMLErrOrigin(w, r, http.StatusForbidden, "AuthorizationPermissionMismatch", "This request is not authorized to perform this operation using this permission.", errmap.OriginBridgeAuth)
 			return
 		}
 	}
@@ -688,6 +716,17 @@ func (h *Handler) handlePutBlob(w http.ResponseWriter, r *http.Request, cont, bl
 
 	switch blobKind(blobType) {
 	case blobKindPage:
+		if !h.pageBlobMode {
+			msg := "PageBlob operations are disabled on standard GCS profile; set enable_pageblob_profile = true (ENABLE_PAGEBLOB_PROFILE=true)"
+			err := h.semantics.Check(ctx, semantics.GuardAzBlobPageBlobUnsupported, "PutBlob", msg, &errmap.DomainError{
+				Kind:       errmap.KindInvalidArgument,
+				Code:       "InvalidBlobType",
+				HTTPStatus: http.StatusBadRequest,
+				Message:    msg,
+			})
+			h.writeDomainXMLErr(w, r, errmap.FromError(err))
+			return
+		}
 		rawLen := strings.TrimSpace(r.Header.Get("x-ms-blob-content-length"))
 		size, err := strconv.ParseInt(rawLen, 10, 64)
 		if err != nil || size < 0 || size%512 != 0 {
@@ -1029,6 +1068,17 @@ func (h *Handler) handleAppendBlock(w http.ResponseWriter, r *http.Request, cont
 
 func (h *Handler) handlePutPage(w http.ResponseWriter, r *http.Request, cont, blob, leaseID string) {
 	ctx := r.Context()
+	if !h.pageBlobMode {
+		msg := "PageBlob operations are disabled on standard GCS profile; set enable_pageblob_profile = true (ENABLE_PAGEBLOB_PROFILE=true)"
+		err := h.semantics.Check(ctx, semantics.GuardAzBlobPageBlobUnsupported, "PutPage", msg, &errmap.DomainError{
+			Kind:       errmap.KindInvalidArgument,
+			Code:       "InvalidBlobType",
+			HTTPStatus: http.StatusBadRequest,
+			Message:    msg,
+		})
+		h.writeDomainXMLErr(w, r, errmap.FromError(err))
+		return
+	}
 	if _, err := h.store.HeadObject(ctx, cont, blob, ""); err != nil {
 		h.writeStoreErr(w, r, cont, err)
 		return
@@ -1049,7 +1099,14 @@ func (h *Handler) handlePutPage(w http.ResponseWriter, r *http.Request, cont, bl
 	rngHdr := firstStr(r.Header.Get("x-ms-range"), r.Header.Get("Range"))
 	start, end, ok := parseAzureByteRange(rngHdr)
 	if !ok || end < start || start%512 != 0 || (end+1)%512 != 0 {
-		h.writeXMLErr(w, r, http.StatusBadRequest, "InvalidPageRange", "The page range specified is invalid or not 512-byte aligned.")
+		msg := "The page range specified is invalid or not 512-byte aligned."
+		err := h.semantics.Check(ctx, semantics.GuardAzBlobPageBlobUnsupported, "PutPage", msg, &errmap.DomainError{
+			Kind:       errmap.KindInvalidRange,
+			Code:       "InvalidPageRange",
+			HTTPStatus: http.StatusBadRequest,
+			Message:    msg,
+		})
+		h.writeDomainXMLErr(w, r, errmap.FromError(err))
 		return
 	}
 	var data []byte
@@ -1068,7 +1125,13 @@ func (h *Handler) handlePutPage(w http.ResponseWriter, r *http.Request, cont, bl
 	pst, err := h.state.putPage(cont, blob, start, end, writeMode == "clear", data)
 	if err != nil {
 		if errors.Is(err, errInvalidPageRange) {
-			h.writeXMLErr(w, r, http.StatusBadRequest, "InvalidPageRange", err.Error())
+			semErr := h.semantics.Check(ctx, semantics.GuardAzBlobPageBlobUnsupported, "PutPage", err.Error(), &errmap.DomainError{
+				Kind:       errmap.KindInvalidRange,
+				Code:       "InvalidPageRange",
+				HTTPStatus: http.StatusBadRequest,
+				Message:    err.Error(),
+			})
+			h.writeDomainXMLErr(w, r, errmap.FromError(semErr))
 			return
 		}
 		h.writeStoreErr(w, r, cont, err)
@@ -1564,45 +1627,74 @@ func (h *Handler) writeXMLOK(w http.ResponseWriter, r *http.Request, status int,
 	_, _ = w.Write(full)
 }
 
+func (h *Handler) writeDomainXMLErr(w http.ResponseWriter, r *http.Request, de *errmap.DomainError) {
+	if de == nil {
+		h.writeXMLErrOrigin(w, r, http.StatusInternalServerError, "InternalError", "An internal error occurred.", errmap.OriginBridgeInternal)
+		return
+	}
+	for k, v := range de.ExtraHeaders {
+		w.Header().Set(k, v)
+	}
+	origin := errmap.OriginFromError(de, de.HTTPStatus)
+	status := de.HTTPStatus
+	if status == 0 {
+		status = http.StatusBadRequest
+	}
+	code := de.Code
+	if code == "" {
+		code = "InvalidInput"
+	}
+	h.writeXMLErrOrigin(w, r, status, code, de.Message, origin)
+}
+
 func (h *Handler) writeXMLErr(w http.ResponseWriter, r *http.Request, status int, code, msg string) {
+	origin := errmap.ErrorOrigin(w.Header().Get(errmap.HeaderBridgeErrorOrigin))
+	if origin == "" {
+		origin = errmap.StatusFallbackOrigin(status)
+	}
+	h.writeXMLErrOrigin(w, r, status, code, msg, origin)
+}
+
+func (h *Handler) writeXMLErrOrigin(w http.ResponseWriter, r *http.Request, status int, code, msg string, origin errmap.ErrorOrigin) {
+	errmap.SetOriginHeader(w.Header(), origin)
 	_ = protocol.WriteAzureXMLError(w, r, status, code, msg, protocol.AzureHeaderOptions{})
 }
 
 func (h *Handler) writeStoreErr(w http.ResponseWriter, r *http.Request, _ string, err error) {
 	switch {
 	case errors.Is(err, gcsstore.ErrBucketNotFound):
-		h.writeXMLErr(w, r, http.StatusNotFound, "ContainerNotFound", "The specified container does not exist.")
+		h.writeXMLErrOrigin(w, r, http.StatusNotFound, "ContainerNotFound", "The specified container does not exist.", errmap.OriginGCPBackend)
 	case errors.Is(err, gcsstore.ErrBucketAlreadyExists):
-		h.writeXMLErr(w, r, http.StatusConflict, "ContainerAlreadyExists", "The specified container already exists.")
+		h.writeXMLErrOrigin(w, r, http.StatusConflict, "ContainerAlreadyExists", "The specified container already exists.", errmap.OriginGCPBackend)
 	case errors.Is(err, gcsstore.ErrObjectNotFound):
-		h.writeXMLErr(w, r, http.StatusNotFound, "BlobNotFound", "The specified blob does not exist.")
+		h.writeXMLErrOrigin(w, r, http.StatusNotFound, "BlobNotFound", "The specified blob does not exist.", errmap.OriginGCPBackend)
 	case errors.Is(err, gcsstore.ErrPreconditionFailed):
-		h.writeXMLErr(w, r, http.StatusPreconditionFailed, "ConditionNotMet", "The condition specified using HTTP conditional header(s) is not met.")
+		h.writeXMLErrOrigin(w, r, http.StatusPreconditionFailed, "ConditionNotMet", "The condition specified using HTTP conditional header(s) is not met.", errmap.OriginBridgeValidation)
 	case errors.Is(err, gcsstore.ErrNotModified):
 		h.setCommon(w, r, "", time.Time{})
 		w.WriteHeader(http.StatusNotModified)
 	case errors.Is(err, gcsstore.ErrInvalidRange):
-		h.writeXMLErr(w, r, http.StatusRequestedRangeNotSatisfiable, "InvalidRange", "The range specified is invalid for the current size of the resource.")
+		h.writeXMLErrOrigin(w, r, http.StatusRequestedRangeNotSatisfiable, "InvalidRange", "The range specified is invalid for the current size of the resource.", errmap.OriginBridgeValidation)
 	case errors.Is(err, gcsstore.ErrTooManyRequests):
 		w.Header().Set("Retry-After", "2")
-		h.writeXMLErr(w, r, http.StatusServiceUnavailable, "ServerBusy", "Storage service busy; retry.")
+		h.writeXMLErrOrigin(w, r, http.StatusServiceUnavailable, "ServerBusy", "Storage service busy; retry.", errmap.OriginGCPQuota)
 	default:
-		h.writeXMLErr(w, r, http.StatusInternalServerError, "InternalError", "An internal storage error occurred.")
+		h.writeXMLErrOrigin(w, r, http.StatusInternalServerError, "InternalError", "An internal storage error occurred.", errmap.OriginBridgeInternal)
 	}
 }
 
 func (h *Handler) writeLeaseErr(w http.ResponseWriter, r *http.Request, isContainer bool, err error) {
 	switch {
 	case errors.Is(err, errLeaseRequired):
-		h.writeXMLErr(w, r, http.StatusPreconditionFailed, "LeaseIdMissing", "There is currently a lease on the resource and no lease ID was specified in the request.")
+		h.writeXMLErrOrigin(w, r, http.StatusPreconditionFailed, "LeaseIdMissing", "There is currently a lease on the resource and no lease ID was specified in the request.", errmap.OriginBridgeValidation)
 	case errors.Is(err, errLeaseMismatch):
 		code := "LeaseIdMismatchWithBlobOperation"
 		if isContainer {
 			code = "LeaseIdMismatchWithContainerOperation"
 		}
-		h.writeXMLErr(w, r, http.StatusPreconditionFailed, code, "The lease ID specified did not match the lease ID.")
+		h.writeXMLErrOrigin(w, r, http.StatusPreconditionFailed, code, "The lease ID specified did not match the lease ID.", errmap.OriginBridgeValidation)
 	default:
-		h.writeXMLErr(w, r, http.StatusConflict, "LeaseLost", err.Error())
+		h.writeXMLErrOrigin(w, r, http.StatusConflict, "LeaseLost", err.Error(), errmap.OriginBridgeValidation)
 	}
 }
 

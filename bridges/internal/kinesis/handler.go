@@ -389,6 +389,7 @@ func (h *Handler) HandleError(w http.ResponseWriter, r *http.Request) error {
 	default:
 		return &errmap.DomainError{
 			Kind:       errmap.KindInvalidArgument,
+			Origin:     errmap.OriginBridgeUnsupported,
 			Code:       "UnknownOperationException",
 			HTTPStatus: http.StatusBadRequest,
 			Message:    fmt.Sprintf("Unsupported Kinesis operation %q.", op),

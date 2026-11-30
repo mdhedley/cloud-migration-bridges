@@ -13,6 +13,8 @@ import (
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/codec"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/observe"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/semantics"
 )
 
 // ErrNonLoopbackPassthrough is shared with auth.ErrNonLoopbackPassthrough so
@@ -20,14 +22,17 @@ import (
 var ErrNonLoopbackPassthrough = auth.ErrNonLoopbackPassthrough
 
 const (
-	EnvBridgeName             = "BRIDGE_NAME"
-	EnvGCPProjectID           = "GCP_PROJECT_ID"
-	EnvGCPRegion              = "GCP_REGION"
-	EnvLogLevel               = "LOG_LEVEL"
-	EnvSTSEndpoint            = "STS_ENDPOINT"
-	EnvSTSRegion              = "STS_REGION"
-	EnvSTSAccountID           = "STS_ACCOUNT_ID"
-	EnvSTSDefaultDurationSecs = "STS_DEFAULT_DURATION_SECONDS"
+	EnvBridgeName                = "BRIDGE_NAME"
+	EnvGCPProjectID              = "GCP_PROJECT_ID"
+	EnvGCPRegion                 = "GCP_REGION"
+	EnvLogLevel                  = "LOG_LEVEL"
+	EnvSTSEndpoint               = "STS_ENDPOINT"
+	EnvSTSRegion                 = "STS_REGION"
+	EnvSTSAccountID              = "STS_ACCOUNT_ID"
+	EnvSTSDefaultDurationSecs    = "STS_DEFAULT_DURATION_SECONDS"
+	EnvShutdownDrainDelay        = "BRIDGE_SHUTDOWN_DRAIN_DELAY"
+	EnvShutdownTimeout           = "BRIDGE_SHUTDOWN_TIMEOUT"
+	EnvSuppressDiagnosticHeaders = "BRIDGE_SUPPRESS_DIAGNOSTIC_HEADERS"
 )
 
 // OIDCConfig holds external IdP / Workforce & Workload Identity Federation settings.
@@ -65,6 +70,11 @@ type Config struct {
 	OIDC                        OIDCConfig
 	STS                         STSConfig
 	Emulators                   gcpclient.EmulatorEndpoints
+	Semantics                   semantics.Config
+	Observe                     observe.Config
+	ShutdownDrainDelay          time.Duration
+	ShutdownTimeout             time.Duration
+	SuppressDiagnosticHeaders   bool
 }
 
 type configDefaults struct {
@@ -131,6 +141,9 @@ func ConfigFromLookup(lookup func(string) (string, bool), opts ...ConfigOption) 
 			AWSAccountID:    "000000000000",
 			DefaultDuration: time.Hour,
 		},
+		Semantics:       semantics.DefaultConfig(),
+		Observe:         observe.DefaultConfig(),
+		ShutdownTimeout: defaultShutdownTimeout,
 	}
 
 	if raw, ok := lookup(EnvBridgeName); ok && strings.TrimSpace(raw) != "" {
@@ -235,6 +248,40 @@ func ConfigFromLookup(lookup func(string) (string, bool), opts ...ConfigOption) 
 		cfg.STS.DefaultDuration = time.Duration(secs) * time.Second
 	}
 
+	semCfg, err := semantics.ConfigFromLookup(lookup)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.Semantics = semCfg
+
+	obsCfg, err := observe.ConfigFromLookup(lookup)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.Observe = obsCfg
+
+	if raw, ok := lookup(EnvShutdownDrainDelay); ok && strings.TrimSpace(raw) != "" {
+		d, err := time.ParseDuration(strings.TrimSpace(raw))
+		if err != nil || d < 0 {
+			return Config{}, fmt.Errorf("bridgecore: invalid %s=%q: %w", EnvShutdownDrainDelay, raw, err)
+		}
+		cfg.ShutdownDrainDelay = d
+	}
+	if raw, ok := lookup(EnvShutdownTimeout); ok && strings.TrimSpace(raw) != "" {
+		d, err := time.ParseDuration(strings.TrimSpace(raw))
+		if err != nil || d <= 0 {
+			return Config{}, fmt.Errorf("bridgecore: invalid %s=%q: %w", EnvShutdownTimeout, raw, err)
+		}
+		cfg.ShutdownTimeout = d
+	}
+	if raw, ok := lookup(EnvSuppressDiagnosticHeaders); ok && strings.TrimSpace(raw) != "" {
+		v, err := strconv.ParseBool(strings.TrimSpace(raw))
+		if err != nil {
+			return Config{}, fmt.Errorf("bridgecore: invalid boolean for %s=%q: %w", EnvSuppressDiagnosticHeaders, raw, err)
+		}
+		cfg.SuppressDiagnosticHeaders = v
+	}
+
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
@@ -265,6 +312,21 @@ func (c Config) Validate() error {
 	}
 	if c.STS.DefaultDuration != 0 && (c.STS.DefaultDuration < 900*time.Second || c.STS.DefaultDuration > 43200*time.Second) {
 		return fmt.Errorf("bridgecore: STS.DefaultDuration must be in [900s, 43200s], got %v", c.STS.DefaultDuration)
+	}
+	if err := c.Semantics.Validate(); err != nil {
+		return err
+	}
+	if err := c.Observe.Validate(); err != nil {
+		return err
+	}
+	if c.ShutdownDrainDelay < 0 {
+		return fmt.Errorf("bridgecore: ShutdownDrainDelay must be non-negative, got %v", c.ShutdownDrainDelay)
+	}
+	if c.ShutdownTimeout < 0 {
+		return fmt.Errorf("bridgecore: ShutdownTimeout must be non-negative, got %v", c.ShutdownTimeout)
+	}
+	if c.ShutdownTimeout > 0 && c.ShutdownDrainDelay >= c.ShutdownTimeout {
+		return fmt.Errorf("bridgecore: ShutdownTimeout (%v) must exceed ShutdownDrainDelay (%v)", c.ShutdownTimeout, c.ShutdownDrainDelay)
 	}
 	return nil
 }

@@ -41,17 +41,21 @@ type Category0Graduation struct {
 
 // Options configures evolution Plan construction.
 type Options struct {
-	TargetStage string
-	ToCategory0 bool
+	TargetStage       string
+	ToCategory0       bool
+	MetricsSource     string
+	GraduationSamples []GraduationOpSample
 }
 
 // Plan represents the full Stage 1 -> Stage 3 (optional Stage 2) migration checklist.
 type Plan struct {
-	TargetPath           string                `json:"targetPath"`
-	TargetStage          string                `json:"targetStage"`
-	ToCategory0          bool                  `json:"toCategory0,omitempty"`
-	Category0Graduations []Category0Graduation `json:"category0Graduations,omitempty"`
-	Steps                []PlanStep            `json:"steps"`
+	TargetPath           string                   `json:"targetPath"`
+	TargetStage          string                   `json:"targetStage"`
+	ToCategory0          bool                     `json:"toCategory0,omitempty"`
+	MetricsSource        string                   `json:"metricsSource,omitempty"`
+	GraduationRankings   []ServiceGraduationScore `json:"graduationRankings,omitempty"`
+	Category0Graduations []Category0Graduation    `json:"category0Graduations,omitempty"`
+	Steps                []PlanStep               `json:"steps"`
 }
 
 // ValidateTargetStage verifies that targetStage is one of 1, 2, 3, or all.
@@ -133,6 +137,8 @@ func BuildWithOptions(res *scanner.ScanResult, ms []manifests.Manifest, opts Opt
 		TargetPath:           res.TargetPath,
 		TargetStage:          targetStage,
 		ToCategory0:          opts.ToCategory0,
+		MetricsSource:        opts.MetricsSource,
+		GraduationRankings:   ComputeGraduationRankings(opts.GraduationSamples),
 		Category0Graduations: graduations,
 		Steps:                steps,
 	}
@@ -191,6 +197,22 @@ func renderMarkdown(plan *Plan) []byte {
 	buf.WriteString("- **Recommended Default Path**: `Stage 1 -> Stage 3` (`deployment_topology = \"resources_only\"`, with Stage 2 optional for high-call-density Tier-A or `tools/sdkgen` Tier-B envelopes)\n")
 	buf.WriteString("- **Stage 1 Topology**: `deployment_topology = \"sidecar_spec\"` (`SCHEMA_MODE=BILINGUAL_NATIVE`, `AUTH_MODE=FEDERATED_PRINCIPAL`)\n")
 	buf.WriteString("- **Stage 3 Retirement Topology**: `deployment_topology = \"resources_only\"` (retires Stage 1 sidecar compute with zero data migration)\n\n")
+
+	if len(plan.GraduationRankings) > 0 {
+		buf.WriteString("## Stage 3 Graduation Burn-Down Ranking\n\n")
+		if plan.MetricsSource != "" {
+			fmt.Fprintf(&buf, "- **Metrics Source**: `%s`\n", plan.MetricsSource)
+		}
+		buf.WriteString("- **EffortScore Formula**: `EffortScore = 1*N_trivial + 3*N_moderate + 8*N_complex` (ranked by lowest EffortScore, then highest traffic per effort point)\n\n")
+		buf.WriteString("| Rank | Bridge | Trivial (1x) | Moderate (3x) | Complex (8x) | EffortScore | Observed Traffic | Traffic / Effort | Target Topology | Recommendation |\n")
+		buf.WriteString("|---:|---|---:|---:|---:|---:|---:|---:|---|---|\n")
+		for _, g := range plan.GraduationRankings {
+			fmt.Fprintf(&buf, "| %d | `%s` | %d | %d | %d | %d | %.0f | %.2f | `%s` | %s |\n",
+				g.Rank, g.Bridge, g.TrivialOps, g.ModerateOps, g.ComplexOps,
+				g.EffortScore, g.TotalTraffic, g.TrafficPerEffort, g.Stage3Topology, g.RecommendedAction)
+		}
+		buf.WriteString("\n")
+	}
 
 	if plan.ToCategory0 || len(plan.Category0Graduations) > 0 {
 		buf.WriteString("## Category 0 Native GCP Graduation Checklist\n\n")

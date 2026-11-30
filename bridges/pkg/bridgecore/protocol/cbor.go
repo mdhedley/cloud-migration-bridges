@@ -98,6 +98,7 @@ func UnmarshalCBOR(mode CBORMode, data []byte, dst any) error {
 type CBORResponseOptions struct {
 	IncludeCRC32 bool
 	RequestID    string
+	ExtraHeaders map[string]string
 }
 
 // WriteCBORResponse encodes v in the requested CBORMode and writes it with
@@ -125,6 +126,9 @@ func WriteCBORResponseWithOptions(w http.ResponseWriter, mode CBORMode, status i
 	h.Set("X-Amzn-RequestId", reqID)
 	if opts.IncludeCRC32 {
 		h.Set("X-Amz-Crc32", FormatAWSCrc32Header(CRC32IEEE(body)))
+	}
+	for k, val := range opts.ExtraHeaders {
+		h.Set(k, val)
 	}
 	h.Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(status)

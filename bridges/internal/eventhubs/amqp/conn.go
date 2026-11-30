@@ -8,6 +8,8 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
@@ -78,12 +81,20 @@ type BridgeAdapter interface {
 
 // Server serves AMQP 1.0 connections (raw TCP and AMQPWSB10 WebSockets) for Event Hubs.
 type Server struct {
-	adapter     BridgeAdapter
-	containerID string
-	maxBatch    int
-	mu          sync.Mutex
-	conns       map[net.Conn]struct{}
-	wg          sync.WaitGroup
+	adapter      BridgeAdapter
+	containerID  string
+	maxBatch     int
+	suppressDiag bool
+	mu           sync.Mutex
+	conns        map[net.Conn]struct{}
+	wg           sync.WaitGroup
+}
+
+// SetSuppressDiagnosticHeaders configures whether AMQP error frames omit x-bridge-error-origin.
+func (s *Server) SetSuppressDiagnosticHeaders(suppress bool) {
+	s.mu.Lock()
+	s.suppressDiag = suppress
+	s.mu.Unlock()
 }
 
 // NewServer constructs an Event Hubs AMQP 1.0 Server backed by adapter.
@@ -405,10 +416,7 @@ func (c *connState) evictLink(ch uint16, evicted *amqpLink, ae errmap.AMQPError)
 		detFrame, err := EncodeFrame(DescDetach, []any{
 			UInt(evicted.handle),
 			true,
-			Described{Descriptor: DescError, Value: []any{
-				Symbol(ae.Condition),
-				ae.Description,
-			}},
+			c.encodeAMQPError(ae),
 		}, ch, nil, protocol.AMQPFrameTypeAMQP)
 		if err == nil {
 			_ = c.writeFrame(detFrame)
@@ -441,10 +449,7 @@ func (c *connState) detachLinkWithError(ctx context.Context, ch uint16, handle u
 		detFrame, err := EncodeFrame(DescDetach, []any{
 			UInt(handle),
 			true,
-			Described{Descriptor: DescError, Value: []any{
-				Symbol(ae.Condition),
-				ae.Description,
-			}},
+			c.encodeAMQPError(ae),
 		}, ch, nil, protocol.AMQPFrameTypeAMQP)
 		if err != nil {
 			writeErr = err
@@ -458,6 +463,50 @@ func (c *connState) detachLinkWithError(ctx context.Context, ch uint16, handle u
 		c.srv.adapter.DetachReceiver(ctx, lnk.address, lnk.id)
 	}
 	return writeErr
+}
+
+func (c *connState) suppressDiagnosticHeaders() bool {
+	if c.srv != nil {
+		c.srv.mu.Lock()
+		sup := c.srv.suppressDiag
+		c.srv.mu.Unlock()
+		if sup {
+			return true
+		}
+		if sa, ok := c.srv.adapter.(interface{ SuppressDiagnosticHeaders() bool }); ok && sa.SuppressDiagnosticHeaders() {
+			return true
+		}
+	}
+	if raw, ok := os.LookupEnv(bridgecore.EnvSuppressDiagnosticHeaders); ok {
+		if b, err := strconv.ParseBool(strings.TrimSpace(raw)); err == nil && b {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *connState) encodeAMQPError(ae errmap.AMQPError) Described {
+	fields := []any{
+		Symbol(ae.Condition),
+		ae.Description,
+	}
+	if !c.suppressDiagnosticHeaders() {
+		origin := string(ae.Origin)
+		if origin == "" && ae.Info != nil {
+			if v, ok := ae.Info["x-bridge-error-origin"].(string); ok {
+				origin = v
+			}
+		}
+		if origin != "" {
+			fields = append(fields, map[Symbol]any{
+				Symbol("x-bridge-error-origin"): origin,
+			})
+		}
+	}
+	return Described{
+		Descriptor: DescError,
+		Value:      fields,
+	}
 }
 
 func (c *connState) writeFrame(b []byte) error {
@@ -736,10 +785,12 @@ func (c *connState) handleAttach(ctx context.Context, ch uint16, fields []any) e
 		} else if !isMgmt && addr != "" && c.srv.adapter != nil {
 			if clientIsReceiver {
 				evictFn := func(reason string) {
-					c.evictLink(ch, lnk, errmap.AMQPError{
-						Condition:   errmap.AMQPConditionLinkStolen,
-						Description: reason,
-					})
+					c.evictLink(ch, lnk, errmap.ToAMQPError(&errmap.DomainError{
+						Kind:    errmap.KindLinkStolen,
+						Origin:  errmap.OriginBridgeValidation,
+						Code:    errmap.AMQPConditionLinkStolen,
+						Message: reason,
+					}))
 				}
 				if err := c.srv.adapter.AttachReceiver(authCtx, addr, lnk.id, selectorFilter, epoch, hasEpoch, evictFn); err != nil {
 					ae := errmap.ToAMQPError(err)
@@ -791,10 +842,7 @@ func (c *connState) handleAttach(ctx context.Context, ch uint16, fields []any) e
 		detFrame, _ := EncodeFrame(DescDetach, []any{
 			UInt(handle),
 			true,
-			Described{Descriptor: DescError, Value: []any{
-				Symbol(attachErr.Condition),
-				attachErr.Description,
-			}},
+			c.encodeAMQPError(*attachErr),
 		}, ch, nil, protocol.AMQPFrameTypeAMQP)
 		err := c.writeFrame(detFrame)
 		lnk.sendMu.Unlock()
@@ -1002,7 +1050,7 @@ func (c *connState) handleTransfer(ctx context.Context, ch uint16, fields []any,
 			state := Described{
 				Descriptor: DescRejected,
 				Value: []any{
-					Described{Descriptor: DescError, Value: []any{Symbol(ae.Condition), ae.Description}},
+					c.encodeAMQPError(ae),
 				},
 			}
 			disp, derr := EncodeFrame(DescDisposition, []any{
@@ -1053,7 +1101,7 @@ func (c *connState) handleTransfer(ctx context.Context, ch uint16, fields []any,
 			state = Described{
 				Descriptor: DescRejected,
 				Value: []any{
-					Described{Descriptor: DescError, Value: []any{Symbol(ae.Condition), ae.Description}},
+					c.encodeAMQPError(ae),
 				},
 			}
 		} else {

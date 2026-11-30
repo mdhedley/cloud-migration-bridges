@@ -44,10 +44,10 @@ var htmlReportTmpl = template.Must(template.New("report").Parse(`<!DOCTYPE html>
 </table>
 <h2>Findings</h2>
 <table>
-  <thead><tr><th>File</th><th>Line</th><th>Verdict</th><th>Bridge</th><th>Symbol</th><th>Recommendation</th></tr></thead>
+  <thead><tr><th>File</th><th>Line</th><th>Source</th><th>Verdict</th><th>Bridge</th><th>Symbol</th><th>Recommendation</th></tr></thead>
   <tbody>
     {{range .Findings}}
-    <tr><td><code>{{.File}}</code></td><td>{{.Line}}</td><td><code>{{.Verdict}}</code></td><td><code>{{.BridgeSlug}}</code></td><td><code>{{.Symbol}}</code></td><td>{{.Recommendation}}</td></tr>
+    <tr><td><code>{{.File}}</code></td><td>{{.Line}}</td><td><code>{{if .Source}}{{.Source}}{{else}}static{{end}}</code></td><td><code>{{.Verdict}}</code></td><td><code>{{.BridgeSlug}}</code></td><td><code>{{.Symbol}}</code></td><td>{{.Recommendation}}</td></tr>
     {{end}}
   </tbody>
 </table>

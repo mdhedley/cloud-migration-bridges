@@ -344,3 +344,51 @@ run "reject_enable_kms_sts_iam_true_with_null_kms_key" {
 
   expect_failures = [google_kms_crypto_key_iam_member.sts_session_aead]
 }
+
+run "reject_invalid_shutdown_and_probe_lifecycle_inputs" {
+  command = plan
+
+  variables {
+    shutdown_drain_delay                 = "-5s"
+    shutdown_timeout                     = "invalid"
+    startup_probe_period_seconds         = 0
+    k8s_termination_grace_period_seconds = 0
+  }
+
+  expect_failures = [
+    var.shutdown_drain_delay,
+    var.shutdown_timeout,
+    var.startup_probe_period_seconds,
+    var.k8s_termination_grace_period_seconds,
+  ]
+}
+
+run "reject_zero_shutdown_timeout_seconds" {
+  command = plan
+
+  variables {
+    shutdown_timeout = "0s"
+  }
+
+  expect_failures = [var.shutdown_timeout]
+}
+
+run "reject_zero_shutdown_timeout_millis" {
+  command = plan
+
+  variables {
+    shutdown_timeout = "0ms"
+  }
+
+  expect_failures = [var.shutdown_timeout]
+}
+
+run "reject_zero_shutdown_timeout_minutes" {
+  command = plan
+
+  variables {
+    shutdown_timeout = "0m"
+  }
+
+  expect_failures = [var.shutdown_timeout]
+}

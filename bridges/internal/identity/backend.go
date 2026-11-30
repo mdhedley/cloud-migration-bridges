@@ -125,67 +125,73 @@ func mapBackendError(err error) error {
 	case errors.Is(err, ErrUserNotFound):
 		return &errmap.DomainError{
 			Kind:       errmap.KindNotFound,
+			Origin:     errmap.OriginGCPBackend,
 			Code:       "UserNotFoundException",
 			HTTPStatus: 400,
 			Message:    "User does not exist.",
 			Cause:      err,
 			ExtraHeaders: map[string]string{
-				"X-Bridge-Error-Origin": "bridge-identity",
+				errmap.HeaderBridgeErrorOrigin: string(errmap.OriginGCPBackend),
 			},
 		}
 	case errors.Is(err, ErrEmailExists):
 		return &errmap.DomainError{
 			Kind:       errmap.KindAlreadyExists,
+			Origin:     errmap.OriginGCPBackend,
 			Code:       "UsernameExistsException",
 			HTTPStatus: 400,
 			Message:    "An account with the given email or username already exists.",
 			Cause:      err,
 			ExtraHeaders: map[string]string{
-				"X-Bridge-Error-Origin": "bridge-identity",
+				errmap.HeaderBridgeErrorOrigin: string(errmap.OriginGCPBackend),
 			},
 		}
 	case errors.Is(err, ErrInvalidPassword):
 		return &errmap.DomainError{
 			Kind:       errmap.KindUnauthenticated,
+			Origin:     errmap.OriginBridgeAuth,
 			Code:       "NotAuthorizedException",
 			HTTPStatus: 400,
 			Message:    "Incorrect username or password.",
 			Cause:      err,
 			ExtraHeaders: map[string]string{
-				"X-Bridge-Error-Origin": "bridge-identity",
+				errmap.HeaderBridgeErrorOrigin: string(errmap.OriginBridgeAuth),
 			},
 		}
 	case errors.Is(err, ErrUserDisabled):
 		return &errmap.DomainError{
 			Kind:       errmap.KindConditionalCheckFailed,
+			Origin:     errmap.OriginBridgeAuth,
 			Code:       "NotAuthorizedException",
 			HTTPStatus: 400,
 			Message:    "User is disabled.",
 			Cause:      err,
 			ExtraHeaders: map[string]string{
-				"X-Bridge-Error-Origin": "bridge-identity",
+				errmap.HeaderBridgeErrorOrigin: string(errmap.OriginBridgeAuth),
 			},
 		}
 	case errors.Is(err, ErrInvalidCode):
 		return &errmap.DomainError{
 			Kind:       errmap.KindInvalidArgument,
+			Origin:     errmap.OriginBridgeValidation,
 			Code:       "CodeMismatchException",
 			HTTPStatus: 400,
 			Message:    "Invalid verification code provided, please try again.",
 			Cause:      err,
 			ExtraHeaders: map[string]string{
-				"X-Bridge-Error-Origin": "bridge-identity",
+				errmap.HeaderBridgeErrorOrigin: string(errmap.OriginBridgeValidation),
 			},
 		}
 	case errors.Is(err, ErrExpiredCode):
 		return &errmap.DomainError{
 			Kind:       errmap.KindInvalidArgument,
+			Origin:     errmap.OriginBridgeValidation,
 			Code:       "ExpiredCodeException",
 			HTTPStatus: 400,
 			Message:    "Invalid code provided, please request a code again.",
 			Cause:      err,
 			ExtraHeaders: map[string]string{
-				"X-Bridge-Error-Origin": "bridge-identity",
+				errmap.HeaderBridgeErrorOrigin: string(errmap.OriginBridgeValidation),
 			},
 		}
 	default:
@@ -196,11 +202,12 @@ func mapBackendError(err error) error {
 func cognitoInvalidParam(msg string) *errmap.DomainError {
 	return &errmap.DomainError{
 		Kind:       errmap.KindInvalidArgument,
+		Origin:     errmap.OriginBridgeValidation,
 		Code:       "InvalidParameterException",
 		HTTPStatus: 400,
 		Message:    msg,
 		ExtraHeaders: map[string]string{
-			"X-Bridge-Error-Origin": "bridge-validation",
+			errmap.HeaderBridgeErrorOrigin: string(errmap.OriginBridgeValidation),
 		},
 	}
 }
@@ -208,11 +215,12 @@ func cognitoInvalidParam(msg string) *errmap.DomainError {
 func cognitoNotAuthorized(msg string) *errmap.DomainError {
 	return &errmap.DomainError{
 		Kind:       errmap.KindUnauthenticated,
+		Origin:     errmap.OriginBridgeAuth,
 		Code:       "NotAuthorizedException",
 		HTTPStatus: 400,
 		Message:    msg,
 		ExtraHeaders: map[string]string{
-			"X-Bridge-Error-Origin": "bridge-identity",
+			errmap.HeaderBridgeErrorOrigin: string(errmap.OriginBridgeAuth),
 		},
 	}
 }

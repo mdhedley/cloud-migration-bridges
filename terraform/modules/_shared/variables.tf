@@ -646,3 +646,54 @@ variable "k8s_image_pull_policy" {
     error_message = "k8s_image_pull_policy must be one of: \"Always\", \"IfNotPresent\", \"Never\"."
   }
 }
+
+# =============================================================================
+# F36 Graceful Drain & Startup Probe Lifecycle Inputs
+# =============================================================================
+
+variable "shutdown_drain_delay" {
+  description = "Optional graceful SIGTERM drain delay duration (BRIDGE_SHUTDOWN_DRAIN_DELAY) before closing the bridge listener. When null, resolves to \"5s\" for sidecar_spec, \"3s\" for cloud_run_internal, and \"0s\" for resources_only."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.shutdown_drain_delay == null ? true : try(can(regex("^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+$", var.shutdown_drain_delay)), false)
+    error_message = "shutdown_drain_delay must be null or a valid non-negative Go duration string (for example, \"5s\", \"3s\", or \"500ms\")."
+  }
+}
+
+variable "shutdown_timeout" {
+  description = "Maximum graceful shutdown timeout duration (BRIDGE_SHUTDOWN_TIMEOUT) before terminating in-flight requests and shutdown hooks."
+  type        = string
+  default     = "25s"
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+$", var.shutdown_timeout)) && !can(regex("^(0+(\\.0+)?(ns|us|ms|s|m|h))+$", var.shutdown_timeout))
+    error_message = "shutdown_timeout must be a valid positive (non-zero) Go duration string (for example, \"25s\")."
+  }
+}
+
+variable "startup_probe_period_seconds" {
+  description = "Startup probe polling interval in seconds (1-300) for /healthz/ready on Cloud Run and GKE native sidecars."
+  type        = number
+  default     = 1
+  nullable    = false
+
+  validation {
+    condition     = var.startup_probe_period_seconds >= 1 && var.startup_probe_period_seconds <= 300 && floor(var.startup_probe_period_seconds) == var.startup_probe_period_seconds
+    error_message = "startup_probe_period_seconds must be an integer between 1 and 300."
+  }
+}
+
+variable "k8s_termination_grace_period_seconds" {
+  description = "Recommended Kubernetes Pod terminationGracePeriodSeconds (>= 1) for GKE 1.29+ native sidecar pods."
+  type        = number
+  default     = 30
+  nullable    = false
+
+  validation {
+    condition     = var.k8s_termination_grace_period_seconds >= 1 && floor(var.k8s_termination_grace_period_seconds) == var.k8s_termination_grace_period_seconds
+    error_message = "k8s_termination_grace_period_seconds must be an integer >= 1."
+  }
+}

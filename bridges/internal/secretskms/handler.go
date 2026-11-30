@@ -178,10 +178,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	target := strings.TrimSpace(r.Header.Get("X-Amz-Target"))
 	if _, err := auth.ExtractSingleAuthorizationHeader(r.Header); err != nil {
 		if target != "" {
-			_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "IncompleteSignature", "Conflicting or multiple Authorization headers are not permitted.", protocol.AWSJSONResponseOptions{Version: "1.1"})
+			writeAWSJSONErrWithOrigin(w, http.StatusBadRequest, "IncompleteSignature", "Conflicting or multiple Authorization headers are not permitted.", protocol.AWSJSONResponseOptions{Version: "1.1"}, errmap.OriginBridgeAuth)
 			return
 		}
-		writeAzureJSONErr(w, http.StatusUnauthorized, "Unauthorized", "Conflicting or multiple Authorization headers are not permitted.")
+		writeAzureJSONErrWithOrigin(w, http.StatusUnauthorized, "Unauthorized", "Conflicting or multiple Authorization headers are not permitted.", errmap.OriginBridgeAuth)
 		return
 	}
 	if target != "" {
@@ -194,7 +194,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "TrentService":
 			h.handleKMS(w, r, op)
 		default:
-			_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "UnknownOperationException", "Unsupported X-Amz-Target", protocol.AWSJSONResponseOptions{Version: "1.1"})
+			writeAWSJSONErrWithOrigin(w, http.StatusBadRequest, "UnknownOperationException", "Unsupported X-Amz-Target", protocol.AWSJSONResponseOptions{Version: "1.1"}, errmap.OriginBridgeUnsupported)
 		}
 		return
 	}
@@ -206,7 +206,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(path, "/kv") || strings.HasPrefix(path, "/locks") || strings.HasPrefix(path, "/snapshots") || strings.HasPrefix(path, "/labels") || strings.HasPrefix(path, "/revisions"):
 		h.handleAppConfig(w, r)
 	default:
-		writeAzureJSONErr(w, http.StatusNotFound, "NotFound", "Unsupported endpoint path")
+		writeAzureJSONErrWithOrigin(w, http.StatusNotFound, "NotFound", "Unsupported endpoint path", errmap.OriginBridgeUnsupported)
 	}
 }
 
@@ -340,7 +340,7 @@ func (h *Handler) handleSecretsManager(w http.ResponseWriter, r *http.Request, o
 	ctx := r.Context()
 	principal, err := h.resolvePrincipal(ctx, r, false)
 	if err != nil {
-		_ = protocol.WriteAWSJSONError(w, http.StatusUnauthorized, "InvalidIdentityToken", errmap.SanitizeWireMessage(err.Error()), protocol.AWSJSONResponseOptions{Version: "1.1"})
+		writeAWSJSONErrWithOrigin(w, http.StatusUnauthorized, "InvalidIdentityToken", errmap.SanitizeWireMessage(err.Error()), protocol.AWSJSONResponseOptions{Version: "1.1"}, errmap.OriginBridgeAuth)
 		return
 	}
 	var req map[string]any
@@ -436,7 +436,7 @@ func (h *Handler) handleSecretsManager(w http.ResponseWriter, r *http.Request, o
 	case "GetRandomPassword":
 		length := 32
 		if n, present, err := parseBoundedIntField(req, "PasswordLength", 1, 4096); err != nil {
-			_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "InvalidParameterException", err.Error(), protocol.AWSJSONResponseOptions{Version: "1.1"})
+			writeAWSJSONErrWithOrigin(w, http.StatusBadRequest, "InvalidParameterException", err.Error(), protocol.AWSJSONResponseOptions{Version: "1.1"}, errmap.OriginBridgeValidation)
 			return
 		} else if present {
 			length = n
@@ -450,7 +450,7 @@ func (h *Handler) handleSecretsManager(w http.ResponseWriter, r *http.Request, o
 		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, map[string]any{"RandomPassword": string(buf)}, protocol.AWSJSONResponseOptions{Version: "1.1"})
 
 	default:
-		_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "InvalidRequestException", "Unsupported SecretsManager operation "+op, protocol.AWSJSONResponseOptions{Version: "1.1"})
+		writeAWSJSONErrWithOrigin(w, http.StatusBadRequest, "InvalidRequestException", "Unsupported SecretsManager operation "+op, protocol.AWSJSONResponseOptions{Version: "1.1"}, errmap.OriginBridgeUnsupported)
 	}
 }
 
@@ -466,7 +466,7 @@ func (h *Handler) handleSSM(w http.ResponseWriter, r *http.Request, op string) {
 	}
 	principal, err := h.resolvePrincipal(ctx, r, false)
 	if err != nil {
-		_ = protocol.WriteAWSJSONError(w, http.StatusUnauthorized, "InvalidIdentityToken", errmap.SanitizeWireMessage(err.Error()), ssmOpts)
+		writeAWSJSONErrWithOrigin(w, http.StatusUnauthorized, "InvalidIdentityToken", errmap.SanitizeWireMessage(err.Error()), ssmOpts, errmap.OriginBridgeAuth)
 		return
 	}
 	var req map[string]any
@@ -558,7 +558,7 @@ func (h *Handler) handleSSM(w http.ResponseWriter, r *http.Request, op string) {
 		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, map[string]any{}, ssmOpts)
 
 	default:
-		_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "ValidationException", "Unsupported SSM operation "+op, ssmOpts)
+		writeAWSJSONErrWithOrigin(w, http.StatusBadRequest, "ValidationException", "Unsupported SSM operation "+op, ssmOpts, errmap.OriginBridgeUnsupported)
 	}
 }
 
@@ -575,7 +575,7 @@ func (h *Handler) handleKMS(w http.ResponseWriter, r *http.Request, op string) {
 		Expires:      "0",
 	}
 	if _, err := h.resolvePrincipal(ctx, r, false); err != nil {
-		_ = protocol.WriteAWSJSONError(w, http.StatusUnauthorized, "InvalidIdentityToken", errmap.SanitizeWireMessage(err.Error()), kmsOpts)
+		writeAWSJSONErrWithOrigin(w, http.StatusUnauthorized, "InvalidIdentityToken", errmap.SanitizeWireMessage(err.Error()), kmsOpts, errmap.OriginBridgeAuth)
 		return
 	}
 	var req map[string]any
@@ -588,7 +588,7 @@ func (h *Handler) handleKMS(w http.ResponseWriter, r *http.Request, op string) {
 	case "CreateKey":
 		rec, err := h.backend.CreateKMSKey(ctx, strField(req, "KeySpec"), strField(req, "KeyUsage"), strField(req, "Description"))
 		if err != nil {
-			_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "KMSInvalidStateException", errmap.SanitizeWireMessage(err.Error()), kmsOpts)
+			writeAWSJSONErrWithOrigin(w, http.StatusBadRequest, "KMSInvalidStateException", errmap.SanitizeWireMessage(err.Error()), kmsOpts, errmap.OriginFromError(errmap.FromError(err), http.StatusBadRequest))
 			return
 		}
 		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, map[string]any{
@@ -627,7 +627,7 @@ func (h *Handler) handleKMS(w http.ResponseWriter, r *http.Request, op string) {
 		keyID := strField(req, "KeyId")
 		pt, err := base64.StdEncoding.DecodeString(strField(req, "Plaintext"))
 		if err != nil {
-			_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "InvalidCiphertextException", "invalid base64 Plaintext", kmsOpts)
+			writeAWSJSONErrWithOrigin(w, http.StatusBadRequest, "InvalidCiphertextException", "invalid base64 Plaintext", kmsOpts, errmap.OriginBridgeValidation)
 			return
 		}
 		encCtx := strMapField(req, "EncryptionContext")
@@ -645,7 +645,7 @@ func (h *Handler) handleKMS(w http.ResponseWriter, r *http.Request, op string) {
 	case "Decrypt":
 		ctBytes, err := base64.StdEncoding.DecodeString(strField(req, "CiphertextBlob"))
 		if err != nil {
-			_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "InvalidCiphertextException", "invalid base64 CiphertextBlob", kmsOpts)
+			writeAWSJSONErrWithOrigin(w, http.StatusBadRequest, "InvalidCiphertextException", "invalid base64 CiphertextBlob", kmsOpts, errmap.OriginBridgeValidation)
 			return
 		}
 		encCtx := strMapField(req, "EncryptionContext")
@@ -669,7 +669,7 @@ func (h *Handler) handleKMS(w http.ResponseWriter, r *http.Request, op string) {
 			nBytes = 16
 		}
 		if nb, present, err := parseBoundedIntField(req, "NumberOfBytes", 1, 1024); err != nil {
-			_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "ValidationException", err.Error(), kmsOpts)
+			writeAWSJSONErrWithOrigin(w, http.StatusBadRequest, "ValidationException", err.Error(), kmsOpts, errmap.OriginBridgeValidation)
 			return
 		} else if present {
 			nBytes = nb
@@ -695,7 +695,7 @@ func (h *Handler) handleKMS(w http.ResponseWriter, r *http.Request, op string) {
 		keyID := strField(req, "KeyId")
 		msg, err := base64.StdEncoding.DecodeString(strField(req, "Message"))
 		if err != nil {
-			_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "ValidationException", "invalid base64 Message", kmsOpts)
+			writeAWSJSONErrWithOrigin(w, http.StatusBadRequest, "ValidationException", "invalid base64 Message", kmsOpts, errmap.OriginBridgeValidation)
 			return
 		}
 		alg := strField(req, "SigningAlgorithm")
@@ -722,7 +722,7 @@ func (h *Handler) handleKMS(w http.ResponseWriter, r *http.Request, op string) {
 		msg, _ := base64.StdEncoding.DecodeString(strField(req, "Message"))
 		sig, err := base64.StdEncoding.DecodeString(strField(req, "Signature"))
 		if err != nil {
-			_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "KMSInvalidSignatureException", "invalid base64 Signature", kmsOpts)
+			writeAWSJSONErrWithOrigin(w, http.StatusBadRequest, "KMSInvalidSignatureException", "invalid base64 Signature", kmsOpts, errmap.OriginBridgeValidation)
 			return
 		}
 		alg := strField(req, "SigningAlgorithm")
@@ -759,7 +759,7 @@ func (h *Handler) handleKMS(w http.ResponseWriter, r *http.Request, op string) {
 		}, kmsOpts)
 
 	default:
-		_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "UnsupportedOperationException", "Unsupported KMS operation "+op, kmsOpts)
+		writeAWSJSONErrWithOrigin(w, http.StatusBadRequest, "UnsupportedOperationException", "Unsupported KMS operation "+op, kmsOpts, errmap.OriginBridgeUnsupported)
 	}
 }
 
@@ -808,7 +808,7 @@ func (h *Handler) handleKeyVault(w http.ResponseWriter, r *http.Request) {
 			}
 			sec, err := h.backend.PutKVSecret(ctx, name, req.Value, req.ContentType, enabled, req.Tags)
 			if err != nil {
-				writeAzureJSONErr(w, http.StatusInternalServerError, "InternalError", errmap.NormalizeDomainError(err).Message)
+				writeAzureJSONErrWithOrigin(w, http.StatusInternalServerError, "InternalError", errmap.NormalizeDomainError(err).Message, errmap.OriginFromError(errmap.FromError(err), http.StatusInternalServerError))
 				return
 			}
 			writeKVJSON(w, http.StatusOK, map[string]any{
@@ -1067,7 +1067,7 @@ func (h *Handler) handleAppConfig(w http.ResponseWriter, r *http.Request) {
 				case errors.Is(err, errPrecondition):
 					writeAzureJSONErr(w, http.StatusPreconditionFailed, "PreconditionFailed", "ETag condition not met.")
 				default:
-					writeAzureJSONErr(w, http.StatusInternalServerError, "InternalError", errmap.NormalizeDomainError(err).Message)
+					writeAzureJSONErrWithOrigin(w, http.StatusInternalServerError, "InternalError", errmap.NormalizeDomainError(err).Message, errmap.OriginFromError(errmap.FromError(err), http.StatusInternalServerError))
 				}
 				return
 			}
@@ -1101,7 +1101,7 @@ func (h *Handler) handleAppConfig(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Sync-Token", h.backend.CurrentSyncToken())
 					w.WriteHeader(http.StatusNoContent)
 				default:
-					writeAzureJSONErr(w, http.StatusInternalServerError, "InternalError", errmap.NormalizeDomainError(err).Message)
+					writeAzureJSONErrWithOrigin(w, http.StatusInternalServerError, "InternalError", errmap.NormalizeDomainError(err).Message, errmap.OriginFromError(errmap.FromError(err), http.StatusInternalServerError))
 				}
 				return
 			}
@@ -1132,28 +1132,39 @@ func formatAppCfgKV(e *appConfigKV) map[string]any {
 // Error & Response Helpers
 // ---------------------------------------------------------------------------
 
+func writeAWSJSONErrWithOrigin(w http.ResponseWriter, status int, code, msg string, opts protocol.AWSJSONResponseOptions, origin errmap.ErrorOrigin) {
+	if status >= http.StatusBadRequest {
+		if origin == "" {
+			origin = errmap.StatusFallbackOrigin(status)
+		}
+		errmap.SetOriginHeader(w.Header(), origin)
+	}
+	_ = protocol.WriteAWSJSONError(w, status, code, msg, opts)
+}
+
 func (h *Handler) writeAWSErr(w http.ResponseWriter, err error, opts protocol.AWSJSONResponseOptions, notFoundCode, existsCode string) {
 	switch {
 	case errors.Is(err, errNotFound):
-		_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, notFoundCode, "The requested resource was not found.", opts)
+		writeAWSJSONErrWithOrigin(w, http.StatusBadRequest, notFoundCode, "The requested resource was not found.", opts, errmap.OriginGCPBackend)
 	case errors.Is(err, errAlreadyExists):
-		_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, existsCode, "The specified resource already exists.", opts)
+		writeAWSJSONErrWithOrigin(w, http.StatusBadRequest, existsCode, "The specified resource already exists.", opts, errmap.OriginGCPBackend)
 	case errors.Is(err, errInvalidCiphertext):
-		_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "InvalidCiphertextException", "The ciphertext refers to a customer master key that does not exist, does not exist in this region, or you are not allowed to access.", opts)
+		writeAWSJSONErrWithOrigin(w, http.StatusBadRequest, "InvalidCiphertextException", "The ciphertext refers to a customer master key that does not exist, does not exist in this region, or you are not allowed to access.", opts, errmap.OriginBridgeValidation)
 	case errors.Is(err, errInvalidSignature):
-		_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "KMSInvalidSignatureException", "Signature verification failed.", opts)
+		writeAWSJSONErrWithOrigin(w, http.StatusBadRequest, "KMSInvalidSignatureException", "Signature verification failed.", opts, errmap.OriginBridgeValidation)
 	case errors.Is(err, errIncorrectKey):
-		_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "IncorrectKeyException", "The request was rejected because the specified KeyId does not match the key used to encrypt the ciphertext.", opts)
+		writeAWSJSONErrWithOrigin(w, http.StatusBadRequest, "IncorrectKeyException", "The request was rejected because the specified KeyId does not match the key used to encrypt the ciphertext.", opts, errmap.OriginBridgeValidation)
 	case errors.Is(err, errDisabledKey):
-		_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "DisabledException", "The specified key is disabled.", opts)
+		writeAWSJSONErrWithOrigin(w, http.StatusBadRequest, "DisabledException", "The specified key is disabled.", opts, errmap.OriginBridgeValidation)
 	case errors.Is(err, errInvalidKeyState):
-		_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "KMSInvalidStateException", "The specified key is pending deletion.", opts)
+		writeAWSJSONErrWithOrigin(w, http.StatusBadRequest, "KMSInvalidStateException", "The specified key is pending deletion.", opts, errmap.OriginBridgeValidation)
 	case errors.Is(err, errInvalidKeyUsage):
-		_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "InvalidKeyUsageException", "The key usage is invalid for this operation.", opts)
+		writeAWSJSONErrWithOrigin(w, http.StatusBadRequest, "InvalidKeyUsageException", "The key usage is invalid for this operation.", opts, errmap.OriginBridgeValidation)
 	case errors.Is(err, errAccessDenied):
-		_ = protocol.WriteAWSJSONError(w, http.StatusForbidden, "AccessDeniedException", "User is not authorized to perform this operation.", opts)
+		writeAWSJSONErrWithOrigin(w, http.StatusForbidden, "AccessDeniedException", "User is not authorized to perform this operation.", opts, errmap.OriginGCPIAM)
 	default:
-		_ = protocol.WriteAWSJSONError(w, http.StatusBadRequest, "InvalidRequestException", errmap.SanitizeWireMessage(err.Error()), opts)
+		origin := errmap.OriginFromError(errmap.FromError(err), http.StatusBadRequest)
+		writeAWSJSONErrWithOrigin(w, http.StatusBadRequest, "InvalidRequestException", errmap.SanitizeWireMessage(err.Error()), opts, origin)
 	}
 }
 
@@ -1162,16 +1173,16 @@ func (h *Handler) writeFaultErr(w http.ResponseWriter, r *http.Request, err erro
 	switch status.Code(err) {
 	case codes.ResourceExhausted:
 		if r.Header.Get("X-Amz-Target") != "" {
-			_ = protocol.WriteAWSJSONError(w, http.StatusTooManyRequests, "ThrottlingException", "Rate exceeded.", protocol.AWSJSONResponseOptions{Version: "1.1"})
+			writeAWSJSONErrWithOrigin(w, http.StatusTooManyRequests, "ThrottlingException", "Rate exceeded.", protocol.AWSJSONResponseOptions{Version: "1.1"}, errmap.OriginGCPQuota)
 			return
 		}
-		writeAzureJSONErr(w, http.StatusTooManyRequests, "Throttled", "Too many requests.")
+		writeAzureJSONErrWithOrigin(w, http.StatusTooManyRequests, "Throttled", "Too many requests.", errmap.OriginGCPQuota)
 	default:
 		if r.Header.Get("X-Amz-Target") != "" {
-			_ = protocol.WriteAWSJSONError(w, http.StatusServiceUnavailable, "InternalServiceError", "Upstream backend unavailable.", protocol.AWSJSONResponseOptions{Version: "1.1"})
+			writeAWSJSONErrWithOrigin(w, http.StatusServiceUnavailable, "InternalServiceError", "Upstream backend unavailable.", protocol.AWSJSONResponseOptions{Version: "1.1"}, errmap.OriginGCPBackend)
 			return
 		}
-		writeAzureJSONErr(w, http.StatusServiceUnavailable, "ServiceUnavailable", "Upstream backend unavailable.")
+		writeAzureJSONErrWithOrigin(w, http.StatusServiceUnavailable, "ServiceUnavailable", "Upstream backend unavailable.", errmap.OriginGCPBackend)
 	}
 }
 
@@ -1179,6 +1190,9 @@ func writeKVJSON(w http.ResponseWriter, status int, v any) {
 	b, _ := json.Marshal(v)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+	if status >= http.StatusBadRequest && w.Header().Get(errmap.HeaderBridgeErrorOrigin) == "" {
+		errmap.SetOriginHeader(w.Header(), errmap.StatusFallbackOrigin(status))
+	}
 	w.WriteHeader(status)
 	_, _ = w.Write(b)
 }
@@ -1187,11 +1201,18 @@ func writeAppConfigJSON(w http.ResponseWriter, status int, ct string, v any) {
 	b, _ := json.Marshal(v)
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+	if status >= http.StatusBadRequest && w.Header().Get(errmap.HeaderBridgeErrorOrigin) == "" {
+		errmap.SetOriginHeader(w.Header(), errmap.StatusFallbackOrigin(status))
+	}
 	w.WriteHeader(status)
 	_, _ = w.Write(b)
 }
 
 func writeAzureJSONErr(w http.ResponseWriter, status int, code, msg string) {
+	writeAzureJSONErrWithOrigin(w, status, code, msg, "")
+}
+
+func writeAzureJSONErrWithOrigin(w http.ResponseWriter, status int, code, msg string, origin errmap.ErrorOrigin) {
 	b, _ := json.Marshal(map[string]any{
 		"error": map[string]any{
 			"code":    code,
@@ -1200,6 +1221,12 @@ func writeAzureJSONErr(w http.ResponseWriter, status int, code, msg string) {
 	})
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+	if status >= http.StatusBadRequest {
+		if origin == "" {
+			origin = errmap.StatusFallbackOrigin(status)
+		}
+		errmap.SetOriginHeader(w.Header(), origin)
+	}
 	w.WriteHeader(status)
 	_, _ = w.Write(b)
 }

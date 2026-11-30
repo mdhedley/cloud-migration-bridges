@@ -407,6 +407,9 @@ func TestAzureOpenAISSEEmbeddingsResponsesAndModelArmorBlocks(t *testing.T) {
 	if aoaiBlkRR.Code != http.StatusBadRequest || !strings.Contains(aoaiBlkRR.Body.String(), "content_filter") || !strings.Contains(aoaiBlkRR.Body.String(), "ResponsibleAIPolicyViolation") {
 		t.Fatalf("unexpected AOAI block response: code=%d body=%s", aoaiBlkRR.Code, aoaiBlkRR.Body.String())
 	}
+	if aoaiBlkRR.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginGCPBackend) {
+		t.Fatalf("unexpected AOAI block X-Bridge-Error-Origin: got %q, want %q", aoaiBlkRR.Header().Get(errmap.HeaderBridgeErrorOrigin), errmap.OriginGCPBackend)
+	}
 
 	if mem.VertexCalls.Load() != 0 {
 		t.Fatalf("expected 0 Vertex calls when Model Armor blocked, got %d", mem.VertexCalls.Load())

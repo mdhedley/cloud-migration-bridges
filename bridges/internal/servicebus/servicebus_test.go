@@ -23,6 +23,7 @@ import (
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
@@ -998,5 +999,36 @@ func TestParseEntityTargetStripsSchemeAuthority(t *testing.T) {
 					tc.raw, got, tc.entity, tc.qOrTopic, tc.sub, tc.isTopic, tc.isDLQ)
 			}
 		})
+	}
+}
+
+func TestServiceBusAndQueueStorageErrorOrigins(t *testing.T) {
+	p, _, cleanup := newTestPipeline(t, false, "")
+	defer cleanup()
+
+	// 1. Forged Bearer JWT -> 401 with X-Bridge-Error-Origin: bridge-auth
+	reqUnauth := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8084/orders/messages", strings.NewReader("hi"))
+	reqUnauth.Header.Set("Authorization", "Bearer forged.jwt.token")
+	rrUnauth := httptest.NewRecorder()
+	p.ServeHTTP(rrUnauth, reqUnauth)
+	if rrUnauth.Code != http.StatusUnauthorized || rrUnauth.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginBridgeAuth) {
+		t.Fatalf("forged JWT = %d origin=%q, want 401 bridge-auth", rrUnauth.Code, rrUnauth.Header().Get(errmap.HeaderBridgeErrorOrigin))
+	}
+
+	// 2. Missing Service Bus queue -> 404 with X-Bridge-Error-Origin: gcp-backend
+	reqMiss := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8084/missing-queue/messages", strings.NewReader("hi"))
+	rrMiss := httptest.NewRecorder()
+	p.ServeHTTP(rrMiss, reqMiss)
+	if rrMiss.Code != http.StatusNotFound || rrMiss.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginGCPBackend) {
+		t.Fatalf("missing queue = %d origin=%q, want 404 gcp-backend", rrMiss.Code, rrMiss.Header().Get(errmap.HeaderBridgeErrorOrigin))
+	}
+
+	// 3. Azure Queue Storage missing queue -> 404 with X-Bridge-Error-Origin: gcp-backend
+	reqQ := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8084/devstoreaccount1/missing-storage-q/messages", strings.NewReader("<QueueMessage><MessageText>aGk=</MessageText></QueueMessage>"))
+	reqQ.Header.Set("x-ms-version", "2023-11-03")
+	rrQ := httptest.NewRecorder()
+	p.ServeHTTP(rrQ, reqQ)
+	if rrQ.Code != http.StatusNotFound || rrQ.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginGCPBackend) {
+		t.Fatalf("missing storage queue = %d origin=%q, want 404 gcp-backend", rrQ.Code, rrQ.Header().Get(errmap.HeaderBridgeErrorOrigin))
 	}
 }

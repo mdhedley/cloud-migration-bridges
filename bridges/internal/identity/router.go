@@ -272,11 +272,12 @@ func (h *Handler) HandleError(w http.ResponseWriter, r *http.Request) error {
 
 	return &errmap.DomainError{
 		Kind:       errmap.KindNotFound,
+		Origin:     errmap.OriginBridgeValidation,
 		Code:       "ResourceNotFoundException",
 		HTTPStatus: http.StatusNotFound,
 		Message:    "unsupported identity bridge route: " + path,
 		ExtraHeaders: map[string]string{
-			"X-Bridge-Error-Origin": "bridge-validation",
+			errmap.HeaderBridgeErrorOrigin: string(errmap.OriginBridgeValidation),
 		},
 	}
 }
@@ -366,10 +367,14 @@ func decodeLimitedJSON(r *http.Request, dst any) error {
 func writeJSON(w http.ResponseWriter, status int, payload any) {
 	body, err := json.Marshal(payload)
 	if err != nil {
+		errmap.SetOriginHeader(w.Header(), errmap.OriginBridgeInternal)
 		http.Error(w, "internal encoding error", http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if status >= http.StatusBadRequest && w.Header().Get(errmap.HeaderBridgeErrorOrigin) == "" {
+		errmap.SetOriginHeader(w.Header(), errmap.StatusFallbackOrigin(status))
+	}
 	w.WriteHeader(status)
 	_, _ = w.Write(body)
 }

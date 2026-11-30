@@ -46,6 +46,11 @@ run "sidecar_spec_buckets_staging_lifecycle_and_cmek" {
     condition     = one(google_storage_bucket.container["uploads"].encryption).default_kms_key_name == "projects/demo-migration-proj/locations/us-central1/keyRings/ring/cryptoKeys/cmek"
     error_message = "Expected CMEK default_kms_key_name wiring on GCS bucket."
   }
+
+  assert {
+    condition     = output.bridge_env_vars["ENABLE_PAGEBLOB_PROFILE"] == "false" && output.app_container_depends_on == tolist(["bridge-azure-blob-storage"]) && output.k8s_termination_grace_period_seconds == 30
+    error_message = "Expected default ENABLE_PAGEBLOB_PROFILE=false and F36 sidecar lifecycle outputs."
+  }
 }
 
 run "reject_cloud_run_internal_with_workload_passthrough" {
@@ -97,5 +102,20 @@ run "cloud_run_internal_with_resource_level_iam" {
   assert {
     condition     = google_kms_crypto_key_iam_member.workload_cmek["projects/demo-migration-proj/locations/us-central1/keyRings/ring/cryptoKeys/cmek"].role == "roles/cloudkms.cryptoKeyEncrypterDecrypter"
     error_message = "Expected resource-level KMS encrypter/decrypter binding."
+  }
+}
+
+run "enable_pageblob_profile_override" {
+  command = plan
+
+  variables {
+    project_id              = "demo-migration-proj"
+    region                  = "us-central1"
+    enable_pageblob_profile = true
+  }
+
+  assert {
+    condition     = output.bridge_env_vars["ENABLE_PAGEBLOB_PROFILE"] == "true"
+    error_message = "Expected ENABLE_PAGEBLOB_PROFILE=true when enable_pageblob_profile is enabled."
   }
 }

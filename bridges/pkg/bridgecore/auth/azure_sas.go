@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
@@ -183,6 +184,7 @@ func IsAzureSASRequest(r *http.Request) bool {
 // for POST /?restype=service&comp=userdelegationkey.
 func HandleUserDelegationKey(w http.ResponseWriter, r *http.Request, deriver UDKKeyDeriver, clock func() time.Time) {
 	if deriver == nil {
+		errmap.SetOriginHeader(w.Header(), errmap.OriginBridgeInternal)
 		_ = protocol.WriteAzureXMLError(w, r, http.StatusInternalServerError, "InternalError", "UDK key deriver not configured", protocol.AzureHeaderOptions{})
 		return
 	}
@@ -192,27 +194,32 @@ func HandleUserDelegationKey(w http.ResponseWriter, r *http.Request, deriver UDK
 
 	raw, err := io.ReadAll(io.LimitReader(r.Body, maxUDKRequestSize+1))
 	if err != nil || len(raw) > maxUDKRequestSize {
+		errmap.SetOriginHeader(w.Header(), errmap.OriginBridgeValidation)
 		_ = protocol.WriteAzureXMLError(w, r, http.StatusBadRequest, "InvalidXmlDocument", "Invalid or oversized KeyInfo XML body", protocol.AzureHeaderOptions{})
 		return
 	}
 	var ki keyInfoXML
 	if err := xml.Unmarshal(raw, &ki); err != nil {
+		errmap.SetOriginHeader(w.Header(), errmap.OriginBridgeValidation)
 		_ = protocol.WriteAzureXMLError(w, r, http.StatusBadRequest, "InvalidXmlDocument", "Malformed KeyInfo XML", protocol.AzureHeaderOptions{})
 		return
 	}
 	startT, err := parseAzureSASTime(ki.Start)
 	if err != nil {
+		errmap.SetOriginHeader(w.Header(), errmap.OriginBridgeValidation)
 		_ = protocol.WriteAzureXMLError(w, r, http.StatusBadRequest, "InvalidQueryParameterValue", "Invalid KeyInfo Start timestamp", protocol.AzureHeaderOptions{})
 		return
 	}
 	expiryT, err := parseAzureSASTime(ki.Expiry)
 	if err != nil || !expiryT.After(startT) || expiryT.Sub(startT) > maxUDKValidity {
+		errmap.SetOriginHeader(w.Header(), errmap.OriginBridgeValidation)
 		_ = protocol.WriteAzureXMLError(w, r, http.StatusBadRequest, "InvalidQueryParameterValue", "KeyInfo Expiry must be after Start and within 7 days", protocol.AzureHeaderOptions{})
 		return
 	}
 
 	version, err := protocol.ResolveAzureVersion(r)
 	if err != nil {
+		errmap.SetOriginHeader(w.Header(), errmap.OriginBridgeValidation)
 		_ = protocol.WriteAzureXMLError(w, r, http.StatusBadRequest, "InvalidHeaderValue", err.Error(), protocol.AzureHeaderOptions{})
 		return
 	}
@@ -240,6 +247,7 @@ func HandleUserDelegationKey(w http.ResponseWriter, r *http.Request, deriver UDK
 	}
 	keyBytes, err := deriver.DeriveUDK(r.Context(), udk)
 	if err != nil {
+		errmap.SetOriginHeader(w.Header(), errmap.OriginBridgeInternal)
 		_ = protocol.WriteAzureXMLError(w, r, http.StatusInternalServerError, "InternalError", "Failed to derive user delegation key", protocol.AzureHeaderOptions{})
 		return
 	}
@@ -248,11 +256,13 @@ func HandleUserDelegationKey(w http.ResponseWriter, r *http.Request, deriver UDK
 
 	xmlBytes, err := xml.Marshal(udk)
 	if err != nil {
+		errmap.SetOriginHeader(w.Header(), errmap.OriginBridgeInternal)
 		_ = protocol.WriteAzureXMLError(w, r, http.StatusInternalServerError, "InternalError", "Failed to marshal UserDelegationKey", protocol.AzureHeaderOptions{})
 		return
 	}
 	full := append([]byte(xml.Header), xmlBytes...)
 	if _, _, err := protocol.SetAzureCommonHeaders(w.Header(), r, protocol.AzureHeaderOptions{Version: version}); err != nil {
+		errmap.SetOriginHeader(w.Header(), errmap.OriginBridgeValidation)
 		_ = protocol.WriteAzureXMLError(w, r, http.StatusBadRequest, "InvalidHeaderValue", err.Error(), protocol.AzureHeaderOptions{})
 		return
 	}

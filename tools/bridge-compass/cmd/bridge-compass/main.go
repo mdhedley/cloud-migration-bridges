@@ -1,14 +1,17 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 
+	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/doctor"
 	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/evolution"
 	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/manifests"
+	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/replay"
 	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/report"
 	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/scanner"
 	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/terraform"
@@ -33,25 +36,32 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "scan":
 		return runScan(rest, stdout, stderr)
+	case "replay":
+		return runReplay(rest, stdout, stderr)
+	case "doctor":
+		return runDoctor(rest, stdout, stderr)
 	case "init-terraform":
 		return runInitTerraform(rest, stdout, stderr)
 	case "plan-evolution":
 		return runPlanEvolution(rest, stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "error: unknown command %q (expected scan, init-terraform, or plan-evolution)\n", subcmd)
+		fmt.Fprintf(stderr, "error: unknown command %q (expected scan, replay, doctor, init-terraform, or plan-evolution)\n", subcmd)
 		return 2
 	}
 }
 
 func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage:")
-	fmt.Fprintln(w, "  bridge-compass scan <path> [--format json|markdown|html] [--output <file>] [--manifests-dir <dir>]")
+	fmt.Fprintln(w, "  bridge-compass scan <path> [--runtime-profile <file>] [--format json|markdown|html] [--output <file>] [--manifests-dir <dir>]")
+	fmt.Fprintln(w, "  bridge-compass replay --capture <file> --target <url> [--concurrency N] [--max-p99-regression-ms M] [--report-out <md>]")
+	fmt.Fprintln(w, "  bridge-compass doctor --bridge <slug> --bridge-url <url> --config <file> [--format json|markdown] [--strict] [--manifests-dir <dir>]")
 	fmt.Fprintln(w, "  bridge-compass init-terraform <path> --out-dir <dir> [--topology sidecar_spec|cloud_run_internal|resources_only] [--manifests-dir <dir>]")
-	fmt.Fprintln(w, "  bridge-compass plan-evolution <path> [--target-stage 1|2|3|all] [--to-category0] [--format markdown|json] [--output <file>] [--manifests-dir <dir>]")
+	fmt.Fprintln(w, "  bridge-compass plan-evolution <path> [--target-stage 1|2|3|all] [--to-category0] [--metrics-url <url> | --metrics-snapshot <file>] [--format markdown|json] [--output <file>] [--manifests-dir <dir>]")
 }
 
 // splitFlagsAndPositionals separates flags (whether before or after positional args)
 // from positional arguments so both `scan <path> --format json` and `scan --format json <path>` work.
+// Boolean flags MUST NOT be listed in valueFlags.
 func splitFlagsAndPositionals(args []string, valueFlags map[string]bool) ([]string, []string) {
 	var flagsOut, posOut []string
 	for i := 0; i < len(args); i++ {
@@ -75,13 +85,15 @@ func splitFlagsAndPositionals(args []string, valueFlags map[string]bool) ([]stri
 
 func runScan(args []string, stdout, stderr io.Writer) int {
 	valueFlags := map[string]bool{
-		"--format":        true,
-		"-format":         true,
-		"--output":        true,
-		"-output":         true,
-		"-o":              true,
-		"--manifests-dir": true,
-		"-manifests-dir":  true,
+		"--format":          true,
+		"-format":           true,
+		"--output":          true,
+		"-output":           true,
+		"-o":                true,
+		"--manifests-dir":   true,
+		"-manifests-dir":    true,
+		"--runtime-profile": true,
+		"-runtime-profile":  true,
 	}
 	flagArgs, posArgs := splitFlagsAndPositionals(args, valueFlags)
 
@@ -91,6 +103,7 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 	output := fs.String("output", "", "Output file path")
 	outputShort := fs.String("o", "", "Output file path")
 	manifestsDir := fs.String("manifests-dir", "", "Manifests directory override")
+	runtimeProfile := fs.String("runtime-profile", "", "Optional bridge.observe.summary.v1 NDJSON runtime profile")
 
 	if err := fs.Parse(flagArgs); err != nil {
 		fmt.Fprintf(stderr, "error: invalid flags: %v\n", err)
@@ -120,7 +133,9 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	res, err := scanner.Scan(targetPath, ms)
+	res, err := scanner.ScanWithOptions(targetPath, ms, scanner.ScanOptions{
+		RuntimeProfilePath: *runtimeProfile,
+	})
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
@@ -133,6 +148,158 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 	}
 
 	return writeOutput(rendered, outPath, stdout, stderr)
+}
+
+func runReplay(args []string, stdout, stderr io.Writer) int {
+	valueFlags := map[string]bool{
+		"--capture":               true,
+		"-capture":                true,
+		"--target":                true,
+		"-target":                 true,
+		"--concurrency":           true,
+		"-concurrency":            true,
+		"--max-p99-regression-ms": true,
+		"-max-p99-regression-ms":  true,
+		"--report-out":            true,
+		"-report-out":             true,
+		"--output":                true,
+		"-output":                 true,
+		"-o":                      true,
+	}
+	flagArgs, _ := splitFlagsAndPositionals(args, valueFlags)
+
+	fs := flag.NewFlagSet("replay", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	capturePath := fs.String("capture", "", "Path to bridge.capture.v1 NDJSON capture file")
+	targetURL := fs.String("target", "", "Target bridge base URL (e.g. http://127.0.0.1:8081)")
+	concurrency := fs.Int("concurrency", 4, "Number of concurrent replay workers")
+	maxP99 := fs.Float64("max-p99-regression-ms", -1, "Maximum allowed p99 latency regression in ms")
+	reportOut := fs.String("report-out", "", "Markdown report output file path")
+	output := fs.String("output", "", "Alias for --report-out")
+	outputShort := fs.String("o", "", "Alias for --report-out")
+
+	if err := fs.Parse(flagArgs); err != nil {
+		fmt.Fprintf(stderr, "error: invalid flags: %v\n", err)
+		return 2
+	}
+	if strings.TrimSpace(*capturePath) == "" {
+		fmt.Fprintln(stderr, "error: replay requires --capture <file>")
+		return 2
+	}
+	if strings.TrimSpace(*targetURL) == "" {
+		fmt.Fprintln(stderr, "error: replay requires --target <url>")
+		return 2
+	}
+	if *concurrency <= 0 {
+		fmt.Fprintf(stderr, "error: --concurrency must be > 0, got %d\n", *concurrency)
+		return 2
+	}
+
+	outPath := *reportOut
+	if outPath == "" {
+		outPath = *output
+	}
+	if outPath == "" {
+		outPath = *outputShort
+	}
+
+	rep, err := replay.Run(context.Background(), replay.Options{
+		CapturePath:        *capturePath,
+		TargetURL:          *targetURL,
+		Concurrency:        *concurrency,
+		MaxP99RegressionMS: *maxP99,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+
+	rendered := replay.RenderMarkdown(rep)
+	if code := writeOutput(rendered, outPath, stdout, stderr); code != 0 {
+		return code
+	}
+	if !rep.Passed {
+		return 1
+	}
+	return 0
+}
+
+func runDoctor(args []string, stdout, stderr io.Writer) int {
+	// NOTE: --strict / -strict is a boolean flag and MUST NOT be listed in valueFlags.
+	valueFlags := map[string]bool{
+		"--bridge":        true,
+		"-bridge":         true,
+		"--bridge-url":    true,
+		"-bridge-url":     true,
+		"--config":        true,
+		"-config":         true,
+		"--format":        true,
+		"-format":         true,
+		"--manifests-dir": true,
+		"-manifests-dir":  true,
+		"--output":        true,
+		"-output":         true,
+		"-o":              true,
+	}
+	flagArgs, _ := splitFlagsAndPositionals(args, valueFlags)
+
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	bridge := fs.String("bridge", "", "Bridge slug (e.g. aws-dynamodb)")
+	bridgeURL := fs.String("bridge-url", "", "Sidecar base URL (e.g. http://127.0.0.1:8081)")
+	configPath := fs.String("config", "", "Path to stage2_sdk_config.json")
+	format := fs.String("format", "markdown", "Output format (json or markdown)")
+	strict := fs.Bool("strict", false, "Treat WARN advisories as FAIL (exit code 1)")
+	manifestsDir := fs.String("manifests-dir", "", "Manifests directory override")
+	output := fs.String("output", "", "Output file path")
+	outputShort := fs.String("o", "", "Output file path")
+
+	if err := fs.Parse(flagArgs); err != nil {
+		fmt.Fprintf(stderr, "error: invalid flags: %v\n", err)
+		return 2
+	}
+	if strings.TrimSpace(*bridgeURL) == "" {
+		fmt.Fprintln(stderr, "error: doctor requires --bridge-url <url>")
+		return 2
+	}
+	if strings.TrimSpace(*configPath) == "" {
+		fmt.Fprintln(stderr, "error: doctor requires --config <file>")
+		return 2
+	}
+
+	switch strings.ToLower(strings.TrimSpace(*format)) {
+	case "json", "markdown", "md":
+	default:
+		fmt.Fprintf(stderr, "error: unsupported format %q (expected json or markdown)\n", *format)
+		return 2
+	}
+
+	outPath := *output
+	if outPath == "" {
+		outPath = *outputShort
+	}
+
+	rep, err := doctor.Run(context.Background(), doctor.Options{
+		BridgeSlug:   *bridge,
+		BridgeURL:    *bridgeURL,
+		ConfigPath:   *configPath,
+		ManifestsDir: *manifestsDir,
+		Strict:       *strict,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+
+	rendered, err := doctor.Render(rep, *format)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 2
+	}
+	if code := writeOutput(rendered, outPath, stdout, stderr); code != 0 {
+		return code
+	}
+	return rep.ExitCode
 }
 
 func runInitTerraform(args []string, stdout, stderr io.Writer) int {
@@ -210,15 +377,19 @@ func runInitTerraform(args []string, stdout, stderr io.Writer) int {
 
 func runPlanEvolution(args []string, stdout, stderr io.Writer) int {
 	valueFlags := map[string]bool{
-		"--target-stage":  true,
-		"-target-stage":   true,
-		"--format":        true,
-		"-format":         true,
-		"--output":        true,
-		"-output":         true,
-		"-o":              true,
-		"--manifests-dir": true,
-		"-manifests-dir":  true,
+		"--target-stage":     true,
+		"-target-stage":      true,
+		"--format":           true,
+		"-format":            true,
+		"--output":           true,
+		"-output":            true,
+		"-o":                 true,
+		"--manifests-dir":    true,
+		"-manifests-dir":     true,
+		"--metrics-url":      true,
+		"-metrics-url":       true,
+		"--metrics-snapshot": true,
+		"-metrics-snapshot":  true,
 	}
 	flagArgs, posArgs := splitFlagsAndPositionals(args, valueFlags)
 
@@ -230,16 +401,27 @@ func runPlanEvolution(args []string, stdout, stderr io.Writer) int {
 	output := fs.String("output", "", "Output file path")
 	outputShort := fs.String("o", "", "Output file path")
 	manifestsDir := fs.String("manifests-dir", "", "Manifests directory override")
+	metricsURL := fs.String("metrics-url", "", "Prometheus /metrics URL for graduation burn-down scoring")
+	metricsSnapshot := fs.String("metrics-snapshot", "", "Prometheus metrics exposition snapshot file")
 
 	if err := fs.Parse(flagArgs); err != nil {
 		fmt.Fprintf(stderr, "error: invalid flags: %v\n", err)
 		return 2
 	}
-	if len(posArgs) == 0 {
+	targetPath := ""
+	if len(posArgs) > 0 {
+		targetPath = posArgs[0]
+	} else if strings.TrimSpace(*metricsURL) != "" || strings.TrimSpace(*metricsSnapshot) != "" {
+		targetPath = "."
+	} else {
 		fmt.Fprintln(stderr, "error: plan-evolution requires a target <path>")
 		return 2
 	}
-	targetPath := posArgs[0]
+	if strings.TrimSpace(*metricsURL) != "" && strings.TrimSpace(*metricsSnapshot) != "" {
+		fmt.Fprintln(stderr, "error: specify at most one of --metrics-url or --metrics-snapshot")
+		return 2
+	}
+
 	outPath := *output
 	if outPath == "" {
 		outPath = *outputShort
@@ -256,6 +438,12 @@ func runPlanEvolution(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	samples, metricsSrc, err := evolution.LoadGraduationMetrics(context.Background(), *metricsURL, *metricsSnapshot)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: load graduation metrics: %v\n", err)
+		return 1
+	}
+
 	ms, err := manifests.Load(*manifestsDir, targetPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: load manifests: %v\n", err)
@@ -268,8 +456,10 @@ func runPlanEvolution(args []string, stdout, stderr io.Writer) int {
 	}
 
 	plan := evolution.BuildWithOptions(res, ms, evolution.Options{
-		TargetStage: *targetStage,
-		ToCategory0: *toCategory0,
+		TargetStage:       *targetStage,
+		ToCategory0:       *toCategory0,
+		MetricsSource:     metricsSrc,
+		GraduationSamples: samples,
 	})
 	rendered, err := evolution.Render(plan, *format)
 	if err != nil {

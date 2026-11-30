@@ -24,7 +24,7 @@ import (
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
-func newTestAzHandler(t *testing.T) *Handler {
+func newTestAzHandlerWithOptions(t *testing.T, pageBlobMode bool) *Handler {
 	t.Helper()
 	store := gcsstore.NewMemoryBackend()
 	if _, err := store.CreateBucket(context.Background(), "testcontainer", false); err != nil {
@@ -35,10 +35,15 @@ func newTestAzHandler(t *testing.T) *Handler {
 		t.Fatal(err)
 	}
 	return NewHandler(HandlerOptions{
-		Store:       store,
-		AccountName: "e2e",
-		UDKDeriver:  deriver,
+		Store:        store,
+		AccountName:  "e2e",
+		UDKDeriver:   deriver,
+		PageBlobMode: pageBlobMode,
 	})
+}
+
+func newTestAzHandler(t *testing.T) *Handler {
+	return newTestAzHandlerWithOptions(t, false)
 }
 
 func doAzReq(h http.Handler, method, target string, hdrs map[string]string, body []byte) *httptest.ResponseRecorder {
@@ -113,7 +118,7 @@ func TestBlockBlobCRC64AndMultiBlockCompose(t *testing.T) {
 }
 
 func TestPageBlobAppendBlobAndLeases(t *testing.T) {
-	h := newTestAzHandler(t)
+	h := newTestAzHandlerWithOptions(t, true)
 
 	// PageBlob create + invalid range 416 + valid 512B write + clear + sparse zero-fill read.
 	pbCreate := doAzReq(h, http.MethodPut, "/e2e/testcontainer/disk.vhd", map[string]string{
@@ -222,7 +227,7 @@ func TestSSRFBlockedCopySource(t *testing.T) {
 }
 
 func TestAppendBlockAndPutPageRejectOver4MiB(t *testing.T) {
-	h := newTestAzHandler(t)
+	h := newTestAzHandlerWithOptions(t, true)
 	oversized := make([]byte, 4*1024*1024+512)
 
 	abCreate := doAzReq(h, http.MethodPut, "/e2e/testcontainer/biglog.txt", map[string]string{

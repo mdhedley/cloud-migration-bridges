@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/codec"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/semantics"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/telemetry"
 )
 
@@ -90,6 +92,9 @@ type Config struct {
 	ReceiptHMACKey        []byte
 	FaultChecker          *bridgeboot.FaultChecker
 	Metrics               *telemetry.Metrics
+	Semantics             *semantics.Evaluator
+	MaxLeaseDuration      time.Duration
+	CPUIdle               bool
 	SeedQueues            []QueueSeed
 	SeedTopics            []TopicSeed
 }
@@ -183,12 +188,19 @@ func ConfigFromEnv(cfg bridgecore.Config, rt *bridgeboot.Runtime) (Config, error
 	var (
 		fc      *bridgeboot.FaultChecker
 		metrics *telemetry.Metrics
+		logger  *slog.Logger
 	)
 	if rt != nil {
 		fc = rt.FaultChecker
+		logger = rt.Logger
 		if rt.Telemetry != nil {
 			metrics = rt.Telemetry.Metrics
 		}
+	}
+
+	semEval, err := semantics.NewEvaluator(cfg.Semantics, cfg.BridgeName, metrics, logger)
+	if err != nil {
+		return Config{}, err
 	}
 
 	return Config{
@@ -214,6 +226,9 @@ func ConfigFromEnv(cfg bridgecore.Config, rt *bridgeboot.Runtime) (Config, error
 		ReceiptHMACKey:        hmacKey,
 		FaultChecker:          fc,
 		Metrics:               metrics,
+		Semantics:             semEval,
+		MaxLeaseDuration:      semEval.MaxLeaseDuration(),
+		CPUIdle:               semEval.CPUIdle(),
 		SeedQueues:            queues,
 		SeedTopics:            topics,
 	}, nil

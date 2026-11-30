@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
@@ -619,5 +620,118 @@ func TestSecretsKMSRandomLengthAndDataKeyBytesBounds(t *testing.T) {
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("live httptest %s status=%d, want 400", tc.target, resp.StatusCode)
 		}
+	}
+}
+
+func TestSecretsKMSErrorOrigins(t *testing.T) {
+	h, secret := newTestSKHandler(t)
+
+	cases := []struct {
+		name       string
+		method     string
+		path       string
+		target     string
+		auth       string
+		body       string
+		wantStatus int
+		wantOrigin errmap.ErrorOrigin
+	}{
+		{
+			name:       "aws_unsupported_target",
+			method:     http.MethodPost,
+			path:       "/",
+			target:     "UnknownService.Op",
+			body:       "{}",
+			wantStatus: http.StatusBadRequest,
+			wantOrigin: errmap.OriginBridgeUnsupported,
+		},
+		{
+			name:       "aws_unsupported_kms_op",
+			method:     http.MethodPost,
+			path:       "/",
+			target:     "TrentService.UnsupportedOp",
+			body:       "{}",
+			wantStatus: http.StatusBadRequest,
+			wantOrigin: errmap.OriginBridgeUnsupported,
+		},
+		{
+			name:       "aws_invalid_identity_token",
+			method:     http.MethodPost,
+			path:       "/",
+			target:     "secretsmanager.ListSecrets",
+			auth:       "Bearer bad.jwt",
+			body:       "{}",
+			wantStatus: http.StatusUnauthorized,
+			wantOrigin: errmap.OriginBridgeAuth,
+		},
+		{
+			name:       "aws_secret_not_found",
+			method:     http.MethodPost,
+			path:       "/",
+			target:     "secretsmanager.GetSecretValue",
+			body:       `{"SecretId":"missing-secret"}`,
+			wantStatus: http.StatusBadRequest,
+			wantOrigin: errmap.OriginGCPBackend,
+		},
+		{
+			name:       "aws_kms_bad_base64",
+			method:     http.MethodPost,
+			path:       "/",
+			target:     "TrentService.Encrypt",
+			body:       `{"KeyId":"k","Plaintext":"!!!"}`,
+			wantStatus: http.StatusBadRequest,
+			wantOrigin: errmap.OriginBridgeValidation,
+		},
+		{
+			name:       "aws_iam_access_denied",
+			method:     http.MethodPost,
+			path:       "/",
+			target:     "secretsmanager.GetSecretValue",
+			auth:       "Bearer " + mintHMACJWT(t, secret, "denied-user@corp.com"),
+			body:       `{"SecretId":"any-secret"}`,
+			wantStatus: http.StatusForbidden,
+			wantOrigin: errmap.OriginGCPIAM,
+		},
+		{
+			name:       "azure_unsupported_path",
+			method:     http.MethodGet,
+			path:       "/unknown/resource",
+			wantStatus: http.StatusNotFound,
+			wantOrigin: errmap.OriginBridgeUnsupported,
+		},
+		{
+			name:       "azure_kv_unauthenticated",
+			method:     http.MethodGet,
+			path:       "/secrets/s1",
+			wantStatus: http.StatusUnauthorized,
+			wantOrigin: errmap.OriginBridgeAuth,
+		},
+		{
+			name:       "azure_kv_secret_not_found",
+			method:     http.MethodGet,
+			path:       "/secrets/missing-kv-secret",
+			auth:       "Bearer " + mintHMACJWT(t, secret, "kv-user@corp.com"),
+			wantStatus: http.StatusNotFound,
+			wantOrigin: errmap.OriginGCPBackend,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			if tc.target != "" {
+				req.Header.Set("Content-Type", "application/x-amz-json-1.1")
+				req.Header.Set("X-Amz-Target", tc.target)
+			}
+			if tc.auth != "" {
+				req.Header.Set("Authorization", tc.auth)
+			}
+			rr := httptest.NewRecorder()
+			h.ServeHTTP(rr, req)
+			if rr.Code != tc.wantStatus || rr.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(tc.wantOrigin) {
+				t.Fatalf("got status=%d origin=%q (body=%s), want status=%d origin=%q",
+					rr.Code, rr.Header().Get(errmap.HeaderBridgeErrorOrigin), rr.Body.String(), tc.wantStatus, tc.wantOrigin)
+			}
+		})
 	}
 }

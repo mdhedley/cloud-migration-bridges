@@ -2,15 +2,18 @@ package bridgecore
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,7 +23,10 @@ import (
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/observe"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/semantics"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/telemetry"
 )
 
 func TestWriteWireErrorSanitizesCBORAndDefaultBranches(t *testing.T) {
@@ -527,5 +533,239 @@ func TestCognitoPipelineCPGuardAuthAndEntraFramingBypass(t *testing.T) {
 	}
 	if strings.Contains(rrGraph.Body.String(), "<Error>") {
 		t.Fatalf("Graph 401 leaked Storage XML: %s", rrGraph.Body.String())
+	}
+}
+
+func TestConfigM7BFieldsAndValidation(t *testing.T) {
+	env := map[string]string{
+		EnvBridgeName:                 "aws-dynamodb",
+		EnvShutdownDrainDelay:         "5s",
+		EnvShutdownTimeout:            "25s",
+		EnvSuppressDiagnosticHeaders:  "true",
+		semantics.EnvSemanticMode:     "strict",
+		semantics.EnvMaxLeaseDuration: "6h",
+		observe.EnvObserveMode:        "passive",
+		observe.EnvObserveSampleRate:  "0.2",
+	}
+	cfg, err := ConfigFromLookup(func(k string) (string, bool) { v, ok := env[k]; return v, ok })
+	if err != nil {
+		t.Fatalf("ConfigFromLookup: %v", err)
+	}
+	if cfg.ShutdownDrainDelay != 5*time.Second || cfg.ShutdownTimeout != 25*time.Second || !cfg.SuppressDiagnosticHeaders {
+		t.Fatalf("unexpected drain/suppress config: %+v", cfg)
+	}
+	if cfg.Semantics.MaxLeaseDuration != 6*time.Hour || cfg.Observe.Mode != observe.ModePassive || cfg.Observe.SampleRate != 0.2 {
+		t.Fatalf("unexpected semantics/observe config: %+v", cfg)
+	}
+
+	// ShutdownDrainDelay >= ShutdownTimeout must fail validation.
+	badEnv := map[string]string{
+		EnvShutdownDrainDelay: "30s",
+		EnvShutdownTimeout:    "25s",
+	}
+	if _, err := ConfigFromLookup(func(k string) (string, bool) { v, ok := badEnv[k]; return v, ok }); err == nil {
+		t.Fatalf("expected error when ShutdownDrainDelay >= ShutdownTimeout")
+	}
+}
+
+func TestWriteWireErrorPropagatesExtraHeadersAndOriginOnCBORAndDefault(t *testing.T) {
+	de := &errmap.DomainError{
+		Kind:       errmap.KindInvalidArgument,
+		Origin:     errmap.OriginBridgeSemanticStrict,
+		Code:       "ValidationException",
+		HTTPStatus: http.StatusBadRequest,
+		Message:    "strict guard rejected",
+		ExtraHeaders: map[string]string{
+			"X-Custom-Extra": "preserved",
+		},
+	}
+
+	for _, proto := range []protocol.Protocol{protocol.ProtocolSmithyRPCv2CBOR, protocol.ProtocolAWSCBOR11, protocol.ProtocolUnknown} {
+		rr := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		cls := protocol.Classification{Protocol: proto, Service: "dynamodb"}
+		if err := WriteWireError(rr, req, cls, de); err != nil {
+			t.Fatalf("WriteWireError(%s): %v", proto, err)
+		}
+		if got := rr.Header().Get(errmap.HeaderBridgeErrorOrigin); got != string(errmap.OriginBridgeSemanticStrict) {
+			t.Errorf("%s %s = %q, want %q", proto, errmap.HeaderBridgeErrorOrigin, got, errmap.OriginBridgeSemanticStrict)
+		}
+		if got := rr.Header().Get("X-Custom-Extra"); got != "preserved" {
+			t.Errorf("%s X-Custom-Extra = %q, want preserved", proto, got)
+		}
+	}
+}
+
+type threadSafeBuf struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *threadSafeBuf) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *threadSafeBuf) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestPipelineErrorOriginSuppressionMetricsLogsObserveAndSTS(t *testing.T) {
+	// 1. SuppressDiagnosticHeaders=true omits X-Bridge-Error-Origin on wire while keeping metric + slog.Warn + dynamoFramingWriter preservation.
+	var logBuf threadSafeBuf
+	tel, err := telemetry.Init(t.Context(), telemetry.Config{
+		ServiceName: "aws-dynamodb",
+		BridgeName:  "aws-dynamodb",
+		LogLevel:    slog.LevelInfo,
+		LogWriter:   &logBuf,
+	})
+	if err != nil {
+		t.Fatalf("telemetry.Init: %v", err)
+	}
+	defer func() { _ = tel.Shutdown(t.Context()) }()
+
+	var obsBuf threadSafeBuf
+	rec, err := observe.NewRecorderWithWriter(observe.Config{
+		Mode:          observe.ModePassive,
+		FlushInterval: time.Hour,
+	}, "aws-dynamodb", &obsBuf)
+	if err != nil {
+		t.Fatalf("observe.NewRecorderWithWriter: %v", err)
+	}
+
+	ev, err := semantics.NewEvaluator(semantics.DefaultConfig(), "aws-dynamodb", tel.Metrics, tel.Logger)
+	if err != nil {
+		t.Fatalf("semantics.NewEvaluator: %v", err)
+	}
+
+	pSuppressed, err := NewPipeline(t.Context(), PipelineOptions{
+		Config: Config{
+			BridgeName:                "aws-dynamodb",
+			AuthMode:                  auth.AuthModeWorkloadPassthrough,
+			ListenAddr:                "127.0.0.1:0",
+			SuppressDiagnosticHeaders: true,
+		},
+		Telemetry: tel,
+		Observer:  rec,
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request) error {
+			// Read body to prove peekAndRestoreBody preserved request payload.
+			raw, _ := io.ReadAll(r.Body)
+			if !strings.Contains(string(raw), "FilterExpression") {
+				return errors.New("body missing after peek")
+			}
+			return ev.Check(r.Context(), semantics.GuardDDBGSIConsistentRead, "Query", "gsi consistent read rejected", nil)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewPipeline: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"TableName":"Orders","FilterExpression":"customer_id = :c"}`))
+	req.Header.Set("Content-Type", protocol.ContentTypeAWSJSON10)
+	req.Header.Set("X-Amz-Target", "DynamoDB_20120810.Query")
+	rr := httptest.NewRecorder()
+	pSuppressed.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400 (body=%s)", rr.Code, rr.Body.String())
+	}
+	if got := rr.Header().Get(errmap.HeaderBridgeErrorOrigin); got != "" {
+		t.Fatalf("expected X-Bridge-Error-Origin suppressed on wire, got %q", got)
+	}
+
+	// Verify metric and structured log recorded bridge-semantic-strict + graduation ops.
+	metricsRec := httptest.NewRecorder()
+	tel.Metrics.Handler().ServeHTTP(metricsRec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	mBody := metricsRec.Body.String()
+	if !strings.Contains(mBody, `gcp_bridge_error_origins_total{bridge="aws-dynamodb",origin="bridge-semantic-strict",source_op="dynamodb.Query",status_code="400"} 1`) {
+		t.Errorf("missing error origin metric in:\n%s", mBody)
+	}
+	if !strings.Contains(mBody, `gcp_bridge_graduation_ops_total{bridge="aws-dynamodb",complexity_class="moderate_query_or_batch",source_op="dynamodb.Query"} 1`) {
+		t.Errorf("missing graduation ops metric in:\n%s", mBody)
+	}
+	if !strings.Contains(logBuf.String(), `"errorOrigin":"bridge-semantic-strict"`) {
+		t.Errorf("missing errorOrigin structured log in: %s", logBuf.String())
+	}
+
+	// Flush observe and verify passive summary captured semantic_guard without leaking PII.
+	if err := rec.Close(t.Context()); err != nil {
+		t.Fatalf("rec.Close: %v", err)
+	}
+	obsOut := obsBuf.String()
+	if !strings.Contains(obsOut, `"semanticGuard":"ddb.gsi_consistent_read"`) || strings.Contains(obsOut, "Orders") || strings.Contains(obsOut, "customer_id") {
+		t.Fatalf("unexpected observe output: %s", obsOut)
+	}
+
+	// 2. Non-suppressed pipeline + dynamoFramingWriter preserves X-Bridge-Error-Origin + auth & STS broker origins.
+	sealer, err := auth.NewSoftwareAEADSealer("", nil)
+	if err != nil {
+		t.Fatalf("NewSoftwareAEADSealer: %v", err)
+	}
+	stsBroker, err := auth.NewSTSBroker(auth.STSBrokerConfig{
+		Mode:   auth.AuthModeWorkloadPassthrough,
+		Sealer: sealer,
+	})
+	if err != nil {
+		t.Fatalf("NewSTSBroker: %v", err)
+	}
+
+	pNormal, err := NewPipeline(t.Context(), PipelineOptions{
+		Config: Config{
+			BridgeName: "aws-dynamodb",
+			AuthMode:   auth.AuthModeWorkloadPassthrough,
+			ListenAddr: "127.0.0.1:0",
+		},
+		STSBroker: stsBroker,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set(errmap.HeaderBridgeErrorOrigin, string(errmap.OriginBridgeValidation))
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"__type":"ValidationException","message":"bad"}`))
+		}),
+	})
+	if err != nil {
+		t.Fatalf("NewPipeline(normal): %v", err)
+	}
+	defer func() { _ = pNormal.Telemetry.Shutdown(t.Context()) }()
+
+	// Direct Handler error through dynamoFramingWriter preserves X-Bridge-Error-Origin.
+	ddbReq := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{}`))
+	ddbReq.Header.Set("Content-Type", protocol.ContentTypeAWSJSON10)
+	ddbReq.Header.Set("X-Amz-Target", "DynamoDB_20120810.GetItem")
+	ddbRR := httptest.NewRecorder()
+	pNormal.ServeHTTP(ddbRR, ddbReq)
+	if got := ddbRR.Header().Get(errmap.HeaderBridgeErrorOrigin); got != string(errmap.OriginBridgeValidation) {
+		t.Fatalf("dynamoFramingWriter stripped/missed X-Bridge-Error-Origin: got %q", got)
+	}
+	if ddbRR.Header().Get("X-Amz-Crc32") == "" {
+		t.Fatalf("dynamoFramingWriter missing X-Amz-Crc32")
+	}
+
+	// STS broker invalid action stamps bridge-validation.
+	stsReq := httptest.NewRequest(http.MethodPost, "/?Action=UnknownAction&Version=2011-06-15", nil)
+	stsRR := httptest.NewRecorder()
+	pNormal.ServeHTTP(stsRR, stsReq)
+	if stsRR.Code != http.StatusBadRequest {
+		t.Fatalf("STS invalid action status = %d, want 400", stsRR.Code)
+	}
+	if got := stsRR.Header().Get(errmap.HeaderBridgeErrorOrigin); got != string(errmap.OriginBridgeValidation) {
+		t.Fatalf("STS error origin = %q, want %q", got, errmap.OriginBridgeValidation)
+	}
+
+	// protocol.Demuxer standalone error sets X-Bridge-Error-Origin.
+	demux := protocol.NewDemuxer()
+	demuxRR := httptest.NewRecorder()
+	demux.ServeHTTP(demuxRR, httptest.NewRequest(http.MethodGet, "/plain", nil))
+	if demuxRR.Code != http.StatusNotImplemented || demuxRR.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginBridgeUnsupported) {
+		t.Fatalf("Demuxer fallback = (%d, origin=%q)", demuxRR.Code, demuxRR.Header().Get(errmap.HeaderBridgeErrorOrigin))
+	}
+
+	// auth.HandleUserDelegationKey error sets X-Bridge-Error-Origin.
+	udkRR := httptest.NewRecorder()
+	auth.HandleUserDelegationKey(udkRR, httptest.NewRequest(http.MethodPost, "/?restype=service&comp=userdelegationkey", nil), nil, nil)
+	if udkRR.Code != http.StatusInternalServerError || udkRR.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginBridgeInternal) {
+		t.Fatalf("HandleUserDelegationKey(nil deriver) = (%d, origin=%q)", udkRR.Code, udkRR.Header().Get(errmap.HeaderBridgeErrorOrigin))
 	}
 }

@@ -2,7 +2,14 @@ package main
 
 import (
 	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -114,5 +121,222 @@ func TestCLIErrorsExitNonZeroWithoutPanic(t *testing.T) {
 	varsTF, err := os.ReadFile(filepath.Join(tfOut, "variables.tf"))
 	if err != nil || !strings.Contains(string(varsTF), `"cloud_run_internal"`) {
 		t.Fatalf("expected cloud_run_internal in variables.tf: %v\n%s", err, varsTF)
+	}
+}
+
+func TestCLIScanWithRuntimeProfileAndReplay(t *testing.T) {
+	appDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(appDir, "orders.py"), []byte(
+		"import boto3\nddb = boto3.client(\"dynamodb\")\nddb.put_item(TableName=\"Orders\", Item={})\n",
+	), 0o644)
+
+	profilePath := filepath.Join(t.TempDir(), "observe.ndjson")
+	_ = os.WriteFile(profilePath, []byte(
+		`{"schema":"bridge.observe.summary.v1","timestamp":"2026-11-29T00:00:00Z","bridgeId":"aws-dynamodb","sourceOp":"Query","method":"POST","statusClass":"4xx","count":5,"exprSkeletons":["KeyConditionExpression:#attr = :val"],"payloadBucket":"1B-1KB","semanticGuard":"ddb.gsi_consistent_read"}`+"\n",
+	), 0o644)
+
+	var out, errBuf bytes.Buffer
+	code := run([]string{"scan", appDir, "--runtime-profile", profilePath, "--format", "json"}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("scan --runtime-profile failed (%d): %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"source": "runtime-profile"`) || !strings.Contains(out.String(), "ddb.gsi_consistent_read") {
+		t.Fatalf("unexpected scan --runtime-profile output:\n%s", out.String())
+	}
+
+	// Replay pass and fail via CLI
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/fail" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("x-amz-crc32", "111222")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	passCap := filepath.Join(t.TempDir(), "pass.ndjson")
+	_ = os.WriteFile(passCap, []byte(
+		`{"schema":"bridge.capture.v1","timestamp":"2026-11-29T00:00:00Z","bridgeId":"aws-dynamodb","sourceOp":"PutItem","method":"POST","path":"/","requestHeaders":{},"requestBody":"{}","statusCode":200,"responseHeaders":{"x-amz-crc32":["999"]},"latencyMs":50.0}`+"\n",
+	), 0o644)
+	reportOut := filepath.Join(t.TempDir(), "replay.md")
+	out.Reset()
+	errBuf.Reset()
+	code = run([]string{"replay", "--capture", passCap, "--target", srv.URL, "--concurrency", "2", "--max-p99-regression-ms", "100", "--report-out", reportOut}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("replay pass expected exit 0, got %d: %s", code, errBuf.String())
+	}
+	repBytes, err := os.ReadFile(reportOut)
+	if err != nil || !strings.Contains(string(repBytes), "PASS") {
+		t.Fatalf("expected replay report written to %s: err=%v body=%s", reportOut, err, string(repBytes))
+	}
+
+	failCap := filepath.Join(t.TempDir(), "fail.ndjson")
+	_ = os.WriteFile(failCap, []byte(
+		`{"schema":"bridge.capture.v1","timestamp":"2026-11-29T00:00:00Z","bridgeId":"aws-dynamodb","sourceOp":"PutItem","method":"POST","path":"/fail","requestHeaders":{},"requestBody":"{}","statusCode":200,"responseHeaders":{"x-amz-crc32":["999"]},"latencyMs":50.0}`+"\n",
+	), 0o644)
+	out.Reset()
+	errBuf.Reset()
+	code = run([]string{"replay", "--capture", failCap, "--target", srv.URL}, &out, &errBuf)
+	if code != 1 || !strings.Contains(out.String(), "FAIL") {
+		t.Fatalf("expected replay fail exit 1 with FAIL report, got code=%d out=%s err=%s", code, out.String(), errBuf.String())
+	}
+}
+
+func TestCLIDoctorAndPlanEvolutionMetrics(t *testing.T) {
+	bridgeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/healthz/live", "/healthz/ready":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		case "/metrics":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(strings.Join([]string{
+				`gcp_bridge_requests_total{bridge="aws-dynamodb"} 42`,
+				`gcp_bridge_graduation_ops_total{bridge="aws-dynamodb",source_op="GetItem",complexity_class="trivial_1to1"} 900`,
+				`gcp_bridge_graduation_ops_total{bridge="aws-dynamodb",source_op="Query",complexity_class="moderate_query_or_batch"} 100`,
+				`gcp_bridge_graduation_ops_total{bridge="aws-s3-advanced",source_op="GetObject",complexity_class="trivial_1to1"} 5000`,
+			}, "\n") + "\n"))
+		}
+	}))
+	defer bridgeSrv.Close()
+
+	jwksSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"keys":[{"kty":"RSA","kid":"k1"}]}`))
+	}))
+	defer jwksSrv.Close()
+
+	metaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"access_token":"ya29.ok"}`))
+	}))
+	defer metaSrv.Close()
+
+	aesKey := make([]byte, 32)
+	_, _ = rand.Read(aesKey)
+	gcpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/v1/token":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"access_token":"ok"}`))
+		case strings.HasSuffix(r.URL.Path, ":encrypt"):
+			var req struct {
+				Plaintext string `json:"plaintext"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			pt, _ := base64.StdEncoding.DecodeString(req.Plaintext)
+			blk, _ := aes.NewCipher(aesKey)
+			gcm, _ := cipher.NewGCM(blk)
+			nonce := make([]byte, gcm.NonceSize())
+			_, _ = io.ReadFull(rand.Reader, nonce)
+			sealed := gcm.Seal(nonce, nonce, pt, nil)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ciphertext": base64.StdEncoding.EncodeToString(sealed)})
+		case strings.HasSuffix(r.URL.Path, ":decrypt"):
+			var req struct {
+				Ciphertext string `json:"ciphertext"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			ct, _ := base64.StdEncoding.DecodeString(req.Ciphertext)
+			blk, _ := aes.NewCipher(aesKey)
+			gcm, _ := cipher.NewGCM(blk)
+			pt, _ := gcm.Open(nil, ct[:gcm.NonceSize()], ct[gcm.NonceSize():], nil)
+			_ = json.NewEncoder(w).Encode(map[string]any{"plaintext": base64.StdEncoding.EncodeToString(pt)})
+		case strings.HasSuffix(r.URL.Path, ":testIamPermissions"):
+			var req struct {
+				Permissions []string `json:"permissions"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(map[string]any{"permissions": req.Permissions})
+		default:
+			_, _ = w.Write([]byte(`{"name":"ok"}`))
+		}
+	}))
+	defer gcpSrv.Close()
+
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+	t.Setenv("MOCKGCP_ENDPOINT", gcpSrv.URL)
+	t.Setenv("GOOGLE_METADATA_ENDPOINT", metaSrv.URL)
+
+	// Config with no audit_log_sink -> Stage 6 WARN -> exit 2 (or 1 with --strict)
+	cfgWarn := filepath.Join(t.TempDir(), "warn_config.json")
+	_ = os.WriteFile(cfgWarn, []byte(`{
+		"bridge_slug": "aws-dynamodb",
+		"project_id": "p",
+		"region": "us-central1",
+		"backend_profile": "firestore-native",
+		"auth_mode": "FEDERATED_PRINCIPAL",
+		"audit_profile": "mutations_and_denials",
+		"workforce_identity_pool_id": "pool1",
+		"oidc_jwks_uri": "`+jwksSrv.URL+`",
+		"sts_session_kms_key_id": "projects/p/locations/us-central1/keyRings/r/cryptoKeys/k",
+		"gcp_resource_ids": {"firestore_database": "projects/p/databases/(default)"}
+	}`), 0o644)
+
+	// Verify --strict followed by --format works (boolean --strict must NOT swallow --format!)
+	var out, errBuf bytes.Buffer
+	code := run([]string{"doctor", "--bridge", "aws-dynamodb", "--bridge-url", bridgeSrv.URL, "--config", cfgWarn, "--strict", "--format", "json"}, &out, &errBuf)
+	if code != 1 {
+		t.Fatalf("expected exit 1 with --strict on WARN, got %d stdout=%s stderr=%s", code, out.String(), errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"strict": true`) || !strings.Contains(out.String(), `"overallStatus": "FAIL"`) {
+		t.Fatalf("unexpected strict doctor JSON:\n%s", out.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = run([]string{"doctor", "--bridge", "aws-dynamodb", "--bridge-url", bridgeSrv.URL, "--config", cfgWarn, "--format", "markdown"}, &out, &errBuf)
+	if code != 2 || !strings.Contains(out.String(), "WARN") {
+		t.Fatalf("expected exit 2 WARN without --strict, got code=%d out=%s err=%s", code, out.String(), errBuf.String())
+	}
+
+	cfgPass := filepath.Join(t.TempDir(), "pass_config.json")
+	_ = os.WriteFile(cfgPass, []byte(`{
+		"bridge_slug": "aws-dynamodb",
+		"project_id": "p",
+		"region": "us-central1",
+		"backend_profile": "firestore-native",
+		"auth_mode": "FEDERATED_PRINCIPAL",
+		"audit_profile": "minimal",
+		"workforce_identity_pool_id": "pool1",
+		"oidc_jwks_uri": "`+jwksSrv.URL+`",
+		"sts_session_kms_key_id": "projects/p/locations/us-central1/keyRings/r/cryptoKeys/k",
+		"gcp_resource_ids": {"firestore_database": "projects/p/databases/(default)"}
+	}`), 0o644)
+	out.Reset()
+	errBuf.Reset()
+	code = run([]string{"doctor", "--bridge", "aws-dynamodb", "--bridge-url", bridgeSrv.URL, "--config", cfgPass, "--strict", "--format", "json"}, &out, &errBuf)
+	if code != 0 || !strings.Contains(out.String(), `"overallStatus": "PASS"`) {
+		t.Fatalf("expected exit 0 PASS, got code=%d out=%s err=%s", code, out.String(), errBuf.String())
+	}
+
+	// plan-evolution --metrics-url
+	appDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(appDir, "app.py"), []byte("import boto3\n"), 0o644)
+	out.Reset()
+	errBuf.Reset()
+	code = run([]string{"plan-evolution", appDir, "--target-stage", "3", "--metrics-url", bridgeSrv.URL + "/metrics", "--format", "json"}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("plan-evolution --metrics-url failed (%d): %s", code, errBuf.String())
+	}
+	var planDoc struct {
+		GraduationRankings []struct {
+			Bridge      string `json:"bridge"`
+			EffortScore int    `json:"effortScore"`
+		} `json:"graduationRankings"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &planDoc); err != nil {
+		t.Fatalf("unmarshal plan-evolution JSON: %v\n%s", err, out.String())
+	}
+	if len(planDoc.GraduationRankings) != 2 || planDoc.GraduationRankings[0].Bridge != "aws-s3-advanced" || planDoc.GraduationRankings[0].EffortScore != 1 || planDoc.GraduationRankings[1].EffortScore != 4 {
+		t.Fatalf("unexpected graduationRankings: %+v", planDoc.GraduationRankings)
+	}
+
+	// plan-evolution --metrics-snapshot
+	snapPath := filepath.Join(t.TempDir(), "metrics.prom")
+	_ = os.WriteFile(snapPath, []byte(`gcp_bridge_graduation_ops_total{bridge="aws-dynamodb",source_op="PutItem",complexity_class="trivial_1to1"} 50`+"\n"), 0o644)
+	out.Reset()
+	errBuf.Reset()
+	code = run([]string{"plan-evolution", appDir, "--metrics-snapshot", snapPath, "--format", "markdown"}, &out, &errBuf)
+	if code != 0 || !strings.Contains(out.String(), "Stage 3 Graduation Burn-Down Ranking") {
+		t.Fatalf("plan-evolution --metrics-snapshot failed (%d): %s\n%s", code, errBuf.String(), out.String())
 	}
 }

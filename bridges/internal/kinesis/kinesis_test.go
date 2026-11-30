@@ -25,6 +25,7 @@ import (
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/codec"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
@@ -913,5 +914,39 @@ func TestSubscribeToShardLatestFlushesHeadersImmediately(t *testing.T) {
 				t.Fatalf("%s SubscribeToShard(LATEST) took %v to flush headers (want < 500ms)", tc.name, elapsed)
 			}
 		})
+	}
+}
+
+func TestKinesisErrorOrigins(t *testing.T) {
+	p, _ := newTestPipeline(t, false, codec.SchemaModeBilingualNative, auth.AuthModeWorkloadPassthrough)
+
+	// 1. Unsupported op -> 400 bridge-unsupported
+	reqUnsup := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{}`))
+	reqUnsup.Header.Set("Content-Type", protocol.ContentTypeAWSJSON11)
+	reqUnsup.Header.Set("X-Amz-Target", "Kinesis_20131202.UnsupportedOp")
+	rrUnsup := httptest.NewRecorder()
+	p.ServeHTTP(rrUnsup, reqUnsup)
+	if rrUnsup.Code != http.StatusBadRequest || rrUnsup.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginBridgeUnsupported) {
+		t.Fatalf("UnsupportedOp = %d origin=%q, want 400 bridge-unsupported", rrUnsup.Code, rrUnsup.Header().Get(errmap.HeaderBridgeErrorOrigin))
+	}
+
+	// 2. Missing stream -> 400 gcp-backend
+	reqMiss := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"StreamName":"missing-stream"}`))
+	reqMiss.Header.Set("Content-Type", protocol.ContentTypeAWSJSON11)
+	reqMiss.Header.Set("X-Amz-Target", "Kinesis_20131202.DescribeStreamSummary")
+	rrMiss := httptest.NewRecorder()
+	p.ServeHTTP(rrMiss, reqMiss)
+	if rrMiss.Code != http.StatusBadRequest || rrMiss.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginGCPBackend) {
+		t.Fatalf("DescribeStreamSummary missing = %d origin=%q, want 400 gcp-backend", rrMiss.Code, rrMiss.Header().Get(errmap.HeaderBridgeErrorOrigin))
+	}
+
+	// 3. Invalid PartitionKey -> 400 bridge-validation
+	reqBad := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"StreamName":"e2e-stream","PartitionKey":"","Data":"aGk="}`))
+	reqBad.Header.Set("Content-Type", protocol.ContentTypeAWSJSON11)
+	reqBad.Header.Set("X-Amz-Target", "Kinesis_20131202.PutRecord")
+	rrBad := httptest.NewRecorder()
+	p.ServeHTTP(rrBad, reqBad)
+	if rrBad.Code != http.StatusBadRequest || rrBad.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginBridgeValidation) {
+		t.Fatalf("PutRecord empty pk = %d origin=%q, want 400 bridge-validation", rrBad.Code, rrBad.Header().Get(errmap.HeaderBridgeErrorOrigin))
 	}
 }

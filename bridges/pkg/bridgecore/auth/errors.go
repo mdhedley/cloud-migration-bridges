@@ -95,6 +95,7 @@ func (e *AuthError) ToDomainError(cloud Cloud) *errmap.DomainError {
 	}
 	de := &errmap.DomainError{
 		Kind:       e.Kind,
+		Origin:     errmap.OriginBridgeAuth,
 		Code:       code,
 		Message:    e.Message,
 		HTTPStatus: e.HTTPStatus,

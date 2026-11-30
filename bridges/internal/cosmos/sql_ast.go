@@ -83,6 +83,13 @@ type CallExpr struct {
 
 func (CallExpr) isSQLExpr() {}
 
+type WindowExpr struct {
+	Call CallExpr
+	Spec string
+}
+
+func (WindowExpr) isSQLExpr() {}
+
 type UnaryExpr struct {
 	Op   string
 	Expr SQLExpr
@@ -830,6 +837,31 @@ func (p *sqlParser) parsePostfix() (SQLExpr, error) {
 				return nil, fmt.Errorf("expected field name after '.', got %q", fld.lit)
 			}
 			expr = MemberExpr{Object: expr, Field: fld.lit}
+		case tokLParen:
+			name, ok := dottedCallName(expr)
+			if !ok {
+				return nil, fmt.Errorf("unexpected '('")
+			}
+			p.next()
+			var args []SQLExpr
+			if p.peek().kind != tokRParen {
+				for {
+					a, err := p.parseExpr()
+					if err != nil {
+						return nil, err
+					}
+					args = append(args, a)
+					if p.peek().kind == tokComma {
+						p.next()
+						continue
+					}
+					break
+				}
+			}
+			if p.next().kind != tokRParen {
+				return nil, fmt.Errorf("expected ')' after function %s arguments", name)
+			}
+			expr = CallExpr{Name: name, Args: args}
 		case tokLBracket:
 			p.next()
 			idxExpr, err := p.parseExpr()
@@ -841,8 +873,51 @@ func (p *sqlParser) parsePostfix() (SQLExpr, error) {
 			}
 			expr = IndexExpr{Object: expr, Index: idxExpr}
 		default:
+			if call, isCall := expr.(CallExpr); isCall && p.peekKeyword("OVER") {
+				p.next() // consume OVER
+				if p.next().kind != tokLParen {
+					return nil, fmt.Errorf("expected '(' after OVER")
+				}
+				var parts []string
+				depth := 1
+				for depth > 0 {
+					tok := p.next()
+					if tok.kind == tokEOF {
+						return nil, fmt.Errorf("expected ')' closing OVER clause")
+					}
+					switch tok.kind {
+					case tokLParen:
+						depth++
+						parts = append(parts, tok.lit)
+					case tokRParen:
+						depth--
+						if depth > 0 {
+							parts = append(parts, tok.lit)
+						}
+					default:
+						parts = append(parts, tok.lit)
+					}
+				}
+				expr = WindowExpr{Call: call, Spec: strings.Join(parts, " ")}
+				continue
+			}
 			return expr, nil
 		}
+	}
+}
+
+func dottedCallName(e SQLExpr) (string, bool) {
+	switch te := e.(type) {
+	case IdentExpr:
+		return te.Name, true
+	case MemberExpr:
+		prefix, ok := dottedCallName(te.Object)
+		if !ok {
+			return "", false
+		}
+		return prefix + "." + te.Field, true
+	default:
+		return "", false
 	}
 }
 

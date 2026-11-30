@@ -19,6 +19,8 @@ locals {
     AUDIT_PROFILE                         = var.audit_profile
     AUDIT_LOG_RAW_KEYS                    = tostring(var.audit_log_raw_keys)
     AUDIT_READ_SAMPLE_RATE                = tostring(var.audit_read_sample_rate)
+    BRIDGE_SHUTDOWN_DRAIN_DELAY           = local.effective_shutdown_drain_delay
+    BRIDGE_SHUTDOWN_TIMEOUT               = local.effective_shutdown_timeout
   }
 
   bridge_optional_env = merge(
@@ -119,9 +121,9 @@ locals {
         scheme = "HTTP"
       }
       initialDelaySeconds = 0
-      periodSeconds       = 2
+      periodSeconds       = local.effective_startup_probe_period_seconds
       timeoutSeconds      = 2
-      failureThreshold    = 15
+      failureThreshold    = 30
     }
     readinessProbe = {
       httpGet = {
@@ -212,8 +214,8 @@ resource "google_cloud_run_v2_service" "internal" {
       startup_probe {
         initial_delay_seconds = 0
         timeout_seconds       = 2
-        period_seconds        = 3
-        failure_threshold     = 10
+        period_seconds        = local.effective_startup_probe_period_seconds
+        failure_threshold     = 30
         http_get {
           path = "/healthz/ready"
           port = local.effective_listen_port

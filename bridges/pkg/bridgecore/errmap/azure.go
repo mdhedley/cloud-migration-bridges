@@ -250,6 +250,9 @@ func FormatAzureREST(err error, opts AzureRESTOptions) WireResponse {
 		wr.Headers.Del("Content-Length")
 		wr.Body = nil
 	}
+	if wr.StatusCode >= http.StatusBadRequest && wr.Headers.Get(HeaderBridgeErrorOrigin) == "" {
+		SetOriginHeader(wr.Headers, OriginFromError(de, wr.StatusCode))
+	}
 	return wr
 }
 
@@ -422,10 +425,11 @@ const (
 	AMQPConditionInternalError         = "amqp:internal-error"
 )
 
-// AMQPError represents an AMQP 1.0 error condition symbol and description.
+// AMQPError represents an AMQP 1.0 error condition symbol, description, and bridge origin.
 type AMQPError struct {
 	Condition   string
 	Description string
+	Origin      ErrorOrigin
 	Info        map[string]any
 }
 
@@ -440,9 +444,14 @@ func ToAMQPError(err error) AMQPError {
 	if desc == "" {
 		desc = cond
 	}
+	origin := OriginFromError(de, http.StatusInternalServerError)
 	return AMQPError{
 		Condition:   cond,
 		Description: desc,
+		Origin:      origin,
+		Info: map[string]any{
+			"x-bridge-error-origin": string(origin),
+		},
 	}
 }
 

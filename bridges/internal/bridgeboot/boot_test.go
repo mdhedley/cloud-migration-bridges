@@ -9,9 +9,14 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +26,7 @@ import (
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/observe"
 )
 
 func TestFaultCheckerAndReadiness(t *testing.T) {
@@ -247,5 +253,164 @@ func TestHS256AndJWKSCoexistenceWithExplicitSecret(t *testing.T) {
 	}
 	if _, err := rt.JWKSVerifier.Verify(context.Background(), "forged.bad.jwt"); err == nil {
 		t.Fatal("expected malformed JWT to fail verification")
+	}
+}
+
+func TestDrainDelayAndObserveRecorderWiring(t *testing.T) {
+	tmpDir := t.TempDir()
+	obsOut := filepath.Join(tmpDir, "observe.ndjson")
+
+	// Find an available loopback port.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+
+	cfg := bridgecore.Config{
+		BridgeName:         "test-drain-observe",
+		ListenAddr:         addr,
+		AuthMode:           auth.AuthModeWorkloadPassthrough,
+		ShutdownDrainDelay: 250 * time.Millisecond,
+		ShutdownTimeout:    5 * time.Second,
+		Observe: observe.Config{
+			Mode:          observe.ModePassive,
+			OutPath:       obsOut,
+			SampleRate:    1.0,
+			FlushInterval: time.Hour,
+		},
+	}
+
+	rt, err := NewRuntime(context.Background(), cfg, Options{
+		BridgeName: "test-drain-observe",
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}),
+	})
+	if err != nil {
+		t.Fatalf("NewRuntime: %v", err)
+	}
+	if rt.Observer == nil {
+		t.Fatal("expected rt.Observer to be initialized for ModePassive")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- rt.Server.Start(ctx)
+	}()
+
+	// Wait for /healthz/ready == 200.
+	client := &http.Client{
+		Timeout: 2 * time.Second,
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+		},
+	}
+	readyURL := "http://" + addr + "/healthz/ready"
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, gerr := client.Get(readyURL)
+		if gerr == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Cancel context to trigger Server.Shutdown with DrainDelay=250ms.
+	cancel()
+
+	// Poll briefly until /healthz/ready flips to 503 during DrainDelay.
+	saw503 := false
+	for i := 0; i < 30; i++ {
+		resp, gerr := client.Get(readyURL)
+		if gerr == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusServiceUnavailable {
+				saw503 = true
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !saw503 {
+		t.Fatal("expected /healthz/ready to transition to 503 during DrainDelay")
+	}
+
+	// Loopback application traffic must still be served 200 OK during DrainDelay.
+	req, _ := http.NewRequest(http.MethodPost, "http://"+addr+"/", strings.NewReader(`{}`))
+	req.Header.Set("Content-Type", "application/x-amz-json-1.0")
+	req.Header.Set("X-Amz-Target", "DynamoDB_20120810.ListTables")
+	appResp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("loopback request during DrainDelay failed: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, appResp.Body)
+	_ = appResp.Body.Close()
+	if appResp.StatusCode != http.StatusOK {
+		t.Fatalf("loopback request during DrainDelay status = %d, want 200", appResp.StatusCode)
+	}
+
+	if startErr := <-errCh; startErr != nil {
+		t.Fatalf("Server.Start returned error: %v", startErr)
+	}
+
+	// Shutdown hook must have flushed the passive observe summary line to disk.
+	raw, err := os.ReadFile(obsOut)
+	if err != nil {
+		t.Fatalf("read observe output: %v", err)
+	}
+	if !strings.Contains(string(raw), `"schema":"bridge.observe.summary.v1"`) || !strings.Contains(string(raw), `"sourceOp":"dynamodb.ListTables"`) {
+		t.Fatalf("unexpected observe output: %s", string(raw))
+	}
+}
+
+func TestObserveRecorderOffAndErrorHandling(t *testing.T) {
+	// ModeOff leaves Observer nil.
+	cfgOff := bridgecore.Config{
+		BridgeName: "test-off",
+		ListenAddr: "127.0.0.1:0",
+		AuthMode:   auth.AuthModeWorkloadPassthrough,
+		Observe:    observe.DefaultConfig(),
+	}
+	rtOff, err := NewRuntime(context.Background(), cfgOff, Options{
+		BridgeName: "test-off",
+		Handler:    http.NotFoundHandler(),
+	})
+	if err != nil {
+		t.Fatalf("NewRuntime ModeOff: %v", err)
+	}
+	defer rtOff.Server.Shutdown(context.Background())
+	if rtOff.Observer != nil {
+		t.Fatal("expected nil Observer in ModeOff")
+	}
+
+	// Invalid observe output path fails NewRuntime cleanly without panic.
+	blockerFile := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blockerFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgBad := bridgecore.Config{
+		BridgeName: "test-bad-obs",
+		ListenAddr: "127.0.0.1:0",
+		AuthMode:   auth.AuthModeWorkloadPassthrough,
+		Observe: observe.Config{
+			Mode:       observe.ModePassive,
+			OutPath:    filepath.Join(blockerFile, "child.ndjson"),
+			SampleRate: 1.0,
+		},
+	}
+	if _, err := NewRuntime(context.Background(), cfgBad, Options{
+		BridgeName: "test-bad-obs",
+		Handler:    http.NotFoundHandler(),
+	}); err == nil || !strings.Contains(err.Error(), "observe recorder") {
+		t.Fatalf("expected clean observe recorder init error, got %v", err)
 	}
 }

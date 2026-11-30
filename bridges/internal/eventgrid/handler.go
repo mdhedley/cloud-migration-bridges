@@ -812,6 +812,9 @@ func writeJSON(w http.ResponseWriter, statusCode int, v any) error {
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("x-ms-request-id", uuid.NewString())
+	if statusCode >= http.StatusBadRequest && w.Header().Get(errmap.HeaderBridgeErrorOrigin) == "" {
+		errmap.SetOriginHeader(w.Header(), errmap.StatusFallbackOrigin(statusCode))
+	}
 	w.WriteHeader(statusCode)
 	_, err = w.Write(raw)
 	return err
@@ -820,6 +823,7 @@ func writeJSON(w http.ResponseWriter, statusCode int, v any) error {
 func invalidContentTypeErr(msg string) *errmap.DomainError {
 	return &errmap.DomainError{
 		Kind:       errmap.KindInvalidArgument,
+		Origin:     errmap.OriginBridgeValidation,
 		HTTPStatus: http.StatusUnsupportedMediaType,
 		Code:       "InvalidContentType",
 		Message:    msg,
@@ -829,6 +833,7 @@ func invalidContentTypeErr(msg string) *errmap.DomainError {
 func unauthErr(msg string) *errmap.DomainError {
 	return &errmap.DomainError{
 		Kind:       errmap.KindUnauthenticated,
+		Origin:     errmap.OriginBridgeAuth,
 		HTTPStatus: http.StatusUnauthorized,
 		Code:       "Unauthorized",
 		Message:    msg,
