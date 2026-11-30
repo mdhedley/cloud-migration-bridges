@@ -11,6 +11,15 @@
 
     <name>GCP Migration Bridges Java SDKs (Parent)</name>
     <description>Java 21 Stage 2 source-compatible wrapper SDK workspace for GCP Migration Bridges</description>
+    <url>https://github.com/mdhedley/gcp-migration-bridges</url>
+
+    <licenses>
+        <license>
+            <name>Apache License, Version 2.0</name>
+            <url>https://www.apache.org/licenses/LICENSE-2.0.txt</url>
+            <distribution>repo</distribution>
+        </license>
+    </licenses>
 
     <modules>
         <module>core</module>
