@@ -52,10 +52,31 @@ type CancellationReason struct {
 	Item    map[string]any `json:"Item,omitempty"`
 }
 
+// HeaderBridgeErrorOrigin is the diagnostic HTTP response header identifying
+// which layer produced a >= 400 error response.
+const HeaderBridgeErrorOrigin = "X-Bridge-Error-Origin"
+
+// ErrorOrigin identifies the exact architectural layer responsible for an error
+// per docs/architecture/08-platform-drift-and-production-resilience.md §7.2.
+type ErrorOrigin string
+
+const (
+	OriginBridgeAuth           ErrorOrigin = "bridge-auth"
+	OriginBridgeCPGuard        ErrorOrigin = "bridge-cpguard"
+	OriginBridgeUnsupported    ErrorOrigin = "bridge-unsupported"
+	OriginBridgeSemanticStrict ErrorOrigin = "bridge-semantic-strict"
+	OriginBridgeValidation     ErrorOrigin = "bridge-validation"
+	OriginGCPIAM               ErrorOrigin = "gcp-iam"
+	OriginGCPQuota             ErrorOrigin = "gcp-quota"
+	OriginGCPBackend           ErrorOrigin = "gcp-backend"
+	OriginBridgeInternal       ErrorOrigin = "bridge-internal"
+)
+
 // DomainError carries rich canonical error metadata for lossless formatting
 // onto AWS JSON, AWS Query/XML, AWS S3 REST-XML, Azure REST, and Azure AMQP.
 type DomainError struct {
 	Kind                ErrorKind
+	Origin              ErrorOrigin          // Canonical X-Bridge-Error-Origin fault layer
 	Code                string               // Optional wire error code override
 	Message             string               // Human-readable error message
 	HTTPStatus          int                  // Optional HTTP status override (0 => derived)
@@ -144,6 +165,7 @@ func FromError(err error) *DomainError {
 	if errors.As(err, &denied) || errors.Is(err, cpguard.ErrControlPlaneDenied) {
 		return &DomainError{
 			Kind:    KindPermissionDenied,
+			Origin:  OriginBridgeCPGuard,
 			Message: err.Error(),
 			Cause:   err,
 		}
@@ -161,6 +183,7 @@ func FromError(err error) *DomainError {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return &DomainError{
 			Kind:       KindDeadlineExceeded,
+			Origin:     OriginGCPBackend,
 			Message:    err.Error(),
 			RetryAfter: 500 * time.Millisecond,
 			Cause:      err,
@@ -169,6 +192,7 @@ func FromError(err error) *DomainError {
 	if errors.Is(err, context.Canceled) {
 		return &DomainError{
 			Kind:    KindInternal,
+			Origin:  OriginGCPBackend,
 			Message: err.Error(),
 			Cause:   err,
 		}
@@ -176,6 +200,7 @@ func FromError(err error) *DomainError {
 
 	return &DomainError{
 		Kind:    KindInternal,
+		Origin:  OriginBridgeInternal,
 		Message: err.Error(),
 		Cause:   err,
 	}
@@ -200,33 +225,123 @@ func FromGRPCStatus(st *status.Status) *DomainError {
 	switch st.Code() {
 	case codes.NotFound:
 		de.Kind = KindNotFound
+		de.Origin = OriginGCPBackend
 	case codes.AlreadyExists:
 		de.Kind = KindAlreadyExists
+		de.Origin = OriginGCPBackend
 	case codes.FailedPrecondition:
 		de.Kind = KindConditionalCheckFailed
+		de.Origin = OriginGCPBackend
 	case codes.Aborted:
 		de.Kind = KindAborted
+		de.Origin = OriginGCPQuota
 	case codes.ResourceExhausted:
 		de.Kind = KindThrottled
+		de.Origin = OriginGCPQuota
 		de.RetryAfter = 250 * time.Millisecond
 	case codes.InvalidArgument, codes.OutOfRange:
 		de.Kind = KindInvalidArgument
+		de.Origin = OriginBridgeValidation
 	case codes.PermissionDenied:
 		de.Kind = KindPermissionDenied
+		de.Origin = OriginGCPIAM
 	case codes.Unauthenticated:
 		de.Kind = KindUnauthenticated
+		de.Origin = OriginGCPIAM
 	case codes.DeadlineExceeded:
 		de.Kind = KindDeadlineExceeded
+		de.Origin = OriginGCPBackend
 		de.RetryAfter = 500 * time.Millisecond
 	case codes.Unavailable:
 		de.Kind = KindUnavailable
+		de.Origin = OriginGCPBackend
 		de.RetryAfter = 500 * time.Millisecond
-	case codes.Internal, codes.Unknown, codes.DataLoss, codes.Canceled, codes.Unimplemented:
+	case codes.Unimplemented:
 		de.Kind = KindInternal
+		de.Origin = OriginBridgeUnsupported
+	case codes.Internal, codes.Unknown, codes.DataLoss, codes.Canceled:
+		de.Kind = KindInternal
+		de.Origin = OriginGCPBackend
 	default:
 		de.Kind = KindInternal
+		de.Origin = OriginGCPBackend
 	}
 	return de
+}
+
+// SetOriginHeader writes X-Bridge-Error-Origin onto h when both h and origin are non-empty.
+func SetOriginHeader(h http.Header, origin ErrorOrigin) {
+	if h == nil || origin == "" {
+		return
+	}
+	h.Set(HeaderBridgeErrorOrigin, string(origin))
+}
+
+// StatusFallbackOrigin returns a deterministic ErrorOrigin derived solely from
+// an HTTP status code when no explicit DomainError or header origin was supplied.
+func StatusFallbackOrigin(statusCode int) ErrorOrigin {
+	switch statusCode {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return OriginBridgeAuth
+	case http.StatusNotFound, http.StatusConflict, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return OriginGCPBackend
+	case http.StatusTooManyRequests:
+		return OriginGCPQuota
+	case http.StatusNotImplemented:
+		return OriginBridgeUnsupported
+	default:
+		if statusCode >= 400 && statusCode < 500 {
+			return OriginBridgeValidation
+		}
+		return OriginBridgeInternal
+	}
+}
+
+// OriginFromError resolves the canonical ErrorOrigin for de and HTTP statusCode.
+func OriginFromError(de *DomainError, statusCode int) ErrorOrigin {
+	if de == nil {
+		return StatusFallbackOrigin(statusCode)
+	}
+	if de.Origin != "" {
+		return de.Origin
+	}
+	for k, v := range de.ExtraHeaders {
+		if strings.EqualFold(strings.TrimSpace(k), HeaderBridgeErrorOrigin) {
+			if trimmed := strings.TrimSpace(v); trimmed != "" {
+				return ErrorOrigin(trimmed)
+			}
+		}
+	}
+	if de.Cause != nil {
+		var denied *cpguard.DeniedError
+		if errors.As(de.Cause, &denied) || errors.Is(de.Cause, cpguard.ErrControlPlaneDenied) {
+			return OriginBridgeCPGuard
+		}
+		if st, ok := status.FromError(de.Cause); ok && st.Code() != codes.OK {
+			if grpcDE := FromGRPCStatus(st); grpcDE != nil && grpcDE.Origin != "" {
+				return grpcDE.Origin
+			}
+		}
+	}
+	switch de.Kind {
+	case KindUnauthenticated, KindExpiredToken, KindPermissionDenied:
+		return OriginBridgeAuth
+	case KindThrottled, KindAborted:
+		return OriginGCPQuota
+	case KindNotFound, KindContainerNotFound, KindUploadNotFound, KindAlreadyExists, KindUnavailable, KindDeadlineExceeded:
+		return OriginGCPBackend
+	case KindInvalidArgument, KindPayloadTooLarge, KindChecksumMismatch, KindInvalidRange,
+		KindConditionalCheckFailed, KindTransactionCanceled, KindTransactionConflict,
+		KindLockLost, KindLinkStolen, KindSessionCannotBeLocked:
+		return OriginBridgeValidation
+	case KindInternal:
+		if statusCode >= 400 && statusCode < 500 {
+			return StatusFallbackOrigin(statusCode)
+		}
+		return OriginBridgeInternal
+	default:
+		return StatusFallbackOrigin(statusCode)
+	}
 }
 
 // NormalizeDomainError converts err into a *DomainError with its wire Message sanitized.

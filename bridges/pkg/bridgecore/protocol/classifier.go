@@ -960,6 +960,7 @@ func (d *Demuxer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, ErrQueryFormTooLarge) {
 			status = http.StatusRequestEntityTooLarge
 		}
+		w.Header().Set("X-Bridge-Error-Origin", "bridge-validation")
 		http.Error(w, err.Error(), status)
 		return
 	}
@@ -979,5 +980,6 @@ func (d *Demuxer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fb.ServeHTTP(w, req)
 		return
 	}
+	w.Header().Set("X-Bridge-Error-Origin", "bridge-unsupported")
 	http.Error(w, fmt.Sprintf("unsupported protocol: %s", c.Protocol), http.StatusNotImplemented)
 }

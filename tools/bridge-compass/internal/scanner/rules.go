@@ -18,20 +18,27 @@ const (
 	VerdictBlockerUnsupported = "BLOCKER_UNSUPPORTED"
 )
 
-// Finding represents a single detected SDK import, client init, API call, or IaC resource.
+// Finding represents a single detected SDK import, client init, API call, IaC resource,
+// or runtime-profile observation.
 type Finding struct {
-	File            string `json:"file"`
-	Line            int    `json:"line"`
-	Column          int    `json:"column"`
-	Language        string `json:"language"`
-	BridgeID        string `json:"bridgeId"`
-	BridgeSlug      string `json:"bridgeSlug"`
-	TerraformModule string `json:"terraformModule,omitempty"`
-	Symbol          string `json:"symbol"`
-	Operation       string `json:"operation,omitempty"`
-	Verdict         string `json:"verdict"`
-	Reason          string `json:"reason"`
-	Recommendation  string `json:"recommendation"`
+	File            string   `json:"file"`
+	Line            int      `json:"line"`
+	Column          int      `json:"column"`
+	Language        string   `json:"language"`
+	Source          string   `json:"source,omitempty"`
+	BridgeID        string   `json:"bridgeId"`
+	BridgeSlug      string   `json:"bridgeSlug"`
+	TerraformModule string   `json:"terraformModule,omitempty"`
+	Symbol          string   `json:"symbol"`
+	Operation       string   `json:"operation,omitempty"`
+	Verdict         string   `json:"verdict"`
+	Reason          string   `json:"reason"`
+	Recommendation  string   `json:"recommendation"`
+	ExprSkeletons   []string `json:"exprSkeletons,omitempty"`
+	SQLSkeleton     string   `json:"sqlSkeleton,omitempty"`
+	SemanticGuard   string   `json:"semanticGuard,omitempty"`
+	UnmappedFeature string   `json:"unmappedFeature,omitempty"`
+	ObservedCount   uint64   `json:"observedCount,omitempty"`
 }
 
 // BridgeSummary aggregates findings per canonical bridge slug.
@@ -46,6 +53,7 @@ type BridgeSummary struct {
 // Summary holds deterministic readiness totals.
 type Summary struct {
 	TotalFindings      int     `json:"totalFindings"`
+	RuntimeFindings    int     `json:"runtimeFindings,omitempty"`
 	PassNativeGCP      int     `json:"passNativeGcp"`
 	PassStage1         int     `json:"passStage1"`
 	WarnConfigOrScale  int     `json:"warnConfigOrScale"`
@@ -53,13 +61,30 @@ type Summary struct {
 	ReadinessScore     float64 `json:"readinessScore"`
 }
 
+// RuntimeProfileSummary captures aggregated telemetry merged from a bridge.observe.summary.v1 profile.
+type RuntimeProfileSummary struct {
+	ProfilePath           string   `json:"profilePath"`
+	RecordsProcessed      int      `json:"recordsProcessed"`
+	TotalObservedRequests uint64   `json:"totalObservedRequests"`
+	DynamicExprSkeletons  []string `json:"dynamicExprSkeletons,omitempty"`
+	DynamicSQLSkeletons   []string `json:"dynamicSqlSkeletons,omitempty"`
+	SemanticGuardsHit     []string `json:"semanticGuardsHit,omitempty"`
+	UnmappedFeaturesHit   []string `json:"unmappedFeaturesHit,omitempty"`
+}
+
+// ScanOptions configures static and optional runtime-profile scanning.
+type ScanOptions struct {
+	RuntimeProfilePath string
+}
+
 // ScanResult is the top-level deterministic output of Scan.
 type ScanResult struct {
-	TargetPath   string          `json:"targetPath"`
-	ScannedFiles []string        `json:"scannedFiles"`
-	Bridges      []BridgeSummary `json:"bridges"`
-	Findings     []Finding       `json:"findings"`
-	Summary      Summary         `json:"summary"`
+	TargetPath     string                 `json:"targetPath"`
+	ScannedFiles   []string               `json:"scannedFiles"`
+	Bridges        []BridgeSummary        `json:"bridges"`
+	Findings       []Finding              `json:"findings"`
+	Summary        Summary                `json:"summary"`
+	RuntimeProfile *RuntimeProfileSummary `json:"runtimeProfile,omitempty"`
 }
 
 type serviceTarget struct {
@@ -297,6 +322,16 @@ func (e *ruleEngine) classifyOperation(target serviceTarget, opName, lineText st
 
 // Scan inspects targetPath against loaded manifests and produces a deterministic ScanResult.
 func Scan(targetPath string, ms []manifests.Manifest) (*ScanResult, error) {
+	return ScanWithOptions(targetPath, ms, ScanOptions{})
+}
+
+// ScanWithProfile inspects targetPath and merges a bridge.observe.summary.v1 NDJSON runtime profile.
+func ScanWithProfile(targetPath string, ms []manifests.Manifest, profilePath string) (*ScanResult, error) {
+	return ScanWithOptions(targetPath, ms, ScanOptions{RuntimeProfilePath: profilePath})
+}
+
+// ScanWithOptions inspects targetPath with optional runtime profile merging.
+func ScanWithOptions(targetPath string, ms []manifests.Manifest, opts ScanOptions) (*ScanResult, error) {
 	files, err := WalkFiles(targetPath)
 	if err != nil {
 		return nil, err
@@ -326,6 +361,16 @@ func Scan(targetPath string, ms []manifests.Manifest) (*ScanResult, error) {
 		}
 	}
 
+	var rtSummary *RuntimeProfileSummary
+	if strings.TrimSpace(opts.RuntimeProfilePath) != "" {
+		rtFindings, summaryMeta, err := scanRuntimeProfile(opts.RuntimeProfilePath, engine)
+		if err != nil {
+			return nil, err
+		}
+		findings = append(findings, rtFindings...)
+		rtSummary = summaryMeta
+	}
+
 	sort.Slice(findings, func(i, j int) bool {
 		if findings[i].File != findings[j].File {
 			return findings[i].File < findings[j].File
@@ -339,6 +384,9 @@ func Scan(targetPath string, ms []manifests.Manifest) (*ScanResult, error) {
 		if findings[i].BridgeSlug != findings[j].BridgeSlug {
 			return findings[i].BridgeSlug < findings[j].BridgeSlug
 		}
+		if findings[i].Source != findings[j].Source {
+			return findings[i].Source < findings[j].Source
+		}
 		return findings[i].Symbol < findings[j].Symbol
 	})
 
@@ -346,6 +394,9 @@ func Scan(targetPath string, ms []manifests.Manifest) (*ScanResult, error) {
 	var sum Summary
 	for _, fn := range findings {
 		sum.TotalFindings++
+		if fn.Source == SourceRuntimeProfile {
+			sum.RuntimeFindings++
+		}
 		switch fn.Verdict {
 		case VerdictPassNativeGCP:
 			sum.PassNativeGCP++
@@ -388,10 +439,11 @@ func Scan(targetPath string, ms []manifests.Manifest) (*ScanResult, error) {
 	}
 
 	return &ScanResult{
-		TargetPath:   targetPath,
-		ScannedFiles: scannedFiles,
-		Bridges:      bridges,
-		Findings:     findings,
-		Summary:      sum,
+		TargetPath:     targetPath,
+		ScannedFiles:   scannedFiles,
+		Bridges:        bridges,
+		Findings:       findings,
+		Summary:        sum,
+		RuntimeProfile: rtSummary,
 	}, nil
 }

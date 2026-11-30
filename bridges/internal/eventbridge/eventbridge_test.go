@@ -13,11 +13,14 @@ import (
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/codec"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/telemetry"
 )
@@ -506,5 +509,38 @@ func TestRuleMatchesConfigCanonicalJSON(t *testing.T) {
 	}
 	if b.RuleMatchesConfig("default", "orders-rule", `{"source":["other"]}`, "ENABLED") {
 		t.Errorf("expected RuleMatchesConfig to reject differing JSON pattern")
+	}
+}
+
+func TestEventBridgeErrorOrigins(t *testing.T) {
+	p, _ := newTestPipeline(t, false, "", "", codec.SchemaModeBilingualNative)
+
+	// 1. Unsupported op -> 400 bridge-unsupported
+	rrUnsup := doJSON11(t, p, "UnsupportedOp", map[string]any{})
+	if rrUnsup.Code != http.StatusBadRequest || rrUnsup.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginBridgeUnsupported) {
+		t.Fatalf("UnsupportedOp = %d origin=%q, want 400 bridge-unsupported", rrUnsup.Code, rrUnsup.Header().Get(errmap.HeaderBridgeErrorOrigin))
+	}
+
+	// 2. Missing bus -> 400 gcp-backend
+	rrMiss := doJSON11(t, p, "DescribeEventBus", map[string]any{"Name": "no-such-bus"})
+	if rrMiss.Code != http.StatusBadRequest || rrMiss.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginGCPBackend) {
+		t.Fatalf("DescribeEventBus missing = %d origin=%q, want 400 gcp-backend", rrMiss.Code, rrMiss.Header().Get(errmap.HeaderBridgeErrorOrigin))
+	}
+
+	// 3. Invalid pattern -> 400 bridge-validation
+	rrPat := doJSON11(t, p, "TestEventPattern", map[string]any{"EventPattern": "{bad", "Event": "{}"})
+	if rrPat.Code != http.StatusBadRequest || rrPat.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginBridgeValidation) {
+		t.Fatalf("TestEventPattern bad = %d origin=%q, want 400 bridge-validation", rrPat.Code, rrPat.Header().Get(errmap.HeaderBridgeErrorOrigin))
+	}
+
+	// 4. gRPC backend error mappings preserve gcp-iam / gcp-quota / gcp-backend origins
+	if got := errmap.OriginFromError(errmap.FromError(mapBackendGRPCError(status.Error(codes.PermissionDenied, "denied"))), 400); got != errmap.OriginGCPIAM {
+		t.Fatalf("PermissionDenied origin = %q, want gcp-iam", got)
+	}
+	if got := errmap.OriginFromError(errmap.FromError(mapBackendGRPCError(status.Error(codes.ResourceExhausted, "quota"))), 400); got != errmap.OriginGCPQuota {
+		t.Fatalf("ResourceExhausted origin = %q, want gcp-quota", got)
+	}
+	if got := errmap.OriginFromError(errmap.FromError(mapBackendGRPCError(status.Error(codes.Unavailable, "down"))), 500); got != errmap.OriginGCPBackend {
+		t.Fatalf("Unavailable origin = %q, want gcp-backend", got)
 	}
 }

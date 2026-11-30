@@ -31,6 +31,19 @@ locals {
   effective_cpu_idle    = coalesce(var.sidecar_cpu_idle, !contains(local.streaming_lease_bridges, var.bridge_slug))
   cloud_run_port_name   = var.enable_http2 ? "h2c" : "http1"
 
+  # F36 graceful SIGTERM drain & startup ordering defaults
+  effective_shutdown_drain_delay = (
+    var.shutdown_drain_delay != null
+    ? var.shutdown_drain_delay
+    : var.deployment_topology == "sidecar_spec"
+    ? "5s"
+    : var.deployment_topology == "cloud_run_internal"
+    ? "3s"
+    : "0s"
+  )
+  effective_shutdown_timeout             = var.shutdown_timeout
+  effective_startup_probe_period_seconds = var.startup_probe_period_seconds
+
   # Security invariant: sidecar_spec binds strictly to loopback 127.0.0.1;
   # cloud_run_internal binds to 0.0.0.0 where WORKLOAD_PASSTHROUGH is forbidden.
   bridge_listen_addr = (
@@ -40,9 +53,10 @@ locals {
   )
 
   # Deterministic, RFC-1123 compliant names for Cloud Run (<=49 char v2 limit), containers, audit buckets, and IAM roles
-  sanitized_bridge_slug = trim(substr(replace(lower(var.bridge_slug), "/[^a-z0-9-]/", "-"), 0, 41), "-")
-  service_name          = trim(substr("${var.name_prefix}-${local.sanitized_bridge_slug}", 0, 49), "-")
-  container_name        = trim(substr("bridge-${local.sanitized_bridge_slug}", 0, 63), "-")
+  sanitized_bridge_slug    = trim(substr(replace(lower(var.bridge_slug), "/[^a-z0-9-]/", "-"), 0, 41), "-")
+  service_name             = trim(substr("${var.name_prefix}-${local.sanitized_bridge_slug}", 0, 49), "-")
+  container_name           = trim(substr("bridge-${local.sanitized_bridge_slug}", 0, 63), "-")
+  app_container_depends_on = var.deployment_topology == "sidecar_spec" ? [local.container_name] : []
 
   # OCI distroless image reference (supports pinned tags, @sha256: / sha256: digests, and tag@sha256: digests)
   trimmed_image_tag = trimspace(var.bridge_image_tag)
@@ -170,8 +184,8 @@ locals {
     startup_probe = {
       initial_delay_seconds = 0
       timeout_seconds       = 2
-      period_seconds        = 3
-      failure_threshold     = 10
+      period_seconds        = local.effective_startup_probe_period_seconds
+      failure_threshold     = 30
       http_get = {
         path = "/healthz/ready"
         port = local.effective_listen_port

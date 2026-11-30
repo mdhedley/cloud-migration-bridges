@@ -352,3 +352,41 @@ func TestParseBackendProfileAndFactoryFailClosed(t *testing.T) {
 		t.Fatalf("unexpected error for cloud-bigtable: %v", err)
 	}
 }
+
+func TestMemoryStorePutReturnsCommittedUpdateTimeForOptimisticConcurrency(t *testing.T) {
+	ctx := context.Background()
+	st := NewMemoryStore()
+	defer st.Close()
+
+	d1, err := st.Put(ctx, &Document{
+		Collection: "Orders",
+		ID:         "PK1#~#OCC",
+		Fields:     map[string]any{"PK": "PK1", "SK": "OCC", "v": int64(1)},
+	}, Precondition{MustNotExist: true})
+	if err != nil {
+		t.Fatalf("initial Put: %v", err)
+	}
+	if d1 == nil || d1.UpdateTime.IsZero() || d1.LSN <= 0 {
+		t.Fatalf("expected committed UpdateTime and positive LSN from Put, got %+v", d1)
+	}
+
+	d2, err := st.Put(ctx, &Document{
+		Collection: "Orders",
+		ID:         "PK1#~#OCC",
+		Fields:     map[string]any{"PK": "PK1", "SK": "OCC", "v": int64(2)},
+	}, Precondition{ExpectedUpdTime: &d1.UpdateTime})
+	if err != nil {
+		t.Fatalf("Put with ExpectedUpdTime=&d1.UpdateTime failed: %v", err)
+	}
+	if !d2.UpdateTime.After(d1.UpdateTime) || d2.LSN <= d1.LSN {
+		t.Fatalf("expected UpdateTime and LSN to advance: d1=(%v,%d) d2=(%v,%d)", d1.UpdateTime, d1.LSN, d2.UpdateTime, d2.LSN)
+	}
+
+	if _, err := st.Put(ctx, &Document{
+		Collection: "Orders",
+		ID:         "PK1#~#OCC",
+		Fields:     map[string]any{"PK": "PK1", "SK": "OCC", "v": int64(3)},
+	}, Precondition{ExpectedUpdTime: &d1.UpdateTime}); !errors.Is(err, ErrPreconditionFailed) {
+		t.Fatalf("expected ErrPreconditionFailed with stale d1.UpdateTime, got %v", err)
+	}
+}

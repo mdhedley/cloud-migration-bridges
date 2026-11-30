@@ -1569,3 +1569,86 @@ func TestAMQPPropertiesSymbolContentTypeNilEmptyAndGroupID(t *testing.T) {
 		t.Fatalf("raw wire payload must not encode content-type as STR8 %x: %x", badStrWire, payload2)
 	}
 }
+
+func TestAMQPDescErrorCarriesOriginInfoAndSuppression(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		suppress     bool
+		wantInfoOrig string
+	}{
+		{name: "emits_origin_in_info", suppress: false, wantInfoOrig: string(errmap.OriginBridgeAuth)},
+		{name: "suppresses_origin_when_configured", suppress: true, wantInfoOrig: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := servicebus.Config{
+				BridgeName:                "azure-servicebus-queues",
+				GCPProjectID:              "test-proj",
+				AuthMode:                  auth.AuthModeFederatedPrincipal,
+				SuppressDiagnosticHeaders: tc.suppress,
+				SeedQueues:                []servicebus.QueueSeed{{Name: "orders"}},
+			}
+			drv, err := servicebus.NewMemoryDriver(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer drv.Close()
+			svc, err := servicebus.NewService(cfg, drv, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer svc.LeaseManager().Shutdown(context.Background())
+			defer svc.Close()
+
+			srv := amqp.NewServer(servicebus.NewAMQPAdapter(svc), 1<<20)
+			defer srv.Close()
+
+			cConn, done := openTestAMQPConn(t, srv)
+			defer done()
+
+			// Attach without $cbs auth in FEDERATED_PRINCIPAL mode -> DETACH with DescError
+			att, _ := amqp.EncodeFrame(amqp.DescAttach, []any{
+				"unauth-tx", amqp.UInt(0), false, amqp.UByte(0), amqp.UByte(0),
+				amqp.Described{Descriptor: amqp.DescSource, Value: []any{""}},
+				amqp.Described{Descriptor: amqp.DescTarget, Value: []any{"orders"}},
+			}, 0, nil, protocol.AMQPFrameTypeAMQP)
+			if _, err := cConn.Write(att); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := protocol.ReadAMQPFrame(cConn, 0); err != nil {
+				t.Fatal(err)
+			}
+			detFrame, err := protocol.ReadAMQPFrame(cConn, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			desc, fields, _, err := amqp.DecodePerformative(detFrame)
+			if err != nil || desc != amqp.DescDetach || len(fields) < 3 {
+				t.Fatalf("expected DETACH with error, got desc=0x%x fields=%v err=%v", desc, fields, err)
+			}
+			dErr, ok := fields[2].(amqp.Described)
+			if !ok {
+				t.Fatalf("expected Described DescError, got %T (%v)", fields[2], fields[2])
+			}
+			errFields, ok := dErr.Value.([]any)
+			if !ok {
+				t.Fatalf("expected []any error fields, got %T", dErr.Value)
+			}
+			if tc.wantInfoOrig == "" {
+				if len(errFields) > 2 {
+					t.Fatalf("expected info map omitted when suppressed, got %v", errFields)
+				}
+				return
+			}
+			if len(errFields) < 3 {
+				t.Fatalf("expected 3-element DescError with info map, got %v", errFields)
+			}
+			infoMap, ok := errFields[2].(map[string]any)
+			if !ok {
+				t.Fatalf("expected decoded info map, got %T (%v)", errFields[2], errFields[2])
+			}
+			if infoMap["x-bridge-error-origin"] != tc.wantInfoOrig {
+				t.Fatalf("info[x-bridge-error-origin] = %v, want %q", infoMap["x-bridge-error-origin"], tc.wantInfoOrig)
+			}
+		})
+	}
+}

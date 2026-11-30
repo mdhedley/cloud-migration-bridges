@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 )
 
 func (h *Handler) handleOIDCDiscovery(w http.ResponseWriter, r *http.Request, issuer, jwksURI, authEP, tokenEP, userInfoEP string) error {
@@ -341,10 +342,21 @@ func (h *Handler) handleOAuth2UserInfo(w http.ResponseWriter, r *http.Request) e
 
 func writeUserInfoUnauthorized(w http.ResponseWriter, desc string) {
 	w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token", error_description="`+desc+`"`)
+	errmap.SetOriginHeader(w.Header(), errmap.OriginBridgeAuth)
 	writeOAuth2Error(w, http.StatusUnauthorized, "invalid_token", desc)
 }
 
 func writeOAuth2Error(w http.ResponseWriter, status int, errCode, desc string) {
+	if status >= http.StatusBadRequest && w.Header().Get(errmap.HeaderBridgeErrorOrigin) == "" {
+		origin := errmap.StatusFallbackOrigin(status)
+		switch status {
+		case http.StatusUnauthorized, http.StatusForbidden:
+			origin = errmap.OriginBridgeAuth
+		case http.StatusBadRequest:
+			origin = errmap.OriginBridgeValidation
+		}
+		errmap.SetOriginHeader(w.Header(), origin)
+	}
 	writeJSON(w, status, map[string]string{
 		"error":             errCode,
 		"error_description": desc,

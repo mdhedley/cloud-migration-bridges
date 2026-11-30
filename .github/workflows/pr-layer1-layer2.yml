@@ -275,6 +275,11 @@ jobs:
           set -euo pipefail
           (cd bridges/pkg/bridgecore && GOWORK=off go test -bench=. -benchtime=10ms -run='^$' ./...)
 
+      - name: Fuzz-Test Sanitized Capture Zero-Leakage Invariant (F35)
+        run: |
+          set -euo pipefail
+          (cd bridges/pkg/bridgecore && GOWORK=off GOTOOLCHAIN=local go test -fuzz=FuzzSanitizeCapture -fuzztime=30s ./observe)
+
       - name: Verify Pure-Go Static Builds (bridge-compass, sdkgen & mockgcp)
         run: |
           set -euo pipefail
@@ -421,6 +426,10 @@ jobs:
           make -n lint
           make -n bench
           make -n test-sdk-canary
+          make -n test-frameworks
+
+      - name: Run M7B Polyglot Framework Conformance Suite
+        run: make test-frameworks
 
       - name: Run Opaque-Box E2E Self-Test & Wave 0 Tiers 1-2 Against mockgcp
         run: |

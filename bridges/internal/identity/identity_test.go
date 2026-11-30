@@ -33,6 +33,7 @@ import (
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/telemetry"
 )
@@ -1521,5 +1522,73 @@ func TestRespondToAuthChallengeMFASiblingAndAdminDisableRevocationRegressions(t 
 		Code:          "123456",
 	}); err != nil || uOK.LocalID != "uid-mfa-1" {
 		t.Fatalf("IdentityToolkitBackend.FinalizeMFASignIn valid user = (%+v, %v)", uOK, err)
+	}
+}
+
+func TestIdentityCanonicalErrorOrigins(t *testing.T) {
+	p, _, _, _ := newTestPipeline(t, auth.AuthModeWorkloadPassthrough, true, nil)
+
+	// 1. Cognito UserNotFoundException -> 400 gcp-backend
+	rrNF := doCognito(t, p, "AdminGetUser", map[string]any{
+		"UserPoolId": "us-east-1_demo",
+		"Username":   "nobody@corp.com",
+	})
+	if rrNF.Code != http.StatusBadRequest || rrNF.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginGCPBackend) {
+		t.Fatalf("AdminGetUser missing = %d origin=%q body=%s", rrNF.Code, rrNF.Header().Get(errmap.HeaderBridgeErrorOrigin), rrNF.Body.String())
+	}
+
+	// 2. Cognito NotAuthorizedException -> 400 bridge-auth
+	rrAuth := doCognito(t, p, "InitiateAuth", map[string]any{
+		"AuthFlow": "USER_PASSWORD_AUTH",
+		"ClientId": "client-1",
+		"AuthParameters": map[string]string{
+			"USERNAME": "alice@corp.com",
+			"PASSWORD": "wrong-password",
+		},
+	})
+	if rrAuth.Code != http.StatusBadRequest || rrAuth.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginBridgeAuth) {
+		t.Fatalf("InitiateAuth bad pw = %d origin=%q body=%s", rrAuth.Code, rrAuth.Header().Get(errmap.HeaderBridgeErrorOrigin), rrAuth.Body.String())
+	}
+
+	// 3. Cognito unsupported op -> 400 bridge-unsupported
+	rrUnsup := doCognito(t, p, "UnsupportedOp", map[string]any{})
+	if rrUnsup.Code != http.StatusBadRequest || rrUnsup.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginBridgeUnsupported) {
+		t.Fatalf("UnsupportedOp = %d origin=%q body=%s", rrUnsup.Code, rrUnsup.Header().Get(errmap.HeaderBridgeErrorOrigin), rrUnsup.Body.String())
+	}
+
+	// 4. OAuth2 /userinfo without token -> 401 bridge-auth
+	reqUI := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8094/oauth2/userinfo", nil)
+	rrUI := httptest.NewRecorder()
+	p.ServeHTTP(rrUI, reqUI)
+	if rrUI.Code != http.StatusUnauthorized || rrUI.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginBridgeAuth) {
+		t.Fatalf("/oauth2/userinfo unauth = %d origin=%q", rrUI.Code, rrUI.Header().Get(errmap.HeaderBridgeErrorOrigin))
+	}
+
+	// 5. OAuth2 /token missing grant_type -> 400 bridge-validation
+	reqTok := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8094/oauth2/token", strings.NewReader(`{}`))
+	reqTok.Header.Set("Content-Type", "application/json")
+	rrTok := httptest.NewRecorder()
+	p.ServeHTTP(rrTok, reqTok)
+	if rrTok.Code != http.StatusBadRequest || rrTok.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginBridgeValidation) {
+		t.Fatalf("/oauth2/token missing grant_type = %d origin=%q", rrTok.Code, rrTok.Header().Get(errmap.HeaderBridgeErrorOrigin))
+	}
+
+	// 6. Direct writeUserInfoUnauthorized / writeOAuth2Error / writeCognitoJSON
+	rrDirectUI := httptest.NewRecorder()
+	writeUserInfoUnauthorized(rrDirectUI, "bad token")
+	if rrDirectUI.Code != http.StatusUnauthorized || rrDirectUI.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginBridgeAuth) {
+		t.Fatalf("writeUserInfoUnauthorized = %d origin=%q", rrDirectUI.Code, rrDirectUI.Header().Get(errmap.HeaderBridgeErrorOrigin))
+	}
+
+	rrDirect403 := httptest.NewRecorder()
+	writeOAuth2Error(rrDirect403, http.StatusForbidden, "access_denied", "disabled")
+	if rrDirect403.Code != http.StatusForbidden || rrDirect403.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginBridgeAuth) {
+		t.Fatalf("writeOAuth2Error(403) = %d origin=%q", rrDirect403.Code, rrDirect403.Header().Get(errmap.HeaderBridgeErrorOrigin))
+	}
+
+	rrDirectCog := httptest.NewRecorder()
+	writeCognitoJSON(rrDirectCog, http.StatusBadRequest, map[string]string{"__type": "InvalidParameterException"})
+	if rrDirectCog.Code != http.StatusBadRequest || rrDirectCog.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginBridgeValidation) {
+		t.Fatalf("writeCognitoJSON(400) = %d origin=%q", rrDirectCog.Code, rrDirectCog.Header().Get(errmap.HeaderBridgeErrorOrigin))
 	}
 }

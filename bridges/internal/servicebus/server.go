@@ -31,6 +31,10 @@ func (a *amqpAdapter) AuthMode() auth.AuthMode {
 	return a.svc.cfg.AuthMode
 }
 
+func (a *amqpAdapter) SuppressDiagnosticHeaders() bool {
+	return a.svc != nil && a.svc.cfg.SuppressDiagnosticHeaders
+}
+
 func (a *amqpAdapter) VerifyCBS(ctx context.Context, tokenType, audience, token string) (*auth.CallerPrincipal, error) {
 	p, err := a.svc.VerifyCBSTokenPrincipal(ctx, tokenType, audience, token)
 	a.svc.emitAMQPAuthAudit(ctx, audience, p, err)

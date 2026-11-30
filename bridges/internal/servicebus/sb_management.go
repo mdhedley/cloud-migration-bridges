@@ -68,8 +68,27 @@ func (rt *Router) handleManagementHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	raw, _ := json.Marshal(payload)
 	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+	if httpStatus >= http.StatusBadRequest {
+		errmap.SetOriginHeader(w.Header(), managementErrorOrigin(res.ErrorCondition, httpStatus))
+	}
 	w.WriteHeader(httpStatus)
 	_, _ = w.Write(raw)
+}
+
+func managementErrorOrigin(cond string, status int) errmap.ErrorOrigin {
+	switch cond {
+	case errmap.AMQPConditionUnauthorizedAccess:
+		return errmap.OriginBridgeAuth
+	case errmap.AMQPConditionNotFound:
+		return errmap.OriginGCPBackend
+	case errmap.AMQPConditionServerBusy:
+		return errmap.OriginGCPQuota
+	case errmap.AMQPConditionInvalidField, errmap.AMQPConditionMessageLockLost,
+		errmap.AMQPConditionSessionCannotBeLocked, errmap.AMQPConditionMessageSizeExceeded:
+		return errmap.OriginBridgeValidation
+	default:
+		return errmap.StatusFallbackOrigin(status)
+	}
 }
 
 // ExecuteManagement runs a Service Bus $management RPC operation (called from both HTTP and AMQP).

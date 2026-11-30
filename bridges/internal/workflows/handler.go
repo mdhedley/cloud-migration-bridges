@@ -708,6 +708,9 @@ func writeAWSJSON10(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", protocol.ContentTypeAWSJSON10)
 	w.Header().Set("X-Amzn-RequestId", uuid.NewString())
 	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+	if status >= http.StatusBadRequest && w.Header().Get(errmap.HeaderBridgeErrorOrigin) == "" {
+		errmap.SetOriginHeader(w.Header(), errmap.StatusFallbackOrigin(status))
+	}
 	w.WriteHeader(status)
 	_, _ = w.Write(raw)
 }
@@ -716,6 +719,9 @@ func writePlainJSON(w http.ResponseWriter, status int, payload any) {
 	raw, _ := json.Marshal(payload)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+	if status >= http.StatusBadRequest && w.Header().Get(errmap.HeaderBridgeErrorOrigin) == "" {
+		errmap.SetOriginHeader(w.Header(), errmap.StatusFallbackOrigin(status))
+	}
 	w.WriteHeader(status)
 	_, _ = w.Write(raw)
 }

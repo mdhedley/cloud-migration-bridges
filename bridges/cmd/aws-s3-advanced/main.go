@@ -15,6 +15,7 @@ import (
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/semantics"
 )
 
 func main() {
@@ -81,10 +82,18 @@ func main() {
 		}
 	}
 
+	semEval, err := semantics.NewEvaluator(cfg.Semantics, cfg.BridgeName, rt.Telemetry.Metrics, rt.Logger)
+	if err != nil {
+		bridgeboot.FatalConfigError(err)
+	}
+
 	h = s3adv.NewHandler(s3adv.HandlerOptions{
 		Store:         store,
 		FaultChecker:  rt.FaultChecker,
 		SigV4Verifier: sigv4Verifier,
+		Metrics:       rt.Telemetry.Metrics,
+		Semantics:     semEval,
+		UBLAEnabled:   s3adv.UBLAEnabledFromEnv(),
 	})
 
 	if err := rt.Server.Start(ctx); err != nil {

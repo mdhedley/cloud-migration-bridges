@@ -291,6 +291,7 @@ class TestContext:
     ) -> None:
         self.repo_root = Path(repo_root).resolve()
         self.env = dict(os.environ if env is None else env)
+        self.env.setdefault("ENABLE_PAGEBLOB_PROFILE", "true")
         self.targets = targets if targets is not None else TargetConfig(env=self.env)
         self.timeout = float(timeout)
         self._golden_cache: dict[str, dict[str, Any]] | None = None

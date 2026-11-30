@@ -119,6 +119,20 @@ type ScalingAlert struct {
 	Recommendation  string `json:"recommendation"`
 }
 
+// GCPTargetProfile describes a backend profile's GCP services and least-privilege IAM roles.
+type GCPTargetProfile struct {
+	ProfileID              string   `json:"profileId"`
+	Name                   string   `json:"name"`
+	GCPServices            []string `json:"gcpServices"`
+	LeastPrivilegeIAMRoles []string `json:"leastPrivilegeIamRoles"`
+}
+
+// GCPTargets describes default and pluggable GCP backend profiles in a manifest.
+type GCPTargets struct {
+	DefaultProfile    GCPTargetProfile   `json:"defaultProfile"`
+	PluggableProfiles []GCPTargetProfile `json:"pluggableProfiles"`
+}
+
 // Manifest mirrors manifests/schema.json.
 type Manifest struct {
 	ManifestVersion  string            `json:"manifestVersion"`
@@ -132,6 +146,7 @@ type Manifest struct {
 	LifecycleStatus  string            `json:"lifecycleStatus,omitempty"`
 	Category0Target  *Category0Target  `json:"category0Target,omitempty"`
 	EnvOverrides     []EnvOverride     `json:"envOverrides"`
+	GCPTargets       GCPTargets        `json:"gcpTargets"`
 	SDKIdentifiers   SDKIdentifiers    `json:"sdkIdentifiers"`
 	Operations       []OperationEntry  `json:"operations"`
 	KnownLimitations []KnownLimitation `json:"knownLimitations"`

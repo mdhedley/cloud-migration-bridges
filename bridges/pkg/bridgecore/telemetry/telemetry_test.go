@@ -301,6 +301,9 @@ func TestHealthAndPrometheusMetricsAndConcurrency(t *testing.T) {
 			m.IncActiveLeases("aws-sqs-sns")
 			m.DecActiveLeases("aws-sqs-sns")
 			m.SetActiveLeases("aws-sqs-sns", 3)
+			m.RecordSemanticRejection("aws-dynamodb", "Query", "ddb.gsi_consistent_read", "strict_rejected")
+			m.RecordErrorOrigin("aws-dynamodb", "Query", "bridge-semantic-strict", 400)
+			m.RecordGraduationOp("aws-dynamodb", "Query", ClassifyOpComplexity("aws-dynamodb", "Query"))
 
 			sRec := httptest.NewRecorder()
 			m.Handler().ServeHTTP(sRec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
@@ -320,9 +323,53 @@ func TestHealthAndPrometheusMetricsAndConcurrency(t *testing.T) {
 		MetricBackendDurationSeconds,
 		MetricUnmappedFeatureWarningsTotal,
 		MetricActiveLeases,
+		MetricSemanticRejectionsTotal,
+		MetricErrorOriginsTotal,
+		MetricGraduationOpsTotal,
 	} {
 		if !strings.Contains(body, wantMetric) {
 			t.Errorf("/metrics scrape missing mandatory metric %q", wantMetric)
+		}
+	}
+
+	// Verify InitBridgeMetrics exposes all 8 metric families immediately.
+	mInit := NewMetrics()
+	mInit.InitBridgeMetrics("aws-dynamodb", "firestore")
+	initRec := httptest.NewRecorder()
+	mInit.Handler().ServeHTTP(initRec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	initBody := initRec.Body.String()
+	for _, wantMetric := range []string{
+		MetricRequestsTotal,
+		MetricTranslationDurationSeconds,
+		MetricBackendDurationSeconds,
+		MetricUnmappedFeatureWarningsTotal,
+		MetricActiveLeases,
+		MetricSemanticRejectionsTotal,
+		MetricErrorOriginsTotal,
+		MetricGraduationOpsTotal,
+	} {
+		if !strings.Contains(initBody, wantMetric) {
+			t.Errorf("InitBridgeMetrics /metrics missing %q", wantMetric)
+		}
+	}
+
+	// Verify ClassifyOpComplexity deterministic classification.
+	complexityCases := []struct {
+		bridge string
+		op     string
+		want   string
+	}{
+		{"aws-dynamodb", "dynamodb.GetItem", ComplexityTrivial1To1},
+		{"aws-s3-advanced", "PutObject", ComplexityTrivial1To1},
+		{"aws-dynamodb", "dynamodb.Query", ComplexityModerateQueryOrBatch},
+		{"aws-sqs-sns", "sqs.SendMessageBatch", ComplexityModerateQueryOrBatch},
+		{"aws-dynamodb", "dynamodb.TransactWriteItems", ComplexityStatefulOrComplex},
+		{"aws-sqs-sns", "sqs.ReceiveMessage", ComplexityStatefulOrComplex},
+		{"azure-servicebus-queues", "amqp.RenewMessageLock", ComplexityStatefulOrComplex},
+	}
+	for _, tc := range complexityCases {
+		if got := ClassifyOpComplexity(tc.bridge, tc.op); got != tc.want {
+			t.Errorf("ClassifyOpComplexity(%q, %q) = %q, want %q", tc.bridge, tc.op, got, tc.want)
 		}
 	}
 }

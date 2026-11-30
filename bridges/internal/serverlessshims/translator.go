@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/bridgeboot"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
@@ -157,7 +159,7 @@ func (h *Handler) HandleError(w http.ResponseWriter, r *http.Request) error {
 
 	body, err := io.ReadAll(io.LimitReader(r.Body, int64(maxBytes+1)))
 	if err != nil {
-		writeCleanJSON(w, http.StatusBadRequest, map[string]string{"error": "failed to read request body"})
+		h.writeCleanJSON(w, http.StatusBadRequest, map[string]string{"error": "failed to read request body"})
 		return nil
 	}
 
@@ -166,13 +168,13 @@ func (h *Handler) HandleError(w http.ResponseWriter, r *http.Request) error {
 	isAsync := isCE || isPubSubHeader || isPubSubBody
 
 	if !isAsync && len(body) > h.cfg.MaxSyncBodyBytes {
-		writeCleanJSON(w, http.StatusRequestEntityTooLarge, map[string]string{
+		h.writeCleanJSON(w, http.StatusRequestEntityTooLarge, map[string]string{
 			"error": fmt.Sprintf("request payload exceeds maximum sync size of %d bytes", h.cfg.MaxSyncBodyBytes),
 		})
 		return nil
 	}
 	if isAsync && len(body) > h.cfg.MaxAsyncBodyBytes {
-		writeCleanJSON(w, http.StatusRequestEntityTooLarge, map[string]string{
+		h.writeCleanJSON(w, http.StatusRequestEntityTooLarge, map[string]string{
 			"error": fmt.Sprintf("request payload exceeds maximum async size of %d bytes", h.cfg.MaxAsyncBodyBytes),
 		})
 		return nil
@@ -180,7 +182,7 @@ func (h *Handler) HandleError(w http.ResponseWriter, r *http.Request) error {
 
 	eventJSON, reqID, err := h.translateInbound(r, body, isCE, isPubSubHeader || isPubSubBody)
 	if err != nil {
-		writeCleanJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		h.writeCleanJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return nil
 	}
 
@@ -206,12 +208,12 @@ func (h *Handler) HandleError(w http.ResponseWriter, r *http.Request) error {
 	res, err := h.dispatcher.Invoke(invCtx, inv)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
-			writeCleanJSON(w, http.StatusGatewayTimeout, map[string]string{
+			h.writeCleanJSON(w, http.StatusGatewayTimeout, map[string]string{
 				"error": "invocation deadline exceeded",
 			})
 			return nil
 		}
-		writeCleanJSON(w, http.StatusServiceUnavailable, map[string]string{
+		h.writeCleanJSON(w, http.StatusServiceUnavailable, map[string]string{
 			"error": "invocation interrupted",
 		})
 		return nil
@@ -226,7 +228,7 @@ func (h *Handler) HandleError(w http.ResponseWriter, r *http.Request) error {
 		if errType == "" {
 			errType = "InvocationError"
 		}
-		writeCleanJSON(w, status, map[string]string{
+		h.writeCleanJSON(w, status, map[string]string{
 			"error":     "function invocation failed",
 			"errorType": errType,
 		})
@@ -705,7 +707,7 @@ func (h *Handler) writeAsyncResponse(w http.ResponseWriter, payload []byte) {
 			BatchItemFailures []any `json:"batchItemFailures"`
 		}
 		if err := json.Unmarshal(trimmed, &batchResp); err == nil && len(batchResp.BatchItemFailures) > 0 {
-			writeCleanJSON(w, http.StatusInternalServerError, map[string]any{
+			h.writeCleanJSON(w, http.StatusInternalServerError, map[string]any{
 				"error":             "partial batch item failures",
 				"batchItemFailures": batchResp.BatchItemFailures,
 			})
@@ -747,6 +749,7 @@ func (h *Handler) writeSyncHTTPResponse(w http.ResponseWriter, res InvocationRes
 			for _, c := range meta.Cookies {
 				w.Header().Add("Set-Cookie", c)
 			}
+			stampTranslatorErrorOrigin(w, meta.StatusCode, h.suppressDiagnosticHeaders())
 			w.WriteHeader(meta.StatusCode)
 			_, _ = w.Write(bodyStream)
 			return
@@ -842,6 +845,7 @@ func (h *Handler) writeStructuredAPIGWResponse(w http.ResponseWriter, obj map[st
 	if !hasCT && len(outBody) > 0 && (outBody[0] == '{' || outBody[0] == '[') {
 		w.Header().Set("Content-Type", "application/json")
 	}
+	stampTranslatorErrorOrigin(w, statusCode, h.suppressDiagnosticHeaders())
 	w.WriteHeader(statusCode)
 	if len(outBody) > 0 {
 		_, _ = w.Write(outBody)
@@ -872,24 +876,24 @@ func (h *Handler) handleAzureShim(w http.ResponseWriter, r *http.Request, path s
 			return
 		}
 		if r.Method != http.MethodPost {
-			writeCleanJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+			h.writeCleanJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 			return
 		}
 		body, err := io.ReadAll(io.LimitReader(r.Body, int64(h.cfg.MaxAsyncBodyBytes)))
 		if err != nil {
-			writeCleanJSON(w, http.StatusBadRequest, map[string]string{"error": "failed to read webhook payload"})
+			h.writeCleanJSON(w, http.StatusBadRequest, map[string]string{"error": "failed to read webhook payload"})
 			return
 		}
 		var events []map[string]any
 		if bytes.HasPrefix(bytes.TrimSpace(body), []byte("[")) {
 			if err := json.Unmarshal(body, &events); err != nil {
-				writeCleanJSON(w, http.StatusBadRequest, map[string]string{"error": "malformed Event Grid webhook JSON array"})
+				h.writeCleanJSON(w, http.StatusBadRequest, map[string]string{"error": "malformed Event Grid webhook JSON array"})
 				return
 			}
 		} else {
 			var single map[string]any
 			if err := json.Unmarshal(body, &single); err != nil {
-				writeCleanJSON(w, http.StatusBadRequest, map[string]string{"error": "malformed Event Grid webhook JSON"})
+				h.writeCleanJSON(w, http.StatusBadRequest, map[string]string{"error": "malformed Event Grid webhook JSON"})
 				return
 			}
 			events = []map[string]any{single}
@@ -901,19 +905,19 @@ func (h *Handler) handleAzureShim(w http.ResponseWriter, r *http.Request, path s
 			if isValidationEvent {
 				if dataMap, ok := ev["data"].(map[string]any); ok {
 					if code, ok := dataMap["validationCode"].(string); ok && code != "" {
-						writeCleanJSON(w, http.StatusOK, map[string]string{"validationResponse": code})
+						h.writeCleanJSON(w, http.StatusOK, map[string]string{"validationResponse": code})
 						return
 					}
 				}
 			}
 		}
 		if unauthWebhookBypass {
-			writeCleanJSON(w, http.StatusForbidden, map[string]string{
+			h.writeCleanJSON(w, http.StatusForbidden, map[string]string{
 				"error": "unauthenticated webhook request must contain a valid SubscriptionValidationEvent",
 			})
 			return
 		}
-		writeCleanJSON(w, http.StatusOK, map[string]any{
+		h.writeCleanJSON(w, http.StatusOK, map[string]any{
 			"status": "accepted",
 			"count":  len(events),
 		})
@@ -921,7 +925,7 @@ func (h *Handler) handleAzureShim(w http.ResponseWriter, r *http.Request, path s
 	case path == "/_shim/azure/cosmos-trigger" || path == "/_shim/cosmos-trigger":
 		body, err := io.ReadAll(io.LimitReader(r.Body, int64(h.cfg.MaxAsyncBodyBytes)))
 		if err != nil {
-			writeCleanJSON(w, http.StatusBadRequest, map[string]string{"error": "failed to read cosmos trigger payload"})
+			h.writeCleanJSON(w, http.StatusBadRequest, map[string]string{"error": "failed to read cosmos trigger payload"})
 			return
 		}
 		trimmed := bytes.TrimSpace(body)
@@ -929,7 +933,7 @@ func (h *Handler) handleAzureShim(w http.ResponseWriter, r *http.Request, path s
 		if len(trimmed) > 0 {
 			var parsed any
 			if err := json.Unmarshal(trimmed, &parsed); err != nil {
-				writeCleanJSON(w, http.StatusBadRequest, map[string]string{"error": "malformed Cosmos Change Feed JSON"})
+				h.writeCleanJSON(w, http.StatusBadRequest, map[string]string{"error": "malformed Cosmos Change Feed JSON"})
 				return
 			}
 			switch v := parsed.(type) {
@@ -943,7 +947,7 @@ func (h *Handler) handleAzureShim(w http.ResponseWriter, r *http.Request, path s
 				}
 			}
 		}
-		writeCleanJSON(w, http.StatusOK, map[string]any{
+		h.writeCleanJSON(w, http.StatusOK, map[string]any{
 			"status":    "processed",
 			"documents": docCount,
 		})
@@ -951,14 +955,14 @@ func (h *Handler) handleAzureShim(w http.ResponseWriter, r *http.Request, path s
 	default: // /_shim/azure/api/* or /api/*
 		body, err := io.ReadAll(io.LimitReader(r.Body, int64(h.cfg.MaxSyncBodyBytes)))
 		if err != nil {
-			writeCleanJSON(w, http.StatusBadRequest, map[string]string{"error": "failed to read body"})
+			h.writeCleanJSON(w, http.StatusBadRequest, map[string]string{"error": "failed to read body"})
 			return
 		}
 		var payload any
 		if len(bytes.TrimSpace(body)) > 0 {
 			_ = json.Unmarshal(body, &payload)
 		}
-		writeCleanJSON(w, http.StatusOK, map[string]any{
+		h.writeCleanJSON(w, http.StatusOK, map[string]any{
 			"status":  "ok",
 			"runtime": "azure-functions",
 			"method":  r.Method,
@@ -979,12 +983,12 @@ func (h *Handler) proxyAzureUpstream(w http.ResponseWriter, r *http.Request, pat
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, int64(h.cfg.MaxAsyncBodyBytes)))
 	if err != nil {
-		writeCleanJSON(w, http.StatusBadRequest, map[string]string{"error": "failed to read body"})
+		h.writeCleanJSON(w, http.StatusBadRequest, map[string]string{"error": "failed to read body"})
 		return
 	}
 	req, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL, bytes.NewReader(body))
 	if err != nil {
-		writeCleanJSON(w, http.StatusBadGateway, map[string]string{"error": "invalid upstream request"})
+		h.writeCleanJSON(w, http.StatusBadGateway, map[string]string{"error": "invalid upstream request"})
 		return
 	}
 	for k, vals := range r.Header {
@@ -994,7 +998,7 @@ func (h *Handler) proxyAzureUpstream(w http.ResponseWriter, r *http.Request, pat
 	}
 	resp, err := h.httpClient.Do(req)
 	if err != nil {
-		writeCleanJSON(w, http.StatusBadGateway, map[string]string{"error": "azure upstream unreachable"})
+		h.writeCleanJSON(w, http.StatusBadGateway, map[string]string{"error": "azure upstream unreachable"})
 		return
 	}
 	defer resp.Body.Close()
@@ -1003,6 +1007,7 @@ func (h *Handler) proxyAzureUpstream(w http.ResponseWriter, r *http.Request, pat
 			w.Header().Add(k, v)
 		}
 	}
+	stampTranslatorErrorOrigin(w, resp.StatusCode, h.suppressDiagnosticHeaders())
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, io.LimitReader(resp.Body, int64(h.cfg.MaxAsyncBodyBytes)))
 }
@@ -1326,8 +1331,34 @@ func clientIP(r *http.Request) string {
 	return "127.0.0.1"
 }
 
-func writeCleanJSON(w http.ResponseWriter, status int, payload any) {
+func (h *Handler) suppressDiagnosticHeaders() bool {
+	if h != nil && h.cfg.Base.SuppressDiagnosticHeaders {
+		return true
+	}
+	if raw, ok := os.LookupEnv(bridgecore.EnvSuppressDiagnosticHeaders); ok {
+		if b, err := strconv.ParseBool(strings.TrimSpace(raw)); err == nil && b {
+			return true
+		}
+	}
+	return false
+}
+
+func stampTranslatorErrorOrigin(w http.ResponseWriter, status int, suppress bool) {
+	if status < http.StatusBadRequest {
+		return
+	}
+	if suppress {
+		w.Header().Del(errmap.HeaderBridgeErrorOrigin)
+		return
+	}
+	if w.Header().Get(errmap.HeaderBridgeErrorOrigin) == "" {
+		errmap.SetOriginHeader(w.Header(), errmap.StatusFallbackOrigin(status))
+	}
+}
+
+func (h *Handler) writeCleanJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
+	stampTranslatorErrorOrigin(w, status, h.suppressDiagnosticHeaders())
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
 }

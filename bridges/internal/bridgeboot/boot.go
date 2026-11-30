@@ -12,6 +12,7 @@ import (
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/observe"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/telemetry"
 )
@@ -57,6 +58,7 @@ type Runtime struct {
 	Sealer        auth.Sealer
 	UDKDeriver    auth.UDKKeyDeriver
 	FaultChecker  *FaultChecker
+	Observer      *observe.Recorder
 	Pipeline      *bridgecore.Pipeline
 	Server        *bridgecore.Server
 }
@@ -249,6 +251,19 @@ func NewRuntime(ctx context.Context, cfg bridgecore.Config, opts Options) (*Runt
 		}
 	}
 
+	var obsRec *observe.Recorder
+	if obsMode := strings.ToLower(strings.TrimSpace(cfg.Observe.Mode)); obsMode != "" && obsMode != observe.ModeOff {
+		obsRec, err = observe.NewRecorder(cfg.Observe, cfg.BridgeName)
+		if err != nil {
+			_ = runHooks(shutdownHooks)
+			_ = tel.Shutdown(context.Background())
+			return nil, fmt.Errorf("bridgeboot: init observe recorder: %w", err)
+		}
+		if obsRec != nil {
+			shutdownHooks = append(shutdownHooks, obsRec.Close)
+		}
+	}
+
 	pipeline, err := bridgecore.NewPipeline(ctx, bridgecore.PipelineOptions{
 		Config:               cfg,
 		Telemetry:            tel,
@@ -263,6 +278,7 @@ func NewRuntime(ctx context.Context, cfg bridgecore.Config, opts Options) (*Runt
 		DefaultService:       opts.DefaultService,
 		DefaultAzureSurface:  opts.DefaultAzureSurface,
 		ExtraReadinessPaths:  opts.ExtraReadinessPaths,
+		Observer:             obsRec,
 		Handler:              opts.Handler,
 		ErrorHandler:         opts.ErrorHandler,
 	})
@@ -273,8 +289,10 @@ func NewRuntime(ctx context.Context, cfg bridgecore.Config, opts Options) (*Runt
 	}
 
 	srv, err := bridgecore.NewServer(bridgecore.ServerOptions{
-		Pipeline:      pipeline,
-		ShutdownHooks: shutdownHooks,
+		Pipeline:        pipeline,
+		DrainDelay:      cfg.ShutdownDrainDelay,
+		ShutdownTimeout: cfg.ShutdownTimeout,
+		ShutdownHooks:   shutdownHooks,
 	})
 	if err != nil {
 		_ = runHooks(shutdownHooks)
@@ -292,6 +310,7 @@ func NewRuntime(ctx context.Context, cfg bridgecore.Config, opts Options) (*Runt
 		Sealer:        sealer,
 		UDKDeriver:    udkDeriver,
 		FaultChecker:  NewFaultChecker(cfg.Emulators.MockGCP),
+		Observer:      obsRec,
 		Pipeline:      pipeline,
 		Server:        srv,
 	}, nil

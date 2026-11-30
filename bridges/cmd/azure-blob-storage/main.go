@@ -16,6 +16,7 @@ import (
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/semantics"
 )
 
 func main() {
@@ -80,12 +81,20 @@ func main() {
 		bridgeboot.FatalConfigError(err)
 	}
 
+	semEval, err := semantics.NewEvaluator(cfg.Semantics, cfg.BridgeName, rt.Telemetry.Metrics, rt.Logger)
+	if err != nil {
+		bridgeboot.FatalConfigError(err)
+	}
+
 	h = azblob.NewHandler(azblob.HandlerOptions{
 		Store:            store,
 		AccountName:      strings.TrimSpace(os.Getenv("AZURE_STORAGE_ACCOUNT")),
 		UDKDeriver:       rt.UDKDeriver,
 		JWKSVerifier:     rt.JWKSVerifier,
 		FaultChecker:     rt.FaultChecker,
+		Metrics:          rt.Telemetry.Metrics,
+		Semantics:        semEval,
+		PageBlobMode:     azblob.PageBlobModeFromEnv(),
 		AllowedCopyHosts: allowedCopyHosts,
 	})
 	_ = audit.TargetInfo{}

@@ -672,6 +672,9 @@ func WriteAuthError(w http.ResponseWriter, r *http.Request, cls protocol.Classif
 		}
 		return protocol.WriteCBORError(w, mode, de.HTTPStatus, code, de.Message, protocol.CBORResponseOptions{
 			IncludeCRC32: isDDB,
+			ExtraHeaders: map[string]string{
+				errmap.HeaderBridgeErrorOrigin: string(errmap.OriginBridgeAuth),
+			},
 		})
 
 	case protocol.ProtocolAzureREST:

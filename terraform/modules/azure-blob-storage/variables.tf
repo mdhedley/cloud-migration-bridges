@@ -252,3 +252,10 @@ variable "audit_read_sample_rate" {
   default     = 0
   nullable    = false
 }
+
+variable "enable_pageblob_profile" {
+  description = "When true, enables the Azure PageBlob profile (ENABLE_PAGEBLOB_PROFILE=true) instead of rejecting PutPage in strict semantic mode."
+  type        = bool
+  default     = false
+  nullable    = false
+}
