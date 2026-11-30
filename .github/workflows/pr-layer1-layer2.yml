@@ -432,10 +432,61 @@ jobs:
           make -n test-frameworks
           make -n test-queries
 
-      - name: Run M7B Polyglot Framework Conformance Suite
+      - name: Start Firestore, Pub/Sub & GCS Emulators (Non-Colliding Ports)
+        env:
+          GCP_PROJECT_ID: demo-project
+          FIRESTORE_EMULATOR_PORT: "18080"
+          PUBSUB_EMULATOR_PORT: "18085"
+          GCS_EMULATOR_PORT: "14443"
+        run: |
+          set -euo pipefail
+          docker compose -f conformance/emulators/docker-compose.emulators.yml up -d firestore pubsub fake-gcs-server
+
+          READY_FS=0
+          for i in $(seq 1 40); do
+            if curl -fsS "http://127.0.0.1:18080/" >/dev/null 2>&1; then
+              READY_FS=1
+              break
+            fi
+            sleep 1
+          done
+          [ "${READY_FS}" -eq 1 ] || { echo "Firestore emulator did not become ready" >&2; exit 1; }
+
+          READY_PS=0
+          for i in $(seq 1 40); do
+            if curl -fsS "http://127.0.0.1:18085/" >/dev/null 2>&1; then
+              READY_PS=1
+              break
+            fi
+            sleep 1
+          done
+          [ "${READY_PS}" -eq 1 ] || { echo "Pub/Sub emulator did not become ready" >&2; exit 1; }
+
+          READY_GCS=0
+          for i in $(seq 1 40); do
+            if curl -fsS "http://127.0.0.1:14443/storage/v1/b" >/dev/null 2>&1; then
+              READY_GCS=1
+              break
+            fi
+            sleep 1
+          done
+          [ "${READY_GCS}" -eq 1 ] || { echo "fake-gcs-server emulator did not become ready" >&2; exit 1; }
+
+      - name: Run M7B Polyglot Framework Conformance Suite (Fail-Closed Emulator Mode)
+        env:
+          CI: "true"
+          GCP_PROJECT_ID: demo-project
+          FIRESTORE_EMULATOR_HOST: "127.0.0.1:18080"
+          PUBSUB_EMULATOR_HOST: "127.0.0.1:18085"
+          STORAGE_EMULATOR_HOST: "127.0.0.1:14443"
         run: make test-frameworks
 
-      - name: Run Opaque-Box E2E Self-Test & Wave 0 Tiers 1-2 Against mockgcp
+      - name: Run Opaque-Box E2E Self-Test, Tiers 1-2 (mockgcp) & Emulator E2E
+        env:
+          GCP_PROJECT_ID: demo-project
+          FIRESTORE_EMULATOR_HOST: "127.0.0.1:18080"
+          PUBSUB_EMULATOR_HOST: "127.0.0.1:18085"
+          STORAGE_EMULATOR_HOST: "127.0.0.1:14443"
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --self-test
@@ -443,13 +494,24 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/bin"
           (cd conformance/mockgcp && CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/bin/mockgcp" ./cmd/mockgcp)
           (cd tools/bridge-compass && CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/bin/bridge-compass" ./cmd/bridge-compass)
+          for b in aws-dynamodb azure-cosmos-nosql aws-sqs-sns aws-s3-advanced; do
+            (cd bridges && GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/bin/${b}" "./cmd/${b}")
+          done
 
           export BRIDGE_COMPASS_BIN="${RUNNER_TEMP}/bin/bridge-compass"
           export MOCKGCP_ENDPOINT="http://127.0.0.1:8099"
 
+          PIDS=()
+          cleanup_pids() {
+            for pid in "${PIDS[@]}"; do
+              kill "${pid}" 2>/dev/null || true
+            done
+          }
+          trap cleanup_pids EXIT
+
           "${RUNNER_TEMP}/bin/mockgcp" --listen 127.0.0.1:8099 &
           MOCK_PID=$!
-          trap 'kill "${MOCK_PID}" 2>/dev/null || true' EXIT
+          PIDS+=("${MOCK_PID}")
 
           READY=0
           for i in $(seq 1 40); do
@@ -471,6 +533,41 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 docs/benchmarks/check_budget.py
           PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --tier 1 --feature F08 --feature F09 --feature F10 --feature F11 --feature F12 --feature F25 --feature F26 --feature F27
           PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --tier 2 --feature F08 --feature F09 --feature F10 --feature F11 --feature F12 --feature F25 --feature F26 --feature F27
+
+          export AUTH_MODE="WORKLOAD_PASSTHROUGH"
+          export AUTO_PROVISION_DEV="true"
+          export BRIDGE_SEMANTIC_MODE="strict"
+
+          BRIDGE_LISTEN_ADDR="127.0.0.1:8081" "${RUNNER_TEMP}/bin/aws-dynamodb" &
+          PIDS+=($!)
+          BRIDGE_LISTEN_ADDR="127.0.0.1:8082" "${RUNNER_TEMP}/bin/azure-cosmos-nosql" &
+          PIDS+=($!)
+          BRIDGE_LISTEN_ADDR="127.0.0.1:8083" "${RUNNER_TEMP}/bin/aws-sqs-sns" &
+          PIDS+=($!)
+          BRIDGE_LISTEN_ADDR="127.0.0.1:8090" "${RUNNER_TEMP}/bin/aws-s3-advanced" &
+          PIDS+=($!)
+
+          for port in 8081 8082 8083 8090; do
+            B_READY=0
+            for i in $(seq 1 40); do
+              if curl -fsS "http://127.0.0.1:${port}/healthz/ready" >/dev/null 2>&1; then
+                B_READY=1
+                break
+              fi
+              sleep 0.25
+            done
+            if [ "${B_READY}" -ne 1 ]; then
+              echo "Bridge on port ${port} failed readiness check within 10s" >&2
+              exit 1
+            fi
+          done
+
+          PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py \
+            --id E2E-T1-F07-01 --id E2E-T3-08 --id E2E-T3-09 --id E2E-T3-10 --id E2E-T3-11
+
+      - name: Tear Down GCP Emulators
+        if: always()
+        run: docker compose -f conformance/emulators/docker-compose.emulators.yml down -v || true
 
   layer2-query-equivalence:
     name: Layer 2 4-Way NoSQL Query Equivalence & Stage 2 Parity ($0)

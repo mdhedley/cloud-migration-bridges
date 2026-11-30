@@ -71,7 +71,7 @@ func main() {
 	}
 
 	var sigv4Verifier *auth.SigV4Verifier
-	if rt.Sealer != nil {
+	if rt.Sealer != nil && cfg.AuthMode != auth.AuthModeWorkloadPassthrough {
 		sigv4Verifier, err = auth.NewSigV4Verifier(auth.SigV4Config{
 			Resolver: &auth.CompositeSigV4Resolver{
 				Sealer: rt.Sealer,

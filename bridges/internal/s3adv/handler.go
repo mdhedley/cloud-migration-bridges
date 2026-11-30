@@ -770,12 +770,15 @@ func (h *Handler) decodeObjectBody(r *http.Request) (io.Reader, *protocol.AWSChu
 	if streaming, ok := auth.StreamingSigV4FromContext(r.Context()); ok && streaming != nil {
 		streaming.WireOptions(&opts)
 	} else if opts.RequireChunkSignatures && h.sigv4 != nil {
-		res, serr := h.sigv4.VerifyRequest(r.Context(), r)
-		if serr != nil {
-			return nil, nil, contentEnc, serr
-		}
-		if res.Streaming != nil {
-			res.Streaming.WireOptions(&opts)
+		principal, hasPrincipal := auth.PrincipalFromContext(r.Context())
+		if !hasPrincipal || principal.AuthMode != auth.AuthModeWorkloadPassthrough {
+			res, serr := h.sigv4.VerifyRequest(r.Context(), r)
+			if serr != nil {
+				return nil, nil, contentEnc, serr
+			}
+			if res.Streaming != nil {
+				res.Streaming.WireOptions(&opts)
+			}
 		}
 	}
 	dec := protocol.NewAWSChunkedDecoder(r.Body, opts)

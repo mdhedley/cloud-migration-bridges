@@ -211,6 +211,18 @@ func (rt *Router) OperationClassifier(r *http.Request, cls protocol.Classificati
 				Operation: "AtomPubPut",
 				Resource:  target.Entity,
 				Checker: func(ctx context.Context, _ string) (bool, error) {
+					if target.IsTopic && target.RuleName != "" {
+						rules, rerr := rt.svc.backend.GetRules(ctx, target.QueueOrTopic, target.Subscription)
+						if rerr != nil {
+							return false, nil
+						}
+						for _, rl := range rules {
+							if rl.Name == target.RuleName {
+								return true, nil
+							}
+						}
+						return false, nil
+					}
 					if target.IsTopic {
 						return rt.svc.backend.SubscriptionExists(ctx, target.QueueOrTopic, target.Subscription), nil
 					}

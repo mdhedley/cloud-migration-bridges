@@ -445,16 +445,13 @@ func (d *PubSubDriver) PublishToQueue(ctx context.Context, queueName string, req
 	if attrs == nil {
 		attrs = make(map[string]string)
 	}
-	if req.PreMessageID != "" {
-		attrs["_sqs_id"] = req.PreMessageID
+	msgID := req.PreMessageID
+	if msgID == "" {
+		msgID = uuid.NewString()
 	}
+	attrs["_sqs_id"] = msgID
 
 	if req.Delay > 0 && d.tasks != nil {
-		msgID := req.PreMessageID
-		if msgID == "" {
-			msgID = uuid.NewString()
-		}
-		attrs["_sqs_id"] = msgID
 		_, err := d.tasks.EnqueueDelayedPublish(ctx, topicFull, []byte(req.Body), attrs, req.OrderingKey, d.clock().Add(req.Delay))
 		if err != nil {
 			return "", err
@@ -462,7 +459,7 @@ func (d *PubSubDriver) PublishToQueue(ctx context.Context, queueName string, req
 		return msgID, nil
 	}
 
-	resp, err := d.topicAdmin.Publish(d.withAuditContext(ctx), &pubsubpb.PublishRequest{
+	_, err := d.topicAdmin.Publish(d.withAuditContext(ctx), &pubsubpb.PublishRequest{
 		Topic: topicFull,
 		Messages: []*pubsubpb.PubsubMessage{
 			{
@@ -475,13 +472,7 @@ func (d *PubSubDriver) PublishToQueue(ctx context.Context, queueName string, req
 	if err != nil {
 		return "", err
 	}
-	if req.PreMessageID != "" {
-		return req.PreMessageID, nil
-	}
-	if len(resp.MessageIds) > 0 {
-		return resp.MessageIds[0], nil
-	}
-	return uuid.NewString(), nil
+	return msgID, nil
 }
 
 func (d *PubSubDriver) PullQueue(ctx context.Context, queueName string, maxMessages int, wait time.Duration) ([]ReceivedMsg, error) {
@@ -493,25 +484,55 @@ func (d *PubSubDriver) PullQueue(ctx context.Context, queueName string, maxMessa
 		maxMessages = 1
 	}
 
-	pullTimeout := wait
-	if pullTimeout <= 0 {
-		pullTimeout = 300 * time.Millisecond
+	var deadline time.Time
+	if wait > 0 {
+		deadline = d.clock().Add(wait)
 	}
-	pullCtx, cancel := context.WithTimeout(d.withAuditContext(ctx), pullTimeout)
-	defer cancel()
 
-	resp, err := d.subAdmin.Pull(pullCtx, &pubsubpb.PullRequest{
-		Subscription: d.fullSub(meta.SubName),
-		MaxMessages:  int32(maxMessages),
-	})
-	if err != nil {
-		if status.Code(err) == codes.DeadlineExceeded || (pullCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil) {
+	var resp *pubsubpb.PullResponse
+	for {
+		pullTimeout := 300 * time.Millisecond
+		if !deadline.IsZero() {
+			rem := deadline.Sub(d.clock())
+			if rem <= 0 {
+				return nil, nil
+			}
+			pullTimeout = rem
+		}
+		pullCtx, cancel := context.WithTimeout(d.withAuditContext(ctx), pullTimeout)
+		r, err := d.subAdmin.Pull(pullCtx, &pubsubpb.PullRequest{
+			Subscription: d.fullSub(meta.SubName),
+			MaxMessages:  int32(maxMessages),
+		})
+		cancel()
+		if err != nil {
+			if status.Code(err) == codes.DeadlineExceeded || (pullCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil) {
+				return nil, nil
+			}
+			if status.Code(err) == codes.NotFound {
+				return nil, queueNotFoundErr(queueName)
+			}
+			return nil, err
+		}
+		if len(r.ReceivedMessages) > 0 || deadline.IsZero() {
+			resp = r
+			break
+		}
+		rem := deadline.Sub(d.clock())
+		if rem <= 0 {
 			return nil, nil
 		}
-		if status.Code(err) == codes.NotFound {
-			return nil, queueNotFoundErr(queueName)
+		sleepDur := 100 * time.Millisecond
+		if rem < sleepDur {
+			sleepDur = rem
 		}
-		return nil, err
+		timer := time.NewTimer(sleepDur)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
 	}
 	out := make([]ReceivedMsg, 0, len(resp.ReceivedMessages))
 	for _, rm := range resp.ReceivedMessages {

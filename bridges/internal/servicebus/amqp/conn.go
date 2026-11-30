@@ -131,8 +131,16 @@ type amqpLink struct {
 	targetAddress  string
 	sndSettleMode  uint8
 	rcvSettleMode  uint8
+	creditMu       sync.Mutex
 	credit         uint32
+	creditLimit    uint64
 	deliveryCount  uint32
+	drain          bool
+	flowSeq        uint64
+	pumpStarted    bool
+	pumpCancel     context.CancelFunc
+	pumpDone       chan struct{}
+	pumpWake       chan struct{}
 	sessionID      string
 	hasSessionLock bool
 	isCBS          bool
@@ -140,11 +148,37 @@ type amqpLink struct {
 	mgmtEntity     string
 }
 
+func (l *amqpLink) stopPump() {
+	if l == nil {
+		return
+	}
+	l.creditMu.Lock()
+	cancel := l.pumpCancel
+	done := l.pumpDone
+	l.pumpCancel = nil
+	l.pumpDone = nil
+	l.pumpWake = nil
+	l.pumpStarted = false
+	l.credit = 0
+	l.creditLimit = uint64(l.deliveryCount)
+	l.drain = false
+	l.creditMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
+}
+
 type amqpSession struct {
 	localChannel  uint16
 	remoteChannel uint16
 	nextOutID     atomic.Uint32
+	outMu         sync.Mutex
+	linksMu       sync.Mutex
 	linksByHandle map[uint32]*amqpLink
+	pumpWG        sync.WaitGroup
 }
 
 // ServeConn negotiates AMQP 1.0 and handles frames until close or error.
@@ -292,6 +326,7 @@ type connState struct {
 	deliveries       map[uint32]trackedDelivery
 	ownerID          string
 	delivMu          sync.Mutex
+	pumpWG           sync.WaitGroup
 	authMode         auth.AuthMode
 	cbsMu            sync.RWMutex
 	cbsAuthenticated bool
@@ -411,18 +446,16 @@ func (c *connState) authorizeEntity(ctx context.Context, op, entity string) (con
 	return auth.ContextWithPrincipal(ctx, matched), matched, nil
 }
 
-func (c *connState) detachLinkWithError(ctx context.Context, ch uint16, sess *amqpSession, handle uint32, ae errmap.AMQPError) error {
-	if sess != nil {
-		if lnk := sess.linksByHandle[handle]; lnk != nil {
-			if c.srv.adapter != nil {
-				c.srv.adapter.ReleaseLinkLocks(ctx, lnk.id)
-				if lnk.hasSessionLock && lnk.sessionID != "" {
-					c.srv.adapter.ReleaseSessionLock(ctx, lnk.address, lnk.sessionID, c.ownerID)
-				}
-			}
-			delete(sess.linksByHandle, handle)
+func (c *connState) releaseLinkResources(ctx context.Context, lnk *amqpLink) {
+	if c.srv != nil && c.srv.adapter != nil && lnk != nil {
+		c.srv.adapter.ReleaseLinkLocks(ctx, lnk.id)
+		if lnk.hasSessionLock && lnk.sessionID != "" {
+			c.srv.adapter.ReleaseSessionLock(ctx, lnk.address, lnk.sessionID, c.ownerID)
 		}
 	}
+}
+
+func (c *connState) writeDetachFrame(ch uint16, handle uint32, ae errmap.AMQPError) error {
 	detFrame, err := EncodeFrame(DescDetach, []any{
 		UInt(handle),
 		true,
@@ -432,6 +465,55 @@ func (c *connState) detachLinkWithError(ctx context.Context, ch uint16, sess *am
 		return err
 	}
 	return c.writeFrame(detFrame)
+}
+
+func (c *connState) detachLinkWithError(ctx context.Context, ch uint16, sess *amqpSession, handle uint32, ae errmap.AMQPError) error {
+	if sess != nil {
+		sess.linksMu.Lock()
+		lnk := sess.linksByHandle[handle]
+		if lnk != nil {
+			delete(sess.linksByHandle, handle)
+		}
+		sess.linksMu.Unlock()
+		if lnk != nil {
+			lnk.stopPump()
+			c.releaseLinkResources(ctx, lnk)
+		}
+	}
+	return c.writeDetachFrame(ch, handle, ae)
+}
+
+func (c *connState) detachLinkFromPump(connCtx context.Context, ch uint16, sess *amqpSession, lnk *amqpLink, ae errmap.AMQPError) error {
+	if sess == nil || lnk == nil {
+		return nil
+	}
+	sess.linksMu.Lock()
+	existing := sess.linksByHandle[lnk.handle]
+	if existing == lnk {
+		delete(sess.linksByHandle, lnk.handle)
+	}
+	sess.linksMu.Unlock()
+	if existing != lnk {
+		return nil
+	}
+
+	// Clear pump state under creditMu without waiting on <-done (caller is the pump goroutine).
+	lnk.creditMu.Lock()
+	cancel := lnk.pumpCancel
+	lnk.pumpCancel = nil
+	lnk.pumpDone = nil
+	lnk.pumpWake = nil
+	lnk.pumpStarted = false
+	lnk.credit = 0
+	lnk.creditLimit = uint64(lnk.deliveryCount)
+	lnk.drain = false
+	lnk.creditMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+
+	c.releaseLinkResources(connCtx, lnk)
+	return c.writeDetachFrame(ch, lnk.handle, ae)
 }
 
 func (c *connState) suppressDiagnosticHeaders() bool {
@@ -487,15 +569,19 @@ func (c *connState) writeFrame(b []byte) error {
 
 func (c *connState) cleanup(ctx context.Context) {
 	for _, sess := range c.sessions {
+		sess.linksMu.Lock()
+		links := make([]*amqpLink, 0, len(sess.linksByHandle))
 		for _, lnk := range sess.linksByHandle {
-			if c.srv.adapter != nil {
-				c.srv.adapter.ReleaseLinkLocks(ctx, lnk.id)
-				if lnk.hasSessionLock && lnk.sessionID != "" {
-					c.srv.adapter.ReleaseSessionLock(ctx, lnk.address, lnk.sessionID, c.ownerID)
-				}
-			}
+			links = append(links, lnk)
+		}
+		clear(sess.linksByHandle)
+		sess.linksMu.Unlock()
+		for _, lnk := range links {
+			lnk.stopPump()
+			c.releaseLinkResources(ctx, lnk)
 		}
 	}
+	c.pumpWG.Wait()
 }
 
 func (c *connState) dispatch(ctx context.Context, ch uint16, desc uint64, fields []any, payload []byte) error {
@@ -547,7 +633,21 @@ func (c *connState) dispatch(ctx context.Context, ch uint16, desc uint64, fields
 		return c.handleDetach(ctx, ch, fields)
 
 	case DescEnd:
-		delete(c.sessions, ch)
+		if sess := c.sessions[ch]; sess != nil {
+			sess.linksMu.Lock()
+			links := make([]*amqpLink, 0, len(sess.linksByHandle))
+			for _, lnk := range sess.linksByHandle {
+				links = append(links, lnk)
+			}
+			clear(sess.linksByHandle)
+			sess.linksMu.Unlock()
+			for _, lnk := range links {
+				lnk.stopPump()
+				c.releaseLinkResources(ctx, lnk)
+			}
+			sess.pumpWG.Wait()
+			delete(c.sessions, ch)
+		}
 		frame, err := EncodeFrame(DescEnd, []any{}, ch, nil, protocol.AMQPFrameTypeAMQP)
 		if err != nil {
 			return err
@@ -660,7 +760,14 @@ func (c *connState) handleAttach(ctx context.Context, ch uint16, fields []any) e
 		isMgmt:        isMgmt,
 		mgmtEntity:    mgmtEntity,
 	}
+	sess.linksMu.Lock()
+	prev := sess.linksByHandle[handle]
 	sess.linksByHandle[handle] = lnk
+	sess.linksMu.Unlock()
+	if prev != nil {
+		prev.stopPump()
+		c.releaseLinkResources(ctx, prev)
+	}
 
 	// Enforce $cbs authentication before validating entity or opening $management link.
 	var attachErr *errmap.AMQPError
@@ -689,7 +796,11 @@ func (c *connState) handleAttach(ctx context.Context, ch uint16, fields []any) e
 	}
 
 	if attachErr != nil {
-		delete(sess.linksByHandle, handle)
+		sess.linksMu.Lock()
+		if sess.linksByHandle[handle] == lnk {
+			delete(sess.linksByHandle, handle)
+		}
+		sess.linksMu.Unlock()
 	}
 
 	maxMsgSize := uint64(protocol.AMQPDefaultMaxBatchBytes)
@@ -755,26 +866,251 @@ func (c *connState) handleFlow(ctx context.Context, ch uint16, fields []any) err
 	if !ok {
 		return nil
 	}
+	sess.linksMu.Lock()
 	lnk := sess.linksByHandle[uint32(hVal)]
+	sess.linksMu.Unlock()
 	if lnk == nil || !lnk.isReceiver {
 		return nil
 	}
 	creditVal, ok := asUint64(fields[6])
-	if !ok || creditVal == 0 {
+	if !ok {
 		return nil
 	}
-	maxMsgs := int(creditVal)
-	if maxMsgs > 32 {
-		maxMsgs = 32
+	hasFlowDelivCount := false
+	var flowDelivCount uint64
+	if dc, ok := asUint64(fields[5]); ok {
+		hasFlowDelivCount = true
+		if dc > math.MaxUint32 {
+			dc = math.MaxUint32
+		}
+		flowDelivCount = dc
+	}
+	drain := false
+	if len(fields) > 8 {
+		if d, ok := fields[8].(bool); ok {
+			drain = d
+		}
+	} else if len(fields) > 7 {
+		if d, ok := fields[7].(bool); ok {
+			drain = d
+		}
 	}
 
 	if lnk.isCBS || lnk.isMgmt || c.srv.adapter == nil {
 		return nil
 	}
 
+	if creditVal > math.MaxUint32 {
+		creditVal = math.MaxUint32
+	}
+
+	lnk.creditMu.Lock()
+	if !hasFlowDelivCount {
+		flowDelivCount = uint64(lnk.deliveryCount)
+	}
+	if creditVal == 0 {
+		lnk.creditLimit = flowDelivCount
+		lnk.credit = 0
+		lnk.drain = false
+		lnk.flowSeq++
+		lnk.creditMu.Unlock()
+		return nil
+	}
+
+	lnk.creditLimit = flowDelivCount + creditVal
+	if lnk.creditLimit > uint64(lnk.deliveryCount) {
+		diff := lnk.creditLimit - uint64(lnk.deliveryCount)
+		if diff > math.MaxUint32 {
+			lnk.credit = math.MaxUint32
+		} else {
+			lnk.credit = uint32(diff)
+		}
+	} else {
+		lnk.credit = 0
+	}
+	lnk.drain = drain
+	lnk.flowSeq++
+	remaining := lnk.credit
+	lnk.creditMu.Unlock()
+
+	if remaining > 0 {
+		c.ensureLinkPump(ctx, ch, sess, lnk)
+	}
+	return nil
+}
+
+func (c *connState) ensureLinkPump(connCtx context.Context, ch uint16, sess *amqpSession, lnk *amqpLink) {
+	lnk.creditMu.Lock()
+	if lnk.pumpStarted {
+		wake := lnk.pumpWake
+		lnk.creditMu.Unlock()
+		if wake != nil {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		}
+		return
+	}
+	pumpCtx, cancel := context.WithCancel(connCtx)
+	done := make(chan struct{})
+	wake := make(chan struct{}, 1)
+	wake <- struct{}{}
+	lnk.pumpStarted = true
+	lnk.pumpCancel = cancel
+	lnk.pumpDone = done
+	lnk.pumpWake = wake
+	lnk.creditMu.Unlock()
+
+	c.pumpWG.Add(1)
+	sess.pumpWG.Add(1)
+	go func() {
+		defer c.pumpWG.Done()
+		defer sess.pumpWG.Done()
+		defer cancel()
+		defer close(done)
+		timer := time.NewTimer(40 * time.Millisecond)
+		defer timer.Stop()
+		for {
+			select {
+			case <-pumpCtx.Done():
+				return
+			case <-wake:
+			case <-timer.C:
+			}
+			if pumpCtx.Err() != nil {
+				return
+			}
+
+			lnk.creditMu.Lock()
+			var cred uint32
+			if lnk.creditLimit > uint64(lnk.deliveryCount) {
+				diff := lnk.creditLimit - uint64(lnk.deliveryCount)
+				if diff > math.MaxUint32 {
+					cred = math.MaxUint32
+				} else {
+					cred = uint32(diff)
+				}
+			}
+			lnk.credit = cred
+			isDrain := lnk.drain
+			seq := lnk.flowSeq
+			lnk.creditMu.Unlock()
+			if cred == 0 {
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timer.Reset(100 * time.Millisecond)
+				continue
+			}
+
+			batch := int(cred)
+			if batch > 32 {
+				batch = 32
+			}
+			delivered, err := c.deliverForLink(pumpCtx, ch, sess, lnk, batch)
+			if err != nil {
+				if delivered > 0 {
+					lnk.creditMu.Lock()
+					lnk.deliveryCount += uint32(delivered)
+					lnk.creditMu.Unlock()
+				}
+				if pumpCtx.Err() == nil {
+					_ = c.detachLinkFromPump(connCtx, ch, sess, lnk, errmap.ToAMQPError(err))
+				}
+				return
+			}
+
+			lnk.creditMu.Lock()
+			lnk.deliveryCount += uint32(delivered)
+			if isDrain && lnk.flowSeq == seq && (delivered < batch || uint64(lnk.deliveryCount) >= lnk.creditLimit) {
+				lnk.creditLimit = uint64(lnk.deliveryCount)
+				lnk.credit = 0
+				lnk.drain = false
+			} else if lnk.creditLimit > uint64(lnk.deliveryCount) {
+				diff := lnk.creditLimit - uint64(lnk.deliveryCount)
+				if diff > math.MaxUint32 {
+					lnk.credit = math.MaxUint32
+				} else {
+					lnk.credit = uint32(diff)
+				}
+			} else {
+				lnk.credit = 0
+			}
+			rem := lnk.credit
+			lnk.creditMu.Unlock()
+
+			if delivered > 0 && rem > 0 {
+				select {
+				case wake <- struct{}{}:
+				default:
+				}
+				continue
+			}
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(40 * time.Millisecond)
+		}
+	}()
+}
+
+func (c *connState) writeTransfer(sess *amqpSession, ch uint16, handle uint32, deliveryTag []byte, settled, trackDelivery bool, lockToken, entity string, payload []byte) error {
+	sess.outMu.Lock()
+	defer sess.outMu.Unlock()
+
+	delivID := sess.nextOutID.Add(1) - 1
+	if trackDelivery {
+		c.delivMu.Lock()
+		c.deliveries[delivID] = trackedDelivery{
+			lockToken: lockToken,
+			entity:    entity,
+		}
+		c.delivMu.Unlock()
+	}
+	tag := deliveryTag
+	if tag == nil {
+		tag = []byte{byte(delivID)}
+	}
+	frame, err := EncodeFrame(DescTransfer, []any{
+		UInt(handle),
+		UInt(delivID),
+		tag,
+		UInt(0),
+		settled,
+	}, ch, payload, protocol.AMQPFrameTypeAMQP)
+	if err != nil {
+		if trackDelivery {
+			c.delivMu.Lock()
+			delete(c.deliveries, delivID)
+			c.delivMu.Unlock()
+		}
+		return err
+	}
+	if err := c.writeFrame(frame); err != nil {
+		if trackDelivery {
+			c.delivMu.Lock()
+			delete(c.deliveries, delivID)
+			c.delivMu.Unlock()
+		}
+		return err
+	}
+	return nil
+}
+
+func (c *connState) deliverForLink(ctx context.Context, ch uint16, sess *amqpSession, lnk *amqpLink, maxMsgs int) (int, error) {
+	if maxMsgs <= 0 {
+		return 0, nil
+	}
 	authCtx, _, authErr := c.authorizeEntity(ctx, "AMQP.Flow", lnk.address)
 	if authErr != nil {
-		return c.detachLinkWithError(ctx, ch, sess, lnk.handle, errmap.ToAMQPError(authErr))
+		return 0, authErr
 	}
 
 	preSettled := lnk.rcvSettleMode == 0 || lnk.sndSettleMode == 1
@@ -786,20 +1122,15 @@ func (c *connState) handleFlow(ctx context.Context, ch uint16, fields []any) err
 		deliveries, err = c.srv.adapter.ReceivePeekLock(authCtx, lnk.address, maxMsgs, lnk.sessionID, lnk.id)
 	}
 	if err != nil {
-		return c.detachLinkWithError(ctx, ch, sess, lnk.handle, errmap.ToAMQPError(err))
+		return 0, err
+	}
+	if len(deliveries) > maxMsgs {
+		deliveries = deliveries[:maxMsgs]
 	}
 
+	sent := 0
 	for _, d := range deliveries {
-		delivID := sess.nextOutID.Add(1) - 1
 		settled := preSettled
-		if !settled {
-			c.delivMu.Lock()
-			c.deliveries[delivID] = trackedDelivery{
-				lockToken: d.LockToken,
-				entity:    lnk.address,
-			}
-			c.delivMu.Unlock()
-		}
 
 		// Encode AMQP message sections (Header 0x70, MessageAnnotations 0x72, Properties 0x73, ApplicationProperties 0x74, Data 0x75)
 		delivCount := uint32(0)
@@ -854,22 +1185,13 @@ func (c *connState) handleFlow(ctx context.Context, ch uint16, fields []any) err
 			continue
 		}
 
-		xferFields := []any{
-			UInt(lnk.handle),
-			UInt(delivID),
-			d.DotNetGUID[:], // CRITICAL: 16-byte mixed-endian .NET Guid bytes!
-			UInt(0),         // message-format = 0
-			settled,
+		// d.DotNetGUID[:] is the CRITICAL 16-byte mixed-endian .NET Guid delivery-tag!
+		if err := c.writeTransfer(sess, ch, lnk.handle, d.DotNetGUID[:], settled, !settled, d.LockToken, lnk.address, msgBytes); err != nil {
+			return sent, err
 		}
-		frame, err := EncodeFrame(DescTransfer, xferFields, ch, msgBytes, protocol.AMQPFrameTypeAMQP)
-		if err != nil {
-			return err
-		}
-		if err := c.writeFrame(frame); err != nil {
-			return err
-		}
+		sent++
 	}
-	return nil
+	return sent, nil
 }
 
 func (d Delivery) ToNil() any {
@@ -899,7 +1221,9 @@ func (c *connState) handleTransfer(ctx context.Context, ch uint16, fields []any,
 	if !ok {
 		return nil
 	}
+	sess.linksMu.Lock()
 	lnk := sess.linksByHandle[uint32(hVal)]
+	sess.linksMu.Unlock()
 	if lnk == nil {
 		return nil
 	}
@@ -1087,13 +1411,7 @@ func (c *connState) handleCBSTransfer(ctx context.Context, ch uint16, sess *amqp
 			{Descriptor: DescAmqpValue, Value: nil},
 		})
 		if err == nil {
-			outID := sess.nextOutID.Add(1) - 1
-			frame, err := EncodeFrame(DescTransfer, []any{
-				UInt(replyLnk.handle), UInt(outID), []byte{byte(outID)}, UInt(0), true,
-			}, ch, respBytes, protocol.AMQPFrameTypeAMQP)
-			if err == nil {
-				return c.writeFrame(frame)
-			}
+			return c.writeTransfer(sess, ch, replyLnk.handle, nil, true, false, "", "", respBytes)
 		}
 	}
 	return nil
@@ -1163,13 +1481,7 @@ func (c *connState) handleMgmtTransfer(ctx context.Context, ch uint16, sess *amq
 			{Descriptor: DescAmqpValue, Value: mresp.Body},
 		})
 		if err == nil {
-			outID := sess.nextOutID.Add(1) - 1
-			frame, err := EncodeFrame(DescTransfer, []any{
-				UInt(replyLnk.handle), UInt(outID), []byte{byte(outID)}, UInt(0), true,
-			}, ch, respBytes, protocol.AMQPFrameTypeAMQP)
-			if err == nil {
-				return c.writeFrame(frame)
-			}
+			return c.writeTransfer(sess, ch, replyLnk.handle, nil, true, false, "", "", respBytes)
 		}
 	}
 	return nil
@@ -1179,6 +1491,8 @@ func (c *connState) findReplyLink(sess *amqpSession, replyTo string) *amqpLink {
 	if sess == nil {
 		return nil
 	}
+	sess.linksMu.Lock()
+	defer sess.linksMu.Unlock()
 	for _, l := range sess.linksByHandle {
 		if l.isReceiver && (replyTo == "" || l.address == replyTo || l.targetAddress == replyTo) {
 			return l
@@ -1336,14 +1650,15 @@ func (c *connState) handleDetach(ctx context.Context, ch uint16, fields []any) e
 		return nil
 	}
 	handle := uint32(hVal)
-	if lnk := sess.linksByHandle[handle]; lnk != nil {
-		if c.srv.adapter != nil {
-			c.srv.adapter.ReleaseLinkLocks(ctx, lnk.id)
-			if lnk.hasSessionLock && lnk.sessionID != "" {
-				c.srv.adapter.ReleaseSessionLock(ctx, lnk.address, lnk.sessionID, c.ownerID)
-			}
-		}
+	sess.linksMu.Lock()
+	lnk := sess.linksByHandle[handle]
+	if lnk != nil {
 		delete(sess.linksByHandle, handle)
+	}
+	sess.linksMu.Unlock()
+	if lnk != nil {
+		lnk.stopPump()
+		c.releaseLinkResources(ctx, lnk)
 	}
 	detFrame, err := EncodeFrame(DescDetach, []any{UInt(handle), true}, ch, nil, protocol.AMQPFrameTypeAMQP)
 	if err != nil {

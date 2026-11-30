@@ -200,7 +200,7 @@ public class FrameworksTest {
             .region(awsRegion())
             .endpointOverride(URI.create(System.getenv("FRAMEWORKS_S3_ENDPOINT")))
             .credentialsProvider(awsCreds())
-            .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).chunkedEncodingEnabled(false).build())
+            .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build())
             .build()) {
             String bucket = ("fw-java-bkt-" + rid).toLowerCase();
             s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
@@ -344,7 +344,7 @@ public class FrameworksTest {
             .region(awsRegion())
             .endpointOverride(URI.create(System.getenv("FRAMEWORKS_S3_ENDPOINT")))
             .credentialsProvider(awsCreds())
-            .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).chunkedEncodingEnabled(false).build())
+            .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build())
             .build()) {
             String bucket = ("fw-java-guard-bkt-" + rid).toLowerCase();
             s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build());

@@ -497,7 +497,11 @@ func (f *FirestoreStore) Query(ctx context.Context, q StructuredQuery) ([]*Docum
 	hasArrayContains := false
 
 	for _, ff := range q.Filters {
-		fp := firestore.FieldPath(strings.Split(ff.Path, "."))
+		segs := strings.Split(ff.Path, ".")
+		for i, seg := range segs {
+			segs[i] = sanitizeFirestoreKey(seg)
+		}
+		fp := firestore.FieldPath(segs)
 		switch ff.Op {
 		case FilterOpEq:
 			fq = fq.WherePath(fp, "==", ff.Value)
@@ -1012,12 +1016,28 @@ func snapToDocument(collection string, snap *firestore.DocumentSnapshot) *Docume
 	}
 }
 
+const firestoreDunderPrefix = "_bridge_dunder_"
+
+// sanitizeFirestoreKey escapes Firestore-reserved __.*__ field names (e.g.
+// ElectroDB's __edb_e__ / __edb_v__) bijectively while leaving normal fields intact.
+func sanitizeFirestoreKey(k string) string {
+	if strings.HasPrefix(k, firestoreDunderPrefix) || (strings.HasPrefix(k, "__") && strings.HasSuffix(k, "__")) {
+		return firestoreDunderPrefix + k
+	}
+	return k
+}
+
+func unsanitizeFirestoreKey(k string) string {
+	return strings.TrimPrefix(k, firestoreDunderPrefix)
+}
+
 // sanitizeFirestoreFields encodes any nested arrays-of-arrays (Firestore does not
-// natively permit nested arrays) cleanly while keeping normal arrays and maps native.
+// natively permit nested arrays) and reserved __.*__ field names cleanly while
+// keeping normal arrays, maps, and field names native.
 func sanitizeFirestoreFields(m map[string]any) map[string]any {
 	out := make(map[string]any, len(m))
 	for k, v := range m {
-		out[k] = sanitizeFirestoreValue(v, false)
+		out[sanitizeFirestoreKey(k)] = sanitizeFirestoreValue(v, false)
 	}
 	return out
 }
@@ -1027,7 +1047,7 @@ func sanitizeFirestoreValue(v any, inArray bool) any {
 	case map[string]any:
 		res := make(map[string]any, len(tv))
 		for k, val := range tv {
-			res[k] = sanitizeFirestoreValue(val, false)
+			res[sanitizeFirestoreKey(k)] = sanitizeFirestoreValue(val, false)
 		}
 		return res
 	case []any:
@@ -1073,7 +1093,7 @@ func sanitizeFirestoreList(list []any) []any {
 func unsanitizeFirestoreFields(m map[string]any) map[string]any {
 	out := make(map[string]any, len(m))
 	for k, v := range m {
-		out[k] = unsanitizeFirestoreValue(v)
+		out[unsanitizeFirestoreKey(k)] = unsanitizeFirestoreValue(v)
 	}
 	return out
 }
@@ -1088,7 +1108,7 @@ func unsanitizeFirestoreValue(v any) any {
 		}
 		res := make(map[string]any, len(tv))
 		for k, val := range tv {
-			res[k] = unsanitizeFirestoreValue(val)
+			res[unsanitizeFirestoreKey(k)] = unsanitizeFirestoreValue(val)
 		}
 		return res
 	case []any:
