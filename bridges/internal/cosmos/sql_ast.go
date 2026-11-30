@@ -2,6 +2,7 @@ package cosmos
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"unicode"
@@ -139,6 +140,13 @@ type ObjectField struct {
 
 func (ObjectLiteralExpr) isSQLExpr() {}
 
+type SubqueryExpr struct {
+	Kind string // "EXISTS", "ARRAY", or "SCALAR"
+	Raw  string
+}
+
+func (SubqueryExpr) isSQLExpr() {}
+
 // --- Lexer ---
 
 type sqlTokKind int
@@ -171,6 +179,7 @@ const (
 	tokGE
 	tokConcat
 	tokCoalesce
+	tokError
 )
 
 type sqlToken struct {
@@ -293,6 +302,7 @@ func tokenizeSQL(s string) []sqlToken {
 			quote := c
 			i++
 			var sb strings.Builder
+			closed := false
 			for i < n {
 				ch := s[i]
 				if ch == '\\' && i+1 < n {
@@ -311,18 +321,18 @@ func tokenizeSQL(s string) []sqlToken {
 					continue
 				}
 				if ch == quote {
-					if i+1 < n && s[i+1] == quote {
-						sb.WriteByte(quote)
-						i += 2
-						continue
-					}
 					i++
+					closed = true
 					break
 				}
 				sb.WriteByte(ch)
 				i++
 			}
-			out = append(out, sqlToken{tokString, sb.String()})
+			if !closed {
+				out = append(out, sqlToken{tokError, "unterminated string literal"})
+			} else {
+				out = append(out, sqlToken{tokString, sb.String()})
+			}
 		case '@':
 			start := i
 			i++
@@ -424,8 +434,8 @@ func ParseCosmosSQL(query string) (*SelectQuery, error) {
 		if tok.kind != tokNumber {
 			return nil, fmt.Errorf("expected integer after TOP, got %q", tok.lit)
 		}
-		n, err := strconv.Atoi(tok.lit)
-		if err != nil || n < 0 {
+		n, ok := parseNonNegativeInt32Literal(tok.lit)
+		if !ok {
 			return nil, fmt.Errorf("invalid TOP value %q", tok.lit)
 		}
 		q.Top = &n
@@ -563,8 +573,8 @@ func ParseCosmosSQL(query string) (*SelectQuery, error) {
 		if tok.kind != tokNumber {
 			return nil, fmt.Errorf("expected integer after OFFSET, got %q", tok.lit)
 		}
-		off, err := strconv.Atoi(tok.lit)
-		if err != nil || off < 0 {
+		off, ok := parseNonNegativeInt32Literal(tok.lit)
+		if !ok {
 			return nil, fmt.Errorf("invalid OFFSET %q", tok.lit)
 		}
 		q.Offset = &off
@@ -573,8 +583,8 @@ func ParseCosmosSQL(query string) (*SelectQuery, error) {
 			if ltok.kind != tokNumber {
 				return nil, fmt.Errorf("expected integer after LIMIT, got %q", ltok.lit)
 			}
-			lim, err := strconv.Atoi(ltok.lit)
-			if err != nil || lim < 0 {
+			lim, ok := parseNonNegativeInt32Literal(ltok.lit)
+			if !ok {
 				return nil, fmt.Errorf("invalid LIMIT %q", ltok.lit)
 			}
 			q.Limit = &lim
@@ -740,6 +750,13 @@ func (p *sqlParser) parseInList() ([]SQLExpr, error) {
 	if p.next().kind != tokLParen {
 		return nil, fmt.Errorf("expected '(' after IN")
 	}
+	if p.peekKeyword("SELECT") {
+		raw, err := p.consumeBalancedParens(true)
+		if err != nil {
+			return nil, err
+		}
+		return []SQLExpr{SubqueryExpr{Kind: "SCALAR", Raw: raw}}, nil
+	}
 	var list []SQLExpr
 	if p.peek().kind == tokRParen {
 		p.next()
@@ -836,6 +853,9 @@ func (p *sqlParser) parsePostfix() (SQLExpr, error) {
 			if fld.kind != tokIdent {
 				return nil, fmt.Errorf("expected field name after '.', got %q", fld.lit)
 			}
+			if isCosmosReservedKeyword(fld.lit) {
+				return nil, fmt.Errorf("reserved keyword %q after '.' must be bracket-quoted", fld.lit)
+			}
 			expr = MemberExpr{Object: expr, Field: fld.lit}
 		case tokLParen:
 			name, ok := dottedCallName(expr)
@@ -921,11 +941,50 @@ func dottedCallName(e SQLExpr) (string, bool) {
 	}
 }
 
+func (p *sqlParser) consumeBalancedParens(openAlreadyConsumed bool) (string, error) {
+	depth := 0
+	if openAlreadyConsumed {
+		depth = 1
+	} else {
+		if p.next().kind != tokLParen {
+			return "", fmt.Errorf("expected '('")
+		}
+		depth = 1
+	}
+	var parts []string
+	for depth > 0 {
+		tok := p.next()
+		if tok.kind == tokEOF {
+			return "", fmt.Errorf("expected ')' closing subquery")
+		}
+		switch tok.kind {
+		case tokLParen:
+			depth++
+			parts = append(parts, tok.lit)
+		case tokRParen:
+			depth--
+			if depth > 0 {
+				parts = append(parts, tok.lit)
+			}
+		default:
+			parts = append(parts, tok.lit)
+		}
+	}
+	return strings.Join(parts, " "), nil
+}
+
 func (p *sqlParser) parsePrimary() (SQLExpr, error) {
 	t := p.peek()
 	switch t.kind {
 	case tokLParen:
 		p.next()
+		if p.peekKeyword("SELECT") {
+			raw, err := p.consumeBalancedParens(true)
+			if err != nil {
+				return nil, err
+			}
+			return SubqueryExpr{Kind: "SCALAR", Raw: raw}, nil
+		}
 		e, err := p.parseExpr()
 		if err != nil {
 			return nil, err
@@ -1018,6 +1077,14 @@ func (p *sqlParser) parsePrimary() (SQLExpr, error) {
 			return LiteralExpr{Val: undefinedVal}, nil
 		}
 		if p.peek().kind == tokLParen {
+			if (low == "exists" || low == "array") && p.pos+1 < len(p.tokens) && p.tokens[p.pos+1].kind == tokIdent && strings.EqualFold(p.tokens[p.pos+1].lit, "SELECT") {
+				p.next() // consume '('
+				raw, err := p.consumeBalancedParens(true)
+				if err != nil {
+					return nil, err
+				}
+				return SubqueryExpr{Kind: strings.ToUpper(t.lit), Raw: raw}, nil
+			}
 			p.next()
 			var args []SQLExpr
 			if p.peek().kind != tokRParen {
@@ -1042,5 +1109,32 @@ func (p *sqlParser) parsePrimary() (SQLExpr, error) {
 		return IdentExpr{Name: t.lit}, nil
 	default:
 		return nil, fmt.Errorf("unexpected token %q", t.lit)
+	}
+}
+
+func parseNonNegativeInt32Literal(lit string) (int, bool) {
+	if !strings.ContainsAny(lit, ".eE") {
+		v, err := strconv.ParseInt(lit, 10, 64)
+		if err != nil || v < 0 || v > math.MaxInt32 {
+			return 0, false
+		}
+		return int(v), true
+	}
+	fv, err := strconv.ParseFloat(lit, 64)
+	if err != nil || math.IsNaN(fv) || math.IsInf(fv, 0) || fv < 0 || fv > math.MaxInt32 || math.Trunc(fv) != fv {
+		return 0, false
+	}
+	return int(fv), true
+}
+
+func isCosmosReservedKeyword(lit string) bool {
+	switch strings.ToUpper(lit) {
+	case "AND", "AS", "ASC", "BETWEEN", "BY", "DESC", "DISTINCT", "EXISTS",
+		"FALSE", "FROM", "GROUP", "IN", "JOIN", "LIKE", "LIMIT", "NOT", "NULL",
+		"OFFSET", "OR", "ORDER", "SELECT", "TOP", "TRUE", "UDF", "UNDEFINED",
+		"VALUE", "WHERE":
+		return true
+	default:
+		return false
 	}
 }

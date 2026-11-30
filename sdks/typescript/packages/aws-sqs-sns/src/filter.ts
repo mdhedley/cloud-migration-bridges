@@ -1,4 +1,6 @@
-import type { MessageAttributeValue } from "./md5.js";
+import { type MessageAttributeValue, isInternalSqsAttribute } from "./md5.js";
+
+const MAX_PUBSUB_FILTER_BYTES = 256;
 
 export type FilterScope = "MessageAttributes" | "MessageBody";
 
@@ -10,6 +12,7 @@ const OPERATOR_KEYS = new Set([
   "numeric",
   "cidr",
   "equals-ignore-case",
+  "wildcard",
 ]);
 
 export function matchesFilterPolicy(
@@ -190,19 +193,18 @@ function matchSingleClause(clause: unknown, actual: unknown): boolean {
   if ("equals-ignore-case" in op) {
     return String(actual).toLowerCase() === String(op["equals-ignore-case"]).toLowerCase();
   }
+  if ("wildcard" in op) {
+    return typeof op["wildcard"] === "string" && wildcardMatch(op["wildcard"], String(actual));
+  }
   if ("anything-but" in op) {
     const banned = op["anything-but"];
     if (typeof banned === "object" && banned !== null && !Array.isArray(banned)) {
-      const bObj = banned as Record<string, unknown>;
-      if ("prefix" in bObj) {
-        return !String(actual).startsWith(String(bObj["prefix"]));
-      }
-      if ("suffix" in bObj) {
-        return !String(actual).endsWith(String(bObj["suffix"]));
-      }
+      return !matchSingleClause(banned, actual);
     }
-    const items = Array.isArray(banned) ? banned : [banned];
-    return !items.some((item) => String(actual) === String(item));
+    if (Array.isArray(banned)) {
+      return !banned.some((item) => matchSingleClause(item, actual));
+    }
+    return String(actual) !== String(banned);
   }
   if ("numeric" in op && Array.isArray(op["numeric"])) {
     const spec = op["numeric"] as unknown[];
@@ -281,8 +283,68 @@ function parseIpv4(ip: string): number | null {
   return res;
 }
 
-export function compilePubSubFilter(policy: Record<string, unknown> | string | undefined): string {
-  if (!policy) {
+function wildcardMatch(pat: string, s: string): boolean {
+  let pi = 0;
+  let si = 0;
+  let starIdx = -1;
+  let matchIdx = 0;
+  while (si < s.length) {
+    if (pi < pat.length && pat[pi] === s[si]) {
+      pi++;
+      si++;
+    } else if (pi < pat.length && pat[pi] === "*") {
+      starIdx = pi;
+      matchIdx = si;
+      pi++;
+    } else if (starIdx !== -1) {
+      pi = starIdx + 1;
+      matchIdx++;
+      si = matchIdx;
+    } else {
+      return false;
+    }
+  }
+  while (pi < pat.length && pat[pi] === "*") {
+    pi++;
+  }
+  return pi === pat.length;
+}
+
+function isSimplePubSubIdent(s: string): boolean {
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(s);
+}
+
+function isQuotablePubSubKey(s: string): boolean {
+  if (!s) return false;
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e || code === 0x22 || code === 0x5c) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function quotePubSubString(s: string): string {
+  return JSON.stringify(s);
+}
+
+function formatPubSubAttrRefs(key: string): { attrRef: string; hasAttrRef: string } | undefined {
+  if (isSimplePubSubIdent(key)) {
+    return { attrRef: `attributes.${key}`, hasAttrRef: `attributes:${key}` };
+  }
+  if (!isQuotablePubSubKey(key)) {
+    return undefined;
+  }
+  const q = `"${key}"`;
+  return { attrRef: `attributes.${q}`, hasAttrRef: `attributes:${q}` };
+}
+
+export function compilePubSubFilter(
+  policy: Record<string, unknown> | string | undefined,
+  scope: FilterScope = "MessageAttributes",
+): string {
+  if (!policy || scope === "MessageBody") {
     return "";
   }
   let rawParsed: unknown;
@@ -299,32 +361,64 @@ export function compilePubSubFilter(policy: Record<string, unknown> | string | u
     return "";
   }
   const parsed = rawParsed as Record<string, unknown>;
-  const parts: string[] = [];
-  for (const key of Object.keys(parsed).sort()) {
+  const keys = Object.keys(parsed).sort();
+  if (keys.length === 0) {
+    return "";
+  }
+  const clauses: string[] = [];
+  for (const key of keys) {
     const rules = parsed[key];
-    if (key === "$or" || !Array.isArray(rules)) {
+    if (key === "$or" || isInternalSqsAttribute(key) || !Array.isArray(rules) || rules.length === 0) {
       return "";
     }
-    const orClauses: string[] = [];
+    const refs = formatPubSubAttrRefs(key);
+    if (!refs) {
+      return "";
+    }
+    const subClauses: string[] = [];
+    let needsStringArrayFallback = false;
     for (const clause of rules) {
       if (typeof clause === "string") {
-        orClauses.push(`attributes.${key} = "${clause.replaceAll('"', '\\"')}"`);
-      } else if (
-        typeof clause === "object" &&
-        clause !== null &&
-        "prefix" in clause &&
-        typeof (clause as { prefix: unknown }).prefix === "string"
-      ) {
-        const p = (clause as { prefix: string }).prefix.replaceAll('"', '\\"');
-        orClauses.push(`hasPrefix(attributes.${key}, "${p}")`);
+        needsStringArrayFallback = true;
+        subClauses.push(`${refs.attrRef} = ${quotePubSubString(clause)}`);
+      } else if (typeof clause === "object" && clause !== null && !Array.isArray(clause)) {
+        const cObj = clause as Record<string, unknown>;
+        if ("exists" in cObj && typeof cObj["exists"] === "boolean") {
+          subClauses.push(cObj["exists"] ? refs.hasAttrRef : `NOT ${refs.hasAttrRef}`);
+        } else if ("prefix" in cObj && typeof cObj["prefix"] === "string") {
+          needsStringArrayFallback = true;
+          subClauses.push(`hasPrefix(${refs.attrRef}, ${quotePubSubString(cObj["prefix"])})`);
+        } else if (
+          "anything-but" in cObj &&
+          Array.isArray(cObj["anything-but"]) &&
+          cObj["anything-but"].length > 0
+        ) {
+          const ab = cObj["anything-but"] as unknown[];
+          if (!ab.every((item): item is string => typeof item === "string")) {
+            return "";
+          }
+          needsStringArrayFallback = true;
+          const parts = [refs.hasAttrRef, ...ab.map((s) => `${refs.attrRef} != ${quotePubSubString(s)}`)];
+          subClauses.push(`(${parts.join(" AND ")})`);
+        } else {
+          return "";
+        }
       } else {
         return "";
       }
     }
-    if (orClauses.length > 0) {
-      const joined = orClauses.join(" OR ");
-      parts.push(orClauses.length > 1 ? `(${joined})` : joined);
+    if (needsStringArrayFallback) {
+      subClauses.push(`attributes.${quotePubSubString(`_t.${key}`)} = "String.Array"`);
+    }
+    if (subClauses.length === 1) {
+      clauses.push(subClauses[0]!);
+    } else {
+      clauses.push(`(${subClauses.join(" OR ")})`);
     }
   }
-  return parts.join(" AND ");
+  const expr = clauses.join(" AND ");
+  if (Buffer.byteLength(expr, "utf8") > MAX_PUBSUB_FILTER_BYTES) {
+    return "";
+  }
+  return expr;
 }

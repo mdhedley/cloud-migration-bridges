@@ -1,6 +1,7 @@
 package cosmos
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,32 +29,36 @@ import (
 
 // Config configures the Azure Cosmos NoSQL & Azure Table HTTP Handler.
 type Config struct {
-	BridgeName         string
-	TerraformModule    string
-	SchemaMode         codec.SchemaMode
-	OverflowMode       OverflowMode
-	StrictLimit        bool
-	AdvertisedEndpoint string
-	Metrics            *telemetry.Metrics
-	JWKSVerifier       *auth.JWKSVerifier
-	Semantics          *semantics.Evaluator
+	BridgeName            string
+	TerraformModule       string
+	SchemaMode            codec.SchemaMode
+	OverflowMode          OverflowMode
+	StrictLimit           bool
+	MaxResidualScanDocs   int
+	UnlimitedResidualScan bool
+	AdvertisedEndpoint    string
+	Metrics               *telemetry.Metrics
+	JWKSVerifier          *auth.JWKSVerifier
+	Semantics             *semantics.Evaluator
 }
 
 // Handler translates Cosmos DB SQL REST (Gateway mode) and Azure Table OData REST
 // requests onto nosqlstore.Store.
 type Handler struct {
-	store          nosqlstore.Store
-	catalog        *Catalog
-	bridgeName     string
-	tfModule       string
-	schemaMode     codec.SchemaMode
-	overflowMode   OverflowMode
-	strictLimit    bool
-	advertisedHost string
-	metrics        *telemetry.Metrics
-	jwksVerifier   *auth.JWKSVerifier
-	semantics      *semantics.Evaluator
-	lastLSN        atomic.Int64
+	store                 nosqlstore.Store
+	catalog               *Catalog
+	bridgeName            string
+	tfModule              string
+	schemaMode            codec.SchemaMode
+	overflowMode          OverflowMode
+	strictLimit           bool
+	maxResidualScanDocs   int
+	unlimitedResidualScan bool
+	advertisedHost        string
+	metrics               *telemetry.Metrics
+	jwksVerifier          *auth.JWKSVerifier
+	semantics             *semantics.Evaluator
+	lastLSN               atomic.Int64
 }
 
 // NewHandler constructs a Cosmos & Azure Table Handler.
@@ -73,18 +78,23 @@ func NewHandler(store nosqlstore.Store, catalog *Catalog, cfg Config) *Handler {
 	if cfg.OverflowMode == "" {
 		cfg.OverflowMode = OverflowModeFromEnv()
 	}
+	if cfg.MaxResidualScanDocs <= 0 && !cfg.UnlimitedResidualScan {
+		cfg.MaxResidualScanDocs, cfg.UnlimitedResidualScan = nosqlstore.MaxResidualScanDocsFromEnv()
+	}
 	return &Handler{
-		store:          store,
-		catalog:        catalog,
-		bridgeName:     cfg.BridgeName,
-		tfModule:       cfg.TerraformModule,
-		schemaMode:     cfg.SchemaMode,
-		overflowMode:   cfg.OverflowMode,
-		strictLimit:    cfg.StrictLimit,
-		advertisedHost: strings.TrimSpace(cfg.AdvertisedEndpoint),
-		metrics:        cfg.Metrics,
-		jwksVerifier:   cfg.JWKSVerifier,
-		semantics:      cfg.Semantics,
+		store:                 store,
+		catalog:               catalog,
+		bridgeName:            cfg.BridgeName,
+		tfModule:              cfg.TerraformModule,
+		schemaMode:            cfg.SchemaMode,
+		overflowMode:          cfg.OverflowMode,
+		strictLimit:           cfg.StrictLimit,
+		maxResidualScanDocs:   cfg.MaxResidualScanDocs,
+		unlimitedResidualScan: cfg.UnlimitedResidualScan,
+		advertisedHost:        strings.TrimSpace(cfg.AdvertisedEndpoint),
+		metrics:               cfg.Metrics,
+		jwksVerifier:          cfg.JWKSVerifier,
+		semantics:             cfg.Semantics,
 	}
 }
 
@@ -910,8 +920,8 @@ func (h *Handler) handlePostDocs(ctx context.Context, w http.ResponseWriter, r *
 	}
 
 	// Create or Upsert
-	var payload map[string]any
-	if err := json.Unmarshal(body, &payload); err != nil {
+	payload, err := decodeJSONMapPreserveInts(body)
+	if err != nil {
 		return badRequestErr("Invalid document JSON")
 	}
 
@@ -1063,8 +1073,8 @@ func (h *Handler) handleReplaceDoc(ctx context.Context, w http.ResponseWriter, r
 	if err != nil {
 		return err
 	}
-	var payload map[string]any
-	if err := json.Unmarshal(body, &payload); err != nil {
+	payload, err := decodeJSONMapPreserveInts(body)
+	if err != nil {
 		return badRequestErr("Invalid document JSON")
 	}
 	if pid, ok := payload["id"].(string); !ok || pid == "" {
@@ -1144,8 +1154,13 @@ func (h *Handler) handlePatchDoc(ctx context.Context, w http.ResponseWriter, r *
 		return err
 	}
 	var patchReq PatchRequest
-	if err := json.Unmarshal(body, &patchReq); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	if err := dec.Decode(&patchReq); err != nil {
 		return badRequestErr("Invalid patch JSON payload")
+	}
+	for i := range patchReq.Operations {
+		patchReq.Operations[i].Value = normalizeJSONNumbers(patchReq.Operations[i].Value)
 	}
 	if err := ValidatePatchRequest(patchReq); err != nil {
 		return err
@@ -1173,6 +1188,10 @@ func (h *Handler) handlePatchDoc(ctx context.Context, w http.ResponseWriter, r *
 		}
 		patched, perr := ApplyPatch(StripSystemFields(decoded), patchReq)
 		if perr != nil {
+			var domErr *errmap.DomainError
+			if errors.As(perr, &domErr) && domErr.Origin == errmap.OriginBridgeSemanticStrict && h.semantics != nil {
+				return h.semantics.Check(ctx, "cosmos.invalid_patch_path", "PatchItem", domErr.Message, domErr)
+			}
 			return perr
 		}
 		patched["id"] = docID
@@ -1242,7 +1261,16 @@ func (h *Handler) handleDeleteDoc(ctx context.Context, w http.ResponseWriter, r 
 		if cerr != nil {
 			return cerr
 		}
-		return tx.Delete(tctx, schema.ID, storeID, precond)
+		if err := tx.Delete(tctx, schema.ID, storeID, precond); err != nil {
+			return err
+		}
+		if nChunks, ok := toInt64(existing.Fields[overflowCountField]); ok && nChunks > 0 {
+			for i := 0; i < int(nChunks); i++ {
+				chunkID := fmt.Sprintf("%s__%s__%04d", schema.ID, storeID, i)
+				_ = tx.Delete(tctx, OverflowCollection, chunkID, nosqlstore.Precondition{})
+			}
+		}
+		return nil
 	})
 	h.observeBackend(ctx, "DeleteItem", start)
 	if err != nil {
@@ -1296,31 +1324,170 @@ func (h *Handler) handleListDocs(ctx context.Context, w http.ResponseWriter, r *
 	})
 }
 
+func (h *Handler) effectiveMaxScanDocs() int {
+	if h.unlimitedResidualScan {
+		return 0
+	}
+	if h.maxResidualScanDocs > 0 {
+		return h.maxResidualScanDocs
+	}
+	def, _ := nosqlstore.MaxResidualScanDocsFromEnv()
+	return def
+}
+
+func (h *Handler) recordNoSQLQueryMetrics(plan cosmosPushdownPlan, stats nosqlstore.QueryStats, sawStats bool, returned int, err error) {
+	if h.metrics == nil {
+		return
+	}
+	backend := "memory"
+	if h.store != nil && strings.TrimSpace(h.store.BackendName()) != "" {
+		backend = h.store.BackendName()
+	}
+	mode := stats.Mode
+	if mode == "" {
+		if len(plan.query.Filters) > 0 || plan.query.KeyRange.PrefixID != "" || plan.query.KeyRange.StartAt != "" || plan.query.KeyRange.EndAt != "" {
+			mode = "pushdown"
+		} else {
+			mode = "residual_scan"
+		}
+	}
+	scanned := stats.ScannedDocs
+	if !sawStats && err == nil {
+		scanned = returned
+	}
+	if scanned > 0 {
+		h.metrics.RecordNoSQLScanDocs(h.bridgeName, backend, mode, scanned)
+	}
+	reason := stats.FallbackReason
+	if reason == "" && mode == "residual_scan" && plan.fallbackReason != "" {
+		reason = plan.fallbackReason
+	}
+	if reason != "" {
+		h.metrics.RecordNoSQLPushdownFallback(h.bridgeName, reason)
+	}
+}
+
+func (h *Handler) checkScanLimitExceeded(ctx context.Context, op string, cause error) error {
+	limit := h.effectiveMaxScanDocs()
+	msg := fmt.Sprintf("Query residual scan exceeded BRIDGE_MAX_RESIDUAL_SCAN_DOCS (%d); add a partition key or selective indexed predicate.", limit)
+	domErr := &errmap.DomainError{
+		Kind:       errmap.KindInvalidArgument,
+		Origin:     errmap.OriginBridgeSemanticStrict,
+		Code:       "BadRequest",
+		HTTPStatus: http.StatusBadRequest,
+		Message:    msg,
+		ExtraHeaders: map[string]string{
+			errmap.HeaderBridgeErrorOrigin: string(errmap.OriginBridgeSemanticStrict),
+		},
+		Cause: cause,
+	}
+	if h.semantics == nil {
+		return domErr
+	}
+	return h.semantics.Check(ctx, semantics.GuardNoSQLResidualScanLimitExceeded, op, msg, domErr)
+}
+
 func (h *Handler) handleSQLQuery(ctx context.Context, w http.ResponseWriter, r *http.Request, db string, schema ContainerSchema, body []byte) error {
 	var req SQLQueryRequest
-	if err := json.Unmarshal(body, &req); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	if err := dec.Decode(&req); err != nil {
 		return badRequestErr("Invalid SQL query JSON payload")
 	}
-	if err := h.validateSQLQuery(ctx, req.Query); err != nil {
-		return err
+	for i := range req.Parameters {
+		req.Parameters[i].Value = normalizeJSONNumbers(req.Parameters[i].Value)
+	}
+	parsedQ, err := ParseCosmosSQL(req.Query)
+	if err != nil {
+		return badRequestErr("Invalid Cosmos SQL syntax: " + err.Error())
+	}
+	if verr := ValidateCosmosSQLAST(parsedQ); verr != nil {
+		var uerr *UnsupportedSQLBuiltinError
+		if errors.As(verr, &uerr) {
+			return h.semantics.Check(ctx, semantics.GuardCosmosUnsupportedSQLBuiltin, "QueryItems", uerr.Error(), unsupportedSQLDomainErr(uerr))
+		}
+		return badRequestErr(verr.Error())
 	}
 	pkKey, hasPK, err := ExtractPartitionKey(r)
 	if err != nil {
 		return err
 	}
-	prefix := ""
-	if hasPK {
-		prefix = nosqlstore.EncodeDocKeyComponent(pkKey) + "#~#"
+
+	params := make(map[string]any, len(req.Parameters))
+	for _, p := range req.Parameters {
+		params[p.Name] = p.Value
 	}
+	maxItems := ParseMaxItemCount(r.Header.Get("x-ms-max-item-count"))
+	cont := strings.TrimSpace(r.Header.Get("x-ms-continuation"))
+
+	plan := planCosmosPushdown(parsedQ, schema, params, pkKey, hasPK, h.schemaMode, maxItems, cont, h.effectiveMaxScanDocs())
+
+	var (
+		qStats   nosqlstore.QueryStats
+		sawStats bool
+	)
+	qCtx := nosqlstore.WithQueryObserver(ctx, func(st nosqlstore.QueryStats) {
+		qStats = st
+		sawStats = true
+	})
 
 	start := time.Now()
-	rawDocs, _, err := h.store.ScanRange(ctx, nosqlstore.KeyRange{
-		Collection: schema.ID,
-		PrefixID:   prefix,
-	})
+	rawDocs, _, err := nosqlstore.QueryFallback(qCtx, h.store, plan.query)
 	h.observeBackend(ctx, "QueryItems", start)
+	h.recordNoSQLQueryMetrics(plan, qStats, sawStats, len(rawDocs), err)
 	if err != nil {
+		if errors.Is(err, nosqlstore.ErrScanLimitExceeded) {
+			return h.checkScanLimitExceeded(ctx, "QueryItems", err)
+		}
 		return err
+	}
+
+	if len(plan.query.Filters) > 0 {
+		overPrefix := schema.ID + "__" + plan.query.KeyRange.PrefixID
+		overDocs, _, oerr := h.store.ScanRange(ctx, nosqlstore.KeyRange{
+			Collection: OverflowCollection,
+			PrefixID:   overPrefix,
+		})
+		if oerr != nil && !errors.Is(oerr, nosqlstore.ErrNotFound) {
+			return oerr
+		}
+		if len(overDocs) > 0 {
+			seen := make(map[string]struct{}, len(rawDocs))
+			for _, d := range rawDocs {
+				seen[d.ID] = struct{}{}
+			}
+			chunkPrefix := schema.ID + "__"
+			missingSet := make(map[string]struct{})
+			var missingIDs []string
+			for _, od := range overDocs {
+				if !strings.HasSuffix(od.ID, "__0000") || !strings.HasPrefix(od.ID, chunkPrefix) {
+					continue
+				}
+				primaryID := strings.TrimSuffix(strings.TrimPrefix(od.ID, chunkPrefix), "__0000")
+				if primaryID == "" {
+					continue
+				}
+				if _, already := seen[primaryID]; already {
+					continue
+				}
+				if _, added := missingSet[primaryID]; added {
+					continue
+				}
+				missingSet[primaryID] = struct{}{}
+				missingIDs = append(missingIDs, primaryID)
+			}
+			if len(missingIDs) > 0 {
+				fetched, berr := h.store.BatchGet(ctx, schema.ID, missingIDs)
+				if berr != nil {
+					return berr
+				}
+				for _, id := range missingIDs {
+					if d, ok := fetched[id]; ok && d != nil {
+						rawDocs = append(rawDocs, d)
+					}
+				}
+			}
+		}
 	}
 
 	docs := make([]map[string]any, 0, len(rawDocs))
@@ -1331,9 +1498,6 @@ func (h *Handler) handleSQLQuery(ctx context.Context, w http.ResponseWriter, r *
 		}
 		docs = append(docs, decoded)
 	}
-
-	maxItems := ParseMaxItemCount(r.Header.Get("x-ms-max-item-count"))
-	cont := strings.TrimSpace(r.Header.Get("x-ms-continuation"))
 
 	results, nextCont, qerr := ExecuteCosmosSQL(req, docs, maxItems, cont)
 	if qerr != nil {
@@ -1478,4 +1642,46 @@ func peekJSONStringField(r *http.Request, field string) string {
 		}
 	}
 	return ""
+}
+
+func decodeJSONMapPreserveInts(body []byte) (map[string]any, error) {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var payload map[string]any
+	if err := dec.Decode(&payload); err != nil {
+		return nil, err
+	}
+	if payload == nil {
+		return nil, errors.New("expected JSON object")
+	}
+	norm, _ := normalizeJSONNumbers(payload).(map[string]any)
+	return norm, nil
+}
+
+func normalizeJSONNumbers(v any) any {
+	switch tv := v.(type) {
+	case json.Number:
+		s := tv.String()
+		if !strings.ContainsAny(s, ".eE") {
+			if iv, err := strconv.ParseInt(s, 10, 64); err == nil {
+				return iv
+			}
+		}
+		if fv, err := tv.Float64(); err == nil {
+			return fv
+		}
+		return s
+	case map[string]any:
+		for k, val := range tv {
+			tv[k] = normalizeJSONNumbers(val)
+		}
+		return tv
+	case []any:
+		for i, val := range tv {
+			tv[i] = normalizeJSONNumbers(val)
+		}
+		return tv
+	default:
+		return v
+	}
 }

@@ -15,6 +15,9 @@ import {
   cosmosDocId,
   cosmosItemToDocumentFields,
   currentRequestReason,
+  documentFieldsToCosmosItem,
+  parseJsonPreservingUnsafeBigInt,
+  stringifyJsonWithBigInt,
   tableDocId,
 } from "../src/index.js";
 
@@ -194,12 +197,20 @@ describe("azure-cosmos-nosql Stage 2 TypeScript SDK", () => {
       container.items.query({ query: "SELECT * FROM c WHERE BAD_FN(c.id) = 1" }, "TENANT#1").fetchAll(),
     ).rejects.toThrow(CosmosBadRequestError);
 
-    for (const badSql of [
+    for (const goodSciSql of [
       "SELECT TOP 1e2 * FROM c",
-      "SELECT TOP 1e-2 * FROM c",
-      "SELECT TOP 99999999999 * FROM c",
       "SELECT * FROM c OFFSET 1e2 LIMIT 1",
       "SELECT * FROM c OFFSET 0 LIMIT 1e2",
+    ]) {
+      await container.items.query({ query: goodSciSql }, "TENANT#1").fetchAll();
+    }
+
+    for (const badSql of [
+      "SELECT TOP 1e-2 * FROM c",
+      "SELECT TOP 1.5 * FROM c",
+      "SELECT TOP 99999999999 * FROM c",
+      "SELECT * FROM c OFFSET 1e-2 LIMIT 1",
+      "SELECT * FROM c OFFSET 0 LIMIT 1.5",
       "SELECT * FROM c OFFSET 99999999999 LIMIT 1",
       "SELECT * FROM c OFFSET 0 LIMIT 99999999999",
       "SELECT * FROM c WHERE c.count = 1e500",
@@ -319,5 +330,40 @@ describe("azure-cosmos-nosql Stage 2 TypeScript SDK", () => {
         ["create", { partitionKey: "pkb", rowKey: "r1" }],
       ]),
     ).rejects.toThrow(TableBridgeError);
+  });
+
+  it("preserves unsafe int64 bigint (> 2^53-1) while keeping safe integers as number", async () => {
+    const defaultClient = new GcpCosmosClient({ projectId: "bigint-proj" });
+    expect((defaultClient.native as unknown as { _settings?: { useBigInt?: boolean } })._settings?.useBigInt).toBe(true);
+    await defaultClient.native.terminate();
+
+    const parsed = parseJsonPreservingUnsafeBigInt(
+      '{"id":"bi-1","safe":42,"unsafe":9007199254740993,"huge":99999999999999999999999999999999999999}',
+    ) as Record<string, unknown>;
+    expect(typeof parsed["safe"]).toBe("number");
+    expect(parsed["safe"]).toBe(42);
+    expect(typeof parsed["unsafe"]).toBe("bigint");
+    expect(parsed["unsafe"]).toBe(9007199254740993n);
+    expect(typeof parsed["huge"]).toBe("number");
+
+    const serialized = stringifyJsonWithBigInt({ id: "bi-1", safe: 42, unsafe: 9007199254740993n });
+    expect(serialized).toContain('"unsafe":9007199254740993');
+
+    const decodedFromFirestore = documentFieldsToCosmosItem(
+      { id: "bi-1", safe: 42n, unsafe: 9007199254740993n },
+      { databaseId: "db", containerId: "c", docId: "d", updateTimeNs: 1000n },
+    );
+    expect(typeof decodedFromFirestore["safe"]).toBe("number");
+    expect(decodedFromFirestore["safe"]).toBe(42);
+    expect(typeof decodedFromFirestore["unsafe"]).toBe("bigint");
+    expect(decodedFromFirestore["unsafe"]).toBe(9007199254740993n);
+
+    const { fake } = createFakeFirestore();
+    const client = new GcpCosmosClient({ firestore: fake });
+    const c = client.database("db").container("c");
+    await c.items.create({ id: "bi-1", pk: "P1", num: 9007199254740993n, safe: 42 }, "P1");
+    await c.items.create({ id: "bi-2", pk: "P1", num: 9007199254740992, safe: 42 }, "P1");
+    const exact = await c.items.query({ query: "SELECT VALUE c.id FROM c WHERE c.num = 9007199254740993" }, "P1").fetchAll();
+    expect(exact.resources).toEqual(["bi-1"]);
   });
 });

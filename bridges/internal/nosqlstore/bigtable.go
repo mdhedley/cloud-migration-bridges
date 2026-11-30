@@ -4,7 +4,6 @@ package nosqlstore
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -217,7 +216,7 @@ func (b *BigtableStore) BatchGet(ctx context.Context, collection string, ids []s
 
 func (b *BigtableStore) Put(ctx context.Context, doc *Document, precond Precondition) (*Document, error) {
 	now := time.Now().UTC()
-	rawJSON, err := json.Marshal(doc.Fields)
+	rawJSON, err := encodeStoreFieldsJSON(doc.Fields)
 	if err != nil {
 		return nil, err
 	}
@@ -303,21 +302,131 @@ func (b *BigtableStore) Delete(ctx context.Context, collection, id string, preco
 	return prev, nil
 }
 
-func (b *BigtableStore) ScanRange(ctx context.Context, q KeyRange) ([]*Document, bool, error) {
+func btPrefixSuccessor(prefix string) string {
+	b := []byte(prefix)
+	for i := len(b) - 1; i >= 0; i-- {
+		if b[i] < 0xff {
+			b[i]++
+			return string(b[:i+1])
+		}
+	}
+	return ""
+}
+
+func bigtableRowRange(q KeyRange) (bigtable.RowRange, bool) {
 	prefix := q.Collection + "\x00" + q.PrefixID
-	rng := bigtable.PrefixRange(prefix)
+	startKey := prefix
+	startInc := true
+
+	raiseStart := func(key string, inc bool) {
+		if key > startKey || (key == startKey && startInc && !inc) {
+			startKey = key
+			startInc = inc
+		}
+	}
+	if q.StartAt != "" {
+		raiseStart(btRowKey(q.Collection, q.StartAt), true)
+	}
+	if q.AfterID != "" {
+		raiseStart(btRowKey(q.Collection, q.AfterID), false)
+	}
 	if q.StartAfter != "" && !q.Descending {
-		rng = bigtable.NewRange(btRowKey(q.Collection, q.StartAfter)+"\x00", prefix+"\xff")
+		raiseStart(btRowKey(q.Collection, q.StartAfter), false)
 	}
 
-	var out []*Document
+	endKey := btPrefixSuccessor(prefix)
+	endInc := false
+
+	lowerEnd := func(key string, inc bool) {
+		if endKey == "" || key < endKey || (key == endKey && endInc && !inc) {
+			endKey = key
+			endInc = inc
+		}
+	}
+	if q.EndAt != "" {
+		lowerEnd(btRowKey(q.Collection, q.EndAt), true)
+	}
+	if q.EndBefore != "" {
+		lowerEnd(btRowKey(q.Collection, q.EndBefore), false)
+	}
+	if q.StartAfter != "" && q.Descending {
+		lowerEnd(btRowKey(q.Collection, q.StartAfter), false)
+	}
+
+	if endKey != "" {
+		if startKey > endKey || (startKey == endKey && (!startInc || !endInc)) {
+			return bigtable.RowRange{}, false
+		}
+	}
+
+	switch {
+	case endKey == "" && startInc:
+		return bigtable.InfiniteRange(startKey), true
+	case endKey == "" && !startInc:
+		return bigtable.NewOpenRange(startKey, ""), true
+	case startInc && endInc:
+		return bigtable.NewClosedRange(startKey, endKey), true
+	case startInc && !endInc:
+		return bigtable.NewClosedOpenRange(startKey, endKey), true
+	case !startInc && endInc:
+		return bigtable.NewOpenClosedRange(startKey, endKey), true
+	default:
+		return bigtable.NewOpenRange(startKey, endKey), true
+	}
+}
+
+func (b *BigtableStore) ScanRange(ctx context.Context, q KeyRange) ([]*Document, bool, error) {
 	now := time.Now().UTC()
+	if !q.Descending && q.Limit > 0 {
+		cur := q
+		var out []*Document
+		var lastID string
+		for len(out) < q.Limit+1 {
+			rng, ok := bigtableRowRange(cur)
+			if !ok {
+				break
+			}
+			need := q.Limit + 1 - len(out)
+			rowsRead := 0
+			batchLastID := ""
+			err := b.table.ReadRows(ctx, rng, func(row bigtable.Row) bool {
+				rowsRead++
+				id := strings.TrimPrefix(row.Key(), q.Collection+"\x00")
+				batchLastID = id
+				if !matchesKeyRange(id, cur) {
+					return true
+				}
+				doc, derr := btRowToDoc(q.Collection, id, row)
+				if derr == nil && (doc.ExpireAt == nil || now.Before(*doc.ExpireAt)) {
+					out = append(out, doc)
+				}
+				return len(out) < q.Limit+1
+			}, bigtable.LimitRows(int64(need)))
+			if err != nil {
+				return nil, false, err
+			}
+			if rowsRead < need || len(out) >= q.Limit+1 || batchLastID == "" || batchLastID == lastID {
+				break
+			}
+			lastID = batchLastID
+			cur.StartAfter = lastID
+		}
+		hasMore := false
+		if len(out) > q.Limit {
+			hasMore = true
+			out = out[:q.Limit]
+		}
+		return out, hasMore, nil
+	}
+
+	rng, ok := bigtableRowRange(q)
+	if !ok {
+		return nil, false, nil
+	}
+	var out []*Document
 	err := b.table.ReadRows(ctx, rng, func(row bigtable.Row) bool {
 		id := strings.TrimPrefix(row.Key(), q.Collection+"\x00")
-		if q.EndAt != "" && id > q.EndAt {
-			return false
-		}
-		if q.Descending && q.StartAfter != "" && id >= q.StartAfter {
+		if !matchesKeyRange(id, q) {
 			return true
 		}
 		doc, derr := btRowToDoc(q.Collection, id, row)
@@ -341,6 +450,140 @@ func (b *BigtableStore) ScanRange(ctx context.Context, q KeyRange) ([]*Document,
 	}
 	return out, hasMore, nil
 }
+
+func (b *BigtableStore) Query(ctx context.Context, q StructuredQuery) ([]*Document, bool, error) {
+	q = normalizeStructuredQuery(q)
+
+	if len(q.Filters) == 0 && len(q.OrderBy) == 0 {
+		effLimit := q.Limit
+		if effLimit == 0 {
+			effLimit = q.KeyRange.Limit
+		}
+		unbounded := isUnboundedKeyRange(q.KeyRange)
+		if unbounded && effLimit == 0 && q.MaxScanDocs > 0 {
+			kr := q.KeyRange
+			kr.Limit = q.MaxScanDocs
+			docs, hasMore, err := b.ScanRange(ctx, kr)
+			if err != nil {
+				return nil, false, err
+			}
+			if hasMore {
+				notifyQueryObserver(ctx, QueryStats{
+					Mode:           "residual_scan",
+					ScannedDocs:    q.MaxScanDocs + 1,
+					FallbackReason: "scan_limit_exceeded",
+				})
+				return nil, false, ErrScanLimitExceeded
+			}
+			notifyQueryObserver(ctx, QueryStats{Mode: "residual_scan", ScannedDocs: len(docs)})
+			return docs, false, nil
+		}
+
+		kr := q.KeyRange
+		if unbounded && q.MaxScanDocs > 0 && effLimit > q.MaxScanDocs {
+			kr.Limit = q.MaxScanDocs
+		} else {
+			kr.Limit = effLimit
+		}
+		docs, hasMore, err := b.ScanRange(ctx, kr)
+		if err != nil {
+			return nil, false, err
+		}
+		scanned := len(docs)
+		if hasMore {
+			scanned++
+		}
+		if unbounded && q.MaxScanDocs > 0 && (effLimit == 0 || effLimit > q.MaxScanDocs) && scanned > q.MaxScanDocs {
+			notifyQueryObserver(ctx, QueryStats{
+				Mode:           "residual_scan",
+				ScannedDocs:    scanned,
+				FallbackReason: "scan_limit_exceeded",
+			})
+			return nil, false, ErrScanLimitExceeded
+		}
+		mode := "pushdown"
+		if unbounded && effLimit == 0 {
+			mode = "residual_scan"
+		}
+		notifyQueryObserver(ctx, QueryStats{Mode: mode, ScannedDocs: scanned})
+		return docs, hasMore, nil
+	}
+
+	rng, ok := bigtableRowRange(q.KeyRange)
+	if !ok {
+		notifyQueryObserver(ctx, QueryStats{
+			Mode:           "residual_scan",
+			ScannedDocs:    0,
+			FallbackReason: "no_secondary_index",
+		})
+		return nil, false, nil
+	}
+
+	var opts []bigtable.ReadOption
+	if q.MaxScanDocs > 0 {
+		opts = append(opts, bigtable.LimitRows(int64(q.MaxScanDocs+1)))
+	}
+
+	now := time.Now().UTC()
+	var candidates []*Document
+	scanned := 0
+	err := b.table.ReadRows(ctx, rng, func(row bigtable.Row) bool {
+		scanned++
+		if q.MaxScanDocs > 0 && scanned > q.MaxScanDocs {
+			return false
+		}
+		id := strings.TrimPrefix(row.Key(), q.Collection+"\x00")
+		if !matchesKeyRange(id, q.KeyRange) {
+			return true
+		}
+		doc, derr := btRowToDoc(q.Collection, id, row)
+		if derr == nil && (doc.ExpireAt == nil || now.Before(*doc.ExpireAt)) {
+			candidates = append(candidates, doc)
+		}
+		return true
+	}, opts...)
+	if err != nil {
+		return nil, false, err
+	}
+	if q.MaxScanDocs > 0 && scanned > q.MaxScanDocs {
+		notifyQueryObserver(ctx, QueryStats{
+			Mode:           "residual_scan",
+			ScannedDocs:    scanned,
+			FallbackReason: "scan_limit_exceeded",
+		})
+		return nil, false, ErrScanLimitExceeded
+	}
+
+	if q.KeyRange.Descending {
+		for i, j := 0, len(candidates)-1; i < j; i, j = i+1, j-1 {
+			candidates[i], candidates[j] = candidates[j], candidates[i]
+		}
+	}
+	if q.KeyRange.Limit > 0 && len(candidates) > q.KeyRange.Limit {
+		candidates = candidates[:q.KeyRange.Limit]
+	}
+
+	matched := make([]*Document, 0, len(candidates))
+	for _, doc := range candidates {
+		if evalFieldFilters(doc, q.Filters) {
+			matched = append(matched, doc)
+		}
+	}
+	sortDocs(matched, q.OrderBy)
+	hasMore := false
+	if q.Limit > 0 && len(matched) > q.Limit {
+		hasMore = true
+		matched = matched[:q.Limit]
+	}
+	notifyQueryObserver(ctx, QueryStats{
+		Mode:           "residual_scan",
+		ScannedDocs:    scanned,
+		FallbackReason: "no_secondary_index",
+	})
+	return matched, hasMore, nil
+}
+
+var _ QueryStore = (*BigtableStore)(nil)
 
 func (b *BigtableStore) RunTx(ctx context.Context, fn func(ctx context.Context, tx Tx) error) error {
 	// Bigtable supports single-row atomic checks only; track ops and reject multi-row tx.
@@ -465,9 +708,11 @@ func btRowToDoc(collection, id string, row bigtable.Row) (*Document, error) {
 		col := strings.TrimPrefix(it.Column, bigtableDefaultFamily+":")
 		switch col {
 		case bigtableDocCol:
-			if err := json.Unmarshal(it.Value, &fields); err != nil {
+			decoded, err := decodeStoreFieldsJSON(it.Value)
+			if err != nil {
 				return nil, err
 			}
+			fields = decoded
 		case bigtableUpdCol:
 			if ns, err := strconv.ParseInt(string(it.Value), 10, 64); err == nil {
 				upd = time.Unix(0, ns).UTC()

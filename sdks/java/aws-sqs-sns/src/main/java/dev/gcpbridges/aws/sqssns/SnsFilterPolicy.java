@@ -3,6 +3,7 @@ package dev.gcpbridges.aws.sqssns;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.net.InetAddress;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -12,11 +13,12 @@ import java.util.Set;
 
 /** AWS SNS FilterPolicy evaluator and Cloud Pub/Sub subscription filter compiler. */
 public final class SnsFilterPolicy {
+    private static final int MAX_PUBSUB_FILTER_BYTES = 256;
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
     private static final TypeReference<List<Object>> LIST_TYPE = new TypeReference<>() {};
     private static final Set<String> OP_KEYS = Set.of(
-            "exists", "prefix", "suffix", "anything-but", "numeric", "cidr", "equals-ignore-case");
+            "exists", "prefix", "suffix", "anything-but", "numeric", "cidr", "equals-ignore-case", "wildcard");
 
     private SnsFilterPolicy() {}
 
@@ -59,44 +61,138 @@ public final class SnsFilterPolicy {
     }
 
     public static String compilePubSubFilter(String policyJson) {
-        if (policyJson == null || policyJson.isBlank()) {
+        return compilePubSubFilter(policyJson, "MessageAttributes");
+    }
+
+    public static String compilePubSubFilter(String policyJson, String scope) {
+        if (policyJson == null || policyJson.isBlank() || "MessageBody".equals(scope)) {
             return "";
         }
         try {
-            return compilePubSubFilter(MAPPER.readValue(policyJson, MAP_TYPE));
+            return compilePubSubFilter(MAPPER.readValue(policyJson, MAP_TYPE), scope);
         } catch (Exception e) {
             return "";
         }
     }
 
     public static String compilePubSubFilter(Map<String, Object> policy) {
-        if (policy == null || policy.isEmpty()) {
+        return compilePubSubFilter(policy, "MessageAttributes");
+    }
+
+    public static String compilePubSubFilter(Map<String, Object> policy, String scope) {
+        if (policy == null || policy.isEmpty() || "MessageBody".equals(scope)) {
             return "";
         }
         List<String> keys = new ArrayList<>(policy.keySet());
         Collections.sort(keys);
-        List<String> parts = new ArrayList<>();
+        List<String> clauses = new ArrayList<>();
         for (String key : keys) {
-            Object rule = policy.get(key);
-            if ("$or".equals(key) || !(rule instanceof List<?> list)) {
+            if ("$or".equals(key) || SqsMd5.isInternalSqsAttribute(key)) {
                 return "";
             }
-            List<String> orClauses = new ArrayList<>();
+            Object rule = policy.get(key);
+            if (!(rule instanceof List<?> list) || list.isEmpty()) {
+                return "";
+            }
+            String[] refs = formatPubSubAttrRefs(key);
+            if (refs == null) {
+                return "";
+            }
+            String attrRef = refs[0];
+            String hasAttrRef = refs[1];
+            List<String> subClauses = new ArrayList<>();
+            boolean needsStringArrayFallback = false;
             for (Object clause : list) {
                 if (clause instanceof String s) {
-                    orClauses.add("attributes." + key + " = \"" + s.replace("\"", "\\\"") + "\"");
-                } else if (clause instanceof Map<?, ?> m && m.get("prefix") instanceof String p) {
-                    orClauses.add("hasPrefix(attributes." + key + ", \"" + p.replace("\"", "\\\"") + "\")");
+                    needsStringArrayFallback = true;
+                    subClauses.add(attrRef + " = " + quotePubSubStr(s));
+                } else if (clause instanceof Map<?, ?> m) {
+                    if (m.get("exists") instanceof Boolean ex) {
+                        subClauses.add(ex ? hasAttrRef : "NOT " + hasAttrRef);
+                    } else if (m.get("prefix") instanceof String p) {
+                        needsStringArrayFallback = true;
+                        subClauses.add("hasPrefix(" + attrRef + ", " + quotePubSubStr(p) + ")");
+                    } else if (m.get("anything-but") instanceof List<?> ab && !ab.isEmpty()) {
+                        needsStringArrayFallback = true;
+                        List<String> abParts = new ArrayList<>();
+                        abParts.add(hasAttrRef);
+                        for (Object item : ab) {
+                            if (!(item instanceof String s)) {
+                                return "";
+                            }
+                            abParts.add(attrRef + " != " + quotePubSubStr(s));
+                        }
+                        subClauses.add("(" + String.join(" AND ", abParts) + ")");
+                    } else {
+                        return "";
+                    }
                 } else {
                     return "";
                 }
             }
-            if (!orClauses.isEmpty()) {
-                String joined = String.join(" OR ", orClauses);
-                parts.add(orClauses.size() > 1 ? "(" + joined + ")" : joined);
+            if (needsStringArrayFallback) {
+                subClauses.add("attributes." + quotePubSubStr("_t." + key) + " = \"String.Array\"");
+            }
+            if (subClauses.size() == 1) {
+                clauses.add(subClauses.get(0));
+            } else {
+                clauses.add("(" + String.join(" OR ", subClauses) + ")");
             }
         }
-        return String.join(" AND ", parts);
+        String expr = String.join(" AND ", clauses);
+        if (expr.getBytes(StandardCharsets.UTF_8).length > MAX_PUBSUB_FILTER_BYTES) {
+            return "";
+        }
+        return expr;
+    }
+
+    private static String[] formatPubSubAttrRefs(String key) {
+        if (isSimplePubSubIdent(key)) {
+            return new String[] {"attributes." + key, "attributes:" + key};
+        }
+        if (!isQuotablePubSubKey(key)) {
+            return null;
+        }
+        String q = "\"" + key + "\"";
+        return new String[] {"attributes." + q, "attributes:" + q};
+    }
+
+    private static boolean isSimplePubSubIdent(String s) {
+        if (s == null || s.isEmpty()) {
+            return false;
+        }
+        char c0 = s.charAt(0);
+        if (!((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || c0 == '_')) {
+            return false;
+        }
+        for (int i = 1; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isQuotablePubSubKey(String s) {
+        if (s == null || s.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < 0x20 || c > 0x7e || c == '"' || c == '\\') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String quotePubSubStr(String s) {
+        try {
+            return MAPPER.writeValueAsString(s);
+        } catch (Exception e) {
+            return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+        }
     }
 
     @SuppressWarnings("unchecked")
@@ -221,24 +317,23 @@ public final class SnsFilterPolicy {
         if (op.containsKey("equals-ignore-case")) {
             return String.valueOf(actual).equalsIgnoreCase(String.valueOf(op.get("equals-ignore-case")));
         }
+        if (op.containsKey("wildcard")) {
+            return op.get("wildcard") instanceof String pat && wildcardMatch(pat, String.valueOf(actual));
+        }
         if (op.containsKey("anything-but")) {
             Object banned = op.get("anything-but");
             if (banned instanceof Map<?, ?> bm) {
-                if (bm.containsKey("prefix")) {
-                    return !String.valueOf(actual).startsWith(String.valueOf(bm.get("prefix")));
-                }
-                if (bm.containsKey("suffix")) {
-                    return !String.valueOf(actual).endsWith(String.valueOf(bm.get("suffix")));
-                }
+                return !matchSingleClause(bm, actual);
             }
-            List<?> items = banned instanceof List<?> l ? l : Collections.singletonList(banned);
-            String act = String.valueOf(actual);
-            for (Object item : items) {
-                if (act.equals(String.valueOf(item))) {
-                    return false;
+            if (banned instanceof List<?> l) {
+                for (Object item : l) {
+                    if (matchSingleClause(item, actual)) {
+                        return false;
+                    }
                 }
+                return true;
             }
-            return true;
+            return !String.valueOf(actual).equals(String.valueOf(banned));
         }
         if (op.containsKey("numeric") && op.get("numeric") instanceof List<?> spec) {
             Double num = tryDouble(actual);
@@ -298,6 +393,33 @@ public final class SnsFilterPolicy {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    private static boolean wildcardMatch(String pat, String s) {
+        int pi = 0;
+        int si = 0;
+        int starIdx = -1;
+        int matchIdx = 0;
+        while (si < s.length()) {
+            if (pi < pat.length() && pat.charAt(pi) == s.charAt(si)) {
+                pi++;
+                si++;
+            } else if (pi < pat.length() && pat.charAt(pi) == '*') {
+                starIdx = pi;
+                matchIdx = si;
+                pi++;
+            } else if (starIdx != -1) {
+                pi = starIdx + 1;
+                matchIdx++;
+                si = matchIdx;
+            } else {
+                return false;
+            }
+        }
+        while (pi < pat.length() && pat.charAt(pi) == '*') {
+            pi++;
+        }
+        return pi == pat.length();
     }
 
     public static String normalizeName(String name) {

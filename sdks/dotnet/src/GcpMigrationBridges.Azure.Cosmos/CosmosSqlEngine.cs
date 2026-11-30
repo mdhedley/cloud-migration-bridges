@@ -9,6 +9,14 @@ internal static class CosmosSqlEngine
 {
     private static readonly object Undef = new();
 
+    private static readonly HashSet<string> CosmosReservedKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "AND", "AS", "ASC", "BETWEEN", "BY", "DESC", "DISTINCT", "EXISTS",
+        "FALSE", "FROM", "GROUP", "IN", "JOIN", "LIKE", "LIMIT", "NOT", "NULL",
+        "OFFSET", "OR", "ORDER", "SELECT", "TOP", "TRUE", "UDF", "UNDEFINED",
+        "VALUE", "WHERE",
+    };
+
     private static readonly HashSet<string> SupportedFuncs = new(StringComparer.Ordinal)
     {
         "IS_DEFINED",
@@ -112,7 +120,6 @@ internal static class CosmosSqlEngine
                     }
                     if (ch == q)
                     {
-                        if (i + 1 < n && sql[i + 1] == q) { sb.Append(q); i += 2; continue; }
                         i++;
                         closed = true;
                         break;
@@ -369,6 +376,8 @@ internal static class CosmosSqlEngine
                     Next();
                     var ft = Next();
                     if (ft.Kind != TokKind.Id) throw new CosmosBadRequestException("Expected field name after '.'");
+                    if (CosmosReservedKeywords.Contains(ft.Lit))
+                        throw new CosmosBadRequestException($"Reserved keyword '{ft.Lit}' after '.' must be bracket-quoted");
                     expr = new MemberExpr(expr, ft.Lit);
                 }
                 else if (Peek().Kind == TokKind.LBracket)
@@ -639,12 +648,20 @@ internal static class CosmosSqlEngine
 
     private static int ParseNonNegativeInt(Token t, string clause)
     {
-        if (t.Kind != TokKind.Num || !IsAsciiDigits(t.Lit)
-            || !int.TryParse(t.Lit, NumberStyles.None, CultureInfo.InvariantCulture, out int val))
-        {
+        if (t.Kind != TokKind.Num)
             throw new CosmosBadRequestException($"Expected non-negative integer after {clause}");
+        if (IsAsciiDigits(t.Lit))
+        {
+            if (int.TryParse(t.Lit, NumberStyles.None, CultureInfo.InvariantCulture, out int val))
+                return val;
+            throw new CosmosBadRequestException($"Integer out of range after {clause}");
         }
-        return val;
+        if (double.TryParse(t.Lit, NumberStyles.Float, CultureInfo.InvariantCulture, out double dv)
+            && double.IsFinite(dv) && dv >= 0 && dv <= int.MaxValue && Math.Truncate(dv) == dv)
+        {
+            return (int)dv;
+        }
+        throw new CosmosBadRequestException($"Expected non-negative integer after {clause}");
     }
 
     private static bool IsAsciiDigits(string s)
@@ -806,12 +823,16 @@ internal static class CosmosSqlEngine
                 return false;
             }
             case "ARRAY_LENGTH":
-                return Arg(0) is System.Collections.ICollection col ? (long)col.Count : Undef;
+                return Arg(0) is System.Collections.ICollection col && col is not System.Collections.IDictionary ? (long)col.Count : Undef;
             case "LENGTH":
             {
                 var v = Arg(0);
-                if (v is string s) return (long)s.Length;
-                if (v is System.Collections.ICollection c) return (long)c.Count;
+                if (v is string s)
+                {
+                    long runeCount = 0;
+                    foreach (var _ in s.EnumerateRunes()) runeCount++;
+                    return runeCount;
+                }
                 return Undef;
             }
             case "STARTSWITH":
@@ -870,13 +891,30 @@ internal static class CosmosSqlEngine
         return true;
     }
 
+    private static bool IsSignedIntegral(object? v, out long l)
+    {
+        switch (v)
+        {
+            case sbyte sb: l = sb; return true;
+            case byte b: l = b; return true;
+            case short s: l = s; return true;
+            case ushort us: l = us; return true;
+            case int i: l = i; return true;
+            case uint ui: l = ui; return true;
+            case long lv: l = lv; return true;
+            default: l = 0; return false;
+        }
+    }
+
     private static bool SqlValuesEqual(object? a, object? b)
     {
         if (ReferenceEquals(a, Undef) || ReferenceEquals(b, Undef)) return false;
         if (a is null && b is null) return true;
         if (a is null || b is null) return false;
+        if (IsSignedIntegral(a, out long la) && IsSignedIntegral(b, out long lb))
+            return la == lb;
         if (IsNumeric(a, out double da) && IsNumeric(b, out double db))
-            return Math.Abs(da - db) < 1e-12;
+            return da.Equals(db);
         if (a is string sa && b is string sb) return string.Equals(sa, sb, StringComparison.Ordinal);
         if (a is bool ba && b is bool bb) return ba == bb;
         return JsonSerializer.Serialize(a) == JsonSerializer.Serialize(b);
@@ -885,6 +923,8 @@ internal static class CosmosSqlEngine
     private static int? CompareSqlValues(object? a, object? b)
     {
         if (ReferenceEquals(a, Undef) || ReferenceEquals(b, Undef) || a is null || b is null) return null;
+        if (IsSignedIntegral(a, out long la) && IsSignedIntegral(b, out long lb))
+            return la.CompareTo(lb);
         if (IsNumeric(a, out double da) && IsNumeric(b, out double db)) return da.CompareTo(db);
         if (a is string sa && b is string sb) return string.CompareOrdinal(sa, sb);
         return null;

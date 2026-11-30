@@ -1,0 +1,8043 @@
+{
+  "schemaVersion": "bridge.query.vector.v1",
+  "dsl": "sns-eventbridge-pattern",
+  "seedDataset": "conformance/queries/datasets/torture-seed.v1.json",
+  "oracle": {
+    "engine": "aws/event-ruler:2.2.0 (maven:3.9-eclipse-temurin-21)",
+    "imageDigest": "maven@sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320",
+    "recordedAt": "2026-11-30T02:27:03Z"
+  },
+  "vectors": [
+    {
+      "id": "syn-eb-0000",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "status": [
+            "open"
+          ]
+        },
+        "event": {
+          "status": "open"
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0001",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "status": [
+            "open"
+          ]
+        },
+        "event": {
+          "status": "closed"
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0002",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "str": [
+            {
+              "prefix": "alpha"
+            }
+          ]
+        },
+        "event": {
+          "str": "alpha-beta"
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0003",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "str": [
+            {
+              "prefix": "alpha"
+            }
+          ]
+        },
+        "event": {
+          "str": "beta-alpha"
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0004",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "str": [
+            {
+              "suffix": "-01"
+            }
+          ]
+        },
+        "event": {
+          "str": "prefix-match-01"
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0005",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "str": [
+            {
+              "equals-ignore-case": "ALPHA"
+            }
+          ]
+        },
+        "event": {
+          "str": "alpha"
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0006",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "str": [
+            {
+              "wildcard": "pre*-01"
+            }
+          ]
+        },
+        "event": {
+          "str": "prefix-match-01"
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0007",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "str": [
+            {
+              "wildcard": "*\\**"
+            }
+          ]
+        },
+        "event": {
+          "str": "a*b"
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0008",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "str": [
+            {
+              "anything-but": [
+                "closed",
+                "archived"
+              ]
+            }
+          ]
+        },
+        "event": {
+          "str": "open"
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0009",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "str": [
+            {
+              "anything-but": {
+                "prefix": "tmp-"
+              }
+            }
+          ]
+        },
+        "event": {
+          "str": "prod-1"
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0010",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "str": [
+            {
+              "anything-but": {
+                "equals-ignore-case": "ADMIN"
+              }
+            }
+          ]
+        },
+        "event": {
+          "str": "admin"
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0011",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                0,
+                "<",
+                100
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 42
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0012",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                0,
+                "<",
+                100
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 100
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0013",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                "=",
+                9007199254740993
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 9007199254740993
+        }
+      },
+      "expected": {
+        "status": 400,
+        "errorCode": "InvalidEventPatternException",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0014",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "ip": [
+            {
+              "cidr": "10.0.0.0/8"
+            }
+          ]
+        },
+        "event": {
+          "ip": "10.1.2.3"
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0015",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "ip": [
+            {
+              "cidr": "10.0.0.0/8"
+            }
+          ]
+        },
+        "event": {
+          "ip": "192.168.1.1"
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0016",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "ip": [
+            {
+              "cidr": "2001:db8::/32"
+            }
+          ]
+        },
+        "event": {
+          "ip": "2001:db8::1"
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0017",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "missing": [
+            {
+              "exists": false
+            }
+          ]
+        },
+        "event": {
+          "str": "present"
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0018",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "missing": [
+            {
+              "exists": true
+            }
+          ]
+        },
+        "event": {
+          "str": "present"
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0019",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "$or": [
+            {
+              "status": [
+                "open"
+              ]
+            },
+            {
+              "count": [
+                {
+                  "numeric": [
+                    ">",
+                    100
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "event": {
+          "status": "closed",
+          "count": 200
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0020",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "nested": {
+            "tier": [
+              "gold",
+              "silver"
+            ]
+          }
+        },
+        "event": {
+          "nested": {
+            "tier": "gold"
+          }
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0021",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "str": [
+            "🚀"
+          ]
+        },
+        "event": {
+          "str": "🚀"
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0022",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "str": [
+            "café"
+          ]
+        },
+        "event": {
+          "str": "café"
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0023",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                -100,
+                "<=",
+                0
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": -100
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0024",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                -100,
+                "<=",
+                0
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": -1
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0025",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                -100,
+                "<=",
+                0
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 0
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0026",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                -100,
+                "<=",
+                0
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 0.5
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0027",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                -100,
+                "<=",
+                0
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 10
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0028",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                -100,
+                "<=",
+                0
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 42
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0029",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                -100,
+                "<=",
+                0
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 50
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0030",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                -100,
+                "<=",
+                0
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 100
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0031",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                -100,
+                "<=",
+                0
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 200
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0032",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                0,
+                "<=",
+                100
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": -100
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0033",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                0,
+                "<=",
+                100
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": -1
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0034",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                0,
+                "<=",
+                100
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 0
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0035",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                0,
+                "<=",
+                100
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 0.5
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0036",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                0,
+                "<=",
+                100
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 10
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0037",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                0,
+                "<=",
+                100
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 42
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0038",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                0,
+                "<=",
+                100
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 50
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0039",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                0,
+                "<=",
+                100
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 100
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0040",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                0,
+                "<=",
+                100
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 200
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0041",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                10,
+                "<=",
+                50
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": -100
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0042",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                10,
+                "<=",
+                50
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": -1
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0043",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                10,
+                "<=",
+                50
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 0
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0044",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                10,
+                "<=",
+                50
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 0.5
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0045",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                10,
+                "<=",
+                50
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 10
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0046",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                10,
+                "<=",
+                50
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 42
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0047",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                10,
+                "<=",
+                50
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 50
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0048",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                10,
+                "<=",
+                50
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 100
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0049",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                10,
+                "<=",
+                50
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 200
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0050",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                -1,
+                "<=",
+                1
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": -100
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0051",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                -1,
+                "<=",
+                1
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": -1
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0052",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                -1,
+                "<=",
+                1
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 0
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0053",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                -1,
+                "<=",
+                1
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 0.5
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0054",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                -1,
+                "<=",
+                1
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 10
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0055",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                -1,
+                "<=",
+                1
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 42
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0056",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                -1,
+                "<=",
+                1
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 50
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0057",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                -1,
+                "<=",
+                1
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 100
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-eb-0058",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "pattern": {
+          "num": [
+            {
+              "numeric": [
+                ">=",
+                -1,
+                "<=",
+                1
+              ]
+            }
+          ]
+        },
+        "event": {
+          "num": 200
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0059",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "status": [
+            "open",
+            "active"
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "status": {
+            "DataType": "String",
+            "StringValue": "open"
+          }
+        },
+        "messageBody": {},
+        "variant": 0
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0060",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "tags": [
+            "vip"
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "tags": {
+            "DataType": "String.Array",
+            "StringValue": "[\"std\",\"vip\"]"
+          }
+        },
+        "messageBody": {},
+        "variant": 0
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0061",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "tags": [
+            {
+              "prefix": "vi"
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "tags": {
+            "DataType": "String.Array",
+            "StringValue": "[\"vip\",\"fast\"]"
+          }
+        },
+        "messageBody": {},
+        "variant": 0
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0062",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "count": [
+            {
+              "numeric": [
+                ">",
+                10,
+                "<=",
+                50
+              ]
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "count": {
+            "DataType": "Number",
+            "StringValue": "42"
+          }
+        },
+        "messageBody": {},
+        "variant": 0
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0063",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "anything-but": [
+                "bad"
+              ]
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": "good"
+          }
+        },
+        "messageBody": {},
+        "variant": 0
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0064",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "exists": true
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": ""
+          }
+        },
+        "messageBody": {},
+        "variant": 0
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0065",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "exists": false
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {},
+        "messageBody": {},
+        "variant": 0
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0066",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "wildcard": "a*c"
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": "abc"
+          }
+        },
+        "messageBody": {},
+        "variant": 0
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0067",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "nested": {
+            "tier": [
+              "gold"
+            ]
+          }
+        },
+        "scope": "MessageBody",
+        "messageAttributes": {},
+        "messageBody": {
+          "nested": {
+            "tier": "gold"
+          }
+        },
+        "variant": 0
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0068",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "$or": [
+            {
+              "a": [
+                "x"
+              ]
+            },
+            {
+              "b": [
+                "y"
+              ]
+            }
+          ]
+        },
+        "scope": "MessageBody",
+        "messageAttributes": {},
+        "messageBody": {
+          "b": "y"
+        },
+        "variant": 0
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0069",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "status": [
+            "open",
+            "active"
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "status": {
+            "DataType": "String",
+            "StringValue": "open"
+          }
+        },
+        "messageBody": {},
+        "variant": 1
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0070",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "tags": [
+            "vip"
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "tags": {
+            "DataType": "String.Array",
+            "StringValue": "[\"std\",\"vip\"]"
+          }
+        },
+        "messageBody": {},
+        "variant": 1
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0071",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "tags": [
+            {
+              "prefix": "vi"
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "tags": {
+            "DataType": "String.Array",
+            "StringValue": "[\"vip\",\"fast\"]"
+          }
+        },
+        "messageBody": {},
+        "variant": 1
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0072",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "count": [
+            {
+              "numeric": [
+                ">",
+                10,
+                "<=",
+                50
+              ]
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "count": {
+            "DataType": "Number",
+            "StringValue": "42"
+          }
+        },
+        "messageBody": {},
+        "variant": 1
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0073",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "anything-but": [
+                "bad"
+              ]
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": "good"
+          }
+        },
+        "messageBody": {},
+        "variant": 1
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0074",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "exists": true
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": ""
+          }
+        },
+        "messageBody": {},
+        "variant": 1
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0075",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "exists": false
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {},
+        "messageBody": {},
+        "variant": 1
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0076",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "wildcard": "a*c"
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": "abc"
+          }
+        },
+        "messageBody": {},
+        "variant": 1
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0077",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "nested": {
+            "tier": [
+              "gold"
+            ]
+          }
+        },
+        "scope": "MessageBody",
+        "messageAttributes": {},
+        "messageBody": {
+          "nested": {
+            "tier": "gold"
+          }
+        },
+        "variant": 1
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0078",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "$or": [
+            {
+              "a": [
+                "x"
+              ]
+            },
+            {
+              "b": [
+                "y"
+              ]
+            }
+          ]
+        },
+        "scope": "MessageBody",
+        "messageAttributes": {},
+        "messageBody": {
+          "b": "y"
+        },
+        "variant": 1
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0079",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "status": [
+            "open",
+            "active"
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "status": {
+            "DataType": "String",
+            "StringValue": "open"
+          }
+        },
+        "messageBody": {},
+        "variant": 2
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0080",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "tags": [
+            "vip"
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "tags": {
+            "DataType": "String.Array",
+            "StringValue": "[\"std\",\"vip\"]"
+          }
+        },
+        "messageBody": {},
+        "variant": 2
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0081",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "tags": [
+            {
+              "prefix": "vi"
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "tags": {
+            "DataType": "String.Array",
+            "StringValue": "[\"vip\",\"fast\"]"
+          }
+        },
+        "messageBody": {},
+        "variant": 2
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0082",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "count": [
+            {
+              "numeric": [
+                ">",
+                10,
+                "<=",
+                50
+              ]
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "count": {
+            "DataType": "Number",
+            "StringValue": "42"
+          }
+        },
+        "messageBody": {},
+        "variant": 2
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0083",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "anything-but": [
+                "bad"
+              ]
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": "good"
+          }
+        },
+        "messageBody": {},
+        "variant": 2
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0084",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "exists": true
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": ""
+          }
+        },
+        "messageBody": {},
+        "variant": 2
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0085",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "exists": false
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {},
+        "messageBody": {},
+        "variant": 2
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0086",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "wildcard": "a*c"
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": "abc"
+          }
+        },
+        "messageBody": {},
+        "variant": 2
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0087",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "nested": {
+            "tier": [
+              "gold"
+            ]
+          }
+        },
+        "scope": "MessageBody",
+        "messageAttributes": {},
+        "messageBody": {
+          "nested": {
+            "tier": "gold"
+          }
+        },
+        "variant": 2
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0088",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "$or": [
+            {
+              "a": [
+                "x"
+              ]
+            },
+            {
+              "b": [
+                "y"
+              ]
+            }
+          ]
+        },
+        "scope": "MessageBody",
+        "messageAttributes": {},
+        "messageBody": {
+          "b": "y"
+        },
+        "variant": 2
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0089",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "status": [
+            "open",
+            "active"
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "status": {
+            "DataType": "String",
+            "StringValue": "open"
+          }
+        },
+        "messageBody": {},
+        "variant": 3
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0090",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "tags": [
+            "vip"
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "tags": {
+            "DataType": "String.Array",
+            "StringValue": "[\"std\",\"vip\"]"
+          }
+        },
+        "messageBody": {},
+        "variant": 3
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0091",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "tags": [
+            {
+              "prefix": "vi"
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "tags": {
+            "DataType": "String.Array",
+            "StringValue": "[\"vip\",\"fast\"]"
+          }
+        },
+        "messageBody": {},
+        "variant": 3
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0092",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "count": [
+            {
+              "numeric": [
+                ">",
+                10,
+                "<=",
+                50
+              ]
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "count": {
+            "DataType": "Number",
+            "StringValue": "42"
+          }
+        },
+        "messageBody": {},
+        "variant": 3
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0093",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "anything-but": [
+                "bad"
+              ]
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": "good"
+          }
+        },
+        "messageBody": {},
+        "variant": 3
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0094",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "exists": true
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": ""
+          }
+        },
+        "messageBody": {},
+        "variant": 3
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0095",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "exists": false
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {},
+        "messageBody": {},
+        "variant": 3
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0096",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "wildcard": "a*c"
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": "abc"
+          }
+        },
+        "messageBody": {},
+        "variant": 3
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0097",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "nested": {
+            "tier": [
+              "gold"
+            ]
+          }
+        },
+        "scope": "MessageBody",
+        "messageAttributes": {},
+        "messageBody": {
+          "nested": {
+            "tier": "gold"
+          }
+        },
+        "variant": 3
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0098",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "$or": [
+            {
+              "a": [
+                "x"
+              ]
+            },
+            {
+              "b": [
+                "y"
+              ]
+            }
+          ]
+        },
+        "scope": "MessageBody",
+        "messageAttributes": {},
+        "messageBody": {
+          "b": "y"
+        },
+        "variant": 3
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0099",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "status": [
+            "open",
+            "active"
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "status": {
+            "DataType": "String",
+            "StringValue": "open"
+          }
+        },
+        "messageBody": {},
+        "variant": 4
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0100",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "tags": [
+            "vip"
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "tags": {
+            "DataType": "String.Array",
+            "StringValue": "[\"std\",\"vip\"]"
+          }
+        },
+        "messageBody": {},
+        "variant": 4
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0101",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "tags": [
+            {
+              "prefix": "vi"
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "tags": {
+            "DataType": "String.Array",
+            "StringValue": "[\"vip\",\"fast\"]"
+          }
+        },
+        "messageBody": {},
+        "variant": 4
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0102",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "count": [
+            {
+              "numeric": [
+                ">",
+                10,
+                "<=",
+                50
+              ]
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "count": {
+            "DataType": "Number",
+            "StringValue": "42"
+          }
+        },
+        "messageBody": {},
+        "variant": 4
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0103",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "anything-but": [
+                "bad"
+              ]
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": "good"
+          }
+        },
+        "messageBody": {},
+        "variant": 4
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0104",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "exists": true
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": ""
+          }
+        },
+        "messageBody": {},
+        "variant": 4
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0105",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "exists": false
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {},
+        "messageBody": {},
+        "variant": 4
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0106",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "wildcard": "a*c"
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": "abc"
+          }
+        },
+        "messageBody": {},
+        "variant": 4
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0107",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "nested": {
+            "tier": [
+              "gold"
+            ]
+          }
+        },
+        "scope": "MessageBody",
+        "messageAttributes": {},
+        "messageBody": {
+          "nested": {
+            "tier": "gold"
+          }
+        },
+        "variant": 4
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0108",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "$or": [
+            {
+              "a": [
+                "x"
+              ]
+            },
+            {
+              "b": [
+                "y"
+              ]
+            }
+          ]
+        },
+        "scope": "MessageBody",
+        "messageAttributes": {},
+        "messageBody": {
+          "b": "y"
+        },
+        "variant": 4
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0109",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "status": [
+            "open",
+            "active"
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "status": {
+            "DataType": "String",
+            "StringValue": "open"
+          }
+        },
+        "messageBody": {},
+        "variant": 5
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0110",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "tags": [
+            "vip"
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "tags": {
+            "DataType": "String.Array",
+            "StringValue": "[\"std\",\"vip\"]"
+          }
+        },
+        "messageBody": {},
+        "variant": 5
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0111",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "tags": [
+            {
+              "prefix": "vi"
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "tags": {
+            "DataType": "String.Array",
+            "StringValue": "[\"vip\",\"fast\"]"
+          }
+        },
+        "messageBody": {},
+        "variant": 5
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0112",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "count": [
+            {
+              "numeric": [
+                ">",
+                10,
+                "<=",
+                50
+              ]
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "count": {
+            "DataType": "Number",
+            "StringValue": "42"
+          }
+        },
+        "messageBody": {},
+        "variant": 5
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0113",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "anything-but": [
+                "bad"
+              ]
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": "good"
+          }
+        },
+        "messageBody": {},
+        "variant": 5
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0114",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "exists": true
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": ""
+          }
+        },
+        "messageBody": {},
+        "variant": 5
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0115",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "exists": false
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {},
+        "messageBody": {},
+        "variant": 5
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0116",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "wildcard": "a*c"
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": "abc"
+          }
+        },
+        "messageBody": {},
+        "variant": 5
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0117",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "nested": {
+            "tier": [
+              "gold"
+            ]
+          }
+        },
+        "scope": "MessageBody",
+        "messageAttributes": {},
+        "messageBody": {
+          "nested": {
+            "tier": "gold"
+          }
+        },
+        "variant": 5
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0118",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "$or": [
+            {
+              "a": [
+                "x"
+              ]
+            },
+            {
+              "b": [
+                "y"
+              ]
+            }
+          ]
+        },
+        "scope": "MessageBody",
+        "messageAttributes": {},
+        "messageBody": {
+          "b": "y"
+        },
+        "variant": 5
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0119",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "status": [
+            "open",
+            "active"
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "status": {
+            "DataType": "String",
+            "StringValue": "open"
+          }
+        },
+        "messageBody": {},
+        "variant": 6
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0120",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "tags": [
+            "vip"
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "tags": {
+            "DataType": "String.Array",
+            "StringValue": "[\"std\",\"vip\"]"
+          }
+        },
+        "messageBody": {},
+        "variant": 6
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0121",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "tags": [
+            {
+              "prefix": "vi"
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "tags": {
+            "DataType": "String.Array",
+            "StringValue": "[\"vip\",\"fast\"]"
+          }
+        },
+        "messageBody": {},
+        "variant": 6
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0122",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "count": [
+            {
+              "numeric": [
+                ">",
+                10,
+                "<=",
+                50
+              ]
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "count": {
+            "DataType": "Number",
+            "StringValue": "42"
+          }
+        },
+        "messageBody": {},
+        "variant": 6
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0123",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "anything-but": [
+                "bad"
+              ]
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": "good"
+          }
+        },
+        "messageBody": {},
+        "variant": 6
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0124",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "exists": true
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": ""
+          }
+        },
+        "messageBody": {},
+        "variant": 6
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0125",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "exists": false
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {},
+        "messageBody": {},
+        "variant": 6
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0126",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "wildcard": "a*c"
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": "abc"
+          }
+        },
+        "messageBody": {},
+        "variant": 6
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0127",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "nested": {
+            "tier": [
+              "gold"
+            ]
+          }
+        },
+        "scope": "MessageBody",
+        "messageAttributes": {},
+        "messageBody": {
+          "nested": {
+            "tier": "gold"
+          }
+        },
+        "variant": 6
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0128",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "$or": [
+            {
+              "a": [
+                "x"
+              ]
+            },
+            {
+              "b": [
+                "y"
+              ]
+            }
+          ]
+        },
+        "scope": "MessageBody",
+        "messageAttributes": {},
+        "messageBody": {
+          "b": "y"
+        },
+        "variant": 6
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0129",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "status": [
+            "open",
+            "active"
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "status": {
+            "DataType": "String",
+            "StringValue": "open"
+          }
+        },
+        "messageBody": {},
+        "variant": 7
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0130",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "tags": [
+            "vip"
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "tags": {
+            "DataType": "String.Array",
+            "StringValue": "[\"std\",\"vip\"]"
+          }
+        },
+        "messageBody": {},
+        "variant": 7
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0131",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "tags": [
+            {
+              "prefix": "vi"
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "tags": {
+            "DataType": "String.Array",
+            "StringValue": "[\"vip\",\"fast\"]"
+          }
+        },
+        "messageBody": {},
+        "variant": 7
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0132",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "count": [
+            {
+              "numeric": [
+                ">",
+                10,
+                "<=",
+                50
+              ]
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "count": {
+            "DataType": "Number",
+            "StringValue": "42"
+          }
+        },
+        "messageBody": {},
+        "variant": 7
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0133",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "anything-but": [
+                "bad"
+              ]
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": "good"
+          }
+        },
+        "messageBody": {},
+        "variant": 7
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0134",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "exists": true
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": ""
+          }
+        },
+        "messageBody": {},
+        "variant": 7
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0135",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "exists": false
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {},
+        "messageBody": {},
+        "variant": 7
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0136",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "wildcard": "a*c"
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": "abc"
+          }
+        },
+        "messageBody": {},
+        "variant": 7
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0137",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "nested": {
+            "tier": [
+              "gold"
+            ]
+          }
+        },
+        "scope": "MessageBody",
+        "messageAttributes": {},
+        "messageBody": {
+          "nested": {
+            "tier": "gold"
+          }
+        },
+        "variant": 7
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0138",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "$or": [
+            {
+              "a": [
+                "x"
+              ]
+            },
+            {
+              "b": [
+                "y"
+              ]
+            }
+          ]
+        },
+        "scope": "MessageBody",
+        "messageAttributes": {},
+        "messageBody": {
+          "b": "y"
+        },
+        "variant": 7
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0139",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "status": [
+            "open",
+            "active"
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "status": {
+            "DataType": "String",
+            "StringValue": "open"
+          }
+        },
+        "messageBody": {},
+        "variant": 8
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0140",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "tags": [
+            "vip"
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "tags": {
+            "DataType": "String.Array",
+            "StringValue": "[\"std\",\"vip\"]"
+          }
+        },
+        "messageBody": {},
+        "variant": 8
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0141",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "tags": [
+            {
+              "prefix": "vi"
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "tags": {
+            "DataType": "String.Array",
+            "StringValue": "[\"vip\",\"fast\"]"
+          }
+        },
+        "messageBody": {},
+        "variant": 8
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0142",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "count": [
+            {
+              "numeric": [
+                ">",
+                10,
+                "<=",
+                50
+              ]
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "count": {
+            "DataType": "Number",
+            "StringValue": "42"
+          }
+        },
+        "messageBody": {},
+        "variant": 8
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0143",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "anything-but": [
+                "bad"
+              ]
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": "good"
+          }
+        },
+        "messageBody": {},
+        "variant": 8
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0144",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "exists": true
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": ""
+          }
+        },
+        "messageBody": {},
+        "variant": 8
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0145",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "exists": false
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {},
+        "messageBody": {},
+        "variant": 8
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0146",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "wildcard": "a*c"
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": "abc"
+          }
+        },
+        "messageBody": {},
+        "variant": 8
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0147",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "nested": {
+            "tier": [
+              "gold"
+            ]
+          }
+        },
+        "scope": "MessageBody",
+        "messageAttributes": {},
+        "messageBody": {
+          "nested": {
+            "tier": "gold"
+          }
+        },
+        "variant": 8
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0148",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "$or": [
+            {
+              "a": [
+                "x"
+              ]
+            },
+            {
+              "b": [
+                "y"
+              ]
+            }
+          ]
+        },
+        "scope": "MessageBody",
+        "messageAttributes": {},
+        "messageBody": {
+          "b": "y"
+        },
+        "variant": 8
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0149",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "status": [
+            "open",
+            "active"
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "status": {
+            "DataType": "String",
+            "StringValue": "open"
+          }
+        },
+        "messageBody": {},
+        "variant": 9
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0150",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "tags": [
+            "vip"
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "tags": {
+            "DataType": "String.Array",
+            "StringValue": "[\"std\",\"vip\"]"
+          }
+        },
+        "messageBody": {},
+        "variant": 9
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0151",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "tags": [
+            {
+              "prefix": "vi"
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "tags": {
+            "DataType": "String.Array",
+            "StringValue": "[\"vip\",\"fast\"]"
+          }
+        },
+        "messageBody": {},
+        "variant": 9
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0152",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "count": [
+            {
+              "numeric": [
+                ">",
+                10,
+                "<=",
+                50
+              ]
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "count": {
+            "DataType": "Number",
+            "StringValue": "42"
+          }
+        },
+        "messageBody": {},
+        "variant": 9
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0153",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "anything-but": [
+                "bad"
+              ]
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": "good"
+          }
+        },
+        "messageBody": {},
+        "variant": 9
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0154",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "exists": true
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": ""
+          }
+        },
+        "messageBody": {},
+        "variant": 9
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0155",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "exists": false
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {},
+        "messageBody": {},
+        "variant": 9
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0156",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "str": [
+            {
+              "wildcard": "a*c"
+            }
+          ]
+        },
+        "scope": "MessageAttributes",
+        "messageAttributes": {
+          "str": {
+            "DataType": "String",
+            "StringValue": "abc"
+          }
+        },
+        "messageBody": {},
+        "variant": 9
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0157",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "nested": {
+            "tier": [
+              "gold"
+            ]
+          }
+        },
+        "scope": "MessageBody",
+        "messageAttributes": {},
+        "messageBody": {
+          "nested": {
+            "tier": "gold"
+          }
+        },
+        "variant": 9
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "syn-sns-0158",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "sns-filter",
+      "source": "synthetic-matrix",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "policy": {
+          "$or": [
+            {
+              "a": [
+                "x"
+              ]
+            },
+            {
+              "b": [
+                "y"
+              ]
+            }
+          ]
+        },
+        "scope": "MessageBody",
+        "messageAttributes": {},
+        "messageBody": {
+          "b": "y"
+        },
+        "variant": 9
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0000",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "flat: 2-field exists, both present",
+        "pattern": {
+          "d": {
+            "a": [
+              {
+                "exists": true
+              }
+            ],
+            "b": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "a": 1,
+            "b": 2
+          }
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0001",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "flat: 2-field exists, one missing",
+        "pattern": {
+          "d": {
+            "a": [
+              {
+                "exists": true
+              }
+            ],
+            "b": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "a": 1
+          }
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0002",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "flat: exact match",
+        "pattern": {
+          "d": {
+            "a": [
+              "hello"
+            ],
+            "b": [
+              "world"
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "a": "hello",
+            "b": "world"
+          }
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0003",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "flat: exact mismatch",
+        "pattern": {
+          "d": {
+            "a": [
+              "hello"
+            ],
+            "b": [
+              "world"
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "a": "hello",
+            "b": "nope"
+          }
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0004",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "flat: prefix",
+        "pattern": {
+          "d": {
+            "a": [
+              {
+                "prefix": "hel"
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "a": "hello"
+          }
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0005",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "flat: numeric range",
+        "pattern": {
+          "d": {
+            "x": [
+              {
+                "numeric": [
+                  ">",
+                  0,
+                  "<",
+                  100
+                ]
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "x": 50
+          }
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0006",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "flat: anything-but",
+        "pattern": {
+          "d": {
+            "s": [
+              {
+                "anything-but": "banned"
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "s": "active"
+          }
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0007",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "objarray: same element",
+        "pattern": {
+          "d": {
+            "a": [
+              {
+                "exists": true
+              }
+            ],
+            "b": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "a": 1,
+              "b": 2
+            }
+          ]
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0008",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "objarray: split",
+        "pattern": {
+          "d": {
+            "a": [
+              {
+                "exists": true
+              }
+            ],
+            "b": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "a": 1
+            },
+            {
+              "b": 2
+            }
+          ]
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0009",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "objarray: 3 elem, last valid",
+        "pattern": {
+          "d": {
+            "a": [
+              {
+                "exists": true
+              }
+            ],
+            "b": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "a": 1
+            },
+            {
+              "b": 2
+            },
+            {
+              "a": 3,
+              "b": 4
+            }
+          ]
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0010",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "objarray: 3-field, all in one",
+        "pattern": {
+          "d": {
+            "a": [
+              {
+                "exists": true
+              }
+            ],
+            "b": [
+              {
+                "exists": true
+              }
+            ],
+            "c": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "a": 1,
+              "b": 2,
+              "c": 3
+            }
+          ]
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0011",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "objarray: 3-field, split 3 ways",
+        "pattern": {
+          "d": {
+            "a": [
+              {
+                "exists": true
+              }
+            ],
+            "b": [
+              {
+                "exists": true
+              }
+            ],
+            "c": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "a": 1
+            },
+            {
+              "b": 2
+            },
+            {
+              "c": 3
+            }
+          ]
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0012",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "objarray: exact same elem",
+        "pattern": {
+          "d": {
+            "name": [
+              "alice"
+            ],
+            "status": [
+              "active"
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "name": "alice",
+              "status": "active"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0013",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "objarray: exact split",
+        "pattern": {
+          "d": {
+            "name": [
+              "alice"
+            ],
+            "status": [
+              "active"
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "name": "alice"
+            },
+            {
+              "status": "active"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0014",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "objarray: prefix same",
+        "pattern": {
+          "d": {
+            "name": [
+              {
+                "prefix": "al"
+              }
+            ],
+            "status": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "name": "alice",
+              "status": "ok"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0015",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "objarray: prefix split",
+        "pattern": {
+          "d": {
+            "name": [
+              {
+                "prefix": "al"
+              }
+            ],
+            "status": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "name": "alice"
+            },
+            {
+              "status": "ok"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0016",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "primarray: exists",
+        "pattern": {
+          "d": {
+            "tags": [
+              {
+                "exists": true
+              }
+            ],
+            "name": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "tags": [
+              "a",
+              "b"
+            ],
+            "name": "x"
+          }
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0017",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "primarray: exact match",
+        "pattern": {
+          "tags": [
+            "admin"
+          ]
+        },
+        "event": {
+          "tags": [
+            "user",
+            "admin"
+          ]
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0018",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "primarray: no match",
+        "pattern": {
+          "tags": [
+            "superadmin"
+          ]
+        },
+        "event": {
+          "tags": [
+            "user",
+            "admin"
+          ]
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0019",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "nested: inner same",
+        "pattern": {
+          "u": {
+            "t": {
+              "k": [
+                "color"
+              ],
+              "v": [
+                "blue"
+              ]
+            }
+          }
+        },
+        "event": {
+          "u": [
+            {
+              "t": [
+                {
+                  "k": "color",
+                  "v": "blue"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0020",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "nested: inner split",
+        "pattern": {
+          "u": {
+            "t": {
+              "k": [
+                "color"
+              ],
+              "v": [
+                "blue"
+              ]
+            }
+          }
+        },
+        "event": {
+          "u": [
+            {
+              "t": [
+                {
+                  "k": "color"
+                },
+                {
+                  "v": "blue"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0021",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "nested: outer split",
+        "pattern": {
+          "d": {
+            "name": [
+              {
+                "exists": true
+              }
+            ],
+            "info": {
+              "x": [
+                "1"
+              ]
+            }
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "name": "alice"
+            },
+            {
+              "info": {
+                "x": "1"
+              }
+            }
+          ]
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0022",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "nested: outer same",
+        "pattern": {
+          "d": {
+            "name": [
+              {
+                "exists": true
+              }
+            ],
+            "info": {
+              "x": [
+                "1"
+              ]
+            }
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "name": "alice",
+              "info": {
+                "x": "1"
+              }
+            }
+          ]
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0023",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "nested2: same leaf",
+        "pattern": {
+          "a": {
+            "b": {
+              "x": [
+                {
+                  "exists": true
+                }
+              ],
+              "y": [
+                {
+                  "exists": true
+                }
+              ]
+            }
+          }
+        },
+        "event": {
+          "a": [
+            {
+              "b": [
+                {
+                  "x": 1,
+                  "y": 2
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0024",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "nested2: split leaf",
+        "pattern": {
+          "a": {
+            "b": {
+              "x": [
+                {
+                  "exists": true
+                }
+              ],
+              "y": [
+                {
+                  "exists": true
+                }
+              ]
+            }
+          }
+        },
+        "event": {
+          "a": [
+            {
+              "b": [
+                {
+                  "x": 1
+                },
+                {
+                  "y": 2
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0025",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "mixed: array+scalar match",
+        "pattern": {
+          "users": {
+            "name": [
+              {
+                "exists": true
+              }
+            ]
+          },
+          "version": [
+            "1"
+          ]
+        },
+        "event": {
+          "users": [
+            {
+              "name": "alice"
+            }
+          ],
+          "version": "1"
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0026",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "mixed: array+scalar fail",
+        "pattern": {
+          "users": {
+            "name": [
+              {
+                "exists": true
+              }
+            ]
+          },
+          "version": [
+            "2"
+          ]
+        },
+        "event": {
+          "users": [
+            {
+              "name": "alice"
+            }
+          ],
+          "version": "1"
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0027",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "exists-false: absent",
+        "pattern": {
+          "d": {
+            "a": [
+              {
+                "exists": true
+              }
+            ],
+            "b": [
+              {
+                "exists": false
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "a": 1
+            }
+          ]
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0028",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "exists-false: present",
+        "pattern": {
+          "d": {
+            "a": [
+              {
+                "exists": true
+              }
+            ],
+            "b": [
+              {
+                "exists": false
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "a": 1,
+              "b": 2
+            }
+          ]
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0029",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "empty object",
+        "pattern": {
+          "d": {
+            "a": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {}
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0030",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "empty array",
+        "pattern": {
+          "d": {
+            "a": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": []
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0031",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "single-field rule",
+        "pattern": {
+          "d": {
+            "a": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "a": 1
+            },
+            {
+              "a": 2
+            }
+          ]
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0032",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "many elem one valid",
+        "pattern": {
+          "d": {
+            "a": [
+              "target"
+            ],
+            "b": [
+              "found"
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "a": "x"
+            },
+            {
+              "a": "y"
+            },
+            {
+              "a": "target",
+              "b": "found"
+            },
+            {
+              "a": "z"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0033",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "numeric+exists array",
+        "pattern": {
+          "i": {
+            "p": [
+              {
+                "numeric": [
+                  ">",
+                  0,
+                  "<",
+                  100
+                ]
+              }
+            ],
+            "n": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "i": [
+            {
+              "n": "w",
+              "p": 50
+            },
+            {
+              "n": "g",
+              "p": 200
+            }
+          ]
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0034",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "anything-but array",
+        "pattern": {
+          "u": {
+            "s": [
+              {
+                "anything-but": "banned"
+              }
+            ],
+            "n": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "u": [
+            {
+              "n": "alice",
+              "s": "banned"
+            },
+            {
+              "n": "bob",
+              "s": "active"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0035",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "primarray: large + scalar, exists",
+        "pattern": {
+          "d": {
+            "tags": [
+              {
+                "exists": true
+              }
+            ],
+            "type": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "tags": [
+              "a",
+              "b",
+              "c"
+            ],
+            "type": "GROUP"
+          }
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0036",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "primarray: large + scalar, prefix",
+        "pattern": {
+          "d": {
+            "tags": [
+              {
+                "prefix": "ad"
+              }
+            ],
+            "type": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "tags": [
+              "admin",
+              "user",
+              "dev"
+            ],
+            "type": "GROUP"
+          }
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0037",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "primarray: large + scalar, no match",
+        "pattern": {
+          "d": {
+            "tags": [
+              {
+                "prefix": "super"
+              }
+            ],
+            "type": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "tags": [
+              "admin",
+              "user",
+              "dev"
+            ],
+            "type": "GROUP"
+          }
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0038",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "primarray: nested under object",
+        "pattern": {
+          "detail": {
+            "data": {
+              "name": [
+                {
+                  "exists": true
+                }
+              ],
+              "type": [
+                {
+                  "exists": true
+                }
+              ]
+            }
+          }
+        },
+        "event": {
+          "detail": {
+            "data": {
+              "name": [
+                "alice",
+                "bob"
+              ],
+              "type": "GROUP"
+            }
+          }
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0039",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "primarray: two prim arrays + scalar",
+        "pattern": {
+          "tags": [
+            {
+              "exists": true
+            }
+          ],
+          "cats": [
+            {
+              "exists": true
+            }
+          ],
+          "v": [
+            "1"
+          ]
+        },
+        "event": {
+          "tags": [
+            "a",
+            "b"
+          ],
+          "cats": [
+            "x",
+            "y"
+          ],
+          "v": "1"
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0040",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "primarray: exact match among many",
+        "pattern": {
+          "d": {
+            "name": [
+              "target"
+            ],
+            "type": [
+              "GROUP"
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "name": [
+              "a",
+              "b",
+              "target",
+              "c"
+            ],
+            "type": "GROUP"
+          }
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0041",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "primarray: numeric in array",
+        "pattern": {
+          "d": {
+            "vals": [
+              {
+                "numeric": [
+                  ">",
+                  0,
+                  "<",
+                  10
+                ]
+              }
+            ],
+            "type": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "vals": [
+              100,
+              5,
+              200
+            ],
+            "type": "ok"
+          }
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0042",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "primarray: anything-but in array",
+        "pattern": {
+          "d": {
+            "tags": [
+              {
+                "anything-but": "banned"
+              }
+            ],
+            "type": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "tags": [
+              "banned",
+              "ok"
+            ],
+            "type": "x"
+          }
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0043",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "primarray: single value array",
+        "pattern": {
+          "d": {
+            "name": [
+              {
+                "exists": true
+              }
+            ],
+            "type": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "name": [
+              "only"
+            ],
+            "type": "x"
+          }
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0044",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "primarray: empty prim array",
+        "pattern": {
+          "d": {
+            "name": [
+              {
+                "exists": true
+              }
+            ],
+            "type": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "name": [],
+            "type": "x"
+          }
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0045",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "mixed: obj-array + prim-array",
+        "pattern": {
+          "users": {
+            "name": [
+              {
+                "exists": true
+              }
+            ]
+          },
+          "tags": [
+            "admin"
+          ]
+        },
+        "event": {
+          "users": [
+            {
+              "name": "alice"
+            }
+          ],
+          "tags": [
+            "admin",
+            "user"
+          ]
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0046",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "mixed: obj-array split + prim-array",
+        "pattern": {
+          "users": {
+            "name": [
+              {
+                "exists": true
+              }
+            ],
+            "email": [
+              {
+                "exists": true
+              }
+            ]
+          },
+          "tags": [
+            "admin"
+          ]
+        },
+        "event": {
+          "users": [
+            {
+              "name": "alice"
+            },
+            {
+              "email": "b@x"
+            }
+          ],
+          "tags": [
+            "admin"
+          ]
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0047",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "deep prim: nested 3 levels",
+        "pattern": {
+          "a": {
+            "b": {
+              "c": {
+                "vals": [
+                  {
+                    "exists": true
+                  }
+                ],
+                "type": [
+                  {
+                    "exists": true
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "event": {
+          "a": {
+            "b": {
+              "c": {
+                "vals": [
+                  "x",
+                  "y",
+                  "z"
+                ],
+                "type": "ok"
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0048",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "suffix match in array",
+        "pattern": {
+          "d": {
+            "name": [
+              {
+                "suffix": "ice"
+              }
+            ],
+            "type": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "name": "alice",
+              "type": "user"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0049",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "N emails, only last element has name — dedup loses the only valid match",
+        "pattern": {
+          "detail": {
+            "email": [
+              {
+                "exists": true
+              }
+            ],
+            "name": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "detail": [
+            {
+              "email": "a@x"
+            },
+            {
+              "email": "b@x"
+            },
+            {
+              "email": "c@x"
+            },
+            {
+              "email": "d@x"
+            },
+            {
+              "email": "e@x",
+              "name": "eve"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "imp-eb-0050",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "suffix match split",
+        "pattern": {
+          "d": {
+            "name": [
+              {
+                "suffix": "ice"
+              }
+            ],
+            "type": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "name": "alice"
+            },
+            {
+              "type": "user"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [],
+        "items": [],
+        "matched": false,
+        "result": {}
+      }
+    }
+  ]
+}

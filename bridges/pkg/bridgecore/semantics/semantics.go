@@ -44,6 +44,7 @@ const (
 	GuardSQSVisibilityExceedsMaxHeartbeat = "sqs.visibility_exceeds_max_heartbeat"
 	GuardS3NonUniformACLGrant             = "s3.non_uniform_acl_grant"
 	GuardAzBlobPageBlobUnsupported        = "azblob.pageblob_unaligned_or_unsupported"
+	GuardNoSQLResidualScanLimitExceeded   = "nosql.residual_scan_limit_exceeded"
 )
 
 // GuardDef describes a canonical semantic guard and its relaxability policy.
@@ -101,6 +102,12 @@ var canonicalGuards = map[string]GuardDef{
 		DefaultHTTPStatus: 400,
 		DefaultCode:       "InvalidBlobType",
 	},
+	GuardNoSQLResidualScanLimitExceeded: {
+		ID:                GuardNoSQLResidualScanLimitExceeded,
+		Relaxable:         false,
+		DefaultHTTPStatus: 400,
+		DefaultCode:       "ValidationException",
+	},
 }
 
 // LookupGuard returns the canonical GuardDef for id when registered.
@@ -119,6 +126,7 @@ func Catalog() []GuardDef {
 		GuardSQSVisibilityExceedsMaxHeartbeat,
 		GuardS3NonUniformACLGrant,
 		GuardAzBlobPageBlobUnsupported,
+		GuardNoSQLResidualScanLimitExceeded,
 	}
 	out := make([]GuardDef, 0, len(order))
 	for _, id := range order {

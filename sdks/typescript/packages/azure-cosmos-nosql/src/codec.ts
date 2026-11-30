@@ -147,6 +147,79 @@ export function computeExpireAt(
   return undefined;
 }
 
+const MAX_SAFE_BIGINT = 9007199254740991n;
+const MIN_SAFE_BIGINT = -9007199254740991n;
+const MAX_INT64_BIGINT = 9223372036854775807n;
+const MIN_INT64_BIGINT = -9223372036854775808n;
+
+export function parseJsonPreservingUnsafeBigInt(raw: string): unknown {
+  const parseWithCtx = JSON.parse as (
+    text: string,
+    reviver?: (this: unknown, key: string, value: unknown, context?: { source?: string }) => unknown,
+  ) => unknown;
+  return parseWithCtx(raw, (_key, val, ctx) => {
+    if (typeof val === "number" && ctx?.source && /^-?(0|[1-9][0-9]*)$/.test(ctx.source)) {
+      const bi = BigInt(ctx.source);
+      if (bi >= MIN_SAFE_BIGINT && bi <= MAX_SAFE_BIGINT) {
+        return val;
+      }
+      if (bi >= MIN_INT64_BIGINT && bi <= MAX_INT64_BIGINT) {
+        return bi;
+      }
+    }
+    return val;
+  });
+}
+
+export function stringifyJsonWithBigInt(val: unknown, sortKeys = false): string {
+  if (val === null) return "null";
+  if (typeof val === "bigint") return val.toString();
+  if (typeof val === "number") return Number.isFinite(val) ? String(val) : "null";
+  if (typeof val === "boolean" || typeof val === "string") return JSON.stringify(val);
+  if (Array.isArray(val)) {
+    return "[" + val.map((item) => (item === undefined ? "null" : stringifyJsonWithBigInt(item, sortKeys))).join(",") + "]";
+  }
+  if (typeof val === "object") {
+    if (val instanceof Date) return JSON.stringify(val.toISOString());
+    const obj = val as Record<string, unknown>;
+    const entries = Object.entries(obj).filter(([, v]) => v !== undefined);
+    if (sortKeys) {
+      entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    }
+    return (
+      "{" +
+      entries
+        .map(([k, v]) => `${JSON.stringify(k)}:${stringifyJsonWithBigInt(v, sortKeys)}`)
+        .join(",") +
+      "}"
+    );
+  }
+  return "null";
+}
+
+export function normalizeDecodedFirestoreValue(val: unknown): unknown {
+  if (typeof val === "bigint") {
+    if (val >= MIN_SAFE_BIGINT && val <= MAX_SAFE_BIGINT) {
+      return Number(val);
+    }
+    return val;
+  }
+  if (Array.isArray(val)) {
+    return val.map(normalizeDecodedFirestoreValue);
+  }
+  if (val !== null && typeof val === "object") {
+    const proto = Object.getPrototypeOf(val);
+    if (proto === Object.prototype || proto === null) {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+        out[k] = normalizeDecodedFirestoreValue(v);
+      }
+      return out;
+    }
+  }
+  return val;
+}
+
 export function encodeCosmosDocumentWithOverflow(
   doc: Record<string, unknown>,
   partitionKey: unknown,
@@ -160,7 +233,7 @@ export function encodeCosmosDocumentWithOverflow(
     throw new CosmosBadRequestError("Document must contain a non-empty string 'id'");
   }
   const cleaned = stripSystemFields(doc);
-  const raw = JSON.stringify(cleaned);
+  const raw = stringifyJsonWithBigInt(cleaned);
   const rawBuf = Buffer.from(raw, "utf8");
   const rawBytes = rawBuf.length;
   if ((opts.strictLimit ?? true) && rawBytes > MAX_COSMOS_ITEM_BYTES) {
@@ -254,16 +327,16 @@ export async function documentFieldsToCosmosItemAsync(
       }
       parts.push(Buffer.from(b64, "base64"));
     }
-    base = JSON.parse(Buffer.concat(parts).toString("utf8")) as Record<string, unknown>;
+    base = parseJsonPreservingUnsafeBigInt(Buffer.concat(parts).toString("utf8")) as Record<string, unknown>;
   } else {
     const rawStr = fields[STRICT_RAW_FIELD];
     if (typeof rawStr === "string") {
-      base = JSON.parse(rawStr) as Record<string, unknown>;
+      base = parseJsonPreservingUnsafeBigInt(rawStr) as Record<string, unknown>;
     } else {
       base = {};
       for (const [k, v] of Object.entries(fields)) {
         if (k !== EXPIRE_AT_FIELD) {
-          base[k] = structuredClone(v);
+          base[k] = normalizeDecodedFirestoreValue(structuredClone(v));
         }
       }
     }
@@ -285,12 +358,12 @@ export function documentFieldsToCosmosItem(
   let base: Record<string, unknown>;
   const rawStr = fields[STRICT_RAW_FIELD];
   if (typeof rawStr === "string") {
-    base = JSON.parse(rawStr) as Record<string, unknown>;
+    base = parseJsonPreservingUnsafeBigInt(rawStr) as Record<string, unknown>;
   } else {
     base = {};
     for (const [k, v] of Object.entries(fields)) {
       if (k !== EXPIRE_AT_FIELD) {
-        base[k] = structuredClone(v);
+        base[k] = normalizeDecodedFirestoreValue(structuredClone(v));
       }
     }
   }
@@ -479,6 +552,36 @@ type SqlAst =
   | { kind: "between"; expr: SqlAst; low: SqlAst; high: SqlAst; not: boolean }
   | { kind: "call"; name: string; args: SqlAst[] };
 
+const COSMOS_RESERVED_KEYWORDS = new Set([
+  "AND",
+  "AS",
+  "ASC",
+  "BETWEEN",
+  "BY",
+  "DESC",
+  "DISTINCT",
+  "EXISTS",
+  "FALSE",
+  "FROM",
+  "GROUP",
+  "IN",
+  "JOIN",
+  "LIKE",
+  "LIMIT",
+  "NOT",
+  "NULL",
+  "OFFSET",
+  "OR",
+  "ORDER",
+  "SELECT",
+  "TOP",
+  "TRUE",
+  "UDF",
+  "UNDEFINED",
+  "VALUE",
+  "WHERE",
+]);
+
 const SUPPORTED_SQL_FUNCS = new Set([
   "IS_DEFINED",
   "IS_NULL",
@@ -543,11 +646,6 @@ function tokenizeSql(sql: string): SqlToken[] {
           continue;
         }
         if (ch === q) {
-          if (i + 1 < n && sql[i + 1] === q) {
-            buf += q;
-            i += 2;
-            continue;
-          }
           i++;
           closed = true;
           break;
@@ -760,11 +858,26 @@ class SqlParser {
       expr = { kind: "lit", val: t.lit };
     } else if (t.kind === "NUM") {
       this.next();
-      const num = Number(t.lit);
-      if (!Number.isFinite(num)) {
-        throw new CosmosBadRequestError(`Numeric literal out of range: '${t.lit}'`);
+      if (!/[.eE]/.test(t.lit)) {
+        const bi = BigInt(t.lit);
+        if (bi >= MIN_SAFE_BIGINT && bi <= MAX_SAFE_BIGINT) {
+          expr = { kind: "lit", val: Number(t.lit) };
+        } else if (bi >= MIN_INT64_BIGINT && bi <= MAX_INT64_BIGINT) {
+          expr = { kind: "lit", val: bi };
+        } else {
+          const num = Number(t.lit);
+          if (!Number.isFinite(num)) {
+            throw new CosmosBadRequestError(`Numeric literal out of range: '${t.lit}'`);
+          }
+          expr = { kind: "lit", val: num };
+        }
+      } else {
+        const num = Number(t.lit);
+        if (!Number.isFinite(num)) {
+          throw new CosmosBadRequestError(`Numeric literal out of range: '${t.lit}'`);
+        }
+        expr = { kind: "lit", val: num };
       }
-      expr = { kind: "lit", val: num };
     } else if (t.kind === "PARAM") {
       this.next();
       expr = { kind: "param", name: t.lit };
@@ -804,6 +917,9 @@ class SqlParser {
         this.next();
         const ft = this.next();
         if (ft.kind !== "ID") throw new CosmosBadRequestError(`Expected field after '.', got '${ft.lit}'`);
+        if (COSMOS_RESERVED_KEYWORDS.has(ft.lit.toUpperCase())) {
+          throw new CosmosBadRequestError(`Reserved keyword '${ft.lit}' after '.' must be bracket-quoted`);
+        }
         expr = { kind: "member", obj: expr, field: ft.lit };
       } else if (this.peek().kind === "[") {
         this.next();
@@ -858,23 +974,54 @@ function isTruthy(v: unknown): boolean {
   if (v === UNDEF || v === null || v === undefined) return false;
   if (typeof v === "boolean") return v;
   if (typeof v === "number") return v !== 0;
+  if (typeof v === "bigint") return v !== 0n;
   if (typeof v === "string") return v !== "";
   return true;
+}
+
+function compareNumbersAndBigInts(a: number | bigint, b: number | bigint): number | undefined {
+  if (typeof a === "number" && typeof b === "number") {
+    if (Number.isNaN(a) || Number.isNaN(b)) return undefined;
+    return a < b ? -1 : a > b ? 1 : 0;
+  }
+  if (typeof a === "bigint" && typeof b === "bigint") {
+    return a < b ? -1 : a > b ? 1 : 0;
+  }
+  if (typeof a === "bigint" && typeof b === "number") {
+    if (Number.isNaN(b)) return undefined;
+    if (!Number.isFinite(b)) return b > 0 ? -1 : 1;
+    if (Number.isInteger(b)) {
+      const bb = BigInt(b);
+      return a < bb ? -1 : a > bb ? 1 : 0;
+    }
+    const fl = BigInt(Math.floor(b));
+    return a <= fl ? -1 : 1;
+  }
+  if (typeof a === "number" && typeof b === "bigint") {
+    const c = compareNumbersAndBigInts(b, a);
+    return c === undefined ? undefined : -c;
+  }
+  return undefined;
 }
 
 function sqlValuesEqual(a: unknown, b: unknown): boolean {
   if (a === UNDEF || b === UNDEF) return false;
   if (a === null && b === null) return true;
   if (a === null || b === null) return false;
+  if ((typeof a === "number" || typeof a === "bigint") && (typeof b === "number" || typeof b === "bigint")) {
+    return compareNumbersAndBigInts(a, b) === 0;
+  }
   if (typeof a === "object" && typeof b === "object") {
-    return JSON.stringify(a) === JSON.stringify(b);
+    return stringifyJsonWithBigInt(a) === stringifyJsonWithBigInt(b);
   }
   return a === b;
 }
 
 function compareSqlValues(a: unknown, b: unknown): number | undefined {
   if (a === UNDEF || b === UNDEF || a === null || b === null) return undefined;
-  if (typeof a === "number" && typeof b === "number") return a < b ? -1 : a > b ? 1 : 0;
+  if ((typeof a === "number" || typeof a === "bigint") && (typeof b === "number" || typeof b === "bigint")) {
+    return compareNumbersAndBigInts(a, b);
+  }
   if (typeof a === "string" && typeof b === "string") return a < b ? -1 : a > b ? 1 : 0;
   return undefined;
 }
@@ -908,7 +1055,14 @@ function evalAst(node: SqlAst, env: Record<string, unknown>, params: Record<stri
     case "unary": {
       const v = evalAst(node.expr, env, params);
       if (node.op === "NOT") return v === UNDEF ? UNDEF : !isTruthy(v);
-      if (node.op === "-") return typeof v === "number" ? -v : UNDEF;
+      if (node.op === "-") {
+        if (typeof v === "number") return -v;
+        if (typeof v === "bigint") {
+          const neg = -v;
+          return neg >= MIN_SAFE_BIGINT && neg <= MAX_SAFE_BIGINT ? Number(neg) : neg;
+        }
+        return UNDEF;
+      }
       return v;
     }
     case "bin": {
@@ -950,12 +1104,19 @@ function evalAst(node: SqlAst, env: Record<string, unknown>, params: Record<stri
         case "*":
         case "/":
         case "%": {
-          if (typeof lv !== "number" || typeof rv !== "number") return UNDEF;
-          if (node.op === "+") return lv + rv;
-          if (node.op === "-") return lv - rv;
-          if (node.op === "*") return lv * rv;
-          if (rv === 0) return UNDEF;
-          return node.op === "/" ? lv / rv : lv % rv;
+          if (
+            (typeof lv !== "number" && typeof lv !== "bigint") ||
+            (typeof rv !== "number" && typeof rv !== "bigint")
+          ) {
+            return UNDEF;
+          }
+          const ln = typeof lv === "bigint" ? Number(lv) : lv;
+          const rn = typeof rv === "bigint" ? Number(rv) : rv;
+          if (node.op === "+") return ln + rn;
+          if (node.op === "-") return ln - rn;
+          if (node.op === "*") return ln * rn;
+          if (rn === 0) return UNDEF;
+          return node.op === "/" ? ln / rn : ln % rn;
         }
       }
       return UNDEF;
@@ -985,8 +1146,10 @@ function evalAst(node: SqlAst, env: Record<string, unknown>, params: Record<stri
           return arg(0) === null;
         case "IS_BOOL":
           return typeof arg(0) === "boolean";
-        case "IS_NUMBER":
-          return typeof arg(0) === "number";
+        case "IS_NUMBER": {
+          const v = arg(0);
+          return typeof v === "number" || typeof v === "bigint";
+        }
         case "IS_STRING":
           return typeof arg(0) === "string";
         case "IS_ARRAY":
@@ -1018,8 +1181,7 @@ function evalAst(node: SqlAst, env: Record<string, unknown>, params: Record<stri
         }
         case "LENGTH": {
           const v = arg(0);
-          if (typeof v === "string" || Array.isArray(v)) return v.length;
-          if (v && typeof v === "object") return Object.keys(v as Record<string, unknown>).length;
+          if (typeof v === "string") return [...v].length;
           return UNDEF;
         }
         case "STARTSWITH":
@@ -1102,12 +1264,12 @@ function projectionName(ast: SqlAst, alias: string, idx: number): string {
 }
 
 function parseSqlNonNegativeInt(t: SqlToken, clause: string): number {
-  if (t.kind !== "NUM" || !/^[0-9]+$/.test(t.lit)) {
+  if (t.kind !== "NUM") {
     throw new CosmosBadRequestError(`Expected non-negative integer after ${clause}`);
   }
   const val = Number(t.lit);
-  if (!Number.isSafeInteger(val) || val > 0x7fffffff) {
-    throw new CosmosBadRequestError(`Integer out of range after ${clause}`);
+  if (!Number.isFinite(val) || !Number.isInteger(val) || val < 0 || val > 0x7fffffff) {
+    throw new CosmosBadRequestError(`Expected non-negative integer after ${clause}`);
   }
   return val;
 }

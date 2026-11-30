@@ -1,7 +1,10 @@
 package cosmos
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -266,8 +269,8 @@ func (h *Handler) handleTableInsertEntity(ctx context.Context, w http.ResponseWr
 	if err != nil {
 		return err
 	}
-	var entity map[string]any
-	if err := json.Unmarshal(body, &entity); err != nil {
+	entity, err := decodeJSONMapPreserveInts(body)
+	if err != nil {
 		return tableError(http.StatusBadRequest, "InvalidInput", "Invalid JSON entity payload")
 	}
 	pk, _ := entity["PartitionKey"].(string)
@@ -328,8 +331,8 @@ func (h *Handler) handleTablePutEntity(ctx context.Context, w http.ResponseWrite
 	if err != nil {
 		return err
 	}
-	var incoming map[string]any
-	if err := json.Unmarshal(body, &incoming); err != nil {
+	incoming, err := decodeJSONMapPreserveInts(body)
+	if err != nil {
 		return tableError(http.StatusBadRequest, "InvalidInput", "Invalid JSON entity payload")
 	}
 
@@ -442,25 +445,75 @@ func (h *Handler) handleTableQueryEntities(ctx context.Context, w http.ResponseW
 		var err error
 		filterExpr, err = parseODataFilter(filterRaw)
 		if err != nil {
-			return tableError(http.StatusBadRequest, "InvalidInput", "Invalid $filter expression: "+err.Error())
+			msg := "Invalid $filter expression: " + err.Error()
+			domErr := &errmap.DomainError{
+				Kind:       errmap.KindInvalidArgument,
+				Origin:     errmap.OriginBridgeSemanticStrict,
+				Code:       "InvalidInput",
+				HTTPStatus: http.StatusBadRequest,
+				Message:    msg,
+				ExtraHeaders: map[string]string{
+					errmap.HeaderBridgeErrorOrigin: string(errmap.OriginBridgeSemanticStrict),
+				},
+				Cause: err,
+			}
+			if h.semantics != nil {
+				return h.semantics.Check(ctx, "table.invalid_odata_filter", "QueryEntities", msg, domErr)
+			}
+			return domErr
 		}
 	}
 
 	nextPK := q.Get("NextPartitionKey")
 	nextRK := q.Get("NextRowKey")
-	startAfter := ""
-	if nextPK != "" {
-		startAfter = tableEntityDocID(nextPK, nextRK)
-	}
+
+	plan := planTableODataPushdown(tbl, filterExpr, nextPK, nextRK, h.effectiveMaxScanDocs())
+
+	var (
+		qStats   nosqlstore.QueryStats
+		sawStats bool
+	)
+	qCtx := nosqlstore.WithQueryObserver(ctx, func(st nosqlstore.QueryStats) {
+		qStats = st
+		sawStats = true
+	})
 
 	start := time.Now()
-	docs, _, err := h.store.ScanRange(ctx, nosqlstore.KeyRange{
-		Collection: tbl,
-		StartAfter: startAfter,
-	})
+	docs, _, err := nosqlstore.QueryFallback(qCtx, h.store, plan.query)
 	h.observeBackend(ctx, "QueryEntities", start)
+	h.recordNoSQLQueryMetrics(plan, qStats, sawStats, len(docs), err)
 	if err != nil {
+		if errors.Is(err, nosqlstore.ErrScanLimitExceeded) {
+			return h.checkScanLimitExceeded(ctx, "QueryEntities", err)
+		}
 		return err
+	}
+	if plan.supplementalXRange != nil {
+		xQuery := nosqlstore.StructuredQuery{
+			Collection:  tbl,
+			KeyRange:    *plan.supplementalXRange,
+			Filters:     plan.query.Filters,
+			MaxScanDocs: plan.query.MaxScanDocs,
+		}
+		xDocs, _, xerr := nosqlstore.QueryFallback(ctx, h.store, xQuery)
+		if xerr != nil {
+			if errors.Is(xerr, nosqlstore.ErrScanLimitExceeded) {
+				return h.checkScanLimitExceeded(ctx, "QueryEntities", xerr)
+			}
+			return xerr
+		}
+		if len(xDocs) > 0 {
+			seen := make(map[string]struct{}, len(docs))
+			for _, d := range docs {
+				seen[d.ID] = struct{}{}
+			}
+			for _, d := range xDocs {
+				if _, dup := seen[d.ID]; !dup {
+					docs = append(docs, d)
+					seen[d.ID] = struct{}{}
+				}
+			}
+		}
 	}
 
 	sort.Slice(docs, func(i, j int) bool {
@@ -592,6 +645,8 @@ type odataLit struct{ val any }
 
 func (odataLit) isODataExpr() {}
 
+type odataBinaryLit []byte
+
 type odataIdent struct{ name string }
 
 func (odataIdent) isODataExpr() {}
@@ -676,8 +731,8 @@ func tokenizeOData(s string) ([]odataTok, error) {
 			out = append(out, odataTok{"STR", sb.String()})
 			continue
 		}
-		// Typed OData literals: datetime'...', guid'...', X'...'
-		if (strings.HasPrefix(s[i:], "datetime'") || strings.HasPrefix(s[i:], "guid'") || strings.HasPrefix(s[i:], "X'")) && strings.IndexByte(s[i:], '\'') >= 0 {
+		// Typed OData literals: datetime'...', guid'...', X'...', binary'...'
+		if strings.HasPrefix(s[i:], "datetime'") || strings.HasPrefix(s[i:], "guid'") {
 			q1 := strings.IndexByte(s[i:], '\'')
 			rest := s[i+q1+1:]
 			q2 := strings.IndexByte(rest, '\'')
@@ -685,6 +740,17 @@ func tokenizeOData(s string) ([]odataTok, error) {
 				return nil, fmt.Errorf("unterminated typed literal")
 			}
 			out = append(out, odataTok{"STR", rest[:q2]})
+			i += q1 + 1 + q2 + 1
+			continue
+		}
+		if strings.HasPrefix(s[i:], "X'") || strings.HasPrefix(s[i:], "x'") || strings.HasPrefix(s[i:], "binary'") {
+			q1 := strings.IndexByte(s[i:], '\'')
+			rest := s[i+q1+1:]
+			q2 := strings.IndexByte(rest, '\'')
+			if q2 < 0 {
+				return nil, fmt.Errorf("unterminated binary literal")
+			}
+			out = append(out, odataTok{"BIN", rest[:q2]})
 			i += q1 + 1 + q2 + 1
 			continue
 		}
@@ -819,6 +885,12 @@ func (p *odataParser) parsePrimary() (odataExpr, error) {
 		return e, nil
 	case "STR":
 		return odataLit{t.lit}, nil
+	case "BIN":
+		raw, err := hex.DecodeString(strings.TrimSpace(t.lit))
+		if err != nil {
+			return nil, fmt.Errorf("invalid binary literal %q: %w", t.lit, err)
+		}
+		return odataLit{odataBinaryLit(raw)}, nil
 	case "NUM":
 		s := strings.TrimRight(t.lit, "Ll")
 		if !strings.Contains(s, ".") {
@@ -874,18 +946,54 @@ func evalODataFilter(expr odataExpr, fields map[string]any) any {
 		}
 		switch e.op {
 		case "eq":
-			return sqlValuesEqual(lv, rv)
+			return odataValuesEqual(lv, rv)
 		case "ne":
-			return !sqlValuesEqual(lv, rv)
-		case "lt":
-			return compareSQLValues(lv, rv) < 0
-		case "le":
-			return compareSQLValues(lv, rv) <= 0
-		case "gt":
-			return compareSQLValues(lv, rv) > 0
-		case "ge":
-			return compareSQLValues(lv, rv) >= 0
+			return !odataValuesEqual(lv, rv)
+		case "lt", "le", "gt", "ge":
+			cmp, ok := compareSQLComparable(lv, rv)
+			if !ok {
+				return false
+			}
+			switch e.op {
+			case "lt":
+				return cmp < 0
+			case "le":
+				return cmp <= 0
+			case "gt":
+				return cmp > 0
+			case "ge":
+				return cmp >= 0
+			}
 		}
 	}
 	return false
+}
+
+func odataValuesEqual(lv, rv any) bool {
+	if lb, ok := lv.(odataBinaryLit); ok {
+		rb, okR := asODataBytes(rv)
+		return okR && bytes.Equal(lb, rb)
+	}
+	if rb, ok := rv.(odataBinaryLit); ok {
+		lb, okL := asODataBytes(lv)
+		return okL && bytes.Equal(lb, rb)
+	}
+	return sqlValuesEqual(lv, rv)
+}
+
+func asODataBytes(v any) ([]byte, bool) {
+	switch tv := v.(type) {
+	case odataBinaryLit:
+		return tv, true
+	case []byte:
+		return tv, true
+	case string:
+		b, err := base64.StdEncoding.DecodeString(tv)
+		if err != nil {
+			return nil, false
+		}
+		return b, true
+	default:
+		return nil, false
+	}
 }

@@ -9,6 +9,8 @@ import (
 	"strings"
 )
 
+const maxPubSubFilterBytes = 256
+
 func MatchesFilterPolicy(policyJSON string, attrs map[string]MessageAttributeValue, body, scope string) bool {
 	if strings.TrimSpace(policyJSON) == "" {
 		return true
@@ -37,53 +39,137 @@ func MatchesFilterPolicy(policyJSON string, attrs map[string]MessageAttributeVal
 }
 
 func CompilePubSubFilter(policyJSON string) string {
-	if strings.TrimSpace(policyJSON) == "" {
+	expr, ok := CompilePubSubFilterWithScope(policyJSON, "MessageAttributes")
+	if !ok {
 		return ""
+	}
+	return expr
+}
+
+func CompilePubSubFilterWithScope(policyJSON, scope string) (string, bool) {
+	if strings.TrimSpace(policyJSON) == "" || scope == "MessageBody" {
+		return "", false
 	}
 	var policy map[string]any
 	if err := json.Unmarshal([]byte(policyJSON), &policy); err != nil || len(policy) == 0 {
-		return ""
+		return "", false
 	}
 	keys := make([]string, 0, len(policy))
 	for k := range policy {
+		if k == "$or" {
+			return "", false
+		}
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	var parts []string
+	clauses := make([]string, 0, len(keys))
 	for _, k := range keys {
-		if k == "$or" {
-			return ""
+		if IsInternalSQSAttribute(k) {
+			return "", false
 		}
 		rules, ok := policy[k].([]any)
-		if !ok {
-			return ""
+		if !ok || len(rules) == 0 {
+			return "", false
 		}
-		var orClauses []string
+		attrRef, hasAttrRef, okIdent := formatPubSubAttrRefs(k)
+		if !okIdent {
+			return "", false
+		}
+		subClauses := make([]string, 0, len(rules)+1)
+		needsStringArrayFallback := false
 		for _, cl := range rules {
 			switch v := cl.(type) {
 			case string:
-				escaped := strings.ReplaceAll(v, `"`, `\"`)
-				orClauses = append(orClauses, fmt.Sprintf(`attributes.%s = "%s"`, k, escaped))
+				needsStringArrayFallback = true
+				subClauses = append(subClauses, fmt.Sprintf(`%s = %q`, attrRef, v))
 			case map[string]any:
-				if p, ok := v["prefix"].(string); ok {
-					escaped := strings.ReplaceAll(p, `"`, `\"`)
-					orClauses = append(orClauses, fmt.Sprintf(`hasPrefix(attributes.%s, "%s")`, k, escaped))
-				} else {
-					return ""
+				if ex, ok := v["exists"].(bool); ok {
+					if ex {
+						subClauses = append(subClauses, hasAttrRef)
+					} else {
+						subClauses = append(subClauses, "NOT "+hasAttrRef)
+					}
+					continue
 				}
+				if p, ok := v["prefix"].(string); ok {
+					needsStringArrayFallback = true
+					subClauses = append(subClauses, fmt.Sprintf(`hasPrefix(%s, %q)`, attrRef, p))
+					continue
+				}
+				if ab, ok := v["anything-but"].([]any); ok && len(ab) > 0 {
+					needsStringArrayFallback = true
+					parts := []string{hasAttrRef}
+					for _, item := range ab {
+						s, ok := item.(string)
+						if !ok {
+							return "", false
+						}
+						parts = append(parts, fmt.Sprintf(`%s != %q`, attrRef, s))
+					}
+					subClauses = append(subClauses, "("+strings.Join(parts, " AND ")+")")
+					continue
+				}
+				return "", false
 			default:
-				return ""
+				return "", false
 			}
 		}
-		if len(orClauses) > 0 {
-			joined := strings.Join(orClauses, " OR ")
-			if len(orClauses) > 1 {
-				joined = "(" + joined + ")"
-			}
-			parts = append(parts, joined)
+		if needsStringArrayFallback {
+			subClauses = append(subClauses, fmt.Sprintf(`attributes.%q = "String.Array"`, "_t."+k))
+		}
+		if len(subClauses) == 1 {
+			clauses = append(clauses, subClauses[0])
+		} else {
+			clauses = append(clauses, "("+strings.Join(subClauses, " OR ")+")")
 		}
 	}
-	return strings.Join(parts, " AND ")
+	expr := strings.Join(clauses, " AND ")
+	if len(expr) > maxPubSubFilterBytes {
+		return "", false
+	}
+	return expr, true
+}
+
+func formatPubSubAttrRefs(k string) (attrRef, hasAttrRef string, ok bool) {
+	if isSimplePubSubIdent(k) {
+		return "attributes." + k, "attributes:" + k, true
+	}
+	if !isQuotablePubSubKey(k) {
+		return "", "", false
+	}
+	q := strconv.Quote(k)
+	return "attributes." + q, "attributes:" + q, true
+}
+
+func isSimplePubSubIdent(s string) bool {
+	if s == "" {
+		return false
+	}
+	c0 := s[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || c0 == '_') {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		isValid := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+		if !isValid {
+			return false
+		}
+	}
+	return true
+}
+
+func isQuotablePubSubKey(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c > 0x7e || c == '"' || c == '\\' {
+			return false
+		}
+	}
+	return true
 }
 
 func evalPolicyMap(policy, bodyMap map[string]any, attrs map[string]MessageAttributeValue, isBody bool) bool {
@@ -123,7 +209,7 @@ func evalPolicyMap(policy, bodyMap map[string]any, attrs map[string]MessageAttri
 }
 
 func looksLikeOpMap(m map[string]any) bool {
-	for _, op := range []string{"exists", "prefix", "suffix", "anything-but", "numeric", "cidr", "equals-ignore-case"} {
+	for _, op := range []string{"exists", "prefix", "suffix", "anything-but", "numeric", "cidr", "equals-ignore-case", "wildcard"} {
 		if _, ok := m[op]; ok {
 			return true
 		}
@@ -148,7 +234,16 @@ func matchKeyRules(key string, rules []any, bodyMap map[string]any, attrs map[st
 		mav, ok := attrs[key]
 		present = ok
 		if ok {
-			values = []any{mav.StringValue}
+			if mav.DataType == "String.Array" {
+				var elems []any
+				if err := json.Unmarshal([]byte(mav.StringValue), &elems); err == nil {
+					values = elems
+				} else {
+					values = []any{mav.StringValue}
+				}
+			} else {
+				values = []any{mav.StringValue}
+			}
 		}
 	}
 	for _, cl := range rules {
@@ -193,16 +288,23 @@ func matchClause(clause, actual any) bool {
 		if e, ok := c["equals-ignore-case"].(string); ok {
 			return strings.EqualFold(act, e)
 		}
+		if w, ok := c["wildcard"].(string); ok {
+			return wildcardMatch(w, act)
+		}
 		if ab, ok := c["anything-but"]; ok {
-			if list, ok := ab.([]any); ok {
-				for _, item := range list {
-					if act == fmt.Sprint(item) {
+			switch abVal := ab.(type) {
+			case []any:
+				for _, item := range abVal {
+					if matchClause(item, actual) {
 						return false
 					}
 				}
 				return true
+			case map[string]any:
+				return !matchClause(abVal, actual)
+			default:
+				return act != fmt.Sprint(abVal)
 			}
-			return act != fmt.Sprint(ab)
 		}
 		if spec, ok := c["numeric"].([]any); ok {
 			num, err := strconv.ParseFloat(act, 64)
@@ -249,4 +351,29 @@ func matchClause(clause, actual any) bool {
 		}
 	}
 	return false
+}
+
+func wildcardMatch(pat, s string) bool {
+	pi, si := 0, 0
+	starIdx, matchIdx := -1, 0
+	for si < len(s) {
+		if pi < len(pat) && pat[pi] == s[si] {
+			pi++
+			si++
+		} else if pi < len(pat) && pat[pi] == '*' {
+			starIdx = pi
+			matchIdx = si
+			pi++
+		} else if starIdx != -1 {
+			pi = starIdx + 1
+			matchIdx++
+			si = matchIdx
+		} else {
+			return false
+		}
+	}
+	for pi < len(pat) && pat[pi] == '*' {
+		pi++
+	}
+	return pi == len(pat)
 }

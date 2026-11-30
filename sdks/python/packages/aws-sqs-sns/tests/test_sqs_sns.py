@@ -340,7 +340,7 @@ def test_transient_grpc_errors_not_swallowed_as_not_found() -> None:
 def test_sns_filter_policy_and_pubsub_compiler() -> None:
     assert (
         compile_pubsub_filter({"event_type": ["order.created", "order.paid"]})
-        == '(attributes.event_type = "order.created" OR attributes.event_type = "order.paid")'
+        == '(attributes.event_type = "order.created" OR attributes.event_type = "order.paid" OR attributes."_t.event_type" = "String.Array")'
     )
     assert matches_filter_policy(
         {

@@ -495,10 +495,6 @@ def _tokenize_sql(sql: str) -> list[tuple[str, str]]:
                     i += 2
                     continue
                 if ch == quote_ch:
-                    if i + 1 < n and sql[i + 1] == quote_ch:
-                        buf.append(quote_ch)
-                        i += 2
-                        continue
                     i += 1
                     closed = True
                     break
@@ -738,6 +734,10 @@ class _SQLParser:
                 fk, flit = self.next()
                 if fk != "ID":
                     raise CosmosBadRequestError(f"Expected field name after '.', got {flit!r}")
+                if flit.upper() in _COSMOS_RESERVED_KEYWORDS:
+                    raise CosmosBadRequestError(
+                        f"Reserved keyword {flit!r} after '.' must be bracket-quoted"
+                    )
                 expr = ("MEMBER", expr, flit)
             elif self.peek()[0] == "[":
                 self.next()
@@ -748,6 +748,37 @@ class _SQLParser:
             else:
                 break
         return expr
+
+
+_COSMOS_RESERVED_KEYWORDS = frozenset({
+    "AND",
+    "AS",
+    "ASC",
+    "BETWEEN",
+    "BY",
+    "DESC",
+    "DISTINCT",
+    "EXISTS",
+    "FALSE",
+    "FROM",
+    "GROUP",
+    "IN",
+    "JOIN",
+    "LIKE",
+    "LIMIT",
+    "NOT",
+    "NULL",
+    "OFFSET",
+    "OR",
+    "ORDER",
+    "SELECT",
+    "TOP",
+    "TRUE",
+    "UDF",
+    "UNDEFINED",
+    "VALUE",
+    "WHERE",
+})
 
 
 _SUPPORTED_SQL_FUNCS = frozenset({
@@ -933,7 +964,7 @@ def _eval_ast(node: Any, env: dict[str, Any], params: dict[str, Any]) -> Any:
             return len(arr) if isinstance(arr, list) else _UNDEF
         if fn == "LENGTH":
             v = arg(0)
-            return len(v) if isinstance(v, (str, list, dict)) else _UNDEF
+            return len(v) if isinstance(v, str) else _UNDEF
         if fn in ("STARTSWITH", "ENDSWITH", "CONTAINS", "STRINGEQUALS"):
             s1, s2 = arg(0), arg(1)
             if not isinstance(s1, str) or not isinstance(s2, str):
@@ -998,15 +1029,23 @@ def _projection_name(expr_ast: Any, alias: str, idx: int) -> str:
 
 def _parse_sql_uint(tok: tuple[str, str], clause: str) -> int:
     tk, tv = tok
-    if tk != "NUM" or not tv or not tv.isascii() or not tv.isdigit():
+    if tk != "NUM" or not tv:
         raise CosmosBadRequestError(f"Expected non-negative integer after {clause}")
+    if tv.isascii() and tv.isdigit():
+        try:
+            val = int(tv)
+        except ValueError as exc:
+            raise CosmosBadRequestError(f"Integer out of range after {clause}") from exc
+        if val > 2_147_483_647:
+            raise CosmosBadRequestError(f"Integer out of range after {clause}")
+        return val
     try:
-        val = int(tv)
+        fval = float(tv)
     except ValueError as exc:
-        raise CosmosBadRequestError(f"Integer out of range after {clause}") from exc
-    if val > 2_147_483_647:
-        raise CosmosBadRequestError(f"Integer out of range after {clause}")
-    return val
+        raise CosmosBadRequestError(f"Expected non-negative integer after {clause}") from exc
+    if not math.isfinite(fval) or fval < 0 or fval > 2_147_483_647 or not fval.is_integer():
+        raise CosmosBadRequestError(f"Expected non-negative integer after {clause}")
+    return int(fval)
 
 
 def execute_cosmos_sql(
@@ -1132,9 +1171,22 @@ def execute_cosmos_sql(
     ]
 
     if order_by:
+        def _order_key(val: Any) -> tuple[int, Any]:
+            if val is _UNDEF:
+                return (0, 0)
+            if val is None:
+                return (1, 0)
+            if isinstance(val, bool):
+                return (2, 1 if val else 0)
+            if isinstance(val, (int, float)):
+                return (3, val)
+            if isinstance(val, str):
+                return (4, val)
+            return (5, json.dumps(val, sort_keys=True))
+
         for oe, desc in reversed(order_by):
             filtered.sort(
-                key=lambda env, _oe=oe: (0 if _eval_ast(_oe, env, param_map) is not _UNDEF else 1, str(_eval_ast(_oe, env, param_map))),
+                key=lambda env, _oe=oe: _order_key(_eval_ast(_oe, env, param_map)),
                 reverse=desc,
             )
 

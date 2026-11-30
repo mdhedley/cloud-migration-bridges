@@ -1,0 +1,64 @@
+services:
+  dynamodb-local:
+    image: amazon/dynamodb-local:latest
+    command: ["-jar", "DynamoDBLocal.jar", "-inMemory", "-sharedDb", "-port", "8000"]
+    ports:
+      - "${DDB_ORACLE_PORT:-18000}:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8000'"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  cosmos-emulator:
+    image: mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-preview
+    environment:
+      AZURE_COSMOS_EMULATOR_PARTITION_COUNT: "4"
+      AZURE_COSMOS_EMULATOR_ENABLE_DATA_PERSISTENCE: "false"
+      PROTOCOL: "https"
+    ports:
+      - "${COSMOS_ORACLE_PORT:-18081}:8081"
+      - "${COSMOS_ORACLE_META_PORT:-1234}:1234"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fk https://127.0.0.1:8081/_explorer/emulator.pem >/dev/null 2>&1 || curl -fs http://127.0.0.1:8081/ >/dev/null 2>&1 || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite:latest
+    command: ["azurite-table", "--tableHost", "0.0.0.0", "--tablePort", "10002", "--loose", "--skipApiVersionCheck"]
+    ports:
+      - "${AZURITE_TABLE_PORT:-10002}:10002"
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"require('net').connect(10002,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))\""]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  event-ruler:
+    image: maven:3.9-eclipse-temurin-21
+    user: "${ORACLE_UID:-1001}:${ORACLE_GID:-1002}"
+    working_dir: /workspace
+    volumes:
+      - ./event-ruler-oracle:/workspace:ro
+    environment:
+      EVENT_RULER_PORT: "18090"
+      HOME: /tmp
+      MAVEN_CONFIG: /tmp/.m2
+    command:
+      [
+        "mvn",
+        "-B",
+        "-q",
+        "-Dmaven.repo.local=/tmp/.m2",
+        "compile",
+        "exec:java",
+      ]
+    ports:
+      - "${EVENT_RULER_PORT:-18090}:18090"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:18090/healthz >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30

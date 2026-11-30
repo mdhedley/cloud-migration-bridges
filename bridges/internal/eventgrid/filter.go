@@ -394,20 +394,32 @@ func celFieldExpr(key string) string {
 }
 
 // CompileToPubSubFilter compiles basic CloudEvents attribute predicates into a Pub/Sub filter string.
+// Enforces GCP Pub/Sub's 256-byte limit and skips ce-type filtering when "All" is included.
 func CompileToPubSubFilter(f *SubscriptionFilter) string {
 	if f == nil {
 		return ""
 	}
 	var clauses []string
 	if len(f.IncludedEventTypes) > 0 {
+		hasAll := false
 		parts := make([]string, 0, len(f.IncludedEventTypes))
 		for _, t := range f.IncludedEventTypes {
+			if strings.EqualFold(t, "All") {
+				hasAll = true
+				break
+			}
 			parts = append(parts, fmt.Sprintf(`attributes."ce-type" = %s`, strconv.Quote(t)))
 		}
-		clauses = append(clauses, "("+strings.Join(parts, " OR ")+")")
+		if !hasAll && len(parts) > 0 {
+			clauses = append(clauses, "("+strings.Join(parts, " OR ")+")")
+		}
 	}
 	if f.SubjectBeginsWith != "" && f.IsSubjectCaseSensitive {
 		clauses = append(clauses, fmt.Sprintf(`hasPrefix(attributes."ce-subject", %s)`, strconv.Quote(f.SubjectBeginsWith)))
 	}
-	return strings.Join(clauses, " AND ")
+	res := strings.Join(clauses, " AND ")
+	if len(res) > 256 {
+		return ""
+	}
+	return res
 }

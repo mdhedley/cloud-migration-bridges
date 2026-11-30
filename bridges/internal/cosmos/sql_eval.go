@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"net/http"
 	"reflect"
 	"regexp"
@@ -65,6 +66,9 @@ var supportedCosmosSQLBuiltins = map[string]bool{
 	"SUBSTRING": true, "CONCAT": true, "LENGTH": true, "REGEXMATCH": true,
 	"ABS": true, "CEILING": true, "FLOOR": true, "ROUND": true,
 	"GETCURRENTDATETIME": true, "GETCURRENTTIMESTAMP": true, "TOSTRING": true,
+	"IIF":         true,
+	"DATETIMEADD": true, "DATETIMEDIFF": true, "DATETIMEFROMPARTS": true,
+	"DATETIMEPART": true, "DATETIMETOTICKS": true, "DATETIMETOTIMESTAMP": true,
 }
 
 // ValidateCosmosSQLAST walks q and rejects spatial (ST_*), UDF (udf.*),
@@ -79,6 +83,15 @@ func ValidateCosmosSQLAST(q *SelectQuery) error {
 			return nil
 		}
 		switch e := expr.(type) {
+		case SubqueryExpr:
+			nodeName := e.Kind + "(SELECT ...)"
+			if e.Kind == "" || e.Kind == "SCALAR" {
+				nodeName = "(SELECT ...)"
+			}
+			return &UnsupportedSQLBuiltinError{
+				Node:   nodeName,
+				Reason: "correlated and nested SQL subqueries are not supported",
+			}
 		case WindowExpr:
 			return &UnsupportedSQLBuiltinError{
 				Node:   fmt.Sprintf("%s(...) OVER (%s)", e.Call.Name, e.Spec),
@@ -591,6 +604,9 @@ func evalAggExpr(expr SQLExpr, envs []evalEnv) any {
 				}
 			}
 			if !anyNum {
+				if len(envs) > 0 {
+					return int64(0)
+				}
 				return undefinedVal
 			}
 			if allInt && math.Trunc(sum) == sum {
@@ -800,7 +816,12 @@ func evalSQLExpr(expr SQLExpr, env evalEnv) any {
 		if isUndefined(ev) || isUndefined(lo) || isUndefined(hi) {
 			return false
 		}
-		inRange := compareSQLValues(ev, lo) >= 0 && compareSQLValues(ev, hi) <= 0
+		cLo, okLo := compareSQLComparable(ev, lo)
+		cHi, okHi := compareSQLComparable(ev, hi)
+		if !okLo || !okHi {
+			return false
+		}
+		inRange := cLo >= 0 && cHi <= 0
 		if e.Not {
 			return !inRange
 		}
@@ -842,14 +863,21 @@ func evalBinary(e BinaryExpr, env evalEnv) any {
 		return sqlValuesEqual(lv, rv)
 	case "!=":
 		return !sqlValuesEqual(lv, rv)
-	case "<":
-		return compareSQLValues(lv, rv) < 0
-	case "<=":
-		return compareSQLValues(lv, rv) <= 0
-	case ">":
-		return compareSQLValues(lv, rv) > 0
-	case ">=":
-		return compareSQLValues(lv, rv) >= 0
+	case "<", "<=", ">", ">=":
+		cmp, ok := compareSQLComparable(lv, rv)
+		if !ok {
+			return undefinedVal
+		}
+		switch e.Op {
+		case "<":
+			return cmp < 0
+		case "<=":
+			return cmp <= 0
+		case ">":
+			return cmp > 0
+		case ">=":
+			return cmp >= 0
+		}
 	case "||":
 		return fmt.Sprint(lv) + fmt.Sprint(rv)
 	case "LIKE":
@@ -1090,16 +1118,10 @@ func evalSQLFunction(name string, args []SQLExpr, env evalEnv) any {
 		}
 		return sb.String()
 	case "LENGTH":
-		switch v := evalArg(0).(type) {
-		case string:
-			return int64(len([]rune(v)))
-		case []any:
-			return int64(len(v))
-		case map[string]any:
-			return int64(len(v))
-		default:
-			return undefinedVal
+		if s, ok := evalArg(0).(string); ok {
+			return int64(len([]rune(s)))
 		}
+		return undefinedVal
 	case "REGEXMATCH":
 		s, ok1 := evalArg(0).(string)
 		pat, ok2 := evalArg(1).(string)
@@ -1137,8 +1159,242 @@ func evalSQLFunction(name string, args []SQLExpr, env evalEnv) any {
 			return undefinedVal
 		}
 		return fmt.Sprint(v)
+	case "IIF":
+		if len(args) < 3 {
+			return undefinedVal
+		}
+		if isTruthy(evalArg(0)) {
+			return evalArg(1)
+		}
+		return evalArg(2)
+	case "DATETIMEADD":
+		partRaw, ok1 := evalArg(0).(string)
+		delta, ok2 := toInt64(evalArg(1))
+		dt, ok3 := parseCosmosDateTime(evalArg(2))
+		if !ok1 || !ok2 || !ok3 {
+			return undefinedVal
+		}
+		res, ok := addCosmosDateTime(partRaw, delta, dt)
+		if !ok {
+			return undefinedVal
+		}
+		return formatCosmosDateTime(res)
+	case "DATETIMEDIFF":
+		partRaw, ok1 := evalArg(0).(string)
+		dtStart, ok2 := parseCosmosDateTime(evalArg(1))
+		dtEnd, ok3 := parseCosmosDateTime(evalArg(2))
+		if !ok1 || !ok2 || !ok3 {
+			return undefinedVal
+		}
+		diff, ok := diffCosmosDateTime(partRaw, dtStart, dtEnd)
+		if !ok {
+			return undefinedVal
+		}
+		return diff
+	case "DATETIMEFROMPARTS":
+		if len(args) < 3 || len(args) > 7 {
+			return undefinedVal
+		}
+		vals := make([]int64, 7)
+		for i := 0; i < len(args); i++ {
+			v, ok := toInt64(evalArg(i))
+			if !ok {
+				return undefinedVal
+			}
+			vals[i] = v
+		}
+		y, mo, d, hh, mi, ss, ns := vals[0], vals[1], vals[2], vals[3], vals[4], vals[5], vals[6]
+		if y < 1 || y > 9999 || mo < 1 || mo > 12 || d < 1 || d > 31 ||
+			hh < 0 || hh > 23 || mi < 0 || mi > 59 || ss < 0 || ss > 59 || ns < 0 || ns > 999999999 {
+			return undefinedVal
+		}
+		t := time.Date(int(y), time.Month(mo), int(d), int(hh), int(mi), int(ss), int(ns), time.UTC)
+		if t.Year() != int(y) || int(t.Month()) != int(mo) || t.Day() != int(d) {
+			return undefinedVal
+		}
+		return formatCosmosDateTime(t)
+	case "DATETIMEPART":
+		partRaw, ok1 := evalArg(0).(string)
+		dt, ok2 := parseCosmosDateTime(evalArg(1))
+		if !ok1 || !ok2 {
+			return undefinedVal
+		}
+		val, ok := extractCosmosDateTimePart(partRaw, dt)
+		if !ok {
+			return undefinedVal
+		}
+		return val
+	case "DATETIMETOTICKS":
+		dt, ok := parseCosmosDateTime(evalArg(0))
+		if !ok {
+			return undefinedVal
+		}
+		const unixEpochTicks int64 = 621355968000000000
+		return unixEpochTicks + dt.Unix()*10000000 + int64(dt.Nanosecond())/100
+	case "DATETIMETOTIMESTAMP":
+		dt, ok := parseCosmosDateTime(evalArg(0))
+		if !ok {
+			return undefinedVal
+		}
+		return dt.UnixMilli()
 	}
 	return undefinedVal
+}
+
+func parseCosmosDateTime(v any) (time.Time, bool) {
+	s, ok := v.(string)
+	if !ok {
+		return time.Time{}, false
+	}
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return time.Time{}, false
+	}
+	layouts := []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02T15:04:05.999999999",
+		"2006-01-02T15:04:05",
+		"2006-01-02",
+	}
+	for _, layout := range layouts {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+func formatCosmosDateTime(t time.Time) string {
+	return t.UTC().Format("2006-01-02T15:04:05.0000000Z")
+}
+
+func normalizeDateTimePart(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "yyyy", "year", "yy":
+		return "year"
+	case "q", "quarter", "qq":
+		return "quarter"
+	case "mm", "month", "m":
+		return "month"
+	case "dayofyear", "dy", "y":
+		return "dayofyear"
+	case "dd", "day", "d":
+		return "day"
+	case "ww", "week", "wk":
+		return "week"
+	case "weekday", "dw":
+		return "weekday"
+	case "hh", "hour":
+		return "hour"
+	case "mi", "minute", "n":
+		return "minute"
+	case "ss", "second", "s":
+		return "second"
+	case "ms", "millisecond":
+		return "millisecond"
+	case "mcs", "microsecond":
+		return "microsecond"
+	case "ns", "nanosecond":
+		return "nanosecond"
+	default:
+		return ""
+	}
+}
+
+func addCosmosDateTime(partRaw string, delta int64, dt time.Time) (time.Time, bool) {
+	switch normalizeDateTimePart(partRaw) {
+	case "year":
+		return dt.AddDate(int(delta), 0, 0), true
+	case "quarter":
+		return dt.AddDate(0, int(delta)*3, 0), true
+	case "month":
+		return dt.AddDate(0, int(delta), 0), true
+	case "week":
+		return dt.AddDate(0, 0, int(delta)*7), true
+	case "day", "dayofyear", "weekday":
+		return dt.AddDate(0, 0, int(delta)), true
+	case "hour":
+		return dt.Add(time.Duration(delta) * time.Hour), true
+	case "minute":
+		return dt.Add(time.Duration(delta) * time.Minute), true
+	case "second":
+		return dt.Add(time.Duration(delta) * time.Second), true
+	case "millisecond":
+		return dt.Add(time.Duration(delta) * time.Millisecond), true
+	case "microsecond":
+		return dt.Add(time.Duration(delta) * time.Microsecond), true
+	case "nanosecond":
+		return dt.Add(time.Duration(delta) * time.Nanosecond), true
+	default:
+		return time.Time{}, false
+	}
+}
+
+func diffCosmosDateTime(partRaw string, start, end time.Time) (int64, bool) {
+	switch normalizeDateTimePart(partRaw) {
+	case "year":
+		return int64(end.Year() - start.Year()), true
+	case "quarter":
+		return int64((end.Year()-start.Year())*4 + (int(end.Month())-1)/3 - (int(start.Month())-1)/3), true
+	case "month":
+		return int64((end.Year()-start.Year())*12 + int(end.Month()) - int(start.Month())), true
+	case "day":
+		sDay := time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, time.UTC)
+		eDay := time.Date(end.Year(), end.Month(), end.Day(), 0, 0, 0, 0, time.UTC)
+		return int64(eDay.Sub(sDay) / (24 * time.Hour)), true
+	case "week":
+		sDay := time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, time.UTC)
+		eDay := time.Date(end.Year(), end.Month(), end.Day(), 0, 0, 0, 0, time.UTC)
+		return int64(eDay.Sub(sDay)/(24*time.Hour)) / 7, true
+	case "hour":
+		return int64(end.Truncate(time.Hour).Sub(start.Truncate(time.Hour)) / time.Hour), true
+	case "minute":
+		return int64(end.Truncate(time.Minute).Sub(start.Truncate(time.Minute)) / time.Minute), true
+	case "second":
+		return end.Unix() - start.Unix(), true
+	case "millisecond":
+		return (end.Unix()-start.Unix())*1000 + int64(end.Nanosecond()/1e6) - int64(start.Nanosecond()/1e6), true
+	case "microsecond":
+		return (end.Unix()-start.Unix())*1000000 + int64(end.Nanosecond()/1e3) - int64(start.Nanosecond()/1e3), true
+	case "nanosecond":
+		return (end.Unix()-start.Unix())*1000000000 + int64(end.Nanosecond()) - int64(start.Nanosecond()), true
+	default:
+		return 0, false
+	}
+}
+
+func extractCosmosDateTimePart(partRaw string, dt time.Time) (int64, bool) {
+	switch normalizeDateTimePart(partRaw) {
+	case "year":
+		return int64(dt.Year()), true
+	case "quarter":
+		return int64((int(dt.Month())-1)/3 + 1), true
+	case "month":
+		return int64(dt.Month()), true
+	case "dayofyear":
+		return int64(dt.YearDay()), true
+	case "day":
+		return int64(dt.Day()), true
+	case "week":
+		return int64((dt.YearDay()-1)/7 + 1), true
+	case "weekday":
+		return int64(dt.Weekday()) + 1, true
+	case "hour":
+		return int64(dt.Hour()), true
+	case "minute":
+		return int64(dt.Minute()), true
+	case "second":
+		return int64(dt.Second()), true
+	case "millisecond":
+		return int64(dt.Nanosecond() / 1e6), true
+	case "microsecond":
+		return int64(dt.Nanosecond() / 1e3), true
+	case "nanosecond":
+		return int64(dt.Nanosecond()), true
+	default:
+		return 0, false
+	}
 }
 
 func partialObjectMatch(candidate, pattern any) bool {
@@ -1210,13 +1466,104 @@ func sqlValuesEqual(a, b any) bool {
 	if a == nil || b == nil {
 		return false
 	}
-	if na, ok1 := toFloat64(a); ok1 {
-		if nb, ok2 := toFloat64(b); ok2 {
-			return na == nb
+	if _, ok1 := toFloat64(a); ok1 {
+		if _, ok2 := toFloat64(b); ok2 {
+			cmp, ok := compareSQLNumbers(a, b)
+			return ok && cmp == 0
 		}
 		return false
 	}
 	return reflect.DeepEqual(a, b)
+}
+
+func toExactInt64(v any) (int64, bool) {
+	switch tv := v.(type) {
+	case int:
+		return int64(tv), true
+	case int64:
+		return tv, true
+	default:
+		return 0, false
+	}
+}
+
+func compareSQLNumbers(a, b any) (int, bool) {
+	if ia, oka := toExactInt64(a); oka {
+		if ib, okb := toExactInt64(b); okb {
+			switch {
+			case ia < ib:
+				return -1, true
+			case ia > ib:
+				return 1, true
+			default:
+				return 0, true
+			}
+		}
+	}
+	fa, oka := toFloat64(a)
+	fb, okb := toFloat64(b)
+	if !oka || !okb || math.IsNaN(fa) || math.IsNaN(fb) {
+		return 0, false
+	}
+	if ia, okIntA := toExactInt64(a); okIntA {
+		if math.IsInf(fb, 1) {
+			return -1, true
+		}
+		if math.IsInf(fb, -1) {
+			return 1, true
+		}
+		ra := new(big.Rat).SetInt64(ia)
+		rb := new(big.Rat).SetFloat64(fb)
+		return ra.Cmp(rb), true
+	}
+	if ib, okIntB := toExactInt64(b); okIntB {
+		if math.IsInf(fa, 1) {
+			return 1, true
+		}
+		if math.IsInf(fa, -1) {
+			return -1, true
+		}
+		ra := new(big.Rat).SetFloat64(fa)
+		rb := new(big.Rat).SetInt64(ib)
+		return ra.Cmp(rb), true
+	}
+	switch {
+	case fa < fb:
+		return -1, true
+	case fa > fb:
+		return 1, true
+	default:
+		return 0, true
+	}
+}
+
+func compareSQLComparable(a, b any) (int, bool) {
+	if isUndefined(a) || isUndefined(b) || a == nil || b == nil {
+		return 0, false
+	}
+	if _, okA := toFloat64(a); okA {
+		if _, okB := toFloat64(b); okB {
+			return compareSQLNumbers(a, b)
+		}
+		return 0, false
+	}
+	switch va := a.(type) {
+	case string:
+		if vb, ok := b.(string); ok {
+			return strings.Compare(va, vb), true
+		}
+	case bool:
+		if vb, ok := b.(bool); ok {
+			if va == vb {
+				return 0, true
+			}
+			if !va && vb {
+				return -1, true
+			}
+			return 1, true
+		}
+	}
+	return 0, false
 }
 
 func compareSQLValues(a, b any) int {
@@ -1242,13 +1589,8 @@ func compareSQLValues(a, b any) int {
 		}
 		return 1
 	case 3:
-		af, _ := toFloat64(a)
-		bf, _ := toFloat64(b)
-		if af < bf {
-			return -1
-		}
-		if af > bf {
-			return 1
+		if cmp, ok := compareSQLNumbers(a, b); ok {
+			return cmp
 		}
 		return 0
 	case 4:

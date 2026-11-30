@@ -92,6 +92,15 @@ func (f *FaultInjectingStore) ScanRange(ctx context.Context, q KeyRange) ([]*Doc
 	return f.inner.ScanRange(ctx, q)
 }
 
+func (f *FaultInjectingStore) Query(ctx context.Context, q StructuredQuery) ([]*Document, bool, error) {
+	if err := f.check(ctx); err != nil {
+		return nil, false, err
+	}
+	return QueryFallback(ctx, f.inner, q)
+}
+
+var _ QueryStore = (*FaultInjectingStore)(nil)
+
 func (f *FaultInjectingStore) RunTx(ctx context.Context, fn func(ctx context.Context, tx Tx) error) error {
 	if err := f.check(ctx); err != nil {
 		return err
