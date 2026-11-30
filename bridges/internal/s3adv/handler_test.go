@@ -734,3 +734,78 @@ func TestS3CopyObjectPercentEncodedKey(t *testing.T) {
 		t.Fatalf("GetObject dst-pct-ver.txt = (%d, %q), want %q", gotVer.Code, gotVer.Body.String(), string(payload))
 	}
 }
+
+func TestS3RangeGet206OmitsFullObjectChecksums(t *testing.T) {
+	h := newTestS3Handler(t)
+	payload := []byte("0123456789abcdef-range-checksum-test")
+	wantCRC32 := protocol.ChecksumCRC32Base64(payload)
+
+	put := doS3Req(h, http.MethodPut, "/test-bucket/ranged.bin", map[string]string{
+		"x-amz-sdk-checksum-algorithm": "CRC32",
+		"x-amz-checksum-crc32":         wantCRC32,
+	}, payload)
+	if put.Code != http.StatusOK {
+		t.Fatalf("PutObject = %d body=%s", put.Code, put.Body.String())
+	}
+	if got := put.Header().Get("X-Amz-Checksum-Crc32"); got != wantCRC32 {
+		t.Fatalf("PutObject X-Amz-Checksum-Crc32 = %q, want %q", got, wantCRC32)
+	}
+
+	// Full 200 OK GET (with ChecksumMode=ENABLED) and 200 OK HEAD preserve full-object checksums.
+	getFull := doS3Req(h, http.MethodGet, "/test-bucket/ranged.bin", map[string]string{
+		"x-amz-checksum-mode": "ENABLED",
+	}, nil)
+	if getFull.Code != http.StatusOK {
+		t.Fatalf("full GET = %d body=%s", getFull.Code, getFull.Body.String())
+	}
+	if got := getFull.Header().Get("X-Amz-Checksum-Crc32"); got != wantCRC32 {
+		t.Fatalf("full GET X-Amz-Checksum-Crc32 = %q, want %q", got, wantCRC32)
+	}
+	if gotType := getFull.Header().Get("X-Amz-Checksum-Type"); gotType != "FULL_OBJECT" {
+		t.Fatalf("full GET X-Amz-Checksum-Type = %q, want FULL_OBJECT", gotType)
+	}
+
+	headFull := doS3Req(h, http.MethodHead, "/test-bucket/ranged.bin", map[string]string{
+		"x-amz-checksum-mode": "ENABLED",
+	}, nil)
+	if headFull.Code != http.StatusOK {
+		t.Fatalf("full HEAD = %d", headFull.Code)
+	}
+	if got := headFull.Header().Get("X-Amz-Checksum-Crc32"); got != wantCRC32 {
+		t.Fatalf("full HEAD X-Amz-Checksum-Crc32 = %q, want %q", got, wantCRC32)
+	}
+
+	// Ranged 206 Partial Content GET and HEAD MUST omit all x-amz-checksum-* and x-amz-checksum-type headers.
+	checksumHdrs := []string{
+		"X-Amz-Checksum-Crc32",
+		"X-Amz-Checksum-Crc32c",
+		"X-Amz-Checksum-Crc64nvme",
+		"X-Amz-Checksum-Sha1",
+		"X-Amz-Checksum-Sha256",
+		"X-Amz-Checksum-Type",
+	}
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		for _, mode := range []string{"", "ENABLED"} {
+			hdrs := map[string]string{"Range": "bytes=0-0"}
+			if mode != "" {
+				hdrs["x-amz-checksum-mode"] = mode
+			}
+			res := doS3Req(h, method, "/test-bucket/ranged.bin", hdrs, nil)
+			if res.Code != http.StatusPartialContent {
+				t.Fatalf("%s Range=bytes=0-0 mode=%q = %d, want 206 body=%s", method, mode, res.Code, res.Body.String())
+			}
+			wantCR := fmt.Sprintf("bytes 0-0/%d", len(payload))
+			if gotCR := res.Header().Get("Content-Range"); gotCR != wantCR {
+				t.Fatalf("%s Range=bytes=0-0 Content-Range = %q, want %q", method, gotCR, wantCR)
+			}
+			if method == http.MethodGet && !bytes.Equal(res.Body.Bytes(), payload[:1]) {
+				t.Fatalf("GET Range=bytes=0-0 body = %q, want %q", res.Body.Bytes(), payload[:1])
+			}
+			for _, ch := range checksumHdrs {
+				if v := res.Header().Get(ch); v != "" {
+					t.Fatalf("%s 206 Partial Content (mode=%q) unexpectedly emitted %s=%q", method, mode, ch, v)
+				}
+			}
+		}
+	}
+}

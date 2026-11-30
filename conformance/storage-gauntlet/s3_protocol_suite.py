@@ -731,28 +731,46 @@ def test_rfc9110_conditionals(s3: Any, endpoint: str, bucket: str) -> None:
 # 5. Byte Ranges
 # ---------------------------------------------------------------------------
 
+def _assert_no_checksum_headers(resp: dict[str, Any], label: str) -> None:
+    hdrs = {k.lower(): v for k, v in resp.get("ResponseMetadata", {}).get("HTTPHeaders", {}).items()}
+    leaked = {k: v for k, v in hdrs.items() if k.startswith("x-amz-checksum-")}
+    assert not leaked, f"{label}: 206 Partial Content must omit x-amz-checksum-* headers, got {leaked!r}"
+
+
 def test_byte_ranges(s3: Any, endpoint: str, bucket: str) -> None:
     key = "range/sample-1024.bin"
     payload = bytes((i * 31 + 7) % 256 for i in range(1024))
     total = len(payload)
-    s3.put_object(Bucket=bucket, Key=key, Body=payload)
+    s3.put_object(Bucket=bucket, Key=key, Body=payload, ChecksumAlgorithm="CRC32")
     try:
-        # 5a. bytes=0-0 (first byte)
-        r_first = s3.get_object(Bucket=bucket, Key=key, Range="bytes=0-0")
+        # Full 200 OK GET with ChecksumMode="ENABLED" MUST include full-object CRC32 checksum.
+        r_full = s3.get_object(Bucket=bucket, Key=key, ChecksumMode="ENABLED")
+        assert r_full["ResponseMetadata"]["HTTPStatusCode"] == 200
+        assert r_full["Body"].read() == payload
+        full_hdrs = {k.lower(): v for k, v in r_full.get("ResponseMetadata", {}).get("HTTPHeaders", {}).items()}
+        assert full_hdrs.get("x-amz-checksum-crc32"), (
+            f"Expected x-amz-checksum-crc32 on full 200 GET with ChecksumMode=ENABLED, got {full_hdrs!r}"
+        )
+
+        # 5a. bytes=0-0 (first byte) with ChecksumMode="ENABLED" -> 206 must omit x-amz-checksum-* headers
+        r_first = s3.get_object(Bucket=bucket, Key=key, Range="bytes=0-0", ChecksumMode="ENABLED")
         assert r_first["ResponseMetadata"]["HTTPStatusCode"] == 206
         assert r_first["ContentRange"] == f"bytes 0-0/{total}"
+        _assert_no_checksum_headers(r_first, "bytes=0-0 (ChecksumMode=ENABLED)")
         assert r_first["Body"].read() == payload[:1]
 
         # 5b. Suffix range bytes=-256
         r_suffix = s3.get_object(Bucket=bucket, Key=key, Range="bytes=-256")
         assert r_suffix["ResponseMetadata"]["HTTPStatusCode"] == 206
         assert r_suffix["ContentRange"] == f"bytes {total - 256}-{total - 1}/{total}"
+        _assert_no_checksum_headers(r_suffix, "bytes=-256")
         assert r_suffix["Body"].read() == payload[-256:]
 
         # 5c. Open range bytes=128-
         r_open = s3.get_object(Bucket=bucket, Key=key, Range="bytes=128-")
         assert r_open["ResponseMetadata"]["HTTPStatusCode"] == 206
         assert r_open["ContentRange"] == f"bytes 128-{total - 1}/{total}"
+        _assert_no_checksum_headers(r_open, "bytes=128-")
         assert r_open["Body"].read() == payload[128:]
 
         # 5d. Unsatisfiable range -> 416 InvalidRange + Content-Range: bytes */<total>

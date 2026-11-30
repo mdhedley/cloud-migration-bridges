@@ -1059,12 +1059,13 @@ func (h *Handler) stampS3ObjectHeaders(
 	for k, v := range meta.Metadata {
 		w.Header().Set("X-Amz-Meta-"+k, v)
 	}
-	if strings.EqualFold(r.Header.Get("x-amz-checksum-mode"), "ENABLED") {
-		stampS3ChecksumHeaders(w.Header(), meta.Checksums, "", false)
+	if !partial {
+		if strings.EqualFold(r.Header.Get("x-amz-checksum-mode"), "ENABLED") {
+			stampS3ChecksumHeaders(w.Header(), meta.Checksums, "", false)
+		} else {
+			stampS3ChecksumHeaders(w.Header(), meta.Checksums, "CRC32", false)
+		}
 	} else {
-		stampS3ChecksumHeaders(w.Header(), meta.Checksums, "CRC32", false)
-	}
-	if partial {
 		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", rStart, rEnd, totalSize))
 	}
 }
