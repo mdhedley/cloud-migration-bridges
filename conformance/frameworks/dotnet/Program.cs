@@ -4,14 +4,20 @@ using Amazon.DynamoDBv2.DataModel;
 using Amazon.DynamoDBv2.DocumentModel;
 using Amazon.DynamoDBv2.Model;
 using Amazon.Runtime;
+using Amazon.SimpleNotificationService;
 using Amazon.SQS;
 using Amazon.SQS.Model;
 using Azure;
+using Azure.Core;
+using Azure.Core.Pipeline;
 using Azure.Messaging.ServiceBus;
+using Azure.Messaging.ServiceBus.Administration;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Specialized;
+using MassTransit;
 using Microsoft.Azure.Cosmos;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace PolyglotFrameworks;
 
@@ -88,6 +94,41 @@ public sealed class FrameworksCosmosContext : DbContext
 }
 
 public sealed record TestCaseResult(string name, string status, long durationMs, string? error = null);
+
+public sealed record MtSqsOrderEvent(string OrderId, string RunId);
+public sealed record MtSbOrderEvent(string OrderId, string RunId);
+
+public sealed class MtSqsConsumer : IConsumer<MtSqsOrderEvent>
+{
+    public static TaskCompletionSource<MtSqsOrderEvent> Received { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public Task Consume(ConsumeContext<MtSqsOrderEvent> context)
+    {
+        Received.TrySetResult(context.Message);
+        return Task.CompletedTask;
+    }
+}
+
+public sealed class SbEndpointPortPolicy(string scheme, string host, int port) : HttpPipelineSynchronousPolicy
+{
+    public override void OnSendingRequest(HttpMessage message)
+    {
+        message.Request.Uri.Scheme = scheme;
+        message.Request.Uri.Host = host;
+        message.Request.Uri.Port = port;
+    }
+}
+
+public sealed class MtSbConsumer : IConsumer<MtSbOrderEvent>
+{
+    public static TaskCompletionSource<MtSbOrderEvent> Received { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public Task Consume(ConsumeContext<MtSbOrderEvent> context)
+    {
+        Received.TrySetResult(context.Message);
+        return Task.CompletedTask;
+    }
+}
 
 public static class Program
 {
@@ -328,6 +369,99 @@ public static class Program
             if (!gotGuard)
             {
                 throw new InvalidOperationException("Expected 400 InvalidBlobType for disabled PageBlob profile");
+            }
+        });
+
+        await RunCase("masstransit_sqs_sns_and_servicebus", async () =>
+        {
+            // 1. MassTransit 8.x Amazon SQS/SNS publish (SNS topic -> SQS subscription) & consume
+            MtSqsConsumer.Received = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var sqsEndpoint = Environment.GetEnvironmentVariable("FRAMEWORKS_SQS_ENDPOINT")!;
+            var sqsServices = new ServiceCollection();
+            sqsServices.AddMassTransit(x =>
+            {
+                x.AddConsumer<MtSqsConsumer>();
+                x.UsingAmazonSqs((ctx, cfg) =>
+                {
+                    cfg.Host(new Uri("amazonsqs://localhost"), h =>
+                    {
+                        h.AccessKey(Environment.GetEnvironmentVariable("AWS_ACCESS_KEY_ID") ?? "test");
+                        h.SecretKey(Environment.GetEnvironmentVariable("AWS_SECRET_ACCESS_KEY") ?? "test");
+                        h.Config(new AmazonSQSConfig { ServiceURL = sqsEndpoint });
+                        h.Config(new AmazonSimpleNotificationServiceConfig { ServiceURL = sqsEndpoint });
+                    });
+                    cfg.Message<MtSqsOrderEvent>(m => m.SetEntityName($"fw-mt-sqs-topic-{runId}"));
+                    cfg.ReceiveEndpoint($"fw-mt-sqs-q-{runId}", e =>
+                    {
+                        e.ConfigureConsumer<MtSqsConsumer>(ctx);
+                    });
+                });
+            });
+            await using (var sp = sqsServices.BuildServiceProvider())
+            {
+                var busControl = sp.GetRequiredService<IBusControl>();
+                await busControl.StartAsync(CancellationToken.None);
+                try
+                {
+                    var pub = sp.GetRequiredService<IPublishEndpoint>();
+                    await pub.Publish(new MtSqsOrderEvent($"mt-sqs-{runId}", runId));
+                    var received = await MtSqsConsumer.Received.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                    if (received.OrderId != $"mt-sqs-{runId}")
+                    {
+                        throw new InvalidOperationException($"Unexpected MassTransit SQS message: {received}");
+                    }
+                }
+                finally
+                {
+                    await busControl.StopAsync(CancellationToken.None);
+                }
+            }
+
+            // 2. MassTransit 8.x Azure Service Bus (split AMQP client + HTTP AtomPub adminClient)
+            MtSbConsumer.Received = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var sbConn = Environment.GetEnvironmentVariable("FRAMEWORKS_SB_CONNECTION_STRING")!;
+            var sbHttpUri = new Uri(Environment.GetEnvironmentVariable("FRAMEWORKS_SB_HTTP_ENDPOINT")!);
+            var sbAdminConn =
+                $"Endpoint=sb://{sbHttpUri.Host}:{sbHttpUri.Port}/;" +
+                "SharedAccessKeyName=RootManageSharedAccessKey;" +
+                "SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
+            await using var sbClient = new ServiceBusClient(sbConn);
+            var adminOpts = new ServiceBusAdministrationClientOptions();
+            adminOpts.AddPolicy(new SbEndpointPortPolicy(sbHttpUri.Scheme, sbHttpUri.Host, sbHttpUri.Port), HttpPipelinePosition.PerCall);
+            var adminClient = new ServiceBusAdministrationClient(sbAdminConn, adminOpts);
+
+            var sbServices = new ServiceCollection();
+            sbServices.AddMassTransit(x =>
+            {
+                x.AddConsumer<MtSbConsumer>();
+                x.UsingAzureServiceBus((ctx, cfg) =>
+                {
+                    cfg.Host(new Uri($"sb://{sbClient.FullyQualifiedNamespace}"), sbClient, adminClient);
+                    cfg.Message<MtSbOrderEvent>(m => m.SetEntityName($"fw-mt-sb-topic-{runId}"));
+                    cfg.SubscriptionEndpoint($"fw-mt-sb-sub-{runId}", $"fw-mt-sb-topic-{runId}", e =>
+                    {
+                        e.ConfigureConsumer<MtSbConsumer>(ctx);
+                    });
+                });
+            });
+            await using (var sp = sbServices.BuildServiceProvider())
+            {
+                var busControl = sp.GetRequiredService<IBusControl>();
+                await busControl.StartAsync(CancellationToken.None);
+                try
+                {
+                    var pub = sp.GetRequiredService<IPublishEndpoint>();
+                    await pub.Publish(new MtSbOrderEvent($"mt-sb-{runId}", runId));
+                    var received = await MtSbConsumer.Received.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                    if (received.OrderId != $"mt-sb-{runId}")
+                    {
+                        throw new InvalidOperationException($"Unexpected MassTransit ServiceBus message: {received}");
+                    }
+                }
+                finally
+                {
+                    await busControl.StopAsync(CancellationToken.None);
+                }
             }
         });
 

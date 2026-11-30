@@ -19,3 +19,13 @@ No copyleft (`GPL`, `AGPL-3.0`) or source-available (`SSPL`, `BSL`) test suites 
 | `Azure/azure-cosmos-dotnet-v3` (`https://github.com/Azure/azure-cosmos-dotnet-v3`) | `MIT` | `a31010044dedd847b82bd24618b2f144b0172daf` | Copyright (c) Microsoft Corporation. All Rights Reserved. | `cosmos-sql`, `cosmos-patch` |
 
 See [`conformance/queries/THIRD_PARTY_NOTICES.md`](conformance/queries/THIRD_PARTY_NOTICES.md) for per-repository scope, license texts, and importer enforcement details.
+
+## Polyglot Conformance Framework Dependencies (`conformance/frameworks/`)
+
+The Layer 2 polyglot ORM & framework conformance suite (`conformance/frameworks/`) pulls only permissively licensed (`Apache-2.0`, `MIT`, `BSD-3-Clause`) open-source frameworks:
+
+| Framework / Package | Version | SPDX License | Upstream Repository | Copyright / Attribution |
+|---|---|---|---|---|
+| `io.awspring.cloud:spring-cloud-aws-dependencies` | `3.4.2` | `Apache-2.0` | `https://github.com/awspring/spring-cloud-aws` | Copyright Spring Cloud AWS authors |
+| `com.azure.spring:spring-cloud-azure-dependencies` | `5.25.0` | `MIT` | `https://github.com/Azure/azure-sdk-for-java` | Copyright Microsoft Corporation |
+| `MassTransit` / `MassTransit.AmazonSQS` / `MassTransit.Azure.ServiceBus.Core` | `8.4.1` (`< 9.0.0`) | `Apache-2.0` | `https://github.com/MassTransit/MassTransit` | Copyright Chris Patterson et al. |

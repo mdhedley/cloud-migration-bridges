@@ -3,6 +3,9 @@ package s3adv
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +16,7 @@ import (
 	"time"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/gcsstore"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
@@ -252,5 +256,141 @@ func TestS3MultipartAbortRaceAndCrossBucketKeyValidation(t *testing.T) {
 		}()
 		close(start)
 		wg.Wait()
+	}
+}
+
+func TestS3SignedAWSChunkedWorkloadPassthroughAndVerifiedSigV4(t *testing.T) {
+	store := gcsstore.NewMemoryBackend()
+	if _, err := store.CreateBucket(context.Background(), "test-bucket", false); err != nil {
+		t.Fatal(err)
+	}
+
+	hmacSHA256Hex := func(key []byte, msg string) string {
+		m := hmac.New(sha256.New, key)
+		_, _ = m.Write([]byte(msg))
+		return hex.EncodeToString(m.Sum(nil))
+	}
+	emptyHash := sha256.Sum256(nil)
+	emptyHex := hex.EncodeToString(emptyHash[:])
+
+	buildChunkedReq := func(ctx context.Context, target, akid, secret string, payload []byte, tamperChunkSig bool) *http.Request {
+		now := time.Now().UTC()
+		amzDate := now.Format("20060102T150405Z")
+		dateStamp := now.Format("20060102")
+		scope := dateStamp + "/us-east-1/s3/aws4_request"
+
+		req := httptest.NewRequest(http.MethodPut, target, nil)
+		req = req.WithContext(ctx)
+		req.Host = "127.0.0.1:8090"
+		req.Header.Set("Content-Encoding", "aws-chunked")
+		req.Header.Set("x-amz-content-sha256", protocol.ContentSHA256StreamingHMAC)
+		req.Header.Set("x-amz-decoded-content-length", fmt.Sprintf("%d", len(payload)))
+		seedSig, signingKey := auth.SignAWSV4Request(req, nil, akid, secret, "", "us-east-1", "s3", now)
+
+		chunkHash := sha256.Sum256(payload)
+		chunk1STS := "AWS4-HMAC-SHA256-PAYLOAD\n" + amzDate + "\n" + scope + "\n" + seedSig + "\n" + emptyHex + "\n" + hex.EncodeToString(chunkHash[:])
+		sig1 := hmacSHA256Hex(signingKey, chunk1STS)
+		if tamperChunkSig {
+			sig1 = strings.Repeat("0", 64)
+		}
+		finalSTS := "AWS4-HMAC-SHA256-PAYLOAD\n" + amzDate + "\n" + scope + "\n" + sig1 + "\n" + emptyHex + "\n" + emptyHex
+		sigFinal := hmacSHA256Hex(signingKey, finalSTS)
+
+		framed := fmt.Sprintf("%x;chunk-signature=%s\r\n%s\r\n0;chunk-signature=%s\r\n\r\n", len(payload), sig1, string(payload), sigFinal)
+		req.Body = io.NopCloser(strings.NewReader(framed))
+		req.ContentLength = int64(len(framed))
+		return req
+	}
+
+	// 1. WORKLOAD_PASSTHROUGH with non-nil SigV4Verifier (Secrets == nil) MUST accept
+	//    AWS SDK v2 default STREAMING-AWS4-HMAC-SHA256-PAYLOAD with dummy test/test creds.
+	passthroughVerifier, err := auth.NewSigV4Verifier(auth.SigV4Config{
+		Resolver: &auth.CompositeSigV4Resolver{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hPassthrough := NewHandler(HandlerOptions{
+		Store:         store,
+		SigV4Verifier: passthroughVerifier,
+	})
+	payload := []byte("aws-chunked-passthrough-payload")
+	ptCtx := auth.ContextWithPrincipal(context.Background(), &auth.CallerPrincipal{
+		AuthMode:    auth.AuthModeWorkloadPassthrough,
+		AccessKeyID: "dev-passthrough",
+	})
+	ptReq := buildChunkedReq(ptCtx, "/test-bucket/pt-chunked.txt", "test", "test", payload, false)
+	ptRR := httptest.NewRecorder()
+	hPassthrough.ServeHTTP(ptRR, ptReq)
+	if ptRR.Code != http.StatusOK {
+		t.Fatalf("WORKLOAD_PASSTHROUGH aws-chunked PutObject = %d body=%s", ptRR.Code, ptRR.Body.String())
+	}
+	ptGet := doS3Req(hPassthrough, http.MethodGet, "/test-bucket/pt-chunked.txt", nil, nil)
+	if ptGet.Code != http.StatusOK || !bytes.Equal(ptGet.Body.Bytes(), payload) {
+		t.Fatalf("GetObject after passthrough aws-chunked = %d body=%q", ptGet.Code, ptGet.Body.String())
+	}
+	if ce := ptGet.Header().Get("Content-Encoding"); ce != "" {
+		t.Fatalf("Content-Encoding = %q, want empty (aws-chunked stripped)", ce)
+	}
+
+	// 2. VERIFIED_HMAC_MAPPING / FEDERATED_PRINCIPAL MUST verify both seed and chunk signatures.
+	akid := "AKIAIOSFODNN7EXAMPLE"
+	secret := "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+	secrets := auth.NewStaticSecretProvider(&auth.HMACKeyRecord{
+		KeyID:  akid,
+		Secret: []byte(secret),
+		Cloud:  auth.CloudAWS,
+	})
+	strictVerifier, err := auth.NewSigV4Verifier(auth.SigV4Config{
+		Resolver: &auth.CompositeSigV4Resolver{Secrets: secrets},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hStrict := NewHandler(HandlerOptions{
+		Store:         store,
+		SigV4Verifier: strictVerifier,
+	})
+
+	hmacCtx := auth.ContextWithPrincipal(context.Background(), &auth.CallerPrincipal{
+		AuthMode:    auth.AuthModeVerifiedHMACMapping,
+		AccessKeyID: akid,
+	})
+	// 2a. Valid rolling chunk signatures succeed.
+	validReq := buildChunkedReq(hmacCtx, "/test-bucket/hmac-valid.txt", akid, secret, payload, false)
+	validRR := httptest.NewRecorder()
+	hStrict.ServeHTTP(validRR, validReq)
+	if validRR.Code != http.StatusOK {
+		t.Fatalf("VERIFIED_HMAC_MAPPING valid aws-chunked PutObject = %d body=%s", validRR.Code, validRR.Body.String())
+	}
+	hmacGet := doS3Req(hStrict, http.MethodGet, "/test-bucket/hmac-valid.txt", nil, nil)
+	if hmacGet.Code != http.StatusOK || !bytes.Equal(hmacGet.Body.Bytes(), payload) {
+		t.Fatalf("GetObject after hmac aws-chunked = %d body=%q", hmacGet.Code, hmacGet.Body.String())
+	}
+
+	// 2b. Invalid chunk signature is rejected with 403 SignatureDoesNotMatch + bridge-auth.
+	badChunkReq := buildChunkedReq(hmacCtx, "/test-bucket/hmac-bad-chunk.txt", akid, secret, payload, true)
+	badChunkRR := httptest.NewRecorder()
+	hStrict.ServeHTTP(badChunkRR, badChunkReq)
+	if badChunkRR.Code != http.StatusForbidden || !strings.Contains(badChunkRR.Body.String(), "SignatureDoesNotMatch") {
+		t.Fatalf("VERIFIED_HMAC_MAPPING tampered chunk = %d body=%s, want 403 SignatureDoesNotMatch", badChunkRR.Code, badChunkRR.Body.String())
+	}
+	if orig := badChunkRR.Header().Get("X-Bridge-Error-Origin"); orig != "bridge-auth" {
+		t.Fatalf("X-Bridge-Error-Origin = %q, want bridge-auth", orig)
+	}
+
+	// 2c. Unknown AKID / invalid seed signature in FEDERATED_PRINCIPAL is rejected with 403 SignatureDoesNotMatch.
+	fedCtx := auth.ContextWithPrincipal(context.Background(), &auth.CallerPrincipal{
+		AuthMode:    auth.AuthModeFederatedPrincipal,
+		AccessKeyID: "federated-caller",
+	})
+	badKeyReq := buildChunkedReq(fedCtx, "/test-bucket/fed-bad-key.txt", "test", "test", payload, false)
+	badKeyRR := httptest.NewRecorder()
+	hStrict.ServeHTTP(badKeyRR, badKeyReq)
+	if badKeyRR.Code != http.StatusForbidden || !strings.Contains(badKeyRR.Body.String(), "SignatureDoesNotMatch") {
+		t.Fatalf("FEDERATED_PRINCIPAL unknown key = %d body=%s, want 403 SignatureDoesNotMatch", badKeyRR.Code, badKeyRR.Body.String())
+	}
+	if orig := badKeyRR.Header().Get("X-Bridge-Error-Origin"); orig != "bridge-auth" {
+		t.Fatalf("X-Bridge-Error-Origin = %q, want bridge-auth", orig)
 	}
 }

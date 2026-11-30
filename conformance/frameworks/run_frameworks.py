@@ -40,9 +40,16 @@ BRIDGE_NAMES = [
     "aws-s3-advanced",
     "azure-blob-storage",
     "azure-servicebus-queues",
+    "secrets-config-kms",
 ]
 
 LANGUAGES = ["python", "typescript", "java", "dotnet", "go"]
+
+REQUIRED_FRAMEWORK_EMULATORS = (
+    "FIRESTORE_EMULATOR_HOST",
+    "PUBSUB_EMULATOR_HOST",
+    "STORAGE_EMULATOR_HOST",
+)
 
 EMULATOR_ENV_VARS = (
     "FIRESTORE_EMULATOR_HOST",
@@ -225,15 +232,33 @@ class _CosmosTLSProxy:
         self._thread.join(timeout=5)
 
 
+def _is_truthy_env(val: str | None) -> bool:
+    return (val or "").strip().lower() in ("1", "true", "yes")
+
+
 def _resolve_mode(requested_mode: str) -> str:
-    has_emulator = any(bool(os.environ.get(var, "").strip()) for var in EMULATOR_ENV_VARS)
     if requested_mode == "auto":
+        if _is_truthy_env(os.environ.get("CI")):
+            missing = [
+                var for var in REQUIRED_FRAMEWORK_EMULATORS if not os.environ.get(var, "").strip()
+            ]
+            if missing:
+                raise RuntimeError(
+                    "CI is enabled and --mode=auto refuses to fall back to memory mode; "
+                    f"missing required emulator env var(s): {', '.join(missing)}"
+                )
+            return "emulator"
+        has_emulator = any(bool(os.environ.get(var, "").strip()) for var in EMULATOR_ENV_VARS)
         return "emulator" if has_emulator else "memory"
-    if requested_mode == "emulator" and not has_emulator:
-        raise RuntimeError(
-            "--mode=emulator requires at least one emulator env var "
-            f"({', '.join(EMULATOR_ENV_VARS)})"
-        )
+    if requested_mode == "emulator":
+        missing = [
+            var for var in REQUIRED_FRAMEWORK_EMULATORS if not os.environ.get(var, "").strip()
+        ]
+        if missing:
+            raise RuntimeError(
+                "--mode=emulator requires all framework emulator env vars "
+                f"({', '.join(REQUIRED_FRAMEWORK_EMULATORS)}); missing: {', '.join(missing)}"
+            )
     return requested_mode
 
 
@@ -572,6 +597,294 @@ def _run_language(
         }
 
 
+def _http_call(
+    port: int,
+    method: str,
+    path: str,
+    headers: dict[str, str] | None = None,
+    body: bytes | str | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        payload = body.encode("utf-8") if isinstance(body, str) else body
+        conn.request(method, path, body=payload, headers=headers or {})
+        resp = conn.getresponse()
+        resp_body = resp.read()
+        resp_hdrs = {k.lower(): v for k, v in resp.getheaders()}
+        return resp.status, resp_hdrs, resp_body
+    finally:
+        conn.close()
+
+
+def _run_cpguard_discovery_check(
+    resolved_mode: str,
+    bins: dict[str, Path],
+    logs_dir: Path,
+    mockgcp_port: int,
+    rw_bridge_ports: dict[str, int],
+) -> dict[str, Any]:
+    """Verify Gap (c): AUTO_PROVISION_DEV=false boot-time discovery & cpguard DDL denial."""
+    t0 = time.monotonic()
+    ro_procs: list[subprocess.Popen[str]] = []
+    ro_logs: list[Any] = []
+    tests: list[dict[str, Any]] = []
+    passed = 0
+    failed = 0
+
+    def record(name: str, fn: Any) -> None:
+        nonlocal passed, failed
+        c0 = time.monotonic()
+        try:
+            fn()
+            passed += 1
+            tests.append(
+                {
+                    "name": name,
+                    "status": "pass",
+                    "durationMs": int(round((time.monotonic() - c0) * 1000)),
+                }
+            )
+        except Exception as exc:
+            failed += 1
+            tests.append(
+                {
+                    "name": name,
+                    "status": "fail",
+                    "durationMs": int(round((time.monotonic() - c0) * 1000)),
+                    "error": str(exc)[:400],
+                }
+            )
+
+    try:
+        # 1. Pre-seed queue and bucket via running AUTO_PROVISION_DEV=true bridges
+        #    (persisted in Pub/Sub and fake-gcs-server in emulator mode).
+        st_q, _, body_q = _http_call(
+            rw_bridge_ports["aws-sqs-sns"],
+            "POST",
+            "/",
+            headers={
+                "Content-Type": "application/x-amz-json-1.0",
+                "X-Amz-Target": "AmazonSQS.CreateQueue",
+                "X-Amzn-Query-Mode": "true",
+            },
+            body=json.dumps({"QueueName": "fw-cpguard-seeded-q"}),
+        )
+        if st_q != 200:
+            raise RuntimeError(
+                f"Pre-seed SQS CreateQueue failed: status={st_q} body={body_q.decode('utf-8', 'replace')}"
+            )
+
+        st_b, _, body_b = _http_call(
+            rw_bridge_ports["aws-s3-advanced"],
+            "PUT",
+            "/fw-cpguard-seeded-bkt",
+        )
+        if st_b not in (200, 409):
+            raise RuntimeError(
+                f"Pre-seed S3 CreateBucket failed: status={st_b} body={body_b.decode('utf-8', 'replace')}"
+            )
+
+        # 2. Launch fresh AUTO_PROVISION_DEV=false instances on free ports.
+        ro_targets = ("aws-dynamodb", "aws-sqs-sns", "aws-s3-advanced")
+        ro_ports = {b: allocate_free_port() for b in ro_targets}
+        gcp_proj = os.environ.get("GCP_PROJECT_ID", "demo-project")
+
+        for bridge in ro_targets:
+            env = os.environ.copy()
+            if resolved_mode == "memory":
+                for emu_var in EMULATOR_ENV_VARS:
+                    env.pop(emu_var, None)
+                env["BRIDGE_STORE_DRIVER"] = "memory"
+            else:
+                env.pop("BRIDGE_STORE_DRIVER", None)
+
+            env.update(
+                {
+                    "BRIDGE_LISTEN_ADDR": f"127.0.0.1:{ro_ports[bridge]}",
+                    "AUTH_MODE": "WORKLOAD_PASSTHROUGH",
+                    "AUTO_PROVISION_DEV": "false",
+                    "ALLOW_DESTRUCTIVE_DEV": "false",
+                    "BRIDGE_SEMANTIC_MODE": "strict",
+                    "GCP_PROJECT_ID": gcp_proj,
+                    "MOCKGCP_ENDPOINT": f"http://127.0.0.1:{mockgcp_port}",
+                    "BRIDGE_PUBLIC_ENDPOINT": f"http://127.0.0.1:{ro_ports[bridge]}",
+                }
+            )
+            if bridge == "aws-dynamodb":
+                env["DDB_TABLES_JSON"] = json.dumps(
+                    [{"name": "fw-cpguard-seeded-tbl", "pk": {"name": "PK", "type": "S"}}]
+                )
+            elif bridge == "aws-sqs-sns":
+                env["BRIDGE_SEED_E2E_TOPOLOGY"] = "false"
+                if resolved_mode == "memory":
+                    env["SQS_QUEUES_JSON"] = json.dumps([{"name": "fw-cpguard-seeded-q"}])
+                else:
+                    env.pop("SQS_QUEUES_JSON", None)
+            elif bridge == "aws-s3-advanced":
+                if resolved_mode == "memory":
+                    env["E2E_S3_BUCKET"] = "fw-cpguard-seeded-bkt"
+                else:
+                    env.pop("E2E_S3_BUCKET", None)
+
+            lf = open(logs_dir / f"{bridge}-cpguard-ro.log", "w", encoding="utf-8")
+            ro_logs.append(lf)
+            proc = subprocess.Popen(
+                [str(bins[bridge])],
+                env=env,
+                stdout=lf,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            ro_procs.append(proc)
+
+        for bridge in ro_targets:
+            wait_for_ready(f"http://127.0.0.1:{ro_ports[bridge]}/healthz/ready")
+
+        # 3. Startup discovery checks (must succeed with HTTP 200).
+        def check_ddb_describe() -> None:
+            st, _, body = _http_call(
+                ro_ports["aws-dynamodb"],
+                "POST",
+                "/",
+                headers={
+                    "Content-Type": "application/x-amz-json-1.0",
+                    "X-Amz-Target": "DynamoDB_20120810.DescribeTable",
+                },
+                body=json.dumps({"TableName": "fw-cpguard-seeded-tbl"}),
+            )
+            if st != 200:
+                raise AssertionError(f"DescribeTable status={st}, body={body.decode('utf-8', 'replace')}")
+            doc = json.loads(body.decode("utf-8"))
+            if doc.get("Table", {}).get("TableName") != "fw-cpguard-seeded-tbl":
+                raise AssertionError(f"Unexpected DescribeTable response: {doc}")
+
+        def check_sqs_get_url() -> None:
+            st, _, body = _http_call(
+                ro_ports["aws-sqs-sns"],
+                "POST",
+                "/",
+                headers={
+                    "Content-Type": "application/x-amz-json-1.0",
+                    "X-Amz-Target": "AmazonSQS.GetQueueUrl",
+                    "X-Amzn-Query-Mode": "true",
+                },
+                body=json.dumps({"QueueName": "fw-cpguard-seeded-q"}),
+            )
+            if st != 200:
+                raise AssertionError(f"GetQueueUrl status={st}, body={body.decode('utf-8', 'replace')}")
+            doc = json.loads(body.decode("utf-8"))
+            if not str(doc.get("QueueUrl", "")).endswith("/fw-cpguard-seeded-q"):
+                raise AssertionError(f"Unexpected GetQueueUrl response: {doc}")
+
+        def check_s3_head_bucket() -> None:
+            st, _, body = _http_call(
+                ro_ports["aws-s3-advanced"],
+                "HEAD",
+                "/fw-cpguard-seeded-bkt",
+            )
+            if st != 200:
+                raise AssertionError(f"HeadBucket status={st}, body={body.decode('utf-8', 'replace')}")
+
+        # 4. Mutating DDL denial checks (status >= 400 + X-Bridge-Error-Origin: bridge-cpguard).
+        def check_ddb_create_denied() -> None:
+            st, hdrs, body = _http_call(
+                ro_ports["aws-dynamodb"],
+                "POST",
+                "/",
+                headers={
+                    "Content-Type": "application/x-amz-json-1.0",
+                    "X-Amz-Target": "DynamoDB_20120810.CreateTable",
+                },
+                body=json.dumps(
+                    {
+                        "TableName": "fw-cpguard-denied-tbl",
+                        "KeySchema": [{"AttributeName": "PK", "KeyType": "HASH"}],
+                        "AttributeDefinitions": [{"AttributeName": "PK", "AttributeType": "S"}],
+                        "BillingMode": "PAY_PER_REQUEST",
+                    }
+                ),
+            )
+            origin = hdrs.get("x-bridge-error-origin", "")
+            if st < 400 or origin != "bridge-cpguard":
+                raise AssertionError(
+                    f"CreateTable got status={st} origin={origin!r} body={body.decode('utf-8', 'replace')}"
+                )
+
+        def check_sqs_create_denied() -> None:
+            st, hdrs, body = _http_call(
+                ro_ports["aws-sqs-sns"],
+                "POST",
+                "/",
+                headers={
+                    "Content-Type": "application/x-amz-json-1.0",
+                    "X-Amz-Target": "AmazonSQS.CreateQueue",
+                    "X-Amzn-Query-Mode": "true",
+                },
+                body=json.dumps({"QueueName": "fw-cpguard-denied-q"}),
+            )
+            origin = hdrs.get("x-bridge-error-origin", "")
+            if st < 400 or origin != "bridge-cpguard":
+                raise AssertionError(
+                    f"CreateQueue got status={st} origin={origin!r} body={body.decode('utf-8', 'replace')}"
+                )
+
+        def check_s3_create_denied() -> None:
+            st, hdrs, body = _http_call(
+                ro_ports["aws-s3-advanced"],
+                "PUT",
+                "/fw-cpguard-denied-bkt",
+            )
+            origin = hdrs.get("x-bridge-error-origin", "")
+            if st < 400 or origin != "bridge-cpguard":
+                raise AssertionError(
+                    f"CreateBucket got status={st} origin={origin!r} body={body.decode('utf-8', 'replace')}"
+                )
+
+        record("cpguard_ro_ddb_describe_table_seeded", check_ddb_describe)
+        record("cpguard_ro_sqs_get_queue_url_seeded", check_sqs_get_url)
+        record("cpguard_ro_s3_head_bucket_seeded", check_s3_head_bucket)
+        record("cpguard_ro_ddb_create_table_denied_origin", check_ddb_create_denied)
+        record("cpguard_ro_sqs_create_queue_denied_origin", check_sqs_create_denied)
+        record("cpguard_ro_s3_create_bucket_denied_origin", check_s3_create_denied)
+
+        elapsed = round(time.monotonic() - t0, 3)
+        ok = failed == 0 and passed > 0
+        return {
+            "language": "cpguard-discovery",
+            "status": "pass" if ok else "fail",
+            "passed": passed,
+            "failed": failed,
+            "total": passed + failed,
+            "durationSec": elapsed,
+            "tests": tests,
+            "error": "" if ok else "One or more AUTO_PROVISION_DEV=false cpguard discovery checks failed",
+        }
+    except Exception as exc:
+        elapsed = round(time.monotonic() - t0, 3)
+        return {
+            "language": "cpguard-discovery",
+            "status": "fail",
+            "passed": passed,
+            "failed": max(failed, 1),
+            "total": passed + max(failed, 1),
+            "durationSec": elapsed,
+            "tests": tests,
+            "error": str(exc),
+        }
+    finally:
+        for p in reversed(ro_procs):
+            if p.poll() is None:
+                p.terminate()
+        for p in reversed(ro_procs):
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait(timeout=5)
+        for lf in ro_logs:
+            lf.close()
+
+
 def format_markdown_report(
     mode: str,
     results: dict[str, dict[str, Any]],
@@ -803,6 +1116,7 @@ def run_frameworks(
                     "FRAMEWORKS_SB_HTTP_ENDPOINT": f"http://127.0.0.1:{bridge_ports['azure-servicebus-queues']}",
                     "FRAMEWORKS_BLOB_ENDPOINT": f"http://127.0.0.1:{bridge_ports['azure-blob-storage']}/{AZURITE_ACCOUNT_NAME}",
                     "FRAMEWORKS_BLOB_CONNECTION_STRING": blob_conn,
+                    "FRAMEWORKS_SECRETS_ENDPOINT": f"http://127.0.0.1:{bridge_ports['secrets-config-kms']}",
                 }
             )
             if java_truststore_opts:
@@ -823,6 +1137,21 @@ def run_frameworks(
                     f"{results[lang].get('durationSec')}s)",
                     flush=True,
                 )
+
+            print("Running AUTO_PROVISION_DEV=false cpguard boot-time discovery check...", flush=True)
+            results["cpguard-discovery"] = _run_cpguard_discovery_check(
+                resolved_mode=resolved_mode,
+                bins=bins,
+                logs_dir=logs_dir,
+                mockgcp_port=mockgcp_port,
+                rw_bridge_ports=bridge_ports,
+            )
+            print(
+                f"  -> cpguard-discovery: {results['cpguard-discovery'].get('status')} "
+                f"({results['cpguard-discovery'].get('passed', 0)}/{results['cpguard-discovery'].get('total', 0)}, "
+                f"{results['cpguard-discovery'].get('durationSec')}s)",
+                flush=True,
+            )
         finally:
             if tls_proxy is not None:
                 tls_proxy.stop()

@@ -1032,3 +1032,95 @@ func TestServiceBusAndQueueStorageErrorOrigins(t *testing.T) {
 		t.Fatalf("missing storage queue = %d origin=%q, want 404 gcp-backend", rrQ.Code, rrQ.Header().Get(errmap.HeaderBridgeErrorOrigin))
 	}
 }
+
+func TestServiceBusAtomPubRulesCRUD(t *testing.T) {
+	pipe, _, cleanup := newTestPipeline(t, true, "")
+	defer cleanup()
+	ts := httptest.NewServer(pipe)
+	defer ts.Close()
+
+	// 1. List rules on seeded subscription order-events/Subscriptions/all
+	listRes, err := http.Get(ts.URL + "/order-events/Subscriptions/all/Rules?api-version=2021-05")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listBody, _ := io.ReadAll(listRes.Body)
+	_ = listRes.Body.Close()
+	if listRes.StatusCode != http.StatusOK || !strings.Contains(string(listBody), "$Default") {
+		t.Fatalf("AtomPub GET Rules = %d body=%s", listRes.StatusCode, string(listBody))
+	}
+
+	// 2. GET $Default rule directly
+	defRes, err := http.Get(ts.URL + "/order-events/Subscriptions/all/Rules/$Default?api-version=2021-05")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defBody, _ := io.ReadAll(defRes.Body)
+	_ = defRes.Body.Close()
+	if defRes.StatusCode != http.StatusOK || !strings.Contains(string(defBody), "RuleDescription") {
+		t.Fatalf("AtomPub GET $Default = %d body=%s", defRes.StatusCode, string(defBody))
+	}
+
+	// 3. PUT SqlFilter rule
+	putXML := `<?xml version="1.0" encoding="utf-8"?><entry xmlns="http://www.w3.org/2005/Atom"><content type="application/xml"><RuleDescription xmlns="http://schemas.microsoft.com/netservices/2010/10/servicebus/connect" xmlns:i="http://www.w3.org/2001/XMLSchema-instance"><Filter i:type="SqlFilter"><SqlExpression>priority = 'high'</SqlExpression></Filter><Name>high-prio</Name></RuleDescription></content></entry>`
+	putReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/order-events/Subscriptions/all/Rules/high-prio?api-version=2021-05", strings.NewReader(putXML))
+	putReq.Header.Set("Content-Type", "application/atom+xml;type=entry;charset=utf-8")
+	putRes, err := http.DefaultClient.Do(putReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putBody, _ := io.ReadAll(putRes.Body)
+	_ = putRes.Body.Close()
+	if putRes.StatusCode != http.StatusOK || !strings.Contains(string(putBody), "priority = &#39;high&#39;") && !strings.Contains(string(putBody), "priority = 'high'") {
+		t.Fatalf("AtomPub PUT Rule = %d body=%s", putRes.StatusCode, string(putBody))
+	}
+
+	// 4. DELETE custom rule denied with 403 bridge-cpguard when ALLOW_DESTRUCTIVE_DEV=false
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/order-events/Subscriptions/all/Rules/high-prio?api-version=2021-05", nil)
+	delRes, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = delRes.Body.Close()
+	if delRes.StatusCode != http.StatusForbidden || delRes.Header.Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginBridgeCPGuard) {
+		t.Fatalf("AtomPub DELETE Rule without ALLOW_DESTRUCTIVE_DEV = %d origin=%q, want 403 bridge-cpguard", delRes.StatusCode, delRes.Header.Get(errmap.HeaderBridgeErrorOrigin))
+	}
+
+	// 5. DELETE via Router directly removes custom rule and subsequent GET returns 404
+	_, svcDel, cleanupDel := newTestPipeline(t, true, "")
+	defer cleanupDel()
+	rtDel := servicebus.NewRouter(svcDel, nil)
+	tsDel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = rtDel.HandleError(w, r)
+	}))
+	defer tsDel.Close()
+
+	putReq2, _ := http.NewRequest(http.MethodPut, tsDel.URL+"/order-events/Subscriptions/all/Rules/high-prio?api-version=2021-05", strings.NewReader(putXML))
+	putReq2.Header.Set("Content-Type", "application/atom+xml;type=entry;charset=utf-8")
+	putRes2, err := http.DefaultClient.Do(putReq2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = putRes2.Body.Close()
+	if putRes2.StatusCode != http.StatusOK {
+		t.Fatalf("AtomPub PUT Rule (tsDel) = %d", putRes2.StatusCode)
+	}
+
+	delReq2, _ := http.NewRequest(http.MethodDelete, tsDel.URL+"/order-events/Subscriptions/all/Rules/high-prio?api-version=2021-05", nil)
+	delRes2, err := http.DefaultClient.Do(delReq2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = delRes2.Body.Close()
+	if delRes2.StatusCode != http.StatusOK {
+		t.Fatalf("AtomPub DELETE Rule = %d", delRes2.StatusCode)
+	}
+	missRes, err := http.Get(tsDel.URL + "/order-events/Subscriptions/all/Rules/high-prio?api-version=2021-05")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = missRes.Body.Close()
+	if missRes.StatusCode != http.StatusNotFound {
+		t.Fatalf("AtomPub GET deleted rule = %d, want 404", missRes.StatusCode)
+	}
+}
