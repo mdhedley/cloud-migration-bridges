@@ -94,6 +94,11 @@ run "spanner_cloud_run_internal" {
   }
 
   assert {
+    condition     = strcontains(google_spanner_database.this[0].ddl[0], "CREATE TABLE bridge_documents") && strcontains(google_spanner_database.this[0].ddl[0], "fields_json JSON NOT NULL") && !strcontains(google_spanner_database.this[0].ddl[0], "payload JSON NOT NULL")
+    error_message = "Expected nosqlstore-aligned Spanner bridge_documents DDL with fields_json JSON NOT NULL."
+  }
+
+  assert {
     condition     = google_spanner_database_iam_member.spanner_user[0].role == "roles/spanner.databaseUser"
     error_message = "Spanner must grant least-privilege roles/spanner.databaseUser."
   }

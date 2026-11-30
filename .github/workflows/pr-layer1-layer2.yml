@@ -73,7 +73,28 @@ jobs:
 
           with open("conformance/cohort/cohort-catalog.json", encoding="utf-8") as f:
               cat = json.load(f)
-          assert len(cat["cohortApplications"]) >= 10, "Expected at least 10 cohort applications"
+          apps = cat["cohortApplications"]
+          assert len(apps) >= 14, f"Expected >= 14 cohort applications, got {len(apps)}"
+          expected_ids = {f"C-{i:02d}" for i in range(1, 15)}
+          actual_ids = {a.get("cohortId") for a in apps}
+          assert expected_ids.issubset(actual_ids), f"Missing cohort entries: {sorted(expected_ids - actual_ids)}"
+          allowed_licenses = set(cat["allowedLicenses"])
+          sha40_re = re.compile(r"^[0-9a-f]{40}$")
+          for app in apps:
+              cid = app["cohortId"]
+              pin = app.get("pinnedCommit", "")
+              assert sha40_re.fullmatch(pin), f"{cid}: pinnedCommit must be 40-char lowercase hex, got {pin!r}"
+              assert app.get("spdxLicense") in allowed_licenses, f"{cid}: disallowed spdxLicense {app.get('spdxLicense')!r}"
+              for comp in app.get("companionRepositories", []):
+                  assert isinstance(comp, dict), f"{cid}: companionRepositories entry must be an object, got {comp!r}"
+                  assert comp.get("repository"), f"{cid}: companionRepositories entry missing repository"
+                  cpin = comp.get("pinnedCommit", "")
+                  assert sha40_re.fullmatch(cpin), f"{cid} companion {comp.get('repository')}: invalid pinnedCommit {cpin!r}"
+                  assert comp.get("spdxLicense") in allowed_licenses, f"{cid} companion {comp.get('repository')}: disallowed spdxLicense {comp.get('spdxLicense')!r}"
+          c01 = next(a for a in apps if a["cohortId"] == "C-01")
+          c01_subpaths = set(c01.get("subpaths", []))
+          assert "gov2/scenarios" not in c01_subpaths, "C-01 still contains invalid gov2/scenarios subpath"
+          assert {"gov2/dynamodb/scenarios", "gov2/workflows"}.issubset(c01_subpaths), f"C-01 missing valid Go v2 subpaths: {sorted(c01_subpaths)}"
 
           skip_dirs = {".git", ".agents", "node_modules", ".venv", "dist", "target", "build", "vendor"}
           local_only_root_mds = {"PROJECT.md", "TEST_INFRA.md", "TEST_READY.md"}
@@ -120,7 +141,7 @@ jobs:
           import re
           import yaml
 
-          for wf in (".github/workflows/release.yml", ".github/workflows/pr-layer1-layer2.yml"):
+          for wf in (".github/workflows/release.yml", ".github/workflows/pr-layer1-layer2.yml", ".github/workflows/weekly-layer3-train.yml"):
               with open(wf, encoding="utf-8") as f:
                   yaml.safe_load(f)
 
@@ -160,6 +181,11 @@ jobs:
 
       - name: Validate Query Oracles Compose File
         run: docker compose -f conformance/queries/docker-compose.oracles.yml config --quiet
+
+      - name: Validate Layer 3 Train Matrix Script & Cohort Runner Unit Tests
+        run: |
+          bash -n conformance/scripts/plan-train-matrix.sh
+          make test-cohort-unit
 
   docker-distroless-validate:
     name: Distroless Container Build, Size & Runtime Hardening ($0)
@@ -395,6 +421,14 @@ jobs:
               )
             fi
           done
+          cp -R conformance/cohort/terraform "${RUNNER_TEMP}/cohort-terraform"
+          echo "Testing conformance/cohort/terraform..."
+          (
+            cd "${RUNNER_TEMP}/cohort-terraform"
+            terraform init -backend=false -input=false -no-color
+            terraform validate -no-color
+            terraform test -no-color
+          )
 
   layer2-conformance-e2e:
     name: Layer 2 Conformance & Opaque-Box E2E ($0)
@@ -454,6 +488,7 @@ jobs:
           make -n test-protocol-torture
           make -n test-bilingual-fuzz
           make -n test-asl-events
+          make -n cohort-up cohort-verify cohort-destroy test-cohort-unit
 
       - name: Start Firestore, Pub/Sub & GCS Emulators (Non-Colliding Ports)
         env:

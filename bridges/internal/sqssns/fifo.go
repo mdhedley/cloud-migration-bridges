@@ -24,6 +24,9 @@ func buildFirestoreClientOptions(cfg Config) (gcpclient.DialConfig, []option.Cli
 	emuHost := strings.TrimSpace(cfg.FirestoreEmulatorHost)
 	if emuHost != "" {
 		norm := strings.TrimRight(strings.TrimPrefix(strings.TrimPrefix(emuHost, "http://"), "https://"), "/")
+		if strings.TrimSpace(os.Getenv(gcpclient.EnvFirestoreEmulator)) == "" {
+			_ = os.Setenv(gcpclient.EnvFirestoreEmulator, norm)
+		}
 		dialOpts = append(dialOpts, gcpclient.WithEnvLookup(func(k string) (string, bool) {
 			if k == gcpclient.EnvFirestoreEmulator {
 				return norm, true
@@ -31,7 +34,7 @@ func buildFirestoreClientOptions(cfg Config) (gcpclient.DialConfig, []option.Cli
 			return os.LookupEnv(k)
 		}))
 	} else {
-		creds := gcpclient.NewContextBearerCredentials(gcpclient.WithAllowEmptyToken(true))
+		creds := gcpclient.NewADCBearerCredentials(gcpclient.ServiceFirestore)
 		dialOpts = append(dialOpts, gcpclient.WithPerRPCCredentials(creds))
 	}
 

@@ -11,7 +11,9 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"sort"
 	"strconv"
@@ -27,6 +29,17 @@ const (
 	sigV4Algorithm          = "AWS4-HMAC-SHA256"
 	sigV4Terminator         = "aws4_request"
 	maxPresignedSeconds     = 604800 // 7 days
+
+	// HeaderBridgeForwardedHost is the forwarded host header sent by an
+	// IAM-protected reverse proxy (such as BridgeProxyServer) when Cloud Run
+	// routing requires rewriting Host to the service domain while the client
+	// signed the local loopback proxy host:port.
+	HeaderBridgeForwardedHost = "X-Bridge-Forwarded-Host"
+
+	// EnvTrustForwardedHost is the opt-in environment variable ("true") that
+	// allows SigV4 verification to fall back to X-Bridge-Forwarded-Host when
+	// r.Host verification does not match. Strictly false by default.
+	EnvTrustForwardedHost = "BRIDGE_TRUST_FORWARDED_HOST"
 )
 
 // SigV4Credential represents a resolved signing credential (either an unsealed
@@ -107,10 +120,11 @@ func (r *CompositeSigV4Resolver) ResolveSigV4Credential(ctx context.Context, acc
 
 // SigV4Config configures SigV4Verifier.
 type SigV4Config struct {
-	Resolver     SigV4CredentialResolver
-	MaxClockSkew time.Duration // Default: 5m (±5m replay window)
-	MaxBodyBytes int64         // Default: 16 MiB
-	Clock        func() time.Time
+	Resolver           SigV4CredentialResolver
+	MaxClockSkew       time.Duration // Default: 5m (±5m replay window)
+	MaxBodyBytes       int64         // Default: 16 MiB
+	Clock              func() time.Time
+	TrustForwardedHost bool // Opt-in: allow X-Bridge-Forwarded-Host fallback when r.Host differs (default: false)
 }
 
 // SigV4Result holds verified AWS SigV4 authentication output.
@@ -131,10 +145,11 @@ type SigV4Result struct {
 // requests with S3 vs non-S3 URI canonicalization, ±5m replay enforcement,
 // O(1) streaming body SHA-256 verification, and aws-chunked streaming setup.
 type SigV4Verifier struct {
-	resolver     SigV4CredentialResolver
-	maxClockSkew time.Duration
-	maxBodyBytes int64
-	clock        func() time.Time
+	resolver           SigV4CredentialResolver
+	maxClockSkew       time.Duration
+	maxBodyBytes       int64
+	clock              func() time.Time
+	trustForwardedHost bool
 }
 
 // NewSigV4Verifier constructs a SigV4Verifier.
@@ -155,10 +170,11 @@ func NewSigV4Verifier(cfg SigV4Config) (*SigV4Verifier, error) {
 		clock = time.Now
 	}
 	return &SigV4Verifier{
-		resolver:     cfg.Resolver,
-		maxClockSkew: skew,
-		maxBodyBytes: maxBody,
-		clock:        clock,
+		resolver:           cfg.Resolver,
+		maxClockSkew:       skew,
+		maxBodyBytes:       maxBody,
+		clock:              clock,
+		trustForwardedHost: cfg.TrustForwardedHost,
 	}, nil
 }
 
@@ -253,26 +269,40 @@ func (v *SigV4Verifier) VerifyRequest(ctx context.Context, r *http.Request) (*Si
 
 	canonURI := canonicalizeURI(r.URL, params.service == "s3")
 	canonQuery := canonicalizeQuery(r.URL.RawQuery, params.isPresigned)
-	canonHeaders, signedHdrsStr := canonicalizeHeaders(r, params.signedHeaders)
-
-	canonReq := r.Method + "\n" +
-		canonURI + "\n" +
-		canonQuery + "\n" +
-		canonHeaders + "\n" +
-		signedHdrsStr + "\n" +
-		payloadHash
-
-	canonReqHash := sha256.Sum256([]byte(canonReq))
-	stringToSign := sigV4Algorithm + "\n" +
-		params.amzDateRaw + "\n" +
-		params.scope + "\n" +
-		hex.EncodeToString(canonReqHash[:])
-
 	signingKey := DeriveSigV4SigningKey(cred.SecretAccessKey, params.dateStamp, params.region, params.service)
-	expectedSig := hex.EncodeToString(hmacSHA256(signingKey, []byte(stringToSign)))
 
-	if subtle.ConstantTimeCompare([]byte(expectedSig), []byte(strings.ToLower(params.signature))) != 1 {
-		return nil, ErrSignatureDoesNotMatch
+	computeExpectedSig := func(hostOverride string) string {
+		canonHeaders, signedHdrsStr := canonicalizeHeadersWithHost(r, params.signedHeaders, hostOverride)
+		canonReq := r.Method + "\n" +
+			canonURI + "\n" +
+			canonQuery + "\n" +
+			canonHeaders + "\n" +
+			signedHdrsStr + "\n" +
+			payloadHash
+		canonReqHash := sha256.Sum256([]byte(canonReq))
+		stringToSign := sigV4Algorithm + "\n" +
+			params.amzDateRaw + "\n" +
+			params.scope + "\n" +
+			hex.EncodeToString(canonReqHash[:])
+		return hex.EncodeToString(hmacSHA256(signingKey, []byte(stringToSign)))
+	}
+
+	providedSig := strings.ToLower(params.signature)
+	expectedSig := computeExpectedSig("")
+	if subtle.ConstantTimeCompare([]byte(expectedSig), []byte(providedSig)) != 1 {
+		matched := false
+		if v.trustForwardedHost {
+			if fwdHost, ok := sanitizeForwardedHost(r); ok {
+				fwdSig := computeExpectedSig(fwdHost)
+				if subtle.ConstantTimeCompare([]byte(fwdSig), []byte(providedSig)) == 1 {
+					expectedSig = fwdSig
+					matched = true
+				}
+			}
+		}
+		if !matched {
+			return nil, ErrSignatureDoesNotMatch
+		}
 	}
 
 	res := &SigV4Result{
@@ -666,14 +696,21 @@ func canonicalizeQuery(rawQuery string, omitSignature bool) string {
 }
 
 func canonicalizeHeaders(r *http.Request, signedHeaders []string) (string, string) {
+	return canonicalizeHeadersWithHost(r, signedHeaders, "")
+}
+
+func canonicalizeHeadersWithHost(r *http.Request, signedHeaders []string, hostOverride string) (string, string) {
 	var b strings.Builder
 	for _, h := range signedHeaders {
 		b.WriteString(h)
 		b.WriteByte(':')
 		if h == "host" {
-			host := r.Host
-			if host == "" && r.URL != nil {
-				host = r.URL.Host
+			host := hostOverride
+			if host == "" {
+				host = r.Host
+				if host == "" && r.URL != nil {
+					host = r.URL.Host
+				}
 			}
 			b.WriteString(collapseHeaderWhitespace(host))
 		} else {
@@ -690,6 +727,104 @@ func canonicalizeHeaders(r *http.Request, signedHeaders []string) (string, strin
 		b.WriteByte('\n')
 	}
 	return b.String(), strings.Join(signedHeaders, ";")
+}
+
+// sanitizeForwardedHost extracts a single sanitized host[:port] value from
+// X-Bridge-Forwarded-Host, failing closed on empty, multi-valued, comma-list,
+// control-character, path/userinfo, or invalid host/port inputs.
+func sanitizeForwardedHost(r *http.Request) (string, bool) {
+	if r == nil || r.Header == nil {
+		return "", false
+	}
+	vals := r.Header.Values(HeaderBridgeForwardedHost)
+	var found string
+	for _, v := range vals {
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			continue
+		}
+		if found != "" {
+			return "", false
+		}
+		found = trimmed
+	}
+	if found == "" {
+		return "", false
+	}
+	for i := 0; i < len(found); i++ {
+		c := found[i]
+		if c <= 0x20 || c >= 0x7f {
+			return "", false
+		}
+		switch c {
+		case ',', ';', '/', '\\', '@', '?', '#':
+			return "", false
+		}
+	}
+	if host, port, err := net.SplitHostPort(found); err == nil {
+		if host == "" || port == "" {
+			return "", false
+		}
+		for i := 0; i < len(port); i++ {
+			if port[i] < '0' || port[i] > '9' {
+				return "", false
+			}
+		}
+		p, err := strconv.Atoi(port)
+		if err != nil || p < 1 || p > 65535 {
+			return "", false
+		}
+		if !isValidHostPart(host) {
+			return "", false
+		}
+		return found, true
+	}
+	host := found
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		ip, err := netip.ParseAddr(host[1 : len(host)-1])
+		if err != nil || ip.Zone() != "" {
+			return "", false
+		}
+		return found, true
+	}
+	if strings.ContainsAny(host, ":[]") {
+		return "", false
+	}
+	if !isValidHostPart(host) {
+		return "", false
+	}
+	return found, true
+}
+
+func isValidHostPart(host string) bool {
+	if host == "" || len(host) > 253 {
+		return false
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.Zone() == ""
+	}
+	if strings.ContainsAny(host, ":[]") {
+		return false
+	}
+	if strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if label == "" || len(label) > 63 {
+			return false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			isOK := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+			if !isOK {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func collapseHeaderWhitespace(s string) string {

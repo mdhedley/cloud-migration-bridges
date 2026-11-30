@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"net/http"
+	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/bridgeboot"
@@ -45,7 +47,20 @@ func main() {
 		bridgeboot.FatalConfigError(err)
 	}
 
-	backend := secretskms.NewBackend(ctx, cfg.Emulators.MockGCP, cfg.Emulators.MockGCP != "")
+	driver := strings.ToLower(strings.TrimSpace(os.Getenv("BRIDGE_STORE_DRIVER")))
+	liveGCP := cfg.Emulators.MockGCP == "" && cfg.GCPProjectID != "" && driver != "memory"
+	kmsKeyRes := strings.TrimSpace(os.Getenv("COHORT_TEST_KMS_KEY_ID"))
+	if kmsKeyRes == "" {
+		kmsKeyRes = strings.TrimSpace(os.Getenv("KMS_KEY_ID"))
+	}
+	backend := secretskms.NewBackendWithConfig(ctx, secretskms.BackendConfig{
+		MockGCPEndpoint:       cfg.Emulators.MockGCP,
+		ProjectID:             cfg.GCPProjectID,
+		Region:                cfg.GCPRegion,
+		DefaultKMSKeyResource: kmsKeyRes,
+		LiveGCP:               liveGCP,
+		SeedFixtures:          cfg.Emulators.MockGCP != "",
+	})
 	h, err = secretskms.NewHandler(secretskms.HandlerOptions{
 		Backend:      backend,
 		JWKSVerifier: rt.JWKSVerifier,

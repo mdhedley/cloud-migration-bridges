@@ -74,14 +74,11 @@ func NewBigtableStore(ctx context.Context, cfg BigtableConfig) (*BigtableStore, 
 	if emulator != "" {
 		_ = os.Setenv(gcpclient.EnvBigtableEmulator, emulator)
 	} else if len(opts) == 0 {
-		creds := gcpclient.NewContextBearerCredentials(gcpclient.WithAllowEmptyToken(true))
-		dialCfg, err := gcpclient.BuildDialConfig(gcpclient.ServiceBigtable, gcpclient.WithPerRPCCredentials(creds))
+		_, dialOpts, err := defaultBigtableDialOptions()
 		if err != nil {
 			return nil, err
 		}
-		for _, do := range dialCfg.GRPCDialOptions {
-			opts = append(opts, option.WithGRPCDialOption(do))
-		}
+		opts = append(opts, dialOpts...)
 	}
 
 	client, err := bigtable.NewClient(ctx, proj, inst, opts...)
@@ -95,6 +92,19 @@ func NewBigtableStore(ctx context.Context, cfg BigtableConfig) (*BigtableStore, 
 		known:    make(map[string]struct{}),
 		changes:  make(map[string][]ChangeEvent),
 	}, nil
+}
+
+func defaultBigtableDialOptions() (*gcpclient.BearerTokenCredentials, []option.ClientOption, error) {
+	creds := gcpclient.NewADCBearerCredentials(gcpclient.ServiceBigtable)
+	dialCfg, err := gcpclient.BuildDialConfig(gcpclient.ServiceBigtable, gcpclient.WithPerRPCCredentials(creds))
+	if err != nil {
+		return nil, nil, err
+	}
+	opts := make([]option.ClientOption, 0, len(dialCfg.GRPCDialOptions))
+	for _, do := range dialCfg.GRPCDialOptions {
+		opts = append(opts, option.WithGRPCDialOption(do))
+	}
+	return creds, opts, nil
 }
 
 func (b *BigtableStore) BackendName() string {

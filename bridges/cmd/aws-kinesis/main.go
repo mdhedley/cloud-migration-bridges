@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"net/http"
+	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/bridgeboot"
@@ -66,7 +68,9 @@ func main() {
 	}
 
 	metrics := kinesis.RegisterKinesisMetrics(rt.Telemetry.Metrics.Registry())
-	if kinCfg.PubSubEmulatorHost != "" {
+	usePubSub := kinCfg.PubSubEmulatorHost != "" ||
+		(cfg.GCPProjectID != "" && !strings.EqualFold(strings.TrimSpace(os.Getenv("BRIDGE_STORE_DRIVER")), "memory") && cfg.Emulators.MockGCP == "")
+	if usePubSub {
 		backend, err = kinesis.NewPubSubBackend(ctx, kinCfg, metrics)
 	} else {
 		backend = kinesis.NewMemoryBackend(kinCfg, metrics)

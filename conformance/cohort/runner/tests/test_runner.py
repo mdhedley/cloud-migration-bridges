@@ -1,0 +1,1619 @@
+"""Hermetic ($0, Python 3.12 stdlib unittest) suite for conformance/cohort/runner."""
+
+from __future__ import annotations
+
+import http.client
+import http.server
+import json
+import os
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from typing import Any
+
+from conformance.cohort.runner.adapters.c12 import run_bigtable_window
+from conformance.cohort.runner.catalog import (
+    CATALOG_PATH_DEFAULT,
+    CatalogValidationError,
+    clone_pinned_repository,
+    load_catalog,
+    verify_license_file_on_disk,
+    verify_subpaths_exist,
+)
+from conformance.cohort.runner.cli import (
+    CANONICAL_BRIDGES,
+    REPO_ROOT_DEFAULT,
+    RunnerValidationError,
+    build_run_context,
+    parse_cohort_filter,
+    redact_secrets,
+    validate_expires_epoch,
+    validate_run_id,
+)
+from conformance.cohort.runner.destroy import (
+    destroy_and_verify_zero_orphans,
+    scan_run_orphans,
+)
+from conformance.cohort.runner.gates.gate_b import (
+    validate_bigtable_cell,
+    validate_bilingual_native_document,
+    validate_gcs_object_bytes,
+    validate_pubsub_message_payload,
+    validate_spanner_row,
+)
+from conformance.cohort.runner.gates.gate_c import detect_memory_fallback, evaluate_audit_logs
+from conformance.cohort.runner.proxy import BridgeProxyPool
+from conformance.cohort.runner.up import (
+    build_docker_build_command,
+    build_terraform_vars,
+    declared_terraform_variables,
+    provision_cohort,
+)
+from conformance.cohort.runner.verify import render_markdown_report, write_reports
+
+
+class CatalogTests(unittest.TestCase):
+    def test_live_catalog_is_valid_with_all_14_cohorts_and_15_bridges(self) -> None:
+        cat = load_catalog(CATALOG_PATH_DEFAULT)
+        self.assertEqual(len(cat.cohorts), 14)
+        self.assertEqual(set(cat.active_bridges(None)), set(CANONICAL_BRIDGES))
+        c01 = cat.select(["C-01"])[0]
+        self.assertIn("gov2/dynamodb/scenarios", c01.subpaths)
+        self.assertIn("gov2/workflows", c01.subpaths)
+        self.assertNotIn("gov2/scenarios", c01.subpaths)
+
+    def test_rejects_missing_or_invalid_pinned_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "catalog.json"
+            doc = json.loads(CATALOG_PATH_DEFAULT.read_text(encoding="utf-8"))
+            doc["cohortApplications"][0]["pinnedCommit"] = "INVALID_SHORT_SHA"
+            p.write_text(json.dumps(doc), encoding="utf-8")
+            with self.assertRaises(CatalogValidationError):
+                load_catalog(p)
+
+            doc["cohortApplications"][0]["pinnedCommit"] = ""
+            p.write_text(json.dumps(doc), encoding="utf-8")
+            with self.assertRaises(CatalogValidationError):
+                load_catalog(p)
+
+    def test_rejects_disallowed_license_and_validates_license_code_mit(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "catalog.json"
+            doc = json.loads(CATALOG_PATH_DEFAULT.read_text(encoding="utf-8"))
+            c12 = [a for a in doc["cohortApplications"] if a["cohortId"] == "C-12"][0]
+            ef_comp = [c for c in c12["companionRepositories"] if "EntityFramework.Docs" in c["repository"]][0]
+            self.assertEqual(ef_comp["spdxLicense"], "MIT")
+            self.assertEqual(ef_comp["licenseFile"], "LICENSE-CODE")
+
+            ef_comp["spdxLicense"] = "CC-BY-4.0"
+            p.write_text(json.dumps(doc), encoding="utf-8")
+            with self.assertRaises(CatalogValidationError):
+                load_catalog(p)
+
+            ef_comp["spdxLicense"] = "AGPL-3.0"
+            p.write_text(json.dumps(doc), encoding="utf-8")
+            with self.assertRaises(CatalogValidationError):
+                load_catalog(p)
+
+    def test_verify_license_file_on_disk_checks_mit_text(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo_dir = Path(td)
+            (repo_dir / "LICENSE-CODE").write_text("The MIT License (MIT)\nPermission is hereby granted, free of charge...", encoding="utf-8")
+            verify_license_file_on_disk(repo_dir, "MIT", "LICENSE-CODE", "C-12")
+
+            (repo_dir / "LICENSE-CODE").write_text("GNU AFFERO GENERAL PUBLIC LICENSE", encoding="utf-8")
+            with self.assertRaises(CatalogValidationError):
+                verify_license_file_on_disk(repo_dir, "MIT", "LICENSE-CODE", "C-12")
+
+    def test_clone_redacts_github_token_on_failure_and_verifies_head(self) -> None:
+        secret_tok = "ghp_superSecretTokenValue123456"
+        sha = "a" * 40
+
+        def _failing_git(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            cmd = args[0]
+            if "fetch" in cmd:
+                return subprocess.CompletedProcess(
+                    cmd, 128, "", f"fatal: Authentication failed for https://x-access-token:{secret_tok}@github.com/org/repo.git"
+                )
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(CatalogValidationError) as ctx:
+                clone_pinned_repository(
+                    "https://github.com/mdhedley/gcp-migration-bridges",
+                    sha,
+                    Path(td) / "c14",
+                    github_token=secret_tok,
+                    run_cmd=_failing_git,
+                )
+            self.assertNotIn(secret_tok, str(ctx.exception))
+            self.assertIn("***", str(ctx.exception))
+
+        # Verify subpath check on successful checkout
+        with tempfile.TemporaryDirectory() as td:
+            dest = Path(td) / "ok"
+
+            def _ok_git(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+                cmd = args[0]
+                if "rev-parse" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, sha + "\n", "")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            clone_pinned_repository(
+                "https://github.com/org/repo",
+                sha,
+                dest,
+                subpaths=["."],
+                run_cmd=_ok_git,
+            )
+            with self.assertRaises(CatalogValidationError):
+                verify_subpaths_exist(dest, ["missing/subpath"], "test")
+
+
+class ValidationTests(unittest.TestCase):
+    def test_run_id_sanitization(self) -> None:
+        self.assertEqual(validate_run_id("gh-123456-1"), "gh-123456-1")
+        self.assertEqual(validate_run_id("local-1732999999"), "local-1732999999")
+        for bad in ("", "abc", "ABC-1234", "run_with_underscore", "-leadhyphen", "trail-", "x" * 33):
+            with self.assertRaises(RunnerValidationError):
+                validate_run_id(bad)
+
+    def test_expires_epoch_rejects_iso8601_and_past_timestamps(self) -> None:
+        now = 1_760_000_000
+        self.assertEqual(validate_expires_epoch("1760002700", now=now), 1_760_002_700)
+        self.assertEqual(validate_expires_epoch(None, ttl_seconds=1800, now=now), now + 1800)
+        for bad in ("2026-11-30T22:00:00Z", "1760000000.5", "-10", str(now - 5), str(now), True):
+            with self.assertRaises(RunnerValidationError):
+                validate_expires_epoch(bad, now=now)
+
+    def test_parse_cohort_filter(self) -> None:
+        self.assertIsNone(parse_cohort_filter("all"))
+        self.assertEqual(parse_cohort_filter("C-01, C-12,C-01"), ["C-01", "C-12"])
+        with self.assertRaises(RunnerValidationError):
+            parse_cohort_filter("C-999")
+
+    def test_redact_secrets(self) -> None:
+        msg = "Bearer ya29.abc123token and https://user:secretpass@github.com/org/repo"
+        clean = redact_secrets(msg, extra_secrets=["secretpass"])
+        self.assertNotIn("ya29.abc123token", clean)
+        self.assertNotIn("secretpass", clean)
+
+
+class ProxyTests(unittest.TestCase):
+    def test_proxy_injects_serverless_auth_without_clobbering_sigv4_or_audit_headers(self) -> None:
+        captured: list[dict[str, Any]] = []
+
+        class _Upstream(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or "0")
+                body = self.rfile.read(length)
+                captured.append(
+                    {
+                        "path": self.path,
+                        "headers": {k.lower(): v for k, v in self.headers.items()},
+                        "body": body,
+                    }
+                )
+                # Simulate IAM edge 401 once if token == "stale-token"
+                if self.headers.get("X-Serverless-Authorization") == "Bearer stale-token":
+                    self.send_response(401)
+                    self.send_header("Content-Length", "12")
+                    self.end_headers()
+                    self.wfile.write(b"unauthorized")
+                    return
+                resp = b'{"ok":true}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _Upstream)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        host, port = srv.server_address[:2]
+        tokens = iter(["stale-token", "fresh-id-token-xyz"])
+
+        try:
+            with BridgeProxyPool(
+                {"aws-dynamodb": f"http://{host}:{port}"},
+                token_fetcher=lambda _aud: next(tokens),
+            ) as pool:
+                local = pool.url_for("aws-dynamodb")
+                self.assertEqual(pool.sdk_env()["AWS_ENDPOINT_URL_DYNAMODB"], local)
+
+                conn = http.client.HTTPConnection("127.0.0.1", int(local.rsplit(":", 1)[1]), timeout=5)
+                sigv4 = "AWS4-HMAC-SHA256 Credential=ASIA123/20261130/us-east-1/dynamodb/aws4_request"
+                reason = "actor=alice@corp.com;src=DynamoDB.PutItem;trace=run1"
+                conn.request(
+                    "POST",
+                    "/",
+                    body=b'{"TableName":"orders"}',
+                    headers={
+                        "Authorization": sigv4,
+                        "X-Amz-Target": "DynamoDB_20120810.PutItem",
+                        "X-Goog-Request-Reason": reason,
+                        "x-goog-custom-audit-actor": "alice@corp.com",
+                        "Content-Type": "application/x-amz-json-1.0",
+                    },
+                )
+                resp = conn.getresponse()
+                resp_body = resp.read()
+                conn.close()
+
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(resp_body, b'{"ok":true}')
+                self.assertEqual(len(captured), 2)
+                last_hdrs = captured[-1]["headers"]
+                self.assertEqual(last_hdrs["x-serverless-authorization"], "Bearer fresh-id-token-xyz")
+                self.assertEqual(last_hdrs["authorization"], sigv4)
+                self.assertEqual(last_hdrs["x-goog-request-reason"], reason)
+                self.assertEqual(last_hdrs["x-goog-custom-audit-actor"], "alice@corp.com")
+                self.assertEqual(captured[-1]["body"], b'{"TableName":"orders"}')
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=2)
+
+
+class UpCommandTests(unittest.TestCase):
+    def test_docker_build_passes_nosql_multi_backend_only_for_ddb_and_cosmos(self) -> None:
+        for bridge in CANONICAL_BRIDGES:
+            cmd = build_docker_build_command(
+                bridge=bridge,
+                image_ref=f"us-central1-docker.pkg.dev/p/r/{bridge}:abc",
+                repo_root=REPO_ROOT_DEFAULT,
+            )
+            if bridge in ("aws-dynamodb", "azure-cosmos-nosql"):
+                self.assertIn("GO_TAGS=nosql_multi_backend", cmd)
+            else:
+                self.assertIn("GO_TAGS=", cmd)
+                self.assertNotIn("GO_TAGS=nosql_multi_backend", cmd)
+
+    def test_provision_cohort_writes_state_file(self) -> None:
+        calls: list[list[str]] = []
+
+        def _fake_cmd(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            calls.append(list(cmd))
+            if cmd[:2] == ["terraform", ] or (cmd[0] == "terraform" and "output" in cmd):
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    json.dumps(
+                        {
+                            "service_urls": {"value": {"aws-dynamodb": "https://ddb.example.run.app"}},
+                            "firestore_database_id": {"value": "cohort-test-1234"},
+                        }
+                    ),
+                    "",
+                )
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        ctx = build_run_context(
+            project_id="gcp-migration-bridges-ci",
+            region="us-central1",
+            run_id="test-1234",
+            expires_epoch=int(time.time()) + 2700,
+            cohort_ids="C-05",
+            repo_root=REPO_ROOT_DEFAULT,
+        )
+        with tempfile.TemporaryDirectory() as td:
+            state_path = Path(td) / "state.json"
+            state = provision_cohort(
+                ctx=ctx,
+                image_tag="a" * 40,
+                skip_build=True,
+                skip_ready_wait=True,
+                state_file=state_path,
+                run_cmd=_fake_cmd,
+            )
+            self.assertTrue(state_path.is_file())
+            self.assertEqual(state["run_id"], "test-1234")
+            self.assertEqual(state["active_bridges"], ["aws-kinesis", "aws-dynamodb"])
+            self.assertTrue(any("init" in c for c in calls))
+            self.assertTrue(any("apply" in c for c in calls))
+
+    def test_terraform_vars_match_declared_cohort_variables_tf(self) -> None:
+        declared = declared_terraform_variables(REPO_ROOT_DEFAULT / "conformance" / "cohort" / "terraform")
+        if declared:
+            ctx = build_run_context(
+                project_id="gcp-migration-bridges-ci",
+                region="us-central1",
+                run_id="test-1234",
+                expires_epoch=int(time.time()) + 2700,
+                cohort_ids="all",
+                repo_root=REPO_ROOT_DEFAULT,
+            )
+            tf_vars = build_terraform_vars(
+                ctx=ctx,
+                active_bridges=list(CANONICAL_BRIDGES),
+                image_tag="a" * 40,
+                enable_bigtable=False,
+                nosql_backend_profile="SPANNER",
+            )
+            self.assertTrue(set(tf_vars.keys()).issubset(declared))
+            self.assertEqual(tf_vars["nosql_backend_profile"], "SPANNER")
+
+
+class BigtableTryFinallyTests(unittest.TestCase):
+    def test_c12_bigtable_destroys_on_workload_exception_and_timeout(self) -> None:
+        ctx = build_run_context(
+            project_id="gcp-migration-bridges-ci",
+            region="us-central1",
+            run_id="c12-test-1",
+            expires_epoch=int(time.time()) + 2700,
+            cohort_ids="C-12",
+            repo_root=REPO_ROOT_DEFAULT,
+        )
+
+        # Case 1: Exception inside workload -> enable_bigtable=false MUST still run
+        apply_states: list[bool] = []
+
+        def _fake_apply(tf_vars: dict[str, Any]) -> dict[str, Any]:
+            apply_states.append(bool(tf_vars["enable_bigtable"]))
+            return {"bigtable_instance_name": "bt-1", "service_urls": {}}
+
+        def _boom(_: dict[str, Any]) -> dict[str, Any]:
+            raise RuntimeError("simulated Bigtable write failure")
+
+        with self.assertRaises(RuntimeError):
+            run_bigtable_window(
+                run_ctx=ctx,
+                active_bridges=["aws-dynamodb", "azure-cosmos-nosql"],
+                image_tag="a" * 40,
+                image_registry=None,
+                tf_apply_fn=_fake_apply,
+                ready_wait_fn=lambda _: {},
+                workload_fn=_boom,
+            )
+        self.assertEqual(apply_states, [True, False])
+
+        # Case 2: Timeout inside workload -> enable_bigtable=false MUST still run
+        apply_states.clear()
+
+        def _slow(_: dict[str, Any]) -> dict[str, Any]:
+            time.sleep(0.5)
+            return {}
+
+        with self.assertRaises(Exception):
+            run_bigtable_window(
+                run_ctx=ctx,
+                active_bridges=["aws-dynamodb", "azure-cosmos-nosql"],
+                image_tag="a" * 40,
+                image_registry=None,
+                timeout_seconds=0.05,
+                tf_apply_fn=_fake_apply,
+                ready_wait_fn=lambda _: {},
+                workload_fn=_slow,
+            )
+        self.assertEqual(apply_states, [True, False])
+
+
+class GateBAndGateCTests(unittest.TestCase):
+    def test_gate_b_validates_bilingual_native_and_rejects_opaque_wrappers(self) -> None:
+        validate_bilingual_native_document(
+            {"PK": "p1", "SK": "s1", "qty": 42, "ok": True},
+            {"PK": "p1", "qty": 42, "ok": True},
+            "firestore:test",
+        )
+        with self.assertRaises(AssertionError):
+            validate_bilingual_native_document(
+                {"PK": "p1", "_ddb_raw": "{\"Item\":{}}"},
+                {"PK": "p1"},
+                "strict-envelope-leak",
+            )
+        validate_spanner_row('{"id":"d1","cohort":"C-12"}', {"id": "d1"}, "spanner:d1")
+        validate_bigtable_cell(b'{"PK":"bt1","profile":"BIGTABLE"}', {"profile": "BIGTABLE"}, "bt:1")
+        payload = b"hello-gcs"
+        import hashlib
+
+        validate_gcs_object_bytes(payload, hashlib.sha256(payload).hexdigest(), len(payload), "gcs:obj")
+        validate_pubsub_message_payload(b'{"tag":"abc"}', "abc", "pubsub:1")
+
+    def test_gate_c_rejects_memory_fallback_and_validates_audit_records(self) -> None:
+        data_access = [{"protoPayload": {"serviceName": "spanner.googleapis.com"}}]
+        bridge_audits = [
+            {
+                "jsonPayload": {
+                    "schemaVersion": "bridge.audit.v1",
+                    "reason": "actor=c06-user@corp.com;src=Cosmos.CreateItem;trace=run1",
+                    "sourcePrincipal": {"federatedSubject": "c06-user@corp.com"},
+                    "gcpIdentity": {
+                        "type": "WORKLOAD_FEDERATION",
+                        "delegationInfo": [{"principalSubject": "c06-user@corp.com"}],
+                    },
+                }
+            }
+        ]
+        clean_logs = [{"jsonPayload": {"msg": "started nosqlstore driver=firestore"}}]
+        ok_res = evaluate_audit_logs(
+            data_access_entries=data_access,
+            bridge_audit_entries=bridge_audits,
+            bridge_runtime_logs=clean_logs,
+            require_federated_subject=True,
+            expected_actors=["c06-user@corp.com"],
+        )
+        self.assertTrue(ok_res["passed"])
+
+        # Anti-cheat: memory driver fallback in Cloud Run logs MUST fail unconditionally
+        bad_logs = [
+            {
+                "resource": {"labels": {"service_name": "cohort-run1-aws-sqs-sns"}},
+                "jsonPayload": {"msg": "NewMemoryDriver initialized: falling back to memory"},
+            }
+        ]
+        self.assertTrue(detect_memory_fallback(bad_logs))
+        fail_res = evaluate_audit_logs(
+            data_access_entries=data_access,
+            bridge_audit_entries=bridge_audits,
+            bridge_runtime_logs=bad_logs,
+            require_federated_subject=True,
+        )
+        self.assertFalse(fail_res["passed"])
+        self.assertTrue(any("ANTI-CHEAT" in e for e in fail_res["errors"]))
+
+
+class DestroyOrphanScannerTests(unittest.TestCase):
+    def test_zero_orphan_scanner_purges_stragglers_and_hard_fails_if_remaining(self) -> None:
+        run_id = "gh-9999-1"
+        deleted_cmds: list[list[str]] = []
+        persist_orphan = False
+
+        def _fake_gcloud(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            if cmd[:3] == ["gcloud", "spanner", "instances"] and "list" in cmd:
+                if not deleted_cmds or persist_orphan:
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        json.dumps(
+                            [
+                                {
+                                    "name": f"projects/p/instances/cohort-{run_id}-sp",
+                                    "labels": {"ci_ephemeral": "true", "run_id": run_id},
+                                }
+                            ]
+                        ),
+                        "",
+                    )
+                return subprocess.CompletedProcess(cmd, 0, "[]", "")
+            if cmd[:3] == ["gcloud", "storage", "buckets"] and "list" in cmd:
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    json.dumps([{"name": "gcp-migration-bridges-ci-tfstate", "labels": {}}]),
+                    "",
+                )
+            if cmd[:3] == ["gcloud", "firestore", "databases"] and "list" in cmd:
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    json.dumps([{"name": "projects/p/databases/(default)", "labels": {}}]),
+                    "",
+                )
+            if cmd[0] == "gcloud" and "delete" in cmd:
+                deleted_cmds.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            return subprocess.CompletedProcess(cmd, 0, "[]", "")
+
+        orphans = scan_run_orphans(
+            project_id="gcp-migration-bridges-ci",
+            region="us-central1",
+            run_id=run_id,
+            run_cmd=_fake_gcloud,
+        )
+        self.assertEqual(len(orphans), 1)
+        self.assertEqual(orphans[0].resource_type, "spanner_instance")
+
+        summary = destroy_and_verify_zero_orphans(
+            project_id="gcp-migration-bridges-ci",
+            region="us-central1",
+            run_id=run_id,
+            skip_terraform=True,
+            settle_seconds=0.0,
+            run_cmd=_fake_gcloud,
+        )
+        self.assertEqual(summary["remaining_orphans"], [])
+        self.assertEqual(len(summary["stragglers_deleted"]), 1)
+
+        # Now simulate an undeletable straggler -> MUST hard-fail
+        deleted_cmds.clear()
+        persist_orphan = True
+        with self.assertRaises(RuntimeError):
+            destroy_and_verify_zero_orphans(
+                project_id="gcp-migration-bridges-ci",
+                region="us-central1",
+                run_id=run_id,
+                skip_terraform=True,
+                settle_seconds=0.0,
+                run_cmd=_fake_gcloud,
+            )
+
+    def test_report_redacts_secrets(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            os.environ["GITHUB_TOKEN"] = "ghp_secret_leak_check_999"
+            try:
+                report = {
+                    "run_id": "test-1234",
+                    "project_id": "gcp-migration-bridges-ci",
+                    "region": "us-central1",
+                    "image_tag": "a" * 40,
+                    "passed": False,
+                    "gate_a": {"passed": False, "total": 1, "passed_count": 0, "results": [{"cohort_id": "C-14", "status": "FAIL", "error": "ghp_secret_leak_check_999"}]},
+                    "gate_b": {"passed": True, "total_verified": 1},
+                    "gate_c": {"passed": True, "data_access_count": 1, "bridge_audit_count": 1},
+                }
+                md_p, json_p = write_reports(report, reports_dir=Path(td))
+                self.assertNotIn("ghp_secret_leak_check_999", md_p.read_text(encoding="utf-8"))
+                self.assertNotIn("ghp_secret_leak_check_999", json_p.read_text(encoding="utf-8"))
+                self.assertIn("Layer 3 Live-GCP Cohort Report", render_markdown_report(report))
+            finally:
+                os.environ.pop("GITHUB_TOKEN", None)
+
+    def test_adapter_context_resolves_terraform_outputs_schema(self) -> None:
+        from conformance.cohort.runner.adapters.base import AdapterContext, GateEvidence
+        from conformance.cohort.runner.catalog import ClonedCohortCheckout
+
+        ctx = build_run_context(
+            project_id="gcp-migration-bridges-ci",
+            region="us-central1",
+            run_id="gh-42-1",
+            expires_epoch=int(time.time()) + 2700,
+            cohort_ids="C-01",
+            repo_root=REPO_ROOT_DEFAULT,
+        )
+        cat = load_catalog(CATALOG_PATH_DEFAULT)
+        entry = cat.select(["C-01"])[0]
+        state = {
+            "terraform_outputs": {
+                "firestore_database_id": "cohort-gh-42-1",
+                "spanner_instance_name": "cohort-gh-42-1",
+                "spanner_ddb_database": "bridge_documents",
+                "gcs_bucket_name": "gcp-migration-bridges-ci-cohort-gh-42-1",
+                "secret_name": "projects/123/secrets/cohort-gh-42-1-secret",
+                "bigtable_instance_name": "bt-gh-42-1",
+            }
+        }
+        actx = AdapterContext(
+            run_ctx=ctx,
+            entry=entry,
+            checkout=ClonedCohortCheckout("C-01", REPO_ROOT_DEFAULT),
+            proxies=BridgeProxyPool({}),
+            state=state,
+            evidence=GateEvidence(),
+        )
+        self.assertEqual(actx.firestore_database_id(), "cohort-gh-42-1")
+        self.assertEqual(actx.spanner_instance_id(), "cohort-gh-42-1")
+        self.assertEqual(actx.spanner_database_id("ddb"), "bridge_documents")
+        self.assertEqual(actx.s3_bucket(), "gcp-migration-bridges-ci-cohort-gh-42-1")
+        self.assertEqual(actx.azblob_container(), "gcp-migration-bridges-ci-cohort-gh-42-1")
+        self.assertEqual(actx.secret_id(), "cohort-gh-42-1-secret")
+        self.assertEqual(actx.bigtable_instance_id(), "bt-gh-42-1")
+        self.assertEqual(actx.sqs_queue(), "e2e-orders")
+        self.assertEqual(actx.sb_queue(), "e2e-orders")
+        self.assertEqual(actx.kinesis_stream(), "e2e-stream")
+        self.assertEqual(actx.eventhub_name(), "e2e-eh")
+        self.assertEqual(actx.eg_topic(), "orders-topic")
+
+
+class RemediationAndAuthTests(unittest.TestCase):
+    def test_all_adapter_http_request_calls_use_bridge_method_path_order(self) -> None:
+        import ast
+
+        adapters_dir = REPO_ROOT_DEFAULT / "conformance" / "cohort" / "runner" / "adapters"
+        http_methods = {"GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"}
+        checked = 0
+        for py_file in sorted(adapters_dir.glob("c*.py")):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "http_request"
+                ):
+                    checked += 1
+                    self.assertGreaterEqual(len(node.args), 2, f"{py_file.name}:{node.lineno}")
+                    bridge_arg = node.args[0]
+                    method_arg = node.args[1]
+                    if isinstance(bridge_arg, ast.Constant) and isinstance(bridge_arg.value, str):
+                        self.assertIn(
+                            bridge_arg.value,
+                            CANONICAL_BRIDGES,
+                            f"{py_file.name}:{node.lineno} arg0 must be canonical bridge, got {bridge_arg.value!r}",
+                        )
+                    if isinstance(method_arg, ast.Constant) and isinstance(method_arg.value, str):
+                        self.assertIn(
+                            method_arg.value.upper(),
+                            http_methods,
+                            f"{py_file.name}:{node.lineno} arg1 must be HTTP method, got {method_arg.value!r}",
+                        )
+        self.assertGreater(checked, 20)
+
+    def test_c01_sts_http_request_arg_order_runtime(self) -> None:
+        from conformance.cohort.runner.adapters import c01
+        from conformance.cohort.runner.adapters.base import AdapterContext, GateEvidence
+        from conformance.cohort.runner.catalog import ClonedCohortCheckout
+        from conformance.cohort.runner.oidc import generate_ephemeral_oidc_keypair
+
+        priv_pem, jwks_doc = generate_ephemeral_oidc_keypair(kid="c01-test-kid")
+        captured_sts: list[tuple[str, str]] = []
+
+        class _MockDDBHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or "0")
+                raw = self.rfile.read(length).decode("utf-8", errors="replace")
+                if "AssumeRoleWithWebIdentity" in raw:
+                    captured_sts.append((self.path, raw))
+                    xml = (
+                        '<AssumeRoleWithWebIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">'
+                        "<AssumeRoleWithWebIdentityResult><Credentials>"
+                        "<AccessKeyId>ASIATEST1234567890</AccessKeyId>"
+                        "<SecretAccessKey>secret-sts-key</SecretAccessKey>"
+                        "<SessionToken>sealed-sts-tok</SessionToken>"
+                        "</Credentials></AssumeRoleWithWebIdentityResult>"
+                        "</AssumeRoleWithWebIdentityResponse>"
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/xml")
+                    self.send_header("Content-Length", str(len(xml)))
+                    self.end_headers()
+                    self.wfile.write(xml)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _MockDDBHandler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        host, port = srv.server_address[:2]
+        try:
+            with BridgeProxyPool(
+                {"aws-dynamodb": f"http://{host}:{port}"},
+                token_fetcher=lambda _aud: "id-tok",
+            ) as pool:
+                ctx = build_run_context(
+                    project_id="gcp-migration-bridges-ci",
+                    region="us-central1",
+                    run_id="c01-sts-1",
+                    expires_epoch=int(time.time()) + 2700,
+                    cohort_ids="C-01",
+                    repo_root=REPO_ROOT_DEFAULT,
+                )
+                cat = load_catalog(CATALOG_PATH_DEFAULT)
+                entry = cat.select(["C-01"])[0]
+                actx = AdapterContext(
+                    run_ctx=ctx,
+                    entry=entry,
+                    checkout=ClonedCohortCheckout("C-01", REPO_ROOT_DEFAULT),
+                    proxies=pool,
+                    state={
+                        "oidc": {
+                            "kid": "c01-test-kid",
+                            "issuer": "https://issuer.e2e.local",
+                            "audience": "gcp-migration-bridges",
+                            "jwks": jwks_doc,
+                            "jwks_json": json.dumps(jwks_doc),
+                            "private_key_pem": priv_pem,
+                        }
+                    },
+                    evidence=GateEvidence(),
+                )
+                # Exercise the exact STS call pattern used by c01.py:158 and AdapterContext
+                creds = actx.assume_sts_credentials("aws-dynamodb", actor="c01-user@corp.com")
+                self.assertEqual(creds, ("ASIATEST1234567890", "secret-sts-key", "sealed-sts-tok"))
+                # Also verify c01 source invokes ("aws-dynamodb", "POST", "/")
+                c01_src = Path(c01.__file__).read_text(encoding="utf-8")
+                self.assertIn('ctx.http_request(\n        "aws-dynamodb",\n        "POST",\n        "/",', c01_src)
+                self.assertEqual(len(captured_sts), 1)
+                self.assertEqual(captured_sts[0][0], "/")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=2)
+
+    def test_oidc_rsa2048_jwks_rs256_jwt_and_up_state_permissions(self) -> None:
+        import base64
+        from conformance.cohort.runner.oidc import generate_ephemeral_oidc_keypair, mint_rs256_jwt
+
+        priv_pem, jwks = generate_ephemeral_oidc_keypair(kid="kid-unit-1")
+        self.assertIn("BEGIN", priv_pem)
+        self.assertEqual(len(jwks["keys"]), 1)
+        jwk = jwks["keys"][0]
+        self.assertEqual(jwk["kty"], "RSA")
+        self.assertEqual(jwk["alg"], "RS256")
+        self.assertEqual(jwk["kid"], "kid-unit-1")
+        n_bytes = base64.urlsafe_b64decode(jwk["n"] + "==")
+        self.assertEqual(len(n_bytes), 256)  # 2048-bit RSA modulus
+
+        tok = mint_rs256_jwt(
+            priv_pem,
+            kid="kid-unit-1",
+            subject="c06-user@corp.com",
+            oid="11111111-2222-3333-4444-555555555555",
+        )
+        parts = tok.split(".")
+        self.assertEqual(len(parts), 3)
+        hdr = json.loads(base64.urlsafe_b64decode(parts[0] + "=="))
+        claims = json.loads(base64.urlsafe_b64decode(parts[1] + "=="))
+        self.assertEqual(hdr["alg"], "RS256")
+        self.assertEqual(hdr["kid"], "kid-unit-1")
+        self.assertEqual(claims["sub"], "c06-user@corp.com")
+        self.assertEqual(claims["oid"], "11111111-2222-3333-4444-555555555555")
+
+        # Verify cryptographic signature via cryptography (and openssl CLI fallback path)
+        from cryptography.hazmat.primitives import hashes, serialization  # type: ignore[import-untyped]
+        from cryptography.hazmat.primitives.asymmetric import padding  # type: ignore[import-untyped]
+        from conformance.cohort.runner.oidc import _generate_with_openssl, _sign_rs256_with_openssl
+
+        pub_key = serialization.load_pem_private_key(priv_pem.encode("utf-8"), password=None).public_key()
+        sig = base64.urlsafe_b64decode(parts[2] + "==")
+        pub_key.verify(sig, f"{parts[0]}.{parts[1]}".encode("ascii"), padding.PKCS1v15(), hashes.SHA256())
+
+        ossl_pem, ossl_jwks = _generate_with_openssl("ossl-kid-1")
+        self.assertEqual(len(base64.urlsafe_b64decode(ossl_jwks["keys"][0]["n"] + "==")), 256)
+        ossl_sig = _sign_rs256_with_openssl(ossl_pem, b"hello-oidc")
+        ossl_pub = serialization.load_pem_private_key(ossl_pem.encode("utf-8"), password=None).public_key()
+        ossl_pub.verify(ossl_sig, b"hello-oidc", padding.PKCS1v15(), hashes.SHA256())
+
+        # Verify provision_cohort passes TF_VAR_oidc_jwks_json, writes oidc state, and sets 0o600
+        seen_envs: list[dict[str, str]] = []
+
+        def _fake_cmd(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            if kwargs.get("env"):
+                seen_envs.append(dict(kwargs["env"]))
+            if cmd[0] == "terraform" and "output" in cmd:
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"service_urls": {"value": {"aws-dynamodb": "https://d.run.app"}}}), ""
+                )
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        ctx = build_run_context(
+            project_id="gcp-migration-bridges-ci",
+            region="us-central1",
+            run_id="oidc-up-1",
+            expires_epoch=int(time.time()) + 2700,
+            cohort_ids="C-01",
+            repo_root=REPO_ROOT_DEFAULT,
+        )
+        with tempfile.TemporaryDirectory() as td:
+            state_path = Path(td) / "state.json"
+            state = provision_cohort(
+                ctx=ctx,
+                image_tag="a" * 40,
+                skip_build=True,
+                skip_ready_wait=True,
+                state_file=state_path,
+                run_cmd=_fake_cmd,
+            )
+            self.assertEqual(state_path.stat().st_mode & 0o777, 0o600)
+            self.assertIn("oidc", state)
+            self.assertIn("private_key_pem", state["oidc"])
+            self.assertTrue(any("TF_VAR_oidc_jwks_json" in e for e in seen_envs))
+            self.assertNotIn("BEGIN", redact_secrets(f"leak: {priv_pem}"))
+
+    def test_proxy_optional_default_auth_header_preserves_explicit_and_401_when_none(self) -> None:
+        seen_auth: list[str | None] = []
+
+        class _AuthEcho(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def do_GET(self) -> None:
+                seen_auth.append(self.headers.get("Authorization"))
+                status = 200 if self.headers.get("Authorization") else 401
+                self.send_response(status)
+                if status == 401:
+                    self.send_header("X-Bridge-Error-Origin", "bridge-auth")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _AuthEcho)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        host, port = srv.server_address[:2]
+        try:
+            # Default None preserves unauthenticated 401 challenge
+            with BridgeProxyPool(
+                {"secrets-config-kms": f"http://{host}:{port}"},
+                token_fetcher=lambda _aud: "id-tok",
+            ) as pool_none:
+                p = pool_none.url_for("secrets-config-kms")
+                conn = http.client.HTTPConnection("127.0.0.1", int(p.rsplit(":", 1)[1]), timeout=5)
+                conn.request("GET", "/secrets/k1")
+                r0 = conn.getresponse()
+                r0.read()
+                self.assertEqual(r0.status, 401)
+                conn.close()
+
+            # Optional default_auth_header injects only when Authorization absent
+            with BridgeProxyPool(
+                {"secrets-config-kms": f"http://{host}:{port}"},
+                token_fetcher=lambda _aud: "id-tok",
+                default_auth_header="Bearer default-rs256",
+            ) as pool_def:
+                p = pool_def.url_for("secrets-config-kms")
+                conn = http.client.HTTPConnection("127.0.0.1", int(p.rsplit(":", 1)[1]), timeout=5)
+                conn.request("GET", "/secrets/k1")
+                r1 = conn.getresponse()
+                r1.read()
+                self.assertEqual(r1.status, 200)
+                conn.request("GET", "/secrets/k1", headers={"Authorization": "Bearer explicit-jwt"})
+                r2 = conn.getresponse()
+                r2.read()
+                self.assertEqual(r2.status, 200)
+                conn.close()
+            self.assertEqual(seen_auth, [None, "Bearer default-rs256", "Bearer explicit-jwt"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=2)
+
+    def test_adapter_provisioning_helpers_and_sdk_env_sts(self) -> None:
+        from conformance.cohort.runner.adapters.base import AdapterContext, GateEvidence
+        from conformance.cohort.runner.catalog import ClonedCohortCheckout
+        from conformance.cohort.runner.oidc import generate_ephemeral_oidc_keypair
+
+        priv_pem, jwks_doc = generate_ephemeral_oidc_keypair(kid="prov-kid")
+        cosmos_calls: list[tuple[str, str, dict[str, Any]]] = []
+
+        class _ProvServer(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or "0")
+                raw = self.rfile.read(length).decode("utf-8", errors="replace")
+                if "AssumeRoleWithWebIdentity" in raw:
+                    xml = (
+                        '<AssumeRoleWithWebIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">'
+                        "<AssumeRoleWithWebIdentityResult><Credentials>"
+                        "<AccessKeyId>ASIASTS999</AccessKeyId>"
+                        "<SecretAccessKey>sk-999</SecretAccessKey>"
+                        "<SessionToken>st-999</SessionToken>"
+                        "</Credentials></AssumeRoleWithWebIdentityResult>"
+                        "</AssumeRoleWithWebIdentityResponse>"
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(xml)))
+                    self.end_headers()
+                    self.wfile.write(xml)
+                    return
+                cosmos_calls.append((self.path, self.headers.get("Authorization", ""), json.loads(raw)))
+                self.send_response(201)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _ProvServer)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        host, port = srv.server_address[:2]
+        try:
+            with BridgeProxyPool(
+                {
+                    "aws-dynamodb": f"http://{host}:{port}",
+                    "azure-cosmos-nosql": f"http://{host}:{port}",
+                },
+                token_fetcher=lambda _aud: "id-tok",
+            ) as pool:
+                ctx = build_run_context(
+                    project_id="gcp-migration-bridges-ci",
+                    region="us-central1",
+                    run_id="prov-test-1",
+                    expires_epoch=int(time.time()) + 2700,
+                    cohort_ids="C-06",
+                    repo_root=REPO_ROOT_DEFAULT,
+                )
+                cat = load_catalog(CATALOG_PATH_DEFAULT)
+                entry = cat.select(["C-06"])[0]
+                actx = AdapterContext(
+                    run_ctx=ctx,
+                    entry=entry,
+                    checkout=ClonedCohortCheckout("C-06", REPO_ROOT_DEFAULT),
+                    proxies=pool,
+                    state={
+                        "oidc": {
+                            "kid": "prov-kid",
+                            "issuer": "https://issuer.e2e.local",
+                            "audience": "gcp-migration-bridges",
+                            "jwks": jwks_doc,
+                            "jwks_json": json.dumps(jwks_doc),
+                            "private_key_pem": priv_pem,
+                        }
+                    },
+                    evidence=GateEvidence(),
+                )
+                db, coll = actx.ensure_cosmos_container(actor="c06@corp.com")
+                self.assertEqual((db, coll), ("cohortdb", "orders"))
+                self.assertEqual([c[0] for c in cosmos_calls], ["/dbs", "/dbs/cohortdb/colls"])
+                self.assertTrue(all(c[1].startswith("Bearer ") for c in cosmos_calls))
+
+                env = actx.sdk_env()
+                self.assertEqual(env["AWS_ACCESS_KEY_ID"], "ASIASTS999")
+                self.assertEqual(env["AWS_SESSION_TOKEN"], "st-999")
+                self.assertTrue(env["BRIDGE_LIVE_BEARER_TOKEN"].count(".") == 2)
+
+                # Test ensure_ddb_table and ensure_secret_seeded with lightweight fake clients
+                ddb_ops: list[tuple[str, dict[str, Any]]] = []
+
+                class _FakeDDB:
+                    def describe_table(self, **kw: Any) -> dict[str, Any]:
+                        ddb_ops.append(("describe_table", kw))
+                        raise RuntimeError("ResourceNotFoundException: Table not found")
+
+                    def create_table(self, **kw: Any) -> dict[str, Any]:
+                        ddb_ops.append(("create_table", kw))
+                        return {"TableDescription": {"TableName": kw["TableName"]}}
+
+                tbl = actx.ensure_ddb_table(_FakeDDB())
+                self.assertEqual(tbl, "cohort_orders_prov_test_1")
+                self.assertEqual([op for op, _ in ddb_ops], ["describe_table", "create_table"])
+
+                sm_ops: list[str] = []
+
+                class _FakeSM:
+                    def __init__(self) -> None:
+                        self.val = ""
+
+                    def get_secret_value(self, **kw: Any) -> dict[str, Any]:
+                        sm_ops.append("get")
+                        if not self.val:
+                            raise RuntimeError("ResourceNotFoundException")
+                        return {"SecretString": self.val}
+
+                    def put_secret_value(self, **kw: Any) -> dict[str, Any]:
+                        sm_ops.append("put")
+                        self.val = kw["SecretString"]
+                        return {"VersionId": "v1"}
+
+                got_sec = actx.ensure_secret_seeded(_FakeSM(), seed_value="seeded-v1")
+                self.assertEqual(got_sec, "seeded-v1")
+                self.assertEqual(sm_ops, ["get", "put", "get"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=2)
+
+    def test_c06_and_c08_record_cosmos_composite_doc_id_and_kind_load(self) -> None:
+        from unittest import mock
+        from conformance.cohort.runner.adapters import c06, c08
+        from conformance.cohort.runner.adapters.base import AdapterContext, GateEvidence, ddb_composite_doc_id
+        from conformance.cohort.runner.catalog import ClonedCohortCheckout
+        from conformance.cohort.runner.oidc import generate_ephemeral_oidc_keypair
+
+        priv_pem, jwks_doc = generate_ephemeral_oidc_keypair(kid="cos-kid")
+
+        class _CosmosAndAzureHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def do_PUT(self) -> None:
+                length = int(self.headers.get("Content-Length") or "0")
+                _ = self.rfile.read(length)
+                status = 412 if self.headers.get("If-Match") == '"stale-etag"' else 200
+                if "/e2e/" in self.path:
+                    status = 201
+                self.send_response(status)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or "0")
+                _ = self.rfile.read(length)
+                self.send_response(201)
+                self.send_header("etag", '"etag-v1"')
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def do_GET(self) -> None:
+                self.send_response(200)
+                self.send_header("Content-Length", "12")
+                self.end_headers()
+                self.wfile.write(b'{"value":[]}')
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _CosmosAndAzureHandler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        host, port = srv.server_address[:2]
+        base_url = f"http://{host}:{port}"
+
+        try:
+            with BridgeProxyPool(
+                {
+                    "secrets-config-kms": base_url,
+                    "azure-cosmos-nosql": base_url,
+                    "azure-blob-storage": base_url,
+                    "azure-servicebus-queues": base_url,
+                },
+                token_fetcher=lambda _aud: "id-tok",
+            ) as pool:
+                state = {
+                    "images": {"azure-cosmos-nosql": "us-central1-docker.pkg.dev/p/r/azure-cosmos-nosql:sha123"},
+                    "oidc": {
+                        "kid": "cos-kid",
+                        "issuer": "https://issuer.e2e.local",
+                        "audience": "gcp-migration-bridges",
+                        "jwks": jwks_doc,
+                        "jwks_json": json.dumps(jwks_doc),
+                        "private_key_pem": priv_pem,
+                    },
+                }
+
+                # 1. Test C-06 kind docker pull + kind load docker-image + CosmosDocID
+                cmds_c06: list[list[str]] = []
+
+                def _fake_c06_cmd(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+                    cmds_c06.append(list(cmd))
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+
+                with tempfile.TemporaryDirectory() as td:
+                    c06_dir = Path(td)
+                    (c06_dir / "src").mkdir()
+                    cat = load_catalog(CATALOG_PATH_DEFAULT)
+                    ctx6 = build_run_context(
+                        project_id="gcp-migration-bridges-ci",
+                        region="us-central1",
+                        run_id="c06-kind-1",
+                        expires_epoch=int(time.time()) + 2700,
+                        cohort_ids="C-06",
+                        repo_root=REPO_ROOT_DEFAULT,
+                    )
+                    ev6 = GateEvidence()
+                    actx6 = AdapterContext(
+                        run_ctx=ctx6,
+                        entry=cat.select(["C-06"])[0],
+                        checkout=ClonedCohortCheckout("C-06", c06_dir),
+                        proxies=pool,
+                        state=state,
+                        evidence=ev6,
+                        run_cmd=_fake_c06_cmd,
+                    )
+                    with mock.patch("shutil.which", side_effect=lambda name: f"/usr/bin/{name}"):
+                        res6 = c06.run(actx6)
+                    self.assertEqual(res6.status, "PASS", res6.error)
+                    pull_idx = next(i for i, c in enumerate(cmds_c06) if c[:2] == ["docker", "pull"])
+                    load_idx = next(i for i, c in enumerate(cmds_c06) if c[:3] == ["kind", "load", "docker-image"])
+                    apply_idx = next(i for i, c in enumerate(cmds_c06) if c[0] == "kubectl" and "apply" in c)
+                    self.assertLess(pull_idx, load_idx)
+                    self.assertLess(load_idx, apply_idx)
+                    self.assertEqual(
+                        cmds_c06[load_idx],
+                        [
+                            "kind",
+                            "load",
+                            "docker-image",
+                            "us-central1-docker.pkg.dev/p/r/azure-cosmos-nosql:sha123",
+                            "--name",
+                            "cohort-c06-kind-1",
+                        ],
+                    )
+                    self.assertEqual(len(ev6.firestore_docs), 1)
+                    doc_id_6 = ev6.firestore_docs[0]["expected_fields"]["id"]
+                    pk_6 = ev6.firestore_docs[0]["expected_fields"]["pk"]
+                    self.assertEqual(ev6.firestore_docs[0]["doc_id"], ddb_composite_doc_id(pk_6, doc_id_6))
+
+                # 2. Test C-08 CosmosDocID
+                with tempfile.TemporaryDirectory() as td:
+                    c08_dir = Path(td)
+                    (c08_dir / "src").mkdir()
+                    cat = load_catalog(CATALOG_PATH_DEFAULT)
+                    entry8 = cat.select(["C-08"])[0]
+                    comp_dirs8: dict[str, Path] = {}
+                    for comp in entry8.companions:
+                        cdir = c08_dir / "comp" / comp.repository.replace("/", "_")
+                        cdir.mkdir(parents=True, exist_ok=True)
+                        for sp in comp.subpaths:
+                            (cdir / sp).mkdir(parents=True, exist_ok=True)
+                        comp_dirs8[comp.repository] = cdir
+                    ctx8 = build_run_context(
+                        project_id="gcp-migration-bridges-ci",
+                        region="us-central1",
+                        run_id="c08-doc-1",
+                        expires_epoch=int(time.time()) + 2700,
+                        cohort_ids="C-08",
+                        repo_root=REPO_ROOT_DEFAULT,
+                    )
+                    ev8 = GateEvidence()
+                    actx8 = AdapterContext(
+                        run_ctx=ctx8,
+                        entry=entry8,
+                        checkout=ClonedCohortCheckout("C-08", c08_dir, comp_dirs8),
+                        proxies=pool,
+                        state=state,
+                        evidence=ev8,
+                        run_cmd=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""),
+                    )
+                    with mock.patch("shutil.which", return_value=None):
+                        res8 = c08.run(actx8)
+                    self.assertEqual(res8.status, "PASS", res8.error)
+                    self.assertEqual(len(ev8.firestore_docs), 1)
+                    doc_id_8 = ev8.firestore_docs[0]["expected_fields"]["id"]
+                    pk_8 = ev8.firestore_docs[0]["expected_fields"]["pk"]
+                    self.assertEqual(ev8.firestore_docs[0]["doc_id"], ddb_composite_doc_id(pk_8, doc_id_8))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=2)
+
+    def test_destroy_scans_and_deletes_cloud_workflows_orphans(self) -> None:
+        run_id = "gh-7777-1"
+        deleted_cmds: list[list[str]] = []
+
+        def _fake_gcloud(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            if cmd[:3] == ["gcloud", "workflows", "list"]:
+                if not deleted_cmds:
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        json.dumps(
+                            [
+                                {"name": f"projects/p/locations/us-central1/workflows/cohort-{run_id}-c11-abcd"},
+                                {"name": "projects/p/locations/us-central1/workflows/unrelated-wf"},
+                            ]
+                        ),
+                        "",
+                    )
+                return subprocess.CompletedProcess(cmd, 0, "[]", "")
+            if cmd[0] == "gcloud" and "delete" in cmd:
+                deleted_cmds.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            return subprocess.CompletedProcess(cmd, 0, "[]", "")
+
+        orphans = scan_run_orphans(
+            project_id="gcp-migration-bridges-ci",
+            region="us-central1",
+            run_id=run_id,
+            run_cmd=_fake_gcloud,
+        )
+        self.assertEqual(len(orphans), 1)
+        self.assertEqual(orphans[0].resource_type, "cloud_workflow")
+        self.assertEqual(orphans[0].identifier, f"cohort-{run_id}-c11-abcd")
+
+        summary = destroy_and_verify_zero_orphans(
+            project_id="gcp-migration-bridges-ci",
+            region="us-central1",
+            run_id=run_id,
+            skip_terraform=True,
+            settle_seconds=0.0,
+            run_cmd=_fake_gcloud,
+        )
+        self.assertEqual(summary["remaining_orphans"], [])
+        self.assertEqual(summary["stragglers_deleted"], [f"cloud_workflow:cohort-{run_id}-c11-abcd"])
+        self.assertEqual(
+            deleted_cmds[0],
+            [
+                "gcloud",
+                "workflows",
+                "delete",
+                f"cohort-{run_id}-c11-abcd",
+                "--project=gcp-migration-bridges-ci",
+                "--location=us-central1",
+                "--quiet",
+            ],
+        )
+
+    def test_c14_invokes_run_e2e_with_live_gcp_only_and_sts_bearer_env(self) -> None:
+        import base64
+        from conformance.cohort.runner.adapters import c14
+        from conformance.cohort.runner.adapters.base import AdapterContext, GateEvidence
+        from conformance.cohort.runner.catalog import ClonedCohortCheckout
+        from conformance.cohort.runner.oidc import generate_ephemeral_oidc_keypair
+
+        priv_pem, jwks_doc = generate_ephemeral_oidc_keypair(kid="c14-kid")
+        invoked_cmds: list[list[str]] = []
+        invoked_envs: list[dict[str, str]] = []
+        ep_payloads: list[dict[str, Any]] = []
+
+        def _fake_cmd(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            invoked_cmds.append(list(cmd))
+            invoked_envs.append(dict(kwargs.get("env") or {}))
+            if "--help" in cmd:
+                return subprocess.CompletedProcess(
+                    cmd, 0, "usage: run_e2e.py [--live-endpoints-json PATH] [--live-gcp-only]", ""
+                )
+            if "--live-endpoints-json" in cmd:
+                idx = cmd.index("--live-endpoints-json")
+                ep_payloads.append(json.loads(Path(cmd[idx + 1]).read_text(encoding="utf-8")))
+            return subprocess.CompletedProcess(cmd, 0, "PASS", "")
+
+        ctx = build_run_context(
+            project_id="gcp-migration-bridges-ci",
+            region="us-central1",
+            run_id="c14-live-1",
+            expires_epoch=int(time.time()) + 2700,
+            cohort_ids="C-14",
+            repo_root=REPO_ROOT_DEFAULT,
+        )
+        cat = load_catalog(CATALOG_PATH_DEFAULT)
+        actx = AdapterContext(
+            run_ctx=ctx,
+            entry=cat.select(["C-14"])[0],
+            checkout=ClonedCohortCheckout("C-14", REPO_ROOT_DEFAULT),
+            proxies=BridgeProxyPool({}),
+            state={
+                "oidc": {
+                    "kid": "c14-kid",
+                    "issuer": "https://issuer.e2e.local",
+                    "audience": "gcp-migration-bridges",
+                    "jwks": jwks_doc,
+                    "jwks_json": json.dumps(jwks_doc),
+                    "private_key_pem": priv_pem,
+                }
+            },
+            evidence=GateEvidence(),
+            run_cmd=_fake_cmd,
+        )
+        checks: list[str] = []
+        res = c14._run_e2e_live_probes(actx, checks)
+        self.assertEqual(res["mode"], "live-gcp-only")
+        self.assertIn("run_e2e_tier3_tier4_live_gcp_only", checks)
+        tier_indices = [i for i, c in enumerate(invoked_cmds) if "--tier" in c]
+        self.assertEqual(len(tier_indices), 2)
+        ep_token = ep_payloads[0]["env"]["BRIDGE_LIVE_BEARER_TOKEN"]
+        self.assertEqual(ep_token.count("."), 2)
+        hdr = json.loads(base64.urlsafe_b64decode(ep_token.split(".")[0] + "=="))
+        self.assertEqual(hdr["alg"], "RS256")
+        for idx in tier_indices:
+            cmd = invoked_cmds[idx]
+            self.assertIn("--live-gcp-only", cmd)
+            self.assertNotIn("--exclude-mockgcp-debug", cmd)
+            self.assertEqual(invoked_envs[idx].get("BRIDGE_LIVE_BEARER_TOKEN"), ep_token)
+
+    def test_c14_fallback_list_excludes_incompatible_tests_and_propagates_bearer(self) -> None:
+        from conformance.cohort.runner.adapters import c14
+        from conformance.cohort.runner.adapters.base import AdapterContext, GateEvidence
+        from conformance.cohort.runner.catalog import ClonedCohortCheckout
+        from conformance.cohort.runner.oidc import generate_ephemeral_oidc_keypair
+
+        combined = set(c14.LIVE_GCP_FALLBACK_TIER3_IDS) | set(c14.LIVE_GCP_FALLBACK_TIER4_IDS)
+        must_exclude = {
+            "E2E-T4-07",  # WebSocket incompatible with HTTP-only proxy
+            "E2E-T3-16",  # _lambda_roundtrip (:9001)
+            "E2E-T3-17",  # _lambda_roundtrip (:9001)
+            "E2E-T3-24",  # _lambda_roundtrip (:9001)
+            "E2E-T4-02",  # _lambda_roundtrip (:9001)
+            "E2E-T4-04",  # _lambda_roundtrip (:9001)
+            "E2E-T4-03",  # AUTO_PROVISION_DEV=false denial assertion
+            "E2E-T3-18",  # unwired EventBridge->SQS 127.0.0.1
+            "E2E-T3-19",  # unwired EventGrid->ServiceBus 127.0.0.1
+            "E2E-T4-09",  # unwired AppConfig->ServiceBus/EventGrid
+            "E2E-T3-27",  # pre-seeded e2e-workflow + mockgcp CallbackID
+            "E2E-T4-12",  # pre-seeded e2e-workflow + mockgcp CallbackID
+            "E2E-T3-34",  # WebSocket upgrade
+        }
+        self.assertTrue(combined.isdisjoint(must_exclude), f"Unexpected excluded IDs present: {combined & must_exclude}")
+        self.assertEqual(
+            c14.LIVE_GCP_FALLBACK_TIER3_IDS,
+            (
+                "E2E-T3-14",
+                "E2E-T3-15",
+                "E2E-T3-20",
+                "E2E-T3-21",
+                "E2E-T3-22",
+                "E2E-T3-25",
+                "E2E-T3-26",
+                "E2E-T3-32",
+                "E2E-T3-33",
+            ),
+        )
+        self.assertEqual(
+            c14.LIVE_GCP_FALLBACK_TIER4_IDS,
+            ("E2E-T4-05", "E2E-T4-08", "E2E-T4-10"),
+        )
+
+        priv_pem, jwks_doc = generate_ephemeral_oidc_keypair(kid="c14-fb-kid")
+        invoked_cmds: list[list[str]] = []
+        invoked_envs: list[dict[str, str]] = []
+        ep_payloads: list[dict[str, Any]] = []
+
+        def _fake_fallback_cmd(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            invoked_cmds.append(list(cmd))
+            invoked_envs.append(dict(kwargs.get("env") or {}))
+            if "--help" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, "usage: run_e2e.py [--live-endpoints-json PATH]", "")
+            if "--live-endpoints-json" in cmd:
+                idx = cmd.index("--live-endpoints-json")
+                ep_payloads.append(json.loads(Path(cmd[idx + 1]).read_text(encoding="utf-8")))
+            return subprocess.CompletedProcess(cmd, 0, "PASS", "")
+
+        ctx = build_run_context(
+            project_id="gcp-migration-bridges-ci",
+            region="us-central1",
+            run_id="c14-fb-1",
+            expires_epoch=int(time.time()) + 2700,
+            cohort_ids="C-14",
+            repo_root=REPO_ROOT_DEFAULT,
+        )
+        cat = load_catalog(CATALOG_PATH_DEFAULT)
+        actx = AdapterContext(
+            run_ctx=ctx,
+            entry=cat.select(["C-14"])[0],
+            checkout=ClonedCohortCheckout("C-14", REPO_ROOT_DEFAULT),
+            proxies=BridgeProxyPool({}),
+            state={
+                "oidc": {
+                    "kid": "c14-fb-kid",
+                    "issuer": "https://issuer.e2e.local",
+                    "audience": "gcp-migration-bridges",
+                    "jwks": jwks_doc,
+                    "jwks_json": json.dumps(jwks_doc),
+                    "private_key_pem": priv_pem,
+                }
+            },
+            evidence=GateEvidence(),
+            run_cmd=_fake_fallback_cmd,
+        )
+        checks: list[str] = []
+        res = c14._run_e2e_live_probes(actx, checks)
+        self.assertEqual(res["mode"], "env-ids")
+        self.assertEqual(res["ids"], [*c14.LIVE_GCP_FALLBACK_TIER3_IDS, *c14.LIVE_GCP_FALLBACK_TIER4_IDS])
+        ep_tok = ep_payloads[0]["env"]["BRIDGE_LIVE_BEARER_TOKEN"]
+        self.assertEqual(invoked_envs[1].get("BRIDGE_LIVE_BEARER_TOKEN"), ep_tok)
+
+    def test_proxy_preserves_caller_host_as_x_bridge_forwarded_host(self) -> None:
+        captured: list[dict[str, str]] = []
+
+        class _HostEcho(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or "0")
+                _ = self.rfile.read(length)
+                captured.append(
+                    {
+                        "host": self.headers.get("Host", ""),
+                        "forwarded_host": self.headers.get("X-Bridge-Forwarded-Host", ""),
+                    }
+                )
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _HostEcho)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        host, port = srv.server_address[:2]
+        upstream_netloc = f"{host}:{port}"
+        try:
+            with BridgeProxyPool(
+                {"aws-dynamodb": f"http://{upstream_netloc}"},
+                token_fetcher=lambda _aud: "id-tok",
+            ) as pool:
+                local_url = pool.url_for("aws-dynamodb")
+                proxy_netloc = local_url.removeprefix("http://")
+                proxy_host, proxy_port_s = proxy_netloc.rsplit(":", 1)
+
+                conn = http.client.HTTPConnection(proxy_host, int(proxy_port_s), timeout=5)
+                conn.request("POST", "/", body=b"{}")
+                r1 = conn.getresponse()
+                r1.read()
+                self.assertEqual(r1.status, 200)
+
+                conn.request(
+                    "POST",
+                    "/",
+                    body=b"{}",
+                    headers={
+                        "Host": "caller-signed.local:8443",
+                        "X-Bridge-Forwarded-Host": "spoofed.invalid",
+                    },
+                )
+                r2 = conn.getresponse()
+                r2.read()
+                self.assertEqual(r2.status, 200)
+                conn.close()
+
+            self.assertEqual(len(captured), 2)
+            self.assertEqual(captured[0]["host"], upstream_netloc)
+            self.assertEqual(captured[0]["forwarded_host"], proxy_netloc)
+            self.assertEqual(captured[1]["host"], upstream_netloc)
+            self.assertEqual(captured[1]["forwarded_host"], "caller-signed.local:8443")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=2)
+
+    def test_oidc_sign_user_delegation_sas_matches_azure_sas_go_canonical_lines(self) -> None:
+        import base64
+        import hashlib
+        import hmac
+        import urllib.parse
+        from conformance.cohort.runner.oidc import sign_user_delegation_sas
+
+        delegation_key = base64.b64encode(b"0123456789abcdef0123456789abcdef").decode("ascii")
+        qs_str = sign_user_delegation_sas(
+            account_name="CohortAcct",
+            container_name="cohort-container",
+            permissions="racwdl",
+            start="2026-11-30T22:00:00Z",
+            expiry="2026-11-30T23:00:00Z",
+            skoid="11111111-1111-1111-1111-111111111111",
+            sktid="22222222-2222-2222-2222-222222222222",
+            skt="2026-11-30T21:55:00Z",
+            ske="2026-12-01T00:00:00Z",
+            sks="b",
+            skv="2024-11-04",
+            delegation_key_b64=delegation_key,
+            sv="2024-11-04",
+            sr="c",
+        )
+        params = urllib.parse.parse_qs(qs_str, keep_blank_values=True)
+        # Exact 24-line canonical string per bridges/pkg/bridgecore/auth/azure_sas.go:629-680 for sv="2024-11-04"
+        expected_lines = [
+            "racwdl",
+            "2026-11-30T22:00:00Z",
+            "2026-11-30T23:00:00Z",
+            "/blob/cohortacct/cohort-container",
+            "11111111-1111-1111-1111-111111111111",
+            "22222222-2222-2222-2222-222222222222",
+            "2026-11-30T21:55:00Z",
+            "2026-12-01T00:00:00Z",
+            "b",
+            "2024-11-04",
+            "",  # saoid (sv >= 2020-02-10)
+            "",  # suoid (sv >= 2020-02-10)
+            "",  # scid (sv >= 2020-02-10)
+            "",  # sip
+            "",  # spr
+            "2024-11-04",
+            "c",
+            "",  # snapshot
+            "",  # ses (sv >= 2020-12-06)
+            "",  # rscc
+            "",  # rscd
+            "",  # rsce
+            "",  # rscl
+            "",  # rsct
+        ]
+        self.assertEqual(len(expected_lines), 24)
+        key = base64.b64decode(delegation_key)
+        expected_sig = base64.b64encode(
+            hmac.new(key, "\n".join(expected_lines).encode("utf-8"), hashlib.sha256).digest()
+        ).decode("ascii")
+        self.assertEqual(params["sig"][0], expected_sig)
+
+        # Ensure it does NOT match the legacy single-sdd 22-line string-to-sign
+        legacy_lines = expected_lines[:10] + [""] + expected_lines[13:]
+        legacy_sig = base64.b64encode(
+            hmac.new(key, "\n".join(legacy_lines).encode("utf-8"), hashlib.sha256).digest()
+        ).decode("ascii")
+        self.assertNotEqual(params["sig"][0], legacy_sig)
+
+    def test_c11_before_signin_sends_top_level_uid_and_user_record(self) -> None:
+        from conformance.cohort.runner.adapters import c11
+        from conformance.cohort.runner.adapters.base import AdapterContext, GateEvidence
+        from conformance.cohort.runner.catalog import ClonedCohortCheckout
+        from conformance.cohort.runner.oidc import generate_ephemeral_oidc_keypair
+
+        priv_pem, jwks_doc = generate_ephemeral_oidc_keypair(kid="c11-kid")
+        before_signin_payloads: list[dict[str, Any]] = []
+
+        class _C11Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def do_GET(self) -> None:
+                if "openid-configuration" in self.path:
+                    body = json.dumps({"jwks_uri": "https://issuer.e2e.local/jwks"}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or "0")
+                raw = self.rfile.read(length).decode("utf-8", errors="replace")
+                target = self.headers.get("X-Amz-Target", "")
+                if self.path == "/_blocking/beforeSignIn":
+                    payload = json.loads(raw)
+                    before_signin_payloads.append(payload)
+                    body = json.dumps(
+                        {"sessionClaims": {"claims_overflow": True}, "customClaims": {"claims_overflow": True}}
+                    ).encode("utf-8")
+                elif "CreateStateMachine" in target:
+                    body = json.dumps({"stateMachineArn": "arn:aws:states:us-east-1:000000000000:stateMachine:sm1"}).encode("utf-8")
+                elif "StartExecution" in target:
+                    body = json.dumps({"executionArn": "arn:aws:states:us-east-1:000000000000:execution:sm1:ex1"}).encode("utf-8")
+                elif "DescribeExecution" in target:
+                    body = json.dumps({"status": "SUCCEEDED"}).encode("utf-8")
+                elif "DeleteStateMachine" in target:
+                    body = b"{}"
+                else:
+                    body = b'{"ok":true}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _C11Handler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        host, port = srv.server_address[:2]
+        base_url = f"http://{host}:{port}"
+        try:
+            with BridgeProxyPool(
+                {
+                    "genai-bedrock-aoai": base_url,
+                    "workflows-stepfunctions": base_url,
+                    "identity-cognito-entra": base_url,
+                },
+                token_fetcher=lambda _aud: "id-tok",
+            ) as pool:
+                with tempfile.TemporaryDirectory() as td:
+                    root = Path(td)
+                    (root / "sample.asl.json").write_text('{"StartAt":"Done","States":{}}', encoding="utf-8")
+                    cat = load_catalog(CATALOG_PATH_DEFAULT)
+                    entry = cat.select(["C-11"])[0]
+                    comp_dirs: dict[str, Path] = {}
+                    for comp in entry.companions:
+                        cdir = root / "comp" / comp.repository.replace("/", "_")
+                        if "openai-python" in comp.repository:
+                            (cdir / "src" / "openai").mkdir(parents=True, exist_ok=True)
+                        else:
+                            cdir.mkdir(parents=True, exist_ok=True)
+                            (cdir / "package.json").write_text("{}", encoding="utf-8")
+                        comp_dirs[comp.repository] = cdir
+                    ctx = build_run_context(
+                        project_id="gcp-migration-bridges-ci",
+                        region="us-central1",
+                        run_id="c11-uid-1",
+                        expires_epoch=int(time.time()) + 2700,
+                        cohort_ids="C-11",
+                        repo_root=REPO_ROOT_DEFAULT,
+                    )
+                    actx = AdapterContext(
+                        run_ctx=ctx,
+                        entry=entry,
+                        checkout=ClonedCohortCheckout("C-11", root, comp_dirs),
+                        proxies=pool,
+                        state={
+                            "oidc": {
+                                "kid": "c11-kid",
+                                "issuer": "https://issuer.e2e.local",
+                                "audience": "gcp-migration-bridges",
+                                "jwks": jwks_doc,
+                                "jwks_json": json.dumps(jwks_doc),
+                                "private_key_pem": priv_pem,
+                            }
+                        },
+                        evidence=GateEvidence(),
+                    )
+                    res = c11.run(actx)
+                    self.assertEqual(res.status, "PASS", res.error)
+                    self.assertEqual(len(before_signin_payloads), 1)
+                    p = before_signin_payloads[0]
+                    self.assertEqual(p.get("uid"), "c11-c11-uid-1")
+                    self.assertEqual(
+                        p.get("userRecord"),
+                        {"uid": "c11-c11-uid-1", "email": "c11-c11-uid-1@example.com"},
+                    )
+                    self.assertEqual(p.get("customClaims"), {"bulk": "x" * 1500})
+                    self.assertNotIn("data", p)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=2)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,182 @@
+mock_provider "google" {}
+
+variables {
+  project_id             = "gcp-migration-bridges-ci"
+  region                 = "us-central1"
+  run_id                 = "gh-12345678-1"
+  expires_epoch          = 1796080000
+  image_tag              = "a4956ad6bb08c703d3d74f021c6c12a3977a940c"
+  ci_train_sa_email      = "ci-train-runner@gcp-migration-bridges-ci.iam.gserviceaccount.com"
+  sts_session_kms_key_id = "projects/gcp-migration-bridges-ci/locations/us-central1/keyRings/bridge-ci-persistent-ring/cryptoKeys/bridge-sts-session-aead"
+  cohort_test_kms_key_id = "projects/gcp-migration-bridges-ci/locations/us-central1/keyRings/bridge-ci-persistent-ring/cryptoKeys/bridge-cohort-test-key"
+  federated_pool_id      = "projects/828643019387/locations/global/workloadIdentityPools/bridge-federated-test-pool"
+}
+
+run "default_ephemeral_stack_without_bigtable" {
+  command = apply
+
+  assert {
+    condition     = output.expires_epoch == 1796080000 && tonumber(google_spanner_instance.shared.labels["expires_epoch"]) == 1796080000
+    error_message = "expires_epoch must be numeric and propagated into resource labels."
+  }
+
+  assert {
+    condition = (
+      google_spanner_instance.shared.labels["ci_ephemeral"] == "true" &&
+      google_storage_bucket.cohort.labels["ci_ephemeral"] == "true" &&
+      google_pubsub_topic.standard.labels["ci_ephemeral"] == "true" &&
+      google_pubsub_topic.fifo.labels["ci_ephemeral"] == "true" &&
+      google_pubsub_subscription.standard.labels["ci_ephemeral"] == "true" &&
+      google_pubsub_subscription.fifo.labels["ci_ephemeral"] == "true" &&
+      google_secret_manager_secret.cohort.labels["ci_ephemeral"] == "true" &&
+      google_eventarc_channel.cohort.labels["ci_ephemeral"] == "true" &&
+      alltrue([for s in values(google_cloud_run_v2_service.bridge) : s.labels["ci_ephemeral"] == "true" && s.template[0].labels["ci_ephemeral"] == "true"])
+    )
+    error_message = "All label-supporting ephemeral resources must carry ci_ephemeral = \"true\"."
+  }
+
+  assert {
+    condition     = google_spanner_instance.shared.processing_units == 100
+    error_message = "Shared Spanner instance must enforce the 100 PU cap."
+  }
+
+  assert {
+    condition     = google_spanner_database.ddb.name == "bridge_documents" && google_spanner_database.ddb.deletion_protection == false && strcontains(google_spanner_database.ddb.ddl[0], "fields_json JSON NOT NULL")
+    error_message = "Spanner database must be bridge_documents with fields_json DDL matching nosqlstore/spanner.go."
+  }
+
+  assert {
+    condition     = length(google_bigtable_instance.ephemeral) == 0 && length(google_bigtable_table.kv) == 0 && output.bigtable_instance_name == null
+    error_message = "Bigtable must default to 0 instances when enable_bigtable = false."
+  }
+
+  assert {
+    condition     = google_firestore_database.cohort.name == "cohort-gh-12345678-1" && google_firestore_database.cohort.type == "FIRESTORE_NATIVE" && google_firestore_database.cohort.deletion_policy == "DELETE"
+    error_message = "Firestore DB must be ephemeral named FIRESTORE_NATIVE with deletion_policy = DELETE."
+  }
+
+  assert {
+    condition     = google_pubsub_subscription.fifo.enable_message_ordering == true && google_storage_bucket.cohort.force_destroy == true
+    error_message = "FIFO subscription must enable message ordering and GCS bucket must set force_destroy = true."
+  }
+
+  assert {
+    condition     = length(google_cloud_run_v2_service.bridge) == 15 && length(google_cloud_run_v2_service_iam_member.runner_invoker) == 15
+    error_message = "Default deployment must provision all 15 bridges and 15 runner_invoker IAM bindings."
+  }
+
+  assert {
+    condition = alltrue([
+      for k, binding in google_cloud_run_v2_service_iam_member.runner_invoker :
+      binding.role == "roles/run.invoker" &&
+      binding.member == "serviceAccount:ci-train-runner@gcp-migration-bridges-ci.iam.gserviceaccount.com" &&
+      binding.member != "allUsers"
+    ])
+    error_message = "Cloud Run IAM must grant roles/run.invoker strictly to ci_train_sa_email and never allUsers."
+  }
+
+  assert {
+    condition = alltrue([
+      for k, svc in google_cloud_run_v2_service.bridge :
+      !endswith(svc.template[0].containers[0].image, ":latest") &&
+      svc.template[0].service_account == "ci-train-runner@gcp-migration-bridges-ci.iam.gserviceaccount.com" &&
+      svc.deletion_protection == false
+    ])
+    error_message = "Cloud Run services must never use :latest image tags and must run as ci_train_sa_email."
+  }
+
+  assert {
+    condition     = google_secret_manager_secret_version.cohort.secret == google_secret_manager_secret.cohort.id && google_secret_manager_secret_version.cohort.secret_data == "{\"cohort\":\"layer3\",\"api_key\":\"cohort-initial-secret\"}"
+    error_message = "Secret Manager secret must include an initial secret version payload."
+  }
+
+  assert {
+    condition = alltrue([
+      for k, svc in google_cloud_run_v2_service.bridge :
+      anytrue([for e in svc.template[0].containers[0].env : e.name == "OIDC_JWKS_JSON"])
+    ])
+    error_message = "All Cloud Run services must declare the OIDC_JWKS_JSON environment variable."
+  }
+
+  assert {
+    condition = alltrue([
+      for k, svc in google_cloud_run_v2_service.bridge :
+      anytrue([for e in svc.template[0].containers[0].env : e.name == "BRIDGE_TRUST_FORWARDED_HOST" && e.value == "true"])
+    ])
+    error_message = "All Cloud Run services must set BRIDGE_TRUST_FORWARDED_HOST = \"true\" for authenticated proxy SigV4 verification."
+  }
+}
+
+run "oidc_jwks_json_propagated" {
+  command = apply
+
+  variables {
+    oidc_jwks_json = "{\"keys\":[{\"kty\":\"RSA\",\"kid\":\"cohort-k1\"}]}"
+    oidc_issuer    = "https://cohort.e2e.local"
+    oidc_audience  = "gcp-migration-bridges"
+  }
+
+  assert {
+    condition = alltrue([
+      for k, svc in google_cloud_run_v2_service.bridge :
+      anytrue([for e in svc.template[0].containers[0].env : e.name == "OIDC_JWKS_JSON" && e.value == "{\"keys\":[{\"kty\":\"RSA\",\"kid\":\"cohort-k1\"}]}"]) &&
+      anytrue([for e in svc.template[0].containers[0].env : e.name == "OIDC_ISSUER" && e.value == "https://cohort.e2e.local"]) &&
+      anytrue([for e in svc.template[0].containers[0].env : e.name == "OIDC_AUDIENCE" && e.value == "gcp-migration-bridges"])
+    ])
+    error_message = "OIDC_JWKS_JSON, OIDC_ISSUER, and OIDC_AUDIENCE must propagate to all Cloud Run bridge containers."
+  }
+}
+
+run "enable_bigtable_c12_window" {
+  command = apply
+
+  variables {
+    enable_bigtable = true
+  }
+
+  assert {
+    condition     = length(google_bigtable_instance.ephemeral) == 1 && google_bigtable_instance.ephemeral[0].cluster[0].num_nodes == 1 && google_bigtable_instance.ephemeral[0].deletion_protection == false && google_bigtable_instance.ephemeral[0].labels["ci_ephemeral"] == "true"
+    error_message = "enable_bigtable = true must create exactly one 1-node ephemeral Bigtable instance."
+  }
+
+  assert {
+    condition     = length(google_bigtable_table.kv) == 1 && google_bigtable_table.kv[0].name == "bridge_kv" && anytrue([for cf in google_bigtable_table.kv[0].column_family : cf.family == "d"])
+    error_message = "Bigtable table must be named bridge_kv with column family d."
+  }
+}
+
+run "reject_latest_image_tag" {
+  command = plan
+
+  variables {
+    image_tag = "latest"
+  }
+
+  expect_failures = [
+    var.image_tag,
+  ]
+}
+
+run "reject_non_positive_expires_epoch" {
+  command = plan
+
+  variables {
+    expires_epoch = 0
+  }
+
+  expect_failures = [
+    var.expires_epoch,
+  ]
+}
+
+run "reject_invalid_run_id" {
+  command = plan
+
+  variables {
+    run_id = "BAD_RUN_ID"
+  }
+
+  expect_failures = [
+    var.run_id,
+  ]
+}

@@ -1,4 +1,4 @@
-.PHONY: test-unit test-integration test-sdk-canary test-frameworks test-queries test-crypto-fuzz test-chaos test-storage-gauntlet test-protocol-torture test-bilingual-fuzz test-asl-events lint fmt-check cohort-up cohort-verify cohort-destroy bench
+.PHONY: test-unit test-integration test-sdk-canary test-frameworks test-queries test-crypto-fuzz test-chaos test-storage-gauntlet test-protocol-torture test-bilingual-fuzz test-asl-events test-cohort-unit lint fmt-check cohort-up cohort-verify cohort-destroy bench
 
 SHELL := /usr/bin/env bash
 GO ?= go
@@ -7,6 +7,8 @@ TERRAFORM ?= terraform
 COHORT ?= all
 GCP_REGION ?= us-central1
 TTL_SECONDS ?= 2700
+RUN_ID ?= local-$(shell date +%s)
+EXPIRES_EPOCH ?= $(shell echo $$(( $$(date +%s) + $(TTL_SECONDS) )))
 MOCKGCP_LISTEN_ADDR ?= 127.0.0.1:8099
 BENCHTIME ?= 250ms
 CRYPTO_FUZZTIME ?= 3s
@@ -76,7 +78,7 @@ lint:
 			(cd "$$mod" && GOWORK=off GOTOOLCHAIN=local $(GO) vet ./...); \
 		fi; \
 	done
-	$(TERRAFORM) fmt -check -recursive -diff terraform/
+	$(TERRAFORM) fmt -check -recursive -diff terraform/ conformance/cohort/terraform/
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) conformance/scripts/check_upstream_api_drift.py --help >/dev/null
 	if [ -f scripts/generate_portal.py ]; then PYTHONDONTWRITEBYTECODE=1 $(PYTHON) scripts/generate_portal.py --check; fi;
 	if [ -d tools/sdkgen ]; then (cd tools/sdkgen && GOWORK=off GOTOOLCHAIN=local $(GO) run ./cmd/sdkgen --manifests-dir ../../manifests --sdks-dir ../../sdks --check); fi;
@@ -126,22 +128,43 @@ fmt-check:
 	if [ -n "$$unformatted" ]; then \
 		echo "Unformatted Go files:"; echo "$$unformatted"; exit 1; \
 	fi
-	$(TERRAFORM) fmt -check -recursive -diff terraform/
+	$(TERRAFORM) fmt -check -recursive -diff terraform/ conformance/cohort/terraform/
 
 cohort-up:
 	@set -euo pipefail; \
 	if [ -z "$${GCP_PROJECT_ID:-}" ]; then echo "GCP_PROJECT_ID is required for cohort-up" >&2; exit 1; fi; \
-	echo "Provisioning Layer 3 cohort ($${COHORT_IDS:-$(COHORT)}) in $$GCP_PROJECT_ID ($(GCP_REGION), TTL=$(TTL_SECONDS)s)"
+	GCP_PROJECT_ID="$${GCP_PROJECT_ID}" \
+	GCP_REGION="$${GCP_REGION:-$(GCP_REGION)}" \
+	COHORT_IDS="$${COHORT_IDS:-$(COHORT)}" \
+	TTL_SECONDS="$${TTL_SECONDS:-$(TTL_SECONDS)}" \
+	EXPIRES_EPOCH="$${EXPIRES_EPOCH:-$(EXPIRES_EPOCH)}" \
+	RUN_ID="$${RUN_ID:-$(RUN_ID)}" \
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m conformance.cohort.runner.up
 
 cohort-verify:
 	@set -euo pipefail; \
 	if [ -z "$${GCP_PROJECT_ID:-}" ]; then echo "GCP_PROJECT_ID is required for cohort-verify" >&2; exit 1; fi; \
-	echo "Verifying Layer 3 cohort ($${COHORT_IDS:-$(COHORT)}) in $$GCP_PROJECT_ID"
+	GCP_PROJECT_ID="$${GCP_PROJECT_ID}" \
+	GCP_REGION="$${GCP_REGION:-$(GCP_REGION)}" \
+	COHORT_IDS="$${COHORT_IDS:-$(COHORT)}" \
+	TTL_SECONDS="$${TTL_SECONDS:-$(TTL_SECONDS)}" \
+	EXPIRES_EPOCH="$${EXPIRES_EPOCH:-$(EXPIRES_EPOCH)}" \
+	RUN_ID="$${RUN_ID:-$(RUN_ID)}" \
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m conformance.cohort.runner.verify
 
 cohort-destroy:
 	@set -euo pipefail; \
 	if [ -z "$${GCP_PROJECT_ID:-}" ]; then echo "GCP_PROJECT_ID is required for cohort-destroy" >&2; exit 1; fi; \
-	echo "Destroying Layer 3 cohort ($${COHORT_IDS:-$(COHORT)}) in $$GCP_PROJECT_ID"
+	GCP_PROJECT_ID="$${GCP_PROJECT_ID}" \
+	GCP_REGION="$${GCP_REGION:-$(GCP_REGION)}" \
+	COHORT_IDS="$${COHORT_IDS:-$(COHORT)}" \
+	TTL_SECONDS="$${TTL_SECONDS:-$(TTL_SECONDS)}" \
+	EXPIRES_EPOCH="$${EXPIRES_EPOCH:-$(EXPIRES_EPOCH)}" \
+	RUN_ID="$${RUN_ID:-$(RUN_ID)}" \
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m conformance.cohort.runner.destroy
+
+test-cohort-unit:
+	@PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m unittest discover -s conformance/cohort/runner/tests -p 'test_*.py' -v
 
 bench:
 	@set -euo pipefail; \

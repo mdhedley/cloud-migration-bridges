@@ -8,9 +8,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -733,5 +735,240 @@ func TestSecretsKMSErrorOrigins(t *testing.T) {
 					rr.Code, rr.Header().Get(errmap.HeaderBridgeErrorOrigin), rr.Body.String(), tc.wantStatus, tc.wantOrigin)
 			}
 		})
+	}
+}
+
+func TestSecretsKMSLiveGCPRESTAndADCFallback(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		secrets  = map[string][]string{}
+		params   = map[string]string{}
+		smAuths  []string
+		kmsAuths []string
+		pmAuths  []string
+	)
+
+	smSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		smAuths = append(smAuths, r.Header.Get("Authorization"))
+		mu.Unlock()
+		raw, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/projects/live-ci-proj/secrets":
+			sid := r.URL.Query().Get("secretId")
+			mu.Lock()
+			if _, ok := secrets[sid]; ok {
+				mu.Unlock()
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			secrets[sid] = nil
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"name":"projects/live-ci-proj/secrets/` + sid + `"}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, ":addVersion"):
+			sid := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/projects/live-ci-proj/secrets/"), ":addVersion")
+			var req struct {
+				Payload struct {
+					Data string `json:"data"`
+				} `json:"payload"`
+			}
+			_ = json.Unmarshal(raw, &req)
+			mu.Lock()
+			if _, ok := secrets[sid]; !ok {
+				mu.Unlock()
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			secrets[sid] = append(secrets[sid], req.Payload.Data)
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"name":"projects/live-ci-proj/secrets/` + sid + `/versions/1"}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, ":access"):
+			trimmed := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/projects/live-ci-proj/secrets/"), ":access")
+			parts := strings.Split(trimmed, "/versions/")
+			sid := parts[0]
+			mu.Lock()
+			vers := secrets[sid]
+			mu.Unlock()
+			if len(vers) == 0 {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"payload": map[string]any{"data": vers[len(vers)-1]}})
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/projects/live-ci-proj/secrets/"):
+			sid := strings.TrimPrefix(r.URL.Path, "/v1/projects/live-ci-proj/secrets/")
+			mu.Lock()
+			_, ok := secrets[sid]
+			delete(secrets, sid)
+			mu.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer smSrv.Close()
+
+	pmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		pmAuths = append(pmAuths, r.Header.Get("Authorization"))
+		mu.Unlock()
+		raw, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/projects/live-ci-proj/locations/global/parameters":
+			pid := r.URL.Query().Get("parameterId")
+			mu.Lock()
+			if _, ok := params[pid]; ok {
+				mu.Unlock()
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			params[pid] = ""
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"name":"projects/live-ci-proj/locations/global/parameters/` + pid + `"}`))
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/versions"):
+			trimmed := strings.TrimPrefix(r.URL.Path, "/v1/projects/live-ci-proj/locations/global/parameters/")
+			pid := strings.Split(trimmed, "/versions")[0]
+			var req struct {
+				Payload struct {
+					Data string `json:"data"`
+				} `json:"payload"`
+			}
+			_ = json.Unmarshal(raw, &req)
+			mu.Lock()
+			params[pid] = req.Payload.Data
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"name":"projects/live-ci-proj/locations/global/parameters/` + pid + `/versions/v1"}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/versions"):
+			trimmed := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/projects/live-ci-proj/locations/global/parameters/"), "/versions")
+			mu.Lock()
+			val, ok := params[trimmed]
+			mu.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"parameterVersions": []map[string]any{{
+					"name":    "projects/live-ci-proj/locations/global/parameters/" + trimmed + "/versions/v1",
+					"payload": map[string]any{"data": val},
+				}},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer pmSrv.Close()
+
+	kmsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		kmsAuths = append(kmsAuths, r.Header.Get("Authorization"))
+		mu.Unlock()
+		raw, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/projects/live-ci-proj/locations/us-central1/keyRings/bridge-ci-persistent-ring/cryptoKeys/bridge-cohort-test-key:encrypt" {
+			var req struct {
+				Plaintext string `json:"plaintext"`
+				AAD       string `json:"additionalAuthenticatedData"`
+			}
+			_ = json.Unmarshal(raw, &req)
+			// Reversible mock ciphertext bound to AAD
+			ct := base64.StdEncoding.EncodeToString([]byte(req.AAD + "|" + req.Plaintext))
+			_ = json.NewEncoder(w).Encode(map[string]any{"ciphertext": ct})
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/projects/live-ci-proj/locations/us-central1/keyRings/bridge-ci-persistent-ring/cryptoKeys/bridge-cohort-test-key:decrypt" {
+			var req struct {
+				Ciphertext string `json:"ciphertext"`
+				AAD        string `json:"additionalAuthenticatedData"`
+			}
+			_ = json.Unmarshal(raw, &req)
+			dec, _ := base64.StdEncoding.DecodeString(req.Ciphertext)
+			wantAAD, ptB64, ok := strings.Cut(string(dec), "|")
+			if !ok || wantAAD != req.AAD {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"plaintext": ptB64})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer kmsSrv.Close()
+
+	backend := NewBackendWithConfig(context.Background(), BackendConfig{
+		ProjectID:                "live-ci-proj",
+		Region:                   "us-central1",
+		DefaultKMSKeyResource:    "projects/live-ci-proj/locations/us-central1/keyRings/bridge-ci-persistent-ring/cryptoKeys/bridge-cohort-test-key",
+		SecretManagerEndpoint:    smSrv.URL,
+		CloudKMSEndpoint:         kmsSrv.URL,
+		ParameterManagerEndpoint: pmSrv.URL,
+		LiveGCP:                  true,
+		TokenProvider:            func(context.Context) (string, error) { return "adc-skms-tok", nil },
+	})
+	h, err := NewHandler(HandlerOptions{Backend: backend})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Secret Manager round-trip via REST + ADC, and fail-closed on missing remote secret.
+	if rr := doAWSJSON(h, "secretsmanager.CreateSecret", map[string]any{"Name": "cohort/db", "SecretString": "live-val-1"}, nil); rr.Code != http.StatusOK {
+		t.Fatalf("live CreateSecret = %d body=%s", rr.Code, rr.Body.String())
+	}
+	if rr := doAWSJSON(h, "secretsmanager.GetSecretValue", map[string]any{"SecretId": "cohort/db"}, nil); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "live-val-1") {
+		t.Fatalf("live GetSecretValue = %d body=%s", rr.Code, rr.Body.String())
+	}
+	// Delete remotely in mock to prove GetSecretValue does NOT silently fall back to memory!
+	mu.Lock()
+	delete(secrets, "cohort_--_db")
+	mu.Unlock()
+	if rr := doAWSJSON(h, "secretsmanager.GetSecretValue", map[string]any{"SecretId": "cohort/db", "VersionId": "v-force-bypass-cache"}, nil); rr.Code == http.StatusOK {
+		t.Fatalf("expected live GetSecretValue to fail when remote secret missing, got 200")
+	}
+
+	// 2. Parameter Manager round-trip.
+	if rr := doAWSJSON(h, "AmazonSSM.PutParameter", map[string]any{"Name": "/cohort/cfg/env", "Value": "prod-live", "Type": "String"}, nil); rr.Code != http.StatusOK {
+		t.Fatalf("live PutParameter = %d body=%s", rr.Code, rr.Body.String())
+	}
+	if rr := doAWSJSON(h, "AmazonSSM.GetParameter", map[string]any{"Name": "/cohort/cfg/env"}, nil); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "prod-live") {
+		t.Fatalf("live GetParameter = %d body=%s", rr.Code, rr.Body.String())
+	}
+
+	// 3. Cloud KMS Encrypt & Decrypt using pre-provisioned COHORT_TEST_KMS_KEY_ID via alias/e2e-sym-key.
+	enc := doAWSJSON(h, "TrentService.Encrypt", map[string]any{
+		"KeyId":             "alias/e2e-sym-key",
+		"Plaintext":         base64.StdEncoding.EncodeToString([]byte("kms-live-pt")),
+		"EncryptionContext": map[string]string{"env": "cohort"},
+	}, nil)
+	if enc.Code != http.StatusOK {
+		t.Fatalf("live KMS Encrypt = %d body=%s", enc.Code, enc.Body.String())
+	}
+	var encOut map[string]string
+	_ = json.Unmarshal(enc.Body.Bytes(), &encOut)
+	dec := doAWSJSON(h, "TrentService.Decrypt", map[string]any{
+		"KeyId":             "alias/e2e-sym-key",
+		"CiphertextBlob":    encOut["CiphertextBlob"],
+		"EncryptionContext": map[string]string{"env": "cohort"},
+	}, nil)
+	if dec.Code != http.StatusOK {
+		t.Fatalf("live KMS Decrypt = %d body=%s", dec.Code, dec.Body.String())
+	}
+	var decOut map[string]string
+	_ = json.Unmarshal(dec.Body.Bytes(), &decOut)
+	pt, _ := base64.StdEncoding.DecodeString(decOut["Plaintext"])
+	if string(pt) != "kms-live-pt" {
+		t.Fatalf("live KMS Decrypt plaintext = %q, want kms-live-pt", string(pt))
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(smAuths) == 0 || smAuths[0] != "Bearer adc-skms-tok" ||
+		len(pmAuths) == 0 || pmAuths[0] != "Bearer adc-skms-tok" ||
+		len(kmsAuths) == 0 || kmsAuths[0] != "Bearer adc-skms-tok" {
+		t.Fatalf("expected ADC Bearer token across SM=%v PM=%v KMS=%v", smAuths, pmAuths, kmsAuths)
 	}
 }

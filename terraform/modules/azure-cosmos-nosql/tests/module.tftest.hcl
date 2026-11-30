@@ -29,6 +29,11 @@ run "empty_defaults_zero_ddl_and_canonical_outputs" {
   }
 
   assert {
+    condition     = output.bridge_env_vars["BACKEND_PROFILE"] == "firestore-native"
+    error_message = "Expected default BACKEND_PROFILE=firestore-native."
+  }
+
+  assert {
     condition     = length(google_firestore_field.ttl) == 0 && length(google_firestore_database.this) == 0
     error_message = "Expected zero Firestore DDL resources with empty defaults."
   }
@@ -108,12 +113,22 @@ run "cloud_spanner_and_cloud_run_internal_overflow_reject" {
   }
 
   assert {
+    condition     = output.bridge_env_vars["BACKEND_PROFILE"] == "cloud-spanner" && output.bridge_env_vars["SPANNER_INSTANCE_ID"] != "" && output.bridge_env_vars["SPANNER_DATABASE_ID"] == "cosmos-nosql"
+    error_message = "Expected cloud-spanner BACKEND_PROFILE, SPANNER_INSTANCE_ID, and SPANNER_DATABASE_ID env vars."
+  }
+
+  assert {
+    condition     = strcontains(google_spanner_database.this[0].ddl[0], "CREATE TABLE bridge_documents") && strcontains(google_spanner_database.this[0].ddl[0], "fields_json JSON NOT NULL") && !strcontains(google_spanner_database.this[0].ddl[0], "payload JSON NOT NULL")
+    error_message = "Expected nosqlstore-aligned Spanner bridge_documents DDL with fields_json JSON NOT NULL."
+  }
+
+  assert {
     condition     = google_spanner_database_iam_member.spanner_user[0].role == "roles/spanner.databaseUser"
     error_message = "Expected least-privilege roles/spanner.databaseUser binding."
   }
 }
 
-run "cloud_bigtable_backend_creates_exact_tables" {
+run "cloud_bigtable_backend_creates_bridge_kv_table" {
   command = plan
 
   variables {
@@ -128,8 +143,18 @@ run "cloud_bigtable_backend_creates_exact_tables" {
   }
 
   assert {
-    condition     = contains(keys(google_bigtable_table.this), "orders") && contains(keys(google_bigtable_table.this), "vectable")
-    error_message = "Expected Bigtable tables for orders and vectable."
+    condition     = length(google_bigtable_table.this) == 1 && google_bigtable_table.this[0].name == "bridge_kv"
+    error_message = "Expected nosqlstore-aligned Bigtable table named bridge_kv."
+  }
+
+  assert {
+    condition     = anytrue([for cf in google_bigtable_table.this[0].column_family : cf.family == "d"])
+    error_message = "Expected Bigtable column family 'd'."
+  }
+
+  assert {
+    condition     = output.bridge_env_vars["BACKEND_PROFILE"] == "cloud-bigtable" && output.bridge_env_vars["BIGTABLE_INSTANCE_ID"] != "" && output.bridge_env_vars["BIGTABLE_TABLE_NAME"] == "bridge_kv"
+    error_message = "Expected cloud-bigtable BACKEND_PROFILE, BIGTABLE_INSTANCE_ID, and BIGTABLE_TABLE_NAME env vars."
   }
 
   assert {

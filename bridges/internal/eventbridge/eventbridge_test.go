@@ -544,3 +544,121 @@ func TestEventBridgeErrorOrigins(t *testing.T) {
 		t.Fatalf("Unavailable origin = %q, want gcp-backend", got)
 	}
 }
+
+func TestLiveEventarcPublishingAndSQSFanout(t *testing.T) {
+	var (
+		mu          sync.Mutex
+		eaPaths     []string
+		eaAuths     []string
+		eaReasons   []string
+		eaPayloads  []string
+		sqsMessages []string
+	)
+	eaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		eaPaths = append(eaPaths, r.URL.Path)
+		eaAuths = append(eaAuths, r.Header.Get("Authorization"))
+		eaReasons = append(eaReasons, r.Header.Get("X-Goog-Request-Reason"))
+		eaPayloads = append(eaPayloads, string(raw))
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer eaSrv.Close()
+
+	sqsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		sqsMessages = append(sqsMessages, string(raw))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/x-amz-json-1.0")
+		_, _ = w.Write([]byte(`{"MessageId":"sqs-live-1"}`))
+	}))
+	defer sqsSrv.Close()
+
+	// ConfigFromEnv honors EVENTARC_BUS_NAME and LiveGCP gating.
+	t.Setenv("EVENTARC_BUS_NAME", "cohort-bus-01")
+	t.Setenv("BRIDGE_STORE_DRIVER", "")
+	envCfg, err := ConfigFromEnv(bridgecore.Config{
+		BridgeName:   "aws-eventbridge",
+		GCPProjectID: "live-proj",
+		GCPRegion:    "us-central1",
+	}, nil)
+	if err != nil {
+		t.Fatalf("ConfigFromEnv: %v", err)
+	}
+	if !envCfg.LiveGCP || envCfg.DefaultMessageBus != "cohort-bus-01" || envCfg.EventarcPublishingEndpoint != "https://eventarcpublishing.googleapis.com" {
+		t.Fatalf("unexpected live ConfigFromEnv: %+v", envCfg)
+	}
+
+	t.Setenv("BRIDGE_STORE_DRIVER", "memory")
+	memCfg, err := ConfigFromEnv(bridgecore.Config{
+		BridgeName:   "aws-eventbridge",
+		GCPProjectID: "live-proj",
+	}, nil)
+	if err != nil || memCfg.LiveGCP {
+		t.Fatalf("expected LiveGCP=false when BRIDGE_STORE_DRIVER=memory, got %+v err=%v", memCfg, err)
+	}
+
+	buses, rules := DefaultE2ESeedTopology()
+	cfg := Config{
+		BridgeName:                 "aws-eventbridge",
+		ListenAddr:                 "127.0.0.1:8085",
+		GCPProjectID:               "live-proj",
+		GCPRegion:                  "us-central1",
+		AWSRegion:                  "us-east-1",
+		AWSAccountID:               "000000000000",
+		SchemaMode:                 codec.SchemaModeBilingualNative,
+		MaxPutEventsBytes:          DefaultMaxPutEventsBytes,
+		BackendMode:                "eventarc_advanced",
+		DefaultMessageBus:          "cohort-bus-01",
+		EventarcPublishingEndpoint: eaSrv.URL,
+		LiveGCP:                    true,
+		SQSEndpoint:                sqsSrv.URL,
+		TokenProvider:              func(context.Context) (string, error) { return "adc-eventarc-tok", nil },
+		SeedBuses:                  buses,
+		SeedRules:                  rules,
+	}
+	b, err := NewBackend(cfg)
+	if err != nil {
+		t.Fatalf("NewBackend: %v", err)
+	}
+	ctx := context.Background()
+	resp, err := b.PutEvents(ctx, PutEventsRequest{
+		Entries: []PutEventsEntry{{
+			Source:       "e2e.orders",
+			DetailType:   "OrderPlaced",
+			Detail:       `{"orderId":"ord-live-1"}`,
+			EventBusName: "default",
+		}},
+	}, "", "")
+	if err != nil || resp.FailedEntryCount != 0 {
+		t.Fatalf("PutEvents live failed: resp=%+v err=%v", resp, err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(eaPaths) != 1 || eaPaths[0] != "/v1/projects/live-proj/locations/us-central1/messageBuses/cohort-bus-01:publish" {
+		t.Fatalf("unexpected Eventarc paths: %v", eaPaths)
+	}
+	if eaAuths[0] != "Bearer adc-eventarc-tok" {
+		t.Fatalf("expected ADC bearer token, got %q", eaAuths[0])
+	}
+	var pubReq struct {
+		JSONMessage string `json:"jsonMessage"`
+	}
+	if err := json.Unmarshal([]byte(eaPayloads[0]), &pubReq); err != nil || pubReq.JSONMessage == "" {
+		t.Fatalf("expected Eventarc jsonMessage payload, got %q err=%v", eaPayloads[0], err)
+	}
+	var ceDoc map[string]any
+	if err := json.Unmarshal([]byte(pubReq.JSONMessage), &ceDoc); err != nil {
+		t.Fatalf("unmarshal jsonMessage: %v", err)
+	}
+	if ceDoc["specversion"] != "1.0" || ceDoc["ebdetailtype"] != "OrderPlaced" {
+		t.Fatalf("unexpected CloudEvent jsonMessage: %+v", ceDoc)
+	}
+	if len(sqsMessages) != 1 || !strings.Contains(sqsMessages[0], "ord-live-1") {
+		t.Fatalf("expected SQS target fanout alongside live Eventarc publish, got %v", sqsMessages)
+	}
+}

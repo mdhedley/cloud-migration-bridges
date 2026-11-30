@@ -1592,3 +1592,52 @@ func TestIdentityCanonicalErrorOrigins(t *testing.T) {
 		t.Fatalf("writeCognitoJSON(400) = %d origin=%q", rrDirectCog.Code, rrDirectCog.Header().Get(errmap.HeaderBridgeErrorOrigin))
 	}
 }
+
+func TestIdentityToolkitLiveFirestoreInitWithoutGAC(t *testing.T) {
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+	t.Setenv("FIRESTORE_EMULATOR_HOST", "")
+	t.Setenv("BRIDGE_STORE_DRIVER", "")
+
+	// Live config (HasExplicitProjectID=true, TargetingMockGCP=false, StoreDriver!="memory")
+	// enables live Firestore initialization even when GOOGLE_APPLICATION_CREDENTIALS is empty.
+	liveCfg, err := LoadConfigFromLookup(bridgecore.Config{
+		GCPProjectID: "live-ci-proj",
+		GCPRegion:    "us-central1",
+	}, func(k string) (string, bool) {
+		if k == EnvFirestoreDatabaseID {
+			return "cohort-db", true
+		}
+		return "", false
+	})
+	if err != nil {
+		t.Fatalf("LoadConfigFromLookup: %v", err)
+	}
+	if !liveCfg.HasExplicitProjectID || liveCfg.TargetingMockGCP || liveCfg.FirestoreDatabaseID != "cohort-db" {
+		t.Fatalf("unexpected liveCfg: %+v", liveCfg)
+	}
+	if !shouldInitLiveFirestore(liveCfg) {
+		t.Fatalf("expected shouldInitLiveFirestore(liveCfg) == true without GOOGLE_APPLICATION_CREDENTIALS")
+	}
+
+	// BRIDGE_STORE_DRIVER=memory disables live Firestore initialization.
+	memCfg, err := LoadConfigFromLookup(bridgecore.Config{
+		GCPProjectID: "live-ci-proj",
+		GCPRegion:    "us-central1",
+	}, func(k string) (string, bool) {
+		if k == "BRIDGE_STORE_DRIVER" {
+			return "memory", true
+		}
+		return "", false
+	})
+	if err != nil {
+		t.Fatalf("LoadConfigFromLookup(memory): %v", err)
+	}
+	if shouldInitLiveFirestore(memCfg) {
+		t.Fatalf("expected shouldInitLiveFirestore(memCfg) == false when BRIDGE_STORE_DRIVER=memory")
+	}
+	bkMem := NewIdentityToolkitBackend(t.Context(), memCfg, nil)
+	defer func() { _ = bkMem.Close() }()
+	if bkMem.fsClient != nil {
+		t.Fatalf("expected fsClient nil when BRIDGE_STORE_DRIVER=memory")
+	}
+}

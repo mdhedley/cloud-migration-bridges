@@ -73,14 +73,11 @@ func NewFirestoreStore(ctx context.Context, cfg FirestoreConfig) (*FirestoreStor
 		emulator = norm
 		_ = os.Setenv(gcpclient.EnvFirestoreEmulator, norm)
 	} else if len(opts) == 0 {
-		creds := gcpclient.NewContextBearerCredentials(gcpclient.WithAllowEmptyToken(true))
-		dialCfg, err := gcpclient.BuildDialConfig(gcpclient.ServiceFirestore, gcpclient.WithPerRPCCredentials(creds))
+		_, dialOpts, err := defaultFirestoreDialOptions()
 		if err != nil {
 			return nil, err
 		}
-		for _, do := range dialCfg.GRPCDialOptions {
-			opts = append(opts, option.WithGRPCDialOption(do))
-		}
+		opts = append(opts, dialOpts...)
 	}
 
 	client, err := firestore.NewClientWithDatabase(ctx, projectID, dbID, opts...)
@@ -104,6 +101,19 @@ func NewFirestoreStore(ctx context.Context, cfg FirestoreConfig) (*FirestoreStor
 		known:      make(map[string]struct{}),
 		changes:    make(map[string][]ChangeEvent),
 	}, nil
+}
+
+func defaultFirestoreDialOptions() (*gcpclient.BearerTokenCredentials, []option.ClientOption, error) {
+	creds := gcpclient.NewADCBearerCredentials(gcpclient.ServiceFirestore)
+	dialCfg, err := gcpclient.BuildDialConfig(gcpclient.ServiceFirestore, gcpclient.WithPerRPCCredentials(creds))
+	if err != nil {
+		return nil, nil, err
+	}
+	opts := make([]option.ClientOption, 0, len(dialCfg.GRPCDialOptions))
+	for _, do := range dialCfg.GRPCDialOptions {
+		opts = append(opts, option.WithGRPCDialOption(do))
+	}
+	return creds, opts, nil
 }
 
 func (f *FirestoreStore) BackendName() string {

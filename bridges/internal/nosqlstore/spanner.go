@@ -69,14 +69,11 @@ func NewSpannerStore(ctx context.Context, cfg SpannerConfig) (*SpannerStore, err
 	if emulator != "" {
 		_ = os.Setenv(gcpclient.EnvSpannerEmulator, emulator)
 	} else if len(opts) == 0 {
-		creds := gcpclient.NewContextBearerCredentials(gcpclient.WithAllowEmptyToken(true))
-		dialCfg, err := gcpclient.BuildDialConfig(gcpclient.ServiceSpanner, gcpclient.WithPerRPCCredentials(creds))
+		_, dialOpts, err := defaultSpannerDialOptions()
 		if err != nil {
 			return nil, err
 		}
-		for _, do := range dialCfg.GRPCDialOptions {
-			opts = append(opts, option.WithGRPCDialOption(do))
-		}
+		opts = append(opts, dialOpts...)
 	}
 
 	client, err := spanner.NewClient(ctx, dsn, opts...)
@@ -89,6 +86,19 @@ func NewSpannerStore(ctx context.Context, cfg SpannerConfig) (*SpannerStore, err
 		known:    make(map[string]struct{}),
 		changes:  make(map[string][]ChangeEvent),
 	}, nil
+}
+
+func defaultSpannerDialOptions() (*gcpclient.BearerTokenCredentials, []option.ClientOption, error) {
+	creds := gcpclient.NewADCBearerCredentials(gcpclient.ServiceSpanner)
+	dialCfg, err := gcpclient.BuildDialConfig(gcpclient.ServiceSpanner, gcpclient.WithPerRPCCredentials(creds))
+	if err != nil {
+		return nil, nil, err
+	}
+	opts := make([]option.ClientOption, 0, len(dialCfg.GRPCDialOptions))
+	for _, do := range dialCfg.GRPCDialOptions {
+		opts = append(opts, option.WithGRPCDialOption(do))
+	}
+	return creds, opts, nil
 }
 
 func (s *SpannerStore) BackendName() string {
