@@ -34,6 +34,8 @@ GCS_HOST="${GCS_HOST#https://}"
 GCS_HOST="${GCS_HOST%/}"
 GCS_ENDPOINT="http://${GCS_HOST}"
 
+RCLONE_IMAGE="rclone/rclone:1.76.0"
+
 RCLONE_MODE=""
 if command -v rclone >/dev/null 2>&1; then
   RCLONE_MODE="native"
@@ -104,7 +106,7 @@ run_rclone() {
         -e RCLONE_CONFIG_GCS_ENDPOINT \
         -e RCLONE_CONFIG_GCS_PROJECT_NUMBER \
         -e STORAGE_EMULATOR_HOST \
-        rclone/rclone:latest "$@"
+        "$RCLONE_IMAGE" "$@"
       ;;
     sg-docker)
       local qargs=""
@@ -130,22 +132,52 @@ run_rclone() {
         -e RCLONE_CONFIG_GCS_ENDPOINT \
         -e RCLONE_CONFIG_GCS_PROJECT_NUMBER \
         -e STORAGE_EMULATOR_HOST \
-        rclone/rclone:latest${qargs}"
+        $(printf '%q' "$RCLONE_IMAGE")${qargs}"
       ;;
   esac
 }
 
+BUCKETS_CREATED=0
 cleanup() {
   set +e
-  run_rclone purge "s3bridge:${S3_BUCKET}" >/dev/null 2>&1 || true
-  run_rclone purge "s3bridge:${S3_RT_BUCKET}" >/dev/null 2>&1 || true
-  run_rclone purge "s3bridge:${S3_META_BUCKET}" >/dev/null 2>&1 || true
-  run_rclone purge "gcs:${GCS_BUCKET}" >/dev/null 2>&1 || true
-  run_rclone purge "azbridge:${AZ_CONTAINER}" >/dev/null 2>&1 || true
-  run_rclone purge "azbridge:${AZ_META_CONTAINER}" >/dev/null 2>&1 || true
+  if [[ "$BUCKETS_CREATED" -eq 1 ]]; then
+    run_rclone purge "s3bridge:${S3_BUCKET}" >/dev/null 2>&1 || true
+    run_rclone purge "s3bridge:${S3_RT_BUCKET}" >/dev/null 2>&1 || true
+    run_rclone purge "s3bridge:${S3_META_BUCKET}" >/dev/null 2>&1 || true
+    run_rclone purge "gcs:${GCS_BUCKET}" >/dev/null 2>&1 || true
+    run_rclone purge "azbridge:${AZ_CONTAINER}" >/dev/null 2>&1 || true
+    run_rclone purge "azbridge:${AZ_META_CONTAINER}" >/dev/null 2>&1 || true
+  fi
   rm -rf "$CORPUS_DIR"
 }
 trap cleanup EXIT
+
+echo "==> Verifying rclone >= 1.73.0 (azureblob UserMetadata support; mode=${RCLONE_MODE})..."
+rclone_ver_out="$(run_rclone version 2>&1)" || {
+  echo "$rclone_ver_out" >&2
+  echo "ERROR: Failed to invoke 'rclone version' (mode=${RCLONE_MODE})." >&2
+  exit 1
+}
+python3 - "$rclone_ver_out" << 'EOF'
+import re
+import sys
+
+out = sys.argv[1]
+first_line = out.splitlines()[0] if out.splitlines() else ""
+m = re.search(r"\bv?(\d+)\.(\d+)\.(\d+)", first_line)
+if not m:
+    print(f"ERROR: Could not parse rclone version from: {first_line!r}", file=sys.stderr)
+    sys.exit(1)
+ver = tuple(int(g) for g in m.groups())
+if ver < (1, 73, 0):
+    print(
+        f"ERROR: rclone v{ver[0]}.{ver[1]}.{ver[2]} is too old; "
+        "rclone >= v1.73.0 is required for azureblob UserMetadata support (e.g. x-ms-meta-gauntlet).",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+print(f"Verified rclone v{ver[0]}.{ver[1]}.{ver[2]} (>= v1.73.0).")
+EOF
 
 echo "==> Generating 200-file rclone torture corpus in ${CORPUS_DIR} (mode=${RCLONE_MODE})..."
 python3 - "$CORPUS_DIR" << 'EOF'
@@ -221,6 +253,7 @@ check_zero_diffs() {
 }
 
 echo "==> Creating target buckets/containers..."
+BUCKETS_CREATED=1
 run_rclone mkdir "s3bridge:${S3_BUCKET}"
 run_rclone mkdir "s3bridge:${S3_RT_BUCKET}"
 run_rclone mkdir "gcs:${GCS_BUCKET}"

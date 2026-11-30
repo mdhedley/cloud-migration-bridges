@@ -14,7 +14,7 @@ This directory (`conformance/storage-gauntlet/`) enforces the Clean-Room License
 | `ceph/s3-tests` (`https://github.com/ceph/s3-tests`) | `MIT` | `5b3987116eca0b4b8fa57d6b10f3db57bab196b6` | Copyright Ceph / S3-Tests Contributors | Edge keys, `ListObjectsV2` pagination/`EncodingType=url`/`StartAfter`/`MaxKeys=0`, multipart out-of-order/overwrite/sparse parts, RFC 9110 conditionals, and byte ranges (`s3_protocol_suite.py`) |
 | `versity/versitygw` (`https://github.com/versity/versitygw`) | `Apache-2.0` | `de18cc3e055429698f45d21a52fddd6c393252d7` | Copyright Versity Software, Inc. | S3 `CompleteMultipartUpload` `InvalidPart`/`InvalidPartOrder`, `CopyObject` conditionals, and `416 InvalidRange` `Content-Range` semantics (`s3_protocol_suite.py`) |
 | `Azure/Azurite` (`https://github.com/Azure/Azurite`) | `MIT` | `f049fde4517aa76917266dc637ff525f8990210b` | Copyright (c) Microsoft Corporation | AzBlob `PutBlock`/`PutBlockList` (`<Latest>`, `<Uncommitted>`, `<Committed>`), `AppendBlob` preconditions, and Lease state machine transitions (`azblob_compose_suite.py`) |
-| `rclone/rclone` (`https://github.com/rclone/rclone`) | `MIT` | `13afa4832ed9182d8163a114eec63fd827eee679` | Copyright (c) Nick Craig-Wood and rclone contributors | Unmodified `rclone sync` and `rclone check --download` cross-bridge S3 ↔ GCS ↔ Azure Blob corpus verification (`run_rclone_torture.sh`) |
+| `rclone/rclone` (`https://github.com/rclone/rclone`) | `MIT` | `e982ff36668f5130d94b4f70409babb3d964df42` | Copyright (c) Nick Craig-Wood and rclone contributors | Unmodified `rclone sync` and `rclone check --download` cross-bridge S3 ↔ GCS ↔ Azure Blob corpus verification (`run_rclone_torture.sh`) |
 
 ---
 

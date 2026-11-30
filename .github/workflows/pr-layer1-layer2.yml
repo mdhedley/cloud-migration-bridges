@@ -765,10 +765,10 @@ jobs:
         run: |
           set -euo pipefail
           pip install --quiet "boto3>=1.34,<2"
-          curl -fsSL "https://downloads.rclone.org/v1.68.2/rclone-v1.68.2-linux-amd64.deb" -o "${RUNNER_TEMP}/rclone.deb"
+          curl -fsSL "https://downloads.rclone.org/v1.76.0/rclone-v1.76.0-linux-amd64.deb" -o "${RUNNER_TEMP}/rclone.deb"
           sudo dpkg -i "${RUNNER_TEMP}/rclone.deb"
           rm -f "${RUNNER_TEMP}/rclone.deb"
-          rclone version
+          rclone version | tee /dev/stderr | grep -q "v1.76.0"
 
       - name: Start Firestore, Spanner, Pub/Sub & GCS Emulators (Non-Colliding Ports)
         env:

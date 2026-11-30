@@ -70,6 +70,6 @@ The clean-room object storage protocol gauntlet and ecosystem CLI torture suites
 | `ceph/s3-tests` (`https://github.com/ceph/s3-tests`) | `MIT` | `5b3987116eca0b4b8fa57d6b10f3db57bab196b6` | Copyright Ceph / S3-Tests Contributors | S3 edge-key, multipart, `ListObjectsV2`, RFC 9110 conditional, and byte-range semantics |
 | `versity/versitygw` (`https://github.com/versity/versitygw`) | `Apache-2.0` | `de18cc3e055429698f45d21a52fddd6c393252d7` | Copyright Versity Software, Inc. | S3 multipart ordering, `InvalidPart`/`InvalidPartOrder`, and `416 Content-Range` parity |
 | `Azure/Azurite` (`https://github.com/Azure/Azurite`) | `MIT` | `f049fde4517aa76917266dc637ff525f8990210b` | Copyright (c) Microsoft Corporation | Azure Blob `PutBlock`/`PutBlockList`, `AppendBlob` preconditions, and Lease state machine |
-| `rclone/rclone` (`https://github.com/rclone/rclone`) | `MIT` | `13afa4832ed9182d8163a114eec63fd827eee679` | Copyright (c) Nick Craig-Wood and rclone contributors | Stock `rclone sync` / `rclone check --download` dual-bridge interoperability torture |
+| `rclone/rclone` (`https://github.com/rclone/rclone`) | `MIT` | `e982ff36668f5130d94b4f70409babb3d964df42` | Copyright (c) Nick Craig-Wood and rclone contributors | Stock `rclone sync` / `rclone check --download` dual-bridge interoperability torture |
 
 See [`conformance/storage-gauntlet/THIRD_PARTY_NOTICES.md`](conformance/storage-gauntlet/THIRD_PARTY_NOTICES.md) for full details and license texts.
