@@ -305,7 +305,7 @@ describe("Stage 2 TypeScript SQS & SNS bridge clients", () => {
 
   it("evaluates SNS FilterPolicy and compiles Pub/Sub filters", () => {
     expect(compilePubSubFilter({ event_type: ["order.created", "order.paid"] })).toBe(
-      '(attributes.event_type = "order.created" OR attributes.event_type = "order.paid")',
+      '(attributes.event_type = "order.created" OR attributes.event_type = "order.paid" OR attributes."_t.event_type" = "String.Array")',
     );
     expect(
       matchesFilterPolicy(

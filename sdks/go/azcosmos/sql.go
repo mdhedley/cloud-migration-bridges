@@ -196,11 +196,6 @@ func tokenizeCosmosSQL(s string) ([]sqlToken, error) {
 					continue
 				}
 				if ch == q {
-					if i+1 < n && s[i+1] == q {
-						sb.WriteByte(q)
-						i += 2
-						continue
-					}
 					i++
 					closed = true
 					break
@@ -606,6 +601,9 @@ func (p *sqlParser) parsePrimary() (sqlExpr, error) {
 			if ft.kind != sqlTokIdent {
 				return nil, &BridgeError{Sentinel: ErrBadRequest, StatusCode: 400, Message: "expected field name after '.'"}
 			}
+			if isCosmosReservedKeyword(ft.lit) {
+				return nil, &BridgeError{Sentinel: ErrBadRequest, StatusCode: 400, Message: fmt.Sprintf("reserved keyword %q after '.' must be bracket-quoted", ft.lit)}
+			}
 			expr = sqlMemberExpr{obj: expr, field: ft.lit}
 		} else if p.peek().kind == sqlTokLBracket {
 			p.next()
@@ -948,14 +946,33 @@ func isASCIIDigits(s string) bool {
 }
 
 func parseSQLNonNegativeInt(t sqlToken, clause string) (int, error) {
-	if t.kind != sqlTokNumber || !isASCIIDigits(t.lit) {
+	if t.kind != sqlTokNumber {
 		return 0, &BridgeError{Sentinel: ErrBadRequest, StatusCode: 400, Message: "expected non-negative integer after " + clause}
 	}
-	v, err := strconv.ParseInt(t.lit, 10, 32)
-	if err != nil || v < 0 {
-		return 0, &BridgeError{Sentinel: ErrBadRequest, StatusCode: 400, Message: "integer out of range after " + clause}
+	if isASCIIDigits(t.lit) {
+		v, err := strconv.ParseInt(t.lit, 10, 32)
+		if err != nil || v < 0 {
+			return 0, &BridgeError{Sentinel: ErrBadRequest, StatusCode: 400, Message: "integer out of range after " + clause}
+		}
+		return int(v), nil
 	}
-	return int(v), nil
+	fv, err := strconv.ParseFloat(t.lit, 64)
+	if err != nil || math.IsNaN(fv) || math.IsInf(fv, 0) || fv < 0 || fv > math.MaxInt32 || math.Trunc(fv) != fv {
+		return 0, &BridgeError{Sentinel: ErrBadRequest, StatusCode: 400, Message: "expected non-negative integer after " + clause}
+	}
+	return int(fv), nil
+}
+
+func isCosmosReservedKeyword(lit string) bool {
+	switch strings.ToUpper(lit) {
+	case "AND", "AS", "ASC", "BETWEEN", "BY", "DESC", "DISTINCT", "EXISTS",
+		"FALSE", "FROM", "GROUP", "IN", "JOIN", "LIKE", "LIMIT", "NOT", "NULL",
+		"OFFSET", "OR", "ORDER", "SELECT", "TOP", "TRUE", "UDF", "UNDEFINED",
+		"VALUE", "WHERE":
+		return true
+	default:
+		return false
+	}
 }
 
 func sqlProjectionName(proj sqlProjItem, idx int) string {
@@ -1190,16 +1207,10 @@ func evalSQLNode(expr sqlExpr, env map[string]any, params map[string]any) any {
 			}
 			return sqlUndefined
 		case "LENGTH":
-			switch tv := arg(0).(type) {
-			case string:
-				return int64(len([]rune(tv)))
-			case []any:
-				return int64(len(tv))
-			case map[string]any:
-				return int64(len(tv))
-			default:
-				return sqlUndefined
+			if s, ok := arg(0).(string); ok {
+				return int64(len([]rune(s)))
 			}
+			return sqlUndefined
 		case "STARTSWITH", "ENDSWITH", "CONTAINS", "STRINGEQUALS":
 			s1, ok1 := arg(0).(string)
 			s2, ok2 := arg(1).(string)
@@ -1282,6 +1293,19 @@ func isSQLTruthy(v any) bool {
 	}
 }
 
+func asExactInt64(v any) (int64, bool) {
+	switch tv := v.(type) {
+	case int:
+		return int64(tv), true
+	case int32:
+		return int64(tv), true
+	case int64:
+		return tv, true
+	default:
+		return 0, false
+	}
+}
+
 func sqlValsEqual(a, b any) bool {
 	if isSQLUndefined(a) || isSQLUndefined(b) {
 		return false
@@ -1291,6 +1315,11 @@ func sqlValsEqual(a, b any) bool {
 	}
 	if a == nil || b == nil {
 		return false
+	}
+	if ia, ok1 := asExactInt64(a); ok1 {
+		if ib, ok2 := asExactInt64(b); ok2 {
+			return ia == ib
+		}
 	}
 	if na, ok1 := toFloat64(a); ok1 {
 		if nb, ok2 := toFloat64(b); ok2 {
@@ -1321,6 +1350,17 @@ func compareSQLVals(a, b any) int {
 			return -1
 		}
 		return 1
+	}
+	if ia, ok1 := asExactInt64(a); ok1 {
+		if ib, ok2 := asExactInt64(b); ok2 {
+			if ia < ib {
+				return -1
+			}
+			if ia > ib {
+				return 1
+			}
+			return 0
+		}
 	}
 	if af, ok1 := toFloat64(a); ok1 {
 		if bf, ok2 := toFloat64(b); ok2 {

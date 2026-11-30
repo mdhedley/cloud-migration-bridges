@@ -1,0 +1,2063 @@
+{
+  "schemaVersion": "bridge.torture-seed.v1",
+  "description": "Canonical 50-record pathological dataset shared across all 7 query/filter DSLs (F37).",
+  "count": 50,
+  "records": [
+    {
+      "id": "rec-00",
+      "pk": "P0",
+      "sk": "SK#00",
+      "bool": true,
+      "null": null,
+      "bin": "AAEA/w==",
+      "status": "open",
+      "count": 0,
+      "count64": 0,
+      "value": "val-00",
+      "tags": [
+        "t0",
+        "grp-0",
+        "vip",
+        "🚀"
+      ],
+      "missing": "present-00",
+      "numDec": "-99999999999999999999999999999999999999",
+      "num": -99999999999999999999999999999999999999,
+      "arr": [],
+      "nested": {},
+      "c": "c-val-0",
+      "root": "root-val",
+      "order": 0,
+      "select": "sel",
+      "end": true,
+      "createdAt": "2026-11-01T00:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440000"
+    },
+    {
+      "id": "rec-01",
+      "pk": "P1",
+      "sk": "SK#01",
+      "bool": false,
+      "null": null,
+      "bin": "AAEB/w==",
+      "status": "closed",
+      "count": 10,
+      "count64": 10,
+      "value": "val-01",
+      "tags": [
+        "t0",
+        "grp-1"
+      ],
+      "missing": "present-01",
+      "numDec": "-1e125",
+      "num": -1e+125,
+      "arr": [
+        1,
+        "1",
+        true,
+        null,
+        {
+          "k": "v"
+        }
+      ],
+      "nested": {
+        "tier": "silver",
+        "region": "us-west",
+        "meta": {
+          "score": 1.5,
+          "flag": false
+        }
+      },
+      "createdAt": "2026-11-02T01:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440001"
+    },
+    {
+      "id": "rec-02",
+      "pk": "P2",
+      "sk": "SK#02",
+      "bool": true,
+      "null": null,
+      "bin": "AAEC/w==",
+      "status": "pending",
+      "count": 20,
+      "count64": 20,
+      "value": "val-02",
+      "tags": [
+        "t0",
+        "grp-2"
+      ],
+      "missing": "present-02",
+      "numDec": "-1",
+      "num": -1,
+      "arr": [
+        "vip",
+        "fast",
+        "item-2"
+      ],
+      "nested": {
+        "tier": "bronze",
+        "region": "eu-west",
+        "meta": {
+          "score": 3.0,
+          "flag": true
+        }
+      },
+      "sets": {
+        "ss": [
+          "s2",
+          "common"
+        ],
+        "ns": [
+          "2",
+          "42",
+          "99"
+        ],
+        "bs": [
+          "AP8="
+        ]
+      },
+      "createdAt": "2026-11-03T02:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440002"
+    },
+    {
+      "id": "rec-03",
+      "pk": "P3",
+      "sk": "SK#03",
+      "bool": false,
+      "null": null,
+      "bin": "AAED/w==",
+      "status": "active",
+      "count": 30,
+      "count64": 30,
+      "value": "val-03",
+      "tags": [
+        "t0",
+        "grp-3",
+        "vip"
+      ],
+      "str": null,
+      "missing": "present-03",
+      "numDec": "-0.0000001",
+      "num": -1e-07,
+      "arr": [
+        {
+          "name": "alpha",
+          "score": 3
+        },
+        {
+          "name": "beta",
+          "score": 6
+        }
+      ],
+      "nested": {
+        "tier": "gold",
+        "region": "us-east",
+        "meta": {
+          "score": 4.5,
+          "flag": false
+        }
+      },
+      "createdAt": "2026-11-04T03:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440003"
+    },
+    {
+      "id": "rec-04",
+      "pk": "P4",
+      "sk": "SK#04",
+      "bool": true,
+      "null": null,
+      "bin": "AAEE/w==",
+      "status": "archived",
+      "count": 40,
+      "count64": 40,
+      "value": "val-04",
+      "tags": [
+        "t0",
+        "grp-0"
+      ],
+      "str": null,
+      "missing": "present-04",
+      "numDec": "0",
+      "num": 0,
+      "arr": [
+        [
+          1,
+          2
+        ],
+        [
+          3,
+          4
+        ]
+      ],
+      "nested": {
+        "tier": "silver",
+        "region": "us-west",
+        "meta": {
+          "score": 6.0,
+          "flag": true
+        }
+      },
+      "c": "c-val-4",
+      "root": "root-val",
+      "order": 4,
+      "select": "sel",
+      "end": true,
+      "createdAt": "2026-11-05T04:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440004"
+    },
+    {
+      "id": "rec-05",
+      "pk": "P0",
+      "sk": "SK#05",
+      "bool": false,
+      "null": null,
+      "bin": "AAEF/w==",
+      "status": "open",
+      "count": 50,
+      "count64": 50,
+      "value": "val-05",
+      "tags": [
+        "t0",
+        "grp-1"
+      ],
+      "str": "",
+      "missing": "present-05",
+      "numDec": "0.0000001",
+      "num": 1e-07,
+      "arr": [
+        5,
+        6,
+        7
+      ],
+      "nested": {
+        "l1": {
+          "l2": {
+            "l3": {
+              "l4": {
+                "l5": {
+                  "l6": {
+                    "l7": {
+                      "l8": {
+                        "l9": {
+                          "l10": {
+                            "l11": {
+                              "l12": {
+                                "l13": {
+                                  "l14": {
+                                    "l15": {
+                                      "l16": {
+                                        "leaf": "deep-05"
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "createdAt": "2026-11-06T05:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440005"
+    },
+    {
+      "id": "rec-06",
+      "pk": "P1",
+      "sk": "SK#06",
+      "bool": true,
+      "null": null,
+      "bin": "AAEG/w==",
+      "status": "closed",
+      "count": 60,
+      "count64": 60,
+      "value": "val-06",
+      "tags": [
+        "t0",
+        "grp-2",
+        "vip"
+      ],
+      "str": "   ",
+      "missing": "present-06",
+      "numDec": "1",
+      "num": 1,
+      "arr": [],
+      "nested": {
+        "tier": "gold",
+        "region": "us-east",
+        "meta": {
+          "score": 9.0,
+          "flag": true
+        }
+      },
+      "createdAt": "2026-11-07T06:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440006"
+    },
+    {
+      "id": "rec-07",
+      "pk": "P2",
+      "sk": "SK#07",
+      "bool": false,
+      "null": null,
+      "bin": "AAEH/w==",
+      "status": "pending",
+      "count": 70,
+      "count64": 70,
+      "value": "val-07",
+      "tags": [
+        "t0",
+        "grp-3",
+        "🚀"
+      ],
+      "str": "alpha",
+      "missing": "present-07",
+      "numDec": "42",
+      "num": 42,
+      "arr": [
+        1,
+        "1",
+        true,
+        null,
+        {
+          "k": "v"
+        }
+      ],
+      "nested": {
+        "tier": "silver",
+        "region": "us-west",
+        "meta": {
+          "score": 10.5,
+          "flag": false
+        }
+      },
+      "sets": {
+        "ss": [
+          "s7",
+          "common"
+        ],
+        "ns": [
+          "7",
+          "42",
+          "99"
+        ],
+        "bs": [
+          "AP8="
+        ]
+      },
+      "createdAt": "2026-11-08T07:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440007"
+    },
+    {
+      "id": "rec-08",
+      "pk": "P3",
+      "sk": "SK#08",
+      "bool": true,
+      "null": null,
+      "bin": "AAEI/w==",
+      "status": "active",
+      "count": 80,
+      "count64": 80,
+      "value": "val-08",
+      "tags": [
+        "t0",
+        "grp-0"
+      ],
+      "str": "alpha-beta",
+      "missing": "present-08",
+      "numDec": "9007199254740992",
+      "num": 9007199254740992,
+      "arr": [
+        "vip",
+        "fast",
+        "item-8"
+      ],
+      "nested": {
+        "tier": "bronze",
+        "region": "eu-west",
+        "meta": {
+          "score": 12.0,
+          "flag": true
+        }
+      },
+      "c": "c-val-8",
+      "root": "root-val",
+      "order": 8,
+      "select": "sel",
+      "end": true,
+      "createdAt": "2026-11-09T08:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440008"
+    },
+    {
+      "id": "rec-09",
+      "pk": "P4",
+      "sk": "SK#09",
+      "bool": false,
+      "null": null,
+      "bin": "AAEJ/w==",
+      "status": "archived",
+      "count": 90,
+      "count64": 90,
+      "value": "val-09",
+      "tags": [
+        "t0",
+        "grp-1",
+        "vip"
+      ],
+      "str": "🚀",
+      "missing": "present-09",
+      "numDec": "9007199254740993",
+      "num": 9007199254740993,
+      "arr": [
+        {
+          "name": "alpha",
+          "score": 9
+        },
+        {
+          "name": "beta",
+          "score": 18
+        }
+      ],
+      "nested": {
+        "tier": "gold",
+        "region": "us-east",
+        "meta": {
+          "score": 13.5,
+          "flag": false
+        }
+      },
+      "createdAt": "2026-11-10T09:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440009"
+    },
+    {
+      "id": "rec-10",
+      "pk": "P0",
+      "sk": "SK#00_NUM_MIN",
+      "bool": true,
+      "null": null,
+      "bin": "AAEK/w==",
+      "status": "open",
+      "count": 100,
+      "count64": 100,
+      "value": "val-10",
+      "tags": [
+        "t0",
+        "grp-2"
+      ],
+      "str": "👨‍👩‍👧‍👦",
+      "missing": "present-10",
+      "numDec": "99999999999999999999999999999999999999",
+      "num": 99999999999999999999999999999999999999,
+      "arr": [
+        [
+          1,
+          2
+        ],
+        [
+          3,
+          4
+        ]
+      ],
+      "nested": {},
+      "createdAt": "2026-11-11T10:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f744000a"
+    },
+    {
+      "id": "rec-11",
+      "pk": "P1",
+      "sk": "SK#01_NUM_MAX",
+      "bool": false,
+      "null": null,
+      "bin": "AAEL/w==",
+      "status": "closed",
+      "count": 110,
+      "count64": 110,
+      "value": "val-11",
+      "tags": [
+        "t0",
+        "grp-3"
+      ],
+      "str": "café",
+      "missing": "present-11",
+      "numDec": "3.141592653589793",
+      "num": 3.141592653589793,
+      "arr": [
+        11,
+        12,
+        13
+      ],
+      "nested": {
+        "tier": "bronze",
+        "region": "eu-west",
+        "meta": {
+          "score": 16.5,
+          "flag": false
+        }
+      },
+      "createdAt": "2026-11-12T11:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f744000b"
+    },
+    {
+      "id": "rec-12",
+      "pk": "P2",
+      "sk": "SK#12",
+      "bool": true,
+      "null": null,
+      "bin": "AAEM/w==",
+      "status": "pending",
+      "count": 120,
+      "count64": 120,
+      "value": "val-12",
+      "tags": [
+        "t0",
+        "grp-0",
+        "vip"
+      ],
+      "str": "café",
+      "missing": "present-12",
+      "numDec": "-42.5",
+      "num": -42.5,
+      "arr": [],
+      "nested": {
+        "tier": "gold",
+        "region": "us-east",
+        "meta": {
+          "score": 18.0,
+          "flag": true
+        }
+      },
+      "c": "c-val-12",
+      "root": "root-val",
+      "order": 12,
+      "select": "sel",
+      "end": true,
+      "sets": {
+        "ss": [
+          "s12",
+          "common"
+        ],
+        "ns": [
+          "12",
+          "42",
+          "99"
+        ],
+        "bs": [
+          "AP8="
+        ]
+      },
+      "createdAt": "2026-11-13T12:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f744000c"
+    },
+    {
+      "id": "rec-13",
+      "pk": "P3",
+      "sk": "SK#13",
+      "bool": false,
+      "null": null,
+      "bin": "AAEN/w==",
+      "status": "active",
+      "count": 130,
+      "count64": 130,
+      "value": "val-13",
+      "tags": [
+        "t0",
+        "grp-1"
+      ],
+      "str": "'O''Neil'",
+      "missing": "present-13",
+      "numDec": "100",
+      "num": 100,
+      "arr": [
+        1,
+        "1",
+        true,
+        null,
+        {
+          "k": "v"
+        }
+      ],
+      "nested": {
+        "tier": "silver",
+        "region": "us-west",
+        "meta": {
+          "score": 19.5,
+          "flag": false
+        }
+      },
+      "createdAt": "2026-11-14T13:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f744000d"
+    },
+    {
+      "id": "rec-14",
+      "pk": "P4",
+      "sk": "SK#14",
+      "bool": true,
+      "null": null,
+      "bin": "AAEO/w==",
+      "status": "archived",
+      "count": 140,
+      "count64": 140,
+      "value": "val-14",
+      "tags": [
+        "t0",
+        "grp-2",
+        "🚀"
+      ],
+      "str": "100%_\\wild",
+      "missing": "present-14",
+      "numDec": "250",
+      "num": 250,
+      "arr": [
+        "vip",
+        "fast",
+        "item-14"
+      ],
+      "nested": {
+        "tier": "bronze",
+        "region": "eu-west",
+        "meta": {
+          "score": 21.0,
+          "flag": true
+        }
+      },
+      "createdAt": "2026-11-15T14:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f744000e"
+    },
+    {
+      "id": "rec-15",
+      "pk": "P0",
+      "sk": "SK#15",
+      "bool": false,
+      "null": null,
+      "bin": "AAEP/w==",
+      "status": "open",
+      "count": 150,
+      "count64": 150,
+      "value": "val-15",
+      "tags": [
+        "t0",
+        "grp-3",
+        "vip"
+      ],
+      "str": "SELECT * FROM c; --",
+      "missing": "present-15",
+      "numDec": "1000",
+      "num": 1000,
+      "arr": [
+        {
+          "name": "alpha",
+          "score": 15
+        },
+        {
+          "name": "beta",
+          "score": 30
+        }
+      ],
+      "nested": {},
+      "createdAt": "2026-11-16T15:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f744000f"
+    },
+    {
+      "id": "rec-16",
+      "pk": "P1",
+      "sk": "SK#16",
+      "bool": true,
+      "null": null,
+      "bin": "AAEQ/w==",
+      "status": "closed",
+      "count": 160,
+      "count64": 160,
+      "value": "val-16",
+      "tags": [
+        "t0",
+        "grp-0"
+      ],
+      "str": "status",
+      "missing": "present-16",
+      "numDec": "1e10",
+      "num": 10000000000.0,
+      "arr": [
+        [
+          1,
+          2
+        ],
+        [
+          3,
+          4
+        ]
+      ],
+      "nested": {
+        "tier": "silver",
+        "region": "us-west",
+        "meta": {
+          "score": 24.0,
+          "flag": true
+        }
+      },
+      "c": "c-val-16",
+      "root": "root-val",
+      "order": 16,
+      "select": "sel",
+      "end": true,
+      "createdAt": "2026-11-17T16:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440010"
+    },
+    {
+      "id": "rec-17",
+      "pk": "P2",
+      "sk": "SK#17",
+      "bool": false,
+      "null": null,
+      "bin": "AAER/w==",
+      "status": "pending",
+      "count": 170,
+      "count64": 170,
+      "value": "val-17",
+      "tags": [
+        "t0",
+        "grp-1"
+      ],
+      "str": "value",
+      "missing": "present-17",
+      "numDec": "-1e-10",
+      "num": -1e-10,
+      "arr": [
+        17,
+        18,
+        19
+      ],
+      "nested": {
+        "tier": "bronze",
+        "region": "eu-west",
+        "meta": {
+          "score": 25.5,
+          "flag": false
+        }
+      },
+      "sets": {
+        "ss": [
+          "s17",
+          "common"
+        ],
+        "ns": [
+          "17",
+          "42",
+          "99"
+        ],
+        "bs": [
+          "AP8="
+        ]
+      },
+      "createdAt": "2026-11-18T17:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440011"
+    },
+    {
+      "id": "rec-18",
+      "pk": "P3",
+      "sk": "SK#18",
+      "bool": true,
+      "null": null,
+      "bin": "AAES/w==",
+      "status": "active",
+      "count": 180,
+      "count64": 180,
+      "value": "val-18",
+      "tags": [
+        "t0",
+        "grp-2",
+        "vip"
+      ],
+      "str": "count",
+      "missing": "present-18",
+      "numDec": "7",
+      "num": 7,
+      "arr": [],
+      "nested": {
+        "tier": "gold",
+        "region": "us-east",
+        "meta": {
+          "score": 27.0,
+          "flag": true
+        }
+      },
+      "createdAt": "2026-11-19T18:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440012"
+    },
+    {
+      "id": "rec-19",
+      "pk": "P4",
+      "sk": "SK#19",
+      "bool": false,
+      "null": null,
+      "bin": "AAET/w==",
+      "status": "archived",
+      "count": 190,
+      "count64": 190,
+      "value": "val-19",
+      "tags": [
+        "t0",
+        "grp-3"
+      ],
+      "str": "order",
+      "missing": "present-19",
+      "numDec": "15",
+      "num": 15,
+      "arr": [
+        1,
+        "1",
+        true,
+        null,
+        {
+          "k": "v"
+        }
+      ],
+      "nested": {
+        "tier": "silver",
+        "region": "us-west",
+        "meta": {
+          "score": 28.5,
+          "flag": false
+        }
+      },
+      "createdAt": "2026-11-20T19:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440013"
+    },
+    {
+      "id": "rec-20",
+      "pk": "P0",
+      "sk": "SK#20",
+      "bool": true,
+      "null": null,
+      "bin": "AAEU/w==",
+      "status": "open",
+      "count": 200,
+      "count64": 200,
+      "value": "val-20",
+      "tags": [
+        "t0",
+        "grp-0"
+      ],
+      "str": "a/b/c",
+      "missing": "present-20",
+      "numDec": "-99999999999999999999999999999999999999",
+      "num": -99999999999999999999999999999999999999,
+      "arr": [
+        "vip",
+        "fast",
+        "item-20"
+      ],
+      "nested": {},
+      "c": "c-val-20",
+      "root": "root-val",
+      "order": 20,
+      "select": "sel",
+      "end": true,
+      "createdAt": "2026-11-21T20:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440014"
+    },
+    {
+      "id": "rec-21",
+      "pk": "P1",
+      "sk": "SK#21",
+      "bool": false,
+      "null": null,
+      "bin": "AAEV/w==",
+      "status": "closed",
+      "count": 210,
+      "count64": 210,
+      "value": "val-21",
+      "tags": [
+        "t0",
+        "grp-1",
+        "vip",
+        "🚀"
+      ],
+      "str": "line1\nline2\ttab",
+      "missing": "present-21",
+      "numDec": "-1e125",
+      "num": -1e+125,
+      "arr": [
+        {
+          "name": "alpha",
+          "score": 21
+        },
+        {
+          "name": "beta",
+          "score": 42
+        }
+      ],
+      "nested": {
+        "tier": "gold",
+        "region": "us-east",
+        "meta": {
+          "score": 31.5,
+          "flag": false
+        }
+      },
+      "createdAt": "2026-11-22T21:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440015"
+    },
+    {
+      "id": "rec-22",
+      "pk": "P2",
+      "sk": "SK#22",
+      "bool": true,
+      "null": null,
+      "bin": "AAEW/w==",
+      "status": "pending",
+      "count": 220,
+      "count64": 220,
+      "value": "val-22",
+      "tags": [
+        "t0",
+        "grp-2"
+      ],
+      "str": "UPPER_lower_123",
+      "missing": "present-22",
+      "numDec": "-1",
+      "num": -1,
+      "arr": [
+        [
+          1,
+          2
+        ],
+        [
+          3,
+          4
+        ]
+      ],
+      "nested": {
+        "tier": "silver",
+        "region": "us-west",
+        "meta": {
+          "score": 33.0,
+          "flag": true
+        }
+      },
+      "sets": {
+        "ss": [
+          "s22",
+          "common"
+        ],
+        "ns": [
+          "22",
+          "42",
+          "99"
+        ],
+        "bs": [
+          "AP8="
+        ]
+      },
+      "createdAt": "2026-11-23T22:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440016"
+    },
+    {
+      "id": "rec-23",
+      "pk": "P3",
+      "sk": "SK#23",
+      "bool": false,
+      "null": null,
+      "bin": "AAEX/w==",
+      "status": "active",
+      "count": 230,
+      "count64": 230,
+      "value": "val-23",
+      "tags": [
+        "t0",
+        "grp-3"
+      ],
+      "str": "prefix-match-01",
+      "missing": "present-23",
+      "numDec": "-0.0000001",
+      "num": -1e-07,
+      "arr": [
+        23,
+        24,
+        25
+      ],
+      "nested": {
+        "tier": "bronze",
+        "region": "eu-west",
+        "meta": {
+          "score": 34.5,
+          "flag": false
+        }
+      },
+      "createdAt": "2026-11-24T23:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440017"
+    },
+    {
+      "id": "rec-24",
+      "pk": "P4",
+      "sk": "SK#24",
+      "bool": true,
+      "null": null,
+      "bin": "AAEY/w==",
+      "status": "archived",
+      "count": 240,
+      "count64": 240,
+      "value": "val-24",
+      "tags": [
+        "t0",
+        "grp-0",
+        "vip"
+      ],
+      "str": "suffix-match-01",
+      "missing": "present-24",
+      "numDec": "0",
+      "num": 0,
+      "arr": [],
+      "nested": {
+        "tier": "gold",
+        "region": "us-east",
+        "meta": {
+          "score": 36.0,
+          "flag": true
+        }
+      },
+      "c": "c-val-24",
+      "root": "root-val",
+      "order": 24,
+      "select": "sel",
+      "end": true,
+      "createdAt": "2026-11-25T00:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440018"
+    },
+    {
+      "id": "rec-25",
+      "pk": "P0",
+      "sk": "SK#25",
+      "bool": false,
+      "null": null,
+      "bin": "AAEZ/w==",
+      "status": "open",
+      "count": 250,
+      "count64": 250,
+      "value": "val-25",
+      "tags": [
+        "t0",
+        "grp-1"
+      ],
+      "str": "true",
+      "numDec": "0.0000001",
+      "num": 1e-07,
+      "arr": [
+        1,
+        "1",
+        true,
+        null,
+        {
+          "k": "v"
+        }
+      ],
+      "nested": {
+        "l1": {
+          "l2": {
+            "l3": {
+              "l4": {
+                "l5": {
+                  "l6": {
+                    "l7": {
+                      "l8": {
+                        "l9": {
+                          "l10": {
+                            "l11": {
+                              "l12": {
+                                "l13": {
+                                  "l14": {
+                                    "l15": {
+                                      "l16": {
+                                        "leaf": "deep-25"
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "createdAt": "2026-11-26T01:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440019"
+    },
+    {
+      "id": "rec-26",
+      "pk": "P1",
+      "sk": "SK#26",
+      "bool": true,
+      "null": null,
+      "bin": "AAEa/w==",
+      "status": "closed",
+      "count": 260,
+      "count64": 260,
+      "value": "val-26",
+      "tags": [
+        "t0",
+        "grp-2"
+      ],
+      "str": "null",
+      "numDec": "1",
+      "num": 1,
+      "arr": [
+        "vip",
+        "fast",
+        "item-26"
+      ],
+      "nested": {
+        "tier": "bronze",
+        "region": "eu-west",
+        "meta": {
+          "score": 39.0,
+          "flag": true
+        }
+      },
+      "createdAt": "2026-11-27T02:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f744001a"
+    },
+    {
+      "id": "rec-27",
+      "pk": "P2",
+      "sk": "SK#27",
+      "bool": false,
+      "null": null,
+      "bin": "AAEb/w==",
+      "status": "pending",
+      "count": 270,
+      "count64": 270,
+      "value": "val-27",
+      "tags": [
+        "t0",
+        "grp-3",
+        "vip"
+      ],
+      "str": "0",
+      "numDec": "42",
+      "num": 42,
+      "arr": [
+        {
+          "name": "alpha",
+          "score": 27
+        },
+        {
+          "name": "beta",
+          "score": 54
+        }
+      ],
+      "nested": {
+        "tier": "gold",
+        "region": "us-east",
+        "meta": {
+          "score": 40.5,
+          "flag": false
+        }
+      },
+      "sets": {
+        "ss": [
+          "s27",
+          "common"
+        ],
+        "ns": [
+          "27",
+          "42",
+          "99"
+        ],
+        "bs": [
+          "AP8="
+        ]
+      },
+      "createdAt": "2026-11-28T03:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f744001b"
+    },
+    {
+      "id": "rec-28",
+      "pk": "P3",
+      "sk": "SK#28",
+      "bool": true,
+      "null": null,
+      "bin": "AAEc/w==",
+      "status": "active",
+      "count": 280,
+      "count64": 280,
+      "value": "val-28",
+      "tags": [
+        "t0",
+        "grp-0",
+        "🚀"
+      ],
+      "str": "café-🚀-end",
+      "numDec": "9007199254740992",
+      "num": 9007199254740992,
+      "arr": [
+        [
+          1,
+          2
+        ],
+        [
+          3,
+          4
+        ]
+      ],
+      "nested": {
+        "tier": "silver",
+        "region": "us-west",
+        "meta": {
+          "score": 42.0,
+          "flag": true
+        }
+      },
+      "c": "c-val-28",
+      "root": "root-val",
+      "order": 28,
+      "select": "sel",
+      "end": true,
+      "createdAt": "2026-11-01T04:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f744001c"
+    },
+    {
+      "id": "rec-29",
+      "pk": "P4",
+      "sk": "SK#29",
+      "bool": false,
+      "null": null,
+      "bin": "AAEd/w==",
+      "status": "archived",
+      "count": 290,
+      "count64": 290,
+      "value": "val-29",
+      "tags": [
+        "t0",
+        "grp-1"
+      ],
+      "str": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "numDec": "9007199254740993",
+      "num": 9007199254740993,
+      "arr": [
+        29,
+        30,
+        31
+      ],
+      "nested": {
+        "tier": "bronze",
+        "region": "eu-west",
+        "meta": {
+          "score": 43.5,
+          "flag": false
+        }
+      },
+      "createdAt": "2026-11-02T05:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f744001d"
+    },
+    {
+      "id": "rec-30",
+      "pk": "P0",
+      "sk": "SK#30",
+      "bool": true,
+      "null": null,
+      "bin": "AAEe/w==",
+      "status": "open",
+      "count": 300,
+      "count64": 300,
+      "value": "val-30",
+      "tags": [
+        "t0",
+        "grp-2",
+        "vip"
+      ],
+      "str": "",
+      "numDec": "99999999999999999999999999999999999999",
+      "num": 99999999999999999999999999999999999999,
+      "arr": [],
+      "nested": {},
+      "createdAt": "2026-11-03T06:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f744001e"
+    },
+    {
+      "id": "rec-31",
+      "pk": "P1",
+      "sk": "SK#31",
+      "bool": false,
+      "null": null,
+      "bin": "AAEf/w==",
+      "status": "closed",
+      "count": 310,
+      "count64": 310,
+      "value": "val-31",
+      "tags": [
+        "t0",
+        "grp-3"
+      ],
+      "str": "   ",
+      "numDec": "3.141592653589793",
+      "num": 3.141592653589793,
+      "arr": [
+        1,
+        "1",
+        true,
+        null,
+        {
+          "k": "v"
+        }
+      ],
+      "nested": {
+        "tier": "silver",
+        "region": "us-west",
+        "meta": {
+          "score": 46.5,
+          "flag": false
+        }
+      },
+      "createdAt": "2026-11-04T07:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f744001f"
+    },
+    {
+      "id": "rec-32",
+      "pk": "P2",
+      "sk": "SK#32",
+      "bool": true,
+      "null": null,
+      "bin": "AAEg/w==",
+      "status": "pending",
+      "count": 320,
+      "count64": 320,
+      "value": "val-32",
+      "tags": [
+        "t0",
+        "grp-0"
+      ],
+      "str": "alpha",
+      "numDec": "-42.5",
+      "num": -42.5,
+      "arr": [
+        "vip",
+        "fast",
+        "item-32"
+      ],
+      "nested": {
+        "tier": "bronze",
+        "region": "eu-west",
+        "meta": {
+          "score": 48.0,
+          "flag": true
+        }
+      },
+      "c": "c-val-32",
+      "root": "root-val",
+      "order": 32,
+      "select": "sel",
+      "end": true,
+      "sets": {
+        "ss": [
+          "s32",
+          "common"
+        ],
+        "ns": [
+          "32",
+          "42",
+          "99"
+        ],
+        "bs": [
+          "AP8="
+        ]
+      },
+      "createdAt": "2026-11-05T08:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440020"
+    },
+    {
+      "id": "rec-33",
+      "pk": "P3",
+      "sk": "SK#33",
+      "bool": false,
+      "null": null,
+      "bin": "AAEh/w==",
+      "status": "active",
+      "count": 330,
+      "count64": 330,
+      "value": "val-33",
+      "tags": [
+        "t0",
+        "grp-1",
+        "vip"
+      ],
+      "str": "alpha-beta",
+      "numDec": "100",
+      "num": 100,
+      "arr": [
+        {
+          "name": "alpha",
+          "score": 33
+        },
+        {
+          "name": "beta",
+          "score": 66
+        }
+      ],
+      "nested": {
+        "tier": "gold",
+        "region": "us-east",
+        "meta": {
+          "score": 49.5,
+          "flag": false
+        }
+      },
+      "createdAt": "2026-11-06T09:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440021"
+    },
+    {
+      "id": "rec-34",
+      "pk": "P4",
+      "sk": "SK#34",
+      "bool": true,
+      "null": null,
+      "bin": "AAEi/w==",
+      "status": "archived",
+      "count": 340,
+      "count64": 340,
+      "value": "val-34",
+      "tags": [
+        "t0",
+        "grp-2"
+      ],
+      "str": "🚀",
+      "numDec": "250",
+      "num": 250,
+      "arr": [
+        [
+          1,
+          2
+        ],
+        [
+          3,
+          4
+        ]
+      ],
+      "nested": {
+        "tier": "silver",
+        "region": "us-west",
+        "meta": {
+          "score": 51.0,
+          "flag": true
+        }
+      },
+      "createdAt": "2026-11-07T10:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440022"
+    },
+    {
+      "id": "rec-35",
+      "pk": "P0",
+      "sk": "SK#35",
+      "bool": false,
+      "null": null,
+      "bin": "AAEj/w==",
+      "status": "open",
+      "count": 350,
+      "count64": 350,
+      "value": "val-35",
+      "tags": [
+        "t0",
+        "grp-3",
+        "🚀"
+      ],
+      "str": "👨‍👩‍👧‍👦",
+      "numDec": "1000",
+      "num": 1000,
+      "arr": [
+        35,
+        36,
+        37
+      ],
+      "nested": {},
+      "createdAt": "2026-11-08T11:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440023"
+    },
+    {
+      "id": "rec-36",
+      "pk": "P1",
+      "sk": "SK#36",
+      "bool": true,
+      "null": null,
+      "bin": "AAEk/w==",
+      "status": "closed",
+      "count": 360,
+      "count64": 360,
+      "value": "val-36",
+      "tags": [
+        "t0",
+        "grp-0",
+        "vip"
+      ],
+      "str": "café",
+      "numDec": "1e10",
+      "num": 10000000000.0,
+      "arr": [],
+      "nested": {
+        "tier": "gold",
+        "region": "us-east",
+        "meta": {
+          "score": 54.0,
+          "flag": true
+        }
+      },
+      "c": "c-val-36",
+      "root": "root-val",
+      "order": 36,
+      "select": "sel",
+      "end": true,
+      "createdAt": "2026-11-09T12:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440024"
+    },
+    {
+      "id": "rec-37",
+      "pk": "P2",
+      "sk": "SK#37",
+      "bool": false,
+      "null": null,
+      "bin": "AAEl/w==",
+      "status": "pending",
+      "count": 370,
+      "count64": 370,
+      "value": "val-37",
+      "tags": [
+        "t0",
+        "grp-1"
+      ],
+      "str": "café",
+      "numDec": "-1e-10",
+      "num": -1e-10,
+      "arr": [
+        1,
+        "1",
+        true,
+        null,
+        {
+          "k": "v"
+        }
+      ],
+      "nested": {
+        "tier": "silver",
+        "region": "us-west",
+        "meta": {
+          "score": 55.5,
+          "flag": false
+        }
+      },
+      "sets": {
+        "ss": [
+          "s37",
+          "common"
+        ],
+        "ns": [
+          "37",
+          "42",
+          "99"
+        ],
+        "bs": [
+          "AP8="
+        ]
+      },
+      "createdAt": "2026-11-10T13:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440025"
+    },
+    {
+      "id": "rec-38",
+      "pk": "P3",
+      "sk": "SK#38",
+      "bool": true,
+      "null": null,
+      "bin": "AAEm/w==",
+      "status": "active",
+      "count": 380,
+      "count64": 380,
+      "value": "val-38",
+      "tags": [
+        "t0",
+        "grp-2"
+      ],
+      "str": "'O''Neil'",
+      "numDec": "7",
+      "num": 7,
+      "arr": [
+        "vip",
+        "fast",
+        "item-38"
+      ],
+      "nested": {
+        "tier": "bronze",
+        "region": "eu-west",
+        "meta": {
+          "score": 57.0,
+          "flag": true
+        }
+      },
+      "createdAt": "2026-11-11T14:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440026"
+    },
+    {
+      "id": "rec-39",
+      "pk": "P4",
+      "sk": "SK#39",
+      "bool": false,
+      "null": null,
+      "bin": "AAEn/w==",
+      "status": "archived",
+      "count": 390,
+      "count64": 390,
+      "value": "val-39",
+      "tags": [
+        "t0",
+        "grp-3",
+        "vip"
+      ],
+      "str": "100%_\\wild",
+      "numDec": "15",
+      "num": 15,
+      "arr": [
+        {
+          "name": "alpha",
+          "score": 39
+        },
+        {
+          "name": "beta",
+          "score": 78
+        }
+      ],
+      "nested": {
+        "tier": "gold",
+        "region": "us-east",
+        "meta": {
+          "score": 58.5,
+          "flag": false
+        }
+      },
+      "createdAt": "2026-11-12T15:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440027"
+    },
+    {
+      "id": "rec-40",
+      "pk": "P0",
+      "sk": "SK#40",
+      "bool": true,
+      "null": null,
+      "bin": "AAEo/w==",
+      "status": "open",
+      "count": 400,
+      "count64": 400,
+      "value": "val-40",
+      "tags": [
+        "t0",
+        "grp-0"
+      ],
+      "str": "SELECT * FROM c; --",
+      "numDec": "-99999999999999999999999999999999999999",
+      "num": -99999999999999999999999999999999999999,
+      "arr": [
+        [
+          1,
+          2
+        ],
+        [
+          3,
+          4
+        ]
+      ],
+      "nested": {},
+      "c": "c-val-40",
+      "root": "root-val",
+      "order": 40,
+      "select": "sel",
+      "end": true,
+      "createdAt": "2026-11-13T16:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440028"
+    },
+    {
+      "id": "rec-41",
+      "pk": "P1",
+      "sk": "SK#41",
+      "bool": false,
+      "null": null,
+      "bin": "AAEp/w==",
+      "status": "closed",
+      "count": 410,
+      "count64": 410,
+      "value": "val-41",
+      "tags": [
+        "t0",
+        "grp-1"
+      ],
+      "str": "status",
+      "numDec": "-1e125",
+      "num": -1e+125,
+      "arr": [
+        41,
+        42,
+        43
+      ],
+      "nested": {
+        "tier": "bronze",
+        "region": "eu-west",
+        "meta": {
+          "score": 61.5,
+          "flag": false
+        }
+      },
+      "createdAt": "2026-11-14T17:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440029"
+    },
+    {
+      "id": "rec-42",
+      "pk": "P2",
+      "sk": "SK#42",
+      "bool": true,
+      "null": null,
+      "bin": "AAEq/w==",
+      "status": "pending",
+      "count": 420,
+      "count64": 420,
+      "value": "val-42",
+      "tags": [
+        "t0",
+        "grp-2",
+        "vip",
+        "🚀"
+      ],
+      "str": "value",
+      "numDec": "-1",
+      "num": -1,
+      "arr": [],
+      "nested": {
+        "tier": "gold",
+        "region": "us-east",
+        "meta": {
+          "score": 63.0,
+          "flag": true
+        }
+      },
+      "sets": {
+        "ss": [
+          "s42",
+          "common"
+        ],
+        "ns": [
+          "42",
+          "99"
+        ],
+        "bs": [
+          "AP8="
+        ]
+      },
+      "createdAt": "2026-11-15T18:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f744002a"
+    },
+    {
+      "id": "rec-43",
+      "pk": "P3",
+      "sk": "SK#43",
+      "bool": false,
+      "null": null,
+      "bin": "AAEr/w==",
+      "status": "active",
+      "count": 430,
+      "count64": 430,
+      "value": "val-43",
+      "tags": [
+        "t0",
+        "grp-3"
+      ],
+      "str": "count",
+      "numDec": "-0.0000001",
+      "num": -1e-07,
+      "arr": [
+        1,
+        "1",
+        true,
+        null,
+        {
+          "k": "v"
+        }
+      ],
+      "nested": {
+        "tier": "silver",
+        "region": "us-west",
+        "meta": {
+          "score": 64.5,
+          "flag": false
+        }
+      },
+      "createdAt": "2026-11-16T19:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f744002b"
+    },
+    {
+      "id": "rec-44",
+      "pk": "P4",
+      "sk": "SK#44",
+      "bool": true,
+      "null": null,
+      "bin": "AAEs/w==",
+      "status": "archived",
+      "count": 440,
+      "count64": 440,
+      "value": "val-44",
+      "tags": [
+        "t0",
+        "grp-0"
+      ],
+      "str": "order",
+      "numDec": "0",
+      "num": 0,
+      "arr": [
+        "vip",
+        "fast",
+        "item-44"
+      ],
+      "nested": {
+        "tier": "bronze",
+        "region": "eu-west",
+        "meta": {
+          "score": 66.0,
+          "flag": true
+        }
+      },
+      "c": "c-val-44",
+      "root": "root-val",
+      "order": 44,
+      "select": "sel",
+      "end": true,
+      "createdAt": "2026-11-17T20:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f744002c"
+    },
+    {
+      "id": "rec-45",
+      "pk": "P/SPECIAL",
+      "sk": "SK#45",
+      "bool": false,
+      "null": null,
+      "bin": "AAEt/w==",
+      "status": "open",
+      "count": 450,
+      "count64": 450,
+      "value": "val-45",
+      "tags": [
+        "t0",
+        "grp-1",
+        "vip"
+      ],
+      "str": "a/b/c",
+      "numDec": "0.0000001",
+      "num": 1e-07,
+      "arr": [
+        {
+          "name": "alpha",
+          "score": 45
+        },
+        {
+          "name": "beta",
+          "score": 90
+        }
+      ],
+      "nested": {},
+      "createdAt": "2026-11-18T21:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f744002d"
+    },
+    {
+      "id": "rec-46",
+      "pk": "P/SPECIAL",
+      "sk": "SK#46",
+      "bool": true,
+      "null": null,
+      "bin": "AAEu/w==",
+      "status": "closed",
+      "count": 460,
+      "count64": 460,
+      "value": "val-46",
+      "tags": [
+        "t0",
+        "grp-2"
+      ],
+      "str": "line1\nline2\ttab",
+      "numDec": "1",
+      "num": 1,
+      "arr": [
+        [
+          1,
+          2
+        ],
+        [
+          3,
+          4
+        ]
+      ],
+      "nested": {
+        "tier": "silver",
+        "region": "us-west",
+        "meta": {
+          "score": 69.0,
+          "flag": true
+        }
+      },
+      "createdAt": "2026-11-19T22:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f744002e"
+    },
+    {
+      "id": "rec-47",
+      "pk": "P#🚀",
+      "sk": "SK#🚀",
+      "bool": false,
+      "null": null,
+      "bin": "AAEv/w==",
+      "status": "pending",
+      "count": 470,
+      "count64": 470,
+      "value": "val-47",
+      "tags": [
+        "t0",
+        "grp-3"
+      ],
+      "str": "UPPER_lower_123",
+      "numDec": "42",
+      "num": 42,
+      "arr": [
+        47,
+        48,
+        49
+      ],
+      "nested": {
+        "tier": "bronze",
+        "region": "eu-west",
+        "meta": {
+          "score": 70.5,
+          "flag": false
+        }
+      },
+      "sets": {
+        "ss": [
+          "s47",
+          "common"
+        ],
+        "ns": [
+          "47",
+          "42",
+          "99"
+        ],
+        "bs": [
+          "AP8="
+        ]
+      },
+      "createdAt": "2026-11-20T23:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f744002f"
+    },
+    {
+      "id": "rec-48",
+      "pk": "P#🚀",
+      "sk": "SK#48",
+      "bool": true,
+      "null": null,
+      "bin": "AAEw/w==",
+      "status": "active",
+      "count": 480,
+      "count64": 480,
+      "value": "val-48",
+      "tags": [
+        "t0",
+        "grp-0",
+        "vip"
+      ],
+      "str": "prefix-match-01",
+      "numDec": "9007199254740992",
+      "num": 9007199254740992,
+      "arr": [],
+      "nested": {
+        "tier": "gold",
+        "region": "us-east",
+        "meta": {
+          "score": 72.0,
+          "flag": true
+        }
+      },
+      "c": "c-val-48",
+      "root": "root-val",
+      "order": 48,
+      "select": "sel",
+      "end": true,
+      "createdAt": "2026-11-21T00:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440030"
+    },
+    {
+      "id": "rec-49",
+      "pk": "P_EDGE",
+      "sk": "SK#49",
+      "bool": false,
+      "null": null,
+      "bin": "AAEx/w==",
+      "status": "archived",
+      "count": 490,
+      "count64": 490,
+      "value": "val-49",
+      "tags": [
+        "t0",
+        "grp-1",
+        "🚀"
+      ],
+      "str": "suffix-match-01",
+      "numDec": "9007199254740993",
+      "num": 9007199254740993,
+      "arr": [
+        1,
+        "1",
+        true,
+        null,
+        {
+          "k": "v"
+        }
+      ],
+      "nested": {
+        "l1": {
+          "l2": {
+            "l3": {
+              "l4": {
+                "l5": {
+                  "l6": {
+                    "l7": {
+                      "l8": {
+                        "l9": {
+                          "l10": {
+                            "l11": {
+                              "l12": {
+                                "l13": {
+                                  "l14": {
+                                    "l15": {
+                                      "l16": {
+                                        "leaf": "deep-49"
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "createdAt": "2026-11-22T01:30:00Z",
+      "guid": "66cf3753-1cc9-44c4-b857-4546f7440031"
+    }
+  ]
+}

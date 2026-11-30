@@ -304,6 +304,8 @@ func TestHealthAndPrometheusMetricsAndConcurrency(t *testing.T) {
 			m.RecordSemanticRejection("aws-dynamodb", "Query", "ddb.gsi_consistent_read", "strict_rejected")
 			m.RecordErrorOrigin("aws-dynamodb", "Query", "bridge-semantic-strict", 400)
 			m.RecordGraduationOp("aws-dynamodb", "Query", ClassifyOpComplexity("aws-dynamodb", "Query"))
+			m.RecordNoSQLScanDocs("aws-dynamodb", "firestore", "pushdown", 5)
+			m.RecordNoSQLPushdownFallback("aws-dynamodb", "missing_composite_index")
 
 			sRec := httptest.NewRecorder()
 			m.Handler().ServeHTTP(sRec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
@@ -326,13 +328,15 @@ func TestHealthAndPrometheusMetricsAndConcurrency(t *testing.T) {
 		MetricSemanticRejectionsTotal,
 		MetricErrorOriginsTotal,
 		MetricGraduationOpsTotal,
+		MetricNoSQLScanDocsTotal,
+		MetricNoSQLPushdownFallbacksTotal,
 	} {
 		if !strings.Contains(body, wantMetric) {
 			t.Errorf("/metrics scrape missing mandatory metric %q", wantMetric)
 		}
 	}
 
-	// Verify InitBridgeMetrics exposes all 8 metric families immediately.
+	// Verify InitBridgeMetrics exposes all 10 metric families immediately.
 	mInit := NewMetrics()
 	mInit.InitBridgeMetrics("aws-dynamodb", "firestore")
 	initRec := httptest.NewRecorder()
@@ -347,6 +351,8 @@ func TestHealthAndPrometheusMetricsAndConcurrency(t *testing.T) {
 		MetricSemanticRejectionsTotal,
 		MetricErrorOriginsTotal,
 		MetricGraduationOpsTotal,
+		MetricNoSQLScanDocsTotal,
+		MetricNoSQLPushdownFallbacksTotal,
 	} {
 		if !strings.Contains(initBody, wantMetric) {
 			t.Errorf("InitBridgeMetrics /metrics missing %q", wantMetric)

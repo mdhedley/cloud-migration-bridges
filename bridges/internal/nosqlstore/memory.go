@@ -167,22 +167,8 @@ func (m *MemoryStore) ScanRange(_ context.Context, q KeyRange) ([]*Document, boo
 		if m.isExpired(doc, now) {
 			continue
 		}
-		if q.PrefixID != "" && !strings.HasPrefix(id, q.PrefixID) {
+		if !matchesKeyRange(id, q) {
 			continue
-		}
-		if q.EndAt != "" && id > q.EndAt {
-			continue
-		}
-		if q.StartAfter != "" {
-			if q.Descending {
-				if id >= q.StartAfter {
-					continue
-				}
-			} else {
-				if id <= q.StartAfter {
-					continue
-				}
-			}
 		}
 		ids = append(ids, id)
 	}
@@ -205,6 +191,112 @@ func (m *MemoryStore) ScanRange(_ context.Context, q KeyRange) ([]*Document, boo
 		out = append(out, cloneDocument(col.docs[id]))
 	}
 	return out, hasMore, nil
+}
+
+// Query implements QueryStore over MemoryStore using KeyRange narrowing,
+// conjunctive field filter evaluation, sorting, Limit, and MaxScanDocs guards.
+func (m *MemoryStore) Query(ctx context.Context, q StructuredQuery) ([]*Document, bool, error) {
+	q = normalizeStructuredQuery(q)
+
+	m.mu.RLock()
+	col, ok := m.collections[q.Collection]
+	if !ok {
+		m.mu.RUnlock()
+		mode := "pushdown"
+		if len(q.Filters) > 0 || len(q.OrderBy) > 0 || isUnboundedKeyRange(q.KeyRange) {
+			mode = "residual_scan"
+		}
+		notifyQueryObserver(ctx, QueryStats{Mode: mode, ScannedDocs: 0})
+		return nil, false, nil
+	}
+
+	now := m.clock()
+	ids := make([]string, 0, len(col.docs))
+	for id, doc := range col.docs {
+		if m.isExpired(doc, now) {
+			continue
+		}
+		if !matchesKeyRange(id, q.KeyRange) {
+			continue
+		}
+		ids = append(ids, id)
+	}
+
+	sort.Strings(ids)
+	if q.KeyRange.Descending {
+		for i, j := 0, len(ids)-1; i < j; i, j = i+1, j-1 {
+			ids[i], ids[j] = ids[j], ids[i]
+		}
+	}
+
+	if len(q.Filters) == 0 && len(q.OrderBy) == 0 {
+		effLimit := q.Limit
+		if effLimit == 0 {
+			effLimit = q.KeyRange.Limit
+		}
+		unboundedKey := isUnboundedKeyRange(q.KeyRange)
+		scanned := len(ids)
+		if effLimit > 0 && scanned > effLimit+1 {
+			scanned = effLimit + 1
+		}
+		if q.MaxScanDocs > 0 && unboundedKey && (effLimit == 0 || effLimit > q.MaxScanDocs) && scanned > q.MaxScanDocs {
+			m.mu.RUnlock()
+			notifyQueryObserver(ctx, QueryStats{
+				Mode:           "residual_scan",
+				ScannedDocs:    q.MaxScanDocs + 1,
+				FallbackReason: "scan_limit_exceeded",
+			})
+			return nil, false, ErrScanLimitExceeded
+		}
+		hasMore := false
+		if effLimit > 0 && len(ids) > effLimit {
+			hasMore = true
+			ids = ids[:effLimit]
+		}
+		out := make([]*Document, 0, len(ids))
+		for _, id := range ids {
+			out = append(out, cloneDocument(col.docs[id]))
+		}
+		m.mu.RUnlock()
+		mode := "pushdown"
+		if unboundedKey && effLimit == 0 {
+			mode = "residual_scan"
+		}
+		notifyQueryObserver(ctx, QueryStats{Mode: mode, ScannedDocs: scanned})
+		return out, hasMore, nil
+	}
+
+	if q.KeyRange.Limit > 0 && len(ids) > q.KeyRange.Limit {
+		ids = ids[:q.KeyRange.Limit]
+	}
+	scanned := len(ids)
+	if q.MaxScanDocs > 0 && scanned > q.MaxScanDocs {
+		m.mu.RUnlock()
+		notifyQueryObserver(ctx, QueryStats{
+			Mode:           "residual_scan",
+			ScannedDocs:    q.MaxScanDocs + 1,
+			FallbackReason: "scan_limit_exceeded",
+		})
+		return nil, false, ErrScanLimitExceeded
+	}
+
+	matched := make([]*Document, 0, len(ids))
+	for _, id := range ids {
+		doc := col.docs[id]
+		if evalFieldFilters(doc, q.Filters) {
+			matched = append(matched, cloneDocument(doc))
+		}
+	}
+	m.mu.RUnlock()
+
+	sortDocs(matched, q.OrderBy)
+	hasMore := false
+	if q.Limit > 0 && len(matched) > q.Limit {
+		hasMore = true
+		matched = matched[:q.Limit]
+	}
+	notifyQueryObserver(ctx, QueryStats{Mode: "residual_scan", ScannedDocs: scanned})
+	return matched, hasMore, nil
 }
 
 func (m *MemoryStore) RunTx(ctx context.Context, fn func(ctx context.Context, tx Tx) error) error {
@@ -452,22 +544,8 @@ func (t *memTx) ScanRange(_ context.Context, q KeyRange) ([]*Document, bool, err
 
 	ids := make([]string, 0, len(merged))
 	for id := range merged {
-		if q.PrefixID != "" && !strings.HasPrefix(id, q.PrefixID) {
+		if !matchesKeyRange(id, q) {
 			continue
-		}
-		if q.EndAt != "" && id > q.EndAt {
-			continue
-		}
-		if q.StartAfter != "" {
-			if q.Descending {
-				if id >= q.StartAfter {
-					continue
-				}
-			} else {
-				if id <= q.StartAfter {
-					continue
-				}
-			}
 		}
 		ids = append(ids, id)
 	}

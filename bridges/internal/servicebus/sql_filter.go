@@ -2,6 +2,7 @@ package servicebus
 
 import (
 	"fmt"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
@@ -66,6 +67,9 @@ func CompileSQLFilterToPubSub(expr string) string {
 	}
 	if trimmed == "1=0" || strings.EqualFold(trimmed, "FALSE") {
 		return `attributes._never_match = "true"`
+	}
+	if len(splitTopLevelKeyword(trimmed, "OR")) > 1 {
+		return ""
 	}
 	clauses := splitTopLevelAND(trimmed)
 	if len(clauses) == 0 {
@@ -245,19 +249,36 @@ func evalSQLFilter(expr string, msg Message) bool {
 		return !evalSQLFilter(trimmed[4:], msg)
 	}
 	// IS NOT NULL / IS NULL.
-	upper := strings.ToUpper(trimmed)
-	if strings.HasSuffix(upper, " IS NOT NULL") {
+	if hasFoldSuffix(trimmed, " IS NOT NULL") {
 		key := strings.TrimSpace(trimmed[:len(trimmed)-len(" IS NOT NULL")])
-		_, ok := lookupMessageProp(msg, key)
-		return ok
+		v, ok := lookupMessageProp(msg, key)
+		return ok && v != nil
 	}
-	if strings.HasSuffix(upper, " IS NULL") {
+	if hasFoldSuffix(trimmed, " IS NULL") {
 		key := strings.TrimSpace(trimmed[:len(trimmed)-len(" IS NULL")])
-		_, ok := lookupMessageProp(msg, key)
-		return !ok
+		v, ok := lookupMessageProp(msg, key)
+		return !ok || v == nil
 	}
-	// IN (...)
-	if idx := indexKeyword(upper, " IN "); idx > 0 {
+	// NOT IN (...) / IN (...)
+	if idx := indexKeyword(trimmed, " NOT IN "); idx > 0 {
+		key := strings.TrimSpace(trimmed[:idx])
+		rest := strings.TrimSpace(trimmed[idx+8:])
+		if strings.HasPrefix(rest, "(") && strings.HasSuffix(rest, ")") {
+			val, ok := lookupMessageProp(msg, key)
+			if !ok {
+				return false
+			}
+			valStr := fmt.Sprint(val)
+			for _, item := range splitCommaQuoted(rest[1 : len(rest)-1]) {
+				if unquoteSQL(item) == valStr {
+					return false
+				}
+			}
+			return true
+		}
+		return false
+	}
+	if idx := indexKeyword(trimmed, " IN "); idx > 0 {
 		key := strings.TrimSpace(trimmed[:idx])
 		rest := strings.TrimSpace(trimmed[idx+4:])
 		if strings.HasPrefix(rest, "(") && strings.HasSuffix(rest, ")") {
@@ -274,15 +295,26 @@ func evalSQLFilter(expr string, msg Message) bool {
 		}
 		return false
 	}
-	// LIKE '...'
-	if idx := indexKeyword(upper, " LIKE "); idx > 0 {
+	// NOT LIKE '...' [ESCAPE '...'] / LIKE '...' [ESCAPE '...']
+	if idx := indexKeyword(trimmed, " NOT LIKE "); idx > 0 {
 		key := strings.TrimSpace(trimmed[:idx])
-		pat := unquoteSQL(strings.TrimSpace(trimmed[idx+6:]))
+		rest := strings.TrimSpace(trimmed[idx+10:])
 		val, ok := lookupMessageProp(msg, key)
 		if !ok {
 			return false
 		}
-		return matchSQLLike(fmt.Sprint(val), pat)
+		matched, valid := evalSQLLikeExpr(fmt.Sprint(val), rest)
+		return valid && !matched
+	}
+	if idx := indexKeyword(trimmed, " LIKE "); idx > 0 {
+		key := strings.TrimSpace(trimmed[:idx])
+		rest := strings.TrimSpace(trimmed[idx+6:])
+		val, ok := lookupMessageProp(msg, key)
+		if !ok {
+			return false
+		}
+		matched, valid := evalSQLLikeExpr(fmt.Sprint(val), rest)
+		return valid && matched
 	}
 	// Binary comparisons: >=, <=, <>, !=, =, >, <
 	for _, op := range []string{">=", "<=", "<>", "!=", "=", ">", "<"} {
@@ -336,6 +368,21 @@ func compareSQL(lhs any, op, rhs string) bool {
 	return false
 }
 
+func evalSQLLikeExpr(valStr, rest string) (bool, bool) {
+	if escIdx := indexKeyword(rest, " ESCAPE "); escIdx > 0 {
+		patRaw := strings.TrimSpace(rest[:escIdx])
+		escRaw := strings.TrimSpace(rest[escIdx+8:])
+		pat := unquoteSQL(patRaw)
+		escStr := unquoteSQL(escRaw)
+		escRunes := []rune(escStr)
+		if len(escRunes) != 1 {
+			return false, false
+		}
+		return matchSQLLikeEscape(valStr, pat, true, escRunes[0]), true
+	}
+	return matchSQLLike(valStr, unquoteSQL(rest)), true
+}
+
 func matchSQLLike(s, pat string) bool {
 	// Support % and _ wildcards cleanly without regex pitfalls.
 	if pat == "%" {
@@ -351,6 +398,80 @@ func matchSQLLike(s, pat string) bool {
 		return strings.HasPrefix(s, pat[:len(pat)-1])
 	}
 	return matchLikeLinear(s, pat)
+}
+
+type likeTokKind uint8
+
+const (
+	likeTokLit likeTokKind = iota
+	likeTokPct
+	likeTokUnder
+)
+
+type likeTok struct {
+	kind likeTokKind
+	ch   rune
+}
+
+func matchSQLLikeEscape(s, pat string, hasEsc bool, esc rune) bool {
+	if !hasEsc {
+		return matchSQLLike(s, pat)
+	}
+	toks := make([]likeTok, 0, len(pat))
+	for i := 0; i < len(pat); {
+		r, w := utf8.DecodeRuneInString(pat[i:])
+		if r == esc {
+			if i+w >= len(pat) {
+				return false
+			}
+			nr, nw := utf8.DecodeRuneInString(pat[i+w:])
+			toks = append(toks, likeTok{kind: likeTokLit, ch: nr})
+			i += w + nw
+			continue
+		}
+		if r == '%' {
+			if len(toks) == 0 || toks[len(toks)-1].kind != likeTokPct {
+				toks = append(toks, likeTok{kind: likeTokPct})
+			}
+			i += w
+			continue
+		}
+		if r == '_' {
+			toks = append(toks, likeTok{kind: likeTokUnder})
+			i += w
+			continue
+		}
+		toks = append(toks, likeTok{kind: likeTokLit, ch: r})
+		i += w
+	}
+
+	sRunes := []rune(s)
+	si, pi := 0, 0
+	starPi, matchSi := -1, 0
+	for si < len(sRunes) {
+		if pi < len(toks) && toks[pi].kind == likeTokPct {
+			starPi = pi
+			matchSi = si
+			pi++
+			continue
+		}
+		if pi < len(toks) && (toks[pi].kind == likeTokUnder || toks[pi].ch == sRunes[si]) {
+			pi++
+			si++
+			continue
+		}
+		if starPi != -1 {
+			matchSi++
+			si = matchSi
+			pi = starPi + 1
+			continue
+		}
+		return false
+	}
+	for pi < len(toks) && toks[pi].kind == likeTokPct {
+		pi++
+	}
+	return pi == len(toks)
 }
 
 // matchLikeLinear evaluates SQL LIKE patterns ('%' and '_') in O(n*m) worst-case
@@ -417,26 +538,52 @@ func nextRune(s string, i int) (rune, int) {
 
 func compileSQLAtom(clause string) (string, bool) {
 	c := strings.TrimSpace(clause)
-	upper := strings.ToUpper(c)
-	if strings.HasSuffix(upper, " IS NOT NULL") {
+	if c == "" {
+		return "", false
+	}
+	if hasFoldPrefix(c, "NOT ") || hasFoldPrefix(c, "NOT(") ||
+		len(splitTopLevelKeyword(c, "OR")) > 1 ||
+		indexKeyword(c, " OR ") >= 0 ||
+		indexKeyword(c, " AND ") >= 0 ||
+		indexKeyword(c, " NOT ") >= 0 ||
+		indexKeyword(c, " LIKE ") >= 0 ||
+		indexOutsideQuotes(c, "<>") >= 0 ||
+		indexOutsideQuotes(c, "!=") >= 0 ||
+		indexOutsideQuotes(c, "<") >= 0 ||
+		indexOutsideQuotes(c, ">") >= 0 {
+		return "", false
+	}
+	if hasFoldSuffix(c, " IS NOT NULL") {
 		key := strings.TrimSpace(c[:len(c)-len(" IS NOT NULL")])
-		attr, ok := mapSQLKeyToPubSubAttr(key)
+		if strings.ContainsAny(key, "()") {
+			return "", false
+		}
+		attr, _, ok := mapSQLKeyToPubSubAttr(key)
 		if !ok {
 			return "", false
 		}
 		return "attributes:" + attr, true
 	}
-	if strings.HasSuffix(upper, " IS NULL") {
+	if hasFoldSuffix(c, " IS NULL") {
 		key := strings.TrimSpace(c[:len(c)-len(" IS NULL")])
-		attr, ok := mapSQLKeyToPubSubAttr(key)
+		if strings.ContainsAny(key, "()") {
+			return "", false
+		}
+		attr, isSys, ok := mapSQLKeyToPubSubAttr(key)
 		if !ok {
 			return "", false
 		}
-		return "NOT attributes:" + attr, true
+		if isSys {
+			return "NOT attributes:" + attr, true
+		}
+		return fmt.Sprintf(`(NOT attributes:%s OR attributes.%s = "<nil>")`, attr, attr), true
 	}
-	if idx := indexKeyword(upper, " IN "); idx > 0 {
+	if idx := indexKeyword(c, " IN "); idx > 0 {
 		key := strings.TrimSpace(c[:idx])
-		attr, ok := mapSQLKeyToPubSubAttr(key)
+		if strings.ContainsAny(key, "()") || hasFoldSuffix(key, " NOT") {
+			return "", false
+		}
+		attr, _, ok := mapSQLKeyToPubSubAttr(key)
 		if !ok {
 			return "", false
 		}
@@ -444,12 +591,19 @@ func compileSQLAtom(clause string) (string, bool) {
 		if !strings.HasPrefix(rest, "(") || !strings.HasSuffix(rest, ")") {
 			return "", false
 		}
-		items := splitCommaQuoted(rest[1 : len(rest)-1])
+		inner := rest[1 : len(rest)-1]
+		if indexOutsideQuotes(inner, "(") >= 0 || indexOutsideQuotes(inner, ")") >= 0 {
+			return "", false
+		}
+		items := splitCommaQuoted(inner)
 		if len(items) == 0 {
 			return "", false
 		}
 		var ors []string
 		for _, it := range items {
+			if !isSingleQuotedSQLLit(it) {
+				return "", false
+			}
 			ors = append(ors, fmt.Sprintf("attributes.%s = %s", attr, strconv.Quote(unquoteSQL(it))))
 		}
 		if len(ors) == 1 {
@@ -457,36 +611,86 @@ func compileSQLAtom(clause string) (string, bool) {
 		}
 		return "(" + strings.Join(ors, " OR ") + ")", true
 	}
-	if idx := indexOutsideQuotes(c, "="); idx > 0 && !strings.Contains(c, "!=") && !strings.Contains(c, ">=") && !strings.Contains(c, "<=") {
+	if indexOutsideQuotes(c, "(") >= 0 || indexOutsideQuotes(c, ")") >= 0 {
+		return "", false
+	}
+	if idx := indexOutsideQuotes(c, "="); idx > 0 {
+		if indexOutsideQuotes(c[idx+1:], "=") >= 0 {
+			return "", false
+		}
 		lhs := strings.TrimSpace(c[:idx])
 		rhs := strings.TrimSpace(c[idx+1:])
-		attr, ok := mapSQLKeyToPubSubAttr(lhs)
+		if !isSingleQuotedSQLLit(rhs) {
+			return "", false
+		}
+		val := unquoteSQL(rhs)
+		if _, err := strconv.ParseFloat(strings.TrimSpace(val), 64); err == nil {
+			return "", false
+		}
+		attr, _, ok := mapSQLKeyToPubSubAttr(lhs)
 		if !ok {
 			return "", false
 		}
-		return fmt.Sprintf("attributes.%s = %s", attr, strconv.Quote(unquoteSQL(rhs))), true
+		return fmt.Sprintf("attributes.%s = %s", attr, strconv.Quote(val)), true
 	}
 	return "", false
 }
 
-func mapSQLKeyToPubSubAttr(key string) (string, bool) {
+func isSingleQuotedSQLLit(s string) bool {
+	t := strings.TrimSpace(s)
+	if len(t) < 2 || t[0] != '\'' || t[len(t)-1] != '\'' {
+		return false
+	}
+	inner := t[1 : len(t)-1]
+	for i := 0; i < len(inner); i++ {
+		if inner[i] == '\'' {
+			if i+1 >= len(inner) || inner[i+1] != '\'' {
+				return false
+			}
+			i++
+		}
+	}
+	return true
+}
+
+func mapSQLKeyToPubSubAttr(key string) (attr string, isSys bool, ok bool) {
 	k := strings.TrimSpace(key)
 	lower := strings.ToLower(k)
 	switch lower {
 	case "sys.subject", "sys.label", "subject", "label":
-		return "_sb_subject", true
+		return "_sb_subject", true, true
 	case "sys.messageid", "messageid":
-		return "_sb_id", true
+		return "_sb_id", true, true
 	case "sys.correlationid", "correlationid":
-		return `"correlation-id"`, true
+		return `"correlation-id"`, true, true
 	case "sys.contenttype", "contenttype":
-		return `"content-type"`, true
+		return `"content-type"`, true, true
+	}
+	if strings.HasPrefix(lower, "sys.") {
+		return "", false, false
 	}
 	k = strings.TrimPrefix(k, "user.")
-	if !isPubSubSafeIdent(k) {
-		return "", false
+	if !isPubSubSafeIdentStrict(k) || isInternalSBAttr(k) || k == "DeadLetterReason" || k == "DeadLetterErrorDescription" {
+		return "", false, false
 	}
-	return k, true
+	return k, false, true
+}
+
+func isPubSubSafeIdentStrict(s string) bool {
+	if s == "" {
+		return false
+	}
+	c0 := s[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || c0 == '_') {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 func isPubSubSafeIdent(s string) bool {
@@ -506,12 +710,19 @@ func splitTopLevelAND(s string) []string {
 	return splitTopLevelKeyword(s, "AND")
 }
 
+func hasFoldPrefix(s, pfx string) bool {
+	return len(s) >= len(pfx) && strings.EqualFold(s[:len(pfx)], pfx)
+}
+
+func hasFoldSuffix(s, suf string) bool {
+	return len(s) >= len(suf) && strings.EqualFold(s[len(s)-len(suf):], suf)
+}
+
 func splitTopLevelKeyword(s, kw string) []string {
 	var parts []string
 	depth := 0
 	inQuote := false
 	start := 0
-	upper := strings.ToUpper(s)
 	needle := " " + kw + " "
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -527,7 +738,7 @@ func splitTopLevelKeyword(s, kw string) []string {
 		} else if c == ')' && depth > 0 {
 			depth--
 		}
-		if depth == 0 && i+len(needle) <= len(s) && upper[i:i+len(needle)] == needle {
+		if depth == 0 && i+len(needle) <= len(s) && strings.EqualFold(s[i:i+len(needle)], needle) {
 			parts = append(parts, strings.TrimSpace(s[start:i]))
 			start = i + len(needle)
 			i += len(needle) - 1
@@ -561,11 +772,11 @@ func matchingOuterParens(s string) bool {
 	return depth == 0
 }
 
-func indexKeyword(upper, kw string) int {
+func indexKeyword(s, kw string) int {
 	inQuote := false
 	depth := 0
-	for i := 0; i <= len(upper)-len(kw); i++ {
-		c := upper[i]
+	for i := 0; i <= len(s)-len(kw); i++ {
+		c := s[i]
 		if c == '\'' {
 			inQuote = !inQuote
 			continue
@@ -578,7 +789,7 @@ func indexKeyword(upper, kw string) int {
 		} else if c == ')' && depth > 0 {
 			depth--
 		}
-		if depth == 0 && upper[i:i+len(kw)] == kw {
+		if depth == 0 && strings.EqualFold(s[i:i+len(kw)], kw) {
 			return i
 		}
 	}
@@ -621,8 +832,195 @@ func splitCommaQuoted(s string) []string {
 
 func unquoteSQL(s string) string {
 	t := strings.TrimSpace(s)
-	if len(t) >= 2 && ((t[0] == '\'' && t[len(t)-1] == '\'') || (t[0] == '"' && t[len(t)-1] == '"')) {
+	if len(t) >= 2 && t[0] == '\'' && t[len(t)-1] == '\'' {
+		return strings.ReplaceAll(t[1:len(t)-1], "''", "'")
+	}
+	if len(t) >= 2 && t[0] == '"' && t[len(t)-1] == '"' {
 		return t[1 : len(t)-1]
 	}
 	return t
+}
+
+// ApplySQLRuleAction evaluates a Service Bus SqlRuleAction (`SET ...`, `REMOVE ...`)
+// against a copy of msg and returns the modified Message.
+func ApplySQLRuleAction(action string, msg Message) (Message, error) {
+	out := msg
+	if msg.AppProperties != nil {
+		out.AppProperties = make(map[string]any, len(msg.AppProperties))
+		maps.Copy(out.AppProperties, msg.AppProperties)
+	} else {
+		out.AppProperties = make(map[string]any)
+	}
+	if msg.Attributes != nil {
+		out.Attributes = make(map[string]string, len(msg.Attributes))
+		maps.Copy(out.Attributes, msg.Attributes)
+	}
+
+	trimmed := strings.TrimSpace(action)
+	if trimmed == "" {
+		return out, nil
+	}
+
+	stmts := splitSQLActionStatements(trimmed)
+	for _, stmt := range stmts {
+		s := strings.TrimSpace(stmt)
+		if s == "" {
+			continue
+		}
+		switch {
+		case hasFoldPrefix(s, "REMOVE "):
+			prop := strings.TrimSpace(s[len("REMOVE "):])
+			if prop == "" {
+				return out, fmt.Errorf("servicebus: REMOVE action requires a property name")
+			}
+			k := strings.TrimPrefix(prop, "user.")
+			delete(out.AppProperties, k)
+			if out.Attributes != nil {
+				delete(out.Attributes, k)
+			}
+		case hasFoldPrefix(s, "SET "):
+			rest := strings.TrimSpace(s[len("SET "):])
+			eqIdx := indexOutsideQuotes(rest, "=")
+			if eqIdx <= 0 {
+				return out, fmt.Errorf("servicebus: invalid SET action %q", s)
+			}
+			lhs := strings.TrimSpace(rest[:eqIdx])
+			rhs := strings.TrimSpace(rest[eqIdx+1:])
+			val, err := evalSQLActionExpr(rhs, out)
+			if err != nil {
+				return out, err
+			}
+			assignSQLActionProp(&out, lhs, val)
+		default:
+			return out, fmt.Errorf("servicebus: unsupported SqlRuleAction statement %q", s)
+		}
+	}
+	return out, nil
+}
+
+func splitSQLActionStatements(s string) []string {
+	var out []string
+	inQuote := false
+	start := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\'' {
+			inQuote = !inQuote
+			continue
+		}
+		if !inQuote && s[i] == ';' {
+			out = append(out, s[start:i])
+			start = i + 1
+		}
+	}
+	out = append(out, s[start:])
+	return out
+}
+
+func evalSQLActionExpr(expr string, msg Message) (any, error) {
+	t := strings.TrimSpace(expr)
+	if t == "" {
+		return nil, fmt.Errorf("servicebus: empty SET expression")
+	}
+	if plusIdx := indexOutsideQuotes(t, "+"); plusIdx > 0 {
+		lv, err := evalSQLActionExpr(t[:plusIdx], msg)
+		if err != nil {
+			return nil, err
+		}
+		rv, err := evalSQLActionExpr(t[plusIdx+1:], msg)
+		if err != nil {
+			return nil, err
+		}
+		if ls, ok := lv.(string); ok {
+			return ls + fmt.Sprint(rv), nil
+		}
+		if rs, ok := rv.(string); ok {
+			return fmt.Sprint(lv) + rs, nil
+		}
+		lf, err1 := strconv.ParseFloat(fmt.Sprint(lv), 64)
+		rf, err2 := strconv.ParseFloat(fmt.Sprint(rv), 64)
+		if err1 == nil && err2 == nil {
+			sum := lf + rf
+			if _, isIntL := lv.(int64); isIntL {
+				if _, isIntR := rv.(int64); isIntR {
+					return int64(sum), nil
+				}
+			}
+			return sum, nil
+		}
+		return fmt.Sprint(lv) + fmt.Sprint(rv), nil
+	}
+	if minusIdx := indexOutsideQuotes(t, "-"); minusIdx > 0 {
+		lv, err := evalSQLActionExpr(t[:minusIdx], msg)
+		if err != nil {
+			return nil, err
+		}
+		rv, err := evalSQLActionExpr(t[minusIdx+1:], msg)
+		if err != nil {
+			return nil, err
+		}
+		lf, err1 := strconv.ParseFloat(fmt.Sprint(lv), 64)
+		rf, err2 := strconv.ParseFloat(fmt.Sprint(rv), 64)
+		if err1 == nil && err2 == nil {
+			diff := lf - rf
+			if _, isIntL := lv.(int64); isIntL {
+				if _, isIntR := rv.(int64); isIntR {
+					return int64(diff), nil
+				}
+			}
+			return diff, nil
+		}
+		return nil, fmt.Errorf("servicebus: non-numeric operands in '-' action expression %q", t)
+	}
+	if isSingleQuotedSQLLit(t) {
+		return unquoteSQL(t), nil
+	}
+	if strings.EqualFold(t, "NULL") {
+		return nil, nil
+	}
+	if strings.EqualFold(t, "TRUE") {
+		return true, nil
+	}
+	if strings.EqualFold(t, "FALSE") {
+		return false, nil
+	}
+	if iv, err := strconv.ParseInt(t, 10, 64); err == nil {
+		return iv, nil
+	}
+	if fv, err := strconv.ParseFloat(t, 64); err == nil {
+		return fv, nil
+	}
+	if v, ok := lookupMessageProp(msg, t); ok {
+		return v, nil
+	}
+	return nil, nil
+}
+
+func assignSQLActionProp(msg *Message, lhs string, val any) {
+	lower := strings.ToLower(strings.TrimSpace(lhs))
+	strVal := ""
+	if val != nil {
+		strVal = fmt.Sprint(val)
+	}
+	switch lower {
+	case "sys.label", "sys.subject", "label", "subject":
+		msg.Properties.Label = strVal
+		msg.Properties.Subject = strVal
+	case "sys.correlationid", "correlationid":
+		msg.Properties.CorrelationId = strVal
+	case "sys.messageid", "messageid":
+		msg.MessageID = strVal
+		msg.Properties.MessageId = strVal
+	case "sys.sessionid", "sessionid":
+		msg.Properties.SessionId = strVal
+	case "sys.to", "to":
+		msg.Properties.To = strVal
+	case "sys.replyto", "replyto":
+		msg.Properties.ReplyTo = strVal
+	case "sys.contenttype", "contenttype":
+		msg.ContentType = strVal
+		msg.Properties.ContentType = strVal
+	default:
+		k := strings.TrimPrefix(strings.TrimSpace(lhs), "user.")
+		msg.AppProperties[k] = val
+	}
 }

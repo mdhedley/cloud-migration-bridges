@@ -21,6 +21,8 @@ const (
 	MetricSemanticRejectionsTotal      = "gcp_bridge_semantic_rejections_total"
 	MetricErrorOriginsTotal            = "gcp_bridge_error_origins_total"
 	MetricGraduationOpsTotal           = "gcp_bridge_graduation_ops_total"
+	MetricNoSQLScanDocsTotal           = "gcp_bridge_nosql_scan_docs_total"
+	MetricNoSQLPushdownFallbacksTotal  = "gcp_bridge_nosql_pushdown_fallbacks_total"
 )
 
 // Canonical Stage 3 graduation complexity classes for gcp_bridge_graduation_ops_total.
@@ -44,15 +46,17 @@ var (
 // Metrics owns an isolated *prometheus.Registry exporting the mandatory
 // gcp_bridge_* metrics without polluting the global Prometheus default registry.
 type Metrics struct {
-	registry            *prometheus.Registry
-	requestsTotal       *prometheus.CounterVec
-	translationDuration *prometheus.HistogramVec
-	backendDuration     *prometheus.HistogramVec
-	unmappedWarnings    *prometheus.CounterVec
-	activeLeases        *prometheus.GaugeVec
-	semanticRejections  *prometheus.CounterVec
-	errorOriginsTotal   *prometheus.CounterVec
-	graduationOpsTotal  *prometheus.CounterVec
+	registry                    *prometheus.Registry
+	requestsTotal               *prometheus.CounterVec
+	translationDuration         *prometheus.HistogramVec
+	backendDuration             *prometheus.HistogramVec
+	unmappedWarnings            *prometheus.CounterVec
+	activeLeases                *prometheus.GaugeVec
+	semanticRejections          *prometheus.CounterVec
+	errorOriginsTotal           *prometheus.CounterVec
+	graduationOpsTotal          *prometheus.CounterVec
+	nosqlScanDocsTotal          *prometheus.CounterVec
+	nosqlPushdownFallbacksTotal *prometheus.CounterVec
 }
 
 // NewMetrics creates a new isolated Metrics collector and registers all
@@ -102,6 +106,16 @@ func NewMetrics() *Metrics {
 		Help: "Total bridge operations classified by Stage 3 native GCP graduation complexity class.",
 	}, []string{"bridge", "source_op", "complexity_class"})
 
+	nosqlScanDocsTotal := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: MetricNoSQLScanDocsTotal,
+		Help: "Total NoSQL documents scanned partitioned by bridge, backend, and execution mode.",
+	}, []string{"bridge", "backend", "mode"})
+
+	nosqlPushdownFallbacksTotal := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: MetricNoSQLPushdownFallbacksTotal,
+		Help: "Total NoSQL query pushdown fallbacks partitioned by bridge and fallback reason.",
+	}, []string{"bridge", "reason"})
+
 	reg.MustRegister(
 		requestsTotal,
 		translationDuration,
@@ -111,18 +125,22 @@ func NewMetrics() *Metrics {
 		semanticRejections,
 		errorOriginsTotal,
 		graduationOpsTotal,
+		nosqlScanDocsTotal,
+		nosqlPushdownFallbacksTotal,
 	)
 
 	return &Metrics{
-		registry:            reg,
-		requestsTotal:       requestsTotal,
-		translationDuration: translationDuration,
-		backendDuration:     backendDuration,
-		unmappedWarnings:    unmappedWarnings,
-		activeLeases:        activeLeases,
-		semanticRejections:  semanticRejections,
-		errorOriginsTotal:   errorOriginsTotal,
-		graduationOpsTotal:  graduationOpsTotal,
+		registry:                    reg,
+		requestsTotal:               requestsTotal,
+		translationDuration:         translationDuration,
+		backendDuration:             backendDuration,
+		unmappedWarnings:            unmappedWarnings,
+		activeLeases:                activeLeases,
+		semanticRejections:          semanticRejections,
+		errorOriginsTotal:           errorOriginsTotal,
+		graduationOpsTotal:          graduationOpsTotal,
+		nosqlScanDocsTotal:          nosqlScanDocsTotal,
+		nosqlPushdownFallbacksTotal: nosqlPushdownFallbacksTotal,
 	}
 }
 
@@ -225,6 +243,22 @@ func (m *Metrics) RecordGraduationOp(bridge, sourceOp, complexityClass string) {
 	m.graduationOpsTotal.WithLabelValues(bridge, sourceOp, complexityClass).Inc()
 }
 
+// RecordNoSQLScanDocs increments gcp_bridge_nosql_scan_docs_total by count.
+func (m *Metrics) RecordNoSQLScanDocs(bridge, backend, mode string, count int) {
+	if m == nil || count < 0 {
+		return
+	}
+	m.nosqlScanDocsTotal.WithLabelValues(bridge, backend, mode).Add(float64(count))
+}
+
+// RecordNoSQLPushdownFallback increments gcp_bridge_nosql_pushdown_fallbacks_total.
+func (m *Metrics) RecordNoSQLPushdownFallback(bridge, reason string) {
+	if m == nil {
+		return
+	}
+	m.nosqlPushdownFallbacksTotal.WithLabelValues(bridge, reason).Inc()
+}
+
 // ClassifyOpComplexity deterministically classifies (bridge, sourceOp) into one of
 // "trivial_1to1", "moderate_query_or_batch", or "stateful_or_complex" per 08-*.md §7.4.
 func ClassifyOpComplexity(bridge, sourceOp string) string {
@@ -306,4 +340,6 @@ func (m *Metrics) InitBridgeMetrics(bridge, gcpBackend string) {
 	_, _ = m.semanticRejections.GetMetricWithLabelValues(bridge, "none", "none", "strict_rejected")
 	_, _ = m.errorOriginsTotal.GetMetricWithLabelValues(bridge, "none", "none", "500")
 	_, _ = m.graduationOpsTotal.GetMetricWithLabelValues(bridge, "healthz", ComplexityTrivial1To1)
+	_, _ = m.nosqlScanDocsTotal.GetMetricWithLabelValues(bridge, gcpBackend, "pushdown")
+	_, _ = m.nosqlPushdownFallbacksTotal.GetMetricWithLabelValues(bridge, "none")
 }

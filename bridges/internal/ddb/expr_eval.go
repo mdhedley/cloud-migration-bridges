@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/nosqlstore"
 )
@@ -307,7 +308,7 @@ func (c *condCmp) Eval(item Item) (bool, error) {
 	}
 	if !lok || !rok {
 		if c.op == "<>" && lok != rok {
-			return false, nil
+			return true, nil
 		}
 		return false, nil
 	}
@@ -387,7 +388,7 @@ func (o *opSize) EvalOp(item Item) (AttributeValue, bool, error) {
 	var sz int
 	switch {
 	case av.S != nil:
-		sz = len(*av.S)
+		sz = utf8.RuneCountInString(*av.S)
 	case av.HasB():
 		sz = len(av.B)
 	case av.HasL():

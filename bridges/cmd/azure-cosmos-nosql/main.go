@@ -78,15 +78,17 @@ func main() {
 	}
 
 	handler = cosmos.NewHandler(store, cosmos.NewDefaultCatalog(), cosmos.Config{
-		BridgeName:         cfg.BridgeName,
-		TerraformModule:    cfg.CPGuard.TerraformModule,
-		SchemaMode:         cfg.SchemaMode,
-		OverflowMode:       cosmos.OverflowModeFromEnv(),
-		StrictLimit:        cosmos.StrictCosmosLimitFromEnv(),
-		AdvertisedEndpoint: cfg.ListenAddr,
-		Metrics:            rt.Telemetry.Metrics,
-		JWKSVerifier:       rt.JWKSVerifier,
-		Semantics:          semEval,
+		BridgeName:            cfg.BridgeName,
+		TerraformModule:       cfg.CPGuard.TerraformModule,
+		SchemaMode:            cfg.SchemaMode,
+		OverflowMode:          cosmos.OverflowModeFromEnv(),
+		StrictLimit:           cosmos.StrictCosmosLimitFromEnv(),
+		MaxResidualScanDocs:   cfg.MaxResidualScanDocs,
+		UnlimitedResidualScan: cfg.UnlimitedResidualScan,
+		AdvertisedEndpoint:    cfg.ListenAddr,
+		Metrics:               rt.Telemetry.Metrics,
+		JWKSVerifier:          rt.JWKSVerifier,
+		Semantics:             semEval,
 	})
 
 	if err := rt.Server.Start(ctx); err != nil {

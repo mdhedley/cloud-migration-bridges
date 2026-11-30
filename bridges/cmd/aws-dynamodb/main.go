@@ -78,14 +78,16 @@ func main() {
 	}
 
 	handler = ddb.NewHandler(store, ddb.NewDefaultCatalog(), ddb.Config{
-		BridgeName:         cfg.BridgeName,
-		TerraformModule:    cfg.CPGuard.TerraformModule,
-		SchemaMode:         cfg.SchemaMode,
-		BackendProfile:     string(storeCfg.Profile),
-		StrictItemLimit:    ddb.StrictItemLimitFromEnv(),
-		AdvertisedEndpoint: cfg.ListenAddr,
-		Metrics:            rt.Telemetry.Metrics,
-		Semantics:          semEval,
+		BridgeName:            cfg.BridgeName,
+		TerraformModule:       cfg.CPGuard.TerraformModule,
+		SchemaMode:            cfg.SchemaMode,
+		BackendProfile:        string(storeCfg.Profile),
+		StrictItemLimit:       ddb.StrictItemLimitFromEnv(),
+		MaxResidualScanDocs:   cfg.MaxResidualScanDocs,
+		UnlimitedResidualScan: cfg.UnlimitedResidualScan,
+		AdvertisedEndpoint:    cfg.ListenAddr,
+		Metrics:               rt.Telemetry.Metrics,
+		Semantics:             semEval,
 	})
 
 	if err := rt.Server.Start(ctx); err != nil {

@@ -191,6 +191,7 @@ func validateNumeric(arg any) error {
 	if !ok {
 		return fmt.Errorf("numeric requires an array")
 	}
+	const minNumericBound, maxNumericBound = -5e9, 5e9
 	switch len(arr) {
 	case 2:
 		op, ok1 := arr[0].(string)
@@ -198,7 +199,9 @@ func validateNumeric(arg any) error {
 		if !ok1 || !ok2 {
 			return fmt.Errorf("numeric requires [operator, number]")
 		}
-		_ = num
+		if num < minNumericBound || num > maxNumericBound {
+			return fmt.Errorf("numeric operand %v out of range [%v, %v]", num, minNumericBound, maxNumericBound)
+		}
 		switch op {
 		case "=", "!=", "<", "<=", ">", ">=":
 			return nil
@@ -212,6 +215,9 @@ func validateNumeric(arg any) error {
 		n2, ok4 := asFiniteFloat(arr[3])
 		if !ok1 || !ok2 || !ok3 || !ok4 {
 			return fmt.Errorf("numeric range requires [lowerOp, number, upperOp, number]")
+		}
+		if n1 < minNumericBound || n1 > maxNumericBound || n2 < minNumericBound || n2 > maxNumericBound {
+			return fmt.Errorf("numeric range operand out of range [%v, %v]", minNumericBound, maxNumericBound)
 		}
 		if (op1 != ">" && op1 != ">=") || (op2 != "<" && op2 != "<=") {
 			return fmt.Errorf("numeric range operators must be >/>= followed by </<=")
@@ -290,11 +296,7 @@ func matchObject(patternObj map[string]any, evObj map[string]any) bool {
 				}
 				continue
 			}
-			subObj, ok := evVal.(map[string]any)
-			if !ok {
-				return false
-			}
-			if !matchObject(pv, subObj) {
+			if !matchNestedObjectOrArray(pv, evVal) {
 				return false
 			}
 		case []any:
@@ -306,6 +308,22 @@ func matchObject(patternObj map[string]any, evObj map[string]any) bool {
 		}
 	}
 	return true
+}
+
+func matchNestedObjectOrArray(pv map[string]any, evVal any) bool {
+	switch tv := evVal.(type) {
+	case map[string]any:
+		return matchObject(pv, tv)
+	case []any:
+		for _, el := range tv {
+			if matchNestedObjectOrArray(pv, el) {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
 }
 
 func matchFieldArray(matchers []any, evVal any, present bool) bool {
@@ -322,24 +340,19 @@ func matchSingle(matcher any, evVal any, present bool) bool {
 	if opMap, ok := matcher.(map[string]any); ok {
 		if ex, hasExists := opMap["exists"]; hasExists {
 			wantExists, _ := ex.(bool)
-			return present == wantExists
+			effPresent := present
+			if arr, isArr := evVal.([]any); isArr && len(arr) == 0 {
+				effPresent = false
+			}
+			return effPresent == wantExists
 		}
 		if !present {
 			return false
 		}
 		if arr, isArr := evVal.([]any); isArr {
-			// For array event fields (e.g. resources), EventBridge matches if any element satisfies positive operator
-			// or all elements satisfy anything-but.
-			if _, isAB := opMap["anything-but"]; isAB {
-				for _, el := range arr {
-					if !matchOperator(opMap, el) {
-						return false
-					}
-				}
-				return len(arr) > 0
-			}
+			// EventBridge/event-ruler evaluates array elements existentially: matches if any element satisfies the operator.
 			for _, el := range arr {
-				if matchOperator(opMap, el) {
+				if matchSingle(opMap, el, true) {
 					return true
 				}
 			}
@@ -530,16 +543,33 @@ func evalAnythingBut(arg any, evVal any) bool {
 	}
 }
 
-// wildcardMatch matches s against pat where '*' matches any sequence of bytes/runes
-// (linear-time two-pointer algorithm, safe against ReDoS).
+// wildcardMatch matches s against pat where unescaped '*' matches any sequence of bytes
+// and '\*' or '\\' match literal '*' or '\' (linear-time two-pointer algorithm, safe against ReDoS).
 func wildcardMatch(pat, s string) bool {
+	type patTok struct {
+		star bool
+		ch   byte
+	}
+	toks := make([]patTok, 0, len(pat))
+	for i := 0; i < len(pat); i++ {
+		if pat[i] == '\\' && i+1 < len(pat) {
+			i++
+			toks = append(toks, patTok{ch: pat[i]})
+			continue
+		}
+		if pat[i] == '*' {
+			toks = append(toks, patTok{star: true})
+			continue
+		}
+		toks = append(toks, patTok{ch: pat[i]})
+	}
 	pi, si := 0, 0
 	starIdx, matchIdx := -1, 0
 	for si < len(s) {
-		if pi < len(pat) && pat[pi] == s[si] {
+		if pi < len(toks) && !toks[pi].star && toks[pi].ch == s[si] {
 			pi++
 			si++
-		} else if pi < len(pat) && pat[pi] == '*' {
+		} else if pi < len(toks) && toks[pi].star {
 			starIdx = pi
 			matchIdx = si
 			pi++
@@ -551,10 +581,10 @@ func wildcardMatch(pat, s string) bool {
 			return false
 		}
 	}
-	for pi < len(pat) && pat[pi] == '*' {
+	for pi < len(toks) && toks[pi].star {
 		pi++
 	}
-	return pi == len(pat)
+	return pi == len(toks)
 }
 
 // sortedKeys returns sorted map keys for deterministic compilation.

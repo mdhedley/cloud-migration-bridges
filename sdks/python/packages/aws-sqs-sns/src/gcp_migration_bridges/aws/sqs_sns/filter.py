@@ -8,6 +8,10 @@ import math
 from collections.abc import Mapping
 from typing import Any
 
+from .md5 import is_internal_sqs_attribute
+
+_MAX_PUBSUB_FILTER_BYTES = 256
+
 
 def matches_filter_policy(
     policy: Mapping[str, Any] | str | None,
@@ -79,7 +83,7 @@ def _eval_policy_object(
 
 
 def _looks_like_operator_map(d: Mapping[str, Any]) -> bool:
-    ops = {"exists", "prefix", "suffix", "anything-but", "numeric", "cidr", "equals-ignore-case"}
+    ops = {"exists", "prefix", "suffix", "anything-but", "numeric", "cidr", "equals-ignore-case", "wildcard"}
     return any(k in ops for k in d)
 
 
@@ -143,15 +147,15 @@ def _match_single_clause(clause: Any, actual: Any) -> bool:
         return str(actual).endswith(str(clause["suffix"]))
     if "equals-ignore-case" in clause:
         return str(actual).lower() == str(clause["equals-ignore-case"]).lower()
+    if "wildcard" in clause:
+        return isinstance(clause["wildcard"], str) and _wildcard_match(clause["wildcard"], str(actual))
     if "anything-but" in clause:
         banned = clause["anything-but"]
         if isinstance(banned, Mapping):
-            if "prefix" in banned:
-                return not str(actual).startswith(str(banned["prefix"]))
-            if "suffix" in banned:
-                return not str(actual).endswith(str(banned["suffix"]))
-        items = banned if isinstance(banned, list) else [banned]
-        return not any(str(actual) == str(item) for item in items)
+            return not _match_single_clause(banned, actual)
+        if isinstance(banned, list):
+            return not any(_match_single_clause(item, actual) for item in banned)
+        return str(actual) != str(banned)
     if "numeric" in clause:
         return _match_numeric(clause["numeric"], actual)
     if "cidr" in clause:
@@ -208,9 +212,65 @@ def _match_numeric(spec: Any, actual: Any) -> bool:
     return True
 
 
-def compile_pubsub_filter(policy: Mapping[str, Any] | str | None) -> str:
-    """Compile simple SNS MessageAttributes exact/prefix policies into a Cloud Pub/Sub Filter string."""
-    if not policy:
+def _wildcard_match(pat: str, s: str) -> bool:
+    pi = 0
+    si = 0
+    star_idx = -1
+    match_idx = 0
+    while si < len(s):
+        if pi < len(pat) and pat[pi] == s[si]:
+            pi += 1
+            si += 1
+        elif pi < len(pat) and pat[pi] == "*":
+            star_idx = pi
+            match_idx = si
+            pi += 1
+        elif star_idx != -1:
+            pi = star_idx + 1
+            match_idx += 1
+            si = match_idx
+        else:
+            return False
+    while pi < len(pat) and pat[pi] == "*":
+        pi += 1
+    return pi == len(pat)
+
+
+def _is_simple_pubsub_ident(s: str) -> bool:
+    if not s:
+        return False
+    c0 = s[0]
+    if not (("a" <= c0 <= "z") or ("A" <= c0 <= "Z") or c0 == "_"):
+        return False
+    return all(("a" <= c <= "z") or ("A" <= c <= "Z") or ("0" <= c <= "9") or c == "_" for c in s[1:])
+
+
+def _is_quotable_pubsub_key(s: str) -> bool:
+    if not s:
+        return False
+    return all(0x20 <= ord(c) <= 0x7E and c not in ('"', "\\") for c in s)
+
+
+def _quote_pubsub_str(s: str) -> str:
+    return json.dumps(s, ensure_ascii=False)
+
+
+def _format_pubsub_attr_refs(key: str) -> tuple[str, str] | None:
+    if _is_simple_pubsub_ident(key):
+        return f"attributes.{key}", f"attributes:{key}"
+    if not _is_quotable_pubsub_key(key):
+        return None
+    q = f'"{key}"'
+    return f"attributes.{q}", f"attributes:{q}"
+
+
+def compile_pubsub_filter(
+    policy: Mapping[str, Any] | str | None,
+    *,
+    scope: str = "MessageAttributes",
+) -> str:
+    """Compile supported SNS MessageAttributes policies into a Cloud Pub/Sub Filter string (<= 256 UTF-8 bytes)."""
+    if not policy or scope == "MessageBody":
         return ""
     if isinstance(policy, str):
         try:
@@ -221,24 +281,51 @@ def compile_pubsub_filter(policy: Mapping[str, Any] | str | None) -> str:
         raw_parsed = dict(policy)
     else:
         return ""
-    if not isinstance(raw_parsed, Mapping):
+    if not isinstance(raw_parsed, Mapping) or not raw_parsed:
         return ""
     parsed: Mapping[str, Any] = raw_parsed
-    parts: list[str] = []
+    clauses: list[str] = []
     for key, rules in sorted(parsed.items()):
-        if key == "$or" or not isinstance(rules, list):
+        if key == "$or" or is_internal_sqs_attribute(key) or not isinstance(rules, list) or not rules:
             return ""
-        or_clauses: list[str] = []
+        refs = _format_pubsub_attr_refs(key)
+        if refs is None:
+            return ""
+        attr_ref, has_attr_ref = refs
+        sub_clauses: list[str] = []
+        needs_string_array_fallback = False
         for clause in rules:
             if isinstance(clause, str):
-                escaped = clause.replace('"', '\\"')
-                or_clauses.append(f'attributes.{key} = "{escaped}"')
-            elif isinstance(clause, Mapping) and "prefix" in clause and isinstance(clause["prefix"], str):
-                escaped = clause["prefix"].replace('"', '\\"')
-                or_clauses.append(f'hasPrefix(attributes.{key}, "{escaped}")')
+                needs_string_array_fallback = True
+                sub_clauses.append(f"{attr_ref} = {_quote_pubsub_str(clause)}")
+            elif isinstance(clause, Mapping):
+                if "exists" in clause and isinstance(clause["exists"], bool):
+                    sub_clauses.append(has_attr_ref if clause["exists"] else f"NOT {has_attr_ref}")
+                elif "prefix" in clause and isinstance(clause["prefix"], str):
+                    needs_string_array_fallback = True
+                    sub_clauses.append(f"hasPrefix({attr_ref}, {_quote_pubsub_str(clause['prefix'])})")
+                elif (
+                    "anything-but" in clause
+                    and isinstance(clause["anything-but"], list)
+                    and len(clause["anything-but"]) > 0
+                ):
+                    ab = clause["anything-but"]
+                    if not all(isinstance(item, str) for item in ab):
+                        return ""
+                    needs_string_array_fallback = True
+                    parts = [has_attr_ref] + [f"{attr_ref} != {_quote_pubsub_str(item)}" for item in ab]
+                    sub_clauses.append("(" + " AND ".join(parts) + ")")
+                else:
+                    return ""
             else:
                 return ""
-        if or_clauses:
-            joined = " OR ".join(or_clauses)
-            parts.append(f"({joined})" if len(or_clauses) > 1 else joined)
-    return " AND ".join(parts)
+        if needs_string_array_fallback:
+            sub_clauses.append(f'attributes.{_quote_pubsub_str("_t." + key)} = "String.Array"')
+        if len(sub_clauses) == 1:
+            clauses.append(sub_clauses[0])
+        else:
+            clauses.append("(" + " OR ".join(sub_clauses) + ")")
+    expr = " AND ".join(clauses)
+    if len(expr.encode("utf-8")) > _MAX_PUBSUB_FILTER_BYTES:
+        return ""
+    return expr

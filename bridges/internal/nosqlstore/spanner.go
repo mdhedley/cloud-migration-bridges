@@ -4,7 +4,6 @@ package nosqlstore
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -280,13 +279,18 @@ func (s *SpannerStore) Delete(ctx context.Context, collection, id string, precon
 	return prev, nil
 }
 
-func (s *SpannerStore) ScanRange(ctx context.Context, q KeyRange) ([]*Document, bool, error) {
-	var clauses []string
-	params := map[string]any{"coll": q.Collection}
-	clauses = append(clauses, "collection = @coll")
+func appendSpannerKeyRangeClauses(q KeyRange, clauses []string, params map[string]any) []string {
 	if q.PrefixID != "" {
 		clauses = append(clauses, "STARTS_WITH(doc_id, @prefix)")
 		params["prefix"] = q.PrefixID
+	}
+	if q.StartAt != "" {
+		clauses = append(clauses, "doc_id >= @startAt")
+		params["startAt"] = q.StartAt
+	}
+	if q.AfterID != "" {
+		clauses = append(clauses, "doc_id > @afterID")
+		params["afterID"] = q.AfterID
 	}
 	if q.StartAfter != "" {
 		if q.Descending {
@@ -300,6 +304,16 @@ func (s *SpannerStore) ScanRange(ctx context.Context, q KeyRange) ([]*Document, 
 		clauses = append(clauses, "doc_id <= @endAt")
 		params["endAt"] = q.EndAt
 	}
+	if q.EndBefore != "" {
+		clauses = append(clauses, "doc_id < @endBefore")
+		params["endBefore"] = q.EndBefore
+	}
+	return clauses
+}
+
+func (s *SpannerStore) ScanRange(ctx context.Context, q KeyRange) ([]*Document, bool, error) {
+	params := map[string]any{"coll": q.Collection}
+	clauses := appendSpannerKeyRangeClauses(q, []string{"collection = @coll"}, params)
 	order := "ASC"
 	if q.Descending {
 		order = "DESC"
@@ -347,6 +361,312 @@ func (s *SpannerStore) ScanRange(ctx context.Context, q KeyRange) ([]*Document, 
 	}
 	return out, hasMore, nil
 }
+
+func spannerJSONPath(path string) (string, bool) {
+	if path == "" {
+		return "", false
+	}
+	parts := strings.Split(path, ".")
+	for _, seg := range parts {
+		if len(seg) == 0 {
+			return "", false
+		}
+		for i := 0; i < len(seg); i++ {
+			c := seg[i]
+			isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+			isDigit := c >= '0' && c <= '9'
+			if i == 0 && !isAlpha {
+				return "", false
+			}
+			if !isAlpha && !isDigit {
+				return "", false
+			}
+		}
+	}
+	return "$." + path, true
+}
+
+func allStringSlice(items []any) ([]string, bool) {
+	out := make([]string, len(items))
+	for i, it := range items {
+		s, ok := it.(string)
+		if !ok {
+			return nil, false
+		}
+		out[i] = s
+	}
+	return out, true
+}
+
+func allNumericSlice(items []any) ([]float64, bool) {
+	out := make([]float64, len(items))
+	for i, it := range items {
+		f, ok := toFloat64(it)
+		if !ok {
+			return nil, false
+		}
+		out[i] = f
+	}
+	return out, true
+}
+
+func (s *SpannerStore) Query(ctx context.Context, q StructuredQuery) ([]*Document, bool, error) {
+	q = normalizeStructuredQuery(q)
+
+	if len(q.Filters) == 0 && len(q.OrderBy) == 0 {
+		effLimit := q.Limit
+		if effLimit == 0 {
+			effLimit = q.KeyRange.Limit
+		}
+		unbounded := isUnboundedKeyRange(q.KeyRange)
+		if unbounded && effLimit == 0 && q.MaxScanDocs > 0 {
+			kr := q.KeyRange
+			kr.Limit = q.MaxScanDocs
+			docs, hasMore, err := s.ScanRange(ctx, kr)
+			if err != nil {
+				return nil, false, err
+			}
+			if hasMore {
+				notifyQueryObserver(ctx, QueryStats{
+					Mode:           "residual_scan",
+					ScannedDocs:    q.MaxScanDocs + 1,
+					FallbackReason: "scan_limit_exceeded",
+				})
+				return nil, false, ErrScanLimitExceeded
+			}
+			notifyQueryObserver(ctx, QueryStats{Mode: "residual_scan", ScannedDocs: len(docs)})
+			return docs, false, nil
+		}
+
+		kr := q.KeyRange
+		if unbounded && q.MaxScanDocs > 0 && effLimit > q.MaxScanDocs {
+			kr.Limit = q.MaxScanDocs
+		} else {
+			kr.Limit = effLimit
+		}
+		docs, hasMore, err := s.ScanRange(ctx, kr)
+		if err != nil {
+			return nil, false, err
+		}
+		scanned := len(docs)
+		if hasMore {
+			scanned++
+		}
+		if unbounded && q.MaxScanDocs > 0 && (effLimit == 0 || effLimit > q.MaxScanDocs) && scanned > q.MaxScanDocs {
+			notifyQueryObserver(ctx, QueryStats{
+				Mode:           "residual_scan",
+				ScannedDocs:    scanned,
+				FallbackReason: "scan_limit_exceeded",
+			})
+			return nil, false, ErrScanLimitExceeded
+		}
+		mode := "pushdown"
+		if unbounded && effLimit == 0 {
+			mode = "residual_scan"
+		}
+		notifyQueryObserver(ctx, QueryStats{Mode: mode, ScannedDocs: scanned})
+		return docs, hasMore, nil
+	}
+
+	params := map[string]any{"coll": q.Collection}
+	clauses := appendSpannerKeyRangeClauses(q.KeyRange, []string{"collection = @coll"}, params)
+	var residualFilters []FieldFilter
+	paramIdx := 0
+	nextParam := func(val any) string {
+		name := fmt.Sprintf("p%d", paramIdx)
+		paramIdx++
+		params[name] = val
+		return "@" + name
+	}
+
+	for _, ff := range q.Filters {
+		jpath, ok := spannerJSONPath(ff.Path)
+		if !ok {
+			residualFilters = append(residualFilters, ff)
+			continue
+		}
+		switch ff.Op {
+		case FilterOpEq:
+			switch v := ff.Value.(type) {
+			case string:
+				p := nextParam(v)
+				clauses = append(clauses, fmt.Sprintf("JSON_VALUE(fields_json, '%s') = %s", jpath, p))
+			case bool:
+				p := nextParam(v)
+				clauses = append(clauses, fmt.Sprintf("SAFE_CAST(JSON_VALUE(fields_json, '%s') AS BOOL) = %s", jpath, p))
+			default:
+				if f, ok := toFloat64(ff.Value); ok {
+					p := nextParam(f)
+					clauses = append(clauses, fmt.Sprintf("SAFE_CAST(JSON_VALUE(fields_json, '%s') AS FLOAT64) = %s", jpath, p))
+					if _, isInt := toSignedInt64(ff.Value); isInt {
+						residualFilters = append(residualFilters, ff)
+					}
+				} else {
+					residualFilters = append(residualFilters, ff)
+				}
+			}
+		case FilterOpNe:
+			clauses = append(clauses, fmt.Sprintf("JSON_QUERY(fields_json, '%s') IS NOT NULL", jpath))
+			residualFilters = append(residualFilters, ff)
+		case FilterOpLt, FilterOpLe, FilterOpGt, FilterOpGe:
+			sqlOp := string(ff.Op)
+			switch v := ff.Value.(type) {
+			case string:
+				p := nextParam(v)
+				clauses = append(clauses, fmt.Sprintf("JSON_VALUE(fields_json, '%s') %s %s", jpath, sqlOp, p))
+			default:
+				if f, ok := toFloat64(ff.Value); ok {
+					p := nextParam(f)
+					numSQLOp := sqlOp
+					if _, isInt := toSignedInt64(ff.Value); isInt {
+						switch ff.Op {
+						case FilterOpGt, FilterOpGe:
+							numSQLOp = ">="
+						case FilterOpLt, FilterOpLe:
+							numSQLOp = "<="
+						}
+						residualFilters = append(residualFilters, ff)
+					}
+					clauses = append(clauses, fmt.Sprintf("SAFE_CAST(JSON_VALUE(fields_json, '%s') AS FLOAT64) %s %s", jpath, numSQLOp, p))
+				} else {
+					residualFilters = append(residualFilters, ff)
+				}
+			}
+		case FilterOpPrefix:
+			if s, ok := ff.Value.(string); ok {
+				p := nextParam(s)
+				clauses = append(clauses, fmt.Sprintf("STARTS_WITH(JSON_VALUE(fields_json, '%s'), %s)", jpath, p))
+			} else {
+				residualFilters = append(residualFilters, ff)
+			}
+		case FilterOpIn:
+			items, ok := toAnySlice(ff.Value)
+			if !ok {
+				residualFilters = append(residualFilters, ff)
+				continue
+			}
+			if len(items) == 0 {
+				notifyQueryObserver(ctx, QueryStats{Mode: "pushdown", ScannedDocs: 0})
+				return nil, false, nil
+			}
+			if strs, ok := allStringSlice(items); ok {
+				p := nextParam(strs)
+				clauses = append(clauses, fmt.Sprintf("JSON_VALUE(fields_json, '%s') IN UNNEST(%s)", jpath, p))
+			} else if nums, ok := allNumericSlice(items); ok {
+				p := nextParam(nums)
+				clauses = append(clauses, fmt.Sprintf("SAFE_CAST(JSON_VALUE(fields_json, '%s') AS FLOAT64) IN UNNEST(%s)", jpath, p))
+				for _, it := range items {
+					if _, isInt := toSignedInt64(it); isInt {
+						residualFilters = append(residualFilters, ff)
+						break
+					}
+				}
+			} else {
+				residualFilters = append(residualFilters, ff)
+			}
+		case FilterOpArrayContains:
+			switch v := ff.Value.(type) {
+			case string:
+				p := nextParam(v)
+				clauses = append(clauses, fmt.Sprintf("EXISTS(SELECT 1 FROM UNNEST(JSON_QUERY_ARRAY(fields_json, '%s')) AS el WHERE JSON_VALUE(el, '$') = %s)", jpath, p))
+				residualFilters = append(residualFilters, ff)
+			default:
+				if f, ok := toFloat64(ff.Value); ok {
+					p := nextParam(f)
+					clauses = append(clauses, fmt.Sprintf("EXISTS(SELECT 1 FROM UNNEST(JSON_QUERY_ARRAY(fields_json, '%s')) AS el WHERE SAFE_CAST(JSON_VALUE(el, '$') AS FLOAT64) = %s)", jpath, p))
+				} else {
+					clauses = append(clauses, fmt.Sprintf("JSON_QUERY(fields_json, '%s') IS NOT NULL", jpath))
+				}
+				residualFilters = append(residualFilters, ff)
+			}
+		default:
+			residualFilters = append(residualFilters, ff)
+		}
+	}
+
+	order := "ASC"
+	if q.KeyRange.Descending {
+		order = "DESC"
+	}
+	sqlStr := fmt.Sprintf("SELECT doc_id, fields_json, update_time, lsn, expire_at FROM %s WHERE %s ORDER BY doc_id %s",
+		spannerDocsTable, strings.Join(clauses, " AND "), order)
+
+	canPushLimit := len(residualFilters) == 0 && len(q.OrderBy) == 0 && q.Limit > 0
+	if canPushLimit {
+		sqlStr += fmt.Sprintf(" LIMIT %d", q.Limit+1)
+	} else if q.MaxScanDocs > 0 && len(residualFilters) > 0 {
+		sqlStr += fmt.Sprintf(" LIMIT %d", q.MaxScanDocs+1)
+	}
+
+	iter := s.client.Single().QueryWithOptions(ctx, spanner.Statement{
+		SQL:    sqlStr,
+		Params: params,
+	}, spanner.QueryOptions{RequestTag: spannerRequestTag(ctx)})
+	defer iter.Stop()
+
+	now := time.Now().UTC()
+	var out []*Document
+	rowsRead := 0
+	for {
+		row, err := iter.Next()
+		if err == iterator.Done {
+			break
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		rowsRead++
+		if q.MaxScanDocs > 0 && len(residualFilters) > 0 && rowsRead > q.MaxScanDocs {
+			notifyQueryObserver(ctx, QueryStats{
+				Mode:           "residual_scan",
+				ScannedDocs:    rowsRead,
+				FallbackReason: "scan_limit_exceeded",
+			})
+			return nil, false, ErrScanLimitExceeded
+		}
+		var docID string
+		var fieldsJSON spanner.NullJSON
+		var upd time.Time
+		var lsn spanner.NullInt64
+		var exp spanner.NullTime
+		if err := row.Columns(&docID, &fieldsJSON, &upd, &lsn, &exp); err != nil {
+			return nil, false, err
+		}
+		doc := spannerValsToDoc(q.Collection, docID, fieldsJSON, upd, lsn, exp)
+		if doc.ExpireAt != nil && !now.Before(*doc.ExpireAt) {
+			continue
+		}
+		if !matchesKeyRange(doc.ID, q.KeyRange) {
+			continue
+		}
+		if !evalFieldFilters(doc, q.Filters) {
+			continue
+		}
+		out = append(out, doc)
+	}
+
+	sortDocs(out, q.OrderBy)
+	hasMore := false
+	if q.Limit > 0 && len(out) > q.Limit {
+		hasMore = true
+		out = out[:q.Limit]
+	}
+
+	mode := "pushdown"
+	reason := ""
+	if len(residualFilters) > 0 {
+		mode = "residual_scan"
+		reason = "unsupported_expr"
+	}
+	notifyQueryObserver(ctx, QueryStats{
+		Mode:           mode,
+		ScannedDocs:    rowsRead,
+		FallbackReason: reason,
+	})
+	return out, hasMore, nil
+}
+
+var _ QueryStore = (*SpannerStore)(nil)
 
 func (s *SpannerStore) RunTx(ctx context.Context, fn func(ctx context.Context, tx Tx) error) error {
 	var pending []ChangeEvent
@@ -521,25 +841,8 @@ func (t *spannerTx) Delete(ctx context.Context, collection, id string, precond P
 }
 
 func (t *spannerTx) ScanRange(ctx context.Context, q KeyRange) ([]*Document, bool, error) {
-	var clauses []string
 	params := map[string]any{"coll": q.Collection}
-	clauses = append(clauses, "collection = @coll")
-	if q.PrefixID != "" {
-		clauses = append(clauses, "STARTS_WITH(doc_id, @prefix)")
-		params["prefix"] = q.PrefixID
-	}
-	if q.StartAfter != "" {
-		if q.Descending {
-			clauses = append(clauses, "doc_id < @startAfter")
-		} else {
-			clauses = append(clauses, "doc_id > @startAfter")
-		}
-		params["startAfter"] = q.StartAfter
-	}
-	if q.EndAt != "" {
-		clauses = append(clauses, "doc_id <= @endAt")
-		params["endAt"] = q.EndAt
-	}
+	clauses := appendSpannerKeyRangeClauses(q, []string{"collection = @coll"}, params)
 	order := "ASC"
 	if q.Descending {
 		order = "DESC"
@@ -611,7 +914,7 @@ func (t *spannerTx) flush(_ context.Context) error {
 				})
 			}
 		} else {
-			rawJSON, err := json.Marshal(op.doc.Fields)
+			rawJSON, err := encodeStoreFieldsJSON(op.doc.Fields)
 			if err != nil {
 				return err
 			}
@@ -666,7 +969,7 @@ func spannerValsToDoc(collection, id string, fieldsJSON spanner.NullJSON, upd ti
 	fields := make(map[string]any)
 	if fieldsJSON.Valid {
 		if m, ok := fieldsJSON.Value.(map[string]any); ok {
-			fields = m
+			fields = restoreStoreFieldsMap(m)
 		}
 	}
 	var expPtr *time.Time

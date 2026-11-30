@@ -302,7 +302,7 @@ func TestMD5LimitsFIFOReceiptsPurgeAndTransientErrors(t *testing.T) {
 		t.Fatalf("expected ErrTopicNotFound, got %v", err)
 	}
 
-	if got := CompilePubSubFilter(`{"event_type":["order.created","order.paid"]}`); got != `(attributes.event_type = "order.created" OR attributes.event_type = "order.paid")` {
+	if got := CompilePubSubFilter(`{"event_type":["order.created","order.paid"]}`); got != `(attributes.event_type = "order.created" OR attributes.event_type = "order.paid" OR attributes."_t.event_type" = "String.Array")` {
 		t.Fatalf("unexpected compiled filter: %q", got)
 	}
 	if !MatchesFilterPolicy(

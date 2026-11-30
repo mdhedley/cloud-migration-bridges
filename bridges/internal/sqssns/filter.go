@@ -255,6 +255,9 @@ func evalOperatorMap(op map[string]any, exists bool, attr MessageAttribute) bool
 	if rawIC, ok := op["equals-ignore-case"].(string); ok {
 		return strings.EqualFold(attr.StringValue, rawIC)
 	}
+	if rawWild, ok := op["wildcard"].(string); ok {
+		return wildcardMatch(rawWild, attr.StringValue)
+	}
 	if rawCIDR, ok := op["cidr"].(string); ok {
 		pfx, err := netip.ParsePrefix(strings.TrimSpace(rawCIDR))
 		if err != nil {
@@ -341,11 +344,36 @@ func evalAnythingBut(rawAB any, attr MessageAttribute) bool {
 	}
 }
 
+func wildcardMatch(pat, s string) bool {
+	pi, si := 0, 0
+	starIdx, matchIdx := -1, 0
+	for si < len(s) {
+		if pi < len(pat) && pat[pi] == s[si] {
+			pi++
+			si++
+		} else if pi < len(pat) && pat[pi] == '*' {
+			starIdx = pi
+			matchIdx = si
+			pi++
+		} else if starIdx != -1 {
+			pi = starIdx + 1
+			matchIdx++
+			si = matchIdx
+		} else {
+			return false
+		}
+	}
+	for pi < len(pat) && pat[pi] == '*' {
+		pi++
+	}
+	return pi == len(pat)
+}
+
 // CompilePubSubFilter translates supported SNS FilterPolicy clauses into a
 // GCP Pub/Sub subscription filter expression (<= 256 bytes).
 // Returns ("", false) when the policy uses unsupported operators (numeric,
-// cidr, suffix, MessageBody, $or) or exceeds Pub/Sub's 256-byte limit so the
-// bridge evaluates the full policy transparently.
+// cidr, suffix, wildcard, equals-ignore-case, MessageBody, $or) or exceeds
+// Pub/Sub's 256-byte limit so the bridge evaluates the full policy transparently.
 func CompilePubSubFilter(policyJSON, scope string) (string, bool) {
 	fp, err := ParseFilterPolicy(policyJSON, scope)
 	if err != nil || fp == nil || fp.Scope == "MessageBody" || len(fp.root) == 0 {
@@ -363,26 +391,27 @@ func CompilePubSubFilter(policyJSON, scope string) (string, bool) {
 
 	clauses := make([]string, 0, len(keys))
 	for _, k := range keys {
+		if IsInternalAttribute(k) {
+			return "", false
+		}
 		matchers, ok := fp.root[k].([]any)
 		if !ok || len(matchers) == 0 {
 			return "", false
 		}
-		attrRef := "attributes." + k
-		if !isSimplePubSubIdent(k) {
-			attrRef = fmt.Sprintf(`attributes.%q`, k)
-		}
-		hasAttrRef := "attributes:" + k
-		if !isSimplePubSubIdent(k) {
+		attrRef, hasAttrRef, okIdent := formatPubSubAttrRefs(k)
+		if !okIdent {
 			return "", false
 		}
 
-		subClauses := make([]string, 0, len(matchers))
+		subClauses := make([]string, 0, len(matchers)+1)
+		needsStringArrayFallback := false
 		for _, m := range matchers {
 			switch v := m.(type) {
 			case string:
+				needsStringArrayFallback = true
 				subClauses = append(subClauses, fmt.Sprintf(`%s = %q`, attrRef, v))
 			case float64:
-				subClauses = append(subClauses, fmt.Sprintf(`%s = %q`, attrRef, strconv.FormatFloat(v, 'f', -1, 64)))
+				return "", false
 			case map[string]any:
 				if ex, ok := v["exists"].(bool); ok {
 					if ex {
@@ -393,10 +422,12 @@ func CompilePubSubFilter(policyJSON, scope string) (string, bool) {
 					continue
 				}
 				if pfx, ok := v["prefix"].(string); ok {
+					needsStringArrayFallback = true
 					subClauses = append(subClauses, fmt.Sprintf(`hasPrefix(%s, %q)`, attrRef, pfx))
 					continue
 				}
 				if ab, ok := v["anything-but"].([]any); ok && len(ab) > 0 {
+					needsStringArrayFallback = true
 					parts := []string{hasAttrRef}
 					for _, item := range ab {
 						s, ok := item.(string)
@@ -413,6 +444,9 @@ func CompilePubSubFilter(policyJSON, scope string) (string, bool) {
 				return "", false
 			}
 		}
+		if needsStringArrayFallback {
+			subClauses = append(subClauses, fmt.Sprintf(`attributes.%q = "String.Array"`, "_t."+k))
+		}
 		if len(subClauses) == 1 {
 			clauses = append(clauses, subClauses[0])
 		} else {
@@ -427,14 +461,42 @@ func CompilePubSubFilter(policyJSON, scope string) (string, bool) {
 	return expr, true
 }
 
+func formatPubSubAttrRefs(k string) (attrRef, hasAttrRef string, ok bool) {
+	if isSimplePubSubIdent(k) {
+		return "attributes." + k, "attributes:" + k, true
+	}
+	if !isQuotablePubSubKey(k) {
+		return "", "", false
+	}
+	q := strconv.Quote(k)
+	return "attributes." + q, "attributes:" + q, true
+}
+
 func isSimplePubSubIdent(s string) bool {
+	if s == "" {
+		return false
+	}
+	c0 := s[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || c0 == '_') {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		isValid := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+		if !isValid {
+			return false
+		}
+	}
+	return true
+}
+
+func isQuotablePubSubKey(s string) bool {
 	if s == "" {
 		return false
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		isValid := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
-		if !isValid {
+		if c < 0x20 || c > 0x7e || c == '"' || c == '\\' {
 			return false
 		}
 	}

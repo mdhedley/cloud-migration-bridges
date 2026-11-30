@@ -1,0 +1,5803 @@
+{
+  "schemaVersion": "bridge.query.imported-inputs.v1",
+  "allowedSpdxLicenses": [
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "MIT",
+    "MIT-0"
+  ],
+  "sources": [
+    {
+      "name": "partiql-tests",
+      "repo": "https://github.com/partiql/partiql-tests.git",
+      "spdx": "Apache-2.0",
+      "sha": "008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "dsls": [
+        "ddb-partiql",
+        "cosmos-sql"
+      ],
+      "importedCount": 60
+    },
+    {
+      "name": "event-ruler",
+      "repo": "https://github.com/aws/event-ruler.git",
+      "spdx": "Apache-2.0",
+      "sha": "a413c571262d53639667ebe22531d7066840a86e",
+      "dsls": [
+        "sns-eventbridge-pattern"
+      ],
+      "importedCount": 51
+    },
+    {
+      "name": "dynalite",
+      "repo": "https://github.com/architect/dynalite.git",
+      "spdx": "Apache-2.0",
+      "sha": "c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "dsls": [
+        "ddb-expr"
+      ],
+      "importedCount": 80
+    },
+    {
+      "name": "moto",
+      "repo": "https://github.com/getmoto/moto.git",
+      "spdx": "Apache-2.0",
+      "sha": "26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "dsls": [
+        "ddb-expr",
+        "ddb-partiql",
+        "sns-eventbridge-pattern"
+      ],
+      "importedCount": 88
+    },
+    {
+      "name": "cosmosdb-query",
+      "repo": "https://github.com/vercel/cosmosdb-query.git",
+      "spdx": "MIT",
+      "sha": "515088aa8e1714ac1c4ad4f741bd98423cb4bf6f",
+      "dsls": [
+        "cosmos-sql"
+      ],
+      "importedCount": 24
+    },
+    {
+      "name": "azure-sdk-for-net",
+      "repo": "https://github.com/Azure/azure-sdk-for-net.git",
+      "spdx": "MIT",
+      "sha": "e9596a30f5c9c262db634085553c2426d25cce6d",
+      "dsls": [
+        "table-odata"
+      ],
+      "importedCount": 11
+    },
+    {
+      "name": "azure-cosmos-dotnet-v3",
+      "repo": "https://github.com/Azure/azure-cosmos-dotnet-v3.git",
+      "spdx": "MIT",
+      "sha": "a31010044dedd847b82bd24618b2f144b0172daf",
+      "dsls": [
+        "cosmos-sql",
+        "cosmos-patch"
+      ],
+      "importedCount": 7
+    }
+  ],
+  "totalImported": 321,
+  "vectors": [
+    {
+      "id": "imp-partiql-0000",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "exists(select * from [1])",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/basic.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0001",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "((i))",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/basic.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0002",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "[i, f, d]",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/basic.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0003",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "(i, f, d)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/basic.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0004",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "<<i, f, d>>",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/basic.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0005",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "VALUES (i), (f, d)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/basic.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0006",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "{'a':i, 'b':f, 'c':d, 'd': 1}",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/basic.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0007",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "1.9999999999999999999999999999999999999999999999",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/basic.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0008",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "1.00000000000000000000000000000000000000000001",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/basic.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0009",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "ABS(-1234567890123456789012345678901234567890.5)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/basic.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0010",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "SELECT VALUE v + 1 FROM numbers as v",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/basic.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0011",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "SELECT VALUE v - 1 FROM numbers as v",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/basic.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0012",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "SELECT VALUE v * 2 FROM numbers as v",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/basic.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0013",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "SELECT VALUE v / 2 FROM numbers as v",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/basic.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0014",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "SELECT VALUE v % 2 FROM numbers as v",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/basic.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0015",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "SELECT VALUE +v FROM numbers as v",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/basic.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0016",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "SELECT VALUE -v FROM numbers as v",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/basic.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0017",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "SELECT VALUE 1 + v FROM << null, missing, 1 >> AS v",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/basic.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0018",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "false",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/bool.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0019",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "NOT true",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/bool.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0020",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "NOT false",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/bool.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0021",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast(NULL as MISSING)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0022",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast(MISSING as MISSING)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0023",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast(true as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0024",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast(false as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0025",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast(1 as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0026",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast(0 as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0027",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast(-1 as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0028",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast(9223372036854775807 as BIGINT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0029",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast(-9223372036854775808 as BIGINT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0030",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast(9223372036854775807.0 as BIGINT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0031",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast(-9223372036854775808.0 as BIGINT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0032",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast('1' as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0033",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast('01' as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0034",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast('+1' as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0035",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast('+01' as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0036",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast('-1' as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0037",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast('-01' as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0038",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast('0' as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0039",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast('00' as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0040",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast('+0' as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0041",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast('+00' as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0042",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast('-0' as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0043",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast('-00' as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0044",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast('0b10' as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0045",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast('0B10' as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0046",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast('0b010' as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0047",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast('+0b10' as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0048",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast('+0b010' as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0049",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast('-0b10' as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0050",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast('-0b010' as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0051",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast('0xA' as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0052",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast('0XA' as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0053",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast('0x0A' as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0054",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast('+0xA' as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0055",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast('+0x0A' as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0056",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast('-0xA' as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0057",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast('-0x0A' as INT)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0058",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast(NULL as NULL)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-partiql-0059",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "partiql/partiql-tests@008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "cast(MISSING as NULL)",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "partiql-tests-data/eval/primitives/cast.ion"
+      }
+    },
+    {
+      "id": "imp-eb-0000",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "flat: 2-field exists, both present",
+        "pattern": {
+          "d": {
+            "a": [
+              {
+                "exists": true
+              }
+            ],
+            "b": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "a": 1,
+            "b": 2
+          }
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0001",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "flat: 2-field exists, one missing",
+        "pattern": {
+          "d": {
+            "a": [
+              {
+                "exists": true
+              }
+            ],
+            "b": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "a": 1
+          }
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0002",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "flat: exact match",
+        "pattern": {
+          "d": {
+            "a": [
+              "hello"
+            ],
+            "b": [
+              "world"
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "a": "hello",
+            "b": "world"
+          }
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0003",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "flat: exact mismatch",
+        "pattern": {
+          "d": {
+            "a": [
+              "hello"
+            ],
+            "b": [
+              "world"
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "a": "hello",
+            "b": "nope"
+          }
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0004",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "flat: prefix",
+        "pattern": {
+          "d": {
+            "a": [
+              {
+                "prefix": "hel"
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "a": "hello"
+          }
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0005",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "flat: numeric range",
+        "pattern": {
+          "d": {
+            "x": [
+              {
+                "numeric": [
+                  ">",
+                  0,
+                  "<",
+                  100
+                ]
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "x": 50
+          }
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0006",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "flat: anything-but",
+        "pattern": {
+          "d": {
+            "s": [
+              {
+                "anything-but": "banned"
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "s": "active"
+          }
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0007",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "objarray: same element",
+        "pattern": {
+          "d": {
+            "a": [
+              {
+                "exists": true
+              }
+            ],
+            "b": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "a": 1,
+              "b": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0008",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "objarray: split",
+        "pattern": {
+          "d": {
+            "a": [
+              {
+                "exists": true
+              }
+            ],
+            "b": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "a": 1
+            },
+            {
+              "b": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0009",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "objarray: 3 elem, last valid",
+        "pattern": {
+          "d": {
+            "a": [
+              {
+                "exists": true
+              }
+            ],
+            "b": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "a": 1
+            },
+            {
+              "b": 2
+            },
+            {
+              "a": 3,
+              "b": 4
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0010",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "objarray: 3-field, all in one",
+        "pattern": {
+          "d": {
+            "a": [
+              {
+                "exists": true
+              }
+            ],
+            "b": [
+              {
+                "exists": true
+              }
+            ],
+            "c": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "a": 1,
+              "b": 2,
+              "c": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0011",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "objarray: 3-field, split 3 ways",
+        "pattern": {
+          "d": {
+            "a": [
+              {
+                "exists": true
+              }
+            ],
+            "b": [
+              {
+                "exists": true
+              }
+            ],
+            "c": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "a": 1
+            },
+            {
+              "b": 2
+            },
+            {
+              "c": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0012",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "objarray: exact same elem",
+        "pattern": {
+          "d": {
+            "name": [
+              "alice"
+            ],
+            "status": [
+              "active"
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "name": "alice",
+              "status": "active"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0013",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "objarray: exact split",
+        "pattern": {
+          "d": {
+            "name": [
+              "alice"
+            ],
+            "status": [
+              "active"
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "name": "alice"
+            },
+            {
+              "status": "active"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0014",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "objarray: prefix same",
+        "pattern": {
+          "d": {
+            "name": [
+              {
+                "prefix": "al"
+              }
+            ],
+            "status": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "name": "alice",
+              "status": "ok"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0015",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "objarray: prefix split",
+        "pattern": {
+          "d": {
+            "name": [
+              {
+                "prefix": "al"
+              }
+            ],
+            "status": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "name": "alice"
+            },
+            {
+              "status": "ok"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0016",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "primarray: exists",
+        "pattern": {
+          "d": {
+            "tags": [
+              {
+                "exists": true
+              }
+            ],
+            "name": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "tags": [
+              "a",
+              "b"
+            ],
+            "name": "x"
+          }
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0017",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "primarray: exact match",
+        "pattern": {
+          "tags": [
+            "admin"
+          ]
+        },
+        "event": {
+          "tags": [
+            "user",
+            "admin"
+          ]
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0018",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "primarray: no match",
+        "pattern": {
+          "tags": [
+            "superadmin"
+          ]
+        },
+        "event": {
+          "tags": [
+            "user",
+            "admin"
+          ]
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0019",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "nested: inner same",
+        "pattern": {
+          "u": {
+            "t": {
+              "k": [
+                "color"
+              ],
+              "v": [
+                "blue"
+              ]
+            }
+          }
+        },
+        "event": {
+          "u": [
+            {
+              "t": [
+                {
+                  "k": "color",
+                  "v": "blue"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0020",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "nested: inner split",
+        "pattern": {
+          "u": {
+            "t": {
+              "k": [
+                "color"
+              ],
+              "v": [
+                "blue"
+              ]
+            }
+          }
+        },
+        "event": {
+          "u": [
+            {
+              "t": [
+                {
+                  "k": "color"
+                },
+                {
+                  "v": "blue"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0021",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "nested: outer split",
+        "pattern": {
+          "d": {
+            "name": [
+              {
+                "exists": true
+              }
+            ],
+            "info": {
+              "x": [
+                "1"
+              ]
+            }
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "name": "alice"
+            },
+            {
+              "info": {
+                "x": "1"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0022",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "nested: outer same",
+        "pattern": {
+          "d": {
+            "name": [
+              {
+                "exists": true
+              }
+            ],
+            "info": {
+              "x": [
+                "1"
+              ]
+            }
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "name": "alice",
+              "info": {
+                "x": "1"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0023",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "nested2: same leaf",
+        "pattern": {
+          "a": {
+            "b": {
+              "x": [
+                {
+                  "exists": true
+                }
+              ],
+              "y": [
+                {
+                  "exists": true
+                }
+              ]
+            }
+          }
+        },
+        "event": {
+          "a": [
+            {
+              "b": [
+                {
+                  "x": 1,
+                  "y": 2
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0024",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "nested2: split leaf",
+        "pattern": {
+          "a": {
+            "b": {
+              "x": [
+                {
+                  "exists": true
+                }
+              ],
+              "y": [
+                {
+                  "exists": true
+                }
+              ]
+            }
+          }
+        },
+        "event": {
+          "a": [
+            {
+              "b": [
+                {
+                  "x": 1
+                },
+                {
+                  "y": 2
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0025",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "mixed: array+scalar match",
+        "pattern": {
+          "users": {
+            "name": [
+              {
+                "exists": true
+              }
+            ]
+          },
+          "version": [
+            "1"
+          ]
+        },
+        "event": {
+          "users": [
+            {
+              "name": "alice"
+            }
+          ],
+          "version": "1"
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0026",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "mixed: array+scalar fail",
+        "pattern": {
+          "users": {
+            "name": [
+              {
+                "exists": true
+              }
+            ]
+          },
+          "version": [
+            "2"
+          ]
+        },
+        "event": {
+          "users": [
+            {
+              "name": "alice"
+            }
+          ],
+          "version": "1"
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0027",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "exists-false: absent",
+        "pattern": {
+          "d": {
+            "a": [
+              {
+                "exists": true
+              }
+            ],
+            "b": [
+              {
+                "exists": false
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "a": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0028",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "exists-false: present",
+        "pattern": {
+          "d": {
+            "a": [
+              {
+                "exists": true
+              }
+            ],
+            "b": [
+              {
+                "exists": false
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "a": 1,
+              "b": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0029",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "empty object",
+        "pattern": {
+          "d": {
+            "a": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {}
+      }
+    },
+    {
+      "id": "imp-eb-0030",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "empty array",
+        "pattern": {
+          "d": {
+            "a": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": []
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0031",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "single-field rule",
+        "pattern": {
+          "d": {
+            "a": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "a": 1
+            },
+            {
+              "a": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0032",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "many elem one valid",
+        "pattern": {
+          "d": {
+            "a": [
+              "target"
+            ],
+            "b": [
+              "found"
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "a": "x"
+            },
+            {
+              "a": "y"
+            },
+            {
+              "a": "target",
+              "b": "found"
+            },
+            {
+              "a": "z"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0033",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "numeric+exists array",
+        "pattern": {
+          "i": {
+            "p": [
+              {
+                "numeric": [
+                  ">",
+                  0,
+                  "<",
+                  100
+                ]
+              }
+            ],
+            "n": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "i": [
+            {
+              "n": "w",
+              "p": 50
+            },
+            {
+              "n": "g",
+              "p": 200
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0034",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "anything-but array",
+        "pattern": {
+          "u": {
+            "s": [
+              {
+                "anything-but": "banned"
+              }
+            ],
+            "n": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "u": [
+            {
+              "n": "alice",
+              "s": "banned"
+            },
+            {
+              "n": "bob",
+              "s": "active"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0035",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "primarray: large + scalar, exists",
+        "pattern": {
+          "d": {
+            "tags": [
+              {
+                "exists": true
+              }
+            ],
+            "type": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "tags": [
+              "a",
+              "b",
+              "c"
+            ],
+            "type": "GROUP"
+          }
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0036",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "primarray: large + scalar, prefix",
+        "pattern": {
+          "d": {
+            "tags": [
+              {
+                "prefix": "ad"
+              }
+            ],
+            "type": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "tags": [
+              "admin",
+              "user",
+              "dev"
+            ],
+            "type": "GROUP"
+          }
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0037",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "primarray: large + scalar, no match",
+        "pattern": {
+          "d": {
+            "tags": [
+              {
+                "prefix": "super"
+              }
+            ],
+            "type": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "tags": [
+              "admin",
+              "user",
+              "dev"
+            ],
+            "type": "GROUP"
+          }
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0038",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "primarray: nested under object",
+        "pattern": {
+          "detail": {
+            "data": {
+              "name": [
+                {
+                  "exists": true
+                }
+              ],
+              "type": [
+                {
+                  "exists": true
+                }
+              ]
+            }
+          }
+        },
+        "event": {
+          "detail": {
+            "data": {
+              "name": [
+                "alice",
+                "bob"
+              ],
+              "type": "GROUP"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0039",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "primarray: two prim arrays + scalar",
+        "pattern": {
+          "tags": [
+            {
+              "exists": true
+            }
+          ],
+          "cats": [
+            {
+              "exists": true
+            }
+          ],
+          "v": [
+            "1"
+          ]
+        },
+        "event": {
+          "tags": [
+            "a",
+            "b"
+          ],
+          "cats": [
+            "x",
+            "y"
+          ],
+          "v": "1"
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0040",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "primarray: exact match among many",
+        "pattern": {
+          "d": {
+            "name": [
+              "target"
+            ],
+            "type": [
+              "GROUP"
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "name": [
+              "a",
+              "b",
+              "target",
+              "c"
+            ],
+            "type": "GROUP"
+          }
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0041",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "primarray: numeric in array",
+        "pattern": {
+          "d": {
+            "vals": [
+              {
+                "numeric": [
+                  ">",
+                  0,
+                  "<",
+                  10
+                ]
+              }
+            ],
+            "type": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "vals": [
+              100,
+              5,
+              200
+            ],
+            "type": "ok"
+          }
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0042",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "primarray: anything-but in array",
+        "pattern": {
+          "d": {
+            "tags": [
+              {
+                "anything-but": "banned"
+              }
+            ],
+            "type": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "tags": [
+              "banned",
+              "ok"
+            ],
+            "type": "x"
+          }
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0043",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "primarray: single value array",
+        "pattern": {
+          "d": {
+            "name": [
+              {
+                "exists": true
+              }
+            ],
+            "type": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "name": [
+              "only"
+            ],
+            "type": "x"
+          }
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0044",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "primarray: empty prim array",
+        "pattern": {
+          "d": {
+            "name": [
+              {
+                "exists": true
+              }
+            ],
+            "type": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": {
+            "name": [],
+            "type": "x"
+          }
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0045",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "mixed: obj-array + prim-array",
+        "pattern": {
+          "users": {
+            "name": [
+              {
+                "exists": true
+              }
+            ]
+          },
+          "tags": [
+            "admin"
+          ]
+        },
+        "event": {
+          "users": [
+            {
+              "name": "alice"
+            }
+          ],
+          "tags": [
+            "admin",
+            "user"
+          ]
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0046",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "mixed: obj-array split + prim-array",
+        "pattern": {
+          "users": {
+            "name": [
+              {
+                "exists": true
+              }
+            ],
+            "email": [
+              {
+                "exists": true
+              }
+            ]
+          },
+          "tags": [
+            "admin"
+          ]
+        },
+        "event": {
+          "users": [
+            {
+              "name": "alice"
+            },
+            {
+              "email": "b@x"
+            }
+          ],
+          "tags": [
+            "admin"
+          ]
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0047",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "deep prim: nested 3 levels",
+        "pattern": {
+          "a": {
+            "b": {
+              "c": {
+                "vals": [
+                  {
+                    "exists": true
+                  }
+                ],
+                "type": [
+                  {
+                    "exists": true
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "event": {
+          "a": {
+            "b": {
+              "c": {
+                "vals": [
+                  "x",
+                  "y",
+                  "z"
+                ],
+                "type": "ok"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0048",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "suffix match in array",
+        "pattern": {
+          "d": {
+            "name": [
+              {
+                "suffix": "ice"
+              }
+            ],
+            "type": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "name": "alice",
+              "type": "user"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0049",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "N emails, only last element has name — dedup loses the only valid match",
+        "pattern": {
+          "detail": {
+            "email": [
+              {
+                "exists": true
+              }
+            ],
+            "name": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "detail": [
+            {
+              "email": "a@x"
+            },
+            {
+              "email": "b@x"
+            },
+            {
+              "email": "c@x"
+            },
+            {
+              "email": "d@x"
+            },
+            {
+              "email": "e@x",
+              "name": "eve"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "imp-eb-0050",
+      "dsl": "sns-eventbridge-pattern",
+      "subMode": "eb-pattern",
+      "source": "aws/event-ruler@a413c571262d53639667ebe22531d7066840a86e",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "name": "suffix match split",
+        "pattern": {
+          "d": {
+            "name": [
+              {
+                "suffix": "ice"
+              }
+            ],
+            "type": [
+              {
+                "exists": true
+              }
+            ]
+          }
+        },
+        "event": {
+          "d": [
+            {
+              "name": "alice"
+            },
+            {
+              "type": "user"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "imp-dynalite-0000",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "whatever",
+        "useTortureSeed": true,
+        "upstreamFile": "test/deleteItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0001",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a between :b and :a",
+        "useTortureSeed": true,
+        "upstreamFile": "test/deleteItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0002",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a = :a",
+        "useTortureSeed": true,
+        "upstreamFile": "test/deleteItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0003",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "#a = :a",
+        "useTortureSeed": true,
+        "upstreamFile": "test/deleteItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0004",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "attribute_not_exists(a)",
+        "useTortureSeed": true,
+        "upstreamFile": "test/deleteItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0005",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "attribute_not_exists(b)",
+        "useTortureSeed": true,
+        "upstreamFile": "test/deleteItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0006",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "attribute_not_exists(#b)",
+        "useTortureSeed": true,
+        "upstreamFile": "test/deleteItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0007",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a = :a AND attribute_not_exists(b) AND c = :c",
+        "useTortureSeed": true,
+        "upstreamFile": "test/deleteItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0008",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "#a = :a AND attribute_not_exists(#b) AND #c = :c",
+        "useTortureSeed": true,
+        "upstreamFile": "test/deleteItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0009",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "attribute_exists(a)",
+        "useTortureSeed": true,
+        "upstreamFile": "test/putItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0010",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "attribute_exists(#a)",
+        "useTortureSeed": true,
+        "upstreamFile": "test/putItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0011",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "attribute_not_exists(#a)",
+        "useTortureSeed": true,
+        "upstreamFile": "test/putItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0012",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a = :a AND attribute_not_exists(#b) AND c >= :c",
+        "useTortureSeed": true,
+        "upstreamFile": "test/putItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0013",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a = :a AND attribute_not_exists(#b) AND c = :c",
+        "useTortureSeed": true,
+        "upstreamFile": "test/putItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0014",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a = :a OR attribute_not_exists(#b) OR c = :c",
+        "useTortureSeed": true,
+        "upstreamFile": "test/putItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0015",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a <> :a",
+        "useTortureSeed": true,
+        "upstreamFile": "test/putItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0016",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "#a <> :a",
+        "useTortureSeed": true,
+        "upstreamFile": "test/putItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0017",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a <= :a",
+        "useTortureSeed": true,
+        "upstreamFile": "test/putItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0018",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "#a <= :a",
+        "useTortureSeed": true,
+        "upstreamFile": "test/putItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0019",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a < :a",
+        "useTortureSeed": true,
+        "upstreamFile": "test/putItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0020",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "#a < :a",
+        "useTortureSeed": true,
+        "upstreamFile": "test/putItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0021",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a >= :a",
+        "useTortureSeed": true,
+        "upstreamFile": "test/putItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0022",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "#a >= :a",
+        "useTortureSeed": true,
+        "upstreamFile": "test/putItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0023",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a > :a",
+        "useTortureSeed": true,
+        "upstreamFile": "test/putItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0024",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "#a > :a",
+        "useTortureSeed": true,
+        "upstreamFile": "test/putItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0025",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "contains(a, :a)",
+        "useTortureSeed": true,
+        "upstreamFile": "test/putItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0026",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "contains(#a, :a)",
+        "useTortureSeed": true,
+        "upstreamFile": "test/putItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0027",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "begins_with(a, :a)",
+        "useTortureSeed": true,
+        "upstreamFile": "test/putItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0028",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "begins_with(#a, :a)",
+        "useTortureSeed": true,
+        "upstreamFile": "test/putItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0029",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "not contains(a, :a)",
+        "useTortureSeed": true,
+        "upstreamFile": "test/putItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0030",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "not contains(#a, :a)",
+        "useTortureSeed": true,
+        "upstreamFile": "test/putItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0031",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a in (:a, :b)",
+        "useTortureSeed": true,
+        "upstreamFile": "test/putItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0032",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "#a in (:a, :b)",
+        "useTortureSeed": true,
+        "upstreamFile": "test/putItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0033",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a in (:a)",
+        "useTortureSeed": true,
+        "upstreamFile": "test/putItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0034",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "#a in (:a)",
+        "useTortureSeed": true,
+        "upstreamFile": "test/putItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0035",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a between :a and :b",
+        "useTortureSeed": true,
+        "upstreamFile": "test/putItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0036",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "#a between :a and :b",
+        "useTortureSeed": true,
+        "upstreamFile": "test/putItem.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0037",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": ":a = a and b = :a and :a = c",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0038",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "(a > :a and b > :a) and (c > :a and d > :a) and (e > :a and f > :a)",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0039",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "attribute_type(a, :a)",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0040",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "+ expr[1] +",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0041",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "z = :a",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0042",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "b between :a and :b",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0043",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "z between :a and :b",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0044",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "c = :a",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0045",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a = :a and c = :b",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0046",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a = :a and b = :b",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0047",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "c = :a and b = :b",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0048",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": ":a <= a",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0049",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": ":a >= a",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0050",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a between :a and :a",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0051",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a = :a AND b = :a",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0052",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "y = :a and z = :a",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0053",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "c > :a",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0054",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "c < :a",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0055",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": ":a <= c",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0056",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": ":a >= c",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0057",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "begins_with(c, :a)",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0058",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "c between :a and :a",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0059",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "c = :a AND b = :a",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0060",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a = :a and b > :a",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0061",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a = :a and c > :a",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0062",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "c = :a and d > :a",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0063",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a = :a and b < :a",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0064",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a = :a AND b = :b",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0065",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a = :a AND b <= :b",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0066",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a = :a AND b < :b",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0067",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a = :a AND b >= :b",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0068",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a = :a AND b > :b",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0069",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a = :a AND begins_with(b, :b)",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0070",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a = :a AND b BETWEEN :b AND :c",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0071",
+      "dsl": "ddb-expr",
+      "subMode": "condition",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a = :a AND c <= :c",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0072",
+      "dsl": "ddb-expr",
+      "subMode": "scan",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a > b",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0073",
+      "dsl": "ddb-expr",
+      "subMode": "scan",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "a = :b and a.b = :a",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0074",
+      "dsl": "ddb-expr",
+      "subMode": "scan",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "attribute_exists(e)",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0075",
+      "dsl": "ddb-expr",
+      "subMode": "scan",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "d = :d",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0076",
+      "dsl": "ddb-expr",
+      "subMode": "query",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": ":a = a and b = :a and :a = c",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0077",
+      "dsl": "ddb-expr",
+      "subMode": "query",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "(a > :a and b > :a) and (c > :a and d > :a) and (e > :a and f > :a)",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0078",
+      "dsl": "ddb-expr",
+      "subMode": "query",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "attribute_type(a, :a)",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-dynalite-0079",
+      "dsl": "ddb-expr",
+      "subMode": "query",
+      "source": "architect/dynalite@c5e5b46ef5e51e7d907411c001db7839dd146088",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "+ expr[1] +",
+        "useTortureSeed": true,
+        "upstreamFile": "test/query.js"
+      }
+    },
+    {
+      "id": "imp-moto-partiql-0000",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "select * from torture",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_statements.py"
+      }
+    },
+    {
+      "id": "imp-moto-partiql-0001",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "select unique_key from torture",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_statements.py"
+      }
+    },
+    {
+      "id": "imp-moto-partiql-0002",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "select * from",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_statements.py"
+      }
+    },
+    {
+      "id": "imp-moto-partiql-0003",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "select * from torture where pk = ?",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_statements.py"
+      }
+    },
+    {
+      "id": "imp-moto-partiql-0004",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "select pk from torture where pk = ?",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_statements.py"
+      }
+    },
+    {
+      "id": "imp-moto-partiql-0005",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "select * from torture.test_gsi",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_statements.py"
+      }
+    },
+    {
+      "id": "imp-moto-partiql-0006",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "select * from torture.test_lsi",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_statements.py"
+      }
+    },
+    {
+      "id": "imp-moto-partiql-0007",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "select * from whatnow.test_gsi",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_statements.py"
+      }
+    },
+    {
+      "id": "imp-moto-partiql-0008",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "select id from unknown-table",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_statements.py"
+      }
+    },
+    {
+      "id": "imp-moto-partiql-0009",
+      "dsl": "ddb-partiql",
+      "subMode": "partiql-select",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "SELECT pk FROM \\",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_statements.py"
+      }
+    },
+    {
+      "id": "imp-moto-partiql-0010",
+      "dsl": "ddb-partiql",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "INSERT INTO \\",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_statements.py"
+      }
+    },
+    {
+      "id": "imp-moto-partiql-0011",
+      "dsl": "ddb-partiql",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "UPDATE torture SET",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_statements.py"
+      }
+    },
+    {
+      "id": "imp-moto-partiql-0012",
+      "dsl": "ddb-partiql",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "DELETE FROM torture WHERE username=",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_statements.py"
+      }
+    },
+    {
+      "id": "imp-moto-partiql-0013",
+      "dsl": "ddb-partiql",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "statement": "DELETE FROM \\",
+        "parameters": [],
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_statements.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0014",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "REMOVE #first.#second, #other",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_condition_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0015",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "ADD myAttr :one",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_condition_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0016",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "REMOVE #first.#second, #other",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_condition_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0017",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "REMOVE #first.#second, #other",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_condition_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0018",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET z = :z",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_condition_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0019",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET z = :z",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_condition_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0020",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET z = :z",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_condition_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0021",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET z = :z",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_condition_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0022",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET #z = :z",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_condition_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0023",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET my_str = :s",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_condition_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0024",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET attrName = :attrValue",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expression_tokenizer.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0025",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET #a = :attrValue",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expression_tokenizer.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0026",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET attrName = :attrValue",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expression_tokenizer.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0027",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET    attrName    =  :attrValue",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expression_tokenizer.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0028",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET attrName3 = :attr3Value",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expression_tokenizer.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0029",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET attr_Name = :attr_Value",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expression_tokenizer.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0030",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET attrName = _idid",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expression_tokenizer.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0031",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET attrName = :_attrValue",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expression_tokenizer.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0032",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET attrName.elem = :attrValue",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expression_tokenizer.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0033",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET itemmap.itemlist[1].foos=:Item",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expression_tokenizer.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0034",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET itemlist[ 1  ]=:Item",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expression_tokenizer.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0035",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET #va#l2 = 3",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expression_tokenizer.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0036",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET #va#l = 3",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expression_tokenizer.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0037",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET attr=#val2",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expression_tokenizer.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0038",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET attr=#0",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expression_tokenizer.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0039",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET attr=#_sth",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expression_tokenizer.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0040",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET a|",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expression_tokenizer.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0041",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET attrName = 3",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0042",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET attrName = 34",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0043",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET MyStr[ 3",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0044",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET MyStr[3 )",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0045",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET MyStr[3)",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0046",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET ) 3",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0047",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET ) 3",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0048",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET MyStr[ 3",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0049",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET MyStr = (:_val",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0050",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET MyStr = (:_val",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0051",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET MyStr = [:_val",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0052",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET MyStr = [:_val",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0053",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET MyStr = (:_val + (:val2",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0054",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET MyStr = ):_val",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0055",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET MyStr = ]:_val",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0056",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET MyStr = ):_val + :val2",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0057",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET a[0].b = 5",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0058",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET a [  2 ]. b = 5",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0059",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET a [2][ 3  ]. b = 5",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0060",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET a . b = 5",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0061",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET a [  [2] ]. b = 5",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0062",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET a [2 1]. b = 5",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0063",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET #a a = 5",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0064",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET #a.a = 5",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0065",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET MyStr = NoExist + + :_val",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0066",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET MyStr = NoExist + - :_val",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0067",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "REMOVE NoExist +",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0068",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "ADD attr val foobar",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0069",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "ADD attr :val foobar",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0070",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "DELETE attr val",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0071",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "DELETE attr :val foobar",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0072",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET path = VALUE 1",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0073",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "REMOVE if_not_exists(a,b)",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0074",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "ADD amount :delta",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_update_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0075",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "ADD amount :delta",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_update_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0076",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "ADD amount :delta",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_update_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0077",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "ADD nr :delta",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_update_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0078",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "ADD nr :delta",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_update_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0079",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "DELETE #map.#sset :s",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_update_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0080",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "DELETE #users :users",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_update_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0081",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "ADD #users :delta",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_update_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0082",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "DELETE #users :users",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_update_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0083",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "DELETE #users :users",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_update_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0084",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "ADD stringset :emptySet",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_update_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0085",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "ADD stringset :emptySet",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_update_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0086",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "SET #d = :s",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_update_expressions.py"
+      }
+    },
+    {
+      "id": "imp-moto-expr-0087",
+      "dsl": "ddb-expr",
+      "subMode": "update",
+      "source": "getmoto/moto@26ba942ceab649d08db4d5da12fe8e812aef93cc",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "expression": "REMOVE #ulist[0], some_param",
+        "useTortureSeed": true,
+        "upstreamFile": "tests/test_dynamodb/test_dynamodb_update_expressions.py"
+      }
+    },
+    {
+      "id": "imp-cosmos-sql-0000",
+      "dsl": "cosmos-sql",
+      "subMode": "cosmos-sql",
+      "source": "vercel/cosmosdb-query@515088aa8e1714ac1c4ad4f741bd98423cb4bf6f",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "query": "SELECT VALUE MAX(r.key) FROM r",
+        "parameters": [],
+        "partitionKey": null,
+        "useTortureSeed": true,
+        "upstreamFile": "test/aggregate-functions.ts"
+      }
+    },
+    {
+      "id": "imp-cosmos-sql-0001",
+      "dsl": "cosmos-sql",
+      "subMode": "cosmos-sql",
+      "source": "vercel/cosmosdb-query@515088aa8e1714ac1c4ad4f741bd98423cb4bf6f",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "query": "SELECT VALUE MIN(r.key) FROM r",
+        "parameters": [],
+        "partitionKey": null,
+        "useTortureSeed": true,
+        "upstreamFile": "test/aggregate-functions.ts"
+      }
+    },
+    {
+      "id": "imp-cosmos-sql-0002",
+      "dsl": "cosmos-sql",
+      "subMode": "cosmos-sql",
+      "source": "vercel/cosmosdb-query@515088aa8e1714ac1c4ad4f741bd98423cb4bf6f",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "query": "SELECT VALUE SUM(r.key) FROM r",
+        "parameters": [],
+        "partitionKey": null,
+        "useTortureSeed": true,
+        "upstreamFile": "test/aggregate-functions.ts"
+      }
+    },
+    {
+      "id": "imp-cosmos-sql-0003",
+      "dsl": "cosmos-sql",
+      "subMode": "cosmos-sql",
+      "source": "vercel/cosmosdb-query@515088aa8e1714ac1c4ad4f741bd98423cb4bf6f",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "query": "SELECT c.id FROM c ORDER BY c.a, c.b DESC",
+        "parameters": [],
+        "partitionKey": null,
+        "useTortureSeed": true,
+        "upstreamFile": "test/errors.ts"
+      }
+    },
+    {
+      "id": "imp-cosmos-sql-0004",
+      "dsl": "cosmos-sql",
+      "subMode": "cosmos-sql",
+      "source": "vercel/cosmosdb-query@515088aa8e1714ac1c4ad4f741bd98423cb4bf6f",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "query": "SELECT * FROM c",
+        "parameters": [],
+        "partitionKey": null,
+        "useTortureSeed": true,
+        "upstreamFile": "test/index.ts"
+      }
+    },
+    {
+      "id": "imp-cosmos-sql-0005",
+      "dsl": "cosmos-sql",
+      "subMode": "cosmos-sql",
+      "source": "vercel/cosmosdb-query@515088aa8e1714ac1c4ad4f741bd98423cb4bf6f",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "query": "SELECT * FROM Families.children",
+        "parameters": [],
+        "partitionKey": null,
+        "useTortureSeed": true,
+        "upstreamFile": "test/index.ts"
+      }
+    },
+    {
+      "id": "imp-cosmos-sql-0006",
+      "dsl": "cosmos-sql",
+      "subMode": "cosmos-sql",
+      "source": "vercel/cosmosdb-query@515088aa8e1714ac1c4ad4f741bd98423cb4bf6f",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "query": "SELECT * FROM Families.address.state",
+        "parameters": [],
+        "partitionKey": null,
+        "useTortureSeed": true,
+        "upstreamFile": "test/index.ts"
+      }
+    },
+    {
+      "id": "imp-cosmos-sql-0007",
+      "dsl": "cosmos-sql",
+      "subMode": "cosmos-sql",
+      "source": "vercel/cosmosdb-query@515088aa8e1714ac1c4ad4f741bd98423cb4bf6f",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "query": "SELECT * FROM c IN Families.children",
+        "parameters": [],
+        "partitionKey": null,
+        "useTortureSeed": true,
+        "upstreamFile": "test/index.ts"
+      }
+    },
+    {
+      "id": "imp-cosmos-sql-0008",
+      "dsl": "cosmos-sql",
+      "subMode": "cosmos-sql",
+      "source": "vercel/cosmosdb-query@515088aa8e1714ac1c4ad4f741bd98423cb4bf6f",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "query": "SELECT c.givenName FROM c IN Families.children WHERE c.grade = 8",
+        "parameters": [],
+        "partitionKey": null,
+        "useTortureSeed": true,
+        "upstreamFile": "test/index.ts"
+      }
+    },
+    {
+      "id": "imp-cosmos-sql-0009",
+      "dsl": "cosmos-sql",
+      "subMode": "cosmos-sql",
+      "source": "vercel/cosmosdb-query@515088aa8e1714ac1c4ad4f741bd98423cb4bf6f",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "query": "SELECT * FROM Families f WHERE f.lastName = @lastName AND f.address.state = @addressState",
+        "parameters": [],
+        "partitionKey": null,
+        "useTortureSeed": true,
+        "upstreamFile": "test/index.ts"
+      }
+    },
+    {
+      "id": "imp-cosmos-sql-0010",
+      "dsl": "cosmos-sql",
+      "subMode": "cosmos-sql",
+      "source": "vercel/cosmosdb-query@515088aa8e1714ac1c4ad4f741bd98423cb4bf6f",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "query": "SELECT * FROM c ORDER BY c.sortKey",
+        "parameters": [],
+        "partitionKey": null,
+        "useTortureSeed": true,
+        "upstreamFile": "test/misc.ts"
+      }
+    },
+    {
+      "id": "imp-cosmos-sql-0011",
+      "dsl": "cosmos-sql",
+      "subMode": "cosmos-sql",
+      "source": "vercel/cosmosdb-query@515088aa8e1714ac1c4ad4f741bd98423cb4bf6f",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "query": "SELECT * FROM c ORDER BY c.sortKey1, c.sortKey2 DESC",
+        "parameters": [],
+        "partitionKey": null,
+        "useTortureSeed": true,
+        "upstreamFile": "test/misc.ts"
+      }
+    },
+    {
+      "id": "imp-cosmos-sql-0012",
+      "dsl": "cosmos-sql",
+      "subMode": "cosmos-sql",
+      "source": "vercel/cosmosdb-query@515088aa8e1714ac1c4ad4f741bd98423cb4bf6f",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "query": "SELECT c.name FROM r JOIN c IN r.children",
+        "parameters": [],
+        "partitionKey": null,
+        "useTortureSeed": true,
+        "upstreamFile": "test/paginate.ts"
+      }
+    },
+    {
+      "id": "imp-cosmos-sql-0013",
+      "dsl": "cosmos-sql",
+      "subMode": "cosmos-sql",
+      "source": "vercel/cosmosdb-query@515088aa8e1714ac1c4ad4f741bd98423cb4bf6f",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "query": "SELECT * FROM c ORDER BY c.x",
+        "parameters": [],
+        "partitionKey": null,
+        "useTortureSeed": true,
+        "upstreamFile": "test/paginate.ts"
+      }
+    },
+    {
+      "id": "imp-cosmos-sql-0014",
+      "dsl": "cosmos-sql",
+      "subMode": "cosmos-sql",
+      "source": "vercel/cosmosdb-query@515088aa8e1714ac1c4ad4f741bd98423cb4bf6f",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "query": "SELECT * FROM c ORDER BY c.x DESC",
+        "parameters": [],
+        "partitionKey": null,
+        "useTortureSeed": true,
+        "upstreamFile": "test/paginate.ts"
+      }
+    },
+    {
+      "id": "imp-cosmos-sql-0015",
+      "dsl": "cosmos-sql",
+      "subMode": "cosmos-sql",
+      "source": "vercel/cosmosdb-query@515088aa8e1714ac1c4ad4f741bd98423cb4bf6f",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "query": "SELECT * FROM c WHERE c.key = 1",
+        "parameters": [],
+        "partitionKey": null,
+        "useTortureSeed": true,
+        "upstreamFile": "test/partition-keys.ts"
+      }
+    },
+    {
+      "id": "imp-cosmos-sql-0016",
+      "dsl": "cosmos-sql",
+      "subMode": "cosmos-sql",
+      "source": "vercel/cosmosdb-query@515088aa8e1714ac1c4ad4f741bd98423cb4bf6f",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "query": "SELECT * FROM c WHERE c.key = 1 AND c.foo = 2",
+        "parameters": [],
+        "partitionKey": null,
+        "useTortureSeed": true,
+        "upstreamFile": "test/partition-keys.ts"
+      }
+    },
+    {
+      "id": "imp-cosmos-sql-0017",
+      "dsl": "cosmos-sql",
+      "subMode": "cosmos-sql",
+      "source": "vercel/cosmosdb-query@515088aa8e1714ac1c4ad4f741bd98423cb4bf6f",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "query": "SELECT * FROM c WHERE c.key = 1 OR c.foo = 2",
+        "parameters": [],
+        "partitionKey": null,
+        "useTortureSeed": true,
+        "upstreamFile": "test/partition-keys.ts"
+      }
+    },
+    {
+      "id": "imp-cosmos-sql-0018",
+      "dsl": "cosmos-sql",
+      "subMode": "cosmos-sql",
+      "source": "vercel/cosmosdb-query@515088aa8e1714ac1c4ad4f741bd98423cb4bf6f",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "query": "SELECT * FROM c WHERE c.key = 1 OR (c.key = 2 AND c.foo = 3)",
+        "parameters": [],
+        "partitionKey": null,
+        "useTortureSeed": true,
+        "upstreamFile": "test/partition-keys.ts"
+      }
+    },
+    {
+      "id": "imp-cosmos-sql-0019",
+      "dsl": "cosmos-sql",
+      "subMode": "cosmos-sql",
+      "source": "vercel/cosmosdb-query@515088aa8e1714ac1c4ad4f741bd98423cb4bf6f",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "query": "SELECT * FROM c WHERE (c.key = 1 AND c.foo = 2) OR c.bar = 3",
+        "parameters": [],
+        "partitionKey": null,
+        "useTortureSeed": true,
+        "upstreamFile": "test/partition-keys.ts"
+      }
+    },
+    {
+      "id": "imp-cosmos-sql-0020",
+      "dsl": "cosmos-sql",
+      "subMode": "cosmos-sql",
+      "source": "vercel/cosmosdb-query@515088aa8e1714ac1c4ad4f741bd98423cb4bf6f",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "query": "SELECT * FROM c WHERE c.foo.bar = 1",
+        "parameters": [],
+        "partitionKey": null,
+        "useTortureSeed": true,
+        "upstreamFile": "test/partition-keys.ts"
+      }
+    },
+    {
+      "id": "imp-cosmos-sql-0021",
+      "dsl": "cosmos-sql",
+      "subMode": "cosmos-sql",
+      "source": "vercel/cosmosdb-query@515088aa8e1714ac1c4ad4f741bd98423cb4bf6f",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "query": "SELECT * FROM c WHERE c.foo = 1 AND c.bar = 2",
+        "parameters": [],
+        "partitionKey": null,
+        "useTortureSeed": true,
+        "upstreamFile": "test/partition-keys.ts"
+      }
+    },
+    {
+      "id": "imp-cosmos-sql-0022",
+      "dsl": "cosmos-sql",
+      "subMode": "cosmos-sql",
+      "source": "vercel/cosmosdb-query@515088aa8e1714ac1c4ad4f741bd98423cb4bf6f",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "query": "SELECT * FROM c WHERE c.foo = 1 OR c.bar = 2",
+        "parameters": [],
+        "partitionKey": null,
+        "useTortureSeed": true,
+        "upstreamFile": "test/partition-keys.ts"
+      }
+    },
+    {
+      "id": "imp-cosmos-sql-0023",
+      "dsl": "cosmos-sql",
+      "subMode": "cosmos-sql",
+      "source": "vercel/cosmosdb-query@515088aa8e1714ac1c4ad4f741bd98423cb4bf6f",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "query": "SELECT * FROM c WHERE c.ts < @a AND c.ts > @b",
+        "parameters": [],
+        "partitionKey": null,
+        "useTortureSeed": true,
+        "upstreamFile": "test/range.ts"
+      }
+    },
+    {
+      "id": "imp-odata-0000",
+      "dsl": "table-odata",
+      "subMode": "odata",
+      "source": "Azure/azure-sdk-for-net@e9596a30f5c9c262db634085553c2426d25cce6d",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "filter": "str eq 'some''String'",
+        "useTortureSeed": true,
+        "upstreamFile": "sdk/tables/Azure.Data.Tables/tests/QueryFilterTests.cs"
+      }
+    },
+    {
+      "id": "imp-odata-0001",
+      "dsl": "table-odata",
+      "subMode": "odata",
+      "source": "Azure/azure-sdk-for-net@e9596a30f5c9c262db634085553c2426d25cce6d",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "filter": "str ge 'alpha'",
+        "useTortureSeed": true,
+        "upstreamFile": "sdk/tables/Azure.Data.Tables/tests/QueryFilterTests.cs"
+      }
+    },
+    {
+      "id": "imp-odata-0002",
+      "dsl": "table-odata",
+      "subMode": "odata",
+      "source": "Azure/azure-sdk-for-net@e9596a30f5c9c262db634085553c2426d25cce6d",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "filter": "guid eq guid'66cf3753-1cc9-44c4-b857-4546f7440001'",
+        "useTortureSeed": true,
+        "upstreamFile": "sdk/tables/Azure.Data.Tables/tests/QueryFilterTests.cs"
+      }
+    },
+    {
+      "id": "imp-odata-0003",
+      "dsl": "table-odata",
+      "subMode": "odata",
+      "source": "Azure/azure-sdk-for-net@e9596a30f5c9c262db634085553c2426d25cce6d",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "filter": "count64 ge 100L",
+        "useTortureSeed": true,
+        "upstreamFile": "sdk/tables/Azure.Data.Tables/tests/QueryFilterTests.cs"
+      }
+    },
+    {
+      "id": "imp-odata-0004",
+      "dsl": "table-odata",
+      "subMode": "odata",
+      "source": "Azure/azure-sdk-for-net@e9596a30f5c9c262db634085553c2426d25cce6d",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "filter": "num ge 10.1",
+        "useTortureSeed": true,
+        "upstreamFile": "sdk/tables/Azure.Data.Tables/tests/QueryFilterTests.cs"
+      }
+    },
+    {
+      "id": "imp-odata-0005",
+      "dsl": "table-odata",
+      "subMode": "odata",
+      "source": "Azure/azure-sdk-for-net@e9596a30f5c9c262db634085553c2426d25cce6d",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "filter": "count ge 10",
+        "useTortureSeed": true,
+        "upstreamFile": "sdk/tables/Azure.Data.Tables/tests/QueryFilterTests.cs"
+      }
+    },
+    {
+      "id": "imp-odata-0006",
+      "dsl": "table-odata",
+      "subMode": "odata",
+      "source": "Azure/azure-sdk-for-net@e9596a30f5c9c262db634085553c2426d25cce6d",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "filter": "createdAt ge datetime'2026-11-10T00:00:00Z'",
+        "useTortureSeed": true,
+        "upstreamFile": "sdk/tables/Azure.Data.Tables/tests/QueryFilterTests.cs"
+      }
+    },
+    {
+      "id": "imp-odata-0007",
+      "dsl": "table-odata",
+      "subMode": "odata",
+      "source": "Azure/azure-sdk-for-net@e9596a30f5c9c262db634085553c2426d25cce6d",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "filter": "createdAt lt datetime'2026-11-20T00:00:00Z'",
+        "useTortureSeed": true,
+        "upstreamFile": "sdk/tables/Azure.Data.Tables/tests/QueryFilterTests.cs"
+      }
+    },
+    {
+      "id": "imp-odata-0008",
+      "dsl": "table-odata",
+      "subMode": "odata",
+      "source": "Azure/azure-sdk-for-net@e9596a30f5c9c262db634085553c2426d25cce6d",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "filter": "bool eq true",
+        "useTortureSeed": true,
+        "upstreamFile": "sdk/tables/Azure.Data.Tables/tests/QueryFilterTests.cs"
+      }
+    },
+    {
+      "id": "imp-odata-0009",
+      "dsl": "table-odata",
+      "subMode": "odata",
+      "source": "Azure/azure-sdk-for-net@e9596a30f5c9c262db634085553c2426d25cce6d",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "filter": "bool eq false",
+        "useTortureSeed": true,
+        "upstreamFile": "sdk/tables/Azure.Data.Tables/tests/QueryFilterTests.cs"
+      }
+    },
+    {
+      "id": "imp-odata-0010",
+      "dsl": "table-odata",
+      "subMode": "odata",
+      "source": "Azure/azure-sdk-for-net@e9596a30f5c9c262db634085553c2426d25cce6d",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "filter": "bin eq X'000102FF'",
+        "useTortureSeed": true,
+        "upstreamFile": "sdk/tables/Azure.Data.Tables/tests/QueryFilterTests.cs"
+      }
+    },
+    {
+      "id": "imp-cosmos-patch-0000",
+      "dsl": "cosmos-patch",
+      "subMode": "cosmos-patch",
+      "source": "Azure/azure-cosmos-dotnet-v3@a31010044dedd847b82bd24618b2f144b0172daf",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "targetId": "rec-04",
+        "partitionKey": "P4",
+        "operations": [
+          {
+            "op": "add",
+            "path": "/added",
+            "value": "string"
+          }
+        ],
+        "upstreamFile": "Microsoft.Azure.Cosmos/tests/Microsoft.Azure.Cosmos.Tests/Patch/PatchOperationTests.cs"
+      }
+    },
+    {
+      "id": "imp-cosmos-patch-0001",
+      "dsl": "cosmos-patch",
+      "subMode": "cosmos-patch",
+      "source": "Azure/azure-cosmos-dotnet-v3@a31010044dedd847b82bd24618b2f144b0172daf",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "targetId": "rec-04",
+        "partitionKey": "P4",
+        "operations": [
+          {
+            "op": "set",
+            "path": "/str",
+            "value": "updated"
+          }
+        ],
+        "upstreamFile": "Microsoft.Azure.Cosmos/tests/Microsoft.Azure.Cosmos.Tests/Patch/PatchOperationTests.cs"
+      }
+    },
+    {
+      "id": "imp-cosmos-patch-0002",
+      "dsl": "cosmos-patch",
+      "subMode": "cosmos-patch",
+      "source": "Azure/azure-cosmos-dotnet-v3@a31010044dedd847b82bd24618b2f144b0172daf",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "targetId": "rec-04",
+        "partitionKey": "P4",
+        "operations": [
+          {
+            "op": "replace",
+            "path": "/count",
+            "value": 999
+          }
+        ],
+        "upstreamFile": "Microsoft.Azure.Cosmos/tests/Microsoft.Azure.Cosmos.Tests/Patch/PatchOperationTests.cs"
+      }
+    },
+    {
+      "id": "imp-cosmos-patch-0003",
+      "dsl": "cosmos-patch",
+      "subMode": "cosmos-patch",
+      "source": "Azure/azure-cosmos-dotnet-v3@a31010044dedd847b82bd24618b2f144b0172daf",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "targetId": "rec-04",
+        "partitionKey": "P4",
+        "operations": [
+          {
+            "op": "remove",
+            "path": "/value"
+          }
+        ],
+        "upstreamFile": "Microsoft.Azure.Cosmos/tests/Microsoft.Azure.Cosmos.Tests/Patch/PatchOperationTests.cs"
+      }
+    },
+    {
+      "id": "imp-cosmos-patch-0004",
+      "dsl": "cosmos-patch",
+      "subMode": "cosmos-patch",
+      "source": "Azure/azure-cosmos-dotnet-v3@a31010044dedd847b82bd24618b2f144b0172daf",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "targetId": "rec-04",
+        "partitionKey": "P4",
+        "operations": [
+          {
+            "op": "incr",
+            "path": "/count",
+            "value": 5
+          }
+        ],
+        "upstreamFile": "Microsoft.Azure.Cosmos/tests/Microsoft.Azure.Cosmos.Tests/Patch/PatchOperationTests.cs"
+      }
+    },
+    {
+      "id": "imp-cosmos-patch-0005",
+      "dsl": "cosmos-patch",
+      "subMode": "cosmos-patch",
+      "source": "Azure/azure-cosmos-dotnet-v3@a31010044dedd847b82bd24618b2f144b0172daf",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "targetId": "rec-04",
+        "partitionKey": "P4",
+        "operations": [
+          {
+            "op": "move",
+            "from": "/value",
+            "path": "/movedValue"
+          }
+        ],
+        "upstreamFile": "Microsoft.Azure.Cosmos/tests/Microsoft.Azure.Cosmos.Tests/Patch/PatchOperationTests.cs"
+      }
+    },
+    {
+      "id": "imp-cosmos-patch-0006",
+      "dsl": "cosmos-patch",
+      "subMode": "cosmos-patch",
+      "source": "Azure/azure-cosmos-dotnet-v3@a31010044dedd847b82bd24618b2f144b0172daf",
+      "license": "MIT",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "targetId": "rec-04",
+        "partitionKey": "P4",
+        "operations": [
+          {
+            "op": "set",
+            "path": "/status",
+            "value": "patched"
+          }
+        ],
+        "filterPredicate": "from c where c.bool = true",
+        "upstreamFile": "Microsoft.Azure.Cosmos/tests/Microsoft.Azure.Cosmos.Tests/Patch/PatchOperationTests.cs"
+      }
+    }
+  ]
+}
