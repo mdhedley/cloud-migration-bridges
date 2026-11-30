@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -33,29 +34,33 @@ const (
 
 // Config configures the DynamoDB HTTP handler.
 type Config struct {
-	BridgeName         string
-	TerraformModule    string
-	SchemaMode         codec.SchemaMode
-	BackendProfile     string
-	StrictItemLimit    bool
-	AdvertisedEndpoint string
-	Metrics            *telemetry.Metrics
-	Semantics          *semantics.Evaluator
+	BridgeName            string
+	TerraformModule       string
+	SchemaMode            codec.SchemaMode
+	BackendProfile        string
+	StrictItemLimit       bool
+	MaxResidualScanDocs   int
+	UnlimitedResidualScan bool
+	AdvertisedEndpoint    string
+	Metrics               *telemetry.Metrics
+	Semantics             *semantics.Evaluator
 }
 
 // Handler translates DynamoDB JSON 1.0, Smithy rpc-v2-cbor, and DynamoDBStreams
 // requests onto nosqlstore.Store.
 type Handler struct {
-	store           nosqlstore.Store
-	catalog         *Catalog
-	bridgeName      string
-	terraformModule string
-	schemaMode      codec.SchemaMode
-	backendProfile  string
-	strictItemLimit bool
-	advertisedHost  string
-	metrics         *telemetry.Metrics
-	semantics       *semantics.Evaluator
+	store                 nosqlstore.Store
+	catalog               *Catalog
+	bridgeName            string
+	terraformModule       string
+	schemaMode            codec.SchemaMode
+	backendProfile        string
+	strictItemLimit       bool
+	maxResidualScanDocs   int
+	unlimitedResidualScan bool
+	advertisedHost        string
+	metrics               *telemetry.Metrics
+	semantics             *semantics.Evaluator
 }
 
 // NewHandler constructs a DynamoDB Handler.
@@ -76,17 +81,22 @@ func NewHandler(store nosqlstore.Store, catalog *Catalog, cfg Config) *Handler {
 	if backendProfile == "" {
 		backendProfile = strings.TrimSpace(os.Getenv("BACKEND_PROFILE"))
 	}
+	if (cfg.MaxResidualScanDocs == 0 && !cfg.UnlimitedResidualScan) || cfg.MaxResidualScanDocs < 0 {
+		cfg.MaxResidualScanDocs, cfg.UnlimitedResidualScan = nosqlstore.MaxResidualScanDocsFromEnv()
+	}
 	return &Handler{
-		store:           store,
-		catalog:         catalog,
-		bridgeName:      cfg.BridgeName,
-		terraformModule: cfg.TerraformModule,
-		schemaMode:      cfg.SchemaMode,
-		backendProfile:  backendProfile,
-		strictItemLimit: cfg.StrictItemLimit,
-		advertisedHost:  strings.TrimSpace(cfg.AdvertisedEndpoint),
-		metrics:         cfg.Metrics,
-		semantics:       cfg.Semantics,
+		store:                 store,
+		catalog:               catalog,
+		bridgeName:            cfg.BridgeName,
+		terraformModule:       cfg.TerraformModule,
+		schemaMode:            cfg.SchemaMode,
+		backendProfile:        backendProfile,
+		strictItemLimit:       cfg.StrictItemLimit,
+		maxResidualScanDocs:   cfg.MaxResidualScanDocs,
+		unlimitedResidualScan: cfg.UnlimitedResidualScan,
+		advertisedHost:        strings.TrimSpace(cfg.AdvertisedEndpoint),
+		metrics:               cfg.Metrics,
+		semantics:             cfg.Semantics,
 	}
 }
 
@@ -435,6 +445,9 @@ func (h *Handler) handlePutItem(ctx context.Context, w http.ResponseWriter, r *h
 	if err != nil {
 		return err
 	}
+	if err := ValidateExpressionAliases(req.ExpressionAttributeNames, req.ExpressionAttributeValues, req.ConditionExpression); err != nil {
+		return err
+	}
 	fields, err := ItemToDocumentFields(item, h.schemaMode)
 	if err != nil {
 		return err
@@ -468,15 +481,24 @@ func (h *Handler) handlePutItem(ctx context.Context, w http.ResponseWriter, r *h
 				return de
 			}
 		}
-		return tx.Set(tctx, &nosqlstore.Document{
+		if err := tx.Set(tctx, &nosqlstore.Document{
 			Collection: ts.Name,
 			ID:         docID,
 			Fields:     fields,
 			ExpireAt:   expireAt,
-		}, nosqlstore.Precondition{})
+		}, nosqlstore.Precondition{}); err != nil {
+			return err
+		}
+		if !h.isNonTransactionalBackend() {
+			return syncIndexesInTx(tctx, tx, ts, docID, oldItem, item, h.schemaMode, expireAt)
+		}
+		return nil
 	})
 	if err != nil {
 		return err
+	}
+	if h.isNonTransactionalBackend() {
+		h.syncIndexesBestEffort(ctx, ts, docID, oldItem, item, expireAt)
 	}
 
 	resp := map[string]any{}
@@ -519,6 +541,9 @@ func (h *Handler) handleUpdateItem(ctx context.Context, w http.ResponseWriter, r
 	}
 	updPlan, err := ParseUpdateExpression(req.UpdateExpression, req.ExpressionAttributeNames, req.ExpressionAttributeValues)
 	if err != nil {
+		return err
+	}
+	if err := ValidateExpressionAliases(req.ExpressionAttributeNames, req.ExpressionAttributeValues, req.ConditionExpression, req.UpdateExpression); err != nil {
 		return err
 	}
 
@@ -567,15 +592,25 @@ func (h *Handler) handleUpdateItem(ctx context.Context, w http.ResponseWriter, r
 		if err != nil {
 			return err
 		}
-		return tx.Set(tctx, &nosqlstore.Document{
+		expireAt := extractTTL(ts, newItem)
+		if err := tx.Set(tctx, &nosqlstore.Document{
 			Collection: ts.Name,
 			ID:         docID,
 			Fields:     fields,
-			ExpireAt:   extractTTL(ts, newItem),
-		}, nosqlstore.Precondition{})
+			ExpireAt:   expireAt,
+		}, nosqlstore.Precondition{}); err != nil {
+			return err
+		}
+		if !h.isNonTransactionalBackend() {
+			return syncIndexesInTx(tctx, tx, ts, docID, oldItem, newItem, h.schemaMode, expireAt)
+		}
+		return nil
 	})
 	if err != nil {
 		return err
+	}
+	if h.isNonTransactionalBackend() {
+		h.syncIndexesBestEffort(ctx, ts, docID, oldItem, newItem, extractTTL(ts, newItem))
 	}
 
 	resp := map[string]any{}
@@ -642,6 +677,9 @@ func (h *Handler) handleDeleteItem(ctx context.Context, w http.ResponseWriter, r
 	if err != nil {
 		return err
 	}
+	if err := ValidateExpressionAliases(req.ExpressionAttributeNames, req.ExpressionAttributeValues, req.ConditionExpression); err != nil {
+		return err
+	}
 
 	var oldItem Item
 	err = h.timedRunTx(ctx, "DeleteItem", func(tctx context.Context, tx nosqlstore.Tx) error {
@@ -673,10 +711,19 @@ func (h *Handler) handleDeleteItem(ctx context.Context, w http.ResponseWriter, r
 		if existingDoc == nil {
 			return nil
 		}
-		return tx.Delete(tctx, ts.Name, docID, nosqlstore.Precondition{})
+		if err := tx.Delete(tctx, ts.Name, docID, nosqlstore.Precondition{}); err != nil {
+			return err
+		}
+		if !h.isNonTransactionalBackend() {
+			return syncIndexesInTx(tctx, tx, ts, docID, oldItem, nil, h.schemaMode, nil)
+		}
+		return nil
 	})
 	if err != nil {
 		return err
+	}
+	if h.isNonTransactionalBackend() && oldItem != nil {
+		h.syncIndexesBestEffort(ctx, ts, docID, oldItem, nil, nil)
 	}
 
 	resp := map[string]any{}
@@ -690,6 +737,208 @@ func (h *Handler) handleDeleteItem(ctx context.Context, w http.ResponseWriter, r
 }
 
 // --- Query & Scan (with Pre-Filter Limit & LastEvaluatedKey) ---
+
+func (h *Handler) effectiveMaxScanDocs() int {
+	if h.unlimitedResidualScan {
+		return 0
+	}
+	if h.maxResidualScanDocs > 0 {
+		return h.maxResidualScanDocs
+	}
+	return 0
+}
+
+func (h *Handler) checkResidualScanLimit(ctx context.Context, op string, limit int) error {
+	msg := fmt.Sprintf("%s residual scan exceeded BRIDGE_MAX_RESIDUAL_SCAN_DOCS=%d", op, limit)
+	return h.semantics.Check(ctx, semantics.GuardNoSQLResidualScanLimitExceeded, op, msg, validationErr(msg).(*errmap.DomainError))
+}
+
+func (h *Handler) timedQuery(ctx context.Context, op string, sq nosqlstore.StructuredQuery) ([]*nosqlstore.Document, bool, error) {
+	start := time.Now()
+	defer h.observeBackend(op, start)
+	obsCtx := nosqlstore.WithQueryObserver(ctx, func(st nosqlstore.QueryStats) {
+		if h.metrics != nil {
+			mode := st.Mode
+			if mode == "" {
+				mode = "pushdown"
+			}
+			h.metrics.RecordNoSQLScanDocs(h.bridgeName, h.store.BackendName(), mode, st.ScannedDocs)
+			if st.FallbackReason != "" {
+				h.metrics.RecordNoSQLPushdownFallback(h.bridgeName, st.FallbackReason)
+			}
+		}
+	})
+	docs, hasMore, err := nosqlstore.QueryFallback(obsCtx, h.store, sq)
+	if err != nil {
+		if errors.Is(err, nosqlstore.ErrScanLimitExceeded) {
+			return nil, false, h.checkResidualScanLimit(ctx, op, sq.MaxScanDocs)
+		}
+		return nil, false, err
+	}
+	return docs, hasMore, nil
+}
+
+func buildKeyRangeForKeyCondition(
+	ts TableSchema,
+	indexName string,
+	idx IndexSchema,
+	hasIndex bool,
+	kc *ParsedKeyCondition,
+	scanForward bool,
+	exclusiveStartKey Item,
+	limit int,
+) (kr nosqlstore.KeyRange, isExact bool, skFallback bool, err error) {
+	coll := ts.Name
+	pkAttr := ts.PK
+	skAttr := ts.SK
+	if hasIndex {
+		coll = IndexCollectionName(ts.Name, indexName)
+		pkAttr = idx.PK
+		skAttr = idx.SK
+	}
+
+	var pkPrefix string
+	if hasIndex {
+		pkPrefix, err = PrefixForIndexPK(idx, kc.PKValue)
+	} else {
+		pkPrefix, err = PrefixForPK(ts, kc.PKValue)
+	}
+	if err != nil {
+		return nosqlstore.KeyRange{}, false, false, err
+	}
+
+	kr = nosqlstore.KeyRange{
+		Collection: coll,
+		PrefixID:   pkPrefix,
+		Descending: !scanForward,
+		Limit:      limit,
+	}
+	isExact = true
+
+	if kc.HasSK && skAttr != nil {
+		enc1, eerr := encodeKeyPart(skAttr.Type, kc.SKVal1, true)
+		if eerr != nil {
+			return nosqlstore.KeyRange{}, false, false, eerr
+		}
+		var enc2 string
+		if kc.SKOp == "BETWEEN" {
+			enc2, eerr = encodeKeyPart(skAttr.Type, kc.SKVal2, true)
+			if eerr != nil {
+				return nosqlstore.KeyRange{}, false, false, eerr
+			}
+		}
+
+		// EncodeOrderedStringKey hex-encodes unsafe strings with "~x~" which sorts after plain ASCII.
+		if skAttr.Type == "S" && kc.SKOp != "=" &&
+			(strings.HasPrefix(enc1, "~x~") || (kc.SKOp == "BETWEEN" && strings.HasPrefix(enc2, "~x~"))) {
+			kr.Limit = 0
+			kr.Descending = false
+			return kr, false, true, nil
+		}
+
+		if !hasIndex {
+			switch kc.SKOp {
+			case "=":
+				kr.StartAt = pkPrefix + enc1
+				kr.EndAt = pkPrefix + enc1
+			case "<":
+				kr.EndBefore = pkPrefix + enc1
+			case "<=":
+				kr.EndAt = pkPrefix + enc1
+			case ">":
+				kr.AfterID = pkPrefix + enc1
+				if skAttr.Type == "S" {
+					kr.EndBefore = pkPrefix + "~"
+				}
+			case ">=":
+				kr.StartAt = pkPrefix + enc1
+				if skAttr.Type == "S" {
+					kr.EndBefore = pkPrefix + "~"
+					isExact = false
+				}
+			case "BETWEEN":
+				kr.StartAt = pkPrefix + enc1
+				kr.EndAt = pkPrefix + enc2
+			case "begins_with":
+				kr.PrefixID = pkPrefix + enc1
+			}
+		} else {
+			switch kc.SKOp {
+			case "=":
+				kr.PrefixID = pkPrefix + enc1 + indexDocDelim
+			case "<":
+				kr.EndBefore = pkPrefix + enc1
+				if skAttr.Type == "S" {
+					isExact = false
+				}
+			case "<=":
+				kr.EndAt = pkPrefix + enc1 + indexDocDelim + "\uf8ff"
+				if skAttr.Type == "S" {
+					isExact = false
+				}
+			case ">":
+				kr.AfterID = pkPrefix + enc1 + indexDocDelim + "\uf8ff"
+				if skAttr.Type == "S" {
+					kr.EndBefore = pkPrefix + "~"
+					isExact = false
+				}
+			case ">=":
+				kr.StartAt = pkPrefix + enc1
+				if skAttr.Type == "S" {
+					kr.EndBefore = pkPrefix + "~"
+					isExact = false
+				}
+			case "BETWEEN":
+				kr.StartAt = pkPrefix + enc1
+				kr.EndAt = pkPrefix + enc2 + indexDocDelim + "\uf8ff"
+				if skAttr.Type == "S" {
+					isExact = false
+				}
+			case "begins_with":
+				kr.PrefixID = pkPrefix + enc1
+				isExact = false
+			}
+		}
+	} else if skAttr != nil && skAttr.Type == "S" {
+		kr.EndBefore = pkPrefix + "~"
+	}
+	_ = pkAttr
+
+	if len(exclusiveStartKey) > 0 {
+		baseDocID, derr := DocIDForKey(ts, exclusiveStartKey)
+		if derr != nil {
+			return nosqlstore.KeyRange{}, false, false, derr
+		}
+		var cursorID string
+		if !hasIndex {
+			cursorID = baseDocID
+		} else {
+			idxDocID, ok, ierr := IndexDocID(ts, idx, exclusiveStartKey, baseDocID)
+			if ierr != nil {
+				return nosqlstore.KeyRange{}, false, false, ierr
+			}
+			if !ok {
+				return nosqlstore.KeyRange{}, false, false, validationErr("Invalid ExclusiveStartKey for index " + indexName)
+			}
+			cursorID = idxDocID
+		}
+		isXCursor := false
+		if skAttr != nil && skAttr.Type == "S" && (!kc.HasSK || kc.SKOp != "=") {
+			if eskSK, ok := exclusiveStartKey[skAttr.Name]; ok && eskSK.S != nil {
+				if encCursorSK, eerr := encodeKeyPart("S", eskSK, true); eerr == nil && strings.HasPrefix(encCursorSK, "~x~") {
+					isXCursor = true
+				}
+			}
+		}
+		if isXCursor {
+			// Cursor lives in the ~x~ subspace; keep kr.StartAfter clear so plain-ASCII bounds are preserved.
+			isExact = false
+		} else {
+			kr.StartAfter = cursorID
+		}
+	}
+	return kr, isExact, false, nil
+}
 
 func (h *Handler) handleQuery(ctx context.Context, w http.ResponseWriter, r *http.Request, cls protocol.Classification) error {
 	var req struct {
@@ -710,6 +959,9 @@ func (h *Handler) handleQuery(ctx context.Context, w http.ResponseWriter, r *htt
 	if err := decodeRequest(r, cls, &req); err != nil {
 		return err
 	}
+	if req.Limit < 0 {
+		return validationErr("Limit must be greater than or equal to 1")
+	}
 	h.reportConsumedCapacityIfUnmapped(ctx, req.ReturnConsumedCapacity)
 	ts, err := h.requireTable(req.TableName)
 	if err != nil {
@@ -719,15 +971,21 @@ func (h *Handler) handleQuery(ctx context.Context, w http.ResponseWriter, r *htt
 	pkAttr := ts.PK
 	skAttr := ts.SK
 	var isGSI bool
+	var targetIdx IndexSchema
+	var hasIndex bool
 	if req.IndexName != "" {
 		if gsi, ok := ts.GSIs[req.IndexName]; ok {
 			if err := h.checkConsistentRead(ctx, "Query", true, req.ConsistentRead); err != nil {
 				return err
 			}
 			isGSI = true
+			hasIndex = true
+			targetIdx = gsi
 			pkAttr = gsi.PK
 			skAttr = gsi.SK
 		} else if lsi, ok := ts.LSIs[req.IndexName]; ok {
+			hasIndex = true
+			targetIdx = lsi
 			pkAttr = lsi.PK
 			skAttr = lsi.SK
 		} else {
@@ -752,8 +1010,19 @@ func (h *Handler) handleQuery(ctx context.Context, w http.ResponseWriter, r *htt
 	if err != nil {
 		return err
 	}
+	if filterNode != nil {
+		for _, attr := range CondNodeTopLevelAttrs(filterNode) {
+			if attr == ts.PK.Name || (ts.SK != nil && attr == ts.SK.Name) ||
+				(hasIndex && (attr == targetIdx.PK.Name || (targetIdx.SK != nil && attr == targetIdx.SK.Name))) {
+				return validationErr("Filter Expression can only contain non-primary key attributes: Primary key attribute: " + attr)
+			}
+		}
+	}
 	projPaths, err := ParseProjectionPaths(req.ProjectionExpression, req.ExpressionAttributeNames)
 	if err != nil {
+		return err
+	}
+	if err := ValidateExpressionAliases(req.ExpressionAttributeNames, req.ExpressionAttributeValues, req.KeyConditionExpression, req.FilterExpression, req.ProjectionExpression); err != nil {
 		return err
 	}
 
@@ -767,99 +1036,318 @@ func (h *Handler) handleQuery(ctx context.Context, w http.ResponseWriter, r *htt
 		sortID string
 	}
 	var matched []scoredItem
+	var scanHasMore bool
 
-	if !isGSI && req.IndexName == "" {
-		// Base table scan via prefix (exact ELEN / ordered string sort order).
-		prefix, err := PrefixForPK(ts, kc.PKValue)
-		if err != nil {
-			return err
+	// Exact base-table PK + SK point lookup (1 read) when ExclusiveStartKey is absent.
+	if !hasIndex && len(req.ExclusiveStartKey) == 0 && (ts.SK == nil || (kc.HasSK && kc.SKOp == "=")) {
+		keyItem := Item{kc.PKName: kc.PKValue}
+		if ts.SK != nil {
+			keyItem[kc.SKName] = kc.SKVal1
 		}
-		docs, _, err := h.timedScanRange(ctx, "Query", nosqlstore.KeyRange{
-			Collection: ts.Name,
-			PrefixID:   prefix,
-			Descending: !scanForward,
-		})
-		if err != nil {
-			return err
+		docID, derr := DocIDForKey(ts, keyItem)
+		if derr != nil {
+			return derr
 		}
-		for _, d := range docs {
-			it, err := DocumentFieldsToItem(d.Fields, h.schemaMode)
-			if err != nil {
-				return err
+		doc, gerr := h.timedGet(ctx, "Query", ts.Name, docID)
+		if gerr != nil {
+			if !errors.Is(gerr, nosqlstore.ErrNotFound) {
+				return gerr
 			}
-			if !matchesKeyCond(it, kc) {
-				continue
+			if h.metrics != nil {
+				h.metrics.RecordNoSQLScanDocs(h.bridgeName, h.store.BackendName(), "pushdown", 0)
 			}
-			matched = append(matched, scoredItem{item: it, sortID: d.ID})
+		} else {
+			it, ferr := DocumentFieldsToItem(doc.Fields, h.schemaMode)
+			if ferr != nil {
+				return ferr
+			}
+			if matchesKeyCond(it, kc) {
+				matched = append(matched, scoredItem{item: it, sortID: doc.ID})
+			}
+			if h.metrics != nil {
+				h.metrics.RecordNoSQLScanDocs(h.bridgeName, h.store.BackendName(), "pushdown", 1)
+			}
 		}
 	} else {
-		// LSI or GSI scan over collection, sorted by index key order.
-		docs, _, err := h.timedScanRange(ctx, "Query", nosqlstore.KeyRange{
-			Collection: ts.Name,
-		})
-		if err != nil {
-			return err
+		kr, isExact, skFallback, kerr := buildKeyRangeForKeyCondition(ts, req.IndexName, targetIdx, hasIndex, kc, scanForward, req.ExclusiveStartKey, req.Limit)
+		if kerr != nil {
+			return kerr
 		}
-		for _, d := range docs {
-			it, err := DocumentFieldsToItem(d.Fields, h.schemaMode)
-			if err != nil {
-				return err
+		if skFallback {
+			maxScan := h.effectiveMaxScanDocs()
+			docs, _, qerr := h.timedQuery(ctx, "Query", nosqlstore.StructuredQuery{
+				Collection:  kr.Collection,
+				KeyRange:    nosqlstore.KeyRange{Collection: kr.Collection, PrefixID: kr.PrefixID},
+				MaxScanDocs: maxScan,
+			})
+			if qerr != nil {
+				return qerr
 			}
-			if !matchesKeyCond(it, kc) {
-				continue
+			if h.metrics != nil {
+				h.metrics.RecordNoSQLPushdownFallback(h.bridgeName, "unsupported_expr")
 			}
-			sKey := d.ID
-			if skAttr != nil {
-				if skVal, ok := it[skAttr.Name]; ok {
-					enc, _ := encodeKeyPart(skAttr.Type, skVal, true)
-					sKey = enc + "\x00" + d.ID
+			if maxScan > 0 && len(docs) > maxScan {
+				return h.checkResidualScanLimit(ctx, "Query", maxScan)
+			}
+			for _, d := range docs {
+				it, ferr := DocumentFieldsToItem(d.Fields, h.schemaMode)
+				if ferr != nil {
+					return ferr
+				}
+				if !matchesKeyCond(it, kc) {
+					continue
+				}
+				matched = append(matched, scoredItem{item: it, sortID: d.ID})
+			}
+			sort.SliceStable(matched, func(i, j int) bool {
+				var cmp int
+				if skAttr != nil {
+					aVal, okA := matched[i].item[skAttr.Name]
+					bVal, okB := matched[j].item[skAttr.Name]
+					if okA && okB {
+						if c, ok := compareScalarAV(aVal, bVal); ok {
+							cmp = c
+						}
+					}
+				}
+				if cmp == 0 {
+					if matched[i].sortID < matched[j].sortID {
+						cmp = -1
+					} else if matched[i].sortID > matched[j].sortID {
+						cmp = 1
+					}
+				}
+				if scanForward {
+					return cmp < 0
+				}
+				return cmp > 0
+			})
+			if len(req.ExclusiveStartKey) > 0 {
+				startIdx := -1
+				for i, entry := range matched {
+					if itemMatchesKey(entry.item, req.ExclusiveStartKey) {
+						startIdx = i + 1
+						break
+					}
+				}
+				if startIdx >= 0 {
+					matched = matched[startIdx:]
 				}
 			}
-			matched = append(matched, scoredItem{item: it, sortID: sKey})
-		}
-		sort.Slice(matched, func(i, j int) bool {
-			if scanForward {
-				return matched[i].sortID < matched[j].sortID
-			}
-			return matched[i].sortID > matched[j].sortID
-		})
-	}
-
-	// Apply ExclusiveStartKey cursor.
-	if len(req.ExclusiveStartKey) > 0 {
-		startIdx := 0
-		foundCursor := false
-		for i, entry := range matched {
-			if itemMatchesKey(entry.item, req.ExclusiveStartKey) {
-				startIdx = i + 1
-				foundCursor = true
-				break
-			}
-		}
-		if foundCursor {
-			matched = matched[startIdx:]
-		} else if !isGSI {
-			// Fallback lexicographical cursor comparison when item was deleted between pages.
-			startDocID, err := DocIDForKey(ts, req.ExclusiveStartKey)
-			if err != nil {
-				return err
-			}
-			filtered := matched[:0]
-			for _, entry := range matched {
-				if (scanForward && entry.sortID > startDocID) || (!scanForward && entry.sortID < startDocID) {
-					filtered = append(filtered, entry)
+		} else {
+			var cursorDocID string
+			var isXCursor bool
+			if len(req.ExclusiveStartKey) > 0 && skAttr != nil && skAttr.Type == "S" && (!kc.HasSK || kc.SKOp != "=") {
+				if eskSK, ok := req.ExclusiveStartKey[skAttr.Name]; ok && eskSK.S != nil {
+					if encCursorSK, eerr := encodeKeyPart("S", eskSK, true); eerr == nil && strings.HasPrefix(encCursorSK, "~x~") {
+						isXCursor = true
+						if baseID, berr := DocIDForKey(ts, req.ExclusiveStartKey); berr == nil {
+							if !hasIndex {
+								cursorDocID = baseID
+							} else if idxID, okIdx, ierr := IndexDocID(ts, targetIdx, req.ExclusiveStartKey, baseID); ierr == nil && okIdx {
+								cursorDocID = idxID
+							}
+						}
+					}
 				}
 			}
-			matched = filtered
+			for {
+				docs, more, serr := h.timedScanRange(ctx, "Query", kr)
+				if serr != nil {
+					return serr
+				}
+				scanHasMore = more
+				if h.metrics != nil {
+					scanned := len(docs)
+					if more {
+						scanned++
+					}
+					h.metrics.RecordNoSQLScanDocs(h.bridgeName, h.store.BackendName(), "pushdown", scanned)
+				}
+				for _, d := range docs {
+					it, ferr := DocumentFieldsToItem(d.Fields, h.schemaMode)
+					if ferr != nil {
+						return ferr
+					}
+					if !matchesKeyCond(it, kc) {
+						continue
+					}
+					if isXCursor {
+						if eskSK, ok := req.ExclusiveStartKey[skAttr.Name]; ok {
+							if itSK, ok2 := it[skAttr.Name]; ok2 {
+								if c, ok3 := compareScalarAV(itSK, eskSK); ok3 {
+									if (scanForward && (c < 0 || (c == 0 && cursorDocID != "" && d.ID <= cursorDocID))) ||
+										(!scanForward && (c > 0 || (c == 0 && cursorDocID != "" && d.ID >= cursorDocID))) {
+										continue
+									}
+								}
+							}
+						}
+					}
+					matched = append(matched, scoredItem{item: it, sortID: d.ID})
+				}
+				if isExact || req.Limit == 0 || len(matched) >= req.Limit || !more || len(docs) == 0 {
+					break
+				}
+				kr.StartAfter = docs[len(docs)-1].ID
+			}
+			var xHasMore bool
+			if skAttr != nil && skAttr.Type == "S" && (!kc.HasSK || kc.SKOp != "=") {
+				var pkPrefix string
+				var pErr error
+				if hasIndex {
+					pkPrefix, pErr = PrefixForIndexPK(targetIdx, kc.PKValue)
+				} else {
+					pkPrefix, pErr = PrefixForPK(ts, kc.PKValue)
+				}
+				if pErr != nil {
+					return pErr
+				}
+				xPrefix := pkPrefix + "~x~"
+				if !strings.HasPrefix(kr.PrefixID, xPrefix) {
+					xKR := nosqlstore.KeyRange{
+						Collection: kr.Collection,
+						PrefixID:   xPrefix,
+						Descending: kr.Descending,
+						Limit:      req.Limit,
+					}
+					if kc.SKVal1.S != nil {
+						hex1 := hex.EncodeToString([]byte(*kc.SKVal1.S))
+						switch kc.SKOp {
+						case "begins_with":
+							xKR.PrefixID = xPrefix + hex1
+						case "<":
+							xKR.EndBefore = xPrefix + hex1
+						case "<=":
+							if hasIndex {
+								xKR.EndAt = xPrefix + hex1 + indexDocDelim + "\uf8ff"
+							} else {
+								xKR.EndAt = xPrefix + hex1
+							}
+						case ">":
+							if hasIndex {
+								xKR.AfterID = xPrefix + hex1 + indexDocDelim + "\uf8ff"
+							} else {
+								xKR.AfterID = xPrefix + hex1
+							}
+						case ">=":
+							xKR.StartAt = xPrefix + hex1
+						case "BETWEEN":
+							xKR.StartAt = xPrefix + hex1
+							if kc.SKVal2.S != nil {
+								hex2 := hex.EncodeToString([]byte(*kc.SKVal2.S))
+								if hasIndex {
+									xKR.EndAt = xPrefix + hex2 + indexDocDelim + "\uf8ff"
+								} else {
+									xKR.EndAt = xPrefix + hex2
+								}
+							}
+						}
+					}
+					if isXCursor {
+						xKR.StartAfter = cursorDocID
+					} else if len(req.ExclusiveStartKey) > 0 {
+						if eskSK, hasEskSK := req.ExclusiveStartKey[skAttr.Name]; hasEskSK && eskSK.S != nil {
+							hexCursor := hex.EncodeToString([]byte(*eskSK.S))
+							if scanForward {
+								cursorBound := xPrefix + hexCursor
+								if hasIndex {
+									cursorBound += indexDocDelim + "\uf8ff"
+								}
+								if xKR.AfterID == "" || cursorBound > xKR.AfterID {
+									xKR.AfterID = cursorBound
+								}
+							} else {
+								cursorBound := xPrefix + hexCursor
+								if xKR.EndBefore == "" || cursorBound < xKR.EndBefore {
+									xKR.EndBefore = cursorBound
+								}
+							}
+						}
+					}
+					xDocs, xMore, xErr := h.timedScanRange(ctx, "Query", xKR)
+					if xErr != nil {
+						return xErr
+					}
+					xHasMore = xMore
+					if h.metrics != nil && len(xDocs) > 0 {
+						scannedX := len(xDocs)
+						if xMore {
+							scannedX++
+						}
+						h.metrics.RecordNoSQLScanDocs(h.bridgeName, h.store.BackendName(), "pushdown", scannedX)
+					}
+					if len(xDocs) > 0 {
+						seen := make(map[string]struct{}, len(matched))
+						for _, m := range matched {
+							seen[m.sortID] = struct{}{}
+						}
+						eskSK, hasEskSK := req.ExclusiveStartKey[skAttr.Name]
+						addedX := false
+						for _, d := range xDocs {
+							if _, dup := seen[d.ID]; dup {
+								continue
+							}
+							it, ferr := DocumentFieldsToItem(d.Fields, h.schemaMode)
+							if ferr != nil {
+								return ferr
+							}
+							if !matchesKeyCond(it, kc) {
+								continue
+							}
+							if hasEskSK {
+								if itSK, ok := it[skAttr.Name]; ok {
+									if c, ok := compareScalarAV(itSK, eskSK); ok {
+										if (scanForward && (c < 0 || (c == 0 && cursorDocID != "" && d.ID <= cursorDocID))) ||
+											(!scanForward && (c > 0 || (c == 0 && cursorDocID != "" && d.ID >= cursorDocID))) {
+											continue
+										}
+									}
+								}
+							}
+							matched = append(matched, scoredItem{item: it, sortID: d.ID})
+							addedX = true
+						}
+						if addedX {
+							sort.SliceStable(matched, func(i, j int) bool {
+								var cmp int
+								aVal, okA := matched[i].item[skAttr.Name]
+								bVal, okB := matched[j].item[skAttr.Name]
+								if okA && okB {
+									if c, ok := compareScalarAV(aVal, bVal); ok {
+										cmp = c
+									}
+								}
+								if cmp == 0 {
+									if matched[i].sortID < matched[j].sortID {
+										cmp = -1
+									} else if matched[i].sortID > matched[j].sortID {
+										cmp = 1
+									}
+								}
+								if scanForward {
+									return cmp < 0
+								}
+								return cmp > 0
+							})
+						}
+					}
+				}
+			}
+			scanHasMore = scanHasMore || xHasMore
 		}
 	}
 
 	// Pre-filter Limit window (E2E-T2-F13-03).
 	hasMore := false
 	window := matched
-	if req.Limit > 0 && len(matched) > req.Limit {
-		hasMore = true
-		window = matched[:req.Limit]
+	if req.Limit > 0 {
+		if len(matched) > req.Limit {
+			hasMore = true
+			window = matched[:req.Limit]
+		} else if len(matched) == req.Limit && scanHasMore {
+			hasMore = true
+		}
 	}
 
 	scannedCount := len(window)
@@ -947,6 +1435,9 @@ func matchesKeyCond(it Item, kc *ParsedKeyCondition) bool {
 		if skVal.S != nil && kc.SKVal1.S != nil {
 			return strings.HasPrefix(*skVal.S, *kc.SKVal1.S)
 		}
+		if skVal.HasB() && kc.SKVal1.HasB() {
+			return bytes.HasPrefix(skVal.B, kc.SKVal1.B)
+		}
 	}
 	return false
 }
@@ -980,16 +1471,26 @@ func (h *Handler) handleScan(ctx context.Context, w http.ResponseWriter, r *http
 	if err := decodeRequest(r, cls, &req); err != nil {
 		return err
 	}
+	if req.Limit < 0 {
+		return validationErr("Limit must be greater than or equal to 1")
+	}
 	h.reportConsumedCapacityIfUnmapped(ctx, req.ReturnConsumedCapacity)
 	ts, err := h.requireTable(req.TableName)
 	if err != nil {
 		return err
 	}
 	isGSI := false
+	var targetIdx IndexSchema
+	var hasIndex bool
 	if req.IndexName != "" {
-		if _, ok := ts.GSIs[req.IndexName]; ok {
+		if gsi, ok := ts.GSIs[req.IndexName]; ok {
 			isGSI = true
-		} else if _, ok := ts.LSIs[req.IndexName]; !ok {
+			hasIndex = true
+			targetIdx = gsi
+		} else if lsi, ok := ts.LSIs[req.IndexName]; ok {
+			hasIndex = true
+			targetIdx = lsi
+		} else {
 			return validationErr("The table does not have the specified index: " + req.IndexName)
 		}
 	}
@@ -1008,21 +1509,54 @@ func (h *Handler) handleScan(ctx context.Context, w http.ResponseWriter, r *http
 	if err != nil {
 		return err
 	}
+	if err := ValidateExpressionAliases(req.ExpressionAttributeNames, req.ExpressionAttributeValues, req.FilterExpression, req.ProjectionExpression); err != nil {
+		return err
+	}
+
+	coll := ts.Name
+	if hasIndex {
+		coll = IndexCollectionName(ts.Name, req.IndexName)
+	}
 
 	var startAfter string
 	if len(req.ExclusiveStartKey) > 0 {
-		startAfter, err = DocIDForKey(ts, req.ExclusiveStartKey)
-		if err != nil {
-			return err
+		baseDocID, derr := DocIDForKey(ts, req.ExclusiveStartKey)
+		if derr != nil {
+			return derr
+		}
+		if hasIndex {
+			idxID, ok, ierr := IndexDocID(ts, targetIdx, req.ExclusiveStartKey, baseDocID)
+			if ierr != nil {
+				return ierr
+			}
+			if !ok {
+				return validationErr("Invalid ExclusiveStartKey for index " + req.IndexName)
+			}
+			startAfter = idxID
+		} else {
+			startAfter = baseDocID
 		}
 	}
 
-	docs, _, err := h.timedScanRange(ctx, "Scan", nosqlstore.KeyRange{
-		Collection: ts.Name,
+	kr := nosqlstore.KeyRange{
+		Collection: coll,
 		StartAfter: startAfter,
+	}
+	if req.TotalSegments <= 1 && req.Limit > 0 {
+		kr.Limit = req.Limit
+	}
+	maxScan := h.effectiveMaxScanDocs()
+	docs, scanHasMore, err := h.timedQuery(ctx, "Scan", nosqlstore.StructuredQuery{
+		Collection:  coll,
+		KeyRange:    kr,
+		Limit:       kr.Limit,
+		MaxScanDocs: maxScan,
 	})
 	if err != nil {
 		return err
+	}
+	if maxScan > 0 && len(docs) > maxScan {
+		return h.checkResidualScanLimit(ctx, "Scan", maxScan)
 	}
 
 	type scanEntry struct {
@@ -1044,9 +1578,13 @@ func (h *Handler) handleScan(ctx context.Context, w http.ResponseWriter, r *http
 
 	hasMore := false
 	window := segDocs
-	if req.Limit > 0 && len(segDocs) > req.Limit {
-		hasMore = true
-		window = segDocs[:req.Limit]
+	if req.Limit > 0 {
+		if len(segDocs) > req.Limit {
+			hasMore = true
+			window = segDocs[:req.Limit]
+		} else if req.TotalSegments <= 1 && scanHasMore && len(segDocs) == req.Limit {
+			hasMore = true
+		}
 	}
 
 	scannedCount := len(window)
@@ -1076,7 +1614,19 @@ func (h *Handler) handleScan(ctx context.Context, w http.ResponseWriter, r *http
 		resp["Items"] = outItems
 	}
 	if hasMore && len(window) > 0 {
-		resp["LastEvaluatedKey"] = ts.KeyItem(window[len(window)-1].item)
+		last := window[len(window)-1].item
+		lek := ts.KeyItem(last)
+		if hasIndex {
+			if v, ok := last[targetIdx.PK.Name]; ok {
+				lek[targetIdx.PK.Name] = v
+			}
+			if targetIdx.SK != nil {
+				if v, ok := last[targetIdx.SK.Name]; ok {
+					lek[targetIdx.SK.Name] = v
+				}
+			}
+		}
+		resp["LastEvaluatedKey"] = lek
 	}
 	if cc := consumedCapacityMap(ts.Name, req.ReturnConsumedCapacity, 1.0); cc != nil {
 		resp["ConsumedCapacity"] = cc
@@ -1086,7 +1636,9 @@ func (h *Handler) handleScan(ctx context.Context, w http.ResponseWriter, r *http
 
 func shardHashForID(docID string, total int) int {
 	pk := docID
-	if idx := strings.Index(docID, "#~#"); idx >= 0 {
+	if idx := strings.Index(docID, indexDocDelim); idx >= 0 {
+		pk = docID[:idx]
+	} else if idx := strings.Index(docID, "#~#"); idx >= 0 {
 		pk = docID[:idx]
 	}
 	var h uint32 = 2166136261
@@ -1195,6 +1747,7 @@ func (h *Handler) handleBatchWriteItem(ctx context.Context, w http.ResponseWrite
 		if err != nil {
 			return err
 		}
+		hasIndexes := len(ts.GSIs) > 0 || len(ts.LSIs) > 0
 		for _, op := range ops {
 			switch {
 			case op.PutRequest != nil:
@@ -1213,22 +1766,90 @@ func (h *Handler) handleBatchWriteItem(ctx context.Context, w http.ResponseWrite
 				if err != nil {
 					return err
 				}
-				if _, err := h.timedPut(ctx, "BatchWriteItem", &nosqlstore.Document{
-					Collection: ts.Name,
-					ID:         docID,
-					Fields:     fields,
-					ExpireAt:   extractTTL(ts, item),
-				}); err != nil {
-					return err
+				expireAt := extractTTL(ts, item)
+				if !hasIndexes {
+					if _, err := h.timedPut(ctx, "BatchWriteItem", &nosqlstore.Document{
+						Collection: ts.Name,
+						ID:         docID,
+						Fields:     fields,
+						ExpireAt:   expireAt,
+					}); err != nil {
+						return err
+					}
+				} else if !h.isNonTransactionalBackend() {
+					if err := h.timedRunTx(ctx, "BatchWriteItem", func(tctx context.Context, tx nosqlstore.Tx) error {
+						var oldItem Item
+						if existingDoc, gerr := tx.Get(tctx, ts.Name, docID); gerr == nil && existingDoc != nil {
+							oldItem, _ = DocumentFieldsToItem(existingDoc.Fields, h.schemaMode)
+						} else if gerr != nil && !errors.Is(gerr, nosqlstore.ErrNotFound) {
+							return gerr
+						}
+						if err := tx.Set(tctx, &nosqlstore.Document{
+							Collection: ts.Name,
+							ID:         docID,
+							Fields:     fields,
+							ExpireAt:   expireAt,
+						}, nosqlstore.Precondition{}); err != nil {
+							return err
+						}
+						return syncIndexesInTx(tctx, tx, ts, docID, oldItem, item, h.schemaMode, expireAt)
+					}); err != nil {
+						return err
+					}
+				} else {
+					var oldItem Item
+					if existingDoc, gerr := h.store.Get(ctx, ts.Name, docID); gerr == nil && existingDoc != nil {
+						oldItem, _ = DocumentFieldsToItem(existingDoc.Fields, h.schemaMode)
+					}
+					if _, err := h.timedPut(ctx, "BatchWriteItem", &nosqlstore.Document{
+						Collection: ts.Name,
+						ID:         docID,
+						Fields:     fields,
+						ExpireAt:   expireAt,
+					}); err != nil {
+						return err
+					}
+					h.syncIndexesBestEffort(ctx, ts, docID, oldItem, item, expireAt)
 				}
 			case op.DeleteRequest != nil:
 				docID, err := DocIDForKey(ts, op.DeleteRequest.Key)
 				if err != nil {
 					return err
 				}
-				_, err = h.timedDelete(ctx, "BatchWriteItem", ts.Name, docID)
-				if err != nil && !errors.Is(err, nosqlstore.ErrNotFound) {
-					return err
+				if !hasIndexes {
+					_, err = h.timedDelete(ctx, "BatchWriteItem", ts.Name, docID)
+					if err != nil && !errors.Is(err, nosqlstore.ErrNotFound) {
+						return err
+					}
+				} else if !h.isNonTransactionalBackend() {
+					if err := h.timedRunTx(ctx, "BatchWriteItem", func(tctx context.Context, tx nosqlstore.Tx) error {
+						existingDoc, gerr := tx.Get(tctx, ts.Name, docID)
+						if gerr != nil {
+							if errors.Is(gerr, nosqlstore.ErrNotFound) {
+								return nil
+							}
+							return gerr
+						}
+						oldItem, _ := DocumentFieldsToItem(existingDoc.Fields, h.schemaMode)
+						if err := tx.Delete(tctx, ts.Name, docID, nosqlstore.Precondition{}); err != nil && !errors.Is(err, nosqlstore.ErrNotFound) {
+							return err
+						}
+						return syncIndexesInTx(tctx, tx, ts, docID, oldItem, nil, h.schemaMode, nil)
+					}); err != nil {
+						return err
+					}
+				} else {
+					var oldItem Item
+					if existingDoc, gerr := h.store.Get(ctx, ts.Name, docID); gerr == nil && existingDoc != nil {
+						oldItem, _ = DocumentFieldsToItem(existingDoc.Fields, h.schemaMode)
+					}
+					_, err = h.timedDelete(ctx, "BatchWriteItem", ts.Name, docID)
+					if err != nil && !errors.Is(err, nosqlstore.ErrNotFound) {
+						return err
+					}
+					if oldItem != nil {
+						h.syncIndexesBestEffort(ctx, ts, docID, oldItem, nil, nil)
+					}
 				}
 			default:
 				return validationErr("WriteRequest must contain PutRequest or DeleteRequest")
@@ -1414,7 +2035,17 @@ func (h *Handler) handleTransactWriteItems(ctx context.Context, w http.ResponseW
 	sum := sha256.Sum256(canonicalItems)
 	payloadHash := hex.EncodeToString(sum[:])
 
+	type postTxIndexSync struct {
+		table    TableSchema
+		docID    string
+		oldItem  Item
+		newItem  Item
+		expireAt *time.Time
+	}
+	var postSyncs []postTxIndexSync
+
 	err := h.timedRunTx(ctx, "TransactWriteItems", func(tctx context.Context, tx nosqlstore.Tx) error {
+		postSyncs = nil
 		if tok := strings.TrimSpace(req.ClientRequestToken); tok != "" {
 			tokDoc, terr := tx.Get(tctx, txTokenCollection, tok)
 			if terr != nil && !errors.Is(terr, nosqlstore.ErrNotFound) {
@@ -1487,18 +2118,33 @@ func (h *Handler) handleTransactWriteItems(ctx context.Context, w http.ResponseW
 				if err != nil {
 					return err
 				}
+				expireAt := extractTTL(pw.table, pw.putItem)
 				if err := tx.Set(tctx, &nosqlstore.Document{
 					Collection: pw.table.Name,
 					ID:         pw.docID,
 					Fields:     fields,
-					ExpireAt:   extractTTL(pw.table, pw.putItem),
+					ExpireAt:   expireAt,
 				}, nosqlstore.Precondition{}); err != nil {
 					return err
+				}
+				if !h.isNonTransactionalBackend() {
+					if err := syncIndexesInTx(tctx, tx, pw.table, pw.docID, oldItems[i], pw.putItem, h.schemaMode, expireAt); err != nil {
+						return err
+					}
+				} else {
+					postSyncs = append(postSyncs, postTxIndexSync{table: pw.table, docID: pw.docID, oldItem: oldItems[i], newItem: pw.putItem, expireAt: expireAt})
 				}
 			case "delete":
 				if oldItems[i] != nil {
 					if err := tx.Delete(tctx, pw.table.Name, pw.docID, nosqlstore.Precondition{}); err != nil {
 						return err
+					}
+					if !h.isNonTransactionalBackend() {
+						if err := syncIndexesInTx(tctx, tx, pw.table, pw.docID, oldItems[i], nil, h.schemaMode, nil); err != nil {
+							return err
+						}
+					} else {
+						postSyncs = append(postSyncs, postTxIndexSync{table: pw.table, docID: pw.docID, oldItem: oldItems[i]})
 					}
 				}
 			case "update":
@@ -1517,13 +2163,21 @@ func (h *Handler) handleTransactWriteItems(ctx context.Context, w http.ResponseW
 				if err != nil {
 					return err
 				}
+				expireAt := extractTTL(pw.table, newItem)
 				if err := tx.Set(tctx, &nosqlstore.Document{
 					Collection: pw.table.Name,
 					ID:         pw.docID,
 					Fields:     fields,
-					ExpireAt:   extractTTL(pw.table, newItem),
+					ExpireAt:   expireAt,
 				}, nosqlstore.Precondition{}); err != nil {
 					return err
+				}
+				if !h.isNonTransactionalBackend() {
+					if err := syncIndexesInTx(tctx, tx, pw.table, pw.docID, oldItems[i], newItem, h.schemaMode, expireAt); err != nil {
+						return err
+					}
+				} else {
+					postSyncs = append(postSyncs, postTxIndexSync{table: pw.table, docID: pw.docID, oldItem: oldItems[i], newItem: newItem, expireAt: expireAt})
 				}
 			}
 		}
@@ -1543,6 +2197,11 @@ func (h *Handler) handleTransactWriteItems(ctx context.Context, w http.ResponseW
 	})
 	if err != nil {
 		return err
+	}
+	if h.isNonTransactionalBackend() {
+		for _, ps := range postSyncs {
+			h.syncIndexesBestEffort(ctx, ps.table, ps.docID, ps.oldItem, ps.newItem, ps.expireAt)
+		}
 	}
 	return writeResponse(w, cls, http.StatusOK, map[string]any{})
 }
@@ -1610,22 +2269,56 @@ func (h *Handler) handleTransactGetItems(ctx context.Context, w http.ResponseWri
 
 // --- PartiQL ---
 
+type partiqlCursor struct {
+	StartAfter string `json:"s,omitempty"`
+	Offset     int    `json:"o,omitempty"`
+}
+
+func encodePartiQLToken(cur partiqlCursor) string {
+	raw, _ := json.Marshal(cur)
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+func decodePartiQLToken(tok string) (partiqlCursor, error) {
+	if strings.TrimSpace(tok) == "" {
+		return partiqlCursor{}, nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(tok))
+	if err != nil {
+		return partiqlCursor{}, validationErr("Invalid NextToken in ExecuteStatement")
+	}
+	var cur partiqlCursor
+	if err := json.Unmarshal(raw, &cur); err != nil || cur.Offset < 0 {
+		return partiqlCursor{}, validationErr("Invalid NextToken payload in ExecuteStatement")
+	}
+	return cur, nil
+}
+
 func (h *Handler) handleExecuteStatement(ctx context.Context, w http.ResponseWriter, r *http.Request, cls protocol.Classification) error {
 	var req struct {
 		Statement  string           `json:"Statement"`
 		Parameters []AttributeValue `json:"Parameters"`
+		NextToken  string           `json:"NextToken"`
+		Limit      int              `json:"Limit"`
 	}
 	if err := decodeRequest(r, cls, &req); err != nil {
 		return err
 	}
-	items, err := h.execPartiQL(ctx, nil, req.Statement, req.Parameters)
+	if req.Limit < 0 {
+		return validationErr("Limit must be greater than or equal to 1")
+	}
+	items, nextToken, err := h.execPartiQL(ctx, nil, req.Statement, req.Parameters, req.NextToken, req.Limit)
 	if err != nil {
 		return err
 	}
 	if items == nil {
 		items = []Item{}
 	}
-	return writeResponse(w, cls, http.StatusOK, map[string]any{"Items": items})
+	resp := map[string]any{"Items": items}
+	if nextToken != "" {
+		resp["NextToken"] = nextToken
+	}
+	return writeResponse(w, cls, http.StatusOK, resp)
 }
 
 func (h *Handler) handleBatchExecuteStatement(ctx context.Context, w http.ResponseWriter, r *http.Request, cls protocol.Classification) error {
@@ -1643,7 +2336,7 @@ func (h *Handler) handleBatchExecuteStatement(ctx context.Context, w http.Respon
 	}
 	resps := make([]map[string]any, len(req.Statements))
 	for i, st := range req.Statements {
-		items, err := h.execPartiQL(ctx, nil, st.Statement, st.Parameters)
+		items, _, err := h.execPartiQL(ctx, nil, st.Statement, st.Parameters, "", 0)
 		if err != nil {
 			de := errmap.NormalizeDomainError(err)
 			code := de.Code
@@ -1691,7 +2384,7 @@ func (h *Handler) handleExecuteTransaction(ctx context.Context, w http.ResponseW
 	err := h.timedRunTx(ctx, "ExecuteTransaction", func(tctx context.Context, tx nosqlstore.Tx) error {
 		allResps = nil
 		for _, st := range req.TransactStatements {
-			items, err := h.execPartiQL(tctx, tx, st.Statement, st.Parameters)
+			items, _, err := h.execPartiQL(tctx, tx, st.Statement, st.Parameters, "", 0)
 			if err != nil {
 				return err
 			}
@@ -1710,182 +2403,501 @@ func (h *Handler) handleExecuteTransaction(ctx context.Context, w http.ResponseW
 	return writeResponse(w, cls, http.StatusOK, map[string]any{"Responses": allResps})
 }
 
-func (h *Handler) execPartiQL(ctx context.Context, tx nosqlstore.Tx, stmt string, params []AttributeValue) ([]Item, error) {
+func (h *Handler) execPartiQL(ctx context.Context, tx nosqlstore.Tx, stmt string, params []AttributeValue, nextToken string, limit int) ([]Item, string, error) {
 	parsed, err := parsePartiQLStatement(stmt, params)
 	if err != nil {
-		return nil, err
+		return nil, "", err
+	}
+	if tx == nil && parsed.usesExists {
+		return nil, "", validationErr("EXISTS can only be used in ExecuteTransaction write requests.")
 	}
 	ts, err := h.requireTable(parsed.table)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
-	scanCollection := func() ([]*nosqlstore.Document, error) {
-		kr := nosqlstore.KeyRange{Collection: ts.Name}
-		if tx != nil {
-			docs, _, serr := tx.ScanRange(ctx, kr)
-			return docs, serr
+	var targetIdx IndexSchema
+	var hasIndex bool
+	if parsed.index != "" {
+		if parsed.kind != pqlSelect {
+			return nil, "", validationErr("Secondary index queries in PartiQL are only supported for SELECT")
 		}
-		docs, _, serr := h.store.ScanRange(ctx, kr)
-		return docs, serr
+		var ok bool
+		targetIdx, ok = lookupTableIndex(ts, parsed.index)
+		if !ok {
+			return nil, "", validationErr("The table does not have the specified index: " + parsed.index)
+		}
+		hasIndex = true
 	}
 
-	putDoc := func(doc *nosqlstore.Document, precond nosqlstore.Precondition) error {
-		if tx != nil {
-			return tx.Set(ctx, doc, precond)
-		}
-		_, perr := h.store.Put(ctx, doc, precond)
-		return perr
+	plan, err := extractPartiQLKeyPlan(ts, parsed.index, parsed.where)
+	if err != nil {
+		return nil, "", err
 	}
 
-	deleteDoc := func(id string) error {
-		if tx != nil {
-			return tx.Delete(ctx, ts.Name, id, nosqlstore.Precondition{})
+	fetchTargetDocs := func(useTx nosqlstore.Tx, startAfter string) ([]*nosqlstore.Document, bool, error) {
+		// Exact base-table PK+SK point lookup -> 1 row read via Get.
+		if !hasIndex && plan.hasPK && ((ts.SK == nil) || (plan.hasSK && plan.skOp == "=")) && startAfter == "" {
+			keyItem := Item{ts.PK.Name: plan.pkVal}
+			if ts.SK != nil {
+				keyItem[ts.SK.Name] = plan.skVal1
+			}
+			docID, derr := DocIDForKey(ts, keyItem)
+			if derr != nil {
+				return nil, false, derr
+			}
+			var doc *nosqlstore.Document
+			var gerr error
+			if useTx != nil {
+				doc, gerr = useTx.Get(ctx, ts.Name, docID)
+			} else {
+				doc, gerr = h.timedGet(ctx, "ExecuteStatement", ts.Name, docID)
+			}
+			if gerr != nil {
+				if errors.Is(gerr, nosqlstore.ErrNotFound) {
+					if h.metrics != nil {
+						h.metrics.RecordNoSQLScanDocs(h.bridgeName, h.store.BackendName(), "pushdown", 0)
+					}
+					return nil, false, nil
+				}
+				return nil, false, gerr
+			}
+			if h.metrics != nil {
+				h.metrics.RecordNoSQLScanDocs(h.bridgeName, h.store.BackendName(), "pushdown", 1)
+			}
+			return []*nosqlstore.Document{doc}, false, nil
 		}
-		_, derr := h.store.Delete(ctx, ts.Name, id, nosqlstore.Precondition{})
-		return derr
+
+		// PK= (+ optional SK bounds) on base table or "Table"."Index" -> KeyRange pushdown.
+		if plan.hasPK {
+			pkAttr := ts.PK
+			skAttr := ts.SK
+			if hasIndex {
+				pkAttr = targetIdx.PK
+				skAttr = targetIdx.SK
+			}
+			skName := ""
+			if skAttr != nil {
+				skName = skAttr.Name
+			}
+			kc := &ParsedKeyCondition{
+				PKName:  pkAttr.Name,
+				PKValue: plan.pkVal,
+				HasSK:   plan.hasSK,
+				SKName:  skName,
+				SKOp:    plan.skOp,
+				SKVal1:  plan.skVal1,
+				SKVal2:  plan.skVal2,
+			}
+			kr, _, skFallback, kerr := buildKeyRangeForKeyCondition(ts, parsed.index, targetIdx, hasIndex, kc, true, nil, 0)
+			if kerr != nil {
+				return nil, false, kerr
+			}
+			if startAfter != "" {
+				kr.StartAfter = startAfter
+			}
+			if skFallback {
+				maxScan := h.effectiveMaxScanDocs()
+				if useTx != nil {
+					docs, more, serr := useTx.ScanRange(ctx, nosqlstore.KeyRange{
+						Collection: kr.Collection,
+						PrefixID:   kr.PrefixID,
+						StartAfter: startAfter,
+					})
+					if serr == nil && maxScan > 0 && len(docs) > maxScan {
+						return nil, false, h.checkResidualScanLimit(ctx, "ExecuteStatement", maxScan)
+					}
+					return docs, more, serr
+				}
+				docs, more, qerr := h.timedQuery(ctx, "ExecuteStatement", nosqlstore.StructuredQuery{
+					Collection:  kr.Collection,
+					KeyRange:    nosqlstore.KeyRange{Collection: kr.Collection, PrefixID: kr.PrefixID, StartAfter: startAfter},
+					MaxScanDocs: maxScan,
+				})
+				if qerr == nil && h.metrics != nil {
+					h.metrics.RecordNoSQLPushdownFallback(h.bridgeName, "unsupported_expr")
+				}
+				if qerr == nil && maxScan > 0 && len(docs) > maxScan {
+					return nil, false, h.checkResidualScanLimit(ctx, "ExecuteStatement", maxScan)
+				}
+				return docs, more, qerr
+			}
+			if useTx != nil {
+				docs, more, serr := useTx.ScanRange(ctx, kr)
+				if serr != nil {
+					return nil, false, serr
+				}
+				if skAttr != nil && skAttr.Type == "S" && (!kc.HasSK || kc.SKOp != "=") {
+					var pkPrefix string
+					if hasIndex {
+						pkPrefix, _ = PrefixForIndexPK(targetIdx, kc.PKValue)
+					} else {
+						pkPrefix, _ = PrefixForPK(ts, kc.PKValue)
+					}
+					xPrefix := pkPrefix + "~x~"
+					if pkPrefix != "" && !strings.HasPrefix(kr.PrefixID, xPrefix) {
+						xDocs, _, xerr := useTx.ScanRange(ctx, nosqlstore.KeyRange{
+							Collection: kr.Collection,
+							PrefixID:   xPrefix,
+						})
+						if xerr != nil {
+							return nil, false, xerr
+						}
+						seen := make(map[string]struct{}, len(docs))
+						for _, d := range docs {
+							seen[d.ID] = struct{}{}
+						}
+						for _, d := range xDocs {
+							if _, dup := seen[d.ID]; !dup {
+								docs = append(docs, d)
+							}
+						}
+					}
+				}
+				return docs, more, nil
+			}
+			docs, more, serr := h.timedScanRange(ctx, "ExecuteStatement", kr)
+			if serr == nil && skAttr != nil && skAttr.Type == "S" && (!kc.HasSK || kc.SKOp != "=") {
+				var pkPrefix string
+				if hasIndex {
+					pkPrefix, _ = PrefixForIndexPK(targetIdx, kc.PKValue)
+				} else {
+					pkPrefix, _ = PrefixForPK(ts, kc.PKValue)
+				}
+				xPrefix := pkPrefix + "~x~"
+				if pkPrefix != "" && !strings.HasPrefix(kr.PrefixID, xPrefix) {
+					xDocs, _, xerr := h.timedScanRange(ctx, "ExecuteStatement", nosqlstore.KeyRange{
+						Collection: kr.Collection,
+						PrefixID:   xPrefix,
+					})
+					if xerr != nil {
+						return nil, false, xerr
+					}
+					seen := make(map[string]struct{}, len(docs))
+					for _, d := range docs {
+						seen[d.ID] = struct{}{}
+					}
+					for _, d := range xDocs {
+						if _, dup := seen[d.ID]; !dup {
+							docs = append(docs, d)
+						}
+					}
+					if h.metrics != nil && len(xDocs) > 0 {
+						h.metrics.RecordNoSQLScanDocs(h.bridgeName, h.store.BackendName(), "pushdown", len(xDocs))
+					}
+				}
+			}
+			if serr == nil && h.metrics != nil {
+				scanned := len(docs)
+				if more {
+					scanned++
+				}
+				h.metrics.RecordNoSQLScanDocs(h.bridgeName, h.store.BackendName(), "pushdown", scanned)
+			}
+			return docs, more, serr
+		}
+
+		// Unindexed scan -> bounded by BRIDGE_MAX_RESIDUAL_SCAN_DOCS.
+		coll := ts.Name
+		if hasIndex {
+			coll = IndexCollectionName(ts.Name, parsed.index)
+		}
+		maxScan := h.effectiveMaxScanDocs()
+		if useTx != nil {
+			docs, more, serr := useTx.ScanRange(ctx, nosqlstore.KeyRange{
+				Collection: coll,
+				StartAfter: startAfter,
+			})
+			if serr == nil && maxScan > 0 && len(docs) > maxScan {
+				return nil, false, h.checkResidualScanLimit(ctx, "ExecuteStatement", maxScan)
+			}
+			return docs, more, serr
+		}
+		docs, more, qerr := h.timedQuery(ctx, "ExecuteStatement", nosqlstore.StructuredQuery{
+			Collection:  coll,
+			KeyRange:    nosqlstore.KeyRange{Collection: coll, StartAfter: startAfter},
+			MaxScanDocs: maxScan,
+		})
+		if qerr != nil {
+			return nil, false, qerr
+		}
+		if maxScan > 0 && len(docs) > maxScan {
+			return nil, false, h.checkResidualScanLimit(ctx, "ExecuteStatement", maxScan)
+		}
+		return docs, more, nil
 	}
 
 	switch parsed.kind {
 	case pqlInsert:
 		item, err := ValidateAndNormalizeItem(parsed.insertItem)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		if h.strictItemLimit && CalculateItemSizeBytes(item) > MaxDynamoDBItemBytes {
-			return nil, validationErr("Item size exceeds 409600 bytes")
+			return nil, "", validationErr("Item size exceeds 409600 bytes")
 		}
 		docID, err := DocIDForKey(ts, item)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		fields, err := ItemToDocumentFields(item, h.schemaMode)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
-		err = putDoc(&nosqlstore.Document{
+		expireAt := extractTTL(ts, item)
+		doc := &nosqlstore.Document{
 			Collection: ts.Name,
 			ID:         docID,
 			Fields:     fields,
-			ExpireAt:   extractTTL(ts, item),
-		}, nosqlstore.Precondition{MustNotExist: true})
+			ExpireAt:   expireAt,
+		}
+		precond := nosqlstore.Precondition{MustNotExist: true}
+		hasIndexes := len(ts.GSIs) > 0 || len(ts.LSIs) > 0
+
+		if tx != nil {
+			err = tx.Set(ctx, doc, precond)
+			if err == nil && !h.isNonTransactionalBackend() && hasIndexes {
+				err = syncIndexesInTx(ctx, tx, ts, docID, nil, item, h.schemaMode, expireAt)
+			}
+		} else if !h.isNonTransactionalBackend() && hasIndexes {
+			err = h.timedRunTx(ctx, "ExecuteStatement", func(tctx context.Context, innerTx nosqlstore.Tx) error {
+				if serr := innerTx.Set(tctx, doc, precond); serr != nil {
+					return serr
+				}
+				return syncIndexesInTx(tctx, innerTx, ts, docID, nil, item, h.schemaMode, expireAt)
+			})
+		} else {
+			_, err = h.store.Put(ctx, doc, precond)
+			if err == nil && h.isNonTransactionalBackend() && hasIndexes {
+				h.syncIndexesBestEffort(ctx, ts, docID, nil, item, expireAt)
+			}
+		}
 		if err != nil {
 			if errors.Is(err, nosqlstore.ErrAlreadyExists) {
-				return nil, &errmap.DomainError{
+				return nil, "", &errmap.DomainError{
 					Kind:       errmap.KindConditionalCheckFailed,
 					Code:       "DuplicateItemException",
 					HTTPStatus: http.StatusBadRequest,
 					Message:    "Item already exists",
 				}
 			}
-			return nil, err
+			return nil, "", err
 		}
-		return nil, nil
+		return nil, "", nil
 
 	case pqlSelect:
-		docs, err := scanCollection()
+		cur, err := decodePartiQLToken(nextToken)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
-		var out []Item
+		docs, _, err := fetchTargetDocs(tx, "")
+		if err != nil {
+			return nil, "", err
+		}
+		var rows []partiqlRow
 		for _, d := range docs {
 			it, err := DocumentFieldsToItem(d.Fields, h.schemaMode)
 			if err != nil {
-				return nil, err
+				return nil, "", err
 			}
-			if parsed.where != nil {
-				ok, err := parsed.where.Eval(it)
-				if err != nil {
-					return nil, err
-				}
-				if !ok {
-					continue
-				}
+			ok, err := evalPartiQLWhere(parsed.where, it)
+			if err != nil {
+				return nil, "", err
 			}
+			if !ok {
+				continue
+			}
+			rows = append(rows, partiqlRow{docID: d.ID, item: it})
+		}
+		if len(parsed.orderBy) > 0 {
+			sortPartiQLResults(rows, parsed.orderBy)
+		}
+		if cur.Offset > 0 {
+			if cur.Offset >= len(rows) {
+				rows = nil
+			} else {
+				rows = rows[cur.Offset:]
+			}
+		}
+		var outNextToken string
+		if limit > 0 && len(rows) > limit {
+			rows = rows[:limit]
+			outNextToken = encodePartiQLToken(partiqlCursor{Offset: cur.Offset + limit})
+		}
+
+		out := make([]Item, 0, len(rows))
+		for _, row := range rows {
 			if parsed.selectAll || len(parsed.selectCols) == 0 {
-				out = append(out, it)
+				out = append(out, row.item)
 			} else {
 				proj := make(Item, len(parsed.selectCols))
-				for _, col := range parsed.selectCols {
-					if v, ok := it[col]; ok {
-						proj[col] = v
+				for _, sel := range parsed.selectCols {
+					if v, ok := getPath(row.item, sel.path); ok {
+						outKey := sel.alias
+						if outKey == "" && len(sel.path) > 0 {
+							lastSeg := sel.path[len(sel.path)-1]
+							if !lastSeg.IsIndex {
+								outKey = lastSeg.Attr
+							} else {
+								outKey = sel.path[0].Attr
+							}
+						}
+						if outKey != "" {
+							proj[outKey] = v
+						}
 					}
 				}
 				out = append(out, proj)
 			}
 		}
-		return out, nil
+		return out, outNextToken, nil
 
 	case pqlUpdate:
-		docs, err := scanCollection()
-		if err != nil {
-			return nil, err
-		}
-		for _, d := range docs {
-			it, err := DocumentFieldsToItem(d.Fields, h.schemaMode)
+		hasIndexes := len(ts.GSIs) > 0 || len(ts.LSIs) > 0
+		applyUpdates := func(useTx nosqlstore.Tx) error {
+			docs, _, err := fetchTargetDocs(useTx, "")
 			if err != nil {
-				return nil, err
+				return err
 			}
-			if parsed.where != nil {
-				ok, err := parsed.where.Eval(it)
+			for _, d := range docs {
+				oldItem, err := DocumentFieldsToItem(d.Fields, h.schemaMode)
 				if err != nil {
-					return nil, err
+					return err
+				}
+				ok, err := evalPartiQLWhere(parsed.where, oldItem)
+				if err != nil {
+					return err
 				}
 				if !ok {
 					continue
 				}
+				newItem := CloneItem(oldItem)
+				for _, sa := range parsed.sets {
+					val, err := sa.rhs.EvalSet(newItem)
+					if err != nil {
+						return err
+					}
+					if err := setPathValue(newItem, sa.path, val); err != nil {
+						return err
+					}
+				}
+				for _, rp := range parsed.removes {
+					removePathValue(newItem, rp)
+				}
+				newItem, err = ValidateAndNormalizeItem(newItem)
+				if err != nil {
+					return err
+				}
+				if h.strictItemLimit && CalculateItemSizeBytes(newItem) > MaxDynamoDBItemBytes {
+					return validationErr("Item size exceeds 409600 bytes")
+				}
+				fields, err := ItemToDocumentFields(newItem, h.schemaMode)
+				if err != nil {
+					return err
+				}
+				expireAt := extractTTL(ts, newItem)
+				doc := &nosqlstore.Document{
+					Collection: ts.Name,
+					ID:         d.ID,
+					Fields:     fields,
+					ExpireAt:   expireAt,
+				}
+				if useTx != nil {
+					if err := useTx.Set(ctx, doc, nosqlstore.Precondition{}); err != nil {
+						return err
+					}
+					if !h.isNonTransactionalBackend() && hasIndexes {
+						if err := syncIndexesInTx(ctx, useTx, ts, d.ID, oldItem, newItem, h.schemaMode, expireAt); err != nil {
+							return err
+						}
+					}
+				} else {
+					if _, err := h.store.Put(ctx, doc, nosqlstore.Precondition{}); err != nil {
+						return err
+					}
+					if h.isNonTransactionalBackend() && hasIndexes {
+						h.syncIndexesBestEffort(ctx, ts, d.ID, oldItem, newItem, expireAt)
+					}
+				}
 			}
-			for _, sa := range parsed.sets {
-				it[sa.col] = CloneAV(sa.val)
+			return nil
+		}
+
+		if tx != nil {
+			if err := applyUpdates(tx); err != nil {
+				return nil, "", err
 			}
-			it, err = ValidateAndNormalizeItem(it)
-			if err != nil {
-				return nil, err
+		} else if !h.isNonTransactionalBackend() && hasIndexes {
+			if err := h.timedRunTx(ctx, "ExecuteStatement", func(_ context.Context, innerTx nosqlstore.Tx) error {
+				return applyUpdates(innerTx)
+			}); err != nil {
+				return nil, "", err
 			}
-			if h.strictItemLimit && CalculateItemSizeBytes(it) > MaxDynamoDBItemBytes {
-				return nil, validationErr("Item size exceeds 409600 bytes")
-			}
-			fields, err := ItemToDocumentFields(it, h.schemaMode)
-			if err != nil {
-				return nil, err
-			}
-			if err := putDoc(&nosqlstore.Document{
-				Collection: ts.Name,
-				ID:         d.ID,
-				Fields:     fields,
-				ExpireAt:   extractTTL(ts, it),
-			}, nosqlstore.Precondition{}); err != nil {
-				return nil, err
+		} else {
+			if err := applyUpdates(nil); err != nil {
+				return nil, "", err
 			}
 		}
-		return nil, nil
+		return nil, "", nil
 
 	case pqlDelete:
-		docs, err := scanCollection()
-		if err != nil {
-			return nil, err
-		}
-		for _, d := range docs {
-			it, err := DocumentFieldsToItem(d.Fields, h.schemaMode)
+		hasIndexes := len(ts.GSIs) > 0 || len(ts.LSIs) > 0
+		applyDeletes := func(useTx nosqlstore.Tx) error {
+			docs, _, err := fetchTargetDocs(useTx, "")
 			if err != nil {
-				return nil, err
+				return err
 			}
-			if parsed.where != nil {
-				ok, err := parsed.where.Eval(it)
+			for _, d := range docs {
+				oldItem, err := DocumentFieldsToItem(d.Fields, h.schemaMode)
 				if err != nil {
-					return nil, err
+					return err
+				}
+				ok, err := evalPartiQLWhere(parsed.where, oldItem)
+				if err != nil {
+					return err
 				}
 				if !ok {
 					continue
 				}
+				if useTx != nil {
+					if err := useTx.Delete(ctx, ts.Name, d.ID, nosqlstore.Precondition{}); err != nil && !errors.Is(err, nosqlstore.ErrNotFound) {
+						return err
+					}
+					if !h.isNonTransactionalBackend() && hasIndexes {
+						if err := syncIndexesInTx(ctx, useTx, ts, d.ID, oldItem, nil, h.schemaMode, nil); err != nil {
+							return err
+						}
+					}
+				} else {
+					if _, err := h.store.Delete(ctx, ts.Name, d.ID, nosqlstore.Precondition{}); err != nil && !errors.Is(err, nosqlstore.ErrNotFound) {
+						return err
+					}
+					if h.isNonTransactionalBackend() && hasIndexes {
+						h.syncIndexesBestEffort(ctx, ts, d.ID, oldItem, nil, nil)
+					}
+				}
 			}
-			if err := deleteDoc(d.ID); err != nil && !errors.Is(err, nosqlstore.ErrNotFound) {
-				return nil, err
+			return nil
+		}
+
+		if tx != nil {
+			if err := applyDeletes(tx); err != nil {
+				return nil, "", err
+			}
+		} else if !h.isNonTransactionalBackend() && hasIndexes {
+			if err := h.timedRunTx(ctx, "ExecuteStatement", func(_ context.Context, innerTx nosqlstore.Tx) error {
+				return applyDeletes(innerTx)
+			}); err != nil {
+				return nil, "", err
+			}
+		} else {
+			if err := applyDeletes(nil); err != nil {
+				return nil, "", err
 			}
 		}
-		return nil, nil
+		return nil, "", nil
 	}
-	return nil, nil
+	return nil, "", nil
 }
 
 // --- Control Plane ---
@@ -1960,6 +2972,17 @@ func (h *Handler) handleCreateTable(ctx context.Context, w http.ResponseWriter, 
 				NonKeyAttributes []string `json:"NonKeyAttributes"`
 			} `json:"Projection"`
 		} `json:"GlobalSecondaryIndexes"`
+		LocalSecondaryIndexes []struct {
+			IndexName string `json:"IndexName"`
+			KeySchema []struct {
+				AttributeName string `json:"AttributeName"`
+				KeyType       string `json:"KeyType"`
+			} `json:"KeySchema"`
+			Projection struct {
+				ProjectionType   string   `json:"ProjectionType"`
+				NonKeyAttributes []string `json:"NonKeyAttributes"`
+			} `json:"Projection"`
+		} `json:"LocalSecondaryIndexes"`
 		StreamSpecification *struct {
 			StreamEnabled bool `json:"StreamEnabled"`
 		} `json:"StreamSpecification"`
@@ -2029,16 +3052,46 @@ func (h *Handler) handleCreateTable(ctx context.Context, w http.ResponseWriter, 
 			NonKeyAttributes: g.Projection.NonKeyAttributes,
 		}
 	}
+	lsis := make(map[string]IndexSchema)
+	for _, l := range req.LocalSecondaryIndexes {
+		var lpk KeyAttr
+		var lsk *KeyAttr
+		for _, ks := range l.KeySchema {
+			t := attrTypes[ks.AttributeName]
+			if t == "" {
+				t = "S"
+			}
+			if ks.KeyType == "HASH" {
+				lpk = KeyAttr{Name: ks.AttributeName, Type: t}
+			} else if ks.KeyType == "RANGE" {
+				lsk = &KeyAttr{Name: ks.AttributeName, Type: t}
+			}
+		}
+		lsis[l.IndexName] = IndexSchema{
+			Name:             l.IndexName,
+			IsGSI:            false,
+			PK:               lpk,
+			SK:               lsk,
+			ProjectionType:   l.Projection.ProjectionType,
+			NonKeyAttributes: l.Projection.NonKeyAttributes,
+		}
+	}
 	ts := TableSchema{
 		Name:          req.TableName,
 		PK:            pk,
 		SK:            sk,
 		GSIs:          gsis,
+		LSIs:          lsis,
 		StreamEnabled: req.StreamSpecification != nil && req.StreamSpecification.StreamEnabled,
 		CreatedAt:     time.Now().UTC(),
 	}
 	if err := h.store.EnsureCollection(ctx, ts.Name); err != nil {
 		return err
+	}
+	for _, idx := range allTableIndexes(ts) {
+		if err := h.store.EnsureCollection(ctx, IndexCollectionName(ts.Name, idx.Name)); err != nil {
+			return err
+		}
 	}
 	h.catalog.Put(ts)
 	return writeResponse(w, cls, http.StatusOK, map[string]any{
@@ -2046,9 +3099,32 @@ func (h *Handler) handleCreateTable(ctx context.Context, w http.ResponseWriter, 
 	})
 }
 
-func (h *Handler) handleUpdateTable(_ context.Context, w http.ResponseWriter, r *http.Request, cls protocol.Classification) error {
+func (h *Handler) handleUpdateTable(ctx context.Context, w http.ResponseWriter, r *http.Request, cls protocol.Classification) error {
 	var req struct {
-		TableName           string `json:"TableName"`
+		TableName            string `json:"TableName"`
+		AttributeDefinitions []struct {
+			AttributeName string `json:"AttributeName"`
+			AttributeType string `json:"AttributeType"`
+		} `json:"AttributeDefinitions"`
+		GlobalSecondaryIndexUpdates []struct {
+			Create *struct {
+				IndexName string `json:"IndexName"`
+				KeySchema []struct {
+					AttributeName string `json:"AttributeName"`
+					KeyType       string `json:"KeyType"`
+				} `json:"KeySchema"`
+				Projection struct {
+					ProjectionType   string   `json:"ProjectionType"`
+					NonKeyAttributes []string `json:"NonKeyAttributes"`
+				} `json:"Projection"`
+			} `json:"Create"`
+			Delete *struct {
+				IndexName string `json:"IndexName"`
+			} `json:"Delete"`
+			Update *struct {
+				IndexName string `json:"IndexName"`
+			} `json:"Update"`
+		} `json:"GlobalSecondaryIndexUpdates"`
 		StreamSpecification *struct {
 			StreamEnabled bool `json:"StreamEnabled"`
 		} `json:"StreamSpecification"`
@@ -2060,11 +3136,112 @@ func (h *Handler) handleUpdateTable(_ context.Context, w http.ResponseWriter, r 
 	if err != nil {
 		return err
 	}
+
+	changed := false
 	if req.StreamSpecification != nil {
 		ts.StreamEnabled = req.StreamSpecification.StreamEnabled
 		if ts.StreamEnabled && ts.StreamARN == "" {
 			ts.StreamARN = streamARNForTable(ts.Name)
 		}
+		changed = true
+	}
+
+	if len(req.GlobalSecondaryIndexUpdates) > 0 {
+		attrTypes := make(map[string]string, len(req.AttributeDefinitions)+4)
+		attrTypes[ts.PK.Name] = ts.PK.Type
+		if ts.SK != nil {
+			attrTypes[ts.SK.Name] = ts.SK.Type
+		}
+		for _, g := range ts.GSIs {
+			attrTypes[g.PK.Name] = g.PK.Type
+			if g.SK != nil {
+				attrTypes[g.SK.Name] = g.SK.Type
+			}
+		}
+		for _, ad := range req.AttributeDefinitions {
+			attrTypes[ad.AttributeName] = ad.AttributeType
+		}
+
+		newGSIs := make(map[string]IndexSchema, len(ts.GSIs)+len(req.GlobalSecondaryIndexUpdates))
+		for k, v := range ts.GSIs {
+			newGSIs[k] = v
+		}
+		ts.GSIs = newGSIs
+
+		for _, upd := range req.GlobalSecondaryIndexUpdates {
+			switch {
+			case upd.Create != nil:
+				c := upd.Create
+				if c.IndexName == "" {
+					return validationErr("GlobalSecondaryIndexUpdates.Create.IndexName is required")
+				}
+				if _, exists := ts.GSIs[c.IndexName]; exists {
+					return validationErr("Global secondary index already exists: " + c.IndexName)
+				}
+				if _, exists := ts.LSIs[c.IndexName]; exists {
+					return validationErr("Local secondary index already exists: " + c.IndexName)
+				}
+				var gpk KeyAttr
+				var gsk *KeyAttr
+				for _, ks := range c.KeySchema {
+					t := attrTypes[ks.AttributeName]
+					if t == "" {
+						t = "S"
+					}
+					if ks.KeyType == "HASH" {
+						gpk = KeyAttr{Name: ks.AttributeName, Type: t}
+					} else if ks.KeyType == "RANGE" {
+						gsk = &KeyAttr{Name: ks.AttributeName, Type: t}
+					}
+				}
+				if gpk.Name == "" {
+					return validationErr("GlobalSecondaryIndexUpdates.Create requires HASH KeySchema")
+				}
+				idx := IndexSchema{
+					Name:             c.IndexName,
+					IsGSI:            true,
+					PK:               gpk,
+					SK:               gsk,
+					ProjectionType:   c.Projection.ProjectionType,
+					NonKeyAttributes: c.Projection.NonKeyAttributes,
+				}
+				ts.GSIs[idx.Name] = idx
+				if err := h.backfillIndex(ctx, ts, idx); err != nil {
+					return err
+				}
+				changed = true
+
+			case upd.Delete != nil:
+				idxName := upd.Delete.IndexName
+				if _, exists := ts.GSIs[idxName]; !exists {
+					return &errmap.DomainError{
+						Kind:       errmap.KindNotFound,
+						Code:       "ResourceNotFoundException",
+						HTTPStatus: http.StatusBadRequest,
+						Message:    "Global secondary index not found: " + idxName,
+					}
+				}
+				delete(ts.GSIs, idxName)
+				if err := h.store.DeleteCollection(ctx, IndexCollectionName(ts.Name, idxName)); err != nil {
+					return err
+				}
+				changed = true
+
+			case upd.Update != nil:
+				if _, exists := ts.GSIs[upd.Update.IndexName]; !exists {
+					return &errmap.DomainError{
+						Kind:       errmap.KindNotFound,
+						Code:       "ResourceNotFoundException",
+						HTTPStatus: http.StatusBadRequest,
+						Message:    "Global secondary index not found: " + upd.Update.IndexName,
+					}
+				}
+				changed = true
+			}
+		}
+	}
+
+	if changed {
 		h.catalog.Put(ts)
 	}
 	return writeResponse(w, cls, http.StatusOK, map[string]any{
@@ -2082,6 +3259,11 @@ func (h *Handler) handleDeleteTable(ctx context.Context, w http.ResponseWriter, 
 	ts, err := h.requireTable(req.TableName)
 	if err != nil {
 		return err
+	}
+	for _, idx := range allTableIndexes(ts) {
+		if err := h.store.DeleteCollection(ctx, IndexCollectionName(ts.Name, idx.Name)); err != nil {
+			return err
+		}
 	}
 	if err := h.store.DeleteCollection(ctx, ts.Name); err != nil {
 		return err

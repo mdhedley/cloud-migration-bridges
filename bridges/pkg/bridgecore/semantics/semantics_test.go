@@ -64,14 +64,15 @@ func TestConfigFromLookupAndValidation(t *testing.T) {
 
 func TestCanonicalCatalogAndNonRelaxableEnforcement(t *testing.T) {
 	catalog := Catalog()
-	if len(catalog) != 7 {
-		t.Fatalf("Catalog() len = %d, want 7", len(catalog))
+	if len(catalog) != 8 {
+		t.Fatalf("Catalog() len = %d, want 8", len(catalog))
 	}
 
 	nonRelaxable := []string{
 		GuardDDBTransactLimitExceeded,
 		GuardCosmosUnsupportedSQLBuiltin,
 		GuardAzBlobPageBlobUnsupported,
+		GuardNoSQLResidualScanLimitExceeded,
 	}
 	relaxable := []string{
 		GuardDDBGSIConsistentRead,

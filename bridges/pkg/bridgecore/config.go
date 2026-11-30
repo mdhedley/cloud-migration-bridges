@@ -33,6 +33,9 @@ const (
 	EnvShutdownDrainDelay        = "BRIDGE_SHUTDOWN_DRAIN_DELAY"
 	EnvShutdownTimeout           = "BRIDGE_SHUTDOWN_TIMEOUT"
 	EnvSuppressDiagnosticHeaders = "BRIDGE_SUPPRESS_DIAGNOSTIC_HEADERS"
+	EnvMaxResidualScanDocs       = "BRIDGE_MAX_RESIDUAL_SCAN_DOCS"
+
+	DefaultMaxResidualScanDocs = 10000
 )
 
 // OIDCConfig holds external IdP / Workforce & Workload Identity Federation settings.
@@ -75,6 +78,8 @@ type Config struct {
 	ShutdownDrainDelay          time.Duration
 	ShutdownTimeout             time.Duration
 	SuppressDiagnosticHeaders   bool
+	MaxResidualScanDocs         int
+	UnlimitedResidualScan       bool
 }
 
 type configDefaults struct {
@@ -141,9 +146,10 @@ func ConfigFromLookup(lookup func(string) (string, bool), opts ...ConfigOption) 
 			AWSAccountID:    "000000000000",
 			DefaultDuration: time.Hour,
 		},
-		Semantics:       semantics.DefaultConfig(),
-		Observe:         observe.DefaultConfig(),
-		ShutdownTimeout: defaultShutdownTimeout,
+		Semantics:           semantics.DefaultConfig(),
+		Observe:             observe.DefaultConfig(),
+		ShutdownTimeout:     defaultShutdownTimeout,
+		MaxResidualScanDocs: DefaultMaxResidualScanDocs,
 	}
 
 	if raw, ok := lookup(EnvBridgeName); ok && strings.TrimSpace(raw) != "" {
@@ -281,6 +287,22 @@ func ConfigFromLookup(lookup func(string) (string, bool), opts ...ConfigOption) 
 		}
 		cfg.SuppressDiagnosticHeaders = v
 	}
+	if raw, ok := lookup(EnvMaxResidualScanDocs); ok && strings.TrimSpace(raw) != "" {
+		n, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err != nil {
+			return Config{}, fmt.Errorf("bridgecore: invalid integer for %s=%q: %w", EnvMaxResidualScanDocs, raw, err)
+		}
+		if n < 0 {
+			return Config{}, fmt.Errorf("bridgecore: %s must be non-negative, got %d", EnvMaxResidualScanDocs, n)
+		}
+		if n == 0 {
+			cfg.MaxResidualScanDocs = 0
+			cfg.UnlimitedResidualScan = true
+		} else {
+			cfg.MaxResidualScanDocs = n
+			cfg.UnlimitedResidualScan = false
+		}
+	}
 
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
@@ -327,6 +349,12 @@ func (c Config) Validate() error {
 	}
 	if c.ShutdownTimeout > 0 && c.ShutdownDrainDelay >= c.ShutdownTimeout {
 		return fmt.Errorf("bridgecore: ShutdownTimeout (%v) must exceed ShutdownDrainDelay (%v)", c.ShutdownTimeout, c.ShutdownDrainDelay)
+	}
+	if c.MaxResidualScanDocs < 0 {
+		return fmt.Errorf("bridgecore: MaxResidualScanDocs must be non-negative, got %d", c.MaxResidualScanDocs)
+	}
+	if c.UnlimitedResidualScan && c.MaxResidualScanDocs != 0 {
+		return fmt.Errorf("bridgecore: UnlimitedResidualScan=true requires MaxResidualScanDocs=0, got %d", c.MaxResidualScanDocs)
 	}
 	return nil
 }

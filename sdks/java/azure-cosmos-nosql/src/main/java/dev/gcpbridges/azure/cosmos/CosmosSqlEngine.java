@@ -13,6 +13,12 @@ import java.util.regex.Pattern;
  */
 final class CosmosSqlEngine {
     private static final Object UNDEF = new Object();
+    private static final Set<String> COSMOS_RESERVED_KEYWORDS = Set.of(
+            "AND", "AS", "ASC", "BETWEEN", "BY", "DESC", "DISTINCT", "EXISTS",
+            "FALSE", "FROM", "GROUP", "IN", "JOIN", "LIKE", "LIMIT", "NOT", "NULL",
+            "OFFSET", "OR", "ORDER", "SELECT", "TOP", "TRUE", "UDF", "UNDEFINED",
+            "VALUE", "WHERE");
+
     private static final Set<String> SUPPORTED_FUNCS = Set.of(
             "IS_DEFINED",
             "IS_NULL",
@@ -144,11 +150,6 @@ final class CosmosSqlEngine {
                         continue;
                     }
                     if (ch == q) {
-                        if (i + 1 < n && sql.charAt(i + 1) == q) {
-                            sb.append(q);
-                            i += 2;
-                            continue;
-                        }
                         i++;
                         closed = true;
                         break;
@@ -453,6 +454,10 @@ final class CosmosSqlEngine {
                     if (ft.kind() != TokKind.ID) {
                         throw new CosmosBridgeException.BadRequestException("Expected field name after '.'");
                     }
+                    if (COSMOS_RESERVED_KEYWORDS.contains(ft.lit().toUpperCase(java.util.Locale.ROOT))) {
+                        throw new CosmosBridgeException.BadRequestException(
+                                "Reserved keyword '" + ft.lit() + "' after '.' must be bracket-quoted");
+                    }
                     expr = new MemberExpr(expr, ft.lit());
                 } else if (peek().kind() == TokKind.LBRACKET) {
                     next();
@@ -723,13 +728,24 @@ final class CosmosSqlEngine {
     }
 
     private static int parseNonNegativeInt(Token t, String clause) {
-        if (t.kind() != TokKind.NUM || !isAsciiDigits(t.lit())) {
+        if (t.kind() != TokKind.NUM) {
             throw new CosmosBridgeException.BadRequestException("Expected non-negative integer after " + clause);
         }
+        if (isAsciiDigits(t.lit())) {
+            try {
+                return Integer.parseInt(t.lit());
+            } catch (NumberFormatException ex) {
+                throw new CosmosBridgeException.BadRequestException("Integer out of range after " + clause);
+            }
+        }
         try {
-            return Integer.parseInt(t.lit());
+            double d = Double.parseDouble(t.lit());
+            if (!Double.isFinite(d) || d < 0 || d > Integer.MAX_VALUE || Math.rint(d) != d) {
+                throw new CosmosBridgeException.BadRequestException("Expected non-negative integer after " + clause);
+            }
+            return (int) d;
         } catch (NumberFormatException ex) {
-            throw new CosmosBridgeException.BadRequestException("Integer out of range after " + clause);
+            throw new CosmosBridgeException.BadRequestException("Expected non-negative integer after " + clause);
         }
     }
 
@@ -896,9 +912,7 @@ final class CosmosSqlEngine {
             case "LENGTH" -> {
                 if (args.isEmpty()) yield UNDEF;
                 Object v = evalExpr(args.get(0), env, params);
-                if (v instanceof String s) yield (long) s.length();
-                if (v instanceof List<?> l) yield (long) l.size();
-                if (v instanceof Map<?, ?> m) yield (long) m.size();
+                if (v instanceof String s) yield (long) s.codePointCount(0, s.length());
                 yield UNDEF;
             }
             case "STARTSWITH", "ENDSWITH", "CONTAINS", "STRINGEQUALS" -> {
@@ -946,10 +960,17 @@ final class CosmosSqlEngine {
         return true;
     }
 
+    private static boolean isIntegralNumber(Object v) {
+        return v instanceof Byte || v instanceof Short || v instanceof Integer || v instanceof Long;
+    }
+
     private static boolean sqlValuesEqual(Object a, Object b) {
         if (a == UNDEF || b == UNDEF) return false;
         if (a == null && b == null) return true;
         if (a == null || b == null) return false;
+        if (isIntegralNumber(a) && isIntegralNumber(b)) {
+            return ((Number) a).longValue() == ((Number) b).longValue();
+        }
         if (a instanceof Number na && b instanceof Number nb) {
             return Double.compare(na.doubleValue(), nb.doubleValue()) == 0;
         }
@@ -958,6 +979,9 @@ final class CosmosSqlEngine {
 
     private static Integer compareSqlValues(Object a, Object b) {
         if (a == UNDEF || b == UNDEF || a == null || b == null) return null;
+        if (isIntegralNumber(a) && isIntegralNumber(b)) {
+            return Long.compare(((Number) a).longValue(), ((Number) b).longValue());
+        }
         if (a instanceof Number na && b instanceof Number nb) {
             return Double.compare(na.doubleValue(), nb.doubleValue());
         }

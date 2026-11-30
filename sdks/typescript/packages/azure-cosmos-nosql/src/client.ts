@@ -156,6 +156,7 @@ export class GcpCosmosClient extends BridgeClient<Firestore> {
       new AuditedFirestore({
         projectId: options.projectId ?? process.env["GCP_PROJECT_ID"] ?? "gcp-migration-bridges",
         databaseId: options.databaseId ?? "(default)",
+        useBigInt: true,
       });
     super(fs, {
       schemaMode: options.schemaMode ?? schemaModeFromEnv(),

@@ -217,7 +217,7 @@ public class SqsSnsBridgeClientTests
         await Assert.ThrowsAsync<TopicNotFoundException>(() => sns.PublishAsync("order-events", "hi"));
 
         Assert.Equal(
-            "(attributes.event_type = \"order.created\" OR attributes.event_type = \"order.paid\")",
+            "(attributes.event_type = \"order.created\" OR attributes.event_type = \"order.paid\" OR attributes.\"_t.event_type\" = \"String.Array\")",
             SnsFilterPolicy.CompilePubSubFilter("{\"event_type\":[\"order.created\",\"order.paid\"]}"));
         Assert.True(SnsFilterPolicy.MatchesFilterPolicy(
             "{\"event_type\":[{\"prefix\":\"order.\"}],\"amount\":[{\"numeric\":[\">=\",10,\"<\",100]}],\"ip\":[{\"cidr\":\"10.0.0.0/8\"}]}",

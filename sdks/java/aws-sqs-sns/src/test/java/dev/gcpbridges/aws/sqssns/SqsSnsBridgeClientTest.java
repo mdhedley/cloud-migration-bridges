@@ -380,7 +380,7 @@ class SqsSnsBridgeClientTest {
         assertThrows(ReceiptHandleIsInvalidException.class, () -> codec.decode(rh, "other-queue"));
 
         assertEquals(
-                "(attributes.event_type = \"order.created\" OR attributes.event_type = \"order.paid\")",
+                "(attributes.event_type = \"order.created\" OR attributes.event_type = \"order.paid\" OR attributes.\"_t.event_type\" = \"String.Array\")",
                 SnsFilterPolicy.compilePubSubFilter(Map.of("event_type", List.of("order.created", "order.paid"))));
         assertTrue(SnsFilterPolicy.matchesFilterPolicy(
                 Map.of(

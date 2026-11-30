@@ -323,13 +323,25 @@ public class CosmosBridgeClientTests
             await badIt.ReadNextAsync();
         });
 
-        string[] badPaginationAndOverflowQueries =
+        string[] validSciPaginationQueries =
         [
             "SELECT TOP 1e2 * FROM c",
-            "SELECT TOP 1e-2 * FROM c",
-            "SELECT TOP 99999999999 * FROM c",
             "SELECT * FROM c OFFSET 1e2 LIMIT 1",
             "SELECT * FROM c OFFSET 0 LIMIT 1e2",
+        ];
+        foreach (var goodSciSql in validSciPaginationQueries)
+        {
+            using var okIt = container.GetItemQueryIterator<Dictionary<string, object?>>(goodSciSql);
+            await okIt.ReadNextAsync();
+        }
+
+        string[] badPaginationAndOverflowQueries =
+        [
+            "SELECT TOP 1e-2 * FROM c",
+            "SELECT TOP 1.5 * FROM c",
+            "SELECT TOP 99999999999 * FROM c",
+            "SELECT * FROM c OFFSET 1e-2 LIMIT 1",
+            "SELECT * FROM c OFFSET 0 LIMIT 1.5",
             "SELECT * FROM c OFFSET 99999999999 LIMIT 1",
             "SELECT * FROM c OFFSET 0 LIMIT 99999999999",
             "SELECT * FROM c WHERE c.total = 1e500",

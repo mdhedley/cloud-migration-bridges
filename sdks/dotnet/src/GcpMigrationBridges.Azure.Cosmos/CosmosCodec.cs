@@ -156,7 +156,7 @@ public static partial class CosmosCodec
         JsonValueKind.Null or JsonValueKind.Undefined => null,
         JsonValueKind.True => true,
         JsonValueKind.False => false,
-        JsonValueKind.Number => el.TryGetInt64(out long l) ? l : el.GetDouble(),
+        JsonValueKind.Number => el.TryGetInt64(out long l) ? (object)l : el.GetDouble(),
         JsonValueKind.String => el.GetString(),
         JsonValueKind.Array => el.EnumerateArray().Select(NormalizeJsonElement).ToList(),
         JsonValueKind.Object => el.EnumerateObject().ToDictionary(p => p.Name, p => NormalizeJsonElement(p.Value), StringComparer.Ordinal),

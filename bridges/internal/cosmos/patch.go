@@ -1,11 +1,37 @@
 package cosmos
 
 import (
+	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 )
+
+type invalidPatchPathError struct {
+	msg string
+}
+
+func (e *invalidPatchPathError) Error() string {
+	return e.msg
+}
+
+func invalidPatchPathDomainErr(msg string, cause error) error {
+	return &errmap.DomainError{
+		Kind:       errmap.KindInvalidArgument,
+		Origin:     errmap.OriginBridgeSemanticStrict,
+		Code:       "BadRequest",
+		HTTPStatus: http.StatusBadRequest,
+		Message:    msg,
+		ExtraHeaders: map[string]string{
+			errmap.HeaderBridgeErrorOrigin: string(errmap.OriginBridgeSemanticStrict),
+		},
+		Cause: cause,
+	}
+}
 
 const MaxPatchOperations = 10
 
@@ -60,6 +86,10 @@ func ApplyPatch(doc map[string]any, req PatchRequest) (map[string]any, error) {
 		kind := strings.ToLower(strings.TrimSpace(op.Op))
 		segs, err := parsePatchPointer(op.Path)
 		if err != nil {
+			var pathErr *invalidPatchPathError
+			if errors.As(err, &pathErr) {
+				return nil, invalidPatchPathDomainErr(err.Error(), err)
+			}
 			return nil, badRequestErr(err.Error())
 		}
 		switch kind {
@@ -86,6 +116,10 @@ func ApplyPatch(doc map[string]any, req PatchRequest) (map[string]any, error) {
 		case "move":
 			fromSegs, ferr := parsePatchPointer(op.From)
 			if ferr != nil {
+				var pathErr *invalidPatchPathError
+				if errors.As(ferr, &pathErr) {
+					return nil, invalidPatchPathDomainErr("Invalid patch 'from' path: "+ferr.Error(), ferr)
+				}
 				return nil, badRequestErr("Invalid patch 'from' path: " + ferr.Error())
 			}
 			val, ok := getAtPath(cur, fromSegs)
@@ -147,7 +181,7 @@ func EvaluatePatchCondition(cond string, doc map[string]any) (bool, error) {
 
 func parsePatchPointer(path string) ([]string, error) {
 	if !strings.HasPrefix(path, "/") {
-		return nil, fmt.Errorf("patch path %q must start with '/'", path)
+		return nil, &invalidPatchPathError{msg: fmt.Sprintf("patch path %q must start with '/'", path)}
 	}
 	rawSegs := strings.Split(path[1:], "/")
 	if len(rawSegs) == 0 || (len(rawSegs) == 1 && rawSegs[0] == "") {

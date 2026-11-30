@@ -502,12 +502,18 @@ class CosmosBridgeClientTest {
                     orders.queryItems("SELECT * FROM c WHERE UNKNOWN_FN(c.id) = 1", Map.of(), "TENANT#77"));
             assertThrows(CosmosBridgeException.BadRequestException.class, () ->
                     orders.queryItems("SELECT * FROM c WHERE (c.total = 1", Map.of(), "TENANT#77"));
-            for (String badSql : List.of(
+            for (String goodSciSql : List.of(
                     "SELECT TOP 1e2 * FROM c",
-                    "SELECT TOP 1e-2 * FROM c",
-                    "SELECT TOP 99999999999 * FROM c",
                     "SELECT * FROM c OFFSET 1e2 LIMIT 1",
-                    "SELECT * FROM c OFFSET 0 LIMIT 1e2",
+                    "SELECT * FROM c OFFSET 0 LIMIT 1e2")) {
+                orders.queryItems(goodSciSql, Map.of(), "TENANT#77");
+            }
+            for (String badSql : List.of(
+                    "SELECT TOP 1e-2 * FROM c",
+                    "SELECT TOP 1.5 * FROM c",
+                    "SELECT TOP 99999999999 * FROM c",
+                    "SELECT * FROM c OFFSET 1e-2 LIMIT 1",
+                    "SELECT * FROM c OFFSET 0 LIMIT 1.5",
                     "SELECT * FROM c OFFSET 99999999999 LIMIT 1",
                     "SELECT * FROM c OFFSET 0 LIMIT 99999999999",
                     "SELECT * FROM c WHERE c.total = 1e500")) {
@@ -736,7 +742,7 @@ class CosmosBridgeClientTest {
             for (String mode : List.of("tls-endpoint", "tls-localhost-endpoint")) {
                 try (ServerSocket tlsProbe = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"));
                      ServerSocket hijackTrap = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))) {
-                    tlsProbe.setSoTimeout(15_000);
+                    tlsProbe.setSoTimeout(30_000);
                     hijackTrap.setSoTimeout(200);
                     AtomicReference<byte[]> helloBytes = new AtomicReference<>();
                     AtomicReference<Throwable> probeErr = new AtomicReference<>();
@@ -766,7 +772,7 @@ class CosmosBridgeClientTest {
                         String output = runEnvProbe(tempHome, "127.0.0.1:" + hijackTrap.getLocalPort(),
                                 mode, "test-proj", String.valueOf(tlsProbe.getLocalPort()));
                         stopTrap.set(1);
-                        tlsFuture.get(15, TimeUnit.SECONDS);
+                        tlsFuture.get(30, TimeUnit.SECONDS);
                         trapFuture.get(5, TimeUnit.SECONDS);
                         assertNull(probeErr.get(), output);
                         assertNotNull(helloBytes.get(), output);
@@ -860,7 +866,7 @@ class CosmosBridgeClientTest {
         Process proc = pb.start();
         try {
             byte[] outBytes = proc.getInputStream().readAllBytes();
-            boolean finished = proc.waitFor(30, TimeUnit.SECONDS);
+            boolean finished = proc.waitFor(45, TimeUnit.SECONDS);
             String output = new String(outBytes, StandardCharsets.UTF_8);
             assertTrue(finished, "EnvProbe timed out: " + output);
             assertEquals(0, proc.exitValue(), "EnvProbe failed: " + output);

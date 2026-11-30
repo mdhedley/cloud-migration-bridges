@@ -213,11 +213,106 @@ func (p *exprParser) consumeKeyword(kw string) bool {
 	return false
 }
 
+var ddbExprReservedKeywords = map[string]struct{}{
+	"ABORT": {}, "ABSOLUTE": {}, "ACTION": {}, "ADD": {}, "AFTER": {}, "AGENT": {}, "AGGREGATE": {},
+	"ALL": {}, "ALLOCATE": {}, "ALTER": {}, "ANALYZE": {}, "AND": {}, "ANY": {}, "ARCHIVE": {}, "ARE": {},
+	"ARRAY": {}, "AS": {}, "ASC": {}, "ASCII": {}, "ASENSITIVE": {}, "ASSERTION": {}, "ASYMMETRIC": {},
+	"AT": {}, "ATOMIC": {}, "ATTACH": {}, "ATTRIBUTE": {}, "AUTH": {}, "AUTHORIZATION": {}, "AUTHORIZE": {},
+	"AUTO": {}, "AVG": {}, "BACK": {}, "BACKUP": {}, "BASE": {}, "BATCH": {}, "BEFORE": {}, "BEGIN": {},
+	"BETWEEN": {}, "BIGINT": {}, "BINARY": {}, "BIT": {}, "BLOB": {}, "BLOCK": {}, "BOOLEAN": {},
+	"BOTH": {}, "BREADTH": {}, "BUCKET": {}, "BULK": {}, "BY": {}, "BYTE": {}, "CALL": {}, "CALLED": {},
+	"CALLING": {}, "CAPACITY": {}, "CASCADE": {}, "CASCADED": {}, "CASE": {}, "CAST": {}, "CATALOG": {},
+	"CHAR": {}, "CHARACTER": {}, "CHECK": {}, "CLASS": {}, "CLOB": {}, "CLOSE": {}, "CLUSTER": {},
+	"CLUSTERED": {}, "CLUSTERING": {}, "CLUSTERS": {}, "COALESCE": {}, "COLLATE": {}, "COLLATION": {},
+	"COLLECTION": {}, "COLUMN": {}, "COLUMNS": {}, "COMBINE": {}, "COMMENT": {}, "COMMIT": {},
+	"COMPACT": {}, "COMPILE": {}, "COMPRESS": {}, "CONDITION": {}, "CONFLICT": {}, "CONNECT": {},
+	"CONNECTION": {}, "CONSISTENCY": {}, "CONSISTENT": {}, "CONSTRAINT": {}, "CONSTRAINTS": {},
+	"CONSTRUCTOR": {}, "CONSUMED": {}, "CONTINUE": {}, "CONVERT": {}, "COPY": {}, "CORRESPONDING": {},
+	"COUNT": {}, "COUNTER": {}, "CREATE": {}, "CROSS": {}, "CUBE": {}, "CURRENT": {}, "CURSOR": {},
+	"CYCLE": {}, "DATA": {}, "DATABASE": {}, "DATE": {}, "DATETIME": {}, "DAY": {}, "DEALLOCATE": {},
+	"DEC": {}, "DECIMAL": {}, "DECLARE": {}, "DEFAULT": {}, "DEFERRABLE": {}, "DEFERRED": {},
+	"DEFINE": {}, "DEFINED": {}, "DEFINITION": {}, "DELETE": {}, "DELIMITED": {}, "DEPTH": {},
+	"DEREF": {}, "DESC": {}, "DESCRIBE": {}, "DESCRIPTOR": {}, "DETACH": {}, "DETERMINISTIC": {},
+	"DIAGNOSTICS": {}, "DIRECTORIES": {}, "DISABLE": {}, "DISCONNECT": {}, "DISTINCT": {}, "DISTRIBUTE": {},
+	"DO": {}, "DOMAIN": {}, "DOUBLE": {}, "DROP": {}, "DUMP": {}, "DURATION": {}, "DYNAMIC": {},
+	"EACH": {}, "ELEMENT": {}, "ELSE": {}, "ELSEIF": {}, "EMPTY": {}, "ENABLE": {}, "END": {},
+	"EQUAL": {}, "EQUALS": {}, "ERROR": {}, "ESCAPE": {}, "ESCAPED": {}, "EVAL": {}, "EVALUATE": {},
+	"EXCEEDED": {}, "EXCEPT": {}, "EXCEPTION": {}, "EXCEPTIONS": {}, "EXCLUSIVE": {}, "EXEC": {},
+	"EXECUTE": {}, "EXISTS": {}, "EXIT": {}, "EXPLAIN": {}, "EXPLODE": {}, "EXPORT": {}, "EXPRESSION": {},
+	"EXTENDED": {}, "EXTERNAL": {}, "EXTRACT": {}, "FAIL": {}, "FALSE": {}, "FAMILY": {}, "FETCH": {},
+	"FIELDS": {}, "FILE": {}, "FILTER": {}, "FILTERING": {}, "FINAL": {}, "FINISH": {}, "FIRST": {},
+	"FIXED": {}, "FLATTERN": {}, "FLOAT": {}, "FOR": {}, "FORCE": {}, "FOREIGN": {}, "FORMAT": {},
+	"FORWARD": {}, "FOUND": {}, "FREE": {}, "FROM": {}, "FULL": {}, "FUNCTION": {}, "FUNCTIONS": {},
+	"GENERAL": {}, "GENERATE": {}, "GET": {}, "GLOB": {}, "GLOBAL": {}, "GO": {}, "GOTO": {},
+	"GRANT": {}, "GREATER": {}, "GROUP": {}, "GROUPING": {}, "HANDLER": {}, "HASH": {}, "HAVE": {},
+	"HAVING": {}, "HEAP": {}, "HIDDEN": {}, "HOLD": {}, "HOUR": {}, "IDENTIFIED": {}, "IDENTITY": {},
+	"IF": {}, "IGNORE": {}, "IMMEDIATE": {}, "IMPORT": {}, "IN": {}, "INCLUDING": {}, "INCLUSIVE": {},
+	"INCREMENT": {}, "INCREMENTAL": {}, "INDEX": {}, "INDEXED": {}, "INDEXES": {}, "INDICATOR": {},
+	"INFINITE": {}, "INITIALLY": {}, "INLINE": {}, "INNER": {}, "INNTER": {}, "INOUT": {}, "INPUT": {},
+	"INSENSITIVE": {}, "INSERT": {}, "INSTEAD": {}, "INT": {}, "INTEGER": {}, "INTERSECT": {},
+	"INTERVAL": {}, "INTO": {}, "INVALIDATE": {}, "IS": {}, "ISOLATION": {}, "ITEM": {}, "ITEMS": {},
+	"ITERATE": {}, "JOIN": {}, "KEY": {}, "KEYS": {}, "LAG": {}, "LANGUAGE": {}, "LARGE": {}, "LAST": {},
+	"LATERAL": {}, "LEAD": {}, "LEADING": {}, "LEAVE": {}, "LEFT": {}, "LENGTH": {}, "LESS": {},
+	"LEVEL": {}, "LIKE": {}, "LIMIT": {}, "LIMITED": {}, "LINES": {}, "LIST": {}, "LOAD": {}, "LOCAL": {},
+	"LOCALTIME": {}, "LOCALTIMESTAMP": {}, "LOCATION": {}, "LOCATOR": {}, "LOCK": {}, "LOCKS": {},
+	"LOG": {}, "LOGED": {}, "LONG": {}, "LOOP": {}, "LOWER": {}, "MAP": {}, "MATCH": {}, "MATERIALIZED": {},
+	"MAX": {}, "MAXLEN": {}, "MEMBER": {}, "MERGE": {}, "METHOD": {}, "METRICS": {}, "MIN": {},
+	"MINUS": {}, "MINUTE": {}, "MISSING": {}, "MOD": {}, "MODE": {}, "MODIFIES": {}, "MODIFY": {},
+	"MODULE": {}, "MONTH": {}, "MULTI": {}, "MULTISET": {}, "NAME": {}, "NAMES": {}, "NATIONAL": {},
+	"NATURAL": {}, "NCHAR": {}, "NCLOB": {}, "NEW": {}, "NEXT": {}, "NO": {}, "NONE": {}, "NOT": {},
+	"NULL": {}, "NULLIF": {}, "NUMBER": {}, "NUMERIC": {}, "OBJECT": {}, "OF": {}, "OFFLINE": {},
+	"OFFSET": {}, "OLD": {}, "ON": {}, "ONLINE": {}, "ONLY": {}, "OPAQUE": {}, "OPEN": {}, "OPERATOR": {},
+	"OPTION": {}, "OR": {}, "ORDER": {}, "ORDINALITY": {}, "OTHER": {}, "OTHERS": {}, "OUT": {},
+	"OUTER": {}, "OUTPUT": {}, "OVER": {}, "OVERLAPS": {}, "OVERRIDE": {}, "OWNER": {}, "PAD": {},
+	"PARALLEL": {}, "PARAMETER": {}, "PARAMETERS": {}, "PARTIAL": {}, "PARTITION": {}, "PARTITIONED": {},
+	"PARTITIONS": {}, "PATH": {}, "PERCENT": {}, "PERCENTILE": {}, "PERMISSION": {}, "PERMISSIONS": {},
+	"PIPE": {}, "PIPELINED": {}, "PLAN": {}, "POOL": {}, "POSITION": {}, "PRECISION": {}, "PREPARE": {},
+	"PRESERVE": {}, "PRIMARY": {}, "PRIOR": {}, "PRIVATE": {}, "PRIVILEGES": {}, "PROCEDURE": {},
+	"PROCESSED": {}, "PROJECT": {}, "PROJECTION": {}, "PROPERTY": {}, "PROVISIONING": {}, "PUBLIC": {},
+	"PUT": {}, "QUERY": {}, "QUIT": {}, "QUORUM": {}, "RAISE": {}, "RANDOM": {}, "RANGE": {},
+	"RANK": {}, "RAW": {}, "READ": {}, "READS": {}, "REAL": {}, "REBUILD": {}, "RECORD": {},
+	"RECURSIVE": {}, "REDUCE": {}, "REF": {}, "REFERENCE": {}, "REFERENCES": {}, "REFERENCING": {},
+	"REGEXP": {}, "REGION": {}, "REINDEX": {}, "RELATIVE": {}, "RELEASE": {}, "REMAINDER": {},
+	"RENAME": {}, "REPEAT": {}, "REPLACE": {}, "REQUEST": {}, "RESET": {}, "RESIGNAL": {}, "RESOURCE": {},
+	"RESPONSE": {}, "RESTORE": {}, "RESTRICT": {}, "RESULT": {}, "RETURN": {}, "RETURNING": {},
+	"RETURNS": {}, "REVERSE": {}, "REVOKE": {}, "RIGHT": {}, "ROLE": {}, "ROLES": {}, "ROLLBACK": {},
+	"ROLLUP": {}, "ROUTINE": {}, "ROW": {}, "ROWS": {}, "RULE": {}, "RULES": {}, "SAMPLE": {},
+	"SATISFIES": {}, "SAVE": {}, "SAVEPOINT": {}, "SCAN": {}, "SCHEMA": {}, "SCOPE": {}, "SCROLL": {},
+	"SEARCH": {}, "SECOND": {}, "SECTION": {}, "SEGMENT": {}, "SEGMENTS": {}, "SELECT": {}, "SELF": {},
+	"SEMI": {}, "SENSITIVE": {}, "SEPARATE": {}, "SEQUENCE": {}, "SERIALIZABLE": {}, "SESSION": {},
+	"SET": {}, "SETS": {}, "SHARD": {}, "SHARE": {}, "SHARED": {}, "SHORT": {}, "SHOW": {}, "SIGNAL": {},
+	"SIMILAR": {}, "SIZE": {}, "SKEWED": {}, "SMALLINT": {}, "SNAPSHOT": {}, "SOME": {}, "SOURCE": {},
+	"SPACE": {}, "SPACES": {}, "SPARSE": {}, "SPECIFIC": {}, "SPECIFICTYPE": {}, "SPLIT": {}, "SQL": {},
+	"SQLCODE": {}, "SQLERROR": {}, "SQLEXCEPTION": {}, "SQLSTATE": {}, "SQLWARNING": {}, "START": {},
+	"STATE": {}, "STATIC": {}, "STATUS": {}, "STORAGE": {}, "STORE": {}, "STORED": {}, "STREAM": {},
+	"STRING": {}, "STRUCT": {}, "STYLE": {}, "SUB": {}, "SUBMULTISET": {}, "SUBPARTITION": {},
+	"SUBSTRING": {}, "SUBTYPE": {}, "SUM": {}, "SUPER": {}, "SYMMETRIC": {}, "SYNONYM": {}, "SYSTEM": {},
+	"TABLE": {}, "TABLESAMPLE": {}, "TEMP": {}, "TEMPORARY": {}, "TERMINATED": {}, "TEXT": {}, "THAN": {},
+	"THEN": {}, "THROUGHPUT": {}, "TIME": {}, "TIMESTAMP": {}, "TIMEZONE": {}, "TINYINT": {}, "TO": {},
+	"TOKEN": {}, "TOTAL": {}, "TOUCH": {}, "TRAILING": {}, "TRANSACTION": {}, "TRANSFORM": {},
+	"TRANSLATE": {}, "TRANSLATION": {}, "TREAT": {}, "TRIGGER": {}, "TRIM": {}, "TRUE": {}, "TRUNCATE": {},
+	"TTL": {}, "TUPLE": {}, "TYPE": {}, "UNDER": {}, "UNDO": {}, "UNION": {}, "UNIQUE": {}, "UNIT": {},
+	"UNKNOWN": {}, "UNLOGGED": {}, "UNNEST": {}, "UNPROCESSED": {}, "UNSIGNED": {}, "UNTIL": {},
+	"UPDATE": {}, "UPPER": {}, "URL": {}, "USAGE": {}, "USE": {}, "USER": {}, "USERS": {}, "USING": {},
+	"UUID": {}, "VACUUM": {}, "VALUE": {}, "VALUED": {}, "VALUES": {}, "VARCHAR": {}, "VARIABLE": {},
+	"VARIANCE": {}, "VARINT": {}, "VARYING": {}, "VIEW": {}, "VIEWS": {}, "VIRTUAL": {}, "VOID": {},
+	"WAIT": {}, "WHEN": {}, "WHENEVER": {}, "WHERE": {}, "WHILE": {}, "WINDOW": {}, "WITH": {},
+	"WITHIN": {}, "WITHOUT": {}, "WORK": {}, "WRAPPED": {}, "WRITE": {}, "YEAR": {}, "ZONE": {},
+}
+
+func isDDBExprReservedKeyword(s string) bool {
+	_, ok := ddbExprReservedKeywords[strings.ToUpper(s)]
+	return ok
+}
+
 func (p *exprParser) parsePath() (DocPath, error) {
 	t := p.next()
 	var segs DocPath
 	switch t.kind {
 	case tokIdent:
+		if isDDBExprReservedKeyword(t.val) {
+			return nil, validationErr(fmt.Sprintf("Invalid expression: Attribute name is a reserved keyword; reserved keyword: %s", t.val))
+		}
 		segs = append(segs, PathSeg{Attr: t.val})
 	case tokNameAlias:
 		resolved, err := ResolveAttrName(t.val, p.names)
@@ -236,6 +331,9 @@ func (p *exprParser) parsePath() (DocPath, error) {
 			nt := p.next()
 			switch nt.kind {
 			case tokIdent:
+				if isDDBExprReservedKeyword(nt.val) {
+					return nil, validationErr(fmt.Sprintf("Invalid expression: Attribute name is a reserved keyword; reserved keyword: %s", nt.val))
+				}
 				segs = append(segs, PathSeg{Attr: nt.val})
 			case tokNameAlias:
 				resolved, err := ResolveAttrName(nt.val, p.names)
@@ -822,7 +920,154 @@ func ParseUpdateExpression(expr string, names map[string]string, values map[stri
 			return nil, validationErr(fmt.Sprintf("Invalid UpdateExpression clause keyword %q", t.val))
 		}
 	}
+	if err := checkUpdatePathOverlaps(plan); err != nil {
+		return nil, err
+	}
 	return plan, nil
+}
+
+func checkUpdatePathOverlaps(plan *UpdatePlan) error {
+	var all []DocPath
+	for _, s := range plan.Sets {
+		all = append(all, s.Path)
+	}
+	all = append(all, plan.Removes...)
+	for _, a := range plan.Adds {
+		all = append(all, a.Path)
+	}
+	for _, d := range plan.Deletes {
+		all = append(all, d.Path)
+	}
+	for i := 0; i < len(all); i++ {
+		for j := i + 1; j < len(all); j++ {
+			if docPathsOverlap(all[i], all[j]) {
+				return validationErr("Invalid UpdateExpression: Two document paths overlap with each other; must remove or rewrite one of these paths")
+			}
+		}
+	}
+	return nil
+}
+
+func docPathsOverlap(a, b DocPath) bool {
+	n := len(a)
+	if len(b) < n {
+		n = len(b)
+	}
+	for i := 0; i < n; i++ {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return n > 0
+}
+
+// ValidateExpressionAliases ensures every key in ExpressionAttributeNames and
+// ExpressionAttributeValues is referenced in at least one of exprs.
+func ValidateExpressionAliases(names map[string]string, values map[string]AttributeValue, exprs ...string) error {
+	if len(names) == 0 && len(values) == 0 {
+		return nil
+	}
+	usedNames := make(map[string]bool, len(names))
+	usedValues := make(map[string]bool, len(values))
+	for _, expr := range exprs {
+		if strings.TrimSpace(expr) == "" {
+			continue
+		}
+		toks, err := tokenizeExpr(expr)
+		if err != nil {
+			continue
+		}
+		for _, tok := range toks {
+			switch tok.kind {
+			case tokNameAlias:
+				usedNames[tok.val] = true
+			case tokValAlias:
+				usedValues[tok.val] = true
+			}
+		}
+	}
+	for k := range names {
+		if !usedNames[k] {
+			return validationErr(fmt.Sprintf("Value provided in ExpressionAttributeNames unused in expressions: keys: {%s}", k))
+		}
+	}
+	for k := range values {
+		if !usedValues[k] {
+			return validationErr(fmt.Sprintf("Value provided in ExpressionAttributeValues unused in expressions: keys: {%s}", k))
+		}
+	}
+	return nil
+}
+
+// CondNodeTopLevelAttrs returns all top-level attribute names referenced by node.
+func CondNodeTopLevelAttrs(node CondNode) []string {
+	if node == nil {
+		return nil
+	}
+	var out []string
+	var collectOp func(op Operand)
+	collectOp = func(op Operand) {
+		switch o := op.(type) {
+		case *opPath:
+			if len(o.path) > 0 && !o.path[0].IsIndex {
+				out = append(out, o.path[0].Attr)
+			}
+		case *opSize:
+			if len(o.path) > 0 && !o.path[0].IsIndex {
+				out = append(out, o.path[0].Attr)
+			}
+		}
+	}
+	var walk func(n CondNode)
+	walk = func(n CondNode) {
+		switch c := n.(type) {
+		case *condOr:
+			walk(c.left)
+			walk(c.right)
+		case *condAnd:
+			walk(c.left)
+			walk(c.right)
+		case *condNot:
+			walk(c.inner)
+		case *condCmp:
+			collectOp(c.left)
+			collectOp(c.right)
+		case *condBetween:
+			collectOp(c.val)
+			collectOp(c.lo)
+			collectOp(c.hi)
+		case *condIn:
+			collectOp(c.val)
+			for _, x := range c.list {
+				collectOp(x)
+			}
+		case *condAttrExists:
+			if len(c.path) > 0 && !c.path[0].IsIndex {
+				out = append(out, c.path[0].Attr)
+			}
+		case *condAttrNotExists:
+			if len(c.path) > 0 && !c.path[0].IsIndex {
+				out = append(out, c.path[0].Attr)
+			}
+		case *condAttrType:
+			if len(c.path) > 0 && !c.path[0].IsIndex {
+				out = append(out, c.path[0].Attr)
+			}
+			collectOp(c.wantType)
+		case *condBeginsWith:
+			if len(c.path) > 0 && !c.path[0].IsIndex {
+				out = append(out, c.path[0].Attr)
+			}
+			collectOp(c.prefix)
+		case *condContains:
+			if len(c.path) > 0 && !c.path[0].IsIndex {
+				out = append(out, c.path[0].Attr)
+			}
+			collectOp(c.operand)
+		}
+	}
+	walk(node)
+	return out
 }
 
 func (p *exprParser) parseSetRHS() (SetRHS, error) {

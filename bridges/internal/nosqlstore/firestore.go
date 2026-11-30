@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net"
 	"os"
@@ -265,9 +266,55 @@ func (f *FirestoreStore) Delete(ctx context.Context, collection, id string, prec
 	return prev, nil
 }
 
+func validateFirestoreKeyRange(q KeyRange) error {
+	for _, bound := range []struct {
+		name string
+		val  string
+	}{
+		{"PrefixID", q.PrefixID},
+		{"StartAt", q.StartAt},
+		{"AfterID", q.AfterID},
+		{"StartAfter", q.StartAfter},
+		{"EndAt", q.EndAt},
+		{"EndBefore", q.EndBefore},
+	} {
+		if strings.Contains(bound.val, "/") {
+			return fmt.Errorf("nosqlstore/firestore: %s %q must not contain '/'", bound.name, bound.val)
+		}
+	}
+	return nil
+}
+
+func applyFirestoreKeyRangeWhere(fq firestore.Query, col *firestore.CollectionRef, q KeyRange) firestore.Query {
+	if q.PrefixID != "" {
+		fq = fq.Where(firestore.DocumentID, ">=", col.Doc(q.PrefixID)).
+			Where(firestore.DocumentID, "<", col.Doc(q.PrefixID+"\uf8ff"))
+	}
+	if q.StartAt != "" {
+		fq = fq.Where(firestore.DocumentID, ">=", col.Doc(q.StartAt))
+	}
+	if q.AfterID != "" {
+		fq = fq.Where(firestore.DocumentID, ">", col.Doc(q.AfterID))
+	}
+	if q.EndAt != "" {
+		fq = fq.Where(firestore.DocumentID, "<=", col.Doc(q.EndAt))
+	}
+	if q.EndBefore != "" {
+		fq = fq.Where(firestore.DocumentID, "<", col.Doc(q.EndBefore))
+	}
+	if q.StartAfter != "" {
+		if q.Descending {
+			fq = fq.Where(firestore.DocumentID, "<", col.Doc(q.StartAfter))
+		} else {
+			fq = fq.Where(firestore.DocumentID, ">", col.Doc(q.StartAfter))
+		}
+	}
+	return fq
+}
+
 func (f *FirestoreStore) buildScanQuery(q KeyRange) (firestore.Query, error) {
-	if strings.Contains(q.PrefixID, "/") {
-		return firestore.Query{}, fmt.Errorf("nosqlstore/firestore: PrefixID %q must not contain '/'", q.PrefixID)
+	if err := validateFirestoreKeyRange(q); err != nil {
+		return firestore.Query{}, err
 	}
 	dir := firestore.Asc
 	if q.Descending {
@@ -275,16 +322,7 @@ func (f *FirestoreStore) buildScanQuery(q KeyRange) (firestore.Query, error) {
 	}
 	col := f.client.Collection(q.Collection)
 	fq := col.OrderBy(firestore.DocumentID, dir)
-	if q.PrefixID != "" {
-		fq = fq.Where(firestore.DocumentID, ">=", col.Doc(q.PrefixID)).
-			Where(firestore.DocumentID, "<", col.Doc(q.PrefixID+"\uf8ff"))
-	}
-	if q.StartAfter != "" {
-		fq = fq.StartAfter(q.StartAfter)
-	}
-	if q.EndAt != "" {
-		fq = fq.EndAt(q.EndAt)
-	}
+	fq = applyFirestoreKeyRangeWhere(fq, col, q)
 	if q.Limit > 0 {
 		fq = fq.Limit(q.Limit + 1)
 	}
@@ -292,14 +330,281 @@ func (f *FirestoreStore) buildScanQuery(q KeyRange) (firestore.Query, error) {
 }
 
 func (f *FirestoreStore) ScanRange(ctx context.Context, q KeyRange) ([]*Document, bool, error) {
-	fq, err := f.buildScanQuery(q)
+	if q.Limit <= 0 {
+		fq, err := f.buildScanQuery(q)
+		if err != nil {
+			return nil, false, err
+		}
+		snaps, err := fq.Documents(ctx).GetAll()
+		if err != nil {
+			if q.Descending && status.Code(err) == codes.FailedPrecondition {
+				return f.scanDescendingViaAsc(ctx, q)
+			}
+			return nil, false, err
+		}
+		now := time.Now().UTC()
+		out := make([]*Document, 0, len(snaps))
+		for _, snap := range snaps {
+			doc := snapToDocument(q.Collection, snap)
+			if doc.ExpireAt != nil && !now.Before(*doc.ExpireAt) {
+				continue
+			}
+			out = append(out, doc)
+		}
+		return out, false, nil
+	}
+
+	cur := q
+	cur.Limit = 0
+	now := time.Now().UTC()
+	var out []*Document
+	var lastID string
+	for len(out) < q.Limit+1 {
+		need := q.Limit + 1 - len(out)
+		fq, err := f.buildScanQuery(cur)
+		if err != nil {
+			return nil, false, err
+		}
+		fq = fq.Limit(need)
+		snaps, err := fq.Documents(ctx).GetAll()
+		if err != nil {
+			if q.Descending && status.Code(err) == codes.FailedPrecondition {
+				return f.scanDescendingViaAsc(ctx, q)
+			}
+			return nil, false, err
+		}
+		for _, snap := range snaps {
+			doc := snapToDocument(q.Collection, snap)
+			if doc.ExpireAt != nil && !now.Before(*doc.ExpireAt) {
+				continue
+			}
+			out = append(out, doc)
+		}
+		if len(snaps) < need || len(out) >= q.Limit+1 {
+			break
+		}
+		nextLastID := snaps[len(snaps)-1].Ref.ID
+		if nextLastID == lastID {
+			break
+		}
+		lastID = nextLastID
+		cur.StartAfter = lastID
+	}
+
+	hasMore := false
+	if len(out) > q.Limit {
+		hasMore = true
+		out = out[:q.Limit]
+	}
+	return out, hasMore, nil
+}
+
+func (f *FirestoreStore) scanDescendingViaAsc(ctx context.Context, q KeyRange) ([]*Document, bool, error) {
+	ascQ := q
+	ascQ.Descending = false
+	ascQ.Limit = 0
+	if q.StartAfter != "" {
+		if ascQ.EndBefore == "" || q.StartAfter < ascQ.EndBefore {
+			ascQ.EndBefore = q.StartAfter
+		}
+		ascQ.StartAfter = ""
+	}
+	docs, _, err := f.ScanRange(ctx, ascQ)
 	if err != nil {
 		return nil, false, err
+	}
+	for i, j := 0, len(docs)-1; i < j; i, j = i+1, j-1 {
+		docs[i], docs[j] = docs[j], docs[i]
+	}
+	hasMore := false
+	if q.Limit > 0 && len(docs) > q.Limit {
+		hasMore = true
+		docs = docs[:q.Limit]
+	}
+	return docs, hasMore, nil
+}
+
+// Query implements QueryStore over Cloud Firestore with composite index pushdown
+// and automatic FailedPrecondition fallback to bounded ScanRange.
+func (f *FirestoreStore) Query(ctx context.Context, q StructuredQuery) ([]*Document, bool, error) {
+	q = normalizeStructuredQuery(q)
+	if err := validateFirestoreKeyRange(q.KeyRange); err != nil {
+		return nil, false, err
+	}
+
+	if len(q.Filters) == 0 && len(q.OrderBy) == 0 {
+		effLimit := q.Limit
+		if effLimit == 0 {
+			effLimit = q.KeyRange.Limit
+		}
+		unbounded := isUnboundedKeyRange(q.KeyRange)
+		if unbounded && effLimit == 0 && q.MaxScanDocs > 0 {
+			kr := q.KeyRange
+			kr.Limit = q.MaxScanDocs
+			docs, hasMore, err := f.ScanRange(ctx, kr)
+			if err != nil {
+				return nil, false, err
+			}
+			if hasMore {
+				notifyQueryObserver(ctx, QueryStats{
+					Mode:           "residual_scan",
+					ScannedDocs:    q.MaxScanDocs + 1,
+					FallbackReason: "scan_limit_exceeded",
+				})
+				return nil, false, ErrScanLimitExceeded
+			}
+			notifyQueryObserver(ctx, QueryStats{Mode: "residual_scan", ScannedDocs: len(docs)})
+			return docs, false, nil
+		}
+
+		kr := q.KeyRange
+		if unbounded && q.MaxScanDocs > 0 && effLimit > q.MaxScanDocs {
+			kr.Limit = q.MaxScanDocs
+		} else {
+			kr.Limit = effLimit
+		}
+		docs, hasMore, err := f.ScanRange(ctx, kr)
+		if err != nil {
+			return nil, false, err
+		}
+		scanned := len(docs)
+		if hasMore {
+			scanned++
+		}
+		if unbounded && q.MaxScanDocs > 0 && (effLimit == 0 || effLimit > q.MaxScanDocs) && scanned > q.MaxScanDocs {
+			notifyQueryObserver(ctx, QueryStats{
+				Mode:           "residual_scan",
+				ScannedDocs:    scanned,
+				FallbackReason: "scan_limit_exceeded",
+			})
+			return nil, false, ErrScanLimitExceeded
+		}
+		mode := "pushdown"
+		if unbounded && effLimit == 0 {
+			mode = "residual_scan"
+		}
+		notifyQueryObserver(ctx, QueryStats{Mode: mode, ScannedDocs: scanned})
+		return docs, hasMore, nil
+	}
+
+	col := f.client.Collection(q.Collection)
+	fq := applyFirestoreKeyRangeWhere(col.Query, col, q.KeyRange)
+
+	canPushAll := true
+	unsupportedReason := ""
+	hasFieldInequality := false
+	inCount := 0
+	hasArrayContains := false
+
+	for _, ff := range q.Filters {
+		fp := firestore.FieldPath(strings.Split(ff.Path, "."))
+		switch ff.Op {
+		case FilterOpEq:
+			fq = fq.WherePath(fp, "==", ff.Value)
+		case FilterOpNe:
+			fq = fq.WherePath(fp, "!=", ff.Value)
+			hasFieldInequality = true
+		case FilterOpLt:
+			fq = fq.WherePath(fp, "<", ff.Value)
+			hasFieldInequality = true
+		case FilterOpLe:
+			fq = fq.WherePath(fp, "<=", ff.Value)
+			hasFieldInequality = true
+		case FilterOpGt:
+			fq = fq.WherePath(fp, ">", ff.Value)
+			hasFieldInequality = true
+		case FilterOpGe:
+			fq = fq.WherePath(fp, ">=", ff.Value)
+			hasFieldInequality = true
+		case FilterOpPrefix:
+			s, ok := ff.Value.(string)
+			if !ok {
+				canPushAll = false
+				unsupportedReason = "unsupported_expr"
+				break
+			}
+			fq = fq.WherePath(fp, ">=", s).WherePath(fp, "<", s+"\uf8ff")
+			hasFieldInequality = true
+		case FilterOpIn:
+			items, ok := toAnySlice(ff.Value)
+			if !ok {
+				canPushAll = false
+				unsupportedReason = "unsupported_expr"
+				break
+			}
+			if len(items) == 0 {
+				notifyQueryObserver(ctx, QueryStats{Mode: "pushdown", ScannedDocs: 0})
+				return nil, false, nil
+			}
+			if len(items) > 30 || inCount > 0 || hasArrayContains {
+				canPushAll = false
+				unsupportedReason = "unsupported_expr"
+				break
+			}
+			inCount++
+			fq = fq.WherePath(fp, "in", items)
+		case FilterOpArrayContains:
+			if inCount > 0 || hasArrayContains {
+				canPushAll = false
+				unsupportedReason = "unsupported_expr"
+				break
+			}
+			hasArrayContains = true
+			fq = fq.WherePath(fp, "array-contains", ff.Value)
+		default:
+			canPushAll = false
+			unsupportedReason = "unsupported_expr"
+		}
+		if !canPushAll {
+			break
+		}
+	}
+
+	if !canPushAll {
+		return f.queryResidualFallback(ctx, q, unsupportedReason)
+	}
+
+	pushedOrderBy := false
+	if len(q.OrderBy) == 0 && !hasFieldInequality {
+		dir := firestore.Asc
+		if q.KeyRange.Descending {
+			dir = firestore.Desc
+		}
+		fq = fq.OrderBy(firestore.DocumentID, dir)
+		pushedOrderBy = true
+		if q.Limit > 0 {
+			fq = fq.Limit(q.Limit + 1)
+		}
+	} else if len(q.OrderBy) > 0 && q.MaxScanDocs > 0 {
+		fq = fq.Limit(q.MaxScanDocs + 1)
 	}
 
 	snaps, err := fq.Documents(ctx).GetAll()
 	if err != nil {
+		code := status.Code(err)
+		if code == codes.FailedPrecondition {
+			slog.Default().Warn("firestore query missing composite index; falling back to residual ScanRange",
+				slog.String("collection", q.Collection),
+				slog.String("error", err.Error()),
+			)
+			return f.queryResidualFallback(ctx, q, "missing_composite_index")
+		}
+		if code == codes.InvalidArgument {
+			slog.Default().Warn("firestore query rejected as invalid argument; falling back to residual ScanRange",
+				slog.String("collection", q.Collection),
+				slog.String("error", err.Error()),
+			)
+			return f.queryResidualFallback(ctx, q, "unsupported_expr")
+		}
 		return nil, false, err
+	}
+	if len(q.OrderBy) > 0 && q.MaxScanDocs > 0 && len(snaps) > q.MaxScanDocs {
+		notifyQueryObserver(ctx, QueryStats{
+			Mode:           "residual_scan",
+			ScannedDocs:    len(snaps),
+			FallbackReason: "scan_limit_exceeded",
+		})
+		return nil, false, ErrScanLimitExceeded
 	}
 
 	now := time.Now().UTC()
@@ -309,15 +614,78 @@ func (f *FirestoreStore) ScanRange(ctx context.Context, q KeyRange) ([]*Document
 		if doc.ExpireAt != nil && !now.Before(*doc.ExpireAt) {
 			continue
 		}
+		if !matchesKeyRange(doc.ID, q.KeyRange) {
+			continue
+		}
+		if !evalFieldFilters(doc, q.Filters) {
+			continue
+		}
 		out = append(out, doc)
 	}
+
+	if len(q.OrderBy) > 0 {
+		sortDocs(out, q.OrderBy)
+	} else if !pushedOrderBy {
+		sort.Slice(out, func(i, j int) bool {
+			if q.KeyRange.Descending {
+				return out[i].ID > out[j].ID
+			}
+			return out[i].ID < out[j].ID
+		})
+	}
+
 	hasMore := false
 	if q.Limit > 0 && len(out) > q.Limit {
 		hasMore = true
 		out = out[:q.Limit]
 	}
+	notifyQueryObserver(ctx, QueryStats{Mode: "pushdown", ScannedDocs: len(snaps)})
 	return out, hasMore, nil
 }
+
+func (f *FirestoreStore) queryResidualFallback(ctx context.Context, q StructuredQuery, reason string) ([]*Document, bool, error) {
+	scanKR := q.KeyRange
+	scanKR.Collection = q.Collection
+	if q.MaxScanDocs > 0 && (scanKR.Limit == 0 || scanKR.Limit > q.MaxScanDocs) {
+		scanKR.Limit = q.MaxScanDocs
+	}
+	docs, hasMoreScan, err := f.ScanRange(ctx, scanKR)
+	if err != nil {
+		return nil, false, err
+	}
+	scanned := len(docs)
+	if hasMoreScan {
+		scanned++
+	}
+	if q.MaxScanDocs > 0 && scanned > q.MaxScanDocs {
+		notifyQueryObserver(ctx, QueryStats{
+			Mode:           "residual_scan",
+			ScannedDocs:    scanned,
+			FallbackReason: reason,
+		})
+		return nil, false, ErrScanLimitExceeded
+	}
+	matched := make([]*Document, 0, len(docs))
+	for _, doc := range docs {
+		if evalFieldFilters(doc, q.Filters) {
+			matched = append(matched, doc)
+		}
+	}
+	sortDocs(matched, q.OrderBy)
+	hasMore := false
+	if q.Limit > 0 && len(matched) > q.Limit {
+		hasMore = true
+		matched = matched[:q.Limit]
+	}
+	notifyQueryObserver(ctx, QueryStats{
+		Mode:           "residual_scan",
+		ScannedDocs:    scanned,
+		FallbackReason: reason,
+	})
+	return matched, hasMore, nil
+}
+
+var _ QueryStore = (*FirestoreStore)(nil)
 
 func (f *FirestoreStore) RunTx(ctx context.Context, fn func(ctx context.Context, tx Tx) error) error {
 	var pending []ChangeEvent
@@ -551,20 +919,8 @@ func applyStagedScanOverlay(base []*Document, stagedCol map[string]*memStagedWri
 	}
 	ids := make([]string, 0, len(merged))
 	for id := range merged {
-		if q.PrefixID != "" && !strings.HasPrefix(id, q.PrefixID) {
+		if !matchesKeyRange(id, q) {
 			continue
-		}
-		if q.EndAt != "" && id > q.EndAt {
-			continue
-		}
-		if q.StartAfter != "" {
-			if q.Descending {
-				if id >= q.StartAfter {
-					continue
-				}
-			} else if id <= q.StartAfter {
-				continue
-			}
 		}
 		ids = append(ids, id)
 	}
