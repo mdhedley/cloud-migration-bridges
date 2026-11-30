@@ -135,6 +135,12 @@ def _run_stage2_parity(env: dict[str, str]) -> dict[str, float]:
         env=env,
         label="Stage 2 Python aws-sqs-sns parity",
     )
+    _run(
+        ["pnpm", "--filter", "@gcp-migration-bridges/core", "build"],
+        cwd=REPO_ROOT / "sdks" / "typescript",
+        env=env,
+        label="Build TypeScript @gcp-migration-bridges/core",
+    )
     timings["typescript_cosmos"] = _run(
         ["pnpm", "--filter", "@gcp-migration-bridges/azure-cosmos-nosql", "test"],
         cwd=REPO_ROOT / "sdks" / "typescript",
@@ -148,13 +154,13 @@ def _run_stage2_parity(env: dict[str, str]) -> dict[str, float]:
         label="Stage 2 TypeScript aws-sqs-sns parity",
     )
     timings["java_cosmos"] = _run(
-        ["mvn", "-B", "-pl", "azure-cosmos-nosql", "test"],
+        ["mvn", "-B", "-pl", "azure-cosmos-nosql", "-am", "test"],
         cwd=REPO_ROOT / "sdks" / "java",
         env=env,
         label="Stage 2 Java azure-cosmos-nosql parity",
     )
     timings["java_sqssns"] = _run(
-        ["mvn", "-B", "-pl", "aws-sqs-sns", "test"],
+        ["mvn", "-B", "-pl", "aws-sqs-sns", "-am", "test"],
         cwd=REPO_ROOT / "sdks" / "java",
         env=env,
         label="Stage 2 Java aws-sqs-sns parity",

@@ -506,7 +506,7 @@ jobs:
       - name: Prepare SDK Workspaces
         run: |
           (cd sdks/python && uv sync --frozen)
-          (cd sdks/typescript && pnpm install --frozen-lockfile)
+          (cd sdks/typescript && pnpm install --frozen-lockfile && pnpm run build)
 
       - name: Start Firestore, Spanner & Bigtable Emulators (Non-Colliding Ports)
         env:
