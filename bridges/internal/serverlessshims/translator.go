@@ -475,6 +475,18 @@ func (h *Handler) translatePubSubPush(r *http.Request, body []byte, fallbackID s
 		if push.Message.OrderingKey != "" {
 			attrs["MessageGroupId"] = push.Message.OrderingKey
 		}
+		if h.cfg.Base.SchemaMode.IsStrictEnvelope() {
+			attrs["MessageEnvelopeMode"] = "STRICT_ENVELOPE"
+		} else if decoded != "" {
+			var snsInner map[string]any
+			if err := json.Unmarshal([]byte(decoded), &snsInner); err == nil {
+				if t, _ := snsInner["Type"].(string); t == "Notification" {
+					if m, ok := snsInner["Message"].(string); ok {
+						decoded = m
+					}
+				}
+			}
+		}
 		msgAttrs := make(map[string]any, len(push.Message.Attributes))
 		for k, v := range push.Message.Attributes {
 			msgAttrs[k] = map[string]string{
@@ -952,6 +964,248 @@ func (h *Handler) handleAzureShim(w http.ResponseWriter, r *http.Request, path s
 			"documents": docCount,
 		})
 
+	case path == "/_shim/azure/timer-trigger":
+		if r.Method != http.MethodPost {
+			h.writeCleanJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(r.Body, int64(h.cfg.MaxAsyncBodyBytes)))
+		if err != nil {
+			h.writeCleanJSON(w, http.StatusBadRequest, map[string]string{"error": "failed to read timer trigger payload"})
+			return
+		}
+		now := time.Now().UTC()
+		last := now.Add(-5 * time.Minute).Format(time.RFC3339)
+		next := now.Add(5 * time.Minute).Format(time.RFC3339)
+		lastUpdated := now.Format(time.RFC3339)
+		isPastDue := false
+		if trimmed := bytes.TrimSpace(body); len(trimmed) > 0 {
+			var timerReq map[string]any
+			if err := json.Unmarshal(trimmed, &timerReq); err != nil {
+				h.writeCleanJSON(w, http.StatusBadRequest, map[string]string{"error": "malformed timer trigger JSON"})
+				return
+			}
+			if ss, ok := timerReq["ScheduleStatus"].(map[string]any); ok {
+				if v, ok := ss["Last"].(string); ok && v != "" {
+					last = v
+				}
+				if v, ok := ss["Next"].(string); ok && v != "" {
+					next = v
+				}
+				if v, ok := ss["LastUpdated"].(string); ok && v != "" {
+					lastUpdated = v
+				}
+			}
+			if v, ok := timerReq["last"].(string); ok && v != "" {
+				last = v
+			}
+			if v, ok := timerReq["next"].(string); ok && v != "" {
+				next = v
+			}
+			if v, ok := timerReq["lastUpdated"].(string); ok && v != "" {
+				lastUpdated = v
+			}
+			if v, ok := timerReq["isPastDue"].(bool); ok {
+				isPastDue = v
+			} else if v, ok := timerReq["IsPastDue"].(bool); ok {
+				isPastDue = v
+			}
+		}
+		h.writeCleanJSON(w, http.StatusOK, map[string]any{
+			"ScheduleStatus": map[string]any{
+				"Last":        last,
+				"Next":        next,
+				"LastUpdated": lastUpdated,
+			},
+			"IsPastDue": isPastDue,
+		})
+
+	case path == "/_shim/azure/blob-trigger":
+		if r.Method != http.MethodPost {
+			h.writeCleanJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(r.Body, int64(h.cfg.MaxAsyncBodyBytes)))
+		if err != nil {
+			h.writeCleanJSON(w, http.StatusBadRequest, map[string]string{"error": "failed to read blob trigger payload"})
+			return
+		}
+		_, _, ceTime, dataBytes, err := unwrapAzureCloudEvent(r, body)
+		if err != nil {
+			h.writeCleanJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		var obj struct {
+			Bucket      string            `json:"bucket"`
+			Name        string            `json:"name"`
+			Size        any               `json:"size"`
+			ContentType string            `json:"contentType"`
+			Generation  string            `json:"generation"`
+			Etag        string            `json:"etag"`
+			TimeCreated string            `json:"timeCreated"`
+			Updated     string            `json:"updated"`
+			Metadata    map[string]string `json:"metadata"`
+		}
+		if len(bytes.TrimSpace(dataBytes)) == 0 {
+			h.writeCleanJSON(w, http.StatusBadRequest, map[string]string{"error": "empty blob trigger payload"})
+			return
+		}
+		if err := json.Unmarshal(dataBytes, &obj); err != nil {
+			h.writeCleanJSON(w, http.StatusBadRequest, map[string]string{"error": "malformed blob trigger JSON"})
+			return
+		}
+		var sizeInt int64
+		switch s := obj.Size.(type) {
+		case float64:
+			sizeInt = int64(s)
+		case string:
+			if parsed, err := strconv.ParseInt(s, 10, 64); err == nil {
+				sizeInt = parsed
+			}
+		}
+		contentType := obj.ContentType
+		if contentType == "" {
+			contentType = "application/octet-stream"
+		}
+		etag := obj.Etag
+		if etag == "" {
+			sum := md5.Sum([]byte(obj.Bucket + "/" + obj.Name + ":" + obj.Generation))
+			etag = hex.EncodeToString(sum[:])
+		}
+		lastMod := obj.Updated
+		if lastMod == "" {
+			lastMod = obj.TimeCreated
+		}
+		if lastMod == "" {
+			lastMod = ceTime
+		}
+		if lastMod == "" {
+			lastMod = time.Now().UTC().Format(time.RFC3339)
+		}
+		meta := obj.Metadata
+		if meta == nil {
+			meta = map[string]string{}
+		}
+		trimmedName := strings.TrimLeft(obj.Name, "/")
+		blobTrigger := trimmedName
+		if obj.Bucket != "" {
+			blobTrigger = obj.Bucket + "/" + trimmedName
+		}
+		h.writeCleanJSON(w, http.StatusOK, map[string]any{
+			"blobTrigger": blobTrigger,
+			"name":        obj.Name,
+			"bucket":      obj.Bucket,
+			"uri":         fmt.Sprintf("https://storage.googleapis.com/%s/%s", obj.Bucket, trimmedName),
+			"properties": map[string]any{
+				"contentLength": sizeInt,
+				"contentType":   contentType,
+				"eTag":          etag,
+				"lastModified":  lastMod,
+			},
+			"metadata": meta,
+		})
+
+	case path == "/_shim/azure/servicebus-trigger":
+		if r.Method != http.MethodPost {
+			h.writeCleanJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(r.Body, int64(h.cfg.MaxAsyncBodyBytes)))
+		if err != nil {
+			h.writeCleanJSON(w, http.StatusBadRequest, map[string]string{"error": "failed to read servicebus trigger payload"})
+			return
+		}
+		_, ceID, ceTime, dataBytes, err := unwrapAzureCloudEvent(r, body)
+		if err != nil {
+			h.writeCleanJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		var push struct {
+			Message struct {
+				Data           string            `json:"data"`
+				MessageID      string            `json:"messageId"`
+				MessageIDSnake string            `json:"message_id"`
+				PublishTime    string            `json:"publishTime"`
+				OrderingKey    string            `json:"orderingKey"`
+				Attributes     map[string]string `json:"attributes"`
+			} `json:"message"`
+			Subscription    string `json:"subscription"`
+			DeliveryAttempt int    `json:"deliveryAttempt"`
+		}
+		if len(bytes.TrimSpace(dataBytes)) == 0 {
+			h.writeCleanJSON(w, http.StatusBadRequest, map[string]string{"error": "empty servicebus trigger payload"})
+			return
+		}
+		if err := json.Unmarshal(dataBytes, &push); err != nil {
+			h.writeCleanJSON(w, http.StatusBadRequest, map[string]string{"error": "malformed servicebus Pub/Sub push JSON"})
+			return
+		}
+		msgID := push.Message.MessageID
+		if msgID == "" {
+			msgID = push.Message.MessageIDSnake
+		}
+		if msgID == "" {
+			msgID = ceID
+		}
+		if msgID == "" {
+			msgID = uuid.NewString()
+		}
+		var rawBytes []byte
+		if push.Message.Data != "" {
+			dec, err := base64.StdEncoding.DecodeString(push.Message.Data)
+			if err != nil {
+				h.writeCleanJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid base64 servicebus message.data"})
+				return
+			}
+			rawBytes = dec
+		}
+		bodyB64 := base64.StdEncoding.EncodeToString(rawBytes)
+		bodyStr := ""
+		if utf8.Valid(rawBytes) {
+			bodyStr = string(rawBytes)
+		} else {
+			bodyStr = bodyB64
+		}
+		deliveryCount := 1
+		if push.DeliveryAttempt > 0 {
+			deliveryCount = push.DeliveryAttempt
+		}
+		enqueuedTime := push.Message.PublishTime
+		if enqueuedTime == "" {
+			enqueuedTime = ceTime
+		}
+		if enqueuedTime == "" {
+			enqueuedTime = time.Now().UTC().Format(time.RFC3339)
+		}
+		contentType := ""
+		appProps := make(map[string]any, len(push.Message.Attributes))
+		for k, v := range push.Message.Attributes {
+			if strings.EqualFold(k, "contentType") {
+				contentType = v
+			} else {
+				appProps[k] = v
+			}
+		}
+		if contentType == "" {
+			if len(bytes.TrimSpace(rawBytes)) > 0 && json.Valid(rawBytes) {
+				contentType = "application/json"
+			} else {
+				contentType = "text/plain"
+			}
+		}
+		h.writeCleanJSON(w, http.StatusOK, map[string]any{
+			"messageId":             msgID,
+			"body":                  bodyStr,
+			"bodyBase64":            bodyB64,
+			"contentType":           contentType,
+			"sessionId":             push.Message.OrderingKey,
+			"deliveryCount":         deliveryCount,
+			"enqueuedTime":          enqueuedTime,
+			"sequenceNumber":        int64(1),
+			"lockToken":             uuid.NewString(),
+			"applicationProperties": appProps,
+		})
+
 	default: // /_shim/azure/api/* or /api/*
 		body, err := io.ReadAll(io.LimitReader(r.Body, int64(h.cfg.MaxSyncBodyBytes)))
 		if err != nil {
@@ -1115,6 +1369,11 @@ func buildAPIGWV1Event(r *http.Request, body []byte, reqID string, cfg Config) m
 		mqsAny = queryMulti
 	}
 
+	proto := r.Proto
+	if proto == "" {
+		proto = "HTTP/1.1"
+	}
+
 	return map[string]any{
 		"resource":                        "/{proxy+}",
 		"path":                            path,
@@ -1132,13 +1391,50 @@ func buildAPIGWV1Event(r *http.Request, body []byte, reqID string, cfg Config) m
 			"requestId":  reqID,
 			"httpMethod": r.Method,
 			"path":       path,
-			"protocol":   r.Proto,
+			"protocol":   proto,
 			"identity": map[string]any{
 				"sourceIp":  clientIP(r),
 				"userAgent": r.UserAgent(),
 			},
 		},
 	}
+}
+
+func unwrapAzureCloudEvent(r *http.Request, body []byte) (string, string, string, []byte, error) {
+	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	ceType := strings.TrimSpace(r.Header.Get("ce-type"))
+	ceID := strings.TrimSpace(r.Header.Get("ce-id"))
+	ceTime := strings.TrimSpace(r.Header.Get("ce-time"))
+	dataBytes := body
+	if strings.Contains(ct, "cloudevents+json") || strings.Contains(ct, "cloudevents-batch+json") {
+		var ceEnv map[string]any
+		if err := json.Unmarshal(body, &ceEnv); err != nil {
+			return "", "", "", nil, errors.New("malformed CloudEvent JSON")
+		}
+		if v, ok := ceEnv["type"].(string); ok && v != "" {
+			ceType = v
+		}
+		if v, ok := ceEnv["id"].(string); ok && v != "" {
+			ceID = v
+		}
+		if v, ok := ceEnv["time"].(string); ok && v != "" {
+			ceTime = v
+		}
+		if d, ok := ceEnv["data"]; ok && d != nil {
+			b, err := json.Marshal(d)
+			if err != nil {
+				return "", "", "", nil, errors.New("invalid CloudEvent data field")
+			}
+			dataBytes = b
+		} else if b64, ok := ceEnv["data_base64"].(string); ok && b64 != "" {
+			dec, err := base64.StdEncoding.DecodeString(b64)
+			if err != nil {
+				return "", "", "", nil, errors.New("invalid CloudEvent data_base64 field")
+			}
+			dataBytes = dec
+		}
+	}
+	return ceType, ceID, ceTime, dataBytes, nil
 }
 
 func parseCookies(r *http.Request) []string {

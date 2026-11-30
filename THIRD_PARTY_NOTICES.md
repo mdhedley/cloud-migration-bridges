@@ -29,3 +29,34 @@ The Layer 2 polyglot ORM & framework conformance suite (`conformance/frameworks/
 | `io.awspring.cloud:spring-cloud-aws-dependencies` | `3.4.2` | `Apache-2.0` | `https://github.com/awspring/spring-cloud-aws` | Copyright Spring Cloud AWS authors |
 | `com.azure.spring:spring-cloud-azure-dependencies` | `5.25.0` | `MIT` | `https://github.com/Azure/azure-sdk-for-java` | Copyright Microsoft Corporation |
 | `MassTransit` / `MassTransit.AmazonSQS` / `MassTransit.Azure.ServiceBus.Core` | `8.4.1` (`< 9.0.0`) | `Apache-2.0` | `https://github.com/MassTransit/MassTransit` | Copyright Chris Patterson et al. |
+
+## Cryptographic Canonicalization Vectors (`conformance/vectors/crypto/`)
+
+- **awslabs/aws-c-auth** (`Apache-2.0`)
+  - Repository: `https://github.com/awslabs/aws-c-auth`
+  - Commit SHA: `f556deacd6e6d9dbf540ff00a9bf383688076874`
+  - Imported Path: `tests/aws-signing-test-suite/v4/` (all 38 test directories, header & presigned-query modes) -> `conformance/vectors/crypto/aws-sigv4-official.golden.json`
+
+- **Azure/Azurite** (`MIT`)
+  - Repository: `https://github.com/Azure/Azurite`
+  - Commit SHA: `f049fde4517aa76917266dc637ff525f8990210b`
+  - Reference Scope: `src/{blob,common,queue,table}/authentication/` (`SharedKey`, `SharedKeyLite`, Account SAS, Blob/Queue/Table Service SAS, and User-Delegation SAS across `sv=2019-02-02`..`2026-04-06`) -> `conformance/vectors/crypto/azure-sas-sharedkey.golden.json`
+
+See [`conformance/vectors/crypto/THIRD_PARTY_NOTICES.md`](conformance/vectors/crypto/THIRD_PARTY_NOTICES.md) for full details.
+
+## Serverless Event-Envelope & ASL Corpus (`conformance/asl-and-events/`)
+
+The clean-room serverless event-envelope and Step Functions ASL conformance corpus under [`conformance/asl-and-events/`](conformance/asl-and-events/README.md) uses only permissively licensed (`MIT-0`, `Apache-2.0`, `MIT`) upstream sources and official SDK handler type packages:
+
+| Upstream Repository / Package | SPDX License | Pinned Commit SHA / Version | Copyright / Attribution | Scope |
+|---|---|---|---|---|
+| `aws-powertools/powertools-lambda-python` (`https://github.com/aws-powertools/powertools-lambda-python`) | `MIT-0` | `0bbc252e8bebba15057e3a7e9dff73fb6e6725ec` | Copyright 2019 Amazon.com, Inc. or its affiliates. All Rights Reserved. | `tests/events/*.json` event-envelope fixtures |
+| `aws-powertools/powertools-lambda-typescript` (`https://github.com/aws-powertools/powertools-lambda-typescript`) | `MIT-0` | `afc9daacf1bdd3f44973bb000652ca4c6da08b19` | Copyright 2021 Amazon.com, Inc. or its affiliates. All Rights Reserved. | TypeScript Lambda event parser schema reference |
+| `aws-powertools/powertools-lambda-java` (`https://github.com/aws-powertools/powertools-lambda-java`) | `MIT-0` | `16f8e71a83aaa23c29e509549557a2ffb703edb7` | Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved. | Java Lambda event serialization schema reference |
+| `aws-powertools/powertools-lambda-dotnet` (`https://github.com/aws-powertools/powertools-lambda-dotnet`) | `MIT-0` | `75edaa33b1513c5d7e8e20fca7577a20b99c9a71` | Copyright 2019 Amazon.com, Inc. or its affiliates. All Rights Reserved. | .NET Lambda event serialization schema reference |
+| `aws/aws-lambda-go` (`https://github.com/aws/aws-lambda-go`) | `Apache-2.0` | `41118539f90fa1989458560031d82a16b3686722` | Copyright 2017 Amazon.com, Inc. or its affiliates. All Rights Reserved. | `events/testdata/*.json` event-envelope fixtures & `aws-lambda-go/events` |
+| `aws-samples/aws-stepfunctions-examples` (`https://github.com/aws-samples/aws-stepfunctions-examples`) | `MIT-0` | `88855b62216b71d45ec7a3fd1e8ec44ff5f0d683` | Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved. | Step Functions ASL state machine corpus (`asl/*.asl.json`) |
+| `com.amazonaws:aws-lambda-java-events` / `aws-lambda-java-serialization` | `Apache-2.0` | `3.14.0` / `1.1.5` | Copyright Amazon.com, Inc. or its affiliates. | Java official event types & `LambdaEventSerializers` |
+| `Amazon.Lambda.*` / `Microsoft.Azure.Functions.Worker` / `Azure.Messaging.ServiceBus` | `Apache-2.0` / `MIT` | `2.x–7.x` | Copyright Amazon.com, Inc. / Microsoft Corporation | .NET official Lambda & Azure Functions Isolated Worker event types |
+
+See [`conformance/asl-and-events/THIRD_PARTY_NOTICES.md`](conformance/asl-and-events/THIRD_PARTY_NOTICES.md) for full details and license texts.

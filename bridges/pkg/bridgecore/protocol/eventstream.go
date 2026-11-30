@@ -17,8 +17,8 @@ const ContentTypeEventStream = "application/vnd.amazon.eventstream"
 const (
 	// EventStreamMinFrameSize is 12-byte prelude + 4-byte message CRC32.
 	EventStreamMinFrameSize uint32 = 16
-	// EventStreamDefaultMaxFrameSize is the default 24 MiB upper guard on decoded frames.
-	EventStreamDefaultMaxFrameSize uint32 = 24 * 1024 * 1024
+	// EventStreamDefaultMaxFrameSize is the default 16 MiB upper guard on decoded frames.
+	EventStreamDefaultMaxFrameSize uint32 = 16 * 1024 * 1024
 	// EventStreamMaxHeadersSize is the 128 KiB AWS spec upper bound for the headers section.
 	EventStreamMaxHeadersSize uint32 = 128 * 1024
 )
@@ -320,9 +320,22 @@ func DecodeEventStreamMessage(r io.Reader, maxFrameSize uint32) (*EventStreamMes
 	}
 
 	remainingLen := totalLen - 12
-	bodyAndTrailer := make([]byte, remainingLen)
-	if _, err := io.ReadFull(r, bodyAndTrailer); err != nil {
-		return nil, fmt.Errorf("%w: truncated frame body: %v", ErrEventStreamInvalid, err)
+	var bodyAndTrailer []byte
+	if remainingLen <= 64*1024 {
+		bodyAndTrailer = make([]byte, remainingLen)
+		if _, err := io.ReadFull(r, bodyAndTrailer); err != nil {
+			return nil, fmt.Errorf("%w: truncated frame body: %v", ErrEventStreamInvalid, err)
+		}
+	} else {
+		probe := make([]byte, 64*1024)
+		if _, err := io.ReadFull(r, probe); err != nil {
+			return nil, fmt.Errorf("%w: truncated frame body: %v", ErrEventStreamInvalid, err)
+		}
+		bodyAndTrailer = make([]byte, remainingLen)
+		copy(bodyAndTrailer, probe)
+		if _, err := io.ReadFull(r, bodyAndTrailer[len(probe):]); err != nil {
+			return nil, fmt.Errorf("%w: truncated frame body: %v", ErrEventStreamInvalid, err)
+		}
 	}
 
 	// Verify full-message CRC-32 covering prelude(12) + headers + payload.

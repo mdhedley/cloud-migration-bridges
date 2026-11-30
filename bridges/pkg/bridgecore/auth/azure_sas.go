@@ -345,6 +345,9 @@ func VerifyUserDelegationSAS(
 	if now.After(seTime) {
 		return nil, ErrExpiredToken
 	}
+	if err := validateSASIPAndProtocol(r, q); err != nil {
+		return nil, err
+	}
 
 	acct, container, blob, pathOK := extractAzureStoragePath(r, accountName)
 	if !pathOK || acct == "" || container == "" {
@@ -435,7 +438,10 @@ func VerifyAccountOrServiceSAS(
 
 	now := clock().UTC()
 	seTime, err := parseAzureSASTime(se)
-	if err != nil || now.After(seTime) {
+	if err != nil {
+		return nil, nil, ErrInvalidSAS
+	}
+	if now.After(seTime) {
 		return nil, nil, ErrExpiredToken
 	}
 	if stRaw := q.Get("st"); stRaw != "" {
@@ -444,17 +450,8 @@ func VerifyAccountOrServiceSAS(
 			return nil, nil, ErrInvalidSAS
 		}
 	}
-
-	acct, container, blob, pathOK := extractAzureStoragePath(r, accountName)
-	if !pathOK || acct == "" {
-		return nil, nil, ErrInvalidSAS
-	}
-	rec, err := secrets.LookupKey(ctx, acct)
-	if err != nil || rec == nil {
-		return nil, nil, ErrInvalidSAS
-	}
-	if !rec.ExpiresAt.IsZero() && now.After(rec.ExpiresAt) {
-		return nil, nil, ErrExpiredToken
+	if err := validateSASIPAndProtocol(r, q); err != nil {
+		return nil, nil, err
 	}
 
 	rawSig, err := base64.StdEncoding.DecodeString(sigB64)
@@ -462,23 +459,126 @@ func VerifyAccountOrServiceSAS(
 		return nil, nil, ErrInvalidSAS
 	}
 
-	var sts string
 	sr := q.Get("sr")
-	if q.Get("ss") != "" && q.Get("srt") != "" {
-		// Account SAS string-to-sign.
+	isAccountSAS := q.Get("ss") != "" && q.Get("srt") != ""
+
+	var (
+		acct      string
+		sts       string
+		canonRes  string
+		pathOK    bool
+		container string
+		blob      string
+	)
+	if isAccountSAS {
+		acct, _, _, pathOK = extractAzureStoragePath(r, accountName)
+		if !pathOK || acct == "" {
+			return nil, nil, ErrInvalidSAS
+		}
 		sts = buildAccountSASStringToSign(acct, q)
+		if sr == "" {
+			sr = q.Get("srt")
+		}
 	} else {
-		if container == "" {
-			return nil, nil, ErrInvalidSAS
+		hostLower := strings.ToLower(r.Host)
+		if hostLower == "" {
+			hostLower = strings.ToLower(r.URL.Host)
 		}
-		if (sr == "b" || sr == "bs" || sr == "bv") && blob == "" {
-			return nil, nil, ErrInvalidSAS
+		pathLower := strings.ToLower(r.URL.Path)
+		hasTablePrefix := strings.HasPrefix(pathLower, "/table/")
+		hasQueuePrefix := strings.HasPrefix(pathLower, "/queue/")
+		isTableSAS := q.Get("tn") != "" || sr == "t" || strings.Contains(hostLower, ".table.") || hasTablePrefix
+		isQueueSAS := !isTableSAS && (sr == "q" || strings.Contains(hostLower, ".queue.") || hasQueuePrefix)
+
+		switch {
+		case isTableSAS:
+			var tableName string
+			if hasTablePrefix {
+				if hasUnsafeAzureStoragePath(r) {
+					return nil, nil, ErrInvalidSAS
+				}
+				parts := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/"), "/", 4)
+				if len(parts) < 3 || parts[1] == "" || parts[2] == "" {
+					return nil, nil, ErrInvalidSAS
+				}
+				if accountName != "" && !strings.EqualFold(parts[1], accountName) {
+					return nil, nil, ErrInvalidSAS
+				}
+				acct = parts[1]
+				tableName = stripODataTableSuffix(parts[2])
+			} else {
+				acct, container, _, pathOK = extractAzureStoragePath(r, accountName)
+				if !pathOK || acct == "" {
+					return nil, nil, ErrInvalidSAS
+				}
+				tableName = stripODataTableSuffix(container)
+			}
+			if tn := q.Get("tn"); tn != "" {
+				if tableName != "" && !strings.EqualFold(tableName, tn) {
+					return nil, nil, ErrInvalidSAS
+				}
+				tableName = tn
+			}
+			if tableName == "" {
+				return nil, nil, ErrInvalidSAS
+			}
+			canonRes = "/table/" + strings.ToLower(acct) + "/" + strings.ToLower(tableName)
+			sts = buildTableSASStringToSign(q, canonRes)
+			if sr == "" {
+				sr = "t"
+			}
+		case isQueueSAS:
+			var queueName string
+			if hasQueuePrefix {
+				if hasUnsafeAzureStoragePath(r) {
+					return nil, nil, ErrInvalidSAS
+				}
+				parts := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/"), "/", 4)
+				if len(parts) < 3 || parts[1] == "" || parts[2] == "" {
+					return nil, nil, ErrInvalidSAS
+				}
+				if accountName != "" && !strings.EqualFold(parts[1], accountName) {
+					return nil, nil, ErrInvalidSAS
+				}
+				acct = parts[1]
+				queueName = parts[2]
+			} else {
+				acct, container, _, pathOK = extractAzureStoragePath(r, accountName)
+				if !pathOK || acct == "" {
+					return nil, nil, ErrInvalidSAS
+				}
+				queueName = container
+			}
+			if queueName == "" {
+				return nil, nil, ErrInvalidSAS
+			}
+			canonRes = "/queue/" + strings.ToLower(acct) + "/" + queueName
+			sts = buildQueueSASStringToSign(q, canonRes)
+			if sr == "" {
+				sr = "q"
+			}
+		default:
+			acct, container, blob, pathOK = extractAzureStoragePath(r, accountName)
+			if !pathOK || acct == "" || container == "" || sr == "" {
+				return nil, nil, ErrInvalidSAS
+			}
+			if (sr == "b" || sr == "bs" || sr == "bv") && blob == "" {
+				return nil, nil, ErrInvalidSAS
+			}
+			canonRes = "/blob/" + strings.ToLower(acct) + "/" + container
+			if sr != "c" && blob != "" {
+				canonRes += "/" + blob
+			}
+			sts = buildServiceSASStringToSign(q, canonRes)
 		}
-		canonRes := "/blob/" + strings.ToLower(acct) + "/" + container
-		if sr != "c" && blob != "" {
-			canonRes += "/" + blob
-		}
-		sts = buildServiceSASStringToSign(q, canonRes)
+	}
+
+	rec, err := secrets.LookupKey(ctx, acct)
+	if err != nil || rec == nil {
+		return nil, nil, ErrInvalidSAS
+	}
+	if !rec.ExpiresAt.IsZero() && now.After(rec.ExpiresAt) {
+		return nil, nil, ErrExpiredToken
 	}
 
 	expected := hmacSHA256(rec.Secret, []byte(sts))
@@ -563,7 +663,7 @@ func buildUserDelegationSASStringToSign(q map[string][]string, canonicalizedReso
 	if sv >= "2020-12-06" {
 		lines = append(lines, firstVal(q, "ses"))
 	}
-	if sv >= "2026-02-06" {
+	if sv >= "2026-04-06" {
 		lines = append(lines,
 			firstVal(q, "srh"),
 			firstVal(q, "srq"),
@@ -624,6 +724,134 @@ func buildAccountSASStringToSign(accountName string, q map[string][]string) stri
 	}
 	lines = append(lines, "") // Trailing newline per Azure Account SAS spec.
 	return strings.Join(lines, "\n")
+}
+
+func buildQueueSASStringToSign(q map[string][]string, canonicalizedResource string) string {
+	lines := []string{
+		firstVal(q, "sp"),
+		firstVal(q, "st"),
+		firstVal(q, "se"),
+		canonicalizedResource,
+		firstVal(q, "si"),
+		firstVal(q, "sip"),
+		firstVal(q, "spr"),
+		firstVal(q, "sv"),
+	}
+	return strings.Join(lines, "\n")
+}
+
+func buildTableSASStringToSign(q map[string][]string, canonicalizedResource string) string {
+	lines := []string{
+		firstVal(q, "sp"),
+		firstVal(q, "st"),
+		firstVal(q, "se"),
+		canonicalizedResource,
+		firstVal(q, "si"),
+		firstVal(q, "sip"),
+		firstVal(q, "spr"),
+		firstVal(q, "sv"),
+		firstVal(q, "spk"),
+		firstVal(q, "srk"),
+		firstVal(q, "epk"),
+		firstVal(q, "erk"),
+	}
+	return strings.Join(lines, "\n")
+}
+
+func stripODataTableSuffix(seg string) string {
+	if idx := strings.IndexByte(seg, '('); idx >= 0 {
+		return seg[:idx]
+	}
+	return seg
+}
+
+func validateSASIPAndProtocol(r *http.Request, q url.Values) error {
+	if spr := strings.TrimSpace(q.Get("spr")); spr != "" {
+		isHTTPS := r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
+		switch strings.ToLower(spr) {
+		case "https":
+			if !isHTTPS {
+				return ErrInvalidSAS
+			}
+		case "https,http", "http,https":
+		default:
+			return ErrInvalidSAS
+		}
+	}
+	if sip := strings.TrimSpace(q.Get("sip")); sip != "" {
+		clientIP := extractSASClientIP(r)
+		if clientIP == nil || !ipMatchesSASRange(clientIP, sip) {
+			return ErrInvalidSAS
+		}
+	}
+	return nil
+}
+
+func extractSASClientIP(r *http.Request) net.IP {
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		first, _, _ := strings.Cut(xff, ",")
+		return net.ParseIP(strings.TrimSpace(first))
+	}
+	addr := strings.TrimSpace(r.RemoteAddr)
+	if addr == "" {
+		return nil
+	}
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		addr = host
+	} else {
+		addr = strings.Trim(addr, "[]")
+	}
+	return net.ParseIP(addr)
+}
+
+func ipMatchesSASRange(clientIP net.IP, sip string) bool {
+	c4 := clientIP.To4()
+	var clientBytes []byte
+	if c4 != nil {
+		clientBytes = c4
+	} else {
+		c16 := clientIP.To16()
+		if c16 == nil {
+			return false
+		}
+		clientBytes = c16
+	}
+	for _, item := range strings.Split(sip, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		if startStr, endStr, isRange := strings.Cut(item, "-"); isRange {
+			startIP := net.ParseIP(strings.TrimSpace(startStr))
+			endIP := net.ParseIP(strings.TrimSpace(endStr))
+			if startIP == nil || endIP == nil {
+				return false
+			}
+			var sBytes, eBytes []byte
+			if c4 != nil {
+				sBytes = startIP.To4()
+				eBytes = endIP.To4()
+			} else {
+				if startIP.To4() != nil || endIP.To4() != nil {
+					continue
+				}
+				sBytes = startIP.To16()
+				eBytes = endIP.To16()
+			}
+			if sBytes == nil || eBytes == nil {
+				continue
+			}
+			if bytes.Compare(clientBytes, sBytes) >= 0 && bytes.Compare(clientBytes, eBytes) <= 0 {
+				return true
+			}
+		} else {
+			allowedIP := net.ParseIP(item)
+			if allowedIP != nil && clientIP.Equal(allowedIP) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func firstVal(m map[string][]string, k string) string {

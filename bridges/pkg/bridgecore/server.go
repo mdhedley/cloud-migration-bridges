@@ -1,11 +1,13 @@
 package bridgecore
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -166,6 +168,13 @@ func (s *Server) Serve(ln net.Listener) error {
 	s.listenAddr = ln.Addr().String()
 	s.mu.Unlock()
 
+	if s.httpServer.Protocols != nil && s.httpServer.Protocols.UnencryptedHTTP2() && s.httpServer.ReadHeaderTimeout > 0 {
+		ln = &prefaceTimeoutListener{
+			Listener:          ln,
+			readHeaderTimeout: s.httpServer.ReadHeaderTimeout,
+		}
+	}
+
 	err := s.httpServer.Serve(ln)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
@@ -228,4 +237,83 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		s.shutdownErr = errors.Join(errs...)
 	})
 	return s.shutdownErr
+}
+
+var http2ClientPreface = []byte("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+
+type prefaceTimeoutListener struct {
+	net.Listener
+	readHeaderTimeout time.Duration
+}
+
+func (l *prefaceTimeoutListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	// Go 1.24 net/http does not apply ReadHeaderTimeout before maybeServeUnencryptedHTTP2
+	// peeks the 24-byte h2c preface; arm it on accept and disarm once h2c preface completes.
+	_ = conn.SetReadDeadline(time.Now().Add(l.readHeaderTimeout))
+	return &prefaceTimeoutConn{Conn: conn}, nil
+}
+
+type prefaceTimeoutConn struct {
+	net.Conn
+	done       atomic.Bool
+	mu         sync.Mutex
+	prefaceOff int
+}
+
+func (c *prefaceTimeoutConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 && !c.done.Load() {
+		c.mu.Lock()
+		if !c.done.Load() {
+			rem := len(http2ClientPreface) - c.prefaceOff
+			check := n
+			if check > rem {
+				check = rem
+			}
+			if !bytes.Equal(p[:check], http2ClientPreface[c.prefaceOff:c.prefaceOff+check]) {
+				// Not an h2c preface; keep the armed ReadHeaderTimeout deadline until
+				// net/http's readRequest takes over via SetReadDeadline.
+				c.done.Store(true)
+			} else {
+				c.prefaceOff += check
+				if c.prefaceOff == len(http2ClientPreface) {
+					// Full h2c preface observed; clear the preface deadline before handing
+					// off to Go 1.24's http2Server (which skips clearing when ReadTimeout==0).
+					c.done.Store(true)
+					_ = c.Conn.SetReadDeadline(time.Time{})
+				}
+			}
+		}
+		c.mu.Unlock()
+	}
+	return n, err
+}
+
+func (c *prefaceTimeoutConn) SetReadDeadline(t time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.done.Store(true)
+	return c.Conn.SetReadDeadline(t)
+}
+
+func (c *prefaceTimeoutConn) SetDeadline(t time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.done.Store(true)
+	return c.Conn.SetDeadline(t)
+}
+
+func (c *prefaceTimeoutConn) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return errors.ErrUnsupported
+}
+
+func (c *prefaceTimeoutConn) NetConn() net.Conn {
+	return c.Conn
 }

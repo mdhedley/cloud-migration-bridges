@@ -1,0 +1,139 @@
+{
+  "schemaVersion": "bridge.serverless.event-fixture.v1",
+  "eventType": "s3",
+  "description": "Clean-room event fixture for s3_object_created.json",
+  "sources": [
+    {
+      "repo": "aws-powertools/powertools-lambda-python",
+      "sha": "0bbc252e8bebba15057e3a7e9dff73fb6e6725ec",
+      "spdx": "MIT-0",
+      "path": "tests/events/s3Event.json"
+    },
+    {
+      "repo": "aws/aws-lambda-go",
+      "sha": "41118539f90fa1989458560031d82a16b3686722",
+      "spdx": "Apache-2.0",
+      "path": "events/testdata/s3-event.json"
+    }
+  ],
+  "upstreamCases": [
+    {
+      "id": "powertools-s3-object-created",
+      "source": "aws-powertools/powertools-lambda-python@0bbc252e8bebba15057e3a7e9dff73fb6e6725ec",
+      "upstreamPath": "tests/events/s3Event.json",
+      "license": "MIT-0",
+      "eventType": "s3",
+      "payload": {
+        "Records": [
+          {
+            "eventVersion": "2.1",
+            "eventSource": "aws:s3",
+            "awsRegion": "us-east-2",
+            "eventTime": "2019-09-03T19:37:27.192Z",
+            "eventName": "ObjectCreated:Put",
+            "userIdentity": {
+              "principalId": "AWS:AIDAINPONIXQXHT3IKHL2"
+            },
+            "requestParameters": {
+              "sourceIPAddress": "205.255.255.255"
+            },
+            "responseElements": {
+              "x-amz-request-id": "D82B88E5F771F645",
+              "x-amz-id-2": "vlR7PnpV2Ce81l0PRw6jlUpck7Jo5ZsQjryTjKlc5aLWGVHPZLj5NeC6qMa0emYBDXOo6QBU0Wo="
+            },
+            "s3": {
+              "s3SchemaVersion": "1.0",
+              "configurationId": "828aa6fc-f7b5-4305-8584-487c791949c1",
+              "bucket": {
+                "name": "lambda-artifacts-deafc19498e3f2df",
+                "ownerIdentity": {
+                  "principalId": "A3I5XTEXAMAI3E"
+                },
+                "arn": "arn:aws:s3:::lambda-artifacts-deafc19498e3f2df"
+              },
+              "object": {
+                "key": "b21b84d653bb07b05b1e6b33684dc11b",
+                "size": 1305107,
+                "eTag": "b21b84d653bb07b05b1e6b33684dc11b",
+                "sequencer": "0C0F6F405D6ED209E1"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "aws-lambda-go-s3-object-created",
+      "source": "aws/aws-lambda-go@41118539f90fa1989458560031d82a16b3686722",
+      "upstreamPath": "events/testdata/s3-event.json",
+      "license": "Apache-2.0",
+      "eventType": "s3",
+      "payload": {
+        "Records": [
+          {
+            "eventVersion": "2.0",
+            "eventSource": "aws:s3",
+            "awsRegion": "us-east-1",
+            "eventTime": "1970-01-01T00:00:00.123Z",
+            "eventName": "ObjectCreated:Put",
+            "userIdentity": {
+              "principalId": "EXAMPLE"
+            },
+            "requestParameters": {
+              "sourceIPAddress": "127.0.0.1"
+            },
+            "responseElements": {
+              "x-amz-request-id": "C3D13FE58DE4C810",
+              "x-amz-id-2": "FMyUVURIY8/IgAtTv8xRjskZQpcIZ9KG4V5Wp6S7S/JRWeUWerMUE5JgHvANOjpD"
+            },
+            "s3": {
+              "s3SchemaVersion": "1.0",
+              "configurationId": "testConfigRule",
+              "bucket": {
+                "name": "sourcebucket",
+                "ownerIdentity": {
+                  "principalId": "EXAMPLE"
+                },
+                "arn": "arn:aws:s3:::mybucket"
+              },
+              "object": {
+                "key": "Happy%20Face.jpg",
+                "size": 1024,
+                "versionId": "version",
+                "eTag": "d41d8cd98f00b204e9800998ecf8427e",
+                "sequencer": "Happy Sequencer"
+              }
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "gcpIngressCases": [
+    {
+      "id": "eventarc-gcs-finalized-to-s3",
+      "method": "POST",
+      "path": "/",
+      "headers": {
+        "Content-Type": "application/json",
+        "ce-specversion": "1.0",
+        "ce-type": "google.cloud.storage.object.v1.finalized",
+        "ce-id": "ce-gcs-1",
+        "ce-time": "2026-11-30T10:10:00Z",
+        "ce-source": "//storage.googleapis.com/projects/_/buckets/uploads-bucket"
+      },
+      "body": {
+        "bucket": "uploads-bucket",
+        "name": "folder/a+b c/report.json",
+        "size": "2048",
+        "generation": "1732961400000000",
+        "etag": "d41d8cd98f00b204e9800998ecf8427e"
+      },
+      "expectedEventType": "s3",
+      "mockLambdaResponse": {
+        "ok": true
+      },
+      "expectedHttpStatus": 200
+    }
+  ]
+}

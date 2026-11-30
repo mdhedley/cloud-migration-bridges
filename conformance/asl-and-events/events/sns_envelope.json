@@ -1,0 +1,125 @@
+{
+  "schemaVersion": "bridge.serverless.event-fixture.v1",
+  "eventType": "sns",
+  "description": "Clean-room event fixture for sns_envelope.json",
+  "sources": [
+    {
+      "repo": "aws-powertools/powertools-lambda-python",
+      "sha": "0bbc252e8bebba15057e3a7e9dff73fb6e6725ec",
+      "spdx": "MIT-0",
+      "path": "tests/events/snsEvent.json"
+    },
+    {
+      "repo": "aws/aws-lambda-go",
+      "sha": "41118539f90fa1989458560031d82a16b3686722",
+      "spdx": "Apache-2.0",
+      "path": "events/testdata/sns-event.json"
+    }
+  ],
+  "upstreamCases": [
+    {
+      "id": "powertools-sns-envelope",
+      "source": "aws-powertools/powertools-lambda-python@0bbc252e8bebba15057e3a7e9dff73fb6e6725ec",
+      "upstreamPath": "tests/events/snsEvent.json",
+      "license": "MIT-0",
+      "eventType": "sns",
+      "payload": {
+        "Records": [
+          {
+            "EventVersion": "1.0",
+            "EventSubscriptionArn": "arn:aws:sns:us-east-2:123456789012:sns-la ...",
+            "EventSource": "aws:sns",
+            "Sns": {
+              "SignatureVersion": "1",
+              "Timestamp": "2019-01-02T12:45:07.000Z",
+              "Signature": "tcc6faL2yUC6dgZdmrwh1Y4cGa/ebXEkAi6RibDsvpi+tE/1+82j...65r==",
+              "SigningCertUrl": "https://sns.us-east-2.amazonaws.com/SimpleNotification",
+              "MessageId": "95df01b4-ee98-5cb9-9903-4c221d41eb5e",
+              "Message": "Hello from SNS!",
+              "MessageAttributes": {
+                "Test": {
+                  "Type": "String",
+                  "Value": "TestString"
+                },
+                "TestBinary": {
+                  "Type": "Binary",
+                  "Value": "TestBinary"
+                }
+              },
+              "Type": "Notification",
+              "UnsubscribeUrl": "https://sns.us-east-2.amazonaws.com/?Action=Unsubscribe",
+              "TopicArn": "arn:aws:sns:us-east-2:123456789012:sns-lambda",
+              "Subject": "TestInvoke"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "aws-lambda-go-sns-envelope",
+      "source": "aws/aws-lambda-go@41118539f90fa1989458560031d82a16b3686722",
+      "upstreamPath": "events/testdata/sns-event.json",
+      "license": "Apache-2.0",
+      "eventType": "sns",
+      "payload": {
+        "Records": [
+          {
+            "EventVersion": "1.0",
+            "EventSubscriptionArn": "arn:aws:sns:EXAMPLE",
+            "EventSource": "aws:sns",
+            "Sns": {
+              "Signature": "EXAMPLE",
+              "MessageId": "95df01b4-ee98-5cb9-9903-4c221d41eb5e",
+              "Type": "Notification",
+              "TopicArn": "arn:aws:sns:EXAMPLE",
+              "MessageAttributes": {
+                "Test": {
+                  "Type": "String",
+                  "Value": "TestString"
+                },
+                "TestBinary": {
+                  "Type": "Binary",
+                  "Value": "TestBinary"
+                }
+              },
+              "SignatureVersion": "1",
+              "Timestamp": "2015-06-03T17:43:27.123Z",
+              "SigningCertUrl": "EXAMPLE",
+              "Message": "Hello from SNS!",
+              "UnsubscribeUrl": "EXAMPLE",
+              "Subject": "TestInvoke"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "gcpIngressCases": [
+    {
+      "id": "pubsub-push-to-sns",
+      "method": "POST",
+      "path": "/",
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Shim-Pubsub-Target": "SNS"
+      },
+      "body": {
+        "message": {
+          "data": "eyJldmVudCI6InVzZXIuc2lnbnVwIn0=",
+          "messageId": "msg-sns-1",
+          "publishTime": "2026-11-30T10:05:00Z",
+          "attributes": {
+            "subject": "UserSignup",
+            "trace": "t1"
+          }
+        },
+        "subscription": "projects/test-proj/subscriptions/sns-bridge-sub"
+      },
+      "expectedEventType": "sns",
+      "mockLambdaResponse": {
+        "status": "ok"
+      },
+      "expectedHttpStatus": 200
+    }
+  ]
+}

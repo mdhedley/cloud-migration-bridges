@@ -1,0 +1,78 @@
+{
+  "Comment": "Curated from aws-samples/aws-stepfunctions-examples (MIT-0, 88855b62216b71d45ec7a3fd1e8ec44ff5f0d683): Parallel branches + Inline Map with ItemsPath and ItemSelector",
+  "StartAt": "ParallelChecks",
+  "States": {
+    "ParallelChecks": {
+      "Type": "Parallel",
+      "Branches": [
+        {
+          "StartAt": "VerifyCustomer",
+          "States": {
+            "VerifyCustomer": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::worker:verify-customer",
+              "InputPath": "$.customer",
+              "ResultSelector": {
+                "verified.$": "$.ok",
+                "tier.$": "$.tier"
+              },
+              "End": true
+            }
+          }
+        },
+        {
+          "StartAt": "SelectShipping",
+          "States": {
+            "SelectShipping": {
+              "Type": "Choice",
+              "Choices": [
+                {"Variable": "$.priority", "StringEquals": "EXPRESS", "Next": "ExpressRoute"}
+              ],
+              "Default": "StandardRoute"
+            },
+            "ExpressRoute": {
+              "Type": "Pass",
+              "Result": {"route": "AIR", "slaHours": 24},
+              "End": true
+            },
+            "StandardRoute": {
+              "Type": "Pass",
+              "Result": {"route": "GROUND", "slaHours": 72},
+              "End": true
+            }
+          }
+        }
+      ],
+      "ResultSelector": {
+        "customerCheck.$": "$[0]",
+        "shippingPlan.$": "$[1]"
+      },
+      "ResultPath": "$.summary.parallel",
+      "Next": "ReserveLineItems"
+    },
+    "ReserveLineItems": {
+      "Type": "Map",
+      "ItemsPath": "$.items",
+      "MaxConcurrency": 3,
+      "ItemSelector": {
+        "sku.$": "$$.Map.Item.Value.sku",
+        "qty.$": "$$.Map.Item.Value.qty",
+        "index.$": "$$.Map.Item.Index",
+        "orderId.$": "$.orderId"
+      },
+      "ItemProcessor": {
+        "StartAt": "ReserveItem",
+        "States": {
+          "ReserveItem": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::worker:reserve-item",
+            "ResultPath": "$.reservation",
+            "End": true
+          }
+        }
+      },
+      "ResultPath": "$.reservations",
+      "End": true
+    }
+  }
+}

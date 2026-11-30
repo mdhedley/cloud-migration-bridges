@@ -1076,3 +1076,131 @@ func TestRuntimeAPIAndTranslatorErrorOrigins(t *testing.T) {
 		t.Fatalf("writeCleanJSON(429) = %d origin=%q", rrClean.Code, rrClean.Header().Get(errmap.HeaderBridgeErrorOrigin))
 	}
 }
+
+func TestBilingualSNSUnwrapAPIGWV1ProtoAndAzureTriggers(t *testing.T) {
+	// 1. BILINGUAL_NATIVE (default) unwraps SNS-inside-SQS {"Type":"Notification","Message":"..."}.
+	_, ingressSrv, _, _, rtBase := startTestShim(t, auth.AuthModeWorkloadPassthrough, true)
+
+	doneUnwrap := make(chan struct{})
+	var unwrappedBody string
+	go func() {
+		defer close(doneUnwrap)
+		rNext, err := http.Get(rtBase + "/2018-06-01/runtime/invocation/next")
+		if err != nil {
+			return
+		}
+		defer rNext.Body.Close()
+		reqID := rNext.Header.Get("Lambda-Runtime-Aws-Request-Id")
+		var ev map[string]any
+		_ = json.NewDecoder(rNext.Body).Decode(&ev)
+		rec0 := ev["Records"].([]any)[0].(map[string]any)
+		unwrappedBody, _ = rec0["body"].(string)
+		rp, _ := http.Post(fmt.Sprintf("%s/2018-06-01/runtime/invocation/%s/response", rtBase, reqID), "application/json", strings.NewReader(`{"batchItemFailures":[]}`))
+		if rp != nil {
+			_ = rp.Body.Close()
+		}
+	}()
+
+	snsNotification := `{"Type":"Notification","MessageId":"sns-1","Message":"{\"orderId\":\"ord-99\"}"}`
+	psEnvelope := fmt.Sprintf(`{"message":{"data":%q,"messageId":"m-unwrap"},"subscription":"projects/p/subscriptions/s"}`, base64.StdEncoding.EncodeToString([]byte(snsNotification)))
+	psReq, _ := http.NewRequest(http.MethodPost, ingressSrv.URL+"/", strings.NewReader(psEnvelope))
+	psReq.Header.Set("Content-Type", "application/json")
+	psReq.Header.Set("X-Shim-Pubsub-Target", "SQS")
+	psResp, err := http.DefaultClient.Do(psReq)
+	if err != nil {
+		t.Fatalf("POST Pub/Sub SNS-inside-SQS: %v", err)
+	}
+	_ = psResp.Body.Close()
+	<-doneUnwrap
+	if psResp.StatusCode != http.StatusOK || unwrappedBody != `{"orderId":"ord-99"}` {
+		t.Fatalf("BILINGUAL_NATIVE SNS-inside-SQS: status=%d body=%q", psResp.StatusCode, unwrappedBody)
+	}
+
+	// 2. STRICT_ENVELOPE preserves SNS-inside-SQS raw envelope and sets MessageEnvelopeMode.
+	strictBase := bridgecore.Config{
+		BridgeName: "serverless-runtime-shims",
+		ListenAddr: "127.0.0.1:8080",
+		AuthMode:   auth.AuthModeWorkloadPassthrough,
+		SchemaMode: "STRICT_ENVELOPE",
+	}
+	strictCfg, err := ConfigFromLookup(strictBase, testEnvMap(map[string]string{
+		EnvRuntimeListenAddr: "127.0.0.1:0",
+	}))
+	if err != nil {
+		t.Fatalf("ConfigFromLookup strict: %v", err)
+	}
+	strictH := NewHandler(strictCfg, NewDispatcher(strictCfg, true), nil)
+	strictReq := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(psEnvelope))
+	strictReq.Header.Set("Content-Type", "application/json")
+	strictReq.Header.Set("X-Shim-Pubsub-Target", "SQS")
+	strictRaw, _, err := strictH.translateInbound(strictReq, []byte(psEnvelope), false, true)
+	if err != nil {
+		t.Fatalf("strict translateInbound: %v", err)
+	}
+	var strictEv map[string]any
+	if err := json.Unmarshal(strictRaw, &strictEv); err != nil {
+		t.Fatalf("unmarshal strict SQS event: %v", err)
+	}
+	strictRec := strictEv["Records"].([]any)[0].(map[string]any)
+	strictAttrs := strictRec["attributes"].(map[string]any)
+	if strictRec["body"] != snsNotification || strictAttrs["MessageEnvelopeMode"] != "STRICT_ENVELOPE" {
+		t.Fatalf("STRICT_ENVELOPE SQS mismatch: body=%v attrs=%v", strictRec["body"], strictAttrs)
+	}
+
+	// 3. buildAPIGWV1Event defaults empty r.Proto to HTTP/1.1.
+	v1Req := httptest.NewRequest(http.MethodGet, "/v1-proto", nil)
+	v1Req.Proto = ""
+	v1Ev := buildAPIGWV1Event(v1Req, nil, "req-proto-1", strictCfg)
+	v1RC := v1Ev["requestContext"].(map[string]any)
+	if v1RC["protocol"] != "HTTP/1.1" {
+		t.Fatalf("buildAPIGWV1Event empty r.Proto = %v, want HTTP/1.1", v1RC["protocol"])
+	}
+
+	// 4. Azure /_shim/azure/{timer,blob,servicebus}-trigger endpoints.
+	timerResp, err := http.Post(ingressSrv.URL+"/_shim/azure/timer-trigger", "application/json", strings.NewReader(`{"last":"2026-11-30T10:00:00Z","next":"2026-11-30T10:05:00Z","isPastDue":true}`))
+	if err != nil {
+		t.Fatalf("POST timer-trigger: %v", err)
+	}
+	var timerBody map[string]any
+	_ = json.NewDecoder(timerResp.Body).Decode(&timerBody)
+	_ = timerResp.Body.Close()
+	if timerResp.StatusCode != http.StatusOK || timerBody["IsPastDue"] != true || timerBody["ScheduleStatus"] == nil {
+		t.Fatalf("timer-trigger = %d %v", timerResp.StatusCode, timerBody)
+	}
+
+	blobReq, _ := http.NewRequest(http.MethodPost, ingressSrv.URL+"/_shim/azure/blob-trigger", strings.NewReader(`{"bucket":"uploads","name":"a+b.json","size":"42","contentType":"application/json"}`))
+	blobReq.Header.Set("Content-Type", "application/json")
+	blobReq.Header.Set("ce-type", "google.cloud.storage.object.v1.finalized")
+	blobResp, err := http.DefaultClient.Do(blobReq)
+	if err != nil {
+		t.Fatalf("POST blob-trigger: %v", err)
+	}
+	var blobBody map[string]any
+	_ = json.NewDecoder(blobResp.Body).Decode(&blobBody)
+	_ = blobResp.Body.Close()
+	if blobResp.StatusCode != http.StatusOK || blobBody["blobTrigger"] != "uploads/a+b.json" {
+		t.Fatalf("blob-trigger = %d %v", blobResp.StatusCode, blobBody)
+	}
+
+	sbPayload := fmt.Sprintf(`{"message":{"data":%q,"messageId":"sb-1","orderingKey":"sess-1","attributes":{"tenant":"acme"}},"subscription":"projects/p/subscriptions/sb","deliveryAttempt":2}`, base64.StdEncoding.EncodeToString([]byte(`{"hello":"sb"}`)))
+	sbResp, err := http.Post(ingressSrv.URL+"/_shim/azure/servicebus-trigger", "application/json", strings.NewReader(sbPayload))
+	if err != nil {
+		t.Fatalf("POST servicebus-trigger: %v", err)
+	}
+	var sbBody map[string]any
+	_ = json.NewDecoder(sbResp.Body).Decode(&sbBody)
+	_ = sbResp.Body.Close()
+	if sbResp.StatusCode != http.StatusOK || sbBody["messageId"] != "sb-1" || sbBody["sessionId"] != "sess-1" || sbBody["deliveryCount"] != float64(2) {
+		t.Fatalf("servicebus-trigger = %d %v", sbResp.StatusCode, sbBody)
+	}
+
+	// Negative check: malformed JSON on /_shim/azure/timer-trigger returns 400 with X-Bridge-Error-Origin.
+	badTimerResp, err := http.Post(ingressSrv.URL+"/_shim/azure/timer-trigger", "application/json", strings.NewReader("{bad"))
+	if err != nil {
+		t.Fatalf("POST bad timer-trigger: %v", err)
+	}
+	_ = badTimerResp.Body.Close()
+	if badTimerResp.StatusCode != http.StatusBadRequest || badTimerResp.Header.Get(errmap.HeaderBridgeErrorOrigin) == "" {
+		t.Fatalf("bad timer-trigger = %d origin=%q", badTimerResp.StatusCode, badTimerResp.Header.Get(errmap.HeaderBridgeErrorOrigin))
+	}
+}

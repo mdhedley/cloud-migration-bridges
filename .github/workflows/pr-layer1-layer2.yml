@@ -255,12 +255,15 @@ jobs:
         with:
           go-version: "1.24"
           cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
-      - name: Vet & Race-Test All Go Modules (bridges, tools/bridge-compass, tools/sdkgen, conformance/mockgcp, docs/benchmarks)
+      - name: Vet & Race-Test All Go Modules (bridges, tools/bridge-compass, tools/sdkgen, conformance/mockgcp, conformance/crypto-fuzz, conformance/asl-and-events/go, docs/benchmarks)
         run: |
           set -euo pipefail
           go version
-          for root_dir in bridges tools/bridge-compass tools/sdkgen conformance/mockgcp; do
+          for root_dir in bridges tools/bridge-compass tools/sdkgen conformance/mockgcp conformance/crypto-fuzz conformance/asl-and-events/go; do
             if [ -d "${root_dir}" ]; then
               while IFS= read -r mod_file; do
                 mod_dir="$(dirname "${mod_file}")"
@@ -272,6 +275,12 @@ jobs:
           echo "Vetting & compiling docs/benchmarks..."
           (cd docs/benchmarks && GOWORK=off go vet ./... && GOWORK=off go build ./cmd/bench)
           rm -f docs/benchmarks/bench
+
+      - name: Run F38 Crypto Vectors & Differential Signer Fuzzing (make test-crypto-fuzz)
+        run: make test-crypto-fuzz
+
+      - name: Run F41 Binary Framing Fuzzing & TCP RST Leak Torture (make test-protocol-torture)
+        run: make test-protocol-torture
 
       - name: Smoke-Test Go Microbenchmarks (bridgecore)
         run: |
@@ -424,6 +433,11 @@ jobs:
         run: |
           (cd sdks/python && uv sync --frozen)
           (cd sdks/typescript && pnpm install --frozen-lockfile)
+          (cd conformance/asl-and-events/python && uv sync --frozen)
+          pnpm --dir conformance/asl-and-events/typescript install --frozen-lockfile
+          mvn -B -f conformance/asl-and-events/java/pom.xml test-compile
+          dotnet restore conformance/asl-and-events/dotnet/Events.csproj
+          (cd conformance/asl-and-events/go && GOWORK=off go mod download)
           make -n test-unit
           make -n fmt-check
           make -n lint
@@ -431,6 +445,9 @@ jobs:
           make -n test-sdk-canary
           make -n test-frameworks
           make -n test-queries
+          make -n test-crypto-fuzz
+          make -n test-protocol-torture
+          make -n test-asl-events
 
       - name: Start Firestore, Pub/Sub & GCS Emulators (Non-Colliding Ports)
         env:
@@ -480,6 +497,9 @@ jobs:
           PUBSUB_EMULATOR_HOST: "127.0.0.1:18085"
           STORAGE_EMULATOR_HOST: "127.0.0.1:14443"
         run: make test-frameworks
+
+      - name: Run F43 Serverless Event-Envelope (5-Lang) & ASL Conformance Suite (make test-asl-events)
+        run: make test-asl-events
 
       - name: Run Opaque-Box E2E Self-Test, Tiers 1-2 (mockgcp) & Emulator E2E
         env:

@@ -259,7 +259,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Enforce User-Delegation SAS even in WORKLOAD_PASSTHROUGH when ?sig=&skoid= are supplied.
+	// Enforce User-Delegation SAS even in WORKLOAD_PASSTHROUGH when ?sig=&skoid= are supplied,
+	// and enforce SAS permissions for Account/Service SAS authenticated in VERIFIED_HMAC_MAPPING.
 	if auth.IsUserDelegationSASRequest(r) {
 		sasP, err := auth.VerifyUserDelegationSAS(ctx, r, acct, h.udkDeriver, h.clock)
 		if err != nil {
@@ -267,6 +268,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !sasAllowsOp(sasP.Permissions, r.Method, q) {
+			h.writeXMLErrOrigin(w, r, http.StatusForbidden, "AuthorizationPermissionMismatch", "This request is not authorized to perform this operation using this permission.", errmap.OriginBridgeAuth)
+			return
+		}
+	} else if p, ok := auth.PrincipalFromContext(ctx); ok && p != nil && p.SASPermissions != "" {
+		if !sasAllowsOp(p.SASPermissions, r.Method, q) {
 			h.writeXMLErrOrigin(w, r, http.StatusForbidden, "AuthorizationPermissionMismatch", "This request is not authorized to perform this operation using this permission.", errmap.OriginBridgeAuth)
 			return
 		}
