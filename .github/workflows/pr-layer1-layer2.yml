@@ -28,7 +28,7 @@ jobs:
           terraform_wrapper: false
 
       - name: Install JSON Schema & YAML Validators
-        run: pip install --quiet "jsonschema>=4.23,<5" "PyYAML>=6,<7"
+        run: pip install --quiet "jsonschema>=4.23,<5" "PyYAML>=6,<7" "cryptography>=42.0.0" "boto3>=1.34.0"
 
       - name: Validate Manifests, Cohort Coverage, Markdown Links & Repo Hygiene
         run: |
