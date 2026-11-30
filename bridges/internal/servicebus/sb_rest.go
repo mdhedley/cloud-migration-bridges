@@ -227,9 +227,9 @@ func extractCustomSBHeaders(h http.Header) map[string]any {
 		raw := strings.TrimSpace(vs[0])
 		var parsed any
 		if json.Unmarshal([]byte(raw), &parsed) == nil {
-			out[k] = parsed
+			out[lk] = parsed
 		} else {
-			out[k] = raw
+			out[lk] = raw
 		}
 	}
 	return out

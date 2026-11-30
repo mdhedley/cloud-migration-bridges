@@ -28,22 +28,23 @@ import (
 )
 
 const (
-	metaTagPrefix     = "_bridge_tag_"
-	metaChkCRC32      = "_bridge_chk_crc32"
-	metaChkCRC32C     = "_bridge_chk_crc32c"
-	metaChkCRC64NVME  = "_bridge_chk_crc64nvme"
-	metaChkCRC64Azure = "_bridge_chk_crc64azure"
-	metaChkSHA1       = "_bridge_chk_sha1"
-	metaChkSHA256     = "_bridge_chk_sha256"
-	metaChkMD5        = "_bridge_chk_md5"
-	metaETagOverride  = "_bridge_etag"
-	metaRetMode       = "_bridge_ret_mode"
-	metaRetUntil      = "_bridge_ret_until"
-	metaLegalHold     = "_bridge_legal_hold"
-	metaContentEnc    = "_bridge_ce"
-	metaContentDisp   = "_bridge_cd"
-	metaContentLang   = "_bridge_cl"
-	metaCacheControl  = "_bridge_cc"
+	metaTagPrefix      = "_bridge_tag_"
+	metaChkCRC32       = "_bridge_chk_crc32"
+	metaChkCRC32C      = "_bridge_chk_crc32c"
+	metaChkCRC64NVME   = "_bridge_chk_crc64nvme"
+	metaChkCRC64Azure  = "_bridge_chk_crc64azure"
+	metaChkSHA1        = "_bridge_chk_sha1"
+	metaChkSHA256      = "_bridge_chk_sha256"
+	metaChkMD5         = "_bridge_chk_md5"
+	metaETagOverride   = "_bridge_etag"
+	metaRetMode        = "_bridge_ret_mode"
+	metaRetUntil       = "_bridge_ret_until"
+	metaLegalHold      = "_bridge_legal_hold"
+	metaContentEnc     = "_bridge_ce"
+	metaContentDisp    = "_bridge_cd"
+	metaContentLang    = "_bridge_cl"
+	metaCacheControl   = "_bridge_cc"
+	metaMetageneration = "_bridge_metagen"
 )
 
 // ComposeTree performs a balanced 32-ary compose tree over b so compose lists
@@ -497,16 +498,16 @@ func (h *HTTPEmulatorBackend) PutObject(ctx context.Context, in PutObjectInput) 
 		return ObjectMetadata{}, err
 	}
 	isStaging := strings.HasPrefix(in.Name, StagingPrefix)
-	if !isStaging && !in.BypassPrecondition && (in.IfMatch != "" || in.IfNoneMatch != "") {
+	if !isStaging && !in.BypassPrecondition && (in.IfMatch != "" || in.IfUnmodifiedSince != "" || in.IfNoneMatch != "") {
 		cur, herr := h.HeadObject(ctx, in.Bucket, in.Name, "")
 		if herr != nil && !errors.Is(herr, ErrObjectNotFound) {
 			return ObjectMetadata{}, herr
 		}
-		var ptr *storedObject
+		var metaPtr *ObjectMetadata
 		if herr == nil {
-			ptr = &storedObject{meta: cur}
+			metaPtr = &cur
 		}
-		if perr := checkPreconditions(ptr, in.IfMatch, in.IfNoneMatch, true); perr != nil {
+		if perr := CheckPreconditions(metaPtr, in.IfMatch, in.IfUnmodifiedSince, in.IfNoneMatch, "", true); perr != nil {
 			return ObjectMetadata{}, perr
 		}
 	}
@@ -585,7 +586,7 @@ func (h *HTTPEmulatorBackend) PutObject(ctx context.Context, in PutObjectInput) 
 	}
 
 	metaMap := encodeAuxMetadata(in.Metadata, in.Tags, dr.sums, in.ETagOverride, ret, in.LegalHold,
-		in.ContentEncoding, in.ContentDisposition, in.ContentLanguage, in.CacheControl)
+		in.ContentEncoding, in.ContentDisposition, in.ContentLanguage, in.CacheControl, 0)
 
 	if len(metaMap) > 0 {
 		_ = h.patchObjectMetadata(ctx, in.Bucket, in.Name, goj.ContentType, in.StorageClass, metaMap)
@@ -650,11 +651,14 @@ func (h *HTTPEmulatorBackend) GetObject(ctx context.Context, in GetObjectInput) 
 	if err != nil {
 		return nil, err
 	}
-	if err := checkPreconditions(&storedObject{meta: meta}, in.IfMatch, in.IfNoneMatch, false); err != nil {
+	if err := CheckPreconditions(&meta, in.IfMatch, in.IfUnmodifiedSince, in.IfNoneMatch, in.IfModifiedSince, false); err != nil {
 		return nil, err
 	}
 	start, length, partial, err := resolveRange(meta.Size, in.HasRange, in.RangeStart, in.RangeEnd)
 	if err != nil {
+		if err == ErrInvalidRange {
+			return nil, &RangeError{TotalSize: meta.Size}
+		}
 		return nil, err
 	}
 	u := fmt.Sprintf("%s/storage/v1/b/%s/o/%s?alt=media", h.baseURL, url.PathEscape(in.Bucket), url.PathEscape(in.Name))
@@ -676,7 +680,7 @@ func (h *HTTPEmulatorBackend) GetObject(ctx context.Context, in GetObjectInput) 
 	}
 	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
 		_ = resp.Body.Close()
-		return nil, ErrInvalidRange
+		return nil, &RangeError{TotalSize: meta.Size}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		_ = resp.Body.Close()
@@ -724,6 +728,15 @@ func (h *HTTPEmulatorBackend) DeleteObject(ctx context.Context, in DeleteObjectI
 }
 
 func (h *HTTPEmulatorBackend) CopyObject(ctx context.Context, in CopyObjectInput) (ObjectMetadata, error) {
+	if in.SrcIfMatch != "" || in.SrcIfUnmodifiedSince != "" || in.SrcIfNoneMatch != "" || in.SrcIfModifiedSince != "" {
+		srcMeta, err := h.HeadObject(ctx, in.SrcBucket, in.SrcName, in.SrcVersionID)
+		if err != nil {
+			return ObjectMetadata{}, err
+		}
+		if err := CheckPreconditions(&srcMeta, in.SrcIfMatch, in.SrcIfUnmodifiedSince, in.SrcIfNoneMatch, in.SrcIfModifiedSince, true); err != nil {
+			return ObjectMetadata{}, err
+		}
+	}
 	getOut, err := h.GetObject(ctx, GetObjectInput{
 		Bucket:     in.SrcBucket,
 		Name:       in.SrcName,
@@ -831,7 +844,7 @@ func (h *HTTPEmulatorBackend) ComposeObjects(ctx context.Context, in ComposeInpu
 				_ = got.Body.Close()
 				if serr == nil {
 					metaMap := encodeAuxMetadata(in.Metadata, in.Tags, sums, in.ETagOverride, in.Retention, in.LegalHold,
-						in.ContentEncoding, in.ContentDisposition, in.ContentLanguage, in.CacheControl)
+						in.ContentEncoding, in.ContentDisposition, in.ContentLanguage, in.CacheControl, 0)
 					_ = h.patchObjectMetadata(ctx, in.Bucket, in.DestName, ct, in.StorageClass, metaMap)
 					size, _ := strconv.ParseInt(goj.Size, 10, 64)
 					return fromGCSObjectJSON(in.Bucket, in.DestName, goj, size, sums, in.ETagOverride, in.Metadata, in.Tags, in.Retention, in.LegalHold, PutObjectInput{
@@ -932,14 +945,61 @@ func (h *HTTPEmulatorBackend) UpdateObject(ctx context.Context, in UpdateObjectI
 	} else if in.Retention != nil {
 		cur.Retention = cloneRetention(in.Retention)
 	}
+	if !in.SkipMetagenerationBump {
+		cur.Metageneration++
+	}
+	cur.Updated = now
 	metaMap := encodeAuxMetadata(cur.Metadata, cur.Tags, cur.Checksums, strings.Trim(cur.ETag, `"`), cur.Retention, cur.LegalHold,
-		cur.ContentEncoding, cur.ContentDisposition, cur.ContentLanguage, cur.CacheControl)
+		cur.ContentEncoding, cur.ContentDisposition, cur.ContentLanguage, cur.CacheControl, cur.Metageneration)
 	if err := h.patchObjectMetadata(ctx, in.Bucket, in.Name, cur.ContentType, cur.StorageClass, metaMap); err != nil {
 		return ObjectMetadata{}, err
 	}
-	cur.Metageneration++
-	cur.Updated = now
 	return cur, nil
+}
+
+func (h *HTTPEmulatorBackend) listObjectsPage(
+	ctx context.Context,
+	bucket, prefix, delimiter, pageToken string,
+	maxResults int,
+	includeVersions bool,
+) ([]gcsObjectJSON, []string, string, error) {
+	q := url.Values{}
+	if prefix != "" {
+		q.Set("prefix", prefix)
+	}
+	if delimiter != "" {
+		q.Set("delimiter", delimiter)
+	}
+	if maxResults > 0 {
+		q.Set("maxResults", strconv.Itoa(maxResults))
+	}
+	if pageToken != "" {
+		q.Set("pageToken", pageToken)
+	}
+	if includeVersions {
+		q.Set("versions", "true")
+	}
+	u := fmt.Sprintf("%s/storage/v1/b/%s/o?%s", h.baseURL, url.PathEscape(bucket), q.Encode())
+	resp, err := h.doReq(ctx, http.MethodGet, u, nil, nil)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, nil, "", ErrBucketNotFound
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, nil, "", fmt.Errorf("gcsstore: list objects: status %d", resp.StatusCode)
+	}
+	var payload struct {
+		Items         []gcsObjectJSON `json:"items"`
+		Prefixes      []string        `json:"prefixes"`
+		NextPageToken string          `json:"nextPageToken"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return nil, nil, "", err
+	}
+	return payload.Items, payload.Prefixes, payload.NextPageToken, nil
 }
 
 func (h *HTTPEmulatorBackend) ListObjects(ctx context.Context, in ListObjectsInput) (ListObjectsOutput, error) {
@@ -948,53 +1008,117 @@ func (h *HTTPEmulatorBackend) ListObjects(ctx context.Context, in ListObjectsInp
 	if _, err := h.HeadBucket(ctx, in.Bucket); err != nil {
 		return ListObjectsOutput{}, err
 	}
-	q := url.Values{}
-	if in.Prefix != "" {
-		q.Set("prefix", in.Prefix)
+	maxKeys := in.MaxKeys
+	if maxKeys <= 0 {
+		maxKeys = 1000
 	}
-	if in.Delimiter != "" {
-		q.Set("delimiter", in.Delimiter)
-	}
-	if in.MaxKeys > 0 {
-		q.Set("maxResults", strconv.Itoa(in.MaxKeys))
-	}
-	if in.ContinuationToken != "" {
-		q.Set("pageToken", in.ContinuationToken)
-	}
-	if in.IncludeVersions {
-		q.Set("versions", "true")
-	}
-	u := fmt.Sprintf("%s/storage/v1/b/%s/o?%s", h.baseURL, url.PathEscape(in.Bucket), q.Encode())
-	resp, err := h.doReq(ctx, http.MethodGet, u, nil, nil)
-	if err != nil {
-		return ListObjectsOutput{}, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		return ListObjectsOutput{}, ErrBucketNotFound
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return ListObjectsOutput{}, fmt.Errorf("gcsstore: list objects: status %d", resp.StatusCode)
-	}
-	var payload struct {
-		Items         []gcsObjectJSON `json:"items"`
-		Prefixes      []string        `json:"prefixes"`
-		NextPageToken string          `json:"nextPageToken"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return ListObjectsOutput{}, err
-	}
-	var out ListObjectsOutput
-	out.CommonPrefixes = payload.Prefixes
-	out.NextToken = payload.NextPageToken
-	out.IsTruncated = payload.NextPageToken != ""
-	for _, it := range payload.Items {
-		if !in.IncludeStaging && strings.HasPrefix(it.Name, StagingPrefix) {
-			continue
+
+	// Fetch all matching items without maxResults/delimiter because fake-gcs-server
+	// truncates responses when maxResults is set without emitting nextPageToken.
+	var allEntries []ObjectMetadata
+	tok := ""
+	for {
+		items, _, nextTok, err := h.listObjectsPage(ctx, in.Bucket, in.Prefix, "", tok, 0, in.IncludeVersions)
+		if err != nil {
+			return ListObjectsOutput{}, err
 		}
-		out.Objects = append(out.Objects, decodeGCSObjectJSON(in.Bucket, it.Name, it))
+		for _, it := range items {
+			if !in.IncludeStaging && strings.HasPrefix(it.Name, StagingPrefix) {
+				continue
+			}
+			allEntries = append(allEntries, decodeGCSObjectJSON(in.Bucket, it.Name, it))
+		}
+		if nextTok == "" || nextTok == tok {
+			break
+		}
+		tok = nextTok
 	}
-	sort.Strings(out.CommonPrefixes)
+
+	sort.Slice(allEntries, func(i, j int) bool {
+		if allEntries[i].Name != allEntries[j].Name {
+			return allEntries[i].Name < allEntries[j].Name
+		}
+		return allEntries[i].Generation > allEntries[j].Generation
+	})
+
+	type listItem struct {
+		isPrefix bool
+		prefix   string
+		obj      ObjectMetadata
+	}
+	var merged []listItem
+	seenPrefixes := map[string]bool{}
+	for _, entry := range allEntries {
+		if in.Delimiter != "" {
+			rest := strings.TrimPrefix(entry.Name, in.Prefix)
+			if idx := strings.Index(rest, in.Delimiter); idx >= 0 {
+				cp := in.Prefix + rest[:idx+len(in.Delimiter)]
+				if !seenPrefixes[cp] {
+					seenPrefixes[cp] = true
+					merged = append(merged, listItem{isPrefix: true, prefix: cp})
+				}
+				continue
+			}
+		}
+		merged = append(merged, listItem{obj: entry})
+	}
+
+	sort.SliceStable(merged, func(i, j int) bool {
+		ki := merged[i].prefix
+		if !merged[i].isPrefix {
+			ki = merged[i].obj.Name
+		}
+		kj := merged[j].prefix
+		if !merged[j].isPrefix {
+			kj = merged[j].obj.Name
+		}
+		return ki < kj
+	})
+
+	startIdx := 0
+	cursor := in.ContinuationToken
+	if cursor == "" {
+		cursor = in.StartAfter
+	}
+	if cursor != "" {
+		for i, item := range merged {
+			key := item.prefix
+			if !item.isPrefix {
+				key = item.obj.Name
+			}
+			if key > cursor {
+				startIdx = i
+				break
+			}
+			startIdx = len(merged)
+		}
+	}
+
+	endIdx := startIdx + maxKeys
+	isTruncated := false
+	nextToken := ""
+	if endIdx < len(merged) {
+		isTruncated = true
+		last := merged[endIdx-1]
+		if last.isPrefix {
+			nextToken = last.prefix
+		} else {
+			nextToken = last.obj.Name
+		}
+	} else {
+		endIdx = len(merged)
+	}
+
+	var out ListObjectsOutput
+	out.IsTruncated = isTruncated
+	out.NextToken = nextToken
+	for _, item := range merged[startIdx:endIdx] {
+		if item.isPrefix {
+			out.CommonPrefixes = append(out.CommonPrefixes, item.prefix)
+		} else {
+			out.Objects = append(out.Objects, item.obj)
+		}
+	}
 	return out, nil
 }
 
@@ -1005,6 +1129,7 @@ func encodeAuxMetadata(
 	ret *ObjectRetention,
 	legalHold bool,
 	ce, cd, cl, cc string,
+	metagen int64,
 ) map[string]string {
 	out := make(map[string]string, len(userMeta)+len(tags)+12)
 	for k, v := range userMeta {
@@ -1055,6 +1180,9 @@ func encodeAuxMetadata(
 	}
 	if cc != "" {
 		out[metaCacheControl] = cc
+	}
+	if metagen > 1 {
+		out[metaMetageneration] = strconv.FormatInt(metagen, 10)
 	}
 	return out
 }
@@ -1114,6 +1242,10 @@ func decodeGCSObjectJSON(bucket, name string, g gcsObjectJSON) ObjectMetadata {
 			cl = v
 		case k == metaCacheControl:
 			cc = v
+		case k == metaMetageneration:
+			if bm, perr := strconv.ParseInt(v, 10, 64); perr == nil && bm > mgen {
+				mgen = bm
+			}
 		case strings.HasPrefix(k, "_bridge_"):
 			// ignore internal keys
 		default:

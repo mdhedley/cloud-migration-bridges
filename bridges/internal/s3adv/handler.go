@@ -516,32 +516,70 @@ func (h *Handler) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 	h.writeXMLOK(w, http.StatusOK, res)
 }
 
+func s3URLEncode(s string) string {
+	return strings.ReplaceAll(url.QueryEscape(s), "+", "%20")
+}
+
 func (h *Handler) handleListObjects(w http.ResponseWriter, r *http.Request, bucket string, q url.Values) {
+	encType := q.Get("encoding-type")
+	if encType != "" && encType != "url" {
+		h.writeS3ErrOrigin(w, r, http.StatusBadRequest, "InvalidArgument", "Invalid Encoding Method specified in Request.", bucket, "", errmap.OriginBridgeValidation)
+		return
+	}
 	maxKeys := 1000
 	if raw := q.Get("max-keys"); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			maxKeys = n
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			h.writeS3ErrOrigin(w, r, http.StatusBadRequest, "InvalidArgument", "Argument maxKeys must be a non-negative integer.", bucket, "", errmap.OriginBridgeValidation)
+			return
 		}
+		maxKeys = n
+	}
+	isV2 := q.Get("list-type") == "2"
+	prefix := q.Get("prefix")
+	delimiter := q.Get("delimiter")
+	startAfter := ""
+	if isV2 {
+		startAfter = q.Get("start-after")
 	}
 	token := q.Get("continuation-token")
 	if token == "" {
 		token = q.Get("marker")
 	}
-	out, err := h.store.ListObjects(r.Context(), gcsstore.ListObjectsInput{
-		Bucket:            bucket,
-		Prefix:            q.Get("prefix"),
-		Delimiter:         q.Get("delimiter"),
-		ContinuationToken: token,
-		MaxKeys:           maxKeys,
-	})
-	if err != nil {
-		h.writeStoreErr(w, r, bucket, "", err)
-		return
+
+	var out gcsstore.ListObjectsOutput
+	if maxKeys == 0 {
+		if _, err := h.store.HeadBucket(r.Context(), bucket); err != nil {
+			h.writeStoreErr(w, r, bucket, "", err)
+			return
+		}
+	} else {
+		var err error
+		out, err = h.store.ListObjects(r.Context(), gcsstore.ListObjectsInput{
+			Bucket:            bucket,
+			Prefix:            prefix,
+			Delimiter:         delimiter,
+			StartAfter:        startAfter,
+			ContinuationToken: token,
+			MaxKeys:           maxKeys,
+		})
+		if err != nil {
+			h.writeStoreErr(w, r, bucket, "", err)
+			return
+		}
 	}
+
+	encode := func(s string) string {
+		if encType == "url" && s != "" {
+			return s3URLEncode(s)
+		}
+		return s
+	}
+
 	var contents []s3ObjectXML
 	for _, o := range out.Objects {
 		contents = append(contents, s3ObjectXML{
-			Key:          o.Name,
+			Key:          encode(o.Name),
 			LastModified: o.Updated.UTC().Format(time.RFC3339),
 			ETag:         o.ETag,
 			Size:         o.Size,
@@ -551,14 +589,16 @@ func (h *Handler) handleListObjects(w http.ResponseWriter, r *http.Request, buck
 	}
 	var prefixes []s3PrefixXML
 	for _, p := range out.CommonPrefixes {
-		prefixes = append(prefixes, s3PrefixXML{Prefix: p})
+		prefixes = append(prefixes, s3PrefixXML{Prefix: encode(p)})
 	}
-	if q.Get("list-type") == "2" {
+	if isV2 {
 		res := listObjectsV2Result{
 			Xmlns:                 s3XMLNS,
 			Name:                  bucket,
-			Prefix:                q.Get("prefix"),
-			Delimiter:             q.Get("delimiter"),
+			Prefix:                encode(prefix),
+			Delimiter:             encode(delimiter),
+			StartAfter:            encode(startAfter),
+			EncodingType:          encType,
 			KeyCount:              len(contents) + len(prefixes),
 			MaxKeys:               maxKeys,
 			IsTruncated:           out.IsTruncated,
@@ -573,11 +613,12 @@ func (h *Handler) handleListObjects(w http.ResponseWriter, r *http.Request, buck
 	res := listObjectsV1Result{
 		Xmlns:          s3XMLNS,
 		Name:           bucket,
-		Prefix:         q.Get("prefix"),
-		Marker:         q.Get("marker"),
-		NextMarker:     out.NextToken,
+		Prefix:         encode(prefix),
+		Marker:         encode(q.Get("marker")),
+		NextMarker:     encode(out.NextToken),
 		MaxKeys:        maxKeys,
-		Delimiter:      q.Get("delimiter"),
+		Delimiter:      encode(delimiter),
+		EncodingType:   encType,
 		IsTruncated:    out.IsTruncated,
 		Contents:       contents,
 		CommonPrefixes: prefixes,
@@ -586,23 +627,46 @@ func (h *Handler) handleListObjects(w http.ResponseWriter, r *http.Request, buck
 }
 
 func (h *Handler) handleListVersions(w http.ResponseWriter, r *http.Request, bucket string, q url.Values) {
+	encType := q.Get("encoding-type")
+	if encType != "" && encType != "url" {
+		h.writeS3ErrOrigin(w, r, http.StatusBadRequest, "InvalidArgument", "Invalid Encoding Method specified in Request.", bucket, "", errmap.OriginBridgeValidation)
+		return
+	}
 	maxKeys := 1000
 	if raw := q.Get("max-keys"); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			maxKeys = n
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			h.writeS3ErrOrigin(w, r, http.StatusBadRequest, "InvalidArgument", "Argument maxKeys must be a non-negative integer.", bucket, "", errmap.OriginBridgeValidation)
+			return
+		}
+		maxKeys = n
+	}
+	var out gcsstore.ListObjectsOutput
+	if maxKeys == 0 {
+		if _, err := h.store.HeadBucket(r.Context(), bucket); err != nil {
+			h.writeStoreErr(w, r, bucket, "", err)
+			return
+		}
+	} else {
+		var err error
+		out, err = h.store.ListObjects(r.Context(), gcsstore.ListObjectsInput{
+			Bucket:            bucket,
+			Prefix:            q.Get("prefix"),
+			Delimiter:         q.Get("delimiter"),
+			ContinuationToken: q.Get("key-marker"),
+			MaxKeys:           maxKeys,
+			IncludeVersions:   true,
+		})
+		if err != nil {
+			h.writeStoreErr(w, r, bucket, "", err)
+			return
 		}
 	}
-	out, err := h.store.ListObjects(r.Context(), gcsstore.ListObjectsInput{
-		Bucket:            bucket,
-		Prefix:            q.Get("prefix"),
-		Delimiter:         q.Get("delimiter"),
-		ContinuationToken: q.Get("key-marker"),
-		MaxKeys:           maxKeys,
-		IncludeVersions:   true,
-	})
-	if err != nil {
-		h.writeStoreErr(w, r, bucket, "", err)
-		return
+	encode := func(s string) string {
+		if encType == "url" && s != "" {
+			return s3URLEncode(s)
+		}
+		return s
 	}
 	var vers []s3VersionXML
 	var dms []s3DelMarkerXML
@@ -613,7 +677,7 @@ func (h *Handler) handleListVersions(w http.ResponseWriter, r *http.Request, buc
 		}
 		if o.DeleteMarker {
 			dms = append(dms, s3DelMarkerXML{
-				Key:          o.Name,
+				Key:          encode(o.Name),
 				VersionId:    vid,
 				IsLatest:     o.IsLatest,
 				LastModified: o.Updated.UTC().Format(time.RFC3339),
@@ -622,7 +686,7 @@ func (h *Handler) handleListVersions(w http.ResponseWriter, r *http.Request, buc
 			continue
 		}
 		vers = append(vers, s3VersionXML{
-			Key:          o.Name,
+			Key:          encode(o.Name),
 			VersionId:    vid,
 			IsLatest:     o.IsLatest,
 			LastModified: o.Updated.UTC().Format(time.RFC3339),
@@ -634,17 +698,18 @@ func (h *Handler) handleListVersions(w http.ResponseWriter, r *http.Request, buc
 	}
 	var prefixes []s3PrefixXML
 	for _, p := range out.CommonPrefixes {
-		prefixes = append(prefixes, s3PrefixXML{Prefix: p})
+		prefixes = append(prefixes, s3PrefixXML{Prefix: encode(p)})
 	}
 	res := listVersionsResult{
 		Xmlns:           s3XMLNS,
 		Name:            bucket,
-		Prefix:          q.Get("prefix"),
-		KeyMarker:       q.Get("key-marker"),
+		Prefix:          encode(q.Get("prefix")),
+		KeyMarker:       encode(q.Get("key-marker")),
 		VersionIdMarker: q.Get("version-id-marker"),
-		NextKeyMarker:   out.NextToken,
+		NextKeyMarker:   encode(out.NextToken),
 		MaxKeys:         maxKeys,
-		Delimiter:       q.Get("delimiter"),
+		Delimiter:       encode(q.Get("delimiter")),
+		EncodingType:    encType,
 		IsTruncated:     out.IsTruncated,
 		Version:         vers,
 		DeleteMarker:    dms,
@@ -828,6 +893,7 @@ func (h *Handler) handlePutObject(w http.ResponseWriter, r *http.Request, bucket
 		Retention:          ret,
 		LegalHold:          legalHold,
 		IfMatch:            r.Header.Get("If-Match"),
+		IfUnmodifiedSince:  r.Header.Get("If-Unmodified-Since"),
 		IfNoneMatch:        r.Header.Get("If-None-Match"),
 		ExpectedMD5Base64:  strings.TrimSpace(r.Header.Get("Content-MD5")),
 		ExpectedCRC32:      strings.TrimSpace(r.Header.Get("x-amz-checksum-crc32")),
@@ -865,23 +931,42 @@ func (h *Handler) handlePutObject(w http.ResponseWriter, r *http.Request, bucket
 
 func (h *Handler) handleGetOrHeadObject(w http.ResponseWriter, r *http.Request, bucket, key string, q url.Values) {
 	ctx := r.Context()
+	verID := q.Get("versionId")
+	ifMatch := r.Header.Get("If-Match")
+	ifUnmod := r.Header.Get("If-Unmodified-Since")
+	ifNone := r.Header.Get("If-None-Match")
+	ifMod := r.Header.Get("If-Modified-Since")
+
 	var hasRange bool
 	var rStart, rEnd int64
 	if rngHdr := strings.TrimSpace(r.Header.Get("Range")); rngHdr != "" {
 		var ok bool
 		rStart, rEnd, ok = parseS3Range(rngHdr)
 		if !ok {
-			h.writeS3Err(w, r, http.StatusRequestedRangeNotSatisfiable, "InvalidRange", "The requested range is not satisfiable.", bucket, key)
+			meta, herr := h.store.HeadObject(ctx, bucket, key, verID)
+			if herr != nil {
+				h.writeStoreErr(w, r, bucket, key, herr)
+				return
+			}
+			if cerr := gcsstore.CheckPreconditions(&meta, ifMatch, ifUnmod, ifNone, ifMod, false); cerr != nil {
+				h.writeStoreErr(w, r, bucket, key, cerr)
+				return
+			}
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", meta.Size))
+			h.writeS3ErrOrigin(w, r, http.StatusRequestedRangeNotSatisfiable, "InvalidRange", "The requested range is not satisfiable.", bucket, key, errmap.OriginBridgeValidation)
 			return
 		}
 		hasRange = true
 	}
 
-	verID := q.Get("versionId")
 	if r.Method == http.MethodHead && !hasRange {
 		meta, err := h.store.HeadObject(ctx, bucket, key, verID)
 		if err != nil {
 			h.writeStoreErr(w, r, bucket, key, err)
+			return
+		}
+		if cerr := gcsstore.CheckPreconditions(&meta, ifMatch, ifUnmod, ifNone, ifMod, false); cerr != nil {
+			h.writeStoreErr(w, r, bucket, key, cerr)
 			return
 		}
 		h.stampS3ObjectHeaders(w, r, meta, q, false, 0, 0, meta.Size)
@@ -891,14 +976,16 @@ func (h *Handler) handleGetOrHeadObject(w http.ResponseWriter, r *http.Request, 
 	}
 
 	got, err := h.store.GetObject(ctx, gcsstore.GetObjectInput{
-		Bucket:      bucket,
-		Name:        key,
-		VersionID:   verID,
-		HasRange:    hasRange,
-		RangeStart:  rStart,
-		RangeEnd:    rEnd,
-		IfMatch:     r.Header.Get("If-Match"),
-		IfNoneMatch: r.Header.Get("If-None-Match"),
+		Bucket:            bucket,
+		Name:              key,
+		VersionID:         verID,
+		HasRange:          hasRange,
+		RangeStart:        rStart,
+		RangeEnd:          rEnd,
+		IfMatch:           ifMatch,
+		IfUnmodifiedSince: ifUnmod,
+		IfNoneMatch:       ifNone,
+		IfModifiedSince:   ifMod,
 	})
 	if err != nil {
 		if errors.Is(err, gcsstore.ErrNotModified) {
@@ -972,12 +1059,13 @@ func (h *Handler) stampS3ObjectHeaders(
 	for k, v := range meta.Metadata {
 		w.Header().Set("X-Amz-Meta-"+k, v)
 	}
-	if strings.EqualFold(r.Header.Get("x-amz-checksum-mode"), "ENABLED") {
-		stampS3ChecksumHeaders(w.Header(), meta.Checksums, "", false)
+	if !partial {
+		if strings.EqualFold(r.Header.Get("x-amz-checksum-mode"), "ENABLED") {
+			stampS3ChecksumHeaders(w.Header(), meta.Checksums, "", false)
+		} else {
+			stampS3ChecksumHeaders(w.Header(), meta.Checksums, "CRC32", false)
+		}
 	} else {
-		stampS3ChecksumHeaders(w.Header(), meta.Checksums, "CRC32", false)
-	}
-	if partial {
 		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", rStart, rEnd, totalSize))
 	}
 }
@@ -1005,23 +1093,27 @@ func (h *Handler) handleCopyObject(w http.ResponseWriter, r *http.Request, dstBu
 	}
 
 	meta, err := h.store.CopyObject(r.Context(), gcsstore.CopyObjectInput{
-		SrcBucket:          srcBucket,
-		SrcName:            srcKey,
-		SrcVersionID:       srcVer,
-		DstBucket:          dstBucket,
-		DstName:            dstKey,
-		ReplaceMetadata:    replaceMeta,
-		Metadata:           extractS3Metadata(r.Header),
-		ContentType:        r.Header.Get("Content-Type"),
-		ContentEncoding:    r.Header.Get("Content-Encoding"),
-		ContentDisposition: r.Header.Get("Content-Disposition"),
-		ContentLanguage:    r.Header.Get("Content-Language"),
-		CacheControl:       r.Header.Get("Cache-Control"),
-		StorageClass:       r.Header.Get("x-amz-storage-class"),
-		ReplaceTags:        replaceTags,
-		Tags:               parseS3TagsHeader(r.Header.Get("x-amz-tagging")),
-		Retention:          ret,
-		LegalHold:          lh,
+		SrcBucket:            srcBucket,
+		SrcName:              srcKey,
+		SrcVersionID:         srcVer,
+		SrcIfMatch:           r.Header.Get("x-amz-copy-source-if-match"),
+		SrcIfUnmodifiedSince: r.Header.Get("x-amz-copy-source-if-unmodified-since"),
+		SrcIfNoneMatch:       r.Header.Get("x-amz-copy-source-if-none-match"),
+		SrcIfModifiedSince:   r.Header.Get("x-amz-copy-source-if-modified-since"),
+		DstBucket:            dstBucket,
+		DstName:              dstKey,
+		ReplaceMetadata:      replaceMeta,
+		Metadata:             extractS3Metadata(r.Header),
+		ContentType:          r.Header.Get("Content-Type"),
+		ContentEncoding:      r.Header.Get("Content-Encoding"),
+		ContentDisposition:   r.Header.Get("Content-Disposition"),
+		ContentLanguage:      r.Header.Get("Content-Language"),
+		CacheControl:         r.Header.Get("Cache-Control"),
+		StorageClass:         r.Header.Get("x-amz-storage-class"),
+		ReplaceTags:          replaceTags,
+		Tags:                 parseS3TagsHeader(r.Header.Get("x-amz-tagging")),
+		Retention:            ret,
+		LegalHold:            lh,
 	})
 	if err != nil {
 		h.writeStoreErr(w, r, srcBucket, srcKey, err)
@@ -1119,14 +1211,18 @@ func (h *Handler) handleUploadPart(w http.ResponseWriter, r *http.Request, bucke
 			hasRange = true
 		}
 		meta, err := h.store.CopyObject(ctx, gcsstore.CopyObjectInput{
-			SrcBucket:     srcBucket,
-			SrcName:       srcKey,
-			SrcVersionID:  srcVer,
-			HasSrcRange:   hasRange,
-			SrcRangeStart: rStart,
-			SrcRangeEnd:   rEnd,
-			DstBucket:     bucket,
-			DstName:       stagingName,
+			SrcBucket:            srcBucket,
+			SrcName:              srcKey,
+			SrcVersionID:         srcVer,
+			SrcIfMatch:           r.Header.Get("x-amz-copy-source-if-match"),
+			SrcIfUnmodifiedSince: r.Header.Get("x-amz-copy-source-if-unmodified-since"),
+			SrcIfNoneMatch:       r.Header.Get("x-amz-copy-source-if-none-match"),
+			SrcIfModifiedSince:   r.Header.Get("x-amz-copy-source-if-modified-since"),
+			HasSrcRange:          hasRange,
+			SrcRangeStart:        rStart,
+			SrcRangeEnd:          rEnd,
+			DstBucket:            bucket,
+			DstName:              stagingName,
 		})
 		if err != nil {
 			h.writeStoreErr(w, r, srcBucket, srcKey, err)
@@ -1649,6 +1745,14 @@ func (h *Handler) writeStoreErr(w http.ResponseWriter, r *http.Request, bucket, 
 	case errors.Is(err, gcsstore.ErrAccessDenied):
 		h.writeS3ErrOrigin(w, r, http.StatusForbidden, "AccessDenied", "Access Denied", bucket, key, errmap.OriginGCPIAM)
 	case errors.Is(err, gcsstore.ErrInvalidRange):
+		var re *gcsstore.RangeError
+		if errors.As(err, &re) {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", re.TotalSize))
+		} else if r != nil {
+			if meta, herr := h.store.HeadObject(r.Context(), bucket, key, r.URL.Query().Get("versionId")); herr == nil {
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", meta.Size))
+			}
+		}
 		h.writeS3ErrOrigin(w, r, http.StatusRequestedRangeNotSatisfiable, "InvalidRange", "The requested range is not satisfiable.", bucket, key, errmap.OriginBridgeValidation)
 	case errors.Is(err, gcsstore.ErrTooManyRequests):
 		w.Header().Set("Retry-After", "2")
@@ -1756,14 +1860,31 @@ func parseS3Range(hdr string) (start, end int64, ok bool) {
 
 func parseCopySource(raw string) (bucket, key, verID string, ok bool) {
 	cleaned := strings.TrimSpace(raw)
-	if u, err := url.Parse(cleaned); err == nil {
-		cleaned = u.Path
-		verID = u.Query().Get("versionId")
+	if cleaned == "" {
+		return "", "", "", false
+	}
+	if qIdx := strings.IndexByte(cleaned, '?'); qIdx >= 0 {
+		rawQuery := cleaned[qIdx+1:]
+		cleaned = cleaned[:qIdx]
+		if q, err := url.ParseQuery(rawQuery); err == nil {
+			verID = q.Get("versionId")
+		}
+	}
+	if idx := strings.Index(cleaned, "://"); idx >= 0 {
+		rest := cleaned[idx+3:]
+		if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+			cleaned = rest[slash:]
+		} else {
+			return "", "", "", false
+		}
 	}
 	cleaned = strings.TrimPrefix(cleaned, "/")
 	b, k, found := strings.Cut(cleaned, "/")
 	if !found || b == "" || k == "" {
 		return "", "", "", false
+	}
+	if unesc, err := url.PathUnescape(b); err == nil {
+		b = unesc
 	}
 	if unesc, err := url.PathUnescape(k); err == nil {
 		k = unesc

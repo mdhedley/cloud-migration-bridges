@@ -5,8 +5,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/nosqlstore"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/codec"
@@ -110,7 +112,7 @@ func ItemToDocumentFields(item Item, mode codec.SchemaMode) (map[string]any, err
 
 	fields := make(map[string]any, len(item)+1)
 	for k, av := range item {
-		val, err := avToNative(k, av, sets, bigNums, nsExact)
+		val, err := avToNative(escapeMetaPathSegment(k), av, sets, bigNums, nsExact)
 		if err != nil {
 			return nil, err
 		}
@@ -158,13 +160,11 @@ func avToNative(path string, av AttributeValue, sets map[string]string, bigNums 
 		if i, err := strconv.ParseInt(raw, 10, 64); err == nil && strconv.FormatInt(i, 10) == raw {
 			return i, nil
 		}
-		if strings.Contains(raw, ".") && !strings.ContainsAny(raw, "eE") && len(raw) <= 15 {
-			if f, err := strconv.ParseFloat(raw, 64); err == nil && strconv.FormatFloat(f, 'f', -1, 64) == raw {
-				return f, nil
-			}
+		if f, ok := parseLosslessFloat64(raw); ok {
+			return f, nil
 		}
-		// High-precision (>15 chars, >int64 integers like 10^37, or non-lossless float64)
-		// stored as exact string + recorded in big_nums so string representation never shifts to 1e+37.
+		// High-precision (>int64 integers like 10^37, trailing-zero strings, or non-lossless float64)
+		// stored as exact string + recorded in big_nums so string representation never shifts.
 		bigNums[path] = raw
 		return raw, nil
 	case av.HasB():
@@ -188,7 +188,7 @@ func avToNative(path string, av AttributeValue, sets map[string]string, bigNums 
 	case av.HasM():
 		out := make(map[string]any, len(av.M))
 		for k, val := range av.M {
-			nv, err := avToNative(path+"."+k, val, sets, bigNums, nsExact)
+			nv, err := avToNative(path+"."+escapeMetaPathSegment(k), val, sets, bigNums, nsExact)
 			if err != nil {
 				return nil, err
 			}
@@ -209,12 +209,8 @@ func avToNative(path string, av AttributeValue, sets map[string]string, bigNums 
 		for i, raw := range av.NS {
 			if iv, err := strconv.ParseInt(raw, 10, 64); err == nil && strconv.FormatInt(iv, 10) == raw {
 				out[i] = iv
-			} else if strings.Contains(raw, ".") && !strings.ContainsAny(raw, "eE") && len(raw) <= 15 {
-				if fv, err := strconv.ParseFloat(raw, 64); err == nil && strconv.FormatFloat(fv, 'f', -1, 64) == raw {
-					out[i] = fv
-				} else {
-					out[i] = raw
-				}
+			} else if fv, ok := parseLosslessFloat64(raw); ok {
+				out[i] = fv
 			} else {
 				out[i] = raw
 			}
@@ -289,7 +285,7 @@ func DocumentFieldsToItem(fields map[string]any, mode codec.SchemaMode) (Item, e
 		if k == metaFieldName || k == strictRawFieldName || k == strictVerFieldName || strings.HasPrefix(k, "_bridge_") {
 			continue
 		}
-		av, err := nativeToAV(k, v, sets, bigNums, nsExact)
+		av, err := nativeToAV(escapeMetaPathSegment(k), v, sets, bigNums, nsExact)
 		if err != nil {
 			return nil, err
 		}
@@ -385,16 +381,71 @@ func nativeToAV(path string, v any, sets map[string]string, bigNums map[string]s
 	case map[string]any:
 		m := make(map[string]AttributeValue, len(tv))
 		for k, val := range tv {
-			av, err := nativeToAV(path+"."+k, val, sets, bigNums, nsExact)
+			av, err := nativeToAV(path+"."+escapeMetaPathSegment(k), val, sets, bigNums, nsExact)
 			if err != nil {
 				return AttributeValue{}, err
 			}
 			m[k] = av
 		}
 		return MapAV(m), nil
+	case time.Time:
+		return StringAV(tv.UTC().Format(time.RFC3339Nano)), nil
 	default:
 		return StringAV(fmt.Sprintf("%v", tv)), nil
 	}
+}
+
+func parseLosslessFloat64(raw string) (float64, bool) {
+	if !strings.ContainsAny(raw, ".eE") {
+		return 0, false
+	}
+	f, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, false
+	}
+	if strconv.FormatFloat(f, 'g', -1, 64) == raw || strconv.FormatFloat(f, 'f', -1, 64) == raw {
+		return f, true
+	}
+	return 0, false
+}
+
+// PreserveNativeTimeFields restores untouched Stage 3 native time.Time fields
+// in updated when their serialized RFC3339Nano string still matches existing.
+func PreserveNativeTimeFields(existing, updated map[string]any) {
+	if len(existing) == 0 || len(updated) == 0 {
+		return
+	}
+	for k, oldVal := range existing {
+		newVal, exists := updated[k]
+		if !exists {
+			continue
+		}
+		updated[k] = restoreNativeTimeValue(oldVal, newVal)
+	}
+}
+
+func restoreNativeTimeValue(oldVal, newVal any) any {
+	switch ov := oldVal.(type) {
+	case time.Time:
+		if s, ok := newVal.(string); ok && s == ov.UTC().Format(time.RFC3339Nano) {
+			return ov
+		}
+	case map[string]any:
+		if nm, ok := newVal.(map[string]any); ok {
+			PreserveNativeTimeFields(ov, nm)
+		}
+	case []any:
+		if na, ok := newVal.([]any); ok && len(na) == len(ov) {
+			for i := range ov {
+				na[i] = restoreNativeTimeValue(ov[i], na[i])
+			}
+		}
+	}
+	return newVal
+}
+
+func escapeMetaPathSegment(seg string) string {
+	return strings.NewReplacer("~", "~0", ".", "~1", "[", "~2", "]", "~3").Replace(seg)
 }
 
 func formatNativeNum(v any) string {

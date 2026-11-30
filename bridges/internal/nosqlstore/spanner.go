@@ -750,6 +750,7 @@ type spannerTx struct {
 	staged  map[string]map[string]*memStagedWrite
 	ops     []memOrderedOp
 	prevs   map[string]*Document
+	absent  map[string]struct{}
 	pending *[]ChangeEvent
 }
 
@@ -764,6 +765,13 @@ func (t *spannerTx) Get(ctx context.Context, collection, id string) (*Document, 
 			return cloneDocument(st.doc), nil
 		}
 	}
+	key := t.key(collection, id)
+	if prev, ok := t.prevs[key]; ok {
+		return cloneDocument(prev), nil
+	}
+	if _, gone := t.absent[key]; gone {
+		return nil, ErrNotFound
+	}
 	row, err := t.stx.ReadRowWithOptions(
 		ctx,
 		spannerDocsTable,
@@ -773,6 +781,10 @@ func (t *spannerTx) Get(ctx context.Context, collection, id string) (*Document, 
 	)
 	if err != nil {
 		if spanner.ErrCode(err) == codes.NotFound || status.Code(err) == codes.NotFound {
+			if t.absent == nil {
+				t.absent = make(map[string]struct{})
+			}
+			t.absent[key] = struct{}{}
 			return nil, ErrNotFound
 		}
 		return nil, err
@@ -782,12 +794,16 @@ func (t *spannerTx) Get(ctx context.Context, collection, id string) (*Document, 
 		return nil, err
 	}
 	if doc.ExpireAt != nil && !time.Now().UTC().Before(*doc.ExpireAt) {
+		if t.absent == nil {
+			t.absent = make(map[string]struct{})
+		}
+		t.absent[key] = struct{}{}
 		return nil, ErrNotFound
 	}
 	if t.prevs == nil {
 		t.prevs = make(map[string]*Document)
 	}
-	t.prevs[t.key(collection, id)] = cloneDocument(doc)
+	t.prevs[key] = cloneDocument(doc)
 	return doc, nil
 }
 

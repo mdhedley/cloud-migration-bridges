@@ -461,7 +461,11 @@ func (h *Handler) handlePutItem(ctx context.Context, w http.ResponseWriter, r *h
 			return gerr
 		}
 		if existingDoc != nil {
-			oldItem, _ = DocumentFieldsToItem(existingDoc.Fields, h.schemaMode)
+			var derr error
+			oldItem, derr = DocumentFieldsToItem(existingDoc.Fields, h.schemaMode)
+			if derr != nil {
+				return derr
+			}
 		}
 		if condNode != nil {
 			ok, cerr := condNode.Eval(oldItem)
@@ -556,7 +560,11 @@ func (h *Handler) handleUpdateItem(ctx context.Context, w http.ResponseWriter, r
 			return gerr
 		}
 		if existingDoc != nil {
-			oldItem, _ = DocumentFieldsToItem(existingDoc.Fields, h.schemaMode)
+			var derr error
+			oldItem, derr = DocumentFieldsToItem(existingDoc.Fields, h.schemaMode)
+			if derr != nil {
+				return derr
+			}
 		}
 		if condNode != nil {
 			ok, cerr := condNode.Eval(oldItem)
@@ -591,6 +599,9 @@ func (h *Handler) handleUpdateItem(ctx context.Context, w http.ResponseWriter, r
 		fields, err := ItemToDocumentFields(newItem, h.schemaMode)
 		if err != nil {
 			return err
+		}
+		if existingDoc != nil && h.schemaMode == codec.SchemaModeBilingualNative {
+			PreserveNativeTimeFields(existingDoc.Fields, fields)
 		}
 		expireAt := extractTTL(ts, newItem)
 		if err := tx.Set(tctx, &nosqlstore.Document{
@@ -688,7 +699,11 @@ func (h *Handler) handleDeleteItem(ctx context.Context, w http.ResponseWriter, r
 			return gerr
 		}
 		if existingDoc != nil {
-			oldItem, _ = DocumentFieldsToItem(existingDoc.Fields, h.schemaMode)
+			var derr error
+			oldItem, derr = DocumentFieldsToItem(existingDoc.Fields, h.schemaMode)
+			if derr != nil {
+				return derr
+			}
 		}
 		if condNode != nil {
 			ok, cerr := condNode.Eval(oldItem)
@@ -1780,7 +1795,11 @@ func (h *Handler) handleBatchWriteItem(ctx context.Context, w http.ResponseWrite
 					if err := h.timedRunTx(ctx, "BatchWriteItem", func(tctx context.Context, tx nosqlstore.Tx) error {
 						var oldItem Item
 						if existingDoc, gerr := tx.Get(tctx, ts.Name, docID); gerr == nil && existingDoc != nil {
-							oldItem, _ = DocumentFieldsToItem(existingDoc.Fields, h.schemaMode)
+							var derr error
+							oldItem, derr = DocumentFieldsToItem(existingDoc.Fields, h.schemaMode)
+							if derr != nil {
+								return derr
+							}
 						} else if gerr != nil && !errors.Is(gerr, nosqlstore.ErrNotFound) {
 							return gerr
 						}
@@ -1799,7 +1818,11 @@ func (h *Handler) handleBatchWriteItem(ctx context.Context, w http.ResponseWrite
 				} else {
 					var oldItem Item
 					if existingDoc, gerr := h.store.Get(ctx, ts.Name, docID); gerr == nil && existingDoc != nil {
-						oldItem, _ = DocumentFieldsToItem(existingDoc.Fields, h.schemaMode)
+						var derr error
+						oldItem, derr = DocumentFieldsToItem(existingDoc.Fields, h.schemaMode)
+						if derr != nil {
+							return derr
+						}
 					}
 					if _, err := h.timedPut(ctx, "BatchWriteItem", &nosqlstore.Document{
 						Collection: ts.Name,
@@ -1830,7 +1853,10 @@ func (h *Handler) handleBatchWriteItem(ctx context.Context, w http.ResponseWrite
 							}
 							return gerr
 						}
-						oldItem, _ := DocumentFieldsToItem(existingDoc.Fields, h.schemaMode)
+						oldItem, derr := DocumentFieldsToItem(existingDoc.Fields, h.schemaMode)
+						if derr != nil {
+							return derr
+						}
 						if err := tx.Delete(tctx, ts.Name, docID, nosqlstore.Precondition{}); err != nil && !errors.Is(err, nosqlstore.ErrNotFound) {
 							return err
 						}
@@ -1841,7 +1867,11 @@ func (h *Handler) handleBatchWriteItem(ctx context.Context, w http.ResponseWrite
 				} else {
 					var oldItem Item
 					if existingDoc, gerr := h.store.Get(ctx, ts.Name, docID); gerr == nil && existingDoc != nil {
-						oldItem, _ = DocumentFieldsToItem(existingDoc.Fields, h.schemaMode)
+						var derr error
+						oldItem, derr = DocumentFieldsToItem(existingDoc.Fields, h.schemaMode)
+						if derr != nil {
+							return derr
+						}
 					}
 					_, err = h.timedDelete(ctx, "BatchWriteItem", ts.Name, docID)
 					if err != nil && !errors.Is(err, nosqlstore.ErrNotFound) {
@@ -2065,19 +2095,57 @@ func (h *Handler) handleTransactWriteItems(ctx context.Context, w http.ResponseW
 			}
 		}
 
-		// Phase 1: Read all target items and evaluate ALL condition checks.
+		// Phase 1: Read all target items in canonical sorted (table, docID) order
+		// to prevent ABBA pessimistic lock deadlocks on backends like Firestore,
+		// then evaluate condition checks in caller index order.
+		existingDocs := make([]*nosqlstore.Document, len(prepared))
 		oldItems := make([]Item, len(prepared))
 		reasons := make([]errmap.CancellationReason, len(prepared))
 		anyFailed := false
 
-		for i, pw := range prepared {
-			reasons[i] = errmap.CancellationReason{Code: "None"}
+		readOrder := make([]int, len(prepared))
+		for i := range readOrder {
+			readOrder[i] = i
+		}
+		sort.Slice(readOrder, func(a, b int) bool {
+			pa, pb := prepared[readOrder[a]], prepared[readOrder[b]]
+			if pa.table.Name != pb.table.Name {
+				return pa.table.Name < pb.table.Name
+			}
+			return pa.docID < pb.docID
+		})
+		tableGroups := make(map[string][]string)
+		var tableNames []string
+		for _, idx := range readOrder {
+			tn := prepared[idx].table.Name
+			if _, seen := tableGroups[tn]; !seen {
+				tableNames = append(tableNames, tn)
+			}
+			tableGroups[tn] = append(tableGroups[tn], prepared[idx].docID)
+		}
+		for _, tn := range tableNames {
+			if _, berr := nosqlstore.TxBatchGet(tctx, tx, tn, tableGroups[tn]); berr != nil {
+				return berr
+			}
+		}
+		for _, idx := range readOrder {
+			pw := prepared[idx]
 			existingDoc, gerr := tx.Get(tctx, pw.table.Name, pw.docID)
 			if gerr != nil && !errors.Is(gerr, nosqlstore.ErrNotFound) {
 				return gerr
 			}
+			existingDocs[idx] = existingDoc
+		}
+
+		for i, pw := range prepared {
+			reasons[i] = errmap.CancellationReason{Code: "None"}
+			existingDoc := existingDocs[i]
 			if existingDoc != nil {
-				oldItems[i], _ = DocumentFieldsToItem(existingDoc.Fields, h.schemaMode)
+				var derr error
+				oldItems[i], derr = DocumentFieldsToItem(existingDoc.Fields, h.schemaMode)
+				if derr != nil {
+					return derr
+				}
 			}
 			if pw.cond != nil {
 				ok, cerr := pw.cond.Eval(oldItems[i])
@@ -2163,6 +2231,9 @@ func (h *Handler) handleTransactWriteItems(ctx context.Context, w http.ResponseW
 				if err != nil {
 					return err
 				}
+				if existingDocs[i] != nil && h.schemaMode == codec.SchemaModeBilingualNative {
+					PreserveNativeTimeFields(existingDocs[i].Fields, fields)
+				}
 				expireAt := extractTTL(pw.table, newItem)
 				if err := tx.Set(tctx, &nosqlstore.Document{
 					Collection: pw.table.Name,
@@ -2227,22 +2298,59 @@ func (h *Handler) handleTransactGetItems(ctx context.Context, w http.ResponseWri
 		return err
 	}
 
+	type preparedGet struct {
+		table     TableSchema
+		docID     string
+		projPaths []DocPath
+	}
+	prepared := make([]preparedGet, len(req.TransactItems))
+	for i, entry := range req.TransactItems {
+		ts, err := h.requireTable(entry.Get.TableName)
+		if err != nil {
+			return err
+		}
+		docID, err := DocIDForKey(ts, entry.Get.Key)
+		if err != nil {
+			return err
+		}
+		projPaths, err := ParseProjectionPaths(entry.Get.ProjectionExpression, entry.Get.ExpressionAttributeNames)
+		if err != nil {
+			return err
+		}
+		prepared[i] = preparedGet{table: ts, docID: docID, projPaths: projPaths}
+	}
+
+	readOrder := make([]int, len(prepared))
+	for i := range readOrder {
+		readOrder[i] = i
+	}
+	sort.Slice(readOrder, func(a, b int) bool {
+		pa, pb := prepared[readOrder[a]], prepared[readOrder[b]]
+		if pa.table.Name != pb.table.Name {
+			return pa.table.Name < pb.table.Name
+		}
+		return pa.docID < pb.docID
+	})
+
 	responses := make([]map[string]any, len(req.TransactItems))
-	err := h.timedRunTx(ctx, "TransactGetItems", func(tctx context.Context, tx nosqlstore.Tx) error {
-		for i, entry := range req.TransactItems {
-			ts, err := h.requireTable(entry.Get.TableName)
-			if err != nil {
-				return err
+	err := h.timedRunReadOnlyTx(ctx, "TransactGetItems", func(tctx context.Context, tx nosqlstore.Tx) error {
+		tableGroups := make(map[string][]string)
+		var tableNames []string
+		for _, i := range readOrder {
+			tn := prepared[i].table.Name
+			if _, seen := tableGroups[tn]; !seen {
+				tableNames = append(tableNames, tn)
 			}
-			docID, err := DocIDForKey(ts, entry.Get.Key)
-			if err != nil {
-				return err
+			tableGroups[tn] = append(tableGroups[tn], prepared[i].docID)
+		}
+		for _, tn := range tableNames {
+			if _, berr := nosqlstore.TxBatchGet(tctx, tx, tn, tableGroups[tn]); berr != nil {
+				return berr
 			}
-			projPaths, err := ParseProjectionPaths(entry.Get.ProjectionExpression, entry.Get.ExpressionAttributeNames)
-			if err != nil {
-				return err
-			}
-			doc, err := tx.Get(tctx, ts.Name, docID)
+		}
+		for _, i := range readOrder {
+			pg := prepared[i]
+			doc, err := tx.Get(tctx, pg.table.Name, pg.docID)
 			if err != nil {
 				if errors.Is(err, nosqlstore.ErrNotFound) {
 					responses[i] = map[string]any{}
@@ -2254,8 +2362,8 @@ func (h *Handler) handleTransactGetItems(ctx context.Context, w http.ResponseWri
 			if err != nil {
 				return err
 			}
-			if len(projPaths) > 0 {
-				it = ApplyProjection(it, projPaths)
+			if len(pg.projPaths) > 0 {
+				it = ApplyProjection(it, pg.projPaths)
 			}
 			responses[i] = map[string]any{"Item": it}
 		}
@@ -2794,6 +2902,9 @@ func (h *Handler) execPartiQL(ctx context.Context, tx nosqlstore.Tx, stmt string
 				fields, err := ItemToDocumentFields(newItem, h.schemaMode)
 				if err != nil {
 					return err
+				}
+				if h.schemaMode == codec.SchemaModeBilingualNative {
+					PreserveNativeTimeFields(d.Fields, fields)
 				}
 				expireAt := extractTTL(ts, newItem)
 				doc := &nosqlstore.Document{
@@ -3472,6 +3583,12 @@ func (h *Handler) timedRunTx(ctx context.Context, op string, fn func(context.Con
 	start := time.Now()
 	defer h.observeBackend(op, start)
 	return h.store.RunTx(ctx, fn)
+}
+
+func (h *Handler) timedRunReadOnlyTx(ctx context.Context, op string, fn func(context.Context, nosqlstore.Tx) error) error {
+	start := time.Now()
+	defer h.observeBackend(op, start)
+	return nosqlstore.RunReadOnlyTx(ctx, h.store, fn)
 }
 
 func (h *Handler) timedListCollections(ctx context.Context, op string) ([]string, error) {

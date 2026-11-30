@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/nosqlstore"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
@@ -878,5 +879,229 @@ func TestBatchExecuteStatementNormalizesBackendFaults(t *testing.T) {
 	}
 	if strings.Contains(cborOut.Responses[0].Error.Message, "goroutine ") || strings.Contains(cborOut.Responses[0].Error.Message, "rpc error: code =") {
 		t.Fatalf("CBOR BatchExecuteStatement leaked internal fault text: %q", cborOut.Responses[0].Error.Message)
+	}
+}
+
+func TestBilingualNativeTimeAndScientificFloatRoundTrip(t *testing.T) {
+	p, store, handler := newTestPipeline(t, codec.SchemaModeBilingualNative, true)
+	ctx := context.Background()
+
+	tsSchema, ok := handler.Catalog().Get("Orders")
+	if !ok {
+		t.Fatal("missing Orders table")
+	}
+	docID, err := DocIDForKey(tsSchema, Item{"PK": StringAV("NAT#1"), "SK": StringAV("V1")})
+	if err != nil {
+		t.Fatalf("DocIDForKey: %v", err)
+	}
+
+	// 1. Stage 3 inserts native record with time.Time (no _ddb_meta).
+	auditTS := time.Date(2026, 11, 30, 12, 34, 56, 789000000, time.UTC)
+	nestedTS := time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC)
+	if _, err := store.Put(ctx, &nosqlstore.Document{
+		Collection: "Orders",
+		ID:         docID,
+		Fields: map[string]any{
+			"PK":                  "NAT#1",
+			"SK":                  "V1",
+			"qty":                 int64(5),
+			"native_vector_score": float64(0.98),
+			"native_audit_ts":     auditTS,
+			"native_extra_map":    map[string]any{"ts": nestedTS, "note": "keep"},
+		},
+	}, nosqlstore.Precondition{}); err != nil {
+		t.Fatalf("native Put: %v", err)
+	}
+
+	// GetItem returns RFC3339Nano, never Go Time.String().
+	rrGet := doJSONOp(t, p, "GetItem", map[string]any{
+		"TableName": "Orders",
+		"Key":       Item{"PK": StringAV("NAT#1"), "SK": StringAV("V1")},
+	})
+	if rrGet.Code != http.StatusOK {
+		t.Fatalf("GetItem status=%d body=%s", rrGet.Code, rrGet.Body.String())
+	}
+	var gotGet struct {
+		Item Item `json:"Item"`
+	}
+	if err := json.Unmarshal(rrGet.Body.Bytes(), &gotGet); err != nil {
+		t.Fatalf("Unmarshal GetItem: %v", err)
+	}
+	wantTS := auditTS.UTC().Format(time.RFC3339Nano)
+	if gotGet.Item["native_audit_ts"].S == nil || *gotGet.Item["native_audit_ts"].S != wantTS {
+		t.Fatalf("native_audit_ts = %v, want %q", gotGet.Item["native_audit_ts"].S, wantTS)
+	}
+
+	// 2. Partial UpdateItem must preserve native_audit_ts and nested time.Time in store!
+	rrUpd := doJSONOp(t, p, "UpdateItem", map[string]any{
+		"TableName":                 "Orders",
+		"Key":                       Item{"PK": StringAV("NAT#1"), "SK": StringAV("V1")},
+		"UpdateExpression":          "SET qty = qty + :d",
+		"ExpressionAttributeValues": Item{":d": NumAV("3")},
+	})
+	if rrUpd.Code != http.StatusOK {
+		t.Fatalf("UpdateItem status=%d body=%s", rrUpd.Code, rrUpd.Body.String())
+	}
+	storedAfterUpd, err := store.Get(ctx, "Orders", docID)
+	if err != nil {
+		t.Fatalf("store.Get after UpdateItem: %v", err)
+	}
+	if storedAfterUpd.Fields["qty"] != int64(8) {
+		t.Fatalf("qty after UpdateItem = %#v, want int64(8)", storedAfterUpd.Fields["qty"])
+	}
+	gotAuditTS, ok := storedAfterUpd.Fields["native_audit_ts"].(time.Time)
+	if !ok || !gotAuditTS.Equal(auditTS) {
+		t.Fatalf("native_audit_ts after UpdateItem = %#v (%T), want time.Time %v", storedAfterUpd.Fields["native_audit_ts"], storedAfterUpd.Fields["native_audit_ts"], auditTS)
+	}
+	gotExtra, _ := storedAfterUpd.Fields["native_extra_map"].(map[string]any)
+	if gotNested, ok := gotExtra["ts"].(time.Time); !ok || !gotNested.Equal(nestedTS) {
+		t.Fatalf("nested time after UpdateItem = %#v (%T), want time.Time %v", gotExtra["ts"], gotExtra["ts"], nestedTS)
+	}
+
+	// 3. TransactWriteItems update must also preserve native_audit_ts as time.Time.
+	rrTx := doJSONOp(t, p, "TransactWriteItems", map[string]any{
+		"TransactItems": []map[string]any{
+			{
+				"Update": map[string]any{
+					"TableName":                 "Orders",
+					"Key":                       Item{"PK": StringAV("NAT#1"), "SK": StringAV("V1")},
+					"UpdateExpression":          "SET qty = qty + :d",
+					"ExpressionAttributeValues": Item{":d": NumAV("2")},
+				},
+			},
+		},
+	})
+	if rrTx.Code != http.StatusOK {
+		t.Fatalf("TransactWriteItems status=%d body=%s", rrTx.Code, rrTx.Body.String())
+	}
+	storedAfterTx, _ := store.Get(ctx, "Orders", docID)
+	if gotAuditTS2, ok := storedAfterTx.Fields["native_audit_ts"].(time.Time); !ok || !gotAuditTS2.Equal(auditTS) {
+		t.Fatalf("native_audit_ts after TransactWriteItems = %#v (%T), want time.Time", storedAfterTx.Fields["native_audit_ts"], storedAfterTx.Fields["native_audit_ts"])
+	}
+
+	// 4. Scientific-notation and >15-char IEEE-754 floats stay float64 (not bigNums strings).
+	docID2, _ := DocIDForKey(tsSchema, Item{"PK": StringAV("FLT#1"), "SK": StringAV("V1")})
+	rrPut := doJSONOp(t, p, "PutItem", map[string]any{
+		"TableName": "Orders",
+		"Item": Item{
+			"PK":     StringAV("FLT#1"),
+			"SK":     StringAV("V1"),
+			"sci":    NumAV("1e-06"),
+			"pi":     NumAV("3.141592653589793"),
+			"bigInt": NumAV("10000000000000000000000000000000000000"),
+		},
+	})
+	if rrPut.Code != http.StatusOK {
+		t.Fatalf("PutItem floats status=%d body=%s", rrPut.Code, rrPut.Body.String())
+	}
+	fltDoc, err := store.Get(ctx, "Orders", docID2)
+	if err != nil {
+		t.Fatalf("store.Get FLT#1: %v", err)
+	}
+	if v, ok := fltDoc.Fields["sci"].(float64); !ok || v != 1e-6 {
+		t.Fatalf("sci = %#v (%T), want float64(1e-6)", fltDoc.Fields["sci"], fltDoc.Fields["sci"])
+	}
+	if v, ok := fltDoc.Fields["pi"].(float64); !ok || v != 3.141592653589793 {
+		t.Fatalf("pi = %#v (%T), want float64(3.141592653589793)", fltDoc.Fields["pi"], fltDoc.Fields["pi"])
+	}
+	if v, ok := fltDoc.Fields["bigInt"].(string); !ok || v != "10000000000000000000000000000000000000" {
+		t.Fatalf("bigInt = %#v (%T), want exact big_nums string", fltDoc.Fields["bigInt"], fltDoc.Fields["bigInt"])
+	}
+}
+
+func TestTransactWriteItemsPositionalCancellationReasonsIndex0(t *testing.T) {
+	p, _, _ := newTestPipeline(t, codec.SchemaModeBilingualNative, true)
+
+	for _, acct := range []struct {
+		pk  string
+		bal string
+	}{
+		{"acct-00", "10"},
+		{"acct-01", "100"},
+	} {
+		rr := doJSONOp(t, p, "PutItem", map[string]any{
+			"TableName": "Orders",
+			"Item":      Item{"PK": StringAV(acct.pk), "SK": StringAV("ACCT"), "balance": NumAV(acct.bal)},
+		})
+		if rr.Code != http.StatusOK {
+			t.Fatalf("seed %s: %d %s", acct.pk, rr.Code, rr.Body.String())
+		}
+	}
+
+	rrFail := doJSONOp(t, p, "TransactWriteItems", map[string]any{
+		"TransactItems": []map[string]any{
+			{
+				"Update": map[string]any{
+					"TableName":                 "Orders",
+					"Key":                       Item{"PK": StringAV("acct-00"), "SK": StringAV("ACCT")},
+					"UpdateExpression":          "SET balance = balance - :d",
+					"ConditionExpression":       "balance >= :d",
+					"ExpressionAttributeValues": Item{":d": NumAV("50")},
+				},
+			},
+			{
+				"Update": map[string]any{
+					"TableName":                 "Orders",
+					"Key":                       Item{"PK": StringAV("acct-01"), "SK": StringAV("ACCT")},
+					"UpdateExpression":          "SET balance = balance + :d",
+					"ExpressionAttributeValues": Item{":d": NumAV("50")},
+				},
+			},
+		},
+	})
+	if rrFail.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 TransactionCanceledException, got %d %s", rrFail.Code, rrFail.Body.String())
+	}
+	var txErr struct {
+		Type                string `json:"__type"`
+		CancellationReasons []struct {
+			Code string `json:"Code"`
+		} `json:"CancellationReasons"`
+	}
+	if err := json.Unmarshal(rrFail.Body.Bytes(), &txErr); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if len(txErr.CancellationReasons) != 2 {
+		t.Fatalf("len(CancellationReasons) = %d, want 2", len(txErr.CancellationReasons))
+	}
+	if txErr.CancellationReasons[0].Code != "ConditionalCheckFailed" || txErr.CancellationReasons[1].Code != "None" {
+		t.Fatalf("CancellationReasons = %+v, want [ConditionalCheckFailed, None]", txErr.CancellationReasons)
+	}
+}
+
+func TestBilingualNativeDotPathNoCollision(t *testing.T) {
+	item := Item{
+		"PK":  StringAV("DOT#1"),
+		"SK":  StringAV("V1"),
+		"a.b": StringAV("not-a-number"),
+		"a": MapAV(map[string]AttributeValue{
+			"b": NumAV("10000000000000000000000000000000000000"),
+		}),
+		"x[0]": StringAV("literal-bracket"),
+		"x":    ListAV([]AttributeValue{NumAV("1.230")}),
+		"t~1":  StringAV("tilde-key"),
+	}
+	fields, err := ItemToDocumentFields(item, codec.SchemaModeBilingualNative)
+	if err != nil {
+		t.Fatalf("ItemToDocumentFields: %v", err)
+	}
+	roundTripped, err := DocumentFieldsToItem(fields, codec.SchemaModeBilingualNative)
+	if err != nil {
+		t.Fatalf("DocumentFieldsToItem: %v", err)
+	}
+	if roundTripped["a.b"].S == nil || *roundTripped["a.b"].S != "not-a-number" || roundTripped["a.b"].N != nil {
+		t.Fatalf("a.b collided with nested a.b: got %+v, want S(\"not-a-number\")", roundTripped["a.b"])
+	}
+	if roundTripped["a"].M["b"].N == nil || *roundTripped["a"].M["b"].N != "10000000000000000000000000000000000000" {
+		t.Fatalf("nested a.b mismatch: got %+v", roundTripped["a"].M["b"])
+	}
+	if roundTripped["x[0]"].S == nil || *roundTripped["x[0]"].S != "literal-bracket" {
+		t.Fatalf("x[0] collided with list x[0]: got %+v", roundTripped["x[0]"])
+	}
+	if roundTripped["x"].L[0].N == nil || *roundTripped["x"].L[0].N != "1.230" {
+		t.Fatalf("list x[0] mismatch: got %+v", roundTripped["x"].L[0])
+	}
+	if roundTripped["t~1"].S == nil || *roundTripped["t~1"].S != "tilde-key" {
+		t.Fatalf("t~1 mismatch: got %+v", roundTripped["t~1"])
 	}
 }

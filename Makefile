@@ -1,4 +1,4 @@
-.PHONY: test-unit test-integration test-sdk-canary test-frameworks test-queries test-crypto-fuzz test-protocol-torture test-asl-events lint fmt-check cohort-up cohort-verify cohort-destroy bench
+.PHONY: test-unit test-integration test-sdk-canary test-frameworks test-queries test-crypto-fuzz test-chaos test-storage-gauntlet test-protocol-torture test-bilingual-fuzz test-asl-events lint fmt-check cohort-up cohort-verify cohort-destroy bench
 
 SHELL := /usr/bin/env bash
 GO ?= go
@@ -71,7 +71,7 @@ test-integration:
 
 lint:
 	@set -euo pipefail; \
-	for mod in $(GO_MODULES); do \
+	for mod in $(GO_MODULES) conformance/chaos conformance/bilingual-fuzz; do \
 		if [ -f "$$mod/go.mod" ]; then \
 			(cd "$$mod" && GOWORK=off GOTOOLCHAIN=local $(GO) vet ./...); \
 		fi; \
@@ -111,9 +111,18 @@ test-protocol-torture:
 test-asl-events:
 	@PYTHONDONTWRITEBYTECODE=1 $(PYTHON) conformance/asl-and-events/run_asl_events.py
 
+test-chaos:
+	cd conformance/chaos && GOWORK=off GOTOOLCHAIN=local $(GO) test -v -race -count=1 ./...
+
+test-storage-gauntlet:
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) conformance/storage-gauntlet/run_storage_gauntlet.py
+
+test-bilingual-fuzz:
+	cd conformance/bilingual-fuzz && GOWORK=off GOTOOLCHAIN=local $(GO) test -v -count=1 ./...
+
 fmt-check:
 	@set -euo pipefail; \
-	unformatted="$$(gofmt -l bridges conformance/mockgcp conformance/crypto-fuzz conformance/asl-and-events/go tools sdks/go docs/benchmarks 2>/dev/null || true)"; \
+	unformatted="$$(gofmt -l bridges conformance/mockgcp conformance/crypto-fuzz conformance/chaos conformance/bilingual-fuzz conformance/asl-and-events/go tools sdks/go docs/benchmarks 2>/dev/null || true)"; \
 	if [ -n "$$unformatted" ]; then \
 		echo "Unformatted Go files:"; echo "$$unformatted"; exit 1; \
 	fi

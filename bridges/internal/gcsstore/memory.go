@@ -278,7 +278,7 @@ func (m *MemoryBackend) GetBucketLifecycle(_ context.Context, bucket string) ([]
 }
 
 func (m *MemoryBackend) PutObject(_ context.Context, in PutObjectInput) (ObjectMetadata, error) {
-	if strings.TrimSpace(in.Bucket) == "" || strings.TrimSpace(in.Name) == "" {
+	if strings.TrimSpace(in.Bucket) == "" || in.Name == "" {
 		return ObjectMetadata{}, ErrInvalidArgument
 	}
 	segments, totalSize, sums, err := streamAndDigest(in.Body)
@@ -302,7 +302,11 @@ func (m *MemoryBackend) PutObject(_ context.Context, in PutObjectInput) (ObjectM
 		if vers := bd.objects[in.Name]; len(vers) > 0 && !vers[0].meta.DeleteMarker {
 			cur = vers[0]
 		}
-		if err := checkPreconditions(cur, in.IfMatch, in.IfNoneMatch, true); err != nil {
+		var metaPtr *ObjectMetadata
+		if cur != nil {
+			metaPtr = &cur.meta
+		}
+		if err := CheckPreconditions(metaPtr, in.IfMatch, in.IfUnmodifiedSince, in.IfNoneMatch, "", true); err != nil {
 			return ObjectMetadata{}, err
 		}
 	}
@@ -387,11 +391,14 @@ func (m *MemoryBackend) GetObject(_ context.Context, in GetObjectInput) (*GetObj
 	if err != nil {
 		return nil, err
 	}
-	if err := checkPreconditions(obj, in.IfMatch, in.IfNoneMatch, false); err != nil {
+	if err := CheckPreconditions(&obj.meta, in.IfMatch, in.IfUnmodifiedSince, in.IfNoneMatch, in.IfModifiedSince, false); err != nil {
 		return nil, err
 	}
 	start, length, partial, err := resolveRange(obj.meta.Size, in.HasRange, in.RangeStart, in.RangeEnd)
 	if err != nil {
+		if err == ErrInvalidRange {
+			return nil, &RangeError{TotalSize: obj.meta.Size}
+		}
 		return nil, err
 	}
 	end := int64(0)
@@ -508,6 +515,9 @@ func (m *MemoryBackend) CopyObject(_ context.Context, in CopyObjectInput) (Objec
 	if err != nil {
 		return ObjectMetadata{}, err
 	}
+	if err := CheckPreconditions(&srcObj.meta, in.SrcIfMatch, in.SrcIfUnmodifiedSince, in.SrcIfNoneMatch, in.SrcIfModifiedSince, true); err != nil {
+		return ObjectMetadata{}, err
+	}
 
 	start := int64(0)
 	length := srcObj.meta.Size
@@ -515,6 +525,9 @@ func (m *MemoryBackend) CopyObject(_ context.Context, in CopyObjectInput) (Objec
 		var partial bool
 		start, length, partial, err = resolveRange(srcObj.meta.Size, true, in.SrcRangeStart, in.SrcRangeEnd)
 		if err != nil {
+			if err == ErrInvalidRange {
+				return ObjectMetadata{}, &RangeError{TotalSize: srcObj.meta.Size}
+			}
 			return ObjectMetadata{}, err
 		}
 		_ = partial
@@ -785,7 +798,9 @@ func (m *MemoryBackend) UpdateObject(_ context.Context, in UpdateObjectInput) (O
 		}
 		obj.meta.Retention = cloneRetention(in.Retention)
 	}
-	obj.meta.Metageneration++
+	if !in.SkipMetagenerationBump {
+		obj.meta.Metageneration++
+	}
 	obj.meta.Updated = now
 	return cloneObjectMetadata(obj.meta), nil
 }
@@ -870,13 +885,17 @@ func (m *MemoryBackend) ListObjects(_ context.Context, in ListObjectsInput) (Lis
 	})
 
 	startIdx := 0
-	if in.ContinuationToken != "" {
+	cursor := in.ContinuationToken
+	if cursor == "" {
+		cursor = in.StartAfter
+	}
+	if cursor != "" {
 		for i, item := range merged {
 			key := item.prefix
 			if !item.isPrefix {
 				key = item.obj.Name
 			}
-			if key > in.ContinuationToken {
+			if key > cursor {
 				startIdx = i
 				break
 			}
@@ -954,48 +973,6 @@ func isLocked(meta ObjectMetadata, now time.Time, bypassGovernance bool) bool {
 		}
 	}
 	return false
-}
-
-func checkPreconditions(obj *storedObject, ifMatch, ifNoneMatch string, isWrite bool) error {
-	if ifMatch != "" {
-		if obj == nil {
-			return ErrPreconditionFailed
-		}
-		if !etagMatches(ifMatch, obj.meta.ETag) {
-			return ErrPreconditionFailed
-		}
-	}
-	if ifNoneMatch != "" {
-		if strings.TrimSpace(ifNoneMatch) == "*" {
-			if obj != nil {
-				if isWrite {
-					return ErrPreconditionFailed
-				}
-				return ErrNotModified
-			}
-			return nil
-		}
-		if obj != nil && etagMatches(ifNoneMatch, obj.meta.ETag) {
-			if isWrite {
-				return ErrPreconditionFailed
-			}
-			return ErrNotModified
-		}
-	}
-	return nil
-}
-
-func etagMatches(headerVal, objETag string) bool {
-	h := strings.TrimSpace(headerVal)
-	if h == "*" {
-		return true
-	}
-	norm := func(s string) string {
-		s = strings.TrimSpace(s)
-		s = strings.TrimPrefix(s, "W/")
-		return strings.Trim(s, `"`)
-	}
-	return norm(h) == norm(objETag)
 }
 
 func resolveRange(size int64, hasRange bool, reqStart, reqEnd int64) (start, length int64, partial bool, err error) {

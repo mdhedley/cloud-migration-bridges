@@ -68,6 +68,45 @@ type TopicSeed struct {
 	Subscriptions []SubscriptionSeed `json:"subscriptions,omitempty"`
 }
 
+// ChaosConfig holds opt-in compressed timing and Nemesis-4 fault-hook settings
+// strictly gated behind BRIDGE_CHAOS_ENABLE=true.
+type ChaosConfig struct {
+	Enabled            bool
+	RenewInterval      time.Duration
+	ExtendDuration     time.Duration
+	VisibilityOverride time.Duration
+	TombstoneTTL       time.Duration
+}
+
+// ChaosConfigFromEnv parses BRIDGE_CHAOS_* settings when BRIDGE_CHAOS_ENABLE=true.
+func ChaosConfigFromEnv() ChaosConfig {
+	if !parseEnvBool("BRIDGE_CHAOS_ENABLE", false) {
+		return ChaosConfig{}
+	}
+	cfg := ChaosConfig{Enabled: true}
+	if raw := strings.TrimSpace(os.Getenv("BRIDGE_CHAOS_RENEW_INTERVAL")); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			cfg.RenewInterval = d
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("BRIDGE_CHAOS_EXTEND_DURATION")); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			cfg.ExtendDuration = d
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("BRIDGE_CHAOS_VISIBILITY_MS")); raw != "" {
+		if ms, err := strconv.Atoi(raw); err == nil && ms > 0 {
+			cfg.VisibilityOverride = time.Duration(ms) * time.Millisecond
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("BRIDGE_CHAOS_TOMBSTONE_TTL")); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			cfg.TombstoneTTL = d
+		}
+	}
+	return cfg
+}
+
 // Config configures the 03-aws-sqs-sns Stage 1 bridge.
 type Config struct {
 	BridgeName            string
@@ -95,6 +134,7 @@ type Config struct {
 	Semantics             *semantics.Evaluator
 	MaxLeaseDuration      time.Duration
 	CPUIdle               bool
+	Chaos                 ChaosConfig
 	SeedQueues            []QueueSeed
 	SeedTopics            []TopicSeed
 }
@@ -229,6 +269,7 @@ func ConfigFromEnv(cfg bridgecore.Config, rt *bridgeboot.Runtime) (Config, error
 		Semantics:             semEval,
 		MaxLeaseDuration:      semEval.MaxLeaseDuration(),
 		CPUIdle:               semEval.CPUIdle(),
+		Chaos:                 ChaosConfigFromEnv(),
 		SeedQueues:            queues,
 		SeedTopics:            topics,
 	}, nil

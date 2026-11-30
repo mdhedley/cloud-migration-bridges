@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -292,5 +294,210 @@ func TestHTTPEmulatorBackendStreamingClientAndControlTimeouts(t *testing.T) {
 	}
 	if !bytes.Equal(gotBytes, payload) {
 		t.Fatalf("GetObject payload mismatch: got %d bytes, want %d bytes", len(gotBytes), len(payload))
+	}
+}
+
+func TestMemoryBackendWhitespaceKeyStartAfterAndPreconditions(t *testing.T) {
+	ctx := context.Background()
+	b := NewMemoryBackend()
+	now := time.Date(2026, 11, 30, 12, 0, 10, 500_000_000, time.UTC)
+	b.clock = func() time.Time { return now }
+
+	if _, err := b.CreateBucket(ctx, "edge", false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Whitespace-only key must succeed.
+	wsMeta, err := b.PutObject(ctx, PutObjectInput{
+		Bucket: "edge",
+		Name:   "   ",
+		Body:   bytes.NewReader([]byte("spaces")),
+	})
+	if err != nil {
+		t.Fatalf("PutObject whitespace key: %v", err)
+	}
+	if wsMeta.Name != "   " {
+		t.Fatalf("whitespace key Name = %q, want %q", wsMeta.Name, "   ")
+	}
+
+	// Seed keys for StartAfter + Delimiter testing.
+	for _, k := range []string{"a/1.txt", "a/2.txt", "b/1.txt", "c.txt"} {
+		if _, err := b.PutObject(ctx, PutObjectInput{
+			Bucket: "edge",
+			Name:   k,
+			Body:   bytes.NewReader([]byte(k)),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	listedBeforeA, err := b.ListObjects(ctx, ListObjectsInput{
+		Bucket:     "edge",
+		Delimiter:  "/",
+		StartAfter: "a",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listedBeforeA.CommonPrefixes) != 2 || listedBeforeA.CommonPrefixes[0] != "a/" || listedBeforeA.CommonPrefixes[1] != "b/" {
+		t.Fatalf("StartAfter=a CommonPrefixes = %v, want [a/ b/]", listedBeforeA.CommonPrefixes)
+	}
+	if len(listedBeforeA.Objects) != 1 || listedBeforeA.Objects[0].Name != "c.txt" {
+		t.Fatalf("StartAfter=a Objects = %+v, want [c.txt]", listedBeforeA.Objects)
+	}
+
+	for _, sa := range []string{"a/", "a/1.txt", "a/2.txt"} {
+		listedPastA, err := b.ListObjects(ctx, ListObjectsInput{
+			Bucket:     "edge",
+			Delimiter:  "/",
+			StartAfter: sa,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(listedPastA.CommonPrefixes) != 1 || listedPastA.CommonPrefixes[0] != "b/" {
+			t.Fatalf("StartAfter=%q CommonPrefixes = %v, want [b/] without a/", sa, listedPastA.CommonPrefixes)
+		}
+		if len(listedPastA.Objects) != 1 || listedPastA.Objects[0].Name != "c.txt" {
+			t.Fatalf("StartAfter=%q Objects = %+v, want [c.txt]", sa, listedPastA.Objects)
+		}
+	}
+
+	// RFC 9110 multi-ETag and precedence checks.
+	meta := wsMeta
+	if err := CheckPreconditions(&meta, `"bad", `+meta.ETag, now.Add(-time.Hour).Format(http.TimeFormat), "", "", false); err != nil {
+		t.Fatalf("matching If-Match must override failing If-Unmodified-Since: %v", err)
+	}
+	if err := CheckPreconditions(&meta, `"bad"`, "", meta.ETag, "", false); !errors.Is(err, ErrPreconditionFailed) {
+		t.Fatalf("failing If-Match must beat If-None-Match: got %v", err)
+	}
+	if err := CheckPreconditions(&meta, "", now.Add(-time.Hour).Format(http.TimeFormat), meta.ETag, "", false); !errors.Is(err, ErrPreconditionFailed) {
+		t.Fatalf("failing If-Unmodified-Since must beat If-None-Match: got %v", err)
+	}
+	if err := CheckPreconditions(&meta, "", "", `"other"`, now.Add(time.Hour).Format(http.TimeFormat), false); err != nil {
+		t.Fatalf("non-matching If-None-Match must override If-Modified-Since: %v", err)
+	}
+	// Truncation to seconds: exact Last-Modified second must count as unmodified.
+	sameSec := now.UTC().Truncate(time.Second).Format(http.TimeFormat)
+	if err := CheckPreconditions(&meta, "", "", "", sameSec, false); !errors.Is(err, ErrNotModified) {
+		t.Fatalf("If-Modified-Since at same second = %v, want ErrNotModified", err)
+	}
+
+	// RangeError carries TotalSize.
+	_, err = b.GetObject(ctx, GetObjectInput{
+		Bucket:     "edge",
+		Name:       "   ",
+		HasRange:   true,
+		RangeStart: 999,
+		RangeEnd:   1000,
+	})
+	var re *RangeError
+	if !errors.Is(err, ErrInvalidRange) || !errors.As(err, &re) || re.TotalSize != 6 {
+		t.Fatalf("out-of-bounds GetObject err = %v, want RangeError(6)", err)
+	}
+}
+
+func TestHTTPEmulatorBackendListObjectsStagingPaginationAndStartAfter(t *testing.T) {
+	objects := map[string]map[string]any{
+		"_bridge_staging/01":   {"name": "_bridge_staging/01", "size": "1", "metadata": map[string]string{}},
+		"_bridge_staging/02":   {"name": "_bridge_staging/02", "size": "1", "metadata": map[string]string{}},
+		"k-01":                 {"name": "k-01", "size": "2", "metadata": map[string]string{"native_custom": "keep"}},
+		"_bridge_staging/03":   {"name": "_bridge_staging/03", "size": "1", "metadata": map[string]string{}},
+		"k-02":                 {"name": "k-02", "size": "2", "metadata": map[string]string{}},
+		"k-03":                 {"name": "k-03", "size": "2", "metadata": map[string]string{}},
+		"k-04":                 {"name": "k-04", "size": "2", "metadata": map[string]string{}},
+		"_bridge_staging/tail": {"name": "_bridge_staging/tail", "size": "1", "metadata": map[string]string{}},
+	}
+	orderedKeys := []string{
+		"_bridge_staging/01",
+		"_bridge_staging/02",
+		"_bridge_staging/03",
+		"_bridge_staging/tail",
+		"k-01",
+		"k-02",
+		"k-03",
+		"k-04",
+	}
+	sort.Strings(orderedKeys)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case p == "/storage/v1/b/bkt" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "bkt", "timeCreated": "2026-01-01T00:00:00Z"})
+		case p == "/storage/v1/b/bkt/o" && r.Method == http.MethodGet:
+			q := r.URL.Query()
+			maxRes := 1000
+			if raw := q.Get("maxResults"); raw != "" {
+				maxRes, _ = strconv.Atoi(raw)
+			}
+			tok := q.Get("pageToken")
+			start := 0
+			if tok != "" {
+				start, _ = strconv.Atoi(tok)
+			}
+			var items []map[string]any
+			idx := start
+			for idx < len(orderedKeys) && len(items) < maxRes {
+				items = append(items, objects[orderedKeys[idx]])
+				idx++
+			}
+			nextTok := ""
+			if idx < len(orderedKeys) {
+				nextTok = strconv.Itoa(idx)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items":         items,
+				"prefixes":      []string{"_bridge_staging/"},
+				"nextPageToken": nextTok,
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	hb := NewHTTPEmulatorBackend(srv.URL, "test-proj", nil)
+	ctx := context.Background()
+
+	// Page 1 with MaxKeys=2: first 4 items in bucket are _bridge_staging/*, so ListObjects must loop
+	// and return a FULL page of 2 real objects [k-01, k-02] with IsTruncated=true.
+	p1, err := hb.ListObjects(ctx, ListObjectsInput{Bucket: "bkt", MaxKeys: 2})
+	if err != nil {
+		t.Fatalf("ListObjects p1: %v", err)
+	}
+	if len(p1.CommonPrefixes) != 0 {
+		t.Fatalf("expected _bridge_staging/ filtered from CommonPrefixes, got %v", p1.CommonPrefixes)
+	}
+	if len(p1.Objects) != 2 || p1.Objects[0].Name != "k-01" || p1.Objects[1].Name != "k-02" || !p1.IsTruncated {
+		t.Fatalf("p1 = %+v, want [k-01, k-02] IsTruncated=true", p1)
+	}
+
+	// Page 2 with MaxKeys=2: returns [k-03, k-04] with IsTruncated=false (no trailing staging-only truncation).
+	p2, err := hb.ListObjects(ctx, ListObjectsInput{Bucket: "bkt", MaxKeys: 2, ContinuationToken: p1.NextToken})
+	if err != nil {
+		t.Fatalf("ListObjects p2: %v", err)
+	}
+	if len(p2.Objects) != 2 || p2.Objects[0].Name != "k-03" || p2.Objects[1].Name != "k-04" || p2.IsTruncated {
+		t.Fatalf("p2 = %+v, want [k-03, k-04] IsTruncated=false", p2)
+	}
+
+	// StartAfter=k-02 returns [k-03, k-04].
+	sa, err := hb.ListObjects(ctx, ListObjectsInput{Bucket: "bkt", MaxKeys: 10, StartAfter: "k-02"})
+	if err != nil {
+		t.Fatalf("ListObjects StartAfter: %v", err)
+	}
+	if len(sa.Objects) != 2 || sa.Objects[0].Name != "k-03" || sa.Objects[1].Name != "k-04" {
+		t.Fatalf("StartAfter = %+v, want [k-03, k-04]", sa.Objects)
+	}
+
+	// StartAfter + Delimiter="-" must NOT emit CommonPrefix "k-" when StartAfter=="k-".
+	saDelim, err := hb.ListObjects(ctx, ListObjectsInput{Bucket: "bkt", Delimiter: "-", StartAfter: "k-"})
+	if err != nil {
+		t.Fatalf("ListObjects Delimiter+StartAfter: %v", err)
+	}
+	if len(saDelim.CommonPrefixes) != 0 || len(saDelim.Objects) != 0 {
+		t.Fatalf("Delimiter=-&StartAfter=k- = (%v, %v), want empty (no k- leak)", saDelim.CommonPrefixes, saDelim.Objects)
 	}
 }
