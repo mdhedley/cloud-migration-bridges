@@ -3,6 +3,7 @@ package servicebus
 import (
 	"context"
 	"fmt"
+	"math"
 	"net"
 	"sort"
 	"strconv"
@@ -47,6 +48,20 @@ type PubSubDriver struct {
 	deferred      map[string]map[int64]Message
 	peekBuf       map[string][]Message
 	scheduled     map[int64]string // seq -> taskName
+
+	attemptMu        sync.Mutex
+	attempts         map[string]int                                             // subShort+"\x00"+psMsgID -> count
+	ackMsgKey        map[string]sbAckMeta                                       // subShort+"\x00"+ackID -> meta
+	sessionBuf       map[string]map[string]map[string]*pubsubpb.ReceivedMessage // subShort -> sessionID -> msgID -> rm
+	sessionOrder     map[string]map[string][]string                             // subShort -> sessionID -> []msgID
+	sessionSeen      map[string]map[string]struct{}                             // subShort -> msgID -> seen
+	sessionPublishMu sync.Mutex
+}
+
+type sbAckMeta struct {
+	attKey    string
+	sbMsgID   string
+	sessionID string
 }
 
 var _ ServiceBusBackend = (*PubSubDriver)(nil)
@@ -129,6 +144,11 @@ func NewPubSubDriver(ctx context.Context, cfg Config) (*PubSubDriver, error) {
 		deferred:      make(map[string]map[int64]Message),
 		peekBuf:       make(map[string][]Message),
 		scheduled:     make(map[int64]string),
+		attempts:      make(map[string]int),
+		ackMsgKey:     make(map[string]sbAckMeta),
+		sessionBuf:    make(map[string]map[string]map[string]*pubsubpb.ReceivedMessage),
+		sessionOrder:  make(map[string]map[string][]string),
+		sessionSeen:   make(map[string]map[string]struct{}),
 	}
 
 	seedCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -234,13 +254,19 @@ func (d *PubSubDriver) ensureTopicAndSub(ctx context.Context, topicShort, subSho
 		Name:                  d.fullSub(subShort),
 		Topic:                 tFull,
 		AckDeadlineSeconds:    ackSecs,
-		EnableMessageOrdering: ordered,
+		EnableMessageOrdering: ordered && d.cfg.PubSubEmulatorHost == "",
 		Filter:                filter,
 	}
-	if dlqTopicShort != "" && maxDeliv >= 5 && maxDeliv <= 100 {
+	if dlqTopicShort != "" && maxDeliv > 0 {
+		psMaxDeliv := maxDeliv
+		if psMaxDeliv < 5 {
+			psMaxDeliv = 5
+		} else if psMaxDeliv > 100 {
+			psMaxDeliv = 100
+		}
 		subReq.DeadLetterPolicy = &pubsubpb.DeadLetterPolicy{
 			DeadLetterTopic:     d.fullTopic(dlqTopicShort),
-			MaxDeliveryAttempts: maxDeliv,
+			MaxDeliveryAttempts: psMaxDeliv,
 		}
 	}
 	if _, err := d.subAdmin.CreateSubscription(ctx, subReq); err != nil && status.Code(err) != codes.AlreadyExists {
@@ -696,8 +722,14 @@ func (d *PubSubDriver) PublishBatch(ctx context.Context, entity string, msgs []M
 	if !ok {
 		return nil, entityNotFoundErr(entity)
 	}
+	target := ParseEntityTarget(entity)
 	pbMsgs := make([]*pubsubpb.PubsubMessage, 0, len(msgs))
 	seqs := make([]int64, 0, len(msgs))
+	type sessOrderEntry struct {
+		sid   string
+		msgID string
+	}
+	var sessEntries []sessOrderEntry
 	for _, msg := range msgs {
 		seq := msg.SequenceNumber
 		if seq <= 0 {
@@ -714,15 +746,59 @@ func (d *PubSubDriver) PublishBatch(ctx context.Context, entity string, msgs []M
 			OrderingKey: ordKey,
 		})
 		seqs = append(seqs, seq)
+		sid := msg.Properties.SessionId
+		if sid == "" {
+			sid = ordKey
+		}
+		if sid != "" {
+			sessEntries = append(sessEntries, sessOrderEntry{sid: sid, msgID: msg.MessageID})
+		}
 
 		d.mu.Lock()
-		target := ParseEntityTarget(entity)
 		buf := append(d.peekBuf[target.SubShort], msg)
 		if len(buf) > 512 {
 			buf = buf[len(buf)-512:]
 		}
 		d.peekBuf[target.SubShort] = buf
 		d.mu.Unlock()
+	}
+
+	if len(sessEntries) > 0 {
+		d.sessionPublishMu.Lock()
+		d.attemptMu.Lock()
+		if d.sessionOrder == nil {
+			d.sessionOrder = make(map[string]map[string][]string)
+		}
+		if d.sessionSeen == nil {
+			d.sessionSeen = make(map[string]map[string]struct{})
+		}
+		if d.sessionOrder[target.SubShort] == nil {
+			d.sessionOrder[target.SubShort] = make(map[string][]string)
+		}
+		if d.sessionSeen[target.SubShort] == nil {
+			d.sessionSeen[target.SubShort] = make(map[string]struct{})
+		}
+		for _, se := range sessEntries {
+			d.sessionOrder[target.SubShort][se.sid] = append(d.sessionOrder[target.SubShort][se.sid], se.msgID)
+			d.sessionSeen[target.SubShort][se.msgID] = struct{}{}
+		}
+		d.attemptMu.Unlock()
+
+		_, err := d.topicAdmin.Publish(ctx, &pubsubpb.PublishRequest{
+			Topic:    d.fullTopic(topicShort),
+			Messages: pbMsgs,
+		})
+		if err != nil {
+			d.attemptMu.Lock()
+			for _, se := range sessEntries {
+				d.removeSessionOrderLocked(target.SubShort, se.sid, se.msgID)
+			}
+			d.attemptMu.Unlock()
+			d.sessionPublishMu.Unlock()
+			return nil, err
+		}
+		d.sessionPublishMu.Unlock()
+		return seqs, nil
 	}
 
 	_, err := d.topicAdmin.Publish(ctx, &pubsubpb.PublishRequest{
@@ -735,55 +811,320 @@ func (d *PubSubDriver) PublishBatch(ctx context.Context, entity string, msgs []M
 	return seqs, nil
 }
 
+func (d *PubSubDriver) removeSessionOrderLocked(subShort, sessionID, msgID string) {
+	if bySess := d.sessionOrder[subShort]; bySess != nil {
+		q := bySess[sessionID]
+		for i, id := range q {
+			if id == msgID {
+				q = append(q[:i], q[i+1:]...)
+				break
+			}
+		}
+		if len(q) == 0 {
+			delete(bySess, sessionID)
+		} else {
+			bySess[sessionID] = q
+		}
+	}
+	if bySess := d.sessionBuf[subShort]; bySess != nil {
+		if byID := bySess[sessionID]; byID != nil {
+			delete(byID, msgID)
+		}
+	}
+}
+
+func (d *PubSubDriver) popSessionBuffered(subShort, sessionID string, maxMessages int) []*pubsubpb.ReceivedMessage {
+	if sessionID == "" || maxMessages <= 0 {
+		return nil
+	}
+	d.attemptMu.Lock()
+	defer d.attemptMu.Unlock()
+	bySess := d.sessionBuf[subShort]
+	if bySess == nil {
+		return nil
+	}
+	byID := bySess[sessionID]
+	if len(byID) == 0 {
+		return nil
+	}
+	if ord := d.sessionOrder[subShort][sessionID]; len(ord) > 0 {
+		headID := ord[0]
+		if rm, ok := byID[headID]; ok && rm != nil {
+			delete(byID, headID)
+			return []*pubsubpb.ReceivedMessage{rm}
+		}
+		return nil
+	}
+	var out []*pubsubpb.ReceivedMessage
+	for id, rm := range byID {
+		out = append(out, rm)
+		delete(byID, id)
+		if len(out) >= maxMessages {
+			break
+		}
+	}
+	return out
+}
+
+func (d *PubSubDriver) pushSessionBuffered(subShort, sessionID, msgID string, rm *pubsubpb.ReceivedMessage) {
+	if rm == nil || msgID == "" {
+		return
+	}
+	d.attemptMu.Lock()
+	defer d.attemptMu.Unlock()
+	if d.sessionBuf == nil {
+		d.sessionBuf = make(map[string]map[string]map[string]*pubsubpb.ReceivedMessage)
+	}
+	if d.sessionBuf[subShort] == nil {
+		d.sessionBuf[subShort] = make(map[string]map[string]*pubsubpb.ReceivedMessage)
+	}
+	if d.sessionBuf[subShort][sessionID] == nil {
+		d.sessionBuf[subShort][sessionID] = make(map[string]*pubsubpb.ReceivedMessage)
+	}
+	d.sessionBuf[subShort][sessionID][msgID] = rm
+}
+
+func (d *PubSubDriver) checkSessionOrderLocked(subShort, sessionID, msgID string) (deliver bool, alreadyAcked bool, shouldBuffer bool) {
+	ord := d.sessionOrder[subShort][sessionID]
+	inOrder := false
+	for _, id := range ord {
+		if id == msgID {
+			inOrder = true
+			break
+		}
+	}
+	if !inOrder {
+		if _, seen := d.sessionSeen[subShort][msgID]; seen {
+			return false, true, false
+		}
+	}
+	if len(ord) == 0 {
+		return true, false, false
+	}
+	if msgID == ord[0] {
+		return true, false, false
+	}
+	if inOrder {
+		return false, false, true
+	}
+	return false, false, false
+}
+
+func (d *PubSubDriver) toPulledMessage(subShort string, rm *pubsubpb.ReceivedMessage) PulledMessage {
+	m := rm.GetMessage()
+	pubTime := d.clock().UTC()
+	if m.GetPublishTime() != nil {
+		pubTime = m.GetPublishTime().AsTime()
+	}
+	msg := decodePubSubToMessage(m.GetData(), m.GetAttributes(), m.GetMessageId(), pubTime, 1, 0, m.GetOrderingKey())
+	msgSID := msg.Properties.SessionId
+	if msgSID == "" {
+		msgSID = m.GetOrderingKey()
+	}
+	localAttempt := d.recordDeliveryAttempt(subShort, m.GetMessageId(), msg.MessageID, msgSID, rm.GetAckId())
+	attempt := int(rm.GetDeliveryAttempt())
+	if attempt < localAttempt {
+		attempt = localAttempt
+	}
+	if attempt <= 0 {
+		attempt = 1
+	}
+	msg.DeliveryCount = attempt
+	msg.Properties.DeliveryCount = attempt
+	return PulledMessage{
+		AckID:           rm.GetAckId(),
+		SubName:         subShort,
+		DeliveryAttempt: attempt,
+		Message:         msg,
+	}
+}
+
 func (d *PubSubDriver) Pull(ctx context.Context, target SubTarget, maxMessages int, sessionID string, wait time.Duration) ([]PulledMessage, error) {
 	if maxMessages <= 0 {
 		maxMessages = 1
 	}
+	if buffered := d.popSessionBuffered(target.SubShort, sessionID, maxMessages); len(buffered) > 0 {
+		out := make([]PulledMessage, 0, len(buffered))
+		for _, rm := range buffered {
+			out = append(out, d.toPulledMessage(target.SubShort, rm))
+		}
+		return out, nil
+	}
+
 	deadline := d.clock().Add(wait)
+	pullBatch := maxMessages
+	if sessionID != "" && pullBatch < 10 {
+		pullBatch = 10
+	}
+	zeroWaitBufferedTries := 0
 	for {
-		resp, err := d.subAdmin.Pull(ctx, &pubsubpb.PullRequest{
+		if buffered := d.popSessionBuffered(target.SubShort, sessionID, maxMessages); len(buffered) > 0 {
+			out := make([]PulledMessage, 0, len(buffered))
+			for _, rm := range buffered {
+				out = append(out, d.toPulledMessage(target.SubShort, rm))
+			}
+			return out, nil
+		}
+
+		pullTimeout := 100 * time.Millisecond
+		if wait > 0 {
+			pullTimeout = 300 * time.Millisecond
+			rem := deadline.Sub(d.clock())
+			if rem <= 0 {
+				return nil, nil
+			}
+			if rem < pullTimeout {
+				pullTimeout = rem
+			}
+		}
+		pullCtx, cancel := context.WithTimeout(ctx, pullTimeout)
+		resp, err := d.subAdmin.Pull(pullCtx, &pubsubpb.PullRequest{
 			Subscription: d.fullSub(target.SubShort),
-			MaxMessages:  int32(maxMessages),
+			MaxMessages:  int32(pullBatch),
 		})
+		cancel()
 		if err != nil {
+			if status.Code(err) == codes.DeadlineExceeded || (pullCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil) {
+				if wait <= 0 || !d.clock().Before(deadline) {
+					return nil, nil
+				}
+				continue
+			}
 			if status.Code(err) == codes.NotFound {
 				return nil, entityNotFoundErr(target.Entity)
 			}
 			return nil, err
 		}
 		var out []PulledMessage
+		bufferedOther := false
 		for _, rm := range resp.GetReceivedMessages() {
 			if rm.GetMessage() == nil {
 				continue
 			}
 			m := rm.GetMessage()
-			attempt := int(rm.GetDeliveryAttempt())
-			if attempt <= 0 {
-				attempt = 1
-			}
 			pubTime := d.clock().UTC()
 			if m.GetPublishTime() != nil {
 				pubTime = m.GetPublishTime().AsTime()
 			}
-			msg := decodePubSubToMessage(m.GetData(), m.GetAttributes(), m.GetMessageId(), pubTime, attempt, 0, m.GetOrderingKey())
-			if sessionID != "" && msg.Properties.SessionId != sessionID && m.GetOrderingKey() != sessionID {
-				_ = d.ModifyAckDeadline(ctx, target.SubShort, rm.GetAckId(), 0)
+			msg := decodePubSubToMessage(m.GetData(), m.GetAttributes(), m.GetMessageId(), pubTime, 1, 0, m.GetOrderingKey())
+			msgSID := msg.Properties.SessionId
+			if msgSID == "" {
+				msgSID = m.GetOrderingKey()
+			}
+			if sessionID != "" && msgSID != sessionID {
+				d.attemptMu.Lock()
+				_, alreadyAcked, _ := d.checkSessionOrderLocked(target.SubShort, msgSID, msg.MessageID)
+				d.attemptMu.Unlock()
+				if alreadyAcked {
+					_ = d.subAdmin.Acknowledge(ctx, &pubsubpb.AcknowledgeRequest{
+						Subscription: d.fullSub(target.SubShort),
+						AckIds:       []string{rm.GetAckId()},
+					})
+					continue
+				}
+				bufferedOther = true
+				d.pushSessionBuffered(target.SubShort, msgSID, msg.MessageID, rm)
+				_ = d.ModifyAckDeadline(ctx, target.SubShort, rm.GetAckId(), 30*time.Second)
 				continue
 			}
-			out = append(out, PulledMessage{
-				AckID:           rm.GetAckId(),
-				SubName:         target.SubShort,
-				DeliveryAttempt: attempt,
-				Message:         msg,
-			})
+			if sessionID != "" {
+				d.attemptMu.Lock()
+				deliver, alreadyAcked, shouldBuffer := d.checkSessionOrderLocked(target.SubShort, sessionID, msg.MessageID)
+				d.attemptMu.Unlock()
+				if alreadyAcked {
+					_ = d.subAdmin.Acknowledge(ctx, &pubsubpb.AcknowledgeRequest{
+						Subscription: d.fullSub(target.SubShort),
+						AckIds:       []string{rm.GetAckId()},
+					})
+					continue
+				}
+				if shouldBuffer {
+					bufferedOther = true
+					d.pushSessionBuffered(target.SubShort, msgSID, msg.MessageID, rm)
+					_ = d.ModifyAckDeadline(ctx, target.SubShort, rm.GetAckId(), 30*time.Second)
+					continue
+				}
+				if !deliver {
+					_ = d.ModifyAckDeadline(ctx, target.SubShort, rm.GetAckId(), 0)
+					continue
+				}
+			}
+			if len(out) >= maxMessages {
+				if sessionID != "" {
+					bufferedOther = true
+					d.pushSessionBuffered(target.SubShort, msgSID, msg.MessageID, rm)
+					_ = d.ModifyAckDeadline(ctx, target.SubShort, rm.GetAckId(), 30*time.Second)
+				} else {
+					_ = d.ModifyAckDeadline(ctx, target.SubShort, rm.GetAckId(), 0)
+				}
+				continue
+			}
+			out = append(out, d.toPulledMessage(target.SubShort, rm))
 		}
-		if len(out) > 0 || wait <= 0 || !d.clock().Before(deadline) {
+		if len(out) > 0 {
 			return out, nil
+		}
+		if buffered := d.popSessionBuffered(target.SubShort, sessionID, maxMessages); len(buffered) > 0 {
+			for _, rm := range buffered {
+				out = append(out, d.toPulledMessage(target.SubShort, rm))
+			}
+			return out, nil
+		}
+		if wait <= 0 {
+			if bufferedOther && zeroWaitBufferedTries < 2 {
+				zeroWaitBufferedTries++
+				continue
+			}
+			return nil, nil
+		}
+		if !d.clock().Before(deadline) {
+			return nil, nil
+		}
+		sleepDur := 50 * time.Millisecond
+		if bufferedOther {
+			sleepDur = 5 * time.Millisecond
 		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(50 * time.Millisecond):
+		case <-time.After(sleepDur):
+		}
+	}
+}
+
+func (d *PubSubDriver) recordDeliveryAttempt(subShort, psMsgID, sbMsgID, sessionID, ackID string) int {
+	d.attemptMu.Lock()
+	defer d.attemptMu.Unlock()
+	if d.attempts == nil {
+		d.attempts = make(map[string]int)
+	}
+	if d.ackMsgKey == nil {
+		d.ackMsgKey = make(map[string]sbAckMeta)
+	}
+	attKey := subShort + "\x00" + psMsgID
+	d.attempts[attKey]++
+	attempt := d.attempts[attKey]
+	if ackID != "" {
+		d.ackMsgKey[subShort+"\x00"+ackID] = sbAckMeta{
+			attKey:    attKey,
+			sbMsgID:   sbMsgID,
+			sessionID: sessionID,
+		}
+	}
+	return attempt
+}
+
+func (d *PubSubDriver) clearDeliveryAttempts(subShort string, ackIDs ...string) {
+	d.attemptMu.Lock()
+	defer d.attemptMu.Unlock()
+	for _, ackID := range ackIDs {
+		ak := subShort + "\x00" + ackID
+		if meta, ok := d.ackMsgKey[ak]; ok {
+			delete(d.attempts, meta.attKey)
+			if meta.sessionID != "" && meta.sbMsgID != "" {
+				d.removeSessionOrderLocked(subShort, meta.sessionID, meta.sbMsgID)
+			}
+			delete(d.ackMsgKey, ak)
 		}
 	}
 }
@@ -792,18 +1133,25 @@ func (d *PubSubDriver) Acknowledge(ctx context.Context, subShort string, ackIDs 
 	if len(ackIDs) == 0 {
 		return nil
 	}
-	return d.subAdmin.Acknowledge(ctx, &pubsubpb.AcknowledgeRequest{
+	err := d.subAdmin.Acknowledge(ctx, &pubsubpb.AcknowledgeRequest{
 		Subscription: d.fullSub(subShort),
 		AckIds:       ackIDs,
 	})
+	if err == nil || status.Code(err) == codes.InvalidArgument || status.Code(err) == codes.NotFound {
+		d.clearDeliveryAttempts(subShort, ackIDs...)
+	}
+	return err
 }
 
 func (d *PubSubDriver) ModifyAckDeadline(ctx context.Context, subShort, ackID string, deadline time.Duration) error {
-	secs := int32(deadline.Seconds())
-	if secs < 0 {
-		secs = 0
-	} else if secs > 600 {
-		secs = 600
+	var secs int32
+	if deadline > 0 {
+		secs = int32(math.Ceil(deadline.Seconds()))
+		if secs < 1 {
+			secs = 1
+		} else if secs > 600 {
+			secs = 600
+		}
 	}
 	return d.subAdmin.ModifyAckDeadline(ctx, &pubsubpb.ModifyAckDeadlineRequest{
 		Subscription:       d.fullSub(subShort),
@@ -843,6 +1191,22 @@ func (d *PubSubDriver) DeadLetter(ctx context.Context, target SubTarget, ackID s
 }
 
 func (d *PubSubDriver) Seek(ctx context.Context, subShort string, t time.Time) error {
+	d.attemptMu.Lock()
+	prefix := subShort + "\x00"
+	for k := range d.attempts {
+		if strings.HasPrefix(k, prefix) {
+			delete(d.attempts, k)
+		}
+	}
+	for k := range d.ackMsgKey {
+		if strings.HasPrefix(k, prefix) {
+			delete(d.ackMsgKey, k)
+		}
+	}
+	delete(d.sessionBuf, subShort)
+	delete(d.sessionOrder, subShort)
+	delete(d.sessionSeen, subShort)
+	d.attemptMu.Unlock()
 	_, err := d.subAdmin.Seek(ctx, &pubsubpb.SeekRequest{
 		Subscription: d.fullSub(subShort),
 		Target:       &pubsubpb.SeekRequest_Time{Time: timestamppb.New(t)},

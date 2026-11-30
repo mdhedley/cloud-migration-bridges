@@ -450,3 +450,82 @@ func TestAcquireInitialExtendClosedAndDuplicateSkipsRPC(t *testing.T) {
 		t.Fatalf("ModifyAckDeadline calls on closed manager = %d, want 0", got)
 	}
 }
+
+func TestTombstoneTTLOverrideAndBackgroundRenewalContext(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0).UTC()
+	var mu sync.Mutex
+	clock := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		now = now.Add(d)
+		mu.Unlock()
+	}
+
+	ts := lease.NewMemoryTombstoneStore(clock)
+	var (
+		initSeen atomic.Bool
+		bgSeen   atomic.Bool
+	)
+	bgCh := make(chan struct{}, 1)
+
+	mgr, err := lease.NewManager(lease.Config{
+		BridgeName:     "chaos-lease-test",
+		RenewInterval:  15 * time.Millisecond,
+		ExtendDuration: 50 * time.Millisecond,
+		MaxLifetime:    time.Hour,
+		TombstoneTTL:   500 * time.Millisecond,
+		TombstoneStore: ts,
+		ModifyAckDeadline: func(ctx context.Context, _ lease.LeaseInfo, _ time.Duration) error {
+			if lease.IsBackgroundRenewal(ctx) {
+				bgSeen.Store(true)
+				select {
+				case bgCh <- struct{}{}:
+				default:
+				}
+			} else {
+				initSeen.Store(true)
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Shutdown(context.Background())
+
+	info, err := mgr.Acquire(context.Background(), lease.AcquireRequest{
+		AckID:         "ack-bg",
+		Duration:      200 * time.Millisecond,
+		InitialExtend: true,
+	})
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	if !initSeen.Load() {
+		t.Fatalf("expected InitialExtend ModifyAckDeadline with IsBackgroundRenewal == false")
+	}
+
+	select {
+	case <-bgCh:
+	case <-time.After(time.Second):
+		t.Fatalf("timed out waiting for background renewal")
+	}
+	if !bgSeen.Load() {
+		t.Fatalf("expected background renewal with IsBackgroundRenewal == true")
+	}
+
+	if err := mgr.Release(context.Background(), info.LeaseID); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	if ok, err := ts.IsTombstoned(context.Background(), info.LeaseID); err != nil || !ok {
+		t.Fatalf("expected tombstone active immediately after Release, got ok=%v err=%v", ok, err)
+	}
+	advance(600 * time.Millisecond)
+	if ok, err := ts.IsTombstoned(context.Background(), info.LeaseID); err != nil || ok {
+		t.Fatalf("expected tombstone expired after 500ms TombstoneTTL, got ok=%v err=%v", ok, err)
+	}
+}

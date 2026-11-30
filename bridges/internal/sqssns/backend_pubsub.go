@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math"
 	"net"
 	"sort"
 	"strconv"
@@ -40,6 +41,26 @@ type PubSubDriver struct {
 	topics map[string]TopicMeta
 	subs   map[string][]SubscriptionMeta
 	subARN map[string]SubscriptionMeta
+
+	stateMu        sync.Mutex
+	attempts       map[string]int                                             // sub+"\x00"+psMsgID -> count
+	ackMeta        map[string]psAckMeta                                       // sub+"\x00"+ackID -> meta
+	inFlightGroups map[string]map[string]psGroupLease                         // sub -> orderingKey -> lease
+	fifoOrder      map[string]map[string][]string                             // sub -> orderingKey -> []sqsMsgID
+	fifoSeen       map[string]map[string]struct{}                             // sub -> sqsMsgID -> seen
+	fifoBuffered   map[string]map[string]map[string]*pubsubpb.ReceivedMessage // sub -> orderingKey -> sqsMsgID -> rm
+	fifoPublishMu  sync.Mutex
+}
+
+type psAckMeta struct {
+	psMsgID     string
+	sqsMsgID    string
+	orderingKey string
+}
+
+type psGroupLease struct {
+	ackID     string
+	expiresAt time.Time
 }
 
 // NewPubSubDriver initializes gRPC clients via gcpclient.BuildDialConfig and
@@ -93,16 +114,22 @@ func NewPubSubDriver(ctx context.Context, cfg Config) (*PubSubDriver, error) {
 	}
 
 	d := &PubSubDriver{
-		cfg:        cfg,
-		topicAdmin: topicAdmin,
-		subAdmin:   subAdmin,
-		tasks:      tasks,
-		clock:      time.Now,
-		queues:     make(map[string]QueueMeta),
-		bySub:      make(map[string]QueueMeta),
-		topics:     make(map[string]TopicMeta),
-		subs:       make(map[string][]SubscriptionMeta),
-		subARN:     make(map[string]SubscriptionMeta),
+		cfg:            cfg,
+		topicAdmin:     topicAdmin,
+		subAdmin:       subAdmin,
+		tasks:          tasks,
+		clock:          time.Now,
+		queues:         make(map[string]QueueMeta),
+		bySub:          make(map[string]QueueMeta),
+		topics:         make(map[string]TopicMeta),
+		subs:           make(map[string][]SubscriptionMeta),
+		subARN:         make(map[string]SubscriptionMeta),
+		attempts:       make(map[string]int),
+		ackMeta:        make(map[string]psAckMeta),
+		inFlightGroups: make(map[string]map[string]psGroupLease),
+		fifoOrder:      make(map[string]map[string][]string),
+		fifoSeen:       make(map[string]map[string]struct{}),
+		fifoBuffered:   make(map[string]map[string]map[string]*pubsubpb.ReceivedMessage),
 	}
 
 	// Best-effort seed provisioning (with bounded timeout so startup succeeds cleanly).
@@ -459,6 +486,28 @@ func (d *PubSubDriver) PublishToQueue(ctx context.Context, queueName string, req
 		return msgID, nil
 	}
 
+	if meta.Fifo && req.OrderingKey != "" {
+		d.fifoPublishMu.Lock()
+		d.enqueueFIFOOrder(meta.SubName, req.OrderingKey, msgID)
+		_, err := d.topicAdmin.Publish(d.withAuditContext(ctx), &pubsubpb.PublishRequest{
+			Topic: topicFull,
+			Messages: []*pubsubpb.PubsubMessage{
+				{
+					Data:        []byte(req.Body),
+					Attributes:  attrs,
+					OrderingKey: req.OrderingKey,
+				},
+			},
+		})
+		if err != nil {
+			d.removeFIFOOrder(meta.SubName, req.OrderingKey, msgID)
+			d.fifoPublishMu.Unlock()
+			return "", err
+		}
+		d.fifoPublishMu.Unlock()
+		return msgID, nil
+	}
+
 	_, err := d.topicAdmin.Publish(d.withAuditContext(ctx), &pubsubpb.PublishRequest{
 		Topic: topicFull,
 		Messages: []*pubsubpb.PubsubMessage{
@@ -475,6 +524,122 @@ func (d *PubSubDriver) PublishToQueue(ctx context.Context, queueName string, req
 	return msgID, nil
 }
 
+func (d *PubSubDriver) enqueueFIFOOrder(subName, orderingKey, msgID string) {
+	d.stateMu.Lock()
+	defer d.stateMu.Unlock()
+	if d.fifoOrder == nil {
+		d.fifoOrder = make(map[string]map[string][]string)
+	}
+	if d.fifoSeen == nil {
+		d.fifoSeen = make(map[string]map[string]struct{})
+	}
+	if d.fifoOrder[subName] == nil {
+		d.fifoOrder[subName] = make(map[string][]string)
+	}
+	if d.fifoSeen[subName] == nil {
+		d.fifoSeen[subName] = make(map[string]struct{})
+	}
+	d.fifoOrder[subName][orderingKey] = append(d.fifoOrder[subName][orderingKey], msgID)
+	d.fifoSeen[subName][msgID] = struct{}{}
+}
+
+func (d *PubSubDriver) removeFIFOOrder(subName, orderingKey, msgID string) {
+	d.stateMu.Lock()
+	defer d.stateMu.Unlock()
+	d.removeFIFOOrderLocked(subName, orderingKey, msgID)
+}
+
+func (d *PubSubDriver) removeFIFOOrderLocked(subName, orderingKey, msgID string) {
+	if groups := d.fifoOrder[subName]; groups != nil {
+		q := groups[orderingKey]
+		for i, id := range q {
+			if id == msgID {
+				q = append(q[:i], q[i+1:]...)
+				break
+			}
+		}
+		if len(q) == 0 {
+			delete(groups, orderingKey)
+		} else {
+			groups[orderingKey] = q
+		}
+	}
+	if bufSub := d.fifoBuffered[subName]; bufSub != nil {
+		if bufGrp := bufSub[orderingKey]; bufGrp != nil {
+			delete(bufGrp, msgID)
+		}
+	}
+}
+
+func (d *PubSubDriver) popReadyBufferedFIFO(subName string, maxMessages int) []*pubsubpb.ReceivedMessage {
+	d.stateMu.Lock()
+	defer d.stateMu.Unlock()
+	groups := d.fifoOrder[subName]
+	bufSub := d.fifoBuffered[subName]
+	if len(groups) == 0 || len(bufSub) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(groups))
+	for k := range groups {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	var ready []*pubsubpb.ReceivedMessage
+	for _, okKey := range keys {
+		if len(ready) >= maxMessages {
+			break
+		}
+		q := groups[okKey]
+		if len(q) == 0 {
+			continue
+		}
+		headID := q[0]
+		bufGrp := bufSub[okKey]
+		if bufGrp == nil {
+			continue
+		}
+		rm, ok := bufGrp[headID]
+		if !ok || rm == nil {
+			continue
+		}
+		if !d.tryAcquireGroupLeaseLocked(subName, okKey, rm.AckId) {
+			continue
+		}
+		delete(bufGrp, headID)
+		ready = append(ready, rm)
+	}
+	return ready
+}
+
+func (d *PubSubDriver) toReceivedMsg(subName string, rm *pubsubpb.ReceivedMessage) ReceivedMsg {
+	msgID := rm.Message.MessageId
+	if customID := rm.Message.Attributes["_sqs_id"]; customID != "" {
+		msgID = customID
+	}
+	pubTime := d.clock().UTC()
+	if rm.Message.PublishTime != nil {
+		pubTime = rm.Message.PublishTime.AsTime()
+	}
+	localAttempt := d.recordDeliveryAttempt(subName, rm.Message.MessageId, msgID, rm.AckId, rm.Message.OrderingKey)
+	attempt := int(rm.DeliveryAttempt)
+	if attempt < localAttempt {
+		attempt = localAttempt
+	}
+	if attempt <= 0 {
+		attempt = 1
+	}
+	return ReceivedMsg{
+		MessageID:       msgID,
+		AckID:           rm.AckId,
+		Body:            string(rm.Message.Data),
+		Attributes:      maps.Clone(rm.Message.Attributes),
+		OrderingKey:     rm.Message.OrderingKey,
+		PublishTime:     pubTime,
+		DeliveryAttempt: attempt,
+	}
+}
+
 func (d *PubSubDriver) PullQueue(ctx context.Context, queueName string, maxMessages int, wait time.Duration) ([]ReceivedMsg, error) {
 	meta, ok := d.GetQueue(ctx, queueName)
 	if !ok {
@@ -489,40 +654,107 @@ func (d *PubSubDriver) PullQueue(ctx context.Context, queueName string, maxMessa
 		deadline = d.clock().Add(wait)
 	}
 
-	var resp *pubsubpb.PullResponse
+	var out []ReceivedMsg
+	zeroWaitBufferedTries := 0
 	for {
+		if meta.Fifo {
+			if ready := d.popReadyBufferedFIFO(meta.SubName, maxMessages); len(ready) > 0 {
+				for _, rm := range ready {
+					out = append(out, d.toReceivedMsg(meta.SubName, rm))
+				}
+				return out, nil
+			}
+		}
+
 		pullTimeout := 300 * time.Millisecond
 		if !deadline.IsZero() {
 			rem := deadline.Sub(d.clock())
 			if rem <= 0 {
 				return nil, nil
 			}
-			pullTimeout = rem
+			if rem < pullTimeout {
+				pullTimeout = rem
+			}
 		}
 		pullCtx, cancel := context.WithTimeout(d.withAuditContext(ctx), pullTimeout)
 		r, err := d.subAdmin.Pull(pullCtx, &pubsubpb.PullRequest{
-			Subscription: d.fullSub(meta.SubName),
-			MaxMessages:  int32(maxMessages),
+			Subscription:      d.fullSub(meta.SubName),
+			MaxMessages:       int32(maxMessages),
+			ReturnImmediately: deadline.IsZero(),
 		})
 		cancel()
 		if err != nil {
 			if status.Code(err) == codes.DeadlineExceeded || (pullCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil) {
-				return nil, nil
+				if deadline.IsZero() || !d.clock().Before(deadline) {
+					return nil, nil
+				}
+				continue
 			}
 			if status.Code(err) == codes.NotFound {
 				return nil, queueNotFoundErr(queueName)
 			}
 			return nil, err
 		}
-		if len(r.ReceivedMessages) > 0 || deadline.IsZero() {
-			resp = r
+		out = out[:0]
+		bufferedAny := false
+		for _, rm := range r.ReceivedMessages {
+			if rm.Message == nil {
+				continue
+			}
+			if meta.Fifo && rm.Message.OrderingKey != "" {
+				sqsMsgID := rm.Message.MessageId
+				if customID := rm.Message.Attributes["_sqs_id"]; customID != "" {
+					sqsMsgID = customID
+				}
+				action := d.classifyFIFOArrival(meta.SubName, rm.Message.OrderingKey, sqsMsgID, rm)
+				switch action {
+				case fifoArrivalAlreadyAcked:
+					_ = d.subAdmin.Acknowledge(d.withAuditContext(ctx), &pubsubpb.AcknowledgeRequest{
+						Subscription: d.fullSub(meta.SubName),
+						AckIds:       []string{rm.AckId},
+					})
+					continue
+				case fifoArrivalBuffered:
+					bufferedAny = true
+					_ = d.subAdmin.ModifyAckDeadline(d.withAuditContext(ctx), &pubsubpb.ModifyAckDeadlineRequest{
+						Subscription:       d.fullSub(meta.SubName),
+						AckIds:             []string{rm.AckId},
+						AckDeadlineSeconds: 30,
+					})
+					continue
+				case fifoArrivalBusy:
+					_ = d.ModifyAckDeadline(ctx, meta.SubName, rm.AckId, 0)
+					continue
+				}
+			}
+			out = append(out, d.toReceivedMsg(meta.SubName, rm))
+		}
+		if len(out) > 0 {
+			break
+		}
+		if meta.Fifo {
+			if ready := d.popReadyBufferedFIFO(meta.SubName, maxMessages); len(ready) > 0 {
+				for _, rm := range ready {
+					out = append(out, d.toReceivedMsg(meta.SubName, rm))
+				}
+				return out, nil
+			}
+		}
+		if deadline.IsZero() {
+			if bufferedAny && zeroWaitBufferedTries < 3 {
+				zeroWaitBufferedTries++
+				continue
+			}
 			break
 		}
 		rem := deadline.Sub(d.clock())
 		if rem <= 0 {
 			return nil, nil
 		}
-		sleepDur := 100 * time.Millisecond
+		sleepDur := 50 * time.Millisecond
+		if bufferedAny {
+			sleepDur = 5 * time.Millisecond
+		}
 		if rem < sleepDur {
 			sleepDur = rem
 		}
@@ -534,34 +766,164 @@ func (d *PubSubDriver) PullQueue(ctx context.Context, queueName string, maxMessa
 		case <-timer.C:
 		}
 	}
-	out := make([]ReceivedMsg, 0, len(resp.ReceivedMessages))
-	for _, rm := range resp.ReceivedMessages {
-		if rm.Message == nil {
-			continue
-		}
-		msgID := rm.Message.MessageId
-		if customID := rm.Message.Attributes["_sqs_id"]; customID != "" {
-			msgID = customID
-		}
-		pubTime := d.clock().UTC()
-		if rm.Message.PublishTime != nil {
-			pubTime = rm.Message.PublishTime.AsTime()
-		}
-		attempt := int(rm.DeliveryAttempt)
-		if attempt <= 0 {
-			attempt = 1
-		}
-		out = append(out, ReceivedMsg{
-			MessageID:       msgID,
-			AckID:           rm.AckId,
-			Body:            string(rm.Message.Data),
-			Attributes:      maps.Clone(rm.Message.Attributes),
-			OrderingKey:     rm.Message.OrderingKey,
-			PublishTime:     pubTime,
-			DeliveryAttempt: attempt,
-		})
-	}
 	return out, nil
+}
+
+type fifoArrivalAction int
+
+const (
+	fifoArrivalDeliver fifoArrivalAction = iota
+	fifoArrivalBuffered
+	fifoArrivalBusy
+	fifoArrivalAlreadyAcked
+)
+
+func (d *PubSubDriver) classifyFIFOArrival(subName, orderingKey, sqsMsgID string, rm *pubsubpb.ReceivedMessage) fifoArrivalAction {
+	d.stateMu.Lock()
+	defer d.stateMu.Unlock()
+
+	q := d.fifoOrder[subName][orderingKey]
+	inQueue := false
+	for _, id := range q {
+		if id == sqsMsgID {
+			inQueue = true
+			break
+		}
+	}
+	if !inQueue {
+		if _, seen := d.fifoSeen[subName][sqsMsgID]; seen {
+			return fifoArrivalAlreadyAcked
+		}
+	}
+	if len(q) > 0 {
+		head := q[0]
+		if sqsMsgID != head {
+			if inQueue {
+				if d.fifoBuffered == nil {
+					d.fifoBuffered = make(map[string]map[string]map[string]*pubsubpb.ReceivedMessage)
+				}
+				if d.fifoBuffered[subName] == nil {
+					d.fifoBuffered[subName] = make(map[string]map[string]*pubsubpb.ReceivedMessage)
+				}
+				if d.fifoBuffered[subName][orderingKey] == nil {
+					d.fifoBuffered[subName][orderingKey] = make(map[string]*pubsubpb.ReceivedMessage)
+				}
+				d.fifoBuffered[subName][orderingKey][sqsMsgID] = rm
+				return fifoArrivalBuffered
+			}
+			// Unknown (e.g. external Stage 3) message while tracked head is uncommitted: hold behind head.
+			return fifoArrivalBusy
+		}
+	}
+
+	if !d.tryAcquireGroupLeaseLocked(subName, orderingKey, rm.AckId) {
+		return fifoArrivalBusy
+	}
+	return fifoArrivalDeliver
+}
+
+func (d *PubSubDriver) tryAcquireGroupLease(subName, orderingKey, ackID string) bool {
+	if orderingKey == "" {
+		return true
+	}
+	d.stateMu.Lock()
+	defer d.stateMu.Unlock()
+	return d.tryAcquireGroupLeaseLocked(subName, orderingKey, ackID)
+}
+
+func (d *PubSubDriver) tryAcquireGroupLeaseLocked(subName, orderingKey, ackID string) bool {
+	if orderingKey == "" {
+		return true
+	}
+	if d.inFlightGroups == nil {
+		d.inFlightGroups = make(map[string]map[string]psGroupLease)
+	}
+	now := d.clock()
+	groups := d.inFlightGroups[subName]
+	if groups == nil {
+		groups = make(map[string]psGroupLease)
+		d.inFlightGroups[subName] = groups
+	}
+	if cur, exists := groups[orderingKey]; exists && cur.ackID != ackID && now.Before(cur.expiresAt) {
+		return false
+	}
+	groups[orderingKey] = psGroupLease{
+		ackID:     ackID,
+		expiresAt: now.Add(30 * time.Second),
+	}
+	return true
+}
+
+func (d *PubSubDriver) extendGroupLeaseByAck(subName, ackID string, deadline time.Duration) {
+	d.stateMu.Lock()
+	defer d.stateMu.Unlock()
+	meta, ok := d.ackMeta[subName+"\x00"+ackID]
+	if !ok || meta.orderingKey == "" {
+		return
+	}
+	if groups := d.inFlightGroups[subName]; groups != nil {
+		if cur, exists := groups[meta.orderingKey]; exists && cur.ackID == ackID {
+			cur.expiresAt = d.clock().Add(deadline)
+			groups[meta.orderingKey] = cur
+		}
+	}
+}
+
+func (d *PubSubDriver) releaseGroupLeaseByAck(subName, ackID string) {
+	d.stateMu.Lock()
+	defer d.stateMu.Unlock()
+	key := subName + "\x00" + ackID
+	if meta, ok := d.ackMeta[key]; ok {
+		if meta.orderingKey != "" {
+			if groups := d.inFlightGroups[subName]; groups != nil {
+				if cur, exists := groups[meta.orderingKey]; exists && cur.ackID == ackID {
+					delete(groups, meta.orderingKey)
+				}
+			}
+		}
+	}
+}
+
+func (d *PubSubDriver) recordDeliveryAttempt(subName, psMsgID, sqsMsgID, ackID, orderingKey string) int {
+	d.stateMu.Lock()
+	defer d.stateMu.Unlock()
+	if d.attempts == nil {
+		d.attempts = make(map[string]int)
+	}
+	if d.ackMeta == nil {
+		d.ackMeta = make(map[string]psAckMeta)
+	}
+	attKey := subName + "\x00" + psMsgID
+	d.attempts[attKey]++
+	attempt := d.attempts[attKey]
+	d.ackMeta[subName+"\x00"+ackID] = psAckMeta{
+		psMsgID:     psMsgID,
+		sqsMsgID:    sqsMsgID,
+		orderingKey: orderingKey,
+	}
+	return attempt
+}
+
+func (d *PubSubDriver) clearAckState(subName string, ackIDs ...string) {
+	d.stateMu.Lock()
+	defer d.stateMu.Unlock()
+	for _, ackID := range ackIDs {
+		key := subName + "\x00" + ackID
+		if meta, ok := d.ackMeta[key]; ok {
+			delete(d.attempts, subName+"\x00"+meta.psMsgID)
+			if meta.orderingKey != "" {
+				if groups := d.inFlightGroups[subName]; groups != nil {
+					if cur, exists := groups[meta.orderingKey]; exists && cur.ackID == ackID {
+						delete(groups, meta.orderingKey)
+					}
+				}
+				if meta.sqsMsgID != "" {
+					d.removeFIFOOrderLocked(subName, meta.orderingKey, meta.sqsMsgID)
+				}
+			}
+			delete(d.ackMeta, key)
+		}
+	}
 }
 
 func (d *PubSubDriver) Acknowledge(ctx context.Context, subName string, ackIDs ...string) error {
@@ -572,20 +934,31 @@ func (d *PubSubDriver) Acknowledge(ctx context.Context, subName string, ackIDs .
 		Subscription: d.fullSub(subName),
 		AckIds:       ackIDs,
 	})
-	if status.Code(err) == codes.InvalidArgument || status.Code(err) == codes.NotFound {
-		// SQS DeleteMessage is idempotent for expired/already-deleted ack IDs.
-		return nil
+	if err != nil {
+		if status.Code(err) == codes.InvalidArgument || status.Code(err) == codes.NotFound {
+			// SQS DeleteMessage is idempotent for expired/already-deleted ack IDs.
+			d.clearAckState(subName, ackIDs...)
+			return nil
+		}
+		return err
 	}
-	return err
+	d.clearAckState(subName, ackIDs...)
+	return nil
 }
 
 func (d *PubSubDriver) ModifyAckDeadline(ctx context.Context, subName, ackID string, deadline time.Duration) error {
-	secs := int32(deadline.Seconds())
-	if secs < 0 {
-		secs = 0
-	}
-	if secs > 600 {
-		secs = 600
+	var secs int32
+	if deadline > 0 {
+		d.extendGroupLeaseByAck(subName, ackID, deadline)
+		secs = int32(math.Ceil(deadline.Seconds()))
+		if secs < 1 {
+			secs = 1
+		}
+		if secs > 600 {
+			secs = 600
+		}
+	} else {
+		d.releaseGroupLeaseByAck(subName, ackID)
 	}
 	return d.subAdmin.ModifyAckDeadline(d.withAuditContext(ctx), &pubsubpb.ModifyAckDeadlineRequest{
 		Subscription:       d.fullSub(subName),
@@ -599,6 +972,23 @@ func (d *PubSubDriver) SeekQueue(ctx context.Context, queueName string, target t
 	if !ok {
 		return queueNotFoundErr(queueName)
 	}
+	d.stateMu.Lock()
+	delete(d.inFlightGroups, meta.SubName)
+	delete(d.fifoOrder, meta.SubName)
+	delete(d.fifoSeen, meta.SubName)
+	delete(d.fifoBuffered, meta.SubName)
+	prefix := meta.SubName + "\x00"
+	for k := range d.attempts {
+		if strings.HasPrefix(k, prefix) {
+			delete(d.attempts, k)
+		}
+	}
+	for k := range d.ackMeta {
+		if strings.HasPrefix(k, prefix) {
+			delete(d.ackMeta, k)
+		}
+	}
+	d.stateMu.Unlock()
 	_, err := d.subAdmin.Seek(d.withAuditContext(ctx), &pubsubpb.SeekRequest{
 		Subscription: d.fullSub(meta.SubName),
 		Target:       &pubsubpb.SeekRequest_Time{Time: timestamppb.New(target.UTC())},

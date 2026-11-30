@@ -9,9 +9,13 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
@@ -31,7 +35,61 @@ type Service struct {
 	popReceipts     *PopReceiptRegistry
 	leases          *lease.Manager
 	tombstoneCloser io.Closer
+	chaos           *chaosState
 	clock           func() time.Time
+}
+
+type chaosState struct {
+	mu             sync.Mutex
+	faultRemaining int64
+	leaseFilter    string
+	subFilter      string
+	injectedErrors atomic.Int64
+	renewSuccesses atomic.Int64
+	evictions      atomic.Int64
+	expirations    atomic.Int64
+	releases       atomic.Int64
+	tombstoned     atomic.Int64
+}
+
+func (c *chaosState) setFault(streak int64, leaseID, sub string) {
+	c.mu.Lock()
+	c.faultRemaining = streak
+	c.leaseFilter = strings.TrimSpace(leaseID)
+	c.subFilter = strings.TrimSpace(sub)
+	c.mu.Unlock()
+}
+
+func (c *chaosState) consumeFault(info lease.LeaseInfo) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.faultRemaining <= 0 {
+		return false
+	}
+	if c.leaseFilter != "" && info.LeaseID != c.leaseFilter {
+		return false
+	}
+	if c.subFilter != "" && info.Subscription != c.subFilter {
+		return false
+	}
+	c.faultRemaining--
+	return true
+}
+
+func (c *chaosState) snapshot(activeLeases int) map[string]any {
+	c.mu.Lock()
+	rem := c.faultRemaining
+	c.mu.Unlock()
+	return map[string]any{
+		"active_leases":   activeLeases,
+		"fault_remaining": rem,
+		"injected_errors": c.injectedErrors.Load(),
+		"renew_successes": c.renewSuccesses.Load(),
+		"evictions":       c.evictions.Load(),
+		"expirations":     c.expirations.Load(),
+		"releases":        c.releases.Load(),
+		"tombstoned":      c.tombstoned.Load(),
+	}
 }
 
 // NewService constructs Service and initializes lease.Manager (with optional FirestoreTombstoneStore).
@@ -49,6 +107,10 @@ func NewService(cfg Config, backend ServiceBusBackend, leases *lease.Manager) (*
 			return nil, err
 		}
 	}
+	var sc *chaosState
+	if cfg.Chaos.Enabled {
+		sc = &chaosState{}
+	}
 	var tombstoneCloser io.Closer
 	if leases == nil {
 		var tombstones lease.TombstoneStore
@@ -61,15 +123,46 @@ func NewService(cfg Config, backend ServiceBusBackend, leases *lease.Manager) (*
 			tombstones = ts
 			tombstoneCloser = ts
 		}
-		var err error
-		leases, err = lease.NewManager(lease.Config{
+		leaseCfg := lease.Config{
 			BridgeName:     cfg.BridgeName,
 			Metrics:        cfg.Metrics,
 			TombstoneStore: tombstones,
 			ModifyAckDeadline: func(ctx context.Context, info lease.LeaseInfo, extend time.Duration) error {
-				return backend.ModifyAckDeadline(ctx, info.Subscription, info.AckID, extend)
+				if sc != nil && lease.IsBackgroundRenewal(ctx) && sc.consumeFault(info) {
+					sc.injectedErrors.Add(1)
+					return status.Error(codes.Unavailable, "chaos: injected ModifyAckDeadline error")
+				}
+				err := backend.ModifyAckDeadline(ctx, info.Subscription, info.AckID, extend)
+				if sc != nil && err == nil && lease.IsBackgroundRenewal(ctx) {
+					sc.renewSuccesses.Add(1)
+				}
+				return err
 			},
-		})
+		}
+		if cfg.Chaos.Enabled {
+			leaseCfg.RenewInterval = cfg.Chaos.RenewInterval
+			leaseCfg.ExtendDuration = cfg.Chaos.ExtendDuration
+			leaseCfg.TombstoneTTL = cfg.Chaos.TombstoneTTL
+			leaseCfg.OnStop = func(info lease.LeaseInfo, reason lease.StopReason, _ error) {
+				switch reason {
+				case lease.StopReasonRenewalFailed:
+					sc.evictions.Add(1)
+				case lease.StopReasonExpired:
+					sc.expirations.Add(1)
+				case lease.StopReasonReleased:
+					sc.releases.Add(1)
+				case lease.StopReasonTombstoned:
+					sc.tombstoned.Add(1)
+				}
+				if reason == lease.StopReasonExpired || reason == lease.StopReasonRenewalFailed {
+					nackCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+					defer cancel()
+					_ = backend.ModifyAckDeadline(nackCtx, info.Subscription, info.AckID, 0)
+				}
+			}
+		}
+		var err error
+		leases, err = lease.NewManager(leaseCfg)
 		if err != nil {
 			if tombstoneCloser != nil {
 				_ = tombstoneCloser.Close()
@@ -85,6 +178,7 @@ func NewService(cfg Config, backend ServiceBusBackend, leases *lease.Manager) (*
 		popReceipts:     NewPopReceiptRegistry(time.Now),
 		leases:          leases,
 		tombstoneCloser: tombstoneCloser,
+		chaos:           sc,
 		clock:           time.Now,
 	}, nil
 }
@@ -548,50 +642,126 @@ func (s *Service) SendMessageBatch(ctx context.Context, entity string, msgs []Me
 	return seqs, err
 }
 
+func (s *Service) effectiveExtendDuration() time.Duration {
+	if s.cfg.Chaos.Enabled && s.cfg.Chaos.ExtendDuration > 0 {
+		return s.cfg.Chaos.ExtendDuration
+	}
+	return lease.DefaultExtendDuration
+}
+
+func (s *Service) shouldUseBackgroundLease(dur time.Duration) bool {
+	if dur <= 0 {
+		return false
+	}
+	if lease.NeedsBackgroundLease(dur, s.effectiveExtendDuration()) {
+		return true
+	}
+	return s.cfg.Chaos.Enabled && (s.cfg.Chaos.ExtendDuration > 0 || s.cfg.Chaos.VisibilityOverride > 0 || s.cfg.Chaos.RenewInterval > 0)
+}
+
+func (s *Service) effectiveSessionLockTTL(entity string) time.Duration {
+	if s.cfg.Chaos.Enabled && s.cfg.Chaos.VisibilityOverride > 0 {
+		return s.cfg.Chaos.VisibilityOverride
+	}
+	target := ParseEntityTarget(entity)
+	if q, ok := s.backend.GetQueue(context.Background(), target.QueueOrTopic); ok && q.LockDuration > 0 {
+		return q.LockDuration
+	}
+	if target.IsTopic {
+		if sub, ok := s.backend.GetSubscription(context.Background(), target.QueueOrTopic, target.Subscription); ok && sub.LockDuration > 0 {
+			return sub.LockDuration
+		}
+	}
+	return DefaultLockDuration
+}
+
+func (s *Service) effectivePubSubAckDeadline(d time.Duration) time.Duration {
+	if s.cfg.Chaos.Enabled {
+		if d <= 0 {
+			return 0
+		}
+		if d > 600*time.Second {
+			return 600 * time.Second
+		}
+		return d
+	}
+	return clampPubSubAckDeadline(d)
+}
+
 func (s *Service) ReceivePeekLock(ctx context.Context, entityPath string, maxMessages int, sessionID string, wait time.Duration, linkID string) ([]*LockEntry, error) {
 	target := ParseEntityTarget(entityPath)
-	var pulled []PulledMessage
-	err := s.checkFaultAndObserve(ctx, "ReceiveMessages", func() error {
-		var perr error
-		pulled, perr = s.backend.Pull(ctx, target, maxMessages, sessionID, wait)
-		return perr
-	})
-	if err != nil {
-		return nil, err
-	}
-	if len(pulled) == 0 {
-		return nil, nil
-	}
-
 	lockTTL := DefaultLockDuration
-	if q, ok := s.backend.GetQueue(ctx, target.QueueOrTopic); ok && q.LockDuration > 0 {
-		lockTTL = q.LockDuration
+	maxDeliv := 0
+	if q, ok := s.backend.GetQueue(ctx, target.QueueOrTopic); ok {
+		if q.LockDuration > 0 {
+			lockTTL = q.LockDuration
+		}
+		maxDeliv = q.MaxDeliveryCount
 	} else if target.IsTopic {
-		if sub, ok := s.backend.GetSubscription(ctx, target.QueueOrTopic, target.Subscription); ok && sub.LockDuration > 0 {
-			lockTTL = sub.LockDuration
+		if sub, ok := s.backend.GetSubscription(ctx, target.QueueOrTopic, target.Subscription); ok {
+			if sub.LockDuration > 0 {
+				lockTTL = sub.LockDuration
+			}
+			maxDeliv = sub.MaxDeliveryCount
 		}
 	}
+	if s.cfg.Chaos.Enabled && s.cfg.Chaos.VisibilityOverride > 0 {
+		lockTTL = s.cfg.Chaos.VisibilityOverride
+	}
 
-	entries := make([]*LockEntry, 0, len(pulled))
-	for _, pm := range pulled {
-		entry := s.locks.Acquire(target.Entity, pm.SubName, pm.AckID, pm.Message, lockTTL, linkID)
-		entry.Message.Properties.LockToken = entry.LockToken
-		entry.Message.Properties.LockedUntilUtc = formatRFC1123UTC(entry.LockedUntil)
-		entry.Message.Properties.SequenceNumber = entry.SequenceNumber
-		entry.Message.Properties.DeliveryCount = pm.DeliveryAttempt
-		// Register background lease if entity lock duration exceeds 600s, otherwise clamp Pub/Sub deadline <= 600s.
-		if lease.NeedsBackgroundLease(lockTTL, lease.DefaultExtendDuration) {
-			_, _ = s.leases.Acquire(ctx, lease.AcquireRequest{
-				LeaseID:       entry.LockToken,
-				Subscription:  pm.SubName,
-				AckID:         pm.AckID,
-				Duration:      lockTTL,
-				InitialExtend: true,
-			})
-		} else {
-			_ = s.backend.ModifyAckDeadline(ctx, pm.SubName, pm.AckID, clampPubSubAckDeadline(lockTTL))
+	deadline := s.clock().Add(wait)
+	var entries []*LockEntry
+	for attempt := 0; attempt < 2; attempt++ {
+		remWait := time.Until(deadline)
+		if attempt > 0 && remWait <= 0 {
+			break
 		}
-		entries = append(entries, entry)
+		if attempt == 0 {
+			remWait = wait
+		}
+
+		var pulled []PulledMessage
+		err := s.checkFaultAndObserve(ctx, "ReceiveMessages", func() error {
+			var perr error
+			pulled, perr = s.backend.Pull(ctx, target, maxMessages, sessionID, remWait)
+			return perr
+		})
+		if err != nil {
+			return nil, err
+		}
+		if len(pulled) == 0 {
+			break
+		}
+
+		allDLQ := true
+		for _, pm := range pulled {
+			if !target.IsDLQ && maxDeliv > 0 && pm.DeliveryAttempt > maxDeliv {
+				_ = s.backend.DeadLetter(ctx, target, pm.AckID, pm.Message, "MaxDeliveryCountExceeded", fmt.Sprintf("Message exceeded MaxDeliveryCount (%d).", maxDeliv))
+				continue
+			}
+			allDLQ = false
+			entry := s.locks.Acquire(target.Entity, pm.SubName, pm.AckID, pm.Message, lockTTL, linkID)
+			entry.Message.DeliveryCount = pm.DeliveryAttempt
+			entry.Message.Properties.LockToken = entry.LockToken
+			entry.Message.Properties.LockedUntilUtc = formatRFC1123UTC(entry.LockedUntil)
+			entry.Message.Properties.SequenceNumber = entry.SequenceNumber
+			entry.Message.Properties.DeliveryCount = pm.DeliveryAttempt
+			if s.shouldUseBackgroundLease(lockTTL) {
+				_, _ = s.leases.Acquire(ctx, lease.AcquireRequest{
+					LeaseID:       entry.LockToken,
+					Subscription:  pm.SubName,
+					AckID:         pm.AckID,
+					Duration:      lockTTL,
+					InitialExtend: true,
+				})
+			} else {
+				_ = s.backend.ModifyAckDeadline(ctx, pm.SubName, pm.AckID, s.effectivePubSubAckDeadline(lockTTL))
+			}
+			entries = append(entries, entry)
+		}
+		if !allDLQ || len(entries) > 0 {
+			break
+		}
 	}
 	return entries, nil
 }
@@ -678,14 +848,18 @@ func (s *Service) DeferMessage(ctx context.Context, entityPath, lockToken string
 
 func (s *Service) RenewMessageLock(ctx context.Context, lockToken string, dur time.Duration) (time.Time, error) {
 	if dur <= 0 {
-		dur = DefaultLockDuration
+		if s.cfg.Chaos.Enabled && s.cfg.Chaos.VisibilityOverride > 0 {
+			dur = s.cfg.Chaos.VisibilityOverride
+		} else {
+			dur = DefaultLockDuration
+		}
 	}
 	entry, err := s.locks.Renew(lockToken, dur)
 	if err != nil {
 		return time.Time{}, err
 	}
 	err = s.checkFaultAndObserve(ctx, "RenewMessageLock", func() error {
-		if lease.NeedsBackgroundLease(dur, lease.DefaultExtendDuration) {
+		if s.shouldUseBackgroundLease(dur) {
 			if _, uerr := s.leases.Update(ctx, entry.LockToken, dur); errors.Is(uerr, lease.ErrLeaseNotFound) {
 				_, uerr = s.leases.Acquire(ctx, lease.AcquireRequest{
 					LeaseID:       entry.LockToken,
@@ -699,7 +873,7 @@ func (s *Service) RenewMessageLock(ctx context.Context, lockToken string, dur ti
 				return uerr
 			}
 		}
-		return s.backend.ModifyAckDeadline(ctx, entry.SubPath, entry.AckID, clampPubSubAckDeadline(dur))
+		return s.backend.ModifyAckDeadline(ctx, entry.SubPath, entry.AckID, s.effectivePubSubAckDeadline(dur))
 	})
 	if err != nil {
 		return time.Time{}, err

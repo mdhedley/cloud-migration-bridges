@@ -275,6 +275,9 @@ jobs:
           echo "Vetting & compiling docs/benchmarks..."
           (cd docs/benchmarks && GOWORK=off go vet ./... && GOWORK=off go build ./cmd/bench)
           rm -f docs/benchmarks/bench
+          echo "Vetting conformance/chaos & conformance/bilingual-fuzz and race-testing chaos/history..."
+          (cd conformance/chaos && GOWORK=off go vet ./... && GOWORK=off go test -race -count=1 ./history/...)
+          (cd conformance/bilingual-fuzz && GOWORK=off go vet ./...)
 
       - name: Run F38 Crypto Vectors & Differential Signer Fuzzing (make test-crypto-fuzz)
         run: make test-crypto-fuzz
@@ -446,7 +449,10 @@ jobs:
           make -n test-frameworks
           make -n test-queries
           make -n test-crypto-fuzz
+          make -n test-chaos
+          make -n test-storage-gauntlet
           make -n test-protocol-torture
+          make -n test-bilingual-fuzz
           make -n test-asl-events
 
       - name: Start Firestore, Pub/Sub & GCS Emulators (Non-Colliding Ports)
@@ -728,6 +734,120 @@ jobs:
           SPANNER_EMULATOR_HOST: "127.0.0.1:19010"
           BIGTABLE_EMULATOR_HOST: "127.0.0.1:18086"
         run: make test-queries
+
+      - name: Tear Down GCP Emulators
+        if: always()
+        run: docker compose -f conformance/emulators/docker-compose.emulators.yml down -v || true
+
+  layer2-chaos-storage-bilingual:
+    name: Layer 2 Chaos, Storage Gauntlet & Bilingual Fuzz ($0)
+    runs-on: ubuntu-latest
+    needs:
+      - spec-and-manifest-integrity
+      - go-bridges-tools-and-mockgcp
+      - sdks-stage2-5lang
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - name: Install Python boto3 & rclone
+        run: |
+          set -euo pipefail
+          pip install --quiet "boto3>=1.34,<2"
+          curl -fsSL "https://downloads.rclone.org/v1.76.0/rclone-v1.76.0-linux-amd64.deb" -o "${RUNNER_TEMP}/rclone.deb"
+          sudo dpkg -i "${RUNNER_TEMP}/rclone.deb"
+          rm -f "${RUNNER_TEMP}/rclone.deb"
+          rclone version | tee /dev/stderr | grep -q "v1.76.0"
+
+      - name: Start Firestore, Spanner, Pub/Sub & GCS Emulators (Non-Colliding Ports)
+        env:
+          GCP_PROJECT_ID: demo-project
+          FIRESTORE_EMULATOR_PORT: "18080"
+          SPANNER_GRPC_PORT: "19010"
+          SPANNER_HTTP_PORT: "19020"
+          PUBSUB_EMULATOR_PORT: "18085"
+          GCS_EMULATOR_PORT: "14443"
+        run: |
+          set -euo pipefail
+          docker compose -f conformance/emulators/docker-compose.emulators.yml up -d firestore spanner pubsub fake-gcs-server
+
+          READY_FS=0
+          for i in $(seq 1 40); do
+            if curl -fsS "http://127.0.0.1:18080/" >/dev/null 2>&1; then
+              READY_FS=1
+              break
+            fi
+            sleep 1
+          done
+          [ "${READY_FS}" -eq 1 ] || { echo "Firestore emulator did not become ready" >&2; exit 1; }
+
+          READY_SP=0
+          for i in $(seq 1 40); do
+            if curl -fsS "http://127.0.0.1:19020/v1/projects/demo-project/instances" >/dev/null 2>&1; then
+              READY_SP=1
+              break
+            fi
+            sleep 1
+          done
+          [ "${READY_SP}" -eq 1 ] || { echo "Spanner emulator did not become ready" >&2; exit 1; }
+
+          READY_PS=0
+          for i in $(seq 1 40); do
+            if curl -fsS "http://127.0.0.1:18085/" >/dev/null 2>&1; then
+              READY_PS=1
+              break
+            fi
+            sleep 1
+          done
+          [ "${READY_PS}" -eq 1 ] || { echo "Pub/Sub emulator did not become ready" >&2; exit 1; }
+
+          READY_GCS=0
+          for i in $(seq 1 40); do
+            if curl -fsS "http://127.0.0.1:14443/storage/v1/b" >/dev/null 2>&1; then
+              READY_GCS=1
+              break
+            fi
+            sleep 1
+          done
+          [ "${READY_GCS}" -eq 1 ] || { echo "fake-gcs-server emulator did not become ready" >&2; exit 1; }
+
+      - name: Run F39 Mini-Jepsen & Lease-Expiry Chaos (make test-chaos)
+        env:
+          CI: "true"
+          GCP_PROJECT_ID: demo-project
+          FIRESTORE_EMULATOR_HOST: "127.0.0.1:18080"
+          SPANNER_EMULATOR_HOST: "127.0.0.1:19010"
+          PUBSUB_EMULATOR_HOST: "127.0.0.1:18085"
+        run: make test-chaos
+
+      - name: Run F40 Storage Gauntlet (make test-storage-gauntlet)
+        env:
+          CI: "true"
+          GCP_PROJECT_ID: demo-project
+          FIRESTORE_EMULATOR_HOST: "127.0.0.1:18080"
+          STORAGE_EMULATOR_HOST: "http://127.0.0.1:14443"
+        run: make test-storage-gauntlet
+
+      - name: Run F42 BILINGUAL_NATIVE Ping-Pong Fuzzer (make test-bilingual-fuzz)
+        env:
+          CI: "true"
+          GCP_PROJECT_ID: demo-project
+          FIRESTORE_EMULATOR_HOST: "127.0.0.1:18080"
+          SPANNER_EMULATOR_HOST: "127.0.0.1:19010"
+          PUBSUB_EMULATOR_HOST: "127.0.0.1:18085"
+          STORAGE_EMULATOR_HOST: "http://127.0.0.1:14443"
+        run: make test-bilingual-fuzz
 
       - name: Tear Down GCP Emulators
         if: always()

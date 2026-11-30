@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/url"
 	"sort"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -103,15 +105,18 @@ type snapshotEntry struct {
 }
 
 type stateStore struct {
-	mu      sync.Mutex
-	clock   func() time.Time
-	leases  map[string]*leaseEntry            // key: "c:" + container or "b:" + container + "/" + blob
-	kinds   map[string]blobKind               // key: container + "/" + blob
-	uncomm  map[string]map[string]stagedBlock // blobKey -> blockID -> stagedBlock
-	comm    map[string][]stagedBlock          // blobKey -> committed block list
-	pages   map[string]*pageBlobState         // blobKey -> page state
-	appends map[string]*appendBlobState       // blobKey -> append state
-	snaps   map[string][]snapshotEntry        // blobKey -> snapshots
+	mu               sync.Mutex
+	clock            func() time.Time
+	blockSeq         atomic.Uint64
+	leases           map[string]*leaseEntry            // key: "c:" + container or "b:" + container + "/" + blob
+	kinds            map[string]blobKind               // key: container + "/" + blob
+	uncomm           map[string]map[string]stagedBlock // blobKey -> blockID -> stagedBlock
+	comm             map[string][]stagedBlock          // blobKey -> committed block list
+	pages            map[string]*pageBlobState         // blobKey -> page state
+	appends          map[string]*appendBlobState       // blobKey -> append state
+	appendFlushLocks map[string]*sync.Mutex            // blobKey -> flush mutex
+	azMetaKeys       map[string]map[string]bool        // blobKey -> Azure-managed metadata keys
+	snaps            map[string][]snapshotEntry        // blobKey -> snapshots
 }
 
 func newStateStore(clock func() time.Time) *stateStore {
@@ -119,15 +124,51 @@ func newStateStore(clock func() time.Time) *stateStore {
 		clock = time.Now
 	}
 	return &stateStore{
-		clock:   clock,
-		leases:  make(map[string]*leaseEntry),
-		kinds:   make(map[string]blobKind),
-		uncomm:  make(map[string]map[string]stagedBlock),
-		comm:    make(map[string][]stagedBlock),
-		pages:   make(map[string]*pageBlobState),
-		appends: make(map[string]*appendBlobState),
-		snaps:   make(map[string][]snapshotEntry),
+		clock:            clock,
+		leases:           make(map[string]*leaseEntry),
+		kinds:            make(map[string]blobKind),
+		uncomm:           make(map[string]map[string]stagedBlock),
+		comm:             make(map[string][]stagedBlock),
+		pages:            make(map[string]*pageBlobState),
+		appends:          make(map[string]*appendBlobState),
+		appendFlushLocks: make(map[string]*sync.Mutex),
+		azMetaKeys:       make(map[string]map[string]bool),
+		snaps:            make(map[string][]snapshotEntry),
 	}
+}
+
+func (s *stateStore) nextBlockNonce() string {
+	seq := s.blockSeq.Add(1)
+	return fmt.Sprintf("%d-%s", seq, uuid.NewString()[:8])
+}
+
+func (s *stateStore) getAppendFlushMu(container, blob string) *sync.Mutex {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	bk := blobStateKey(container, blob)
+	m, ok := s.appendFlushLocks[bk]
+	if !ok {
+		m = &sync.Mutex{}
+		s.appendFlushLocks[bk] = m
+	}
+	return m
+}
+
+func (s *stateStore) setAzMetaKeys(container, blob string, meta map[string]string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	bk := blobStateKey(container, blob)
+	keys := make(map[string]bool, len(meta))
+	for k := range meta {
+		keys[k] = true
+	}
+	s.azMetaKeys[bk] = keys
+}
+
+func (s *stateStore) getAzMetaKeys(container, blob string) map[string]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return maps.Clone(s.azMetaKeys[blobStateKey(container, blob)])
 }
 
 func containerLeaseKey(container string) string {
@@ -289,23 +330,31 @@ func (s *stateStore) handleLeaseOp(key, action, proposedID, providedID string, d
 		return leaseOpResult{Status: 200}, nil
 
 	case "break":
+		if breakPeriod < 0 || breakPeriod > 60 {
+			return leaseOpResult{}, errors.New("invalid lease break period")
+		}
 		if cur == nil {
 			return leaseOpResult{}, errLeaseNotPresent
 		}
 		if cur.State == leaseBroken {
-			return leaseOpResult{}, errLeaseBroken
+			return leaseOpResult{LeaseTime: 0, Status: 202}, nil
 		}
 		if cur.State == leaseAvailable || cur.State == leaseExpired {
 			cur.State = leaseBroken
+			cur.BreakAt = now
 			return leaseOpResult{LeaseTime: 0, Status: 202}, nil
 		}
 		if breakPeriod <= 0 {
 			cur.State = leaseBroken
+			cur.BreakAt = now
 			return leaseOpResult{LeaseTime: 0, Status: 202}, nil
 		}
 		breakUntil := now.Add(time.Duration(breakPeriod) * time.Second)
 		if !cur.Infinite && cur.ExpiresAt.Before(breakUntil) {
 			breakUntil = cur.ExpiresAt
+		}
+		if cur.State == leaseBreaking && cur.BreakAt.Before(breakUntil) {
+			breakUntil = cur.BreakAt
 		}
 		cur.State = leaseBreaking
 		cur.BreakAt = breakUntil
@@ -405,6 +454,7 @@ func (s *stateStore) clearBlobState(container, blob string) {
 	delete(s.comm, bk)
 	delete(s.pages, bk)
 	delete(s.appends, bk)
+	delete(s.azMetaKeys, bk)
 	delete(s.leases, blobLeaseKey(container, blob))
 }
 
@@ -620,6 +670,10 @@ func (s *stateStore) queueAppendBlock(
 }
 
 func (s *stateStore) flushAppendBlob(ctx context.Context, store gcsstore.Backend, container, blob string) (gcsstore.ObjectMetadata, error) {
+	flushMu := s.getAppendFlushMu(container, blob)
+	flushMu.Lock()
+	defer flushMu.Unlock()
+
 	s.mu.Lock()
 	bk := blobStateKey(container, blob)
 	st, ok := s.appends[bk]
@@ -652,7 +706,7 @@ func (s *stateStore) flushAppendBlob(ctx context.Context, store gcsstore.Backend
 			BypassPrecondition: true,
 		})
 	}
-	stagingName := fmt.Sprintf("%sappend/%s-%d", gcsstore.StagingPrefix, blob, seq)
+	stagingName := fmt.Sprintf("%sappend/%s-%d", gcsstore.StagingPrefix, url.PathEscape(blob), seq)
 	if _, err := store.PutObject(ctx, gcsstore.PutObjectInput{
 		Bucket: container,
 		Name:   stagingName,

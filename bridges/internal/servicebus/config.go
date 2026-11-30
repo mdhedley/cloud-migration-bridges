@@ -64,6 +64,45 @@ type StorageQueueSeed struct {
 	VisibilityTimeoutSeconds int    `json:"visibility_timeout_seconds,omitempty"`
 }
 
+// ChaosConfig holds opt-in compressed timing and Nemesis-4 fault-hook settings
+// strictly gated behind BRIDGE_CHAOS_ENABLE=true.
+type ChaosConfig struct {
+	Enabled            bool
+	RenewInterval      time.Duration
+	ExtendDuration     time.Duration
+	VisibilityOverride time.Duration
+	TombstoneTTL       time.Duration
+}
+
+// ChaosConfigFromEnv parses BRIDGE_CHAOS_* settings when BRIDGE_CHAOS_ENABLE=true.
+func ChaosConfigFromEnv() ChaosConfig {
+	if !parseEnvBool("BRIDGE_CHAOS_ENABLE", false) {
+		return ChaosConfig{}
+	}
+	cfg := ChaosConfig{Enabled: true}
+	if raw := strings.TrimSpace(os.Getenv("BRIDGE_CHAOS_RENEW_INTERVAL")); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			cfg.RenewInterval = d
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("BRIDGE_CHAOS_EXTEND_DURATION")); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			cfg.ExtendDuration = d
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("BRIDGE_CHAOS_VISIBILITY_MS")); raw != "" {
+		if ms, err := strconv.Atoi(raw); err == nil && ms > 0 {
+			cfg.VisibilityOverride = time.Duration(ms) * time.Millisecond
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("BRIDGE_CHAOS_TOMBSTONE_TTL")); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			cfg.TombstoneTTL = d
+		}
+	}
+	return cfg
+}
+
 // Config configures the 04-azure-servicebus-queues Stage 1 bridge.
 type Config struct {
 	BridgeName                  string
@@ -95,6 +134,7 @@ type Config struct {
 	CPGuard                     *cpguard.Guard
 	AuditEmitter                *audit.Emitter
 	Metrics                     *telemetry.Metrics
+	Chaos                       ChaosConfig
 	SeedQueues                  []QueueSeed
 	SeedTopics                  []TopicSeed
 	SeedStorageQueues           []StorageQueueSeed
@@ -312,6 +352,7 @@ func ConfigFromEnv(cfg bridgecore.Config, rt *bridgeboot.Runtime) (Config, error
 		CPGuard:                     guard,
 		AuditEmitter:                emitter,
 		Metrics:                     metrics,
+		Chaos:                       ChaosConfigFromEnv(),
 		SeedQueues:                  queues,
 		SeedTopics:                  topics,
 		SeedStorageQueues:           storageQueues,

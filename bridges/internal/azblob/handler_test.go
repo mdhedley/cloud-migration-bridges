@@ -415,3 +415,492 @@ func TestAzBlobExplicitBearerAuthRegressions(t *testing.T) {
 		t.Fatalf("nil JWKSVerifier unauthenticated = %d, want 200", rrOK.Code)
 	}
 }
+
+func TestAzBlobPutBlockUniqueStagingAndEmptyBlockListMD5AndConditions(t *testing.T) {
+	h := newTestAzHandler(t)
+	blkID := base64.StdEncoding.EncodeToString([]byte("blk-same-id"))
+
+	// 1. Stage v1 and commit via <Latest>.
+	if r := doAzReq(h, http.MethodPut, "/e2e/testcontainer/reblock.bin?comp=block&blockid="+blkID, nil, []byte("v1-")); r.Code != http.StatusCreated {
+		t.Fatalf("PutBlock v1 = %d", r.Code)
+	}
+	bl1 := fmt.Sprintf("<BlockList><Latest>%s</Latest></BlockList>", blkID)
+	c1 := doAzReq(h, http.MethodPut, "/e2e/testcontainer/reblock.bin?comp=blocklist", nil, []byte(bl1))
+	if c1.Code != http.StatusCreated {
+		t.Fatalf("PutBlockList c1 = %d body=%s", c1.Code, c1.Body.String())
+	}
+	etag1 := c1.Header().Get("ETag")
+
+	// 2. Stage v2 with the SAME blockID; must NOT overwrite committed v1 staging object!
+	if r := doAzReq(h, http.MethodPut, "/e2e/testcontainer/reblock.bin?comp=block&blockid="+blkID, nil, []byte("v2")); r.Code != http.StatusCreated {
+		t.Fatalf("PutBlock v2 = %d", r.Code)
+	}
+
+	// Stale If-Match on PutBlockList must fail with 412.
+	badCond := doAzReq(h, http.MethodPut, "/e2e/testcontainer/reblock.bin?comp=blocklist", map[string]string{
+		"If-Match": `"0xDEADBEEF"`,
+	}, []byte(fmt.Sprintf("<BlockList><Committed>%s</Committed><Uncommitted>%s</Uncommitted></BlockList>", blkID, blkID)))
+	if badCond.Code != http.StatusPreconditionFailed {
+		t.Fatalf("PutBlockList stale If-Match = %d, want 412", badCond.Code)
+	}
+
+	// Valid If-Match commits <Committed> + <Uncommitted> -> "v1-v2".
+	c2 := doAzReq(h, http.MethodPut, "/e2e/testcontainer/reblock.bin?comp=blocklist", map[string]string{
+		"If-Match": etag1,
+	}, []byte(fmt.Sprintf("<BlockList><Committed>%s</Committed><Uncommitted>%s</Uncommitted></BlockList>", blkID, blkID)))
+	if c2.Code != http.StatusCreated {
+		t.Fatalf("PutBlockList c2 = %d body=%s", c2.Code, c2.Body.String())
+	}
+	get := doAzReq(h, http.MethodGet, "/e2e/testcontainer/reblock.bin", nil, nil)
+	if get.Code != http.StatusOK || get.Body.String() != "v1-v2" {
+		t.Fatalf("GetBlob after Committed+Uncommitted = (%d, %q), want v1-v2", get.Code, get.Body.String())
+	}
+
+	// 3. Empty PutBlockList must emit Content-MD5.
+	emptyRes := doAzReq(h, http.MethodPut, "/e2e/testcontainer/empty.bin?comp=blocklist", nil, []byte("<BlockList></BlockList>"))
+	if emptyRes.Code != http.StatusCreated {
+		t.Fatalf("empty PutBlockList = %d body=%s", emptyRes.Code, emptyRes.Body.String())
+	}
+	if md5Hdr := emptyRes.Header().Get("Content-MD5"); md5Hdr != "1B2M2Y8AsgTpgAmY7PhCfg==" {
+		t.Fatalf("empty PutBlockList Content-MD5 = %q, want 1B2M2Y8AsgTpgAmY7PhCfg==", md5Hdr)
+	}
+}
+
+func TestAzBlobAppendBlobConcurrentFlushAndNegativeHeaders(t *testing.T) {
+	h := newTestAzHandler(t)
+	if res := doAzReq(h, http.MethodPut, "/e2e/testcontainer/conc.log", map[string]string{
+		"x-ms-blob-type": "AppendBlob",
+	}, nil); res.Code != http.StatusCreated {
+		t.Fatalf("create AppendBlob = %d", res.Code)
+	}
+
+	// Negative appendpos / maxsize must return 400 InvalidHeaderValue.
+	if res := doAzReq(h, http.MethodPut, "/e2e/testcontainer/conc.log?comp=appendblock", map[string]string{
+		"x-ms-blob-condition-appendpos": "-1",
+	}, []byte("x")); res.Code != http.StatusBadRequest || res.Header().Get("x-ms-error-code") != "InvalidHeaderValue" {
+		t.Fatalf("negative appendpos = (%d, %q), want 400 InvalidHeaderValue", res.Code, res.Header().Get("x-ms-error-code"))
+	}
+	if res := doAzReq(h, http.MethodPut, "/e2e/testcontainer/conc.log?comp=appendblock", map[string]string{
+		"x-ms-blob-condition-maxsize": "-5",
+	}, []byte("x")); res.Code != http.StatusBadRequest || res.Header().Get("x-ms-error-code") != "InvalidHeaderValue" {
+		t.Fatalf("negative maxsize = (%d, %q), want 400 InvalidHeaderValue", res.Code, res.Header().Get("x-ms-error-code"))
+	}
+
+	// 16 concurrent AppendBlocks on an empty AppendBlob must never drop bytes under -race.
+	const n = 16
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		idx := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			chunk := []byte(fmt.Sprintf("[%02d]", idx))
+			res := doAzReq(h, http.MethodPut, "/e2e/testcontainer/conc.log?comp=appendblock", nil, chunk)
+			if res.Code != http.StatusCreated {
+				t.Errorf("concurrent AppendBlock %d = %d body=%s", idx, res.Code, res.Body.String())
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	get := doAzReq(h, http.MethodGet, "/e2e/testcontainer/conc.log", nil, nil)
+	if get.Code != http.StatusOK {
+		t.Fatalf("GetBlob conc.log = %d", get.Code)
+	}
+	if gotLen := len(get.Body.Bytes()); gotLen != n*4 {
+		t.Fatalf("conc.log length = %d, want %d (body=%q)", gotLen, n*4, get.Body.String())
+	}
+	if gotCount := get.Header().Get("X-Ms-Blob-Committed-Block-Count"); gotCount != fmt.Sprintf("%d", n) {
+		t.Fatalf("Committed-Block-Count = %q, want %d", gotCount, n)
+	}
+	for i := 0; i < n; i++ {
+		tok := fmt.Sprintf("[%02d]", i)
+		if !strings.Contains(get.Body.String(), tok) {
+			t.Fatalf("missing appended chunk %q in %q", tok, get.Body.String())
+		}
+	}
+}
+
+func TestAzBlobLeaseBreakEdgeCases(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	store := gcsstore.NewMemoryBackend()
+	if _, err := store.CreateBucket(context.Background(), "testcontainer", false); err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(HandlerOptions{
+		Store:       store,
+		AccountName: "e2e",
+		Clock:       func() time.Time { return now },
+	})
+	if res := doAzReq(h, http.MethodPut, "/e2e/testcontainer/lease.txt", map[string]string{
+		"x-ms-blob-type": "BlockBlob",
+	}, []byte("data")); res.Code != http.StatusCreated {
+		t.Fatalf("PutBlob = %d", res.Code)
+	}
+
+	// Acquire 60s lease.
+	acq := doAzReq(h, http.MethodPut, "/e2e/testcontainer/lease.txt?comp=lease", map[string]string{
+		"x-ms-lease-action":   "acquire",
+		"x-ms-lease-duration": "60",
+	}, nil)
+	if acq.Code != http.StatusCreated {
+		t.Fatalf("acquire = %d", acq.Code)
+	}
+
+	// breakPeriod > 60 must be rejected with 400 InvalidHeaderValue.
+	badBP := doAzReq(h, http.MethodPut, "/e2e/testcontainer/lease.txt?comp=lease", map[string]string{
+		"x-ms-lease-action":       "break",
+		"x-ms-lease-break-period": "61",
+	}, nil)
+	if badBP.Code != http.StatusBadRequest || badBP.Header().Get("x-ms-error-code") != "InvalidHeaderValue" {
+		t.Fatalf("breakPeriod=61 = (%d, %q), want 400 InvalidHeaderValue", badBP.Code, badBP.Header().Get("x-ms-error-code"))
+	}
+
+	// First break with 20s -> Breaking with X-Ms-Lease-Time: 20.
+	brk1 := doAzReq(h, http.MethodPut, "/e2e/testcontainer/lease.txt?comp=lease", map[string]string{
+		"x-ms-lease-action":       "break",
+		"x-ms-lease-break-period": "20",
+	}, nil)
+	if brk1.Code != http.StatusAccepted || brk1.Header().Get("X-Ms-Lease-Time") != "20" {
+		t.Fatalf("break1 = (%d, time=%q), want 202 time=20", brk1.Code, brk1.Header().Get("X-Ms-Lease-Time"))
+	}
+
+	// Advance 5s, repeat break with 40s -> must clamp to min(15s remaining, 40s) = 15s!
+	now = now.Add(5 * time.Second)
+	brk2 := doAzReq(h, http.MethodPut, "/e2e/testcontainer/lease.txt?comp=lease", map[string]string{
+		"x-ms-lease-action":       "break",
+		"x-ms-lease-break-period": "40",
+	}, nil)
+	if brk2.Code != http.StatusAccepted || brk2.Header().Get("X-Ms-Lease-Time") != "15" {
+		t.Fatalf("break2 = (%d, time=%q), want 202 time=15 (clamped)", brk2.Code, brk2.Header().Get("X-Ms-Lease-Time"))
+	}
+
+	// Advance past break time -> Broken; repeated break returns idempotent 202 X-Ms-Lease-Time: 0.
+	now = now.Add(20 * time.Second)
+	brk3 := doAzReq(h, http.MethodPut, "/e2e/testcontainer/lease.txt?comp=lease", map[string]string{
+		"x-ms-lease-action":       "break",
+		"x-ms-lease-break-period": "10",
+	}, nil)
+	if brk3.Code != http.StatusAccepted || brk3.Header().Get("X-Ms-Lease-Time") != "0" {
+		t.Fatalf("break3 when broken = (%d, time=%q), want 202 time=0", brk3.Code, brk3.Header().Get("X-Ms-Lease-Time"))
+	}
+}
+
+func TestAzBlobMetadataPreconditionAndNativeGCSPreservation(t *testing.T) {
+	store := gcsstore.NewMemoryBackend()
+	if _, err := store.CreateBucket(context.Background(), "testcontainer", false); err != nil {
+		t.Fatal(err)
+	}
+	objMeta, err := store.PutObject(context.Background(), gcsstore.PutObjectInput{
+		Bucket: "testcontainer",
+		Name:   "bilingual.bin",
+		Body:   bytes.NewReader([]byte("native-gcs")),
+		Metadata: map[string]string{
+			"native_owner": "stage3-svc",
+			"native_tier":  "gold",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(HandlerOptions{Store: store, AccountName: "e2e"})
+	curETag := protocol.FormatAzureETag(objMeta.Generation)
+
+	// 1. Stale If-Match on PUT ?comp=metadata must fail with 412 (B-3).
+	stale := doAzReq(h, http.MethodPut, "/e2e/testcontainer/bilingual.bin?comp=metadata", map[string]string{
+		"If-Match":      `"0x999999"`,
+		"x-ms-meta-az1": "v1",
+	}, nil)
+	if stale.Code != http.StatusPreconditionFailed {
+		t.Fatalf("PUT ?comp=metadata stale If-Match = %d, want 412", stale.Code)
+	}
+
+	// 2. Valid If-Match adds az1 while preserving native_owner & native_tier (B-4).
+	ok1 := doAzReq(h, http.MethodPut, "/e2e/testcontainer/bilingual.bin?comp=metadata", map[string]string{
+		"If-Match":      curETag,
+		"x-ms-meta-az1": "v1",
+	}, nil)
+	if ok1.Code != http.StatusOK {
+		t.Fatalf("PUT ?comp=metadata valid If-Match = %d body=%s", ok1.Code, ok1.Body.String())
+	}
+	head1, err := store.HeadObject(context.Background(), "testcontainer", "bilingual.bin", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head1.Metadata["native_owner"] != "stage3-svc" || head1.Metadata["native_tier"] != "gold" || head1.Metadata["az1"] != "v1" {
+		t.Fatalf("metadata after ok1 = %+v, want native_* + az1=v1", head1.Metadata)
+	}
+
+	// 3. Subsequent PUT ?comp=metadata replaces az1 with az2 while still preserving native_*.
+	ok2 := doAzReq(h, http.MethodPut, "/e2e/testcontainer/bilingual.bin?comp=metadata", map[string]string{
+		"x-ms-meta-az2": "v2",
+	}, nil)
+	if ok2.Code != http.StatusOK {
+		t.Fatalf("PUT ?comp=metadata ok2 = %d", ok2.Code)
+	}
+	head2, err := store.HeadObject(context.Background(), "testcontainer", "bilingual.bin", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, hasAz1 := head2.Metadata["az1"]; hasAz1 {
+		t.Fatalf("expected old Azure key az1 to be replaced, got %+v", head2.Metadata)
+	}
+	if head2.Metadata["native_owner"] != "stage3-svc" || head2.Metadata["native_tier"] != "gold" || head2.Metadata["az2"] != "v2" {
+		t.Fatalf("metadata after ok2 = %+v, want native_* + az2=v2", head2.Metadata)
+	}
+}
+
+func TestAzBlobMetadataETagRotationAndStaleIfMatch(t *testing.T) {
+	h := newTestAzHandler(t)
+
+	// 1. Upload initial blob -> record etag1.
+	putRes := doAzReq(h, http.MethodPut, "/e2e/testcontainer/meta-etag.txt", map[string]string{
+		"x-ms-blob-type": "BlockBlob",
+	}, []byte("hello-etag"))
+	if putRes.Code != http.StatusCreated {
+		t.Fatalf("PutBlob = %d body=%s", putRes.Code, putRes.Body.String())
+	}
+	etag1 := putRes.Header().Get("ETag")
+	if etag1 == "" {
+		t.Fatal("PutBlob returned empty ETag")
+	}
+
+	// 2. PUT ?comp=metadata with matching If-Match: etag1 -> 200 OK and rotated etag2 != etag1.
+	metaRes1 := doAzReq(h, http.MethodPut, "/e2e/testcontainer/meta-etag.txt?comp=metadata", map[string]string{
+		"If-Match":     etag1,
+		"x-ms-meta-k1": "v1",
+	}, nil)
+	if metaRes1.Code != http.StatusOK {
+		t.Fatalf("PUT ?comp=metadata with valid If-Match = %d body=%s", metaRes1.Code, metaRes1.Body.String())
+	}
+	etag2 := metaRes1.Header().Get("ETag")
+	if etag2 == "" || etag2 == etag1 {
+		t.Fatalf("PUT ?comp=metadata did not rotate ETag: etag1=%q etag2=%q", etag1, etag2)
+	}
+
+	// 3. Replaying PUT ?comp=metadata with stale etag1 MUST fail with 412 PreconditionFailed.
+	staleRes := doAzReq(h, http.MethodPut, "/e2e/testcontainer/meta-etag.txt?comp=metadata", map[string]string{
+		"If-Match":     etag1,
+		"x-ms-meta-k1": "v2",
+	}, nil)
+	if staleRes.Code != http.StatusPreconditionFailed {
+		t.Fatalf("PUT ?comp=metadata with stale If-Match = %d, want 412 (body=%s)", staleRes.Code, staleRes.Body.String())
+	}
+
+	// 4. HEAD, GET, GET ?comp=metadata, and ListBlobs all observe rotated etag2.
+	headRes := doAzReq(h, http.MethodHead, "/e2e/testcontainer/meta-etag.txt", nil, nil)
+	if headRes.Code != http.StatusOK || headRes.Header().Get("ETag") != etag2 {
+		t.Fatalf("HeadBlob ETag = %q (status %d), want %q", headRes.Header().Get("ETag"), headRes.Code, etag2)
+	}
+	getMetaRes := doAzReq(h, http.MethodGet, "/e2e/testcontainer/meta-etag.txt?comp=metadata", nil, nil)
+	if getMetaRes.Code != http.StatusOK || getMetaRes.Header().Get("ETag") != etag2 {
+		t.Fatalf("GetBlobMetadata ETag = %q (status %d), want %q", getMetaRes.Header().Get("ETag"), getMetaRes.Code, etag2)
+	}
+	listRes := doAzReq(h, http.MethodGet, "/e2e/testcontainer?restype=container&comp=list", nil, nil)
+	if listRes.Code != http.StatusOK || !strings.Contains(listRes.Body.String(), strings.Trim(etag2, `"`)) {
+		t.Fatalf("ListBlobs missing rotated ETag %q in %s", etag2, listRes.Body.String())
+	}
+
+	// 5. PUT ?comp=metadata with etag2 succeeds and rotates again to etag3.
+	metaRes2 := doAzReq(h, http.MethodPut, "/e2e/testcontainer/meta-etag.txt?comp=metadata", map[string]string{
+		"If-Match":     etag2,
+		"x-ms-meta-k1": "v3",
+	}, nil)
+	if metaRes2.Code != http.StatusOK {
+		t.Fatalf("PUT ?comp=metadata with etag2 = %d body=%s", metaRes2.Code, metaRes2.Body.String())
+	}
+	etag3 := metaRes2.Header().Get("ETag")
+	if etag3 == "" || etag3 == etag2 || etag3 == etag1 {
+		t.Fatalf("second PUT ?comp=metadata failed to rotate ETag uniquely: etag1=%q etag2=%q etag3=%q", etag1, etag2, etag3)
+	}
+}
+
+func TestAzBlobAppendAndPageBlobIfMatchOverwrite(t *testing.T) {
+	// 1. AppendBlob overwrite with valid fresh Azure ETag (If-Match: "0x...") succeeds with 201; stale fails with 412.
+	h := newTestAzHandler(t)
+	createApp := doAzReq(h, http.MethodPut, "/e2e/testcontainer/app-ifmatch.log", map[string]string{
+		"x-ms-blob-type": "AppendBlob",
+	}, nil)
+	if createApp.Code != http.StatusCreated {
+		t.Fatalf("create AppendBlob = %d body=%s", createApp.Code, createApp.Body.String())
+	}
+	appETag1 := createApp.Header().Get("ETag")
+	if appETag1 == "" {
+		t.Fatal("AppendBlob PutBlob returned empty ETag")
+	}
+
+	badOverwrite := doAzReq(h, http.MethodPut, "/e2e/testcontainer/app-ifmatch.log", map[string]string{
+		"x-ms-blob-type": "AppendBlob",
+		"If-Match":       `"0xBADBADBAD"`,
+	}, nil)
+	if badOverwrite.Code != http.StatusPreconditionFailed {
+		t.Fatalf("AppendBlob bogus If-Match = %d, want 412 (body=%s)", badOverwrite.Code, badOverwrite.Body.String())
+	}
+
+	okOverwrite := doAzReq(h, http.MethodPut, "/e2e/testcontainer/app-ifmatch.log", map[string]string{
+		"x-ms-blob-type": "AppendBlob",
+		"If-Match":       appETag1,
+	}, nil)
+	if okOverwrite.Code != http.StatusCreated {
+		t.Fatalf("AppendBlob valid If-Match overwrite = %d, want 201 (body=%s)", okOverwrite.Code, okOverwrite.Body.String())
+	}
+	appETag2 := okOverwrite.Header().Get("ETag")
+	if appETag2 == "" || appETag2 == appETag1 {
+		t.Fatalf("AppendBlob overwrite did not issue new ETag: etag1=%q etag2=%q", appETag1, appETag2)
+	}
+
+	staleOverwrite := doAzReq(h, http.MethodPut, "/e2e/testcontainer/app-ifmatch.log", map[string]string{
+		"x-ms-blob-type": "AppendBlob",
+		"If-Match":       appETag1,
+	}, nil)
+	if staleOverwrite.Code != http.StatusPreconditionFailed {
+		t.Fatalf("AppendBlob stale If-Match = %d, want 412 (body=%s)", staleOverwrite.Code, staleOverwrite.Body.String())
+	}
+
+	// 2. PageBlob overwrite with valid If-Match succeeds with 201; bogus/stale fails with 412.
+	hp := newTestAzHandlerWithOptions(t, true)
+	createPage := doAzReq(hp, http.MethodPut, "/e2e/testcontainer/page-ifmatch.vhd", map[string]string{
+		"x-ms-blob-type":           "PageBlob",
+		"x-ms-blob-content-length": "1024",
+	}, nil)
+	if createPage.Code != http.StatusCreated {
+		t.Fatalf("create PageBlob = %d body=%s", createPage.Code, createPage.Body.String())
+	}
+	pageETag1 := createPage.Header().Get("ETag")
+	if pageETag1 == "" {
+		t.Fatal("PageBlob PutBlob returned empty ETag")
+	}
+
+	badPage := doAzReq(hp, http.MethodPut, "/e2e/testcontainer/page-ifmatch.vhd", map[string]string{
+		"x-ms-blob-type":           "PageBlob",
+		"x-ms-blob-content-length": "1024",
+		"If-Match":                 `"0xBAD"`,
+	}, nil)
+	if badPage.Code != http.StatusPreconditionFailed {
+		t.Fatalf("PageBlob bogus If-Match = %d, want 412", badPage.Code)
+	}
+
+	okPage := doAzReq(hp, http.MethodPut, "/e2e/testcontainer/page-ifmatch.vhd", map[string]string{
+		"x-ms-blob-type":           "PageBlob",
+		"x-ms-blob-content-length": "2048",
+		"If-Match":                 pageETag1,
+	}, nil)
+	if okPage.Code != http.StatusCreated {
+		t.Fatalf("PageBlob valid If-Match overwrite = %d, want 201 (body=%s)", okPage.Code, okPage.Body.String())
+	}
+	pageETag2 := okPage.Header().Get("ETag")
+	if pageETag2 == "" || pageETag2 == pageETag1 {
+		t.Fatalf("PageBlob overwrite did not issue new ETag: etag1=%q etag2=%q", pageETag1, pageETag2)
+	}
+}
+
+func TestAzBlobSetTierAndTagsPreserveETagAndEnforcePreconditions(t *testing.T) {
+	h := newTestAzHandler(t)
+
+	putRes := doAzReq(h, http.MethodPut, "/e2e/testcontainer/tier-tags.bin", map[string]string{
+		"x-ms-blob-type": "BlockBlob",
+	}, []byte("tier-and-tags-body"))
+	if putRes.Code != http.StatusCreated {
+		t.Fatalf("PutBlob = %d body=%s", putRes.Code, putRes.Body.String())
+	}
+	etag1 := putRes.Header().Get("ETag")
+	if etag1 == "" {
+		t.Fatal("PutBlob returned empty ETag")
+	}
+
+	// 1. SetBlobTier rejects invalid If-Match with 412 PreconditionFailed.
+	badTier := doAzReq(h, http.MethodPut, "/e2e/testcontainer/tier-tags.bin?comp=tier", map[string]string{
+		"x-ms-access-tier": "Cool",
+		"If-Match":         `"0xBADBAD"`,
+	}, nil)
+	if badTier.Code != http.StatusPreconditionFailed {
+		t.Fatalf("SetBlobTier bogus If-Match = %d, want 412 (body=%s)", badTier.Code, badTier.Body.String())
+	}
+
+	// 2. SetBlobTier with valid If-Match succeeds (200) and preserves ETag (does NOT rotate).
+	okTier := doAzReq(h, http.MethodPut, "/e2e/testcontainer/tier-tags.bin?comp=tier", map[string]string{
+		"x-ms-access-tier": "Cool",
+		"If-Match":         etag1,
+	}, nil)
+	if okTier.Code != http.StatusOK {
+		t.Fatalf("SetBlobTier valid If-Match = %d, want 200 (body=%s)", okTier.Code, okTier.Body.String())
+	}
+	headAfterTier := doAzReq(h, http.MethodHead, "/e2e/testcontainer/tier-tags.bin", nil, nil)
+	if headAfterTier.Code != http.StatusOK || headAfterTier.Header().Get("ETag") != etag1 {
+		t.Fatalf("HEAD after SetBlobTier ETag = %q (status %d), want unchanged %q", headAfterTier.Header().Get("ETag"), headAfterTier.Code, etag1)
+	}
+
+	// 3. SetBlobTier enforces active lease checks.
+	acq := doAzReq(h, http.MethodPut, "/e2e/testcontainer/tier-tags.bin?comp=lease", map[string]string{
+		"x-ms-lease-action":   "acquire",
+		"x-ms-lease-duration": "30",
+	}, nil)
+	if acq.Code != http.StatusCreated {
+		t.Fatalf("acquire lease = %d", acq.Code)
+	}
+	leaseID := acq.Header().Get("X-Ms-Lease-Id")
+	noLeaseTier := doAzReq(h, http.MethodPut, "/e2e/testcontainer/tier-tags.bin?comp=tier", map[string]string{
+		"x-ms-access-tier": "Archive",
+	}, nil)
+	if noLeaseTier.Code != http.StatusPreconditionFailed || noLeaseTier.Header().Get("x-ms-error-code") != "LeaseIdMissing" {
+		t.Fatalf("SetBlobTier without lease = (%d, %q), want 412 LeaseIdMissing", noLeaseTier.Code, noLeaseTier.Header().Get("x-ms-error-code"))
+	}
+	withLeaseTier := doAzReq(h, http.MethodPut, "/e2e/testcontainer/tier-tags.bin?comp=tier", map[string]string{
+		"x-ms-access-tier": "Hot",
+		"x-ms-lease-id":    leaseID,
+		"If-Match":         etag1,
+	}, nil)
+	if withLeaseTier.Code != http.StatusOK {
+		t.Fatalf("SetBlobTier with lease = %d body=%s", withLeaseTier.Code, withLeaseTier.Body.String())
+	}
+	_ = doAzReq(h, http.MethodPut, "/e2e/testcontainer/tier-tags.bin?comp=lease", map[string]string{
+		"x-ms-lease-action": "release",
+		"x-ms-lease-id":     leaseID,
+	}, nil)
+
+	// 4. SetBlobTags rejects invalid If-Match with 412, succeeds on valid If-Match, and preserves ETag.
+	tagsXML := []byte(`<Tags><TagSet><Tag><Key>env</Key><Value>prod</Value></Tag></TagSet></Tags>`)
+	badTags := doAzReq(h, http.MethodPut, "/e2e/testcontainer/tier-tags.bin?comp=tags", map[string]string{
+		"If-Match": `"0xBADBAD"`,
+	}, tagsXML)
+	if badTags.Code != http.StatusPreconditionFailed {
+		t.Fatalf("SetBlobTags bogus If-Match = %d, want 412 (body=%s)", badTags.Code, badTags.Body.String())
+	}
+	okTags := doAzReq(h, http.MethodPut, "/e2e/testcontainer/tier-tags.bin?comp=tags", map[string]string{
+		"If-Match": etag1,
+	}, tagsXML)
+	if okTags.Code != http.StatusNoContent {
+		t.Fatalf("SetBlobTags valid If-Match = %d, want 204 (body=%s)", okTags.Code, okTags.Body.String())
+	}
+	headAfterTags := doAzReq(h, http.MethodHead, "/e2e/testcontainer/tier-tags.bin", nil, nil)
+	if headAfterTags.Code != http.StatusOK || headAfterTags.Header().Get("ETag") != etag1 {
+		t.Fatalf("HEAD after SetBlobTags ETag = %q (status %d), want unchanged %q", headAfterTags.Header().Get("ETag"), headAfterTags.Code, etag1)
+	}
+
+	// 5. PUT ?comp=metadata and PUT ?comp=properties continue to rotate ETag.
+	metaRes := doAzReq(h, http.MethodPut, "/e2e/testcontainer/tier-tags.bin?comp=metadata", map[string]string{
+		"If-Match":     etag1,
+		"x-ms-meta-k1": "v1",
+	}, nil)
+	if metaRes.Code != http.StatusOK {
+		t.Fatalf("PUT ?comp=metadata = %d body=%s", metaRes.Code, metaRes.Body.String())
+	}
+	etag2 := metaRes.Header().Get("ETag")
+	if etag2 == "" || etag2 == etag1 {
+		t.Fatalf("PUT ?comp=metadata failed to rotate ETag: etag1=%q etag2=%q", etag1, etag2)
+	}
+	propRes := doAzReq(h, http.MethodPut, "/e2e/testcontainer/tier-tags.bin?comp=properties", map[string]string{
+		"If-Match":                etag2,
+		"x-ms-blob-cache-control": "max-age=60",
+	}, nil)
+	if propRes.Code != http.StatusOK {
+		t.Fatalf("PUT ?comp=properties = %d body=%s", propRes.Code, propRes.Body.String())
+	}
+	etag3 := propRes.Header().Get("ETag")
+	if etag3 == "" || etag3 == etag2 {
+		t.Fatalf("PUT ?comp=properties failed to rotate ETag: etag2=%q etag3=%q", etag2, etag3)
+	}
+}

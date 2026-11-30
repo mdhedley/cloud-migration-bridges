@@ -1124,3 +1124,34 @@ func TestServiceBusAtomPubRulesCRUD(t *testing.T) {
 		t.Fatalf("AtomPub GET deleted rule = %d, want 404", missRes.StatusCode)
 	}
 }
+
+func TestServiceBusRESTPreservesLowercaseCustomAttributes(t *testing.T) {
+	pipe, svc, cleanup := newTestPipeline(t, false, "")
+	defer cleanup()
+	ts := httptest.NewServer(pipe)
+	defer ts.Close()
+
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/orders/messages", strings.NewReader(`{"ok":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("native_custom", `"sb1-test"`)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("send POST: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("send status = %d, want 201", resp.StatusCode)
+	}
+
+	entries, err := svc.ReceivePeekLock(context.Background(), "orders", 1, "", time.Second, "")
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("ReceivePeekLock entries=%d err=%v", len(entries), err)
+	}
+	appProps := entries[0].Message.AppProperties
+	if appProps["native_custom"] != "sb1-test" {
+		t.Fatalf("AppProperties[\"native_custom\"] = %#v, want \"sb1-test\" (all=%#v)", appProps["native_custom"], appProps)
+	}
+	if _, canonical := appProps["Native_custom"]; canonical {
+		t.Fatalf("unexpected canonicalized key \"Native_custom\" in AppProperties: %#v", appProps)
+	}
+}

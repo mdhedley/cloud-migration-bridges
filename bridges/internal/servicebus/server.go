@@ -140,7 +140,7 @@ func (a *amqpAdapter) ReleaseLinkLocks(ctx context.Context, linkID string) {
 
 func (a *amqpAdapter) AcquireSessionLock(ctx context.Context, entity, sessionID, owner string) error {
 	return a.svc.checkFaultAndObserve(ctx, "AcquireSessionLock", func() error {
-		_, err := a.svc.backend.AcquireSessionLock(ctx, entity, sessionID, owner, DefaultLockDuration)
+		_, err := a.svc.backend.AcquireSessionLock(ctx, entity, sessionID, owner, a.svc.effectiveSessionLockTTL(entity))
 		return err
 	})
 }

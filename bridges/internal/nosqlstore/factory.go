@@ -23,6 +23,7 @@ type Config struct {
 	DriverOverride      string
 	Emulators           gcpclient.EmulatorEndpoints
 	FaultChecker        *bridgeboot.FaultChecker
+	Chaos               FaultConfig
 }
 
 // ParseBackendProfile normalizes both runtime and Terraform canonical BACKEND_PROFILE
@@ -60,6 +61,7 @@ func ConfigFromEnv(cfg bridgecore.Config, fc *bridgeboot.FaultChecker) (Config, 
 		DriverOverride:      strings.ToLower(strings.TrimSpace(os.Getenv("BRIDGE_STORE_DRIVER"))),
 		Emulators:           cfg.Emulators,
 		FaultChecker:        fc,
+		Chaos:               FaultConfigFromEnv(),
 	}, nil
 }
 
@@ -108,5 +110,9 @@ func NewStore(ctx context.Context, cfg Config) (Store, error) {
 		}
 	}
 
-	return NewFaultInjectingStore(base, cfg.FaultChecker), nil
+	chaos := cfg.Chaos
+	if !chaos.Enabled() {
+		chaos = FaultConfigFromEnv()
+	}
+	return NewFaultInjectingStoreWithChaos(base, cfg.FaultChecker, chaos), nil
 }
