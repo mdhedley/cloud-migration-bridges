@@ -1,0 +1,9 @@
+[project]
+name = "asl-events-python"
+version = "0.1.0"
+description = "Official aws-lambda-powertools event-envelope conformance runner (F43)"
+requires-python = ">=3.11"
+dependencies = [
+    "aws-lambda-powertools>=3.0.0",
+    "pytest>=8.3.0",
+]

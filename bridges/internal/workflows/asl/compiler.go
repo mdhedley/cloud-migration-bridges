@@ -44,6 +44,8 @@ func Compile(raw []byte, opts CompileOptions) (*CompileResult, error) {
 		writeYAMLComment(&b, 0, fmt.Sprintf("WARNING [%s]: %s", w.Code, w.Message))
 	}
 
+	cs := NewCompilerState()
+
 	b.WriteString("main:\n")
 	b.WriteString("  params: [input]\n")
 	b.WriteString("  steps:\n")
@@ -51,9 +53,11 @@ func Compile(raw []byte, opts CompileOptions) (*CompileResult, error) {
 	b.WriteString("        assign:\n")
 	b.WriteString("          - state_data: ${input}\n")
 
-	if err := emitStateMachineSteps(&b, 4, sm, opts, EvalContext{}, "init_state"); err != nil {
+	if err := emitStateMachineSteps(&b, 4, sm, opts, EvalContext{Compiler: cs}, "init_state"); err != nil {
 		return nil, err
 	}
+
+	b.WriteString(cs.SubworkflowsYAML())
 
 	return &CompileResult{
 		YAML:     b.String(),
@@ -162,6 +166,7 @@ func emitState(b *strings.Builder, indent int, name string, st *State, opts Comp
 		InSubFlow:          parentCtx.InSubFlow,
 		SubFlowCollectStep: parentCtx.SubFlowCollectStep,
 		StepNames:          parentCtx.StepNames,
+		Compiler:           parentCtx.Compiler,
 	}
 	stepID := ctx.resolveStepName(name)
 	safe := stepID
@@ -183,7 +188,7 @@ func emitState(b *strings.Builder, indent int, name string, st *State, opts Comp
 	case "Wait":
 		return emitWaitState(b, inner, safe, st, ctx)
 	case "Choice":
-		return emitChoiceState(b, inner, st, ctx)
+		return emitChoiceState(b, inner, safe, st, ctx)
 	case "Task":
 		return emitTaskState(b, inner, safe, st, opts, ctx)
 	case "Parallel":
@@ -196,7 +201,11 @@ func emitState(b *strings.Builder, indent int, name string, st *State, opts Comp
 }
 
 func emitPassState(b *strings.Builder, indent int, safe string, st *State, ctx EvalContext) error {
-	effIn, err := compileInputPipeline(st, ctx)
+	var inHoisted []HoistedStep
+	inCtx := ctx
+	inCtx.Hoisted = &inHoisted
+
+	effIn, err := compileInputPipeline(st, inCtx)
 	if err != nil {
 		return err
 	}
@@ -212,21 +221,47 @@ func emitPassState(b *strings.Builder, indent int, safe string, st *State, ctx E
 		rawOut = effIn
 	}
 
-	selected, err := compileResultSelector(st, rawOut, ctx)
-	if err != nil {
-		return err
-	}
+	hasSel := len(st.ResultSelector) > 0 && string(bytesTrimSpace(st.ResultSelector)) != "" && string(bytesTrimSpace(st.ResultSelector)) != "null"
 
 	writeIndent(b, indent)
 	b.WriteString("steps:\n")
 	sub := indent + 4
 
-	writeIndent(b, sub)
-	fmt.Fprintf(b, "- pass_%s:\n", safe)
-	writeIndent(b, sub+4)
-	b.WriteString("assign:\n")
-	writeIndent(b, sub+6)
-	fmt.Fprintf(b, "- eff_result_%s: %s\n", safe, quoteYAMLExpr(selected))
+	emitHoistedSteps(b, sub, inHoisted)
+
+	if hasSel {
+		var selHoisted []HoistedStep
+		selCtx := ctx
+		selCtx.Hoisted = &selHoisted
+
+		rawVar := "raw_pass_" + safe
+		writeIndent(b, sub)
+		fmt.Fprintf(b, "- prep_%s:\n", safe)
+		writeIndent(b, sub+4)
+		b.WriteString("assign:\n")
+		writeIndent(b, sub+6)
+		fmt.Fprintf(b, "- %s: %s\n", rawVar, quoteYAMLExpr(rawOut))
+
+		selected, err := compileResultSelector(st, rawVar, selCtx)
+		if err != nil {
+			return err
+		}
+		emitHoistedSteps(b, sub, selHoisted)
+
+		writeIndent(b, sub)
+		fmt.Fprintf(b, "- pass_%s:\n", safe)
+		writeIndent(b, sub+4)
+		b.WriteString("assign:\n")
+		writeIndent(b, sub+6)
+		fmt.Fprintf(b, "- eff_result_%s: %s\n", safe, quoteYAMLExpr(selected))
+	} else {
+		writeIndent(b, sub)
+		fmt.Fprintf(b, "- pass_%s:\n", safe)
+		writeIndent(b, sub+4)
+		b.WriteString("assign:\n")
+		writeIndent(b, sub+6)
+		fmt.Fprintf(b, "- eff_result_%s: %s\n", safe, quoteYAMLExpr(rawOut))
+	}
 
 	if err := emitResultAndOutputAssign(b, sub+6, st, "eff_result_"+safe, ctx); err != nil {
 		return err
@@ -292,11 +327,16 @@ func emitFailState(b *strings.Builder, indent int, st *State, ctx EvalContext) e
 	}
 
 	writeIndent(b, indent)
-	fmt.Fprintf(b, "raise: %s\n", quoteYAMLExpr(fmt.Sprintf(`{"error": %s, "cause": %s}`, errExpr, causeExpr)))
+	fmt.Fprintf(b, "raise: %s\n", quoteYAMLExpr(fmt.Sprintf(`{"Error": %s, "Cause": %s}`, errExpr, causeExpr)))
 	return nil
 }
 
 func emitWaitState(b *strings.Builder, indent int, safe string, st *State, ctx EvalContext) error {
+	effIn, err := compileInputPathOnly(st, ctx)
+	if err != nil {
+		return err
+	}
+
 	writeIndent(b, indent)
 	b.WriteString("steps:\n")
 	sub := indent + 4
@@ -312,7 +352,7 @@ func emitWaitState(b *strings.Builder, indent int, safe string, st *State, ctx E
 		writeIndent(b, sub+6)
 		fmt.Fprintf(b, "seconds: %s\n", strconv.FormatFloat(*st.Seconds, 'f', -1, 64))
 	case st.SecondsPath != "":
-		expr, err := CompileJSONPath(st.SecondsPath, "state_data", ctx)
+		expr, err := CompileJSONPath(st.SecondsPath, effIn, ctx)
 		if err != nil {
 			return err
 		}
@@ -330,7 +370,7 @@ func emitWaitState(b *strings.Builder, indent int, safe string, st *State, ctx E
 		writeIndent(b, sub+6)
 		fmt.Fprintf(b, "time: %s\n", quoteYAMLExpr("time.parse("+quoteCWString(st.Timestamp)+")"))
 	case st.TimestampPath != "":
-		expr, err := CompileJSONPath(st.TimestampPath, "state_data", ctx)
+		expr, err := CompileJSONPath(st.TimestampPath, effIn, ctx)
 		if err != nil {
 			return err
 		}
@@ -342,37 +382,99 @@ func emitWaitState(b *strings.Builder, indent int, safe string, st *State, ctx E
 		fmt.Fprintf(b, "time: %s\n", quoteYAMLExpr("time.parse("+expr+")"))
 	}
 
+	if st.hasOutputPath && (st.OutputPath == nil || *st.OutputPath != "$") {
+		writeIndent(b, sub)
+		fmt.Fprintf(b, "- output_%s:\n", safe)
+		writeIndent(b, sub+4)
+		b.WriteString("assign:\n")
+		writeIndent(b, sub+6)
+		if st.OutputPath == nil {
+			b.WriteString("- state_data: '{}'\n")
+		} else {
+			outExpr, err := CompileJSONPath(*st.OutputPath, "state_data", ctx)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(b, "- state_data: %s\n", quoteYAMLExpr(outExpr))
+		}
+	}
+
 	emitTransitionStep(b, sub, st, ctx)
 	return nil
 }
 
-func emitChoiceState(b *strings.Builder, indent int, st *State, ctx EvalContext) error {
+func emitChoiceState(b *strings.Builder, indent int, safe string, st *State, ctx EvalContext) error {
 	inExpr, err := compileInputPathOnly(st, ctx)
 	if err != nil {
 		return err
 	}
+	hasOutTransform := st.hasOutputPath && (st.OutputPath == nil || *st.OutputPath != "$")
+	var outExpr string
+	if hasOutTransform {
+		if st.OutputPath == nil {
+			outExpr = "{}"
+		} else {
+			outExpr, err = CompileJSONPath(*st.OutputPath, "state_data", ctx)
+			if err != nil {
+				return err
+			}
+		}
+	}
+
+	defaultTarget := "end"
+	if st.Default != "" {
+		defaultTarget = ctx.resolveStepName(st.Default)
+	} else if ctx.InSubFlow && ctx.SubFlowCollectStep != "" {
+		defaultTarget = ctx.SubFlowCollectStep
+	}
+
+	if !hasOutTransform {
+		writeIndent(b, indent)
+		b.WriteString("switch:\n")
+		for _, cr := range st.Choices {
+			cond, err := compileChoiceRule(cr, inExpr, ctx)
+			if err != nil {
+				return err
+			}
+			writeIndent(b, indent+2)
+			fmt.Fprintf(b, "- condition: %s\n", quoteYAMLExpr(cond))
+			writeIndent(b, indent+4)
+			fmt.Fprintf(b, "next: %s\n", ctx.resolveStepName(cr.Next))
+		}
+		writeIndent(b, indent)
+		fmt.Fprintf(b, "next: %s\n", defaultTarget)
+		return nil
+	}
+
 	writeIndent(b, indent)
+	b.WriteString("steps:\n")
+	sub := indent + 4
+	writeIndent(b, sub)
+	fmt.Fprintf(b, "- choice_switch_%s:\n", safe)
+	writeIndent(b, sub+4)
 	b.WriteString("switch:\n")
 	for _, cr := range st.Choices {
 		cond, err := compileChoiceRule(cr, inExpr, ctx)
 		if err != nil {
 			return err
 		}
-		writeIndent(b, indent+2)
+		writeIndent(b, sub+6)
 		fmt.Fprintf(b, "- condition: %s\n", quoteYAMLExpr(cond))
-		writeIndent(b, indent+4)
+		writeIndent(b, sub+8)
+		b.WriteString("assign:\n")
+		writeIndent(b, sub+10)
+		fmt.Fprintf(b, "- state_data: %s\n", quoteYAMLExpr(outExpr))
+		writeIndent(b, sub+8)
 		fmt.Fprintf(b, "next: %s\n", ctx.resolveStepName(cr.Next))
 	}
-	if st.Default != "" {
-		writeIndent(b, indent)
-		fmt.Fprintf(b, "next: %s\n", ctx.resolveStepName(st.Default))
-	} else if ctx.InSubFlow && ctx.SubFlowCollectStep != "" {
-		writeIndent(b, indent)
-		fmt.Fprintf(b, "next: %s\n", ctx.SubFlowCollectStep)
-	} else {
-		writeIndent(b, indent)
-		b.WriteString("next: end\n")
-	}
+	writeIndent(b, sub)
+	fmt.Fprintf(b, "- choice_default_%s:\n", safe)
+	writeIndent(b, sub+4)
+	b.WriteString("assign:\n")
+	writeIndent(b, sub+6)
+	fmt.Fprintf(b, "- state_data: %s\n", quoteYAMLExpr(outExpr))
+	writeIndent(b, sub+4)
+	fmt.Fprintf(b, "next: %s\n", defaultTarget)
 	return nil
 }
 
@@ -505,56 +607,52 @@ func compileChoiceRule(cr ChoiceRule, rootVar string, ctx EvalContext) (string, 
 		}
 		return fmt.Sprintf("(%s == %s)", lhs, rhs), nil
 	case cr.TimestampEquals != nil:
-		return fmt.Sprintf("(%s == %s)", lhs, quoteCWString(*cr.TimestampEquals)), nil
+		return fmt.Sprintf("(time.parse(%s) == time.parse(%s))", lhs, quoteCWString(*cr.TimestampEquals)), nil
 	case cr.TimestampEqualsPath != nil:
 		rhs, err := CompileJSONPath(*cr.TimestampEqualsPath, rootVar, ctx)
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("(%s == %s)", lhs, rhs), nil
+		return fmt.Sprintf("(time.parse(%s) == time.parse(%s))", lhs, rhs), nil
 	case cr.TimestampLessThan != nil:
-		return fmt.Sprintf("(%s < %s)", lhs, quoteCWString(*cr.TimestampLessThan)), nil
+		return fmt.Sprintf("(time.parse(%s) < time.parse(%s))", lhs, quoteCWString(*cr.TimestampLessThan)), nil
 	case cr.TimestampLessThanPath != nil:
 		rhs, err := CompileJSONPath(*cr.TimestampLessThanPath, rootVar, ctx)
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("(%s < %s)", lhs, rhs), nil
+		return fmt.Sprintf("(time.parse(%s) < time.parse(%s))", lhs, rhs), nil
 	case cr.TimestampGreaterThan != nil:
-		return fmt.Sprintf("(%s > %s)", lhs, quoteCWString(*cr.TimestampGreaterThan)), nil
+		return fmt.Sprintf("(time.parse(%s) > time.parse(%s))", lhs, quoteCWString(*cr.TimestampGreaterThan)), nil
 	case cr.TimestampGreaterThanPath != nil:
 		rhs, err := CompileJSONPath(*cr.TimestampGreaterThanPath, rootVar, ctx)
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("(%s > %s)", lhs, rhs), nil
+		return fmt.Sprintf("(time.parse(%s) > time.parse(%s))", lhs, rhs), nil
 	case cr.TimestampLessThanEquals != nil:
-		return fmt.Sprintf("(%s <= %s)", lhs, quoteCWString(*cr.TimestampLessThanEquals)), nil
+		return fmt.Sprintf("(time.parse(%s) <= time.parse(%s))", lhs, quoteCWString(*cr.TimestampLessThanEquals)), nil
 	case cr.TimestampLessThanEqualsPath != nil:
 		rhs, err := CompileJSONPath(*cr.TimestampLessThanEqualsPath, rootVar, ctx)
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("(%s <= %s)", lhs, rhs), nil
+		return fmt.Sprintf("(time.parse(%s) <= time.parse(%s))", lhs, rhs), nil
 	case cr.TimestampGreaterThanEquals != nil:
-		return fmt.Sprintf("(%s >= %s)", lhs, quoteCWString(*cr.TimestampGreaterThanEquals)), nil
+		return fmt.Sprintf("(time.parse(%s) >= time.parse(%s))", lhs, quoteCWString(*cr.TimestampGreaterThanEquals)), nil
 	case cr.TimestampGreaterThanEqualsPath != nil:
 		rhs, err := CompileJSONPath(*cr.TimestampGreaterThanEqualsPath, rootVar, ctx)
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("(%s >= %s)", lhs, rhs), nil
+		return fmt.Sprintf("(time.parse(%s) >= time.parse(%s))", lhs, rhs), nil
 	case cr.IsNull != nil:
 		if *cr.IsNull {
 			return fmt.Sprintf("(%s == null)", lhs), nil
 		}
 		return fmt.Sprintf("(%s != null)", lhs), nil
 	case cr.IsPresent != nil:
-		parent, key := splitParentAndKey(cr.Variable, rootVar, ctx)
-		if *cr.IsPresent {
-			return fmt.Sprintf("(%s in %s)", quoteCWString(key), parent), nil
-		}
-		return fmt.Sprintf("(not (%s in %s))", quoteCWString(key), parent), nil
+		return compileIsPresentExpr(cr.Variable, rootVar, ctx, *cr.IsPresent)
 	case cr.IsString != nil:
 		cond := fmt.Sprintf(`(get_type(%s) == "string")`, lhs)
 		if !*cr.IsString {
@@ -574,7 +672,7 @@ func compileChoiceRule(cr ChoiceRule, rootVar string, ctx EvalContext) (string, 
 		}
 		return cond, nil
 	case cr.IsTimestamp != nil:
-		cond := fmt.Sprintf(`(get_type(%s) == "string" and text.match_regex(%s, "^[0-9]{4}-[0-9]{2}-[0-9]{2}T"))`, lhs, lhs)
+		cond := fmt.Sprintf(`(get_type(%s) == "string" and text.match_regex(%s, "^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?([Zz]|[+-][0-9]{2}:[0-9]{2})$"))`, lhs, lhs)
 		if !*cr.IsTimestamp {
 			return "(not " + cond + ")", nil
 		}
@@ -590,7 +688,11 @@ func emitTaskState(b *strings.Builder, indent int, safe string, st *State, opts 
 		ctx.CallbackVar = "cb_" + safe
 	}
 
-	effIn, err := compileInputPipeline(st, ctx)
+	var inHoisted []HoistedStep
+	inCtx := ctx
+	inCtx.Hoisted = &inHoisted
+
+	effIn, err := compileInputPipeline(st, inCtx)
 	if err != nil {
 		return err
 	}
@@ -615,6 +717,8 @@ func emitTaskState(b *strings.Builder, indent int, safe string, st *State, opts 
 		b.WriteString("http_callback_method: POST\n")
 		writeIndent(b, stepIndent+4)
 		fmt.Fprintf(b, "result: %s\n", cbVar)
+
+		emitHoistedSteps(b, stepIndent, inHoisted)
 
 		writeIndent(b, stepIndent)
 		fmt.Fprintf(b, "- dispatch_%s:\n", safe)
@@ -654,6 +758,8 @@ func emitTaskState(b *strings.Builder, indent int, safe string, st *State, opts 
 		writeIndent(b, stepIndent+4)
 		fmt.Fprintf(b, "result: raw_result_%s\n", safe)
 	} else {
+		emitHoistedSteps(b, stepIndent, inHoisted)
+
 		writeIndent(b, stepIndent)
 		fmt.Fprintf(b, "- invoke_%s:\n", safe)
 		writeIndent(b, stepIndent+4)
@@ -673,13 +779,26 @@ func emitTaskState(b *strings.Builder, indent int, safe string, st *State, opts 
 			fmt.Fprintf(b, "timeout: %d\n", *st.TimeoutSeconds)
 		}
 		writeIndent(b, stepIndent+4)
-		fmt.Fprintf(b, "result: raw_result_%s\n", safe)
+		fmt.Fprintf(b, "result: raw_http_%s\n", safe)
+
+		writeIndent(b, stepIndent)
+		fmt.Fprintf(b, "- unwrap_%s:\n", safe)
+		writeIndent(b, stepIndent+4)
+		b.WriteString("assign:\n")
+		writeIndent(b, stepIndent+6)
+		fmt.Fprintf(b, "- raw_result_%s: ${raw_http_%s.body}\n", safe, safe)
 	}
 
-	selected, err := compileResultSelector(st, "raw_result_"+safe, ctx)
+	var selHoisted []HoistedStep
+	selCtx := ctx
+	selCtx.Hoisted = &selHoisted
+
+	selected, err := compileResultSelector(st, "raw_result_"+safe, selCtx)
 	if err != nil {
 		return err
 	}
+	emitHoistedSteps(b, stepIndent, selHoisted)
+
 	writeIndent(b, stepIndent)
 	fmt.Fprintf(b, "- select_%s:\n", safe)
 	writeIndent(b, stepIndent+4)
@@ -696,7 +815,11 @@ func emitTaskState(b *strings.Builder, indent int, safe string, st *State, opts 
 }
 
 func emitParallelState(b *strings.Builder, indent int, safe string, st *State, opts CompileOptions, ctx EvalContext) error {
-	effIn, err := compileInputPipeline(st, ctx)
+	var inHoisted []HoistedStep
+	inCtx := ctx
+	inCtx.Hoisted = &inHoisted
+
+	effIn, err := compileInputPipeline(st, inCtx)
 	if err != nil {
 		return err
 	}
@@ -714,13 +837,27 @@ func emitParallelState(b *strings.Builder, indent int, safe string, st *State, o
 		b.WriteString("steps:\n")
 	}
 
+	emitHoistedSteps(b, innerStepsIndent, inHoisted)
+
 	sharedVar := "parallel_out_" + safe
+	parInVar := "par_in_" + safe
+	brVars := make([]string, len(st.Branches))
+	for i := range st.Branches {
+		brVars[i] = fmt.Sprintf("par_br_%s_%d", safe, i)
+	}
+
 	writeIndent(b, innerStepsIndent)
 	fmt.Fprintf(b, "- init_%s:\n", safe)
 	writeIndent(b, innerStepsIndent+4)
 	b.WriteString("assign:\n")
 	writeIndent(b, innerStepsIndent+6)
 	fmt.Fprintf(b, "- %s: []\n", sharedVar)
+	writeIndent(b, innerStepsIndent+6)
+	fmt.Fprintf(b, "- %s: %s\n", parInVar, quoteYAMLExpr(effIn))
+	for _, bv := range brVars {
+		writeIndent(b, innerStepsIndent+6)
+		fmt.Fprintf(b, "- %s: null\n", bv)
+	}
 
 	writeIndent(b, innerStepsIndent)
 	fmt.Fprintf(b, "- run_parallel_%s:\n", safe)
@@ -729,38 +866,68 @@ func emitParallelState(b *strings.Builder, indent int, safe string, st *State, o
 	writeIndent(b, stepBase)
 	b.WriteString("parallel:\n")
 	writeIndent(b, stepBase+4)
-	fmt.Fprintf(b, "shared: [%s]\n", sharedVar)
+	fmt.Fprintf(b, "shared: [%s]\n", strings.Join(brVars, ", "))
 	writeIndent(b, stepBase+4)
 	b.WriteString("branches:\n")
 
 	for i, br := range st.Branches {
-		initStep := fmt.Sprintf("branch_%d_init", i)
 		collectStep := fmt.Sprintf("branch_%d_collect", i)
+		subName := fmt.Sprintf("sub_%s_branch_%d", safe, i)
+		if ctx.Compiler != nil {
+			subName = ctx.Compiler.AllocSubworkflowName(subName)
+		}
+
+		var subBuf strings.Builder
+		fmt.Fprintf(&subBuf, "%s:\n", subName)
+		subBuf.WriteString("  params: [state_data, input]\n")
+		subBuf.WriteString("  steps:\n")
+		subCtx := EvalContext{
+			StateName:          ctx.StateName,
+			InSubFlow:          true,
+			SubFlowCollectStep: collectStep,
+			Compiler:           ctx.Compiler,
+		}
+		if err := emitStateMachineSteps(&subBuf, 4, br, opts, subCtx, collectStep); err != nil {
+			return err
+		}
+		writeIndent(&subBuf, 4)
+		fmt.Fprintf(&subBuf, "- %s:\n", collectStep)
+		writeIndent(&subBuf, 8)
+		bReturn := "${state_data}\n"
+		subBuf.WriteString("return: " + bReturn)
+		ctx.Compiler.RegisterSubworkflow(subName, subBuf.String())
+
+		localRes := fmt.Sprintf("br_res_%s_%d", safe, i)
 		writeIndent(b, stepBase+6)
 		fmt.Fprintf(b, "- branch_%d:\n", i)
 		writeIndent(b, stepBase+10)
 		b.WriteString("steps:\n")
 		writeIndent(b, stepBase+14)
-		fmt.Fprintf(b, "- %s:\n", initStep)
+		fmt.Fprintf(b, "- call_branch_%d:\n", i)
 		writeIndent(b, stepBase+18)
-		b.WriteString("assign:\n")
+		fmt.Fprintf(b, "call: %s\n", subName)
+		writeIndent(b, stepBase+18)
+		b.WriteString("args:\n")
 		writeIndent(b, stepBase+20)
-		fmt.Fprintf(b, "- state_data: %s\n", quoteYAMLExpr(effIn))
-		subCtx := EvalContext{
-			StateName:          ctx.StateName,
-			InSubFlow:          true,
-			SubFlowCollectStep: collectStep,
-		}
-		if err := emitStateMachineSteps(b, stepBase+14, br, opts, subCtx, initStep, collectStep); err != nil {
-			return err
-		}
+		fmt.Fprintf(b, "state_data: ${%s}\n", parInVar)
+		writeIndent(b, stepBase+20)
+		b.WriteString("input: ${input}\n")
+		writeIndent(b, stepBase+18)
+		fmt.Fprintf(b, "result: %s\n", localRes)
 		writeIndent(b, stepBase+14)
-		fmt.Fprintf(b, "- %s:\n", collectStep)
+		fmt.Fprintf(b, "- store_branch_%d:\n", i)
 		writeIndent(b, stepBase+18)
 		b.WriteString("assign:\n")
 		writeIndent(b, stepBase+20)
-		fmt.Fprintf(b, "- %s: %s\n", sharedVar, quoteYAMLExpr(fmt.Sprintf("list.concat(default(%s, []), [state_data])", sharedVar)))
+		fmt.Fprintf(b, "- %s: ${%s}\n", brVars[i], localRes)
 	}
+
+	writeIndent(b, innerStepsIndent)
+	fmt.Fprintf(b, "- assemble_%s:\n", safe)
+	writeIndent(b, innerStepsIndent+4)
+	b.WriteString("assign:\n")
+	writeIndent(b, innerStepsIndent+6)
+	fmt.Fprintf(b, "- %s: %s\n", sharedVar, quoteYAMLExpr("["+strings.Join(brVars, ", ")+"]"))
 
 	if err := emitPostCompositeAssign(b, innerStepsIndent, safe, st, sharedVar, ctx); err != nil {
 		return err
@@ -805,12 +972,39 @@ func emitMapState(b *strings.Builder, indent int, safe string, st *State, opts C
 	}
 
 	sharedVar := "map_out_" + safe
+	dictVar := "map_dict_" + safe
 	writeIndent(b, innerStepsIndent)
 	fmt.Fprintf(b, "- init_%s:\n", safe)
 	writeIndent(b, innerStepsIndent+4)
 	b.WriteString("assign:\n")
 	writeIndent(b, innerStepsIndent+6)
 	fmt.Fprintf(b, "- %s: []\n", sharedVar)
+	writeIndent(b, innerStepsIndent+6)
+	fmt.Fprintf(b, "- %s: {}\n", dictVar)
+
+	sub := st.EffectiveIterator()
+	subName := fmt.Sprintf("sub_%s_iter", safe)
+	if ctx.Compiler != nil {
+		subName = ctx.Compiler.AllocSubworkflowName(subName)
+	}
+	var subBuf strings.Builder
+	fmt.Fprintf(&subBuf, "%s:\n", subName)
+	subBuf.WriteString("  params: [state_data, input, map_item, map_idx]\n")
+	subBuf.WriteString("  steps:\n")
+	subCtx := EvalContext{
+		StateName:          ctx.StateName,
+		InSubFlow:          true,
+		SubFlowCollectStep: "map_item_collect",
+		Compiler:           ctx.Compiler,
+	}
+	if err := emitStateMachineSteps(&subBuf, 4, sub, opts, subCtx, "map_item_collect"); err != nil {
+		return err
+	}
+	writeIndent(&subBuf, 4)
+	subBuf.WriteString("- map_item_collect:\n")
+	writeIndent(&subBuf, 8)
+	subBuf.WriteString("return: ${state_data}\n")
+	ctx.Compiler.RegisterSubworkflow(subName, subBuf.String())
 
 	writeIndent(b, innerStepsIndent)
 	fmt.Fprintf(b, "- run_map_%s:\n", safe)
@@ -821,7 +1015,7 @@ func emitMapState(b *strings.Builder, indent int, safe string, st *State, opts C
 	writeIndent(b, stepBase+4)
 	fmt.Fprintf(b, "concurrency_limit: %d\n", concurrency)
 	writeIndent(b, stepBase+4)
-	fmt.Fprintf(b, "shared: [%s]\n", sharedVar)
+	fmt.Fprintf(b, "shared: [%s]\n", dictVar)
 	writeIndent(b, stepBase+4)
 	b.WriteString("for:\n")
 	writeIndent(b, stepBase+6)
@@ -833,42 +1027,68 @@ func emitMapState(b *strings.Builder, indent int, safe string, st *State, opts C
 	writeIndent(b, stepBase+6)
 	b.WriteString("steps:\n")
 
+	var itemHoisted []HoistedStep
+	itemCtx := ctx
+	itemCtx.Hoisted = &itemHoisted
+
 	itemInitExpr := "map_item"
 	if len(st.ItemSelector) > 0 {
-		itemInitExpr, err = CompilePayloadTemplate(st.ItemSelector, effIn, ctx)
+		itemInitExpr, err = CompilePayloadTemplate(st.ItemSelector, effIn, itemCtx)
 		if err != nil {
 			return err
 		}
 	} else if len(st.Parameters) > 0 {
-		itemInitExpr, err = CompilePayloadTemplate(st.Parameters, effIn, ctx)
+		itemInitExpr, err = CompilePayloadTemplate(st.Parameters, effIn, itemCtx)
 		if err != nil {
 			return err
 		}
 	}
 
+	emitHoistedSteps(b, stepBase+10, itemHoisted)
+
+	itemResVar := "map_item_res_" + safe
 	writeIndent(b, stepBase+10)
-	b.WriteString("- map_item_init:\n")
+	fmt.Fprintf(b, "- call_item_%s:\n", safe)
+	writeIndent(b, stepBase+14)
+	fmt.Fprintf(b, "call: %s\n", subName)
+	writeIndent(b, stepBase+14)
+	b.WriteString("args:\n")
+	writeIndent(b, stepBase+16)
+	fmt.Fprintf(b, "state_data: %s\n", quoteYAMLExpr(itemInitExpr))
+	writeIndent(b, stepBase+16)
+	b.WriteString("input: ${input}\n")
+	writeIndent(b, stepBase+16)
+	b.WriteString("map_item: ${map_item}\n")
+	writeIndent(b, stepBase+16)
+	b.WriteString("map_idx: ${map_idx}\n")
+	writeIndent(b, stepBase+14)
+	fmt.Fprintf(b, "result: %s\n", itemResVar)
+
+	writeIndent(b, stepBase+10)
+	fmt.Fprintf(b, "- store_item_%s:\n", safe)
 	writeIndent(b, stepBase+14)
 	b.WriteString("assign:\n")
 	writeIndent(b, stepBase+16)
-	fmt.Fprintf(b, "- state_data: %s\n", quoteYAMLExpr(itemInitExpr))
+	fmt.Fprintf(b, "- %s[string(map_idx)]: ${%s}\n", dictVar, itemResVar)
 
-	sub := st.EffectiveIterator()
-	subCtx := EvalContext{
-		StateName:          ctx.StateName,
-		InSubFlow:          true,
-		SubFlowCollectStep: "map_item_collect",
-	}
-	if err := emitStateMachineSteps(b, stepBase+10, sub, opts, subCtx, "map_item_init", "map_item_collect"); err != nil {
-		return err
-	}
-
-	writeIndent(b, stepBase+10)
-	b.WriteString("- map_item_collect:\n")
-	writeIndent(b, stepBase+14)
+	writeIndent(b, innerStepsIndent)
+	fmt.Fprintf(b, "- order_%s:\n", safe)
+	writeIndent(b, innerStepsIndent+4)
+	b.WriteString("for:\n")
+	writeIndent(b, innerStepsIndent+6)
+	b.WriteString("value: _map_ord_item\n")
+	writeIndent(b, innerStepsIndent+6)
+	b.WriteString("index: map_ord_idx\n")
+	writeIndent(b, innerStepsIndent+6)
+	fmt.Fprintf(b, "in: %s\n", quoteYAMLExpr(itemsExpr))
+	writeIndent(b, innerStepsIndent+6)
+	b.WriteString("steps:\n")
+	writeIndent(b, innerStepsIndent+10)
+	fmt.Fprintf(b, "- append_%s:\n", safe)
+	writeIndent(b, innerStepsIndent+14)
 	b.WriteString("assign:\n")
-	writeIndent(b, stepBase+16)
-	fmt.Fprintf(b, "- %s: %s\n", sharedVar, quoteYAMLExpr(fmt.Sprintf("list.concat(default(%s, []), [state_data])", sharedVar)))
+	writeIndent(b, innerStepsIndent+16)
+	fmt.Fprintf(b, "- %s: ${list.concat(%s, [%s[string(map_ord_idx)]])}\n", sharedVar, sharedVar, dictVar)
 
 	if err := emitPostCompositeAssign(b, innerStepsIndent, safe, st, sharedVar, ctx); err != nil {
 		return err
@@ -882,10 +1102,16 @@ func emitMapState(b *strings.Builder, indent int, safe string, st *State, opts C
 }
 
 func emitPostCompositeAssign(b *strings.Builder, indent int, safe string, st *State, rawVar string, ctx EvalContext) error {
-	selected, err := compileResultSelector(st, rawVar, ctx)
+	var selHoisted []HoistedStep
+	selCtx := ctx
+	selCtx.Hoisted = &selHoisted
+
+	selected, err := compileResultSelector(st, rawVar, selCtx)
 	if err != nil {
 		return err
 	}
+	emitHoistedSteps(b, indent, selHoisted)
+
 	writeIndent(b, indent)
 	fmt.Fprintf(b, "- post_%s:\n", safe)
 	writeIndent(b, indent+4)
@@ -1004,18 +1230,37 @@ func emitRetryAndCatchBlocks(b *strings.Builder, indent int, st *State, ctx Eval
 			writeIndent(b, indent+8)
 			fmt.Fprintf(b, "- catch_apply_%d:\n", i)
 			if !(cr.hasResultPath && cr.ResultPath == nil) {
+				ctx.Compiler.RegisterSubworkflow("cw_normalize_asl_error", cwNormalizeASLErrorYAML)
+				errVar := fmt.Sprintf("asl_err_%d", i)
 				writeIndent(b, indent+12)
+				b.WriteString("steps:\n")
+				writeIndent(b, indent+16)
+				fmt.Fprintf(b, "- catch_norm_%d:\n", i)
+				writeIndent(b, indent+20)
+				b.WriteString("call: cw_normalize_asl_error\n")
+				writeIndent(b, indent+20)
+				b.WriteString("args:\n")
+				writeIndent(b, indent+22)
+				b.WriteString("err: ${task_err}\n")
+				writeIndent(b, indent+20)
+				fmt.Fprintf(b, "result: %s\n", errVar)
+				writeIndent(b, indent+16)
+				fmt.Fprintf(b, "- catch_assign_%d:\n", i)
+				writeIndent(b, indent+20)
 				b.WriteString("assign:\n")
-				writeIndent(b, indent+14)
+				writeIndent(b, indent+22)
 				if !cr.hasResultPath || cr.ResultPath == nil || *cr.ResultPath == "$" {
-					b.WriteString("- state_data: ${task_err}\n")
+					fmt.Fprintf(b, "- state_data: ${%s}\n", errVar)
 				} else {
-					assignedExpr := buildNestedMergeExpr("state_data", *cr.ResultPath, "task_err")
+					assignedExpr := buildNestedMergeExpr("state_data", *cr.ResultPath, errVar)
 					fmt.Fprintf(b, "- state_data: %s\n", quoteYAMLExpr(assignedExpr))
 				}
+				writeIndent(b, indent+20)
+				fmt.Fprintf(b, "next: %s\n", ctx.resolveStepName(cr.Next))
+			} else {
+				writeIndent(b, indent+12)
+				fmt.Fprintf(b, "next: %s\n", ctx.resolveStepName(cr.Next))
 			}
-			writeIndent(b, indent+12)
-			fmt.Fprintf(b, "next: %s\n", ctx.resolveStepName(cr.Next))
 		}
 	}
 }
@@ -1028,7 +1273,24 @@ func compileErrorEqualsPredicate(errVar string, errorEquals []string) string {
 	}
 	parts := make([]string, 0, len(errorEquals))
 	for _, code := range errorEquals {
-		parts = append(parts, fmt.Sprintf(`(default(map.get(%s, "error"), "") == %s or default(map.get(%s, "message"), "") == %s)`, errVar, quoteCWString(code), errVar, quoteCWString(code)))
+		q := quoteCWString(code)
+		switch code {
+		case "States.Timeout":
+			parts = append(parts, fmt.Sprintf(
+				`("TimeoutError" in default(map.get(%s, "tags"), []) or default(map.get(%s, "Error"), "") == "States.Timeout" or default(map.get(%s, "error"), "") == "States.Timeout" or default(map.get(default(map.get(%s, "body"), {}), "Error"), "") == "States.Timeout" or default(map.get(%s, "code"), 0) == 408 or default(map.get(%s, "code"), 0) == 504)`,
+				errVar, errVar, errVar, errVar, errVar, errVar,
+			))
+		case "States.TaskFailed":
+			parts = append(parts, fmt.Sprintf(
+				`((not ("TimeoutError" in default(map.get(%s, "tags"), []))) and (("HttpError" in default(map.get(%s, "tags"), [])) or ("ConnectionError" in default(map.get(%s, "tags"), [])) or default(map.get(%s, "Error"), "") == "States.TaskFailed" or default(map.get(%s, "error"), "") == "States.TaskFailed" or (default(map.get(%s, "Error"), "") != "" and default(map.get(%s, "Error"), "") != "States.Timeout")))`,
+				errVar, errVar, errVar, errVar, errVar, errVar, errVar,
+			))
+		default:
+			parts = append(parts, fmt.Sprintf(
+				`(default(map.get(%s, "Error"), "") == %s or default(map.get(%s, "error"), "") == %s or default(map.get(%s, "message"), "") == %s or default(map.get(default(map.get(%s, "body"), {}), "Error"), "") == %s or default(map.get(default(map.get(%s, "body"), {}), "error"), "") == %s)`,
+				errVar, q, errVar, q, errVar, q, errVar, q, errVar, q,
+			))
+		}
 	}
 	if len(parts) == 0 {
 		return "true"
@@ -1115,12 +1377,56 @@ func buildNestedMergeExpr(rootVar, resultPath, valVar string) string {
 	if len(parts) == 0 {
 		return valVar
 	}
+	curExprs := make([]string, len(parts))
+	curExprs[0] = rootVar
+	for i := 0; i < len(parts)-1; i++ {
+		curExprs[i+1] = fmt.Sprintf("default(map.get(%s, %s), {})", curExprs[i], quoteCWString(parts[i]))
+	}
 	expr := valVar
 	for i := len(parts) - 1; i >= 0; i-- {
-		expr = fmt.Sprintf("{%s: %s}", quoteCWString(parts[i]), expr)
+		expr = fmt.Sprintf("map.merge(%s, {%s: %s})", curExprs[i], quoteCWString(parts[i]), expr)
 	}
-	return fmt.Sprintf("map.merge(%s, %s)", rootVar, expr)
+	return expr
 }
+
+func emitHoistedSteps(b *strings.Builder, indent int, steps []HoistedStep) {
+	for _, hs := range steps {
+		writeIndent(b, indent)
+		fmt.Fprintf(b, "- %s:\n", hs.StepName)
+		writeIndent(b, indent+4)
+		fmt.Fprintf(b, "call: %s\n", hs.Subworkflow)
+		writeIndent(b, indent+4)
+		b.WriteString("args:\n")
+		keys := make([]string, 0, len(hs.Args))
+		for k := range hs.Args {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			writeIndent(b, indent+6)
+			fmt.Fprintf(b, "%s: %s\n", k, quoteYAMLExpr(hs.Args[k]))
+		}
+		writeIndent(b, indent+4)
+		fmt.Fprintf(b, "result: %s\n", hs.TempVar)
+	}
+}
+
+const cwNormalizeASLErrorYAML = `cw_normalize_asl_error:
+  params: [err]
+  steps:
+    - extract:
+        assign:
+          - code: '${default(map.get(err, "Error"), default(map.get(default(map.get(err, "body"), {}), "Error"), default(map.get(err, "error"), default(map.get(default(map.get(err, "body"), {}), "error"), ""))))}'
+          - cause: '${default(map.get(err, "Cause"), default(map.get(default(map.get(err, "body"), {}), "Cause"), default(map.get(err, "cause"), default(map.get(err, "message"), ""))))}'
+          - tags: ${default(map.get(err, "tags"), [])}
+    - check_code:
+        switch:
+          - condition: ${code != ""}
+            return: '${{"Error": code, "Cause": cause}}'
+          - condition: '${"TimeoutError" in tags}'
+            return: '${{"Error": "States.Timeout", "Cause": cause}}'
+          - condition: true
+            return: '${{"Error": "States.TaskFailed", "Cause": cause}}'`
 
 func parseReferencePathSegments(resultPath string) []string {
 	s := strings.TrimSpace(resultPath)
@@ -1221,87 +1527,144 @@ func compileStaticJSONExpr(raw json.RawMessage) (string, error) {
 	return compileTemplateNode(v, "state_data", EvalContext{})
 }
 
-func splitParentAndKey(variable, rootVar string, ctx EvalContext) (parent string, key string) {
+type pathStep struct {
+	key      string
+	isIndex  bool
+	indexVal int64
+}
+
+func compileIsPresentExpr(variable, rootVar string, ctx EvalContext, wantPresent bool) (string, error) {
+	if err := ValidateReferencePath(variable); err != nil {
+		return "", err
+	}
 	trimmed := strings.TrimSpace(variable)
-	i := 0
-	if strings.HasPrefix(trimmed, "$$") {
-		i = 2
-	} else if strings.HasPrefix(trimmed, "$") {
-		i = 1
-	} else {
-		return rootVar, trimmed
+
+	var baseExpr string
+	var suffix string
+	switch {
+	case trimmed == "$":
+		baseExpr = rootVar
+	case strings.HasPrefix(trimmed, "$$"):
+		switch {
+		case trimmed == "$$":
+			baseExpr = contextObjectExpr(ctx)
+		case trimmed == "$$.Task.Token",
+			trimmed == "$$.Execution.Id",
+			trimmed == "$$.Execution.Name",
+			trimmed == "$$.Execution.StartTime",
+			trimmed == "$$.State.Name",
+			trimmed == "$$.Map.Item.Index":
+			if wantPresent {
+				return "true", nil
+			}
+			return "false", nil
+		case trimmed == "$$.Execution.Input" ||
+			strings.HasPrefix(trimmed, "$$.Execution.Input.") ||
+			strings.HasPrefix(trimmed, "$$.Execution.Input["):
+			baseExpr = "input"
+			suffix = strings.TrimPrefix(trimmed, "$$.Execution.Input")
+		case trimmed == "$$.Map.Item.Value" ||
+			strings.HasPrefix(trimmed, "$$.Map.Item.Value.") ||
+			strings.HasPrefix(trimmed, "$$.Map.Item.Value["):
+			baseExpr = "map_item"
+			suffix = strings.TrimPrefix(trimmed, "$$.Map.Item.Value")
+		default:
+			baseExpr = contextObjectExpr(ctx)
+			suffix = strings.TrimPrefix(trimmed, "$$")
+		}
+	case strings.HasPrefix(trimmed, "$"):
+		baseExpr = rootVar
+		suffix = strings.TrimPrefix(trimmed, "$")
+	default:
+		return "", fmt.Errorf("invalid JSONPath %q: must start with $ or $$", variable)
 	}
 
-	lastStart := -1
-	for i < len(trimmed) {
-		switch trimmed[i] {
+	steps, err := parseJSONPathSteps(suffix)
+	if err != nil {
+		return "", err
+	}
+	if len(steps) == 0 {
+		if wantPresent {
+			return "true", nil
+		}
+		return "false", nil
+	}
+
+	conds := make([]string, 0, len(steps)*2)
+	cur := baseExpr
+	for _, st := range steps {
+		if st.isIndex {
+			conds = append(conds, fmt.Sprintf(`get_type(%s) == "list"`, cur))
+			if st.indexVal >= 0 {
+				conds = append(conds, fmt.Sprintf(`len(%s) > %d`, cur, st.indexVal))
+			} else {
+				conds = append(conds, fmt.Sprintf(`len(%s) >= %d`, cur, uint64(-st.indexVal)))
+			}
+			cur = fmt.Sprintf("%s[%d]", cur, st.indexVal)
+			continue
+		}
+		conds = append(conds, fmt.Sprintf(`get_type(%s) == "map"`, cur))
+		conds = append(conds, fmt.Sprintf(`(%s in %s)`, quoteCWString(st.key), cur))
+		if isSimpleIdent(st.key) {
+			cur = cur + "." + st.key
+		} else {
+			cur = cur + "[" + quoteCWString(st.key) + "]"
+		}
+	}
+
+	presentCond := "(" + strings.Join(conds, " and ") + ")"
+	if wantPresent {
+		return presentCond, nil
+	}
+	return "(not " + presentCond + ")", nil
+}
+
+func contextObjectExpr(ctx EvalContext) string {
+	return `{"Execution": {"Id": sys.get_env("GOOGLE_CLOUD_WORKFLOW_EXECUTION_ID"), "Input": input}, "State": {"Name": ` + quoteCWString(ctx.StateName) + `}}`
+}
+
+func parseJSONPathSteps(suffix string) ([]pathStep, error) {
+	if suffix == "" {
+		return nil, nil
+	}
+	var steps []pathStep
+	i := 0
+	for i < len(suffix) {
+		switch suffix[i] {
 		case '.':
-			lastStart = i
 			i++
-			for i < len(trimmed) && trimmed[i] != '.' && trimmed[i] != '[' {
+			start := i
+			for i < len(suffix) && suffix[i] != '.' && suffix[i] != '[' {
 				i++
+			}
+			if seg := suffix[start:i]; seg != "" {
+				steps = append(steps, pathStep{key: seg})
 			}
 		case '[':
-			lastStart = i
-			i++
-			inSingle := false
-			inDouble := false
-			escaped := false
-			for i < len(trimmed) {
-				ch := trimmed[i]
-				if escaped {
-					escaped = false
-					i++
-					continue
-				}
-				if (inSingle || inDouble) && ch == '\\' {
-					escaped = true
-					i++
-					continue
-				}
-				if ch == '\'' && !inDouble {
-					inSingle = !inSingle
-				} else if ch == '"' && !inSingle {
-					inDouble = !inDouble
-				} else if ch == ']' && !inSingle && !inDouble {
-					i++
-					break
-				}
+			closeIdx := findClosingBracket(suffix, i)
+			if closeIdx < 0 {
+				return nil, fmt.Errorf("unclosed bracket in JSONPath suffix %q", suffix)
+			}
+			inner := strings.TrimSpace(suffix[i+1 : closeIdx])
+			if len(inner) >= 2 && ((inner[0] == '\'' && inner[len(inner)-1] == '\'') || (inner[0] == '"' && inner[len(inner)-1] == '"')) {
+				steps = append(steps, pathStep{key: unquoteIntrinsicString(inner)})
+			} else if idx, err := strconv.ParseInt(inner, 10, 64); err == nil {
+				steps = append(steps, pathStep{isIndex: true, indexVal: idx})
+			} else if inner != "" {
+				steps = append(steps, pathStep{key: inner})
+			}
+			i = closeIdx + 1
+		default:
+			start := i
+			for i < len(suffix) && suffix[i] != '.' && suffix[i] != '[' {
 				i++
 			}
-		default:
-			i++
+			if seg := suffix[start:i]; seg != "" {
+				steps = append(steps, pathStep{key: seg})
+			}
 		}
 	}
-
-	if lastStart <= 0 {
-		return rootVar, strings.TrimPrefix(trimmed, "$.")
-	}
-
-	parentPath := trimmed[:lastStart]
-	if parentPath == "" {
-		parentPath = "$"
-	}
-	lastSeg := trimmed[lastStart:]
-	switch {
-	case strings.HasPrefix(lastSeg, "."):
-		key = lastSeg[1:]
-	case strings.HasPrefix(lastSeg, "[") && strings.HasSuffix(lastSeg, "]"):
-		inner := strings.TrimSpace(lastSeg[1 : len(lastSeg)-1])
-		if len(inner) >= 2 && ((inner[0] == '\'' && inner[len(inner)-1] == '\'') || (inner[0] == '"' && inner[len(inner)-1] == '"')) {
-			key = unquoteIntrinsicString(inner)
-		} else {
-			key = inner
-		}
-	default:
-		key = lastSeg
-	}
-
-	compiledParent, err := CompileJSONPath(parentPath, rootVar, ctx)
-	if err != nil {
-		return rootVar, key
-	}
-	return compiledParent, key
+	return steps, nil
 }
 
 func globToRegex(glob string) string {

@@ -1,0 +1,157 @@
+{
+  "Comment": "Choice state all-comparators conformance test covering String, Numeric, Boolean, Timestamp, Type checks, Compound And/Or/Not, and InputPath/OutputPath",
+  "StartAt": "RouteSuite",
+  "States": {
+    "RouteSuite": {
+      "Type": "Choice",
+      "Choices": [
+        {"Variable": "$.suite", "StringEquals": "string", "Next": "StringChoice"},
+        {"Variable": "$.suite", "StringEquals": "numeric", "Next": "NumericChoice"},
+        {"Variable": "$.suite", "StringEquals": "boolean", "Next": "BooleanChoice"},
+        {"Variable": "$.suite", "StringEquals": "timestamp", "Next": "TimestampChoice"},
+        {"Variable": "$.suite", "StringEquals": "types", "Next": "TypesChoice"},
+        {"Variable": "$.suite", "StringEquals": "nested_present", "Next": "NestedPresentChoice"},
+        {"Variable": "$.suite", "StringEquals": "compound", "Next": "CompoundChoice"},
+        {"Variable": "$.suite", "StringEquals": "io", "Next": "IOChoice"}
+      ],
+      "Default": "FailChoice"
+    },
+    "StringChoice": {
+      "Type": "Choice",
+      "Choices": [
+        {"Variable": "$.s", "StringEquals": "exact", "Next": "MatchedStringEquals"},
+        {"Variable": "$.s", "StringEqualsPath": "$.expected", "Next": "MatchedStringEqualsPath"},
+        {"Variable": "$.s", "StringMatches": "ord-*-ok", "Next": "MatchedStringMatches"},
+        {"Variable": "$.s", "StringLessThan": "b", "Next": "MatchedStringLessThan"},
+        {"Variable": "$.s", "StringLessThanEquals": "c", "Next": "MatchedStringLessThanEquals"},
+        {"Variable": "$.s", "StringGreaterThan": "y", "Next": "MatchedStringGreaterThan"},
+        {"Variable": "$.s", "StringGreaterThanEquals": "w", "Next": "MatchedStringGreaterThanEquals"}
+      ],
+      "Default": "FailChoice"
+    },
+    "NumericChoice": {
+      "Type": "Choice",
+      "Choices": [
+        {"Variable": "$.n", "NumericEquals": 42, "Next": "MatchedNumericEquals"},
+        {"Variable": "$.n", "NumericEqualsPath": "$.expected", "Next": "MatchedNumericEqualsPath"},
+        {"Variable": "$.n", "NumericLessThan": 0, "Next": "MatchedNumericLessThan"},
+        {"Variable": "$.n", "NumericLessThanEquals": 10, "Next": "MatchedNumericLessThanEquals"},
+        {"Variable": "$.n", "NumericGreaterThan": 100, "Next": "MatchedNumericGreaterThan"},
+        {"Variable": "$.n", "NumericGreaterThanEquals": 50, "Next": "MatchedNumericGreaterThanEquals"}
+      ],
+      "Default": "FailChoice"
+    },
+    "BooleanChoice": {
+      "Type": "Choice",
+      "Choices": [
+        {"Variable": "$.flag", "BooleanEquals": true, "Next": "MatchedBooleanEquals"},
+        {"Variable": "$.flag", "BooleanEqualsPath": "$.expected", "Next": "MatchedBooleanEqualsPath"}
+      ],
+      "Default": "FailChoice"
+    },
+    "TimestampChoice": {
+      "Type": "Choice",
+      "Choices": [
+        {"Variable": "$.ts", "TimestampEquals": "2026-06-01T12:00:00Z", "Next": "MatchedTimestampEquals"},
+        {"Variable": "$.ts", "TimestampLessThan": "2026-06-01T12:00:00Z", "Next": "MatchedTimestampLessThan"},
+        {"Variable": "$.ts", "TimestampLessThanEquals": "2026-06-01T12:00:00.500Z", "Next": "MatchedTimestampLessThanEquals"},
+        {"Variable": "$.ts", "TimestampGreaterThan": "2026-06-01T12:00:01Z", "Next": "MatchedTimestampGreaterThan"},
+        {"Variable": "$.ts", "TimestampGreaterThanEquals": "2026-06-01T12:00:00.500Z", "Next": "MatchedTimestampGreaterThanEquals"}
+      ],
+      "Default": "FailChoice"
+    },
+    "TypesChoice": {
+      "Type": "Choice",
+      "Choices": [
+        {"Variable": "$.presentKey", "IsPresent": true, "Next": "MatchedIsPresent"},
+        {
+          "And": [
+            {"Variable": "$.val", "IsPresent": false},
+            {"Variable": "$.presentKey", "IsPresent": false}
+          ],
+          "Next": "MatchedIsNotPresent"
+        },
+        {"Variable": "$.val", "IsNull": true, "Next": "MatchedIsNull"},
+        {"Variable": "$.val", "IsTimestamp": true, "Next": "MatchedIsTimestamp"},
+        {"Variable": "$.val", "IsString": true, "Next": "MatchedIsString"},
+        {"Variable": "$.val", "IsNumeric": true, "Next": "MatchedIsNumeric"},
+        {"Variable": "$.val", "IsBoolean": true, "Next": "MatchedIsBoolean"}
+      ],
+      "Default": "FailChoice"
+    },
+    "NestedPresentChoice": {
+      "Type": "Choice",
+      "Choices": [
+        {"Variable": "$.missingParent.child", "IsPresent": true, "Next": "MatchedNestedIsPresent"},
+        {"Variable": "$.presentParent.child", "IsPresent": true, "Next": "MatchedNestedIsPresent"},
+        {
+          "And": [
+            {"Variable": "$.missingParent.child", "IsPresent": false},
+            {"Variable": "$.a.b.c", "IsPresent": false}
+          ],
+          "Next": "MatchedNestedIsNotPresent"
+        }
+      ],
+      "Default": "FailChoice"
+    },
+    "CompoundChoice": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "And": [
+            {"Variable": "$.a", "NumericEquals": 1},
+            {
+              "Or": [
+                {"Variable": "$.b", "StringEquals": "yes"},
+                {"Not": {"Variable": "$.c", "BooleanEquals": true}}
+              ]
+            }
+          ],
+          "Next": "MatchedCompound"
+        }
+      ],
+      "Default": "FailChoice"
+    },
+    "IOChoice": {
+      "Type": "Choice",
+      "InputPath": "$.in",
+      "OutputPath": "$.out",
+      "Choices": [
+        {"Variable": "$.ok", "BooleanEquals": true, "Next": "PassIdentity"}
+      ],
+      "Default": "FailChoice"
+    },
+    "PassIdentity": {"Type": "Pass", "End": true},
+    "MatchedStringEquals": {"Type": "Pass", "Result": {"matched": "StringEquals"}, "End": true},
+    "MatchedStringEqualsPath": {"Type": "Pass", "Result": {"matched": "StringEqualsPath"}, "End": true},
+    "MatchedStringMatches": {"Type": "Pass", "Result": {"matched": "StringMatches"}, "End": true},
+    "MatchedStringLessThan": {"Type": "Pass", "Result": {"matched": "StringLessThan"}, "End": true},
+    "MatchedStringLessThanEquals": {"Type": "Pass", "Result": {"matched": "StringLessThanEquals"}, "End": true},
+    "MatchedStringGreaterThan": {"Type": "Pass", "Result": {"matched": "StringGreaterThan"}, "End": true},
+    "MatchedStringGreaterThanEquals": {"Type": "Pass", "Result": {"matched": "StringGreaterThanEquals"}, "End": true},
+    "MatchedNumericEquals": {"Type": "Pass", "Result": {"matched": "NumericEquals"}, "End": true},
+    "MatchedNumericEqualsPath": {"Type": "Pass", "Result": {"matched": "NumericEqualsPath"}, "End": true},
+    "MatchedNumericLessThan": {"Type": "Pass", "Result": {"matched": "NumericLessThan"}, "End": true},
+    "MatchedNumericLessThanEquals": {"Type": "Pass", "Result": {"matched": "NumericLessThanEquals"}, "End": true},
+    "MatchedNumericGreaterThan": {"Type": "Pass", "Result": {"matched": "NumericGreaterThan"}, "End": true},
+    "MatchedNumericGreaterThanEquals": {"Type": "Pass", "Result": {"matched": "NumericGreaterThanEquals"}, "End": true},
+    "MatchedBooleanEquals": {"Type": "Pass", "Result": {"matched": "BooleanEquals"}, "End": true},
+    "MatchedBooleanEqualsPath": {"Type": "Pass", "Result": {"matched": "BooleanEqualsPath"}, "End": true},
+    "MatchedTimestampEquals": {"Type": "Pass", "Result": {"matched": "TimestampEquals"}, "End": true},
+    "MatchedTimestampLessThan": {"Type": "Pass", "Result": {"matched": "TimestampLessThan"}, "End": true},
+    "MatchedTimestampLessThanEquals": {"Type": "Pass", "Result": {"matched": "TimestampLessThanEquals"}, "End": true},
+    "MatchedTimestampGreaterThan": {"Type": "Pass", "Result": {"matched": "TimestampGreaterThan"}, "End": true},
+    "MatchedTimestampGreaterThanEquals": {"Type": "Pass", "Result": {"matched": "TimestampGreaterThanEquals"}, "End": true},
+    "MatchedIsPresent": {"Type": "Pass", "Result": {"matched": "IsPresent"}, "End": true},
+    "MatchedIsNotPresent": {"Type": "Pass", "Result": {"matched": "IsNotPresent"}, "End": true},
+    "MatchedNestedIsPresent": {"Type": "Pass", "Result": {"matched": "NestedIsPresent"}, "End": true},
+    "MatchedNestedIsNotPresent": {"Type": "Pass", "Result": {"matched": "NestedIsNotPresent"}, "End": true},
+    "MatchedIsNull": {"Type": "Pass", "Result": {"matched": "IsNull"}, "End": true},
+    "MatchedIsTimestamp": {"Type": "Pass", "Result": {"matched": "IsTimestamp"}, "End": true},
+    "MatchedIsString": {"Type": "Pass", "Result": {"matched": "IsString"}, "End": true},
+    "MatchedIsNumeric": {"Type": "Pass", "Result": {"matched": "IsNumeric"}, "End": true},
+    "MatchedIsBoolean": {"Type": "Pass", "Result": {"matched": "IsBoolean"}, "End": true},
+    "MatchedCompound": {"Type": "Pass", "Result": {"matched": "Compound"}, "End": true},
+    "FailChoice": {"Type": "Fail", "Error": "NoChoiceMatched", "Cause": "Choice condition fell through to Default"}
+  }
+}

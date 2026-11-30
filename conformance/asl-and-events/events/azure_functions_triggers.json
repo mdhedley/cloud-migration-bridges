@@ -1,0 +1,234 @@
+{
+  "schemaVersion": "bridge.serverless.event-fixture.v1",
+  "eventType": "azure_functions",
+  "description": "Clean-room Azure Functions Isolated Worker & Event Grid/Cosmos/Timer/Blob/ServiceBus trigger fixtures and GCP ingress pairs",
+  "sources": [
+    {
+      "repo": "gcp-migration-bridges/clean-room-azure-functions-worker",
+      "sha": "0000000000000000000000000000000000000000",
+      "spdx": "Apache-2.0",
+      "path": "clean-room/azure_functions_triggers"
+    }
+  ],
+  "upstreamCases": [
+    {
+      "id": "azure-timer-info",
+      "source": "gcp-migration-bridges/clean-room-azure-functions-worker",
+      "license": "Apache-2.0",
+      "eventType": "azure_timer",
+      "payload": {
+        "ScheduleStatus": {
+          "Last": "2026-11-30T10:00:00Z",
+          "Next": "2026-11-30T10:05:00Z",
+          "LastUpdated": "2026-11-30T10:00:00Z"
+        },
+        "IsPastDue": false
+      }
+    },
+    {
+      "id": "azure-blob-trigger",
+      "source": "gcp-migration-bridges/clean-room-azure-functions-worker",
+      "license": "Apache-2.0",
+      "eventType": "azure_blob",
+      "payload": {
+        "blobTrigger": "uploads/2026/a+b.json",
+        "name": "2026/a+b.json",
+        "bucket": "uploads",
+        "uri": "https://storage.googleapis.com/uploads/2026/a+b.json",
+        "properties": {
+          "contentLength": 512,
+          "contentType": "application/json",
+          "eTag": "d41d8cd98f00b204e9800998ecf8427e",
+          "lastModified": "2026-11-30T10:10:00Z"
+        },
+        "metadata": {
+          "origin": "gcs"
+        }
+      }
+    },
+    {
+      "id": "azure-servicebus-received-message",
+      "source": "gcp-migration-bridges/clean-room-azure-functions-worker",
+      "license": "Apache-2.0",
+      "eventType": "azure_servicebus",
+      "payload": {
+        "messageId": "sb-msg-1",
+        "body": "{\"orderId\":\"ord-55\"}",
+        "bodyBase64": "eyJvcmRlcklkIjoib3JkLTU1In0=",
+        "contentType": "application/json",
+        "sessionId": "sess-1",
+        "deliveryCount": 1,
+        "enqueuedTime": "2026-11-30T10:12:00Z",
+        "sequenceNumber": 1,
+        "lockToken": "11111111-1111-1111-1111-111111111111",
+        "applicationProperties": {
+          "source": "pubsub"
+        }
+      }
+    },
+    {
+      "id": "azure-http-trigger",
+      "source": "gcp-migration-bridges/clean-room-azure-functions-worker",
+      "license": "Apache-2.0",
+      "eventType": "azure_http",
+      "payload": {
+        "status": "ok",
+        "runtime": "azure-functions",
+        "method": "POST",
+        "path": "/_shim/azure/api/orders",
+        "body": {
+          "orderId": "ord-55"
+        }
+      }
+    },
+    {
+      "id": "azure-cosmos-change-feed",
+      "source": "gcp-migration-bridges/clean-room-azure-functions-worker",
+      "license": "Apache-2.0",
+      "eventType": "azure_cosmos",
+      "payload": [
+        {
+          "id": "doc-1",
+          "_etag": "\"00001\"",
+          "status": "NEW"
+        }
+      ]
+    },
+    {
+      "id": "azure-eventgrid-webhook",
+      "source": "gcp-migration-bridges/clean-room-azure-functions-worker",
+      "license": "Apache-2.0",
+      "eventType": "azure_eventgrid",
+      "payload": [
+        {
+          "id": "eg-1",
+          "eventType": "Microsoft.EventGrid.SubscriptionValidationEvent",
+          "subject": "orders",
+          "eventTime": "2026-11-30T10:00:00Z",
+          "data": {
+            "validationCode": "valid-code-123"
+          },
+          "dataVersion": "1.0"
+        }
+      ]
+    }
+  ],
+  "gcpIngressCases": [
+    {
+      "id": "azure-timer-trigger-shim",
+      "method": "POST",
+      "path": "/_shim/azure/timer-trigger",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "last": "2026-11-30T10:00:00Z",
+        "next": "2026-11-30T10:05:00Z",
+        "lastUpdated": "2026-11-30T10:00:00Z",
+        "isPastDue": false
+      },
+      "expectedEventType": "azure_timer",
+      "expectedHttpStatus": 200
+    },
+    {
+      "id": "azure-blob-trigger-gcs-ce",
+      "method": "POST",
+      "path": "/_shim/azure/blob-trigger",
+      "headers": {
+        "Content-Type": "application/json",
+        "ce-specversion": "1.0",
+        "ce-type": "google.cloud.storage.object.v1.finalized",
+        "ce-id": "ce-az-blob-1",
+        "ce-time": "2026-11-30T10:10:00Z"
+      },
+      "body": {
+        "bucket": "uploads",
+        "name": "2026/a+b.json",
+        "size": "512",
+        "contentType": "application/json",
+        "generation": "1",
+        "etag": "d41d8cd98f00b204e9800998ecf8427e",
+        "metadata": {
+          "origin": "gcs"
+        }
+      },
+      "expectedEventType": "azure_blob",
+      "expectedHttpStatus": 200
+    },
+    {
+      "id": "azure-servicebus-trigger-pubsub",
+      "method": "POST",
+      "path": "/_shim/azure/servicebus-trigger",
+      "headers": {
+        "Content-Type": "application/json",
+        "ce-specversion": "1.0",
+        "ce-type": "google.cloud.pubsub.topic.v1.messagePublished",
+        "ce-id": "ce-az-sb-1"
+      },
+      "body": {
+        "message": {
+          "data": "eyJvcmRlcklkIjoib3JkLTU1In0=",
+          "messageId": "sb-msg-1",
+          "publishTime": "2026-11-30T10:12:00Z",
+          "orderingKey": "sess-1",
+          "attributes": {
+            "source": "pubsub"
+          }
+        },
+        "subscription": "projects/test-proj/subscriptions/sb-sub",
+        "deliveryAttempt": 1
+      },
+      "expectedEventType": "azure_servicebus",
+      "expectedHttpStatus": 200
+    },
+    {
+      "id": "azure-cosmos-trigger-shim",
+      "method": "POST",
+      "path": "/_shim/azure/cosmos-trigger",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": [
+        {
+          "id": "doc-1",
+          "_etag": "\"00001\"",
+          "status": "NEW"
+        }
+      ],
+      "expectedEventType": "azure_cosmos",
+      "expectedHttpStatus": 200
+    },
+    {
+      "id": "azure-webhook-validation-shim",
+      "method": "POST",
+      "path": "/_shim/azure/webhook",
+      "headers": {
+        "Content-Type": "application/json",
+        "aeg-event-type": "SubscriptionValidation"
+      },
+      "body": [
+        {
+          "eventType": "Microsoft.EventGrid.SubscriptionValidationEvent",
+          "data": {
+            "validationCode": "valid-code-123"
+          }
+        }
+      ],
+      "expectedEventType": "azure_eventgrid",
+      "expectedHttpStatus": 200
+    },
+    {
+      "id": "azure-http-trigger-shim",
+      "method": "POST",
+      "path": "/_shim/azure/api/orders",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "orderId": "ord-55"
+      },
+      "expectedEventType": "azure_http",
+      "expectedHttpStatus": 200
+    }
+  ]
+}

@@ -13,7 +13,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -247,7 +246,7 @@ func (v *SigV4Verifier) VerifyRequest(ctx context.Context, r *http.Request) (*Si
 	}
 
 	// Compute payload hash (O(1) streaming wrapper for S3 hex digest; zero read for STREAMING-*).
-	payloadHash, err := v.resolvePayloadHash(r, params.isPresigned)
+	payloadHash, err := v.resolvePayloadHash(r, params.isPresigned, params.service == "s3")
 	if err != nil {
 		return nil, err
 	}
@@ -469,8 +468,8 @@ func parseRequestTimestamp(r *http.Request) (string, time.Time, error) {
 	return "", time.Time{}, ErrIncompleteSignature
 }
 
-func (v *SigV4Verifier) resolvePayloadHash(r *http.Request, isPresigned bool) (string, error) {
-	if isPresigned {
+func (v *SigV4Verifier) resolvePayloadHash(r *http.Request, isPresigned, isS3 bool) (string, error) {
+	if isPresigned && isS3 {
 		return protocol.ContentSHA256UnsignedPayload, nil
 	}
 	hdr := strings.TrimSpace(r.Header.Get("X-Amz-Content-Sha256"))
@@ -568,40 +567,56 @@ func canonicalizeURI(u *url.URL, isS3 bool) string {
 	}
 
 	if isS3 {
-		// S3: do NOT normalize "." / ".." or collapse "//"; single AWS-URI-encode each segment.
-		segs := strings.Split(raw, "/")
-		for i, seg := range segs {
-			if fromRaw {
-				if decoded, err := percentDecode(seg); err == nil {
-					seg = decoded
-				}
-			}
-			segs[i] = awsURIEncode(seg, false)
+		// S3: do NOT normalize "." / ".." or collapse "//"; preserve exact wire-escaped path
+		// (matching aws-sdk-go-v2 DisableURIPathEscaping=true and aws-c-auth unnormalized fixtures).
+		escaped := u.EscapedPath()
+		if escaped == "" {
+			return "/"
 		}
-		return strings.Join(segs, "/")
+		if !strings.HasPrefix(escaped, "/") {
+			escaped = "/" + escaped
+		}
+		return escaped
 	}
 
-	// Non-S3: clean path (resolve . / .. and collapse //, preserving trailing /), then double-encode.
-	hasTrailingSlash := len(raw) > 1 && strings.HasSuffix(raw, "/")
-	decodedPath := raw
-	if fromRaw {
-		if d, err := percentDecode(raw); err == nil {
-			decodedPath = d
-		}
+	// Non-S3: clean escaped path segments without decoding %2F into / before normalization,
+	// preserving trailing /, then apply the second SigV4 URI-encoding pass over each segment.
+	escaped := u.RawPath
+	if escaped == "" {
+		escaped = u.EscapedPath()
 	}
-	cleaned := path.Clean(decodedPath)
-	if cleaned == "." || cleaned == "" {
+	if escaped == "" {
 		return "/"
 	}
-	if hasTrailingSlash && cleaned != "/" && !strings.HasSuffix(cleaned, "/") {
-		cleaned += "/"
+	if !strings.HasPrefix(escaped, "/") {
+		escaped = "/" + escaped
 	}
-	segs := strings.Split(cleaned, "/")
-	for i, seg := range segs {
-		once := awsURIEncode(seg, false)
-		segs[i] = awsURIEncode(once, false)
+	hasTrailingSlash := len(escaped) > 1 && strings.HasSuffix(escaped, "/")
+	rawSegs := strings.Split(escaped, "/")
+	cleanSegs := make([]string, 0, len(rawSegs))
+	for _, seg := range rawSegs {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			if len(cleanSegs) > 0 {
+				cleanSegs = cleanSegs[:len(cleanSegs)-1]
+			}
+			continue
+		}
+		cleanSegs = append(cleanSegs, seg)
 	}
-	return strings.Join(segs, "/")
+	if len(cleanSegs) == 0 {
+		return "/"
+	}
+	for i, seg := range cleanSegs {
+		cleanSegs[i] = awsURIEncode(seg, false)
+	}
+	res := "/" + strings.Join(cleanSegs, "/")
+	if hasTrailingSlash {
+		res += "/"
+	}
+	return res
 }
 
 func canonicalizeQuery(rawQuery string, omitSignature bool) string {
@@ -663,6 +678,9 @@ func canonicalizeHeaders(r *http.Request, signedHeaders []string) (string, strin
 			b.WriteString(collapseHeaderWhitespace(host))
 		} else {
 			vals := r.Header.Values(h)
+			if h == "content-length" && len(vals) == 0 && r.ContentLength >= 0 {
+				vals = []string{strconv.FormatInt(r.ContentLength, 10)}
+			}
 			cleaned := make([]string, len(vals))
 			for i, v := range vals {
 				cleaned[i] = collapseHeaderWhitespace(v)
@@ -681,7 +699,7 @@ func collapseHeaderWhitespace(s string) string {
 	inSpace := false
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if c == ' ' || c == '\t' {
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
 			if !inSpace {
 				b.WriteByte(' ')
 				inSpace = true
@@ -836,12 +854,26 @@ func PresignAWSV4Request(
 	canonQuery := canonicalizeQuery(r.URL.RawQuery, true)
 	canonHeaders, signedHdrsStr := canonicalizeHeaders(r, []string{"host"})
 
+	payloadHash := emptySHA256Hex
+	if service == "s3" {
+		payloadHash = protocol.ContentSHA256UnsignedPayload
+	} else if hdr := strings.TrimSpace(r.Header.Get("X-Amz-Content-Sha256")); hdr != "" {
+		payloadHash = hdr
+	} else if r.Body != nil {
+		if raw, err := io.ReadAll(r.Body); err == nil {
+			_ = r.Body.Close()
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+			sum := sha256.Sum256(raw)
+			payloadHash = hex.EncodeToString(sum[:])
+		}
+	}
+
 	canonReq := r.Method + "\n" +
 		canonURI + "\n" +
 		canonQuery + "\n" +
 		canonHeaders + "\n" +
 		signedHdrsStr + "\n" +
-		protocol.ContentSHA256UnsignedPayload
+		payloadHash
 
 	canonReqHash := sha256.Sum256([]byte(canonReq))
 	sts := sigV4Algorithm + "\n" +

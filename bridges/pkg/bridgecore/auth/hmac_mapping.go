@@ -341,7 +341,11 @@ func buildAzureSharedKeyLiteStringToSign(r *http.Request, account string) string
 		r.Header.Get("Content-Type"),
 		dateHdr,
 	}
-	canonRes := "/" + strings.ToLower(account) + r.URL.Path
+	escapedPath := r.URL.EscapedPath()
+	if escapedPath == "" {
+		escapedPath = "/"
+	}
+	canonRes := "/" + strings.ToLower(account) + escapedPath
 	if comp := r.URL.Query().Get("comp"); comp != "" {
 		canonRes += "?comp=" + comp
 	}
@@ -366,7 +370,7 @@ func canonicalizeAzureHeaders(h http.Header) string {
 	for _, k := range keys {
 		cleaned := make([]string, len(byLower[k]))
 		for i, v := range byLower[k] {
-			cleaned[i] = collapseHeaderWhitespace(v)
+			cleaned[i] = strings.TrimSpace(v)
 		}
 		b.WriteString(k)
 		b.WriteByte(':')
@@ -380,7 +384,11 @@ func canonicalizeAzureResource(r *http.Request, account string) string {
 	var b strings.Builder
 	b.WriteByte('/')
 	b.WriteString(strings.ToLower(account))
-	b.WriteString(r.URL.Path)
+	escapedPath := r.URL.EscapedPath()
+	if escapedPath == "" {
+		escapedPath = "/"
+	}
+	b.WriteString(escapedPath)
 
 	q := r.URL.Query()
 	if len(q) == 0 {

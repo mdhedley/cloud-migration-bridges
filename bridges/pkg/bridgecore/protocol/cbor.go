@@ -225,6 +225,7 @@ func walkCBORItem(src []byte, pos *int, dst *bytes.Buffer, toMillis bool, depth 
 		if ai == 31 {
 			dst.WriteByte(ib)
 			*pos++
+			count := 0
 			for {
 				if *pos >= len(src) {
 					return errors.New("protocol: unterminated indefinite cbor array")
@@ -234,6 +235,10 @@ func walkCBORItem(src []byte, pos *int, dst *bytes.Buffer, toMillis bool, depth 
 					*pos++
 					return nil
 				}
+				count++
+				if count > 1<<20 {
+					return errors.New("protocol: cbor array element count exceeded")
+				}
 				if err := walkCBORItem(src, pos, dst, toMillis, depth+1); err != nil {
 					return err
 				}
@@ -242,6 +247,9 @@ func walkCBORItem(src []byte, pos *int, dst *bytes.Buffer, toMillis bool, depth 
 		n, err := readCBORArg(src, pos)
 		if err != nil {
 			return err
+		}
+		if n > 1<<20 {
+			return errors.New("protocol: cbor array element count exceeded")
 		}
 		dst.Write(src[start:*pos])
 		for i := uint64(0); i < n; i++ {
@@ -255,6 +263,7 @@ func walkCBORItem(src []byte, pos *int, dst *bytes.Buffer, toMillis bool, depth 
 		if ai == 31 {
 			dst.WriteByte(ib)
 			*pos++
+			count := 0
 			for {
 				if *pos >= len(src) {
 					return errors.New("protocol: unterminated indefinite cbor map")
@@ -263,6 +272,10 @@ func walkCBORItem(src []byte, pos *int, dst *bytes.Buffer, toMillis bool, depth 
 					dst.WriteByte(0xff)
 					*pos++
 					return nil
+				}
+				count++
+				if count > 1<<20 {
+					return errors.New("protocol: cbor map pair count exceeded")
 				}
 				if err := walkCBORItem(src, pos, dst, toMillis, depth+1); err != nil {
 					return err
@@ -275,6 +288,9 @@ func walkCBORItem(src []byte, pos *int, dst *bytes.Buffer, toMillis bool, depth 
 		n, err := readCBORArg(src, pos)
 		if err != nil {
 			return err
+		}
+		if n > 1<<20 {
+			return errors.New("protocol: cbor map pair count exceeded")
 		}
 		dst.Write(src[start:*pos])
 		for i := uint64(0); i < n; i++ {

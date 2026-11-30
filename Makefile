@@ -1,4 +1,4 @@
-.PHONY: test-unit test-integration test-sdk-canary test-frameworks test-queries lint fmt-check cohort-up cohort-verify cohort-destroy bench
+.PHONY: test-unit test-integration test-sdk-canary test-frameworks test-queries test-crypto-fuzz test-protocol-torture test-asl-events lint fmt-check cohort-up cohort-verify cohort-destroy bench
 
 SHELL := /usr/bin/env bash
 GO ?= go
@@ -9,7 +9,9 @@ GCP_REGION ?= us-central1
 TTL_SECONDS ?= 2700
 MOCKGCP_LISTEN_ADDR ?= 127.0.0.1:8099
 BENCHTIME ?= 250ms
-GO_MODULES := bridges bridges/pkg/bridgecore conformance/mockgcp tools/bridge-compass tools/sdkgen docs/benchmarks $(patsubst %/go.mod,%,$(wildcard sdks/go/*/go.mod))
+CRYPTO_FUZZTIME ?= 3s
+PROTO_FUZZTIME ?= 2s
+GO_MODULES := bridges bridges/pkg/bridgecore conformance/mockgcp conformance/crypto-fuzz conformance/asl-and-events/go tools/bridge-compass tools/sdkgen docs/benchmarks $(patsubst %/go.mod,%,$(wildcard sdks/go/*/go.mod))
 
 test-unit:
 	@set -euo pipefail; \
@@ -89,9 +91,29 @@ test-frameworks:
 test-queries:
 	@PYTHONDONTWRITEBYTECODE=1 $(PYTHON) conformance/queries/run_queries.py
 
+test-crypto-fuzz:
+	@set -euo pipefail; \
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) conformance/scripts/import_crypto_vectors.py --verify; \
+	(cd bridges/pkg/bridgecore && GOWORK=off GOTOOLCHAIN=local $(GO) test -race -count=1 ./auth/...); \
+	(cd conformance/crypto-fuzz && GOWORK=off GOTOOLCHAIN=local $(GO) test -race -count=1 ./...); \
+	(cd conformance/crypto-fuzz && GOWORK=off GOTOOLCHAIN=local $(GO) test -fuzz='^FuzzSigV4Differential$$' -fuzztime=$(CRYPTO_FUZZTIME) .); \
+	(cd conformance/crypto-fuzz && GOWORK=off GOTOOLCHAIN=local $(GO) test -fuzz='^FuzzAWSChunkedSigV4Differential$$' -fuzztime=$(CRYPTO_FUZZTIME) .); \
+	(cd conformance/crypto-fuzz && GOWORK=off GOTOOLCHAIN=local $(GO) test -fuzz='^FuzzAzureSASAndSharedKeyDifferential$$' -fuzztime=$(CRYPTO_FUZZTIME) .)
+
+test-protocol-torture:
+	@set -euo pipefail; \
+	(cd bridges/pkg/bridgecore && GOWORK=off GOTOOLCHAIN=local $(GO) test -race -count=1 ./protocol .); \
+	(cd bridges/pkg/bridgecore && GOWORK=off GOTOOLCHAIN=local $(GO) test -fuzz='^FuzzCBORDualMode$$' -fuzztime=$(PROTO_FUZZTIME) ./protocol); \
+	(cd bridges/pkg/bridgecore && GOWORK=off GOTOOLCHAIN=local $(GO) test -fuzz='^FuzzEventStreamFraming$$' -fuzztime=$(PROTO_FUZZTIME) ./protocol); \
+	(cd bridges/pkg/bridgecore && GOWORK=off GOTOOLCHAIN=local $(GO) test -fuzz='^FuzzAWSChunkedSplitReads$$' -fuzztime=$(PROTO_FUZZTIME) ./protocol); \
+	(cd bridges && GOWORK=off GOTOOLCHAIN=local $(GO) test -race -count=1 ./internal/servicebus/amqp ./internal/eventhubs/amqp)
+
+test-asl-events:
+	@PYTHONDONTWRITEBYTECODE=1 $(PYTHON) conformance/asl-and-events/run_asl_events.py
+
 fmt-check:
 	@set -euo pipefail; \
-	unformatted="$$(gofmt -l bridges conformance/mockgcp tools sdks/go docs/benchmarks 2>/dev/null || true)"; \
+	unformatted="$$(gofmt -l bridges conformance/mockgcp conformance/crypto-fuzz conformance/asl-and-events/go tools sdks/go docs/benchmarks 2>/dev/null || true)"; \
 	if [ -n "$$unformatted" ]; then \
 		echo "Unformatted Go files:"; echo "$$unformatted"; exit 1; \
 	fi

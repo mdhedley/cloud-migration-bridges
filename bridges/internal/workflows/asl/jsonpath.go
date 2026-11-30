@@ -8,6 +8,60 @@ import (
 	"strings"
 )
 
+// HoistedStep represents a Cloud Workflows step (such as calling a helper subworkflow)
+// that must execute before the expression referencing TempVar is evaluated.
+type HoistedStep struct {
+	StepName    string
+	Subworkflow string
+	Args        map[string]string
+	TempVar     string
+}
+
+// CompilerState tracks globally unique identifiers and emitted helper subworkflows across compilation.
+type CompilerState struct {
+	subworkflows     map[string]string
+	subworkflowOrder []string
+	usedSubNames     map[string]bool
+	nextTmpID        int
+}
+
+// NewCompilerState creates a fresh CompilerState for a single Compile invocation.
+func NewCompilerState() *CompilerState {
+	return &CompilerState{
+		subworkflows: make(map[string]string),
+		usedSubNames: map[string]bool{"main": true},
+	}
+}
+
+// AllocTempVar returns a globally unique temporary Cloud Workflows variable name.
+func (cs *CompilerState) AllocTempVar() string {
+	cs.nextTmpID++
+	return fmt.Sprintf("_cw_tmp_%d", cs.nextTmpID)
+}
+
+// AllocSubworkflowName allocates a globally unique subworkflow name based on base.
+func (cs *CompilerState) AllocSubworkflowName(base string) string {
+	cand := base
+	for k := 2; cs.usedSubNames[cand]; k++ {
+		cand = fmt.Sprintf("%s_%d", base, k)
+	}
+	cs.usedSubNames[cand] = true
+	return cand
+}
+
+// RegisterSubworkflow records a subworkflow YAML body if not already registered.
+func (cs *CompilerState) RegisterSubworkflow(name, yamlBody string) {
+	if cs == nil {
+		return
+	}
+	if _, exists := cs.subworkflows[name]; exists {
+		return
+	}
+	cs.usedSubNames[name] = true
+	cs.subworkflows[name] = yamlBody
+	cs.subworkflowOrder = append(cs.subworkflowOrder, name)
+}
+
 // EvalContext holds compilation context for resolving $$, state names, and callback tokens.
 type EvalContext struct {
 	StateName          string
@@ -15,6 +69,8 @@ type EvalContext struct {
 	InSubFlow          bool              // true inside Parallel branch or Map iterator
 	SubFlowCollectStep string            // target collect step name for End: true inside subflows
 	StepNames          map[string]string // deterministic ASL state name -> unique YAML step ID
+	Compiler           *CompilerState    // shared compiler state for subworkflows & hoisted calls
+	Hoisted            *[]HoistedStep    // if non-nil, subworkflow intrinsic calls append here
 }
 
 // ValidateReferencePath checks that an ASL Reference Path ($ or $$ or $.field) is syntactically valid.
@@ -159,29 +215,30 @@ func CompileJSONPath(path string, rootVar string, ctx EvalContext) (string, erro
 }
 
 func compileContextPath(path string, ctx EvalContext) string {
-	switch path {
-	case "$$":
+	switch {
+	case path == "$$":
 		return `{"Execution": {"Id": sys.get_env("GOOGLE_CLOUD_WORKFLOW_EXECUTION_ID"), "Input": input}, "State": {"Name": ` + quoteCWString(ctx.StateName) + `}}`
-	case "$$.Task.Token":
+	case path == "$$.Task.Token":
 		if ctx.CallbackVar != "" {
 			return fmt.Sprintf(`base64.encode(text.encode(json.encode_to_string({"callbackUrl": %s.url})))`, ctx.CallbackVar)
 		}
 		return `base64.encode(text.encode(json.encode_to_string({"executionId": sys.get_env("GOOGLE_CLOUD_WORKFLOW_EXECUTION_ID")})))`
-	case "$$.Execution.Id", "$$.Execution.Name":
+	case path == "$$.Execution.Id" || path == "$$.Execution.Name":
 		return `sys.get_env("GOOGLE_CLOUD_WORKFLOW_EXECUTION_ID")`
-	case "$$.Execution.StartTime":
+	case path == "$$.Execution.StartTime":
 		return `sys.now()`
-	case "$$.Execution.Input":
-		return `input`
-	case "$$.State.Name":
+	case path == "$$.Execution.Input" || strings.HasPrefix(path, "$$.Execution.Input.") || strings.HasPrefix(path, "$$.Execution.Input["):
+		return compilePathSuffix("input", strings.TrimPrefix(path, "$$.Execution.Input"))
+	case path == "$$.State.Name":
 		return quoteCWString(ctx.StateName)
-	case "$$.Map.Item.Value":
-		return `map_item`
-	case "$$.Map.Item.Index":
+	case path == "$$.Map.Item.Value" || strings.HasPrefix(path, "$$.Map.Item.Value.") || strings.HasPrefix(path, "$$.Map.Item.Value["):
+		return compilePathSuffix("map_item", strings.TrimPrefix(path, "$$.Map.Item.Value"))
+	case path == "$$.Map.Item.Index":
 		return `map_idx`
 	default:
+		base := `{"Execution": {"Id": sys.get_env("GOOGLE_CLOUD_WORKFLOW_EXECUTION_ID"), "Input": input}, "State": {"Name": ` + quoteCWString(ctx.StateName) + `}}`
 		suffix := strings.TrimPrefix(path, "$$")
-		return compilePathSuffix("context_data", suffix)
+		return compilePathSuffix(base, suffix)
 	}
 }
 
@@ -276,6 +333,10 @@ func isSimpleIdent(s string) bool {
 	if s == "" {
 		return false
 	}
+	switch s {
+	case "and", "or", "not", "in", "true", "false", "null":
+		return false
+	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9' && i > 0) || c == '_') {
@@ -317,9 +378,6 @@ func CompileIntrinsic(expr string, rootVar string, ctx EvalContext) (string, err
 		if len(compiled) < 1 {
 			return "", fmt.Errorf("States.Format requires at least 1 argument")
 		}
-		if len(compiled) == 1 {
-			return compiled[0], nil
-		}
 		return compileStatesFormat(args[0], compiled[0], compiled[1:]), nil
 
 	case "States.StringToJson":
@@ -341,7 +399,18 @@ func CompileIntrinsic(expr string, rootVar string, ctx EvalContext) (string, err
 		if len(compiled) != 2 {
 			return "", fmt.Errorf("States.ArrayPartition requires 2 arguments")
 		}
-		return fmt.Sprintf("list.slice(%s, 0, %s)", compiled[0], compiled[1]), nil
+		ctx.Compiler.RegisterSubworkflow("cw_states_array_partition", cwStatesArrayPartitionYAML)
+		if ctx.Hoisted != nil && ctx.Compiler != nil {
+			tmp := ctx.Compiler.AllocTempVar()
+			*ctx.Hoisted = append(*ctx.Hoisted, HoistedStep{
+				StepName:    "intrinsic_" + tmp,
+				Subworkflow: "cw_states_array_partition",
+				Args:        map[string]string{"arr": compiled[0], "size": compiled[1]},
+				TempVar:     tmp,
+			})
+			return tmp, nil
+		}
+		return fmt.Sprintf("cw_states_array_partition(%s, %s)", compiled[0], compiled[1]), nil
 
 	case "States.ArrayContains":
 		if len(compiled) != 2 {
@@ -353,7 +422,18 @@ func CompileIntrinsic(expr string, rootVar string, ctx EvalContext) (string, err
 		if len(compiled) != 3 {
 			return "", fmt.Errorf("States.ArrayRange requires 3 arguments")
 		}
-		return fmt.Sprintf("list.range(%s, %s, %s)", compiled[0], compiled[1], compiled[2]), nil
+		ctx.Compiler.RegisterSubworkflow("cw_states_array_range", cwStatesArrayRangeYAML)
+		if ctx.Hoisted != nil && ctx.Compiler != nil {
+			tmp := ctx.Compiler.AllocTempVar()
+			*ctx.Hoisted = append(*ctx.Hoisted, HoistedStep{
+				StepName:    "intrinsic_" + tmp,
+				Subworkflow: "cw_states_array_range",
+				Args:        map[string]string{"start_val": compiled[0], "end_val": compiled[1], "step_val": compiled[2]},
+				TempVar:     tmp,
+			})
+			return tmp, nil
+		}
+		return fmt.Sprintf("cw_states_array_range(%s, %s, %s)", compiled[0], compiled[1], compiled[2]), nil
 
 	case "States.ArrayGetItem":
 		if len(compiled) != 2 {
@@ -371,7 +451,18 @@ func CompileIntrinsic(expr string, rootVar string, ctx EvalContext) (string, err
 		if len(compiled) != 1 {
 			return "", fmt.Errorf("States.ArrayUnique requires 1 argument")
 		}
-		return fmt.Sprintf("list.distinct(%s)", compiled[0]), nil
+		ctx.Compiler.RegisterSubworkflow("cw_states_array_unique", cwStatesArrayUniqueYAML)
+		if ctx.Hoisted != nil && ctx.Compiler != nil {
+			tmp := ctx.Compiler.AllocTempVar()
+			*ctx.Hoisted = append(*ctx.Hoisted, HoistedStep{
+				StepName:    "intrinsic_" + tmp,
+				Subworkflow: "cw_states_array_unique",
+				Args:        map[string]string{"arr": compiled[0]},
+				TempVar:     tmp,
+			})
+			return tmp, nil
+		}
+		return fmt.Sprintf("cw_states_array_unique(%s)", compiled[0]), nil
 
 	case "States.Base64Encode":
 		if len(compiled) != 1 {
@@ -405,13 +496,42 @@ func CompileIntrinsic(expr string, rootVar string, ctx EvalContext) (string, err
 		if len(compiled) != 3 {
 			return "", fmt.Errorf("States.JsonMerge requires 3 arguments")
 		}
-		return fmt.Sprintf("map.merge(%s, %s)", compiled[0], compiled[1]), nil
+		if strings.TrimSpace(args[2]) == "false" {
+			return fmt.Sprintf("map.merge(%s, %s)", compiled[0], compiled[1]), nil
+		}
+		ctx.Compiler.RegisterSubworkflow("cw_states_json_merge", cwStatesJsonMergeYAML)
+		if ctx.Hoisted != nil && ctx.Compiler != nil {
+			tmp := ctx.Compiler.AllocTempVar()
+			*ctx.Hoisted = append(*ctx.Hoisted, HoistedStep{
+				StepName:    "intrinsic_" + tmp,
+				Subworkflow: "cw_states_json_merge",
+				Args:        map[string]string{"a": compiled[0], "b": compiled[1], "deep": compiled[2]},
+				TempVar:     tmp,
+			})
+			return tmp, nil
+		}
+		return fmt.Sprintf("cw_states_json_merge(%s, %s, %s)", compiled[0], compiled[1], compiled[2]), nil
 
 	case "States.MathRandom":
 		if len(compiled) < 2 || len(compiled) > 3 {
 			return "", fmt.Errorf("States.MathRandom requires 2 or 3 arguments")
 		}
-		return fmt.Sprintf("math.floor(math.random() * (%s - %s) + %s)", compiled[1], compiled[0], compiled[0]), nil
+		seedExpr := "null"
+		if len(compiled) == 3 {
+			seedExpr = compiled[2]
+		}
+		ctx.Compiler.RegisterSubworkflow("cw_states_math_random", cwStatesMathRandomYAML)
+		if ctx.Hoisted != nil && ctx.Compiler != nil {
+			tmp := ctx.Compiler.AllocTempVar()
+			*ctx.Hoisted = append(*ctx.Hoisted, HoistedStep{
+				StepName:    "intrinsic_" + tmp,
+				Subworkflow: "cw_states_math_random",
+				Args:        map[string]string{"start_val": compiled[0], "end_val": compiled[1], "seed_val": seedExpr},
+				TempVar:     tmp,
+			})
+			return tmp, nil
+		}
+		return fmt.Sprintf("cw_states_math_random(%s, %s, %s)", compiled[0], compiled[1], seedExpr), nil
 
 	case "States.MathAdd":
 		if len(compiled) != 2 {
@@ -439,24 +559,43 @@ func CompileIntrinsic(expr string, rootVar string, ctx EvalContext) (string, err
 func compileStatesFormat(rawTemplate, compiledTemplate string, argExprs []string) string {
 	trimmed := strings.TrimSpace(rawTemplate)
 	if len(trimmed) >= 2 && (trimmed[0] == '\'' || trimmed[0] == '"') {
-		tmpl := unquoteIntrinsicString(trimmed)
-		parts := strings.Split(tmpl, "{}")
-		if len(parts) > 1 {
-			var pieces []string
-			for i, part := range parts {
-				if part != "" {
-					pieces = append(pieces, quoteCWString(part))
-				}
-				if i < len(parts)-1 && i < len(argExprs) {
-					pieces = append(pieces, fmt.Sprintf("string(%s)", argExprs[i]))
+		inner := trimmed[1 : len(trimmed)-1]
+		var pieces []string
+		var lit strings.Builder
+		argIdx := 0
+		for i := 0; i < len(inner); {
+			if inner[i] == '\\' && i+1 < len(inner) {
+				next := inner[i+1]
+				switch next {
+				case '\\', '{', '}', '\'', '"':
+					lit.WriteByte(next)
+					i += 2
+					continue
 				}
 			}
-			if len(pieces) == 0 {
-				return `""`
+			if i+1 < len(inner) && inner[i] == '{' && inner[i+1] == '}' && argIdx < len(argExprs) {
+				if lit.Len() > 0 {
+					pieces = append(pieces, quoteCWString(lit.String()))
+					lit.Reset()
+				}
+				pieces = append(pieces, fmt.Sprintf("string(%s)", argExprs[argIdx]))
+				argIdx++
+				i += 2
+				continue
 			}
-			return strings.Join(pieces, " + ")
+			lit.WriteByte(inner[i])
+			i++
 		}
-		return quoteCWString(tmpl)
+		if lit.Len() > 0 {
+			pieces = append(pieces, quoteCWString(lit.String()))
+		}
+		if len(pieces) == 0 {
+			return `""`
+		}
+		return strings.Join(pieces, " + ")
+	}
+	if len(argExprs) == 0 {
+		return compiledTemplate
 	}
 	if len(argExprs) == 1 {
 		return fmt.Sprintf("text.replace_all(%s, \"{}\", string(%s))", compiledTemplate, argExprs[0])
@@ -560,11 +699,179 @@ func unquoteIntrinsicString(s string) string {
 		return s
 	}
 	inner := s[1 : len(s)-1]
-	inner = strings.ReplaceAll(inner, `\'`, `'`)
-	inner = strings.ReplaceAll(inner, `\"`, `"`)
-	inner = strings.ReplaceAll(inner, `\\`, `\`)
-	return inner
+	var b strings.Builder
+	b.Grow(len(inner))
+	for i := 0; i < len(inner); i++ {
+		if inner[i] == '\\' && i+1 < len(inner) {
+			switch inner[i+1] {
+			case '\'', '"', '\\', '{', '}':
+				b.WriteByte(inner[i+1])
+				i++
+				continue
+			}
+		}
+		b.WriteByte(inner[i])
+	}
+	return b.String()
 }
+
+// SubworkflowsYAML returns all registered helper subworkflows concatenated in deterministic order.
+func (cs *CompilerState) SubworkflowsYAML() string {
+	if cs == nil || len(cs.subworkflowOrder) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, name := range cs.subworkflowOrder {
+		b.WriteByte('\n')
+		b.WriteString(strings.TrimRight(cs.subworkflows[name], "\n"))
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+const cwStatesArrayPartitionYAML = `cw_states_array_partition:
+  params: [arr, size]
+  steps:
+    - validate:
+        switch:
+          - condition: ${size <= 0}
+            raise:
+              Error: "States.IntrinsicFailure"
+              Cause: "ArrayPartition chunk size must be > 0"
+    - init:
+        assign:
+          - out: []
+          - cur: []
+    - iter:
+        for:
+          value: item
+          in: ${arr}
+          steps:
+            - push:
+                assign:
+                  - cur: ${list.concat(cur, [item])}
+            - flush_check:
+                switch:
+                  - condition: ${len(cur) >= size}
+                    assign:
+                      - out: ${list.concat(out, [cur])}
+                      - cur: []
+    - flush_tail:
+        switch:
+          - condition: ${len(cur) > 0}
+            assign:
+              - out: ${list.concat(out, [cur])}
+    - done:
+        return: ${out}`
+
+const cwStatesArrayRangeYAML = `cw_states_array_range:
+  params: [start_val, end_val, step_val]
+  steps:
+    - validate:
+        switch:
+          - condition: ${step_val == 0}
+            raise:
+              Error: "States.IntrinsicFailure"
+              Cause: "ArrayRange step must be non-zero"
+    - init:
+        assign:
+          - out: []
+          - cur: ${int(start_val)}
+          - end_i: ${int(end_val)}
+          - step_i: ${int(step_val)}
+    - loop_check:
+        switch:
+          - condition: ${(step_i > 0 and cur <= end_i) or (step_i < 0 and cur >= end_i)}
+            assign:
+              - out: ${list.concat(out, [cur])}
+              - cur: ${cur + step_i}
+            next: loop_check
+    - done:
+        return: ${out}`
+
+const cwStatesArrayUniqueYAML = `cw_states_array_unique:
+  params: [arr]
+  steps:
+    - init:
+        assign:
+          - out: []
+    - iter:
+        for:
+          value: item
+          in: ${arr}
+          steps:
+            - add_if_new:
+                switch:
+                  - condition: ${not (item in out)}
+                    assign:
+                      - out: ${list.concat(out, [item])}
+    - done:
+        return: ${out}`
+
+const cwStatesJsonMergeYAML = `cw_states_json_merge:
+  params: [a, b, deep]
+  steps:
+    - check_deep:
+        switch:
+          - condition: ${not deep}
+            return: ${map.merge(a, b)}
+    - init:
+        assign:
+          - out: ${a}
+    - iter:
+        for:
+          value: k
+          in: ${keys(b)}
+          steps:
+            - check_nested:
+                switch:
+                  - condition: '${(k in out) and get_type(out[k]) == "map" and get_type(b[k]) == "map"}'
+                    next: merge_nested
+                  - condition: true
+                    assign:
+                      - out[k]: ${b[k]}
+                    next: iter_continue
+            - merge_nested:
+                call: cw_states_json_merge
+                args:
+                  a: ${out[k]}
+                  b: ${b[k]}
+                  deep: true
+                result: merged_child
+            - set_nested:
+                assign:
+                  - out[k]: ${merged_child}
+            - iter_continue:
+                assign:
+                  - _noop: true
+    - done:
+        return: ${out}`
+
+const cwStatesMathRandomYAML = `cw_states_math_random:
+  params: [start_val, end_val, seed_val]
+  steps:
+    - validate:
+        switch:
+          - condition: ${end_val <= start_val}
+            raise:
+              Error: "States.IntrinsicFailure"
+              Cause: "MathRandom end must be greater than start"
+    - pick_seed:
+        switch:
+          - condition: ${seed_val == null}
+            assign:
+              - s: ${int(sys.now() * 1000000)}
+          - condition: true
+            assign:
+              - s: ${int(seed_val)}
+    - compute:
+        assign:
+          - span: ${int(end_val) - int(start_val)}
+          - norm: ${math.abs(s) % 2147483647}
+          - mixed: ${(norm * 48271 + 12345) % 2147483647}
+          - out: ${int(start_val) + (mixed % span)}
+    - done:
+        return: ${out}`
 
 // CompilePayloadTemplate compiles a JSON Parameters/ResultSelector/ItemSelector object
 // into a Cloud Workflows expression string (without outer ${...}).

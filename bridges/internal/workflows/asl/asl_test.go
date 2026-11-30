@@ -178,17 +178,22 @@ func TestF43CorpusAll18IntrinsicsAnd5StageIOPipeline(t *testing.T) {
 		"uuid.generate()",
 		"json.decode(",
 		"json.encode_to_string(",
-		"list.slice(",
-		"list.range(",
+		"call: cw_states_array_partition",
+		"call: cw_states_array_range",
 		"len(",
-		"list.distinct(",
+		"call: cw_states_array_unique",
 		"base64.encode(text.encode(",
 		"text.decode(base64.decode(",
 		"hex.encode(hash.sha256(",
 		"map.merge(",
-		"math.random()",
+		"call: cw_states_math_random",
 		"text.split(",
 		"GOOGLE_CLOUD_WORKFLOW_EXECUTION_ID",
+		"raw_http_ExerciseIntrinsics.body",
+		"cw_states_array_partition:",
+		"cw_states_array_range:",
+		"cw_states_array_unique:",
+		"cw_states_math_random:",
 		"retry:",
 		"max_retries: 4",
 		"multiplier: 1.5",
@@ -453,8 +458,8 @@ func TestCompileTranspilerEdgeCases(t *testing.T) {
 		t.Errorf("multi-Retry predicate missing ErrA or ErrB:\n%s", res.YAML)
 	}
 
-	// 3. Catch ResultPath merges task_err into $.caughtErr via catch_apply_0, and ResultPath: null omits assign on catch_apply_1
-	if !strings.Contains(res.YAML, "- catch_apply_0:") || !strings.Contains(res.YAML, `map.merge(state_data, {"caughtErr": task_err})`) {
+	// 3. Catch ResultPath normalizes task_err to asl_err_0 and merges into $.caughtErr via catch_apply_0, and ResultPath: null omits assign on catch_apply_1
+	if !strings.Contains(res.YAML, "- catch_apply_0:") || !strings.Contains(res.YAML, `call: cw_normalize_asl_error`) || !strings.Contains(res.YAML, `map.merge(state_data, {"caughtErr": asl_err_0})`) {
 		t.Errorf("Catch ResultPath assignment missing:\n%s", res.YAML)
 	}
 	if !strings.Contains(res.YAML, "- catch_apply_1:") {
@@ -486,7 +491,7 @@ func TestASLCompilerAndJSONPathRegressions(t *testing.T) {
 		t.Fatalf("buildNestedMergeExpr($['a.b']) = %q, want %q", gotMerge, wantMerge)
 	}
 	gotNested := buildNestedMergeExpr("state_data", "$.outer['a.b'].leaf", "res")
-	wantNested := `map.merge(state_data, {"outer": {"a.b": {"leaf": res}}})`
+	wantNested := `map.merge(state_data, {"outer": map.merge(default(map.get(state_data, "outer"), {}), {"a.b": map.merge(default(map.get(default(map.get(state_data, "outer"), {}), "a.b"), {}), {"leaf": res})})})`
 	if gotNested != wantNested {
 		t.Fatalf("buildNestedMergeExpr($.outer['a.b'].leaf) = %q, want %q", gotNested, wantNested)
 	}
@@ -507,5 +512,162 @@ func TestASLCompilerAndJSONPathRegressions(t *testing.T) {
 	}
 	if !strings.Contains(gotFmt, "string(state_data.a)") || !strings.Contains(gotFmt, "string(state_data.b)") {
 		t.Fatalf("States.Format dropped argument(s): %q", gotFmt)
+	}
+
+	// 4. Escaped braces in States.Format are preserved as literals without consuming arguments.
+	gotEsc, err := CompileIntrinsic(`States.Format('prefix \{a\} \{} val={}', $.x)`, "state_data", EvalContext{})
+	if err != nil {
+		t.Fatalf("CompileIntrinsic(escaped States.Format) err = %v", err)
+	}
+	wantEsc := `"prefix {a} {} val=" + string(state_data.x)`
+	if gotEsc != wantEsc {
+		t.Fatalf("escaped States.Format = %q, want %q", gotEsc, wantEsc)
+	}
+
+	// 5. Nested context object paths $$.Map.Item.Value.sku and $$.Execution.Input.correlationId.
+	gotMapField, err := CompileJSONPath("$$.Map.Item.Value.sku", "state_data", EvalContext{})
+	if err != nil || gotMapField != "map_item.sku" {
+		t.Fatalf("CompileJSONPath($$.Map.Item.Value.sku) = %q err=%v, want map_item.sku", gotMapField, err)
+	}
+	gotInField, err := CompileJSONPath("$$.Execution.Input.correlationId", "state_data", EvalContext{})
+	if err != nil || gotInField != "input.correlationId" {
+		t.Fatalf("CompileJSONPath($$.Execution.Input.correlationId) = %q err=%v, want input.correlationId", gotInField, err)
+	}
+}
+
+func TestASLFixedSubworkflowParallelWaitChoiceAndDeepMerge(t *testing.T) {
+	aslJSON := `{
+		"StartAt": "ChoiceStage",
+		"States": {
+			"ChoiceStage": {
+				"Type": "Choice",
+				"InputPath": "$.meta",
+				"OutputPath": "$.payload",
+				"Choices": [
+					{"Variable": "$.ts", "TimestampGreaterThan": "2026-01-01T00:00:00Z", "Next": "WaitStage"}
+				],
+				"Default": "FailStage"
+			},
+			"WaitStage": {
+				"Type": "Wait",
+				"InputPath": "$.timing",
+				"SecondsPath": "$.delay",
+				"OutputPath": "$.body",
+				"Next": "DeepMergePass"
+			},
+			"DeepMergePass": {
+				"Type": "Pass",
+				"Parameters": {
+					"merged.$": "States.JsonMerge($.a, $.b, true)",
+					"fmt.$": "States.Format('escaped \\{braces\\} {}', $.k)"
+				},
+				"ResultPath": "$.nested.mergedOut",
+				"Next": "ParStage"
+			},
+			"ParStage": {
+				"Type": "Parallel",
+				"Branches": [
+					{"StartAt": "B1", "States": {"B1": {"Type": "Pass", "End": true}}}
+				],
+				"End": true
+			},
+			"FailStage": {"Type": "Fail", "Error": "BadTime", "Cause": "too early"}
+		}
+	}`
+	res, err := Compile([]byte(aslJSON), CompileOptions{})
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	assertValidYAML(t, res.YAML)
+	for _, want := range []string{
+		"time.parse(state_data.meta.ts) > time.parse(\"2026-01-01T00:00:00Z\")",
+		"choice_default_ChoiceStage:",
+		"seconds: ${state_data.timing.delay}",
+		"output_WaitStage:",
+		"call: cw_states_json_merge",
+		"cw_states_json_merge:",
+		`"escaped {braces} " + string(state_data.k)`,
+		"default(map.get(state_data, \"nested\"), {})",
+		"sub_ParStage_branch_0:",
+		"assemble_ParStage:",
+		`{"Error": "BadTime", "Cause": "too early"}`,
+	} {
+		if !strings.Contains(res.YAML, want) {
+			t.Errorf("YAML missing %q:\n%s", want, res.YAML)
+		}
+	}
+}
+
+func TestChoiceIsPresentNestedMissingAndNonMap(t *testing.T) {
+	aslJSON := `{
+		"StartAt": "CheckNested",
+		"States": {
+			"CheckNested": {
+				"Type": "Choice",
+				"Choices": [
+					{"Variable": "$.missingParent.child", "IsPresent": true, "Next": "Found"},
+					{"Variable": "$.missingParent.child", "IsPresent": false, "Next": "Missing"},
+					{"Variable": "$.a.b.c", "IsPresent": true, "Next": "Found"},
+					{"Variable": "$.a.b.c", "IsPresent": false, "Next": "Missing"},
+					{"Variable": "$.scalar.child", "IsPresent": true, "Next": "Found"},
+					{"Variable": "$.scalar.child", "IsPresent": false, "Next": "Missing"},
+					{"Variable": "$.presentParent.child", "IsPresent": true, "Next": "Found"},
+					{"Variable": "$.items[0].child", "IsPresent": true, "Next": "Found"},
+					{"Variable": "$$.Execution.Input.meta.trace", "IsPresent": false, "Next": "Missing"}
+				],
+				"Default": "Missing"
+			},
+			"Found": {"Type": "Succeed"},
+			"Missing": {"Type": "Pass", "Result": {"ok": true}, "End": true}
+		}
+	}`
+
+	res, err := Compile([]byte(aslJSON), CompileOptions{})
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	assertValidYAML(t, res.YAML)
+
+	for _, want := range []string{
+		`(get_type(state_data) == "map" and ("missingParent" in state_data) and get_type(state_data.missingParent) == "map" and ("child" in state_data.missingParent))`,
+		`(not (get_type(state_data) == "map" and ("missingParent" in state_data) and get_type(state_data.missingParent) == "map" and ("child" in state_data.missingParent)))`,
+		`(get_type(state_data) == "map" and ("a" in state_data) and get_type(state_data.a) == "map" and ("b" in state_data.a) and get_type(state_data.a.b) == "map" and ("c" in state_data.a.b))`,
+		`(not (get_type(state_data) == "map" and ("a" in state_data) and get_type(state_data.a) == "map" and ("b" in state_data.a) and get_type(state_data.a.b) == "map" and ("c" in state_data.a.b)))`,
+		`(get_type(state_data) == "map" and ("scalar" in state_data) and get_type(state_data.scalar) == "map" and ("child" in state_data.scalar))`,
+		`(not (get_type(state_data) == "map" and ("scalar" in state_data) and get_type(state_data.scalar) == "map" and ("child" in state_data.scalar)))`,
+		`(get_type(state_data) == "map" and ("presentParent" in state_data) and get_type(state_data.presentParent) == "map" and ("child" in state_data.presentParent))`,
+		`(get_type(state_data) == "map" and ("items" in state_data) and get_type(state_data.items) == "list" and len(state_data.items) > 0 and get_type(state_data.items[0]) == "map" and ("child" in state_data.items[0]))`,
+		`(not (get_type(input) == "map" and ("meta" in input) and get_type(input.meta) == "map" and ("trace" in input.meta)))`,
+	} {
+		if !strings.Contains(res.YAML, want) {
+			t.Errorf("compiled YAML missing guarded IsPresent condition %q:\n%s", want, res.YAML)
+		}
+	}
+
+	// Ensure Type-checking comparators (IsNull, IsString) still emit direct access per ASL spec.
+	typeCheckASL := `{
+		"StartAt": "CheckTypes",
+		"States": {
+			"CheckTypes": {
+				"Type": "Choice",
+				"Choices": [
+					{"Variable": "$.a.b", "IsNull": true, "Next": "Ok"},
+					{"Variable": "$.a.c", "IsString": true, "Next": "Ok"}
+				],
+				"Default": "Ok"
+			},
+			"Ok": {"Type": "Succeed"}
+		}
+	}`
+	typeRes, err := Compile([]byte(typeCheckASL), CompileOptions{})
+	if err != nil {
+		t.Fatalf("Compile typeCheckASL: %v", err)
+	}
+	assertValidYAML(t, typeRes.YAML)
+	if !strings.Contains(typeRes.YAML, "(state_data.a.b == null)") {
+		t.Errorf("IsNull should retain direct ASL path access:\n%s", typeRes.YAML)
+	}
+	if !strings.Contains(typeRes.YAML, `(get_type(state_data.a.c) == "string")`) {
+		t.Errorf("IsString should retain direct ASL path access:\n%s", typeRes.YAML)
 	}
 }

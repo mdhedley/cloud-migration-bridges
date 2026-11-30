@@ -1,0 +1,388 @@
+{
+  "schemaVersion": "1.0",
+  "upstreamSource": {
+    "repo": "https://github.com/aws-samples/aws-stepfunctions-examples",
+    "commit": "88855b62216b71d45ec7a3fd1e8ec44ff5f0d683",
+    "license": "MIT-0"
+  },
+  "vectors": [
+    {
+      "id": "choice-string-equals",
+      "aslFile": "choice_all_comparators.asl.json",
+      "description": "StringEquals comparator",
+      "input": {"suite": "string", "s": "exact", "expected": "other"},
+      "mockTaskResponses": {},
+      "expectedState": "SUCCEEDED",
+      "expectedOutput": {"matched": "StringEquals"}
+    },
+    {
+      "id": "choice-string-equals-path",
+      "aslFile": "choice_all_comparators.asl.json",
+      "description": "StringEqualsPath comparator",
+      "input": {"suite": "string", "s": "dynamic-val", "expected": "dynamic-val"},
+      "mockTaskResponses": {},
+      "expectedState": "SUCCEEDED",
+      "expectedOutput": {"matched": "StringEqualsPath"}
+    },
+    {
+      "id": "choice-string-matches-glob",
+      "aslFile": "choice_all_comparators.asl.json",
+      "description": "StringMatches glob wildcard comparator",
+      "input": {"suite": "string", "s": "ord-9981-ok", "expected": "nope"},
+      "mockTaskResponses": {},
+      "expectedState": "SUCCEEDED",
+      "expectedOutput": {"matched": "StringMatches"}
+    },
+    {
+      "id": "choice-string-lt-lte-gt-gte",
+      "aslFile": "choice_all_comparators.asl.json",
+      "description": "StringLessThan comparator",
+      "input": {"suite": "string", "s": "alpha", "expected": "nope"},
+      "mockTaskResponses": {},
+      "expectedState": "SUCCEEDED",
+      "expectedOutput": {"matched": "StringLessThan"}
+    },
+    {
+      "id": "choice-string-gte",
+      "aslFile": "choice_all_comparators.asl.json",
+      "description": "StringGreaterThanEquals comparator",
+      "input": {"suite": "string", "s": "w", "expected": "nope"},
+      "mockTaskResponses": {},
+      "expectedState": "SUCCEEDED",
+      "expectedOutput": {"matched": "StringGreaterThanEquals"}
+    },
+    {
+      "id": "choice-numeric-equals-path",
+      "aslFile": "choice_all_comparators.asl.json",
+      "description": "NumericEqualsPath comparator",
+      "input": {"suite": "numeric", "n": 77, "expected": 77},
+      "mockTaskResponses": {},
+      "expectedState": "SUCCEEDED",
+      "expectedOutput": {"matched": "NumericEqualsPath"}
+    },
+    {
+      "id": "choice-numeric-lt-gt",
+      "aslFile": "choice_all_comparators.asl.json",
+      "description": "NumericGreaterThan comparator",
+      "input": {"suite": "numeric", "n": 150, "expected": 0},
+      "mockTaskResponses": {},
+      "expectedState": "SUCCEEDED",
+      "expectedOutput": {"matched": "NumericGreaterThan"}
+    },
+    {
+      "id": "choice-boolean-equals-path",
+      "aslFile": "choice_all_comparators.asl.json",
+      "description": "BooleanEqualsPath comparator",
+      "input": {"suite": "boolean", "flag": false, "expected": false},
+      "mockTaskResponses": {},
+      "expectedState": "SUCCEEDED",
+      "expectedOutput": {"matched": "BooleanEqualsPath"}
+    },
+    {
+      "id": "choice-timestamp-tz-equals",
+      "aslFile": "choice_all_comparators.asl.json",
+      "description": "TimestampEquals across timezone offsets (+02:00 == Z)",
+      "input": {"suite": "timestamp", "ts": "2026-06-01T14:00:00+02:00"},
+      "mockTaskResponses": {},
+      "expectedState": "SUCCEEDED",
+      "expectedOutput": {"matched": "TimestampEquals"}
+    },
+    {
+      "id": "choice-timestamp-fractional-gte",
+      "aslFile": "choice_all_comparators.asl.json",
+      "description": "TimestampGreaterThanEquals with fractional seconds (.600Z > .500Z)",
+      "input": {"suite": "timestamp", "ts": "2026-06-01T12:00:00.600Z"},
+      "mockTaskResponses": {},
+      "expectedState": "SUCCEEDED",
+      "expectedOutput": {"matched": "TimestampGreaterThanEquals"}
+    },
+    {
+      "id": "choice-types-is-present-and-absent",
+      "aslFile": "choice_all_comparators.asl.json",
+      "description": "IsPresent false when keys absent",
+      "input": {"suite": "types"},
+      "mockTaskResponses": {},
+      "expectedState": "SUCCEEDED",
+      "expectedOutput": {"matched": "IsNotPresent"}
+    },
+    {
+      "id": "choice-nested-is-present-missing-parent",
+      "aslFile": "choice_all_comparators.asl.json",
+      "description": "IsPresent true/false on nested missing parents ($.missingParent.child, $.a.b.c)",
+      "input": {"suite": "nested_present", "x": 1},
+      "mockTaskResponses": {},
+      "expectedState": "SUCCEEDED",
+      "expectedOutput": {"matched": "NestedIsNotPresent"}
+    },
+    {
+      "id": "choice-nested-is-present-non-map-parent",
+      "aslFile": "choice_all_comparators.asl.json",
+      "description": "IsPresent true/false when intermediate or parent is scalar/list/string",
+      "input": {"suite": "nested_present", "missingParent": 42, "a": {"b": "not-a-map"}},
+      "mockTaskResponses": {},
+      "expectedState": "SUCCEEDED",
+      "expectedOutput": {"matched": "NestedIsNotPresent"}
+    },
+    {
+      "id": "choice-nested-is-present-found",
+      "aslFile": "choice_all_comparators.asl.json",
+      "description": "IsPresent true on present nested key with null value",
+      "input": {"suite": "nested_present", "presentParent": {"child": null}},
+      "mockTaskResponses": {},
+      "expectedState": "SUCCEEDED",
+      "expectedOutput": {"matched": "NestedIsPresent"}
+    },
+    {
+      "id": "choice-types-is-null",
+      "aslFile": "choice_all_comparators.asl.json",
+      "description": "IsNull true",
+      "input": {"suite": "types", "val": null},
+      "mockTaskResponses": {},
+      "expectedState": "SUCCEEDED",
+      "expectedOutput": {"matched": "IsNull"}
+    },
+    {
+      "id": "choice-types-is-timestamp",
+      "aslFile": "choice_all_comparators.asl.json",
+      "description": "IsTimestamp true",
+      "input": {"suite": "types", "val": "2026-01-01T00:00:00Z"},
+      "mockTaskResponses": {},
+      "expectedState": "SUCCEEDED",
+      "expectedOutput": {"matched": "IsTimestamp"}
+    },
+    {
+      "id": "choice-types-is-numeric",
+      "aslFile": "choice_all_comparators.asl.json",
+      "description": "IsNumeric true",
+      "input": {"suite": "types", "val": 99.5},
+      "mockTaskResponses": {},
+      "expectedState": "SUCCEEDED",
+      "expectedOutput": {"matched": "IsNumeric"}
+    },
+    {
+      "id": "choice-compound-and-or-not",
+      "aslFile": "choice_all_comparators.asl.json",
+      "description": "Compound And/Or/Not rule",
+      "input": {"suite": "compound", "a": 1, "b": "no", "c": false},
+      "mockTaskResponses": {},
+      "expectedState": "SUCCEEDED",
+      "expectedOutput": {"matched": "Compound"}
+    },
+    {
+      "id": "choice-io-inputpath-outputpath",
+      "aslFile": "choice_all_comparators.asl.json",
+      "description": "Choice InputPath and OutputPath filtering",
+      "input": {"suite": "io", "in": {"ok": true}, "out": {"picked": "yes"}},
+      "mockTaskResponses": {},
+      "expectedState": "SUCCEEDED",
+      "expectedOutput": {"picked": "yes"}
+    },
+    {
+      "id": "choice-default-fail",
+      "aslFile": "choice_all_comparators.asl.json",
+      "description": "Choice Default routes to Fail state",
+      "input": {"suite": "unknown"},
+      "mockTaskResponses": {},
+      "expectedState": "FAILED",
+      "expectedError": "NoChoiceMatched"
+    },
+    {
+      "id": "intrinsics-all-18",
+      "aslFile": "intrinsic_functions.asl.json",
+      "description": "All 18 ASL States.* intrinsic functions including escaped Format, ArrayPartition chunks, ArrayRange negative step, ArrayUnique, JsonMerge deep vs shallow, MathRandom seeded, Hash, Base64, UUID",
+      "input": {
+        "id": "42",
+        "code": "ok",
+        "rawJson": "{\"nested\":true,\"count\":3}",
+        "obj": {"k": "v"},
+        "a": 1,
+        "b": 2,
+        "items": ["a", "b", "c", "d", "e"],
+        "dups": ["x", "y", "x", "z", "y"],
+        "txt": "hello",
+        "b64": "d29ybGQ=",
+        "left": {"top": 1, "nested": {"keep": true, "x": 10}},
+        "right": {"extra": 2, "nested": {"x": 20, "y": 30}},
+        "x": 15,
+        "csv": "p1,p2,p3"
+      },
+      "mockTaskResponses": {},
+      "expectedState": "SUCCEEDED",
+      "expectedOutput": {
+        "fmt": "order-42-ok",
+        "fmtEscaped": "lit {braces} {} v=42",
+        "parsed": {"nested": true, "count": 3},
+        "dumped": "{\"k\":\"v\"}",
+        "arr": [1, 2, 99],
+        "part": [["a", "b"], ["c", "d"], ["e"]],
+        "hasYes": true,
+        "hasNo": false,
+        "rngAsc": [1, 3, 5],
+        "rngDesc": [5, 3, 1],
+        "item1": "b",
+        "arrLen": 5,
+        "uniq": ["x", "y", "z"],
+        "b64e": "aGVsbG8=",
+        "b64d": "world",
+        "sha256": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+        "md5": "5d41402abc4b2a76b9719d911017c592",
+        "mergedShallow": {"top": 1, "extra": 2, "nested": {"x": 20, "y": 30}},
+        "mergedDeep": {"top": 1, "extra": 2, "nested": {"keep": true, "x": 20, "y": 30}},
+        "randSeeded": 17,
+        "sum": 22,
+        "split": ["p1", "p2", "p3"],
+        "uuidHyphenCount": 5
+      }
+    },
+    {
+      "id": "retry-transient-then-succeed",
+      "aslFile": "retry_catch_backoff.asl.json",
+      "description": "Retry CustomTransientError twice and succeed on 3rd attempt",
+      "input": {"orderId": "ord-1", "meta": {"traceId": "tr-1"}},
+      "mockTaskResponses": {
+        "/worker/retry-catch": [
+          {"status": 503, "body": {"Error": "CustomTransientError", "Cause": "blip-1"}},
+          {"status": 503, "body": {"Error": "CustomTransientError", "Cause": "blip-2"}},
+          {"status": 200, "body": {"accepted": true}}
+        ]
+      },
+      "expectedState": "SUCCEEDED",
+      "expectedOutput": {
+        "orderId": "ord-1",
+        "meta": {"traceId": "tr-1"},
+        "taskResult": {"accepted": true}
+      }
+    },
+    {
+      "id": "catch-validation-preserves-sibling-keys",
+      "aslFile": "retry_catch_backoff.asl.json",
+      "description": "Catch CustomValidationError with nested ResultPath $.meta.err preserving $.meta.traceId",
+      "input": {"orderId": "ord-2", "meta": {"traceId": "tr-2"}},
+      "mockTaskResponses": {
+        "/worker/retry-catch": [
+          {"status": 400, "body": {"Error": "CustomValidationError", "Cause": "missing sku"}}
+        ]
+      },
+      "expectedState": "SUCCEEDED",
+      "expectedOutput": {
+        "orderId": "ord-2",
+        "meta": {
+          "traceId": "tr-2",
+          "err": {"Error": "CustomValidationError", "Cause": "missing sku"}
+        },
+        "status": "validation-handled"
+      }
+    },
+    {
+      "id": "catch-timeout-504",
+      "aslFile": "retry_catch_backoff.asl.json",
+      "description": "Catch States.Timeout on HTTP 504",
+      "input": {"orderId": "ord-3", "meta": {"traceId": "tr-3"}},
+      "mockTaskResponses": {
+        "/worker/retry-catch": [
+          {"status": 504, "body": {"message": "gateway timeout"}}
+        ]
+      },
+      "expectedState": "SUCCEEDED",
+      "expectedOutput": {
+        "orderId": "ord-3",
+        "meta": {"traceId": "tr-3"},
+        "timeoutErr": {"Error": "States.Timeout", "Cause": "HTTP 504"},
+        "status": "timeout-handled"
+      }
+    },
+    {
+      "id": "catch-states-all-resultpath-null",
+      "aslFile": "retry_catch_backoff.asl.json",
+      "description": "Catch States.ALL with ResultPath: null preserves original input",
+      "input": {"orderId": "ord-4", "meta": {"traceId": "tr-4"}},
+      "mockTaskResponses": {
+        "/worker/retry-catch": [
+          {"status": 500, "body": {"Error": "UnexpectedCrash", "Cause": "kaboom"}}
+        ]
+      },
+      "expectedState": "SUCCEEDED",
+      "expectedOutput": {
+        "orderId": "ord-4",
+        "meta": {"traceId": "tr-4"},
+        "status": "fallback-handled"
+      }
+    },
+    {
+      "id": "map-and-parallel-deterministic-order",
+      "aslFile": "map_and_parallel.asl.json",
+      "description": "Parallel branches + nested ResultPath preserving sibling key + Map ItemSelector & deterministic item order",
+      "input": {
+        "orderId": "ord-77",
+        "priority": "EXPRESS",
+        "customer": {"id": "cust-9"},
+        "summary": {"createdBy": "api"},
+        "items": [
+          {"sku": "SKU-A", "qty": 1},
+          {"sku": "SKU-B", "qty": 4},
+          {"sku": "SKU-C", "qty": 2}
+        ]
+      },
+      "mockTaskResponses": {
+        "/worker/verify-customer": [
+          {"status": 200, "body": {"ok": true, "tier": "GOLD"}}
+        ],
+        "/worker/reserve-item": [
+          {"status": 200, "body": {"reserved": true}},
+          {"status": 200, "body": {"reserved": true}},
+          {"status": 200, "body": {"reserved": true}}
+        ]
+      },
+      "expectedState": "SUCCEEDED",
+      "expectedOutput": {
+        "orderId": "ord-77",
+        "priority": "EXPRESS",
+        "customer": {"id": "cust-9"},
+        "summary": {
+          "createdBy": "api",
+          "parallel": {
+            "customerCheck": {"verified": true, "tier": "GOLD"},
+            "shippingPlan": {"route": "AIR", "slaHours": 24}
+          }
+        },
+        "items": [
+          {"sku": "SKU-A", "qty": 1},
+          {"sku": "SKU-B", "qty": 4},
+          {"sku": "SKU-C", "qty": 2}
+        ],
+        "reservations": [
+          {"sku": "SKU-A", "qty": 1, "index": 0, "orderId": "ord-77", "reservation": {"reserved": true}},
+          {"sku": "SKU-B", "qty": 4, "index": 1, "orderId": "ord-77", "reservation": {"reserved": true}},
+          {"sku": "SKU-C", "qty": 2, "index": 2, "orderId": "ord-77", "reservation": {"reserved": true}}
+        ]
+      }
+    },
+    {
+      "id": "io-path-5-stage-pipeline",
+      "aslFile": "io_path_processing.asl.json",
+      "description": "5-stage InputPath -> Parameters -> ResultSelector -> ResultPath -> OutputPath + ResultPath null + Wait I/O paths",
+      "input": {
+        "correlationId": "corr-900",
+        "request": {"id": "item-7", "qty": 3},
+        "audit": {"actor": "system"},
+        "timing": {"waitSec": 0}
+      },
+      "mockTaskResponses": {
+        "/worker/enrich": [
+          {"status": 200, "body": {"unitPrice": 19.5, "sku": "ABC", "ignored": true}}
+        ],
+        "/worker/audit-ping": [
+          {"status": 200, "body": {"ping": "pong"}}
+        ]
+      },
+      "expectedState": "SUCCEEDED",
+      "expectedOutput": {
+        "actor": "system",
+        "enriched": {
+          "price": 19.5,
+          "tag": "sku-ABC"
+        }
+      }
+    }
+  ]
+}

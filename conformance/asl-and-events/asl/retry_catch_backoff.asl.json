@@ -1,0 +1,56 @@
+{
+  "Comment": "Curated from aws-samples/aws-stepfunctions-examples (MIT-0, 88855b62216b71d45ec7a3fd1e8ec44ff5f0d683): Retry with exponential backoff + Catch ErrorEquals & ResultPath merge",
+  "StartAt": "ProcessOrderTask",
+  "States": {
+    "ProcessOrderTask": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::worker:retry-catch",
+      "TimeoutSeconds": 1,
+      "Retry": [
+        {
+          "ErrorEquals": ["CustomTransientError"],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 2,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["CustomValidationError"],
+          "ResultPath": "$.meta.err",
+          "Next": "HandleValidation"
+        },
+        {
+          "ErrorEquals": ["States.Timeout"],
+          "ResultPath": "$.timeoutErr",
+          "Next": "HandleTimeout"
+        },
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": null,
+          "Next": "HandleFallback"
+        }
+      ],
+      "ResultPath": "$.taskResult",
+      "End": true
+    },
+    "HandleValidation": {
+      "Type": "Pass",
+      "Result": "validation-handled",
+      "ResultPath": "$.status",
+      "End": true
+    },
+    "HandleTimeout": {
+      "Type": "Pass",
+      "Result": "timeout-handled",
+      "ResultPath": "$.status",
+      "End": true
+    },
+    "HandleFallback": {
+      "Type": "Pass",
+      "Result": "fallback-handled",
+      "ResultPath": "$.status",
+      "End": true
+    }
+  }
+}

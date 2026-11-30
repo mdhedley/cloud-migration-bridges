@@ -1,0 +1,174 @@
+{
+  "schemaVersion": "bridge.serverless.event-fixture.v1",
+  "eventType": "apigw_v2",
+  "description": "Clean-room event fixture for apigw_v2_http.json",
+  "sources": [
+    {
+      "repo": "aws-powertools/powertools-lambda-python",
+      "sha": "0bbc252e8bebba15057e3a7e9dff73fb6e6725ec",
+      "spdx": "MIT-0",
+      "path": "tests/events/apiGatewayProxyV2Event.json"
+    },
+    {
+      "repo": "aws/aws-lambda-go",
+      "sha": "41118539f90fa1989458560031d82a16b3686722",
+      "spdx": "Apache-2.0",
+      "path": "events/testdata/apigw-v2-request-no-authorizer.json"
+    }
+  ],
+  "upstreamCases": [
+    {
+      "id": "powertools-apigw-v2-http",
+      "source": "aws-powertools/powertools-lambda-python@0bbc252e8bebba15057e3a7e9dff73fb6e6725ec",
+      "upstreamPath": "tests/events/apiGatewayProxyV2Event.json",
+      "license": "MIT-0",
+      "eventType": "apigw_v2",
+      "payload": {
+        "version": "2.0",
+        "routeKey": "$default",
+        "rawPath": "/my/path",
+        "rawQueryString": "parameter1=value1&parameter1=value2&parameter2=value",
+        "cookies": [
+          "cookie1",
+          "cookie2"
+        ],
+        "headers": {
+          "Header1": "value1",
+          "Header2": "value1,value2"
+        },
+        "queryStringParameters": {
+          "parameter1": "value1,value2",
+          "parameter2": "value"
+        },
+        "requestContext": {
+          "accountId": "123456789012",
+          "apiId": "api-id",
+          "authentication": {
+            "clientCert": {
+              "clientCertPem": "CERT_CONTENT",
+              "subjectDN": "www.example.com",
+              "issuerDN": "Example issuer",
+              "serialNumber": "a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1:a1",
+              "validity": {
+                "notBefore": "May 28 12:30:02 2019 GMT",
+                "notAfter": "Aug  5 09:36:04 2021 GMT"
+              }
+            }
+          },
+          "authorizer": {
+            "jwt": {
+              "claims": {
+                "claim1": "value1",
+                "claim2": "value2"
+              },
+              "scopes": [
+                "scope1",
+                "scope2"
+              ]
+            }
+          },
+          "domainName": "id.execute-api.us-east-1.amazonaws.com",
+          "domainPrefix": "id",
+          "http": {
+            "method": "POST",
+            "path": "/my/path",
+            "protocol": "HTTP/1.1",
+            "sourceIp": "192.168.0.1/32",
+            "userAgent": "agent"
+          },
+          "requestId": "id",
+          "routeKey": "$default",
+          "stage": "$default",
+          "time": "12/Mar/2020:19:03:58 +0000",
+          "timeEpoch": 1583348638390
+        },
+        "body": "{\"message\": \"hello world\", \"username\": \"tom\"}",
+        "pathParameters": {
+          "parameter1": "value1"
+        },
+        "isBase64Encoded": false,
+        "stageVariables": {
+          "stageVariable1": "value1",
+          "stageVariable2": "value2"
+        }
+      }
+    },
+    {
+      "id": "aws-lambda-go-apigw-v2-http",
+      "source": "aws/aws-lambda-go@41118539f90fa1989458560031d82a16b3686722",
+      "upstreamPath": "events/testdata/apigw-v2-request-no-authorizer.json",
+      "license": "Apache-2.0",
+      "eventType": "apigw_v2",
+      "payload": {
+        "version": "2.0",
+        "routeKey": "$default",
+        "rawPath": "/",
+        "rawQueryString": "",
+        "headers": {
+          "accept": "*/*",
+          "content-length": "0",
+          "host": "aaaaaaaaaa.execute-api.us-west-2.amazonaws.com",
+          "user-agent": "curl/7.58.0",
+          "x-amzn-trace-id": "Root=1-5e9f0c65-1de4d666d4dd26aced652b6c",
+          "x-forwarded-for": "1.2.3.4",
+          "x-forwarded-port": "443",
+          "x-forwarded-proto": "https"
+        },
+        "requestContext": {
+          "accountId": "123456789012",
+          "apiId": "aaaaaaaaaa",
+          "authentication": {
+            "clientCert": {
+              "clientCertPem": "-----BEGIN CERTIFICATE-----\nMIIEZTCCAk0CAQEwDQ...",
+              "issuerDN": "C=US,ST=Washington,L=Seattle,O=Amazon Web Services,OU=Security,CN=My Private CA",
+              "serialNumber": "1",
+              "subjectDN": "C=US,ST=Washington,L=Seattle,O=Amazon Web Services,OU=Security,CN=My Client",
+              "validity": {
+                "notAfter": "Aug  5 00:28:21 2120 GMT",
+                "notBefore": "Aug 29 00:28:21 2020 GMT"
+              }
+            }
+          },
+          "domainName": "aaaaaaaaaa.execute-api.us-west-2.amazonaws.com",
+          "domainPrefix": "aaaaaaaaaa",
+          "http": {
+            "method": "GET",
+            "path": "/",
+            "protocol": "HTTP/1.1",
+            "sourceIp": "1.2.3.4",
+            "userAgent": "curl/7.58.0"
+          },
+          "requestId": "LV7fzho-PHcEJPw=",
+          "routeKey": "$default",
+          "stage": "$default",
+          "time": "21/Apr/2020:15:08:21 +0000",
+          "timeEpoch": 1587481701067
+        },
+        "isBase64Encoded": false
+      }
+    }
+  ],
+  "gcpIngressCases": [
+    {
+      "id": "cloudrun-http-to-apigw-v2",
+      "method": "GET",
+      "path": "/items/99",
+      "query": "expand=true",
+      "headers": {
+        "X-Shim-Http-Format": "APIGW_V2",
+        "Cookie": "session=abc; theme=dark",
+        "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+      },
+      "body": null,
+      "expectedEventType": "apigw_v2",
+      "mockLambdaResponse": {
+        "statusCode": 200,
+        "cookies": [
+          "pref=1; Path=/"
+        ],
+        "body": "{\"id\":\"99\"}"
+      },
+      "expectedHttpStatus": 200
+    }
+  ]
+}
