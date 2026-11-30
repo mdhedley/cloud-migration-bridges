@@ -67,10 +67,14 @@ services:
   fake-gcs-server:
     image: fsouza/fake-gcs-server:1.52.2
     command:
+      - -backend
+      - memory
       - -scheme
       - http
       - -port
       - "4443"
+      - -external-url
+      - http://127.0.0.1:${GCS_EMULATOR_PORT:-4443}
       - -public-host
       - 127.0.0.1:${GCS_EMULATOR_PORT:-4443}
     ports:

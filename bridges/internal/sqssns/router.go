@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
@@ -28,6 +29,9 @@ func NewRouter(svc *Service) *Router {
 
 // HandleError implements bridgecore.ErrorHandler.
 func (h *Router) HandleError(w http.ResponseWriter, r *http.Request) error {
+	if h.svc != nil && h.svc.cfg.Chaos.Enabled && r != nil && r.URL != nil && strings.HasPrefix(r.URL.Path, "/_chaos/") {
+		return h.handleChaos(w, r)
+	}
 	cls, _ := protocol.ClassificationFromContext(r.Context())
 
 	switch cls.Protocol {
@@ -60,6 +64,9 @@ func (h *Router) HandleError(w http.ResponseWriter, r *http.Request) error {
 
 // OperationClassifier implements bridgecore.OperationClassifier for cpguard.
 func (h *Router) OperationClassifier(r *http.Request, cls protocol.Classification) (cpguard.EvalRequest, bool) {
+	if h.svc != nil && h.svc.cfg.Chaos.Enabled && r != nil && r.URL != nil && strings.HasPrefix(r.URL.Path, "/_chaos/") {
+		return cpguard.EvalRequest{}, false
+	}
 	op := cls.Operation
 	if op == "" {
 		return cpguard.EvalRequest{}, false
@@ -286,4 +293,70 @@ func peekTopicName(r *http.Request, _ protocol.Classification) string {
 		return extractTopicNameFromSubscriptionARN(subARN)
 	}
 	return ""
+}
+
+func (h *Router) handleChaos(w http.ResponseWriter, r *http.Request) error {
+	switch r.URL.Path {
+	case "/_chaos/modify-ack-fault":
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return nil
+		}
+		var req struct {
+			Streak       int64  `json:"streak"`
+			LeaseID      string `json:"lease_id"`
+			Subscription string `json:"subscription"`
+		}
+		if raw, err := io.ReadAll(io.LimitReader(r.Body, 64<<10)); err == nil && len(bytes.TrimSpace(raw)) > 0 {
+			if err := json.Unmarshal(raw, &req); err != nil {
+				http.Error(w, "invalid json body", http.StatusBadRequest)
+				return nil
+			}
+		}
+		if s := strings.TrimSpace(r.URL.Query().Get("streak")); s != "" {
+			n, err := strconv.ParseInt(s, 10, 64)
+			if err != nil {
+				http.Error(w, "invalid streak query param", http.StatusBadRequest)
+				return nil
+			}
+			req.Streak = n
+		}
+		if req.Streak < 0 {
+			http.Error(w, "streak must be >= 0", http.StatusBadRequest)
+			return nil
+		}
+		if lid := strings.TrimSpace(r.URL.Query().Get("lease_id")); lid != "" {
+			req.LeaseID = lid
+		}
+		if sub := strings.TrimSpace(r.URL.Query().Get("subscription")); sub != "" {
+			req.Subscription = sub
+		}
+		h.svc.chaos.setFault(req.Streak, req.LeaseID, req.Subscription)
+		writeChaosJSON(w, http.StatusOK, map[string]any{
+			"status":    "ok",
+			"streak":    req.Streak,
+			"remaining": req.Streak,
+		})
+		return nil
+
+	case "/_chaos/lease-stats":
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return nil
+		}
+		writeChaosJSON(w, http.StatusOK, h.svc.chaos.snapshot(h.svc.leases.ActiveCount()))
+		return nil
+
+	default:
+		http.NotFound(w, r)
+		return nil
+	}
+}
+
+func writeChaosJSON(w http.ResponseWriter, status int, v any) {
+	raw, _ := json.Marshal(v)
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+	w.WriteHeader(status)
+	_, _ = w.Write(raw)
 }

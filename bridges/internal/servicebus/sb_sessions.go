@@ -55,7 +55,7 @@ func (rt *Router) handleSessionsREST(w http.ResponseWriter, r *http.Request) {
 			var info SessionLockInfo
 			err := rt.svc.checkFaultAndObserve(ctx, "AcquireSessionLock", func() error {
 				var aerr error
-				info, aerr = rt.svc.backend.AcquireSessionLock(ctx, entity, sessionID, owner, DefaultLockDuration)
+				info, aerr = rt.svc.backend.AcquireSessionLock(ctx, entity, sessionID, owner, rt.svc.effectiveSessionLockTTL(entity))
 				return aerr
 			})
 			if err != nil {

@@ -3,7 +3,10 @@ package gcsstore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"net/http"
+	"strings"
 	"time"
 )
 
@@ -23,6 +26,124 @@ var (
 )
 
 const MaxComposeSources = 32
+
+// RangeError wraps ErrInvalidRange with the total object size for Content-Range: bytes */<total>.
+type RangeError struct {
+	TotalSize int64
+}
+
+func (e *RangeError) Error() string {
+	return fmt.Sprintf("%s (total size %d)", ErrInvalidRange.Error(), e.TotalSize)
+}
+
+func (e *RangeError) Unwrap() error {
+	return ErrInvalidRange
+}
+
+// CheckPreconditions evaluates RFC 9110 §13.2.2 conditional headers in canonical order:
+// If-Match -> If-Unmodified-Since -> If-None-Match -> If-Modified-Since.
+// For writes/copy-sources (isWrite=true), failed If-None-Match / If-Modified-Since returns ErrPreconditionFailed;
+// for reads (isWrite=false), they return ErrNotModified.
+func CheckPreconditions(meta *ObjectMetadata, ifMatch, ifUnmodifiedSince, ifNoneMatch, ifModifiedSince string, isWrite bool) error {
+	im := strings.TrimSpace(ifMatch)
+	ius := strings.TrimSpace(ifUnmodifiedSince)
+	inm := strings.TrimSpace(ifNoneMatch)
+	ims := strings.TrimSpace(ifModifiedSince)
+
+	// Step 1 & 2: If-Match takes precedence over If-Unmodified-Since per RFC 9110 §13.2.2.
+	if im != "" {
+		if meta == nil || !ETagMatches(im, meta.ETag) {
+			return ErrPreconditionFailed
+		}
+	} else if ius != "" {
+		if iusTime, err := http.ParseTime(ius); err == nil && meta != nil {
+			modTime := meta.Updated.UTC().Truncate(time.Second)
+			if modTime.After(iusTime.UTC()) {
+				return ErrPreconditionFailed
+			}
+		}
+	}
+
+	// Step 3 & 4: If-None-Match takes precedence over If-Modified-Since per RFC 9110 §13.2.2.
+	if inm != "" {
+		if meta != nil && ETagMatches(inm, meta.ETag) {
+			if isWrite {
+				return ErrPreconditionFailed
+			}
+			return ErrNotModified
+		}
+	} else if ims != "" && meta != nil {
+		if imsTime, err := http.ParseTime(ims); err == nil {
+			modTime := meta.Updated.UTC().Truncate(time.Second)
+			if !modTime.After(imsTime.UTC()) {
+				if isWrite {
+					return ErrPreconditionFailed
+				}
+				return ErrNotModified
+			}
+		}
+	}
+
+	return nil
+}
+
+// ETagMatches evaluates a comma-separated HTTP entity-tag header value (or "*") against objETag.
+func ETagMatches(headerVal, objETag string) bool {
+	h := strings.TrimSpace(headerVal)
+	if h == "" {
+		return false
+	}
+	if h == "*" {
+		return true
+	}
+	norm := func(s string) string {
+		s = strings.TrimSpace(s)
+		s = strings.TrimPrefix(s, "W/")
+		return strings.Trim(s, `"`)
+	}
+	target := norm(objETag)
+	for _, cand := range splitETagList(h) {
+		cand = strings.TrimSpace(cand)
+		if cand == "" {
+			continue
+		}
+		if cand == "*" {
+			return true
+		}
+		if norm(cand) == target {
+			return true
+		}
+	}
+	return false
+}
+
+func splitETagList(s string) []string {
+	var out []string
+	inQuotes := false
+	escaped := false
+	start := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if c == '\\' && inQuotes {
+			escaped = true
+			continue
+		}
+		if c == '"' {
+			inQuotes = !inQuotes
+			continue
+		}
+		if c == ',' && !inQuotes {
+			out = append(out, s[start:i])
+			start = i + 1
+		}
+	}
+	out = append(out, s[start:])
+	return out
+}
 
 // RetentionMode enumerates object retention modes.
 type RetentionMode string
@@ -112,6 +233,7 @@ type PutObjectInput struct {
 	LegalHold          bool
 	CustomTime         time.Time
 	IfMatch            string
+	IfUnmodifiedSince  string
 	IfNoneMatch        string
 	ETagOverride       string // optional S3 multipart-style ETag like `"md5-N"`
 	ExpectedMD5Base64  string
@@ -126,14 +248,16 @@ type PutObjectInput struct {
 
 // GetObjectInput specifies object retrieval parameters.
 type GetObjectInput struct {
-	Bucket      string
-	Name        string
-	VersionID   string
-	HasRange    bool
-	RangeStart  int64
-	RangeEnd    int64 // inclusive; -1 means to EOF
-	IfMatch     string
-	IfNoneMatch string
+	Bucket            string
+	Name              string
+	VersionID         string
+	HasRange          bool
+	RangeStart        int64
+	RangeEnd          int64 // inclusive; -1 means to EOF
+	IfMatch           string
+	IfUnmodifiedSince string
+	IfNoneMatch       string
+	IfModifiedSince   string
 }
 
 // GetObjectOutput holds opened stream and metadata.
@@ -163,26 +287,30 @@ type DeleteObjectOutput struct {
 
 // CopyObjectInput specifies server-side copy or range-copy parameters.
 type CopyObjectInput struct {
-	SrcBucket          string
-	SrcName            string
-	SrcVersionID       string
-	HasSrcRange        bool
-	SrcRangeStart      int64
-	SrcRangeEnd        int64
-	DstBucket          string
-	DstName            string
-	ReplaceMetadata    bool
-	Metadata           map[string]string
-	ContentType        string
-	ContentEncoding    string
-	ContentDisposition string
-	ContentLanguage    string
-	CacheControl       string
-	StorageClass       string
-	Tags               map[string]string
-	ReplaceTags        bool
-	Retention          *ObjectRetention
-	LegalHold          *bool
+	SrcBucket            string
+	SrcName              string
+	SrcVersionID         string
+	SrcIfMatch           string
+	SrcIfUnmodifiedSince string
+	SrcIfNoneMatch       string
+	SrcIfModifiedSince   string
+	HasSrcRange          bool
+	SrcRangeStart        int64
+	SrcRangeEnd          int64
+	DstBucket            string
+	DstName              string
+	ReplaceMetadata      bool
+	Metadata             map[string]string
+	ContentType          string
+	ContentEncoding      string
+	ContentDisposition   string
+	ContentLanguage      string
+	CacheControl         string
+	StorageClass         string
+	Tags                 map[string]string
+	ReplaceTags          bool
+	Retention            *ObjectRetention
+	LegalHold            *bool
 }
 
 // ComposeSource identifies one source segment for ComposeObjects.
@@ -213,23 +341,24 @@ type ComposeInput struct {
 
 // UpdateObjectInput mutates object metadata/tags/retention/hold/tier.
 type UpdateObjectInput struct {
-	Bucket             string
-	Name               string
-	VersionID          string
-	ReplaceMetadata    bool
-	Metadata           map[string]string
-	ReplaceTags        bool
-	Tags               map[string]string
-	StorageClass       *string
-	ContentType        *string
-	ContentEncoding    *string
-	ContentDisposition *string
-	ContentLanguage    *string
-	CacheControl       *string
-	Retention          *ObjectRetention
-	ClearRetention     bool
-	BypassGovernance   bool
-	LegalHold          *bool
+	Bucket                 string
+	Name                   string
+	VersionID              string
+	ReplaceMetadata        bool
+	Metadata               map[string]string
+	ReplaceTags            bool
+	Tags                   map[string]string
+	StorageClass           *string
+	ContentType            *string
+	ContentEncoding        *string
+	ContentDisposition     *string
+	ContentLanguage        *string
+	CacheControl           *string
+	Retention              *ObjectRetention
+	ClearRetention         bool
+	BypassGovernance       bool
+	LegalHold              *bool
+	SkipMetagenerationBump bool
 }
 
 // ListObjectsInput configures object listing.
@@ -237,6 +366,7 @@ type ListObjectsInput struct {
 	Bucket            string
 	Prefix            string
 	Delimiter         string
+	StartAfter        string
 	ContinuationToken string
 	MaxKeys           int
 	IncludeVersions   bool

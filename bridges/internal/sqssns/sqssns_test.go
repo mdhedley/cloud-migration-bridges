@@ -26,6 +26,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/bridgeboot"
@@ -507,8 +508,18 @@ func TestFIFOOrderingAnd5mDedup(t *testing.T) {
 	rRecv := h.sqsJSON("ReceiveMessage", map[string]any{"QueueUrl": fifoURL, "MaxNumberOfMessages": 10})
 	var recv ReceiveMessageOutput
 	_ = json.Unmarshal(rRecv.Body.Bytes(), &recv)
-	if len(recv.Messages) != 3 || recv.Messages[0].Body != "first" || recv.Messages[1].Body != "second" {
-		t.Fatalf("FIFO ordering mismatch: %+v", recv.Messages)
+	if len(recv.Messages) != 2 || recv.Messages[0].Body != "first" || recv.Messages[1].Body != "content-dedup" {
+		t.Fatalf("FIFO ordering mismatch (one message per MessageGroupId per batch): %+v", recv.Messages)
+	}
+	rDel := h.sqsJSON("DeleteMessage", map[string]any{"QueueUrl": fifoURL, "ReceiptHandle": recv.Messages[0].ReceiptHandle})
+	if rDel.Code != http.StatusOK {
+		t.Fatalf("DeleteMessage first: %d %s", rDel.Code, rDel.Body.String())
+	}
+	rRecv2 := h.sqsJSON("ReceiveMessage", map[string]any{"QueueUrl": fifoURL, "MaxNumberOfMessages": 10})
+	var recv2 ReceiveMessageOutput
+	_ = json.Unmarshal(rRecv2.Body.Bytes(), &recv2)
+	if len(recv2.Messages) != 1 || recv2.Messages[0].Body != "second" {
+		t.Fatalf("FIFO second message after deleting first: %+v", recv2.Messages)
 	}
 }
 
@@ -1221,5 +1232,216 @@ func TestPubSubDriverUUIDMessageIDAndLongPollWait(t *testing.T) {
 	}
 	if elapsed < 450*time.Millisecond {
 		t.Fatalf("PullQueue returned too early (%v < 450ms) when wait=500ms", elapsed)
+	}
+}
+
+func TestPubSubDriverFIFOAlreadyAckedRedeliveryAfterQueueDrain(t *testing.T) {
+	d := &PubSubDriver{
+		clock: time.Now,
+	}
+	sub := "sqs-test.fifo-sub"
+	group := "grp-0"
+	d.enqueueFIFOOrder(sub, group, "msg-1")
+	d.enqueueFIFOOrder(sub, group, "msg-2")
+
+	// Ack both messages so fifoOrder[sub][group] becomes empty while fifoSeen retains both.
+	d.removeFIFOOrder(sub, group, "msg-1")
+	d.removeFIFOOrder(sub, group, "msg-2")
+
+	// A stale late redelivery of msg-1 arriving after the group drained MUST be classified fifoArrivalAlreadyAcked.
+	rm := &pubsubpb.ReceivedMessage{
+		AckId: "stale-ack-1",
+		Message: &pubsubpb.PubsubMessage{
+			MessageId:   "ps-1",
+			OrderingKey: group,
+			Attributes:  map[string]string{"_sqs_id": "msg-1"},
+		},
+	}
+	if got := d.classifyFIFOArrival(sub, group, "msg-1", rm); got != fifoArrivalAlreadyAcked {
+		t.Fatalf("classifyFIFOArrival after group drained = %v, want fifoArrivalAlreadyAcked (%v)", got, fifoArrivalAlreadyAcked)
+	}
+}
+
+type fakeSQSAckFailPubSubServer struct {
+	pubsubpb.UnimplementedPublisherServer
+	pubsubpb.UnimplementedSubscriberServer
+	mu      sync.Mutex
+	queued  []*pubsubpb.ReceivedMessage
+	ackErr  error
+	ackReqs []*pubsubpb.AcknowledgeRequest
+	lastPub *pubsubpb.PubsubMessage
+	seq     int
+}
+
+func (f *fakeSQSAckFailPubSubServer) CreateTopic(_ context.Context, t *pubsubpb.Topic) (*pubsubpb.Topic, error) {
+	return t, nil
+}
+
+func (f *fakeSQSAckFailPubSubServer) CreateSubscription(_ context.Context, s *pubsubpb.Subscription) (*pubsubpb.Subscription, error) {
+	return s, nil
+}
+
+func (f *fakeSQSAckFailPubSubServer) Publish(_ context.Context, req *pubsubpb.PublishRequest) (*pubsubpb.PublishResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var ids []string
+	for _, m := range req.Messages {
+		f.seq++
+		id := fmt.Sprintf("ps-%d", f.seq)
+		cp := &pubsubpb.PubsubMessage{
+			MessageId:   id,
+			Data:        append([]byte(nil), m.Data...),
+			Attributes:  m.Attributes,
+			OrderingKey: m.OrderingKey,
+		}
+		f.lastPub = cp
+		f.queued = append(f.queued, &pubsubpb.ReceivedMessage{
+			AckId:   fmt.Sprintf("ack-%d", f.seq),
+			Message: cp,
+		})
+		ids = append(ids, id)
+	}
+	return &pubsubpb.PublishResponse{MessageIds: ids}, nil
+}
+
+func (f *fakeSQSAckFailPubSubServer) Pull(_ context.Context, req *pubsubpb.PullRequest) (*pubsubpb.PullResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.queued) == 0 {
+		return &pubsubpb.PullResponse{}, nil
+	}
+	n := int(req.MaxMessages)
+	if n <= 0 || n > len(f.queued) {
+		n = len(f.queued)
+	}
+	out := append([]*pubsubpb.ReceivedMessage(nil), f.queued[:n]...)
+	f.queued = append([]*pubsubpb.ReceivedMessage(nil), f.queued[n:]...)
+	return &pubsubpb.PullResponse{ReceivedMessages: out}, nil
+}
+
+func (f *fakeSQSAckFailPubSubServer) Acknowledge(_ context.Context, req *pubsubpb.AcknowledgeRequest) (*emptypb.Empty, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.ackErr != nil {
+		return nil, f.ackErr
+	}
+	f.ackReqs = append(f.ackReqs, req)
+	return &emptypb.Empty{}, nil
+}
+
+func (f *fakeSQSAckFailPubSubServer) ModifyAckDeadline(_ context.Context, _ *pubsubpb.ModifyAckDeadlineRequest) (*emptypb.Empty, error) {
+	return &emptypb.Empty{}, nil
+}
+
+func TestPubSubDriverFIFOAcknowledgeFailurePreservesInFlightForRedelivery(t *testing.T) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lis.Close()
+
+	srv := &fakeSQSAckFailPubSubServer{}
+	gs := grpc.NewServer()
+	pubsubpb.RegisterPublisherServer(gs, srv)
+	pubsubpb.RegisterSubscriberServer(gs, srv)
+	go func() { _ = gs.Serve(lis) }()
+	defer gs.Stop()
+
+	t.Setenv("PUBSUB_EMULATOR_HOST", lis.Addr().String())
+	ctx := context.Background()
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+	clockFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+
+	drv, err := NewPubSubDriver(ctx, Config{
+		GCPProjectID:       "demo-project",
+		AWSAccountID:       "000000000000",
+		AWSRegion:          "us-east-1",
+		SeedE2ETopology:    false,
+		SchemaMode:         "bilingual_native",
+		PubSubEmulatorHost: lis.Addr().String(),
+	})
+	if err != nil {
+		t.Fatalf("NewPubSubDriver: %v", err)
+	}
+	drv.clock = clockFn
+	defer drv.Close()
+
+	qMeta, err := drv.CreateQueue(ctx, QueueSeed{Name: "ack-fail.fifo", Fifo: true}, nil)
+	if err != nil {
+		t.Fatalf("CreateQueue: %v", err)
+	}
+
+	msgID, err := drv.PublishToQueue(ctx, "ack-fail.fifo", PublishReq{
+		Body:        "important-fifo-payload",
+		OrderingKey: "grp-1",
+	})
+	if err != nil {
+		t.Fatalf("PublishToQueue: %v", err)
+	}
+
+	// 1. Pull msg-1 (ack-1).
+	batch1, err := drv.PullQueue(ctx, "ack-fail.fifo", 1, 0)
+	if err != nil || len(batch1) != 1 || batch1[0].MessageID != msgID {
+		t.Fatalf("PullQueue 1 = (%+v, %v)", batch1, err)
+	}
+	ack1 := batch1[0].AckID
+
+	// 2. Inject non-retryable internal failure on Pub/Sub Acknowledge and verify Acknowledge returns error
+	//    WITHOUT purging fifoOrder / delivery attempt state.
+	srv.mu.Lock()
+	srv.ackErr = status.Error(codes.Internal, "injected ack failure")
+	srv.mu.Unlock()
+
+	if err := drv.Acknowledge(ctx, qMeta.SubName, ack1); err == nil {
+		t.Fatal("expected Acknowledge to return error on codes.Internal")
+	}
+
+	// Simulate visibility expiry + Pub/Sub redelivery of the unacked message with a new ackID.
+	clockMu.Lock()
+	now = now.Add(35 * time.Second)
+	clockMu.Unlock()
+
+	srv.mu.Lock()
+	srv.ackErr = nil
+	srv.queued = append(srv.queued, &pubsubpb.ReceivedMessage{
+		AckId:   "ack-redelivered",
+		Message: srv.lastPub,
+	})
+	srv.mu.Unlock()
+
+	batch2, err := drv.PullQueue(ctx, "ack-fail.fifo", 1, 0)
+	if err != nil || len(batch2) != 1 || batch2[0].MessageID != msgID {
+		t.Fatalf("expected redelivery after failed Acknowledge, got batch2=%+v err=%v", batch2, err)
+	}
+	if batch2[0].DeliveryAttempt < 2 {
+		t.Fatalf("expected DeliveryAttempt >= 2 after failed Acknowledge, got %d", batch2[0].DeliveryAttempt)
+	}
+
+	// 3. Now succeed Acknowledge on ack-redelivered; subsequent stale redelivery MUST be auto-acked as alreadyAcked.
+	if err := drv.Acknowledge(ctx, qMeta.SubName, batch2[0].AckID); err != nil {
+		t.Fatalf("Acknowledge retry: %v", err)
+	}
+	srv.mu.Lock()
+	acksBefore := len(srv.ackReqs)
+	srv.queued = append(srv.queued, &pubsubpb.ReceivedMessage{
+		AckId:   "ack-stale",
+		Message: srv.lastPub,
+	})
+	srv.mu.Unlock()
+
+	batch3, err := drv.PullQueue(ctx, "ack-fail.fifo", 1, 0)
+	if err != nil || len(batch3) != 0 {
+		t.Fatalf("expected 0 messages for stale redelivery after successful Acknowledge, got (%+v, %v)", batch3, err)
+	}
+	srv.mu.Lock()
+	acksAfter := len(srv.ackReqs)
+	srv.mu.Unlock()
+	if acksAfter <= acksBefore {
+		t.Fatalf("expected stale redelivery to be auto-acked, acks before=%d after=%d", acksBefore, acksAfter)
 	}
 }

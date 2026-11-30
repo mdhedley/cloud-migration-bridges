@@ -32,6 +32,7 @@ type FirestoreStore struct {
 	projectID  string
 	databaseID string
 	emulator   string
+	emuTxGate  chan struct{}
 
 	mu      sync.RWMutex
 	known   map[string]struct{}
@@ -87,11 +88,19 @@ func NewFirestoreStore(ctx context.Context, cfg FirestoreConfig) (*FirestoreStor
 		return nil, fmt.Errorf("nosqlstore/firestore: NewClient: %w", err)
 	}
 
+	var emuTxGate chan struct{}
+	if emulator != "" {
+		// Serialize read-write transactions against the single-JVM Firestore emulator
+		// to prevent ReactiveLockManager pessimistic lock-upgrade timeouts under hot-key contention.
+		emuTxGate = make(chan struct{}, 1)
+	}
+
 	return &FirestoreStore{
 		client:     client,
 		projectID:  projectID,
 		databaseID: dbID,
 		emulator:   emulator,
+		emuTxGate:  emuTxGate,
 		known:      make(map[string]struct{}),
 		changes:    make(map[string][]ChangeEvent),
 	}, nil
@@ -692,20 +701,44 @@ func (f *FirestoreStore) queryResidualFallback(ctx context.Context, q Structured
 var _ QueryStore = (*FirestoreStore)(nil)
 
 func (f *FirestoreStore) RunTx(ctx context.Context, fn func(ctx context.Context, tx Tx) error) error {
+	return f.runTxWithOptions(ctx, false, fn)
+}
+
+func (f *FirestoreStore) RunReadTx(ctx context.Context, fn func(ctx context.Context, tx Tx) error) error {
+	return f.runTxWithOptions(ctx, true, fn)
+}
+
+func (f *FirestoreStore) runTxWithOptions(ctx context.Context, readOnly bool, fn func(ctx context.Context, tx Tx) error) error {
+	if !readOnly && f.emuTxGate != nil {
+		select {
+		case f.emuTxGate <- struct{}{}:
+			defer func() { <-f.emuTxGate }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	var pending []ChangeEvent
+	var opts []firestore.TransactionOption
+	if readOnly {
+		opts = append(opts, firestore.ReadOnly)
+	}
 	err := f.client.RunTransaction(ctx, func(tctx context.Context, ftx *firestore.Transaction) error {
 		pending = pending[:0]
 		wrapper := &firestoreTx{
-			store:   f,
-			ftx:     ftx,
-			staged:  make(map[string]map[string]*memStagedWrite),
-			pending: &pending,
+			store:    f,
+			ftx:      ftx,
+			readOnly: readOnly,
+			staged:   make(map[string]map[string]*memStagedWrite),
+			pending:  &pending,
 		}
 		if err := fn(tctx, wrapper); err != nil {
 			return err
 		}
+		if readOnly {
+			return nil
+		}
 		return wrapper.flush(tctx)
-	})
+	}, opts...)
 	if err != nil {
 		return err
 	}
@@ -769,16 +802,86 @@ func (f *FirestoreStore) Close() error {
 }
 
 type firestoreTx struct {
-	store   *FirestoreStore
-	ftx     *firestore.Transaction
-	staged  map[string]map[string]*memStagedWrite
-	ops     []memOrderedOp
-	prevs   map[string]*Document
-	pending *[]ChangeEvent
+	store    *FirestoreStore
+	ftx      *firestore.Transaction
+	readOnly bool
+	staged   map[string]map[string]*memStagedWrite
+	ops      []memOrderedOp
+	prevs    map[string]*Document
+	absent   map[string]struct{}
+	pending  *[]ChangeEvent
 }
 
 func (t *firestoreTx) key(collection, id string) string {
 	return collection + "\x00" + id
+}
+
+func (t *firestoreTx) BatchGet(_ context.Context, collection string, ids []string) (map[string]*Document, error) {
+	out := make(map[string]*Document, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	missing := make([]string, 0, len(ids))
+	stagedCol := t.staged[collection]
+	for _, id := range ids {
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		if stagedCol != nil {
+			if st, ok := stagedCol[id]; ok {
+				if !st.deleted {
+					out[id] = cloneDocument(st.doc)
+				}
+				continue
+			}
+		}
+		key := t.key(collection, id)
+		if prev, ok := t.prevs[key]; ok {
+			out[id] = cloneDocument(prev)
+			continue
+		}
+		if _, gone := t.absent[key]; gone {
+			continue
+		}
+		missing = append(missing, id)
+	}
+	if len(missing) == 0 {
+		return out, nil
+	}
+	sort.Strings(missing)
+	refs := make([]*firestore.DocumentRef, len(missing))
+	for i, id := range missing {
+		refs[i] = t.store.client.Collection(collection).Doc(id)
+	}
+	snaps, err := t.ftx.GetAll(refs)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	for i, snap := range snaps {
+		id := missing[i]
+		key := t.key(collection, id)
+		if snap == nil || !snap.Exists() {
+			if t.absent == nil {
+				t.absent = make(map[string]struct{})
+			}
+			t.absent[key] = struct{}{}
+			continue
+		}
+		doc := snapToDocument(collection, snap)
+		if doc.ExpireAt != nil && !now.Before(*doc.ExpireAt) {
+			if t.absent == nil {
+				t.absent = make(map[string]struct{})
+			}
+			t.absent[key] = struct{}{}
+			continue
+		}
+		if t.prevs == nil {
+			t.prevs = make(map[string]*Document)
+		}
+		t.prevs[key] = cloneDocument(doc)
+		out[id] = doc
+	}
+	return out, nil
 }
 
 func (t *firestoreTx) Get(_ context.Context, collection, id string) (*Document, error) {
@@ -790,22 +893,37 @@ func (t *firestoreTx) Get(_ context.Context, collection, id string) (*Document, 
 			return cloneDocument(st.doc), nil
 		}
 	}
+	key := t.key(collection, id)
+	if prev, ok := t.prevs[key]; ok {
+		return cloneDocument(prev), nil
+	}
+	if _, gone := t.absent[key]; gone {
+		return nil, ErrNotFound
+	}
 	ref := t.store.client.Collection(collection).Doc(id)
 	snap, err := t.ftx.Get(ref)
 	if err != nil {
 		if status.Code(err) == codes.NotFound {
+			if t.absent == nil {
+				t.absent = make(map[string]struct{})
+			}
+			t.absent[key] = struct{}{}
 			return nil, ErrNotFound
 		}
 		return nil, err
 	}
 	doc := snapToDocument(collection, snap)
 	if doc.ExpireAt != nil && !time.Now().UTC().Before(*doc.ExpireAt) {
+		if t.absent == nil {
+			t.absent = make(map[string]struct{})
+		}
+		t.absent[key] = struct{}{}
 		return nil, ErrNotFound
 	}
 	if t.prevs == nil {
 		t.prevs = make(map[string]*Document)
 	}
-	t.prevs[t.key(collection, id)] = cloneDocument(doc)
+	t.prevs[key] = cloneDocument(doc)
 	return doc, nil
 }
 
@@ -830,6 +948,9 @@ func (t *firestoreTx) checkPrecond(ctx context.Context, collection, id string, p
 }
 
 func (t *firestoreTx) Set(ctx context.Context, doc *Document, precond Precondition) error {
+	if t.readOnly {
+		return status.Error(codes.Internal, "cannot write inside read-only transaction")
+	}
 	if err := t.checkPrecond(ctx, doc.Collection, doc.ID, precond); err != nil {
 		return err
 	}
@@ -850,6 +971,9 @@ func (t *firestoreTx) Set(ctx context.Context, doc *Document, precond Preconditi
 }
 
 func (t *firestoreTx) Delete(ctx context.Context, collection, id string, precond Precondition) error {
+	if t.readOnly {
+		return status.Error(codes.Internal, "cannot delete inside read-only transaction")
+	}
 	if err := t.checkPrecond(ctx, collection, id, precond); err != nil {
 		return err
 	}

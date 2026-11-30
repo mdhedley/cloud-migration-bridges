@@ -165,6 +165,56 @@ type Tx interface {
 	ScanRange(ctx context.Context, q KeyRange) ([]*Document, bool, error)
 }
 
+// BatchTxGetter is an optional Tx capability for fetching multiple documents in a single backend round-trip.
+type BatchTxGetter interface {
+	BatchGet(ctx context.Context, collection string, ids []string) (map[string]*Document, error)
+}
+
+// TxBatchGet fetches ids inside tx using BatchTxGetter when available, falling back to sorted Tx.Get calls.
+func TxBatchGet(ctx context.Context, tx Tx, collection string, ids []string) (map[string]*Document, error) {
+	if len(ids) == 0 {
+		return map[string]*Document{}, nil
+	}
+	if bg, ok := tx.(BatchTxGetter); ok {
+		return bg.BatchGet(ctx, collection, ids)
+	}
+	sorted := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		sorted = append(sorted, id)
+	}
+	sort.Strings(sorted)
+	out := make(map[string]*Document, len(sorted))
+	for _, id := range sorted {
+		doc, err := tx.Get(ctx, collection, id)
+		if err == ErrNotFound {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out[id] = doc
+	}
+	return out, nil
+}
+
+// ReadOnlyTxRunner is an optional Store capability for read-only snapshot transactions.
+type ReadOnlyTxRunner interface {
+	RunReadTx(ctx context.Context, fn func(ctx context.Context, tx Tx) error) error
+}
+
+// RunReadOnlyTx executes fn inside a read-only transaction when supported by s, otherwise s.RunTx.
+func RunReadOnlyTx(ctx context.Context, s Store, fn func(ctx context.Context, tx Tx) error) error {
+	if ro, ok := s.(ReadOnlyTxRunner); ok {
+		return ro.RunReadTx(ctx, fn)
+	}
+	return s.RunTx(ctx, fn)
+}
+
 // ChangeEvent records a committed mutation for DynamoDB Streams and Cosmos Change Feed.
 type ChangeEvent struct {
 	LSN        int64

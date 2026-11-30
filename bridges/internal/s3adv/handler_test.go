@@ -6,10 +6,12 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -392,5 +394,343 @@ func TestS3SignedAWSChunkedWorkloadPassthroughAndVerifiedSigV4(t *testing.T) {
 	}
 	if orig := badKeyRR.Header().Get("X-Bridge-Error-Origin"); orig != "bridge-auth" {
 		t.Fatalf("X-Bridge-Error-Origin = %q, want bridge-auth", orig)
+	}
+}
+
+func TestS3ListObjectsV2StartAfterEncodingTypeAndMaxKeysZero(t *testing.T) {
+	h := newTestS3Handler(t)
+
+	keys := []string{
+		"a/first.txt",
+		"a/second+plus.txt",
+		"b/with space.txt",
+		"c/📦/résumé.parquet",
+		"d/tail.txt",
+	}
+	for _, k := range keys {
+		segs := strings.Split(k, "/")
+		for i, s := range segs {
+			segs[i] = url.PathEscape(s)
+		}
+		res := doS3Req(h, http.MethodPut, "/test-bucket/"+strings.Join(segs, "/"), nil, []byte(k))
+		if res.Code != http.StatusOK {
+			t.Fatalf("PutObject %q = %d body=%s", k, res.Code, res.Body.String())
+		}
+	}
+
+	// 1. max-keys=0 must return 0 keys and IsTruncated=false (never fallback to 1000).
+	zeroRes := doS3Req(h, http.MethodGet, "/test-bucket?list-type=2&max-keys=0", nil, nil)
+	if zeroRes.Code != http.StatusOK {
+		t.Fatalf("max-keys=0 status = %d body=%s", zeroRes.Code, zeroRes.Body.String())
+	}
+	var zeroParsed listObjectsV2Result
+	if err := xml.Unmarshal(zeroRes.Body.Bytes(), &zeroParsed); err != nil {
+		t.Fatalf("unmarshal max-keys=0: %v", err)
+	}
+	if zeroParsed.MaxKeys != 0 || zeroParsed.KeyCount != 0 || zeroParsed.IsTruncated || len(zeroParsed.Contents) != 0 {
+		t.Fatalf("max-keys=0 parsed = %+v, want MaxKeys=0 KeyCount=0 IsTruncated=false", zeroParsed)
+	}
+
+	// 2. StartAfter + EncodingType=url + Delimiter="/" + MaxKeys=2 pagination.
+	q1 := url.Values{
+		"list-type":     {"2"},
+		"delimiter":     {"/"},
+		"start-after":   {"a"},
+		"encoding-type": {"url"},
+		"max-keys":      {"2"},
+	}
+	p1Res := doS3Req(h, http.MethodGet, "/test-bucket?"+q1.Encode(), nil, nil)
+	if p1Res.Code != http.StatusOK {
+		t.Fatalf("ListObjectsV2 p1 = %d body=%s", p1Res.Code, p1Res.Body.String())
+	}
+	var p1 listObjectsV2Result
+	if err := xml.Unmarshal(p1Res.Body.Bytes(), &p1); err != nil {
+		t.Fatalf("unmarshal p1: %v", err)
+	}
+	if p1.EncodingType != "url" {
+		t.Fatalf("EncodingType = %q, want url", p1.EncodingType)
+	}
+	if p1.StartAfter != "a" {
+		t.Fatalf("StartAfter = %q, want a", p1.StartAfter)
+	}
+	if !p1.IsTruncated || p1.KeyCount != 2 || len(p1.CommonPrefixes) != 2 {
+		t.Fatalf("p1 = %+v, want IsTruncated=true KeyCount=2 CommonPrefixes=2", p1)
+	}
+	if p1.CommonPrefixes[0].Prefix != "a%2F" || p1.CommonPrefixes[1].Prefix != "b%2F" {
+		t.Fatalf("p1 CommonPrefixes = %+v, want [a%%2F b%%2F]", p1.CommonPrefixes)
+	}
+
+	// 2b. StartAfter matching a CommonPrefix ("a/") with Delimiter="/" must NOT leak "a/" in CommonPrefixes.
+	qDelimSA := url.Values{
+		"list-type":   {"2"},
+		"delimiter":   {"/"},
+		"start-after": {"a/"},
+	}
+	delimSARes := doS3Req(h, http.MethodGet, "/test-bucket?"+qDelimSA.Encode(), nil, nil)
+	if delimSARes.Code != http.StatusOK {
+		t.Fatalf("ListObjectsV2 delimiter+start-after=a/ = %d body=%s", delimSARes.Code, delimSARes.Body.String())
+	}
+	var delimSA listObjectsV2Result
+	if err := xml.Unmarshal(delimSARes.Body.Bytes(), &delimSA); err != nil {
+		t.Fatalf("unmarshal delimSA: %v", err)
+	}
+	if len(delimSA.CommonPrefixes) != 3 || delimSA.CommonPrefixes[0].Prefix != "b/" {
+		t.Fatalf("delimiter=/&start-after=a/ CommonPrefixes = %+v, want [b/ c/ d/] without a/", delimSA.CommonPrefixes)
+	}
+
+	// Page 2 with ContinuationToken.
+	q2 := url.Values{
+		"list-type":          {"2"},
+		"delimiter":          {"/"},
+		"encoding-type":      {"url"},
+		"max-keys":           {"10"},
+		"continuation-token": {p1.NextContinuationToken},
+	}
+	p2Res := doS3Req(h, http.MethodGet, "/test-bucket?"+q2.Encode(), nil, nil)
+	if p2Res.Code != http.StatusOK {
+		t.Fatalf("ListObjectsV2 p2 = %d body=%s", p2Res.Code, p2Res.Body.String())
+	}
+	var p2 listObjectsV2Result
+	if err := xml.Unmarshal(p2Res.Body.Bytes(), &p2); err != nil {
+		t.Fatalf("unmarshal p2: %v", err)
+	}
+	if p2.IsTruncated || len(p2.CommonPrefixes) != 2 {
+		t.Fatalf("p2 = %+v, want IsTruncated=false CommonPrefixes=2", p2)
+	}
+
+	// 3. EncodingType=url encodes spaces, '+', and non-BMP UTF-8 in Contents[].Key losslessly.
+	qFlat := url.Values{
+		"list-type":     {"2"},
+		"encoding-type": {"url"},
+		"start-after":   {"a/first.txt"},
+	}
+	flatRes := doS3Req(h, http.MethodGet, "/test-bucket?"+qFlat.Encode(), nil, nil)
+	if flatRes.Code != http.StatusOK {
+		t.Fatalf("ListObjectsV2 flat = %d body=%s", flatRes.Code, flatRes.Body.String())
+	}
+	var flat listObjectsV2Result
+	if err := xml.Unmarshal(flatRes.Body.Bytes(), &flat); err != nil {
+		t.Fatalf("unmarshal flat: %v", err)
+	}
+	if len(flat.Contents) != 4 {
+		t.Fatalf("flat Contents len = %d, want 4", len(flat.Contents))
+	}
+	var decoded []string
+	for _, c := range flat.Contents {
+		u, uerr := url.PathUnescape(c.Key)
+		if uerr != nil {
+			t.Fatalf("PathUnescape(%q): %v", c.Key, uerr)
+		}
+		decoded = append(decoded, u)
+	}
+	want := []string{"a/second+plus.txt", "b/with space.txt", "c/📦/résumé.parquet", "d/tail.txt"}
+	for i := range want {
+		if decoded[i] != want[i] {
+			t.Fatalf("decoded[%d] = %q, want %q (raw=%q)", i, decoded[i], want[i], flat.Contents[i].Key)
+		}
+	}
+}
+
+func TestS3RFC9110ConditionalsGetHeadPutCopyAndRange416(t *testing.T) {
+	store := gcsstore.NewMemoryBackend()
+	if _, err := store.CreateBucket(context.Background(), "test-bucket", false); err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(HandlerOptions{Store: store})
+
+	payload := []byte("0123456789abcdef")
+	put := doS3Req(h, http.MethodPut, "/test-bucket/item.txt", nil, payload)
+	if put.Code != http.StatusOK {
+		t.Fatalf("PutObject = %d", put.Code)
+	}
+	etag := put.Header().Get("ETag")
+	getHdr := doS3Req(h, http.MethodHead, "/test-bucket/item.txt", nil, nil)
+	if getHdr.Code != http.StatusOK {
+		t.Fatalf("HeadObject = %d", getHdr.Code)
+	}
+	lastModStr := getHdr.Header().Get("Last-Modified")
+	lastModTime, err := http.ParseTime(lastModStr)
+	if err != nil {
+		t.Fatalf("ParseTime(%q): %v", lastModStr, err)
+	}
+	pastStr := lastModTime.Add(-10 * time.Second).UTC().Format(http.TimeFormat)
+	futureStr := lastModTime.Add(10 * time.Second).UTC().Format(http.TimeFormat)
+
+	// RFC 9110 precedence across GET and HEAD (without Range!):
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		// 1. Failing If-Match beats matching If-None-Match -> 412
+		if r := doS3Req(h, method, "/test-bucket/item.txt", map[string]string{
+			"If-Match":      `"wrong1", "wrong2"`,
+			"If-None-Match": etag,
+		}, nil); r.Code != http.StatusPreconditionFailed {
+			t.Fatalf("%s failing If-Match + If-None-Match = %d, want 412", method, r.Code)
+		}
+		// 2. Matching multi-ETag If-Match overrides failing If-Unmodified-Since -> 200
+		if r := doS3Req(h, method, "/test-bucket/item.txt", map[string]string{
+			"If-Match":            `"wrong1", ` + etag,
+			"If-Unmodified-Since": pastStr,
+		}, nil); r.Code != http.StatusOK {
+			t.Fatalf("%s matching multi If-Match + past If-Unmodified-Since = %d, want 200", method, r.Code)
+		}
+		// 3. Failing If-Unmodified-Since beats matching If-None-Match -> 412
+		if r := doS3Req(h, method, "/test-bucket/item.txt", map[string]string{
+			"If-Unmodified-Since": pastStr,
+			"If-None-Match":       etag,
+		}, nil); r.Code != http.StatusPreconditionFailed {
+			t.Fatalf("%s failing If-Unmodified-Since + If-None-Match = %d, want 412", method, r.Code)
+		}
+		// 4. Non-matching If-None-Match overrides If-Modified-Since -> 200
+		if r := doS3Req(h, method, "/test-bucket/item.txt", map[string]string{
+			"If-None-Match":     `"wrong1", "wrong2"`,
+			"If-Modified-Since": futureStr,
+		}, nil); r.Code != http.StatusOK {
+			t.Fatalf("%s non-matching If-None-Match + future If-Modified-Since = %d, want 200", method, r.Code)
+		}
+		// 5. Matching multi-ETag If-None-Match -> 304
+		if r := doS3Req(h, method, "/test-bucket/item.txt", map[string]string{
+			"If-None-Match": `"wrong1", ` + etag,
+		}, nil); r.Code != http.StatusNotModified {
+			t.Fatalf("%s matching multi If-None-Match = %d, want 304", method, r.Code)
+		}
+		// 6. If-Modified-Since equal to Last-Modified -> 304
+		if r := doS3Req(h, method, "/test-bucket/item.txt", map[string]string{
+			"If-Modified-Since": lastModStr,
+		}, nil); r.Code != http.StatusNotModified {
+			t.Fatalf("%s If-Modified-Since == Last-Modified = %d, want 304", method, r.Code)
+		}
+	}
+
+	// PutObject conditionals: If-Unmodified-Since past -> 412; If-Match multi -> 200.
+	if r := doS3Req(h, http.MethodPut, "/test-bucket/item.txt", map[string]string{
+		"If-Unmodified-Since": pastStr,
+	}, []byte("nope")); r.Code != http.StatusPreconditionFailed {
+		t.Fatalf("PutObject past If-Unmodified-Since = %d, want 412", r.Code)
+	}
+	if r := doS3Req(h, http.MethodPut, "/test-bucket/item.txt", map[string]string{
+		"If-Match": `"other", ` + etag,
+	}, payload); r.Code != http.StatusOK {
+		t.Fatalf("PutObject matching multi If-Match = %d, want 200", r.Code)
+	}
+
+	// CopyObject source conditionals.
+	if r := doS3Req(h, http.MethodPut, "/test-bucket/copy-fail.txt", map[string]string{
+		"x-amz-copy-source":          "/test-bucket/item.txt",
+		"x-amz-copy-source-if-match": `"wrong"`,
+	}, nil); r.Code != http.StatusPreconditionFailed {
+		t.Fatalf("CopyObject bad source If-Match = %d, want 412", r.Code)
+	}
+	if r := doS3Req(h, http.MethodPut, "/test-bucket/copy-fail2.txt", map[string]string{
+		"x-amz-copy-source":               "/test-bucket/item.txt",
+		"x-amz-copy-source-if-none-match": etag,
+	}, nil); r.Code != http.StatusPreconditionFailed {
+		t.Fatalf("CopyObject matching source If-None-Match = %d, want 412", r.Code)
+	}
+	if r := doS3Req(h, http.MethodPut, "/test-bucket/copy-fail3.txt", map[string]string{
+		"x-amz-copy-source":                   "/test-bucket/item.txt",
+		"x-amz-copy-source-if-modified-since": futureStr,
+	}, nil); r.Code != http.StatusPreconditionFailed {
+		t.Fatalf("CopyObject future source If-Modified-Since = %d, want 412", r.Code)
+	}
+	if r := doS3Req(h, http.MethodPut, "/test-bucket/copy-ok.txt", map[string]string{
+		"x-amz-copy-source":                     "/test-bucket/item.txt",
+		"x-amz-copy-source-if-match":            `"wrong", ` + etag,
+		"x-amz-copy-source-if-unmodified-since": pastStr,
+	}, nil); r.Code != http.StatusOK {
+		t.Fatalf("CopyObject matching If-Match overriding If-Unmodified-Since = %d, want 200 body=%s", r.Code, r.Body.String())
+	}
+
+	// 416 InvalidRange must include Content-Range: bytes */<total> for both out-of-bounds and invalid syntax.
+	for _, rng := range []string{"bytes=999999-1000000", "bytes=0-1, 4-5"} {
+		r := doS3Req(h, http.MethodGet, "/test-bucket/item.txt", map[string]string{"Range": rng}, nil)
+		if r.Code != http.StatusRequestedRangeNotSatisfiable {
+			t.Fatalf("Range %q = %d, want 416", rng, r.Code)
+		}
+		if gotCR := r.Header().Get("Content-Range"); gotCR != "bytes */16" {
+			t.Fatalf("Range %q Content-Range = %q, want bytes */16", rng, gotCR)
+		}
+	}
+}
+
+func TestS3PutObjectTaggingPreservesNativeGCSMetadata(t *testing.T) {
+	store := gcsstore.NewMemoryBackend()
+	if _, err := store.CreateBucket(context.Background(), "test-bucket", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PutObject(context.Background(), gcsstore.PutObjectInput{
+		Bucket: "test-bucket",
+		Name:   "native.bin",
+		Body:   bytes.NewReader([]byte("native-data")),
+		Metadata: map[string]string{
+			"native_owner":        "ml-pipeline",
+			"native_vector_score": "0.97",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(HandlerOptions{Store: store})
+
+	putTag := doS3Req(h, http.MethodPut, "/test-bucket/native.bin?tagging", nil,
+		[]byte(`<Tagging><TagSet><Tag><Key>env</Key><Value>prod</Value></Tag></TagSet></Tagging>`))
+	if putTag.Code != http.StatusOK {
+		t.Fatalf("PutObjectTagging = %d body=%s", putTag.Code, putTag.Body.String())
+	}
+
+	meta, err := store.HeadObject(context.Background(), "test-bucket", "native.bin", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.Metadata["native_owner"] != "ml-pipeline" || meta.Metadata["native_vector_score"] != "0.97" {
+		t.Fatalf("PutObjectTagging clobbered custom metadata: %+v", meta.Metadata)
+	}
+	if meta.Tags["env"] != "prod" {
+		t.Fatalf("PutObjectTagging tags = %+v, want env=prod", meta.Tags)
+	}
+
+	delTag := doS3Req(h, http.MethodDelete, "/test-bucket/native.bin?tagging", nil, nil)
+	if delTag.Code != http.StatusNoContent {
+		t.Fatalf("DeleteObjectTagging = %d", delTag.Code)
+	}
+	meta2, err := store.HeadObject(context.Background(), "test-bucket", "native.bin", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta2.Metadata["native_owner"] != "ml-pipeline" || meta2.Metadata["native_vector_score"] != "0.97" {
+		t.Fatalf("DeleteObjectTagging clobbered custom metadata: %+v", meta2.Metadata)
+	}
+}
+
+func TestS3CopyObjectPercentEncodedKey(t *testing.T) {
+	h := newTestS3Handler(t)
+	payload := []byte("percent-encoded-key-payload")
+
+	// Put object whose literal key is "special/pct%20val.txt" (sent URL-escaped as %2520).
+	put := doS3Req(h, http.MethodPut, "/test-bucket/special/pct%2520val.txt", nil, payload)
+	if put.Code != http.StatusOK {
+		t.Fatalf("PutObject special/pct%%20val.txt = %d body=%s", put.Code, put.Body.String())
+	}
+	verID := put.Header().Get("x-amz-version-id")
+
+	// CopyObject with x-amz-copy-source="/test-bucket/special/pct%2520val.txt" must NOT double-unescape!
+	cp := doS3Req(h, http.MethodPut, "/test-bucket/dst-pct.txt", map[string]string{
+		"x-amz-copy-source": "/test-bucket/special/pct%2520val.txt",
+	}, nil)
+	if cp.Code != http.StatusOK {
+		t.Fatalf("CopyObject pct%%2520val.txt = %d body=%s", cp.Code, cp.Body.String())
+	}
+	got := doS3Req(h, http.MethodGet, "/test-bucket/dst-pct.txt", nil, nil)
+	if got.Code != http.StatusOK || !bytes.Equal(got.Body.Bytes(), payload) {
+		t.Fatalf("GetObject dst-pct.txt = (%d, %q), want %q", got.Code, got.Body.String(), string(payload))
+	}
+
+	// Also verify versionId query parameter + full URL copy source preserve single unescaping.
+	cpVer := doS3Req(h, http.MethodPut, "/test-bucket/dst-pct-ver.txt", map[string]string{
+		"x-amz-copy-source": fmt.Sprintf("http://127.0.0.1:8090/test-bucket/special/pct%%2520val.txt?versionId=%s", url.QueryEscape(verID)),
+	}, nil)
+	if cpVer.Code != http.StatusOK {
+		t.Fatalf("CopyObject with versionId = %d body=%s", cpVer.Code, cpVer.Body.String())
+	}
+	gotVer := doS3Req(h, http.MethodGet, "/test-bucket/dst-pct-ver.txt", nil, nil)
+	if gotVer.Code != http.StatusOK || !bytes.Equal(gotVer.Body.Bytes(), payload) {
+		t.Fatalf("GetObject dst-pct-ver.txt = (%d, %q), want %q", gotVer.Code, gotVer.Body.String(), string(payload))
 	}
 }

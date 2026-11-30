@@ -60,3 +60,16 @@ The clean-room serverless event-envelope and Step Functions ASL conformance corp
 | `Amazon.Lambda.*` / `Microsoft.Azure.Functions.Worker` / `Azure.Messaging.ServiceBus` | `Apache-2.0` / `MIT` | `2.x–7.x` | Copyright Amazon.com, Inc. / Microsoft Corporation | .NET official Lambda & Azure Functions Isolated Worker event types |
 
 See [`conformance/asl-and-events/THIRD_PARTY_NOTICES.md`](conformance/asl-and-events/THIRD_PARTY_NOTICES.md) for full details and license texts.
+
+## Object Storage Protocol Gauntlet & Ecosystem CLI Suites (`conformance/storage-gauntlet/`)
+
+The clean-room object storage protocol gauntlet and ecosystem CLI torture suites under [`conformance/storage-gauntlet/`](conformance/storage-gauntlet/README.md) derive test cases exclusively from permissively licensed (`MIT`, `Apache-2.0`) upstream open-source storage conformance suites and CLI tools:
+
+| Upstream Repository | SPDX License | Pinned Commit SHA | Copyright / Attribution | Scope |
+|---|---|---|---|---|
+| `ceph/s3-tests` (`https://github.com/ceph/s3-tests`) | `MIT` | `5b3987116eca0b4b8fa57d6b10f3db57bab196b6` | Copyright Ceph / S3-Tests Contributors | S3 edge-key, multipart, `ListObjectsV2`, RFC 9110 conditional, and byte-range semantics |
+| `versity/versitygw` (`https://github.com/versity/versitygw`) | `Apache-2.0` | `de18cc3e055429698f45d21a52fddd6c393252d7` | Copyright Versity Software, Inc. | S3 multipart ordering, `InvalidPart`/`InvalidPartOrder`, and `416 Content-Range` parity |
+| `Azure/Azurite` (`https://github.com/Azure/Azurite`) | `MIT` | `f049fde4517aa76917266dc637ff525f8990210b` | Copyright (c) Microsoft Corporation | Azure Blob `PutBlock`/`PutBlockList`, `AppendBlob` preconditions, and Lease state machine |
+| `rclone/rclone` (`https://github.com/rclone/rclone`) | `MIT` | `13afa4832ed9182d8163a114eec63fd827eee679` | Copyright (c) Nick Craig-Wood and rclone contributors | Stock `rclone sync` / `rclone check --download` dual-bridge interoperability torture |
+
+See [`conformance/storage-gauntlet/THIRD_PARTY_NOTICES.md`](conformance/storage-gauntlet/THIRD_PARTY_NOTICES.md) for full details and license texts.

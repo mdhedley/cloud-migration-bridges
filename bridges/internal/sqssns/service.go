@@ -9,9 +9,13 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
@@ -30,7 +34,61 @@ type Service struct {
 	leases          *lease.Manager
 	tombstoneCloser io.Closer
 	purges          *purgeTracker
+	chaos           *chaosState
 	clock           func() time.Time
+}
+
+type chaosState struct {
+	mu             sync.Mutex
+	faultRemaining int64
+	leaseFilter    string
+	subFilter      string
+	injectedErrors atomic.Int64
+	renewSuccesses atomic.Int64
+	evictions      atomic.Int64
+	expirations    atomic.Int64
+	releases       atomic.Int64
+	tombstoned     atomic.Int64
+}
+
+func (c *chaosState) setFault(streak int64, leaseID, sub string) {
+	c.mu.Lock()
+	c.faultRemaining = streak
+	c.leaseFilter = strings.TrimSpace(leaseID)
+	c.subFilter = strings.TrimSpace(sub)
+	c.mu.Unlock()
+}
+
+func (c *chaosState) consumeFault(info lease.LeaseInfo) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.faultRemaining <= 0 {
+		return false
+	}
+	if c.leaseFilter != "" && info.LeaseID != c.leaseFilter {
+		return false
+	}
+	if c.subFilter != "" && info.Subscription != c.subFilter {
+		return false
+	}
+	c.faultRemaining--
+	return true
+}
+
+func (c *chaosState) snapshot(activeLeases int) map[string]any {
+	c.mu.Lock()
+	rem := c.faultRemaining
+	c.mu.Unlock()
+	return map[string]any{
+		"active_leases":   activeLeases,
+		"fault_remaining": rem,
+		"injected_errors": c.injectedErrors.Load(),
+		"renew_successes": c.renewSuccesses.Load(),
+		"evictions":       c.evictions.Load(),
+		"expirations":     c.expirations.Load(),
+		"releases":        c.releases.Load(),
+		"tombstoned":      c.tombstoned.Load(),
+	}
 }
 
 // NewService constructs a Service and its lease.Manager.
@@ -48,6 +106,10 @@ func NewService(cfg Config, broker QueueBroker, dedup FIFODedupStore, leases *le
 	if dedup == nil {
 		dedup = NewMemoryFIFODedupStore(time.Now)
 	}
+	var sc *chaosState
+	if cfg.Chaos.Enabled {
+		sc = &chaosState{}
+	}
 	var tombstoneCloser io.Closer
 	if leases == nil {
 		var tombstones lease.TombstoneStore
@@ -60,15 +122,46 @@ func NewService(cfg Config, broker QueueBroker, dedup FIFODedupStore, leases *le
 			tombstones = ts
 			tombstoneCloser = ts
 		}
-		var err error
-		leases, err = lease.NewManager(lease.Config{
+		leaseCfg := lease.Config{
 			BridgeName:     cfg.BridgeName,
 			Metrics:        cfg.Metrics,
 			TombstoneStore: tombstones,
 			ModifyAckDeadline: func(ctx context.Context, info lease.LeaseInfo, extend time.Duration) error {
-				return broker.ModifyAckDeadline(ctx, info.Subscription, info.AckID, extend)
+				if sc != nil && lease.IsBackgroundRenewal(ctx) && sc.consumeFault(info) {
+					sc.injectedErrors.Add(1)
+					return status.Error(codes.Unavailable, "chaos: injected ModifyAckDeadline error")
+				}
+				err := broker.ModifyAckDeadline(ctx, info.Subscription, info.AckID, extend)
+				if sc != nil && err == nil && lease.IsBackgroundRenewal(ctx) {
+					sc.renewSuccesses.Add(1)
+				}
+				return err
 			},
-		})
+		}
+		if cfg.Chaos.Enabled {
+			leaseCfg.RenewInterval = cfg.Chaos.RenewInterval
+			leaseCfg.ExtendDuration = cfg.Chaos.ExtendDuration
+			leaseCfg.TombstoneTTL = cfg.Chaos.TombstoneTTL
+			leaseCfg.OnStop = func(info lease.LeaseInfo, reason lease.StopReason, _ error) {
+				switch reason {
+				case lease.StopReasonRenewalFailed:
+					sc.evictions.Add(1)
+				case lease.StopReasonExpired:
+					sc.expirations.Add(1)
+				case lease.StopReasonReleased:
+					sc.releases.Add(1)
+				case lease.StopReasonTombstoned:
+					sc.tombstoned.Add(1)
+				}
+				if reason == lease.StopReasonExpired || reason == lease.StopReasonRenewalFailed {
+					nackCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+					defer cancel()
+					_ = broker.ModifyAckDeadline(nackCtx, info.Subscription, info.AckID, 0)
+				}
+			}
+		}
+		var err error
+		leases, err = lease.NewManager(leaseCfg)
 		if err != nil {
 			if tombstoneCloser != nil {
 				_ = tombstoneCloser.Close()
@@ -84,6 +177,7 @@ func NewService(cfg Config, broker QueueBroker, dedup FIFODedupStore, leases *le
 		leases:          leases,
 		tombstoneCloser: tombstoneCloser,
 		purges:          newPurgeTracker(time.Now),
+		chaos:           sc,
 		clock:           time.Now,
 	}, nil
 }
@@ -495,6 +589,23 @@ type ReceiveMessageOutput struct {
 	Messages []SQSMessage `json:"Messages"`
 }
 
+func (s *Service) effectiveExtendDuration() time.Duration {
+	if s.cfg.Chaos.Enabled && s.cfg.Chaos.ExtendDuration > 0 {
+		return s.cfg.Chaos.ExtendDuration
+	}
+	return lease.DefaultExtendDuration
+}
+
+func (s *Service) shouldUseBackgroundLease(dur time.Duration) bool {
+	if dur <= 0 {
+		return false
+	}
+	if lease.NeedsBackgroundLease(dur, s.effectiveExtendDuration()) {
+		return true
+	}
+	return s.cfg.Chaos.Enabled && (s.cfg.Chaos.ExtendDuration > 0 || s.cfg.Chaos.VisibilityOverride > 0 || s.cfg.Chaos.RenewInterval > 0)
+}
+
 func (s *Service) ReceiveMessage(ctx context.Context, in ReceiveMessageInput) (ReceiveMessageOutput, error) {
 	maxMsgs := 1
 	if in.MaxNumberOfMessages != nil {
@@ -578,11 +689,14 @@ func (s *Service) ReceiveMessage(ctx context.Context, in ReceiveMessageInput) (R
 			allDLQ = false
 			leaseUUID := uuid.NewString()
 			visDur := time.Duration(visSecs) * time.Second
+			if s.cfg.Chaos.Enabled && s.cfg.Chaos.VisibilityOverride > 0 && visSecs > 0 {
+				visDur = s.cfg.Chaos.VisibilityOverride
+			}
 			expiresMs := s.clock().Add(visDur).UnixMilli()
 
-			if visSecs == 0 {
+			if visDur == 0 {
 				_ = s.broker.ModifyAckDeadline(ctx, qMeta.SubName, rm.AckID, 0)
-			} else if lease.NeedsBackgroundLease(visDur, lease.DefaultExtendDuration) {
+			} else if s.shouldUseBackgroundLease(visDur) {
 				if _, err := s.leases.Acquire(ctx, lease.AcquireRequest{
 					LeaseID:       leaseUUID,
 					Subscription:  qMeta.SubName,
@@ -723,13 +837,14 @@ func (s *Service) changeMessageVisibilityInternal(ctx context.Context, queueName
 			return s.broker.ModifyAckDeadline(ctx, qMeta.SubName, payload.AckID, 0)
 		})
 	}
-	if lease.NeedsBackgroundLease(dur, lease.DefaultExtendDuration) {
+	if s.shouldUseBackgroundLease(dur) {
 		if _, found := s.leases.Get(payload.LeaseUUID); found {
 			if _, err := s.leases.Update(ctx, payload.LeaseUUID, dur); err != nil {
 				return err
 			}
+			extendDur := min(s.effectiveExtendDuration(), dur)
 			return s.checkFaultAndObserve(ctx, "ChangeMessageVisibility", func() error {
-				return s.broker.ModifyAckDeadline(ctx, qMeta.SubName, payload.AckID, lease.DefaultExtendDuration)
+				return s.broker.ModifyAckDeadline(ctx, qMeta.SubName, payload.AckID, extendDur)
 			})
 		}
 		return s.checkFaultAndObserve(ctx, "ChangeMessageVisibility", func() error {

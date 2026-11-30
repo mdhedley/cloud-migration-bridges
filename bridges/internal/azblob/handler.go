@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"hash/crc64"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -515,7 +516,7 @@ func (h *Handler) handleListBlobs(w http.ResponseWriter, r *http.Request, acct, 
 		kind := h.state.getBlobKind(cont, obj.Name)
 		ls, lst := h.state.leaseHeaders(cont, obj.Name)
 		size := obj.Size
-		etag := protocol.FormatAzureETag(obj.Generation)
+		etag := azureObjectETag(obj)
 		if kind == blobKindPage {
 			if pst, ok := h.state.getPageState(cont, obj.Name); ok {
 				size = pst.Size
@@ -613,7 +614,7 @@ func (h *Handler) handleBlob(w http.ResponseWriter, r *http.Request, acct, cont,
 		h.handleGetPageRanges(w, r, cont, blob)
 		return
 	case "tier":
-		h.handleSetBlobTier(w, r, cont, blob)
+		h.handleSetBlobTier(w, r, cont, blob, leaseID)
 		return
 	case "metadata":
 		h.handleBlobMetadata(w, r, cont, blob, leaseID)
@@ -662,7 +663,7 @@ func (h *Handler) handleLeaseHTTP(w http.ResponseWriter, r *http.Request, key st
 	breakPeriod := 0
 	if raw := strings.TrimSpace(r.Header.Get("x-ms-lease-break-period")); raw != "" {
 		bp, err := strconv.Atoi(raw)
-		if err != nil || bp < 0 {
+		if err != nil || bp < 0 || bp > 60 {
 			h.writeXMLErr(w, r, http.StatusBadRequest, "InvalidHeaderValue", "Invalid x-ms-lease-break-period")
 			return
 		}
@@ -745,22 +746,27 @@ func (h *Handler) handlePutBlob(w http.ResponseWriter, r *http.Request, cont, bl
 				seq = parsed
 			}
 		}
+		// Enforce Azure conditional headers (supporting both 0x-hex Azure ETag and MD5 ETag) before PutObject.
+		if condErr := h.checkAzureWriteConditions(ctx, cont, blob, r); condErr != nil {
+			h.writeStoreErr(w, r, cont, condErr)
+			return
+		}
 		// Seed placeholder metadata in store so container listing & delete work cleanly.
 		objMeta, err := h.store.PutObject(ctx, gcsstore.PutObjectInput{
-			Bucket:      cont,
-			Name:        blob,
-			Body:        bytes.NewReader(nil),
-			ContentType: ct,
-			Metadata:    meta,
-			Tags:        tags,
-			IfMatch:     r.Header.Get("If-Match"),
-			IfNoneMatch: r.Header.Get("If-None-Match"),
+			Bucket:             cont,
+			Name:               blob,
+			Body:               bytes.NewReader(nil),
+			ContentType:        ct,
+			Metadata:           meta,
+			Tags:               tags,
+			BypassPrecondition: true,
 		})
 		if err != nil {
 			h.writeStoreErr(w, r, cont, err)
 			return
 		}
 		pst, perr := h.state.initPageBlob(cont, blob, size, seq, ct, meta, tags)
+		h.state.setAzMetaKeys(cont, blob, meta)
 		if perr != nil {
 			h.writeXMLErr(w, r, http.StatusBadRequest, "InvalidHeaderValue", perr.Error())
 			return
@@ -770,23 +776,27 @@ func (h *Handler) handlePutBlob(w http.ResponseWriter, r *http.Request, cont, bl
 		w.WriteHeader(http.StatusCreated)
 
 	case blobKindAppend:
+		if condErr := h.checkAzureWriteConditions(ctx, cont, blob, r); condErr != nil {
+			h.writeStoreErr(w, r, cont, condErr)
+			return
+		}
 		objMeta, err := h.store.PutObject(ctx, gcsstore.PutObjectInput{
-			Bucket:      cont,
-			Name:        blob,
-			Body:        bytes.NewReader(nil),
-			ContentType: ct,
-			Metadata:    meta,
-			Tags:        tags,
-			IfMatch:     r.Header.Get("If-Match"),
-			IfNoneMatch: r.Header.Get("If-None-Match"),
+			Bucket:             cont,
+			Name:               blob,
+			Body:               bytes.NewReader(nil),
+			ContentType:        ct,
+			Metadata:           meta,
+			Tags:               tags,
+			BypassPrecondition: true,
 		})
 		if err != nil {
 			h.writeStoreErr(w, r, cont, err)
 			return
 		}
 		h.state.initAppendBlob(cont, blob)
+		h.state.setAzMetaKeys(cont, blob, meta)
 		w.Header().Set("X-Ms-Request-Server-Encrypted", "true")
-		h.setCommon(w, r, protocol.FormatAzureETag(objMeta.Generation), objMeta.Updated)
+		h.setCommon(w, r, azureObjectETag(objMeta), objMeta.Updated)
 		w.WriteHeader(http.StatusCreated)
 
 	case blobKindBlock:
@@ -838,10 +848,11 @@ func (h *Handler) handlePutBlob(w http.ResponseWriter, r *http.Request, cont, bl
 			return
 		}
 		h.state.setBlobKind(cont, blob, blobKindBlock)
+		h.state.setAzMetaKeys(cont, blob, meta)
 		w.Header().Set("Content-MD5", objMeta.Checksums.MD5Base64)
 		w.Header().Set("X-Ms-Content-Crc64", objMeta.Checksums.CRC64AzureLEBase64)
 		w.Header().Set("X-Ms-Request-Server-Encrypted", "true")
-		h.setCommon(w, r, protocol.FormatAzureETag(objMeta.Generation), objMeta.Updated)
+		h.setCommon(w, r, azureObjectETag(objMeta), objMeta.Updated)
 		w.WriteHeader(http.StatusCreated)
 
 	default:
@@ -866,7 +877,7 @@ func (h *Handler) handlePutBlock(w http.ResponseWriter, r *http.Request, cont, b
 	}
 
 	safeID := base64.RawURLEncoding.EncodeToString([]byte(blockID))
-	stagingName := fmt.Sprintf("%sblocks/%s/%s", gcsstore.StagingPrefix, url.PathEscape(blob), safeID)
+	stagingName := fmt.Sprintf("%sblocks/%s/%s-%s", gcsstore.StagingPrefix, url.PathEscape(blob), safeID, h.state.nextBlockNonce())
 	expCRC64 := strings.TrimSpace(r.Header.Get("x-ms-content-crc64"))
 	expMD5 := strings.TrimSpace(r.Header.Get("Content-MD5"))
 
@@ -907,6 +918,10 @@ func (h *Handler) handlePutBlockList(w http.ResponseWriter, r *http.Request, con
 		h.writeLeaseErr(w, r, false, err)
 		return
 	}
+	if condErr := h.checkAzureWriteConditions(ctx, cont, blob, r); condErr != nil {
+		h.writeStoreErr(w, r, cont, condErr)
+		return
+	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 4*1024*1024))
 	if err != nil {
 		h.writeXMLErr(w, r, http.StatusBadRequest, "InvalidXmlDocument", "Failed to read BlockList XML.")
@@ -926,23 +941,34 @@ func (h *Handler) handlePutBlockList(w http.ResponseWriter, r *http.Request, con
 		h.writeXMLErr(w, r, http.StatusBadRequest, code, err.Error())
 		return
 	}
+	azMeta := extractAzureMetadata(r.Header)
+	azTags := parseAzureTagsHeader(r.Header.Get("x-ms-tags"))
 	if len(resolved) == 0 {
 		ct := firstStr(r.Header.Get("x-ms-blob-content-type"), "application/octet-stream")
 		meta, err := h.store.PutObject(ctx, gcsstore.PutObjectInput{
-			Bucket:      cont,
-			Name:        blob,
-			Body:        bytes.NewReader(nil),
-			ContentType: ct,
-			Metadata:    extractAzureMetadata(r.Header),
+			Bucket:             cont,
+			Name:               blob,
+			Body:               bytes.NewReader(nil),
+			ContentType:        ct,
+			ContentEncoding:    r.Header.Get("x-ms-blob-content-encoding"),
+			ContentDisposition: r.Header.Get("x-ms-blob-content-disposition"),
+			ContentLanguage:    r.Header.Get("x-ms-blob-content-language"),
+			CacheControl:       r.Header.Get("x-ms-blob-cache-control"),
+			Metadata:           azMeta,
+			Tags:               azTags,
+			BypassPrecondition: true,
 		})
 		if err != nil {
 			h.writeStoreErr(w, r, cont, err)
 			return
 		}
+		h.state.setBlobKind(cont, blob, blobKindBlock)
+		h.state.setAzMetaKeys(cont, blob, azMeta)
 		h.state.commitBlocks(cont, blob, nil)
 		w.Header().Set("X-Ms-Content-Crc64", meta.Checksums.CRC64AzureLEBase64)
+		w.Header().Set("Content-MD5", meta.Checksums.MD5Base64)
 		w.Header().Set("X-Ms-Request-Server-Encrypted", "true")
-		h.setCommon(w, r, protocol.FormatAzureETag(meta.Generation), meta.Updated)
+		h.setCommon(w, r, azureObjectETag(meta), meta.Updated)
 		w.WriteHeader(http.StatusCreated)
 		return
 	}
@@ -961,20 +987,21 @@ func (h *Handler) handlePutBlockList(w http.ResponseWriter, r *http.Request, con
 		ContentDisposition: r.Header.Get("x-ms-blob-content-disposition"),
 		ContentLanguage:    r.Header.Get("x-ms-blob-content-language"),
 		CacheControl:       r.Header.Get("x-ms-blob-cache-control"),
-		Metadata:           extractAzureMetadata(r.Header),
-		Tags:               parseAzureTagsHeader(r.Header.Get("x-ms-tags")),
+		Metadata:           azMeta,
+		Tags:               azTags,
 	})
 	if err != nil {
 		h.writeStoreErr(w, r, cont, err)
 		return
 	}
 	h.state.setBlobKind(cont, blob, blobKindBlock)
+	h.state.setAzMetaKeys(cont, blob, azMeta)
 	h.state.commitBlocks(cont, blob, resolved)
 	// Keep committed blocks available ONLY if future BlockList references <Committed>, or drop uncommitted staging cleanup safely.
 	w.Header().Set("X-Ms-Content-Crc64", meta.Checksums.CRC64AzureLEBase64)
 	w.Header().Set("Content-MD5", meta.Checksums.MD5Base64)
 	w.Header().Set("X-Ms-Request-Server-Encrypted", "true")
-	h.setCommon(w, r, protocol.FormatAzureETag(meta.Generation), meta.Updated)
+	h.setCommon(w, r, azureObjectETag(meta), meta.Updated)
 	w.WriteHeader(http.StatusCreated)
 }
 
@@ -1017,12 +1044,12 @@ func (h *Handler) handleAppendBlock(w http.ResponseWriter, r *http.Request, cont
 		return
 	}
 	appendPos, hasPos, err := parseOptionalInt64Header(r.Header.Get("x-ms-blob-condition-appendpos"))
-	if err != nil {
+	if err != nil || (hasPos && appendPos < 0) {
 		h.writeXMLErr(w, r, http.StatusBadRequest, "InvalidHeaderValue", "Invalid x-ms-blob-condition-appendpos.")
 		return
 	}
 	maxSize, hasMax, err := parseOptionalInt64Header(r.Header.Get("x-ms-blob-condition-maxsize"))
-	if err != nil {
+	if err != nil || (hasMax && maxSize < 0) {
 		h.writeXMLErr(w, r, http.StatusBadRequest, "InvalidHeaderValue", "Invalid x-ms-blob-condition-maxsize.")
 		return
 	}
@@ -1068,7 +1095,7 @@ func (h *Handler) handleAppendBlock(w http.ResponseWriter, r *http.Request, cont
 	w.Header().Set("X-Ms-Blob-Committed-Block-Count", strconv.Itoa(count))
 	w.Header().Set("X-Ms-Content-Crc64", meta.Checksums.CRC64AzureLEBase64)
 	w.Header().Set("X-Ms-Request-Server-Encrypted", "true")
-	h.setCommon(w, r, protocol.FormatAzureETag(meta.Generation), meta.Updated)
+	h.setCommon(w, r, azureObjectETag(meta), meta.Updated)
 	w.WriteHeader(http.StatusCreated)
 }
 
@@ -1262,7 +1289,7 @@ func (h *Handler) handleGetOrHeadBlob(w http.ResponseWriter, r *http.Request, co
 		}
 		h.stampBlobGetHeaders(w, cont, blob, kind, meta, false, 0, 0, meta.Size)
 		w.Header().Set("Content-Length", strconv.FormatInt(meta.Size, 10))
-		h.setCommon(w, r, protocol.FormatAzureETag(meta.Generation), meta.Updated)
+		h.setCommon(w, r, azureObjectETag(meta), meta.Updated)
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -1313,7 +1340,7 @@ func (h *Handler) handleGetOrHeadBlob(w http.ResponseWriter, r *http.Request, co
 		w.Header().Set("X-Ms-Content-Crc64", rangeCRC64)
 	}
 	w.Header().Set("Content-Length", strconv.FormatInt(rangeLen, 10))
-	h.setCommon(w, r, protocol.FormatAzureETag(got.Metadata.Generation), got.Metadata.Updated)
+	h.setCommon(w, r, azureObjectETag(got.Metadata), got.Metadata.Updated)
 	status := http.StatusOK
 	if got.PartialRange {
 		status = http.StatusPartialContent
@@ -1448,22 +1475,32 @@ func (h *Handler) handleCopyBlob(w http.ResponseWriter, r *http.Request, acct, d
 	h.state.setBlobKind(dstCont, dstBlob, blobKindBlock)
 	w.Header().Set("X-Ms-Copy-Id", fmt.Sprintf("copy-%d", meta.Generation))
 	w.Header().Set("X-Ms-Copy-Status", "success")
-	h.setCommon(w, r, protocol.FormatAzureETag(meta.Generation), meta.Updated)
+	h.setCommon(w, r, azureObjectETag(meta), meta.Updated)
 	w.WriteHeader(http.StatusAccepted)
 	_ = acct
 }
 
-func (h *Handler) handleSetBlobTier(w http.ResponseWriter, r *http.Request, cont, blob string) {
+func (h *Handler) handleSetBlobTier(w http.ResponseWriter, r *http.Request, cont, blob, leaseID string) {
+	ctx := r.Context()
 	tier := strings.TrimSpace(r.Header.Get("x-ms-access-tier"))
 	sc, ok := azureTierToGCSStorageClass(tier)
 	if !ok {
 		h.writeXMLErr(w, r, http.StatusBadRequest, "InvalidHeaderValue", "Unsupported access tier.")
 		return
 	}
-	if _, err := h.store.UpdateObject(r.Context(), gcsstore.UpdateObjectInput{
-		Bucket:       cont,
-		Name:         blob,
-		StorageClass: &sc,
+	if err := h.state.checkLease(cont, blob, leaseID, true); err != nil {
+		h.writeLeaseErr(w, r, false, err)
+		return
+	}
+	if err := h.checkAzureWriteConditions(ctx, cont, blob, r); err != nil {
+		h.writeStoreErr(w, r, cont, err)
+		return
+	}
+	if _, err := h.store.UpdateObject(ctx, gcsstore.UpdateObjectInput{
+		Bucket:                 cont,
+		Name:                   blob,
+		StorageClass:           &sc,
+		SkipMetagenerationBump: true,
 	}); err != nil {
 		h.writeStoreErr(w, r, cont, err)
 		return
@@ -1479,18 +1516,39 @@ func (h *Handler) handleBlobMetadata(w http.ResponseWriter, r *http.Request, con
 			h.writeLeaseErr(w, r, false, err)
 			return
 		}
+		if err := h.checkAzureWriteConditions(ctx, cont, blob, r); err != nil {
+			h.writeStoreErr(w, r, cont, err)
+			return
+		}
+		cur, err := h.store.HeadObject(ctx, cont, blob, "")
+		if err != nil {
+			h.writeStoreErr(w, r, cont, err)
+			return
+		}
+		merged := maps.Clone(cur.Metadata)
+		if merged == nil {
+			merged = map[string]string{}
+		}
+		for k := range h.state.getAzMetaKeys(cont, blob) {
+			delete(merged, k)
+		}
+		newAzMeta := extractAzureMetadata(r.Header)
+		for k, v := range newAzMeta {
+			merged[k] = v
+		}
 		meta, err := h.store.UpdateObject(ctx, gcsstore.UpdateObjectInput{
 			Bucket:          cont,
 			Name:            blob,
 			ReplaceMetadata: true,
-			Metadata:        extractAzureMetadata(r.Header),
+			Metadata:        merged,
 		})
 		if err != nil {
 			h.writeStoreErr(w, r, cont, err)
 			return
 		}
+		h.state.setAzMetaKeys(cont, blob, newAzMeta)
 		w.Header().Set("X-Ms-Request-Server-Encrypted", "true")
-		h.setCommon(w, r, protocol.FormatAzureETag(meta.Generation), meta.Updated)
+		h.setCommon(w, r, azureObjectETag(meta), meta.Updated)
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -1502,13 +1560,17 @@ func (h *Handler) handleBlobMetadata(w http.ResponseWriter, r *http.Request, con
 	for k, v := range meta.Metadata {
 		w.Header().Set("X-Ms-Meta-"+k, v)
 	}
-	h.setCommon(w, r, protocol.FormatAzureETag(meta.Generation), meta.Updated)
+	h.setCommon(w, r, azureObjectETag(meta), meta.Updated)
 	w.WriteHeader(http.StatusOK)
 }
 
 func (h *Handler) handleBlobTags(w http.ResponseWriter, r *http.Request, cont, blob string) {
 	ctx := r.Context()
 	if r.Method == http.MethodPut {
+		if err := h.checkAzureWriteConditions(ctx, cont, blob, r); err != nil {
+			h.writeStoreErr(w, r, cont, err)
+			return
+		}
 		raw, err := io.ReadAll(io.LimitReader(r.Body, 256*1024))
 		if err != nil {
 			h.writeXMLErr(w, r, http.StatusBadRequest, "InvalidXmlDocument", "Failed to read Tags XML.")
@@ -1524,10 +1586,11 @@ func (h *Handler) handleBlobTags(w http.ResponseWriter, r *http.Request, cont, b
 			tags[t.Key] = t.Value
 		}
 		if _, err := h.store.UpdateObject(ctx, gcsstore.UpdateObjectInput{
-			Bucket:      cont,
-			Name:        blob,
-			ReplaceTags: true,
-			Tags:        tags,
+			Bucket:                 cont,
+			Name:                   blob,
+			ReplaceTags:            true,
+			Tags:                   tags,
+			SkipMetagenerationBump: true,
 		}); err != nil {
 			h.writeStoreErr(w, r, cont, err)
 			return
@@ -1558,6 +1621,10 @@ func (h *Handler) handleSetBlobProperties(w http.ResponseWriter, r *http.Request
 		h.writeLeaseErr(w, r, false, err)
 		return
 	}
+	if err := h.checkAzureWriteConditions(r.Context(), cont, blob, r); err != nil {
+		h.writeStoreErr(w, r, cont, err)
+		return
+	}
 	in := gcsstore.UpdateObjectInput{Bucket: cont, Name: blob}
 	if v := r.Header.Get("x-ms-blob-content-type"); v != "" {
 		in.ContentType = &v
@@ -1579,7 +1646,7 @@ func (h *Handler) handleSetBlobProperties(w http.ResponseWriter, r *http.Request
 		h.writeStoreErr(w, r, cont, err)
 		return
 	}
-	h.setCommon(w, r, protocol.FormatAzureETag(meta.Generation), meta.Updated)
+	h.setCommon(w, r, azureObjectETag(meta), meta.Updated)
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -1608,7 +1675,7 @@ func (h *Handler) handleCreateSnapshot(w http.ResponseWriter, r *http.Request, c
 	})
 	w.Header().Set("X-Ms-Snapshot", ts)
 	w.Header().Set("X-Ms-Request-Server-Encrypted", "true")
-	h.setCommon(w, r, protocol.FormatAzureETag(meta.Generation), meta.Updated)
+	h.setCommon(w, r, azureObjectETag(meta), meta.Updated)
 	w.WriteHeader(http.StatusCreated)
 }
 
@@ -1821,10 +1888,27 @@ func sasAllowsOp(perms, method string, q url.Values) bool {
 	}
 }
 
+func azureObjectETag(meta gcsstore.ObjectMetadata) string {
+	if meta.Metageneration <= 1 {
+		return protocol.FormatAzureETag(meta.Generation)
+	}
+	mixed := uint64(meta.Generation) ^ (uint64(meta.Metageneration-1) * 0x9E3779B97F4A7C15)
+	return protocol.FormatAzureETag(int64(mixed))
+}
+
+func azureETagMatches(headerVal, azETag, md5ETag string) bool {
+	if gcsstore.ETagMatches(headerVal, azETag) {
+		return true
+	}
+	return md5ETag != "" && gcsstore.ETagMatches(headerVal, md5ETag)
+}
+
 func (h *Handler) checkAzureWriteConditions(ctx context.Context, cont, blob string, r *http.Request) error {
 	ifMatch := strings.TrimSpace(r.Header.Get("If-Match"))
+	ifUnmod := strings.TrimSpace(r.Header.Get("If-Unmodified-Since"))
 	ifNone := strings.TrimSpace(r.Header.Get("If-None-Match"))
-	if ifMatch == "" && ifNone == "" {
+	ifMod := strings.TrimSpace(r.Header.Get("If-Modified-Since"))
+	if ifMatch == "" && ifUnmod == "" && ifNone == "" && ifMod == "" {
 		return nil
 	}
 	cur, err := h.store.HeadObject(ctx, cont, blob, "")
@@ -1837,30 +1921,63 @@ func (h *Handler) checkAzureWriteConditions(ctx context.Context, cont, blob stri
 	if err != nil {
 		return err
 	}
-	azETag := protocol.FormatAzureETag(cur.Generation)
-	if ifMatch != "" && ifMatch != "*" {
-		if strings.Trim(ifMatch, `"`) != strings.Trim(azETag, `"`) && strings.Trim(ifMatch, `"`) != strings.Trim(cur.ETag, `"`) {
+	azETag := azureObjectETag(cur)
+	if h.state.getBlobKind(cont, blob) == blobKindPage {
+		if pst, ok := h.state.getPageState(cont, blob); ok && pst.ETag != "" {
+			azETag = pst.ETag
+		}
+	}
+	if ifMatch != "" {
+		if !azureETagMatches(ifMatch, azETag, cur.ETag) {
 			return gcsstore.ErrPreconditionFailed
+		}
+	} else if ifUnmod != "" {
+		if iusTime, perr := http.ParseTime(ifUnmod); perr == nil {
+			if cur.Updated.UTC().Truncate(time.Second).After(iusTime.UTC()) {
+				return gcsstore.ErrPreconditionFailed
+			}
 		}
 	}
 	if ifNone != "" {
-		if ifNone == "*" || strings.Trim(ifNone, `"`) == strings.Trim(azETag, `"`) || strings.Trim(ifNone, `"`) == strings.Trim(cur.ETag, `"`) {
+		if azureETagMatches(ifNone, azETag, cur.ETag) {
 			return gcsstore.ErrPreconditionFailed
+		}
+	} else if ifMod != "" {
+		if imsTime, perr := http.ParseTime(ifMod); perr == nil {
+			if !cur.Updated.UTC().Truncate(time.Second).After(imsTime.UTC()) {
+				return gcsstore.ErrPreconditionFailed
+			}
 		}
 	}
 	return nil
 }
 
 func checkAzureETagCond(meta gcsstore.ObjectMetadata, r *http.Request) error {
-	azETag := protocol.FormatAzureETag(meta.Generation)
-	if ifMatch := strings.TrimSpace(r.Header.Get("If-Match")); ifMatch != "" && ifMatch != "*" {
-		if strings.Trim(ifMatch, `"`) != strings.Trim(azETag, `"`) && strings.Trim(ifMatch, `"`) != strings.Trim(meta.ETag, `"`) {
+	azETag := azureObjectETag(meta)
+	ifMatch := strings.TrimSpace(r.Header.Get("If-Match"))
+	ifUnmod := strings.TrimSpace(r.Header.Get("If-Unmodified-Since"))
+	ifNone := strings.TrimSpace(r.Header.Get("If-None-Match"))
+	ifMod := strings.TrimSpace(r.Header.Get("If-Modified-Since"))
+	if ifMatch != "" {
+		if !azureETagMatches(ifMatch, azETag, meta.ETag) {
 			return gcsstore.ErrPreconditionFailed
 		}
+	} else if ifUnmod != "" {
+		if iusTime, perr := http.ParseTime(ifUnmod); perr == nil {
+			if meta.Updated.UTC().Truncate(time.Second).After(iusTime.UTC()) {
+				return gcsstore.ErrPreconditionFailed
+			}
+		}
 	}
-	if ifNone := strings.TrimSpace(r.Header.Get("If-None-Match")); ifNone != "" {
-		if ifNone == "*" || strings.Trim(ifNone, `"`) == strings.Trim(azETag, `"`) || strings.Trim(ifNone, `"`) == strings.Trim(meta.ETag, `"`) {
+	if ifNone != "" {
+		if azureETagMatches(ifNone, azETag, meta.ETag) {
 			return gcsstore.ErrNotModified
+		}
+	} else if ifMod != "" {
+		if imsTime, perr := http.ParseTime(ifMod); perr == nil {
+			if !meta.Updated.UTC().Truncate(time.Second).After(imsTime.UTC()) {
+				return gcsstore.ErrNotModified
+			}
 		}
 	}
 	return nil

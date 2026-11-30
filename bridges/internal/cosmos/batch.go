@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/nosqlstore"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const MaxBatchOperations = 100
@@ -57,13 +60,44 @@ func (h *Handler) handleTransactionalBatch(ctx context.Context, w http.ResponseW
 	atomic := !strings.EqualFold(strings.TrimSpace(r.Header.Get("x-ms-cosmos-batch-atomic")), "false")
 	results := make([]TransactionalBatchResult, len(ops))
 
+	sortedIDs := make([]string, 0, len(ops))
+	seenIDs := make(map[string]struct{}, len(ops))
+	allReads := true
+	for _, op := range ops {
+		if strings.ToLower(strings.TrimSpace(op.OperationType)) != "read" {
+			allReads = false
+		}
+		if docID := resolveBatchOpDocID(op); docID != "" {
+			sid := CosmosDocID(pkKey, docID)
+			if _, ok := seenIDs[sid]; !ok {
+				seenIDs[sid] = struct{}{}
+				sortedIDs = append(sortedIDs, sid)
+			}
+		}
+	}
+	sort.Strings(sortedIDs)
+
 	var maxLSN int64
 	start := time.Now()
-	err := h.store.RunTx(ctx, func(tctx context.Context, tx nosqlstore.Tx) error {
+	runTx := h.store.RunTx
+	if allReads {
+		runTx = func(c context.Context, fn func(context.Context, nosqlstore.Tx) error) error {
+			return nosqlstore.RunReadOnlyTx(c, h.store, fn)
+		}
+	}
+	err := runTx(ctx, func(tctx context.Context, tx nosqlstore.Tx) error {
+		if _, gerr := nosqlstore.TxBatchGet(tctx, tx, schema.ID, sortedIDs); gerr != nil {
+			if isTransientBatchTxErr(gerr) {
+				return gerr
+			}
+		}
 		now := time.Now().UTC()
 		for i, op := range ops {
 			res, opErr := h.execBatchOpInTx(tctx, tx, db, schema, pkKey, op, now)
 			if opErr != nil {
+				if isTransientBatchTxErr(opErr) {
+					return opErr
+				}
 				status := statusFromError(opErr)
 				if atomic {
 					rb := make([]TransactionalBatchResult, len(ops))
@@ -98,15 +132,39 @@ func (h *Handler) handleTransactionalBatch(ctx context.Context, w http.ResponseW
 		return err
 	}
 
-	// Refresh latest ETags / session token for committed docs.
+	// Refresh latest ETags / session token for committed mutated docs.
+	refreshIDs := make([]string, 0, len(ops))
+	seenRefresh := make(map[string]struct{}, len(ops))
 	for i, op := range ops {
+		opType := strings.ToLower(strings.TrimSpace(op.OperationType))
+		if opType == "read" || opType == "delete" {
+			continue
+		}
 		if results[i].StatusCode == http.StatusCreated || results[i].StatusCode == http.StatusOK {
-			docID := resolveBatchOpDocID(op)
-			if docID != "" {
-				if latest, gerr := h.store.Get(ctx, schema.ID, CosmosDocID(pkKey, docID)); gerr == nil && latest != nil {
-					results[i].ETag = FormatCosmosETag(latest.UpdateTime)
-					if latest.LSN > maxLSN {
-						maxLSN = latest.LSN
+			if docID := resolveBatchOpDocID(op); docID != "" {
+				sid := CosmosDocID(pkKey, docID)
+				if _, ok := seenRefresh[sid]; !ok {
+					seenRefresh[sid] = struct{}{}
+					refreshIDs = append(refreshIDs, sid)
+				}
+			}
+		}
+	}
+	if len(refreshIDs) > 0 {
+		if latestDocs, gerr := h.store.BatchGet(ctx, schema.ID, refreshIDs); gerr == nil {
+			for i, op := range ops {
+				opType := strings.ToLower(strings.TrimSpace(op.OperationType))
+				if opType == "read" || opType == "delete" {
+					continue
+				}
+				if results[i].StatusCode == http.StatusCreated || results[i].StatusCode == http.StatusOK {
+					if docID := resolveBatchOpDocID(op); docID != "" {
+						if latest := latestDocs[CosmosDocID(pkKey, docID)]; latest != nil {
+							results[i].ETag = FormatCosmosETag(latest.UpdateTime)
+							if latest.LSN > maxLSN {
+								maxLSN = latest.LSN
+							}
+						}
 					}
 				}
 			}
@@ -325,6 +383,26 @@ func (h *Handler) execBatchOpInTx(
 	}
 }
 
+func isTransientBatchTxErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	switch status.Code(err) {
+	case codes.Aborted, codes.Unavailable, codes.ResourceExhausted, codes.DeadlineExceeded:
+		return true
+	}
+	de := errmap.FromError(err)
+	if de == nil {
+		return false
+	}
+	switch de.Kind {
+	case errmap.KindAborted, errmap.KindUnavailable, errmap.KindThrottled, errmap.KindDeadlineExceeded:
+		return true
+	default:
+		return false
+	}
+}
+
 func statusFromError(err error) int {
 	de := errmap.FromError(err)
 	if de == nil {
@@ -336,7 +414,7 @@ func statusFromError(err error) int {
 	switch de.Kind {
 	case errmap.KindNotFound, errmap.KindContainerNotFound:
 		return http.StatusNotFound
-	case errmap.KindAlreadyExists:
+	case errmap.KindAlreadyExists, errmap.KindTransactionConflict:
 		return http.StatusConflict
 	case errmap.KindConditionalCheckFailed:
 		return http.StatusPreconditionFailed
@@ -344,6 +422,14 @@ func statusFromError(err error) int {
 		return http.StatusRequestEntityTooLarge
 	case errmap.KindInvalidArgument:
 		return http.StatusBadRequest
+	case errmap.KindThrottled:
+		return http.StatusTooManyRequests
+	case errmap.KindAborted:
+		return 449
+	case errmap.KindUnavailable:
+		return http.StatusServiceUnavailable
+	case errmap.KindDeadlineExceeded:
+		return http.StatusGatewayTimeout
 	default:
 		return http.StatusInternalServerError
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/servicebus/amqp"
@@ -33,6 +34,10 @@ func NewRouter(svc *Service, amqpServer *amqp.Server) *Router {
 
 // HandleError implements bridgecore.ErrorHandler.
 func (rt *Router) HandleError(w http.ResponseWriter, r *http.Request) error {
+	if rt.svc != nil && rt.svc.cfg.Chaos.Enabled && r != nil && r.URL != nil && strings.HasPrefix(r.URL.Path, "/_chaos/") {
+		rt.handleChaos(w, r)
+		return nil
+	}
 	cls, _ := protocol.ClassificationFromContext(r.Context())
 
 	// Enforce Bearer JWT validation in ALL auth modes (including WORKLOAD_PASSTHROUGH)
@@ -137,6 +142,9 @@ func (rt *Router) isQueueStorageRequest(r *http.Request, cls protocol.Classifica
 // OperationClassifier implements bridgecore.OperationClassifier for cpguard.
 func (rt *Router) OperationClassifier(r *http.Request, cls protocol.Classification) (cpguard.EvalRequest, bool) {
 	if r == nil || r.URL == nil {
+		return cpguard.EvalRequest{}, false
+	}
+	if rt.svc != nil && rt.svc.cfg.Chaos.Enabled && strings.HasPrefix(r.URL.Path, "/_chaos/") {
 		return cpguard.EvalRequest{}, false
 	}
 	if cls.Protocol == protocol.ProtocolAMQPWebSocket || protocol.IsAMQPWebSocketUpgrade(r) {
@@ -377,3 +385,66 @@ func peekAtomPubEntityKind(r *http.Request) (isTopic, isQueue bool) {
 
 // Compile-time check that auth package is used cleanly if needed.
 var _ = auth.ErrUnauthenticated
+
+func (rt *Router) handleChaos(w http.ResponseWriter, r *http.Request) {
+	switch r.URL.Path {
+	case "/_chaos/modify-ack-fault":
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Streak       int64  `json:"streak"`
+			LeaseID      string `json:"lease_id"`
+			Subscription string `json:"subscription"`
+		}
+		if raw, err := io.ReadAll(io.LimitReader(r.Body, 64<<10)); err == nil && len(bytes.TrimSpace(raw)) > 0 {
+			if err := json.Unmarshal(raw, &req); err != nil {
+				http.Error(w, "invalid json body", http.StatusBadRequest)
+				return
+			}
+		}
+		if s := strings.TrimSpace(r.URL.Query().Get("streak")); s != "" {
+			n, err := strconv.ParseInt(s, 10, 64)
+			if err != nil {
+				http.Error(w, "invalid streak query param", http.StatusBadRequest)
+				return
+			}
+			req.Streak = n
+		}
+		if req.Streak < 0 {
+			http.Error(w, "streak must be >= 0", http.StatusBadRequest)
+			return
+		}
+		if lid := strings.TrimSpace(r.URL.Query().Get("lease_id")); lid != "" {
+			req.LeaseID = lid
+		}
+		if sub := strings.TrimSpace(r.URL.Query().Get("subscription")); sub != "" {
+			req.Subscription = sub
+		}
+		rt.svc.chaos.setFault(req.Streak, req.LeaseID, req.Subscription)
+		writeChaosJSON(w, http.StatusOK, map[string]any{
+			"status":    "ok",
+			"streak":    req.Streak,
+			"remaining": req.Streak,
+		})
+
+	case "/_chaos/lease-stats":
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		writeChaosJSON(w, http.StatusOK, rt.svc.chaos.snapshot(rt.svc.leases.ActiveCount()))
+
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func writeChaosJSON(w http.ResponseWriter, status int, v any) {
+	raw, _ := json.Marshal(v)
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+	w.WriteHeader(status)
+	_, _ = w.Write(raw)
+}

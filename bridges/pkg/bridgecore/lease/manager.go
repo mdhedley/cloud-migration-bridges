@@ -100,6 +100,7 @@ type Config struct {
 	ExtendDuration        time.Duration
 	MaxLifetime           time.Duration
 	RenewTimeout          time.Duration
+	TombstoneTTL          time.Duration
 	MaxConsecutiveErrors  int
 	MaxConcurrentRenewals int
 	ModifyAckDeadline     ModifyAckDeadlineFunc
@@ -107,6 +108,18 @@ type Config struct {
 	Metrics               ActiveLeaseMetrics
 	OnStop                func(lease LeaseInfo, reason StopReason, err error)
 	Clock                 func() time.Time
+}
+
+type backgroundRenewalKey struct{}
+
+// IsBackgroundRenewal reports whether ctx belongs to a background lease renewal
+// attempt (as opposed to a synchronous InitialExtend during Acquire).
+func IsBackgroundRenewal(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(backgroundRenewalKey{}).(bool)
+	return v
 }
 
 // NeedsBackgroundLease reports whether duration exceeds the single-RPC deadline
@@ -178,7 +191,7 @@ func NewManager(cfg Config) (*Manager, error) {
 	if cfg.ModifyAckDeadline == nil {
 		return nil, ErrMissingCallback
 	}
-	if cfg.RenewInterval < 0 || cfg.ExtendDuration < 0 || cfg.MaxLifetime < 0 || cfg.RenewTimeout < 0 {
+	if cfg.RenewInterval < 0 || cfg.ExtendDuration < 0 || cfg.MaxLifetime < 0 || cfg.RenewTimeout < 0 || cfg.TombstoneTTL < 0 {
 		return nil, fmt.Errorf("%w: durations cannot be negative", ErrInvalidDuration)
 	}
 	if cfg.RenewInterval == 0 {
@@ -361,7 +374,12 @@ func (m *Manager) Release(ctx context.Context, leaseID string) error {
 		ttl      = m.cfg.MaxLifetime
 		onStop   = m.cfg.OnStop
 	)
-	if removed {
+	if m.cfg.TombstoneTTL > 0 {
+		ttl = m.cfg.TombstoneTTL
+		if removed {
+			snapshot = cloneLeaseInfo(al.info)
+		}
+	} else if removed {
 		snapshot = cloneLeaseInfo(al.info)
 		if rem := al.info.ExpiresAt.Sub(m.clock()); rem > 0 {
 			ttl = rem
@@ -623,7 +641,7 @@ func (m *Manager) renewWorker(al *activeLease) {
 		}
 	}
 
-	err := m.cfg.ModifyAckDeadline(rpcCtx, snapshot, extend)
+	err := m.cfg.ModifyAckDeadline(context.WithValue(rpcCtx, backgroundRenewalKey{}, true), snapshot, extend)
 
 	m.mu.Lock()
 	al.inFlight = false

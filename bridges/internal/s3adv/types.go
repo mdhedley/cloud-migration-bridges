@@ -39,6 +39,8 @@ type listObjectsV2Result struct {
 	Name                  string        `xml:"Name"`
 	Prefix                string        `xml:"Prefix"`
 	Delimiter             string        `xml:"Delimiter,omitempty"`
+	StartAfter            string        `xml:"StartAfter,omitempty"`
+	EncodingType          string        `xml:"EncodingType,omitempty"`
 	KeyCount              int           `xml:"KeyCount"`
 	MaxKeys               int           `xml:"MaxKeys"`
 	IsTruncated           bool          `xml:"IsTruncated"`
@@ -57,6 +59,7 @@ type listObjectsV1Result struct {
 	NextMarker     string        `xml:"NextMarker,omitempty"`
 	MaxKeys        int           `xml:"MaxKeys"`
 	Delimiter      string        `xml:"Delimiter,omitempty"`
+	EncodingType   string        `xml:"EncodingType,omitempty"`
 	IsTruncated    bool          `xml:"IsTruncated"`
 	Contents       []s3ObjectXML `xml:"Contents"`
 	CommonPrefixes []s3PrefixXML `xml:"CommonPrefixes"`
@@ -72,6 +75,7 @@ type listVersionsResult struct {
 	NextKeyMarker   string           `xml:"NextKeyMarker,omitempty"`
 	MaxKeys         int              `xml:"MaxKeys"`
 	Delimiter       string           `xml:"Delimiter,omitempty"`
+	EncodingType    string           `xml:"EncodingType,omitempty"`
 	IsTruncated     bool             `xml:"IsTruncated"`
 	Version         []s3VersionXML   `xml:"Version"`
 	DeleteMarker    []s3DelMarkerXML `xml:"DeleteMarker"`
