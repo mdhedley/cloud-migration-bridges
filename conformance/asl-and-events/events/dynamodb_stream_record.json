@@ -1,0 +1,316 @@
+{
+  "schemaVersion": "bridge.serverless.event-fixture.v1",
+  "eventType": "dynamodb",
+  "description": "Clean-room event fixture for dynamodb_stream_record.json",
+  "sources": [
+    {
+      "repo": "aws-powertools/powertools-lambda-python",
+      "sha": "0bbc252e8bebba15057e3a7e9dff73fb6e6725ec",
+      "spdx": "MIT-0",
+      "path": "tests/events/dynamoStreamEvent.json"
+    },
+    {
+      "repo": "aws/aws-lambda-go",
+      "sha": "41118539f90fa1989458560031d82a16b3686722",
+      "spdx": "Apache-2.0",
+      "path": "events/testdata/dynamodb-event.json"
+    }
+  ],
+  "upstreamCases": [
+    {
+      "id": "powertools-dynamodb-stream",
+      "source": "aws-powertools/powertools-lambda-python@0bbc252e8bebba15057e3a7e9dff73fb6e6725ec",
+      "upstreamPath": "tests/events/dynamoStreamEvent.json",
+      "license": "MIT-0",
+      "eventType": "dynamodb",
+      "payload": {
+        "Records": [
+          {
+            "eventID": "1",
+            "eventVersion": "1.0",
+            "dynamodb": {
+              "ApproximateCreationDateTime": 1693997155.0,
+              "Keys": {
+                "Id": {
+                  "N": "101"
+                }
+              },
+              "NewImage": {
+                "Message": {
+                  "S": "New item!"
+                },
+                "Id": {
+                  "N": "101"
+                }
+              },
+              "StreamViewType": "NEW_AND_OLD_IMAGES",
+              "SequenceNumber": "111",
+              "SizeBytes": 26
+            },
+            "awsRegion": "us-west-2",
+            "eventName": "INSERT",
+            "eventSourceARN": "eventsource_arn",
+            "eventSource": "aws:dynamodb"
+          },
+          {
+            "eventID": "2",
+            "eventVersion": "1.0",
+            "dynamodb": {
+              "OldImage": {
+                "Message": {
+                  "S": "New item!"
+                },
+                "Id": {
+                  "N": "101"
+                }
+              },
+              "SequenceNumber": "222",
+              "Keys": {
+                "Id": {
+                  "N": "101"
+                }
+              },
+              "SizeBytes": 59,
+              "NewImage": {
+                "Message": {
+                  "S": "This item has changed"
+                },
+                "Id": {
+                  "N": "101"
+                }
+              },
+              "StreamViewType": "NEW_AND_OLD_IMAGES"
+            },
+            "awsRegion": "us-west-2",
+            "eventName": "MODIFY",
+            "eventSourceARN": "source_arn",
+            "eventSource": "aws:dynamodb"
+          }
+        ]
+      }
+    },
+    {
+      "id": "aws-lambda-go-dynamodb-stream",
+      "source": "aws/aws-lambda-go@41118539f90fa1989458560031d82a16b3686722",
+      "upstreamPath": "events/testdata/dynamodb-event.json",
+      "license": "Apache-2.0",
+      "eventType": "dynamodb",
+      "payload": {
+        "Records": [
+          {
+            "eventID": "f07f8ca4b0b26cb9c4e5e77e69f274ee",
+            "eventName": "INSERT",
+            "eventVersion": "1.1",
+            "eventSource": "aws:dynamodb",
+            "awsRegion": "us-east-1",
+            "userIdentity": {
+              "type": "Service",
+              "principalId": "dynamodb.amazonaws.com"
+            },
+            "dynamodb": {
+              "ApproximateCreationDateTime": 1480642020,
+              "Keys": {
+                "val": {
+                  "S": "data"
+                },
+                "key": {
+                  "S": "binary"
+                }
+              },
+              "NewImage": {
+                "val": {
+                  "S": "data"
+                },
+                "asdf1": {
+                  "B": "AAEqQQ=="
+                },
+                "asdf2": {
+                  "BS": [
+                    "AAEqQQ==",
+                    "QSoBAA=="
+                  ]
+                },
+                "key": {
+                  "S": "binary"
+                }
+              },
+              "SequenceNumber": "1405400000000002063282832",
+              "SizeBytes": 54,
+              "StreamViewType": "NEW_AND_OLD_IMAGES"
+            },
+            "eventSourceARN": "arn:aws:dynamodb:us-east-1:123456789012:table/Example-Table/stream/2016-12-01T00:00:00.000"
+          },
+          {
+            "eventID": "f07f8ca4b0b26cb9c4e5e77e42f274ee",
+            "eventName": "INSERT",
+            "eventVersion": "1.1",
+            "eventSource": "aws:dynamodb",
+            "awsRegion": "us-east-1",
+            "dynamodb": {
+              "ApproximateCreationDateTime": 1480642020,
+              "Keys": {
+                "val": {
+                  "S": "data"
+                },
+                "key": {
+                  "S": "binary"
+                }
+              },
+              "NewImage": {
+                "val": {
+                  "S": "data"
+                },
+                "asdf1": {
+                  "B": "AAEqQQ=="
+                },
+                "b2": {
+                  "B": "test"
+                },
+                "asdf2": {
+                  "BS": [
+                    "AAEqQQ==",
+                    "QSoBAA==",
+                    "AAEqQQ=="
+                  ]
+                },
+                "key": {
+                  "S": "binary"
+                },
+                "Binary": {
+                  "B": "AAEqQQ=="
+                },
+                "Boolean": {
+                  "BOOL": true
+                },
+                "BinarySet": {
+                  "BS": [
+                    "AAEqQQ==",
+                    "AAEqQQ=="
+                  ]
+                },
+                "List": {
+                  "L": [
+                    {
+                      "S": "Cookies"
+                    },
+                    {
+                      "S": "Coffee"
+                    },
+                    {
+                      "N": "3.14159"
+                    }
+                  ]
+                },
+                "Map": {
+                  "M": {
+                    "Name": {
+                      "S": "Joe"
+                    },
+                    "Age": {
+                      "N": "35"
+                    }
+                  }
+                },
+                "FloatNumber": {
+                  "N": "123.45"
+                },
+                "IntegerNumber": {
+                  "N": "123"
+                },
+                "NumberSet": {
+                  "NS": [
+                    "1234",
+                    "567.8"
+                  ]
+                },
+                "Null": {
+                  "NULL": true
+                },
+                "String": {
+                  "S": "Hello"
+                },
+                "StringSet": {
+                  "SS": [
+                    "Giraffe",
+                    "Zebra"
+                  ]
+                },
+                "EmptyStringSet": {
+                  "SS": []
+                }
+              },
+              "SequenceNumber": "1405400000000002063282832",
+              "SizeBytes": 54,
+              "StreamViewType": "NEW_AND_OLD_IMAGES"
+            },
+            "eventSourceARN": "arn:aws:dynamodb:us-east-1:123456789012:table/Example-Table/stream/2016-12-01T00:00:00.000"
+          }
+        ]
+      }
+    }
+  ],
+  "gcpIngressCases": [
+    {
+      "id": "eventarc-firestore-written-to-dynamodb",
+      "method": "POST",
+      "path": "/",
+      "headers": {
+        "Content-Type": "application/json",
+        "ce-specversion": "1.0",
+        "ce-type": "google.cloud.firestore.document.v1.written",
+        "ce-id": "ce-fs-1",
+        "ce-time": "2026-11-30T10:15:00Z"
+      },
+      "body": {
+        "value": {
+          "name": "projects/test-proj/databases/(default)/documents/Orders/ord-100",
+          "fields": {
+            "PK": {
+              "stringValue": "ORDER#100"
+            },
+            "SK": {
+              "stringValue": "META"
+            },
+            "total": {
+              "integerValue": "42"
+            },
+            "active": {
+              "booleanValue": true
+            },
+            "tags": {
+              "arrayValue": {
+                "values": [
+                  {
+                    "stringValue": "priority"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "oldValue": {
+          "name": "projects/test-proj/databases/(default)/documents/Orders/ord-100",
+          "fields": {
+            "PK": {
+              "stringValue": "ORDER#100"
+            },
+            "SK": {
+              "stringValue": "META"
+            },
+            "total": {
+              "integerValue": "21"
+            },
+            "active": {
+              "booleanValue": true
+            }
+          }
+        }
+      },
+      "expectedEventType": "dynamodb",
+      "mockLambdaResponse": {
+        "ok": true
+      },
+      "expectedHttpStatus": 200
+    }
+  ]
+}

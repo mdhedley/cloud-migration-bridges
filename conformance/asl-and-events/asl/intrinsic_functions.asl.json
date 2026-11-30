@@ -1,0 +1,35 @@
+{
+  "Comment": "Conformance suite exercising all 18 ASL States.* intrinsic functions",
+  "StartAt": "ExerciseAll18Intrinsics",
+  "States": {
+    "ExerciseAll18Intrinsics": {
+      "Type": "Pass",
+      "Parameters": {
+        "fmt.$": "States.Format('order-{}-{}', $.id, $.code)",
+        "fmtEscaped.$": "States.Format('lit \\{braces\\} \\{} v={}', $.id)",
+        "parsed.$": "States.StringToJson($.rawJson)",
+        "dumped.$": "States.JsonToString($.obj)",
+        "arr.$": "States.Array($.a, $.b, 99)",
+        "part.$": "States.ArrayPartition($.items, 2)",
+        "hasYes.$": "States.ArrayContains($.items, 'b')",
+        "hasNo.$": "States.ArrayContains($.items, 'z')",
+        "rngAsc.$": "States.ArrayRange(1, 5, 2)",
+        "rngDesc.$": "States.ArrayRange(5, 1, -2)",
+        "item1.$": "States.ArrayGetItem($.items, 1)",
+        "arrLen.$": "States.ArrayLength($.items)",
+        "uniq.$": "States.ArrayUnique($.dups)",
+        "b64e.$": "States.Base64Encode($.txt)",
+        "b64d.$": "States.Base64Decode($.b64)",
+        "sha256.$": "States.Hash($.txt, 'SHA-256')",
+        "md5.$": "States.Hash($.txt, 'MD5')",
+        "mergedShallow.$": "States.JsonMerge($.left, $.right, false)",
+        "mergedDeep.$": "States.JsonMerge($.left, $.right, true)",
+        "randSeeded.$": "States.MathRandom(10, 50, 42)",
+        "sum.$": "States.MathAdd($.x, 7)",
+        "split.$": "States.StringSplit($.csv, ',')",
+        "uuidHyphenCount.$": "States.ArrayLength(States.StringSplit(States.UUID(), '-'))"
+      },
+      "End": true
+    }
+  }
+}

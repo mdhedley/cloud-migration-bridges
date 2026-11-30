@@ -1,0 +1,36 @@
+{
+  "Comment": "Full 5-stage ASL I/O path processing: InputPath -> Parameters -> ResultSelector -> ResultPath -> OutputPath, plus ResultPath: null and Wait I/O paths",
+  "StartAt": "EnrichStage",
+  "States": {
+    "EnrichStage": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::worker:enrich",
+      "InputPath": "$.request",
+      "Parameters": {
+        "itemId.$": "$.id",
+        "qty.$": "$.qty",
+        "originId.$": "$$.Execution.Input.correlationId",
+        "stateName.$": "$$.State.Name"
+      },
+      "ResultSelector": {
+        "price.$": "$.unitPrice",
+        "tag.$": "States.Format('sku-{}', $.sku)"
+      },
+      "ResultPath": "$.audit.enriched",
+      "Next": "DiscardSideEffect"
+    },
+    "DiscardSideEffect": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::worker:audit-ping",
+      "ResultPath": null,
+      "Next": "CooldownWait"
+    },
+    "CooldownWait": {
+      "Type": "Wait",
+      "InputPath": "$.timing",
+      "SecondsPath": "$.waitSec",
+      "OutputPath": "$.audit",
+      "End": true
+    }
+  }
+}

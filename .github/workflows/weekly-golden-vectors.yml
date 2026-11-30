@@ -206,3 +206,22 @@ jobs:
                 body
               });
             }
+
+  # ----------------------------------------------------------------------------
+  # Job 3: Deep Differential Crypto Fuzzing ($0)
+  # ----------------------------------------------------------------------------
+  deep-crypto-fuzz:
+    name: Deep Differential Crypto Fuzzing ($0)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run Deep Crypto Differential Fuzz Suite (100s per target)
+        run: CRYPTO_FUZZTIME=100s make test-crypto-fuzz

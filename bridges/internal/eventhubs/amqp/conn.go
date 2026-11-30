@@ -1,6 +1,7 @@
 package amqp
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -141,6 +142,25 @@ type amqpLink struct {
 	sendMu     sync.Mutex // serializes ATTACH/TRANSFER vs terminal DETACH (lock order: sendMu -> c.writeMu)
 	cancelMu   sync.Mutex
 	flowCancel context.CancelFunc
+
+	partialBuf        bytes.Buffer
+	partialInProgress bool
+	partialDelivID    uint32
+	partialHasDelivID bool
+	partialMsgFormat  uint32
+	partialSettled    bool
+}
+
+func (l *amqpLink) resetPartialTransfer() {
+	if l == nil {
+		return
+	}
+	l.partialBuf = bytes.Buffer{}
+	l.partialInProgress = false
+	l.partialDelivID = 0
+	l.partialHasDelivID = false
+	l.partialMsgFormat = 0
+	l.partialSettled = false
 }
 
 func (l *amqpLink) setFlowCancel(fn context.CancelFunc) {
@@ -190,6 +210,11 @@ func (s *Server) ServeConn(ctx context.Context, conn net.Conn) error {
 		s.wg.Done()
 	}()
 
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = conn.Close()
+	})
+	defer stopCancel()
+
 	hdr, err := protocol.NegotiateAMQPProtocolHeader(conn, protocol.AMQPHeaderBare, protocol.AMQPHeaderBare, protocol.AMQPHeaderSASL)
 	if err != nil {
 		return err
@@ -228,6 +253,9 @@ func (s *Server) ServeConn(ctx context.Context, conn net.Conn) error {
 		}
 		frame, err := protocol.ReadAMQPFrame(conn, protocol.AMQPDefaultMaxFrameSize)
 		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
 				return nil
 			}
@@ -442,6 +470,7 @@ func (c *connState) detachLinkWithError(ctx context.Context, ch uint16, handle u
 	}
 	lnk.evicted.Store(true)
 	lnk.cancelFlow()
+	lnk.resetPartialTransfer()
 
 	var writeErr error
 	lnk.sendMu.Lock()
@@ -534,6 +563,7 @@ func (c *connState) cleanup(ctx context.Context) {
 	for _, lnk := range allLinks {
 		lnk.evicted.Store(true)
 		lnk.cancelFlow()
+		lnk.resetPartialTransfer()
 	}
 	if c.srv.adapter != nil {
 		for _, lnk := range rxLinks {
@@ -640,6 +670,7 @@ func (c *connState) dispatch(ctx context.Context, ch uint16, desc uint64, fields
 		for _, lnk := range allLinks {
 			lnk.evicted.Store(true)
 			lnk.cancelFlow()
+			lnk.resetPartialTransfer()
 		}
 		if c.srv.adapter != nil {
 			for _, lnk := range rxLinks {
@@ -769,8 +800,12 @@ func (c *connState) handleAttach(ctx context.Context, ch uint16, fields []any) e
 
 	lnk.sendMu.Lock()
 	c.mu.Lock()
+	prev := sess.linksByHandle[handle]
 	sess.linksByHandle[handle] = lnk
 	c.mu.Unlock()
+	if prev != nil {
+		prev.resetPartialTransfer()
+	}
 
 	var attachErr *errmap.AMQPError
 	if !isCBS {
@@ -1035,6 +1070,75 @@ func (c *connState) handleTransfer(ctx context.Context, ch uint16, fields []any,
 			msgFormat = uint32(mf)
 		}
 	}
+	clientSettled := false
+	if len(fields) > 4 {
+		if s, ok := fields[4].(bool); ok {
+			clientSettled = s
+		}
+	}
+	more := false
+	if len(fields) > 5 {
+		if m, ok := fields[5].(bool); ok {
+			more = m
+		}
+	}
+	aborted := false
+	if len(fields) > 9 {
+		if a, ok := fields[9].(bool); ok {
+			aborted = a
+		}
+	}
+	if aborted || lnk.evicted.Load() || lnk.detached.Load() {
+		lnk.resetPartialTransfer()
+		return nil
+	}
+	if lnk.partialInProgress || more {
+		if !lnk.partialInProgress {
+			lnk.partialInProgress = true
+			lnk.partialDelivID = delivID
+			lnk.partialHasDelivID = hasDelivID
+			lnk.partialMsgFormat = msgFormat
+			lnk.partialSettled = clientSettled
+			lnk.partialBuf.Reset()
+		}
+		if len(payload) > maxAMQPPayloadSize || lnk.partialBuf.Len()+len(payload) > maxAMQPPayloadSize {
+			pDelivID := lnk.partialDelivID
+			pHasDelivID := lnk.partialHasDelivID
+			pSettled := lnk.partialSettled
+			lnk.resetPartialTransfer()
+			ae := errmap.ToAMQPError(&errmap.DomainError{
+				Kind:    errmap.KindPayloadTooLarge,
+				Code:    errmap.AMQPConditionMessageSizeExceeded,
+				Message: fmt.Sprintf("AMQP multi-frame TRANSFER exceeds max payload size %d", maxAMQPPayloadSize),
+			})
+			if pHasDelivID && !pSettled {
+				state := Described{
+					Descriptor: DescRejected,
+					Value:      []any{c.encodeAMQPError(ae)},
+				}
+				if disp, derr := EncodeFrame(DescDisposition, []any{
+					true, UInt(pDelivID), UInt(pDelivID), true, state,
+				}, ch, nil, protocol.AMQPFrameTypeAMQP); derr == nil {
+					_ = c.writeFrame(disp)
+				}
+			}
+			return c.detachLinkWithError(ctx, ch, lnk.handle, ae)
+		}
+		if len(payload) > 0 {
+			lnk.partialBuf.Write(payload)
+		}
+		if more {
+			return nil
+		}
+		delivID = lnk.partialDelivID
+		hasDelivID = lnk.partialHasDelivID
+		msgFormat = lnk.partialMsgFormat
+		clientSettled = lnk.partialSettled
+		assembled := make([]byte, lnk.partialBuf.Len())
+		copy(assembled, lnk.partialBuf.Bytes())
+		lnk.resetPartialTransfer()
+		payload = assembled
+	}
 
 	if lnk.isCBS {
 		return c.handleCBSTransfer(ctx, ch, sess, delivID, hasDelivID, payload)
@@ -1046,7 +1150,7 @@ func (c *connState) handleTransfer(ctx context.Context, ch uint16, fields []any,
 	authCtx, _, authErr := c.authorizeEntity(ctx, "AMQP.Transfer", lnk.address)
 	if authErr != nil {
 		ae := errmap.ToAMQPError(authErr)
-		if hasDelivID {
+		if hasDelivID && !clientSettled {
 			state := Described{
 				Descriptor: DescRejected,
 				Value: []any{
@@ -1094,7 +1198,7 @@ func (c *connState) handleTransfer(ctx context.Context, ch uint16, fields []any,
 		}
 	}
 
-	if hasDelivID {
+	if hasDelivID && !clientSettled {
 		var state Described
 		if err != nil {
 			ae := errmap.ToAMQPError(err)
@@ -1345,6 +1449,7 @@ func (c *connState) handleDetach(ctx context.Context, ch uint16, fields []any) e
 	}
 	lnk.evicted.Store(true)
 	lnk.cancelFlow()
+	lnk.resetPartialTransfer()
 
 	var writeErr error
 	lnk.sendMu.Lock()

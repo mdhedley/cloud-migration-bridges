@@ -49,6 +49,7 @@ type WorkflowsHandler struct {
 	workflows map[string]*workflowDefinition
 	execs     map[string]*workflowExecution
 	byCB      map[string]string
+	cbWaits   map[string]*callbackWaitState
 	seq       atomic.Int64
 }
 
@@ -59,6 +60,7 @@ func NewWorkflowsHandler(stats *state.Stats) *WorkflowsHandler {
 		workflows: make(map[string]*workflowDefinition),
 		execs:     make(map[string]*workflowExecution),
 		byCB:      make(map[string]string),
+		cbWaits:   make(map[string]*callbackWaitState),
 	}
 }
 
@@ -158,6 +160,13 @@ func (h *WorkflowsHandler) createWorkflow(w http.ResponseWriter, r *http.Request
 		writeGoogleError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid JSON body")
 		return
 	}
+	if trimmedSrc := strings.TrimSpace(req.SourceContents); trimmedSrc != "" && !strings.HasPrefix(trimmedSrc, "{") {
+		if _, err := ParseWorkflowYAML(req.SourceContents); err != nil {
+			writeGoogleError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error())
+			return
+		}
+	}
+
 	wfID := strings.TrimSpace(r.URL.Query().Get("workflowId"))
 	if wfID == "" && req.Name != "" {
 		if idx := strings.LastIndexByte(req.Name, '/'); idx >= 0 && idx+1 < len(req.Name) {
@@ -232,6 +241,14 @@ func (h *WorkflowsHandler) updateWorkflow(w http.ResponseWriter, r *http.Request
 	if err := decodeJSONBody(r, &req); err != nil {
 		writeGoogleError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid JSON body")
 		return
+	}
+	if req.SourceContents != nil {
+		if trimmedSrc := strings.TrimSpace(*req.SourceContents); trimmedSrc != "" && !strings.HasPrefix(trimmedSrc, "{") {
+			if _, err := ParseWorkflowYAML(*req.SourceContents); err != nil {
+				writeGoogleError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error())
+				return
+			}
+		}
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -313,6 +330,123 @@ func (h *WorkflowsHandler) createExecution(w http.ResponseWriter, r *http.Reques
 	n := h.seq.Add(1)
 	name := fmt.Sprintf("%s/exec-%d", executionsParent, n)
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+	wfName := strings.TrimSuffix(executionsParent, "/executions")
+
+	h.mu.RLock()
+	wf, hasWF := h.workflows[wfName]
+	var srcContents string
+	if hasWF && wf != nil {
+		srcContents = wf.SourceContents
+	}
+	h.mu.RUnlock()
+
+	trimmedSrc := strings.TrimSpace(srcContents)
+	if trimmedSrc != "" && !strings.HasPrefix(trimmedSrc, "{") {
+		prog, err := ParseWorkflowYAML(srcContents)
+		if err != nil {
+			writeGoogleError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error())
+			return
+		}
+		argStr := strings.TrimSpace(req.Argument)
+		if argStr == "" {
+			argStr = "{}"
+		}
+		inputVal, err := decodeJSONPreservingInts([]byte(argStr))
+		if err != nil {
+			writeGoogleError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid execution argument JSON: "+err.Error())
+			return
+		}
+
+		projectID, locationID := parseWorkflowProjectLocation(wfName)
+		cbBase := "http://127.0.0.1"
+		if r.Host != "" {
+			scheme := "http"
+			if r.TLS != nil {
+				scheme = "https"
+			}
+			cbBase = scheme + "://" + r.Host
+		}
+
+		ex := &workflowExecution{
+			Name:      name,
+			State:     "ACTIVE",
+			Argument:  req.Argument,
+			StartTime: now,
+		}
+		h.mu.Lock()
+		h.execs[name] = ex
+		h.mu.Unlock()
+
+		pausedCh := make(chan *callbackWaitState, 1)
+		finishedCh := make(chan struct{})
+		rt := &evalRuntime{
+			prog:     prog,
+			execName: name,
+			env: map[string]string{
+				"GOOGLE_CLOUD_WORKFLOW_EXECUTION_ID": name,
+				"GOOGLE_CLOUD_PROJECT_ID":            projectID,
+				"GOOGLE_CLOUD_LOCATION":              locationID,
+			},
+			httpClient:      &http.Client{},
+			handler:         h,
+			callbackBaseURL: cbBase,
+			callbacks:       make(map[string]*callbackWaitState),
+			onAwaitCB: func(cb *callbackWaitState) {
+				select {
+				case pausedCh <- cb:
+				default:
+				}
+			},
+		}
+
+		go func() {
+			defer close(finishedCh)
+			resVal, execErr, steps := rt.run(inputVal)
+			endNow := time.Now().UTC().Format(time.RFC3339Nano)
+
+			h.mu.Lock()
+			ex.Steps = steps
+			ex.EndTime = endNow
+			if execErr != nil {
+				ex.State = "FAILED"
+				ex.Error = execErr
+			} else {
+				ex.State = "SUCCEEDED"
+				encoded, merr := json.Marshal(resVal)
+				if merr != nil {
+					ex.State = "FAILED"
+					ex.Error = &workflowExecError{Payload: "MarshalError", Context: merr.Error()}
+				} else {
+					ex.Result = string(encoded)
+				}
+			}
+			rt.mu.Lock()
+			for _, cb := range rt.callbacks {
+				close(cb.doneCh)
+			}
+			rt.mu.Unlock()
+			h.mu.Unlock()
+		}()
+
+		var snap workflowExecution
+		select {
+		case <-finishedCh:
+			h.mu.RLock()
+			snap = *ex
+			h.mu.RUnlock()
+		case cb := <-pausedCh:
+			h.mu.Lock()
+			if ex.State == "ACTIVE" {
+				ex.CallbackID = cb.cbID
+			}
+			snap = *ex
+			h.mu.Unlock()
+		}
+
+		h.Stats.WorkflowExecutions.Add(1)
+		writeJSON(w, http.StatusOK, &snap)
+		return
+	}
 
 	ex := &workflowExecution{
 		Name:      name,
@@ -345,6 +479,14 @@ func (h *WorkflowsHandler) createExecution(w http.ResponseWriter, r *http.Reques
 
 	h.Stats.WorkflowExecutions.Add(1)
 	writeJSON(w, http.StatusOK, ex)
+}
+
+func parseWorkflowProjectLocation(wfName string) (string, string) {
+	segs := strings.Split(strings.Trim(wfName, "/"), "/")
+	if len(segs) >= 4 && segs[0] == "projects" && segs[2] == "locations" {
+		return segs[1], segs[3]
+	}
+	return "demo-project", "us-central1"
 }
 
 func (h *WorkflowsHandler) listExecutions(w http.ResponseWriter, r *http.Request, parent string) {
@@ -398,13 +540,31 @@ func (h *WorkflowsHandler) handleCallback(w http.ResponseWriter, r *http.Request
 	}
 
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	execName, ok := h.byCB[cbID]
 	if !ok {
+		h.mu.Unlock()
 		writeGoogleError(w, http.StatusNotFound, "NOT_FOUND", "callback not found")
 		return
 	}
 	ex := h.execs[execName]
+	if wait, hasWait := h.cbWaits[cbID]; hasWait {
+		delete(h.cbWaits, cbID)
+		h.mu.Unlock()
+		sig := callbackSignal{ok: true, payload: trimmed}
+		if okVal, hasOK := bodyMap["ok"].(bool); hasOK && !okVal {
+			errCode, _ := bodyMap["error"].(string)
+			cause, _ := bodyMap["cause"].(string)
+			sig = callbackSignal{ok: false, errCode: errCode, cause: cause}
+		}
+		wait.ch <- sig
+		<-wait.doneCh
+		h.mu.RLock()
+		snap := *ex
+		h.mu.RUnlock()
+		writeJSON(w, http.StatusOK, &snap)
+		return
+	}
+	defer h.mu.Unlock()
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	ex.EndTime = now
 

@@ -1,0 +1,245 @@
+{
+  "schemaVersion": "bridge.serverless.event-fixture.v1",
+  "eventType": "sqs",
+  "description": "Clean-room event fixture for sqs_batch.json",
+  "sources": [
+    {
+      "repo": "aws-powertools/powertools-lambda-python",
+      "sha": "0bbc252e8bebba15057e3a7e9dff73fb6e6725ec",
+      "spdx": "MIT-0",
+      "path": "tests/events/sqsEvent.json"
+    },
+    {
+      "repo": "aws/aws-lambda-go",
+      "sha": "41118539f90fa1989458560031d82a16b3686722",
+      "spdx": "Apache-2.0",
+      "path": "events/testdata/sqs-event.json"
+    },
+    {
+      "repo": "aws-powertools/powertools-lambda-python",
+      "sha": "0bbc252e8bebba15057e3a7e9dff73fb6e6725ec",
+      "spdx": "MIT-0",
+      "path": "tests/events/snsSqsEvent.json"
+    }
+  ],
+  "upstreamCases": [
+    {
+      "id": "powertools-sqs-batch",
+      "source": "aws-powertools/powertools-lambda-python@0bbc252e8bebba15057e3a7e9dff73fb6e6725ec",
+      "upstreamPath": "tests/events/sqsEvent.json",
+      "license": "MIT-0",
+      "eventType": "sqs",
+      "payload": {
+        "Records": [
+          {
+            "messageId": "059f36b4-87a3-44ab-83d2-661975830a7d",
+            "receiptHandle": "AQEBwJnKyrHigUMZj6rYigCgxlaS3SLy0a...",
+            "body": "Test message.",
+            "attributes": {
+              "ApproximateReceiveCount": "1",
+              "SentTimestamp": "1545082649183",
+              "SenderId": "AIDAIENQZJOLO23YVJ4VO",
+              "ApproximateFirstReceiveTimestamp": "1545082649185"
+            },
+            "messageAttributes": {
+              "testAttr": {
+                "stringValue": "100",
+                "binaryValue": "YmFzZTY0U3Ry",
+                "dataType": "Number"
+              }
+            },
+            "md5OfBody": "e4e68fb7bd0e697a0ae8f1bb342846b3",
+            "eventSource": "aws:sqs",
+            "eventSourceARN": "arn:aws:sqs:us-east-2:123456789012:my-queue",
+            "awsRegion": "us-east-2"
+          },
+          {
+            "messageId": "2e1424d4-f796-459a-8184-9c92662be6da",
+            "receiptHandle": "AQEBzWwaftRI0KuVm4tP+/7q1rGgNqicHq...",
+            "body": "{\"message\": \"foo1\"}",
+            "attributes": {
+              "ApproximateReceiveCount": "1",
+              "SentTimestamp": "1545082650636",
+              "SenderId": "AIDAIENQZJOLO23YVJ4VO",
+              "ApproximateFirstReceiveTimestamp": "1545082650649"
+            },
+            "messageAttributes": {},
+            "md5OfBody": "e4e68fb7bd0e697a0ae8f1bb342846b3",
+            "eventSource": "aws:sqs",
+            "eventSourceARN": "arn:aws:sqs:us-east-2:123456789012:my-queue",
+            "awsRegion": "us-east-2"
+          }
+        ]
+      }
+    },
+    {
+      "id": "aws-lambda-go-sqs-single",
+      "source": "aws/aws-lambda-go@41118539f90fa1989458560031d82a16b3686722",
+      "upstreamPath": "events/testdata/sqs-event.json",
+      "license": "Apache-2.0",
+      "eventType": "sqs",
+      "payload": {
+        "Records": [
+          {
+            "messageId": "MessageID_1",
+            "receiptHandle": "MessageReceiptHandle",
+            "body": "Message Body",
+            "md5OfBody": "fce0ea8dd236ccb3ed9b37dae260836f",
+            "md5OfMessageAttributes": "582c92c5c5b6ac403040a4f3ab3115c9",
+            "eventSourceARN": "arn:aws:sqs:us-west-2:123456789012:SQSQueue",
+            "eventSource": "aws:sqs",
+            "awsRegion": "us-west-2",
+            "attributes": {
+              "ApproximateReceiveCount": "2",
+              "SentTimestamp": "1520621625029",
+              "SenderId": "AROAIWPX5BD2BHG722MW4:sender",
+              "ApproximateFirstReceiveTimestamp": "1520621634884"
+            },
+            "messageAttributes": {
+              "Attribute3": {
+                "binaryValue": "MTEwMA==",
+                "stringListValues": [
+                  "abc",
+                  "123"
+                ],
+                "binaryListValues": [
+                  "MA==",
+                  "MQ==",
+                  "MA=="
+                ],
+                "dataType": "Binary"
+              },
+              "Attribute2": {
+                "stringValue": "123",
+                "stringListValues": [],
+                "binaryListValues": [
+                  "MQ==",
+                  "MA=="
+                ],
+                "dataType": "Number"
+              },
+              "Attribute1": {
+                "stringValue": "AttributeValue1",
+                "stringListValues": [],
+                "binaryListValues": [],
+                "dataType": "String"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "powertools-sns-in-sqs",
+      "source": "aws-powertools/powertools-lambda-python@0bbc252e8bebba15057e3a7e9dff73fb6e6725ec",
+      "upstreamPath": "tests/events/snsSqsEvent.json",
+      "license": "MIT-0",
+      "eventType": "sqs",
+      "payload": {
+        "Records": [
+          {
+            "messageId": "79406a00-bf15-46ca-978c-22c3613fcb30",
+            "receiptHandle": "AQEB3fkqlBqq239bMCAHIr5mZkxJYKtxsTTy1lMImmpY7zqpQdfcAE8zFiuRh7X5ciROy24taT2rRXfuJFN/yEUVcQ6d5CIOCEK4htmRJJOHIyGdZPAm2NUUG5nNn2aEzgfzVvrkPBsrCbr7XTzK5s6eUZNH/Nn9AJtHKHpzweRK34Bon9OU/mvyIT7EJbwHPsdhL14NrCp8pLWBiIhkaJkG2G6gPO89dwHtGVUARJL+zP70AuIu/f7QgmPtY2eeE4AVbcUT1qaIlSGHUXxoHq/VMHLd/c4zWl0EXQOo/90DbyCUMejTIKL7N15YfkHoQDHprvMiAr9S75cdMiNOduiHzZLg/qVcv4kxsksKLFMKjwlzmYuQYy2KslVGwoHMd4PD",
+            "body": "{\n  \"Type\" : \"Notification\",\n  \"MessageId\" : \"d88d4479-6ec0-54fe-b63f-1cf9df4bb16e\",\n  \"TopicArn\" : \"arn:aws:sns:eu-west-1:231436140809:powertools265\",\n  \"Message\" : \"{\\\"message\\\": \\\"hello world\\\", \\\"username\\\": \\\"lessa\\\"}\",\n  \"Timestamp\" : \"2021-01-19T10:07:07.287Z\",\n  \"SignatureVersion\" : \"1\",\n  \"Signature\" : \"tEo2i6Lw6/Dr7Jdlulh0sXgnkF0idd3hqs8QZCorQpzkIWVOuu583NT0Gv0epuZD1Bo+tex6NgP5p6415yNVujGHJKnkrA9ztzXaVgFiol8rf8AFGQbmb7RsM9BqATQUJeg9nCTe0jksmWXmjxEFr8XKyyRuQBwSlRTngAvOw8jUnCe1vyYD5xPec1xpfOEGLi5BqSog+6tBtsry3oAtcENX8SV1tVuMpp6D+UrrU8xNT/5D70uRDppkPE3vq+t7rR0fVSdQRdUV9KmQD2bflA1Dyb2y37EzwJOMHDDQ82aOhj/JmPxvEAlV8RkZl6J0HIveraRy9wbNLbI7jpiOCw==\",\n  \"SigningCertURL\" : \"https://sns.eu-west-1.amazonaws.com/SimpleNotificationService-010a507c1833636cd94bdb98bd93083a.pem\",\n  \"UnsubscribeURL\" : \"https://sns.eu-west-1.amazonaws.com/?Action=Unsubscribe&SubscriptionArn=arn:aws:sns:eu-west-1:231436140809:powertools265:15189ad7-870e-40e5-a7dd-a48898cd9f86\"\n}",
+            "attributes": {
+              "ApproximateReceiveCount": "1",
+              "SentTimestamp": "1611050827340",
+              "SenderId": "AIDAISMY7JYY5F7RTT6AO",
+              "ApproximateFirstReceiveTimestamp": "1611050827344"
+            },
+            "messageAttributes": {},
+            "md5OfBody": "8910bdaaf9a30a607f7891037d4af0b0",
+            "eventSource": "aws:sqs",
+            "eventSourceARN": "arn:aws:sqs:eu-west-1:231436140809:powertools265",
+            "awsRegion": "eu-west-1"
+          }
+        ]
+      }
+    }
+  ],
+  "batchItemFailureCases": [
+    {
+      "id": "partial-failure-single-item",
+      "eventType": "sqs_batch_response",
+      "payload": {
+        "batchItemFailures": [
+          {
+            "itemIdentifier": "059f36b4-87a3-44ab-83d2-661975830a7d"
+          }
+        ]
+      },
+      "expectedHttpStatus": 500
+    },
+    {
+      "id": "all-succeeded-empty-failures",
+      "eventType": "sqs_batch_response",
+      "payload": {
+        "batchItemFailures": []
+      },
+      "expectedHttpStatus": 200
+    }
+  ],
+  "gcpIngressCases": [
+    {
+      "id": "pubsub-ce-to-sqs-partial-failure",
+      "method": "POST",
+      "path": "/",
+      "headers": {
+        "Content-Type": "application/json",
+        "ce-specversion": "1.0",
+        "ce-type": "google.cloud.pubsub.topic.v1.messagePublished",
+        "ce-id": "ce-ps-sqs-fail-1",
+        "X-Shim-Pubsub-Target": "SQS"
+      },
+      "body": {
+        "message": {
+          "data": "eyJvcmRlcklkIjoiNDIifQ==",
+          "messageId": "msg-sqs-fail-1",
+          "publishTime": "2026-11-30T10:00:00Z",
+          "orderingKey": "grp-1",
+          "attributes": {
+            "source": "checkout"
+          }
+        },
+        "subscription": "projects/test-proj/subscriptions/orders-sub",
+        "deliveryAttempt": 2
+      },
+      "expectedEventType": "sqs",
+      "mockLambdaResponse": {
+        "batchItemFailures": [
+          {
+            "itemIdentifier": "msg-sqs-fail-1"
+          }
+        ]
+      },
+      "expectedHttpStatus": 500
+    },
+    {
+      "id": "pubsub-ce-to-sqs-bilingual-sns-unwrap",
+      "method": "POST",
+      "path": "/",
+      "schemaMode": "BILINGUAL_NATIVE",
+      "headers": {
+        "Content-Type": "application/json",
+        "ce-specversion": "1.0",
+        "ce-type": "google.cloud.pubsub.topic.v1.messagePublished",
+        "ce-id": "ce-ps-sns-unwrap-1",
+        "X-Shim-Pubsub-Target": "SQS"
+      },
+      "body": {
+        "message": {
+          "data": "eyJUeXBlIjoiTm90aWZpY2F0aW9uIiwiTWVzc2FnZUlkIjoic25zLWlubmVyLTEiLCJUb3BpY0FybiI6ImFybjphd3M6c25zOnVzLWVhc3QtMTowMDAwMDAwMDAwMDA6b3JkZXJzIiwiTWVzc2FnZSI6IntcIm9yZGVySWRcIjpcInVud3JhcHBlZC03N1wifSIsIlRpbWVzdGFtcCI6IjIwMjYtMTEtMzBUMTA6MDA6MDBaIn0=",
+          "messageId": "msg-sns-unwrap-1",
+          "publishTime": "2026-11-30T10:00:00Z"
+        },
+        "subscription": "projects/test-proj/subscriptions/orders-sub"
+      },
+      "expectedEventType": "sqs",
+      "expectedBody": "{\"orderId\":\"unwrapped-77\"}",
+      "mockLambdaResponse": {
+        "batchItemFailures": []
+      },
+      "expectedHttpStatus": 200
+    }
+  ]
+}
