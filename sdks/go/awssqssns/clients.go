@@ -2,7 +2,6 @@ package awssqssns
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"strconv"
@@ -12,6 +11,7 @@ import (
 
 	pubsub "cloud.google.com/go/pubsub/v2"
 	"cloud.google.com/go/pubsub/v2/apiv1/pubsubpb"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/querycore/snscore"
 	"github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc"
@@ -665,45 +665,11 @@ func extractTopicName(arnOrName string) string {
 }
 
 func encodeAttributes(attrs map[string]MessageAttributeValue) map[string]string {
-	out := make(map[string]string, len(attrs)*2)
-	for k, v := range attrs {
-		if IsInternalSQSAttribute(k) {
-			continue
-		}
-		dt := v.DataType
-		if dt == "" {
-			dt = "String"
-		}
-		out["_t."+k] = dt
-		if strings.HasPrefix(dt, "Binary") {
-			out[k] = base64.StdEncoding.EncodeToString(v.BinaryValue)
-		} else {
-			out[k] = v.StringValue
-		}
-	}
-	return out
+	return snscore.EncodePubSubAttributes(attrs)
 }
 
 func decodeAttributes(attrs map[string]string, requestedNames []string) map[string]MessageAttributeValue {
-	if len(attrs) == 0 {
-		return nil
-	}
-	decoded := make(map[string]MessageAttributeValue)
-	for k, v := range attrs {
-		if IsInternalSQSAttribute(k) {
-			continue
-		}
-		dt := attrs["_t."+k]
-		if dt == "" {
-			dt = "String"
-		}
-		if strings.HasPrefix(dt, "Binary") {
-			b, _ := base64.StdEncoding.DecodeString(v)
-			decoded[k] = MessageAttributeValue{DataType: dt, BinaryValue: b}
-		} else {
-			decoded[k] = MessageAttributeValue{DataType: dt, StringValue: v}
-		}
-	}
+	decoded := snscore.DecodePubSubAttributes(attrs)
 	if len(decoded) == 0 {
 		return nil
 	}
@@ -726,20 +692,7 @@ func decodeAttributes(attrs map[string]string, requestedNames []string) map[stri
 }
 
 func attrByteSize(attrs map[string]MessageAttributeValue) int {
-	total := 0
-	for k, v := range attrs {
-		dt := v.DataType
-		if dt == "" {
-			dt = "String"
-		}
-		total += len(k) + len(dt)
-		if strings.HasPrefix(dt, "Binary") {
-			total += len(v.BinaryValue)
-		} else {
-			total += len(v.StringValue)
-		}
-	}
-	return total
+	return snscore.MessageAttributeByteSize(attrs)
 }
 
 func containsAny(list []string, targets ...string) bool {

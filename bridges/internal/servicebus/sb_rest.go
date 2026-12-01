@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/errmap"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/querycore/sbcore"
 )
 
 // handleServiceBusREST dispatches Service Bus Data REST routes:
@@ -207,32 +208,7 @@ func writePeekLockHTTPResponse(w http.ResponseWriter, entry *LockEntry) {
 }
 
 func extractCustomSBHeaders(h http.Header) map[string]any {
-	out := make(map[string]any)
-	for k, vs := range h {
-		if len(vs) == 0 {
-			continue
-		}
-		lk := strings.ToLower(k)
-		switch lk {
-		case "host", "user-agent", "accept", "accept-encoding", "connection",
-			"content-type", "content-length", "authorization", "brokerproperties",
-			"x-ms-version", "x-ms-date", "x-ms-client-request-id", "x-ms-request-id",
-			"x-bridge-actor-token", "traceparent", "tracestate", "diagnostic-id",
-			"x-client-id":
-			continue
-		}
-		if strings.HasPrefix(lk, "x-amzn-") || strings.HasPrefix(lk, "x-amz-") {
-			continue
-		}
-		raw := strings.TrimSpace(vs[0])
-		var parsed any
-		if json.Unmarshal([]byte(raw), &parsed) == nil {
-			out[lk] = parsed
-		} else {
-			out[lk] = raw
-		}
-	}
-	return out
+	return sbcore.ExtractCustomHeaders(h)
 }
 
 func writeServiceBusHTTPError(w http.ResponseWriter, err error) {

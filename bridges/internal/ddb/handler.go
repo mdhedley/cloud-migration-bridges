@@ -25,6 +25,7 @@ import (
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/protocol"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/semantics"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/telemetry"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/querycore/ddbcore"
 )
 
 const (
@@ -359,7 +360,7 @@ func (h *Handler) checkTransactLimit(ctx context.Context, op string, itemCount i
 func (h *Handler) handleGetItem(ctx context.Context, w http.ResponseWriter, r *http.Request, cls protocol.Classification) error {
 	var req struct {
 		TableName                string            `json:"TableName"`
-		Key                      Item              `json:"Key"`
+		Key                      WireItem          `json:"Key"`
 		ProjectionExpression     string            `json:"ProjectionExpression"`
 		ExpressionAttributeNames map[string]string `json:"ExpressionAttributeNames"`
 		ConsistentRead           bool              `json:"ConsistentRead"`
@@ -368,6 +369,7 @@ func (h *Handler) handleGetItem(ctx context.Context, w http.ResponseWriter, r *h
 	if err := decodeRequest(r, cls, &req); err != nil {
 		return err
 	}
+	reqKey := wireItemToCore(req.Key)
 	h.reportConsumedCapacityIfUnmapped(ctx, req.ReturnConsumedCapacity)
 	ts, err := h.requireTable(req.TableName)
 	if err != nil {
@@ -376,7 +378,7 @@ func (h *Handler) handleGetItem(ctx context.Context, w http.ResponseWriter, r *h
 	if err := h.checkConsistentRead(ctx, "GetItem", false, req.ConsistentRead); err != nil {
 		return err
 	}
-	docID, err := DocIDForKey(ts, req.Key)
+	docID, err := DocIDForKey(ts, reqKey)
 	if err != nil {
 		return err
 	}
@@ -414,10 +416,10 @@ func (h *Handler) handleGetItem(ctx context.Context, w http.ResponseWriter, r *h
 func (h *Handler) handlePutItem(ctx context.Context, w http.ResponseWriter, r *http.Request, cls protocol.Classification) error {
 	var req struct {
 		TableName                           string            `json:"TableName"`
-		Item                                Item              `json:"Item"`
+		Item                                WireItem          `json:"Item"`
 		ConditionExpression                 string            `json:"ConditionExpression"`
 		ExpressionAttributeNames            map[string]string `json:"ExpressionAttributeNames"`
-		ExpressionAttributeValues           Item              `json:"ExpressionAttributeValues"`
+		ExpressionAttributeValues           WireItem          `json:"ExpressionAttributeValues"`
 		ReturnValues                        string            `json:"ReturnValues"`
 		ReturnValuesOnConditionCheckFailure string            `json:"ReturnValuesOnConditionCheckFailure"`
 		ReturnConsumedCapacity              string            `json:"ReturnConsumedCapacity"`
@@ -425,12 +427,14 @@ func (h *Handler) handlePutItem(ctx context.Context, w http.ResponseWriter, r *h
 	if err := decodeRequest(r, cls, &req); err != nil {
 		return err
 	}
+	reqItem := wireItemToCore(req.Item)
+	reqValues := wireItemToCore(req.ExpressionAttributeValues)
 	h.reportConsumedCapacityIfUnmapped(ctx, req.ReturnConsumedCapacity)
 	ts, err := h.requireTable(req.TableName)
 	if err != nil {
 		return err
 	}
-	item, err := ValidateAndNormalizeItem(req.Item)
+	item, err := ValidateAndNormalizeItem(reqItem)
 	if err != nil {
 		return err
 	}
@@ -441,11 +445,11 @@ func (h *Handler) handlePutItem(ctx context.Context, w http.ResponseWriter, r *h
 	if err != nil {
 		return err
 	}
-	condNode, err := ParseConditionExpression(req.ConditionExpression, req.ExpressionAttributeNames, req.ExpressionAttributeValues)
+	condNode, err := ParseConditionExpression(req.ConditionExpression, req.ExpressionAttributeNames, reqValues)
 	if err != nil {
 		return err
 	}
-	if err := ValidateExpressionAliases(req.ExpressionAttributeNames, req.ExpressionAttributeValues, req.ConditionExpression); err != nil {
+	if err := ValidateExpressionAliases(req.ExpressionAttributeNames, reqValues, req.ConditionExpression); err != nil {
 		return err
 	}
 	fields, err := ItemToDocumentFields(item, h.schemaMode)
@@ -518,11 +522,11 @@ func (h *Handler) handlePutItem(ctx context.Context, w http.ResponseWriter, r *h
 func (h *Handler) handleUpdateItem(ctx context.Context, w http.ResponseWriter, r *http.Request, cls protocol.Classification) error {
 	var req struct {
 		TableName                           string            `json:"TableName"`
-		Key                                 Item              `json:"Key"`
+		Key                                 WireItem          `json:"Key"`
 		UpdateExpression                    string            `json:"UpdateExpression"`
 		ConditionExpression                 string            `json:"ConditionExpression"`
 		ExpressionAttributeNames            map[string]string `json:"ExpressionAttributeNames"`
-		ExpressionAttributeValues           Item              `json:"ExpressionAttributeValues"`
+		ExpressionAttributeValues           WireItem          `json:"ExpressionAttributeValues"`
 		ReturnValues                        string            `json:"ReturnValues"`
 		ReturnValuesOnConditionCheckFailure string            `json:"ReturnValuesOnConditionCheckFailure"`
 		ReturnConsumedCapacity              string            `json:"ReturnConsumedCapacity"`
@@ -530,24 +534,26 @@ func (h *Handler) handleUpdateItem(ctx context.Context, w http.ResponseWriter, r
 	if err := decodeRequest(r, cls, &req); err != nil {
 		return err
 	}
+	reqKey := wireItemToCore(req.Key)
+	reqValues := wireItemToCore(req.ExpressionAttributeValues)
 	h.reportConsumedCapacityIfUnmapped(ctx, req.ReturnConsumedCapacity)
 	ts, err := h.requireTable(req.TableName)
 	if err != nil {
 		return err
 	}
-	docID, err := DocIDForKey(ts, req.Key)
+	docID, err := DocIDForKey(ts, reqKey)
 	if err != nil {
 		return err
 	}
-	condNode, err := ParseConditionExpression(req.ConditionExpression, req.ExpressionAttributeNames, req.ExpressionAttributeValues)
+	condNode, err := ParseConditionExpression(req.ConditionExpression, req.ExpressionAttributeNames, reqValues)
 	if err != nil {
 		return err
 	}
-	updPlan, err := ParseUpdateExpression(req.UpdateExpression, req.ExpressionAttributeNames, req.ExpressionAttributeValues)
+	updPlan, err := ParseUpdateExpression(req.UpdateExpression, req.ExpressionAttributeNames, reqValues)
 	if err != nil {
 		return err
 	}
-	if err := ValidateExpressionAliases(req.ExpressionAttributeNames, req.ExpressionAttributeValues, req.ConditionExpression, req.UpdateExpression); err != nil {
+	if err := ValidateExpressionAliases(req.ExpressionAttributeNames, reqValues, req.ConditionExpression, req.UpdateExpression); err != nil {
 		return err
 	}
 
@@ -587,7 +593,7 @@ func (h *Handler) handleUpdateItem(ctx context.Context, w http.ResponseWriter, r
 
 		base := CloneItem(oldItem)
 		if base == nil {
-			base = CloneItem(req.Key)
+			base = CloneItem(reqKey)
 		}
 		newItem, updatedTop, err = ApplyUpdate(base, updPlan)
 		if err != nil {
@@ -664,10 +670,10 @@ func (h *Handler) handleUpdateItem(ctx context.Context, w http.ResponseWriter, r
 func (h *Handler) handleDeleteItem(ctx context.Context, w http.ResponseWriter, r *http.Request, cls protocol.Classification) error {
 	var req struct {
 		TableName                           string            `json:"TableName"`
-		Key                                 Item              `json:"Key"`
+		Key                                 WireItem          `json:"Key"`
 		ConditionExpression                 string            `json:"ConditionExpression"`
 		ExpressionAttributeNames            map[string]string `json:"ExpressionAttributeNames"`
-		ExpressionAttributeValues           Item              `json:"ExpressionAttributeValues"`
+		ExpressionAttributeValues           WireItem          `json:"ExpressionAttributeValues"`
 		ReturnValues                        string            `json:"ReturnValues"`
 		ReturnValuesOnConditionCheckFailure string            `json:"ReturnValuesOnConditionCheckFailure"`
 		ReturnConsumedCapacity              string            `json:"ReturnConsumedCapacity"`
@@ -675,20 +681,22 @@ func (h *Handler) handleDeleteItem(ctx context.Context, w http.ResponseWriter, r
 	if err := decodeRequest(r, cls, &req); err != nil {
 		return err
 	}
+	reqKey := wireItemToCore(req.Key)
+	reqValues := wireItemToCore(req.ExpressionAttributeValues)
 	h.reportConsumedCapacityIfUnmapped(ctx, req.ReturnConsumedCapacity)
 	ts, err := h.requireTable(req.TableName)
 	if err != nil {
 		return err
 	}
-	docID, err := DocIDForKey(ts, req.Key)
+	docID, err := DocIDForKey(ts, reqKey)
 	if err != nil {
 		return err
 	}
-	condNode, err := ParseConditionExpression(req.ConditionExpression, req.ExpressionAttributeNames, req.ExpressionAttributeValues)
+	condNode, err := ParseConditionExpression(req.ConditionExpression, req.ExpressionAttributeNames, reqValues)
 	if err != nil {
 		return err
 	}
-	if err := ValidateExpressionAliases(req.ExpressionAttributeNames, req.ExpressionAttributeValues, req.ConditionExpression); err != nil {
+	if err := ValidateExpressionAliases(req.ExpressionAttributeNames, reqValues, req.ConditionExpression); err != nil {
 		return err
 	}
 
@@ -803,156 +811,8 @@ func buildKeyRangeForKeyCondition(
 	exclusiveStartKey Item,
 	limit int,
 ) (kr nosqlstore.KeyRange, isExact bool, skFallback bool, err error) {
-	coll := ts.Name
-	pkAttr := ts.PK
-	skAttr := ts.SK
-	if hasIndex {
-		coll = IndexCollectionName(ts.Name, indexName)
-		pkAttr = idx.PK
-		skAttr = idx.SK
-	}
-
-	var pkPrefix string
-	if hasIndex {
-		pkPrefix, err = PrefixForIndexPK(idx, kc.PKValue)
-	} else {
-		pkPrefix, err = PrefixForPK(ts, kc.PKValue)
-	}
-	if err != nil {
-		return nosqlstore.KeyRange{}, false, false, err
-	}
-
-	kr = nosqlstore.KeyRange{
-		Collection: coll,
-		PrefixID:   pkPrefix,
-		Descending: !scanForward,
-		Limit:      limit,
-	}
-	isExact = true
-
-	if kc.HasSK && skAttr != nil {
-		enc1, eerr := encodeKeyPart(skAttr.Type, kc.SKVal1, true)
-		if eerr != nil {
-			return nosqlstore.KeyRange{}, false, false, eerr
-		}
-		var enc2 string
-		if kc.SKOp == "BETWEEN" {
-			enc2, eerr = encodeKeyPart(skAttr.Type, kc.SKVal2, true)
-			if eerr != nil {
-				return nosqlstore.KeyRange{}, false, false, eerr
-			}
-		}
-
-		// EncodeOrderedStringKey hex-encodes unsafe strings with "~x~" which sorts after plain ASCII.
-		if skAttr.Type == "S" && kc.SKOp != "=" &&
-			(strings.HasPrefix(enc1, "~x~") || (kc.SKOp == "BETWEEN" && strings.HasPrefix(enc2, "~x~"))) {
-			kr.Limit = 0
-			kr.Descending = false
-			return kr, false, true, nil
-		}
-
-		if !hasIndex {
-			switch kc.SKOp {
-			case "=":
-				kr.StartAt = pkPrefix + enc1
-				kr.EndAt = pkPrefix + enc1
-			case "<":
-				kr.EndBefore = pkPrefix + enc1
-			case "<=":
-				kr.EndAt = pkPrefix + enc1
-			case ">":
-				kr.AfterID = pkPrefix + enc1
-				if skAttr.Type == "S" {
-					kr.EndBefore = pkPrefix + "~"
-				}
-			case ">=":
-				kr.StartAt = pkPrefix + enc1
-				if skAttr.Type == "S" {
-					kr.EndBefore = pkPrefix + "~"
-					isExact = false
-				}
-			case "BETWEEN":
-				kr.StartAt = pkPrefix + enc1
-				kr.EndAt = pkPrefix + enc2
-			case "begins_with":
-				kr.PrefixID = pkPrefix + enc1
-			}
-		} else {
-			switch kc.SKOp {
-			case "=":
-				kr.PrefixID = pkPrefix + enc1 + indexDocDelim
-			case "<":
-				kr.EndBefore = pkPrefix + enc1
-				if skAttr.Type == "S" {
-					isExact = false
-				}
-			case "<=":
-				kr.EndAt = pkPrefix + enc1 + indexDocDelim + "\uf8ff"
-				if skAttr.Type == "S" {
-					isExact = false
-				}
-			case ">":
-				kr.AfterID = pkPrefix + enc1 + indexDocDelim + "\uf8ff"
-				if skAttr.Type == "S" {
-					kr.EndBefore = pkPrefix + "~"
-					isExact = false
-				}
-			case ">=":
-				kr.StartAt = pkPrefix + enc1
-				if skAttr.Type == "S" {
-					kr.EndBefore = pkPrefix + "~"
-					isExact = false
-				}
-			case "BETWEEN":
-				kr.StartAt = pkPrefix + enc1
-				kr.EndAt = pkPrefix + enc2 + indexDocDelim + "\uf8ff"
-				if skAttr.Type == "S" {
-					isExact = false
-				}
-			case "begins_with":
-				kr.PrefixID = pkPrefix + enc1
-				isExact = false
-			}
-		}
-	} else if skAttr != nil && skAttr.Type == "S" {
-		kr.EndBefore = pkPrefix + "~"
-	}
-	_ = pkAttr
-
-	if len(exclusiveStartKey) > 0 {
-		baseDocID, derr := DocIDForKey(ts, exclusiveStartKey)
-		if derr != nil {
-			return nosqlstore.KeyRange{}, false, false, derr
-		}
-		var cursorID string
-		if !hasIndex {
-			cursorID = baseDocID
-		} else {
-			idxDocID, ok, ierr := IndexDocID(ts, idx, exclusiveStartKey, baseDocID)
-			if ierr != nil {
-				return nosqlstore.KeyRange{}, false, false, ierr
-			}
-			if !ok {
-				return nosqlstore.KeyRange{}, false, false, validationErr("Invalid ExclusiveStartKey for index " + indexName)
-			}
-			cursorID = idxDocID
-		}
-		isXCursor := false
-		if skAttr != nil && skAttr.Type == "S" && (!kc.HasSK || kc.SKOp != "=") {
-			if eskSK, ok := exclusiveStartKey[skAttr.Name]; ok && eskSK.S != nil {
-				if encCursorSK, eerr := encodeKeyPart("S", eskSK, true); eerr == nil && strings.HasPrefix(encCursorSK, "~x~") {
-					isXCursor = true
-				}
-			}
-		}
-		if isXCursor {
-			// Cursor lives in the ~x~ subspace; keep kr.StartAfter clear so plain-ASCII bounds are preserved.
-			isExact = false
-		} else {
-			kr.StartAfter = cursorID
-		}
-	}
-	return kr, isExact, false, nil
+	kr, isExact, skFallback, err = ddbcore.BuildKeyRangeForKeyCondition(ts, indexName, idx, hasIndex, kc, scanForward, exclusiveStartKey, limit)
+	return kr, isExact, skFallback, toDomainError(err)
 }
 
 func (h *Handler) handleQuery(ctx context.Context, w http.ResponseWriter, r *http.Request, cls protocol.Classification) error {
@@ -964,8 +824,8 @@ func (h *Handler) handleQuery(ctx context.Context, w http.ResponseWriter, r *htt
 		FilterExpression          string            `json:"FilterExpression"`
 		ProjectionExpression      string            `json:"ProjectionExpression"`
 		ExpressionAttributeNames  map[string]string `json:"ExpressionAttributeNames"`
-		ExpressionAttributeValues Item              `json:"ExpressionAttributeValues"`
-		ExclusiveStartKey         Item              `json:"ExclusiveStartKey"`
+		ExpressionAttributeValues WireItem          `json:"ExpressionAttributeValues"`
+		ExclusiveStartKey         WireItem          `json:"ExclusiveStartKey"`
 		Limit                     int               `json:"Limit"`
 		ScanIndexForward          *bool             `json:"ScanIndexForward"`
 		Select                    string            `json:"Select"`
@@ -974,6 +834,8 @@ func (h *Handler) handleQuery(ctx context.Context, w http.ResponseWriter, r *htt
 	if err := decodeRequest(r, cls, &req); err != nil {
 		return err
 	}
+	reqValues := wireItemToCore(req.ExpressionAttributeValues)
+	reqESK := wireItemToCore(req.ExclusiveStartKey)
 	if req.Limit < 0 {
 		return validationErr("Limit must be greater than or equal to 1")
 	}
@@ -1017,11 +879,11 @@ func (h *Handler) handleQuery(ctx context.Context, w http.ResponseWriter, r *htt
 	if skAttr != nil {
 		skName = skAttr.Name
 	}
-	kc, err := ParseKeyConditionExpression(req.KeyConditionExpression, pkAttr.Name, skName, req.ExpressionAttributeNames, req.ExpressionAttributeValues)
+	kc, err := ParseKeyConditionExpression(req.KeyConditionExpression, pkAttr.Name, skName, req.ExpressionAttributeNames, reqValues)
 	if err != nil {
 		return err
 	}
-	filterNode, err := ParseConditionExpression(req.FilterExpression, req.ExpressionAttributeNames, req.ExpressionAttributeValues)
+	filterNode, err := ParseConditionExpression(req.FilterExpression, req.ExpressionAttributeNames, reqValues)
 	if err != nil {
 		return err
 	}
@@ -1037,7 +899,7 @@ func (h *Handler) handleQuery(ctx context.Context, w http.ResponseWriter, r *htt
 	if err != nil {
 		return err
 	}
-	if err := ValidateExpressionAliases(req.ExpressionAttributeNames, req.ExpressionAttributeValues, req.KeyConditionExpression, req.FilterExpression, req.ProjectionExpression); err != nil {
+	if err := ValidateExpressionAliases(req.ExpressionAttributeNames, reqValues, req.KeyConditionExpression, req.FilterExpression, req.ProjectionExpression); err != nil {
 		return err
 	}
 
@@ -1054,7 +916,7 @@ func (h *Handler) handleQuery(ctx context.Context, w http.ResponseWriter, r *htt
 	var scanHasMore bool
 
 	// Exact base-table PK + SK point lookup (1 read) when ExclusiveStartKey is absent.
-	if !hasIndex && len(req.ExclusiveStartKey) == 0 && (ts.SK == nil || (kc.HasSK && kc.SKOp == "=")) {
+	if !hasIndex && len(reqESK) == 0 && (ts.SK == nil || (kc.HasSK && kc.SKOp == "=")) {
 		keyItem := Item{kc.PKName: kc.PKValue}
 		if ts.SK != nil {
 			keyItem[kc.SKName] = kc.SKVal1
@@ -1084,7 +946,7 @@ func (h *Handler) handleQuery(ctx context.Context, w http.ResponseWriter, r *htt
 			}
 		}
 	} else {
-		kr, isExact, skFallback, kerr := buildKeyRangeForKeyCondition(ts, req.IndexName, targetIdx, hasIndex, kc, scanForward, req.ExclusiveStartKey, req.Limit)
+		kr, isExact, skFallback, kerr := buildKeyRangeForKeyCondition(ts, req.IndexName, targetIdx, hasIndex, kc, scanForward, reqESK, req.Limit)
 		if kerr != nil {
 			return kerr
 		}
@@ -1137,10 +999,10 @@ func (h *Handler) handleQuery(ctx context.Context, w http.ResponseWriter, r *htt
 				}
 				return cmp > 0
 			})
-			if len(req.ExclusiveStartKey) > 0 {
+			if len(reqESK) > 0 {
 				startIdx := -1
 				for i, entry := range matched {
-					if itemMatchesKey(entry.item, req.ExclusiveStartKey) {
+					if itemMatchesKey(entry.item, reqESK) {
 						startIdx = i + 1
 						break
 					}
@@ -1152,14 +1014,14 @@ func (h *Handler) handleQuery(ctx context.Context, w http.ResponseWriter, r *htt
 		} else {
 			var cursorDocID string
 			var isXCursor bool
-			if len(req.ExclusiveStartKey) > 0 && skAttr != nil && skAttr.Type == "S" && (!kc.HasSK || kc.SKOp != "=") {
-				if eskSK, ok := req.ExclusiveStartKey[skAttr.Name]; ok && eskSK.S != nil {
+			if len(reqESK) > 0 && skAttr != nil && skAttr.Type == "S" && (!kc.HasSK || kc.SKOp != "=") {
+				if eskSK, ok := reqESK[skAttr.Name]; ok && eskSK.S != nil {
 					if encCursorSK, eerr := encodeKeyPart("S", eskSK, true); eerr == nil && strings.HasPrefix(encCursorSK, "~x~") {
 						isXCursor = true
-						if baseID, berr := DocIDForKey(ts, req.ExclusiveStartKey); berr == nil {
+						if baseID, berr := DocIDForKey(ts, reqESK); berr == nil {
 							if !hasIndex {
 								cursorDocID = baseID
-							} else if idxID, okIdx, ierr := IndexDocID(ts, targetIdx, req.ExclusiveStartKey, baseID); ierr == nil && okIdx {
+							} else if idxID, okIdx, ierr := IndexDocID(ts, targetIdx, reqESK, baseID); ierr == nil && okIdx {
 								cursorDocID = idxID
 							}
 						}
@@ -1188,7 +1050,7 @@ func (h *Handler) handleQuery(ctx context.Context, w http.ResponseWriter, r *htt
 						continue
 					}
 					if isXCursor {
-						if eskSK, ok := req.ExclusiveStartKey[skAttr.Name]; ok {
+						if eskSK, ok := reqESK[skAttr.Name]; ok {
 							if itSK, ok2 := it[skAttr.Name]; ok2 {
 								if c, ok3 := compareScalarAV(itSK, eskSK); ok3 {
 									if (scanForward && (c < 0 || (c == 0 && cursorDocID != "" && d.ID <= cursorDocID))) ||
@@ -1261,8 +1123,8 @@ func (h *Handler) handleQuery(ctx context.Context, w http.ResponseWriter, r *htt
 					}
 					if isXCursor {
 						xKR.StartAfter = cursorDocID
-					} else if len(req.ExclusiveStartKey) > 0 {
-						if eskSK, hasEskSK := req.ExclusiveStartKey[skAttr.Name]; hasEskSK && eskSK.S != nil {
+					} else if len(reqESK) > 0 {
+						if eskSK, hasEskSK := reqESK[skAttr.Name]; hasEskSK && eskSK.S != nil {
 							hexCursor := hex.EncodeToString([]byte(*eskSK.S))
 							if scanForward {
 								cursorBound := xPrefix + hexCursor
@@ -1297,7 +1159,7 @@ func (h *Handler) handleQuery(ctx context.Context, w http.ResponseWriter, r *htt
 						for _, m := range matched {
 							seen[m.sortID] = struct{}{}
 						}
-						eskSK, hasEskSK := req.ExclusiveStartKey[skAttr.Name]
+						eskSK, hasEskSK := reqESK[skAttr.Name]
 						addedX := false
 						for _, d := range xDocs {
 							if _, dup := seen[d.ID]; dup {
@@ -1413,58 +1275,11 @@ func (h *Handler) handleQuery(ctx context.Context, w http.ResponseWriter, r *htt
 }
 
 func matchesKeyCond(it Item, kc *ParsedKeyCondition) bool {
-	pkVal, ok := it[kc.PKName]
-	if !ok || !AttributeValuesEqual(pkVal, kc.PKValue) {
-		return false
-	}
-	if !kc.HasSK {
-		return true
-	}
-	skVal, ok := it[kc.SKName]
-	if !ok {
-		return false
-	}
-	switch kc.SKOp {
-	case "=":
-		return AttributeValuesEqual(skVal, kc.SKVal1)
-	case "<", "<=", ">", ">=":
-		cmp, ok := compareScalarAV(skVal, kc.SKVal1)
-		if !ok {
-			return false
-		}
-		switch kc.SKOp {
-		case "<":
-			return cmp < 0
-		case "<=":
-			return cmp <= 0
-		case ">":
-			return cmp > 0
-		case ">=":
-			return cmp >= 0
-		}
-	case "BETWEEN":
-		c1, ok1 := compareScalarAV(skVal, kc.SKVal1)
-		c2, ok2 := compareScalarAV(skVal, kc.SKVal2)
-		return ok1 && ok2 && c1 >= 0 && c2 <= 0
-	case "begins_with":
-		if skVal.S != nil && kc.SKVal1.S != nil {
-			return strings.HasPrefix(*skVal.S, *kc.SKVal1.S)
-		}
-		if skVal.HasB() && kc.SKVal1.HasB() {
-			return bytes.HasPrefix(skVal.B, kc.SKVal1.B)
-		}
-	}
-	return false
+	return ddbcore.MatchesKeyCondition(it, kc)
 }
 
 func itemMatchesKey(it Item, key Item) bool {
-	for k, v := range key {
-		iv, ok := it[k]
-		if !ok || !AttributeValuesEqual(iv, v) {
-			return false
-		}
-	}
-	return len(key) > 0
+	return ddbcore.ItemMatchesKey(it, key)
 }
 
 func (h *Handler) handleScan(ctx context.Context, w http.ResponseWriter, r *http.Request, cls protocol.Classification) error {
@@ -1475,8 +1290,8 @@ func (h *Handler) handleScan(ctx context.Context, w http.ResponseWriter, r *http
 		FilterExpression          string            `json:"FilterExpression"`
 		ProjectionExpression      string            `json:"ProjectionExpression"`
 		ExpressionAttributeNames  map[string]string `json:"ExpressionAttributeNames"`
-		ExpressionAttributeValues Item              `json:"ExpressionAttributeValues"`
-		ExclusiveStartKey         Item              `json:"ExclusiveStartKey"`
+		ExpressionAttributeValues WireItem          `json:"ExpressionAttributeValues"`
+		ExclusiveStartKey         WireItem          `json:"ExclusiveStartKey"`
 		Limit                     int               `json:"Limit"`
 		Segment                   int               `json:"Segment"`
 		TotalSegments             int               `json:"TotalSegments"`
@@ -1486,6 +1301,8 @@ func (h *Handler) handleScan(ctx context.Context, w http.ResponseWriter, r *http
 	if err := decodeRequest(r, cls, &req); err != nil {
 		return err
 	}
+	reqValues := wireItemToCore(req.ExpressionAttributeValues)
+	reqESK := wireItemToCore(req.ExclusiveStartKey)
 	if req.Limit < 0 {
 		return validationErr("Limit must be greater than or equal to 1")
 	}
@@ -1516,7 +1333,7 @@ func (h *Handler) handleScan(ctx context.Context, w http.ResponseWriter, r *http
 		return validationErr("Invalid Segment / TotalSegments for Parallel Scan")
 	}
 
-	filterNode, err := ParseConditionExpression(req.FilterExpression, req.ExpressionAttributeNames, req.ExpressionAttributeValues)
+	filterNode, err := ParseConditionExpression(req.FilterExpression, req.ExpressionAttributeNames, reqValues)
 	if err != nil {
 		return err
 	}
@@ -1524,7 +1341,7 @@ func (h *Handler) handleScan(ctx context.Context, w http.ResponseWriter, r *http
 	if err != nil {
 		return err
 	}
-	if err := ValidateExpressionAliases(req.ExpressionAttributeNames, req.ExpressionAttributeValues, req.FilterExpression, req.ProjectionExpression); err != nil {
+	if err := ValidateExpressionAliases(req.ExpressionAttributeNames, reqValues, req.FilterExpression, req.ProjectionExpression); err != nil {
 		return err
 	}
 
@@ -1534,13 +1351,13 @@ func (h *Handler) handleScan(ctx context.Context, w http.ResponseWriter, r *http
 	}
 
 	var startAfter string
-	if len(req.ExclusiveStartKey) > 0 {
-		baseDocID, derr := DocIDForKey(ts, req.ExclusiveStartKey)
+	if len(reqESK) > 0 {
+		baseDocID, derr := DocIDForKey(ts, reqESK)
 		if derr != nil {
 			return derr
 		}
 		if hasIndex {
-			idxID, ok, ierr := IndexDocID(ts, targetIdx, req.ExclusiveStartKey, baseDocID)
+			idxID, ok, ierr := IndexDocID(ts, targetIdx, reqESK, baseDocID)
 			if ierr != nil {
 				return ierr
 			}
@@ -1669,7 +1486,7 @@ func shardHashForID(docID string, total int) int {
 func (h *Handler) handleBatchGetItem(ctx context.Context, w http.ResponseWriter, r *http.Request, cls protocol.Classification) error {
 	var req struct {
 		RequestItems map[string]struct {
-			Keys                     []Item            `json:"Keys"`
+			Keys                     []WireItem        `json:"Keys"`
 			ProjectionExpression     string            `json:"ProjectionExpression"`
 			ExpressionAttributeNames map[string]string `json:"ExpressionAttributeNames"`
 		} `json:"RequestItems"`
@@ -1698,8 +1515,9 @@ func (h *Handler) handleBatchGetItem(ctx context.Context, w http.ResponseWriter,
 		if err != nil {
 			return err
 		}
-		docIDs := make([]string, len(tblReq.Keys))
-		for i, k := range tblReq.Keys {
+		reqKeys := wireItemsToCore(tblReq.Keys)
+		docIDs := make([]string, len(reqKeys))
+		for i, k := range reqKeys {
 			id, err := DocIDForKey(ts, k)
 			if err != nil {
 				return err
@@ -1736,10 +1554,10 @@ func (h *Handler) handleBatchWriteItem(ctx context.Context, w http.ResponseWrite
 	var req struct {
 		RequestItems map[string][]struct {
 			PutRequest *struct {
-				Item Item `json:"Item"`
+				Item WireItem `json:"Item"`
 			} `json:"PutRequest"`
 			DeleteRequest *struct {
-				Key Item `json:"Key"`
+				Key WireItem `json:"Key"`
 			} `json:"DeleteRequest"`
 		} `json:"RequestItems"`
 		ReturnConsumedCapacity string `json:"ReturnConsumedCapacity"`
@@ -1766,7 +1584,7 @@ func (h *Handler) handleBatchWriteItem(ctx context.Context, w http.ResponseWrite
 		for _, op := range ops {
 			switch {
 			case op.PutRequest != nil:
-				item, err := ValidateAndNormalizeItem(op.PutRequest.Item)
+				item, err := ValidateAndNormalizeItem(wireItemToCore(op.PutRequest.Item))
 				if err != nil {
 					return err
 				}
@@ -1835,7 +1653,7 @@ func (h *Handler) handleBatchWriteItem(ctx context.Context, w http.ResponseWrite
 					h.syncIndexesBestEffort(ctx, ts, docID, oldItem, item, expireAt)
 				}
 			case op.DeleteRequest != nil:
-				docID, err := DocIDForKey(ts, op.DeleteRequest.Key)
+				docID, err := DocIDForKey(ts, wireItemToCore(op.DeleteRequest.Key))
 				if err != nil {
 					return err
 				}
@@ -1895,35 +1713,35 @@ func (h *Handler) handleBatchWriteItem(ctx context.Context, w http.ResponseWrite
 type transactWriteEntry struct {
 	ConditionCheck *struct {
 		TableName                           string            `json:"TableName"`
-		Key                                 Item              `json:"Key"`
+		Key                                 WireItem          `json:"Key"`
 		ConditionExpression                 string            `json:"ConditionExpression"`
 		ExpressionAttributeNames            map[string]string `json:"ExpressionAttributeNames"`
-		ExpressionAttributeValues           Item              `json:"ExpressionAttributeValues"`
+		ExpressionAttributeValues           WireItem          `json:"ExpressionAttributeValues"`
 		ReturnValuesOnConditionCheckFailure string            `json:"ReturnValuesOnConditionCheckFailure"`
 	} `json:"ConditionCheck"`
 	Put *struct {
 		TableName                           string            `json:"TableName"`
-		Item                                Item              `json:"Item"`
+		Item                                WireItem          `json:"Item"`
 		ConditionExpression                 string            `json:"ConditionExpression"`
 		ExpressionAttributeNames            map[string]string `json:"ExpressionAttributeNames"`
-		ExpressionAttributeValues           Item              `json:"ExpressionAttributeValues"`
+		ExpressionAttributeValues           WireItem          `json:"ExpressionAttributeValues"`
 		ReturnValuesOnConditionCheckFailure string            `json:"ReturnValuesOnConditionCheckFailure"`
 	} `json:"Put"`
 	Delete *struct {
 		TableName                           string            `json:"TableName"`
-		Key                                 Item              `json:"Key"`
+		Key                                 WireItem          `json:"Key"`
 		ConditionExpression                 string            `json:"ConditionExpression"`
 		ExpressionAttributeNames            map[string]string `json:"ExpressionAttributeNames"`
-		ExpressionAttributeValues           Item              `json:"ExpressionAttributeValues"`
+		ExpressionAttributeValues           WireItem          `json:"ExpressionAttributeValues"`
 		ReturnValuesOnConditionCheckFailure string            `json:"ReturnValuesOnConditionCheckFailure"`
 	} `json:"Delete"`
 	Update *struct {
 		TableName                           string            `json:"TableName"`
-		Key                                 Item              `json:"Key"`
+		Key                                 WireItem          `json:"Key"`
 		UpdateExpression                    string            `json:"UpdateExpression"`
 		ConditionExpression                 string            `json:"ConditionExpression"`
 		ExpressionAttributeNames            map[string]string `json:"ExpressionAttributeNames"`
-		ExpressionAttributeValues           Item              `json:"ExpressionAttributeValues"`
+		ExpressionAttributeValues           WireItem          `json:"ExpressionAttributeValues"`
 		ReturnValuesOnConditionCheckFailure string            `json:"ReturnValuesOnConditionCheckFailure"`
 	} `json:"Update"`
 }
@@ -1967,11 +1785,11 @@ func (h *Handler) handleTransactWriteItems(ctx context.Context, w http.ResponseW
 			if err != nil {
 				return err
 			}
-			docID, err := DocIDForKey(ts, cc.Key)
+			docID, err := DocIDForKey(ts, wireItemToCore(cc.Key))
 			if err != nil {
 				return err
 			}
-			cond, err := ParseConditionExpression(cc.ConditionExpression, cc.ExpressionAttributeNames, cc.ExpressionAttributeValues)
+			cond, err := ParseConditionExpression(cc.ConditionExpression, cc.ExpressionAttributeNames, wireItemToCore(cc.ExpressionAttributeValues))
 			if err != nil {
 				return err
 			}
@@ -1988,7 +1806,7 @@ func (h *Handler) handleTransactWriteItems(ctx context.Context, w http.ResponseW
 			if err != nil {
 				return err
 			}
-			item, err := ValidateAndNormalizeItem(p.Item)
+			item, err := ValidateAndNormalizeItem(wireItemToCore(p.Item))
 			if err != nil {
 				return err
 			}
@@ -1999,7 +1817,7 @@ func (h *Handler) handleTransactWriteItems(ctx context.Context, w http.ResponseW
 			if err != nil {
 				return err
 			}
-			cond, err := ParseConditionExpression(p.ConditionExpression, p.ExpressionAttributeNames, p.ExpressionAttributeValues)
+			cond, err := ParseConditionExpression(p.ConditionExpression, p.ExpressionAttributeNames, wireItemToCore(p.ExpressionAttributeValues))
 			if err != nil {
 				return err
 			}
@@ -2016,11 +1834,11 @@ func (h *Handler) handleTransactWriteItems(ctx context.Context, w http.ResponseW
 			if err != nil {
 				return err
 			}
-			docID, err := DocIDForKey(ts, d.Key)
+			docID, err := DocIDForKey(ts, wireItemToCore(d.Key))
 			if err != nil {
 				return err
 			}
-			cond, err := ParseConditionExpression(d.ConditionExpression, d.ExpressionAttributeNames, d.ExpressionAttributeValues)
+			cond, err := ParseConditionExpression(d.ConditionExpression, d.ExpressionAttributeNames, wireItemToCore(d.ExpressionAttributeValues))
 			if err != nil {
 				return err
 			}
@@ -2037,15 +1855,17 @@ func (h *Handler) handleTransactWriteItems(ctx context.Context, w http.ResponseW
 			if err != nil {
 				return err
 			}
-			docID, err := DocIDForKey(ts, u.Key)
+			uKey := wireItemToCore(u.Key)
+			uVals := wireItemToCore(u.ExpressionAttributeValues)
+			docID, err := DocIDForKey(ts, uKey)
 			if err != nil {
 				return err
 			}
-			cond, err := ParseConditionExpression(u.ConditionExpression, u.ExpressionAttributeNames, u.ExpressionAttributeValues)
+			cond, err := ParseConditionExpression(u.ConditionExpression, u.ExpressionAttributeNames, uVals)
 			if err != nil {
 				return err
 			}
-			upd, err := ParseUpdateExpression(u.UpdateExpression, u.ExpressionAttributeNames, u.ExpressionAttributeValues)
+			upd, err := ParseUpdateExpression(u.UpdateExpression, u.ExpressionAttributeNames, uVals)
 			if err != nil {
 				return err
 			}
@@ -2054,7 +1874,7 @@ func (h *Handler) handleTransactWriteItems(ctx context.Context, w http.ResponseW
 				return validationErr("Transaction request cannot include multiple operations on one item")
 			}
 			seenKeys[uniq] = struct{}{}
-			prepared[i] = preparedWrite{table: ts, docID: docID, kind: "update", cond: cond, keyItem: u.Key, updPlan: upd, retFail: u.ReturnValuesOnConditionCheckFailure}
+			prepared[i] = preparedWrite{table: ts, docID: docID, kind: "update", cond: cond, keyItem: uKey, updPlan: upd, retFail: u.ReturnValuesOnConditionCheckFailure}
 
 		default:
 			return validationErr("TransactItem must specify ConditionCheck, Put, Update, or Delete")
@@ -2282,7 +2102,7 @@ func (h *Handler) handleTransactGetItems(ctx context.Context, w http.ResponseWri
 		TransactItems []struct {
 			Get struct {
 				TableName                string            `json:"TableName"`
-				Key                      Item              `json:"Key"`
+				Key                      WireItem          `json:"Key"`
 				ProjectionExpression     string            `json:"ProjectionExpression"`
 				ExpressionAttributeNames map[string]string `json:"ExpressionAttributeNames"`
 			} `json:"Get"`
@@ -2309,7 +2129,7 @@ func (h *Handler) handleTransactGetItems(ctx context.Context, w http.ResponseWri
 		if err != nil {
 			return err
 		}
-		docID, err := DocIDForKey(ts, entry.Get.Key)
+		docID, err := DocIDForKey(ts, wireItemToCore(entry.Get.Key))
 		if err != nil {
 			return err
 		}
@@ -2404,10 +2224,10 @@ func decodePartiQLToken(tok string) (partiqlCursor, error) {
 
 func (h *Handler) handleExecuteStatement(ctx context.Context, w http.ResponseWriter, r *http.Request, cls protocol.Classification) error {
 	var req struct {
-		Statement  string           `json:"Statement"`
-		Parameters []AttributeValue `json:"Parameters"`
-		NextToken  string           `json:"NextToken"`
-		Limit      int              `json:"Limit"`
+		Statement  string               `json:"Statement"`
+		Parameters []WireAttributeValue `json:"Parameters"`
+		NextToken  string               `json:"NextToken"`
+		Limit      int                  `json:"Limit"`
 	}
 	if err := decodeRequest(r, cls, &req); err != nil {
 		return err
@@ -2415,7 +2235,7 @@ func (h *Handler) handleExecuteStatement(ctx context.Context, w http.ResponseWri
 	if req.Limit < 0 {
 		return validationErr("Limit must be greater than or equal to 1")
 	}
-	items, nextToken, err := h.execPartiQL(ctx, nil, req.Statement, req.Parameters, req.NextToken, req.Limit)
+	items, nextToken, err := h.execPartiQL(ctx, nil, req.Statement, wireAVSliceToCore(req.Parameters), req.NextToken, req.Limit)
 	if err != nil {
 		return err
 	}
@@ -2432,8 +2252,8 @@ func (h *Handler) handleExecuteStatement(ctx context.Context, w http.ResponseWri
 func (h *Handler) handleBatchExecuteStatement(ctx context.Context, w http.ResponseWriter, r *http.Request, cls protocol.Classification) error {
 	var req struct {
 		Statements []struct {
-			Statement  string           `json:"Statement"`
-			Parameters []AttributeValue `json:"Parameters"`
+			Statement  string               `json:"Statement"`
+			Parameters []WireAttributeValue `json:"Parameters"`
 		} `json:"Statements"`
 	}
 	if err := decodeRequest(r, cls, &req); err != nil {
@@ -2444,7 +2264,7 @@ func (h *Handler) handleBatchExecuteStatement(ctx context.Context, w http.Respon
 	}
 	resps := make([]map[string]any, len(req.Statements))
 	for i, st := range req.Statements {
-		items, _, err := h.execPartiQL(ctx, nil, st.Statement, st.Parameters, "", 0)
+		items, _, err := h.execPartiQL(ctx, nil, st.Statement, wireAVSliceToCore(st.Parameters), "", 0)
 		if err != nil {
 			de := errmap.NormalizeDomainError(err)
 			code := de.Code
@@ -2475,8 +2295,8 @@ func (h *Handler) handleBatchExecuteStatement(ctx context.Context, w http.Respon
 func (h *Handler) handleExecuteTransaction(ctx context.Context, w http.ResponseWriter, r *http.Request, cls protocol.Classification) error {
 	var req struct {
 		TransactStatements []struct {
-			Statement  string           `json:"Statement"`
-			Parameters []AttributeValue `json:"Parameters"`
+			Statement  string               `json:"Statement"`
+			Parameters []WireAttributeValue `json:"Parameters"`
 		} `json:"TransactStatements"`
 	}
 	if err := decodeRequest(r, cls, &req); err != nil {
@@ -2492,7 +2312,7 @@ func (h *Handler) handleExecuteTransaction(ctx context.Context, w http.ResponseW
 	err := h.timedRunTx(ctx, "ExecuteTransaction", func(tctx context.Context, tx nosqlstore.Tx) error {
 		allResps = nil
 		for _, st := range req.TransactStatements {
-			items, _, err := h.execPartiQL(tctx, tx, st.Statement, st.Parameters, "", 0)
+			items, _, err := h.execPartiQL(tctx, tx, st.Statement, wireAVSliceToCore(st.Parameters), "", 0)
 			if err != nil {
 				return err
 			}
@@ -2516,39 +2336,39 @@ func (h *Handler) execPartiQL(ctx context.Context, tx nosqlstore.Tx, stmt string
 	if err != nil {
 		return nil, "", err
 	}
-	if tx == nil && parsed.usesExists {
+	if tx == nil && parsed.UsesExists {
 		return nil, "", validationErr("EXISTS can only be used in ExecuteTransaction write requests.")
 	}
-	ts, err := h.requireTable(parsed.table)
+	ts, err := h.requireTable(parsed.Table)
 	if err != nil {
 		return nil, "", err
 	}
 
 	var targetIdx IndexSchema
 	var hasIndex bool
-	if parsed.index != "" {
-		if parsed.kind != pqlSelect {
+	if parsed.Index != "" {
+		if parsed.Kind != pqlSelect {
 			return nil, "", validationErr("Secondary index queries in PartiQL are only supported for SELECT")
 		}
 		var ok bool
-		targetIdx, ok = lookupTableIndex(ts, parsed.index)
+		targetIdx, ok = lookupTableIndex(ts, parsed.Index)
 		if !ok {
-			return nil, "", validationErr("The table does not have the specified index: " + parsed.index)
+			return nil, "", validationErr("The table does not have the specified index: " + parsed.Index)
 		}
 		hasIndex = true
 	}
 
-	plan, err := extractPartiQLKeyPlan(ts, parsed.index, parsed.where)
+	plan, err := extractPartiQLKeyPlan(ts, parsed.Index, parsed.Where)
 	if err != nil {
 		return nil, "", err
 	}
 
 	fetchTargetDocs := func(useTx nosqlstore.Tx, startAfter string) ([]*nosqlstore.Document, bool, error) {
 		// Exact base-table PK+SK point lookup -> 1 row read via Get.
-		if !hasIndex && plan.hasPK && ((ts.SK == nil) || (plan.hasSK && plan.skOp == "=")) && startAfter == "" {
-			keyItem := Item{ts.PK.Name: plan.pkVal}
+		if !hasIndex && plan.HasPK && ((ts.SK == nil) || (plan.HasSK && plan.SKOp == "=")) && startAfter == "" {
+			keyItem := Item{ts.PK.Name: plan.PKVal}
 			if ts.SK != nil {
-				keyItem[ts.SK.Name] = plan.skVal1
+				keyItem[ts.SK.Name] = plan.SKVal1
 			}
 			docID, derr := DocIDForKey(ts, keyItem)
 			if derr != nil {
@@ -2577,7 +2397,7 @@ func (h *Handler) execPartiQL(ctx context.Context, tx nosqlstore.Tx, stmt string
 		}
 
 		// PK= (+ optional SK bounds) on base table or "Table"."Index" -> KeyRange pushdown.
-		if plan.hasPK {
+		if plan.HasPK {
 			pkAttr := ts.PK
 			skAttr := ts.SK
 			if hasIndex {
@@ -2590,14 +2410,14 @@ func (h *Handler) execPartiQL(ctx context.Context, tx nosqlstore.Tx, stmt string
 			}
 			kc := &ParsedKeyCondition{
 				PKName:  pkAttr.Name,
-				PKValue: plan.pkVal,
-				HasSK:   plan.hasSK,
+				PKValue: plan.PKVal,
+				HasSK:   plan.HasSK,
 				SKName:  skName,
-				SKOp:    plan.skOp,
-				SKVal1:  plan.skVal1,
-				SKVal2:  plan.skVal2,
+				SKOp:    plan.SKOp,
+				SKVal1:  plan.SKVal1,
+				SKVal2:  plan.SKVal2,
 			}
-			kr, _, skFallback, kerr := buildKeyRangeForKeyCondition(ts, parsed.index, targetIdx, hasIndex, kc, true, nil, 0)
+			kr, _, skFallback, kerr := buildKeyRangeForKeyCondition(ts, parsed.Index, targetIdx, hasIndex, kc, true, nil, 0)
 			if kerr != nil {
 				return nil, false, kerr
 			}
@@ -2708,7 +2528,7 @@ func (h *Handler) execPartiQL(ctx context.Context, tx nosqlstore.Tx, stmt string
 		// Unindexed scan -> bounded by BRIDGE_MAX_RESIDUAL_SCAN_DOCS.
 		coll := ts.Name
 		if hasIndex {
-			coll = IndexCollectionName(ts.Name, parsed.index)
+			coll = IndexCollectionName(ts.Name, parsed.Index)
 		}
 		maxScan := h.effectiveMaxScanDocs()
 		if useTx != nil {
@@ -2735,9 +2555,9 @@ func (h *Handler) execPartiQL(ctx context.Context, tx nosqlstore.Tx, stmt string
 		return docs, more, nil
 	}
 
-	switch parsed.kind {
+	switch parsed.Kind {
 	case pqlInsert:
-		item, err := ValidateAndNormalizeItem(parsed.insertItem)
+		item, err := ValidateAndNormalizeItem(parsed.InsertItem)
 		if err != nil {
 			return nil, "", err
 		}
@@ -2808,17 +2628,17 @@ func (h *Handler) execPartiQL(ctx context.Context, tx nosqlstore.Tx, stmt string
 			if err != nil {
 				return nil, "", err
 			}
-			ok, err := evalPartiQLWhere(parsed.where, it)
+			ok, err := evalPartiQLWhere(parsed.Where, it)
 			if err != nil {
 				return nil, "", err
 			}
 			if !ok {
 				continue
 			}
-			rows = append(rows, partiqlRow{docID: d.ID, item: it})
+			rows = append(rows, partiqlRow{DocID: d.ID, Item: it})
 		}
-		if len(parsed.orderBy) > 0 {
-			sortPartiQLResults(rows, parsed.orderBy)
+		if len(parsed.OrderBy) > 0 {
+			sortPartiQLResults(rows, parsed.OrderBy)
 		}
 		if cur.Offset > 0 {
 			if cur.Offset >= len(rows) {
@@ -2835,19 +2655,19 @@ func (h *Handler) execPartiQL(ctx context.Context, tx nosqlstore.Tx, stmt string
 
 		out := make([]Item, 0, len(rows))
 		for _, row := range rows {
-			if parsed.selectAll || len(parsed.selectCols) == 0 {
-				out = append(out, row.item)
+			if parsed.SelectAll || len(parsed.SelectCols) == 0 {
+				out = append(out, row.Item)
 			} else {
-				proj := make(Item, len(parsed.selectCols))
-				for _, sel := range parsed.selectCols {
-					if v, ok := getPath(row.item, sel.path); ok {
-						outKey := sel.alias
-						if outKey == "" && len(sel.path) > 0 {
-							lastSeg := sel.path[len(sel.path)-1]
+				proj := make(Item, len(parsed.SelectCols))
+				for _, sel := range parsed.SelectCols {
+					if v, ok := getPath(row.Item, sel.Path); ok {
+						outKey := sel.Alias
+						if outKey == "" && len(sel.Path) > 0 {
+							lastSeg := sel.Path[len(sel.Path)-1]
 							if !lastSeg.IsIndex {
 								outKey = lastSeg.Attr
 							} else {
-								outKey = sel.path[0].Attr
+								outKey = sel.Path[0].Attr
 							}
 						}
 						if outKey != "" {
@@ -2872,7 +2692,7 @@ func (h *Handler) execPartiQL(ctx context.Context, tx nosqlstore.Tx, stmt string
 				if err != nil {
 					return err
 				}
-				ok, err := evalPartiQLWhere(parsed.where, oldItem)
+				ok, err := evalPartiQLWhere(parsed.Where, oldItem)
 				if err != nil {
 					return err
 				}
@@ -2880,16 +2700,16 @@ func (h *Handler) execPartiQL(ctx context.Context, tx nosqlstore.Tx, stmt string
 					continue
 				}
 				newItem := CloneItem(oldItem)
-				for _, sa := range parsed.sets {
-					val, err := sa.rhs.EvalSet(newItem)
+				for _, sa := range parsed.Sets {
+					val, err := sa.RHS.EvalSet(newItem)
 					if err != nil {
 						return err
 					}
-					if err := setPathValue(newItem, sa.path, val); err != nil {
+					if err := setPathValue(newItem, sa.Path, val); err != nil {
 						return err
 					}
 				}
-				for _, rp := range parsed.removes {
+				for _, rp := range parsed.Removes {
 					removePathValue(newItem, rp)
 				}
 				newItem, err = ValidateAndNormalizeItem(newItem)
@@ -2963,7 +2783,7 @@ func (h *Handler) execPartiQL(ctx context.Context, tx nosqlstore.Tx, stmt string
 				if err != nil {
 					return err
 				}
-				ok, err := evalPartiQLWhere(parsed.where, oldItem)
+				ok, err := evalPartiQLWhere(parsed.Where, oldItem)
 				if err != nil {
 					return err
 				}

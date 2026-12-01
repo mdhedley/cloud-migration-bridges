@@ -3,6 +3,7 @@ module github.com/mdhedley/cloud-migration-bridges/conformance/bilingual-fuzz
 go 1.24.0
 
 replace (
+	github.com/mdhedley/cloud-migration-bridges/bridges/pkg/querycore => ../../bridges/pkg/querycore
 	github.com/mdhedley/cloud-migration-bridges/sdks/go/awsdynamodb => ../../sdks/go/awsdynamodb
 	github.com/mdhedley/cloud-migration-bridges/sdks/go/awssqssns => ../../sdks/go/awssqssns
 	github.com/mdhedley/cloud-migration-bridges/sdks/go/azblob => ../../sdks/go/azblob
@@ -80,6 +81,7 @@ require (
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/googleapis/enterprise-certificate-proxy v0.3.7 // indirect
 	github.com/googleapis/gax-go/v2 v2.16.0 // indirect
+	github.com/mdhedley/cloud-migration-bridges/bridges/pkg/querycore v0.0.0 // indirect
 	github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10 // indirect
 	github.com/spiffe/go-spiffe/v2 v2.6.0 // indirect
 	go.opencensus.io v0.24.0 // indirect

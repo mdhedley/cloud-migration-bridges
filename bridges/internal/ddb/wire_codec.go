@@ -63,6 +63,8 @@ func writeResponse(w http.ResponseWriter, cls protocol.Classification, status in
 	if cls.Protocol == protocol.ProtocolSmithyRPCv2CBOR {
 		if v == nil {
 			v = map[string]any{}
+		} else {
+			v = toCBORWire(v)
 		}
 		return protocol.WriteCBORResponseWithOptions(w, protocol.CBORModeSmithyRPCv2, status, v, protocol.CBORResponseOptions{
 			IncludeCRC32: true,

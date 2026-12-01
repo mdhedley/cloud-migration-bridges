@@ -13,7 +13,7 @@ MOCKGCP_LISTEN_ADDR ?= 127.0.0.1:8099
 BENCHTIME ?= 250ms
 CRYPTO_FUZZTIME ?= 3s
 PROTO_FUZZTIME ?= 2s
-GO_MODULES := bridges bridges/pkg/bridgecore conformance/mockgcp conformance/crypto-fuzz conformance/asl-and-events/go tools/bridge-compass docs/benchmarks $(patsubst %/go.mod,%,$(wildcard sdks/go/*/go.mod))
+GO_MODULES := bridges bridges/pkg/bridgecore bridges/pkg/querycore conformance/mockgcp conformance/crypto-fuzz conformance/asl-and-events/go tools/bridge-compass docs/benchmarks $(patsubst %/go.mod,%,$(wildcard sdks/go/*/go.mod))
 
 test-unit:
 	@set -euo pipefail; \

@@ -8,52 +8,18 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/querycore/ddbcore"
 )
 
 // KeyAttr describes a DynamoDB partition or sort key attribute.
-type KeyAttr struct {
-	Name string `json:"name"`
-	Type string `json:"type"` // "S", "N", or "B"
-}
+type KeyAttr = ddbcore.KeyAttr
 
 // IndexSchema describes a DynamoDB GSI or LSI.
-type IndexSchema struct {
-	Name             string   `json:"name"`
-	IsGSI            bool     `json:"isGsi"`
-	PK               KeyAttr  `json:"pk"`
-	SK               *KeyAttr `json:"sk,omitempty"`
-	ProjectionType   string   `json:"projectionType,omitempty"` // ALL, KEYS_ONLY, INCLUDE
-	NonKeyAttributes []string `json:"nonKeyAttributes,omitempty"`
-}
+type IndexSchema = ddbcore.IndexSchema
 
 // TableSchema holds the schema and metadata for a provisioned DynamoDB table.
-type TableSchema struct {
-	Name          string                 `json:"name"`
-	PK            KeyAttr                `json:"pk"`
-	SK            *KeyAttr               `json:"sk,omitempty"`
-	GSIs          map[string]IndexSchema `json:"gsis,omitempty"`
-	LSIs          map[string]IndexSchema `json:"lsis,omitempty"`
-	StreamEnabled bool                   `json:"streamEnabled"`
-	StreamARN     string                 `json:"streamArn,omitempty"`
-	TTLAttribute  string                 `json:"ttlAttribute,omitempty"`
-	TTLEnabled    bool                   `json:"ttlEnabled"`
-	Tags          map[string]string      `json:"tags,omitempty"`
-	CreatedAt     time.Time              `json:"createdAt"`
-}
-
-// KeyItem extracts only the table primary key attributes from item.
-func (s TableSchema) KeyItem(item Item) Item {
-	out := make(Item, 2)
-	if v, ok := item[s.PK.Name]; ok {
-		out[s.PK.Name] = CloneAV(v)
-	}
-	if s.SK != nil {
-		if v, ok := item[s.SK.Name]; ok {
-			out[s.SK.Name] = CloneAV(v)
-		}
-	}
-	return out
-}
+type TableSchema = ddbcore.TableSchema
 
 // Catalog manages provisioned DynamoDB table schemas (pre-seeded for E2E & local dev,
 // plus optional BRIDGE_DDB_TABLES_JSON / DDB_TABLES_JSON overrides).
@@ -235,78 +201,4 @@ func (c *Catalog) ListAll() []TableSchema {
 		out = append(out, cloneSchema(c.tables[n]))
 	}
 	return out
-}
-
-// DescribeMap returns the DynamoDB TableDescription wire object for s.
-func (s TableSchema) DescribeMap() map[string]any {
-	keySchema := []map[string]any{
-		{"AttributeName": s.PK.Name, "KeyType": "HASH"},
-	}
-	attrDefs := []map[string]any{
-		{"AttributeName": s.PK.Name, "AttributeType": s.PK.Type},
-	}
-	seenAttr := map[string]bool{s.PK.Name: true}
-	if s.SK != nil {
-		keySchema = append(keySchema, map[string]any{"AttributeName": s.SK.Name, "KeyType": "RANGE"})
-		attrDefs = append(attrDefs, map[string]any{"AttributeName": s.SK.Name, "AttributeType": s.SK.Type})
-		seenAttr[s.SK.Name] = true
-	}
-
-	var gsis []map[string]any
-	for _, g := range s.GSIs {
-		ks := []map[string]any{
-			{"AttributeName": g.PK.Name, "KeyType": "HASH"},
-		}
-		if !seenAttr[g.PK.Name] {
-			seenAttr[g.PK.Name] = true
-			attrDefs = append(attrDefs, map[string]any{"AttributeName": g.PK.Name, "AttributeType": g.PK.Type})
-		}
-		if g.SK != nil {
-			ks = append(ks, map[string]any{"AttributeName": g.SK.Name, "KeyType": "RANGE"})
-			if !seenAttr[g.SK.Name] {
-				seenAttr[g.SK.Name] = true
-				attrDefs = append(attrDefs, map[string]any{"AttributeName": g.SK.Name, "AttributeType": g.SK.Type})
-			}
-		}
-		projType := g.ProjectionType
-		if projType == "" {
-			projType = "ALL"
-		}
-		proj := map[string]any{"ProjectionType": projType}
-		if len(g.NonKeyAttributes) > 0 {
-			proj["NonKeyAttributes"] = g.NonKeyAttributes
-		}
-		gsis = append(gsis, map[string]any{
-			"IndexName":   g.Name,
-			"KeySchema":   ks,
-			"Projection":  proj,
-			"IndexStatus": "ACTIVE",
-		})
-	}
-
-	desc := map[string]any{
-		"TableName":            s.Name,
-		"TableStatus":          "ACTIVE",
-		"CreationDateTime":     float64(s.CreatedAt.Unix()),
-		"KeySchema":            keySchema,
-		"AttributeDefinitions": attrDefs,
-		"TableArn":             "arn:aws:dynamodb:us-east-1:000000000000:table/" + s.Name,
-		"BillingModeSummary": map[string]any{
-			"BillingMode": "PAY_PER_REQUEST",
-		},
-		"ItemCount":      0,
-		"TableSizeBytes": 0,
-	}
-	if len(gsis) > 0 {
-		desc["GlobalSecondaryIndexes"] = gsis
-	}
-	if s.StreamEnabled {
-		desc["StreamSpecification"] = map[string]any{
-			"StreamEnabled":  true,
-			"StreamViewType": "NEW_AND_OLD_IMAGES",
-		}
-		desc["LatestStreamArn"] = s.StreamARN
-		desc["LatestStreamLabel"] = "2026-01-01T00:00:00.000"
-	}
-	return desc
 }
