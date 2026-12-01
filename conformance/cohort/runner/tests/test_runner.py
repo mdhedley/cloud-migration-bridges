@@ -1496,6 +1496,123 @@ class RemediationAndAuthTests(unittest.TestCase):
             srv.server_close()
             t.join(timeout=2)
 
+    def test_assume_sts_credentials_per_bridge_cache_isolation(self) -> None:
+        from conformance.cohort.runner.adapters.base import AdapterContext, GateEvidence
+        from conformance.cohort.runner.catalog import ClonedCohortCheckout
+        from conformance.cohort.runner.oidc import generate_ephemeral_oidc_keypair
+
+        priv_pem, jwks_doc = generate_ephemeral_oidc_keypair(kid="sts-isolation-kid")
+        bridge_calls: dict[str, list[str]] = {"aws-dynamodb": [], "aws-s3-advanced": []}
+
+        def _make_sts_server(bridge_name: str, ak_prefix: str, sk_prefix: str, st_prefix: str) -> tuple[http.server.HTTPServer, threading.Thread]:
+            class _StsHandler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, format: str, *args: object) -> None:
+                    return
+
+                def do_POST(self) -> None:
+                    length = int(self.headers.get("Content-Length") or "0")
+                    raw = self.rfile.read(length).decode("utf-8", errors="replace")
+                    if "AssumeRoleWithWebIdentity" in raw:
+                        bridge_calls[bridge_name].append(raw)
+                        seq = len(bridge_calls[bridge_name])
+                        xml = (
+                            '<AssumeRoleWithWebIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">'
+                            "<AssumeRoleWithWebIdentityResult><Credentials>"
+                            f"<AccessKeyId>{ak_prefix}{seq}</AccessKeyId>"
+                            f"<SecretAccessKey>{sk_prefix}-{seq}</SecretAccessKey>"
+                            f"<SessionToken>{st_prefix}-{seq}</SessionToken>"
+                            "</Credentials></AssumeRoleWithWebIdentityResult>"
+                            "</AssumeRoleWithWebIdentityResponse>"
+                        ).encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/xml")
+                        self.send_header("Content-Length", str(len(xml)))
+                        self.end_headers()
+                        self.wfile.write(xml)
+                        return
+                    self.send_response(400)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+
+            srv = http.server.HTTPServer(("127.0.0.1", 0), _StsHandler)
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            return srv, th
+
+        ddb_srv, ddb_t = _make_sts_server("aws-dynamodb", "ASIADDB11111111111", "ddb-secret", "ddb-sess")
+        s3_srv, s3_t = _make_sts_server("aws-s3-advanced", "ASIAS322222222222", "s3-secret", "s3-sess")
+        try:
+            ddb_host, ddb_port = ddb_srv.server_address[:2]
+            s3_host, s3_port = s3_srv.server_address[:2]
+            with BridgeProxyPool(
+                {
+                    "aws-dynamodb": f"http://{ddb_host}:{ddb_port}",
+                    "aws-s3-advanced": f"http://{s3_host}:{s3_port}",
+                },
+                token_fetcher=lambda _aud: "id-tok",
+            ) as pool:
+                ctx = build_run_context(
+                    project_id="gcp-migration-bridges-ci",
+                    region="us-central1",
+                    run_id="c13-sts-iso-1",
+                    expires_epoch=int(time.time()) + 2700,
+                    cohort_ids="C-13",
+                    repo_root=REPO_ROOT_DEFAULT,
+                )
+                cat = load_catalog(CATALOG_PATH_DEFAULT)
+                entry = cat.select(["C-13"])[0]
+                actx = AdapterContext(
+                    run_ctx=ctx,
+                    entry=entry,
+                    checkout=ClonedCohortCheckout("C-13", REPO_ROOT_DEFAULT),
+                    proxies=pool,
+                    state={
+                        "oidc": {
+                            "kid": "sts-isolation-kid",
+                            "issuer": "https://issuer.e2e.local",
+                            "audience": "gcp-migration-bridges",
+                            "jwks": jwks_doc,
+                            "jwks_json": json.dumps(jwks_doc),
+                            "private_key_pem": priv_pem,
+                        }
+                    },
+                    evidence=GateEvidence(),
+                )
+
+                # First call per bridge mints distinct credentials via AssumeRoleWithWebIdentity
+                ddb_creds_1 = actx.assume_sts_credentials("aws-dynamodb", actor="c13-user@corp.com")
+                self.assertEqual(ddb_creds_1, ("ASIADDB111111111111", "ddb-secret-1", "ddb-sess-1"))
+                self.assertEqual(len(bridge_calls["aws-dynamodb"]), 1)
+                self.assertEqual(len(bridge_calls["aws-s3-advanced"]), 0)
+
+                s3_creds_1 = actx.assume_sts_credentials("aws-s3-advanced", actor="c13-user@corp.com")
+                self.assertEqual(s3_creds_1, ("ASIAS3222222222221", "s3-secret-1", "s3-sess-1"))
+                self.assertNotEqual(s3_creds_1, ddb_creds_1)
+                self.assertEqual(len(bridge_calls["aws-dynamodb"]), 1)
+                self.assertEqual(len(bridge_calls["aws-s3-advanced"]), 1)
+
+                # Repeated calls for either bridge hit the per-bridge cache without extra STS calls
+                ddb_creds_2 = actx.assume_sts_credentials("aws-dynamodb", actor="c13-user@corp.com")
+                s3_creds_2 = actx.assume_sts_credentials("aws-s3-advanced", actor="c13-user@corp.com")
+                self.assertEqual(ddb_creds_2, ddb_creds_1)
+                self.assertEqual(s3_creds_2, s3_creds_1)
+                self.assertEqual(len(bridge_calls["aws-dynamodb"]), 1)
+                self.assertEqual(len(bridge_calls["aws-s3-advanced"]), 1)
+
+                # force_refresh=True refreshes only the requested bridge
+                s3_creds_3 = actx.assume_sts_credentials("aws-s3-advanced", actor="c13-user@corp.com", force_refresh=True)
+                self.assertEqual(s3_creds_3, ("ASIAS3222222222222", "s3-secret-2", "s3-sess-2"))
+                self.assertEqual(len(bridge_calls["aws-s3-advanced"]), 2)
+                self.assertEqual(len(bridge_calls["aws-dynamodb"]), 1)
+                self.assertEqual(actx.assume_sts_credentials("aws-dynamodb"), ddb_creds_1)
+        finally:
+            ddb_srv.shutdown()
+            ddb_srv.server_close()
+            ddb_t.join(timeout=2)
+            s3_srv.shutdown()
+            s3_srv.server_close()
+            s3_t.join(timeout=2)
+
     def test_oidc_rsa2048_jwks_rs256_jwt_and_up_state_permissions(self) -> None:
         import base64
         from conformance.cohort.runner.oidc import generate_ephemeral_oidc_keypair, mint_rs256_jwt
@@ -4760,6 +4877,314 @@ class CohortIteration16Tests(unittest.TestCase):
                 f"put_item:{expected_table}",
             ],
         )
+
+    def test_c13_rclone_azcopy_terraform_duckdb_uses_container_sas_and_records_both_bridges(self) -> None:
+        import base64
+        import sys
+        import types
+        import urllib.parse
+        from unittest import mock
+        from conformance.cohort.runner.adapters import c13
+        from conformance.cohort.runner.adapters.base import AdapterContext, GateEvidence, HttpReply
+        from conformance.cohort.runner.catalog import ClonedCohortCheckout
+
+        cat = load_catalog(CATALOG_PATH_DEFAULT)
+        entry = cat.select(["C-13"])[0]
+        ctx = build_run_context(
+            project_id="gcp-migration-bridges-ci",
+            region="us-central1",
+            run_id="c13-iter19-1",
+            expires_epoch=int(time.time()) + 2700,
+            cohort_ids="C-13",
+            repo_root=REPO_ROOT_DEFAULT,
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            primary_dir = root / "rclone"
+            primary_dir.mkdir(parents=True, exist_ok=True)
+            (primary_dir / "rclone.go").write_text("package main\n", encoding="utf-8")
+            companion_dirs: dict[str, Path] = {}
+            for idx, comp in enumerate(entry.companions):
+                cdir = root / f"comp-{idx}"
+                cdir.mkdir(parents=True, exist_ok=True)
+                (cdir / "README.md").write_text("ok\n", encoding="utf-8")
+                companion_dirs[comp.repository] = cdir
+
+            ev = GateEvidence()
+            proxies = BridgeProxyPool({})
+            proxies._local_urls = {
+                "aws-s3-advanced": "http://127.0.0.1:19001",
+                "azure-blob-storage": "http://127.0.0.1:19002",
+                "aws-dynamodb": "http://127.0.0.1:19003",
+            }
+            actx = AdapterContext(
+                run_ctx=ctx,
+                entry=entry,
+                checkout=ClonedCohortCheckout("C-13", primary_dir, companion_dirs),
+                proxies=proxies,
+                state={"terraform_outputs": {"gcs_bucket_name": "gcp-migration-bridges-ci-cohort-c13-iter19-1"}},
+                evidence=ev,
+            )
+
+            del_key_b64 = base64.b64encode(b"0123456789abcdef0123456789abcdef").decode("ascii")
+            udk_xml = (
+                '<?xml version="1.0" encoding="utf-8"?>'
+                "<UserDelegationKey>"
+                "<SignedOid>11111111-1111-1111-1111-111111111111</SignedOid>"
+                "<SignedTid>22222222-2222-2222-2222-222222222222</SignedTid>"
+                "<SignedStart>2026-12-01T11:00:00Z</SignedStart>"
+                "<SignedExpiry>2026-12-01T14:00:00Z</SignedExpiry>"
+                "<SignedService>b</SignedService>"
+                "<SignedVersion>2024-11-04</SignedVersion>"
+                f"<Value>{del_key_b64}</Value>"
+                "</UserDelegationKey>"
+            ).encode("utf-8")
+
+            def _fake_http(bridge: str, method: str, path: str = "/", **_: Any) -> HttpReply:
+                if bridge == "azure-blob-storage" and method == "POST" and "comp=userdelegationkey" in path:
+                    return HttpReply(status=200, headers={"content-type": "application/xml"}, body=udk_xml)
+                raise AssertionError(f"Unexpected http_request: {bridge} {method} {path}")
+
+            cmd_records: list[tuple[list[str], Path | None, dict[str, str]]] = []
+            uploaded_azcopy_blobs: dict[str, bytes] = {}
+
+            def _fake_run_cmd(
+                cmd: list[str],
+                *,
+                cwd: Path | None = None,
+                env: dict[str, str] | None = None,
+                timeout: float = 180.0,
+            ) -> subprocess.CompletedProcess[str]:
+                _ = timeout
+                eff_env = dict(env or {})
+                cmd_records.append((list(cmd), cwd, eff_env))
+                exe = Path(cmd[0]).name
+                if exe == "azcopy" and len(cmd) >= 4 and cmd[1] == "copy":
+                    src, dst = cmd[2], cmd[3]
+                    if not src.startswith("http") and dst.startswith("http"):
+                        uploaded_azcopy_blobs[dst] = Path(src).read_bytes()
+                    elif src.startswith("http") and not dst.startswith("http"):
+                        Path(dst).write_bytes(uploaded_azcopy_blobs[src])
+                return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+            duck_sqls: list[str] = []
+
+            class _FakeDuckResult:
+                def fetchone(self) -> tuple[int, int]:
+                    return (1000, 500500)
+
+            class _FakeDuckConn:
+                def execute(self, sql: str) -> _FakeDuckResult:
+                    duck_sqls.append(sql)
+                    return _FakeDuckResult()
+
+                def close(self) -> None:
+                    return None
+
+            fake_duckdb = types.ModuleType("duckdb")
+            fake_duckdb.connect = lambda *_a, **_kw: _FakeDuckConn()  # type: ignore[attr-defined]
+
+            def _fake_which(name: str) -> str | None:
+                if name in ("rclone", "azcopy", "terraform"):
+                    return f"/usr/local/bin/{name}"
+                return None
+
+            with (
+                mock.patch.object(actx, "verify_upstream_checkout", wraps=actx.verify_upstream_checkout) as spy_verify,
+                mock.patch.object(actx, "make_boto3_client", return_value=mock.MagicMock()),
+                mock.patch.object(actx, "ensure_ddb_table", return_value="ok"),
+                mock.patch.object(actx, "assume_sts_credentials", return_value=("ASIAKEY", "SECRETKEY", "SESS")),
+                mock.patch.object(actx, "http_request", side_effect=_fake_http),
+                mock.patch.object(actx, "run_cmd", side_effect=_fake_run_cmd),
+                mock.patch("conformance.cohort.runner.adapters.c13.shutil.which", side_effect=_fake_which),
+                mock.patch.dict(sys.modules, {"duckdb": fake_duckdb}),
+            ):
+                res = c13.run(actx)
+
+        self.assertEqual(res.status, "PASS", res.error)
+        self.assertGreaterEqual(spy_verify.call_count, 2)  # run_adapter + c13._execute
+        self.assertEqual(
+            res.checks,
+            [
+                "pinned_checkout_verified",
+                "rclone_azcopy_duckdb_pins_present",
+                "rclone_s3_azblob_sync_and_check",
+                "azcopy_blob_roundtrip",
+                "terraform_s3_ddb_state_locking",
+                "duckdb_parquet_s3_roundtrip",
+            ],
+        )
+
+        az_container = "gcp-migration-bridges-ci-cohort-c13-iter19-1"
+        rclone_calls = [(c, e) for c, _, e in cmd_records if Path(c[0]).name == "rclone"]
+        self.assertEqual([c[1] for c, _ in rclone_calls], ["copy", "sync", "check"])
+        for cmd, env in rclone_calls:
+            sas_url = env.get("RCLONE_CONFIG_AZBRIDGE_SAS_URL", "")
+            self.assertTrue(
+                sas_url.startswith(f"http://127.0.0.1:19002/e2e/{az_container}?"),
+                f"Unexpected RCLONE_CONFIG_AZBRIDGE_SAS_URL: {sas_url!r}",
+            )
+            qparams = urllib.parse.parse_qs(urllib.parse.urlparse(sas_url).query)
+            self.assertEqual(qparams.get("sr"), ["c"])
+            self.assertIn("sig", qparams)
+            if cmd[1] in ("sync", "check"):
+                s3_remote, az_remote = cmd[2], cmd[3]
+                self.assertTrue(s3_remote.startswith(f"S3BRIDGE:{az_container}/cohort/c13-iter19-1/rclone-"))
+                self.assertTrue(az_remote.startswith(f"AZBRIDGE:{az_container}/cohort/c13-iter19-1/rclone-az-"))
+                self.assertFalse(az_remote.startswith("AZBRIDGE:cohort/"))
+
+        azcopy_calls = [(c, e) for c, _, e in cmd_records if Path(c[0]).name == "azcopy"]
+        self.assertEqual(len(azcopy_calls), 2)
+        up_cmd, up_env = azcopy_calls[0]
+        dl_cmd, _ = azcopy_calls[1]
+        self.assertEqual(up_cmd[1], "copy")
+        self.assertIn("--from-to=LocalBlob", up_cmd)
+        self.assertIn("--put-md5", up_cmd)
+        self.assertIn("--check-length=true", up_cmd)
+        self.assertEqual(dl_cmd[1], "copy")
+        self.assertIn("--from-to=BlobLocal", dl_cmd)
+        self.assertIn("--check-md5=FailIfDifferent", dl_cmd)
+        azcopy_url = up_cmd[3]
+        self.assertEqual(dl_cmd[2], azcopy_url)
+        self.assertTrue(
+            azcopy_url.startswith(f"http://127.0.0.1:19002/e2e/{az_container}/cohort/c13-iter19-1/azcopy-"),
+            f"Unexpected azcopy URL: {azcopy_url!r}",
+        )
+        self.assertIn("sig=", azcopy_url)
+        self.assertIn("AZCOPY_LOG_LOCATION", up_env)
+        self.assertIn("AZCOPY_JOB_PLAN_LOCATION", up_env)
+        self.assertEqual(up_env.get("NO_PROXY"), "127.0.0.1,localhost")
+        self.assertEqual(up_env.get("HTTP_PROXY"), "")
+        self.assertEqual(up_env.get("HTTPS_PROXY"), "")
+
+        self.assertTrue(any("INSTALL httpfs; LOAD httpfs;" in s for s in duck_sqls))
+        self.assertEqual(len(ev.gcs_objects), 3)
+        self.assertEqual(
+            [o["bridge"] for o in ev.gcs_objects],
+            ["aws-s3-advanced", "azure-blob-storage", "azure-blob-storage"],
+        )
+        self.assertIn("/rclone-", ev.gcs_objects[0]["object_name"])
+        self.assertIn("/rclone-az-", ev.gcs_objects[1]["object_name"])
+        self.assertIn("/azcopy-", ev.gcs_objects[2]["object_name"])
+        self.assertTrue(all(len(o["expected_sha256"]) == 64 and o["expected_size"] > 0 for o in ev.gcs_objects))
+
+    def test_c13_azcopy_missing_binary_and_sharedkey_fallback_behavior(self) -> None:
+        import urllib.parse
+        from unittest import mock
+        from conformance.cohort.runner.adapters import c13
+        from conformance.cohort.runner.adapters.base import AdapterContext, GateEvidence, HttpReply
+        from conformance.cohort.runner.catalog import ClonedCohortCheckout
+
+        cat = load_catalog(CATALOG_PATH_DEFAULT)
+        entry = cat.select(["C-13"])[0]
+        ctx = build_run_context(
+            project_id="gcp-migration-bridges-ci",
+            region="us-central1",
+            run_id="c13-edge-1",
+            expires_epoch=int(time.time()) + 2700,
+            cohort_ids="C-13",
+            repo_root=REPO_ROOT_DEFAULT,
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            primary_dir = root / "rclone"
+            primary_dir.mkdir(parents=True, exist_ok=True)
+            (primary_dir / "rclone.go").write_text("package main\n", encoding="utf-8")
+            companion_dirs = {}
+            for idx, comp in enumerate(entry.companions):
+                cdir = root / f"comp-{idx}"
+                cdir.mkdir(parents=True, exist_ok=True)
+                (cdir / "README.md").write_text("ok\n", encoding="utf-8")
+                companion_dirs[comp.repository] = cdir
+
+            proxies = BridgeProxyPool({})
+            proxies._local_urls = {
+                "aws-s3-advanced": "http://127.0.0.1:19001",
+                "azure-blob-storage": "http://127.0.0.1:19002",
+                "aws-dynamodb": "http://127.0.0.1:19003",
+            }
+            actx = AdapterContext(
+                run_ctx=ctx,
+                entry=entry,
+                checkout=ClonedCohortCheckout("C-13", primary_dir, companion_dirs),
+                proxies=proxies,
+                state={"terraform_outputs": {"gcs_bucket_name": "bucket-c13-edge"}},
+                evidence=GateEvidence(),
+            )
+
+            # 1. Missing azcopy binary fails closed cleanly
+            with (
+                mock.patch.object(actx, "make_boto3_client", return_value=mock.MagicMock()),
+                mock.patch.object(actx, "ensure_ddb_table", return_value="ok"),
+                mock.patch.object(actx, "assume_sts_credentials", return_value=None),
+                mock.patch.object(
+                    actx,
+                    "http_request",
+                    return_value=HttpReply(status=401, headers={}, body=b"no-oidc"),
+                ),
+                mock.patch.object(
+                    actx,
+                    "run_cmd",
+                    return_value=subprocess.CompletedProcess(["rclone"], 0, "", ""),
+                ),
+                mock.patch(
+                    "conformance.cohort.runner.adapters.c13.shutil.which",
+                    side_effect=lambda name: "/usr/local/bin/rclone" if name == "rclone" else None,
+                ),
+            ):
+                res_missing = c13.run(actx)
+            self.assertEqual(res_missing.status, "FAIL")
+            self.assertIn("azcopy", res_missing.error)
+
+            # 2. SharedKey / non-OIDC fallback uses container-prefixed rclone-az remote and Service SAS for azcopy,
+            #    and fails if downloaded azcopy payload bytes differ.
+            seen_cmds: list[tuple[list[str], dict[str, str]]] = []
+
+            def _corrupt_azcopy_run(
+                cmd: list[str],
+                *,
+                cwd: Path | None = None,
+                env: dict[str, str] | None = None,
+                timeout: float = 180.0,
+            ) -> subprocess.CompletedProcess[str]:
+                _ = cwd, timeout
+                seen_cmds.append((list(cmd), dict(env or {})))
+                if Path(cmd[0]).name == "azcopy" and cmd[2].startswith("http"):
+                    Path(cmd[3]).write_bytes(b"corrupted-payload")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with (
+                mock.patch.object(actx, "make_boto3_client", return_value=mock.MagicMock()),
+                mock.patch.object(actx, "ensure_ddb_table", return_value="ok"),
+                mock.patch.object(actx, "assume_sts_credentials", return_value=None),
+                mock.patch.object(
+                    actx,
+                    "http_request",
+                    return_value=HttpReply(status=401, headers={}, body=b"no-oidc"),
+                ),
+                mock.patch.object(actx, "run_cmd", side_effect=_corrupt_azcopy_run),
+                mock.patch(
+                    "conformance.cohort.runner.adapters.c13.shutil.which",
+                    side_effect=lambda name: f"/usr/local/bin/{name}" if name in ("rclone", "azcopy") else None,
+                ),
+            ):
+                res_corrupt = c13.run(actx)
+
+            self.assertEqual(res_corrupt.status, "FAIL")
+            self.assertIn("mismatch", res_corrupt.error)
+            rclone_sync_cmd, rclone_sync_env = seen_cmds[1]
+            self.assertEqual(rclone_sync_env.get("RCLONE_CONFIG_AZBRIDGE_ACCOUNT"), "e2e")
+            self.assertTrue(rclone_sync_cmd[3].startswith("AZBRIDGE:bucket-c13-edge/cohort/c13-edge-1/rclone-az-"))
+            azcopy_up_cmd = seen_cmds[3][0]
+            azcopy_dl_cmd = seen_cmds[4][0]
+            self.assertIn("--from-to=LocalBlob", azcopy_up_cmd)
+            self.assertIn("--from-to=BlobLocal", azcopy_dl_cmd)
+            parsed_sas = urllib.parse.parse_qs(urllib.parse.urlparse(azcopy_up_cmd[3]).query)
+            self.assertEqual(parsed_sas.get("sr"), ["c"])
+            self.assertEqual(parsed_sas.get("sp"), ["racwdl"])
+            self.assertIn("sig", parsed_sas)
 
 
 if __name__ == "__main__":

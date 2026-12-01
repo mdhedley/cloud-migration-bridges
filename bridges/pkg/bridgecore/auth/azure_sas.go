@@ -864,16 +864,56 @@ func firstVal(m map[string][]string, k string) string {
 const maxAzurePathUnescapePasses = 8
 
 func hasUnsafeAzureStoragePath(r *http.Request) bool {
+	return hasUnsafeAzureStoragePathWithBlobPrefix(r, -1)
+}
+
+// hasUnsafeAzureStoragePathWithBlobPrefix validates both r.URL.Path and
+// r.URL.RawPath for traversal, obfuscation, and encoded-slash smuggling.
+// r.URL.Path is always validated strictly. On r.URL.RawPath, when
+// blobPrefixSegs >= 0, single-encoded '%2F'/'%2f' in segments at index
+// >= blobPrefixSegs (the Azure blob path portion after account/container) is
+// normalized to '/' before traversal/segment validation, matching
+// azure-sdk-for-go's url.PathEscape encoding of blob names while continuing to
+// reject '%2F' in account/container/table/queue segments, double-encoded
+// '%252F', '.', '..', '\', and NUL.
+func hasUnsafeAzureStoragePathWithBlobPrefix(r *http.Request, blobPrefixSegs int) bool {
 	if r == nil || r.URL == nil {
 		return true
 	}
 	if r.URL.Path != "" && hasUnsafeEncodedAzurePath(r.URL.Path) {
 		return true
 	}
-	if r.URL.RawPath != "" && hasUnsafeEncodedAzurePath(r.URL.RawPath) {
-		return true
+	if r.URL.RawPath != "" {
+		rawToCheck := r.URL.RawPath
+		if blobPrefixSegs >= 0 {
+			rawToCheck = normalizeSingleEncodedBlobSlashes(rawToCheck, blobPrefixSegs)
+		}
+		if hasUnsafeEncodedAzurePath(rawToCheck) {
+			return true
+		}
 	}
 	return false
+}
+
+func normalizeSingleEncodedBlobSlashes(rawPath string, blobPrefixSegs int) string {
+	if blobPrefixSegs < 0 || rawPath == "" || strings.HasPrefix(rawPath, "//") {
+		return rawPath
+	}
+	hasLeadingSlash := strings.HasPrefix(rawPath, "/")
+	trimmed := strings.TrimPrefix(rawPath, "/")
+	segs := strings.Split(trimmed, "/")
+	if len(segs) <= blobPrefixSegs {
+		return rawPath
+	}
+	for i := blobPrefixSegs; i < len(segs); i++ {
+		segs[i] = strings.ReplaceAll(segs[i], "%2F", "/")
+		segs[i] = strings.ReplaceAll(segs[i], "%2f", "/")
+	}
+	joined := strings.Join(segs, "/")
+	if hasLeadingSlash {
+		return "/" + joined
+	}
+	return joined
 }
 
 // hasUnsafeEncodedAzurePath iteratively percent-unescapes raw up to
@@ -939,7 +979,7 @@ func checkUnsafePathSegments(p string) bool {
 }
 
 func extractAzureStoragePath(r *http.Request, defaultAccount string) (account, container, blob string, ok bool) {
-	if hasUnsafeAzureStoragePath(r) {
+	if r == nil || r.URL == nil {
 		return "", "", "", false
 	}
 	acct := strings.TrimSpace(defaultAccount)
@@ -957,6 +997,21 @@ func extractAzureStoragePath(r *http.Request, defaultAccount string) (account, c
 	}
 
 	p := strings.TrimPrefix(r.URL.Path, "/")
+	blobPrefixSegs := -1
+	if p != "" {
+		parts := strings.SplitN(p, "/", 2)
+		if acct == "" || strings.EqualFold(parts[0], acct) {
+			// Path-style Azurite/localhost URL: /<account>/<container>/<blob>
+			blobPrefixSegs = 2
+		} else {
+			// Virtual-hosted URL: /<container>/<blob>
+			blobPrefixSegs = 1
+		}
+	}
+	if hasUnsafeAzureStoragePathWithBlobPrefix(r, blobPrefixSegs) {
+		return "", "", "", false
+	}
+
 	if p == "" {
 		return acct, "", "", true
 	}

@@ -146,9 +146,10 @@ jobs:
           uv venv "${RUNNER_TEMP}/cohort-venv"
           uv pip install --no-cache --python "${RUNNER_TEMP}/cohort-venv/bin/python" -e conformance/cohort/runner
           "${RUNNER_TEMP}/cohort-venv/bin/python" -c "import boto3, duckdb, cryptography, conformance.cohort.runner.up, conformance.cohort.runner.verify, conformance.cohort.runner.destroy, google.cloud.firestore, google.cloud.spanner, google.cloud.bigtable, google.cloud.storage, google.cloud.pubsub_v1, google.cloud.secretmanager, google.cloud.kms, google.cloud.logging; print('cohort-venv ok')"
+          "${RUNNER_TEMP}/cohort-venv/bin/python" -c "import duckdb; c = duckdb.connect(); c.execute('INSTALL httpfs; LOAD httpfs;')"
           echo "${RUNNER_TEMP}/cohort-venv/bin" >> "${GITHUB_PATH}"
 
-      - name: Install kind, kubectl & rclone v1.76.0
+      - name: Install kind, kubectl, rclone v1.76.0 & azcopy v10
         run: |
           set -euo pipefail
           curl -fsSL "https://kind.sigs.k8s.io/dl/v0.27.0/kind-linux-amd64" -o "${RUNNER_TEMP}/kind"
@@ -163,6 +164,15 @@ jobs:
           sudo dpkg -i "${RUNNER_TEMP}/rclone.deb"
           rm -f "${RUNNER_TEMP}/rclone.deb"
           rclone version | tee /dev/stderr | grep -q "v1.76.0"
+
+          mkdir -p "${RUNNER_TEMP}/azcopy-extract"
+          curl -fsSL "https://aka.ms/downloadazcopy-v10-linux" -o "${RUNNER_TEMP}/azcopy.tar.gz"
+          tar -xzf "${RUNNER_TEMP}/azcopy.tar.gz" -C "${RUNNER_TEMP}/azcopy-extract"
+          AZCOPY_BIN="$(find "${RUNNER_TEMP}/azcopy-extract" -type f -name azcopy | head -n 1)"
+          test -n "${AZCOPY_BIN}"
+          sudo install -m 0755 "${AZCOPY_BIN}" /usr/local/bin/azcopy
+          rm -rf "${RUNNER_TEMP}/azcopy.tar.gz" "${RUNNER_TEMP}/azcopy-extract"
+          azcopy --version | tee /dev/stderr | grep -q "azcopy version 10"
 
       - name: Pre-Flight Expired Straggler Sweep
         env:

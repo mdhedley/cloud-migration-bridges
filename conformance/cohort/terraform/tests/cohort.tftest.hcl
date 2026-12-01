@@ -160,6 +160,14 @@ run "default_ephemeral_stack_without_bigtable" {
     )
     error_message = "aws-dynamodb must set E2E_DDB_TABLE to cohort_orders_<run_id_underscored>."
   }
+
+  assert {
+    condition = (
+      anytrue([for e in google_cloud_run_v2_service.bridge["azure-blob-storage"].template[0].containers[0].env : e.name == "AZURE_STORAGE_ACCOUNT" && e.value == "e2e"]) &&
+      !anytrue([for e in google_cloud_run_v2_service.bridge["aws-s3-advanced"].template[0].containers[0].env : e.name == "AZURE_STORAGE_ACCOUNT"])
+    )
+    error_message = "azure-blob-storage must set AZURE_STORAGE_ACCOUNT = \"e2e\"."
+  }
 }
 
 run "oidc_jwks_json_propagated" {
