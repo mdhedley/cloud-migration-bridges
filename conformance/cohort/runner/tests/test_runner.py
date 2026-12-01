@@ -2087,6 +2087,516 @@ class RemediationAndAuthTests(unittest.TestCase):
             srv.server_close()
             t.join(timeout=2)
 
+    def test_fetch_google_id_token_wif_external_account_single_hop(self) -> None:
+        import sys
+        import types
+        from unittest import mock
+        from conformance.cohort.runner.proxy import fetch_google_id_token
+
+        from_info_calls: list[tuple[dict[str, Any], list[str] | None]] = []
+        default_calls: list[dict[str, Any]] = []
+        impersonated_calls: list[dict[str, Any]] = []
+        id_token_calls: list[dict[str, Any]] = []
+        refresh_reqs: list[Any] = []
+        target_sa = "ci-train-runner@gcp-migration-bridges-ci.iam.gserviceaccount.com"
+        audience = "https://aws-dynamodb-gh-123-1.a.run.app"
+
+        class _FakeExternalCreds:
+            def __init__(self, info: dict[str, Any], service_account_email: str | None = None) -> None:
+                self._info = dict(info)
+                self.service_account_email = service_account_email
+
+            @property
+            def info(self) -> dict[str, Any]:
+                return dict(self._info)
+
+            @classmethod
+            def from_info(cls, info: dict[str, Any], scopes: list[str] | None = None) -> "_FakeExternalCreds":
+                from_info_calls.append((dict(info), scopes))
+                return cls(info, service_account_email=None)
+
+        class _FakeImpersonatedCreds:
+            def __init__(
+                self,
+                *,
+                source_credentials: Any,
+                target_principal: str,
+                target_scopes: list[str],
+            ) -> None:
+                impersonated_calls.append(
+                    {
+                        "source_credentials": source_credentials,
+                        "target_principal": target_principal,
+                        "target_scopes": target_scopes,
+                    }
+                )
+
+        class _FakeIDTokenCreds:
+            def __init__(
+                self,
+                *,
+                target_credentials: Any,
+                target_audience: str,
+                include_email: bool = False,
+            ) -> None:
+                id_token_calls.append(
+                    {
+                        "target_credentials": target_credentials,
+                        "target_audience": target_audience,
+                        "include_email": include_email,
+                    }
+                )
+                self.token = ""
+
+            def refresh(self, req: Any) -> None:
+                refresh_reqs.append(req)
+                self.token = "wif-single-hop-id-token"
+
+        class _FakeRequest:
+            pass
+
+        orig_info = {
+            "type": "external_account",
+            "audience": "//iam.googleapis.com/projects/828643019387/locations/global/workloadIdentityPools/github-actions-ci-pool/providers/github-oidc",
+            "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+            "token_url": "https://sts.googleapis.com/v1/token",
+            "service_account_impersonation_url": f"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/{target_sa}:generateAccessToken",
+            "service_account_impersonation": {"token_lifetime_seconds": 3600},
+        }
+        fake_creds = _FakeExternalCreds(orig_info, service_account_email=target_sa)
+
+        google_mod = types.ModuleType("google")
+        auth_mod = types.ModuleType("google.auth")
+
+        def _fake_default(scopes: list[str] | None = None) -> tuple[_FakeExternalCreds, str]:
+            default_calls.append({"scopes": scopes})
+            if scopes:
+                raise AssertionError(
+                    f"google.auth.default() must be called without scopes before stripping impersonation, got {scopes!r}"
+                )
+            return fake_creds, "gcp-migration-bridges-ci"
+
+        auth_mod.default = _fake_default  # type: ignore[attr-defined]
+        transport_mod = types.ModuleType("google.auth.transport")
+        requests_mod = types.ModuleType("google.auth.transport.requests")
+        requests_mod.Request = _FakeRequest  # type: ignore[attr-defined]
+        ext_mod = types.ModuleType("google.auth.external_account")
+        ext_mod.Credentials = _FakeExternalCreds  # type: ignore[attr-defined]
+        imp_mod = types.ModuleType("google.auth.impersonated_credentials")
+        imp_mod.Credentials = _FakeImpersonatedCreds  # type: ignore[attr-defined]
+        imp_mod.IDTokenCredentials = _FakeIDTokenCreds  # type: ignore[attr-defined]
+        oauth2_mod = types.ModuleType("google.oauth2")
+        id_token_mod = types.ModuleType("google.oauth2.id_token")
+
+        def _fail_fetch_id_token(_req: Any, _aud: str) -> str:
+            raise RuntimeError("DefaultCredentialsError: external_account not supported")
+
+        id_token_mod.fetch_id_token = _fail_fetch_id_token  # type: ignore[attr-defined]
+
+        google_mod.auth = auth_mod  # type: ignore[attr-defined]
+        google_mod.oauth2 = oauth2_mod  # type: ignore[attr-defined]
+        auth_mod.transport = transport_mod  # type: ignore[attr-defined]
+        auth_mod.external_account = ext_mod  # type: ignore[attr-defined]
+        auth_mod.impersonated_credentials = imp_mod  # type: ignore[attr-defined]
+        transport_mod.requests = requests_mod  # type: ignore[attr-defined]
+        oauth2_mod.id_token = id_token_mod  # type: ignore[attr-defined]
+
+        stub_modules = {
+            "google": google_mod,
+            "google.auth": auth_mod,
+            "google.auth.transport": transport_mod,
+            "google.auth.transport.requests": requests_mod,
+            "google.auth.external_account": ext_mod,
+            "google.auth.impersonated_credentials": imp_mod,
+            "google.oauth2": oauth2_mod,
+            "google.oauth2.id_token": id_token_mod,
+        }
+
+        with (
+            mock.patch.dict(sys.modules, stub_modules),
+            mock.patch("subprocess.run", side_effect=AssertionError("gcloud fallback must not run")) as sub_mock,
+        ):
+            tok = fetch_google_id_token(audience)
+
+        self.assertEqual(tok, "wif-single-hop-id-token")
+        sub_mock.assert_not_called()
+        self.assertEqual(default_calls, [{"scopes": None}])
+        self.assertEqual(len(from_info_calls), 1)
+        stripped_info, scopes = from_info_calls[0]
+        self.assertNotIn("service_account_impersonation_url", stripped_info)
+        self.assertNotIn("service_account_impersonation", stripped_info)
+        self.assertEqual(stripped_info["type"], "external_account")
+        self.assertEqual(scopes, ["https://www.googleapis.com/auth/cloud-platform"])
+        self.assertEqual(len(impersonated_calls), 1)
+        self.assertEqual(impersonated_calls[0]["target_principal"], target_sa)
+        self.assertIsInstance(impersonated_calls[0]["source_credentials"], _FakeExternalCreds)
+        self.assertEqual(len(id_token_calls), 1)
+        self.assertEqual(id_token_calls[0]["target_audience"], audience)
+        self.assertTrue(id_token_calls[0]["include_email"])
+        self.assertEqual(len(refresh_reqs), 1)
+
+    def test_fetch_google_id_token_gcloud_fallback_with_wif_external_account_json(self) -> None:
+        import stat
+        import sys
+        import types
+        from unittest import mock
+        from conformance.cohort.runner.proxy import fetch_google_id_token
+
+        target_sa = "ci-train-runner@gcp-migration-bridges-ci.iam.gserviceaccount.com"
+        audience = "https://aws-sqs-sns-gh-123-1.a.run.app"
+        orig_info = {
+            "type": "external_account",
+            "audience": "//iam.googleapis.com/projects/828643019387/locations/global/workloadIdentityPools/github-actions-ci-pool/providers/github-oidc",
+            "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+            "token_url": "https://sts.googleapis.com/v1/token",
+            "service_account_impersonation_url": f"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/{target_sa}:generateAccessToken",
+            "service_account_impersonation": {"token_lifetime_seconds": 3600},
+        }
+
+        observed_calls: list[dict[str, Any]] = []
+
+        def _fake_gcloud(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            env = kwargs.get("env") or {}
+            override_path = Path(env["CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE"])
+            mode = stat.S_IMODE(override_path.stat().st_mode)
+            content = json.loads(override_path.read_text(encoding="utf-8"))
+            observed_calls.append(
+                {
+                    "cmd": list(cmd),
+                    "override_path": override_path,
+                    "mode": mode,
+                    "content": content,
+                }
+            )
+            return subprocess.CompletedProcess(cmd, 0, "gcloud-wif-id-token\n", "")
+
+        failing_google = types.ModuleType("google")
+        with tempfile.TemporaryDirectory() as td:
+            orig_cred = Path(td) / "gha-creds.json"
+            orig_cred.write_text(json.dumps(orig_info), encoding="utf-8")
+
+            with (
+                mock.patch.dict(os.environ, {"CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE": str(orig_cred)}),
+                mock.patch.dict(sys.modules, {"google": failing_google, "google.auth": None, "google.oauth2": None}),
+                mock.patch("subprocess.run", side_effect=_fake_gcloud),
+            ):
+                tok = fetch_google_id_token(audience)
+
+            self.assertEqual(tok, "gcloud-wif-id-token")
+            self.assertEqual(len(observed_calls), 1)
+            call = observed_calls[0]
+            self.assertEqual(
+                call["cmd"],
+                [
+                    "gcloud",
+                    "auth",
+                    "print-identity-token",
+                    f"--impersonate-service-account={target_sa}",
+                    f"--audiences={audience}",
+                ],
+            )
+            self.assertEqual(call["mode"], 0o600)
+            self.assertNotIn("service_account_impersonation_url", call["content"])
+            self.assertNotIn("service_account_impersonation", call["content"])
+            self.assertEqual(call["content"]["type"], "external_account")
+            self.assertFalse(call["override_path"].exists())
+
+            # Failure case surfaces both redacted py_err and redacted gcloud output, and cleans up temp file.
+            observed_calls.clear()
+
+            def _failing_gcloud(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+                env = kwargs.get("env") or {}
+                override_path = Path(env["CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE"])
+                observed_calls.append({"override_path": override_path})
+                return subprocess.CompletedProcess(cmd, 1, "", "ERROR: denied ya29.gcloudSecret999")
+
+            class _BoomOAuth:
+                @staticmethod
+                def fetch_id_token(_req: Any, _aud: str) -> str:
+                    raise RuntimeError("boom ya29.pySecret888")
+
+            google_mod = types.ModuleType("google")
+            auth_mod = types.ModuleType("google.auth")
+            auth_mod.default = lambda scopes=None: (object(), "p")  # type: ignore[attr-defined]
+            transport_mod = types.ModuleType("google.auth.transport")
+            requests_mod = types.ModuleType("google.auth.transport.requests")
+            requests_mod.Request = lambda: object()  # type: ignore[attr-defined]
+            ext_mod = types.ModuleType("google.auth.external_account")
+            ext_mod.Credentials = type("Ext", (), {})  # type: ignore[attr-defined]
+            imp_mod = types.ModuleType("google.auth.impersonated_credentials")
+            imp_mod.Credentials = type("Imp", (), {})  # type: ignore[attr-defined]
+            oauth2_mod = types.ModuleType("google.oauth2")
+            oauth2_mod.id_token = _BoomOAuth  # type: ignore[attr-defined]
+
+            with (
+                mock.patch.dict(os.environ, {"CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE": str(orig_cred)}),
+                mock.patch.dict(
+                    sys.modules,
+                    {
+                        "google": google_mod,
+                        "google.auth": auth_mod,
+                        "google.auth.transport": transport_mod,
+                        "google.auth.transport.requests": requests_mod,
+                        "google.auth.external_account": ext_mod,
+                        "google.auth.impersonated_credentials": imp_mod,
+                        "google.oauth2": oauth2_mod,
+                        "google.oauth2.id_token": _BoomOAuth,
+                    },
+                ),
+                mock.patch("subprocess.run", side_effect=_failing_gcloud),
+            ):
+                with self.assertRaises(RuntimeError) as exc_ctx:
+                    fetch_google_id_token(audience)
+            msg = str(exc_ctx.exception)
+            self.assertNotIn("ya29.pySecret888", msg)
+            self.assertNotIn("ya29.gcloudSecret999", msg)
+            self.assertIn("***REDACTED***", msg)
+            self.assertIn("py_err=", msg)
+            self.assertIn("gcloud=", msg)
+            self.assertFalse(observed_calls[0]["override_path"].exists())
+
+    def test_wait_for_services_ready_surfaces_redacted_exception_in_timeout(self) -> None:
+        def _boom_fetcher(_aud: str) -> str:
+            raise RuntimeError("boom ya29.secretWaitToken12345")
+
+        with self.assertRaises(TimeoutError) as exc_ctx:
+            wait_for_services_ready(
+                {"aws-dynamodb": "https://ddb.example.run.app"},
+                timeout_seconds=0.05,
+                poll_interval=0.01,
+                token_fetcher=_boom_fetcher,
+            )
+        msg = str(exc_ctx.exception)
+        self.assertTrue(msg.startswith("Timed out after 0.05s waiting for Cloud Run /healthz/ready:"))
+        self.assertNotIn("ya29.secretWaitToken12345", msg)
+        self.assertIn("RuntimeError: boom ***REDACTED***", msg)
+        self.assertIn("errors=", msg)
+
+    def test_proxy_strips_expect_header_and_sets_bridge_forwarded_proto(self) -> None:
+        captured: list[dict[str, Any]] = []
+
+        class _CaptureHeaders(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or "0")
+                body = self.rfile.read(length)
+                captured.append(
+                    {
+                        "headers": {k.lower(): v for k, v in self.headers.items()},
+                        "body": body,
+                    }
+                )
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _CaptureHeaders)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        host, port = srv.server_address[:2]
+        try:
+            with BridgeProxyPool(
+                {"aws-sqs-sns": f"http://{host}:{port}"},
+                token_fetcher=lambda _aud: "id-tok",
+            ) as pool:
+                local = pool.url_for("aws-sqs-sns")
+                proxy_host, proxy_port = local.removeprefix("http://").rsplit(":", 1)
+                conn = http.client.HTTPConnection(proxy_host, int(proxy_port), timeout=5)
+                conn.request(
+                    "POST",
+                    "/",
+                    body=b'{"QueueName":"orders"}',
+                    headers={
+                        "Expect": "100-continue",
+                        "X-Bridge-Forwarded-Proto": "https",
+                        "Content-Type": "application/x-amz-json-1.0",
+                    },
+                )
+                resp = conn.getresponse()
+                resp.read()
+                conn.close()
+                self.assertEqual(resp.status, 200)
+            self.assertEqual(len(captured), 1)
+            self.assertNotIn("expect", captured[0]["headers"])
+            self.assertEqual(captured[0]["headers"].get("x-bridge-forwarded-proto"), "http")
+            self.assertEqual(captured[0]["body"], b'{"QueueName":"orders"}')
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=2)
+
+    def test_proxy_strips_spoofed_bridge_forwarded_headers_when_host_omitted(self) -> None:
+        import socket
+
+        captured: list[dict[str, Any]] = []
+
+        class _CaptureHeaders(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or "0")
+                body = self.rfile.read(length)
+                captured.append(
+                    {
+                        "headers": {k.lower(): v for k, v in self.headers.items()},
+                        "body": body,
+                    }
+                )
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _CaptureHeaders)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        host, port = srv.server_address[:2]
+        try:
+            with BridgeProxyPool(
+                {"aws-sqs-sns": f"http://{host}:{port}"},
+                token_fetcher=lambda _aud: "id-tok",
+            ) as pool:
+                local = pool.url_for("aws-sqs-sns")
+                proxy_host, proxy_port = local.removeprefix("http://").rsplit(":", 1)
+                with socket.create_connection((proxy_host, int(proxy_port)), timeout=5) as sock:
+                    raw_req = (
+                        b"POST / HTTP/1.0\r\n"
+                        b"X-Bridge-Forwarded-Host: evil.com\r\n"
+                        b"X-Bridge-Forwarded-Proto: https\r\n"
+                        b"Content-Length: 2\r\n"
+                        b"\r\n"
+                        b"{}"
+                    )
+                    sock.sendall(raw_req)
+                    raw_resp = b""
+                    while True:
+                        chunk = sock.recv(4096)
+                        if not chunk:
+                            break
+                        raw_resp += chunk
+                self.assertTrue(raw_resp.startswith(b"HTTP/1.1 200 "), raw_resp[:80])
+            self.assertEqual(len(captured), 1)
+            self.assertNotIn("x-bridge-forwarded-host", captured[0]["headers"])
+            self.assertNotIn("x-bridge-forwarded-proto", captured[0]["headers"])
+            self.assertEqual(captured[0]["headers"].get("host"), f"{host}:{port}")
+            self.assertEqual(captured[0]["body"], b"{}")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=2)
+
+    def test_c14_isolates_e2e_sb_queue_and_passes_sys_executable_and_timeout_30(self) -> None:
+        import sys
+        from conformance.cohort.runner.adapters import c14
+        from conformance.cohort.runner.adapters.base import AdapterContext, GateEvidence
+        from conformance.cohort.runner.catalog import ClonedCohortCheckout
+        from conformance.cohort.runner.oidc import generate_ephemeral_oidc_keypair
+
+        sb_requests: list[tuple[str, str, str]] = []
+
+        class _MockSBHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def do_PUT(self) -> None:
+                length = int(self.headers.get("Content-Length") or "0")
+                body = self.rfile.read(length).decode("utf-8", errors="replace")
+                sb_requests.append(("PUT", self.path, body))
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def do_DELETE(self) -> None:
+                sb_requests.append(("DELETE", self.path, ""))
+                self.send_response(403)
+                self.send_header("X-Bridge-Error-Origin", "bridge-cpguard")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _MockSBHandler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        host, port = srv.server_address[:2]
+        priv_pem, jwks_doc = generate_ephemeral_oidc_keypair(kid="c14-iso-kid")
+        invoked_cmds: list[list[str]] = []
+        invoked_envs: list[dict[str, str]] = []
+        ep_payloads: list[dict[str, Any]] = []
+
+        def _fake_cmd(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            invoked_cmds.append(list(cmd))
+            invoked_envs.append(dict(kwargs.get("env") or {}))
+            if "--help" in cmd:
+                return subprocess.CompletedProcess(
+                    cmd, 0, "usage: run_e2e.py [--live-endpoints-json PATH] [--live-gcp-only]", ""
+                )
+            if "--live-endpoints-json" in cmd:
+                idx = cmd.index("--live-endpoints-json")
+                ep_payloads.append(json.loads(Path(cmd[idx + 1]).read_text(encoding="utf-8")))
+            return subprocess.CompletedProcess(cmd, 0, "PASS", "")
+
+        try:
+            with BridgeProxyPool(
+                {"azure-servicebus-queues": f"http://{host}:{port}"},
+                token_fetcher=lambda _aud: "id-tok",
+            ) as pool:
+                ctx = build_run_context(
+                    project_id="gcp-migration-bridges-ci",
+                    region="us-central1",
+                    run_id="c14-iso-1",
+                    expires_epoch=int(time.time()) + 2700,
+                    cohort_ids="C-14",
+                    repo_root=REPO_ROOT_DEFAULT,
+                )
+                cat = load_catalog(CATALOG_PATH_DEFAULT)
+                actx = AdapterContext(
+                    run_ctx=ctx,
+                    entry=cat.select(["C-14"])[0],
+                    checkout=ClonedCohortCheckout("C-14", REPO_ROOT_DEFAULT),
+                    proxies=pool,
+                    state={
+                        "oidc": {
+                            "kid": "c14-iso-kid",
+                            "issuer": "https://issuer.e2e.local",
+                            "audience": "gcp-migration-bridges",
+                            "jwks": jwks_doc,
+                            "jwks_json": json.dumps(jwks_doc),
+                            "private_key_pem": priv_pem,
+                        }
+                    },
+                    evidence=GateEvidence(),
+                    run_cmd=_fake_cmd,
+                )
+                checks: list[str] = []
+                res = c14._run_e2e_live_probes(actx, checks)
+
+            self.assertEqual(res["mode"], "live-gcp-only")
+            self.assertEqual(
+                [(m, p) for m, p, _ in sb_requests],
+                [
+                    ("PUT", "/cohort-c14-iso-1-sb-c14?api-version=2021-05"),
+                    ("DELETE", "/cohort-c14-iso-1-sb-c14?api-version=2021-05"),
+                ],
+            )
+            self.assertIn("QueueDescription", sb_requests[0][2])
+            self.assertEqual(ep_payloads[0]["env"]["E2E_SB_QUEUE"], "cohort-c14-iso-1-sb-c14")
+            tier_cmds = [c for c in invoked_cmds if "--tier" in c]
+            self.assertEqual(len(tier_cmds), 2)
+            for idx, cmd in enumerate(invoked_cmds):
+                self.assertEqual(cmd[0], sys.executable)
+                if "--tier" in cmd:
+                    t_idx = cmd.index("--timeout")
+                    self.assertEqual(cmd[t_idx + 1], "30")
+                    self.assertEqual(invoked_envs[idx]["E2E_SB_QUEUE"], "cohort-c14-iso-1-sb-c14")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=2)
+
 
 if __name__ == "__main__":
     unittest.main()

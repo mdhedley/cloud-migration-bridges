@@ -465,6 +465,7 @@ def wait_for_services_ready(
     cache = IdentityTokenCache(fetcher=token_fetcher)
     deadline = time.monotonic() + timeout_seconds
     statuses: dict[str, int] = {}
+    last_errors: dict[str, str] = {}
     pending = {b: u.rstrip("/") for b, u in service_urls.items() if u}
     tls_ctx = ssl.create_default_context()
 
@@ -483,27 +484,39 @@ def wait_for_services_ready(
                 ) as resp:
                     statuses[bridge] = int(resp.status)
                     if resp.status == 200:
+                        last_errors.pop(bridge, None)
                         pending.pop(bridge, None)
+                    else:
+                        last_errors[bridge] = f"HTTP {int(resp.status)}"
             except urllib.error.HTTPError as exc:
                 statuses[bridge] = int(exc.code)
+                last_errors[bridge] = redact_secrets(f"HTTPError {int(exc.code)}: {exc.reason}")
                 if exc.code in (401, 403):
-                    cache.get(base_url, force_refresh=True)
-            except Exception:
+                    try:
+                        cache.get(base_url, force_refresh=True)
+                    except Exception as refresh_exc:
+                        last_errors[bridge] = redact_secrets(
+                            f"{type(refresh_exc).__name__}: {refresh_exc}"
+                        )
+            except Exception as exc:
                 statuses[bridge] = 0
+                last_errors[bridge] = redact_secrets(f"{type(exc).__name__}: {exc}")
 
         if not pending:
             break
         if time.monotonic() >= deadline:
             not_ready = {b: statuses.get(b, 0) for b in sorted(pending)}
+            err_summary = {b: last_errors[b] for b in sorted(pending) if b in last_errors}
             if ctx is not None:
                 collect_cloud_run_failure_logs(
                     ctx=ctx,
                     run_cmd=run_cmd,
                     report_dir=report_dir,
                 )
-            raise TimeoutError(
-                f"Timed out after {timeout_seconds}s waiting for Cloud Run /healthz/ready: {not_ready}"
-            )
+            msg = f"Timed out after {timeout_seconds}s waiting for Cloud Run /healthz/ready: {not_ready}"
+            if err_summary:
+                msg += f"; errors={err_summary}"
+            raise TimeoutError(msg)
         time.sleep(poll_interval)
 
     return statuses

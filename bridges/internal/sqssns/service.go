@@ -210,8 +210,110 @@ func (s *Service) checkFaultAndObserve(ctx context.Context, op string, fn func()
 	return err
 }
 
+type requestEndpointCtxKey struct{}
+
+func (s *Service) withRequestEndpoint(r *http.Request) context.Context {
+	if r == nil {
+		return context.Background()
+	}
+	ep := s.resolveRequestEndpoint(r)
+	if ep == "" {
+		return r.Context()
+	}
+	return context.WithValue(r.Context(), requestEndpointCtxKey{}, ep)
+}
+
+func (s *Service) resolveRequestEndpoint(r *http.Request) string {
+	if r == nil || s.cfg.PublicEndpointSet || !s.cfg.TrustForwardedHost {
+		return s.cfg.AdvertisedEndpoint
+	}
+	hasBridgeFwdHost := false
+	if r.Header != nil {
+		for _, v := range r.Header.Values(auth.HeaderBridgeForwardedHost) {
+			if strings.TrimSpace(v) != "" {
+				hasBridgeFwdHost = true
+				break
+			}
+		}
+	}
+	if hasBridgeFwdHost {
+		fwdHost, ok := auth.SanitizeForwardedHost(r)
+		if !ok {
+			return s.cfg.AdvertisedEndpoint
+		}
+		// TLS is terminated between the local proxy and Cloud Run, so Cloud Run's
+		// outer X-Forwarded-Proto: https must not override the proxy scheme unless
+		// X-Bridge-Forwarded-Proto explicitly states it.
+		scheme := "http"
+		if proto, ok := sanitizeSingleProtoHeader(r.Header, "X-Bridge-Forwarded-Proto"); ok {
+			scheme = proto
+		}
+		return scheme + "://" + fwdHost
+	}
+	if host := strings.TrimSpace(r.Host); host != "" {
+		if validHost, ok := auth.SanitizeHost(host); ok {
+			scheme := "http"
+			if r.TLS != nil {
+				scheme = "https"
+			} else if proto, ok := sanitizeForwardedProtoHeader(r.Header, "X-Forwarded-Proto"); ok {
+				scheme = proto
+			}
+			return scheme + "://" + validHost
+		}
+	}
+	return s.cfg.AdvertisedEndpoint
+}
+
+func sanitizeSingleProtoHeader(h http.Header, name string) (string, bool) {
+	if h == nil {
+		return "", false
+	}
+	var found string
+	for _, v := range h.Values(name) {
+		trimmed := strings.ToLower(strings.TrimSpace(v))
+		if trimmed == "" {
+			continue
+		}
+		if found != "" && found != trimmed {
+			return "", false
+		}
+		found = trimmed
+	}
+	if found == "http" || found == "https" {
+		return found, true
+	}
+	return "", false
+}
+
+func sanitizeForwardedProtoHeader(h http.Header, name string) (string, bool) {
+	if h == nil {
+		return "", false
+	}
+	for _, v := range h.Values(name) {
+		first := strings.ToLower(strings.TrimSpace(strings.Split(v, ",")[0]))
+		if first == "http" || first == "https" {
+			return first, true
+		}
+		if first != "" {
+			return "", false
+		}
+	}
+	return "", false
+}
+
 func (s *Service) queueURL(queueName string) string {
-	return fmt.Sprintf("%s/%s/%s", s.cfg.AdvertisedEndpoint, s.cfg.AWSAccountID, queueName)
+	return s.queueURLWithContext(context.Background(), queueName)
+}
+
+func (s *Service) queueURLWithContext(ctx context.Context, queueName string) string {
+	base := s.cfg.AdvertisedEndpoint
+	if ctx != nil {
+		if ep, ok := ctx.Value(requestEndpointCtxKey{}).(string); ok && ep != "" {
+			base = ep
+		}
+	}
+	base = strings.TrimRight(base, "/")
+	return fmt.Sprintf("%s/%s/%s", base, s.cfg.AWSAccountID, queueName)
 }
 
 func (s *Service) queueARN(queueName string) string {
@@ -942,7 +1044,7 @@ func (s *Service) GetQueueURL(ctx context.Context, queueName string) (string, er
 	if !exists {
 		return "", queueNotFoundErr(queueName)
 	}
-	return s.queueURL(queueName), nil
+	return s.queueURLWithContext(ctx, queueName), nil
 }
 
 func (s *Service) DeleteQueue(ctx context.Context, queueName string) error {
@@ -1024,7 +1126,7 @@ func (s *Service) CreateQueue(ctx context.Context, queueName string, attrs map[s
 	}); err != nil {
 		return "", err
 	}
-	return s.queueURL(queueName), nil
+	return s.queueURLWithContext(ctx, queueName), nil
 }
 
 func (s *Service) GetQueueAttributes(ctx context.Context, queueName string, names []string) (map[string]string, error) {
@@ -1102,7 +1204,7 @@ func (s *Service) ListQueues(ctx context.Context, prefix string, maxResults int)
 	}
 	urls := make([]string, 0, len(metas))
 	for _, m := range metas {
-		urls = append(urls, s.queueURL(m.Name))
+		urls = append(urls, s.queueURLWithContext(ctx, m.Name))
 		if maxResults > 0 && len(urls) >= maxResults {
 			break
 		}
@@ -1121,7 +1223,7 @@ func (s *Service) ListDeadLetterSourceQueues(ctx context.Context, dlqName string
 	}
 	urls := make([]string, 0, len(metas))
 	for _, m := range metas {
-		urls = append(urls, s.queueURL(m.Name))
+		urls = append(urls, s.queueURLWithContext(ctx, m.Name))
 	}
 	return urls, nil
 }

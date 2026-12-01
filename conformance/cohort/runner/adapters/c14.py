@@ -5,6 +5,7 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.parse
@@ -32,6 +33,19 @@ LIVE_GCP_FALLBACK_TIER4_IDS: tuple[str, ...] = (
 )
 
 
+_ATOM_SB_QUEUE_BODY = (
+    '<?xml version="1.0" encoding="utf-8"?>'
+    '<entry xmlns="http://www.w3.org/2005/Atom">'
+    '<content type="application/xml">'
+    '<QueueDescription xmlns="http://schemas.microsoft.com/netservices/2010/10/servicebus/connect">'
+    "<LockDuration>PT30S</LockDuration>"
+    "<MaxDeliveryCount>10</MaxDeliveryCount>"
+    "</QueueDescription>"
+    "</content>"
+    "</entry>"
+)
+
+
 def _run_e2e_live_probes(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
     """Invoke conformance/e2e/run_e2e.py against live proxy endpoints using --live-gcp-only."""
     run_e2e_path = ctx.run_ctx.repo_root / "conformance" / "e2e" / "run_e2e.py"
@@ -45,38 +59,61 @@ def _run_e2e_live_probes(ctx: AdapterContext, checks: list[str]) -> dict[str, An
     sdk_env["BRIDGE_LIVE_BEARER_TOKEN"] = live_bearer
     sdk_env.setdefault("COHORT_FEDERATED_JWT", live_bearer)
 
-    help_proc = ctx.run_cmd(
-        ["python3", str(run_e2e_path), "--help"],
-        cwd=ctx.run_ctx.repo_root,
-        env=sdk_env,
-        timeout=30.0,
-    )
-    help_text = help_proc.stdout or ""
-    supports_live_json = "--live-endpoints-json" in help_text
-    supports_live_gcp_only = "--live-gcp-only" in help_text
+    isolated_sb_queue: str | None = None
+    if "azure-servicebus-queues" in ctx.proxies.local_urls:
+        isolated_sb_queue = f"cohort-{ctx.run_id}-sb-c14"
+        put_reply = ctx.http_request(
+            "azure-servicebus-queues",
+            "PUT",
+            f"/{isolated_sb_queue}?api-version=2021-05",
+            headers={
+                "Authorization": f"Bearer {live_bearer}",
+                "Content-Type": "application/atom+xml;type=entry;charset=utf-8",
+            },
+            body=_ATOM_SB_QUEUE_BODY,
+        )
+        if put_reply.status not in (200, 201):
+            raise RuntimeError(
+                f"C-14 failed to provision isolated Service Bus queue {isolated_sb_queue!r}: "
+                f"status={put_reply.status} body={put_reply.text()[:500]}"
+            )
+        sdk_env["E2E_SB_QUEUE"] = isolated_sb_queue
 
-    endpoints_payload = {
-        **ctx.proxies.local_urls,
-        "env": dict(sdk_env),
-    }
-
-    with tempfile.NamedTemporaryFile(
-        mode="w", suffix=".live-endpoints.json", encoding="utf-8", delete=False
-    ) as tmp:
-        json.dump(endpoints_payload, tmp, indent=2)
-        ep_file = Path(tmp.name)
-
+    ep_file: Path | None = None
     try:
+        help_proc = ctx.run_cmd(
+            [sys.executable, str(run_e2e_path), "--help"],
+            cwd=ctx.run_ctx.repo_root,
+            env=sdk_env,
+            timeout=30.0,
+        )
+        help_text = help_proc.stdout or ""
+        supports_live_json = "--live-endpoints-json" in help_text
+        supports_live_gcp_only = "--live-gcp-only" in help_text
+
+        endpoints_payload = {
+            **ctx.proxies.local_urls,
+            "env": dict(sdk_env),
+        }
+
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".live-endpoints.json", encoding="utf-8", delete=False
+        ) as tmp:
+            json.dump(endpoints_payload, tmp, indent=2)
+            ep_file = Path(tmp.name)
+
         if supports_live_json and supports_live_gcp_only:
             for tier in ("3", "4"):
                 cmd = [
-                    "python3",
+                    sys.executable,
                     str(run_e2e_path),
                     "--tier",
                     tier,
                     "--live-endpoints-json",
                     str(ep_file),
                     "--live-gcp-only",
+                    "--timeout",
+                    "30",
                 ]
                 proc = ctx.run_cmd(cmd, cwd=ctx.run_ctx.repo_root, env=sdk_env, timeout=300.0)
                 if proc.returncode != 0:
@@ -88,7 +125,7 @@ def _run_e2e_live_probes(ctx: AdapterContext, checks: list[str]) -> dict[str, An
 
         # Fallback when --live-gcp-only is not yet present: explicitly exclude mockgcp/emulator/CLI/WS/loopback tests
         live_ids = [*LIVE_GCP_FALLBACK_TIER3_IDS, *LIVE_GCP_FALLBACK_TIER4_IDS]
-        cmd = ["python3", str(run_e2e_path)]
+        cmd = [sys.executable, str(run_e2e_path), "--timeout", "30"]
         if supports_live_json:
             cmd.extend(["--live-endpoints-json", str(ep_file)])
         for tid in live_ids:
@@ -101,7 +138,18 @@ def _run_e2e_live_probes(ctx: AdapterContext, checks: list[str]) -> dict[str, An
         checks.append(f"run_e2e_live_non_mockgcp:{len(live_ids)}")
         return {"mode": "env-ids", "ids": live_ids}
     finally:
-        ep_file.unlink(missing_ok=True)
+        if ep_file is not None:
+            ep_file.unlink(missing_ok=True)
+        if isolated_sb_queue is not None:
+            try:
+                ctx.http_request(
+                    "azure-servicebus-queues",
+                    "DELETE",
+                    f"/{isolated_sb_queue}?api-version=2021-05",
+                    headers={"Authorization": f"Bearer {live_bearer}"},
+                )
+            except Exception:
+                pass
 
 
 def _rolling_drain_check(ctx: AdapterContext, tag: str) -> dict[str, Any]:

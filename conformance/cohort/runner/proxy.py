@@ -12,15 +12,18 @@ from __future__ import annotations
 
 import http.client
 import http.server
+import json
+import os
 import socketserver
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
 from dataclasses import dataclass
-from typing import Callable
+from typing import Any, Callable
 
 from .cli import redact_secrets
 
@@ -93,31 +96,161 @@ class IdentityTokenCache:
         return tok
 
 
+def _extract_external_account_impersonation(
+    cred_path: str,
+) -> tuple[str, dict[str, Any]] | None:
+    """If cred_path is a WIF external_account JSON, return (target_sa, stripped_info)."""
+    path = cred_path.strip()
+    if not path:
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            info = json.load(fh)
+    except Exception:
+        return None
+    if not isinstance(info, dict) or info.get("type") != "external_account":
+        return None
+
+    imp_url = str(info.get("service_account_impersonation_url") or "").strip()
+    target_sa = ""
+    if imp_url:
+        tail = imp_url.rsplit("/", 1)[-1]
+        if ":" in tail:
+            target_sa = tail.split(":", 1)[0].strip()
+    if not target_sa:
+        target_sa = os.environ.get("GCP_CI_TRAIN_SA", "").strip()
+    if not target_sa:
+        return None
+
+    stripped = {
+        k: v
+        for k, v in info.items()
+        if k not in ("service_account_impersonation_url", "service_account_impersonation")
+    }
+    return target_sa, stripped
+
+
 def fetch_google_id_token(audience: str) -> str:
-    """Obtain a Cloud Run audience-scoped ID token via google.oauth2 or gcloud."""
+    """Obtain a Cloud Run audience-scoped ID token via google-auth (incl. WIF) or gcloud."""
+    py_errs: list[str] = []
     try:
         from google.auth.transport.requests import Request  # type: ignore[import-untyped]
         from google.oauth2 import id_token  # type: ignore[import-untyped]
 
         req = Request()
-        tok = id_token.fetch_id_token(req, audience)
-        if tok:
-            return str(tok).strip()
-    except Exception:
-        pass
+        try:
+            tok = id_token.fetch_id_token(req, audience)
+            if tok:
+                return str(tok).strip()
+        except Exception as exc:
+            py_errs.append(f"{type(exc).__name__}: {exc}")
 
-    proc = subprocess.run(
-        ["gcloud", "auth", "print-identity-token", f"--audiences={audience}"],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
+        try:
+            import google.auth  # type: ignore[import-untyped]
+            from google.auth import external_account, impersonated_credentials  # type: ignore[import-untyped]
+
+            scopes = ["https://www.googleapis.com/auth/cloud-platform"]
+            # Call google.auth.default() without scopes so external_account.Credentials.get_project_id()
+            # does not trigger an un-stripped :generateAccessToken HTTP call before we strip impersonation.
+            creds, _ = google.auth.default()
+            if isinstance(creds, external_account.Credentials):
+                target_sa = str(
+                    getattr(creds, "service_account_email", None)
+                    or os.environ.get("GCP_CI_TRAIN_SA", "")
+                ).strip()
+                if target_sa:
+                    raw_info = getattr(creds, "info", None)
+                    if isinstance(raw_info, dict):
+                        stripped_info = {
+                            k: v
+                            for k, v in raw_info.items()
+                            if k
+                            not in (
+                                "service_account_impersonation_url",
+                                "service_account_impersonation",
+                            )
+                        }
+                        source_creds = type(creds).from_info(stripped_info, scopes=scopes)
+                    else:
+                        source_creds = creds
+                    target_creds = impersonated_credentials.Credentials(
+                        source_credentials=source_creds,
+                        target_principal=target_sa,
+                        target_scopes=scopes,
+                    )
+                    id_creds = impersonated_credentials.IDTokenCredentials(
+                        target_credentials=target_creds,
+                        target_audience=audience,
+                        include_email=True,
+                    )
+                    id_creds.refresh(req)
+                    if getattr(id_creds, "token", None):
+                        return str(id_creds.token).strip()
+            elif isinstance(creds, impersonated_credentials.Credentials):
+                id_creds = impersonated_credentials.IDTokenCredentials(
+                    target_credentials=creds,
+                    target_audience=audience,
+                    include_email=True,
+                )
+                id_creds.refresh(req)
+                if getattr(id_creds, "token", None):
+                    return str(id_creds.token).strip()
+        except Exception as exc:
+            py_errs.append(f"{type(exc).__name__}: {exc}")
+    except Exception as exc:
+        py_errs.append(f"{type(exc).__name__}: {exc}")
+
+    cred_path = (
+        os.environ.get("CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE")
+        or os.environ.get("GOOGLE_APPLICATION_CREDENTIALS")
+        or ""
+    ).strip()
+    wif_ext = _extract_external_account_impersonation(cred_path)
+    tmp_cred_path: str | None = None
+    try:
+        if wif_ext is not None:
+            target_sa, stripped_info = wif_ext
+            with tempfile.NamedTemporaryFile(
+                mode="w", suffix=".json", encoding="utf-8", delete=False
+            ) as tmp:
+                tmp_cred_path = tmp.name
+                os.chmod(tmp_cred_path, 0o600)
+                json.dump(stripped_info, tmp)
+            gcloud_env = dict(os.environ)
+            gcloud_env["CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE"] = tmp_cred_path
+            cmd = [
+                "gcloud",
+                "auth",
+                "print-identity-token",
+                f"--impersonate-service-account={target_sa}",
+                f"--audiences={audience}",
+            ]
+        else:
+            gcloud_env = None
+            cmd = ["gcloud", "auth", "print-identity-token", f"--audiences={audience}"]
+
+        proc = subprocess.run(
+            cmd,
+            env=gcloud_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    finally:
+        if tmp_cred_path:
+            try:
+                os.unlink(tmp_cred_path)
+            except OSError:
+                pass
+
     if proc.returncode != 0 or not proc.stdout.strip():
+        py_detail = "; ".join(py_errs) if py_errs else "none"
+        gcloud_detail = proc.stderr.strip() or proc.stdout.strip() or f"exit code {proc.returncode}"
         raise RuntimeError(
             redact_secrets(
                 f"Failed to acquire Cloud Run ID token for {audience}: "
-                f"{proc.stderr.strip() or proc.stdout.strip()}"
+                f"py_err=[{py_detail}]; gcloud=[{gcloud_detail}]"
             )
         )
     return proc.stdout.strip()
@@ -215,9 +348,9 @@ class BridgeProxyServer:
                 has_caller_auth = False
                 for k, v in self.headers.items():
                     lk = k.lower()
-                    if lk in HOP_BY_HOP_HEADERS or lk in ("host", "content-length"):
+                    if lk in HOP_BY_HOP_HEADERS or lk in ("host", "content-length", "expect"):
                         continue
-                    if orig_host and lk == "x-bridge-forwarded-host":
+                    if lk in ("x-bridge-forwarded-host", "x-bridge-forwarded-proto"):
                         continue
                     if lk == "x-serverless-authorization":
                         has_serverless_auth = True
@@ -235,6 +368,7 @@ class BridgeProxyServer:
                 fwd_headers.append(("Host", target_netloc))
                 if orig_host:
                     fwd_headers.append(("X-Bridge-Forwarded-Host", orig_host))
+                    fwd_headers.append(("X-Bridge-Forwarded-Proto", "http"))
                 if req_body or self.command.upper() in ("POST", "PUT", "PATCH"):
                     fwd_headers.append(("Content-Length", str(len(req_body))))
 

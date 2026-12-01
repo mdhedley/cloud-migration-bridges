@@ -208,15 +208,21 @@ func NewRuntime(ctx context.Context, cfg bridgecore.Config, opts Options) (*Runt
 	}
 
 	// TokenExchanger (RFC 8693 STS) pointing to MOCKGCP_ENDPOINT/v1/token fallback when configured.
+	// Skip live sts.googleapis.com when WORKLOAD_IDENTITY_POOL_ID is pool-only (lacks /providers/)
+	// unless MOCKGCP_ENDPOINT or an explicit non-default GCP_STS_ENDPOINT is configured.
 	var tokenExchanger auth.TokenExchanger
-	stsEndpoint := cfg.STS.GCPEndpoint
+	stsEndpoint := strings.TrimSpace(cfg.STS.GCPEndpoint)
 	if (stsEndpoint == "" || stsEndpoint == auth.DefaultGCPSTSEndpoint) && cfg.Emulators.MockGCP != "" {
 		if mockURL, ok := cfg.Emulators.HTTPEndpoint(gcpclient.ServiceMockGCP); ok {
 			stsEndpoint = mockURL + "/v1/token"
 		}
 	}
 	audience := resolveSTSAudience(cfg)
-	if stsEndpoint != "" && audience != "" {
+	poolOnlyWorkload := strings.TrimSpace(cfg.OIDC.WorkforceIdentityPoolID) == "" &&
+		strings.TrimSpace(cfg.OIDC.WorkloadIdentityPoolID) != "" &&
+		!strings.Contains(cfg.OIDC.WorkloadIdentityPoolID, "/providers/")
+	explicitNonDefaultSTS := stsEndpoint != "" && stsEndpoint != auth.DefaultGCPSTSEndpoint
+	if stsEndpoint != "" && audience != "" && (!poolOnlyWorkload || cfg.Emulators.MockGCP != "" || explicitNonDefaultSTS) {
 		gcpSTS, err := auth.NewGCPSTSClient(auth.GCPSTSClientConfig{
 			Endpoint: stsEndpoint,
 			Audience: audience,

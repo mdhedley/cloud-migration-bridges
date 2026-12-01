@@ -1445,3 +1445,158 @@ func TestPubSubDriverFIFOAcknowledgeFailurePreservesInFlightForRedelivery(t *tes
 		t.Fatalf("expected stale redelivery to be auto-acked, acks before=%d after=%d", acksBefore, acksAfter)
 	}
 }
+
+func TestSQSQueueURLTrustForwardedHost(t *testing.T) {
+	newCustomHarness := func(t *testing.T, trustForwardedHost bool, publicEndpoint string) *testHarness {
+		t.Helper()
+		t.Setenv("BRIDGE_PUBLIC_ENDPOINT", publicEndpoint)
+		if trustForwardedHost {
+			t.Setenv(auth.EnvTrustForwardedHost, "true")
+		} else {
+			t.Setenv(auth.EnvTrustForwardedHost, "false")
+		}
+
+		cfg := bridgecore.Config{
+			BridgeName:   "aws-sqs-sns",
+			ListenAddr:   "0.0.0.0:8083",
+			AuthMode:     auth.AuthModeWorkloadPassthrough,
+			GCPProjectID: "demo-gcp-migration-bridges",
+			GCPRegion:    "us-central1",
+			STS:          bridgecore.STSConfig{AWSAccountID: "000000000000", AWSRegion: "us-east-1", DefaultDuration: time.Hour},
+		}
+		cfg.AllowNonLoopbackPassthrough = true
+		cfg.CPGuard.AutoProvisionDev = true
+		cfg.CPGuard.TerraformModule = "//terraform/modules/aws-sqs-sns"
+
+		h := &testHarness{}
+		rt, err := bridgeboot.NewRuntime(context.Background(), cfg, bridgeboot.Options{
+			BridgeName:        "aws-sqs-sns",
+			DefaultListenAddr: "0.0.0.0:8083",
+			TerraformModule:   "//terraform/modules/aws-sqs-sns",
+			GCPBackendName:    "pubsub",
+			EnableSTSBroker:   false,
+			OperationClassifier: func(r *http.Request, cls protocol.Classification) (cpguard.EvalRequest, bool) {
+				return h.router.OperationClassifier(r, cls)
+			},
+			AuditTargetExtractor: func(r *http.Request, cls protocol.Classification) audit.TargetInfo {
+				return h.router.AuditTargetExtractor(r, cls)
+			},
+			ErrorHandler: func(w http.ResponseWriter, r *http.Request) error {
+				return h.router.HandleError(w, r)
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewRuntime: %v", err)
+		}
+
+		sqsCfg, err := ConfigFromEnv(cfg, rt)
+		if err != nil {
+			t.Fatalf("ConfigFromEnv: %v", err)
+		}
+		sqsCfg.ReceiptHMACKey = loadHMACKey("test-receipt-hmac-key")
+		broker, err := NewMemoryDriver(sqsCfg)
+		if err != nil {
+			t.Fatalf("NewMemoryDriver: %v", err)
+		}
+		dedup := NewMemoryFIFODedupStore(nil)
+		svc, err := NewService(sqsCfg, broker, dedup, nil)
+		if err != nil {
+			t.Fatalf("NewService: %v", err)
+		}
+		h.rt = rt
+		h.svc = svc
+		h.router = NewRouter(svc)
+		t.Cleanup(func() {
+			_ = svc.LeaseManager().Shutdown(context.Background())
+			_ = dedup.Close()
+			_ = broker.Close()
+			_ = rt.Server.Shutdown(context.Background())
+		})
+		return h
+	}
+
+	// 1. TrustForwardedHost=false MUST ignore X-Bridge-Forwarded-Host and return AdvertisedEndpoint.
+	hUntrusted := newCustomHarness(t, false, "")
+	rUntrusted := hUntrusted.sqsJSON("GetQueueUrl", map[string]any{"QueueName": "orders"}, map[string]string{
+		"Host":                         "aws-sqs-sns-xyz.a.run.app",
+		auth.HeaderBridgeForwardedHost: "127.0.0.1:41234",
+		"X-Forwarded-Proto":            "https",
+	})
+	if rUntrusted.Code != http.StatusOK {
+		t.Fatalf("untrusted GetQueueUrl status=%d body=%s", rUntrusted.Code, rUntrusted.Body.String())
+	}
+	var outUntrusted map[string]string
+	_ = json.Unmarshal(rUntrusted.Body.Bytes(), &outUntrusted)
+	if outUntrusted["QueueUrl"] != "http://0.0.0.0:8083/000000000000/orders" {
+		t.Fatalf("untrusted QueueUrl = %q, want http://0.0.0.0:8083/000000000000/orders", outUntrusted["QueueUrl"])
+	}
+
+	// 2. TrustForwardedHost=true with X-Bridge-Forwarded-Host + outer Cloud Run X-Forwarded-Proto: https
+	//    must default proxy scheme to http for GetQueueUrl, CreateQueue, ListQueues, and Query/XML.
+	hTrusted := newCustomHarness(t, true, "")
+	proxyHdrs := map[string]string{
+		"Host":                         "aws-sqs-sns-xyz.a.run.app",
+		auth.HeaderBridgeForwardedHost: "127.0.0.1:41234",
+		"X-Forwarded-Proto":            "https",
+	}
+	rGet := hTrusted.sqsJSON("GetQueueUrl", map[string]any{"QueueName": "e2e-orders"}, proxyHdrs)
+	if rGet.Code != http.StatusOK {
+		t.Fatalf("trusted GetQueueUrl status=%d body=%s", rGet.Code, rGet.Body.String())
+	}
+	var outGet map[string]string
+	_ = json.Unmarshal(rGet.Body.Bytes(), &outGet)
+	if outGet["QueueUrl"] != "http://127.0.0.1:41234/000000000000/e2e-orders" {
+		t.Fatalf("trusted GetQueueUrl = %q, want http://127.0.0.1:41234/000000000000/e2e-orders", outGet["QueueUrl"])
+	}
+
+	rCreate := hTrusted.sqsJSON("CreateQueue", map[string]any{"QueueName": "fwd-created"}, proxyHdrs)
+	if rCreate.Code != http.StatusOK {
+		t.Fatalf("trusted CreateQueue status=%d body=%s", rCreate.Code, rCreate.Body.String())
+	}
+	var outCreate map[string]string
+	_ = json.Unmarshal(rCreate.Body.Bytes(), &outCreate)
+	if outCreate["QueueUrl"] != "http://127.0.0.1:41234/000000000000/fwd-created" {
+		t.Fatalf("trusted CreateQueue = %q, want http://127.0.0.1:41234/000000000000/fwd-created", outCreate["QueueUrl"])
+	}
+
+	rXML := hTrusted.queryPOST("/", url.Values{
+		"Action":    {"GetQueueUrl"},
+		"Version":   {"2012-11-05"},
+		"QueueName": {"e2e-orders"},
+	}, proxyHdrs)
+	if rXML.Code != http.StatusOK || !strings.Contains(rXML.Body.String(), "<QueueUrl>http://127.0.0.1:41234/000000000000/e2e-orders</QueueUrl>") {
+		t.Fatalf("trusted Query GetQueueUrl = (%d, %s)", rXML.Code, rXML.Body.String())
+	}
+
+	// Explicit X-Bridge-Forwarded-Proto: https honors https for proxy host.
+	rHTTPSProxy := hTrusted.sqsJSON("GetQueueUrl", map[string]any{"QueueName": "e2e-orders"}, map[string]string{
+		"Host":                         "aws-sqs-sns-xyz.a.run.app",
+		auth.HeaderBridgeForwardedHost: "proxy.example.com:8443",
+		"X-Bridge-Forwarded-Proto":     "https",
+	})
+	var outHTTPSProxy map[string]string
+	_ = json.Unmarshal(rHTTPSProxy.Body.Bytes(), &outHTTPSProxy)
+	if outHTTPSProxy["QueueUrl"] != "https://proxy.example.com:8443/000000000000/e2e-orders" {
+		t.Fatalf("trusted https proxy QueueUrl = %q", outHTTPSProxy["QueueUrl"])
+	}
+
+	// Malformed X-Bridge-Forwarded-Host must fail closed to AdvertisedEndpoint.
+	rBad := hTrusted.sqsJSON("GetQueueUrl", map[string]any{"QueueName": "e2e-orders"}, map[string]string{
+		"Host":                         "aws-sqs-sns-xyz.a.run.app",
+		auth.HeaderBridgeForwardedHost: "evil.invalid, 127.0.0.1:41234",
+	})
+	var outBad map[string]string
+	_ = json.Unmarshal(rBad.Body.Bytes(), &outBad)
+	if outBad["QueueUrl"] != "http://0.0.0.0:8083/000000000000/e2e-orders" {
+		t.Fatalf("malformed forwarded host QueueUrl = %q, want fail-closed AdvertisedEndpoint", outBad["QueueUrl"])
+	}
+
+	// 3. Explicit BRIDGE_PUBLIC_ENDPOINT always wins even when TrustForwardedHost=true.
+	hPublic := newCustomHarness(t, true, "https://sqs.public.example.com")
+	rPub := hPublic.sqsJSON("GetQueueUrl", map[string]any{"QueueName": "orders"}, proxyHdrs)
+	var outPub map[string]string
+	_ = json.Unmarshal(rPub.Body.Bytes(), &outPub)
+	if outPub["QueueUrl"] != "https://sqs.public.example.com/000000000000/orders" {
+		t.Fatalf("public endpoint QueueUrl = %q, want https://sqs.public.example.com/000000000000/orders", outPub["QueueUrl"])
+	}
+}
