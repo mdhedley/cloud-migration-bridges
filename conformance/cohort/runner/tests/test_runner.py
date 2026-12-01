@@ -35,8 +35,11 @@ from conformance.cohort.runner.cli import (
 )
 from conformance.cohort.runner.destroy import (
     destroy_and_verify_zero_orphans,
+    main as destroy_main,
+    scan_expired_ephemeral_orphans,
     scan_run_orphans,
 )
+from conformance.cohort.runner.gates.gate_a import run_gate_a
 from conformance.cohort.runner.gates.gate_b import (
     validate_bigtable_cell,
     validate_bilingual_native_document,
@@ -47,6 +50,7 @@ from conformance.cohort.runner.gates.gate_b import (
 from conformance.cohort.runner.gates.gate_c import detect_memory_fallback, evaluate_audit_logs
 from conformance.cohort.runner.proxy import BridgeProxyPool
 from conformance.cohort.runner.up import (
+    _prune_docker_build_cache,
     build_docker_build_command,
     build_terraform_vars,
     declared_terraform_variables,
@@ -2596,6 +2600,614 @@ class RemediationAndAuthTests(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
             t.join(timeout=2)
+
+
+class DiskBudgetAndExpiredSweeperTests(unittest.TestCase):
+    def test_catalog_blobless_fetch_fallback_and_strips_git_after_verification(self) -> None:
+        sha = "b" * 40
+
+        # Case 1: --filter=blob:none succeeds, timeout=300 passed, .git removed after subpath & license checks
+        with tempfile.TemporaryDirectory() as td:
+            dest = Path(td) / "blobless-ok"
+            seen_cmds: list[tuple[list[str], int | None]] = []
+
+            def _git_blobless_ok(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+                seen_cmds.append((list(cmd), kwargs.get("timeout")))
+                if "init" in cmd:
+                    (dest / ".git").mkdir(parents=True, exist_ok=True)
+                    (dest / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+                elif "checkout" in cmd:
+                    (dest / "sub").mkdir(parents=True, exist_ok=True)
+                    (dest / "sub" / "main.py").write_text("print('ok')\n", encoding="utf-8")
+                    (dest / "LICENSE").write_text("MIT License\nPermission is hereby granted, free of charge", encoding="utf-8")
+                elif "rev-parse" in cmd:
+                    self.assertTrue((dest / ".git").is_dir())
+                    return subprocess.CompletedProcess(cmd, 0, sha + "\n", "")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            clone_pinned_repository(
+                "https://github.com/org/repo",
+                sha,
+                dest,
+                subpaths=["sub"],
+                spdx_license="MIT",
+                license_file="LICENSE",
+                run_cmd=_git_blobless_ok,
+            )
+            self.assertFalse((dest / ".git").exists())
+            self.assertTrue((dest / "sub" / "main.py").is_file())
+            fetch_calls = [(c, t) for c, t in seen_cmds if "fetch" in c]
+            self.assertEqual(len(fetch_calls), 1)
+            self.assertIn("--filter=blob:none", fetch_calls[0][0])
+            self.assertEqual(fetch_calls[0][1], 300)
+
+        # Case 2: --filter=blob:none fails -> falls back to --depth 1 without --filter=blob:none
+        with tempfile.TemporaryDirectory() as td:
+            dest = Path(td) / "fallback-ok"
+            fetch_cmds: list[list[str]] = []
+
+            def _git_fallback(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+                if "init" in cmd:
+                    (dest / ".git").mkdir(parents=True, exist_ok=True)
+                elif "fetch" in cmd:
+                    fetch_cmds.append(list(cmd))
+                    if "--filter=blob:none" in cmd:
+                        return subprocess.CompletedProcess(cmd, 128, "", "fatal: filtering not recognized by server")
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                elif "checkout" in cmd:
+                    (dest / "README.md").write_text("hi\n", encoding="utf-8")
+                elif "rev-parse" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, sha + "\n", "")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            clone_pinned_repository(
+                "https://github.com/org/repo",
+                sha,
+                dest,
+                subpaths=["."],
+                run_cmd=_git_fallback,
+            )
+            self.assertEqual(len(fetch_cmds), 2)
+            self.assertIn("--filter=blob:none", fetch_cmds[0])
+            self.assertNotIn("--filter=blob:none", fetch_cmds[1])
+            self.assertIn("--depth", fetch_cmds[1])
+            self.assertFalse((dest / ".git").exists())
+
+    def test_gate_a_cleans_per_cohort_checkout_on_success_and_exception_preserving_evidence(self) -> None:
+        from unittest import mock
+        from conformance.cohort.runner.adapters import ADAPTERS
+        from conformance.cohort.runner.adapters.base import AdapterContext, AdapterResult
+        from conformance.cohort.runner.catalog import ClonedCohortCheckout
+
+        with tempfile.TemporaryDirectory() as td:
+            runner_temp = Path(td) / "runner-temp"
+            reports_dir = runner_temp / "cohort-reports"
+            reports_dir.mkdir(parents=True, exist_ok=True)
+            sentinel_report = reports_dir / "preexisting.txt"
+            sentinel_report.write_text("keep-me", encoding="utf-8")
+
+            ctx = build_run_context(
+                project_id="gcp-migration-bridges-ci",
+                region="us-central1",
+                run_id="gatea-clean-1",
+                expires_epoch=int(time.time()) + 2700,
+                cohort_ids="C-01,C-02",
+                repo_root=REPO_ROOT_DEFAULT,
+            )
+            cat = load_catalog(CATALOG_PATH_DEFAULT)
+            seen_exists_during_run: dict[str, bool] = {}
+
+            def _fake_clone(entry: Any, work_dir: Path, **_: Any) -> ClonedCohortCheckout:
+                cdir = work_dir / entry.cohort_id
+                pdir = cdir / "primary"
+                pdir.mkdir(parents=True, exist_ok=True)
+                (pdir / "payload.bin").write_bytes(b"x" * 64)
+                return ClonedCohortCheckout(entry.cohort_id, pdir)
+
+            def _fake_c01(actx: AdapterContext) -> AdapterResult:
+                seen_exists_during_run["C-01"] = (actx.checkout.primary_dir / "payload.bin").is_file()
+                actx.evidence.record_gcs(
+                    bucket="bkt",
+                    object_name="obj-c01",
+                    data=b"hello-c01",
+                    bridge="aws-s3-advanced",
+                )
+                return AdapterResult(cohort_id="C-01", status="PASS", duration_seconds=0.01, checks=["ok"])
+
+            def _boom_c02(actx: AdapterContext) -> AdapterResult:
+                seen_exists_during_run["C-02"] = (actx.checkout.primary_dir / "payload.bin").is_file()
+                # C-01 directory MUST already have been deleted before C-02 starts!
+                c01_dir = actx.checkout.primary_dir.parents[1] / "C-01"
+                self.assertFalse(c01_dir.exists())
+                raise RuntimeError("boom in C-02")
+
+            with (
+                mock.patch.dict(os.environ, {"RUNNER_TEMP": str(runner_temp)}, clear=False),
+                mock.patch.dict(ADAPTERS, {"C-01": _fake_c01, "C-02": _boom_c02}, clear=False),
+            ):
+                with self.assertRaises(RuntimeError):
+                    run_gate_a(
+                        run_ctx=ctx,
+                        catalog=cat,
+                        state={},
+                        proxies=BridgeProxyPool({}),
+                        clone_fn=_fake_clone,
+                    )
+
+            self.assertEqual(seen_exists_during_run, {"C-01": True, "C-02": True})
+            work_dir = runner_temp / f"cohort-checkouts-{ctx.run_id}"
+            self.assertFalse(work_dir.exists())
+            self.assertTrue(sentinel_report.is_file())
+
+            # Also verify evidence survives on normal completion and checkout_root is preserved if supplied
+            explicit_root = Path(td) / "explicit-root"
+            explicit_root.mkdir(parents=True, exist_ok=True)
+            ctx_ok = build_run_context(
+                project_id="gcp-migration-bridges-ci",
+                region="us-central1",
+                run_id="gatea-clean-2",
+                expires_epoch=int(time.time()) + 2700,
+                cohort_ids="C-01",
+                repo_root=REPO_ROOT_DEFAULT,
+            )
+            with mock.patch.dict(ADAPTERS, {"C-01": _fake_c01}, clear=False):
+                summary, ev = run_gate_a(
+                    run_ctx=ctx_ok,
+                    catalog=cat,
+                    state={},
+                    proxies=BridgeProxyPool({}),
+                    checkout_root=explicit_root,
+                    clone_fn=_fake_clone,
+                )
+            self.assertTrue(summary["passed"])
+            self.assertEqual(len(ev.gcs_objects), 1)
+            self.assertEqual(ev.gcs_objects[0]["object_name"], "obj-c01")
+            self.assertFalse((explicit_root / "C-01").exists())
+            self.assertTrue(explicit_root.is_dir())
+
+    def test_up_prune_docker_build_cache_invokes_buildx_and_system_prune(self) -> None:
+        from unittest import mock
+
+        prune_cmds: list[tuple[list[str], int | None]] = []
+
+        def _fake_prune(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            prune_cmds.append((list(cmd), kwargs.get("timeout")))
+            # Simulate non-zero on first cmd to verify best-effort continuation
+            rc = 1 if "buildx" in cmd else 0
+            return subprocess.CompletedProcess(cmd, rc, "", "warn" if rc else "")
+
+        with mock.patch("shutil.which", return_value="/usr/bin/docker"):
+            _prune_docker_build_cache(run_cmd=_fake_prune)
+
+        self.assertEqual(
+            prune_cmds,
+            [
+                (["docker", "buildx", "prune", "-af"], 120),
+                (["docker", "system", "prune", "-af"], 120),
+            ],
+        )
+
+        # Verify provision_cohort calls _prune_docker_build_cache after build_and_push_images when run_cmd is None
+        call_order: list[str] = []
+        ctx = build_run_context(
+            project_id="gcp-migration-bridges-ci",
+            region="us-central1",
+            run_id="up-prune-1",
+            expires_epoch=int(time.time()) + 2700,
+            cohort_ids="C-05",
+            repo_root=REPO_ROOT_DEFAULT,
+        )
+        with tempfile.TemporaryDirectory() as td:
+            state_path = Path(td) / "state.json"
+            with (
+                mock.patch("conformance.cohort.runner.up.build_and_push_images", side_effect=lambda **kw: (call_order.append("build"), {"aws-kinesis": "img"})[1]),
+                mock.patch("conformance.cohort.runner.up._prune_docker_build_cache", side_effect=lambda **kw: call_order.append("prune")),
+                mock.patch("conformance.cohort.runner.up.terraform_init", side_effect=lambda **kw: call_order.append("tf_init")),
+                mock.patch("conformance.cohort.runner.up.terraform_apply", side_effect=lambda **kw: (call_order.append("tf_apply"), {"service_urls": {}})[1]),
+            ):
+                provision_cohort(
+                    ctx=ctx,
+                    image_tag="a" * 40,
+                    skip_build=False,
+                    skip_ready_wait=True,
+                    state_file=state_path,
+                    run_cmd=None,
+                )
+        self.assertEqual(call_order, ["build", "prune", "tf_init", "tf_apply"])
+
+    def test_c06_prunes_docker_after_kind_delete_on_success_and_failure(self) -> None:
+        from unittest import mock
+        from conformance.cohort.runner.adapters import c06
+        from conformance.cohort.runner.adapters.base import AdapterContext, GateEvidence
+        from conformance.cohort.runner.catalog import ClonedCohortCheckout
+
+        # 1. Success path: kind delete cluster precedes docker system prune -af --volumes
+        cmds_ok: list[list[str]] = []
+
+        class _OkServer(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def do_PUT(self) -> None:
+                _ = self.rfile.read(int(self.headers.get("Content-Length") or "0"))
+                self.send_response(201 if "/e2e/" in self.path else 200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def do_POST(self) -> None:
+                _ = self.rfile.read(int(self.headers.get("Content-Length") or "0"))
+                self.send_response(201)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _OkServer)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        host, port = srv.server_address[:2]
+        base_url = f"http://{host}:{port}"
+        try:
+            with (
+                BridgeProxyPool(
+                    {
+                        "secrets-config-kms": base_url,
+                        "azure-cosmos-nosql": base_url,
+                        "azure-blob-storage": base_url,
+                        "azure-servicebus-queues": base_url,
+                    },
+                    token_fetcher=lambda _aud: "id-tok",
+                ) as pool,
+                tempfile.TemporaryDirectory() as td,
+            ):
+                c06_dir = Path(td)
+                (c06_dir / "src").mkdir()
+                cat = load_catalog(CATALOG_PATH_DEFAULT)
+                ctx = build_run_context(
+                    project_id="gcp-migration-bridges-ci",
+                    region="us-central1",
+                    run_id="c06-prune-1",
+                    expires_epoch=int(time.time()) + 2700,
+                    cohort_ids="C-06",
+                    repo_root=REPO_ROOT_DEFAULT,
+                )
+                actx = AdapterContext(
+                    run_ctx=ctx,
+                    entry=cat.select(["C-06"])[0],
+                    checkout=ClonedCohortCheckout("C-06", c06_dir),
+                    proxies=pool,
+                    state={"images": {"azure-cosmos-nosql": "us-central1-docker.pkg.dev/p/r/azure-cosmos-nosql:sha123"}},
+                    evidence=GateEvidence(),
+                    run_cmd=lambda cmd, **kw: (cmds_ok.append(list(cmd)), subprocess.CompletedProcess(cmd, 0, "", ""))[1],
+                )
+                with mock.patch("shutil.which", side_effect=lambda name: f"/usr/bin/{name}"):
+                    res = c06.run(actx)
+                self.assertEqual(res.status, "PASS", res.error)
+                del_idx = cmds_ok.index(["kind", "delete", "cluster", "--name", "cohort-c06-prune-1"])
+                prune_idx = cmds_ok.index(["docker", "system", "prune", "-af", "--volumes"])
+                self.assertLess(del_idx, prune_idx)
+
+                # 2. Failure path (e.g. HTTP 500 after kind cluster created): finally STILL prunes
+                cmds_fail: list[list[str]] = []
+                actx_fail = AdapterContext(
+                    run_ctx=ctx,
+                    entry=cat.select(["C-06"])[0],
+                    checkout=ClonedCohortCheckout("C-06", c06_dir),
+                    proxies=BridgeProxyPool({"secrets-config-kms": "http://127.0.0.1:1"}, token_fetcher=lambda _: "t"),
+                    state={"images": {"azure-cosmos-nosql": "us-central1-docker.pkg.dev/p/r/azure-cosmos-nosql:sha123"}},
+                    evidence=GateEvidence(),
+                    run_cmd=lambda cmd, **kw: (cmds_fail.append(list(cmd)), subprocess.CompletedProcess(cmd, 0, "", ""))[1],
+                )
+                with mock.patch("shutil.which", side_effect=lambda name: f"/usr/bin/{name}"):
+                    res_fail = c06.run(actx_fail)
+                self.assertEqual(res_fail.status, "FAIL")
+                del_idx_f = cmds_fail.index(["kind", "delete", "cluster", "--name", "cohort-c06-prune-1"])
+                prune_idx_f = cmds_fail.index(["docker", "system", "prune", "-af", "--volumes"])
+                self.assertLess(del_idx_f, prune_idx_f)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=2)
+
+    def test_destroy_expired_sweeper_purges_gh_46580873083_1_and_preserves_protected_and_unexpired(self) -> None:
+        from unittest import mock
+
+        now_epoch = 1_764_570_000
+        expired_rid = "gh-46580873083-1"
+        active_rid = "gh-46590000000-1"
+        unexpired_rid = "gh-46589999999-1"
+
+        deleted_items: list[tuple[str, str]] = []
+        deleted_cmds: list[list[str]] = []
+
+        def _is_deleted(rtype: str, ident: str) -> bool:
+            return (rtype, ident) in deleted_items
+
+        def _fake_gcloud(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            if cmd[:3] == ["gcloud", "eventarc", "triggers"] and "list" in cmd:
+                items = []
+                if not _is_deleted("eventarc_trigger", f"cohort-{expired_rid}-trig"):
+                    items.append(
+                        {
+                            "name": f"projects/p/locations/us-central1/triggers/cohort-{expired_rid}-trig",
+                            "labels": {"ci_ephemeral": "true", "run_id": expired_rid, "expires_epoch": str(now_epoch - 100)},
+                        }
+                    )
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(items), "")
+
+            if cmd[:3] == ["gcloud", "eventarc", "channels"] and "list" in cmd:
+                items = []
+                if not _is_deleted("eventarc_channel", f"cohort-{expired_rid}-chan"):
+                    items.append(
+                        {
+                            "name": f"projects/p/locations/us-central1/channels/cohort-{expired_rid}-chan",
+                            "labels": {"ci_ephemeral": "true", "run_id": expired_rid, "expires_epoch": str(now_epoch - 100)},
+                        }
+                    )
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(items), "")
+
+            if cmd[:3] == ["gcloud", "eventarc", "message-buses"] and "list" in cmd:
+                items = [
+                    {
+                        "name": f"projects/p/locations/us-central1/messageBuses/cohort-{unexpired_rid}-bus",
+                        "labels": {"ci_ephemeral": "true", "run_id": unexpired_rid, "expires_epoch": str(now_epoch + 1800)},
+                    }
+                ]
+                if not _is_deleted("eventarc_message_bus", f"cohort-{expired_rid}-bus"):
+                    items.append(
+                        {
+                            "name": f"projects/p/locations/us-central1/messageBuses/cohort-{expired_rid}-bus",
+                            "labels": {"ci_ephemeral": "true", "run_id": expired_rid, "expires_epoch": str(now_epoch - 100)},
+                        }
+                    )
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(items), "")
+
+            if cmd[:3] == ["gcloud", "run", "services"] and "list" in cmd:
+                items = []
+                if not _is_deleted("cloud_run_service", f"aws-dynamodb-{active_rid}"):
+                    items.append(
+                        {
+                            "metadata": {
+                                "name": f"aws-dynamodb-{active_rid}",
+                                "labels": {"ci_ephemeral": "true", "run_id": active_rid, "expires_epoch": str(now_epoch - 5)},
+                            }
+                        }
+                    )
+                if not _is_deleted("cloud_run_service", f"aws-dynamodb-{expired_rid}"):
+                    items.append(
+                        {
+                            "metadata": {
+                                "name": f"aws-dynamodb-{expired_rid}",
+                                "labels": {"ci_ephemeral": "true", "run_id": expired_rid, "expires_epoch": str(now_epoch - 100)},
+                            }
+                        }
+                    )
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(items), "")
+
+            if cmd[:3] == ["gcloud", "pubsub", "subscriptions"] and "list" in cmd:
+                items = []
+                if not _is_deleted("pubsub_subscription", f"cohort-{expired_rid}-sub"):
+                    items.append(
+                        {
+                            "name": f"projects/p/subscriptions/cohort-{expired_rid}-sub",
+                            "labels": {"ci_ephemeral": "true", "run_id": expired_rid, "expires_epoch": str(now_epoch - 100)},
+                        }
+                    )
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(items), "")
+
+            if cmd[:3] == ["gcloud", "pubsub", "topics"] and "list" in cmd:
+                items = []
+                if not _is_deleted("pubsub_topic", f"cohort-{expired_rid}-topic"):
+                    items.append(
+                        {
+                            "name": f"projects/p/topics/cohort-{expired_rid}-topic",
+                            "labels": {"ci_ephemeral": "true", "run_id": expired_rid, "expires_epoch": str(now_epoch - 100)},
+                        }
+                    )
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(items), "")
+
+            if cmd[:3] == ["gcloud", "spanner", "instances"] and "list" in cmd:
+                items = []
+                if not _is_deleted("spanner_instance", f"cohort-{expired_rid}"):
+                    items.append(
+                        {
+                            "name": f"projects/p/instances/cohort-{expired_rid}",
+                            "labels": {"ci_ephemeral": "true", "run_id": expired_rid, "expires_epoch": str(now_epoch - 100)},
+                        }
+                    )
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(items), "")
+
+            if cmd[:3] == ["gcloud", "storage", "buckets"] and "list" in cmd:
+                items = [
+                    {
+                        "name": "gcp-migration-bridges-ci-tfstate",
+                        "labels": {"ci_ephemeral": "true", "expires_epoch": "1"},
+                    }
+                ]
+                if not _is_deleted("gcs_bucket", f"gcp-migration-bridges-ci-cohort-{expired_rid}"):
+                    items.append(
+                        {
+                            "name": f"gcp-migration-bridges-ci-cohort-{expired_rid}",
+                            "labels": {"ci_ephemeral": "true", "run_id": expired_rid, "expires_epoch": str(now_epoch - 100)},
+                        }
+                    )
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(items), "")
+
+            if cmd[:3] == ["gcloud", "secrets", "list"]:
+                items = []
+                if not _is_deleted("secret_manager_secret", f"cohort-{expired_rid}-secret"):
+                    items.append(
+                        {
+                            "name": f"projects/1/secrets/cohort-{expired_rid}-secret",
+                            "labels": {"ci_ephemeral": "true", "run_id": expired_rid, "expires_epoch": str(now_epoch - 100)},
+                        }
+                    )
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(items), "")
+
+            if cmd[:3] == ["gcloud", "firestore", "databases"] and "list" in cmd:
+                aged_ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_epoch - 7200))
+                fresh_ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_epoch - 300))
+                items = [
+                    {"name": "projects/p/databases/(default)", "createTime": aged_ts},
+                    {"name": f"projects/p/databases/cohort-{unexpired_rid}", "createTime": fresh_ts},
+                ]
+                if not _is_deleted("firestore_database", f"cohort-{expired_rid}"):
+                    items.append({"name": f"projects/p/databases/cohort-{expired_rid}", "createTime": fresh_ts})
+                if not _is_deleted("firestore_database", "cohort-gh-agedcrashed-1"):
+                    items.append({"name": "projects/p/databases/cohort-gh-agedcrashed-1", "createTime": aged_ts})
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(items), "")
+
+            if cmd[:3] == ["gcloud", "tasks", "queues"] and "list" in cmd:
+                items = [{"name": f"projects/p/locations/us-central1/queues/cohort-{unexpired_rid}-tasks"}]
+                if not _is_deleted("cloud_tasks_queue", f"cohort-{expired_rid}-tasks"):
+                    items.append({"name": f"projects/p/locations/us-central1/queues/cohort-{expired_rid}-tasks"})
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(items), "")
+
+            if cmd[:3] == ["gcloud", "workflows", "list"]:
+                aged_ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_epoch - 7200))
+                fresh_ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_epoch - 300))
+                items = [
+                    {"name": f"projects/p/locations/us-central1/workflows/cohort-{unexpired_rid}-c11-abcd", "createTime": fresh_ts},
+                ]
+                if not _is_deleted("cloud_workflow", "cohort-gh-agedcrashed-1-c11-9999"):
+                    items.append(
+                        {"name": "projects/p/locations/us-central1/workflows/cohort-gh-agedcrashed-1-c11-9999", "createTime": aged_ts}
+                    )
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(items), "")
+
+            # Delete dispatch
+            deleted_cmds.append(list(cmd))
+            if cmd[:3] == ["gcloud", "eventarc", "triggers"] and "delete" in cmd:
+                deleted_items.append(("eventarc_trigger", cmd[4]))
+            elif cmd[:3] == ["gcloud", "eventarc", "channels"] and "delete" in cmd:
+                deleted_items.append(("eventarc_channel", cmd[4]))
+            elif cmd[:3] == ["gcloud", "eventarc", "message-buses"] and "delete" in cmd:
+                deleted_items.append(("eventarc_message_bus", cmd[4]))
+            elif cmd[:3] == ["gcloud", "run", "services"] and "delete" in cmd:
+                deleted_items.append(("cloud_run_service", cmd[4]))
+            elif cmd[:3] == ["gcloud", "pubsub", "subscriptions"] and "delete" in cmd:
+                deleted_items.append(("pubsub_subscription", cmd[4]))
+            elif cmd[:3] == ["gcloud", "pubsub", "topics"] and "delete" in cmd:
+                deleted_items.append(("pubsub_topic", cmd[4]))
+            elif cmd[:3] == ["gcloud", "spanner", "instances"] and "delete" in cmd:
+                deleted_items.append(("spanner_instance", cmd[4]))
+            elif cmd[:3] == ["gcloud", "storage", "rm"]:
+                deleted_items.append(("gcs_bucket", cmd[4].removeprefix("gs://")))
+            elif cmd[:3] == ["gcloud", "secrets", "delete"]:
+                deleted_items.append(("secret_manager_secret", cmd[3]))
+            elif cmd[:3] == ["gcloud", "firestore", "databases"] and "delete" in cmd:
+                db = next(a.split("=", 1)[1] for a in cmd if a.startswith("--database="))
+                deleted_items.append(("firestore_database", db))
+            elif cmd[:3] == ["gcloud", "tasks", "queues"] and "delete" in cmd:
+                deleted_items.append(("cloud_tasks_queue", cmd[4]))
+            elif cmd[:3] == ["gcloud", "workflows", "delete"]:
+                deleted_items.append(("cloud_workflow", cmd[3]))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        # 1. Verify scan_expired_ephemeral_orphans detects all expired & aged resources and excludes protected/unexpired/active
+        found = scan_expired_ephemeral_orphans(
+            "gcp-migration-bridges-ci",
+            "us-central1",
+            now=now_epoch,
+            exclude_run_id=active_rid,
+            run_cmd=_fake_gcloud,
+        )
+        found_keys = [(r.resource_type, r.identifier) for r in found]
+        self.assertIn(("eventarc_trigger", f"cohort-{expired_rid}-trig"), found_keys)
+        self.assertIn(("eventarc_channel", f"cohort-{expired_rid}-chan"), found_keys)
+        self.assertIn(("eventarc_message_bus", f"cohort-{expired_rid}-bus"), found_keys)
+        self.assertIn(("cloud_run_service", f"aws-dynamodb-{expired_rid}"), found_keys)
+        self.assertIn(("pubsub_subscription", f"cohort-{expired_rid}-sub"), found_keys)
+        self.assertIn(("pubsub_topic", f"cohort-{expired_rid}-topic"), found_keys)
+        self.assertIn(("firestore_database", f"cohort-{expired_rid}"), found_keys)
+        self.assertIn(("firestore_database", "cohort-gh-agedcrashed-1"), found_keys)
+        self.assertIn(("spanner_instance", f"cohort-{expired_rid}"), found_keys)
+        self.assertIn(("gcs_bucket", f"gcp-migration-bridges-ci-cohort-{expired_rid}"), found_keys)
+        self.assertIn(("secret_manager_secret", f"cohort-{expired_rid}-secret"), found_keys)
+        self.assertIn(("cloud_tasks_queue", f"cohort-{expired_rid}-tasks"), found_keys)
+        self.assertIn(("cloud_workflow", "cohort-gh-agedcrashed-1-c11-9999"), found_keys)
+
+        # Protected & unexpired & excluded run MUST NOT be present
+        for _, ident in found_keys:
+            self.assertNotIn("tfstate", ident)
+            self.assertNotEqual(ident, "(default)")
+            self.assertNotIn(unexpired_rid, ident)
+            self.assertNotIn(active_rid, ident)
+
+        # Dependency order: triggers & channels before message-buses; subscriptions before topics
+        self.assertLess(
+            found_keys.index(("eventarc_trigger", f"cohort-{expired_rid}-trig")),
+            found_keys.index(("eventarc_message_bus", f"cohort-{expired_rid}-bus")),
+        )
+        self.assertLess(
+            found_keys.index(("eventarc_channel", f"cohort-{expired_rid}-chan")),
+            found_keys.index(("eventarc_message_bus", f"cohort-{expired_rid}-bus")),
+        )
+        self.assertLess(
+            found_keys.index(("pubsub_subscription", f"cohort-{expired_rid}-sub")),
+            found_keys.index(("pubsub_topic", f"cohort-{expired_rid}-topic")),
+        )
+
+        # 2. Verify destroy_and_verify_zero_orphans(sweep_expired_only=True) purges all of them cleanly
+        summary = destroy_and_verify_zero_orphans(
+            project_id="gcp-migration-bridges-ci",
+            region="us-central1",
+            run_id=active_rid,
+            sweep_expired_only=True,
+            now=now_epoch,
+            settle_seconds=0.0,
+            run_cmd=_fake_gcloud,
+        )
+        self.assertEqual(summary["remaining_orphans"], [])
+        self.assertEqual(len(summary["stragglers_deleted"]), len(found_keys))
+        self.assertEqual(len(summary["stragglers_found"]), len(found_keys))
+
+        # 3. Verify CLI --sweep-expired-only & SWEEP_EXPIRED=true wiring in destroy.main()
+        deleted_items.clear()
+        deleted_cmds.clear()
+        with (
+            mock.patch("subprocess.run", side_effect=_fake_gcloud),
+            mock.patch("time.sleep"),
+            mock.patch("time.time", return_value=float(now_epoch)),
+        ):
+            rc = destroy_main(
+                [
+                    "--project-id",
+                    "gcp-migration-bridges-ci",
+                    "--region",
+                    "us-central1",
+                    "--run-id",
+                    active_rid,
+                    "--sweep-expired-only",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(deleted_items), len(found_keys))
+
+        # 4. Verify SWEEP_EXPIRED=true with sweep_expired=True during teardown
+        deleted_items.clear()
+        deleted_cmds.clear()
+        with (
+            mock.patch.dict(os.environ, {"SWEEP_EXPIRED": "true"}, clear=False),
+            mock.patch("subprocess.run", side_effect=_fake_gcloud),
+            mock.patch("time.sleep"),
+            mock.patch("time.time", return_value=float(now_epoch)),
+        ):
+            rc2 = destroy_main(
+                [
+                    "--project-id",
+                    "gcp-migration-bridges-ci",
+                    "--region",
+                    "us-central1",
+                    "--run-id",
+                    active_rid,
+                    "--skip-terraform",
+                ]
+            )
+        self.assertEqual(rc2, 0)
+        # Active run's Cloud Run service + all expired items from gh-46580873083-1 / aged runs purged
+        self.assertIn(("cloud_run_service", f"aws-dynamodb-{active_rid}"), deleted_items)
+        self.assertIn(("spanner_instance", f"cohort-{expired_rid}"), deleted_items)
 
 
 if __name__ == "__main__":

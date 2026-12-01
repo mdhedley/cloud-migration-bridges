@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import tempfile
 import uuid
 from typing import Any
 
@@ -13,13 +14,23 @@ def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
     samples_dir = ctx.checkout.primary_dir / "spring-cloud-aws-samples"
     assert samples_dir.is_dir() and (samples_dir / "pom.xml").is_file()
     if shutil.which("mvn"):
-        proc = ctx.run_cmd(
-            ["mvn", "-B", "-q", "-DskipTests", "test-compile", "-pl", "."],
-            cwd=samples_dir,
-            timeout=180.0,
-        )
-        if proc.returncode == 0:
-            checks.append("maven_spring_cloud_aws_samples_validated")
+        with tempfile.TemporaryDirectory(prefix="cohort-c03-m2-") as m2_tmp:
+            proc = ctx.run_cmd(
+                [
+                    "mvn",
+                    "-B",
+                    "-q",
+                    "-DskipTests",
+                    f"-Dmaven.repo.local={m2_tmp}",
+                    "test-compile",
+                    "-pl",
+                    ".",
+                ],
+                cwd=samples_dir,
+                timeout=180.0,
+            )
+            if proc.returncode == 0:
+                checks.append("maven_spring_cloud_aws_samples_validated")
 
     tag = uuid.uuid4().hex[:8]
     actor = f"c03-{ctx.run_id}-{tag}@corp.com"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import tempfile
 import uuid
 from typing import Any
 
@@ -18,9 +19,19 @@ from .base import (
 
 def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
     if shutil.which("dotnet") and any((ctx.checkout.primary_dir / "src").rglob("*.csproj")):
-        proc = ctx.run_cmd(["dotnet", "restore", "--no-cache"], cwd=ctx.checkout.primary_dir / "src", timeout=120.0)
-        if proc.returncode == 0:
-            checks.append("dotnet_todo_cosmos_restored")
+        with tempfile.TemporaryDirectory(prefix="cohort-c08-nuget-") as nuget_tmp:
+            nuget_env = {
+                "NUGET_PACKAGES": nuget_tmp,
+                "DOTNET_CLI_HOME": nuget_tmp,
+            }
+            proc = ctx.run_cmd(
+                ["dotnet", "restore", "--no-cache", "--packages", nuget_tmp],
+                cwd=ctx.checkout.primary_dir / "src",
+                env=nuget_env,
+                timeout=120.0,
+            )
+            if proc.returncode == 0:
+                checks.append("dotnet_todo_cosmos_restored")
 
     for repo_url, cdir in ctx.checkout.companion_dirs.items():
         if "python" in repo_url and any(cdir.rglob("*.py")):

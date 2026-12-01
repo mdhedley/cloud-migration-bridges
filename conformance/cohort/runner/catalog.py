@@ -362,14 +362,14 @@ def clone_pinned_repository(
     git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     remote_url = repo_url if repo_url.endswith(".git") else f"{repo_url}.git"
 
-    def _run_git(args: list[str]) -> subprocess.CompletedProcess[str]:
+    def _run_git(args: list[str], *, timeout: int = 300) -> subprocess.CompletedProcess[str]:
         proc = exec_fn(
             ["git", *args],
             cwd=str(dest_dir),
             env=git_env,
             capture_output=True,
             text=True,
-            timeout=180,
+            timeout=timeout,
             check=False,
         )
         if proc.returncode != 0:
@@ -395,7 +395,16 @@ def clone_pinned_repository(
 
     _run_git(["init", "-q"])
     _run_git(["remote", "add", "origin", remote_url])
-    _run_git([*auth_args, "fetch", "--depth", "1", "origin", pinned_commit])
+    try:
+        _run_git(
+            [*auth_args, "fetch", "--filter=blob:none", "--depth", "1", "origin", pinned_commit],
+            timeout=300,
+        )
+    except CatalogValidationError:
+        _run_git(
+            [*auth_args, "fetch", "--depth", "1", "origin", pinned_commit],
+            timeout=300,
+        )
     _run_git(["checkout", "-q", "FETCH_HEAD"])
 
     head_proc = _run_git(["rev-parse", "HEAD"])
@@ -407,6 +416,7 @@ def clone_pinned_repository(
 
     verify_subpaths_exist(dest_dir, subpaths, label or repo_url)
     verify_license_file_on_disk(dest_dir, spdx_license, license_file, label or repo_url)
+    shutil.rmtree(dest_dir / ".git", ignore_errors=True)
     return dest_dir
 
 
