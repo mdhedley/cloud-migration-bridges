@@ -158,7 +158,7 @@ resource "google_cloud_run_v2_service" "bridge" {
 
     scaling {
       min_instance_count = 0
-      max_instance_count = 2
+      max_instance_count = 1
     }
 
     containers {
@@ -352,6 +352,14 @@ resource "google_cloud_run_v2_service" "bridge" {
         content {
           name  = "VERTEX_FORCE_GEMINI_TRANSLATION"
           value = "true"
+        }
+      }
+
+      dynamic "env" {
+        for_each = each.key == "aws-kinesis" ? [1] : []
+        content {
+          name  = "KINESIS_ITERATOR_HMAC_KEY"
+          value = sha256("kinesis-hmac-${var.run_id}")
         }
       }
     }

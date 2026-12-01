@@ -68,7 +68,7 @@ def render_markdown_report(report: dict[str, Any]) -> str:
     ]
     for r in gate_a.get("results") or []:
         checks_str = ", ".join(r.get("checks") or [])
-        err_str = str(r.get("error") or "").replace("\n", " ")[:160]
+        err_str = str(r.get("error") or "").replace("\n", " ")[:400]
         lines.append(
             f"| `{r.get('cohort_id')}` | `{r.get('status')}` | {r.get('duration_seconds', 0)} | {checks_str} | {err_str} |"
         )

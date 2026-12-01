@@ -77,8 +77,9 @@ def _ensure_kind_sidecar_pod(ctx: AdapterContext, tag: str) -> str:
                     "restartPolicy": "Always",
                     "ports": [{"containerPort": 8082}],
                     "env": [
-                        {"name": "BRIDGE_LISTEN_ADDR", "value": "127.0.0.1:8082"},
+                        {"name": "BRIDGE_LISTEN_ADDR", "value": "0.0.0.0:8082"},
                         {"name": "AUTH_MODE", "value": "WORKLOAD_PASSTHROUGH"},
+                        {"name": "BRIDGE_ALLOW_NON_LOOPBACK_PASSTHROUGH", "value": "true"},
                         {"name": "BRIDGE_STORE_DRIVER", "value": "memory"},
                         {"name": "AUTO_PROVISION_DEV", "value": "true"},
                     ],
@@ -106,7 +107,14 @@ def _ensure_kind_sidecar_pod(ctx: AdapterContext, tag: str) -> str:
         manifest_path = Path(tmp.name)
 
     try:
-        ctx.run_cmd(["kubectl", "--context", f"kind-{cluster_name}", "apply", "-f", str(manifest_path)], timeout=60.0)
+        apply_proc = ctx.run_cmd(
+            ["kubectl", "--context", f"kind-{cluster_name}", "apply", "-f", str(manifest_path)],
+            timeout=60.0,
+        )
+        if apply_proc.returncode != 0:
+            raise RuntimeError(
+                f"kubectl apply failed for pod {pod_name}: {apply_proc.stderr or apply_proc.stdout}"
+            )
         wait_proc = ctx.run_cmd(
             [
                 "kubectl",

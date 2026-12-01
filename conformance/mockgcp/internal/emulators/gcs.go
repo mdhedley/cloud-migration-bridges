@@ -211,6 +211,33 @@ func (g *GCSEmulator) handleStorage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// /storage/v1/b/{srcB}/o/{srcO}/rewriteTo/b/{dstB}/o/{dstO}
+	for rwIdx := 4; rwIdx+4 < len(parts); rwIdx++ {
+		if parts[rwIdx] == "rewriteTo" && parts[rwIdx+1] == "b" && parts[rwIdx+3] == "o" {
+			if r.Method != http.MethodPost {
+				writeJSONError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Expected POST for rewrite")
+				return
+			}
+			srcObj, err := url.PathUnescape(strings.Join(parts[3:rwIdx], "/"))
+			if err != nil || srcObj == "" {
+				writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid source object name")
+				return
+			}
+			dstBucket, err := url.PathUnescape(parts[rwIdx+2])
+			if err != nil || dstBucket == "" {
+				writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid destination bucket")
+				return
+			}
+			dstObj, err := url.PathUnescape(strings.Join(parts[rwIdx+4:], "/"))
+			if err != nil || dstObj == "" {
+				writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid destination object name")
+				return
+			}
+			g.handleRewriteObject(w, r, bucket, srcObj, dstBucket, dstObj)
+			return
+		}
+	}
+
 	// /storage/v1/b/{bucket}/o/{object}/compose
 	if len(parts) >= 5 && parts[len(parts)-1] == "compose" {
 		if r.Method != http.MethodPost {
@@ -401,14 +428,52 @@ func (g *GCSEmulator) handleGetObject(w http.ResponseWriter, r *http.Request, bu
 }
 
 func (g *GCSEmulator) handlePatchObject(w http.ResponseWriter, r *http.Request, bucket, objName string) {
-	var patch struct {
-		ContentType  string            `json:"contentType"`
-		StorageClass string            `json:"storageClass"`
-		Metadata     map[string]string `json:"metadata"`
+	rawBody, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Failed to read JSON patch")
+		return
 	}
-	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+	var rawTop map[string]json.RawMessage
+	if err := json.Unmarshal(rawBody, &rawTop); err != nil || rawTop == nil {
 		writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid JSON patch")
 		return
+	}
+
+	isPut := r.Method == http.MethodPut
+	var putSC string
+	if scRaw, hasSC := rawTop["storageClass"]; hasSC && !bytes.Equal(bytes.TrimSpace(scRaw), []byte("null")) {
+		if !isPut {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "storageClass is immutable on Objects: patch")
+			return
+		}
+		if err := json.Unmarshal(scRaw, &putSC); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid storageClass")
+			return
+		}
+	}
+
+	var hasCT, clearCT bool
+	var nextCT string
+	if ctRaw, ok := rawTop["contentType"]; ok {
+		hasCT = true
+		if bytes.Equal(bytes.TrimSpace(ctRaw), []byte("null")) {
+			clearCT = true
+		} else if err := json.Unmarshal(ctRaw, &nextCT); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid contentType")
+			return
+		}
+	}
+
+	var hasMeta, clearMeta bool
+	var metaPatch map[string]*string
+	if metaRaw, ok := rawTop["metadata"]; ok {
+		hasMeta = true
+		if bytes.Equal(bytes.TrimSpace(metaRaw), []byte("null")) {
+			clearMeta = true
+		} else if err := json.Unmarshal(metaRaw, &metaPatch); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid metadata")
+			return
+		}
 	}
 
 	g.mu.Lock()
@@ -424,14 +489,47 @@ func (g *GCSEmulator) handlePatchObject(w http.ResponseWriter, r *http.Request, 
 		writeJSONError(w, http.StatusNotFound, "NOT_FOUND", "Object not found")
 		return
 	}
-	if patch.ContentType != "" {
-		ver.ContentType = patch.ContentType
+	if isPut && putSC != "" && putSC != ver.StorageClass {
+		g.mu.Unlock()
+		writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "storageClass cannot be changed on Objects: update")
+		return
 	}
-	if patch.StorageClass != "" {
-		ver.StorageClass = patch.StorageClass
+	if hasCT {
+		if clearCT {
+			ver.ContentType = ""
+		} else if nextCT != "" {
+			ver.ContentType = nextCT
+		}
 	}
-	if patch.Metadata != nil {
-		ver.Metadata = maps.Clone(patch.Metadata)
+	if hasMeta {
+		if clearMeta {
+			ver.Metadata = nil
+		} else if isPut {
+			next := make(map[string]string, len(metaPatch))
+			for k, v := range metaPatch {
+				if v != nil {
+					next[k] = *v
+				}
+			}
+			if len(next) == 0 {
+				ver.Metadata = nil
+			} else {
+				ver.Metadata = next
+			}
+		} else {
+			for k, v := range metaPatch {
+				if v == nil {
+					delete(ver.Metadata, k)
+				} else {
+					if ver.Metadata == nil {
+						ver.Metadata = make(map[string]string)
+					}
+					ver.Metadata[k] = *v
+				}
+			}
+		}
+	} else if isPut {
+		ver.Metadata = nil
 	}
 	ver.Metageneration++
 	ver.Updated = time.Now().UTC()
@@ -439,6 +537,108 @@ func (g *GCSEmulator) handlePatchObject(w http.ResponseWriter, r *http.Request, 
 	g.mu.Unlock()
 
 	writeGCSJSON(w, http.StatusOK, wireObj)
+}
+
+func (g *GCSEmulator) handleRewriteObject(w http.ResponseWriter, r *http.Request, srcBucket, srcObj, dstBucket, dstObj string) {
+	rawBody, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Failed to read rewrite request")
+		return
+	}
+	var reqCT, reqSC string
+	var hasMeta, clearMeta bool
+	var reqMeta map[string]*string
+	if len(bytes.TrimSpace(rawBody)) > 0 {
+		var rawTop map[string]json.RawMessage
+		if err := json.Unmarshal(rawBody, &rawTop); err != nil || rawTop == nil {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid JSON rewrite body")
+			return
+		}
+		if ctRaw, ok := rawTop["contentType"]; ok && !bytes.Equal(bytes.TrimSpace(ctRaw), []byte("null")) {
+			if err := json.Unmarshal(ctRaw, &reqCT); err != nil {
+				writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid contentType")
+				return
+			}
+		}
+		if scRaw, ok := rawTop["storageClass"]; ok && !bytes.Equal(bytes.TrimSpace(scRaw), []byte("null")) {
+			if err := json.Unmarshal(scRaw, &reqSC); err != nil {
+				writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid storageClass")
+				return
+			}
+		}
+		if metaRaw, ok := rawTop["metadata"]; ok {
+			hasMeta = true
+			if bytes.Equal(bytes.TrimSpace(metaRaw), []byte("null")) {
+				clearMeta = true
+			} else if err := json.Unmarshal(metaRaw, &reqMeta); err != nil {
+				writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid metadata")
+				return
+			}
+		}
+	}
+
+	g.mu.Lock()
+	srcBkt, ok := g.buckets[srcBucket]
+	if !ok {
+		g.mu.Unlock()
+		writeJSONError(w, http.StatusNotFound, "NOT_FOUND", "Source bucket not found")
+		return
+	}
+	srcVer := findObjectVersion(srcBkt.objects[srcObj], strings.TrimSpace(r.URL.Query().Get("sourceGeneration")))
+	if srcVer == nil {
+		g.mu.Unlock()
+		writeJSONError(w, http.StatusNotFound, "NOT_FOUND", "Source object not found")
+		return
+	}
+	dstBkt, ok := g.buckets[dstBucket]
+	if !ok {
+		g.mu.Unlock()
+		writeJSONError(w, http.StatusNotFound, "NOT_FOUND", "Destination bucket not found")
+		return
+	}
+	ct := srcVer.ContentType
+	if reqCT != "" {
+		ct = reqCT
+	}
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	sc := srcVer.StorageClass
+	if reqSC != "" {
+		sc = reqSC
+	}
+	if sc == "" {
+		sc = "STANDARD"
+	}
+	var meta map[string]string
+	if hasMeta {
+		if !clearMeta {
+			next := make(map[string]string, len(reqMeta))
+			for k, v := range reqMeta {
+				if v != nil {
+					next[k] = *v
+				}
+			}
+			if len(next) > 0 {
+				meta = next
+			}
+		}
+	} else {
+		meta = maps.Clone(srcVer.Metadata)
+	}
+	ver := g.buildObjectVersion(dstBucket, dstObj, ct, sc, meta, srcVer.Data)
+	dstBkt.objects[dstObj] = append(dstBkt.objects[dstObj], ver)
+	wireObj := ver.wire()
+	sizeStr := strconv.Itoa(len(ver.Data))
+	g.mu.Unlock()
+
+	writeGCSJSON(w, http.StatusOK, map[string]any{
+		"kind":                "storage#rewriteResponse",
+		"totalBytesRewritten": sizeStr,
+		"objectSize":          sizeStr,
+		"done":                true,
+		"resource":            wireObj,
+	})
 }
 
 func (g *GCSEmulator) handleDeleteObject(w http.ResponseWriter, r *http.Request, bucket, objName string) {
@@ -497,8 +697,9 @@ func (g *GCSEmulator) handleComposeObject(w http.ResponseWriter, r *http.Request
 			Generation string `json:"generation"`
 		} `json:"sourceObjects"`
 		Destination struct {
-			ContentType string            `json:"contentType"`
-			Metadata    map[string]string `json:"metadata"`
+			ContentType  string            `json:"contentType"`
+			StorageClass string            `json:"storageClass"`
+			Metadata     map[string]string `json:"metadata"`
 		} `json:"destination"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.SourceObjects) == 0 {
@@ -527,7 +728,11 @@ func (g *GCSEmulator) handleComposeObject(w http.ResponseWriter, r *http.Request
 	if ct == "" {
 		ct = "application/octet-stream"
 	}
-	ver := g.buildObjectVersion(bucket, destName, ct, "STANDARD", req.Destination.Metadata, buf.Bytes())
+	sc := strings.TrimSpace(req.Destination.StorageClass)
+	if sc == "" {
+		sc = "STANDARD"
+	}
+	ver := g.buildObjectVersion(bucket, destName, ct, sc, req.Destination.Metadata, buf.Bytes())
 	b.objects[destName] = append(b.objects[destName], ver)
 	wireObj := ver.wire()
 	g.mu.Unlock()

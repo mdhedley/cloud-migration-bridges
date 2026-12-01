@@ -338,7 +338,19 @@ class BridgeProxyServer:
             def log_message(self, format: str, *args: object) -> None:  # noqa: A002
                 return
 
+            def handle_expect_100(self) -> bool:
+                self._sent_100_continue = True
+                return super().handle_expect_100()
+
             def _proxy(self) -> None:
+                if (
+                    not getattr(self, "_sent_100_continue", False)
+                    and "100-continue" in (self.headers.get("Expect") or "").lower()
+                    and self.request_version == "HTTP/1.1"
+                ):
+                    self.send_response_only(100, "Continue")
+                    self.end_headers()
+                self._sent_100_continue = False
                 req_body = _read_request_body(self)
                 orig_host = (self.headers.get("Host") or "").strip()
 
@@ -417,17 +429,28 @@ class BridgeProxyServer:
                     self.send_header("Content-Type", "text/plain; charset=utf-8")
                     self.send_header("Content-Length", str(len(msg)))
                     self.end_headers()
-                    self.wfile.write(msg)
+                    if self.command.upper() != "HEAD":
+                        self.wfile.write(msg)
                     return
 
+                is_head = self.command.upper() == "HEAD"
                 self.send_response(status, reason)
+                saw_content_length = False
                 for hk, hv in resp_headers:
-                    if hk.lower() in HOP_BY_HOP_HEADERS or hk.lower() == "content-length":
+                    lk = hk.lower()
+                    if lk in HOP_BY_HOP_HEADERS:
                         continue
+                    if lk == "content-length":
+                        if not is_head or status in (204, 304):
+                            continue
+                        saw_content_length = True
                     self.send_header(hk, hv)
-                self.send_header("Content-Length", str(len(resp_body)))
+                if not is_head and status not in (204, 304):
+                    self.send_header("Content-Length", str(len(resp_body)))
+                elif is_head and not saw_content_length and status not in (204, 304):
+                    self.send_header("Content-Length", "0")
                 self.end_headers()
-                if self.command.upper() != "HEAD" and resp_body:
+                if not is_head and resp_body:
                     self.wfile.write(resp_body)
 
             def do_GET(self) -> None:
