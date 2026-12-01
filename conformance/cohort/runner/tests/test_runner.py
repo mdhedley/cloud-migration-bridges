@@ -34,6 +34,7 @@ from conformance.cohort.runner.cli import (
     validate_run_id,
 )
 from conformance.cohort.runner.destroy import (
+    _run_terraform_destroy,
     destroy_and_verify_zero_orphans,
     main as destroy_main,
     scan_expired_ephemeral_orphans,
@@ -50,12 +51,16 @@ from conformance.cohort.runner.gates.gate_b import (
 from conformance.cohort.runner.gates.gate_c import detect_memory_fallback, evaluate_audit_logs
 from conformance.cohort.runner.proxy import BridgeProxyPool
 from conformance.cohort.runner.up import (
+    DEFAULT_TF_TRANSIENT_BACKOFFS,
     _prune_docker_build_cache,
     build_docker_build_command,
     build_terraform_vars,
     declared_terraform_variables,
+    is_transient_terraform_error,
     provision_cohort,
     terraform_apply,
+    terraform_init,
+    wait_for_eventarc_bus_ready,
     wait_for_services_ready,
 )
 from conformance.cohort.runner.verify import render_markdown_report, write_reports
@@ -5185,6 +5190,583 @@ class CohortIteration16Tests(unittest.TestCase):
             self.assertEqual(parsed_sas.get("sr"), ["c"])
             self.assertEqual(parsed_sas.get("sp"), ["racwdl"])
             self.assertIn("sig", parsed_sas)
+
+
+class Iteration22ResilienceTests(unittest.TestCase):
+    ATTEMPT11_WIF_504 = (
+        'Error: error loading state: Failed to open state file at '
+        'gs://gcp-migration-bridges-ci-tfstate/layer3-train/gh-46659802545-1/default.tfstate: '
+        'Get "https://storage.googleapis.com/gcp-migration-bridges-ci-tfstate/layer3-train/'
+        'gh-46659802545-1/default.tfstate": oauth2/google: unable to generate access token: '
+        'Post "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/'
+        'ci-train-runner@gcp-migration-bridges-ci.iam.gserviceaccount.com:generateAccessToken": '
+        'oauth2/google/externalaccount: status code 504: upstream request timeout'
+    )
+
+    def test_wait_for_eventarc_bus_ready_retries_404_and_fails_on_403_or_timeout(self) -> None:
+        import contextlib
+        import io
+        import urllib.error
+        from unittest import mock
+
+        # 1. Retries 404 -> 503 -> 200
+        responses = iter([(404, "bus not found"), (503, "backend unavailable"), (200, "")])
+        sleeps: list[float] = []
+        status = wait_for_eventarc_bus_ready(
+            "gcp-migration-bridges-ci",
+            "us-central1",
+            "cohort-run1-bus",
+            timeout_seconds=30.0,
+            poll_interval=5.0,
+            probe_fn=lambda: next(responses),
+            sleep_fn=sleeps.append,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(sleeps, [5.0, 5.0])
+
+        # 2. Fails immediately on 403 (non-transient) without sleeping
+        sleeps.clear()
+        calls = 0
+
+        def _forbidden_probe() -> tuple[int, str]:
+            nonlocal calls
+            calls += 1
+            return 403, "PERMISSION_DENIED"
+
+        with self.assertRaises(RuntimeError) as exc_403:
+            wait_for_eventarc_bus_ready(
+                "gcp-migration-bridges-ci",
+                "us-central1",
+                "cohort-run1-bus",
+                timeout_seconds=30.0,
+                poll_interval=5.0,
+                probe_fn=_forbidden_probe,
+                sleep_fn=sleeps.append,
+            )
+        self.assertEqual(calls, 1)
+        self.assertEqual(sleeps, [])
+        self.assertIn("non-transient status=403", str(exc_403.exception))
+
+        # 3. Fails cleanly on timeout when 404 persists
+        sleeps.clear()
+        with self.assertRaises(RuntimeError) as exc_to:
+            wait_for_eventarc_bus_ready(
+                "gcp-migration-bridges-ci",
+                "us-central1",
+                "cohort-run1-bus",
+                timeout_seconds=10.0,
+                poll_interval=5.0,
+                probe_fn=lambda: (404, "not propagated"),
+                sleep_fn=sleeps.append,
+            )
+        self.assertEqual(sleeps, [5.0, 5.0])
+        self.assertIn("Timed out after 10.0s", str(exc_to.exception))
+        self.assertIn("last_status=404", str(exc_to.exception))
+
+        # 4. Default probe posts exact Eventarc :publish CloudEvent JSON without logging bearer token
+        seen_reqs: list[tuple[str, dict[str, str], dict[str, Any]]] = []
+        fake_secret_tok = "ya29.fakeEventarcProbeTokenXYZ"
+        attempt_counter = 0
+
+        class _FakeResp:
+            status = 200
+
+            def __enter__(self) -> "_FakeResp":
+                return self
+
+            def __exit__(self, *_: object) -> None:
+                return None
+
+        def _fake_urlopen(req: Any, timeout: float = 0, context: Any = None) -> _FakeResp:
+            nonlocal attempt_counter
+            _ = timeout, context
+            attempt_counter += 1
+            hdrs = {k.lower(): v for k, v in req.header_items()}
+            body = json.loads(req.data.decode("utf-8"))
+            seen_reqs.append((req.full_url, hdrs, body))
+            if attempt_counter == 1:
+                raise urllib.error.HTTPError(
+                    req.full_url,
+                    404,
+                    "Not Found",
+                    hdrs={},  # type: ignore[arg-type]
+                    fp=io.BytesIO(b'{"error":{"message":"Bus not found"}}'),
+                )
+            return _FakeResp()
+
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        with (
+            mock.patch(
+                "conformance.cohort.runner.up._fetch_gcp_access_token",
+                return_value=fake_secret_tok,
+            ),
+            mock.patch("conformance.cohort.runner.up.urllib.request.urlopen", side_effect=_fake_urlopen),
+            contextlib.redirect_stdout(out_buf),
+            contextlib.redirect_stderr(err_buf),
+        ):
+            sleeps.clear()
+            res = wait_for_eventarc_bus_ready(
+                "gcp-migration-bridges-ci",
+                "us-central1",
+                "cohort-gh-1-bus",
+                timeout_seconds=30.0,
+                poll_interval=2.0,
+                sleep_fn=sleeps.append,
+            )
+        self.assertEqual(res, 200)
+        self.assertEqual(sleeps, [2.0])
+        self.assertEqual(len(seen_reqs), 2)
+        url, hdrs, outer_body = seen_reqs[0]
+        self.assertEqual(
+            url,
+            "https://eventarcpublishing.googleapis.com/v1/projects/gcp-migration-bridges-ci"
+            "/locations/us-central1/messageBuses/cohort-gh-1-bus:publish",
+        )
+        self.assertEqual(hdrs.get("authorization"), f"Bearer {fake_secret_tok}")
+        self.assertEqual(hdrs.get("content-type"), "application/json")
+        ce = json.loads(outer_body["jsonMessage"])
+        self.assertEqual(ce["specversion"], "1.0")
+        self.assertEqual(ce["source"], "bridge.readiness")
+        self.assertEqual(ce["type"], "bridge.readiness.ping")
+        self.assertNotIn(fake_secret_tok, out_buf.getvalue())
+        self.assertNotIn(fake_secret_tok, err_buf.getvalue())
+
+    def test_provision_cohort_invokes_eventarc_readiness_only_when_bus_and_bridge_present(self) -> None:
+        from unittest import mock
+
+        ctx = build_run_context(
+            project_id="gcp-migration-bridges-ci",
+            region="us-central1",
+            run_id="eb-ready-1",
+            expires_epoch=int(time.time()) + 2700,
+            cohort_ids="C-01",
+            repo_root=REPO_ROOT_DEFAULT,
+        )
+
+        # Case 1: aws-eventbridge + eventarc_message_bus_id present -> calls wait_for_eventarc_bus_ready
+        with tempfile.TemporaryDirectory() as td:
+            state_path = Path(td) / "state1.json"
+            with (
+                mock.patch("conformance.cohort.runner.up.terraform_init"),
+                mock.patch(
+                    "conformance.cohort.runner.up.terraform_apply",
+                    return_value={
+                        "service_urls": {"aws-eventbridge": "https://eb.example.run.app"},
+                        "eventarc_message_bus_id": "cohort-eb-ready-1-bus",
+                    },
+                ),
+                mock.patch(
+                    "conformance.cohort.runner.up.wait_for_services_ready",
+                    return_value={"aws-eventbridge": 200},
+                ),
+                mock.patch(
+                    "conformance.cohort.runner.up.wait_for_eventarc_bus_ready",
+                    return_value=200,
+                ) as mock_eb_wait,
+            ):
+                provision_cohort(
+                    ctx=ctx,
+                    image_tag="a" * 40,
+                    skip_build=True,
+                    skip_ready_wait=False,
+                    state_file=state_path,
+                )
+            mock_eb_wait.assert_called_once_with(
+                "gcp-migration-bridges-ci",
+                "us-central1",
+                "cohort-eb-ready-1-bus",
+            )
+
+        # Case 2: aws-eventbridge absent -> skipped
+        with tempfile.TemporaryDirectory() as td:
+            state_path = Path(td) / "state2.json"
+            with (
+                mock.patch("conformance.cohort.runner.up.terraform_init"),
+                mock.patch(
+                    "conformance.cohort.runner.up.terraform_apply",
+                    return_value={
+                        "service_urls": {"aws-dynamodb": "https://ddb.example.run.app"},
+                        "eventarc_message_bus_id": "cohort-eb-ready-1-bus",
+                    },
+                ),
+                mock.patch(
+                    "conformance.cohort.runner.up.wait_for_services_ready",
+                    return_value={"aws-dynamodb": 200},
+                ),
+                mock.patch("conformance.cohort.runner.up.wait_for_eventarc_bus_ready") as mock_eb_wait,
+            ):
+                provision_cohort(
+                    ctx=ctx,
+                    image_tag="a" * 40,
+                    skip_build=True,
+                    skip_ready_wait=False,
+                    state_file=state_path,
+                )
+            mock_eb_wait.assert_not_called()
+
+        # Case 3: eventarc_message_bus_id absent -> skipped
+        with tempfile.TemporaryDirectory() as td:
+            state_path = Path(td) / "state3.json"
+            with (
+                mock.patch("conformance.cohort.runner.up.terraform_init"),
+                mock.patch(
+                    "conformance.cohort.runner.up.terraform_apply",
+                    return_value={
+                        "service_urls": {"aws-eventbridge": "https://eb.example.run.app"},
+                    },
+                ),
+                mock.patch(
+                    "conformance.cohort.runner.up.wait_for_services_ready",
+                    return_value={"aws-eventbridge": 200},
+                ),
+                mock.patch("conformance.cohort.runner.up.wait_for_eventarc_bus_ready") as mock_eb_wait,
+            ):
+                provision_cohort(
+                    ctx=ctx,
+                    image_tag="a" * 40,
+                    skip_build=True,
+                    skip_ready_wait=False,
+                    state_file=state_path,
+                )
+            mock_eb_wait.assert_not_called()
+
+    def test_is_transient_terraform_error_and_up_retries(self) -> None:
+        import contextlib
+        import io
+        from unittest import mock
+
+        self.assertTrue(is_transient_terraform_error(self.ATTEMPT11_WIF_504))
+        self.assertTrue(
+            is_transient_terraform_error(
+                "Error: Error acquiring the state lock: PreconditionFailed"
+            )
+        )
+        self.assertTrue(
+            is_transient_terraform_error(
+                'Post "https://sts.googleapis.com/v1/token": status code 503 unavailable'
+            )
+        )
+        self.assertTrue(
+            is_transient_terraform_error(
+                'Get "https://storage.googleapis.com/bucket/o": 429 rateLimitExceeded'
+            )
+        )
+        self.assertFalse(is_transient_terraform_error(""))
+        self.assertFalse(
+            is_transient_terraform_error(
+                "Error: googleapi: Error 403: Permission denied, PERMISSION_DENIED"
+            )
+        )
+        self.assertFalse(
+            is_transient_terraform_error("Error: Error waiting to create Service azure-eventgrid")
+        )
+        self.assertFalse(
+            is_transient_terraform_error("Error: container failed startup probe")
+        )
+        self.assertFalse(is_transient_terraform_error("Error: Unsupported argument"))
+
+        ctx = build_run_context(
+            project_id="gcp-migration-bridges-ci",
+            region="us-central1",
+            run_id="wif-retry-1",
+            expires_epoch=int(time.time()) + 2700,
+            cohort_ids="C-12",
+            repo_root=REPO_ROOT_DEFAULT,
+        )
+
+        # terraform_apply retries Attempt 11 WIF 504 twice, succeeds on 3rd attempt, never collects CR logs
+        apply_attempts = 0
+        output_attempts = 0
+        sleeps: list[float] = []
+
+        def _transient_apply_cmd(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            nonlocal apply_attempts, output_attempts
+            _ = kwargs
+            if cmd[0] == "terraform" and "apply" in cmd:
+                apply_attempts += 1
+                if apply_attempts <= 2:
+                    return subprocess.CompletedProcess(cmd, 1, "", self.ATTEMPT11_WIF_504)
+                return subprocess.CompletedProcess(cmd, 0, "Apply complete!", "")
+            if cmd[0] == "terraform" and "output" in cmd:
+                output_attempts += 1
+                if output_attempts == 1:
+                    return subprocess.CompletedProcess(cmd, 1, "", self.ATTEMPT11_WIF_504)
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"service_urls": {"value": {"aws-dynamodb": "https://d.run.app"}}}), ""
+                )
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with (
+            mock.patch("conformance.cohort.runner.up.collect_cloud_run_failure_logs") as mock_logs,
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            outs = terraform_apply(
+                ctx=ctx,
+                tf_vars={"project_id": ctx.project_id},
+                run_cmd=_transient_apply_cmd,
+                sleep_fn=sleeps.append,
+            )
+        self.assertEqual(outs["service_urls"], {"aws-dynamodb": "https://d.run.app"})
+        self.assertEqual(apply_attempts, 3)
+        self.assertEqual(output_attempts, 2)
+        self.assertEqual(sleeps, [5.0, 10.0, 5.0])
+        mock_logs.assert_not_called()
+
+        # Non-transient PERMISSION_DENIED fails fast (1 attempt, 0 sleeps, collects CR logs once)
+        fail_attempts = 0
+        sleeps.clear()
+
+        def _perm_denied_cmd(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            nonlocal fail_attempts
+            _ = kwargs
+            if cmd[0] == "terraform" and "apply" in cmd:
+                fail_attempts += 1
+                return subprocess.CompletedProcess(
+                    cmd, 1, "", "Error: googleapi: Error 403: PERMISSION_DENIED"
+                )
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with (
+            mock.patch("conformance.cohort.runner.up.collect_cloud_run_failure_logs") as mock_logs,
+            self.assertRaises(RuntimeError),
+        ):
+            terraform_apply(
+                ctx=ctx,
+                tf_vars={"project_id": ctx.project_id},
+                run_cmd=_perm_denied_cmd,
+                sleep_fn=sleeps.append,
+            )
+        self.assertEqual(fail_attempts, 1)
+        self.assertEqual(sleeps, [])
+        mock_logs.assert_called_once()
+
+        # Exhausted transient retries collect CR logs once on final failure
+        exhaust_attempts = 0
+        sleeps.clear()
+
+        def _always_wif_504(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            nonlocal exhaust_attempts
+            _ = kwargs
+            if cmd[0] == "terraform" and "apply" in cmd:
+                exhaust_attempts += 1
+                return subprocess.CompletedProcess(cmd, 1, "", self.ATTEMPT11_WIF_504)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with (
+            mock.patch("conformance.cohort.runner.up.collect_cloud_run_failure_logs") as mock_logs,
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(RuntimeError),
+        ):
+            terraform_apply(
+                ctx=ctx,
+                tf_vars={"project_id": ctx.project_id},
+                run_cmd=_always_wif_504,
+                sleep_fn=sleeps.append,
+            )
+        self.assertEqual(exhaust_attempts, 4)
+        self.assertEqual(sleeps, list(DEFAULT_TF_TRANSIENT_BACKOFFS))
+        mock_logs.assert_called_once()
+
+        # terraform_init retries transient WIF 504
+        init_attempts = 0
+        sleeps.clear()
+
+        def _init_cmd(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            nonlocal init_attempts
+            _ = cmd, kwargs
+            init_attempts += 1
+            if init_attempts <= 2:
+                return subprocess.CompletedProcess(cmd, 1, "", self.ATTEMPT11_WIF_504)
+            return subprocess.CompletedProcess(cmd, 0, "Initialized!", "")
+
+        with contextlib.redirect_stderr(io.StringIO()):
+            terraform_init(ctx=ctx, run_cmd=_init_cmd, sleep_fn=sleeps.append)
+        self.assertEqual(init_attempts, 3)
+        self.assertEqual(sleeps, [5.0, 10.0])
+
+    def test_c12_bigtable_finally_retries_transient_wif_504_and_fails_fast_on_non_transient(self) -> None:
+        ctx = build_run_context(
+            project_id="gcp-migration-bridges-ci",
+            region="us-central1",
+            run_id="c12-wif-1",
+            expires_epoch=int(time.time()) + 2700,
+            cohort_ids="C-12",
+            repo_root=REPO_ROOT_DEFAULT,
+        )
+
+        # Case 1: Injected tf_apply_fn fails twice on bt_vars_off with WIF 504, succeeds on 3rd attempt
+        off_attempts = 0
+        waited: list[dict[str, str]] = []
+        sleeps: list[float] = []
+
+        def _transient_apply(tf_vars: dict[str, Any]) -> dict[str, Any]:
+            nonlocal off_attempts
+            if not tf_vars["enable_bigtable"]:
+                off_attempts += 1
+                if off_attempts <= 2:
+                    raise RuntimeError(f"terraform apply failed: {self.ATTEMPT11_WIF_504}")
+            return {
+                "bigtable_instance_name": "bt-c12-wif-1",
+                "service_urls": {"aws-dynamodb": "https://ddb.example.run.app"},
+            }
+
+        res = run_bigtable_window(
+            run_ctx=ctx,
+            active_bridges=["aws-dynamodb", "azure-cosmos-nosql"],
+            image_tag="a" * 40,
+            image_registry=None,
+            tf_apply_fn=_transient_apply,
+            ready_wait_fn=lambda urls: (waited.append(dict(urls)), {b: 200 for b in urls})[1],
+            workload_fn=lambda _: {"ok": True},
+            sleep_fn=sleeps.append,
+        )
+        self.assertEqual(res["workload"], {"ok": True})
+        self.assertEqual(off_attempts, 3)
+        self.assertEqual(sleeps, [5.0, 10.0])
+        self.assertEqual(len(waited), 2)
+
+        # Case 2: Non-transient error in finally fails fast on attempt 1 with 0 sleeps
+        off_attempts = 0
+        sleeps.clear()
+
+        def _non_transient_apply(tf_vars: dict[str, Any]) -> dict[str, Any]:
+            nonlocal off_attempts
+            if not tf_vars["enable_bigtable"]:
+                off_attempts += 1
+                raise RuntimeError("terraform apply failed: Error: 403 PERMISSION_DENIED")
+            return {"bigtable_instance_name": "bt-c12-wif-1", "service_urls": {}}
+
+        with self.assertRaises(RuntimeError) as exc_bt:
+            run_bigtable_window(
+                run_ctx=ctx,
+                active_bridges=["aws-dynamodb", "azure-cosmos-nosql"],
+                image_tag="a" * 40,
+                image_registry=None,
+                tf_apply_fn=_non_transient_apply,
+                ready_wait_fn=lambda urls: {b: 200 for b in urls},
+                workload_fn=lambda _: {"ok": True},
+                sleep_fn=sleeps.append,
+            )
+        self.assertEqual(off_attempts, 1)
+        self.assertEqual(sleeps, [])
+        self.assertIn("CRITICAL: Bigtable teardown (enable_bigtable=false) failed in finally", str(exc_bt.exception))
+
+        # Case 3: When tf_apply_fn is None (real terraform_apply path), no 4x4 stacking (max 4 attempts)
+        import contextlib
+        import io
+        from unittest import mock
+
+        real_apply_calls = 0
+        sleeps.clear()
+
+        def _fake_real_cmd(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            nonlocal real_apply_calls
+            _ = kwargs
+            if cmd[0] == "terraform" and "apply" in cmd:
+                real_apply_calls += 1
+                if real_apply_calls == 1:
+                    return subprocess.CompletedProcess(cmd, 0, "Apply on", "")
+                return subprocess.CompletedProcess(cmd, 1, "", self.ATTEMPT11_WIF_504)
+            if cmd[0] == "terraform" and "output" in cmd:
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"bigtable_instance_name": {"value": "bt-1"}, "service_urls": {"value": {}}}), ""
+                )
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with (
+            mock.patch("conformance.cohort.runner.up.collect_cloud_run_failure_logs"),
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(RuntimeError),
+        ):
+            run_bigtable_window(
+                run_ctx=ctx,
+                active_bridges=["aws-dynamodb", "azure-cosmos-nosql"],
+                image_tag="a" * 40,
+                image_registry=None,
+                ready_wait_fn=lambda urls: {b: 200 for b in urls},
+                workload_fn=lambda _: {"ok": True},
+                run_cmd=_fake_real_cmd,
+                sleep_fn=sleeps.append,
+            )
+        # 1 call for enable_bigtable=true + 4 calls (not 16) for enable_bigtable=false
+        self.assertEqual(real_apply_calls, 5)
+        self.assertEqual(sleeps, list(DEFAULT_TF_TRANSIENT_BACKOFFS))
+
+    def test_destroy_run_terraform_destroy_retries_transient_wif_504(self) -> None:
+        import contextlib
+        import io
+
+        with tempfile.TemporaryDirectory() as td:
+            tf_dir = Path(td) / "tf"
+            tf_dir.mkdir(parents=True, exist_ok=True)
+            (tf_dir / "variables.tf").write_text('variable "project_id" { type = string }\n', encoding="utf-8")
+
+            init_attempts = 0
+            destroy_attempts = 0
+            sleeps: list[float] = []
+
+            def _fake_destroy_cmd(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+                nonlocal init_attempts, destroy_attempts
+                _ = kwargs
+                if cmd[0] == "terraform" and "init" in cmd:
+                    init_attempts += 1
+                    if init_attempts == 1:
+                        return subprocess.CompletedProcess(cmd, 1, "", self.ATTEMPT11_WIF_504)
+                    return subprocess.CompletedProcess(cmd, 0, "Initialized", "")
+                if cmd[0] == "terraform" and "destroy" in cmd:
+                    destroy_attempts += 1
+                    if destroy_attempts <= 2:
+                        return subprocess.CompletedProcess(cmd, 1, "", self.ATTEMPT11_WIF_504)
+                    return subprocess.CompletedProcess(cmd, 0, "Destroy complete!", "")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with contextlib.redirect_stderr(io.StringIO()):
+                _run_terraform_destroy(
+                    project_id="gcp-migration-bridges-ci",
+                    region="us-central1",
+                    run_id="destroy-wif-1",
+                    expires_epoch=int(time.time()) + 2700,
+                    image_tag="a" * 40,
+                    active_bridges=["aws-dynamodb"],
+                    terraform_dir=tf_dir,
+                    run_cmd=_fake_destroy_cmd,
+                    sleep_fn=sleeps.append,
+                )
+            self.assertEqual(init_attempts, 2)
+            self.assertEqual(destroy_attempts, 3)
+            self.assertEqual(sleeps, [5.0, 5.0, 10.0])
+
+            # Non-transient destroy error fails fast on attempt 1
+            destroy_attempts = 0
+            sleeps.clear()
+
+            def _non_transient_destroy(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+                nonlocal destroy_attempts
+                _ = kwargs
+                if cmd[0] == "terraform" and "init" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, "Initialized", "")
+                if cmd[0] == "terraform" and "destroy" in cmd:
+                    destroy_attempts += 1
+                    return subprocess.CompletedProcess(
+                        cmd, 1, "", "Error: 403 PERMISSION_DENIED on resource"
+                    )
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with self.assertRaises(RuntimeError):
+                _run_terraform_destroy(
+                    project_id="gcp-migration-bridges-ci",
+                    region="us-central1",
+                    run_id="destroy-perm-1",
+                    expires_epoch=int(time.time()) + 2700,
+                    image_tag="a" * 40,
+                    active_bridges=["aws-dynamodb"],
+                    terraform_dir=tf_dir,
+                    run_cmd=_non_transient_destroy,
+                    sleep_fn=sleeps.append,
+                )
+            self.assertEqual(destroy_attempts, 1)
+            self.assertEqual(sleeps, [])
 
 
 if __name__ == "__main__":

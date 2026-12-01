@@ -23,6 +23,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
@@ -268,10 +269,55 @@ def build_terraform_vars(
     return candidate
 
 
+DEFAULT_TF_TRANSIENT_BACKOFFS: tuple[float, ...] = (5.0, 10.0, 20.0)
+
+_TRANSIENT_TF_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"oauth2/google/externalaccount.*?(?:status code 50[0234]|timeout|unavailable|eof|connection reset)",
+        re.I | re.S,
+    ),
+    re.compile(
+        r"iamcredentials\.googleapis\.com.*?(?:50[0234]|timeout|unavailable|eof|connection reset)",
+        re.I | re.S,
+    ),
+    re.compile(
+        r"sts\.googleapis\.com.*?(?:50[0234]|timeout|unavailable|eof|connection reset)",
+        re.I | re.S,
+    ),
+    re.compile(
+        r"unable to generate access token.*?(?:status code 50[0234]|timeout|unavailable|eof|connection reset)",
+        re.I | re.S,
+    ),
+    re.compile(
+        r"error acquiring the state lock|lockinfo|preconditionfailed",
+        re.I,
+    ),
+    re.compile(
+        r"storage\.googleapis\.com.*?(?:429|50[0234]|ratelimitexceeded|backenderror|timeout|eof|connection reset)",
+        re.I | re.S,
+    ),
+    re.compile(
+        r"upstream request timeout|tls handshake timeout|i/o timeout|connection reset by peer|unexpected eof|504 gateway timeout",
+        re.I,
+    ),
+)
+
+
+def is_transient_terraform_error(detail: str) -> bool:
+    """Return True only for genuine transient WIF/IAM/STS/GCS/network errors."""
+    text = (detail or "").strip()
+    if not text:
+        return False
+    return any(pat.search(text) for pat in _TRANSIENT_TF_PATTERNS)
+
+
 def terraform_init(
     *,
     ctx: RunContext,
     run_cmd: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+    max_transient_attempts: int = 4,
+    transient_backoffs: Sequence[float] = DEFAULT_TF_TRANSIENT_BACKOFFS,
+    sleep_fn: Callable[[float], None] = time.sleep,
 ) -> None:
     exec_fn = run_cmd or subprocess.run
     cmd = [
@@ -284,8 +330,34 @@ def terraform_init(
         f"-backend-config=bucket={ctx.project_id}-tfstate",
         f"-backend-config=prefix=layer3-train/{ctx.run_id}",
     ]
-    proc = exec_fn(cmd, cwd=str(ctx.repo_root), capture_output=True, text=True, timeout=300, check=False)
-    if proc.returncode != 0:
+    attempts = max(1, int(max_transient_attempts))
+    for attempt in range(attempts):
+        proc = exec_fn(
+            cmd,
+            cwd=str(ctx.repo_root),
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+        if proc.returncode == 0:
+            return
+        detail = (proc.stderr or proc.stdout or f"rc={proc.returncode}").strip()
+        if is_transient_terraform_error(detail) and attempt + 1 < attempts:
+            delay = (
+                float(transient_backoffs[min(attempt, len(transient_backoffs) - 1)])
+                if transient_backoffs
+                else 0.0
+            )
+            sys.stderr.write(
+                redact_secrets(
+                    f"[cohort-up] WARNING: transient terraform init error "
+                    f"(attempt {attempt + 1}/{attempts}), retrying in {delay:g}s: "
+                    f"{detail[:300]}\n"
+                )
+            )
+            sleep_fn(delay)
+            continue
         raise RuntimeError(
             redact_secrets(f"terraform init failed: {proc.stderr or proc.stdout}")
         )
@@ -422,6 +494,9 @@ def terraform_apply(
     extra_env: dict[str, str] | None = None,
     run_cmd: Callable[..., subprocess.CompletedProcess[str]] | None = None,
     report_dir: Path | None = None,
+    max_transient_attempts: int = 4,
+    transient_backoffs: Sequence[float] = DEFAULT_TF_TRANSIENT_BACKOFFS,
+    sleep_fn: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
     exec_fn = run_cmd or subprocess.run
     with tempfile.NamedTemporaryFile(
@@ -447,6 +522,7 @@ def terraform_apply(
         eff_env.update(merged_extra)
         cmd_kwargs["env"] = eff_env
 
+    attempts = max(1, int(max_transient_attempts))
     try:
         apply_cmd = [
             "terraform",
@@ -457,13 +533,10 @@ def terraform_apply(
             "-no-color",
             f"-var-file={tmp_path}",
         ]
-        proc = exec_fn(apply_cmd, **cmd_kwargs)
-        if proc.returncode != 0:
-            collect_cloud_run_failure_logs(
-                ctx=ctx,
-                run_cmd=exec_fn,
-                report_dir=report_dir,
-            )
+        for attempt in range(attempts):
+            proc = exec_fn(apply_cmd, **cmd_kwargs)
+            if proc.returncode == 0:
+                break
             stderr_text = (proc.stderr or "").strip()
             stdout_tail = _tail_lines(proc.stdout or "", max_lines=80).strip()
             parts: list[str] = []
@@ -472,6 +545,26 @@ def terraform_apply(
             if stdout_tail:
                 parts.append(f"--- terraform stdout tail (last <=80 lines) ---\n{stdout_tail}")
             detail = "\n".join(parts) if parts else "(no stdout or stderr)"
+            if is_transient_terraform_error(detail) and attempt + 1 < attempts:
+                delay = (
+                    float(transient_backoffs[min(attempt, len(transient_backoffs) - 1)])
+                    if transient_backoffs
+                    else 0.0
+                )
+                sys.stderr.write(
+                    redact_secrets(
+                        f"[cohort-up] WARNING: transient terraform apply error "
+                        f"(attempt {attempt + 1}/{attempts}), retrying in {delay:g}s: "
+                        f"{(stderr_text or detail)[:300]}\n"
+                    )
+                )
+                sleep_fn(delay)
+                continue
+            collect_cloud_run_failure_logs(
+                ctx=ctx,
+                run_cmd=exec_fn,
+                report_dir=report_dir,
+            )
             raise RuntimeError(redact_secrets(f"terraform apply failed: {detail}"))
     finally:
         tmp_path.unlink(missing_ok=True)
@@ -482,14 +575,33 @@ def terraform_apply(
         "output",
         "-json",
     ]
-    out_proc = exec_fn(
-        out_cmd, cwd=str(ctx.repo_root), capture_output=True, text=True, timeout=120, check=False
-    )
-    if out_proc.returncode != 0:
+    out_proc: subprocess.CompletedProcess[str] | None = None
+    for attempt in range(attempts):
+        out_proc = exec_fn(
+            out_cmd, cwd=str(ctx.repo_root), capture_output=True, text=True, timeout=120, check=False
+        )
+        if out_proc.returncode == 0:
+            break
+        out_detail = (out_proc.stderr or out_proc.stdout or f"rc={out_proc.returncode}").strip()
+        if is_transient_terraform_error(out_detail) and attempt + 1 < attempts:
+            delay = (
+                float(transient_backoffs[min(attempt, len(transient_backoffs) - 1)])
+                if transient_backoffs
+                else 0.0
+            )
+            sys.stderr.write(
+                redact_secrets(
+                    f"[cohort-up] WARNING: transient terraform output error "
+                    f"(attempt {attempt + 1}/{attempts}), retrying in {delay:g}s: "
+                    f"{out_detail[:300]}\n"
+                )
+            )
+            sleep_fn(delay)
+            continue
         raise RuntimeError(
             redact_secrets(f"terraform output failed: {out_proc.stderr or out_proc.stdout}")
         )
-    raw_outputs = json.loads(out_proc.stdout or "{}")
+    raw_outputs = json.loads((out_proc.stdout if out_proc else "") or "{}")
     return {
         k: (v.get("value") if isinstance(v, dict) and "value" in v else v)
         for k, v in raw_outputs.items()
@@ -567,6 +679,169 @@ def wait_for_services_ready(
     return statuses
 
 
+def _fetch_gcp_access_token(
+    *,
+    run_cmd: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+) -> str:
+    """Obtain a GCP OAuth2 access token via google.auth ADC or gcloud CLI (never logs tokens)."""
+    py_errs: list[str] = []
+    try:
+        import google.auth  # type: ignore[import-untyped]
+        from google.auth.transport.requests import Request  # type: ignore[import-untyped]
+
+        creds, _ = google.auth.default(
+            scopes=["https://www.googleapis.com/auth/cloud-platform"]
+        )
+        creds.refresh(Request())
+        tok = str(getattr(creds, "token", "") or "").strip()
+        if tok:
+            return tok
+    except Exception as exc:
+        py_errs.append(f"{type(exc).__name__}: {exc}")
+
+    exec_fn = run_cmd or subprocess.run
+    proc = exec_fn(
+        ["gcloud", "auth", "print-access-token"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    tok = (proc.stdout or "").strip()
+    if proc.returncode == 0 and tok:
+        return tok
+
+    py_detail = "; ".join(py_errs) if py_errs else "none"
+    gcloud_detail = (proc.stderr or proc.stdout or f"rc={proc.returncode}").strip()
+    raise RuntimeError(
+        redact_secrets(
+            f"Failed to acquire GCP access token for Eventarc readiness probe: "
+            f"py_err=[{py_detail}]; gcloud=[{gcloud_detail}]"
+        )
+    )
+
+
+def wait_for_eventarc_bus_ready(
+    project_id: str,
+    region: str,
+    bus_id: str,
+    *,
+    timeout_seconds: float = 150.0,
+    poll_interval: float = 5.0,
+    probe_fn: Callable[[], tuple[int, str]] | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> int:
+    """Poll Eventarc Publishing data-plane :publish until messageBus propagation completes."""
+    bus_ref = bus_id.strip()
+    if not bus_ref:
+        raise ValueError("bus_id must be non-empty")
+
+    if bus_ref.startswith("projects/"):
+        endpoint = f"https://eventarcpublishing.googleapis.com/v1/{bus_ref.lstrip('/')}:publish"
+    else:
+        endpoint = (
+            f"https://eventarcpublishing.googleapis.com/v1/projects/{project_id}"
+            f"/locations/{region}/messageBuses/{bus_ref}:publish"
+        )
+    tls_ctx = ssl.create_default_context()
+    cached_token: dict[str, str] = {}
+
+    def _default_probe() -> tuple[int, str]:
+        if not cached_token.get("tok"):
+            try:
+                cached_token["tok"] = _fetch_gcp_access_token()
+            except Exception as exc:
+                msg = redact_secrets(str(exc))
+                if is_transient_terraform_error(msg) or isinstance(
+                    exc, (urllib.error.URLError, TimeoutError, OSError)
+                ):
+                    return 503, msg
+                raise
+        ce_doc = {
+            "specversion": "1.0",
+            "id": f"readiness-{uuid.uuid4().hex}",
+            "source": "bridge.readiness",
+            "type": "bridge.readiness.ping",
+            "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "datacontenttype": "application/json",
+            "data": {"readiness": True},
+        }
+        payload = json.dumps({"jsonMessage": json.dumps(ce_doc)}).encode("utf-8")
+        req = urllib.request.Request(
+            endpoint,
+            data=payload,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {cached_token['tok']}",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10, context=tls_ctx) as resp:
+                return int(resp.status), ""
+        except urllib.error.HTTPError as exc:
+            body = ""
+            try:
+                body = exc.read(4096).decode("utf-8", errors="replace").strip()
+            except Exception:
+                body = ""
+            if int(exc.code) == 401:
+                cached_token.pop("tok", None)
+            detail_text = body or str(exc.reason or "")
+            return int(exc.code), redact_secrets(f"HTTP {int(exc.code)}: {detail_text}")
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            return 0, redact_secrets(f"{type(exc).__name__}: {exc}")
+
+    probe = probe_fn or _default_probe
+    start_mono = time.monotonic()
+    simulated_slept = 0.0
+    attempts = 0
+    while True:
+        attempts += 1
+        try:
+            status_raw, detail_raw = probe()
+            last_status = int(status_raw)
+            last_detail = redact_secrets(str(detail_raw or ""))
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_status = 0
+            last_detail = redact_secrets(f"{type(exc).__name__}: {exc}")
+
+        if 200 <= last_status < 300:
+            print(
+                f"[cohort-up] Eventarc messageBus {bus_ref} data plane ready "
+                f"(status={last_status}, attempts={attempts})"
+            )
+            return last_status
+
+        is_transient = (
+            last_status == 404
+            or last_status == 429
+            or 500 <= last_status < 600
+            or last_status == 0
+        )
+        if not is_transient:
+            raise RuntimeError(
+                redact_secrets(
+                    f"Eventarc messageBus {bus_ref} readiness probe failed with non-transient "
+                    f"status={last_status}: {last_detail}"
+                )
+            )
+
+        elapsed = max(time.monotonic() - start_mono, simulated_slept)
+        remaining = timeout_seconds - elapsed
+        if remaining <= 0:
+            raise RuntimeError(
+                redact_secrets(
+                    f"Timed out after {timeout_seconds}s waiting for Eventarc messageBus "
+                    f"{bus_ref} data-plane readiness (attempts={attempts}, "
+                    f"last_status={last_status}, detail={last_detail})"
+                )
+            )
+        sleep_dt = min(poll_interval, remaining) if poll_interval > 0 else 0.0
+        sleep_fn(sleep_dt)
+        simulated_slept += sleep_dt
+
+
 def provision_cohort(
     *,
     ctx: RunContext,
@@ -639,6 +914,13 @@ def provision_cohort(
             run_cmd=run_cmd,
             report_dir=report_dir,
         )
+        eventarc_bus_id = str(tf_outputs.get("eventarc_message_bus_id") or "").strip()
+        if "aws-eventbridge" in service_urls and eventarc_bus_id:
+            wait_for_eventarc_bus_ready(
+                ctx.project_id,
+                ctx.region,
+                eventarc_bus_id,
+            )
 
     now_epoch = int(time.time())
     state_doc: dict[str, Any] = {

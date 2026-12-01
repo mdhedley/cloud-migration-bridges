@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"sort"
@@ -56,6 +57,7 @@ type Backend struct {
 	cfg        Config
 	httpClient *http.Client
 	sqsClient  *http.Client
+	retryWait  func(context.Context, time.Duration) error
 
 	adcMu     sync.Mutex
 	adcTried  bool
@@ -85,7 +87,8 @@ func NewBackend(cfg Config) (*Backend, error) {
 				IdleConnTimeout:     30 * time.Second,
 			},
 		},
-		buses: make(map[string]*busRecord),
+		retryWait: waitWithContext,
+		buses:     make(map[string]*busRecord),
 	}
 
 	for _, bus := range cfg.SeedBuses {
@@ -573,6 +576,96 @@ func buildEventarcCloudEventJSON(ev CloudEventEnvelope) ([]byte, error) {
 	return json.Marshal(ce)
 }
 
+const (
+	liveEventarcMaxAttempts    = 4
+	liveEventarcInitialBackoff = 500 * time.Millisecond
+	liveEventarcErrBodyLimit   = 4 << 10
+)
+
+func waitWithContext(ctx context.Context, delay time.Duration) error {
+	if delay <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (b *Backend) waitRetry(ctx context.Context, delay time.Duration) error {
+	if b.retryWait != nil {
+		return b.retryWait(ctx, delay)
+	}
+	return waitWithContext(ctx, delay)
+}
+
+func isRetryableEventarcStatus(statusCode int) bool {
+	switch statusCode {
+	case http.StatusNotFound,
+		http.StatusTooManyRequests,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
+}
+
+func sanitizeEventarcErrorBody(body []byte, bearerToken string) string {
+	msg := strings.TrimSpace(string(body))
+	if msg == "" {
+		return ""
+	}
+	if bearerToken != "" {
+		msg = strings.ReplaceAll(msg, bearerToken, "[REDACTED]")
+	}
+	return errmap.SanitizeWireMessage(msg)
+}
+
+func mapLiveEventarcError(statusCode int) error {
+	switch {
+	case statusCode == http.StatusTooManyRequests:
+		return &errmap.DomainError{
+			Kind:       errmap.KindThrottled,
+			Origin:     errmap.OriginGCPQuota,
+			Code:       "ThrottlingException",
+			HTTPStatus: http.StatusBadRequest,
+			Message:    "downstream eventarc rate limit exceeded",
+		}
+	case statusCode == http.StatusForbidden || statusCode == http.StatusUnauthorized:
+		return &errmap.DomainError{
+			Kind:       errmap.KindPermissionDenied,
+			Origin:     errmap.OriginGCPIAM,
+			Code:       "AccessDeniedException",
+			HTTPStatus: http.StatusBadRequest,
+			Message:    "downstream eventarc publish permission denied",
+		}
+	case statusCode == http.StatusNotFound:
+		return notFoundErr("target Eventarc messageBus not found")
+	case statusCode >= 500:
+		return &errmap.DomainError{
+			Kind:       errmap.KindUnavailable,
+			Origin:     errmap.OriginGCPBackend,
+			Code:       "InternalException",
+			HTTPStatus: http.StatusInternalServerError,
+			Message:    "downstream eventarc publish failed",
+		}
+	default:
+		return &errmap.DomainError{
+			Kind:       errmap.KindInternal,
+			Origin:     errmap.OriginGCPBackend,
+			Code:       "InternalException",
+			HTTPStatus: http.StatusInternalServerError,
+			Message:    "downstream eventarc publish rejected request",
+		}
+	}
+}
+
 func (b *Backend) publishToLiveEventarc(ctx context.Context, gcpBus string, events []CloudEventEnvelope) error {
 	base := strings.TrimRight(strings.TrimSpace(b.cfg.EventarcPublishingEndpoint), "/")
 	if base == "" {
@@ -598,75 +691,61 @@ func (b *Backend) publishToLiveEventarc(ctx context.Context, gcpBus string, even
 		if err != nil {
 			return err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		if tok != "" {
-			req.Header.Set("Authorization", "Bearer "+tok)
-		}
-		if attr, ok := audit.AttributionFromContext(ctx); ok {
-			attr.InjectHTTPHeaders(req.Header, false)
-		} else if reason, ok := gcpclient.RequestReasonFromContext(ctx); ok && reason != "" {
-			req.Header.Set(audit.HeaderRequestReason, reason)
-		}
-		if ev.Traceparent != "" {
-			req.Header.Set("traceparent", ev.Traceparent)
-		}
 
-		resp, err := b.httpClient.Do(req)
-		if err != nil {
-			return &errmap.DomainError{
-				Kind:       errmap.KindUnavailable,
-				Origin:     errmap.OriginGCPBackend,
-				Code:       "InternalException",
-				HTTPStatus: http.StatusInternalServerError,
-				Message:    "downstream eventarc publish unavailable",
-				Cause:      err,
+		for attempt := 1; attempt <= liveEventarcMaxAttempts; attempt++ {
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+			if err != nil {
+				return err
 			}
-		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 16<<10))
-		_ = resp.Body.Close()
+			req.Header.Set("Content-Type", "application/json")
+			if tok != "" {
+				req.Header.Set("Authorization", "Bearer "+tok)
+			}
+			if attr, ok := audit.AttributionFromContext(ctx); ok {
+				attr.InjectHTTPHeaders(req.Header, false)
+			} else if reason, ok := gcpclient.RequestReasonFromContext(ctx); ok && reason != "" {
+				req.Header.Set(audit.HeaderRequestReason, reason)
+			}
+			if ev.Traceparent != "" {
+				req.Header.Set("traceparent", ev.Traceparent)
+			}
 
-		if resp.StatusCode == http.StatusTooManyRequests {
-			return &errmap.DomainError{
-				Kind:       errmap.KindThrottled,
-				Origin:     errmap.OriginGCPQuota,
-				Code:       "ThrottlingException",
-				HTTPStatus: http.StatusBadRequest,
-				Message:    "downstream eventarc rate limit exceeded",
+			resp, err := b.httpClient.Do(req)
+			if err != nil {
+				return &errmap.DomainError{
+					Kind:       errmap.KindUnavailable,
+					Origin:     errmap.OriginGCPBackend,
+					Code:       "InternalException",
+					HTTPStatus: http.StatusInternalServerError,
+					Message:    "downstream eventarc publish unavailable",
+					Cause:      err,
+				}
 			}
-		}
-		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnauthorized {
-			return &errmap.DomainError{
-				Kind:       errmap.KindPermissionDenied,
-				Origin:     errmap.OriginGCPIAM,
-				Code:       "AccessDeniedException",
-				HTTPStatus: http.StatusBadRequest,
-				Message:    "downstream eventarc publish permission denied",
+
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 16<<10))
+				_ = resp.Body.Close()
+				break
 			}
-		}
-		if resp.StatusCode == http.StatusNotFound {
-			return notFoundErr("target Eventarc messageBus not found")
-		}
-		if resp.StatusCode >= 500 {
-			return &errmap.DomainError{
-				Kind:       errmap.KindUnavailable,
-				Origin:     errmap.OriginGCPBackend,
-				Code:       "InternalException",
-				HTTPStatus: http.StatusInternalServerError,
-				Message:    "downstream eventarc publish failed",
+
+			errBody, _ := io.ReadAll(io.LimitReader(resp.Body, liveEventarcErrBodyLimit))
+			_ = resp.Body.Close()
+			gcpErr := sanitizeEventarcErrorBody(errBody, tok)
+			slog.WarnContext(ctx, "eventbridge: downstream eventarc publish returned non-2xx",
+				slog.Int("statusCode", resp.StatusCode),
+				slog.String("messageBus", gcpBus),
+				slog.Int("attempt", attempt),
+				slog.String("gcpError", gcpErr),
+			)
+
+			if isRetryableEventarcStatus(resp.StatusCode) && attempt < liveEventarcMaxAttempts {
+				delay := liveEventarcInitialBackoff << (attempt - 1)
+				if waitErr := b.waitRetry(ctx, delay); waitErr != nil {
+					return errmap.FromError(waitErr)
+				}
+				continue
 			}
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return &errmap.DomainError{
-				Kind:       errmap.KindInternal,
-				Origin:     errmap.OriginGCPBackend,
-				Code:       "InternalException",
-				HTTPStatus: http.StatusInternalServerError,
-				Message:    "downstream eventarc publish rejected request",
-			}
+			return mapLiveEventarcError(resp.StatusCode)
 		}
 	}
 	return nil
