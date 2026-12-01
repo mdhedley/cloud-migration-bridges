@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 from typing import Any, Sequence
 
+from .adapters.base import AdapterResult, GateEvidence
 from .catalog import load_catalog
 from .cli import (
     REPO_ROOT_DEFAULT,
@@ -29,12 +30,19 @@ from .cli import (
     resolve_run_id,
     resolve_state_file,
 )
-from .gates.gate_a import run_gate_a
+from .gates.gate_a import run_gate_a, summarize_gate_a
 from .gates.gate_b import run_gate_b
 from .gates.gate_c import run_gate_c
 from .proxy import BridgeProxyPool
 
 sys.dont_write_bytecode = True
+
+
+def _gate_status(gate: dict[str, Any]) -> str:
+    status = gate.get("status")
+    if isinstance(status, str) and status:
+        return status
+    return "PASS" if gate.get("passed") else "FAIL"
 
 
 def render_markdown_report(report: dict[str, Any]) -> str:
@@ -50,9 +58,9 @@ def render_markdown_report(report: dict[str, Any]) -> str:
         f"- **Overall Status**: `{'PASS' if report.get('passed') else 'FAIL'}`",
         "",
         "## Gate Summary",
-        f"- **Gate A (Stage 1 Cohort Apps)**: `{'PASS' if gate_a.get('passed') else 'FAIL'}` ({gate_a.get('passed_count', 0)}/{gate_a.get('total', 0)})",
-        f"- **Gate B (Stage 3 Native Readback)**: `{'PASS' if gate_b.get('passed') else 'FAIL'}` (verified={gate_b.get('total_verified', 0)})",
-        f"- **Gate C (Cloud Audit & Zero Memory Fallback)**: `{'PASS' if gate_c.get('passed') else 'FAIL'}` (data_access={gate_c.get('data_access_count', 0)}, bridge_audit={gate_c.get('bridge_audit_count', 0)})",
+        f"- **Gate A (Stage 1 Cohort Apps)**: `{_gate_status(gate_a)}` ({gate_a.get('passed_count', 0)}/{gate_a.get('total', 0)})",
+        f"- **Gate B (Stage 3 Native Readback)**: `{_gate_status(gate_b)}` (verified={gate_b.get('total_verified', 0)})",
+        f"- **Gate C (Cloud Audit & Zero Memory Fallback)**: `{_gate_status(gate_c)}` (data_access={gate_c.get('data_access_count', 0)}, bridge_audit={gate_c.get('bridge_audit_count', 0)})",
         "",
         "## Gate A Results",
         "| Cohort | Status | Duration (s) | Checks | Error |",
@@ -64,6 +72,8 @@ def render_markdown_report(report: dict[str, Any]) -> str:
         lines.append(
             f"| `{r.get('cohort_id')}` | `{r.get('status')}` | {r.get('duration_seconds', 0)} | {checks_str} | {err_str} |"
         )
+    if report.get("error"):
+        lines.extend(["", "## Runner Error", f"- {report['error']}"])
     if gate_b.get("errors"):
         lines.extend(["", "## Gate B Errors", *[f"- {e}" for e in gate_b["errors"]]])
     if gate_c.get("errors"):
@@ -106,35 +116,136 @@ def verify_cohort(
 
     catalog = load_catalog(run_ctx.catalog_path, cohort_filter=run_ctx.cohort_ids_raw)
 
-    with BridgeProxyPool(service_urls) as proxies:
-        gate_a_res, evidence = run_gate_a(
-            run_ctx=run_ctx,
-            catalog=catalog,
-            state=state,
-            proxies=proxies,
-            allow_local_c14=allow_local_c14,
-        )
-
-    gate_b_res = run_gate_b(run_ctx=run_ctx, state=state, evidence=evidence)
-    gate_c_res = run_gate_c(run_ctx=run_ctx, state=state, evidence=evidence)
-
-    overall_passed = bool(
-        gate_a_res.get("passed") and gate_b_res.get("passed") and gate_c_res.get("passed")
-    )
-    report = {
-        "schemaVersion": "1.0",
-        "run_id": run_ctx.run_id,
-        "project_id": run_ctx.project_id,
-        "region": run_ctx.region,
-        "image_tag": state.get("image_tag", ""),
-        "verified_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "passed": overall_passed,
-        "gate_a": gate_a_res,
-        "gate_b": gate_b_res,
-        "gate_c": gate_c_res,
+    evidence = GateEvidence()
+    partial_results: list[AdapterResult] = []
+    gate_a_res: dict[str, Any] = {
+        "gate": "A",
+        "status": "NOT_RUN",
+        "passed": False,
+        "total": 0,
+        "passed_count": 0,
+        "failed_count": 0,
+        "results": [],
     }
-    md_path, json_path = write_reports(report, reports_dir=reports_dir)
-    report["report_files"] = {"markdown": str(md_path), "json": str(json_path)}
+    gate_b_res: dict[str, Any] = {
+        "gate": "B",
+        "status": "NOT_RUN",
+        "passed": False,
+        "verified_counts": {},
+        "total_verified": 0,
+        "errors": [],
+    }
+    gate_c_res: dict[str, Any] = {
+        "gate": "C",
+        "status": "NOT_RUN",
+        "passed": False,
+        "data_access_count": 0,
+        "audited_services_seen": [],
+        "bridge_audit_count": 0,
+        "errors": [],
+    }
+    runner_errors: list[str] = []
+
+    def _build_report() -> dict[str, Any]:
+        overall_passed = bool(
+            gate_a_res.get("passed")
+            and gate_b_res.get("passed")
+            and gate_c_res.get("passed")
+            and not runner_errors
+        )
+        rep: dict[str, Any] = {
+            "schemaVersion": "1.0",
+            "run_id": run_ctx.run_id,
+            "project_id": run_ctx.project_id,
+            "region": run_ctx.region,
+            "image_tag": state.get("image_tag", ""),
+            "verified_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "passed": overall_passed,
+            "gate_a": gate_a_res,
+            "gate_b": gate_b_res,
+            "gate_c": gate_c_res,
+        }
+        if runner_errors:
+            rep["error"] = redact_secrets("; ".join(runner_errors))
+        return rep
+
+    def _on_cohort_complete(
+        _latest: AdapterResult,
+        current_results: list[AdapterResult],
+        _ev: GateEvidence,
+    ) -> None:
+        nonlocal gate_a_res
+        gate_a_res = summarize_gate_a(current_results)
+        write_reports(_build_report(), reports_dir=reports_dir)
+
+    report: dict[str, Any] = {}
+    try:
+        try:
+            with BridgeProxyPool(service_urls) as proxies:
+                gate_a_res, evidence = run_gate_a(
+                    run_ctx=run_ctx,
+                    catalog=catalog,
+                    state=state,
+                    proxies=proxies,
+                    allow_local_c14=allow_local_c14,
+                    evidence=evidence,
+                    results_out=partial_results,
+                    on_cohort_complete=_on_cohort_complete,
+                )
+        except Exception as exc:
+            err = redact_secrets(f"Gate A aborted: {type(exc).__name__}: {exc}")
+            runner_errors.append(err)
+            gate_a_res = summarize_gate_a(partial_results, aborted_error=err)
+            print(f"[verify] {err}", flush=True)
+
+        has_evidence = bool(
+            evidence.firestore_docs
+            or evidence.spanner_rows
+            or evidence.bigtable_rows
+            or evidence.gcs_objects
+            or evidence.pubsub_messages
+            or evidence.bigtable_gate_b_results
+            or evidence.audit_markers
+        )
+        if has_evidence or gate_a_res.get("passed") or gate_a_res.get("passed_count", 0) > 0:
+            try:
+                gate_b_res = run_gate_b(run_ctx=run_ctx, state=state, evidence=evidence)
+            except Exception as exc:
+                err = redact_secrets(f"Gate B aborted: {type(exc).__name__}: {exc}")
+                runner_errors.append(err)
+                gate_b_res = {
+                    "gate": "B",
+                    "status": "ABORTED",
+                    "passed": False,
+                    "verified_counts": {},
+                    "total_verified": 0,
+                    "errors": [err],
+                }
+                print(f"[verify] {err}", flush=True)
+
+            try:
+                gate_c_res = run_gate_c(run_ctx=run_ctx, state=state, evidence=evidence)
+            except Exception as exc:
+                err = redact_secrets(f"Gate C aborted: {type(exc).__name__}: {exc}")
+                runner_errors.append(err)
+                gate_c_res = {
+                    "gate": "C",
+                    "status": "ABORTED",
+                    "passed": False,
+                    "data_access_count": 0,
+                    "audited_services_seen": [],
+                    "bridge_audit_count": 0,
+                    "errors": [err],
+                }
+                print(f"[verify] {err}", flush=True)
+        else:
+            gate_b_res["errors"] = ["Skipped: Gate A produced zero evidence"]
+            gate_c_res["errors"] = ["Skipped: Gate A produced zero evidence"]
+    finally:
+        report = _build_report()
+        md_path, json_path = write_reports(report, reports_dir=reports_dir)
+        report["report_files"] = {"markdown": str(md_path), "json": str(json_path)}
+
     return report
 
 

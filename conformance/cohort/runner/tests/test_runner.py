@@ -158,6 +158,368 @@ class CatalogTests(unittest.TestCase):
             with self.assertRaises(CatalogValidationError):
                 verify_subpaths_exist(dest, ["missing/subpath"], "test")
 
+    def test_clone_passes_auth_args_to_checkout_redacts_on_failure_and_recovers_via_depth1_fallback(self) -> None:
+        import base64
+
+        secret_tok = "ghp_CheckoutPromisorToken123456789"
+        sha = "c" * 40
+        expected_b64 = base64.b64encode(f"x-access-token:{secret_tok}".encode("utf-8")).decode("ascii")
+        expected_header = f"http.https://github.com/.extraheader=AUTHORIZATION: basic {expected_b64}"
+
+        # 1. Both fetch and checkout receive auth_args, timeout=300, and GIT_TERMINAL_PROMPT=0
+        with tempfile.TemporaryDirectory() as td:
+            dest = Path(td) / "auth-ok"
+            recorded: list[tuple[list[str], dict[str, Any]]] = []
+
+            def _ok_auth_git(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+                recorded.append((list(cmd), kwargs))
+                if "init" in cmd:
+                    (dest / ".git").mkdir(parents=True, exist_ok=True)
+                elif "rev-parse" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, sha + "\n", "")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            clone_pinned_repository(
+                "https://github.com/mdhedley/gcp-migration-bridges",
+                sha,
+                dest,
+                github_token=secret_tok,
+                subpaths=["."],
+                run_cmd=_ok_auth_git,
+            )
+            fetch_calls = [(c, kw) for c, kw in recorded if "fetch" in c]
+            checkout_calls = [(c, kw) for c, kw in recorded if "checkout" in c]
+            self.assertEqual(len(fetch_calls), 1)
+            self.assertEqual(len(checkout_calls), 1)
+            for cmd, kw in fetch_calls + checkout_calls:
+                self.assertIn("-c", cmd)
+                self.assertIn(expected_header, cmd)
+                self.assertEqual(kw.get("timeout"), 300)
+                self.assertEqual((kw.get("env") or {}).get("GIT_TERMINAL_PROMPT"), "0")
+
+        # 2. Promisor checkout failure after blobless fetch recovers via .git reset + --no-filter --depth 1 + checkout
+        with tempfile.TemporaryDirectory() as td:
+            dest = Path(td) / "promisor-fallback"
+            fetch_cmds: list[list[str]] = []
+            checkout_cmds: list[list[str]] = []
+            init_count = 0
+            stale_config_seen_in_fallback = False
+            checkout_attempts = 0
+
+            def _promisor_recover_git(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+                nonlocal checkout_attempts, init_count, stale_config_seen_in_fallback
+                if "init" in cmd:
+                    init_count += 1
+                    (dest / ".git").mkdir(parents=True, exist_ok=True)
+                    if init_count == 1:
+                        (dest / ".git" / "config").write_text(
+                            '[remote "origin"]\n\tpromisor = true\n\tpartialclonefilter = blob:none\n',
+                            encoding="utf-8",
+                        )
+                elif "fetch" in cmd:
+                    fetch_cmds.append(list(cmd))
+                    if len(fetch_cmds) == 2 and (dest / ".git" / "config").exists():
+                        stale_config_seen_in_fallback = True
+                elif "checkout" in cmd:
+                    checkout_cmds.append(list(cmd))
+                    checkout_attempts += 1
+                    if checkout_attempts == 1:
+                        return subprocess.CompletedProcess(
+                            cmd,
+                            128,
+                            "",
+                            "fatal: could not fetch 9acbbade from promisor remote",
+                        )
+                    (dest / "README.md").write_text("recovered\n", encoding="utf-8")
+                elif "rev-parse" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, sha + "\n", "")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            clone_pinned_repository(
+                "https://github.com/mdhedley/gcp-migration-bridges",
+                sha,
+                dest,
+                github_token=secret_tok,
+                subpaths=["."],
+                run_cmd=_promisor_recover_git,
+            )
+            self.assertEqual(init_count, 2)
+            self.assertFalse(stale_config_seen_in_fallback)
+            self.assertEqual(len(fetch_cmds), 2)
+            self.assertIn("--filter=blob:none", fetch_cmds[0])
+            self.assertNotIn("--filter=blob:none", fetch_cmds[1])
+            self.assertIn("--no-filter", fetch_cmds[1])
+            self.assertIn("--depth", fetch_cmds[1])
+            self.assertEqual(len(checkout_cmds), 2)
+            for ccmd in checkout_cmds:
+                self.assertIn("-c", ccmd)
+                self.assertIn(expected_header, ccmd)
+            self.assertFalse((dest / ".git").exists())
+            self.assertTrue((dest / "README.md").is_file())
+
+        # 3. Checkout failure strips extraheader args and redacts token & basic auth
+        with tempfile.TemporaryDirectory() as td:
+            dest = Path(td) / "checkout-fail"
+
+            def _checkout_fail_git(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+                if "checkout" in cmd:
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        128,
+                        "",
+                        f"fatal: promisor failed; AUTHORIZATION: basic {expected_b64} token={secret_tok}",
+                    )
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with self.assertRaises(CatalogValidationError) as ctx:
+                clone_pinned_repository(
+                    "https://github.com/mdhedley/gcp-migration-bridges",
+                    sha,
+                    dest,
+                    github_token=secret_tok,
+                    run_cmd=_checkout_fail_git,
+                )
+            msg = str(ctx.exception)
+            self.assertNotIn(secret_tok, msg)
+            self.assertNotIn(expected_b64, msg)
+            self.assertNotIn("extraheader", msg)
+            self.assertIn("***REDACTED***", msg)
+
+    def test_clone_real_git_smart_http_promisor_fallback_resets_git_config(self) -> None:
+        import gzip
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            work = root / "work"
+            bare = root / "repos" / "org" / "repo.git"
+            bare.parent.mkdir(parents=True, exist_ok=True)
+
+            subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
+            (work / "app").mkdir(parents=True, exist_ok=True)
+            (work / "app" / "main.py").write_text("print('smart-http-ok')\n", encoding="utf-8")
+            (work / "README.md").write_text("# Cohort Fixture\n", encoding="utf-8")
+            (work / "LICENSE").write_text(
+                "MIT License\nPermission is hereby granted, free of charge\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "-C", str(work), "add", "."], check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(work),
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.com",
+                    "commit",
+                    "-q",
+                    "-m",
+                    "initial",
+                ],
+                check=True,
+            )
+            pinned_sha = subprocess.check_output(
+                ["git", "-C", str(work), "rev-parse", "HEAD"], text=True
+            ).strip()
+            subprocess.run(["git", "clone", "-q", "--bare", str(work), str(bare)], check=True)
+            subprocess.run(["git", "-C", str(bare), "config", "uploadpack.allowFilter", "true"], check=True)
+            subprocess.run(["git", "-C", str(bare), "config", "uploadpack.allowAnySHA1InWant", "true"], check=True)
+            subprocess.run(["git", "-C", str(bare), "config", "http.uploadpack", "true"], check=True)
+            (bare / "git-daemon-export-ok").write_text("", encoding="utf-8")
+
+            lock = threading.Lock()
+            scenario_state: dict[str, Any] = {"mode": "reject_filter_fetch", "post_bodies": []}
+            git_root = str(root / "repos")
+
+            class _SmartGitHandler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, format: str, *args: object) -> None:
+                    return
+
+                def _handle_cgi(self) -> None:
+                    path, _, query = self.path.partition("?")
+                    length = int(self.headers.get("Content-Length") or "0")
+                    raw_body = self.rfile.read(length) if length > 0 else b""
+                    decoded_body = (
+                        gzip.decompress(raw_body)
+                        if self.headers.get("Content-Encoding", "").lower() == "gzip"
+                        else raw_body
+                    )
+                    if self.command == "POST" and path.endswith("/git-upload-pack"):
+                        with lock:
+                            scenario_state["post_bodies"].append(decoded_body)
+                            mode = scenario_state["mode"]
+                        if mode == "reject_filter_fetch" and b"filter blob:none" in decoded_body:
+                            msg = b"simulated server rejection of filter blob:none\n"
+                            self.send_response(500)
+                            self.send_header("Content-Type", "text/plain")
+                            self.send_header("Content-Length", str(len(msg)))
+                            self.end_headers()
+                            self.wfile.write(msg)
+                            return
+                        if (
+                            mode == "reject_promisor_checkout"
+                            and b"command=fetch" in decoded_body
+                            and b"want " in decoded_body
+                            and b"deepen " not in decoded_body
+                        ):
+                            msg = b"simulated promisor blob fetch failure during checkout\n"
+                            self.send_response(500)
+                            self.send_header("Content-Type", "text/plain")
+                            self.send_header("Content-Length", str(len(msg)))
+                            self.end_headers()
+                            self.wfile.write(msg)
+                            return
+
+                    env = {
+                        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                        "GIT_PROJECT_ROOT": git_root,
+                        "GIT_HTTP_EXPORT_ALL": "1",
+                        "REQUEST_METHOD": self.command,
+                        "PATH_INFO": path,
+                        "QUERY_STRING": query,
+                        "REMOTE_ADDR": "127.0.0.1",
+                        "CONTENT_TYPE": self.headers.get("Content-Type", ""),
+                        "CONTENT_LENGTH": str(len(raw_body)) if raw_body else "",
+                        "HTTP_CONTENT_ENCODING": self.headers.get("Content-Encoding", ""),
+                        "HTTP_GIT_PROTOCOL": self.headers.get("Git-Protocol", ""),
+                    }
+                    proc = subprocess.run(
+                        ["git", "http-backend"],
+                        input=raw_body,
+                        env=env,
+                        capture_output=True,
+                        check=False,
+                    )
+                    sep = b"\r\n\r\n" if b"\r\n\r\n" in proc.stdout else b"\n\n"
+                    head_bytes, _, body_bytes = proc.stdout.partition(sep)
+                    status_code = 200
+                    headers_out: list[tuple[str, str]] = []
+                    for line in head_bytes.decode("latin1").splitlines():
+                        if ":" not in line:
+                            continue
+                        k, v = line.split(":", 1)
+                        k_clean = k.strip()
+                        v_clean = v.strip()
+                        if k_clean.lower() == "status":
+                            status_code = int(v_clean.split()[0])
+                        else:
+                            headers_out.append((k_clean, v_clean))
+                    self.send_response(status_code)
+                    has_cl = any(k.lower() == "content-length" for k, _ in headers_out)
+                    for k_clean, v_clean in headers_out:
+                        self.send_header(k_clean, v_clean)
+                    if not has_cl:
+                        self.send_header("Content-Length", str(len(body_bytes)))
+                    self.end_headers()
+                    self.wfile.write(body_bytes)
+
+                def do_GET(self) -> None:
+                    self._handle_cgi()
+
+                def do_POST(self) -> None:
+                    self._handle_cgi()
+
+            srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SmartGitHandler)
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            host, port = srv.server_address[:2]
+            repo_url = f"http://{host}:{port}/org/repo"
+
+            try:
+                for mode in ("reject_filter_fetch", "reject_promisor_checkout"):
+                    with lock:
+                        scenario_state["mode"] = mode
+                        scenario_state["post_bodies"] = []
+
+                    dest = root / f"dest-{mode}"
+                    failed_attempt_configs: list[str] = []
+                    fallback_configs: list[str] = []
+                    promisor_get_rcs: list[int] = []
+                    filter_get_rcs: list[int] = []
+
+                    def _real_git_tap(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+                        proc = subprocess.run(cmd, **kwargs)
+                        cwd = Path(kwargs["cwd"])
+                        cfg_path = cwd / ".git" / "config"
+                        if proc.returncode != 0 and cfg_path.is_file():
+                            failed_attempt_configs.append(cfg_path.read_text(encoding="utf-8"))
+                        if len(cmd) >= 2 and cmd[0] == "git" and cmd[1] == "rev-parse":
+                            fallback_configs.append(cfg_path.read_text(encoding="utf-8"))
+                            promisor_get_rcs.append(
+                                subprocess.run(
+                                    ["git", "-C", str(cwd), "config", "--local", "--get", "remote.origin.promisor"],
+                                    capture_output=True,
+                                    text=True,
+                                    check=False,
+                                ).returncode
+                            )
+                            filter_get_rcs.append(
+                                subprocess.run(
+                                    [
+                                        "git",
+                                        "-C",
+                                        str(cwd),
+                                        "config",
+                                        "--local",
+                                        "--get",
+                                        "remote.origin.partialclonefilter",
+                                    ],
+                                    capture_output=True,
+                                    text=True,
+                                    check=False,
+                                ).returncode
+                            )
+                        return proc
+
+                    out_dir = clone_pinned_repository(
+                        repo_url,
+                        pinned_sha,
+                        dest,
+                        subpaths=["app", "README.md"],
+                        spdx_license="MIT",
+                        license_file="LICENSE",
+                        label=f"real-git-{mode}",
+                        run_cmd=_real_git_tap,
+                    )
+                    self.assertEqual(out_dir, dest)
+                    self.assertFalse((dest / ".git").exists())
+                    self.assertEqual(
+                        (dest / "app" / "main.py").read_text(encoding="utf-8"),
+                        "print('smart-http-ok')\n",
+                    )
+
+                    # Confirm the initial real-git failure actually persisted promisor state in .git/config
+                    self.assertEqual(len(failed_attempt_configs), 1, mode)
+                    self.assertIn("promisor = true", failed_attempt_configs[0])
+                    self.assertIn("partialclonefilter = blob:none", failed_attempt_configs[0])
+
+                    # Confirm fallback wiped .git and left zero promisor/partialclonefilter config
+                    self.assertEqual(len(fallback_configs), 1, mode)
+                    self.assertNotIn("promisor", fallback_configs[0])
+                    self.assertNotIn("partialclonefilter", fallback_configs[0])
+                    self.assertNotEqual(promisor_get_rcs, [0])
+                    self.assertNotEqual(filter_get_rcs, [0])
+
+                    with lock:
+                        bodies = list(scenario_state["post_bodies"])
+                    fetch_posts = [b for b in bodies if b"command=fetch" in b]
+                    if mode == "reject_filter_fetch":
+                        self.assertEqual(len(fetch_posts), 2, mode)
+                        self.assertIn(b"filter blob:none", fetch_posts[0], mode)
+                    else:
+                        self.assertEqual(len(fetch_posts), 3, mode)
+                        self.assertIn(b"filter blob:none", fetch_posts[0], mode)
+                        self.assertIn(b"deepen 1", fetch_posts[0], mode)
+                        self.assertNotIn(b"deepen ", fetch_posts[1], mode)
+                    # Final fetch POST (fallback --no-filter --depth 1) must have deepen and NO filter blob:none
+                    self.assertIn(b"deepen 1", fetch_posts[-1], mode)
+                    self.assertNotIn(b"filter blob:none", fetch_posts[-1], mode)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                t.join(timeout=2)
+
 
 class ValidationTests(unittest.TestCase):
     def test_run_id_sanitization(self) -> None:
@@ -2641,14 +3003,22 @@ class DiskBudgetAndExpiredSweeperTests(unittest.TestCase):
             self.assertIn("--filter=blob:none", fetch_calls[0][0])
             self.assertEqual(fetch_calls[0][1], 300)
 
-        # Case 2: --filter=blob:none fails -> falls back to --depth 1 without --filter=blob:none
+        # Case 2: --filter=blob:none fails -> resets .git and falls back to --no-filter --depth 1
         with tempfile.TemporaryDirectory() as td:
             dest = Path(td) / "fallback-ok"
             fetch_cmds: list[list[str]] = []
+            init_count = 0
+            sentinel_present_at_second_init = False
 
             def _git_fallback(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+                nonlocal init_count, sentinel_present_at_second_init
                 if "init" in cmd:
+                    init_count += 1
+                    if init_count == 2 and (dest / ".git" / "stale-promisor").exists():
+                        sentinel_present_at_second_init = True
                     (dest / ".git").mkdir(parents=True, exist_ok=True)
+                    if init_count == 1:
+                        (dest / ".git" / "stale-promisor").write_text("promisor=true\n", encoding="utf-8")
                 elif "fetch" in cmd:
                     fetch_cmds.append(list(cmd))
                     if "--filter=blob:none" in cmd:
@@ -2667,9 +3037,12 @@ class DiskBudgetAndExpiredSweeperTests(unittest.TestCase):
                 subpaths=["."],
                 run_cmd=_git_fallback,
             )
+            self.assertEqual(init_count, 2)
+            self.assertFalse(sentinel_present_at_second_init)
             self.assertEqual(len(fetch_cmds), 2)
             self.assertIn("--filter=blob:none", fetch_cmds[0])
             self.assertNotIn("--filter=blob:none", fetch_cmds[1])
+            self.assertIn("--no-filter", fetch_cmds[1])
             self.assertIn("--depth", fetch_cmds[1])
             self.assertFalse((dest / ".git").exists())
 
@@ -3208,6 +3581,395 @@ class DiskBudgetAndExpiredSweeperTests(unittest.TestCase):
         # Active run's Cloud Run service + all expired items from gh-46580873083-1 / aged runs purged
         self.assertIn(("cloud_run_service", f"aws-dynamodb-{active_rid}"), deleted_items)
         self.assertIn(("spanner_instance", f"cohort-{expired_rid}"), deleted_items)
+
+
+class GateObservabilityAndPartialReportTests(unittest.TestCase):
+    def test_run_gate_a_captures_cloner_catalog_error_as_fail_and_continues(self) -> None:
+        import contextlib
+        import io
+        from unittest import mock
+        from conformance.cohort.runner.adapters import ADAPTERS
+        from conformance.cohort.runner.adapters.base import AdapterContext, AdapterResult, GateEvidence
+        from conformance.cohort.runner.catalog import ClonedCohortCheckout
+
+        with tempfile.TemporaryDirectory() as td:
+            work_dir = Path(td) / "work"
+            ctx = build_run_context(
+                project_id="gcp-migration-bridges-ci",
+                region="us-central1",
+                run_id="gatea-clonefail-1",
+                expires_epoch=int(time.time()) + 2700,
+                cohort_ids="C-01,C-02,C-03",
+                repo_root=REPO_ROOT_DEFAULT,
+            )
+            cat = load_catalog(CATALOG_PATH_DEFAULT)
+            completed_events: list[str] = []
+            results_out: list[AdapterResult] = []
+            ev = GateEvidence()
+
+            def _fake_clone(entry: Any, root: Path, **_: Any) -> ClonedCohortCheckout:
+                cdir = root / entry.cohort_id / "primary"
+                cdir.mkdir(parents=True, exist_ok=True)
+                if entry.cohort_id == "C-02":
+                    raise CatalogValidationError("promisor fetch failed with ghp_SecretTokenLeak999999")
+                return ClonedCohortCheckout(entry.cohort_id, cdir)
+
+            def _pass_adapter(actx: AdapterContext) -> AdapterResult:
+                if actx.entry.cohort_id == "C-01":
+                    actx.evidence.record_gcs(
+                        bucket="bkt",
+                        object_name="obj-c01",
+                        data=b"abc",
+                        bridge="aws-s3-advanced",
+                    )
+                return AdapterResult(
+                    cohort_id=actx.entry.cohort_id,
+                    status="PASS",
+                    duration_seconds=0.02,
+                    checks=["live"],
+                )
+
+            buf = io.StringIO()
+            with (
+                contextlib.redirect_stdout(buf),
+                mock.patch.dict(
+                    ADAPTERS,
+                    {"C-01": _pass_adapter, "C-02": _pass_adapter, "C-03": _pass_adapter},
+                    clear=False,
+                ),
+            ):
+                summary, out_ev = run_gate_a(
+                    run_ctx=ctx,
+                    catalog=cat,
+                    state={},
+                    proxies=BridgeProxyPool({}),
+                    checkout_root=work_dir,
+                    clone_fn=_fake_clone,
+                    evidence=ev,
+                    results_out=results_out,
+                    on_cohort_complete=lambda latest, _all, _ev: completed_events.append(
+                        f"{latest.cohort_id}:{latest.status}"
+                    ),
+                )
+
+            self.assertIs(out_ev, ev)
+            self.assertFalse(summary["passed"])
+            self.assertEqual(summary["status"], "FAIL")
+            self.assertEqual(summary["total"], 3)
+            self.assertEqual(summary["passed_count"], 2)
+            self.assertEqual(summary["failed_count"], 1)
+            self.assertEqual(completed_events, ["C-01:PASS", "C-02:FAIL", "C-03:PASS"])
+            self.assertEqual([r.cohort_id for r in results_out], ["C-01", "C-02", "C-03"])
+            c02_err = summary["results"][1]["error"]
+            self.assertNotIn("ghp_SecretTokenLeak999999", c02_err)
+            self.assertIn("***REDACTED***", c02_err)
+            self.assertFalse((work_dir / "C-02").exists())
+
+            stdout = buf.getvalue()
+            self.assertIn("[gate-a] Result C-01: PASS", stdout)
+            self.assertIn("[gate-a] Result C-02: FAIL", stdout)
+            self.assertIn("[gate-a] Result C-03: PASS", stdout)
+            self.assertNotIn("ghp_SecretTokenLeak999999", stdout)
+
+    def test_run_gate_b_handles_client_init_failure_with_redacted_structured_result(self) -> None:
+        import contextlib
+        import io
+        import sys as _sys
+        import types
+        from unittest import mock
+        from conformance.cohort.runner.adapters.base import GateEvidence
+        from conformance.cohort.runner.gates.gate_b import run_gate_b, verify_bigtable_rows
+
+        ctx = build_run_context(
+            project_id="gcp-migration-bridges-ci",
+            region="us-central1",
+            run_id="gateb-initfail-1",
+            expires_epoch=int(time.time()) + 2700,
+            cohort_ids="C-01",
+            repo_root=REPO_ROOT_DEFAULT,
+        )
+        ev = GateEvidence()
+        ev.record_firestore(
+            database_id="cohort-db",
+            collection="col",
+            doc_id="doc1",
+            expected_fields={"ok": True},
+            bridge="aws-dynamodb",
+        )
+        ev.record_spanner(
+            instance_id="inst",
+            database_id="db",
+            collection="col",
+            doc_id="doc2",
+            expected_fields={"ok": True},
+            bridge="aws-dynamodb",
+        )
+        payload = b"native-gcs-payload"
+        ev.record_gcs(bucket="bkt", object_name="obj1", data=payload, bridge="aws-s3-advanced")
+        ev.record_pubsub(
+            topic="t1",
+            subscription="sub1",
+            message_id="m1",
+            expected_body="hello",
+            bridge="aws-sqs-sns",
+        )
+
+        # Mock google.cloud.* packages: firestore/spanner/pubsub/bigtable fail on Client(), GCS succeeds
+        fake_google = types.ModuleType("google")
+        fake_cloud = types.ModuleType("google.cloud")
+
+        fake_fs = types.ModuleType("google.cloud.firestore")
+        fake_fs.Client = lambda **_: (_ for _ in ()).throw(  # type: ignore[attr-defined]
+            RuntimeError("ADC failed Bearer ya29.secretFirestoreToken999")
+        )
+        fake_sp = types.ModuleType("google.cloud.spanner")
+        fake_sp.Client = lambda **_: (_ for _ in ()).throw(  # type: ignore[attr-defined]
+            RuntimeError("spanner init failed ghp_SpannerSecretToken999")
+        )
+        fake_ps = types.ModuleType("google.cloud.pubsub_v1")
+        fake_ps.PublisherClient = lambda **_: (_ for _ in ()).throw(  # type: ignore[attr-defined]
+            RuntimeError("pubsub init failed")
+        )
+        fake_ps.SubscriberClient = lambda **_: None  # type: ignore[attr-defined]
+        fake_bt = types.ModuleType("google.cloud.bigtable")
+        fake_bt.Client = lambda **_: (_ for _ in ()).throw(  # type: ignore[attr-defined]
+            RuntimeError("bigtable init failed Bearer ya29.secretBtToken999")
+        )
+
+        class _FakeBlob:
+            def exists(self) -> bool:
+                return True
+
+            def download_as_bytes(self) -> bytes:
+                return payload
+
+        class _FakeBucket:
+            def blob(self, _name: str) -> _FakeBlob:
+                return _FakeBlob()
+
+        class _FakeStorageClient:
+            def __init__(self, **_kwargs: Any) -> None:
+                pass
+
+            def bucket(self, _name: str) -> _FakeBucket:
+                return _FakeBucket()
+
+        fake_st = types.ModuleType("google.cloud.storage")
+        fake_st.Client = _FakeStorageClient  # type: ignore[attr-defined]
+
+        fake_cloud.firestore = fake_fs  # type: ignore[attr-defined]
+        fake_cloud.spanner = fake_sp  # type: ignore[attr-defined]
+        fake_cloud.storage = fake_st  # type: ignore[attr-defined]
+        fake_cloud.pubsub_v1 = fake_ps  # type: ignore[attr-defined]
+        fake_cloud.bigtable = fake_bt  # type: ignore[attr-defined]
+        fake_google.cloud = fake_cloud  # type: ignore[attr-defined]
+
+        patched_mods = {
+            "google": fake_google,
+            "google.cloud": fake_cloud,
+            "google.cloud.firestore": fake_fs,
+            "google.cloud.spanner": fake_sp,
+            "google.cloud.storage": fake_st,
+            "google.cloud.pubsub_v1": fake_ps,
+            "google.cloud.bigtable": fake_bt,
+        }
+        buf = io.StringIO()
+        with mock.patch.dict(_sys.modules, patched_mods), contextlib.redirect_stdout(buf):
+            bt_res = verify_bigtable_rows(
+                project_id=ctx.project_id,
+                rows=[{"instance_id": "inst", "collection": "c", "doc_id": "d", "expected_fields": {"k": "v"}}],
+            )
+            res = run_gate_b(run_ctx=ctx, state={}, evidence=ev)
+
+        self.assertFalse(bt_res["passed"])
+        self.assertEqual(bt_res["checked"], 0)
+        self.assertNotIn("ya29.secretBtToken999", "\n".join(bt_res["errors"]))
+        self.assertIn("***REDACTED***", "\n".join(bt_res["errors"]))
+
+        self.assertFalse(res["passed"])
+        self.assertEqual(res["status"], "FAIL")
+        self.assertEqual(res["verified_counts"]["gcs"], 1)
+        self.assertEqual(res["total_verified"], 1)
+        joined_errs = "\n".join(res["errors"])
+        self.assertNotIn("ya29.secretFirestoreToken999", joined_errs)
+        self.assertNotIn("ghp_SpannerSecretToken999", joined_errs)
+        self.assertIn("firestore", joined_errs)
+        self.assertIn("spanner_init", joined_errs)
+        self.assertIn("pubsub_init", joined_errs)
+        stdout = buf.getvalue()
+        self.assertIn("[gate-b] Starting native GCP readback", stdout)
+        self.assertIn("[gate-b] gcs: verified=1 errors=0", stdout)
+        self.assertIn("[gate-b] Result: FAIL", stdout)
+
+    def test_run_gate_c_handles_gcloud_failure_with_retry_and_redacted_structured_result(self) -> None:
+        import contextlib
+        import io
+        from conformance.cohort.runner.adapters.base import GateEvidence
+        from conformance.cohort.runner.gates.gate_c import run_gate_c
+
+        ctx = build_run_context(
+            project_id="gcp-migration-bridges-ci",
+            region="us-central1",
+            run_id="gatec-fail-1",
+            expires_epoch=int(time.time()) + 2700,
+            cohort_ids="C-01",
+            repo_root=REPO_ROOT_DEFAULT,
+        )
+        calls = 0
+
+        def _failing_gcloud(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+            nonlocal calls
+            calls += 1
+            return subprocess.CompletedProcess(
+                cmd,
+                1,
+                "",
+                "ERROR: (gcloud.logging.read) PERMISSION_DENIED token=ghp_GcloudSecretToken1234567890",
+            )
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            res = run_gate_c(
+                run_ctx=ctx,
+                state={"started_at_epoch": int(time.time()) - 10},
+                evidence=GateEvidence(),
+                max_wait_seconds=0.05,
+                poll_interval=0.01,
+                run_cmd=_failing_gcloud,
+            )
+
+        self.assertGreaterEqual(calls, 2)
+        self.assertEqual(res["gate"], "C")
+        self.assertEqual(res["status"], "FAIL")
+        self.assertFalse(res["passed"])
+        self.assertEqual(len(res["errors"]), 1)
+        self.assertNotIn("ghp_GcloudSecretToken1234567890", res["errors"][0])
+        self.assertIn("***REDACTED***", res["errors"][0])
+        stdout = buf.getvalue()
+        self.assertIn("[gate-c] Starting Cloud Audit verification", stdout)
+        self.assertIn("[gate-c] Poll #1 error:", stdout)
+        self.assertIn("[gate-c] Result: FAIL", stdout)
+        self.assertNotIn("ghp_GcloudSecretToken1234567890", stdout)
+
+    def test_verify_cohort_and_main_write_redacted_reports_on_cloner_gate_b_and_gate_c_failures(self) -> None:
+        import contextlib
+        import io
+        from unittest import mock
+        from conformance.cohort.runner import verify as verify_mod
+        from conformance.cohort.runner.adapters import ADAPTERS
+        from conformance.cohort.runner.adapters.base import AdapterContext, AdapterResult
+        from conformance.cohort.runner.catalog import ClonedCohortCheckout
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            state_path = root / "state.json"
+            reports_dir = root / "reports"
+            runner_temp = root / "runner-temp"
+            runner_temp.mkdir(parents=True, exist_ok=True)
+            state_path.write_text(
+                json.dumps(
+                    {
+                        "run_id": "verify-fail-1",
+                        "image_tag": "a" * 40,
+                        "service_urls": {"aws-s3-advanced": "http://127.0.0.1:19999"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            def _fake_clone(entry: Any, work_dir: Path, **_: Any) -> ClonedCohortCheckout:
+                cdir = work_dir / entry.cohort_id / "primary"
+                cdir.mkdir(parents=True, exist_ok=True)
+                if entry.cohort_id == "C-02":
+                    # Incremental report from C-01 MUST already exist before C-02 starts!
+                    inc_json = reports_dir / "cohort-report-verify-fail-1.json"
+                    self.assertTrue(inc_json.is_file())
+                    inc_doc = json.loads(inc_json.read_text(encoding="utf-8"))
+                    self.assertEqual([r["cohort_id"] for r in inc_doc["gate_a"]["results"]], ["C-01"])
+                    raise CatalogValidationError("clone failed ghp_CloneSecretLeak1234567890")
+                return ClonedCohortCheckout(entry.cohort_id, cdir)
+
+            def _fake_c01(actx: AdapterContext) -> AdapterResult:
+                actx.evidence.record_gcs(
+                    bucket="bkt",
+                    object_name="obj-c01",
+                    data=b"hello",
+                    bridge="aws-s3-advanced",
+                )
+                return AdapterResult(cohort_id="C-01", status="PASS", duration_seconds=0.01, checks=["s3"])
+
+            out_buf = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, {"RUNNER_TEMP": str(runner_temp)}, clear=False),
+                mock.patch.dict(ADAPTERS, {"C-01": _fake_c01}, clear=False),
+                mock.patch("conformance.cohort.runner.gates.gate_a.clone_cohort_entry", side_effect=_fake_clone),
+                mock.patch(
+                    "conformance.cohort.runner.verify.run_gate_b",
+                    side_effect=RuntimeError("gate b boom Bearer ya29.GateBSecretToken12345"),
+                ),
+                mock.patch(
+                    "conformance.cohort.runner.verify.run_gate_c",
+                    side_effect=RuntimeError("gate c boom ghp_GateCSecretToken1234567890"),
+                ),
+                contextlib.redirect_stdout(out_buf),
+            ):
+                rc = verify_mod.main(
+                    [
+                        "--project-id",
+                        "gcp-migration-bridges-ci",
+                        "--region",
+                        "us-central1",
+                        "--run-id",
+                        "verify-fail-1",
+                        "--cohorts",
+                        "C-01,C-02",
+                        "--state-file",
+                        str(state_path),
+                        "--reports-dir",
+                        str(reports_dir),
+                    ]
+                )
+
+            self.assertEqual(rc, 1)
+            json_report = reports_dir / "cohort-report-verify-fail-1.json"
+            md_report = reports_dir / "cohort-report-verify-fail-1.md"
+            self.assertTrue(json_report.is_file())
+            self.assertTrue(md_report.is_file())
+
+            json_text = json_report.read_text(encoding="utf-8")
+            md_text = md_report.read_text(encoding="utf-8")
+            for secret in (
+                "ghp_CloneSecretLeak1234567890",
+                "ya29.GateBSecretToken12345",
+                "ghp_GateCSecretToken1234567890",
+            ):
+                self.assertNotIn(secret, json_text)
+                self.assertNotIn(secret, md_text)
+                self.assertNotIn(secret, out_buf.getvalue())
+
+            doc = json.loads(json_text)
+            self.assertFalse(doc["passed"])
+            self.assertEqual([r["status"] for r in doc["gate_a"]["results"]], ["PASS", "FAIL"])
+            self.assertEqual(doc["gate_b"]["status"], "ABORTED")
+            self.assertEqual(doc["gate_c"]["status"], "ABORTED")
+            self.assertIn("## Runner Error", md_text)
+            self.assertIn("`ABORTED`", md_text)
+
+            # Pre-flight missing state file still raises cleanly
+            ctx_missing = build_run_context(
+                project_id="gcp-migration-bridges-ci",
+                region="us-central1",
+                run_id="missing-state-1",
+                expires_epoch=int(time.time()) + 2700,
+                cohort_ids="C-01",
+                repo_root=REPO_ROOT_DEFAULT,
+            )
+            with self.assertRaises(FileNotFoundError):
+                verify_mod.verify_cohort(
+                    run_ctx=ctx_missing,
+                    state_file=root / "does-not-exist.json",
+                    reports_dir=reports_dir,
+                )
 
 
 if __name__ == "__main__":
