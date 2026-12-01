@@ -150,7 +150,7 @@ cohort-verify:
 	TTL_SECONDS="$${TTL_SECONDS:-$(TTL_SECONDS)}" \
 	EXPIRES_EPOCH="$${EXPIRES_EPOCH:-$(EXPIRES_EPOCH)}" \
 	RUN_ID="$${RUN_ID:-$(RUN_ID)}" \
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m conformance.cohort.runner.verify
+	PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 $(PYTHON) -m conformance.cohort.runner.verify
 
 cohort-destroy:
 	@set -euo pipefail; \
