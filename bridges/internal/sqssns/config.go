@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/bridgeboot"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/codec"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/semantics"
@@ -116,6 +118,8 @@ type Config struct {
 	AWSRegion             string
 	AWSAccountID          string
 	AdvertisedEndpoint    string
+	PublicEndpointSet     bool
+	TrustForwardedHost    bool
 	SchemaMode            codec.SchemaMode
 	MaxMessageBytes       int
 	PullMode              string // "synchronous" | "streaming"
@@ -183,7 +187,8 @@ func ConfigFromEnv(cfg bridgecore.Config, rt *bridgeboot.Runtime) (Config, error
 
 	seedE2E := parseEnvBool("BRIDGE_SEED_E2E_TOPOLOGY", true)
 
-	adv := strings.TrimSpace(os.Getenv("BRIDGE_PUBLIC_ENDPOINT"))
+	publicEndpoint := strings.TrimSpace(os.Getenv("BRIDGE_PUBLIC_ENDPOINT"))
+	adv := publicEndpoint
 	if adv == "" {
 		addr := strings.TrimSpace(cfg.ListenAddr)
 		if addr == "" {
@@ -195,6 +200,15 @@ func ConfigFromEnv(cfg bridgecore.Config, rt *bridgeboot.Runtime) (Config, error
 		adv = addr
 	}
 	adv = strings.TrimRight(adv, "/")
+
+	trustForwardedHost := false
+	if raw := strings.TrimSpace(os.Getenv(auth.EnvTrustForwardedHost)); raw != "" {
+		v, perr := strconv.ParseBool(raw)
+		if perr != nil {
+			return Config{}, fmt.Errorf("sqssns: invalid boolean for %s=%q: %w", auth.EnvTrustForwardedHost, raw, perr)
+		}
+		trustForwardedHost = v
+	}
 
 	hmacKey := loadHMACKey(os.Getenv("SQS_RECEIPT_HMAC_KEY"))
 
@@ -251,6 +265,8 @@ func ConfigFromEnv(cfg bridgecore.Config, rt *bridgeboot.Runtime) (Config, error
 		AWSRegion:             awsRegion,
 		AWSAccountID:          awsAcct,
 		AdvertisedEndpoint:    adv,
+		PublicEndpointSet:     publicEndpoint != "",
+		TrustForwardedHost:    trustForwardedHost,
 		SchemaMode:            cfg.SchemaMode,
 		MaxMessageBytes:       maxBytes,
 		PullMode:              pullMode,
