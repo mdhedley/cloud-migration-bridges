@@ -400,12 +400,16 @@ def clone_pinned_repository(
             [*auth_args, "fetch", "--filter=blob:none", "--depth", "1", "origin", pinned_commit],
             timeout=300,
         )
+        _run_git([*auth_args, "checkout", "-q", "FETCH_HEAD"], timeout=300)
     except CatalogValidationError:
+        shutil.rmtree(dest_dir / ".git", ignore_errors=True)
+        _run_git(["init", "-q"])
+        _run_git(["remote", "add", "origin", remote_url])
         _run_git(
-            [*auth_args, "fetch", "--depth", "1", "origin", pinned_commit],
+            [*auth_args, "fetch", "--no-filter", "--depth", "1", "origin", pinned_commit],
             timeout=300,
         )
-    _run_git(["checkout", "-q", "FETCH_HEAD"])
+        _run_git([*auth_args, "checkout", "-q", "FETCH_HEAD"], timeout=300)
 
     head_proc = _run_git(["rev-parse", "HEAD"])
     actual_head = head_proc.stdout.strip().lower()

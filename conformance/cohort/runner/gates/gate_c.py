@@ -209,18 +209,55 @@ def run_gate_c(
     require_fed = any(bool(m.get("federated_subject")) for m in evidence.audit_markers)
     expected_actors = [str(m["custom_actor"]) for m in evidence.audit_markers if m.get("custom_actor")]
 
+    print(
+        f"[gate-c] Starting Cloud Audit verification "
+        f"(start={start_iso}, max_wait={max_wait_seconds:.0f}s, require_federated={require_fed})",
+        flush=True,
+    )
     deadline = time.monotonic() + max_wait_seconds
     last_eval: dict[str, Any] = {}
+    last_poll_error = ""
+    attempt = 0
     while True:
-        data_access_entries = _gcloud_logging_read(
-            project_id=run_ctx.project_id, filter_expr=data_access_filter, run_cmd=run_cmd
-        )
-        bridge_audit_entries = _gcloud_logging_read(
-            project_id=run_ctx.project_id, filter_expr=bridge_audit_filter, run_cmd=run_cmd
-        )
-        runtime_logs = _gcloud_logging_read(
-            project_id=run_ctx.project_id, filter_expr=runtime_logs_filter, limit=500, run_cmd=run_cmd
-        )
+        attempt += 1
+        try:
+            data_access_entries = _gcloud_logging_read(
+                project_id=run_ctx.project_id, filter_expr=data_access_filter, run_cmd=run_cmd
+            )
+            bridge_audit_entries = _gcloud_logging_read(
+                project_id=run_ctx.project_id, filter_expr=bridge_audit_filter, run_cmd=run_cmd
+            )
+            runtime_logs = _gcloud_logging_read(
+                project_id=run_ctx.project_id, filter_expr=runtime_logs_filter, limit=500, run_cmd=run_cmd
+            )
+        except (RuntimeError, subprocess.TimeoutExpired, json.JSONDecodeError, OSError) as exc:
+            last_poll_error = redact_secrets(f"{type(exc).__name__}: {exc}")
+            print(f"[gate-c] Poll #{attempt} error: {last_poll_error[:300]}", flush=True)
+            if time.monotonic() >= deadline:
+                if last_eval:
+                    last_eval.setdefault("errors", []).append(last_poll_error)
+                    last_eval["passed"] = False
+                    last_eval["status"] = "FAIL"
+                    print(f"[gate-c] Result: FAIL errors={len(last_eval['errors'])}", flush=True)
+                    return last_eval
+                res: dict[str, Any] = {
+                    "gate": "C",
+                    "status": "FAIL",
+                    "passed": False,
+                    "data_access_count": 0,
+                    "audited_services_seen": [],
+                    "bridge_audit_count": 0,
+                    "found_reason": False,
+                    "found_actor": False,
+                    "found_federated_subject": False,
+                    "matched_actors": [],
+                    "memory_fallback_violations": [],
+                    "errors": [last_poll_error],
+                }
+                print(f"[gate-c] Result: FAIL errors={len(res['errors'])}", flush=True)
+                return res
+            time.sleep(min(poll_interval, max(0.05, deadline - time.monotonic())))
+            continue
 
         last_eval = evaluate_audit_logs(
             data_access_entries=data_access_entries,
@@ -229,9 +266,19 @@ def run_gate_c(
             require_federated_subject=require_fed,
             expected_actors=expected_actors,
         )
+        print(
+            f"[gate-c] Poll #{attempt}: data_access={len(data_access_entries)} "
+            f"bridge_audit={last_eval['bridge_audit_count']} "
+            f"runtime_logs={len(runtime_logs)} passed={last_eval['passed']}",
+            flush=True,
+        )
         # Immediately abort if memory fallback is detected (do not retry an anti-cheat violation!)
-        if last_eval["memory_fallback_violations"]:
+        if last_eval["memory_fallback_violations"] or last_eval["passed"] or time.monotonic() >= deadline:
+            last_eval["status"] = "PASS" if last_eval["passed"] else "FAIL"
+            print(
+                f"[gate-c] Result: {'PASS' if last_eval['passed'] else 'FAIL'} "
+                f"errors={len(last_eval['errors'])}",
+                flush=True,
+            )
             return last_eval
-        if last_eval["passed"] or time.monotonic() >= deadline:
-            return last_eval
-        time.sleep(min(poll_interval, max(1.0, deadline - time.monotonic())))
+        time.sleep(min(poll_interval, max(0.05, deadline - time.monotonic())))
