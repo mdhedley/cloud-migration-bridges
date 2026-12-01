@@ -3,7 +3,7 @@ mock_provider "google" {}
 variables {
   project_id             = "gcp-migration-bridges-ci"
   region                 = "us-central1"
-  run_id                 = "gh-12345678-1"
+  run_id                 = "gh-46552121938-1"
   expires_epoch          = 1796080000
   image_tag              = "a4956ad6bb08c703d3d74f021c6c12a3977a940c"
   ci_train_sa_email      = "ci-train-runner@gcp-migration-bridges-ci.iam.gserviceaccount.com"
@@ -29,15 +29,15 @@ run "default_ephemeral_stack_without_bigtable" {
       google_pubsub_subscription.standard.labels["ci_ephemeral"] == "true" &&
       google_pubsub_subscription.fifo.labels["ci_ephemeral"] == "true" &&
       google_secret_manager_secret.cohort.labels["ci_ephemeral"] == "true" &&
-      google_eventarc_channel.cohort.labels["ci_ephemeral"] == "true" &&
+      google_eventarc_message_bus.cohort.labels["ci_ephemeral"] == "true" &&
       alltrue([for s in values(google_cloud_run_v2_service.bridge) : s.labels["ci_ephemeral"] == "true" && s.template[0].labels["ci_ephemeral"] == "true"])
     )
     error_message = "All label-supporting ephemeral resources must carry ci_ephemeral = \"true\"."
   }
 
   assert {
-    condition     = google_spanner_instance.shared.processing_units == 100
-    error_message = "Shared Spanner instance must enforce the 100 PU cap."
+    condition     = google_spanner_instance.shared.processing_units == 100 && length(google_spanner_instance.shared.display_name) >= 4 && length(google_spanner_instance.shared.display_name) <= 30
+    error_message = "Shared Spanner instance must enforce the 100 PU cap and 4..30 char display_name."
   }
 
   assert {
@@ -51,7 +51,7 @@ run "default_ephemeral_stack_without_bigtable" {
   }
 
   assert {
-    condition     = google_firestore_database.cohort.name == "cohort-gh-12345678-1" && google_firestore_database.cohort.type == "FIRESTORE_NATIVE" && google_firestore_database.cohort.deletion_policy == "DELETE"
+    condition     = google_firestore_database.cohort.name == "cohort-gh-46552121938-1" && google_firestore_database.cohort.type == "FIRESTORE_NATIVE" && google_firestore_database.cohort.deletion_policy == "DELETE"
     error_message = "Firestore DB must be ephemeral named FIRESTORE_NATIVE with deletion_policy = DELETE."
   }
 
@@ -105,6 +105,17 @@ run "default_ephemeral_stack_without_bigtable" {
     ])
     error_message = "All Cloud Run services must set BRIDGE_TRUST_FORWARDED_HOST = \"true\" for authenticated proxy SigV4 verification."
   }
+
+  assert {
+    condition = (
+      anytrue([for e in google_cloud_run_v2_service.bridge["aws-eventbridge"].template[0].containers[0].env : e.name == "EVENTARC_BUS_NAME" && e.value == google_eventarc_message_bus.cohort.message_bus_id]) &&
+      anytrue([for e in google_cloud_run_v2_service.bridge["aws-eventbridge"].template[0].containers[0].env : e.name == "DEFAULT_MESSAGE_BUS" && e.value == google_eventarc_message_bus.cohort.message_bus_id]) &&
+      output.eventarc_message_bus_id == google_eventarc_message_bus.cohort.message_bus_id &&
+      output.service_names["aws-sqs-sns"] == google_cloud_run_v2_service.bridge["aws-sqs-sns"].name &&
+      anytrue([for e in google_cloud_run_v2_service.bridge["genai-bedrock-aoai"].template[0].containers[0].env : e.name == "VERTEX_FORCE_GEMINI_TRANSLATION" && e.value == "true"])
+    )
+    error_message = "aws-eventbridge must receive EVENTARC_BUS_NAME and DEFAULT_MESSAGE_BUS, genai-bedrock-aoai must set VERTEX_FORCE_GEMINI_TRANSLATION=true, and outputs must export eventarc_message_bus_id and service_names."
+  }
 }
 
 run "oidc_jwks_json_propagated" {
@@ -142,6 +153,82 @@ run "enable_bigtable_c12_window" {
   assert {
     condition     = length(google_bigtable_table.kv) == 1 && google_bigtable_table.kv[0].name == "bridge_kv" && anytrue([for cf in google_bigtable_table.kv[0].column_family : cf.family == "d"])
     error_message = "Bigtable table must be named bridge_kv with column family d."
+  }
+}
+
+run "max_length_run_id_constraints" {
+  command = apply
+
+  variables {
+    run_id          = "gh-12345678901234567890123456-99"
+    enable_bigtable = true
+  }
+
+  assert {
+    condition     = length(google_spanner_instance.shared.display_name) >= 4 && length(google_spanner_instance.shared.display_name) <= 30 && length(google_spanner_instance.shared.name) >= 2 && length(google_spanner_instance.shared.name) <= 63
+    error_message = "Spanner display_name (4..30) and name (2..63) must satisfy GCP constraints for max-length run_id."
+  }
+
+  assert {
+    condition     = length(google_bigtable_instance.ephemeral[0].name) >= 6 && length(google_bigtable_instance.ephemeral[0].name) <= 33 && length(google_bigtable_instance.ephemeral[0].cluster[0].cluster_id) >= 6 && length(google_bigtable_instance.ephemeral[0].cluster[0].cluster_id) <= 30
+    error_message = "Bigtable instance name (6..33) and cluster_id (6..30) must satisfy GCP constraints for max-length run_id."
+  }
+
+  assert {
+    condition     = length(google_storage_bucket.cohort.name) <= 63 && length(google_firestore_database.cohort.name) <= 63
+    error_message = "GCS bucket and Firestore database names must be <= 63 chars."
+  }
+
+  assert {
+    condition     = alltrue([for s in values(google_cloud_run_v2_service.bridge) : length(s.name) <= 49]) && alltrue([for v in values(google_spanner_instance.shared.labels) : length(v) <= 63])
+    error_message = "All Cloud Run service names must be <= 49 chars and all label values must be <= 63 chars."
+  }
+
+  assert {
+    condition = (
+      anytrue([for e in google_cloud_run_v2_service.bridge["aws-eventbridge"].template[0].containers[0].env : e.name == "EVENTARC_BUS_NAME" && e.value == google_eventarc_message_bus.cohort.message_bus_id]) &&
+      anytrue([for e in google_cloud_run_v2_service.bridge["aws-eventbridge"].template[0].containers[0].env : e.name == "DEFAULT_MESSAGE_BUS" && e.value == google_eventarc_message_bus.cohort.message_bus_id])
+    )
+    error_message = "aws-eventbridge must receive EVENTARC_BUS_NAME and DEFAULT_MESSAGE_BUS for max-length run_id."
+  }
+
+  assert {
+    condition = alltrue([
+      for k, svc in google_cloud_run_v2_service.bridge : (
+        contains(["aws-dynamodb", "azure-cosmos-nosql"], k)
+        ? (
+          anytrue([for e in svc.template[0].containers[0].env : e.name == "BACKEND_PROFILE" && e.value == "BIGTABLE"]) &&
+          anytrue([for e in svc.template[0].containers[0].env : e.name == "BIGTABLE_INSTANCE_ID" && e.value == google_bigtable_instance.ephemeral[0].name]) &&
+          anytrue([for e in svc.template[0].containers[0].env : e.name == "BIGTABLE_TABLE_NAME" && e.value == "bridge_kv"])
+        )
+        : (
+          anytrue([for e in svc.template[0].containers[0].env : e.name == "BACKEND_PROFILE" && e.value == "FIRESTORE_ENTERPRISE"]) &&
+          anytrue([for e in svc.template[0].containers[0].env : e.name == "BIGTABLE_INSTANCE_ID" && e.value == ""]) &&
+          anytrue([for e in svc.template[0].containers[0].env : e.name == "BIGTABLE_TABLE_NAME" && e.value == ""])
+        )
+      )
+    ])
+    error_message = "BACKEND_PROFILE and BIGTABLE_* must change only on aws-dynamodb and azure-cosmos-nosql when enable_bigtable = true."
+  }
+}
+
+run "nosql_backend_profile_scoped_to_nosql_bridges" {
+  command = apply
+
+  variables {
+    enable_bigtable       = false
+    nosql_backend_profile = "BIGTABLE"
+  }
+
+  assert {
+    condition = alltrue([
+      for k, svc in google_cloud_run_v2_service.bridge : (
+        contains(["aws-dynamodb", "azure-cosmos-nosql"], k)
+        ? anytrue([for e in svc.template[0].containers[0].env : e.name == "BACKEND_PROFILE" && e.value == "BIGTABLE"])
+        : anytrue([for e in svc.template[0].containers[0].env : e.name == "BACKEND_PROFILE" && e.value == "FIRESTORE_ENTERPRISE"])
+      )
+    ])
+    error_message = "Non-NoSQL services must keep BACKEND_PROFILE=FIRESTORE_ENTERPRISE when nosql_backend_profile = BIGTABLE."
   }
 }
 

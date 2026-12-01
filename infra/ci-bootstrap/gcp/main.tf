@@ -5,6 +5,10 @@ terraform {
       source  = "hashicorp/google"
       version = ">= 6.0.0"
     }
+    google-beta = {
+      source  = "hashicorp/google-beta"
+      version = ">= 6.0.0"
+    }
   }
 }
 
@@ -49,6 +53,11 @@ variable "monthly_budget_cap_usd" {
 }
 
 provider "google" {
+  project = var.project_id
+  region  = var.region
+}
+
+provider "google-beta" {
   project = var.project_id
   region  = var.region
 }
@@ -150,8 +159,10 @@ locals {
     "roles/bigtable.admin",
     "roles/pubsub.admin",
     "roles/eventarc.admin",
+    "roles/eventarc.publisher",
     "roles/storage.admin",
     "roles/secretmanager.admin",
+    "roles/parametermanager.admin",
     "roles/cloudkms.cryptoKeyEncrypterDecrypter",
     "roles/cloudtasks.admin",
     "roles/run.admin",
@@ -159,6 +170,7 @@ locals {
     "roles/iam.serviceAccountAdmin",
     "roles/iam.serviceAccountUser",
     "roles/logging.privateLogViewer",
+    "roles/serviceusage.serviceUsageConsumer",
     "roles/aiplatform.user",
     "roles/modelarmor.admin",
     "roles/workflows.admin",
@@ -172,6 +184,19 @@ resource "google_project_iam_member" "train_runner_perms" {
   project  = var.project_id
   role     = each.value
   member   = "serviceAccount:${google_service_account.ci_train_runner.email}"
+}
+
+resource "google_project_service_identity" "eventarc_sa" {
+  provider   = google-beta
+  project    = var.project_id
+  service    = "eventarc.googleapis.com"
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_project_iam_member" "eventarc_service_agent" {
+  project = var.project_id
+  role    = "roles/eventarc.serviceAgent"
+  member  = google_project_service_identity.eventarc_sa.member
 }
 
 # ------------------------------------------------------------------------------

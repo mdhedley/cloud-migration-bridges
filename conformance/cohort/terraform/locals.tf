@@ -33,14 +33,16 @@ locals {
 
   firestore_database_name = trim(substr("cohort-${var.run_id}", 0, 63), "-")
   spanner_instance_name   = trim(substr("cohort-${var.run_id}", 0, 30), "-")
+  spanner_display_name    = trim(substr("L3 ${var.run_id}", 0, 30), "-")
   spanner_ddb_db_name     = "bridge_documents"
   bigtable_instance_name  = trim(substr("bt-${var.run_id}", 0, 30), "-")
+  bigtable_cluster_id     = "${trim(substr("bt-${var.run_id}", 0, 27), "-")}-c1"
   bigtable_table_name     = "bridge_kv"
   gcs_bucket_name         = trim(substr("${var.project_id}-cohort-${var.run_id}", 0, 63), "-")
   pubsub_topic_prefix     = trim(substr("cohort-${var.run_id}", 0, 120), "-")
   secret_id               = trim(substr("cohort-${var.run_id}-secret", 0, 120), "-")
   cloud_tasks_queue_name  = trim(substr("cohort-${var.run_id}-tasks", 0, 100), "-")
-  eventarc_channel_name   = trim(substr("cohort-${var.run_id}-ch", 0, 63), "-")
+  eventarc_bus_name       = trim(substr("cohort-${var.run_id}-bus", 0, 63), "-")
 
   effective_cohort_test_kms_key_id = coalesce(
     var.cohort_test_kms_key_id,
