@@ -418,12 +418,13 @@ func TestSQSFIFOMemoryMultiPullBlocksSameGroup(t *testing.T) {
 type fakeSQSPubSubServer struct {
 	pubsubpb.UnimplementedPublisherServer
 	pubsubpb.UnimplementedSubscriberServer
-	mu         sync.Mutex
-	topics     map[string]*pubsubpb.Topic
-	subs       map[string]*pubsubpb.Subscription
-	msgs       []*pubsubpb.ReceivedMessage
-	modAckReqs []*pubsubpb.ModifyAckDeadlineRequest
-	seq        int
+	mu              sync.Mutex
+	topics          map[string]*pubsubpb.Topic
+	subs            map[string]*pubsubpb.Subscription
+	msgs            []*pubsubpb.ReceivedMessage
+	modAckReqs      []*pubsubpb.ModifyAckDeadlineRequest
+	seq             int
+	ignoreMaxOnPull bool
 }
 
 func (f *fakeSQSPubSubServer) GetTopic(_ context.Context, req *pubsubpb.GetTopicRequest) (*pubsubpb.Topic, error) {
@@ -470,7 +471,7 @@ func (f *fakeSQSPubSubServer) Pull(_ context.Context, req *pubsubpb.PullRequest)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	max := int(req.MaxMessages)
-	if max <= 0 || max > len(f.msgs) {
+	if f.ignoreMaxOnPull || max <= 0 || max > len(f.msgs) {
 		max = len(f.msgs)
 	}
 	out := append([]*pubsubpb.ReceivedMessage(nil), f.msgs[:max]...)
@@ -769,5 +770,210 @@ func TestPubSubDriverFIFOBatchDeliveryPartialAckAndOutOfOrderArrival(t *testing.
 	}
 	if err := drv.Acknowledge(ctx, qMeta.SubName, b3[0].AckID, b3[1].AckID); err != nil {
 		t.Fatalf("Ack o1/o2: %v", err)
+	}
+}
+
+func TestSQSFIFOMemoryDelayedHeadBlocksSameGroup(t *testing.T) {
+	h := newHarness(t, auth.AuthModeWorkloadPassthrough, "", true)
+	rr := h.sqsJSON("AmazonSQS.CreateQueue", map[string]any{
+		"QueueName": "delayed-fifo.fifo",
+		"Attributes": map[string]string{
+			"FifoQueue":                 "true",
+			"ContentBasedDeduplication": "false",
+		},
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("CreateQueue: %d %s", rr.Code, rr.Body.String())
+	}
+	var cq struct {
+		QueueUrl string `json:"QueueUrl"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &cq)
+
+	// Send delay-head (DelaySeconds=1) then delay-tail (DelaySeconds=0) in the same MessageGroupId.
+	rr = h.sqsJSON("AmazonSQS.SendMessage", map[string]any{
+		"QueueUrl":               cq.QueueUrl,
+		"MessageBody":            "delay-head",
+		"MessageGroupId":         "g-delay",
+		"MessageDeduplicationId": "dh-1",
+		"DelaySeconds":           1,
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("SendMessage delay-head: %d %s", rr.Code, rr.Body.String())
+	}
+	rr = h.sqsJSON("AmazonSQS.SendMessage", map[string]any{
+		"QueueUrl":               cq.QueueUrl,
+		"MessageBody":            "delay-tail",
+		"MessageGroupId":         "g-delay",
+		"MessageDeduplicationId": "dt-1",
+		"DelaySeconds":           0,
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("SendMessage delay-tail: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// Verify ApproximateNumberOfMessagesDelayed is not double-counted (1 visible, 1 delayed).
+	attrs, err := h.svc.GetQueueAttributes(context.Background(), "delayed-fifo.fifo", []string{"All"})
+	if err != nil {
+		t.Fatalf("GetQueueAttributes: %v", err)
+	}
+	if attrs["ApproximateNumberOfMessages"] != "1" || attrs["ApproximateNumberOfMessagesDelayed"] != "1" {
+		t.Fatalf("expected 1 visible and 1 delayed, got visible=%s delayed=%s",
+			attrs["ApproximateNumberOfMessages"], attrs["ApproximateNumberOfMessagesDelayed"])
+	}
+
+	// Immediate ReceiveMessage(MaxNumberOfMessages=10) MUST return 0 messages (delay-tail MUST NOT jump ahead).
+	rr = h.sqsJSON("AmazonSQS.ReceiveMessage", map[string]any{
+		"QueueUrl":            cq.QueueUrl,
+		"MaxNumberOfMessages": 10,
+		"WaitTimeSeconds":     0,
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("ReceiveMessage immediate: %d %s", rr.Code, rr.Body.String())
+	}
+	var rmEmpty struct {
+		Messages []struct {
+			Body          string `json:"Body"`
+			ReceiptHandle string `json:"ReceiptHandle"`
+		} `json:"Messages"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &rmEmpty)
+	if len(rmEmpty.Messages) != 0 {
+		t.Fatalf("expected 0 messages while delay-head is delayed (delay-tail must not jump ahead), got %+v", rmEmpty.Messages)
+	}
+
+	// Wait until DelaySeconds=1 elapses and assert exact FIFO order ["delay-head", "delay-tail"].
+	time.Sleep(1100 * time.Millisecond)
+	rr = h.sqsJSON("AmazonSQS.ReceiveMessage", map[string]any{
+		"QueueUrl":            cq.QueueUrl,
+		"MaxNumberOfMessages": 10,
+		"WaitTimeSeconds":     2,
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("ReceiveMessage after delay: %d %s", rr.Code, rr.Body.String())
+	}
+	var rm struct {
+		Messages []struct {
+			Body          string `json:"Body"`
+			ReceiptHandle string `json:"ReceiptHandle"`
+		} `json:"Messages"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &rm)
+	if len(rm.Messages) != 2 || rm.Messages[0].Body != "delay-head" || rm.Messages[1].Body != "delay-tail" {
+		t.Fatalf("expected [delay-head delay-tail] in exact FIFO order after delay, got %+v", rm.Messages)
+	}
+}
+
+func TestPubSubDriverReleaseUntrackedAckLeaseClearsInFlightGroups(t *testing.T) {
+	srv := &fakeSQSPubSubServer{}
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	gs := grpc.NewServer()
+	pubsubpb.RegisterPublisherServer(gs, srv)
+	pubsubpb.RegisterSubscriberServer(gs, srv)
+	go func() { _ = gs.Serve(lis) }()
+	t.Cleanup(func() {
+		gs.Stop()
+		_ = lis.Close()
+	})
+
+	ctx := context.Background()
+	drv, err := NewPubSubDriver(ctx, Config{
+		GCPProjectID:       "p",
+		PubSubEmulatorHost: lis.Addr().String(),
+	})
+	if err != nil {
+		t.Fatalf("NewPubSubDriver: %v", err)
+	}
+	defer func() { _ = drv.Close() }()
+
+	qMeta, err := drv.CreateQueue(ctx, QueueSeed{Name: "untracked.fifo", Fifo: true}, nil)
+	if err != nil {
+		t.Fatalf("CreateQueue: %v", err)
+	}
+
+	// 1. Direct release of an untracked ackID (absent from d.ackMeta) clears inFlightGroups cleanly.
+	drv.stateMu.Lock()
+	drv.addGroupLeaseLocked(qMeta.SubName, "g-direct", "ack-untracked-1", time.Now())
+	drv.addGroupLeaseLocked(qMeta.SubName, "g-modack", "ack-untracked-2", time.Now())
+	drv.stateMu.Unlock()
+
+	drv.releaseGroupLeaseDirect(qMeta.SubName, "g-direct", "ack-untracked-1")
+	if err := drv.ModifyAckDeadline(ctx, qMeta.SubName, "ack-untracked-2", 0); err != nil {
+		t.Fatalf("ModifyAckDeadline 0: %v", err)
+	}
+
+	drv.stateMu.Lock()
+	if len(drv.inFlightGroups[qMeta.SubName]["g-direct"]) != 0 {
+		drv.stateMu.Unlock()
+		t.Fatalf("expected g-direct lease cleared after releaseGroupLeaseDirect")
+	}
+	if len(drv.inFlightGroups[qMeta.SubName]["g-modack"]) != 0 {
+		drv.stateMu.Unlock()
+		t.Fatalf("expected g-modack lease cleared after ModifyAckDeadline(0) on untracked ackID")
+	}
+	drv.stateMu.Unlock()
+
+	// 2. PullQueue overflow (len(out) >= maxMessages) on external fifoArrivalDeliver does not leak lease.
+	srv.mu.Lock()
+	srv.ignoreMaxOnPull = true
+	srv.msgs = []*pubsubpb.ReceivedMessage{
+		{
+			AckId: "ack-keep",
+			Message: &pubsubpb.PubsubMessage{
+				MessageId:   "ext-1",
+				OrderingKey: "g1",
+				Data:        []byte("keep"),
+			},
+		},
+		{
+			AckId: "ack-overflow",
+			Message: &pubsubpb.PubsubMessage{
+				MessageId:   "ext-2",
+				OrderingKey: "g2",
+				Data:        []byte("overflow"),
+			},
+		},
+	}
+	srv.mu.Unlock()
+
+	pulled, err := drv.PullQueue(ctx, qMeta.Name, 1, 0)
+	if err != nil {
+		t.Fatalf("PullQueue max=1: %v", err)
+	}
+	if len(pulled) != 1 || pulled[0].Body != "keep" {
+		t.Fatalf("expected [keep], got %+v", pulled)
+	}
+
+	drv.stateMu.Lock()
+	leakedG2 := len(drv.inFlightGroups[qMeta.SubName]["g2"])
+	drv.stateMu.Unlock()
+	if leakedG2 != 0 {
+		t.Fatalf("expected 0 in-flight leases for overflowed group g2, got %d", leakedG2)
+	}
+
+	// Re-queue ext-2 (simulating Nack redelivery) and verify g2 is immediately deliverable.
+	srv.mu.Lock()
+	srv.ignoreMaxOnPull = false
+	srv.msgs = []*pubsubpb.ReceivedMessage{
+		{
+			AckId: "ack-overflow-redelivered",
+			Message: &pubsubpb.PubsubMessage{
+				MessageId:   "ext-2",
+				OrderingKey: "g2",
+				Data:        []byte("overflow"),
+			},
+		},
+	}
+	srv.mu.Unlock()
+
+	pulled2, err := drv.PullQueue(ctx, qMeta.Name, 1, 0)
+	if err != nil {
+		t.Fatalf("PullQueue redelivery: %v", err)
+	}
+	if len(pulled2) != 1 || pulled2[0].Body != "overflow" {
+		t.Fatalf("expected immediate redelivery of overflowed message, got %+v", pulled2)
 	}
 }

@@ -28,12 +28,13 @@ type memMessage struct {
 }
 
 type memQueue struct {
-	meta     QueueMeta
-	messages []*memMessage
-	inFlight map[string]*memMessage // ackID -> msg
-	delayed  map[string]*time.Timer
-	purgedAt time.Time
-	notifyCh chan struct{}
+	meta       QueueMeta
+	messages   []*memMessage
+	inFlight   map[string]*memMessage // ackID -> msg
+	delayed    map[string]*time.Timer
+	wakeTimers map[string]*time.Timer
+	purgedAt   time.Time
+	notifyCh   chan struct{}
 }
 
 // MemoryDriver is a Dockerless Pub/Sub-faithful backing store for 03-aws-sqs-sns.
@@ -96,6 +97,10 @@ func (d *MemoryDriver) Close() error {
 		for id, tm := range q.delayed {
 			tm.Stop()
 			delete(q.delayed, id)
+		}
+		for id, tm := range q.wakeTimers {
+			tm.Stop()
+			delete(q.wakeTimers, id)
 		}
 	}
 	return nil
@@ -185,10 +190,11 @@ func (d *MemoryDriver) CreateQueue(_ context.Context, seed QueueSeed, tags map[s
 		meta.Tags = make(map[string]string)
 	}
 	mq := &memQueue{
-		meta:     meta,
-		inFlight: make(map[string]*memMessage),
-		delayed:  make(map[string]*time.Timer),
-		notifyCh: make(chan struct{}, 1),
+		meta:       meta,
+		inFlight:   make(map[string]*memMessage),
+		delayed:    make(map[string]*time.Timer),
+		wakeTimers: make(map[string]*time.Timer),
+		notifyCh:   make(chan struct{}, 1),
 	}
 	d.queues[seed.Name] = mq
 	d.bySub[meta.SubName] = mq
@@ -215,6 +221,10 @@ func (d *MemoryDriver) DeleteQueue(_ context.Context, queueName string) error {
 	for id, tm := range q.delayed {
 		tm.Stop()
 		delete(q.delayed, id)
+	}
+	for id, tm := range q.wakeTimers {
+		tm.Stop()
+		delete(q.wakeTimers, id)
 	}
 	delete(d.bySub, q.meta.SubName)
 	delete(d.queues, queueName)
@@ -311,34 +321,67 @@ func (d *MemoryDriver) PublishToQueue(ctx context.Context, queueName string, req
 		}
 		d.mu.Lock()
 		if q, ok := d.queues[queueName]; ok && !d.closed {
-			timerID := uuid.NewString()
-			publishedAt := d.clock()
-			var tm *time.Timer
-			tm = time.AfterFunc(req.Delay, func() {
-				d.mu.Lock()
-				defer d.mu.Unlock()
-				if d.closed {
-					return
-				}
-				curQ, exists := d.queues[queueName]
-				if !exists {
-					return
-				}
-				delete(curQ.delayed, timerID)
-				if !curQ.purgedAt.IsZero() && !publishedAt.After(curQ.purgedAt) {
-					return
-				}
-				curQ.messages = append(curQ.messages, &memMessage{
+			if q.meta.Fifo && d.tasks == nil {
+				// Keep delayed FIFO messages in q.messages in arrival order with visibleAt so
+				// PullQueue's visibleAt.After(now) check blocks later messages in the same group.
+				now := d.clock()
+				q.messages = append(q.messages, &memMessage{
 					id:          msgID,
 					body:        req.Body,
 					attrs:       attrsCopy,
 					orderingKey: req.OrderingKey,
-					publishTime: d.clock().UTC(),
-					visibleAt:   d.clock(),
+					publishTime: now.UTC(),
+					visibleAt:   now.Add(req.Delay),
 				})
-				signalNotify(curQ.notifyCh)
-			})
-			q.delayed[timerID] = tm
+				timerID := uuid.NewString()
+				if q.wakeTimers == nil {
+					q.wakeTimers = make(map[string]*time.Timer)
+				}
+				var tm *time.Timer
+				tm = time.AfterFunc(req.Delay, func() {
+					d.mu.Lock()
+					defer d.mu.Unlock()
+					if d.closed {
+						return
+					}
+					curQ, exists := d.queues[queueName]
+					if !exists {
+						return
+					}
+					delete(curQ.wakeTimers, timerID)
+					signalNotify(curQ.notifyCh)
+				})
+				q.wakeTimers[timerID] = tm
+			} else {
+				timerID := uuid.NewString()
+				publishedAt := d.clock()
+				var tm *time.Timer
+				tm = time.AfterFunc(req.Delay, func() {
+					d.mu.Lock()
+					defer d.mu.Unlock()
+					if d.closed {
+						return
+					}
+					curQ, exists := d.queues[queueName]
+					if !exists {
+						return
+					}
+					delete(curQ.delayed, timerID)
+					if !curQ.purgedAt.IsZero() && !publishedAt.After(curQ.purgedAt) {
+						return
+					}
+					curQ.messages = append(curQ.messages, &memMessage{
+						id:          msgID,
+						body:        req.Body,
+						attrs:       attrsCopy,
+						orderingKey: req.OrderingKey,
+						publishTime: d.clock().UTC(),
+						visibleAt:   d.clock(),
+					})
+					signalNotify(curQ.notifyCh)
+				})
+				q.delayed[timerID] = tm
+			}
 		}
 		d.mu.Unlock()
 		return msgID, nil
@@ -519,6 +562,10 @@ func (d *MemoryDriver) SeekQueue(_ context.Context, queueName string, target tim
 	for id, tm := range q.delayed {
 		tm.Stop()
 		delete(q.delayed, id)
+	}
+	for id, tm := range q.wakeTimers {
+		tm.Stop()
+		delete(q.wakeTimers, id)
 	}
 	return nil
 }

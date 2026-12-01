@@ -731,6 +731,7 @@ func (d *PubSubDriver) PullQueue(ctx context.Context, queueName string, maxMessa
 					continue
 				case fifoArrivalDeliver:
 					if len(out) >= maxMessages {
+						d.releaseGroupLeaseDirect(meta.SubName, rm.Message.OrderingKey, rm.AckId)
 						_ = d.ModifyAckDeadline(ctx, meta.SubName, rm.AckId, 0)
 						continue
 					}
@@ -960,6 +961,22 @@ func (d *PubSubDriver) extendGroupLeaseByAck(subName, ackID string, deadline tim
 	}
 }
 
+func (d *PubSubDriver) releaseGroupLeaseDirect(subName, orderingKey, ackID string) {
+	if orderingKey == "" || ackID == "" {
+		return
+	}
+	d.stateMu.Lock()
+	defer d.stateMu.Unlock()
+	if groups := d.inFlightGroups[subName]; groups != nil {
+		if leases := groups[orderingKey]; leases != nil {
+			delete(leases, ackID)
+			if len(leases) == 0 {
+				delete(groups, orderingKey)
+			}
+		}
+	}
+}
+
 func (d *PubSubDriver) releaseGroupLeaseByAck(subName, ackID string) {
 	d.stateMu.Lock()
 	defer d.stateMu.Unlock()
@@ -972,6 +989,17 @@ func (d *PubSubDriver) releaseGroupLeaseByAck(subName, ackID string) {
 					if len(leases) == 0 {
 						delete(groups, meta.orderingKey)
 					}
+				}
+			}
+		}
+		return
+	}
+	if groups := d.inFlightGroups[subName]; groups != nil {
+		for orderingKey, leases := range groups {
+			if _, exists := leases[ackID]; exists {
+				delete(leases, ackID)
+				if len(leases) == 0 {
+					delete(groups, orderingKey)
 				}
 			}
 		}

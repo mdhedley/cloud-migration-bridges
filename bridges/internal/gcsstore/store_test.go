@@ -2242,3 +2242,59 @@ func TestHTTPEmulatorBackendPatchNullFallbackToPut(t *testing.T) {
 		t.Fatalf("expected owner metadata preserved, got %+v", head.Metadata)
 	}
 }
+
+func TestHTTPEmulatorBackendPatchNullFallbackToPutPropagatesError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		switch {
+		case p == "/storage/v1/b/bkt" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "bkt"})
+		case p == "/storage/v1/b/bkt/o/obj" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":         "bkt",
+				"name":           "obj",
+				"generation":     "1",
+				"metageneration": "1",
+				"size":           "3",
+				"contentType":    "text/plain",
+				"metadata": map[string]string{
+					"_bridge_tag_env": "prod",
+					"owner":           "alice",
+				},
+			})
+		case p == "/storage/v1/b/bkt/o/obj" && r.Method == http.MethodPatch:
+			// Retain deleted key as "" to trigger PUT fallback.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":         "bkt",
+				"name":           "obj",
+				"generation":     "1",
+				"metageneration": "2",
+				"size":           "3",
+				"contentType":    "text/plain",
+				"metadata": map[string]string{
+					"_bridge_tag_env": "",
+					"owner":           "alice",
+				},
+			})
+		case p == "/storage/v1/b/bkt/o/obj" && r.Method == http.MethodPut:
+			http.Error(w, "put failed on emulator", http.StatusInternalServerError)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	hb := NewHTTPEmulatorBackend(srv.URL, "test-proj", nil)
+	_, err := hb.UpdateObject(context.Background(), UpdateObjectInput{
+		Bucket:      "bkt",
+		Name:        "obj",
+		ReplaceTags: true,
+		Tags:        nil,
+	})
+	if err == nil {
+		t.Fatalf("expected UpdateObject to propagate PUT fallback 500 error, got nil")
+	}
+	if !strings.Contains(err.Error(), "put failed on emulator") {
+		t.Fatalf("expected PUT fallback error message, got: %v", err)
+	}
+}
