@@ -37,6 +37,7 @@ type Options struct {
 	DefaultProtocol      protocol.Protocol
 	DefaultService       string
 	DefaultAzureSurface  string
+	AzureAccountName     string
 	UDKDeriver           auth.UDKKeyDeriver
 	SecretProvider       auth.SecretVerifierProvider
 	OperationClassifier  bridgecore.OperationClassifier
@@ -265,9 +266,18 @@ func NewRuntime(ctx context.Context, cfg bridgecore.Config, opts Options) (*Runt
 		trustForwardedHost = v
 	}
 
+	azureAccountName := strings.TrimSpace(opts.AzureAccountName)
+	if azureAccountName == "" {
+		azureAccountName = strings.TrimSpace(os.Getenv("AZURE_STORAGE_ACCOUNT"))
+	}
+	if azureAccountName == "" && opts.DefaultAzureSurface == "blob" {
+		azureAccountName = "e2e"
+	}
+
 	authenticator, err := auth.NewAuthenticator(auth.AuthenticatorConfig{
 		Mode:                cfg.AuthMode,
 		AccountID:           cfg.STS.AWSAccountID,
+		AzureAccountName:    azureAccountName,
 		WorkforcePoolID:     workforcePoolID,
 		WorkloadPoolID:      cfg.OIDC.WorkloadIdentityPoolID,
 		AllowActorTokenOnly: opts.AllowActorTokenOnly,

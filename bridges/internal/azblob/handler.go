@@ -13,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -125,14 +126,21 @@ func (h *Handler) OperationClassifier(r *http.Request, cls protocol.Classificati
 	q := r.URL.Query()
 	restype := strings.ToLower(q.Get("restype"))
 	comp := strings.ToLower(q.Get("comp"))
-	_, cont, blob, isSvc := parseBlobPath(r.URL.Path, q)
+	_, cont, blob, isSvc := h.parseBlobPath(r)
 	_ = cls
 
-	if isSvc || restype == "service" {
+	if isSvc || restype == "service" || restype == "account" {
 		if comp == "userdelegationkey" {
 			return cpguard.EvalRequest{
 				Operation: "GetUserDelegationKey",
 				Class:     cpguard.ClassData,
+				Resource:  "account",
+			}, true
+		}
+		if restype == "account" && comp == "properties" {
+			return cpguard.EvalRequest{
+				Operation: "GetAccountInfo",
+				Class:     cpguard.ClassControlRead,
 				Resource:  "account",
 			}, true
 		}
@@ -209,7 +217,7 @@ func ExtractAuditTarget(r *http.Request, _ protocol.Classification) audit.Target
 	if r == nil || r.URL == nil {
 		return audit.TargetInfo{GCPService: "storage.googleapis.com"}
 	}
-	_, cont, blob, _ := parseBlobPath(r.URL.Path, r.URL.Query())
+	_, cont, blob, _ := parseBlobRequestPath(r, defaultAzureAccountFromEnv())
 	res := cont
 	gcpRes := "//storage.googleapis.com/projects/_/buckets/" + cont
 	if blob != "" {
@@ -249,7 +257,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	q := r.URL.Query()
-	acct, cont, blob, isSvc := parseBlobPath(r.URL.Path, q)
+	acct, cont, blob, isSvc := h.parseBlobPath(r)
 	if acct == "" {
 		acct = h.accountName
 	}
@@ -261,10 +269,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	restype := strings.ToLower(q.Get("restype"))
+	comp := strings.ToLower(q.Get("comp"))
+
 	// Enforce User-Delegation SAS even in WORKLOAD_PASSTHROUGH when ?sig=&skoid= are supplied,
 	// and enforce SAS permissions for Account/Service SAS authenticated in VERIFIED_HMAC_MAPPING.
 	if auth.IsUserDelegationSASRequest(r) {
-		sasP, err := auth.VerifyUserDelegationSAS(ctx, r, acct, h.udkDeriver, h.clock)
+		sasAcct := acct
+		if restype == "account" && h.accountName != "" {
+			sasAcct = h.accountName
+		}
+		sasP, err := auth.VerifyUserDelegationSAS(ctx, r, sasAcct, h.udkDeriver, h.clock)
 		if err != nil {
 			h.writeXMLErrOrigin(w, r, http.StatusForbidden, "AuthenticationFailed", err.Error(), errmap.OriginBridgeAuth)
 			return
@@ -280,10 +295,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	restype := strings.ToLower(q.Get("restype"))
-	comp := strings.ToLower(q.Get("comp"))
-
-	if isSvc || restype == "service" {
+	if isSvc || restype == "service" || restype == "account" {
+		if restype == "account" {
+			if (r.Method == http.MethodGet || r.Method == http.MethodHead) && comp == "properties" {
+				h.handleGetAccountInfo(w, r)
+				return
+			}
+			h.writeXMLErr(w, r, http.StatusBadRequest, "InvalidQueryParameterValue", "Unsupported account operation.")
+			return
+		}
 		if r.Method == http.MethodPost && comp == "userdelegationkey" {
 			auth.HandleUserDelegationKey(w, r, h.udkDeriver, h.clock)
 			return
@@ -346,6 +366,15 @@ func (h *Handler) verifyExplicitBearerToken(ctx context.Context, r *http.Request
 		}
 	}
 	return nil
+}
+
+func (h *Handler) handleGetAccountInfo(w http.ResponseWriter, r *http.Request) {
+	h.setCommon(w, r, "", time.Time{})
+	w.Header().Set("x-ms-account-kind", "StorageV2")
+	w.Header().Set("x-ms-sku-name", "Standard_LRS")
+	w.Header().Set("x-ms-is-hns-enabled", "false")
+	w.Header().Set("Content-Length", "0")
+	w.WriteHeader(http.StatusOK)
 }
 
 func (h *Handler) handleListContainers(w http.ResponseWriter, r *http.Request, acct string) {
@@ -1456,13 +1485,23 @@ func (h *Handler) handleCopyBlob(w http.ResponseWriter, r *http.Request, acct, d
 			h.writeXMLErr(w, r, http.StatusBadRequest, "InvalidHeaderValue", err.Error())
 			return
 		}
-		u, _ := url.Parse(rawSrc)
-		_, srcCont, srcBlob, _ = parseBlobPath(u.Path, u.Query())
+		u, err := url.Parse(rawSrc)
+		if err != nil {
+			h.writeXMLErr(w, r, http.StatusBadRequest, "InvalidHeaderValue", "Malformed x-ms-copy-source.")
+			return
+		}
+		_, srcCont, srcBlob, _ = parseBlobPathForHost(u.Path, u.Host, u.Query(), h.copySourceAccount(u.Host))
 	} else {
-		_, srcCont, srcBlob, _ = parseBlobPath(rawSrc, nil)
+		srcPath := rawSrc
+		var srcQ url.Values
+		if u, err := url.Parse(rawSrc); err == nil {
+			srcPath = u.Path
+			srcQ = u.Query()
+		}
+		_, srcCont, srcBlob, _ = parseBlobPathForHost(srcPath, "", srcQ, h.accountName)
 		if srcCont == "" {
 			srcCont = dstCont
-			srcBlob = strings.TrimPrefix(rawSrc, "/")
+			srcBlob = strings.TrimPrefix(srcPath, "/")
 		}
 	}
 	if srcCont == "" || srcBlob == "" {
@@ -1790,32 +1829,93 @@ func (h *Handler) writeLeaseErr(w http.ResponseWriter, r *http.Request, isContai
 	}
 }
 
-func parseBlobPath(path string, q url.Values) (acct, container, blob string, isService bool) {
-	trimmed := strings.Trim(path, "/")
+func defaultAzureAccountFromEnv() string {
+	if acct := strings.TrimSpace(os.Getenv("AZURE_STORAGE_ACCOUNT")); acct != "" {
+		return acct
+	}
+	return "e2e"
+}
+
+func (h *Handler) parseBlobPath(r *http.Request) (acct, container, blob string, isService bool) {
+	defaultAcct := ""
+	if h != nil {
+		defaultAcct = h.accountName
+	}
+	return parseBlobRequestPath(r, defaultAcct)
+}
+
+func (h *Handler) copySourceAccount(rawHost string) string {
+	host := strings.ToLower(strings.TrimSpace(rawHost))
+	if splitHost, _, err := net.SplitHostPort(host); err == nil {
+		host = splitHost
+	} else {
+		host = strings.Trim(host, "[]")
+	}
+	if net.ParseIP(host) == nil && strings.Contains(host, ".blob.") {
+		if prefix, _, ok := strings.Cut(host, "."); ok && prefix != "" {
+			return prefix
+		}
+	}
+	if h != nil && h.accountName != "" {
+		return h.accountName
+	}
+	return defaultAzureAccountFromEnv()
+}
+
+func parseBlobRequestPath(r *http.Request, defaultAccount string) (acct, container, blob string, isService bool) {
+	if r == nil || r.URL == nil {
+		return strings.TrimSpace(defaultAccount), "", "", true
+	}
+	host := r.Host
+	if host == "" {
+		host = r.URL.Host
+	}
+	return parseBlobPathForHost(r.URL.Path, host, r.URL.Query(), defaultAccount)
+}
+
+// parseBlobPathForHost aligns azblob's request path parsing with auth.extractAzureStoragePath:
+// when defaultAccount (or the virtual host prefix if defaultAccount is empty) matches segs[0],
+// the URL is parsed as path-style (/<account>/<container>/<blob...>); otherwise it is parsed
+// as virtual-hosted (/<container>/<blob...>) so nested 3+ segment virtual-hosted blobs keep
+// segs[0] as the container and segs[1:] as the blob key.
+func parseBlobPathForHost(path, host string, q url.Values, defaultAccount string) (acct, container, blob string, isService bool) {
+	acct = strings.TrimSpace(defaultAccount)
+	h := strings.TrimSpace(host)
+	if splitHost, _, err := net.SplitHostPort(h); err == nil {
+		h = splitHost
+	} else {
+		h = strings.Trim(h, "[]")
+	}
+	if acct == "" && net.ParseIP(h) == nil && strings.Contains(h, ".") {
+		acct = strings.SplitN(h, ".", 2)[0]
+	}
+
+	trimmed := strings.TrimSuffix(strings.TrimPrefix(path, "/"), "/")
 	if trimmed == "" {
-		return "", "", "", true
+		return acct, "", "", true
 	}
 	segs := strings.Split(trimmed, "/")
 	restype := ""
 	if q != nil {
 		restype = strings.ToLower(q.Get("restype"))
 	}
-	if restype == "service" {
-		return segs[0], "", "", true
+	isSvcQuery := restype == "service" || restype == "account"
+
+	if acct == "" || strings.EqualFold(segs[0], acct) {
+		acct = segs[0]
+		if len(segs) == 1 {
+			return acct, "", "", true
+		}
+		if len(segs) == 2 {
+			return acct, segs[1], "", isSvcQuery
+		}
+		return acct, segs[1], strings.Join(segs[2:], "/"), isSvcQuery
 	}
+
 	if len(segs) == 1 {
-		if q != nil && q.Get("comp") == "list" && restype != "container" {
-			return segs[0], "", "", true
-		}
-		return "", segs[0], "", false
+		return acct, segs[0], "", isSvcQuery
 	}
-	if len(segs) == 2 {
-		if restype == "container" || (q != nil && q.Get("comp") == "list") {
-			return segs[0], segs[1], "", false
-		}
-		return "", segs[0], segs[1], false
-	}
-	return segs[0], segs[1], strings.Join(segs[2:], "/"), false
+	return acct, segs[0], strings.Join(segs[1:], "/"), isSvcQuery
 }
 
 func parseAzureByteRange(hdr string) (start, end int64, ok bool) {
@@ -1892,6 +1992,9 @@ func sasAllowsOp(perms, method string, q url.Values) bool {
 		return true
 	}
 	comp := strings.ToLower(q.Get("comp"))
+	if strings.EqualFold(q.Get("restype"), "account") && comp == "properties" && (method == http.MethodGet || method == http.MethodHead) {
+		return strings.ContainsAny(perms, "rl")
+	}
 	if comp == "list" {
 		return strings.ContainsAny(perms, "l")
 	}

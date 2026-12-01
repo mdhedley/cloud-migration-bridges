@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import json
 import os
 import shutil
 import tempfile
+import urllib.parse
 import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
+from ..cli import redact_secrets
 from ..oidc import iso_utc_delta, sign_user_delegation_sas
 from .base import AdapterContext, AdapterResult, rfc1123_now, run_adapter
 
@@ -65,7 +70,53 @@ def _mint_azblob_container_sas(
     )
 
 
+def _mint_azblob_service_sas_fallback(container: str) -> str:
+    """Mint a container-scoped Service SAS using the dev SharedKey when OIDC UDK is unavailable."""
+    dev_key_b64 = (
+        "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="
+    )
+    sv = "2024-11-04"
+    sr = "c"
+    sp = "racwdl"
+    st = iso_utc_delta(-60)
+    se = iso_utc_delta(1800)
+    canon_res = f"/blob/e2e/{container}"
+    lines = [
+        sp,
+        st,
+        se,
+        canon_res,
+        "",  # si
+        "",  # sip
+        "",  # spr
+        sv,
+        sr,
+        "",  # snapshot
+        "",  # ses (sv >= 2020-12-06)
+        "",  # rscc
+        "",  # rscd
+        "",  # rsce
+        "",  # rscl
+        "",  # rsct
+    ]
+    sts = "\n".join(lines).encode("utf-8")
+    sig = base64.b64encode(
+        hmac.new(base64.b64decode(dev_key_b64), sts, hashlib.sha256).digest()
+    ).decode("ascii")
+    return urllib.parse.urlencode(
+        [
+            ("sv", sv),
+            ("sr", sr),
+            ("sp", sp),
+            ("st", st),
+            ("se", se),
+            ("sig", sig),
+        ]
+    )
+
+
 def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
+    ctx.verify_upstream_checkout()
     primary = ctx.checkout.primary_dir
     assert (primary / "rclone.go").is_file() or (primary / "go.mod").is_file()
     checks.append("rclone_azcopy_duckdb_pins_present")
@@ -86,6 +137,8 @@ def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
 
     sts_creds = ctx.assume_sts_credentials("aws-s3-advanced", actor=actor)
     ak, sk, st = sts_creds if sts_creds is not None else ("test", "test", None)
+
+    udk_qs = _mint_azblob_container_sas(ctx, az_container, actor)
 
     # 1. Real rclone sync/check S3 <-> GCS <-> AzBlob
     if not shutil.which("rclone"):
@@ -112,7 +165,6 @@ def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
         if st:
             rc_env["RCLONE_CONFIG_S3BRIDGE_SESSION_TOKEN"] = st
 
-        udk_qs = _mint_azblob_container_sas(ctx, az_container, actor)
         if udk_qs:
             rc_env.update(
                 {
@@ -120,7 +172,7 @@ def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
                     "RCLONE_CONFIG_AZBRIDGE_SAS_URL": f"{az_ep}/{az_container}?{udk_qs}",
                 }
             )
-            az_remote = f"AZBRIDGE:cohort/{ctx.run_id}/rclone-{tag}"
+            az_remote = f"AZBRIDGE:{az_container}/cohort/{ctx.run_id}/rclone-az-{tag}"
         else:
             rc_env.update(
                 {
@@ -132,7 +184,7 @@ def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
                     "RCLONE_CONFIG_AZBRIDGE_ENDPOINT": az_ep,
                 }
             )
-            az_remote = f"AZBRIDGE:{az_container}/cohort/{ctx.run_id}/rclone-{tag}"
+            az_remote = f"AZBRIDGE:{az_container}/cohort/{ctx.run_id}/rclone-az-{tag}"
 
         s3_remote = f"S3BRIDGE:{s3_bucket}/cohort/{ctx.run_id}/rclone-{tag}"
 
@@ -151,8 +203,88 @@ def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
             data=test_bytes,
             bridge="aws-s3-advanced",
         )
+        ctx.evidence.record_gcs(
+            bucket=az_container,
+            object_name=f"cohort/{ctx.run_id}/rclone-az-{tag}/c13-{tag}.txt",
+            data=test_bytes,
+            bridge="azure-blob-storage",
+        )
 
-    # 2. Real Terraform S3 + DynamoDB remote state dogfooding via proxy endpoints
+    # 2. Real AzCopy v10 upload + download MD5 round-trip against AzBlob bridge
+    azcopy_bin = shutil.which("azcopy")
+    if not azcopy_bin:
+        raise RuntimeError("C-13 requires 'azcopy' binary installed on runner")
+
+    with tempfile.TemporaryDirectory(prefix=f"c13-azcopy-{tag}-") as td:
+        az_tmp = Path(td)
+        az_log_dir = az_tmp / "logs"
+        az_plan_dir = az_tmp / "plans"
+        az_log_dir.mkdir(parents=True, exist_ok=True)
+        az_plan_dir.mkdir(parents=True, exist_ok=True)
+
+        az_src = az_tmp / f"c13-azcopy-{tag}.txt"
+        az_dl = az_tmp / f"c13-azcopy-{tag}.downloaded.txt"
+        az_bytes = f"azcopy-layer3-{ctx.run_id}-{tag}".encode("utf-8")
+        az_src.write_bytes(az_bytes)
+
+        az_sas_qs = udk_qs if udk_qs else _mint_azblob_service_sas_fallback(az_container)
+        az_blob_obj = f"cohort/{ctx.run_id}/azcopy-{tag}/c13-azcopy-{tag}.txt"
+        az_dst_url = f"{az_ep}/{az_container}/{az_blob_obj}?{az_sas_qs}"
+        az_env: dict[str, str] = {
+            "AZCOPY_LOG_LOCATION": str(az_log_dir),
+            "AZCOPY_JOB_PLAN_LOCATION": str(az_plan_dir),
+            "NO_PROXY": "127.0.0.1,localhost",
+            "no_proxy": "127.0.0.1,localhost",
+            "HTTP_PROXY": "",
+            "HTTPS_PROXY": "",
+            "http_proxy": "",
+            "https_proxy": "",
+        }
+        up_cmd = [
+            azcopy_bin,
+            "copy",
+            str(az_src),
+            az_dst_url,
+            "--from-to=LocalBlob",
+            "--put-md5",
+            "--check-length=true",
+        ]
+        proc_up = ctx.run_cmd(up_cmd, cwd=az_tmp, env=az_env, timeout=120.0)
+        if proc_up.returncode != 0:
+            raise RuntimeError(
+                redact_secrets(f"C-13 azcopy upload failed: {proc_up.stderr or proc_up.stdout}")
+            )
+
+        dl_cmd = [
+            azcopy_bin,
+            "copy",
+            az_dst_url,
+            str(az_dl),
+            "--from-to=BlobLocal",
+            "--check-md5=FailIfDifferent",
+        ]
+        proc_dl = ctx.run_cmd(dl_cmd, cwd=az_tmp, env=az_env, timeout=120.0)
+        if proc_dl.returncode != 0:
+            raise RuntimeError(
+                redact_secrets(f"C-13 azcopy download failed: {proc_dl.stderr or proc_dl.stdout}")
+            )
+
+        if not az_dl.is_file():
+            raise AssertionError("C-13 azcopy download did not produce output file")
+        got_az_bytes = az_dl.read_bytes()
+        if got_az_bytes != az_bytes:
+            raise AssertionError(
+                f"C-13 azcopy roundtrip mismatch: expected {len(az_bytes)}B, got {len(got_az_bytes)}B"
+            )
+        checks.append("azcopy_blob_roundtrip")
+        ctx.evidence.record_gcs(
+            bucket=az_container,
+            object_name=az_blob_obj,
+            data=az_bytes,
+            bridge="azure-blob-storage",
+        )
+
+    # 3. Real Terraform S3 + DynamoDB remote state dogfooding via proxy endpoints
     if shutil.which("terraform"):
         with tempfile.TemporaryDirectory(prefix=f"c13-tf-{tag}-") as td:
             tf_dir = Path(td)
@@ -194,9 +326,8 @@ resource "terraform_data" "c13" {{
                     raise RuntimeError(f"C-13 {' '.join(cmd[:2])} failed: {proc.stderr or proc.stdout}")
             checks.append("terraform_s3_ddb_state_locking")
 
-    # 3. DuckDB Parquet write + byte-range read via S3 bridge
+    # 4. DuckDB Parquet write + byte-range read via S3 bridge
     import duckdb  # type: ignore[import-untyped]
-    import urllib.parse
 
     parsed_s3 = urllib.parse.urlparse(s3_ep)
     con = duckdb.connect(":memory:")

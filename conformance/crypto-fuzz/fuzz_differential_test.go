@@ -898,6 +898,14 @@ func runAzureDifferentialCase(t testing.TB, raw []byte) {
 	if err != nil {
 		t.Fatalf("VerifyAccountOrServiceSAS failed on official azblob SAS (sv=%s): %v", sv, err)
 	}
+	// Also verify single-encoded '%2F' blob path matching azure-sdk-for-go's url.PathEscape(blobName) wire behavior.
+	if strings.Contains(blobName, "/") {
+		escapedReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("https://%s.blob.core.windows.net/docs/%s?%s", acct, url.PathEscape(blobName), qp.Encode()), nil)
+		escapedReq.RemoteAddr = "10.0.0.10:12345"
+		if _, _, err := authN.Authenticate(context.Background(), escapedReq); err != nil {
+			t.Fatalf("VerifyAccountOrServiceSAS failed on single-encoded %%2F azblob SAS (sv=%s, blob=%q): %v", sv, blobName, err)
+		}
+	}
 	if auth.HasSASPermission(p.SASPermissions, 'w') {
 		t.Fatalf("unexpected write permission in %q", p.SASPermissions)
 	}

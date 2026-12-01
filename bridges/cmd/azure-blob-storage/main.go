@@ -30,6 +30,11 @@ func main() {
 		bridgeboot.FatalConfigError(err)
 	}
 
+	azureAcct := strings.TrimSpace(os.Getenv("AZURE_STORAGE_ACCOUNT"))
+	if azureAcct == "" {
+		azureAcct = "e2e"
+	}
+
 	opts := bridgeboot.Options{
 		BridgeName:          "azure-blob-storage",
 		DefaultListenAddr:   "127.0.0.1:8089",
@@ -40,6 +45,7 @@ func main() {
 		UDKDeriver:          udkDeriver,
 		DefaultProtocol:     protocol.ProtocolAzureREST,
 		DefaultAzureSurface: "blob",
+		AzureAccountName:    azureAcct,
 		OperationClassifier: func(r *http.Request, cls protocol.Classification) (cpguard.EvalRequest, bool) {
 			return h.OperationClassifier(r, cls)
 		},
@@ -111,7 +117,7 @@ func main() {
 
 	h = azblob.NewHandler(azblob.HandlerOptions{
 		Store:            store,
-		AccountName:      strings.TrimSpace(os.Getenv("AZURE_STORAGE_ACCOUNT")),
+		AccountName:      azureAcct,
 		UDKDeriver:       rt.UDKDeriver,
 		JWKSVerifier:     rt.JWKSVerifier,
 		FaultChecker:     rt.FaultChecker,

@@ -1045,3 +1045,117 @@ func TestPoolOnlyWorkloadIdentityPoolSkipsLiveSTSClient(t *testing.T) {
 		}
 	})
 }
+
+func TestBridgebootAzureAccountNameCloudRunUDKSAS(t *testing.T) {
+	t.Setenv("AZURE_STORAGE_ACCOUNT", "")
+	t.Setenv("OIDC_JWKS_JSON", "")
+	t.Setenv("BRIDGE_E2E_TEST_JWT_SECRET", "boot-az-secret")
+	t.Setenv("MOCKGCP_ENDPOINT", "")
+
+	deriver, err := auth.NewHMACUDKDeriver(bytes.Repeat([]byte{0x55}, 32))
+	if err != nil {
+		t.Fatalf("NewHMACUDKDeriver: %v", err)
+	}
+	defer deriver.Close()
+
+	cfg := bridgecore.Config{
+		BridgeName: "azure-blob-storage",
+		ListenAddr: "127.0.0.1:0",
+		AuthMode:   auth.AuthModeFederatedPrincipal,
+	}
+	rt, err := NewRuntime(context.Background(), cfg, Options{
+		BridgeName:          "azure-blob-storage",
+		DefaultAzureSurface: "blob",
+		UDKDeriver:          deriver,
+		Handler:             http.NotFoundHandler(),
+	})
+	if err != nil {
+		t.Fatalf("NewRuntime: %v", err)
+	}
+	defer rt.Server.Shutdown(context.Background())
+
+	now := time.Now().UTC()
+	udk := auth.UserDelegationKey{
+		SignedOid:     "oid-c13",
+		SignedTid:     "tid-c13",
+		SignedStart:   now.Add(-5 * time.Minute).Format("2006-01-02T15:04:05Z"),
+		SignedExpiry:  now.Add(1 * time.Hour).Format("2006-01-02T15:04:05Z"),
+		SignedService: "b",
+		SignedVersion: "2024-11-04",
+	}
+	keyBytes, err := deriver.DeriveUDK(context.Background(), udk)
+	if err != nil {
+		t.Fatalf("DeriveUDK: %v", err)
+	}
+	udk.Value = base64.StdEncoding.EncodeToString(keyBytes)
+
+	sasParams := map[string]string{
+		"sv": "2024-11-04",
+		"sr": "c",
+		"sp": "racwdl",
+		"st": now.Add(-1 * time.Minute).Format("2006-01-02T15:04:05Z"),
+		"se": now.Add(1 * time.Hour).Format("2006-01-02T15:04:05Z"),
+	}
+	sig, err := auth.SignUserDelegationSAS(udk, "e2e", "mybucket", "", sasParams)
+	if err != nil {
+		t.Fatalf("SignUserDelegationSAS: %v", err)
+	}
+	q := url.Values{
+		"sv":    {"2024-11-04"},
+		"sr":    {"c"},
+		"sp":    {"racwdl"},
+		"st":    {sasParams["st"]},
+		"se":    {sasParams["se"]},
+		"skoid": {udk.SignedOid},
+		"sktid": {udk.SignedTid},
+		"skt":   {udk.SignedStart},
+		"ske":   {udk.SignedExpiry},
+		"sks":   {udk.SignedService},
+		"skv":   {udk.SignedVersion},
+		"sig":   {sig},
+	}.Encode()
+
+	for _, target := range []string{
+		"https://azure-blob-storage-xyz-uc.a.run.app/e2e/mybucket/cohort/run1/obj.txt?" + q,
+		"https://azure-blob-storage-xyz-uc.a.run.app/e2e/mybucket/cohort%2Frun1%2Fobj.txt?" + q,
+	} {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		p, _, err := rt.Authenticator.Authenticate(context.Background(), req)
+		if err != nil {
+			t.Fatalf("Authenticate Cloud Run UDK SAS (%s) failed: %v", target, err)
+		}
+		if p.AuthMethod != auth.AuthMethodAzureUserDelegationSAS || p.FederatedSubject != "oid-c13" {
+			t.Fatalf("unexpected principal: %+v", p)
+		}
+	}
+
+	// Verify AZURE_STORAGE_ACCOUNT env var overrides default "e2e".
+	t.Setenv("AZURE_STORAGE_ACCOUNT", "customacct")
+	rtCustom, err := NewRuntime(context.Background(), cfg, Options{
+		BridgeName:          "azure-blob-storage",
+		DefaultAzureSurface: "blob",
+		UDKDeriver:          deriver,
+		Handler:             http.NotFoundHandler(),
+	})
+	if err != nil {
+		t.Fatalf("NewRuntime(custom acct): %v", err)
+	}
+	defer rtCustom.Server.Shutdown(context.Background())
+
+	customSig, err := auth.SignUserDelegationSAS(udk, "customacct", "mybucket", "", sasParams)
+	if err != nil {
+		t.Fatalf("SignUserDelegationSAS customacct: %v", err)
+	}
+	cq := url.Values{
+		"sv": {"2024-11-04"}, "sr": {"c"}, "sp": {"racwdl"},
+		"st": {sasParams["st"]}, "se": {sasParams["se"]},
+		"skoid": {udk.SignedOid}, "sktid": {udk.SignedTid},
+		"skt": {udk.SignedStart}, "ske": {udk.SignedExpiry},
+		"sks": {udk.SignedService}, "skv": {udk.SignedVersion},
+		"sig": {customSig},
+	}.Encode()
+	customReq := httptest.NewRequest(http.MethodGet, "https://azure-blob-storage-xyz-uc.a.run.app/customacct/mybucket/cohort/run1/obj.txt?"+cq, nil)
+	if _, _, err := rtCustom.Authenticator.Authenticate(context.Background(), customReq); err != nil {
+		t.Fatalf("Authenticate Cloud Run UDK SAS with AZURE_STORAGE_ACCOUNT=customacct failed: %v", err)
+	}
+}
