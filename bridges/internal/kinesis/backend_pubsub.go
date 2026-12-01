@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"sort"
 	"strconv"
@@ -102,10 +103,15 @@ func NewPubSubBackend(ctx context.Context, cfg Config, metrics *KinesisMetrics) 
 		ackBatches: make(map[string]pubsubAckBatch),
 	}
 
-	seedCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	seedCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	for _, seed := range cfg.SeedStreams {
-		_ = b.ensurePubSubTopology(seedCtx, seed.Name, seed.VirtualShardCount, seed.RetentionHours, seed.EFOConsumers)
+		if err := b.ensurePubSubTopology(seedCtx, seed.Name, seed.VirtualShardCount, seed.RetentionHours, seed.EFOConsumers); err != nil {
+			slog.Warn("kinesis: pubsub seed topology failed during startup; will lazy-ensure on demand",
+				"stream", seed.Name,
+				"error", err,
+			)
+		}
 	}
 	return b, nil
 }
@@ -182,6 +188,19 @@ func (b *PubSubBackend) ensurePubSubTopology(ctx context.Context, stream string,
 		}
 	}
 	return nil
+}
+
+func (b *PubSubBackend) ensureStreamTopologyFromMem(ctx context.Context, st *memStream) error {
+	b.mem.mu.RLock()
+	streamName := st.meta.Name
+	shardCount := len(st.shards)
+	retentionHours := st.meta.RetentionHours
+	consumers := make([]string, 0, len(st.meta.Consumers))
+	for cname := range st.meta.Consumers {
+		consumers = append(consumers, cname)
+	}
+	b.mem.mu.RUnlock()
+	return b.ensurePubSubTopology(ctx, streamName, shardCount, retentionHours, consumers)
 }
 
 func (b *PubSubBackend) ensureConsumerSubs(ctx context.Context, stream, topicName, consumer string, shardCount, retentionHours int) error {
@@ -381,7 +400,7 @@ func (b *PubSubBackend) PutRecord(ctx context.Context, req PutRecordRequest) (Pu
 			attrs["_kin_schema_mode"] = string(codec.SchemaModeStrictEnvelope)
 		}
 
-		_, pubErr := b.topicAdmin.Publish(b.withAuditContext(ctx), &pubsubpb.PublishRequest{
+		pubReq := &pubsubpb.PublishRequest{
 			Topic: topicName,
 			Messages: []*pubsubpb.PubsubMessage{
 				{
@@ -390,7 +409,13 @@ func (b *PubSubBackend) PutRecord(ctx context.Context, req PutRecordRequest) (Pu
 					Attributes:  attrs,
 				},
 			},
-		})
+		}
+		_, pubErr := b.topicAdmin.Publish(b.withAuditContext(ctx), pubReq)
+		if status.Code(pubErr) == codes.NotFound {
+			if ensureErr := b.ensureStreamTopologyFromMem(ctx, st); ensureErr == nil {
+				_, pubErr = b.topicAdmin.Publish(b.withAuditContext(ctx), pubReq)
+			}
+		}
 		if pubErr != nil {
 			return PutRecordResponse{}, pubErr
 		}
@@ -496,10 +521,16 @@ func (b *PubSubBackend) PutRecords(ctx context.Context, req PutRecordsRequest) (
 			attrList = append(attrList, attrs)
 		}
 
-		_, pubErr := b.topicAdmin.Publish(b.withAuditContext(ctx), &pubsubpb.PublishRequest{
+		pubReq := &pubsubpb.PublishRequest{
 			Topic:    topicName,
 			Messages: msgs,
-		})
+		}
+		_, pubErr := b.topicAdmin.Publish(b.withAuditContext(ctx), pubReq)
+		if status.Code(pubErr) == codes.NotFound {
+			if ensureErr := b.ensureStreamTopologyFromMem(ctx, st); ensureErr == nil {
+				_, pubErr = b.topicAdmin.Publish(b.withAuditContext(ctx), pubReq)
+			}
+		}
 		if pubErr != nil {
 			unlock()
 			failedCount++
@@ -570,10 +601,15 @@ func (b *PubSubBackend) GetShardIterator(ctx context.Context, req GetShardIterat
 				}
 			}
 			if !seekTime.IsZero() {
-				_, _ = b.subAdmin.Seek(b.withAuditContext(ctx), &pubsubpb.SeekRequest{
+				seekReq := &pubsubpb.SeekRequest{
 					Subscription: subPath,
 					Target:       &pubsubpb.SeekRequest_Time{Time: timestamppb.New(seekTime)},
-				})
+				}
+				if _, sErr2 := b.subAdmin.Seek(b.withAuditContext(ctx), seekReq); status.Code(sErr2) == codes.NotFound {
+					if ensureErr := b.ensureStreamTopologyFromMem(ctx, st); ensureErr == nil {
+						_, _ = b.subAdmin.Seek(b.withAuditContext(ctx), seekReq)
+					}
+				}
 			}
 		}
 	}

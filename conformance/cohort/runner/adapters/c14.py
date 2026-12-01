@@ -46,6 +46,55 @@ _ATOM_SB_QUEUE_BODY = (
 )
 
 
+def _format_e2e_failure(
+    label: str,
+    json_report_path: Path,
+    proc: subprocess.CompletedProcess[str],
+) -> str:
+    if json_report_path.is_file():
+        try:
+            doc = json.loads(json_report_path.read_text(encoding="utf-8"))
+        except Exception:
+            doc = None
+        if isinstance(doc, dict):
+            summary = doc.get("summary") if isinstance(doc.get("summary"), dict) else {}
+            results = doc.get("results") if isinstance(doc.get("results"), list) else []
+            failures = [
+                r for r in results if isinstance(r, dict) and r.get("status") != "PASS"
+            ]
+            if failures:
+                fail_ids = ", ".join(str(r.get("id") or "?") for r in failures)
+                summary_str = (
+                    f"total={summary.get('total', len(results))} "
+                    f"passed={summary.get('passed', 0)} "
+                    f"failed={summary.get('failed', 0)} "
+                    f"errored={summary.get('errored', 0)}"
+                )
+                lines: list[str] = []
+                for r in failures:
+                    tid = str(r.get("id") or "?")
+                    status = str(r.get("status") or "FAIL")
+                    msg = " ".join(str(r.get("message") or "").split())
+                    if len(msg) > 200:
+                        msg = msg[:197] + "..."
+                    lines.append(
+                        f"  - [{status}] {tid}: {msg}" if msg else f"  - [{status}] {tid}"
+                    )
+                return (
+                    f"{label} failed ({len(failures)} failing: {fail_ids}; {summary_str}):\n"
+                    + "\n".join(lines)
+                )
+
+    out = (proc.stdout or "").strip()
+    err = (proc.stderr or "").strip()
+    parts = [f"{label} failed (rc={proc.returncode}):"]
+    if out:
+        parts.append(out)
+    if err:
+        parts.append(err)
+    return "\n".join(parts)
+
+
 def _run_e2e_live_probes(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
     """Invoke conformance/e2e/run_e2e.py against live proxy endpoints using --live-gcp-only."""
     run_e2e_path = ctx.run_ctx.repo_root / "conformance" / "e2e" / "run_e2e.py"
@@ -102,41 +151,54 @@ def _run_e2e_live_probes(ctx: AdapterContext, checks: list[str]) -> dict[str, An
             json.dump(endpoints_payload, tmp, indent=2)
             ep_file = Path(tmp.name)
 
-        if supports_live_json and supports_live_gcp_only:
-            for tier in ("3", "4"):
-                cmd = [
-                    sys.executable,
-                    str(run_e2e_path),
-                    "--tier",
-                    tier,
-                    "--live-endpoints-json",
-                    str(ep_file),
-                    "--live-gcp-only",
-                    "--timeout",
-                    "30",
-                ]
-                proc = ctx.run_cmd(cmd, cwd=ctx.run_ctx.repo_root, env=sdk_env, timeout=300.0)
-                if proc.returncode != 0:
-                    raise RuntimeError(
-                        f"Live E2E Tier {tier} failed:\n{proc.stdout[-1200:]}\n{proc.stderr[-600:]}"
-                    )
-            checks.append("run_e2e_tier3_tier4_live_gcp_only")
-            return {"mode": "live-gcp-only", "tiers": ["3", "4"]}
+        with tempfile.TemporaryDirectory() as report_dir:
+            report_root = Path(report_dir)
+            if supports_live_json and supports_live_gcp_only:
+                for tier in ("3", "4"):
+                    json_report_path = report_root / f"e2e-tier{tier}.json"
+                    cmd = [
+                        sys.executable,
+                        str(run_e2e_path),
+                        "--tier",
+                        tier,
+                        "--live-endpoints-json",
+                        str(ep_file),
+                        "--live-gcp-only",
+                        "--timeout",
+                        "30",
+                        "--json-report",
+                        str(json_report_path),
+                    ]
+                    proc = ctx.run_cmd(cmd, cwd=ctx.run_ctx.repo_root, env=sdk_env, timeout=300.0)
+                    if proc.returncode != 0:
+                        raise RuntimeError(
+                            _format_e2e_failure(f"Live E2E Tier {tier}", json_report_path, proc)
+                        )
+                checks.append("run_e2e_tier3_tier4_live_gcp_only")
+                return {"mode": "live-gcp-only", "tiers": ["3", "4"]}
 
-        # Fallback when --live-gcp-only is not yet present: explicitly exclude mockgcp/emulator/CLI/WS/loopback tests
-        live_ids = [*LIVE_GCP_FALLBACK_TIER3_IDS, *LIVE_GCP_FALLBACK_TIER4_IDS]
-        cmd = [sys.executable, str(run_e2e_path), "--timeout", "30"]
-        if supports_live_json:
-            cmd.extend(["--live-endpoints-json", str(ep_file)])
-        for tid in live_ids:
-            cmd.extend(["--id", tid])
-        proc = ctx.run_cmd(cmd, cwd=ctx.run_ctx.repo_root, env=sdk_env, timeout=300.0)
-        if proc.returncode != 0:
-            raise RuntimeError(
-                f"Live E2E non-mockgcp probes failed:\n{proc.stdout[-1200:]}\n{proc.stderr[-600:]}"
-            )
-        checks.append(f"run_e2e_live_non_mockgcp:{len(live_ids)}")
-        return {"mode": "env-ids", "ids": live_ids}
+            # Fallback when --live-gcp-only is not yet present: explicitly exclude mockgcp/emulator/CLI/WS/loopback tests
+            live_ids = [*LIVE_GCP_FALLBACK_TIER3_IDS, *LIVE_GCP_FALLBACK_TIER4_IDS]
+            json_report_path = report_root / "e2e-fallback.json"
+            cmd = [
+                sys.executable,
+                str(run_e2e_path),
+                "--timeout",
+                "30",
+                "--json-report",
+                str(json_report_path),
+            ]
+            if supports_live_json:
+                cmd.extend(["--live-endpoints-json", str(ep_file)])
+            for tid in live_ids:
+                cmd.extend(["--id", tid])
+            proc = ctx.run_cmd(cmd, cwd=ctx.run_ctx.repo_root, env=sdk_env, timeout=300.0)
+            if proc.returncode != 0:
+                raise RuntimeError(
+                    _format_e2e_failure("Live E2E non-mockgcp probes", json_report_path, proc)
+                )
+            checks.append(f"run_e2e_live_non_mockgcp:{len(live_ids)}")
+            return {"mode": "env-ids", "ids": live_ids}
     finally:
         if ep_file is not None:
             ep_file.unlink(missing_ok=True)

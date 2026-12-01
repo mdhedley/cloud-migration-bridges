@@ -48,7 +48,24 @@ const (
 	metaContentLang    = "_bridge_cl"
 	metaCacheControl   = "_bridge_cc"
 	metaMetageneration = "_bridge_metagen"
+	metaStorageClass   = "_bridge_sc"
 )
+
+func isManagedBridgeMetaKey(k string) bool {
+	if strings.HasPrefix(k, metaTagPrefix) {
+		return true
+	}
+	switch k {
+	case metaChkCRC32, metaChkCRC32C, metaChkCRC64NVME, metaChkCRC64Azure,
+		metaChkSHA1, metaChkSHA256, metaChkMD5, metaETagOverride,
+		metaRetMode, metaRetUntil, metaLegalHold,
+		metaContentEnc, metaContentDisp, metaContentLang, metaCacheControl,
+		metaMetageneration, metaStorageClass:
+		return true
+	default:
+		return false
+	}
+}
 
 // ComposeTree performs a balanced 32-ary compose tree over b so compose lists
 // exceeding GCS's 32-source-object limit succeed cleanly and remove intermediates.
@@ -740,38 +757,164 @@ func (h *HTTPEmulatorBackend) PutObject(ctx context.Context, in PutObjectInput) 
 	metaMap := encodeAuxMetadata(in.Metadata, in.Tags, dr.sums, in.ETagOverride, ret, in.LegalHold,
 		in.ContentEncoding, in.ContentDisposition, in.ContentLanguage, in.CacheControl, 0)
 
+	if in.StorageClass != "" && in.StorageClass != "STANDARD" {
+		rewritten, rerr := h.rewriteObjectStorageClass(ctx, in.Bucket, in.Name, in.StorageClass)
+		if rerr != nil {
+			return ObjectMetadata{}, rerr
+		}
+		if !rewritten {
+			metaMap[metaStorageClass] = in.StorageClass
+		}
+	}
+
 	if len(metaMap) > 0 {
-		_ = h.patchObjectMetadata(ctx, in.Bucket, in.Name, goj.ContentType, in.StorageClass, metaMap)
+		patched, err := h.patchObjectMetadata(ctx, in.Bucket, in.Name, goj.ContentType, metaMap, nil)
+		if err != nil {
+			return ObjectMetadata{}, err
+		}
+		if patched.Generation != "" {
+			goj.Generation = patched.Generation
+		}
+		if patched.Metageneration != "" {
+			goj.Metageneration = patched.Metageneration
+		}
+		if patched.Updated != "" {
+			goj.Updated = patched.Updated
+		}
 	}
 
 	return fromGCSObjectJSON(in.Bucket, in.Name, goj, dr.size, dr.sums, in.ETagOverride, in.Metadata, in.Tags, ret, in.LegalHold, in), nil
 }
 
-func (h *HTTPEmulatorBackend) patchObjectMetadata(ctx context.Context, bucket, name, contentType, storageClass string, meta map[string]string) error {
+func (h *HTTPEmulatorBackend) rewriteObjectStorageClass(ctx context.Context, bucket, name, storageClass string) (bool, error) {
 	ctx, cancel := withControlTimeout(ctx)
 	defer cancel()
-	patch := map[string]any{"metadata": meta}
+	payload, _ := json.Marshal(map[string]any{"storageClass": storageClass})
+	baseU := fmt.Sprintf("%s/storage/v1/b/%s/o/%s/rewriteTo/b/%s/o/%s",
+		h.baseURL, url.PathEscape(bucket), url.PathEscape(name), url.PathEscape(bucket), url.PathEscape(name))
+	rewriteToken := ""
+	for {
+		u := baseU
+		if rewriteToken != "" {
+			u += "?rewriteToken=" + url.QueryEscape(rewriteToken)
+		}
+		resp, err := h.doReq(ctx, http.MethodPost, u, bytes.NewReader(payload), map[string]string{"Content-Type": "application/json"})
+		if err != nil {
+			return false, err
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		_ = resp.Body.Close()
+		switch resp.StatusCode {
+		case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented:
+			return false, nil
+		case http.StatusTooManyRequests:
+			return false, ErrTooManyRequests
+		case http.StatusPreconditionFailed:
+			return false, ErrPreconditionFailed
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			snippet := strings.TrimSpace(string(body))
+			if len(snippet) > 4096 {
+				snippet = snippet[:4096]
+			}
+			return false, &httpStatusError{
+				status: resp.StatusCode,
+				msg:    fmt.Sprintf("gcsstore: rewrite storage class %s/%s: status %d: %s", bucket, name, resp.StatusCode, snippet),
+			}
+		}
+		var rr struct {
+			Done         bool          `json:"done"`
+			RewriteToken string        `json:"rewriteToken"`
+			Resource     gcsObjectJSON `json:"resource"`
+		}
+		if err := json.Unmarshal(body, &rr); err != nil {
+			return true, nil
+		}
+		if rr.Done || rr.RewriteToken == "" {
+			if rr.Done && rr.Resource.StorageClass != "" && !strings.EqualFold(rr.Resource.StorageClass, storageClass) {
+				return false, nil
+			}
+			return true, nil
+		}
+		rewriteToken = rr.RewriteToken
+	}
+}
+
+func (h *HTTPEmulatorBackend) patchObjectMetadata(ctx context.Context, bucket, name, contentType string, meta, prevMeta map[string]string) (gcsObjectJSON, error) {
+	ctx, cancel := withControlTimeout(ctx)
+	defer cancel()
+	metaPatch := make(map[string]any, len(meta)+len(prevMeta))
+	for k := range prevMeta {
+		if _, ok := meta[k]; !ok && (!strings.HasPrefix(k, "_bridge_") || isManagedBridgeMetaKey(k)) {
+			metaPatch[k] = nil
+		}
+	}
+	for k, v := range meta {
+		metaPatch[k] = v
+	}
+	patch := make(map[string]any, 2)
+	if len(metaPatch) > 0 {
+		patch["metadata"] = metaPatch
+	}
 	if contentType != "" {
 		patch["contentType"] = contentType
 	}
-	if storageClass != "" {
-		patch["storageClass"] = storageClass
+	if len(patch) == 0 {
+		return gcsObjectJSON{}, nil
 	}
 	raw, _ := json.Marshal(patch)
 	u := fmt.Sprintf("%s/storage/v1/b/%s/o/%s", h.baseURL, url.PathEscape(bucket), url.PathEscape(name))
 	resp, err := h.doReq(ctx, http.MethodPatch, u, bytes.NewReader(raw), map[string]string{"Content-Type": "application/json"})
 	if err != nil {
-		return err
+		return gcsObjectJSON{}, err
 	}
 	defer resp.Body.Close()
-	return nil
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		snippet := strings.TrimSpace(string(b))
+		switch resp.StatusCode {
+		case http.StatusNotFound:
+			if snippet != "" {
+				return gcsObjectJSON{}, fmt.Errorf("%w: %s", ErrObjectNotFound, snippet)
+			}
+			return gcsObjectJSON{}, ErrObjectNotFound
+		case http.StatusPreconditionFailed:
+			if snippet != "" {
+				return gcsObjectJSON{}, fmt.Errorf("%w: %s", ErrPreconditionFailed, snippet)
+			}
+			return gcsObjectJSON{}, ErrPreconditionFailed
+		case http.StatusTooManyRequests:
+			if snippet != "" {
+				return gcsObjectJSON{}, fmt.Errorf("%w: %s", ErrTooManyRequests, snippet)
+			}
+			return gcsObjectJSON{}, ErrTooManyRequests
+		case http.StatusForbidden:
+			if snippet != "" {
+				return gcsObjectJSON{}, fmt.Errorf("%w: %s", ErrAccessDenied, snippet)
+			}
+			return gcsObjectJSON{}, ErrAccessDenied
+		default:
+			return gcsObjectJSON{}, &httpStatusError{
+				status: resp.StatusCode,
+				msg:    fmt.Sprintf("gcsstore: patch object metadata %s/%s: status %d: %s", bucket, name, resp.StatusCode, snippet),
+			}
+		}
+	}
+	var out gcsObjectJSON
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return out, nil
 }
 
 func (h *HTTPEmulatorBackend) HeadObject(ctx context.Context, bucket, name, versionID string) (ObjectMetadata, error) {
+	meta, _, _, err := h.headObjectRaw(ctx, bucket, name, versionID)
+	return meta, err
+}
+
+func (h *HTTPEmulatorBackend) headObjectRaw(ctx context.Context, bucket, name, versionID string) (ObjectMetadata, map[string]string, string, error) {
 	ctx, cancel := withControlTimeout(ctx)
 	defer cancel()
 	if _, err := h.HeadBucket(ctx, bucket); err != nil {
-		return ObjectMetadata{}, err
+		return ObjectMetadata{}, nil, "", err
 	}
 	u := fmt.Sprintf("%s/storage/v1/b/%s/o/%s", h.baseURL, url.PathEscape(bucket), url.PathEscape(name))
 	if versionID != "" {
@@ -779,23 +922,23 @@ func (h *HTTPEmulatorBackend) HeadObject(ctx context.Context, bucket, name, vers
 	}
 	resp, err := h.doReq(ctx, http.MethodGet, u, nil, nil)
 	if err != nil {
-		return ObjectMetadata{}, err
+		return ObjectMetadata{}, nil, "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		return ObjectMetadata{}, ErrObjectNotFound
+		return ObjectMetadata{}, nil, "", ErrObjectNotFound
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
-		return ObjectMetadata{}, ErrTooManyRequests
+		return ObjectMetadata{}, nil, "", ErrTooManyRequests
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return ObjectMetadata{}, fmt.Errorf("gcsstore: head object: status %d", resp.StatusCode)
+		return ObjectMetadata{}, nil, "", fmt.Errorf("gcsstore: head object: status %d", resp.StatusCode)
 	}
 	var goj gcsObjectJSON
 	if err := json.NewDecoder(resp.Body).Decode(&goj); err != nil {
-		return ObjectMetadata{}, err
+		return ObjectMetadata{}, nil, "", err
 	}
-	return decodeGCSObjectJSON(bucket, name, goj), nil
+	return decodeGCSObjectJSON(bucket, name, goj), goj.Metadata, goj.StorageClass, nil
 }
 
 func (h *HTTPEmulatorBackend) GetObject(ctx context.Context, in GetObjectInput) (*GetObjectOutput, error) {
@@ -966,11 +1109,15 @@ func (h *HTTPEmulatorBackend) ComposeObjects(ctx context.Context, in ComposeInpu
 		if ct == "" {
 			ct = "application/octet-stream"
 		}
+		destObj := map[string]any{
+			"contentType": ct,
+		}
+		if in.StorageClass != "" {
+			destObj["storageClass"] = in.StorageClass
+		}
 		reqBody, _ := json.Marshal(map[string]any{
 			"sourceObjects": srcs,
-			"destination": map[string]any{
-				"contentType": ct,
-			},
+			"destination":   destObj,
 		})
 		u := fmt.Sprintf("%s/storage/v1/b/%s/o/%s/compose", h.baseURL, url.PathEscape(in.Bucket), url.PathEscape(in.DestName))
 		goj, ok := func() (gcsObjectJSON, bool) {
@@ -997,7 +1144,30 @@ func (h *HTTPEmulatorBackend) ComposeObjects(ctx context.Context, in ComposeInpu
 				if serr == nil {
 					metaMap := encodeAuxMetadata(in.Metadata, in.Tags, sums, in.ETagOverride, in.Retention, in.LegalHold,
 						in.ContentEncoding, in.ContentDisposition, in.ContentLanguage, in.CacheControl, 0)
-					_ = h.patchObjectMetadata(ctx, in.Bucket, in.DestName, ct, in.StorageClass, metaMap)
+					if in.StorageClass != "" && in.StorageClass != "STANDARD" && goj.StorageClass != in.StorageClass {
+						rewritten, rerr := h.rewriteObjectStorageClass(ctx, in.Bucket, in.DestName, in.StorageClass)
+						if rerr != nil {
+							return ObjectMetadata{}, rerr
+						}
+						if !rewritten {
+							metaMap[metaStorageClass] = in.StorageClass
+						}
+					}
+					if len(metaMap) > 0 {
+						patched, perr := h.patchObjectMetadata(ctx, in.Bucket, in.DestName, ct, metaMap, nil)
+						if perr != nil {
+							return ObjectMetadata{}, perr
+						}
+						if patched.Generation != "" {
+							goj.Generation = patched.Generation
+						}
+						if patched.Metageneration != "" {
+							goj.Metageneration = patched.Metageneration
+						}
+						if patched.Updated != "" {
+							goj.Updated = patched.Updated
+						}
+					}
 					size, _ := strconv.ParseInt(goj.Size, 10, 64)
 					return fromGCSObjectJSON(in.Bucket, in.DestName, goj, size, sums, in.ETagOverride, in.Metadata, in.Tags, in.Retention, in.LegalHold, PutObjectInput{
 						ContentType:        ct,
@@ -1055,7 +1225,7 @@ func (h *HTTPEmulatorBackend) ComposeObjects(ctx context.Context, in ComposeInpu
 }
 
 func (h *HTTPEmulatorBackend) UpdateObject(ctx context.Context, in UpdateObjectInput) (ObjectMetadata, error) {
-	cur, err := h.HeadObject(ctx, in.Bucket, in.Name, in.VersionID)
+	cur, rawMeta, gcsStorageClass, err := h.headObjectRaw(ctx, in.Bucket, in.Name, in.VersionID)
 	if err != nil {
 		return ObjectMetadata{}, err
 	}
@@ -1066,7 +1236,11 @@ func (h *HTTPEmulatorBackend) UpdateObject(ctx context.Context, in UpdateObjectI
 	if in.ReplaceTags {
 		cur.Tags = cloneMap(in.Tags)
 	}
+	storageClassChanged := false
 	if in.StorageClass != nil {
+		if *in.StorageClass != cur.StorageClass || rawMeta[metaStorageClass] != "" {
+			storageClassChanged = true
+		}
 		cur.StorageClass = *in.StorageClass
 	}
 	if in.ContentType != nil {
@@ -1103,8 +1277,33 @@ func (h *HTTPEmulatorBackend) UpdateObject(ctx context.Context, in UpdateObjectI
 	cur.Updated = now
 	metaMap := encodeAuxMetadata(cur.Metadata, cur.Tags, cur.Checksums, strings.Trim(cur.ETag, `"`), cur.Retention, cur.LegalHold,
 		cur.ContentEncoding, cur.ContentDisposition, cur.ContentLanguage, cur.CacheControl, cur.Metageneration)
-	if err := h.patchObjectMetadata(ctx, in.Bucket, in.Name, cur.ContentType, cur.StorageClass, metaMap); err != nil {
+	if storageClassChanged && in.StorageClass != nil {
+		effectiveGCSSC := gcsStorageClass
+		if effectiveGCSSC == "" {
+			effectiveGCSSC = "STANDARD"
+		}
+		rewritten := false
+		if *in.StorageClass != effectiveGCSSC {
+			var rerr error
+			rewritten, rerr = h.rewriteObjectStorageClass(ctx, in.Bucket, in.Name, *in.StorageClass)
+			if rerr != nil {
+				return ObjectMetadata{}, rerr
+			}
+		} else {
+			rewritten = true
+		}
+		if !rewritten {
+			metaMap[metaStorageClass] = *in.StorageClass
+		}
+	} else if scAux := rawMeta[metaStorageClass]; scAux != "" {
+		metaMap[metaStorageClass] = scAux
+	}
+	patched, err := h.patchObjectMetadata(ctx, in.Bucket, in.Name, cur.ContentType, metaMap, rawMeta)
+	if err != nil {
 		return ObjectMetadata{}, err
+	}
+	if pm, perr := strconv.ParseInt(patched.Metageneration, 10, 64); perr == nil && pm > cur.Metageneration {
+		cur.Metageneration = pm
 	}
 	return cur, nil
 }
@@ -1357,7 +1556,7 @@ func decodeGCSObjectJSON(bucket, name string, g gcsObjectJSON) ObjectMetadata {
 	var retUntil time.Time
 	legalHold := false
 	etagOverride := ""
-	var ce, cd, cl, cc string
+	var ce, cd, cl, cc, auxSC string
 	for k, v := range g.Metadata {
 		switch {
 		case strings.HasPrefix(k, metaTagPrefix):
@@ -1398,6 +1597,8 @@ func decodeGCSObjectJSON(bucket, name string, g gcsObjectJSON) ObjectMetadata {
 			if bm, perr := strconv.ParseInt(v, 10, 64); perr == nil && bm > mgen {
 				mgen = bm
 			}
+		case k == metaStorageClass:
+			auxSC = v
 		case strings.HasPrefix(k, "_bridge_"):
 			// ignore internal keys
 		default:
@@ -1428,6 +1629,9 @@ func decodeGCSObjectJSON(bucket, name string, g gcsObjectJSON) ObjectMetadata {
 		updated = t
 	}
 	sc := g.StorageClass
+	if auxSC != "" {
+		sc = auxSC
+	}
 	if sc == "" {
 		sc = "STANDARD"
 	}

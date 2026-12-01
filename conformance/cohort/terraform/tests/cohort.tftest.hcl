@@ -127,6 +127,22 @@ run "default_ephemeral_stack_without_bigtable" {
     ])
     error_message = "Streaming/Pub/Sub lease bridges (including azure-eventgrid) must set cpu_idle = false, and all others true."
   }
+
+  assert {
+    condition = alltrue([
+      for k, svc in google_cloud_run_v2_service.bridge :
+      svc.template[0].scaling[0].max_instance_count == 1
+    ])
+    error_message = "All cohort Cloud Run bridge services must pin max_instance_count = 1 to preserve process-local state across multi-step E2E probes."
+  }
+
+  assert {
+    condition = anytrue([
+      for e in google_cloud_run_v2_service.bridge["aws-kinesis"].template[0].containers[0].env :
+      e.name == "KINESIS_ITERATOR_HMAC_KEY" && e.value == sha256("kinesis-hmac-${var.run_id}")
+    ])
+    error_message = "aws-kinesis must set deterministic KINESIS_ITERATOR_HMAC_KEY derived from var.run_id."
+  }
 }
 
 run "oidc_jwks_json_propagated" {
