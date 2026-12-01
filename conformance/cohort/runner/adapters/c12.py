@@ -11,7 +11,13 @@ from typing import Any, Callable
 
 from ..catalog import verify_license_file_on_disk
 from ..cli import RunContext, redact_secrets
-from ..up import build_terraform_vars, terraform_apply, wait_for_services_ready
+from ..up import (
+    DEFAULT_TF_TRANSIENT_BACKOFFS,
+    build_terraform_vars,
+    is_transient_terraform_error,
+    terraform_apply,
+    wait_for_services_ready,
+)
 from .base import AdapterContext, AdapterResult, ddb_composite_doc_id, rfc1123_now, run_adapter
 
 BIGTABLE_WINDOW_TIMEOUT_SECONDS = 480.0
@@ -30,10 +36,13 @@ def run_bigtable_window(
     workload_fn: Callable[[dict[str, Any]], dict[str, Any]],
     gate_b_bigtable_fn: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     run_cmd: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
     """Provision 1-node Bigtable, execute C-12 Bigtable + Gate B within 480s, and ALWAYS destroy in finally."""
     apply_fn = tf_apply_fn or (
-        lambda vars_dict: terraform_apply(ctx=run_ctx, tf_vars=vars_dict, run_cmd=run_cmd)
+        lambda vars_dict: terraform_apply(
+            ctx=run_ctx, tf_vars=vars_dict, run_cmd=run_cmd, sleep_fn=sleep_fn
+        )
     )
     wait_fn = ready_wait_fn or (
         lambda urls: wait_for_services_ready(
@@ -116,15 +125,25 @@ def run_bigtable_window(
     finally:
         # ALWAYS immediately tear down Bigtable even on failure or timeout!
         off_outputs: dict[str, Any] = {}
-        for attempt in range(2):
+        max_attempts = 4 if tf_apply_fn is not None else 1
+        for attempt in range(max_attempts):
             try:
                 off_outputs = apply_fn(bt_vars_off) or {}
                 destroy_error = None
                 break
             except Exception as exc:
                 destroy_error = redact_secrets(str(exc))
-                if attempt == 0:
-                    time.sleep(3)
+                if (
+                    tf_apply_fn is not None
+                    and is_transient_terraform_error(destroy_error)
+                    and attempt + 1 < max_attempts
+                ):
+                    delay = DEFAULT_TF_TRANSIENT_BACKOFFS[
+                        min(attempt, len(DEFAULT_TF_TRANSIENT_BACKOFFS) - 1)
+                    ]
+                    sleep_fn(delay)
+                    continue
+                break
         if destroy_error is not None:
             raise RuntimeError(
                 f"CRITICAL: Bigtable teardown (enable_bigtable=false) failed in finally: {destroy_error}"

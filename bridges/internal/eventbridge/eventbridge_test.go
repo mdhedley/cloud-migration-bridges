@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -661,4 +664,270 @@ func TestLiveEventarcPublishingAndSQSFanout(t *testing.T) {
 	if len(sqsMessages) != 1 || !strings.Contains(sqsMessages[0], "ord-live-1") {
 		t.Fatalf("expected SQS target fanout alongside live Eventarc publish, got %v", sqsMessages)
 	}
+}
+
+func TestLiveEventarcTransient404RetryAndErrorBodyLogging(t *testing.T) {
+	const secretToken = "super-secret-adc-token"
+
+	newLiveBackend := func(t *testing.T, eaURL string) (*Backend, *[]time.Duration) {
+		t.Helper()
+		buses, rules := DefaultE2ESeedTopology()
+		cfg := Config{
+			BridgeName:                 "aws-eventbridge",
+			ListenAddr:                 "127.0.0.1:8085",
+			GCPProjectID:               "live-proj",
+			GCPRegion:                  "us-central1",
+			AWSRegion:                  "us-east-1",
+			AWSAccountID:               "000000000000",
+			SchemaMode:                 codec.SchemaModeBilingualNative,
+			MaxPutEventsBytes:          DefaultMaxPutEventsBytes,
+			BackendMode:                "eventarc_advanced",
+			DefaultMessageBus:          "cohort-bus-01",
+			EventarcPublishingEndpoint: eaURL,
+			LiveGCP:                    true,
+			TokenProvider:              func(context.Context) (string, error) { return secretToken, nil },
+			SeedBuses:                  buses,
+			SeedRules:                  rules,
+		}
+		b, err := NewBackend(cfg)
+		if err != nil {
+			t.Fatalf("NewBackend: %v", err)
+		}
+		var delays []time.Duration
+		b.retryWait = func(ctx context.Context, d time.Duration) error {
+			delays = append(delays, d)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			default:
+				return nil
+			}
+		}
+		return b, &delays
+	}
+
+	captureLogs := func(t *testing.T) *bytes.Buffer {
+		t.Helper()
+		var buf bytes.Buffer
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+		t.Cleanup(func() { slog.SetDefault(prev) })
+		return &buf
+	}
+
+	t.Run("transient_404_twice_then_200_succeeds", func(t *testing.T) {
+		logBuf := captureLogs(t)
+		var attempts atomic.Int32
+		var (
+			mu       sync.Mutex
+			payloads []string
+		)
+		eaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			payloads = append(payloads, string(raw))
+			mu.Unlock()
+			n := attempts.Add(1)
+			if n <= 2 {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"error":{"code":404,"message":"Bus not ready","status":"NOT_FOUND"}}`))
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		defer eaSrv.Close()
+
+		b, delays := newLiveBackend(t, eaSrv.URL)
+		resp, err := b.PutEvents(context.Background(), PutEventsRequest{
+			Entries: []PutEventsEntry{{
+				Source:       "e2e.orders",
+				DetailType:   "OrderPlaced",
+				Detail:       `{"orderId":"ord-retry-1"}`,
+				EventBusName: "default",
+			}},
+		}, "", "")
+		if err != nil || resp.FailedEntryCount != 0 {
+			t.Fatalf("PutEvents failed after transient 404s: resp=%+v err=%v", resp, err)
+		}
+		if got := attempts.Load(); got != 3 {
+			t.Fatalf("attempts = %d, want 3", got)
+		}
+		if len(*delays) != 2 || (*delays)[0] != 500*time.Millisecond || (*delays)[1] != 1*time.Second {
+			t.Fatalf("backoff delays = %v, want [500ms 1s]", *delays)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(payloads) != 3 {
+			t.Fatalf("recorded %d payloads, want 3", len(payloads))
+		}
+		for i, p := range payloads {
+			if !strings.Contains(p, "ord-retry-1") {
+				t.Fatalf("attempt %d payload missing event body (reader not reset?): %q", i+1, p)
+			}
+		}
+
+		logs := logBuf.String()
+		if !strings.Contains(logs, "statusCode=404") ||
+			!strings.Contains(logs, "messageBus=cohort-bus-01") ||
+			!strings.Contains(logs, "attempt=1") ||
+			!strings.Contains(logs, "attempt=2") ||
+			!strings.Contains(logs, "Bus not ready") {
+			t.Fatalf("expected structured slog.WarnContext fields for 404 retries, got %q", logs)
+		}
+		if strings.Contains(logs, secretToken) || strings.Contains(logs, "Bearer ") {
+			t.Fatalf("bearer token leaked into logs: %q", logs)
+		}
+	})
+
+	t.Run("persistent_404_exhausts_retries_and_returns_resource_not_found", func(t *testing.T) {
+		logBuf := captureLogs(t)
+		var attempts atomic.Int32
+		eaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			attempts.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":404,"message":"MessageBus projects/live-proj/locations/us-central1/messageBuses/cohort-bus-01 not found"}} goroutine 42 [running]:`))
+		}))
+		defer eaSrv.Close()
+
+		b, delays := newLiveBackend(t, eaSrv.URL)
+		_, err := b.PutEvents(context.Background(), PutEventsRequest{
+			Entries: []PutEventsEntry{{
+				Source:       "e2e.orders",
+				DetailType:   "OrderPlaced",
+				Detail:       `{"orderId":"ord-404-persist"}`,
+				EventBusName: "default",
+			}},
+		}, "", "")
+		if err == nil {
+			t.Fatal("expected error for persistent 404, got nil")
+		}
+		var de *errmap.DomainError
+		if !errors.As(err, &de) {
+			t.Fatalf("expected *errmap.DomainError, got %T (%v)", err, err)
+		}
+		if de.Kind != errmap.KindNotFound || de.HTTPStatus != http.StatusBadRequest || de.Code != "ResourceNotFoundException" || de.Message != "target Eventarc messageBus not found" {
+			t.Fatalf("unexpected DomainError for persistent 404: %+v", de)
+		}
+		if got := attempts.Load(); got != liveEventarcMaxAttempts {
+			t.Fatalf("attempts = %d, want %d", got, liveEventarcMaxAttempts)
+		}
+		if len(*delays) != 3 || (*delays)[0] != 500*time.Millisecond || (*delays)[1] != 1*time.Second || (*delays)[2] != 2*time.Second {
+			t.Fatalf("backoff delays = %v, want [500ms 1s 2s]", *delays)
+		}
+		if strings.Contains(err.Error(), secretToken) || strings.Contains(err.Error(), "Bearer ") {
+			t.Fatalf("bearer token leaked into error: %q", err.Error())
+		}
+		logs := logBuf.String()
+		if !strings.Contains(logs, "attempt=4") || !strings.Contains(logs, "statusCode=404") || !strings.Contains(logs, "cohort-bus-01") {
+			t.Fatalf("expected attempt=4 404 warning in logs, got %q", logs)
+		}
+		if strings.Contains(logs, "goroutine 42") {
+			t.Fatalf("expected errmap.SanitizeWireMessage to strip stack trace from gcpError log, got %q", logs)
+		}
+		if strings.Contains(logs, secretToken) || strings.Contains(logs, "Bearer ") {
+			t.Fatalf("bearer token leaked into logs: %q", logs)
+		}
+	})
+
+	t.Run("403_fails_immediately_without_retries", func(t *testing.T) {
+		logBuf := captureLogs(t)
+		var attempts atomic.Int32
+		eaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			attempts.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"code":403,"message":"Permission denied on messageBus","status":"PERMISSION_DENIED"}}`))
+		}))
+		defer eaSrv.Close()
+
+		b, delays := newLiveBackend(t, eaSrv.URL)
+		_, err := b.PutEvents(context.Background(), PutEventsRequest{
+			Entries: []PutEventsEntry{{
+				Source:       "e2e.orders",
+				DetailType:   "OrderPlaced",
+				Detail:       `{"orderId":"ord-403"}`,
+				EventBusName: "default",
+			}},
+		}, "", "")
+		if err == nil {
+			t.Fatal("expected error for 403, got nil")
+		}
+		var de *errmap.DomainError
+		if !errors.As(err, &de) {
+			t.Fatalf("expected *errmap.DomainError, got %T (%v)", err, err)
+		}
+		if de.Kind != errmap.KindPermissionDenied || de.Origin != errmap.OriginGCPIAM || de.HTTPStatus != http.StatusBadRequest || de.Code != "AccessDeniedException" {
+			t.Fatalf("unexpected DomainError for 403: %+v", de)
+		}
+		if got := attempts.Load(); got != 1 {
+			t.Fatalf("attempts = %d, want 1 (403 must not retry)", got)
+		}
+		if len(*delays) != 0 {
+			t.Fatalf("expected 0 backoff delays for 403, got %v", *delays)
+		}
+		logs := logBuf.String()
+		if !strings.Contains(logs, "statusCode=403") || !strings.Contains(logs, "attempt=1") || !strings.Contains(logs, "Permission denied on messageBus") {
+			t.Fatalf("expected 403 diagnostic warning in logs, got %q", logs)
+		}
+		if strings.Contains(logs, secretToken) || strings.Contains(logs, "Bearer ") {
+			t.Fatalf("bearer token leaked into logs: %q", logs)
+		}
+	})
+
+	t.Run("transient_503_and_context_cancel_respected", func(t *testing.T) {
+		_ = captureLogs(t)
+		var attempts atomic.Int32
+		eaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if attempts.Add(1) == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":{"code":503,"message":"backend temporarily unavailable"}}`))
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		defer eaSrv.Close()
+
+		b, delays := newLiveBackend(t, eaSrv.URL)
+		resp, err := b.PutEvents(context.Background(), PutEventsRequest{
+			Entries: []PutEventsEntry{{
+				Source:       "e2e.orders",
+				DetailType:   "OrderPlaced",
+				Detail:       `{"orderId":"ord-503-ok"}`,
+				EventBusName: "default",
+			}},
+		}, "", "")
+		if err != nil || resp.FailedEntryCount != 0 {
+			t.Fatalf("PutEvents failed after transient 503: resp=%+v err=%v", resp, err)
+		}
+		if attempts.Load() != 2 || len(*delays) != 1 {
+			t.Fatalf("expected 2 attempts and 1 delay, got attempts=%d delays=%v", attempts.Load(), *delays)
+		}
+
+		// Context cancellation during retry wait must abort immediately.
+		attempts.Store(0)
+		ctx, cancel := context.WithCancel(context.Background())
+		bCancel, _ := newLiveBackend(t, eaSrv.URL)
+		bCancel.retryWait = func(waitCtx context.Context, d time.Duration) error {
+			cancel()
+			return waitWithContext(waitCtx, d)
+		}
+		_, cancelErr := bCancel.PutEvents(ctx, PutEventsRequest{
+			Entries: []PutEventsEntry{{
+				Source:       "e2e.orders",
+				DetailType:   "OrderPlaced",
+				Detail:       `{"orderId":"ord-cancel"}`,
+				EventBusName: "default",
+			}},
+		}, "", "")
+		if !errors.Is(cancelErr, context.Canceled) {
+			t.Fatalf("expected context.Canceled on aborted retry wait, got %v", cancelErr)
+		}
+		if attempts.Load() != 1 {
+			t.Fatalf("expected 1 attempt before ctx cancel stopped retry, got %d", attempts.Load())
+		}
+	})
 }

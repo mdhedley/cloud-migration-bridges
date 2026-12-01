@@ -152,21 +152,21 @@ jobs:
       - name: Install kind, kubectl, rclone v1.76.0 & azcopy v10
         run: |
           set -euo pipefail
-          curl -fsSL "https://kind.sigs.k8s.io/dl/v0.27.0/kind-linux-amd64" -o "${RUNNER_TEMP}/kind"
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors --connect-timeout 15 --max-time 120 "https://kind.sigs.k8s.io/dl/v0.27.0/kind-linux-amd64" -o "${RUNNER_TEMP}/kind"
           sudo install -m 0755 "${RUNNER_TEMP}/kind" /usr/local/bin/kind
           rm -f "${RUNNER_TEMP}/kind"
 
-          curl -fsSL "https://dl.k8s.io/release/v1.32.2/bin/linux/amd64/kubectl" -o "${RUNNER_TEMP}/kubectl"
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors --connect-timeout 15 --max-time 120 "https://dl.k8s.io/release/v1.32.2/bin/linux/amd64/kubectl" -o "${RUNNER_TEMP}/kubectl"
           sudo install -m 0755 "${RUNNER_TEMP}/kubectl" /usr/local/bin/kubectl
           rm -f "${RUNNER_TEMP}/kubectl"
 
-          curl -fsSL "https://downloads.rclone.org/v1.76.0/rclone-v1.76.0-linux-amd64.deb" -o "${RUNNER_TEMP}/rclone.deb"
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors --connect-timeout 15 --max-time 120 "https://downloads.rclone.org/v1.76.0/rclone-v1.76.0-linux-amd64.deb" -o "${RUNNER_TEMP}/rclone.deb"
           sudo dpkg -i "${RUNNER_TEMP}/rclone.deb"
           rm -f "${RUNNER_TEMP}/rclone.deb"
           rclone version | tee /dev/stderr | grep -q "v1.76.0"
 
           mkdir -p "${RUNNER_TEMP}/azcopy-extract"
-          curl -fsSL "https://aka.ms/downloadazcopy-v10-linux" -o "${RUNNER_TEMP}/azcopy.tar.gz"
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors --connect-timeout 15 --max-time 120 "https://aka.ms/downloadazcopy-v10-linux" -o "${RUNNER_TEMP}/azcopy.tar.gz"
           tar -xzf "${RUNNER_TEMP}/azcopy.tar.gz" -C "${RUNNER_TEMP}/azcopy-extract"
           AZCOPY_BIN="$(find "${RUNNER_TEMP}/azcopy-extract" -type f -name azcopy | head -n 1)"
           test -n "${AZCOPY_BIN}"
