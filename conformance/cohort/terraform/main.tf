@@ -21,7 +21,7 @@ resource "google_spanner_instance" "shared" {
   project          = var.project_id
   name             = local.spanner_instance_name
   config           = "regional-${var.region}"
-  display_name     = "Layer 3 Cohort (${var.run_id})"
+  display_name     = local.spanner_display_name
   processing_units = 100
   labels           = local.ephemeral_labels
 }
@@ -46,7 +46,7 @@ resource "google_bigtable_instance" "ephemeral" {
   labels              = local.ephemeral_labels
 
   cluster {
-    cluster_id   = "${local.bigtable_instance_name}-c1"
+    cluster_id   = local.bigtable_cluster_id
     zone         = "${var.region}-a"
     num_nodes    = 1
     storage_type = "SSD"
@@ -130,11 +130,12 @@ resource "google_cloud_tasks_queue" "cohort" {
   location = var.region
 }
 
-resource "google_eventarc_channel" "cohort" {
-  project  = var.project_id
-  location = var.region
-  name     = local.eventarc_channel_name
-  labels   = local.ephemeral_labels
+resource "google_eventarc_message_bus" "cohort" {
+  project        = var.project_id
+  location       = var.region
+  message_bus_id = local.eventarc_bus_name
+  display_name   = "Layer 3 Cohort (${var.run_id})"
+  labels         = local.ephemeral_labels
 }
 
 # ==============================================================================
@@ -242,15 +243,15 @@ resource "google_cloud_run_v2_service" "bridge" {
       }
       env {
         name  = "BIGTABLE_INSTANCE_ID"
-        value = var.enable_bigtable ? google_bigtable_instance.ephemeral[0].name : ""
+        value = contains(["aws-dynamodb", "azure-cosmos-nosql"], each.key) && var.enable_bigtable ? google_bigtable_instance.ephemeral[0].name : ""
       }
       env {
         name  = "BIGTABLE_TABLE_NAME"
-        value = var.enable_bigtable ? google_bigtable_table.kv[0].name : local.bigtable_table_name
+        value = contains(["aws-dynamodb", "azure-cosmos-nosql"], each.key) ? (var.enable_bigtable ? google_bigtable_table.kv[0].name : local.bigtable_table_name) : ""
       }
       env {
         name  = "BACKEND_PROFILE"
-        value = local.effective_backend_profile
+        value = contains(["aws-dynamodb", "azure-cosmos-nosql"], each.key) ? local.effective_backend_profile : "FIRESTORE_ENTERPRISE"
       }
       env {
         name  = "STS_SESSION_KMS_KEY_ID"
@@ -327,6 +328,31 @@ resource "google_cloud_run_v2_service" "bridge" {
       env {
         name  = "BRIDGE_TRUST_FORWARDED_HOST"
         value = "true"
+      }
+
+      dynamic "env" {
+        for_each = each.key == "aws-eventbridge" ? [
+          {
+            name  = "EVENTARC_BUS_NAME"
+            value = google_eventarc_message_bus.cohort.message_bus_id
+          },
+          {
+            name  = "DEFAULT_MESSAGE_BUS"
+            value = google_eventarc_message_bus.cohort.message_bus_id
+          },
+        ] : []
+        content {
+          name  = env.value.name
+          value = env.value.value
+        }
+      }
+
+      dynamic "env" {
+        for_each = each.key == "genai-bedrock-aoai" ? [1] : []
+        content {
+          name  = "VERTEX_FORCE_GEMINI_TRANSLATION"
+          value = "true"
+        }
       }
     }
   }
