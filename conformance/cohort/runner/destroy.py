@@ -33,7 +33,11 @@ from .cli import (
     validate_gcp_region,
     validate_run_id,
 )
-from .up import declared_terraform_variables
+from .up import (
+    DEFAULT_TF_TRANSIENT_BACKOFFS,
+    declared_terraform_variables,
+    is_transient_terraform_error,
+)
 
 sys.dont_write_bytecode = True
 
@@ -785,6 +789,7 @@ def _run_terraform_destroy(
     terraform_dir: Path,
     oidc_jwks_json: str | None = None,
     run_cmd: Callable[..., subprocess.CompletedProcess[str]],
+    sleep_fn: Callable[[float], None] = time.sleep,
 ) -> None:
     if not terraform_dir.is_dir():
         return
@@ -799,8 +804,25 @@ def _run_terraform_destroy(
         f"-backend-config=bucket={project_id}-tfstate",
         f"-backend-config=prefix=layer3-train/{run_id}",
     ]
-    init_proc = run_cmd(init_cmd, capture_output=True, text=True, timeout=300, check=False)
-    if init_proc.returncode != 0:
+    max_attempts = 4
+    for attempt in range(max_attempts):
+        init_proc = run_cmd(init_cmd, capture_output=True, text=True, timeout=300, check=False)
+        if init_proc.returncode == 0:
+            break
+        init_err = (init_proc.stderr or init_proc.stdout or f"rc={init_proc.returncode}").strip()
+        if is_transient_terraform_error(init_err) and attempt + 1 < max_attempts:
+            delay = DEFAULT_TF_TRANSIENT_BACKOFFS[
+                min(attempt, len(DEFAULT_TF_TRANSIENT_BACKOFFS) - 1)
+            ]
+            sys.stderr.write(
+                redact_secrets(
+                    f"[cohort-destroy] WARNING: transient terraform init error "
+                    f"(attempt {attempt + 1}/{max_attempts}), retrying in {delay:g}s: "
+                    f"{init_err[:300]}\n"
+                )
+            )
+            sleep_fn(delay)
+            continue
         raise RuntimeError(
             redact_secrets(f"terraform init failed during destroy: {init_proc.stderr or init_proc.stdout}")
         )
@@ -865,14 +887,26 @@ def _run_terraform_destroy(
             f"-var-file={tmp_path}",
         ]
         last_err = ""
-        for attempt in range(2):
+        for attempt in range(max_attempts):
             proc = run_cmd(destroy_cmd, **cmd_kwargs)
             if proc.returncode == 0:
                 return
-            last_err = proc.stderr or proc.stdout
-            if attempt == 0:
-                time.sleep(5)
-        raise RuntimeError(redact_secrets(f"terraform destroy failed after retry: {last_err}"))
+            last_err = (proc.stderr or proc.stdout or f"rc={proc.returncode}").strip()
+            if is_transient_terraform_error(last_err) and attempt + 1 < max_attempts:
+                delay = DEFAULT_TF_TRANSIENT_BACKOFFS[
+                    min(attempt, len(DEFAULT_TF_TRANSIENT_BACKOFFS) - 1)
+                ]
+                sys.stderr.write(
+                    redact_secrets(
+                        f"[cohort-destroy] WARNING: transient terraform destroy error "
+                        f"(attempt {attempt + 1}/{max_attempts}), retrying in {delay:g}s: "
+                        f"{last_err[:300]}\n"
+                    )
+                )
+                sleep_fn(delay)
+                continue
+            break
+        raise RuntimeError(redact_secrets(f"terraform destroy failed: {last_err}"))
     finally:
         tmp_path.unlink(missing_ok=True)
 
