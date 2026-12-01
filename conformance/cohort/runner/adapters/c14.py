@@ -1,0 +1,208 @@
+"""C-14 Adapter: Live Day-2 Cloud Run Graceful Drain, Bilingual Coexistence, and E2E Tier 3/4 Probes."""
+
+from __future__ import annotations
+
+import concurrent.futures
+import json
+import subprocess
+import tempfile
+import time
+import urllib.parse
+import uuid
+from pathlib import Path
+from typing import Any
+
+from .base import AdapterContext, AdapterResult, ddb_composite_doc_id, run_adapter
+
+LIVE_GCP_FALLBACK_TIER3_IDS: tuple[str, ...] = (
+    "E2E-T3-14",
+    "E2E-T3-15",
+    "E2E-T3-20",
+    "E2E-T3-21",
+    "E2E-T3-22",
+    "E2E-T3-25",
+    "E2E-T3-26",
+    "E2E-T3-32",
+    "E2E-T3-33",
+)
+LIVE_GCP_FALLBACK_TIER4_IDS: tuple[str, ...] = (
+    "E2E-T4-05",
+    "E2E-T4-08",
+    "E2E-T4-10",
+)
+
+
+def _run_e2e_live_probes(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
+    """Invoke conformance/e2e/run_e2e.py against live proxy endpoints using --live-gcp-only."""
+    run_e2e_path = ctx.run_ctx.repo_root / "conformance" / "e2e" / "run_e2e.py"
+    if not run_e2e_path.is_file():
+        raise RuntimeError(f"Missing {run_e2e_path}")
+
+    sdk_env = ctx.sdk_env()
+    live_bearer = (sdk_env.get("BRIDGE_LIVE_BEARER_TOKEN") or "").strip()
+    if not live_bearer:
+        live_bearer = ctx.mint_jwt(f"cohort-c14-{ctx.run_id}@corp.com")
+    sdk_env["BRIDGE_LIVE_BEARER_TOKEN"] = live_bearer
+    sdk_env.setdefault("COHORT_FEDERATED_JWT", live_bearer)
+
+    help_proc = ctx.run_cmd(
+        ["python3", str(run_e2e_path), "--help"],
+        cwd=ctx.run_ctx.repo_root,
+        env=sdk_env,
+        timeout=30.0,
+    )
+    help_text = help_proc.stdout or ""
+    supports_live_json = "--live-endpoints-json" in help_text
+    supports_live_gcp_only = "--live-gcp-only" in help_text
+
+    endpoints_payload = {
+        **ctx.proxies.local_urls,
+        "env": dict(sdk_env),
+    }
+
+    with tempfile.NamedTemporaryFile(
+        mode="w", suffix=".live-endpoints.json", encoding="utf-8", delete=False
+    ) as tmp:
+        json.dump(endpoints_payload, tmp, indent=2)
+        ep_file = Path(tmp.name)
+
+    try:
+        if supports_live_json and supports_live_gcp_only:
+            for tier in ("3", "4"):
+                cmd = [
+                    "python3",
+                    str(run_e2e_path),
+                    "--tier",
+                    tier,
+                    "--live-endpoints-json",
+                    str(ep_file),
+                    "--live-gcp-only",
+                ]
+                proc = ctx.run_cmd(cmd, cwd=ctx.run_ctx.repo_root, env=sdk_env, timeout=300.0)
+                if proc.returncode != 0:
+                    raise RuntimeError(
+                        f"Live E2E Tier {tier} failed:\n{proc.stdout[-1200:]}\n{proc.stderr[-600:]}"
+                    )
+            checks.append("run_e2e_tier3_tier4_live_gcp_only")
+            return {"mode": "live-gcp-only", "tiers": ["3", "4"]}
+
+        # Fallback when --live-gcp-only is not yet present: explicitly exclude mockgcp/emulator/CLI/WS/loopback tests
+        live_ids = [*LIVE_GCP_FALLBACK_TIER3_IDS, *LIVE_GCP_FALLBACK_TIER4_IDS]
+        cmd = ["python3", str(run_e2e_path)]
+        if supports_live_json:
+            cmd.extend(["--live-endpoints-json", str(ep_file)])
+        for tid in live_ids:
+            cmd.extend(["--id", tid])
+        proc = ctx.run_cmd(cmd, cwd=ctx.run_ctx.repo_root, env=sdk_env, timeout=300.0)
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"Live E2E non-mockgcp probes failed:\n{proc.stdout[-1200:]}\n{proc.stderr[-600:]}"
+            )
+        checks.append(f"run_e2e_live_non_mockgcp:{len(live_ids)}")
+        return {"mode": "env-ids", "ids": live_ids}
+    finally:
+        ep_file.unlink(missing_ok=True)
+
+
+def _rolling_drain_check(ctx: AdapterContext, tag: str) -> dict[str, Any]:
+    """Trigger Cloud Run revision rollout while sending live SQS messages with zero drops."""
+    svc_name = f"aws-sqs-sns-{ctx.run_id}"[:49].strip("-")
+    tf_names = ctx.tf_outputs.get("service_names")
+    if isinstance(tf_names, dict) and tf_names.get("aws-sqs-sns"):
+        svc_name = str(tf_names["aws-sqs-sns"])
+
+    sqs = ctx.make_boto3_client(
+        "sqs",
+        "aws-sqs-sns",
+        audit_op="sqs.SendMessage.Drain",
+        actor=f"c14-{ctx.run_id}-{tag}@corp.com",
+    )
+    q_url = sqs.get_queue_url(QueueName=ctx.sqs_queue())["QueueUrl"]
+
+    sent_ids: list[str] = []
+    send_errors: list[str] = []
+    stop_flag = False
+
+    def _sender() -> None:
+        idx = 0
+        while not stop_flag and idx < 15:
+            try:
+                res = sqs.send_message(
+                    QueueUrl=q_url,
+                    MessageBody=json.dumps({"drain_probe": idx, "tag": tag}),
+                )
+                sent_ids.append(res["MessageId"])
+            except Exception as exc:
+                send_errors.append(str(exc))
+            idx += 1
+            time.sleep(0.5)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        fut = pool.submit(_sender)
+        upd_proc = ctx.run_cmd(
+            [
+                "gcloud",
+                "run",
+                "services",
+                "update",
+                svc_name,
+                f"--project={ctx.run_ctx.project_id}",
+                f"--region={ctx.run_ctx.region}",
+                f"--update-env-vars=DRAIN_PROBE_TAG={tag}",
+                "--quiet",
+            ],
+            cwd=ctx.run_ctx.repo_root,
+            timeout=180.0,
+        )
+        stop_flag = True
+        fut.result(timeout=30.0)
+
+    if upd_proc.returncode != 0:
+        raise RuntimeError(
+            f"C-14 Cloud Run rolling update failed for {svc_name}: {upd_proc.stderr or upd_proc.stdout}"
+        )
+    if send_errors:
+        raise AssertionError(
+            f"C-14 rolling drain dropped/failed {len(send_errors)} request(s): {send_errors[:3]}"
+        )
+    ready_reply = ctx.http_request("aws-sqs-sns", "GET", "/healthz/ready")
+    ctx.assert_status(ready_reply, 200, "C-14 post-drain /healthz/ready")
+    return {"service": svc_name, "messages_sent_during_rollout": len(sent_ids)}
+
+
+def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
+    tag = uuid.uuid4().hex[:8]
+    actor = f"c14-{ctx.run_id}-{tag}@corp.com"
+    ctx.audit_headers("C14.RollingDrainAndE2E", actor=actor)
+
+    ddb = ctx.make_boto3_client(
+        "dynamodb", "aws-dynamodb", audit_op="dynamodb.PutItem.Bilingual", actor=actor
+    )
+    table = ctx.ensure_ddb_table(ddb, actor=actor)
+    if "azure-cosmos-nosql" in ctx.proxies.local_urls:
+        ctx.ensure_cosmos_container(actor=actor)
+
+    drain_res = _rolling_drain_check(ctx, tag)
+    checks.append("cloud_run_rolling_drain_zero_drops")
+
+    e2e_res = _run_e2e_live_probes(ctx, checks)
+
+    # Bilingual Stage 1 write -> Stage 3 native SDK readback check recorded in GateEvidence
+    pk_val = f"c14-bi-{ctx.run_id}-{tag}"
+    ddb.put_item(
+        TableName=table,
+        Item={"PK": {"S": pk_val}, "SK": {"S": "stage1"}, "bilingual": {"BOOL": True}},
+    )
+    ctx.evidence.record_firestore(
+        database_id=ctx.firestore_database_id(),
+        collection=table,
+        doc_id=ddb_composite_doc_id(pk_val, "stage1"),
+        expected_fields={"PK": pk_val, "SK": "stage1", "bilingual": True},
+        bridge="aws-dynamodb",
+    )
+    checks.append("bilingual_coexistence_probe_recorded")
+    return {"rolling_drain": drain_res, "e2e": e2e_res}
+
+
+def run(ctx: AdapterContext) -> AdapterResult:
+    return run_adapter("C-14", _execute, ctx)

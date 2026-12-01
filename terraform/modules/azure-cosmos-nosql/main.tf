@@ -113,7 +113,7 @@ resource "google_spanner_database" "this" {
   deletion_protection = false
 
   ddl = [
-    "CREATE TABLE BridgeDocs (Collection STRING(256) NOT NULL, DocId STRING(1024) NOT NULL, Pk STRING(1024), PayloadJSON STRING(MAX) NOT NULL, UpdateTimeNs INT64 NOT NULL, ExpireAt TIMESTAMP) PRIMARY KEY (Collection, DocId)",
+    "CREATE TABLE bridge_documents (collection STRING(1024) NOT NULL, doc_id STRING(2048) NOT NULL, fields_json JSON NOT NULL, update_time TIMESTAMP NOT NULL OPTIONS (allow_commit_timestamp = true), expire_at TIMESTAMP, lsn INT64 NOT NULL) PRIMARY KEY (collection, doc_id)",
   ]
 }
 
@@ -137,11 +137,11 @@ resource "google_bigtable_instance" "this" {
 }
 
 resource "google_bigtable_table" "this" {
-  for_each = var.backend_profile == "cloud-bigtable" && local.has_backing_collections ? local.exact_collection_names : toset([])
+  count = local.is_bigtable && local.has_backing_collections ? 1 : 0
 
   project       = var.project_id
   instance_name = google_bigtable_instance.this[0].name
-  name          = each.key
+  name          = local.bigtable_table_name
 
   column_family {
     family = "d"

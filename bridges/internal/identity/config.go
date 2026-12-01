@@ -63,6 +63,8 @@ type BootstrapUser struct {
 // Config holds runtime configuration for the identity-cognito-entra bridge.
 type Config struct {
 	ProjectID                string
+	HasExplicitProjectID     bool
+	StoreDriver              string
 	Region                   string
 	ListenAddr               string
 	IdentityToolkitEndpoint  string
@@ -97,9 +99,14 @@ func LoadConfigFromLookup(base bridgecore.Config, lookup func(string) (string, b
 		lookup = func(string) (string, bool) { return "", false }
 	}
 
+	hasExplicitProjectID := strings.TrimSpace(base.GCPProjectID) != ""
 	projectID := strings.TrimSpace(base.GCPProjectID)
 	if projectID == "" {
 		projectID = "demo-project"
+	}
+	storeDriver := ""
+	if raw, ok := lookup("BRIDGE_STORE_DRIVER"); ok {
+		storeDriver = strings.ToLower(strings.TrimSpace(raw))
 	}
 	region := strings.TrimSpace(base.GCPRegion)
 	if region == "" {
@@ -254,6 +261,8 @@ func LoadConfigFromLookup(base bridgecore.Config, lookup func(string) (string, b
 
 	return Config{
 		ProjectID:                projectID,
+		HasExplicitProjectID:     hasExplicitProjectID,
+		StoreDriver:              storeDriver,
 		Region:                   region,
 		ListenAddr:               listenAddr,
 		IdentityToolkitEndpoint:  idEndpoint,

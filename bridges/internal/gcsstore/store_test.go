@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
 )
 
 func TestMemoryBackendLifecycleAndComposeTree(t *testing.T) {
@@ -499,5 +501,94 @@ func TestHTTPEmulatorBackendListObjectsStagingPaginationAndStartAfter(t *testing
 	}
 	if len(saDelim.CommonPrefixes) != 0 || len(saDelim.Objects) != 0 {
 		t.Fatalf("Delimiter=-&StartAfter=k- = (%v, %v), want empty (no k- leak)", saDelim.CommonPrefixes, saDelim.Objects)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestLiveGCSSelectionAndADCBearerFallback(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. BRIDGE_STORE_DRIVER=memory forces MemoryBackend even when ProjectID is set.
+	memB, err := NewBackend(ctx, Config{
+		ProjectID:      "live-proj",
+		DriverOverride: "memory",
+	})
+	if err != nil {
+		t.Fatalf("NewBackend(memory): %v", err)
+	}
+	if _, ok := memB.(*MemoryBackend); !ok {
+		t.Fatalf("expected *MemoryBackend when DriverOverride=memory, got %T", memB)
+	}
+
+	// 2. MOCKGCP_ENDPOINT forces MemoryBackend when STORAGE_EMULATOR_HOST is empty.
+	mockB, err := NewBackend(ctx, Config{
+		ProjectID:       "live-proj",
+		MockGCPEndpoint: "http://127.0.0.1:9099",
+	})
+	if err != nil {
+		t.Fatalf("NewBackend(mockgcp): %v", err)
+	}
+	if _, ok := mockB.(*MemoryBackend); !ok {
+		t.Fatalf("expected *MemoryBackend when MockGCPEndpoint set, got %T", mockB)
+	}
+
+	// 3. Live GCS mode targets https://storage.googleapis.com with ADC fallback + skips test-bucket failure.
+	var seenAuths []string
+	var seenURLs []string
+	fakeClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			seenAuths = append(seenAuths, r.Header.Get("Authorization"))
+			seenURLs = append(seenURLs, r.Method+" "+r.URL.String())
+			if r.URL.Path == "/storage/v1/b/test-bucket" {
+				return &http.Response{
+					StatusCode: http.StatusForbidden,
+					Body:       io.NopCloser(strings.NewReader(`{"error":{"code":403}}`)),
+					Header:     make(http.Header),
+				}, nil
+			}
+			if r.URL.Path == "/storage/v1/b/provisioned-cohort-bkt" && r.Method == http.MethodGet {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"name":"provisioned-cohort-bkt","timeCreated":"2026-11-30T00:00:00Z"}`)),
+					Header:     make(http.Header),
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Body:       io.NopCloser(strings.NewReader(`{}`)),
+				Header:     make(http.Header),
+			}, nil
+		}),
+	}
+
+	liveB, err := NewBackend(ctx, Config{
+		ProjectID:       "live-proj",
+		HTTPClient:      fakeClient,
+		TokenProvider:   func(context.Context) (string, error) { return "adc-gcs-tok", nil },
+		SeedLockBuckets: []string{"test-bucket", "provisioned-cohort-bkt"},
+	})
+	if err != nil {
+		t.Fatalf("NewBackend(live GCS): %v", err)
+	}
+	hb, ok := liveB.(*HTTPEmulatorBackend)
+	if !ok {
+		t.Fatalf("expected *HTTPEmulatorBackend for live GCS, got %T", liveB)
+	}
+	if hb.baseURL != "https://storage.googleapis.com" || !hb.useADC {
+		t.Fatalf("live GCS backend = (baseURL=%q, useADC=%v), want https://storage.googleapis.com, true", hb.baseURL, hb.useADC)
+	}
+
+	// Context bearer token overrides ADC token.
+	if _, err := hb.HeadBucket(gcpclient.WithBearerToken(ctx, "ctx-gcs-tok"), "provisioned-cohort-bkt"); err != nil {
+		t.Fatalf("HeadBucket with ctx token: %v", err)
+	}
+	if len(seenAuths) < 3 || seenAuths[0] != "Bearer adc-gcs-tok" || seenAuths[len(seenAuths)-1] != "Bearer ctx-gcs-tok" {
+		t.Fatalf("unexpected Authorization sequence: %v", seenAuths)
+	}
+	if !strings.HasPrefix(seenURLs[0], "GET https://storage.googleapis.com/storage/v1/b/") {
+		t.Fatalf("unexpected target URL: %v", seenURLs[0])
 	}
 }

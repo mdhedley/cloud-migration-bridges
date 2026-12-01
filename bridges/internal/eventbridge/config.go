@@ -49,25 +49,29 @@ type BusSeed struct {
 
 // Config configures the 05-aws-eventbridge Stage 1 bridge.
 type Config struct {
-	BridgeName         string
-	TerraformModule    string
-	ListenAddr         string
-	GCPProjectID       string
-	GCPRegion          string
-	AWSRegion          string
-	AWSAccountID       string
-	SchemaMode         codec.SchemaMode
-	MaxPutEventsBytes  int
-	BackendMode        string // "eventarc_advanced" | "pubsub_hybrid"
-	DefaultMessageBus  string
-	SeedE2ETopology    bool
-	MockGCPEndpoint    string
-	PubSubEmulatorHost string
-	SQSEndpoint        string
-	FaultChecker       *bridgeboot.FaultChecker
-	Metrics            *telemetry.Metrics
-	SeedBuses          []BusSeed
-	SeedRules          []RuleSeed
+	BridgeName                 string
+	TerraformModule            string
+	ListenAddr                 string
+	GCPProjectID               string
+	GCPRegion                  string
+	AWSRegion                  string
+	AWSAccountID               string
+	SchemaMode                 codec.SchemaMode
+	MaxPutEventsBytes          int
+	BackendMode                string // "eventarc_advanced" | "pubsub_hybrid"
+	DefaultMessageBus          string
+	EventarcBusName            string
+	EventarcPublishingEndpoint string
+	LiveGCP                    bool
+	SeedE2ETopology            bool
+	MockGCPEndpoint            string
+	PubSubEmulatorHost         string
+	SQSEndpoint                string
+	TokenProvider              func(context.Context) (string, error)
+	FaultChecker               *bridgeboot.FaultChecker
+	Metrics                    *telemetry.Metrics
+	SeedBuses                  []BusSeed
+	SeedRules                  []RuleSeed
 }
 
 // ConfigFromEnv builds Config from bridgecore.Config and EventBridge env vars.
@@ -106,7 +110,11 @@ func ConfigFromEnv(cfg bridgecore.Config, rt *bridgeboot.Runtime) (Config, error
 		backendMode = "eventarc_advanced"
 	}
 
+	eventarcBus := strings.TrimSpace(os.Getenv("EVENTARC_BUS_NAME"))
 	defaultBus := strings.TrimSpace(os.Getenv("DEFAULT_MESSAGE_BUS"))
+	if defaultBus == "" && eventarcBus != "" {
+		defaultBus = eventarcBus
+	}
 	if defaultBus == "" {
 		defaultBus = "eb-default"
 	}
@@ -114,6 +122,12 @@ func ConfigFromEnv(cfg bridgecore.Config, rt *bridgeboot.Runtime) (Config, error
 	seedE2E := parseEnvBool("BRIDGE_SEED_E2E_TOPOLOGY", true)
 
 	mockURL, _ := cfg.Emulators.HTTPEndpoint(gcpclient.ServiceMockGCP)
+	driver := strings.ToLower(strings.TrimSpace(os.Getenv("BRIDGE_STORE_DRIVER")))
+	liveGCP := strings.TrimSpace(cfg.GCPProjectID) != "" && mockURL == "" && driver != "memory"
+	eventarcEP := strings.TrimRight(strings.TrimSpace(os.Getenv("EVENTARC_PUBLISHING_ENDPOINT")), "/")
+	if eventarcEP == "" {
+		eventarcEP = "https://eventarcpublishing.googleapis.com"
+	}
 	psHost, _ := cfg.Emulators.GRPCTarget(gcpclient.ServicePubSub)
 	// Guard against :8085 port collision: Pub/Sub emulator defaults to :8085,
 	// which is also aws-eventbridge's canonical listen port. Never self-dial!
@@ -165,25 +179,28 @@ func ConfigFromEnv(cfg bridgecore.Config, rt *bridgeboot.Runtime) (Config, error
 	}
 
 	return Config{
-		BridgeName:         cfg.BridgeName,
-		TerraformModule:    "//terraform/modules/aws-eventbridge",
-		ListenAddr:         cfg.ListenAddr,
-		GCPProjectID:       projectID,
-		GCPRegion:          region,
-		AWSRegion:          awsRegion,
-		AWSAccountID:       awsAcct,
-		SchemaMode:         cfg.SchemaMode,
-		MaxPutEventsBytes:  maxBytes,
-		BackendMode:        backendMode,
-		DefaultMessageBus:  defaultBus,
-		SeedE2ETopology:    seedE2E,
-		MockGCPEndpoint:    mockURL,
-		PubSubEmulatorHost: psHost,
-		SQSEndpoint:        sqsEndpoint,
-		FaultChecker:       fc,
-		Metrics:            metrics,
-		SeedBuses:          buses,
-		SeedRules:          rules,
+		BridgeName:                 cfg.BridgeName,
+		TerraformModule:            "//terraform/modules/aws-eventbridge",
+		ListenAddr:                 cfg.ListenAddr,
+		GCPProjectID:               projectID,
+		GCPRegion:                  region,
+		AWSRegion:                  awsRegion,
+		AWSAccountID:               awsAcct,
+		SchemaMode:                 cfg.SchemaMode,
+		MaxPutEventsBytes:          maxBytes,
+		BackendMode:                backendMode,
+		DefaultMessageBus:          defaultBus,
+		EventarcBusName:            eventarcBus,
+		EventarcPublishingEndpoint: eventarcEP,
+		LiveGCP:                    liveGCP,
+		SeedE2ETopology:            seedE2E,
+		MockGCPEndpoint:            mockURL,
+		PubSubEmulatorHost:         psHost,
+		SQSEndpoint:                sqsEndpoint,
+		FaultChecker:               fc,
+		Metrics:                    metrics,
+		SeedBuses:                  buses,
+		SeedRules:                  rules,
 	}, nil
 }
 

@@ -54,11 +54,81 @@ jobs:
     if: needs.gate-and-diff.outputs.should_run == 'true' && vars.GCP_WIF_PROVIDER != ''
     runs-on: ubuntu-latest
     environment: gcp-live-train # Protected Environment: blocks PR label runs until Maintainer approves!
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.gate-and-diff.outputs.target_sha }}
+          fetch-depth: 0
+
+      - name: Prepare Run Metadata
+        env:
+          RAW_COHORT_IDS: ${{ inputs.cohort_filter || needs.gate-and-diff.outputs.cohort_ids || 'all' }}
+        run: |
+          set -euo pipefail
+          TTL_SECONDS=2700
+          EXPIRES_EPOCH="$(( $(date +%s) + TTL_SECONDS ))"
+          RUN_ID="gh-${{ github.run_id }}-${{ github.run_attempt }}"
+          COHORT_IDS="${RAW_COHORT_IDS:-all}"
+          mkdir -p "${RUNNER_TEMP}/cohort-reports"
+          {
+            echo "RUN_ID=${RUN_ID}"
+            echo "TTL_SECONDS=${TTL_SECONDS}"
+            echo "EXPIRES_EPOCH=${EXPIRES_EPOCH}"
+            echo "COHORT_IDS=${COHORT_IDS}"
+          } >> "${GITHUB_ENV}"
+
+      - name: Set Up Go, Terraform, Python, uv, pnpm, Node, Java, .NET & Buildx
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Install Cohort Runner Python Environment
+        run: |
+          set -euo pipefail
+          uv venv "${RUNNER_TEMP}/cohort-venv"
+          uv pip install --python "${RUNNER_TEMP}/cohort-venv/bin/python" -e conformance/cohort/runner
+          "${RUNNER_TEMP}/cohort-venv/bin/python" -c "import boto3, duckdb, google.cloud.firestore, google.cloud.spanner, google.cloud.bigtable, google.cloud.storage, google.cloud.pubsub_v1; print('cohort-venv ok')"
+          echo "${RUNNER_TEMP}/cohort-venv/bin" >> "${GITHUB_PATH}"
+
+      - name: Install kind, kubectl & rclone v1.76.0
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://kind.sigs.k8s.io/dl/v0.27.0/kind-linux-amd64" -o "${RUNNER_TEMP}/kind"
+          sudo install -m 0755 "${RUNNER_TEMP}/kind" /usr/local/bin/kind
+          rm -f "${RUNNER_TEMP}/kind"
+
+          curl -fsSL "https://dl.k8s.io/release/v1.32.2/bin/linux/amd64/kubectl" -o "${RUNNER_TEMP}/kubectl"
+          sudo install -m 0755 "${RUNNER_TEMP}/kubectl" /usr/local/bin/kubectl
+          rm -f "${RUNNER_TEMP}/kubectl"
+
+          curl -fsSL "https://downloads.rclone.org/v1.76.0/rclone-v1.76.0-linux-amd64.deb" -o "${RUNNER_TEMP}/rclone.deb"
+          sudo dpkg -i "${RUNNER_TEMP}/rclone.deb"
+          rm -f "${RUNNER_TEMP}/rclone.deb"
+          rclone version | tee /dev/stderr | grep -q "v1.76.0"
 
       - name: Authenticate to GCP CI Sandbox via Keyless WIF
         uses: google-github-actions/auth@v2
@@ -66,28 +136,70 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_CI_TRAIN_SA }}
 
-      - name: Execute Cohort Provision, E2E Probes, Stage 3 Readback & Audit Assertions
+      - name: Set Up gcloud & Configure Artifact Registry Docker Auth
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Docker Credential Helper for Artifact Registry
+        env:
+          GCP_CI_REGION: ${{ vars.GCP_CI_REGION || 'us-central1' }}
+        run: gcloud auth configure-docker "${GCP_CI_REGION}-docker.pkg.dev" --quiet
+
+      - name: Execute Cohort Provision, Verification & Audit
         id: cohort_run
         continue-on-error: true
         env:
+          PYTHON: ${{ runner.temp }}/cohort-venv/bin/python
           GCP_PROJECT_ID: ${{ vars.GCP_CI_PROJECT_ID }}
-          GCP_REGION: ${{ vars.GCP_CI_REGION }}
-          COHORT_IDS: ${{ inputs.cohort_filter || needs.gate-and-diff.outputs.cohort_ids }}
-          EXPIRES_EPOCH: ${{ github.run_started_at }}
+          GCP_REGION: ${{ vars.GCP_CI_REGION || 'us-central1' }}
+          COHORT_IDS: ${{ env.COHORT_IDS }}
+          RUN_ID: ${{ env.RUN_ID }}
+          TTL_SECONDS: ${{ env.TTL_SECONDS }}
+          EXPIRES_EPOCH: ${{ env.EXPIRES_EPOCH }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GCP_CI_TRAIN_SA: ${{ vars.GCP_CI_TRAIN_SA }}
+          GCP_STS_KMS_KEY_ID: ${{ vars.GCP_STS_KMS_KEY_ID }}
+          GCP_COHORT_TEST_KMS_KEY_ID: projects/${{ vars.GCP_CI_PROJECT_ID }}/locations/${{ vars.GCP_CI_REGION || 'us-central1' }}/keyRings/bridge-ci-persistent-ring/cryptoKeys/bridge-cohort-test-key
+          GCP_FEDERATED_TEST_POOL: ${{ vars.GCP_FEDERATED_TEST_POOL }}
         run: |
-          echo "Running Layer 3 Cohort (${COHORT_IDS}) in ${GCP_PROJECT_ID}..."
-          make cohort-up cohort-verify
+          echo "Running Layer 3 Cohort (${COHORT_IDS}) run_id=${RUN_ID} in ${GCP_PROJECT_ID} (expires=${EXPIRES_EPOCH})..."
+          make PYTHON="${{ runner.temp }}/cohort-venv/bin/python" cohort-up cohort-verify
 
       - name: Guaranteed Ephemeral Stack Teardown (Backed by 30m GCP TTL Reaper)
         if: always()
+        env:
+          PYTHON: ${{ runner.temp }}/cohort-venv/bin/python
+          GCP_PROJECT_ID: ${{ vars.GCP_CI_PROJECT_ID }}
+          GCP_REGION: ${{ vars.GCP_CI_REGION || 'us-central1' }}
+          COHORT_IDS: ${{ env.COHORT_IDS }}
+          RUN_ID: ${{ env.RUN_ID }}
+          TTL_SECONDS: ${{ env.TTL_SECONDS }}
+          EXPIRES_EPOCH: ${{ env.EXPIRES_EPOCH }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GCP_CI_TRAIN_SA: ${{ vars.GCP_CI_TRAIN_SA }}
+          GCP_STS_KMS_KEY_ID: ${{ vars.GCP_STS_KMS_KEY_ID }}
+          GCP_COHORT_TEST_KMS_KEY_ID: projects/${{ vars.GCP_CI_PROJECT_ID }}/locations/${{ vars.GCP_CI_REGION || 'us-central1' }}/keyRings/bridge-ci-persistent-ring/cryptoKeys/bridge-cohort-test-key
+          GCP_FEDERATED_TEST_POOL: ${{ vars.GCP_FEDERATED_TEST_POOL }}
         run: |
           if [ -f Makefile ] && grep -q '^cohort-destroy:' Makefile; then
-            make cohort-destroy
+            make PYTHON="${{ runner.temp }}/cohort-venv/bin/python" cohort-destroy
           fi
 
-      - name: Advance last-green-layer3-train Tag on Scheduled Success
-        if: steps.cohort_run.outcome == 'success' && github.event_name == 'schedule'
+      - name: Upload Cohort Verification Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cohort-reports-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cohort-reports/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Advance last-green-layer3-train Tag on Green Train
+        if: >
+          steps.cohort_run.outcome == 'success' &&
+          (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.cohort_filter == 'all'))
         run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -f last-green-layer3-train "${{ needs.gate-and-diff.outputs.target_sha }}"
           git push -f origin last-green-layer3-train
 
@@ -120,7 +232,7 @@ jobs:
                 body
               });
             }
-          
+
       - name: Fail Job if Cohort Verification Failed
         if: steps.cohort_run.outcome == 'failure'
         run: exit 1

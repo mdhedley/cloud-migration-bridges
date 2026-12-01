@@ -925,3 +925,130 @@ func TestWorkflowsDirectJSONErrorOrigins(t *testing.T) {
 		t.Fatalf("writePlainJSON(503) origin = %q, want gcp-backend", rrPlain.Header().Get(errmap.HeaderBridgeErrorOrigin))
 	}
 }
+
+func TestGCPBackendCreateAndUpdateStateMachineTranspilesASLAndWaitsLRO(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		createdSource  string
+		updatedSource  string
+		opPolls        atomic.Int32
+		upstreamCalled atomic.Int32
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalled.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/projects/demo-project/locations/us-central1/workflows":
+			var body struct {
+				Description    string `json:"description"`
+				SourceContents string `json:"sourceContents"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			createdSource = body.SourceContents
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name": "projects/demo-project/locations/us-central1/operations/op-create-1",
+				"done": false,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/projects/demo-project/locations/us-central1/operations/op-create-1":
+			n := opPolls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name": "projects/demo-project/locations/us-central1/operations/op-create-1",
+				"done": n >= 2,
+			})
+		case r.Method == http.MethodPatch && r.URL.Path == "/v1/projects/demo-project/locations/us-central1/workflows/c11-wf":
+			var body struct {
+				SourceContents string `json:"sourceContents"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			updatedSource = body.SourceContents
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name": "projects/demo-project/locations/us-central1/operations/op-patch-1",
+				"done": true,
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cfg, err := LoadConfigFromLookup(bridgecore.Config{
+		BridgeName:   "workflows-stepfunctions",
+		AuthMode:     auth.AuthModeWorkloadPassthrough,
+		GCPProjectID: "demo-project",
+		GCPRegion:    "us-central1",
+	}, func(k string) (string, bool) {
+		switch k {
+		case EnvWorkflowsEndpoint, EnvWorkflowsAdminEndpoint:
+			return srv.URL, true
+		default:
+			return "", false
+		}
+	})
+	if err != nil {
+		t.Fatalf("LoadConfigFromLookup: %v", err)
+	}
+	gb := NewGCPBackend(cfg, nil)
+	p, _ := newTestPipelineHandler(t, true, gb)
+
+	aslCreate := `{"Comment":"C-11 Cohort ASL","StartAt":"Done","States":{"Done":{"Type":"Pass","Result":{"ok":true},"End":true}}}`
+	rCreate := doSFNRPC(t, p, "AWSStepFunctions.CreateStateMachine", map[string]any{
+		"name":       "c11-wf",
+		"definition": aslCreate,
+		"roleArn":    "arn:aws:iam::000000000000:role/cohort-sfn",
+	})
+	if rCreate.Code != http.StatusOK {
+		t.Fatalf("CreateStateMachine = %d %s", rCreate.Code, rCreate.Body.String())
+	}
+	if opPolls.Load() < 2 {
+		t.Fatalf("expected CreateStateMachine to poll LRO until done=true, got polls=%d", opPolls.Load())
+	}
+
+	mu.Lock()
+	srcC := createdSource
+	mu.Unlock()
+	if strings.HasPrefix(strings.TrimSpace(srcC), "{") {
+		t.Fatalf("expected transpiled Cloud Workflows YAML in sourceContents, got raw JSON: %s", srcC)
+	}
+	if !strings.Contains(srcC, "main:\n") || !strings.Contains(srcC, "steps:\n") || !strings.Contains(srcC, "Done:") {
+		t.Fatalf("unexpected Cloud Workflows YAML in CreateStateMachine sourceContents:\n%s", srcC)
+	}
+
+	aslUpdate := `{"StartAt":"StepTwo","States":{"StepTwo":{"Type":"Succeed"}}}`
+	rUpdate := doSFNRPC(t, p, "AWSStepFunctions.UpdateStateMachine", map[string]any{
+		"stateMachineArn": "arn:aws:states:us-east-1:000000000000:stateMachine:c11-wf",
+		"definition":      aslUpdate,
+	})
+	if rUpdate.Code != http.StatusOK {
+		t.Fatalf("UpdateStateMachine = %d %s", rUpdate.Code, rUpdate.Body.String())
+	}
+	mu.Lock()
+	srcU := updatedSource
+	mu.Unlock()
+	if strings.HasPrefix(strings.TrimSpace(srcU), "{") || !strings.Contains(srcU, "main:\n") || !strings.Contains(srcU, "StepTwo:") {
+		t.Fatalf("unexpected Cloud Workflows YAML in UpdateStateMachine sourceContents:\n%s", srcU)
+	}
+
+	// Invalid ASL definition must fail closed with 400 InvalidDefinition before hitting upstream.
+	beforeHits := upstreamCalled.Load()
+	rBad := doSFNRPC(t, p, "AWSStepFunctions.CreateStateMachine", map[string]any{
+		"name":       "bad-wf",
+		"definition": `{not-asl}`,
+		"roleArn":    "arn:aws:iam::000000000000:role/cohort-sfn",
+	})
+	if rBad.Code != http.StatusBadRequest || !strings.Contains(rBad.Body.String(), "InvalidDefinition") {
+		t.Fatalf("invalid ASL CreateStateMachine = %d %s, want 400 InvalidDefinition", rBad.Code, rBad.Body.String())
+	}
+	if upstreamCalled.Load() != beforeHits {
+		t.Fatalf("expected invalid ASL to fail before upstream call, got hits %d -> %d", beforeHits, upstreamCalled.Load())
+	}
+}

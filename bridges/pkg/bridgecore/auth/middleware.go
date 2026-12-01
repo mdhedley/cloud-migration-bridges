@@ -30,6 +30,7 @@ type AuthenticatorConfig struct {
 	WorkforcePoolID     string
 	WorkloadPoolID      string
 	AllowActorTokenOnly bool
+	TrustForwardedHost  bool // Opt-in: allow X-Bridge-Forwarded-Host fallback in SigV4Verifier (default: false)
 	JWKSVerifier        *JWKSVerifier
 	TokenExchanger      TokenExchanger
 	SigV4Verifier       *SigV4Verifier
@@ -72,7 +73,8 @@ func NewAuthenticator(cfg AuthenticatorConfig) (*Authenticator, error) {
 				Secrets: cfg.SecretProvider,
 				Clock:   clock,
 			},
-			Clock: clock,
+			Clock:              clock,
+			TrustForwardedHost: cfg.TrustForwardedHost,
 		})
 		if err != nil {
 			return nil, err

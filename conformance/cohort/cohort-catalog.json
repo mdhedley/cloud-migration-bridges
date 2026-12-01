@@ -25,12 +25,14 @@
       "cohortId": "C-01",
       "name": "AWS Official Multi-Language SDK Scenario Applications",
       "repository": "https://github.com/awsdocs/aws-doc-sdk-examples",
+      "pinnedCommit": "6ded5e40d3940f65d006b764dfc3c32d94f78698",
       "subpaths": [
         "python/example_code/dynamodb",
         "javascriptv3/example_code/cross-services",
         "javav2/usecases",
         "dotnetv3/cross-service",
-        "gov2/scenarios"
+        "gov2/dynamodb/scenarios",
+        "gov2/workflows"
       ],
       "spdxLicense": "Apache-2.0",
       "languages": ["python", "typescript", "java", "dotnet", "go"],
@@ -50,10 +52,23 @@
       "cohortId": "C-02",
       "name": "Powertools for AWS Lambda Reference Examples",
       "repository": "https://github.com/aws-powertools/powertools-lambda-python",
+      "pinnedCommit": "0bbc252e8bebba15057e3a7e9dff73fb6e6725ec",
       "companionRepositories": [
-        "https://github.com/aws-powertools/powertools-lambda-typescript",
-        "https://github.com/aws-powertools/powertools-lambda-java",
-        "https://github.com/aws-powertools/powertools-lambda-dotnet"
+        {
+          "repository": "https://github.com/aws-powertools/powertools-lambda-typescript",
+          "pinnedCommit": "afc9daacf1bdd3f44973bb000652ca4c6da08b19",
+          "spdxLicense": "MIT-0"
+        },
+        {
+          "repository": "https://github.com/aws-powertools/powertools-lambda-java",
+          "pinnedCommit": "16f8e71a83aaa23c29e509549557a2ffb703edb7",
+          "spdxLicense": "MIT-0"
+        },
+        {
+          "repository": "https://github.com/aws-powertools/powertools-lambda-dotnet",
+          "pinnedCommit": "75edaa33b1513c5d7e8e20fca7577a20b99c9a71",
+          "spdxLicense": "MIT-0"
+        }
       ],
       "subpaths": ["examples/idempotency", "examples/parameters", "examples/batch_processing"],
       "spdxLicense": "MIT-0",
@@ -76,6 +91,7 @@
       "cohortId": "C-03",
       "name": "Spring Cloud AWS Enterprise Samples",
       "repository": "https://github.com/awspring/spring-cloud-aws",
+      "pinnedCommit": "4f878bc54f94ef582c3bab4a15f73347e7c0ba0e",
       "subpaths": ["spring-cloud-aws-samples"],
       "spdxLicense": "Apache-2.0",
       "languages": ["java"],
@@ -95,8 +111,13 @@
       "cohortId": "C-04",
       "name": "AWS Serverless Event-Driven S3/EventBridge/SQS/KMS Pipelines",
       "repository": "https://github.com/aws-samples/sample-bulk-sms-and-scheduling",
+      "pinnedCommit": "b17e83f199b0dbc81c74efe5ee728c96941afa56",
       "companionRepositories": [
-        "https://github.com/aws-samples/amazon-s3-endedupe"
+        {
+          "repository": "https://github.com/aws-samples/amazon-s3-endedupe",
+          "pinnedCommit": "7209a02a3cf7a613fb6d70e42caf0522b3eb0d7a",
+          "spdxLicense": "MIT-0"
+        }
       ],
       "subpaths": ["."],
       "spdxLicense": "MIT-0",
@@ -117,6 +138,7 @@
       "cohortId": "C-05",
       "name": "Amazon Kinesis Client Library (KCL v2) Streaming Sample",
       "repository": "https://github.com/aws-samples/amazon-kinesis-socket-server-sample",
+      "pinnedCommit": "5a55d7fec5abd5e6c7719c7d98faec378275a900",
       "subpaths": ["."],
       "spdxLicense": "MIT-0",
       "languages": ["java"],
@@ -132,6 +154,7 @@
       "cohortId": "C-06",
       "name": "Azure AD Workload Identity Microservices (AKS / K8s Sidecar)",
       "repository": "https://github.com/Azure-Samples/azure-ad-workload-identity",
+      "pinnedCommit": "920c93cc2b66f91fcc431cb93206c71f348224b3",
       "subpaths": ["src"],
       "spdxLicense": "MIT",
       "languages": ["dotnet"],
@@ -150,6 +173,7 @@
       "cohortId": "C-07",
       "name": "Spring Cloud Azure Full Integration Samples",
       "repository": "https://github.com/Azure-Samples/azure-spring-boot-samples",
+      "pinnedCommit": "bd4a8df21f04a6882da76e8cf1b20a68c81c0180",
       "subpaths": [
         "cosmos",
         "servicebus",
@@ -177,10 +201,23 @@
       "cohortId": "C-08",
       "name": "Azure Cosmos DB NoSQL & Table Multi-Language Quickstart Apps",
       "repository": "https://github.com/Azure-Samples/todo-csharp-cosmos-sql",
+      "pinnedCommit": "a4a12a0caa3be3b75499dd8fd066b798326e87f9",
       "companionRepositories": [
-        "https://github.com/Azure-Samples/cosmos-db-nosql-nodejs-quickstart",
-        "https://github.com/Azure-Samples/cosmos-db-table-python-quickstart",
-        "https://github.com/Azure-Samples/cosmos-db-table-go-quickstart"
+        {
+          "repository": "https://github.com/Azure-Samples/cosmos-db-nosql-nodejs-quickstart",
+          "pinnedCommit": "7e87b44fb7af3a7d333d22443ae22f89f218df1f",
+          "spdxLicense": "MIT"
+        },
+        {
+          "repository": "https://github.com/Azure-Samples/cosmos-db-table-python-quickstart",
+          "pinnedCommit": "599d2b3a48a73c6d30c16bfd7403a62343170d9a",
+          "spdxLicense": "MIT"
+        },
+        {
+          "repository": "https://github.com/Azure-Samples/cosmos-db-table-go-quickstart",
+          "pinnedCommit": "d27173be550d8be2d28ba2e06789e0e6f3392cf4",
+          "spdxLicense": "MIT"
+        }
       ],
       "subpaths": ["src"],
       "spdxLicense": "MIT",
@@ -197,6 +234,7 @@
       "cohortId": "C-09",
       "name": "Azure App Configuration Dynamic Push-Refresh Sample",
       "repository": "https://github.com/Azure-Samples/azure-app-configuration-sample",
+      "pinnedCommit": "d5ce54337feb03b013c93a22db45afda07ebd876",
       "subpaths": ["."],
       "spdxLicense": "MIT",
       "languages": ["dotnet"],
@@ -213,8 +251,13 @@
       "cohortId": "C-10",
       "name": "Azure Functions E2E HTTP-to-EventHubs & Event Grid Consumers",
       "repository": "https://github.com/Azure-Samples/functions-e2e-http-to-eventhubs",
+      "pinnedCommit": "bc6f705d77c05507c4d69d48f2b2b62a90991b16",
       "companionRepositories": [
-        "https://github.com/Azure-Samples/event-grid-python-public-consume-events"
+        {
+          "repository": "https://github.com/Azure-Samples/event-grid-python-public-consume-events",
+          "pinnedCommit": "53c15453864cb5cbb93e74d7c22cf1c340a47e41",
+          "spdxLicense": "MIT"
+        }
       ],
       "subpaths": ["src"],
       "spdxLicense": "MIT",
@@ -235,9 +278,18 @@
       "cohortId": "C-11",
       "name": "Tier-2 Live Suite: GenAI, Step Functions & Identity",
       "repository": "https://github.com/aws-samples/aws-stepfunctions-examples",
+      "pinnedCommit": "88855b62216b71d45ec7a3fd1e8ec44ff5f0d683",
       "companionRepositories": [
-        "https://github.com/openai/openai-python",
-        "https://github.com/AzureAD/microsoft-authentication-library-for-js"
+        {
+          "repository": "https://github.com/openai/openai-python",
+          "pinnedCommit": "f2b2399c8615bcc667660b5a014b8f34792e37c5",
+          "spdxLicense": "Apache-2.0"
+        },
+        {
+          "repository": "https://github.com/AzureAD/microsoft-authentication-library-for-js",
+          "pinnedCommit": "d51b79aac0be9d314d0c0ad65175bc6ede23ae73",
+          "spdxLicense": "MIT"
+        }
       ],
       "subpaths": ["."],
       "spdxLicense": "MIT-0",
@@ -257,9 +309,19 @@
       "cohortId": "C-12",
       "name": "Enterprise Frameworks & Single-Table NoSQL (Firestore + Spanner + Bigtable Profiles)",
       "repository": "https://github.com/tywalch/electrodb",
+      "pinnedCommit": "0ceff2015d85eae80b8eb951af7a706540b42fa2",
       "companionRepositories": [
-        "https://github.com/MassTransit/MassTransit",
-        "https://github.com/dotnet/EntityFramework.Docs"
+        {
+          "repository": "https://github.com/MassTransit/MassTransit",
+          "pinnedCommit": "d9f61f764c802785cc9a4be92547d8f5b63018d4",
+          "spdxLicense": "Apache-2.0"
+        },
+        {
+          "repository": "https://github.com/dotnet/EntityFramework.Docs",
+          "pinnedCommit": "2e943ce2b1e5ac26e24adde04827d22f2fe7885d",
+          "spdxLicense": "MIT",
+          "licenseFile": "LICENSE-CODE"
+        }
       ],
       "subpaths": ["examples"],
       "spdxLicense": "MIT",
@@ -278,9 +340,18 @@
       "cohortId": "C-13",
       "name": "Ecosystem Storage CLIs & Analytics Engine Dogfooding (Live GCS + DynamoDB)",
       "repository": "https://github.com/rclone/rclone",
+      "pinnedCommit": "311d5270607240dac5774f0a7dd727ca5c02f943",
       "companionRepositories": [
-        "https://github.com/Azure/azure-storage-azcopy",
-        "https://github.com/duckdb/duckdb"
+        {
+          "repository": "https://github.com/Azure/azure-storage-azcopy",
+          "pinnedCommit": "0e36b10fe66584829875e667dc9335322f400578",
+          "spdxLicense": "MIT"
+        },
+        {
+          "repository": "https://github.com/duckdb/duckdb",
+          "pinnedCommit": "9345a4d95c12ea6402115faaeca139fc4653c1c8",
+          "spdxLicense": "MIT"
+        }
       ],
       "subpaths": ["."],
       "spdxLicense": "MIT",
@@ -299,6 +370,7 @@
       "cohortId": "C-14",
       "name": "Live Day-2 Cloud Run Graceful Drain & Cross-Stage BILINGUAL_NATIVE Coexistence",
       "repository": "https://github.com/mdhedley/gcp-migration-bridges",
+      "pinnedCommit": "a4956ad6bb08c703d3d74f021c6c12a3977a940c",
       "subpaths": [
         "conformance/bilingual-fuzz",
         "conformance/cohort/runner"

@@ -31,6 +31,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
+	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/google"
 )
 
 type smVersion struct {
@@ -123,12 +127,45 @@ type appConfigKV struct {
 	Seq          int64
 }
 
+const (
+	defaultSecretManagerEndpoint    = "https://secretmanager.googleapis.com"
+	defaultCloudKMSEndpoint         = "https://cloudkms.googleapis.com"
+	defaultParameterManagerEndpoint = "https://parametermanager.googleapis.com"
+)
+
+// BackendConfig configures Backend for mockgcp, live GCP REST+ADC, or in-memory parity mode.
+type BackendConfig struct {
+	MockGCPEndpoint          string
+	ProjectID                string
+	Region                   string
+	DefaultKMSKeyResource    string
+	SecretManagerEndpoint    string
+	CloudKMSEndpoint         string
+	ParameterManagerEndpoint string
+	LiveGCP                  bool
+	SeedFixtures             bool
+	HTTPClient               *http.Client
+	TokenProvider            func(context.Context) (string, error)
+}
+
 // Backend executes secrets, parameters, KMS, Key Vault, and App Config operations
-// backed by mockgcp (when MOCKGCP_ENDPOINT != "") plus local stateful parity.
+// backed by mockgcp (when MOCKGCP_ENDPOINT != ""), live GCP REST+ADC APIs
+// (Secret Manager, Cloud KMS, Parameter Manager), or local stateful parity.
 type Backend struct {
-	mockGCPEndpoint string
-	projectID       string
-	httpClient      *http.Client
+	mockGCPEndpoint          string
+	liveGCP                  bool
+	projectID                string
+	region                   string
+	defaultKMSKeyResource    string
+	secretManagerEndpoint    string
+	cloudKMSEndpoint         string
+	parameterManagerEndpoint string
+	httpClient               *http.Client
+	tokenProvider            func(context.Context) (string, error)
+
+	adcMu     sync.Mutex
+	adcTried  bool
+	adcSource oauth2.TokenSource
 
 	mu           sync.RWMutex
 	secrets      map[string]*smSecret     // key: awsName
@@ -147,29 +184,100 @@ type Backend struct {
 // NewBackend creates a Backend and optionally seeds canonical E2E fixtures when
 // mockGCPEndpoint is configured.
 func NewBackend(ctx context.Context, mockGCPEndpoint string, seedFixtures bool) *Backend {
-	ep := strings.TrimRight(strings.TrimSpace(mockGCPEndpoint), "/")
+	return NewBackendWithConfig(ctx, BackendConfig{
+		MockGCPEndpoint: mockGCPEndpoint,
+		SeedFixtures:    seedFixtures,
+	})
+}
+
+// NewBackendWithConfig creates a Backend from BackendConfig.
+func NewBackendWithConfig(ctx context.Context, cfg BackendConfig) *Backend {
+	ep := strings.TrimRight(strings.TrimSpace(cfg.MockGCPEndpoint), "/")
 	if ep != "" && !strings.HasPrefix(ep, "http://") && !strings.HasPrefix(ep, "https://") {
 		ep = "http://" + ep
 	}
-	b := &Backend{
-		mockGCPEndpoint: ep,
-		projectID:       defaultProject,
-		httpClient:      &http.Client{Timeout: 10 * time.Second},
-		secrets:         make(map[string]*smSecret),
-		params:          make(map[string]*ssmParam),
-		kmsKeys:         make(map[string]*kmsKeyRecord),
-		kmsAliases:      make(map[string]string),
-		kvSecrets:       make(map[string]*kvSecret),
-		kvKeys:          make(map[string]*kvKey),
-		kvCerts:         make(map[string]*kvCert),
-		appConfig:       make(map[string]*appConfigKV),
-		appSnapshots:    make(map[string]map[string]appConfigKV),
-		syncID:          "e2e-sync-0",
+	proj := strings.TrimSpace(cfg.ProjectID)
+	if proj == "" {
+		proj = defaultProject
 	}
-	if seedFixtures || ep != "" {
+	reg := strings.TrimSpace(cfg.Region)
+	if reg == "" {
+		reg = "us-central1"
+	}
+	smEP := strings.TrimRight(strings.TrimSpace(cfg.SecretManagerEndpoint), "/")
+	if smEP == "" {
+		smEP = defaultSecretManagerEndpoint
+	}
+	kmsEP := strings.TrimRight(strings.TrimSpace(cfg.CloudKMSEndpoint), "/")
+	if kmsEP == "" {
+		kmsEP = defaultCloudKMSEndpoint
+	}
+	pmEP := strings.TrimRight(strings.TrimSpace(cfg.ParameterManagerEndpoint), "/")
+	if pmEP == "" {
+		pmEP = defaultParameterManagerEndpoint
+	}
+	hc := cfg.HTTPClient
+	if hc == nil {
+		hc = &http.Client{Timeout: 10 * time.Second}
+	}
+	live := cfg.LiveGCP && ep == ""
+	b := &Backend{
+		mockGCPEndpoint:          ep,
+		liveGCP:                  live,
+		projectID:                proj,
+		region:                   reg,
+		defaultKMSKeyResource:    strings.TrimPrefix(strings.TrimSpace(cfg.DefaultKMSKeyResource), "/"),
+		secretManagerEndpoint:    smEP,
+		cloudKMSEndpoint:         kmsEP,
+		parameterManagerEndpoint: pmEP,
+		httpClient:               hc,
+		tokenProvider:            cfg.TokenProvider,
+		secrets:                  make(map[string]*smSecret),
+		params:                   make(map[string]*ssmParam),
+		kmsKeys:                  make(map[string]*kmsKeyRecord),
+		kmsAliases:               make(map[string]string),
+		kvSecrets:                make(map[string]*kvSecret),
+		kvKeys:                   make(map[string]*kvKey),
+		kvCerts:                  make(map[string]*kvCert),
+		appConfig:                make(map[string]*appConfigKV),
+		appSnapshots:             make(map[string]map[string]appConfigKV),
+		syncID:                   "e2e-sync-0",
+	}
+	if b.defaultKMSKeyResource != "" {
+		b.registerPreprovisionedKMSKey(b.defaultKMSKeyResource)
+	}
+	if cfg.SeedFixtures || ep != "" {
 		b.seedDefaultE2EFixtures(ctx)
 	}
 	return b
+}
+
+func (b *Backend) registerPreprovisionedKMSKey(raw string) {
+	res := strings.TrimPrefix(strings.TrimSpace(raw), "/")
+	if res == "" {
+		return
+	}
+	keyID := res
+	if _, after, ok := strings.Cut(res, "/cryptoKeys/"); ok && after != "" {
+		keyID = after
+	} else if !strings.HasPrefix(res, "projects/") {
+		res = fmt.Sprintf("projects/%s/locations/%s/keyRings/%s/cryptoKeys/%s", b.projectID, b.region, defaultKeyRing, keyID)
+	}
+	rec := &kmsKeyRecord{
+		KeyID:       keyID,
+		ARN:         fmt.Sprintf("arn:aws:kms:us-east-1:000000000000:key/%s", keyID),
+		Resource:    res,
+		KeySpec:     "SYMMETRIC_DEFAULT",
+		KeyUsage:    "ENCRYPT_DECRYPT",
+		Enabled:     true,
+		Description: "Pre-provisioned GCP Cloud KMS key",
+	}
+	b.mu.Lock()
+	b.kmsKeys[keyID] = rec
+	b.kmsAliases["alias/e2e-sym-key"] = keyID
+	b.kmsAliases["alias/e2e-key"] = keyID
+	b.kmsAliases["alias/cohort-test-key"] = keyID
+	b.mu.Unlock()
 }
 
 func (b *Backend) seedDefaultE2EFixtures(ctx context.Context) {
@@ -222,12 +330,17 @@ func (b *Backend) CreateSecret(ctx context.Context, name, secretStr, desc string
 		return nil, errInvalidRequest
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if existing, ok := b.secrets[awsName]; ok && !existing.Deleted {
+		b.mu.Unlock()
 		return nil, errAlreadyExists
 	}
+	b.mu.Unlock()
 
-	if b.mockGCPEndpoint != "" {
+	if b.liveGCP {
+		if err := b.liveGCPCreateSecret(ctx, gcpID, secretStr); err != nil {
+			return nil, err
+		}
+	} else if b.mockGCPEndpoint != "" {
 		_ = b.mockGCPCreateSecret(ctx, gcpID, secretStr)
 	}
 
@@ -250,7 +363,9 @@ func (b *Backend) CreateSecret(ctx context.Context, name, secretStr, desc string
 			Stages:    []string{"AWSCURRENT"},
 		}},
 	}
+	b.mu.Lock()
 	b.secrets[awsName] = sec
+	b.mu.Unlock()
 	return map[string]any{
 		"ARN":       arn,
 		"Name":      awsName,
@@ -260,14 +375,44 @@ func (b *Backend) CreateSecret(ctx context.Context, name, secretStr, desc string
 
 func (b *Backend) PutSecretValue(ctx context.Context, secretID, secretStr, clientToken string, stages []string) (map[string]any, error) {
 	awsName, gcpID := NormalizeSecretName(secretID)
+	if awsName == "" {
+		return nil, errInvalidRequest
+	}
+
+	if b.liveGCP {
+		if err := b.liveGCPAddSecretVersion(ctx, gcpID, secretStr); err != nil {
+			return nil, err
+		}
+	} else {
+		b.mu.RLock()
+		sec, ok := b.secrets[awsName]
+		b.mu.RUnlock()
+		if !ok || sec.Deleted {
+			return nil, errNotFound
+		}
+		if b.mockGCPEndpoint != "" {
+			_ = b.mockGCPAddSecretVersion(ctx, gcpID, secretStr)
+		}
+	}
+
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	sec, ok := b.secrets[awsName]
-	if !ok || sec.Deleted {
-		return nil, errNotFound
-	}
-	if b.mockGCPEndpoint != "" {
-		_ = b.mockGCPAddSecretVersion(ctx, gcpID, secretStr)
+	if !ok {
+		if !b.liveGCP {
+			return nil, errNotFound
+		}
+		sec = &smSecret{
+			Name:  awsName,
+			GCPID: gcpID,
+			ARN:   randomARN("secretsmanager", "secret", awsName),
+		}
+		b.secrets[awsName] = sec
+	} else if sec.Deleted {
+		if !b.liveGCP {
+			return nil, errNotFound
+		}
+		sec.Deleted = false
 	}
 	verID := clientToken
 	if verID == "" {
@@ -304,6 +449,62 @@ func (b *Backend) PutSecretValue(ctx context.Context, secretID, secretStr, clien
 
 func (b *Backend) GetSecretValue(ctx context.Context, secretID, versionID, stage string) (map[string]any, error) {
 	awsName, gcpID := NormalizeSecretName(secretID)
+	if awsName == "" {
+		return nil, errInvalidRequest
+	}
+	if b.liveGCP {
+		ver := "latest"
+		wantStage := stage
+		if wantStage == "" {
+			wantStage = "AWSCURRENT"
+		}
+		b.mu.RLock()
+		sec := b.secrets[awsName]
+		arn := randomARN("secretsmanager", "secret", awsName)
+		vid := versionID
+		created := time.Now().Unix()
+		stages := []string{wantStage}
+		if sec != nil {
+			arn = sec.ARN
+			if versionID != "" {
+				for idx, v := range sec.Versions {
+					if v.VersionID == versionID {
+						ver = strconv.Itoa(len(sec.Versions) - idx)
+						created = v.Created
+						stages = append([]string(nil), v.Stages...)
+						break
+					}
+				}
+			} else if wantStage == "AWSPREVIOUS" && len(sec.Versions) >= 2 {
+				ver = strconv.Itoa(len(sec.Versions) - 1)
+				vid = sec.Versions[1].VersionID
+				created = sec.Versions[1].Created
+				stages = append([]string(nil), sec.Versions[1].Stages...)
+			} else if len(sec.Versions) > 0 {
+				vid = sec.Versions[0].VersionID
+				created = sec.Versions[0].Created
+				stages = append([]string(nil), sec.Versions[0].Stages...)
+			}
+		}
+		b.mu.RUnlock()
+
+		remoteVal, err := b.liveGCPAccessSecretVersion(ctx, gcpID, ver)
+		if err != nil {
+			return nil, err
+		}
+		if vid == "" {
+			vid = ver
+		}
+		return map[string]any{
+			"ARN":           arn,
+			"Name":          awsName,
+			"SecretString":  remoteVal,
+			"VersionId":     vid,
+			"VersionStages": stages,
+			"CreatedDate":   created,
+		}, nil
+	}
+
 	b.mu.RLock()
 	sec, ok := b.secrets[awsName]
 	if !ok || sec.Deleted || len(sec.Versions) == 0 {
@@ -365,10 +566,28 @@ func (b *Backend) GetSecretValue(ctx context.Context, secretID, versionID, stage
 }
 
 func (b *Backend) DescribeSecret(secretID string) (map[string]any, error) {
-	awsName, _ := NormalizeSecretName(secretID)
+	return b.DescribeSecretCtx(context.Background(), secretID)
+}
+
+func (b *Backend) DescribeSecretCtx(ctx context.Context, secretID string) (map[string]any, error) {
+	awsName, gcpID := NormalizeSecretName(secretID)
+	b.mu.RLock()
+	sec, ok := b.secrets[awsName]
+	b.mu.RUnlock()
+	if !ok && b.liveGCP {
+		if err := b.liveGCPDescribeSecret(ctx, gcpID); err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"ARN":                randomARN("secretsmanager", "secret", awsName),
+			"Name":               awsName,
+			"Description":        "",
+			"VersionIdsToStages": map[string][]string{"latest": {"AWSCURRENT"}},
+		}, nil
+	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	sec, ok := b.secrets[awsName]
+	sec, ok = b.secrets[awsName]
 	if !ok {
 		return nil, errNotFound
 	}
@@ -392,11 +611,23 @@ func (b *Backend) DescribeSecret(secretID string) (map[string]any, error) {
 
 func (b *Backend) DeleteSecret(ctx context.Context, secretID string, force bool) (map[string]any, error) {
 	awsName, gcpID := NormalizeSecretName(secretID)
+	if b.liveGCP && force {
+		if err := b.liveGCPDeleteSecret(ctx, gcpID); err != nil {
+			return nil, err
+		}
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	sec, ok := b.secrets[awsName]
 	if !ok || sec.Deleted {
-		return nil, errNotFound
+		if !b.liveGCP {
+			return nil, errNotFound
+		}
+		sec = &smSecret{
+			Name:  awsName,
+			GCPID: gcpID,
+			ARN:   randomARN("secretsmanager", "secret", awsName),
+		}
 	}
 	delAt := time.Now().Add(7 * 24 * time.Hour).Unix()
 	if force {
@@ -417,6 +648,15 @@ func (b *Backend) DeleteSecret(ctx context.Context, secretID string, force bool)
 }
 
 func (b *Backend) ListSecrets() []map[string]any {
+	return b.ListSecretsCtx(context.Background())
+}
+
+func (b *Backend) ListSecretsCtx(ctx context.Context) []map[string]any {
+	if b.liveGCP {
+		if remote, err := b.liveGCPListSecrets(ctx); err == nil {
+			return remote
+		}
+	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	var list []map[string]any
@@ -445,15 +685,29 @@ func (b *Backend) PutParameter(ctx context.Context, name, value, pType string, o
 		pType = "String"
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if cur, ok := b.params[name]; ok && !cur.Deleted && !overwrite {
+		b.mu.Unlock()
 		return nil, errAlreadyExists
 	}
 	var ver int64 = 1
 	if cur, ok := b.params[name]; ok {
 		ver = cur.Version + 1
 	}
-	if b.mockGCPEndpoint != "" {
+	b.mu.Unlock()
+
+	if b.liveGCP {
+		if pType == "SecureString" {
+			_, gcpID := NormalizeSecretName("ssm/" + strings.TrimPrefix(name, "/"))
+			if err := b.liveGCPUpsertSecret(ctx, gcpID, value, overwrite); err != nil {
+				return nil, err
+			}
+		} else {
+			pmID := strings.ReplaceAll(strings.TrimPrefix(name, "/"), "/", doubleUnderscore)
+			if err := b.liveGCPPutParameter(ctx, pmID, value, overwrite); err != nil {
+				return nil, err
+			}
+		}
+	} else if b.mockGCPEndpoint != "" {
 		if pType == "SecureString" {
 			_, gcpID := NormalizeSecretName("ssm/" + strings.TrimPrefix(name, "/"))
 			_ = b.mockGCPCreateSecret(ctx, gcpID, value)
@@ -471,7 +725,9 @@ func (b *Backend) PutParameter(ctx context.Context, name, value, pType string, o
 		Description: desc,
 		Tier:        "Standard",
 	}
+	b.mu.Lock()
 	b.params[name] = p
+	b.mu.Unlock()
 	return map[string]any{
 		"Version": ver,
 		"Tier":    "Standard",
@@ -481,12 +737,60 @@ func (b *Backend) PutParameter(ctx context.Context, name, value, pType string, o
 func (b *Backend) GetParameter(ctx context.Context, name string, withDecryption bool) (map[string]any, error) {
 	b.mu.RLock()
 	p, ok := b.params[name]
+	var cp ssmParam
+	if ok && !p.Deleted {
+		cp = *p
+	}
+	b.mu.RUnlock()
+
+	if b.liveGCP {
+		if !ok || p.Deleted {
+			// Cold-start lookup: try Parameter Manager first, then Secret Manager SecureString.
+			pmID := strings.ReplaceAll(strings.TrimPrefix(name, "/"), "/", doubleUnderscore)
+			if val, err := b.liveGCPGetParameter(ctx, pmID); err == nil {
+				cp = ssmParam{Name: name, Type: "String", Value: val, Version: 1, LastMod: time.Now().Unix(), Tier: "Standard"}
+				return map[string]any{"Parameter": formatSSMParam(cp, val)}, nil
+			}
+			_, gcpID := NormalizeSecretName("ssm/" + strings.TrimPrefix(name, "/"))
+			if remote, err := b.liveGCPAccessSecretVersion(ctx, gcpID, "latest"); err == nil {
+				cp = ssmParam{Name: name, Type: "SecureString", Value: remote, Version: 1, LastMod: time.Now().Unix(), Tier: "Standard"}
+				val := remote
+				if !withDecryption {
+					val = base64.StdEncoding.EncodeToString([]byte("AQICAHh+ENCRYPTED+" + cp.Name))
+				}
+				return map[string]any{"Parameter": formatSSMParam(cp, val)}, nil
+			} else {
+				return nil, err
+			}
+		}
+		val := cp.Value
+		if cp.Type == "SecureString" {
+			if !withDecryption {
+				val = base64.StdEncoding.EncodeToString([]byte("AQICAHh+ENCRYPTED+" + cp.Name))
+			} else {
+				_, gcpID := NormalizeSecretName("ssm/" + strings.TrimPrefix(name, "/"))
+				remote, err := b.liveGCPAccessSecretVersion(ctx, gcpID, "latest")
+				if err != nil {
+					return nil, err
+				}
+				val = remote
+			}
+		} else {
+			pmID := strings.ReplaceAll(strings.TrimPrefix(name, "/"), "/", doubleUnderscore)
+			remote, err := b.liveGCPGetParameter(ctx, pmID)
+			if err != nil {
+				return nil, err
+			}
+			val = remote
+		}
+		return map[string]any{
+			"Parameter": formatSSMParam(cp, val),
+		}, nil
+	}
+
 	if !ok || p.Deleted {
-		b.mu.RUnlock()
 		return nil, errNotFound
 	}
-	cp := *p
-	b.mu.RUnlock()
 
 	val := cp.Value
 	if cp.Type == "SecureString" {
@@ -537,13 +841,28 @@ func (b *Backend) GetParametersByPath(path string, recursive, withDecryption boo
 }
 
 func (b *Backend) DeleteParameter(name string) error {
+	return b.DeleteParameterCtx(context.Background(), name)
+}
+
+func (b *Backend) DeleteParameterCtx(ctx context.Context, name string) error {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	p, ok := b.params[name]
+	if ok && !p.Deleted {
+		delete(b.params, name)
+	}
+	b.mu.Unlock()
+
+	if b.liveGCP {
+		if ok && p.Type == "SecureString" {
+			_, gcpID := NormalizeSecretName("ssm/" + strings.TrimPrefix(name, "/"))
+			return b.liveGCPDeleteSecret(ctx, gcpID)
+		}
+		pmID := strings.ReplaceAll(strings.TrimPrefix(name, "/"), "/", doubleUnderscore)
+		return b.liveGCPDeleteParameter(ctx, pmID)
+	}
 	if !ok || p.Deleted {
 		return errNotFound
 	}
-	delete(b.params, name)
 	return nil
 }
 
@@ -575,7 +894,11 @@ func (b *Backend) CreateKMSKey(ctx context.Context, keySpec, keyUsage, desc stri
 		}
 	}
 	keyID := uuid.NewString()
-	resName := fmt.Sprintf("projects/%s/locations/global/keyRings/%s/cryptoKeys/%s", b.projectID, defaultKeyRing, keyID)
+	loc := "global"
+	if b.liveGCP && b.region != "" {
+		loc = b.region
+	}
+	resName := fmt.Sprintf("projects/%s/locations/%s/keyRings/%s/cryptoKeys/%s", b.projectID, loc, defaultKeyRing, keyID)
 	rec := &kmsKeyRecord{
 		KeyID:       keyID,
 		ARN:         fmt.Sprintf("arn:aws:kms:us-east-1:000000000000:key/%s", keyID),
@@ -586,7 +909,27 @@ func (b *Backend) CreateKMSKey(ctx context.Context, keySpec, keyUsage, desc stri
 		Description: desc,
 	}
 
-	if b.mockGCPEndpoint != "" {
+	if b.liveGCP {
+		purpose := "ENCRYPT_DECRYPT"
+		alg := "GOOGLE_SYMMETRIC_ENCRYPTION"
+		if keyUsage == "SIGN_VERIFY" {
+			purpose = "ASYMMETRIC_SIGN"
+			alg = "EC_SIGN_P256_SHA256"
+			if strings.HasPrefix(keySpec, "RSA") {
+				alg = "RSA_SIGN_PSS_2048_SHA256"
+			}
+		}
+		if err := b.liveGCPCreateKMSKey(ctx, resName, purpose, alg); err != nil {
+			return nil, err
+		}
+		if keyUsage == "SIGN_VERIFY" {
+			pemStr, err := b.liveGCPGetKMSPublicKey(ctx, resName)
+			if err != nil {
+				return nil, err
+			}
+			rec.PublicPEM = pemStr
+		}
+	} else if b.mockGCPEndpoint != "" {
 		purpose := "ENCRYPT_DECRYPT"
 		alg := "GOOGLE_SYMMETRIC_ENCRYPTION"
 		if keyUsage == "SIGN_VERIFY" {
@@ -642,8 +985,26 @@ func (b *Backend) resolveKMSLocked(idOrARN string) (*kmsKeyRecord, bool) {
 	if targetID, ok := b.kmsAliases[s]; ok {
 		s = targetID
 	}
-	rec, ok := b.kmsKeys[s]
-	return rec, ok
+	if rec, ok := b.kmsKeys[s]; ok {
+		return rec, true
+	}
+	for _, rec := range b.kmsKeys {
+		if rec.Resource == s {
+			return rec, true
+		}
+	}
+	if b.liveGCP && strings.HasPrefix(s, "projects/") && strings.Contains(s, "/cryptoKeys/") {
+		_, shortID, _ := strings.Cut(s, "/cryptoKeys/")
+		return &kmsKeyRecord{
+			KeyID:    shortID,
+			ARN:      fmt.Sprintf("arn:aws:kms:us-east-1:000000000000:key/%s", shortID),
+			Resource: s,
+			KeySpec:  "SYMMETRIC_DEFAULT",
+			KeyUsage: "ENCRYPT_DECRYPT",
+			Enabled:  true,
+		}, true
+	}
+	return nil, false
 }
 
 func (b *Backend) DescribeKMSKey(keyID string) (*kmsKeyRecord, error) {
@@ -707,7 +1068,12 @@ func (b *Backend) KMSEncrypt(ctx context.Context, keyID string, plaintext []byte
 	}
 
 	var rawCT []byte
-	if b.mockGCPEndpoint != "" {
+	if b.liveGCP {
+		rawCT, err = b.liveGCPKMSEncrypt(ctx, rec.Resource, plaintext, aad)
+		if err != nil {
+			return "", "", err
+		}
+	} else if b.mockGCPEndpoint != "" {
 		rawCT, err = b.mockGCPKMSEncrypt(ctx, rec.Resource, plaintext, aad)
 		if err != nil {
 			return "", "", err
@@ -800,6 +1166,13 @@ func (b *Backend) KMSDecrypt(ctx context.Context, keyIDHint string, ctBytes []by
 	if err != nil {
 		return "", "", nil, errInvalidCiphertext
 	}
+	if b.liveGCP {
+		pt, derr := b.liveGCPKMSDecrypt(ctx, rec.Resource, rawCT, aad)
+		if derr != nil {
+			return "", "", nil, errInvalidCiphertext
+		}
+		return rec.ARN, rec.KeyID, pt, nil
+	}
 	if b.mockGCPEndpoint != "" {
 		pt, derr := b.mockGCPKMSDecrypt(ctx, rec.Resource, rawCT, aad)
 		if derr != nil {
@@ -830,13 +1203,21 @@ func (b *Backend) KMSDecrypt(ctx context.Context, keyIDHint string, ctBytes []by
 
 func (b *Backend) KMSSign(ctx context.Context, keyID string, msg []byte, msgType, alg string) (arn string, sig []byte, err error) {
 	b.mu.RLock()
-	rec, ok := b.resolveKMSLocked(keyID)
+	recPtr, ok := b.resolveKMSLocked(keyID)
+	var rec kmsKeyRecord
+	if ok {
+		rec = *recPtr
+	}
 	b.mu.RUnlock()
 	if !ok {
 		return "", nil, errNotFound
 	}
 	digest, hashFunc := computeKMSDigest(msg, msgType, alg)
 	_ = hashFunc
+	if b.liveGCP {
+		s, serr := b.liveGCPKMSSign(ctx, rec.Resource, digest, alg)
+		return rec.ARN, s, serr
+	}
 	if b.mockGCPEndpoint != "" {
 		s, serr := b.mockGCPKMSSign(ctx, rec.Resource, digest, alg)
 		return rec.ARN, s, serr
@@ -850,19 +1231,35 @@ func (b *Backend) KMSSign(ctx context.Context, keyID string, msg []byte, msgType
 
 func (b *Backend) KMSVerify(ctx context.Context, keyID string, msg []byte, msgType, alg string, sig []byte) (arn string, valid bool, err error) {
 	b.mu.RLock()
-	rec, ok := b.resolveKMSLocked(keyID)
+	recPtr, ok := b.resolveKMSLocked(keyID)
+	var rec kmsKeyRecord
+	if ok {
+		rec = *recPtr
+	}
 	b.mu.RUnlock()
 	if !ok {
 		return "", false, errNotFound
 	}
 	pemStr := rec.PublicPEM
-	if pemStr == "" && b.mockGCPEndpoint != "" {
+	if pemStr == "" && b.liveGCP {
+		pemStr, err = b.liveGCPGetKMSPublicKey(ctx, rec.Resource)
+		if err != nil {
+			return "", false, err
+		}
+		b.mu.Lock()
+		if cur, exists := b.kmsKeys[rec.KeyID]; exists {
+			cur.PublicPEM = pemStr
+		}
+		b.mu.Unlock()
+	} else if pemStr == "" && b.mockGCPEndpoint != "" {
 		pemStr, err = b.mockGCPGetKMSPublicKey(ctx, rec.Resource)
 		if err != nil {
 			return "", false, err
 		}
 		b.mu.Lock()
-		rec.PublicPEM = pemStr
+		if cur, exists := b.kmsKeys[rec.KeyID]; exists {
+			cur.PublicPEM = pemStr
+		}
 		b.mu.Unlock()
 	}
 	blk, _ := pem.Decode([]byte(pemStr))
@@ -924,14 +1321,18 @@ func computeKMSDigest(msg []byte, msgType, alg string) ([]byte, crypto.Hash) {
 // ---------------------------------------------------------------------------
 
 func (b *Backend) PutKVSecret(ctx context.Context, name, value, contentType string, enabled bool, tags map[string]string) (*kvSecret, error) {
+	_, gcpID := NormalizeSecretName("kv/" + name)
+	if b.liveGCP {
+		if err := b.liveGCPUpsertSecret(ctx, gcpID, value, true); err != nil {
+			return nil, err
+		}
+	} else if b.mockGCPEndpoint != "" {
+		_ = b.mockGCPCreateSecret(ctx, gcpID, value)
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := time.Now().Unix()
 	ver := uuid.NewString()
-	_, gcpID := NormalizeSecretName("kv/" + name)
-	if b.mockGCPEndpoint != "" {
-		_ = b.mockGCPCreateSecret(ctx, gcpID, value)
-	}
 	s := &kvSecret{
 		Name:        name,
 		Value:       value,
@@ -948,6 +1349,34 @@ func (b *Backend) PutKVSecret(ctx context.Context, name, value, contentType stri
 }
 
 func (b *Backend) GetKVSecret(name string) (*kvSecret, error) {
+	return b.GetKVSecretCtx(context.Background(), name)
+}
+
+func (b *Backend) GetKVSecretCtx(ctx context.Context, name string) (*kvSecret, error) {
+	if b.liveGCP {
+		_, gcpID := NormalizeSecretName("kv/" + name)
+		val, err := b.liveGCPAccessSecretVersion(ctx, gcpID, "latest")
+		if err != nil {
+			return nil, err
+		}
+		b.mu.RLock()
+		existing := b.kvSecrets[name]
+		b.mu.RUnlock()
+		now := time.Now().Unix()
+		if existing != nil {
+			cp := *existing
+			cp.Value = val
+			return &cp, nil
+		}
+		return &kvSecret{
+			Name:    name,
+			Value:   val,
+			Enabled: true,
+			Version: "latest",
+			Created: now,
+			Updated: now,
+		}, nil
+	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	s, ok := b.kvSecrets[name]
@@ -1318,6 +1747,422 @@ func (b *Backend) mockGCPKMSSign(ctx context.Context, resName string, digest []b
 	data, code, err := b.doMockJSON(ctx, http.MethodPost, fmt.Sprintf("/v1/%s/cryptoKeyVersions/1:asymmetricSign", resName), body)
 	if err != nil || code < 200 || code >= 300 {
 		return nil, fmt.Errorf("kms sign status %d", code)
+	}
+	var res struct {
+		Signature string `json:"signature"`
+	}
+	if err := json.Unmarshal(data, &res); err != nil {
+		return nil, err
+	}
+	return base64.StdEncoding.DecodeString(res.Signature)
+}
+
+// ---------------------------------------------------------------------------
+// Live GCP HTTP JSON REST + ADC helpers (Secret Manager, KMS, Parameter Manager)
+// ---------------------------------------------------------------------------
+
+func (b *Backend) resolveADCToken(ctx context.Context) string {
+	if tok, ok := gcpclient.BearerTokenFromContext(ctx); ok && tok != "" {
+		return tok
+	}
+	if b.tokenProvider != nil {
+		if tok, err := b.tokenProvider(ctx); err == nil {
+			return strings.TrimSpace(tok)
+		}
+		return ""
+	}
+	b.adcMu.Lock()
+	if !b.adcTried {
+		b.adcTried = true
+		if ts, err := google.DefaultTokenSource(context.Background(), gcpclient.DefaultCloudPlatformScope); err == nil {
+			b.adcSource = ts
+		}
+	}
+	ts := b.adcSource
+	b.adcMu.Unlock()
+	if ts == nil {
+		return ""
+	}
+	tok, err := ts.Token()
+	if err != nil || tok == nil {
+		return ""
+	}
+	return strings.TrimSpace(tok.AccessToken)
+}
+
+func (b *Backend) doGCPJSON(ctx context.Context, baseURL, method, path string, body any) ([]byte, int, error) {
+	var r io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return nil, 0, err
+		}
+		r = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(baseURL, "/")+path, r)
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if tok := b.resolveADCToken(ctx); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	if attr, ok := audit.AttributionFromContext(ctx); ok {
+		attr.InjectHTTPHeaders(req.Header, false)
+	} else if reason, ok := gcpclient.RequestReasonFromContext(ctx); ok && reason != "" {
+		req.Header.Set(audit.HeaderRequestReason, reason)
+	}
+	resp, err := b.httpClient.Do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	if err != nil {
+		return nil, resp.StatusCode, err
+	}
+	return data, resp.StatusCode, nil
+}
+
+func mapGCPHTTPStatus(op string, code int) error {
+	switch code {
+	case http.StatusNotFound:
+		return errNotFound
+	case http.StatusConflict:
+		return errAlreadyExists
+	case http.StatusForbidden, http.StatusUnauthorized:
+		return errAccessDenied
+	case http.StatusBadRequest:
+		return errInvalidRequest
+	default:
+		return fmt.Errorf("gcp %s failed with status %d", op, code)
+	}
+}
+
+func (b *Backend) liveGCPCreateSecret(ctx context.Context, gcpID, payload string) error {
+	_, code, err := b.doGCPJSON(ctx, b.secretManagerEndpoint, http.MethodPost,
+		fmt.Sprintf("/v1/projects/%s/secrets?secretId=%s", b.projectID, url.QueryEscape(gcpID)),
+		map[string]any{"replication": map[string]any{"automatic": map[string]any{}}})
+	if err != nil {
+		return err
+	}
+	if code < 200 || code >= 300 {
+		return mapGCPHTTPStatus("secretmanager.createSecret", code)
+	}
+	return b.liveGCPAddSecretVersion(ctx, gcpID, payload)
+}
+
+func (b *Backend) liveGCPUpsertSecret(ctx context.Context, gcpID, payload string, overwrite bool) error {
+	_, code, err := b.doGCPJSON(ctx, b.secretManagerEndpoint, http.MethodPost,
+		fmt.Sprintf("/v1/projects/%s/secrets?secretId=%s", b.projectID, url.QueryEscape(gcpID)),
+		map[string]any{"replication": map[string]any{"automatic": map[string]any{}}})
+	if err != nil {
+		return err
+	}
+	if code == http.StatusConflict {
+		if !overwrite {
+			return errAlreadyExists
+		}
+	} else if code < 200 || code >= 300 {
+		return mapGCPHTTPStatus("secretmanager.upsertSecret", code)
+	}
+	return b.liveGCPAddSecretVersion(ctx, gcpID, payload)
+}
+
+func (b *Backend) liveGCPAddSecretVersion(ctx context.Context, gcpID, payload string) error {
+	_, code, err := b.doGCPJSON(ctx, b.secretManagerEndpoint, http.MethodPost,
+		fmt.Sprintf("/v1/projects/%s/secrets/%s:addVersion", b.projectID, url.PathEscape(gcpID)),
+		map[string]any{"payload": map[string]any{"data": base64.StdEncoding.EncodeToString([]byte(payload))}})
+	if err != nil {
+		return err
+	}
+	if code < 200 || code >= 300 {
+		return mapGCPHTTPStatus("secretmanager.addVersion", code)
+	}
+	return nil
+}
+
+func (b *Backend) liveGCPAccessSecretVersion(ctx context.Context, gcpID, ver string) (string, error) {
+	data, code, err := b.doGCPJSON(ctx, b.secretManagerEndpoint, http.MethodGet,
+		fmt.Sprintf("/v1/projects/%s/secrets/%s/versions/%s:access", b.projectID, url.PathEscape(gcpID), url.PathEscape(ver)), nil)
+	if err != nil {
+		return "", err
+	}
+	if code < 200 || code >= 300 {
+		return "", mapGCPHTTPStatus("secretmanager.access", code)
+	}
+	var res struct {
+		Payload struct {
+			Data string `json:"data"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal(data, &res); err != nil {
+		return "", err
+	}
+	raw, err := base64.StdEncoding.DecodeString(res.Payload.Data)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+func (b *Backend) liveGCPDescribeSecret(ctx context.Context, gcpID string) error {
+	_, code, err := b.doGCPJSON(ctx, b.secretManagerEndpoint, http.MethodGet,
+		fmt.Sprintf("/v1/projects/%s/secrets/%s", b.projectID, url.PathEscape(gcpID)), nil)
+	if err != nil {
+		return err
+	}
+	if code < 200 || code >= 300 {
+		return mapGCPHTTPStatus("secretmanager.getSecret", code)
+	}
+	return nil
+}
+
+func (b *Backend) liveGCPListSecrets(ctx context.Context) ([]map[string]any, error) {
+	data, code, err := b.doGCPJSON(ctx, b.secretManagerEndpoint, http.MethodGet,
+		fmt.Sprintf("/v1/projects/%s/secrets", b.projectID), nil)
+	if err != nil {
+		return nil, err
+	}
+	if code < 200 || code >= 300 {
+		return nil, mapGCPHTTPStatus("secretmanager.listSecrets", code)
+	}
+	var res struct {
+		Secrets []struct {
+			Name string `json:"name"`
+		} `json:"secrets"`
+	}
+	if err := json.Unmarshal(data, &res); err != nil {
+		return nil, err
+	}
+	out := make([]map[string]any, 0, len(res.Secrets))
+	for _, s := range res.Secrets {
+		short := s.Name
+		if idx := strings.LastIndexByte(short, '/'); idx >= 0 {
+			short = short[idx+1:]
+		}
+		awsName := strings.ReplaceAll(short, doubleUnderscore, "/")
+		out = append(out, map[string]any{
+			"ARN":         randomARN("secretsmanager", "secret", awsName),
+			"Name":        awsName,
+			"Description": "",
+		})
+	}
+	return out, nil
+}
+
+func (b *Backend) liveGCPDeleteSecret(ctx context.Context, gcpID string) error {
+	_, code, err := b.doGCPJSON(ctx, b.secretManagerEndpoint, http.MethodDelete,
+		fmt.Sprintf("/v1/projects/%s/secrets/%s", b.projectID, url.PathEscape(gcpID)), nil)
+	if err != nil {
+		return err
+	}
+	if code < 200 || code >= 300 {
+		return mapGCPHTTPStatus("secretmanager.deleteSecret", code)
+	}
+	return nil
+}
+
+func (b *Backend) liveGCPPutParameter(ctx context.Context, paramID, payload string, overwrite bool) error {
+	_, code, err := b.doGCPJSON(ctx, b.parameterManagerEndpoint, http.MethodPost,
+		fmt.Sprintf("/v1/projects/%s/locations/global/parameters?parameterId=%s", b.projectID, url.QueryEscape(paramID)),
+		map[string]any{"format": "UNFORMATTED"})
+	if err != nil {
+		return err
+	}
+	if code == http.StatusConflict {
+		if !overwrite {
+			return errAlreadyExists
+		}
+	} else if code < 200 || code >= 300 {
+		return mapGCPHTTPStatus("parametermanager.createParameter", code)
+	}
+	_, vcode, err := b.doGCPJSON(ctx, b.parameterManagerEndpoint, http.MethodPost,
+		fmt.Sprintf("/v1/projects/%s/locations/global/parameters/%s/versions?parameterVersionId=v%d", b.projectID, url.PathEscape(paramID), time.Now().UnixNano()),
+		map[string]any{"payload": map[string]any{"data": base64.StdEncoding.EncodeToString([]byte(payload))}})
+	if err != nil {
+		return err
+	}
+	if vcode < 200 || vcode >= 300 {
+		return mapGCPHTTPStatus("parametermanager.createParameterVersion", vcode)
+	}
+	return nil
+}
+
+func (b *Backend) liveGCPGetParameter(ctx context.Context, paramID string) (string, error) {
+	data, code, err := b.doGCPJSON(ctx, b.parameterManagerEndpoint, http.MethodGet,
+		fmt.Sprintf("/v1/projects/%s/locations/global/parameters/%s/versions", b.projectID, url.PathEscape(paramID)), nil)
+	if err != nil {
+		return "", err
+	}
+	if code < 200 || code >= 300 {
+		return "", mapGCPHTTPStatus("parametermanager.listParameterVersions", code)
+	}
+	var listRes struct {
+		ParameterVersions []struct {
+			Name    string `json:"name"`
+			Payload struct {
+				Data string `json:"data"`
+			} `json:"payload"`
+		} `json:"parameterVersions"`
+	}
+	if err := json.Unmarshal(data, &listRes); err != nil {
+		return "", err
+	}
+	if len(listRes.ParameterVersions) == 0 {
+		return "", errNotFound
+	}
+	latest := listRes.ParameterVersions[0]
+	b64 := latest.Payload.Data
+	if b64 == "" && latest.Name != "" {
+		vData, vCode, vErr := b.doGCPJSON(ctx, b.parameterManagerEndpoint, http.MethodGet, "/v1/"+strings.TrimPrefix(latest.Name, "/"), nil)
+		if vErr != nil {
+			return "", vErr
+		}
+		if vCode < 200 || vCode >= 300 {
+			return "", mapGCPHTTPStatus("parametermanager.getParameterVersion", vCode)
+		}
+		var verDoc struct {
+			Payload struct {
+				Data string `json:"data"`
+			} `json:"payload"`
+		}
+		if err := json.Unmarshal(vData, &verDoc); err != nil {
+			return "", err
+		}
+		b64 = verDoc.Payload.Data
+	}
+	raw, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+func (b *Backend) liveGCPDeleteParameter(ctx context.Context, paramID string) error {
+	_, code, err := b.doGCPJSON(ctx, b.parameterManagerEndpoint, http.MethodDelete,
+		fmt.Sprintf("/v1/projects/%s/locations/global/parameters/%s", b.projectID, url.PathEscape(paramID)), nil)
+	if err != nil {
+		return err
+	}
+	if code < 200 || code >= 300 {
+		return mapGCPHTTPStatus("parametermanager.deleteParameter", code)
+	}
+	return nil
+}
+
+func (b *Backend) liveGCPCreateKMSKey(ctx context.Context, resName, purpose, alg string) error {
+	parent, keyID, found := strings.Cut(resName, "/cryptoKeys/")
+	if !found {
+		return errInvalidRequest
+	}
+	createPath := fmt.Sprintf("/v1/%s/cryptoKeys?cryptoKeyId=%s", parent, url.QueryEscape(keyID))
+	reqBody := map[string]any{"purpose": purpose, "versionTemplate": map[string]any{"algorithm": alg}}
+	_, code, err := b.doGCPJSON(ctx, b.cloudKMSEndpoint, http.MethodPost, createPath, reqBody)
+	if err != nil {
+		return err
+	}
+	if code == http.StatusNotFound {
+		// Ensure keyRing exists then retry cryptoKey creation once.
+		locParent, krID, krFound := strings.Cut(parent, "/keyRings/")
+		if krFound {
+			_, krCode, krErr := b.doGCPJSON(ctx, b.cloudKMSEndpoint, http.MethodPost,
+				fmt.Sprintf("/v1/%s/keyRings?keyRingId=%s", locParent, url.QueryEscape(krID)), map[string]any{})
+			if krErr == nil && ((krCode >= 200 && krCode < 300) || krCode == http.StatusConflict) {
+				_, code, err = b.doGCPJSON(ctx, b.cloudKMSEndpoint, http.MethodPost, createPath, reqBody)
+				if err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if code < 200 || code >= 300 {
+		return mapGCPHTTPStatus("cloudkms.createCryptoKey", code)
+	}
+	return nil
+}
+
+func (b *Backend) liveGCPGetKMSPublicKey(ctx context.Context, resName string) (string, error) {
+	data, code, err := b.doGCPJSON(ctx, b.cloudKMSEndpoint, http.MethodGet, fmt.Sprintf("/v1/%s/cryptoKeyVersions/1/publicKey", resName), nil)
+	if err != nil {
+		return "", err
+	}
+	if code < 200 || code >= 300 {
+		return "", mapGCPHTTPStatus("cloudkms.getPublicKey", code)
+	}
+	var res struct {
+		Pem string `json:"pem"`
+	}
+	if err := json.Unmarshal(data, &res); err != nil {
+		return "", err
+	}
+	return res.Pem, nil
+}
+
+func (b *Backend) liveGCPKMSEncrypt(ctx context.Context, resName string, pt, aad []byte) ([]byte, error) {
+	body := map[string]any{
+		"plaintext": base64.StdEncoding.EncodeToString(pt),
+	}
+	if len(aad) > 0 {
+		body["additionalAuthenticatedData"] = base64.StdEncoding.EncodeToString(aad)
+	}
+	data, code, err := b.doGCPJSON(ctx, b.cloudKMSEndpoint, http.MethodPost, fmt.Sprintf("/v1/%s:encrypt", resName), body)
+	if err != nil {
+		return nil, err
+	}
+	if code < 200 || code >= 300 {
+		return nil, mapGCPHTTPStatus("cloudkms.encrypt", code)
+	}
+	var res struct {
+		Ciphertext string `json:"ciphertext"`
+	}
+	if err := json.Unmarshal(data, &res); err != nil {
+		return nil, err
+	}
+	return base64.StdEncoding.DecodeString(res.Ciphertext)
+}
+
+func (b *Backend) liveGCPKMSDecrypt(ctx context.Context, resName string, ct, aad []byte) ([]byte, error) {
+	body := map[string]any{
+		"ciphertext": base64.StdEncoding.EncodeToString(ct),
+	}
+	if len(aad) > 0 {
+		body["additionalAuthenticatedData"] = base64.StdEncoding.EncodeToString(aad)
+	}
+	data, code, err := b.doGCPJSON(ctx, b.cloudKMSEndpoint, http.MethodPost, fmt.Sprintf("/v1/%s:decrypt", resName), body)
+	if err != nil {
+		return nil, err
+	}
+	if code < 200 || code >= 300 {
+		return nil, errInvalidCiphertext
+	}
+	var res struct {
+		Plaintext string `json:"plaintext"`
+	}
+	if err := json.Unmarshal(data, &res); err != nil {
+		return nil, errInvalidCiphertext
+	}
+	return base64.StdEncoding.DecodeString(res.Plaintext)
+}
+
+func (b *Backend) liveGCPKMSSign(ctx context.Context, resName string, digest []byte, alg string) ([]byte, error) {
+	digestField := "sha256"
+	if strings.Contains(alg, "384") {
+		digestField = "sha384"
+	} else if strings.Contains(alg, "512") {
+		digestField = "sha512"
+	}
+	body := map[string]any{
+		"digest": map[string]any{
+			digestField: base64.StdEncoding.EncodeToString(digest),
+		},
+	}
+	data, code, err := b.doGCPJSON(ctx, b.cloudKMSEndpoint, http.MethodPost, fmt.Sprintf("/v1/%s/cryptoKeyVersions/1:asymmetricSign", resName), body)
+	if err != nil {
+		return nil, err
+	}
+	if code < 200 || code >= 300 {
+		return nil, mapGCPHTTPStatus("cloudkms.asymmetricSign", code)
 	}
 	var res struct {
 		Signature string `json:"signature"`
