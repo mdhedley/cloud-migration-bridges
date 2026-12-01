@@ -63,7 +63,7 @@ type Catalog struct {
 }
 
 // NewDefaultCatalog initializes the catalog with Orders (with GSI1 + Streams)
-// and LedgerNumSK (numeric SK + Streams), plus any JSON env overrides.
+// and LedgerNumSK (numeric SK + Streams), plus optional E2E_DDB_TABLE and JSON env overrides.
 func NewDefaultCatalog() *Catalog {
 	now := time.Now().UTC()
 	c := &Catalog{
@@ -94,6 +94,28 @@ func NewDefaultCatalog() *Catalog {
 				CreatedAt:     now,
 			},
 		},
+	}
+
+	if e2eTbl := strings.TrimSpace(os.Getenv("E2E_DDB_TABLE")); e2eTbl != "" {
+		if _, exists := c.tables[e2eTbl]; !exists {
+			c.tables[e2eTbl] = TableSchema{
+				Name: e2eTbl,
+				PK:   KeyAttr{Name: "PK", Type: "S"},
+				SK:   &KeyAttr{Name: "SK", Type: "S"},
+				GSIs: map[string]IndexSchema{
+					"GSI1": {
+						Name:           "GSI1",
+						IsGSI:          true,
+						PK:             KeyAttr{Name: "GSI1PK", Type: "S"},
+						SK:             &KeyAttr{Name: "GSI1SK", Type: "S"},
+						ProjectionType: "ALL",
+					},
+				},
+				StreamEnabled: true,
+				StreamARN:     streamARNForTable(e2eTbl),
+				CreatedAt:     now,
+			}
+		}
 	}
 
 	for _, envName := range []string{"BRIDGE_DDB_TABLES_JSON", "DDB_TABLES_JSON"} {

@@ -1485,8 +1485,24 @@ func TestAMQPPropertiesSymbolContentTypeNilEmptyAndGroupID(t *testing.T) {
 		}
 	}
 	// Verify raw wire bytes of DescProperties contain zero empty-STR8 (0xa1 0x00) encodings.
-	if bytes.Contains(payload1, []byte{0xa1, 0x00}) {
-		t.Fatalf("wire payload unexpectedly contains empty STR8 (0xa1 0x00): %x", payload1)
+	// Slice only the DescProperties section to avoid random clock-byte collisions in MessageAnnotations (x-opt-sequence-number).
+	var descPropsRaw []byte
+	for pos := 0; pos < len(payload1); {
+		val, next, derr := amqp.DecodeValue(payload1, pos)
+		if derr != nil {
+			t.Fatalf("DecodeValue(%d): %v", pos, derr)
+		}
+		if d, ok := val.(amqp.Described); ok && d.Descriptor == amqp.DescProperties {
+			descPropsRaw = payload1[pos:next]
+			break
+		}
+		pos = next
+	}
+	if len(descPropsRaw) == 0 {
+		t.Fatalf("DescProperties section not found in wire payload %x", payload1)
+	}
+	if bytes.Contains(descPropsRaw, []byte{0xa1, 0x00}) {
+		t.Fatalf("DescProperties wire bytes unexpectedly contain empty STR8 (0xa1 0x00): %x", descPropsRaw)
 	}
 
 	// 2. Message with non-empty ContentType (Symbol), Subject, CorrelationID, and SessionID (at group-id index 10).

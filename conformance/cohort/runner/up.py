@@ -341,20 +341,18 @@ def collect_cloud_run_failure_logs(
     ctx: RunContext,
     run_cmd: Callable[..., subprocess.CompletedProcess[str]] | None = None,
     report_dir: Path | None = None,
-    max_entries: int = 100,
+    max_entries: int = 300,
 ) -> str | None:
     """Best-effort bounded gcloud logging read for Cloud Run revisions on failure.
 
     Never raises so that logging diagnostics cannot mask the primary failure.
     """
     exec_fn = run_cmd or subprocess.run
-    service_name_pattern = (
-        f"-{ctx.run_id}$" if len(ctx.run_id) <= 24 else f"-{ctx.run_id[:24]}"
-    )
+    service_name_substr = f"-{ctx.run_id[:20]}"
     filter_expr = (
         f'resource.type="cloud_run_revision" AND '
         f'resource.labels.location="{ctx.region}" AND '
-        f'resource.labels.service_name=~"{service_name_pattern}"'
+        f'resource.labels.service_name:"{service_name_substr}"'
     )
     cmd = [
         "gcloud",
@@ -364,7 +362,7 @@ def collect_cloud_run_failure_logs(
         f"--project={ctx.project_id}",
         "--freshness=30m",
         f"--limit={max_entries}",
-        "--order=asc",
+        "--order=desc",
         "--format=json",
     ]
     try:

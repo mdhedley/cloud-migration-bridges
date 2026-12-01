@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -583,7 +584,7 @@ func (h *Handler) handleListObjects(w http.ResponseWriter, r *http.Request, buck
 			LastModified: o.Updated.UTC().Format(time.RFC3339),
 			ETag:         o.ETag,
 			Size:         o.Size,
-			StorageClass: o.StorageClass,
+			StorageClass: gcsStorageClassToS3(o),
 			Owner:        s3OwnerXML{ID: "bridge-owner", DisplayName: "gcp-migration-bridge"},
 		})
 	}
@@ -692,7 +693,7 @@ func (h *Handler) handleListVersions(w http.ResponseWriter, r *http.Request, buc
 			LastModified: o.Updated.UTC().Format(time.RFC3339),
 			ETag:         o.ETag,
 			Size:         o.Size,
-			StorageClass: o.StorageClass,
+			StorageClass: gcsStorageClassToS3(o),
 			Owner:        s3OwnerXML{ID: "bridge-owner", DisplayName: "gcp-migration-bridge"},
 		})
 	}
@@ -878,6 +879,7 @@ func (h *Handler) handlePutObject(w http.ResponseWriter, r *http.Request, bucket
 		ct = "binary/octet-stream"
 	}
 
+	gcsSC, s3SC := s3ToGCSStorageClass(r.Header.Get("x-amz-storage-class"))
 	meta, err := h.store.PutObject(ctx, gcsstore.PutObjectInput{
 		Bucket:             bucket,
 		Name:               key,
@@ -887,7 +889,8 @@ func (h *Handler) handlePutObject(w http.ResponseWriter, r *http.Request, bucket
 		ContentDisposition: r.Header.Get("Content-Disposition"),
 		ContentLanguage:    r.Header.Get("Content-Language"),
 		CacheControl:       r.Header.Get("Cache-Control"),
-		StorageClass:       r.Header.Get("x-amz-storage-class"),
+		StorageClass:       gcsSC,
+		S3StorageClass:     s3SC,
 		Metadata:           extractS3Metadata(r.Header),
 		Tags:               parseS3TagsHeader(r.Header.Get("x-amz-tagging")),
 		Retention:          ret,
@@ -1031,6 +1034,9 @@ func (h *Handler) stampS3ObjectHeaders(
 	w.Header().Set("Last-Modified", meta.Updated.UTC().Format(http.TimeFormat))
 	w.Header().Set("Accept-Ranges", "bytes")
 	w.Header().Set("X-Amz-Server-Side-Encryption", "AES256")
+	if sc := gcsStorageClassToS3(meta); sc != "" && sc != "STANDARD" {
+		w.Header().Set("X-Amz-Storage-Class", sc)
+	}
 	if meta.ContentEncoding != "" {
 		w.Header().Set("Content-Encoding", meta.ContentEncoding)
 	}
@@ -1092,6 +1098,11 @@ func (h *Handler) handleCopyObject(w http.ResponseWriter, r *http.Request, dstBu
 		lh = &v
 	}
 
+	var dstGCSSC, dstS3SC string
+	if rawSC := strings.TrimSpace(r.Header.Get("x-amz-storage-class")); rawSC != "" {
+		dstGCSSC, dstS3SC = s3ToGCSStorageClass(rawSC)
+	}
+
 	meta, err := h.store.CopyObject(r.Context(), gcsstore.CopyObjectInput{
 		SrcBucket:            srcBucket,
 		SrcName:              srcKey,
@@ -1109,7 +1120,8 @@ func (h *Handler) handleCopyObject(w http.ResponseWriter, r *http.Request, dstBu
 		ContentDisposition:   r.Header.Get("Content-Disposition"),
 		ContentLanguage:      r.Header.Get("Content-Language"),
 		CacheControl:         r.Header.Get("Cache-Control"),
-		StorageClass:         r.Header.Get("x-amz-storage-class"),
+		StorageClass:         dstGCSSC,
+		S3StorageClass:       dstS3SC,
 		ReplaceTags:          replaceTags,
 		Tags:                 parseS3TagsHeader(r.Header.Get("x-amz-tagging")),
 		Retention:            ret,
@@ -1148,9 +1160,10 @@ func (h *Handler) handleCreateMultipart(w http.ResponseWriter, r *http.Request, 
 	if ct == "" {
 		ct = "binary/octet-stream"
 	}
-	sc := strings.TrimSpace(r.Header.Get("x-amz-storage-class"))
+	gcsSC, s3SC := s3ToGCSStorageClass(r.Header.Get("x-amz-storage-class"))
+	sc := s3SC
 	if sc == "" {
-		sc = "STANDARD"
+		sc = gcsStorageClassToS3(gcsstore.ObjectMetadata{StorageClass: gcsSC})
 	}
 	u := &multipartUpload{
 		UploadID:          id,
@@ -1358,18 +1371,20 @@ func (h *Handler) handleCompleteMultipart(w http.ResponseWriter, r *http.Request
 		sources = append(sources, gcsstore.ComposeSource{Bucket: bucket, Name: staged.StagingName})
 	}
 
+	gcsSC, s3SC := s3ToGCSStorageClass(u.StorageClass)
 	multipartETag := fmt.Sprintf(`"%s-%d"`, hex.EncodeToString(md5Concat.Sum(nil)), len(req.Parts))
 	meta, err := gcsstore.ComposeTree(ctx, h.store, gcsstore.ComposeInput{
-		Bucket:       bucket,
-		DestName:     key,
-		Sources:      sources,
-		ContentType:  u.ContentType,
-		StorageClass: u.StorageClass,
-		Metadata:     u.Metadata,
-		Tags:         u.Tags,
-		ETagOverride: multipartETag,
-		Retention:    u.Retention,
-		LegalHold:    u.LegalHold,
+		Bucket:         bucket,
+		DestName:       key,
+		Sources:        sources,
+		ContentType:    u.ContentType,
+		StorageClass:   gcsSC,
+		S3StorageClass: s3SC,
+		Metadata:       u.Metadata,
+		Tags:           u.Tags,
+		ETagOverride:   multipartETag,
+		Retention:      u.Retention,
+		LegalHold:      u.LegalHold,
 	})
 	if err != nil {
 		h.writeStoreErr(w, r, bucket, key, err)
@@ -1728,6 +1743,13 @@ func (h *Handler) writePutErr(w http.ResponseWriter, r *http.Request, bucket, ke
 }
 
 func (h *Handler) writeStoreErr(w http.ResponseWriter, r *http.Request, bucket, key string, err error) {
+	var method, path string
+	if r != nil {
+		method = r.Method
+		if r.URL != nil {
+			path = r.URL.Path
+		}
+	}
 	switch {
 	case errors.Is(err, gcsstore.ErrBucketNotFound):
 		h.writeS3ErrOrigin(w, r, http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist.", bucket, key, errmap.OriginGCPBackend)
@@ -1743,6 +1765,7 @@ func (h *Handler) writeStoreErr(w http.ResponseWriter, r *http.Request, bucket, 
 		protocol.SetS3CommonHeaders(w.Header(), "", "")
 		w.WriteHeader(http.StatusNotModified)
 	case errors.Is(err, gcsstore.ErrAccessDenied):
+		slog.Warn("s3adv: upstream storage access denied", "bucket", bucket, "key", key, "method", method, "path", path, "error", err)
 		h.writeS3ErrOrigin(w, r, http.StatusForbidden, "AccessDenied", "Access Denied", bucket, key, errmap.OriginGCPIAM)
 	case errors.Is(err, gcsstore.ErrInvalidRange):
 		var re *gcsstore.RangeError
@@ -1758,6 +1781,7 @@ func (h *Handler) writeStoreErr(w http.ResponseWriter, r *http.Request, bucket, 
 		w.Header().Set("Retry-After", "2")
 		h.writeS3ErrOrigin(w, r, http.StatusServiceUnavailable, "SlowDown", "Please reduce your request rate.", bucket, key, errmap.OriginGCPQuota)
 	default:
+		slog.Warn("s3adv: internal storage error", "bucket", bucket, "key", key, "method", method, "path", path, "error", err)
 		h.writeS3ErrOrigin(w, r, http.StatusInternalServerError, "InternalError", "An internal storage error occurred.", bucket, key, errmap.OriginBridgeInternal)
 	}
 }
@@ -1961,5 +1985,41 @@ func stampS3ChecksumHeaders(h http.Header, sums gcsstore.Checksums, algo string,
 	}
 	if stamped || emitType {
 		h.Set("X-Amz-Checksum-Type", "FULL_OBJECT")
+	}
+}
+
+func s3ToGCSStorageClass(raw string) (gcsSC, s3SC string) {
+	sc := strings.ToUpper(strings.TrimSpace(raw))
+	switch sc {
+	case "", "STANDARD":
+		return "STANDARD", ""
+	case "REDUCED_REDUNDANCY", "INTELLIGENT_TIERING", "EXPRESS_ONEZONE":
+		return "STANDARD", sc
+	case "STANDARD_IA", "ONEZONE_IA":
+		return "NEARLINE", sc
+	case "GLACIER_IR":
+		return "COLDLINE", sc
+	case "GLACIER", "DEEP_ARCHIVE":
+		return "ARCHIVE", sc
+	case "MULTI_REGIONAL", "REGIONAL", "NEARLINE", "COLDLINE", "ARCHIVE", "DURABLE_REDUCED_AVAILABILITY":
+		return sc, ""
+	default:
+		return "STANDARD", ""
+	}
+}
+
+func gcsStorageClassToS3(meta gcsstore.ObjectMetadata) string {
+	if s3sc := strings.TrimSpace(meta.S3StorageClass); s3sc != "" {
+		return s3sc
+	}
+	switch strings.ToUpper(strings.TrimSpace(meta.StorageClass)) {
+	case "NEARLINE":
+		return "STANDARD_IA"
+	case "COLDLINE":
+		return "GLACIER_IR"
+	case "ARCHIVE":
+		return "DEEP_ARCHIVE"
+	default:
+		return "STANDARD"
 	}
 }

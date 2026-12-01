@@ -297,17 +297,22 @@ func (m *MemoryBackend) PutObject(_ context.Context, in PutObjectInput) (ObjectM
 	}
 
 	isStaging := strings.HasPrefix(in.Name, StagingPrefix)
-	if !isStaging && !in.BypassPrecondition {
+	if !isStaging && (!in.BypassPrecondition || in.IfGenerationMatchZero) {
 		var cur *storedObject
 		if vers := bd.objects[in.Name]; len(vers) > 0 && !vers[0].meta.DeleteMarker {
 			cur = vers[0]
 		}
-		var metaPtr *ObjectMetadata
-		if cur != nil {
-			metaPtr = &cur.meta
+		if in.IfGenerationMatchZero && cur != nil {
+			return ObjectMetadata{}, ErrPreconditionFailed
 		}
-		if err := CheckPreconditions(metaPtr, in.IfMatch, in.IfUnmodifiedSince, in.IfNoneMatch, "", true); err != nil {
-			return ObjectMetadata{}, err
+		if !in.BypassPrecondition {
+			var metaPtr *ObjectMetadata
+			if cur != nil {
+				metaPtr = &cur.meta
+			}
+			if err := CheckPreconditions(metaPtr, in.IfMatch, in.IfUnmodifiedSince, in.IfNoneMatch, "", true); err != nil {
+				return ObjectMetadata{}, err
+			}
 		}
 	}
 
@@ -350,6 +355,7 @@ func (m *MemoryBackend) PutObject(_ context.Context, in PutObjectInput) (ObjectM
 			CacheControl:       in.CacheControl,
 			ETag:               etag,
 			StorageClass:       sc,
+			S3StorageClass:     in.S3StorageClass,
 			Metadata:           cloneMap(in.Metadata),
 			Tags:               cloneMap(in.Tags),
 			Checksums:          sums,
@@ -555,8 +561,10 @@ func (m *MemoryBackend) CopyObject(_ context.Context, in CopyObjectInput) (Objec
 		ct = in.ContentType
 	}
 	sc := srcObj.meta.StorageClass
+	s3sc := srcObj.meta.S3StorageClass
 	if in.StorageClass != "" {
 		sc = in.StorageClass
+		s3sc = in.S3StorageClass
 	}
 	ce := srcObj.meta.ContentEncoding
 	if in.ContentEncoding != "" {
@@ -604,6 +612,7 @@ func (m *MemoryBackend) CopyObject(_ context.Context, in CopyObjectInput) (Objec
 			CacheControl:       cc,
 			ETag:               `"` + sums.MD5Hex + `"`,
 			StorageClass:       sc,
+			S3StorageClass:     s3sc,
 			Metadata:           meta,
 			Tags:               tags,
 			Checksums:          sums,
@@ -640,6 +649,12 @@ func (m *MemoryBackend) ComposeObjects(_ context.Context, in ComposeInput) (Obje
 	bd, ok := m.buckets[in.Bucket]
 	if !ok {
 		return ObjectMetadata{}, ErrBucketNotFound
+	}
+	isStaging := strings.HasPrefix(in.DestName, StagingPrefix)
+	if !isStaging && in.IfGenerationMatchZero {
+		if vers := bd.objects[in.DestName]; len(vers) > 0 && !vers[0].meta.DeleteMarker {
+			return ObjectMetadata{}, ErrPreconditionFailed
+		}
 	}
 
 	// Build 32-ary balanced compose hierarchy conceptually and flatten segments zero-copy.
@@ -684,7 +699,6 @@ func (m *MemoryBackend) ComposeObjects(_ context.Context, in ComposeInput) (Obje
 	if in.ETagOverride != "" {
 		etag = ensureQuotedETag(in.ETagOverride)
 	}
-	isStaging := strings.HasPrefix(in.DestName, StagingPrefix)
 	verID := ""
 	if !isStaging && bd.info.Versioning == "Enabled" {
 		verID = strconv.FormatInt(gen, 10)
@@ -704,6 +718,7 @@ func (m *MemoryBackend) ComposeObjects(_ context.Context, in ComposeInput) (Obje
 			CacheControl:       in.CacheControl,
 			ETag:               etag,
 			StorageClass:       sc,
+			S3StorageClass:     in.S3StorageClass,
 			Metadata:           cloneMap(in.Metadata),
 			Tags:               cloneMap(in.Tags),
 			Checksums:          sums,
@@ -760,6 +775,7 @@ func (m *MemoryBackend) UpdateObject(_ context.Context, in UpdateObjectInput) (O
 	}
 	if in.StorageClass != nil {
 		obj.meta.StorageClass = *in.StorageClass
+		obj.meta.S3StorageClass = ""
 	}
 	if in.ContentType != nil {
 		obj.meta.ContentType = *in.ContentType

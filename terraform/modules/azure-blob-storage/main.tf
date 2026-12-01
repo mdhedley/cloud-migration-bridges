@@ -43,7 +43,7 @@ resource "google_storage_bucket_iam_member" "workload_object_user" {
   for_each = local.workload_sa_member != null ? local.container_specs : {}
 
   bucket = google_storage_bucket.container[each.key].name
-  role   = "roles/storage.objectUser"
+  role   = "roles/storage.objectAdmin"
   member = local.workload_sa_member
 }
 

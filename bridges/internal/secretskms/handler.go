@@ -1161,7 +1161,14 @@ func (h *Handler) writeAWSErr(w http.ResponseWriter, err error, opts protocol.AW
 	case errors.Is(err, errInvalidKeyUsage):
 		writeAWSJSONErrWithOrigin(w, http.StatusBadRequest, "InvalidKeyUsageException", "The key usage is invalid for this operation.", opts, errmap.OriginBridgeValidation)
 	case errors.Is(err, errAccessDenied):
-		writeAWSJSONErrWithOrigin(w, http.StatusForbidden, "AccessDeniedException", "User is not authorized to perform this operation.", opts, errmap.OriginGCPIAM)
+		msg := "User is not authorized to perform this operation."
+		if detail := strings.TrimSpace(strings.TrimPrefix(err.Error(), errAccessDenied.Error())); detail != "" {
+			detail = strings.TrimSpace(strings.TrimPrefix(detail, ":"))
+			if detail != "" {
+				msg = errmap.SanitizeWireMessage(msg + " " + detail)
+			}
+		}
+		writeAWSJSONErrWithOrigin(w, http.StatusForbidden, "AccessDeniedException", msg, opts, errmap.OriginGCPIAM)
 	default:
 		origin := errmap.OriginFromError(errmap.FromError(err), http.StatusBadRequest)
 		writeAWSJSONErrWithOrigin(w, http.StatusBadRequest, "InvalidRequestException", errmap.SanitizeWireMessage(err.Error()), opts, origin)

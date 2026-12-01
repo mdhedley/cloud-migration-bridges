@@ -204,6 +204,7 @@ type ObjectMetadata struct {
 	CacheControl       string
 	ETag               string // quoted MD5 hex (or multipart-style etag)
 	StorageClass       string
+	S3StorageClass     string
 	Metadata           map[string]string
 	Tags               map[string]string
 	Checksums          Checksums
@@ -218,32 +219,34 @@ type ObjectMetadata struct {
 
 // PutObjectInput specifies object upload parameters.
 type PutObjectInput struct {
-	Bucket             string
-	Name               string
-	Body               io.Reader
-	ContentType        string
-	ContentEncoding    string
-	ContentDisposition string
-	ContentLanguage    string
-	CacheControl       string
-	StorageClass       string
-	Metadata           map[string]string
-	Tags               map[string]string
-	Retention          *ObjectRetention
-	LegalHold          bool
-	CustomTime         time.Time
-	IfMatch            string
-	IfUnmodifiedSince  string
-	IfNoneMatch        string
-	ETagOverride       string // optional S3 multipart-style ETag like `"md5-N"`
-	ExpectedMD5Base64  string
-	ExpectedCRC32      string
-	ExpectedCRC32C     string
-	ExpectedCRC64NVME  string
-	ExpectedCRC64Azure string
-	ExpectedSHA1       string
-	ExpectedSHA256     string
-	BypassPrecondition bool
+	Bucket                string
+	Name                  string
+	Body                  io.Reader
+	ContentType           string
+	ContentEncoding       string
+	ContentDisposition    string
+	ContentLanguage       string
+	CacheControl          string
+	StorageClass          string
+	S3StorageClass        string
+	Metadata              map[string]string
+	Tags                  map[string]string
+	Retention             *ObjectRetention
+	LegalHold             bool
+	CustomTime            time.Time
+	IfMatch               string
+	IfUnmodifiedSince     string
+	IfNoneMatch           string
+	IfGenerationMatchZero bool
+	ETagOverride          string // optional S3 multipart-style ETag like `"md5-N"`
+	ExpectedMD5Base64     string
+	ExpectedCRC32         string
+	ExpectedCRC32C        string
+	ExpectedCRC64NVME     string
+	ExpectedCRC64Azure    string
+	ExpectedSHA1          string
+	ExpectedSHA256        string
+	BypassPrecondition    bool
 }
 
 // GetObjectInput specifies object retrieval parameters.
@@ -307,6 +310,7 @@ type CopyObjectInput struct {
 	ContentLanguage      string
 	CacheControl         string
 	StorageClass         string
+	S3StorageClass       string
 	Tags                 map[string]string
 	ReplaceTags          bool
 	Retention            *ObjectRetention
@@ -322,21 +326,23 @@ type ComposeSource struct {
 
 // ComposeInput configures multi-object composition (supporting >32 sources via 32-ary DAG).
 type ComposeInput struct {
-	Bucket             string
-	DestName           string
-	Sources            []ComposeSource
-	ContentType        string
-	ContentEncoding    string
-	ContentDisposition string
-	ContentLanguage    string
-	CacheControl       string
-	StorageClass       string
-	Metadata           map[string]string
-	Tags               map[string]string
-	ETagOverride       string
-	Retention          *ObjectRetention
-	LegalHold          bool
-	DeleteSources      bool
+	Bucket                string
+	DestName              string
+	Sources               []ComposeSource
+	ContentType           string
+	ContentEncoding       string
+	ContentDisposition    string
+	ContentLanguage       string
+	CacheControl          string
+	StorageClass          string
+	S3StorageClass        string
+	Metadata              map[string]string
+	Tags                  map[string]string
+	ETagOverride          string
+	Retention             *ObjectRetention
+	LegalHold             bool
+	DeleteSources         bool
+	IfGenerationMatchZero bool
 }
 
 // UpdateObjectInput mutates object metadata/tags/retention/hold/tier.

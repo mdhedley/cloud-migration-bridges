@@ -6,9 +6,14 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -19,6 +24,7 @@ import (
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/gcsstore"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
@@ -807,5 +813,440 @@ func TestS3RangeGet206OmitsFullObjectChecksums(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+type failingS3Store struct {
+	gcsstore.Backend
+	putErr error
+}
+
+func (f *failingS3Store) PutObject(_ context.Context, _ gcsstore.PutObjectInput) (gcsstore.ObjectMetadata, error) {
+	return gcsstore.ObjectMetadata{}, f.putErr
+}
+
+func TestS3WriteStoreErrLogsAccessDeniedAndInternal(t *testing.T) {
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+	mem := gcsstore.NewMemoryBackend()
+	if _, err := mem.CreateBucket(context.Background(), "test-bucket", true); err != nil {
+		t.Fatal(err)
+	}
+	stub := &failingS3Store{
+		Backend: mem,
+		putErr:  fmt.Errorf("%w: {\"error\":{\"code\":403,\"message\":\"storage.objects.update denied\"}}", gcsstore.ErrAccessDenied),
+	}
+	h := NewHandler(HandlerOptions{Store: stub})
+
+	rrDenied := doS3Req(h, http.MethodPut, "/test-bucket/denied.txt", nil, []byte("hello"))
+	if rrDenied.Code != http.StatusForbidden {
+		t.Fatalf("ErrAccessDenied status = %d, want 403 (body=%s)", rrDenied.Code, rrDenied.Body.String())
+	}
+	if got := rrDenied.Header().Get(errmap.HeaderBridgeErrorOrigin); got != string(errmap.OriginGCPIAM) {
+		t.Fatalf("X-Bridge-Error-Origin = %q, want %q", got, errmap.OriginGCPIAM)
+	}
+	if !strings.Contains(logBuf.String(), "storage.objects.update denied") {
+		t.Fatalf("expected slog.Warn to log ErrAccessDenied detail, got %q", logBuf.String())
+	}
+
+	logBuf.Reset()
+	stub.putErr = errors.New("unexpected gcs 502 upstream gateway error")
+	rrInt := doS3Req(h, http.MethodPut, "/test-bucket/internal.txt", nil, []byte("hello"))
+	if rrInt.Code != http.StatusInternalServerError {
+		t.Fatalf("default error status = %d, want 500 (body=%s)", rrInt.Code, rrInt.Body.String())
+	}
+	if !strings.Contains(logBuf.String(), "unexpected gcs 502 upstream gateway error") {
+		t.Fatalf("expected slog.Warn to log internal error detail, got %q", logBuf.String())
+	}
+}
+
+func TestS3StorageClassMappingWithLiveGCSMock(t *testing.T) {
+	type storedObj struct {
+		body         []byte
+		contentType  string
+		storageClass string
+		generation   int64
+		metagen      int64
+		metadata     map[string]string
+	}
+	var (
+		mu      sync.Mutex
+		objects = map[string]*storedObj{}
+		genSeq  int64
+	)
+	validGCSClasses := map[string]bool{
+		"STANDARD":                     true,
+		"MULTI_REGIONAL":               true,
+		"REGIONAL":                     true,
+		"NEARLINE":                     true,
+		"COLDLINE":                     true,
+		"ARCHIVE":                      true,
+		"DURABLE_REDUCED_AVAILABILITY": true,
+	}
+
+	gcsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case p == "/storage/v1/b/test-bucket" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "test-bucket", "timeCreated": "2026-01-01T00:00:00Z"})
+
+		case p == "/upload/storage/v1/b/test-bucket/o" && r.Method == http.MethodPost:
+			if r.URL.Query().Get("uploadType") != "multipart" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mr := multipart.NewReader(r.Body, params["boundary"])
+			metaPart, err := mr.NextPart()
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			var metaDoc struct {
+				Name         string            `json:"name"`
+				ContentType  string            `json:"contentType"`
+				StorageClass string            `json:"storageClass"`
+				Metadata     map[string]string `json:"metadata"`
+			}
+			if err := json.NewDecoder(metaPart).Decode(&metaDoc); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_ = metaPart.Close()
+			sc := metaDoc.StorageClass
+			if sc == "" {
+				sc = "STANDARD"
+			}
+			if !validGCSClasses[sc] {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = fmt.Fprintf(w, `{"error":{"code":400,"message":"Invalid storageClass %q"}}`, sc)
+				return
+			}
+			dataPart, err := mr.NextPart()
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			body, _ := io.ReadAll(dataPart)
+			_ = dataPart.Close()
+
+			mu.Lock()
+			genSeq++
+			gen := 1000 + genSeq
+			objects[metaDoc.Name] = &storedObj{
+				body:         body,
+				contentType:  metaDoc.ContentType,
+				storageClass: sc,
+				generation:   gen,
+				metagen:      1,
+				metadata:     metaDoc.Metadata,
+			}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":         "test-bucket",
+				"name":           metaDoc.Name,
+				"generation":     fmt.Sprintf("%d", gen),
+				"metageneration": "1",
+				"size":           fmt.Sprintf("%d", len(body)),
+				"contentType":    metaDoc.ContentType,
+				"storageClass":   sc,
+				"metadata":       metaDoc.Metadata,
+			})
+
+		case strings.HasPrefix(p, "/storage/v1/b/test-bucket/o/") && strings.HasSuffix(p, "/compose") && r.Method == http.MethodPost:
+			destNameEsc := strings.TrimSuffix(strings.TrimPrefix(p, "/storage/v1/b/test-bucket/o/"), "/compose")
+			destName, _ := url.PathUnescape(destNameEsc)
+			var req struct {
+				SourceObjects []struct {
+					Name string `json:"name"`
+				} `json:"sourceObjects"`
+				Destination struct {
+					ContentType  string `json:"contentType"`
+					StorageClass string `json:"storageClass"`
+				} `json:"destination"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			sc := req.Destination.StorageClass
+			if sc == "" {
+				sc = "STANDARD"
+			}
+			if !validGCSClasses[sc] {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = fmt.Fprintf(w, `{"error":{"code":400,"message":"Invalid compose storageClass %q"}}`, sc)
+				return
+			}
+			var combined bytes.Buffer
+			mu.Lock()
+			for _, src := range req.SourceObjects {
+				if obj, ok := objects[src.Name]; ok {
+					combined.Write(obj.body)
+				}
+			}
+			genSeq++
+			gen := 1000 + genSeq
+			objects[destName] = &storedObj{
+				body:         combined.Bytes(),
+				contentType:  req.Destination.ContentType,
+				storageClass: sc,
+				generation:   gen,
+				metagen:      1,
+				metadata:     map[string]string{},
+			}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":         "test-bucket",
+				"name":           destName,
+				"generation":     fmt.Sprintf("%d", gen),
+				"metageneration": "1",
+				"size":           fmt.Sprintf("%d", combined.Len()),
+				"contentType":    req.Destination.ContentType,
+				"storageClass":   sc,
+			})
+
+		case strings.HasPrefix(p, "/storage/v1/b/test-bucket/o/") && r.Method == http.MethodPatch:
+			nameEsc := strings.TrimPrefix(p, "/storage/v1/b/test-bucket/o/")
+			name, _ := url.PathUnescape(nameEsc)
+			var patch struct {
+				Metadata map[string]*string `json:"metadata"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&patch)
+			mu.Lock()
+			obj, ok := objects[name]
+			if ok {
+				if obj.metadata == nil {
+					obj.metadata = map[string]string{}
+				}
+				for k, v := range patch.Metadata {
+					if v == nil {
+						delete(obj.metadata, k)
+					} else {
+						obj.metadata[k] = *v
+					}
+				}
+				obj.metagen++
+			}
+			mu.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":         "test-bucket",
+				"name":           name,
+				"generation":     fmt.Sprintf("%d", obj.generation),
+				"metageneration": fmt.Sprintf("%d", obj.metagen),
+				"size":           fmt.Sprintf("%d", len(obj.body)),
+				"contentType":    obj.contentType,
+				"storageClass":   obj.storageClass,
+				"metadata":       obj.metadata,
+			})
+
+		case p == "/storage/v1/b/test-bucket/o" && r.Method == http.MethodGet:
+			mu.Lock()
+			var items []map[string]any
+			for name, obj := range objects {
+				items = append(items, map[string]any{
+					"bucket":         "test-bucket",
+					"name":           name,
+					"generation":     fmt.Sprintf("%d", obj.generation),
+					"metageneration": fmt.Sprintf("%d", obj.metagen),
+					"size":           fmt.Sprintf("%d", len(obj.body)),
+					"contentType":    obj.contentType,
+					"storageClass":   obj.storageClass,
+					"metadata":       obj.metadata,
+				})
+			}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "storage#objects", "items": items})
+
+		case strings.HasPrefix(p, "/storage/v1/b/test-bucket/o/") && r.Method == http.MethodGet:
+			nameEsc := strings.TrimPrefix(p, "/storage/v1/b/test-bucket/o/")
+			name, _ := url.PathUnescape(nameEsc)
+			mu.Lock()
+			obj, ok := objects[name]
+			mu.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if r.URL.Query().Get("alt") == "media" {
+				w.Header().Set("Content-Type", obj.contentType)
+				_, _ = w.Write(obj.body)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":         "test-bucket",
+				"name":           name,
+				"generation":     fmt.Sprintf("%d", obj.generation),
+				"metageneration": fmt.Sprintf("%d", obj.metagen),
+				"size":           fmt.Sprintf("%d", len(obj.body)),
+				"contentType":    obj.contentType,
+				"storageClass":   obj.storageClass,
+				"metadata":       obj.metadata,
+			})
+
+		case strings.HasPrefix(p, "/storage/v1/b/test-bucket/o/") && r.Method == http.MethodDelete:
+			nameEsc := strings.TrimPrefix(p, "/storage/v1/b/test-bucket/o/")
+			name, _ := url.PathUnescape(nameEsc)
+			mu.Lock()
+			delete(objects, name)
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer gcsSrv.Close()
+
+	store := gcsstore.NewHTTPEmulatorBackend(gcsSrv.URL, "test-proj", nil)
+	h := NewHandler(HandlerOptions{Store: store})
+
+	cases := []struct {
+		key      string
+		s3Header string
+		wantGCS  string
+		wantS3   string
+	}{
+		{key: "k-empty.bin", s3Header: "", wantGCS: "STANDARD", wantS3: "STANDARD"},
+		{key: "k-std.bin", s3Header: "STANDARD", wantGCS: "STANDARD", wantS3: "STANDARD"},
+		{key: "k-rr.bin", s3Header: "REDUCED_REDUNDANCY", wantGCS: "STANDARD", wantS3: "REDUCED_REDUNDANCY"},
+		{key: "k-it.bin", s3Header: "INTELLIGENT_TIERING", wantGCS: "STANDARD", wantS3: "INTELLIGENT_TIERING"},
+		{key: "k-eoz.bin", s3Header: "EXPRESS_ONEZONE", wantGCS: "STANDARD", wantS3: "EXPRESS_ONEZONE"},
+		{key: "k-sia.bin", s3Header: "STANDARD_IA", wantGCS: "NEARLINE", wantS3: "STANDARD_IA"},
+		{key: "k-ozia.bin", s3Header: "ONEZONE_IA", wantGCS: "NEARLINE", wantS3: "ONEZONE_IA"},
+		{key: "k-gir.bin", s3Header: "GLACIER_IR", wantGCS: "COLDLINE", wantS3: "GLACIER_IR"},
+		{key: "k-glacier.bin", s3Header: "GLACIER", wantGCS: "ARCHIVE", wantS3: "GLACIER"},
+		{key: "k-deep.bin", s3Header: "DEEP_ARCHIVE", wantGCS: "ARCHIVE", wantS3: "DEEP_ARCHIVE"},
+		{key: "k-gcs-near.bin", s3Header: "NEARLINE", wantGCS: "NEARLINE", wantS3: "STANDARD_IA"},
+		{key: "k-unknown.bin", s3Header: "FUTURE_TIER", wantGCS: "STANDARD", wantS3: "STANDARD"},
+	}
+
+	for _, tc := range cases {
+		hdrs := map[string]string{"x-amz-meta-owner": "alice"}
+		if tc.s3Header != "" {
+			hdrs["x-amz-storage-class"] = tc.s3Header
+		}
+		put := doS3Req(h, http.MethodPut, "/test-bucket/"+tc.key, hdrs, []byte("payload-"+tc.key))
+		if put.Code != http.StatusOK {
+			t.Fatalf("PutObject %s (%q) = %d body=%s", tc.key, tc.s3Header, put.Code, put.Body.String())
+		}
+		mu.Lock()
+		gotObj := objects[tc.key]
+		mu.Unlock()
+		if gotObj == nil || gotObj.storageClass != tc.wantGCS {
+			t.Fatalf("PutObject %s stored GCS storageClass = %v, want %q", tc.key, gotObj, tc.wantGCS)
+		}
+
+		head := doS3Req(h, http.MethodHead, "/test-bucket/"+tc.key, nil, nil)
+		if head.Code != http.StatusOK {
+			t.Fatalf("HeadObject %s = %d", tc.key, head.Code)
+		}
+		gotHdr := head.Header().Get("X-Amz-Storage-Class")
+		if tc.wantS3 == "STANDARD" {
+			if gotHdr != "" {
+				t.Fatalf("HeadObject %s unexpectedly emitted X-Amz-Storage-Class=%q for STANDARD", tc.key, gotHdr)
+			}
+		} else if gotHdr != tc.wantS3 {
+			t.Fatalf("HeadObject %s X-Amz-Storage-Class = %q, want %q", tc.key, gotHdr, tc.wantS3)
+		}
+		if leak := head.Header().Get("X-Amz-Meta-_bridge_s3_sc"); leak != "" {
+			t.Fatalf("HeadObject %s leaked internal metadata key: %q", tc.key, leak)
+		}
+	}
+
+	// Verify ListObjectsV2 returns expected S3 StorageClass values.
+	listRes := doS3Req(h, http.MethodGet, "/test-bucket?list-type=2", nil, nil)
+	if listRes.Code != http.StatusOK {
+		t.Fatalf("ListObjectsV2 = %d body=%s", listRes.Code, listRes.Body.String())
+	}
+	var listed listObjectsV2Result
+	if err := xml.Unmarshal(listRes.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("unmarshal ListObjectsV2: %v", err)
+	}
+	listedSC := map[string]string{}
+	for _, c := range listed.Contents {
+		listedSC[c.Key] = c.StorageClass
+	}
+	for _, tc := range cases {
+		if listedSC[tc.key] != tc.wantS3 {
+			t.Fatalf("ListObjectsV2 %s StorageClass = %q, want %q", tc.key, listedSC[tc.key], tc.wantS3)
+		}
+	}
+
+	// CopyObject preserving GLACIER when x-amz-storage-class is omitted, and changing to STANDARD_IA when specified.
+	cpKeep := doS3Req(h, http.MethodPut, "/test-bucket/copied-keep.bin", map[string]string{
+		"x-amz-copy-source": "/test-bucket/k-glacier.bin",
+	}, nil)
+	if cpKeep.Code != http.StatusOK {
+		t.Fatalf("CopyObject keep = %d body=%s", cpKeep.Code, cpKeep.Body.String())
+	}
+	mu.Lock()
+	cpKeepGCS := objects["copied-keep.bin"].storageClass
+	mu.Unlock()
+	if cpKeepGCS != "ARCHIVE" {
+		t.Fatalf("CopyObject keep GCS storageClass = %q, want ARCHIVE", cpKeepGCS)
+	}
+	headKeep := doS3Req(h, http.MethodHead, "/test-bucket/copied-keep.bin", nil, nil)
+	if headKeep.Header().Get("X-Amz-Storage-Class") != "GLACIER" {
+		t.Fatalf("CopyObject keep HeadObject X-Amz-Storage-Class = %q, want GLACIER", headKeep.Header().Get("X-Amz-Storage-Class"))
+	}
+
+	cpChange := doS3Req(h, http.MethodPut, "/test-bucket/copied-change.bin", map[string]string{
+		"x-amz-copy-source":   "/test-bucket/k-glacier.bin",
+		"x-amz-storage-class": "STANDARD_IA",
+	}, nil)
+	if cpChange.Code != http.StatusOK {
+		t.Fatalf("CopyObject change = %d body=%s", cpChange.Code, cpChange.Body.String())
+	}
+	mu.Lock()
+	cpChangeGCS := objects["copied-change.bin"].storageClass
+	mu.Unlock()
+	if cpChangeGCS != "NEARLINE" {
+		t.Fatalf("CopyObject change GCS storageClass = %q, want NEARLINE", cpChangeGCS)
+	}
+	headChange := doS3Req(h, http.MethodHead, "/test-bucket/copied-change.bin", nil, nil)
+	if headChange.Header().Get("X-Amz-Storage-Class") != "STANDARD_IA" {
+		t.Fatalf("CopyObject change HeadObject X-Amz-Storage-Class = %q, want STANDARD_IA", headChange.Header().Get("X-Amz-Storage-Class"))
+	}
+
+	// Multipart upload with x-amz-storage-class: DEEP_ARCHIVE sends ARCHIVE to GCS compose and returns DEEP_ARCHIVE on HeadObject.
+	initRes := doS3Req(h, http.MethodPost, "/test-bucket/mpu-archive.bin?uploads", map[string]string{
+		"x-amz-storage-class": "DEEP_ARCHIVE",
+	}, nil)
+	if initRes.Code != http.StatusOK {
+		t.Fatalf("CreateMultipartUpload = %d body=%s", initRes.Code, initRes.Body.String())
+	}
+	_, after, _ := strings.Cut(initRes.Body.String(), "<UploadId>")
+	uid, _, _ := strings.Cut(after, "</UploadId>")
+	p1 := doS3Req(h, http.MethodPut, fmt.Sprintf("/test-bucket/mpu-archive.bin?partNumber=1&uploadId=%s", uid), nil, []byte("part-1"))
+	if p1.Code != http.StatusOK {
+		t.Fatalf("UploadPart 1 = %d", p1.Code)
+	}
+	compXML := fmt.Sprintf(`<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>%s</ETag></Part></CompleteMultipartUpload>`, p1.Header().Get("ETag"))
+	compRes := doS3Req(h, http.MethodPost, "/test-bucket/mpu-archive.bin?uploadId="+uid, nil, []byte(compXML))
+	if compRes.Code != http.StatusOK {
+		t.Fatalf("CompleteMultipartUpload = %d body=%s", compRes.Code, compRes.Body.String())
+	}
+	mu.Lock()
+	mpuGCS := objects["mpu-archive.bin"].storageClass
+	mu.Unlock()
+	if mpuGCS != "ARCHIVE" {
+		t.Fatalf("CompleteMultipartUpload GCS storageClass = %q, want ARCHIVE", mpuGCS)
+	}
+	headMPU := doS3Req(h, http.MethodHead, "/test-bucket/mpu-archive.bin", nil, nil)
+	if headMPU.Header().Get("X-Amz-Storage-Class") != "DEEP_ARCHIVE" {
+		t.Fatalf("CompleteMultipartUpload HeadObject X-Amz-Storage-Class = %q, want DEEP_ARCHIVE", headMPU.Header().Get("X-Amz-Storage-Class"))
 	}
 }

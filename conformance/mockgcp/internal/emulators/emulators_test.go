@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
 	"strings"
 	"testing"
 	"time"
@@ -879,5 +881,338 @@ func TestGCSEmulatorPatchRFC7396RewriteAndComposeStorageClass(t *testing.T) {
 	)
 	if code != http.StatusOK || compOut["storageClass"] != "COLDLINE" || compOut["contentType"] != "text/plain" {
 		t.Fatalf("compose destination.storageClass = (%d, %+v)", code, compOut)
+	}
+}
+
+func TestGCSEmulatorMultipartUploadAndIfGenerationMatch(t *testing.T) {
+	gcs := NewGCSEmulator()
+	srv := httptest.NewServer(gcs.Handler())
+	defer srv.Close()
+
+	resp, err := http.Post(srv.URL+"/storage/v1/b?project=demo-project", "application/json", strings.NewReader(`{"name":"mp-bkt"}`))
+	if err != nil {
+		t.Fatalf("CreateBucket: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("CreateBucket status = %d", resp.StatusCode)
+	}
+
+	buildMultipart := func(metaJSON, part2CT string, media []byte) (string, *bytes.Buffer) {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		p1, err := mw.CreatePart(textproto.MIMEHeader{"Content-Type": {"application/json; charset=UTF-8"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = p1.Write([]byte(metaJSON))
+		p2, err := mw.CreatePart(textproto.MIMEHeader{"Content-Type": {part2CT}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = p2.Write(media)
+		_ = mw.Close()
+		return "multipart/related; boundary=" + mw.Boundary(), &buf
+	}
+
+	// 1. Multipart upload with %2F object name, metadata, storageClass=NEARLINE, contentType, and ifGenerationMatch=0.
+	ctHdr, body := buildMultipart(
+		`{"name":"nested/sub/doc.txt","contentType":"text/markdown","storageClass":"NEARLINE","metadata":{"k1":"v1","_bridge_chk_md5":"abc"}}`,
+		"application/octet-stream",
+		[]byte("# hello multipart"),
+	)
+	upReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/upload/storage/v1/b/mp-bkt/o?uploadType=multipart&ifGenerationMatch=0", body)
+	upReq.Header.Set("Content-Type", ctHdr)
+	upResp, err := http.DefaultClient.Do(upReq)
+	if err != nil {
+		t.Fatalf("multipart upload: %v", err)
+	}
+	var upObj gcsObjectWire
+	_ = json.NewDecoder(upResp.Body).Decode(&upObj)
+	_ = upResp.Body.Close()
+	if upResp.StatusCode != http.StatusOK {
+		t.Fatalf("multipart upload status = %d, want 200", upResp.StatusCode)
+	}
+	if upObj.Name != "nested/sub/doc.txt" || upObj.ContentType != "text/markdown" || upObj.StorageClass != "NEARLINE" {
+		t.Fatalf("unexpected upload response object: %+v", upObj)
+	}
+	if upObj.Metadata["k1"] != "v1" || upObj.Metadata["_bridge_chk_md5"] != "abc" {
+		t.Fatalf("unexpected upload metadata: %+v", upObj.Metadata)
+	}
+
+	// Verify persisted via GET metadata and GET ?alt=media using %2F encoding.
+	metaResp, err := http.Get(srv.URL + "/storage/v1/b/mp-bkt/o/nested%2Fsub%2Fdoc.txt")
+	if err != nil {
+		t.Fatalf("GET metadata: %v", err)
+	}
+	var gotMeta gcsObjectWire
+	_ = json.NewDecoder(metaResp.Body).Decode(&gotMeta)
+	_ = metaResp.Body.Close()
+	if metaResp.StatusCode != http.StatusOK || gotMeta.StorageClass != "NEARLINE" || gotMeta.ContentType != "text/markdown" || gotMeta.Metadata["k1"] != "v1" {
+		t.Fatalf("GET metadata = (%d, %+v)", metaResp.StatusCode, gotMeta)
+	}
+
+	mediaResp, err := http.Get(srv.URL + "/storage/v1/b/mp-bkt/o/nested%2Fsub%2Fdoc.txt?alt=media")
+	if err != nil {
+		t.Fatalf("GET media: %v", err)
+	}
+	gotData, _ := io.ReadAll(mediaResp.Body)
+	_ = mediaResp.Body.Close()
+	if mediaResp.StatusCode != http.StatusOK || string(gotData) != "# hello multipart" || mediaResp.Header.Get("Content-Type") != "text/markdown" {
+		t.Fatalf("GET media = (%d, %q, ct=%q)", mediaResp.StatusCode, string(gotData), mediaResp.Header.Get("Content-Type"))
+	}
+
+	// 2. Second upload with ifGenerationMatch=0 fails with 412 Precondition Failed.
+	ctHdr2, body2 := buildMultipart(`{"name":"nested/sub/doc.txt"}`, "text/plain", []byte("dup"))
+	dupReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/upload/storage/v1/b/mp-bkt/o?uploadType=multipart&ifGenerationMatch=0", body2)
+	dupReq.Header.Set("Content-Type", ctHdr2)
+	dupResp, err := http.DefaultClient.Do(dupReq)
+	if err != nil {
+		t.Fatalf("dup ifGenerationMatch=0: %v", err)
+	}
+	_ = dupResp.Body.Close()
+	if dupResp.StatusCode != http.StatusPreconditionFailed {
+		t.Fatalf("ifGenerationMatch=0 on existing object status = %d, want 412", dupResp.StatusCode)
+	}
+
+	// 3. Matching ifGenerationMatch=<gen> succeeds; wrong generation returns 412.
+	ctHdrBadGen, bodyBadGen := buildMultipart(`{"name":"nested/sub/doc.txt"}`, "text/plain", []byte("bad"))
+	badGenReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/upload/storage/v1/b/mp-bkt/o?uploadType=multipart&ifGenerationMatch=999999", bodyBadGen)
+	badGenReq.Header.Set("Content-Type", ctHdrBadGen)
+	badGenResp, err := http.DefaultClient.Do(badGenReq)
+	if err != nil {
+		t.Fatalf("bad ifGenerationMatch: %v", err)
+	}
+	_ = badGenResp.Body.Close()
+	if badGenResp.StatusCode != http.StatusPreconditionFailed {
+		t.Fatalf("mismatched ifGenerationMatch status = %d, want 412", badGenResp.StatusCode)
+	}
+
+	ctHdrMatch, bodyMatch := buildMultipart(`{"name":"nested/sub/doc.txt","storageClass":"COLDLINE"}`, "text/plain", []byte("updated"))
+	matchReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/upload/storage/v1/b/mp-bkt/o?uploadType=multipart&ifGenerationMatch="+upObj.Generation, bodyMatch)
+	matchReq.Header.Set("Content-Type", ctHdrMatch)
+	matchResp, err := http.DefaultClient.Do(matchReq)
+	if err != nil {
+		t.Fatalf("matching ifGenerationMatch: %v", err)
+	}
+	var updatedObj gcsObjectWire
+	_ = json.NewDecoder(matchResp.Body).Decode(&updatedObj)
+	_ = matchResp.Body.Close()
+	if matchResp.StatusCode != http.StatusOK || updatedObj.StorageClass != "COLDLINE" {
+		t.Fatalf("matching ifGenerationMatch = (%d, %+v)", matchResp.StatusCode, updatedObj)
+	}
+
+	// 4. Multipart fallback: empty JSON name falls back to ?name=, omitted storageClass defaults to STANDARD, omitted JSON contentType falls back to part2 Content-Type.
+	ctHdrFB, bodyFB := buildMultipart(`{"metadata":{"fb":"1"}}`, "text/csv", []byte("a,b\n1,2\n"))
+	fbReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/upload/storage/v1/b/mp-bkt/o?uploadType=multipart&name=fallback%2Fdata.csv", bodyFB)
+	fbReq.Header.Set("Content-Type", ctHdrFB)
+	fbResp, err := http.DefaultClient.Do(fbReq)
+	if err != nil {
+		t.Fatalf("multipart fallback: %v", err)
+	}
+	var fbObj gcsObjectWire
+	_ = json.NewDecoder(fbResp.Body).Decode(&fbObj)
+	_ = fbResp.Body.Close()
+	if fbResp.StatusCode != http.StatusOK || fbObj.Name != "fallback/data.csv" || fbObj.StorageClass != "STANDARD" || fbObj.ContentType != "text/csv" || fbObj.Metadata["fb"] != "1" {
+		t.Fatalf("multipart fallback object = (%d, %+v)", fbResp.StatusCode, fbObj)
+	}
+
+	// 5. uploadType=media still honors ifGenerationMatch=0.
+	mediaNewReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/upload/storage/v1/b/mp-bkt/o?uploadType=media&name=media-only.txt&ifGenerationMatch=0", strings.NewReader("media-bytes"))
+	mediaNewReq.Header.Set("Content-Type", "text/plain")
+	mediaNewResp, err := http.DefaultClient.Do(mediaNewReq)
+	if err != nil {
+		t.Fatalf("media ifGenerationMatch=0 create: %v", err)
+	}
+	_ = mediaNewResp.Body.Close()
+	if mediaNewResp.StatusCode != http.StatusOK {
+		t.Fatalf("media create status = %d, want 200", mediaNewResp.StatusCode)
+	}
+	mediaDupReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/upload/storage/v1/b/mp-bkt/o?uploadType=media&name=media-only.txt&ifGenerationMatch=0", strings.NewReader("media-bytes-2"))
+	mediaDupReq.Header.Set("Content-Type", "text/plain")
+	mediaDupResp, err := http.DefaultClient.Do(mediaDupReq)
+	if err != nil {
+		t.Fatalf("media ifGenerationMatch=0 dup: %v", err)
+	}
+	_ = mediaDupResp.Body.Close()
+	if mediaDupResp.StatusCode != http.StatusPreconditionFailed {
+		t.Fatalf("media ifGenerationMatch=0 dup status = %d, want 412", mediaDupResp.StatusCode)
+	}
+}
+
+func TestGCSEmulatorRejectsInvalidStorageClass(t *testing.T) {
+	gcs := NewGCSEmulator()
+	srv := httptest.NewServer(gcs.Handler())
+	defer srv.Close()
+
+	resp, err := http.Post(srv.URL+"/storage/v1/b?project=demo-project", "application/json", strings.NewReader(`{"name":"sc-bkt"}`))
+	if err != nil {
+		t.Fatalf("CreateBucket: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	// Seed a valid object for rewrite & compose tests.
+	seedResp, err := http.Post(srv.URL+"/upload/storage/v1/b/sc-bkt/o?uploadType=media&name=seed.txt", "text/plain", strings.NewReader("seed"))
+	if err != nil {
+		t.Fatalf("seed upload: %v", err)
+	}
+	_ = seedResp.Body.Close()
+	if seedResp.StatusCode != http.StatusOK {
+		t.Fatalf("seed upload = %d", seedResp.StatusCode)
+	}
+
+	// 1. Multipart upload with invalid storageClass ("GLACIER") -> 400.
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	p1, _ := mw.CreatePart(textproto.MIMEHeader{"Content-Type": {"application/json; charset=UTF-8"}})
+	_, _ = p1.Write([]byte(`{"name":"bad-sc.txt","storageClass":"GLACIER"}`))
+	p2, _ := mw.CreatePart(textproto.MIMEHeader{"Content-Type": {"text/plain"}})
+	_, _ = p2.Write([]byte("hello"))
+	_ = mw.Close()
+
+	mpReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/upload/storage/v1/b/sc-bkt/o?uploadType=multipart", &buf)
+	mpReq.Header.Set("Content-Type", "multipart/related; boundary="+mw.Boundary())
+	mpResp, err := http.DefaultClient.Do(mpReq)
+	if err != nil {
+		t.Fatalf("multipart invalid storageClass: %v", err)
+	}
+	_ = mpResp.Body.Close()
+	if mpResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("multipart invalid storageClass status = %d, want 400", mpResp.StatusCode)
+	}
+
+	// 2. Rewrite with invalid storageClass -> 400.
+	rwResp, err := http.Post(srv.URL+"/storage/v1/b/sc-bkt/o/seed.txt/rewriteTo/b/sc-bkt/o/seed.txt", "application/json", strings.NewReader(`{"storageClass":"GLACIER"}`))
+	if err != nil {
+		t.Fatalf("rewrite invalid storageClass: %v", err)
+	}
+	_ = rwResp.Body.Close()
+	if rwResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("rewrite invalid storageClass status = %d, want 400", rwResp.StatusCode)
+	}
+
+	// 3. Compose with invalid storageClass -> 400.
+	compResp, err := http.Post(srv.URL+"/storage/v1/b/sc-bkt/o/comp.txt/compose", "application/json", strings.NewReader(`{"sourceObjects":[{"name":"seed.txt"}],"destination":{"storageClass":"GLACIER"}}`))
+	if err != nil {
+		t.Fatalf("compose invalid storageClass: %v", err)
+	}
+	_ = compResp.Body.Close()
+	if compResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("compose invalid storageClass status = %d, want 400", compResp.StatusCode)
+	}
+}
+
+func TestGCSEmulatorComposeIfGenerationMatch(t *testing.T) {
+	gcs := NewGCSEmulator()
+	srv := httptest.NewServer(gcs.Handler())
+	defer srv.Close()
+
+	resp, err := http.Post(srv.URL+"/storage/v1/b?project=demo-project", "application/json", strings.NewReader(`{"name":"cmp-bkt"}`))
+	if err != nil {
+		t.Fatalf("CreateBucket: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("CreateBucket status = %d", resp.StatusCode)
+	}
+
+	for _, src := range []struct {
+		name string
+		body string
+	}{
+		{"p1.txt", "hello-"},
+		{"p2.txt", "world"},
+	} {
+		up, err := http.Post(srv.URL+"/upload/storage/v1/b/cmp-bkt/o?uploadType=media&name="+src.name, "text/plain", strings.NewReader(src.body))
+		if err != nil {
+			t.Fatalf("upload %s: %v", src.name, err)
+		}
+		_ = up.Body.Close()
+		if up.StatusCode != http.StatusOK {
+			t.Fatalf("upload %s status = %d", src.name, up.StatusCode)
+		}
+	}
+
+	// 1. Compose with ?ifGenerationMatch=0 on absent destination succeeds (200).
+	c1, err := http.Post(
+		srv.URL+"/storage/v1/b/cmp-bkt/o/dest.txt/compose?ifGenerationMatch=0",
+		"application/json",
+		strings.NewReader(`{"sourceObjects":[{"name":"p1.txt"},{"name":"p2.txt"}],"destination":{"contentType":"text/plain"}}`),
+	)
+	if err != nil {
+		t.Fatalf("compose create: %v", err)
+	}
+	var obj1 gcsObjectWire
+	_ = json.NewDecoder(c1.Body).Decode(&obj1)
+	_ = c1.Body.Close()
+	if c1.StatusCode != http.StatusOK {
+		t.Fatalf("compose ifGenerationMatch=0 create status = %d, want 200", c1.StatusCode)
+	}
+
+	// 2. Second compose with ?ifGenerationMatch=0 on existing destination returns 412 and leaves body untouched.
+	c2, err := http.Post(
+		srv.URL+"/storage/v1/b/cmp-bkt/o/dest.txt/compose?ifGenerationMatch=0",
+		"application/json",
+		strings.NewReader(`{"sourceObjects":[{"name":"p2.txt"}],"destination":{"contentType":"text/plain"}}`),
+	)
+	if err != nil {
+		t.Fatalf("compose dup: %v", err)
+	}
+	_ = c2.Body.Close()
+	if c2.StatusCode != http.StatusPreconditionFailed {
+		t.Fatalf("compose ifGenerationMatch=0 existing status = %d, want 412", c2.StatusCode)
+	}
+
+	// 3. Mismatched non-zero ?ifGenerationMatch returns 412.
+	cBadGen, err := http.Post(
+		srv.URL+"/storage/v1/b/cmp-bkt/o/dest.txt/compose?ifGenerationMatch=999999",
+		"application/json",
+		strings.NewReader(`{"sourceObjects":[{"name":"p2.txt"}]}`),
+	)
+	if err != nil {
+		t.Fatalf("compose bad gen: %v", err)
+	}
+	_ = cBadGen.Body.Close()
+	if cBadGen.StatusCode != http.StatusPreconditionFailed {
+		t.Fatalf("compose mismatched ifGenerationMatch status = %d, want 412", cBadGen.StatusCode)
+	}
+
+	// Verify body is still "hello-world".
+	gResp, err := http.Get(srv.URL + "/storage/v1/b/cmp-bkt/o/dest.txt?alt=media")
+	if err != nil {
+		t.Fatalf("GET dest.txt: %v", err)
+	}
+	gBytes, _ := io.ReadAll(gResp.Body)
+	_ = gResp.Body.Close()
+	if gResp.StatusCode != http.StatusOK || string(gBytes) != "hello-world" {
+		t.Fatalf("dest.txt after 412 = (%d, %q), want (200, hello-world)", gResp.StatusCode, string(gBytes))
+	}
+
+	// 4. Matching ?ifGenerationMatch=<curGen> succeeds (200) and updates object.
+	cMatch, err := http.Post(
+		srv.URL+"/storage/v1/b/cmp-bkt/o/dest.txt/compose?ifGenerationMatch="+obj1.Generation,
+		"application/json",
+		strings.NewReader(`{"sourceObjects":[{"name":"p2.txt"},{"name":"p1.txt"}],"destination":{"contentType":"text/plain"}}`),
+	)
+	if err != nil {
+		t.Fatalf("compose matching gen: %v", err)
+	}
+	_ = cMatch.Body.Close()
+	if cMatch.StatusCode != http.StatusOK {
+		t.Fatalf("compose matching ifGenerationMatch status = %d, want 200", cMatch.StatusCode)
+	}
+
+	// 5. Invalid ?ifGenerationMatch returns 400.
+	cInv, err := http.Post(
+		srv.URL+"/storage/v1/b/cmp-bkt/o/dest.txt/compose?ifGenerationMatch=notanint",
+		"application/json",
+		strings.NewReader(`{"sourceObjects":[{"name":"p1.txt"}]}`),
+	)
+	if err != nil {
+		t.Fatalf("compose invalid gen: %v", err)
+	}
+	_ = cInv.Body.Close()
+	if cInv.StatusCode != http.StatusBadRequest {
+		t.Fatalf("compose invalid ifGenerationMatch status = %d, want 400", cInv.StatusCode)
 	}
 }
