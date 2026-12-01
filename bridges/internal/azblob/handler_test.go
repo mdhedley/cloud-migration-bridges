@@ -904,3 +904,224 @@ func TestAzBlobSetTierAndTagsPreserveETagAndEnforcePreconditions(t *testing.T) {
 		t.Fatalf("PUT ?comp=properties failed to rotate ETag: etag2=%q etag3=%q", etag2, etag3)
 	}
 }
+
+func TestAzBlobPutMetadataAndHeadRoundTripWithLiveGCSMock(t *testing.T) {
+	type storedObj struct {
+		body         []byte
+		contentType  string
+		storageClass string
+		generation   int64
+		metagen      int64
+		metadata     map[string]string
+	}
+	var (
+		mu         sync.Mutex
+		objects    = map[string]*storedObj{}
+		failPatch  int
+		sawSCInPat bool
+	)
+
+	gcsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case p == "/storage/v1/b/checkpoints" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "checkpoints", "timeCreated": "2026-01-01T00:00:00Z"})
+
+		case p == "/upload/storage/v1/b/checkpoints/o" && r.Method == http.MethodPost:
+			name := r.URL.Query().Get("name")
+			body, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			objects[name] = &storedObj{
+				body:         body,
+				contentType:  "application/octet-stream",
+				storageClass: "STANDARD",
+				generation:   100,
+				metagen:      1,
+				metadata:     map[string]string{},
+			}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":         "checkpoints",
+				"name":           name,
+				"generation":     "100",
+				"metageneration": "1",
+				"size":           fmt.Sprintf("%d", len(body)),
+				"contentType":    "application/octet-stream",
+				"storageClass":   "STANDARD",
+			})
+
+		case strings.HasPrefix(p, "/storage/v1/b/checkpoints/o/") && r.Method == http.MethodPatch:
+			name := strings.TrimPrefix(p, "/storage/v1/b/checkpoints/o/")
+			raw, _ := io.ReadAll(r.Body)
+			var top map[string]json.RawMessage
+			_ = json.Unmarshal(raw, &top)
+			if _, hasSC := top["storageClass"]; hasSC {
+				mu.Lock()
+				sawSCInPat = true
+				mu.Unlock()
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"code":400,"message":"storageClass immutable"}}`))
+				return
+			}
+			mu.Lock()
+			if failPatch != 0 {
+				code := failPatch
+				failPatch = 0
+				mu.Unlock()
+				w.WriteHeader(code)
+				_, _ = fmt.Fprintf(w, `{"error":{"code":%d}}`, code)
+				return
+			}
+			obj, ok := objects[name]
+			if !ok {
+				mu.Unlock()
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if metaRaw, hasMeta := top["metadata"]; hasMeta {
+				var mp map[string]json.RawMessage
+				if json.Unmarshal(metaRaw, &mp) == nil {
+					for k, v := range mp {
+						if string(v) == "null" {
+							delete(obj.metadata, k)
+						} else {
+							var sv string
+							if json.Unmarshal(v, &sv) == nil {
+								obj.metadata[k] = sv
+							}
+						}
+					}
+				}
+			}
+			obj.metagen++
+			resp := map[string]any{
+				"bucket":         "checkpoints",
+				"name":           name,
+				"generation":     fmt.Sprintf("%d", obj.generation),
+				"metageneration": fmt.Sprintf("%d", obj.metagen),
+				"size":           fmt.Sprintf("%d", len(obj.body)),
+				"contentType":    obj.contentType,
+				"storageClass":   obj.storageClass,
+				"metadata":       obj.metadata,
+			}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(resp)
+
+		case strings.HasPrefix(p, "/storage/v1/b/checkpoints/o/") && r.Method == http.MethodGet:
+			name := strings.TrimPrefix(p, "/storage/v1/b/checkpoints/o/")
+			mu.Lock()
+			obj, ok := objects[name]
+			var resp map[string]any
+			if ok {
+				resp = map[string]any{
+					"bucket":         "checkpoints",
+					"name":           name,
+					"generation":     fmt.Sprintf("%d", obj.generation),
+					"metageneration": fmt.Sprintf("%d", obj.metagen),
+					"size":           fmt.Sprintf("%d", len(obj.body)),
+					"contentType":    obj.contentType,
+					"storageClass":   obj.storageClass,
+					"metadata":       obj.metadata,
+				}
+			}
+			mu.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer gcsSrv.Close()
+
+	store := gcsstore.NewHTTPEmulatorBackend(gcsSrv.URL, "test-proj", nil)
+	deriver, err := auth.NewHMACUDKDeriver(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(HandlerOptions{
+		Store:       store,
+		AccountName: "e2e",
+		UDKDeriver:  deriver,
+	})
+
+	// 1. PutBlob with initial metadata -> 201 Created.
+	putRes := doAzReq(h, http.MethodPut, "/e2e/checkpoints/partition-0", map[string]string{
+		"x-ms-blob-type":  "BlockBlob",
+		"x-ms-meta-stale": "old",
+	}, []byte("checkpoint-init"))
+	if putRes.Code != http.StatusCreated {
+		t.Fatalf("PutBlob = %d body=%s", putRes.Code, putRes.Body.String())
+	}
+	etag1 := putRes.Header().Get("ETag")
+
+	// 2. Acquire lease -> PUT ?comp=metadata with If-Match + lease -> 200 OK.
+	acq := doAzReq(h, http.MethodPut, "/e2e/checkpoints/partition-0?comp=lease", map[string]string{
+		"x-ms-lease-action":   "acquire",
+		"x-ms-lease-duration": "30",
+	}, nil)
+	if acq.Code != http.StatusCreated {
+		t.Fatalf("Lease acquire = %d body=%s", acq.Code, acq.Body.String())
+	}
+	leaseID := acq.Header().Get("X-Ms-Lease-Id")
+
+	metaRes := doAzReq(h, http.MethodPut, "/e2e/checkpoints/partition-0?comp=metadata", map[string]string{
+		"If-Match":                 etag1,
+		"x-ms-lease-id":            leaseID,
+		"x-ms-meta-offset":         "42",
+		"x-ms-meta-sequencenumber": "7",
+	}, nil)
+	if metaRes.Code != http.StatusOK {
+		t.Fatalf("PUT ?comp=metadata = %d body=%s", metaRes.Code, metaRes.Body.String())
+	}
+
+	// 3. HEAD returns x-ms-meta-offset=42, x-ms-meta-sequencenumber=7, and old stale key is gone.
+	headRes := doAzReq(h, http.MethodHead, "/e2e/checkpoints/partition-0", nil, nil)
+	if headRes.Code != http.StatusOK {
+		t.Fatalf("HEAD = %d", headRes.Code)
+	}
+	if got := headRes.Header().Get("x-ms-meta-offset"); got != "42" {
+		t.Fatalf("x-ms-meta-offset = %q, want %q", got, "42")
+	}
+	if got := headRes.Header().Get("x-ms-meta-sequencenumber"); got != "7" {
+		t.Fatalf("x-ms-meta-sequencenumber = %q, want %q", got, "7")
+	}
+	if got := headRes.Header().Get("x-ms-meta-stale"); got != "" {
+		t.Fatalf("expected removed x-ms-meta-stale to be empty, got %q", got)
+	}
+	mu.Lock()
+	sawSC := sawSCInPat
+	mu.Unlock()
+	if sawSC {
+		t.Fatal("PATCH unexpectedly contained storageClass")
+	}
+
+	// 4. Error propagation: GCS PATCH 412 surfaces as 412 ConditionNotMet, and PutBlob PATCH 400 fails (never 201).
+	etag2 := headRes.Header().Get("ETag")
+	mu.Lock()
+	failPatch = http.StatusPreconditionFailed
+	mu.Unlock()
+	errMeta := doAzReq(h, http.MethodPut, "/e2e/checkpoints/partition-0?comp=metadata", map[string]string{
+		"If-Match":         etag2,
+		"x-ms-lease-id":    leaseID,
+		"x-ms-meta-offset": "43",
+	}, nil)
+	if errMeta.Code != http.StatusPreconditionFailed {
+		t.Fatalf("PUT ?comp=metadata when GCS PATCH returns 412 = %d, want 412 (body=%s)", errMeta.Code, errMeta.Body.String())
+	}
+
+	mu.Lock()
+	failPatch = http.StatusBadRequest
+	mu.Unlock()
+	errPut := doAzReq(h, http.MethodPut, "/e2e/checkpoints/partition-err", map[string]string{
+		"x-ms-blob-type":   "BlockBlob",
+		"x-ms-meta-offset": "1",
+	}, []byte("err"))
+	if errPut.Code < 400 {
+		t.Fatalf("PutBlob when GCS PATCH returns 400 = %d, want >= 400", errPut.Code)
+	}
+}

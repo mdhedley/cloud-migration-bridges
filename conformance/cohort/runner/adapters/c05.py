@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from typing import Any
 
@@ -24,13 +25,19 @@ def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
     shards = kin.list_shards(StreamName=stream).get("Shards") or []
     if not shards:
         raise AssertionError(f"C-05 ListShards returned empty for {stream}")
-    shard_id = shards[0]["ShardId"]
+    known_shards = {s["ShardId"] for s in shards}
 
+    expected_bytes = f"kcl-socket-event-{ctx.run_id}-{tag}".encode("utf-8")
     put_res = kin.put_record(
         StreamName=stream,
-        Data=f"kcl-socket-event-{ctx.run_id}-{tag}".encode("utf-8"),
+        Data=expected_bytes,
         PartitionKey=f"kcl-{tag}",
     )
+    shard_id = put_res["ShardId"]
+    if shard_id not in known_shards:
+        raise AssertionError(
+            f"C-05 PutRecord returned unexpected ShardId {shard_id!r}; known={sorted(known_shards)!r}"
+        )
     seq = put_res["SequenceNumber"]
 
     it = kin.get_shard_iterator(
@@ -39,9 +46,24 @@ def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
         ShardIteratorType="AT_SEQUENCE_NUMBER",
         StartingSequenceNumber=seq,
     )["ShardIterator"]
-    recs = kin.get_records(ShardIterator=it, Limit=10).get("Records") or []
-    if not any(f"kcl-socket-event-{ctx.run_id}-{tag}".encode("utf-8") == r.get("Data") for r in recs):
-        raise AssertionError(f"C-05 GetRecords did not return written record: {recs!r}")
+
+    deadline = time.monotonic() + 15.0
+    found = False
+    last_recs: list[dict[str, Any]] = []
+    for attempt in range(15):
+        resp = kin.get_records(ShardIterator=it, Limit=10)
+        recs = resp.get("Records") or []
+        last_recs = recs
+        if any(expected_bytes == r.get("Data") for r in recs):
+            found = True
+            break
+        it = resp.get("NextShardIterator") or it
+        if attempt < 14 and time.monotonic() < deadline:
+            time.sleep(0.5)
+        else:
+            break
+    if not found:
+        raise AssertionError(f"C-05 GetRecords did not return written record: {last_recs!r}")
     checks.append("kinesis_put_iterator_get_records")
 
     # KCL lease checkpoint table update in DynamoDB

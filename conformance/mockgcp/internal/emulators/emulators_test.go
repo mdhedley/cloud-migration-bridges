@@ -691,3 +691,193 @@ func TestFirestoreAndPubSubAdversarialRegressions(t *testing.T) {
 		t.Fatalf("publishLocked([nil]) = %v, want empty", ids)
 	}
 }
+
+func TestGCSEmulatorPatchRFC7396RewriteAndComposeStorageClass(t *testing.T) {
+	gcs := NewGCSEmulator()
+	srv := httptest.NewServer(gcs.Handler())
+	defer srv.Close()
+
+	// Create source and destination buckets.
+	for _, bkt := range []string{"src-bkt", "dst-bkt"} {
+		resp, err := http.Post(srv.URL+"/storage/v1/b?project=demo-project", "application/json", strings.NewReader(`{"name":"`+bkt+`"}`))
+		if err != nil {
+			t.Fatalf("CreateBucket %s: %v", bkt, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("CreateBucket %s status = %d", bkt, resp.StatusCode)
+		}
+	}
+
+	// Upload object with %2F in name.
+	upResp, err := http.Post(srv.URL+"/upload/storage/v1/b/src-bkt/o?uploadType=media&name=dir%2Fitem.txt", "text/plain", strings.NewReader("payload-123"))
+	if err != nil {
+		t.Fatalf("Upload: %v", err)
+	}
+	var uploaded gcsObjectWire
+	_ = json.NewDecoder(upResp.Body).Decode(&uploaded)
+	_ = upResp.Body.Close()
+	if upResp.StatusCode != http.StatusOK || uploaded.Metageneration != "1" {
+		t.Fatalf("Upload = (%d, %+v)", upResp.StatusCode, uploaded)
+	}
+
+	doJSON := func(method, urlStr, body string) (int, map[string]any) {
+		t.Helper()
+		req, err := http.NewRequest(method, urlStr, strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("NewRequest %s %s: %v", method, urlStr, err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("Do %s %s: %v", method, urlStr, err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	objURL := srv.URL + "/storage/v1/b/src-bkt/o/dir%2Fitem.txt"
+
+	// 1. Malformed JSON -> 400.
+	if code, _ := doJSON(http.MethodPatch, objURL, `{bad`); code != http.StatusBadRequest {
+		t.Fatalf("malformed PATCH status = %d, want 400", code)
+	}
+
+	// 2. PATCH with storageClass -> 400 (immutable on Objects: patch).
+	if code, _ := doJSON(http.MethodPatch, objURL, `{"storageClass":"NEARLINE"}`); code != http.StatusBadRequest {
+		t.Fatalf("PATCH storageClass status = %d, want 400", code)
+	}
+
+	// 3. Initial PATCH sets multiple metadata keys (metageneration 1 -> 2).
+	code, out := doJSON(http.MethodPatch, objURL, `{"metadata":{"a":"1","b":"2","c":"3"}}`)
+	if code != http.StatusOK || out["metageneration"] != "2" {
+		t.Fatalf("PATCH initial = (%d, %+v)", code, out)
+	}
+
+	// 4. Partial PATCH preserves unmentioned keys and deletes null-tombstoned key (metageneration 2 -> 3).
+	code, out = doJSON(http.MethodPatch, objURL, `{"metadata":{"b":null,"d":"4"}}`)
+	if code != http.StatusOK || out["metageneration"] != "3" {
+		t.Fatalf("PATCH merge/delete = (%d, %+v)", code, out)
+	}
+	metaMap, _ := out["metadata"].(map[string]any)
+	if _, hasB := metaMap["b"]; hasB {
+		t.Fatalf("expected key 'b' to be deleted, not empty string: %+v", metaMap)
+	}
+	if metaMap["a"] != "1" || metaMap["c"] != "3" || metaMap["d"] != "4" {
+		t.Fatalf("partial PATCH did not preserve/update keys: %+v", metaMap)
+	}
+
+	// 5. PATCH {} and PATCH {"metadata":{}} preserve existing metadata (metageneration 3 -> 4 -> 5).
+	code, out = doJSON(http.MethodPatch, objURL, `{}`)
+	if code != http.StatusOK || out["metageneration"] != "4" {
+		t.Fatalf("PATCH {} = (%d, %+v)", code, out)
+	}
+	if m, _ := out["metadata"].(map[string]any); m["a"] != "1" || m["c"] != "3" || m["d"] != "4" {
+		t.Fatalf("PATCH {} wiped metadata: %+v", m)
+	}
+	code, out = doJSON(http.MethodPatch, objURL, `{"metadata":{}}`)
+	if code != http.StatusOK || out["metageneration"] != "5" {
+		t.Fatalf("PATCH empty metadata = (%d, %+v)", code, out)
+	}
+	if m, _ := out["metadata"].(map[string]any); m["a"] != "1" || m["c"] != "3" || m["d"] != "4" {
+		t.Fatalf("PATCH empty metadata wiped metadata: %+v", m)
+	}
+
+	// 6. Omitted metadata on PATCH preserves metadata; contentType null clears contentType.
+	code, out = doJSON(http.MethodPatch, objURL, `{"contentType":"application/json"}`)
+	if code != http.StatusOK || out["contentType"] != "application/json" || out["metageneration"] != "6" {
+		t.Fatalf("PATCH contentType = (%d, %+v)", code, out)
+	}
+	if m, _ := out["metadata"].(map[string]any); m["a"] != "1" {
+		t.Fatalf("PATCH contentType wiped metadata: %+v", m)
+	}
+	code, out = doJSON(http.MethodPatch, objURL, `{"contentType":null}`)
+	if code != http.StatusOK || out["metageneration"] != "7" {
+		t.Fatalf("PATCH contentType null = (%d, %+v)", code, out)
+	}
+	if _, hasCT := out["contentType"]; hasCT {
+		t.Fatalf("expected contentType cleared on null, got %+v", out["contentType"])
+	}
+
+	// 7. PATCH {"metadata": null} clears all metadata.
+	code, out = doJSON(http.MethodPatch, objURL, `{"metadata":null}`)
+	if code != http.StatusOK || out["metageneration"] != "8" {
+		t.Fatalf("PATCH metadata null = (%d, %+v)", code, out)
+	}
+	if _, hasMeta := out["metadata"]; hasMeta {
+		t.Fatalf("expected metadata cleared on PATCH null, got %+v", out["metadata"])
+	}
+
+	// 8. PUT (Objects: update) replaces metadata, rejects storageClass change with 400, clears omitted metadata.
+	code, out = doJSON(http.MethodPut, objURL, `{"contentType":"text/plain","storageClass":"STANDARD","metadata":{"x":"1","y":"2"}}`)
+	if code != http.StatusOK || out["metageneration"] != "9" {
+		t.Fatalf("PUT replace metadata = (%d, %+v)", code, out)
+	}
+	if code, _ := doJSON(http.MethodPut, objURL, `{"storageClass":"COLDLINE","metadata":{"x":"1"}}`); code != http.StatusBadRequest {
+		t.Fatalf("PUT changing storageClass status = %d, want 400", code)
+	}
+	code, out = doJSON(http.MethodPut, objURL, `{"metadata":{"x":"updated"}}`)
+	if code != http.StatusOK || out["metageneration"] != "10" {
+		t.Fatalf("PUT subset = (%d, %+v)", code, out)
+	}
+	if m, _ := out["metadata"].(map[string]any); len(m) != 1 || m["x"] != "updated" {
+		t.Fatalf("PUT did not replace metadata: %+v", m)
+	}
+	code, out = doJSON(http.MethodPut, objURL, `{}`)
+	if code != http.StatusOK || out["metageneration"] != "11" {
+		t.Fatalf("PUT omitted metadata = (%d, %+v)", code, out)
+	}
+	if _, hasMeta := out["metadata"]; hasMeta {
+		t.Fatalf("PUT omitted metadata did not clear metadata: %+v", out["metadata"])
+	}
+
+	// Restore metadata before rewrite tests.
+	code, _ = doJSON(http.MethodPatch, objURL, `{"metadata":{"keep":"yes"}}`)
+	if code != http.StatusOK {
+		t.Fatalf("PATCH restore metadata = %d", code)
+	}
+
+	// 9. Objects: rewrite same-bucket storageClass change.
+	code, rwSame := doJSON(http.MethodPost, objURL+"/rewriteTo/b/src-bkt/o/dir%2Fitem.txt", `{"storageClass":"NEARLINE"}`)
+	if code != http.StatusOK || rwSame["kind"] != "storage#rewriteResponse" || rwSame["done"] != true {
+		t.Fatalf("rewrite same-bucket = (%d, %+v)", code, rwSame)
+	}
+	rwRes, _ := rwSame["resource"].(map[string]any)
+	if rwRes["storageClass"] != "NEARLINE" || rwRes["metageneration"] != "1" || rwRes["generation"] == uploaded.Generation {
+		t.Fatalf("rewrite same-bucket resource = %+v (old gen=%s)", rwRes, uploaded.Generation)
+	}
+	if m, _ := rwRes["metadata"].(map[string]any); m["keep"] != "yes" {
+		t.Fatalf("rewrite did not preserve source metadata: %+v", m)
+	}
+
+	// 10. Objects: rewrite cross-bucket with %2F-encoded names & metadata override.
+	code, rwCross := doJSON(http.MethodPost, objURL+"/rewriteTo/b/dst-bkt/o/out%2Fcopied.txt", `{"storageClass":"ARCHIVE","contentType":"application/octet-stream","metadata":{"copied":"true"}}`)
+	if code != http.StatusOK || rwCross["done"] != true || rwCross["objectSize"] != "11" || rwCross["totalBytesRewritten"] != "11" {
+		t.Fatalf("rewrite cross-bucket = (%d, %+v)", code, rwCross)
+	}
+	rwCrossRes, _ := rwCross["resource"].(map[string]any)
+	if rwCrossRes["bucket"] != "dst-bkt" || rwCrossRes["name"] != "out/copied.txt" || rwCrossRes["storageClass"] != "ARCHIVE" {
+		t.Fatalf("rewrite cross-bucket resource = %+v", rwCrossRes)
+	}
+	rMedia, err := http.Get(srv.URL + "/storage/v1/b/dst-bkt/o/out%2Fcopied.txt?alt=media")
+	if err != nil {
+		t.Fatalf("GET rewritten media: %v", err)
+	}
+	gotBytes, _ := io.ReadAll(rMedia.Body)
+	_ = rMedia.Body.Close()
+	if rMedia.StatusCode != http.StatusOK || string(gotBytes) != "payload-123" {
+		t.Fatalf("rewritten media = (%d, %q), want (200, payload-123)", rMedia.StatusCode, string(gotBytes))
+	}
+
+	// 11. Objects: compose honors destination.storageClass.
+	code, compOut := doJSON(
+		http.MethodPost,
+		srv.URL+"/storage/v1/b/src-bkt/o/composed-cold.txt/compose",
+		`{"sourceObjects":[{"name":"dir/item.txt"}],"destination":{"contentType":"text/plain","storageClass":"COLDLINE"}}`,
+	)
+	if code != http.StatusOK || compOut["storageClass"] != "COLDLINE" || compOut["contentType"] != "text/plain" {
+		t.Fatalf("compose destination.storageClass = (%d, %+v)", code, compOut)
+	}
+}

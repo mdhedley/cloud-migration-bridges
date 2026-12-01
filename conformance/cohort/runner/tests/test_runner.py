@@ -3972,5 +3972,475 @@ class GateObservabilityAndPartialReportTests(unittest.TestCase):
                 )
 
 
+class CohortIteration14RegressionTests(unittest.TestCase):
+    def test_c05_uses_put_record_shard_id_and_polls_get_records(self) -> None:
+        from unittest import mock
+        from conformance.cohort.runner.adapters import c05
+        from conformance.cohort.runner.adapters.base import AdapterContext, GateEvidence
+        from conformance.cohort.runner.catalog import ClonedCohortCheckout
+
+        kin_calls: list[tuple[str, dict[str, Any]]] = []
+        ddb_calls: list[tuple[str, dict[str, Any]]] = []
+        written_payload: list[bytes] = []
+
+        class _FakeKinesis:
+            def list_shards(self, **kw: Any) -> dict[str, Any]:
+                kin_calls.append(("list_shards", kw))
+                return {
+                    "Shards": [
+                        {"ShardId": "shardId-000000000000"},
+                        {"ShardId": "shardId-000000000001"},
+                        {"ShardId": "shardId-000000000002"},
+                        {"ShardId": "shardId-000000000003"},
+                    ]
+                }
+
+            def put_record(self, **kw: Any) -> dict[str, Any]:
+                kin_calls.append(("put_record", kw))
+                written_payload.append(kw["Data"])
+                return {
+                    "ShardId": "shardId-000000000002",
+                    "SequenceNumber": "49658200000000000020000000000001",
+                }
+
+            def get_shard_iterator(self, **kw: Any) -> dict[str, Any]:
+                kin_calls.append(("get_shard_iterator", kw))
+                return {"ShardIterator": "iter-1"}
+
+            def get_records(self, **kw: Any) -> dict[str, Any]:
+                kin_calls.append(("get_records", kw))
+                if kw["ShardIterator"] == "iter-1":
+                    return {"Records": [], "NextShardIterator": "iter-2"}
+                return {
+                    "Records": [{"Data": written_payload[0], "SequenceNumber": "49658200000000000020000000000001"}],
+                    "NextShardIterator": "iter-3",
+                }
+
+        class _FakeDDB:
+            def put_item(self, **kw: Any) -> dict[str, Any]:
+                ddb_calls.append(("put_item", kw))
+                return {}
+
+        with tempfile.TemporaryDirectory() as td:
+            c05_dir = Path(td)
+            (c05_dir / "pom.xml").write_text("<project/>", encoding="utf-8")
+            cat = load_catalog(CATALOG_PATH_DEFAULT)
+            ctx = build_run_context(
+                project_id="gcp-migration-bridges-ci",
+                region="us-central1",
+                run_id="c05-poll-1",
+                expires_epoch=int(time.time()) + 2700,
+                cohort_ids="C-05",
+                repo_root=REPO_ROOT_DEFAULT,
+            )
+            ev = GateEvidence()
+            actx = AdapterContext(
+                run_ctx=ctx,
+                entry=cat.select(["C-05"])[0],
+                checkout=ClonedCohortCheckout("C-05", c05_dir),
+                proxies=BridgeProxyPool({}),
+                state={},
+                evidence=ev,
+            )
+
+            def _fake_make_client(service: str, bridge: str, **_: Any) -> Any:
+                if service == "kinesis":
+                    return _FakeKinesis()
+                if service == "dynamodb":
+                    return _FakeDDB()
+                raise AssertionError(f"Unexpected service {service} ({bridge})")
+
+            with (
+                mock.patch.object(actx, "make_boto3_client", side_effect=_fake_make_client),
+                mock.patch.object(actx, "ensure_ddb_table", return_value="cohort_orders_c05"),
+                mock.patch("conformance.cohort.runner.adapters.c05.time.sleep") as sleep_mock,
+            ):
+                res = c05.run(actx)
+
+        self.assertEqual(res.status, "PASS", res.error)
+        self.assertEqual(res.details["shard_id"], "shardId-000000000002")
+        iter_calls = [kw for op, kw in kin_calls if op == "get_shard_iterator"]
+        self.assertEqual(len(iter_calls), 1)
+        self.assertEqual(iter_calls[0]["ShardId"], "shardId-000000000002")
+        rec_calls = [kw for op, kw in kin_calls if op == "get_records"]
+        self.assertEqual([c["ShardIterator"] for c in rec_calls], ["iter-1", "iter-2"])
+        sleep_mock.assert_called_once_with(0.5)
+        self.assertEqual(ddb_calls[0][1]["Item"]["SK"]["S"], "shardId-000000000002")
+        self.assertEqual(ev.firestore_docs[0]["expected_fields"]["SK"], "shardId-000000000002")
+
+    def test_c06_sidecar_manifest_binds_all_interfaces_with_passthrough_override_and_checks_apply(self) -> None:
+        from unittest import mock
+        from conformance.cohort.runner.adapters import c06
+        from conformance.cohort.runner.adapters.base import AdapterContext, GateEvidence
+        from conformance.cohort.runner.catalog import ClonedCohortCheckout
+
+        captured_manifests: list[dict[str, Any]] = []
+
+        class _OkServer(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def do_PUT(self) -> None:
+                _ = self.rfile.read(int(self.headers.get("Content-Length") or "0"))
+                self.send_response(201 if "/e2e/" in self.path else 200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def do_POST(self) -> None:
+                _ = self.rfile.read(int(self.headers.get("Content-Length") or "0"))
+                self.send_response(201)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _OkServer)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        host, port = srv.server_address[:2]
+        base_url = f"http://{host}:{port}"
+
+        def _fake_cmd_ok(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            if cmd[0] == "kubectl" and "apply" in cmd:
+                manifest_path = Path(cmd[cmd.index("-f") + 1])
+                captured_manifests.append(json.loads(manifest_path.read_text(encoding="utf-8")))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        try:
+            with (
+                BridgeProxyPool(
+                    {
+                        "secrets-config-kms": base_url,
+                        "azure-cosmos-nosql": base_url,
+                        "azure-blob-storage": base_url,
+                        "azure-servicebus-queues": base_url,
+                    },
+                    token_fetcher=lambda _aud: "id-tok",
+                ) as pool,
+                tempfile.TemporaryDirectory() as td,
+            ):
+                c06_dir = Path(td)
+                (c06_dir / "src").mkdir()
+                cat = load_catalog(CATALOG_PATH_DEFAULT)
+                ctx = build_run_context(
+                    project_id="gcp-migration-bridges-ci",
+                    region="us-central1",
+                    run_id="c06-bind-1",
+                    expires_epoch=int(time.time()) + 2700,
+                    cohort_ids="C-06",
+                    repo_root=REPO_ROOT_DEFAULT,
+                )
+                actx = AdapterContext(
+                    run_ctx=ctx,
+                    entry=cat.select(["C-06"])[0],
+                    checkout=ClonedCohortCheckout("C-06", c06_dir),
+                    proxies=pool,
+                    state={"images": {"azure-cosmos-nosql": "us-central1-docker.pkg.dev/p/r/azure-cosmos-nosql:sha123"}},
+                    evidence=GateEvidence(),
+                    run_cmd=_fake_cmd_ok,
+                )
+                with mock.patch("shutil.which", side_effect=lambda name: f"/usr/bin/{name}"):
+                    res = c06.run(actx)
+                self.assertEqual(res.status, "PASS", res.error)
+                self.assertEqual(len(captured_manifests), 1)
+                sidecar = captured_manifests[0]["spec"]["initContainers"][0]
+                env_map = {e["name"]: e["value"] for e in sidecar["env"]}
+                self.assertEqual(env_map["BRIDGE_LISTEN_ADDR"], "0.0.0.0:8082")
+                self.assertEqual(env_map["AUTH_MODE"], "WORKLOAD_PASSTHROUGH")
+                self.assertEqual(env_map["BRIDGE_ALLOW_NON_LOOPBACK_PASSTHROUGH"], "true")
+
+                # kubectl apply failure must raise immediately before kubectl wait
+                cmds_apply_fail: list[list[str]] = []
+
+                def _fake_cmd_apply_fail(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+                    cmds_apply_fail.append(list(cmd))
+                    if cmd[0] == "kubectl" and "apply" in cmd:
+                        return subprocess.CompletedProcess(cmd, 1, "", "The Pod is invalid: forbidden")
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+
+                actx_fail = AdapterContext(
+                    run_ctx=ctx,
+                    entry=cat.select(["C-06"])[0],
+                    checkout=ClonedCohortCheckout("C-06", c06_dir),
+                    proxies=pool,
+                    state={"images": {"azure-cosmos-nosql": "us-central1-docker.pkg.dev/p/r/azure-cosmos-nosql:sha123"}},
+                    evidence=GateEvidence(),
+                    run_cmd=_fake_cmd_apply_fail,
+                )
+                with mock.patch("shutil.which", side_effect=lambda name: f"/usr/bin/{name}"):
+                    res_fail = c06.run(actx_fail)
+                self.assertEqual(res_fail.status, "FAIL")
+                self.assertIn("kubectl apply failed", res_fail.error)
+                self.assertIn("The Pod is invalid", res_fail.error)
+                self.assertFalse(any(c[0] == "kubectl" and "wait" in c for c in cmds_apply_fail))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=2)
+
+    def test_proxy_preserves_head_content_length_and_sends_100_continue(self) -> None:
+        import socket
+
+        upstream_puts: list[bytes] = []
+
+        class _HeadAndPutHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def do_HEAD(self) -> None:
+                self.send_response(200)
+                if self.path == "/omit-cl":
+                    self.end_headers()
+                    return
+                self.send_header("Content-Length", "39")
+                self.send_header("Content-Type", "application/octet-stream")
+                self.end_headers()
+
+            def do_PUT(self) -> None:
+                length = int(self.headers.get("Content-Length") or "0")
+                body = self.rfile.read(length)
+                upstream_puts.append(body)
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _HeadAndPutHandler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        host, port = srv.server_address[:2]
+        try:
+            with BridgeProxyPool(
+                {"aws-s3-advanced": f"http://{host}:{port}"},
+                token_fetcher=lambda _aud: "id-tok",
+            ) as pool:
+                local = pool.url_for("aws-s3-advanced")
+                proxy_host, proxy_port = local.removeprefix("http://").rsplit(":", 1)
+
+                # 1. HEAD preserves upstream Content-Length: 39 with 0 body bytes
+                with socket.create_connection((proxy_host, int(proxy_port)), timeout=5) as sock:
+                    sock.sendall(b"HEAD /obj39 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                    raw_head = b""
+                    while True:
+                        chunk = sock.recv(4096)
+                        if not chunk:
+                            break
+                        raw_head += chunk
+                hdr_part, _, body_part = raw_head.partition(b"\r\n\r\n")
+                self.assertIn(b"Content-Length: 39", hdr_part)
+                self.assertEqual(body_part, b"")
+
+                # 2. HEAD emits Content-Length: 0 only when upstream omits it
+                conn = http.client.HTTPConnection(proxy_host, int(proxy_port), timeout=5)
+                conn.request("HEAD", "/omit-cl")
+                resp_omit = conn.getresponse()
+                omit_body = resp_omit.read()
+                self.assertEqual(resp_omit.status, 200)
+                self.assertEqual(resp_omit.getheader("Content-Length"), "0")
+                self.assertEqual(omit_body, b"")
+                conn.close()
+
+                # 3. PUT with Expect: 100-continue receives 100 Continue BEFORE sending body
+                with socket.create_connection((proxy_host, int(proxy_port)), timeout=5) as sock:
+                    sock.sendall(
+                        b"PUT /upload HTTP/1.1\r\n"
+                        b"Host: localhost\r\n"
+                        b"Expect: 100-continue\r\n"
+                        b"Content-Length: 11\r\n"
+                        b"Connection: close\r\n"
+                        b"\r\n"
+                    )
+                    interim = b""
+                    while b"\r\n\r\n" not in interim:
+                        chunk = sock.recv(4096)
+                        self.assertTrue(chunk, "Proxy closed before sending 100 Continue")
+                        interim += chunk
+                    self.assertTrue(interim.startswith(b"HTTP/1.1 100 Continue\r\n\r\n"), interim)
+                    sock.sendall(b"hello-world")
+                    final_raw = interim[len(b"HTTP/1.1 100 Continue\r\n\r\n") :]
+                    while True:
+                        chunk = sock.recv(4096)
+                        if not chunk:
+                            break
+                        final_raw += chunk
+                self.assertTrue(final_raw.startswith(b"HTTP/1.1 200 "), final_raw[:80])
+                self.assertEqual(upstream_puts, [b"hello-world"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=2)
+
+    def test_proxy_head_204_and_304_omit_content_length(self) -> None:
+        import socket
+
+        class _Head204304Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def do_HEAD(self) -> None:
+                if self.path == "/no-content":
+                    self.send_response(204)
+                    self.end_headers()
+                    return
+                if self.path == "/no-content-with-cl":
+                    self.send_response(204)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if self.path == "/not-modified":
+                    self.send_response(304)
+                    self.send_header("ETag", '"v1"')
+                    self.end_headers()
+                    return
+                if self.path == "/not-modified-with-cl":
+                    self.send_response(304)
+                    self.send_header("ETag", '"v1"')
+                    self.send_header("Content-Length", "12")
+                    self.end_headers()
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _Head204304Handler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        host, port = srv.server_address[:2]
+        try:
+            with BridgeProxyPool(
+                {"aws-s3-advanced": f"http://{host}:{port}"},
+                token_fetcher=lambda _aud: "id-tok",
+            ) as pool:
+                local = pool.url_for("aws-s3-advanced")
+                proxy_host, proxy_port = local.removeprefix("http://").rsplit(":", 1)
+
+                for path, expected_status in (
+                    ("/no-content", b"HTTP/1.1 204 "),
+                    ("/no-content-with-cl", b"HTTP/1.1 204 "),
+                    ("/not-modified", b"HTTP/1.1 304 "),
+                    ("/not-modified-with-cl", b"HTTP/1.1 304 "),
+                ):
+                    with socket.create_connection((proxy_host, int(proxy_port)), timeout=5) as sock:
+                        sock.sendall(
+                            f"HEAD {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".encode("ascii")
+                        )
+                        raw = b""
+                        while True:
+                            chunk = sock.recv(4096)
+                            if not chunk:
+                                break
+                            raw += chunk
+                    hdr_part, _, body_part = raw.partition(b"\r\n\r\n")
+                    self.assertTrue(hdr_part.startswith(expected_status), (path, hdr_part))
+                    self.assertNotIn(b"content-length:", hdr_part.lower(), (path, hdr_part))
+                    self.assertEqual(body_part, b"", (path, body_part))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=2)
+
+    def test_c14_parses_json_report_and_surfaces_all_failures_without_truncation(self) -> None:
+        from conformance.cohort.runner.adapters import c14
+        from conformance.cohort.runner.adapters.base import AdapterContext, GateEvidence
+        from conformance.cohort.runner.catalog import ClonedCohortCheckout
+        from conformance.cohort.runner.oidc import generate_ephemeral_oidc_keypair
+
+        priv_pem, jwks_doc = generate_ephemeral_oidc_keypair(kid="c14-fail-kid")
+
+        def _fake_cmd(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            if "--help" in cmd:
+                return subprocess.CompletedProcess(
+                    cmd, 0, "usage: run_e2e.py [--live-endpoints-json PATH] [--live-gcp-only] [--json-report PATH]", ""
+                )
+            if "--json-report" in cmd:
+                jp = Path(cmd[cmd.index("--json-report") + 1])
+                jp.write_text(
+                    json.dumps(
+                        {
+                            "schemaVersion": "e2e.report.v1",
+                            "summary": {"total": 9, "passed": 6, "failed": 3, "errored": 0},
+                            "results": [
+                                {"id": "E2E-T3-25", "status": "FAIL", "message": "304 change feed empty"},
+                                {"id": "E2E-T3-26", "status": "PASS", "message": ""},
+                                {"id": "E2E-T3-20", "status": "FAIL", "message": "404 appconfig kv missing"},
+                                {"id": "E2E-T3-21", "status": "PASS", "message": ""},
+                                {"id": "E2E-T3-22", "status": "PASS", "message": ""},
+                                {"id": "E2E-T3-33", "status": "PASS", "message": ""},
+                                {"id": "E2E-T3-14", "status": "PASS", "message": ""},
+                                {"id": "E2E-T3-15", "status": "FAIL", "message": "x-ms-meta-offset missing"},
+                                {"id": "E2E-T3-32", "status": "PASS", "message": ""},
+                            ],
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+            return subprocess.CompletedProcess(cmd, 1, "Summary: total=9 passed=6 failed=3\n" + ("x" * 2000), "")
+
+        ctx = build_run_context(
+            project_id="gcp-migration-bridges-ci",
+            region="us-central1",
+            run_id="c14-json-fail-1",
+            expires_epoch=int(time.time()) + 2700,
+            cohort_ids="C-14",
+            repo_root=REPO_ROOT_DEFAULT,
+        )
+        cat = load_catalog(CATALOG_PATH_DEFAULT)
+        actx = AdapterContext(
+            run_ctx=ctx,
+            entry=cat.select(["C-14"])[0],
+            checkout=ClonedCohortCheckout("C-14", REPO_ROOT_DEFAULT),
+            proxies=BridgeProxyPool({}),
+            state={
+                "oidc": {
+                    "kid": "c14-fail-kid",
+                    "issuer": "https://issuer.e2e.local",
+                    "audience": "gcp-migration-bridges",
+                    "jwks": jwks_doc,
+                    "jwks_json": json.dumps(jwks_doc),
+                    "private_key_pem": priv_pem,
+                }
+            },
+            evidence=GateEvidence(),
+            run_cmd=_fake_cmd,
+        )
+        with self.assertRaises(RuntimeError) as exc_ctx:
+            c14._run_e2e_live_probes(actx, [])
+
+        err_msg = str(exc_ctx.exception)
+        for tid in ("E2E-T3-25", "E2E-T3-20", "E2E-T3-15"):
+            self.assertIn(tid, err_msg)
+        self.assertIn("304 change feed empty", err_msg)
+        self.assertIn("404 appconfig kv missing", err_msg)
+        self.assertIn("x-ms-meta-offset missing", err_msg)
+        self.assertIn("total=9 passed=6 failed=3", err_msg)
+
+        md = render_markdown_report(
+            {
+                "run_id": ctx.run_id,
+                "project_id": ctx.project_id,
+                "region": ctx.region,
+                "image_tag": "a" * 40,
+                "passed": False,
+                "gate_a": {
+                    "passed": False,
+                    "passed_count": 0,
+                    "total": 1,
+                    "results": [
+                        {
+                            "cohort_id": "C-14",
+                            "status": "FAIL",
+                            "duration_seconds": 1.0,
+                            "checks": [],
+                            "error": err_msg,
+                        }
+                    ],
+                },
+                "gate_b": {"passed": False, "total_verified": 0},
+                "gate_c": {"passed": False, "data_access_count": 0, "bridge_audit_count": 0},
+            }
+        )
+        for tid in ("E2E-T3-25", "E2E-T3-20", "E2E-T3-15"):
+            self.assertIn(tid, md)
+
+
 if __name__ == "__main__":
     unittest.main()

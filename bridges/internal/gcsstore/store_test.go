@@ -710,3 +710,547 @@ func TestLiveGCSPreSeedTimeoutAndAutoProvisionModes(t *testing.T) {
 		t.Fatal("expected emulator mode to fail closed on 503")
 	}
 }
+
+func TestHTTPEmulatorBackendLiveGCSPatchMetadataContract(t *testing.T) {
+	type storedObj struct {
+		body         []byte
+		contentType  string
+		storageClass string
+		generation   int64
+		metagen      int64
+		metadata     map[string]string
+	}
+	var (
+		mu          sync.Mutex
+		objects     = map[string]*storedObj{}
+		patchBodies []map[string]json.RawMessage
+		forcedPatch int
+		allowRewr   = true
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case p == "/storage/v1/b/bkt" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "bkt", "timeCreated": "2026-01-01T00:00:00Z"})
+
+		case p == "/upload/storage/v1/b/bkt/o" && r.Method == http.MethodPost:
+			name := r.URL.Query().Get("name")
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			ct := r.Header.Get("Content-Type")
+			if ct == "" {
+				ct = "application/octet-stream"
+			}
+			mu.Lock()
+			obj := &storedObj{
+				body:         body,
+				contentType:  ct,
+				storageClass: "STANDARD",
+				generation:   1,
+				metagen:      1,
+				metadata:     map[string]string{},
+			}
+			objects[name] = obj
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":         "bkt",
+				"name":           name,
+				"generation":     "1",
+				"metageneration": "1",
+				"size":           strconv.Itoa(len(body)),
+				"contentType":    ct,
+				"storageClass":   "STANDARD",
+			})
+
+		case strings.HasPrefix(p, "/storage/v1/b/bkt/o/") && strings.Contains(p, "/rewriteTo/b/bkt/o/") && r.Method == http.MethodPost:
+			mu.Lock()
+			okRewr := allowRewr
+			mu.Unlock()
+			if !okRewr {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"error":{"code":404,"message":"rewrite not implemented"}}`))
+				return
+			}
+			rest := strings.TrimPrefix(p, "/storage/v1/b/bkt/o/")
+			idx := strings.Index(rest, "/rewriteTo/")
+			name := rest[:idx]
+			var req struct {
+				StorageClass string `json:"storageClass"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			obj, exists := objects[name]
+			if exists && req.StorageClass != "" {
+				obj.storageClass = req.StorageClass
+			}
+			mu.Unlock()
+			if !exists {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"done": true,
+				"resource": map[string]any{
+					"bucket":       "bkt",
+					"name":         name,
+					"storageClass": obj.storageClass,
+				},
+			})
+
+		case strings.HasPrefix(p, "/storage/v1/b/bkt/o/") && r.Method == http.MethodPatch:
+			name := strings.TrimPrefix(p, "/storage/v1/b/bkt/o/")
+			raw, _ := io.ReadAll(r.Body)
+			var top map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &top); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"code":400,"message":"invalid json"}}`))
+				return
+			}
+			// Simulate live storage.googleapis.com Objects: patch rejecting immutable storageClass.
+			if _, hasSC := top["storageClass"]; hasSC {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"code":400,"message":"storageClass is immutable on Objects: patch"}}`))
+				return
+			}
+			mu.Lock()
+			patchBodies = append(patchBodies, top)
+			if forcedPatch != 0 {
+				code := forcedPatch
+				forcedPatch = 0
+				mu.Unlock()
+				w.WriteHeader(code)
+				_, _ = fmt.Fprintf(w, `{"error":{"code":%d,"message":"injected patch failure %d"}}`, code, code)
+				return
+			}
+			obj, exists := objects[name]
+			if !exists {
+				mu.Unlock()
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"error":{"code":404,"message":"object not found"}}`))
+				return
+			}
+			if ctRaw, ok := top["contentType"]; ok {
+				var ct string
+				if err := json.Unmarshal(ctRaw, &ct); err == nil && ct != "" {
+					obj.contentType = ct
+				}
+			}
+			// RFC 7396 merge-patch on metadata: null deletes key, string sets key, omitted preserves key.
+			if metaRaw, ok := top["metadata"]; ok {
+				var mp map[string]json.RawMessage
+				if err := json.Unmarshal(metaRaw, &mp); err == nil {
+					for k, v := range mp {
+						if string(v) == "null" {
+							delete(obj.metadata, k)
+						} else {
+							var sv string
+							if err := json.Unmarshal(v, &sv); err == nil {
+								obj.metadata[k] = sv
+							}
+						}
+					}
+				}
+			}
+			obj.metagen++
+			respObj := map[string]any{
+				"bucket":         "bkt",
+				"name":           name,
+				"generation":     strconv.FormatInt(obj.generation, 10),
+				"metageneration": strconv.FormatInt(obj.metagen, 10),
+				"size":           strconv.Itoa(len(obj.body)),
+				"contentType":    obj.contentType,
+				"storageClass":   obj.storageClass,
+				"metadata":       obj.metadata,
+			}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(respObj)
+
+		case strings.HasPrefix(p, "/storage/v1/b/bkt/o/") && r.Method == http.MethodGet:
+			name := strings.TrimPrefix(p, "/storage/v1/b/bkt/o/")
+			mu.Lock()
+			obj, exists := objects[name]
+			var respObj map[string]any
+			if exists {
+				respObj = map[string]any{
+					"bucket":         "bkt",
+					"name":           name,
+					"generation":     strconv.FormatInt(obj.generation, 10),
+					"metageneration": strconv.FormatInt(obj.metagen, 10),
+					"size":           strconv.Itoa(len(obj.body)),
+					"contentType":    obj.contentType,
+					"storageClass":   obj.storageClass,
+					"metadata":       obj.metadata,
+				}
+			}
+			mu.Unlock()
+			if !exists {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(respObj)
+
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	hb := NewHTTPEmulatorBackend(srv.URL, "test-proj", nil)
+	ctx := context.Background()
+
+	// 1. PutObject with StorageClass=STANDARD, custom metadata, and tags persists metadata without sending storageClass in PATCH.
+	_, err := hb.PutObject(ctx, PutObjectInput{
+		Bucket:       "bkt",
+		Name:         "ckpt",
+		Body:         strings.NewReader("payload"),
+		ContentType:  "application/octet-stream",
+		StorageClass: "STANDARD",
+		Metadata: map[string]string{
+			"offset": "10",
+			"keep":   "yes",
+			"dropme": "bye",
+		},
+		Tags: map[string]string{
+			"env":    "prod",
+			"oldtag": "remove",
+		},
+	})
+	if err != nil {
+		t.Fatalf("PutObject: %v", err)
+	}
+	head1, err := hb.HeadObject(ctx, "bkt", "ckpt", "")
+	if err != nil {
+		t.Fatalf("HeadObject after PutObject: %v", err)
+	}
+	if head1.Metadata["offset"] != "10" || head1.Metadata["keep"] != "yes" || head1.Metadata["dropme"] != "bye" {
+		t.Fatalf("HeadObject metadata = %+v", head1.Metadata)
+	}
+	if head1.Tags["env"] != "prod" || head1.Tags["oldtag"] != "remove" {
+		t.Fatalf("HeadObject tags = %+v", head1.Tags)
+	}
+
+	// 2. UpdateObject with ReplaceMetadata=true deletes removed key via RFC 7396 null while preserving kept keys and tags.
+	_, err = hb.UpdateObject(ctx, UpdateObjectInput{
+		Bucket:          "bkt",
+		Name:            "ckpt",
+		ReplaceMetadata: true,
+		Metadata: map[string]string{
+			"offset":         "42",
+			"keep":           "yes",
+			"sequencenumber": "7",
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdateObject ReplaceMetadata: %v", err)
+	}
+	head2, err := hb.HeadObject(ctx, "bkt", "ckpt", "")
+	if err != nil {
+		t.Fatalf("HeadObject after UpdateObject: %v", err)
+	}
+	if head2.Metadata["offset"] != "42" || head2.Metadata["sequencenumber"] != "7" || head2.Metadata["keep"] != "yes" {
+		t.Fatalf("updated metadata = %+v", head2.Metadata)
+	}
+	if _, exists := head2.Metadata["dropme"]; exists {
+		t.Fatalf("expected dropme to be deleted via null tombstone, got %+v", head2.Metadata)
+	}
+	if head2.Tags["env"] != "prod" || head2.Tags["oldtag"] != "remove" {
+		t.Fatalf("tags unintentionally modified on ReplaceMetadata: %+v", head2.Tags)
+	}
+
+	// Verify last PATCH payload contained "dropme": null.
+	mu.Lock()
+	lastPatch := patchBodies[len(patchBodies)-1]
+	mu.Unlock()
+	var lastMeta map[string]json.RawMessage
+	if err := json.Unmarshal(lastPatch["metadata"], &lastMeta); err != nil {
+		t.Fatalf("unmarshal lastPatch metadata: %v", err)
+	}
+	if string(lastMeta["dropme"]) != "null" {
+		t.Fatalf("expected dropme=null in PATCH metadata, got %q", string(lastMeta["dropme"]))
+	}
+
+	// 3. UpdateObject with ReplaceTags=true deletes removed tag via _bridge_tag_*: null.
+	_, err = hb.UpdateObject(ctx, UpdateObjectInput{
+		Bucket:      "bkt",
+		Name:        "ckpt",
+		ReplaceTags: true,
+		Tags:        map[string]string{"env": "prod"},
+	})
+	if err != nil {
+		t.Fatalf("UpdateObject ReplaceTags: %v", err)
+	}
+	head3, err := hb.HeadObject(ctx, "bkt", "ckpt", "")
+	if err != nil {
+		t.Fatalf("HeadObject after ReplaceTags: %v", err)
+	}
+	if _, exists := head3.Tags["oldtag"]; exists || head3.Tags["env"] != "prod" {
+		t.Fatalf("expected oldtag deleted and env=prod kept, got %+v", head3.Tags)
+	}
+	if head3.Metadata["offset"] != "42" {
+		t.Fatalf("metadata clobbered on ReplaceTags: %+v", head3.Metadata)
+	}
+
+	// 4. Error propagation on PutObject and UpdateObject when PATCH returns non-2xx.
+	mu.Lock()
+	forcedPatch = http.StatusBadRequest
+	mu.Unlock()
+	_, err = hb.PutObject(ctx, PutObjectInput{
+		Bucket:   "bkt",
+		Name:     "err-put",
+		Body:     strings.NewReader("x"),
+		Metadata: map[string]string{"a": "b"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "400") || !strings.Contains(err.Error(), "injected patch failure") {
+		t.Fatalf("PutObject PATCH 400 error = %v, want 400 + snippet", err)
+	}
+
+	for _, tc := range []struct {
+		code int
+		want error
+	}{
+		{http.StatusNotFound, ErrObjectNotFound},
+		{http.StatusPreconditionFailed, ErrPreconditionFailed},
+		{http.StatusTooManyRequests, ErrTooManyRequests},
+	} {
+		mu.Lock()
+		forcedPatch = tc.code
+		mu.Unlock()
+		_, uerr := hb.UpdateObject(ctx, UpdateObjectInput{
+			Bucket:          "bkt",
+			Name:            "ckpt",
+			ReplaceMetadata: true,
+			Metadata:        map[string]string{"offset": "99"},
+		})
+		if !errors.Is(uerr, tc.want) {
+			t.Fatalf("UpdateObject PATCH %d err = %v, want errors.Is(%v)", tc.code, uerr, tc.want)
+		}
+	}
+
+	// 5. Non-default StorageClass works both with rewriteTo (live GCS) and without rewriteTo (emulator fallback).
+	if _, err := hb.PutObject(ctx, PutObjectInput{
+		Bucket:       "bkt",
+		Name:         "nearline-live",
+		Body:         strings.NewReader("nl"),
+		StorageClass: "NEARLINE",
+	}); err != nil {
+		t.Fatalf("PutObject NEARLINE with rewriteTo: %v", err)
+	}
+	headNL, err := hb.HeadObject(ctx, "bkt", "nearline-live", "")
+	if err != nil || headNL.StorageClass != "NEARLINE" {
+		t.Fatalf("HeadObject NEARLINE live = (%+v, %v)", headNL.StorageClass, err)
+	}
+
+	mu.Lock()
+	allowRewr = false
+	mu.Unlock()
+	cold := "COLDLINE"
+	if _, err := hb.UpdateObject(ctx, UpdateObjectInput{
+		Bucket:       "bkt",
+		Name:         "ckpt",
+		StorageClass: &cold,
+	}); err != nil {
+		t.Fatalf("UpdateObject COLDLINE without rewriteTo: %v", err)
+	}
+	headCL, err := hb.HeadObject(ctx, "bkt", "ckpt", "")
+	if err != nil || headCL.StorageClass != "COLDLINE" {
+		t.Fatalf("HeadObject COLDLINE fallback = (%+v, %v)", headCL.StorageClass, err)
+	}
+}
+
+func TestHTTPEmulatorBackendRewriteIgnoredStorageClassFallback(t *testing.T) {
+	type storedObj struct {
+		body         []byte
+		contentType  string
+		storageClass string
+		generation   int64
+		metagen      int64
+		metadata     map[string]string
+	}
+	var (
+		mu      sync.Mutex
+		objects = map[string]*storedObj{}
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case p == "/storage/v1/b/bkt" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "bkt", "timeCreated": "2026-01-01T00:00:00Z"})
+
+		case p == "/upload/storage/v1/b/bkt/o" && r.Method == http.MethodPost:
+			name := r.URL.Query().Get("name")
+			body, _ := io.ReadAll(r.Body)
+			ct := r.Header.Get("Content-Type")
+			if ct == "" {
+				ct = "application/octet-stream"
+			}
+			mu.Lock()
+			objects[name] = &storedObj{
+				body:         body,
+				contentType:  ct,
+				storageClass: "STANDARD",
+				generation:   1,
+				metagen:      1,
+				metadata:     map[string]string{},
+			}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":         "bkt",
+				"name":           name,
+				"generation":     "1",
+				"metageneration": "1",
+				"size":           strconv.Itoa(len(body)),
+				"contentType":    ct,
+				"storageClass":   "STANDARD",
+			})
+
+		case strings.HasPrefix(p, "/storage/v1/b/bkt/o/") && strings.Contains(p, "/rewriteTo/b/bkt/o/") && r.Method == http.MethodPost:
+			rest := strings.TrimPrefix(p, "/storage/v1/b/bkt/o/")
+			idx := strings.Index(rest, "/rewriteTo/")
+			name := rest[:idx]
+			mu.Lock()
+			obj, exists := objects[name]
+			if exists {
+				obj.generation++
+			}
+			mu.Unlock()
+			if !exists {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			// Simulate fake-gcs-server:1.52.2 returning 200 OK while ignoring storageClass and leaving STANDARD.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"done":         true,
+				"rewriteToken": "",
+				"resource": map[string]any{
+					"bucket":         "bkt",
+					"name":           name,
+					"generation":     strconv.FormatInt(obj.generation, 10),
+					"metageneration": strconv.FormatInt(obj.metagen, 10),
+					"storageClass":   "STANDARD",
+				},
+			})
+
+		case strings.HasPrefix(p, "/storage/v1/b/bkt/o/") && r.Method == http.MethodPatch:
+			name := strings.TrimPrefix(p, "/storage/v1/b/bkt/o/")
+			raw, _ := io.ReadAll(r.Body)
+			var top map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &top); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if _, hasSC := top["storageClass"]; hasSC {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			obj, exists := objects[name]
+			if !exists {
+				mu.Unlock()
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if metaRaw, ok := top["metadata"]; ok {
+				var mp map[string]*string
+				if err := json.Unmarshal(metaRaw, &mp); err == nil {
+					for k, v := range mp {
+						if v == nil {
+							delete(obj.metadata, k)
+						} else {
+							obj.metadata[k] = *v
+						}
+					}
+				}
+			}
+			obj.metagen++
+			respObj := map[string]any{
+				"bucket":         "bkt",
+				"name":           name,
+				"generation":     strconv.FormatInt(obj.generation, 10),
+				"metageneration": strconv.FormatInt(obj.metagen, 10),
+				"size":           strconv.Itoa(len(obj.body)),
+				"contentType":    obj.contentType,
+				"storageClass":   obj.storageClass,
+				"metadata":       obj.metadata,
+			}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(respObj)
+
+		case strings.HasPrefix(p, "/storage/v1/b/bkt/o/") && r.Method == http.MethodGet:
+			name := strings.TrimPrefix(p, "/storage/v1/b/bkt/o/")
+			mu.Lock()
+			obj, exists := objects[name]
+			var respObj map[string]any
+			if exists {
+				respObj = map[string]any{
+					"bucket":         "bkt",
+					"name":           name,
+					"generation":     strconv.FormatInt(obj.generation, 10),
+					"metageneration": strconv.FormatInt(obj.metagen, 10),
+					"size":           strconv.Itoa(len(obj.body)),
+					"contentType":    obj.contentType,
+					"storageClass":   obj.storageClass,
+					"metadata":       obj.metadata,
+				}
+			}
+			mu.Unlock()
+			if !exists {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(respObj)
+
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	hb := NewHTTPEmulatorBackend(srv.URL, "test-proj", nil)
+	ctx := context.Background()
+
+	if _, err := hb.PutObject(ctx, PutObjectInput{
+		Bucket:       "bkt",
+		Name:         "tier-obj",
+		Body:         strings.NewReader("data"),
+		StorageClass: "NEARLINE",
+	}); err != nil {
+		t.Fatalf("PutObject NEARLINE: %v", err)
+	}
+	h1, err := hb.HeadObject(ctx, "bkt", "tier-obj", "")
+	if err != nil || h1.StorageClass != "NEARLINE" {
+		t.Fatalf("HeadObject after PutObject NEARLINE = (%q, %v), want NEARLINE", h1.StorageClass, err)
+	}
+
+	cold := "COLDLINE"
+	if _, err := hb.UpdateObject(ctx, UpdateObjectInput{
+		Bucket:       "bkt",
+		Name:         "tier-obj",
+		StorageClass: &cold,
+	}); err != nil {
+		t.Fatalf("UpdateObject COLDLINE: %v", err)
+	}
+	h2, err := hb.HeadObject(ctx, "bkt", "tier-obj", "")
+	if err != nil || h2.StorageClass != "COLDLINE" {
+		t.Fatalf("HeadObject after UpdateObject COLDLINE = (%q, %v), want COLDLINE", h2.StorageClass, err)
+	}
+
+	std := "STANDARD"
+	if _, err := hb.UpdateObject(ctx, UpdateObjectInput{
+		Bucket:       "bkt",
+		Name:         "tier-obj",
+		StorageClass: &std,
+	}); err != nil {
+		t.Fatalf("UpdateObject STANDARD: %v", err)
+	}
+	h3, err := hb.HeadObject(ctx, "bkt", "tier-obj", "")
+	if err != nil || h3.StorageClass != "STANDARD" {
+		t.Fatalf("HeadObject after UpdateObject STANDARD = (%q, %v), want STANDARD", h3.StorageClass, err)
+	}
+}
