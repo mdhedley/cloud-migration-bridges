@@ -513,19 +513,24 @@ func (d *PubSubDriver) Pull(ctx context.Context, subShort string, maxEvents int,
 	for {
 		callTimeout := 2 * time.Second
 		if maxWait > 0 {
-			if rem := time.Until(deadline); rem > 0 && rem < callTimeout {
-				callTimeout = rem
+			rem := time.Until(deadline)
+			if rem <= 0 {
+				return []PulledEvent{}, nil
+			}
+			callTimeout = rem
+			if callTimeout > 5*time.Second {
+				callTimeout = 5 * time.Second
 			}
 		}
 		callCtx, cancel := context.WithTimeout(ctx, callTimeout)
 		resp, err := d.subAdmin.Pull(callCtx, &pubsubpb.PullRequest{
 			Subscription:      d.fullSub(subShort),
-			ReturnImmediately: true,
+			ReturnImmediately: maxWait <= 0,
 			MaxMessages:       int32(maxEvents),
 		})
 		cancel()
 		if err != nil {
-			if status.Code(err) == codes.DeadlineExceeded && ctx.Err() == nil {
+			if (status.Code(err) == codes.DeadlineExceeded || (callCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil)) && ctx.Err() == nil {
 				if maxWait <= 0 || !time.Now().Before(deadline) {
 					return []PulledEvent{}, nil
 				}

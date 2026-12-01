@@ -291,11 +291,13 @@ locals {
   audited_services = toset([
     "storage.googleapis.com",
     "secretmanager.googleapis.com",
+    "parametermanager.googleapis.com",
     "cloudkms.googleapis.com",
     "spanner.googleapis.com",
     "sts.googleapis.com",
     "firestore.googleapis.com",
     "pubsub.googleapis.com",
+    "aiplatform.googleapis.com",
   ])
 }
 

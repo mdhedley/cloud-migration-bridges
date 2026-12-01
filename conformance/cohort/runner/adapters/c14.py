@@ -295,6 +295,7 @@ def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
     drain_res = _rolling_drain_check(ctx, tag)
     checks.append("cloud_run_rolling_drain_zero_drops")
 
+    table = ctx.ensure_ddb_table(ddb, actor=actor, force=True)
     e2e_res = _run_e2e_live_probes(ctx, checks)
 
     # Bilingual Stage 1 write -> Stage 3 native SDK readback check recorded in GateEvidence

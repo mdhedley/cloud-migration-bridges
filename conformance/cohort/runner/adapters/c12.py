@@ -35,7 +35,11 @@ def run_bigtable_window(
     apply_fn = tf_apply_fn or (
         lambda vars_dict: terraform_apply(ctx=run_ctx, tf_vars=vars_dict, run_cmd=run_cmd)
     )
-    wait_fn = ready_wait_fn or (lambda urls: wait_for_services_ready(urls, timeout_seconds=180.0))
+    wait_fn = ready_wait_fn or (
+        lambda urls: wait_for_services_ready(
+            urls, timeout_seconds=180.0, ctx=run_ctx, run_cmd=run_cmd
+        )
+    )
 
     bt_vars_on = build_terraform_vars(
         ctx=run_ctx,
@@ -111,9 +115,10 @@ def run_bigtable_window(
         }
     finally:
         # ALWAYS immediately tear down Bigtable even on failure or timeout!
+        off_outputs: dict[str, Any] = {}
         for attempt in range(2):
             try:
-                apply_fn(bt_vars_off)
+                off_outputs = apply_fn(bt_vars_off) or {}
                 destroy_error = None
                 break
             except Exception as exc:
@@ -124,6 +129,16 @@ def run_bigtable_window(
             raise RuntimeError(
                 f"CRITICAL: Bigtable teardown (enable_bigtable=false) failed in finally: {destroy_error}"
             )
+        restored_svc_urls = dict(
+            off_outputs.get("service_urls") or bt_outputs.get("service_urls") or {}
+        )
+        restored_urls = {
+            b: restored_svc_urls[b]
+            for b in ("aws-dynamodb", "azure-cosmos-nosql")
+            if restored_svc_urls.get(b)
+        }
+        if restored_urls:
+            wait_fn(restored_urls)
 
 
 def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:

@@ -34,6 +34,7 @@ from .gates.gate_a import run_gate_a, summarize_gate_a
 from .gates.gate_b import run_gate_b
 from .gates.gate_c import run_gate_c
 from .proxy import BridgeProxyPool
+from .up import collect_cloud_run_failure_logs
 
 sys.dont_write_bytecode = True
 
@@ -243,6 +244,21 @@ def verify_cohort(
             gate_c_res["errors"] = ["Skipped: Gate A produced zero evidence"]
     finally:
         report = _build_report()
+        if not report.get("passed"):
+            try:
+                collect_cloud_run_failure_logs(
+                    ctx=run_ctx,
+                    report_dir=resolve_reports_dir(reports_dir),
+                )
+            except Exception as exc:
+                try:
+                    sys.stderr.write(
+                        redact_secrets(
+                            f"[verify] WARNING: failed to collect Cloud Run failure logs: {exc}\n"
+                        )
+                    )
+                except Exception:
+                    pass
         md_path, json_path = write_reports(report, reports_dir=reports_dir)
         report["report_files"] = {"markdown": str(md_path), "json": str(json_path)}
 

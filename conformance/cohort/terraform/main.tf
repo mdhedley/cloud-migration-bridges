@@ -109,6 +109,12 @@ resource "google_storage_bucket" "cohort" {
   labels                      = local.ephemeral_labels
 }
 
+resource "google_storage_bucket_iam_member" "cohort_bucket_object_admin" {
+  bucket = google_storage_bucket.cohort.name
+  role   = "roles/storage.objectAdmin"
+  member = "serviceAccount:${var.ci_train_sa_email}"
+}
+
 resource "google_secret_manager_secret" "cohort" {
   project   = var.project_id
   secret_id = local.secret_id
@@ -272,6 +278,13 @@ resource "google_cloud_run_v2_service" "bridge" {
       env {
         name  = "E2E_AZURE_BLOB_CONTAINER"
         value = google_storage_bucket.cohort.name
+      }
+      dynamic "env" {
+        for_each = each.key == "aws-dynamodb" ? [1] : []
+        content {
+          name  = "E2E_DDB_TABLE"
+          value = "cohort_orders_${replace(var.run_id, "-", "_")}"
+        }
       }
       env {
         name  = "LEASE_STORE"

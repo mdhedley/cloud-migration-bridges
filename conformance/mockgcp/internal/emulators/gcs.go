@@ -10,6 +10,8 @@ import (
 	"hash/crc32"
 	"io"
 	"maps"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"sort"
@@ -128,19 +130,123 @@ func (g *GCSEmulator) handleUpload(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid bucket name")
 		return
 	}
-	objName := r.URL.Query().Get("name")
-	if objName == "" {
-		writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Object name query parameter is required")
-		return
+
+	q := r.URL.Query()
+	var (
+		hasIfGenMatch  bool
+		ifGenMatch     int64
+		hasIfMetaMatch bool
+		ifMetaMatch    int64
+	)
+	if q.Has("ifGenerationMatch") {
+		hasIfGenMatch = true
+		ifGenMatch, err = strconv.ParseInt(strings.TrimSpace(q.Get("ifGenerationMatch")), 10, 64)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid ifGenerationMatch")
+			return
+		}
 	}
-	data, err := io.ReadAll(r.Body)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Failed to read upload body")
-		return
+	if q.Has("ifMetagenerationMatch") {
+		hasIfMetaMatch = true
+		ifMetaMatch, err = strconv.ParseInt(strings.TrimSpace(q.Get("ifMetagenerationMatch")), 10, 64)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid ifMetagenerationMatch")
+			return
+		}
 	}
-	ct := strings.TrimSpace(r.Header.Get("Content-Type"))
-	if ct == "" {
-		ct = "application/octet-stream"
+
+	uploadType := strings.ToLower(strings.TrimSpace(q.Get("uploadType")))
+	rawCT := strings.TrimSpace(r.Header.Get("Content-Type"))
+	mediaType, ctParams, ctErr := mime.ParseMediaType(rawCT)
+	isMultipart := uploadType == "multipart" || (ctErr == nil && strings.HasPrefix(strings.ToLower(mediaType), "multipart/"))
+
+	var (
+		objName string
+		ct      string
+		sc      string
+		objMeta map[string]string
+		data    []byte
+	)
+	if isMultipart {
+		boundary := strings.TrimSpace(ctParams["boundary"])
+		if ctErr != nil || !strings.HasPrefix(strings.ToLower(mediaType), "multipart/") || boundary == "" {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Multipart upload requires multipart/related Content-Type with boundary")
+			return
+		}
+		mr := multipart.NewReader(r.Body, boundary)
+
+		p1, err := mr.NextPart()
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Failed to read multipart metadata part")
+			return
+		}
+		var metaReq struct {
+			Name         string            `json:"name"`
+			ContentType  string            `json:"contentType"`
+			StorageClass string            `json:"storageClass"`
+			Metadata     map[string]string `json:"metadata"`
+		}
+		decErr := json.NewDecoder(p1).Decode(&metaReq)
+		_ = p1.Close()
+		if decErr != nil {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid JSON in multipart metadata part")
+			return
+		}
+
+		p2, err := mr.NextPart()
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Failed to read multipart media part")
+			return
+		}
+		part2CT := strings.TrimSpace(p2.Header.Get("Content-Type"))
+		data, err = io.ReadAll(p2)
+		_ = p2.Close()
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Failed to read multipart media bytes")
+			return
+		}
+
+		objName = metaReq.Name
+		if objName == "" {
+			objName = q.Get("name")
+		}
+		if objName == "" {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Object name is required")
+			return
+		}
+		ct = strings.TrimSpace(metaReq.ContentType)
+		if ct == "" {
+			ct = part2CT
+		}
+		if ct == "" {
+			ct = "application/octet-stream"
+		}
+		sc = strings.TrimSpace(metaReq.StorageClass)
+		if sc == "" {
+			sc = "STANDARD"
+		} else if !isValidGCSStorageClass(sc) {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", fmt.Sprintf("Invalid storageClass %q", sc))
+			return
+		}
+		if len(metaReq.Metadata) > 0 {
+			objMeta = maps.Clone(metaReq.Metadata)
+		}
+	} else {
+		objName = q.Get("name")
+		if objName == "" {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Object name query parameter is required")
+			return
+		}
+		data, err = io.ReadAll(r.Body)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Failed to read upload body")
+			return
+		}
+		ct = rawCT
+		if ct == "" {
+			ct = "application/octet-stream"
+		}
+		sc = "STANDARD"
 	}
 
 	g.mu.Lock()
@@ -150,7 +256,30 @@ func (g *GCSEmulator) handleUpload(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "NOT_FOUND", "Bucket not found")
 		return
 	}
-	ver := g.buildObjectVersion(bucket, objName, ct, "STANDARD", nil, data)
+	if hasIfGenMatch || hasIfMetaMatch {
+		curVer := findObjectVersion(bkt.objects[objName], "")
+		if hasIfGenMatch {
+			if ifGenMatch == 0 {
+				if curVer != nil {
+					g.mu.Unlock()
+					writeJSONError(w, http.StatusPreconditionFailed, "FAILED_PRECONDITION", "Precondition failed: object already exists")
+					return
+				}
+			} else if curVer == nil || curVer.Generation != ifGenMatch {
+				g.mu.Unlock()
+				writeJSONError(w, http.StatusPreconditionFailed, "FAILED_PRECONDITION", "Precondition failed: generation mismatch")
+				return
+			}
+		}
+		if hasIfMetaMatch {
+			if curVer == nil || curVer.Metageneration != ifMetaMatch {
+				g.mu.Unlock()
+				writeJSONError(w, http.StatusPreconditionFailed, "FAILED_PRECONDITION", "Precondition failed: metageneration mismatch")
+				return
+			}
+		}
+	}
+	ver := g.buildObjectVersion(bucket, objName, ct, sc, objMeta, data)
 	bkt.objects[objName] = append(bkt.objects[objName], ver)
 	wireObj := ver.wire()
 	g.mu.Unlock()
@@ -450,6 +579,10 @@ func (g *GCSEmulator) handlePatchObject(w http.ResponseWriter, r *http.Request, 
 			writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid storageClass")
 			return
 		}
+		if putSC != "" && !isValidGCSStorageClass(putSC) {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", fmt.Sprintf("Invalid storageClass %q", putSC))
+			return
+		}
 	}
 
 	var hasCT, clearCT bool
@@ -563,6 +696,10 @@ func (g *GCSEmulator) handleRewriteObject(w http.ResponseWriter, r *http.Request
 		if scRaw, ok := rawTop["storageClass"]; ok && !bytes.Equal(bytes.TrimSpace(scRaw), []byte("null")) {
 			if err := json.Unmarshal(scRaw, &reqSC); err != nil {
 				writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid storageClass")
+				return
+			}
+			if reqSC != "" && !isValidGCSStorageClass(reqSC) {
+				writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", fmt.Sprintf("Invalid storageClass %q", reqSC))
 				return
 			}
 		}
@@ -691,6 +828,21 @@ func (g *GCSEmulator) handleDeleteObject(w http.ResponseWriter, r *http.Request,
 }
 
 func (g *GCSEmulator) handleComposeObject(w http.ResponseWriter, r *http.Request, bucket, destName string) {
+	q := r.URL.Query()
+	var (
+		hasIfGenMatch bool
+		ifGenMatch    int64
+	)
+	if q.Has("ifGenerationMatch") {
+		var err error
+		hasIfGenMatch = true
+		ifGenMatch, err = strconv.ParseInt(strings.TrimSpace(q.Get("ifGenerationMatch")), 10, 64)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid ifGenerationMatch")
+			return
+		}
+	}
+
 	var req struct {
 		SourceObjects []struct {
 			Name       string `json:"name"`
@@ -731,6 +883,24 @@ func (g *GCSEmulator) handleComposeObject(w http.ResponseWriter, r *http.Request
 	sc := strings.TrimSpace(req.Destination.StorageClass)
 	if sc == "" {
 		sc = "STANDARD"
+	} else if !isValidGCSStorageClass(sc) {
+		g.mu.Unlock()
+		writeJSONError(w, http.StatusBadRequest, "INVALID_ARGUMENT", fmt.Sprintf("Invalid storageClass %q", sc))
+		return
+	}
+	if hasIfGenMatch {
+		curVer := findObjectVersion(b.objects[destName], "")
+		if ifGenMatch == 0 {
+			if curVer != nil {
+				g.mu.Unlock()
+				writeJSONError(w, http.StatusPreconditionFailed, "FAILED_PRECONDITION", "Precondition failed: object already exists")
+				return
+			}
+		} else if curVer == nil || curVer.Generation != ifGenMatch {
+			g.mu.Unlock()
+			writeJSONError(w, http.StatusPreconditionFailed, "FAILED_PRECONDITION", "Precondition failed: generation mismatch")
+			return
+		}
 	}
 	ver := g.buildObjectVersion(bucket, destName, ct, sc, req.Destination.Metadata, buf.Bytes())
 	b.objects[destName] = append(b.objects[destName], ver)
@@ -927,4 +1097,13 @@ func writeGCSJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+func isValidGCSStorageClass(sc string) bool {
+	switch sc {
+	case "STANDARD", "MULTI_REGIONAL", "REGIONAL", "NEARLINE", "COLDLINE", "ARCHIVE", "DURABLE_REDUCED_AVAILABILITY":
+		return true
+	default:
+		return false
+	}
 }

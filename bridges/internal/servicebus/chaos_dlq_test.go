@@ -3,6 +3,7 @@ package servicebus_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -262,15 +263,20 @@ func TestServiceBusNemesis4ModifyAckFaultHook(t *testing.T) {
 type fakeSBPubSubServer struct {
 	pubsubpb.UnimplementedPublisherServer
 	pubsubpb.UnimplementedSubscriberServer
-	mu         sync.Mutex
-	topics     map[string]*pubsubpb.Topic
-	subs       map[string]*pubsubpb.Subscription
-	queued     map[string][]*pubsubpb.PubsubMessage
-	inFlight   map[string]map[string]*pubsubpb.PubsubMessage
-	modAckReqs []*pubsubpb.ModifyAckDeadlineRequest
-	ackReqs    []*pubsubpb.AcknowledgeRequest
-	ackErr     error
-	nextID     int
+	mu              sync.Mutex
+	topics          map[string]*pubsubpb.Topic
+	subs            map[string]*pubsubpb.Subscription
+	queued          map[string][]*pubsubpb.PubsubMessage
+	inFlight        map[string]map[string]*pubsubpb.PubsubMessage
+	modAckReqs      []*pubsubpb.ModifyAckDeadlineRequest
+	ackReqs         []*pubsubpb.AcknowledgeRequest
+	ackErr          error
+	createErr       error
+	enforceNotFound bool
+	pullDelay       time.Duration
+	pullDeadlines   []time.Duration
+	pullReturnImm   []bool
+	nextID          int
 }
 
 func newFakeSBPubSubServer() *fakeSBPubSubServer {
@@ -295,6 +301,9 @@ func (f *fakeSBPubSubServer) GetTopic(_ context.Context, req *pubsubpb.GetTopicR
 func (f *fakeSBPubSubServer) CreateTopic(_ context.Context, req *pubsubpb.Topic) (*pubsubpb.Topic, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.createErr != nil {
+		return nil, f.createErr
+	}
 	f.topics[req.Name] = req
 	return req, nil
 }
@@ -312,6 +321,9 @@ func (f *fakeSBPubSubServer) GetSubscription(_ context.Context, req *pubsubpb.Ge
 func (f *fakeSBPubSubServer) CreateSubscription(_ context.Context, req *pubsubpb.Subscription) (*pubsubpb.Subscription, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.createErr != nil {
+		return nil, f.createErr
+	}
 	f.subs[req.Name] = req
 	return req, nil
 }
@@ -319,6 +331,11 @@ func (f *fakeSBPubSubServer) CreateSubscription(_ context.Context, req *pubsubpb
 func (f *fakeSBPubSubServer) Publish(_ context.Context, req *pubsubpb.PublishRequest) (*pubsubpb.PublishResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.enforceNotFound {
+		if _, ok := f.topics[req.Topic]; !ok {
+			return nil, status.Error(codes.NotFound, "topic not found")
+		}
+	}
 	var ids []string
 	for _, m := range req.Messages {
 		f.nextID++
@@ -339,9 +356,32 @@ func (f *fakeSBPubSubServer) Publish(_ context.Context, req *pubsubpb.PublishReq
 	return &pubsubpb.PublishResponse{MessageIds: ids}, nil
 }
 
-func (f *fakeSBPubSubServer) Pull(_ context.Context, req *pubsubpb.PullRequest) (*pubsubpb.PullResponse, error) {
+func (f *fakeSBPubSubServer) Pull(ctx context.Context, req *pubsubpb.PullRequest) (*pubsubpb.PullResponse, error) {
+	f.mu.Lock()
+	if dl, ok := ctx.Deadline(); ok {
+		f.pullDeadlines = append(f.pullDeadlines, time.Until(dl))
+	} else {
+		f.pullDeadlines = append(f.pullDeadlines, 0)
+	}
+	f.pullReturnImm = append(f.pullReturnImm, req.ReturnImmediately)
+	delay := f.pullDelay
+	enforce := f.enforceNotFound
+	_, subExists := f.subs[req.Subscription]
+	f.mu.Unlock()
+
+	if delay > 0 {
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return nil, status.FromContextError(ctx.Err()).Err()
+		}
+	}
+
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if enforce && !subExists {
+		return nil, status.Error(codes.NotFound, "subscription not found")
+	}
 	q := f.queued[req.Subscription]
 	if len(q) == 0 {
 		return &pubsubpb.PullResponse{}, nil
@@ -696,5 +736,145 @@ func TestServiceBusPubSubSessionPostDrainRedeliveryAndAckFailure(t *testing.T) {
 	}
 	if err := svc.CompleteMessage(ctx, redelivered[0].LockToken, 0); err != nil {
 		t.Fatalf("CompleteMessage retry: %v", err)
+	}
+}
+
+func TestServiceBusPubSubPullLongWaitDoesNotTruncateDeadline(t *testing.T) {
+	srv := newFakeSBPubSubServer()
+	srv.pullDelay = 400 * time.Millisecond
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	gs := grpc.NewServer()
+	pubsubpb.RegisterPublisherServer(gs, srv)
+	pubsubpb.RegisterSubscriberServer(gs, srv)
+	go func() { _ = gs.Serve(lis) }()
+	t.Cleanup(func() {
+		gs.Stop()
+		_ = lis.Close()
+	})
+
+	ctx := context.Background()
+	cfg := servicebus.Config{
+		BridgeName:         "azure-servicebus-pull-deadline-test",
+		GCPProjectID:       "demo-proj",
+		PubSubEmulatorHost: lis.Addr().String(),
+		AuthMode:           auth.AuthModeWorkloadPassthrough,
+		MaxSBMessageBytes:  servicebus.DefaultMaxSBMessageBytes,
+	}
+	drv, err := servicebus.NewPubSubDriver(ctx, cfg)
+	if err != nil {
+		t.Fatalf("NewPubSubDriver: %v", err)
+	}
+	defer func() { _ = drv.Close() }()
+
+	if _, err := drv.EnsureQueue(ctx, servicebus.QueueSeed{Name: "longpoll-q"}); err != nil {
+		t.Fatalf("EnsureQueue: %v", err)
+	}
+	if _, err := drv.Publish(ctx, "longpoll-q", servicebus.Message{
+		MessageID: "lp-1",
+		Body:      []byte("hello-longpoll"),
+	}); err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+
+	target := servicebus.ParseEntityTarget("longpoll-q")
+	pulled, err := drv.Pull(ctx, target, 1, "", 5*time.Second)
+	if err != nil || len(pulled) != 1 || string(pulled[0].Message.Body) != "hello-longpoll" {
+		t.Fatalf("Pull(wait=5s) with 400ms RPC delay failed: pulled=%+v err=%v", pulled, err)
+	}
+
+	// Zero-wait pull must use ReturnImmediately=true and >= 500ms (1s) RPC budget.
+	srv.mu.Lock()
+	srv.pullDelay = 0
+	srv.mu.Unlock()
+	empty, err := drv.Pull(ctx, target, 1, "", 0)
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("Pull(wait=0) = (%+v, %v), want empty nil", empty, err)
+	}
+
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	if len(srv.pullDeadlines) != 2 {
+		t.Fatalf("expected 2 Pull RPCs, got %d (%v)", len(srv.pullDeadlines), srv.pullDeadlines)
+	}
+	if srv.pullDeadlines[0] < 2*time.Second {
+		t.Fatalf("Pull(wait=5s) truncated RPC deadline to %v (< 2s)", srv.pullDeadlines[0])
+	}
+	if srv.pullReturnImm[0] {
+		t.Fatalf("Pull(wait=5s) unexpectedly set ReturnImmediately=true")
+	}
+	if srv.pullDeadlines[1] <= 300*time.Millisecond {
+		t.Fatalf("Pull(wait=0) RPC deadline too short: %v", srv.pullDeadlines[1])
+	}
+	if !srv.pullReturnImm[1] {
+		t.Fatalf("Pull(wait=0) expected ReturnImmediately=true")
+	}
+}
+
+func TestServiceBusPubSubLazyRecoveryAfterSeedFailure(t *testing.T) {
+	srv := newFakeSBPubSubServer()
+	srv.enforceNotFound = true
+	srv.createErr = status.Error(codes.Unavailable, "startup timeout")
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	gs := grpc.NewServer()
+	pubsubpb.RegisterPublisherServer(gs, srv)
+	pubsubpb.RegisterSubscriberServer(gs, srv)
+	go func() { _ = gs.Serve(lis) }()
+	t.Cleanup(func() {
+		gs.Stop()
+		_ = lis.Close()
+	})
+
+	ctx := context.Background()
+	cfg := servicebus.Config{
+		BridgeName:         "azure-servicebus-lazy-seed-test",
+		GCPProjectID:       "demo-proj",
+		PubSubEmulatorHost: lis.Addr().String(),
+		AuthMode:           auth.AuthModeWorkloadPassthrough,
+		MaxSBMessageBytes:  servicebus.DefaultMaxSBMessageBytes,
+		SeedQueues:         []servicebus.QueueSeed{{Name: "lazy-q"}},
+		SeedTopics: []servicebus.TopicSeed{{
+			Name:          "lazy-t",
+			Subscriptions: []servicebus.SubscriptionSeed{{Name: "sub1"}},
+		}},
+	}
+	drv, err := servicebus.NewPubSubDriver(ctx, cfg)
+	if err != nil {
+		t.Fatalf("NewPubSubDriver: %v", err)
+	}
+	defer func() { _ = drv.Close() }()
+
+	// Simulate Pub/Sub becoming available after startup seedCtx failed.
+	srv.mu.Lock()
+	srv.createErr = nil
+	srv.mu.Unlock()
+
+	if _, err := drv.PublishBatch(ctx, "lazy-q", []servicebus.Message{{MessageID: "lq-1", Body: []byte("q-ok")}}); err != nil {
+		t.Fatalf("PublishBatch(lazy-q) failed lazy recovery: %v", err)
+	}
+	qPulled, err := drv.Pull(ctx, servicebus.ParseEntityTarget("lazy-q"), 1, "", time.Second)
+	if err != nil || len(qPulled) != 1 || string(qPulled[0].Message.Body) != "q-ok" {
+		t.Fatalf("Pull(lazy-q) = (%+v, %v), want q-ok", qPulled, err)
+	}
+
+	// Simulate subscription deleted/missing on Pub/Sub even before Pull, then lazily recreated on Pull.
+	if _, err := drv.PublishBatch(ctx, "lazy-t", []servicebus.Message{{MessageID: "lt-1", Body: []byte("t-ok")}}); err != nil {
+		t.Fatalf("PublishBatch(lazy-t) failed lazy recovery: %v", err)
+	}
+	tPulled, err := drv.Pull(ctx, servicebus.ParseEntityTarget("lazy-t/Subscriptions/sub1"), 1, "", time.Second)
+	if err != nil || len(tPulled) != 1 || string(tPulled[0].Message.Body) != "t-ok" {
+		t.Fatalf("Pull(lazy-t/Subscriptions/sub1) = (%+v, %v), want t-ok", tPulled, err)
+	}
+
+	// Unregistered entities must still fail with ErrEntityNotFound.
+	if _, err := drv.Pull(ctx, servicebus.ParseEntityTarget("unknown-q"), 1, "", 0); !errors.Is(err, servicebus.ErrEntityNotFound) {
+		t.Fatalf("Pull(unknown-q) err = %v, want ErrEntityNotFound", err)
 	}
 }

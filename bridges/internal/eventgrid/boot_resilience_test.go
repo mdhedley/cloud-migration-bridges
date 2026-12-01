@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"cloud.google.com/go/pubsub/v2/apiv1/pubsubpb"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -479,4 +481,119 @@ func TestNewBackendContextCancelStopsBackgroundSeeding(t *testing.T) {
 		t.Fatalf("backend.Close: %v", err)
 	}
 	waitForGoroutineReturn(t, baseline)
+}
+
+type fakeEGPubSubServer struct {
+	pubsubpb.UnimplementedPublisherServer
+	pubsubpb.UnimplementedSubscriberServer
+	mu            sync.Mutex
+	pullReturnImm []bool
+	pullDeadlines []time.Duration
+	queued        []*pubsubpb.PubsubMessage
+}
+
+func (f *fakeEGPubSubServer) CreateTopic(_ context.Context, req *pubsubpb.Topic) (*pubsubpb.Topic, error) {
+	return req, nil
+}
+
+func (f *fakeEGPubSubServer) CreateSubscription(_ context.Context, req *pubsubpb.Subscription) (*pubsubpb.Subscription, error) {
+	return req, nil
+}
+
+func (f *fakeEGPubSubServer) Publish(_ context.Context, req *pubsubpb.PublishRequest) (*pubsubpb.PublishResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, m := range req.Messages {
+		f.queued = append(f.queued, &pubsubpb.PubsubMessage{
+			MessageId:  "eg-ps-1",
+			Data:       append([]byte(nil), m.Data...),
+			Attributes: m.Attributes,
+		})
+	}
+	return &pubsubpb.PublishResponse{MessageIds: []string{"eg-ps-1"}}, nil
+}
+
+func (f *fakeEGPubSubServer) Pull(ctx context.Context, req *pubsubpb.PullRequest) (*pubsubpb.PullResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pullReturnImm = append(f.pullReturnImm, req.ReturnImmediately)
+	if dl, ok := ctx.Deadline(); ok {
+		f.pullDeadlines = append(f.pullDeadlines, time.Until(dl))
+	} else {
+		f.pullDeadlines = append(f.pullDeadlines, 0)
+	}
+	if len(f.queued) == 0 {
+		return &pubsubpb.PullResponse{}, nil
+	}
+	m := f.queued[0]
+	f.queued = f.queued[1:]
+	return &pubsubpb.PullResponse{
+		ReceivedMessages: []*pubsubpb.ReceivedMessage{{
+			AckId:   "ack-1",
+			Message: m,
+		}},
+	}, nil
+}
+
+func TestPubSubDriverPullLongPollReturnImmediatelyAndTimeout(t *testing.T) {
+	srv := &fakeEGPubSubServer{}
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	gs := grpc.NewServer()
+	pubsubpb.RegisterPublisherServer(gs, srv)
+	pubsubpb.RegisterSubscriberServer(gs, srv)
+	go func() { _ = gs.Serve(lis) }()
+	t.Cleanup(func() {
+		gs.Stop()
+		_ = lis.Close()
+	})
+
+	ctx := context.Background()
+	drv, err := NewPubSubDriver(ctx, Config{
+		GCPProjectID:       "demo-proj",
+		PubSubEmulatorHost: lis.Addr().String(),
+	})
+	if err != nil {
+		t.Fatalf("NewPubSubDriver: %v", err)
+	}
+	defer func() { _ = drv.Close() }()
+
+	if err := drv.EnsureSubscription(ctx, "eg-orders-ns", "eg-orders-ns--orders-pull-sub", 60, "", 0, "", nil, ""); err != nil {
+		t.Fatalf("EnsureSubscription: %v", err)
+	}
+	if err := drv.Publish(ctx, "eg-orders-ns", CloudEvent{
+		SpecVersion: "1.0",
+		ID:          "ev-longpoll-1",
+		Source:      "/orders",
+		Type:        "com.example.order",
+	}, nil); err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+
+	events, err := drv.Pull(ctx, "eg-orders-ns--orders-pull-sub", 1, 3*time.Second)
+	if err != nil || len(events) != 1 || events[0].Event.ID != "ev-longpoll-1" {
+		t.Fatalf("Pull(maxWait=3s) = (%+v, %v), want ev-longpoll-1", events, err)
+	}
+
+	empty, err := drv.Pull(ctx, "eg-orders-ns--orders-pull-sub", 1, 0)
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("Pull(maxWait=0) = (%+v, %v), want empty", empty, err)
+	}
+
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	if len(srv.pullReturnImm) != 2 {
+		t.Fatalf("expected 2 Pull RPCs, got %d", len(srv.pullReturnImm))
+	}
+	if srv.pullReturnImm[0] {
+		t.Fatal("Pull(maxWait=3s) must set ReturnImmediately=false")
+	}
+	if srv.pullDeadlines[0] <= 2*time.Second {
+		t.Fatalf("Pull(maxWait=3s) deadline = %v, want > 2s (up to min(rem, 5s))", srv.pullDeadlines[0])
+	}
+	if !srv.pullReturnImm[1] {
+		t.Fatal("Pull(maxWait=0) must set ReturnImmediately=true")
+	}
 }

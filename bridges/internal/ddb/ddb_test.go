@@ -1105,3 +1105,37 @@ func TestBilingualNativeDotPathNoCollision(t *testing.T) {
 		t.Fatalf("t~1 mismatch: got %+v", roundTripped["t~1"])
 	}
 }
+
+func TestNewDefaultCatalogSeedsE2EDDBTable(t *testing.T) {
+	t.Setenv("E2E_DDB_TABLE", "cohort_orders_gh_123_1")
+	cat := NewDefaultCatalog()
+
+	ts, ok := cat.Get("cohort_orders_gh_123_1")
+	if !ok {
+		t.Fatal("expected E2E_DDB_TABLE to be seeded in NewDefaultCatalog")
+	}
+	if ts.PK.Name != "PK" || ts.PK.Type != "S" {
+		t.Fatalf("unexpected PK schema: %+v", ts.PK)
+	}
+	if ts.SK == nil || ts.SK.Name != "SK" || ts.SK.Type != "S" {
+		t.Fatalf("unexpected SK schema: %+v", ts.SK)
+	}
+	gsi, ok := ts.GSIs["GSI1"]
+	if !ok || !gsi.IsGSI || gsi.PK.Name != "GSI1PK" || gsi.PK.Type != "S" || gsi.SK == nil || gsi.SK.Name != "GSI1SK" || gsi.SK.Type != "S" || gsi.ProjectionType != "ALL" {
+		t.Fatalf("unexpected GSI1 schema: %+v (ok=%v)", gsi, ok)
+	}
+	if !ts.StreamEnabled || ts.StreamARN == "" {
+		t.Fatalf("expected StreamEnabled=true and non-empty StreamARN, got enabled=%v arn=%q", ts.StreamEnabled, ts.StreamARN)
+	}
+	if _, ok := cat.Get("Orders"); !ok {
+		t.Fatal("expected default Orders table to remain seeded")
+	}
+
+	// Existing tables must not be overwritten when E2E_DDB_TABLE matches an existing name.
+	t.Setenv("E2E_DDB_TABLE", "LedgerNumSK")
+	catExisting := NewDefaultCatalog()
+	ledger, ok := catExisting.Get("LedgerNumSK")
+	if !ok || ledger.SK == nil || ledger.SK.Type != "N" {
+		t.Fatalf("expected existing LedgerNumSK numeric SK to be preserved, got %+v (ok=%v)", ledger, ok)
+	}
+}

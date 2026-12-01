@@ -8,12 +8,15 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -188,23 +191,24 @@ func TestHTTPEmulatorBackendStreamingClientAndControlTimeouts(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"name": req.Name, "timeCreated": "2026-01-01T00:00:00Z"})
 		case strings.HasPrefix(p, "/upload/storage/v1/b/") && strings.HasSuffix(p, "/o") && r.Method == http.MethodPost:
 			bucket := strings.TrimSuffix(strings.TrimPrefix(p, "/upload/storage/v1/b/"), "/o")
-			name := r.URL.Query().Get("name")
-			body, err := io.ReadAll(r.Body)
+			up, err := parseTestUploadRequest(r)
 			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
+				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
 			mu.Lock()
-			objects[bucket+"/"+name] = body
+			objects[bucket+"/"+up.name] = up.body
 			mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"bucket":         bucket,
-				"name":           name,
+				"name":           up.name,
 				"generation":     "1",
 				"metageneration": "1",
-				"size":           strconv.Itoa(len(body)),
-				"contentType":    "application/octet-stream",
+				"size":           strconv.Itoa(len(up.body)),
+				"contentType":    up.contentType,
+				"storageClass":   up.storageClass,
+				"metadata":       up.metadata,
 			})
 		case strings.HasPrefix(p, "/storage/v1/b/") && strings.Contains(p, "/o/") && r.Method == http.MethodPatch:
 			_, _ = io.Copy(io.Discard, r.Body)
@@ -736,35 +740,31 @@ func TestHTTPEmulatorBackendLiveGCSPatchMetadataContract(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"name": "bkt", "timeCreated": "2026-01-01T00:00:00Z"})
 
 		case p == "/upload/storage/v1/b/bkt/o" && r.Method == http.MethodPost:
-			name := r.URL.Query().Get("name")
-			body, err := io.ReadAll(r.Body)
+			up, err := parseTestUploadRequest(r)
 			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
+				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
-			}
-			ct := r.Header.Get("Content-Type")
-			if ct == "" {
-				ct = "application/octet-stream"
 			}
 			mu.Lock()
 			obj := &storedObj{
-				body:         body,
-				contentType:  ct,
-				storageClass: "STANDARD",
+				body:         up.body,
+				contentType:  up.contentType,
+				storageClass: up.storageClass,
 				generation:   1,
 				metagen:      1,
-				metadata:     map[string]string{},
+				metadata:     up.metadata,
 			}
-			objects[name] = obj
+			objects[up.name] = obj
 			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"bucket":         "bkt",
-				"name":           name,
+				"name":           up.name,
 				"generation":     "1",
 				"metageneration": "1",
-				"size":           strconv.Itoa(len(body)),
-				"contentType":    ct,
-				"storageClass":   "STANDARD",
+				"size":           strconv.Itoa(len(up.body)),
+				"contentType":    up.contentType,
+				"storageClass":   up.storageClass,
+				"metadata":       up.metadata,
 			})
 
 		case strings.HasPrefix(p, "/storage/v1/b/bkt/o/") && strings.Contains(p, "/rewriteTo/b/bkt/o/") && r.Method == http.MethodPost:
@@ -995,14 +995,14 @@ func TestHTTPEmulatorBackendLiveGCSPatchMetadataContract(t *testing.T) {
 		t.Fatalf("metadata clobbered on ReplaceTags: %+v", head3.Metadata)
 	}
 
-	// 4. Error propagation on PutObject and UpdateObject when PATCH returns non-2xx.
+	// 4. Error propagation on streaming (>8 MiB non-seekable) PutObject and UpdateObject when PATCH returns non-2xx.
 	mu.Lock()
 	forcedPatch = http.StatusBadRequest
 	mu.Unlock()
 	_, err = hb.PutObject(ctx, PutObjectInput{
 		Bucket:   "bkt",
 		Name:     "err-put",
-		Body:     strings.NewReader("x"),
+		Body:     struct{ io.Reader }{bytes.NewReader(make([]byte, multipartUploadBufferLimit+64))},
 		Metadata: map[string]string{"a": "b"},
 	})
 	if err == nil || !strings.Contains(err.Error(), "400") || !strings.Contains(err.Error(), "injected patch failure") {
@@ -1084,30 +1084,30 @@ func TestHTTPEmulatorBackendRewriteIgnoredStorageClassFallback(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"name": "bkt", "timeCreated": "2026-01-01T00:00:00Z"})
 
 		case p == "/upload/storage/v1/b/bkt/o" && r.Method == http.MethodPost:
-			name := r.URL.Query().Get("name")
-			body, _ := io.ReadAll(r.Body)
-			ct := r.Header.Get("Content-Type")
-			if ct == "" {
-				ct = "application/octet-stream"
+			up, err := parseTestUploadRequest(r)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
 			}
 			mu.Lock()
-			objects[name] = &storedObj{
-				body:         body,
-				contentType:  ct,
-				storageClass: "STANDARD",
+			objects[up.name] = &storedObj{
+				body:         up.body,
+				contentType:  up.contentType,
+				storageClass: "STANDARD", // Simulate fake-gcs-server ignoring storageClass on upload.
 				generation:   1,
 				metagen:      1,
-				metadata:     map[string]string{},
+				metadata:     up.metadata,
 			}
 			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"bucket":         "bkt",
-				"name":           name,
+				"name":           up.name,
 				"generation":     "1",
 				"metageneration": "1",
-				"size":           strconv.Itoa(len(body)),
-				"contentType":    ct,
+				"size":           strconv.Itoa(len(up.body)),
+				"contentType":    up.contentType,
 				"storageClass":   "STANDARD",
+				"metadata":       up.metadata,
 			})
 
 		case strings.HasPrefix(p, "/storage/v1/b/bkt/o/") && strings.Contains(p, "/rewriteTo/b/bkt/o/") && r.Method == http.MethodPost:
@@ -1252,5 +1252,876 @@ func TestHTTPEmulatorBackendRewriteIgnoredStorageClassFallback(t *testing.T) {
 	h3, err := hb.HeadObject(ctx, "bkt", "tier-obj", "")
 	if err != nil || h3.StorageClass != "STANDARD" {
 		t.Fatalf("HeadObject after UpdateObject STANDARD = (%q, %v), want STANDARD", h3.StorageClass, err)
+	}
+}
+
+type parsedTestUpload struct {
+	name         string
+	contentType  string
+	storageClass string
+	metadata     map[string]string
+	body         []byte
+	isMultipart  bool
+}
+
+func parseTestUploadRequest(r *http.Request) (parsedTestUpload, error) {
+	q := r.URL.Query()
+	rawCT := strings.TrimSpace(r.Header.Get("Content-Type"))
+	mediaType, params, err := mime.ParseMediaType(rawCT)
+	isMultipart := strings.EqualFold(q.Get("uploadType"), "multipart") ||
+		(err == nil && strings.HasPrefix(strings.ToLower(mediaType), "multipart/"))
+
+	if isMultipart {
+		boundary := strings.TrimSpace(params["boundary"])
+		if err != nil || boundary == "" {
+			return parsedTestUpload{}, fmt.Errorf("missing multipart boundary in %q", rawCT)
+		}
+		mr := multipart.NewReader(r.Body, boundary)
+		p1, err := mr.NextPart()
+		if err != nil {
+			return parsedTestUpload{}, fmt.Errorf("next part 1: %w", err)
+		}
+		var metaPart struct {
+			Name         string            `json:"name"`
+			ContentType  string            `json:"contentType"`
+			StorageClass string            `json:"storageClass"`
+			Metadata     map[string]string `json:"metadata"`
+		}
+		decErr := json.NewDecoder(p1).Decode(&metaPart)
+		_ = p1.Close()
+		if decErr != nil {
+			return parsedTestUpload{}, fmt.Errorf("decode part 1: %w", decErr)
+		}
+		p2, err := mr.NextPart()
+		if err != nil {
+			return parsedTestUpload{}, fmt.Errorf("next part 2: %w", err)
+		}
+		part2CT := strings.TrimSpace(p2.Header.Get("Content-Type"))
+		body, readErr := io.ReadAll(p2)
+		_ = p2.Close()
+		if readErr != nil {
+			return parsedTestUpload{}, fmt.Errorf("read part 2: %w", readErr)
+		}
+		name := metaPart.Name
+		if name == "" {
+			name = q.Get("name")
+		}
+		ct := strings.TrimSpace(metaPart.ContentType)
+		if ct == "" {
+			ct = part2CT
+		}
+		if ct == "" {
+			ct = "application/octet-stream"
+		}
+		sc := strings.TrimSpace(metaPart.StorageClass)
+		if sc == "" {
+			sc = "STANDARD"
+		}
+		meta := map[string]string{}
+		for k, v := range metaPart.Metadata {
+			meta[k] = v
+		}
+		return parsedTestUpload{
+			name:         name,
+			contentType:  ct,
+			storageClass: sc,
+			metadata:     meta,
+			body:         body,
+			isMultipart:  true,
+		}, nil
+	}
+
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return parsedTestUpload{}, err
+	}
+	ct := rawCT
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	return parsedTestUpload{
+		name:         q.Get("name"),
+		contentType:  ct,
+		storageClass: "STANDARD",
+		metadata:     map[string]string{},
+		body:         body,
+		isMultipart:  false,
+	}, nil
+}
+
+func TestHTTPEmulatorBackendMultipartUploadZeroPatchOrRewrite(t *testing.T) {
+	type storedObj struct {
+		body         []byte
+		contentType  string
+		storageClass string
+		metadata     map[string]string
+	}
+	var (
+		mu             sync.Mutex
+		objects        = map[string]*storedObj{}
+		uploadCount    atomic.Int64
+		patchCount     atomic.Int64
+		rewriteCount   atomic.Int64
+		lastUploadType string
+		lastIfGenMatch string
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case p == "/storage/v1/b/bkt" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "bkt", "timeCreated": "2026-01-01T00:00:00Z"})
+
+		case p == "/upload/storage/v1/b/bkt/o" && r.Method == http.MethodPost:
+			uploadCount.Add(1)
+			up, err := parseTestUploadRequest(r)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			lastUploadType = r.URL.Query().Get("uploadType")
+			lastIfGenMatch = r.URL.Query().Get("ifGenerationMatch")
+			if lastIfGenMatch == "0" {
+				if _, exists := objects[up.name]; exists {
+					mu.Unlock()
+					w.WriteHeader(http.StatusPreconditionFailed)
+					_, _ = w.Write([]byte(`{"error":{"code":412,"message":"exists"}}`))
+					return
+				}
+			}
+			objects[up.name] = &storedObj{
+				body:         up.body,
+				contentType:  up.contentType,
+				storageClass: up.storageClass,
+				metadata:     up.metadata,
+			}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":         "bkt",
+				"name":           up.name,
+				"generation":     "1",
+				"metageneration": "1",
+				"size":           strconv.Itoa(len(up.body)),
+				"contentType":    up.contentType,
+				"storageClass":   up.storageClass,
+				"metadata":       up.metadata,
+			})
+
+		case strings.HasPrefix(p, "/storage/v1/b/bkt/o/") && strings.Contains(p, "/rewriteTo/"):
+			rewriteCount.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+
+		case strings.HasPrefix(p, "/storage/v1/b/bkt/o/") && r.Method == http.MethodPatch:
+			patchCount.Add(1)
+			name := strings.TrimPrefix(p, "/storage/v1/b/bkt/o/")
+			var top struct {
+				Metadata map[string]*string `json:"metadata"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&top)
+			mu.Lock()
+			obj := objects[name]
+			for k, v := range top.Metadata {
+				if v != nil {
+					obj.metadata[k] = *v
+				}
+			}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":         "bkt",
+				"name":           name,
+				"generation":     "1",
+				"metageneration": "2",
+				"size":           strconv.Itoa(len(obj.body)),
+				"contentType":    obj.contentType,
+				"storageClass":   obj.storageClass,
+				"metadata":       obj.metadata,
+			})
+
+		case strings.HasPrefix(p, "/storage/v1/b/bkt/o/") && r.Method == http.MethodGet:
+			name := strings.TrimPrefix(p, "/storage/v1/b/bkt/o/")
+			mu.Lock()
+			obj, ok := objects[name]
+			mu.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":         "bkt",
+				"name":           name,
+				"generation":     "1",
+				"metageneration": "1",
+				"size":           strconv.Itoa(len(obj.body)),
+				"contentType":    obj.contentType,
+				"storageClass":   obj.storageClass,
+				"metadata":       obj.metadata,
+			})
+
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	hb := NewHTTPEmulatorBackend(srv.URL, "test-proj", nil)
+	ctx := context.Background()
+
+	// 1. Pre-hash checksum mismatch fails BEFORE issuing any upload POST.
+	_, err := hb.PutObject(ctx, PutObjectInput{
+		Bucket:            "bkt",
+		Name:              "bad-digest.txt",
+		Body:              strings.NewReader("hello"),
+		ExpectedMD5Base64: "AAAAAAAAAAAAAAAAAAAAAA==",
+	})
+	if !errors.Is(err, ErrBadDigest) {
+		t.Fatalf("PutObject bad digest err = %v, want ErrBadDigest", err)
+	}
+	if uploadCount.Load() != 0 {
+		t.Fatalf("expected 0 upload requests on pre-upload digest mismatch, got %d", uploadCount.Load())
+	}
+
+	// Non-seekable <= 8 MiB also fails BEFORE upload on digest mismatch.
+	_, err = hb.PutObject(ctx, PutObjectInput{
+		Bucket:            "bkt",
+		Name:              "bad-digest-unseekable.txt",
+		Body:              struct{ io.Reader }{strings.NewReader("hello")},
+		ExpectedMD5Base64: "AAAAAAAAAAAAAAAAAAAAAA==",
+	})
+	if !errors.Is(err, ErrBadDigest) || uploadCount.Load() != 0 {
+		t.Fatalf("unseekable <=8MiB bad digest = (%v, uploads=%d), want ErrBadDigest with 0 uploads", err, uploadCount.Load())
+	}
+
+	// 2. Seekable PutObject with NEARLINE, user metadata, tags, and IfNoneMatch="*" sends uploadType=multipart + ifGenerationMatch=0, 0 PATCH, 0 rewriteTo.
+	meta, err := hb.PutObject(ctx, PutObjectInput{
+		Bucket:       "bkt",
+		Name:         "dir/item.txt",
+		Body:         strings.NewReader("multipart-live-payload"),
+		ContentType:  "text/plain",
+		StorageClass: "NEARLINE",
+		Metadata:     map[string]string{"owner": "team-a"},
+		Tags:         map[string]string{"env": "ci"},
+		IfNoneMatch:  "*",
+	})
+	if err != nil {
+		t.Fatalf("PutObject multipart: %v", err)
+	}
+	if meta.StorageClass != "NEARLINE" || meta.ContentType != "text/plain" || meta.Checksums.MD5Base64 == "" {
+		t.Fatalf("unexpected PutObject result: %+v", meta)
+	}
+	if patchCount.Load() != 0 || rewriteCount.Load() != 0 {
+		t.Fatalf("expected 0 PATCH and 0 rewriteTo on live-GCS multipart upload, got patch=%d rewrite=%d", patchCount.Load(), rewriteCount.Load())
+	}
+	mu.Lock()
+	gotUpType, gotIGM := lastUploadType, lastIfGenMatch
+	stored := objects["dir/item.txt"]
+	mu.Unlock()
+	if gotUpType != "multipart" || gotIGM != "0" {
+		t.Fatalf("upload query = (uploadType=%q, ifGenerationMatch=%q), want (multipart, 0)", gotUpType, gotIGM)
+	}
+	if stored == nil || string(stored.body) != "multipart-live-payload" || stored.metadata["owner"] != "team-a" || stored.metadata[metaTagPrefix+"env"] != "ci" {
+		t.Fatalf("server stored object mismatch: %+v", stored)
+	}
+
+	// 3. Non-seekable <= 8 MiB also uses uploadType=multipart with 0 PATCH / 0 rewriteTo.
+	_, err = hb.PutObject(ctx, PutObjectInput{
+		Bucket:       "bkt",
+		Name:         "stream-small.bin",
+		Body:         struct{ io.Reader }{bytes.NewReader(bytes.Repeat([]byte("A"), 4096))},
+		StorageClass: "COLDLINE",
+	})
+	if err != nil {
+		t.Fatalf("PutObject small non-seekable: %v", err)
+	}
+	if patchCount.Load() != 0 || rewriteCount.Load() != 0 {
+		t.Fatalf("expected 0 PATCH and 0 rewriteTo for small non-seekable, got patch=%d rewrite=%d", patchCount.Load(), rewriteCount.Load())
+	}
+
+	// 4. Seekable > 8 MiB still uses uploadType=multipart with 0 PATCH / 0 rewriteTo.
+	bigSeekable := bytes.Repeat([]byte("S"), multipartUploadBufferLimit+1024)
+	_, err = hb.PutObject(ctx, PutObjectInput{
+		Bucket: "bkt",
+		Name:   "big-seekable.bin",
+		Body:   bytes.NewReader(bigSeekable),
+	})
+	if err != nil {
+		t.Fatalf("PutObject big seekable: %v", err)
+	}
+	if patchCount.Load() != 0 || rewriteCount.Load() != 0 {
+		t.Fatalf("expected 0 PATCH/rewrite for >8MiB seekable, got patch=%d rewrite=%d", patchCount.Load(), rewriteCount.Load())
+	}
+	mu.Lock()
+	gotBig := objects["big-seekable.bin"]
+	mu.Unlock()
+	if gotBig == nil || !bytes.Equal(gotBig.body, bigSeekable) {
+		t.Fatalf("big seekable body mismatch")
+	}
+
+	// 5. Non-seekable > 8 MiB falls back to uploadType=media + PATCH.
+	bigUnseekable := bytes.Repeat([]byte("U"), multipartUploadBufferLimit+128)
+	_, err = hb.PutObject(ctx, PutObjectInput{
+		Bucket: "bkt",
+		Name:   "big-unseekable.bin",
+		Body:   struct{ io.Reader }{bytes.NewReader(bigUnseekable)},
+	})
+	if err != nil {
+		t.Fatalf("PutObject big unseekable: %v", err)
+	}
+	mu.Lock()
+	gotUpTypeBig := lastUploadType
+	gotBigU := objects["big-unseekable.bin"]
+	mu.Unlock()
+	if gotUpTypeBig != "media" || patchCount.Load() != 1 {
+		t.Fatalf("big unseekable fallback = (uploadType=%q, patchCount=%d), want (media, 1)", gotUpTypeBig, patchCount.Load())
+	}
+	if gotBigU == nil || !bytes.Equal(gotBigU.body, bigUnseekable) {
+		t.Fatalf("big unseekable body mismatch")
+	}
+
+	// 6. IfNoneMatch="*" with BypassPrecondition=false when server rejects 412 (simulate race after HeadObject) maps to ErrPreconditionFailed.
+	srv412 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/storage/v1/b/bkt" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "bkt"})
+		case strings.HasPrefix(r.URL.Path, "/storage/v1/b/bkt/o/") && r.Method == http.MethodGet:
+			w.WriteHeader(http.StatusNotFound)
+		case r.URL.Path == "/upload/storage/v1/b/bkt/o" && r.Method == http.MethodPost:
+			w.WriteHeader(http.StatusPreconditionFailed)
+			_, _ = w.Write([]byte(`{"error":{"code":412,"message":"precondition failed"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv412.Close()
+	hb412 := NewHTTPEmulatorBackend(srv412.URL, "test-proj", nil)
+	if _, err := hb412.PutObject(ctx, PutObjectInput{
+		Bucket:      "bkt",
+		Name:        "race-obj",
+		Body:        strings.NewReader("x"),
+		IfNoneMatch: "*",
+	}); !errors.Is(err, ErrPreconditionFailed) {
+		t.Fatalf("PutObject 412 err = %v, want ErrPreconditionFailed", err)
+	}
+}
+
+func TestHTTPEmulatorBackend403MapsToErrAccessDenied(t *testing.T) {
+	const errBody = `{"error":{"code":403,"message":"forbidden test"}}`
+	var (
+		mu              sync.Mutex
+		forbidEndpoint  string
+		allowBucketHead = true
+		allowObjHead    = true
+	)
+	setForbid := func(ep string) {
+		mu.Lock()
+		forbidEndpoint = ep
+		mu.Unlock()
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		mu.Lock()
+		fe := forbidEndpoint
+		bh := allowBucketHead
+		oh := allowObjHead
+		mu.Unlock()
+
+		match := func(name string) bool { return fe == name }
+
+		switch {
+		case p == "/storage/v1/b" && r.Method == http.MethodPost:
+			if match("CreateBucket") {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(errBody))
+				return
+			}
+		case p == "/storage/v1/b" && r.Method == http.MethodGet:
+			if match("ListBuckets") {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(errBody))
+				return
+			}
+		case p == "/storage/v1/b/bkt" && r.Method == http.MethodGet:
+			if match("HeadBucket") || !bh {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(errBody))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "bkt", "timeCreated": "2026-01-01T00:00:00Z"})
+			return
+		case p == "/storage/v1/b/bkt" && r.Method == http.MethodDelete:
+			if match("DeleteBucket") {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(errBody))
+				return
+			}
+		case p == "/upload/storage/v1/b/bkt/o" && r.Method == http.MethodPost:
+			if match("PutObject") {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(errBody))
+				return
+			}
+			up, _ := parseTestUploadRequest(r)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":       "bkt",
+				"name":         up.name,
+				"generation":   "1",
+				"storageClass": "STANDARD",
+			})
+			return
+		case strings.Contains(p, "/rewriteTo/") && r.Method == http.MethodPost:
+			if match("Rewrite") {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(errBody))
+				return
+			}
+		case strings.HasSuffix(p, "/compose") && r.Method == http.MethodPost:
+			if match("Compose") {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(errBody))
+				return
+			}
+		case p == "/storage/v1/b/bkt/o" && r.Method == http.MethodGet:
+			if match("ListObjects") {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(errBody))
+				return
+			}
+		case strings.HasPrefix(p, "/storage/v1/b/bkt/o/") && r.Method == http.MethodGet:
+			if r.URL.Query().Get("alt") == "media" {
+				if match("GetObject") {
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte(errBody))
+					return
+				}
+			} else if match("HeadObject") || !oh {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(errBody))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":       "bkt",
+				"name":         "obj",
+				"generation":   "1",
+				"size":         "3",
+				"storageClass": "STANDARD",
+			})
+			return
+		case strings.HasPrefix(p, "/storage/v1/b/bkt/o/") && r.Method == http.MethodPatch:
+			if match("Patch") {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(errBody))
+				return
+			}
+		case strings.HasPrefix(p, "/storage/v1/b/bkt/o/") && r.Method == http.MethodDelete:
+			if match("DeleteObject") {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(errBody))
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	hb := NewHTTPEmulatorBackend(srv.URL, "test-proj", nil)
+	ctx := context.Background()
+
+	assert403 := func(op string, err error) {
+		t.Helper()
+		if !errors.Is(err, ErrAccessDenied) || !strings.Contains(err.Error(), "forbidden test") {
+			t.Fatalf("%s 403 err = %v, want ErrAccessDenied with snippet", op, err)
+		}
+	}
+
+	setForbid("CreateBucket")
+	_, err := hb.CreateBucket(ctx, "bkt", false)
+	assert403("CreateBucket", err)
+
+	setForbid("HeadBucket")
+	_, err = hb.HeadBucket(ctx, "bkt")
+	assert403("HeadBucket", err)
+
+	setForbid("DeleteBucket")
+	assert403("DeleteBucket", hb.DeleteBucket(ctx, "bkt"))
+
+	setForbid("ListBuckets")
+	_, err = hb.ListBuckets(ctx)
+	assert403("ListBuckets", err)
+
+	setForbid("PutObject")
+	_, err = hb.PutObject(ctx, PutObjectInput{Bucket: "bkt", Name: "obj", Body: strings.NewReader("abc")})
+	assert403("PutObject(multipart)", err)
+
+	_, err = hb.PutObject(ctx, PutObjectInput{Bucket: "bkt", Name: "big", Body: struct{ io.Reader }{bytes.NewReader(make([]byte, multipartUploadBufferLimit+16))}})
+	assert403("PutObject(media)", err)
+
+	setForbid("Rewrite")
+	_, err = hb.PutObject(ctx, PutObjectInput{Bucket: "bkt", Name: "obj", Body: strings.NewReader("abc"), StorageClass: "NEARLINE"})
+	assert403("rewriteObjectStorageClass", err)
+
+	setForbid("HeadObject")
+	_, err = hb.HeadObject(ctx, "bkt", "obj", "")
+	assert403("headObjectRaw", err)
+
+	setForbid("GetObject")
+	_, err = hb.GetObject(ctx, GetObjectInput{Bucket: "bkt", Name: "obj"})
+	assert403("GetObject", err)
+
+	setForbid("DeleteObject")
+	_, err = hb.DeleteObject(ctx, DeleteObjectInput{Bucket: "bkt", Name: "obj"})
+	assert403("DeleteObject", err)
+
+	setForbid("Compose")
+	_, err = hb.ComposeObjects(ctx, ComposeInput{Bucket: "bkt", DestName: "dst", Sources: []ComposeSource{{Name: "obj"}}})
+	assert403("ComposeObjects", err)
+
+	setForbid("ListObjects")
+	_, err = hb.ListObjects(ctx, ListObjectsInput{Bucket: "bkt"})
+	assert403("listObjectsPage", err)
+
+	setForbid("Patch")
+	sc := "STANDARD"
+	_, err = hb.UpdateObject(ctx, UpdateObjectInput{Bucket: "bkt", Name: "obj", StorageClass: &sc})
+	assert403("patchObjectMetadata", err)
+}
+
+func TestIfGenerationMatchZeroWithBypassPrecondition(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. MemoryBackend enforces IfGenerationMatchZero even when BypassPrecondition is true.
+	mem := NewMemoryBackend()
+	if _, err := mem.CreateBucket(ctx, "bkt", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.PutObject(ctx, PutObjectInput{
+		Bucket:                "bkt",
+		Name:                  "only-once.txt",
+		Body:                  strings.NewReader("v1"),
+		IfGenerationMatchZero: true,
+		BypassPrecondition:    true,
+	}); err != nil {
+		t.Fatalf("MemoryBackend first IfGenerationMatchZero create: %v", err)
+	}
+	if _, err := mem.PutObject(ctx, PutObjectInput{
+		Bucket:                "bkt",
+		Name:                  "only-once.txt",
+		Body:                  strings.NewReader("v2"),
+		IfGenerationMatchZero: true,
+		BypassPrecondition:    true,
+	}); !errors.Is(err, ErrPreconditionFailed) {
+		t.Fatalf("MemoryBackend duplicate IfGenerationMatchZero = %v, want ErrPreconditionFailed", err)
+	}
+
+	// 2. HTTPEmulatorBackend sends ifGenerationMatch=0 when IfGenerationMatchZero=true & BypassPrecondition=true.
+	var (
+		mu      sync.Mutex
+		queries []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/storage/v1/b/bkt" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "bkt"})
+		case r.URL.Path == "/upload/storage/v1/b/bkt/o" && r.Method == http.MethodPost:
+			mu.Lock()
+			queries = append(queries, r.URL.RawQuery)
+			n := len(queries)
+			mu.Unlock()
+			if n > 1 {
+				w.WriteHeader(http.StatusPreconditionFailed)
+				_, _ = w.Write([]byte(`{"error":{"code":412,"message":"exists"}}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"bucket": "bkt", "name": "only-once.txt", "generation": "1"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	hb := NewHTTPEmulatorBackend(srv.URL, "test-proj", nil)
+	if _, err := hb.PutObject(ctx, PutObjectInput{
+		Bucket:                "bkt",
+		Name:                  "only-once.txt",
+		Body:                  strings.NewReader("v1"),
+		IfGenerationMatchZero: true,
+		BypassPrecondition:    true,
+	}); err != nil {
+		t.Fatalf("HTTPEmulatorBackend first PutObject: %v", err)
+	}
+	if _, err := hb.PutObject(ctx, PutObjectInput{
+		Bucket:                "bkt",
+		Name:                  "only-once.txt",
+		Body:                  strings.NewReader("v2"),
+		IfGenerationMatchZero: true,
+		BypassPrecondition:    true,
+	}); !errors.Is(err, ErrPreconditionFailed) {
+		t.Fatalf("HTTPEmulatorBackend second PutObject = %v, want ErrPreconditionFailed", err)
+	}
+	mu.Lock()
+	gotQueries := append([]string(nil), queries...)
+	mu.Unlock()
+	if len(gotQueries) != 2 || !strings.Contains(gotQueries[0], "ifGenerationMatch=0") || !strings.Contains(gotQueries[1], "ifGenerationMatch=0") {
+		t.Fatalf("expected ifGenerationMatch=0 on both uploads, got %v", gotQueries)
+	}
+}
+
+func TestComposeIfGenerationMatchZero(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. MemoryBackend: ComposeObjects and >32-source ComposeTree enforce IfGenerationMatchZero.
+	mem := NewMemoryBackend()
+	if _, err := mem.CreateBucket(ctx, "bkt", false); err != nil {
+		t.Fatal(err)
+	}
+	var memSources []ComposeSource
+	for i := 0; i < 34; i++ {
+		name := fmt.Sprintf("%ssrc-%02d", StagingPrefix, i)
+		if _, err := mem.PutObject(ctx, PutObjectInput{
+			Bucket: "bkt",
+			Name:   name,
+			Body:   strings.NewReader("a"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		memSources = append(memSources, ComposeSource{Bucket: "bkt", Name: name})
+	}
+	if _, err := ComposeTree(ctx, mem, ComposeInput{
+		Bucket:                "bkt",
+		DestName:              "tree-once.txt",
+		Sources:               memSources,
+		IfGenerationMatchZero: true,
+	}); err != nil {
+		t.Fatalf("MemoryBackend ComposeTree first create: %v", err)
+	}
+	if _, err := ComposeTree(ctx, mem, ComposeInput{
+		Bucket:                "bkt",
+		DestName:              "tree-once.txt",
+		Sources:               memSources[:2],
+		IfGenerationMatchZero: true,
+	}); !errors.Is(err, ErrPreconditionFailed) {
+		t.Fatalf("MemoryBackend ComposeObjects duplicate IfGenerationMatchZero = %v, want ErrPreconditionFailed", err)
+	}
+	gotMem, err := mem.GetObject(ctx, GetObjectInput{Bucket: "bkt", Name: "tree-once.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	memBytes, _ := io.ReadAll(gotMem.Body)
+	_ = gotMem.Body.Close()
+	if len(memBytes) != 34 {
+		t.Fatalf("MemoryBackend existing object was modified: len=%d, want 34", len(memBytes))
+	}
+
+	// 2. HTTPEmulatorBackend: ComposeTree sends ?ifGenerationMatch=0 ONLY on final dest compose,
+	// maps 412 -> ErrPreconditionFailed without fallback, and propagates IfGenerationMatchZero on fallback PutObject.
+	type storedObj struct {
+		body []byte
+	}
+	var (
+		mu             sync.Mutex
+		objects        = map[string]*storedObj{}
+		composeCalls   []string
+		uploadCalls    []string
+		disableCompose bool
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case p == "/storage/v1/b/bkt" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "bkt"})
+
+		case p == "/upload/storage/v1/b/bkt/o" && r.Method == http.MethodPost:
+			up, err := parseTestUploadRequest(r)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			uploadCalls = append(uploadCalls, up.name+"?"+r.URL.RawQuery)
+			_, exists := objects[up.name]
+			if r.URL.Query().Get("ifGenerationMatch") == "0" && exists {
+				mu.Unlock()
+				w.WriteHeader(http.StatusPreconditionFailed)
+				_, _ = w.Write([]byte(`{"error":{"code":412,"message":"exists"}}`))
+				return
+			}
+			objects[up.name] = &storedObj{body: up.body}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":       "bkt",
+				"name":         up.name,
+				"generation":   "1",
+				"size":         strconv.Itoa(len(up.body)),
+				"storageClass": "STANDARD",
+			})
+
+		case strings.HasPrefix(p, "/storage/v1/b/bkt/o/") && strings.HasSuffix(p, "/compose") && r.Method == http.MethodPost:
+			dest := strings.TrimSuffix(strings.TrimPrefix(p, "/storage/v1/b/bkt/o/"), "/compose")
+			mu.Lock()
+			composeCalls = append(composeCalls, dest+"?"+r.URL.RawQuery)
+			off := disableCompose
+			mu.Unlock()
+			if off {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			var req struct {
+				SourceObjects []struct {
+					Name string `json:"name"`
+				} `json:"sourceObjects"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			if r.URL.Query().Get("ifGenerationMatch") == "0" {
+				if _, exists := objects[dest]; exists {
+					mu.Unlock()
+					w.WriteHeader(http.StatusPreconditionFailed)
+					_, _ = w.Write([]byte(`{"error":{"code":412,"message":"exists"}}`))
+					return
+				}
+			}
+			var buf bytes.Buffer
+			for _, s := range req.SourceObjects {
+				if obj, ok := objects[s.Name]; ok {
+					buf.Write(obj.body)
+				}
+			}
+			objects[dest] = &storedObj{body: buf.Bytes()}
+			sizeStr := strconv.Itoa(buf.Len())
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":       "bkt",
+				"name":         dest,
+				"generation":   "2",
+				"size":         sizeStr,
+				"storageClass": "STANDARD",
+			})
+
+		case strings.HasPrefix(p, "/storage/v1/b/bkt/o/") && r.Method == http.MethodGet:
+			name := strings.TrimPrefix(p, "/storage/v1/b/bkt/o/")
+			mu.Lock()
+			obj, ok := objects[name]
+			var data []byte
+			if ok {
+				data = append([]byte(nil), obj.body...)
+			}
+			mu.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if r.URL.Query().Get("alt") == "media" {
+				w.Header().Set("Content-Type", "application/octet-stream")
+				_, _ = w.Write(data)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":       "bkt",
+				"name":         name,
+				"generation":   "2",
+				"size":         strconv.Itoa(len(data)),
+				"storageClass": "STANDARD",
+			})
+
+		case strings.HasPrefix(p, "/storage/v1/b/bkt/o/") && r.Method == http.MethodPatch:
+			name := strings.TrimPrefix(p, "/storage/v1/b/bkt/o/")
+			_ = json.NewEncoder(w).Encode(map[string]any{"bucket": "bkt", "name": name, "generation": "2", "metageneration": "2"})
+
+		case strings.HasPrefix(p, "/storage/v1/b/bkt/o/") && r.Method == http.MethodDelete:
+			name := strings.TrimPrefix(p, "/storage/v1/b/bkt/o/")
+			mu.Lock()
+			delete(objects, name)
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	hb := NewHTTPEmulatorBackend(srv.URL, "test-proj", nil)
+	var httpSources []ComposeSource
+	for i := 0; i < 34; i++ {
+		name := fmt.Sprintf("%shsrc-%02d", StagingPrefix, i)
+		if _, err := hb.PutObject(ctx, PutObjectInput{
+			Bucket: "bkt",
+			Name:   name,
+			Body:   strings.NewReader("b"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		httpSources = append(httpSources, ComposeSource{Bucket: "bkt", Name: name})
+	}
+	mu.Lock()
+	uploadCalls = nil
+	composeCalls = nil
+	mu.Unlock()
+
+	if _, err := ComposeTree(ctx, hb, ComposeInput{
+		Bucket:                "bkt",
+		DestName:              "http-tree.txt",
+		Sources:               httpSources,
+		IfGenerationMatchZero: true,
+	}); err != nil {
+		t.Fatalf("HTTPEmulatorBackend ComposeTree first create: %v", err)
+	}
+	mu.Lock()
+	calls := append([]string(nil), composeCalls...)
+	ups := append([]string(nil), uploadCalls...)
+	composeCalls = nil
+	uploadCalls = nil
+	mu.Unlock()
+	if len(ups) != 0 {
+		t.Fatalf("expected no fallback uploads on successful compose, got %v", ups)
+	}
+	if len(calls) != 3 {
+		t.Fatalf("expected 3 compose calls (2 intermediate + 1 final), got %v", calls)
+	}
+	for _, c := range calls[:2] {
+		if strings.Contains(c, "ifGenerationMatch=0") {
+			t.Fatalf("intermediate compose unexpectedly carried ifGenerationMatch=0: %q", c)
+		}
+	}
+	if calls[2] != "http-tree.txt?ifGenerationMatch=0" {
+		t.Fatalf("final compose = %q, want http-tree.txt?ifGenerationMatch=0", calls[2])
+	}
+
+	// Duplicate ComposeObjects with IfGenerationMatchZero=true returns ErrPreconditionFailed (and no fallback upload).
+	if _, err := hb.ComposeObjects(ctx, ComposeInput{
+		Bucket:                "bkt",
+		DestName:              "http-tree.txt",
+		Sources:               httpSources[:2],
+		IfGenerationMatchZero: true,
+	}); !errors.Is(err, ErrPreconditionFailed) {
+		t.Fatalf("HTTPEmulatorBackend ComposeObjects 412 = %v, want ErrPreconditionFailed", err)
+	}
+	mu.Lock()
+	upsAfter412 := append([]string(nil), uploadCalls...)
+	mu.Unlock()
+	if len(upsAfter412) != 0 {
+		t.Fatalf("412 on /compose must not trigger fallback PutObject, got %v", upsAfter412)
+	}
+
+	// Fallback PutObject path (e.g. /compose returns 404) propagates IfGenerationMatchZero -> &ifGenerationMatch=0.
+	mu.Lock()
+	disableCompose = true
+	uploadCalls = nil
+	mu.Unlock()
+	if _, err := hb.ComposeObjects(ctx, ComposeInput{
+		Bucket:                "bkt",
+		DestName:              "http-tree.txt",
+		Sources:               httpSources[:2],
+		IfGenerationMatchZero: true,
+	}); !errors.Is(err, ErrPreconditionFailed) {
+		t.Fatalf("ComposeObjects fallback PutObject 412 = %v, want ErrPreconditionFailed", err)
+	}
+	mu.Lock()
+	fbUps := append([]string(nil), uploadCalls...)
+	mu.Unlock()
+	if len(fbUps) != 1 || !strings.Contains(fbUps[0], "ifGenerationMatch=0") {
+		t.Fatalf("expected fallback upload with ifGenerationMatch=0, got %v", fbUps)
 	}
 }

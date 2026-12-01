@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"hash/crc64"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/url"
@@ -721,6 +722,8 @@ func (h *Handler) handlePutBlob(w http.ResponseWriter, r *http.Request, cont, bl
 	meta := extractAzureMetadata(r.Header)
 	tags := parseAzureTagsHeader(r.Header.Get("x-ms-tags"))
 
+	ifNoneMatchZero := strings.TrimSpace(r.Header.Get("If-None-Match")) == "*"
+
 	switch blobKind(blobType) {
 	case blobKindPage:
 		if !h.pageBlobMode {
@@ -753,13 +756,14 @@ func (h *Handler) handlePutBlob(w http.ResponseWriter, r *http.Request, cont, bl
 		}
 		// Seed placeholder metadata in store so container listing & delete work cleanly.
 		objMeta, err := h.store.PutObject(ctx, gcsstore.PutObjectInput{
-			Bucket:             cont,
-			Name:               blob,
-			Body:               bytes.NewReader(nil),
-			ContentType:        ct,
-			Metadata:           meta,
-			Tags:               tags,
-			BypassPrecondition: true,
+			Bucket:                cont,
+			Name:                  blob,
+			Body:                  bytes.NewReader(nil),
+			ContentType:           ct,
+			Metadata:              meta,
+			Tags:                  tags,
+			IfGenerationMatchZero: ifNoneMatchZero,
+			BypassPrecondition:    true,
 		})
 		if err != nil {
 			h.writeStoreErr(w, r, cont, err)
@@ -781,13 +785,14 @@ func (h *Handler) handlePutBlob(w http.ResponseWriter, r *http.Request, cont, bl
 			return
 		}
 		objMeta, err := h.store.PutObject(ctx, gcsstore.PutObjectInput{
-			Bucket:             cont,
-			Name:               blob,
-			Body:               bytes.NewReader(nil),
-			ContentType:        ct,
-			Metadata:           meta,
-			Tags:               tags,
-			BypassPrecondition: true,
+			Bucket:                cont,
+			Name:                  blob,
+			Body:                  bytes.NewReader(nil),
+			ContentType:           ct,
+			Metadata:              meta,
+			Tags:                  tags,
+			IfGenerationMatchZero: ifNoneMatchZero,
+			BypassPrecondition:    true,
 		})
 		if err != nil {
 			h.writeStoreErr(w, r, cont, err)
@@ -820,20 +825,21 @@ func (h *Handler) handlePutBlob(w http.ResponseWriter, r *http.Request, cont, bl
 			return
 		}
 		objMeta, err := h.store.PutObject(ctx, gcsstore.PutObjectInput{
-			Bucket:             cont,
-			Name:               blob,
-			Body:               r.Body,
-			ContentType:        ct,
-			ContentEncoding:    r.Header.Get("x-ms-blob-content-encoding"),
-			ContentDisposition: r.Header.Get("x-ms-blob-content-disposition"),
-			ContentLanguage:    r.Header.Get("x-ms-blob-content-language"),
-			CacheControl:       r.Header.Get("x-ms-blob-cache-control"),
-			StorageClass:       sc,
-			Metadata:           meta,
-			Tags:               tags,
-			BypassPrecondition: true,
-			ExpectedMD5Base64:  expMD5,
-			ExpectedCRC64Azure: expCRC64,
+			Bucket:                cont,
+			Name:                  blob,
+			Body:                  r.Body,
+			ContentType:           ct,
+			ContentEncoding:       r.Header.Get("x-ms-blob-content-encoding"),
+			ContentDisposition:    r.Header.Get("x-ms-blob-content-disposition"),
+			ContentLanguage:       r.Header.Get("x-ms-blob-content-language"),
+			CacheControl:          r.Header.Get("x-ms-blob-cache-control"),
+			StorageClass:          sc,
+			Metadata:              meta,
+			Tags:                  tags,
+			IfGenerationMatchZero: ifNoneMatchZero,
+			BypassPrecondition:    true,
+			ExpectedMD5Base64:     expMD5,
+			ExpectedCRC64Azure:    expCRC64,
 		})
 		if err != nil {
 			if errors.Is(err, gcsstore.ErrBadDigest) {
@@ -946,17 +952,18 @@ func (h *Handler) handlePutBlockList(w http.ResponseWriter, r *http.Request, con
 	if len(resolved) == 0 {
 		ct := firstStr(r.Header.Get("x-ms-blob-content-type"), "application/octet-stream")
 		meta, err := h.store.PutObject(ctx, gcsstore.PutObjectInput{
-			Bucket:             cont,
-			Name:               blob,
-			Body:               bytes.NewReader(nil),
-			ContentType:        ct,
-			ContentEncoding:    r.Header.Get("x-ms-blob-content-encoding"),
-			ContentDisposition: r.Header.Get("x-ms-blob-content-disposition"),
-			ContentLanguage:    r.Header.Get("x-ms-blob-content-language"),
-			CacheControl:       r.Header.Get("x-ms-blob-cache-control"),
-			Metadata:           azMeta,
-			Tags:               azTags,
-			BypassPrecondition: true,
+			Bucket:                cont,
+			Name:                  blob,
+			Body:                  bytes.NewReader(nil),
+			ContentType:           ct,
+			ContentEncoding:       r.Header.Get("x-ms-blob-content-encoding"),
+			ContentDisposition:    r.Header.Get("x-ms-blob-content-disposition"),
+			ContentLanguage:       r.Header.Get("x-ms-blob-content-language"),
+			CacheControl:          r.Header.Get("x-ms-blob-cache-control"),
+			Metadata:              azMeta,
+			Tags:                  azTags,
+			IfGenerationMatchZero: strings.TrimSpace(r.Header.Get("If-None-Match")) == "*",
+			BypassPrecondition:    true,
 		})
 		if err != nil {
 			h.writeStoreErr(w, r, cont, err)
@@ -979,16 +986,17 @@ func (h *Handler) handlePutBlockList(w http.ResponseWriter, r *http.Request, con
 	}
 	ct := firstStr(r.Header.Get("x-ms-blob-content-type"), "application/octet-stream")
 	meta, err := gcsstore.ComposeTree(ctx, h.store, gcsstore.ComposeInput{
-		Bucket:             cont,
-		DestName:           blob,
-		Sources:            sources,
-		ContentType:        ct,
-		ContentEncoding:    r.Header.Get("x-ms-blob-content-encoding"),
-		ContentDisposition: r.Header.Get("x-ms-blob-content-disposition"),
-		ContentLanguage:    r.Header.Get("x-ms-blob-content-language"),
-		CacheControl:       r.Header.Get("x-ms-blob-cache-control"),
-		Metadata:           azMeta,
-		Tags:               azTags,
+		Bucket:                cont,
+		DestName:              blob,
+		Sources:               sources,
+		ContentType:           ct,
+		ContentEncoding:       r.Header.Get("x-ms-blob-content-encoding"),
+		ContentDisposition:    r.Header.Get("x-ms-blob-content-disposition"),
+		ContentLanguage:       r.Header.Get("x-ms-blob-content-language"),
+		CacheControl:          r.Header.Get("x-ms-blob-cache-control"),
+		Metadata:              azMeta,
+		Tags:                  azTags,
+		IfGenerationMatchZero: strings.TrimSpace(r.Header.Get("If-None-Match")) == "*",
 	})
 	if err != nil {
 		h.writeStoreErr(w, r, cont, err)
@@ -1734,6 +1742,13 @@ func (h *Handler) writeXMLErrOrigin(w http.ResponseWriter, r *http.Request, stat
 }
 
 func (h *Handler) writeStoreErr(w http.ResponseWriter, r *http.Request, _ string, err error) {
+	var method, path string
+	if r != nil {
+		method = r.Method
+		if r.URL != nil {
+			path = r.URL.Path
+		}
+	}
 	switch {
 	case errors.Is(err, gcsstore.ErrBucketNotFound):
 		h.writeXMLErrOrigin(w, r, http.StatusNotFound, "ContainerNotFound", "The specified container does not exist.", errmap.OriginGCPBackend)
@@ -1746,12 +1761,16 @@ func (h *Handler) writeStoreErr(w http.ResponseWriter, r *http.Request, _ string
 	case errors.Is(err, gcsstore.ErrNotModified):
 		h.setCommon(w, r, "", time.Time{})
 		w.WriteHeader(http.StatusNotModified)
+	case errors.Is(err, gcsstore.ErrAccessDenied):
+		slog.Warn("azblob: upstream storage access denied", "method", method, "path", path, "error", err)
+		h.writeXMLErrOrigin(w, r, http.StatusForbidden, "AuthorizationFailure", "Access denied by upstream storage policy.", errmap.OriginGCPIAM)
 	case errors.Is(err, gcsstore.ErrInvalidRange):
 		h.writeXMLErrOrigin(w, r, http.StatusRequestedRangeNotSatisfiable, "InvalidRange", "The range specified is invalid for the current size of the resource.", errmap.OriginBridgeValidation)
 	case errors.Is(err, gcsstore.ErrTooManyRequests):
 		w.Header().Set("Retry-After", "2")
 		h.writeXMLErrOrigin(w, r, http.StatusServiceUnavailable, "ServerBusy", "Storage service busy; retry.", errmap.OriginGCPQuota)
 	default:
+		slog.Warn("azblob: internal storage error", "method", method, "path", path, "error", err)
 		h.writeXMLErrOrigin(w, r, http.StatusInternalServerError, "InternalError", "An internal storage error occurred.", errmap.OriginBridgeInternal)
 	}
 }
