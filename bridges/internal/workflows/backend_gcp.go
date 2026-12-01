@@ -21,6 +21,7 @@ import (
 	"golang.org/x/oauth2/google"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/bridgeboot"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/workflows/asl"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
@@ -808,9 +809,13 @@ func (g *GCPBackend) CreateStateMachine(ctx context.Context, req CreateStateMach
 	if err != nil {
 		return nil, err
 	}
+	compiled, err := asl.Compile([]byte(req.Definition), asl.CompileOptions{})
+	if err != nil {
+		return nil, invalidArgErr("InvalidDefinition", "invalid ASL definition: "+err.Error())
+	}
 	payload, _ := json.Marshal(map[string]any{
 		"description":    "Provisioned by workflows-stepfunctions dev mode",
-		"sourceContents": req.Definition,
+		"sourceContents": compiled.YAML,
 	})
 	targetURL := fmt.Sprintf("%s/v1/projects/%s/locations/%s/workflows?workflowId=%s",
 		g.cfg.WorkflowsAdminEndpoint, g.cfg.ProjectID, g.cfg.Region, url.QueryEscape(target.WorkflowName))
@@ -820,6 +825,9 @@ func (g *GCPBackend) CreateStateMachine(ctx context.Context, req CreateStateMach
 	}
 	if statusCode < 200 || statusCode >= 300 {
 		return nil, upstreamErrorFromBody(statusCode, retryAfter, respBytes)
+	}
+	if err := g.waitWorkflowOperation(ctx, respBytes); err != nil {
+		return nil, err
 	}
 	return &StateMachineInfo{
 		StateMachineARN: target.StateMachineARN,
@@ -840,16 +848,26 @@ func (g *GCPBackend) UpdateStateMachine(ctx context.Context, req UpdateStateMach
 	if err != nil {
 		return 0, err
 	}
+	if strings.TrimSpace(req.Definition) == "" {
+		return EpochSeconds(time.Now().UTC()), nil
+	}
+	compiled, err := asl.Compile([]byte(req.Definition), asl.CompileOptions{})
+	if err != nil {
+		return 0, invalidArgErr("InvalidDefinition", "invalid ASL definition: "+err.Error())
+	}
 	payload, _ := json.Marshal(map[string]any{
-		"sourceContents": req.Definition,
+		"sourceContents": compiled.YAML,
 	})
-	targetURL := fmt.Sprintf("%s/v1/%s", g.cfg.WorkflowsAdminEndpoint, target.GCPWorkflowPath)
+	targetURL := fmt.Sprintf("%s/v1/%s?updateMask=sourceContents", g.cfg.WorkflowsAdminEndpoint, target.GCPWorkflowPath)
 	respBytes, statusCode, retryAfter, reqErr := g.doJSON(ctx, http.MethodPatch, targetURL, payload)
 	if reqErr != nil {
 		return 0, reqErr
 	}
 	if statusCode < 200 || statusCode >= 300 {
 		return 0, upstreamErrorFromBody(statusCode, retryAfter, respBytes)
+	}
+	if err := g.waitWorkflowOperation(ctx, respBytes); err != nil {
+		return 0, err
 	}
 	return EpochSeconds(time.Now().UTC()), nil
 }
@@ -869,6 +887,75 @@ func (g *GCPBackend) DeleteStateMachine(ctx context.Context, smARN string) error
 	}
 	if statusCode < 200 || statusCode >= 300 {
 		return upstreamErrorFromBody(statusCode, retryAfter, respBytes)
+	}
+	return g.waitWorkflowOperation(ctx, respBytes)
+}
+
+type gcpWorkflowOperation struct {
+	Name  string `json:"name"`
+	Done  *bool  `json:"done"`
+	Error *struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+func (g *GCPBackend) waitWorkflowOperation(ctx context.Context, initialResp []byte) error {
+	var op gcpWorkflowOperation
+	if len(bytes.TrimSpace(initialResp)) == 0 || json.Unmarshal(initialResp, &op) != nil || op.Done == nil {
+		return nil
+	}
+
+	deadline := time.Now().Add(60 * time.Second)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	backoff := 50 * time.Millisecond
+	for op.Done != nil && !*op.Done {
+		if op.Name == "" {
+			return internalBackendErr("Cloud Workflows LRO response missing operation name")
+		}
+		if !time.Now().Before(deadline) {
+			return mapTransportError(context.DeadlineExceeded)
+		}
+		select {
+		case <-ctx.Done():
+			return errmap.FromError(ctx.Err())
+		case <-time.After(backoff):
+		}
+		opURL := fmt.Sprintf("%s/v1/%s", g.cfg.WorkflowsAdminEndpoint, strings.TrimPrefix(op.Name, "/"))
+		respBytes, statusCode, retryAfter, reqErr := g.doJSON(ctx, http.MethodGet, opURL, nil)
+		if reqErr != nil {
+			return reqErr
+		}
+		if statusCode < 200 || statusCode >= 300 {
+			return upstreamErrorFromBody(statusCode, retryAfter, respBytes)
+		}
+		op = gcpWorkflowOperation{}
+		if err := json.Unmarshal(respBytes, &op); err != nil {
+			return internalBackendErr("invalid Cloud Workflows LRO JSON response")
+		}
+		if op.Done == nil {
+			return nil
+		}
+		backoff *= 2
+		if backoff > time.Second {
+			backoff = time.Second
+		}
+	}
+
+	if op.Error != nil {
+		msg := defaultIfEmpty(op.Error.Message, "Cloud Workflows operation failed")
+		switch op.Error.Code {
+		case 3: // INVALID_ARGUMENT
+			return invalidArgErr("InvalidDefinition", msg)
+		case 5: // NOT_FOUND
+			return upstreamErrorFromBody(http.StatusNotFound, 0, []byte(fmt.Sprintf(`{"error":{"message":%q}}`, msg)))
+		case 6: // ALREADY_EXISTS
+			return upstreamErrorFromBody(http.StatusConflict, 0, []byte(fmt.Sprintf(`{"error":{"message":%q}}`, msg)))
+		default:
+			return internalBackendErr(msg)
+		}
 	}
 	return nil
 }

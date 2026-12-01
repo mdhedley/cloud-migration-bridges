@@ -20,6 +20,9 @@ import (
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
+	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/google"
 )
 
 type busRecord struct {
@@ -53,6 +56,10 @@ type Backend struct {
 	cfg        Config
 	httpClient *http.Client
 	sqsClient  *http.Client
+
+	adcMu     sync.Mutex
+	adcTried  bool
+	adcSource oauth2.TokenSource
 
 	mu    sync.RWMutex
 	buses map[string]*busRecord
@@ -392,7 +399,7 @@ func (b *Backend) PutEvents(ctx context.Context, req PutEventsRequest, httpXRay,
 	}
 
 	// Group valid events by GCP MessageBus and publish.
-	if len(toPublish) > 0 && b.cfg.MockGCPEndpoint != "" {
+	if len(toPublish) > 0 && (b.cfg.MockGCPEndpoint != "" || b.cfg.LiveGCP) {
 		grouped := make(map[string][]pendingEvent)
 		var busKeys []string
 		for _, pe := range toPublish {
@@ -407,7 +414,11 @@ func (b *Backend) PutEvents(ctx context.Context, req PutEventsRequest, httpXRay,
 			for j, item := range batch {
 				ceList[j] = item.envelope
 			}
-			if err := b.publishToMockGCPEventarc(ctx, gcpBus, ceList); err != nil {
+			if b.cfg.MockGCPEndpoint != "" {
+				if err := b.publishToMockGCPEventarc(ctx, gcpBus, ceList); err != nil {
+					return PutEventsResponse{}, err
+				}
+			} else if err := b.publishToLiveEventarc(ctx, gcpBus, ceList); err != nil {
 				return PutEventsResponse{}, err
 			}
 		}
@@ -488,6 +499,174 @@ func (b *Backend) publishToMockGCPEventarc(ctx context.Context, gcpBus string, e
 			Code:       "InternalException",
 			HTTPStatus: http.StatusInternalServerError,
 			Message:    "downstream eventarc publish rejected request",
+		}
+	}
+	return nil
+}
+
+func (b *Backend) resolveGCPBearerToken(ctx context.Context) string {
+	if tok, ok := gcpclient.BearerTokenFromContext(ctx); ok && tok != "" {
+		return tok
+	}
+	if b.cfg.TokenProvider != nil {
+		if tok, err := b.cfg.TokenProvider(ctx); err == nil {
+			return strings.TrimSpace(tok)
+		}
+		return ""
+	}
+	b.adcMu.Lock()
+	if !b.adcTried {
+		b.adcTried = true
+		if ts, err := google.DefaultTokenSource(context.Background(), gcpclient.DefaultCloudPlatformScope); err == nil {
+			b.adcSource = ts
+		}
+	}
+	ts := b.adcSource
+	b.adcMu.Unlock()
+	if ts == nil {
+		return ""
+	}
+	tok, err := ts.Token()
+	if err != nil || tok == nil {
+		return ""
+	}
+	return strings.TrimSpace(tok.AccessToken)
+}
+
+func sanitizeCEExtKey(raw string) string {
+	var out strings.Builder
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+			out.WriteByte(c)
+		}
+	}
+	return out.String()
+}
+
+func buildEventarcCloudEventJSON(ev CloudEventEnvelope) ([]byte, error) {
+	ce := map[string]any{
+		"specversion":     ev.SpecVersion,
+		"id":              ev.ID,
+		"source":          ev.Source,
+		"type":            ev.Type,
+		"time":            ev.Time,
+		"datacontenttype": ev.DataContentType,
+		"data":            ev.Data,
+	}
+	if ev.Subject != "" {
+		ce["subject"] = ev.Subject
+	}
+	for k, v := range ev.Attributes {
+		sk := sanitizeCEExtKey(k)
+		if sk == "" {
+			continue
+		}
+		if _, reserved := ce[sk]; reserved {
+			continue
+		}
+		ce[sk] = v
+	}
+	return json.Marshal(ce)
+}
+
+func (b *Backend) publishToLiveEventarc(ctx context.Context, gcpBus string, events []CloudEventEnvelope) error {
+	base := strings.TrimRight(strings.TrimSpace(b.cfg.EventarcPublishingEndpoint), "/")
+	if base == "" {
+		base = "https://eventarcpublishing.googleapis.com"
+	}
+	var endpoint string
+	if strings.HasPrefix(gcpBus, "projects/") {
+		endpoint = fmt.Sprintf("%s/v1/%s:publish", base, strings.TrimPrefix(gcpBus, "/"))
+	} else {
+		endpoint = fmt.Sprintf("%s/v1/projects/%s/locations/%s/messageBuses/%s:publish",
+			base, b.cfg.GCPProjectID, b.cfg.GCPRegion, gcpBus)
+	}
+
+	tok := b.resolveGCPBearerToken(ctx)
+	for _, ev := range events {
+		ceJSON, err := buildEventarcCloudEventJSON(ev)
+		if err != nil {
+			return err
+		}
+		raw, err := json.Marshal(map[string]string{
+			"jsonMessage": string(ceJSON),
+		})
+		if err != nil {
+			return err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		if attr, ok := audit.AttributionFromContext(ctx); ok {
+			attr.InjectHTTPHeaders(req.Header, false)
+		} else if reason, ok := gcpclient.RequestReasonFromContext(ctx); ok && reason != "" {
+			req.Header.Set(audit.HeaderRequestReason, reason)
+		}
+		if ev.Traceparent != "" {
+			req.Header.Set("traceparent", ev.Traceparent)
+		}
+
+		resp, err := b.httpClient.Do(req)
+		if err != nil {
+			return &errmap.DomainError{
+				Kind:       errmap.KindUnavailable,
+				Origin:     errmap.OriginGCPBackend,
+				Code:       "InternalException",
+				HTTPStatus: http.StatusInternalServerError,
+				Message:    "downstream eventarc publish unavailable",
+				Cause:      err,
+			}
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 16<<10))
+		_ = resp.Body.Close()
+
+		if resp.StatusCode == http.StatusTooManyRequests {
+			return &errmap.DomainError{
+				Kind:       errmap.KindThrottled,
+				Origin:     errmap.OriginGCPQuota,
+				Code:       "ThrottlingException",
+				HTTPStatus: http.StatusBadRequest,
+				Message:    "downstream eventarc rate limit exceeded",
+			}
+		}
+		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnauthorized {
+			return &errmap.DomainError{
+				Kind:       errmap.KindPermissionDenied,
+				Origin:     errmap.OriginGCPIAM,
+				Code:       "AccessDeniedException",
+				HTTPStatus: http.StatusBadRequest,
+				Message:    "downstream eventarc publish permission denied",
+			}
+		}
+		if resp.StatusCode == http.StatusNotFound {
+			return notFoundErr("target Eventarc messageBus not found")
+		}
+		if resp.StatusCode >= 500 {
+			return &errmap.DomainError{
+				Kind:       errmap.KindUnavailable,
+				Origin:     errmap.OriginGCPBackend,
+				Code:       "InternalException",
+				HTTPStatus: http.StatusInternalServerError,
+				Message:    "downstream eventarc publish failed",
+			}
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return &errmap.DomainError{
+				Kind:       errmap.KindInternal,
+				Origin:     errmap.OriginGCPBackend,
+				Code:       "InternalException",
+				HTTPStatus: http.StatusInternalServerError,
+				Message:    "downstream eventarc publish rejected request",
+			}
 		}
 	}
 	return nil

@@ -4,7 +4,9 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/bridgeboot"
@@ -86,7 +88,9 @@ func main() {
 	}
 
 	var driver eventgrid.PullDriver
-	if egCfg.PubSubEmulatorHost != "" {
+	usePubSub := egCfg.PubSubEmulatorHost != "" ||
+		(cfg.GCPProjectID != "" && !strings.EqualFold(strings.TrimSpace(os.Getenv("BRIDGE_STORE_DRIVER")), "memory") && cfg.Emulators.MockGCP == "")
+	if usePubSub {
 		driver, err = eventgrid.NewPubSubDriver(ctx, egCfg)
 		if err != nil {
 			bridgeboot.FatalConfigError(err)

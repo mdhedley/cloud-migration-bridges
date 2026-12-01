@@ -47,18 +47,38 @@ func main() {
 		bridgeboot.FatalConfigError(err)
 	}
 
+	storageEmu := strings.TrimSpace(os.Getenv("STORAGE_EMULATOR_HOST"))
+	driver := strings.ToLower(strings.TrimSpace(os.Getenv("BRIDGE_STORE_DRIVER")))
+	isLiveGCS := (storageEmu == "" && cfg.GCPProjectID != "" && driver != "memory" && cfg.Emulators.MockGCP == "") ||
+		strings.HasPrefix(strings.ToLower(strings.TrimRight(storageEmu, "/")), "https://storage.googleapis.com")
+
 	var seedLockBuckets []string
-	if cfg.Emulators.MockGCP != "" || strings.TrimSpace(os.Getenv("STORAGE_EMULATOR_HOST")) != "" {
-		seedLockBuckets = append(seedLockBuckets, "test-bucket")
-		if v := strings.TrimSpace(os.Getenv("E2E_S3_BUCKET")); v != "" && v != "test-bucket" {
-			seedLockBuckets = append(seedLockBuckets, v)
+	seenBuckets := make(map[string]struct{})
+	addSeedBucket := func(name string) {
+		n := strings.TrimSpace(name)
+		if n == "" {
+			return
 		}
-		if v := strings.TrimSpace(os.Getenv("E2E_S3_LOCK_BUCKET")); v != "" && v != "test-bucket" {
-			seedLockBuckets = append(seedLockBuckets, v)
+		if _, ok := seenBuckets[n]; ok {
+			return
 		}
+		seenBuckets[n] = struct{}{}
+		seedLockBuckets = append(seedLockBuckets, n)
+	}
+
+	if !isLiveGCS && (cfg.Emulators.MockGCP != "" || storageEmu != "") {
+		addSeedBucket("test-bucket")
+	}
+	if isLiveGCS || cfg.Emulators.MockGCP != "" || storageEmu != "" {
+		addSeedBucket(os.Getenv("E2E_S3_BUCKET"))
+		addSeedBucket(os.Getenv("E2E_S3_LOCK_BUCKET"))
+		addSeedBucket(os.Getenv("GCS_BUCKET_NAME"))
 	}
 
 	store, err := gcsstore.NewBackend(ctx, gcsstore.Config{
+		ProjectID:       cfg.GCPProjectID,
+		DriverOverride:  driver,
+		MockGCPEndpoint: cfg.Emulators.MockGCP,
 		SeedLockBuckets: seedLockBuckets,
 	})
 	if err != nil {

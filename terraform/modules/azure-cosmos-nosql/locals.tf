@@ -1,4 +1,16 @@
 locals {
+  is_firestore = var.backend_profile == "firestore-native"
+  is_spanner   = var.backend_profile == "cloud-spanner"
+  is_bigtable  = var.backend_profile == "cloud-bigtable"
+
+  runtime_backend_profile = (
+    local.is_spanner ? "SPANNER" :
+    local.is_bigtable ? "BIGTABLE" :
+    "FIRESTORE_ENTERPRISE"
+  )
+
+  bigtable_table_name = "bridge_kv"
+
   has_backing_collections = length(var.databases) > 0 || length(var.tables) > 0
 
   cosmos_containers_flat = merge([
@@ -42,33 +54,35 @@ locals {
 
   extra_env_vars = merge(
     {
+      BACKEND_PROFILE          = local.runtime_backend_profile
       LARGE_ITEM_OVERFLOW_MODE = var.large_item_overflow_mode
       FIRESTORE_DATABASE_ID    = var.firestore_database_id
     },
     local.has_backing_collections ? {
       BRIDGE_COSMOS_CATALOG_JSON = local.catalog_payload
     } : {},
-    var.backend_profile == "cloud-spanner" && local.has_backing_collections ? {
-      SPANNER_INSTANCE = google_spanner_instance.this[0].name
-      SPANNER_DATABASE = google_spanner_database.this[0].name
+    local.is_spanner && local.has_backing_collections ? {
+      SPANNER_INSTANCE_ID = google_spanner_instance.this[0].name
+      SPANNER_DATABASE_ID = google_spanner_database.this[0].name
     } : {},
-    var.backend_profile == "cloud-bigtable" && local.has_backing_collections ? {
-      BIGTABLE_INSTANCE = google_bigtable_instance.this[0].name
+    local.is_bigtable && local.has_backing_collections ? {
+      BIGTABLE_INSTANCE_ID = google_bigtable_instance.this[0].name
+      BIGTABLE_TABLE_NAME  = google_bigtable_table.this[0].name
     } : {},
   )
 
   provisioned_resource_ids = merge(
-    var.backend_profile == "firestore-native" && var.create_firestore_database ? {
+    local.is_firestore && var.create_firestore_database ? {
       firestore_database = google_firestore_database.this[0].id
     } : {},
-    var.backend_profile == "cloud-spanner" && local.has_backing_collections ? {
+    local.is_spanner && local.has_backing_collections ? {
       spanner_instance = google_spanner_instance.this[0].id
       spanner_database = google_spanner_database.this[0].id
     } : {},
-    var.backend_profile == "cloud-bigtable" && local.has_backing_collections ? merge(
-      { bigtable_instance = google_bigtable_instance.this[0].id },
-      { for name in local.exact_collection_names : "bigtable_table_${name}" => google_bigtable_table.this[name].id }
-    ) : {},
+    local.is_bigtable && local.has_backing_collections ? {
+      bigtable_instance = google_bigtable_instance.this[0].id
+      bigtable_table    = google_bigtable_table.this[0].id
+    } : {},
   )
 
   bigtable_zone = coalesce(var.bigtable_zone, "${var.region}-b")

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
@@ -126,27 +127,35 @@ func NewRuntime(ctx context.Context, cfg bridgecore.Config, opts Options) (*Runt
 		return nil, fmt.Errorf("bridgeboot: init audit emitter: %w", err)
 	}
 
-	// OIDC / JWKS verifier (+ strictly mock-gated E2E TestHMACSecret when MOCKGCP_ENDPOINT != ""
-	// and either OIDC_JWKS_URI == "" or BRIDGE_E2E_TEST_JWT_SECRET is explicitly set).
+	// OIDC / JWKS verifier: initialized from OIDC_JWKS_URI, inline OIDC_JWKS_JSON,
+	// explicit BRIDGE_E2E_TEST_JWT_SECRET (in test/CI FEDERATED_PRINCIPAL environments),
+	// or mock-gated E2ETestHMACSecret when MOCKGCP_ENDPOINT != "" without JWKS.
 	var jwksVerifier *auth.JWKSVerifier
-	if cfg.OIDC.JWKSURI != "" || cfg.Emulators.MockGCP != "" {
+	jwksURI := strings.TrimSpace(cfg.OIDC.JWKSURI)
+	jwksJSON := strings.TrimSpace(os.Getenv("OIDC_JWKS_JSON"))
+	explicitTestSecret := strings.TrimSpace(os.Getenv("BRIDGE_E2E_TEST_JWT_SECRET"))
+	hasJWKS := jwksURI != "" || jwksJSON != ""
+	if hasJWKS || explicitTestSecret != "" || cfg.Emulators.MockGCP != "" {
 		jwksCfg := auth.JWKSVerifierConfig{
-			JWKSURI:          cfg.OIDC.JWKSURI,
+			JWKSURI:          jwksURI,
 			AllowedAudiences: cfg.OIDC.Audiences,
+		}
+		if jwksJSON != "" {
+			jwksCfg.StaticJWKS = []byte(jwksJSON)
 		}
 		if cfg.OIDC.Issuer != "" {
 			jwksCfg.AllowedIssuers = []string{cfg.OIDC.Issuer}
 		}
-		explicitTestSecret := strings.TrimSpace(os.Getenv("BRIDGE_E2E_TEST_JWT_SECRET"))
-		hasJWKSURI := strings.TrimSpace(cfg.OIDC.JWKSURI) != ""
-		if cfg.Emulators.MockGCP != "" && (!hasJWKSURI || explicitTestSecret != "") {
-			sec := explicitTestSecret
-			if sec == "" {
-				sec = E2ETestHMACSecret
-			}
-			jwksCfg.TestHMACSecret = []byte(sec)
+		if explicitTestSecret != "" {
+			jwksCfg.TestHMACSecret = []byte(explicitTestSecret)
 			jwksCfg.TestHMACKeyID = E2ETestHMACKeyID
-			if len(jwksCfg.AllowedAudiences) == 0 && !hasJWKSURI {
+			if len(jwksCfg.AllowedAudiences) == 0 && !hasJWKS {
+				jwksCfg.AllowedAudiences = []string{"gcp-migration-bridges"}
+			}
+		} else if cfg.Emulators.MockGCP != "" && !hasJWKS {
+			jwksCfg.TestHMACSecret = []byte(E2ETestHMACSecret)
+			jwksCfg.TestHMACKeyID = E2ETestHMACKeyID
+			if len(jwksCfg.AllowedAudiences) == 0 {
 				jwksCfg.AllowedAudiences = []string{"gcp-migration-bridges"}
 			}
 		}
@@ -161,16 +170,42 @@ func NewRuntime(ctx context.Context, cfg bridgecore.Config, opts Options) (*Runt
 	}
 
 	// Shared AEAD sealer for STS SessionToken sealing and SigV4 verification.
-	sealer, err := auth.NewSoftwareAEADSealer("sts-ephemeral-v1", nil)
-	if err != nil {
-		_ = runHooks(shutdownHooks)
-		_ = tel.Shutdown(context.Background())
-		return nil, fmt.Errorf("bridgeboot: init sealer: %w", err)
+	// Use Cloud KMS-backed KMSEnvelopeSealer when STS_SESSION_KMS_KEY_ID is set
+	// and MOCKGCP_ENDPOINT == "" so any bridge replica can decrypt STS tokens.
+	var sealer auth.Sealer
+	kmsKeyID := strings.TrimPrefix(strings.TrimSpace(cfg.STS.SessionKMSKeyID), "/")
+	if kmsKeyID == "" {
+		kmsKeyID = strings.TrimPrefix(strings.TrimSpace(os.Getenv(auth.EnvSTSSessionKMSKeyID)), "/")
 	}
-	shutdownHooks = append(shutdownHooks, func(context.Context) error {
-		sealer.Close()
-		return nil
-	})
+	if kmsKeyID != "" && cfg.Emulators.MockGCP == "" {
+		kmsClient := auth.NewCloudKMSClient(auth.CloudKMSClientConfig{
+			Endpoint: strings.TrimSpace(os.Getenv("CLOUD_KMS_ENDPOINT")),
+		})
+		kmsSealer, serr := auth.NewKMSEnvelopeSealer(auth.KMSEnvelopeConfig{
+			Client:  kmsClient,
+			KeyName: kmsKeyID,
+		})
+		if serr != nil {
+			_ = runHooks(shutdownHooks)
+			_ = tel.Shutdown(context.Background())
+			return nil, fmt.Errorf("bridgeboot: init kms sealer: %w", serr)
+		}
+		sealer = kmsSealer
+		shutdownHooks = append(shutdownHooks, func(context.Context) error {
+			return kmsSealer.Close()
+		})
+	} else {
+		swSealer, serr := auth.NewSoftwareAEADSealer("sts-ephemeral-v1", nil)
+		if serr != nil {
+			_ = runHooks(shutdownHooks)
+			_ = tel.Shutdown(context.Background())
+			return nil, fmt.Errorf("bridgeboot: init sealer: %w", serr)
+		}
+		sealer = swSealer
+		shutdownHooks = append(shutdownHooks, func(context.Context) error {
+			return swSealer.Close()
+		})
+	}
 
 	// TokenExchanger (RFC 8693 STS) pointing to MOCKGCP_ENDPOINT/v1/token fallback when configured.
 	var tokenExchanger auth.TokenExchanger
@@ -213,12 +248,24 @@ func NewRuntime(ctx context.Context, cfg bridgecore.Config, opts Options) (*Runt
 		udkDeriver = d
 	}
 
+	trustForwardedHost := false
+	if raw := strings.TrimSpace(os.Getenv(auth.EnvTrustForwardedHost)); raw != "" {
+		v, perr := strconv.ParseBool(raw)
+		if perr != nil {
+			_ = runHooks(shutdownHooks)
+			_ = tel.Shutdown(context.Background())
+			return nil, fmt.Errorf("bridgeboot: invalid boolean for %s=%q: %w", auth.EnvTrustForwardedHost, raw, perr)
+		}
+		trustForwardedHost = v
+	}
+
 	authenticator, err := auth.NewAuthenticator(auth.AuthenticatorConfig{
 		Mode:                cfg.AuthMode,
 		AccountID:           cfg.STS.AWSAccountID,
 		WorkforcePoolID:     workforcePoolID,
 		WorkloadPoolID:      cfg.OIDC.WorkloadIdentityPoolID,
 		AllowActorTokenOnly: opts.AllowActorTokenOnly,
+		TrustForwardedHost:  trustForwardedHost,
 		JWKSVerifier:        jwksVerifier,
 		TokenExchanger:      tokenExchanger,
 		Sealer:              sealer,

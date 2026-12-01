@@ -14,6 +14,7 @@ import binascii
 import datetime
 import hashlib
 import json
+import os
 import re
 import shutil
 import socket
@@ -51,6 +52,9 @@ def _rfc1123_now() -> str:
 
 
 def _valid_jwt(subject: str) -> str:
+    live_tok = os.environ.get("BRIDGE_LIVE_BEARER_TOKEN", "").strip()
+    if live_tok:
+        return live_tok
     now = int(time.time())
     return wire.make_test_jwt(
         {

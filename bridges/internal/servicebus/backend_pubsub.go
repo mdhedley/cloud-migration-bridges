@@ -82,7 +82,7 @@ func NewPubSubDriver(ctx context.Context, cfg Config) (*PubSubDriver, error) {
 			return "", false
 		}))
 	} else {
-		creds := gcpclient.NewContextBearerCredentials(gcpclient.WithAllowEmptyToken(true))
+		creds := gcpclient.NewADCBearerCredentials(gcpclient.ServicePubSub)
 		dialOpts = append(dialOpts, gcpclient.WithPerRPCCredentials(creds))
 	}
 
@@ -112,7 +112,7 @@ func NewPubSubDriver(ctx context.Context, cfg Config) (*PubSubDriver, error) {
 	}
 
 	var fsState *FirestoreStateStore
-	if cfg.EnableFirestoreState && (cfg.FirestoreEmulatorHost != "" || strings.EqualFold(cfg.LeaseStoreMode, "firestore")) {
+	if cfg.EnableFirestoreState && (cfg.FirestoreEmulatorHost != "" || strings.EqualFold(cfg.LeaseStoreMode, "firestore") || (cfg.GCPProjectID != "" && cfg.MockGCPEndpoint == "")) {
 		fsClient, err := newFirestoreClient(ctx, cfg)
 		if err != nil {
 			_ = topicAdmin.Close()

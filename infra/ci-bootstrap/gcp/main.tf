@@ -86,6 +86,11 @@ locals {
     "serviceusage.googleapis.com",
     "billingbudgets.googleapis.com",
     "cloudbilling.googleapis.com",
+    "aiplatform.googleapis.com",
+    "modelarmor.googleapis.com",
+    "workflows.googleapis.com",
+    "workflowexecutions.googleapis.com",
+    "identitytoolkit.googleapis.com",
   ])
 }
 
@@ -154,6 +159,11 @@ locals {
     "roles/iam.serviceAccountAdmin",
     "roles/iam.serviceAccountUser",
     "roles/logging.privateLogViewer",
+    "roles/aiplatform.user",
+    "roles/modelarmor.admin",
+    "roles/workflows.admin",
+    "roles/workflows.invoker",
+    "roles/identityplatform.admin",
   ])
 }
 
@@ -259,6 +269,8 @@ locals {
     "cloudkms.googleapis.com",
     "spanner.googleapis.com",
     "sts.googleapis.com",
+    "firestore.googleapis.com",
+    "pubsub.googleapis.com",
   ])
 }
 

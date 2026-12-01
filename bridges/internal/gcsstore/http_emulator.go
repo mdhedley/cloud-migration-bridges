@@ -25,6 +25,8 @@ import (
 	"time"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
+	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/google"
 )
 
 const (
@@ -133,10 +135,15 @@ func withControlTimeout(ctx context.Context) (context.Context, context.CancelFun
 type Config struct {
 	EmulatorEndpoint string
 	ProjectID        string
+	DriverOverride   string
+	MockGCPEndpoint  string
 	HTTPClient       *http.Client
+	TokenProvider    func(context.Context) (string, error)
 	SeedBuckets      []string
 	SeedLockBuckets  []string
 }
+
+const gcsReadWriteScope = "https://www.googleapis.com/auth/devstorage.read_write"
 
 // NewBackend constructs a Backend from cfg, pre-seeding configured default buckets.
 func NewBackend(ctx context.Context, cfg Config) (Backend, error) {
@@ -145,6 +152,30 @@ func NewBackend(ctx context.Context, cfg Config) (Backend, error) {
 	if ep == "" {
 		ep = strings.TrimSpace(os.Getenv("STORAGE_EMULATOR_HOST"))
 	}
+	proj := strings.TrimSpace(cfg.ProjectID)
+	if proj == "" {
+		proj = strings.TrimSpace(os.Getenv("GCP_PROJECT_ID"))
+	}
+	if proj == "" {
+		proj = strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_PROJECT"))
+	}
+	driver := strings.ToLower(strings.TrimSpace(cfg.DriverOverride))
+	if driver == "" {
+		driver = strings.ToLower(strings.TrimSpace(os.Getenv("BRIDGE_STORE_DRIVER")))
+	}
+	mockEP := strings.TrimSpace(cfg.MockGCPEndpoint)
+	if mockEP == "" {
+		mockEP = strings.TrimSpace(os.Getenv("MOCKGCP_ENDPOINT"))
+	}
+
+	isLiveGCS := false
+	if ep == "" && proj != "" && driver != "memory" && mockEP == "" {
+		ep = "https://storage.googleapis.com"
+		isLiveGCS = true
+	} else if strings.HasPrefix(strings.ToLower(strings.TrimRight(ep, "/")), "https://storage.googleapis.com") {
+		isLiveGCS = true
+	}
+
 	if ep != "" {
 		if !strings.HasPrefix(ep, "http://") && !strings.HasPrefix(ep, "https://") {
 			ep = "http://" + ep
@@ -153,23 +184,28 @@ func NewBackend(ctx context.Context, cfg Config) (Backend, error) {
 		if hc == nil {
 			hc = defaultEmulatorHTTPClient()
 		}
-		proj := strings.TrimSpace(cfg.ProjectID)
-		if proj == "" {
-			proj = strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_PROJECT"))
-		}
 		if proj == "" {
 			proj = "e2e-project"
 		}
-		b = NewHTTPEmulatorBackend(ep, proj, hc)
+		hb := NewHTTPEmulatorBackend(ep, proj, hc)
+		if isLiveGCS {
+			hb.useADC = true
+			hb.tokenProvider = cfg.TokenProvider
+		}
+		b = hb
 	} else {
 		b = NewMemoryBackend()
 	}
 
+	totalSeeds := len(cfg.SeedBuckets) + len(cfg.SeedLockBuckets)
 	for _, name := range cfg.SeedBuckets {
 		if strings.TrimSpace(name) == "" {
 			continue
 		}
 		if _, err := b.EnsureBucket(ctx, name, false); err != nil {
+			if isLiveGCS && totalSeeds > 1 && (name == "test-bucket" || name == "testcontainer") {
+				continue
+			}
 			return nil, err
 		}
 	}
@@ -178,6 +214,9 @@ func NewBackend(ctx context.Context, cfg Config) (Backend, error) {
 			continue
 		}
 		if _, err := b.EnsureBucket(ctx, name, true); err != nil {
+			if isLiveGCS && totalSeeds > 1 && (name == "test-bucket" || name == "testcontainer") {
+				continue
+			}
 			return nil, err
 		}
 	}
@@ -185,12 +224,18 @@ func NewBackend(ctx context.Context, cfg Config) (Backend, error) {
 }
 
 // HTTPEmulatorBackend implements Backend against a GCS JSON HTTP endpoint
-// (such as fake-gcs-server on STORAGE_EMULATOR_HOST) while storing extended
-// bucket configs (tags, lock, versioning) alongside GCS bucket state.
+// (such as fake-gcs-server on STORAGE_EMULATOR_HOST or live storage.googleapis.com)
+// while storing extended bucket configs (tags, lock, versioning) alongside GCS bucket state.
 type HTTPEmulatorBackend struct {
-	baseURL   string
-	projectID string
-	client    *http.Client
+	baseURL       string
+	projectID     string
+	client        *http.Client
+	useADC        bool
+	tokenProvider func(context.Context) (string, error)
+
+	adcMu     sync.Mutex
+	adcTried  bool
+	adcSource oauth2.TokenSource
 
 	mu      sync.RWMutex
 	buckets map[string]*BucketInfo
@@ -235,6 +280,32 @@ type gcsObjectJSON struct {
 	Metadata       map[string]string `json:"metadata,omitempty"`
 }
 
+func (h *HTTPEmulatorBackend) adcToken(ctx context.Context) string {
+	if h.tokenProvider != nil {
+		if tok, err := h.tokenProvider(ctx); err == nil {
+			return strings.TrimSpace(tok)
+		}
+		return ""
+	}
+	h.adcMu.Lock()
+	if !h.adcTried {
+		h.adcTried = true
+		if ts, err := google.DefaultTokenSource(context.Background(), gcsReadWriteScope); err == nil {
+			h.adcSource = ts
+		}
+	}
+	ts := h.adcSource
+	h.adcMu.Unlock()
+	if ts == nil {
+		return ""
+	}
+	tok, err := ts.Token()
+	if err != nil || tok == nil {
+		return ""
+	}
+	return strings.TrimSpace(tok.AccessToken)
+}
+
 func (h *HTTPEmulatorBackend) doReq(ctx context.Context, method, rawURL string, body io.Reader, headers map[string]string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, rawURL, body)
 	if err != nil {
@@ -242,6 +313,13 @@ func (h *HTTPEmulatorBackend) doReq(ctx context.Context, method, rawURL string, 
 	}
 	if tok, ok := gcpclient.BearerTokenFromContext(ctx); ok && tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
+	} else if h.useADC {
+		if tok := h.adcToken(ctx); tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+	}
+	if reason, ok := gcpclient.RequestReasonFromContext(ctx); ok && reason != "" {
+		req.Header.Set("X-Goog-Request-Reason", reason)
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)

@@ -49,7 +49,7 @@ func NewPubSubDriver(ctx context.Context, cfg Config, metrics *EventHubsMetrics)
 			return "", false
 		}))
 	} else {
-		creds := gcpclient.NewContextBearerCredentials(gcpclient.WithAllowEmptyToken(true))
+		creds := gcpclient.NewADCBearerCredentials(gcpclient.ServicePubSub)
 		dialOpts = append(dialOpts, gcpclient.WithPerRPCCredentials(creds))
 	}
 

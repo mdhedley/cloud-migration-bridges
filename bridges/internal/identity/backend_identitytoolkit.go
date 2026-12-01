@@ -79,12 +79,12 @@ func NewIdentityToolkitBackend(ctx context.Context, cfg Config, faultChecker *br
 		if cli, err := firestore.NewClientWithDatabase(ctx, cfg.ProjectID, dbID); err == nil {
 			b.fsClient = cli
 		}
-	} else if !cfg.TargetingMockGCP && strings.TrimSpace(os.Getenv("GOOGLE_APPLICATION_CREDENTIALS")) != "" {
+	} else if shouldInitLiveFirestore(cfg) {
 		dbID := cfg.FirestoreDatabaseID
 		if dbID == "" {
 			dbID = "(default)"
 		}
-		creds := gcpclient.NewContextBearerCredentials(gcpclient.WithAllowEmptyToken(true))
+		creds := gcpclient.NewADCBearerCredentials(gcpclient.ServiceFirestore)
 		if dialCfg, err := gcpclient.BuildDialConfig(gcpclient.ServiceFirestore, gcpclient.WithPerRPCCredentials(creds)); err == nil {
 			var opts []option.ClientOption
 			for _, do := range dialCfg.GRPCDialOptions {
@@ -97,6 +97,20 @@ func NewIdentityToolkitBackend(ctx context.Context, cfg Config, faultChecker *br
 	}
 
 	return b
+}
+
+func shouldInitLiveFirestore(cfg Config) bool {
+	if cfg.TargetingMockGCP || cfg.FirestoreEmulatorHost != "" {
+		return false
+	}
+	if !cfg.HasExplicitProjectID && (strings.TrimSpace(cfg.ProjectID) == "" || cfg.ProjectID == "demo-project") {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(cfg.StoreDriver), "memory") ||
+		strings.EqualFold(strings.TrimSpace(os.Getenv("BRIDGE_STORE_DRIVER")), "memory") {
+		return false
+	}
+	return true
 }
 
 // Close closes optional Firestore resources.

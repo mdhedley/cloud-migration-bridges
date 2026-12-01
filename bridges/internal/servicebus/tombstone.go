@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -21,15 +22,19 @@ func newFirestoreClient(ctx context.Context, cfg Config) (*firestore.Client, err
 		ctx = context.Background()
 	}
 	var dialOpts []gcpclient.Option
-	if cfg.FirestoreEmulatorHost != "" {
+	if emuHost := strings.TrimSpace(cfg.FirestoreEmulatorHost); emuHost != "" {
+		norm := strings.TrimRight(strings.TrimPrefix(strings.TrimPrefix(emuHost, "http://"), "https://"), "/")
+		if strings.TrimSpace(os.Getenv(gcpclient.EnvFirestoreEmulator)) == "" {
+			_ = os.Setenv(gcpclient.EnvFirestoreEmulator, norm)
+		}
 		dialOpts = append(dialOpts, gcpclient.WithEnvLookup(func(k string) (string, bool) {
 			if k == gcpclient.EnvFirestoreEmulator {
-				return cfg.FirestoreEmulatorHost, true
+				return norm, true
 			}
-			return "", false
+			return os.LookupEnv(k)
 		}))
 	} else {
-		creds := gcpclient.NewContextBearerCredentials(gcpclient.WithAllowEmptyToken(true))
+		creds := gcpclient.NewADCBearerCredentials(gcpclient.ServiceFirestore)
 		dialOpts = append(dialOpts, gcpclient.WithPerRPCCredentials(creds))
 	}
 

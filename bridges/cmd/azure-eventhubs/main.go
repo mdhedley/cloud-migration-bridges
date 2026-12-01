@@ -4,7 +4,9 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/bridgeboot"
@@ -83,7 +85,9 @@ func main() {
 	}
 
 	metrics := eventhubs.RegisterEventHubsMetrics(rt.Telemetry.Metrics.Registry())
-	if ehCfg.PubSubEmulatorHost != "" {
+	usePubSub := ehCfg.PubSubEmulatorHost != "" ||
+		(cfg.GCPProjectID != "" && !strings.EqualFold(strings.TrimSpace(os.Getenv("BRIDGE_STORE_DRIVER")), "memory") && cfg.Emulators.MockGCP == "")
+	if usePubSub {
 		backend, err = eventhubs.NewPubSubDriver(ctx, ehCfg, metrics)
 	} else {
 		backend = eventhubs.NewMemoryDriver(ehCfg, metrics)

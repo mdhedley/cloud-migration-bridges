@@ -411,7 +411,7 @@ func (h *Handler) handleSecretsManager(w http.ResponseWriter, r *http.Request, o
 
 	case "DescribeSecret":
 		sid := strField(req, "SecretId")
-		out, err := h.backend.DescribeSecret(sid)
+		out, err := h.backend.DescribeSecretCtx(ctx, sid)
 		if err != nil {
 			h.writeAWSErr(w, err, protocol.AWSJSONResponseOptions{Version: "1.1"}, "ResourceNotFoundException", "ResourceExistsException")
 			return
@@ -431,7 +431,7 @@ func (h *Handler) handleSecretsManager(w http.ResponseWriter, r *http.Request, o
 		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, out, protocol.AWSJSONResponseOptions{Version: "1.1"})
 
 	case "ListSecrets":
-		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, map[string]any{"SecretList": h.backend.ListSecrets()}, protocol.AWSJSONResponseOptions{Version: "1.1"})
+		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, map[string]any{"SecretList": h.backend.ListSecretsCtx(ctx)}, protocol.AWSJSONResponseOptions{Version: "1.1"})
 
 	case "GetRandomPassword":
 		length := 32
@@ -550,7 +550,7 @@ func (h *Handler) handleSSM(w http.ResponseWriter, r *http.Request, op string) {
 
 	case "DeleteParameter":
 		name := strField(req, "Name")
-		if err := h.backend.DeleteParameter(name); err != nil {
+		if err := h.backend.DeleteParameterCtx(ctx, name); err != nil {
 			h.writeAWSErr(w, err, ssmOpts, "ParameterNotFound", "ParameterAlreadyExists")
 			return
 		}
@@ -824,7 +824,7 @@ func (h *Handler) handleKeyVault(w http.ResponseWriter, r *http.Request) {
 			})
 
 		case http.MethodGet:
-			sec, err := h.backend.GetKVSecret(name)
+			sec, err := h.backend.GetKVSecretCtx(ctx, name)
 			if err != nil {
 				writeAzureJSONErr(w, http.StatusNotFound, "SecretNotFound", "Secret not found.")
 				return

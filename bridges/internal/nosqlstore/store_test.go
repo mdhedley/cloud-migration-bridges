@@ -21,6 +21,7 @@ import (
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/bridgeboot"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
 )
 
 func TestELENSortOrder38Digits(t *testing.T) {
@@ -432,4 +433,79 @@ func TestFirestoreReservedDunderKeyEscaping(t *testing.T) {
 	if sanitizeFirestoreKey("__edb_e__") != "_bridge_dunder___edb_e__" {
 		t.Fatalf("unexpected sanitized key: %q", sanitizeFirestoreKey("__edb_e__"))
 	}
+}
+
+func startMockMetadataServer(t *testing.T, token string) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Metadata-Flavor") != "Google" {
+			http.Error(w, "missing Metadata-Flavor", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token": token,
+			"expires_in":   3600,
+			"token_type":   "Bearer",
+		})
+	}))
+	t.Cleanup(srv.Close)
+	return strings.TrimPrefix(srv.URL, "http://")
+}
+
+func assertADCBearerWiring(t *testing.T, name string, emulatorEnv string, buildFn func() (*gcpclient.BearerTokenCredentials, []option.ClientOption, error)) {
+	t.Helper()
+	metaHost := startMockMetadataServer(t, "ya29.adc-"+name)
+	t.Setenv("GCE_METADATA_HOST", metaHost)
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+	t.Setenv("MOCKGCP_ENDPOINT", "")
+	t.Setenv(emulatorEnv, "")
+
+	creds, opts, err := buildFn()
+	if err != nil {
+		t.Fatalf("%s dial options failed: %v", name, err)
+	}
+	if len(opts) == 0 {
+		t.Fatalf("%s returned zero ClientOptions", name)
+	}
+
+	// Empty context must fall back to ADC (GCE metadata server).
+	md, err := creds.GetRequestMetadata(gcpclient.WithRequestReason(context.Background(), "reason=adc-probe"))
+	if err != nil {
+		t.Fatalf("%s GetRequestMetadata(empty ctx): %v", name, err)
+	}
+	if md["authorization"] != "Bearer ya29.adc-"+name {
+		t.Fatalf("%s authorization = %q, want %q", name, md["authorization"], "Bearer ya29.adc-"+name)
+	}
+	if md["x-goog-request-reason"] != "reason=adc-probe" {
+		t.Fatalf("%s x-goog-request-reason = %q, want reason=adc-probe", name, md["x-goog-request-reason"])
+	}
+
+	// Context token must take precedence over ADC.
+	ctxTok := gcpclient.WithBearerToken(context.Background(), "ya29.ctx-override")
+	mdCtx, err := creds.GetRequestMetadata(ctxTok)
+	if err != nil {
+		t.Fatalf("%s GetRequestMetadata(ctx token): %v", name, err)
+	}
+	if mdCtx["authorization"] != "Bearer ya29.ctx-override" {
+		t.Fatalf("%s ctx authorization = %q, want Bearer ya29.ctx-override", name, mdCtx["authorization"])
+	}
+
+	// Emulator env must suppress ADC fallback cleanly.
+	t.Setenv(emulatorEnv, "127.0.0.1:9999")
+	credsEmu, _, err := buildFn()
+	if err != nil {
+		t.Fatalf("%s dial options (emulator): %v", name, err)
+	}
+	mdEmu, err := credsEmu.GetRequestMetadata(context.Background())
+	if err != nil {
+		t.Fatalf("%s GetRequestMetadata(emulator): %v", name, err)
+	}
+	if _, hasAuth := mdEmu["authorization"]; hasAuth {
+		t.Fatalf("%s expected emulator mode to suppress ADC authorization, got %q", name, mdEmu["authorization"])
+	}
+}
+
+func TestFirestoreADCBearerCredentialsWiring(t *testing.T) {
+	assertADCBearerWiring(t, "firestore", gcpclient.EnvFirestoreEmulator, defaultFirestoreDialOptions)
 }

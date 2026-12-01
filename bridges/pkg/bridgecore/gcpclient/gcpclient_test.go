@@ -3,10 +3,20 @@ package gcpclient
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"google.golang.org/grpc"
@@ -336,5 +346,135 @@ func TestPooledBufferConcurrentBytesAndRelease(t *testing.T) {
 				t.Fatalf("Bytes() after Release() must be nil")
 			}
 		}
+	}
+}
+
+func TestADCBearerCredentialsFallbackAndSuppression(t *testing.T) {
+	var metaCalls atomic.Int32
+	metaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Metadata-Flavor") != "Google" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		metaCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token": "adc-meta-token-1",
+			"expires_in":   3600,
+		})
+	}))
+	defer metaSrv.Close()
+
+	makeLookup := func(m map[string]string) func(string) (string, bool) {
+		return func(k string) (string, bool) { v, ok := m[k]; return v, ok }
+	}
+
+	// 1. Live mode without context token falls back to ADC metadata and caches.
+	liveCreds := NewADCBearerCredentials(ServicePubSub, WithADCOptions(
+		WithADCEnvLookup(makeLookup(map[string]string{
+			"GCE_METADATA_HOST": metaSrv.URL,
+		})),
+	))
+	md1, err := liveCreds.GetRequestMetadata(WithRequestReason(context.Background(), "op=Publish"))
+	if err != nil {
+		t.Fatalf("liveCreds GetRequestMetadata err: %v", err)
+	}
+	if md1["authorization"] != "Bearer adc-meta-token-1" || md1["x-goog-request-reason"] != "op=Publish" {
+		t.Fatalf("liveCreds md1 = %+v", md1)
+	}
+	md2, err := liveCreds.GetRequestMetadata(context.Background())
+	if err != nil || md2["authorization"] != "Bearer adc-meta-token-1" {
+		t.Fatalf("liveCreds md2 = (%+v, %v)", md2, err)
+	}
+	if metaCalls.Load() != 1 {
+		t.Fatalf("expected cached metadata token (1 call), got %d", metaCalls.Load())
+	}
+
+	// 2. Context token always takes precedence over ADC.
+	mdCtx, err := liveCreds.GetRequestMetadata(WithBearerToken(context.Background(), "ctx-federated-tok"))
+	if err != nil || mdCtx["authorization"] != "Bearer ctx-federated-tok" {
+		t.Fatalf("context override mdCtx = (%+v, %v)", mdCtx, err)
+	}
+
+	// 3. MOCKGCP_ENDPOINT or target emulator host suppresses ADC fallback cleanly.
+	for _, suppressEnv := range []map[string]string{
+		{"GCE_METADATA_HOST": metaSrv.URL, EnvMockGCPEndpoint: "http://127.0.0.1:9099"},
+		{"GCE_METADATA_HOST": metaSrv.URL, EnvPubSubEmulator: "127.0.0.1:8085"},
+	} {
+		emuCreds := NewADCBearerCredentials(ServicePubSub, WithADCOptions(
+			WithADCEnvLookup(makeLookup(suppressEnv)),
+		))
+		mdEmu, err := emuCreds.GetRequestMetadata(context.Background())
+		if err != nil || mdEmu["authorization"] != "" {
+			t.Fatalf("emulator/mockgcp suppressed md = (%+v, %v)", mdEmu, err)
+		}
+	}
+	if metaCalls.Load() != 1 {
+		t.Fatalf("expected zero metadata calls when emulator/mockgcp active, got %d", metaCalls.Load())
+	}
+
+	// 4. GOOGLE_APPLICATION_CREDENTIALS service_account JSON signs JWT and exchanges token.
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemStr := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8}))
+	var tokenHits atomic.Int32
+	tokSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tokenHits.Add(1)
+		_ = r.ParseForm()
+		if r.FormValue("grant_type") != "urn:ietf:params:oauth:grant-type:jwt-bearer" || r.FormValue("assertion") == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token": "sa-jwt-token-xyz",
+			"expires_in":   3600,
+		})
+	}))
+	defer tokSrv.Close()
+
+	saPath := filepath.Join(t.TempDir(), "sa.json")
+	saJSON, _ := json.Marshal(map[string]string{
+		"type":         "service_account",
+		"client_email": "ci-runner@example.iam.gserviceaccount.com",
+		"private_key":  pemStr,
+		"token_uri":    tokSrv.URL,
+	})
+	if err := os.WriteFile(saPath, saJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	saCreds := NewADCBearerCredentials(ServiceStorage, WithADCOptions(
+		WithADCEnvLookup(makeLookup(map[string]string{
+			"GOOGLE_APPLICATION_CREDENTIALS": saPath,
+		})),
+	))
+	mdSA, err := saCreds.GetRequestMetadata(context.Background())
+	if err != nil || mdSA["authorization"] != "Bearer sa-jwt-token-xyz" || tokenHits.Load() != 1 {
+		t.Fatalf("service_account ADC md = (%+v, %v) hits=%d", mdSA, err, tokenHits.Load())
+	}
+
+	// 5. Missing ADC preserves WithAllowEmptyToken(true), fails closed when false.
+	failMetaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer failMetaSrv.Close()
+	allowEmptyMissing := NewADCBearerCredentials(ServiceSpanner, WithADCOptions(
+		WithADCEnvLookup(makeLookup(map[string]string{"GCE_METADATA_HOST": failMetaSrv.URL})),
+	))
+	mdEmpty, err := allowEmptyMissing.GetRequestMetadata(context.Background())
+	if err != nil || mdEmpty["authorization"] != "" {
+		t.Fatalf("missing ADC with allowEmpty=true = (%+v, %v), want empty nil", mdEmpty, err)
+	}
+	strictMissing := NewADCBearerCredentials(ServiceSpanner, WithAllowEmptyToken(false), WithADCOptions(
+		WithADCEnvLookup(makeLookup(map[string]string{"GCE_METADATA_HOST": failMetaSrv.URL})),
+	))
+	if _, err := strictMissing.GetRequestMetadata(context.Background()); err == nil {
+		t.Fatal("missing ADC with allowEmpty=false expected error, got nil")
 	}
 }

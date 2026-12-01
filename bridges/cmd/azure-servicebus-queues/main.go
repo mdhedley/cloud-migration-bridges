@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"net/http"
+	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/bridgeboot"
@@ -64,7 +66,9 @@ func main() {
 		bridgeboot.FatalConfigError(err)
 	}
 
-	if sbCfg.PubSubEmulatorHost != "" {
+	usePubSub := sbCfg.PubSubEmulatorHost != "" ||
+		(cfg.GCPProjectID != "" && !strings.EqualFold(strings.TrimSpace(os.Getenv("BRIDGE_STORE_DRIVER")), "memory") && cfg.Emulators.MockGCP == "")
+	if usePubSub {
 		backend, err = servicebus.NewPubSubDriver(ctx, sbCfg)
 	} else {
 		backend, err = servicebus.NewMemoryDriver(sbCfg)

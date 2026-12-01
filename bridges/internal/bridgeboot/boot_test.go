@@ -1,22 +1,29 @@
 package bridgeboot
 
 import (
+	"bytes"
 	"context"
 	"crypto"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/xml"
+	"errors"
 	"io"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -130,15 +137,19 @@ func TestTestHMACSecretGatedOnNoJWKSURI(t *testing.T) {
 	}
 }
 
-func TestE2ETestJWTSecretIgnoredWithoutMockGCPEndpoint(t *testing.T) {
-	t.Setenv("BRIDGE_E2E_TEST_JWT_SECRET", E2ETestHMACSecret)
+func TestFederatedPrincipalRejectsMissingJWKSAndSecret(t *testing.T) {
+	t.Setenv("OIDC_JWKS_URI", "")
+	t.Setenv("OIDC_JWKS_JSON", "")
+	t.Setenv("BRIDGE_E2E_TEST_JWT_SECRET", "")
+	t.Setenv("MOCKGCP_ENDPOINT", "")
+
 	cfg := bridgecore.Config{
-		BridgeName: "test-no-mockgcp",
+		BridgeName: "test-no-jwks",
 		ListenAddr: "127.0.0.1:0",
 		AuthMode:   auth.AuthModeFederatedPrincipal,
 	}
 	rt, err := NewRuntime(context.Background(), cfg, Options{
-		BridgeName: "test-no-mockgcp",
+		BridgeName: "test-no-jwks",
 		Handler:    http.NotFoundHandler(),
 	})
 	if err != nil {
@@ -147,7 +158,355 @@ func TestE2ETestJWTSecretIgnoredWithoutMockGCPEndpoint(t *testing.T) {
 	defer rt.Server.Shutdown(context.Background())
 
 	if rt.JWKSVerifier != nil {
-		t.Fatal("expected JWKSVerifier to remain nil when MOCKGCP_ENDPOINT and OIDC_JWKS_URI are empty, even if BRIDGE_E2E_TEST_JWT_SECRET is set")
+		t.Fatal("expected JWKSVerifier to remain nil when OIDC_JWKS_URI, OIDC_JWKS_JSON, BRIDGE_E2E_TEST_JWT_SECRET, and MOCKGCP_ENDPOINT are all empty")
+	}
+
+	// FEDERATED_PRINCIPAL must reject Bearer JWTs (signed or unsigned) and unauthenticated calls.
+	for _, hdr := range []string{
+		"",
+		"Bearer " + signHS256TestToken(t, E2ETestHMACKeyID, E2ETestHMACSecret, "alice", "gcp-migration-bridges"),
+		"Bearer " + base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`)) + "." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"alice","exp":4102444800}`)) + ".",
+	} {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/", nil)
+		if hdr != "" {
+			req.Header.Set("Authorization", hdr)
+		}
+		if _, _, err := rt.Authenticator.Authenticate(context.Background(), req); err == nil {
+			t.Fatalf("expected FEDERATED_PRINCIPAL to reject Authorization=%q when no JWKS/secret is configured", hdr)
+		}
+	}
+}
+
+func TestOIDCJWKSJSONAndExplicitTestSecretWithoutMockGCP(t *testing.T) {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("rsa.GenerateKey: %v", err)
+	}
+	const rsaKid = "inline-rsa-kid"
+	jwksBytes, _ := json.Marshal(map[string]any{
+		"keys": []map[string]any{
+			{
+				"kty": "RSA",
+				"use": "sig",
+				"alg": "RS256",
+				"kid": rsaKid,
+				"n":   base64.RawURLEncoding.EncodeToString(priv.N.Bytes()),
+				"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(priv.E)).Bytes()),
+			},
+		},
+	})
+
+	t.Run("OIDC_JWKS_JSON_valid_and_rejects_invalid", func(t *testing.T) {
+		t.Setenv("OIDC_JWKS_JSON", string(jwksBytes))
+		t.Setenv("BRIDGE_E2E_TEST_JWT_SECRET", "")
+		t.Setenv("MOCKGCP_ENDPOINT", "")
+
+		cfg := bridgecore.Config{
+			BridgeName: "test-jwks-json",
+			ListenAddr: "127.0.0.1:0",
+			AuthMode:   auth.AuthModeFederatedPrincipal,
+			OIDC: bridgecore.OIDCConfig{
+				Audiences: []string{"cohort-aud"},
+			},
+		}
+		rt, err := NewRuntime(context.Background(), cfg, Options{
+			BridgeName: "test-jwks-json",
+			Handler:    http.NotFoundHandler(),
+		})
+		if err != nil {
+			t.Fatalf("NewRuntime: %v", err)
+		}
+		defer rt.Server.Shutdown(context.Background())
+
+		if rt.JWKSVerifier == nil {
+			t.Fatal("expected JWKSVerifier to be initialized from OIDC_JWKS_JSON without MOCKGCP_ENDPOINT")
+		}
+		goodTok := signRS256TestToken(t, rsaKid, priv, "alice-jwks-json", "cohort-aud")
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/", nil)
+		req.Header.Set("Authorization", "Bearer "+goodTok)
+		p, _, err := rt.Authenticator.Authenticate(context.Background(), req)
+		if err != nil || p.FederatedSubject != "alice-jwks-json" {
+			t.Fatalf("expected valid RS256 token to authenticate, got (%+v, %v)", p, err)
+		}
+
+		// Reject HS256, unsigned alg=none, wrong audience, and tampered RS256.
+		unsignedTok := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`)) + "." +
+			base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"mallory","aud":"cohort-aud","exp":4102444800}`)) + "."
+		for _, badTok := range []string{
+			signHS256TestToken(t, E2ETestHMACKeyID, E2ETestHMACSecret, "mallory", "cohort-aud"),
+			unsignedTok,
+			signRS256TestToken(t, rsaKid, priv, "alice", "wrong-aud"),
+			goodTok[:len(goodTok)-4] + "AAAA",
+		} {
+			badReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/", nil)
+			badReq.Header.Set("Authorization", "Bearer "+badTok)
+			if _, _, err := rt.Authenticator.Authenticate(context.Background(), badReq); err == nil {
+				t.Fatalf("expected invalid/unsigned token %q to be rejected", badTok)
+			}
+		}
+	})
+
+	t.Run("OIDC_JWKS_JSON_malformed_fails_closed", func(t *testing.T) {
+		t.Setenv("OIDC_JWKS_JSON", `{"keys":[]}`)
+		t.Setenv("BRIDGE_E2E_TEST_JWT_SECRET", "")
+		cfg := bridgecore.Config{
+			BridgeName: "test-bad-jwks-json",
+			ListenAddr: "127.0.0.1:0",
+			AuthMode:   auth.AuthModeFederatedPrincipal,
+		}
+		if _, err := NewRuntime(context.Background(), cfg, Options{
+			BridgeName: "test-bad-jwks-json",
+			Handler:    http.NotFoundHandler(),
+		}); err == nil {
+			t.Fatal("expected empty/malformed OIDC_JWKS_JSON to fail NewRuntime")
+		}
+	})
+
+	t.Run("BRIDGE_E2E_TEST_JWT_SECRET_without_mockgcp", func(t *testing.T) {
+		t.Setenv("OIDC_JWKS_JSON", "")
+		t.Setenv("BRIDGE_E2E_TEST_JWT_SECRET", "ci-explicit-test-secret-xyz")
+		t.Setenv("MOCKGCP_ENDPOINT", "")
+
+		cfg := bridgecore.Config{
+			BridgeName: "test-ci-secret",
+			ListenAddr: "127.0.0.1:0",
+			AuthMode:   auth.AuthModeFederatedPrincipal,
+		}
+		rt, err := NewRuntime(context.Background(), cfg, Options{
+			BridgeName: "test-ci-secret",
+			Handler:    http.NotFoundHandler(),
+		})
+		if err != nil {
+			t.Fatalf("NewRuntime: %v", err)
+		}
+		defer rt.Server.Shutdown(context.Background())
+
+		if rt.JWKSVerifier == nil {
+			t.Fatal("expected JWKSVerifier to be initialized when BRIDGE_E2E_TEST_JWT_SECRET is explicitly set")
+		}
+		goodHS := signHS256TestToken(t, E2ETestHMACKeyID, "ci-explicit-test-secret-xyz", "ci-runner@corp.com", "gcp-migration-bridges")
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/", nil)
+		req.Header.Set("Authorization", "Bearer "+goodHS)
+		p, _, err := rt.Authenticator.Authenticate(context.Background(), req)
+		if err != nil || p.FederatedSubject != "ci-runner@corp.com" {
+			t.Fatalf("expected valid HS256 token to authenticate, got (%+v, %v)", p, err)
+		}
+
+		// Reject wrong secret (including default E2ETestHMACSecret) and unsigned token.
+		for _, badTok := range []string{
+			signHS256TestToken(t, E2ETestHMACKeyID, E2ETestHMACSecret, "mallory", "gcp-migration-bridges"),
+			"eyJhbGciOiJub25lIn0.eyJzdWIiOiJtYWxsb3J5IiwiZXhwIjo0MTAyNDQ0ODAwfQ.",
+		} {
+			badReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/", nil)
+			badReq.Header.Set("Authorization", "Bearer "+badTok)
+			if _, _, err := rt.Authenticator.Authenticate(context.Background(), badReq); err == nil {
+				t.Fatalf("expected forged/unsigned token to be rejected")
+			}
+		}
+	})
+}
+
+func TestSTSSessionKMSKeyCrossBridgeSealUnseal(t *testing.T) {
+	// Mock GCE metadata server for ADC bearer tokens used by CloudKMSClient.
+	metaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Metadata-Flavor") != "Google" {
+			http.Error(w, "missing Metadata-Flavor", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token": "ya29.boot-kms-adc",
+			"expires_in":   3600,
+		})
+	}))
+	defer metaSrv.Close()
+
+	const kmsKeyID = "projects/cohort-ci/locations/us-central1/keyRings/ring/cryptoKeys/sts-session"
+	kmsRoot := sha256.Sum256([]byte("boot-test-cloud-kms-root-key"))
+	var encryptHits, decryptHits atomic.Int32
+
+	kmsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer ya29.boot-kms-adc" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		block, _ := aes.NewCipher(kmsRoot[:])
+		gcm, _ := cipher.NewGCM(block)
+
+		switch r.URL.Path {
+		case "/v1/" + kmsKeyID + ":encrypt":
+			encryptHits.Add(1)
+			var body struct {
+				Plaintext                   string `json:"plaintext"`
+				AdditionalAuthenticatedData string `json:"additionalAuthenticatedData"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			pt, _ := base64.StdEncoding.DecodeString(body.Plaintext)
+			aad, _ := base64.StdEncoding.DecodeString(body.AdditionalAuthenticatedData)
+			nonce := make([]byte, gcm.NonceSize())
+			_, _ = rand.Read(nonce)
+			ct := gcm.Seal(nonce, nonce, pt, aad)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"ciphertext": base64.StdEncoding.EncodeToString(ct),
+			})
+		case "/v1/" + kmsKeyID + ":decrypt":
+			decryptHits.Add(1)
+			var body struct {
+				Ciphertext                  string `json:"ciphertext"`
+				AdditionalAuthenticatedData string `json:"additionalAuthenticatedData"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			ct, _ := base64.StdEncoding.DecodeString(body.Ciphertext)
+			aad, _ := base64.StdEncoding.DecodeString(body.AdditionalAuthenticatedData)
+			pt, err := gcm.Open(nil, ct[:gcm.NonceSize()], ct[gcm.NonceSize():], aad)
+			if err != nil {
+				http.Error(w, "bad ciphertext", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"plaintext": base64.StdEncoding.EncodeToString(pt),
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer kmsSrv.Close()
+
+	// Mock GCP STS token exchanger so AssumeRoleWithWebIdentity succeeds without live sts.googleapis.com.
+	stsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token": "ya29.federated-user-tok",
+			"token_type":   "Bearer",
+			"expires_in":   3600,
+		})
+	}))
+	defer stsSrv.Close()
+
+	t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(metaSrv.URL, "http://"))
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+	t.Setenv("MOCKGCP_ENDPOINT", "")
+	t.Setenv("CLOUD_KMS_ENDPOINT", kmsSrv.URL)
+	t.Setenv("BRIDGE_E2E_TEST_JWT_SECRET", "cross-bridge-ci-jwt-secret")
+	t.Setenv("OIDC_JWKS_JSON", "")
+
+	newKMSBridge := func(name string, enableSTS bool) *Runtime {
+		t.Helper()
+		cfg := bridgecore.Config{
+			BridgeName: name,
+			ListenAddr: "127.0.0.1:0",
+			AuthMode:   auth.AuthModeFederatedPrincipal,
+			OIDC: bridgecore.OIDCConfig{
+				WorkloadIdentityPoolID: "projects/123/locations/global/workloadIdentityPools/p/providers/oidc",
+			},
+			STS: bridgecore.STSConfig{
+				SessionKMSKeyID: kmsKeyID,
+				GCPEndpoint:     stsSrv.URL,
+				AWSAccountID:    "123456789012",
+				DefaultDuration: time.Hour,
+			},
+		}
+		rt, err := NewRuntime(context.Background(), cfg, Options{
+			BridgeName:      name,
+			EnableSTSBroker: enableSTS,
+			Handler:         http.NotFoundHandler(),
+		})
+		if err != nil {
+			t.Fatalf("NewRuntime(%s): %v", name, err)
+		}
+		t.Cleanup(func() { _ = rt.Server.Shutdown(context.Background()) })
+		return rt
+	}
+
+	bridgeA := newKMSBridge("aws-sts", true)
+	bridgeB := newKMSBridge("aws-dynamodb", false)
+
+	// Bridge A mints an STS session via AssumeRoleWithWebIdentity.
+	webJWT := signHS256TestToken(t, E2ETestHMACKeyID, "cross-bridge-ci-jwt-secret", "cohort-user@corp.com", "gcp-migration-bridges")
+	form := url.Values{
+		"Action":           {"AssumeRoleWithWebIdentity"},
+		"Version":          {"2011-06-15"},
+		"RoleArn":          {"arn:aws:iam::123456789012:role/CohortRW"},
+		"RoleSessionName":  {"cohort-session"},
+		"WebIdentityToken": {webJWT},
+	}.Encode()
+	stsReq := httptest.NewRequest(http.MethodPost, "http://sts.localhost/", strings.NewReader(form))
+	stsReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	stsRec := httptest.NewRecorder()
+	bridgeA.STSBroker.ServeHTTP(stsRec, stsReq)
+	if stsRec.Code != http.StatusOK {
+		t.Fatalf("AssumeRoleWithWebIdentity status=%d body=%s", stsRec.Code, stsRec.Body.String())
+	}
+
+	var arwi struct {
+		Result struct {
+			Credentials struct {
+				AccessKeyId     string `xml:"AccessKeyId"`
+				SecretAccessKey string `xml:"SecretAccessKey"`
+				SessionToken    string `xml:"SessionToken"`
+			} `xml:"Credentials"`
+		} `xml:"AssumeRoleWithWebIdentityResult"`
+	}
+	if err := xml.Unmarshal(stsRec.Body.Bytes(), &arwi); err != nil {
+		t.Fatalf("xml.Unmarshal: %v", err)
+	}
+	creds := arwi.Result.Credentials
+	if !strings.HasPrefix(creds.AccessKeyId, "ASIA") || !strings.HasPrefix(creds.SessionToken, "v1.aead.kms.") {
+		t.Fatalf("expected ASIA key and v1.aead.kms. token, got akid=%q tok=%q", creds.AccessKeyId, creds.SessionToken)
+	}
+
+	// Bridge B (separate bridge instance, separate memory) must decrypt and authenticate SigV4 request!
+	ddbBody := []byte(`{}`)
+	ddbReq := httptest.NewRequest(http.MethodPost, "http://ddb.localhost/", bytes.NewReader(ddbBody))
+	ddbReq.Header.Set("Content-Type", "application/x-amz-json-1.0")
+	ddbReq.Header.Set("X-Amz-Target", "DynamoDB_20120810.ListTables")
+	auth.SignAWSV4Request(ddbReq, ddbBody, creds.AccessKeyId, creds.SecretAccessKey, creds.SessionToken, "us-east-1", "dynamodb", time.Now().UTC())
+
+	principal, _, err := bridgeB.Authenticator.Authenticate(context.Background(), ddbReq)
+	if err != nil {
+		t.Fatalf("Bridge B Authenticate failed for Bridge A STS token: %v", err)
+	}
+	if principal.FederatedSubject != "cohort-user@corp.com" || principal.AccessKeyID != creds.AccessKeyId {
+		t.Fatalf("unexpected principal on Bridge B: %+v", principal)
+	}
+	if encryptHits.Load() != 1 || decryptHits.Load() != 1 {
+		t.Fatalf("expected 1 Cloud KMS encrypt and 1 Cloud KMS decrypt, got encrypt=%d decrypt=%d", encryptHits.Load(), decryptHits.Load())
+	}
+
+	// Tampered KMS token must be rejected by Bridge B.
+	tamperedBody := []byte(`{}`)
+	tamperedReq := httptest.NewRequest(http.MethodPost, "http://ddb.localhost/", bytes.NewReader(tamperedBody))
+	tamperedReq.Header.Set("Content-Type", "application/x-amz-json-1.0")
+	tamperedReq.Header.Set("X-Amz-Target", "DynamoDB_20120810.ListTables")
+	auth.SignAWSV4Request(tamperedReq, tamperedBody, creds.AccessKeyId, creds.SecretAccessKey, creds.SessionToken+"AAAA", "us-east-1", "dynamodb", time.Now().UTC())
+	if _, _, err := bridgeB.Authenticator.Authenticate(context.Background(), tamperedReq); err == nil {
+		t.Fatal("expected Bridge B to reject tampered KMS session token")
+	}
+
+	// When MOCKGCP_ENDPOINT != "", SoftwareAEADSealer fallback must be used even if STS_SESSION_KMS_KEY_ID is set.
+	mockCfg := bridgecore.Config{
+		BridgeName: "mock-fallback",
+		ListenAddr: "127.0.0.1:0",
+		AuthMode:   auth.AuthModeFederatedPrincipal,
+		STS: bridgecore.STSConfig{
+			SessionKMSKeyID: kmsKeyID,
+		},
+		Emulators: gcpclient.EmulatorEndpoints{
+			MockGCP: "http://127.0.0.1:8099",
+		},
+	}
+	mockRT, err := NewRuntime(context.Background(), mockCfg, Options{
+		BridgeName: "mock-fallback",
+		Handler:    http.NotFoundHandler(),
+	})
+	if err != nil {
+		t.Fatalf("NewRuntime(mock-fallback): %v", err)
+	}
+	defer mockRT.Server.Shutdown(context.Background())
+	if _, isSW := mockRT.Sealer.(*auth.SoftwareAEADSealer); !isSW {
+		t.Fatalf("expected *auth.SoftwareAEADSealer fallback when MOCKGCP_ENDPOINT is set, got %T", mockRT.Sealer)
 	}
 }
 
@@ -412,5 +771,102 @@ func TestObserveRecorderOffAndErrorHandling(t *testing.T) {
 		Handler:    http.NotFoundHandler(),
 	}); err == nil || !strings.Contains(err.Error(), "observe recorder") {
 		t.Fatalf("expected clean observe recorder init error, got %v", err)
+	}
+}
+
+func TestBridgeTrustForwardedHostEnv(t *testing.T) {
+	now := time.Now().UTC()
+	newProxiedReq := func(rt *Runtime, forwardedHost string, tamperSig bool) *http.Request {
+		t.Helper()
+		sess := auth.STSSession{
+			AccessKeyID:      "ASIABOOTFWDTEST01",
+			SecretAccessKey:  "boot-forwarded-host-secret",
+			FederatedSubject: "cohort@example.com",
+			ExpiresAt:        now.Add(time.Hour).Unix(),
+		}
+		raw, err := json.Marshal(sess)
+		if err != nil {
+			t.Fatalf("json.Marshal(STSSession): %v", err)
+		}
+		tok, err := rt.Sealer.Seal(context.Background(), raw, []byte("bridgecore:aws-sts-session:v1"))
+		if err != nil {
+			t.Fatalf("rt.Sealer.Seal: %v", err)
+		}
+		body := []byte(`{"TableName":"t"}`)
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:41234/", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/x-amz-json-1.0")
+		req.Header.Set("X-Amz-Target", "DynamoDB_20120810.DescribeTable")
+		auth.SignAWSV4Request(req, body, sess.AccessKeyID, sess.SecretAccessKey, tok, "us-east-1", "dynamodb", now)
+		if tamperSig {
+			hdr := req.Header.Get("Authorization")
+			rep := "0"
+			if hdr[len(hdr)-1] == '0' {
+				rep = "1"
+			}
+			req.Header.Set("Authorization", hdr[:len(hdr)-1]+rep)
+		}
+		req.Host = "bridge-ci.a.run.app"
+		req.URL.Host = "bridge-ci.a.run.app"
+		if forwardedHost != "" {
+			req.Header.Set(auth.HeaderBridgeForwardedHost, forwardedHost)
+		}
+		return req
+	}
+
+	baseCfg := bridgecore.Config{
+		BridgeName: "test-fwd-host",
+		ListenAddr: "127.0.0.1:0",
+		AuthMode:   auth.AuthModeFederatedPrincipal,
+	}
+
+	// 1. Default (unset) and explicit "false" must ignore X-Bridge-Forwarded-Host.
+	for _, envVal := range []string{"", "false"} {
+		t.Setenv(auth.EnvTrustForwardedHost, envVal)
+		t.Setenv("MOCKGCP_ENDPOINT", "")
+		rt, err := NewRuntime(context.Background(), baseCfg, Options{
+			BridgeName: "test-fwd-host",
+			Handler:    http.NotFoundHandler(),
+		})
+		if err != nil {
+			t.Fatalf("NewRuntime(%q): %v", envVal, err)
+		}
+		req := newProxiedReq(rt, "127.0.0.1:41234", false)
+		_, _, authErr := rt.Authenticator.Authenticate(context.Background(), req)
+		_ = rt.Server.Shutdown(context.Background())
+		if !errors.Is(authErr, auth.ErrSignatureDoesNotMatch) {
+			t.Fatalf("env=%q: Authenticate err = %v, want ErrSignatureDoesNotMatch", envVal, authErr)
+		}
+	}
+
+	// 2. Explicit "true" allows valid signature over X-Bridge-Forwarded-Host, rejects tampering.
+	t.Setenv(auth.EnvTrustForwardedHost, "true")
+	t.Setenv("MOCKGCP_ENDPOINT", "")
+	rtTrue, err := NewRuntime(context.Background(), baseCfg, Options{
+		BridgeName: "test-fwd-host",
+		Handler:    http.NotFoundHandler(),
+	})
+	if err != nil {
+		t.Fatalf("NewRuntime(true): %v", err)
+	}
+	defer rtTrue.Server.Shutdown(context.Background())
+
+	p, _, err := rtTrue.Authenticator.Authenticate(context.Background(), newProxiedReq(rtTrue, "127.0.0.1:41234", false))
+	if err != nil || p.FederatedSubject != "cohort@example.com" {
+		t.Fatalf("env=true valid forwarded host failed: p=%+v err=%v", p, err)
+	}
+	if _, _, err := rtTrue.Authenticator.Authenticate(context.Background(), newProxiedReq(rtTrue, "127.0.0.1:41234", true)); !errors.Is(err, auth.ErrSignatureDoesNotMatch) {
+		t.Fatalf("env=true tampered sig err = %v, want ErrSignatureDoesNotMatch", err)
+	}
+	if _, _, err := rtTrue.Authenticator.Authenticate(context.Background(), newProxiedReq(rtTrue, "127.0.0.1:49999", false)); !errors.Is(err, auth.ErrSignatureDoesNotMatch) {
+		t.Fatalf("env=true tampered forwarded host err = %v, want ErrSignatureDoesNotMatch", err)
+	}
+
+	// 3. Invalid boolean fails closed.
+	t.Setenv(auth.EnvTrustForwardedHost, "notabool")
+	if _, err := NewRuntime(context.Background(), baseCfg, Options{
+		BridgeName: "test-fwd-host",
+		Handler:    http.NotFoundHandler(),
+	}); err == nil || !strings.Contains(err.Error(), auth.EnvTrustForwardedHost) {
+		t.Fatalf("expected invalid boolean error for %s, got %v", auth.EnvTrustForwardedHost, err)
 	}
 }
