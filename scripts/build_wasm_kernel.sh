@@ -69,6 +69,7 @@ echo "Building bridge-kernel.wasm using ${GO_VER} and $(wasm-opt --version 2>&1 
   cd "$QUERYCORE_DIR"
   GOOS=wasip1 GOARCH=wasm GOWORK=off go build \
     -buildmode=c-shared \
+    -buildvcs=false \
     -trimpath \
     -ldflags="-s -w" \
     -o "${TMP_DIR}/raw.wasm" \
