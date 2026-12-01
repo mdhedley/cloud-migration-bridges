@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -15,7 +16,9 @@ import (
 	"cloud.google.com/go/firestore"
 	"cloud.google.com/go/firestore/apiv1/firestorepb"
 	"google.golang.org/api/option"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
@@ -508,4 +511,87 @@ func assertADCBearerWiring(t *testing.T, name string, emulatorEnv string, buildF
 
 func TestFirestoreADCBearerCredentialsWiring(t *testing.T) {
 	assertADCBearerWiring(t, "firestore", gcpclient.EnvFirestoreEmulator, defaultFirestoreDialOptions)
+}
+
+type fakeFirestoreHealthServer struct {
+	firestorepb.UnimplementedFirestoreServer
+	mu             sync.Mutex
+	delay          time.Duration
+	hasDeadline    bool
+	remainingUntil time.Duration
+}
+
+func (f *fakeFirestoreHealthServer) ListCollectionIds(ctx context.Context, _ *firestorepb.ListCollectionIdsRequest) (*firestorepb.ListCollectionIdsResponse, error) {
+	dl, ok := ctx.Deadline()
+	f.mu.Lock()
+	f.hasDeadline = ok
+	if ok {
+		f.remainingUntil = time.Until(dl)
+	}
+	delay := f.delay
+	f.mu.Unlock()
+
+	if delay > 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			return nil, status.FromContextError(ctx.Err()).Err()
+		}
+	}
+	return &firestorepb.ListCollectionIdsResponse{}, nil
+}
+
+func TestFirestoreLiveHealthCheckTimeoutAccommodatesColdStart(t *testing.T) {
+	t.Setenv(gcpclient.EnvFirestoreEmulator, "")
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	fakeSrv := &fakeFirestoreHealthServer{delay: 400 * time.Millisecond}
+	grpcSrv := grpc.NewServer()
+	firestorepb.RegisterFirestoreServer(grpcSrv, fakeSrv)
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- grpcSrv.Serve(lis) }()
+	t.Cleanup(func() {
+		grpcSrv.Stop()
+		<-serveDone
+	})
+
+	fs, err := NewFirestoreStore(t.Context(), FirestoreConfig{
+		ProjectID:  "test-proj",
+		DatabaseID: "(default)",
+		ClientOptions: []option.ClientOption{
+			option.WithEndpoint(lis.Addr().String()),
+			option.WithoutAuthentication(),
+			option.WithGRPCDialOption(grpc.WithTransportCredentials(insecure.NewCredentials())),
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewFirestoreStore: %v", err)
+	}
+	defer fs.Close()
+
+	// 400ms > old 250ms limit must succeed under 1500ms HealthCheck timeout.
+	if err := fs.HealthCheck(context.Background()); err != nil {
+		t.Fatalf("FirestoreStore.HealthCheck(400ms RPC) failed: %v", err)
+	}
+
+	fakeSrv.mu.Lock()
+	hasDL := fakeSrv.hasDeadline
+	rem := fakeSrv.remainingUntil
+	fakeSrv.mu.Unlock()
+	if !hasDL || rem < 1*time.Second || rem > 2*time.Second {
+		t.Fatalf("observed Firestore HealthCheck deadline = (has=%v, rem=%v), want [1s, 2s]", hasDL, rem)
+	}
+
+	// Exceeding the 1500ms budget must fail cleanly with DeadlineExceeded.
+	fakeSrv.mu.Lock()
+	fakeSrv.delay = 2500 * time.Millisecond
+	fakeSrv.mu.Unlock()
+	if err := fs.HealthCheck(context.Background()); err == nil {
+		t.Fatal("expected HealthCheck to fail when RPC exceeds 1500ms budget")
+	}
 }

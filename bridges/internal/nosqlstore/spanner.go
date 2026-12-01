@@ -741,7 +741,7 @@ func (s *SpannerStore) HealthCheck(ctx context.Context) error {
 		_ = conn.Close()
 		return nil
 	}
-	checkCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	checkCtx, cancel := context.WithTimeout(ctx, defaultLiveHealthCheckTimeout)
 	defer cancel()
 	iter := s.client.Single().Query(checkCtx, spanner.Statement{SQL: "SELECT 1"})
 	defer iter.Stop()

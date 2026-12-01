@@ -51,6 +51,8 @@ from conformance.cohort.runner.up import (
     build_terraform_vars,
     declared_terraform_variables,
     provision_cohort,
+    terraform_apply,
+    wait_for_services_ready,
 )
 from conformance.cohort.runner.verify import render_markdown_report, write_reports
 
@@ -180,6 +182,42 @@ class ValidationTests(unittest.TestCase):
         clean = redact_secrets(msg, extra_secrets=["secretpass"])
         self.assertNotIn("ya29.abc123token", clean)
         self.assertNotIn("secretpass", clean)
+
+    def test_redact_secrets_standalone_token_prefixes_without_env(self) -> None:
+        from unittest import mock
+
+        tokens = (
+            "AIzaSyFakeKey1234567890abcdef",
+            "ya29.a0FakeStandaloneOAuthToken987654",
+            "ghp_FakeToken1234567890abcdef12345",
+            "github_pat_FakePatToken1234567890abcdef",
+            "AKIAIOSFODNN7EXAMPLE",
+        )
+        # Ensure none of these secrets are present in os.environ
+        clean_env = {
+            k: v
+            for k, v in os.environ.items()
+            if not any(tok in v for tok in tokens)
+        }
+        with mock.patch.dict(os.environ, clean_env, clear=True):
+            raw = (
+                f"key={tokens[0]} "
+                f"tok={tokens[1]} "
+                f"gh={tokens[2]} "
+                f"pat={tokens[3]} "
+                f"aws={tokens[4]} "
+                f"bearer=Bearer tok123"
+            )
+            out = redact_secrets(raw)
+            for tok in tokens:
+                self.assertNotIn(tok, out)
+            self.assertNotIn("tok123", out)
+            self.assertIn("key=***REDACTED***", out)
+            self.assertIn("tok=***REDACTED***", out)
+            self.assertIn("gh=***REDACTED***", out)
+            self.assertIn("pat=***REDACTED***", out)
+            self.assertIn("aws=***REDACTED***", out)
+            self.assertIn("bearer=Bearer ***REDACTED***", out)
 
 
 class ProxyTests(unittest.TestCase):
@@ -339,6 +377,377 @@ class UpCommandTests(unittest.TestCase):
             )
             self.assertTrue(set(tf_vars.keys()).issubset(declared))
             self.assertEqual(tf_vars["nosql_backend_profile"], "SPANNER")
+
+    def test_terraform_apply_failure_preserves_redacted_stdout_tail_and_stderr(self) -> None:
+        ctx = build_run_context(
+            project_id="gcp-migration-bridges-ci",
+            region="us-central1",
+            run_id="tf-fail-1",
+            expires_epoch=int(time.time()) + 2700,
+            cohort_ids="C-01",
+            repo_root=REPO_ROOT_DEFAULT,
+        )
+        stdout_lines = [f"apply-line-{i:03d}: google_cloud_run_v2_service.bridge[{i}]: Creation complete" for i in range(1, 121)]
+        stdout_lines[118] = "apply-line-119: Authorization: Bearer ya29.superSecretStdoutToken999"
+        stderr_text = "Error: Error waiting to create Service azure-eventgrid token=ghp_superSecretStderrToken888"
+
+        def _fake_cmd(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            if cmd[0] == "terraform" and "apply" in cmd:
+                return subprocess.CompletedProcess(cmd, 1, "\n".join(stdout_lines), stderr_text)
+            return subprocess.CompletedProcess(cmd, 1, "", "gcloud offline")
+
+        os.environ["GITHUB_TOKEN"] = "ghp_superSecretStderrToken888"
+        try:
+            with self.assertRaises(RuntimeError) as exc_ctx:
+                terraform_apply(ctx=ctx, tf_vars={"project_id": ctx.project_id}, run_cmd=_fake_cmd)
+            msg = str(exc_ctx.exception)
+            self.assertIn("Error: Error waiting to create Service azure-eventgrid", msg)
+            self.assertNotIn("ghp_superSecretStderrToken888", msg)
+            self.assertNotIn("ya29.superSecretStdoutToken999", msg)
+            self.assertIn("***REDACTED***", msg)
+            # Only the last 80 lines of stdout are preserved
+            self.assertNotIn("apply-line-040:", msg)
+            self.assertIn("apply-line-041:", msg)
+            self.assertIn("apply-line-120:", msg)
+        finally:
+            os.environ.pop("GITHUB_TOKEN", None)
+
+    def test_terraform_apply_failure_collects_bounded_redacted_cloud_run_logs_and_artifact(self) -> None:
+        import contextlib
+        import io
+        from unittest import mock
+
+        ctx = build_run_context(
+            project_id="gcp-migration-bridges-ci",
+            region="us-central1",
+            run_id="cr-logs-1",
+            expires_epoch=int(time.time()) + 2700,
+            cohort_ids="C-01",
+            repo_root=REPO_ROOT_DEFAULT,
+        )
+        seen_gcloud_calls: list[tuple[list[str], Any]] = []
+        log_entries = [
+            {
+                "timestamp": "2026-12-01T02:30:01Z",
+                "severity": "INFO",
+                "resource": {
+                    "labels": {
+                        "service_name": "aws-dynamodb-cr-logs-1",
+                        "revision_name": "aws-dynamodb-cr-logs-1-00001-abc",
+                    }
+                },
+                "jsonPayload": {
+                    "msg": "listening on 0.0.0.0:8081",
+                    "auth": "Bearer ya29.jsonPayloadSecret111",
+                },
+            },
+            {
+                "timestamp": "2026-12-01T02:30:02Z",
+                "severity": "ERROR",
+                "resource": {
+                    "labels": {
+                        "service_name": "azure-eventgrid-cr-logs-1",
+                        "revision_name": "azure-eventgrid-cr-logs-1-00001-dvd",
+                    }
+                },
+                "textPayload": "fatal startup seed error with token ghp_textPayloadSecret222",
+            },
+        ]
+
+        def _fake_cmd(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            if cmd[0] == "terraform" and "apply" in cmd:
+                return subprocess.CompletedProcess(
+                    cmd,
+                    1,
+                    'google_cloud_run_v2_service.bridge["aws-dynamodb"]: Creation complete after 12s\n',
+                    "Error: container failed startup probe",
+                )
+            if cmd[:3] == ["gcloud", "logging", "read"]:
+                seen_gcloud_calls.append((list(cmd), kwargs.get("timeout")))
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(log_entries), "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with tempfile.TemporaryDirectory() as td:
+            runner_temp = Path(td) / "runner-temp"
+            stderr_buf = io.StringIO()
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {
+                        "RUNNER_TEMP": str(runner_temp),
+                        "GITHUB_TOKEN": "ghp_textPayloadSecret222",
+                    },
+                    clear=False,
+                ),
+                contextlib.redirect_stderr(stderr_buf),
+            ):
+                os.environ.pop("REPORT_DIR", None)
+                with self.assertRaises(RuntimeError) as exc_ctx:
+                    terraform_apply(ctx=ctx, tf_vars={"project_id": ctx.project_id}, run_cmd=_fake_cmd)
+
+            self.assertIn("Creation complete after 12s", str(exc_ctx.exception))
+            self.assertEqual(len(seen_gcloud_calls), 1)
+            gcloud_cmd, gcloud_timeout = seen_gcloud_calls[0]
+            self.assertEqual(gcloud_timeout, 30)
+            self.assertIn("--project=gcp-migration-bridges-ci", gcloud_cmd)
+            self.assertIn("--freshness=30m", gcloud_cmd)
+            self.assertIn("--limit=100", gcloud_cmd)
+            self.assertIn("--order=asc", gcloud_cmd)
+            self.assertIn("--format=json", gcloud_cmd)
+            self.assertIn(
+                'resource.type="cloud_run_revision" AND '
+                'resource.labels.location="us-central1" AND '
+                'resource.labels.service_name=~"-cr-logs-1$"',
+                gcloud_cmd,
+            )
+
+            artifact_path = runner_temp / "cohort-reports" / "cloud-run-failure-logs.txt"
+            self.assertTrue(artifact_path.is_file())
+            artifact_text = artifact_path.read_text(encoding="utf-8")
+            for rendered in (artifact_text, stderr_buf.getvalue()):
+                self.assertIn("2026-12-01T02:30:01Z", rendered)
+                self.assertIn("aws-dynamodb-cr-logs-1/aws-dynamodb-cr-logs-1-00001-abc", rendered)
+                self.assertIn("azure-eventgrid-cr-logs-1/azure-eventgrid-cr-logs-1-00001-dvd", rendered)
+                self.assertIn("ERROR", rendered)
+                self.assertIn("fatal startup seed error", rendered)
+                self.assertNotIn("ya29.jsonPayloadSecret111", rendered)
+                self.assertNotIn("ghp_textPayloadSecret222", rendered)
+                self.assertIn("***REDACTED***", rendered)
+
+    def test_failure_log_collection_never_masks_terraform_or_ready_wait_errors(self) -> None:
+        import contextlib
+        import io
+
+        ctx = build_run_context(
+            project_id="gcp-migration-bridges-ci",
+            region="us-central1",
+            run_id="mask-test-1",
+            expires_epoch=int(time.time()) + 2700,
+            cohort_ids="C-01",
+            repo_root=REPO_ROOT_DEFAULT,
+        )
+
+        # Case 1: missing gcloud binary during terraform_apply failure must not mask RuntimeError
+        def _missing_gcloud(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            if cmd[0] == "terraform" and "apply" in cmd:
+                return subprocess.CompletedProcess(cmd, 1, "tf stdout line", "tf stderr failure")
+            raise FileNotFoundError("gcloud not installed")
+
+        stderr_buf = io.StringIO()
+        with contextlib.redirect_stderr(stderr_buf):
+            with self.assertRaises(RuntimeError) as exc_ctx:
+                terraform_apply(ctx=ctx, tf_vars={"project_id": ctx.project_id}, run_cmd=_missing_gcloud)
+        self.assertIn("tf stderr failure", str(exc_ctx.exception))
+        self.assertIn("tf stdout line", str(exc_ctx.exception))
+        self.assertIn("WARNING: failed to collect Cloud Run failure logs", stderr_buf.getvalue())
+
+        # Case 2: wait_for_services_ready timeout invokes log collector & preserves TimeoutError even if gcloud fails,
+        # and writes cloud-run-failure-logs.txt to report_dir when gcloud succeeds.
+        class _Always503(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def do_GET(self) -> None:
+                self.send_response(503)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _Always503)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        host, port = srv.server_address[:2]
+        try:
+            url = f"http://{host}:{port}"
+
+            # 2a: gcloud returns rc=1 -> TimeoutError still raised
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(TimeoutError):
+                    wait_for_services_ready(
+                        {"azure-eventgrid": url},
+                        timeout_seconds=0.05,
+                        poll_interval=0.01,
+                        token_fetcher=lambda _aud: "id-tok",
+                        ctx=ctx,
+                        run_cmd=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "permission denied"),
+                    )
+
+            # 2b: gcloud succeeds -> writes cloud-run-failure-logs.txt to report_dir and still raises TimeoutError
+            with tempfile.TemporaryDirectory() as td:
+                rep_dir = Path(td) / "reports"
+                entry = [
+                    {
+                        "timestamp": "2026-12-01T02:35:00Z",
+                        "severity": "WARNING",
+                        "resource": {
+                            "labels": {
+                                "service_name": "azure-eventgrid-mask-test-1",
+                                "revision_name": "azure-eventgrid-mask-test-1-00001-xyz",
+                            }
+                        },
+                        "textPayload": "still warming up",
+                    }
+                ]
+                with contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(TimeoutError):
+                        wait_for_services_ready(
+                            {"azure-eventgrid": url},
+                            timeout_seconds=0.05,
+                            poll_interval=0.01,
+                            token_fetcher=lambda _aud: "id-tok",
+                            ctx=ctx,
+                            report_dir=rep_dir,
+                            run_cmd=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, json.dumps(entry), ""),
+                        )
+                log_file = rep_dir / "cloud-run-failure-logs.txt"
+                self.assertTrue(log_file.is_file())
+                self.assertIn("still warming up", log_file.read_text(encoding="utf-8"))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=2)
+
+    def test_terraform_apply_and_ready_wait_failures_redact_standalone_tokens_without_env(self) -> None:
+        import contextlib
+        import io
+        from unittest import mock
+
+        tf_aiza = "AIzaSyFakeTfKey1234567890abcdef"
+        tf_ya29 = "ya29.a0FakeTfStandaloneOAuth987654"
+        json_aiza = "AIzaSyFakeJsonKey1234567890abcd"
+        json_ya29 = "ya29.a0FakeJsonStandaloneOAuth1234"
+        text_aiza = "AIzaSyFakeTextKey1234567890abcd"
+        text_ya29 = "ya29.a0FakeTextStandaloneOAuth5678"
+        all_secrets = (tf_aiza, tf_ya29, json_aiza, json_ya29, text_aiza, text_ya29)
+
+        ctx = build_run_context(
+            project_id="gcp-migration-bridges-ci",
+            region="us-central1",
+            run_id="manual-long-run-id-1234567890ab",
+            expires_epoch=int(time.time()) + 2700,
+            cohort_ids="C-01",
+            repo_root=REPO_ROOT_DEFAULT,
+        )
+        log_entries = [
+            {
+                "timestamp": "2026-12-01T03:00:01Z",
+                "severity": "INFO",
+                "resource": {
+                    "labels": {
+                        "service_name": "serverless-runtime-shims-manual-long-run-id-12345",
+                        "revision_name": "rev-00001-abc",
+                    }
+                },
+                "jsonPayload": {
+                    "msg": "json payload diagnostic",
+                    "apiKey": json_aiza,
+                    "accessToken": json_ya29,
+                },
+            },
+            {
+                "timestamp": "2026-12-01T03:00:02Z",
+                "severity": "ERROR",
+                "resource": {
+                    "labels": {
+                        "service_name": "aws-dynamodb-manual-long-run-id-1234567890ab",
+                        "revision_name": "rev-00001-def",
+                    }
+                },
+                "textPayload": f"text payload diagnostic apiKey={text_aiza} token={text_ya29}",
+            },
+        ]
+        seen_filters: list[str] = []
+
+        def _fake_cmd(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            if cmd[0] == "terraform" and "apply" in cmd:
+                return subprocess.CompletedProcess(
+                    cmd,
+                    1,
+                    f"applying resource api_key={tf_aiza} token={tf_ya29}\n",
+                    "Error: container startup failed",
+                )
+            if cmd[:3] == ["gcloud", "logging", "read"]:
+                seen_filters.append(cmd[3])
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(log_entries), "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        class _Always503(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def do_GET(self) -> None:
+                self.send_response(503)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _Always503)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        host, port = srv.server_address[:2]
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                tf_runner_temp = Path(td) / "tf-runner-temp"
+                wait_runner_temp = Path(td) / "wait-runner-temp"
+                base_env = {
+                    k: v
+                    for k, v in os.environ.items()
+                    if k != "REPORT_DIR" and not any(sec in v for sec in all_secrets)
+                }
+
+                # 1. terraform_apply failure path without secrets in os.environ
+                tf_stderr = io.StringIO()
+                with (
+                    mock.patch.dict(os.environ, {**base_env, "RUNNER_TEMP": str(tf_runner_temp)}, clear=True),
+                    contextlib.redirect_stderr(tf_stderr),
+                ):
+                    with self.assertRaises(RuntimeError) as exc_ctx:
+                        terraform_apply(ctx=ctx, tf_vars={"project_id": ctx.project_id}, run_cmd=_fake_cmd)
+
+                tf_err_msg = str(exc_ctx.exception)
+                tf_log_file = tf_runner_temp / "cohort-reports" / "cloud-run-failure-logs.txt"
+                self.assertTrue(tf_log_file.is_file())
+                tf_log_text = tf_log_file.read_text(encoding="utf-8")
+
+                for surface in (tf_err_msg, tf_stderr.getvalue(), tf_log_text):
+                    for sec in all_secrets:
+                        self.assertNotIn(sec, surface)
+                    self.assertIn("***REDACTED***", surface)
+                self.assertIn("json payload diagnostic", tf_log_text)
+                self.assertIn("text payload diagnostic", tf_log_text)
+
+                # Verify >24-char run_id filter uses prefix without trailing '$'
+                self.assertEqual(len(seen_filters), 1)
+                self.assertIn('resource.labels.service_name=~"-manual-long-run-id-12345"', seen_filters[0])
+                self.assertNotIn('$', seen_filters[0])
+
+                # 2. wait_for_services_ready failure path without secrets in os.environ
+                wait_stderr = io.StringIO()
+                with (
+                    mock.patch.dict(os.environ, {**base_env, "RUNNER_TEMP": str(wait_runner_temp)}, clear=True),
+                    contextlib.redirect_stderr(wait_stderr),
+                ):
+                    with self.assertRaises(TimeoutError):
+                        wait_for_services_ready(
+                            {"azure-eventgrid": f"http://{host}:{port}"},
+                            timeout_seconds=0.05,
+                            poll_interval=0.01,
+                            token_fetcher=lambda _aud: "id-tok",
+                            ctx=ctx,
+                            run_cmd=_fake_cmd,
+                        )
+
+                wait_log_file = wait_runner_temp / "cohort-reports" / "cloud-run-failure-logs.txt"
+                self.assertTrue(wait_log_file.is_file())
+                wait_log_text = wait_log_file.read_text(encoding="utf-8")
+                for surface in (wait_stderr.getvalue(), wait_log_text):
+                    for sec in all_secrets:
+                        self.assertNotIn(sec, surface)
+                    self.assertIn("***REDACTED***", surface)
+                self.assertIn("json payload diagnostic", wait_log_text)
+                self.assertIn("text payload diagnostic", wait_log_text)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=2)
 
 
 class BigtableTryFinallyTests(unittest.TestCase):

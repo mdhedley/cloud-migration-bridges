@@ -101,6 +101,9 @@ func main() {
 
 	backend, err := eventgrid.NewBackend(ctx, egCfg, driver)
 	if err != nil {
+		if driver != nil {
+			_ = driver.Close()
+		}
 		bridgeboot.FatalConfigError(err)
 	}
 	rt.Server.RegisterShutdownHook(func(sctx context.Context) error {

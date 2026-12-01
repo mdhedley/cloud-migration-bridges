@@ -190,7 +190,7 @@ def parse_cohort_filter(raw: str | None) -> list[str] | None:
 
 
 def redact_secrets(text: str, extra_secrets: Iterable[str] = ()) -> str:
-    """Redact GitHub tokens, Bearer tokens, and basic auth URLs from logs/errors."""
+    """Redact env secrets, PEM keys, auth URLs, Bearer/Basic auth, and token prefixes."""
     if not text:
         return text
     out = text
@@ -231,6 +231,14 @@ def redact_secrets(text: str, extra_secrets: Iterable[str] = ()) -> str:
         out,
         flags=re.IGNORECASE,
     )
+    out = re.sub(r"AIza[0-9A-Za-z\-_]{20,}", "***REDACTED***", out)
+    out = re.sub(r"ya29\.[0-9A-Za-z\-_.]+", "***REDACTED***", out)
+    out = re.sub(
+        r"(?:gh[pousr]_[0-9A-Za-z_]{20,}|github_pat_[0-9A-Za-z_]{20,})",
+        "***REDACTED***",
+        out,
+    )
+    out = re.sub(r"AKIA[0-9A-Z]{16}", "***REDACTED***", out)
     return out
 
 

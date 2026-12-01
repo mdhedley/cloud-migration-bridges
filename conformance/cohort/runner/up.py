@@ -244,12 +244,139 @@ def terraform_init(
         )
 
 
+def _tail_lines(text: str, max_lines: int = 80) -> str:
+    lines = (text or "").splitlines()
+    if not lines:
+        return ""
+    if len(lines) > max_lines:
+        return "\n".join(lines[-max_lines:])
+    return "\n".join(lines)
+
+
+def _resolve_failure_report_dir(report_dir: Path | None = None) -> Path | None:
+    if report_dir is not None and str(report_dir).strip():
+        return Path(report_dir)
+    env_report_dir = os.environ.get("REPORT_DIR", "").strip()
+    if env_report_dir:
+        return Path(env_report_dir)
+    runner_temp = os.environ.get("RUNNER_TEMP", "").strip()
+    if runner_temp:
+        return Path(runner_temp) / "cohort-reports"
+    return None
+
+
+def _format_cloud_run_log_entry(entry: dict[str, Any]) -> str:
+    ts = str(entry.get("timestamp") or entry.get("receiveTimestamp") or "").strip() or "-"
+    severity = str(entry.get("severity") or "DEFAULT").strip()
+    resource = entry.get("resource")
+    labels = resource.get("labels") if isinstance(resource, dict) else {}
+    if not isinstance(labels, dict):
+        labels = {}
+    service_name = str(labels.get("service_name") or "unknown-service").strip()
+    revision_name = str(labels.get("revision_name") or "unknown-revision").strip()
+
+    if entry.get("textPayload") is not None:
+        payload = str(entry.get("textPayload")).rstrip()
+    elif entry.get("jsonPayload") is not None:
+        jp = entry.get("jsonPayload")
+        payload = json.dumps(jp, sort_keys=True) if isinstance(jp, (dict, list)) else str(jp)
+    elif entry.get("protoPayload") is not None:
+        pp = entry.get("protoPayload")
+        payload = json.dumps(pp, sort_keys=True) if isinstance(pp, (dict, list)) else str(pp)
+    else:
+        payload = ""
+
+    return f"[{ts}] {severity} {service_name}/{revision_name}: {payload}"
+
+
+def collect_cloud_run_failure_logs(
+    *,
+    ctx: RunContext,
+    run_cmd: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+    report_dir: Path | None = None,
+    max_entries: int = 100,
+) -> str | None:
+    """Best-effort bounded gcloud logging read for Cloud Run revisions on failure.
+
+    Never raises so that logging diagnostics cannot mask the primary failure.
+    """
+    exec_fn = run_cmd or subprocess.run
+    service_name_pattern = (
+        f"-{ctx.run_id}$" if len(ctx.run_id) <= 24 else f"-{ctx.run_id[:24]}"
+    )
+    filter_expr = (
+        f'resource.type="cloud_run_revision" AND '
+        f'resource.labels.location="{ctx.region}" AND '
+        f'resource.labels.service_name=~"{service_name_pattern}"'
+    )
+    cmd = [
+        "gcloud",
+        "logging",
+        "read",
+        filter_expr,
+        f"--project={ctx.project_id}",
+        "--freshness=30m",
+        f"--limit={max_entries}",
+        "--order=asc",
+        "--format=json",
+    ]
+    try:
+        proc = exec_fn(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if proc.returncode != 0:
+            err_detail = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
+            sys.stderr.write(
+                redact_secrets(
+                    f"[cohort-up] WARNING: gcloud logging read failed (rc={proc.returncode}): {err_detail}\n"
+                )
+            )
+            return None
+
+        raw = (proc.stdout or "").strip()
+        parsed = json.loads(raw) if raw else []
+        entries = [e for e in parsed if isinstance(e, dict)] if isinstance(parsed, list) else []
+
+        lines = [
+            f"# Cloud Run failure logs (project={ctx.project_id}, region={ctx.region}, run_id={ctx.run_id})"
+        ]
+        if entries:
+            lines.extend(_format_cloud_run_log_entry(e) for e in entries)
+        else:
+            lines.append("(no cloud_run_revision log entries found)")
+
+        redacted = redact_secrets("\n".join(lines) + "\n")
+        sys.stderr.write(redacted)
+
+        target_dir = _resolve_failure_report_dir(report_dir)
+        if target_dir is not None:
+            target_dir.mkdir(parents=True, exist_ok=True)
+            out_path = target_dir / "cloud-run-failure-logs.txt"
+            out_path.write_text(redacted, encoding="utf-8")
+        return redacted
+    except Exception as exc:
+        try:
+            sys.stderr.write(
+                redact_secrets(
+                    f"[cohort-up] WARNING: failed to collect Cloud Run failure logs: {exc}\n"
+                )
+            )
+        except Exception:
+            pass
+        return None
+
+
 def terraform_apply(
     *,
     ctx: RunContext,
     tf_vars: dict[str, Any],
     extra_env: dict[str, str] | None = None,
     run_cmd: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+    report_dir: Path | None = None,
 ) -> dict[str, Any]:
     exec_fn = run_cmd or subprocess.run
     with tempfile.NamedTemporaryFile(
@@ -287,9 +414,20 @@ def terraform_apply(
         ]
         proc = exec_fn(apply_cmd, **cmd_kwargs)
         if proc.returncode != 0:
-            raise RuntimeError(
-                redact_secrets(f"terraform apply failed: {proc.stderr or proc.stdout}")
+            collect_cloud_run_failure_logs(
+                ctx=ctx,
+                run_cmd=exec_fn,
+                report_dir=report_dir,
             )
+            stderr_text = (proc.stderr or "").strip()
+            stdout_tail = _tail_lines(proc.stdout or "", max_lines=80).strip()
+            parts: list[str] = []
+            if stderr_text:
+                parts.append(stderr_text)
+            if stdout_tail:
+                parts.append(f"--- terraform stdout tail (last <=80 lines) ---\n{stdout_tail}")
+            detail = "\n".join(parts) if parts else "(no stdout or stderr)"
+            raise RuntimeError(redact_secrets(f"terraform apply failed: {detail}"))
     finally:
         tmp_path.unlink(missing_ok=True)
 
@@ -319,6 +457,9 @@ def wait_for_services_ready(
     timeout_seconds: float = 180.0,
     poll_interval: float = 3.0,
     token_fetcher: Callable[[str], str] | None = None,
+    ctx: RunContext | None = None,
+    run_cmd: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+    report_dir: Path | None = None,
 ) -> dict[str, int]:
     """Poll /healthz/ready on every Cloud Run service using X-Serverless-Authorization."""
     cache = IdentityTokenCache(fetcher=token_fetcher)
@@ -354,6 +495,12 @@ def wait_for_services_ready(
             break
         if time.monotonic() >= deadline:
             not_ready = {b: statuses.get(b, 0) for b in sorted(pending)}
+            if ctx is not None:
+                collect_cloud_run_failure_logs(
+                    ctx=ctx,
+                    run_cmd=run_cmd,
+                    report_dir=report_dir,
+                )
             raise TimeoutError(
                 f"Timed out after {timeout_seconds}s waiting for Cloud Run /healthz/ready: {not_ready}"
             )
@@ -370,6 +517,7 @@ def provision_cohort(
     skip_build: bool = False,
     skip_ready_wait: bool = False,
     state_file: Path | None = None,
+    report_dir: Path | None = None,
     run_cmd: Callable[..., subprocess.CompletedProcess[str]] | None = None,
     token_fetcher: Callable[[str], str] | None = None,
 ) -> dict[str, Any]:
@@ -418,13 +566,18 @@ def provision_cohort(
         tf_vars=tf_vars,
         extra_env={"TF_VAR_oidc_jwks_json": jwks_json_str},
         run_cmd=run_cmd,
+        report_dir=report_dir,
     )
     service_urls = dict(tf_outputs.get("service_urls") or {})
 
     readiness: dict[str, int] = {}
     if not skip_ready_wait and service_urls:
         readiness = wait_for_services_ready(
-            service_urls, token_fetcher=token_fetcher
+            service_urls,
+            token_fetcher=token_fetcher,
+            ctx=ctx,
+            run_cmd=run_cmd,
+            report_dir=report_dir,
         )
 
     now_epoch = int(time.time())
@@ -478,6 +631,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--image-tag", default=None)
     parser.add_argument("--image-registry", default=None)
     parser.add_argument("--state-file", type=Path, default=None)
+    parser.add_argument("--reports-dir", "--report-dir", dest="report_dir", type=Path, default=None)
     parser.add_argument("--skip-build", action="store_true")
     parser.add_argument("--skip-ready-wait", action="store_true")
     args = parser.parse_args(list(argv) if argv is not None else None)
@@ -498,6 +652,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             skip_build=args.skip_build,
             skip_ready_wait=args.skip_ready_wait,
             state_file=args.state_file,
+            report_dir=args.report_dir,
         )
     except (RunnerValidationError, RuntimeError, TimeoutError, ValueError) as exc:
         sys.stderr.write(f"ERROR: {redact_secrets(str(exc))}\n")

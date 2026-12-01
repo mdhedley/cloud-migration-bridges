@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -76,10 +77,12 @@ func main() {
 	}
 
 	store, err := gcsstore.NewBackend(ctx, gcsstore.Config{
-		ProjectID:       cfg.GCPProjectID,
-		DriverOverride:  driver,
-		MockGCPEndpoint: cfg.Emulators.MockGCP,
-		SeedLockBuckets: seedLockBuckets,
+		ProjectID:        cfg.GCPProjectID,
+		DriverOverride:   driver,
+		MockGCPEndpoint:  cfg.Emulators.MockGCP,
+		SeedLockBuckets:  seedLockBuckets,
+		AutoProvisionDev: cfg.CPGuard.AutoProvisionDev,
+		Logger:           slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: cfg.LogLevel})),
 	})
 	if err != nil {
 		bridgeboot.FatalConfigError(err)
