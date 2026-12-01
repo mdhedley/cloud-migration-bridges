@@ -508,18 +508,36 @@ func TestFIFOOrderingAnd5mDedup(t *testing.T) {
 	rRecv := h.sqsJSON("ReceiveMessage", map[string]any{"QueueUrl": fifoURL, "MaxNumberOfMessages": 10})
 	var recv ReceiveMessageOutput
 	_ = json.Unmarshal(rRecv.Body.Bytes(), &recv)
-	if len(recv.Messages) != 2 || recv.Messages[0].Body != "first" || recv.Messages[1].Body != "content-dedup" {
-		t.Fatalf("FIFO ordering mismatch (one message per MessageGroupId per batch): %+v", recv.Messages)
+	if len(recv.Messages) != 3 || recv.Messages[0].Body != "first" || recv.Messages[1].Body != "second" || recv.Messages[2].Body != "content-dedup" {
+		t.Fatalf("FIFO ordering mismatch (expected all 3 idle messages in batch): %+v", recv.Messages)
 	}
-	rDel := h.sqsJSON("DeleteMessage", map[string]any{"QueueUrl": fifoURL, "ReceiptHandle": recv.Messages[0].ReceiptHandle})
-	if rDel.Code != http.StatusOK {
-		t.Fatalf("DeleteMessage first: %d %s", rDel.Code, rDel.Body.String())
+
+	// Sending a third message in grp-1 must stay blocked while first & second are in-flight,
+	// and must remain blocked after deleting only first while second is still in-flight.
+	r3 := h.sqsJSON("SendMessage", map[string]any{"QueueUrl": fifoURL, "MessageBody": "third", "MessageGroupId": "grp-1", "MessageDeduplicationId": "dedup3"})
+	if r3.Code != http.StatusOK {
+		t.Fatalf("SendMessage third: %d %s", r3.Code, r3.Body.String())
+	}
+	rDel1 := h.sqsJSON("DeleteMessage", map[string]any{"QueueUrl": fifoURL, "ReceiptHandle": recv.Messages[0].ReceiptHandle})
+	if rDel1.Code != http.StatusOK {
+		t.Fatalf("DeleteMessage first: %d %s", rDel1.Code, rDel1.Body.String())
+	}
+	rRecvBlocked := h.sqsJSON("ReceiveMessage", map[string]any{"QueueUrl": fifoURL, "MaxNumberOfMessages": 10})
+	var recvBlocked ReceiveMessageOutput
+	_ = json.Unmarshal(rRecvBlocked.Body.Bytes(), &recvBlocked)
+	if len(recvBlocked.Messages) != 0 {
+		t.Fatalf("FIFO group grp-1 must remain blocked while second is still in-flight: %+v", recvBlocked.Messages)
+	}
+
+	rDel2 := h.sqsJSON("DeleteMessage", map[string]any{"QueueUrl": fifoURL, "ReceiptHandle": recv.Messages[1].ReceiptHandle})
+	if rDel2.Code != http.StatusOK {
+		t.Fatalf("DeleteMessage second: %d %s", rDel2.Code, rDel2.Body.String())
 	}
 	rRecv2 := h.sqsJSON("ReceiveMessage", map[string]any{"QueueUrl": fifoURL, "MaxNumberOfMessages": 10})
 	var recv2 ReceiveMessageOutput
 	_ = json.Unmarshal(rRecv2.Body.Bytes(), &recv2)
-	if len(recv2.Messages) != 1 || recv2.Messages[0].Body != "second" {
-		t.Fatalf("FIFO second message after deleting first: %+v", recv2.Messages)
+	if len(recv2.Messages) != 1 || recv2.Messages[0].Body != "third" {
+		t.Fatalf("FIFO third message after deleting first and second: %+v", recv2.Messages)
 	}
 }
 

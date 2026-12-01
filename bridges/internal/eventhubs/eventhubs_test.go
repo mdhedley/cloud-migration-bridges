@@ -734,6 +734,44 @@ func TestPubSubDriverErrorsNotFoundAndFilteredPullDedup(t *testing.T) {
 	mockPS.seekEr = nil
 	mockPS.mu.Unlock()
 
+	// 3b. Emulator Seek codes.Unimplemented falls back cleanly to historical replay in ReceiveEvents.
+	mockPS.mu.Lock()
+	mockPS.seekEr = status.Error(codes.Unimplemented, "emulator does not implement Seek")
+	mockPS.mu.Unlock()
+	replaySel, err := eventhubs.ParseSelector(fmt.Sprintf("amqp.annotation.x-opt-sequence-number >= %d", seqs[1]))
+	if err != nil {
+		t.Fatalf("ParseSelector replay: %v", err)
+	}
+	if err := drv.OpenReceiver(ctx, "rx-seek-unimpl", "e2e-eh", "analytics", "0", replaySel); err != nil {
+		t.Fatalf("OpenReceiver with codes.Unimplemented Seek err=%v, want nil", err)
+	}
+	replayed, err := drv.ReceiveEvents(ctx, "rx-seek-unimpl", "e2e-eh", "analytics", "0", 10, 50*time.Millisecond)
+	if err != nil {
+		t.Fatalf("ReceiveEvents seek replay err=%v", err)
+	}
+	if len(replayed) != 2 || string(replayed[0].Body) != "dup-check-1" || string(replayed[1].Body) != "dup-check-2" {
+		t.Fatalf("expected [dup-check-1 dup-check-2] on seek replay fallback, got %+v", replayed)
+	}
+	drv.CloseReceiver(ctx, "rx-seek-unimpl")
+
+	// Also verify enqueued-time seek replay when Pub/Sub PublishTime is later than local clock.
+	tsSel, err := eventhubs.ParseSelector(fmt.Sprintf("amqp.annotation.x-opt-enqueued-time >= %d", ev1[0].EnqueuedTimeUTC.UnixMilli()))
+	if err != nil {
+		t.Fatalf("ParseSelector ts replay: %v", err)
+	}
+	if err := drv.OpenReceiver(ctx, "rx-seek-ts", "e2e-eh", "analytics", "0", tsSel); err != nil {
+		t.Fatalf("OpenReceiver ts replay err=%v", err)
+	}
+	tsReplayed, err := drv.ReceiveEvents(ctx, "rx-seek-ts", "e2e-eh", "analytics", "0", 10, 50*time.Millisecond)
+	if err != nil || len(tsReplayed) < 1 {
+		t.Fatalf("ReceiveEvents ts replay err=%v len=%d", err, len(tsReplayed))
+	}
+	drv.CloseReceiver(ctx, "rx-seek-ts")
+
+	mockPS.mu.Lock()
+	mockPS.seekEr = nil
+	mockPS.mu.Unlock()
+
 	// 4. EnsureHub, DeleteConsumerGroup, DeleteHub surface gRPC errors.
 	mockPS.mu.Lock()
 	mockPS.createTopicEr = status.Error(codes.PermissionDenied, "create topic denied")

@@ -1047,9 +1047,11 @@ func (h *HTTPEmulatorBackend) patchObjectMetadata(ctx context.Context, bucket, n
 	ctx, cancel := withControlTimeout(ctx)
 	defer cancel()
 	metaPatch := make(map[string]any, len(meta)+len(prevMeta))
+	var deletedKeys []string
 	for k := range prevMeta {
 		if _, ok := meta[k]; !ok && (!strings.HasPrefix(k, "_bridge_") || isManagedBridgeMetaKey(k)) {
 			metaPatch[k] = nil
+			deletedKeys = append(deletedKeys, k)
 		}
 	}
 	for k, v := range meta {
@@ -1105,6 +1107,45 @@ func (h *HTTPEmulatorBackend) patchObjectMetadata(ctx context.Context, bucket, n
 	}
 	var out gcsObjectJSON
 	_ = json.NewDecoder(resp.Body).Decode(&out)
+
+	// Local GCS emulators (e.g. fake-gcs-server) coerce JSON null values in PATCH metadata
+	// to "" instead of deleting keys; fall back to PUT full-metadata replacement if needed.
+	isLiveEndpoint := h.useADC || strings.HasPrefix(strings.ToLower(h.baseURL), "https://storage.googleapis.com")
+	if !isLiveEndpoint && len(deletedKeys) > 0 && out.Metadata != nil {
+		needsPut := false
+		for _, k := range deletedKeys {
+			if _, stillPresent := out.Metadata[k]; stillPresent {
+				needsPut = true
+				break
+			}
+		}
+		if needsPut {
+			fullMeta := make(map[string]string, len(meta)+len(prevMeta))
+			for k, v := range prevMeta {
+				if strings.HasPrefix(k, "_bridge_") && !isManagedBridgeMetaKey(k) {
+					fullMeta[k] = v
+				}
+			}
+			for k, v := range meta {
+				fullMeta[k] = v
+			}
+			putBody := map[string]any{"metadata": fullMeta}
+			if contentType != "" {
+				putBody["contentType"] = contentType
+			}
+			putRaw, _ := json.Marshal(putBody)
+			putResp, perr := h.doReq(ctx, http.MethodPut, u, bytes.NewReader(putRaw), map[string]string{"Content-Type": "application/json"})
+			if perr == nil {
+				defer putResp.Body.Close()
+				if putResp.StatusCode >= 200 && putResp.StatusCode < 300 {
+					var putOut gcsObjectJSON
+					if json.NewDecoder(putResp.Body).Decode(&putOut) == nil {
+						return putOut, nil
+					}
+				}
+			}
+		}
+	}
 	return out, nil
 }
 

@@ -65,14 +65,17 @@ func (r *chunkedZeroReader) Read(p []byte) (int, error) {
 func TestLeakTortureHTTP1H2CSlowlorisBufpoolAndGRPC(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
 	// 1. Downstream bufconn gRPC server tracking active stream handlers.
 	grpcLis := bufconn.Listen(1 << 20)
-	var grpcHandlerWG sync.WaitGroup
+	var activeGRPCHandlers atomic.Int64
 	grpcSrv := grpc.NewServer(
 		grpc.WaitForHandlers(true),
 		grpc.UnknownServiceHandler(func(_ any, stream grpc.ServerStream) error {
-			grpcHandlerWG.Add(1)
-			defer grpcHandlerWG.Done()
+			activeGRPCHandlers.Add(1)
+			defer activeGRPCHandlers.Add(-1)
 
 			// Hold stream open until client closes send or stream context is cancelled by HTTP/h2c RST.
 			var msg []byte
@@ -111,8 +114,30 @@ func TestLeakTortureHTTP1H2CSlowlorisBufpoolAndGRPC(t *testing.T) {
 			<-gracefulDone
 		}
 		<-grpcServeDone
-		grpcHandlerWG.Wait()
 		_ = grpcLis.Close()
+	}
+
+	waitZero := func(timeout time.Duration, counters ...*atomic.Int64) {
+		t.Helper()
+		deadline := time.Now().Add(timeout)
+		for time.Now().Before(deadline) {
+			allZero := true
+			for _, c := range counters {
+				if c.Load() != 0 {
+					allZero = false
+					break
+				}
+			}
+			if allZero {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		for i, c := range counters {
+			if v := c.Load(); v != 0 {
+				t.Fatalf("active handler counter %d did not drain to 0 within %v: got %d", i, timeout, v)
+			}
+		}
 	}
 
 	grpcCreds := gcpclient.NewContextBearerCredentials(gcpclient.WithAllowInsecureTransport(true))
@@ -133,13 +158,14 @@ func TestLeakTortureHTTP1H2CSlowlorisBufpoolAndGRPC(t *testing.T) {
 	// 2. bridgecore.Pipeline + bridgecore.Server (HTTP/1.1 + h2c + ReadHeaderTimeout=200ms).
 	const streamBodyBytes = 2 * 1024 * 1024 // 2 MiB
 	payload256K := bytes.Repeat([]byte("B"), gcpclient.BufSize256KiB)
-	var serverHandlerWG sync.WaitGroup
+	var activeHTTPHandlers atomic.Int64
 
-	tel, err := telemetry.Init(t.Context(), telemetry.Config{
+	tel, err := telemetry.Init(ctx, telemetry.Config{
 		BridgeName: "leak-torture-bridge",
 		LogWriter:  io.Discard,
 	})
 	if err != nil {
+		stopGRPC()
 		t.Fatalf("telemetry.Init: %v", err)
 	}
 	emitter, err := audit.NewEmitter(audit.Config{
@@ -147,10 +173,11 @@ func TestLeakTortureHTTP1H2CSlowlorisBufpoolAndGRPC(t *testing.T) {
 	})
 	if err != nil {
 		_ = tel.Shutdown(context.Background())
+		stopGRPC()
 		t.Fatalf("audit.NewEmitter: %v", err)
 	}
 
-	p, err := NewPipeline(t.Context(), PipelineOptions{
+	p, err := NewPipeline(ctx, PipelineOptions{
 		Config: Config{
 			BridgeName: "leak-torture-bridge",
 			AuthMode:   auth.AuthModeWorkloadPassthrough,
@@ -159,8 +186,8 @@ func TestLeakTortureHTTP1H2CSlowlorisBufpoolAndGRPC(t *testing.T) {
 		Telemetry:    tel,
 		AuditEmitter: emitter,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			serverHandlerWG.Add(1)
-			defer serverHandlerWG.Done()
+			activeHTTPHandlers.Add(1)
+			defer activeHTTPHandlers.Add(-1)
 
 			pb := gcpclient.Get256KiB()
 			defer pb.Release()
@@ -229,7 +256,7 @@ func TestLeakTortureHTTP1H2CSlowlorisBufpoolAndGRPC(t *testing.T) {
 		serveErrCh <- srv.Serve(ln)
 	}()
 
-	defer func() {
+	shutdownAll := sync.OnceFunc(func() {
 		shutCtx, shutCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer shutCancel()
 		if serr := srv.Shutdown(shutCtx); serr != nil {
@@ -238,9 +265,10 @@ func TestLeakTortureHTTP1H2CSlowlorisBufpoolAndGRPC(t *testing.T) {
 		if rerr := <-serveErrCh; rerr != nil {
 			t.Errorf("srv.Serve: %v", rerr)
 		}
-		serverHandlerWG.Wait()
 		stopGRPC()
-	}()
+		cancel()
+	})
+	defer shutdownAll()
 
 	// Warm up one clean HTTP/1.1 request and one clean h2c request so one-time allocations settle.
 	{
@@ -403,8 +431,7 @@ func TestLeakTortureHTTP1H2CSlowlorisBufpoolAndGRPC(t *testing.T) {
 	}
 
 	rstWG.Wait()
-	serverHandlerWG.Wait()
-	grpcHandlerWG.Wait()
+	waitZero(5*time.Second, &activeHTTPHandlers, &activeGRPCHandlers)
 
 	// 4. Launch 20 Slowloris connections in their own phase after the 200-stream burst so 2-vCPU
 	// -race runs do not starve the accept loop, verifying ReadHeaderTimeout (200ms) kills all 20.
@@ -446,8 +473,8 @@ func TestLeakTortureHTTP1H2CSlowlorisBufpoolAndGRPC(t *testing.T) {
 	}
 
 	slowWG.Wait()
-	serverHandlerWG.Wait()
-	grpcHandlerWG.Wait()
+	waitZero(5*time.Second, &activeHTTPHandlers, &activeGRPCHandlers)
+	shutdownAll()
 
 	// 5. Verify < 16 MiB HeapAlloc delta after 2s + runtime.GC() (and goleak.VerifyNone(t) via defer).
 	time.Sleep(2 * time.Second)

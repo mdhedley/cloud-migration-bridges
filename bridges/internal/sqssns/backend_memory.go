@@ -401,7 +401,13 @@ func (d *MemoryDriver) PullQueue(ctx context.Context, queueName string, maxMessa
 			if len(pulled) >= maxMessages {
 				break
 			}
-			if m.inFlight || m.visibleAt.After(now) {
+			if m.inFlight {
+				continue
+			}
+			if m.visibleAt.After(now) {
+				if q.meta.Fifo && m.orderingKey != "" {
+					blockedGroups[m.orderingKey] = true
+				}
 				continue
 			}
 			if q.meta.Fifo && m.orderingKey != "" && blockedGroups[m.orderingKey] {
@@ -413,9 +419,6 @@ func (d *MemoryDriver) PullQueue(ctx context.Context, queueName string, maxMessa
 			m.inFlightUntil = now.Add(30 * time.Second)
 			m.ackID = fmt.Sprintf("mem-ack-%s-%d", q.meta.ShortID, d.msgSeq.Add(1))
 			q.inFlight[m.ackID] = m
-			if q.meta.Fifo && m.orderingKey != "" {
-				blockedGroups[m.orderingKey] = true
-			}
 			pulled = append(pulled, ReceivedMsg{
 				MessageID:       m.id,
 				AckID:           m.ackID,

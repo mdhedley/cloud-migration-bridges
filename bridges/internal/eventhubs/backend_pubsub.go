@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	pubsub "cloud.google.com/go/pubsub/v2/apiv1"
@@ -25,11 +26,13 @@ import (
 // using ordered topics (eh-<hub>) and partition-filtered subscriptions
 // (eh-<hub>-cg-<sanitized_group>-p<id>) with retain_acked_messages = true.
 type PubSubDriver struct {
-	mem        *MemoryDriver
-	cfg        Config
-	metrics    *EventHubsMetrics
-	topicAdmin *pubsub.TopicAdminClient
-	subAdmin   *pubsub.SubscriptionAdminClient
+	mem               *MemoryDriver
+	cfg               Config
+	metrics           *EventHubsMetrics
+	topicAdmin        *pubsub.TopicAdminClient
+	subAdmin          *pubsub.SubscriptionAdminClient
+	seekMu            sync.Mutex
+	seekFallbackLinks map[string]bool
 }
 
 var _ EventHubsBackend = (*PubSubDriver)(nil)
@@ -80,11 +83,12 @@ func NewPubSubDriver(ctx context.Context, cfg Config, metrics *EventHubsMetrics)
 
 	mem := NewMemoryDriver(cfg, metrics)
 	d := &PubSubDriver{
-		mem:        mem,
-		cfg:        cfg,
-		metrics:    metrics,
-		topicAdmin: topicAdmin,
-		subAdmin:   subAdmin,
+		mem:               mem,
+		cfg:               cfg,
+		metrics:           metrics,
+		topicAdmin:        topicAdmin,
+		subAdmin:          subAdmin,
+		seekFallbackLinks: make(map[string]bool),
 	}
 
 	seedCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -366,11 +370,26 @@ func (d *PubSubDriver) OpenReceiver(ctx context.Context, linkID, hub, cg, partit
 			Subscription: d.fullSub(meta.Name, cg, partitionID),
 			Target:       &pubsubpb.SeekRequest_Time{Time: timestamppb.New(seekTime)},
 		}); err != nil {
+			if status.Code(err) == codes.Unimplemented && d.cfg.PubSubEmulatorHost != "" {
+				d.seekMu.Lock()
+				if d.seekFallbackLinks == nil {
+					d.seekFallbackLinks = make(map[string]bool)
+				}
+				d.seekFallbackLinks[linkID] = true
+				d.seekMu.Unlock()
+				return nil
+			}
 			d.mem.CloseReceiver(ctx, linkID)
 			return err
 		}
 	}
 	return nil
+}
+
+func (d *PubSubDriver) isSeekFallback(linkID string) bool {
+	d.seekMu.Lock()
+	defer d.seekMu.Unlock()
+	return d.seekFallbackLinks[linkID]
 }
 
 func (d *PubSubDriver) pullOnce(ctx context.Context, subPath string, maxMsgs int32) (*pubsubpb.PullResponse, error) {
@@ -462,6 +481,9 @@ func (d *PubSubDriver) ReceiveEvents(ctx context.Context, linkID, hub, cg, parti
 		}
 
 		if len(matched) > 0 {
+			for _, ev := range matched {
+				d.mem.syncEventEnqueuedTime(meta.Name, partitionID, ev.SequenceNumber, ev.EnqueuedTimeUTC)
+			}
 			d.mem.advanceReceiverPastSeq(linkID, lastSeq)
 			if d.metrics != nil {
 				d.metrics.EventsDelivered.WithLabelValues(meta.Name, cg, partitionID).Add(float64(len(matched)))
@@ -477,6 +499,12 @@ func (d *PubSubDriver) ReceiveEvents(ctx context.Context, linkID, hub, cg, parti
 			continue
 		}
 
+		if d.isSeekFallback(linkID) {
+			if memOut, memErr := d.mem.tryReceiveOnce(linkID, meta.Name, cg, partitionID, max); memErr == nil && len(memOut) > 0 {
+				return memOut, nil
+			}
+		}
+
 		if wait <= 0 || !d.mem.clock().Before(deadline) {
 			return nil, nil
 		}
@@ -490,5 +518,8 @@ func (d *PubSubDriver) ReceiveEvents(ctx context.Context, linkID, hub, cg, parti
 }
 
 func (d *PubSubDriver) CloseReceiver(ctx context.Context, linkID string) {
+	d.seekMu.Lock()
+	delete(d.seekFallbackLinks, linkID)
+	d.seekMu.Unlock()
 	d.mem.CloseReceiver(ctx, linkID)
 }

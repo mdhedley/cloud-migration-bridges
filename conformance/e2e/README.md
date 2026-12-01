@@ -20,7 +20,11 @@ PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --self-test
 PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --list
 PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --list --list-format json
 
-# 3. Run by tier, feature, or bridge slug with structured JSON reporting
+# 3. Run the entire 328-test suite end-to-end (builds mockgcp + all 15 bridges + tools,
+#    manages non-colliding Docker emulators on 18080/18085/14443 if unset, and tears down cleanly)
+make test-e2e
+
+# 4. Or run directly against already-running services by tier, feature, or bridge slug
 PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --tier 1 --feature F13 --json-report /tmp/e2e-f13.json
 PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --tier 2 --bridge aws-s3-advanced --timeout 5.0
 PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --tier 3
@@ -28,7 +32,23 @@ PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --tier 4
 PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --tier all --repo-root .
 ```
 
-Core harness entrypoints: [run_e2e.py](run_e2e.py), [framework.py](framework.py), [wire.py](wire.py), [selftest.py](selftest.py), and [suites/__init__.py](suites/__init__.py).
+Core harness entrypoints: [run_e2e.py](run_e2e.py), [run_full_e2e.py](../scripts/run_full_e2e.py), [framework.py](framework.py), [wire.py](wire.py), [selftest.py](selftest.py), and [suites/__init__.py](suites/__init__.py).
+
+### Required Full-Suite Bridge Runtime Flags & Non-Colliding Emulator Ports
+
+When running all 15 bridges + `mockgcp` simultaneously (via `make test-e2e` / [run_full_e2e.py](../scripts/run_full_e2e.py) or manually):
+
+- **Non-colliding emulator ports**: `serverless-runtime-shims` binds `:8080` and `aws-eventbridge` binds `:8085`, so emulators **must not** bind `:8080` or `:8085` (or `:8080`–`:8099`). Use `FIRESTORE_EMULATOR_HOST=127.0.0.1:18080`, `PUBSUB_EMULATOR_HOST=127.0.0.1:18085`, and `STORAGE_EMULATOR_HOST=127.0.0.1:14443` (with `CI=true` failing closed if any emulator is unset or unreachable).
+- **Cross-bridge environment flags**:
+  - `AUTH_MODE=WORKLOAD_PASSTHROUGH`
+  - `AUTO_PROVISION_DEV=false` *(required by `E2E-T2-F04-*`, `E2E-T3-05`, `E2E-T4-03`)*
+  - `BRIDGE_SEMANTIC_MODE=strict`
+  - `ENABLE_PAGEBLOB_PROFILE=true` *(enables Azure PageBlob profile on `azure-blob-storage`)*
+  - `BRIDGE_SEED_E2E_TOPOLOGY=true` *(seeds `alice@corp.com` and E2E fixtures when `AUTO_PROVISION_DEV=false`)*
+  - `OIDC_JWKS_URI=http://127.0.0.1:8094/jwks.json` *(RS256 OIDC verification against `identity-cognito-entra`)*
+  - `BRIDGE_E2E_TEST_JWT_SECRET=e2e-test-hmac-secret` *(enables HS256 test JWT assertions alongside `OIDC_JWKS_URI`)*
+  - `AZURE_STORAGE_ACCOUNT=e2e`
+  - `MOCKGCP_ENDPOINT=http://127.0.0.1:8099`
 
 ## Canonical Ports & Environment Overrides
 
