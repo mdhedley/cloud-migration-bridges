@@ -238,6 +238,8 @@ def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
     finally:
         if cluster_name:
             ctx.run_cmd(["kind", "delete", "cluster", "--name", cluster_name], timeout=60.0)
+        if shutil.which("docker"):
+            ctx.run_cmd(["docker", "system", "prune", "-af", "--volumes"], timeout=60.0)
 
     return {"federated_subject": subj, "cosmos_doc": f"c06-{ctx.run_id}-{tag}"}
 

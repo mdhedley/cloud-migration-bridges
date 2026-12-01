@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import subprocess
@@ -30,6 +31,7 @@ from .cli import (
     resolve_state_file,
     validate_gcp_project_id,
     validate_gcp_region,
+    validate_run_id,
 )
 from .up import declared_terraform_variables
 
@@ -71,6 +73,66 @@ def _matches_run(obj: dict[str, Any], name_id: str, run_id: str) -> bool:
     return False
 
 
+def _parse_rfc3339_epoch(raw: Any) -> int | None:
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        dt = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return int(dt.timestamp())
+    except ValueError:
+        return None
+
+
+def _is_expired_labeled(obj: dict[str, Any], cur_now: int) -> tuple[bool, str]:
+    labels = _extract_labels(obj)
+    if labels.get("ci_ephemeral") != "true":
+        return False, ""
+    exp_raw = labels.get("expires_epoch", "").strip()
+    if not exp_raw or not exp_raw.isascii() or not exp_raw.isdigit():
+        return False, ""
+    if int(exp_raw) < cur_now:
+        return True, labels.get("run_id", "").strip()
+    return False, ""
+
+
+def _is_protected_tfstate_bucket(project_id: str, name: str) -> bool:
+    return not name or name == f"{project_id}-tfstate" or name.endswith("-tfstate")
+
+
+def _is_protected_firestore_db(name: str) -> bool:
+    return not name or name == "(default)"
+
+
+def _list_gcloud_json(
+    exec_fn: Callable[..., subprocess.CompletedProcess[str]],
+    cmd: list[str],
+) -> list[dict[str, Any]]:
+    proc = exec_fn(
+        cmd,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    if proc.returncode != 0:
+        stderr_low = (proc.stderr or "").lower()
+        if "not enabled" in stderr_low or "listed 0 items" in stderr_low:
+            return []
+        if not proc.stdout.strip():
+            return []
+    raw = (proc.stdout or "").strip()
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return []
+    return [item for item in parsed if isinstance(item, dict)] if isinstance(parsed, list) else []
+
+
 def scan_run_orphans(
     *,
     project_id: str,
@@ -78,198 +140,18 @@ def scan_run_orphans(
     run_id: str,
     run_cmd: Callable[..., subprocess.CompletedProcess[str]] | None = None,
 ) -> list[OrphanResource]:
-    """Scan all 11 ephemeral GCP resource types for resources owned by run_id."""
+    """Scan all 11 ephemeral GCP resource types for resources owned by run_id in dependency order."""
     exec_fn = run_cmd or subprocess.run
     orphans: list[OrphanResource] = []
 
     def _list_json(cmd: list[str]) -> list[dict[str, Any]]:
-        proc = exec_fn(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-        )
-        if proc.returncode != 0:
-            # Some APIs (e.g. Bigtable if disabled or empty) may return non-zero on unsupported ops;
-            # treat empty/not-enabled gracefully only if stderr indicates NOT_FOUND/not enabled.
-            stderr_low = (proc.stderr or "").lower()
-            if "not enabled" in stderr_low or "listed 0 items" in stderr_low:
-                return []
-            if not proc.stdout.strip():
-                return []
-        raw = (proc.stdout or "").strip()
-        if not raw:
-            return []
-        try:
-            parsed = json.loads(raw)
-        except json.JSONDecodeError:
-            return []
-        return [item for item in parsed if isinstance(item, dict)] if isinstance(parsed, list) else []
+        return _list_gcloud_json(exec_fn, cmd)
 
-    # 1. Spanner instances
-    for item in _list_json(
-        ["gcloud", "spanner", "instances", "list", f"--project={project_id}", "--format=json"]
-    ):
-        name = _short_name(str(item.get("name", "")))
-        if name and _matches_run(item, name, run_id):
-            orphans.append(
-                OrphanResource(
-                    "spanner_instance",
-                    name,
-                    ("gcloud", "spanner", "instances", "delete", name, f"--project={project_id}", "--quiet"),
-                    _extract_labels(item),
-                )
-            )
-
-    # 2. Bigtable instances
-    for item in _list_json(
-        ["gcloud", "bigtable", "instances", "list", f"--project={project_id}", "--format=json"]
-    ):
-        name = _short_name(str(item.get("name", "")))
-        if name and _matches_run(item, name, run_id):
-            orphans.append(
-                OrphanResource(
-                    "bigtable_instance",
-                    name,
-                    ("gcloud", "bigtable", "instances", "delete", name, f"--project={project_id}", "--quiet"),
-                    _extract_labels(item),
-                )
-            )
-
-    # 3. Cloud Run services
-    for item in _list_json(
-        [
-            "gcloud",
-            "run",
-            "services",
-            "list",
-            f"--project={project_id}",
-            f"--region={region}",
-            "--format=json",
-        ]
-    ):
-        meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
-        name = _short_name(str(meta.get("name") or item.get("name") or ""))
-        if name and _matches_run(item, name, run_id):
-            orphans.append(
-                OrphanResource(
-                    "cloud_run_service",
-                    name,
-                    (
-                        "gcloud",
-                        "run",
-                        "services",
-                        "delete",
-                        name,
-                        f"--project={project_id}",
-                        f"--region={region}",
-                        "--quiet",
-                    ),
-                    _extract_labels(item),
-                )
-            )
-
-    # 4. Pub/Sub subscriptions (delete before topics)
-    for item in _list_json(
-        ["gcloud", "pubsub", "subscriptions", "list", f"--project={project_id}", "--format=json"]
-    ):
-        name = _short_name(str(item.get("name", "")))
-        if name and _matches_run(item, name, run_id):
-            orphans.append(
-                OrphanResource(
-                    "pubsub_subscription",
-                    name,
-                    ("gcloud", "pubsub", "subscriptions", "delete", name, f"--project={project_id}", "--quiet"),
-                    _extract_labels(item),
-                )
-            )
-
-    # 5. Pub/Sub topics
-    for item in _list_json(
-        ["gcloud", "pubsub", "topics", "list", f"--project={project_id}", "--format=json"]
-    ):
-        name = _short_name(str(item.get("name", "")))
-        if name and _matches_run(item, name, run_id):
-            orphans.append(
-                OrphanResource(
-                    "pubsub_topic",
-                    name,
-                    ("gcloud", "pubsub", "topics", "delete", name, f"--project={project_id}", "--quiet"),
-                    _extract_labels(item),
-                )
-            )
-
-    # 6. GCS buckets (never touch -tfstate persistent bucket)
-    for item in _list_json(
-        ["gcloud", "storage", "buckets", "list", f"--project={project_id}", "--format=json"]
-    ):
-        raw_name = str(item.get("name") or item.get("id") or "")
-        name = raw_name.removeprefix("gs://").rstrip("/")
-        if not name or name == f"{project_id}-tfstate":
-            continue
-        if _matches_run(item, name, run_id):
-            orphans.append(
-                OrphanResource(
-                    "gcs_bucket",
-                    name,
-                    ("gcloud", "storage", "rm", "-r", f"gs://{name}", "--quiet"),
-                    _extract_labels(item),
-                )
-            )
-
-    # 7. Secret Manager secrets
-    for item in _list_json(
-        ["gcloud", "secrets", "list", f"--project={project_id}", "--format=json"]
-    ):
-        name = _short_name(str(item.get("name", "")))
-        if name and _matches_run(item, name, run_id):
-            orphans.append(
-                OrphanResource(
-                    "secret_manager_secret",
-                    name,
-                    ("gcloud", "secrets", "delete", name, f"--project={project_id}", "--quiet"),
-                    _extract_labels(item),
-                )
-            )
-
-    # 8. Cloud Tasks queues
-    for item in _list_json(
-        [
-            "gcloud",
-            "tasks",
-            "queues",
-            "list",
-            f"--project={project_id}",
-            f"--location={region}",
-            "--format=json",
-        ]
-    ):
-        name = _short_name(str(item.get("name", "")))
-        if name and _matches_run(item, name, run_id):
-            orphans.append(
-                OrphanResource(
-                    "cloud_tasks_queue",
-                    name,
-                    (
-                        "gcloud",
-                        "tasks",
-                        "queues",
-                        "delete",
-                        name,
-                        f"--project={project_id}",
-                        f"--location={region}",
-                        "--quiet",
-                    ),
-                    _extract_labels(item),
-                )
-            )
-
-    # 9. Eventarc triggers / message-buses / channels
+    # 1. Eventarc triggers -> channels -> message-buses (triggers & channels before buses)
     for subcmd, rtype in (
         ("triggers", "eventarc_trigger"),
-        ("message-buses", "eventarc_message_bus"),
         ("channels", "eventarc_channel"),
+        ("message-buses", "eventarc_message_bus"),
     ):
         for item in _list_json(
             [
@@ -302,12 +184,75 @@ def scan_run_orphans(
                     )
                 )
 
-    # 10. Firestore databases (never touch (default))
+    # 2. Cloud Run services
+    for item in _list_json(
+        [
+            "gcloud",
+            "run",
+            "services",
+            "list",
+            f"--project={project_id}",
+            f"--region={region}",
+            "--format=json",
+        ]
+    ):
+        meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+        name = _short_name(str(meta.get("name") or item.get("name") or ""))
+        if name and _matches_run(item, name, run_id):
+            orphans.append(
+                OrphanResource(
+                    "cloud_run_service",
+                    name,
+                    (
+                        "gcloud",
+                        "run",
+                        "services",
+                        "delete",
+                        name,
+                        f"--project={project_id}",
+                        f"--region={region}",
+                        "--quiet",
+                    ),
+                    _extract_labels(item),
+                )
+            )
+
+    # 3. Pub/Sub subscriptions (delete before topics)
+    for item in _list_json(
+        ["gcloud", "pubsub", "subscriptions", "list", f"--project={project_id}", "--format=json"]
+    ):
+        name = _short_name(str(item.get("name", "")))
+        if name and _matches_run(item, name, run_id):
+            orphans.append(
+                OrphanResource(
+                    "pubsub_subscription",
+                    name,
+                    ("gcloud", "pubsub", "subscriptions", "delete", name, f"--project={project_id}", "--quiet"),
+                    _extract_labels(item),
+                )
+            )
+
+    # 4. Pub/Sub topics
+    for item in _list_json(
+        ["gcloud", "pubsub", "topics", "list", f"--project={project_id}", "--format=json"]
+    ):
+        name = _short_name(str(item.get("name", "")))
+        if name and _matches_run(item, name, run_id):
+            orphans.append(
+                OrphanResource(
+                    "pubsub_topic",
+                    name,
+                    ("gcloud", "pubsub", "topics", "delete", name, f"--project={project_id}", "--quiet"),
+                    _extract_labels(item),
+                )
+            )
+
+    # 5. Firestore databases (never touch (default))
     for item in _list_json(
         ["gcloud", "firestore", "databases", "list", f"--project={project_id}", "--format=json"]
     ):
         name = _short_name(str(item.get("name", "")))
-        if not name or name == "(default)":
+        if _is_protected_firestore_db(name):
             continue
         if _matches_run(item, name, run_id):
             orphans.append(
@@ -321,6 +266,101 @@ def scan_run_orphans(
                         "delete",
                         f"--database={name}",
                         f"--project={project_id}",
+                        "--quiet",
+                    ),
+                    _extract_labels(item),
+                )
+            )
+
+    # 6. Spanner instances
+    for item in _list_json(
+        ["gcloud", "spanner", "instances", "list", f"--project={project_id}", "--format=json"]
+    ):
+        name = _short_name(str(item.get("name", "")))
+        if name and _matches_run(item, name, run_id):
+            orphans.append(
+                OrphanResource(
+                    "spanner_instance",
+                    name,
+                    ("gcloud", "spanner", "instances", "delete", name, f"--project={project_id}", "--quiet"),
+                    _extract_labels(item),
+                )
+            )
+
+    # 7. Bigtable instances
+    for item in _list_json(
+        ["gcloud", "bigtable", "instances", "list", f"--project={project_id}", "--format=json"]
+    ):
+        name = _short_name(str(item.get("name", "")))
+        if name and _matches_run(item, name, run_id):
+            orphans.append(
+                OrphanResource(
+                    "bigtable_instance",
+                    name,
+                    ("gcloud", "bigtable", "instances", "delete", name, f"--project={project_id}", "--quiet"),
+                    _extract_labels(item),
+                )
+            )
+
+    # 8. GCS buckets (never touch -tfstate persistent bucket)
+    for item in _list_json(
+        ["gcloud", "storage", "buckets", "list", f"--project={project_id}", "--format=json"]
+    ):
+        raw_name = str(item.get("name") or item.get("id") or "")
+        name = raw_name.removeprefix("gs://").rstrip("/")
+        if _is_protected_tfstate_bucket(project_id, name):
+            continue
+        if _matches_run(item, name, run_id):
+            orphans.append(
+                OrphanResource(
+                    "gcs_bucket",
+                    name,
+                    ("gcloud", "storage", "rm", "-r", f"gs://{name}", "--quiet"),
+                    _extract_labels(item),
+                )
+            )
+
+    # 9. Secret Manager secrets
+    for item in _list_json(
+        ["gcloud", "secrets", "list", f"--project={project_id}", "--format=json"]
+    ):
+        name = _short_name(str(item.get("name", "")))
+        if name and _matches_run(item, name, run_id):
+            orphans.append(
+                OrphanResource(
+                    "secret_manager_secret",
+                    name,
+                    ("gcloud", "secrets", "delete", name, f"--project={project_id}", "--quiet"),
+                    _extract_labels(item),
+                )
+            )
+
+    # 10. Cloud Tasks queues
+    for item in _list_json(
+        [
+            "gcloud",
+            "tasks",
+            "queues",
+            "list",
+            f"--project={project_id}",
+            f"--location={region}",
+            "--format=json",
+        ]
+    ):
+        name = _short_name(str(item.get("name", "")))
+        if name and _matches_run(item, name, run_id):
+            orphans.append(
+                OrphanResource(
+                    "cloud_tasks_queue",
+                    name,
+                    (
+                        "gcloud",
+                        "tasks",
+                        "queues",
+                        "delete",
+                        name,
+                        f"--project={project_id}",
+                        f"--location={region}",
                         "--quiet",
                     ),
                     _extract_labels(item),
@@ -358,6 +398,362 @@ def scan_run_orphans(
             )
 
     return orphans
+
+
+def scan_expired_ephemeral_orphans(
+    project_id: str,
+    region: str,
+    *,
+    now: int | None = None,
+    exclude_run_id: str | None = None,
+    run_cmd: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+) -> list[OrphanResource]:
+    """Scan all ephemeral GCP resources past labels.expires_epoch (+ aged label-less cohort resources)."""
+    exec_fn = run_cmd or subprocess.run
+    cur_now = int(now if now is not None else time.time())
+    expired_run_ids: set[str] = set()
+
+    def _list_json(cmd: list[str]) -> list[dict[str, Any]]:
+        return _list_gcloud_json(exec_fn, cmd)
+
+    def _excluded(obj: dict[str, Any], name_id: str) -> bool:
+        return bool(exclude_run_id and _matches_run(obj, name_id, exclude_run_id))
+
+    # 1. Eventarc triggers -> channels -> message-buses
+    ea_orphans: list[OrphanResource] = []
+    for subcmd, rtype in (
+        ("triggers", "eventarc_trigger"),
+        ("channels", "eventarc_channel"),
+        ("message-buses", "eventarc_message_bus"),
+    ):
+        for item in _list_json(
+            [
+                "gcloud",
+                "eventarc",
+                subcmd,
+                "list",
+                f"--project={project_id}",
+                f"--location={region}",
+                "--format=json",
+            ]
+        ):
+            name = _short_name(str(item.get("name", "")))
+            if not name or _excluded(item, name):
+                continue
+            expired, rid = _is_expired_labeled(item, cur_now)
+            if expired:
+                if rid:
+                    expired_run_ids.add(rid)
+                ea_orphans.append(
+                    OrphanResource(
+                        rtype,
+                        name,
+                        (
+                            "gcloud",
+                            "eventarc",
+                            subcmd,
+                            "delete",
+                            name,
+                            f"--project={project_id}",
+                            f"--location={region}",
+                            "--quiet",
+                        ),
+                        _extract_labels(item),
+                    )
+                )
+
+    # 2. Cloud Run services
+    run_orphans: list[OrphanResource] = []
+    for item in _list_json(
+        [
+            "gcloud",
+            "run",
+            "services",
+            "list",
+            f"--project={project_id}",
+            f"--region={region}",
+            "--format=json",
+        ]
+    ):
+        meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+        name = _short_name(str(meta.get("name") or item.get("name") or ""))
+        if not name or _excluded(item, name):
+            continue
+        expired, rid = _is_expired_labeled(item, cur_now)
+        if expired:
+            if rid:
+                expired_run_ids.add(rid)
+            run_orphans.append(
+                OrphanResource(
+                    "cloud_run_service",
+                    name,
+                    (
+                        "gcloud",
+                        "run",
+                        "services",
+                        "delete",
+                        name,
+                        f"--project={project_id}",
+                        f"--region={region}",
+                        "--quiet",
+                    ),
+                    _extract_labels(item),
+                )
+            )
+
+    # 3. Pub/Sub subscriptions (before topics)
+    pubsub_sub_orphans: list[OrphanResource] = []
+    for item in _list_json(
+        ["gcloud", "pubsub", "subscriptions", "list", f"--project={project_id}", "--format=json"]
+    ):
+        name = _short_name(str(item.get("name", "")))
+        if not name or _excluded(item, name):
+            continue
+        expired, rid = _is_expired_labeled(item, cur_now)
+        if expired:
+            if rid:
+                expired_run_ids.add(rid)
+            pubsub_sub_orphans.append(
+                OrphanResource(
+                    "pubsub_subscription",
+                    name,
+                    ("gcloud", "pubsub", "subscriptions", "delete", name, f"--project={project_id}", "--quiet"),
+                    _extract_labels(item),
+                )
+            )
+
+    # 4. Pub/Sub topics
+    pubsub_topic_orphans: list[OrphanResource] = []
+    for item in _list_json(
+        ["gcloud", "pubsub", "topics", "list", f"--project={project_id}", "--format=json"]
+    ):
+        name = _short_name(str(item.get("name", "")))
+        if not name or _excluded(item, name):
+            continue
+        expired, rid = _is_expired_labeled(item, cur_now)
+        if expired:
+            if rid:
+                expired_run_ids.add(rid)
+            pubsub_topic_orphans.append(
+                OrphanResource(
+                    "pubsub_topic",
+                    name,
+                    ("gcloud", "pubsub", "topics", "delete", name, f"--project={project_id}", "--quiet"),
+                    _extract_labels(item),
+                )
+            )
+
+    # 5. Spanner instances
+    spanner_orphans: list[OrphanResource] = []
+    for item in _list_json(
+        ["gcloud", "spanner", "instances", "list", f"--project={project_id}", "--format=json"]
+    ):
+        name = _short_name(str(item.get("name", "")))
+        if not name or _excluded(item, name):
+            continue
+        expired, rid = _is_expired_labeled(item, cur_now)
+        if expired:
+            if rid:
+                expired_run_ids.add(rid)
+            spanner_orphans.append(
+                OrphanResource(
+                    "spanner_instance",
+                    name,
+                    ("gcloud", "spanner", "instances", "delete", name, f"--project={project_id}", "--quiet"),
+                    _extract_labels(item),
+                )
+            )
+
+    # 6. Bigtable instances
+    bigtable_orphans: list[OrphanResource] = []
+    for item in _list_json(
+        ["gcloud", "bigtable", "instances", "list", f"--project={project_id}", "--format=json"]
+    ):
+        name = _short_name(str(item.get("name", "")))
+        if not name or _excluded(item, name):
+            continue
+        expired, rid = _is_expired_labeled(item, cur_now)
+        if expired:
+            if rid:
+                expired_run_ids.add(rid)
+            bigtable_orphans.append(
+                OrphanResource(
+                    "bigtable_instance",
+                    name,
+                    ("gcloud", "bigtable", "instances", "delete", name, f"--project={project_id}", "--quiet"),
+                    _extract_labels(item),
+                )
+            )
+
+    # 7. GCS buckets (never touch -tfstate persistent bucket)
+    gcs_orphans: list[OrphanResource] = []
+    for item in _list_json(
+        ["gcloud", "storage", "buckets", "list", f"--project={project_id}", "--format=json"]
+    ):
+        raw_name = str(item.get("name") or item.get("id") or "")
+        name = raw_name.removeprefix("gs://").rstrip("/")
+        if _is_protected_tfstate_bucket(project_id, name) or _excluded(item, name):
+            continue
+        expired, rid = _is_expired_labeled(item, cur_now)
+        if expired:
+            if rid:
+                expired_run_ids.add(rid)
+            gcs_orphans.append(
+                OrphanResource(
+                    "gcs_bucket",
+                    name,
+                    ("gcloud", "storage", "rm", "-r", f"gs://{name}", "--quiet"),
+                    _extract_labels(item),
+                )
+            )
+
+    # 8. Secret Manager secrets
+    secret_orphans: list[OrphanResource] = []
+    for item in _list_json(
+        ["gcloud", "secrets", "list", f"--project={project_id}", "--format=json"]
+    ):
+        name = _short_name(str(item.get("name", "")))
+        if not name or _excluded(item, name):
+            continue
+        expired, rid = _is_expired_labeled(item, cur_now)
+        if expired:
+            if rid:
+                expired_run_ids.add(rid)
+            secret_orphans.append(
+                OrphanResource(
+                    "secret_manager_secret",
+                    name,
+                    ("gcloud", "secrets", "delete", name, f"--project={project_id}", "--quiet"),
+                    _extract_labels(item),
+                )
+            )
+
+    # 9. Firestore databases (never touch (default))
+    firestore_orphans: list[OrphanResource] = []
+    for item in _list_json(
+        ["gcloud", "firestore", "databases", "list", f"--project={project_id}", "--format=json"]
+    ):
+        name = _short_name(str(item.get("name", "")))
+        if _is_protected_firestore_db(name) or _excluded(item, name):
+            continue
+        expired_lbl, _ = _is_expired_labeled(item, cur_now)
+        matched_rid = any(name == f"cohort-{rid}" for rid in expired_run_ids)
+        create_ep = _parse_rfc3339_epoch(item.get("createTime"))
+        aged_cohort = (
+            name.startswith("cohort-")
+            and create_ep is not None
+            and create_ep < (cur_now - 3600)
+        )
+        if expired_lbl or matched_rid or aged_cohort:
+            firestore_orphans.append(
+                OrphanResource(
+                    "firestore_database",
+                    name,
+                    (
+                        "gcloud",
+                        "firestore",
+                        "databases",
+                        "delete",
+                        f"--database={name}",
+                        f"--project={project_id}",
+                        "--quiet",
+                    ),
+                    _extract_labels(item),
+                )
+            )
+
+    # 10. Cloud Tasks queues (label-less API; matched via expired_run_ids)
+    tasks_orphans: list[OrphanResource] = []
+    for item in _list_json(
+        [
+            "gcloud",
+            "tasks",
+            "queues",
+            "list",
+            f"--project={project_id}",
+            f"--location={region}",
+            "--format=json",
+        ]
+    ):
+        name = _short_name(str(item.get("name", "")))
+        if not name or _excluded(item, name):
+            continue
+        expired_lbl, _ = _is_expired_labeled(item, cur_now)
+        matched_rid = any(name == f"cohort-{rid}-tasks" for rid in expired_run_ids)
+        if expired_lbl or matched_rid:
+            tasks_orphans.append(
+                OrphanResource(
+                    "cloud_tasks_queue",
+                    name,
+                    (
+                        "gcloud",
+                        "tasks",
+                        "queues",
+                        "delete",
+                        name,
+                        f"--project={project_id}",
+                        f"--location={region}",
+                        "--quiet",
+                    ),
+                    _extract_labels(item),
+                )
+            )
+
+    # 11. Cloud Workflows (label-less; matched via expired_run_ids or aged cohort-*-c11-*)
+    workflow_orphans: list[OrphanResource] = []
+    for item in _list_json(
+        [
+            "gcloud",
+            "workflows",
+            "list",
+            f"--project={project_id}",
+            f"--location={region}",
+            "--format=json",
+        ]
+    ):
+        name = _short_name(str(item.get("name", "")))
+        if not name or _excluded(item, name):
+            continue
+        expired_lbl, _ = _is_expired_labeled(item, cur_now)
+        matched_rid = any(name.startswith(f"cohort-{rid}-c11-") for rid in expired_run_ids)
+        create_ep = _parse_rfc3339_epoch(item.get("createTime"))
+        aged_cohort = (
+            name.startswith("cohort-")
+            and "-c11-" in name
+            and create_ep is not None
+            and create_ep < (cur_now - 3600)
+        )
+        if expired_lbl or matched_rid or aged_cohort:
+            workflow_orphans.append(
+                OrphanResource(
+                    "cloud_workflow",
+                    name,
+                    (
+                        "gcloud",
+                        "workflows",
+                        "delete",
+                        name,
+                        f"--project={project_id}",
+                        f"--location={region}",
+                        "--quiet",
+                    ),
+                    _extract_labels(item),
+                )
+            )
+
+    return [
+        *ea_orphans,
+        *run_orphans,
+        *pubsub_sub_orphans,
+        *pubsub_topic_orphans,
+        *firestore_orphans,
+        *spanner_orphans,
+        *bigtable_orphans,
+        *gcs_orphans,
+        *secret_orphans,
+        *tasks_orphans,
+        *workflow_orphans,
+    ]
 
 
 def _destroy_kind_clusters(
@@ -481,18 +877,81 @@ def _run_terraform_destroy(
         tmp_path.unlink(missing_ok=True)
 
 
+def _dedupe_orphans(orphans: Sequence[OrphanResource]) -> list[OrphanResource]:
+    seen: set[tuple[str, str]] = set()
+    out: list[OrphanResource] = []
+    for res in orphans:
+        key = (res.resource_type, res.identifier)
+        if key not in seen:
+            seen.add(key)
+            out.append(res)
+    return out
+
+
 def destroy_and_verify_zero_orphans(
     *,
     project_id: str,
     region: str,
-    run_id: str,
+    run_id: str = "",
     state_file: Path | None = None,
     terraform_dir: Path = TERRAFORM_DIR_DEFAULT,
     skip_terraform: bool = False,
+    sweep_expired: bool = False,
+    sweep_expired_only: bool = False,
+    now: int | None = None,
     settle_seconds: float = 3.0,
     run_cmd: Callable[..., subprocess.CompletedProcess[str]] | None = None,
 ) -> dict[str, Any]:
     exec_fn = run_cmd or subprocess.run
+    exclude_rid = run_id or None
+
+    if sweep_expired_only:
+        stragglers = scan_expired_ephemeral_orphans(
+            project_id,
+            region,
+            now=now,
+            exclude_run_id=exclude_rid,
+            run_cmd=exec_fn,
+        )
+        deleted: list[str] = []
+        for res in stragglers:
+            proc = exec_fn(
+                list(res.delete_cmd), capture_output=True, text=True, timeout=120, check=False
+            )
+            if proc.returncode == 0:
+                deleted.append(f"{res.resource_type}:{res.identifier}")
+
+        if stragglers:
+            if settle_seconds > 0:
+                time.sleep(settle_seconds)
+            remaining = scan_expired_ephemeral_orphans(
+                project_id,
+                region,
+                now=now,
+                exclude_run_id=exclude_rid,
+                run_cmd=exec_fn,
+            )
+        else:
+            remaining = []
+
+        summary: dict[str, Any] = {
+            "run_id": run_id or "expired-sweep",
+            "project_id": project_id,
+            "region": region,
+            "terraform_error": None,
+            "stragglers_found": [f"{r.resource_type}:{r.identifier}" for r in stragglers],
+            "stragglers_deleted": deleted,
+            "remaining_orphans": [f"{r.resource_type}:{r.identifier}" for r in remaining],
+        }
+        if remaining:
+            raise RuntimeError(
+                f"Expired straggler sweep FAILED; remaining={summary['remaining_orphans']}"
+            )
+        return summary
+
+    if not run_id:
+        raise RunnerValidationError("RUN_ID is required unless --sweep-expired-only is set")
+
     target_state = resolve_state_file(run_id, state_file)
     state_data: dict[str, Any] = {}
     if target_state.is_file():
@@ -529,7 +988,17 @@ def destroy_and_verify_zero_orphans(
     stragglers = scan_run_orphans(
         project_id=project_id, region=region, run_id=run_id, run_cmd=exec_fn
     )
-    deleted: list[str] = []
+    if sweep_expired:
+        expired = scan_expired_ephemeral_orphans(
+            project_id,
+            region,
+            now=now,
+            exclude_run_id=run_id,
+            run_cmd=exec_fn,
+        )
+        stragglers = _dedupe_orphans([*stragglers, *expired])
+
+    deleted = []
     for res in stragglers:
         proc = exec_fn(
             list(res.delete_cmd), capture_output=True, text=True, timeout=120, check=False
@@ -544,6 +1013,15 @@ def destroy_and_verify_zero_orphans(
         remaining = scan_run_orphans(
             project_id=project_id, region=region, run_id=run_id, run_cmd=exec_fn
         )
+        if sweep_expired:
+            remaining_expired = scan_expired_ephemeral_orphans(
+                project_id,
+                region,
+                now=now,
+                exclude_run_id=run_id,
+                run_cmd=exec_fn,
+            )
+            remaining = _dedupe_orphans([*remaining, *remaining_expired])
     else:
         remaining = []
 
@@ -579,12 +1057,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--state-file", type=Path, default=None)
     parser.add_argument("--terraform-dir", type=Path, default=TERRAFORM_DIR_DEFAULT)
     parser.add_argument("--skip-terraform", action="store_true")
+    parser.add_argument("--sweep-expired", action="store_true")
+    parser.add_argument("--sweep-expired-only", action="store_true")
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     try:
         project_id = validate_gcp_project_id(args.project_id)
         region = validate_gcp_region(args.region)
-        run_id = resolve_run_id(args.run_id)
+        env_sweep = os.environ.get("SWEEP_EXPIRED", "").strip().lower() in ("1", "true", "yes")
+        sweep_expired = bool(args.sweep_expired or env_sweep)
+        sweep_expired_only = bool(args.sweep_expired_only)
+        if sweep_expired_only:
+            if args.run_id:
+                run_id = validate_run_id(args.run_id)
+            elif os.environ.get("RUN_ID", "").strip() or os.environ.get("GITHUB_RUN_ID", "").strip():
+                run_id = resolve_run_id(None)
+            else:
+                run_id = ""
+        else:
+            run_id = resolve_run_id(args.run_id)
         summary = destroy_and_verify_zero_orphans(
             project_id=project_id,
             region=region,
@@ -592,6 +1083,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             state_file=args.state_file,
             terraform_dir=args.terraform_dir,
             skip_terraform=args.skip_terraform,
+            sweep_expired=sweep_expired,
+            sweep_expired_only=sweep_expired_only,
         )
     except (RunnerValidationError, RuntimeError, ValueError) as exc:
         sys.stderr.write(f"ERROR: {redact_secrets(str(exc))}\n")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import sys
 from pathlib import Path
 from typing import Any, Callable
@@ -12,6 +13,14 @@ from ..cli import RunContext, parse_cohort_filter, runner_temp_dir
 from ..proxy import BridgeProxyPool
 
 sys.dont_write_bytecode = True
+
+
+def _free_gib(path: Path) -> float:
+    probe = path if path.exists() else Path("/")
+    try:
+        return shutil.disk_usage(probe).free / (1024**3)
+    except OSError:
+        return -1.0
 
 
 def run_gate_a(
@@ -34,35 +43,51 @@ def run_gate_a(
 
     evidence = GateEvidence()
     results: list[AdapterResult] = []
-    for entry in selected_entries:
-        checkout = cloner(
-            entry,
-            work_dir,
-            repo_root=run_ctx.repo_root,
-            allow_local_c14=allow_local_c14,
-        )
-        adapter_fn = ADAPTERS.get(entry.cohort_id)
-        if adapter_fn is None:
-            results.append(
-                AdapterResult(
-                    cohort_id=entry.cohort_id,
-                    status="FAIL",
-                    duration_seconds=0.0,
-                    error=f"No adapter registered for {entry.cohort_id}",
-                )
+    try:
+        for entry in selected_entries:
+            cohort_dir = work_dir / entry.cohort_id
+            print(
+                f"[gate-a] Starting {entry.cohort_id} "
+                f"(free: /={_free_gib(Path('/')):.2f} GiB, runner_temp={_free_gib(work_dir):.2f} GiB)"
             )
-            continue
+            try:
+                checkout = cloner(
+                    entry,
+                    work_dir,
+                    repo_root=run_ctx.repo_root,
+                    allow_local_c14=allow_local_c14,
+                )
+                adapter_fn = ADAPTERS.get(entry.cohort_id)
+                if adapter_fn is None:
+                    results.append(
+                        AdapterResult(
+                            cohort_id=entry.cohort_id,
+                            status="FAIL",
+                            duration_seconds=0.0,
+                            error=f"No adapter registered for {entry.cohort_id}",
+                        )
+                    )
+                    continue
 
-        actx = AdapterContext(
-            run_ctx=run_ctx,
-            entry=entry,
-            checkout=checkout,
-            proxies=proxies,
-            state=state,
-            evidence=evidence,
-            allow_local_c14=allow_local_c14,
-        )
-        results.append(adapter_fn(actx))
+                actx = AdapterContext(
+                    run_ctx=run_ctx,
+                    entry=entry,
+                    checkout=checkout,
+                    proxies=proxies,
+                    state=state,
+                    evidence=evidence,
+                    allow_local_c14=allow_local_c14,
+                )
+                results.append(adapter_fn(actx))
+            finally:
+                shutil.rmtree(cohort_dir, ignore_errors=True)
+                print(
+                    f"[gate-a] Cleaned {entry.cohort_id} "
+                    f"(free: /={_free_gib(Path('/')):.2f} GiB, runner_temp={_free_gib(work_dir):.2f} GiB)"
+                )
+    finally:
+        if checkout_root is None:
+            shutil.rmtree(work_dir, ignore_errors=True)
 
     passed = sum(1 for r in results if r.status == "PASS")
     failed = sum(1 for r in results if r.status != "PASS")

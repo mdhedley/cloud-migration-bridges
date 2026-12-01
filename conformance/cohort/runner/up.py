@@ -15,6 +15,7 @@ import concurrent.futures
 import json
 import os
 import re
+import shutil
 import ssl
 import subprocess
 import sys
@@ -35,6 +36,7 @@ from .cli import (
     parse_cohort_filter,
     redact_secrets,
     resolve_state_file,
+    runner_temp_dir,
 )
 from .oidc import (
     OIDC_AUDIENCE_DEFAULT,
@@ -103,6 +105,51 @@ def image_ref_for_bridge(
 ) -> str:
     reg = (registry or f"{region}-docker.pkg.dev/{project_id}/bridge-ci-images").rstrip("/")
     return f"{reg}/{bridge}:{image_tag}"
+
+
+def _prune_docker_build_cache(
+    *,
+    run_cmd: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+) -> None:
+    """Best-effort prune of Docker Buildx & engine caches after pushing images."""
+    if not shutil.which("docker"):
+        return
+    exec_fn = run_cmd or subprocess.run
+    probe_dir = runner_temp_dir()
+    if not probe_dir.exists():
+        probe_dir = Path("/")
+    try:
+        free_before_gb = shutil.disk_usage(probe_dir).free / (1024**3)
+    except OSError:
+        free_before_gb = -1.0
+
+    for cmd in (
+        ["docker", "buildx", "prune", "-af"],
+        ["docker", "system", "prune", "-af"],
+    ):
+        try:
+            proc = exec_fn(cmd, capture_output=True, text=True, timeout=120, check=False)
+            if proc.returncode != 0:
+                detail = (proc.stderr or proc.stdout or f"rc={proc.returncode}").strip()
+                sys.stderr.write(
+                    redact_secrets(
+                        f"[cohort-up] WARNING: {' '.join(cmd)} returned rc={proc.returncode}: {detail}\n"
+                    )
+                )
+        except Exception as exc:
+            sys.stderr.write(
+                redact_secrets(f"[cohort-up] WARNING: {' '.join(cmd)} failed: {exc}\n")
+            )
+
+    try:
+        free_after_gb = shutil.disk_usage(probe_dir).free / (1024**3)
+    except OSError:
+        free_after_gb = -1.0
+    if free_before_gb >= 0 and free_after_gb >= 0:
+        print(
+            f"[cohort-up] Pruned Docker Buildx/system caches "
+            f"(free disk at {probe_dir}: {free_before_gb:.2f} GiB -> {free_after_gb:.2f} GiB)"
+        )
 
 
 def build_and_push_images(
@@ -549,6 +596,8 @@ def provision_cohort(
             image_registry=image_registry,
             run_cmd=run_cmd,
         )
+        if run_cmd is None:
+            _prune_docker_build_cache()
     else:
         built_images = {
             b: image_ref_for_bridge(
