@@ -23,7 +23,10 @@ import (
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
 )
 
-const defaultFirestoreDatabaseID = "(default)"
+const (
+	defaultFirestoreDatabaseID    = "(default)"
+	defaultLiveHealthCheckTimeout = 1500 * time.Millisecond
+)
 
 // FirestoreStore implements Store over Cloud Firestore (Native / Enterprise Mode
 // and Firestore Emulator) using exact collection names for Stage 1/2/3 BILINGUAL_NATIVE co-existence.
@@ -798,7 +801,7 @@ func (f *FirestoreStore) HealthCheck(ctx context.Context) error {
 		_ = conn.Close()
 		return nil
 	}
-	checkCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	checkCtx, cancel := context.WithTimeout(ctx, defaultLiveHealthCheckTimeout)
 	defer cancel()
 	_, err := f.client.Collections(checkCtx).Next()
 	if err == iterator.Done {

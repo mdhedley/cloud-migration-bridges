@@ -13,6 +13,7 @@ import (
 	"hash/crc32"
 	"hash/crc64"
 	"io"
+	"log/slog"
 	"maps"
 	"net"
 	"net/http"
@@ -103,7 +104,40 @@ func ComposeTree(ctx context.Context, b Backend, in ComposeInput) (ObjectMetadat
 	return b.ComposeObjects(ctx, finalIn)
 }
 
-const defaultControlTimeout = 30 * time.Second
+const (
+	defaultControlTimeout = 30 * time.Second
+	liveSeedBucketTimeout = 5 * time.Second
+)
+
+type httpStatusError struct {
+	status int
+	msg    string
+}
+
+func (e *httpStatusError) Error() string { return e.msg }
+
+func isTransientStartupError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) ||
+		errors.Is(err, ErrTooManyRequests) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && !errors.Is(urlErr.Err, context.Canceled) {
+		return true
+	}
+	var statusErr *httpStatusError
+	if errors.As(err, &statusErr) && statusErr.status >= 500 && statusErr.status < 600 {
+		return true
+	}
+	return false
+}
 
 func defaultEmulatorHTTPClient() *http.Client {
 	tr := &http.Transport{
@@ -141,6 +175,8 @@ type Config struct {
 	TokenProvider    func(context.Context) (string, error)
 	SeedBuckets      []string
 	SeedLockBuckets  []string
+	AutoProvisionDev bool
+	Logger           *slog.Logger
 }
 
 const gcsReadWriteScope = "https://www.googleapis.com/auth/devstorage.read_write"
@@ -197,26 +233,58 @@ func NewBackend(ctx context.Context, cfg Config) (Backend, error) {
 		b = NewMemoryBackend()
 	}
 
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	totalSeeds := len(cfg.SeedBuckets) + len(cfg.SeedLockBuckets)
-	for _, name := range cfg.SeedBuckets {
+	seedOne := func(name string, lockEnabled bool) error {
 		if strings.TrimSpace(name) == "" {
-			continue
+			return nil
 		}
-		if _, err := b.EnsureBucket(ctx, name, false); err != nil {
+		seedCtx := ctx
+		var cancel context.CancelFunc
+		if isLiveGCS {
+			seedCtx, cancel = context.WithTimeout(ctx, liveSeedBucketTimeout)
+		} else {
+			cancel = func() {}
+		}
+		defer cancel()
+
+		var err error
+		if isLiveGCS && !cfg.AutoProvisionDev {
+			_, err = b.HeadBucket(seedCtx, name)
+		} else {
+			_, err = b.EnsureBucket(seedCtx, name, lockEnabled)
+		}
+		if err != nil {
 			if isLiveGCS && totalSeeds > 1 && (name == "test-bucket" || name == "testcontainer") {
-				continue
+				return nil
 			}
+			if isLiveGCS && ctx.Err() == nil && isTransientStartupError(err) {
+				logger.Warn(
+					"gcsstore: live GCS bucket pre-seed encountered transient startup error; continuing startup",
+					"bucket", name,
+					"lock_enabled", lockEnabled,
+					"auto_provision_dev", cfg.AutoProvisionDev,
+					"error", err,
+				)
+				return nil
+			}
+			return err
+		}
+		return nil
+	}
+	for _, name := range cfg.SeedBuckets {
+		if err := seedOne(name, false); err != nil {
 			return nil, err
 		}
 	}
 	for _, name := range cfg.SeedLockBuckets {
-		if strings.TrimSpace(name) == "" {
-			continue
-		}
-		if _, err := b.EnsureBucket(ctx, name, true); err != nil {
-			if isLiveGCS && totalSeeds > 1 && (name == "test-bucket" || name == "testcontainer") {
-				continue
-			}
+		if err := seedOne(name, true); err != nil {
 			return nil, err
 		}
 	}
@@ -345,7 +413,10 @@ func (h *HTTPEmulatorBackend) CreateBucket(ctx context.Context, bucket string, l
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return BucketInfo{}, fmt.Errorf("gcsstore: create bucket %s: status %d: %s", bucket, resp.StatusCode, string(b))
+		return BucketInfo{}, &httpStatusError{
+			status: resp.StatusCode,
+			msg:    fmt.Sprintf("gcsstore: create bucket %s: status %d: %s", bucket, resp.StatusCode, string(b)),
+		}
 	}
 	info := BucketInfo{
 		Name:       bucket,
@@ -398,7 +469,10 @@ func (h *HTTPEmulatorBackend) HeadBucket(ctx context.Context, bucket string) (Bu
 		return BucketInfo{}, ErrTooManyRequests
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return BucketInfo{}, fmt.Errorf("gcsstore: head bucket %s: status %d", bucket, resp.StatusCode)
+		return BucketInfo{}, &httpStatusError{
+			status: resp.StatusCode,
+			msg:    fmt.Sprintf("gcsstore: head bucket %s: status %d", bucket, resp.StatusCode),
+		}
 	}
 	var gb gcsBucketJSON
 	_ = json.NewDecoder(resp.Body).Decode(&gb)

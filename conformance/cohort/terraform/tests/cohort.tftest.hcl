@@ -116,6 +116,17 @@ run "default_ephemeral_stack_without_bigtable" {
     )
     error_message = "aws-eventbridge must receive EVENTARC_BUS_NAME and DEFAULT_MESSAGE_BUS, genai-bedrock-aoai must set VERTEX_FORCE_GEMINI_TRANSLATION=true, and outputs must export eventarc_message_bus_id and service_names."
   }
+
+  assert {
+    condition = alltrue([
+      for k, svc in google_cloud_run_v2_service.bridge : (
+        contains(["aws-sqs-sns", "azure-servicebus-queues", "aws-kinesis", "azure-eventhubs", "azure-eventgrid"], k)
+        ? svc.template[0].containers[0].resources[0].cpu_idle == false
+        : svc.template[0].containers[0].resources[0].cpu_idle == true
+      )
+    ])
+    error_message = "Streaming/Pub/Sub lease bridges (including azure-eventgrid) must set cpu_idle = false, and all others true."
+  }
 }
 
 run "oidc_jwks_json_propagated" {
