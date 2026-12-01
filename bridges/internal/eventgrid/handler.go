@@ -570,23 +570,13 @@ func (h *Handler) handleARMControlPlane(w http.ResponseWriter, r *http.Request) 
 			return writeJSON(w, http.StatusOK, map[string]any{"value": h.backend.ListTopics()})
 		}
 		if isSub {
-			if !h.backend.SubscriptionExists(topicName, subName) {
-				return &errmap.DomainError{
-					Kind:       errmap.KindNotFound,
-					HTTPStatus: http.StatusNotFound,
-					Code:       "ResourceNotFound",
-					Message:    "Event subscription not found.",
-				}
+			if err := h.backend.EnsureSubscriptionProvisioned(r.Context(), topicName, subName); err != nil {
+				return err
 			}
 			return writeJSON(w, http.StatusOK, map[string]any{"name": subName, "topic": topicName})
 		}
-		if !h.backend.TopicExists(topicName) {
-			return &errmap.DomainError{
-				Kind:       errmap.KindNotFound,
-				HTTPStatus: http.StatusNotFound,
-				Code:       "ResourceNotFound",
-				Message:    "Topic not found.",
-			}
+		if err := h.backend.EnsureTopicProvisioned(r.Context(), topicName); err != nil {
+			return err
 		}
 		return writeJSON(w, http.StatusOK, map[string]any{"name": topicName})
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -590,5 +591,122 @@ func TestLiveGCSSelectionAndADCBearerFallback(t *testing.T) {
 	}
 	if !strings.HasPrefix(seenURLs[0], "GET https://storage.googleapis.com/storage/v1/b/") {
 		t.Fatalf("unexpected target URL: %v", seenURLs[0])
+	}
+}
+
+func TestLiveGCSPreSeedTimeoutAndAutoProvisionModes(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Live GCS + AutoProvisionDev=true binds ~5s per-bucket deadline and survives transient timeout/503 with warning.
+	for _, tc := range []struct {
+		name string
+		rt   roundTripFunc
+	}{
+		{
+			name: "transient_deadline_exceeded",
+			rt: func(r *http.Request) (*http.Response, error) {
+				dl, ok := r.Context().Deadline()
+				if !ok {
+					return nil, errors.New("expected bounded deadline on live GCS seed request")
+				}
+				rem := time.Until(dl)
+				if rem <= 3*time.Second || rem > 5*time.Second+500*time.Millisecond {
+					return nil, fmt.Errorf("unexpected live seed deadline remaining: %v", rem)
+				}
+				return nil, context.DeadlineExceeded
+			},
+		},
+		{
+			name: "transient_503_unavailable",
+			rt: func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusServiceUnavailable,
+					Body:       io.NopCloser(strings.NewReader(`{"error":{"code":503}}`)),
+					Header:     make(http.Header),
+				}, nil
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logBuf bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+			b, err := NewBackend(ctx, Config{
+				ProjectID:        "live-proj",
+				HTTPClient:       &http.Client{Transport: tc.rt},
+				TokenProvider:    func(context.Context) (string, error) { return "tok", nil },
+				SeedLockBuckets:  []string{"cohort-bkt"},
+				AutoProvisionDev: true,
+				Logger:           logger,
+			})
+			if err != nil {
+				t.Fatalf("NewBackend(live GCS %s) failed: %v", tc.name, err)
+			}
+			if _, ok := b.(*HTTPEmulatorBackend); !ok {
+				t.Fatalf("expected *HTTPEmulatorBackend, got %T", b)
+			}
+			if !strings.Contains(logBuf.String(), "transient startup error") {
+				t.Fatalf("expected structured warning log, got %q", logBuf.String())
+			}
+		})
+	}
+
+	// 2. Live GCS + AutoProvisionDev=false fails closed on 404 without calling CreateBucket.
+	var sawPost bool
+	client404 := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodPost {
+				sawPost = true
+			}
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Body:       io.NopCloser(strings.NewReader(`{}`)),
+				Header:     make(http.Header),
+			}, nil
+		}),
+	}
+	if _, err := NewBackend(ctx, Config{
+		ProjectID:        "live-proj",
+		HTTPClient:       client404,
+		TokenProvider:    func(context.Context) (string, error) { return "tok", nil },
+		SeedBuckets:      []string{"missing-tf-bkt"},
+		AutoProvisionDev: false,
+	}); !errors.Is(err, ErrBucketNotFound) {
+		t.Fatalf("NewBackend(live GCS, AutoProvisionDev=false, 404) err = %v, want ErrBucketNotFound", err)
+	}
+	if sawPost {
+		t.Fatal("AutoProvisionDev=false must not invoke CreateBucket (POST)")
+	}
+
+	// 3. Live GCS + AutoProvisionDev=false still survives transient 503 when Terraform owns the bucket.
+	var logBufRO bytes.Buffer
+	client503 := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusServiceUnavailable,
+				Body:       io.NopCloser(strings.NewReader(`{}`)),
+				Header:     make(http.Header),
+			}, nil
+		}),
+	}
+	if _, err := NewBackend(ctx, Config{
+		ProjectID:        "live-proj",
+		HTTPClient:       client503,
+		TokenProvider:    func(context.Context) (string, error) { return "tok", nil },
+		SeedBuckets:      []string{"tf-owned-bkt"},
+		AutoProvisionDev: false,
+		Logger:           slog.New(slog.NewJSONHandler(&logBufRO, nil)),
+	}); err != nil {
+		t.Fatalf("NewBackend(live GCS, AutoProvisionDev=false, transient 503) err = %v, want nil", err)
+	}
+
+	// 4. Emulator mode (isLiveGCS == false) stays strict on 503/network errors.
+	if _, err := NewBackend(ctx, Config{
+		EmulatorEndpoint: "http://127.0.0.1:9999",
+		ProjectID:        "emu-proj",
+		HTTPClient:       client503,
+		SeedBuckets:      []string{"emu-bkt"},
+		AutoProvisionDev: true,
+	}); err == nil {
+		t.Fatal("expected emulator mode to fail closed on 503")
 	}
 }

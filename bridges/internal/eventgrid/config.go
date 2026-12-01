@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"strconv"
@@ -82,6 +83,7 @@ type Config struct {
 	CPGuard            *cpguard.Guard
 	AuditEmitter       *audit.Emitter
 	Metrics            *telemetry.Metrics
+	Logger             *slog.Logger
 	SeedTopics         []TopicSeed
 	SeedDomains        []DomainSeed
 }
@@ -196,10 +198,12 @@ func ConfigFromEnv(cfg bridgecore.Config, rt *bridgeboot.Runtime, preloadedSecre
 		metrics *telemetry.Metrics
 		guard   *cpguard.Guard
 		emitter *audit.Emitter
+		logger  *slog.Logger
 	)
 	if rt != nil {
 		fc = rt.FaultChecker
 		jwks = rt.JWKSVerifier
+		logger = rt.Logger
 		if rt.Telemetry != nil {
 			metrics = rt.Telemetry.Metrics
 		}
@@ -243,6 +247,7 @@ func ConfigFromEnv(cfg bridgecore.Config, rt *bridgeboot.Runtime, preloadedSecre
 		CPGuard:            guard,
 		AuditEmitter:       emitter,
 		Metrics:            metrics,
+		Logger:             logger,
 		SeedTopics:         topics,
 		SeedDomains:        domains,
 	}, nil

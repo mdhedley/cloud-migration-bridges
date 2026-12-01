@@ -29,6 +29,7 @@ locals {
     "azure-servicebus-queues",
     "aws-kinesis",
     "azure-eventhubs",
+    "azure-eventgrid",
   ])
 
   firestore_database_name = trim(substr("cohort-${var.run_id}", 0, 63), "-")

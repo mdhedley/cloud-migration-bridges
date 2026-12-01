@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -34,6 +37,10 @@ type topicRecord struct {
 	DomainName        string
 	DomainTopic       string
 	Subscriptions     map[string]*subscriptionRecord
+
+	provMu            sync.Mutex
+	topicProvisioned  atomic.Bool
+	fanoutProvisioned atomic.Bool
 }
 
 type domainRecord struct {
@@ -42,6 +49,9 @@ type domainRecord struct {
 	PubSubTopic   string
 	Subscriptions map[string]SubscriptionSeed
 	DomainTopics  map[string]*topicRecord // tenant-alpha -> virtual topicRecord
+
+	provMu          sync.Mutex
+	baseProvisioned atomic.Bool
 }
 
 type subscriptionRecord struct {
@@ -53,6 +63,9 @@ type subscriptionRecord struct {
 	MaxDeliveryCount    int
 	Filter              *SubscriptionFilter
 	DomainTopicFilter   string
+
+	provMu      sync.Mutex
+	provisioned atomic.Bool
 }
 
 type activeLock struct {
@@ -83,6 +96,10 @@ type Backend struct {
 	httpClient *http.Client
 	sbClient   *http.Client
 
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
+	bgWg     sync.WaitGroup
+
 	mu             sync.RWMutex
 	provisionMu    sync.Mutex
 	topics         map[string]*topicRecord
@@ -92,7 +109,13 @@ type Backend struct {
 	deliveryCounts map[string]int
 }
 
-// NewBackend creates a Backend backed by driver (MemoryDriver if nil) and seeds configured topology.
+const defaultBackgroundSeedTimeout = 30 * time.Second
+
+// NewBackend creates a Backend backed by driver (MemoryDriver if nil) and registers
+// configured topology in-memory without blocking on remote Pub/Sub admin RPCs.
+// When driver is non-memory and seed topology is configured, best-effort background
+// provisioning runs asynchronously and any unprovisioned resource is also ensured
+// lazily on first use.
 func NewBackend(ctx context.Context, cfg Config, driver PullDriver) (*Backend, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -111,10 +134,13 @@ func NewBackend(ctx context.Context, cfg Config, driver PullDriver) (*Backend, e
 		return nil, fmt.Errorf("eventgrid: init lease manager: %w", err)
 	}
 
+	bgCtx, bgCancel := context.WithCancel(ctx)
 	b := &Backend{
-		cfg:    cfg,
-		driver: driver,
-		leases: leases,
+		cfg:      cfg,
+		driver:   driver,
+		leases:   leases,
+		bgCtx:    bgCtx,
+		bgCancel: bgCancel,
 		httpClient: &http.Client{
 			Timeout: 3 * time.Second,
 			Transport: &http.Transport{
@@ -137,23 +163,36 @@ func NewBackend(ctx context.Context, cfg Config, driver PullDriver) (*Backend, e
 		deliveryCounts: make(map[string]int),
 	}
 
-	seedCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
 	for _, t := range cfg.SeedTopics {
-		if err := b.seedTopic(seedCtx, t); err != nil {
-			return nil, err
-		}
+		b.registerTopicSeedInMemory(t)
 	}
 	for _, d := range cfg.SeedDomains {
-		if err := b.seedDomain(seedCtx, d); err != nil {
+		b.registerDomainSeedInMemory(d)
+	}
+
+	if driver.BackendName() == "memory" {
+		if err := b.provisionSeededTopology(ctx); err != nil {
+			bgCancel()
+			_ = leases.Shutdown(context.Background())
 			return nil, err
 		}
+	} else if cfg.SeedE2ETopology || len(b.topics) > 0 || len(b.domains) > 0 {
+		b.bgWg.Add(1)
+		go b.runBackgroundSeed()
 	}
 	return b, nil
 }
 
-// Close releases backend and lease manager resources.
+// Close releases backend and lease manager resources after stopping background seeding.
 func (b *Backend) Close(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if b.bgCancel != nil {
+		b.bgCancel()
+	}
+	b.bgWg.Wait()
+
 	var err1, err2 error
 	if b.leases != nil {
 		err1 = b.leases.Shutdown(ctx)
@@ -161,14 +200,298 @@ func (b *Backend) Close(ctx context.Context) error {
 	if b.driver != nil {
 		err2 = b.driver.Close()
 	}
-	if err1 != nil {
-		return err1
+	return errors.Join(err1, err2)
+}
+
+func (b *Backend) logger() *slog.Logger {
+	if b.cfg.Logger != nil {
+		return b.cfg.Logger
 	}
-	return err2
+	return slog.Default()
 }
 
 // Driver returns the active PullDriver.
 func (b *Backend) Driver() PullDriver { return b.driver }
+
+func newSubscriptionRecord(topicPubSub string, s SubscriptionSeed, domainTopic string) *subscriptionRecord {
+	var subShort string
+	if domainTopic != "" {
+		subShort = fmt.Sprintf("%s--%s--%s", topicPubSub, sanitizeID(domainTopic), sanitizeID(s.Name))
+	} else {
+		subShort = fmt.Sprintf("%s--%s", topicPubSub, sanitizeID(s.Name))
+	}
+	dlqShort := firstNonEmpty(s.DLQTopic, subShort+"-dlq")
+	lockSecs := s.LockDurationSeconds
+	if lockSecs <= 0 {
+		lockSecs = DefaultLockDurationSecs
+	}
+	maxDeliv := s.MaxDeliveryCount
+	if maxDeliv <= 0 {
+		maxDeliv = 10
+	}
+	return &subscriptionRecord{
+		Name:                s.Name,
+		TopicShort:          topicPubSub,
+		SubShort:            subShort,
+		DLQTopicShort:       dlqShort,
+		LockDurationSeconds: lockSecs,
+		MaxDeliveryCount:    maxDeliv,
+		Filter:              s.Filter,
+		DomainTopicFilter:   domainTopic,
+	}
+}
+
+func (b *Backend) registerTopicSeedInMemory(seed TopicSeed) *topicRecord {
+	name := strings.TrimSpace(seed.Name)
+	if name == "" {
+		return nil
+	}
+	key := strings.ToLower(name)
+	mb := firstNonEmpty(seed.MessageBus, "eg-"+sanitizeID(name))
+	psTopic := firstNonEmpty(seed.PubSubTopic, "eg-"+sanitizeID(name))
+	kind := firstNonEmpty(seed.Kind, "custom")
+
+	rec := &topicRecord{
+		Name:              name,
+		Kind:              kind,
+		MessageBus:        mb,
+		PubSubTopic:       psTopic,
+		FanoutSBQueue:     seed.FanoutSBQueue,
+		FanoutPubSubTopic: seed.FanoutPubSubTopic,
+		FanoutFilter:      seed.FanoutFilter,
+		Subscriptions:     make(map[string]*subscriptionRecord, len(seed.Subscriptions)),
+	}
+	for _, s := range seed.Subscriptions {
+		subRec := newSubscriptionRecord(psTopic, s, "")
+		rec.Subscriptions[strings.ToLower(s.Name)] = subRec
+	}
+
+	b.mu.Lock()
+	b.topics[key] = rec
+	b.mu.Unlock()
+	return rec
+}
+
+func (b *Backend) registerDomainSeedInMemory(seed DomainSeed) *domainRecord {
+	name := strings.TrimSpace(seed.Name)
+	if name == "" {
+		return nil
+	}
+	key := strings.ToLower(name)
+	mb := firstNonEmpty(seed.MessageBus, "eg-"+sanitizeID(name))
+	psTopic := firstNonEmpty(seed.PubSubTopic, "eg-"+sanitizeID(name))
+
+	dom := &domainRecord{
+		Name:          name,
+		MessageBus:    mb,
+		PubSubTopic:   psTopic,
+		Subscriptions: make(map[string]SubscriptionSeed, len(seed.Subscriptions)),
+		DomainTopics:  make(map[string]*topicRecord, len(seed.DomainTopics)),
+	}
+	for _, s := range seed.Subscriptions {
+		dom.Subscriptions[strings.ToLower(s.Name)] = s
+	}
+	for _, domainTopic := range seed.DomainTopics {
+		dt := strings.TrimSpace(domainTopic)
+		dtKey := strings.ToLower(dt)
+		if dtKey == "" {
+			continue
+		}
+		tr := &topicRecord{
+			Name:          dt,
+			Kind:          "domain-topic",
+			MessageBus:    mb,
+			PubSubTopic:   psTopic,
+			DomainName:    name,
+			DomainTopic:   dt,
+			Subscriptions: make(map[string]*subscriptionRecord, len(dom.Subscriptions)),
+		}
+		for subKey, subSeed := range dom.Subscriptions {
+			tr.Subscriptions[subKey] = newSubscriptionRecord(psTopic, subSeed, dt)
+		}
+		dom.DomainTopics[dtKey] = tr
+	}
+
+	b.mu.Lock()
+	b.domains[key] = dom
+	b.mu.Unlock()
+	return dom
+}
+
+func (b *Backend) runBackgroundSeed() {
+	defer b.bgWg.Done()
+	seedCtx, cancel := context.WithTimeout(b.bgCtx, defaultBackgroundSeedTimeout)
+	defer cancel()
+
+	if err := b.provisionSeededTopology(seedCtx); err != nil && b.bgCtx.Err() == nil {
+		b.logger().Warn(
+			"eventgrid: background pubsub topology seeding incomplete; will retry lazily on demand",
+			"bridge", b.cfg.BridgeName,
+			"error", err,
+		)
+	}
+}
+
+func (b *Backend) provisionSeededTopology(ctx context.Context) error {
+	b.mu.RLock()
+	topicKeys := make([]string, 0, len(b.topics))
+	for k := range b.topics {
+		topicKeys = append(topicKeys, k)
+	}
+	sort.Strings(topicKeys)
+	topics := make([]*topicRecord, 0, len(topicKeys))
+	for _, k := range topicKeys {
+		topics = append(topics, b.topics[k])
+	}
+
+	domKeys := make([]string, 0, len(b.domains))
+	for k := range b.domains {
+		domKeys = append(domKeys, k)
+	}
+	sort.Strings(domKeys)
+	type domSnapshot struct {
+		dom *domainRecord
+		dts []*topicRecord
+	}
+	domains := make([]domSnapshot, 0, len(domKeys))
+	for _, k := range domKeys {
+		d := b.domains[k]
+		dtKeys := make([]string, 0, len(d.DomainTopics))
+		for dtk := range d.DomainTopics {
+			dtKeys = append(dtKeys, dtk)
+		}
+		sort.Strings(dtKeys)
+		dts := make([]*topicRecord, 0, len(dtKeys))
+		for _, dtk := range dtKeys {
+			dts = append(dts, d.DomainTopics[dtk])
+		}
+		domains = append(domains, domSnapshot{dom: d, dts: dts})
+	}
+	b.mu.RUnlock()
+
+	var errs []error
+	for _, t := range topics {
+		if ctx.Err() != nil {
+			errs = append(errs, ctx.Err())
+			return errors.Join(errs...)
+		}
+		if err := b.ensureTopicProvisioned(ctx, t); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	for _, ds := range domains {
+		if ctx.Err() != nil {
+			errs = append(errs, ctx.Err())
+			return errors.Join(errs...)
+		}
+		if err := b.ensureDomainBaseProvisioned(ctx, ds.dom); err != nil {
+			errs = append(errs, err)
+		}
+		for _, tr := range ds.dts {
+			if ctx.Err() != nil {
+				errs = append(errs, ctx.Err())
+				return errors.Join(errs...)
+			}
+			if err := b.ensureTopicProvisioned(ctx, tr); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (b *Backend) snapshotTopicSubs(t *topicRecord) []*subscriptionRecord {
+	b.mu.RLock()
+	keys := make([]string, 0, len(t.Subscriptions))
+	for k := range t.Subscriptions {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	subs := make([]*subscriptionRecord, 0, len(keys))
+	for _, k := range keys {
+		subs = append(subs, t.Subscriptions[k])
+	}
+	b.mu.RUnlock()
+	return subs
+}
+
+func (b *Backend) ensureTopicProvisioned(ctx context.Context, t *topicRecord) error {
+	if t == nil {
+		return nil
+	}
+	if t.Kind == "namespace" && !t.topicProvisioned.Load() {
+		t.provMu.Lock()
+		if !t.topicProvisioned.Load() {
+			if err := b.driver.EnsureTopic(ctx, t.PubSubTopic); err != nil {
+				t.provMu.Unlock()
+				return err
+			}
+			t.topicProvisioned.Store(true)
+		}
+		t.provMu.Unlock()
+	}
+	if t.FanoutPubSubTopic != "" && b.cfg.PubSubEmulatorHost != "" && !t.fanoutProvisioned.Load() {
+		t.provMu.Lock()
+		if !t.fanoutProvisioned.Load() {
+			if err := b.driver.EnsureTopic(ctx, t.FanoutPubSubTopic); err != nil {
+				t.provMu.Unlock()
+				return err
+			}
+			t.fanoutProvisioned.Store(true)
+		}
+		t.provMu.Unlock()
+	}
+	for _, sub := range b.snapshotTopicSubs(t) {
+		if err := b.ensureSubRecordProvisioned(ctx, t.PubSubTopic, sub); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *Backend) ensureDomainBaseProvisioned(ctx context.Context, dom *domainRecord) error {
+	if dom == nil || dom.baseProvisioned.Load() {
+		return nil
+	}
+	dom.provMu.Lock()
+	defer dom.provMu.Unlock()
+	if dom.baseProvisioned.Load() {
+		return nil
+	}
+	if err := b.driver.EnsureTopic(ctx, dom.PubSubTopic); err != nil {
+		return err
+	}
+	dom.baseProvisioned.Store(true)
+	return nil
+}
+
+func (b *Backend) ensureSubRecordProvisioned(ctx context.Context, topicShort string, sub *subscriptionRecord) error {
+	if sub == nil || sub.provisioned.Load() {
+		return nil
+	}
+	sub.provMu.Lock()
+	defer sub.provMu.Unlock()
+	if sub.provisioned.Load() {
+		return nil
+	}
+	if topicShort == "" {
+		topicShort = sub.TopicShort
+	}
+	psFilter := CompileToPubSubFilter(sub.Filter)
+	if sub.DomainTopicFilter != "" {
+		dtFilter := fmt.Sprintf(`attributes.egdomaintopic = %q`, sub.DomainTopicFilter)
+		if psFilter != "" {
+			psFilter = dtFilter + " AND " + psFilter
+		} else {
+			psFilter = dtFilter
+		}
+	}
+	if err := b.driver.EnsureSubscription(ctx, topicShort, sub.SubShort, int32(sub.LockDurationSeconds), sub.DLQTopicShort, int32(sub.MaxDeliveryCount), psFilter, sub.Filter, sub.DomainTopicFilter); err != nil {
+		return err
+	}
+	sub.provisioned.Store(true)
+	return nil
+}
 
 func (b *Backend) seedTopic(ctx context.Context, seed TopicSeed) error {
 	name := strings.TrimSpace(seed.Name)
@@ -181,10 +504,14 @@ func (b *Backend) seedTopic(ctx context.Context, seed TopicSeed) error {
 	kind := firstNonEmpty(seed.Kind, "custom")
 
 	if kind == "namespace" {
-		_ = b.driver.EnsureTopic(ctx, psTopic)
+		if err := b.driver.EnsureTopic(ctx, psTopic); err != nil {
+			return err
+		}
 	}
 	if seed.FanoutPubSubTopic != "" && b.cfg.PubSubEmulatorHost != "" {
-		_ = b.driver.EnsureTopic(ctx, seed.FanoutPubSubTopic)
+		if err := b.driver.EnsureTopic(ctx, seed.FanoutPubSubTopic); err != nil {
+			return err
+		}
 	}
 
 	rec := &topicRecord{
@@ -197,6 +524,12 @@ func (b *Backend) seedTopic(ctx context.Context, seed TopicSeed) error {
 		FanoutFilter:      seed.FanoutFilter,
 		Subscriptions:     make(map[string]*subscriptionRecord),
 	}
+	if kind == "namespace" {
+		rec.topicProvisioned.Store(true)
+	}
+	if seed.FanoutPubSubTopic != "" && b.cfg.PubSubEmulatorHost != "" {
+		rec.fanoutProvisioned.Store(true)
+	}
 
 	for _, s := range seed.Subscriptions {
 		subRec, err := b.provisionSubOnTopic(ctx, rec, s, "")
@@ -208,36 +541,6 @@ func (b *Backend) seedTopic(ctx context.Context, seed TopicSeed) error {
 
 	b.mu.Lock()
 	b.topics[key] = rec
-	b.mu.Unlock()
-	return nil
-}
-
-func (b *Backend) seedDomain(ctx context.Context, seed DomainSeed) error {
-	name := strings.TrimSpace(seed.Name)
-	if name == "" {
-		return nil
-	}
-	key := strings.ToLower(name)
-	mb := firstNonEmpty(seed.MessageBus, "eg-"+sanitizeID(name))
-	psTopic := firstNonEmpty(seed.PubSubTopic, "eg-"+sanitizeID(name))
-	_ = b.driver.EnsureTopic(ctx, psTopic)
-
-	dom := &domainRecord{
-		Name:          name,
-		MessageBus:    mb,
-		PubSubTopic:   psTopic,
-		Subscriptions: make(map[string]SubscriptionSeed),
-		DomainTopics:  make(map[string]*topicRecord),
-	}
-	for _, s := range seed.Subscriptions {
-		dom.Subscriptions[strings.ToLower(s.Name)] = s
-	}
-	if err := b.ensureDomainTopics(ctx, dom, seed.DomainTopics); err != nil {
-		return err
-	}
-
-	b.mu.Lock()
-	b.domains[key] = dom
 	b.mu.Unlock()
 	return nil
 }
@@ -275,34 +578,13 @@ func (b *Backend) ensureDomainTopics(ctx context.Context, dom *domainRecord, dom
 			Subscriptions: make(map[string]*subscriptionRecord),
 		}
 		for _, subSeed := range subSeeds {
-			subShort := fmt.Sprintf("%s--%s--%s", dom.PubSubTopic, sanitizeID(dt), sanitizeID(subSeed.Name))
-			dlqShort := firstNonEmpty(subSeed.DLQTopic, subShort+"-dlq")
-			lockSecs := subSeed.LockDurationSeconds
-			if lockSecs <= 0 {
-				lockSecs = DefaultLockDurationSecs
-			}
-			maxDeliv := subSeed.MaxDeliveryCount
-			if maxDeliv <= 0 {
-				maxDeliv = 10
-			}
-			psFilter := fmt.Sprintf(`attributes.egdomaintopic = %q`, dt)
-			if subFilter := CompileToPubSubFilter(subSeed.Filter); subFilter != "" {
-				psFilter = psFilter + " AND " + subFilter
-			}
-			if err := b.driver.EnsureSubscription(ctx, dom.PubSubTopic, subShort, int32(lockSecs), dlqShort, int32(maxDeliv), psFilter, subSeed.Filter, dt); err != nil {
+			subRec := newSubscriptionRecord(dom.PubSubTopic, subSeed, dt)
+			if err := b.ensureSubRecordProvisioned(ctx, dom.PubSubTopic, subRec); err != nil {
 				return err
 			}
-			tr.Subscriptions[strings.ToLower(subSeed.Name)] = &subscriptionRecord{
-				Name:                subSeed.Name,
-				TopicShort:          dom.PubSubTopic,
-				SubShort:            subShort,
-				DLQTopicShort:       dlqShort,
-				LockDurationSeconds: lockSecs,
-				MaxDeliveryCount:    maxDeliv,
-				Filter:              subSeed.Filter,
-				DomainTopicFilter:   dt,
-			}
+			tr.Subscriptions[strings.ToLower(subSeed.Name)] = subRec
 		}
+		tr.topicProvisioned.Store(true)
 
 		b.mu.Lock()
 		if _, raceExists := dom.DomainTopics[dtKey]; !raceExists {
@@ -314,30 +596,11 @@ func (b *Backend) ensureDomainTopics(ctx context.Context, dom *domainRecord, dom
 }
 
 func (b *Backend) provisionSubOnTopic(ctx context.Context, topic *topicRecord, s SubscriptionSeed, domainTopic string) (*subscriptionRecord, error) {
-	subShort := fmt.Sprintf("%s--%s", topic.PubSubTopic, sanitizeID(s.Name))
-	dlqShort := firstNonEmpty(s.DLQTopic, subShort+"-dlq")
-	lockSecs := s.LockDurationSeconds
-	if lockSecs <= 0 {
-		lockSecs = DefaultLockDurationSecs
-	}
-	maxDeliv := s.MaxDeliveryCount
-	if maxDeliv <= 0 {
-		maxDeliv = 10
-	}
-	psFilter := CompileToPubSubFilter(s.Filter)
-	if err := b.driver.EnsureSubscription(ctx, topic.PubSubTopic, subShort, int32(lockSecs), dlqShort, int32(maxDeliv), psFilter, s.Filter, domainTopic); err != nil {
+	subRec := newSubscriptionRecord(topic.PubSubTopic, s, domainTopic)
+	if err := b.ensureSubRecordProvisioned(ctx, topic.PubSubTopic, subRec); err != nil {
 		return nil, err
 	}
-	return &subscriptionRecord{
-		Name:                s.Name,
-		TopicShort:          topic.PubSubTopic,
-		SubShort:            subShort,
-		DLQTopicShort:       dlqShort,
-		LockDurationSeconds: lockSecs,
-		MaxDeliveryCount:    maxDeliv,
-		Filter:              s.Filter,
-		DomainTopicFilter:   domainTopic,
-	}, nil
+	return subRec, nil
 }
 
 // TopicExists returns true if a custom/namespace topic or domain topic exists.
@@ -431,7 +694,15 @@ func (b *Backend) PublishTopicEvents(ctx context.Context, topicName string, even
 	}
 
 	// Publish to local/PubSub pull subscriptions if namespace or has subscriptions.
-	if t.Kind == "namespace" || len(t.Subscriptions) > 0 {
+	b.mu.RLock()
+	hasSubs := len(t.Subscriptions) > 0
+	b.mu.RUnlock()
+	if t.Kind == "namespace" || hasSubs || (t.FanoutPubSubTopic != "" && b.cfg.PubSubEmulatorHost != "") {
+		if err := b.ensureTopicProvisioned(ctx, t); err != nil {
+			return mapBackendError(err)
+		}
+	}
+	if t.Kind == "namespace" || hasSubs {
 		for _, ce := range events {
 			attrs := auditAttrsFromContext(ctx, ce)
 			if err := b.driver.Publish(ctx, t.PubSubTopic, ce, attrs); err != nil {
@@ -470,23 +741,38 @@ func (b *Backend) PublishDomainEvents(ctx context.Context, domainName string, ev
 		}
 	}
 	var missing []string
-	seen := make(map[string]struct{})
+	var existingDTs []*topicRecord
+	seenMissing := make(map[string]struct{})
+	seenExisting := make(map[string]struct{})
 	for _, ce := range events {
 		dt := strings.TrimSpace(ce.ExtensionString("egdomaintopic"))
 		if dt == "" {
 			continue
 		}
 		dtKey := strings.ToLower(dt)
-		if _, already := seen[dtKey]; already {
+		if tr, exists := dom.DomainTopics[dtKey]; exists {
+			if _, already := seenExisting[dtKey]; !already {
+				seenExisting[dtKey] = struct{}{}
+				existingDTs = append(existingDTs, tr)
+			}
 			continue
 		}
-		if _, exists := dom.DomainTopics[dtKey]; !exists {
-			seen[dtKey] = struct{}{}
-			missing = append(missing, dt)
+		if _, already := seenMissing[dtKey]; already {
+			continue
 		}
+		seenMissing[dtKey] = struct{}{}
+		missing = append(missing, dt)
 	}
 	b.mu.RUnlock()
 
+	if err := b.ensureDomainBaseProvisioned(ctx, dom); err != nil {
+		return mapBackendError(err)
+	}
+	for _, tr := range existingDTs {
+		if err := b.ensureTopicProvisioned(ctx, tr); err != nil {
+			return mapBackendError(err)
+		}
+	}
 	if len(missing) > 0 {
 		if err := b.ensureDomainTopics(ctx, dom, missing); err != nil {
 			return mapBackendError(err)
@@ -527,6 +813,10 @@ func (b *Backend) Receive(ctx context.Context, topicName, subName string, maxEve
 			Code:       "ResourceNotFound",
 			Message:    fmt.Sprintf("Event subscription %q on topic %q does not exist.", subName, topicName),
 		}
+	}
+
+	if err := b.ensureSubRecordProvisioned(ctx, sub.TopicShort, sub); err != nil {
+		return ReceiveResponse{}, mapBackendError(err)
 	}
 
 	pulled, err := b.driver.Pull(ctx, sub.SubShort, maxEvents, maxWait)
@@ -770,20 +1060,8 @@ func (b *Backend) ListTopics() []string {
 	return out
 }
 
-func (b *Backend) EnsureTopicDev(ctx context.Context, name, kind string) error {
-	return b.seedTopic(ctx, TopicSeed{
-		Name:        name,
-		Kind:        firstNonEmpty(kind, "namespace"),
-		MessageBus:  "eg-" + sanitizeID(name),
-		PubSubTopic: "eg-" + sanitizeID(name),
-	})
-}
-
-func (b *Backend) EnsureSubscriptionDev(ctx context.Context, topicName, subName string, filter *SubscriptionFilter) error {
-	key := strings.ToLower(strings.TrimSpace(topicName))
-	b.mu.Lock()
-	t, ok := b.topics[key]
-	b.mu.Unlock()
+func (b *Backend) EnsureTopicProvisioned(ctx context.Context, topicName string) error {
+	t, ok := b.lookupTopic(topicName)
 	if !ok {
 		return &errmap.DomainError{
 			Kind:       errmap.KindNotFound,
@@ -791,6 +1069,71 @@ func (b *Backend) EnsureSubscriptionDev(ctx context.Context, topicName, subName 
 			Code:       "ResourceNotFound",
 			Message:    fmt.Sprintf("Topic %q does not exist.", topicName),
 		}
+	}
+	if err := b.ensureTopicProvisioned(ctx, t); err != nil {
+		return mapBackendError(err)
+	}
+	return nil
+}
+
+func (b *Backend) EnsureSubscriptionProvisioned(ctx context.Context, topicName, subName string) error {
+	sub, ok := b.lookupSubscription(topicName, subName)
+	if !ok {
+		return &errmap.DomainError{
+			Kind:       errmap.KindNotFound,
+			HTTPStatus: http.StatusNotFound,
+			Code:       "ResourceNotFound",
+			Message:    fmt.Sprintf("Event subscription %q on topic %q does not exist.", subName, topicName),
+		}
+	}
+	if err := b.ensureSubRecordProvisioned(ctx, sub.TopicShort, sub); err != nil {
+		return mapBackendError(err)
+	}
+	return nil
+}
+
+func (b *Backend) EnsureTopicDev(ctx context.Context, name, kind string) error {
+	key := strings.ToLower(strings.TrimSpace(name))
+	if existing, ok := b.lookupTopic(key); ok {
+		if err := b.ensureTopicProvisioned(ctx, existing); err != nil {
+			return mapBackendError(err)
+		}
+		return nil
+	}
+	if err := b.seedTopic(ctx, TopicSeed{
+		Name:        name,
+		Kind:        firstNonEmpty(kind, "namespace"),
+		MessageBus:  "eg-" + sanitizeID(name),
+		PubSubTopic: "eg-" + sanitizeID(name),
+	}); err != nil {
+		return mapBackendError(err)
+	}
+	return nil
+}
+
+func (b *Backend) EnsureSubscriptionDev(ctx context.Context, topicName, subName string, filter *SubscriptionFilter) error {
+	key := strings.ToLower(strings.TrimSpace(topicName))
+	subKey := strings.ToLower(strings.TrimSpace(subName))
+	b.mu.RLock()
+	t, ok := b.topics[key]
+	var existing *subscriptionRecord
+	if ok {
+		existing = t.Subscriptions[subKey]
+	}
+	b.mu.RUnlock()
+	if !ok {
+		return &errmap.DomainError{
+			Kind:       errmap.KindNotFound,
+			HTTPStatus: http.StatusNotFound,
+			Code:       "ResourceNotFound",
+			Message:    fmt.Sprintf("Topic %q does not exist.", topicName),
+		}
+	}
+	if existing != nil && filter == nil {
+		if err := b.ensureSubRecordProvisioned(ctx, t.PubSubTopic, existing); err != nil {
+			return mapBackendError(err)
+		}
+		return nil
 	}
 	subRec, err := b.provisionSubOnTopic(ctx, t, SubscriptionSeed{
 		Name:                subName,
@@ -802,7 +1145,7 @@ func (b *Backend) EnsureSubscriptionDev(ctx context.Context, topicName, subName 
 		return mapBackendError(err)
 	}
 	b.mu.Lock()
-	t.Subscriptions[strings.ToLower(subName)] = subRec
+	t.Subscriptions[subKey] = subRec
 	b.mu.Unlock()
 	return nil
 }
