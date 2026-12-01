@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/codec"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/codec"
 )
 
 // Exact in-Go GCP Pub/Sub subscription filter parser & evaluator supporting:

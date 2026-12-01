@@ -22,9 +22,9 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/bridgeboot"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/bridgeboot"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/gcpclient"
 )
 
 func TestELENSortOrder38Digits(t *testing.T) {

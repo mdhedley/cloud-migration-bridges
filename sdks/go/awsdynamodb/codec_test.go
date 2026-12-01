@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/mdhedley/gcp-migration-bridges/sdks/go/awsdynamodb"
+	"github.com/mdhedley/cloud-migration-bridges/sdks/go/awsdynamodb"
 )
 
 func TestEncodeELENRejectsNonDecimalSyntax(t *testing.T) {

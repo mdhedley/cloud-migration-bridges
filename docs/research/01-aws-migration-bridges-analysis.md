@@ -9,7 +9,7 @@ Historically, AWS pioneered a set of **migration bridges**—wire-protocol trans
 > **"Decouple infrastructure cutover from application refactoring."**
 > Move the workload onto managed cloud-native backing infrastructure *first* with zero or near-zero code changes, stabilize operations, and modernize application code incrementally against the same live data.
 
-This document analyzes AWS's migration bridge patterns, extracts what worked (and what created operational bottlenecks), and translates those lessons into the architectural blueprint for **`gcp-migration-bridges`** targeting **AWS → GCP** and **Azure → GCP** migrations.
+This document analyzes AWS's migration bridge patterns, extracts what worked (and what created operational bottlenecks), and translates those lessons into the architectural blueprint for **`cloud-migration-bridges`** targeting **AWS → GCP** and **Azure → GCP** migrations.
 
 ---
 
@@ -93,9 +93,9 @@ When enterprises migrate **from AWS or Microsoft Azure to Google Cloud Platform 
 
 ---
 
-## 4. Seven Core Design Principles Borrowed & Evolved for `gcp-migration-bridges`
+## 4. Seven Core Design Principles Borrowed & Evolved for `cloud-migration-bridges`
 
-| # | AWS Precedent | `gcp-migration-bridges` Architectural Principle |
+| # | AWS Precedent | `cloud-migration-bridges` Architectural Principle |
 |---|---|---|
 | **1** | **Babelfish Bilingual Storage** | **`BILINGUAL_NATIVE` Default Contract:** Stage 1 wire bridges and Stage 2 SDKs write clean, native GCP schemas/messages (with an opt-in `STRICT_ENVELOPE` escape hatch for exotic edge-case types). Legacy bridged services and newly refactored Stage 3 native GCP services read and write the **exact same live Spanner/Firestore tables, GCS buckets, and Pub/Sub topics** concurrently with zero ETL. |
 | **2** | **AWS Lambda Web Adapter** | **Localhost Sidecar First (`127.0.0.1`):** Default to deploying lightweight static Go bridge containers as sidecars in **Cloud Run multi-container** services and **GKE Pods** (with an optional VPC-internal Cloud Run standalone gateway). |

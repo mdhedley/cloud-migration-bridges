@@ -21,7 +21,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/mdhedley/gcp-migration-bridges/conformance/mockgcp/internal/state"
+	"github.com/mdhedley/cloud-migration-bridges/conformance/mockgcp/internal/state"
 )
 
 type kmsKeyMaterial struct {

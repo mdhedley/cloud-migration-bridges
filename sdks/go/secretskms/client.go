@@ -21,7 +21,7 @@ import (
 	"cloud.google.com/go/kms/apiv1/kmspb"
 	secretmanager "cloud.google.com/go/secretmanager/apiv1"
 	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
-	"github.com/mdhedley/gcp-migration-bridges/sdks/go/core"
+	"github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"

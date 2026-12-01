@@ -23,9 +23,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	sqstypes "github.com/aws/aws-sdk-go-v2/service/sqs/types"
-	stage2sqs "github.com/mdhedley/gcp-migration-bridges/sdks/go/awssqssns"
-	stage2sb "github.com/mdhedley/gcp-migration-bridges/sdks/go/azservicebus"
-	stage2core "github.com/mdhedley/gcp-migration-bridges/sdks/go/core"
+	stage2sqs "github.com/mdhedley/cloud-migration-bridges/sdks/go/awssqssns"
+	stage2sb "github.com/mdhedley/cloud-migration-bridges/sdks/go/azservicebus"
+	stage2core "github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )

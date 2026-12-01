@@ -10,7 +10,7 @@ import (
 	"sync"
 
 	"cloud.google.com/go/firestore"
-	"github.com/mdhedley/gcp-migration-bridges/sdks/go/core"
+	"github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -75,7 +75,7 @@ func NewClient(ctx context.Context, opts Options) (*Client, error) {
 	}
 	proj := strings.TrimSpace(opts.ProjectID)
 	if proj == "" {
-		proj = "gcp-migration-bridges"
+		proj = "cloud-migration-bridges"
 	}
 	db := strings.TrimSpace(opts.DatabaseID)
 	if db == "" {

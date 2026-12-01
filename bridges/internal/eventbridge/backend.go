@@ -18,10 +18,10 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/audit"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/errmap"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/gcpclient"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 )

@@ -1,4 +1,4 @@
-"""Offline unit tests for Stage 2 gcp_migration_bridges.aws.dynamodb."""
+"""Offline unit tests for Stage 2 cloud_migration_bridges.aws.dynamodb."""
 
 from __future__ import annotations
 
@@ -9,10 +9,10 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
-from gcp_migration_bridges.core import AuditActor, SchemaMode
+from cloud_migration_bridges.core import AuditActor, SchemaMode
 from google.cloud import firestore
 
-from gcp_migration_bridges.aws.dynamodb import (
+from cloud_migration_bridges.aws.dynamodb import (
     ConditionalCheckFailedException,
     DynamoDBBridgeClient,
     DynamoDBBridgeResource,
@@ -27,7 +27,7 @@ from gcp_migration_bridges.aws.dynamodb import (
     encode_ordered_string_key,
     item_to_document_fields,
 )
-from gcp_migration_bridges.aws.dynamodb.client import current_request_reason
+from cloud_migration_bridges.aws.dynamodb.client import current_request_reason
 
 
 @dataclass

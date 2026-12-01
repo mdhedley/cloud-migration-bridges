@@ -20,7 +20,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/auth"
 )
 
 const (

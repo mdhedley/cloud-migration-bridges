@@ -8,13 +8,13 @@ import (
 	"os"
 	"strings"
 
-	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/doctor"
-	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/evolution"
-	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/manifests"
-	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/replay"
-	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/report"
-	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/scanner"
-	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/terraform"
+	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/doctor"
+	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/evolution"
+	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/manifests"
+	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/replay"
+	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/report"
+	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/scanner"
+	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/terraform"
 )
 
 func main() {

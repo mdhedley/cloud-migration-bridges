@@ -8,11 +8,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/bridgeboot"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/identity"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/bridgeboot"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/identity"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/cpguard"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/gcpclient"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
 func main() {

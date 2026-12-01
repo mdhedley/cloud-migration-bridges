@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/scanner"
+	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/scanner"
 )
 
 // Options controls Terraform starter configuration generation.
@@ -139,7 +139,7 @@ func renderMainTF(slugs []string) string {
 		}
 		modName := snakeSlug(slug)
 		fmt.Fprintf(&buf, "module %q {\n", modName)
-		fmt.Fprintf(&buf, "  source = %q\n\n", "github.com/mdhedley/gcp-migration-bridges//terraform/modules/"+slug+"?ref=v0.1.0")
+		fmt.Fprintf(&buf, "  source = %q\n\n", "github.com/mdhedley/cloud-migration-bridges//terraform/modules/"+slug+"?ref=v0.1.0")
 		buf.WriteString("  project_id          = var.project_id\n")
 		buf.WriteString("  region              = var.region\n")
 		buf.WriteString("  name_prefix         = var.name_prefix\n")

@@ -29,14 +29,14 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/bridgeboot"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/lease"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/bridgeboot"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/audit"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/cpguard"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/gcpclient"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/lease"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
 type testHarness struct {
@@ -53,7 +53,7 @@ func newHarness(t *testing.T, authMode auth.AuthMode, mockURL string, autoProv b
 		BridgeName:   "aws-sqs-sns",
 		ListenAddr:   "127.0.0.1:0",
 		AuthMode:     authMode,
-		GCPProjectID: "demo-gcp-migration-bridges",
+		GCPProjectID: "demo-cloud-migration-bridges",
 		GCPRegion:    "us-central1",
 		Emulators:    gcpclient.EmulatorEndpoints{MockGCP: mockURL},
 		OIDC:         bridgecore.OIDCConfig{Issuer: "https://issuer.e2e.local"},
@@ -241,7 +241,7 @@ func TestSQSMD5InternalAttributeExclusionWithActorToken(t *testing.T) {
 	tok := makeHS256JWT(map[string]any{
 		"iss": "https://issuer.e2e.local",
 		"sub": "sqs-actor@corp.com",
-		"aud": "gcp-migration-bridges",
+		"aud": "cloud-migration-bridges",
 		"exp": time.Now().Add(time.Hour).Unix(),
 	})
 
@@ -755,7 +755,7 @@ func TestSubscriptionAndResourceCPGuardAndAuditExtraction(t *testing.T) {
 	}
 	subARN := subs[0].ARN
 	topicARN := "arn:aws:sns:us-east-1:000000000000:order-events"
-	wantGCPRes := "projects/demo-gcp-migration-bridges/topics/sns-order-events"
+	wantGCPRes := "projects/demo-cloud-migration-bridges/topics/sns-order-events"
 
 	assertAuditFields := func(op string, form url.Values) {
 		t.Helper()
@@ -1478,7 +1478,7 @@ func TestSQSQueueURLTrustForwardedHost(t *testing.T) {
 			BridgeName:   "aws-sqs-sns",
 			ListenAddr:   "0.0.0.0:8083",
 			AuthMode:     auth.AuthModeWorkloadPassthrough,
-			GCPProjectID: "demo-gcp-migration-bridges",
+			GCPProjectID: "demo-cloud-migration-bridges",
 			GCPRegion:    "us-central1",
 			STS:          bridgecore.STSConfig{AWSAccountID: "000000000000", AWSRegion: "us-east-1", DefaultDuration: time.Hour},
 		}

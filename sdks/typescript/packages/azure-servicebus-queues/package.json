@@ -1,5 +1,5 @@
 {
-  "name": "@gcp-migration-bridges/azure-servicebus-queues",
+  "name": "@cloud-migration-bridges/azure-servicebus-queues",
   "version": "0.1.0",
   "description": "Stage 2 source-compatible Azure Service Bus & Queue Storage wrappers backed by Cloud Pub/Sub with 4-layer audit attribution",
   "license": "Apache-2.0",
@@ -24,7 +24,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@gcp-migration-bridges/core": "workspace:*",
+    "@cloud-migration-bridges/core": "workspace:*",
     "@google-cloud/pubsub": "^4.9.0"
   }
 }

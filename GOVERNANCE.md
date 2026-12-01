@@ -1,6 +1,6 @@
 # Project Governance
 
-`gcp-migration-bridges` is an open, vendor-neutral community project licensed under the [Apache License 2.0](LICENSE).
+`cloud-migration-bridges` is an open, vendor-neutral community project licensed under the [Apache License 2.0](LICENSE).
 
 ## 1. Roles & Responsibilities
 
@@ -34,7 +34,7 @@ To prevent maintenance-surface explosion and keep reliability high across releas
 2. **Tiered Stage 2 SDK Sustainability (`Stage 1 → Stage 3` Default):**
    - **Default Migration Path (`Stage 1 → Stage 3`):** For stateless, event-driven, and low-call-density workloads, **`Stage 1` (`sidecar_spec`) → `Stage 3` (direct native Google Cloud SDK cutover via `deployment_topology = "resources_only"`)** is the default recommended path. Stage 2 is an optional accelerator rather than a mandatory intermediate hop.
    - Full hand-crafted 5-language Stage 2 wrapper SDKs (**Tier-A**) are reserved for high-call-site-density stateful data planes (`01`–`04`, `09`–`11`) alongside shared `sdks/*/core` packages.
-   - Low-call-site-density event buses, streaming adapters, and serverless runtime shims (**Tier-B**: `05`–`08`, `12`, and Tier-2 bridges) use deterministic manifest-generated envelopes ([`tools/sdkgen`](tools/sdkgen/cmd/sdkgen/main.go), indexed in [`sdks/TIER_B_CONFORMANCE_MATRIX.md`](sdks/TIER_B_CONFORMANCE_MATRIX.md)) exposing `stage2_sdk_config` binding, `.native` / `.NativeClient` escape hatches, and `with_audit_actor(...)`—or transition directly from Stage 1 (`sidecar_spec`) to Stage 3 (`resources_only`).
+   - Low-call-site-density event buses, streaming adapters, and serverless runtime shims (**Tier-B**: `05`–`08`, `12`, and Tier-2 bridges) transition directly from **Stage 1 (`sidecar_spec`) Go Gateways to Stage 3 (`resources_only`) native Google Cloud SDKs**, optionally using the shared `Stage2SDKConfig` / `Stage2Envelope` (`.native` + `with_audit_actor(...)`) helper in `sdks/*/core`—with zero separate Tier-B Stage 2 wrapper packages.
 3. **Strict Semantic Fidelity Over Silent Approximation:**
    - Bridges MUST default to `BRIDGE_SEMANTIC_MODE=strict`, returning structured `400`/`501` errors (`X-Bridge-Error-Origin: bridge-semantic-strict`) whenever a requested consistency, atomicity, or isolation guarantee cannot be honored by the active `BACKEND_PROFILE`. Relaxed approximations require explicit operator opt-in via `BRIDGE_ALLOW_RELAXED_SEMANTICS`.
 4. **Category 0 Native GCP Graduation & Retirement SLA:**

@@ -136,19 +136,19 @@ def _run_stage2_parity(env: dict[str, str]) -> dict[str, float]:
         label="Stage 2 Python aws-sqs-sns parity",
     )
     _run(
-        ["pnpm", "--filter", "@gcp-migration-bridges/core", "build"],
+        ["pnpm", "--filter", "@cloud-migration-bridges/core", "build"],
         cwd=REPO_ROOT / "sdks" / "typescript",
         env=env,
-        label="Build TypeScript @gcp-migration-bridges/core",
+        label="Build TypeScript @cloud-migration-bridges/core",
     )
     timings["typescript_cosmos"] = _run(
-        ["pnpm", "--filter", "@gcp-migration-bridges/azure-cosmos-nosql", "test"],
+        ["pnpm", "--filter", "@cloud-migration-bridges/azure-cosmos-nosql", "test"],
         cwd=REPO_ROOT / "sdks" / "typescript",
         env=env,
         label="Stage 2 TypeScript azure-cosmos-nosql parity",
     )
     timings["typescript_sqssns"] = _run(
-        ["pnpm", "--filter", "@gcp-migration-bridges/aws-sqs-sns", "test"],
+        ["pnpm", "--filter", "@cloud-migration-bridges/aws-sqs-sns", "test"],
         cwd=REPO_ROOT / "sdks" / "typescript",
         env=env,
         label="Stage 2 TypeScript aws-sqs-sns parity",
@@ -169,7 +169,7 @@ def _run_stage2_parity(env: dict[str, str]) -> dict[str, float]:
         [
             "dotnet",
             "test",
-            "tests/GcpMigrationBridges.Azure.Cosmos.Tests/GcpMigrationBridges.Azure.Cosmos.Tests.csproj",
+            "tests/CloudMigrationBridges.Azure.Cosmos.Tests/CloudMigrationBridges.Azure.Cosmos.Tests.csproj",
             "--configuration",
             "Release",
             "--nologo",
@@ -182,7 +182,7 @@ def _run_stage2_parity(env: dict[str, str]) -> dict[str, float]:
         [
             "dotnet",
             "test",
-            "tests/GcpMigrationBridges.Aws.SqsSns.Tests/GcpMigrationBridges.Aws.SqsSns.Tests.csproj",
+            "tests/CloudMigrationBridges.Aws.SqsSns.Tests/CloudMigrationBridges.Aws.SqsSns.Tests.csproj",
             "--configuration",
             "Release",
             "--nologo",

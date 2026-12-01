@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/auth"
 )
 
 func getFreeLocalAddr(t *testing.T) string {

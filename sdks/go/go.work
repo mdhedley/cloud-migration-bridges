@@ -2,19 +2,11 @@ go 1.24.0
 
 use (
 	./awsdynamodb
-	./awseventbridge
-	./awskinesis
 	./awssqssns
 	./azblob
 	./azcosmos
-	./azeventgrid
-	./azeventhubs
 	./azservicebus
 	./core
-	./genaibedrockaoai
-	./identitycognitoentra
 	./s3adv
 	./secretskms
-	./serverless
-	./workflowsstepfunctions
 )

@@ -19,14 +19,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/bridgeboot"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/codec"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/bridgeboot"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/audit"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/codec"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/errmap"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/gcpclient"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
 func testConfig() Config {
@@ -434,7 +434,7 @@ func TestThreeAuthModesAndCPGuardThroughPipeline(t *testing.T) {
 	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
 		TestHMACSecret:   secret,
 		TestHMACKeyID:    "e2e-test-key",
-		AllowedAudiences: []string{"gcp-migration-bridges"},
+		AllowedAudiences: []string{"cloud-migration-bridges"},
 	})
 	if err != nil {
 		t.Fatalf("NewJWKSVerifier: %v", err)
@@ -704,7 +704,7 @@ func signTestHS256JWT(secret []byte, kid, sub string) string {
 		"sub":   sub,
 		"email": sub,
 		"iss":   "https://issuer.e2e.local",
-		"aud":   "gcp-migration-bridges",
+		"aud":   "cloud-migration-bridges",
 		"exp":   time.Now().Add(time.Hour).Unix(),
 	})
 	signingInput := base64.RawURLEncoding.EncodeToString(hdr) + "." + base64.RawURLEncoding.EncodeToString(claims)
@@ -940,7 +940,7 @@ func TestGenAIWorkloadPassthroughExplicitBearerAuditAndRejection(t *testing.T) {
 	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
 		TestHMACSecret:   secret,
 		TestHMACKeyID:    "e2e-test-key",
-		AllowedAudiences: []string{"gcp-migration-bridges"},
+		AllowedAudiences: []string{"cloud-migration-bridges"},
 	})
 	if err != nil {
 		t.Fatalf("NewJWKSVerifier: %v", err)
@@ -1016,7 +1016,7 @@ func TestGenAIWorkloadPassthroughActorTokenPlusForgedBearerFailsClosed(t *testin
 	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
 		TestHMACSecret:   secret,
 		TestHMACKeyID:    "e2e-test-key",
-		AllowedAudiences: []string{"gcp-migration-bridges"},
+		AllowedAudiences: []string{"cloud-migration-bridges"},
 	})
 	if err != nil {
 		t.Fatalf("NewJWKSVerifier: %v", err)

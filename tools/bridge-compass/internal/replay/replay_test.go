@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/replay"
+	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/replay"
 )
 
 func writeCaptureFixture(t *testing.T, lines []string) string {

@@ -26,16 +26,16 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/bridgeboot"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/eventhubs"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/eventhubs/amqp"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/bridgeboot"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/eventhubs"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/eventhubs/amqp"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/audit"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/cpguard"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/errmap"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/gcpclient"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
 func makeTestHS256JWT(t *testing.T, subject string) string {
@@ -50,7 +50,7 @@ func makeTestHS256JWT(t *testing.T, subject string) string {
 		"iss":   "https://issuer.e2e.local",
 		"sub":   subject,
 		"email": subject,
-		"aud":   "gcp-migration-bridges",
+		"aud":   "cloud-migration-bridges",
 		"iat":   now - 10,
 		"exp":   now + 3600,
 	})

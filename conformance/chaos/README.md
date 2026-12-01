@@ -1,6 +1,6 @@
 # Conformance Chaos Suite (`F39` — Mini-Jepsen & Lease-Expiry Nemesis)
 
-Standalone Go 1.24 (`GOWORK=off`) adversarial concurrency, linearizability, and lease-expiry chaos suite for `gcp-migration-bridges` (see [`docs/architecture/09-adversarial-battle-testing-and-chaos-gauntlets.md`](../../docs/architecture/09-adversarial-battle-testing-and-chaos-gauntlets.md) §3).
+Standalone Go 1.24 (`GOWORK=off`) adversarial concurrency, linearizability, and lease-expiry chaos suite for `cloud-migration-bridges` (see [`docs/architecture/09-adversarial-battle-testing-and-chaos-gauntlets.md`](../../docs/architecture/09-adversarial-battle-testing-and-chaos-gauntlets.md) §3).
 
 This module is intentionally isolated from `bridges/go.mod` so production Distroless bridge images remain `< 30 MB` without test-only AWS/Azure client dependencies.
 

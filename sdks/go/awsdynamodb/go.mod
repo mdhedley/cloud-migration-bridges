@@ -1,10 +1,10 @@
-module github.com/mdhedley/gcp-migration-bridges/sdks/go/awsdynamodb
+module github.com/mdhedley/cloud-migration-bridges/sdks/go/awsdynamodb
 
 go 1.24.0
 
 require (
 	cloud.google.com/go/firestore v1.18.0
-	github.com/mdhedley/gcp-migration-bridges/sdks/go/core v0.0.0
+	github.com/mdhedley/cloud-migration-bridges/sdks/go/core v0.0.0
 	google.golang.org/api v0.214.0
 	google.golang.org/grpc v1.70.0
 )
@@ -39,4 +39,4 @@ require (
 	google.golang.org/protobuf v1.35.2 // indirect
 )
 
-replace github.com/mdhedley/gcp-migration-bridges/sdks/go/core => ../core
+replace github.com/mdhedley/cloud-migration-bridges/sdks/go/core => ../core

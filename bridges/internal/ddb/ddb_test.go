@@ -11,14 +11,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/nosqlstore"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/codec"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/telemetry"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/nosqlstore"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/audit"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/codec"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/cpguard"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/telemetry"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -1106,13 +1106,18 @@ func TestBilingualNativeDotPathNoCollision(t *testing.T) {
 	}
 }
 
-func TestNewDefaultCatalogSeedsE2EDDBTable(t *testing.T) {
-	t.Setenv("E2E_DDB_TABLE", "cohort_orders_gh_123_1")
+func TestNewDefaultCatalogSeedsFromBridgeDDBTablesJSONAndIgnoresE2EDDBTable(t *testing.T) {
+	t.Setenv("E2E_DDB_TABLE", "ignored_e2e_table")
+	t.Setenv("BRIDGE_DDB_TABLES_JSON", `[{"name":"cohort_orders_gh_123_1","pk":{"name":"PK","type":"S"},"sk":{"name":"SK","type":"S"},"gsis":{"GSI1":{"name":"GSI1","isGsi":true,"pk":{"name":"GSI1PK","type":"S"},"sk":{"name":"GSI1SK","type":"S"},"projectionType":"ALL"}},"streamEnabled":true}]`)
 	cat := NewDefaultCatalog()
+
+	if _, ok := cat.Get("ignored_e2e_table"); ok {
+		t.Fatal("expected E2E_DDB_TABLE to be ignored by NewDefaultCatalog")
+	}
 
 	ts, ok := cat.Get("cohort_orders_gh_123_1")
 	if !ok {
-		t.Fatal("expected E2E_DDB_TABLE to be seeded in NewDefaultCatalog")
+		t.Fatal("expected BRIDGE_DDB_TABLES_JSON table to be seeded in NewDefaultCatalog")
 	}
 	if ts.PK.Name != "PK" || ts.PK.Type != "S" {
 		t.Fatalf("unexpected PK schema: %+v", ts.PK)
@@ -1131,10 +1136,8 @@ func TestNewDefaultCatalogSeedsE2EDDBTable(t *testing.T) {
 		t.Fatal("expected default Orders table to remain seeded")
 	}
 
-	// Existing tables must not be overwritten when E2E_DDB_TABLE matches an existing name.
-	t.Setenv("E2E_DDB_TABLE", "LedgerNumSK")
-	catExisting := NewDefaultCatalog()
-	ledger, ok := catExisting.Get("LedgerNumSK")
+	// Default LedgerNumSK remains seeded with numeric SK when BRIDGE_DDB_TABLES_JSON does not override it.
+	ledger, ok := cat.Get("LedgerNumSK")
 	if !ok || ledger.SK == nil || ledger.SK.Type != "N" {
 		t.Fatalf("expected existing LedgerNumSK numeric SK to be preserved, got %+v (ok=%v)", ledger, ok)
 	}

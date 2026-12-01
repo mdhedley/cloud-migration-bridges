@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/mdhedley/gcp-migration-bridges/manifests/schema.json",
+  "$id": "https://github.com/mdhedley/cloud-migration-bridges/manifests/schema.json",
   "title": "GCP Migration Bridge Compatibility Manifest",
   "description": "Machine-readable capability, AST SDK detection, cryptographic identity/audit mode, operation parity, known limitation, and scaling quota manifest consumed by bridge-compass and migration CI tooling.",
   "type": "object",

@@ -7,7 +7,7 @@ import {
   METADATA_REQUEST_REASON,
   SchemaMode,
   schemaModeFromEnv,
-} from "@gcp-migration-bridges/core";
+} from "@cloud-migration-bridges/core";
 import { Firestore } from "@google-cloud/firestore";
 import {
   OVERFLOW_COLLECTION,
@@ -154,7 +154,7 @@ export class GcpCosmosClient extends BridgeClient<Firestore> {
     const fs =
       options.firestore ??
       new AuditedFirestore({
-        projectId: options.projectId ?? process.env["GCP_PROJECT_ID"] ?? "gcp-migration-bridges",
+        projectId: options.projectId ?? process.env["GCP_PROJECT_ID"] ?? "cloud-migration-bridges",
         databaseId: options.databaseId ?? "(default)",
         useBigInt: true,
       });

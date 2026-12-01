@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/conformance/mockgcp/internal/server"
+	"github.com/mdhedley/cloud-migration-bridges/conformance/mockgcp/internal/server"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/health/grpc_health_v1"

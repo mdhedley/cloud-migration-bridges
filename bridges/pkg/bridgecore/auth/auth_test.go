@@ -29,9 +29,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/gcpclient"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
 // --- Test crypto helpers (pure Go stdlib, genuine signing) ---
@@ -1448,9 +1448,19 @@ func TestVerifyUserDelegationSASCloudRunHost(t *testing.T) {
 		t.Fatalf("unexpected SASPrincipal: %+v", p)
 	}
 
-	// Regression check: without AzureAccountName, Cloud Run hostname overrides 'e2e' and fails verification.
-	if _, err := auth.VerifyUserDelegationSAS(context.Background(), req, "", deriver, clock); !errors.Is(err, auth.ErrInvalidSAS) {
-		t.Fatalf("VerifyUserDelegationSAS with empty accountName on Cloud Run host err = %v, want ErrInvalidSAS", err)
+	// Without AzureAccountName, non-.blob. Cloud Run host uses path-style /e2e/mybucket/... and succeeds.
+	pEmpty, err := auth.VerifyUserDelegationSAS(context.Background(), req, "", deriver, clock)
+	if err != nil {
+		t.Fatalf("VerifyUserDelegationSAS with empty accountName on Cloud Run host failed: %v", err)
+	}
+	if pEmpty.AccountName != "e2e" || pEmpty.SignedOid != "oid-cohort" {
+		t.Fatalf("unexpected SASPrincipal with empty accountName: %+v", pEmpty)
+	}
+
+	// Genuine .blob. virtual host with mismatched account still overrides empty AzureAccountName and fails verification.
+	wrongBlobReq := httptest.NewRequest(http.MethodGet, "https://wrongacct.blob.core.windows.net/mybucket/cohort/run1/obj.txt?"+q, nil)
+	if _, err := auth.VerifyUserDelegationSAS(context.Background(), wrongBlobReq, "", deriver, clock); !errors.Is(err, auth.ErrInvalidSAS) {
+		t.Fatalf("VerifyUserDelegationSAS on wrongacct.blob.core.windows.net err = %v, want ErrInvalidSAS", err)
 	}
 }
 
@@ -1880,7 +1890,7 @@ func TestJWKSVerifierOptInTestHMACSecret(t *testing.T) {
 
 	v, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
 		AllowedIssuers:   []string{"https://issuer.e2e.local"},
-		AllowedAudiences: []string{"gcp-migration-bridges"},
+		AllowedAudiences: []string{"cloud-migration-bridges"},
 		TestHMACSecret:   secret,
 		TestHMACKeyID:    "e2e-test-key",
 		Clock:            func() time.Time { return now },
@@ -1906,7 +1916,7 @@ func TestJWKSVerifierOptInTestHMACSecret(t *testing.T) {
 		"sub":   "alice@corp.com",
 		"email": "alice@corp.com",
 		"iss":   "https://issuer.e2e.local",
-		"aud":   "gcp-migration-bridges",
+		"aud":   "cloud-migration-bridges",
 		"exp":   now.Add(time.Hour).Unix(),
 	}
 
@@ -1926,7 +1936,7 @@ func TestJWKSVerifierOptInTestHMACSecret(t *testing.T) {
 	expClaims := map[string]any{
 		"sub": "alice@corp.com",
 		"iss": "https://issuer.e2e.local",
-		"aud": "gcp-migration-bridges",
+		"aud": "cloud-migration-bridges",
 		"exp": now.Add(-time.Minute).Unix(),
 	}
 	if _, err := v.Verify(context.Background(), signHS("HS256", "e2e-test-key", secret, expClaims)); !errors.Is(err, auth.ErrExpiredToken) {
@@ -1942,7 +1952,7 @@ func TestCosmosAADAuthorizationFederated(t *testing.T) {
 	now := time.Now().UTC()
 	v, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
 		AllowedIssuers:   []string{"https://issuer.e2e.local"},
-		AllowedAudiences: []string{"gcp-migration-bridges"},
+		AllowedAudiences: []string{"cloud-migration-bridges"},
 		TestHMACSecret:   secret,
 		TestHMACKeyID:    "e2e-test-key",
 	})
@@ -1972,7 +1982,7 @@ func TestCosmosAADAuthorizationFederated(t *testing.T) {
 	tok := signHS("HS256", "e2e-test-key", secret, map[string]any{
 		"sub": "cosmos-user@corp.com",
 		"iss": "https://issuer.e2e.local",
-		"aud": "gcp-migration-bridges",
+		"aud": "cloud-migration-bridges",
 		"exp": now.Add(time.Hour).Unix(),
 	})
 
@@ -2071,7 +2081,7 @@ func TestMultiHeaderAuthorizationSmugglingAndCosmosAADOrder(t *testing.T) {
 	now := time.Now().UTC()
 	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
 		AllowedIssuers:   []string{"https://issuer.e2e.local"},
-		AllowedAudiences: []string{"gcp-migration-bridges"},
+		AllowedAudiences: []string{"cloud-migration-bridges"},
 		TestHMACSecret:   secret,
 		TestHMACKeyID:    "e2e-test-key",
 	})
@@ -2085,7 +2095,7 @@ func TestMultiHeaderAuthorizationSmugglingAndCosmosAADOrder(t *testing.T) {
 		pb, _ := json.Marshal(map[string]any{
 			"sub": sub,
 			"iss": "https://issuer.e2e.local",
-			"aud": "gcp-migration-bridges",
+			"aud": "cloud-migration-bridges",
 			"exp": now.Add(time.Hour).Unix(),
 		})
 		si := base64.RawURLEncoding.EncodeToString(hb) + "." + base64.RawURLEncoding.EncodeToString(pb)
@@ -2220,7 +2230,7 @@ func TestParseBearerTokenAndHTABRegressions(t *testing.T) {
 		TestHMACSecret:   hmacSecret,
 		TestHMACKeyID:    "k1",
 		AllowedIssuers:   []string{"https://issuer.test"},
-		AllowedAudiences: []string{"gcp-migration-bridges"},
+		AllowedAudiences: []string{"cloud-migration-bridges"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -2231,7 +2241,7 @@ func TestParseBearerTokenAndHTABRegressions(t *testing.T) {
 	pb, _ := json.Marshal(map[string]any{
 		"sub": "alice@corp.com",
 		"iss": "https://issuer.test",
-		"aud": "gcp-migration-bridges",
+		"aud": "cloud-migration-bridges",
 		"exp": now.Add(10 * time.Minute).Unix(),
 	})
 	si := base64.RawURLEncoding.EncodeToString(hb) + "." + base64.RawURLEncoding.EncodeToString(pb)

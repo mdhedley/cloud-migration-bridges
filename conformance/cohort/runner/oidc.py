@@ -25,7 +25,7 @@ from typing import Any
 sys.dont_write_bytecode = True
 
 OIDC_ISSUER_DEFAULT = "https://issuer.e2e.local"
-OIDC_AUDIENCE_DEFAULT = "gcp-migration-bridges"
+OIDC_AUDIENCE_DEFAULT = "cloud-migration-bridges"
 
 
 def b64url_encode(raw: bytes) -> str:

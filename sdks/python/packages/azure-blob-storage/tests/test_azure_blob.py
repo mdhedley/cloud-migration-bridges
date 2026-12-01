@@ -3,7 +3,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock
 
 import pytest
-from gcp_migration_bridges.azure.blob import (
+from cloud_migration_bridges.azure.blob import (
     BlobClient,
     BlobLeaseClient,
     BlobNotFoundError,

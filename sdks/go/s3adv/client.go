@@ -16,7 +16,7 @@ import (
 	"strings"
 
 	"cloud.google.com/go/storage"
-	"github.com/mdhedley/gcp-migration-bridges/sdks/go/core"
+	"github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
 	"google.golang.org/api/googleapi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"

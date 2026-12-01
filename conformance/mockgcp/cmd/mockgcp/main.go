@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/conformance/mockgcp/internal/server"
+	"github.com/mdhedley/cloud-migration-bridges/conformance/mockgcp/internal/server"
 )
 
 func envOrDefault(key, fallback string) string {

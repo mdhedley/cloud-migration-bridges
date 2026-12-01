@@ -109,7 +109,7 @@ When `--json-report <path>` is passed, the runner writes a structured `e2e.repor
   "schemaVersion": "e2e.report.v1",
   "mode": "e2e",
   "timestampUtc": "2026-11-27T22:00:00Z",
-  "repoRoot": "/path/to/gcp-migration-bridges",
+  "repoRoot": "/path/to/cloud-migration-bridges",
   "summary": {
     "total": 328,
     "passed": 328,

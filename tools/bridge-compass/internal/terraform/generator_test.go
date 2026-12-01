@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/scanner"
-	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/terraform"
+	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/scanner"
+	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/terraform"
 )
 
 func TestGenerateAndTerraformFmt(t *testing.T) {

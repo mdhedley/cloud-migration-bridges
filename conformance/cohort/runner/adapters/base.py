@@ -453,7 +453,7 @@ class AdapterContext:
         return env
 
     def audit_headers(self, op_name: str, actor: str | None = None) -> dict[str, str]:
-        act = actor or f"cohort-{self.entry.cohort_id.lower()}-{self.run_id}@ci.gcp-migration-bridges.dev"
+        act = actor or f"cohort-{self.entry.cohort_id.lower()}-{self.run_id}@ci.cloud-migration-bridges.dev"
         reason = f"actor={act};src={op_name};trace={self.run_id}"
         self.evidence.record_audit_marker(
             cohort_id=self.entry.cohort_id,
@@ -786,7 +786,7 @@ def make_hs256_jwt(subject: str) -> str:
             "iss": "https://issuer.e2e.local",
             "sub": subject,
             "email": subject,
-            "aud": "gcp-migration-bridges",
+            "aud": "cloud-migration-bridges",
             "iat": now - 10,
             "exp": now + 3600,
         },

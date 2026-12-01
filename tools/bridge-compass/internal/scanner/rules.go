@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/manifests"
+	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/manifests"
 )
 
 const (

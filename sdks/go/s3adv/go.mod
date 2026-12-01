@@ -1,10 +1,10 @@
-module github.com/mdhedley/gcp-migration-bridges/sdks/go/s3adv
+module github.com/mdhedley/cloud-migration-bridges/sdks/go/s3adv
 
 go 1.24.0
 
 require (
 	cloud.google.com/go/storage v1.56.0
-	github.com/mdhedley/gcp-migration-bridges/sdks/go/core v0.0.0
+	github.com/mdhedley/cloud-migration-bridges/sdks/go/core v0.0.0
 	google.golang.org/api v0.243.0
 	google.golang.org/grpc v1.74.2
 )
@@ -57,4 +57,4 @@ require (
 	google.golang.org/protobuf v1.36.6 // indirect
 )
 
-replace github.com/mdhedley/gcp-migration-bridges/sdks/go/core => ../core
+replace github.com/mdhedley/cloud-migration-bridges/sdks/go/core => ../core

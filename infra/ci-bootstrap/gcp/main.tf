@@ -14,7 +14,7 @@ terraform {
 
 variable "project_id" {
   type        = string
-  description = "Dedicated isolated GCP project ID for gcp-migration-bridges CI (e.g., gcp-migration-bridges-ci)."
+  description = "Dedicated isolated GCP project ID for cloud-migration-bridges CI (e.g., gcp-migration-bridges-ci)."
 }
 
 variable "billing_account_id" {
@@ -30,7 +30,7 @@ variable "region" {
 
 variable "github_repo" {
   type        = string
-  default     = "mdhedley/gcp-migration-bridges"
+  default     = "mdhedley/cloud-migration-bridges"
   description = "GitHub owner/repo allowed to federate via OIDC."
 }
 
@@ -116,7 +116,7 @@ resource "google_project_service" "apis" {
 resource "google_iam_workload_identity_pool" "github_ci" {
   workload_identity_pool_id = "github-actions-ci-pool"
   display_name              = "GitHub Actions CI Pool"
-  description               = "OIDC Federation for gcp-migration-bridges CI (can be disabled by $25 budget kill-switch)"
+  description               = "OIDC Federation for cloud-migration-bridges CI (can be disabled by $25 budget kill-switch)"
   depends_on                = [google_project_service.apis]
 }
 

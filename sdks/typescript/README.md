@@ -3,8 +3,8 @@
 Node.js 20+ / TypeScript 5+ strict ESM source-compatible wrapper libraries matching `@aws-sdk/client-*` (Command pattern) and `@azure/*` client interfaces, backed by official `@google-cloud/*` gRPC SDKs with `.native` escape hatches.
 
 - **Workspace Manager:** `pnpm` (`pnpm-workspace.yaml` + `pnpm-lock.yaml`)
-- **Core Package:** `@gcp-migration-bridges/core` (zero runtime dependencies, strict `NodeNext` ESM)
-- **Bridge Convention:** `@gcp-migration-bridges/<bridge>`
+- **Core Package:** `@cloud-migration-bridges/core` (zero runtime dependencies, strict `NodeNext` ESM)
+- **Bridge Convention:** `@cloud-migration-bridges/<bridge>`
 - **Scoped Audit Propagation:** `AsyncLocalStorage.run(...)` via `client.withAuditActor(actor, fn)` and immutable `client.forAuditActor(actor)`
 
 ## Build, Typecheck & Test

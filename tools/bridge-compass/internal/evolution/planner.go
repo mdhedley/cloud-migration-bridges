@@ -7,8 +7,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/manifests"
-	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/scanner"
+	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/manifests"
+	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/scanner"
 )
 
 // PlanStep represents a Stage 1 -> Stage 2 -> Stage 3 evolution entry for a call site.
@@ -194,7 +194,7 @@ func renderMarkdown(plan *Plan) []byte {
 	buf.WriteString("# `bridge-compass` Stage 1 -> Stage 2 -> Stage 3 Evolution Plan\n\n")
 	fmt.Fprintf(&buf, "- **Target**: `%s`\n", plan.TargetPath)
 	fmt.Fprintf(&buf, "- **Target Stage**: `%s`\n", plan.TargetStage)
-	buf.WriteString("- **Recommended Default Path**: `Stage 1 -> Stage 3` (`deployment_topology = \"resources_only\"`, with Stage 2 optional for high-call-density Tier-A or `tools/sdkgen` Tier-B envelopes)\n")
+	buf.WriteString("- **Recommended Default Path**: `Stage 1 -> Stage 3` (`deployment_topology = \"resources_only\"`, with Stage 2 optional for high-call-density Tier-A packages or `sdks/*/core` config/audit helpers)\n")
 	buf.WriteString("- **Stage 1 Topology**: `deployment_topology = \"sidecar_spec\"` (`SCHEMA_MODE=BILINGUAL_NATIVE`, `AUTH_MODE=FEDERATED_PRINCIPAL`)\n")
 	buf.WriteString("- **Stage 3 Retirement Topology**: `deployment_topology = \"resources_only\"` (retires Stage 1 sidecar compute with zero data migration)\n\n")
 
@@ -248,17 +248,43 @@ func renderMarkdown(plan *Plan) []byte {
 	return buf.Bytes()
 }
 
+func isTierBSlug(slug string) bool {
+	switch slug {
+	case "aws-eventbridge", "aws-kinesis", "azure-eventgrid", "azure-eventhubs",
+		"serverless-runtime-shims", "genai-bedrock-aoai", "workflows-stepfunctions", "identity-cognito-entra":
+		return true
+	default:
+		return false
+	}
+}
+
 func wrapperPackageFor(lang, slug string, m manifests.Manifest) string {
 	if id, ok := m.SDKIdentifiers.ByLanguage(lang); ok && id.Stage2WrapperPackage != "" {
 		return id.Stage2WrapperPackage
 	}
+	if isTierBSlug(slug) {
+		switch strings.ToLower(lang) {
+		case "python":
+			return "cloud-migration-bridges-core (Stage 1 -> Stage 3 direct)"
+		case "typescript", "javascript":
+			return "@cloud-migration-bridges/core (Stage 1 -> Stage 3 direct)"
+		case "java":
+			return "io.github.mdhedley:core (Stage 1 -> Stage 3 direct)"
+		case "csharp":
+			return "CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct)"
+		case "go":
+			return "github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct)"
+		default:
+			return "cloud-migration-bridges-core (Stage 1 -> Stage 3 direct)"
+		}
+	}
 	switch strings.ToLower(lang) {
 	case "python":
-		return "gcp-migration-bridges-" + slug
+		return "cloud-migration-bridges-" + slug
 	case "typescript", "javascript":
-		return "@gcp-migration-bridges/" + slug
+		return "@cloud-migration-bridges/" + slug
 	case "java":
-		return "dev.gcpbridges:" + slug
+		return "io.github.mdhedley:" + slug
 	case "csharp":
 		parts := strings.Split(slug, "-")
 		for i, p := range parts {
@@ -266,11 +292,11 @@ func wrapperPackageFor(lang, slug string, m manifests.Manifest) string {
 				parts[i] = strings.ToUpper(p[:1]) + p[1:]
 			}
 		}
-		return "GcpMigrationBridges." + strings.Join(parts, ".")
+		return "CloudMigrationBridges." + strings.Join(parts, ".")
 	case "go":
-		return "github.com/mdhedley/gcp-migration-bridges/sdks/go/" + strings.ReplaceAll(slug, "-", "")
+		return "github.com/mdhedley/cloud-migration-bridges/sdks/go/" + strings.ReplaceAll(slug, "-", "")
 	default:
-		return "gcp-migration-bridges-" + slug
+		return "cloud-migration-bridges-" + slug
 	}
 }
 

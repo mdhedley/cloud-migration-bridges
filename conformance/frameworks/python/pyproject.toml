@@ -1,7 +1,7 @@
 [project]
 name = "polyglot-frameworks-python"
 version = "0.1.0"
-description = "Polyglot ORM and framework conformance tests for gcp-migration-bridges (F34)"
+description = "Polyglot ORM and framework conformance tests for cloud-migration-bridges (F34)"
 requires-python = ">=3.11"
 dependencies = [
     "boto3>=1.35.0",

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Executable CLI runner for the gcp-migration-bridges opaque-box E2E suite.
+"""Executable CLI runner for the cloud-migration-bridges opaque-box E2E suite.
 
 Exit codes:
   0: All selected tests (or --self-test) PASSED, or --list matched >= 1 test.
@@ -211,7 +211,7 @@ class _LiveAuthTestContext(TestContext):
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="run_e2e.py",
-        description="Opaque-box End-to-End (E2E) test runner for gcp-migration-bridges.",
+        description="Opaque-box End-to-End (E2E) test runner for cloud-migration-bridges.",
     )
     parser.add_argument(
         "--tier",

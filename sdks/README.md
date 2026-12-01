@@ -6,11 +6,11 @@ This directory houses the **Stage 2 Source-Compatible Wrapper Libraries** across
 
 | Language | Workspace | Core Package | Bridge Naming Convention | Native Escape Hatch |
 |---|---|---|---|---|
-| **Python** (3.11+) | [`sdks/python/`](python/README.md) | `gcp-migration-bridges-core` (`gcp_migration_bridges.core`) | `gcp-migration-bridges-<bridge>` | `client.native` |
-| **TypeScript / Node.js** (20+) | [`sdks/typescript/`](typescript/README.md) | `@gcp-migration-bridges/core` | `@gcp-migration-bridges/<bridge>` | `client.native` |
-| **Java** (21+) | [`sdks/java/`](java/README.md) | `dev.gcpbridges:core` (`dev.gcpbridges.core`) | `dev.gcpbridges:<bridge>` | `client.nativeClient()` |
-| **C# / .NET** (8.0+) | [`sdks/dotnet/`](dotnet/README.md) | `GcpMigrationBridges.Core` | `GcpMigrationBridges.<Cloud>.<Service>` | `client.NativeClient` |
-| **Go** (1.24+) | [`sdks/go/`](go/README.md) | `github.com/mdhedley/gcp-migration-bridges/sdks/go/core` | `.../sdks/go/<bridge>` | `client.Native()` |
+| **Python** (3.11+) | [`sdks/python/`](python/README.md) | `cloud-migration-bridges-core` (`cloud_migration_bridges.core`) | `cloud-migration-bridges-<bridge>` | `client.native` |
+| **TypeScript / Node.js** (20+) | [`sdks/typescript/`](typescript/README.md) | `@cloud-migration-bridges/core` | `@cloud-migration-bridges/<bridge>` | `client.native` |
+| **Java** (21+) | [`sdks/java/`](java/README.md) | `io.github.mdhedley:core` (`io.github.mdhedley.cloudmigrationbridges.core`) | `io.github.mdhedley:<bridge>` | `client.nativeClient()` |
+| **C# / .NET** (8.0+) | [`sdks/dotnet/`](dotnet/README.md) | `CloudMigrationBridges.Core` | `CloudMigrationBridges.<Cloud>.<Service>` | `client.NativeClient` |
+| **Go** (1.24+) | [`sdks/go/`](go/README.md) | `github.com/mdhedley/cloud-migration-bridges/sdks/go/core` | `.../sdks/go/<bridge>` | `client.Native()` |
 
 ## Shared Core Capabilities & Parity Contract
 
@@ -32,7 +32,7 @@ cd sdks/typescript && pnpm install --frozen-lockfile && pnpm run build && pnpm r
 cd sdks/java && mvn -B test
 
 # C# / .NET 8
-cd sdks/dotnet && dotnet test GcpMigrationBridges.sln --configuration Release
+cd sdks/dotnet && dotnet test CloudMigrationBridges.sln --configuration Release
 
 # Go 1.24 (workspace + standalone pure-Go)
 cd sdks/go && GOTOOLCHAIN=local go vet ./core/... && GOTOOLCHAIN=local go test -race -count=1 ./core/...

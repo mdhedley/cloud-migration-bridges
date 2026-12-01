@@ -9,7 +9,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BOOTSTRAP_DIR="${ROOT_DIR}/infra/ci-bootstrap"
 
-GITHUB_REPO="${GITHUB_REPO:-mdhedley/gcp-migration-bridges}"
+GITHUB_REPO="${GITHUB_REPO:-mdhedley/cloud-migration-bridges}"
 GCP_PROJECT_ID="${GCP_PROJECT_ID:?Set GCP_PROJECT_ID (e.g. export GCP_PROJECT_ID=gcp-migration-bridges-ci)}"
 GCP_BILLING_ACCOUNT="${GCP_BILLING_ACCOUNT:?Set GCP_BILLING_ACCOUNT (e.g. export GCP_BILLING_ACCOUNT=012345-6789AB-CDEF01)}"
 AZURE_SUBSCRIPTION_ID="${AZURE_SUBSCRIPTION_ID:-}"

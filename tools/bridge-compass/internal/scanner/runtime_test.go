@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/report"
-	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/scanner"
+	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/report"
+	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/scanner"
 )
 
 func TestScanWithProfileMergesRuntimeObservations(t *testing.T) {

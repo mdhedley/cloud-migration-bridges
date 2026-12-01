@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mdhedley/gcp-migration-bridges/sdks/go/azcosmos"
+	"github.com/mdhedley/cloud-migration-bridges/sdks/go/azcosmos"
 )
 
 type queryGoldenFile struct {

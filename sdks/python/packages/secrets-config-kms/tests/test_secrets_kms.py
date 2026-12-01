@@ -4,12 +4,12 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from gcp_migration_bridges.aws.kms import KMSClient
-from gcp_migration_bridges.aws.secretsmanager import SecretsManagerClient
-from gcp_migration_bridges.aws.ssm import SSMClient
-from gcp_migration_bridges.azure.appconfiguration import ConfigurationClient, ConfigurationSetting
-from gcp_migration_bridges.azure.keyvault import CertificateClient, KeyClient, SecretClient
-from gcp_migration_bridges.secrets_kms import (
+from cloud_migration_bridges.aws.kms import KMSClient
+from cloud_migration_bridges.aws.secretsmanager import SecretsManagerClient
+from cloud_migration_bridges.aws.ssm import SSMClient
+from cloud_migration_bridges.azure.appconfiguration import ConfigurationClient, ConfigurationSetting
+from cloud_migration_bridges.azure.keyvault import CertificateClient, KeyClient, SecretClient
+from cloud_migration_bridges.secrets_kms import (
     AccessDeniedException,
     InvalidCiphertextException,
     KeyVaultError,

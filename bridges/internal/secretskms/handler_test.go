@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/errmap"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
 func newTestSKHandler(t *testing.T) (*Handler, string) {
@@ -29,7 +29,7 @@ func newTestSKHandler(t *testing.T) (*Handler, string) {
 		TestHMACSecret:   []byte(secret),
 		TestHMACKeyID:    "e2e-test-key",
 		AllowedIssuers:   []string{"https://issuer.e2e.local"},
-		AllowedAudiences: []string{"gcp-migration-bridges"},
+		AllowedAudiences: []string{"cloud-migration-bridges"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -85,7 +85,7 @@ func mintHMACJWT(t *testing.T, secret, email string) string {
 		"iss":   "https://issuer.e2e.local",
 		"sub":   email,
 		"email": email,
-		"aud":   "gcp-migration-bridges",
+		"aud":   "cloud-migration-bridges",
 		"iat":   now - 10,
 		"exp":   now + 3600,
 	})

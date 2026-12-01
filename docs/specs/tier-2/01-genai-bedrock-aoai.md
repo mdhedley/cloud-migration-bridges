@@ -7,7 +7,7 @@
 | **Tier** | Tier-2 (Generative AI & Foundation Model Inference) |
 | **Source Services** | AWS Bedrock Runtime (`Converse`, `ConverseStream`, `InvokeModel`, `InvokeModelWithResponseStream`, Bedrock Guardrails) & Azure OpenAI Service (`Chat Completions`, `Responses API`, `Embeddings`, Azure AI Content Safety) |
 | **Target GCP Services** | Vertex AI (`generateContent`, `streamGenerateContent`, OpenAI-Compatible Endpoint, Model Garden `rawPredict`/`streamRawPredict`, Vertex Embeddings `predict`) & Google Cloud Model Armor (`sanitizeUserPrompt`, `sanitizeModelResponse`) |
-| **Stage 1 Binary & Port** | `ghcr.io/mdhedley/gcp-migration-bridges/genai-bedrock-aoai` (`127.0.0.1:8092`, Go 1.24, distroless nonroot, `<26 MB`) |
+| **Stage 1 Binary & Port** | `ghcr.io/mdhedley/cloud-migration-bridges/genai-bedrock-aoai` (`127.0.0.1:8092`, Go 1.24, distroless nonroot, `<26 MB`) |
 | **Terraform Module** | `//terraform/modules/genai-bedrock-aoai` |
 | **Default Data Mode** | `BILINGUAL_NATIVE` (`STRICT_ENVELOPE` opt-in) |
 | **Default Identity & Audit Mode** | `FEDERATED_PRINCIPAL` (`VERIFIED_HMAC_MAPPING` & `127.0.0.1`-only `WORKLOAD_PASSTHROUGH` supported; `audit_profile = "mutations_and_denials"`) |
@@ -164,19 +164,19 @@ If `MODEL_ROUTING_MAP` does not contain an explicit override for `{modelId}` or 
 
 ---
 
-## 4. Stage 2 5-Language SDKs & Composable Terraform Module
+## 4. Stage 1 &rarr; Stage 3 Direct Cutover, `sdks/*/core` & Composable Terraform Module
 
-### 4.1 Canonical Stage 2 SDK Packages (`sdks/`)
+### 4.1 Stage 1 &rarr; Stage 3 + Shared `sdks/*/core` Helper
 
-Per the repository-wide Stage 2 naming contract (and Tier-B `tools/sdkgen` + idiomatic adapter architecture in [`08-platform-drift-and-production-resilience.md`](../../architecture/08-platform-drift-and-production-resilience.md)):
+Because `genai-bedrock-aoai` is a **Tier-B** bridge, there are no separate Stage 2 GenAI wrapper packages. Workloads graduate directly from the **Stage 1 Go Gateway** (`:8092`) to **native Google Cloud Vertex AI / `google-genai` SDKs** (`resources_only`), optionally using `Stage2SDKConfig` + `Stage2Envelope` in `sdks/*/core` (per [`08-platform-drift-and-production-resilience.md`](../../architecture/08-platform-drift-and-production-resilience.md)):
 
-| Language | Package Coordinates | Primary Client Classes & Escape Hatch |
+| Language | `core` Package Coordinates | Native GCP Client (`.native`) & Audit Helper |
 | :--- | :--- | :--- |
-| **Python** | `gcp-migration-bridges-genai-bedrock-aoai` (`sdks/python/packages/genai-bedrock-aoai`) | `BedrockRuntimeBridgeClient`, `AzureOpenAIBridgeClient` (`client.native`, `with client.with_audit_actor(...)`) |
-| **TypeScript** | `@gcp-migration-bridges/genai-bedrock-aoai` (`sdks/typescript/packages/genai-bedrock-aoai`) | `BedrockRuntimeBridgeClient`, `AzureOpenAIBridgeClient` (`client.native`, `client.withAuditActor(...)`) |
-| **Java 21** | `dev.gcpbridges:genai-bedrock-aoai` (`sdks/java/genai-bedrock-aoai`) | `GcpBedrockRuntimeClient`, `GcpAzureOpenAIClient` (`client.nativeClient()`, `client.withAuditActor(...)`) |
-| **C# / .NET 8** | `GcpMigrationBridges.Genai.Bedrock.Aoai` (`sdks/dotnet/src/GcpMigrationBridges.Genai.Bedrock.Aoai`) | `BedrockRuntimeBridgeClient`, `AzureOpenAIBridgeClient` (`client.NativeClient`, `client.WithAuditActor(...)`) |
-| **Go 1.24** | `github.com/mdhedley/gcp-migration-bridges/sdks/go/genaibedrockaoai` (`sdks/go/genaibedrockaoai`) | `genaibedrockaoai.NewClient` (`client.Native()`, `core.WithAuditActor(ctx, ...)`) |
+| **Python** | `cloud-migration-bridges-core` (`sdks/python/packages/core`) | `google.genai.Client` (`Stage2Envelope`, `Stage2SdkConfig`, `with_audit_actor(...)`) |
+| **TypeScript** | `@cloud-migration-bridges/core` (`sdks/typescript/packages/core`) | `@google/genai` (`Stage2Envelope`, `loadStage2SdkConfigFromEnv`, `withAuditActor(...)`) |
+| **Java 21** | `io.github.mdhedley:core` (`sdks/java/core`) | `com.google.genai.Client` (`Stage2Envelope`, `Stage2SdkConfig`, `withAuditActor(...)`) |
+| **C# / .NET 8** | `CloudMigrationBridges.Core` (`sdks/dotnet/src/CloudMigrationBridges.Core`) | `Google.Cloud.AIPlatform.V1` (`Stage2Envelope`, `Stage2SdkConfig`, `WithAuditActor(...)`) |
+| **Go 1.24** | `github.com/mdhedley/cloud-migration-bridges/sdks/go/core` (`sdks/go/core`) | `google.golang.org/genai` (`NewStage2Envelope`, `LoadStage2SDKConfigFromEnv`, `core.WithAuditActor(ctx, ...)`) |
 
 ### 4.2 Terraform Module (`terraform/modules/genai-bedrock-aoai/`)
 
@@ -192,4 +192,4 @@ Wraps `../_shared` (`listen_port = 8092`, `source_cloud = "multi-cloud"`) and pr
 
 1. **Embedding Vector Space Incompatibility Alert (`LIM-T201-01`):** Switching runtime embedding calls from OpenAI `text-embedding-3-*` / Titan to `gemini-embedding-001` preserves vector *dimensionality* (`outputDimensionality = 1536`), avoiding database DDL changes, **but vector cosine spaces are model-specific**—existing stored vectors MUST be re-embedded via a one-time Vertex Batch Prediction job before query cutover.
 2. **Vertex Dynamic Shared Quota (DSQ) & Regional Failover (`SCALE-T201-01`):** Maps Vertex `429 RESOURCE_EXHAUSTED` to Bedrock `429 ThrottlingException` / Azure `429 Too Many Requests` (`Retry-After` + `X-Bridge-Error-Origin: gcp-quota`) and supports comma-separated fallback locations (`VERTEX_FALLBACK_LOCATIONS=us-east5,global`).
-3. **Mandatory Verification Gates:** Must pass `go test -race ./internal/genai/...`, all 5 Stage 2 SDK test suites, `terraform test` in `terraform/modules/genai-bedrock-aoai`, and E2E tests `E2E-T1-F28-01`, `E2E-T1-F28-05`, `E2E-T2-F28-01`, `E2E-T2-F28-05`, and `E2E-T4-11`.
+3. **Mandatory Verification Gates:** Must pass `go test -race ./internal/genai/...`, `sdks/*/core` test suites across all 5 languages, `terraform test` in `terraform/modules/genai-bedrock-aoai`, and E2E tests `E2E-T1-F28-01`, `E2E-T1-F28-05`, `E2E-T2-F28-01`, `E2E-T2-F28-05`, and `E2E-T4-11`.

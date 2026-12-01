@@ -1,13 +1,13 @@
 # Platform Drift Defense, Semantic Fidelity & Day-2 Production Resilience
 
-## 1. Why Migration Bridges Fail in Practice—and How `gcp-migration-bridges` Prevents It
+## 1. Why Migration Bridges Fail in Practice—and How `cloud-migration-bridges` Prevents It
 
 Historically, multi-cloud wire-protocol proxies and database compatibility layers fail for two structural reasons:
 
 1. **Unbounded Platform Drift & Maintenance-Surface Explosion:** Source cloud providers continuously add operations, alter default SDK wire encodings (such as AWS SDKs enabling Smithy `rpc-v2-cbor` or `x-amz-checksum-crc32` by default), and introduce new API versions (`x-ms-version`), while hand-maintaining bespoke wrapper SDKs across `N bridges × M languages` overwhelms maintainers.
 2. **Real-World Production Brittleness:** Solutions pass synthetic CRUD unit tests against mocks/emulators, only to fail in production due to opinionated ORM/framework quirks (`Spring Cloud AWS`, `DynamoDBMapper`, `ElectroDB`, `EF Core Cosmos`, `MassTransit`, `Celery`), silent semantic mismatches (eventual vs. strong consistency, partial batch atomicity), dynamic runtime expressions invisible to static AST scanners, sidecar startup/shutdown race conditions, or opaque `500` errors during cutover.
 
-This specification defines the seven engineering subsystems (**Features `F31`–`F37`**) that harden `gcp-migration-bridges` against both failure modes across **Waves 2–4** and gate **`v1.0.0` (GA)**.
+This specification defines the seven engineering subsystems (**Features `F31`–`F37`**) that harden `cloud-migration-bridges` against both failure modes across **Waves 2–4** and gate **`v1.0.0` (GA)**.
 
 ```mermaid
 flowchart TB
@@ -109,22 +109,13 @@ Bridges MUST NOT chase 100% control-plane parity with AWS or Azure (e.g., S3's 1
 - `"ddl_guarded"`: Mutating resource creation (`CreateTable`, `CreateQueue`) blocked in production (`AUTO_PROVISION_DEV=false` → idempotent verify only) and owned by Terraform.
 - `"unsupported"`: Control-plane, billing, replication, or niche proprietary operation explicitly out of scope, paired with a `remediation` string pointing to Terraform or a native GCP service.
 
-### 4.2 Rule 2: Tiered Stage 2 SDK Strategy & Manifest-Driven Codegen (`tools/sdkgen/`)
-Hand-writing and maintaining **75 independent Stage 2 SDK libraries** (`15 bridges × 5 languages`) creates an unsustainable long-term surface area. Stage 2 SDKs are therefore split into two explicit engineering tiers:
+### 4.2 Rule 2: Tiered Stage 2 SDK Strategy (`core` + Tier-A vs. Direct Stage 3)
+Hand-writing and maintaining **75 independent Stage 2 SDK libraries** (`15 bridges × 5 languages`) creates an unsustainable long-term surface area. Stage 2 SDKs are therefore bounded to **40 packages** (`5 core + 35 Tier-A`):
 
 | Stage 2 Tier | Applicable Bridges | Implementation Mechanism | Rationale |
 |---|---|---|---|
 | **Tier-A: Rich Idiomatic Wrapper SDKs** | `01-aws-dynamodb`, `02-azure-cosmos-nosql`, `03-aws-sqs-sns`, `04-azure-servicebus-queues`, `09-azure-blob-storage`, `10-aws-s3-advanced`, `11-secrets-config-kms` | Shared `sdks/<lang>/core` + service-specific codec/client packages tested against `conformance/vectors/stage2-*.golden.json`. | High call-site density (hundreds of call sites per repo) where a 1-line import swap saves weeks of refactoring while retiring the sidecar. |
-| **Tier-B: Generated Thin Envelopes / Direct Stage 3** | `05-aws-eventbridge`, `06-azure-eventgrid`, `07-aws-kinesis`, `08-azure-eventhubs`, `12-serverless-runtime-shims`, plus Tier-2 (`genai`, `workflows`, `identity`) | **Generated deterministically by `tools/sdkgen/`** from `manifests/*.manifest.json` (emitting typed config loaders for `stage2_sdk_config`, `.native` GCP client accessors, `with_audit_actor(...)`, and thin publish/invoke helpers)—or direct Stage 1 → Stage 3 (`resources_only`) cutover. | Event buses, streaming consumers, and serverless entrypoints typically have `<5` call sites per service; generating thin wrappers avoids maintaining 40 bespoke hand-written packages. |
-
-#### `tools/sdkgen/` CLI Contract
-```bash
-# Regenerate deterministic Tier-B Stage 2 packages + manifest conformance tables across all 5 languages:
-go -C tools/sdkgen run ./cmd/sdkgen \
-  --manifests-dir ../../manifests \
-  --sdks-dir ../../sdks \
-  --check # Exits non-zero in PR CI if committed generated files are stale
-```
+| **Tier-B: Direct Stage 1 &rarr; Stage 3 (+ `sdks/*/core`)** | `05-aws-eventbridge`, `06-azure-eventgrid`, `07-aws-kinesis`, `08-azure-eventhubs`, `12-serverless-runtime-shims`, plus Tier-2 (`genai`, `workflows`, `identity`) | **Stage 1 Go Gateways &rarr; direct Stage 3 native Google Cloud SDKs** (`resources_only`), optionally using shared `Stage2SDKConfig` + `Stage2Envelope` (`.native`, `with_audit_actor(...)`) in `sdks/*/core`—with zero separate Tier-B Stage 2 wrapper packages. | Event buses, streaming consumers, and serverless entrypoints typically have `<5` call sites per service; consolidating config/audit binding once in `sdks/*/core` avoids maintaining 40 redundant wrapper packages. |
 
 ### 4.3 Rule 3: Category 0 Native GCP Graduation Policy
 Whenever Google Cloud launches general-availability (GA) native wire compatibility for a bridged protocol (for example, Firestore with MongoDB compatibility or Bigtable Cassandra proxy):
@@ -424,7 +415,7 @@ Passing `F37` semantic correctness on 50-item fixtures is insufficient for produ
 |---|---|---|---|
 | **`F31`** | Wave 2–3 | `conformance/scripts/check_upstream_api_drift.py`, `conformance/scripts/record_golden_vectors.py`, `conformance/vectors/upstream-spec-lock.json` | `.github/workflows/weekly-golden-vectors.yml` verifies AWS Botocore + Azure TypeSpec locks + expanded live probes. |
 | **`F32`** | Wave 2–3 | `conformance/canary/polyglot/{python,typescript,java,dotnet,go}/`, `.github/workflows/weekly-polyglot-sdk-canary.yml` | `make test-sdk-canary` passes all 5 unpinned `@latest` SDK suites against Stage 1 bridges + emulators (`$0` cloud spend). |
-| **`F33`** | Wave 3 | `tools/sdkgen/`, `manifests/schema.json`, `manifests/*.manifest.json`, `GOVERNANCE.md` | `sdkgen --check` passes in `pr-layer1-layer2.yml`; 100% of `upstream-spec-lock.json` ops classified in manifests. |
+| **`F33`** | Wave 3 | `sdks/*/core`, `manifests/schema.json`, `manifests/*.manifest.json`, `GOVERNANCE.md` | 40-package (`5 core + 35 Tier-A`) workspace tests pass; 100% of `upstream-spec-lock.json` ops classified in manifests. |
 | **`F37`** | Wave 2–3 | `conformance/queries/`, `conformance/vectors/queries/*.golden.json`, `bridges/internal/{ddb,cosmos,sqssns,servicebus,nosqlstore}/` | `make test-queries` passes `>= 1,500` oracle-recorded vectors with 4-way `memory`/`firestore`/`spanner`/`bigtable` equivalence + `FuzzFilterPushdownSoundness` + `nosqlstore.QueryStore` pushdown (DDB SK/Limit + GSI shadow index + PartiQL PK, Cosmos Firestore `WherePath` & Spanner `JSON_VALUE` SQL, `BRIDGE_MAX_RESIDUAL_SCAN_DOCS` guard, and 2,000-doc spy read-count assertions). |
 | **`F34`** | Wave 3–4 | `bridges/pkg/bridgecore/semantics/`, `conformance/frameworks/{java,python,typescript,dotnet,go}/` | Unit tests for `BRIDGE_SEMANTIC_MODE=strict` vs `BRIDGE_ALLOW_RELAXED_SEMANTICS`; `make test-frameworks` gates Beta/GA. |
 | **`F35`** | Wave 4 | `bridges/pkg/bridgecore/observe/`, `tools/bridge-compass/internal/{observe,replay}/` | Zero-PII redaction fuzz tests (`go test -fuzz=FuzzSanitizeCapture`); `bridge-compass replay` E2E round-trip test. |

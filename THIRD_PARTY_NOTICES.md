@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-`gcp-migration-bridges` is licensed under the [Apache License 2.0](LICENSE).
+`cloud-migration-bridges` is licensed under the [Apache License 2.0](LICENSE).
 
 Portions of the clean-room query, expression, and filter conformance corpus under [`conformance/queries/`](conformance/queries/README.md) incorporate normalized test inputs derived exclusively from permissively licensed upstream open-source test suites (`Apache-2.0` and `MIT`), in strict compliance with the clean-room license firewall in [GOVERNANCE.md](GOVERNANCE.md).
 

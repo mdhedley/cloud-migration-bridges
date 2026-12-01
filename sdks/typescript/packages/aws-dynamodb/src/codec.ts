@@ -1,4 +1,4 @@
-import { SchemaMode } from "@gcp-migration-bridges/core";
+import { SchemaMode } from "@cloud-migration-bridges/core";
 import { ValidationException } from "./errors.js";
 
 export const MAX_DYNAMODB_ITEM_BYTES = 400 * 1024;

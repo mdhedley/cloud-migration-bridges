@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/manifests"
-	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/scanner"
+	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/manifests"
+	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/scanner"
 )
 
 func loadTestManifests(t *testing.T) []manifests.Manifest {

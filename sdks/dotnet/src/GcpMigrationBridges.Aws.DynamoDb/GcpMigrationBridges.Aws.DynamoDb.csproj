@@ -1,9 +1,0 @@
-<Project Sdk="Microsoft.NET.Sdk">
-  <ItemGroup>
-    <PackageReference Include="Google.Cloud.Firestore" Version="3.10.0" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <ProjectReference Include="..\GcpMigrationBridges.Core\GcpMigrationBridges.Core.csproj" />
-  </ItemGroup>
-</Project>

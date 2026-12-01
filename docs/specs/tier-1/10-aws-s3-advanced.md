@@ -369,7 +369,7 @@ string v4Url = await s3.GetPreSignedURLAsync(new GetPreSignedUrlRequest {
 StorageClient nativeStorage = s3.Native;
 ```
 
-### 6.5 Go (`github.com/mdhedley/gcp-migration-bridges/sdk/go/awss3`) — `aws-sdk-go-v2/service/s3`
+### 6.5 Go (`github.com/mdhedley/cloud-migration-bridges/sdk/go/awss3`) — `aws-sdk-go-v2/service/s3`
 
 ```go
 package main
@@ -381,7 +381,7 @@ import (
 	"cloud.google.com/go/storage"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/mdhedley/gcp-migration-bridges/sdk/go/awss3"
+	"github.com/mdhedley/cloud-migration-bridges/sdk/go/awss3"
 )
 
 func example(ctx context.Context, userOIDCToken string) error {

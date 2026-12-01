@@ -18,13 +18,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/servicebus"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/servicebus/amqp"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/servicebus"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/servicebus/amqp"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/audit"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/errmap"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
 func sendMasked1ByteWSFragments(t *testing.T, conn net.Conn, data []byte) {
@@ -372,7 +372,7 @@ func TestAMQPCreditStarvationAndMidFlightCBSRefresh(t *testing.T) {
 	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
 		TestHMACSecret:   []byte("e2e-test-hmac-secret"),
 		TestHMACKeyID:    "e2e-test-key",
-		AllowedAudiences: []string{"gcp-migration-bridges"},
+		AllowedAudiences: []string{"cloud-migration-bridges"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -545,7 +545,7 @@ func TestAMQP1ByteWebSocketFragmentation(t *testing.T) {
 	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
 		TestHMACSecret:   []byte("e2e-test-hmac-secret"),
 		TestHMACKeyID:    "e2e-test-key",
-		AllowedAudiences: []string{"gcp-migration-bridges"},
+		AllowedAudiences: []string{"cloud-migration-bridges"},
 	})
 	if err != nil {
 		t.Fatal(err)

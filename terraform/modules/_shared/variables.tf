@@ -258,7 +258,7 @@ variable "source_cloud" {
 variable "bridge_image_registry" {
   description = "Container image registry prefix used to construct the distroless bridge container image URI."
   type        = string
-  default     = "ghcr.io/mdhedley/gcp-migration-bridges"
+  default     = "ghcr.io/mdhedley/cloud-migration-bridges"
   nullable    = false
 
   validation {

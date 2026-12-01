@@ -5,7 +5,7 @@ import {
   type BridgeClientOptions,
   METADATA_REQUEST_REASON,
   schemaModeFromEnv,
-} from "@gcp-migration-bridges/core";
+} from "@cloud-migration-bridges/core";
 import { Firestore } from "@google-cloud/firestore";
 import {
   type AttributeValueMap,
@@ -187,7 +187,7 @@ function defaultFirestore(opts: DynamoDBBridgeOptions): Firestore {
     return opts.firestore;
   }
   return new AuditedFirestore({
-    projectId: opts.projectId ?? "gcp-migration-bridges",
+    projectId: opts.projectId ?? "cloud-migration-bridges",
     databaseId: opts.databaseId ?? "(default)",
     ignoreUndefinedProperties: true,
   });

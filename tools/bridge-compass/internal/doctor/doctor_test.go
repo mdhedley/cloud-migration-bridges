@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/doctor"
+	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/doctor"
 )
 
 type doctorMockEnv struct {

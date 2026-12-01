@@ -1,4 +1,4 @@
-module github.com/mdhedley/gcp-migration-bridges/conformance/mockgcp
+module github.com/mdhedley/cloud-migration-bridges/conformance/mockgcp
 
 go 1.24.0
 

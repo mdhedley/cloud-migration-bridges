@@ -1,14 +1,14 @@
-module github.com/mdhedley/gcp-migration-bridges/conformance/crypto-fuzz
+module github.com/mdhedley/cloud-migration-bridges/conformance/crypto-fuzz
 
 go 1.24.0
 
-replace github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore => ../../bridges/pkg/bridgecore
+replace github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore => ../../bridges/pkg/bridgecore
 
 require (
 	github.com/Azure/azure-sdk-for-go/sdk/azcore v1.18.0
 	github.com/Azure/azure-sdk-for-go/sdk/storage/azblob v1.6.1
 	github.com/aws/aws-sdk-go-v2 v1.36.3
-	github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore v0.0.0-00010101000000-000000000000
+	github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore v0.0.0-00010101000000-000000000000
 )
 
 require (

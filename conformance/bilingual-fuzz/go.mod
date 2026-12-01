@@ -1,15 +1,15 @@
-module github.com/mdhedley/gcp-migration-bridges/conformance/bilingual-fuzz
+module github.com/mdhedley/cloud-migration-bridges/conformance/bilingual-fuzz
 
 go 1.24.0
 
 replace (
-	github.com/mdhedley/gcp-migration-bridges/sdks/go/awsdynamodb => ../../sdks/go/awsdynamodb
-	github.com/mdhedley/gcp-migration-bridges/sdks/go/awssqssns => ../../sdks/go/awssqssns
-	github.com/mdhedley/gcp-migration-bridges/sdks/go/azblob => ../../sdks/go/azblob
-	github.com/mdhedley/gcp-migration-bridges/sdks/go/azcosmos => ../../sdks/go/azcosmos
-	github.com/mdhedley/gcp-migration-bridges/sdks/go/azservicebus => ../../sdks/go/azservicebus
-	github.com/mdhedley/gcp-migration-bridges/sdks/go/core => ../../sdks/go/core
-	github.com/mdhedley/gcp-migration-bridges/sdks/go/s3adv => ../../sdks/go/s3adv
+	github.com/mdhedley/cloud-migration-bridges/sdks/go/awsdynamodb => ../../sdks/go/awsdynamodb
+	github.com/mdhedley/cloud-migration-bridges/sdks/go/awssqssns => ../../sdks/go/awssqssns
+	github.com/mdhedley/cloud-migration-bridges/sdks/go/azblob => ../../sdks/go/azblob
+	github.com/mdhedley/cloud-migration-bridges/sdks/go/azcosmos => ../../sdks/go/azcosmos
+	github.com/mdhedley/cloud-migration-bridges/sdks/go/azservicebus => ../../sdks/go/azservicebus
+	github.com/mdhedley/cloud-migration-bridges/sdks/go/core => ../../sdks/go/core
+	github.com/mdhedley/cloud-migration-bridges/sdks/go/s3adv => ../../sdks/go/s3adv
 )
 
 require (
@@ -27,13 +27,13 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.117.0
 	github.com/aws/aws-sdk-go-v2/service/sqs v1.53.2
 	github.com/aws/smithy-go v1.28.11
-	github.com/mdhedley/gcp-migration-bridges/sdks/go/awsdynamodb v0.0.0
-	github.com/mdhedley/gcp-migration-bridges/sdks/go/awssqssns v0.0.0
-	github.com/mdhedley/gcp-migration-bridges/sdks/go/azblob v0.0.0
-	github.com/mdhedley/gcp-migration-bridges/sdks/go/azcosmos v0.0.0
-	github.com/mdhedley/gcp-migration-bridges/sdks/go/azservicebus v0.0.0
-	github.com/mdhedley/gcp-migration-bridges/sdks/go/core v0.0.0
-	github.com/mdhedley/gcp-migration-bridges/sdks/go/s3adv v0.0.0
+	github.com/mdhedley/cloud-migration-bridges/sdks/go/awsdynamodb v0.0.0
+	github.com/mdhedley/cloud-migration-bridges/sdks/go/awssqssns v0.0.0
+	github.com/mdhedley/cloud-migration-bridges/sdks/go/azblob v0.0.0
+	github.com/mdhedley/cloud-migration-bridges/sdks/go/azcosmos v0.0.0
+	github.com/mdhedley/cloud-migration-bridges/sdks/go/azservicebus v0.0.0
+	github.com/mdhedley/cloud-migration-bridges/sdks/go/core v0.0.0
+	github.com/mdhedley/cloud-migration-bridges/sdks/go/s3adv v0.0.0
 	google.golang.org/api v0.259.0
 	google.golang.org/grpc v1.80.0
 )

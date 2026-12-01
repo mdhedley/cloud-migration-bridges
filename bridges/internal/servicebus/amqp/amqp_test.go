@@ -23,15 +23,15 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/bridgeboot"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/servicebus"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/servicebus/amqp"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/bridgeboot"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/servicebus"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/servicebus/amqp"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/audit"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/cpguard"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/errmap"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
 func makeTestAMQPJWT(t *testing.T, subject string) string {
@@ -46,7 +46,7 @@ func makeTestAMQPJWT(t *testing.T, subject string) string {
 		"iss":   "https://issuer.e2e.local",
 		"sub":   subject,
 		"email": subject,
-		"aud":   "gcp-migration-bridges",
+		"aud":   "cloud-migration-bridges",
 		"iat":   now - 10,
 		"exp":   now + 3600,
 	})
@@ -138,7 +138,7 @@ func TestAMQPPeekLockMixedEndianGuidAndBatchAndCBS(t *testing.T) {
 	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
 		TestHMACSecret:   []byte("e2e-test-hmac-secret"),
 		TestHMACKeyID:    "e2e-test-key",
-		AllowedAudiences: []string{"gcp-migration-bridges"},
+		AllowedAudiences: []string{"cloud-migration-bridges"},
 	})
 	if err != nil {
 		t.Fatalf("NewJWKSVerifier: %v", err)

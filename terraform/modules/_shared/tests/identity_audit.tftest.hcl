@@ -212,7 +212,7 @@ run "labels_and_safe_defaults_propagation" {
   }
 
   assert {
-    condition     = google_cloud_run_v2_service.internal[0].labels["env"] == "prod" && google_cloud_run_v2_service.internal[0].labels["cost_center"] == "cc42" && google_cloud_run_v2_service.internal[0].labels["managed-by"] == "gcp-migration-bridges" && google_cloud_run_v2_service.internal[0].labels["deployment-topology"] == "cloud-run-internal"
+    condition     = google_cloud_run_v2_service.internal[0].labels["env"] == "prod" && google_cloud_run_v2_service.internal[0].labels["cost_center"] == "cc42" && google_cloud_run_v2_service.internal[0].labels["managed-by"] == "cloud-migration-bridges" && google_cloud_run_v2_service.internal[0].labels["deployment-topology"] == "cloud-run-internal"
     error_message = "User FinOps labels and managed governance labels must merge and propagate to Cloud Run."
   }
 

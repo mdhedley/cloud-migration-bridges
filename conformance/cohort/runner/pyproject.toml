@@ -3,9 +3,9 @@ requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "gcp-migration-bridges-cohort-runner"
+name = "cloud-migration-bridges-cohort-runner"
 version = "1.0.0"
-description = "Layer 3 live-GCP 3-gate application cohort runner for gcp-migration-bridges"
+description = "Layer 3 live-GCP 3-gate application cohort runner for cloud-migration-bridges"
 requires-python = ">=3.12"
 dependencies = [
   "google-cloud-firestore>=2.16.0",

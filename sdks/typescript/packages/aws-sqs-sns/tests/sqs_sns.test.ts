@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { ATTR_CE_ACTOR_SUBJECT, AuthMode } from "@gcp-migration-bridges/core";
+import { ATTR_CE_ACTOR_SUBJECT, AuthMode } from "@cloud-migration-bridges/core";
 import { PubSub } from "@google-cloud/pubsub";
 import {
   BatchEntryIdsNotDistinctException,

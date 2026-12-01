@@ -6,9 +6,9 @@ Traditional compatibility proxies trap engineering teams in a painful dilemma:
 - Either stay on the proxy forever (paying perpetual translation CPU/memory overhead and missing out on target-cloud native features), **or**
 - Perform a second "mini-migration" later because the proxy stored data inside an opaque compatibility blob that native GCP SDKs cannot read cleanly.
 
-`gcp-migration-bridges` eliminates that dead end by coupling a **Stage 1 &rarr; Stage 3 (`resources_only`) Default Evolution Path** (with **Stage 2** as an optional accelerator) and a **Babelfish-inspired `BILINGUAL_NATIVE` Data & Message Contract**.
+`cloud-migration-bridges` eliminates that dead end by coupling a **Stage 1 &rarr; Stage 3 (`resources_only`) Default Evolution Path** (with **Stage 2** as an optional accelerator) and a **Babelfish-inspired `BILINGUAL_NATIVE` Data & Message Contract**.
 
-> **Default Path & Tiered Stage 2 Strategy:** For stateless, event-driven, and low-call-density workloads (**Tier-B**: `05`–`08`, `12`, and Tier-2), **`Stage 1` (`sidecar_spec`) &rarr; `Stage 3` (`resources_only`)** is the default recommended path (with deterministic `tools/sdkgen`-generated Tier-B thin envelopes in [`sdks/TIER_B_CONFORMANCE_MATRIX.md`](../../sdks/TIER_B_CONFORMANCE_MATRIX.md) when typed `stage2_sdk_config` binding is desired). Rich hand-crafted **Tier-A** Stage 2 wrapper SDKs are focused on high-call-density stateful bridges (`01`–`04`, `09`–`11`) alongside `sdks/*/core`. Whenever Google Cloud ships GA native compatibility (**Category 0**), manifests set `lifecycleStatus: "maintenance_category0_available"` + `category0Target`, and `bridge-compass plan-evolution --to-category0` generates the native graduation checklist backed by a 12-month / 2-minor-release SLA.
+> **Default Path & Tiered Stage 2 Strategy:** For stateless, event-driven, and low-call-density workloads (**Tier-B**: `05`–`08`, `12`, and Tier-2), **`Stage 1` (`sidecar_spec`) &rarr; `Stage 3` (`resources_only`)** is the default recommended path (with shared `Stage2SDKConfig` + `Stage2Envelope` helpers folded into `sdks/*/core` when typed `stage2_sdk_config` binding and `.native` / `with_audit_actor(...)` are desired—zero separate Tier-B Stage 2 wrapper packages). Rich hand-crafted **Tier-A** Stage 2 wrapper SDKs are focused on high-call-density stateful bridges (`01`–`04`, `09`–`11`) alongside `sdks/*/core`. Whenever Google Cloud ships GA native compatibility (**Category 0**), manifests set `lifecycleStatus: "maintenance_category0_available"` + `category0Target`, and `bridge-compass plan-evolution --to-category0` generates the native graduation checklist backed by a 12-month / 2-minor-release SLA.
 
 ```mermaid
 flowchart TD
@@ -56,11 +56,11 @@ flowchart TD
 
 Once workloads are running stably on GCP, teams can eliminate the sidecar container and HTTP/AMQP serialization hop **without rewriting business logic** by adopting the Stage 2 library in any of our **5 Day-1 supported languages**:
 
-- **Python** (`gcp-migration-bridges-dynamodb`, `gcp-migration-bridges-sqs`, `gcp-migration-bridges-servicebus`, ...)
-- **TypeScript / Node.js** (`@gcp-migration-bridges/aws-dynamodb`, `@gcp-migration-bridges/azure-cosmos`, ...)
-- **Java** (`dev.gcpbridges:aws-dynamodb-v2`, `dev.gcpbridges:azure-servicebus`, ...)
-- **C# / .NET** (`GcpMigrationBridges.Azure.ServiceBus`, `GcpMigrationBridges.Azure.Cosmos`, `GcpMigrationBridges.Aws.DynamoDB`, ...)
-- **Go** (`github.com/mdhedley/gcp-migration-bridges/sdks/go/...` — directly importing the exact same `bridgecore` translation packages in-process!)
+- **Python** (`cloud-migration-bridges-dynamodb`, `cloud-migration-bridges-sqs`, `cloud-migration-bridges-servicebus`, ...)
+- **TypeScript / Node.js** (`@cloud-migration-bridges/aws-dynamodb`, `@cloud-migration-bridges/azure-cosmos`, ...)
+- **Java** (`io.github.mdhedley:aws-dynamodb-v2`, `io.github.mdhedley:azure-servicebus`, ...)
+- **C# / .NET** (`CloudMigrationBridges.Azure.ServiceBus`, `CloudMigrationBridges.Azure.Cosmos`, `CloudMigrationBridges.Aws.DynamoDB`, ...)
+- **Go** (`github.com/mdhedley/cloud-migration-bridges/sdks/go/...` — directly importing the exact same `bridgecore` translation packages in-process!)
 
 #### Key Capabilities of Stage 2 Libraries
 
@@ -83,7 +83,7 @@ ddb = boto3.resource("dynamodb").Table("Orders")
 item = ddb.get_item(Key={"pk": "ORD#1001", "sk": "META"})["Item"]
 
 # STAGE 2 (Python - 1-Line Import Swap + .native Escape Hatch, No Sidecar!):
-from gcp_migration_bridges.aws import dynamodb
+from cloud_migration_bridges.aws import dynamodb
 ddb = dynamodb.Table("Orders", backend="spanner", instance="prod", database="commerce")
 # Legacy code continues working unchanged:
 item = ddb.get_item(Key={"pk": "ORD#1001", "sk": "META"})["Item"]
@@ -99,7 +99,7 @@ db = spanner.Client().instance("prod").database("commerce")
 ```csharp
 // STAGE 2 (C# / .NET - Azure Service Bus Wrapper + .NativeClient Escape Hatch):
 // Replaces: using Azure.Messaging.ServiceBus;
-using GcpMigrationBridges.Azure.ServiceBus;
+using CloudMigrationBridges.Azure.ServiceBus;
 
 await using var client = new ServiceBusClient(
     new GcpServiceBusOptions { ProjectId = "my-gcp-prod", Mode = SchemaMode.BilingualNative });
@@ -158,4 +158,4 @@ Supporting **Python, TypeScript/Node.js, Java, C#/.NET, and Go** uniformly from 
 2. **Native Idiomatic gRPC Transport Per Language (No Cgo/FFI Headaches):**
    Rather than wrapping a C-shared Go library via FFI (which breaks pure-wheel Python builds, Serverless JS bundlers, JVM GC ergonomics, and Alpine/musl containers), each Stage 2 SDK uses that language's **official first-party Google Cloud gRPC SDK** directly, sharing a cleanly ported, zero-dependency AST/codec layer (<2,500 LOC per bridge) verified 1:1 against the golden conformance vectors.
 3. **Drop-In Package Naming & Dependency Isolation:**
-   Each bridge is published as an independent micro-package (e.g., `@gcp-migration-bridges/aws-sqs` only pulls `@google-cloud/pubsub`, never `@google-cloud/spanner`), keeping serverless bundle sizes minimal.
+   Each bridge is published as an independent micro-package (e.g., `@cloud-migration-bridges/aws-sqs` only pulls `@google-cloud/pubsub`, never `@google-cloud/spanner`), keeping serverless bundle sizes minimal.

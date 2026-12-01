@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import base64
-import hashlib
-import hmac
 import json
 import os
 import shutil
@@ -70,51 +67,6 @@ def _mint_azblob_container_sas(
     )
 
 
-def _mint_azblob_service_sas_fallback(container: str) -> str:
-    """Mint a container-scoped Service SAS using the dev SharedKey when OIDC UDK is unavailable."""
-    dev_key_b64 = (
-        "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="
-    )
-    sv = "2024-11-04"
-    sr = "c"
-    sp = "racwdl"
-    st = iso_utc_delta(-60)
-    se = iso_utc_delta(1800)
-    canon_res = f"/blob/e2e/{container}"
-    lines = [
-        sp,
-        st,
-        se,
-        canon_res,
-        "",  # si
-        "",  # sip
-        "",  # spr
-        sv,
-        sr,
-        "",  # snapshot
-        "",  # ses (sv >= 2020-12-06)
-        "",  # rscc
-        "",  # rscd
-        "",  # rsce
-        "",  # rscl
-        "",  # rsct
-    ]
-    sts = "\n".join(lines).encode("utf-8")
-    sig = base64.b64encode(
-        hmac.new(base64.b64decode(dev_key_b64), sts, hashlib.sha256).digest()
-    ).decode("ascii")
-    return urllib.parse.urlencode(
-        [
-            ("sv", sv),
-            ("sr", sr),
-            ("sp", sp),
-            ("st", st),
-            ("se", se),
-            ("sig", sig),
-        ]
-    )
-
-
 def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
     ctx.verify_upstream_checkout()
     primary = ctx.checkout.primary_dir
@@ -139,6 +91,10 @@ def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
     ak, sk, st = sts_creds if sts_creds is not None else ("test", "test", None)
 
     udk_qs = _mint_azblob_container_sas(ctx, az_container, actor)
+    if not udk_qs:
+        raise RuntimeError(
+            "C-13 failed to mint OIDC User-Delegation SAS (udk_qs missing) in FEDERATED_PRINCIPAL mode"
+        )
 
     # 1. Real rclone sync/check S3 <-> GCS <-> AzBlob
     if not shutil.which("rclone"):
@@ -165,26 +121,13 @@ def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
         if st:
             rc_env["RCLONE_CONFIG_S3BRIDGE_SESSION_TOKEN"] = st
 
-        if udk_qs:
-            rc_env.update(
-                {
-                    "RCLONE_CONFIG_AZBRIDGE_TYPE": "azureblob",
-                    "RCLONE_CONFIG_AZBRIDGE_SAS_URL": f"{az_ep}/{az_container}?{udk_qs}",
-                }
-            )
-            az_remote = f"AZBRIDGE:{az_container}/cohort/{ctx.run_id}/rclone-az-{tag}"
-        else:
-            rc_env.update(
-                {
-                    "RCLONE_CONFIG_AZBRIDGE_TYPE": "azureblob",
-                    "RCLONE_CONFIG_AZBRIDGE_ACCOUNT": "e2e",
-                    "RCLONE_CONFIG_AZBRIDGE_KEY": (
-                        "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="
-                    ),
-                    "RCLONE_CONFIG_AZBRIDGE_ENDPOINT": az_ep,
-                }
-            )
-            az_remote = f"AZBRIDGE:{az_container}/cohort/{ctx.run_id}/rclone-az-{tag}"
+        rc_env.update(
+            {
+                "RCLONE_CONFIG_AZBRIDGE_TYPE": "azureblob",
+                "RCLONE_CONFIG_AZBRIDGE_SAS_URL": f"{az_ep}/{az_container}?{udk_qs}",
+            }
+        )
+        az_remote = f"AZBRIDGE:{az_container}/cohort/{ctx.run_id}/rclone-az-{tag}"
 
         s3_remote = f"S3BRIDGE:{s3_bucket}/cohort/{ctx.run_id}/rclone-{tag}"
 
@@ -227,7 +170,7 @@ def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
         az_bytes = f"azcopy-layer3-{ctx.run_id}-{tag}".encode("utf-8")
         az_src.write_bytes(az_bytes)
 
-        az_sas_qs = udk_qs if udk_qs else _mint_azblob_service_sas_fallback(az_container)
+        az_sas_qs = udk_qs
         az_blob_obj = f"cohort/{ctx.run_id}/azcopy-{tag}/c13-azcopy-{tag}.txt"
         az_dst_url = f"{az_ep}/{az_container}/{az_blob_obj}?{az_sas_qs}"
         az_env: dict[str, str] = {

@@ -155,10 +155,19 @@ run "default_ephemeral_stack_without_bigtable" {
 
   assert {
     condition = (
-      anytrue([for e in google_cloud_run_v2_service.bridge["aws-dynamodb"].template[0].containers[0].env : e.name == "E2E_DDB_TABLE" && e.value == "cohort_orders_${replace(var.run_id, "-", "_")}"]) &&
-      !anytrue([for e in google_cloud_run_v2_service.bridge["aws-s3-advanced"].template[0].containers[0].env : e.name == "E2E_DDB_TABLE"])
+      anytrue([
+        for e in google_cloud_run_v2_service.bridge["aws-dynamodb"].template[0].containers[0].env : (
+          jsondecode(e.value)[0].name == "cohort_orders_${replace(var.run_id, "-", "_")}" &&
+          jsondecode(e.value)[0].pk.name == "PK" &&
+          jsondecode(e.value)[0].sk.name == "SK" &&
+          jsondecode(e.value)[0].gsis.GSI1.isGsi == true &&
+          jsondecode(e.value)[0].streamEnabled == true
+        ) if e.name == "BRIDGE_DDB_TABLES_JSON"
+      ]) &&
+      !anytrue([for e in google_cloud_run_v2_service.bridge["aws-dynamodb"].template[0].containers[0].env : e.name == "E2E_DDB_TABLE"]) &&
+      !anytrue([for e in google_cloud_run_v2_service.bridge["aws-s3-advanced"].template[0].containers[0].env : e.name == "BRIDGE_DDB_TABLES_JSON" || e.name == "E2E_DDB_TABLE"])
     )
-    error_message = "aws-dynamodb must set E2E_DDB_TABLE to cohort_orders_<run_id_underscored>."
+    error_message = "aws-dynamodb must declare cohort_orders_<run_id_underscored> via BRIDGE_DDB_TABLES_JSON (and never set E2E_DDB_TABLE)."
   }
 
   assert {
@@ -176,7 +185,7 @@ run "oidc_jwks_json_propagated" {
   variables {
     oidc_jwks_json = "{\"keys\":[{\"kty\":\"RSA\",\"kid\":\"cohort-k1\"}]}"
     oidc_issuer    = "https://cohort.e2e.local"
-    oidc_audience  = "gcp-migration-bridges"
+    oidc_audience  = "cloud-migration-bridges"
   }
 
   assert {
@@ -184,7 +193,7 @@ run "oidc_jwks_json_propagated" {
       for k, svc in google_cloud_run_v2_service.bridge :
       anytrue([for e in svc.template[0].containers[0].env : e.name == "OIDC_JWKS_JSON" && e.value == "{\"keys\":[{\"kty\":\"RSA\",\"kid\":\"cohort-k1\"}]}"]) &&
       anytrue([for e in svc.template[0].containers[0].env : e.name == "OIDC_ISSUER" && e.value == "https://cohort.e2e.local"]) &&
-      anytrue([for e in svc.template[0].containers[0].env : e.name == "OIDC_AUDIENCE" && e.value == "gcp-migration-bridges"])
+      anytrue([for e in svc.template[0].containers[0].env : e.name == "OIDC_AUDIENCE" && e.value == "cloud-migration-bridges"])
     ])
     error_message = "OIDC_JWKS_JSON, OIDC_ISSUER, and OIDC_AUDIENCE must propagate to all Cloud Run bridge containers."
   }

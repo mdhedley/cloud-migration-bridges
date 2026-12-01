@@ -124,7 +124,7 @@
         "client(\"cognito-idp\"",
         "ConfidentialClientApplication("
       ],
-      "stage2WrapperPackage": "gcp-migration-bridges-identity-cognito-entra",
+      "stage2WrapperPackage": "cloud-migration-bridges-core (Stage 1 -> Stage 3 direct)",
       "nativeEscapeHatchType": "firebase_admin.auth.Client"
     },
     "typescript": {
@@ -140,7 +140,7 @@
         "new CognitoIdentityProviderClient(",
         "new ConfidentialClientApplication("
       ],
-      "stage2WrapperPackage": "@gcp-migration-bridges/identity-cognito-entra",
+      "stage2WrapperPackage": "@cloud-migration-bridges/core (Stage 1 -> Stage 3 direct)",
       "nativeEscapeHatchType": "Auth (firebase-admin/auth)"
     },
     "java": {
@@ -156,7 +156,7 @@
         "CognitoIdentityProviderClient.builder(",
         "ConfidentialClientApplication.builder("
       ],
-      "stage2WrapperPackage": "dev.gcpbridges:identity-cognito-entra",
+      "stage2WrapperPackage": "io.github.mdhedley:core (Stage 1 -> Stage 3 direct)",
       "nativeEscapeHatchType": "com.google.firebase.auth.FirebaseAuth"
     },
     "csharp": {
@@ -172,7 +172,7 @@
         "new AmazonCognitoIdentityProviderClient(",
         "AddMicrosoftIdentityWebApi("
       ],
-      "stage2WrapperPackage": "GcpMigrationBridges.Identity.Cognito.Entra",
+      "stage2WrapperPackage": "CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct)",
       "nativeEscapeHatchType": "FirebaseAdmin.Auth.FirebaseAuth"
     },
     "go": {
@@ -188,7 +188,7 @@
         "cognitoidentityprovider.NewFromConfig(",
         "confidential.New("
       ],
-      "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/identitycognitoentra",
+      "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct)",
       "nativeEscapeHatchType": "*auth.Client (firebase.google.com/go/v4/auth)"
     }
   },

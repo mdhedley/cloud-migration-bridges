@@ -363,7 +363,7 @@
             "boto3.resource('dynamodb')",
             "session.client('dynamodb')"
           ],
-          "stage2WrapperPackage": "gcp-migration-bridges-aws-dynamodb",
+          "stage2WrapperPackage": "cloud-migration-bridges-aws-dynamodb",
           "nativeEscapeHatchType": "google.cloud.firestore_v1.Client"
         },
         "typescript": {
@@ -383,7 +383,7 @@
             "DynamoDBDocumentClient.from(",
             "new AWS.DynamoDB("
           ],
-          "stage2WrapperPackage": "@gcp-migration-bridges/aws-dynamodb",
+          "stage2WrapperPackage": "@cloud-migration-bridges/aws-dynamodb",
           "nativeEscapeHatchType": "@google-cloud/firestore.Firestore"
         },
         "java": {
@@ -402,7 +402,7 @@
             "DynamoDbAsyncClient.builder()",
             "DynamoDbEnhancedClient.builder()"
           ],
-          "stage2WrapperPackage": "dev.gcpbridges:aws-dynamodb",
+          "stage2WrapperPackage": "io.github.mdhedley:aws-dynamodb",
           "nativeEscapeHatchType": "com.google.cloud.firestore.Firestore"
         },
         "csharp": {
@@ -418,7 +418,7 @@
             "new AmazonDynamoDBClient(",
             "new DynamoDBContext("
           ],
-          "stage2WrapperPackage": "GcpMigrationBridges.Aws.DynamoDb",
+          "stage2WrapperPackage": "CloudMigrationBridges.Aws.DynamoDb",
           "nativeEscapeHatchType": "Google.Cloud.Firestore.FirestoreDb"
         },
         "go": {
@@ -435,7 +435,7 @@
             "dynamodb.NewFromConfig(",
             "dynamodb.New("
           ],
-          "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/awsdynamodb",
+          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/awsdynamodb",
           "nativeEscapeHatchType": "*firestore.Client"
         }
       },
@@ -794,7 +794,7 @@
             "boto3.client('events')",
             "boto3.client('kinesis')"
           ],
-          "stage2WrapperPackage": "gcp-migration-bridges-aws-eventbridge & gcp-migration-bridges-aws-kinesis",
+          "stage2WrapperPackage": "cloud-migration-bridges-core (Stage 1 -> Stage 3 direct)",
           "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.eventarc_publishing_v1.PublisherClient"
         },
         "typescript": {
@@ -810,7 +810,7 @@
             "new EventBridgeClient(",
             "new KinesisClient("
           ],
-          "stage2WrapperPackage": "@gcp-migration-bridges/aws-eventbridge & @gcp-migration-bridges/aws-kinesis",
+          "stage2WrapperPackage": "@cloud-migration-bridges/core (Stage 1 -> Stage 3 direct)",
           "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
         },
         "java": {
@@ -829,7 +829,7 @@
             "KinesisClient.builder()",
             "KinesisAsyncClient.builder()"
           ],
-          "stage2WrapperPackage": "dev.gcpbridges:aws-eventbridge & dev.gcpbridges:aws-kinesis",
+          "stage2WrapperPackage": "io.github.mdhedley:core (Stage 1 -> Stage 3 direct)",
           "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
         },
         "csharp": {
@@ -845,7 +845,7 @@
             "new AmazonEventBridgeClient(",
             "new AmazonKinesisClient("
           ],
-          "stage2WrapperPackage": "GcpMigrationBridges.Aws.EventBridge & GcpMigrationBridges.Aws.Kinesis",
+          "stage2WrapperPackage": "CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct)",
           "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
         },
         "go": {
@@ -861,7 +861,7 @@
             "eventbridge.NewFromConfig(",
             "kinesis.NewFromConfig("
           ],
-          "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/awseventbridge & github.com/mdhedley/gcp-migration-bridges/sdks/go/awskinesis",
+          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct)",
           "nativeEscapeHatchType": "*pubsub.Client"
         }
       },
@@ -1145,7 +1145,7 @@
             "boto3.resource('sqs')",
             "boto3.client('sns')"
           ],
-          "stage2WrapperPackage": "gcp-migration-bridges-aws-sqs-sns",
+          "stage2WrapperPackage": "cloud-migration-bridges-aws-sqs-sns",
           "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.pubsub_v1.SubscriberClient"
         },
         "typescript": {
@@ -1164,7 +1164,7 @@
             "new SNSClient(",
             "Consumer.create("
           ],
-          "stage2WrapperPackage": "@gcp-migration-bridges/aws-sqs-sns",
+          "stage2WrapperPackage": "@cloud-migration-bridges/aws-sqs-sns",
           "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
         },
         "java": {
@@ -1183,7 +1183,7 @@
             "SqsAsyncClient.builder()",
             "SnsClient.builder()"
           ],
-          "stage2WrapperPackage": "dev.gcpbridges:aws-sqs-sns",
+          "stage2WrapperPackage": "io.github.mdhedley:aws-sqs-sns",
           "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
         },
         "csharp": {
@@ -1199,7 +1199,7 @@
             "new AmazonSQSClient(",
             "new AmazonSimpleNotificationServiceClient("
           ],
-          "stage2WrapperPackage": "GcpMigrationBridges.Aws.SqsSns",
+          "stage2WrapperPackage": "CloudMigrationBridges.Aws.SqsSns",
           "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
         },
         "go": {
@@ -1215,7 +1215,7 @@
             "sqs.NewFromConfig(",
             "sns.NewFromConfig("
           ],
-          "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/awssqssns",
+          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/awssqssns",
           "nativeEscapeHatchType": "*pubsub.Client"
         }
       },
@@ -1535,7 +1535,7 @@
             "TableServiceClient(",
             "TableClient("
           ],
-          "stage2WrapperPackage": "gcp-migration-bridges-azure-cosmos-nosql",
+          "stage2WrapperPackage": "cloud-migration-bridges-azure-cosmos-nosql",
           "nativeEscapeHatchType": "google.cloud.firestore_v1.Client"
         },
         "typescript": {
@@ -1552,7 +1552,7 @@
             "new TableServiceClient(",
             "new TableClient("
           ],
-          "stage2WrapperPackage": "@gcp-migration-bridges/azure-cosmos-nosql",
+          "stage2WrapperPackage": "@cloud-migration-bridges/azure-cosmos-nosql",
           "nativeEscapeHatchType": "@google-cloud/firestore.Firestore"
         },
         "java": {
@@ -1571,7 +1571,7 @@
             "new TableServiceClientBuilder()",
             "new TableClientBuilder()"
           ],
-          "stage2WrapperPackage": "dev.gcpbridges:azure-cosmos-nosql",
+          "stage2WrapperPackage": "io.github.mdhedley:azure-cosmos-nosql",
           "nativeEscapeHatchType": "com.google.cloud.firestore.Firestore"
         },
         "csharp": {
@@ -1590,7 +1590,7 @@
             "new TableServiceClient(",
             "new TableClient("
           ],
-          "stage2WrapperPackage": "GcpMigrationBridges.Azure.Cosmos",
+          "stage2WrapperPackage": "CloudMigrationBridges.Azure.Cosmos",
           "nativeEscapeHatchType": "Google.Cloud.Firestore.FirestoreDb"
         },
         "go": {
@@ -1609,7 +1609,7 @@
             "aztables.NewServiceClient(",
             "aztables.NewClient("
           ],
-          "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/azcosmos",
+          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/azcosmos",
           "nativeEscapeHatchType": "*firestore.Client"
         }
       },
@@ -2000,7 +2000,7 @@
             "EventHubProducerClient.from_connection_string(",
             "EventHubConsumerClient.from_connection_string("
           ],
-          "stage2WrapperPackage": "gcp-migration-bridges-azure-eventgrid & gcp-migration-bridges-azure-eventhubs",
+          "stage2WrapperPackage": "cloud-migration-bridges-core (Stage 1 -> Stage 3 direct)",
           "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.eventarc_publishing_v1.PublisherClient"
         },
         "typescript": {
@@ -2022,7 +2022,7 @@
             "new EventHubProducerClient(",
             "new EventHubConsumerClient("
           ],
-          "stage2WrapperPackage": "@gcp-migration-bridges/azure-eventgrid & @gcp-migration-bridges/azure-eventhubs",
+          "stage2WrapperPackage": "@cloud-migration-bridges/core (Stage 1 -> Stage 3 direct)",
           "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
         },
         "java": {
@@ -2043,7 +2043,7 @@
             "new EventGridReceiverClientBuilder()",
             "new EventHubClientBuilder()"
           ],
-          "stage2WrapperPackage": "dev.gcpbridges:azure-eventgrid & dev.gcpbridges:azure-eventhubs",
+          "stage2WrapperPackage": "io.github.mdhedley:core (Stage 1 -> Stage 3 direct)",
           "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
         },
         "csharp": {
@@ -2066,7 +2066,7 @@
             "new EventHubProducerClient(",
             "new EventProcessorClient("
           ],
-          "stage2WrapperPackage": "GcpMigrationBridges.Azure.EventGrid & GcpMigrationBridges.Azure.EventHubs",
+          "stage2WrapperPackage": "CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct)",
           "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
         },
         "go": {
@@ -2087,7 +2087,7 @@
             "azeventhubs.NewProducerClientFromConnectionString(",
             "azeventhubs.NewConsumerClientFromConnectionString("
           ],
-          "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/azeventgrid & github.com/mdhedley/gcp-migration-bridges/sdks/go/azeventhubs",
+          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct)",
           "nativeEscapeHatchType": "*pubsub.Client"
         }
       },
@@ -2406,7 +2406,7 @@
             "ServiceBusClient(",
             "QueueClient.from_connection_string("
           ],
-          "stage2WrapperPackage": "gcp-migration-bridges-azure-servicebus-queues",
+          "stage2WrapperPackage": "cloud-migration-bridges-azure-servicebus-queues",
           "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.pubsub_v1.SubscriberClient"
         },
         "typescript": {
@@ -2423,7 +2423,7 @@
             "new QueueServiceClient(",
             "new QueueClient("
           ],
-          "stage2WrapperPackage": "@gcp-migration-bridges/azure-servicebus-queues",
+          "stage2WrapperPackage": "@cloud-migration-bridges/azure-servicebus-queues",
           "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
         },
         "java": {
@@ -2440,7 +2440,7 @@
             "new ServiceBusClientBuilder()",
             "new QueueServiceClientBuilder()"
           ],
-          "stage2WrapperPackage": "dev.gcpbridges:azure-servicebus-queues",
+          "stage2WrapperPackage": "io.github.mdhedley:azure-servicebus-queues",
           "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
         },
         "csharp": {
@@ -2457,7 +2457,7 @@
             "new ServiceBusClient(",
             "new QueueClient("
           ],
-          "stage2WrapperPackage": "GcpMigrationBridges.Azure.ServiceBusQueues",
+          "stage2WrapperPackage": "CloudMigrationBridges.Azure.ServiceBus",
           "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
         },
         "go": {
@@ -2474,7 +2474,7 @@
             "azservicebus.NewClient(",
             "azqueue.NewServiceClient("
           ],
-          "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/azservicebus",
+          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/azservicebus",
           "nativeEscapeHatchType": "*pubsub.Client"
         }
       },
@@ -2778,7 +2778,7 @@
             "AzureOpenAI(",
             "AsyncAzureOpenAI("
           ],
-          "stage2WrapperPackage": "gcp-migration-bridges-genai-bedrock-aoai",
+          "stage2WrapperPackage": "cloud-migration-bridges-core (Stage 1 -> Stage 3 direct)",
           "nativeEscapeHatchType": "google.genai.Client"
         },
         "typescript": {
@@ -2796,7 +2796,7 @@
             "new AzureOpenAI(",
             "new OpenAIClient("
           ],
-          "stage2WrapperPackage": "@gcp-migration-bridges/genai-bedrock-aoai",
+          "stage2WrapperPackage": "@cloud-migration-bridges/core (Stage 1 -> Stage 3 direct)",
           "nativeEscapeHatchType": "GoogleGenAI (@google/genai)"
         },
         "java": {
@@ -2813,7 +2813,7 @@
             "BedrockRuntimeAsyncClient.builder(",
             "new OpenAIClientBuilder("
           ],
-          "stage2WrapperPackage": "dev.gcpbridges:genai-bedrock-aoai",
+          "stage2WrapperPackage": "io.github.mdhedley:core (Stage 1 -> Stage 3 direct)",
           "nativeEscapeHatchType": "com.google.genai.Client"
         },
         "csharp": {
@@ -2829,7 +2829,7 @@
             "new AmazonBedrockRuntimeClient(",
             "new AzureOpenAIClient("
           ],
-          "stage2WrapperPackage": "GcpMigrationBridges.Genai.Bedrock.Aoai",
+          "stage2WrapperPackage": "CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct)",
           "nativeEscapeHatchType": "Google.GenAI.Client"
         },
         "go": {
@@ -2846,7 +2846,7 @@
             "bedrockruntime.NewFromConfig(",
             "azopenai.NewClient("
           ],
-          "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/genaibedrockaoai",
+          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct)",
           "nativeEscapeHatchType": "*genai.Client (google.golang.org/genai)"
         }
       },
@@ -3099,7 +3099,7 @@
             "client(\"cognito-idp\"",
             "ConfidentialClientApplication("
           ],
-          "stage2WrapperPackage": "gcp-migration-bridges-identity-cognito-entra",
+          "stage2WrapperPackage": "cloud-migration-bridges-core (Stage 1 -> Stage 3 direct)",
           "nativeEscapeHatchType": "firebase_admin.auth.Client"
         },
         "typescript": {
@@ -3115,7 +3115,7 @@
             "new CognitoIdentityProviderClient(",
             "new ConfidentialClientApplication("
           ],
-          "stage2WrapperPackage": "@gcp-migration-bridges/identity-cognito-entra",
+          "stage2WrapperPackage": "@cloud-migration-bridges/core (Stage 1 -> Stage 3 direct)",
           "nativeEscapeHatchType": "Auth (firebase-admin/auth)"
         },
         "java": {
@@ -3131,7 +3131,7 @@
             "CognitoIdentityProviderClient.builder(",
             "ConfidentialClientApplication.builder("
           ],
-          "stage2WrapperPackage": "dev.gcpbridges:identity-cognito-entra",
+          "stage2WrapperPackage": "io.github.mdhedley:core (Stage 1 -> Stage 3 direct)",
           "nativeEscapeHatchType": "com.google.firebase.auth.FirebaseAuth"
         },
         "csharp": {
@@ -3147,7 +3147,7 @@
             "new AmazonCognitoIdentityProviderClient(",
             "AddMicrosoftIdentityWebApi("
           ],
-          "stage2WrapperPackage": "GcpMigrationBridges.Identity.Cognito.Entra",
+          "stage2WrapperPackage": "CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct)",
           "nativeEscapeHatchType": "FirebaseAdmin.Auth.FirebaseAuth"
         },
         "go": {
@@ -3163,7 +3163,7 @@
             "cognitoidentityprovider.NewFromConfig(",
             "confidential.New("
           ],
-          "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/identitycognitoentra",
+          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct)",
           "nativeEscapeHatchType": "*auth.Client (firebase.google.com/go/v4/auth)"
         }
       },
@@ -3513,7 +3513,7 @@
             "AzureAppConfigurationClient",
             "func.FunctionApp("
           ],
-          "stage2WrapperPackage": "gcp-migration-bridges-secrets-config-kms & gcp-migration-bridges-serverless-runtime-shims",
+          "stage2WrapperPackage": "cloud-migration-bridges-secrets-config-kms & cloud-migration-bridges-core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
           "nativeEscapeHatchType": "google.cloud.secretmanager_v1.SecretManagerServiceClient | google.cloud.kms_v1.KeyManagementServiceClient"
         },
         "typescript": {
@@ -3547,7 +3547,7 @@
             "app.http(",
             "app.storageBlob("
           ],
-          "stage2WrapperPackage": "@gcp-migration-bridges/secrets-config-kms & @gcp-migration-bridges/serverless-runtime-shims",
+          "stage2WrapperPackage": "@cloud-migration-bridges/secrets-config-kms & @cloud-migration-bridges/core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
           "nativeEscapeHatchType": "@google-cloud/secret-manager.SecretManagerServiceClient | @google-cloud/kms.KeyManagementServiceClient"
         },
         "java": {
@@ -3578,7 +3578,7 @@
             "implements RequestHandler<",
             "@FunctionName("
           ],
-          "stage2WrapperPackage": "dev.gcpbridges:secrets-config-kms & dev.gcpbridges:serverless-runtime-shims",
+          "stage2WrapperPackage": "io.github.mdhedley:secrets-config-kms & io.github.mdhedley:core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
           "nativeEscapeHatchType": "com.google.cloud.secretmanager.v1.SecretManagerServiceClient | com.google.cloud.kms.v1.KeyManagementServiceClient"
         },
         "csharp": {
@@ -3609,7 +3609,7 @@
             "new KeyClient(",
             "[Function("
           ],
-          "stage2WrapperPackage": "GcpMigrationBridges.SecretsConfigKms & GcpMigrationBridges.Serverless",
+          "stage2WrapperPackage": "CloudMigrationBridges.SecretsConfigKms & CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
           "nativeEscapeHatchType": "Google.Cloud.SecretManager.V1.SecretManagerServiceClient | Google.Cloud.Kms.V1.KeyManagementServiceClient"
         },
         "go": {
@@ -3638,7 +3638,7 @@
             "azsecrets.NewClient(",
             "azkeys.NewClient("
           ],
-          "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/secretskms & github.com/mdhedley/gcp-migration-bridges/sdks/go/serverless",
+          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/secretskms & github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
           "nativeEscapeHatchType": "*secretmanager.Client | *kms.KeyManagementClient"
         }
       },
@@ -3993,7 +3993,7 @@
             "BlobServiceClient.from_connection_string(",
             "BlobServiceClient("
           ],
-          "stage2WrapperPackage": "gcp-migration-bridges-azure-blob-storage & gcp-migration-bridges-aws-s3-advanced",
+          "stage2WrapperPackage": "cloud-migration-bridges-azure-blob-storage & cloud-migration-bridges-aws-s3-advanced",
           "nativeEscapeHatchType": "google.cloud.storage.Client"
         },
         "typescript": {
@@ -4014,7 +4014,7 @@
             "BlobServiceClient.fromConnectionString(",
             "new BlobServiceClient("
           ],
-          "stage2WrapperPackage": "@gcp-migration-bridges/azure-blob-storage & @gcp-migration-bridges/aws-s3-advanced",
+          "stage2WrapperPackage": "@cloud-migration-bridges/azure-blob-storage & @cloud-migration-bridges/aws-s3-advanced",
           "nativeEscapeHatchType": "@google-cloud/storage.Storage"
         },
         "java": {
@@ -4032,7 +4032,7 @@
             "S3AsyncClient.builder()",
             "new BlobServiceClientBuilder()"
           ],
-          "stage2WrapperPackage": "dev.gcpbridges:azure-blob-storage & dev.gcpbridges:aws-s3-advanced",
+          "stage2WrapperPackage": "io.github.mdhedley:azure-blob-storage & io.github.mdhedley:aws-s3-advanced",
           "nativeEscapeHatchType": "com.google.cloud.storage.Storage"
         },
         "csharp": {
@@ -4050,7 +4050,7 @@
             "new BlobServiceClient(",
             "new BlobContainerClient("
           ],
-          "stage2WrapperPackage": "GcpMigrationBridges.Azure.BlobStorage & GcpMigrationBridges.Aws.S3",
+          "stage2WrapperPackage": "CloudMigrationBridges.Azure.BlobStorage & CloudMigrationBridges.Aws.S3Advanced",
           "nativeEscapeHatchType": "Google.Cloud.Storage.V1.StorageClient"
         },
         "go": {
@@ -4068,7 +4068,7 @@
             "azblob.NewClientFromConnectionString(",
             "azblob.NewClient("
           ],
-          "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/azblob & github.com/mdhedley/gcp-migration-bridges/sdks/go/awss3",
+          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/azblob & github.com/mdhedley/cloud-migration-bridges/sdks/go/s3adv",
           "nativeEscapeHatchType": "*storage.Client"
         }
       },
@@ -4486,7 +4486,7 @@
             "client(\"stepfunctions\"",
             "client('stepfunctions'"
           ],
-          "stage2WrapperPackage": "gcp-migration-bridges-workflows-stepfunctions",
+          "stage2WrapperPackage": "cloud-migration-bridges-core (Stage 1 -> Stage 3 direct)",
           "nativeEscapeHatchType": "google.cloud.workflows.executions_v1.ExecutionsClient"
         },
         "typescript": {
@@ -4499,7 +4499,7 @@
           "clientInitSignatures": [
             "new SFNClient("
           ],
-          "stage2WrapperPackage": "@gcp-migration-bridges/workflows-stepfunctions",
+          "stage2WrapperPackage": "@cloud-migration-bridges/core (Stage 1 -> Stage 3 direct)",
           "nativeEscapeHatchType": "ExecutionsClient (@google-cloud/workflows)"
         },
         "java": {
@@ -4513,7 +4513,7 @@
             "SfnClient.builder(",
             "SfnAsyncClient.builder("
           ],
-          "stage2WrapperPackage": "dev.gcpbridges:workflows-stepfunctions",
+          "stage2WrapperPackage": "io.github.mdhedley:core (Stage 1 -> Stage 3 direct)",
           "nativeEscapeHatchType": "com.google.cloud.workflows.executions.v1.ExecutionsClient"
         },
         "csharp": {
@@ -4529,7 +4529,7 @@
             "new AmazonStepFunctionsClient(",
             "DurableTaskClient"
           ],
-          "stage2WrapperPackage": "GcpMigrationBridges.Workflows.Stepfunctions",
+          "stage2WrapperPackage": "CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct)",
           "nativeEscapeHatchType": "Google.Cloud.Workflows.Executions.V1.ExecutionsClient"
         },
         "go": {
@@ -4542,7 +4542,7 @@
           "clientInitSignatures": [
             "sfn.NewFromConfig("
           ],
-          "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/workflowsstepfunctions",
+          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct)",
           "nativeEscapeHatchType": "*executions.Client (cloud.google.com/go/workflows/executions/apiv1)"
         }
       },

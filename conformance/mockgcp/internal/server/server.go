@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/conformance/mockgcp/internal/handlers"
-	"github.com/mdhedley/gcp-migration-bridges/conformance/mockgcp/internal/state"
+	"github.com/mdhedley/cloud-migration-bridges/conformance/mockgcp/internal/handlers"
+	"github.com/mdhedley/cloud-migration-bridges/conformance/mockgcp/internal/state"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
 	"google.golang.org/grpc/health/grpc_health_v1"

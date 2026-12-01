@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/workflows/asl"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/workflows/asl"
 )
 
 type cliArgs struct {

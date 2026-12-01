@@ -1,15 +1,25 @@
-"""Tests for the gcp_migration_bridges_core flat compatibility alias."""
+"""Tests for the cloud_migration_bridges_core flat compatibility alias."""
 
 from __future__ import annotations
 
-import gcp_migration_bridges_core as compat_core
-from gcp_migration_bridges.core import AuditActor, BridgeClient, SchemaMode
+import cloud_migration_bridges_core as compat_core
+from cloud_migration_bridges.core import (
+    AuditActor,
+    BridgeClient,
+    SchemaMode,
+    Stage2Envelope,
+    Stage2SDKConfig,
+    Stage2SdkConfig,
+)
 
 
 def test_compat_alias_exports_core_symbols() -> None:
     assert compat_core.SchemaMode is SchemaMode
     assert compat_core.BridgeClient is BridgeClient
     assert compat_core.AuditActor is AuditActor
+    assert compat_core.Stage2SdkConfig is Stage2SdkConfig
+    assert compat_core.Stage2SDKConfig is Stage2SDKConfig
+    assert compat_core.Stage2Envelope is Stage2Envelope
     assert compat_core.DEFAULT_SCHEMA_MODE == SchemaMode.BILINGUAL_NATIVE
 
 

@@ -6,8 +6,8 @@
 | **Bridge Slug** | `aws-kinesis` |
 | **Source Services** | Amazon Kinesis Data Streams (Standard & Enhanced Fan-Out, KPL Aggregation, KCL v1/v2/v3 Consumers) |
 | **Target GCP Services** | Google Cloud Pub/Sub (Ordered Topics & Shard-Filtered Subscriptions; Co-deployed with Bridge `01-aws-dynamodb` for KCL Lease Coordination) |
-| **Stage 1 Runtime** | Go 1.23+ (`gcr.io/distroless/static-debian12:nonroot`, static binary `< 23 MB` / `< 30 MB` image) |
-| **Stage 2 SDK Languages** | Python, TypeScript/Node.js, Java, C#/.NET, Go |
+| **Stage 1 Runtime** | Go 1.24 (`gcr.io/distroless/static-debian12:nonroot`, static binary `< 23 MB` / `< 30 MB` image) |
+| **Stage 2 / Graduation Support** | Direct Stage 1 &rarr; Stage 3 native GCP + optional `sdks/*/core` (`Stage2SDKConfig`, `Stage2Envelope`, `.native`, `with_audit_actor`) across Python, TypeScript, Java, C#/.NET, Go |
 | **Default Wire Representation** | `BILINGUAL_NATIVE` (Automatic KPL De-Aggregation; Opt-in `STRICT_ENVELOPE`) |
 | **Default Topology** | Localhost Sidecar (`127.0.0.1:4569`), Optional VPC-Internal Cloud Run / GKE Gateway |
 
@@ -24,7 +24,7 @@
 
 ### Three-Stage Evolution Path
 1. **Stage 1 — Zero-Code Go Wire-Protocol Bridge**: Unmodified KPL/SDK producers and KCL/SDK consumers set `AWS_ENDPOINT_URL_KINESIS=http://127.0.0.1:4569` (plus `AWS_ENDPOINT_URL_STS=http://127.0.0.1:4569` for STS federation, while KCL workers point `AWS_ENDPOINT_URL_DYNAMODB` at Bridge `01-aws-dynamodb` + `AWS_ENDPOINT_URL_CLOUDWATCH` at `:4569`'s built-in OTel metrics sink). The Go bridge decodes **both `application/x-amz-cbor-1.1` and `application/x-amz-json-1.1`**, enforces configurable 3-mode caller identity verification and 4-layer Cloud Audit attribution (`FEDERATED_PRINCIPAL`, `VERIFIED_HMAC_MAPPING`, or `127.0.0.1`-only `WORKLOAD_PASSTHROUGH`), unpacks KPL aggregated records into clean `BILINGUAL_NATIVE` `PubsubMessage` items, and maps Kinesis Virtual Shards onto filtered, ordered Pub/Sub Subscriptions.
-2. **Stage 2 — Source-Compatible Multi-Language Wrappers**: Drop-in client libraries across all 5 languages implement `PutRecord`, `PutRecords`, `ListShards`, `GetRecords`, and `SubscribeToShard` directly over Pub/Sub gRPC, support verified actor propagation (`.with_audit_actor(...)`), and expose `.native` (`*pubsub.Client`).
+2. **Stage 2 (Optional `sdks/*/core` Config & Audit Helper)**: Tier-B bridges do not ship separate Stage 2 wrapper packages; instead, teams graduating incrementally wrap native Google Cloud Pub/Sub (`Publisher` / `Subscriber`) clients with `Stage2Envelope` and `Stage2SDKConfig` from `sdks/*/core` to preserve `stage2_sdk_config` binding, `with_audit_actor(...)`, and `.native` access.
 3. **Stage 3 — Pure Native GCP Streaming**: Dataflow jobs, BigQuery Direct Subscriptions, and Cloud Run services consume directly from the single `kin-<stream>` Pub/Sub topic concurrently with Stage 1 KCL consumers.
 
 ```mermaid
@@ -259,126 +259,82 @@ Responses match the caller's negotiated encoding (`application/x-amz-cbor-1.1` o
 
 ---
 
-## 7. Stage 2 Source-Compatible Wrapper Libraries (All 5 Languages)
+## 7. Stage 1 &rarr; Stage 3 Direct Cutover & Optional `sdks/*/core` Helper (All 5 Languages)
 
-Stage 2 SDKs expose Kinesis-compatible producer and shard/stream consumer interfaces directly over `cloud.google.com/go/pubsub` (and equivalents in Python, TS, Java, .NET), eliminating CBOR/HTTP serialization while exposing `.native`.
+Because `aws-kinesis` is a **Tier-B** streaming bridge, there are no separate Stage 2 Kinesis wrapper packages. Teams cut over directly from the **Stage 1 Go Gateway** to **native Google Cloud Pub/Sub SDKs** (`resources_only`), optionally wrapping the native Pub/Sub client in `Stage2Envelope` + `Stage2SDKConfig` from `sdks/*/core`:
 
-| Language | Package Name | Source SDK Surface Mirrored | `.native` Escape Hatch |
+| Language | `core` Package | Native GCP Client (`.native`) | `Stage2SDKConfig` / Envelope Helper |
 | :--- | :--- | :--- | :--- |
-| **Python** | `gcp-bridge-aws-kinesis` | `boto3.client("kinesis")` | `google.cloud.pubsub_v1.PublisherClient` & `SubscriberClient` |
-| **TypeScript / Node.js** | `@gcp-migration-bridges/aws-kinesis` | `@aws-sdk/client-kinesis` (`KinesisClient`, `PutRecordsCommand`, `SubscribeToShardCommand`) | `@google-cloud/pubsub` (`PubSub`) |
-| **Java** | `dev.gcpmigrationbridges:aws-kinesis` | `KinesisClient` & `KinesisAsyncClient` (Plug-in compatible with **KCL v2.x / v3.x `KinesisAsyncClient`**!) | `com.google.cloud.pubsub.v1.Publisher` / `Subscriber` |
-| **C# / .NET** | `GcpMigrationBridges.Aws.Kinesis` | `Amazon.Kinesis.IAmazonKinesis` | `Google.Cloud.PubSub.V1` |
-| **Go** | `github.com/mdhedley/gcp-migration-bridges/sdks/go/awskinesis` | `*kinesis.Client` (`PutRecord`, `PutRecords`, `GetRecords`, `SubscribeToShard`) | `*pubsub.Client` (`cloud.google.com/go/pubsub/v2`) |
+| **Python** | `cloud-migration-bridges-core` | `google.cloud.pubsub_v1.PublisherClient` & `SubscriberClient` | `Stage2SdkConfig`, `Stage2Envelope` |
+| **TypeScript / Node.js** | `@cloud-migration-bridges/core` | `@google-cloud/pubsub` (`PubSub`) | `loadStage2SdkConfigFromEnv`, `Stage2Envelope` |
+| **Java** | `io.github.mdhedley:core` | `com.google.cloud.pubsub.v1.Publisher` / `Subscriber` | `Stage2SdkConfig`, `Stage2Envelope` |
+| **C# / .NET** | `CloudMigrationBridges.Core` | `Google.Cloud.PubSub.V1` | `Stage2SdkConfig`, `Stage2Envelope` |
+| **Go** | `github.com/mdhedley/cloud-migration-bridges/sdks/go/core` | `*pubsub.Client` (`cloud.google.com/go/pubsub/v2`) | `LoadStage2SDKConfigFromEnv`, `NewStage2Envelope` |
 
-### 7.1 Java (`dev.gcpmigrationbridges:aws-kinesis` — Direct KCL v2/v3 Injection!)
+### 7.1 Java (`io.github.mdhedley:core` + Native Pub/Sub)
 ```java
-import dev.gcpmigrationbridges.aws.kinesis.GcpKinesisAsyncClient;
-import software.amazon.awssdk.services.kinesis.KinesisAsyncClient;
-import software.amazon.awssdk.services.kinesis.model.*;
+import com.google.cloud.pubsub.v1.Publisher;
+import io.github.mdhedley.cloudmigrationbridges.core.Stage2Envelope;
+import io.github.mdhedley.cloudmigrationbridges.core.Stage2SdkConfig;
 
-// Implements KinesisAsyncClient directly — pass straight into KCL ConfigsBuilder!
-GcpKinesisAsyncClient kinesis = GcpKinesisAsyncClient.builder()
-    .projectId("my-gcp-proj")
-    .virtualShardCount(8)
-    .build();
-KinesisAsyncClient asyncClient = kinesis;
-
-asyncClient.putRecord(PutRecordRequest.builder()
-    .streamName("clickstream")
-    .partitionKey("u-42")
-    .data(SdkBytes.fromUtf8String("{\"event\":\"view\"}"))
-    .build()).join();
-
-// Escape hatch to com.google.cloud.pubsub.v1.Publisher
-var nativePub = kinesis.getNative().publisherForStream("clickstream");
+Stage2SdkConfig cfg = Stage2SdkConfig.fromEnv();
+Stage2Envelope<Publisher> env = new Stage2Envelope<>(nativePublisher, cfg);
+Publisher pub = env.nativeClient();
 ```
 
-### 7.2 Python (`gcp-bridge-aws-kinesis`)
+### 7.2 Python (`cloud-migration-bridges-core` + Native Pub/Sub)
 ```python
-from gcp_bridge_aws_kinesis import KinesisClient
+from google.cloud import pubsub_v1
+from cloud_migration_bridges.core import AuditActor, Stage2Envelope, Stage2SdkConfig
 
-kinesis = KinesisClient(project_id="my-gcp-proj", virtual_shard_count=4)
-
-kinesis.put_records(
-    StreamName="clickstream",
-    Records=[
-        {"Data": b'{"userId": "u-42", "event": "view"}', "PartitionKey": "u-42"},
-        {"Data": b'{"userId": "u-99", "event": "buy"}', "PartitionKey": "u-99"},
-    ],
-)
-
-shards = kinesis.list_shards(StreamName="clickstream")["Shards"]
-it = kinesis.get_shard_iterator(
-    StreamName="clickstream", ShardId=shards[0]["ShardId"], ShardIteratorType="LATEST"
-)["ShardIterator"]
-records = kinesis.get_records(ShardIterator=it, Limit=100)["Records"]
-
-# Escape hatch to google.cloud.pubsub_v1
-_ = kinesis.native.publisher
+cfg = Stage2SdkConfig.from_env()
+env = Stage2Envelope(pubsub_v1.PublisherClient(), config=cfg)
+with env.with_audit_actor(AuditActor(actor="user:alice@acme.com", reason="clickstream")):
+    _ = env.native
 ```
 
-### 7.3 TypeScript / Node.js (`@gcp-migration-bridges/aws-kinesis`)
+### 7.3 TypeScript / Node.js (`@cloud-migration-bridges/core` + Native Pub/Sub)
 ```typescript
-import { KinesisClient, PutRecordsCommand, SubscribeToShardCommand } from "@gcp-migration-bridges/aws-kinesis";
+import { PubSub } from "@google-cloud/pubsub";
+import { Stage2Envelope, loadStage2SdkConfigFromEnv } from "@cloud-migration-bridges/core";
 
-const kinesis = new KinesisClient({ projectId: "my-gcp-proj", virtualShardCount: 4 });
-
-await kinesis.send(new PutRecordsCommand({
-  StreamName: "clickstream",
-  Records: [{ Data: Buffer.from('{"event":"view"}'), PartitionKey: "u-42" }],
-}));
-
-// Escape hatch to @google-cloud/pubsub
-const topic = kinesis.native.topic("kin-clickstream");
+const cfg = loadStage2SdkConfigFromEnv();
+const env = new Stage2Envelope(new PubSub({ projectId: cfg.project_id }), { config: cfg });
+const topic = env.native.topic("kin-clickstream");
 ```
 
-### 7.4 C# / .NET (`GcpMigrationBridges.Aws.Kinesis`)
+### 7.4 C# / .NET (`CloudMigrationBridges.Core` + Native Pub/Sub)
 ```csharp
-using System.Text;
-using Amazon.Kinesis;
-using Amazon.Kinesis.Model;
-using GcpMigrationBridges.Aws.Kinesis;
+using Google.Cloud.PubSub.V1;
+using CloudMigrationBridges.Core;
 
-GcpAmazonKinesisClient kinesis = new(new GcpKinesisOptions { ProjectId = "my-gcp-proj", VirtualShardCount = 4 });
-IAmazonKinesis client = kinesis;
-
-await client.PutRecordAsync(new PutRecordRequest
-{
-    StreamName = "clickstream",
-    PartitionKey = "u-42",
-    Data = new MemoryStream(Encoding.UTF8.GetBytes("{\"event\":\"view\"}"))
-});
-
-var nativeClient = kinesis.Native;
+var cfg = Stage2SdkConfig.FromEnv();
+var env = new Stage2Envelope<PublisherClient>(nativePublisherClient, cfg);
+var nativeClient = env.NativeClient;
 ```
 
-### 7.5 Go (`github.com/mdhedley/gcp-migration-bridges/sdks/go/awskinesis`)
+### 7.5 Go (`github.com/mdhedley/cloud-migration-bridges/sdks/go/core` + Native Pub/Sub)
 ```go
 package main
 
 import (
 	"context"
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/kinesis"
-	"github.com/mdhedley/gcp-migration-bridges/sdks/go/awskinesis"
+
+	"cloud.google.com/go/pubsub/v2"
+	"github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
 )
 
-func send(ctx context.Context) error {
-	client, err := awskinesis.NewClient(ctx, awskinesis.Config{ProjectID: "my-gcp-proj", VirtualShardCount: 4})
+func send(ctx context.Context, ps *pubsub.Client) error {
+	cfg, err := core.LoadStage2SDKConfigFromEnv(nil)
 	if err != nil {
 		return err
 	}
-	defer client.Close()
-
-	_, err = client.PutRecord(ctx, &kinesis.PutRecordInput{
-		StreamName:   aws.String("clickstream"),
-		PartitionKey: aws.String("u-42"),
-		Data:         []byte(`{"event":"view"}`),
-	})
-
-	_ = client.Native() // *pubsub.Client
-	return err
+	env, err := core.NewStage2Envelope(ps, cfg)
+	if err != nil {
+		return err
+	}
+	_ = env.Native() // *pubsub.Client
+	return nil
 }
 ```
 

@@ -6,8 +6,8 @@
 | **Bridge Slug** | `aws-eventbridge` |
 | **Source Services** | Amazon EventBridge (Custom & Default Event Buses, Rules, Event Patterns, Targets) |
 | **Target GCP Services** | Google Cloud Eventarc Advanced (Message Buses, CEL Enrollments, Pipelines) & Google Cloud Pub/Sub |
-| **Stage 1 Runtime** | Go 1.23+ (`gcr.io/distroless/static-debian12:nonroot`, static binary `< 21 MB` / `< 30 MB` image) |
-| **Stage 2 SDK Languages** | Python, TypeScript/Node.js, Java, C#/.NET, Go |
+| **Stage 1 Runtime** | Go 1.24 (`gcr.io/distroless/static-debian12:nonroot`, static binary `< 21 MB` / `< 30 MB` image) |
+| **Stage 2 / Graduation Support** | Direct Stage 1 &rarr; Stage 3 native GCP + optional `sdks/*/core` (`Stage2SDKConfig`, `Stage2Envelope`, `.native`, `with_audit_actor`) across Python, TypeScript, Java, C#/.NET, Go |
 | **Default Wire Representation** | `BILINGUAL_NATIVE` (CloudEvents v1.0 Binary/Structured Mode; Opt-in `STRICT_ENVELOPE`) |
 | **Default Topology** | Localhost Sidecar (`127.0.0.1:4567`), Optional VPC-Internal Cloud Run Gateway |
 
@@ -18,7 +18,7 @@
 `aws-eventbridge` translates **Amazon EventBridge** custom and default event buses, content-based Event Patterns, input transformations, and target deliveries onto **Google Cloud Eventarc Advanced** (Message Buses, CEL Enrollments, and Pipelines) and **Google Cloud Pub/Sub**.
 
 1. **Stage 1 — Zero-Code Go Wire-Protocol Bridge**: Unmodified applications using AWS EventBridge SDKs configure `AWS_ENDPOINT_URL_EVENTBRIDGE=http://127.0.0.1:4567` (and `AWS_ENDPOINT_URL_STS=http://127.0.0.1:4567` when using STS session federation). The Go bridge accepts `X-Amz-Target: AWSEvents.*` (`application/x-amz-json-1.1`) as well as Smithy RPC v2 CBOR (`application/cbor`), enforces 3-mode caller identity verification and 4-layer Cloud Audit attribution (`FEDERATED_PRINCIPAL`, `VERIFIED_HMAC_MAPPING`, or `127.0.0.1`-only `WORKLOAD_PASSTHROUGH`), validates entry sizes and JSON `Detail` objects, converts events into clean **CloudEvents v1.0** (`BILINGUAL_NATIVE`), and publishes them over gRPC to Eventarc Advanced (`Publisher.PublishEvents`) or Cloud Pub/Sub.
-2. **Stage 2 — Source-Compatible Multi-Language Wrappers**: Drop-in client libraries in Python, TypeScript/Node.js, Java, C#/.NET, and Go replicate `put_events` / `PutEventsCommand` signatures in-process over gRPC while supporting verified actor propagation (`.with_audit_actor(...)`) and exposing `.native` to access Google Cloud's native Eventarc Publishing & Pub/Sub clients.
+2. **Stage 2 (Optional `sdks/*/core` Config & Audit Helper)**: Tier-B bridges do not ship separate Stage 2 wrapper packages; instead, teams graduating incrementally wrap native Google Cloud Eventarc Publishing & Pub/Sub clients with `Stage2Envelope` and `Stage2SDKConfig` from `sdks/*/core` to preserve `stage2_sdk_config` binding, `with_audit_actor(...)`, and `.native` access.
 3. **Stage 3 — Pure Native Eventarc & CloudEvents**: Cloud Run services, GKE workloads, Cloud Workflows, and Pub/Sub consumers emit and receive standard **CloudEvents v1.0** natively on the exact same Eventarc Message Bus—zero dual-bus bridging or schema translation required.
 
 ```mermaid
@@ -263,147 +263,85 @@ When enabled bus-wide, `data` carries the full AWS EventBridge outer JSON envelo
 
 ---
 
-## 7. Stage 2 Source-Compatible Wrapper Libraries (All 5 Languages)
+## 7. Stage 1 &rarr; Stage 3 Direct Cutover & Optional `sdks/*/core` Helper (All 5 Languages)
 
-Stage 2 libraries implement the AWS EventBridge client API directly over Eventarc Publishing gRPC (`google.cloud.eventarc.publishing.v1.Publisher`) and Cloud Pub/Sub gRPC, preserving `FailedEntryCount` partial-failure semantics while exposing `.native`.
+Because `aws-eventbridge` is a **Tier-B** low-call-site-density bridge, there are no separate Stage 2 EventBridge wrapper packages. Teams cut over directly from the **Stage 1 Go Gateway** to **native Google Cloud Eventarc Publishing / Pub/Sub SDKs** (`resources_only`), optionally wrapping the native GCP client in `Stage2Envelope` + `Stage2SDKConfig` from `sdks/*/core` for typed `stage2_sdk_config` loading and 4-layer `AuditHeaders` propagation:
 
-| Language | Package Name | Source SDK Surface Mirrored | `.native` Escape Hatch |
+| Language | `core` Package | Native GCP Client (`.native`) | `Stage2SDKConfig` / Envelope Helper |
 | :--- | :--- | :--- | :--- |
-| **Python** | `gcp-bridge-aws-eventbridge` | `boto3.client("events")` | `google.cloud.eventarc_publishing_v1.PublisherClient` |
-| **TypeScript / Node.js** | `@gcp-migration-bridges/aws-eventbridge` | `@aws-sdk/client-eventbridge` (`EventBridgeClient`, `PutEventsCommand`) | `@google-cloud/eventarc-publishing` (`PublisherClient`) |
-| **Java** | `dev.gcpmigrationbridges:aws-eventbridge` | `software.amazon.awssdk.services.eventbridge.EventBridgeClient` / `EventBridgeAsyncClient` | `com.google.cloud.eventarc.publishing.v1.PublisherClient` |
-| **C# / .NET** | `GcpMigrationBridges.Aws.EventBridge` | `Amazon.EventBridge.IAmazonEventBridge` | `Google.Cloud.Eventarc.Publishing.V1.PublisherClient` |
-| **Go** | `github.com/mdhedley/gcp-migration-bridges/sdks/go/awseventbridge` | `*eventbridge.Client` (`PutEvents`, `TestEventPattern`) | `*publishing.PublisherClient` (`cloud.google.com/go/eventarc/publishing/apiv1`) |
+| **Python** | `cloud-migration-bridges-core` | `google.cloud.eventarc_publishing_v1.PublisherClient` | `Stage2SdkConfig`, `Stage2Envelope` |
+| **TypeScript / Node.js** | `@cloud-migration-bridges/core` | `@google-cloud/eventarc-publishing` (`PublisherClient`) | `loadStage2SdkConfigFromEnv`, `Stage2Envelope` |
+| **Java** | `io.github.mdhedley:core` | `com.google.cloud.eventarc.publishing.v1.PublisherClient` | `Stage2SdkConfig`, `Stage2Envelope` |
+| **C# / .NET** | `CloudMigrationBridges.Core` | `Google.Cloud.Eventarc.Publishing.V1.PublisherClient` | `Stage2SdkConfig`, `Stage2Envelope` |
+| **Go** | `github.com/mdhedley/cloud-migration-bridges/sdks/go/core` | `*publishing.PublisherClient` (`cloud.google.com/go/eventarc/publishing/apiv1`) | `LoadStage2SDKConfigFromEnv`, `NewStage2Envelope` |
 
-### 7.1 Python (`gcp-bridge-aws-eventbridge`)
+### 7.1 Python (`cloud-migration-bridges-core` + Native Eventarc)
 ```python
-from gcp_bridge_aws_eventbridge import EventBridgeClient
+from google.cloud import eventarc_publishing_v1
+from cloud_migration_bridges.core import AuditActor, Stage2Envelope, Stage2SdkConfig
 
-events = EventBridgeClient(project_id="my-gcp-proj", region="us-central1")
+cfg = Stage2SdkConfig.from_env()
+native_pub = eventarc_publishing_v1.PublisherClient()
+env = Stage2Envelope(native_pub, config=cfg)
 
-resp = events.put_events(
-    Entries=[
-        {
-            "Source": "com.acme.checkout",
-            "DetailType": "Order Completed",
-            "Detail": '{"orderId": "ord-771", "total": 259.99}',
-            "EventBusName": "commerce-bus",
-        }
-    ]
-)
-assert resp["FailedEntryCount"] == 0
-
-# Escape hatch to Google Cloud Eventarc PublisherClient
-bus_path = f"projects/my-gcp-proj/locations/us-central1/messageBuses/eb-commerce-bus"
-_ = events.native  # google.cloud.eventarc_publishing_v1.PublisherClient
+with env.with_audit_actor(AuditActor(actor="user:alice@acme.com", reason="order-completed")):
+    _ = env.native  # google.cloud.eventarc_publishing_v1.PublisherClient
+    # Publish CloudEvent directly via env.invoke("PutEvents", ...)
 ```
 
-### 7.2 TypeScript / Node.js (`@gcp-migration-bridges/aws-eventbridge`)
+### 7.2 TypeScript / Node.js (`@cloud-migration-bridges/core` + Native Eventarc)
 ```typescript
-import { EventBridgeClient, PutEventsCommand } from "@gcp-migration-bridges/aws-eventbridge";
+import { PublisherClient } from "@google-cloud/eventarc-publishing";
+import { Stage2Envelope, loadStage2SdkConfigFromEnv } from "@cloud-migration-bridges/core";
 
-const eb = new EventBridgeClient({ projectId: "my-gcp-proj", location: "us-central1" });
-
-const out = await eb.send(new PutEventsCommand({
-  Entries: [{
-    Source: "com.acme.checkout",
-    DetailType: "Order Completed",
-    Detail: JSON.stringify({ orderId: "ord-771", total: 259.99 }),
-    EventBusName: "commerce-bus",
-  }],
-}));
-
-// Escape hatch to native @google-cloud/eventarc-publishing PublisherClient
-const nativePublisher = eb.native;
+const cfg = loadStage2SdkConfigFromEnv();
+const env = new Stage2Envelope(new PublisherClient(), { config: cfg });
+const nativePublisher = env.native;
 ```
 
-### 7.3 Java (`dev.gcpmigrationbridges:aws-eventbridge`)
+### 7.3 Java (`io.github.mdhedley:core` + Native Eventarc)
 ```java
-import dev.gcpmigrationbridges.aws.eventbridge.GcpEventBridgeClient;
-import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
-import software.amazon.awssdk.services.eventbridge.model.*;
+import com.google.cloud.eventarc.publishing.v1.PublisherClient;
+import io.github.mdhedley.cloudmigrationbridges.core.Stage2Envelope;
+import io.github.mdhedley.cloudmigrationbridges.core.Stage2SdkConfig;
 
-GcpEventBridgeClient eb = GcpEventBridgeClient.builder()
-    .projectId("my-gcp-proj")
-    .location("us-central1")
-    .build();
-EventBridgeClient awsClient = eb;
-
-PutEventsResponse resp = awsClient.putEvents(PutEventsRequest.builder()
-    .entries(PutEventsRequestEntry.builder()
-        .source("com.acme.checkout")
-        .detailType("Order Completed")
-        .detail("{\"orderId\":\"ord-771\"}")
-        .eventBusName("commerce-bus")
-        .build())
-    .build());
-
-// Escape hatch to com.google.cloud.eventarc.publishing.v1.PublisherClient
-var nativeClient = eb.getNative();
+Stage2SdkConfig cfg = Stage2SdkConfig.fromEnv();
+Stage2Envelope<PublisherClient> env = new Stage2Envelope<>(PublisherClient.create(), cfg);
+PublisherClient nativeClient = env.nativeClient();
 ```
 
-### 7.4 C# / .NET (`GcpMigrationBridges.Aws.EventBridge`)
+### 7.4 C# / .NET (`CloudMigrationBridges.Core` + Native Eventarc)
 ```csharp
-using Amazon.EventBridge;
-using Amazon.EventBridge.Model;
-using GcpMigrationBridges.Aws.EventBridge;
+using Google.Cloud.Eventarc.Publishing.V1;
+using CloudMigrationBridges.Core;
 
-GcpAmazonEventBridgeClient eb = new(new GcpEventBridgeOptions
-{
-    ProjectId = "my-gcp-proj",
-    Location = "us-central1"
-});
-IAmazonEventBridge client = eb;
-
-var response = await client.PutEventsAsync(new PutEventsRequest
-{
-    Entries = {
-        new PutEventsRequestEntry
-        {
-            Source = "com.acme.checkout",
-            DetailType = "Order Completed",
-            Detail = "{\"orderId\":\"ord-771\"}",
-            EventBusName = "commerce-bus"
-        }
-    }
-});
-
-var nativePublisher = eb.Native; // Google.Cloud.Eventarc.Publishing.V1.PublisherClient
+var cfg = Stage2SdkConfig.FromEnv();
+var env = new Stage2Envelope<PublisherClient>(PublisherClient.Create(), cfg);
+var nativePublisher = env.NativeClient;
 ```
 
-### 7.5 Go (`github.com/mdhedley/gcp-migration-bridges/sdks/go/awseventbridge`)
+### 7.5 Go (`github.com/mdhedley/cloud-migration-bridges/sdks/go/core` + Native Eventarc)
 ```go
 package main
 
 import (
 	"context"
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/eventbridge"
-	"github.com/aws/aws-sdk-go-v2/service/eventbridge/types"
-	"github.com/mdhedley/gcp-migration-bridges/sdks/go/awseventbridge"
+
+	publishing "cloud.google.com/go/eventarc/publishing/apiv1"
+	"github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
 )
 
-func publishOrder(ctx context.Context) error {
-	client, err := awseventbridge.NewClient(ctx, awseventbridge.Config{
-		ProjectID: "my-gcp-proj",
-		Location:  "us-central1",
-	})
+func publishOrder(ctx context.Context, pub *publishing.PublisherClient) error {
+	cfg, err := core.LoadStage2SDKConfigFromEnv(nil)
 	if err != nil {
 		return err
 	}
-	defer client.Close()
-
-	_, err = client.PutEvents(ctx, &eventbridge.PutEventsInput{
-		Entries: []types.PutEventsRequestEntry{{
-			Source:       aws.String("com.acme.checkout"),
-			DetailType:   aws.String("Order Completed"),
-			Detail:       aws.String(`{"orderId":"ord-771"}`),
-			EventBusName: aws.String("commerce-bus"),
-		}},
-	})
-
-	_ = client.Native() // *publishing.PublisherClient
-	return err
+	env, err := core.NewStage2Envelope(pub, cfg)
+	if err != nil {
+		return err
+	}
+	_ = env.Native() // *publishing.PublisherClient
+	return nil
 }
 ```
 

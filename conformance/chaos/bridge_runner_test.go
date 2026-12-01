@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/conformance/chaos/history"
+	"github.com/mdhedley/cloud-migration-bridges/conformance/chaos/history"
 )
 
 type lockedBuffer struct {

@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/mdhedley/gcp-migration-bridges/conformance/mockgcp/internal/state"
+	"github.com/mdhedley/cloud-migration-bridges/conformance/mockgcp/internal/state"
 )
 
 func TestParseWorkflowYAMLValidationRejectsBadSyntax(t *testing.T) {

@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/mdhedley/gcp-migration-bridges/conformance/mockgcp/internal/state"
+	"github.com/mdhedley/cloud-migration-bridges/conformance/mockgcp/internal/state"
 )
 
 // VertexModelArmorHandler implements Vertex AI (Gemini/embeddings/OpenAI compat) and Model Armor v1.

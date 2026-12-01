@@ -1,4 +1,4 @@
-"""Offline unit tests for Stage 2 gcp_migration_bridges.azure.servicebus."""
+"""Offline unit tests for Stage 2 cloud_migration_bridges.azure.servicebus."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 
 import grpc
 import pytest
-from gcp_migration_bridges.core import (
+from cloud_migration_bridges.core import (
     ATTR_CE_ACTOR_SUBJECT,
     AuditActor,
     AuthMode,
@@ -20,7 +20,7 @@ from google.auth.credentials import AnonymousCredentials
 from google.cloud import pubsub_v1
 from google.cloud.pubsub_v1.types import PublishResponse
 
-from gcp_migration_bridges.azure.servicebus import (
+from cloud_migration_bridges.azure.servicebus import (
     AccessDeniedError,
     MessageLockLostError,
     MessageSizeExceededError,
@@ -33,7 +33,7 @@ from gcp_migration_bridges.azure.servicebus import (
     dotnet_guid_bytes_to_uuid,
     uuid_to_dotnet_guid_bytes,
 )
-from gcp_migration_bridges.azure.storage_queue import QueueClient as StorageQueueAliasClient
+from cloud_migration_bridges.azure.storage_queue import QueueClient as StorageQueueAliasClient
 
 
 class _FakeFuture:

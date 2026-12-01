@@ -3,15 +3,15 @@ requires = ["hatchling>=1.25"]
 build-backend = "hatchling.build"
 
 [project]
-name = "gcp-migration-bridges-aws-dynamodb"
+name = "cloud-migration-bridges-aws-dynamodb"
 version = "0.1.0"
 description = "Stage 2 source-compatible AWS DynamoDB wrapper backed by Cloud Firestore with 4-layer audit attribution"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
 dependencies = [
-    "gcp-migration-bridges-core",
+    "cloud-migration-bridges-core",
     "google-cloud-firestore>=2.19,<3",
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/gcp_migration_bridges"]
+packages = ["src/cloud_migration_bridges"]

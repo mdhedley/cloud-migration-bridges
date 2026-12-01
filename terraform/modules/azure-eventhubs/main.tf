@@ -7,7 +7,7 @@ resource "google_pubsub_topic" "hub" {
   kms_key_name               = var.sts_session_kms_key_id
 
   labels = merge(var.labels, {
-    "managed-by"  = "gcp-migration-bridges"
+    "managed-by"  = "cloud-migration-bridges"
     "bridge-slug" = "azure-eventhubs"
   })
 }
@@ -25,7 +25,7 @@ resource "google_pubsub_subscription" "partition" {
   ack_deadline_seconds       = each.value.ack_deadline_seconds
 
   labels = merge(var.labels, {
-    "managed-by"  = "gcp-migration-bridges"
+    "managed-by"  = "cloud-migration-bridges"
     "bridge-slug" = "azure-eventhubs"
   })
 }
@@ -45,7 +45,7 @@ resource "google_pubsub_subscription" "capture_gcs" {
   }
 
   labels = merge(var.labels, {
-    "managed-by"  = "gcp-migration-bridges"
+    "managed-by"  = "cloud-migration-bridges"
     "bridge-slug" = "azure-eventhubs"
   })
 }
@@ -65,7 +65,7 @@ resource "google_pubsub_subscription" "capture_bigquery" {
   }
 
   labels = merge(var.labels, {
-    "managed-by"  = "gcp-migration-bridges"
+    "managed-by"  = "cloud-migration-bridges"
     "bridge-slug" = "azure-eventhubs"
   })
 }

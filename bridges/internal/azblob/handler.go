@@ -25,15 +25,15 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/bridgeboot"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/gcsstore"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/semantics"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/telemetry"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/bridgeboot"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/gcsstore"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/audit"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/cpguard"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/errmap"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/semantics"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/telemetry"
 )
 
 const (
@@ -75,9 +75,6 @@ type Handler struct {
 // NewHandler constructs an Azure Blob Storage REST Handler.
 func NewHandler(opts HandlerOptions) *Handler {
 	acct := strings.TrimSpace(opts.AccountName)
-	if acct == "" {
-		acct = "e2e"
-	}
 	clock := opts.Clock
 	if clock == nil {
 		clock = time.Now
@@ -1830,10 +1827,7 @@ func (h *Handler) writeLeaseErr(w http.ResponseWriter, r *http.Request, isContai
 }
 
 func defaultAzureAccountFromEnv() string {
-	if acct := strings.TrimSpace(os.Getenv("AZURE_STORAGE_ACCOUNT")); acct != "" {
-		return acct
-	}
-	return "e2e"
+	return strings.TrimSpace(os.Getenv("AZURE_STORAGE_ACCOUNT"))
 }
 
 func (h *Handler) parseBlobPath(r *http.Request) (acct, container, blob string, isService bool) {
@@ -1886,8 +1880,10 @@ func parseBlobPathForHost(path, host string, q url.Values, defaultAccount string
 	} else {
 		h = strings.Trim(h, "[]")
 	}
-	if acct == "" && net.ParseIP(h) == nil && strings.Contains(h, ".") {
-		acct = strings.SplitN(h, ".", 2)[0]
+	if acct == "" && net.ParseIP(h) == nil && strings.Contains(strings.ToLower(h), ".blob.") {
+		if prefix, _, ok := strings.Cut(h, "."); ok && prefix != "" {
+			acct = prefix
+		}
 	}
 
 	trimmed := strings.TrimSuffix(strings.TrimPrefix(path, "/"), "/")

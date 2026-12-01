@@ -4,7 +4,7 @@
   "description": "Clean-room Azure Functions Isolated Worker & Event Grid/Cosmos/Timer/Blob/ServiceBus trigger fixtures and GCP ingress pairs",
   "sources": [
     {
-      "repo": "gcp-migration-bridges/clean-room-azure-functions-worker",
+      "repo": "cloud-migration-bridges/clean-room-azure-functions-worker",
       "sha": "0000000000000000000000000000000000000000",
       "spdx": "Apache-2.0",
       "path": "clean-room/azure_functions_triggers"
@@ -13,7 +13,7 @@
   "upstreamCases": [
     {
       "id": "azure-timer-info",
-      "source": "gcp-migration-bridges/clean-room-azure-functions-worker",
+      "source": "cloud-migration-bridges/clean-room-azure-functions-worker",
       "license": "Apache-2.0",
       "eventType": "azure_timer",
       "payload": {
@@ -27,7 +27,7 @@
     },
     {
       "id": "azure-blob-trigger",
-      "source": "gcp-migration-bridges/clean-room-azure-functions-worker",
+      "source": "cloud-migration-bridges/clean-room-azure-functions-worker",
       "license": "Apache-2.0",
       "eventType": "azure_blob",
       "payload": {
@@ -48,7 +48,7 @@
     },
     {
       "id": "azure-servicebus-received-message",
-      "source": "gcp-migration-bridges/clean-room-azure-functions-worker",
+      "source": "cloud-migration-bridges/clean-room-azure-functions-worker",
       "license": "Apache-2.0",
       "eventType": "azure_servicebus",
       "payload": {
@@ -68,7 +68,7 @@
     },
     {
       "id": "azure-http-trigger",
-      "source": "gcp-migration-bridges/clean-room-azure-functions-worker",
+      "source": "cloud-migration-bridges/clean-room-azure-functions-worker",
       "license": "Apache-2.0",
       "eventType": "azure_http",
       "payload": {
@@ -83,7 +83,7 @@
     },
     {
       "id": "azure-cosmos-change-feed",
-      "source": "gcp-migration-bridges/clean-room-azure-functions-worker",
+      "source": "cloud-migration-bridges/clean-room-azure-functions-worker",
       "license": "Apache-2.0",
       "eventType": "azure_cosmos",
       "payload": [
@@ -96,7 +96,7 @@
     },
     {
       "id": "azure-eventgrid-webhook",
-      "source": "gcp-migration-bridges/clean-room-azure-functions-worker",
+      "source": "cloud-migration-bridges/clean-room-azure-functions-worker",
       "license": "Apache-2.0",
       "eventType": "azure_eventgrid",
       "payload": [

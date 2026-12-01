@@ -1,11 +1,11 @@
-module github.com/mdhedley/gcp-migration-bridges/sdks/go/secretskms
+module github.com/mdhedley/cloud-migration-bridges/sdks/go/secretskms
 
 go 1.24.0
 
 require (
 	cloud.google.com/go/kms v1.20.1
 	cloud.google.com/go/secretmanager v1.14.2
-	github.com/mdhedley/gcp-migration-bridges/sdks/go/core v0.0.0
+	github.com/mdhedley/cloud-migration-bridges/sdks/go/core v0.0.0
 	google.golang.org/api v0.214.0
 	google.golang.org/grpc v1.70.0
 )
@@ -41,4 +41,4 @@ require (
 	google.golang.org/protobuf v1.35.2 // indirect
 )
 
-replace github.com/mdhedley/gcp-migration-bridges/sdks/go/core => ../core
+replace github.com/mdhedley/cloud-migration-bridges/sdks/go/core => ../core

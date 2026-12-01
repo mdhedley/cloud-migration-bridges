@@ -7,7 +7,7 @@ import json
 import pytest
 from google.cloud import firestore
 
-from gcp_migration_bridges.azure.cosmos import (
+from cloud_migration_bridges.azure.cosmos import (
     OVERFLOW_COLLECTION,
     CosmosBadRequestError,
     CosmosBatchError,
@@ -23,8 +23,8 @@ from gcp_migration_bridges.azure.cosmos import (
     current_request_reason,
     table_doc_id,
 )
-from gcp_migration_bridges.azure.tables import TableClient
-from gcp_migration_bridges.core import AuditActor, SchemaMode
+from cloud_migration_bridges.azure.tables import TableClient
+from cloud_migration_bridges.core import AuditActor, SchemaMode
 
 
 class _FakeSnap:

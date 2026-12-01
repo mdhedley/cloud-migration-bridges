@@ -1,4 +1,4 @@
-module github.com/mdhedley/gcp-migration-bridges/conformance/frameworks/go
+module github.com/mdhedley/cloud-migration-bridges/conformance/frameworks/go
 
 go 1.24
 

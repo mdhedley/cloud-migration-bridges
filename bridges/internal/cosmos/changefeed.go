@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/nosqlstore"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/nosqlstore"
 )
 
 func (h *Handler) handleChangeFeed(ctx context.Context, w http.ResponseWriter, r *http.Request, db string, schema ContainerSchema) error {

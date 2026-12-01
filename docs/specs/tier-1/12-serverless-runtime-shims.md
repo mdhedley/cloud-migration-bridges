@@ -6,7 +6,7 @@
 | **Tier** | Tier-1 (Serverless Compute & Event-Driven Execution) |
 | **Source Services** | AWS Lambda (Container Images, Zip Handlers, Runtime & Extensions APIs), Azure Functions v4 / Isolated Worker (.NET, Node.js, Python, Java) |
 | **Target GCP Services** | Google Cloud Run, Cloud Run Functions, Eventarc, Cloud Load Balancing, Cloud Pub/Sub, Cloud Scheduler, Cloud Tasks |
-| **Stage 1 Binaries** | `gcr.io/gcp-migration-bridges/aws-lambda-shim` (`<18 MB` Go), `gcr.io/gcp-migration-bridges/azure-functions-shim` (`<24 MB` Go) |
+| **Stage 1 Binaries** | `gcr.io/cloud-migration-bridges/aws-lambda-shim` (`<18 MB` Go), `gcr.io/cloud-migration-bridges/azure-functions-shim` (`<24 MB` Go) |
 | **Terraform Module** | `//terraform/modules/serverless-shim` |
 | **Default Data Mode** | `BILINGUAL_NATIVE` (`STRICT_ENVELOPE` opt-in) |
 | **Default Identity & Audit Mode** | Cloud Run OIDC Invoker + `FEDERATED_PRINCIPAL` (`VERIFIED_HMAC_MAPPING` & `127.0.0.1`-only `WORKLOAD_PASSTHROUGH` supported) |
@@ -70,7 +70,7 @@ In alignment with [`06-identity-and-audit-architecture.md`](../../architecture/0
    Add two lines to the existing Dockerfile (or run our automated OCI layer injector without rebuilding base layers):
    ```dockerfile
    FROM my-existing-ecr-lambda-image:latest
-   COPY --from=gcr.io/gcp-migration-bridges/aws-lambda-shim:latest /aws-lambda-shim /usr/local/bin/aws-lambda-shim
+   COPY --from=gcr.io/cloud-migration-bridges/aws-lambda-shim:latest /aws-lambda-shim /usr/local/bin/aws-lambda-shim
    ENTRYPOINT ["/usr/local/bin/aws-lambda-shim", "--", "/lambda-entrypoint.sh"]
    # Original CMD ["app.handler"] remains untouched!
    ```
@@ -219,131 +219,68 @@ sequenceDiagram
 
 ---
 
-## 5. Stage 2 Typed Adapter SDKs (All 5 Languages)
+## 5. Stage 1 &rarr; Stage 3 Direct Cutover & Optional `sdks/*/core` Helper (All 5 Languages)
 
-In Stage 2, teams drop the external Runtime API / Worker process hop and wrap their existing handler function directly inside a high-performance native HTTP / Functions Framework server—unlocking multi-concurrency (`maxInstanceRequestConcurrency = 80`) once module-global state is eliminated, while gaining `.native` access to the raw GCP `CloudEvent` and `http.Request`.
+Because `serverless-runtime-shims` is a **Tier-B** runtime entrypoint bridge, there are no separate Stage 2 serverless wrapper packages. Teams cut over from the **Stage 1 Go Shims** directly to native **Cloud Run / Functions Framework HTTP & CloudEvents handlers** (`resources_only`), optionally wrapping native GCP downstream clients in `Stage2Envelope` + `Stage2SDKConfig` from `sdks/*/core` (`cloud-migration-bridges-core`, `@cloud-migration-bridges/core`, `io.github.mdhedley:core`, `CloudMigrationBridges.Core`, `sdks/go/core`) to preserve `stage2_sdk_config` loading and 4-layer `AuditHeaders` propagation.
 
-### 5.1 Python (`gcp-migration-bridges-serverless`)
+### 5.1 Python (`functions-framework` + `cloud-migration-bridges-core`)
 ```python
 import functions_framework
-from gcp_bridges.serverless.aws import adapt_lambda_sqs_handler, LambdaContext
+from cloud_migration_bridges.core import AuditActor, Stage2Envelope, Stage2SdkConfig
 
-# Existing Stage 1 business handler remains signature-compatible!
-def process_orders(event: dict, context: LambdaContext) -> dict:
-    failures = []
-    # Stage 2 .native escape hatch: inspect raw CloudEvent / HTTP headers when needed
-    cloud_trace = context.native.headers.get("X-Cloud-Trace-Context")
-    for record in event["Records"]:
-        if not handle_order(record["body"], trace=cloud_trace):
-            failures.append({"itemIdentifier": record["messageId"]})
-    return {"batchItemFailures": failures}
+cfg = Stage2SdkConfig.from_env()
 
-# Exposes ASGI / Functions Framework HTTP entrypoint directly on Cloud Run
-app = adapt_lambda_sqs_handler(process_orders)
+@functions_framework.cloud_event
+def handle_event(cloud_event):
+    env = Stage2Envelope(cloud_event, config=cfg)
+    with env.with_audit_actor(AuditActor(actor="eventarc", reason="serverless-handler")):
+        _ = env.native  # raw CloudEvent
 ```
 
-### 5.2 TypeScript / Node.js (`@gcp-bridges/serverless-shim`)
+### 5.2 TypeScript / Node.js (`@google-cloud/functions-framework` + `@cloud-migration-bridges/core`)
 ```typescript
-import { serveLambdaHttpV2 } from "@gcp-bridges/serverless-shim/aws";
-import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from "aws-lambda";
-import type { BridgeLambdaContext } from "@gcp-bridges/serverless-shim/aws";
+import { http } from "@google-cloud/functions-framework";
+import { Stage2Envelope, loadStage2SdkConfigFromEnv } from "@cloud-migration-bridges/core";
 
-export const handler = async (
-  event: APIGatewayProxyEventV2,
-  context: BridgeLambdaContext
-): Promise<APIGatewayProxyResultV2> => {
-  // .native exposes the underlying Node IncomingMessage / Fetch Request & GCP Project metadata
-  const gcpSpan = context.native.traceContext;
-  return {
-    statusCode: 200,
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ requestId: context.awsRequestId, path: event.rawPath, gcpSpan }),
-  };
-};
-
-// Starts native H2C / HTTP server on process.env.PORT (8080)
-serveLambdaHttpV2(handler);
+const cfg = loadStage2SdkConfigFromEnv();
+http("handler", (req, res) => {
+  const env = new Stage2Envelope(req, { config: cfg });
+  res.status(200).json({ bridgeSlug: env.config.bridge_slug, path: env.native.path });
+});
 ```
 
-### 5.3 Java (`dev.gcpbridges:serverless-shim`)
+### 5.3 Java (`io.github.mdhedley:core` + Cloud Run HTTP / Functions Framework)
 ```java
-package com.acme.orders;
+import io.github.mdhedley.cloudmigrationbridges.core.Stage2Envelope;
+import io.github.mdhedley.cloudmigrationbridges.core.Stage2SdkConfig;
 
-import com.amazonaws.services.lambda.runtime.RequestHandler;
-import com.amazonaws.services.lambda.runtime.events.S3Event;
-import dev.gcpbridges.serverless.aws.BridgeLambdaContext;
-import dev.gcpbridges.serverless.aws.CloudRunLambdaServer;
-import io.cloudevents.CloudEvent;
-
-public class InvoiceS3Handler implements RequestHandler<S3Event, String> {
-    @Override
-    public String handleRequest(S3Event event, com.amazonaws.services.lambda.runtime.Context context) {
-        String bucket = event.getRecords().get(0).getS3().getBucket().getName();
-        String key = event.getRecords().get(0).getS3().getObject().getUrlDecodedKey();
-
-        // Escape hatch to underlying io.cloudevents.CloudEvent
-        CloudEvent nativeCe = ((BridgeLambdaContext) context).nativeCloudEvent();
-        return "Processed " + bucket + "/" + key + " (ce-id=" + nativeCe.getId() + ")";
-    }
-
-    public static void main(String[] args) {
-        CloudRunLambdaServer.startS3EventAdapter(new InvoiceS3Handler());
-    }
-}
+Stage2SdkConfig cfg = Stage2SdkConfig.fromEnv();
+// Wrap native CloudEvent / HTTP handler client with Stage2Envelope for AuditHeaders propagation
 ```
 
-### 5.4 C# / .NET (`GcpMigrationBridges.Serverless`)
+### 5.4 C# / .NET (`CloudMigrationBridges.Core` + ASP.NET Core / Cloud Run)
 ```csharp
-using GcpMigrationBridges.Serverless.AzureFunctions;
-using CloudNative.CloudEvents;
+using CloudMigrationBridges.Core;
 
-var builder = WebApplication.CreateBuilder(args);
-// Wires existing [Function("...")] Isolated Worker classes directly into ASP.NET Core Kestrel!
-builder.Services.AddAzureFunctionsCloudRunShim(typeof(OrderFunctions).Assembly);
-
-var app = builder.Build();
-app.MapAzureFunctionsTriggers(); // Maps /api/*, Eventarc CloudEvents, and /_shim/timer/*
-app.Run();
-
-public class OrderFunctions
-{
-    [Function("ResizeUpload")]
-    [BlobOutput("thumbnails/{name}")]
-    public byte[] Run(
-        [BlobTrigger("uploads/{name}")] byte[] imageBytes,
-        string name,
-        BridgeFunctionContext context)
-    {
-        CloudEvent? rawCloudEvent = context.Native.CloudEvent; // Escape hatch
-        return CreateThumbnail(imageBytes);
-    }
-}
+var cfg = Stage2SdkConfig.FromEnv();
+// Wrap native CloudEvent / HTTP client with Stage2Envelope<TNative> for AuditHeaders propagation
 ```
 
-### 5.5 Go (`github.com/mdhedley/gcp-migration-bridges/sdks/go/serverless`)
+### 5.5 Go (`github.com/mdhedley/cloud-migration-bridges/sdks/go/core` + `net/http`)
 ```go
 package main
 
 import (
-	"context"
 	"log"
 	"net/http"
 
-	"github.com/aws/aws-lambda-go/events"
-	"github.com/mdhedley/gcp-migration-bridges/sdks/go/serverless/awsshim"
+	"github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
 )
 
-func handler(ctx context.Context, req events.APIGatewayV2HTTPRequest) (events.APIGatewayV2HTTPResponse, error) {
-	// Escape hatch to underlying *http.Request on Cloud Run
-	nativeReq := awsshim.NativeHTTPRequest(ctx)
-	return events.APIGatewayV2HTTPResponse{
-		StatusCode: http.StatusOK,
-		Body:       "Hello from Cloud Run via " + nativeReq.Proto,
-	}, nil
-}
-
 func main() {
-	log.Fatal(awsshim.ListenAndServeAPIGatewayV2(":8080", handler))
+	cfg, _ := core.LoadStage2SDKConfigFromEnv(nil)
+	_ = cfg
+	log.Fatal(http.ListenAndServe(":8080", http.DefaultServeMux))
 }
 ```
 
@@ -353,7 +290,7 @@ func main() {
 
 ```hcl
 module "order_processor_function" {
-  source = "github.com/mdhedley/gcp-migration-bridges//terraform/modules/serverless-shim"
+  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/serverless-shim"
 
   project_id       = var.project_id
   region           = "us-central1"

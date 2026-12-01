@@ -137,7 +137,7 @@
         "EventHubProducerClient.from_connection_string(",
         "EventHubConsumerClient.from_connection_string("
       ],
-      "stage2WrapperPackage": "gcp-migration-bridges-azure-eventgrid & gcp-migration-bridges-azure-eventhubs",
+      "stage2WrapperPackage": "cloud-migration-bridges-core (Stage 1 -> Stage 3 direct)",
       "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.eventarc_publishing_v1.PublisherClient"
     },
     "typescript": {
@@ -159,7 +159,7 @@
         "new EventHubProducerClient(",
         "new EventHubConsumerClient("
       ],
-      "stage2WrapperPackage": "@gcp-migration-bridges/azure-eventgrid & @gcp-migration-bridges/azure-eventhubs",
+      "stage2WrapperPackage": "@cloud-migration-bridges/core (Stage 1 -> Stage 3 direct)",
       "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
     },
     "java": {
@@ -180,7 +180,7 @@
         "new EventGridReceiverClientBuilder()",
         "new EventHubClientBuilder()"
       ],
-      "stage2WrapperPackage": "dev.gcpbridges:azure-eventgrid & dev.gcpbridges:azure-eventhubs",
+      "stage2WrapperPackage": "io.github.mdhedley:core (Stage 1 -> Stage 3 direct)",
       "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
     },
     "csharp": {
@@ -203,7 +203,7 @@
         "new EventHubProducerClient(",
         "new EventProcessorClient("
       ],
-      "stage2WrapperPackage": "GcpMigrationBridges.Azure.EventGrid & GcpMigrationBridges.Azure.EventHubs",
+      "stage2WrapperPackage": "CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct)",
       "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
     },
     "go": {
@@ -224,7 +224,7 @@
         "azeventhubs.NewProducerClientFromConnectionString(",
         "azeventhubs.NewConsumerClientFromConnectionString("
       ],
-      "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/azeventgrid & github.com/mdhedley/gcp-migration-bridges/sdks/go/azeventhubs",
+      "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct)",
       "nativeEscapeHatchType": "*pubsub.Client"
     }
   },

@@ -6,7 +6,7 @@ Every Tier-1 migration bridge ships with a drop-in, composable **Terraform modul
 
 ```hcl
 module "dynamodb_bridge" {
-  source = "github.com/mdhedley/gcp-migration-bridges//terraform/modules/aws-dynamodb?ref=v0.1.0"
+  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/aws-dynamodb?ref=v0.1.0"
 
   project_id          = var.project_id
   region              = var.region

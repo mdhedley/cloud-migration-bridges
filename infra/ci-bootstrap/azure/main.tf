@@ -26,13 +26,13 @@ variable "location" {
 
 variable "github_repo" {
   type        = string
-  default     = "mdhedley/gcp-migration-bridges"
+  default     = "mdhedley/cloud-migration-bridges"
   description = "GitHub owner/repo allowed to federate via OIDC."
 }
 
 variable "github_sub_prefix" {
   type        = string
-  default     = "repo:mdhedley@4700683/gcp-migration-bridges@1474715489"
+  default     = "repo:mdhedley@4700683/cloud-migration-bridges@1474715489"
   description = "GitHub Actions OIDC sub_claim_prefix (supports GitHub 2026 immutable subjects owner@id/repo@id)."
 }
 
@@ -58,7 +58,7 @@ data "azuread_client_config" "current" {}
 
 # 1. Entra ID Resource App ($0 Free Tier — Works WITHOUT an Azure Subscription!)
 resource "azuread_application" "bridge_resource" {
-  display_name     = "gcp-migration-bridges-resource"
+  display_name     = "cloud-migration-bridges-resource"
   identifier_uris  = ["api://${data.azuread_client_config.current.tenant_id}/gcp-migration-bridges-ci"]
   sign_in_audience = "AzureADMyOrg"
 
@@ -104,7 +104,7 @@ resource "azurerm_resource_group" "vectors" {
   name     = "rg-gcp-bridge-vectors"
   location = var.location
   tags = {
-    purpose = "gcp-migration-bridges-weekly-golden-vectors"
+    purpose = "cloud-migration-bridges-weekly-golden-vectors"
   }
 }
 

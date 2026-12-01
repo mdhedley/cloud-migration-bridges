@@ -48,8 +48,8 @@ run "sidecar_spec_buckets_staging_lifecycle_and_cmek" {
   }
 
   assert {
-    condition     = output.bridge_env_vars["ENABLE_PAGEBLOB_PROFILE"] == "false" && output.app_container_depends_on == tolist(["bridge-azure-blob-storage"]) && output.k8s_termination_grace_period_seconds == 30
-    error_message = "Expected default ENABLE_PAGEBLOB_PROFILE=false and F36 sidecar lifecycle outputs."
+    condition     = output.bridge_env_vars["AZURE_STORAGE_ACCOUNT"] == "mediastore1" && output.bridge_env_vars["ENABLE_PAGEBLOB_PROFILE"] == "false" && output.app_container_depends_on == tolist(["bridge-azure-blob-storage"]) && output.k8s_termination_grace_period_seconds == 30
+    error_message = "Expected explicit AZURE_STORAGE_ACCOUNT=mediastore1, default ENABLE_PAGEBLOB_PROFILE=false, and F36 sidecar lifecycle outputs."
   }
 }
 

@@ -4,14 +4,14 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
-    <groupId>dev.gcpbridges</groupId>
-    <artifactId>gcp-migration-bridges-parent</artifactId>
+    <groupId>io.github.mdhedley</groupId>
+    <artifactId>cloud-migration-bridges-parent</artifactId>
     <version>0.1.0-SNAPSHOT</version>
     <packaging>pom</packaging>
 
-    <name>GCP Migration Bridges Java SDKs (Parent)</name>
-    <description>Java 21 Stage 2 source-compatible wrapper SDK workspace for GCP Migration Bridges</description>
-    <url>https://github.com/mdhedley/gcp-migration-bridges</url>
+    <name>Cloud Migration Bridges Java SDKs (Parent)</name>
+    <description>Java 21 Stage 2 source-compatible wrapper SDK workspace for Cloud Migration Bridges</description>
+    <url>https://github.com/mdhedley/cloud-migration-bridges</url>
 
     <licenses>
         <license>
@@ -24,20 +24,12 @@
     <modules>
         <module>core</module>
         <module>aws-dynamodb</module>
-        <module>aws-eventbridge</module>
-        <module>aws-kinesis</module>
         <module>aws-s3-advanced</module>
         <module>aws-sqs-sns</module>
         <module>azure-blob-storage</module>
         <module>azure-cosmos-nosql</module>
-        <module>azure-eventgrid</module>
-        <module>azure-eventhubs</module>
         <module>azure-servicebus-queues</module>
         <module>secrets-config-kms</module>
-        <module>serverless-runtime-shims</module>
-        <module>genai-bedrock-aoai</module>
-        <module>workflows-stepfunctions</module>
-        <module>identity-cognito-entra</module>
     </modules>
 
     <properties>

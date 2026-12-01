@@ -6,7 +6,7 @@ When AWS launched Babelfish for Aurora PostgreSQL, enterprise adoption accelerat
 
 > *"If we point our existing codebase at this bridge tomorrow, which exact API calls will work out of the box, which edge cases require config flags, and which scaling limits could bite us?"*
 
-`gcp-migration-bridges` builds this capability directly into the project via two tightly coupled artifacts:
+`cloud-migration-bridges` builds this capability directly into the project via two tightly coupled artifacts:
 1. **Machine-Readable Compatibility Manifests (`manifests/*.manifest.json`)** — Single source of truth defining every supported operation, SDK call pattern, limitation, and scaling alert per bridge.
 2. **`bridge-compass` Static Assessment & Evolution CLI (`tools/bridge-compass`)** — Fast static codebase & IaC scanner written in Go (using `tree-sitter` / AST rules across Python, TypeScript/JS, Java, C#/.NET, Go, and Terraform/CloudFormation/Bicep).
 

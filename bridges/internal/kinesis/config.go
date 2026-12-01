@@ -13,11 +13,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/bridgeboot"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/codec"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/telemetry"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/bridgeboot"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/codec"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/gcpclient"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/telemetry"
 )
 
 const (
@@ -71,7 +71,7 @@ type Config struct {
 func ConfigFromEnv(cfg bridgecore.Config, rt *bridgeboot.Runtime) (Config, error) {
 	projectID := strings.TrimSpace(cfg.GCPProjectID)
 	if projectID == "" {
-		projectID = "demo-gcp-migration-bridges"
+		projectID = "demo-cloud-migration-bridges"
 	}
 	region := strings.TrimSpace(cfg.GCPRegion)
 	if region == "" {

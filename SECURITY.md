@@ -4,7 +4,7 @@ For the complete cryptographic identity, federation, and audit trail design, see
 
 ## 1. Security Architecture Summary
 
-`gcp-migration-bridges` enforces defense-in-depth across authentication, authorization, network exposure, and non-repudiable audit logging:
+`cloud-migration-bridges` enforces defense-in-depth across authentication, authorization, network exposure, and non-repudiable audit logging:
 
 1. **Non-Repudiable User Attribution Without Static Keys (`FEDERATED_PRINCIPAL`):**
    - **Azure / OIDC:** Cryptographically validates incoming Entra ID / IdP `Bearer` JWTs against cached JWKS keys and exchanges them via **GCP Workforce / Workload Identity Federation (`sts.googleapis.com`)** so GCP IAM enforces per-user policies and **Cloud Audit Logs** record the exact user in `authenticationInfo.principalSubject`.

@@ -487,7 +487,7 @@ var response = await ddb.WithAuditActor(userOidcJwt, "order-create").PutItemAsyn
 FirestoreDb nativeDb = ddb.Native<FirestoreDb>();
 ```
 
-### 6.5 Go (`github.com/mdhedley/gcp-migration-bridges/sdk/go/awsdynamodb`)
+### 6.5 Go (`github.com/mdhedley/cloud-migration-bridges/sdk/go/awsdynamodb`)
 
 ```go
 package main
@@ -498,7 +498,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
-	"github.com/mdhedley/gcp-migration-bridges/sdk/go/awsdynamodb"
+	"github.com/mdhedley/cloud-migration-bridges/sdk/go/awsdynamodb"
 )
 
 func example(ctx context.Context, userOIDCToken string) error {

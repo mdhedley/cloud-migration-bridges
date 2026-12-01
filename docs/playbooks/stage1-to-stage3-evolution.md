@@ -2,7 +2,7 @@
 
 This guide details the zero-ETL progression from **Stage 1** (drop-in Go wire sidecar) directly to **Stage 3** (pure Google Cloud SDKs with `deployment_topology = "resources_only"` sidecar retirement) as the **default recommended migration path**, with **Stage 2** (in-process 5-language wrapper SDKs with `.native` escape hatches and `with_audit_actor`) available as an optional accelerator for high-call-density stateful workloads.
 
-For architectural background, see [Three-Stage Evolution Model](../architecture/02-three-stage-evolution-model.md), [`bridge-compass` Architecture](../architecture/05-bridge-compass-and-conformance.md), and the [Tier-B Stage 2 Conformance Matrix](../../sdks/TIER_B_CONFORMANCE_MATRIX.md).
+For architectural background, see [Three-Stage Evolution Model](../architecture/02-three-stage-evolution-model.md) and [`bridge-compass` Architecture](../architecture/05-bridge-compass-and-conformance.md).
 
 ---
 
@@ -43,23 +43,23 @@ Because `SCHEMA_MODE=BILINGUAL_NATIVE` is the default, every Stage 1 write lands
 
 ## Stage 2 (Optional Accelerator): Retire the Sidecar with 5-Language Wrapper SDKs
 
-For stateless, event-driven, and low-call-density workloads (including Tier-B services `05`–`08`, `12`, and Tier-2), **skip directly from Stage 1 (`sidecar_spec`) to Stage 3 (`resources_only`)**. For high-call-density stateful data planes (`01`–`04`, `09`–`11` **Tier-A** packages + `sdks/*/core`) or teams needing typed `stage2_sdk_config` binding (**Tier-B** thin envelopes generated deterministically by `tools/sdkgen`), Stage 2 replaces the localhost Go sidecar hop with in-process gRPC wrappers across all 5 languages while preserving source-cloud idioms, `with_audit_actor` principal attribution, and typed `.native` escape hatches:
+For stateless, event-driven, and low-call-density workloads (including Tier-B services `05`–`08`, `12`, and Tier-2), **skip directly from Stage 1 (`sidecar_spec`) to Stage 3 (`resources_only`)**, optionally using the shared `Stage2SDKConfig` / `Stage2Envelope` helper in `sdks/*/core` when typed `stage2_sdk_config` binding and audit headers are desired. For high-call-density stateful data planes (`01`–`04`, `09`–`11` **Tier-A** packages + `sdks/*/core`), Stage 2 replaces the localhost Go sidecar hop with in-process gRPC wrappers across all 5 languages while preserving source-cloud idioms, `with_audit_actor` principal attribution, and typed `.native` escape hatches:
 
 | Language | Package / Module Pattern | Escape Hatch | Scoped Principal Attribution |
 |---|---|---|---|
-| Python | `gcp-migration-bridges-<slug>` | `client.native` | `client.with_audit_actor(...)` |
-| TypeScript | `@gcp-migration-bridges/<slug>` | `client.native` | `client.withAuditActor(...)` |
-| Java 21 | `dev.gcpbridges:<slug>` | `client.nativeClient()` | `client.withAuditActor(...)` |
-| C# / .NET 8 | `GcpMigrationBridges.<Cloud>.<Service>` | `client.NativeClient` | `client.WithAuditActor(...)` / `ForAuditActor(...)` |
-| Go 1.24 | `github.com/mdhedley/gcp-migration-bridges/sdks/go/<compact>` | `client.Native()` | `core.WithAuditActor(ctx, ...)` |
+| Python | `cloud-migration-bridges-<slug>` | `client.native` | `client.with_audit_actor(...)` |
+| TypeScript | `@cloud-migration-bridges/<slug>` | `client.native` | `client.withAuditActor(...)` |
+| Java 21 | `io.github.mdhedley:<slug>` | `client.nativeClient()` | `client.withAuditActor(...)` |
+| C# / .NET 8 | `CloudMigrationBridges.<Cloud>.<Service>` | `client.NativeClient` | `client.WithAuditActor(...)` / `ForAuditActor(...)` |
+| Go 1.24 | `github.com/mdhedley/cloud-migration-bridges/sdks/go/<compact>` | `client.Native()` | `core.WithAuditActor(ctx, ...)` |
 
 ### Cross-Language `.native` & `with_audit_actor` Examples
 
-**Python (`gcp-migration-bridges-aws-dynamodb`)**:
+**Python (`cloud-migration-bridges-aws-dynamodb`)**:
 
 ```python
-from gcp_migration_bridges.core import AuditActor
-from gcp_migration_bridges.aws.dynamodb import DynamoDBBridgeClient
+from cloud_migration_bridges.core import AuditActor
+from cloud_migration_bridges.aws.dynamodb import DynamoDBBridgeClient
 
 client = DynamoDBBridgeClient(project_id="prod-gcp-app")
 with client.with_audit_actor(AuditActor(actor="user:alice@corp.com", reason="order-lookup")):
@@ -69,10 +69,10 @@ with client.with_audit_actor(AuditActor(actor="user:alice@corp.com", reason="ord
 firestore_client = client.native
 ```
 
-**TypeScript (`@gcp-migration-bridges/aws-dynamodb`)**:
+**TypeScript (`@cloud-migration-bridges/aws-dynamodb`)**:
 
 ```ts
-import { DynamoDBBridgeClient, GetItemCommand } from "@gcp-migration-bridges/aws-dynamodb";
+import { DynamoDBBridgeClient, GetItemCommand } from "@cloud-migration-bridges/aws-dynamodb";
 
 const client = new DynamoDBBridgeClient({ projectId: "prod-gcp-app" });
 await client.withAuditActor(
@@ -86,12 +86,12 @@ await client.withAuditActor(
 const nativeFirestore = client.native;
 ```
 
-**Java 21 (`dev.gcpbridges:aws-dynamodb`)**:
+**Java 21 (`io.github.mdhedley:aws-dynamodb`)**:
 
 ```java
-import dev.gcpbridges.aws.dynamodb.DynamoDbBridgeClient;
-import dev.gcpbridges.core.AuditActor;
-import dev.gcpbridges.core.AuditScope;
+import io.github.mdhedley.cloudmigrationbridges.aws.dynamodb.DynamoDbBridgeClient;
+import io.github.mdhedley.cloudmigrationbridges.core.AuditActor;
+import io.github.mdhedley.cloudmigrationbridges.core.AuditScope;
 
 try (DynamoDbBridgeClient client = DynamoDbBridgeClient.builder().projectId("prod-gcp-app").build();
      AuditScope scope = client.withAuditActor(
@@ -101,11 +101,11 @@ try (DynamoDbBridgeClient client = DynamoDbBridgeClient.builder().projectId("pro
 }
 ```
 
-**C# / .NET 8 (`GcpMigrationBridges.Azure.Cosmos`)**:
+**C# / .NET 8 (`CloudMigrationBridges.Azure.Cosmos`)**:
 
 ```csharp
-using GcpMigrationBridges.Azure.Cosmos;
-using GcpMigrationBridges.Core;
+using CloudMigrationBridges.Azure.Cosmos;
+using CloudMigrationBridges.Core;
 
 using var client = new GcpCosmosClient(new CosmosBridgeOptions { ProjectId = "prod-gcp-app" });
 using (client.WithAuditActor(new AuditActor { Actor = "user:alice@corp.com", Reason = "order-lookup" }))
@@ -121,8 +121,8 @@ using (client.WithAuditActor(new AuditActor { Actor = "user:alice@corp.com", Rea
 ```go
 import (
 	"context"
-	"github.com/mdhedley/gcp-migration-bridges/sdks/go/awsdynamodb"
-	"github.com/mdhedley/gcp-migration-bridges/sdks/go/core"
+	"github.com/mdhedley/cloud-migration-bridges/sdks/go/awsdynamodb"
+	"github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
 )
 
 client, err := awsdynamodb.NewClient(ctx, awsdynamodb.Options{ProjectID: "prod-gcp-app"})
@@ -144,7 +144,7 @@ Once all call sites in a service have moved off Stage 1 wire protocols (and opti
 
 ```hcl
 module "orders_dynamodb" {
-  source = "git::https://github.com/mdhedley/gcp-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.1.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.1.0"
 
   project_id          = var.gcp_project_id
   region              = "us-central1"
