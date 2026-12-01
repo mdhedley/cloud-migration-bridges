@@ -10,6 +10,7 @@ import (
 	pubsub "cloud.google.com/go/pubsub/v2"
 	"cloud.google.com/go/pubsub/v2/apiv1/pubsubpb"
 	"github.com/google/uuid"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/querycore/sbcore"
 	"github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc"
@@ -254,21 +255,11 @@ func (c *Client) WithAuditActor(actor core.AuditActor) *Client {
 }
 
 func ClampAckDeadline(seconds int32) int32 {
-	if seconds < 10 {
-		return 10
-	}
-	if seconds > MaxPubSubAckDeadlineSeconds {
-		return MaxPubSubAckDeadlineSeconds
-	}
-	return seconds
+	return sbcore.ClampAckDeadline(seconds)
 }
 
 func sanitizeID(name string) string {
-	s := strings.TrimSpace(strings.ToLower(name))
-	s = strings.ReplaceAll(s, ".", "-")
-	s = strings.ReplaceAll(s, "/", "-")
-	s = strings.ReplaceAll(s, "$", "-")
-	return s
+	return sbcore.SanitizeID(name)
 }
 
 func (c *Client) auditContext(ctx context.Context, op string) (context.Context, core.AuditHeaders) {
@@ -465,16 +456,7 @@ func (r *Receiver) ReceiveMessages(ctx context.Context, maxMessages int32) ([]Re
 
 		appProps := make(map[string]string)
 		for k, v := range rm.Attributes {
-			if strings.HasPrefix(k, "_sb_") ||
-				strings.HasPrefix(k, "_bridge_") ||
-				strings.HasPrefix(k, "googclient_") ||
-				strings.HasPrefix(k, "x-bridge-") ||
-				strings.HasPrefix(k, "_t.") ||
-				k == "ce-actorsubject" ||
-				k == "ce-id" ||
-				k == "ce-subject" ||
-				k == "content-type" ||
-				k == "correlation-id" {
+			if sbcore.IsInternalSBAttribute(k) {
 				continue
 			}
 			appProps[k] = v

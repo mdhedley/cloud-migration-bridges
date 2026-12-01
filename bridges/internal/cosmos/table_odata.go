@@ -1,10 +1,7 @@
 package cosmos
 
 import (
-	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,124 +11,25 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/nosqlstore"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/querycore/cosmoscore"
 )
 
 const maxTablePageSize = 1000
 
-func stripTablePrefix(path string) string {
-	if strings.HasPrefix(path, "/bridge/") {
-		return strings.TrimPrefix(path, "/bridge")
-	}
-	if path == "/bridge" {
-		return "/"
-	}
-	return path
-}
-
-// parseTablePath splits an Azure Table OData path into:
-// - isBatch: true for /$batch
-// - isTablesMeta: true for /Tables or /Tables('...')
-// - tableName, partitionKey, rowKey, hasKeyParens
 func parseTablePath(rawPath string) (isBatch bool, isTablesMeta bool, tableName string, pk string, rk string, hasKey bool, ok bool) {
-	p := stripTablePrefix(rawPath)
-	if p == "/$batch" {
-		return true, false, "", "", "", false, true
-	}
-	trimmed := strings.TrimPrefix(p, "/")
-	if trimmed == "" {
-		return false, false, "", "", "", false, false
-	}
-
-	if trimmed == "Tables" || trimmed == "Tables()" {
-		return false, true, "", "", "", false, true
-	}
-	if strings.HasPrefix(trimmed, "Tables(") && strings.HasSuffix(trimmed, ")") {
-		inner := strings.TrimSuffix(strings.TrimPrefix(trimmed, "Tables("), ")")
-		inner = strings.TrimSpace(inner)
-		if strings.HasPrefix(inner, "'") && strings.HasSuffix(inner, "'") && len(inner) >= 2 {
-			tbl := strings.ReplaceAll(inner[1:len(inner)-1], "''", "'")
-			return false, true, tbl, "", "", false, true
-		}
-		return false, true, inner, "", "", false, true
-	}
-
-	if idx := strings.IndexByte(trimmed, '('); idx >= 0 && strings.HasSuffix(trimmed, ")") {
-		tbl := trimmed[:idx]
-		inner := strings.TrimSpace(trimmed[idx+1 : len(trimmed)-1])
-		if inner == "" {
-			return false, false, tbl, "", "", false, true
-		}
-		pkVal, rkVal, err := parseODataEntityKeys(inner)
-		if err != nil {
-			return false, false, tbl, "", "", false, false
-		}
-		return false, false, tbl, pkVal, rkVal, true, true
-	}
-
-	if !strings.Contains(trimmed, "/") {
-		return false, false, trimmed, "", "", false, true
-	}
-	return false, false, "", "", "", false, false
+	return cosmoscore.ParseTablePath(rawPath)
 }
 
 func parseODataEntityKeys(inner string) (pk, rk string, err error) {
-	var parts []string
-	var cur strings.Builder
-	inQuote := false
-	for i := 0; i < len(inner); i++ {
-		c := inner[i]
-		if c == '\'' {
-			if inQuote && i+1 < len(inner) && inner[i+1] == '\'' {
-				cur.WriteString("''")
-				i++
-				continue
-			}
-			inQuote = !inQuote
-			cur.WriteByte(c)
-			continue
-		}
-		if c == ',' && !inQuote {
-			parts = append(parts, cur.String())
-			cur.Reset()
-			continue
-		}
-		cur.WriteByte(c)
-	}
-	parts = append(parts, cur.String())
-
-	for _, part := range parts {
-		k, v, ok := strings.Cut(part, "=")
-		if !ok {
-			continue
-		}
-		keyName := strings.TrimSpace(k)
-		valRaw := strings.TrimSpace(v)
-		if strings.HasPrefix(valRaw, "'") && strings.HasSuffix(valRaw, "'") && len(valRaw) >= 2 {
-			valRaw = strings.ReplaceAll(valRaw[1:len(valRaw)-1], "''", "'")
-		}
-		switch strings.ToLower(keyName) {
-		case "partitionkey":
-			pk = valRaw
-		case "rowkey":
-			rk = valRaw
-		}
-	}
-	if pk == "" && rk == "" {
-		return "", "", fmt.Errorf("missing PartitionKey/RowKey")
-	}
-	return pk, rk, nil
+	return cosmoscore.ParseODataEntityKeys(inner)
 }
 
 func tableEntityDocID(pk, rk string) string {
-	return nosqlstore.CompositeDocID(
-		nosqlstore.EncodeDocKeyComponent(pk),
-		nosqlstore.EncodeOrderedStringKey(rk),
-	)
+	return cosmoscore.TableEntityDocID(pk, rk)
 }
 
 func tableError(status int, code, msg string) error {
@@ -621,379 +519,22 @@ func enrichODataEntity(r *http.Request, tbl string, fields map[string]any, etag 
 }
 
 func applyODataSelect(fields map[string]any, sel string) map[string]any {
-	cols := strings.Split(sel, ",")
-	out := make(map[string]any, len(cols))
-	for _, col := range cols {
-		k := strings.TrimSpace(col)
-		if k == "" {
-			continue
-		}
-		if v, ok := fields[k]; ok {
-			out[k] = cloneValue(v)
-		}
-	}
-	return out
+	return cosmoscore.ApplyODataSelect(fields, sel)
 }
 
-// --- OData $filter AST ---
-
-type odataExpr interface {
-	isODataExpr()
-}
-
-type odataLit struct{ val any }
-
-func (odataLit) isODataExpr() {}
-
-type odataBinaryLit []byte
-
-type odataIdent struct{ name string }
-
-func (odataIdent) isODataExpr() {}
-
-type odataUnary struct {
-	op   string
-	expr odataExpr
-}
-
-func (odataUnary) isODataExpr() {}
-
-type odataBinary struct {
-	op    string
-	left  odataExpr
-	right odataExpr
-}
-
-func (odataBinary) isODataExpr() {}
-
-type odataTok struct {
-	kind string
-	lit  string
-}
-
-type odataParser struct {
-	toks []odataTok
-	pos  int
-}
+type odataExpr = cosmoscore.ODataExpr
 
 func parseODataFilter(raw string) (odataExpr, error) {
-	toks, err := tokenizeOData(raw)
-	if err != nil {
-		return nil, err
-	}
-	p := &odataParser{toks: toks}
-	expr, err := p.parseOr()
-	if err != nil {
-		return nil, err
-	}
-	if p.peek().kind != "EOF" {
-		return nil, fmt.Errorf("unexpected token %q", p.peek().lit)
+	expr, qerr := cosmoscore.ParseODataFilter(raw)
+	if qerr != nil {
+		if cause := qerr.Unwrap(); cause != nil {
+			return nil, cause
+		}
+		return nil, errors.New(qerr.Message)
 	}
 	return expr, nil
 }
 
-func tokenizeOData(s string) ([]odataTok, error) {
-	var out []odataTok
-	i := 0
-	n := len(s)
-	for i < n {
-		c := s[i]
-		if unicode.IsSpace(rune(c)) {
-			i++
-			continue
-		}
-		if c == '(' || c == ')' {
-			out = append(out, odataTok{string(c), string(c)})
-			i++
-			continue
-		}
-		if c == '\'' {
-			i++
-			var sb strings.Builder
-			closed := false
-			for i < n {
-				if s[i] == '\'' {
-					if i+1 < n && s[i+1] == '\'' {
-						sb.WriteByte('\'')
-						i += 2
-						continue
-					}
-					i++
-					closed = true
-					break
-				}
-				sb.WriteByte(s[i])
-				i++
-			}
-			if !closed {
-				return nil, fmt.Errorf("unterminated string literal")
-			}
-			out = append(out, odataTok{"STR", sb.String()})
-			continue
-		}
-		// Typed OData literals: datetime'...', guid'...', X'...', binary'...'
-		if strings.HasPrefix(s[i:], "datetime'") || strings.HasPrefix(s[i:], "guid'") {
-			q1 := strings.IndexByte(s[i:], '\'')
-			rest := s[i+q1+1:]
-			q2 := strings.IndexByte(rest, '\'')
-			if q2 < 0 {
-				return nil, fmt.Errorf("unterminated typed literal")
-			}
-			out = append(out, odataTok{"STR", rest[:q2]})
-			i += q1 + 1 + q2 + 1
-			continue
-		}
-		if strings.HasPrefix(s[i:], "X'") || strings.HasPrefix(s[i:], "x'") || strings.HasPrefix(s[i:], "binary'") {
-			q1 := strings.IndexByte(s[i:], '\'')
-			rest := s[i+q1+1:]
-			q2 := strings.IndexByte(rest, '\'')
-			if q2 < 0 {
-				return nil, fmt.Errorf("unterminated binary literal")
-			}
-			out = append(out, odataTok{"BIN", rest[:q2]})
-			i += q1 + 1 + q2 + 1
-			continue
-		}
-		if (c >= '0' && c <= '9') || (c == '-' && i+1 < n && s[i+1] >= '0' && s[i+1] <= '9') {
-			start := i
-			if c == '-' {
-				i++
-			}
-			for i < n && s[i] >= '0' && s[i] <= '9' {
-				i++
-			}
-			if i < n && s[i] == '.' && i+1 < n && s[i+1] >= '0' && s[i+1] <= '9' {
-				i++
-				for i < n && s[i] >= '0' && s[i] <= '9' {
-					i++
-				}
-			}
-			if i < n && (s[i] == 'L' || s[i] == 'l') {
-				i++
-			}
-			out = append(out, odataTok{"NUM", s[start:i]})
-			continue
-		}
-		if isIdentStart(c) {
-			start := i
-			i++
-			for i < n && isIdentChar(s[i]) {
-				i++
-			}
-			out = append(out, odataTok{"ID", s[start:i]})
-			continue
-		}
-		return nil, fmt.Errorf("unexpected character %q", c)
-	}
-	out = append(out, odataTok{"EOF", ""})
-	return out, nil
-}
-
-func (p *odataParser) peek() odataTok {
-	if p.pos >= len(p.toks) {
-		return odataTok{"EOF", ""}
-	}
-	return p.toks[p.pos]
-}
-
-func (p *odataParser) next() odataTok {
-	t := p.peek()
-	if p.pos < len(p.toks) {
-		p.pos++
-	}
-	return t
-}
-
-func (p *odataParser) matchID(kw string) bool {
-	t := p.peek()
-	if t.kind == "ID" && strings.EqualFold(t.lit, kw) {
-		p.pos++
-		return true
-	}
-	return false
-}
-
-func (p *odataParser) parseOr() (odataExpr, error) {
-	left, err := p.parseAnd()
-	if err != nil {
-		return nil, err
-	}
-	for p.matchID("or") {
-		right, err := p.parseAnd()
-		if err != nil {
-			return nil, err
-		}
-		left = odataBinary{"or", left, right}
-	}
-	return left, nil
-}
-
-func (p *odataParser) parseAnd() (odataExpr, error) {
-	left, err := p.parseNot()
-	if err != nil {
-		return nil, err
-	}
-	for p.matchID("and") {
-		right, err := p.parseNot()
-		if err != nil {
-			return nil, err
-		}
-		left = odataBinary{"and", left, right}
-	}
-	return left, nil
-}
-
-func (p *odataParser) parseNot() (odataExpr, error) {
-	if p.matchID("not") {
-		e, err := p.parseNot()
-		if err != nil {
-			return nil, err
-		}
-		return odataUnary{"not", e}, nil
-	}
-	return p.parseRel()
-}
-
-func (p *odataParser) parseRel() (odataExpr, error) {
-	left, err := p.parsePrimary()
-	if err != nil {
-		return nil, err
-	}
-	for _, op := range []string{"eq", "ne", "gt", "ge", "lt", "le"} {
-		if p.matchID(op) {
-			right, err := p.parsePrimary()
-			if err != nil {
-				return nil, err
-			}
-			return odataBinary{op, left, right}, nil
-		}
-	}
-	return left, nil
-}
-
-func (p *odataParser) parsePrimary() (odataExpr, error) {
-	t := p.next()
-	switch t.kind {
-	case "(":
-		e, err := p.parseOr()
-		if err != nil {
-			return nil, err
-		}
-		if p.next().kind != ")" {
-			return nil, fmt.Errorf("expected ')'")
-		}
-		return e, nil
-	case "STR":
-		return odataLit{t.lit}, nil
-	case "BIN":
-		raw, err := hex.DecodeString(strings.TrimSpace(t.lit))
-		if err != nil {
-			return nil, fmt.Errorf("invalid binary literal %q: %w", t.lit, err)
-		}
-		return odataLit{odataBinaryLit(raw)}, nil
-	case "NUM":
-		s := strings.TrimRight(t.lit, "Ll")
-		if !strings.Contains(s, ".") {
-			if iv, err := strconv.ParseInt(s, 10, 64); err == nil {
-				return odataLit{iv}, nil
-			}
-		}
-		fv, err := strconv.ParseFloat(s, 64)
-		if err != nil {
-			return nil, err
-		}
-		return odataLit{fv}, nil
-	case "ID":
-		switch strings.ToLower(t.lit) {
-		case "true":
-			return odataLit{true}, nil
-		case "false":
-			return odataLit{false}, nil
-		case "null":
-			return odataLit{nil}, nil
-		default:
-			return odataIdent{t.lit}, nil
-		}
-	default:
-		return nil, fmt.Errorf("unexpected token %q in $filter", t.lit)
-	}
-}
-
 func evalODataFilter(expr odataExpr, fields map[string]any) any {
-	switch e := expr.(type) {
-	case odataLit:
-		return e.val
-	case odataIdent:
-		if v, ok := fields[e.name]; ok {
-			return v
-		}
-		return undefinedVal
-	case odataUnary:
-		if e.op == "not" {
-			return !isTruthy(evalODataFilter(e.expr, fields))
-		}
-	case odataBinary:
-		switch e.op {
-		case "and":
-			return isTruthy(evalODataFilter(e.left, fields)) && isTruthy(evalODataFilter(e.right, fields))
-		case "or":
-			return isTruthy(evalODataFilter(e.left, fields)) || isTruthy(evalODataFilter(e.right, fields))
-		}
-		lv := evalODataFilter(e.left, fields)
-		rv := evalODataFilter(e.right, fields)
-		if isUndefined(lv) || isUndefined(rv) {
-			return false
-		}
-		switch e.op {
-		case "eq":
-			return odataValuesEqual(lv, rv)
-		case "ne":
-			return !odataValuesEqual(lv, rv)
-		case "lt", "le", "gt", "ge":
-			cmp, ok := compareSQLComparable(lv, rv)
-			if !ok {
-				return false
-			}
-			switch e.op {
-			case "lt":
-				return cmp < 0
-			case "le":
-				return cmp <= 0
-			case "gt":
-				return cmp > 0
-			case "ge":
-				return cmp >= 0
-			}
-		}
-	}
-	return false
-}
-
-func odataValuesEqual(lv, rv any) bool {
-	if lb, ok := lv.(odataBinaryLit); ok {
-		rb, okR := asODataBytes(rv)
-		return okR && bytes.Equal(lb, rb)
-	}
-	if rb, ok := rv.(odataBinaryLit); ok {
-		lb, okL := asODataBytes(lv)
-		return okL && bytes.Equal(lb, rb)
-	}
-	return sqlValuesEqual(lv, rv)
-}
-
-func asODataBytes(v any) ([]byte, bool) {
-	switch tv := v.(type) {
-	case odataBinaryLit:
-		return tv, true
-	case []byte:
-		return tv, true
-	case string:
-		b, err := base64.StdEncoding.DecodeString(tv)
-		if err != nil {
-			return nil, false
-		}
-		return b, true
-	default:
-		return nil, false
-	}
+	return cosmoscore.EvalODataFilter(expr, fields)
 }

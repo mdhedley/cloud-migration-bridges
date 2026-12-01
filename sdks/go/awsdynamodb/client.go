@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"cloud.google.com/go/firestore"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/querycore/ddbcore"
 	"github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc/codes"
@@ -226,28 +227,36 @@ func (c *Client) PutItem(ctx context.Context, tableName string, item Item, condi
 	if conditionExpression == "" {
 		return c.backend.Set(ctx, tableName, id, fields)
 	}
+	condNode, err := ddbcore.ParseConditionExpression(conditionExpression, nil, nil)
+	if err != nil {
+		return toBridgeValidationErr(err)
+	}
 	return c.runTx(ctx, func(tctx context.Context, tx TxBackend) error {
 		existing, err := tx.Get(tctx, tableName, id)
 		if err != nil {
 			return err
 		}
-		cond := strings.ReplaceAll(conditionExpression, " ", "")
-		if strings.Contains(cond, "attribute_not_exists(") && existing != nil {
-			oldIt, _ := DocumentFieldsToItem(existing)
-			return &BridgeError{
-				Code:       "ConditionalCheckFailedException",
-				Message:    "The conditional request failed",
-				HTTPStatus: 400,
-				Sentinel:   ErrConditionalCheckFailed,
-				Item:       oldIt,
+		var oldIt Item
+		if existing != nil {
+			var derr error
+			oldIt, derr = DocumentFieldsToItem(existing)
+			if derr != nil {
+				return derr
 			}
 		}
-		if strings.Contains(cond, "attribute_exists(") && existing == nil {
-			return &BridgeError{
-				Code:       "ConditionalCheckFailedException",
-				Message:    "The conditional request failed",
-				HTTPStatus: 400,
-				Sentinel:   ErrConditionalCheckFailed,
+		if condNode != nil {
+			ok, cerr := condNode.Eval(oldIt)
+			if cerr != nil {
+				return toBridgeValidationErr(cerr)
+			}
+			if !ok {
+				return &BridgeError{
+					Code:       "ConditionalCheckFailedException",
+					Message:    "The conditional request failed",
+					HTTPStatus: 400,
+					Sentinel:   ErrConditionalCheckFailed,
+					Item:       oldIt,
+				}
 			}
 		}
 		return tx.Set(tctx, tableName, id, fields)
@@ -277,9 +286,17 @@ func (c *Client) DeleteItem(ctx context.Context, tableName string, key Item) err
 }
 
 func (c *Client) TransactWritePuts(ctx context.Context, puts []TransactPut, clientRequestToken string) error {
-	for _, p := range puts {
+	condNodes := make([]ddbcore.CondNode, len(puts))
+	for i, p := range puts {
 		if len(p.Item) == 0 {
 			return validationErr("Item cannot be empty")
+		}
+		if p.ConditionExpression != "" {
+			cn, err := ddbcore.ParseConditionExpression(p.ConditionExpression, nil, nil)
+			if err != nil {
+				return toBridgeValidationErr(err)
+			}
+			condNodes[i] = cn
 		}
 	}
 	ctx = c.withAuditOutgoingContext(ctx, "TransactWriteItems", "<tx>")
@@ -321,9 +338,24 @@ func (c *Client) TransactWritePuts(ctx context.Context, puts []TransactPut, clie
 			if err != nil {
 				return err
 			}
-			if strings.Contains(strings.ReplaceAll(p.ConditionExpression, " ", ""), "attribute_not_exists(") && existing != nil {
+			var oldIt Item
+			if existing != nil {
+				var derr error
+				oldIt, derr = DocumentFieldsToItem(existing)
+				if derr != nil {
+					return derr
+				}
+			}
+			condOk := true
+			if condNodes[i] != nil {
+				var cerr error
+				condOk, cerr = condNodes[i].Eval(oldIt)
+				if cerr != nil {
+					return toBridgeValidationErr(cerr)
+				}
+			}
+			if !condOk {
 				failed = true
-				oldIt, _ := DocumentFieldsToItem(existing)
 				reasons[i] = CancellationReason{Code: "ConditionalCheckFailed", Item: oldIt}
 			} else {
 				reasons[i] = CancellationReason{Code: "None"}
@@ -369,7 +401,7 @@ func extractKey(item Item) Item {
 		}
 		return k
 	}
-	return cloneItem(item)
+	return ddbcore.CloneItem(item)
 }
 
 func docIDForKey(key Item) (string, error) {
@@ -415,7 +447,7 @@ func encodeKeyPart(av AttributeValue, isSortKey bool) (string, error) {
 		return EncodeDocKeyComponent(*av.S), nil
 	case av.N != nil:
 		return EncodeELEN(*av.N)
-	case av.hasB || av.B != nil:
+	case av.HasB():
 		return hex.EncodeToString(av.B), nil
 	default:
 		return "", validationErr("Unsupported key AttributeValue type")

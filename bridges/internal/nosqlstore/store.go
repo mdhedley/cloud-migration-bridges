@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/querycore/coretypes"
 )
 
 // BackendProfile identifies the active GCP backing database profile.
@@ -53,65 +54,32 @@ type Document struct {
 }
 
 // KeyRange configures lexicographical ID range scans.
-// StartAt, AfterID, EndAt, and EndBefore are order-independent bounds:
-//   - StartAt:   id >= StartAt (inclusive lower bound)
-//   - AfterID:   id > AfterID  (exclusive lower bound)
-//   - EndAt:     id <= EndAt   (inclusive upper bound)
-//   - EndBefore: id < EndBefore (exclusive upper bound)
-//
-// StartAfter is a directional pagination cursor:
-//   - !Descending: id > StartAfter
-//   - Descending:  id < StartAfter
-type KeyRange struct {
-	Collection string
-	PrefixID   string
-	StartAt    string
-	AfterID    string
-	StartAfter string
-	EndAt      string
-	EndBefore  string
-	Limit      int
-	Descending bool
-}
+type KeyRange = coretypes.KeyRange
 
 // FilterOp identifies a conjunctive field predicate operator in StructuredQuery.
-type FilterOp string
+type FilterOp = coretypes.FilterOp
 
 const (
-	FilterOpEq            FilterOp = "="
-	FilterOpNe            FilterOp = "!="
-	FilterOpLt            FilterOp = "<"
-	FilterOpLe            FilterOp = "<="
-	FilterOpGt            FilterOp = ">"
-	FilterOpGe            FilterOp = ">="
-	FilterOpIn            FilterOp = "IN"
-	FilterOpArrayContains FilterOp = "ARRAY_CONTAINS"
-	FilterOpPrefix        FilterOp = "PREFIX"
+	FilterOpEq            = coretypes.FilterOpEq
+	FilterOpNe            = coretypes.FilterOpNe
+	FilterOpLt            = coretypes.FilterOpLt
+	FilterOpLe            = coretypes.FilterOpLe
+	FilterOpGt            = coretypes.FilterOpGt
+	FilterOpGe            = coretypes.FilterOpGe
+	FilterOpIn            = coretypes.FilterOpIn
+	FilterOpArrayContains = coretypes.FilterOpArrayContains
+	FilterOpPrefix        = coretypes.FilterOpPrefix
 )
 
 // FieldFilter expresses a single field predicate evaluated conjunctively.
-type FieldFilter struct {
-	Path  string
-	Op    FilterOp
-	Value any
-}
+type FieldFilter = coretypes.FieldFilter
 
 // SortClause expresses an output sort directive over a document field path.
-type SortClause struct {
-	Path       string
-	Descending bool
-}
+type SortClause = coretypes.SortClause
 
 // StructuredQuery describes a pushdown-capable collection query with optional
 // KeyRange bounds, conjunctive field filters, ordering, limit, and scan cap.
-type StructuredQuery struct {
-	Collection  string
-	KeyRange    KeyRange
-	Filters     []FieldFilter
-	OrderBy     []SortClause
-	Limit       int
-	MaxScanDocs int
-}
+type StructuredQuery = coretypes.StructuredQuery
 
 // QueryStats reports execution mode, scanned row count, and fallback reason
 // from QueryStore.Query / QueryFallback executions.

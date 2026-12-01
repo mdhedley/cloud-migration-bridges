@@ -104,7 +104,7 @@ func doServiceJSONOp(t *testing.T, p *bridgecore.Pipeline, targetPrefix, op stri
 
 func doCBOROp(t *testing.T, p *bridgecore.Pipeline, op string, body any) *httptest.ResponseRecorder {
 	t.Helper()
-	raw, err := protocol.MarshalCBOR(protocol.CBORModeSmithyRPCv2, body)
+	raw, err := protocol.MarshalCBOR(protocol.CBORModeSmithyRPCv2, toCBORWire(body))
 	if err != nil {
 		t.Fatalf("MarshalCBOR: %v", err)
 	}
@@ -183,7 +183,7 @@ func TestAllTenAttributeValuesJSONAndCBOR(t *testing.T) {
 		t.Fatalf("missing X-Amz-Crc32 on CBOR response")
 	}
 	var outCBOR struct {
-		Item Item `cbor:"Item"`
+		Item WireItem `cbor:"Item"`
 	}
 	if err := protocol.UnmarshalCBOR(protocol.CBORModeSmithyRPCv2, rrCBOR.Body.Bytes(), &outCBOR); err != nil {
 		t.Fatalf("UnmarshalCBOR: %v", err)

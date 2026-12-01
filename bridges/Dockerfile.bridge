@@ -7,6 +7,7 @@ WORKDIR /src
 # Copy module manifests first for layer caching (GOWORK=off without workspace sum file).
 COPY go.mod go.sum ./
 COPY pkg/bridgecore/go.mod pkg/bridgecore/go.sum ./pkg/bridgecore/
+COPY pkg/querycore/go.mod ./pkg/querycore/
 RUN GOWORK=off GOTOOLCHAIN=local go mod download
 
 COPY pkg ./pkg

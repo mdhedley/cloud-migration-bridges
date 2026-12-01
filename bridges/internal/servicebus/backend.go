@@ -13,6 +13,7 @@ import (
 
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/codec"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/errmap"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/querycore/sbcore"
 )
 
 var (
@@ -467,14 +468,5 @@ func decodePubSubToMessage(data []byte, attrs map[string]string, psMsgID string,
 }
 
 func isInternalSBAttr(k string) bool {
-	if k == "ce-actorsubject" || k == "ce-id" || k == "ce-subject" ||
-		k == "content-type" || k == "correlation-id" {
-		return true
-	}
-	for _, p := range []string{"_bridge_", "googclient_", "x-bridge-", "_t.", "_sb_", "_qs_"} {
-		if strings.HasPrefix(k, p) {
-			return true
-		}
-	}
-	return false
+	return sbcore.IsInternalSBAttribute(k)
 }

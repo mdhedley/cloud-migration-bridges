@@ -346,3 +346,74 @@ func TestCRUDAtomicTransactionsAuditReasonAndRedaction(t *testing.T) {
 		t.Fatalf("expected ErrTransactionCanceled, got %v", err)
 	}
 }
+
+func TestFullConditionExpressionEvalInPutAndTransact(t *testing.T) {
+	mem := newMemBackend()
+	c, err := awsdynamodb.NewClient(context.Background(), awsdynamodb.Options{
+		ProjectID: "p",
+		Backend:   mem,
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer c.Close()
+	ctx := context.Background()
+
+	// Seed item with two matching attributes.
+	if err := c.PutItem(ctx, "Orders", awsdynamodb.Item{
+		"PK":  awsdynamodb.StringAV("COND1"),
+		"SK":  awsdynamodb.StringAV("V1"),
+		"lhs": awsdynamodb.NumAV("42"),
+		"rhs": awsdynamodb.NumAV("42"),
+	}, ""); err != nil {
+		t.Fatalf("seed PutItem: %v", err)
+	}
+
+	// Invalid ConditionExpression syntax (reserved keyword) must fail with ErrValidation.
+	if err := c.PutItem(ctx, "Orders", awsdynamodb.Item{
+		"PK": awsdynamodb.StringAV("COND1"),
+		"SK": awsdynamodb.StringAV("V1"),
+	}, "status = status"); !errors.Is(err, awsdynamodb.ErrValidation) {
+		t.Fatalf("expected ErrValidation for reserved keyword, got %v", err)
+	}
+
+	// Compound condition (attribute_exists AND lhs = rhs) succeeds when lhs == rhs.
+	if err := c.PutItem(ctx, "Orders", awsdynamodb.Item{
+		"PK":  awsdynamodb.StringAV("COND1"),
+		"SK":  awsdynamodb.StringAV("V1"),
+		"lhs": awsdynamodb.NumAV("42"),
+		"rhs": awsdynamodb.NumAV("99"),
+	}, "attribute_exists(PK) AND lhs = rhs"); err != nil {
+		t.Fatalf("expected compound PutItem to succeed, got %v", err)
+	}
+
+	// Now lhs != rhs -> compound condition fails with ErrConditionalCheckFailed.
+	if err := c.PutItem(ctx, "Orders", awsdynamodb.Item{
+		"PK": awsdynamodb.StringAV("COND1"),
+		"SK": awsdynamodb.StringAV("V1"),
+	}, "attribute_exists(PK) AND lhs = rhs"); !errors.Is(err, awsdynamodb.ErrConditionalCheckFailed) {
+		t.Fatalf("expected ErrConditionalCheckFailed, got %v", err)
+	}
+
+	// TransactWritePuts evaluates full conditions including attribute_exists on missing item.
+	if err := c.TransactWritePuts(ctx, []awsdynamodb.TransactPut{
+		{
+			TableName:           "Orders",
+			Item:                awsdynamodb.Item{"PK": awsdynamodb.StringAV("MISSING"), "SK": awsdynamodb.StringAV("1")},
+			ConditionExpression: "attribute_exists(PK)",
+		},
+	}, ""); !errors.Is(err, awsdynamodb.ErrTransactionCanceled) {
+		t.Fatalf("expected ErrTransactionCanceled for missing attribute_exists, got %v", err)
+	}
+
+	// TransactWritePuts succeeds with NOT attribute_exists(missing_field) on existing item.
+	if err := c.TransactWritePuts(ctx, []awsdynamodb.TransactPut{
+		{
+			TableName:           "Orders",
+			Item:                awsdynamodb.Item{"PK": awsdynamodb.StringAV("COND1"), "SK": awsdynamodb.StringAV("V1"), "lhs": awsdynamodb.NumAV("1")},
+			ConditionExpression: "attribute_exists(PK) AND NOT attribute_exists(missing_attr)",
+		},
+	}, ""); err != nil {
+		t.Fatalf("expected TransactWritePuts compound condition to succeed, got %v", err)
+	}
+}

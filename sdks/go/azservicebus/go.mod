@@ -5,6 +5,7 @@ go 1.24.0
 require (
 	cloud.google.com/go/pubsub/v2 v2.4.0
 	github.com/google/uuid v1.6.0
+	github.com/mdhedley/cloud-migration-bridges/bridges/pkg/querycore v0.0.0
 	github.com/mdhedley/cloud-migration-bridges/sdks/go/core v0.0.0
 	google.golang.org/api v0.259.0
 	google.golang.org/grpc v1.78.0
@@ -43,4 +44,7 @@ require (
 	google.golang.org/protobuf v1.36.11 // indirect
 )
 
-replace github.com/mdhedley/cloud-migration-bridges/sdks/go/core => ../core
+replace (
+	github.com/mdhedley/cloud-migration-bridges/bridges/pkg/querycore => ../../../bridges/pkg/querycore
+	github.com/mdhedley/cloud-migration-bridges/sdks/go/core => ../core
+)
