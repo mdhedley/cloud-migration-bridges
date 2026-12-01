@@ -476,6 +476,7 @@ jobs:
           dotnet restore conformance/asl-and-events/dotnet/Events.csproj
           (cd conformance/asl-and-events/go && GOWORK=off go mod download)
           make -n test-unit
+          make -n test-e2e
           make -n fmt-check
           make -n lint
           make -n bench
@@ -542,8 +543,9 @@ jobs:
       - name: Run F43 Serverless Event-Envelope (5-Lang) & ASL Conformance Suite (make test-asl-events)
         run: make test-asl-events
 
-      - name: Run Opaque-Box E2E Self-Test, Tiers 1-2 (mockgcp) & Emulator E2E
+      - name: Run Opaque-Box E2E Self-Test, Benchmark Gate & Full 328-Test E2E (make test-e2e)
         env:
+          CI: "true"
           GCP_PROJECT_ID: demo-project
           FIRESTORE_EMULATOR_HOST: "127.0.0.1:18080"
           PUBSUB_EMULATOR_HOST: "127.0.0.1:18085"
@@ -551,80 +553,8 @@ jobs:
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --self-test
-
-          mkdir -p "${RUNNER_TEMP}/bin"
-          (cd conformance/mockgcp && CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/bin/mockgcp" ./cmd/mockgcp)
-          (cd tools/bridge-compass && CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/bin/bridge-compass" ./cmd/bridge-compass)
-          for b in aws-dynamodb azure-cosmos-nosql aws-sqs-sns aws-s3-advanced; do
-            (cd bridges && GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/bin/${b}" "./cmd/${b}")
-          done
-
-          export BRIDGE_COMPASS_BIN="${RUNNER_TEMP}/bin/bridge-compass"
-          export MOCKGCP_ENDPOINT="http://127.0.0.1:8099"
-
-          PIDS=()
-          cleanup_pids() {
-            for pid in "${PIDS[@]}"; do
-              kill "${pid}" 2>/dev/null || true
-            done
-          }
-          trap cleanup_pids EXIT
-
-          "${RUNNER_TEMP}/bin/mockgcp" --listen 127.0.0.1:8099 &
-          MOCK_PID=$!
-          PIDS+=("${MOCK_PID}")
-
-          READY=0
-          for i in $(seq 1 40); do
-            if ! kill -0 "${MOCK_PID}" 2>/dev/null; then
-              echo "mockgcp exited prematurely" >&2
-              exit 1
-            fi
-            if curl -fsS "http://127.0.0.1:8099/healthz/ready" >/dev/null 2>&1; then
-              READY=1
-              break
-            fi
-            sleep 0.25
-          done
-          if [ "${READY}" -ne 1 ]; then
-            echo "mockgcp failed readiness check within 10s" >&2
-            exit 1
-          fi
-
           PYTHONDONTWRITEBYTECODE=1 python3 docs/benchmarks/check_budget.py
-          PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --tier 1 --feature F08 --feature F09 --feature F10 --feature F11 --feature F12 --feature F25 --feature F26 --feature F27
-          PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --tier 2 --feature F08 --feature F09 --feature F10 --feature F11 --feature F12 --feature F25 --feature F26 --feature F27
-
-          export AUTH_MODE="WORKLOAD_PASSTHROUGH"
-          export AUTO_PROVISION_DEV="true"
-          export BRIDGE_SEMANTIC_MODE="strict"
-
-          BRIDGE_LISTEN_ADDR="127.0.0.1:8081" "${RUNNER_TEMP}/bin/aws-dynamodb" &
-          PIDS+=($!)
-          BRIDGE_LISTEN_ADDR="127.0.0.1:8082" "${RUNNER_TEMP}/bin/azure-cosmos-nosql" &
-          PIDS+=($!)
-          BRIDGE_LISTEN_ADDR="127.0.0.1:8083" "${RUNNER_TEMP}/bin/aws-sqs-sns" &
-          PIDS+=($!)
-          BRIDGE_LISTEN_ADDR="127.0.0.1:8090" "${RUNNER_TEMP}/bin/aws-s3-advanced" &
-          PIDS+=($!)
-
-          for port in 8081 8082 8083 8090; do
-            B_READY=0
-            for i in $(seq 1 40); do
-              if curl -fsS "http://127.0.0.1:${port}/healthz/ready" >/dev/null 2>&1; then
-                B_READY=1
-                break
-              fi
-              sleep 0.25
-            done
-            if [ "${B_READY}" -ne 1 ]; then
-              echo "Bridge on port ${port} failed readiness check within 10s" >&2
-              exit 1
-            fi
-          done
-
-          PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py \
-            --id E2E-T1-F07-01 --id E2E-T3-08 --id E2E-T3-09 --id E2E-T3-10 --id E2E-T3-11
+          make test-e2e
 
       - name: Tear Down GCP Emulators
         if: always()

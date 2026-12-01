@@ -837,7 +837,9 @@ func (h *Handler) decodeObjectBody(r *http.Request) (io.Reader, *protocol.AWSChu
 		streaming.WireOptions(&opts)
 	} else if opts.RequireChunkSignatures && h.sigv4 != nil {
 		principal, hasPrincipal := auth.PrincipalFromContext(r.Context())
-		if !hasPrincipal || principal.AuthMode != auth.AuthModeWorkloadPassthrough {
+		hasSessionToken := strings.TrimSpace(r.Header.Get("X-Amz-Security-Token")) != "" ||
+			(r.URL != nil && strings.TrimSpace(r.URL.Query().Get("X-Amz-Security-Token")) != "")
+		if !hasPrincipal || principal.AuthMode != auth.AuthModeWorkloadPassthrough || hasSessionToken {
 			res, serr := h.sigv4.VerifyRequest(r.Context(), r)
 			if serr != nil {
 				return nil, nil, contentEnc, serr

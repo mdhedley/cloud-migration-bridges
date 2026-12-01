@@ -5,11 +5,13 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"log/slog"
 	"mime"
@@ -339,6 +341,186 @@ func TestS3SignedAWSChunkedWorkloadPassthroughAndVerifiedSigV4(t *testing.T) {
 	}
 	if ce := ptGet.Header().Get("Content-Encoding"); ce != "" {
 		t.Fatalf("Content-Encoding = %q, want empty (aws-chunked stripped)", ce)
+	}
+
+	// 1b. WORKLOAD_PASSTHROUGH with AEAD Sealer + STSBroker + X-Amz-Security-Token MUST enforce
+	//     chunk and trailer signatures for STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER.
+	jwtSecret := []byte("e2e-test-hmac-secret")
+	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
+		TestHMACSecret:   jwtSecret,
+		TestHMACKeyID:    "e2e-test-key",
+		AllowedAudiences: []string{"gcp-migration-bridges"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer jwks.Close()
+	sealer, err := auth.NewSoftwareAEADSealer("sts-s3adv-test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sealer.Close()
+	broker, err := auth.NewSTSBroker(auth.STSBrokerConfig{
+		Mode:         auth.AuthModeWorkloadPassthrough,
+		AccountID:    "000000000000",
+		Sealer:       sealer,
+		JWKSVerifier: jwks,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b64u := func(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
+	nowUnix := time.Now().UTC().Unix()
+	jwtHdr := b64u([]byte(`{"alg":"HS256","typ":"JWT","kid":"e2e-test-key"}`))
+	jwtClaims := b64u([]byte(fmt.Sprintf(`{"sub":"alice@corp.com","aud":"gcp-migration-bridges","iat":%d,"exp":%d}`, nowUnix-10, nowUnix+3600)))
+	jwtMac := hmac.New(sha256.New, jwtSecret)
+	_, _ = jwtMac.Write([]byte(jwtHdr + "." + jwtClaims))
+	jwtTok := jwtHdr + "." + jwtClaims + "." + b64u(jwtMac.Sum(nil))
+
+	stsForm := url.Values{
+		"Action":           {"AssumeRoleWithWebIdentity"},
+		"Version":          {"2011-06-15"},
+		"RoleArn":          {"arn:aws:iam::000000000000:role/S3Role"},
+		"RoleSessionName":  {"s3-trailer-test"},
+		"WebIdentityToken": {jwtTok},
+	}.Encode()
+	stsReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8090/", strings.NewReader(stsForm))
+	stsReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	stsRR := httptest.NewRecorder()
+	broker.ServeHTTP(stsRR, stsReq)
+	if stsRR.Code != http.StatusOK {
+		t.Fatalf("STS AssumeRoleWithWebIdentity status=%d body=%s", stsRR.Code, stsRR.Body.String())
+	}
+	var stsOut struct {
+		Result struct {
+			Credentials struct {
+				AccessKeyId     string `xml:"AccessKeyId"`
+				SecretAccessKey string `xml:"SecretAccessKey"`
+				SessionToken    string `xml:"SessionToken"`
+			} `xml:"Credentials"`
+		} `xml:"AssumeRoleWithWebIdentityResult"`
+	}
+	if err := xml.Unmarshal(stsRR.Body.Bytes(), &stsOut); err != nil {
+		t.Fatalf("xml.Unmarshal STS: %v", err)
+	}
+
+	stsVerifier, err := auth.NewSigV4Verifier(auth.SigV4Config{
+		Resolver: &auth.CompositeSigV4Resolver{Sealer: sealer},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hSTSPassthrough := NewHandler(HandlerOptions{
+		Store:         store,
+		SigV4Verifier: stsVerifier,
+	})
+
+	flipHexChar := func(s string) string {
+		if s == "" {
+			return "0"
+		}
+		last := s[len(s)-1]
+		rep := "0"
+		if last == '0' {
+			rep = "1"
+		}
+		return s[:len(s)-1] + rep
+	}
+
+	buildTrailerChunkedReq := func(target, akid, secret, sessionToken string, data []byte, tamperChunk, tamperTrailer bool) *http.Request {
+		now := time.Now().UTC()
+		amzDate := now.Format("20060102T150405Z")
+		scope := now.Format("20060102") + "/us-east-1/s3/aws4_request"
+
+		crcSum := crc32.Checksum(data, crc32.MakeTable(crc32.Castagnoli))
+		crcB64 := base64.StdEncoding.EncodeToString([]byte{
+			byte(crcSum >> 24), byte(crcSum >> 16), byte(crcSum >> 8), byte(crcSum),
+		})
+
+		req := httptest.NewRequest(http.MethodPut, target, nil)
+		req = req.WithContext(ptCtx)
+		req.Host = "127.0.0.1:8090"
+		req.Header.Set("Content-Encoding", "aws-chunked")
+		req.Header.Set("x-amz-content-sha256", protocol.ContentSHA256StreamingHMACTrailer)
+		req.Header.Set("x-amz-decoded-content-length", fmt.Sprintf("%d", len(data)))
+		req.Header.Set("x-amz-trailer", "x-amz-checksum-crc32c")
+		seedSig, signingKey := auth.SignAWSV4Request(req, nil, akid, secret, sessionToken, "us-east-1", "s3", now)
+
+		sig1 := auth.ComputeChunkSignature(signingKey, amzDate, scope, seedSig, data)
+		if tamperChunk {
+			sig1 = flipHexChar(sig1)
+		}
+		sigFinal := auth.ComputeChunkSignature(signingKey, amzDate, scope, sig1, nil)
+		trailerHdr := http.Header{"x-amz-checksum-crc32c": []string{crcB64}}
+		trailerSig := auth.ComputeTrailerSignature(signingKey, amzDate, scope, sigFinal, trailerHdr)
+		if tamperTrailer {
+			trailerSig = flipHexChar(trailerSig)
+		}
+
+		framed := fmt.Sprintf(
+			"%x;chunk-signature=%s\r\n%s\r\n0;chunk-signature=%s\r\nx-amz-checksum-crc32c:%s\r\nx-amz-trailer-signature:%s\r\n\r\n",
+			len(data), sig1, string(data), sigFinal, crcB64, trailerSig,
+		)
+		req.Body = io.NopCloser(strings.NewReader(framed))
+		req.ContentLength = int64(len(framed))
+		return req
+	}
+
+	creds := stsOut.Result.Credentials
+	trailerPayload := []byte("sts-workload-passthrough-streaming-trailer")
+
+	// 1b-i: Valid signed chunk + trailer under WORKLOAD_PASSTHROUGH -> 200 OK.
+	stsValidReq := buildTrailerChunkedReq("/test-bucket/sts-trailer-ok.txt", creds.AccessKeyId, creds.SecretAccessKey, creds.SessionToken, trailerPayload, false, false)
+	stsValidRR := httptest.NewRecorder()
+	hSTSPassthrough.ServeHTTP(stsValidRR, stsValidReq)
+	if stsValidRR.Code != http.StatusOK {
+		t.Fatalf("WORKLOAD_PASSTHROUGH STS trailer valid PutObject = %d body=%s", stsValidRR.Code, stsValidRR.Body.String())
+	}
+	stsValidGet := doS3Req(hSTSPassthrough, http.MethodGet, "/test-bucket/sts-trailer-ok.txt", nil, nil)
+	if stsValidGet.Code != http.StatusOK || !bytes.Equal(stsValidGet.Body.Bytes(), trailerPayload) {
+		t.Fatalf("GetObject after STS trailer PutObject = %d body=%q", stsValidGet.Code, stsValidGet.Body.String())
+	}
+
+	// 1b-ii: Tampered chunk-signature -> 403 SignatureDoesNotMatch + uncommitted (404).
+	stsBadChunkReq := buildTrailerChunkedReq("/test-bucket/sts-trailer-bad-chunk.txt", creds.AccessKeyId, creds.SecretAccessKey, creds.SessionToken, trailerPayload, true, false)
+	stsBadChunkRR := httptest.NewRecorder()
+	hSTSPassthrough.ServeHTTP(stsBadChunkRR, stsBadChunkReq)
+	if stsBadChunkRR.Code != http.StatusForbidden || !strings.Contains(stsBadChunkRR.Body.String(), "SignatureDoesNotMatch") {
+		t.Fatalf("WORKLOAD_PASSTHROUGH STS tampered chunk = %d body=%s, want 403 SignatureDoesNotMatch", stsBadChunkRR.Code, stsBadChunkRR.Body.String())
+	}
+	if orig := stsBadChunkRR.Header().Get("X-Bridge-Error-Origin"); orig != "bridge-auth" {
+		t.Fatalf("X-Bridge-Error-Origin = %q, want bridge-auth", orig)
+	}
+	if getMissing := doS3Req(hSTSPassthrough, http.MethodGet, "/test-bucket/sts-trailer-bad-chunk.txt", nil, nil); getMissing.Code != http.StatusNotFound {
+		t.Fatalf("tampered chunk object GetObject = %d, want 404", getMissing.Code)
+	}
+
+	// 1b-iii: Tampered x-amz-trailer-signature -> 403 SignatureDoesNotMatch + uncommitted (404).
+	stsBadTrailerReq := buildTrailerChunkedReq("/test-bucket/sts-trailer-bad-sig.txt", creds.AccessKeyId, creds.SecretAccessKey, creds.SessionToken, trailerPayload, false, true)
+	stsBadTrailerRR := httptest.NewRecorder()
+	hSTSPassthrough.ServeHTTP(stsBadTrailerRR, stsBadTrailerReq)
+	if stsBadTrailerRR.Code != http.StatusForbidden || !strings.Contains(stsBadTrailerRR.Body.String(), "SignatureDoesNotMatch") {
+		t.Fatalf("WORKLOAD_PASSTHROUGH STS tampered trailer = %d body=%s, want 403 SignatureDoesNotMatch", stsBadTrailerRR.Code, stsBadTrailerRR.Body.String())
+	}
+	if orig := stsBadTrailerRR.Header().Get("X-Bridge-Error-Origin"); orig != "bridge-auth" {
+		t.Fatalf("X-Bridge-Error-Origin = %q, want bridge-auth", orig)
+	}
+	if getMissing := doS3Req(hSTSPassthrough, http.MethodGet, "/test-bucket/sts-trailer-bad-sig.txt", nil, nil); getMissing.Code != http.StatusNotFound {
+		t.Fatalf("tampered trailer object GetObject = %d, want 404", getMissing.Code)
+	}
+
+	// 1b-iv: Tampered/malformed X-Amz-Security-Token -> 403 SignatureDoesNotMatch + uncommitted (404).
+	stsBadTokReq := buildTrailerChunkedReq("/test-bucket/sts-trailer-bad-tok.txt", creds.AccessKeyId, creds.SecretAccessKey, "malformed-security-token", trailerPayload, false, false)
+	stsBadTokRR := httptest.NewRecorder()
+	hSTSPassthrough.ServeHTTP(stsBadTokRR, stsBadTokReq)
+	if stsBadTokRR.Code != http.StatusForbidden || !strings.Contains(stsBadTokRR.Body.String(), "SignatureDoesNotMatch") {
+		t.Fatalf("WORKLOAD_PASSTHROUGH STS malformed token = %d body=%s, want 403 SignatureDoesNotMatch", stsBadTokRR.Code, stsBadTokRR.Body.String())
+	}
+	if orig := stsBadTokRR.Header().Get("X-Bridge-Error-Origin"); orig != "bridge-auth" {
+		t.Fatalf("X-Bridge-Error-Origin = %q, want bridge-auth", orig)
+	}
+	if getMissing := doS3Req(hSTSPassthrough, http.MethodGet, "/test-bucket/sts-trailer-bad-tok.txt", nil, nil); getMissing.Code != http.StatusNotFound {
+		t.Fatalf("malformed token object GetObject = %d, want 404", getMissing.Code)
 	}
 
 	// 2. VERIFIED_HMAC_MAPPING / FEDERATED_PRINCIPAL MUST verify both seed and chunk signatures.

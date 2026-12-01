@@ -2125,3 +2125,176 @@ func TestComposeIfGenerationMatchZero(t *testing.T) {
 		t.Fatalf("expected fallback upload with ifGenerationMatch=0, got %v", fbUps)
 	}
 }
+
+func TestHTTPEmulatorBackendPatchNullFallbackToPut(t *testing.T) {
+	var mu sync.Mutex
+	objMeta := map[string]string{
+		"_bridge_tag_env":  "prod",
+		"_bridge_tag_tier": "gold",
+		"owner":            "alice",
+	}
+	putCalled := false
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		switch {
+		case p == "/storage/v1/b/bkt" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "bkt"})
+		case p == "/storage/v1/b/bkt/o/obj" && r.Method == http.MethodGet:
+			mu.Lock()
+			cp := make(map[string]string, len(objMeta))
+			for k, v := range objMeta {
+				cp[k] = v
+			}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":         "bkt",
+				"name":           "obj",
+				"generation":     "1",
+				"metageneration": "1",
+				"size":           "3",
+				"contentType":    "text/plain",
+				"metadata":       cp,
+			})
+		case p == "/storage/v1/b/bkt/o/obj" && r.Method == http.MethodPatch:
+			// Mimic fake-gcs-server: null values in metadata PATCH become "".
+			var body struct {
+				Metadata map[string]*string `json:"metadata"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			for k, v := range body.Metadata {
+				if v == nil {
+					objMeta[k] = ""
+				} else {
+					objMeta[k] = *v
+				}
+			}
+			cp := make(map[string]string, len(objMeta))
+			for k, v := range objMeta {
+				cp[k] = v
+			}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":         "bkt",
+				"name":           "obj",
+				"generation":     "1",
+				"metageneration": "2",
+				"size":           "3",
+				"contentType":    "text/plain",
+				"metadata":       cp,
+			})
+		case p == "/storage/v1/b/bkt/o/obj" && r.Method == http.MethodPut:
+			var body struct {
+				Metadata map[string]string `json:"metadata"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			putCalled = true
+			objMeta = make(map[string]string, len(body.Metadata))
+			for k, v := range body.Metadata {
+				objMeta[k] = v
+			}
+			cp := make(map[string]string, len(objMeta))
+			for k, v := range objMeta {
+				cp[k] = v
+			}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":         "bkt",
+				"name":           "obj",
+				"generation":     "1",
+				"metageneration": "3",
+				"size":           "3",
+				"contentType":    "text/plain",
+				"metadata":       cp,
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	hb := NewHTTPEmulatorBackend(srv.URL, "test-proj", nil)
+	ctx := context.Background()
+	if _, err := hb.UpdateObject(ctx, UpdateObjectInput{
+		Bucket:      "bkt",
+		Name:        "obj",
+		ReplaceTags: true,
+		Tags:        nil,
+	}); err != nil {
+		t.Fatalf("UpdateObject ReplaceTags nil: %v", err)
+	}
+	mu.Lock()
+	gotPut := putCalled
+	mu.Unlock()
+	if !gotPut {
+		t.Fatalf("expected PUT fallback when PATCH retained deleted keys as empty strings")
+	}
+	head, err := hb.HeadObject(ctx, "bkt", "obj", "")
+	if err != nil {
+		t.Fatalf("HeadObject: %v", err)
+	}
+	if len(head.Tags) != 0 {
+		t.Fatalf("expected 0 tags after DeleteObjectTagging fallback PUT, got %+v", head.Tags)
+	}
+	if head.Metadata["owner"] != "alice" {
+		t.Fatalf("expected owner metadata preserved, got %+v", head.Metadata)
+	}
+}
+
+func TestHTTPEmulatorBackendPatchNullFallbackToPutPropagatesError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		switch {
+		case p == "/storage/v1/b/bkt" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "bkt"})
+		case p == "/storage/v1/b/bkt/o/obj" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":         "bkt",
+				"name":           "obj",
+				"generation":     "1",
+				"metageneration": "1",
+				"size":           "3",
+				"contentType":    "text/plain",
+				"metadata": map[string]string{
+					"_bridge_tag_env": "prod",
+					"owner":           "alice",
+				},
+			})
+		case p == "/storage/v1/b/bkt/o/obj" && r.Method == http.MethodPatch:
+			// Retain deleted key as "" to trigger PUT fallback.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":         "bkt",
+				"name":           "obj",
+				"generation":     "1",
+				"metageneration": "2",
+				"size":           "3",
+				"contentType":    "text/plain",
+				"metadata": map[string]string{
+					"_bridge_tag_env": "",
+					"owner":           "alice",
+				},
+			})
+		case p == "/storage/v1/b/bkt/o/obj" && r.Method == http.MethodPut:
+			http.Error(w, "put failed on emulator", http.StatusInternalServerError)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	hb := NewHTTPEmulatorBackend(srv.URL, "test-proj", nil)
+	_, err := hb.UpdateObject(context.Background(), UpdateObjectInput{
+		Bucket:      "bkt",
+		Name:        "obj",
+		ReplaceTags: true,
+		Tags:        nil,
+	})
+	if err == nil {
+		t.Fatalf("expected UpdateObject to propagate PUT fallback 500 error, got nil")
+	}
+	if !strings.Contains(err.Error(), "put failed on emulator") {
+		t.Fatalf("expected PUT fallback error message, got: %v", err)
+	}
+}

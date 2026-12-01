@@ -1125,6 +1125,27 @@ def _t1_f21_02(ctx: TestContext) -> None:
     ctx.assert_header(r_b, "x-ms-request-id")
     _assert_eg_publish_body(ctx, r_b, "Event Grid CloudEvents batch publish", require_empty=False)
 
+    # Drain the 2 batch events published to _eg_ns_topic so _t1_f21_05 observes a clean pull subscription.
+    r_drain = ctx.http_request(
+        "POST",
+        ctx.url("azure-eventgrid", f"/topics/{_eg_ns_topic(ctx)}/eventsubscriptions/{_eg_ns_sub(ctx)}:receive?api-version=2024-06-01&maxEvents=2&maxWaitTime=2"),
+        headers=_eg_auth_hdrs({"Content-Type": "application/json"}),
+        body=b"{}",
+    )
+    if r_drain.status == 200:
+        drain_toks = [
+            str(_as_dict(_as_dict(v).get("brokerProperties")).get("lockToken", ""))
+            for v in _as_list(r_drain.json_dict().get("value"))
+        ]
+        drain_toks = [t for t in drain_toks if t]
+        if drain_toks:
+            ctx.http_request(
+                "POST",
+                ctx.url("azure-eventgrid", f"/topics/{_eg_ns_topic(ctx)}/eventsubscriptions/{_eg_ns_sub(ctx)}:acknowledge?api-version=2024-06-01"),
+                headers=_eg_auth_hdrs({"Content-Type": "application/json"}),
+                body=json.dumps({"lockTokens": drain_toks}),
+            )
+
     r_bin = ctx.http_request(
         "POST",
         ctx.url("azure-eventgrid", f"/topics/{_eg_topic(ctx)}/api/events?api-version=2018-01-01"),

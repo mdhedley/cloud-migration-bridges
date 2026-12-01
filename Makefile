@@ -1,4 +1,4 @@
-.PHONY: test-unit test-integration test-sdk-canary test-frameworks test-queries test-crypto-fuzz test-chaos test-storage-gauntlet test-protocol-torture test-bilingual-fuzz test-asl-events test-cohort-unit lint fmt-check cohort-up cohort-verify cohort-destroy bench
+.PHONY: test-unit test-integration test-e2e test-sdk-canary test-frameworks test-queries test-crypto-fuzz test-chaos test-storage-gauntlet test-protocol-torture test-bilingual-fuzz test-asl-events test-cohort-unit lint fmt-check cohort-up cohort-verify cohort-destroy bench
 
 SHELL := /usr/bin/env bash
 GO ?= go
@@ -70,6 +70,9 @@ test-integration:
 	fi; \
 	PYTHONDONTWRITEBYTECODE=1 MOCKGCP_ENDPOINT="http://$(MOCKGCP_LISTEN_ADDR)" $(PYTHON) conformance/e2e/run_e2e.py --tier 1 --feature F10; \
 	PYTHONDONTWRITEBYTECODE=1 MOCKGCP_ENDPOINT="http://$(MOCKGCP_LISTEN_ADDR)" $(PYTHON) conformance/e2e/run_e2e.py --tier 2 --feature F10
+
+test-e2e:
+	@PYTHONDONTWRITEBYTECODE=1 $(PYTHON) conformance/scripts/run_full_e2e.py
 
 lint:
 	@set -euo pipefail; \

@@ -586,7 +586,7 @@ def _t3_08(ctx: TestContext) -> None:
     proj = ctx.env.get("GCP_PROJECT_ID", "demo-gcp-migration-bridges")
     r_fs = ctx.http_request(
         "GET",
-        ctx.url("firestore-emulator", f"/v1/projects/{proj}/databases/(default)/documents/{_ddb_table(ctx)}"),
+        ctx.url("firestore-emulator", f"/v1/projects/{proj}/databases/(default)/documents/{_ddb_table(ctx)}?pageSize=1000"),
     )
     ctx.assert_status(r_fs, 200, "Direct Firestore Emulator native readback")
     txt = r_fs.text()
@@ -614,7 +614,7 @@ def _t3_09(ctx: TestContext) -> None:
     proj = ctx.env.get("GCP_PROJECT_ID", "demo-gcp-migration-bridges")
     r_fs = ctx.http_request(
         "GET",
-        ctx.url("firestore-emulator", f"/v1/projects/{proj}/databases/(default)/documents/{_cosmos_coll(ctx)}"),
+        ctx.url("firestore-emulator", f"/v1/projects/{proj}/databases/(default)/documents/{_cosmos_coll(ctx)}?pageSize=1000"),
     )
     ctx.assert_status(r_fs, 200, "Direct Firestore Emulator Cosmos readback")
     ctx.assert_in(doc_id, r_fs.text(), "Cosmos doc must exist natively in Firestore Emulator")

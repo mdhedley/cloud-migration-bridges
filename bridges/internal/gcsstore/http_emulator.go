@@ -1047,9 +1047,11 @@ func (h *HTTPEmulatorBackend) patchObjectMetadata(ctx context.Context, bucket, n
 	ctx, cancel := withControlTimeout(ctx)
 	defer cancel()
 	metaPatch := make(map[string]any, len(meta)+len(prevMeta))
+	var deletedKeys []string
 	for k := range prevMeta {
 		if _, ok := meta[k]; !ok && (!strings.HasPrefix(k, "_bridge_") || isManagedBridgeMetaKey(k)) {
 			metaPatch[k] = nil
+			deletedKeys = append(deletedKeys, k)
 		}
 	}
 	for k, v := range meta {
@@ -1073,39 +1075,85 @@ func (h *HTTPEmulatorBackend) patchObjectMetadata(ctx context.Context, bucket, n
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		snippet := strings.TrimSpace(string(b))
-		switch resp.StatusCode {
-		case http.StatusNotFound:
-			if snippet != "" {
-				return gcsObjectJSON{}, fmt.Errorf("%w: %s", ErrObjectNotFound, snippet)
-			}
-			return gcsObjectJSON{}, ErrObjectNotFound
-		case http.StatusPreconditionFailed:
-			if snippet != "" {
-				return gcsObjectJSON{}, fmt.Errorf("%w: %s", ErrPreconditionFailed, snippet)
-			}
-			return gcsObjectJSON{}, ErrPreconditionFailed
-		case http.StatusTooManyRequests:
-			if snippet != "" {
-				return gcsObjectJSON{}, fmt.Errorf("%w: %s", ErrTooManyRequests, snippet)
-			}
-			return gcsObjectJSON{}, ErrTooManyRequests
-		case http.StatusForbidden:
-			if snippet != "" {
-				return gcsObjectJSON{}, fmt.Errorf("%w: %s", ErrAccessDenied, snippet)
-			}
-			return gcsObjectJSON{}, ErrAccessDenied
-		default:
-			return gcsObjectJSON{}, &httpStatusError{
-				status: resp.StatusCode,
-				msg:    fmt.Sprintf("gcsstore: patch object metadata %s/%s: status %d: %s", bucket, name, resp.StatusCode, snippet),
-			}
-		}
+		return gcsObjectJSON{}, gcsMetadataHTTPError("patch", bucket, name, resp.StatusCode, resp.Body)
 	}
 	var out gcsObjectJSON
 	_ = json.NewDecoder(resp.Body).Decode(&out)
+
+	// Local GCS emulators (e.g. fake-gcs-server) coerce JSON null values in PATCH metadata
+	// to "" instead of deleting keys; fall back to PUT full-metadata replacement if needed.
+	isLiveEndpoint := h.useADC || strings.HasPrefix(strings.ToLower(h.baseURL), "https://storage.googleapis.com")
+	if !isLiveEndpoint && len(deletedKeys) > 0 && out.Metadata != nil {
+		needsPut := false
+		for _, k := range deletedKeys {
+			if _, stillPresent := out.Metadata[k]; stillPresent {
+				needsPut = true
+				break
+			}
+		}
+		if needsPut {
+			fullMeta := make(map[string]string, len(meta)+len(prevMeta))
+			for k, v := range prevMeta {
+				if strings.HasPrefix(k, "_bridge_") && !isManagedBridgeMetaKey(k) {
+					fullMeta[k] = v
+				}
+			}
+			for k, v := range meta {
+				fullMeta[k] = v
+			}
+			putBody := map[string]any{"metadata": fullMeta}
+			if contentType != "" {
+				putBody["contentType"] = contentType
+			}
+			putRaw, _ := json.Marshal(putBody)
+			putResp, perr := h.doReq(ctx, http.MethodPut, u, bytes.NewReader(putRaw), map[string]string{"Content-Type": "application/json"})
+			if perr != nil {
+				return gcsObjectJSON{}, perr
+			}
+			defer putResp.Body.Close()
+			if putResp.StatusCode < 200 || putResp.StatusCode >= 300 {
+				return gcsObjectJSON{}, gcsMetadataHTTPError("put", bucket, name, putResp.StatusCode, putResp.Body)
+			}
+			var putOut gcsObjectJSON
+			if err := json.NewDecoder(putResp.Body).Decode(&putOut); err != nil && !errors.Is(err, io.EOF) {
+				return gcsObjectJSON{}, fmt.Errorf("gcsstore: decode put object metadata %s/%s: %w", bucket, name, err)
+			}
+			return putOut, nil
+		}
+	}
 	return out, nil
+}
+
+func gcsMetadataHTTPError(op, bucket, name string, statusCode int, body io.Reader) error {
+	b, _ := io.ReadAll(io.LimitReader(body, 4096))
+	snippet := strings.TrimSpace(string(b))
+	switch statusCode {
+	case http.StatusNotFound:
+		if snippet != "" {
+			return fmt.Errorf("%w: %s", ErrObjectNotFound, snippet)
+		}
+		return ErrObjectNotFound
+	case http.StatusPreconditionFailed:
+		if snippet != "" {
+			return fmt.Errorf("%w: %s", ErrPreconditionFailed, snippet)
+		}
+		return ErrPreconditionFailed
+	case http.StatusTooManyRequests:
+		if snippet != "" {
+			return fmt.Errorf("%w: %s", ErrTooManyRequests, snippet)
+		}
+		return ErrTooManyRequests
+	case http.StatusForbidden:
+		if snippet != "" {
+			return fmt.Errorf("%w: %s", ErrAccessDenied, snippet)
+		}
+		return ErrAccessDenied
+	default:
+		return &httpStatusError{
+			status: statusCode,
+			msg:    fmt.Sprintf("gcsstore: %s object metadata %s/%s: status %d: %s", op, bucket, name, statusCode, snippet),
+		}
+	}
 }
 
 func (h *HTTPEmulatorBackend) HeadObject(ctx context.Context, bucket, name, versionID string) (ObjectMetadata, error) {

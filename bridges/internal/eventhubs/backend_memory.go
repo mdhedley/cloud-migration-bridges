@@ -580,6 +580,34 @@ func (d *MemoryDriver) tryReceiveOnce(linkID, hub, cg, partitionID string, max i
 	return out, nil
 }
 
+func (d *MemoryDriver) syncEventEnqueuedTime(hub, partitionID string, seq int64, enq time.Time) {
+	if seq <= 0 || enq.IsZero() {
+		return
+	}
+	d.mu.RLock()
+	h, ok := d.hubs[strings.ToLower(strings.TrimSpace(hub))]
+	d.mu.RUnlock()
+	if !ok {
+		return
+	}
+	pIdx, err := ValidatePartitionID(partitionID, len(h.partitions))
+	if err != nil {
+		return
+	}
+	p := h.partitions[pIdx]
+	p.mu.Lock()
+	for i := len(p.events) - 1; i >= 0; i-- {
+		if p.events[i].SequenceNumber == seq {
+			p.events[i].EnqueuedTimeUTC = enq.UTC()
+			break
+		}
+		if p.events[i].SequenceNumber < seq {
+			break
+		}
+	}
+	p.mu.Unlock()
+}
+
 func (d *MemoryDriver) advanceReceiverPastSeq(linkID string, seq int64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
