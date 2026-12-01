@@ -1,5 +1,5 @@
 {
-  "name": "@gcp-migration-bridges/azure-blob-storage",
+  "name": "@cloud-migration-bridges/azure-blob-storage",
   "version": "0.1.0",
   "description": "Stage 2 source-compatible Azure Blob Storage SDK backed by Cloud Storage with 4-layer audit attribution",
   "license": "Apache-2.0",
@@ -24,7 +24,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@gcp-migration-bridges/core": "workspace:*",
+    "@cloud-migration-bridges/core": "workspace:*",
     "@google-cloud/storage": "^7.15.0"
   }
 }

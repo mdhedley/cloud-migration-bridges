@@ -4,8 +4,8 @@ import (
 	"encoding/hex"
 	"strings"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/nosqlstore"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/codec"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/nosqlstore"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/codec"
 )
 
 type cosmosPushdownPlan struct {

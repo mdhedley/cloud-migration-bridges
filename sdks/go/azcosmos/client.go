@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"cloud.google.com/go/firestore"
-	"github.com/mdhedley/gcp-migration-bridges/sdks/go/core"
+	"github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
 	"google.golang.org/api/iterator"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc/codes"

@@ -125,9 +125,6 @@ jobs:
       - name: Check Portal Manifest Sync
         run: PYTHONDONTWRITEBYTECODE=1 python3 scripts/generate_portal.py --check
 
-      - name: Check Tier-B SDK Codegen Sync (sdkgen --check)
-        run: GOWORK=off go -C tools/sdkgen run ./cmd/sdkgen --manifests-dir ../../manifests --sdks-dir ../../sdks --check
-
       - name: Check Multi-Cloud Upstream API Drift Lock (F31)
         run: PYTHONDONTWRITEBYTECODE=1 python3 conformance/scripts/check_upstream_api_drift.py --cloud both --manifests-dir manifests
 
@@ -285,11 +282,11 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Vet & Race-Test All Go Modules (bridges, tools/bridge-compass, tools/sdkgen, conformance/mockgcp, conformance/crypto-fuzz, conformance/asl-and-events/go, docs/benchmarks)
+      - name: Vet & Race-Test All Go Modules (bridges, tools/bridge-compass, conformance/mockgcp, conformance/crypto-fuzz, conformance/asl-and-events/go, docs/benchmarks)
         run: |
           set -euo pipefail
           go version
-          for root_dir in bridges tools/bridge-compass tools/sdkgen conformance/mockgcp conformance/crypto-fuzz conformance/asl-and-events/go; do
+          for root_dir in bridges tools/bridge-compass conformance/mockgcp conformance/crypto-fuzz conformance/asl-and-events/go; do
             if [ -d "${root_dir}" ]; then
               while IFS= read -r mod_file; do
                 mod_dir="$(dirname "${mod_file}")"
@@ -321,12 +318,11 @@ jobs:
           set -euo pipefail
           (cd bridges/pkg/bridgecore && GOWORK=off GOTOOLCHAIN=local go test -fuzz=FuzzSanitizeCapture -fuzztime=30s ./observe)
 
-      - name: Verify Pure-Go Static Builds (bridge-compass, sdkgen & mockgcp)
+      - name: Verify Pure-Go Static Builds (bridge-compass & mockgcp)
         run: |
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/go-bin"
           (cd tools/bridge-compass && CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/go-bin/bridge-compass" ./cmd/bridge-compass)
-          (cd tools/sdkgen && CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/go-bin/sdkgen" ./cmd/sdkgen)
           (cd conformance/mockgcp && CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/go-bin/mockgcp" ./cmd/mockgcp)
 
   sdks-stage2-5lang:
@@ -374,7 +370,7 @@ jobs:
       - name: Test C#/.NET 8 SDK Solution
         run: |
           cd sdks/dotnet
-          dotnet test GcpMigrationBridges.sln --configuration Release --nologo
+          dotnet test CloudMigrationBridges.sln --configuration Release --nologo
 
       - uses: actions/setup-go@v5
         with:

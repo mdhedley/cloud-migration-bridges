@@ -8,15 +8,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/bridgeboot"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/semantics"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/telemetry"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/bridgeboot"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/audit"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/cpguard"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/errmap"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/semantics"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/telemetry"
 )
 
 func newSemanticsHarness(t *testing.T, semCfg semantics.Config) *testHarness {
@@ -27,7 +27,7 @@ func newSemanticsHarness(t *testing.T, semCfg semantics.Config) *testHarness {
 		BridgeName:   "aws-sqs-sns",
 		ListenAddr:   "127.0.0.1:0",
 		AuthMode:     auth.AuthModeWorkloadPassthrough,
-		GCPProjectID: "demo-gcp-migration-bridges",
+		GCPProjectID: "demo-cloud-migration-bridges",
 		GCPRegion:    "us-central1",
 		STS:          bridgecore.STSConfig{AWSAccountID: "000000000000", AWSRegion: "us-east-1", DefaultDuration: time.Hour},
 		Semantics:    semCfg,

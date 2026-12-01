@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/conformance/mockgcp/internal/state"
+	"github.com/mdhedley/cloud-migration-bridges/conformance/mockgcp/internal/state"
 )
 
 type identityUser struct {

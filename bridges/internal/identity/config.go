@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/codec"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/codec"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/gcpclient"
 )
 
 const (

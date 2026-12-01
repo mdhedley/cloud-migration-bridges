@@ -5,7 +5,7 @@ import {
   type BridgeClientOptions,
   injectPubSubAuditAttributes,
   schemaModeFromEnv,
-} from "@gcp-migration-bridges/core";
+} from "@cloud-migration-bridges/core";
 import { PubSub, v1 } from "@google-cloud/pubsub";
 import {
   InvalidArgumentError,
@@ -384,7 +384,7 @@ export class ServiceBusClient extends BridgeClient<PubSub> {
   private readonly locks: Map<string, { subscriptionPath: string; ackId: string }>;
 
   constructor(options: ServiceBusBridgeOptions = {}) {
-    const projectId = options.projectId ?? "gcp-migration-bridges";
+    const projectId = options.projectId ?? "cloud-migration-bridges";
     const pubsub = options.pubsub ?? new PubSub({ projectId });
     super(pubsub, {
       schemaMode: options.schemaMode ?? schemaModeFromEnv(),
@@ -513,7 +513,7 @@ export class QueueClient extends BridgeClient<PubSub> {
   private readonly popReceipts: Map<string, { subscriptionPath: string; ackId: string }>;
 
   constructor(options: QueueClientOptions = {}) {
-    const projectId = options.projectId ?? "gcp-migration-bridges";
+    const projectId = options.projectId ?? "cloud-migration-bridges";
     const pubsub = options.pubsub ?? new PubSub({ projectId });
     super(pubsub, {
       schemaMode: options.schemaMode ?? schemaModeFromEnv(),

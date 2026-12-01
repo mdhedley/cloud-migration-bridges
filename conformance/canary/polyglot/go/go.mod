@@ -1,4 +1,4 @@
-module github.com/mdhedley/gcp-migration-bridges/conformance/canary/polyglot/go
+module github.com/mdhedley/cloud-migration-bridges/conformance/canary/polyglot/go
 
 go 1.24
 

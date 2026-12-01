@@ -343,7 +343,7 @@ blob.uploadFromFile("/tmp/inv-9001.pdf", true);
 Storage nativeStorage = ((dev.gcpbridge.azure.storage.blob.GcpBlobServiceClient) serviceClient).nativeStorage();
 ```
 
-### 6.5 Go (`github.com/mdhedley/gcp-migration-bridges/sdk/go/azureblob`) — `azblob`
+### 6.5 Go (`github.com/mdhedley/cloud-migration-bridges/sdk/go/azureblob`) — `azblob`
 
 ```go
 package main
@@ -351,7 +351,7 @@ package main
 import (
 	"context"
 	"cloud.google.com/go/storage"
-	"github.com/mdhedley/gcp-migration-bridges/sdk/go/azureblob"
+	"github.com/mdhedley/cloud-migration-bridges/sdk/go/azureblob"
 )
 
 func example(ctx context.Context, entraJWT string) error {

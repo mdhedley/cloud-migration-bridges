@@ -4,7 +4,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/errmap"
 )
 
 // Sentinel errors covering configuration, JWKS, SigV4, STS, SAS, and actor verification.

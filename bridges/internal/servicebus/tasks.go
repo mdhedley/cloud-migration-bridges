@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/audit"
 )
 
 // CloudTasksClient enqueues and cancels scheduled Pub/Sub publish tasks against

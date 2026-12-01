@@ -30,10 +30,10 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/observe"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/gcpclient"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/observe"
 )
 
 func TestFaultCheckerAndReadiness(t *testing.T) {
@@ -164,7 +164,7 @@ func TestFederatedPrincipalRejectsMissingJWKSAndSecret(t *testing.T) {
 	// FEDERATED_PRINCIPAL must reject Bearer JWTs (signed or unsigned) and unauthenticated calls.
 	for _, hdr := range []string{
 		"",
-		"Bearer " + signHS256TestToken(t, E2ETestHMACKeyID, E2ETestHMACSecret, "alice", "gcp-migration-bridges"),
+		"Bearer " + signHS256TestToken(t, E2ETestHMACKeyID, E2ETestHMACSecret, "alice", "cloud-migration-bridges"),
 		"Bearer " + base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`)) + "." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"alice","exp":4102444800}`)) + ".",
 	} {
 		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/", nil)
@@ -284,7 +284,7 @@ func TestOIDCJWKSJSONAndExplicitTestSecretWithoutMockGCP(t *testing.T) {
 		if rt.JWKSVerifier == nil {
 			t.Fatal("expected JWKSVerifier to be initialized when BRIDGE_E2E_TEST_JWT_SECRET is explicitly set")
 		}
-		goodHS := signHS256TestToken(t, E2ETestHMACKeyID, "ci-explicit-test-secret-xyz", "ci-runner@corp.com", "gcp-migration-bridges")
+		goodHS := signHS256TestToken(t, E2ETestHMACKeyID, "ci-explicit-test-secret-xyz", "ci-runner@corp.com", "cloud-migration-bridges")
 		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/", nil)
 		req.Header.Set("Authorization", "Bearer "+goodHS)
 		p, _, err := rt.Authenticator.Authenticate(context.Background(), req)
@@ -294,7 +294,7 @@ func TestOIDCJWKSJSONAndExplicitTestSecretWithoutMockGCP(t *testing.T) {
 
 		// Reject wrong secret (including default E2ETestHMACSecret) and unsigned token.
 		for _, badTok := range []string{
-			signHS256TestToken(t, E2ETestHMACKeyID, E2ETestHMACSecret, "mallory", "gcp-migration-bridges"),
+			signHS256TestToken(t, E2ETestHMACKeyID, E2ETestHMACSecret, "mallory", "cloud-migration-bridges"),
 			"eyJhbGciOiJub25lIn0.eyJzdWIiOiJtYWxsb3J5IiwiZXhwIjo0MTAyNDQ0ODAwfQ.",
 		} {
 			badReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/", nil)
@@ -424,7 +424,7 @@ func TestSTSSessionKMSKeyCrossBridgeSealUnseal(t *testing.T) {
 	bridgeB := newKMSBridge("aws-dynamodb", false)
 
 	// Bridge A mints an STS session via AssumeRoleWithWebIdentity.
-	webJWT := signHS256TestToken(t, E2ETestHMACKeyID, "cross-bridge-ci-jwt-secret", "cohort-user@corp.com", "gcp-migration-bridges")
+	webJWT := signHS256TestToken(t, E2ETestHMACKeyID, "cross-bridge-ci-jwt-secret", "cohort-user@corp.com", "cloud-migration-bridges")
 	form := url.Values{
 		"Action":           {"AssumeRoleWithWebIdentity"},
 		"Version":          {"2011-06-15"},
@@ -587,7 +587,7 @@ func TestHS256AndJWKSCoexistenceWithExplicitSecret(t *testing.T) {
 	}
 	defer rt.Server.Shutdown(context.Background())
 
-	hsTok := signHS256TestToken(t, E2ETestHMACKeyID, E2ETestHMACSecret, "alice-hs", "gcp-migration-bridges")
+	hsTok := signHS256TestToken(t, E2ETestHMACKeyID, E2ETestHMACSecret, "alice-hs", "cloud-migration-bridges")
 	hsClaims, err := rt.JWKSVerifier.Verify(context.Background(), hsTok)
 	if err != nil {
 		t.Fatalf("expected HS256 token to verify in coexistence mode, got: %v", err)
@@ -606,7 +606,7 @@ func TestHS256AndJWKSCoexistenceWithExplicitSecret(t *testing.T) {
 	}
 
 	// Forged tokens must still fail closed.
-	badHSTok := signHS256TestToken(t, E2ETestHMACKeyID, "wrong-secret", "mallory", "gcp-migration-bridges")
+	badHSTok := signHS256TestToken(t, E2ETestHMACKeyID, "wrong-secret", "mallory", "cloud-migration-bridges")
 	if _, err := rt.JWKSVerifier.Verify(context.Background(), badHSTok); err == nil {
 		t.Fatal("expected forged HS256 token to fail verification")
 	}
@@ -905,7 +905,7 @@ func TestPoolOnlyWorkloadIdentityPoolSkipsLiveSTSClient(t *testing.T) {
 			AuthMode:   auth.AuthModeFederatedPrincipal,
 			OIDC: bridgecore.OIDCConfig{
 				WorkloadIdentityPoolID: poolOnlyID,
-				Audiences:              []string{"gcp-migration-bridges"},
+				Audiences:              []string{"cloud-migration-bridges"},
 			},
 			STS: bridgecore.STSConfig{
 				GCPEndpoint:     auth.DefaultGCPSTSEndpoint,
@@ -923,7 +923,7 @@ func TestPoolOnlyWorkloadIdentityPoolSkipsLiveSTSClient(t *testing.T) {
 		}
 		defer rt.Server.Shutdown(context.Background())
 
-		jwtTok := signRS256TestToken(t, rsaKid, priv, "cohort-c01@corp.com", "gcp-migration-bridges")
+		jwtTok := signRS256TestToken(t, rsaKid, priv, "cohort-c01@corp.com", "cloud-migration-bridges")
 
 		// Bearer JWT authentication succeeds locally without hitting sts.googleapis.com.
 		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/", nil)
@@ -973,7 +973,7 @@ func TestPoolOnlyWorkloadIdentityPoolSkipsLiveSTSClient(t *testing.T) {
 			AuthMode:   auth.AuthModeFederatedPrincipal,
 			OIDC: bridgecore.OIDCConfig{
 				WorkloadIdentityPoolID: poolOnlyID,
-				Audiences:              []string{"gcp-migration-bridges"},
+				Audiences:              []string{"cloud-migration-bridges"},
 			},
 			STS: bridgecore.STSConfig{
 				GCPEndpoint: stsSrv.URL,
@@ -988,7 +988,7 @@ func TestPoolOnlyWorkloadIdentityPoolSkipsLiveSTSClient(t *testing.T) {
 		}
 		defer rt.Server.Shutdown(context.Background())
 
-		jwtTok := signRS256TestToken(t, rsaKid, priv, "cohort-sts@corp.com", "gcp-migration-bridges")
+		jwtTok := signRS256TestToken(t, rsaKid, priv, "cohort-sts@corp.com", "cloud-migration-bridges")
 		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/", nil)
 		req.Header.Set("Authorization", "Bearer "+jwtTok)
 		if _, _, err := rt.Authenticator.Authenticate(context.Background(), req); err != nil {
@@ -1019,7 +1019,7 @@ func TestPoolOnlyWorkloadIdentityPoolSkipsLiveSTSClient(t *testing.T) {
 			AuthMode:   auth.AuthModeFederatedPrincipal,
 			OIDC: bridgecore.OIDCConfig{
 				WorkloadIdentityPoolID: poolOnlyID + "/providers/github-oidc",
-				Audiences:              []string{"gcp-migration-bridges"},
+				Audiences:              []string{"cloud-migration-bridges"},
 			},
 			STS: bridgecore.STSConfig{
 				GCPEndpoint: stsSrv.URL,
@@ -1034,7 +1034,7 @@ func TestPoolOnlyWorkloadIdentityPoolSkipsLiveSTSClient(t *testing.T) {
 		}
 		defer rt.Server.Shutdown(context.Background())
 
-		jwtTok := signRS256TestToken(t, rsaKid, priv, "cohort-prov@corp.com", "gcp-migration-bridges")
+		jwtTok := signRS256TestToken(t, rsaKid, priv, "cohort-prov@corp.com", "cloud-migration-bridges")
 		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/", nil)
 		req.Header.Set("Authorization", "Bearer "+jwtTok)
 		if _, _, err := rt.Authenticator.Authenticate(context.Background(), req); err != nil {
@@ -1129,7 +1129,27 @@ func TestBridgebootAzureAccountNameCloudRunUDKSAS(t *testing.T) {
 		}
 	}
 
-	// Verify AZURE_STORAGE_ACCOUNT env var overrides default "e2e".
+	// Arbitrary customer account on Cloud Run host path-style URL also works when AZURE_STORAGE_ACCOUNT is unset.
+	custSigNoEnv, err := auth.SignUserDelegationSAS(udk, "custacct", "mybucket", "", sasParams)
+	if err != nil {
+		t.Fatalf("SignUserDelegationSAS custacct: %v", err)
+	}
+	cnq := url.Values{
+		"sv": {"2024-11-04"}, "sr": {"c"}, "sp": {"racwdl"},
+		"st": {sasParams["st"]}, "se": {sasParams["se"]},
+		"skoid": {udk.SignedOid}, "sktid": {udk.SignedTid},
+		"skt": {udk.SignedStart}, "ske": {udk.SignedExpiry},
+		"sks": {udk.SignedService}, "skv": {udk.SignedVersion},
+		"sig": {custSigNoEnv},
+	}.Encode()
+	custNoEnvReq := httptest.NewRequest(http.MethodGet, "https://customer.example.com/custacct/mybucket/cohort/run1/obj.txt?"+cnq, nil)
+	if pCust, _, err := rt.Authenticator.Authenticate(context.Background(), custNoEnvReq); err != nil {
+		t.Fatalf("Authenticate non-.blob. customer host path-style UDK SAS with empty AZURE_STORAGE_ACCOUNT failed: %v", err)
+	} else if pCust.FederatedSubject != "oid-c13" {
+		t.Fatalf("unexpected principal for custacct: %+v", pCust)
+	}
+
+	// Verify AZURE_STORAGE_ACCOUNT env var sets explicit account and virtual-hosted .blob. URLs work cleanly.
 	t.Setenv("AZURE_STORAGE_ACCOUNT", "customacct")
 	rtCustom, err := NewRuntime(context.Background(), cfg, Options{
 		BridgeName:          "azure-blob-storage",
@@ -1154,8 +1174,13 @@ func TestBridgebootAzureAccountNameCloudRunUDKSAS(t *testing.T) {
 		"sks": {udk.SignedService}, "skv": {udk.SignedVersion},
 		"sig": {customSig},
 	}.Encode()
-	customReq := httptest.NewRequest(http.MethodGet, "https://azure-blob-storage-xyz-uc.a.run.app/customacct/mybucket/cohort/run1/obj.txt?"+cq, nil)
-	if _, _, err := rtCustom.Authenticator.Authenticate(context.Background(), customReq); err != nil {
-		t.Fatalf("Authenticate Cloud Run UDK SAS with AZURE_STORAGE_ACCOUNT=customacct failed: %v", err)
+	for _, target := range []string{
+		"https://azure-blob-storage-xyz-uc.a.run.app/customacct/mybucket/cohort/run1/obj.txt?" + cq,
+		"https://customacct.blob.core.windows.net/mybucket/cohort/run1/obj.txt?" + cq,
+	} {
+		customReq := httptest.NewRequest(http.MethodGet, target, nil)
+		if _, _, err := rtCustom.Authenticator.Authenticate(context.Background(), customReq); err != nil {
+			t.Fatalf("Authenticate UDK SAS (%s) with AZURE_STORAGE_ACCOUNT=customacct failed: %v", target, err)
+		}
 	}
 }

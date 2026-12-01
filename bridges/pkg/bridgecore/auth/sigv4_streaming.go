@@ -10,7 +10,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
 // emptySHA256Hex is the SHA-256 hex digest of an empty byte slice.

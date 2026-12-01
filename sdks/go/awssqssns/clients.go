@@ -12,7 +12,7 @@ import (
 
 	pubsub "cloud.google.com/go/pubsub/v2"
 	"cloud.google.com/go/pubsub/v2/apiv1/pubsubpb"
-	"github.com/mdhedley/gcp-migration-bridges/sdks/go/core"
+	"github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -25,7 +25,7 @@ const (
 	MaxVisibilityTimeoutSecs = 43200
 	MaxWaitTimeSeconds       = 20
 	PurgeCooldown            = 60 * time.Second
-	defaultReceiptHMACSecret = "gcp-migration-bridges-stage2-sqs-receipt-secret"
+	defaultReceiptHMACSecret = "cloud-migration-bridges-stage2-sqs-receipt-secret"
 	defaultEndpointBaseURL   = "http://localhost:8083/000000000000"
 )
 

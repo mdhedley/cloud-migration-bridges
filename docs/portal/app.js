@@ -1,4 +1,4 @@
-/* Interactive Compatibility Explorer for gcp-migration-bridges (F27) */
+/* Interactive Compatibility Explorer for cloud-migration-bridges (F27) */
 (function () {
   "use strict";
 

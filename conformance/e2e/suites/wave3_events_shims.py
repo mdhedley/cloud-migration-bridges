@@ -55,7 +55,7 @@ def _valid_test_oidc_jwt(subject: str = "wave3-e2e@corp.com") -> str:
             "iss": "https://issuer.e2e.local",
             "sub": subject,
             "email": subject,
-            "aud": "gcp-migration-bridges",
+            "aud": "cloud-migration-bridges",
             "iat": now - 10,
             "exp": now + 3600,
         },

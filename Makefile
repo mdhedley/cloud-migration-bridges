@@ -13,7 +13,7 @@ MOCKGCP_LISTEN_ADDR ?= 127.0.0.1:8099
 BENCHTIME ?= 250ms
 CRYPTO_FUZZTIME ?= 3s
 PROTO_FUZZTIME ?= 2s
-GO_MODULES := bridges bridges/pkg/bridgecore conformance/mockgcp conformance/crypto-fuzz conformance/asl-and-events/go tools/bridge-compass tools/sdkgen docs/benchmarks $(patsubst %/go.mod,%,$(wildcard sdks/go/*/go.mod))
+GO_MODULES := bridges bridges/pkg/bridgecore conformance/mockgcp conformance/crypto-fuzz conformance/asl-and-events/go tools/bridge-compass docs/benchmarks $(patsubst %/go.mod,%,$(wildcard sdks/go/*/go.mod))
 
 test-unit:
 	@set -euo pipefail; \
@@ -30,7 +30,7 @@ test-unit:
 	@echo "==> Java SDK tests"
 	cd sdks/java && mvn -B test
 	@echo "==> .NET SDK tests"
-	cd sdks/dotnet && dotnet test GcpMigrationBridges.sln --configuration Release --nologo
+	cd sdks/dotnet && dotnet test CloudMigrationBridges.sln --configuration Release --nologo
 	@echo "==> Terraform module tests (isolated temp copy)"
 	@set -euo pipefail; \
 	TMP_TF="$$(mktemp -d)"; \
@@ -84,7 +84,6 @@ lint:
 	$(TERRAFORM) fmt -check -recursive -diff terraform/ conformance/cohort/terraform/
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) conformance/scripts/check_upstream_api_drift.py --help >/dev/null
 	if [ -f scripts/generate_portal.py ]; then PYTHONDONTWRITEBYTECODE=1 $(PYTHON) scripts/generate_portal.py --check; fi;
-	if [ -d tools/sdkgen ]; then (cd tools/sdkgen && GOWORK=off GOTOOLCHAIN=local $(GO) run ./cmd/sdkgen --manifests-dir ../../manifests --sdks-dir ../../sdks --check); fi;
 
 test-sdk-canary:
 	@set -euo pipefail; \

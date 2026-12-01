@@ -70,7 +70,7 @@ locals {
 
   # FinOps & governance labels (4 managed keys + up to 60 user keys <= 64 GCP label limit)
   managed_labels = {
-    "managed-by"          = "gcp-migration-bridges"
+    "managed-by"          = "cloud-migration-bridges"
     "bridge-slug"         = local.sanitized_bridge_slug
     "deployment-topology" = replace(var.deployment_topology, "_", "-")
     "audit-profile"       = replace(var.audit_profile, "_", "-")

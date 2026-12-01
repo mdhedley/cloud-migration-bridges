@@ -20,13 +20,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/gcsstore"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/gcsstore"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/audit"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/cpguard"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/errmap"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
 func newTestAzHandlerWithOptions(t *testing.T, pageBlobMode bool) *Handler {
@@ -290,7 +290,7 @@ func makeAzTestHS256JWT(t *testing.T, kid, secret, sub string) string {
 		"sub":   sub,
 		"email": sub,
 		"iss":   "https://issuer.e2e.local",
-		"aud":   "gcp-migration-bridges",
+		"aud":   "cloud-migration-bridges",
 		"iat":   now - 10,
 		"exp":   now + 3600,
 	})
@@ -312,7 +312,7 @@ func TestAzBlobExplicitBearerAuthRegressions(t *testing.T) {
 	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
 		TestHMACSecret:   []byte("e2e-test-hmac-secret"),
 		TestHMACKeyID:    "e2e-test-key",
-		AllowedAudiences: []string{"gcp-migration-bridges"},
+		AllowedAudiences: []string{"cloud-migration-bridges"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1844,5 +1844,79 @@ func TestAzBlobGetAccountProperties(t *testing.T) {
 		if rr.Code != tc.wantCode {
 			t.Fatalf("UDK SAS sp=%q GET restype=account&comp=properties = %d, want %d (body=%s)", tc.sp, rr.Code, tc.wantCode, rr.Body.String())
 		}
+	}
+}
+
+func TestAzBlobEmptyAccountNamePathStyleAndBlobVirtualHost(t *testing.T) {
+	t.Setenv("AZURE_STORAGE_ACCOUNT", "")
+	if got := defaultAzureAccountFromEnv(); got != "" {
+		t.Fatalf("defaultAzureAccountFromEnv() when unset = %q, want empty", got)
+	}
+
+	store := gcsstore.NewMemoryBackend()
+	if _, err := store.CreateBucket(context.Background(), "testcontainer", false); err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(HandlerOptions{Store: store})
+	if h.accountName != "" {
+		t.Fatalf("NewHandler with empty AccountName set accountName=%q, want empty", h.accountName)
+	}
+
+	for _, tc := range []struct {
+		name      string
+		host      string
+		target    string
+		wantAudit string
+	}{
+		{
+			name:      "customer_custom_host_path_style",
+			host:      "customer.example.com:8443",
+			target:    "/custacct/testcontainer/nested/path-blob.txt",
+			wantAudit: "testcontainer/nested/path-blob.txt",
+		},
+		{
+			name:      "cloud_run_host_path_style",
+			host:      "azure-blob-storage-xyz-uc.a.run.app",
+			target:    "/anotheracct/testcontainer/run-blob.txt",
+			wantAudit: "testcontainer/run-blob.txt",
+		},
+		{
+			name:      "azure_blob_virtual_host",
+			host:      "custacct.blob.core.windows.net",
+			target:    "/testcontainer/vh/blob.txt",
+			wantAudit: "testcontainer/vh/blob.txt",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := []byte("payload-" + tc.name)
+			putReq := httptest.NewRequest(http.MethodPut, tc.target, bytes.NewReader(payload))
+			putReq.Host = tc.host
+			putReq.Header.Set("x-ms-version", "2026-10-06")
+			putReq.Header.Set("x-ms-blob-type", "BlockBlob")
+			putRR := httptest.NewRecorder()
+			h.ServeHTTP(putRR, putReq)
+			if putRR.Code != http.StatusCreated {
+				t.Fatalf("PUT %s (host=%s) = %d body=%s", tc.target, tc.host, putRR.Code, putRR.Body.String())
+			}
+
+			getReq := httptest.NewRequest(http.MethodGet, tc.target, nil)
+			getReq.Host = tc.host
+			getReq.Header.Set("x-ms-version", "2026-10-06")
+			getRR := httptest.NewRecorder()
+			h.ServeHTTP(getRR, getReq)
+			if getRR.Code != http.StatusOK || !bytes.Equal(getRR.Body.Bytes(), payload) {
+				t.Fatalf("GET %s (host=%s) = %d body=%q, want %q", tc.target, tc.host, getRR.Code, getRR.Body.String(), string(payload))
+			}
+
+			auditInfo := ExtractAuditTarget(getReq, protocol.Classification{})
+			if auditInfo.Resource != tc.wantAudit {
+				t.Fatalf("ExtractAuditTarget(%s, host=%s).Resource = %q, want %q", tc.target, tc.host, auditInfo.Resource, tc.wantAudit)
+			}
+		})
+	}
+
+	t.Setenv("AZURE_STORAGE_ACCOUNT", "explicitacct")
+	if got := defaultAzureAccountFromEnv(); got != "explicitacct" {
+		t.Fatalf("defaultAzureAccountFromEnv() when set = %q, want explicitacct", got)
 	}
 }

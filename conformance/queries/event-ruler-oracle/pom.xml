@@ -2,7 +2,7 @@
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/maven-v4_0_0.xsd">
   <modelVersion>4.0.0</modelVersion>
-  <groupId>dev.gcpbridges.oracles</groupId>
+  <groupId>io.github.mdhedley.cloudmigrationbridges.oracles</groupId>
   <artifactId>event-ruler-oracle</artifactId>
   <version>1.0.0</version>
   <properties>
@@ -31,7 +31,7 @@
         <artifactId>exec-maven-plugin</artifactId>
         <version>3.5.0</version>
         <configuration>
-          <mainClass>dev.gcpbridges.oracles.EventRulerOracleServer</mainClass>
+          <mainClass>io.github.mdhedley.cloudmigrationbridges.oracles.EventRulerOracleServer</mainClass>
         </configuration>
       </plugin>
     </plugins>

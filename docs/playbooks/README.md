@@ -1,6 +1,6 @@
 # Migration Playbooks Index (`docs/playbooks/`)
 
-End-to-end operational guides for migrating AWS and Microsoft Azure workloads to Google Cloud Platform using `gcp-migration-bridges`, defaulting to **`Stage 1` (Drop-In Wire Sidecar) &rarr; `Stage 3` (Native Google Cloud SDKs & `resources_only` Sidecar Retirement)**, with **Stage 2** (`sdks/*/core`, Tier-A stateful bridges `01`–`04`, `09`–`11`, and `tools/sdkgen`-generated Tier-B thin envelopes) as an optional accelerator.
+End-to-end operational guides for migrating AWS and Microsoft Azure workloads to Google Cloud Platform using `cloud-migration-bridges`, defaulting to **`Stage 1` (Drop-In Wire Sidecar) &rarr; `Stage 3` (Native Google Cloud SDKs & `resources_only` Sidecar Retirement)**, with **Stage 2** (`sdks/*/core` and Tier-A stateful bridges `01`–`04`, `09`–`11`) as an optional accelerator.
 
 ---
 
@@ -24,7 +24,6 @@ End-to-end operational guides for migrating AWS and Microsoft Azure workloads to
   - [`bridge-compass` Scanner & Conformance](../architecture/05-bridge-compass-and-conformance.md)
   - [Identity Federation (`FEDERATED_PRINCIPAL`) & 4-Layer Audit](../architecture/06-identity-and-audit-architecture.md)
   - [Scale & Chaos Benchmarks](../benchmarks/README.md)
-  - [Tier-B Stage 2 SDK Conformance Matrix (`tools/sdkgen`)](../../sdks/TIER_B_CONFORMANCE_MATRIX.md)
 - **Tier-2 Extension Specifications & Manifests**:
   - GenAI (`genai-bedrock-aoai`, `:8092`): [Spec](../specs/tier-2/01-genai-bedrock-aoai.md) &middot; [Manifest](../../manifests/genai-bedrock-aoai.manifest.json)
   - Workflows (`workflows-stepfunctions`, `:8093` + `bridge-asl-transpiler`): [Spec](../specs/tier-2/02-workflows-stepfunctions.md) &middot; [Manifest](../../manifests/workflows-stepfunctions.manifest.json)
@@ -40,7 +39,7 @@ Run repository unit, lint, benchmark, and emulator verification from the reposit
 # 1. Regenerate / verify compatibility portal sync with manifests
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/generate_portal.py --check
 
-# 2. Format, static lint (including sdkgen --check), and unit tests across Go bridges, 5-language SDKs, and Terraform
+# 2. Format, static lint, and unit tests across Go bridges, 5-language SDKs, and Terraform
 make fmt-check
 make lint
 make test-unit

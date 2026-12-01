@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"cloud.google.com/go/pubsub/v2/apiv1/pubsubpb"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/servicebus"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/servicebus"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/auth"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"

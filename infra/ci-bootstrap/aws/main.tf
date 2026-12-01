@@ -16,13 +16,13 @@ variable "aws_region" {
 
 variable "github_repo" {
   type        = string
-  default     = "mdhedley/gcp-migration-bridges"
+  default     = "mdhedley/cloud-migration-bridges"
   description = "GitHub owner/repo allowed to assume the golden vector recorder role."
 }
 
 variable "github_sub_prefix" {
   type        = string
-  default     = "repo:mdhedley@4700683/gcp-migration-bridges@1474715489"
+  default     = "repo:mdhedley@4700683/cloud-migration-bridges@1474715489"
   description = "GitHub Actions OIDC sub_claim_prefix (supports GitHub 2026 immutable subjects owner@id/repo@id)."
 }
 
@@ -126,7 +126,7 @@ data "aws_iam_policy_document" "vector_scoped_perms" {
 
 resource "aws_kms_key" "vector_capture" {
   count                   = var.create_kms_key ? 1 : 0
-  description             = "Persistent KMS key for gcp-migration-bridges weekly golden vector capture"
+  description             = "Persistent KMS key for cloud-migration-bridges weekly golden vector capture"
   deletion_window_in_days = 7
 }
 

@@ -136,7 +136,7 @@
         "ServiceBusClient(",
         "QueueClient.from_connection_string("
       ],
-      "stage2WrapperPackage": "gcp-migration-bridges-azure-servicebus-queues",
+      "stage2WrapperPackage": "cloud-migration-bridges-azure-servicebus-queues",
       "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.pubsub_v1.SubscriberClient"
     },
     "typescript": {
@@ -153,7 +153,7 @@
         "new QueueServiceClient(",
         "new QueueClient("
       ],
-      "stage2WrapperPackage": "@gcp-migration-bridges/azure-servicebus-queues",
+      "stage2WrapperPackage": "@cloud-migration-bridges/azure-servicebus-queues",
       "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
     },
     "java": {
@@ -170,7 +170,7 @@
         "new ServiceBusClientBuilder()",
         "new QueueServiceClientBuilder()"
       ],
-      "stage2WrapperPackage": "dev.gcpbridges:azure-servicebus-queues",
+      "stage2WrapperPackage": "io.github.mdhedley:azure-servicebus-queues",
       "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
     },
     "csharp": {
@@ -187,7 +187,7 @@
         "new ServiceBusClient(",
         "new QueueClient("
       ],
-      "stage2WrapperPackage": "GcpMigrationBridges.Azure.ServiceBusQueues",
+      "stage2WrapperPackage": "CloudMigrationBridges.Azure.ServiceBus",
       "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
     },
     "go": {
@@ -204,7 +204,7 @@
         "azservicebus.NewClient(",
         "azqueue.NewServiceClient("
       ],
-      "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/azservicebus",
+      "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/azservicebus",
       "nativeEscapeHatchType": "*pubsub.Client"
     }
   },

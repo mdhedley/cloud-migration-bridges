@@ -60,7 +60,7 @@ def _valid_jwt(subject: str) -> str:
             "iss": "https://issuer.e2e.local",
             "sub": subject,
             "email": subject,
-            "aud": "gcp-migration-bridges",
+            "aud": "cloud-migration-bridges",
             "iat": now - 10,
             "exp": now + 3600,
         },

@@ -149,7 +149,7 @@
         "boto3.client('events')",
         "boto3.client('kinesis')"
       ],
-      "stage2WrapperPackage": "gcp-migration-bridges-aws-eventbridge & gcp-migration-bridges-aws-kinesis",
+      "stage2WrapperPackage": "cloud-migration-bridges-core (Stage 1 -> Stage 3 direct)",
       "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.eventarc_publishing_v1.PublisherClient"
     },
     "typescript": {
@@ -165,7 +165,7 @@
         "new EventBridgeClient(",
         "new KinesisClient("
       ],
-      "stage2WrapperPackage": "@gcp-migration-bridges/aws-eventbridge & @gcp-migration-bridges/aws-kinesis",
+      "stage2WrapperPackage": "@cloud-migration-bridges/core (Stage 1 -> Stage 3 direct)",
       "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
     },
     "java": {
@@ -184,7 +184,7 @@
         "KinesisClient.builder()",
         "KinesisAsyncClient.builder()"
       ],
-      "stage2WrapperPackage": "dev.gcpbridges:aws-eventbridge & dev.gcpbridges:aws-kinesis",
+      "stage2WrapperPackage": "io.github.mdhedley:core (Stage 1 -> Stage 3 direct)",
       "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
     },
     "csharp": {
@@ -200,7 +200,7 @@
         "new AmazonEventBridgeClient(",
         "new AmazonKinesisClient("
       ],
-      "stage2WrapperPackage": "GcpMigrationBridges.Aws.EventBridge & GcpMigrationBridges.Aws.Kinesis",
+      "stage2WrapperPackage": "CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct)",
       "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
     },
     "go": {
@@ -216,7 +216,7 @@
         "eventbridge.NewFromConfig(",
         "kinesis.NewFromConfig("
       ],
-      "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/awseventbridge & github.com/mdhedley/gcp-migration-bridges/sdks/go/awskinesis",
+      "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct)",
       "nativeEscapeHatchType": "*pubsub.Client"
     }
   },

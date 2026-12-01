@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"html/template"
 
-	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/scanner"
+	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/scanner"
 )
 
 var htmlReportTmpl = template.Must(template.New("report").Parse(`<!DOCTYPE html>

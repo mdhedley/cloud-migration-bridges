@@ -9,13 +9,13 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/observe"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/telemetry"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/audit"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/gcpclient"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/observe"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/telemetry"
 )
 
 const (
@@ -151,13 +151,13 @@ func NewRuntime(ctx context.Context, cfg bridgecore.Config, opts Options) (*Runt
 			jwksCfg.TestHMACSecret = []byte(explicitTestSecret)
 			jwksCfg.TestHMACKeyID = E2ETestHMACKeyID
 			if len(jwksCfg.AllowedAudiences) == 0 && !hasJWKS {
-				jwksCfg.AllowedAudiences = []string{"gcp-migration-bridges"}
+				jwksCfg.AllowedAudiences = []string{"cloud-migration-bridges"}
 			}
 		} else if cfg.Emulators.MockGCP != "" && !hasJWKS {
 			jwksCfg.TestHMACSecret = []byte(E2ETestHMACSecret)
 			jwksCfg.TestHMACKeyID = E2ETestHMACKeyID
 			if len(jwksCfg.AllowedAudiences) == 0 {
-				jwksCfg.AllowedAudiences = []string{"gcp-migration-bridges"}
+				jwksCfg.AllowedAudiences = []string{"cloud-migration-bridges"}
 			}
 		}
 		jwksVerifier, err = auth.NewJWKSVerifier(jwksCfg)
@@ -269,9 +269,6 @@ func NewRuntime(ctx context.Context, cfg bridgecore.Config, opts Options) (*Runt
 	azureAccountName := strings.TrimSpace(opts.AzureAccountName)
 	if azureAccountName == "" {
 		azureAccountName = strings.TrimSpace(os.Getenv("AZURE_STORAGE_ACCOUNT"))
-	}
-	if azureAccountName == "" && opts.DefaultAzureSurface == "blob" {
-		azureAccountName = "e2e"
 	}
 
 	authenticator, err := auth.NewAuthenticator(auth.AuthenticatorConfig{

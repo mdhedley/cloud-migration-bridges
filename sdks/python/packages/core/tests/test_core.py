@@ -1,4 +1,4 @@
-"""Comprehensive test suite for gcp_migration_bridges.core."""
+"""Comprehensive test suite for cloud_migration_bridges.core."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from gcp_migration_bridges.core import (
+from cloud_migration_bridges.core import (
     AuditActor,
     AuditDecision,
     AuditProfile,
@@ -59,7 +59,7 @@ from gcp_migration_bridges.core import (
     should_emit_audit_record,
     strip_bridge_metadata,
 )
-from gcp_migration_bridges.core._whitespace import trim_go_space
+from cloud_migration_bridges.core._whitespace import trim_go_space
 
 
 def _load_golden() -> dict[str, Any]:
@@ -438,7 +438,7 @@ def test_audit_actor_secret_redaction_and_zero_runtime_deps() -> None:
     assert all(secret_jwt not in v for v in hdrs.pubsub_attributes.values())
 
     # Verify zero external runtime dependencies declared on distribution metadata
-    requires = importlib.metadata.requires("gcp-migration-bridges-core") or []
+    requires = importlib.metadata.requires("cloud-migration-bridges-core") or []
     assert requires == []
 
 

@@ -6,8 +6,8 @@
 | **Bridge Slug** | `azure-eventgrid` |
 | **Source Services** | Azure Event Grid (Custom Topics, Event Domains, Webhook Push Subscriptions, and Event Grid Namespaces `2024-06-01` Pull Delivery) |
 | **Target GCP Services** | Google Cloud Eventarc Advanced (Message Buses, CEL Enrollments, Pipelines) & Google Cloud Pub/Sub (Namespaces Pull Delivery & DLQ) |
-| **Stage 1 Runtime** | Go 1.23+ (`gcr.io/distroless/static-debian12:nonroot`, static binary `< 21 MB` / `< 30 MB` image) |
-| **Stage 2 SDK Languages** | Python, TypeScript/Node.js, Java, C#/.NET, Go |
+| **Stage 1 Runtime** | Go 1.24 (`gcr.io/distroless/static-debian12:nonroot`, static binary `< 21 MB` / `< 30 MB` image) |
+| **Stage 2 / Graduation Support** | Direct Stage 1 &rarr; Stage 3 native GCP + optional `sdks/*/core` (`Stage2SDKConfig`, `Stage2Envelope`, `.native`, `with_audit_actor`) across Python, TypeScript, Java, C#/.NET, Go |
 | **Default Wire Representation** | `BILINGUAL_NATIVE` (CloudEvents v1.0; Opt-in `STRICT_ENVELOPE`) |
 | **Default Topology** | Localhost Sidecar (`127.0.0.1:4568`), Optional VPC-Internal Cloud Run Gateway |
 
@@ -20,7 +20,7 @@
 Because Azure Event Grid natively adopted CNCF **CloudEvents v1.0** alongside its legacy `EventGridEvent` schema, `azure-eventgrid` achieves remarkably clean cross-stage interoperability:
 
 1. **Stage 1 — Zero-Code Go Wire-Protocol Bridge**: Unmodified producers (`Azure.Messaging.EventGrid` and `Azure.Messaging.EventGrid.Namespaces`) point their Topic/Domain/Namespace URI to `http://127.0.0.1:4568` (or a VPC-internal gateway). The Go bridge ingests `EventGridEvent[]`, single `CloudEvent`, and `application/cloudevents-batch+json` payloads, enforces configurable 3-mode caller identity verification and 4-layer Cloud Audit attribution (`FEDERATED_PRINCIPAL` Entra/OIDC JWT federation, `VERIFIED_HMAC_MAPPING` Secret Manager SAS/Key verification, or `127.0.0.1`-only `WORKLOAD_PASSTHROUGH`), translates `EventGridEvent` records into clean `BILINGUAL_NATIVE` CloudEvents v1.0, routes Push/Domain traffic to **Eventarc Advanced** (or Pub/Sub), and serves Event Grid Namespace `:receive`, `:acknowledge`, `:release`, `:reject`, and `:renewLock` calls directly against **Cloud Pub/Sub** subscriptions.
-2. **Stage 2 — Source-Compatible Multi-Language Wrappers**: Drop-in packages mirroring `EventGridPublisherClient`, `EventGridSenderClient`, and `EventGridReceiverClient` across all 5 languages communicate directly over gRPC with Eventarc and Pub/Sub, support verified actor propagation (`WithAuditActor`), and expose `.native` / `.Native` for incremental refactoring.
+2. **Stage 2 (Optional `sdks/*/core` Config & Audit Helper)**: Tier-B bridges do not ship separate Stage 2 wrapper packages; instead, teams graduating incrementally wrap native Google Cloud Eventarc Publishing & Pub/Sub clients with `Stage2Envelope` and `Stage2SDKConfig` from `sdks/*/core` to preserve `stage2_sdk_config` binding, `with_audit_actor(...)`, and `.native` access.
 3. **Stage 3 — Pure Native Eventarc & Cloud Run**: Cloud Run HTTP services receiving CloudEvents v1.0 from Eventarc require **zero wrapper or bridge** once subscribed via Eventarc Triggers/Pipelines, coexisting live with Stage 1 and Stage 2 workloads.
 
 ```mermaid
@@ -294,136 +294,84 @@ Azure Event Grid returns standard Azure REST error envelopes: `{"error": {"code"
 
 ---
 
-## 7. Stage 2 Source-Compatible Wrapper Libraries (All 5 Languages)
+## 7. Stage 1 &rarr; Stage 3 Direct Cutover & Optional `sdks/*/core` Helper (All 5 Languages)
 
-Stage 2 SDKs mirror both **`Azure.Messaging.EventGrid`** (`EventGridPublisherClient`) and **`Azure.Messaging.EventGrid.Namespaces`** (`EventGridSenderClient` & `EventGridReceiverClient`) over native gRPC to Eventarc and Cloud Pub/Sub.
+Because `azure-eventgrid` is a **Tier-B** low-call-site-density bridge, there are no separate Stage 2 Event Grid wrapper packages. Teams cut over directly from the **Stage 1 Go Gateway** to **native Google Cloud Eventarc / Pub/Sub SDKs** (`resources_only`), optionally wrapping the native GCP client in `Stage2Envelope` + `Stage2SDKConfig` from `sdks/*/core` for typed `stage2_sdk_config` binding and 4-layer `AuditHeaders`:
 
-| Language | Package Name | Source SDK Surface Mirrored | `.native` Escape Hatch |
+| Language | `core` Package | Native GCP Client (`.native`) | `Stage2SDKConfig` / Envelope Helper |
 | :--- | :--- | :--- | :--- |
-| **Python** | `gcp-bridge-azure-eventgrid` | `azure.eventgrid.EventGridPublisherClient` & `azure.messaging.eventgrid.namespaces` | `EventarcPublisherClient` & `pubsub_v1` |
-| **TypeScript / Node.js** | `@gcp-migration-bridges/azure-eventgrid` | `@azure/eventgrid` & `@azure-rest/messaging-eventgrid` | `@google-cloud/eventarc-publishing` & `@google-cloud/pubsub` |
-| **Java** | `dev.gcpmigrationbridges:azure-eventgrid` | `com.azure.messaging.eventgrid.EventGridPublisherClient` & `namespaces.*` | `PublisherClient` (Eventarc) & `PubSub` |
-| **C# / .NET** | `GcpMigrationBridges.Azure.EventGrid` | `Azure.Messaging.EventGrid.EventGridPublisherClient` & `Namespaces.*` | `Google.Cloud.Eventarc.Publishing.V1` & `Google.Cloud.PubSub.V1` |
-| **Go** | `github.com/mdhedley/gcp-migration-bridges/sdks/go/azeventgrid` | `azeventgrid` / `aznamespaces` (`PublishCloudEvents`, `ReceiveCloudEvents`) | `*publishing.PublisherClient` & `*pubsub.Client` |
+| **Python** | `cloud-migration-bridges-core` | `google.cloud.eventarc_publishing_v1.PublisherClient` & `pubsub_v1` | `Stage2SdkConfig`, `Stage2Envelope` |
+| **TypeScript / Node.js** | `@cloud-migration-bridges/core` | `@google-cloud/eventarc-publishing` & `@google-cloud/pubsub` | `loadStage2SdkConfigFromEnv`, `Stage2Envelope` |
+| **Java** | `io.github.mdhedley:core` | `PublisherClient` (Eventarc) & `PubSub` | `Stage2SdkConfig`, `Stage2Envelope` |
+| **C# / .NET** | `CloudMigrationBridges.Core` | `Google.Cloud.Eventarc.Publishing.V1` & `Google.Cloud.PubSub.V1` | `Stage2SdkConfig`, `Stage2Envelope` |
+| **Go** | `github.com/mdhedley/cloud-migration-bridges/sdks/go/core` | `*publishing.PublisherClient` & `*pubsub.Client` | `LoadStage2SDKConfigFromEnv`, `NewStage2Envelope` |
 
-### 7.1 C# / .NET (`GcpMigrationBridges.Azure.EventGrid`)
+### 7.1 C# / .NET (`CloudMigrationBridges.Core` + Native Eventarc)
 ```csharp
-using Azure.Messaging;
-using Azure.Messaging.EventGrid;
-using Azure.Messaging.EventGrid.Namespaces;
-using GcpMigrationBridges.Azure.EventGrid;
+using Google.Cloud.Eventarc.Publishing.V1;
+using CloudMigrationBridges.Core;
 
-// 1. Custom Topic / Domain Publisher replacement
-var publisher = new GcpEventGridPublisherClient(new GcpEventGridOptions
+var cfg = Stage2SdkConfig.FromEnv();
+var env = new Stage2Envelope<PublisherClient>(PublisherClient.Create(), cfg);
+using (env.WithAuditActor(new AuditActor { Actor = "user:bob@contoso.com", Reason = "eventgrid-publish" }))
 {
-    ProjectId = "my-gcp-proj",
-    Location = "us-central1",
-    MessageBusName = "eg-orders-topic"
-});
-
-await publisher.SendEventAsync(new EventGridEvent(
-    subject: "orders/ord-9912",
-    eventType: "Acme.Orders.OrderCreated",
-    dataVersion: "1.0",
-    data: new { OrderId = "ord-9912", Amount = 149.50 }));
-
-// 2. Event Grid Namespaces Pull Receiver replacement (backed by Cloud Pub/Sub)
-var receiver = new GcpEventGridReceiverClient("my-gcp-proj", "eg-orders-topic", "sub1");
-ReceiveResult batch = await receiver.ReceiveAsync(maxEvents: 10, maxWaitTime: TimeSpan.FromSeconds(15));
-await receiver.AcknowledgeAsync(batch.Details.Select(d => d.BrokerProperties.LockToken));
-
-// Escape hatch to Google Cloud Eventarc & Pub/Sub clients
-var nativeEventarc = publisher.Native;
+    var nativeEventarc = env.NativeClient;
+}
 ```
 
-### 7.2 Python (`gcp-bridge-azure-eventgrid`)
+### 7.2 Python (`cloud-migration-bridges-core` + Native Eventarc)
 ```python
-from azure.core.messaging import CloudEvent
-from gcp_bridge_azure_eventgrid import EventGridPublisherClient, EventGridReceiverClient
+from google.cloud import eventarc_publishing_v1
+from cloud_migration_bridges.core import AuditActor, Stage2Envelope, Stage2SdkConfig
 
-publisher = EventGridPublisherClient(
-    project_id="my-gcp-proj", location="us-central1", topic_name="eg-orders-topic"
-)
-publisher.send([
-    CloudEvent(source="/tenants/acme", type="Acme.Orders.OrderCreated", data={"orderId": "ord-9912"})
-])
-
-receiver = EventGridReceiverClient(project_id="my-gcp-proj", topic_name="eg-orders-topic", subscription_name="sub1")
-details = receiver.receive(max_events=10, max_wait_time=10)
-receiver.acknowledge([item.broker_properties.lock_token for item in details])
-
-# Escape hatch
-_ = publisher.native  # google.cloud.eventarc_publishing_v1.PublisherClient
+cfg = Stage2SdkConfig.from_env()
+env = Stage2Envelope(eventarc_publishing_v1.PublisherClient(), config=cfg)
+with env.with_audit_actor(AuditActor(actor="user:bob@contoso.com", reason="eventgrid-publish")):
+    _ = env.native
 ```
 
-### 7.3 TypeScript / Node.js (`@gcp-migration-bridges/azure-eventgrid`)
+### 7.3 TypeScript / Node.js (`@cloud-migration-bridges/core` + Native Pub/Sub)
 ```typescript
-import { EventGridPublisherClient, EventGridNamespaceClient } from "@gcp-migration-bridges/azure-eventgrid";
+import { PubSub } from "@google-cloud/pubsub";
+import { Stage2Envelope, loadStage2SdkConfigFromEnv } from "@cloud-migration-bridges/core";
 
-const publisher = new EventGridPublisherClient({
-  projectId: "my-gcp-proj",
-  location: "us-central1",
-  topicName: "eg-orders-topic",
-  schema: "CloudEvent",
-});
-
-await publisher.send([{
-  source: "/tenants/acme",
-  type: "Acme.Orders.OrderCreated",
-  data: { orderId: "ord-9912" },
-}]);
-
-const nsClient = new EventGridNamespaceClient({ projectId: "my-gcp-proj" });
-const res = await nsClient.receiveCloudEvents("eg-orders-topic", "sub1", { maxEvents: 10 });
-await nsClient.acknowledgeCloudEvents("eg-orders-topic", "sub1", res.value.map(v => v.brokerProperties.lockToken));
-
-// Escape hatch to @google-cloud/pubsub & @google-cloud/eventarc-publishing
-const pubsub = nsClient.native.pubsub;
+const cfg = loadStage2SdkConfigFromEnv();
+const env = new Stage2Envelope(new PubSub({ projectId: cfg.project_id }), { config: cfg });
+const pubsub = env.native;
 ```
 
-### 7.4 Java (`dev.gcpmigrationbridges:azure-eventgrid`)
+### 7.4 Java (`io.github.mdhedley:core` + Native Eventarc)
 ```java
-import com.azure.core.models.CloudEvent;
-import com.azure.core.util.BinaryData;
-import dev.gcpmigrationbridges.azure.eventgrid.GcpEventGridPublisherClient;
+import com.google.cloud.eventarc.publishing.v1.PublisherClient;
+import io.github.mdhedley.cloudmigrationbridges.core.Stage2Envelope;
+import io.github.mdhedley.cloudmigrationbridges.core.Stage2SdkConfig;
 
-GcpEventGridPublisherClient<CloudEvent> client = GcpEventGridPublisherClient.cloudEventBuilder()
-    .projectId("my-gcp-proj")
-    .location("us-central1")
-    .topicName("eg-orders-topic")
-    .buildClient();
-
-client.sendEvent(new CloudEvent("/tenants/acme", "Acme.Orders.OrderCreated",
-    BinaryData.fromString("{\"orderId\":\"ord-9912\"}"), null, "application/json"));
-
-var nativeEventarc = client.getNative();
+Stage2SdkConfig cfg = Stage2SdkConfig.fromEnv();
+Stage2Envelope<PublisherClient> env = new Stage2Envelope<>(PublisherClient.create(), cfg);
+var nativeEventarc = env.nativeClient();
 ```
 
-### 7.5 Go (`github.com/mdhedley/gcp-migration-bridges/sdks/go/azeventgrid`)
+### 7.5 Go (`github.com/mdhedley/cloud-migration-bridges/sdks/go/core` + Native Eventarc)
 ```go
 package main
 
 import (
 	"context"
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore/messaging"
-	"github.com/mdhedley/gcp-migration-bridges/sdks/go/azeventgrid"
+
+	publishing "cloud.google.com/go/eventarc/publishing/apiv1"
+	"github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
 )
 
-func publish(ctx context.Context) error {
-	client, err := azeventgrid.NewPublisherClient(ctx, azeventgrid.Config{
-		ProjectID: "my-gcp-proj",
-		Location:  "us-central1",
-		TopicName: "eg-orders-topic",
-	})
+func publish(ctx context.Context, pub *publishing.PublisherClient) error {
+	cfg, err := core.LoadStage2SDKConfigFromEnv(nil)
 	if err != nil {
 		return err
 	}
-	defer client.Close()
-
-	ev, _ := messaging.NewCloudEvent("/tenants/acme", "Acme.Orders.OrderCreated", map[string]any{"orderId": "ord-9912"}, nil)
-	_ = client.PublishCloudEvents(ctx, []messaging.CloudEvent{ev}, nil)
-
-	_ = client.Native()
+	env, err := core.NewStage2Envelope(pub, cfg)
+	if err != nil {
+		return err
+	}
+	_ = env.Native()
 	return nil
 }
 ```

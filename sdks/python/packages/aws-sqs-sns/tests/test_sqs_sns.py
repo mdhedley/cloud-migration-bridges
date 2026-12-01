@@ -1,4 +1,4 @@
-"""Offline unit tests for Stage 2 gcp_migration_bridges.aws.sqs_sns."""
+"""Offline unit tests for Stage 2 cloud_migration_bridges.aws.sqs_sns."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Any
 
 import grpc
 import pytest
-from gcp_migration_bridges.core import (
+from cloud_migration_bridges.core import (
     ATTR_CE_ACTOR_SUBJECT,
     AuditActor,
     AuthMode,
@@ -18,9 +18,9 @@ from google.api_core import exceptions as gcp_exceptions
 from google.auth.credentials import AnonymousCredentials
 from google.cloud import pubsub_v1
 
-from gcp_migration_bridges.aws.sns import SNSBridgeClient as SnsAliasClient
-from gcp_migration_bridges.aws.sqs import SQSBridgeClient as SqsAliasClient
-from gcp_migration_bridges.aws.sqs_sns import (
+from cloud_migration_bridges.aws.sns import SNSBridgeClient as SnsAliasClient
+from cloud_migration_bridges.aws.sqs import SQSBridgeClient as SqsAliasClient
+from cloud_migration_bridges.aws.sqs_sns import (
     AccessDeniedException,
     BatchEntryIdsNotDistinctException,
     BatchRequestTooLongException,

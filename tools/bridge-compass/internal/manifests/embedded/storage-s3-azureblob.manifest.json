@@ -127,7 +127,7 @@
         "BlobServiceClient.from_connection_string(",
         "BlobServiceClient("
       ],
-      "stage2WrapperPackage": "gcp-migration-bridges-azure-blob-storage & gcp-migration-bridges-aws-s3-advanced",
+      "stage2WrapperPackage": "cloud-migration-bridges-azure-blob-storage & cloud-migration-bridges-aws-s3-advanced",
       "nativeEscapeHatchType": "google.cloud.storage.Client"
     },
     "typescript": {
@@ -148,7 +148,7 @@
         "BlobServiceClient.fromConnectionString(",
         "new BlobServiceClient("
       ],
-      "stage2WrapperPackage": "@gcp-migration-bridges/azure-blob-storage & @gcp-migration-bridges/aws-s3-advanced",
+      "stage2WrapperPackage": "@cloud-migration-bridges/azure-blob-storage & @cloud-migration-bridges/aws-s3-advanced",
       "nativeEscapeHatchType": "@google-cloud/storage.Storage"
     },
     "java": {
@@ -166,7 +166,7 @@
         "S3AsyncClient.builder()",
         "new BlobServiceClientBuilder()"
       ],
-      "stage2WrapperPackage": "dev.gcpbridges:azure-blob-storage & dev.gcpbridges:aws-s3-advanced",
+      "stage2WrapperPackage": "io.github.mdhedley:azure-blob-storage & io.github.mdhedley:aws-s3-advanced",
       "nativeEscapeHatchType": "com.google.cloud.storage.Storage"
     },
     "csharp": {
@@ -184,7 +184,7 @@
         "new BlobServiceClient(",
         "new BlobContainerClient("
       ],
-      "stage2WrapperPackage": "GcpMigrationBridges.Azure.BlobStorage & GcpMigrationBridges.Aws.S3",
+      "stage2WrapperPackage": "CloudMigrationBridges.Azure.BlobStorage & CloudMigrationBridges.Aws.S3Advanced",
       "nativeEscapeHatchType": "Google.Cloud.Storage.V1.StorageClient"
     },
     "go": {
@@ -202,7 +202,7 @@
         "azblob.NewClientFromConnectionString(",
         "azblob.NewClient("
       ],
-      "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/azblob & github.com/mdhedley/gcp-migration-bridges/sdks/go/awss3",
+      "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/azblob & github.com/mdhedley/cloud-migration-bridges/sdks/go/s3adv",
       "nativeEscapeHatchType": "*storage.Client"
     }
   },

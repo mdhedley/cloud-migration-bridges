@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/manifests"
+	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/manifests"
 )
 
 // Status represents a single stage or overall doctor verdict.

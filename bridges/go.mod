@@ -1,4 +1,4 @@
-module github.com/mdhedley/gcp-migration-bridges/bridges
+module github.com/mdhedley/cloud-migration-bridges/bridges
 
 go 1.24.0
 
@@ -9,7 +9,7 @@ require (
 	cloud.google.com/go/spanner v1.86.1
 	github.com/fxamacker/cbor/v2 v2.10.0
 	github.com/google/uuid v1.6.0
-	github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore v0.0.0-00010101000000-000000000000
+	github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore v0.0.0-00010101000000-000000000000
 	google.golang.org/api v0.259.0
 	google.golang.org/grpc v1.80.0
 	google.golang.org/protobuf v1.36.12
@@ -72,4 +72,4 @@ require (
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260209200024-4cfbd4190f57 // indirect
 )
 
-replace github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore => ./pkg/bridgecore
+replace github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore => ./pkg/bridgecore

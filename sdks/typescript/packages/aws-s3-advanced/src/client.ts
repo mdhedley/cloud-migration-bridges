@@ -3,7 +3,7 @@ import {
   type AuditActor,
   BridgeClient,
   type BridgeClientOptions,
-} from "@gcp-migration-bridges/core";
+} from "@cloud-migration-bridges/core";
 import { type Storage } from "@google-cloud/storage";
 import { crc32B64, crc32cB64, crc64NvmeS3B64, sha256B64 } from "./checksums.js";
 

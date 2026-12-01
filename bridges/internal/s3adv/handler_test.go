@@ -24,10 +24,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/gcsstore"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/gcsstore"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/errmap"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
 func newTestS3Handler(t *testing.T) *Handler {
@@ -349,7 +349,7 @@ func TestS3SignedAWSChunkedWorkloadPassthroughAndVerifiedSigV4(t *testing.T) {
 	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
 		TestHMACSecret:   jwtSecret,
 		TestHMACKeyID:    "e2e-test-key",
-		AllowedAudiences: []string{"gcp-migration-bridges"},
+		AllowedAudiences: []string{"cloud-migration-bridges"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -372,7 +372,7 @@ func TestS3SignedAWSChunkedWorkloadPassthroughAndVerifiedSigV4(t *testing.T) {
 	b64u := func(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
 	nowUnix := time.Now().UTC().Unix()
 	jwtHdr := b64u([]byte(`{"alg":"HS256","typ":"JWT","kid":"e2e-test-key"}`))
-	jwtClaims := b64u([]byte(fmt.Sprintf(`{"sub":"alice@corp.com","aud":"gcp-migration-bridges","iat":%d,"exp":%d}`, nowUnix-10, nowUnix+3600)))
+	jwtClaims := b64u([]byte(fmt.Sprintf(`{"sub":"alice@corp.com","aud":"cloud-migration-bridges","iat":%d,"exp":%d}`, nowUnix-10, nowUnix+3600)))
 	jwtMac := hmac.New(sha256.New, jwtSecret)
 	_, _ = jwtMac.Write([]byte(jwtHdr + "." + jwtClaims))
 	jwtTok := jwtHdr + "." + jwtClaims + "." + b64u(jwtMac.Sum(nil))

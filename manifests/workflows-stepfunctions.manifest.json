@@ -124,7 +124,7 @@
         "client(\"stepfunctions\"",
         "client('stepfunctions'"
       ],
-      "stage2WrapperPackage": "gcp-migration-bridges-workflows-stepfunctions",
+      "stage2WrapperPackage": "cloud-migration-bridges-core (Stage 1 -> Stage 3 direct)",
       "nativeEscapeHatchType": "google.cloud.workflows.executions_v1.ExecutionsClient"
     },
     "typescript": {
@@ -137,7 +137,7 @@
       "clientInitSignatures": [
         "new SFNClient("
       ],
-      "stage2WrapperPackage": "@gcp-migration-bridges/workflows-stepfunctions",
+      "stage2WrapperPackage": "@cloud-migration-bridges/core (Stage 1 -> Stage 3 direct)",
       "nativeEscapeHatchType": "ExecutionsClient (@google-cloud/workflows)"
     },
     "java": {
@@ -151,7 +151,7 @@
         "SfnClient.builder(",
         "SfnAsyncClient.builder("
       ],
-      "stage2WrapperPackage": "dev.gcpbridges:workflows-stepfunctions",
+      "stage2WrapperPackage": "io.github.mdhedley:core (Stage 1 -> Stage 3 direct)",
       "nativeEscapeHatchType": "com.google.cloud.workflows.executions.v1.ExecutionsClient"
     },
     "csharp": {
@@ -167,7 +167,7 @@
         "new AmazonStepFunctionsClient(",
         "DurableTaskClient"
       ],
-      "stage2WrapperPackage": "GcpMigrationBridges.Workflows.Stepfunctions",
+      "stage2WrapperPackage": "CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct)",
       "nativeEscapeHatchType": "Google.Cloud.Workflows.Executions.V1.ExecutionsClient"
     },
     "go": {
@@ -180,7 +180,7 @@
       "clientInitSignatures": [
         "sfn.NewFromConfig("
       ],
-      "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/workflowsstepfunctions",
+      "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct)",
       "nativeEscapeHatchType": "*executions.Client (cloud.google.com/go/workflows/executions/apiv1)"
     }
   },

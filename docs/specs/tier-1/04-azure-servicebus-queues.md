@@ -294,15 +294,15 @@ Stage 2 packages replicate the modern Track 2 Azure SDK APIs (`ServiceBusClient`
 | Language | Package Name | Source SDK Surface Mirrored | `.native` Escape Hatch |
 | :--- | :--- | :--- | :--- |
 | **Python** | `gcp-bridge-azure-servicebus` | `azure.servicebus` (`ServiceBusClient`) & `azure.storage.queue` (`QueueClient`) | `google.cloud.pubsub_v1.PublisherClient` / `SubscriberClient` |
-| **TypeScript / Node.js** | `@gcp-migration-bridges/azure-servicebus` | `@azure/service-bus` & `@azure/storage-queue` | `@google-cloud/pubsub` (`PubSub`) |
-| **Java** | `dev.gcpmigrationbridges:azure-servicebus` | `com.azure.messaging.servicebus.ServiceBusClientBuilder` & `QueueClientBuilder` | `com.google.cloud.pubsub.v1.Publisher` / `Subscriber` |
-| **C# / .NET** | `GcpMigrationBridges.Azure.ServiceBus` | `Azure.Messaging.ServiceBus.ServiceBusClient` & `Azure.Storage.Queues.QueueClient` | `Google.Cloud.PubSub.V1.PublisherClient` / `SubscriberClient` |
-| **Go** | `github.com/mdhedley/gcp-migration-bridges/sdks/go/azservicebus` | `github.com/Azure/azure-sdk-for-go/sdk/messaging/azservicebus` | `*pubsub.Client` (`cloud.google.com/go/pubsub/v2`) |
+| **TypeScript / Node.js** | `@cloud-migration-bridges/azure-servicebus` | `@azure/service-bus` & `@azure/storage-queue` | `@google-cloud/pubsub` (`PubSub`) |
+| **Java** | `io.github.mdhedley:azure-servicebus` | `com.azure.messaging.servicebus.ServiceBusClientBuilder` & `QueueClientBuilder` | `com.google.cloud.pubsub.v1.Publisher` / `Subscriber` |
+| **C# / .NET** | `CloudMigrationBridges.Azure.ServiceBus` | `Azure.Messaging.ServiceBus.ServiceBusClient` & `Azure.Storage.Queues.QueueClient` | `Google.Cloud.PubSub.V1.PublisherClient` / `SubscriberClient` |
+| **Go** | `github.com/mdhedley/cloud-migration-bridges/sdks/go/azservicebus` | `github.com/Azure/azure-sdk-for-go/sdk/messaging/azservicebus` | `*pubsub.Client` (`cloud.google.com/go/pubsub/v2`) |
 
-### 7.1 C# / .NET (`GcpMigrationBridges.Azure.ServiceBus`)
+### 7.1 C# / .NET (`CloudMigrationBridges.Azure.ServiceBus`)
 ```csharp
 using Azure.Messaging.ServiceBus;
-using GcpMigrationBridges.Azure.ServiceBus;
+using CloudMigrationBridges.Azure.ServiceBus;
 
 // Inherits from Azure.Messaging.ServiceBus.ServiceBusClient (virtual methods mocked/overridden)!
 await using var client = new GcpServiceBusClient(new GcpServiceBusOptions { ProjectId = "my-gcp-proj" });
@@ -349,9 +349,9 @@ q_client = QueueClient(project_id="my-gcp-proj", queue_name="workitems")
 q_client.send_message("eyJqb2IiOiAxfQ==")
 ```
 
-### 7.3 TypeScript / Node.js (`@gcp-migration-bridges/azure-servicebus`)
+### 7.3 TypeScript / Node.js (`@cloud-migration-bridges/azure-servicebus`)
 ```typescript
-import { ServiceBusClient } from "@gcp-migration-bridges/azure-servicebus";
+import { ServiceBusClient } from "@cloud-migration-bridges/azure-servicebus";
 
 const sbClient = new ServiceBusClient({ projectId: "my-gcp-proj" });
 const sender = sbClient.createSender("orders-topic");
@@ -374,9 +374,9 @@ receiver.subscribe({
 const nativeTopic = sbClient.native.topic("sb-orders-topic");
 ```
 
-### 7.4 Java (`dev.gcpmigrationbridges:azure-servicebus`)
+### 7.4 Java (`io.github.mdhedley:azure-servicebus`)
 ```java
-import dev.gcpmigrationbridges.azure.servicebus.*;
+import io.github.mdhedley.cloudmigrationbridges.azure.servicebus.*;
 import com.azure.messaging.servicebus.ServiceBusMessage;
 
 GcpServiceBusClientBuilder builder = new GcpServiceBusClientBuilder().projectId("my-gcp-proj");
@@ -388,14 +388,14 @@ sender.sendMessage(new ServiceBusMessage("{\"orderId\":\"ord-42\"}").setSubject(
 var nativePublisher = sender.getNativePublisher();
 ```
 
-### 7.5 Go (`github.com/mdhedley/gcp-migration-bridges/sdks/go/azservicebus`)
+### 7.5 Go (`github.com/mdhedley/cloud-migration-bridges/sdks/go/azservicebus`)
 ```go
 package main
 
 import (
 	"context"
 	"github.com/Azure/azure-sdk-for-go/sdk/messaging/azservicebus"
-	gcpazsb "github.com/mdhedley/gcp-migration-bridges/sdks/go/azservicebus"
+	gcpazsb "github.com/mdhedley/cloud-migration-bridges/sdks/go/azservicebus"
 )
 
 func run(ctx context.Context) error {

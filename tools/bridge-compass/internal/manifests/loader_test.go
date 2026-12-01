@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/manifests"
-	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/manifests/embedded"
+	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/manifests"
+	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/manifests/embedded"
 )
 
 func TestEmbeddedManifestsMatchRepoManifests(t *testing.T) {

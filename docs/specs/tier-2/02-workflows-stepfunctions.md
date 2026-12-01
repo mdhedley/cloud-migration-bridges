@@ -7,7 +7,7 @@
 | **Tier** | Tier-2 (Stateful Orchestration & Durable Workflows) |
 | **Source Services** | AWS Step Functions (Standard & Express Workflows, Amazon States Language `.asl.json`, Task Token Callbacks) & Azure Logic Apps / Durable Functions Orchestrations |
 | **Target GCP Services** | Google Cloud Workflows (`workflows.googleapis.com`, `workflowexecutions.googleapis.com` + Native Callbacks) & Google Cloud Tasks (Distributed Map / Delayed Dispatch) |
-| **Stage 1 Binaries & Port** | Runtime Sidecar: `ghcr.io/mdhedley/gcp-migration-bridges/workflows-stepfunctions` (`127.0.0.1:8093`, `<22 MB`) + CLI: `bridge-asl-transpiler` |
+| **Stage 1 Binaries & Port** | Runtime Sidecar: `ghcr.io/mdhedley/cloud-migration-bridges/workflows-stepfunctions` (`127.0.0.1:8093`, `<22 MB`) + CLI: `bridge-asl-transpiler` |
 | **Terraform Module** | `//terraform/modules/workflows-stepfunctions` |
 | **Default Data Mode** | `BILINGUAL_NATIVE` (transpiles ASL directly to idiomatic Cloud Workflows YAML!) |
 | **Default Identity & Audit Mode** | `FEDERATED_PRINCIPAL` (`VERIFIED_HMAC_MAPPING` & `127.0.0.1`-only `WORKLOAD_PASSTHROUGH` supported; `audit_profile = "mutations_and_denials"`) |
@@ -18,7 +18,7 @@
 
 Migrating AWS Step Functions and Azure Logic Apps workloads requires bridging **two distinct lifecycle phases**:
 1. **Build / IaC Time (`bridge-asl-transpiler` CLI):** Deterministically compiles Amazon States Language (`.asl.json`) state machines into clean, human-readable **Google Cloud Workflows YAML** (`.workflows.yaml`) deployed via `google_workflows_workflow`—avoiding slow, brittle interpreter-in-workflow anti-patterns.
-2. **Production Runtime (`workflows-stepfunctions` `:8093` Sidecar & Stage 2 SDKs):** Translates live microservice calls (`StartExecution`, `StartSyncExecution`, `DescribeExecution`, `GetExecutionHistory`, `SendTaskSuccess`, `SendTaskFailure`, `SendTaskHeartbeat`, `StopExecution`) across **both** `AWSStepFunctions.*` and `AmazonStatesService.*` JSON-RPC 1.0 targets into Google Cloud Workflows Executions v1 RPCs and callback webhook resumptions.
+2. **Production Runtime (`workflows-stepfunctions` `:8093` Sidecar & Direct Stage 3 Cutover):** Translates live microservice calls (`StartExecution`, `StartSyncExecution`, `DescribeExecution`, `GetExecutionHistory`, `SendTaskSuccess`, `SendTaskFailure`, `SendTaskHeartbeat`, `StopExecution`) across **both** `AWSStepFunctions.*` and `AmazonStatesService.*` JSON-RPC 1.0 targets into Google Cloud Workflows Executions v1 RPCs and callback webhook resumptions, with optional `sdks/*/core` (`Stage2SDKConfig` / `Stage2Envelope`) helpers for Stage 3 native cutover.
 
 ### 1.1 Go Workspace & Package Blueprint (`bridges/`)
 
@@ -115,17 +115,19 @@ WORKFLOWS_ENDPOINT=https://workflowexecutions.googleapis.com # Overridden by MOC
 
 ---
 
-## 4. Stage 2 5-Language SDKs & Composable Terraform Module
+## 4. Stage 1 &rarr; Stage 3 Direct Cutover, `sdks/*/core` & Composable Terraform Module
 
-### 4.1 Canonical Stage 2 SDK Packages (`sdks/`)
+### 4.1 Stage 1 &rarr; Stage 3 + Shared `sdks/*/core` Helper
 
-| Language | Package Coordinates | Primary Client & Escape Hatch |
+Because `workflows-stepfunctions` is a **Tier-B** bridge, there are no separate Stage 2 Workflows wrapper packages. Workloads graduate directly from the **Stage 1 Go Gateway** (`:8093`) to **native Google Cloud Workflows SDKs** (`resources_only`), optionally wrapping the native Workflows client with `Stage2Envelope` + `Stage2SDKConfig` from `sdks/*/core`:
+
+| Language | `core` Package Coordinates | Native GCP Client (`.native`) & Audit Helper |
 | :--- | :--- | :--- |
-| **Python** | `gcp-migration-bridges-workflows-stepfunctions` (`sdks/python/packages/workflows-stepfunctions`) | `StepFunctionsBridgeClient` (`client.native` → Cloud Workflows `ExecutionsClient`, `with client.with_audit_actor(...)`) |
-| **TypeScript** | `@gcp-migration-bridges/workflows-stepfunctions` (`sdks/typescript/packages/workflows-stepfunctions`) | `SFNBridgeClient` (`client.native`, `client.withAuditActor(...)`) |
-| **Java 21** | `dev.gcpbridges:workflows-stepfunctions` (`sdks/java/workflows-stepfunctions`) | `GcpSfnClient` (`client.nativeClient()`, `client.withAuditActor(...)`) |
-| **C# / .NET 8** | `GcpMigrationBridges.Workflows.Stepfunctions` (`sdks/dotnet/src/GcpMigrationBridges.Workflows.Stepfunctions`) | `StepFunctionsBridgeClient` (`client.NativeClient`, `client.WithAuditActor(...)`) |
-| **Go 1.24** | `github.com/mdhedley/gcp-migration-bridges/sdks/go/workflowsstepfunctions` (`sdks/go/workflowsstepfunctions`) | `workflowsstepfunctions.NewClient` (`client.Native()`, `core.WithAuditActor(ctx, ...)`) |
+| **Python** | `cloud-migration-bridges-core` (`sdks/python/packages/core`) | `google.cloud.workflows.executions_v1.ExecutionsClient` (`Stage2Envelope`, `Stage2SdkConfig`, `with_audit_actor(...)`) |
+| **TypeScript** | `@cloud-migration-bridges/core` (`sdks/typescript/packages/core`) | `@google-cloud/workflows` (`ExecutionsClient`, `Stage2Envelope`, `loadStage2SdkConfigFromEnv`) |
+| **Java 21** | `io.github.mdhedley:core` (`sdks/java/core`) | `com.google.cloud.workflows.executions.v1.ExecutionsClient` (`Stage2Envelope`, `Stage2SdkConfig`, `withAuditActor(...)`) |
+| **C# / .NET 8** | `CloudMigrationBridges.Core` (`sdks/dotnet/src/CloudMigrationBridges.Core`) | `Google.Cloud.Workflows.Executions.V1.ExecutionsClient` (`Stage2Envelope`, `Stage2SdkConfig`, `WithAuditActor(...)`) |
+| **Go 1.24** | `github.com/mdhedley/cloud-migration-bridges/sdks/go/core` (`sdks/go/core`) | `cloud.google.com/go/workflows/executions/apiv1` (`NewStage2Envelope`, `LoadStage2SDKConfigFromEnv`, `core.WithAuditActor(ctx, ...)`) |
 
 ### 4.2 Terraform Module (`terraform/modules/workflows-stepfunctions/`)
 
@@ -141,5 +143,5 @@ Wraps `../_shared` (`listen_port = 8093`, `source_cloud = "multi-cloud"`) and pr
 
 1. `go -C bridges test -race ./internal/workflows/... ./cmd/bridge-asl-transpiler/...`
 2. `F43` ASL conformance corpus (`make test-asl-events` across `Choice`, `Retry`/`Catch`, `Parallel`, `Map`, 5-stage I/O paths, and 18 `States.*` intrinsics).
-3. All 5 Stage 2 SDK test suites + `terraform test` in `terraform/modules/workflows-stepfunctions`.
+3. All 5 `sdks/*/core` test suites + `terraform test` in `terraform/modules/workflows-stepfunctions`.
 4. Opaque-box E2E tests: `E2E-T1-F28-02`, `E2E-T1-F28-03`, `E2E-T1-F28-05`, `E2E-T2-F28-02`, `E2E-T2-F28-05`, and `E2E-T4-12`.

@@ -1,6 +1,6 @@
 # Multi-Cloud Identity Federation Setup Guide (Google Cloud, AWS & Microsoft Azure)
 
-This operational guide details everything required across **Google Cloud Platform (GCP)**, **Microsoft Azure (Entra ID)**, and **Amazon Web Services (AWS)** to configure keyless, non-repudiable identity federation for [`gcp-migration-bridges`](../../README.md) with zero static long-lived secrets.
+This operational guide details everything required across **Google Cloud Platform (GCP)**, **Microsoft Azure (Entra ID)**, and **Amazon Web Services (AWS)** to configure keyless, non-repudiable identity federation for [`cloud-migration-bridges`](../../README.md) with zero static long-lived secrets.
 
 For the underlying cryptographic design and 4-layer Cloud Audit Log architecture, see [`06-identity-and-audit-architecture.md`](../architecture/06-identity-and-audit-architecture.md).
 
@@ -102,7 +102,7 @@ variable "gcp_org_id" { type = string }
 variable "entra_tenant_id" { type = string }
 variable "entra_resource_app_audience" {
   type    = string
-  default = "api://my-entra-tenant-id/gcp-migration-bridges"
+  default = "api://my-entra-tenant-id/cloud-migration-bridges"
 }
 
 resource "google_iam_workforce_pool" "corp_workforce" {
@@ -156,7 +156,7 @@ gcloud iam workforce-pools providers create-oidc entra-id-oidc \
   --workforce-pool="corp-workforce-pool" \
   --location="global" \
   --issuer-uri="https://login.microsoftonline.com/${ENTRA_TENANT_ID}/v2.0" \
-  --client-id="api://${ENTRA_TENANT_ID}/gcp-migration-bridges" \
+  --client-id="api://${ENTRA_TENANT_ID}/cloud-migration-bridges" \
   --attribute-mapping="google.subject=assertion.email != null ? assertion.email : assertion.sub,attribute.oid=assertion.oid,attribute.tid=assertion.tid" \
   --attribute-condition="assertion.tid=='${ENTRA_TENANT_ID}'"
 ```
@@ -191,7 +191,7 @@ resource "google_iam_workload_identity_pool_provider" "entra_oidc" {
 
   oidc {
     issuer_uri        = "https://login.microsoftonline.com/${var.entra_tenant_id}/v2.0"
-    allowed_audiences = ["api://${var.entra_tenant_id}/gcp-migration-bridges"]
+    allowed_audiences = ["api://${var.entra_tenant_id}/cloud-migration-bridges"]
   }
 }
 
@@ -229,7 +229,7 @@ gcloud iam workload-identity-pools providers create-oidc entra-id-oidc \
   --project="$GCP_PROJECT_ID" --location="global" \
   --workload-identity-pool="bridge-federated-pool" \
   --issuer-uri="https://login.microsoftonline.com/${ENTRA_TENANT_ID}/v2.0" \
-  --allowed-audiences="api://${ENTRA_TENANT_ID}/gcp-migration-bridges" \
+  --allowed-audiences="api://${ENTRA_TENANT_ID}/cloud-migration-bridges" \
   --attribute-mapping="google.subject=assertion.sub,attribute.oid=assertion.oid,attribute.tid=assertion.tid" \
   --attribute-condition="assertion.tid=='${ENTRA_TENANT_ID}'"
 
@@ -315,7 +315,7 @@ resource "google_kms_crypto_key_iam_member" "bridge_sa_sts_aead" {
        member             = "serviceAccount:${var.gcp_project_id}.svc.id.goog[prod-orders/orders-ksa]"
      }
      ```
-   - **Projected OIDC Token Volume (for AWS SDKs on GKE without an external IdP):** Mount a projected Kubernetes ServiceAccount OIDC token at `/var/run/secrets/oidc/token` (`audience: gcp-migration-bridges`), point the AWS app container's `AWS_WEB_IDENTITY_TOKEN_FILE=/var/run/secrets/oidc/token`, and point the bridge's `OIDC_JWKS_URI` / `OIDC_ISSUER` at the GKE cluster's OIDC issuer (or Entra ID when user tokens are forwarded).
+   - **Projected OIDC Token Volume (for AWS SDKs on GKE without an external IdP):** Mount a projected Kubernetes ServiceAccount OIDC token at `/var/run/secrets/oidc/token` (`audience: cloud-migration-bridges`), point the AWS app container's `AWS_WEB_IDENTITY_TOKEN_FILE=/var/run/secrets/oidc/token`, and point the bridge's `OIDC_JWKS_URI` / `OIDC_ISSUER` at the GKE cluster's OIDC issuer (or Entra ID when user tokens are forwarded).
 
 ### 2.6 Data Access Audit Logs & Layer 4 Locked Audit Sink
 
@@ -341,8 +341,8 @@ Azure setups use **Microsoft Entra ID** (free tier includes app registrations an
 data "azuread_client_config" "current" {}
 
 resource "azuread_application" "bridge_resource" {
-  display_name     = "gcp-migration-bridges-resource"
-  identifier_uris  = ["api://${data.azuread_client_config.current.tenant_id}/gcp-migration-bridges"]
+  display_name     = "cloud-migration-bridges-resource"
+  identifier_uris  = ["api://${data.azuread_client_config.current.tenant_id}/cloud-migration-bridges"]
   sign_in_audience = "AzureADMyOrg"
 
   api {
@@ -350,12 +350,12 @@ resource "azuread_application" "bridge_resource" {
 
     oauth2_permission_scope {
       admin_consent_description  = "Allow client applications to access GCP migration bridges on behalf of the signed-in user."
-      admin_consent_display_name = "Access GCP Migration Bridges"
+      admin_consent_display_name = "Access Cloud Migration Bridges"
       enabled                    = true
       id                         = "8b1e2e40-4a9b-4a34-9c4f-10f4c6a8d001"
       type                       = "User"
       user_consent_description   = "Access migrated cloud storage, queues, and databases on your behalf."
-      user_consent_display_name  = "Access GCP Migration Bridges"
+      user_consent_display_name  = "Access Cloud Migration Bridges"
       value                      = "access_as_user"
     }
   }
@@ -381,12 +381,12 @@ resource "azuread_service_principal" "bridge_resource" {
 ```bash
 export ENTRA_TENANT_ID="$(az account show --query tenantId -o tsv)"
 export RESOURCE_APP_ID="$(az ad app create \
-  --display-name gcp-migration-bridges-resource \
+  --display-name cloud-migration-bridges-resource \
   --sign-in-audience AzureADMyOrg \
   --query appId -o tsv)"
 
 az ad app update --id "$RESOURCE_APP_ID" \
-  --identifier-uris "api://${ENTRA_TENANT_ID}/gcp-migration-bridges" \
+  --identifier-uris "api://${ENTRA_TENANT_ID}/cloud-migration-bridges" \
   --set api.requestedAccessTokenVersion=2
 
 az ad sp create --id "$RESOURCE_APP_ID"
@@ -395,14 +395,14 @@ az ad sp create --id "$RESOURCE_APP_ID"
 ### 3.2 Client App Registration & On-Behalf-Of (OBO) User Attribution
 
 When a web/API service authenticates human users and calls Azure or AWS SDKs on their behalf (`OnBehalfOfCredential` in `Azure.Identity` or AWS `AssumeRoleWithWebIdentity` via the bridge STS Broker):
-1. Register a client application (`gcp-migration-bridges-api-client`) and add an API permission for `gcp-migration-bridges-resource` (`access_as_user` delegated scope + `.default` application role if app-only calls are also needed).
+1. Register a client application (`cloud-migration-bridges-api-client`) and add an API permission for `cloud-migration-bridges-resource` (`access_as_user` delegated scope + `.default` application role if app-only calls are also needed).
 2. Grant tenant admin consent (`az ad app permission admin-consent --id <CLIENT_APP_ID>`).
-3. Request tokens using scope `api://${ENTRA_TENANT_ID}/gcp-migration-bridges/access_as_user` (OBO) or `api://${ENTRA_TENANT_ID}/gcp-migration-bridges/.default` (app-only).
+3. Request tokens using scope `api://${ENTRA_TENANT_ID}/cloud-migration-bridges/access_as_user` (OBO) or `api://${ENTRA_TENANT_ID}/cloud-migration-bridges/.default` (app-only).
 4. `bridgecore/auth.JWKSVerifier.PrimarySubject()` extracts the highest-fidelity identity in strict priority order (`email` → `upn` → `preferred_username` → `sub`), ensuring `alice@corp.com` appears in GCP Cloud Audit Logs.
 
 ### 3.3 Keyless Client Identities (Azure Managed Identities & GitHub Federated Credentials)
 
-- **Hybrid Workload Still on AKS / Azure VMs:** Assign a **User-Assigned Managed Identity (UAMI)** to your AKS pod or VM (`DefaultAzureCredential` / `ManagedIdentityCredential`). Acquire a token scoped to the Resource App (`api://${ENTRA_TENANT_ID}/gcp-migration-bridges/.default`), which exchanges cleanly via GCP Workload Identity Federation (`sts.googleapis.com`).
+- **Hybrid Workload Still on AKS / Azure VMs:** Assign a **User-Assigned Managed Identity (UAMI)** to your AKS pod or VM (`DefaultAzureCredential` / `ManagedIdentityCredential`). Acquire a token scoped to the Resource App (`api://${ENTRA_TENANT_ID}/cloud-migration-bridges/.default`), which exchanges cleanly via GCP Workload Identity Federation (`sts.googleapis.com`).
 - **Keyless CI/CD Client (`infra/ci-bootstrap/azure/main.tf`):** Instead of creating client secrets, attach an `azuread_application_federated_identity_credential` trusting `https://token.actions.githubusercontent.com` with `audiences = ["api://AzureADTokenExchange"]` and `subject = "repo:<owner>@<owner_id>/<repo>@<repo_id>:environment:<env>"`.
 
 ### 3.4 Azure SDK Endpoint Overrides & User-Delegation SAS
@@ -502,7 +502,7 @@ To run `weekly-golden-vectors.yml` against ephemeral AWS resources (`< $0.05/run
 
 ---
 
-## 5. Wiring Into `gcp-migration-bridges` (Terraform & Runtime Env Vars)
+## 5. Wiring Into `cloud-migration-bridges` (Terraform & Runtime Env Vars)
 
 ### 5.1 Terraform Composition Example
 
@@ -510,7 +510,7 @@ Every bridge module wraps `//terraform/modules/_shared`. Here is an end-to-end p
 
 ```hcl
 module "s3_federated_bridge" {
-  source = "git::https://github.com/mdhedley/gcp-migration-bridges.git//terraform/modules/aws-s3-advanced?ref=v0.1.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-s3-advanced?ref=v0.1.0"
 
   project_id          = var.gcp_project_id
   region              = var.gcp_region
@@ -557,7 +557,7 @@ These exact environment variables are parsed by `bridges/pkg/bridgecore/config.g
 | `WORKLOAD_IDENTITY_POOL_ID` | `""` | Workload Pool mode | Project Workload Identity provider path (`//iam.googleapis.com/projects/<NUM>/locations/global/workloadIdentityPools/<POOL>/providers/<PROV>`). |
 | `OIDC_JWKS_URI` | `""` | **Yes** | HTTPS JWKS endpoint (e.g., `https://login.microsoftonline.com/<TENANT>/discovery/v2.0/keys`). Refreshed every `15m` with `24h` stale tolerance. |
 | `OIDC_ISSUER` | `""` | Recommended | Expected JWT `iss` claim (e.g., `https://login.microsoftonline.com/<TENANT>/v2.0`). |
-| `OIDC_AUDIENCE` | `""` | Recommended | Comma-separated accepted `aud` values (e.g., `api://<TENANT>/gcp-migration-bridges`). |
+| `OIDC_AUDIENCE` | `""` | Recommended | Comma-separated accepted `aud` values (e.g., `api://<TENANT>/cloud-migration-bridges`). |
 | `STS_SESSION_KMS_KEY_ID` | `""` | Multi-replica AWS STS | Full Cloud KMS CryptoKey resource ID for `KMSEnvelopeSealer` stateless session tokens. |
 | `GCP_STS_ENDPOINT` / `STS_ENDPOINT` | `https://sts.googleapis.com/v1/token` | No | RFC 8693 token exchange endpoint (`GCP_STS_ENDPOINT` or `STS_ENDPOINT`). |
 | `GCP_IAM_CREDENTIALS_ENDPOINT` | `https://iamcredentials.googleapis.com` | `VERIFIED_HMAC_MAPPING` | IAM Credentials endpoint for per-caller Service Account impersonation. |
@@ -632,7 +632,7 @@ These exact environment variables are parsed by `bridges/pkg/bridgecore/config.g
 | Symptom / Error | Root Cause | Exact Fix |
 |---|---|---|
 | `issuer mismatch` (`https://sts.windows.net/<tid>/` vs `/v2.0`) | Entra Resource App still defaults to v1.0 tokens | Set `api { requested_access_token_version = 2 }` on the **Resource App** registration (§3.1). |
-| `audience mismatch` (`00000003-...` GUID vs `api://...`) | Client requested Microsoft Graph scope or wrong audience format | Request scope `api://<TENANT_ID>/gcp-migration-bridges/.default` (or `access_as_user`) and align `OIDC_AUDIENCE` with GCP provider `allowed_audiences`. |
+| `audience mismatch` (`00000003-...` GUID vs `api://...`) | Client requested Microsoft Graph scope or wrong audience format | Request scope `api://<TENANT_ID>/cloud-migration-bridges/.default` (or `access_as_user`) and align `OIDC_AUDIENCE` with GCP provider `allowed_audiences`. |
 | GCP STS returns `400 invalid_target` / `invalid_audience` | `audience` passed to `sts.googleapis.com` omitted `/providers/<id>` | Use the full provider-qualified resource path `//iam.googleapis.com/.../providers/<provider-id>` (§5.1). |
 | Bridge refuses to boot (`ErrNonLoopbackPassthrough`) | `AUTH_MODE=WORKLOAD_PASSTHROUGH` paired with `0.0.0.0` or `cloud_run_internal` | Switch to `AUTH_MODE=FEDERATED_PRINCIPAL` (or `VERIFIED_HMAC_MAPPING`), or bind sidecar to `127.0.0.1` (`sidecar_spec`). |
 | `AssumeRoleWithWebIdentity` succeeds locally, fails across replicas (`ErrInvalidClientTokenId`) | `STS_SESSION_KMS_KEY_ID` unset (each replica generated an ephemeral in-memory AES key) | Set `sts_session_kms_key_id` to a shared Cloud KMS CryptoKey and grant `roles/cloudkms.cryptoKeyEncrypterDecrypter` to `workload_sa_email`. |

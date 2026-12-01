@@ -78,7 +78,7 @@ Cosmos DB SDKs in Python (`azure-cosmos`), Node.js (`@azure/cosmos`), and Go (`a
   1. `GET /` -> Returns `DatabaseAccount` JSON with `writableLocations` and `readableLocations` echoing the incoming `Host` URL (`http://127.0.0.1:8081/`), `userConsistencyPolicy.defaultConsistencyLevel = "Session"`, and `enableMultipleWriteLocations = false`.
   2. `GET /dbs/{db}/colls/{coll}` -> Returns `DocumentCollection` JSON containing `partitionKey` (`paths: ["/tenantId"]`, `kind: "Hash"` or `"MultiHash"` for Hierarchical Partition Keys, `version: 2`) and `_rid` resource identifiers.
   3. `GET /dbs/{db}/colls/{coll}/pkranges` -> Returns `PartitionKeyRanges` (`[{"id": "0", "minInclusive": "", "maxExclusive": "FF"}]` or `N` virtual ranges for parallel Change Feed consumers).
-  4. `POST /addresses` -> If a `.NET`/Java client accidentally starts in `Direct` mode, the bridge immediately returns `400 BadRequest` with `"message": "Direct TCP (rntbd) is not supported by gcp-migration-bridges; configure ConnectionMode.Gateway."` for instant root-cause visibility.
+  4. `POST /addresses` -> If a `.NET`/Java client accidentally starts in `Direct` mode, the bridge immediately returns `400 BadRequest` with `"message": "Direct TCP (rntbd) is not supported by cloud-migration-bridges; configure ConnectionMode.Gateway."` for instant root-cause visibility.
 
 ### 2.2 Cosmos DB NoSQL Core Headers, `AUTH_MODE` & 4-Layer Audit Attribution
 
@@ -410,7 +410,7 @@ CosmosItemResponse<Order> resp = container.withAuditActor(entraJwt, "order-upser
 DatabaseClient spanner = container.nativeClient(DatabaseClient.class);
 ```
 
-### 6.5 Go (`github.com/mdhedley/gcp-migration-bridges/sdk/go/azurecosmos`) — `azcosmos`
+### 6.5 Go (`github.com/mdhedley/cloud-migration-bridges/sdk/go/azurecosmos`) — `azcosmos`
 
 ```go
 package main
@@ -419,7 +419,7 @@ import (
 	"context"
 	"cloud.google.com/go/firestore"
 	"github.com/Azure/azure-sdk-for-go/sdk/data/azcosmos"
-	"github.com/mdhedley/gcp-migration-bridges/sdk/go/azurecosmos"
+	"github.com/mdhedley/cloud-migration-bridges/sdk/go/azurecosmos"
 )
 
 func example(ctx context.Context, entraJWT string) error {

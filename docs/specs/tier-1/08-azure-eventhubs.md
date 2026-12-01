@@ -6,8 +6,8 @@
 | **Bridge Slug** | `azure-eventhubs` |
 | **Source Services** | Azure Event Hubs (Native AMQP 1.0, AMQP-over-WebSockets, HTTP REST, Consumer Groups, `EventProcessorClient`) |
 | **Target GCP Services** | Google Cloud Pub/Sub (Partition-Filtered Subscriptions & Ordered Delivery; Co-deployed with Bridge `09-azure-blob-storage` for Stage 1 `BlobCheckpointStore`) |
-| **Stage 1 Runtime** | Go 1.23+ (`gcr.io/distroless/static-debian12:nonroot`, static binary `< 23 MB` / `< 30 MB` image) |
-| **Stage 2 SDK Languages** | Python, TypeScript/Node.js, Java, C#/.NET, Go |
+| **Stage 1 Runtime** | Go 1.24 (`gcr.io/distroless/static-debian12:nonroot`, static binary `< 23 MB` / `< 30 MB` image) |
+| **Stage 2 / Graduation Support** | Direct Stage 1 &rarr; Stage 3 native GCP + optional `sdks/*/core` (`Stage2SDKConfig`, `Stage2Envelope`, `.native`, `with_audit_actor`) across Python, TypeScript, Java, C#/.NET, Go |
 | **Default Wire Representation** | `BILINGUAL_NATIVE` (Opt-in `STRICT_ENVELOPE`) |
 | **Default Topology** | Localhost Sidecar (`127.0.0.1:5672` AMQP TCP + `127.0.0.1:8080` WebSockets/REST) |
 
@@ -24,7 +24,7 @@
 
 ### Three-Stage Evolution Path
 1. **Stage 1 — Zero-Code Go Wire-Protocol Bridge**: Unmodified applications connect via `UseDevelopmentEmulator=true` (`127.0.0.1:5672` AMQP 1.0 TCP on sidecars), `AmqpWebSockets` (`/$servicebus/websocket` on Cloud Run gateways), or Entra ID `TokenCredential`. `EventProcessorClient` instances point their `BlobCheckpointStore` connection string to **Tier-1 Bridge `09-azure-blob-storage`** (`127.0.0.1:10000`, backed by Google Cloud Storage). The Go bridge implements `$cbs` + HTTP 3-mode caller identity verification and 4-layer Cloud Audit attribution (`FEDERATED_PRINCIPAL`, `VERIFIED_HMAC_MAPPING`, or `127.0.0.1`-only `WORKLOAD_PASSTHROUGH`), `$management` hub/partition metadata, AMQP batched frames (`0x80013700`), JMS selector offset filters (`x-opt-offset`, `x-opt-enqueued-time`), and epoch fencing (`com.microsoft:epoch`) over **Cloud Pub/Sub**.
-2. **Stage 2 — Source-Compatible Multi-Language Wrappers**: Drop-in packages mirroring `EventHubProducerClient`, `EventHubConsumerClient`, and `EventProcessorClient` across all 5 languages execute directly over Pub/Sub gRPC (replacing Blob Storage checkpointing with native Pub/Sub `StreamingPull` lease/ack semantics!), support verified actor propagation (`WithAuditActor`), and expose `.native` / `.Native`.
+2. **Stage 2 (Optional `sdks/*/core` Config & Audit Helper)**: Tier-B bridges do not ship separate Stage 2 wrapper packages; instead, teams graduating incrementally wrap native Google Cloud Pub/Sub (`Publisher` / `Subscriber`) clients with `Stage2Envelope` and `Stage2SDKConfig` from `sdks/*/core` to preserve `stage2_sdk_config` binding, `with_audit_actor(...)`, and `.native` access.
 3. **Stage 3 — Pure Native GCP Streaming**: BigQuery Subscriptions, Dataflow pipelines, and Cloud Run/GKE services consume clean `BILINGUAL_NATIVE` payloads from the same live `eh-<hub>` Pub/Sub topic concurrently with Stage 1 and Stage 2 workloads.
 
 ```mermaid
@@ -264,122 +264,81 @@ Encapsulates raw AMQP `AmqpValue` / `AmqpSequence` / multi-`Data` sections and t
 
 ---
 
-## 7. Stage 2 Source-Compatible Wrapper Libraries (All 5 Languages)
+## 7. Stage 1 &rarr; Stage 3 Direct Cutover & Optional `sdks/*/core` Helper (All 5 Languages)
 
-Stage 2 SDKs implement `EventHubProducerClient`, `EventHubConsumerClient`, and `EventProcessorClient` directly over Google Cloud Pub/Sub gRPC. Crucially, Stage 2's `EventProcessorClient` can either continue using a `CheckpointStore` OR run in **serverless Pub/Sub native lease mode** (`checkpointStore = null`), delegating partition/key load-balancing and checkpointing directly to Cloud Pub/Sub `StreamingPull`—eliminating the Azure Blob Storage checkpoint dependency completely!
+Because `azure-eventhubs` is a **Tier-B** streaming bridge, there are no separate Stage 2 Event Hubs wrapper packages. Teams cut over directly from the **Stage 1 Go Gateway** to **native Google Cloud Pub/Sub SDKs** (`resources_only`), optionally wrapping the native Pub/Sub client in `Stage2Envelope` + `Stage2SDKConfig` from `sdks/*/core`:
 
-| Language | Package Name | Source SDK Surface Mirrored | `.native` Escape Hatch |
+| Language | `core` Package | Native GCP Client (`.native`) | `Stage2SDKConfig` / Envelope Helper |
 | :--- | :--- | :--- | :--- |
-| **Python** | `gcp-bridge-azure-eventhub` | `azure.eventhub` (`EventHubProducerClient`, `EventHubConsumerClient`) | `google.cloud.pubsub_v1.PublisherClient` & `SubscriberClient` |
-| **TypeScript / Node.js** | `@gcp-migration-bridges/azure-eventhubs` | `@azure/event-hubs` (`EventHubProducerClient`, `EventHubConsumerClient`) | `@google-cloud/pubsub` (`PubSub`) |
-| **Java** | `dev.gcpmigrationbridges:azure-eventhubs` | `com.azure.messaging.eventhubs.*` (`EventHubClientBuilder`, `EventProcessorClientBuilder`) | `com.google.cloud.pubsub.v1.Publisher` / `Subscriber` |
-| **C# / .NET** | `GcpMigrationBridges.Azure.EventHubs` | `Azure.Messaging.EventHubs` & `EventProcessorClient` | `Google.Cloud.PubSub.V1.PublisherClient` & `SubscriberClient` |
-| **Go** | `github.com/mdhedley/gcp-migration-bridges/sdks/go/azeventhubs` | `github.com/Azure/azure-sdk-for-go/sdk/messaging/azeventhubs` (`ProducerClient`, `Processor`) | `*pubsub.Client` (`cloud.google.com/go/pubsub/v2`) |
+| **Python** | `cloud-migration-bridges-core` | `google.cloud.pubsub_v1.PublisherClient` & `SubscriberClient` | `Stage2SdkConfig`, `Stage2Envelope` |
+| **TypeScript / Node.js** | `@cloud-migration-bridges/core` | `@google-cloud/pubsub` (`PubSub`) | `loadStage2SdkConfigFromEnv`, `Stage2Envelope` |
+| **Java** | `io.github.mdhedley:core` | `com.google.cloud.pubsub.v1.Publisher` / `Subscriber` | `Stage2SdkConfig`, `Stage2Envelope` |
+| **C# / .NET** | `CloudMigrationBridges.Core` | `Google.Cloud.PubSub.V1.PublisherClient` & `SubscriberClient` | `Stage2SdkConfig`, `Stage2Envelope` |
+| **Go** | `github.com/mdhedley/cloud-migration-bridges/sdks/go/core` | `*pubsub.Client` (`cloud.google.com/go/pubsub/v2`) | `LoadStage2SDKConfigFromEnv`, `NewStage2Envelope` |
 
-### 7.1 C# / .NET (`GcpMigrationBridges.Azure.EventHubs`)
+### 7.1 C# / .NET (`CloudMigrationBridges.Core` + Native Pub/Sub)
 ```csharp
-using Azure.Messaging.EventHubs;
-using Azure.Messaging.EventHubs.Producer;
-using GcpMigrationBridges.Azure.EventHubs;
+using Google.Cloud.PubSub.V1;
+using CloudMigrationBridges.Core;
 
-await using var producer = new GcpEventHubProducerClient("my-gcp-proj", "telemetry", partitionCount: 4);
-
-using EventDataBatch batch = await producer.CreateBatchAsync(new CreateBatchOptions { PartitionKey = "device-42" });
-batch.TryAdd(new EventData("{\"temp\":72.4}"));
-await producer.SendAsync(batch);
-
-// Stage 2 EventProcessor replacement — no BlobCheckpointStore needed!
-await using var processor = new GcpEventProcessorClient("my-gcp-proj", consumerGroup: "$Default", eventHubName: "telemetry");
-processor.ProcessEventAsync += async args =>
-{
-    await args.UpdateCheckpointAsync(); // Maps directly to Pub/Sub Acknowledge!
-};
-await processor.StartProcessingAsync();
-
-// Escape hatch to Google.Cloud.PubSub.V1
-var nativePub = producer.Native;
+var cfg = Stage2SdkConfig.FromEnv();
+var env = new Stage2Envelope<PublisherClient>(nativePublisherClient, cfg);
+var nativePub = env.NativeClient;
 ```
 
-### 7.2 Python (`gcp-bridge-azure-eventhub`)
+### 7.2 Python (`cloud-migration-bridges-core` + Native Pub/Sub)
 ```python
-from gcp_bridge_azure_eventhub import EventHubProducerClient, EventHubConsumerClient, EventData
+from google.cloud import pubsub_v1
+from cloud_migration_bridges.core import AuditActor, Stage2Envelope, Stage2SdkConfig
 
-producer = EventHubProducerClient(project_id="my-gcp-proj", eventhub_name="telemetry", partition_count=4)
-with producer:
-    batch = producer.create_batch(partition_key="device-42")
-    batch.add(EventData('{"temp": 72.4}'))
-    producer.send_batch(batch)
-
-consumer = EventHubConsumerClient(project_id="my-gcp-proj", consumer_group="$Default", eventhub_name="telemetry")
-# Escape hatch to google.cloud.pubsub_v1
-_ = producer.native.publisher
+cfg = Stage2SdkConfig.from_env()
+env = Stage2Envelope(pubsub_v1.PublisherClient(), config=cfg)
+with env.with_audit_actor(AuditActor(actor="user:bob@contoso.com", reason="telemetry")):
+    _ = env.native
 ```
 
-### 7.3 TypeScript / Node.js (`@gcp-migration-bridges/azure-eventhubs`)
+### 7.3 TypeScript / Node.js (`@cloud-migration-bridges/core` + Native Pub/Sub)
 ```typescript
-import { EventHubProducerClient, EventHubConsumerClient } from "@gcp-migration-bridges/azure-eventhubs";
+import { PubSub } from "@google-cloud/pubsub";
+import { Stage2Envelope, loadStage2SdkConfigFromEnv } from "@cloud-migration-bridges/core";
 
-const producer = new EventHubProducerClient({ projectId: "my-gcp-proj", eventHubName: "telemetry", partitionCount: 4 });
-const batch = await producer.createBatch({ partitionKey: "device-42" });
-batch.tryAdd({ body: { temp: 72.4 } });
-await producer.sendBatch(batch);
-
-const consumer = new EventHubConsumerClient("$Default", { projectId: "my-gcp-proj", eventHubName: "telemetry" });
-consumer.subscribe({
-  processEvents: async (events, ctx) => { await ctx.updateCheckpoint(events[events.length - 1]); },
-  processError: async (err) => { console.error(err); },
-});
-
-// Escape hatch to @google-cloud/pubsub
-const topic = producer.native.topic("eh-telemetry");
+const cfg = loadStage2SdkConfigFromEnv();
+const env = new Stage2Envelope(new PubSub({ projectId: cfg.project_id }), { config: cfg });
+const topic = env.native.topic("eh-telemetry");
 ```
 
-### 7.4 Java (`dev.gcpmigrationbridges:azure-eventhubs`)
+### 7.4 Java (`io.github.mdhedley:core` + Native Pub/Sub)
 ```java
-import com.azure.messaging.eventhubs.EventData;
-import com.azure.messaging.eventhubs.models.SendOptions;
-import dev.gcpmigrationbridges.azure.eventhubs.GcpEventHubClientBuilder;
+import com.google.cloud.pubsub.v1.Publisher;
+import io.github.mdhedley.cloudmigrationbridges.core.Stage2Envelope;
+import io.github.mdhedley.cloudmigrationbridges.core.Stage2SdkConfig;
 
-import java.util.List;
-
-var producer = new GcpEventHubClientBuilder()
-    .projectId("my-gcp-proj")
-    .eventHubName("telemetry")
-    .partitionCount(4)
-    .buildProducerClient();
-
-producer.send(List.of(new EventData("{\"temp\":72.4}")), new SendOptions().setPartitionKey("device-42"));
-
-var nativePublisher = producer.getNative();
+Stage2SdkConfig cfg = Stage2SdkConfig.fromEnv();
+Stage2Envelope<Publisher> env = new Stage2Envelope<>(nativePublisher, cfg);
+var nativePublisherClient = env.nativeClient();
 ```
 
-### 7.5 Go (`github.com/mdhedley/gcp-migration-bridges/sdks/go/azeventhubs`)
+### 7.5 Go (`github.com/mdhedley/cloud-migration-bridges/sdks/go/core` + Native Pub/Sub)
 ```go
 package main
 
 import (
 	"context"
-	"github.com/Azure/azure-sdk-for-go/sdk/messaging/azeventhubs"
-	gcpazeh "github.com/mdhedley/gcp-migration-bridges/sdks/go/azeventhubs"
+
+	"cloud.google.com/go/pubsub/v2"
+	"github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
 )
 
-func publishTelemetry(ctx context.Context) error {
-	producer, err := gcpazeh.NewProducerClient(ctx, gcpazeh.Config{
-		ProjectID:      "my-gcp-proj",
-		EventHubName:   "telemetry",
-		PartitionCount: 4,
-	})
+func publishTelemetry(ctx context.Context, ps *pubsub.Client) error {
+	cfg, err := core.LoadStage2SDKConfigFromEnv(nil)
 	if err != nil {
 		return err
 	}
-	defer producer.Close(ctx)
-
-	pk := "device-42"
-	batch, _ := producer.NewEventDataBatch(ctx, &azeventhubs.EventDataBatchOptions{PartitionKey: &pk})
-	_ = batch.AddEventData(&azeventhubs.EventData{Body: []byte(`{"temp":72.4}`)}, nil)
-	_ = producer.SendEventDataBatch(ctx, batch, nil)
-
-	_ = producer.Native() // *pubsub.Client
+	env, err := core.NewStage2Envelope(ps, cfg)
+	if err != nil {
+		return err
+	}
+	_ = env.Native() // *pubsub.Client
 	return nil
 }
 ```

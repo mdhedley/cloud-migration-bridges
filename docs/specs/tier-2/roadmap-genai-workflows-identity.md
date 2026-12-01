@@ -16,7 +16,7 @@ Every Tier-2 bridge enforces the exact same core contracts as Tier-1 bridges (`0
 
 1. **Three-Stage Evolution (`BILINGUAL_NATIVE` Default):**
    - **Stage 1 (`sidecar_spec` / `cloud_run_internal`):** Static `CGO_ENABLED=0` Go 1.24 distroless non-root container (`<30 MB`, `<28 MiB` idle RSS) listening on its dedicated collision-free loopback port (`:8092`, `:8093`, `:8094`).
-   - **Stage 2 (Canonical 5-Language SDKs):** Source-compatible packages across **Python, TypeScript/Node.js, Java 21, C#/.NET 8, and Go 1.24** (using manifest-driven Tier-B envelopes + idiomatic client adapters per [`08-platform-drift-and-production-resilience.md`](../../architecture/08-platform-drift-and-production-resilience.md)), exposing `.native` / `.NativeClient` / `.Native()` escape hatches and `with_audit_actor(...)` attribution.
+   - **Stage 2 / Graduation Support (`sdks/*/core`):** Tier-B bridges do not ship separate Stage 2 wrapper packages; workloads transition directly from Stage 1 Go Gateways to Stage 3 native GCP SDKs, optionally using the shared `Stage2SDKConfig` + `Stage2Envelope` helpers in `sdks/*/core` (`Python, TypeScript/Node.js, Java 21, C#/.NET 8, Go 1.24`, per [`08-platform-drift-and-production-resilience.md`](../../architecture/08-platform-drift-and-production-resilience.md)) exposing `.native` / `.NativeClient` / `.Native()` escape hatches and `with_audit_actor(...)` attribution.
    - **Stage 3 (`resources_only`):** Direct native Google Cloud SDK execution (`google-genai`, `cloud.google.com/go/workflows/executions`, `firebase-admin`) against the exact same live Vertex AI templates, transpiled Cloud Workflows YAML definitions, and Identity Platform tenants with zero re-migration.
 2. **3-Mode Cryptographic Identity & 4-Layer Cloud Audit Attribution (`AUTH_MODE`):**
    - Defaults to **`FEDERATED_PRINCIPAL`** (Entra/OIDC Bearer JWT JWKS verification + GCP Workforce/Workload Identity Federation `sts.googleapis.com`, plus built-in AWS STS Broker `AssumeRoleWithWebIdentity` / `AssumeRole` minting KMS AEAD-sealed `ASIA...` sessions with full `AWS4-HMAC-SHA256` verification).
@@ -27,15 +27,15 @@ Every Tier-2 bridge enforces the exact same core contracts as Tier-1 bridges (`0
 
 ---
 
-## 2. Canonical Stage 2 SDK Package Matrix Across Tier-2 Bridges
+## 2. Shared `sdks/*/core` Config & Audit Coordinates Across Tier-2 Bridges
 
-All Tier-2 Stage 2 SDKs strictly follow the repository-wide package naming convention enforced by `tools/bridge-compass` (`internal/evolution/planner.go`):
+Tier-2 bridges route directly from Stage 1 Go Gateways to Stage 3 native Google Cloud SDKs (`resources_only`), optionally wrapping native clients with `sdks/*/core` (`Stage2SDKConfig` + `Stage2Envelope`, enforced by `tools/bridge-compass` `internal/evolution/planner.go`):
 
 | Bridge Slug | Python (`uv`) | TypeScript (`pnpm`) | Java 21 (`Maven`) | C# / .NET 8 (`NuGet`) | Go 1.24 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`genai-bedrock-aoai`** | `gcp-migration-bridges-genai-bedrock-aoai` | `@gcp-migration-bridges/genai-bedrock-aoai` | `dev.gcpbridges:genai-bedrock-aoai` | `GcpMigrationBridges.Genai.Bedrock.Aoai` | `.../sdks/go/genaibedrockaoai` |
-| **`workflows-stepfunctions`** | `gcp-migration-bridges-workflows-stepfunctions` | `@gcp-migration-bridges/workflows-stepfunctions` | `dev.gcpbridges:workflows-stepfunctions` | `GcpMigrationBridges.Workflows.Stepfunctions` | `.../sdks/go/workflowsstepfunctions` |
-| **`identity-cognito-entra`** | `gcp-migration-bridges-identity-cognito-entra` | `@gcp-migration-bridges/identity-cognito-entra` | `dev.gcpbridges:identity-cognito-entra` | `GcpMigrationBridges.Identity.Cognito.Entra` | `.../sdks/go/identitycognitoentra` |
+| **`genai-bedrock-aoai`** | `cloud-migration-bridges-core` | `@cloud-migration-bridges/core` | `io.github.mdhedley:core` | `CloudMigrationBridges.Core` | `.../sdks/go/core` |
+| **`workflows-stepfunctions`** | `cloud-migration-bridges-core` | `@cloud-migration-bridges/core` | `io.github.mdhedley:core` | `CloudMigrationBridges.Core` | `.../sdks/go/core` |
+| **`identity-cognito-entra`** | `cloud-migration-bridges-core` | `@cloud-migration-bridges/core` | `io.github.mdhedley:core` | `CloudMigrationBridges.Core` | `.../sdks/go/core` |
 
 ---
 

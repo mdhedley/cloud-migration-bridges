@@ -18,8 +18,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/errmap"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
 const (
@@ -992,8 +992,10 @@ func extractAzureStoragePath(r *http.Request, defaultAccount string) (account, c
 	} else {
 		host = strings.Trim(host, "[]")
 	}
-	if acct == "" && net.ParseIP(host) == nil && strings.Contains(host, ".") {
-		acct = strings.SplitN(host, ".", 2)[0]
+	if acct == "" && net.ParseIP(host) == nil && strings.Contains(strings.ToLower(host), ".blob.") {
+		if prefix, _, ok := strings.Cut(host, "."); ok && prefix != "" {
+			acct = prefix
+		}
 	}
 
 	p := strings.TrimPrefix(r.URL.Path, "/")

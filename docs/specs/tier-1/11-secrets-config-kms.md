@@ -6,7 +6,7 @@
 | **Tier** | Tier-1 (Core Infrastructure & Security Primitives) |
 | **Source Services** | AWS Secrets Manager, AWS Systems Manager (SSM) Parameter Store, AWS KMS, Azure Key Vault (Secrets, Keys, Certificates), Azure App Configuration |
 | **Target GCP Services** | Google Cloud Secret Manager, Google Cloud Parameter Manager, Google Cloud KMS (Software & Cloud HSM), Cloud Firestore (optional prefix index) |
-| **Stage 1 Binary** | `gcr.io/gcp-migration-bridges/secrets-config-kms` (Go 1.23+, distroless, `<28 MB`) |
+| **Stage 1 Binary** | `gcr.io/cloud-migration-bridges/secrets-config-kms` (Go 1.23+, distroless, `<28 MB`) |
 | **Terraform Module** | `//terraform/modules/secrets-config-kms` |
 | **Default Data Mode** | `BILINGUAL_NATIVE` (`STRICT_ENVELOPE` opt-in) |
 | **Default Identity & Audit Mode** | `FEDERATED_PRINCIPAL` (`VERIFIED_HMAC_MAPPING` & `127.0.0.1`-only `WORKLOAD_PASSTHROUGH` supported; `audit_profile = "compliance_strict"`) |
@@ -305,7 +305,7 @@ Azure Key Vault exposes REST sub-collections under `?api-version=7.4|7.5|7.6|202
 
 All Stage 2 libraries implement the exact method signatures and exception types of the source cloud SDKs, perform **direct in-process gRPC calls** to Google Cloud APIs (propagating `X-Goog-Request-Reason`, federated per-RPC credentials, and `bridge.audit.v1` events), share the principal-scoped TTL + jitter cache, and expose `.native` / `.Native()` for gradual Stage 3 adoption.
 
-### 6.1 Python (`gcp-migration-bridges-secrets-kms`)
+### 6.1 Python (`cloud-migration-bridges-secrets-kms`)
 ```python
 from gcp_bridges.aws import secretsmanager, kms
 from google.cloud import secretmanager_v1
@@ -348,10 +348,10 @@ const [versions] = await kv.native.listSecretVersions({
 });
 ```
 
-### 6.3 Java (`dev.gcpbridges:secrets-config-kms`)
+### 6.3 Java (`io.github.mdhedley:secrets-config-kms`)
 ```java
-import dev.gcpbridges.secretskms.aws.BridgeSecretsManagerClient;
-import dev.gcpbridges.secretskms.aws.BridgeKmsClient;
+import io.github.mdhedley.cloudmigrationbridges.secretskms.aws.BridgeSecretsManagerClient;
+import io.github.mdhedley.cloudmigrationbridges.secretskms.aws.BridgeKmsClient;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.secretsmanager.model.GetSecretValueRequest;
 import com.google.cloud.secretmanager.v1.SecretManagerServiceClient;
@@ -371,12 +371,12 @@ String secretJson = awsTyped.getSecretValue(
 SecretManagerServiceClient gcpNative = smClient.nativeClient();
 ```
 
-### 6.4 C# / .NET (`GcpMigrationBridges.SecretsConfigKms`)
+### 6.4 C# / .NET (`CloudMigrationBridges.SecretsConfigKms`)
 ```csharp
 using Amazon.KeyManagementService;
 using Amazon.KeyManagementService.Model;
 using Azure.Security.KeyVault.Secrets;
-using GcpMigrationBridges.SecretsConfigKms;
+using CloudMigrationBridges.SecretsConfigKms;
 using Google.Cloud.Kms.V1;
 
 // Implements IAmazonKeyManagementService for seamless ASP.NET Core DI replacement
@@ -396,7 +396,7 @@ var encrypted = await kms.EncryptAsync(new EncryptRequest {
 KeyManagementServiceClient nativeKms = ((BridgeAmazonKmsClient)kms).Native;
 ```
 
-### 6.5 Go (`github.com/mdhedley/gcp-migration-bridges/sdks/go/secretskms`)
+### 6.5 Go (`github.com/mdhedley/cloud-migration-bridges/sdks/go/secretskms`)
 ```go
 package main
 
@@ -406,7 +406,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
-	"github.com/mdhedley/gcp-migration-bridges/sdks/go/secretskms"
+	"github.com/mdhedley/cloud-migration-bridges/sdks/go/secretskms"
 )
 
 func loadConfig(ctx context.Context) error {
@@ -440,7 +440,7 @@ func loadConfig(ctx context.Context) error {
 
 ```hcl
 module "secrets_kms_bridge" {
-  source = "github.com/mdhedley/gcp-migration-bridges//terraform/modules/secrets-config-kms"
+  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/secrets-config-kms"
 
   project_id          = var.project_id
   region              = "us-central1"

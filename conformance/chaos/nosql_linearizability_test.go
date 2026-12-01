@@ -22,7 +22,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
-	"github.com/mdhedley/gcp-migration-bridges/conformance/chaos/history"
+	"github.com/mdhedley/cloud-migration-bridges/conformance/chaos/history"
 )
 
 const (

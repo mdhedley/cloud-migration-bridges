@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/auth"
 )
 
 func TestSigV4TrustForwardedHostHeaderAndPresigned(t *testing.T) {

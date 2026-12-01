@@ -1,5 +1,5 @@
 import { Firestore } from "@google-cloud/firestore";
-import { SchemaMode, createAuditActor } from "@gcp-migration-bridges/core";
+import { SchemaMode, createAuditActor } from "@cloud-migration-bridges/core";
 import { describe, expect, it } from "vitest";
 import {
   ConditionalCheckFailedException,
@@ -85,7 +85,7 @@ class FakeFirestore {
   }
 }
 
-describe("@gcp-migration-bridges/aws-dynamodb", () => {
+describe("@cloud-migration-bridges/aws-dynamodb", () => {
   it("instantiates real AuditedFirestore escape hatch and attaches x-goog-request-reason without oidcToken", async () => {
     const client = new DynamoDBBridgeClient({ projectId: "demo-proj" });
     expect(client.native).toBeInstanceOf(Firestore);

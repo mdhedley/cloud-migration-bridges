@@ -128,7 +128,7 @@
         "boto3.resource('sqs')",
         "boto3.client('sns')"
       ],
-      "stage2WrapperPackage": "gcp-migration-bridges-aws-sqs-sns",
+      "stage2WrapperPackage": "cloud-migration-bridges-aws-sqs-sns",
       "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.pubsub_v1.SubscriberClient"
     },
     "typescript": {
@@ -147,7 +147,7 @@
         "new SNSClient(",
         "Consumer.create("
       ],
-      "stage2WrapperPackage": "@gcp-migration-bridges/aws-sqs-sns",
+      "stage2WrapperPackage": "@cloud-migration-bridges/aws-sqs-sns",
       "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
     },
     "java": {
@@ -166,7 +166,7 @@
         "SqsAsyncClient.builder()",
         "SnsClient.builder()"
       ],
-      "stage2WrapperPackage": "dev.gcpbridges:aws-sqs-sns",
+      "stage2WrapperPackage": "io.github.mdhedley:aws-sqs-sns",
       "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
     },
     "csharp": {
@@ -182,7 +182,7 @@
         "new AmazonSQSClient(",
         "new AmazonSimpleNotificationServiceClient("
       ],
-      "stage2WrapperPackage": "GcpMigrationBridges.Aws.SqsSns",
+      "stage2WrapperPackage": "CloudMigrationBridges.Aws.SqsSns",
       "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
     },
     "go": {
@@ -198,7 +198,7 @@
         "sqs.NewFromConfig(",
         "sns.NewFromConfig("
       ],
-      "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/awssqssns",
+      "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/awssqssns",
       "nativeEscapeHatchType": "*pubsub.Client"
     }
   },

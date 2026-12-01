@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/observe"
+	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/observe"
 )
 
 var requiredWireHeaders = []string{

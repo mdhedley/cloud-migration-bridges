@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/gcsstore"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/gcsstore"
 )
 
 type leaseStatus string

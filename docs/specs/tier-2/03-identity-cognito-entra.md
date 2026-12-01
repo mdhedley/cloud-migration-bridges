@@ -7,7 +7,7 @@
 | **Tier** | Tier-2 (Customer Identity & Access Management — CIAM) |
 | **Source Services** | AWS Cognito User Pools (`AWSCognitoIdentityProviderService.*`, Hosted OAuth2/OIDC) & Microsoft Entra External ID / Azure AD B2C (OIDC v2.0 Policies, Graph B2C User Provisioning) |
 | **Target GCP Services** | Google Cloud Identity Platform (`identitytoolkit.googleapis.com/v1`, `securetoken.googleapis.com/v1`, Multi-Tenancy, SAML/OIDC Inbound Federation) + Cloud Run Blocking Functions (`beforeCreate`, `beforeSignIn`) + Cloud Firestore (optional `>1,000B` claims overflow & group reverse-index) |
-| **Stage 1 Binary & Port** | `ghcr.io/mdhedley/gcp-migration-bridges/identity-cognito-entra` (`127.0.0.1:8094`, Go 1.24, distroless nonroot, `<25 MB`) |
+| **Stage 1 Binary & Port** | `ghcr.io/mdhedley/cloud-migration-bridges/identity-cognito-entra` (`127.0.0.1:8094`, Go 1.24, distroless nonroot, `<25 MB`) |
 | **Terraform Module** | `//terraform/modules/identity-cognito-entra` |
 | **Default Data Mode** | `BILINGUAL_NATIVE` (preserves `sub` 1:1 and stamps Cognito/Entra claims directly into Google-signed JWTs!) |
 | **Default Identity & Audit Mode** | `FEDERATED_PRINCIPAL` (`VERIFIED_HMAC_MAPPING` & `127.0.0.1`-only `WORKLOAD_PASSTHROUGH` supported; `audit_profile = "compliance_strict"`) |
@@ -115,17 +115,19 @@ Google Cloud Identity Platform aborts login with an internal error if a Blocking
 
 ---
 
-## 4. Stage 2 5-Language SDKs & Composable Terraform Module
+## 4. Stage 1 &rarr; Stage 3 Direct Cutover, `sdks/*/core` & Composable Terraform Module
 
-### 4.1 Canonical Stage 2 SDK Packages (`sdks/`)
+### 4.1 Stage 1 &rarr; Stage 3 + Shared `sdks/*/core` Helper
 
-| Language | Package Coordinates | Primary Client & Escape Hatch |
+Because `identity-cognito-entra` is a **Tier-B** bridge, there are no separate Stage 2 Identity wrapper packages. Workloads graduate directly from the **Stage 1 Go Gateway** (`:8094`) to **native Google Cloud Identity Platform / Firebase Admin SDKs** (`resources_only`), optionally wrapping the native client with `Stage2Envelope` + `Stage2SDKConfig` from `sdks/*/core`:
+
+| Language | `core` Package Coordinates | Native GCP Client (`.native`) & Audit Helper |
 | :--- | :--- | :--- |
-| **Python** | `gcp-migration-bridges-identity-cognito-entra` (`sdks/python/packages/identity-cognito-entra`) | `CognitoIdpBridgeClient` (`client.native` → Firebase/Identity Platform Admin client, `with client.with_audit_actor(...)`) |
-| **TypeScript** | `@gcp-migration-bridges/identity-cognito-entra` (`sdks/typescript/packages/identity-cognito-entra`) | `CognitoIdentityProviderBridgeClient` (`client.native`, `client.withAuditActor(...)`) |
-| **Java 21** | `dev.gcpbridges:identity-cognito-entra` (`sdks/java/identity-cognito-entra`) | `GcpCognitoIdpClient` (`client.nativeClient()`, `client.withAuditActor(...)`) |
-| **C# / .NET 8** | `GcpMigrationBridges.Identity.Cognito.Entra` (`sdks/dotnet/src/GcpMigrationBridges.Identity.Cognito.Entra`) | `CognitoIdentityProviderBridgeClient` (`client.NativeClient`, `client.WithAuditActor(...)`) |
-| **Go 1.24** | `github.com/mdhedley/gcp-migration-bridges/sdks/go/identitycognitoentra` (`sdks/go/identitycognitoentra`) | `identitycognitoentra.NewClient` (`client.Native()`, `core.WithAuditActor(ctx, ...)`) |
+| **Python** | `cloud-migration-bridges-core` (`sdks/python/packages/core`) | `firebase_admin.auth` (`Stage2Envelope`, `Stage2SdkConfig`, `with_audit_actor(...)`) |
+| **TypeScript** | `@cloud-migration-bridges/core` (`sdks/typescript/packages/core`) | `firebase-admin/auth` (`Stage2Envelope`, `loadStage2SdkConfigFromEnv`, `withAuditActor(...)`) |
+| **Java 21** | `io.github.mdhedley:core` (`sdks/java/core`) | `com.google.firebase.auth.FirebaseAuth` (`Stage2Envelope`, `Stage2SdkConfig`, `withAuditActor(...)`) |
+| **C# / .NET 8** | `CloudMigrationBridges.Core` (`sdks/dotnet/src/CloudMigrationBridges.Core`) | `FirebaseAdmin.Auth.FirebaseAuth` (`Stage2Envelope`, `Stage2SdkConfig`, `WithAuditActor(...)`) |
+| **Go 1.24** | `github.com/mdhedley/cloud-migration-bridges/sdks/go/core` (`sdks/go/core`) | `firebase.google.com/go/v4/auth` (`NewStage2Envelope`, `LoadStage2SDKConfigFromEnv`, `core.WithAuditActor(ctx, ...)`) |
 
 ### 4.2 Terraform Module (`terraform/modules/identity-cognito-entra/`)
 
@@ -140,5 +142,5 @@ Wraps `../_shared` (`listen_port = 8094`, `source_cloud = "multi-cloud"`, `audit
 ## 5. Mandatory Verification Gates
 
 1. `go -C bridges test -race ./internal/identity/...` (verifying RS256 JWKS signing/verification, forged token `400`/`401` rejections, `GlobalSignOut` revocation, and `>1,000B` `claims_overflow` bounds).
-2. All 5 Stage 2 SDK test suites + `terraform test` in `terraform/modules/identity-cognito-entra`.
+2. All 5 `sdks/*/core` test suites + `terraform test` in `terraform/modules/identity-cognito-entra`.
 3. Opaque-box E2E tests: `E2E-T1-F28-04`, `E2E-T1-F28-05`, `E2E-T2-F28-03`, `E2E-T2-F28-04`, `E2E-T2-F28-05`, and `E2E-T4-13`.

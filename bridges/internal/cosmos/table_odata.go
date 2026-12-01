@@ -16,9 +16,9 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/nosqlstore"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/nosqlstore"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/errmap"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
 const maxTablePageSize = 1000

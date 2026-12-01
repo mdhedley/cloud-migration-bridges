@@ -1,4 +1,4 @@
-module github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore
+module github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore
 
 go 1.24.0
 

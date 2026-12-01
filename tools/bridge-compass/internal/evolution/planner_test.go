@@ -4,9 +4,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/evolution"
-	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/manifests"
-	"github.com/mdhedley/gcp-migration-bridges/tools/bridge-compass/internal/scanner"
+	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/evolution"
+	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/manifests"
+	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/scanner"
 )
 
 func TestEvolutionPlanUsesCanonicalScopesAndStage3Retirement(t *testing.T) {
@@ -38,8 +38,8 @@ func TestEvolutionPlanUsesCanonicalScopesAndStage3Retirement(t *testing.T) {
 	if !strings.Contains(txt, "orders.py:3") {
 		t.Fatalf("missing file:line in evolution plan:\n%s", txt)
 	}
-	if !strings.Contains(txt, "gcp-migration-bridges") {
-		t.Fatalf("missing gcp-migration-bridges wrapper package:\n%s", txt)
+	if !strings.Contains(txt, "cloud-migration-bridges") {
+		t.Fatalf("missing cloud-migration-bridges wrapper package:\n%s", txt)
 	}
 	if !strings.Contains(txt, "resources_only") {
 		t.Fatalf("missing Stage 3 resources_only:\n%s", txt)
@@ -174,5 +174,49 @@ gcp_bridge_graduation_ops_total{bridge="secrets-config-kms",source_op="Decrypt",
 	}
 	if !strings.Contains(string(js), `"graduationRankings"`) || !strings.Contains(string(js), `"effortScore": 5`) {
 		t.Fatalf("json missing expected graduation rankings:\n%s", string(js))
+	}
+}
+
+func TestEvolutionPlanTierBRoutesDirectToCore(t *testing.T) {
+	ms, err := manifests.Load("", ".")
+	if err != nil {
+		t.Fatalf("load manifests: %v", err)
+	}
+	res := &scanner.ScanResult{
+		TargetPath: "/tmp/app",
+		Findings: []scanner.Finding{
+			{
+				File:       "events.py",
+				Line:       10,
+				Language:   "python",
+				BridgeID:   "aws-eventbridge-kinesis",
+				BridgeSlug: "aws-eventbridge",
+				Symbol:     "events.put_events",
+				Verdict:    scanner.VerdictPassStage1,
+			},
+			{
+				File:       "ai.ts",
+				Line:       5,
+				Language:   "typescript",
+				BridgeID:   "genai-bedrock-aoai",
+				BridgeSlug: "genai-bedrock-aoai",
+				Symbol:     "BedrockRuntimeClient",
+				Verdict:    scanner.VerdictPassStage1,
+			},
+		},
+	}
+
+	plan := evolution.Build(res, ms, "3")
+	md, err := evolution.Render(plan, "markdown")
+	if err != nil {
+		t.Fatalf("render markdown: %v", err)
+	}
+	txt := string(md)
+	if strings.Contains(txt, "tools/sdkgen") || strings.Contains(txt, "aws-eventbridge &") || strings.Contains(txt, "@cloud-migration-bridges/genai-bedrock-aoai") {
+		t.Fatalf("retired Tier-B reference found in plan:\n%s", txt)
+	}
+	if !strings.Contains(txt, "cloud-migration-bridges-core (Stage 1 -> Stage 3 direct)") ||
+		!strings.Contains(txt, "@cloud-migration-bridges/core (Stage 1 -> Stage 3 direct)") {
+		t.Fatalf("expected core Stage 1 -> Stage 3 direct guidance in plan:\n%s", txt)
 	}
 }

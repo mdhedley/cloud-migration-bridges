@@ -40,7 +40,7 @@ jobs:
         run: |
           set -euo pipefail
           OWNER_LC="$(printf '%s' "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
-          echo "image_prefix=ghcr.io/${OWNER_LC}/gcp-migration-bridges" >> "${GITHUB_OUTPUT}"
+          echo "image_prefix=ghcr.io/${OWNER_LC}/cloud-migration-bridges" >> "${GITHUB_OUTPUT}"
           python3 - << 'EOF' >> "${GITHUB_OUTPUT}"
           import json
           import pathlib

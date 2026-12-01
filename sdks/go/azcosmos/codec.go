@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/sdks/go/core"
+	"github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
 )
 
 const (

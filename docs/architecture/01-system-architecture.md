@@ -1,8 +1,8 @@
-# System Architecture: `gcp-migration-bridges`
+# System Architecture: `cloud-migration-bridges`
 
 ## 1. Architectural Overview
 
-`gcp-migration-bridges` provides a modular, open-source translation suite enabling workloads written against proprietary **AWS** and **Microsoft Azure** SDKs to run on **Google Cloud Platform (GCP)** with zero Day-1 code changes, and then evolve cleanly to native GCP services.
+`cloud-migration-bridges` provides a modular, open-source translation suite enabling workloads written against proprietary **AWS** and **Microsoft Azure** SDKs to run on **Google Cloud Platform (GCP)** with zero Day-1 code changes, and then evolve cleanly to native GCP services.
 
 The architecture is deliberately constrained by five operational guardrails to avoid the fragility of traditional cloud emulators:
 
@@ -121,7 +121,7 @@ Every bridge emits structured JSON logs compatible with **Cloud Logging** and in
 ## 4. Monorepo Workspace Layout
 
 ```text
-gcp-migration-bridges/
+cloud-migration-bridges/
 ├── README.md                          # Project overview, quickstart & navigation
 ├── LICENSE                            # Apache License 2.0
 ├── ROADMAP.md                         # Phased delivery milestones
@@ -139,10 +139,10 @@ gcp-migration-bridges/
 ├── bridges/                           # Stage 1 Go wire-protocol bridge workspace
 │   └── pkg/bridgecore/                # Shared protocol demux, cpguard, telemetry, codec interfaces
 ├── sdks/                              # Stage 2 source-compatible wrapper libraries (5 languages)
-│   ├── python/                        # PyPI workspace (gcp-migration-bridges-*)
-│   ├── typescript/                    # npm workspace (@gcp-migration-bridges/*)
-│   ├── java/                          # Maven multi-module (dev.gcpbridges:*)
-│   ├── dotnet/                        # NuGet solution (GcpMigrationBridges.*)
+│   ├── python/                        # PyPI workspace (cloud-migration-bridges-*)
+│   ├── typescript/                    # npm workspace (@cloud-migration-bridges/*)
+│   ├── java/                          # Maven multi-module (io.github.mdhedley:*)
+│   ├── dotnet/                        # NuGet solution (CloudMigrationBridges.*)
 │   └── go/                            # Go SDK modules (reusing bridgecore codecs in-process)
 ├── terraform/
 │   └── modules/                       # Direct Git-subpath Terraform modules per bridge

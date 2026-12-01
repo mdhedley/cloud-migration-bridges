@@ -134,7 +134,7 @@ class CatalogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             with self.assertRaises(CatalogValidationError) as ctx:
                 clone_pinned_repository(
-                    "https://github.com/mdhedley/gcp-migration-bridges",
+                    "https://github.com/mdhedley/cloud-migration-bridges",
                     sha,
                     Path(td) / "c14",
                     github_token=secret_tok,
@@ -185,7 +185,7 @@ class CatalogTests(unittest.TestCase):
                 return subprocess.CompletedProcess(cmd, 0, "", "")
 
             clone_pinned_repository(
-                "https://github.com/mdhedley/gcp-migration-bridges",
+                "https://github.com/mdhedley/cloud-migration-bridges",
                 sha,
                 dest,
                 github_token=secret_tok,
@@ -241,7 +241,7 @@ class CatalogTests(unittest.TestCase):
                 return subprocess.CompletedProcess(cmd, 0, "", "")
 
             clone_pinned_repository(
-                "https://github.com/mdhedley/gcp-migration-bridges",
+                "https://github.com/mdhedley/cloud-migration-bridges",
                 sha,
                 dest,
                 github_token=secret_tok,
@@ -278,7 +278,7 @@ class CatalogTests(unittest.TestCase):
 
             with self.assertRaises(CatalogValidationError) as ctx:
                 clone_pinned_repository(
-                    "https://github.com/mdhedley/gcp-migration-bridges",
+                    "https://github.com/mdhedley/cloud-migration-bridges",
                     sha,
                     dest,
                     github_token=secret_tok,
@@ -1480,7 +1480,7 @@ class RemediationAndAuthTests(unittest.TestCase):
                         "oidc": {
                             "kid": "c01-test-kid",
                             "issuer": "https://issuer.e2e.local",
-                            "audience": "gcp-migration-bridges",
+                            "audience": "cloud-migration-bridges",
                             "jwks": jwks_doc,
                             "jwks_json": json.dumps(jwks_doc),
                             "private_key_pem": priv_pem,
@@ -1575,7 +1575,7 @@ class RemediationAndAuthTests(unittest.TestCase):
                         "oidc": {
                             "kid": "sts-isolation-kid",
                             "issuer": "https://issuer.e2e.local",
-                            "audience": "gcp-migration-bridges",
+                            "audience": "cloud-migration-bridges",
                             "jwks": jwks_doc,
                             "jwks_json": json.dumps(jwks_doc),
                             "private_key_pem": priv_pem,
@@ -1822,7 +1822,7 @@ class RemediationAndAuthTests(unittest.TestCase):
                         "oidc": {
                             "kid": "prov-kid",
                             "issuer": "https://issuer.e2e.local",
-                            "audience": "gcp-migration-bridges",
+                            "audience": "cloud-migration-bridges",
                             "jwks": jwks_doc,
                             "jwks_json": json.dumps(jwks_doc),
                             "private_key_pem": priv_pem,
@@ -1941,7 +1941,7 @@ class RemediationAndAuthTests(unittest.TestCase):
                     "oidc": {
                         "kid": "cos-kid",
                         "issuer": "https://issuer.e2e.local",
-                        "audience": "gcp-migration-bridges",
+                        "audience": "cloud-migration-bridges",
                         "jwks": jwks_doc,
                         "jwks_json": json.dumps(jwks_doc),
                         "private_key_pem": priv_pem,
@@ -2207,7 +2207,7 @@ class RemediationAndAuthTests(unittest.TestCase):
                 "oidc": {
                     "kid": "c14-kid",
                     "issuer": "https://issuer.e2e.local",
-                    "audience": "gcp-migration-bridges",
+                    "audience": "cloud-migration-bridges",
                     "jwks": jwks_doc,
                     "jwks_json": json.dumps(jwks_doc),
                     "private_key_pem": priv_pem,
@@ -2307,7 +2307,7 @@ class RemediationAndAuthTests(unittest.TestCase):
                 "oidc": {
                     "kid": "c14-fb-kid",
                     "issuer": "https://issuer.e2e.local",
-                    "audience": "gcp-migration-bridges",
+                    "audience": "cloud-migration-bridges",
                     "jwks": jwks_doc,
                     "jwks_json": json.dumps(jwks_doc),
                     "private_key_pem": priv_pem,
@@ -2551,7 +2551,7 @@ class RemediationAndAuthTests(unittest.TestCase):
                             "oidc": {
                                 "kid": "c11-kid",
                                 "issuer": "https://issuer.e2e.local",
-                                "audience": "gcp-migration-bridges",
+                                "audience": "cloud-migration-bridges",
                                 "jwks": jwks_doc,
                                 "jwks_json": json.dumps(jwks_doc),
                                 "private_key_pem": priv_pem,
@@ -3050,7 +3050,7 @@ class RemediationAndAuthTests(unittest.TestCase):
                         "oidc": {
                             "kid": "c14-iso-kid",
                             "issuer": "https://issuer.e2e.local",
-                            "audience": "gcp-migration-bridges",
+                            "audience": "cloud-migration-bridges",
                             "jwks": jwks_doc,
                             "jwks_json": json.dumps(jwks_doc),
                             "private_key_pem": priv_pem,
@@ -4520,7 +4520,7 @@ class CohortIteration14RegressionTests(unittest.TestCase):
                 "oidc": {
                     "kid": "c14-fail-kid",
                     "issuer": "https://issuer.e2e.local",
-                    "audience": "gcp-migration-bridges",
+                    "audience": "cloud-migration-bridges",
                     "jwks": jwks_doc,
                     "jwks_json": json.dumps(jwks_doc),
                     "private_key_pem": priv_pem,
@@ -5074,7 +5074,8 @@ class CohortIteration16Tests(unittest.TestCase):
         self.assertIn("/azcopy-", ev.gcs_objects[2]["object_name"])
         self.assertTrue(all(len(o["expected_sha256"]) == 64 and o["expected_size"] > 0 for o in ev.gcs_objects))
 
-    def test_c13_azcopy_missing_binary_and_sharedkey_fallback_behavior(self) -> None:
+    def test_c13_missing_udk_sas_fails_without_sharedkey_fallback_and_azcopy_edges(self) -> None:
+        import base64
         import urllib.parse
         from unittest import mock
         from conformance.cohort.runner.adapters import c13
@@ -5119,7 +5120,7 @@ class CohortIteration16Tests(unittest.TestCase):
                 evidence=GateEvidence(),
             )
 
-            # 1. Missing azcopy binary fails closed cleanly
+            # 1. Missing OIDC User-Delegation SAS (udk_qs is None) must fail immediately without SharedKey fallback.
             with (
                 mock.patch.object(actx, "make_boto3_client", return_value=mock.MagicMock()),
                 mock.patch.object(actx, "ensure_ddb_table", return_value="ok"),
@@ -5129,6 +5130,42 @@ class CohortIteration16Tests(unittest.TestCase):
                     "http_request",
                     return_value=HttpReply(status=401, headers={}, body=b"no-oidc"),
                 ),
+                mock.patch.object(
+                    actx,
+                    "run_cmd",
+                    side_effect=AssertionError("rclone/azcopy must not run when udk_qs is missing"),
+                ),
+                mock.patch(
+                    "conformance.cohort.runner.adapters.c13.shutil.which",
+                    return_value="/usr/local/bin/rclone",
+                ),
+            ):
+                res_no_udk = c13.run(actx)
+            self.assertEqual(res_no_udk.status, "FAIL")
+            self.assertIn("udk_qs missing", res_no_udk.error)
+            self.assertFalse(hasattr(c13, "_mint_azblob_service_sas_fallback"))
+
+            del_key_b64 = base64.b64encode(b"0123456789abcdef0123456789abcdef").decode("ascii")
+            udk_xml = (
+                '<?xml version="1.0" encoding="utf-8"?>'
+                "<UserDelegationKey>"
+                "<SignedOid>11111111-1111-1111-1111-111111111111</SignedOid>"
+                "<SignedTid>22222222-2222-2222-2222-222222222222</SignedTid>"
+                "<SignedStart>2026-12-01T11:00:00Z</SignedStart>"
+                "<SignedExpiry>2026-12-01T14:00:00Z</SignedExpiry>"
+                "<SignedService>b</SignedService>"
+                "<SignedVersion>2024-11-04</SignedVersion>"
+                f"<Value>{del_key_b64}</Value>"
+                "</UserDelegationKey>"
+            ).encode("utf-8")
+            udk_reply = HttpReply(status=200, headers={"content-type": "application/xml"}, body=udk_xml)
+
+            # 2. Missing azcopy binary fails closed cleanly even when UDK SAS succeeds.
+            with (
+                mock.patch.object(actx, "make_boto3_client", return_value=mock.MagicMock()),
+                mock.patch.object(actx, "ensure_ddb_table", return_value="ok"),
+                mock.patch.object(actx, "assume_sts_credentials", return_value=None),
+                mock.patch.object(actx, "http_request", return_value=udk_reply),
                 mock.patch.object(
                     actx,
                     "run_cmd",
@@ -5143,8 +5180,7 @@ class CohortIteration16Tests(unittest.TestCase):
             self.assertEqual(res_missing.status, "FAIL")
             self.assertIn("azcopy", res_missing.error)
 
-            # 2. SharedKey / non-OIDC fallback uses container-prefixed rclone-az remote and Service SAS for azcopy,
-            #    and fails if downloaded azcopy payload bytes differ.
+            # 3. Valid UDK SAS uses RCLONE_CONFIG_AZBRIDGE_SAS_URL and fails if downloaded azcopy payload bytes differ.
             seen_cmds: list[tuple[list[str], dict[str, str]]] = []
 
             def _corrupt_azcopy_run(
@@ -5164,11 +5200,7 @@ class CohortIteration16Tests(unittest.TestCase):
                 mock.patch.object(actx, "make_boto3_client", return_value=mock.MagicMock()),
                 mock.patch.object(actx, "ensure_ddb_table", return_value="ok"),
                 mock.patch.object(actx, "assume_sts_credentials", return_value=None),
-                mock.patch.object(
-                    actx,
-                    "http_request",
-                    return_value=HttpReply(status=401, headers={}, body=b"no-oidc"),
-                ),
+                mock.patch.object(actx, "http_request", return_value=udk_reply),
                 mock.patch.object(actx, "run_cmd", side_effect=_corrupt_azcopy_run),
                 mock.patch(
                     "conformance.cohort.runner.adapters.c13.shutil.which",
@@ -5180,7 +5212,8 @@ class CohortIteration16Tests(unittest.TestCase):
             self.assertEqual(res_corrupt.status, "FAIL")
             self.assertIn("mismatch", res_corrupt.error)
             rclone_sync_cmd, rclone_sync_env = seen_cmds[1]
-            self.assertEqual(rclone_sync_env.get("RCLONE_CONFIG_AZBRIDGE_ACCOUNT"), "e2e")
+            self.assertIn("RCLONE_CONFIG_AZBRIDGE_SAS_URL", rclone_sync_env)
+            self.assertNotIn("RCLONE_CONFIG_AZBRIDGE_KEY", rclone_sync_env)
             self.assertTrue(rclone_sync_cmd[3].startswith("AZBRIDGE:bucket-c13-edge/cohort/c13-edge-1/rclone-az-"))
             azcopy_up_cmd = seen_cmds[3][0]
             azcopy_dl_cmd = seen_cmds[4][0]
@@ -5189,6 +5222,7 @@ class CohortIteration16Tests(unittest.TestCase):
             parsed_sas = urllib.parse.parse_qs(urllib.parse.urlparse(azcopy_up_cmd[3]).query)
             self.assertEqual(parsed_sas.get("sr"), ["c"])
             self.assertEqual(parsed_sas.get("sp"), ["racwdl"])
+            self.assertIn("skoid", parsed_sas)
             self.assertIn("sig", parsed_sas)
 
 

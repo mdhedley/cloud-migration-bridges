@@ -61,7 +61,7 @@ def _valid_jwt(subject: str) -> str:
             "iss": "https://issuer.e2e.local",
             "sub": subject,
             "email": subject,
-            "aud": "gcp-migration-bridges",
+            "aud": "cloud-migration-bridges",
             "iat": now - 10,
             "exp": now + 3600,
         },
@@ -583,7 +583,7 @@ def _t3_08(ctx: TestContext) -> None:
     ctx.assert_status(r_put, 200, "Stage 1 DDB PutItem")
     ctx.assert_ddb_crc32(r_put)
 
-    proj = ctx.env.get("GCP_PROJECT_ID", "demo-gcp-migration-bridges")
+    proj = ctx.env.get("GCP_PROJECT_ID", "demo-cloud-migration-bridges")
     r_fs = ctx.http_request(
         "GET",
         ctx.url("firestore-emulator", f"/v1/projects/{proj}/databases/(default)/documents/{_ddb_table(ctx)}?pageSize=1000"),
@@ -611,7 +611,7 @@ def _t3_09(ctx: TestContext) -> None:
         body=json.dumps({"id": doc_id, "pk": doc_id, "tier": "gold"}),
     )
     ctx.assert_status(r, 201, "Stage 1 Cosmos create")
-    proj = ctx.env.get("GCP_PROJECT_ID", "demo-gcp-migration-bridges")
+    proj = ctx.env.get("GCP_PROJECT_ID", "demo-cloud-migration-bridges")
     r_fs = ctx.http_request(
         "GET",
         ctx.url("firestore-emulator", f"/v1/projects/{proj}/databases/(default)/documents/{_cosmos_coll(ctx)}?pageSize=1000"),
@@ -640,7 +640,7 @@ def _t3_10(ctx: TestContext) -> None:
     doc = r.json_dict()
     ctx.assert_eq(doc.get("MD5OfMessageAttributes"), wire.sqs_md5_attributes(user_attrs), "Internal ce-actorsubject excluded from MD5OfMessageAttributes")
     ctx.assert_eq(doc.get("MD5OfMessageBody"), wire.sqs_md5_body(f"msg-{run}"), "MD5OfMessageBody")
-    proj = ctx.env.get("GCP_PROJECT_ID", "demo-gcp-migration-bridges")
+    proj = ctx.env.get("GCP_PROJECT_ID", "demo-cloud-migration-bridges")
     r_ps = ctx.http_request("GET", ctx.url("pubsub-emulator", f"/v1/projects/{proj}/topics"))
     ctx.assert_status(r_ps, 200, "Pub/Sub Emulator topic listing")
     ctx.require_dir("sdks")

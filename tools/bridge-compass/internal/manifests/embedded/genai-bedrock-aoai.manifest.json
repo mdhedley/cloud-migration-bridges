@@ -128,7 +128,7 @@
         "AzureOpenAI(",
         "AsyncAzureOpenAI("
       ],
-      "stage2WrapperPackage": "gcp-migration-bridges-genai-bedrock-aoai",
+      "stage2WrapperPackage": "cloud-migration-bridges-core (Stage 1 -> Stage 3 direct)",
       "nativeEscapeHatchType": "google.genai.Client"
     },
     "typescript": {
@@ -146,7 +146,7 @@
         "new AzureOpenAI(",
         "new OpenAIClient("
       ],
-      "stage2WrapperPackage": "@gcp-migration-bridges/genai-bedrock-aoai",
+      "stage2WrapperPackage": "@cloud-migration-bridges/core (Stage 1 -> Stage 3 direct)",
       "nativeEscapeHatchType": "GoogleGenAI (@google/genai)"
     },
     "java": {
@@ -163,7 +163,7 @@
         "BedrockRuntimeAsyncClient.builder(",
         "new OpenAIClientBuilder("
       ],
-      "stage2WrapperPackage": "dev.gcpbridges:genai-bedrock-aoai",
+      "stage2WrapperPackage": "io.github.mdhedley:core (Stage 1 -> Stage 3 direct)",
       "nativeEscapeHatchType": "com.google.genai.Client"
     },
     "csharp": {
@@ -179,7 +179,7 @@
         "new AmazonBedrockRuntimeClient(",
         "new AzureOpenAIClient("
       ],
-      "stage2WrapperPackage": "GcpMigrationBridges.Genai.Bedrock.Aoai",
+      "stage2WrapperPackage": "CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct)",
       "nativeEscapeHatchType": "Google.GenAI.Client"
     },
     "go": {
@@ -196,7 +196,7 @@
         "bedrockruntime.NewFromConfig(",
         "azopenai.NewClient("
       ],
-      "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/genaibedrockaoai",
+      "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct)",
       "nativeEscapeHatchType": "*genai.Client (google.golang.org/genai)"
     }
   },

@@ -121,7 +121,7 @@ def _aws_sign(secret: str, date_stamp: str, region: str, service: str, sts: str)
 
 def _download_github_tarball(repo_url: str, sha: str, dest: pathlib.Path, subpaths: list[str]) -> pathlib.Path:
     url = f"{repo_url}/archive/{sha}.tar.gz"
-    req = urllib.request.Request(url, headers={"User-Agent": "gcp-migration-bridges-crypto-importer/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "cloud-migration-bridges-crypto-importer/1.0"})
     with urllib.request.urlopen(req, timeout=60) as resp:
         payload = resp.read()
     with tarfile.open(fileobj=io.BytesIO(payload), mode="r:gz") as tf:

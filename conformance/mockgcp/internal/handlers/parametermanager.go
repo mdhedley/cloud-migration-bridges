@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/conformance/mockgcp/internal/state"
+	"github.com/mdhedley/cloud-migration-bridges/conformance/mockgcp/internal/state"
 )
 
 type paramVersion struct {

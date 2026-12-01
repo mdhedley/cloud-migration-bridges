@@ -1,8 +1,8 @@
 # Microsoft Azure to Google Cloud Migration Playbook
 
-End-to-end migration playbook for moving a Microsoft Azure workload (`.NET` on `AKS`, `Cosmos DB`, `Service Bus`, `Blob Storage`, `Event Grid`, `Key Vault`, and `Azure Functions`) onto Google Cloud Platform (`GKE Autopilot` / `Cloud Run`, `Firestore` / `Cloud Spanner`, `Cloud Pub/Sub`, `Cloud Storage`, `Eventarc`, and `Secret Manager`) with zero Day-1 data migration. The default recommended evolution path is **Stage 1 (`sidecar_spec`) &rarr; Stage 3 (`resources_only`)**, with **Stage 2** (`core` + Tier-A stateful SDKs + `tools/sdkgen`-generated Tier-B thin envelopes) as an optional accelerator.
+End-to-end migration playbook for moving a Microsoft Azure workload (`.NET` on `AKS`, `Cosmos DB`, `Service Bus`, `Blob Storage`, `Event Grid`, `Key Vault`, and `Azure Functions`) onto Google Cloud Platform (`GKE Autopilot` / `Cloud Run`, `Firestore` / `Cloud Spanner`, `Cloud Pub/Sub`, `Cloud Storage`, `Eventarc`, and `Secret Manager`) with zero Day-1 data migration. The default recommended evolution path is **Stage 1 (`sidecar_spec`) &rarr; Stage 3 (`resources_only`)**, with **Stage 2** (`core` + Tier-A stateful SDKs) as an optional accelerator.
 
-For Stage 1 &rarr; Stage 3 mechanics, see the [Stage 1 to Stage 3 Evolution Walkthrough](stage1-to-stage3-evolution.md), the [Tier-B Conformance Matrix](../../sdks/TIER_B_CONFORMANCE_MATRIX.md), and the [Compatibility Portal](../portal/index.html).
+For Stage 1 &rarr; Stage 3 mechanics, see the [Stage 1 to Stage 3 Evolution Walkthrough](stage1-to-stage3-evolution.md) and the [Compatibility Portal](../portal/index.html).
 
 ---
 
@@ -65,7 +65,7 @@ Key reconciled wire behaviors guaranteed by the Stage 1 Azure bridges:
 
 ```hcl
 module "fulfillment_cosmos" {
-  source = "git::https://github.com/mdhedley/gcp-migration-bridges.git//terraform/modules/azure-cosmos-nosql?ref=v0.1.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/azure-cosmos-nosql?ref=v0.1.0"
 
   project_id          = var.gcp_project_id
   region              = "us-central1"
@@ -78,7 +78,7 @@ module "fulfillment_cosmos" {
 }
 
 module "fulfillment_servicebus" {
-  source = "git::https://github.com/mdhedley/gcp-migration-bridges.git//terraform/modules/azure-servicebus-queues?ref=v0.1.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/azure-servicebus-queues?ref=v0.1.0"
 
   project_id          = var.gcp_project_id
   region              = "us-central1"
@@ -90,7 +90,7 @@ module "fulfillment_servicebus" {
 }
 
 module "fulfillment_functions" {
-  source = "git::https://github.com/mdhedley/gcp-migration-bridges.git//terraform/modules/serverless-runtime-shims?ref=v0.1.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/serverless-runtime-shims?ref=v0.1.0"
 
   project_id          = var.gcp_project_id
   region              = "us-central1"
@@ -106,20 +106,20 @@ module "fulfillment_functions" {
 
 ## Stage 2 (Optional): Retire Sidecars with `.NET` & Polyglot Stage 2 SDKs
 
-For low-call-density event/serverless bridges (`Event Grid`, `Event Hubs`, `Functions` shim), you can move directly from Stage 1 to Stage 3 (`resources_only`), or use the deterministic `tools/sdkgen`-generated Tier-B thin envelopes. For high-call-density stateful services (`Cosmos DB`, `Service Bus`, `Blob Storage`, `Key Vault`), replace `Azure.*` / `Microsoft.Azure.Cosmos` packages with our zero-FFI `.NET 8` Tier-A Stage 2 libraries (or Python, TypeScript, Java, Go equivalents) to talk directly over gRPC to Firestore, Pub/Sub, and GCS without the sidecar container:
+For low-call-density event/serverless bridges (`Event Grid`, `Event Hubs`, `Functions` shim), cut over directly from **Stage 1 Go Gateways to Stage 3 native Google Cloud SDKs** (`resources_only`), optionally using `Stage2SDKConfig` / `Stage2Envelope` in `sdks/*/core` for typed `stage2_sdk_config` binding and audit headers. For high-call-density stateful services (`Cosmos DB`, `Service Bus`, `Blob Storage`, `Key Vault`), replace `Azure.*` / `Microsoft.Azure.Cosmos` packages with our zero-FFI `.NET 8` Tier-A Stage 2 libraries (or Python, TypeScript, Java, Go equivalents) to talk directly over gRPC to Firestore, Pub/Sub, and GCS without the sidecar container:
 
 | Azure Service | C# / .NET 8 Package | Python | TypeScript | Java 21 | Go 1.24 |
 |---|---|---|---|---|---|
-| `Cosmos` DB | `GcpMigrationBridges.Azure.Cosmos` | `gcp-migration-bridges-azure-cosmos-nosql` | `@gcp-migration-bridges/azure-cosmos-nosql` | `dev.gcpbridges:azure-cosmos-nosql` | `sdks/go/azcosmos` |
-| `Service Bus` | `GcpMigrationBridges.Azure.ServiceBus` | `gcp-migration-bridges-azure-servicebus-queues` | `@gcp-migration-bridges/azure-servicebus-queues` | `dev.gcpbridges:azure-servicebus-queues` | `sdks/go/azservicebus` |
-| `Blob` Storage | `GcpMigrationBridges.Azure.BlobStorage` | `gcp-migration-bridges-azure-blob-storage` | `@gcp-migration-bridges/azure-blob-storage` | `dev.gcpbridges:azure-blob-storage` | `sdks/go/azblob` |
-| `Event Grid` | `GcpMigrationBridges.Azure.EventGrid` | `gcp-migration-bridges-azure-eventgrid` | `@gcp-migration-bridges/azure-eventgrid` | `dev.gcpbridges:azure-eventgrid` | `sdks/go/azeventgrid` |
-| `Functions` Shim | `GcpMigrationBridges.Serverless` | `gcp-migration-bridges-serverless-runtime-shims` | `@gcp-migration-bridges/serverless-runtime-shims` | `dev.gcpbridges:serverless-runtime-shims` | `sdks/go/serverless` |
+| `Cosmos` DB | `CloudMigrationBridges.Azure.Cosmos` | `cloud-migration-bridges-azure-cosmos-nosql` | `@cloud-migration-bridges/azure-cosmos-nosql` | `io.github.mdhedley:azure-cosmos-nosql` | `sdks/go/azcosmos` |
+| `Service Bus` | `CloudMigrationBridges.Azure.ServiceBus` | `cloud-migration-bridges-azure-servicebus-queues` | `@cloud-migration-bridges/azure-servicebus-queues` | `io.github.mdhedley:azure-servicebus-queues` | `sdks/go/azservicebus` |
+| `Blob` Storage | `CloudMigrationBridges.Azure.BlobStorage` | `cloud-migration-bridges-azure-blob-storage` | `@cloud-migration-bridges/azure-blob-storage` | `io.github.mdhedley:azure-blob-storage` | `sdks/go/azblob` |
+| `Event Grid` *(Stage 1 -> 3 + `core`)* | `CloudMigrationBridges.Core` | `cloud-migration-bridges-core` | `@cloud-migration-bridges/core` | `io.github.mdhedley:core` | `sdks/go/core` |
+| `Functions` Shim *(Stage 1 -> 3 + `core`)* | `CloudMigrationBridges.Core` | `cloud-migration-bridges-core` | `@cloud-migration-bridges/core` | `io.github.mdhedley:core` | `sdks/go/core` |
 
 ```csharp
-using GcpMigrationBridges.Azure.Cosmos;
-using GcpMigrationBridges.Azure.ServiceBus;
-using GcpMigrationBridges.Core;
+using CloudMigrationBridges.Azure.Cosmos;
+using CloudMigrationBridges.Azure.ServiceBus;
+using CloudMigrationBridges.Core;
 
 using var cosmos = new GcpCosmosClient(new CosmosBridgeOptions
 {

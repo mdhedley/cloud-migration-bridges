@@ -19,14 +19,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/bridgeboot"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/codec"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/bridgeboot"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/audit"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/codec"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/cpguard"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/errmap"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
 func newTestPipeline(t *testing.T, authMode auth.AuthMode, schemaMode codec.SchemaMode, autoProv bool, mockEventarcURL, sbURL string) (*bridgecore.Pipeline, *Backend, *MemoryDriver) {
@@ -39,7 +39,7 @@ func newTestPipeline(t *testing.T, authMode auth.AuthMode, schemaMode codec.Sche
 		jwks, err = auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
 			TestHMACSecret:   []byte(bridgeboot.E2ETestHMACSecret),
 			TestHMACKeyID:    bridgeboot.E2ETestHMACKeyID,
-			AllowedAudiences: []string{"gcp-migration-bridges"},
+			AllowedAudiences: []string{"cloud-migration-bridges"},
 		})
 		if err != nil {
 			t.Fatalf("NewJWKSVerifier: %v", err)
@@ -126,7 +126,7 @@ func makeValidTestJWT(t *testing.T, sub string) string {
 		"iss":   "https://login.microsoftonline.com/e2e-tenant/v2.0",
 		"sub":   sub,
 		"email": sub,
-		"aud":   "gcp-migration-bridges",
+		"aud":   "cloud-migration-bridges",
 		"oid":   "oid-123",
 		"tid":   "tenant-123",
 		"iat":   now - 60,
@@ -856,7 +856,7 @@ func TestEventGridBareAndTabBearerRegressions(t *testing.T) {
 	claimsJSON, _ := json.Marshal(map[string]any{
 		"iss": "https://issuer.e2e.local",
 		"sub": "eg-user@corp.com",
-		"aud": "gcp-migration-bridges",
+		"aud": "cloud-migration-bridges",
 		"exp": time.Now().Add(time.Hour).Unix(),
 	})
 	sigIn := base64.RawURLEncoding.EncodeToString(hdrJSON) + "." + base64.RawURLEncoding.EncodeToString(claimsJSON)

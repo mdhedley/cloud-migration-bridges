@@ -25,9 +25,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
-	stage2azblob "github.com/mdhedley/gcp-migration-bridges/sdks/go/azblob"
-	stage2core "github.com/mdhedley/gcp-migration-bridges/sdks/go/core"
-	stage2s3adv "github.com/mdhedley/gcp-migration-bridges/sdks/go/s3adv"
+	stage2azblob "github.com/mdhedley/cloud-migration-bridges/sdks/go/azblob"
+	stage2core "github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
+	stage2s3adv "github.com/mdhedley/cloud-migration-bridges/sdks/go/s3adv"
 	"google.golang.org/api/option"
 )
 

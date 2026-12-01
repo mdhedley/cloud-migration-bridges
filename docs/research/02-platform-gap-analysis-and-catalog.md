@@ -14,7 +14,7 @@ We classify every major AWS and Azure workload dependency into three categories:
 
 ## 2. Category 0: Services Already Covered by Native GCP Compatibility
 
-Before deploying a `gcp-migration-bridges` artifact, verify whether the source workload falls into Category 0:
+Before deploying a `cloud-migration-bridges` artifact, verify whether the source workload falls into Category 0:
 
 | Domain | AWS Source | Azure Source | Native GCP Target & Wire Compatibility | Remaining Gap? |
 |---|---|---|---|---|
@@ -76,7 +76,7 @@ The matrix below details the exact architectural and semantic mismatches between
 
 ---
 
-## 4. Master Catalog of `gcp-migration-bridges`
+## 4. Master Catalog of `cloud-migration-bridges`
 
 ### 4.1 Tier 1 Bridges (Full Specifications in [`docs/specs/tier-1/`](../specs/tier-1/))
 

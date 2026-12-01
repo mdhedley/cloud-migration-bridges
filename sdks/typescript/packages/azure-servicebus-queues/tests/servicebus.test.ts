@@ -1,5 +1,5 @@
 import util from "node:util";
-import { createAuditActor } from "@gcp-migration-bridges/core";
+import { createAuditActor } from "@cloud-migration-bridges/core";
 import { PubSub } from "@google-cloud/pubsub";
 import { describe, expect, it, vi } from "vitest";
 import {

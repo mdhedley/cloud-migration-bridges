@@ -1,4 +1,4 @@
-"""Python ORM & framework conformance suite against Stage 1 GCP Migration Bridges (F34).
+"""Python ORM & framework conformance suite against Stage 1 Cloud Migration Bridges (F34).
 
 Tests unmodified official Python frameworks:
 - PynamoDB (Model CRUD, GlobalSecondaryIndex query, VersionAttribute optimistic locking)

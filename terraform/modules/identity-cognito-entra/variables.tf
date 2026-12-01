@@ -182,7 +182,7 @@ variable "labels" {
 variable "bridge_image_registry" {
   description = "OCI image registry prefix for the bridge container image."
   type        = string
-  default     = "ghcr.io/mdhedley/gcp-migration-bridges"
+  default     = "ghcr.io/mdhedley/cloud-migration-bridges"
   nullable    = false
 }
 

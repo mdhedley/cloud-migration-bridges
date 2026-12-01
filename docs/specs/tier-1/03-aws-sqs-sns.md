@@ -20,7 +20,7 @@
 Rather than forcing a "big-bang" rewrite of asynchronous workers, Celery/Spring Cloud AWS consumers, and SNS fanout pipelines, `aws-sqs-sns` decouples infrastructure cutover from source-code modernization across three evolutionary stages:
 
 1. **Stage 1 — Zero-Code Go Wire-Protocol Bridge**: Existing unmodified applications using AWS SDKs (`boto3`, `@aws-sdk/client-sqs`, AWS SDK for Java v1/v2, `AWSSDK.SQS`, `aws-sdk-go-v2`) point `AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL_SNS`, and `AWS_ENDPOINT_URL_STS` to `http://127.0.0.1:4566`. The Go bridge handles **both** modern AWS JSON 1.0 (`X-Amz-Target: AmazonSQS.*`) and legacy Query/XML (`Action=SendMessage`, SNS `Action=Publish`, STS `Action=AssumeRoleWithWebIdentity`) protocols, enforces configurable caller identity verification and 4-layer Cloud Audit attribution (`FEDERATED_PRINCIPAL`, `VERIFIED_HMAC_MAPPING`, or `127.0.0.1`-only `WORKLOAD_PASSTHROUGH`), and translates messages into clean `BILINGUAL_NATIVE` Pub/Sub payloads.
-2. **Stage 2 — Source-Compatible Multi-Language Wrappers**: Applications swap AWS SDK dependencies for thin `gcp-migration-bridges` client libraries in Python, TypeScript/Node.js, Java, C#/.NET, or Go. These libraries preserve SQS/SNS method signatures (`send_message`, `receive_message`, `publish`) in-process over native gRPC to Cloud Pub/Sub (eliminating the sidecar hop) while exposing `.with_audit_actor(...)` attribution helpers and a `.native` escape hatch returning the underlying Google Cloud Pub/Sub client for incremental refactoring.
+2. **Stage 2 — Source-Compatible Multi-Language Wrappers**: Applications swap AWS SDK dependencies for thin `cloud-migration-bridges` client libraries in Python, TypeScript/Node.js, Java, C#/.NET, or Go. These libraries preserve SQS/SNS method signatures (`send_message`, `receive_message`, `publish`) in-process over native gRPC to Cloud Pub/Sub (eliminating the sidecar hop) while exposing `.with_audit_actor(...)` attribution helpers and a `.native` escape hatch returning the underlying Google Cloud Pub/Sub client for incremental refactoring.
 3. **Stage 3 — Pure Native Google Cloud Pub/Sub**: New and refactored services consume and publish directly via `@google-cloud/pubsub`, `google-cloud-pubsub`, or Eventarc triggers against the **exact same live Pub/Sub topics** used by Stage 1 and Stage 2 services—zero data migration or topic bridging required.
 
 ```mermaid
@@ -437,10 +437,10 @@ Stage 2 SDKs communicate **directly with Google Cloud Pub/Sub over gRPC** using 
 | Language | Package Name | Wrapped Source API Surface | `.native` Escape Hatch Type |
 | :--- | :--- | :--- | :--- |
 | **Python** | `gcp-bridge-aws-sqs-sns` | `boto3.client("sqs")`, `boto3.client("sns")` | `google.cloud.pubsub_v1.PublisherClient` & `SubscriberClient` |
-| **TypeScript / Node.js** | `@gcp-migration-bridges/aws-sqs-sns` | `@aws-sdk/client-sqs` (`SQSClient` + Commands), `@aws-sdk/client-sns` | `@google-cloud/pubsub` (`PubSub`) |
-| **Java** | `dev.gcpmigrationbridges:aws-sqs-sns` | `software.amazon.awssdk.services.sqs.SqsClient` / `SqsAsyncClient` & `SnsClient` | `com.google.cloud.pubsub.v1.Publisher` / `SubscriberStub` |
-| **C# / .NET** | `GcpMigrationBridges.Aws.SqsSns` | `Amazon.SQS.IAmazonSQS`, `Amazon.SimpleNotificationService.IAmazonSimpleNotificationService` | `Google.Cloud.PubSub.V1.PublisherServiceApiClient` & `SubscriberServiceApiClient` |
-| **Go** | `github.com/mdhedley/gcp-migration-bridges/sdks/go/awssqssns` | `*sqs.Client` / `*sns.Client` interface-compatible methods | `*pubsub.Client` (`cloud.google.com/go/pubsub/v2`) |
+| **TypeScript / Node.js** | `@cloud-migration-bridges/aws-sqs-sns` | `@aws-sdk/client-sqs` (`SQSClient` + Commands), `@aws-sdk/client-sns` | `@google-cloud/pubsub` (`PubSub`) |
+| **Java** | `io.github.mdhedley:aws-sqs-sns` | `software.amazon.awssdk.services.sqs.SqsClient` / `SqsAsyncClient` & `SnsClient` | `com.google.cloud.pubsub.v1.Publisher` / `SubscriberStub` |
+| **C# / .NET** | `CloudMigrationBridges.Aws.SqsSns` | `Amazon.SQS.IAmazonSQS`, `Amazon.SimpleNotificationService.IAmazonSimpleNotificationService` | `Google.Cloud.PubSub.V1.PublisherServiceApiClient` & `SubscriberServiceApiClient` |
+| **Go** | `github.com/mdhedley/cloud-migration-bridges/sdks/go/awssqssns` | `*sqs.Client` / `*sns.Client` interface-compatible methods | `*pubsub.Client` (`cloud.google.com/go/pubsub/v2`) |
 
 ### 7.1 Python (`gcp-bridge-aws-sqs-sns`)
 ```python
@@ -465,9 +465,9 @@ topic_path = sqs.native.publisher.topic_path("my-gcp-proj", "sqs-orders")
 future = sqs.native.publisher.publish(topic_path, b'{"native": true}', event_type="created")
 ```
 
-### 7.2 TypeScript / Node.js (`@gcp-migration-bridges/aws-sqs-sns`)
+### 7.2 TypeScript / Node.js (`@cloud-migration-bridges/aws-sqs-sns`)
 ```typescript
-import { SQSClient, SendMessageCommand, ReceiveMessageCommand, DeleteMessageCommand } from "@gcp-migration-bridges/aws-sqs-sns";
+import { SQSClient, SendMessageCommand, ReceiveMessageCommand, DeleteMessageCommand } from "@cloud-migration-bridges/aws-sqs-sns";
 
 const sqs = new SQSClient({ projectId: "my-gcp-proj" });
 
@@ -491,9 +491,9 @@ const nativeTopic = sqs.native.topic("sqs-orders");
 await nativeTopic.publishMessage({ data: Buffer.from('{"native":true}') });
 ```
 
-### 7.3 Java (`dev.gcpmigrationbridges:aws-sqs-sns`)
+### 7.3 Java (`io.github.mdhedley:aws-sqs-sns`)
 ```java
-import dev.gcpmigrationbridges.aws.sqssns.GcpSqsClient;
+import io.github.mdhedley.cloudmigrationbridges.aws.sqssns.GcpSqsClient;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.*;
 
@@ -511,11 +511,11 @@ awsTypedClient.sendMessage(SendMessageRequest.builder()
 var publisher = sqs.getNative().publisherForTopic("sqs-orders");
 ```
 
-### 7.4 C# / .NET (`GcpMigrationBridges.Aws.SqsSns`)
+### 7.4 C# / .NET (`CloudMigrationBridges.Aws.SqsSns`)
 ```csharp
 using Amazon.SQS;
 using Amazon.SQS.Model;
-using GcpMigrationBridges.Aws.SqsSns;
+using CloudMigrationBridges.Aws.SqsSns;
 
 // Implements IAmazonSQS (compatible with MassTransit AWS SQS transport & DI containers)
 GcpAmazonSqsClient sqs = new GcpAmazonSqsClient(new GcpSqsOptions { ProjectId = "my-gcp-proj" });
@@ -531,7 +531,7 @@ await client.SendMessageAsync(new SendMessageRequest
 var subscriberApi = sqs.Native.SubscriberApi;
 ```
 
-### 7.5 Go (`github.com/mdhedley/gcp-migration-bridges/sdks/go/awssqssns`)
+### 7.5 Go (`github.com/mdhedley/cloud-migration-bridges/sdks/go/awssqssns`)
 ```go
 package main
 
@@ -539,7 +539,7 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
-	"github.com/mdhedley/gcp-migration-bridges/sdks/go/awssqssns"
+	"github.com/mdhedley/cloud-migration-bridges/sdks/go/awssqssns"
 )
 
 func run(ctx context.Context) error {

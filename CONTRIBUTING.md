@@ -1,6 +1,6 @@
-# Contributing to `gcp-migration-bridges`
+# Contributing to `cloud-migration-bridges`
 
-Thank you for contributing to `gcp-migration-bridges`! Our mission is to make migrating from AWS and Microsoft Azure to Google Cloud Platform seamless, auditable, predictable, and dead-end-free.
+Thank you for contributing to `cloud-migration-bridges`! Our mission is to make migrating from AWS and Microsoft Azure to Google Cloud Platform seamless, auditable, predictable, and dead-end-free.
 
 ## 1. Spec-First Workflow
 

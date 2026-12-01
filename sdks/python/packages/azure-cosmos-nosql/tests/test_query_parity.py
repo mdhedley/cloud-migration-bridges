@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from gcp_migration_bridges.azure.cosmos import CosmosBadRequestError, GcpCosmosClient
+from cloud_migration_bridges.azure.cosmos import CosmosBadRequestError, GcpCosmosClient
 from test_cosmos import _FakeFirestoreClient
 
 REPO_ROOT = Path(__file__).resolve().parents[5]

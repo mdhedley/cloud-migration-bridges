@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { SchemaMode } from "@gcp-migration-bridges/core";
+import { SchemaMode } from "@cloud-migration-bridges/core";
 import {
   CosmosBadRequestError,
   CosmosPayloadTooLargeError,

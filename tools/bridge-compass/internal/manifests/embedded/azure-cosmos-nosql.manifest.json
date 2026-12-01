@@ -137,7 +137,7 @@
         "TableServiceClient(",
         "TableClient("
       ],
-      "stage2WrapperPackage": "gcp-migration-bridges-azure-cosmos-nosql",
+      "stage2WrapperPackage": "cloud-migration-bridges-azure-cosmos-nosql",
       "nativeEscapeHatchType": "google.cloud.firestore_v1.Client"
     },
     "typescript": {
@@ -154,7 +154,7 @@
         "new TableServiceClient(",
         "new TableClient("
       ],
-      "stage2WrapperPackage": "@gcp-migration-bridges/azure-cosmos-nosql",
+      "stage2WrapperPackage": "@cloud-migration-bridges/azure-cosmos-nosql",
       "nativeEscapeHatchType": "@google-cloud/firestore.Firestore"
     },
     "java": {
@@ -173,7 +173,7 @@
         "new TableServiceClientBuilder()",
         "new TableClientBuilder()"
       ],
-      "stage2WrapperPackage": "dev.gcpbridges:azure-cosmos-nosql",
+      "stage2WrapperPackage": "io.github.mdhedley:azure-cosmos-nosql",
       "nativeEscapeHatchType": "com.google.cloud.firestore.Firestore"
     },
     "csharp": {
@@ -192,7 +192,7 @@
         "new TableServiceClient(",
         "new TableClient("
       ],
-      "stage2WrapperPackage": "GcpMigrationBridges.Azure.Cosmos",
+      "stage2WrapperPackage": "CloudMigrationBridges.Azure.Cosmos",
       "nativeEscapeHatchType": "Google.Cloud.Firestore.FirestoreDb"
     },
     "go": {
@@ -211,7 +211,7 @@
         "aztables.NewServiceClient(",
         "aztables.NewClient("
       ],
-      "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/azcosmos",
+      "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/azcosmos",
       "nativeEscapeHatchType": "*firestore.Client"
     }
   },

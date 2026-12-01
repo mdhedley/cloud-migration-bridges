@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/internal/nosqlstore"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/nosqlstore"
 )
 
 // getPath navigates item along path and returns (val, exists).

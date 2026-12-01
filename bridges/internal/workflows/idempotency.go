@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/errmap"
 )
 
 // HistoryEvent represents a Step Functions GetExecutionHistory entry.

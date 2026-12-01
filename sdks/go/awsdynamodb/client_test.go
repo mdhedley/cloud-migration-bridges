@@ -10,8 +10,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/mdhedley/gcp-migration-bridges/sdks/go/awsdynamodb"
-	"github.com/mdhedley/gcp-migration-bridges/sdks/go/core"
+	"github.com/mdhedley/cloud-migration-bridges/sdks/go/awsdynamodb"
+	"github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
 	"google.golang.org/grpc/metadata"
 )
 

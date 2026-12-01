@@ -3,7 +3,7 @@ package servicebus
 import (
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/codec"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/codec"
 )
 
 // BrokerProperties models Azure Service Bus BrokerProperties header/metadata.

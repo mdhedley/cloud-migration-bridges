@@ -10,7 +10,7 @@ import (
 	pubsub "cloud.google.com/go/pubsub/v2"
 	"cloud.google.com/go/pubsub/v2/apiv1/pubsubpb"
 	"github.com/google/uuid"
-	"github.com/mdhedley/gcp-migration-bridges/sdks/go/core"
+	"github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -190,7 +190,7 @@ func NewClient(ctx context.Context, opts ClientOptions) (*Client, error) {
 	}
 	proj := opts.ProjectID
 	if proj == "" {
-		proj = "gcp-migration-bridges"
+		proj = "cloud-migration-bridges"
 	}
 	ps := opts.PubSubClient
 	owns := false
@@ -579,7 +579,7 @@ func NewQueueClient(ctx context.Context, opts ClientOptions) (*QueueClient, erro
 	}
 	proj := opts.ProjectID
 	if proj == "" {
-		proj = "gcp-migration-bridges"
+		proj = "cloud-migration-bridges"
 	}
 	acct := opts.AccountName
 	if acct == "" {

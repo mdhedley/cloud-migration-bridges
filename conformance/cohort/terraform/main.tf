@@ -282,8 +282,30 @@ resource "google_cloud_run_v2_service" "bridge" {
       dynamic "env" {
         for_each = each.key == "aws-dynamodb" ? [1] : []
         content {
-          name  = "E2E_DDB_TABLE"
-          value = "cohort_orders_${replace(var.run_id, "-", "_")}"
+          name = "BRIDGE_DDB_TABLES_JSON"
+          value = jsonencode([
+            {
+              name = "cohort_orders_${replace(var.run_id, "-", "_")}"
+              pk = {
+                name = "PK"
+                type = "S"
+              }
+              sk = {
+                name = "SK"
+                type = "S"
+              }
+              gsis = {
+                GSI1 = {
+                  name           = "GSI1"
+                  isGsi          = true
+                  pk             = { name = "GSI1PK", type = "S" }
+                  sk             = { name = "GSI1SK", type = "S" }
+                  projectionType = "ALL"
+                }
+              }
+              streamEnabled = true
+            }
+          ])
         }
       }
       env {

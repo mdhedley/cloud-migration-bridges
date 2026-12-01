@@ -4,7 +4,7 @@ import {
   BridgeClient,
   type BridgeClientOptions,
   schemaModeFromEnv,
-} from "@gcp-migration-bridges/core";
+} from "@cloud-migration-bridges/core";
 import { Firestore } from "@google-cloud/firestore";
 import { type FirestoreLike, runFirestoreTransaction } from "./client.js";
 import { formatAzureTableEtag, tableDocId } from "./codec.js";
@@ -30,7 +30,7 @@ export class GcpTableClient extends BridgeClient<Firestore> {
     const fs =
       options.firestore ??
       new Firestore({
-        projectId: options.projectId ?? process.env["GCP_PROJECT_ID"] ?? "gcp-migration-bridges",
+        projectId: options.projectId ?? process.env["GCP_PROJECT_ID"] ?? "cloud-migration-bridges",
         databaseId: options.databaseId ?? "(default)",
       });
     super(fs, {

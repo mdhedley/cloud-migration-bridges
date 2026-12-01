@@ -330,7 +330,7 @@ def _valid_test_oidc_jwt(subject: str = "alice@corp.com") -> str:
             "iss": "https://issuer.e2e.local",
             "sub": subject,
             "email": subject,
-            "aud": "gcp-migration-bridges",
+            "aud": "cloud-migration-bridges",
             "iat": now - 10,
             "exp": now + 3600,
         },
@@ -857,9 +857,10 @@ def _t1_f03_02(ctx: TestContext) -> None:
 
 def _t1_f03_03(ctx: TestContext) -> None:
     tok = _valid_test_oidc_jwt("l3-actor@corp.com")
+    acct = ctx.env.get("E2E_AZURE_ACCOUNT", "e2e")
     r_blob = ctx.http_request(
         "PUT",
-        ctx.url("azure-blob-storage", f"/testcontainer/audit-{uuid.uuid4().hex[:8]}.txt"),
+        ctx.url("azure-blob-storage", f"/{acct}/testcontainer/audit-{uuid.uuid4().hex[:8]}.txt"),
         headers={
             "Authorization": f"Bearer {tok}",
             "x-ms-version": "2026-10-06",
@@ -1812,7 +1813,7 @@ def _run_py_sdk_snippet(ctx: TestContext, snippet: str, label: str) -> CmdResult
 def _t1_f08_01(ctx: TestContext) -> None:
     ctx.require_file("sdks", "python", "pyproject.toml")
     core_toml = ctx.require_file("sdks", "python", "packages", "core", "pyproject.toml").read_text(encoding="utf-8")
-    ctx.assert_in("gcp-migration-bridges-core", core_toml)
+    ctx.assert_in("cloud-migration-bridges-core", core_toml)
     py_dir = ctx.repo_path("sdks", "python")
     if shutil.which("uv"):
         res = ctx.run_cmd(["uv", "run", "pytest"], cwd=py_dir, timeout=max(ctx.timeout, 90.0))
@@ -1822,7 +1823,7 @@ def _t1_f08_01(ctx: TestContext) -> None:
 
     snippet = (
         "import inspect\n"
-        "import gcp_migration_bridges_core as core\n"
+        "import cloud_migration_bridges_core as core\n"
         "assert hasattr(core, 'SchemaMode')\n"
         "assert hasattr(core.SchemaMode, 'BILINGUAL_NATIVE')\n"
         "assert hasattr(core.SchemaMode, 'STRICT_ENVELOPE')\n"
@@ -1836,14 +1837,14 @@ def _t1_f08_01(ctx: TestContext) -> None:
 def _t1_f08_02(ctx: TestContext) -> None:
     ctx.require_file("sdks", "typescript", "pnpm-workspace.yaml")
     pkg = ctx.read_json("sdks", "typescript", "packages", "core", "package.json")
-    ctx.assert_eq(pkg.get("name"), "@gcp-migration-bridges/core", "TS core package name")
+    ctx.assert_eq(pkg.get("name"), "@cloud-migration-bridges/core", "TS core package name")
     core_files = list(ctx.repo_path("sdks", "typescript", "packages", "core").rglob("*.ts"))
     ctx.assert_true(len(core_files) > 0, "TS core has no .ts source files")
     combined = "\n".join(f.read_text(encoding="utf-8", errors="ignore") for f in core_files)
     for sym in ("native", "withAuditActor", "SchemaMode", "BILINGUAL_NATIVE", "STRICT_ENVELOPE"):
         ctx.assert_in(sym, combined, f"TS core missing symbol {sym!r}")
     res = ctx.run_cmd(
-        ["pnpm", "--dir", str(ctx.repo_path("sdks", "typescript")), "--filter", "@gcp-migration-bridges/core", "test"],
+        ["pnpm", "--dir", str(ctx.repo_path("sdks", "typescript")), "--filter", "@cloud-migration-bridges/core", "test"],
         timeout=max(ctx.timeout, 120.0),
     )
     ctx.assert_exit_code(res, 0, "TypeScript core pnpm test")
@@ -1854,7 +1855,7 @@ def _t1_f08_03(ctx: TestContext) -> None:
     ctx.assert_in("<module>core</module>", root_pom, "Java parent pom missing core module")
     ctx.assert_true("21" in root_pom, "Java parent pom must target Java 21")
     core_pom = ctx.require_file("sdks", "java", "core", "pom.xml").read_text(encoding="utf-8")
-    ctx.assert_in("dev.gcpbridges", core_pom)
+    ctx.assert_in("io.github.mdhedley", core_pom)
     ctx.assert_in("<artifactId>core</artifactId>", core_pom)
     java_files = list(ctx.repo_path("sdks", "java", "core", "src").rglob("*.java"))
     ctx.assert_true(len(java_files) > 0, "Java core missing .java files")
@@ -1872,9 +1873,9 @@ def _t1_f08_04(ctx: TestContext) -> None:
     dotnet_dir = ctx.require_dir("sdks", "dotnet")
     slns = list(dotnet_dir.glob("*.sln"))
     ctx.assert_true(len(slns) >= 1, "No .sln file under sdks/dotnet/")
-    csproj = ctx.require_file("sdks", "dotnet", "src", "GcpMigrationBridges.Core", "GcpMigrationBridges.Core.csproj").read_text(encoding="utf-8")
+    csproj = ctx.require_file("sdks", "dotnet", "src", "CloudMigrationBridges.Core", "CloudMigrationBridges.Core.csproj").read_text(encoding="utf-8")
     ctx.assert_in("net8.0", csproj, "C# core must target net8.0")
-    cs_files = list(ctx.repo_path("sdks", "dotnet", "src", "GcpMigrationBridges.Core").rglob("*.cs"))
+    cs_files = list(ctx.repo_path("sdks", "dotnet", "src", "CloudMigrationBridges.Core").rglob("*.cs"))
     ctx.assert_true(len(cs_files) > 0, "C# core missing .cs files")
     combined = "\n".join(f.read_text(encoding="utf-8", errors="ignore") for f in cs_files)
     for sym in ("NativeClient", "WithAuditActor", "SchemaMode", "BilingualNative", "StrictEnvelope"):
@@ -1889,7 +1890,7 @@ def _t1_f08_04(ctx: TestContext) -> None:
 def _t1_f08_05(ctx: TestContext) -> None:
     go_core = ctx.require_dir("sdks", "go", "core")
     gomod = ctx.require_file("sdks", "go", "core", "go.mod").read_text(encoding="utf-8")
-    ctx.assert_in("module github.com/mdhedley/gcp-migration-bridges/sdks/go/core", gomod)
+    ctx.assert_in("module github.com/mdhedley/cloud-migration-bridges/sdks/go/core", gomod)
     ctx.assert_in("go 1.24", gomod)
     doc = ctx.run_cmd(["go", "doc", "-all", "."], cwd=go_core, timeout=max(ctx.timeout, 60.0))
     ctx.assert_exit_code(doc, 0, "go doc sdks/go/core")
@@ -1904,7 +1905,7 @@ def _t2_f08_01(ctx: TestContext) -> None:
         ctx.require_dir("sdks", "python", "packages", "core"),
         ctx.require_dir("sdks", "typescript", "packages", "core"),
         ctx.require_dir("sdks", "java", "core"),
-        ctx.require_dir("sdks", "dotnet", "src", "GcpMigrationBridges.Core"),
+        ctx.require_dir("sdks", "dotnet", "src", "CloudMigrationBridges.Core"),
         ctx.require_dir("sdks", "go", "core"),
     ]
     forbidden = re.compile(
@@ -1930,7 +1931,7 @@ def _t2_f08_01(ctx: TestContext) -> None:
 
 def _t2_f08_02(ctx: TestContext) -> None:
     py_check = (
-        "import gcp_migration_bridges_core as core\n"
+        "import cloud_migration_bridges_core as core\n"
         "mode = getattr(core, 'DEFAULT_SCHEMA_MODE', core.SchemaMode.BILINGUAL_NATIVE)\n"
         "assert mode == core.SchemaMode.BILINGUAL_NATIVE\n"
         "try:\n"
@@ -1947,7 +1948,7 @@ def _t2_f08_02(ctx: TestContext) -> None:
     for rel in (
         ("sdks", "typescript", "packages", "core"),
         ("sdks", "java", "core"),
-        ("sdks", "dotnet", "src", "GcpMigrationBridges.Core"),
+        ("sdks", "dotnet", "src", "CloudMigrationBridges.Core"),
     ):
         d = ctx.require_dir(*rel)
         txt = "\n".join(p.read_text(encoding="utf-8", errors="ignore") for p in d.rglob("*") if p.is_file())
@@ -1961,7 +1962,7 @@ def _t2_f08_03(ctx: TestContext) -> None:
     secret_sig = "SuperSecretSignatureSegmentXYZ999"
     fake_jwt = f"eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJhbGljZSJ9.{secret_sig}"
     py_check = (
-        "import gcp_migration_bridges_core as core\n"
+        "import cloud_migration_bridges_core as core\n"
         f"tok = {fake_jwt!r}\n"
         f"sig = {secret_sig!r}\n"
         "fn = getattr(core, 'with_audit_actor', None) or getattr(core.BridgeClient, 'with_audit_actor', None)\n"
@@ -2011,7 +2012,7 @@ def _t2_f08_05(ctx: TestContext) -> None:
         ctx.require_file("sdks", "python", "packages", "core", "pyproject.toml"),
         ctx.require_file("sdks", "typescript", "packages", "core", "package.json"),
         ctx.require_file("sdks", "java", "core", "pom.xml"),
-        ctx.require_file("sdks", "dotnet", "src", "GcpMigrationBridges.Core", "GcpMigrationBridges.Core.csproj"),
+        ctx.require_file("sdks", "dotnet", "src", "CloudMigrationBridges.Core", "CloudMigrationBridges.Core.csproj"),
         ctx.require_file("sdks", "go", "core", "go.mod"),
     ]
     heavy_sdks = re.compile(
@@ -2760,7 +2761,7 @@ def _t1_f11_05(ctx: TestContext) -> None:
         res = _run_compass(ctx, ["plan-evolution", tmp, "--target-stage", "2"])
         ctx.assert_exit_code(res, 0, "bridge-compass plan-evolution")
         ctx.assert_in("orders.py", res.stdout)
-        ctx.assert_in("gcp-migration-bridges", res.stdout)
+        ctx.assert_in("cloud-migration-bridges", res.stdout)
 
 
 def _t2_f11_01(ctx: TestContext) -> None:
@@ -3209,10 +3210,10 @@ def get_tests() -> list[TestCase]:
         TestCase("E2E-T2-F07-05", 2, "F07", "aws-dynamodb", "BILINGUAL_NATIVE preserves SS vs L type distinction", "Verify companion type metadata distinguishes SS from L.", _t2_f07_05),
 
         # F08 — 5-Language Stage 2 SDK Workspaces & Core
-        TestCase("E2E-T1-F08-01", 1, "F08", "sdks-core", "Python uv workspace & gcp-migration-bridges-core", "Verify Python core workspace, unit tests, and BridgeClient contract.", _t1_f08_01),
-        TestCase("E2E-T1-F08-02", 1, "F08", "sdks-core", "TypeScript pnpm workspace & @gcp-migration-bridges/core", "Verify TS core workspace, exported symbols, and pnpm test.", _t1_f08_02),
-        TestCase("E2E-T1-F08-03", 1, "F08", "sdks-core", "Java 21 Maven multi-module & dev.gcpbridges:core", "Verify Java 21 parent/core POMs, symbols, and mvn test.", _t1_f08_03),
-        TestCase("E2E-T1-F08-04", 1, "F08", "sdks-core", "C#/.NET 8 solution & GcpMigrationBridges.Core", "Verify .NET 8 solution, symbols, and dotnet test.", _t1_f08_04),
+        TestCase("E2E-T1-F08-01", 1, "F08", "sdks-core", "Python uv workspace & cloud-migration-bridges-core", "Verify Python core workspace, unit tests, and BridgeClient contract.", _t1_f08_01),
+        TestCase("E2E-T1-F08-02", 1, "F08", "sdks-core", "TypeScript pnpm workspace & @cloud-migration-bridges/core", "Verify TS core workspace, exported symbols, and pnpm test.", _t1_f08_02),
+        TestCase("E2E-T1-F08-03", 1, "F08", "sdks-core", "Java 21 Maven multi-module & io.github.mdhedley:core", "Verify Java 21 parent/core POMs, symbols, and mvn test.", _t1_f08_03),
+        TestCase("E2E-T1-F08-04", 1, "F08", "sdks-core", "C#/.NET 8 solution & CloudMigrationBridges.Core", "Verify .NET 8 solution, symbols, and dotnet test.", _t1_f08_04),
         TestCase("E2E-T1-F08-05", 1, "F08", "sdks-core", "Go 1.24 sdks/go/core module & go test -race", "Verify Go 1.24 core go.mod, go doc symbols, and race tests.", _t1_f08_05),
         TestCase("E2E-T2-F08-01", 2, "F08", "sdks-core", "Zero FFI / Zero Cgo across all 5 SDK cores", "Scan all 5 core source trees for forbidden FFI/Cgo patterns.", _t2_f08_01),
         TestCase("E2E-T2-F08-02", 2, "F08", "sdks-core", "SchemaMode defaults to BILINGUAL_NATIVE & rejects invalid", "Verify default mode and rejection of invalid enum values.", _t2_f08_02),

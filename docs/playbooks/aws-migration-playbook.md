@@ -1,8 +1,8 @@
 # AWS to Google Cloud Migration Playbook
 
-End-to-end migration playbook for moving an AWS workload (`DynamoDB`, `SQS`/`SNS`, `EventBridge`, `S3`, `Secrets Manager`/`KMS`, and `Lambda`) onto Google Cloud Platform (`Cloud Run`, `Firestore`/`Cloud Spanner`, `Cloud Pub/Sub`, `Eventarc`, `Cloud Storage`, and `Secret Manager`/`Cloud KMS`) without a Day-1 rewrite. The default recommended evolution path is **Stage 1 (`sidecar_spec`) &rarr; Stage 3 (`resources_only`)**, with **Stage 2** (`core` + Tier-A stateful SDKs + `tools/sdkgen`-generated Tier-B thin envelopes) as an optional accelerator.
+End-to-end migration playbook for moving an AWS workload (`DynamoDB`, `SQS`/`SNS`, `EventBridge`, `S3`, `Secrets Manager`/`KMS`, and `Lambda`) onto Google Cloud Platform (`Cloud Run`, `Firestore`/`Cloud Spanner`, `Cloud Pub/Sub`, `Eventarc`, `Cloud Storage`, and `Secret Manager`/`Cloud KMS`) without a Day-1 rewrite. The default recommended evolution path is **Stage 1 (`sidecar_spec`) &rarr; Stage 3 (`resources_only`)**, with **Stage 2** (`core` + Tier-A stateful SDKs) as an optional accelerator.
 
-For Stage 1 &rarr; Stage 3 mechanics, see the [Stage 1 to Stage 3 Evolution Walkthrough](stage1-to-stage3-evolution.md), the [Tier-B Conformance Matrix](../../sdks/TIER_B_CONFORMANCE_MATRIX.md), and the [Compatibility Portal](../portal/index.html).
+For Stage 1 &rarr; Stage 3 mechanics, see the [Stage 1 to Stage 3 Evolution Walkthrough](stage1-to-stage3-evolution.md) and the [Compatibility Portal](../portal/index.html).
 
 ---
 
@@ -74,7 +74,7 @@ AWS_LAMBDA_RUNTIME_API=127.0.0.1:9001
 
 ```hcl
 module "orders_ddb" {
-  source = "git::https://github.com/mdhedley/gcp-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.1.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.1.0"
 
   project_id          = var.gcp_project_id
   region              = "us-central1"
@@ -88,7 +88,7 @@ module "orders_ddb" {
 }
 
 module "orders_sqs" {
-  source = "git::https://github.com/mdhedley/gcp-migration-bridges.git//terraform/modules/aws-sqs-sns?ref=v0.1.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-sqs-sns?ref=v0.1.0"
 
   project_id          = var.gcp_project_id
   region              = "us-central1"
@@ -101,7 +101,7 @@ module "orders_sqs" {
 }
 
 module "orders_lambda_shim" {
-  source = "git::https://github.com/mdhedley/gcp-migration-bridges.git//terraform/modules/serverless-runtime-shims?ref=v0.1.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/serverless-runtime-shims?ref=v0.1.0"
 
   project_id                       = var.gcp_project_id
   region                           = "us-central1"
@@ -118,21 +118,21 @@ module "orders_lambda_shim" {
 
 ## Stage 2 (Optional): Retire Sidecars with Stage 2 SDKs (1-Line Import Swap)
 
-For low-call-density event/serverless bridges (`EventBridge`, `Kinesis`, `Lambda` shim), you can cut over directly from Stage 1 to Stage 3 (`resources_only`), or use the deterministic `tools/sdkgen`-generated Tier-B thin envelopes. For high-call-density stateful services (`DynamoDB`, `SQS`/`SNS`, `S3`, `Secrets`/`KMS`), swap `boto3` / `@aws-sdk/*` / `aws-sdk-go-v2` imports for the Tier-A Stage 2 packages to move directly onto in-process gRPC against the **same** live `BILINGUAL_NATIVE` Firestore/Spanner tables, Pub/Sub topics, and GCS buckets:
+For low-call-density event/serverless bridges (`EventBridge`, `Kinesis`, `Lambda` shim), cut over directly from **Stage 1 Go Gateways to Stage 3 native Google Cloud SDKs** (`resources_only`), optionally using `Stage2SDKConfig` / `Stage2Envelope` in `sdks/*/core` for typed `stage2_sdk_config` binding and audit headers. For high-call-density stateful services (`DynamoDB`, `SQS`/`SNS`, `S3`, `Secrets`/`KMS`), swap `boto3` / `@aws-sdk/*` / `aws-sdk-go-v2` imports for the Tier-A Stage 2 packages to move directly onto in-process gRPC against the **same** live `BILINGUAL_NATIVE` Firestore/Spanner tables, Pub/Sub topics, and GCS buckets:
 
 | Service | Python | TypeScript | Java 21 | C# / .NET 8 | Go 1.24 |
 |---|---|---|---|---|---|
-| `DynamoDB` | `gcp-migration-bridges-aws-dynamodb` | `@gcp-migration-bridges/aws-dynamodb` | `dev.gcpbridges:aws-dynamodb` | `GcpMigrationBridges.Aws.DynamoDb` | `sdks/go/awsdynamodb` |
-| `SQS` / `SNS` | `gcp-migration-bridges-aws-sqs-sns` | `@gcp-migration-bridges/aws-sqs-sns` | `dev.gcpbridges:aws-sqs-sns` | `GcpMigrationBridges.Aws.SqsSns` | `sdks/go/awssqssns` |
-| `EventBridge` | `gcp-migration-bridges-aws-eventbridge` | `@gcp-migration-bridges/aws-eventbridge` | `dev.gcpbridges:aws-eventbridge` | `GcpMigrationBridges.Aws.EventBridge` | `sdks/go/awseventbridge` |
-| `S3` | `gcp-migration-bridges-aws-s3-advanced` | `@gcp-migration-bridges/aws-s3-advanced` | `dev.gcpbridges:aws-s3-advanced` | `GcpMigrationBridges.Aws.S3Advanced` | `sdks/go/s3adv` |
-| `Secrets` / `KMS` | `gcp-migration-bridges-secrets-config-kms` | `@gcp-migration-bridges/secrets-config-kms` | `dev.gcpbridges:secrets-config-kms` | `GcpMigrationBridges.SecretsConfigKms` | `sdks/go/secretskms` |
-| `Lambda` Shim | `gcp-migration-bridges-serverless-runtime-shims` | `@gcp-migration-bridges/serverless-runtime-shims` | `dev.gcpbridges:serverless-runtime-shims` | `GcpMigrationBridges.Serverless` | `sdks/go/serverless` |
+| `DynamoDB` | `cloud-migration-bridges-aws-dynamodb` | `@cloud-migration-bridges/aws-dynamodb` | `io.github.mdhedley:aws-dynamodb` | `CloudMigrationBridges.Aws.DynamoDb` | `sdks/go/awsdynamodb` |
+| `SQS` / `SNS` | `cloud-migration-bridges-aws-sqs-sns` | `@cloud-migration-bridges/aws-sqs-sns` | `io.github.mdhedley:aws-sqs-sns` | `CloudMigrationBridges.Aws.SqsSns` | `sdks/go/awssqssns` |
+| `EventBridge` *(Stage 1 -> 3 + `core`)* | `cloud-migration-bridges-core` | `@cloud-migration-bridges/core` | `io.github.mdhedley:core` | `CloudMigrationBridges.Core` | `sdks/go/core` |
+| `S3` | `cloud-migration-bridges-aws-s3-advanced` | `@cloud-migration-bridges/aws-s3-advanced` | `io.github.mdhedley:aws-s3-advanced` | `CloudMigrationBridges.Aws.S3Advanced` | `sdks/go/s3adv` |
+| `Secrets` / `KMS` | `cloud-migration-bridges-secrets-config-kms` | `@cloud-migration-bridges/secrets-config-kms` | `io.github.mdhedley:secrets-config-kms` | `CloudMigrationBridges.SecretsConfigKms` | `sdks/go/secretskms` |
+| `Lambda` Shim *(Stage 1 -> 3 + `core`)* | `cloud-migration-bridges-core` | `@cloud-migration-bridges/core` | `io.github.mdhedley:core` | `CloudMigrationBridges.Core` | `sdks/go/core` |
 
 ```python
-from gcp_migration_bridges.core import AuditActor
-from gcp_migration_bridges.aws.dynamodb import DynamoDBBridgeClient
-from gcp_migration_bridges.aws.sqs_sns import SQSBridgeClient
+from cloud_migration_bridges.core import AuditActor
+from cloud_migration_bridges.aws.dynamodb import DynamoDBBridgeClient
+from cloud_migration_bridges.aws.sqs_sns import SQSBridgeClient
 
 ddb = DynamoDBBridgeClient(project_id="my-gcp-prod")
 sqs = SQSBridgeClient(project_id="my-gcp-prod")

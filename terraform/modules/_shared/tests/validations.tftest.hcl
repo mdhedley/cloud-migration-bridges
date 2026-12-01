@@ -98,7 +98,7 @@ run "reject_trailing_hyphens_and_identity_injections_batch_1" {
     oidc_issuer                = "http://insecure.example.com"
     workload_sa_email          = "not-a-valid-email"
     bridge_image_tag           = "   "
-    bridge_image_registry      = "ghcr.io/mdhedley/gcp-migration-bridges/"
+    bridge_image_registry      = "ghcr.io/mdhedley/cloud-migration-bridges/"
     workforce_identity_pool_id = "//iam.googleapis.com/"
     workload_identity_pool_id  = "projects/123456789/locations/global/workloadIdentityPools/eks-prod\nINJECTED=1"
     sts_session_kms_key_id     = "projects/test-proj-01/locations/us-central1/keyRings/kr/cryptoKeys/k\"evil"

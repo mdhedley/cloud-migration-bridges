@@ -1,6 +1,6 @@
 # Scale & Chaos Benchmarks (`F25`)
 
-This directory contains the reproducible Stage 1 scale, memory, streaming, caching, and chaos-backpressure benchmark suite, baseline measurements, and automated GA budget gate for `gcp-migration-bridges`.
+This directory contains the reproducible Stage 1 scale, memory, streaming, caching, and chaos-backpressure benchmark suite, baseline measurements, and automated GA budget gate for `cloud-migration-bridges`.
 
 For design targets and sizing methodology, see the [Scaling and Performance Guide](../architecture/04-scaling-and-performance-guide.md), [AWS S3 Advanced Spec](../specs/tier-1/10-aws-s3-advanced.md), [Secrets, Config & KMS Spec](../specs/tier-1/11-secrets-config-kms.md), and [Execution & OSS Launch Plan](../plan/execution-and-oss-launch-plan.md).
 

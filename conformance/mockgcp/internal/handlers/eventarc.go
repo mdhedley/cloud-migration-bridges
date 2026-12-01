@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/conformance/mockgcp/internal/state"
+	"github.com/mdhedley/cloud-migration-bridges/conformance/mockgcp/internal/state"
 )
 
 // EventarcHandler implements Eventarc Publishing v1 (:publishEvents on messageBuses & channels).

@@ -6,7 +6,7 @@ import {
   extractPubSubActorSubject,
   injectPubSubAuditAttributes,
   schemaModeFromEnv,
-} from "@gcp-migration-bridges/core";
+} from "@cloud-migration-bridges/core";
 import { PubSub, v1 } from "@google-cloud/pubsub";
 import {
   BatchEntryIdsNotDistinctException,
@@ -32,7 +32,7 @@ export const MAX_BATCH_ENTRIES = 10;
 export const MAX_VISIBILITY_TIMEOUT_SECONDS = 43_200;
 export const MAX_WAIT_TIME_SECONDS = 20;
 export const PURGE_COOLDOWN_MS = 60_000;
-const DEFAULT_RECEIPT_SECRET = "gcp-migration-bridges-stage2-sqs-receipt-secret";
+const DEFAULT_RECEIPT_SECRET = "cloud-migration-bridges-stage2-sqs-receipt-secret";
 
 export interface SqsSnsBridgeOptions extends BridgeClientOptions {
   readonly projectId?: string;
@@ -146,7 +146,7 @@ export class SQSClient extends BridgeClient<PubSub> {
 
   constructor(options: SqsSnsBridgeOptions = {}) {
     const projectId =
-      options.projectId ?? process.env["GCP_PROJECT_ID"] ?? "gcp-migration-bridges";
+      options.projectId ?? process.env["GCP_PROJECT_ID"] ?? "cloud-migration-bridges";
     const native = options.pubsub ?? new PubSub({ projectId });
     super(native, {
       schemaMode: options.schemaMode ?? schemaModeFromEnv(),
@@ -524,7 +524,7 @@ export class SNSClient extends BridgeClient<PubSub> {
 
   constructor(options: SqsSnsBridgeOptions = {}) {
     const projectId =
-      options.projectId ?? process.env["GCP_PROJECT_ID"] ?? "gcp-migration-bridges";
+      options.projectId ?? process.env["GCP_PROJECT_ID"] ?? "cloud-migration-bridges";
     const native = options.pubsub ?? new PubSub({ projectId });
     super(native, {
       schemaMode: options.schemaMode ?? schemaModeFromEnv(),

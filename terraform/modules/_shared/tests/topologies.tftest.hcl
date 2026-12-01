@@ -161,7 +161,7 @@ run "sidecar_spec_custom_port_digest_and_security_precedence" {
   }
 
   assert {
-    condition     = output.cloud_run_sidecar_container.image == "ghcr.io/mdhedley/gcp-migration-bridges/aws-s3-advanced@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    condition     = output.cloud_run_sidecar_container.image == "ghcr.io/mdhedley/cloud-migration-bridges/aws-s3-advanced@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     error_message = "OCI @sha256 digest tags must format without an extra colon."
   }
 
@@ -297,7 +297,7 @@ run "cloud_run_internal_all_traffic_http2_and_concurrency" {
   }
 
   assert {
-    condition     = google_cloud_run_v2_service.internal[0].template[0].containers[0].image == "ghcr.io/mdhedley/gcp-migration-bridges/aws-kinesis@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    condition     = google_cloud_run_v2_service.internal[0].template[0].containers[0].image == "ghcr.io/mdhedley/cloud-migration-bridges/aws-kinesis@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     error_message = "sha256:<64-hex> digest must format cleanly with a single @ separator."
   }
 }
@@ -398,7 +398,7 @@ run "null_fallback_for_non_nullable_defaulted_variables" {
   }
 
   assert {
-    condition     = output.cloud_run_sidecar_container != null && output.cloud_run_sidecar_container.image == "ghcr.io/mdhedley/gcp-migration-bridges/bridge-core:v0.1.0" && output.cloud_run_sidecar_container.resources.limits.cpu == "1000m"
+    condition     = output.cloud_run_sidecar_container != null && output.cloud_run_sidecar_container.image == "ghcr.io/mdhedley/cloud-migration-bridges/bridge-core:v0.1.0" && output.cloud_run_sidecar_container.resources.limits.cpu == "1000m"
     error_message = "Passing null to defaulted non-nullable variables must cleanly fall back to defaults without HCL crashes."
   }
 
@@ -435,7 +435,7 @@ run "cloud_run_service_name_respects_49_char_limit_without_trailing_hyphen" {
   }
 
   assert {
-    condition     = google_cloud_run_v2_service.internal[0].template[0].containers[0].image == "ghcr.io/mdhedley/gcp-migration-bridges/serverless-runtime-shims:v1.2.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    condition     = google_cloud_run_v2_service.internal[0].template[0].containers[0].image == "ghcr.io/mdhedley/cloud-migration-bridges/serverless-runtime-shims:v1.2.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     error_message = "Pinned tag@sha256:<64-hex> combo must format cleanly as repo:tag@sha256:..."
   }
 }

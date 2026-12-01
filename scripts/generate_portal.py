@@ -370,14 +370,14 @@ def render_index_html() -> str:
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>GCP Migration Bridges — Interactive Compatibility Portal</title>
+  <title>Cloud Migration Bridges — Interactive Compatibility Portal</title>
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
   <header class="portal-header">
     <div class="container header-inner">
       <div class="brand-block">
-        <p class="eyebrow">gcp-migration-bridges &middot; Manifest-Synchronized Explorer</p>
+        <p class="eyebrow">cloud-migration-bridges &middot; Manifest-Synchronized Explorer</p>
         <h1>Interactive Compatibility Portal</h1>
         <p class="subtitle">
           Explore AWS &amp; Azure to Google Cloud wire-protocol bridges across
@@ -498,7 +498,7 @@ def render_index_html() -> str:
 
 
 def render_styles_css() -> str:
-    return """/* Deterministic Stylesheet for GCP Migration Bridges Compatibility Portal */
+    return """/* Deterministic Stylesheet for Cloud Migration Bridges Compatibility Portal */
 :root {
   --bg: #f8fafc;
   --surface: #ffffff;
@@ -941,7 +941,7 @@ th {
 
 
 def render_app_js() -> str:
-    return """/* Interactive Compatibility Explorer for gcp-migration-bridges (F27) */
+    return """/* Interactive Compatibility Explorer for cloud-migration-bridges (F27) */
 (function () {
   "use strict";
 

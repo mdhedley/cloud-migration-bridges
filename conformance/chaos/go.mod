@@ -1,4 +1,4 @@
-module github.com/mdhedley/gcp-migration-bridges/conformance/chaos
+module github.com/mdhedley/cloud-migration-bridges/conformance/chaos
 
 go 1.24.0
 

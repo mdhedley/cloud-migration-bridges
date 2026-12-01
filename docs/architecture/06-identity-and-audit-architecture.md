@@ -13,7 +13,7 @@ While acceptable for headless single-tenant background workers, **ignoring calle
 2. **Spoofing Risk Without Cryptographic Verification:** Simply logging an unverified `RoleSessionName` or HTTP header is **repudiable**—a compromised caller could forge `user=ceo@corp.com` in audit trails unless the bridge cryptographically verifies the incoming token or SigV4/HMAC signature.
 3. **Coarse Blast Radius on Shared Gateways:** In `cloud_run_internal` VPC gateway deployments, multiple calling VMs or microservices may hit the same bridge endpoint with distinct AWS IAM roles or Azure Managed Identities expecting per-caller authorization boundaries.
 
-To solve this without sacrificing Day-1 zero-code ergonomics, `gcp-migration-bridges` implements a **3-Mode Configurable Identity & Audit Architecture (`AUTH_MODE`)** backed by **Google Cloud Workforce/Workload Identity Federation**, **Built-in AWS STS Session Binding**, **Per-RPC IAM Impersonation**, and **4-Layer Native Cloud Audit Log Attribution**.
+To solve this without sacrificing Day-1 zero-code ergonomics, `cloud-migration-bridges` implements a **3-Mode Configurable Identity & Audit Architecture (`AUTH_MODE`)** backed by **Google Cloud Workforce/Workload Identity Federation**, **Built-in AWS STS Session Binding**, **Per-RPC IAM Impersonation**, and **4-Layer Native Cloud Audit Log Attribution**.
 
 ---
 
@@ -101,7 +101,7 @@ sequenceDiagram
 
 Many enterprise web applications do **not** create a separate database client per HTTP request; instead, they maintain a single shared DynamoDB, Cosmos DB, or S3 client pool while still needing audit logs to record **which authenticated application user (`alice@corp.com`) triggered a query or mutation**.
 
-To support this pattern without requiring per-user GCP IAM policies or STS round trips on 50,000 QPS hot paths, `gcp-migration-bridges` supports **Verified Actor Context Propagation**:
+To support this pattern without requiring per-user GCP IAM policies or STS round trips on 50,000 QPS hot paths, `cloud-migration-bridges` supports **Verified Actor Context Propagation**:
 
 - **Stage 1 (Wire Bridge via SDK Middleware / Header):** Application HTTP/SDK middleware attaches `X-Bridge-Actor-Token: <User OIDC JWT>` (or verified AWS STS `SessionTags`). The bridge verifies the JWT signature locally in **< 0.05 ms** against cached JWKS public keys (preventing unauthenticated header spoofing!), executes the query using the workload's pooled gRPC connection, and stamps the verified user `sub`/`email`/`tenant` across Audit Layers 2, 3, and 4 below!
 - **Stage 2 (5-Language Wrapper SDKs):** First-class scoped context helpers across Python, TypeScript, Java, C#/.NET, and Go:
@@ -168,7 +168,7 @@ flowchart TB
    Even when a signature fails (`SignatureDoesNotMatch`), a JWT is expired, or an expression references restricted items—events that never reach the downstream GCP service—Layer 4 writes a non-repudiable entry to the locked audit sink:
    ```json
    {
-     "logName": "projects/my-gcp-prod/logs/gcp-migration-bridges%2Faudit",
+     "logName": "projects/my-gcp-prod/logs/cloud-migration-bridges%2Faudit",
      "severity": "NOTICE",
      "jsonPayload": {
        "schemaVersion": "bridge.audit.v1",
@@ -241,7 +241,7 @@ All Tier-1 Terraform modules expose uniform identity and audit variables alongsi
 
 ```hcl
 module "s3_hipaa_bridge" {
-  source = "github.com/mdhedley/gcp-migration-bridges//terraform/modules/aws-s3-advanced?ref=v0.1.0"
+  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/aws-s3-advanced?ref=v0.1.0"
 
   project_id          = var.project_id
   region              = var.region

@@ -3,7 +3,7 @@ import {
   type AuditActor,
   BridgeClient,
   type BridgeClientOptions,
-} from "@gcp-migration-bridges/core";
+} from "@cloud-migration-bridges/core";
 import { type KeyManagementServiceClient } from "@google-cloud/kms";
 import { type SecretManagerServiceClient } from "@google-cloud/secret-manager";
 import { appConfigSecretId, canonicalAad, normalizeSecretName, PrincipalCache, unwrapGkms, wrapGkms } from "./helpers.js";

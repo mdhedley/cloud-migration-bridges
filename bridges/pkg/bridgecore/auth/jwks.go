@@ -22,7 +22,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cache"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/cache"
 )
 
 const (

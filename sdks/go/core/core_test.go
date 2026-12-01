@@ -14,7 +14,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/mdhedley/gcp-migration-bridges/sdks/go/core"
+	"github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
 )
 
 type stage2GoldenFile struct {

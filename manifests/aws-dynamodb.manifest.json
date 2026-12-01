@@ -145,7 +145,7 @@
         "boto3.resource('dynamodb')",
         "session.client('dynamodb')"
       ],
-      "stage2WrapperPackage": "gcp-migration-bridges-aws-dynamodb",
+      "stage2WrapperPackage": "cloud-migration-bridges-aws-dynamodb",
       "nativeEscapeHatchType": "google.cloud.firestore_v1.Client"
     },
     "typescript": {
@@ -165,7 +165,7 @@
         "DynamoDBDocumentClient.from(",
         "new AWS.DynamoDB("
       ],
-      "stage2WrapperPackage": "@gcp-migration-bridges/aws-dynamodb",
+      "stage2WrapperPackage": "@cloud-migration-bridges/aws-dynamodb",
       "nativeEscapeHatchType": "@google-cloud/firestore.Firestore"
     },
     "java": {
@@ -184,7 +184,7 @@
         "DynamoDbAsyncClient.builder()",
         "DynamoDbEnhancedClient.builder()"
       ],
-      "stage2WrapperPackage": "dev.gcpbridges:aws-dynamodb",
+      "stage2WrapperPackage": "io.github.mdhedley:aws-dynamodb",
       "nativeEscapeHatchType": "com.google.cloud.firestore.Firestore"
     },
     "csharp": {
@@ -200,7 +200,7 @@
         "new AmazonDynamoDBClient(",
         "new DynamoDBContext("
       ],
-      "stage2WrapperPackage": "GcpMigrationBridges.Aws.DynamoDb",
+      "stage2WrapperPackage": "CloudMigrationBridges.Aws.DynamoDb",
       "nativeEscapeHatchType": "Google.Cloud.Firestore.FirestoreDb"
     },
     "go": {
@@ -217,7 +217,7 @@
         "dynamodb.NewFromConfig(",
         "dynamodb.New("
       ],
-      "stage2WrapperPackage": "github.com/mdhedley/gcp-migration-bridges/sdks/go/awsdynamodb",
+      "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/awsdynamodb",
       "nativeEscapeHatchType": "*firestore.Client"
     }
   },

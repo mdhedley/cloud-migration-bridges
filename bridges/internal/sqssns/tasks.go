@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/audit"
 )
 
 // CloudTasksClient enqueues delayed Pub/Sub publish tasks against Cloud Tasks v2

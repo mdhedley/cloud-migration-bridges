@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from gcp_migration_bridges.aws.sqs_sns import compile_pubsub_filter, matches_filter_policy
+from cloud_migration_bridges.aws.sqs_sns import compile_pubsub_filter, matches_filter_policy
 
 REPO_ROOT = Path(__file__).resolve().parents[5]
 GOLDEN_PATH = REPO_ROOT / "conformance" / "vectors" / "queries" / "sns-eventbridge-pattern.golden.json"
