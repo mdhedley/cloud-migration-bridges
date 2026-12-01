@@ -3,6 +3,11 @@ output "service_urls" {
   value       = { for k, svc in google_cloud_run_v2_service.bridge : k => svc.uri }
 }
 
+output "service_names" {
+  description = "Map of deployed canonical bridge slug to Cloud Run v2 service name."
+  value       = { for k, svc in google_cloud_run_v2_service.bridge : k => svc.name }
+}
+
 output "firestore_database_id" {
   description = "Ephemeral Firestore Native database name."
   value       = google_firestore_database.cohort.name
@@ -46,6 +51,11 @@ output "secret_name" {
 output "cloud_tasks_queue_name" {
   description = "Ephemeral Cloud Tasks queue name."
   value       = google_cloud_tasks_queue.cohort.name
+}
+
+output "eventarc_message_bus_id" {
+  description = "Ephemeral Eventarc Advanced MessageBus ID used by aws-eventbridge."
+  value       = google_eventarc_message_bus.cohort.message_bus_id
 }
 
 output "run_id" {

@@ -1204,6 +1204,70 @@ class RemediationAndAuthTests(unittest.TestCase):
             ],
         )
 
+    def test_destroy_scans_and_deletes_eventarc_message_bus_orphans(self) -> None:
+        run_id = "gh-46552121938-1"
+        deleted_cmds: list[list[str]] = []
+
+        def _fake_gcloud(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            if cmd[:3] == ["gcloud", "eventarc", "message-buses"] and "list" in cmd:
+                if not deleted_cmds:
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        json.dumps(
+                            [
+                                {
+                                    "name": f"projects/p/locations/us-central1/messageBuses/cohort-{run_id}-bus",
+                                    "labels": {"ci_ephemeral": "true", "run_id": run_id},
+                                },
+                                {
+                                    "name": "projects/p/locations/us-central1/messageBuses/unrelated-bus",
+                                    "labels": {"ci_ephemeral": "false"},
+                                },
+                            ]
+                        ),
+                        "",
+                    )
+                return subprocess.CompletedProcess(cmd, 0, "[]", "")
+            if cmd[0] == "gcloud" and "delete" in cmd:
+                deleted_cmds.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            return subprocess.CompletedProcess(cmd, 0, "[]", "")
+
+        orphans = scan_run_orphans(
+            project_id="gcp-migration-bridges-ci",
+            region="us-central1",
+            run_id=run_id,
+            run_cmd=_fake_gcloud,
+        )
+        self.assertEqual(len(orphans), 1)
+        self.assertEqual(orphans[0].resource_type, "eventarc_message_bus")
+        self.assertEqual(orphans[0].identifier, f"cohort-{run_id}-bus")
+
+        summary = destroy_and_verify_zero_orphans(
+            project_id="gcp-migration-bridges-ci",
+            region="us-central1",
+            run_id=run_id,
+            skip_terraform=True,
+            settle_seconds=0.0,
+            run_cmd=_fake_gcloud,
+        )
+        self.assertEqual(summary["remaining_orphans"], [])
+        self.assertEqual(summary["stragglers_deleted"], [f"eventarc_message_bus:cohort-{run_id}-bus"])
+        self.assertEqual(
+            deleted_cmds[0],
+            [
+                "gcloud",
+                "eventarc",
+                "message-buses",
+                "delete",
+                f"cohort-{run_id}-bus",
+                "--project=gcp-migration-bridges-ci",
+                "--location=us-central1",
+                "--quiet",
+            ],
+        )
+
     def test_c14_invokes_run_e2e_with_live_gcp_only_and_sts_bearer_env(self) -> None:
         import base64
         from conformance.cohort.runner.adapters import c14
