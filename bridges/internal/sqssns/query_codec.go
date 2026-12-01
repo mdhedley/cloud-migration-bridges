@@ -155,7 +155,7 @@ func newMeta() protocol.AWSResponseMetadata {
 // --- SQS Query/XML Handler (2012-11-05) ---
 
 func (h *Router) handleSQSQuery(w http.ResponseWriter, r *http.Request, op string, vals url.Values) error {
-	ctx := r.Context()
+	ctx := h.svc.withRequestEndpoint(r)
 	qName := extractQueueNameFromURLOrName(vals.Get("QueueUrl"), vals.Get("QueueName"), r.URL.Path)
 
 	switch op {

@@ -870,3 +870,178 @@ func TestBridgeTrustForwardedHostEnv(t *testing.T) {
 		t.Fatalf("expected invalid boolean error for %s, got %v", auth.EnvTrustForwardedHost, err)
 	}
 }
+
+func TestPoolOnlyWorkloadIdentityPoolSkipsLiveSTSClient(t *testing.T) {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("rsa.GenerateKey: %v", err)
+	}
+	const rsaKid = "pool-only-kid"
+	jwksBytes, _ := json.Marshal(map[string]any{
+		"keys": []map[string]any{
+			{
+				"kty": "RSA",
+				"use": "sig",
+				"alg": "RS256",
+				"kid": rsaKid,
+				"n":   base64.RawURLEncoding.EncodeToString(priv.N.Bytes()),
+				"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(priv.E)).Bytes()),
+			},
+		},
+	})
+
+	t.Setenv("OIDC_JWKS_JSON", string(jwksBytes))
+	t.Setenv("BRIDGE_E2E_TEST_JWT_SECRET", "")
+	t.Setenv("MOCKGCP_ENDPOINT", "")
+
+	const poolOnlyID = "projects/828643019387/locations/global/workloadIdentityPools/bridge-federated-test-pool"
+
+	// 1. Pool-only WORKLOAD_IDENTITY_POOL_ID with default GCPEndpoint and no MockGCP must NOT
+	// wire GCPSTSClient (Bearer JWT and AssumeRoleWithWebIdentity succeed with pool attribution).
+	t.Run("pool_only_skips_live_sts", func(t *testing.T) {
+		cfg := bridgecore.Config{
+			BridgeName: "test-pool-only",
+			ListenAddr: "127.0.0.1:0",
+			AuthMode:   auth.AuthModeFederatedPrincipal,
+			OIDC: bridgecore.OIDCConfig{
+				WorkloadIdentityPoolID: poolOnlyID,
+				Audiences:              []string{"gcp-migration-bridges"},
+			},
+			STS: bridgecore.STSConfig{
+				GCPEndpoint:     auth.DefaultGCPSTSEndpoint,
+				AWSAccountID:    "000000000000",
+				DefaultDuration: time.Hour,
+			},
+		}
+		rt, err := NewRuntime(context.Background(), cfg, Options{
+			BridgeName:      "test-pool-only",
+			EnableSTSBroker: true,
+			Handler:         http.NotFoundHandler(),
+		})
+		if err != nil {
+			t.Fatalf("NewRuntime(pool-only): %v", err)
+		}
+		defer rt.Server.Shutdown(context.Background())
+
+		jwtTok := signRS256TestToken(t, rsaKid, priv, "cohort-c01@corp.com", "gcp-migration-bridges")
+
+		// Bearer JWT authentication succeeds locally without hitting sts.googleapis.com.
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/", nil)
+		req.Header.Set("Authorization", "Bearer "+jwtTok)
+		p, _, err := rt.Authenticator.Authenticate(context.Background(), req)
+		if err != nil {
+			t.Fatalf("Authenticate Bearer JWT failed: %v", err)
+		}
+		if p.FederatedSubject != "cohort-c01@corp.com" || !strings.Contains(p.GCPPrincipal, poolOnlyID) {
+			t.Fatalf("unexpected principal: %+v", p)
+		}
+
+		// AssumeRoleWithWebIdentity succeeds locally without hitting sts.googleapis.com.
+		form := url.Values{
+			"Action":           {"AssumeRoleWithWebIdentity"},
+			"Version":          {"2011-06-15"},
+			"RoleArn":          {"arn:aws:iam::000000000000:role/cohort"},
+			"RoleSessionName":  {"cohort"},
+			"WebIdentityToken": {jwtTok},
+		}.Encode()
+		stsReq := httptest.NewRequest(http.MethodPost, "http://sts.localhost/", strings.NewReader(form))
+		stsReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		stsRec := httptest.NewRecorder()
+		rt.STSBroker.ServeHTTP(stsRec, stsReq)
+		if stsRec.Code != http.StatusOK {
+			t.Fatalf("AssumeRoleWithWebIdentity status=%d body=%s", stsRec.Code, stsRec.Body.String())
+		}
+	})
+
+	// 2. Pool-only ID with explicit non-default GCPEndpoint DOES invoke STS TokenExchanger.
+	t.Run("pool_only_with_explicit_sts_endpoint_uses_sts", func(t *testing.T) {
+		var stsHits atomic.Int32
+		stsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			stsHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "ya29.explicit-sts",
+				"token_type":   "Bearer",
+				"expires_in":   3600,
+			})
+		}))
+		defer stsSrv.Close()
+
+		cfg := bridgecore.Config{
+			BridgeName: "test-pool-explicit-sts",
+			ListenAddr: "127.0.0.1:0",
+			AuthMode:   auth.AuthModeFederatedPrincipal,
+			OIDC: bridgecore.OIDCConfig{
+				WorkloadIdentityPoolID: poolOnlyID,
+				Audiences:              []string{"gcp-migration-bridges"},
+			},
+			STS: bridgecore.STSConfig{
+				GCPEndpoint: stsSrv.URL,
+			},
+		}
+		rt, err := NewRuntime(context.Background(), cfg, Options{
+			BridgeName: "test-pool-explicit-sts",
+			Handler:    http.NotFoundHandler(),
+		})
+		if err != nil {
+			t.Fatalf("NewRuntime(explicit sts): %v", err)
+		}
+		defer rt.Server.Shutdown(context.Background())
+
+		jwtTok := signRS256TestToken(t, rsaKid, priv, "cohort-sts@corp.com", "gcp-migration-bridges")
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/", nil)
+		req.Header.Set("Authorization", "Bearer "+jwtTok)
+		if _, _, err := rt.Authenticator.Authenticate(context.Background(), req); err != nil {
+			t.Fatalf("Authenticate with explicit STS failed: %v", err)
+		}
+		if stsHits.Load() != 1 {
+			t.Fatalf("expected explicit STS endpoint to be called once, got %d", stsHits.Load())
+		}
+	})
+
+	// 3. Full provider path (/providers/...) with explicit STS endpoint continues to work.
+	t.Run("provider_path_preserves_sts_behavior", func(t *testing.T) {
+		var stsHits atomic.Int32
+		stsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			stsHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "ya29.provider-sts",
+				"token_type":   "Bearer",
+				"expires_in":   3600,
+			})
+		}))
+		defer stsSrv.Close()
+
+		cfg := bridgecore.Config{
+			BridgeName: "test-provider-sts",
+			ListenAddr: "127.0.0.1:0",
+			AuthMode:   auth.AuthModeFederatedPrincipal,
+			OIDC: bridgecore.OIDCConfig{
+				WorkloadIdentityPoolID: poolOnlyID + "/providers/github-oidc",
+				Audiences:              []string{"gcp-migration-bridges"},
+			},
+			STS: bridgecore.STSConfig{
+				GCPEndpoint: stsSrv.URL,
+			},
+		}
+		rt, err := NewRuntime(context.Background(), cfg, Options{
+			BridgeName: "test-provider-sts",
+			Handler:    http.NotFoundHandler(),
+		})
+		if err != nil {
+			t.Fatalf("NewRuntime(provider sts): %v", err)
+		}
+		defer rt.Server.Shutdown(context.Background())
+
+		jwtTok := signRS256TestToken(t, rsaKid, priv, "cohort-prov@corp.com", "gcp-migration-bridges")
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/", nil)
+		req.Header.Set("Authorization", "Bearer "+jwtTok)
+		if _, _, err := rt.Authenticator.Authenticate(context.Background(), req); err != nil {
+			t.Fatalf("Authenticate with provider STS failed: %v", err)
+		}
+		if stsHits.Load() != 1 {
+			t.Fatalf("expected provider STS endpoint to be called once, got %d", stsHits.Load())
+		}
+	})
+}

@@ -35,7 +35,7 @@ func (h *Router) handleSQSJSON(w http.ResponseWriter, r *http.Request, op string
 		})
 	}
 
-	ctx := r.Context()
+	ctx := h.svc.withRequestEndpoint(r)
 	switch op {
 	case "CreateQueue":
 		var req struct {

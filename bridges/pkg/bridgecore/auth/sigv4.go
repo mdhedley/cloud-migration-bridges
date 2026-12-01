@@ -729,6 +729,13 @@ func canonicalizeHeadersWithHost(r *http.Request, signedHeaders []string, hostOv
 	return b.String(), strings.Join(signedHeaders, ";")
 }
 
+// SanitizeForwardedHost extracts a single sanitized host[:port] value from
+// X-Bridge-Forwarded-Host, failing closed on empty, multi-valued, comma-list,
+// control-character, path/userinfo, or invalid host/port inputs.
+func SanitizeForwardedHost(r *http.Request) (string, bool) {
+	return sanitizeForwardedHost(r)
+}
+
 // sanitizeForwardedHost extracts a single sanitized host[:port] value from
 // X-Bridge-Forwarded-Host, failing closed on empty, multi-valued, comma-list,
 // control-character, path/userinfo, or invalid host/port inputs.
@@ -748,6 +755,13 @@ func sanitizeForwardedHost(r *http.Request) (string, bool) {
 		}
 		found = trimmed
 	}
+	return SanitizeHost(found)
+}
+
+// SanitizeHost validates a single host[:port] value, failing closed on empty,
+// comma-list, control-character, path/userinfo, or invalid host/port inputs.
+func SanitizeHost(raw string) (string, bool) {
+	found := strings.TrimSpace(raw)
 	if found == "" {
 		return "", false
 	}
