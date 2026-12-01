@@ -1730,3 +1730,119 @@ func TestAzBlobPutBlockListIfNoneMatchStarSendsIfGenerationMatchZeroAndHandlesRa
 		t.Fatalf("If-Match PutBlockList unexpectedly sent ifGenerationMatch=0: %v", cqOw)
 	}
 }
+
+func TestAzBlobGetAccountProperties(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	store := gcsstore.NewMemoryBackend()
+	if _, err := store.CreateBucket(context.Background(), "testcontainer", false); err != nil {
+		t.Fatal(err)
+	}
+	deriver, err := auth.NewHMACUDKDeriver(bytes.Repeat([]byte{0x61}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer deriver.Close()
+
+	h := NewHandler(HandlerOptions{
+		Store:       store,
+		AccountName: "e2e",
+		UDKDeriver:  deriver,
+		Clock:       func() time.Time { return now },
+	})
+
+	// 1. Account-level GET /{acct}?restype=account&comp=properties and GET /?restype=account&comp=properties return 200 OK with HNS/SKU headers.
+	for _, target := range []string{
+		"/e2e?restype=account&comp=properties",
+		"/?restype=account&comp=properties",
+		"/e2e/testcontainer?restype=account&comp=properties",
+	} {
+		rr := doAzReq(h, http.MethodGet, target, nil, nil)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d, want 200 (body=%s)", target, rr.Code, rr.Body.String())
+		}
+		if got := rr.Header().Get("x-ms-account-kind"); got != "StorageV2" {
+			t.Fatalf("GET %s x-ms-account-kind = %q, want StorageV2", target, got)
+		}
+		if got := rr.Header().Get("x-ms-sku-name"); got != "Standard_LRS" {
+			t.Fatalf("GET %s x-ms-sku-name = %q, want Standard_LRS", target, got)
+		}
+		if got := rr.Header().Get("x-ms-is-hns-enabled"); got != "false" {
+			t.Fatalf("GET %s x-ms-is-hns-enabled = %q, want false", target, got)
+		}
+		if rr.Body.Len() != 0 {
+			t.Fatalf("GET %s expected empty body, got %q", target, rr.Body.String())
+		}
+	}
+
+	// 2. OperationClassifier classifies restype=account&comp=properties as GetAccountInfo / ClassControlRead.
+	clsReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8089/e2e/testcontainer?restype=account&comp=properties", nil)
+	evalReq, ok := h.OperationClassifier(clsReq, protocol.Classification{})
+	if !ok || evalReq.Operation != "GetAccountInfo" || evalReq.Class != cpguard.ClassControlRead {
+		t.Fatalf("OperationClassifier = (%+v, %v), want GetAccountInfo ClassControlRead", evalReq, ok)
+	}
+
+	// 3. Unsupported comp on restype=account returns 400 InvalidQueryParameterValue.
+	badComp := doAzReq(h, http.MethodGet, "/e2e?restype=account&comp=unknown", nil, nil)
+	if badComp.Code != http.StatusBadRequest {
+		t.Fatalf("GET restype=account&comp=unknown = %d, want 400", badComp.Code)
+	}
+
+	// 4. Container-scoped UDK SAS (rclone style) with sp=r or sp=l succeeds on GET /e2e/testcontainer?restype=account&comp=properties,
+	// while write-only sp=w is rejected with 403 AuthorizationPermissionMismatch.
+	udk := auth.UserDelegationKey{
+		SignedOid:     "oid-acct",
+		SignedTid:     "tid-acct",
+		SignedStart:   now.Add(-5 * time.Minute).Format("2006-01-02T15:04:05Z"),
+		SignedExpiry:  now.Add(1 * time.Hour).Format("2006-01-02T15:04:05Z"),
+		SignedService: "b",
+		SignedVersion: "2024-11-04",
+	}
+	keyBytes, err := deriver.DeriveUDK(context.Background(), udk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	udk.Value = base64.StdEncoding.EncodeToString(keyBytes)
+
+	for _, tc := range []struct {
+		sp       string
+		wantCode int
+	}{
+		{sp: "r", wantCode: http.StatusOK},
+		{sp: "l", wantCode: http.StatusOK},
+		{sp: "w", wantCode: http.StatusForbidden},
+	} {
+		params := map[string]string{
+			"sv": "2024-11-04",
+			"sr": "c",
+			"sp": tc.sp,
+			"st": now.Add(-1 * time.Minute).Format("2006-01-02T15:04:05Z"),
+			"se": now.Add(1 * time.Hour).Format("2006-01-02T15:04:05Z"),
+		}
+		sig, err := auth.SignUserDelegationSAS(udk, "e2e", "testcontainer", "", params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodGet, "https://azure-blob-storage-xyz-uc.a.run.app/e2e/testcontainer?restype=account&comp=properties", nil)
+		q := req.URL.Query()
+		q.Set("sv", params["sv"])
+		q.Set("sr", params["sr"])
+		q.Set("sp", params["sp"])
+		q.Set("st", params["st"])
+		q.Set("se", params["se"])
+		q.Set("skoid", udk.SignedOid)
+		q.Set("sktid", udk.SignedTid)
+		q.Set("skt", udk.SignedStart)
+		q.Set("ske", udk.SignedExpiry)
+		q.Set("sks", udk.SignedService)
+		q.Set("skv", udk.SignedVersion)
+		q.Set("sig", sig)
+		req.URL.RawQuery = q.Encode()
+		req.Header.Set("x-ms-version", "2024-11-04")
+
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		if rr.Code != tc.wantCode {
+			t.Fatalf("UDK SAS sp=%q GET restype=account&comp=properties = %d, want %d (body=%s)", tc.sp, rr.Code, tc.wantCode, rr.Body.String())
+		}
+	}
+}

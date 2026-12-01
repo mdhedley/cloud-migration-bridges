@@ -1188,15 +1188,33 @@ func TestAzureSASPathTraversalAndHeaderValidation(t *testing.T) {
 		return q.Encode()
 	}
 
-	// Valid blobs inside /docs (including URL-encoded spaces) succeed.
+	// Valid blobs inside /docs (including URL-encoded spaces and single-encoded '%2F' blob path separators) succeed.
 	for _, validURL := range []string{
 		"http://myacct.blob.core.windows.net/docs/readme.txt?" + buildQuery(nil),
 		"http://myacct.blob.core.windows.net/docs/sub/file.txt?" + buildQuery(nil),
 		"http://myacct.blob.core.windows.net/docs/my%20file.txt?" + buildQuery(nil),
+		"http://myacct.blob.core.windows.net/docs/a%2Fb.txt?" + buildQuery(nil),
+		"http://myacct.blob.core.windows.net/myacct/docs/cohort%2Frclone-1%2Ffile.txt?" + buildQuery(nil),
 	} {
 		okReq := httptest.NewRequest(http.MethodGet, validURL, nil)
 		if _, err := auth.VerifyUserDelegationSAS(context.Background(), okReq, "myacct", deriver, clock); err != nil {
 			t.Fatalf("valid sr=c blob %q failed: %v", validURL, err)
+		}
+	}
+
+	// Path-style /e2e/docs/cohort%2Frclone-1%2Ffile.txt with single-encoded '%2F' in blob segments also succeeds (including Cloud Run Host).
+	e2eSig, err := auth.SignUserDelegationSAS(udk, "e2e", "docs", "", sasParams)
+	if err != nil {
+		t.Fatalf("SignUserDelegationSAS e2e: %v", err)
+	}
+	e2eQuery := buildQuery(map[string]string{"sig": e2eSig})
+	for _, validE2EURL := range []string{
+		"http://127.0.0.1:8089/e2e/docs/cohort%2Frclone-1%2Ffile.txt?" + e2eQuery,
+		"https://azure-blob-storage-xyz-uc.a.run.app/e2e/docs/cohort%2Frclone-1%2Ffile.txt?" + e2eQuery,
+	} {
+		okReq := httptest.NewRequest(http.MethodGet, validE2EURL, nil)
+		if _, err := auth.VerifyUserDelegationSAS(context.Background(), okReq, "e2e", deriver, clock); err != nil {
+			t.Fatalf("valid e2e sr=c blob %q failed: %v", validE2EURL, err)
 		}
 	}
 
@@ -1206,6 +1224,7 @@ func TestAzureSASPathTraversalAndHeaderValidation(t *testing.T) {
 		rawURL  string // If non-empty, parsed via httptest.NewRequest to exercise Go's real URL parser.
 		path    string
 		rawPath string
+		acct    string
 	}{
 		{name: "dotdot_path", path: "/docs/../secret-container/key.txt"},
 		{name: "encoded_dotdot_rawpath", path: "/docs/../secret-container/key.txt", rawPath: "/docs/%2e%2e/secret-container/key.txt"},
@@ -1220,10 +1239,18 @@ func TestAzureSASPathTraversalAndHeaderValidation(t *testing.T) {
 		{name: "double_encoded_backslash", rawURL: "http://myacct.blob.core.windows.net/docs/a%255c..%255csecret?" + buildQuery(nil)},
 		{name: "double_encoded_nul_byte", rawURL: "http://myacct.blob.core.windows.net/docs/file%2500.txt?" + buildQuery(nil)},
 		{name: "malformed_percent_escape", path: "/docs/bad%ZZ.txt"},
-		{name: "encoded_slash_in_segment", path: "/docs/a/b.txt", rawPath: "/docs/a%2Fb.txt"},
+		{name: "encoded_slash_in_container", rawURL: "http://myacct.blob.core.windows.net/docs%2Fa/b.txt?" + buildQuery(nil)},
+		{name: "encoded_slash_in_path_style_container", path: "/e2e/docs/a/b.txt", rawPath: "/e2e/docs%2Fa/b.txt", acct: "e2e"},
+		{name: "encoded_slash_in_path_style_account", path: "/e2e/docs/b.txt", rawPath: "/e2e%2Fother/docs/b.txt", acct: "e2e"},
+		{name: "double_encoded_slash_in_blob", rawURL: "http://myacct.blob.core.windows.net/docs/a%252Fb.txt?" + buildQuery(nil)},
+		{name: "encoded_slash_with_dotdot", rawURL: "http://myacct.blob.core.windows.net/docs/a%2F..%2Fb.txt?" + buildQuery(nil)},
 	}
 	for _, tc := range traversalCases {
 		t.Run("UDK_"+tc.name, func(t *testing.T) {
+			acct := tc.acct
+			if acct == "" {
+				acct = "myacct"
+			}
 			var req *http.Request
 			if tc.rawURL != "" {
 				req = httptest.NewRequest(http.MethodGet, tc.rawURL, nil)
@@ -1232,7 +1259,7 @@ func TestAzureSASPathTraversalAndHeaderValidation(t *testing.T) {
 				req.URL.Path = tc.path
 				req.URL.RawPath = tc.rawPath
 			}
-			if _, err := auth.VerifyUserDelegationSAS(context.Background(), req, "myacct", deriver, clock); !errors.Is(err, auth.ErrInvalidSAS) {
+			if _, err := auth.VerifyUserDelegationSAS(context.Background(), req, acct, deriver, clock); !errors.Is(err, auth.ErrInvalidSAS) {
 				t.Fatalf("UDK traversal %s (Path=%q RawPath=%q): err = %v, want ErrInvalidSAS", tc.name, req.URL.Path, req.URL.RawPath, err)
 			}
 		})
@@ -1277,26 +1304,65 @@ func TestAzureSASPathTraversalAndHeaderValidation(t *testing.T) {
 	}
 
 	svcQ := signServiceSAS("2022-11-02")
-	for _, validPath := range []string{"/docs/ok.txt", "/docs/sub/file.txt", "/docs/my%20file.txt"} {
+	for _, validPath := range []string{
+		"/docs/ok.txt",
+		"/docs/sub/file.txt",
+		"/docs/my%20file.txt",
+		"/docs/a%2Fb.txt",
+		"/myacct/docs/cohort%2Frclone-1%2Ffile.txt",
+	} {
 		okSvcReq := httptest.NewRequest(http.MethodGet, "http://myacct.blob.core.windows.net"+validPath+"?"+svcQ.Encode(), nil)
 		if _, _, err := auth.VerifyAccountOrServiceSAS(context.Background(), okSvcReq, "myacct", secrets, clock); err != nil {
 			t.Fatalf("valid Service SAS %q failed: %v", validPath, err)
 		}
 	}
 
+	e2eSecrets := auth.NewStaticSecretProvider(&auth.HMACKeyRecord{
+		KeyID:  "e2e",
+		Secret: acctKey,
+		Cloud:  auth.CloudAzure,
+	})
+	defer e2eSecrets.Close()
+	e2eSvcQ := url.Values{
+		"sv": {"2022-11-02"},
+		"sr": {"c"},
+		"sp": {"rl"},
+		"se": {now.Add(time.Hour).Format("2006-01-02T15:04:05Z")},
+	}
+	e2eSvcSTS := strings.Join([]string{
+		e2eSvcQ.Get("sp"), "", e2eSvcQ.Get("se"), "/blob/e2e/docs",
+		"", "", "", e2eSvcQ.Get("sv"), e2eSvcQ.Get("sr"), "", "", "", "", "", "", "",
+	}, "\n")
+	e2eSvcMac := hmac.New(sha256.New, acctKey)
+	e2eSvcMac.Write([]byte(e2eSvcSTS))
+	e2eSvcQ.Set("sig", base64.StdEncoding.EncodeToString(e2eSvcMac.Sum(nil)))
+	okE2ESvcReq := httptest.NewRequest(http.MethodGet, "https://azure-blob-storage-xyz-uc.a.run.app/e2e/docs/cohort%2Frclone-1%2Ffile.txt?"+e2eSvcQ.Encode(), nil)
+	if _, _, err := auth.VerifyAccountOrServiceSAS(context.Background(), okE2ESvcReq, "e2e", e2eSecrets, clock); err != nil {
+		t.Fatalf("valid e2e Service SAS with encoded slash failed: %v", err)
+	}
+
 	for _, tc := range traversalCases {
 		t.Run("ServiceSAS_"+tc.name, func(t *testing.T) {
+			acct := tc.acct
+			sp := secrets
+			qEnc := svcQ.Encode()
+			if acct == "e2e" {
+				sp = e2eSecrets
+				qEnc = e2eSvcQ.Encode()
+			} else {
+				acct = "myacct"
+			}
 			var req *http.Request
 			if tc.rawURL != "" {
 				// Replace query string with valid Service SAS query.
 				base := strings.SplitN(tc.rawURL, "?", 2)[0]
-				req = httptest.NewRequest(http.MethodGet, base+"?"+svcQ.Encode(), nil)
+				req = httptest.NewRequest(http.MethodGet, base+"?"+qEnc, nil)
 			} else {
-				req = httptest.NewRequest(http.MethodGet, "http://myacct.blob.core.windows.net/docs/ok.txt?"+svcQ.Encode(), nil)
+				req = httptest.NewRequest(http.MethodGet, "http://myacct.blob.core.windows.net/docs/ok.txt?"+qEnc, nil)
 				req.URL.Path = tc.path
 				req.URL.RawPath = tc.rawPath
 			}
-			if _, _, err := auth.VerifyAccountOrServiceSAS(context.Background(), req, "myacct", secrets, clock); !errors.Is(err, auth.ErrInvalidSAS) {
+			if _, _, err := auth.VerifyAccountOrServiceSAS(context.Background(), req, acct, sp, clock); !errors.Is(err, auth.ErrInvalidSAS) {
 				t.Fatalf("Service SAS traversal %s (Path=%q RawPath=%q): err = %v, want ErrInvalidSAS", tc.name, req.URL.Path, req.URL.RawPath, err)
 			}
 		})
@@ -1307,6 +1373,84 @@ func TestAzureSASPathTraversalAndHeaderValidation(t *testing.T) {
 	badSVReq := httptest.NewRequest(http.MethodGet, "http://myacct.blob.core.windows.net/docs/ok.txt?"+badSVQ.Encode(), nil)
 	if _, _, err := auth.VerifyAccountOrServiceSAS(context.Background(), badSVReq, "myacct", secrets, clock); !errors.Is(err, auth.ErrInvalidSAS) {
 		t.Fatalf("Service SAS invalid sv=9999-99-99 err = %v, want ErrInvalidSAS", err)
+	}
+
+	// Table and Queue SAS MUST keep strict encoded-slash rejection.
+	for _, strictCase := range []struct {
+		name   string
+		rawURL string
+	}{
+		{name: "table_encoded_slash", rawURL: "http://127.0.0.1:8902/table/myacct/my%2Ftable?" + svcQ.Encode()},
+		{name: "queue_encoded_slash", rawURL: "http://127.0.0.1:8901/queue/myacct/my%2Fqueue?" + svcQ.Encode()},
+	} {
+		req := httptest.NewRequest(http.MethodGet, strictCase.rawURL, nil)
+		if _, _, err := auth.VerifyAccountOrServiceSAS(context.Background(), req, "myacct", secrets, clock); !errors.Is(err, auth.ErrInvalidSAS) {
+			t.Fatalf("%s err = %v, want ErrInvalidSAS", strictCase.name, err)
+		}
+	}
+}
+
+func TestVerifyUserDelegationSASCloudRunHost(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	deriver, err := auth.NewHMACUDKDeriver(bytes.Repeat([]byte{0x42}, 32))
+	if err != nil {
+		t.Fatalf("NewHMACUDKDeriver: %v", err)
+	}
+	defer deriver.Close()
+
+	udk := auth.UserDelegationKey{
+		SignedOid:     "oid-cohort",
+		SignedTid:     "tid-cohort",
+		SignedStart:   now.Add(-5 * time.Minute).Format("2006-01-02T15:04:05Z"),
+		SignedExpiry:  now.Add(2 * time.Hour).Format("2006-01-02T15:04:05Z"),
+		SignedService: "b",
+		SignedVersion: "2024-11-04",
+	}
+	keyBytes, err := deriver.DeriveUDK(context.Background(), udk)
+	if err != nil {
+		t.Fatalf("DeriveUDK: %v", err)
+	}
+	udk.Value = base64.StdEncoding.EncodeToString(keyBytes)
+
+	sasParams := map[string]string{
+		"sv": "2024-11-04",
+		"sr": "c",
+		"sp": "racwdl",
+		"st": now.Add(-1 * time.Minute).Format("2006-01-02T15:04:05Z"),
+		"se": now.Add(1 * time.Hour).Format("2006-01-02T15:04:05Z"),
+	}
+	sig, err := auth.SignUserDelegationSAS(udk, "e2e", "mybucket", "", sasParams)
+	if err != nil {
+		t.Fatalf("SignUserDelegationSAS: %v", err)
+	}
+	q := url.Values{
+		"sv":    {"2024-11-04"},
+		"sr":    {"c"},
+		"sp":    {"racwdl"},
+		"st":    {sasParams["st"]},
+		"se":    {sasParams["se"]},
+		"skoid": {udk.SignedOid},
+		"sktid": {udk.SignedTid},
+		"skt":   {udk.SignedStart},
+		"ske":   {udk.SignedExpiry},
+		"sks":   {udk.SignedService},
+		"skv":   {udk.SignedVersion},
+		"sig":   {sig},
+	}.Encode()
+
+	req := httptest.NewRequest(http.MethodGet, "https://azure-blob-storage-xyz-uc.a.run.app/e2e/mybucket/cohort/run1/obj.txt?"+q, nil)
+	p, err := auth.VerifyUserDelegationSAS(context.Background(), req, "e2e", deriver, clock)
+	if err != nil {
+		t.Fatalf("VerifyUserDelegationSAS on Cloud Run host with AzureAccountName=e2e failed: %v", err)
+	}
+	if p.AccountName != "e2e" || p.SignedOid != "oid-cohort" {
+		t.Fatalf("unexpected SASPrincipal: %+v", p)
+	}
+
+	// Regression check: without AzureAccountName, Cloud Run hostname overrides 'e2e' and fails verification.
+	if _, err := auth.VerifyUserDelegationSAS(context.Background(), req, "", deriver, clock); !errors.Is(err, auth.ErrInvalidSAS) {
+		t.Fatalf("VerifyUserDelegationSAS with empty accountName on Cloud Run host err = %v, want ErrInvalidSAS", err)
 	}
 }
 

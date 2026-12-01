@@ -362,10 +362,10 @@ class AdapterContext:
         target_bridge = self._resolve_sts_bridge(bridge)
         if target_bridge is None:
             return None
-        if not force_refresh and target_bridge in self._sts_creds_by_bridge:
-            return self._sts_creds_by_bridge[target_bridge]
-        if not force_refresh and self._sts_creds is not None and bridge == target_bridge:
-            return self._sts_creds
+        if not force_refresh:
+            cached = self._sts_creds_by_bridge.get(target_bridge)
+            if cached is not None:
+                return cached
 
         subj = actor or f"cohort-{self.entry.cohort_id.lower()}-{self.run_id}@corp.com"
         jwt_tok = self.mint_jwt(subj)

@@ -375,6 +375,14 @@ resource "google_cloud_run_v2_service" "bridge" {
           value = sha256("kinesis-hmac-${var.run_id}")
         }
       }
+
+      dynamic "env" {
+        for_each = each.key == "azure-blob-storage" ? [1] : []
+        content {
+          name  = "AZURE_STORAGE_ACCOUNT"
+          value = "e2e"
+        }
+      }
     }
   }
 }
