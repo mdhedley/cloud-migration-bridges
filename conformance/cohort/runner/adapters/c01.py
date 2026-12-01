@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import shutil
+import tempfile
 import urllib.parse
 import uuid
+from pathlib import Path
 from typing import Any
 
 from .base import (
@@ -37,9 +40,32 @@ def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
         checks.append(f"compiled_python_samples:{len(py_samples)}")
 
     if shutil.which("go") and (go_dir / "go.mod").is_file():
-        proc = ctx.run_cmd(["go", "build", "./..."], cwd=go_dir, timeout=180.0)
-        if proc.returncode == 0:
-            checks.append("compiled_gov2_dynamodb_scenarios")
+        go_tmp = Path(tempfile.mkdtemp(prefix="cohort-c01-go-"))
+        try:
+            existing_flags = os.environ.get("GOFLAGS", "").strip()
+            go_flags = f"{existing_flags} -modcacherw".strip() if "-modcacherw" not in existing_flags else existing_flags
+            go_env = {
+                "GOCACHE": str(go_tmp / "gocache"),
+                "GOMODCACHE": str(go_tmp / "gomodcache"),
+                "GOPATH": str(go_tmp / "gopath"),
+                "GOFLAGS": go_flags,
+            }
+            proc = ctx.run_cmd(["go", "build", "./..."], cwd=go_dir, env=go_env, timeout=180.0)
+            if proc.returncode == 0:
+                checks.append("compiled_gov2_dynamodb_scenarios")
+        finally:
+            for root_p, dirs, files in os.walk(go_tmp):
+                for d in dirs:
+                    try:
+                        os.chmod(os.path.join(root_p, d), 0o700)
+                    except OSError:
+                        pass
+                for f in files:
+                    try:
+                        os.chmod(os.path.join(root_p, f), 0o600)
+                    except OSError:
+                        pass
+            shutil.rmtree(go_tmp, ignore_errors=True)
 
     tag = uuid.uuid4().hex[:8]
     actor = f"c01-{ctx.run_id}-{tag}@corp.com"

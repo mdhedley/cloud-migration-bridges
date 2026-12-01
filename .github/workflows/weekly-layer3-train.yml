@@ -59,7 +59,26 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.gate-and-diff.outputs.target_sha }}
-          fetch-depth: 0
+          fetch-depth: 1
+
+      - name: Reclaim Runner Disk Space
+        run: |
+          set -euo pipefail
+          echo "=== Disk usage before cleanup ==="
+          df -h / "${RUNNER_TEMP}"
+          sudo rm -rf \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/share/swift \
+            /usr/local/share/boost \
+            /usr/local/julia* \
+            /usr/local/share/chromium \
+            /opt/google/chrome || true
+          docker system prune -af --volumes || true
+          echo "=== Disk usage after cleanup ==="
+          df -h / "${RUNNER_TEMP}"
 
       - name: Prepare Run Metadata
         env:
@@ -125,7 +144,7 @@ jobs:
         run: |
           set -euo pipefail
           uv venv "${RUNNER_TEMP}/cohort-venv"
-          uv pip install --python "${RUNNER_TEMP}/cohort-venv/bin/python" -e conformance/cohort/runner
+          uv pip install --no-cache --python "${RUNNER_TEMP}/cohort-venv/bin/python" -e conformance/cohort/runner
           "${RUNNER_TEMP}/cohort-venv/bin/python" -c "import boto3, duckdb, cryptography, conformance.cohort.runner.up, conformance.cohort.runner.verify, conformance.cohort.runner.destroy, google.cloud.firestore, google.cloud.spanner, google.cloud.bigtable, google.cloud.storage, google.cloud.pubsub_v1, google.cloud.secretmanager, google.cloud.kms, google.cloud.logging; print('cohort-venv ok')"
           echo "${RUNNER_TEMP}/cohort-venv/bin" >> "${GITHUB_PATH}"
 
@@ -145,6 +164,20 @@ jobs:
           rm -f "${RUNNER_TEMP}/rclone.deb"
           rclone version | tee /dev/stderr | grep -q "v1.76.0"
 
+      - name: Pre-Flight Expired Straggler Sweep
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_CI_PROJECT_ID }}
+          GCP_REGION: ${{ vars.GCP_CI_REGION || 'us-central1' }}
+          RUN_ID: ${{ env.RUN_ID }}
+        run: |
+          set -euo pipefail
+          PYTHON_BIN="${{ runner.temp }}/cohort-venv/bin/python"
+          PYTHONDONTWRITEBYTECODE=1 "${PYTHON_BIN}" -m conformance.cohort.runner.destroy \
+            --project-id "${GCP_PROJECT_ID}" \
+            --region "${GCP_REGION}" \
+            --run-id "${RUN_ID}" \
+            --sweep-expired-only
+
       - name: Execute Cohort Provision, Verification & Audit
         id: cohort_run
         continue-on-error: true
@@ -162,8 +195,17 @@ jobs:
           GCP_COHORT_TEST_KMS_KEY_ID: projects/${{ vars.GCP_CI_PROJECT_ID }}/locations/${{ vars.GCP_CI_REGION || 'us-central1' }}/keyRings/bridge-ci-persistent-ring/cryptoKeys/bridge-cohort-test-key
           GCP_FEDERATED_TEST_POOL: ${{ vars.GCP_FEDERATED_TEST_POOL }}
         run: |
+          set -euo pipefail
           echo "Running Layer 3 Cohort (${COHORT_IDS}) run_id=${RUN_ID} in ${GCP_PROJECT_ID} (expires=${EXPIRES_EPOCH})..."
-          make PYTHON="${{ runner.temp }}/cohort-venv/bin/python" cohort-up cohort-verify
+          echo "=== Disk usage before cohort-up ==="
+          df -h / "${RUNNER_TEMP}"
+          make PYTHON="${{ runner.temp }}/cohort-venv/bin/python" cohort-up
+          echo "=== Disk usage after cohort-up ==="
+          df -h / "${RUNNER_TEMP}"
+          docker system df || true
+          make PYTHON="${{ runner.temp }}/cohort-venv/bin/python" cohort-verify
+          echo "=== Disk usage after cohort-verify ==="
+          df -h / "${RUNNER_TEMP}"
 
       - name: Guaranteed Ephemeral Stack Teardown (Backed by 30m GCP TTL Reaper)
         if: always() && steps.wif_auth.outcome == 'success'
@@ -175,12 +217,14 @@ jobs:
           RUN_ID: ${{ env.RUN_ID }}
           TTL_SECONDS: ${{ env.TTL_SECONDS }}
           EXPIRES_EPOCH: ${{ env.EXPIRES_EPOCH }}
+          SWEEP_EXPIRED: "true"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GCP_CI_TRAIN_SA: ${{ vars.GCP_CI_TRAIN_SA }}
           GCP_STS_KMS_KEY_ID: ${{ vars.GCP_STS_KMS_KEY_ID }}
           GCP_COHORT_TEST_KMS_KEY_ID: projects/${{ vars.GCP_CI_PROJECT_ID }}/locations/${{ vars.GCP_CI_REGION || 'us-central1' }}/keyRings/bridge-ci-persistent-ring/cryptoKeys/bridge-cohort-test-key
           GCP_FEDERATED_TEST_POOL: ${{ vars.GCP_FEDERATED_TEST_POOL }}
         run: |
+          rm -rf "${RUNNER_TEMP}"/cohort-checkouts-* && docker system prune -af >/dev/null 2>&1 || true
           PYTHON_BIN="${{ runner.temp }}/cohort-venv/bin/python"
           if [ ! -x "${PYTHON_BIN}" ]; then
             PYTHON_BIN="python3"

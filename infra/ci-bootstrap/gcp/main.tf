@@ -456,6 +456,11 @@ resource "google_project_iam_member" "reaper_perms" {
     "roles/run.admin",
     "roles/pubsub.admin",
     "roles/storage.admin",
+    "roles/datastore.owner",
+    "roles/secretmanager.admin",
+    "roles/cloudtasks.admin",
+    "roles/eventarc.admin",
+    "roles/workflows.admin",
   ])
   project = var.project_id
   role    = each.value
