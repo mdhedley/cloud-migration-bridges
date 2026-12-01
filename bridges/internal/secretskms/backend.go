@@ -20,6 +20,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"math/big"
 	"net/http"
@@ -32,6 +33,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/gcpclient"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
@@ -1824,36 +1826,84 @@ func (b *Backend) doGCPJSON(ctx context.Context, baseURL, method, path string, b
 	return data, resp.StatusCode, nil
 }
 
-func mapGCPHTTPStatus(op string, code int) error {
+func extractGCPUpstreamSnippet(body []byte) string {
+	trimmed := strings.TrimSpace(string(body))
+	if trimmed == "" {
+		return ""
+	}
+	var googleErr struct {
+		Error struct {
+			Message string `json:"message"`
+			Status  string `json:"status"`
+		} `json:"error"`
+		Message string `json:"message"`
+	}
+	msg := ""
+	if json.Unmarshal(body, &googleErr) == nil {
+		if googleErr.Error.Message != "" {
+			if googleErr.Error.Status != "" {
+				msg = googleErr.Error.Status + ": " + googleErr.Error.Message
+			} else {
+				msg = googleErr.Error.Message
+			}
+		} else if googleErr.Message != "" {
+			msg = googleErr.Message
+		}
+	}
+	if msg == "" {
+		msg = trimmed
+	}
+	if len(msg) > 512 {
+		msg = msg[:512]
+	}
+	return errmap.SanitizeWireMessage(msg)
+}
+
+func mapGCPHTTPStatus(op string, code int, body []byte) error {
+	snippet := extractGCPUpstreamSnippet(body)
 	switch code {
 	case http.StatusNotFound:
+		if snippet != "" {
+			return fmt.Errorf("%w: %s: %s", errNotFound, op, snippet)
+		}
 		return errNotFound
 	case http.StatusConflict:
 		return errAlreadyExists
 	case http.StatusForbidden, http.StatusUnauthorized:
-		return errAccessDenied
+		slog.Warn("secretskms: upstream GCP access denied", "op", op, "status", code, "detail", snippet)
+		if snippet != "" {
+			return fmt.Errorf("%w: %s (HTTP %d): %s", errAccessDenied, op, code, snippet)
+		}
+		return fmt.Errorf("%w: %s (HTTP %d)", errAccessDenied, op, code)
 	case http.StatusBadRequest:
+		if snippet != "" {
+			return fmt.Errorf("%w: %s: %s", errInvalidRequest, op, snippet)
+		}
 		return errInvalidRequest
 	default:
+		slog.Warn("secretskms: upstream GCP request failed", "op", op, "status", code, "detail", snippet)
+		if snippet != "" {
+			return fmt.Errorf("gcp %s failed with status %d: %s", op, code, snippet)
+		}
 		return fmt.Errorf("gcp %s failed with status %d", op, code)
 	}
 }
 
 func (b *Backend) liveGCPCreateSecret(ctx context.Context, gcpID, payload string) error {
-	_, code, err := b.doGCPJSON(ctx, b.secretManagerEndpoint, http.MethodPost,
+	data, code, err := b.doGCPJSON(ctx, b.secretManagerEndpoint, http.MethodPost,
 		fmt.Sprintf("/v1/projects/%s/secrets?secretId=%s", b.projectID, url.QueryEscape(gcpID)),
 		map[string]any{"replication": map[string]any{"automatic": map[string]any{}}})
 	if err != nil {
 		return err
 	}
 	if code < 200 || code >= 300 {
-		return mapGCPHTTPStatus("secretmanager.createSecret", code)
+		return mapGCPHTTPStatus("secretmanager.createSecret", code, data)
 	}
 	return b.liveGCPAddSecretVersion(ctx, gcpID, payload)
 }
 
 func (b *Backend) liveGCPUpsertSecret(ctx context.Context, gcpID, payload string, overwrite bool) error {
-	_, code, err := b.doGCPJSON(ctx, b.secretManagerEndpoint, http.MethodPost,
+	data, code, err := b.doGCPJSON(ctx, b.secretManagerEndpoint, http.MethodPost,
 		fmt.Sprintf("/v1/projects/%s/secrets?secretId=%s", b.projectID, url.QueryEscape(gcpID)),
 		map[string]any{"replication": map[string]any{"automatic": map[string]any{}}})
 	if err != nil {
@@ -1864,20 +1914,20 @@ func (b *Backend) liveGCPUpsertSecret(ctx context.Context, gcpID, payload string
 			return errAlreadyExists
 		}
 	} else if code < 200 || code >= 300 {
-		return mapGCPHTTPStatus("secretmanager.upsertSecret", code)
+		return mapGCPHTTPStatus("secretmanager.upsertSecret", code, data)
 	}
 	return b.liveGCPAddSecretVersion(ctx, gcpID, payload)
 }
 
 func (b *Backend) liveGCPAddSecretVersion(ctx context.Context, gcpID, payload string) error {
-	_, code, err := b.doGCPJSON(ctx, b.secretManagerEndpoint, http.MethodPost,
+	data, code, err := b.doGCPJSON(ctx, b.secretManagerEndpoint, http.MethodPost,
 		fmt.Sprintf("/v1/projects/%s/secrets/%s:addVersion", b.projectID, url.PathEscape(gcpID)),
 		map[string]any{"payload": map[string]any{"data": base64.StdEncoding.EncodeToString([]byte(payload))}})
 	if err != nil {
 		return err
 	}
 	if code < 200 || code >= 300 {
-		return mapGCPHTTPStatus("secretmanager.addVersion", code)
+		return mapGCPHTTPStatus("secretmanager.addVersion", code, data)
 	}
 	return nil
 }
@@ -1889,7 +1939,7 @@ func (b *Backend) liveGCPAccessSecretVersion(ctx context.Context, gcpID, ver str
 		return "", err
 	}
 	if code < 200 || code >= 300 {
-		return "", mapGCPHTTPStatus("secretmanager.access", code)
+		return "", mapGCPHTTPStatus("secretmanager.access", code, data)
 	}
 	var res struct {
 		Payload struct {
@@ -1907,13 +1957,13 @@ func (b *Backend) liveGCPAccessSecretVersion(ctx context.Context, gcpID, ver str
 }
 
 func (b *Backend) liveGCPDescribeSecret(ctx context.Context, gcpID string) error {
-	_, code, err := b.doGCPJSON(ctx, b.secretManagerEndpoint, http.MethodGet,
+	data, code, err := b.doGCPJSON(ctx, b.secretManagerEndpoint, http.MethodGet,
 		fmt.Sprintf("/v1/projects/%s/secrets/%s", b.projectID, url.PathEscape(gcpID)), nil)
 	if err != nil {
 		return err
 	}
 	if code < 200 || code >= 300 {
-		return mapGCPHTTPStatus("secretmanager.getSecret", code)
+		return mapGCPHTTPStatus("secretmanager.getSecret", code, data)
 	}
 	return nil
 }
@@ -1925,7 +1975,7 @@ func (b *Backend) liveGCPListSecrets(ctx context.Context) ([]map[string]any, err
 		return nil, err
 	}
 	if code < 200 || code >= 300 {
-		return nil, mapGCPHTTPStatus("secretmanager.listSecrets", code)
+		return nil, mapGCPHTTPStatus("secretmanager.listSecrets", code, data)
 	}
 	var res struct {
 		Secrets []struct {
@@ -1952,19 +2002,19 @@ func (b *Backend) liveGCPListSecrets(ctx context.Context) ([]map[string]any, err
 }
 
 func (b *Backend) liveGCPDeleteSecret(ctx context.Context, gcpID string) error {
-	_, code, err := b.doGCPJSON(ctx, b.secretManagerEndpoint, http.MethodDelete,
+	data, code, err := b.doGCPJSON(ctx, b.secretManagerEndpoint, http.MethodDelete,
 		fmt.Sprintf("/v1/projects/%s/secrets/%s", b.projectID, url.PathEscape(gcpID)), nil)
 	if err != nil {
 		return err
 	}
 	if code < 200 || code >= 300 {
-		return mapGCPHTTPStatus("secretmanager.deleteSecret", code)
+		return mapGCPHTTPStatus("secretmanager.deleteSecret", code, data)
 	}
 	return nil
 }
 
 func (b *Backend) liveGCPPutParameter(ctx context.Context, paramID, payload string, overwrite bool) error {
-	_, code, err := b.doGCPJSON(ctx, b.parameterManagerEndpoint, http.MethodPost,
+	data, code, err := b.doGCPJSON(ctx, b.parameterManagerEndpoint, http.MethodPost,
 		fmt.Sprintf("/v1/projects/%s/locations/global/parameters?parameterId=%s", b.projectID, url.QueryEscape(paramID)),
 		map[string]any{"format": "UNFORMATTED"})
 	if err != nil {
@@ -1975,16 +2025,16 @@ func (b *Backend) liveGCPPutParameter(ctx context.Context, paramID, payload stri
 			return errAlreadyExists
 		}
 	} else if code < 200 || code >= 300 {
-		return mapGCPHTTPStatus("parametermanager.createParameter", code)
+		return mapGCPHTTPStatus("parametermanager.createParameter", code, data)
 	}
-	_, vcode, err := b.doGCPJSON(ctx, b.parameterManagerEndpoint, http.MethodPost,
+	vData, vcode, err := b.doGCPJSON(ctx, b.parameterManagerEndpoint, http.MethodPost,
 		fmt.Sprintf("/v1/projects/%s/locations/global/parameters/%s/versions?parameterVersionId=v%d", b.projectID, url.PathEscape(paramID), time.Now().UnixNano()),
 		map[string]any{"payload": map[string]any{"data": base64.StdEncoding.EncodeToString([]byte(payload))}})
 	if err != nil {
 		return err
 	}
 	if vcode < 200 || vcode >= 300 {
-		return mapGCPHTTPStatus("parametermanager.createParameterVersion", vcode)
+		return mapGCPHTTPStatus("parametermanager.createParameterVersion", vcode, vData)
 	}
 	return nil
 }
@@ -1996,7 +2046,7 @@ func (b *Backend) liveGCPGetParameter(ctx context.Context, paramID string) (stri
 		return "", err
 	}
 	if code < 200 || code >= 300 {
-		return "", mapGCPHTTPStatus("parametermanager.listParameterVersions", code)
+		return "", mapGCPHTTPStatus("parametermanager.listParameterVersions", code, data)
 	}
 	var listRes struct {
 		ParameterVersions []struct {
@@ -2020,7 +2070,7 @@ func (b *Backend) liveGCPGetParameter(ctx context.Context, paramID string) (stri
 			return "", vErr
 		}
 		if vCode < 200 || vCode >= 300 {
-			return "", mapGCPHTTPStatus("parametermanager.getParameterVersion", vCode)
+			return "", mapGCPHTTPStatus("parametermanager.getParameterVersion", vCode, vData)
 		}
 		var verDoc struct {
 			Payload struct {
@@ -2040,13 +2090,13 @@ func (b *Backend) liveGCPGetParameter(ctx context.Context, paramID string) (stri
 }
 
 func (b *Backend) liveGCPDeleteParameter(ctx context.Context, paramID string) error {
-	_, code, err := b.doGCPJSON(ctx, b.parameterManagerEndpoint, http.MethodDelete,
+	data, code, err := b.doGCPJSON(ctx, b.parameterManagerEndpoint, http.MethodDelete,
 		fmt.Sprintf("/v1/projects/%s/locations/global/parameters/%s", b.projectID, url.PathEscape(paramID)), nil)
 	if err != nil {
 		return err
 	}
 	if code < 200 || code >= 300 {
-		return mapGCPHTTPStatus("parametermanager.deleteParameter", code)
+		return mapGCPHTTPStatus("parametermanager.deleteParameter", code, data)
 	}
 	return nil
 }
@@ -2058,7 +2108,7 @@ func (b *Backend) liveGCPCreateKMSKey(ctx context.Context, resName, purpose, alg
 	}
 	createPath := fmt.Sprintf("/v1/%s/cryptoKeys?cryptoKeyId=%s", parent, url.QueryEscape(keyID))
 	reqBody := map[string]any{"purpose": purpose, "versionTemplate": map[string]any{"algorithm": alg}}
-	_, code, err := b.doGCPJSON(ctx, b.cloudKMSEndpoint, http.MethodPost, createPath, reqBody)
+	data, code, err := b.doGCPJSON(ctx, b.cloudKMSEndpoint, http.MethodPost, createPath, reqBody)
 	if err != nil {
 		return err
 	}
@@ -2069,7 +2119,7 @@ func (b *Backend) liveGCPCreateKMSKey(ctx context.Context, resName, purpose, alg
 			_, krCode, krErr := b.doGCPJSON(ctx, b.cloudKMSEndpoint, http.MethodPost,
 				fmt.Sprintf("/v1/%s/keyRings?keyRingId=%s", locParent, url.QueryEscape(krID)), map[string]any{})
 			if krErr == nil && ((krCode >= 200 && krCode < 300) || krCode == http.StatusConflict) {
-				_, code, err = b.doGCPJSON(ctx, b.cloudKMSEndpoint, http.MethodPost, createPath, reqBody)
+				data, code, err = b.doGCPJSON(ctx, b.cloudKMSEndpoint, http.MethodPost, createPath, reqBody)
 				if err != nil {
 					return err
 				}
@@ -2077,7 +2127,7 @@ func (b *Backend) liveGCPCreateKMSKey(ctx context.Context, resName, purpose, alg
 		}
 	}
 	if code < 200 || code >= 300 {
-		return mapGCPHTTPStatus("cloudkms.createCryptoKey", code)
+		return mapGCPHTTPStatus("cloudkms.createCryptoKey", code, data)
 	}
 	return nil
 }
@@ -2088,7 +2138,7 @@ func (b *Backend) liveGCPGetKMSPublicKey(ctx context.Context, resName string) (s
 		return "", err
 	}
 	if code < 200 || code >= 300 {
-		return "", mapGCPHTTPStatus("cloudkms.getPublicKey", code)
+		return "", mapGCPHTTPStatus("cloudkms.getPublicKey", code, data)
 	}
 	var res struct {
 		Pem string `json:"pem"`
@@ -2111,7 +2161,7 @@ func (b *Backend) liveGCPKMSEncrypt(ctx context.Context, resName string, pt, aad
 		return nil, err
 	}
 	if code < 200 || code >= 300 {
-		return nil, mapGCPHTTPStatus("cloudkms.encrypt", code)
+		return nil, mapGCPHTTPStatus("cloudkms.encrypt", code, data)
 	}
 	var res struct {
 		Ciphertext string `json:"ciphertext"`
@@ -2162,7 +2212,7 @@ func (b *Backend) liveGCPKMSSign(ctx context.Context, resName string, digest []b
 		return nil, err
 	}
 	if code < 200 || code >= 300 {
-		return nil, mapGCPHTTPStatus("cloudkms.asymmetricSign", code)
+		return nil, mapGCPHTTPStatus("cloudkms.asymmetricSign", code, data)
 	}
 	var res struct {
 		Signature string `json:"signature"`

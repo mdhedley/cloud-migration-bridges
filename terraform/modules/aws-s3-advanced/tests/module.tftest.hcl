@@ -90,8 +90,8 @@ run "cloud_run_internal_with_resource_level_iam" {
   }
 
   assert {
-    condition     = google_storage_bucket_iam_member.workload_object_user["artifacts"].role == "roles/storage.objectUser" && google_storage_bucket_iam_member.workload_bucket_reader["artifacts"].role == "roles/storage.legacyBucketReader"
-    error_message = "Expected resource-level roles/storage.objectUser and roles/storage.legacyBucketReader."
+    condition     = google_storage_bucket_iam_member.workload_object_user["artifacts"].role == "roles/storage.objectAdmin" && google_storage_bucket_iam_member.workload_bucket_reader["artifacts"].role == "roles/storage.legacyBucketReader"
+    error_message = "Expected resource-level roles/storage.objectAdmin and roles/storage.legacyBucketReader."
   }
 }
 

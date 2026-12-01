@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -970,5 +971,53 @@ func TestSecretsKMSLiveGCPRESTAndADCFallback(t *testing.T) {
 		len(pmAuths) == 0 || pmAuths[0] != "Bearer adc-skms-tok" ||
 		len(kmsAuths) == 0 || kmsAuths[0] != "Bearer adc-skms-tok" {
 		t.Fatalf("expected ADC Bearer token across SM=%v PM=%v KMS=%v", smAuths, pmAuths, kmsAuths)
+	}
+}
+
+func TestSecretsKMSUpstream403DiagnosticsPreservedAndLogged(t *testing.T) {
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+	pmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":{"code":403,"message":"Parameter Manager API has not been used in project gcp-migration-bridges-ci before or it is disabled.","status":"PERMISSION_DENIED"}}`))
+	}))
+	defer pmSrv.Close()
+
+	backend := NewBackendWithConfig(context.Background(), BackendConfig{
+		ProjectID:                "gcp-migration-bridges-ci",
+		Region:                   "us-central1",
+		ParameterManagerEndpoint: pmSrv.URL,
+		LiveGCP:                  true,
+		TokenProvider:            func(context.Context) (string, error) { return "adc-tok", nil },
+	})
+	h, err := NewHandler(HandlerOptions{Backend: backend})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rr := doAWSJSON(h, "AmazonSSM.PutParameter", map[string]any{
+		"Name":      "/cohort/cfg/env",
+		"Value":     "powertools-ok",
+		"Type":      "String",
+		"Overwrite": true,
+	}, nil)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("PutParameter 403 status = %d, want 403 (body=%s)", rr.Code, rr.Body.String())
+	}
+	if got := rr.Header().Get(errmap.HeaderBridgeErrorOrigin); got != string(errmap.OriginGCPIAM) {
+		t.Fatalf("X-Bridge-Error-Origin = %q, want %q", got, errmap.OriginGCPIAM)
+	}
+	if !strings.Contains(rr.Body.String(), "AccessDeniedException") {
+		t.Fatalf("expected AccessDeniedException in body, got %s", rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), "Parameter Manager API has not been used") {
+		t.Fatalf("expected upstream 403 snippet preserved in response body, got %s", rr.Body.String())
+	}
+	if !strings.Contains(logBuf.String(), "Parameter Manager API has not been used") || !strings.Contains(logBuf.String(), "PERMISSION_DENIED") {
+		t.Fatalf("expected slog.Warn to log upstream 403 snippet, got %q", logBuf.String())
 	}
 }

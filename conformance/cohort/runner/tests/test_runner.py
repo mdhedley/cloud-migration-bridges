@@ -857,13 +857,13 @@ class UpCommandTests(unittest.TestCase):
             self.assertEqual(gcloud_timeout, 30)
             self.assertIn("--project=gcp-migration-bridges-ci", gcloud_cmd)
             self.assertIn("--freshness=30m", gcloud_cmd)
-            self.assertIn("--limit=100", gcloud_cmd)
-            self.assertIn("--order=asc", gcloud_cmd)
+            self.assertIn("--limit=300", gcloud_cmd)
+            self.assertIn("--order=desc", gcloud_cmd)
             self.assertIn("--format=json", gcloud_cmd)
             self.assertIn(
                 'resource.type="cloud_run_revision" AND '
                 'resource.labels.location="us-central1" AND '
-                'resource.labels.service_name=~"-cr-logs-1$"',
+                'resource.labels.service_name:"-cr-logs-1"',
                 gcloud_cmd,
             )
 
@@ -1080,9 +1080,9 @@ class UpCommandTests(unittest.TestCase):
                 self.assertIn("json payload diagnostic", tf_log_text)
                 self.assertIn("text payload diagnostic", tf_log_text)
 
-                # Verify >24-char run_id filter uses prefix without trailing '$'
+                # Verify >20-char run_id filter uses truncated 20-char substring match
                 self.assertEqual(len(seen_filters), 1)
-                self.assertIn('resource.labels.service_name=~"-manual-long-run-id-12345"', seen_filters[0])
+                self.assertIn('resource.labels.service_name:"-manual-long-run-id-1"', seen_filters[0])
                 self.assertNotIn('$', seen_filters[0])
 
                 # 2. wait_for_services_ready failure path without secrets in os.environ
@@ -3911,6 +3911,10 @@ class GateObservabilityAndPartialReportTests(unittest.TestCase):
                     "conformance.cohort.runner.verify.run_gate_c",
                     side_effect=RuntimeError("gate c boom ghp_GateCSecretToken1234567890"),
                 ),
+                mock.patch(
+                    "conformance.cohort.runner.verify.collect_cloud_run_failure_logs",
+                    return_value=None,
+                ) as mock_collect_logs,
                 contextlib.redirect_stdout(out_buf),
             ):
                 rc = verify_mod.main(
@@ -3931,6 +3935,7 @@ class GateObservabilityAndPartialReportTests(unittest.TestCase):
                 )
 
             self.assertEqual(rc, 1)
+            mock_collect_logs.assert_called_once()
             json_report = reports_dir / "cohort-report-verify-fail-1.json"
             md_report = reports_dir / "cohort-report-verify-fail-1.md"
             self.assertTrue(json_report.is_file())
@@ -4440,6 +4445,321 @@ class CohortIteration14RegressionTests(unittest.TestCase):
         )
         for tid in ("E2E-T3-25", "E2E-T3-20", "E2E-T3-15"):
             self.assertIn(tid, md)
+
+
+class CohortIteration16Tests(unittest.TestCase):
+    def test_verify_cohort_collects_cloud_run_failure_logs_on_gate_a_failure(self) -> None:
+        import contextlib
+        import io
+        from unittest import mock
+        from conformance.cohort.runner import verify as verify_mod
+        from conformance.cohort.runner.adapters.base import GateEvidence
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            state_path = root / "state.json"
+            reports_dir = root / "reports"
+            state_path.write_text(
+                json.dumps(
+                    {
+                        "run_id": "verify-ga-long-run-id-99999",
+                        "image_tag": "a" * 40,
+                        "service_urls": {"aws-dynamodb": "http://127.0.0.1:19999"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ctx = build_run_context(
+                project_id="gcp-migration-bridges-ci",
+                region="us-central1",
+                run_id="verify-ga-long-run-id-99999",
+                expires_epoch=int(time.time()) + 2700,
+                cohort_ids="C-14",
+                repo_root=REPO_ROOT_DEFAULT,
+            )
+
+            seen_gcloud_cmds: list[list[str]] = []
+            sample_entries = [
+                {
+                    "timestamp": "2026-12-01T10:15:00Z",
+                    "severity": "ERROR",
+                    "resource": {
+                        "labels": {
+                            "service_name": "aws-dynamodb-verify-ga-long-run-id-99999",
+                            "revision_name": "aws-dynamodb-00001-xyz",
+                        }
+                    },
+                    "textPayload": "Table cohort_orders not found; bearer=ya29.LeakSecretInLog1234",
+                }
+            ]
+
+            def _fake_subproc_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+                seen_gcloud_cmds.append(list(cmd))
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(sample_entries), "")
+
+            failed_gate_a = {
+                "gate": "A",
+                "status": "FAIL",
+                "passed": False,
+                "total": 1,
+                "passed_count": 0,
+                "failed_count": 1,
+                "results": [
+                    {
+                        "cohort_id": "C-14",
+                        "status": "FAIL",
+                        "duration_seconds": 1.2,
+                        "checks": [],
+                        "error": "E2E-T3-26 failed",
+                    }
+                ],
+            }
+
+            with (
+                mock.patch("conformance.cohort.runner.verify.BridgeProxyPool") as mock_pool,
+                mock.patch(
+                    "conformance.cohort.runner.verify.run_gate_a",
+                    return_value=(failed_gate_a, GateEvidence()),
+                ),
+                mock.patch("conformance.cohort.runner.up.subprocess.run", side_effect=_fake_subproc_run),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                mock_pool.return_value.__enter__.return_value = mock.MagicMock()
+                report = verify_mod.verify_cohort(
+                    run_ctx=ctx,
+                    state_file=state_path,
+                    reports_dir=reports_dir,
+                )
+
+            self.assertFalse(report["passed"])
+            self.assertEqual(len(seen_gcloud_cmds), 1)
+            gcloud_cmd = seen_gcloud_cmds[0]
+            self.assertIn("--limit=300", gcloud_cmd)
+            self.assertIn("--order=desc", gcloud_cmd)
+            self.assertIn('resource.labels.service_name:"-verify-ga-long-run-i"', " ".join(gcloud_cmd))
+
+            log_file = reports_dir / "cloud-run-failure-logs.txt"
+            self.assertTrue(log_file.is_file())
+            log_text = log_file.read_text(encoding="utf-8")
+            self.assertIn("Table cohort_orders not found", log_text)
+            self.assertNotIn("ya29.LeakSecretInLog1234", log_text)
+            self.assertIn("***REDACTED***", log_text)
+
+            # Non-fatal when gcloud fails/missing, and NOT invoked when all gates pass
+            reports_dir_ok = root / "reports-ok"
+            passed_gate_a = {
+                "gate": "A",
+                "status": "PASS",
+                "passed": True,
+                "total": 1,
+                "passed_count": 1,
+                "failed_count": 0,
+                "results": [{"cohort_id": "C-14", "status": "PASS", "duration_seconds": 1.0, "checks": ["ok"]}],
+            }
+            with (
+                mock.patch("conformance.cohort.runner.verify.BridgeProxyPool") as mock_pool,
+                mock.patch(
+                    "conformance.cohort.runner.verify.run_gate_a",
+                    return_value=(passed_gate_a, GateEvidence()),
+                ),
+                mock.patch("conformance.cohort.runner.verify.run_gate_b", return_value={"gate": "B", "status": "PASS", "passed": True, "total_verified": 1, "errors": []}),
+                mock.patch("conformance.cohort.runner.verify.run_gate_c", return_value={"gate": "C", "status": "PASS", "passed": True, "data_access_count": 1, "bridge_audit_count": 1, "errors": []}),
+                mock.patch("conformance.cohort.runner.verify.collect_cloud_run_failure_logs") as mock_collect_ok,
+            ):
+                mock_pool.return_value.__enter__.return_value = mock.MagicMock()
+                ok_report = verify_mod.verify_cohort(
+                    run_ctx=ctx,
+                    state_file=state_path,
+                    reports_dir=reports_dir_ok,
+                )
+            self.assertTrue(ok_report["passed"])
+            mock_collect_ok.assert_not_called()
+            self.assertFalse((reports_dir_ok / "cloud-run-failure-logs.txt").exists())
+
+            # Non-fatal if collect_cloud_run_failure_logs raises unexpectedly
+            reports_dir_exc = root / "reports-exc"
+            with (
+                mock.patch("conformance.cohort.runner.verify.BridgeProxyPool") as mock_pool,
+                mock.patch(
+                    "conformance.cohort.runner.verify.run_gate_a",
+                    return_value=(failed_gate_a, GateEvidence()),
+                ),
+                mock.patch(
+                    "conformance.cohort.runner.verify.collect_cloud_run_failure_logs",
+                    side_effect=OSError("gcloud unavailable"),
+                ),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                mock_pool.return_value.__enter__.return_value = mock.MagicMock()
+                err_report = verify_mod.verify_cohort(
+                    run_ctx=ctx,
+                    state_file=state_path,
+                    reports_dir=reports_dir_exc,
+                )
+            self.assertFalse(err_report["passed"])
+            self.assertTrue((reports_dir_exc / f"cohort-report-{ctx.run_id}.json").is_file())
+
+    def test_c12_bigtable_window_waits_for_dynamodb_and_cosmos_ready_after_teardown(self) -> None:
+        ctx = build_run_context(
+            project_id="gcp-migration-bridges-ci",
+            region="us-central1",
+            run_id="c12-wait-1",
+            expires_epoch=int(time.time()) + 2700,
+            cohort_ids="C-12",
+            repo_root=REPO_ROOT_DEFAULT,
+        )
+
+        events: list[tuple[str, Any]] = []
+        service_urls = {
+            "aws-dynamodb": "https://ddb.example.run.app",
+            "azure-cosmos-nosql": "https://cosmos.example.run.app",
+            "aws-s3-advanced": "https://s3.example.run.app",
+        }
+        expected_wait_urls = {
+            "aws-dynamodb": "https://ddb.example.run.app",
+            "azure-cosmos-nosql": "https://cosmos.example.run.app",
+        }
+
+        def _fake_apply(tf_vars: dict[str, Any]) -> dict[str, Any]:
+            events.append(("apply", bool(tf_vars["enable_bigtable"])))
+            return {"bigtable_instance_name": "bt-c12-wait-1", "service_urls": dict(service_urls)}
+
+        def _fake_wait(urls: dict[str, str]) -> dict[str, int]:
+            events.append(("wait", dict(urls)))
+            return {b: 200 for b in urls}
+
+        def _ok_workload(_: dict[str, Any]) -> dict[str, Any]:
+            events.append(("workload", None))
+            return {"ok": True}
+
+        run_bigtable_window(
+            run_ctx=ctx,
+            active_bridges=["aws-dynamodb", "azure-cosmos-nosql", "aws-s3-advanced"],
+            image_tag="a" * 40,
+            image_registry=None,
+            tf_apply_fn=_fake_apply,
+            ready_wait_fn=_fake_wait,
+            workload_fn=_ok_workload,
+        )
+        self.assertEqual(
+            events,
+            [
+                ("apply", True),
+                ("wait", expected_wait_urls),
+                ("workload", None),
+                ("apply", False),
+                ("wait", expected_wait_urls),
+            ],
+        )
+
+        # Also waits after bt_vars_off even when workload_fn raises
+        events.clear()
+
+        def _failing_workload(_: dict[str, Any]) -> dict[str, Any]:
+            events.append(("workload_fail", None))
+            raise RuntimeError("boom during bt workload")
+
+        with self.assertRaises(RuntimeError):
+            run_bigtable_window(
+                run_ctx=ctx,
+                active_bridges=["aws-dynamodb", "azure-cosmos-nosql"],
+                image_tag="a" * 40,
+                image_registry=None,
+                tf_apply_fn=_fake_apply,
+                ready_wait_fn=_fake_wait,
+                workload_fn=_failing_workload,
+            )
+        self.assertEqual(
+            events,
+            [
+                ("apply", True),
+                ("wait", expected_wait_urls),
+                ("workload_fail", None),
+                ("apply", False),
+                ("wait", expected_wait_urls),
+            ],
+        )
+
+    def test_c14_re_ensures_ddb_table_after_rolling_drain_before_e2e_probes(self) -> None:
+        from unittest import mock
+        from conformance.cohort.runner.adapters import c14
+        from conformance.cohort.runner.adapters.base import AdapterContext, GateEvidence
+        from conformance.cohort.runner.catalog import ClonedCohortCheckout
+
+        tables: set[str] = set()
+        timeline: list[str] = []
+
+        class _FakeDDB:
+            def describe_table(self, *, TableName: str) -> dict[str, Any]:
+                timeline.append(f"describe:{TableName}")
+                if TableName not in tables:
+                    raise RuntimeError(f"ResourceNotFoundException: Table: {TableName} not found")
+                return {"Table": {"TableName": TableName, "TableStatus": "ACTIVE"}}
+
+            def create_table(self, *, TableName: str, **_: Any) -> dict[str, Any]:
+                timeline.append(f"create:{TableName}")
+                tables.add(TableName)
+                return {"TableDescription": {"TableName": TableName}}
+
+            def put_item(self, *, TableName: str, **_: Any) -> dict[str, Any]:
+                timeline.append(f"put_item:{TableName}")
+                if TableName not in tables:
+                    raise RuntimeError(f"ResourceNotFoundException: Table: {TableName} not found")
+                return {}
+
+        fake_ddb = _FakeDDB()
+        ctx = build_run_context(
+            project_id="gcp-migration-bridges-ci",
+            region="us-central1",
+            run_id="c14-ddb-order-1",
+            expires_epoch=int(time.time()) + 2700,
+            cohort_ids="C-14",
+            repo_root=REPO_ROOT_DEFAULT,
+        )
+        cat = load_catalog(CATALOG_PATH_DEFAULT)
+        actx = AdapterContext(
+            run_ctx=ctx,
+            entry=cat.select(["C-14"])[0],
+            checkout=ClonedCohortCheckout("C-14", REPO_ROOT_DEFAULT),
+            proxies=BridgeProxyPool({}),
+            state={},
+            evidence=GateEvidence(),
+        )
+        expected_table = actx.ddb_table()
+
+        def _fake_drain(_ctx: AdapterContext, _tag: str) -> dict[str, Any]:
+            timeline.append("rolling_drain")
+            # Simulate aws-dynamodb scaling to zero / losing in-memory catalog during ~30s drain
+            tables.clear()
+            return {"service": "aws-sqs-sns", "messages_sent_during_rollout": 3}
+
+        def _fake_e2e(_ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
+            timeline.append(f"e2e_probes:table_exists={expected_table in tables}")
+            self.assertIn(expected_table, tables)
+            checks.append("run_e2e_tier3_tier4_live_gcp_only")
+            return {"mode": "live-gcp-only", "tiers": ["3", "4"]}
+
+        with (
+            mock.patch.object(actx, "make_boto3_client", return_value=fake_ddb),
+            mock.patch.object(actx, "audit_headers", return_value={}),
+            mock.patch("conformance.cohort.runner.adapters.c14._rolling_drain_check", side_effect=_fake_drain),
+            mock.patch("conformance.cohort.runner.adapters.c14._run_e2e_live_probes", side_effect=_fake_e2e),
+        ):
+            checks: list[str] = []
+            c14._execute(actx, checks)
+
+        self.assertEqual(
+            timeline,
+            [
+                f"describe:{expected_table}",
+                f"create:{expected_table}",
+                "rolling_drain",
+                f"describe:{expected_table}",
+                f"create:{expected_table}",
+                "e2e_probes:table_exists=True",
+                f"put_item:{expected_table}",
+            ],
+        )
 
 
 if __name__ == "__main__":

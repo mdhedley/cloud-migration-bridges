@@ -362,6 +362,39 @@ func (d *PubSubDriver) DeleteQueue(ctx context.Context, name string) error {
 	return nil
 }
 
+func (d *PubSubDriver) registerSubscriptionLocal(topicName string, seed SubscriptionSeed) SubscriptionMeta {
+	target := ParseEntityTarget(topicName + "/Subscriptions/" + seed.Name)
+	maxDeliv := seed.MaxDeliveryCount
+	if maxDeliv <= 0 {
+		maxDeliv = 10
+	}
+	psFilter := CompileSQLFilterToPubSub(seed.FilterExpression)
+	var rules []RuleMeta
+	if strings.TrimSpace(seed.FilterExpression) != "" {
+		rules = append(rules, RuleMeta{Name: "$Default", FilterType: RuleFilterSql, SqlFilter: seed.FilterExpression})
+	} else {
+		rules = append(rules, RuleMeta{Name: "$Default", FilterType: RuleFilterTrue, SqlFilter: "1=1"})
+	}
+	meta := SubscriptionMeta{
+		TopicName:        topicName,
+		Name:             seed.Name,
+		PubSubSub:        target.SubShort,
+		DLQTopic:         target.DLQTopic,
+		DLQSub:           target.DLQSub,
+		RequiresSession:  seed.RequiresSession,
+		LockDuration:     DefaultLockDuration,
+		MaxDeliveryCount: maxDeliv,
+		Rules:            rules,
+		PubSubFilter:     psFilter,
+		CreatedAt:        d.clock().UTC(),
+	}
+	d.mu.Lock()
+	d.subs[strings.ToLower(target.Entity)] = meta
+	d.rules[strings.ToLower(target.Entity)] = rules
+	d.mu.Unlock()
+	return meta
+}
+
 func (d *PubSubDriver) registerTopicLocal(seed TopicSeed) TopicMeta {
 	tShort := "sb-" + sanitizePubSubID(seed.Name)
 	meta := TopicMeta{
@@ -373,6 +406,9 @@ func (d *PubSubDriver) registerTopicLocal(seed TopicSeed) TopicMeta {
 	d.mu.Lock()
 	d.topics[strings.ToLower(seed.Name)] = meta
 	d.mu.Unlock()
+	for _, s := range seed.Subscriptions {
+		d.registerSubscriptionLocal(seed.Name, s)
+	}
 	return meta
 }
 
@@ -687,6 +723,50 @@ func (d *PubSubDriver) ApproxStorageQueueCount(_ context.Context, _ string, _ st
 	return 0
 }
 
+func (d *PubSubDriver) ensureTargetPubSub(ctx context.Context, target SubTarget) bool {
+	d.mu.RLock()
+	if q, ok := d.queues[strings.ToLower(target.QueueOrTopic)]; ok {
+		d.mu.RUnlock()
+		return d.ensureTopicAndSub(ctx, q.PubSubTopic, q.PubSubSub, q.RequiresSession, int32(q.LockDuration.Seconds()), q.DLQTopic, int32(q.MaxDeliveryCount), "") == nil
+	}
+	if target.IsTopic && target.Subscription != "" {
+		if sub, ok := d.subs[strings.ToLower(target.Entity)]; ok {
+			d.mu.RUnlock()
+			return d.ensureTopicAndSub(ctx, target.TopicShort, sub.PubSubSub, sub.RequiresSession, int32(sub.LockDuration.Seconds()), sub.DLQTopic, int32(sub.MaxDeliveryCount), sub.PubSubFilter) == nil
+		}
+	}
+	if t, ok := d.topics[strings.ToLower(target.QueueOrTopic)]; ok {
+		var subs []SubscriptionMeta
+		for _, sub := range d.subs {
+			if strings.EqualFold(sub.TopicName, t.Name) {
+				subs = append(subs, sub)
+			}
+		}
+		d.mu.RUnlock()
+		if err := d.ensureTopicAndSub(ctx, t.PubSubTopic, "", false, 60, "", 0, ""); err != nil {
+			return false
+		}
+		for _, sub := range subs {
+			if err := d.ensureTopicAndSub(ctx, t.PubSubTopic, sub.PubSubSub, sub.RequiresSession, int32(sub.LockDuration.Seconds()), sub.DLQTopic, int32(sub.MaxDeliveryCount), sub.PubSubFilter); err != nil {
+				return false
+			}
+		}
+		return true
+	}
+	if sq, ok := d.storageQueues[storageKey(d.cfg.StorageAccountName, target.Entity)]; ok {
+		d.mu.RUnlock()
+		return d.ensureTopicAndSub(ctx, sq.PubSubTopic, sq.PubSubSub, false, int32(sq.VisibilityTimeout.Seconds()), "", 0, "") == nil
+	}
+	for _, sq := range d.storageQueues {
+		if sq.PubSubTopic == target.Entity || (target.TopicShort != "" && sq.PubSubTopic == target.TopicShort) || (target.SubShort != "" && sq.PubSubSub == target.SubShort) {
+			d.mu.RUnlock()
+			return d.ensureTopicAndSub(ctx, sq.PubSubTopic, sq.PubSubSub, false, int32(sq.VisibilityTimeout.Seconds()), "", 0, "") == nil
+		}
+	}
+	d.mu.RUnlock()
+	return false
+}
+
 func (d *PubSubDriver) resolveTopicShort(entity string) (string, bool) {
 	if strings.HasPrefix(entity, "azq-") {
 		return entity, true
@@ -788,6 +868,12 @@ func (d *PubSubDriver) PublishBatch(ctx context.Context, entity string, msgs []M
 			Topic:    d.fullTopic(topicShort),
 			Messages: pbMsgs,
 		})
+		if status.Code(err) == codes.NotFound && d.ensureTargetPubSub(ctx, target) {
+			_, err = d.topicAdmin.Publish(ctx, &pubsubpb.PublishRequest{
+				Topic:    d.fullTopic(topicShort),
+				Messages: pbMsgs,
+			})
+		}
 		if err != nil {
 			d.attemptMu.Lock()
 			for _, se := range sessEntries {
@@ -805,6 +891,12 @@ func (d *PubSubDriver) PublishBatch(ctx context.Context, entity string, msgs []M
 		Topic:    d.fullTopic(topicShort),
 		Messages: pbMsgs,
 	})
+	if status.Code(err) == codes.NotFound && d.ensureTargetPubSub(ctx, target) {
+		_, err = d.topicAdmin.Publish(ctx, &pubsubpb.PublishRequest{
+			Topic:    d.fullTopic(topicShort),
+			Messages: pbMsgs,
+		})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -957,6 +1049,7 @@ func (d *PubSubDriver) Pull(ctx context.Context, target SubTarget, maxMessages i
 		pullBatch = 10
 	}
 	zeroWaitBufferedTries := 0
+	ensured := false
 	for {
 		if buffered := d.popSessionBuffered(target.SubShort, sessionID, maxMessages); len(buffered) > 0 {
 			out := make([]PulledMessage, 0, len(buffered))
@@ -966,21 +1059,22 @@ func (d *PubSubDriver) Pull(ctx context.Context, target SubTarget, maxMessages i
 			return out, nil
 		}
 
-		pullTimeout := 100 * time.Millisecond
+		pullTimeout := time.Second
 		if wait > 0 {
-			pullTimeout = 300 * time.Millisecond
 			rem := deadline.Sub(d.clock())
 			if rem <= 0 {
 				return nil, nil
 			}
-			if rem < pullTimeout {
-				pullTimeout = rem
+			pullTimeout = rem
+			if pullTimeout > 10*time.Second {
+				pullTimeout = 10 * time.Second
 			}
 		}
 		pullCtx, cancel := context.WithTimeout(ctx, pullTimeout)
 		resp, err := d.subAdmin.Pull(pullCtx, &pubsubpb.PullRequest{
-			Subscription: d.fullSub(target.SubShort),
-			MaxMessages:  int32(pullBatch),
+			Subscription:      d.fullSub(target.SubShort),
+			ReturnImmediately: wait <= 0,
+			MaxMessages:       int32(pullBatch),
 		})
 		cancel()
 		if err != nil {
@@ -991,6 +1085,10 @@ func (d *PubSubDriver) Pull(ctx context.Context, target SubTarget, maxMessages i
 				continue
 			}
 			if status.Code(err) == codes.NotFound {
+				if !ensured && d.ensureTargetPubSub(ctx, target) {
+					ensured = true
+					continue
+				}
 				return nil, entityNotFoundErr(target.Entity)
 			}
 			return nil, err

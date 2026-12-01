@@ -143,6 +143,23 @@ run "default_ephemeral_stack_without_bigtable" {
     ])
     error_message = "aws-kinesis must set deterministic KINESIS_ITERATOR_HMAC_KEY derived from var.run_id."
   }
+
+  assert {
+    condition = (
+      google_storage_bucket_iam_member.cohort_bucket_object_admin.bucket == google_storage_bucket.cohort.name &&
+      google_storage_bucket_iam_member.cohort_bucket_object_admin.role == "roles/storage.objectAdmin" &&
+      google_storage_bucket_iam_member.cohort_bucket_object_admin.member == "serviceAccount:${var.ci_train_sa_email}"
+    )
+    error_message = "Cohort GCS bucket must grant roles/storage.objectAdmin to ci_train_sa_email."
+  }
+
+  assert {
+    condition = (
+      anytrue([for e in google_cloud_run_v2_service.bridge["aws-dynamodb"].template[0].containers[0].env : e.name == "E2E_DDB_TABLE" && e.value == "cohort_orders_${replace(var.run_id, "-", "_")}"]) &&
+      !anytrue([for e in google_cloud_run_v2_service.bridge["aws-s3-advanced"].template[0].containers[0].env : e.name == "E2E_DDB_TABLE"])
+    )
+    error_message = "aws-dynamodb must set E2E_DDB_TABLE to cohort_orders_<run_id_underscored>."
+  }
 }
 
 run "oidc_jwks_json_propagated" {

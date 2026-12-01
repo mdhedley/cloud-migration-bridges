@@ -7,8 +7,12 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,6 +25,7 @@ import (
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/audit"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/auth"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/cpguard"
+	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/gcp-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
@@ -918,6 +923,7 @@ func TestAzBlobPutMetadataAndHeadRoundTripWithLiveGCSMock(t *testing.T) {
 		mu         sync.Mutex
 		objects    = map[string]*storedObj{}
 		failPatch  int
+		failUpload int
 		sawSCInPat bool
 	)
 
@@ -929,16 +935,78 @@ func TestAzBlobPutMetadataAndHeadRoundTripWithLiveGCSMock(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"name": "checkpoints", "timeCreated": "2026-01-01T00:00:00Z"})
 
 		case p == "/upload/storage/v1/b/checkpoints/o" && r.Method == http.MethodPost:
+			mu.Lock()
+			if failUpload != 0 {
+				code := failUpload
+				failUpload = 0
+				mu.Unlock()
+				w.WriteHeader(code)
+				_, _ = fmt.Fprintf(w, `{"error":{"code":%d}}`, code)
+				return
+			}
+			mu.Unlock()
+
 			name := r.URL.Query().Get("name")
-			body, _ := io.ReadAll(r.Body)
+			contentType := "application/octet-stream"
+			storageClass := "STANDARD"
+			metadata := map[string]string{}
+			var body []byte
+
+			if r.URL.Query().Get("uploadType") == "multipart" {
+				_, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+				if err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = fmt.Fprintf(w, `{"error":{"code":400,"message":%q}}`, err.Error())
+					return
+				}
+				mr := multipart.NewReader(r.Body, params["boundary"])
+				metaPart, err := mr.NextPart()
+				if err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				var metaDoc struct {
+					Name         string            `json:"name"`
+					ContentType  string            `json:"contentType"`
+					StorageClass string            `json:"storageClass"`
+					Metadata     map[string]string `json:"metadata"`
+				}
+				if err := json.NewDecoder(metaPart).Decode(&metaDoc); err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				_ = metaPart.Close()
+				if metaDoc.Name != "" {
+					name = metaDoc.Name
+				}
+				if metaDoc.ContentType != "" {
+					contentType = metaDoc.ContentType
+				}
+				if metaDoc.StorageClass != "" {
+					storageClass = metaDoc.StorageClass
+				}
+				for k, v := range metaDoc.Metadata {
+					metadata[k] = v
+				}
+				dataPart, err := mr.NextPart()
+				if err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				body, _ = io.ReadAll(dataPart)
+				_ = dataPart.Close()
+			} else {
+				body, _ = io.ReadAll(r.Body)
+			}
+
 			mu.Lock()
 			objects[name] = &storedObj{
 				body:         body,
-				contentType:  "application/octet-stream",
-				storageClass: "STANDARD",
+				contentType:  contentType,
+				storageClass: storageClass,
 				generation:   100,
 				metagen:      1,
-				metadata:     map[string]string{},
+				metadata:     metadata,
 			}
 			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -947,8 +1015,9 @@ func TestAzBlobPutMetadataAndHeadRoundTripWithLiveGCSMock(t *testing.T) {
 				"generation":     "100",
 				"metageneration": "1",
 				"size":           fmt.Sprintf("%d", len(body)),
-				"contentType":    "application/octet-stream",
-				"storageClass":   "STANDARD",
+				"contentType":    contentType,
+				"storageClass":   storageClass,
+				"metadata":       metadata,
 			})
 
 		case strings.HasPrefix(p, "/storage/v1/b/checkpoints/o/") && r.Method == http.MethodPatch:
@@ -1115,13 +1184,549 @@ func TestAzBlobPutMetadataAndHeadRoundTripWithLiveGCSMock(t *testing.T) {
 	}
 
 	mu.Lock()
+	failUpload = http.StatusBadRequest
 	failPatch = http.StatusBadRequest
 	mu.Unlock()
 	errPut := doAzReq(h, http.MethodPut, "/e2e/checkpoints/partition-err", map[string]string{
 		"x-ms-blob-type":   "BlockBlob",
 		"x-ms-meta-offset": "1",
 	}, []byte("err"))
+	mu.Lock()
+	failUpload = 0
+	failPatch = 0
+	mu.Unlock()
 	if errPut.Code < 400 {
-		t.Fatalf("PutBlob when GCS PATCH returns 400 = %d, want >= 400", errPut.Code)
+		t.Fatalf("PutBlob when GCS upload/PATCH returns 400 = %d, want >= 400", errPut.Code)
+	}
+}
+
+type failingStoreBackend struct {
+	gcsstore.Backend
+	putErr error
+}
+
+func (f *failingStoreBackend) PutObject(_ context.Context, _ gcsstore.PutObjectInput) (gcsstore.ObjectMetadata, error) {
+	return gcsstore.ObjectMetadata{}, f.putErr
+}
+
+func TestAzBlobWriteStoreErrAccessDeniedAndInternalLogging(t *testing.T) {
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+	deriver, err := auth.NewHMACUDKDeriver(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem := gcsstore.NewMemoryBackend()
+	if _, err := mem.CreateBucket(context.Background(), "testcontainer", false); err != nil {
+		t.Fatal(err)
+	}
+
+	stub := &failingStoreBackend{
+		Backend: mem,
+		putErr:  fmt.Errorf("%w: {\"error\":{\"code\":403,\"message\":\"storage.objects.update denied\"}}", gcsstore.ErrAccessDenied),
+	}
+	h := NewHandler(HandlerOptions{
+		Store:       stub,
+		AccountName: "e2e",
+		UDKDeriver:  deriver,
+	})
+
+	rrDenied := doAzReq(h, http.MethodPut, "/e2e/testcontainer/denied.txt", map[string]string{
+		"x-ms-blob-type": "BlockBlob",
+	}, []byte("hello"))
+	if rrDenied.Code != http.StatusForbidden {
+		t.Fatalf("ErrAccessDenied status = %d, want 403 (body=%s)", rrDenied.Code, rrDenied.Body.String())
+	}
+	if got := rrDenied.Header().Get("x-ms-error-code"); got != "AuthorizationFailure" {
+		t.Fatalf("x-ms-error-code = %q, want AuthorizationFailure", got)
+	}
+	if got := rrDenied.Header().Get(errmap.HeaderBridgeErrorOrigin); got != string(errmap.OriginGCPIAM) {
+		t.Fatalf("X-Bridge-Error-Origin = %q, want %q", got, errmap.OriginGCPIAM)
+	}
+	if !strings.Contains(rrDenied.Body.String(), "AuthorizationFailure") {
+		t.Fatalf("expected AuthorizationFailure XML body, got %s", rrDenied.Body.String())
+	}
+	if !strings.Contains(logBuf.String(), "storage.objects.update denied") {
+		t.Fatalf("expected slog.Warn to log upstream ErrAccessDenied detail, got %q", logBuf.String())
+	}
+
+	logBuf.Reset()
+	stub.putErr = errors.New("unexpected gcs 502 upstream gateway error")
+	rrInt := doAzReq(h, http.MethodPut, "/e2e/testcontainer/internal.txt", map[string]string{
+		"x-ms-blob-type": "BlockBlob",
+	}, []byte("hello"))
+	if rrInt.Code != http.StatusInternalServerError {
+		t.Fatalf("default error status = %d, want 500 (body=%s)", rrInt.Code, rrInt.Body.String())
+	}
+	if !strings.Contains(logBuf.String(), "unexpected gcs 502 upstream gateway error") {
+		t.Fatalf("expected slog.Warn to log internal storage error detail, got %q", logBuf.String())
+	}
+}
+
+func TestAzBlobPutBlobIfNoneMatchStarSendsIfGenerationMatchZeroAndHandlesRace(t *testing.T) {
+	type storedObj struct {
+		body []byte
+		gen  int64
+	}
+	var (
+		mu             sync.Mutex
+		objects        = map[string]*storedObj{}
+		uploadQueries  []string
+		injectRaceOnce bool
+	)
+
+	gcsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case p == "/storage/v1/b/testcontainer" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "testcontainer", "timeCreated": "2026-01-01T00:00:00Z"})
+
+		case strings.HasPrefix(p, "/storage/v1/b/testcontainer/o/") && r.Method == http.MethodGet:
+			name := strings.TrimPrefix(p, "/storage/v1/b/testcontainer/o/")
+			mu.Lock()
+			obj, ok := objects[name]
+			var bodyLen int
+			var gen int64
+			if ok {
+				bodyLen = len(obj.body)
+				gen = obj.gen
+			}
+			mu.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":         "testcontainer",
+				"name":           name,
+				"generation":     fmt.Sprintf("%d", gen),
+				"metageneration": "1",
+				"size":           fmt.Sprintf("%d", bodyLen),
+				"contentType":    "application/octet-stream",
+				"storageClass":   "STANDARD",
+			})
+
+		case p == "/upload/storage/v1/b/testcontainer/o" && r.Method == http.MethodPost:
+			mu.Lock()
+			uploadQueries = append(uploadQueries, r.URL.RawQuery)
+			race := injectRaceOnce
+			if race {
+				injectRaceOnce = false
+				objects["race-blob.bin"] = &storedObj{body: []byte("winner"), gen: 201}
+			}
+			mu.Unlock()
+
+			if r.URL.Query().Get("uploadType") != "multipart" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mr := multipart.NewReader(r.Body, params["boundary"])
+			metaPart, err := mr.NextPart()
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			var metaDoc struct {
+				Name string `json:"name"`
+			}
+			if err := json.NewDecoder(metaPart).Decode(&metaDoc); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_ = metaPart.Close()
+			dataPart, err := mr.NextPart()
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			data, _ := io.ReadAll(dataPart)
+			_ = dataPart.Close()
+
+			ifGen := r.URL.Query().Get("ifGenerationMatch")
+			mu.Lock()
+			_, exists := objects[metaDoc.Name]
+			if ifGen == "0" && exists {
+				mu.Unlock()
+				w.WriteHeader(http.StatusPreconditionFailed)
+				_, _ = w.Write([]byte(`{"error":{"code":412,"message":"Precondition failed"}}`))
+				return
+			}
+			objects[metaDoc.Name] = &storedObj{body: data, gen: 101}
+			mu.Unlock()
+
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":         "testcontainer",
+				"name":           metaDoc.Name,
+				"generation":     "101",
+				"metageneration": "1",
+				"size":           fmt.Sprintf("%d", len(data)),
+				"contentType":    "application/octet-stream",
+				"storageClass":   "STANDARD",
+			})
+
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer gcsSrv.Close()
+
+	store := gcsstore.NewHTTPEmulatorBackend(gcsSrv.URL, "test-proj", nil)
+	deriver, err := auth.NewHMACUDKDeriver(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(HandlerOptions{
+		Store:       store,
+		AccountName: "e2e",
+		UDKDeriver:  deriver,
+	})
+
+	// 1. PutBlob with If-None-Match: * on absent blob sends uploadType=multipart&ifGenerationMatch=0 and returns 201.
+	res1 := doAzReq(h, http.MethodPut, "/e2e/testcontainer/create-once.bin", map[string]string{
+		"x-ms-blob-type": "BlockBlob",
+		"If-None-Match":  "*",
+	}, []byte("first-writer"))
+	if res1.Code != http.StatusCreated {
+		t.Fatalf("PutBlob If-None-Match:* on absent blob = %d, want 201 (body=%s)", res1.Code, res1.Body.String())
+	}
+	mu.Lock()
+	q1 := append([]string(nil), uploadQueries...)
+	uploadQueries = nil
+	mu.Unlock()
+	if len(q1) != 1 || !strings.Contains(q1[0], "uploadType=multipart") || !strings.Contains(q1[0], "ifGenerationMatch=0") {
+		t.Fatalf("expected uploadType=multipart&ifGenerationMatch=0, got queries=%v", q1)
+	}
+
+	// 2. Concurrent race: HeadObject returns 404, another writer creates race-blob.bin before POST /upload -> GCS returns 412 -> azblob returns 412 ConditionNotMet (never 201).
+	mu.Lock()
+	injectRaceOnce = true
+	mu.Unlock()
+	resRace := doAzReq(h, http.MethodPut, "/e2e/testcontainer/race-blob.bin", map[string]string{
+		"x-ms-blob-type": "BlockBlob",
+		"If-None-Match":  "*",
+	}, []byte("loser"))
+	if resRace.Code != http.StatusPreconditionFailed || resRace.Header().Get("x-ms-error-code") != "ConditionNotMet" {
+		t.Fatalf("PutBlob If-None-Match:* concurrent race = (%d, %q), want 412 ConditionNotMet (body=%s)",
+			resRace.Code, resRace.Header().Get("x-ms-error-code"), resRace.Body.String())
+	}
+	mu.Lock()
+	qRace := append([]string(nil), uploadQueries...)
+	uploadQueries = nil
+	raceBody := append([]byte(nil), objects["race-blob.bin"].body...)
+	mu.Unlock()
+	if len(qRace) != 1 || !strings.Contains(qRace[0], "ifGenerationMatch=0") {
+		t.Fatalf("expected race upload to carry ifGenerationMatch=0, got queries=%v", qRace)
+	}
+	if string(raceBody) != "winner" {
+		t.Fatalf("concurrent race overwrote winner object: got %q, want %q", string(raceBody), "winner")
+	}
+
+	// 3. PutBlob with If-Match still works with BypassPrecondition and does NOT send ifGenerationMatch=0.
+	etag1 := res1.Header().Get("ETag")
+	resOverwrite := doAzReq(h, http.MethodPut, "/e2e/testcontainer/create-once.bin", map[string]string{
+		"x-ms-blob-type": "BlockBlob",
+		"If-Match":       etag1,
+	}, []byte("second-writer"))
+	if resOverwrite.Code != http.StatusCreated {
+		t.Fatalf("PutBlob If-Match overwrite = %d, want 201 (body=%s)", resOverwrite.Code, resOverwrite.Body.String())
+	}
+	mu.Lock()
+	qOw := append([]string(nil), uploadQueries...)
+	mu.Unlock()
+	if len(qOw) != 1 || strings.Contains(qOw[0], "ifGenerationMatch=0") {
+		t.Fatalf("If-Match overwrite unexpectedly sent ifGenerationMatch=0: %v", qOw)
+	}
+}
+
+func TestAzBlobPutBlockListIfNoneMatchStarSendsIfGenerationMatchZeroAndHandlesRace(t *testing.T) {
+	type storedObj struct {
+		body    []byte
+		gen     int64
+		metagen int64
+		meta    map[string]string
+	}
+	var (
+		mu             sync.Mutex
+		objects        = map[string]*storedObj{}
+		composeQueries []string
+		raceBlobTarget string
+	)
+
+	gcsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case p == "/storage/v1/b/testcontainer" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "testcontainer", "timeCreated": "2026-01-01T00:00:00Z"})
+
+		case p == "/upload/storage/v1/b/testcontainer/o" && r.Method == http.MethodPost:
+			if r.URL.Query().Get("uploadType") != "multipart" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mr := multipart.NewReader(r.Body, params["boundary"])
+			metaPart, err := mr.NextPart()
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			var metaDoc struct {
+				Name string `json:"name"`
+			}
+			if err := json.NewDecoder(metaPart).Decode(&metaDoc); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_ = metaPart.Close()
+			dataPart, err := mr.NextPart()
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			data, _ := io.ReadAll(dataPart)
+			_ = dataPart.Close()
+
+			mu.Lock()
+			objects[metaDoc.Name] = &storedObj{body: data, gen: 101, metagen: 1}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":         "testcontainer",
+				"name":           metaDoc.Name,
+				"generation":     "101",
+				"metageneration": "1",
+				"size":           fmt.Sprintf("%d", len(data)),
+				"contentType":    "application/octet-stream",
+				"storageClass":   "STANDARD",
+			})
+
+		case strings.HasPrefix(p, "/storage/v1/b/testcontainer/o/") && strings.HasSuffix(p, "/compose") && r.Method == http.MethodPost:
+			dest := strings.TrimSuffix(strings.TrimPrefix(p, "/storage/v1/b/testcontainer/o/"), "/compose")
+			var req struct {
+				SourceObjects []struct {
+					Name string `json:"name"`
+				} `json:"sourceObjects"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+
+			mu.Lock()
+			composeQueries = append(composeQueries, r.URL.Path+"?"+r.URL.RawQuery)
+			if r.URL.Query().Get("ifGenerationMatch") == "0" {
+				if _, exists := objects[dest]; exists {
+					mu.Unlock()
+					w.WriteHeader(http.StatusPreconditionFailed)
+					_, _ = w.Write([]byte(`{"error":{"code":412,"message":"Precondition failed"}}`))
+					return
+				}
+			}
+			var buf bytes.Buffer
+			for _, src := range req.SourceObjects {
+				if obj, ok := objects[src.Name]; ok {
+					buf.Write(obj.body)
+				}
+			}
+			objects[dest] = &storedObj{body: buf.Bytes(), gen: 202, metagen: 1}
+			sizeStr := fmt.Sprintf("%d", buf.Len())
+			mu.Unlock()
+
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":         "testcontainer",
+				"name":           dest,
+				"generation":     "202",
+				"metageneration": "1",
+				"size":           sizeStr,
+				"contentType":    "application/octet-stream",
+				"storageClass":   "STANDARD",
+			})
+
+		case strings.HasPrefix(p, "/storage/v1/b/testcontainer/o/") && r.Method == http.MethodGet:
+			name := strings.TrimPrefix(p, "/storage/v1/b/testcontainer/o/")
+			mu.Lock()
+			obj, ok := objects[name]
+			if !ok && raceBlobTarget == name {
+				// Simulate a concurrent writer creating the blob right after HeadObject observes 404.
+				raceBlobTarget = ""
+				objects[name] = &storedObj{body: []byte("concurrent-winner"), gen: 303, metagen: 1}
+			}
+			var body []byte
+			var gen, metagen int64
+			var metaCopy map[string]string
+			if ok {
+				body = append([]byte(nil), obj.body...)
+				gen = obj.gen
+				metagen = obj.metagen
+				if len(obj.meta) > 0 {
+					metaCopy = make(map[string]string, len(obj.meta))
+					for k, v := range obj.meta {
+						metaCopy[k] = v
+					}
+				}
+			}
+			mu.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if r.URL.Query().Get("alt") == "media" {
+				w.Header().Set("Content-Type", "application/octet-stream")
+				_, _ = w.Write(body)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":         "testcontainer",
+				"name":           name,
+				"generation":     fmt.Sprintf("%d", gen),
+				"metageneration": fmt.Sprintf("%d", metagen),
+				"size":           fmt.Sprintf("%d", len(body)),
+				"contentType":    "application/octet-stream",
+				"storageClass":   "STANDARD",
+				"metadata":       metaCopy,
+			})
+
+		case strings.HasPrefix(p, "/storage/v1/b/testcontainer/o/") && r.Method == http.MethodPatch:
+			name := strings.TrimPrefix(p, "/storage/v1/b/testcontainer/o/")
+			var patch struct {
+				Metadata map[string]*string `json:"metadata"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&patch)
+			mu.Lock()
+			obj, ok := objects[name]
+			var size int
+			var gen, metagen int64
+			var metaCopy map[string]string
+			if ok {
+				if obj.meta == nil {
+					obj.meta = map[string]string{}
+				}
+				for k, v := range patch.Metadata {
+					if v == nil {
+						delete(obj.meta, k)
+					} else {
+						obj.meta[k] = *v
+					}
+				}
+				obj.metagen++
+				size = len(obj.body)
+				gen = obj.gen
+				metagen = obj.metagen
+				if len(obj.meta) > 0 {
+					metaCopy = make(map[string]string, len(obj.meta))
+					for k, v := range obj.meta {
+						metaCopy[k] = v
+					}
+				}
+			}
+			mu.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":         "testcontainer",
+				"name":           name,
+				"generation":     fmt.Sprintf("%d", gen),
+				"metageneration": fmt.Sprintf("%d", metagen),
+				"size":           fmt.Sprintf("%d", size),
+				"contentType":    "application/octet-stream",
+				"storageClass":   "STANDARD",
+				"metadata":       metaCopy,
+			})
+
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer gcsSrv.Close()
+
+	store := gcsstore.NewHTTPEmulatorBackend(gcsSrv.URL, "test-proj", nil)
+	deriver, err := auth.NewHMACUDKDeriver(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(HandlerOptions{
+		Store:       store,
+		AccountName: "e2e",
+		UDKDeriver:  deriver,
+	})
+
+	blockID := base64.StdEncoding.EncodeToString([]byte("blk0"))
+	blockListXML := []byte(fmt.Sprintf(`<BlockList><Latest>%s</Latest></BlockList>`, blockID))
+
+	// 1. Non-empty PutBlockList with If-None-Match: * on absent blob sends POST .../compose?ifGenerationMatch=0 and returns 201.
+	pb := doAzReq(h, http.MethodPut, "/e2e/testcontainer/composed-once.bin?comp=block&blockid="+blockID, nil, []byte("chunk-data"))
+	if pb.Code != http.StatusCreated {
+		t.Fatalf("PutBlock = %d body=%s", pb.Code, pb.Body.String())
+	}
+	pbl := doAzReq(h, http.MethodPut, "/e2e/testcontainer/composed-once.bin?comp=blocklist", map[string]string{
+		"If-None-Match": "*",
+	}, blockListXML)
+	if pbl.Code != http.StatusCreated {
+		t.Fatalf("PutBlockList If-None-Match:* = %d, want 201 (body=%s)", pbl.Code, pbl.Body.String())
+	}
+	mu.Lock()
+	cq1 := append([]string(nil), composeQueries...)
+	composeQueries = nil
+	mu.Unlock()
+	if len(cq1) != 1 || cq1[0] != "/storage/v1/b/testcontainer/o/composed-once.bin/compose?ifGenerationMatch=0" {
+		t.Fatalf("expected compose with ?ifGenerationMatch=0, got %v", cq1)
+	}
+
+	// 2. Concurrent TOCTOU race: HeadObject returns 404, concurrent writer creates blob before /compose ->
+	// /compose?ifGenerationMatch=0 returns 412 -> azblob returns 412 ConditionNotMet without overwriting.
+	pbRace := doAzReq(h, http.MethodPut, "/e2e/testcontainer/race-blocklist.bin?comp=block&blockid="+blockID, nil, []byte("loser-chunk"))
+	if pbRace.Code != http.StatusCreated {
+		t.Fatalf("PutBlock race = %d body=%s", pbRace.Code, pbRace.Body.String())
+	}
+	mu.Lock()
+	raceBlobTarget = "race-blocklist.bin"
+	mu.Unlock()
+	pblRace := doAzReq(h, http.MethodPut, "/e2e/testcontainer/race-blocklist.bin?comp=blocklist", map[string]string{
+		"If-None-Match": "*",
+	}, blockListXML)
+	if pblRace.Code != http.StatusPreconditionFailed || pblRace.Header().Get("x-ms-error-code") != "ConditionNotMet" {
+		t.Fatalf("PutBlockList race = (%d, %q), want 412 ConditionNotMet (body=%s)",
+			pblRace.Code, pblRace.Header().Get("x-ms-error-code"), pblRace.Body.String())
+	}
+	mu.Lock()
+	cqRace := append([]string(nil), composeQueries...)
+	composeQueries = nil
+	winnerBody := append([]byte(nil), objects["race-blocklist.bin"].body...)
+	mu.Unlock()
+	if len(cqRace) != 1 || cqRace[0] != "/storage/v1/b/testcontainer/o/race-blocklist.bin/compose?ifGenerationMatch=0" {
+		t.Fatalf("expected race compose with ?ifGenerationMatch=0, got %v", cqRace)
+	}
+	if string(winnerBody) != "concurrent-winner" {
+		t.Fatalf("PutBlockList race overwrote winner data: got %q, want %q", string(winnerBody), "concurrent-winner")
+	}
+
+	// 3. Normal non-empty PutBlockList with If-Match does NOT send ?ifGenerationMatch=0 and succeeds.
+	pbOw := doAzReq(h, http.MethodPut, "/e2e/testcontainer/composed-once.bin?comp=block&blockid="+blockID, nil, []byte("chunk-v2"))
+	if pbOw.Code != http.StatusCreated {
+		t.Fatalf("PutBlock overwrite = %d body=%s", pbOw.Code, pbOw.Body.String())
+	}
+	pblOw := doAzReq(h, http.MethodPut, "/e2e/testcontainer/composed-once.bin?comp=blocklist", map[string]string{
+		"If-Match": pbl.Header().Get("ETag"),
+	}, blockListXML)
+	if pblOw.Code != http.StatusCreated {
+		t.Fatalf("PutBlockList If-Match overwrite = %d, want 201 (body=%s)", pblOw.Code, pblOw.Body.String())
+	}
+	mu.Lock()
+	cqOw := append([]string(nil), composeQueries...)
+	mu.Unlock()
+	if len(cqOw) != 1 || strings.Contains(cqOw[0], "ifGenerationMatch=0") {
+		t.Fatalf("If-Match PutBlockList unexpectedly sent ifGenerationMatch=0: %v", cqOw)
 	}
 }

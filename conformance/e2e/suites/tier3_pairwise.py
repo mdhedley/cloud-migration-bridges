@@ -1097,11 +1097,16 @@ def _t3_21(ctx: TestContext) -> None:
         body=json.dumps({"flag": f"t3-flag-{run}", "enabled": True}),
     )
     ctx.assert_status(r_enq, 201, "Service Bus enqueue gated by feature flag")
-    r_peek = ctx.http_request(
-        "POST",
-        ctx.url("azure-servicebus-queues", f"/{q}/messages/head?timeout=5"),
-        headers=auth,
-    )
+    peek_deadline = time.monotonic() + 15.0
+    while True:
+        r_peek = ctx.http_request(
+            "POST",
+            ctx.url("azure-servicebus-queues", f"/{q}/messages/head?timeout=5"),
+            headers=auth,
+        )
+        if r_peek.status != 204 or time.monotonic() >= peek_deadline:
+            break
+        time.sleep(0.5)
     ctx.assert_status(r_peek, 201, "Service Bus PeekLock feature-flag message")
     ctx.assert_in(f"t3-flag-{run}", r_peek.text(), "Service Bus message must contain feature flag")
     bp = _safe_json_loads(ctx, ctx.assert_header(r_peek, "brokerproperties"), "BrokerProperties header")
@@ -1542,14 +1547,21 @@ def _t3_33(ctx: TestContext) -> None:
     )
     ctx.assert_status(r_pub, 200, "Event Grid namespace publish")
 
-    r_rcv = ctx.http_request(
-        "POST",
-        ctx.url("azure-eventgrid", f"/topics/{ns_topic}/eventsubscriptions/{ns_sub}:receive?api-version=2024-06-01&maxEvents=1&maxWaitTime=3"),
-        headers={**auth, "Content-Type": "application/json"},
-        body=b"{}",
-    )
-    ctx.assert_status(r_rcv, 200, "Event Grid :receive")
-    vals = _as_list(r_rcv.json_dict().get("value"))
+    rcv_deadline = time.monotonic() + 15.0
+    vals: list[Any] = []
+    while True:
+        r_rcv = ctx.http_request(
+            "POST",
+            ctx.url("azure-eventgrid", f"/topics/{ns_topic}/eventsubscriptions/{ns_sub}:receive?api-version=2024-06-01&maxEvents=1&maxWaitTime=10"),
+            headers={**auth, "Content-Type": "application/json"},
+            body=b"{}",
+            timeout=max(ctx.timeout, 15.0),
+        )
+        ctx.assert_status(r_rcv, 200, "Event Grid :receive")
+        vals = _as_list(r_rcv.json_dict().get("value"))
+        if vals or time.monotonic() >= rcv_deadline:
+            break
+        time.sleep(0.5)
     tok = str(_as_dict(_as_dict(vals[0] if vals else {}).get("brokerProperties")).get("lockToken", ""))
     ctx.assert_true(tok.startswith("EgV1."), f"Expected EgV1 lockToken, got {tok!r}")
 
