@@ -370,7 +370,7 @@
       "cohortId": "C-14",
       "name": "Live Day-2 Cloud Run Graceful Drain & Cross-Stage BILINGUAL_NATIVE Coexistence",
       "repository": "https://github.com/mdhedley/gcp-migration-bridges",
-      "pinnedCommit": "a4956ad6bb08c703d3d74f021c6c12a3977a940c",
+      "pinnedCommit": "2301cec372f9a1c8ef11ec81873e084a95029e82",
       "subpaths": [
         "conformance/bilingual-fuzz",
         "conformance/cohort/runner"
