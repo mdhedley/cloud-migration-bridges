@@ -36,5 +36,8 @@ dependencies = [
 [project.scripts]
 cohort-runner = "conformance.cohort.runner.cli:main"
 
+[tool.setuptools]
+packages = []
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
