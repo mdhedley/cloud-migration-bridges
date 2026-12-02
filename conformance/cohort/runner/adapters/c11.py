@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from typing import Any
 
 from .base import AdapterContext, AdapterResult, run_adapter
+
+_LOG = logging.getLogger(__name__)
 
 
 def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
@@ -32,26 +35,12 @@ def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
     )
     auth = {"Authorization": f"Bearer {tok}", **audit_hdrs}
 
-    # 1. genai-bedrock-aoai (AOAI chat completions + Bedrock /converse)
-    aoai_reply = ctx.http_request(
-        "genai-bedrock-aoai",
-        "POST",
-        "/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21",
-        headers={**auth, "Content-Type": "application/json"},
-        body=json.dumps(
-            {
-                "messages": [{"role": "user", "content": f"Reply with pong-{tag}"}],
-                "max_tokens": 32,
-            }
-        ),
-        timeout=60.0,
-    )
-    ctx.assert_status(aoai_reply, 200, "C-11 AOAI chat/completions")
-
+    # 1. genai-bedrock-aoai (F48 strict 4-tier zero-forced-migration live checks)
+    # 1a. Anthropic same-family on Bedrock (:rawPredict on global)
     bedrock_reply = ctx.http_request(
         "genai-bedrock-aoai",
         "POST",
-        "/model/us.anthropic.claude-sonnet-4/converse",
+        "/model/us.anthropic.claude-sonnet-4-6/converse",
         headers={**auth, "Content-Type": "application/json"},
         body=json.dumps(
             {
@@ -62,7 +51,95 @@ def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
         ),
         timeout=60.0,
     )
-    ctx.assert_status(bedrock_reply, 200, "C-11 Bedrock /converse")
+    ctx.assert_status(bedrock_reply, 200, "C-11 Bedrock Anthropic /converse (claude-sonnet-4-6)")
+
+    # 1b. OpenAI same-family on AOAI (/chat/completions -> gpt-6-luna + native /openai/v1/responses)
+    aoai_reply = ctx.http_request(
+        "genai-bedrock-aoai",
+        "POST",
+        "/openai/deployments/gpt-4o-mini/chat/completions?api-version=2024-10-21",
+        headers={**auth, "Content-Type": "application/json"},
+        body=json.dumps(
+            {
+                "messages": [{"role": "user", "content": f"Reply with pong-{tag}"}],
+                "max_tokens": 32,
+            }
+        ),
+        timeout=60.0,
+    )
+    ctx.assert_status(aoai_reply, 200, "C-11 AOAI gpt-4o-mini chat/completions -> OpenAI Publisher")
+
+    responses_reply = ctx.http_request(
+        "genai-bedrock-aoai",
+        "POST",
+        "/openai/v1/responses",
+        headers={**auth, "Content-Type": "application/json"},
+        body=json.dumps(
+            {
+                "model": "gpt-6-luna",
+                "input": f"Reply with pong-{tag}",
+                "max_output_tokens": 32,
+            }
+        ),
+        timeout=60.0,
+    )
+    ctx.assert_status(responses_reply, 200, "C-11 AOAI native /openai/v1/responses (gpt-6-luna)")
+
+    # 1c. Explicit Gemini 4 pass-through on AOAI SDK (zero SDK rewrite; max_tokens=256 for dynamic thinking)
+    gemini4_reply = ctx.http_request(
+        "genai-bedrock-aoai",
+        "POST",
+        "/openai/deployments/gemini-4-hydrogen/chat/completions?api-version=2024-10-21",
+        headers={**auth, "Content-Type": "application/json"},
+        body=json.dumps(
+            {
+                "messages": [{"role": "user", "content": f"Reply with gemini4-{tag}"}],
+                "max_tokens": 256,
+            }
+        ),
+        timeout=60.0,
+    )
+    ctx.assert_status(gemini4_reply, 200, "C-11 AOAI direct Gemini 4 pass-through (gemini-4-hydrogen)")
+
+    # 1d. Fail-closed unsupported checks (zero silent model swaps)
+    nova_reply = ctx.http_request(
+        "genai-bedrock-aoai",
+        "POST",
+        "/model/amazon.nova-pro-v1:0/converse",
+        headers={**auth, "Content-Type": "application/json"},
+        body=json.dumps(
+            {
+                "messages": [
+                    {"role": "user", "content": [{"text": f"Reject C-11 {tag}"}]}
+                ]
+            }
+        ),
+        timeout=30.0,
+    )
+    ctx.assert_status(nova_reply, 400, "C-11 Bedrock unmapped amazon.nova-pro-v1:0 fail-closed 400")
+    if nova_reply.headers.get("x-bridge-error-origin") != "bridge-semantic-strict":
+        raise AssertionError(
+            f"C-11 Bedrock unmapped expected X-Bridge-Error-Origin=bridge-semantic-strict, got {nova_reply.headers.get('x-bridge-error-origin')!r}"
+        )
+
+    unmapped_aoai_reply = ctx.http_request(
+        "genai-bedrock-aoai",
+        "POST",
+        "/openai/deployments/my-unmapped-deployment/chat/completions?api-version=2024-10-21",
+        headers={**auth, "Content-Type": "application/json"},
+        body=json.dumps(
+            {
+                "messages": [{"role": "user", "content": f"Reject C-11 {tag}"}],
+            }
+        ),
+        timeout=30.0,
+    )
+    ctx.assert_status(unmapped_aoai_reply, 404, "C-11 AOAI unmapped deployment fail-closed 404")
+    if unmapped_aoai_reply.headers.get("x-bridge-error-origin") != "bridge-semantic-strict":
+        raise AssertionError(
+            f"C-11 AOAI unmapped expected X-Bridge-Error-Origin=bridge-semantic-strict, got {unmapped_aoai_reply.headers.get('x-bridge-error-origin')!r}"
+        )
+
     checks.append("genai_bedrock_aoai_live")
 
     # 2. workflows-stepfunctions (CreateStateMachine / StartExecution / DescribeExecution)
@@ -93,10 +170,12 @@ def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
             raise AssertionError(f"C-11 StepFunctions unexpected execution status: {desc!r}")
         checks.append("workflows_stepfunctions_asl_live")
     finally:
+        from botocore.exceptions import BotoCoreError, ClientError
+
         try:
             sfn.delete_state_machine(stateMachineArn=sm_res["stateMachineArn"])
-        except Exception:
-            pass
+        except (BotoCoreError, ClientError, OSError) as exc:
+            _LOG.warning("C-11 cleanup delete_state_machine failed: %s", exc)
 
     # 3. identity-cognito-entra (OIDC discovery + beforeSignIn claims_overflow enforcement)
     disc_reply = ctx.http_request(

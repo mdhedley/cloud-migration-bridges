@@ -16,7 +16,7 @@ run "sidecar_spec_model_armor_and_endpoints" {
     enable_sdp_basic_filter     = true
     vertex_fallback_locations   = ["us-east5", "global"]
     model_routing_map = {
-      "gpt-4o" = "gemini-2.5-pro"
+      "amazon.nova-lite-v1:0" = "gemini-4-hydrogen"
     }
   }
 

@@ -16,16 +16,20 @@ import (
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/codec"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/gcpclient"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/telemetry"
 )
 
 const (
-	EnvVertexEndpoint               = "VERTEX_ENDPOINT"
-	EnvVertexFallbackLocations      = "VERTEX_FALLBACK_LOCATIONS"
-	EnvVertexForceGeminiTranslation = "VERTEX_FORCE_GEMINI_TRANSLATION"
-	EnvModelArmorEndpoint           = "MODEL_ARMOR_ENDPOINT"
-	EnvModelArmorTemplate           = "MODEL_ARMOR_TEMPLATE"
-	EnvModelArmorScanOutput         = "MODEL_ARMOR_SCAN_OUTPUT"
-	EnvModelRoutingMap              = "MODEL_ROUTING_MAP"
+	EnvVertexEndpoint          = "VERTEX_ENDPOINT"
+	EnvVertexFallbackLocations = "VERTEX_FALLBACK_LOCATIONS"
+	EnvModelArmorEndpoint      = "MODEL_ARMOR_ENDPOINT"
+	EnvModelArmorTemplate      = "MODEL_ARMOR_TEMPLATE"
+	EnvModelArmorScanOutput    = "MODEL_ARMOR_SCAN_OUTPUT"
+	EnvModelRoutingMap         = "MODEL_ROUTING_MAP"
+
+	// SemanticGuardUnsupportedModel is the canonical semantic guard ID emitted
+	// when strict Model Garden routing rejects an unmapped/unsupported model.
+	SemanticGuardUnsupportedModel = "genai.unsupported_model"
 )
 
 // RouteMode determines which Vertex AI endpoint & wire dialect a model routes to.
@@ -34,33 +38,36 @@ type RouteMode string
 const (
 	RouteGeminiGenerate      RouteMode = "gemini_generate"
 	RouteAnthropicRawPredict RouteMode = "anthropic_raw_predict"
+	RouteOpenAIResponses     RouteMode = "openai_responses"
+	RouteOpenAIMaaS          RouteMode = "openai_maas"
 	RouteVertexEmbed         RouteMode = "vertex_embed"
 )
 
-// RouteTarget is the resolved Vertex AI resource path and invocation mode.
+// RouteTarget is the resolved Vertex AI resource path, location, and invocation mode.
 type RouteTarget struct {
 	SourceModel string
-	ModelPath   string // e.g. projects/{p}/locations/{l}/publishers/google/models/gemini-2.5-pro
+	ModelPath   string // e.g. projects/{p}/locations/global/publishers/google/models/gemini-4-hydrogen
 	ModelName   string
+	Location    string // e.g. "global", "us-central1", or explicit {loc} from resource path
 	Publisher   string
 	Mode        RouteMode
 }
 
 // Config holds runtime configuration for the genai-bedrock-aoai bridge.
 type Config struct {
-	ProjectID              string
-	Region                 string
-	VertexEndpoint         string
-	FallbackLocations      []string
-	ForceGeminiTranslation bool
-	TargetingMockGCP       bool
-	ModelArmorEndpoint     string
-	ModelArmorTemplate     string
-	ModelArmorEnabled      bool
-	ModelArmorScanOutput   bool
-	ModelRoutingMap        map[string]string
-	SchemaMode             codec.SchemaMode
-	JWKSVerifier           *auth.JWKSVerifier
+	ProjectID            string
+	Region               string
+	VertexEndpoint       string
+	FallbackLocations    []string
+	TargetingMockGCP     bool
+	ModelArmorEndpoint   string
+	ModelArmorTemplate   string
+	ModelArmorEnabled    bool
+	ModelArmorScanOutput bool
+	ModelRoutingMap      map[string]string
+	SchemaMode           codec.SchemaMode
+	JWKSVerifier         *auth.JWKSVerifier
+	Metrics              *telemetry.Metrics
 }
 
 // LoadConfig builds Config from bridgecore.Config and process environment variables.
@@ -93,7 +100,11 @@ func LoadConfigFromLookup(base bridgecore.Config, lookup func(string) (string, b
 		vertexEndpoint = mockEndpoint
 	}
 	if vertexEndpoint == "" {
-		vertexEndpoint = fmt.Sprintf("https://%s-aiplatform.googleapis.com", region)
+		if region == "global" {
+			vertexEndpoint = "https://aiplatform.googleapis.com"
+		} else {
+			vertexEndpoint = fmt.Sprintf("https://%s-aiplatform.googleapis.com", region)
+		}
 	}
 	vertexEndpoint = normalizeHTTPURL(vertexEndpoint)
 
@@ -112,15 +123,6 @@ func LoadConfigFromLookup(base bridgecore.Config, lookup func(string) (string, b
 				fallbacks = append(fallbacks, loc)
 			}
 		}
-	}
-
-	forceGemini := targetingMockGCP
-	if raw, ok := lookup(EnvVertexForceGeminiTranslation); ok && strings.TrimSpace(raw) != "" {
-		v, err := strconv.ParseBool(strings.TrimSpace(raw))
-		if err != nil {
-			return Config{}, fmt.Errorf("genai: invalid %s=%q: %w", EnvVertexForceGeminiTranslation, raw, err)
-		}
-		forceGemini = v
 	}
 
 	armorEndpoint := ""
@@ -180,18 +182,17 @@ func LoadConfigFromLookup(base bridgecore.Config, lookup func(string) (string, b
 	}
 
 	return Config{
-		ProjectID:              projectID,
-		Region:                 region,
-		VertexEndpoint:         vertexEndpoint,
-		FallbackLocations:      fallbacks,
-		ForceGeminiTranslation: forceGemini,
-		TargetingMockGCP:       targetingMockGCP,
-		ModelArmorEndpoint:     armorEndpoint,
-		ModelArmorTemplate:     templatePath,
-		ModelArmorEnabled:      armorEnabled,
-		ModelArmorScanOutput:   scanOutput,
-		ModelRoutingMap:        routingMap,
-		SchemaMode:             schemaMode,
+		ProjectID:            projectID,
+		Region:               region,
+		VertexEndpoint:       vertexEndpoint,
+		FallbackLocations:    fallbacks,
+		TargetingMockGCP:     targetingMockGCP,
+		ModelArmorEndpoint:   armorEndpoint,
+		ModelArmorTemplate:   templatePath,
+		ModelArmorEnabled:    armorEnabled,
+		ModelArmorScanOutput: scanOutput,
+		ModelRoutingMap:      routingMap,
+		SchemaMode:           schemaMode,
 	}, nil
 }
 
@@ -209,9 +210,10 @@ func normalizeHTTPURL(raw string) string {
 var (
 	guardrailIDRegexp   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 	guardrailFullPathRe = regexp.MustCompile(`^projects/[A-Za-z0-9._-]+/locations/[A-Za-z0-9._-]+/templates/[A-Za-z0-9._-]+$`)
-	claudeModelPrefixRe = regexp.MustCompile(`^(?:us\.|eu\.|apac\.)?anthropic\.claude-(.+)$`)
-	embedModelPrefixRe  = regexp.MustCompile(`^(?:amazon\.titan-embed-|cohere\.embed-|text-embedding-|gemini-embedding-)`)
-	flashModelPrefixRe  = regexp.MustCompile(`^(?:gpt-4o-mini|gpt-4\.1-mini|amazon\.nova-lite|amazon\.nova-micro|gemini-2\.5-flash|gemini-2\.0-flash)`)
+	directModelTokenRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$`)
+	openaiMaaSIDRe      = regexp.MustCompile(`^openai/gpt-oss-[A-Za-z0-9._-]{1,120}$`)
+	publisherModelRe    = regexp.MustCompile(`^publishers/([A-Za-z0-9._-]+)/models/([A-Za-z0-9._@-]+)$`)
+	fullResourceModelRe = regexp.MustCompile(`^projects/([A-Za-z0-9._-]+)/locations/([A-Za-z0-9._-]+)/publishers/([A-Za-z0-9._-]+)/models/([A-Za-z0-9._@-]+)$`)
 )
 
 // NormalizeGuardrailTemplate validates a short guardrail ID, Bedrock ARN, or
@@ -252,8 +254,27 @@ func NormalizeGuardrailTemplate(projectID, region, raw string) (string, error) {
 	return fmt.Sprintf("projects/%s/locations/%s/templates/%s", projectID, region, id), nil
 }
 
-// ResolveRoute maps a URL-encoded or raw Bedrock modelId / Azure deployment
-// name to a Vertex AI publisher model resource path and invocation mode.
+func (c Config) effectiveProject() string {
+	if p := strings.TrimSpace(c.ProjectID); p != "" {
+		return p
+	}
+	return "demo-project"
+}
+
+func (c Config) effectiveRegion() string {
+	if r := strings.TrimSpace(c.Region); r != "" {
+		return r
+	}
+	return "us-central1"
+}
+
+// ResolveRoute resolves a URL-encoded or raw Bedrock modelId / Azure OpenAI
+// deployment name in four strict, deterministic tiers (F48 §2):
+//  1. Explicit operator MODEL_ROUTING_MAP
+//  2. Published 1:1 same-family translation table (model_catalog.go)
+//  3. Direct exact GCP model pass-through (Gemini 4 / gemini-*, gemini-embedding-*,
+//     direct claude-*, direct gpt-6*, openai/gpt-oss-*, publishers/..., projects/...)
+//  4. Fail closed with OriginBridgeSemanticStrict (zero forced migration)
 func (c Config) ResolveRoute(rawModelID string) (RouteTarget, error) {
 	decoded := strings.TrimSpace(rawModelID)
 	if strings.Contains(decoded, "%") {
@@ -270,135 +291,226 @@ func (c Config) ResolveRoute(rawModelID string) (RouteTarget, error) {
 		}
 	}
 
+	// Tier 1: Explicit operator MODEL_ROUTING_MAP (decoded key, then raw key).
 	if target, ok := c.ModelRoutingMap[decoded]; ok {
-		return c.parseExplicitRoute(decoded, target), nil
+		return c.parseExplicitRoute(decoded, target)
 	}
 	if target, ok := c.ModelRoutingMap[rawModelID]; ok {
-		return c.parseExplicitRoute(decoded, target), nil
+		return c.parseExplicitRoute(decoded, target)
 	}
 
-	lower := strings.ToLower(decoded)
-	switch {
-	case claudeModelPrefixRe.MatchString(lower):
-		if c.ForceGeminiTranslation {
-			return RouteTarget{
-				SourceModel: decoded,
-				ModelPath:   fmt.Sprintf("projects/%s/locations/%s/publishers/google/models/gemini-2.5-pro", c.ProjectID, c.Region),
-				ModelName:   "gemini-2.5-pro",
-				Publisher:   "google",
-				Mode:        RouteGeminiGenerate,
-			}, nil
-		}
-		mappedClaude := mapClaudeModelName(decoded)
-		return RouteTarget{
-			SourceModel: decoded,
-			ModelPath:   fmt.Sprintf("projects/%s/locations/%s/publishers/anthropic/models/%s", c.ProjectID, c.Region, mappedClaude),
-			ModelName:   mappedClaude,
-			Publisher:   "anthropic",
-			Mode:        RouteAnthropicRawPredict,
-		}, nil
+	// Tier 2: Published 1:1 same-family translation table.
+	if route, ok := ResolvePublishedCatalogRoute(c.effectiveProject(), decoded); ok {
+		return route, nil
+	}
 
-	case embedModelPrefixRe.MatchString(lower):
-		return RouteTarget{
-			SourceModel: decoded,
-			ModelPath:   fmt.Sprintf("projects/%s/locations/%s/publishers/google/models/gemini-embedding-001", c.ProjectID, c.Region),
-			ModelName:   "gemini-embedding-001",
+	// Tier 3: Direct exact GCP model name pass-through.
+	if route, ok := c.resolveDirectGCPModel(decoded, decoded, ""); ok {
+		return route, nil
+	}
+
+	// Tier 4: Fail closed — never silently swap across model families.
+	return RouteTarget{}, unsupportedModelErr(decoded)
+}
+
+func (c Config) parseExplicitRoute(sourceModel, rawTarget string) (RouteTarget, error) {
+	clean := strings.TrimSpace(rawTarget)
+	actionOverride := ""
+	if idx := strings.LastIndex(clean, ":"); idx > 0 {
+		candidateAction := clean[idx+1:]
+		switch candidateAction {
+		case "rawPredict", "streamRawPredict", "predict", "generateContent", "streamGenerateContent":
+			actionOverride = candidateAction
+			clean = clean[:idx]
+		}
+	}
+
+	if route, ok := c.resolveDirectGCPModel(sourceModel, clean, actionOverride); ok {
+		return route, nil
+	}
+
+	// Also allow operators to map an alias to any Tier-2 published canonical ID or
+	// explicit bare Vertex model ID (e.g. text-embedding-005).
+	if route, ok := ResolvePublishedCatalogRoute(c.effectiveProject(), clean); ok {
+		route.SourceModel = sourceModel
+		return applyActionOverride(route, actionOverride), nil
+	}
+
+	if directModelTokenRe.MatchString(clean) && !strings.Contains(clean, "..") {
+		proj := c.effectiveProject()
+		lower := strings.ToLower(clean)
+		mode := RouteGeminiGenerate
+		loc := "global"
+		if strings.Contains(lower, "embedding") {
+			mode = RouteVertexEmbed
+			loc = c.effectiveRegion()
+		}
+		route := RouteTarget{
+			SourceModel: sourceModel,
+			ModelPath:   fmt.Sprintf("projects/%s/locations/%s/publishers/google/models/%s", proj, loc, clean),
+			ModelName:   clean,
+			Location:    loc,
+			Publisher:   "google",
+			Mode:        mode,
+		}
+		return applyActionOverride(route, actionOverride), nil
+	}
+
+	return RouteTarget{}, validationErr(fmt.Sprintf("invalid MODEL_ROUTING_MAP target %q for model %q", rawTarget, sourceModel))
+}
+
+func (c Config) resolveDirectGCPModel(sourceModel, candidate, actionOverride string) (RouteTarget, bool) {
+	clean := strings.TrimSpace(candidate)
+	if clean == "" || strings.Contains(clean, "..") || strings.ContainsAny(clean, "?#%\\") {
+		return RouteTarget{}, false
+	}
+
+	proj := c.effectiveProject()
+	lower := strings.ToLower(clean)
+
+	// 1. Full Vertex AI resource path: projects/{p}/locations/{loc}/publishers/{pub}/models/{id}
+	if m := fullResourceModelRe.FindStringSubmatch(clean); len(m) == 5 {
+		return c.routeFromPublisherResource(sourceModel, m[1], m[2], m[3], m[4], actionOverride), true
+	}
+
+	// 2. Publisher-relative path: publishers/{pub}/models/{id}
+	if m := publisherModelRe.FindStringSubmatch(clean); len(m) == 3 {
+		pub, id := m[1], m[2]
+		loc := defaultLocationForPublisherModel(pub, id, c.effectiveRegion())
+		return c.routeFromPublisherResource(sourceModel, proj, loc, pub, id, actionOverride), true
+	}
+
+	// 3. Direct OpenAI open-weight MaaS ID: openai/gpt-oss-*
+	if openaiMaaSIDRe.MatchString(lower) {
+		route := RouteTarget{
+			SourceModel: sourceModel,
+			ModelPath:   fmt.Sprintf("projects/%s/locations/global/endpoints/openapi/chat/completions", proj),
+			ModelName:   clean,
+			Location:    "global",
+			Publisher:   "openai",
+			Mode:        RouteOpenAIMaaS,
+		}
+		return applyActionOverride(route, actionOverride), true
+	}
+
+	// Single-segment direct Vertex AI model IDs.
+	if !directModelTokenRe.MatchString(clean) {
+		return RouteTarget{}, false
+	}
+
+	// 4. Direct Vertex Embeddings: gemini-embedding-2 (global) and gemini-embedding-* (cfg.Region)
+	if strings.HasPrefix(lower, "gemini-embedding-") && len(clean) > len("gemini-embedding-") {
+		loc := c.effectiveRegion()
+		if lower == "gemini-embedding-2" {
+			loc = "global"
+		}
+		route := RouteTarget{
+			SourceModel: sourceModel,
+			ModelPath:   fmt.Sprintf("projects/%s/locations/%s/publishers/google/models/%s", proj, loc, clean),
+			ModelName:   clean,
+			Location:    loc,
 			Publisher:   "google",
 			Mode:        RouteVertexEmbed,
-		}, nil
-
-	case flashModelPrefixRe.MatchString(lower):
-		return RouteTarget{
-			SourceModel: decoded,
-			ModelPath:   fmt.Sprintf("projects/%s/locations/%s/publishers/google/models/gemini-2.5-flash", c.ProjectID, c.Region),
-			ModelName:   "gemini-2.5-flash",
-			Publisher:   "google",
-			Mode:        RouteGeminiGenerate,
-		}, nil
-
-	default:
-		return RouteTarget{
-			SourceModel: decoded,
-			ModelPath:   fmt.Sprintf("projects/%s/locations/%s/publishers/google/models/gemini-2.5-pro", c.ProjectID, c.Region),
-			ModelName:   "gemini-2.5-pro",
-			Publisher:   "google",
-			Mode:        RouteGeminiGenerate,
-		}, nil
+		}
+		return applyActionOverride(route, actionOverride), true
 	}
+
+	// 5. Direct Gemini (Gemini 4 default tier & version-agnostic gemini-*) on global
+	if strings.HasPrefix(lower, "gemini-") && len(clean) > len("gemini-") {
+		route := RouteTarget{
+			SourceModel: sourceModel,
+			ModelPath:   fmt.Sprintf("projects/%s/locations/global/publishers/google/models/%s", proj, clean),
+			ModelName:   clean,
+			Location:    "global",
+			Publisher:   "google",
+			Mode:        RouteGeminiGenerate,
+		}
+		return applyActionOverride(route, actionOverride), true
+	}
+
+	// 6. Direct Anthropic Claude (4.x & 5.x) on global
+	if strings.HasPrefix(lower, "claude-") && len(clean) > len("claude-") {
+		route := RouteTarget{
+			SourceModel: sourceModel,
+			ModelPath:   fmt.Sprintf("projects/%s/locations/global/publishers/anthropic/models/%s", proj, clean),
+			ModelName:   clean,
+			Location:    "global",
+			Publisher:   "anthropic",
+			Mode:        RouteAnthropicRawPredict,
+		}
+		return applyActionOverride(route, actionOverride), true
+	}
+
+	// 7. Direct OpenAI GPT-6* on global
+	if strings.HasPrefix(lower, "gpt-6") && len(clean) > len("gpt-6") {
+		route := RouteTarget{
+			SourceModel: sourceModel,
+			ModelPath:   fmt.Sprintf("projects/%s/locations/global/publishers/openai/v1/responses", proj),
+			ModelName:   clean,
+			Location:    "global",
+			Publisher:   "openai",
+			Mode:        RouteOpenAIResponses,
+		}
+		return applyActionOverride(route, actionOverride), true
+	}
+
+	return RouteTarget{}, false
 }
 
-func (c Config) parseExplicitRoute(sourceModel, rawTarget string) RouteTarget {
-	clean := strings.TrimSpace(rawTarget)
+func defaultLocationForPublisherModel(pub, id, region string) string {
+	lowerPub := strings.ToLower(pub)
+	lowerID := strings.ToLower(id)
+	if lowerPub == "google" && strings.Contains(lowerID, "embedding") && lowerID != "gemini-embedding-2" {
+		return region
+	}
+	return "global"
+}
+
+func (c Config) routeFromPublisherResource(sourceModel, proj, loc, pub, id, actionOverride string) RouteTarget {
+	lowerPub := strings.ToLower(pub)
+	lowerID := strings.ToLower(id)
+	modelPath := fmt.Sprintf("projects/%s/locations/%s/publishers/%s/models/%s", proj, loc, pub, id)
+	modelName := id
 	mode := RouteGeminiGenerate
-	if idx := strings.LastIndex(clean, ":"); idx > 0 {
-		action := clean[idx+1:]
-		clean = clean[:idx]
-		switch action {
-		case "rawPredict", "streamRawPredict":
-			if !c.ForceGeminiTranslation {
-				mode = RouteAnthropicRawPredict
-			}
-		case "predict":
-			mode = RouteVertexEmbed
-		}
-	} else if strings.Contains(clean, "/publishers/anthropic/") && !c.ForceGeminiTranslation {
+
+	switch {
+	case lowerPub == "anthropic":
 		mode = RouteAnthropicRawPredict
-	} else if strings.Contains(strings.ToLower(clean), "embedding") {
+	case lowerPub == "openai" && strings.HasSuffix(lowerID, "-maas"):
+		mode = RouteOpenAIMaaS
+		modelName = pub + "/" + id
+	case lowerPub == "openai":
+		mode = RouteOpenAIResponses
+	case strings.HasPrefix(lowerID, "gemini-embedding-") || (lowerPub == "google" && strings.Contains(lowerID, "embedding")):
 		mode = RouteVertexEmbed
-	}
-
-	if !strings.HasPrefix(clean, "projects/") {
-		pub := "google"
-		if strings.HasPrefix(strings.ToLower(clean), "claude-") {
-			pub = "anthropic"
-			if !c.ForceGeminiTranslation {
-				mode = RouteAnthropicRawPredict
-			}
-		}
-		clean = fmt.Sprintf("projects/%s/locations/%s/publishers/%s/models/%s", c.ProjectID, c.Region, pub, strings.TrimPrefix(clean, "/"))
-	}
-
-	if c.ForceGeminiTranslation && mode == RouteAnthropicRawPredict {
+	case strings.HasSuffix(lowerID, "-maas"):
+		mode = RouteOpenAIMaaS
+		modelName = pub + "/" + id
+	default:
 		mode = RouteGeminiGenerate
-		clean = fmt.Sprintf("projects/%s/locations/%s/publishers/google/models/gemini-2.5-pro", c.ProjectID, c.Region)
 	}
 
-	modelName := clean
-	if idx := strings.LastIndex(clean, "/"); idx >= 0 && idx+1 < len(clean) {
-		modelName = clean[idx+1:]
-	}
-	publisher := "google"
-	if strings.Contains(clean, "/publishers/anthropic/") {
-		publisher = "anthropic"
-	}
-	return RouteTarget{
+	route := RouteTarget{
 		SourceModel: sourceModel,
-		ModelPath:   clean,
+		ModelPath:   modelPath,
 		ModelName:   modelName,
-		Publisher:   publisher,
+		Location:    loc,
+		Publisher:   pub,
 		Mode:        mode,
 	}
+	return applyActionOverride(route, actionOverride)
 }
 
-func mapClaudeModelName(modelID string) string {
-	lower := strings.ToLower(modelID)
-	for _, prefix := range []string{"us.", "eu.", "apac."} {
-		if strings.HasPrefix(lower, prefix) {
-			modelID = modelID[len(prefix):]
-			break
-		}
+func applyActionOverride(route RouteTarget, action string) RouteTarget {
+	switch action {
+	case "rawPredict", "streamRawPredict":
+		route.Mode = RouteAnthropicRawPredict
+	case "predict":
+		route.Mode = RouteVertexEmbed
+	case "generateContent", "streamGenerateContent":
+		route.Mode = RouteGeminiGenerate
 	}
-	modelID = strings.TrimPrefix(modelID, "anthropic.")
-	if idx := strings.Index(modelID, ":"); idx > 0 {
-		modelID = modelID[:idx]
-	}
-	modelID = strings.TrimSuffix(modelID, "-v1")
-	modelID = strings.TrimSuffix(modelID, "-v2")
-	// Map Bedrock date-stamped IDs to Vertex Model Garden @date format when present.
-	if m := regexp.MustCompile(`^(claude-.+)-(\d{8})$`).FindStringSubmatch(modelID); len(m) == 3 {
-		return m[1] + "@" + m[2]
-	}
-	return modelID
+	return route
 }
 
 // DefaultEmbeddingDimensions returns the canonical embedding vector width for
@@ -418,11 +530,28 @@ func DefaultEmbeddingDimensions(deploymentOrModel string) int {
 func validationErr(msg string) *errmap.DomainError {
 	return &errmap.DomainError{
 		Kind:       errmap.KindInvalidArgument,
+		Origin:     errmap.OriginBridgeValidation,
 		Code:       "ValidationException",
 		HTTPStatus: http.StatusBadRequest,
 		Message:    msg,
 		ExtraHeaders: map[string]string{
-			"X-Bridge-Error-Origin": "bridge-validation",
+			errmap.HeaderBridgeErrorOrigin: string(errmap.OriginBridgeValidation),
+		},
+	}
+}
+
+func unsupportedModelErr(modelID string) *errmap.DomainError {
+	return &errmap.DomainError{
+		Kind:       errmap.KindInvalidArgument,
+		Origin:     errmap.OriginBridgeSemanticStrict,
+		Code:       "ValidationException",
+		HTTPStatus: http.StatusBadRequest,
+		Message: fmt.Sprintf(
+			"model %q is unsupported under strict Model Garden routing (zero-forced-migration): no published 1:1 same-family Vertex AI Model Garden mapping or direct GCP model ID matched. Opt in explicitly via MODEL_ROUTING_MAP or see docs/specs/tier-2/01-genai-bedrock-aoai.md",
+			modelID,
+		),
+		ExtraHeaders: map[string]string{
+			errmap.HeaderBridgeErrorOrigin: string(errmap.OriginBridgeSemanticStrict),
 		},
 	}
 }

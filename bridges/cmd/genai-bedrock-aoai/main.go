@@ -76,6 +76,9 @@ func main() {
 	}
 
 	genaiCfg.JWKSVerifier = rt.JWKSVerifier
+	if rt.Telemetry != nil {
+		genaiCfg.Metrics = rt.Telemetry.Metrics
+	}
 	backend = genai.NewVertexBackend(genaiCfg, rt.FaultChecker)
 	h = genai.NewHandler(genaiCfg, backend)
 

@@ -395,6 +395,7 @@ func classifyAzureREST(r *http.Request, mediaType string) (Classification, bool)
 		r.Header.Get("aeg-event-type") != "" ||
 		r.Header.Get("api-key") != "" ||
 		(strings.HasPrefix(lowerPath, "/openai/") && extractSigV4Service(r) == "") ||
+		(isOpenAIV1Path(lowerPath) && isEntraSafe(r)) ||
 		(isAzureWorkflowsPath(lowerPath) && extractSigV4Service(r) == "") ||
 		(isEntraGraphPath(lowerPath) && isEntraSafe(r)) ||
 		isEventGridPath(r, lowerPath) ||
@@ -552,7 +553,7 @@ func detectAzureSurface(r *http.Request, mediaType string) string {
 		return "keyvault"
 	case strings.HasPrefix(path, "/kv") || strings.HasPrefix(path, "/locks") || strings.HasPrefix(path, "/snapshots") || strings.HasPrefix(path, "/labels") || strings.HasPrefix(path, "/revisions"):
 		return "appconfig"
-	case strings.HasPrefix(path, "/openai/"):
+	case strings.HasPrefix(path, "/openai/") || isOpenAIV1Path(path):
 		return "openai"
 	case isAzureWorkflowsPath(path):
 		return "logicapps"
@@ -568,6 +569,16 @@ func detectAzureSurface(r *http.Request, mediaType string) string {
 		return "openai"
 	default:
 		return "blob"
+	}
+}
+
+func isOpenAIV1Path(lowerPath string) bool {
+	trimmed := strings.TrimSuffix(lowerPath, "/")
+	switch trimmed {
+	case "/v1/responses", "/v1/chat/completions", "/v1/embeddings":
+		return true
+	default:
+		return false
 	}
 }
 

@@ -1,0 +1,243 @@
+package genai
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+)
+
+// CatalogEntry describes a single authoritative Tier-2 published 1:1
+// same-family model translation owned by model_catalog.go and mirrored
+// verbatim into docs/specs/tier-2/01-genai-bedrock-aoai.md (§3.1).
+type CatalogEntry struct {
+	Pattern   string
+	GCPModel  string
+	Publisher string
+	Location  string
+	Mode      RouteMode
+}
+
+var (
+	bedrockCrossRegionPrefixes = []string{"us.", "eu.", "apac.", "global."}
+	claudeDateStampedRe        = regexp.MustCompile(`^(claude-[a-z0-9][a-z0-9.-]*)-(\d{8})$`)
+)
+
+// publishedCatalogEntries is the single source of truth for Tier-2 published
+// 1:1 same-family translations across Anthropic Claude (4.x & 5.x), OpenAI
+// GPT-6 + prior-gen same-family mappings, and AWS Bedrock OpenAI MaaS.
+var publishedCatalogEntries = []CatalogEntry{
+	// §3.1a AWS Bedrock Anthropic Claude (4.x & 5.x) -> Vertex AI Anthropic Model Garden (global)
+	{Pattern: "anthropic.claude-opus-5-5", GCPModel: "claude-opus-5-5", Publisher: "anthropic", Location: "global", Mode: RouteAnthropicRawPredict},
+	{Pattern: "anthropic.claude-sonnet-5-5", GCPModel: "claude-sonnet-5-5", Publisher: "anthropic", Location: "global", Mode: RouteAnthropicRawPredict},
+	{Pattern: "anthropic.claude-haiku-5-5", GCPModel: "claude-haiku-5-5", Publisher: "anthropic", Location: "global", Mode: RouteAnthropicRawPredict},
+	{Pattern: "anthropic.claude-opus-5", GCPModel: "claude-opus-5", Publisher: "anthropic", Location: "global", Mode: RouteAnthropicRawPredict},
+	{Pattern: "anthropic.claude-sonnet-5", GCPModel: "claude-sonnet-5", Publisher: "anthropic", Location: "global", Mode: RouteAnthropicRawPredict},
+	{Pattern: "anthropic.claude-fable-5", GCPModel: "claude-fable-5", Publisher: "anthropic", Location: "global", Mode: RouteAnthropicRawPredict},
+	{Pattern: "anthropic.claude-fable-5-1", GCPModel: "claude-fable-5-1", Publisher: "anthropic", Location: "global", Mode: RouteAnthropicRawPredict},
+	{Pattern: "anthropic.claude-fable-5-2", GCPModel: "claude-fable-5-2", Publisher: "anthropic", Location: "global", Mode: RouteAnthropicRawPredict},
+	{Pattern: "anthropic.claude-opus-4-8", GCPModel: "claude-opus-4-8", Publisher: "anthropic", Location: "global", Mode: RouteAnthropicRawPredict},
+	{Pattern: "anthropic.claude-opus-4-7", GCPModel: "claude-opus-4-7", Publisher: "anthropic", Location: "global", Mode: RouteAnthropicRawPredict},
+	{Pattern: "anthropic.claude-opus-4-6", GCPModel: "claude-opus-4-6", Publisher: "anthropic", Location: "global", Mode: RouteAnthropicRawPredict},
+	{Pattern: "anthropic.claude-sonnet-4-6", GCPModel: "claude-sonnet-4-6", Publisher: "anthropic", Location: "global", Mode: RouteAnthropicRawPredict},
+	{Pattern: "anthropic.claude-opus-4-5-20251101", GCPModel: "claude-opus-4-5@20251101", Publisher: "anthropic", Location: "global", Mode: RouteAnthropicRawPredict},
+	{Pattern: "anthropic.claude-sonnet-4-5-20250929", GCPModel: "claude-sonnet-4-5@20250929", Publisher: "anthropic", Location: "global", Mode: RouteAnthropicRawPredict},
+	{Pattern: "anthropic.claude-haiku-4-5-20251001", GCPModel: "claude-haiku-4-5@20251001", Publisher: "anthropic", Location: "global", Mode: RouteAnthropicRawPredict},
+	{Pattern: "anthropic.claude-opus-4-1-20250805", GCPModel: "claude-opus-4-1@20250805", Publisher: "anthropic", Location: "global", Mode: RouteAnthropicRawPredict},
+	{Pattern: "anthropic.claude-opus-4", GCPModel: "claude-opus-4-6", Publisher: "anthropic", Location: "global", Mode: RouteAnthropicRawPredict},
+	{Pattern: "anthropic.claude-opus-4-20250514", GCPModel: "claude-opus-4@20250514", Publisher: "anthropic", Location: "global", Mode: RouteAnthropicRawPredict},
+	{Pattern: "anthropic.claude-sonnet-4", GCPModel: "claude-sonnet-4-6", Publisher: "anthropic", Location: "global", Mode: RouteAnthropicRawPredict},
+	{Pattern: "anthropic.claude-sonnet-4-20250514", GCPModel: "claude-sonnet-4@20250514", Publisher: "anthropic", Location: "global", Mode: RouteAnthropicRawPredict},
+
+	// §3.1b OpenAI / Azure OpenAI GPT-6 (preserved verbatim on Vertex OpenAI Publisher)
+	{Pattern: "gpt-6.2-astra", GCPModel: "gpt-6.2-astra", Publisher: "openai", Location: "global", Mode: RouteOpenAIResponses},
+	{Pattern: "gpt-6.2-sol", GCPModel: "gpt-6.2-sol", Publisher: "openai", Location: "global", Mode: RouteOpenAIResponses},
+	{Pattern: "gpt-6.1-sol", GCPModel: "gpt-6.1-sol", Publisher: "openai", Location: "global", Mode: RouteOpenAIResponses},
+	{Pattern: "gpt-6.1-terra", GCPModel: "gpt-6.1-terra", Publisher: "openai", Location: "global", Mode: RouteOpenAIResponses},
+	{Pattern: "gpt-6-astra", GCPModel: "gpt-6-astra", Publisher: "openai", Location: "global", Mode: RouteOpenAIResponses},
+	{Pattern: "gpt-6-luna", GCPModel: "gpt-6-luna", Publisher: "openai", Location: "global", Mode: RouteOpenAIResponses},
+
+	// §3.1b OpenAI prior-gen frontier reasoning / Codex -> gpt-6.2-astra
+	{Pattern: "o1", GCPModel: "gpt-6.2-astra", Publisher: "openai", Location: "global", Mode: RouteOpenAIResponses},
+	{Pattern: "o1-pro", GCPModel: "gpt-6.2-astra", Publisher: "openai", Location: "global", Mode: RouteOpenAIResponses},
+	{Pattern: "o3", GCPModel: "gpt-6.2-astra", Publisher: "openai", Location: "global", Mode: RouteOpenAIResponses},
+	{Pattern: "o3-pro", GCPModel: "gpt-6.2-astra", Publisher: "openai", Location: "global", Mode: RouteOpenAIResponses},
+	{Pattern: "gpt-5-pro", GCPModel: "gpt-6.2-astra", Publisher: "openai", Location: "global", Mode: RouteOpenAIResponses},
+	{Pattern: "gpt-5.2-pro", GCPModel: "gpt-6.2-astra", Publisher: "openai", Location: "global", Mode: RouteOpenAIResponses},
+	{Pattern: "gpt-5-codex", GCPModel: "gpt-6.2-astra", Publisher: "openai", Location: "global", Mode: RouteOpenAIResponses},
+
+	// §3.1b OpenAI prior-gen flagship & general coding -> gpt-6.1-sol
+	{Pattern: "gpt-4o", GCPModel: "gpt-6.1-sol", Publisher: "openai", Location: "global", Mode: RouteOpenAIResponses},
+	{Pattern: "gpt-4.1", GCPModel: "gpt-6.1-sol", Publisher: "openai", Location: "global", Mode: RouteOpenAIResponses},
+	{Pattern: "gpt-4-turbo", GCPModel: "gpt-6.1-sol", Publisher: "openai", Location: "global", Mode: RouteOpenAIResponses},
+	{Pattern: "gpt-5", GCPModel: "gpt-6.1-sol", Publisher: "openai", Location: "global", Mode: RouteOpenAIResponses},
+	{Pattern: "gpt-5.1", GCPModel: "gpt-6.1-sol", Publisher: "openai", Location: "global", Mode: RouteOpenAIResponses},
+	{Pattern: "gpt-5.2", GCPModel: "gpt-6.1-sol", Publisher: "openai", Location: "global", Mode: RouteOpenAIResponses},
+	{Pattern: "o3-mini", GCPModel: "gpt-6.1-sol", Publisher: "openai", Location: "global", Mode: RouteOpenAIResponses},
+	{Pattern: "o4-mini", GCPModel: "gpt-6.1-sol", Publisher: "openai", Location: "global", Mode: RouteOpenAIResponses},
+
+	// §3.1b OpenAI fast mini/nano -> gpt-6-luna
+	{Pattern: "gpt-4o-mini", GCPModel: "gpt-6-luna", Publisher: "openai", Location: "global", Mode: RouteOpenAIResponses},
+	{Pattern: "gpt-4.1-mini", GCPModel: "gpt-6-luna", Publisher: "openai", Location: "global", Mode: RouteOpenAIResponses},
+	{Pattern: "gpt-4.1-nano", GCPModel: "gpt-6-luna", Publisher: "openai", Location: "global", Mode: RouteOpenAIResponses},
+	{Pattern: "gpt-5-mini", GCPModel: "gpt-6-luna", Publisher: "openai", Location: "global", Mode: RouteOpenAIResponses},
+	{Pattern: "gpt-5-nano", GCPModel: "gpt-6-luna", Publisher: "openai", Location: "global", Mode: RouteOpenAIResponses},
+	{Pattern: "gpt-35-turbo", GCPModel: "gpt-6-luna", Publisher: "openai", Location: "global", Mode: RouteOpenAIResponses},
+	{Pattern: "gpt-3.5-turbo", GCPModel: "gpt-6-luna", Publisher: "openai", Location: "global", Mode: RouteOpenAIResponses},
+
+	// §3.1b AWS Bedrock OpenAI open-weight MaaS -> Vertex AI OpenAI-compat MaaS
+	{Pattern: "openai.gpt-oss-120b", GCPModel: "openai/gpt-oss-120b-maas", Publisher: "openai", Location: "global", Mode: RouteOpenAIMaaS},
+	{Pattern: "openai.gpt-oss-20b", GCPModel: "openai/gpt-oss-20b-maas", Publisher: "openai", Location: "global", Mode: RouteOpenAIMaaS},
+}
+
+var (
+	anthropicCatalogByPattern map[string]CatalogEntry
+	openaiCatalogByPattern    map[string]CatalogEntry
+	openaiMaaSByPattern       map[string]CatalogEntry
+)
+
+func init() {
+	anthropicCatalogByPattern = make(map[string]CatalogEntry)
+	openaiCatalogByPattern = make(map[string]CatalogEntry)
+	openaiMaaSByPattern = make(map[string]CatalogEntry)
+	for _, entry := range publishedCatalogEntries {
+		key := strings.ToLower(entry.Pattern)
+		switch entry.Mode {
+		case RouteAnthropicRawPredict:
+			anthropicCatalogByPattern[key] = entry
+		case RouteOpenAIResponses:
+			openaiCatalogByPattern[key] = entry
+		case RouteOpenAIMaaS:
+			openaiMaaSByPattern[key] = entry
+		}
+	}
+}
+
+// PublishedCatalogEntries returns a copy of all canonical Tier-2 published
+// translation rows for documentation drift-sync verification and diagnostics.
+func PublishedCatalogEntries() []CatalogEntry {
+	out := make([]CatalogEntry, len(publishedCatalogEntries))
+	copy(out, publishedCatalogEntries)
+	return out
+}
+
+// stripBedrockCrossRegionPrefix strips optional AWS Bedrock cross-region
+// inference prefixes ("us.", "eu.", "apac.", "global.") case-insensitively.
+func stripBedrockCrossRegionPrefix(modelID string) string {
+	lower := strings.ToLower(modelID)
+	for _, prefix := range bedrockCrossRegionPrefixes {
+		if strings.HasPrefix(lower, prefix) {
+			return modelID[len(prefix):]
+		}
+	}
+	return modelID
+}
+
+// normalizeBedrockClaudeKey normalizes an AWS Bedrock Anthropic Claude ID by
+// stripping optional cross-region prefixes ("us.", "eu.", "apac.", "global."),
+// optional trailing ":0", and optional "-v1" / "-v2" suffixes.
+func normalizeBedrockClaudeKey(decoded string) (string, bool) {
+	stripped := strings.ToLower(stripBedrockCrossRegionPrefix(strings.TrimSpace(decoded)))
+	if !strings.HasPrefix(stripped, "anthropic.claude-") {
+		return "", false
+	}
+	stripped = strings.TrimSuffix(stripped, ":0")
+	if strings.HasSuffix(stripped, "-v1") {
+		stripped = strings.TrimSuffix(stripped, "-v1")
+	} else if strings.HasSuffix(stripped, "-v2") {
+		stripped = strings.TrimSuffix(stripped, "-v2")
+	}
+	// Reject any remaining colon or slash suffixes outside the published pattern.
+	if strings.ContainsAny(stripped, ":/\\?#%") {
+		return "", false
+	}
+	return stripped, true
+}
+
+// normalizeBedrockOpenAIMaaSKey normalizes an AWS Bedrock open-weight OpenAI ID
+// by stripping optional cross-region prefixes ("us.", "eu.", "apac.", "global."),
+// optional trailing ":0", and optional "-1" suffix.
+func normalizeBedrockOpenAIMaaSKey(decoded string) (string, bool) {
+	stripped := strings.ToLower(stripBedrockCrossRegionPrefix(strings.TrimSpace(decoded)))
+	if !strings.HasPrefix(stripped, "openai.gpt-oss-") {
+		return "", false
+	}
+	stripped = strings.TrimSuffix(stripped, ":0")
+	stripped = strings.TrimSuffix(stripped, "-1")
+	if strings.ContainsAny(stripped, ":/\\?#%") {
+		return "", false
+	}
+	return stripped, true
+}
+
+// ResolvePublishedCatalogRoute resolves Tier-2 published 1:1 same-family routes
+// for AWS Bedrock Anthropic Claude 4.x/5.x, OpenAI/Azure OpenAI GPT-6 + prior-gen
+// chat/reasoning models, and AWS Bedrock OpenAI MaaS models.
+func ResolvePublishedCatalogRoute(projectID, decodedModel string) (RouteTarget, bool) {
+	clean := strings.TrimSpace(decodedModel)
+	if clean == "" {
+		return RouteTarget{}, false
+	}
+
+	// 1. AWS Bedrock Anthropic Claude 4.x & 5.x -> Vertex AI Anthropic Model Garden (global)
+	if key, ok := normalizeBedrockClaudeKey(clean); ok {
+		if entry, matched := anthropicCatalogByPattern[key]; matched {
+			return routeFromCatalogEntry(projectID, clean, entry), true
+		}
+		// Generic Bedrock date-stamped variant: anthropic.claude-<family>-<YYYYMMDD> -> claude-<family>@<YYYYMMDD>
+		claudeName := strings.TrimPrefix(key, "anthropic.")
+		if m := claudeDateStampedRe.FindStringSubmatch(claudeName); len(m) == 3 {
+			gcpModel := m[1] + "@" + m[2]
+			return RouteTarget{
+				SourceModel: clean,
+				ModelPath:   fmt.Sprintf("projects/%s/locations/global/publishers/anthropic/models/%s", projectID, gcpModel),
+				ModelName:   gcpModel,
+				Location:    "global",
+				Publisher:   "anthropic",
+				Mode:        RouteAnthropicRawPredict,
+			}, true
+		}
+		return RouteTarget{}, false
+	}
+
+	// 2. AWS Bedrock OpenAI open-weight MaaS -> Vertex AI OpenAI-compat MaaS (global)
+	if key, ok := normalizeBedrockOpenAIMaaSKey(clean); ok {
+		if entry, matched := openaiMaaSByPattern[key]; matched {
+			return routeFromCatalogEntry(projectID, clean, entry), true
+		}
+		return RouteTarget{}, false
+	}
+
+	// 3. OpenAI / Azure OpenAI GPT-6 + prior-gen same-family chat/reasoning -> Vertex OpenAI Publisher (global)
+	lower := strings.ToLower(clean)
+	if entry, matched := openaiCatalogByPattern[lower]; matched {
+		return routeFromCatalogEntry(projectID, clean, entry), true
+	}
+
+	return RouteTarget{}, false
+}
+
+func routeFromCatalogEntry(projectID, sourceModel string, entry CatalogEntry) RouteTarget {
+	loc := entry.Location
+	if loc == "" {
+		loc = "global"
+	}
+	var modelPath string
+	switch entry.Mode {
+	case RouteAnthropicRawPredict:
+		modelPath = fmt.Sprintf("projects/%s/locations/%s/publishers/anthropic/models/%s", projectID, loc, entry.GCPModel)
+	case RouteOpenAIResponses:
+		modelPath = fmt.Sprintf("projects/%s/locations/%s/publishers/openai/v1/responses", projectID, loc)
+	case RouteOpenAIMaaS:
+		modelPath = fmt.Sprintf("projects/%s/locations/%s/endpoints/openapi/chat/completions", projectID, loc)
+	default:
+		modelPath = fmt.Sprintf("projects/%s/locations/%s/publishers/%s/models/%s", projectID, loc, entry.Publisher, entry.GCPModel)
+	}
+	return RouteTarget{
+		SourceModel: sourceModel,
+		ModelPath:   modelPath,
+		ModelName:   entry.GCPModel,
+		Location:    loc,
+		Publisher:   entry.Publisher,
+		Mode:        entry.Mode,
+	}
+}

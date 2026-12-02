@@ -107,6 +107,9 @@ func (v *VertexBackend) GenerateContent(ctx context.Context, req GenerateRequest
 			lastErr = upstreamErrorFromBody(statusCode, retryAfter, respBody)
 			continue
 		}
+		if statusCode == http.StatusNotFound && lastErr != nil {
+			continue
+		}
 		if statusCode < 200 || statusCode >= 300 {
 			return nil, upstreamErrorFromBody(statusCode, retryAfter, respBody)
 		}
@@ -147,6 +150,11 @@ func (v *VertexBackend) StreamGenerateContent(ctx context.Context, req GenerateR
 			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 			_ = resp.Body.Close()
 			lastErr = upstreamErrorFromBody(resp.StatusCode, parseRetryAfter(resp.Header.Get("Retry-After")), raw)
+			continue
+		}
+		if resp.StatusCode == http.StatusNotFound && lastErr != nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			_ = resp.Body.Close()
 			continue
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -213,6 +221,9 @@ func (v *VertexBackend) RawPredict(ctx context.Context, req RawPredictRequest) (
 			lastErr = upstreamErrorFromBody(statusCode, retryAfter, respBody)
 			continue
 		}
+		if statusCode == http.StatusNotFound && lastErr != nil {
+			continue
+		}
 		if statusCode < 200 || statusCode >= 300 {
 			return nil, upstreamErrorFromBody(statusCode, retryAfter, respBody)
 		}
@@ -241,60 +252,309 @@ func (v *VertexBackend) StreamRawPredict(ctx context.Context, req RawPredictRequ
 	for _, loc := range locs {
 		modelPath := replaceLocationInResource(req.TargetModelPath, loc)
 		targetURL := fmt.Sprintf("%s/v1/%s:streamRawPredict", v.vertexBaseURL(loc), strings.TrimPrefix(modelPath, "/"))
-		httpReq, err := v.newAuthenticatedRequest(ctx, http.MethodPost, targetURL, ct, req.Body)
-		if err != nil {
-			return err
-		}
-		resp, err := v.streamClient.Do(httpReq)
-		if err != nil {
-			return mapTransportError(err)
-		}
-		if resp.StatusCode == http.StatusTooManyRequests {
-			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-			_ = resp.Body.Close()
-			lastErr = upstreamErrorFromBody(resp.StatusCode, parseRetryAfter(resp.Header.Get("Retry-After")), raw)
+		retried, err := v.doStreamRawSSEPost(ctx, targetURL, ct, req.Body, &lastErr, emit)
+		if retried {
 			continue
 		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-			_ = resp.Body.Close()
-			return upstreamErrorFromBody(resp.StatusCode, parseRetryAfter(resp.Header.Get("Retry-After")), raw)
-		}
-
-		scanner := bufio.NewScanner(resp.Body)
-		scanner.Buffer(make([]byte, 0, 64*1024), maxSSEScannerBytes)
-		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			if line == "" || strings.HasPrefix(line, ":") || strings.HasPrefix(line, "event:") {
-				continue
-			}
-			if strings.HasPrefix(line, "data:") {
-				data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-				if data == "" || data == "[DONE]" {
-					continue
-				}
-				if err := emit([]byte(data)); err != nil {
-					_ = resp.Body.Close()
-					return err
-				}
-				continue
-			}
-			if err := emit([]byte(line)); err != nil {
-				_ = resp.Body.Close()
-				return err
-			}
-		}
-		scanErr := scanner.Err()
-		_ = resp.Body.Close()
-		if scanErr != nil {
-			return mapTransportError(scanErr)
-		}
-		return nil
+		return err
 	}
 	if lastErr != nil {
 		return lastErr
 	}
 	return upstreamErrorFromBody(http.StatusTooManyRequests, time.Second, nil)
+}
+
+func (v *VertexBackend) OpenAIResponses(ctx context.Context, req OpenAIResponsesRequest) (*RawPredictResponse, error) {
+	if err := v.checkFault(ctx, "aiplatform"); err != nil {
+		return nil, err
+	}
+	ct := req.ContentType
+	if ct == "" {
+		ct = "application/json"
+	}
+	proj := strings.TrimSpace(req.ProjectID)
+	if proj == "" {
+		proj = v.cfg.effectiveProject()
+	}
+	primaryLoc := strings.TrimSpace(req.Location)
+	if primaryLoc == "" {
+		primaryLoc = "global"
+	}
+	locs := v.locationCandidates(primaryLoc)
+	var lastErr error
+	for _, loc := range locs {
+		targetURL := fmt.Sprintf("%s/v1/projects/%s/locations/%s/publishers/openai/v1/responses", v.vertexBaseURL(loc), proj, loc)
+		respBody, statusCode, retryAfter, err := v.doJSONPost(ctx, v.httpClient, targetURL, ct, req.Body)
+		if err != nil {
+			return nil, err
+		}
+		if statusCode == http.StatusTooManyRequests {
+			lastErr = upstreamErrorFromBody(statusCode, retryAfter, respBody)
+			continue
+		}
+		if statusCode == http.StatusNotFound && lastErr != nil {
+			continue
+		}
+		if statusCode < 200 || statusCode >= 300 {
+			return nil, upstreamErrorFromBody(statusCode, retryAfter, respBody)
+		}
+		return &RawPredictResponse{
+			StatusCode:  statusCode,
+			ContentType: "application/json",
+			Body:        respBody,
+		}, nil
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, upstreamErrorFromBody(http.StatusTooManyRequests, time.Second, nil)
+}
+
+func (v *VertexBackend) StreamOpenAIResponses(ctx context.Context, req OpenAIResponsesRequest, emit func([]byte) error) error {
+	if err := v.checkFault(ctx, "aiplatform"); err != nil {
+		return err
+	}
+	ct := req.ContentType
+	if ct == "" {
+		ct = "application/json"
+	}
+	proj := strings.TrimSpace(req.ProjectID)
+	if proj == "" {
+		proj = v.cfg.effectiveProject()
+	}
+	primaryLoc := strings.TrimSpace(req.Location)
+	if primaryLoc == "" {
+		primaryLoc = "global"
+	}
+	locs := v.locationCandidates(primaryLoc)
+	var lastErr error
+	for _, loc := range locs {
+		targetURL := fmt.Sprintf("%s/v1/projects/%s/locations/%s/publishers/openai/v1/responses", v.vertexBaseURL(loc), proj, loc)
+		retried, err := v.doStreamRawSSEPost(ctx, targetURL, ct, req.Body, &lastErr, emit)
+		if retried {
+			continue
+		}
+		return err
+	}
+	if lastErr != nil {
+		return lastErr
+	}
+	return upstreamErrorFromBody(http.StatusTooManyRequests, time.Second, nil)
+}
+
+func (v *VertexBackend) OpenAIMaaSChatCompletions(ctx context.Context, req OpenAIMaaSRequest) (*RawPredictResponse, error) {
+	if err := v.checkFault(ctx, "aiplatform"); err != nil {
+		return nil, err
+	}
+	ct := req.ContentType
+	if ct == "" {
+		ct = "application/json"
+	}
+	proj := strings.TrimSpace(req.ProjectID)
+	if proj == "" {
+		proj = v.cfg.effectiveProject()
+	}
+	primaryLoc := strings.TrimSpace(req.Location)
+	if primaryLoc == "" {
+		primaryLoc = "global"
+	}
+	locs := v.locationCandidates(primaryLoc)
+	var lastErr error
+	for _, loc := range locs {
+		targetURL := fmt.Sprintf("%s/v1beta1/projects/%s/locations/%s/endpoints/openapi/chat/completions", v.vertexBaseURL(loc), proj, loc)
+		respBody, statusCode, retryAfter, err := v.doJSONPost(ctx, v.httpClient, targetURL, ct, req.Body)
+		if err != nil {
+			return nil, err
+		}
+		if statusCode == http.StatusTooManyRequests {
+			lastErr = upstreamErrorFromBody(statusCode, retryAfter, respBody)
+			continue
+		}
+		if statusCode == http.StatusNotFound && lastErr != nil {
+			continue
+		}
+		if statusCode < 200 || statusCode >= 300 {
+			return nil, upstreamErrorFromBody(statusCode, retryAfter, respBody)
+		}
+		return &RawPredictResponse{
+			StatusCode:  statusCode,
+			ContentType: "application/json",
+			Body:        respBody,
+		}, nil
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, upstreamErrorFromBody(http.StatusTooManyRequests, time.Second, nil)
+}
+
+func (v *VertexBackend) StreamOpenAIMaaSChatCompletions(ctx context.Context, req OpenAIMaaSRequest, emit func([]byte) error) error {
+	if err := v.checkFault(ctx, "aiplatform"); err != nil {
+		return err
+	}
+	ct := req.ContentType
+	if ct == "" {
+		ct = "application/json"
+	}
+	proj := strings.TrimSpace(req.ProjectID)
+	if proj == "" {
+		proj = v.cfg.effectiveProject()
+	}
+	primaryLoc := strings.TrimSpace(req.Location)
+	if primaryLoc == "" {
+		primaryLoc = "global"
+	}
+	locs := v.locationCandidates(primaryLoc)
+	var lastErr error
+	for _, loc := range locs {
+		targetURL := fmt.Sprintf("%s/v1beta1/projects/%s/locations/%s/endpoints/openapi/chat/completions", v.vertexBaseURL(loc), proj, loc)
+		retried, err := v.doStreamRawSSEPost(ctx, targetURL, ct, req.Body, &lastErr, emit)
+		if retried {
+			continue
+		}
+		return err
+	}
+	if lastErr != nil {
+		return lastErr
+	}
+	return upstreamErrorFromBody(http.StatusTooManyRequests, time.Second, nil)
+}
+
+func (v *VertexBackend) doStreamRawSSEPost(
+	ctx context.Context,
+	targetURL, contentType string,
+	body []byte,
+	lastErr *error,
+	emit func([]byte) error,
+) (bool, error) {
+	httpReq, err := v.newAuthenticatedRequest(ctx, http.MethodPost, targetURL, contentType, body)
+	if err != nil {
+		return false, err
+	}
+	httpReq.Header.Set("Accept", "text/event-stream")
+	resp, err := v.streamClient.Do(httpReq)
+	if err != nil {
+		return false, mapTransportError(err)
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		_ = resp.Body.Close()
+		*lastErr = upstreamErrorFromBody(resp.StatusCode, parseRetryAfter(resp.Header.Get("Retry-After")), raw)
+		return true, nil
+	}
+	if resp.StatusCode == http.StatusNotFound && *lastErr != nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		_ = resp.Body.Close()
+		return true, nil
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		_ = resp.Body.Close()
+		return false, upstreamErrorFromBody(resp.StatusCode, parseRetryAfter(resp.Header.Get("Retry-After")), raw)
+	}
+
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if strings.Contains(ct, "application/json") && !strings.Contains(ct, "text/event-stream") {
+		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamRespBytes))
+		_ = resp.Body.Close()
+		if readErr != nil {
+			return false, mapTransportError(readErr)
+		}
+		if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 {
+			if err := emit(trimmed); err != nil {
+				return false, err
+			}
+		}
+		return false, nil
+	}
+
+	err = readSSEEvents(resp.Body, func(eventType string, data []byte) error {
+		return emitRawSSEPayload(eventType, data, emit)
+	})
+	_ = resp.Body.Close()
+	return false, err
+}
+
+// readSSEEvents parses a Server-Sent Events stream, buffering multi-line data
+// blocks until the blank-line event delimiter (or EOF) and preserving event names.
+func readSSEEvents(r io.Reader, onEvent func(eventType string, data []byte) error) error {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxSSEScannerBytes)
+
+	var (
+		eventType string
+		dataLines []string
+	)
+	flush := func() error {
+		if len(dataLines) == 0 {
+			eventType = ""
+			return nil
+		}
+		joined := strings.Join(dataLines, "\n")
+		ev := eventType
+		eventType = ""
+		dataLines = dataLines[:0]
+		return onEvent(ev, []byte(joined))
+	}
+
+	for scanner.Scan() {
+		line := scanner.Text()
+		if line == "" {
+			if err := flush(); err != nil {
+				return err
+			}
+			continue
+		}
+		if strings.HasPrefix(line, ":") {
+			continue
+		}
+		if strings.HasPrefix(line, "event:") {
+			eventType = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+			continue
+		}
+		if strings.HasPrefix(line, "data:") {
+			val := strings.TrimPrefix(line, "data:")
+			if strings.HasPrefix(val, " ") {
+				val = val[1:]
+			}
+			dataLines = append(dataLines, val)
+			continue
+		}
+		if strings.HasPrefix(line, "id:") || strings.HasPrefix(line, "retry:") {
+			continue
+		}
+		// Fallback for raw NDJSON lines emitted without SSE data: prefix.
+		trimmed := strings.TrimSpace(line)
+		if trimmed != "" && len(dataLines) == 0 {
+			if err := onEvent(eventType, []byte(trimmed)); err != nil {
+				return err
+			}
+			eventType = ""
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return mapTransportError(err)
+	}
+	return flush()
+}
+
+func emitRawSSEPayload(eventType string, data []byte, emit func([]byte) error) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("[DONE]")) {
+		return nil
+	}
+	if eventType != "" && trimmed[0] == '{' {
+		var obj map[string]any
+		if json.Unmarshal(trimmed, &obj) == nil && obj != nil {
+			if _, hasType := obj["type"]; !hasType {
+				obj["type"] = eventType
+				if enriched, err := json.Marshal(obj); err == nil {
+					return emit(enriched)
+				}
+			}
+		}
+	}
+	return emit(trimmed)
 }
 
 func (v *VertexBackend) PredictEmbeddings(ctx context.Context, req EmbedRequest) (*EmbedResponse, error) {
@@ -452,16 +712,32 @@ func (v *VertexBackend) locationCandidates(reqLocation string) []string {
 }
 
 func (v *VertexBackend) vertexBaseURL(loc string) string {
-	if v.cfg.TargetingMockGCP || !strings.Contains(v.cfg.VertexEndpoint, "-aiplatform.googleapis.com") {
+	if v.cfg.TargetingMockGCP || !strings.HasSuffix(v.cfg.VertexEndpoint, "aiplatform.googleapis.com") {
 		return v.cfg.VertexEndpoint
 	}
-	if loc == "" || loc == v.cfg.Region {
-		return v.cfg.VertexEndpoint
+	effectiveLoc := strings.TrimSpace(loc)
+	if effectiveLoc == "" {
+		effectiveLoc = v.cfg.Region
 	}
-	if loc == "global" {
+	if effectiveLoc == "global" {
 		return "https://aiplatform.googleapis.com"
 	}
-	return fmt.Sprintf("https://%s-aiplatform.googleapis.com", loc)
+	return fmt.Sprintf("https://%s-aiplatform.googleapis.com", effectiveLoc)
+}
+
+func projectFromResource(resourcePath, fallbackProject string) string {
+	const prefix = "projects/"
+	trimmed := strings.TrimPrefix(strings.TrimSpace(resourcePath), "/")
+	if strings.HasPrefix(trimmed, prefix) {
+		rest := trimmed[len(prefix):]
+		if slash := strings.IndexByte(rest, '/'); slash > 0 {
+			return rest[:slash]
+		}
+	}
+	if p := strings.TrimSpace(fallbackProject); p != "" {
+		return p
+	}
+	return "demo-project"
 }
 
 func replaceLocationInResource(resourcePath, loc string) string {
