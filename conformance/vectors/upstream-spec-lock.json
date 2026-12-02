@@ -1,7 +1,9 @@
 {
   "aws:bedrock-runtime:2023-09-30": {
+    "boundHeaders": {},
     "checksumFormat": "",
     "httpChecksumTraits": {},
+    "httpErrorCodes": {},
     "operationCount": 5,
     "operations": [
       "ApplyGuardrail",
@@ -15,11 +17,18 @@
       "rest-json"
     ],
     "service": "bedrock-runtime",
+    "smithyCommitSha": "5462a37df8b904d46e4eaf734b813fb194dba656",
+    "smithyModelPath": "models/bedrock-runtime/service/2023-09-30/bedrock-runtime-2023-09-30.json",
+    "smithyProtocols": [
+      "aws.protocols#restJson1"
+    ],
     "targetPrefix": ""
   },
   "aws:bedrock:2023-04-20": {
+    "boundHeaders": {},
     "checksumFormat": "",
     "httpChecksumTraits": {},
+    "httpErrorCodes": {},
     "operationCount": 20,
     "operations": [
       "CreateModelCustomizationJob",
@@ -48,11 +57,18 @@
       "rest-json"
     ],
     "service": "bedrock",
+    "smithyCommitSha": "5462a37df8b904d46e4eaf734b813fb194dba656",
+    "smithyModelPath": "models/bedrock/service/2023-04-20/bedrock-2023-04-20.json",
+    "smithyProtocols": [
+      "aws.protocols#restJson1"
+    ],
     "targetPrefix": ""
   },
   "aws:cognito-identity:2014-06-30": {
+    "boundHeaders": {},
     "checksumFormat": "",
     "httpChecksumTraits": {},
+    "httpErrorCodes": {},
     "operationCount": 23,
     "operations": [
       "CreateIdentityPool",
@@ -84,11 +100,18 @@
       "json"
     ],
     "service": "cognito-identity",
+    "smithyCommitSha": "5462a37df8b904d46e4eaf734b813fb194dba656",
+    "smithyModelPath": "models/cognito-identity/service/2014-06-30/cognito-identity-2014-06-30.json",
+    "smithyProtocols": [
+      "aws.protocols#awsJson1_0"
+    ],
     "targetPrefix": "AWSCognitoIdentityService"
   },
   "aws:cognito-idp:2016-04-18": {
+    "boundHeaders": {},
     "checksumFormat": "",
     "httpChecksumTraits": {},
+    "httpErrorCodes": {},
     "operationCount": 103,
     "operations": [
       "AddCustomAttributes",
@@ -200,11 +223,18 @@
       "json"
     ],
     "service": "cognito-idp",
+    "smithyCommitSha": "5462a37df8b904d46e4eaf734b813fb194dba656",
+    "smithyModelPath": "models/cognito-identity-provider/service/2016-04-18/cognito-identity-provider-2016-04-18.json",
+    "smithyProtocols": [
+      "aws.protocols#awsJson1_0"
+    ],
     "targetPrefix": "AWSCognitoIdentityProviderService"
   },
   "aws:dynamodb:2012-08-10": {
+    "boundHeaders": {},
     "checksumFormat": "",
     "httpChecksumTraits": {},
+    "httpErrorCodes": {},
     "operationCount": 62,
     "operations": [
       "BatchExecuteStatement",
@@ -275,11 +305,18 @@
       "json"
     ],
     "service": "dynamodb",
+    "smithyCommitSha": "5462a37df8b904d46e4eaf734b813fb194dba656",
+    "smithyModelPath": "models/dynamodb/service/2012-08-10/dynamodb-2012-08-10.json",
+    "smithyProtocols": [
+      "aws.protocols#awsJson1_0"
+    ],
     "targetPrefix": "DynamoDB_20120810"
   },
   "aws:dynamodbstreams:2012-08-10": {
+    "boundHeaders": {},
     "checksumFormat": "",
     "httpChecksumTraits": {},
+    "httpErrorCodes": {},
     "operationCount": 4,
     "operations": [
       "DescribeStream",
@@ -292,11 +329,18 @@
       "json"
     ],
     "service": "dynamodbstreams",
+    "smithyCommitSha": "5462a37df8b904d46e4eaf734b813fb194dba656",
+    "smithyModelPath": "models/dynamodb-streams/service/2012-08-10/dynamodb-streams-2012-08-10.json",
+    "smithyProtocols": [
+      "aws.protocols#awsJson1_0"
+    ],
     "targetPrefix": "DynamoDBStreams_20120810"
   },
   "aws:events:2015-10-07": {
+    "boundHeaders": {},
     "checksumFormat": "",
     "httpChecksumTraits": {},
+    "httpErrorCodes": {},
     "operationCount": 57,
     "operations": [
       "ActivateEventSource",
@@ -362,11 +406,18 @@
       "json"
     ],
     "service": "events",
+    "smithyCommitSha": "5462a37df8b904d46e4eaf734b813fb194dba656",
+    "smithyModelPath": "models/eventbridge/service/2015-10-07/eventbridge-2015-10-07.json",
+    "smithyProtocols": [
+      "aws.protocols#awsJson1_0"
+    ],
     "targetPrefix": "AWSEvents"
   },
   "aws:kinesis:2013-12-02": {
+    "boundHeaders": {},
     "checksumFormat": "",
     "httpChecksumTraits": {},
+    "httpErrorCodes": {},
     "operationCount": 57,
     "operations": [
       "AcknowledgeDeadLetterQueueRecords",
@@ -432,11 +483,18 @@
       "json"
     ],
     "service": "kinesis",
+    "smithyCommitSha": "5462a37df8b904d46e4eaf734b813fb194dba656",
+    "smithyModelPath": "models/kinesis/service/2013-12-02/kinesis-2013-12-02.json",
+    "smithyProtocols": [
+      "aws.protocols#awsJson1_0"
+    ],
     "targetPrefix": "Kinesis_20131202"
   },
   "aws:kms:2014-11-01": {
+    "boundHeaders": {},
     "checksumFormat": "",
     "httpChecksumTraits": {},
+    "httpErrorCodes": {},
     "operationCount": 56,
     "operations": [
       "CancelKeyDeletion",
@@ -501,9 +559,176 @@
       "json"
     ],
     "service": "kms",
+    "smithyCommitSha": "5462a37df8b904d46e4eaf734b813fb194dba656",
+    "smithyModelPath": "models/kms/service/2014-11-01/kms-2014-11-01.json",
+    "smithyProtocols": [
+      "aws.protocols#awsJson1_0"
+    ],
     "targetPrefix": "TrentService"
   },
   "aws:s3:2006-03-01": {
+    "boundHeaders": {
+      "DeleteObjects": {
+        "httpChecksum": {
+          "requestAlgorithmMember": "ChecksumAlgorithm",
+          "requestChecksumRequired": true
+        }
+      },
+      "GetObject": {
+        "httpChecksum": {
+          "requestValidationModeMember": "ChecksumMode",
+          "responseAlgorithms": [
+            "CRC32",
+            "CRC32C",
+            "SHA256",
+            "SHA1"
+          ]
+        }
+      },
+      "PutBucketAccelerateConfiguration": {
+        "httpChecksum": {
+          "requestAlgorithmMember": "ChecksumAlgorithm",
+          "requestChecksumRequired": false
+        }
+      },
+      "PutBucketAcl": {
+        "httpChecksum": {
+          "requestAlgorithmMember": "ChecksumAlgorithm",
+          "requestChecksumRequired": true
+        }
+      },
+      "PutBucketCors": {
+        "httpChecksum": {
+          "requestAlgorithmMember": "ChecksumAlgorithm",
+          "requestChecksumRequired": true
+        }
+      },
+      "PutBucketEncryption": {
+        "httpChecksum": {
+          "requestAlgorithmMember": "ChecksumAlgorithm",
+          "requestChecksumRequired": true
+        }
+      },
+      "PutBucketLifecycle": {
+        "httpChecksum": {
+          "requestAlgorithmMember": "ChecksumAlgorithm",
+          "requestChecksumRequired": true
+        }
+      },
+      "PutBucketLifecycleConfiguration": {
+        "httpChecksum": {
+          "requestAlgorithmMember": "ChecksumAlgorithm",
+          "requestChecksumRequired": true
+        }
+      },
+      "PutBucketLogging": {
+        "httpChecksum": {
+          "requestAlgorithmMember": "ChecksumAlgorithm",
+          "requestChecksumRequired": true
+        }
+      },
+      "PutBucketNotification": {
+        "httpChecksum": {
+          "requestAlgorithmMember": "ChecksumAlgorithm",
+          "requestChecksumRequired": true
+        }
+      },
+      "PutBucketOwnershipControls": {
+        "httpChecksum": {
+          "requestChecksumRequired": true
+        }
+      },
+      "PutBucketPolicy": {
+        "httpChecksum": {
+          "requestAlgorithmMember": "ChecksumAlgorithm",
+          "requestChecksumRequired": true
+        }
+      },
+      "PutBucketReplication": {
+        "httpChecksum": {
+          "requestAlgorithmMember": "ChecksumAlgorithm",
+          "requestChecksumRequired": true
+        }
+      },
+      "PutBucketRequestPayment": {
+        "httpChecksum": {
+          "requestAlgorithmMember": "ChecksumAlgorithm",
+          "requestChecksumRequired": true
+        }
+      },
+      "PutBucketTagging": {
+        "httpChecksum": {
+          "requestAlgorithmMember": "ChecksumAlgorithm",
+          "requestChecksumRequired": true
+        }
+      },
+      "PutBucketVersioning": {
+        "httpChecksum": {
+          "requestAlgorithmMember": "ChecksumAlgorithm",
+          "requestChecksumRequired": true
+        }
+      },
+      "PutBucketWebsite": {
+        "httpChecksum": {
+          "requestAlgorithmMember": "ChecksumAlgorithm",
+          "requestChecksumRequired": true
+        }
+      },
+      "PutObject": {
+        "httpChecksum": {
+          "requestAlgorithmMember": "ChecksumAlgorithm",
+          "requestChecksumRequired": false
+        }
+      },
+      "PutObjectAcl": {
+        "httpChecksum": {
+          "requestAlgorithmMember": "ChecksumAlgorithm",
+          "requestChecksumRequired": true
+        }
+      },
+      "PutObjectLegalHold": {
+        "httpChecksum": {
+          "requestAlgorithmMember": "ChecksumAlgorithm",
+          "requestChecksumRequired": true
+        }
+      },
+      "PutObjectLockConfiguration": {
+        "httpChecksum": {
+          "requestAlgorithmMember": "ChecksumAlgorithm",
+          "requestChecksumRequired": true
+        }
+      },
+      "PutObjectRetention": {
+        "httpChecksum": {
+          "requestAlgorithmMember": "ChecksumAlgorithm",
+          "requestChecksumRequired": true
+        }
+      },
+      "PutObjectTagging": {
+        "httpChecksum": {
+          "requestAlgorithmMember": "ChecksumAlgorithm",
+          "requestChecksumRequired": true
+        }
+      },
+      "PutPublicAccessBlock": {
+        "httpChecksum": {
+          "requestAlgorithmMember": "ChecksumAlgorithm",
+          "requestChecksumRequired": true
+        }
+      },
+      "RestoreObject": {
+        "httpChecksum": {
+          "requestAlgorithmMember": "ChecksumAlgorithm",
+          "requestChecksumRequired": false
+        }
+      },
+      "UploadPart": {
+        "httpChecksum": {
+          "requestAlgorithmMember": "ChecksumAlgorithm",
+          "requestChecksumRequired": false
+        }
+      }
+    },
     "checksumFormat": "md5",
     "httpChecksumTraits": {
       "DeleteObjects": {
@@ -615,6 +840,7 @@
         "requestChecksumRequired": false
       }
     },
+    "httpErrorCodes": {},
     "operationCount": 116,
     "operations": [
       "AbortMultipartUpload",
@@ -739,11 +965,18 @@
       "rest-xml"
     ],
     "service": "s3",
+    "smithyCommitSha": "5462a37df8b904d46e4eaf734b813fb194dba656",
+    "smithyModelPath": "models/s3/service/2006-03-01/s3-2006-03-01.json",
+    "smithyProtocols": [
+      "aws.protocols#restXml"
+    ],
     "targetPrefix": ""
   },
   "aws:secretsmanager:2017-10-17": {
+    "boundHeaders": {},
     "checksumFormat": "",
     "httpChecksumTraits": {},
+    "httpErrorCodes": {},
     "operationCount": 26,
     "operations": [
       "AssociateCrossAccountReplica",
@@ -778,11 +1011,18 @@
       "json"
     ],
     "service": "secretsmanager",
+    "smithyCommitSha": "5462a37df8b904d46e4eaf734b813fb194dba656",
+    "smithyModelPath": "models/secrets-manager/service/2017-10-17/secrets-manager-2017-10-17.json",
+    "smithyProtocols": [
+      "aws.protocols#awsJson1_0"
+    ],
     "targetPrefix": "secretsmanager"
   },
   "aws:sns:2010-03-31": {
+    "boundHeaders": {},
     "checksumFormat": "",
     "httpChecksumTraits": {},
+    "httpErrorCodes": {},
     "operationCount": 42,
     "operations": [
       "AddPermission",
@@ -833,11 +1073,18 @@
       "query"
     ],
     "service": "sns",
+    "smithyCommitSha": "5462a37df8b904d46e4eaf734b813fb194dba656",
+    "smithyModelPath": "models/sns/service/2010-03-31/sns-2010-03-31.json",
+    "smithyProtocols": [
+      "aws.protocols#awsQuery"
+    ],
     "targetPrefix": ""
   },
   "aws:sqs:2012-11-05": {
+    "boundHeaders": {},
     "checksumFormat": "",
     "httpChecksumTraits": {},
+    "httpErrorCodes": {},
     "operationCount": 23,
     "operations": [
       "AddPermission",
@@ -869,11 +1116,18 @@
       "json"
     ],
     "service": "sqs",
+    "smithyCommitSha": "5462a37df8b904d46e4eaf734b813fb194dba656",
+    "smithyModelPath": "models/sqs/service/2012-11-05/sqs-2012-11-05.json",
+    "smithyProtocols": [
+      "aws.protocols#awsJson1_0"
+    ],
     "targetPrefix": "AmazonSQS"
   },
   "aws:ssm:2014-11-06": {
+    "boundHeaders": {},
     "checksumFormat": "",
     "httpChecksumTraits": {},
+    "httpErrorCodes": {},
     "operationCount": 154,
     "operations": [
       "AddTagsToResource",
@@ -1036,14 +1290,21 @@
       "json"
     ],
     "service": "ssm",
+    "smithyCommitSha": "5462a37df8b904d46e4eaf734b813fb194dba656",
+    "smithyModelPath": "models/ssm/service/2014-11-06/ssm-2014-11-06.json",
+    "smithyProtocols": [
+      "aws.protocols#awsJson1_0"
+    ],
     "targetPrefix": "AmazonSSM"
   },
   "aws:stepfunctions:2016-11-23": {
     "aliases": [
       "states"
     ],
+    "boundHeaders": {},
     "checksumFormat": "",
     "httpChecksumTraits": {},
+    "httpErrorCodes": {},
     "operationCount": 36,
     "operations": [
       "CreateActivity",
@@ -1088,11 +1349,18 @@
       "json"
     ],
     "service": "stepfunctions",
+    "smithyCommitSha": "5462a37df8b904d46e4eaf734b813fb194dba656",
+    "smithyModelPath": "models/sfn/service/2016-11-23/sfn-2016-11-23.json",
+    "smithyProtocols": [
+      "aws.protocols#awsJson1_0"
+    ],
     "targetPrefix": "AWSStepFunctions"
   },
   "aws:sts:2011-06-15": {
+    "boundHeaders": {},
     "checksumFormat": "",
     "httpChecksumTraits": {},
+    "httpErrorCodes": {},
     "operationCount": 8,
     "operations": [
       "AssumeRole",
@@ -1109,6 +1377,11 @@
       "query"
     ],
     "service": "sts",
+    "smithyCommitSha": "5462a37df8b904d46e4eaf734b813fb194dba656",
+    "smithyModelPath": "models/sts/service/2011-06-15/sts-2011-06-15.json",
+    "smithyProtocols": [
+      "aws.protocols#awsQuery"
+    ],
     "targetPrefix": ""
   },
   "azure:appconfiguration:2026-04-01": {
@@ -1185,6 +1458,55 @@
     "service": "cosmos-nosql",
     "serviceArea": "cosmos-db",
     "source": "supplemental-data-plane-contract",
+    "wireContract": {
+      "httpHeaders": {
+        "Continuation": "x-ms-continuation",
+        "Date": "x-ms-date",
+        "EnableCrossPartition": "x-ms-documentdb-query-enablecrosspartition",
+        "IsQuery": "x-ms-documentdb-isquery",
+        "PartitionKey": "x-ms-documentdb-partitionkey",
+        "Version": "x-ms-version"
+      },
+      "patchOperationTypes": {
+        "Add": "add",
+        "Incr": "incr",
+        "Move": "move",
+        "Remove": "remove",
+        "Replace": "replace",
+        "Set": "set"
+      },
+      "repo": "https://github.com/Azure/azure-sdk-for-python.git",
+      "resourceTypes": {
+        "Collection": "colls",
+        "Database": "dbs",
+        "Document": "docs",
+        "StoredProcedure": "sprocs"
+      },
+      "sha": "b383000be24208191cdabaa7618db2615820bdab",
+      "spdx": "MIT",
+      "statusCodes": {
+        "BadRequest": 400,
+        "Conflict": 409,
+        "Created": 201,
+        "Forbidden": 403,
+        "NoContent": 204,
+        "NotFound": 404,
+        "NotModified": 304,
+        "Ok": 200,
+        "PreconditionFailed": 412,
+        "RequestEntityTooLarge": 413,
+        "TooManyRequests": 429,
+        "Unauthorized": 401
+      },
+      "subStatusCodes": {
+        "CrossPartitionQueryNotServable": 1004,
+        "PartitionKeyMismatch": 1001,
+        "WriteForbidden": 3
+      },
+      "versions": {
+        "CurrentVersion": "2020-07-15"
+      }
+    },
     "xMsVersion": "2020-07-15"
   },
   "azure:cosmos-table:2019-02-02": {
@@ -1282,6 +1604,23 @@
     "service": "eventhubs",
     "serviceArea": "eventhubs",
     "source": "supplemental-data-plane-contract",
+    "wireContract": {
+      "amqpErrorSymbols": [
+        "amqp:link:message-size-exceeded",
+        "com.microsoft:server-busy"
+      ],
+      "frameProperties": {
+        "OFFSET": "x-opt-offset",
+        "SEQUENCE_NUMBER": "x-opt-sequence-number"
+      },
+      "managementOps": [
+        "$cbs",
+        "$management"
+      ],
+      "repo": "https://github.com/Azure/azure-sdk-for-python.git",
+      "sha": "b383000be24208191cdabaa7618db2615820bdab",
+      "spdx": "MIT"
+    },
     "xMsVersion": ""
   },
   "azure:keyvault-certificates:2026-04-01": {
@@ -1415,6 +1754,40 @@
     "service": "openai",
     "serviceArea": "openai",
     "source": "supplemental-data-plane-contract",
+    "wireContract": {
+      "endpoints": {
+        "/chat/completions": {
+          "post": "createChatCompletion"
+        },
+        "/embeddings": {
+          "post": "createEmbedding"
+        },
+        "/responses": {
+          "post": "createResponse"
+        }
+      },
+      "repo": "https://github.com/openai/openai-openapi.git",
+      "schemas": {
+        "CreateChatCompletionRequest": [
+          "messages",
+          "model",
+          "stream",
+          "tools"
+        ],
+        "CreateEmbeddingRequest": [
+          "input",
+          "model"
+        ],
+        "CreateResponse": [
+          "input",
+          "model"
+        ]
+      },
+      "sha": "14222d8cfd7aa32b1ba966558067cf38b1a24e75",
+      "spdx": "MIT",
+      "specFile": "documented_spec.yml",
+      "version": "2.3.0"
+    },
     "xMsVersion": ""
   },
   "azure:servicebus-admin:2021-05": {
@@ -1472,6 +1845,25 @@
     "service": "servicebus-runtime",
     "serviceArea": "servicebus",
     "source": "supplemental-data-plane-contract",
+    "wireContract": {
+      "amqpErrorSymbols": [
+        "com.microsoft:message-lock-lost",
+        "com.microsoft:session-lock-lost",
+        "com.microsoft:messaging-entity-not-found",
+        "com.microsoft:server-busy"
+      ],
+      "frameProperties": {
+        "BrokerProperties": "BrokerProperties",
+        "ServiceBusSupplementaryAuthorization": "ServiceBusSupplementaryAuthorization"
+      },
+      "managementOps": [
+        "$cbs",
+        "$management"
+      ],
+      "repo": "https://github.com/Azure/azure-sdk-for-python.git",
+      "sha": "b383000be24208191cdabaa7618db2615820bdab",
+      "spdx": "MIT"
+    },
     "xMsVersion": ""
   },
   "azure:storage-blob:2027-03-07": {
@@ -1705,5 +2097,280 @@
       "cloud.google.com/go/spanner": "v1.86.1"
     }
   },
-  "schemaVersion": "2.0"
+  "grammars": {
+    "cosmos-sql": {
+      "builtinFunctions": [
+        "ARRAY_CONTAINS",
+        "CONCAT",
+        "CONTAINS",
+        "FullTextScore",
+        "IS_DEFINED",
+        "RRF",
+        "STARTSWITH",
+        "VectorDistance"
+      ],
+      "kTokens": [
+        "K_SELECT",
+        "K_VALUE",
+        "K_TOP",
+        "K_FROM",
+        "K_WHERE",
+        "K_ORDER",
+        "K_BY"
+      ],
+      "operators": [
+        "SqlBinaryScalarOperatorKind.Add",
+        "SqlBinaryScalarOperatorKind.And",
+        "SqlBinaryScalarOperatorKind.Equal",
+        "SqlUnaryScalarOperatorKind.Not"
+      ],
+      "parserRules": [
+        "program",
+        "select_clause",
+        "from_clause",
+        "where_clause",
+        "order_by_clause"
+      ],
+      "queryFeatures": {
+        "Distinct": "1 << 3",
+        "NonValueAggregate": "1 << 0",
+        "OrderBy": "1 << 1",
+        "Top": "1 << 2"
+      },
+      "repo": "https://github.com/Azure/azure-cosmos-dotnet-v3.git",
+      "sha": "a31010044dedd847b82bd24618b2f144b0172daf",
+      "spdx": "MIT"
+    },
+    "ddb-expr": {
+      "exportedFunctions": [
+        "Add",
+        "And",
+        "AttributeExists",
+        "AttributeNotExists",
+        "AttributeType",
+        "BeginsWith",
+        "Between",
+        "Contains",
+        "Delete",
+        "Equal",
+        "GreaterThan",
+        "GreaterThanEqual",
+        "In",
+        "KeyEqual",
+        "LessThan",
+        "LessThanEqual",
+        "NamesList",
+        "Not",
+        "NotEqual",
+        "Or",
+        "Remove",
+        "Set",
+        "Size"
+      ],
+      "operators": [],
+      "repo": "https://github.com/aws/aws-sdk-go-v2.git",
+      "sha": "6cc84f2cd1e7ee922ef0a3634930056cbbc4ac71",
+      "spdx": "Apache-2.0"
+    },
+    "ddb-partiql": {
+      "companionTestsSha": "008eacc7558fa1907b0eb8a4d5706924ce93d258",
+      "ddbSubsetRules": [
+        "deleteCommand",
+        "dml",
+        "expr",
+        "insertStatement",
+        "orderByClause",
+        "returningClause",
+        "selectClause",
+        "updateClause",
+        "whereClause"
+      ],
+      "ddbSubsetTokens": [
+        "AND",
+        "BY",
+        "DELETE",
+        "FROM",
+        "IN",
+        "INSERT",
+        "INTO",
+        "IS",
+        "MISSING",
+        "NOT",
+        "NULL",
+        "OR",
+        "ORDER",
+        "REMOVE",
+        "RETURNING",
+        "SELECT",
+        "SET",
+        "UPDATE",
+        "VALUE",
+        "WHERE"
+      ],
+      "repo": "https://github.com/partiql/partiql-lang-kotlin.git",
+      "sha": "561f13b409d4ba61ab28356e2a3fd887b4e5c794",
+      "spdx": "Apache-2.0"
+    },
+    "sb-sql92": {
+      "repo": "https://github.com/Azure/azure-sdk-for-net.git",
+      "sha": "e9596a30f5c9c262db634085553c2426d25cce6d",
+      "spdx": "MIT",
+      "surfaceMembers": [
+        "SqlRuleAction.Parameters",
+        "SqlRuleAction.SqlExpression",
+        "SqlRuleFilter.Parameters",
+        "SqlRuleFilter.SqlExpression"
+      ]
+    },
+    "sns-eventbridge-pattern": {
+      "matchTypes": [
+        "ANYTHING_BUT",
+        "ANYTHING_BUT_IGNORE_CASE",
+        "ANYTHING_BUT_PREFIX",
+        "ANYTHING_BUT_SUFFIX",
+        "ANYTHING_BUT_WILDCARD",
+        "CIDR",
+        "EQUALS_IGNORE_CASE",
+        "EXACT",
+        "EXISTS",
+        "NUMERIC_EQ",
+        "NUMERIC_RANGE",
+        "PREFIX",
+        "PREFIX_EQUALS_IGNORE_CASE",
+        "SUFFIX",
+        "SUFFIX_EQUALS_IGNORE_CASE",
+        "WILDCARD"
+      ],
+      "repo": "https://github.com/aws/event-ruler.git",
+      "sha": "a413c571262d53639667ebe22531d7066840a86e",
+      "spdx": "Apache-2.0",
+      "testVectorCount": 120
+    },
+    "table-odata": {
+      "literalFormats": [
+        "binary_X",
+        "datetime",
+        "guid",
+        "int64_L"
+      ],
+      "operators": [
+        "And=and",
+        "Equal=eq",
+        "GreaterThan=gt",
+        "GreaterThanOrEqual=ge",
+        "LessThan=lt",
+        "LessThanOrEqual=le",
+        "Not=not",
+        "NotEqual=ne",
+        "Or=or"
+      ],
+      "repo": "https://github.com/Azure/azure-sdk-for-net.git",
+      "sha": "e9596a30f5c9c262db634085553c2426d25cce6d",
+      "spdx": "MIT"
+    }
+  },
+  "schemaVersion": "2.1",
+  "typeSpecs": {
+    "AppConfiguration": {
+      "files": [
+        "specification/appconfiguration/data-plane/AppConfiguration/main.tsp"
+      ],
+      "operations": [
+        "GetKeyValue",
+        "PutKeyValue",
+        "DeleteKeyValue"
+      ],
+      "routes": [
+        "/kv",
+        "/locks"
+      ],
+      "spdx": "MIT",
+      "versions": [
+        "2026-04-01"
+      ]
+    },
+    "BlobStorage": {
+      "files": [
+        "specification/storage/data-plane/BlobStorage/main.tsp"
+      ],
+      "operations": [
+        "Download",
+        "Upload",
+        "Delete"
+      ],
+      "routes": [
+        "/{container}/{blob}"
+      ],
+      "spdx": "MIT",
+      "versions": [
+        "2027-03-07"
+      ]
+    },
+    "EventGrid": {
+      "files": [
+        "specification/eventgrid/data-plane/EventGrid/main.tsp"
+      ],
+      "operations": [
+        "PublishCloudEvent"
+      ],
+      "routes": [
+        "/topics/{topicName}:publish"
+      ],
+      "spdx": "MIT",
+      "versions": [
+        "2024-06-01"
+      ]
+    },
+    "KeyVault": {
+      "files": [
+        "specification/keyvault/data-plane/Secrets/main.tsp"
+      ],
+      "operations": [
+        "GetSecret",
+        "SetSecret",
+        "GetKey"
+      ],
+      "routes": [
+        "/secrets/{secret-name}",
+        "/keys/{key-name}"
+      ],
+      "spdx": "MIT",
+      "versions": [
+        "2026-04-01"
+      ]
+    },
+    "OpenAIInference": {
+      "files": [
+        "specification/cognitiveservices/data-plane/OpenAIInference/main.tsp"
+      ],
+      "operations": [
+        "GetChatCompletions",
+        "GetEmbeddings"
+      ],
+      "routes": [
+        "/chat/completions",
+        "/embeddings"
+      ],
+      "spdx": "MIT",
+      "versions": [
+        "2024-10-21"
+      ]
+    },
+    "Tables": {
+      "files": [
+        "specification/cosmos-db/data-plane/Tables/main.tsp"
+      ],
+      "operations": [
+        "Create",
+        "QueryEntities"
+      ],
+      "routes": [
+        "/Tables"
+      ],
+      "spdx": "MIT",
+      "versions": [
+        "2019-02-02"
+      ]
+    }
+  }
 }

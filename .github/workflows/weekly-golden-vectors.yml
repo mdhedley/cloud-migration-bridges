@@ -35,10 +35,10 @@ permissions:
 
 jobs:
   # ----------------------------------------------------------------------------
-  # Job 1: Zero-Cost Upstream Botocore/Smithy Spec Drift Monitor
+  # Job 1: Zero-Cost Upstream Smithy / OpenAPI / AST / Grammar Drift Monitor
   # ----------------------------------------------------------------------------
   upstream-spec-drift:
-    name: Upstream AWS/Azure Spec Diff ($0)
+    name: Upstream AWS/Azure Spec, Wire & Grammar Diff ($0)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -46,48 +46,179 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install Latest Upstream Botocore Service Models
-        run: pip install --upgrade botocore
+      - name: Sparse-Clone Allowlisted Upstream AST, Spec & Grammar Repositories
+        run: |
+          set -euo pipefail
+          SPEC_ROOT="${RUNNER_TEMP}/upstream-specs"
+          mkdir -p "${SPEC_ROOT}"
 
-      - name: Check Upstream API Specifications
+          clone_sparse() {
+            local name="$1"
+            local repo="$2"
+            shift 2
+            git clone --depth=1 --filter=blob:none --sparse "${repo}" "${SPEC_ROOT}/${name}"
+            git -C "${SPEC_ROOT}/${name}" sparse-checkout set "$@"
+          }
+
+          clone_sparse api-models-aws https://github.com/aws/api-models-aws.git models
+          clone_sparse azure-rest-api-specs https://github.com/Azure/azure-rest-api-specs.git \
+            specification/storage/data-plane \
+            specification/cosmos-db/data-plane \
+            specification/servicebus/data-plane \
+            specification/eventgrid/data-plane \
+            specification/keyvault/data-plane \
+            specification/appconfiguration/data-plane \
+            specification/cognitiveservices/data-plane
+          clone_sparse azure-sdk-for-python https://github.com/Azure/azure-sdk-for-python.git \
+            sdk/cosmos/azure-cosmos/azure/cosmos \
+            sdk/servicebus/azure-servicebus/azure/servicebus/_common \
+            sdk/eventhub/azure-eventhub/azure/eventhub
+          clone_sparse openai-openapi https://github.com/openai/openai-openapi.git --no-cone '/documented_spec.yml' '/LICENSE*' '/LICENCE*'
+          clone_sparse azure-cosmos-dotnet-v3 https://github.com/Azure/azure-cosmos-dotnet-v3.git \
+            Microsoft.Azure.Cosmos/Direct/src/ServiceModel/Constants \
+            Microsoft.Azure.Cosmos/src/Query/Core \
+            Microsoft.Azure.Cosmos/src/SqlObjects \
+            Microsoft.Azure.Cosmos/src/Linq/BuiltinFunctions
+          clone_sparse partiql-lang-kotlin https://github.com/partiql/partiql-lang-kotlin.git \
+            partiql-parser/src/main/antlr
+          clone_sparse event-ruler https://github.com/aws/event-ruler.git \
+            src/main/software/amazon/event/ruler \
+            src/test/resources
+          clone_sparse aws-sdk-go-v2 https://github.com/aws/aws-sdk-go-v2.git \
+            feature/dynamodb/expression
+          clone_sparse azure-sdk-for-net https://github.com/Azure/azure-sdk-for-net.git \
+            sdk/tables/Azure.Data.Tables/src \
+            sdk/servicebus/Azure.Messaging.ServiceBus/src/Administration/Rules
+
+      - name: Check Upstream API Specifications, Wire Contracts & Grammars (Stdlib Only)
         id: spec_check
         continue-on-error: true
         run: |
+          set -euo pipefail
+          SPEC_ROOT="${RUNNER_TEMP}/upstream-specs"
+          COMMON_ARGS=(
+            --cloud both
+            --manifests-dir manifests
+            --aws-smithy-dir "${SPEC_ROOT}/api-models-aws"
+            --azure-specs-dir "${SPEC_ROOT}/azure-rest-api-specs"
+            --cosmos-sdk-dir "${SPEC_ROOT}/azure-sdk-for-python"
+            --amqp-sdk-dir "${SPEC_ROOT}/azure-sdk-for-python"
+            --openai-spec-file "${SPEC_ROOT}/openai-openapi/documented_spec.yml"
+            --cosmos-dotnet-dir "${SPEC_ROOT}/azure-cosmos-dotnet-v3"
+            --partiql-dir "${SPEC_ROOT}/partiql-lang-kotlin"
+            --event-ruler-dir "${SPEC_ROOT}/event-ruler"
+            --aws-go-sdk-dir "${SPEC_ROOT}/aws-sdk-go-v2"
+            --azure-dotnet-sdk-dir "${SPEC_ROOT}/azure-sdk-for-net"
+          )
           if [ "${{ inputs.mode }}" = "seed_pr" ]; then
-            python3 conformance/scripts/check_upstream_api_drift.py --cloud both --manifests-dir manifests --update-lock
+            PYTHONDONTWRITEBYTECODE=1 python3 conformance/scripts/check_upstream_api_drift.py \
+              "${COMMON_ARGS[@]}" \
+              --scaffold-unsupported-ops \
+              --portal-script scripts/generate_portal.py \
+              --update-lock
           else
-            python3 conformance/scripts/check_upstream_api_drift.py --cloud both --live-upstream --manifests-dir manifests --report-out /tmp/upstream-drift-report.md
+            PYTHONDONTWRITEBYTECODE=1 python3 conformance/scripts/check_upstream_api_drift.py \
+              "${COMMON_ARGS[@]}" \
+              --live-upstream \
+              --report-out /tmp/upstream-drift-report.md \
+              --payload-out /tmp/drift-payload.json
           fi
 
-      - name: Open or Update Deduplicated GitHub Issue on Upstream Spec Drift
+      - name: Fail Job if Spec Lock Seed Run Errored (mode == seed_pr)
+        if: inputs.mode == 'seed_pr' && steps.spec_check.outcome == 'failure'
+        run: exit 1
+
+      - name: Open Seed / Refresh Pull Request for Spec Lock & Manifests (mode == seed_pr)
+        if: inputs.mode == 'seed_pr' && steps.spec_check.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$(git status --porcelain manifests/ tools/bridge-compass/internal/manifests/embedded/ docs/portal/ conformance/vectors/upstream-spec-lock.json)" ]; then
+            echo "Upstream spec lock, manifests, and portal are already up to date; no PR needed."
+            exit 0
+          fi
+          BRANCH="chore/seed-upstream-spec-lock"
+          git config user.name "mdhedley"
+          git config user.email "4700683+mdhedley@users.noreply.github.com"
+          git checkout -B "${BRANCH}"
+          git add manifests/ tools/bridge-compass/internal/manifests/embedded/ docs/portal/ conformance/vectors/upstream-spec-lock.json
+          git commit -m "chore(spec-lock): seed/refresh upstream spec lock, manifests & portal"
+          git push -f origin "${BRANCH}"
+          if [ -z "$(gh pr list --head "${BRANCH}" --base staging --state open --json number --jq '.[0].number // empty')" ]; then
+            gh pr create \
+              --title "chore(spec-lock): refresh upstream spec lock, manifests & portal" \
+              --body "Automated upstream Smithy/OpenAPI/AST/grammar lock & Class-A manifest scaffold update (run #${GITHUB_RUN_NUMBER})." \
+              --head "${BRANCH}" \
+              --base staging
+          fi
+
+      - name: Open or Update Deduplicated GitHub Issue on Upstream Drift (3-Tier Routed)
         if: steps.spec_check.outcome == 'failure' && inputs.mode != 'seed_pr'
         uses: actions/github-script@v7
         with:
           script: |
             const fs = require('fs');
+            const crypto = require('crypto');
             const body = fs.existsSync('/tmp/upstream-drift-report.md')
               ? fs.readFileSync('/tmp/upstream-drift-report.md', 'utf8')
               : 'Upstream API drift detected. Check workflow logs.';
+
+            let payload = null;
+            if (fs.existsSync('/tmp/drift-payload.json')) {
+              payload = JSON.parse(fs.readFileSync('/tmp/drift-payload.json', 'utf8'));
+            } else {
+              const m = body.match(/<!--\s*drift-payload-json:\s*([\s\S]*?)\s*-->/);
+              if (m) {
+                payload = JSON.parse(m[1]);
+              }
+            }
+
+            const driftClass = (payload && payload.driftClass) || 'C_CLOUD_SEMANTIC';
+            const tierLabels = {
+              A_ADDITIVE: ['upstream-api-drift', 'agy:queued'],
+              B_SDK_WIRE: ['sdk-wire-drift', 'agy:queued'],
+              C_CLOUD_SEMANTIC: ['golden-vector-drift', 'agy:queued', 'do-not-merge/verify-spec'],
+            };
+            const labels = tierLabels[driftClass] || tierLabels.C_CLOUD_SEMANTIC;
             const title = '📡 [Automated] Upstream AWS/Azure API Specification Drift Detected';
-            const { data: openIssues } = await github.rest.issues.listForRepo({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              state: 'open',
-              labels: 'upstream-api-drift'
-            });
-            if (openIssues.length > 0) {
+
+            const seen = new Map();
+            for (const lbl of ['upstream-api-drift', 'sdk-wire-drift', 'golden-vector-drift']) {
+              const { data: issues } = await github.rest.issues.listForRepo({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                state: 'open',
+                labels: lbl
+              });
+              for (const iss of issues) {
+                if (iss.title === title) {
+                  seen.set(iss.number, iss);
+                }
+              }
+            }
+
+            const existing = Array.from(seen.values());
+            if (existing.length > 0) {
+              const target = existing[0];
               await github.rest.issues.createComment({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
-                issue_number: openIssues[0].number,
-                body: `### Weekly Re-Scan (${new Date().toISOString().slice(0, 10)})\n\n${body}`
+                issue_number: target.number,
+                body: `### Weekly Re-Scan (${new Date().toISOString().slice(0, 10)}) — \`${driftClass}\`\n\n${body}`
+              });
+              await github.rest.issues.addLabels({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: target.number,
+                labels
               });
             } else {
               await github.rest.issues.create({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 title,
-                labels: ['upstream-api-drift'],
+                labels,
                 body
               });
             }
@@ -138,7 +269,7 @@ jobs:
           RUN_MODE="verify"
           if [ "${{ inputs.mode }}" = "seed_pr" ]; then
             RUN_MODE="seed"
-            python3 conformance/scripts/check_upstream_api_drift.py --cloud both --manifests-dir manifests --update-lock
+            PYTHONDONTWRITEBYTECODE=1 python3 conformance/scripts/check_upstream_api_drift.py --cloud both --manifests-dir manifests --update-lock
           fi
           CLOUD_TARGET="${{ inputs.cloud || 'both' }}"
           if [ "${CLOUD_TARGET}" = "both" ]; then
@@ -169,7 +300,7 @@ jobs:
               --title "chore(vectors): refresh live AWS & Azure golden test vectors" \
               --body "Automated golden wire-vector capture from live AWS & Azure APIs (run #${GITHUB_RUN_NUMBER})." \
               --head "${BRANCH}" \
-              --base main
+              --base staging
           fi
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -180,9 +311,24 @@ jobs:
         with:
           script: |
             const fs = require('fs');
-            const body = fs.existsSync('/tmp/golden-vector-diff.md')
+            const crypto = require('crypto');
+            const rawBody = fs.existsSync('/tmp/golden-vector-diff.md')
               ? fs.readFileSync('/tmp/golden-vector-diff.md', 'utf8')
               : `Golden vector probe failed in run ${context.runId}. Inspect workflow logs.`;
+            const reportSha256 = crypto.createHash('sha256').update(rawBody, 'utf8').digest('hex');
+            const payload = {
+              schemaVersion: 'drift.payload.v1',
+              driftClass: 'C_CLOUD_SEMANTIC',
+              source: 'live-golden-probe',
+              bridgeSlug: 'multi',
+              sdkLanguage: 'multi',
+              sdkVersion: 'latest',
+              operationsAdded: [],
+              wireDiffSummary: 'Live AWS/Azure golden wire-vector probe differed from committed vectors.',
+              reportSha256
+            };
+            const body = `${rawBody}\n\n<!-- drift-payload-json:\n${JSON.stringify(payload, null, 2)}\n-->\n`;
+            const labels = ['golden-vector-drift', 'agy:queued', 'do-not-merge/verify-spec'];
             const title = '🚨 [Automated] Live Cloud Golden Wire-Vector Drift Detected';
             const { data: openIssues } = await github.rest.issues.listForRepo({
               owner: context.repo.owner,
@@ -197,12 +343,18 @@ jobs:
                 issue_number: openIssues[0].number,
                 body: `### Weekly Wire Probe (${new Date().toISOString().slice(0, 10)})\n\n${body}`
               });
+              await github.rest.issues.addLabels({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: openIssues[0].number,
+                labels
+              });
             } else {
               await github.rest.issues.create({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 title,
-                labels: ['golden-vector-drift'],
+                labels,
                 body
               });
             }

@@ -334,7 +334,7 @@ class TestCheckUpstreamApiDrift(unittest.TestCase):
                 )
                 self.assertEqual(rc_upd, 0)
                 written = json.loads(lock_path.read_text(encoding="utf-8"))
-                self.assertEqual(written["schemaVersion"], "2.0")
+                self.assertEqual(written["schemaVersion"], "2.1")
                 # Verify date version 2026-04-01 beat semver 7.6 for keyvault-secrets and extracted SetSecret
                 self.assertIn("azure:keyvault-secrets:2026-04-01", written)
                 self.assertIn("SetSecret", written["azure:keyvault-secrets:2026-04-01"]["operations"])
