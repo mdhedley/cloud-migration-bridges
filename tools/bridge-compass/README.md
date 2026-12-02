@@ -1,6 +1,6 @@
 # `bridge-compass`: Pre-Migration Compatibility & Evolution CLI (`tools/bridge-compass/`)
 
-Inspired by AWS **Babelfish Compass**, `bridge-compass` statically analyzes AWS and Microsoft Azure application repositories and Infrastructure-as-Code templates against our machine-readable compatibility manifests in [`manifests/`](../../manifests/).
+Designed as an offline pre-flight static readiness scanner, `bridge-compass` statically analyzes AWS and Microsoft Azure application repositories and Infrastructure-as-Code templates against our machine-readable compatibility manifests in [`manifests/`](../../manifests/).
 
 ## Build & Test
 

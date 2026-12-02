@@ -1,6 +1,6 @@
 # Composable GCP Terraform Modules (`terraform/`)
 
-Each Tier-1 migration bridge exposes a standalone, direct Git-subpath Terraform module under `terraform/modules/<bridge-slug>`:
+Each Tier-1 and Tier-2 migration bridge exposes a standalone, direct Git-subpath Terraform module under `terraform/modules/<bridge-slug>`:
 
 ```hcl
 module "sqs_bridge" {
@@ -26,5 +26,8 @@ module "sqs_bridge" {
 | `terraform/modules/aws-s3-advanced` | GCS Buckets, Multipart Abort Lifecycle, Eventarc Notifications | `sidecar_spec`, `cloud_run_internal`, `resources_only` | [`10-aws-s3-advanced.md`](../docs/specs/tier-1/10-aws-s3-advanced.md) |
 | `terraform/modules/secrets-config-kms` | Secret Manager Secrets, Parameter Manager, Cloud KMS KeyRings/Keys | `sidecar_spec`, `cloud_run_internal`, `resources_only` | [`11-secrets-config-kms.md`](../docs/specs/tier-1/11-secrets-config-kms.md) |
 | `terraform/modules/serverless-runtime-shims` | Cloud Run v2 Services (`concurrency=1` Lambda safe default), Eventarc Triggers | `sidecar_spec`, `entrypoint_layer` | [`12-serverless-runtime-shims.md`](../docs/specs/tier-1/12-serverless-runtime-shims.md) |
+| `terraform/modules/genai-bedrock-aoai` | Optional Model Armor Template, Vertex AI & Model Armor IAM (`F48` Model Garden routing) | `sidecar_spec`, `cloud_run_internal`, `resources_only` | [`01-genai-bedrock-aoai.md`](../docs/specs/tier-2/01-genai-bedrock-aoai.md) |
+| `terraform/modules/workflows-stepfunctions` | Cloud Workflows, Cloud Tasks & Eventarc Callback Wiring | `sidecar_spec`, `cloud_run_internal`, `resources_only` | [`02-workflows-stepfunctions.md`](../docs/specs/tier-2/02-workflows-stepfunctions.md) |
+| `terraform/modules/identity-cognito-entra` | Cloud Identity Platform, Cloud Run Blocking Functions & Firestore Overflow Store | `sidecar_spec`, `cloud_run_internal`, `resources_only` | [`03-identity-cognito-entra.md`](../docs/specs/tier-2/03-identity-cognito-entra.md) |
 
-See [`docs/architecture/03-terraform-and-deployment-topologies.md`](../docs/architecture/03-terraform-and-deployment-topologies.md) for the uniform `variables.tf` / `outputs.tf` interface and Stage 1 → Stage 2 `resources_only` upgrade path.
+See [`docs/architecture/03-terraform-and-deployment-topologies.md`](../docs/architecture/03-terraform-and-deployment-topologies.md) for the uniform `variables.tf` / `outputs.tf` interface and Stage 1 → Stage 3 `resources_only` upgrade path.

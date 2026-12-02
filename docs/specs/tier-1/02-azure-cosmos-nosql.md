@@ -29,7 +29,7 @@
 
 ### 1.1 Architectural Alignment & 3-Stage Evolution
 
-1. **Stage 1 (Zero-Code Go Wire-Protocol Bridge):** Applications configure their Cosmos DB endpoint (`AccountEndpoint=http://127.0.0.1:8081/` with `DefaultAzureCredential` / Entra ID RBAC `type=aad` tokens, or `AccountKey=...` / `TableEndpoint=http://127.0.0.1:8082/bridge`) in **HTTP Gateway Mode**. Per [06-identity-and-audit-architecture.md](../../architecture/06-identity-and-audit-architecture.md), caller identity is governed by `AUTH_MODE`: **`FEDERATED_PRINCIPAL`** (default—cryptographically verifies Entra ID `type=aad` / `Bearer` OIDC JWTs via JWKS and exchanges them via GCP Workforce/Workload Identity Federation so Cloud Audit Logs record `principalSubject`, plus `X-Bridge-Actor-Token` for 3-tier shared pools), **`VERIFIED_HMAC_MAPPING`** (verifies Cosmos MasterKey / Table SharedKey / SAS HMAC-SHA256 against Secret Manager -> per-caller GCP SA impersonation), or **`WORKLOAD_PASSTHROUGH`** (explicit opt-in strictly restricted to `127.0.0.1` headless workers using pod ADC).
+1. **Stage 1 (Zero-Code Go Wire-Protocol Bridge):** Applications configure their Cosmos DB endpoint (`AccountEndpoint=https://127.0.0.1:8082/` with `GET /_explorer/emulator.pem` CA trust in native loopback HTTPS mode, using `DefaultAzureCredential` / Entra ID RBAC `type=aad` tokens, or `AccountKey=...` / `TableEndpoint=https://127.0.0.1:8082/bridge`) in **Gateway Mode**. Per [06-identity-and-audit-architecture.md](../../architecture/06-identity-and-audit-architecture.md), caller identity is governed by `AUTH_MODE`: **`FEDERATED_PRINCIPAL`** (default—cryptographically verifies Entra ID `type=aad` / `Bearer` OIDC JWTs via JWKS and exchanges them via GCP Workforce/Workload Identity Federation so Cloud Audit Logs record `principalSubject`, plus `X-Bridge-Actor-Token` for 3-tier shared pools), **`VERIFIED_HMAC_MAPPING`** (verifies Cosmos MasterKey / Table SharedKey / SAS HMAC-SHA256 against Secret Manager -> per-caller GCP SA impersonation), or **`WORKLOAD_PASSTHROUGH`** (explicit opt-in strictly restricted to `127.0.0.1` headless workers using pod ADC).
 2. **Stage 2 (Source-Compatible Multi-Language Wrappers):** Drop-in wrappers for `Microsoft.Azure.Cosmos.CosmosClient`, `Azure.Data.Tables.TableServiceClient`, `@azure/cosmos`, `azure-cosmos` (Python), `com.azure:azure-cosmos` (Java), and `azcosmos` (Go) translate directly to GCP gRPC SDKs in-process, support `.WithAuditActor(...)` / `.with_audit_actor(...)` user attribution, and expose a `.Native` / `.native` client escape hatch.
 3. **Stage 3 (Pure Native GCP SDKs):** Native Firestore Enterprise, Cloud Spanner, or Cloud Bigtable clients read and write the exact same `BILINGUAL_NATIVE` documents/rows concurrently with Stage 1 and Stage 2 workloads with zero ETL.
 
@@ -47,7 +47,7 @@
 flowchart TD
     subgraph AppPod["GKE Pod / Cloud Run Multi-Container"]
         DotNet["Stage 1 App (.NET CosmosClient / TableClient)"]
-        Mux["Go Cosmos & Table Bridge (127.0.0.1:8081 / :8082)"]
+        Mux["Go Cosmos & Table Bridge (127.0.0.1:8082 HTTPS / HTTP)"]
         DotNet -->|"HTTP Gateway Mode + Entra JWT / Verified HMAC / 127.0.0.1 Passthrough"| Mux
     end
 
@@ -73,9 +73,9 @@ flowchart TD
 ### 2.1 Gateway Mode Discovery & `rntbd://` Guardrail
 
 Cosmos DB SDKs in Python (`azure-cosmos`), Node.js (`@azure/cosmos`), and Go (`azcosmos`) use **HTTP/HTTPS Gateway Mode** exclusively. However, `.NET` (`Microsoft.Azure.Cosmos`) and Java (`com.azure:azure-cosmos`) default to `ConnectionMode.Direct` (`rntbd://` binary TCP transport).
-- **Gateway Mode Requirement:** Stage 1 `.NET` and Java applications set `ConnectionMode = ConnectionMode.Gateway` (via `AZURE_COSMOS_CONNECTION_MODE=Gateway` config binding or `CosmosClientOptions`). On `127.0.0.1` loopback, plain HTTP (`http://127.0.0.1:8081`) eliminates TLS certificate trust configuration completely (`.NET` v3.39+ supports `HttpClientFactory` / `LimitToEndpoint = true` on `http://127.0.0.1`).
+- **Gateway Mode & Native Loopback HTTPS (`F46a`):** Stage 1 `.NET` and Java applications set `ConnectionMode = ConnectionMode.Gateway` (via `AZURE_COSMOS_CONNECTION_MODE=Gateway` config binding or `CosmosClientOptions`). Official Cosmos SDKs enforce `https://` endpoints on loopback; `azure-cosmos-nosql` serves native loopback HTTPS on `https://127.0.0.1:8082/` via `BRIDGE_TLS_SELF_SIGNED_LOOPBACK=true` (or operator `BRIDGE_TLS_CERT_FILE`/`BRIDGE_TLS_KEY_FILE`) and exposes the self-signed CA cert at `GET /_explorer/emulator.pem` (mirroring the official Cosmos emulator trust workflow; see [`examples/quickstart-cosmos/`](../../../examples/quickstart-cosmos/README.md)). Plain HTTP remains available for non-TLS loopback or TLS-terminating Cloud Run ingress.
 - **Account & Partition Key Range Bootstrap (`GET /` & `pkranges`):** Every Cosmos SDK executes three discovery calls before sending its first data request. The bridge MUST implement all three accurately:
-  1. `GET /` -> Returns `DatabaseAccount` JSON with `writableLocations` and `readableLocations` echoing the incoming `Host` URL (`http://127.0.0.1:8081/`), `userConsistencyPolicy.defaultConsistencyLevel = "Session"`, and `enableMultipleWriteLocations = false`.
+  1. `GET /` -> Returns `DatabaseAccount` JSON with `writableLocations` and `readableLocations` echoing the incoming `Host` URL (`https://127.0.0.1:8082/`), `userConsistencyPolicy.defaultConsistencyLevel = "Session"`, and `enableMultipleWriteLocations = false`.
   2. `GET /dbs/{db}/colls/{coll}` -> Returns `DocumentCollection` JSON containing `partitionKey` (`paths: ["/tenantId"]`, `kind: "Hash"` or `"MultiHash"` for Hierarchical Partition Keys, `version: 2`) and `_rid` resource identifiers.
   3. `GET /dbs/{db}/colls/{coll}/pkranges` -> Returns `PartitionKeyRanges` (`[{"id": "0", "minInclusive": "", "maxExclusive": "FF"}]` or `N` virtual ranges for parallel Change Feed consumers).
   4. `POST /addresses` -> If a `.NET`/Java client accidentally starts in `Direct` mode, the bridge immediately returns `400 BadRequest` with `"message": "Direct TCP (rntbd) is not supported by cloud-migration-bridges; configure ConnectionMode.Gateway."` for instant root-cause visibility.
@@ -105,7 +105,7 @@ Per [06-identity-and-audit-architecture.md](../../architecture/06-identity-and-a
 **Request:**
 ```http
 POST /dbs/shop/colls/orders/docs HTTP/1.1
-Host: 127.0.0.1:8081
+Host: 127.0.0.1:8082
 x-ms-version: 2020-07-15
 x-ms-documentdb-partitionkey: ["TENANT#77"]
 x-ms-cosmos-is-batch-request: True
@@ -339,10 +339,10 @@ while (feed.HasMoreResults) {
 FirestoreDb nativeDb = ((GcpCosmosContainer)orders).Native<FirestoreDb>();
 ```
 
-### 6.2 Python (`gcp-bridge-azure-cosmos`) — `azure.cosmos.CosmosClient` & `azure.data.tables`
+### 6.2 Python (`cloud-migration-bridges-azure-cosmos-nosql`) — `azure.cosmos.CosmosClient` & `azure.data.tables`
 
 ```python
-from gcp_bridge.azure.cosmos import GcpCosmosClient
+from cloud_migration_bridges.azure.cosmos import GcpCosmosClient
 from google.cloud import firestore
 
 client = GcpCosmosClient(project_id="prod-retail-gcp", backend_profile="FIRESTORE_ENTERPRISE")
@@ -360,10 +360,10 @@ with container.with_audit_actor(oidc_token=entra_bearer_jwt, reason="increment-v
 fs: firestore.Client = container.native
 ```
 
-### 6.3 TypeScript / Node.js (`@gcp-bridge/azure-cosmos`) — `@azure/cosmos`
+### 6.3 TypeScript / Node.js (`@cloud-migration-bridges/azure-cosmos-nosql`) — `@azure/cosmos`
 
 ```typescript
-import { GcpCosmosClient } from "@gcp-bridge/azure-cosmos";
+import { GcpCosmosClient } from "@cloud-migration-bridges/azure-cosmos-nosql";
 import { Firestore } from "@google-cloud/firestore";
 
 const client = new GcpCosmosClient({
@@ -453,8 +453,7 @@ func example(ctx context.Context, entraJWT string) error {
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `COSMOS_LISTEN_ADDR` | `127.0.0.1:8081` | Cosmos DB NoSQL Core SQL Gateway HTTP/HTTPS listener. |
-| `TABLE_LISTEN_ADDR` | `127.0.0.1:8082` | Azure Table Storage / Cosmos Table OData HTTP listener (`""` to disable). |
+| `BRIDGE_LISTEN_ADDR` | `127.0.0.1:8082` | Unified Cosmos DB NoSQL Gateway & Azure Table OData HTTP/HTTPS listener (`GET /_explorer/emulator.pem` served when `BRIDGE_TLS_SELF_SIGNED_LOOPBACK=true`). |
 | `AUTH_MODE` | `FEDERATED_PRINCIPAL` | `FEDERATED_PRINCIPAL` (Entra ID JWT JWKS + GCP Workforce/Workload Federation), `VERIFIED_HMAC_MAPPING` (Secret Manager MasterKey/SharedKey HMAC -> SA impersonation), or `WORKLOAD_PASSTHROUGH` (`127.0.0.1` headless only). |
 | `WORKFORCE_IDENTITY_POOL_ID` / `OIDC_JWKS_URI` | `""` | GCP Workforce/Workload Identity Pool & Entra ID JWKS URI (`https://login.microsoftonline.com/<tid>/discovery/v2.0/keys`). |
 | `AUDIT_PROFILE` / `AUDIT_LOG_RAW_KEYS` | `mutations_and_denials` / `false` | `compliance_strict`, `mutations_and_denials`, or `minimal`; hashes `PartitionKey`/`id` in `bridge.audit.v1` unless `AUDIT_LOG_RAW_KEYS=true`. |
@@ -488,9 +487,9 @@ func example(ctx context.Context, entraJWT string) error {
 
 | Output | Description |
 | :--- | :--- |
-| `cosmos_endpoint_url` | `http://127.0.0.1:8081/` (sidecar) or internal Cloud Run URL for `CosmosClient(endpoint, tokenCredential)` (`FEDERATED_PRINCIPAL`). |
+| `cosmos_endpoint_url` | `https://127.0.0.1:8082/` (sidecar loopback HTTPS) or internal Cloud Run HTTPS URL for `CosmosClient(endpoint, tokenCredential)` (`FEDERATED_PRINCIPAL`). |
 | `cosmos_connection_string` | Connection string (`AccountEndpoint=...;AccountKey=...`) populated for `VERIFIED_HMAC_MAPPING` or `127.0.0.1` `WORKLOAD_PASSTHROUGH`. |
-| `table_connection_string` | Table endpoint / connection string (`TableEndpoint=http://127.0.0.1:8082/bridge;`). |
+| `table_connection_string` | Table endpoint / connection string (`TableEndpoint=https://127.0.0.1:8082/bridge;`). |
 | `client_env_vars` | Includes `COSMOS_ENDPOINT`, `AZURE_COSMOS_CONNECTION_MODE="Gateway"`, and auth/endpoint variables matching `auth_mode`. |
 | `audit_log_bucket_id` | Provisioned locked Cloud Logging / BigQuery-linked audit bucket URI. |
 | `sidecar_container_spec` | Cloud Run / Kubernetes sidecar container definition (`< 26 MB` distroless image). |

@@ -6,7 +6,7 @@ Traditional compatibility proxies trap engineering teams in a painful dilemma:
 - Either stay on the proxy forever (paying perpetual translation CPU/memory overhead and missing out on target-cloud native features), **or**
 - Perform a second "mini-migration" later because the proxy stored data inside an opaque compatibility blob that native GCP SDKs cannot read cleanly.
 
-`cloud-migration-bridges` eliminates that dead end by coupling a **Stage 1 &rarr; Stage 3 (`resources_only`) Default Evolution Path** (with **Stage 2** as an optional accelerator) and a **Babelfish-inspired `BILINGUAL_NATIVE` Data & Message Contract**.
+`cloud-migration-bridges` eliminates that dead end by coupling a **Stage 1 &rarr; Stage 3 (`resources_only`) Default Evolution Path** (with **Stage 2** as an optional accelerator) and a **bilingual wire-plus-native `BILINGUAL_NATIVE` Data & Message Contract**.
 
 > **Default Path & Tiered Stage 2 Strategy:** For stateless, event-driven, and low-call-density workloads (**Tier-B**: `05`–`08`, `12`, and Tier-2), **`Stage 1` (`sidecar_spec`) &rarr; `Stage 3` (`resources_only`)** is the default recommended path (with shared `Stage2SDKConfig` + `Stage2Envelope` helpers folded into `sdks/*/core` when typed `stage2_sdk_config` binding and `.native` / `with_audit_actor(...)` are desired—zero separate Tier-B Stage 2 wrapper packages). Rich hand-crafted **Tier-A** Stage 2 wrapper SDKs are focused on high-call-density stateful bridges (`01`–`04`, `09`–`11`) alongside `sdks/*/core`. Whenever Google Cloud ships GA native compatibility (**Category 0**), manifests set `lifecycleStatus: "maintenance_category0_available"` + `category0Target`, and `bridge-compass plan-evolution --to-category0` generates the native graduation checklist backed by a 12-month / 2-minor-release SLA.
 
@@ -56,11 +56,11 @@ flowchart TD
 
 Once workloads are running stably on GCP, teams can eliminate the sidecar container and HTTP/AMQP serialization hop **without rewriting business logic** by adopting the Stage 2 library in any of our **5 Day-1 supported languages**:
 
-- **Python** (`cloud-migration-bridges-dynamodb`, `cloud-migration-bridges-sqs`, `cloud-migration-bridges-servicebus`, ...)
-- **TypeScript / Node.js** (`@cloud-migration-bridges/aws-dynamodb`, `@cloud-migration-bridges/azure-cosmos`, ...)
-- **Java** (`io.github.mdhedley:aws-dynamodb-v2`, `io.github.mdhedley:azure-servicebus`, ...)
-- **C# / .NET** (`CloudMigrationBridges.Azure.ServiceBus`, `CloudMigrationBridges.Azure.Cosmos`, `CloudMigrationBridges.Aws.DynamoDB`, ...)
-- **Go** (`github.com/mdhedley/cloud-migration-bridges/sdks/go/...` — directly importing the exact same `bridgecore` translation packages in-process!)
+- **Python** (`cloud-migration-bridges-core`, `cloud-migration-bridges-aws-dynamodb`, `cloud-migration-bridges-azure-cosmos-nosql`, `cloud-migration-bridges-aws-sqs-sns`, `cloud-migration-bridges-azure-servicebus`, ...)
+- **TypeScript / Node.js** (`@cloud-migration-bridges/core`, `@cloud-migration-bridges/aws-dynamodb`, `@cloud-migration-bridges/azure-cosmos-nosql`, `@cloud-migration-bridges/aws-sqs-sns`, `@cloud-migration-bridges/azure-servicebus`, ...)
+- **Java** (`io.github.mdhedley:core`, `io.github.mdhedley:aws-dynamodb`, `io.github.mdhedley:azure-cosmos-nosql`, `io.github.mdhedley:aws-sqs-sns`, `io.github.mdhedley:azure-servicebus`, ...)
+- **C# / .NET** (`CloudMigrationBridges.Core`, `CloudMigrationBridges.Aws.DynamoDb`, `CloudMigrationBridges.Azure.Cosmos`, `CloudMigrationBridges.Aws.SqsSns`, `CloudMigrationBridges.Azure.ServiceBus`, ...)
+- **Go** (`github.com/mdhedley/cloud-migration-bridges/sdks/go/...` — directly importing the exact same `bridges/pkg/querycore` and `bridgecore` translation packages in-process at `0 µs` overhead!)
 
 #### Key Capabilities of Stage 2 Libraries
 
@@ -77,7 +77,7 @@ Once workloads are running stably on GCP, teams can eliminate the sidecar contai
 
 ```python
 # STAGE 1 (Python - Zero Code Change):
-# Uses unmodified boto3 + AWS_ENDPOINT_URL_DYNAMODB=http://127.0.0.1:8001
+# Uses unmodified boto3 + AWS_ENDPOINT_URL_DYNAMODB=http://127.0.0.1:8081
 import boto3
 ddb = boto3.resource("dynamodb").Table("Orders")
 item = ddb.get_item(Key={"pk": "ORD#1001", "sk": "META"})["Item"]
@@ -155,7 +155,10 @@ Supporting **Python, TypeScript/Node.js, Java, C#/.NET, and Go** uniformly from 
 
 1. **Shared Specification & Golden Test Vectors (`conformance/vectors/`):**
    Every expression grammar (DynamoDB Expressions, Cosmos SQL subset), error mapping, key encoding, and `BILINGUAL_NATIVE` / `STRICT_ENVELOPE` payload transformation is defined via language-neutral YAML/JSON golden test vectors run across `pytest`, `vitest`, `JUnit 5`, `xUnit`, and `go test`.
-2. **Native Idiomatic gRPC Transport Per Language (No Cgo/FFI Headaches):**
-   Rather than wrapping a C-shared Go library via FFI (which breaks pure-wheel Python builds, Serverless JS bundlers, JVM GC ergonomics, and Alpine/musl containers), each Stage 2 SDK uses that language's **official first-party Google Cloud gRPC SDK** directly, sharing a cleanly ported, zero-dependency AST/codec layer (<2,500 LOC per bridge) verified 1:1 against the golden conformance vectors.
+2. **Native Idiomatic gRPC Transport + Shared Go `1.24` Sans-I/O Wasm Kernel (`M10` / `F47`):**
+   Each Stage 2 SDK uses that language's **official first-party Google Cloud gRPC SDK** for network transport, while eliminating 5× query/filter parser drift via a two-mode Tier-A parity model:
+   - **4 Query & Filter Bridges (`aws-dynamodb`, `azure-cosmos-nosql`, `aws-sqs-sns`, `azure-servicebus-queues`):** All expression, PartiQL, Cosmos SQL, OData, JSON Patch, SNS Filter, and Service Bus SQL compilers/evaluators live once in pure Go `1.24` (`bridges/pkg/querycore/`). Stage 1 Go bridges and Stage 2 Go SDKs import `querycore` natively (`0 µs` overhead); Python (`wasmtime`), TypeScript (`node:wasi` + `WebAssembly`), Java (`wasmtime-java` + Chicory AOT fallback), and .NET (`Wasmtime`) embed one deterministic `sdks/wasm/bridge-kernel.wasm` in `sdks/*/core` with scratch-buffer ABI, `batchcodec`, AST LRU cache, and `KernelPool` (`make bench-wasm`).
+   - **3 Streaming & Crypto Bridges (`azure-blob-storage`, `aws-s3-advanced`, `secrets-config-kms`):** Thin native wrappers verified by 6-way golden parity (`scripts/check_tier_a_parity.py`).
+   - **Tier-B Services (`05`–`08`, `12`, Tier-2):** Retire directly from Stage 1 Go Gateways to Stage 3 native GCP (using `Stage2SDKConfig` / `Stage2Envelope` in `sdks/*/core` when needed; `40` published packages total: `5` `core` + `35` Tier-A).
 3. **Drop-In Package Naming & Dependency Isolation:**
    Each bridge is published as an independent micro-package (e.g., `@cloud-migration-bridges/aws-sqs` only pulls `@google-cloud/pubsub`, never `@google-cloud/spanner`), keeping serverless bundle sizes minimal.

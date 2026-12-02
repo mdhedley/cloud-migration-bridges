@@ -377,10 +377,10 @@ DynamoDB returns HTTP `400 Bad Request` or `500 Internal Server Error` with a JS
 
 All 5 Stage 2 libraries implement the exact method signatures of the idiomatic DynamoDB SDK in each ecosystem, run **in-process** (eliminating localhost HTTP serialization), share the exact `BILINGUAL_NATIVE` codec with the Stage 1 Go bridge, support **verified user attribution on shared pools (`.with_audit_actor(...)`)** stamping `X-Goog-Request-Reason` + Spanner `RequestOptions.RequestTag` + `bridge.audit.v1`, and expose `.native` (or `.Native()`) to access the underlying Firestore / Spanner / Bigtable client directly.
 
-### 6.1 Python (`gcp-bridge-aws-dynamodb`) — `boto3` Client & `Table` Resource Drop-In
+### 6.1 Python (`cloud-migration-bridges-aws-dynamodb`) — `boto3` Client & `Table` Resource Drop-In
 
 ```python
-from gcp_bridge.aws.dynamodb import DynamoDBBridgeResource
+from cloud_migration_bridges.aws.dynamodb import DynamoDBBridgeResource
 from google.cloud import firestore
 
 # Drop-in replacement for boto3.resource("dynamodb")
@@ -407,10 +407,10 @@ fs_client: firestore.Client = table.native
 agg_query = fs_client.collection("Orders").where("PK", "==", "CUST#9841").count()
 ```
 
-### 6.2 TypeScript / Node.js (`@gcp-bridge/aws-dynamodb`) — `@aws-sdk/client-dynamodb` & `lib-dynamodb`
+### 6.2 TypeScript / Node.js (`@cloud-migration-bridges/aws-dynamodb`) — `@aws-sdk/client-dynamodb` & `lib-dynamodb`
 
 ```typescript
-import { DynamoDBBridgeDocumentClient } from "@gcp-bridge/aws-dynamodb";
+import { DynamoDBBridgeDocumentClient } from "@cloud-migration-bridges/aws-dynamodb";
 import { UpdateCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { Firestore } from "@google-cloud/firestore";
 

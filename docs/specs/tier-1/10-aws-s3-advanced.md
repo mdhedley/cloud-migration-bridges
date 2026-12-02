@@ -259,10 +259,10 @@ S3 errors return an HTTP `4xx`/`5xx` status with `application/xml` body:
 
 In Stage 2, all 5 language wrappers execute in-process against the native GCS SDK, support **verified user audit attribution (`with_audit_actor` / `WithAuditActor`)** stamping GCS `x-goog-custom-audit-actor`/`-tenant`/`-src-op` + `X-Goog-Request-Reason`, expose `.native` escape hatches, and **automatically translate S3 Presigned URL calls (`generate_presigned_url`, `getSignedUrl`, `PresignPutObject`, `GetPreSignedURL`) into IAM-signed GCS V4 Signed URLs** (`https://storage.googleapis.com/...`) so multi-gigabyte client/partner transfers flow directly to Google's edge network without touching application pods!
 
-### 6.1 Python (`gcp-bridge-aws-s3`) — `boto3` S3 Client & Resource Drop-In
+### 6.1 Python (`cloud-migration-bridges-aws-s3-advanced`) — `boto3` S3 Client & Resource Drop-In
 
 ```python
-from gcp_bridge.aws.s3 import GcpS3Client
+from cloud_migration_bridges.aws.s3 import GcpS3Client
 from google.cloud import storage
 
 # Drop-in replacement for boto3.client("s3")
@@ -288,10 +288,10 @@ upload_url = s3.generate_presigned_url(
 gcs_client: storage.Client = s3.native
 ```
 
-### 6.2 TypeScript / Node.js (`@gcp-bridge/aws-s3`) — `@aws-sdk/client-s3` & `s3-request-presigner`
+### 6.2 TypeScript / Node.js (`@cloud-migration-bridges/aws-s3-advanced`) — `@aws-sdk/client-s3` & `s3-request-presigner`
 
 ```typescript
-import { GcpS3Client, getGcpSignedUrl } from "@gcp-bridge/aws-s3";
+import { GcpS3Client, getGcpSignedUrl } from "@cloud-migration-bridges/aws-s3-advanced";
 import { DeleteObjectsCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import { Storage } from "@google-cloud/storage";
 
