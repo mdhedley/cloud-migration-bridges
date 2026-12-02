@@ -46,21 +46,25 @@ OPTIONAL_SCHEMA_FIELDS: frozenset[str] = frozenset({"repro_bundle"})
 ALL_SCHEMA_FIELDS: frozenset[str] = frozenset(REQUIRED_SCHEMA_FIELDS) | OPTIONAL_SCHEMA_FIELDS
 
 _DRIFT_COMMENT_RE = re.compile(
-    r"<!--\s*drift-payload-json:\s*(\{.*?\})\s*-->",
-    re.DOTALL,
+    r"<!--\s*drift-payload-json\s*:\s*(\{.*?\})\s*-->",
+    re.DOTALL | re.IGNORECASE,
 )
 
-# Reject ASCII control characters except horizontal tab (\x09) and newline (\x0a).
-_DISALLOWED_CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+# Reject ASCII control chars (except \x09 tab, \x0a newline), C1 controls, and Unicode Bidi controls.
+_DISALLOWED_CONTROL_CHAR_RE = re.compile(
+    r"[\x00-\x08\x0b-\x1f\x7f\u0080-\u009f\u202a-\u202e\u2066-\u2069]"
+)
 
-# Reject shell command substitution / pipe-to-shell injection wrappers.
+# Reject shell command substitution / pipe-to-shell or interpreter injection wrappers.
 _SHELL_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\$\([^)]+\)"),
     re.compile(r"\$\{[^}]+\}"),
-    re.compile(r"`[^`]*(?:curl|wget|bash|sh|python|nc|eval|exec|rm\s+-rf|\|)[^`]*`", re.IGNORECASE),
-    re.compile(r"(?:curl|wget)\s+\S+[^|\n]*\|\s*(?:ba)?sh\b", re.IGNORECASE),
-    re.compile(r"\|\s*(?:ba)?sh\b", re.IGNORECASE),
-    re.compile(r"(?:;|&&|\|\|)\s*(?:curl|wget|bash|sh|rm\s+-rf|chmod\s+\+x|python[0-9.]*\s+-c)\b", re.IGNORECASE),
+    re.compile(r"`[^`]*(?:curl|wget|bash|sh|zsh|dash|ksh|ash|python|perl|ruby|node|nc|eval|exec|rm\s+-rf|\|)[^`]*`", re.IGNORECASE),
+    re.compile(r"(?:curl|wget)\s+\S+[^|\n]*\|\s*(?:ba|z|da|k|a)?sh\b", re.IGNORECASE),
+    re.compile(r"\|\s*(?:ba|z|da|k|a)?sh\b", re.IGNORECASE),
+    re.compile(r"\|\s*(?:python[0-9.]*|perl|ruby|node)\b", re.IGNORECASE),
+    re.compile(r"\b(?:ba|z)?sh\s+-c\b", re.IGNORECASE),
+    re.compile(r"(?:;|&&|\|\|)\s*(?:curl|wget|bash|zsh|dash|ksh|ash|sh|rm\s+-rf|chmod\s+\+x|python[0-9.]*\s+-c)\b", re.IGNORECASE),
 )
 
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -271,7 +275,7 @@ def unwrap_agy_json_output(raw_stdout: str) -> dict[str, Any]:
         err_msg = parsed.get("result") or parsed.get("error") or "unknown agy error"
         raise SanitizationError(f"agy sanitizer reported is_error=true: {err_msg}")
 
-    if "structured_output" in parsed:
+    if parsed.get("structured_output") is not None:
         so = parsed["structured_output"]
         if not isinstance(so, dict):
             raise SanitizationError("structured_output must be a JSON object")

@@ -11,7 +11,11 @@ ZERO_SHA="0000000000000000000000000000000000000000"
 
 is_protected_path() {
   local p="$1"
-  p="${p#./}"
+  p="${p//\\//}"
+  while [[ "$p" == ./* ]]; do
+    p="${p#./}"
+  done
+  p="${p#/}"
   case "$p" in
     .github/*|infra/*|tools/maintbot/*|scripts/*|.agent/*)
       return 0
@@ -37,6 +41,11 @@ while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
     exit 1
   fi
 
+  if [[ "${remote_ref}" == *".."* ]] || [[ "${remote_ref}" =~ [[:space:]] ]] || [[ "${remote_sha:-}" =~ [[:space:]] ]]; then
+    echo "pre_push_guard: BLOCKED invalid ref syntax '${remote_ref}'" >&2
+    exit 1
+  fi
+
   if [[ ! "${remote_ref}" =~ ^refs/heads/agy/.+ ]]; then
     echo "pre_push_guard: BLOCKED push to '${remote_ref}'; only refs/heads/agy/* is permitted" >&2
     exit 1
@@ -47,14 +56,18 @@ while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
     exit 1
   fi
 
-  changed_files="$(git diff --name-only "${BASE_REF}..${local_sha}")"
-  while IFS= read -r path; do
+  if ! git -c core.quotePath=false diff --name-only "${BASE_REF}..${local_sha}" >/dev/null 2>&1; then
+    echo "pre_push_guard: BLOCKED unable to diff '${BASE_REF}..${local_sha}'" >&2
+    exit 1
+  fi
+
+  while IFS= read -r -d '' path; do
     [[ -z "$path" ]] && continue
     if is_protected_path "$path"; then
       echo "pre_push_guard: BLOCKED protected path modified in '${remote_ref}': ${path}" >&2
       exit 1
     fi
-  done <<< "${changed_files}"
+  done < <(git -c core.quotePath=false diff --name-only -z "${BASE_REF}..${local_sha}")
 done
 
 if [[ "${seen_ref}" -eq 0 ]]; then
