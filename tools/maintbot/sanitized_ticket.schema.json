@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SanitizedTicketV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "bridge_slug",
+    "issue_type",
+    "operation_name",
+    "sdk_language",
+    "sdk_version",
+    "error_origin",
+    "summary",
+    "repro_steps",
+    "expected_behavior",
+    "observed_behavior"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "sanitized.ticket.v1"
+    },
+    "bridge_slug": {
+      "type": "string",
+      "enum": [
+        "aws-dynamodb",
+        "azure-cosmos-nosql",
+        "aws-sqs-sns",
+        "azure-servicebus-queues",
+        "aws-eventbridge",
+        "azure-eventgrid",
+        "aws-kinesis",
+        "azure-eventhubs",
+        "azure-blob-storage",
+        "aws-s3-advanced",
+        "secrets-config-kms",
+        "serverless-runtime-shims",
+        "genai-bedrock-aoai",
+        "workflows-stepfunctions",
+        "identity-cognito-entra",
+        "bridgecore",
+        "bridge-compass",
+        "terraform",
+        "unknown"
+      ]
+    },
+    "issue_type": {
+      "type": "string",
+      "enum": [
+        "bug",
+        "operation_request",
+        "drift",
+        "regression",
+        "unknown"
+      ]
+    },
+    "operation_name": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "sdk_language": {
+      "type": "string",
+      "enum": [
+        "go",
+        "python",
+        "typescript",
+        "java",
+        "dotnet",
+        "terraform",
+        "cli",
+        "unknown"
+      ]
+    },
+    "sdk_version": {
+      "type": "string",
+      "maxLength": 120
+    },
+    "error_origin": {
+      "type": "string",
+      "maxLength": 120
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "repro_steps": {
+      "type": "string",
+      "maxLength": 2000
+    },
+    "expected_behavior": {
+      "type": "string",
+      "maxLength": 2000
+    },
+    "observed_behavior": {
+      "type": "string",
+      "maxLength": 2000
+    },
+    "repro_bundle": {
+      "type": "string",
+      "maxLength": 2000
+    }
+  }
+}
