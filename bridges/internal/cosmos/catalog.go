@@ -23,6 +23,7 @@ type ContainerSchema struct {
 	ID                      string          `json:"id"`
 	Database                string          `json:"database,omitempty"`
 	PartitionKey            PartitionKeyDef `json:"partitionKey"`
+	SinglePartition         bool            `json:"singlePartition,omitempty"`
 	DefaultTTL              int64           `json:"defaultTtl,omitempty"`
 	ChangeFeedVirtualRanges int             `json:"changeFeedVirtualRanges,omitempty"`
 	RID                     string          `json:"_rid,omitempty"`
@@ -398,6 +399,9 @@ func (c *Catalog) EnsureContainer(db string, spec ContainerSchema) ContainerSche
 	}
 	if existing, exists := c.getContainerLocked(d, spec.ID); exists {
 		return existing
+	}
+	if len(spec.PartitionKey.Paths) == 0 || (len(spec.PartitionKey.Paths) == 1 && spec.PartitionKey.Paths[0] == "/_partitionKey") {
+		spec.SinglePartition = true
 	}
 	if len(spec.PartitionKey.Paths) == 0 {
 		spec.PartitionKey.Paths = []string{"/pk"}

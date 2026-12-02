@@ -53,7 +53,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage:")
 	fmt.Fprintln(w, "  bridge-compass scan <path> [--runtime-profile <file>] [--format json|markdown|html] [--output <file>] [--manifests-dir <dir>]")
-	fmt.Fprintln(w, "  bridge-compass replay --capture <file> --target <url> [--concurrency N] [--max-p99-regression-ms M] [--report-out <md>]")
+	fmt.Fprintln(w, "  bridge-compass replay --capture <file> [--target <url>] [--filter-errors] [--export-repro <out.json>] [--concurrency N] [--max-p99-regression-ms M] [--report-out <md>]")
 	fmt.Fprintln(w, "  bridge-compass doctor --bridge <slug> --bridge-url <url> --config <file> [--format json|markdown] [--strict] [--manifests-dir <dir>]")
 	fmt.Fprintln(w, "  bridge-compass init-terraform <path> --out-dir <dir> [--topology sidecar_spec|cloud_run_internal|resources_only] [--manifests-dir <dir>]")
 	fmt.Fprintln(w, "  bridge-compass plan-evolution <path> [--target-stage 1|2|3|all] [--to-category0] [--metrics-url <url> | --metrics-snapshot <file>] [--format markdown|json] [--output <file>] [--manifests-dir <dir>]")
@@ -151,11 +151,14 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 }
 
 func runReplay(args []string, stdout, stderr io.Writer) int {
+	// NOTE: --filter-errors / -filter-errors is a boolean flag and MUST NOT be listed in valueFlags.
 	valueFlags := map[string]bool{
 		"--capture":               true,
 		"-capture":                true,
 		"--target":                true,
 		"-target":                 true,
+		"--export-repro":          true,
+		"-export-repro":           true,
 		"--concurrency":           true,
 		"-concurrency":            true,
 		"--max-p99-regression-ms": true,
@@ -170,8 +173,10 @@ func runReplay(args []string, stdout, stderr io.Writer) int {
 
 	fs := flag.NewFlagSet("replay", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	capturePath := fs.String("capture", "", "Path to bridge.capture.v1 NDJSON capture file")
+	capturePath := fs.String("capture", "", "Path to bridge.capture.v1 NDJSON or bridge.repro.v1 JSON file")
 	targetURL := fs.String("target", "", "Target bridge base URL (e.g. http://127.0.0.1:8081)")
+	filterErrors := fs.Bool("filter-errors", false, "Filter capture records to HTTP >= 400 or non-empty semanticGuard")
+	exportRepro := fs.String("export-repro", "", "Write a bridge.repro.v1 JSON reproducer bundle to <file>")
 	concurrency := fs.Int("concurrency", 4, "Number of concurrent replay workers")
 	maxP99 := fs.Float64("max-p99-regression-ms", -1, "Maximum allowed p99 latency regression in ms")
 	reportOut := fs.String("report-out", "", "Markdown report output file path")
@@ -186,8 +191,8 @@ func runReplay(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "error: replay requires --capture <file>")
 		return 2
 	}
-	if strings.TrimSpace(*targetURL) == "" {
-		fmt.Fprintln(stderr, "error: replay requires --target <url>")
+	if strings.TrimSpace(*targetURL) == "" && strings.TrimSpace(*exportRepro) == "" {
+		fmt.Fprintln(stderr, "error: replay requires --target <url> or --export-repro <file>")
 		return 2
 	}
 	if *concurrency <= 0 {
@@ -206,12 +211,25 @@ func runReplay(args []string, stdout, stderr io.Writer) int {
 	rep, err := replay.Run(context.Background(), replay.Options{
 		CapturePath:        *capturePath,
 		TargetURL:          *targetURL,
+		FilterErrors:       *filterErrors,
+		ExportReproPath:    *exportRepro,
 		Concurrency:        *concurrency,
 		MaxP99RegressionMS: *maxP99,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
+	}
+
+	if strings.TrimSpace(*targetURL) == "" {
+		if outPath != "" {
+			if code := writeOutput(replay.RenderMarkdown(rep), outPath, stdout, stderr); code != 0 {
+				return code
+			}
+		} else {
+			fmt.Fprintf(stdout, "exported %d reproducer record(s) to %s\n", rep.TotalRecords, *exportRepro)
+		}
+		return 0
 	}
 
 	rendered := replay.RenderMarkdown(rep)

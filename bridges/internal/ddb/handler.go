@@ -519,17 +519,138 @@ func (h *Handler) handlePutItem(ctx context.Context, w http.ResponseWriter, r *h
 	return writeResponse(w, cls, http.StatusOK, resp)
 }
 
+type attributeValueUpdate struct {
+	Value  *WireAttributeValue `json:"Value"`
+	Action string              `json:"Action"`
+}
+
+func translateAttributeUpdatesToExpression(
+	updates map[string]attributeValueUpdate,
+	names map[string]string,
+	values map[string]AttributeValue,
+) (string, map[string]string, map[string]AttributeValue, error) {
+	augNames := make(map[string]string, len(names)+len(updates))
+	for k, v := range names {
+		augNames[k] = v
+	}
+	augValues := make(map[string]AttributeValue, len(values)+len(updates))
+	for k, v := range values {
+		augValues[k] = v
+	}
+
+	keys := make([]string, 0, len(updates))
+	for k := range updates {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	var (
+		setClauses    []string
+		removeClauses []string
+		addClauses    []string
+		deleteClauses []string
+	)
+	aliasIdx := 0
+	nextNameAlias := func() string {
+		for {
+			cand := fmt.Sprintf("#__au_%d", aliasIdx)
+			aliasIdx++
+			if _, exists := augNames[cand]; !exists {
+				return cand
+			}
+		}
+	}
+	valIdx := 0
+	nextValAlias := func() string {
+		for {
+			cand := fmt.Sprintf(":__au_%d", valIdx)
+			valIdx++
+			if _, exists := augValues[cand]; !exists {
+				return cand
+			}
+		}
+	}
+
+	for _, attrName := range keys {
+		if attrName == "" {
+			return "", nil, nil, validationErr("AttributeUpdates attribute name cannot be empty")
+		}
+		u := updates[attrName]
+		action := strings.ToUpper(strings.TrimSpace(u.Action))
+		if action == "" {
+			action = "PUT"
+		}
+		nameAlias := nextNameAlias()
+		augNames[nameAlias] = attrName
+
+		switch action {
+		case "PUT":
+			if u.Value == nil {
+				return "", nil, nil, validationErr(fmt.Sprintf("AttributeUpdates PUT for %q requires Value", attrName))
+			}
+			normAV, err := ValidateAndNormalize(u.Value.AttributeValue)
+			if err != nil {
+				return "", nil, nil, err
+			}
+			valAlias := nextValAlias()
+			augValues[valAlias] = normAV
+			setClauses = append(setClauses, fmt.Sprintf("%s = %s", nameAlias, valAlias))
+		case "ADD":
+			if u.Value == nil {
+				return "", nil, nil, validationErr(fmt.Sprintf("AttributeUpdates ADD for %q requires Value", attrName))
+			}
+			normAV, err := ValidateAndNormalize(u.Value.AttributeValue)
+			if err != nil {
+				return "", nil, nil, err
+			}
+			valAlias := nextValAlias()
+			augValues[valAlias] = normAV
+			addClauses = append(addClauses, fmt.Sprintf("%s %s", nameAlias, valAlias))
+		case "DELETE":
+			if u.Value == nil {
+				removeClauses = append(removeClauses, nameAlias)
+			} else {
+				normAV, err := ValidateAndNormalize(u.Value.AttributeValue)
+				if err != nil {
+					return "", nil, nil, err
+				}
+				valAlias := nextValAlias()
+				augValues[valAlias] = normAV
+				deleteClauses = append(deleteClauses, fmt.Sprintf("%s %s", nameAlias, valAlias))
+			}
+		default:
+			return "", nil, nil, validationErr(fmt.Sprintf("Invalid AttributeUpdates action %q for attribute %q", u.Action, attrName))
+		}
+	}
+
+	var sections []string
+	if len(setClauses) > 0 {
+		sections = append(sections, "SET "+strings.Join(setClauses, ", "))
+	}
+	if len(removeClauses) > 0 {
+		sections = append(sections, "REMOVE "+strings.Join(removeClauses, ", "))
+	}
+	if len(addClauses) > 0 {
+		sections = append(sections, "ADD "+strings.Join(addClauses, ", "))
+	}
+	if len(deleteClauses) > 0 {
+		sections = append(sections, "DELETE "+strings.Join(deleteClauses, ", "))
+	}
+	return strings.Join(sections, " "), augNames, augValues, nil
+}
+
 func (h *Handler) handleUpdateItem(ctx context.Context, w http.ResponseWriter, r *http.Request, cls protocol.Classification) error {
 	var req struct {
-		TableName                           string            `json:"TableName"`
-		Key                                 WireItem          `json:"Key"`
-		UpdateExpression                    string            `json:"UpdateExpression"`
-		ConditionExpression                 string            `json:"ConditionExpression"`
-		ExpressionAttributeNames            map[string]string `json:"ExpressionAttributeNames"`
-		ExpressionAttributeValues           WireItem          `json:"ExpressionAttributeValues"`
-		ReturnValues                        string            `json:"ReturnValues"`
-		ReturnValuesOnConditionCheckFailure string            `json:"ReturnValuesOnConditionCheckFailure"`
-		ReturnConsumedCapacity              string            `json:"ReturnConsumedCapacity"`
+		TableName                           string                          `json:"TableName"`
+		Key                                 WireItem                        `json:"Key"`
+		UpdateExpression                    string                          `json:"UpdateExpression"`
+		AttributeUpdates                    map[string]attributeValueUpdate `json:"AttributeUpdates"`
+		ConditionExpression                 string                          `json:"ConditionExpression"`
+		ExpressionAttributeNames            map[string]string               `json:"ExpressionAttributeNames"`
+		ExpressionAttributeValues           WireItem                        `json:"ExpressionAttributeValues"`
+		ReturnValues                        string                          `json:"ReturnValues"`
+		ReturnValuesOnConditionCheckFailure string                          `json:"ReturnValuesOnConditionCheckFailure"`
+		ReturnConsumedCapacity              string                          `json:"ReturnConsumedCapacity"`
 	}
 	if err := decodeRequest(r, cls, &req); err != nil {
 		return err
@@ -549,12 +670,30 @@ func (h *Handler) handleUpdateItem(ctx context.Context, w http.ResponseWriter, r
 	if err != nil {
 		return err
 	}
-	updPlan, err := ParseUpdateExpression(req.UpdateExpression, req.ExpressionAttributeNames, reqValues)
-	if err != nil {
-		return err
-	}
-	if err := ValidateExpressionAliases(req.ExpressionAttributeNames, reqValues, req.ConditionExpression, req.UpdateExpression); err != nil {
-		return err
+	var updPlan *UpdatePlan
+	if len(req.AttributeUpdates) > 0 {
+		if strings.TrimSpace(req.UpdateExpression) != "" {
+			return validationErr("Cannot specify both UpdateExpression and AttributeUpdates")
+		}
+		if err := ValidateExpressionAliases(req.ExpressionAttributeNames, reqValues, req.ConditionExpression); err != nil {
+			return err
+		}
+		updExpr, updNames, updValues, cerr := translateAttributeUpdatesToExpression(req.AttributeUpdates, req.ExpressionAttributeNames, reqValues)
+		if cerr != nil {
+			return cerr
+		}
+		updPlan, err = ParseUpdateExpression(updExpr, updNames, updValues)
+		if err != nil {
+			return err
+		}
+	} else {
+		updPlan, err = ParseUpdateExpression(req.UpdateExpression, req.ExpressionAttributeNames, reqValues)
+		if err != nil {
+			return err
+		}
+		if err := ValidateExpressionAliases(req.ExpressionAttributeNames, reqValues, req.ConditionExpression, req.UpdateExpression); err != nil {
+			return err
+		}
 	}
 
 	var oldItem, newItem Item

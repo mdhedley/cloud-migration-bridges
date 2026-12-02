@@ -872,6 +872,20 @@ func (h *Handler) validateSQLQuery(ctx context.Context, rawQuery string) error {
 	return nil
 }
 
+func singlePartitionAltPK(schema ContainerSchema, pkKey string) (string, bool) {
+	if !schema.SinglePartition {
+		return "", false
+	}
+	switch pkKey {
+	case "0":
+		return "__undefined__", true
+	case "__undefined__":
+		return "0", true
+	default:
+		return "", false
+	}
+}
+
 func (h *Handler) handlePostDocs(ctx context.Context, w http.ResponseWriter, r *http.Request, db string, schema ContainerSchema) error {
 	body, err := readBoundedBody(r, MaxCosmosItemBytes+64*1024)
 	if err != nil {
@@ -952,6 +966,20 @@ func (h *Handler) handlePostDocs(ctx context.Context, w http.ResponseWriter, r *
 	if isUpsert {
 		err = h.store.RunTx(ctx, func(tctx context.Context, tx nosqlstore.Tx) error {
 			existing, gerr := tx.Get(tctx, schema.ID, doc.ID)
+			if errors.Is(gerr, nosqlstore.ErrNotFound) {
+				if altPK, altOK := singlePartitionAltPK(schema, pkKey); altOK {
+					idStr, _ := payload["id"].(string)
+					if altDoc, altErr := tx.Get(tctx, schema.ID, CosmosDocID(altPK, idStr)); altErr == nil {
+						existing = altDoc
+						gerr = nil
+						var encErr error
+						doc, overflow, encErr = EncodeCosmosDocument(schema, altPK, payload, h.schemaMode, h.overflowMode, h.strictLimit, now)
+						if encErr != nil {
+							return encErr
+						}
+					}
+				}
+			}
 			existed = gerr == nil
 			var precond nosqlstore.Precondition
 			if im := strings.TrimSpace(r.Header.Get("If-Match")); im != "" {
@@ -1025,6 +1053,13 @@ func (h *Handler) handleGetDoc(ctx context.Context, w http.ResponseWriter, r *ht
 
 	start := time.Now()
 	stored, err := h.store.Get(ctx, schema.ID, CosmosDocID(pkKey, docID))
+	if errors.Is(err, nosqlstore.ErrNotFound) {
+		if altPK, altOK := singlePartitionAltPK(schema, pkKey); altOK {
+			if altStored, altErr := h.store.Get(ctx, schema.ID, CosmosDocID(altPK, docID)); altErr == nil {
+				stored, err = altStored, nil
+			}
+		}
+	}
 	h.observeBackend(ctx, "ReadItem", start)
 	if err != nil {
 		if errors.Is(err, nosqlstore.ErrNotFound) {
@@ -1094,6 +1129,19 @@ func (h *Handler) handleReplaceDoc(ctx context.Context, w http.ResponseWriter, r
 	start := time.Now()
 	err = h.store.RunTx(ctx, func(tctx context.Context, tx nosqlstore.Tx) error {
 		existing, gerr := tx.Get(tctx, schema.ID, doc.ID)
+		if errors.Is(gerr, nosqlstore.ErrNotFound) {
+			if altPK, altOK := singlePartitionAltPK(schema, pkKey); altOK {
+				if altDoc, altErr := tx.Get(tctx, schema.ID, CosmosDocID(altPK, docID)); altErr == nil {
+					existing = altDoc
+					gerr = nil
+					var encErr error
+					doc, overflow, encErr = EncodeCosmosDocument(schema, altPK, payload, h.schemaMode, h.overflowMode, h.strictLimit, now)
+					if encErr != nil {
+						return encErr
+					}
+				}
+			}
+		}
 		if gerr != nil {
 			if errors.Is(gerr, nosqlstore.ErrNotFound) {
 				if ifMatch != "" {
@@ -1167,11 +1215,23 @@ func (h *Handler) handlePatchDoc(ctx context.Context, w http.ResponseWriter, r *
 	}
 
 	ifMatch := strings.TrimSpace(r.Header.Get("If-Match"))
+	effectivePK := pkKey
 	storeID := CosmosDocID(pkKey, docID)
 
 	start := time.Now()
 	err = h.store.RunTx(ctx, func(tctx context.Context, tx nosqlstore.Tx) error {
 		existing, gerr := tx.Get(tctx, schema.ID, storeID)
+		if errors.Is(gerr, nosqlstore.ErrNotFound) {
+			if altPK, altOK := singlePartitionAltPK(schema, pkKey); altOK {
+				altID := CosmosDocID(altPK, docID)
+				if altDoc, altErr := tx.Get(tctx, schema.ID, altID); altErr == nil {
+					existing = altDoc
+					gerr = nil
+					effectivePK = altPK
+					storeID = altID
+				}
+			}
+		}
 		if gerr != nil {
 			if errors.Is(gerr, nosqlstore.ErrNotFound) {
 				return docNotFoundErr(docID)
@@ -1196,7 +1256,7 @@ func (h *Handler) handlePatchDoc(ctx context.Context, w http.ResponseWriter, r *
 		}
 		patched["id"] = docID
 		now := time.Now().UTC()
-		doc, overflow, encErr := EncodeCosmosDocument(schema, pkKey, patched, h.schemaMode, h.overflowMode, h.strictLimit, now)
+		doc, overflow, encErr := EncodeCosmosDocument(schema, effectivePK, patched, h.schemaMode, h.overflowMode, h.strictLimit, now)
 		if encErr != nil {
 			return encErr
 		}
@@ -1248,6 +1308,16 @@ func (h *Handler) handleDeleteDoc(ctx context.Context, w http.ResponseWriter, r 
 	start := time.Now()
 	err = h.store.RunTx(ctx, func(tctx context.Context, tx nosqlstore.Tx) error {
 		existing, gerr := tx.Get(tctx, schema.ID, storeID)
+		if errors.Is(gerr, nosqlstore.ErrNotFound) {
+			if altPK, altOK := singlePartitionAltPK(schema, pkKey); altOK {
+				altID := CosmosDocID(altPK, docID)
+				if altDoc, altErr := tx.Get(tctx, schema.ID, altID); altErr == nil {
+					existing = altDoc
+					gerr = nil
+					storeID = altID
+				}
+			}
+		}
 		if gerr != nil {
 			if errors.Is(gerr, nosqlstore.ErrNotFound) {
 				if ifMatch != "" {

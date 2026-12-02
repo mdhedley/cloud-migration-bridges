@@ -223,3 +223,97 @@ func TestGuardMiddlewareAndConcurrency(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestLoopbackHintMiddlewareAndDefaults(t *testing.T) {
+	// Strict default remains AUTO_PROVISION_DEV=false.
+	cfg, err := ConfigFromLookup(nil)
+	if err != nil {
+		t.Fatalf("ConfigFromLookup(nil): %v", err)
+	}
+	if cfg.AutoProvisionDev || cfg.AllowDestructiveDev {
+		t.Fatalf("expected strict defaults false, got %+v", cfg)
+	}
+
+	g := New(cfg)
+	mw := g.Middleware(
+		func(r *http.Request) (EvalRequest, bool) {
+			if r.URL.Path == "/delete" {
+				return EvalRequest{Operation: "DeleteTable", Class: ClassControlDestructive, Resource: "Orders"}, true
+			}
+			return EvalRequest{Operation: "CreateTable", Class: ClassControlWrite, Resource: "Orders"}, true
+		},
+		nil,
+	)
+	h := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// 1. Loopback RemoteAddr gets single-line remediation hint and X-Bridge-Error-Origin.
+	reqWrite := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8081/create", nil)
+	reqWrite.RemoteAddr = "127.0.0.1:50000"
+	recWrite := httptest.NewRecorder()
+	h.ServeHTTP(recWrite, reqWrite)
+	if recWrite.Code != http.StatusForbidden {
+		t.Fatalf("write status = %d, want 403", recWrite.Code)
+	}
+	if got := recWrite.Header().Get("X-Bridge-Error-Origin"); got != "bridge-cpguard" {
+		t.Fatalf("X-Bridge-Error-Origin = %q, want bridge-cpguard", got)
+	}
+	var writeBody map[string]string
+	if err := json.Unmarshal(recWrite.Body.Bytes(), &writeBody); err != nil {
+		t.Fatalf("unmarshal write json: %v", err)
+	}
+	if !strings.Contains(writeBody["message"], "127.0.0.1 loopback dev") ||
+		!strings.Contains(writeBody["message"], "AUTH_MODE=WORKLOAD_PASSTHROUGH AUTO_PROVISION_DEV=true") {
+		t.Fatalf("write loopback message missing hint: %q", writeBody["message"])
+	}
+	if strings.ContainsAny(writeBody["message"], "\r\n") {
+		t.Fatalf("loopback hint must be single-line: %q", writeBody["message"])
+	}
+
+	// 2. Destructive loopback mentions ALLOW_DESTRUCTIVE_DEV=true.
+	reqDel := httptest.NewRequest(http.MethodPost, "http://[::1]:8081/delete", nil)
+	reqDel.RemoteAddr = "[::1]:50001"
+	recDel := httptest.NewRecorder()
+	h.ServeHTTP(recDel, reqDel)
+	if !strings.Contains(recDel.Body.String(), "ALLOW_DESTRUCTIVE_DEV=true") ||
+		!strings.Contains(recDel.Body.String(), "127.0.0.1 loopback dev") {
+		t.Fatalf("destructive loopback missing ALLOW_DESTRUCTIVE_DEV hint: %s", recDel.Body.String())
+	}
+
+	// 3. Non-loopback RemoteAddr (even with Host: localhost) and non-loopback X-Forwarded-For do NOT get hint.
+	for _, tc := range []struct {
+		name       string
+		remoteAddr string
+		host       string
+		xff        string
+	}{
+		{"remote_ip_spoofed_host", "203.0.113.5:443", "localhost", ""},
+		{"loopback_with_remote_xff", "127.0.0.1:50002", "127.0.0.1", "203.0.113.9"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "http://"+tc.host+"/create", nil)
+			req.RemoteAddr = tc.remoteAddr
+			req.Host = tc.host
+			if tc.xff != "" {
+				req.Header.Set("X-Forwarded-For", tc.xff)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if strings.Contains(rec.Body.String(), "127.0.0.1 loopback dev") {
+				t.Fatalf("%s unexpectedly leaked loopback hint: %s", tc.name, rec.Body.String())
+			}
+		})
+	}
+
+	// 4. WithLoopbackHint preserves ErrControlPlaneDenied and Cause unwrap.
+	cause := errors.New("backend check failed")
+	orig := &DeniedError{
+		Result: Result{Decision: DecisionDeny, Class: ClassControlWrite, Reason: "denied"},
+		Cause:  cause,
+	}
+	wrapped := WithLoopbackHint(reqWrite, orig)
+	if !errors.Is(wrapped, ErrControlPlaneDenied) || !errors.Is(wrapped, cause) {
+		t.Fatalf("WithLoopbackHint broke errors.Is unwrap: %v", wrapped)
+	}
+}

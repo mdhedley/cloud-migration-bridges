@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -310,7 +312,7 @@ func (g *Guard) Middleware(
 					onDeny(w, r, res, err)
 					return
 				}
-				writeDefaultDeny(w, err)
+				writeDefaultDeny(w, WithLoopbackHint(r, err))
 				return
 			}
 			next.ServeHTTP(w, r.WithContext(WithResult(r.Context(), res)))
@@ -318,8 +320,96 @@ func (g *Guard) Middleware(
 	}
 }
 
+const (
+	loopbackWriteHint       = "Hint (127.0.0.1 loopback dev): for local testing, set AUTH_MODE=WORKLOAD_PASSTHROUGH AUTO_PROVISION_DEV=true; see examples/quickstart-dynamodb/ or examples/quickstart-cosmos/."
+	loopbackDestructiveHint = "Hint (127.0.0.1 loopback dev): for local testing, set AUTH_MODE=WORKLOAD_PASSTHROUGH AUTO_PROVISION_DEV=true ALLOW_DESTRUCTIVE_DEV=true; see examples/quickstart-dynamodb/ or examples/quickstart-cosmos/."
+)
+
+// WithLoopbackHint appends a concise single-line 127.0.0.1 local-dev
+// remediation hint to *DeniedError when r originates strictly from a loopback
+// RemoteAddr without a non-loopback X-Forwarded-For hop.
+func WithLoopbackHint(r *http.Request, err error) error {
+	if err == nil || !isLoopbackRequest(r) {
+		return err
+	}
+	var de *DeniedError
+	if !errors.As(err, &de) {
+		return err
+	}
+	hint := loopbackWriteHint
+	if de.Result.Class == ClassControlDestructive {
+		hint = loopbackDestructiveHint
+	}
+	cp := *de
+	if !strings.Contains(cp.Result.Reason, "127.0.0.1 loopback dev") {
+		if strings.TrimSpace(cp.Result.Reason) == "" {
+			cp.Result.Reason = hint
+		} else {
+			cp.Result.Reason = cp.Result.Reason + " " + hint
+		}
+	}
+	return &cp
+}
+
+func isLoopbackRequest(r *http.Request) bool {
+	if r == nil || strings.TrimSpace(r.RemoteAddr) == "" {
+		return false
+	}
+	for _, rawXFF := range r.Header.Values("X-Forwarded-For") {
+		for _, part := range strings.Split(rawXFF, ",") {
+			trimmed := strings.TrimSpace(part)
+			if trimmed == "" {
+				continue
+			}
+			if !isLoopbackIPOnly(trimmed) {
+				return false
+			}
+		}
+	}
+	return isLoopbackHostOrAddr(r.RemoteAddr)
+}
+
+func isLoopbackIPOnly(raw string) bool {
+	host := strings.TrimSpace(raw)
+	if host == "" {
+		return false
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	} else if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil || ip.Zone() != "" {
+		return false
+	}
+	return ip.Unmap().IsLoopback()
+}
+
+func isLoopbackHostOrAddr(addr string) bool {
+	trimmed := strings.TrimSpace(addr)
+	if trimmed == "" {
+		return false
+	}
+	host := trimmed
+	if h, _, err := net.SplitHostPort(trimmed); err == nil {
+		host = h
+	} else if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+		host = trimmed[1 : len(trimmed)-1]
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil || ip.Zone() != "" {
+		return false
+	}
+	return ip.Unmap().IsLoopback()
+}
+
 func writeDefaultDeny(w http.ResponseWriter, err error) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("X-Bridge-Error-Origin", "bridge-cpguard")
 	w.WriteHeader(http.StatusForbidden)
 	_ = json.NewEncoder(w).Encode(map[string]string{
 		"error":   "AccessDenied",

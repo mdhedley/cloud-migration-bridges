@@ -36,21 +36,31 @@ func TestConfigFromLookupAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ConfigFromLookup(nil): %v", err)
 	}
-	if cfg.Mode != ModeOff || cfg.SampleRate != DefaultSampleRate || cfg.FlushInterval != DefaultFlushInterval {
+	if cfg.Mode != ModeOff || cfg.SampleRate != DefaultSampleRate || cfg.FlushInterval != DefaultFlushInterval || !cfg.AlwaysCaptureErrors {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 
 	env := map[string]string{
-		EnvObserveMode:       "RECORD_SANITIZED",
-		EnvObserveOut:        "/tmp/obs.ndjson",
-		EnvObserveSampleRate: "0.25",
+		EnvObserveMode:                "RECORD_SANITIZED",
+		EnvObserveOut:                 "/tmp/obs.ndjson",
+		EnvObserveSampleRate:          "0.25",
+		EnvObserveAlwaysCaptureErrors: "false",
 	}
 	cfg, err = ConfigFromLookup(func(k string) (string, bool) { v, ok := env[k]; return v, ok })
 	if err != nil {
 		t.Fatalf("ConfigFromLookup(custom): %v", err)
 	}
-	if cfg.Mode != ModeRecordSanitized || cfg.OutPath != "/tmp/obs.ndjson" || cfg.SampleRate != 0.25 {
+	if cfg.Mode != ModeRecordSanitized || cfg.OutPath != "/tmp/obs.ndjson" || cfg.SampleRate != 0.25 || cfg.AlwaysCaptureErrors {
 		t.Fatalf("unexpected custom config: %+v", cfg)
+	}
+
+	envErrMode := map[string]string{EnvObserveMode: "record_errors"}
+	cfgErr, err := ConfigFromLookup(func(k string) (string, bool) { v, ok := envErrMode[k]; return v, ok })
+	if err != nil {
+		t.Fatalf("ConfigFromLookup(record_errors): %v", err)
+	}
+	if cfgErr.Mode != ModeRecordErrors || !cfgErr.AlwaysCaptureErrors {
+		t.Fatalf("unexpected record_errors config: %+v", cfgErr)
 	}
 
 	for _, bad := range []map[string]string{
@@ -58,6 +68,7 @@ func TestConfigFromLookupAndValidation(t *testing.T) {
 		{EnvObserveSampleRate: "-0.1"},
 		{EnvObserveSampleRate: "1.5"},
 		{EnvObserveSampleRate: "NaN"},
+		{EnvObserveAlwaysCaptureErrors: "notabool"},
 	} {
 		if _, err := ConfigFromLookup(func(k string) (string, bool) { v, ok := bad[k]; return v, ok }); err == nil {
 			t.Errorf("expected error for bad config %+v", bad)
@@ -882,5 +893,245 @@ func TestSanitizeAndPassiveCosmosQueryFieldRedaction(t *testing.T) {
 		if querySummary.SQLSkeleton != want {
 			t.Fatalf("QueryItems sqlSkeleton = %q, want %q", querySummary.SQLSkeleton, want)
 		}
+	}
+}
+
+func TestAlwaysCaptureErrorsAndRecordErrorsMode(t *testing.T) {
+	// 1. ModeRecordSanitized with SampleRate=0.0 and AlwaysCaptureErrors=true captures 100% of HTTP >= 400 and SemanticGuard != "" before sampling.
+	var sanitizedBuf syncBuffer
+	cfgSan := DefaultConfig()
+	cfgSan.Mode = ModeRecordSanitized
+	cfgSan.SampleRate = 0.0
+	recSan, err := NewRecorderWithWriter(cfgSan, "aws-dynamodb", &sanitizedBuf)
+	if err != nil {
+		t.Fatalf("NewRecorderWithWriter(record_sanitized): %v", err)
+	}
+	if !recSan.CapturesBody() || !recSan.CapturesResponseBody() {
+		t.Fatalf("expected CapturesBody && CapturesResponseBody true for ModeRecordSanitized")
+	}
+	recSan.Observe(RawPair{SourceOp: "ok_200", Method: http.MethodPost, StatusCode: http.StatusOK})
+	recSan.Observe(RawPair{SourceOp: "err_400", Method: http.MethodPost, StatusCode: http.StatusBadRequest})
+	recSan.Observe(RawPair{SourceOp: "guard_200", Method: http.MethodPost, StatusCode: http.StatusOK, SemanticGuard: "ddb.gsi_consistent_read"})
+	if err := recSan.Close(context.Background()); err != nil {
+		t.Fatalf("recSan.Close: %v", err)
+	}
+	sanLines := strings.Split(strings.TrimSpace(sanitizedBuf.String()), "\n")
+	if len(sanLines) != 2 {
+		t.Fatalf("expected 2 captured error records (400 + semanticGuard), got %d:\n%s", len(sanLines), sanitizedBuf.String())
+	}
+	if strings.Contains(sanitizedBuf.String(), "ok_200") || !strings.Contains(sanitizedBuf.String(), "err_400") || !strings.Contains(sanitizedBuf.String(), "guard_200") {
+		t.Fatalf("unexpected captured records:\n%s", sanitizedBuf.String())
+	}
+
+	// 2. AlwaysCaptureErrors=false with SampleRate=0.0 captures 0 error records.
+	var disabledBuf syncBuffer
+	cfgNoErr := DefaultConfig()
+	cfgNoErr.Mode = ModeRecordSanitized
+	cfgNoErr.SampleRate = 0.0
+	cfgNoErr.AlwaysCaptureErrors = false
+	recNoErr, err := NewRecorderWithWriter(cfgNoErr, "aws-dynamodb", &disabledBuf)
+	if err != nil {
+		t.Fatalf("NewRecorderWithWriter(no-err): %v", err)
+	}
+	recNoErr.Observe(RawPair{SourceOp: "err_500", Method: http.MethodPost, StatusCode: http.StatusInternalServerError})
+	if err := recNoErr.Close(context.Background()); err != nil {
+		t.Fatalf("recNoErr.Close: %v", err)
+	}
+	if strings.TrimSpace(disabledBuf.String()) != "" {
+		t.Fatalf("expected 0 captures with SampleRate=0 & AlwaysCaptureErrors=false, got:\n%s", disabledBuf.String())
+	}
+
+	// 3. ModeRecordErrors captures only errors regardless of SampleRate=1.0, and CapturesBody/ResponseBody are true.
+	var errOnlyBuf syncBuffer
+	cfgErrOnly := DefaultConfig()
+	cfgErrOnly.Mode = ModeRecordErrors
+	cfgErrOnly.SampleRate = 1.0
+	recErrOnly, err := NewRecorderWithWriter(cfgErrOnly, "azure-cosmos-nosql", &errOnlyBuf)
+	if err != nil {
+		t.Fatalf("NewRecorderWithWriter(record_errors): %v", err)
+	}
+	if !recErrOnly.CapturesBody() || !recErrOnly.CapturesResponseBody() || recErrOnly.Mode() != ModeRecordErrors {
+		t.Fatalf("unexpected record_errors recorder state: mode=%q body=%v resp=%v", recErrOnly.Mode(), recErrOnly.CapturesBody(), recErrOnly.CapturesResponseBody())
+	}
+	recErrOnly.Observe(RawPair{SourceOp: "ok_skip", Method: http.MethodGet, StatusCode: http.StatusOK})
+	recErrOnly.Observe(RawPair{SourceOp: "err_404", Method: http.MethodGet, StatusCode: http.StatusNotFound, RequestBody: []byte(`{"id":"secret"}`), ResponseBody: []byte(`{"code":"NotFound"}`)})
+	recErrOnly.Observe(RawPair{SourceOp: "guard_warn", Method: http.MethodPost, StatusCode: http.StatusOK, SemanticGuard: "cosmos.cross_partition"})
+	if err := recErrOnly.Close(context.Background()); err != nil {
+		t.Fatalf("recErrOnly.Close: %v", err)
+	}
+	errOnlyLines := strings.Split(strings.TrimSpace(errOnlyBuf.String()), "\n")
+	if len(errOnlyLines) != 2 {
+		t.Fatalf("expected 2 records in ModeRecordErrors, got %d:\n%s", len(errOnlyLines), errOnlyBuf.String())
+	}
+	if strings.Contains(errOnlyBuf.String(), "ok_skip") || !strings.Contains(errOnlyBuf.String(), "err_404") || !strings.Contains(errOnlyBuf.String(), "guard_warn") {
+		t.Fatalf("unexpected ModeRecordErrors output:\n%s", errOnlyBuf.String())
+	}
+}
+
+func TestSanitizeCaptureCorrelatedDynamoDBAndCosmosTokens(t *testing.T) {
+	// 1. DynamoDB: correlated #n_<hash4>, :v_<hash4>, and f_<hash4> across expressions and attribute maps.
+	ddbPair := RawPair{
+		BridgeID: "aws-dynamodb",
+		SourceOp: "dynamodb.Query",
+		Method:   http.MethodPost,
+		Path:     "/",
+		RequestHeaders: http.Header{
+			"Content-Type": []string{"application/x-amz-json-1.0"},
+		},
+		RequestBody: []byte(`{
+			"TableName": "SecretOrders",
+			"KeyConditionExpression": "tenant_id = :t AND begins_with(#sk, :pfx)",
+			"FilterExpression": "#st = :st AND tenant_id <> :t AND user.email = :email AND SecretFn(secretArg) = :st",
+			"UpdateExpression": "SET #st = :st, retries = if_not_exists(retries, :zero) + :one",
+			"ConditionExpression": "attribute_exists(tenant_id) AND #sk = :pfx",
+			"ProjectionExpression": "tenant_id, #st, user.email",
+			"ExpressionAttributeNames": {"#sk": "sortKeySecret", "#st": "statusSecret"},
+			"ExpressionAttributeValues": {
+				":t": {"S": "acme-secret"},
+				":pfx": {"S": "ord-secret"},
+				":st": {"S": "ACTIVE_SECRET"},
+				":email": {"S": "alice@secret.invalid"},
+				":zero": {"N": "0"},
+				":one": {"N": "1"}
+			},
+			"Item": {"tenant_id": {"S": "acme-secret"}}
+		}`),
+		StatusCode: http.StatusBadRequest,
+	}
+	ddbRec, err := SanitizeCapture(ddbPair)
+	if err != nil {
+		t.Fatalf("SanitizeCapture(ddb): %v", err)
+	}
+	for _, secret := range []string{"SecretOrders", "tenant_id", "sortKeySecret", "statusSecret", "acme-secret", "ord-secret", "ACTIVE_SECRET", "alice@secret.invalid", "SecretFn", "secretArg", "retries", "email"} {
+		if strings.Contains(ddbRec.RequestBody, secret) {
+			t.Fatalf("DDB correlated capture leaked %q in:\n%s", secret, ddbRec.RequestBody)
+		}
+	}
+	var ddbObj map[string]any
+	if err := json.Unmarshal([]byte(ddbRec.RequestBody), &ddbObj); err != nil {
+		t.Fatalf("unmarshal DDB body: %v", err)
+	}
+	ean := ddbObj["ExpressionAttributeNames"].(map[string]any)
+	eav := ddbObj["ExpressionAttributeValues"].(map[string]any)
+	kce := ddbObj["KeyConditionExpression"].(string)
+	fe := ddbObj["FilterExpression"].(string)
+	ue := ddbObj["UpdateExpression"].(string)
+	ce := ddbObj["ConditionExpression"].(string)
+	pe := ddbObj["ProjectionExpression"].(string)
+
+	wantN_sk := "#n_" + shortHash4("exprname:#sk")
+	wantN_st := "#n_" + shortHash4("exprname:#st")
+	wantV_t := ":v_" + shortHash4("exprval::t")
+	wantV_pfx := ":v_" + shortHash4("exprval::pfx")
+	wantV_st := ":v_" + shortHash4("exprval::st")
+	wantF_tenant := "f_" + shortHash4("field:tenant_id")
+	wantF_user := "f_" + shortHash4("field:user")
+	wantF_email := "f_" + shortHash4("field:email")
+
+	if _, ok := ean[wantN_sk]; !ok {
+		t.Fatalf("missing correlated #n token %q in ExpressionAttributeNames %+v", wantN_sk, ean)
+	}
+	if _, ok := ean[wantN_st]; !ok {
+		t.Fatalf("missing correlated #n token %q in ExpressionAttributeNames %+v", wantN_st, ean)
+	}
+	if _, ok := eav[wantV_t]; !ok {
+		t.Fatalf("missing correlated :v token %q in ExpressionAttributeValues %+v", wantV_t, eav)
+	}
+	if _, ok := eav[wantV_pfx]; !ok {
+		t.Fatalf("missing correlated :v token %q in ExpressionAttributeValues %+v", wantV_pfx, eav)
+	}
+	if !strings.Contains(kce, wantF_tenant+" = "+wantV_t) || !strings.Contains(kce, "begins_with("+wantN_sk+", "+wantV_pfx+")") {
+		t.Fatalf("KeyConditionExpression correlation mismatch: %q", kce)
+	}
+	if !strings.Contains(fe, wantN_st+" = "+wantV_st) || !strings.Contains(fe, wantF_tenant+" <> "+wantV_t) ||
+		!strings.Contains(fe, wantF_user+"."+wantF_email) || !strings.Contains(fe, "#fn(") {
+		t.Fatalf("FilterExpression correlation mismatch: %q", fe)
+	}
+	if !strings.Contains(ue, "SET "+wantN_st+" = "+wantV_st) || !strings.Contains(ue, "if_not_exists(") {
+		t.Fatalf("UpdateExpression correlation mismatch: %q", ue)
+	}
+	if !strings.Contains(ce, "attribute_exists("+wantF_tenant+")") || !strings.Contains(ce, wantN_sk+" = "+wantV_pfx) {
+		t.Fatalf("ConditionExpression correlation mismatch: %q", ce)
+	}
+	if !strings.Contains(pe, wantF_tenant) || !strings.Contains(pe, wantN_st) || !strings.Contains(pe, wantF_user+"."+wantF_email) {
+		t.Fatalf("ProjectionExpression correlation mismatch: %q", pe)
+	}
+	// Item keys still use key_len...
+	itemMap := ddbObj["Item"].(map[string]any)
+	for ik := range itemMap {
+		if !strings.HasPrefix(ik, "key_len") {
+			t.Fatalf("Item key %q expected key_len prefix", ik)
+		}
+	}
+
+	// 2. Cosmos SQL: correlated @p_<hash4> and f_<hash4> across query + parameters array AND map.
+	cosmosPair := RawPair{
+		BridgeID: "azure-cosmos-nosql",
+		SourceOp: "cosmos.QueryItems",
+		Method:   http.MethodPost,
+		Path:     "/dbs/secretdb/colls/secretcoll/docs",
+		RequestHeaders: http.Header{
+			"Content-Type":            []string{"application/query+json"},
+			"x-ms-documentdb-isquery": []string{"true"},
+		},
+		RequestBody: []byte(`{
+			"query": "SELECT c.email FROM secretUsers c WHERE c.tenantId = @tenantParam AND c.tier = @tierParam AND CustomUDF(c.pin) = 1",
+			"parameters": [
+				{"name": "@tenantParam", "value": "secret-tenant-999"},
+				{"name": "@tierParam", "value": "enterprise-secret"}
+			]
+		}`),
+		StatusCode: http.StatusBadRequest,
+	}
+	cosmosRec, err := SanitizeCapture(cosmosPair)
+	if err != nil {
+		t.Fatalf("SanitizeCapture(cosmos): %v", err)
+	}
+	for _, secret := range []string{"secretUsers", "email", "tenantId", "tier", "@tenantParam", "@tierParam", "CustomUDF", "pin", "secret-tenant-999", "enterprise-secret"} {
+		if strings.Contains(cosmosRec.RequestBody, secret) {
+			t.Fatalf("Cosmos correlated capture leaked %q in:\n%s", secret, cosmosRec.RequestBody)
+		}
+	}
+	var cosmosObj map[string]any
+	if err := json.Unmarshal([]byte(cosmosRec.RequestBody), &cosmosObj); err != nil {
+		t.Fatalf("unmarshal Cosmos body: %v", err)
+	}
+	wantP_tenant := "@p_" + shortHash4("param:@tenantParam")
+	wantP_tier := "@p_" + shortHash4("param:@tierParam")
+	wantF_c := "f_" + shortHash4("field:c")
+	wantF_email2 := "f_" + shortHash4("field:email")
+	wantF_tenantId := "f_" + shortHash4("field:tenantId")
+
+	qStr := cosmosObj["query"].(string)
+	if !strings.Contains(qStr, wantF_c+"."+wantF_email2) ||
+		!strings.Contains(qStr, wantF_c+"."+wantF_tenantId+" = "+wantP_tenant) ||
+		!strings.Contains(qStr, wantP_tier) ||
+		!strings.Contains(qStr, "#fn(") {
+		t.Fatalf("Cosmos correlated query mismatch: %q", qStr)
+	}
+	paramsArr := cosmosObj["parameters"].([]any)
+	p0 := paramsArr[0].(map[string]any)
+	p1 := paramsArr[1].(map[string]any)
+	if p0["name"] != wantP_tenant || p1["name"] != wantP_tier {
+		t.Fatalf("Cosmos parameters array name correlation mismatch: %+v", paramsArr)
+	}
+	if !strings.HasPrefix(p0["value"].(string), "str_len") || !strings.HasPrefix(p1["value"].(string), "str_len") {
+		t.Fatalf("Cosmos parameters array value not sanitized: %+v", paramsArr)
+	}
+
+	// Also verify parameters as a map {"@tenantParam": "secret-val"}.
+	cosmosMapPair := cosmosPair
+	cosmosMapPair.RequestBody = []byte(`{"query":"SELECT * FROM c WHERE c.x = @tenantParam","parameters":{"@tenantParam":"secret-val"}}`)
+	cosmosMapRec, err := SanitizeCapture(cosmosMapPair)
+	if err != nil {
+		t.Fatalf("SanitizeCapture(cosmos map): %v", err)
+	}
+	var cosmosMapObj map[string]any
+	if err := json.Unmarshal([]byte(cosmosMapRec.RequestBody), &cosmosMapObj); err != nil {
+		t.Fatalf("unmarshal Cosmos map body: %v", err)
+	}
+	pmap := cosmosMapObj["parameters"].(map[string]any)
+	if v, ok := pmap[wantP_tenant]; !ok || !strings.HasPrefix(v.(string), "str_len") {
+		t.Fatalf("Cosmos parameters map correlation mismatch: %+v (want key %q)", pmap, wantP_tenant)
 	}
 }

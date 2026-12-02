@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -590,6 +591,8 @@ const (
 	modeResponsesTableMap
 	modeAttrUpdatesMap
 	modeAttrUpdateEntry
+	modeCosmosParam
+	modeCosmosParamMap
 )
 
 func isDDBAttrValueMap(m map[string]any) bool {
@@ -633,6 +636,12 @@ func sanitizeJSONValue(parentKey string, v any, mode jsonMapMode, allowErrCode b
 							childMode = modeResponsesTableMap
 						} else {
 							childMode = modeNormal
+						}
+					case "parameters":
+						if _, isMap := child.(map[string]any); isMap {
+							childMode = modeCosmosParamMap
+						} else {
+							childMode = modeCosmosParam
 						}
 					default:
 						childMode = modeNormal
@@ -703,6 +712,27 @@ func sanitizeJSONValue(parentKey string, v any, mode jsonMapMode, allowErrCode b
 					childMode = modeUserMap
 				}
 
+			case modeCosmosParam:
+				switch k {
+				case "name":
+					outKey = "name"
+					childMode = modeCosmosParam
+				case "value":
+					outKey = "value"
+					childMode = modeUserMap
+				default:
+					outKey = sanitizeKey(k)
+					childMode = modeUserMap
+				}
+
+			case modeCosmosParamMap:
+				if strings.HasPrefix(k, "@") {
+					outKey = "@p_" + shortHash4("param:"+k)
+				} else {
+					outKey = sanitizeKey(k)
+				}
+				childMode = modeUserMap
+
 			default: // modeUserMap
 				if parentKey == "ExpressionAttributeNames" && strings.HasPrefix(k, "#") {
 					outKey = "#n_" + shortHash4("exprname:"+k)
@@ -740,12 +770,16 @@ func sanitizeJSONValue(parentKey string, v any, mode jsonMapMode, allowErrCode b
 			return sanitizeSecretString(val)
 		case parentKey == "N" || parentKey == "NS":
 			return syntheticNumberString(val)
+		case mode == modeCosmosParam && parentKey == "name":
+			trimmed := strings.TrimSpace(val)
+			paramName := strings.TrimPrefix(trimmed, "@")
+			return "@p_" + shortHash4("param:@"+paramName)
 		case mode == modeNormal && (parentKey == "FilterExpression" || parentKey == "KeyConditionExpression" ||
 			parentKey == "UpdateExpression" || parentKey == "ConditionExpression" ||
 			parentKey == "ProjectionExpression"):
-			return SkeletonizeDynamoDBExpression(val)
+			return sanitizeDynamoDBExpression(val)
 		case mode == modeNormal && (parentKey == "query" || parentKey == "Statement"):
-			return SkeletonizeCosmosSQLString(val)
+			return sanitizeCosmosSQLString(val)
 		case parentKey == "__type" || parentKey == "code" || parentKey == "Code":
 			if allowErrCode && mode == modeNormal {
 				trimmed := strings.TrimSpace(val)
@@ -917,4 +951,336 @@ func scrubAccountIDs(s string) string {
 func shortHash4(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:2])
+}
+
+// sanitizeDynamoDBExpression sanitizes a DynamoDB expression string while
+// preserving deterministic token correlation with ExpressionAttributeNames
+// (#n_<hash4>), ExpressionAttributeValues (:v_<hash4>), and field paths (f_<hash4>).
+func sanitizeDynamoDBExpression(expr string) string {
+	var out strings.Builder
+	n := len(expr)
+	i := 0
+	needSpace := false
+	emit := func(tok string, spaceBefore, spaceAfter bool) {
+		if spaceBefore && needSpace && out.Len() > 0 {
+			out.WriteByte(' ')
+		}
+		out.WriteString(tok)
+		needSpace = spaceAfter
+	}
+
+	for i < n {
+		ch := expr[i]
+		if unicode.IsSpace(rune(ch)) {
+			i++
+			continue
+		}
+		// Quoted literal
+		if ch == '\'' || ch == '"' {
+			q := ch
+			i++
+			for i < n {
+				if expr[i] == '\\' && i+1 < n {
+					i += 2
+					continue
+				}
+				if expr[i] == q {
+					i++
+					break
+				}
+				i++
+			}
+			emit("'?'", true, true)
+			continue
+		}
+		// Expression attribute name placeholder (#name)
+		if ch == '#' {
+			i++
+			start := i
+			for i < n && isIdentChar(expr[i]) {
+				i++
+			}
+			emit("#n_"+shortHash4("exprname:#"+expr[start:i]), true, true)
+			continue
+		}
+		// Expression attribute value placeholder (:val)
+		if ch == ':' {
+			i++
+			start := i
+			for i < n && isIdentChar(expr[i]) {
+				i++
+			}
+			emit(":v_"+shortHash4("exprval::"+expr[start:i]), true, true)
+			continue
+		}
+		// Parameter placeholder (@param) if present
+		if ch == '@' {
+			i++
+			start := i
+			for i < n && isIdentChar(expr[i]) {
+				i++
+			}
+			emit("@p_"+shortHash4("param:@"+expr[start:i]), true, true)
+			continue
+		}
+		// Multi-char operators
+		if i+1 < n {
+			two := expr[i : i+2]
+			if two == "<>" || two == "<=" || two == ">=" {
+				emit(two, true, true)
+				i += 2
+				continue
+			}
+		}
+		switch ch {
+		case '(':
+			emit("(", true, false)
+			i++
+			continue
+		case ')':
+			emit(")", false, true)
+			i++
+			continue
+		case ',':
+			emit(",", false, true)
+			i++
+			continue
+		case '[':
+			i++
+			for i < n && expr[i] != ']' {
+				i++
+			}
+			if i < n && expr[i] == ']' {
+				i++
+			}
+			emit("[0]", false, true)
+			continue
+		case '.':
+			emit(".", false, false)
+			i++
+			continue
+		case '=', '<', '>', '+', '-':
+			emit(string(ch), true, true)
+			i++
+			continue
+		}
+		// Numeric literal
+		if ch >= '0' && ch <= '9' {
+			for i < n && ((expr[i] >= '0' && expr[i] <= '9') || expr[i] == '.') {
+				i++
+			}
+			emit("0", true, true)
+			continue
+		}
+		// Identifier / keyword / built-in function
+		if isIdentStart(ch) {
+			start := i
+			for i < n && isIdentChar(expr[i]) {
+				i++
+			}
+			word := expr[start:i]
+			upper := strings.ToUpper(word)
+			lower := strings.ToLower(word)
+			j := i
+			for j < n && unicode.IsSpace(rune(expr[j])) {
+				j++
+			}
+			isCall := j < n && expr[j] == '('
+			switch {
+			case isCall && ddbExprBuiltins[lower]:
+				emit(lower, true, false)
+			case isCall:
+				emit("#fn", true, false)
+			case ddbExprKeywords[upper]:
+				emit(upper, true, true)
+			default:
+				emit("f_"+shortHash4("field:"+word), true, true)
+			}
+			continue
+		}
+		i++
+	}
+	return strings.TrimSpace(out.String())
+}
+
+// sanitizeCosmosSQLString sanitizes a Cosmos SQL or PartiQL query string while
+// preserving deterministic token correlation for @parameters (@p_<hash4>),
+// #names (:v_<hash4> / #n_<hash4>), and field/alias identifiers (f_<hash4>).
+func sanitizeCosmosSQLString(sql string) string {
+	var out strings.Builder
+	n := len(sql)
+	i := 0
+	needSpace := false
+	emit := func(tok string, spaceBefore, spaceAfter bool) {
+		if spaceBefore && needSpace && out.Len() > 0 {
+			out.WriteByte(' ')
+		}
+		out.WriteString(tok)
+		needSpace = spaceAfter
+	}
+
+	for i < n {
+		ch := sql[i]
+		if unicode.IsSpace(rune(ch)) {
+			i++
+			continue
+		}
+		// String literal
+		if ch == '\'' || ch == '"' {
+			q := ch
+			i++
+			for i < n {
+				if sql[i] == '\\' && i+1 < n {
+					i += 2
+					continue
+				}
+				if sql[i] == q {
+					if i+1 < n && sql[i+1] == q {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+			emit("'?'", true, true)
+			continue
+		}
+		// Parameter @param
+		if ch == '@' {
+			i++
+			start := i
+			for i < n && isIdentChar(sql[i]) {
+				i++
+			}
+			emit("@p_"+shortHash4("param:@"+sql[start:i]), true, true)
+			continue
+		}
+		// Expression attribute name (#name) if present
+		if ch == '#' {
+			i++
+			start := i
+			for i < n && isIdentChar(sql[i]) {
+				i++
+			}
+			emit("#n_"+shortHash4("exprname:#"+sql[start:i]), true, true)
+			continue
+		}
+		// Expression attribute value (:val) if present
+		if ch == ':' {
+			i++
+			start := i
+			for i < n && isIdentChar(sql[i]) {
+				i++
+			}
+			emit(":v_"+shortHash4("exprval::"+sql[start:i]), true, true)
+			continue
+		}
+		// Two-char operators
+		if i+1 < n {
+			two := sql[i : i+2]
+			if two == "<>" || two == "!=" || two == "<=" || two == ">=" || two == "??" || two == "||" {
+				emit(two, true, true)
+				i += 2
+				continue
+			}
+		}
+		switch ch {
+		case '(':
+			emit("(", true, false)
+			i++
+			continue
+		case ')':
+			emit(")", false, true)
+			i++
+			continue
+		case ',':
+			emit(",", false, true)
+			i++
+			continue
+		case '[':
+			i++
+			for i < n && sql[i] != ']' {
+				i++
+			}
+			if i < n && sql[i] == ']' {
+				i++
+			}
+			emit("[0]", false, true)
+			continue
+		case '=', '<', '>', '+', '-', '*', '/', '%', '?':
+			emit(string(ch), true, true)
+			i++
+			continue
+		}
+		// Numeric literal
+		if ch >= '0' && ch <= '9' {
+			for i < n && ((sql[i] >= '0' && sql[i] <= '9') || sql[i] == '.' || sql[i] == 'e' || sql[i] == 'E') {
+				i++
+			}
+			emit("0", true, true)
+			continue
+		}
+		// Identifier / dotted path / function call / keyword
+		if isIdentStart(ch) {
+			start := i
+			for i < n && isIdentChar(sql[i]) {
+				i++
+			}
+			parts := []string{sql[start:i]}
+			for i < n && sql[i] == '.' {
+				i++
+				if i < n && isIdentStart(sql[i]) {
+					ps := i
+					for i < n && isIdentChar(sql[i]) {
+						i++
+					}
+					parts = append(parts, sql[ps:i])
+				}
+			}
+			j := i
+			for j < n && unicode.IsSpace(rune(sql[j])) {
+				j++
+			}
+			isCall := j < n && sql[j] == '('
+
+			if len(parts) == 1 {
+				word := parts[0]
+				upper := strings.ToUpper(word)
+				if isCall {
+					switch {
+					case cosmosSQLBuiltins[upper]:
+						emit(upper, true, false)
+					case cosmosSQLKeywords[upper]:
+						emit(upper, true, true)
+					default:
+						emit("#fn", true, false)
+					}
+					continue
+				}
+				if cosmosSQLKeywords[upper] {
+					emit(upper, true, true)
+					continue
+				}
+				emit("f_"+shortHash4("field:"+word), true, true)
+				continue
+			}
+
+			if strings.EqualFold(parts[0], "udf") && isCall {
+				emit("udf.#fn", true, false)
+			} else if isCall {
+				emit("#fn", true, false)
+			} else {
+				hashed := make([]string, len(parts))
+				for idx, p := range parts {
+					hashed[idx] = "f_" + shortHash4("field:"+p)
+				}
+				emit(strings.Join(hashed, "."), true, true)
+			}
+			continue
+		}
+		i++
+	}
+	return strings.TrimSpace(out.String())
 }

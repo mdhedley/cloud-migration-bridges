@@ -3,9 +3,11 @@ package bridgecore
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"net"
 	"net/http"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -38,6 +40,7 @@ type ServerOptions struct {
 type Server struct {
 	pipeline        *Pipeline
 	httpServer      *http.Server
+	certPEM         []byte
 	drainDelay      time.Duration
 	shutdownTimeout time.Duration
 
@@ -49,12 +52,18 @@ type Server struct {
 }
 
 // NewServer validates opts.Pipeline.Config (including WORKLOAD_PASSTHROUGH
-// loopback enforcement) and configures Go 1.24 native HTTP/1.1 + h2c protocols.
+// loopback enforcement and TLS configuration) and configures Go 1.24 native
+// HTTP/1.1 + HTTP/2 (TLS ALPN when TLS is enabled, or h2c otherwise).
 func NewServer(opts ServerOptions) (*Server, error) {
 	if opts.Pipeline == nil {
 		return nil, errors.New("bridgecore: Server requires a non-nil Pipeline")
 	}
 	if err := opts.Pipeline.Config.Validate(); err != nil {
+		return nil, err
+	}
+
+	tlsMat, err := resolveTLSMaterial(opts.Pipeline.Config)
+	if err != nil {
 		return nil, err
 	}
 
@@ -70,14 +79,26 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	protos := new(http.Protocols)
 	protos.SetHTTP1(true)
 	protos.SetHTTP2(true)
-	if !opts.DisableH2C {
+	if tlsMat == nil && !opts.DisableH2C {
 		// Go 1.24 native unencrypted HTTP/2 (h2c) with zero x/net dependency.
 		protos.SetUnencryptedHTTP2(true)
 	}
 
+	var (
+		handler http.Handler = opts.Pipeline
+		tlsCfg  *tls.Config
+		certPEM []byte
+	)
+	if tlsMat != nil {
+		tlsCfg = tlsMat.tlsConfig
+		certPEM = bytes.Clone(tlsMat.certPEM)
+		handler = wrapEmulatorPEMHandler(opts.Pipeline, certPEM)
+	}
+
 	srv := &http.Server{
 		Addr:              opts.Pipeline.Config.ListenAddr,
-		Handler:           opts.Pipeline,
+		Handler:           handler,
+		TLSConfig:         tlsCfg,
 		ReadHeaderTimeout: readHeaderTimeout,
 		IdleTimeout:       idleTimeout,
 		Protocols:         protos,
@@ -101,11 +122,44 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	return &Server{
 		pipeline:        opts.Pipeline,
 		httpServer:      srv,
+		certPEM:         certPEM,
 		drainDelay:      drainDelay,
 		shutdownTimeout: shutTimeout,
 		listenAddr:      opts.Pipeline.Config.ListenAddr,
 		hooks:           hooks,
 	}, nil
+}
+
+// TLSEnabled reports whether the server is configured to terminate TLS.
+func (s *Server) TLSEnabled() bool {
+	return s != nil && s.httpServer != nil && s.httpServer.TLSConfig != nil
+}
+
+// CertPEM returns a copy of the active PEM certificate chain served at
+// /_explorer/emulator.pem when TLS is enabled, or nil otherwise.
+func (s *Server) CertPEM() []byte {
+	if s == nil || len(s.certPEM) == 0 {
+		return nil
+	}
+	return bytes.Clone(s.certPEM)
+}
+
+func wrapEmulatorPEMHandler(next http.Handler, certPEM []byte) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+			r.URL != nil && r.URL.Path == "/_explorer/emulator.pem" &&
+			!hasCloudProtocolHeaders(r) {
+			w.Header().Set("Content-Type", "application/x-pem-file")
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Content-Length", strconv.Itoa(len(certPEM)))
+			w.WriteHeader(http.StatusOK)
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(certPEM)
+			}
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // Addr returns the bound listener address once Start/Serve is running (or the
@@ -167,6 +221,14 @@ func (s *Server) Serve(ln net.Listener) error {
 	s.mu.Lock()
 	s.listenAddr = ln.Addr().String()
 	s.mu.Unlock()
+
+	if s.httpServer.TLSConfig != nil {
+		err := s.httpServer.ServeTLS(ln, "", "")
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	}
 
 	if s.httpServer.Protocols != nil && s.httpServer.Protocols.UnencryptedHTTP2() && s.httpServer.ReadHeaderTimeout > 0 {
 		ln = &prefaceTimeoutListener{
