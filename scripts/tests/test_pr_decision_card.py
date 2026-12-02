@@ -228,6 +228,120 @@ class TestPrDecisionCard(unittest.TestCase):
         self.assertIn("FORBIDDEN_LICENSE", card["findings"])
         self.assertEqual(card["riskTier"], "risk/high")
 
+    def test_deleted_and_renamed_golden_vector_flagged(self) -> None:
+        del_repo = self._init_temp_repo()
+        _git(del_repo, "rm", "conformance/vectors/queries/ddb-expr.golden.json")
+        _git(del_repo, "commit", "-m", "delete golden vector")
+        del_card, _ = pr_decision_card.generate_decision_card(del_repo, base_ref="staging", head_ref="HEAD")
+        self.assertIn("GOLDEN_VECTOR_MUTATED", del_card["findings"])
+        self.assertEqual(del_card["riskTier"], "risk/high")
+        self.assertIn("do-not-merge/verify-spec", del_card["labels"])
+
+        ren_repo = self._init_temp_repo()
+        _git(
+            ren_repo,
+            "mv",
+            "conformance/vectors/queries/ddb-expr.golden.json",
+            "conformance/vectors/queries/ddb-expr-renamed.golden.json",
+        )
+        _git(ren_repo, "commit", "-m", "rename golden vector")
+        ren_card, _ = pr_decision_card.generate_decision_card(ren_repo, base_ref="staging", head_ref="HEAD")
+        self.assertIn("GOLDEN_VECTOR_MUTATED", ren_card["findings"])
+        self.assertEqual(ren_card["riskTier"], "risk/high")
+        self.assertIn("do-not-merge/verify-spec", ren_card["labels"])
+
+    def test_deleted_and_non_test_renamed_test_file_flagged(self) -> None:
+        del_repo = self._init_temp_repo()
+        _git(del_repo, "rm", "bridges/internal/ddb/catalog_test.go")
+        _git(del_repo, "commit", "-m", "delete test file")
+        del_card, _ = pr_decision_card.generate_decision_card(del_repo, base_ref="staging", head_ref="HEAD")
+        self.assertIn("ASSERTION_REMOVED", del_card["findings"])
+        self.assertEqual(del_card["riskTier"], "risk/high")
+        self.assertIn("do-not-merge/verify-spec", del_card["labels"])
+
+        ren_repo = self._init_temp_repo()
+        _git(
+            ren_repo,
+            "mv",
+            "bridges/internal/ddb/catalog_test.go",
+            "bridges/internal/ddb/catalog_disabled.txt",
+        )
+        _git(ren_repo, "commit", "-m", "rename test file away from test pattern")
+        ren_card, _ = pr_decision_card.generate_decision_card(ren_repo, base_ref="staging", head_ref="HEAD")
+        self.assertIn("ASSERTION_REMOVED", ren_card["findings"])
+        self.assertEqual(ren_card["riskTier"], "risk/high")
+        self.assertIn("do-not-merge/verify-spec", ren_card["labels"])
+
+    def test_multiline_ts_empty_catch_and_pytest_skipif_flagged(self) -> None:
+        repo = self._init_temp_repo()
+        _write(
+            repo,
+            "sdks/typescript/packages/aws-dynamodb/src/empty_catch.ts",
+            "export function f(): number {\n"
+            "  try {\n    return 1;\n  } catch (e) {\n  }\n"
+            "  try {\n    return 2;\n  } catch {\n  }\n"
+            "}\n",
+        )
+        _write(
+            repo,
+            "sdks/python/packages/aws-dynamodb/tests/test_skip.py",
+            "import pytest\n\n@pytest.mark." + "skipif(True, reason=\"x\")\ndef test_x():\n    assert True\n",
+        )
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "multiline ts catch and pytest skipif")
+
+        card, _ = pr_decision_card.generate_decision_card(repo, base_ref="staging", head_ref="HEAD")
+        self.assertIn("ERROR_MASKING_OR_ESCAPE_HATCH", card["findings"])
+        self.assertGreaterEqual(len(card["escapeHatchHits"]), 2)
+        self.assertIn("ASSERTION_REMOVED", card["findings"])
+
+    def test_golden_vector_json_reformat_with_unicode_and_compact_objects_allowed(self) -> None:
+        repo = self._init_temp_repo()
+        _git(repo, "checkout", "staging")
+        seed_raw = (
+            '{\n'
+            '  "docKeyEncoding": [\n'
+            '    {\n'
+            '      "name": "utf8_accent",\n'
+            '      "input": "café/1"\n'
+            '    }\n'
+            '  ],\n'
+            '  "encodeElen": [\n'
+            '    { "name": "zero", "input": "0", "expected": "1", "expectError": false }\n'
+            '  ]\n'
+            '}\n'
+        )
+        _write(repo, "conformance/vectors/tier-a/aws-dynamodb.golden.json", seed_raw)
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "seed unicode and compact golden vector")
+        _git(repo, "checkout", "-b", "append-reformat")
+
+        doc = json.loads(seed_raw)
+        doc["encodeElen"].append({"name": "one", "input": "1", "expected": "25011", "expectError": False})
+        _write(repo, "conformance/vectors/tier-a/aws-dynamodb.golden.json", json.dumps(doc, indent=2) + "\n")
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "append and reformat with ensure_ascii=True")
+
+        append_card, _ = pr_decision_card.generate_decision_card(repo, base_ref="staging", head_ref="HEAD")
+        self.assertNotIn("GOLDEN_VECTOR_MUTATED", append_card["findings"])
+
+        # Mutate bool -> int (False -> 0) and unicode string ("café/1" -> "café/2") while reformatting.
+        doc_bool_mut = json.loads(seed_raw)
+        doc_bool_mut["encodeElen"][0]["expectError"] = 0
+        _write(repo, "conformance/vectors/tier-a/aws-dynamodb.golden.json", json.dumps(doc_bool_mut, indent=2) + "\n")
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "mutate bool to int")
+        bool_card, _ = pr_decision_card.generate_decision_card(repo, base_ref="staging", head_ref="HEAD")
+        self.assertIn("GOLDEN_VECTOR_MUTATED", bool_card["findings"])
+
+        doc_str_mut = json.loads(seed_raw)
+        doc_str_mut["docKeyEncoding"][0]["input"] = "café/2"
+        _write(repo, "conformance/vectors/tier-a/aws-dynamodb.golden.json", json.dumps(doc_str_mut, indent=2) + "\n")
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "mutate unicode string")
+        str_card, _ = pr_decision_card.generate_decision_card(repo, base_ref="staging", head_ref="HEAD")
+        self.assertIn("GOLDEN_VECTOR_MUTATED", str_card["findings"])
+
 
 if __name__ == "__main__":
     unittest.main()

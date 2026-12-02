@@ -4,12 +4,33 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { canonicalAad, normalizeSecretName, unwrapGkms, wrapGkms } from "../src/index.js";
 
-function loadVectors(): Record<string, any> {
+interface SecretsKmsGoldenVectors {
+  schemaVersion: string;
+  bridgeId: string;
+  normalizeSecretName: Array<{
+    name: string;
+    raw: string;
+    expectedAwsName: string;
+    expectedGcpId: string;
+  }>;
+  canonicalAad: Array<{ name: string; context: Record<string, string>; expected: string }>;
+  gkmsEnvelope: {
+    valid: Array<{
+      name: string;
+      keyName: string;
+      ciphertextBase64: string;
+      expectedBlobBase64: string;
+    }>;
+    invalid: Array<{ name: string; blobBase64: string }>;
+  };
+}
+
+function loadVectors(): SecretsKmsGoldenVectors {
   let cur = dirname(fileURLToPath(import.meta.url));
   for (let i = 0; i < 10; i++) {
     const candidate = join(cur, "conformance", "vectors", "tier-a", "secrets-config-kms.golden.json");
     try {
-      return JSON.parse(readFileSync(candidate, "utf8")) as Record<string, any>;
+      return JSON.parse(readFileSync(candidate, "utf8")) as SecretsKmsGoldenVectors;
     } catch {
       cur = resolve(cur, "..");
     }

@@ -207,6 +207,62 @@ class TestCheckTierAParity(unittest.TestCase):
         self.assertTrue(data["passed"])
         self.assertEqual(data["summaryStatus"], "N/A")
 
+    def test_wasm_kernel_core_requires_wasm_and_golden_vector_without_abi_hosts(self) -> None:
+        fail_coretypes = check_tier_a_parity.evaluate_parity(
+            self.registry,
+            ["bridges/pkg/querycore/coretypes/elen.go"],
+        )
+        self.assertFalse(fail_coretypes["passed"])
+        self.assertEqual(fail_coretypes["wasmCoreGuard"]["status"], "FAIL")
+
+        fail_cmd = check_tier_a_parity.evaluate_parity(
+            self.registry,
+            ["bridges/pkg/querycore/cmd/wasmkernel/main.go"],
+        )
+        self.assertFalse(fail_cmd["passed"])
+        self.assertEqual(fail_cmd["wasmCoreGuard"]["status"], "FAIL")
+
+        fail_no_vec = check_tier_a_parity.evaluate_parity(
+            self.registry,
+            [
+                "bridges/pkg/querycore/coretypes/elen.go",
+                "sdks/wasm/bridge-kernel.wasm",
+                "sdks/wasm/bridge-kernel.sha256",
+            ],
+        )
+        self.assertFalse(fail_no_vec["passed"])
+        self.assertEqual(fail_no_vec["wasmCoreGuard"]["status"], "FAIL")
+
+        pass_coretypes = check_tier_a_parity.evaluate_parity(
+            self.registry,
+            [
+                "bridges/pkg/querycore/coretypes/elen.go",
+                "sdks/wasm/bridge-kernel.wasm",
+                "sdks/wasm/bridge-kernel.sha256",
+                "conformance/vectors/queries/ddb-expr.golden.json",
+            ],
+        )
+        self.assertTrue(pass_coretypes["passed"])
+        self.assertEqual(pass_coretypes["wasmCoreGuard"]["status"], "PASS")
+        self.assertEqual(pass_coretypes["abiGuard"]["status"], "N/A")
+
+    def test_servicebus_amqp_subdir_enforces_stage1_parity(self) -> None:
+        fail_res = check_tier_a_parity.evaluate_parity(
+            self.registry,
+            ["bridges/internal/servicebus/amqp/conn.go"],
+        )
+        self.assertFalse(fail_res["passed"])
+        self.assertEqual(fail_res["bridges"]["azure-servicebus-queues"]["status"], "FAIL")
+
+        pass_res = check_tier_a_parity.evaluate_parity(
+            self.registry,
+            [
+                "bridges/internal/servicebus/amqp/conn.go",
+                "bridges/internal/servicebus/amqp/amqp_test.go",
+            ],
+        )
+        self.assertTrue(pass_res["passed"])
+
 
 if __name__ == "__main__":
     unittest.main()

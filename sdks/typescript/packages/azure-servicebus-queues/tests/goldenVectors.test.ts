@@ -11,12 +11,42 @@ import {
   uuidToDotNetGuidBytes,
 } from "../src/index.js";
 
-function loadVectors(): Record<string, any> {
+interface SqlActionUpdatedMessage {
+  subject?: string;
+  appProperties?: Record<string, unknown>;
+  properties?: { Subject?: string };
+}
+
+interface AzureServiceBusGoldenVectors {
+  schemaVersion: string;
+  bridgeId: string;
+  dotnetGuid: {
+    roundTrip: Array<{ name: string; uuid: string; expectedHex: string }>;
+    invalidBytesHex: Array<{ name: string; hex: string }>;
+  };
+  sqlFilter: {
+    message: ServiceBusFilterMessage;
+    cases: Array<{ name: string; expr: string; expected: boolean }>;
+  };
+  sqlAction: {
+    cases: Array<{
+      name: string;
+      action: string;
+      message: ServiceBusFilterMessage;
+      expectedAppProperties?: Record<string, unknown>;
+      expectedSubject?: string;
+      removedKeys?: string[];
+      expectError: boolean;
+    }>;
+  };
+}
+
+function loadVectors(): AzureServiceBusGoldenVectors {
   let cur = dirname(fileURLToPath(import.meta.url));
   for (let i = 0; i < 10; i++) {
     const candidate = join(cur, "conformance", "vectors", "tier-a", "azure-servicebus-queues.golden.json");
     try {
-      return JSON.parse(readFileSync(candidate, "utf8")) as Record<string, any>;
+      return JSON.parse(readFileSync(candidate, "utf8")) as AzureServiceBusGoldenVectors;
     } catch {
       cur = resolve(cur, "..");
     }
@@ -58,8 +88,8 @@ describe("azure-servicebus-queues tier-a golden vectors", () => {
         expect(() => applySqlRuleAction(c.action, c.message), c.name).toThrow(InvalidArgumentError);
         continue;
       }
-      const updated = applySqlRuleAction(c.action, c.message) as Record<string, any>;
-      const appProps = (updated.appProperties ?? {}) as Record<string, unknown>;
+      const updated = applySqlRuleAction(c.action, c.message) as unknown as SqlActionUpdatedMessage;
+      const appProps = updated.appProperties ?? {};
       for (const [k, v] of Object.entries(c.expectedAppProperties ?? {})) {
         expect(appProps[k], `${c.name}:${k}`).toEqual(v);
       }

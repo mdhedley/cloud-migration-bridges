@@ -16,21 +16,27 @@ reviews:
         Flag full-collection scans bypassing nosqlstore.QueryStore or KeyRange,
         verify BRIDGE_MAX_RESIDUAL_SCAN_DOCS guard enforcement, and verify
         BILINGUAL_NATIVE preservation.
-    - path: "bridges/pkg/querycore/**,sdks/wasm/**"
+    - path: "{bridges/pkg/querycore/**,sdks/wasm/**}"
       instructions: >-
         Verify sdks/wasm/bridge-kernel.wasm and bridge-kernel.sha256 match
         (scripts/build_wasm_kernel.sh --check), shared golden vectors are
         updated, zero encoding/json reflection regressions on bulk binary batch
         codecs, and thin host ABI wrappers in sdks/*/core are updated only when
         bridges/pkg/querycore/abi/** or batchcodec/** changes.
-    - path: "bridges/internal/{azblob,s3adv,secretskms}/**,sdks/**"
+    - path: "bridges/internal/{azblob,s3adv,secretskms}/**"
+      instructions: >-
+        Verify Strict 6-Way Parity against manifests/tier-a-parity.json
+        (native_6way_sync) plus shared golden vectors in
+        conformance/vectors/tier-a/, flag copy-pasted Go helpers duplicating
+        bridges/pkg/bridgecore/, and flag mock-only tests lacking emulator,
+        fake, or golden-vector assertions.
+    - path: "sdks/**"
       instructions: >-
         Verify Strict 6-Way Parity against manifests/tier-a-parity.json
         (native_6way_sync) plus shared golden vectors in
         conformance/vectors/tier-a/. For the 4 wasm_kernel_backed bridges
         (ddb, cosmos, sqssns, servicebus), do NOT require 5-way Stage 2 parser
-        edits unless abi/** changed. Flag copy-pasted Go helpers duplicating
-        bridges/pkg/bridgecore/, and flag mock-only tests lacking emulator,
+        edits unless abi/** changed, and flag mock-only tests lacking emulator,
         fake, or golden-vector assertions.
     - path: "manifests/**"
       instructions: >-

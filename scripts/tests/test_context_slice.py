@@ -139,6 +139,28 @@ class TestContextSlice(unittest.TestCase):
         self.assertEqual(ok_md.returncode, 0)
         self.assertIn("Context Slice", ok_md.stdout)
 
+    def test_coretypes_and_cmd_wasmkernel_slice_to_wasm_bridges_without_core_hosts(self) -> None:
+        expected_slugs = {"aws-dynamodb", "azure-cosmos-nosql", "aws-sqs-sns", "azure-servicebus-queues"}
+
+        res_core = context_slice.build_context_slice(
+            repo_root=REPO_ROOT,
+            files=["bridges/pkg/querycore/coretypes/elen.go"],
+        )
+        self.assertEqual(res_core["scope"], "multi-bridge")
+        self.assertEqual(set(res_core["matchedSlugs"]), expected_slugs)
+        self.assertIn("bridges/pkg/querycore/coretypes", res_core["codePaths"])
+        self.assertIn("sdks/wasm/bridge-kernel.wasm", res_core["contextFiles"])
+        self.assertNotIn("sdks/python/packages/core", res_core["codePaths"])
+
+        res_cmd = context_slice.build_context_slice(
+            repo_root=REPO_ROOT,
+            files=["bridges/pkg/querycore/cmd/wasmkernel/main.go"],
+        )
+        self.assertEqual(res_cmd["scope"], "multi-bridge")
+        self.assertEqual(set(res_cmd["matchedSlugs"]), expected_slugs)
+        self.assertIn("bridges/pkg/querycore/cmd/wasmkernel", res_cmd["codePaths"])
+        self.assertNotIn("sdks/python/packages/core", res_cmd["codePaths"])
+
 
 if __name__ == "__main__":
     unittest.main()

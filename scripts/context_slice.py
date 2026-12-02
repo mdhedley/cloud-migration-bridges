@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -226,6 +225,12 @@ def _infer_slugs_from_files(
                     matched.append(slug)
             continue
 
+        if f.startswith(("bridges/pkg/querycore/coretypes/", "bridges/pkg/querycore/cmd/wasmkernel/")):
+            for slug, bcfg in tier_a.get("bridges", {}).items():
+                if bcfg.get("mode") == "wasm_kernel_backed":
+                    matched.append(slug)
+            continue
+
         if f.startswith("bridges/pkg/querycore/"):
             parts = f.split("/")
             if len(parts) >= 4 and parts[3] in QUERYCORE_TO_SLUG:
@@ -390,11 +395,17 @@ def build_context_slice(
 
             if mode == "wasm_kernel_backed":
                 for qp in bcfg.get("queryCorePaths", []):
-                    qdir = str(Path(qp).parent) if "*" in qp else qp
+                    qdir = qp.split("/**")[0] if "/**" in qp else (str(Path(qp).parent) if "*" in qp else qp)
                     code_paths.append(qdir)
                     context_candidates.append(qdir)
                 context_candidates.append("sdks/wasm/bridge-kernel.wasm")
                 context_candidates.append("scripts/build_wasm_kernel.sh")
+                if any(f.startswith("bridges/pkg/querycore/coretypes/") for f in input_files):
+                    code_paths.append("bridges/pkg/querycore/coretypes")
+                    context_candidates.append("bridges/pkg/querycore/coretypes")
+                if any(f.startswith("bridges/pkg/querycore/cmd/wasmkernel/") for f in input_files):
+                    code_paths.append("bridges/pkg/querycore/cmd/wasmkernel")
+                    context_candidates.append("bridges/pkg/querycore/cmd/wasmkernel")
                 if abi_touched:
                     for core_root in CORE_HOST_ROOTS:
                         code_paths.append(core_root)

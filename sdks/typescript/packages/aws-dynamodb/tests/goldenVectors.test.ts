@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  type AttributeValueMap,
   ValidationException,
   documentFieldsToItem,
   encodeDocKeyComponent,
@@ -13,12 +14,30 @@ import {
   validateTypedItem,
 } from "../src/index.js";
 
-function loadVectors(): Record<string, any> {
+interface DynamoDbGoldenVectors {
+  schemaVersion: string;
+  bridgeId: string;
+  docKeyEncoding: Array<{
+    name: string;
+    input: string;
+    isPlainSafe: boolean;
+    expectedDocKey: string;
+    expectedOrderedKey: string;
+  }>;
+  encodeElen: Array<{ name: string; input: string; expected: string; expectError: boolean }>;
+  itemBilingualRoundTrip: {
+    modes: Array<"BILINGUAL_NATIVE" | "STRICT_ENVELOPE">;
+    item: AttributeValueMap;
+    invalidItems: Array<{ name: string; item: AttributeValueMap }>;
+  };
+}
+
+function loadVectors(): DynamoDbGoldenVectors {
   let cur = dirname(fileURLToPath(import.meta.url));
   for (let i = 0; i < 10; i++) {
     const candidate = join(cur, "conformance", "vectors", "tier-a", "aws-dynamodb.golden.json");
     try {
-      return JSON.parse(readFileSync(candidate, "utf8")) as Record<string, any>;
+      return JSON.parse(readFileSync(candidate, "utf8")) as DynamoDbGoldenVectors;
     } catch {
       cur = resolve(cur, "..");
     }
@@ -60,7 +79,7 @@ describe("aws-dynamodb tier-a golden vectors", () => {
       expect(restored, mode).toEqual(item);
     }
 
-    for (const c of vec.itemBilingualRoundTrip.invalidItems as Array<{ name: string; item: Record<string, any> }>) {
+    for (const c of vec.itemBilingualRoundTrip.invalidItems) {
       expect(() => validateTypedItem(c.item), c.name).toThrow(ValidationException);
     }
   });

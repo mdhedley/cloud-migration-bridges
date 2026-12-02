@@ -6,11 +6,15 @@
     "bridges/pkg/querycore/abi/*.go",
     "bridges/pkg/querycore/batchcodec/*.go"
   ],
+  "wasmKernelCore": [
+    "bridges/pkg/querycore/coretypes/*.go",
+    "bridges/pkg/querycore/cmd/wasmkernel/*.go"
+  ],
   "abiHostTargets": [
     "sdks/python/packages/core/src/**/*.py",
     "sdks/typescript/packages/core/src/**/*.ts",
     "sdks/java/core/src/main/java/**/*.java",
-    "sdks/dotnet/src/CloudMigrationBridges.Core/*.cs"
+    "sdks/dotnet/src/CloudMigrationBridges.Core/**/*.cs"
   ],
   "globalExemptGlobs": [
     "**/*_test.go",
@@ -39,15 +43,15 @@
         "bridges/pkg/querycore/ddbcore/*.go"
       ],
       "stage1Paths": [
-        "bridges/internal/ddb/*.go"
+        "bridges/internal/ddb/**/*.go"
       ],
       "exemptGlobs": [],
       "targets": {
         "stage1": [
-          "bridges/internal/ddb/*.go"
+          "bridges/internal/ddb/**/*.go"
         ],
         "go": [
-          "sdks/go/awsdynamodb/*.go"
+          "sdks/go/awsdynamodb/**/*.go"
         ],
         "python": [
           "sdks/python/packages/aws-dynamodb/src/**/*.py"
@@ -59,7 +63,7 @@
           "sdks/java/aws-dynamodb/src/main/java/**/*.java"
         ],
         "dotnet": [
-          "sdks/dotnet/src/CloudMigrationBridges.Aws.DynamoDb/*.cs"
+          "sdks/dotnet/src/CloudMigrationBridges.Aws.DynamoDb/**/*.cs"
         ]
       },
       "goldenVectors": [
@@ -82,15 +86,15 @@
         "bridges/pkg/querycore/cosmoscore/*.go"
       ],
       "stage1Paths": [
-        "bridges/internal/cosmos/*.go"
+        "bridges/internal/cosmos/**/*.go"
       ],
       "exemptGlobs": [],
       "targets": {
         "stage1": [
-          "bridges/internal/cosmos/*.go"
+          "bridges/internal/cosmos/**/*.go"
         ],
         "go": [
-          "sdks/go/azcosmos/*.go"
+          "sdks/go/azcosmos/**/*.go"
         ],
         "python": [
           "sdks/python/packages/azure-cosmos-nosql/src/**/*.py"
@@ -102,7 +106,7 @@
           "sdks/java/azure-cosmos-nosql/src/main/java/**/*.java"
         ],
         "dotnet": [
-          "sdks/dotnet/src/CloudMigrationBridges.Azure.Cosmos/*.cs"
+          "sdks/dotnet/src/CloudMigrationBridges.Azure.Cosmos/**/*.cs"
         ]
       },
       "goldenVectors": [
@@ -126,7 +130,7 @@
         "bridges/pkg/querycore/snscore/*.go"
       ],
       "stage1Paths": [
-        "bridges/internal/sqssns/*.go"
+        "bridges/internal/sqssns/**/*.go"
       ],
       "exemptGlobs": [
         "bridges/internal/sqssns/router.go",
@@ -134,10 +138,10 @@
       ],
       "targets": {
         "stage1": [
-          "bridges/internal/sqssns/*.go"
+          "bridges/internal/sqssns/**/*.go"
         ],
         "go": [
-          "sdks/go/awssqssns/*.go"
+          "sdks/go/awssqssns/**/*.go"
         ],
         "python": [
           "sdks/python/packages/aws-sqs-sns/src/**/*.py"
@@ -149,7 +153,7 @@
           "sdks/java/aws-sqs-sns/src/main/java/**/*.java"
         ],
         "dotnet": [
-          "sdks/dotnet/src/CloudMigrationBridges.Aws.SqsSns/*.cs"
+          "sdks/dotnet/src/CloudMigrationBridges.Aws.SqsSns/**/*.cs"
         ]
       },
       "goldenVectors": [
@@ -171,7 +175,7 @@
         "bridges/pkg/querycore/sbcore/*.go"
       ],
       "stage1Paths": [
-        "bridges/internal/servicebus/*.go"
+        "bridges/internal/servicebus/**/*.go"
       ],
       "exemptGlobs": [
         "bridges/internal/servicebus/router.go",
@@ -180,10 +184,10 @@
       ],
       "targets": {
         "stage1": [
-          "bridges/internal/servicebus/*.go"
+          "bridges/internal/servicebus/**/*.go"
         ],
         "go": [
-          "sdks/go/azservicebus/*.go"
+          "sdks/go/azservicebus/**/*.go"
         ],
         "python": [
           "sdks/python/packages/azure-servicebus-queues/src/**/*.py"
@@ -195,7 +199,7 @@
           "sdks/java/azure-servicebus-queues/src/main/java/**/*.java"
         ],
         "dotnet": [
-          "sdks/dotnet/src/CloudMigrationBridges.Azure.ServiceBus/*.cs"
+          "sdks/dotnet/src/CloudMigrationBridges.Azure.ServiceBus/**/*.cs"
         ]
       },
       "goldenVectors": [
@@ -216,10 +220,10 @@
       "exemptGlobs": [],
       "targets": {
         "stage1": [
-          "bridges/internal/azblob/*.go"
+          "bridges/internal/azblob/**/*.go"
         ],
         "go": [
-          "sdks/go/azblob/*.go"
+          "sdks/go/azblob/**/*.go"
         ],
         "python": [
           "sdks/python/packages/azure-blob-storage/src/**/*.py"
@@ -231,7 +235,7 @@
           "sdks/java/azure-blob-storage/src/main/java/**/*.java"
         ],
         "dotnet": [
-          "sdks/dotnet/src/CloudMigrationBridges.Azure.BlobStorage/*.cs"
+          "sdks/dotnet/src/CloudMigrationBridges.Azure.BlobStorage/**/*.cs"
         ]
       },
       "goldenVectors": [
@@ -251,10 +255,10 @@
       "exemptGlobs": [],
       "targets": {
         "stage1": [
-          "bridges/internal/s3adv/*.go"
+          "bridges/internal/s3adv/**/*.go"
         ],
         "go": [
-          "sdks/go/s3adv/*.go"
+          "sdks/go/s3adv/**/*.go"
         ],
         "python": [
           "sdks/python/packages/aws-s3-advanced/src/**/*.py"
@@ -266,7 +270,7 @@
           "sdks/java/aws-s3-advanced/src/main/java/**/*.java"
         ],
         "dotnet": [
-          "sdks/dotnet/src/CloudMigrationBridges.Aws.S3Advanced/*.cs"
+          "sdks/dotnet/src/CloudMigrationBridges.Aws.S3Advanced/**/*.cs"
         ]
       },
       "goldenVectors": [
@@ -286,10 +290,10 @@
       "exemptGlobs": [],
       "targets": {
         "stage1": [
-          "bridges/internal/secretskms/*.go"
+          "bridges/internal/secretskms/**/*.go"
         ],
         "go": [
-          "sdks/go/secretskms/*.go"
+          "sdks/go/secretskms/**/*.go"
         ],
         "python": [
           "sdks/python/packages/secrets-config-kms/src/**/*.py"
@@ -301,7 +305,7 @@
           "sdks/java/secrets-config-kms/src/main/java/**/*.java"
         ],
         "dotnet": [
-          "sdks/dotnet/src/CloudMigrationBridges.SecretsConfigKms/*.cs"
+          "sdks/dotnet/src/CloudMigrationBridges.SecretsConfigKms/**/*.cs"
         ]
       },
       "goldenVectors": [

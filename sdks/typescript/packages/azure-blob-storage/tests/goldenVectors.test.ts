@@ -1,15 +1,24 @@
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Storage } from "@google-cloud/storage";
 import { describe, expect, it } from "vitest";
 import { AzureBlobError, BlobServiceClient, crc64NvmeAzureB64, md5B64 } from "../src/index.js";
 
-function loadVectors(): Record<string, any> {
+interface AzureBlobGoldenVectors {
+  schemaVersion: string;
+  bridgeId: string;
+  crc64NvmeAzure: Array<{ name: string; inputBase64: string; expected: string }>;
+  md5Base64: Array<{ name: string; inputBase64: string; expected: string }>;
+  pageRangeValidation: Array<{ name: string; offset: number; length: number; expectError: boolean }>;
+}
+
+function loadVectors(): AzureBlobGoldenVectors {
   let cur = dirname(fileURLToPath(import.meta.url));
   for (let i = 0; i < 10; i++) {
     const candidate = join(cur, "conformance", "vectors", "tier-a", "azure-blob-storage.golden.json");
     try {
-      return JSON.parse(readFileSync(candidate, "utf8")) as Record<string, any>;
+      return JSON.parse(readFileSync(candidate, "utf8")) as AzureBlobGoldenVectors;
     } catch {
       cur = resolve(cur, "..");
     }
@@ -33,7 +42,7 @@ describe("azure-blob-storage tier-a golden vectors", () => {
       expect(md5B64(raw), c.name).toBe(c.expected);
     }
 
-    const blob = new BlobServiceClient({} as any).getContainerClient("c").getBlobClient("b");
+    const blob = new BlobServiceClient({} as unknown as Storage).getContainerClient("c").getBlobClient("b");
     for (const c of vec.pageRangeValidation as Array<{ name: string; offset: number; length: number; expectError: boolean }>) {
       const data = new Uint8Array(Math.max(0, c.length));
       if (c.expectError) {

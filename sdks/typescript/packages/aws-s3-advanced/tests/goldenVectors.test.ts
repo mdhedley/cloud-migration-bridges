@@ -10,12 +10,32 @@ import {
   stripAwsChunkedEncoding,
 } from "../src/index.js";
 
-function loadVectors(): Record<string, any> {
+interface AwsS3AdvancedGoldenVectors {
+  schemaVersion: string;
+  bridgeId: string;
+  checksums: Array<{
+    name: string;
+    inputBase64: string;
+    crc32Base64: string;
+    crc32cBase64: string;
+    crc64NvmeS3Base64: string;
+  }>;
+  stripAwsChunkedEncoding: Array<{ name: string; input: string; expected: string }>;
+  decodeAwsChunked: Array<{
+    name: string;
+    raw: string;
+    expectedBody: string;
+    expectedTrailers: Record<string, string>;
+    expectError: boolean;
+  }>;
+}
+
+function loadVectors(): AwsS3AdvancedGoldenVectors {
   let cur = dirname(fileURLToPath(import.meta.url));
   for (let i = 0; i < 10; i++) {
     const candidate = join(cur, "conformance", "vectors", "tier-a", "aws-s3-advanced.golden.json");
     try {
-      return JSON.parse(readFileSync(candidate, "utf8")) as Record<string, any>;
+      return JSON.parse(readFileSync(candidate, "utf8")) as AwsS3AdvancedGoldenVectors;
     } catch {
       cur = resolve(cur, "..");
     }

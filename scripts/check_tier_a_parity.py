@@ -169,10 +169,45 @@ def evaluate_parity(
                 abi_result["missingArtifacts"] = missing_artifacts
                 abi_result["missingHostTargets"] = missing_hosts
 
+    # 1b. Wasm Kernel Core Guard (coretypes + cmd/wasmkernel)
+    wasm_kernel_core = list(registry.get("wasmKernelCore", []))
+    wasm_core_touched = [f for f in non_global_files if match_any(f, wasm_kernel_core)]
+    wasm_backed_vectors = sorted({
+        _norm(g)
+        for bcfg in registry.get("bridges", {}).values()
+        if bcfg.get("mode") == "wasm_kernel_backed"
+        for g in bcfg.get("goldenVectors", [])
+    })
+    wasm_core_touched_vectors = [g for g in wasm_backed_vectors if g in raw_set]
+    wasm_core_result: dict[str, Any] = {
+        "triggered": bool(wasm_core_touched),
+        "status": "N/A",
+        "touchedFiles": wasm_core_touched,
+        "touchedVectors": wasm_core_touched_vectors,
+        "missingArtifacts": [],
+        "missingVectors": [],
+    }
+    if wasm_core_touched:
+        missing_artifacts = [a for a in (wasm_artifact, wasm_hash) if a not in raw_set]
+        missing_vectors = [] if wasm_core_touched_vectors else wasm_backed_vectors
+        if not missing_artifacts and wasm_core_touched_vectors:
+            wasm_core_result["status"] = "PASS"
+        else:
+            core_ex = exemptions.get("wasmkernel") or exemptions.get("querycore") or next(
+                (ex for ex in exemptions.values() if ex["class"] == "docs-or-refactor-no-behavior-change"),
+                None,
+            )
+            if core_ex and core_ex["class"] == "docs-or-refactor-no-behavior-change" and exempt_approved:
+                wasm_core_result["status"] = "EXEMPT (audited)"
+            else:
+                wasm_core_result["status"] = "FAIL"
+                wasm_core_result["missingArtifacts"] = missing_artifacts
+                wasm_core_result["missingVectors"] = missing_vectors
+
     # 2. Per-Bridge Evaluation
     bridge_results: dict[str, dict[str, Any]] = {}
     bridges_cfg = registry.get("bridges", {})
-    overall_ok = abi_result["status"] != "FAIL"
+    overall_ok = abi_result["status"] != "FAIL" and wasm_core_result["status"] != "FAIL"
 
     for slug, bcfg in bridges_cfg.items():
         mode = bcfg.get("mode", "")
@@ -420,11 +455,17 @@ def evaluate_parity(
         failed_parts = []
         if abi_result["status"] == "FAIL":
             failed_parts.append("abiContract")
+        if wasm_core_result["status"] == "FAIL":
+            failed_parts.append("wasmKernelCore")
         failed_parts.extend(s for s, r in bridge_results.items() if not r["passed"])
         summary_status = f"FAIL (missing: {', '.join(failed_parts)})"
-    elif abi_result["status"] == "EXEMPT (audited)" or any(s.startswith("EXEMPT") for s in active_statuses):
+    elif (
+        abi_result["status"] == "EXEMPT (audited)"
+        or wasm_core_result["status"] == "EXEMPT (audited)"
+        or any(s.startswith("EXEMPT") for s in active_statuses)
+    ):
         summary_status = "EXEMPT (audited)"
-    elif any("wasm freshness" in s for s in active_statuses):
+    elif wasm_core_result["status"] == "PASS" or any("wasm freshness" in s for s in active_statuses):
         summary_status = "PASS (wasm freshness + golden vector)"
     elif any("Strict 6/6" in s for s in active_statuses):
         summary_status = "PASS (6/6 + golden vector)"
@@ -439,6 +480,7 @@ def evaluate_parity(
         "summaryStatus": summary_status,
         "changedFilesCount": len(raw_files),
         "abiGuard": abi_result,
+        "wasmCoreGuard": wasm_core_result,
         "bridges": bridge_results,
         "exemptionErrors": exemption_errors,
     }
@@ -463,6 +505,16 @@ def format_text(result: dict[str, Any]) -> str:
                 lines.append("  Rebuild command: scripts/build_wasm_kernel.sh")
             if abi["missingHostTargets"]:
                 lines.append(f"  Missing abiHostTargets: {', '.join(abi['missingHostTargets'])}")
+
+    wcore = result.get("wasmCoreGuard", {})
+    if wcore.get("triggered"):
+        lines.append(f"Wasm Kernel Core Guard: {wcore['status']}")
+        if wcore["status"] == "FAIL":
+            if wcore["missingArtifacts"]:
+                lines.append(f"  Missing Wasm artifacts: {', '.join(wcore['missingArtifacts'])}")
+                lines.append("  Rebuild command: scripts/build_wasm_kernel.sh")
+            if wcore["missingVectors"]:
+                lines.append(f"  Missing golden vectors (need >= 1): {', '.join(wcore['missingVectors'])}")
 
     for slug, b in result["bridges"].items():
         if b["status"] == "N/A":

@@ -17,12 +17,45 @@ type AttrVal = {
   BinaryValue?: Buffer;
 };
 
-function loadVectors(): Record<string, any> {
+type RawAttrVal = {
+  DataType: string;
+  StringValue?: string;
+  BinaryValueBase64?: string;
+};
+
+interface AwsSqsSnsGoldenVectors {
+  schemaVersion: string;
+  bridgeId: string;
+  bodyMd5: Array<{ name: string; body: string; expected: string }>;
+  messageAttributesMd5: Array<{
+    name: string;
+    attributes: Record<string, RawAttrVal>;
+    expected: string;
+  }>;
+  bilingualPubSubAttributes: {
+    inputMessageAttributes: Record<string, RawAttrVal>;
+    expectedStage1PubSubAttributes: Record<string, string>;
+    inboundPubSubAttributes: Record<string, string>;
+  };
+  receiptCodec: {
+    secret: string;
+    payload: {
+      subShortId: string;
+      leaseUuid: string;
+      expiresEpochMs: number;
+      ackId: string;
+    };
+    stage2VerifiedHandles: string[];
+    invalidHandles: Array<{ name: string; handle: string; expectedSub: string }>;
+  };
+}
+
+function loadVectors(): AwsSqsSnsGoldenVectors {
   let cur = dirname(fileURLToPath(import.meta.url));
   for (let i = 0; i < 10; i++) {
     const candidate = join(cur, "conformance", "vectors", "tier-a", "aws-sqs-sns.golden.json");
     try {
-      return JSON.parse(readFileSync(candidate, "utf8")) as Record<string, any>;
+      return JSON.parse(readFileSync(candidate, "utf8")) as AwsSqsSnsGoldenVectors;
     } catch {
       cur = resolve(cur, "..");
     }

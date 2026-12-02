@@ -75,8 +75,8 @@ EMULATOR_OR_FAKE_RE = re.compile(
 
 SKIP_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bt\.Skip(?:f|Now)?\s*\("),
-    re.compile(r"pytest\.mark\.skip\b"),
-    re.compile(r"@unittest\.skip\b"),
+    re.compile(r"pytest\.mark\.skip(?:if)?\b"),
+    re.compile(r"@unittest\.skip(?:If|Unless)?\b"),
     re.compile(r"\b(?:it|describe|test)\.skip\s*\("),
     re.compile(r"@Disabled\b"),
     re.compile(r"\[(?:Fact|Theory)\s*\(\s*Skip\s*="),
@@ -112,20 +112,21 @@ def _run_git(repo_root: Path, args: list[str]) -> subprocess.CompletedProcess[st
     )
 
 
-def _git_name_status(repo_root: Path, base_ref: str, head_ref: str) -> list[tuple[str, str]]:
+def _git_name_status(repo_root: Path, base_ref: str, head_ref: str) -> list[tuple[str, str, str | None]]:
     proc = _run_git(repo_root, ["diff", "--name-status", f"{base_ref}...{head_ref}"])
     if proc.returncode != 0:
         proc = _run_git(repo_root, ["diff", "--name-status", base_ref, head_ref])
     if proc.returncode != 0:
         return []
-    out: list[tuple[str, str]] = []
+    out: list[tuple[str, str, str | None]] = []
     for line in proc.stdout.splitlines():
         if not line.strip():
             continue
         parts = line.split("\t")
         status = parts[0].strip()
         path = _norm(parts[-1])
-        out.append((status, path))
+        old_path = _norm(parts[1]) if len(parts) >= 3 and status[:1] in ("R", "C") else None
+        out.append((status, path, old_path))
     return out
 
 
@@ -165,7 +166,8 @@ def _parse_diff_per_file(diff_text: str) -> dict[str, list[tuple[str, str]]]:
         if line.startswith("+++ "):
             target = line[4:].strip()
             if target == "/dev/null":
-                current_file = None
+                if current_file is not None:
+                    per_file.setdefault(current_file, [])
             else:
                 if target.startswith("b/"):
                     target = target[2:]
@@ -188,6 +190,61 @@ def _parse_diff_per_file(diff_text: str) -> dict[str, list[tuple[str, str]]]:
             elif line.startswith("-"):
                 per_file.setdefault(current_file, []).append(("-", line[1:]))
     return per_file
+
+
+def _git_merge_base(repo_root: Path, base_ref: str, head_ref: str) -> str | None:
+    proc = _run_git(repo_root, ["merge-base", base_ref, head_ref])
+    if proc.returncode != 0:
+        return None
+    sha = proc.stdout.strip()
+    return sha or None
+
+
+def _git_show_json_any(repo_root: Path, ref: str, rel_path: str) -> tuple[bool, Any]:
+    proc = _run_git(repo_root, ["show", f"{ref}:{rel_path}"])
+    if proc.returncode != 0:
+        return False, None
+    try:
+        return True, json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return False, None
+
+
+def _json_strict_equal(a: Any, b: Any) -> bool:
+    if isinstance(a, bool) != isinstance(b, bool) or type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        if a.keys() != b.keys():
+            return False
+        return all(_json_strict_equal(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        if len(a) != len(b):
+            return False
+        return all(_json_strict_equal(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+def _is_json_append_only(base_val: Any, head_val: Any, path_ctx: str = "$") -> str | None:
+    if isinstance(base_val, bool) != isinstance(head_val, bool) or type(base_val) is not type(head_val):
+        return f"{path_ctx}: type changed ({type(base_val).__name__} -> {type(head_val).__name__})"
+    if isinstance(base_val, dict):
+        for k, bv in base_val.items():
+            if k not in head_val:
+                return f"{path_ctx}.{k}: key removed"
+            err = _is_json_append_only(bv, head_val[k], f"{path_ctx}.{k}")
+            if err:
+                return err
+        return None
+    if isinstance(base_val, list):
+        if len(head_val) < len(base_val):
+            return f"{path_ctx}: list shrunk ({len(base_val)} -> {len(head_val)})"
+        for idx, (bv, hv) in enumerate(zip(base_val, head_val[: len(base_val)])):
+            if not _json_strict_equal(bv, hv):
+                return f"{path_ctx}[{idx}]: existing element mutated"
+        return None
+    if base_val != head_val:
+        return f"{path_ctx}: value changed ({base_val!r} -> {head_val!r})"
+    return None
 
 
 def _git_show_json(repo_root: Path, ref: str, rel_path: str) -> dict[str, Any] | None:
@@ -262,18 +319,45 @@ def _compute_manifest_diff(
 
 
 def _check_golden_vector_mutations(
-    name_status: list[tuple[str, str]],
+    name_status: list[tuple[str, str, str | None]],
     per_file_diff: dict[str, list[tuple[str, str]]],
+    repo_root: Path | None = None,
+    base_ref: str = "origin/staging",
+    head_ref: str = "HEAD",
 ) -> list[str]:
     mutated: list[str] = []
-    status_map = {p: st for st, p in name_status}
+    flagged: set[str] = set()
+    status_map: dict[str, str] = {}
+
+    for st, path, old_path in name_status:
+        status_map[path] = st
+        if st.startswith("D") and path.startswith("conformance/vectors/"):
+            mutated.append(f"{path} (deleted)")
+            flagged.add(path)
+        elif st.startswith("R") and old_path and old_path.startswith("conformance/vectors/"):
+            mutated.append(f"{old_path} -> {path} (renamed)")
+            flagged.add(path)
+
+    effective_base = (_git_merge_base(repo_root, base_ref, head_ref) or base_ref) if repo_root else base_ref
 
     for path, entries in per_file_diff.items():
-        if not path.startswith("conformance/vectors/"):
+        if path in flagged or not path.startswith("conformance/vectors/"):
             continue
-        if status_map.get(path, "").startswith("D"):
-            mutated.append(f"{path} (deleted)")
+        if status_map.get(path, "").startswith("A"):
             continue
+
+        if repo_root is not None and path.endswith(".json"):
+            base_ok, base_doc = _git_show_json_any(repo_root, effective_base, path)
+            head_ok, head_doc = _git_show_json_any(repo_root, head_ref, path)
+            if base_ok and not head_ok:
+                mutated.append(f"{path}: invalid or unreadable JSON in {head_ref}")
+                continue
+            if base_ok and head_ok:
+                err = _is_json_append_only(base_doc, head_doc)
+                if err:
+                    mutated.append(f"{path}: {err}")
+                continue
+
         added_lines = [line.strip() for sign, line in entries if sign == "+"]
         removed_lines = [line.strip() for sign, line in entries if sign == "-"]
         if not removed_lines:
@@ -292,9 +376,13 @@ def _check_golden_vector_mutations(
 
 
 def _check_assertions_and_skips(
+    name_status: list[tuple[str, str, str | None]],
     per_file_diff: dict[str, list[tuple[str, str]]],
 ) -> list[str]:
     issues: list[str] = []
+    for st, path, old_path in name_status:
+        if st.startswith("R") and old_path and TEST_FILE_RE.search(old_path) and not TEST_FILE_RE.search(path):
+            issues.append(f"{old_path} -> {path}: test file renamed to non-test path")
     for path, entries in per_file_diff.items():
         if not TEST_FILE_RE.search(path):
             continue
@@ -343,6 +431,9 @@ def _check_anti_swallow_and_escape_hatches(
                     findings.append(f"{path}: TypeScript escape hatch `{stripped[:70]}`")
                 if re.search(r"\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}", stripped):
                     findings.append(f"{path}: empty catch block")
+                elif re.search(r"\bcatch\s*(?:\([^)]*\))?\s*\{\s*$", stripped):
+                    if idx + 1 < len(added) and added[idx + 1].strip() == "}":
+                        findings.append(f"{path}: empty catch block")
             elif path.endswith((".java", ".cs")):
                 if re.search(r"\bcatch\s*\([^)]*\)\s*\{\s*\}", stripped):
                     findings.append(f"{path}: empty catch block")
@@ -397,7 +488,7 @@ def _check_license_hygiene_and_fixture_leaks(
 
 
 def _check_test_coupling_and_mock_only(
-    name_status: list[tuple[str, str]],
+    name_status: list[tuple[str, str, str | None]],
     changed_paths: list[str],
     per_file_diff: dict[str, list[tuple[str, str]]],
 ) -> tuple[list[str], bool]:
@@ -416,7 +507,7 @@ def _check_test_coupling_and_mock_only(
     # 2. MOCK_ONLY_TEST_WARNING
     added_test_files = [
         path
-        for st, path in name_status
+        for st, path, _ in name_status
         if st.startswith("A") and TEST_FILE_RE.search(path)
     ]
     mock_only_warning = False
@@ -523,7 +614,7 @@ def generate_decision_card(
     target_branch: str | None = None,
 ) -> tuple[dict[str, Any], str]:
     name_status = _git_name_status(repo_root, base_ref, head_ref)
-    changed_paths = [p for _, p in name_status]
+    changed_paths = [p for _, p, _ in name_status]
     numstat = _git_numstat(repo_root, base_ref, head_ref)
     diff_text = _git_unified_diff(repo_root, base_ref, head_ref)
     per_file_diff = _parse_diff_per_file(diff_text)
@@ -558,8 +649,10 @@ def generate_decision_card(
         parity_res = {"summaryStatus": "N/A", "passed": True, "bridges": {}}
 
     # 7. Append-Only Golden Vector & Assertion-Deletion Guard
-    golden_mutations = _check_golden_vector_mutations(name_status, per_file_diff)
-    assertion_issues = _check_assertions_and_skips(per_file_diff)
+    golden_mutations = _check_golden_vector_mutations(
+        name_status, per_file_diff, repo_root=repo_root, base_ref=base_ref, head_ref=head_ref
+    )
+    assertion_issues = _check_assertions_and_skips(name_status, per_file_diff)
 
     # 8. Anti-Swallow & Type-Escape-Hatch Diff Scanner
     escape_hatch_hits = _check_anti_swallow_and_escape_hatches(per_file_diff)
