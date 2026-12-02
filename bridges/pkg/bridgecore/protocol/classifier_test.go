@@ -722,6 +722,39 @@ func TestClassifyBedrockAndAzureOpenAI(t *testing.T) {
 	if gotS3OpenAI.Protocol != ProtocolAWSS3RESTXML || gotS3OpenAI.Service != "s3" {
 		t.Fatalf("Classify(s3OpenAIBucket) = %+v, want (aws_s3_rest_xml, s3)", gotS3OpenAI)
 	}
+
+	// 8. OpenAI v1 & Azure OpenAI v1 routes (/v1/responses, /v1/chat/completions, /v1/embeddings, /openai/v1/responses)
+	// MUST classify as azure_rest / azure-openai when not AWS SigV4.
+	for _, p := range []string{
+		"/v1/responses",
+		"/v1/chat/completions",
+		"/v1/embeddings",
+		"/openai/v1/responses",
+		"/openai/v1/chat/completions",
+		"/openai/v1/embeddings",
+	} {
+		req := httptest.NewRequest(http.MethodPost, "http://localhost"+p, strings.NewReader(`{"model":"gpt-6-luna"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer test-jwt")
+		got, err := Classify(req)
+		if err != nil {
+			t.Fatalf("Classify(%s) err = %v", p, err)
+		}
+		if got.Protocol != ProtocolAzureREST || got.AzureSurface != "openai" || got.Service != "azure-openai" {
+			t.Fatalf("Classify(%s) = %+v, want (azure_rest, azure-openai, openai)", p, got)
+		}
+	}
+
+	// 9. S3 SigV4 targeting bucket "v1" key "responses" MUST still classify as S3.
+	s3V1 := httptest.NewRequest(http.MethodPut, "http://localhost/v1/responses", strings.NewReader("data"))
+	s3V1.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=AKIA123/20261202/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=abc")
+	gotS3V1, err := Classify(s3V1)
+	if err != nil {
+		t.Fatalf("Classify(s3V1) err = %v", err)
+	}
+	if gotS3V1.Protocol != ProtocolAWSS3RESTXML || gotS3V1.Service != "s3" {
+		t.Fatalf("Classify(s3V1) = %+v, want (aws_s3_rest_xml, s3)", gotS3V1)
+	}
 }
 
 func TestClassifyStepFunctionsAndAzureLogicApps(t *testing.T) {

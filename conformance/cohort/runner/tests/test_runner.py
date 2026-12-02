@@ -443,15 +443,22 @@ class CatalogTests(unittest.TestCase):
                     promisor_get_rcs: list[int] = []
                     filter_get_rcs: list[int] = []
 
-                    def _real_git_tap(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+                    def _real_git_tap(
+                        cmd: list[str],
+                        _failed: list[str] = failed_attempt_configs,
+                        _fallback: list[str] = fallback_configs,
+                        _promisor: list[int] = promisor_get_rcs,
+                        _filter: list[int] = filter_get_rcs,
+                        **kwargs: Any,
+                    ) -> subprocess.CompletedProcess[str]:
                         proc = subprocess.run(cmd, **kwargs)
                         cwd = Path(kwargs["cwd"])
                         cfg_path = cwd / ".git" / "config"
                         if proc.returncode != 0 and cfg_path.is_file():
-                            failed_attempt_configs.append(cfg_path.read_text(encoding="utf-8"))
+                            _failed.append(cfg_path.read_text(encoding="utf-8"))
                         if len(cmd) >= 2 and cmd[0] == "git" and cmd[1] == "rev-parse":
-                            fallback_configs.append(cfg_path.read_text(encoding="utf-8"))
-                            promisor_get_rcs.append(
+                            _fallback.append(cfg_path.read_text(encoding="utf-8"))
+                            _promisor.append(
                                 subprocess.run(
                                     ["git", "-C", str(cwd), "config", "--local", "--get", "remote.origin.promisor"],
                                     capture_output=True,
@@ -459,7 +466,7 @@ class CatalogTests(unittest.TestCase):
                                     check=False,
                                 ).returncode
                             )
-                            filter_get_rcs.append(
+                            _filter.append(
                                 subprocess.run(
                                     [
                                         "git",
@@ -1161,7 +1168,7 @@ class BigtableTryFinallyTests(unittest.TestCase):
             time.sleep(0.5)
             return {}
 
-        with self.assertRaises(Exception):
+        with self.assertRaises(TimeoutError):
             run_bigtable_window(
                 run_ctx=ctx,
                 active_bridges=["aws-dynamodb", "azure-cosmos-nosql"],
@@ -1648,11 +1655,13 @@ class RemediationAndAuthTests(unittest.TestCase):
         self.assertEqual(claims["oid"], "11111111-2222-3333-4444-555555555555")
 
         # Verify cryptographic signature via cryptography (and openssl CLI fallback path)
-        from cryptography.hazmat.primitives import hashes, serialization  # type: ignore[import-untyped]
-        from cryptography.hazmat.primitives.asymmetric import padding  # type: ignore[import-untyped]
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import padding, rsa
         from conformance.cohort.runner.oidc import _generate_with_openssl, _sign_rs256_with_openssl
 
         pub_key = serialization.load_pem_private_key(priv_pem.encode("utf-8"), password=None).public_key()
+        self.assertIsInstance(pub_key, rsa.RSAPublicKey)
+        assert isinstance(pub_key, rsa.RSAPublicKey)
         sig = base64.urlsafe_b64decode(parts[2] + "==")
         pub_key.verify(sig, f"{parts[0]}.{parts[1]}".encode("ascii"), padding.PKCS1v15(), hashes.SHA256())
 
@@ -1660,6 +1669,8 @@ class RemediationAndAuthTests(unittest.TestCase):
         self.assertEqual(len(base64.urlsafe_b64decode(ossl_jwks["keys"][0]["n"] + "==")), 256)
         ossl_sig = _sign_rs256_with_openssl(ossl_pem, b"hello-oidc")
         ossl_pub = serialization.load_pem_private_key(ossl_pem.encode("utf-8"), password=None).public_key()
+        self.assertIsInstance(ossl_pub, rsa.RSAPublicKey)
+        assert isinstance(ossl_pub, rsa.RSAPublicKey)
         ossl_pub.verify(ossl_sig, b"hello-oidc", padding.PKCS1v15(), hashes.SHA256())
 
         # Verify provision_cohort passes TF_VAR_oidc_jwks_json, writes oidc state, and sets 0o600
@@ -2462,6 +2473,7 @@ class RemediationAndAuthTests(unittest.TestCase):
 
         priv_pem, jwks_doc = generate_ephemeral_oidc_keypair(kid="c11-kid")
         before_signin_payloads: list[dict[str, Any]] = []
+        genai_paths: list[str] = []
 
         class _C11Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self, format: str, *args: object) -> None:
@@ -2484,6 +2496,26 @@ class RemediationAndAuthTests(unittest.TestCase):
                 length = int(self.headers.get("Content-Length") or "0")
                 raw = self.rfile.read(length).decode("utf-8", errors="replace")
                 target = self.headers.get("X-Amz-Target", "")
+                if self.path.startswith("/model/") or self.path.startswith("/openai/"):
+                    genai_paths.append(self.path)
+                if "/model/amazon.nova-pro-v1:0/converse" in self.path:
+                    body = json.dumps({"message": "unsupported model; set MODEL_ROUTING_MAP"}).encode("utf-8")
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("X-Bridge-Error-Origin", "bridge-semantic-strict")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if "/openai/deployments/my-unmapped-deployment/" in self.path:
+                    body = json.dumps({"error": {"code": "DeploymentNotFound", "message": "unsupported"}}).encode("utf-8")
+                    self.send_response(404)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("X-Bridge-Error-Origin", "bridge-semantic-strict")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 if self.path == "/_blocking/beforeSignIn":
                     payload = json.loads(raw)
                     before_signin_payloads.append(payload)
@@ -2570,6 +2602,17 @@ class RemediationAndAuthTests(unittest.TestCase):
                     )
                     self.assertEqual(p.get("customClaims"), {"bulk": "x" * 1500})
                     self.assertNotIn("data", p)
+                    self.assertEqual(
+                        genai_paths,
+                        [
+                            "/model/us.anthropic.claude-sonnet-4-6/converse",
+                            "/openai/deployments/gpt-4o-mini/chat/completions?api-version=2024-10-21",
+                            "/openai/v1/responses",
+                            "/openai/deployments/gemini-4-hydrogen/chat/completions?api-version=2024-10-21",
+                            "/model/amazon.nova-pro-v1:0/converse",
+                            "/openai/deployments/my-unmapped-deployment/chat/completions?api-version=2024-10-21",
+                        ],
+                    )
         finally:
             srv.shutdown()
             srv.server_close()

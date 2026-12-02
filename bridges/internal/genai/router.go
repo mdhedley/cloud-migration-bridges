@@ -3,6 +3,8 @@ package genai
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"maps"
 	"net/http"
 	"strings"
 
@@ -11,6 +13,7 @@ import (
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/cpguard"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/protocol"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/semantics"
 )
 
 const maxInboundBodyBytes = 16 << 20 // 16 MiB
@@ -257,8 +260,45 @@ func parseBedrockGuardrailRoute(rawPath string) (guardrailID string, ok bool) {
 	return "", false
 }
 
+func (h *Handler) resolveRouteForSurface(ctx context.Context, rawModelID, sourceOp string, isAOAI bool) (RouteTarget, error) {
+	route, err := h.cfg.ResolveRoute(rawModelID)
+	if err == nil {
+		return route, nil
+	}
+	var de *errmap.DomainError
+	if errors.As(err, &de) && de.Origin == errmap.OriginBridgeSemanticStrict {
+		if sourceOp == "" {
+			sourceOp = "unknown"
+		}
+		if h.cfg.Metrics != nil {
+			h.cfg.Metrics.RecordSemanticRejection("genai-bedrock-aoai", sourceOp, SemanticGuardUnsupportedModel, semantics.MetricModeStrictRejected)
+		}
+		semantics.RecordContextGuard(ctx, SemanticGuardUnsupportedModel, semantics.MetricModeStrictRejected)
+		if isAOAI {
+			cp := *de
+			cp.Kind = errmap.KindNotFound
+			cp.Code = "DeploymentNotFound"
+			cp.HTTPStatus = http.StatusNotFound
+			if de.ExtraHeaders != nil {
+				cp.ExtraHeaders = maps.Clone(de.ExtraHeaders)
+			}
+			return RouteTarget{}, &cp
+		}
+	}
+	return RouteTarget{}, err
+}
+
 func parseAOAIRoute(rawPath string) (deployment, action string, ok bool) {
 	trimmed := strings.TrimPrefix(rawPath, "/")
+	lowerTrimmed := strings.ToLower(strings.TrimSuffix(trimmed, "/"))
+	switch lowerTrimmed {
+	case "openai/v1/responses", "v1/responses":
+		return "", "responses", true
+	case "openai/v1/chat/completions", "v1/chat/completions":
+		return "", "chat/completions", true
+	case "openai/v1/embeddings", "v1/embeddings":
+		return "", "embeddings", true
+	}
 	if !strings.HasPrefix(trimmed, "openai/deployments/") {
 		return "", "", false
 	}

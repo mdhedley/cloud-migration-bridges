@@ -92,11 +92,31 @@ type RawPredictRequest struct {
 	ContentType     string
 }
 
-// RawPredictResponse carries the raw HTTP response from Vertex :rawPredict.
+// RawPredictResponse carries the raw HTTP response from Vertex :rawPredict or OpenAI publisher calls.
 type RawPredictResponse struct {
 	StatusCode  int
 	ContentType string
 	Body        []byte
+}
+
+// OpenAIResponsesRequest sends an OpenAI Responses JSON payload to Vertex AI
+// POST /v1/projects/{project}/locations/{loc}/publishers/openai/v1/responses.
+type OpenAIResponsesRequest struct {
+	ProjectID   string
+	Location    string
+	ModelName   string
+	Body        []byte
+	ContentType string
+}
+
+// OpenAIMaaSRequest sends an OpenAI-compatible Chat Completions JSON payload to Vertex AI
+// POST /v1beta1/projects/{project}/locations/{loc}/endpoints/openapi/chat/completions.
+type OpenAIMaaSRequest struct {
+	ProjectID   string
+	Location    string
+	ModelName   string
+	Body        []byte
+	ContentType string
 }
 
 // EmbedRequest describes a normalized Vertex AI :predict embedding call.
@@ -136,6 +156,10 @@ type Backend interface {
 	StreamGenerateContent(ctx context.Context, req GenerateRequest, emit func(StreamChunk) error) error
 	RawPredict(ctx context.Context, req RawPredictRequest) (*RawPredictResponse, error)
 	StreamRawPredict(ctx context.Context, req RawPredictRequest, emit func([]byte) error) error
+	OpenAIResponses(ctx context.Context, req OpenAIResponsesRequest) (*RawPredictResponse, error)
+	StreamOpenAIResponses(ctx context.Context, req OpenAIResponsesRequest, emit func([]byte) error) error
+	OpenAIMaaSChatCompletions(ctx context.Context, req OpenAIMaaSRequest) (*RawPredictResponse, error)
+	StreamOpenAIMaaSChatCompletions(ctx context.Context, req OpenAIMaaSRequest, emit func([]byte) error) error
 	PredictEmbeddings(ctx context.Context, req EmbedRequest) (*EmbedResponse, error)
 	SanitizeUserPrompt(ctx context.Context, req SanitizeRequest) (*SanitizeResult, error)
 	SanitizeModelResponse(ctx context.Context, req SanitizeRequest) (*SanitizeResult, error)
