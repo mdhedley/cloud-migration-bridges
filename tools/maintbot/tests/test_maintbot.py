@@ -217,13 +217,16 @@ class TestPackagingAndHygiene(unittest.TestCase):
                 shutil.which(always_present, path=expanded_path),
                 f"Tool {always_present!r} not found in systemd service PATH {expanded_path!r}",
             )
-        for tool in ("agy", "go", "uv", "pnpm", "mvn", "dotnet", "terraform"):
-            if shutil.which(tool) is None:
-                continue
-            found = any((Path(d) / tool).exists() for d in expanded_path.split(":") if d)
-            self.assertTrue(
-                found, f"Tool {tool!r} not found in systemd service PATH {expanded_path!r}"
-            )
+        # On GitHub Actions runners (CI=true), tools such as `uv`/`go`/`dotnet` live under
+        # `/opt/hostedtoolcache/...` rather than the maintainer VM's `%h/.local/*` layout.
+        if os.environ.get("CI", "").lower() != "true":
+            for tool in ("agy", "go", "uv", "pnpm", "mvn", "dotnet", "terraform"):
+                if shutil.which(tool) is None:
+                    continue
+                found = any((Path(d) / tool).exists() for d in expanded_path.split(":") if d)
+                self.assertTrue(
+                    found, f"Tool {tool!r} not found in systemd service PATH {expanded_path!r}"
+                )
 
 
 class TestConfigAndIsolationEnv(unittest.TestCase):
