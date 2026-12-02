@@ -1,0 +1,14 @@
+[Unit]
+Description=Antigravity Maintbot Triage & Drift Sweep
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/agy-bot/repo
+EnvironmentFile=%h/.config/agy-bot/env
+Environment="HOME=%h"
+Environment="PYTHONDONTWRITEBYTECODE=1"
+Environment="PATH=%h/.local/bin:%h/.local/go/bin:%h/.local/dotnet:%h/.gemini/antigravity-cli/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+TimeoutStartSec=3000
+ExecStart=/usr/bin/flock -n %h/.local/share/agy-bot/sweep.lock /usr/bin/python3 -m tools.maintbot.sweep --repo %h/.local/share/agy-bot/repo --state %h/.local/share/agy-bot/state.json

@@ -1,0 +1,11 @@
+[Unit]
+Description=Antigravity Maintbot 15-Minute Triage & Drift Sweep Timer
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=15min
+RandomizedDelaySec=60s
+Persistent=true
+
+[Install]
+WantedBy=timers.target
