@@ -403,9 +403,14 @@ public static partial class DynamoDbCodec
                     return DynamoAttributeValue.FromNs(nsList.Select(FormatNumber));
                 }
             }
-            if (setType == "BS" && val is IEnumerable<object?> bsList)
+            if (setType == "BS" && val is System.Collections.IEnumerable bsList && val is not string && val is not byte[])
             {
-                return DynamoAttributeValue.FromBs(bsList.Select(ExtractBytes));
+                var bytesList = new List<byte[]>();
+                foreach (var el in bsList)
+                {
+                    bytesList.Add(ExtractBytes(el));
+                }
+                return DynamoAttributeValue.FromBs(bytesList);
             }
         }
         if (meta.BigNums.TryGetValue(path, out var bigNum))

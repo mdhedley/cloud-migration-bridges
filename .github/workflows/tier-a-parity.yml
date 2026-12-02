@@ -1,0 +1,66 @@
+name: Tier-A Parity Gate (Required)
+
+on:
+  pull_request:
+    branches:
+      - main
+      - staging
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - edited
+      - labeled
+      - unlabeled
+
+permissions:
+  contents: read
+
+jobs:
+  tier-a-parity-gate:
+    name: Tier-A Parity Gate (Required)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned binaryen (wasm-opt version_108)
+        run: |
+          set -euo pipefail
+          BINARYEN_TAG="version_108"
+          BINARYEN_TAR="binaryen-${BINARYEN_TAG}-x86_64-linux.tar.gz"
+          BINARYEN_SHA256="7bb8a2d97214f40bf34abc31d49b34aa5deab10b25d6d13c5f72cb395cf142fb"
+          mkdir -p "${RUNNER_TEMP}/binaryen"
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+            "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_TAG}/${BINARYEN_TAR}" \
+            -o "${RUNNER_TEMP}/${BINARYEN_TAR}"
+          echo "${BINARYEN_SHA256}  ${RUNNER_TEMP}/${BINARYEN_TAR}" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/${BINARYEN_TAR}" -C "${RUNNER_TEMP}/binaryen"
+          rm -f "${RUNNER_TEMP}/${BINARYEN_TAR}"
+          echo "${RUNNER_TEMP}/binaryen/binaryen-${BINARYEN_TAG}/bin" >> "${GITHUB_PATH}"
+          "${RUNNER_TEMP}/binaryen/binaryen-${BINARYEN_TAG}/bin/wasm-opt" --version
+
+      - name: Check Tier-A Parity & Wasm Kernel Freshness
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_tier_a_parity.py \
+            --base "origin/${BASE_REF}" \
+            --head HEAD \
+            --format text
+          if [ -x scripts/build_wasm_kernel.sh ]; then
+            scripts/build_wasm_kernel.sh --check
+          fi

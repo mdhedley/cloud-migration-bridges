@@ -1,0 +1,109 @@
+{
+  "schemaVersion": "tier-a.vectors.v1",
+  "bridgeId": "azure-servicebus-queues",
+  "dotnetGuid": {
+    "roundTrip": [
+      {
+        "name": "sequential_bytes",
+        "uuid": "00112233-4455-6677-8899-aabbccddeeff",
+        "expectedHex": "33221100554477668899aabbccddeeff"
+      },
+      {
+        "name": "random_uuid_v4",
+        "uuid": "72f988bf-86f1-41af-91ab-2d7cd011db47",
+        "expectedHex": "bf88f972f186af4191ab2d7cd011db47"
+      },
+      {
+        "name": "nil_uuid",
+        "uuid": "00000000-0000-0000-0000-000000000000",
+        "expectedHex": "00000000000000000000000000000000"
+      }
+    ],
+    "invalidBytesHex": [
+      { "name": "empty", "hex": "", "expectError": true },
+      { "name": "too_short", "hex": "00112233", "expectError": true },
+      { "name": "too_long", "hex": "00112233445566778899aabbccddeeff00", "expectError": true }
+    ]
+  },
+  "sqlFilter": {
+    "message": {
+      "messageId": "msg-42",
+      "subject": "OrderCreated",
+      "contentType": "application/json",
+      "correlationId": "corr-99",
+      "sessionId": "sess-1",
+      "replyTo": "reply-q",
+      "to": "dest-q",
+      "appProperties": {
+        "region": "eu",
+        "total": 750.0,
+        "count": 5,
+        "name": "O'Neil",
+        "rate": "100%_ok",
+        "tag": "café",
+        "nullv": null
+      }
+    },
+    "cases": [
+      { "name": "const_1_eq_1", "expr": "1=1", "expected": true },
+      { "name": "const_1_eq_0", "expr": "1=0", "expected": false },
+      { "name": "sys_props", "expr": "sys.Subject = 'OrderCreated' AND sys.MessageId = 'msg-42'", "expected": true },
+      { "name": "numeric_and_user_prefix", "expr": "user.region = 'eu' AND total >= 500 AND count > 4", "expected": true },
+      { "name": "in_match", "expr": "region IN ('us', 'eu')", "expected": true },
+      { "name": "not_in_match", "expr": "region NOT IN ('us', 'apac')", "expected": true },
+      { "name": "not_in_missing_false", "expr": "missing NOT IN ('a')", "expected": false },
+      { "name": "is_null_and_not_null", "expr": "nullv IS NULL AND region IS NOT NULL", "expected": true },
+      { "name": "escaped_single_quote", "expr": "name = 'O''Neil'", "expected": true },
+      { "name": "like_escape", "expr": "rate LIKE '100\\%\\_ok' ESCAPE '\\'", "expected": true },
+      { "name": "like_single_char_utf8_true", "expr": "tag LIKE 'caf_'", "expected": true },
+      { "name": "like_single_char_utf8_false", "expr": "tag LIKE 'caf__'", "expected": false }
+    ]
+  },
+  "sqlAction": {
+    "cases": [
+      {
+        "name": "set_and_remove_user_props",
+        "action": "SET priority = 'high'; SET tier = 'vip'; REMOVE temp",
+        "message": {
+          "subject": "OrderCreated",
+          "appProperties": {
+            "temp": "x",
+            "keep": 1
+          }
+        },
+        "expectedAppProperties": {
+          "priority": "high",
+          "tier": "vip",
+          "keep": 1
+        },
+        "removedKeys": ["temp"],
+        "expectError": false
+      },
+      {
+        "name": "set_bool_int_and_sys_subject",
+        "action": "SET processed = TRUE; SET discount = 15; SET sys.Subject = 'OrderUpdated'; REMOVE region",
+        "message": {
+          "subject": "OrderCreated",
+          "appProperties": {
+            "region": "eu"
+          }
+        },
+        "expectedSubject": "OrderUpdated",
+        "expectedAppProperties": {
+          "processed": true,
+          "discount": 15
+        },
+        "removedKeys": ["region"],
+        "expectError": false
+      },
+      {
+        "name": "unsupported_action_errors",
+        "action": "DROP TABLE msgs",
+        "message": {
+          "appProperties": {}
+        },
+        "expectError": true
+      }
+    ]
+  }
+}

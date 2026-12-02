@@ -1,0 +1,51 @@
+name: Operation Request
+description: Propose support for an additional AWS or Azure operation in a migration bridge.
+title: "[Op Request]: "
+labels: ["enhancement", "triage/operation-request"]
+body:
+  - type: dropdown
+    id: bridge_slug
+    attributes:
+      label: Target Bridge Slug
+      options:
+        - aws-dynamodb
+        - azure-cosmos-nosql
+        - aws-sqs-sns
+        - azure-servicebus-queues
+        - aws-eventbridge
+        - azure-eventgrid
+        - aws-kinesis
+        - azure-eventhubs
+        - azure-blob-storage
+        - aws-s3-advanced
+        - secrets-config-kms
+        - serverless-runtime-shims
+        - genai-bedrock-aoai
+        - workflows-stepfunctions
+        - identity-cognito-entra
+    validations:
+      required: true
+
+  - type: input
+    id: operation_name
+    attributes:
+      label: Upstream Operation Name
+      placeholder: "e.g., BatchExecuteStatement, PutObjectRetention"
+    validations:
+      required: true
+
+  - type: textarea
+    id: stage1_vs_stage3
+    attributes:
+      label: Why Stage 1 Wire Translation is Needed vs. Stage 3 Native GCP
+      description: Explain why unmodified source SDK callers require bridge translation instead of calling GCP natively or provisioning via Terraform.
+    validations:
+      required: true
+
+  - type: input
+    id: target_gcp_backend
+    attributes:
+      label: Target GCP Backend & Mapping Idea
+      placeholder: "e.g., Cloud Firestore RunTransaction, Cloud Storage XML MPU, Cloud Pub/Sub"
+    validations:
+      required: true

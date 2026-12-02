@@ -1,0 +1,76 @@
+name: Bug Report
+description: Report a protocol, translation, or SDK bug with a minimal reproducible snippet.
+title: "[Bug]: "
+labels: ["triage/needs-info"]
+body:
+  - type: dropdown
+    id: bridge_slug
+    attributes:
+      label: Bridge or Component
+      description: Select the canonical bridge slug or tool affected.
+      options:
+        - aws-dynamodb
+        - azure-cosmos-nosql
+        - aws-sqs-sns
+        - azure-servicebus-queues
+        - aws-eventbridge
+        - azure-eventgrid
+        - aws-kinesis
+        - azure-eventhubs
+        - azure-blob-storage
+        - aws-s3-advanced
+        - secrets-config-kms
+        - serverless-runtime-shims
+        - genai-bedrock-aoai
+        - workflows-stepfunctions
+        - identity-cognito-entra
+        - bridge-compass
+        - terraform
+        - other
+    validations:
+      required: true
+
+  - type: input
+    id: sdk_language_and_version
+    attributes:
+      label: SDK Language and Version
+      description: Exact upstream or Stage 2 SDK package and version.
+      placeholder: "e.g., boto3 1.38.x, Azure.Messaging.ServiceBus 7.19.x, @aws-sdk/client-dynamodb 3.x"
+    validations:
+      required: true
+
+  - type: input
+    id: operation_name
+    attributes:
+      label: Operation Name
+      description: Source AWS/Azure operation or query/filter feature that failed.
+      placeholder: "e.g., TransactWriteItems, QueryItems, CompleteMultipartUpload"
+    validations:
+      required: true
+
+  - type: input
+    id: error_origin_header
+    attributes:
+      label: X-Bridge-Error-Origin Header
+      description: Value of the X-Bridge-Error-Origin HTTP response header (or 'unknown').
+      placeholder: "e.g., bridge-auth, bridge-semantic-strict, gcp-upstream, unknown"
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro_snippet
+    attributes:
+      label: Minimal Reproduction or Sanitized Repro Bundle
+      description: Paste a minimal reproduction snippet or sanitized `bridge-compass replay --export-repro` JSON (no credentials or PII).
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: doctor_output
+    attributes:
+      label: bridge-compass doctor Output (Optional)
+      description: Optional JSON or Markdown output from `bridge-compass doctor`.
+      render: text
+    validations:
+      required: false

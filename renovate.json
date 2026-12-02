@@ -1,0 +1,60 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "baseBranches": [
+    "staging"
+  ],
+  "platformAutomerge": true,
+  "schedule": [
+    "before 4am on saturday"
+  ],
+  "prConcurrentLimit": 4,
+  "prHourlyLimit": 2,
+  "packageRules": [
+    {
+      "groupName": "go-deps",
+      "matchManagers": [
+        "gomod"
+      ]
+    },
+    {
+      "groupName": "sdk-polyglot-deps",
+      "matchManagers": [
+        "pep621",
+        "npm",
+        "maven",
+        "nuget"
+      ]
+    },
+    {
+      "groupName": "terraform-providers",
+      "matchManagers": [
+        "terraform"
+      ]
+    },
+    {
+      "groupName": "github-actions-sha-pins",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "pinDigests": true
+    },
+    {
+      "description": "Auto-merge patch and digest updates into staging when required checks pass, excluding security-critical paths",
+      "matchUpdateTypes": [
+        "patch",
+        "digest"
+      ],
+      "matchFileNames": [
+        "!bridges/pkg/bridgecore/auth/**",
+        "!bridges/Dockerfile.bridge",
+        "!.github/workflows/release.yml"
+      ],
+      "automerge": true,
+      "automergeType": "pr"
+    }
+  ]
+}

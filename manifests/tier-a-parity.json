@@ -1,0 +1,324 @@
+{
+  "schemaVersion": "tier-a-parity.v2",
+  "wasmArtifact": "sdks/wasm/bridge-kernel.wasm",
+  "wasmHash": "sdks/wasm/bridge-kernel.sha256",
+  "abiContract": [
+    "bridges/pkg/querycore/abi/*.go",
+    "bridges/pkg/querycore/batchcodec/*.go"
+  ],
+  "wasmKernelCore": [
+    "bridges/pkg/querycore/coretypes/*.go",
+    "bridges/pkg/querycore/cmd/wasmkernel/*.go"
+  ],
+  "abiHostTargets": [
+    "sdks/python/packages/core/src/**/*.py",
+    "sdks/typescript/packages/core/src/**/*.ts",
+    "sdks/java/core/src/main/java/**/*.java",
+    "sdks/dotnet/src/CloudMigrationBridges.Core/**/*.cs"
+  ],
+  "globalExemptGlobs": [
+    "**/*_test.go",
+    "**/tests/**",
+    "**/src/test/**",
+    "**/obj/**",
+    "**/dist/**",
+    "**/go.mod",
+    "**/go.sum",
+    "**/pyproject.toml",
+    "**/package.json",
+    "**/tsconfig.json",
+    "**/vitest.config.ts",
+    "**/pom.xml",
+    "**/*.csproj",
+    "**/README.md",
+    "**/py.typed",
+    "**/__init__.py",
+    "**/index.ts",
+    "bridges/cmd/**"
+  ],
+  "bridges": {
+    "aws-dynamodb": {
+      "mode": "wasm_kernel_backed",
+      "queryCorePaths": [
+        "bridges/pkg/querycore/ddbcore/*.go"
+      ],
+      "stage1Paths": [
+        "bridges/internal/ddb/**/*.go"
+      ],
+      "exemptGlobs": [],
+      "targets": {
+        "stage1": [
+          "bridges/internal/ddb/**/*.go"
+        ],
+        "go": [
+          "sdks/go/awsdynamodb/**/*.go"
+        ],
+        "python": [
+          "sdks/python/packages/aws-dynamodb/src/**/*.py"
+        ],
+        "typescript": [
+          "sdks/typescript/packages/aws-dynamodb/src/**/*.ts"
+        ],
+        "java": [
+          "sdks/java/aws-dynamodb/src/main/java/**/*.java"
+        ],
+        "dotnet": [
+          "sdks/dotnet/src/CloudMigrationBridges.Aws.DynamoDb/**/*.cs"
+        ]
+      },
+      "goldenVectors": [
+        "conformance/vectors/queries/ddb-expr.golden.json",
+        "conformance/vectors/queries/ddb-partiql.golden.json",
+        "conformance/vectors/tier-a/aws-dynamodb.golden.json"
+      ],
+      "testCommands": {
+        "stage1": "(cd bridges && GOWORK=off GOTOOLCHAIN=local go test -race -count=1 ./internal/ddb/...)",
+        "go": "(cd sdks/go/awsdynamodb && GOTOOLCHAIN=local go test -race -count=1 ./...)",
+        "python": "(cd sdks/python && uv run --frozen pytest packages/aws-dynamodb/tests -v)",
+        "typescript": "(cd sdks/typescript && pnpm --filter @cloud-migration-bridges/aws-dynamodb test)",
+        "java": "(cd sdks/java && mvn -B -pl aws-dynamodb -am test)",
+        "dotnet": "(cd sdks/dotnet && dotnet test tests/CloudMigrationBridges.Aws.DynamoDb.Tests/CloudMigrationBridges.Aws.DynamoDb.Tests.csproj --configuration Release --nologo)"
+      }
+    },
+    "azure-cosmos-nosql": {
+      "mode": "wasm_kernel_backed",
+      "queryCorePaths": [
+        "bridges/pkg/querycore/cosmoscore/*.go"
+      ],
+      "stage1Paths": [
+        "bridges/internal/cosmos/**/*.go"
+      ],
+      "exemptGlobs": [],
+      "targets": {
+        "stage1": [
+          "bridges/internal/cosmos/**/*.go"
+        ],
+        "go": [
+          "sdks/go/azcosmos/**/*.go"
+        ],
+        "python": [
+          "sdks/python/packages/azure-cosmos-nosql/src/**/*.py"
+        ],
+        "typescript": [
+          "sdks/typescript/packages/azure-cosmos-nosql/src/**/*.ts"
+        ],
+        "java": [
+          "sdks/java/azure-cosmos-nosql/src/main/java/**/*.java"
+        ],
+        "dotnet": [
+          "sdks/dotnet/src/CloudMigrationBridges.Azure.Cosmos/**/*.cs"
+        ]
+      },
+      "goldenVectors": [
+        "conformance/vectors/queries/cosmos-sql.golden.json",
+        "conformance/vectors/queries/cosmos-patch.golden.json",
+        "conformance/vectors/queries/table-odata.golden.json",
+        "conformance/vectors/tier-a/azure-cosmos-nosql.golden.json"
+      ],
+      "testCommands": {
+        "stage1": "(cd bridges && GOWORK=off GOTOOLCHAIN=local go test -race -count=1 ./internal/cosmos/... ./cmd/azure-cosmos-nosql/...) && (cd bridges/pkg/querycore && GOWORK=off GOTOOLCHAIN=local go test -race -count=1 ./cosmoscore/...)",
+        "go": "(cd sdks/go/azcosmos && GOTOOLCHAIN=local go test -race -count=1 ./...)",
+        "python": "(cd sdks/python && uv run --frozen pytest packages/azure-cosmos-nosql/tests -v)",
+        "typescript": "(cd sdks/typescript && pnpm --filter @cloud-migration-bridges/azure-cosmos-nosql test)",
+        "java": "(cd sdks/java && mvn -B -pl azure-cosmos-nosql -am test)",
+        "dotnet": "(cd sdks/dotnet && dotnet test tests/CloudMigrationBridges.Azure.Cosmos.Tests/CloudMigrationBridges.Azure.Cosmos.Tests.csproj --configuration Release --nologo)"
+      }
+    },
+    "aws-sqs-sns": {
+      "mode": "wasm_kernel_backed",
+      "queryCorePaths": [
+        "bridges/pkg/querycore/snscore/*.go"
+      ],
+      "stage1Paths": [
+        "bridges/internal/sqssns/**/*.go"
+      ],
+      "exemptGlobs": [
+        "bridges/internal/sqssns/router.go",
+        "bridges/internal/sqssns/config.go"
+      ],
+      "targets": {
+        "stage1": [
+          "bridges/internal/sqssns/**/*.go"
+        ],
+        "go": [
+          "sdks/go/awssqssns/**/*.go"
+        ],
+        "python": [
+          "sdks/python/packages/aws-sqs-sns/src/**/*.py"
+        ],
+        "typescript": [
+          "sdks/typescript/packages/aws-sqs-sns/src/**/*.ts"
+        ],
+        "java": [
+          "sdks/java/aws-sqs-sns/src/main/java/**/*.java"
+        ],
+        "dotnet": [
+          "sdks/dotnet/src/CloudMigrationBridges.Aws.SqsSns/**/*.cs"
+        ]
+      },
+      "goldenVectors": [
+        "conformance/vectors/queries/sns-eventbridge-pattern.golden.json",
+        "conformance/vectors/tier-a/aws-sqs-sns.golden.json"
+      ],
+      "testCommands": {
+        "stage1": "(cd bridges && GOWORK=off GOTOOLCHAIN=local go test -race -count=1 ./internal/sqssns/...)",
+        "go": "(cd sdks/go/awssqssns && GOTOOLCHAIN=local go test -race -count=1 ./...)",
+        "python": "(cd sdks/python && uv run --frozen pytest packages/aws-sqs-sns/tests -v)",
+        "typescript": "(cd sdks/typescript && pnpm --filter @cloud-migration-bridges/aws-sqs-sns test)",
+        "java": "(cd sdks/java && mvn -B -pl aws-sqs-sns -am test)",
+        "dotnet": "(cd sdks/dotnet && dotnet test tests/CloudMigrationBridges.Aws.SqsSns.Tests/CloudMigrationBridges.Aws.SqsSns.Tests.csproj --configuration Release --nologo)"
+      }
+    },
+    "azure-servicebus-queues": {
+      "mode": "wasm_kernel_backed",
+      "queryCorePaths": [
+        "bridges/pkg/querycore/sbcore/*.go"
+      ],
+      "stage1Paths": [
+        "bridges/internal/servicebus/**/*.go"
+      ],
+      "exemptGlobs": [
+        "bridges/internal/servicebus/router.go",
+        "bridges/internal/servicebus/server.go",
+        "bridges/internal/servicebus/config.go"
+      ],
+      "targets": {
+        "stage1": [
+          "bridges/internal/servicebus/**/*.go"
+        ],
+        "go": [
+          "sdks/go/azservicebus/**/*.go"
+        ],
+        "python": [
+          "sdks/python/packages/azure-servicebus-queues/src/**/*.py"
+        ],
+        "typescript": [
+          "sdks/typescript/packages/azure-servicebus-queues/src/**/*.ts"
+        ],
+        "java": [
+          "sdks/java/azure-servicebus-queues/src/main/java/**/*.java"
+        ],
+        "dotnet": [
+          "sdks/dotnet/src/CloudMigrationBridges.Azure.ServiceBus/**/*.cs"
+        ]
+      },
+      "goldenVectors": [
+        "conformance/vectors/queries/servicebus-eventgrid-filter.golden.json",
+        "conformance/vectors/tier-a/azure-servicebus-queues.golden.json"
+      ],
+      "testCommands": {
+        "stage1": "(cd bridges && GOWORK=off GOTOOLCHAIN=local go test -race -count=1 ./internal/servicebus/...)",
+        "go": "(cd sdks/go/azservicebus && GOTOOLCHAIN=local go test -race -count=1 ./...)",
+        "python": "(cd sdks/python && uv run --frozen pytest packages/azure-servicebus-queues/tests -v)",
+        "typescript": "(cd sdks/typescript && pnpm --filter @cloud-migration-bridges/azure-servicebus-queues test)",
+        "java": "(cd sdks/java && mvn -B -pl azure-servicebus-queues -am test)",
+        "dotnet": "(cd sdks/dotnet && dotnet test tests/CloudMigrationBridges.Azure.ServiceBus.Tests/CloudMigrationBridges.Azure.ServiceBus.Tests.csproj --configuration Release --nologo)"
+      }
+    },
+    "azure-blob-storage": {
+      "mode": "native_6way_sync",
+      "exemptGlobs": [],
+      "targets": {
+        "stage1": [
+          "bridges/internal/azblob/**/*.go"
+        ],
+        "go": [
+          "sdks/go/azblob/**/*.go"
+        ],
+        "python": [
+          "sdks/python/packages/azure-blob-storage/src/**/*.py"
+        ],
+        "typescript": [
+          "sdks/typescript/packages/azure-blob-storage/src/**/*.ts"
+        ],
+        "java": [
+          "sdks/java/azure-blob-storage/src/main/java/**/*.java"
+        ],
+        "dotnet": [
+          "sdks/dotnet/src/CloudMigrationBridges.Azure.BlobStorage/**/*.cs"
+        ]
+      },
+      "goldenVectors": [
+        "conformance/vectors/tier-a/azure-blob-storage.golden.json"
+      ],
+      "testCommands": {
+        "stage1": "(cd bridges && GOWORK=off GOTOOLCHAIN=local go test -race -count=1 ./internal/azblob/...)",
+        "go": "(cd sdks/go/azblob && GOTOOLCHAIN=local go test -race -count=1 ./...)",
+        "python": "(cd sdks/python && uv run --frozen pytest packages/azure-blob-storage/tests -v)",
+        "typescript": "(cd sdks/typescript && pnpm --filter @cloud-migration-bridges/azure-blob-storage test)",
+        "java": "(cd sdks/java && mvn -B -pl azure-blob-storage -am test)",
+        "dotnet": "(cd sdks/dotnet && dotnet test tests/CloudMigrationBridges.Azure.BlobStorage.Tests/CloudMigrationBridges.Azure.BlobStorage.Tests.csproj --configuration Release --nologo)"
+      }
+    },
+    "aws-s3-advanced": {
+      "mode": "native_6way_sync",
+      "exemptGlobs": [],
+      "targets": {
+        "stage1": [
+          "bridges/internal/s3adv/**/*.go"
+        ],
+        "go": [
+          "sdks/go/s3adv/**/*.go"
+        ],
+        "python": [
+          "sdks/python/packages/aws-s3-advanced/src/**/*.py"
+        ],
+        "typescript": [
+          "sdks/typescript/packages/aws-s3-advanced/src/**/*.ts"
+        ],
+        "java": [
+          "sdks/java/aws-s3-advanced/src/main/java/**/*.java"
+        ],
+        "dotnet": [
+          "sdks/dotnet/src/CloudMigrationBridges.Aws.S3Advanced/**/*.cs"
+        ]
+      },
+      "goldenVectors": [
+        "conformance/vectors/tier-a/aws-s3-advanced.golden.json"
+      ],
+      "testCommands": {
+        "stage1": "(cd bridges && GOWORK=off GOTOOLCHAIN=local go test -race -count=1 ./internal/s3adv/...)",
+        "go": "(cd sdks/go/s3adv && GOTOOLCHAIN=local go test -race -count=1 ./...)",
+        "python": "(cd sdks/python && uv run --frozen pytest packages/aws-s3-advanced/tests -v)",
+        "typescript": "(cd sdks/typescript && pnpm --filter @cloud-migration-bridges/aws-s3-advanced test)",
+        "java": "(cd sdks/java && mvn -B -pl aws-s3-advanced -am test)",
+        "dotnet": "(cd sdks/dotnet && dotnet test tests/CloudMigrationBridges.Aws.S3Advanced.Tests/CloudMigrationBridges.Aws.S3Advanced.Tests.csproj --configuration Release --nologo)"
+      }
+    },
+    "secrets-config-kms": {
+      "mode": "native_6way_sync",
+      "exemptGlobs": [],
+      "targets": {
+        "stage1": [
+          "bridges/internal/secretskms/**/*.go"
+        ],
+        "go": [
+          "sdks/go/secretskms/**/*.go"
+        ],
+        "python": [
+          "sdks/python/packages/secrets-config-kms/src/**/*.py"
+        ],
+        "typescript": [
+          "sdks/typescript/packages/secrets-config-kms/src/**/*.ts"
+        ],
+        "java": [
+          "sdks/java/secrets-config-kms/src/main/java/**/*.java"
+        ],
+        "dotnet": [
+          "sdks/dotnet/src/CloudMigrationBridges.SecretsConfigKms/**/*.cs"
+        ]
+      },
+      "goldenVectors": [
+        "conformance/vectors/tier-a/secrets-config-kms.golden.json"
+      ],
+      "testCommands": {
+        "stage1": "(cd bridges && GOWORK=off GOTOOLCHAIN=local go test -race -count=1 ./internal/secretskms/...)",
+        "go": "(cd sdks/go/secretskms && GOTOOLCHAIN=local go test -race -count=1 ./...)",
+        "python": "(cd sdks/python && uv run --frozen pytest packages/secrets-config-kms/tests -v)",
+        "typescript": "(cd sdks/typescript && pnpm --filter @cloud-migration-bridges/secrets-config-kms test)",
+        "java": "(cd sdks/java && mvn -B -pl secrets-config-kms -am test)",
+        "dotnet": "(cd sdks/dotnet && dotnet test tests/CloudMigrationBridges.SecretsConfigKms.Tests/CloudMigrationBridges.SecretsConfigKms.Tests.csproj --configuration Release --nologo)"
+      }
+    }
+  }
+}

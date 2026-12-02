@@ -1,0 +1,102 @@
+{
+  "schemaVersion": "tier-a.vectors.v1",
+  "bridgeId": "azure-blob-storage",
+  "crc64NvmeAzure": [
+    {
+      "name": "empty",
+      "inputBase64": "",
+      "expected": "AAAAAAAAAAA="
+    },
+    {
+      "name": "hello_gcp_bridge",
+      "inputBase64": "aGVsbG8tZ2NwLWJyaWRnZQ==",
+      "expected": "z+QzxxH3fnY="
+    },
+    {
+      "name": "ascii_digits_123456789",
+      "inputBase64": "MTIzNDU2Nzg5",
+      "expected": "iJh5CoYUi64="
+    },
+    {
+      "name": "binary_bytes",
+      "inputBase64": "AAEC//4=",
+      "expected": "RXbAHF81Q6c="
+    },
+    {
+      "name": "utf8_text",
+      "inputBase64": "Y2Fmw6ktYmxvYi3wn5qA",
+      "expected": "q00F2lN88Vk="
+    }
+  ],
+  "md5Base64": [
+    {
+      "name": "empty",
+      "inputBase64": "",
+      "expected": "1B2M2Y8AsgTpgAmY7PhCfg=="
+    },
+    {
+      "name": "hello_gcp_bridge",
+      "inputBase64": "aGVsbG8tZ2NwLWJyaWRnZQ==",
+      "expected": "jNFT8+OvEZ6lVVfsE7+3Cg=="
+    },
+    {
+      "name": "ascii_digits_123456789",
+      "inputBase64": "MTIzNDU2Nzg5",
+      "expected": "JfnnlDI7RTiF9RgfG2JNCw=="
+    },
+    {
+      "name": "binary_bytes",
+      "inputBase64": "AAEC//4=",
+      "expected": "OOx4u8Gk1j7aJfR0uZpU7w=="
+    },
+    {
+      "name": "utf8_text",
+      "inputBase64": "Y2Fmw6ktYmxvYi3wn5qA",
+      "expected": "cEKVm49vcy3xnPPmnONTUg=="
+    }
+  ],
+  "pageRangeValidation": [
+    {
+      "name": "zero_offset_512",
+      "offset": 0,
+      "length": 512,
+      "expectError": false
+    },
+    {
+      "name": "aligned_512_1024",
+      "offset": 512,
+      "length": 1024,
+      "expectError": false
+    },
+    {
+      "name": "aligned_4096_4096",
+      "offset": 4096,
+      "length": 4096,
+      "expectError": false
+    },
+    {
+      "name": "negative_offset",
+      "offset": -512,
+      "length": 512,
+      "expectError": true
+    },
+    {
+      "name": "zero_length",
+      "offset": 0,
+      "length": 0,
+      "expectError": true
+    },
+    {
+      "name": "unaligned_offset",
+      "offset": 1,
+      "length": 512,
+      "expectError": true
+    },
+    {
+      "name": "unaligned_length",
+      "offset": 512,
+      "length": 513,
+      "expectError": true
+    }
+  ]
+}
