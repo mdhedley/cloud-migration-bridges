@@ -1,6 +1,6 @@
 {
   "name": "@cloud-migration-bridges/secrets-config-kms",
-  "version": "0.1.0",
+  "version": "0.5.0",
   "description": "Stage 2 source-compatible Secrets Manager, SSM, KMS, Key Vault & App Configuration SDK backed by Secret Manager & Cloud KMS",
   "license": "Apache-2.0",
   "type": "module",

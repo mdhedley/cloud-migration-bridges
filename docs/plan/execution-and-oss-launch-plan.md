@@ -78,7 +78,7 @@ flowchart LR
 
 ### Wave 4: Core GA Bridges, Scale Benchmarks, Security Audit & Portal Assets (`M5`, Weeks 18–20)
 
-> **Release-Gate Rule:** Wave 4 (`M5`, `F25`–`F28`) delivered the core GA binaries, containers, documentation, and Tier-2 bridges (**merged in PRs #28–#33 and #35**), while declaring and tagging `v1.0.0` was gated on completing Milestones **`M6`–`M11`** in §5 below *(all now complete across PRs `#34`–`#73`)*.
+> **Release-Gate Rule:** Wave 4 (`M5`, `F25`–`F28`) delivered the core binaries, containers, documentation, and Tier-2 bridges (**merged in PRs #28–#33 and #35**), while cutting the initial **`v0.5.0`** public release was gated on completing Milestones **`M6`–`M11`** and **`F48`** in §5 below *(all now complete across PRs `#34`–`#77`)*.
 
 - **Performance & Chaos Certification:** Publish reproducible `k6`/`ghz` load-test reports in `docs/benchmarks/` verifying `<1.2ms` p99 sidecar translation overhead and graceful `429`/`SlowDown` backpressure under simulated GCP quota exhaustion.
 - **Supply-Chain & Security Hardening:**
@@ -225,9 +225,9 @@ Full mathematical invariants, fuzzing harnesses, upstream `Apache-2.0`/`MIT` tes
 
 ---
 
-## 5. Mandatory Pre-`v1.0.0` Certification Milestones (`M6`–`M11`) & Post-`M11` (`F48`)
+## 5. Mandatory Pre-`v0.5.0` Certification Milestones (`M6`–`M11`) & `F48`
 
-Declaring and tagging **`v1.0.0` GA** (which triggers [`.github/workflows/release.yml`](../../.github/workflows/release.yml) for multi-arch Distroless OCI publishing, SLSA L3 provenance, `cosign` signatures, and SPDX-JSON SBOMs) is gated on completing every conformance, hardening, battle-testing, live-GCP, Wasm kernel, and Day-0 launch milestone below on `main`:
+Tagging the initial **`v0.5.0`** public release (which triggers [`.github/workflows/release.yml`](../../.github/workflows/release.yml) for multi-arch Distroless OCI publishing, SLSA L3 provenance, `cosign` signatures, and SPDX-JSON SBOMs) is gated on completing every conformance, hardening, battle-testing, live-GCP, Wasm kernel, Day-0 launch, and GenAI routing milestone below on `main`:
 
 | Milestone | Scope | Authoritative Spec / Harness | Current Status & Exit Gate |
 |---|---|---|---|
@@ -236,10 +236,10 @@ Declaring and tagging **`v1.0.0` GA** (which triggers [`.github/workflows/releas
 | **`M8` (`F38`–`F43`)** | **Adversarial Battle-Testing & Concurrency Chaos Gauntlets** | [`docs/architecture/09-adversarial-battle-testing-and-chaos-gauntlets.md`](../architecture/09-adversarial-battle-testing-and-chaos-gauntlets.md) (§4 Workstreams `4.1`–`4.6`) | **DONE (`PRs #46, #49`):** SigV4/Azurite crypto differential fuzzing (`F38`), Mini-Jepsen linearizability & lease nemesis (`F39`), S3/Azurite/`rclone`/`terraform` state-lock storage gauntlet (`F40`), binary framing & zero-leak RST torture (`F41`), Stage 1–3 `BILINGUAL_NATIVE` ping-pong fuzzer (`F42`), and ASL/Lambda event corpus (`F43`). |
 | **`M9` (`F44`)** | **Live-GCP Layer 3 Full E2E Application Cohort Certification** | [`docs/architecture/07-testing-strategy-and-cost-governance.md`](../architecture/07-testing-strategy-and-cost-governance.md) (§7) | **DONE (`PRs #50`–`#63`):** Real `Makefile` `cohort-*` targets, `conformance/cohort/{terraform,runner}/`, fixed `weekly-layer3-train.yml`, pinned `C-01`..`C-14` (`15/15` bridges), and verified live-GCP Gate A/B/C + clean teardown in `gcp-migration-bridges-ci`. |
 | **`M10` (`F47`)** | **Go `1.24` 4-Bridge Wasm Kernel, 8 Speedups & Tier-B Retirement (`80 → 40`)** | [`docs/architecture/10-maintainer-automation-drift-and-triage-os.md`](../architecture/10-maintainer-automation-drift-and-triage-os.md) (§12) | **DONE (`PRs #64`–`#67`):** `bridges/pkg/querycore/` → `sdks/wasm/bridge-kernel.wasm`, all 8 speedups (`make bench-wasm` SLAs passing across all 4 runtimes), Tier-B retirement (`80 → 40` packages, `tools/sdkgen/` deleted), compliance rename to `cloud-migration-bridges`, and git history email scrub. |
-| **`M11` (`F45`–`F46`)** | **Maintainer Automation CI OS & Pre-GA Day-0 Launch Blockers** | [`docs/architecture/10-maintainer-automation-drift-and-triage-os.md`](../architecture/10-maintainer-automation-drift-and-triage-os.md) (§1–§11) | **DONE (`PRs #68`–`#73`):** Path-filtered `staging → main` `ci-gate` + `base-branch-guard`, PR Decision Cards, AWS Smithy/Cosmos/SQL-grammar AST drift pinning, 24/7 `tools/maintbot/`, two-mode Tier-A parity (`F45f`), native loopback HTTPS Cosmos + `/_explorer/emulator.pem` (`F46a`), 60s 5-lang quickstarts (`F46b`/`F46d`), self-healing hints (`F46c`), repro bundler (`F46e`), unmodified hero demos (`F46f`), Scorecard `v2.6.0`. |
-| **`F48`** | **Strict GenAI Model Garden Routing & Interactive Wasm Portal** | [`docs/architecture/11-genai-model-garden-routing-spec.md`](../architecture/11-genai-model-garden-routing-spec.md) | **ACTIVE:** 4-tier zero-forced-migration routing (Anthropic Claude 4.x/5.x `:rawPredict`, OpenAI GPT-6 `/publishers/openai/v1/responses`, Gemini 4 default tier, fail-closed `bridge-semantic-strict`), `observe_test.go:874` flake fix, and interactive AWS/Azure → GCP API + live Wasm query portal. |
+| **`M11` (`F45`–`F46`)** | **Maintainer Automation CI OS & Pre-Launch Day-0 Blockers** | [`docs/architecture/10-maintainer-automation-drift-and-triage-os.md`](../architecture/10-maintainer-automation-drift-and-triage-os.md) (§1–§11) | **DONE (`PRs #68`–`#73`):** Path-filtered `staging → main` `ci-gate` + `base-branch-guard`, PR Decision Cards, AWS Smithy/Cosmos/SQL-grammar AST drift pinning, 24/7 `tools/maintbot/`, two-mode Tier-A parity (`F45f`), native loopback HTTPS Cosmos + `/_explorer/emulator.pem` (`F46a`), 60s 5-lang quickstarts (`F46b`/`F46d`), self-healing hints (`F46c`), repro bundler (`F46e`), unmodified hero demos (`F46f`), Scorecard `v2.6.0`. |
+| **`F48` + Portal** | **Strict GenAI Model Garden Routing & Interactive Wasm Portal** | [`docs/architecture/11-genai-model-garden-routing-spec.md`](../architecture/11-genai-model-garden-routing-spec.md) | **DONE (`PRs #74`–`#77`):** 4-tier zero-forced-migration routing (Anthropic Claude 4.x/5.x `:rawPredict`, OpenAI GPT-6 `/publishers/openai/v1/responses`, Gemini 4 default tier, fail-closed `bridge-semantic-strict`), `observe_test.go:874` flake fix, full docs refresh, and interactive AWS/Azure → GCP API + live Wasm query portal (`docs/portal/`). |
 
-**Cutover Policy:** `M6`–`M11` are complete and certified; `git tag v1.0.0` awaits manual maintainer launch sign-off after `F48` and final `staging → main` promotion.
+**Cutover Policy:** `M1`–`M11` and `F48` are complete, certified on `main`, and versioned at **`0.5.0`**; `git tag v0.5.0` awaits manual maintainer sign-off (`v1.0.0` GA will follow real-world `v0.5.x` field adoption).
 
 ---
 

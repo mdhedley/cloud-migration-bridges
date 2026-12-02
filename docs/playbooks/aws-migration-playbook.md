@@ -74,7 +74,7 @@ AWS_LAMBDA_RUNTIME_API=127.0.0.1:9001
 
 ```hcl
 module "orders_ddb" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.1.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.5.0"
 
   project_id          = var.gcp_project_id
   region              = "us-central1"
@@ -88,7 +88,7 @@ module "orders_ddb" {
 }
 
 module "orders_sqs" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-sqs-sns?ref=v0.1.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-sqs-sns?ref=v0.5.0"
 
   project_id          = var.gcp_project_id
   region              = "us-central1"
@@ -101,7 +101,7 @@ module "orders_sqs" {
 }
 
 module "orders_lambda_shim" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/serverless-runtime-shims?ref=v0.1.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/serverless-runtime-shims?ref=v0.5.0"
 
   project_id                       = var.gcp_project_id
   region                           = "us-central1"

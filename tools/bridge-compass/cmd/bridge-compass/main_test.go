@@ -370,3 +370,16 @@ func TestCLIDoctorAndPlanEvolutionMetrics(t *testing.T) {
 		t.Fatalf("plan-evolution --metrics-snapshot failed (%d): %s\n%s", code, errBuf.String(), out.String())
 	}
 }
+
+func TestRunVersion(t *testing.T) {
+	for _, flag := range []string{"version", "--version", "-v"} {
+		var out, errBuf bytes.Buffer
+		code := run([]string{flag}, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("run(%q) exit=%d stderr=%s", flag, code, errBuf.String())
+		}
+		if got, want := strings.TrimSpace(out.String()), "bridge-compass v0.5.0"; got != want {
+			t.Fatalf("run(%q) = %q, want %q", flag, got, want)
+		}
+	}
+}
