@@ -3,7 +3,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-export PATH="$HOME/.local/bin:$HOME/.local/go/bin:$HOME/.local/dotnet:$PATH"
+export PATH="$PATH:$HOME/.local/bin:$HOME/.local/go/bin:$HOME/.local/dotnet"
+GO_BIN="${GO:-go}"
 
 UPSTREAM_REPO="https://github.com/awsdocs/aws-doc-sdk-examples.git"
 UPSTREAM_SHA="7534a45813c46ea0ea915f150286fc2b7764fd0f"
@@ -93,7 +94,7 @@ if [ "$MODE" = "local" ]; then
   fi
 else
   echo "[hero-dynamodb] Starting aws-dynamodb bridge against live GCP project '$GCP_PROJECT'..."
-  (cd "$REPO_ROOT/bridges" && GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=0 go build -o "$WORK_DIR/aws-dynamodb" ./cmd/aws-dynamodb)
+  (cd "$REPO_ROOT/bridges" && GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=0 "$GO_BIN" build -o "$WORK_DIR/aws-dynamodb" ./cmd/aws-dynamodb)
   AUTH_MODE=WORKLOAD_PASSTHROUGH AUTO_PROVISION_DEV=true ALLOW_DESTRUCTIVE_DEV=true \
     GCP_PROJECT_ID="$GCP_PROJECT" BRIDGE_LISTEN_ADDR="127.0.0.1:8081" \
     "$WORK_DIR/aws-dynamodb" > "$WORK_DIR/bridge.log" 2>&1 &

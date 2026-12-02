@@ -6,6 +6,7 @@ import ast
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -193,16 +194,39 @@ class TestPackagingAndHygiene(unittest.TestCase):
         self.assertIn("RandomizedDelaySec=60s", timer)
         self.assertIn("Persistent=true", timer)
 
-        # Verify systemd PATH actually resolves required tools on this host VM.
+        # Verify systemd PATH declares all required toolchain directories and
+        # resolves every required tool installed on the current host (minimal CI
+        # jobs do not install host-only CLIs such as `agy`).
         path_match = re.search(r'Environment="PATH=([^"]+)"', service)
         self.assertIsNotNone(path_match)
         assert path_match is not None
+        raw_path_entries = [entry for entry in path_match.group(1).split(":") if entry]
+        for required_dir in (
+            "%h/.local/bin",
+            "%h/.local/go/bin",
+            "%h/.local/dotnet",
+            "%h/.gemini/antigravity-cli/bin",
+            "/usr/local/bin",
+            "/usr/bin",
+        ):
+            self.assertIn(required_dir, raw_path_entries)
+
         expanded_path = path_match.group(1).replace("%h", str(Path.home()))
-        for tool in ("agy", "go", "uv", "pnpm", "mvn", "dotnet", "terraform"):
-            found = any((Path(d) / tool).exists() for d in expanded_path.split(":") if d)
-            self.assertTrue(
-                found, f"Tool {tool!r} not found in systemd service PATH {expanded_path!r}"
+        for always_present in ("python3", "git"):
+            self.assertIsNotNone(
+                shutil.which(always_present, path=expanded_path),
+                f"Tool {always_present!r} not found in systemd service PATH {expanded_path!r}",
             )
+        # On GitHub Actions runners (CI=true), tools such as `uv`/`go`/`dotnet` live under
+        # `/opt/hostedtoolcache/...` rather than the maintainer VM's `%h/.local/*` layout.
+        if os.environ.get("CI", "").lower() != "true":
+            for tool in ("agy", "go", "uv", "pnpm", "mvn", "dotnet", "terraform"):
+                if shutil.which(tool) is None:
+                    continue
+                found = any((Path(d) / tool).exists() for d in expanded_path.split(":") if d)
+                self.assertTrue(
+                    found, f"Tool {tool!r} not found in systemd service PATH {expanded_path!r}"
+                )
 
 
 class TestConfigAndIsolationEnv(unittest.TestCase):
@@ -823,7 +847,7 @@ class TestStateStep0CircuitBreakerAndIdle(unittest.TestCase):
 
         gh_state = json.loads(self.gh_state_file.read_text(encoding="utf-8"))
         issue42 = next(i for i in gh_state["issues"] if i["number"] == 42)
-        labels42 = {l["name"] for l in issue42["labels"]}
+        labels42 = {lbl["name"] for lbl in issue42["labels"]}
         self.assertIn("agy:needs-human", labels42)
         self.assertNotIn("agy:working", labels42)
         self.assertTrue(gh_state["comments"]["42"])
@@ -1522,7 +1546,7 @@ class TestSweepFlows0123(unittest.TestCase):
         self.assertEqual(pr["headRefName"], "agy/drift-additive-ops")
         self.assertIn("Fixes #10", pr["body"])
         issue10 = gh_state["issues"][0]
-        self.assertEqual([l["name"] for l in issue10["labels"]], ["agy:pr-opened"])
+        self.assertEqual([lbl["name"] for lbl in issue10["labels"]], ["agy:pr-opened"])
 
     def test_flow1_review_flash_and_pro_sticky_comment(self) -> None:
         _git(self.local, "checkout", "-B", "pr-branch", "origin/staging")
@@ -1595,7 +1619,7 @@ class TestSweepFlows0123(unittest.TestCase):
         self.assertEqual(len(gh_state["comments"]["52"]), 1)
         self.assertIn("<!-- agy-decision-card -->", gh_state["comments"]["52"][0]["body"])
         for pr in gh_state["prs"]:
-            self.assertIn("agy:reviewed", [l["name"] for l in pr["labels"]])
+            self.assertIn("agy:reviewed", [lbl["name"] for lbl in pr["labels"]])
 
     def test_flow2_investigate_train_regression_and_user_issue(self) -> None:
         self.gh_state_file.write_text(
@@ -1633,7 +1657,7 @@ class TestSweepFlows0123(unittest.TestCase):
         self.assertTrue(gh_state["comments"]["61"])
         self.assertTrue(gh_state["comments"]["62"])
         for iss in gh_state["issues"]:
-            names = [l["name"] for l in iss["labels"]]
+            names = [lbl["name"] for lbl in iss["labels"]]
             self.assertIn("agy:reviewed", names)
             self.assertNotIn("agy:investigate", names)
 
@@ -1817,7 +1841,7 @@ class TestSweepFlows0123(unittest.TestCase):
 
             gh_state = json.loads(self.gh_state_file.read_text(encoding="utf-8"))
             self.assertEqual(gh_state["prs"], [], f"{scenario} must NOT push or create PR")
-            labels = [l["name"] for l in gh_state["issues"][0]["labels"]]
+            labels = [lbl["name"] for lbl in gh_state["issues"][0]["labels"]]
             self.assertEqual(labels, ["agy:needs-human"], f"{scenario} must trip agy:needs-human")
             comment_body = "\n".join(c["body"] for c in gh_state.get("comments", {}).get(str(idx), []))
             for substr in expected_reason_substrs.get(scenario, ()):
@@ -1861,7 +1885,7 @@ class TestSweepFlows0123(unittest.TestCase):
 
         gh_state = json.loads(self.gh_state_file.read_text(encoding="utf-8"))
         self.assertEqual(len(gh_state["prs"]), 1)
-        pr_labels = [l["name"] for l in gh_state["prs"][0]["labels"]]
+        pr_labels = [lbl["name"] for lbl in gh_state["prs"][0]["labels"]]
         self.assertIn("do-not-merge/verify-spec", pr_labels)
 
     def test_flow3_outside_turn_test_failure_trips_circuit_breaker(self) -> None:
@@ -1896,7 +1920,7 @@ class TestSweepFlows0123(unittest.TestCase):
 
         gh_state = json.loads(self.gh_state_file.read_text(encoding="utf-8"))
         self.assertEqual(gh_state["prs"], [])
-        self.assertEqual([l["name"] for l in gh_state["issues"][0]["labels"]], ["agy:needs-human"])
+        self.assertEqual([lbl["name"] for lbl in gh_state["issues"][0]["labels"]], ["agy:needs-human"])
 
         # Re-queuing without body change must skip with 0 agy calls.
         gh_state["issues"][0]["labels"] = [{"name": "agy:queued"}]
@@ -2554,7 +2578,7 @@ class TestSweepFlows0123(unittest.TestCase):
 
             gh_state = json.loads(self.gh_state_file.read_text(encoding="utf-8"))
             self.assertEqual(gh_state["prs"], [], f"{scenario} must NOT push or create PR")
-            labels = [l["name"] for l in gh_state["issues"][0]["labels"]]
+            labels = [lbl["name"] for lbl in gh_state["issues"][0]["labels"]]
             self.assertEqual(labels, ["agy:needs-human"], f"{scenario} must trip agy:needs-human")
             comment_body = "\n".join(c["body"] for c in gh_state.get("comments", {}).get(str(idx), []))
             self.assertIn(expected_substr, comment_body, f"{scenario} missing {expected_substr!r}")
@@ -2677,7 +2701,7 @@ class TestSweepFlows0123(unittest.TestCase):
 
             gh_state = json.loads(self.gh_state_file.read_text(encoding="utf-8"))
             self.assertEqual(gh_state["prs"], [], f"{scenario} must NOT push or create PR")
-            labels = [l["name"] for l in gh_state["issues"][0]["labels"]]
+            labels = [lbl["name"] for lbl in gh_state["issues"][0]["labels"]]
             self.assertEqual(labels, ["agy:needs-human"], f"{scenario} must trip agy:needs-human")
             comment_body = "\n".join(c["body"] for c in gh_state.get("comments", {}).get(str(idx), []))
             self.assertIn(expected_substr, comment_body, f"{scenario} missing {expected_substr!r}")
@@ -2715,7 +2739,7 @@ class TestSweepFlows0123(unittest.TestCase):
         self.assertEqual(len(gh_state["prs"]), 1, gh_state)
         self.assertTrue(gh_state["prs"][0]["draft"])
         self.assertEqual(
-            [l["name"] for l in gh_state["issues"][0]["labels"]],
+            [lbl["name"] for lbl in gh_state["issues"][0]["labels"]],
             ["agy:pr-opened"],
         )
 
@@ -2896,7 +2920,7 @@ class TestSweepFlows0123(unittest.TestCase):
 
             gh_state = json.loads(self.gh_state_file.read_text(encoding="utf-8"))
             self.assertEqual(gh_state["prs"], [], f"{scenario} must NOT push or create PR")
-            labels = [l["name"] for l in gh_state["issues"][0]["labels"]]
+            labels = [lbl["name"] for lbl in gh_state["issues"][0]["labels"]]
             self.assertEqual(labels, ["agy:needs-human"], f"{scenario} must trip agy:needs-human")
             comment_body = "\n".join(c["body"] for c in gh_state.get("comments", {}).get(str(idx), []))
             self.assertIn(expected_substr, comment_body, f"{scenario} missing {expected_substr!r}")
@@ -2933,7 +2957,7 @@ class TestSweepFlows0123(unittest.TestCase):
         self.assertEqual(len(gh_state["prs"]), 1, gh_state)
         self.assertTrue(gh_state["prs"][0]["draft"])
         self.assertEqual(
-            [l["name"] for l in gh_state["issues"][0]["labels"]],
+            [lbl["name"] for lbl in gh_state["issues"][0]["labels"]],
             ["agy:pr-opened"],
         )
 
@@ -3088,7 +3112,7 @@ class TestSweepFlows0123(unittest.TestCase):
 
             gh_state = json.loads(self.gh_state_file.read_text(encoding="utf-8"))
             self.assertEqual(gh_state["prs"], [], f"{scenario} must NOT push or create PR")
-            labels = [l["name"] for l in gh_state["issues"][0]["labels"]]
+            labels = [lbl["name"] for lbl in gh_state["issues"][0]["labels"]]
             self.assertEqual(labels, ["agy:needs-human"], f"{scenario} must trip agy:needs-human")
             comment_body = "\n".join(c["body"] for c in gh_state.get("comments", {}).get(str(idx), []))
             self.assertIn(expected_substr, comment_body, f"{scenario} missing {expected_substr!r}")
@@ -3125,7 +3149,7 @@ class TestSweepFlows0123(unittest.TestCase):
         self.assertEqual(len(gh_state["prs"]), 1, gh_state)
         self.assertTrue(gh_state["prs"][0]["draft"])
         self.assertEqual(
-            [l["name"] for l in gh_state["issues"][0]["labels"]],
+            [lbl["name"] for lbl in gh_state["issues"][0]["labels"]],
             ["agy:pr-opened"],
         )
 

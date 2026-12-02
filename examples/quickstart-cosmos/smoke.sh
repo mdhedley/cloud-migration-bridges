@@ -2,14 +2,17 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-export PATH="$HOME/.local/bin:$HOME/.local/go/bin:$HOME/.local/dotnet:$PATH"
-if [ -d "$HOME/.local/jdk-21" ]; then
+export PATH="$PATH:$HOME/.local/bin:$HOME/.local/go/bin:$HOME/.local/dotnet"
+if [ -z "${JAVA_HOME:-}" ] && [ -d "$HOME/.local/jdk-21" ]; then
   export JAVA_HOME="$HOME/.local/jdk-21"
-  export PATH="$JAVA_HOME/bin:$PATH"
 fi
-if [ -d "$HOME/.local/dotnet" ]; then
+if [ -n "${JAVA_HOME:-}" ] && [ -d "$JAVA_HOME/bin" ] && [[ ":$PATH:" != *":$JAVA_HOME/bin:"* ]]; then
+  export PATH="$PATH:$JAVA_HOME/bin"
+fi
+if [ -z "${DOTNET_ROOT:-}" ] && [ -d "$HOME/.local/dotnet" ]; then
   export DOTNET_ROOT="$HOME/.local/dotnet"
 fi
+GO_BIN="${GO:-go}"
 
 ENDPOINT="${COSMOS_ENDPOINT:-https://127.0.0.1:8082/}"
 KEY="${COSMOS_KEY:-C2y6yDjf5/R+ob0N8A7Cgv30VRDJIWEHLM+4QDU5DE2nQ9nDuVTqobD4b8mGGyPMbIZnqyMsEcaGQy67XIw/Jw==}"
@@ -113,6 +116,6 @@ echo "[quickstart-cosmos] Running .NET snippet..."
 (cd "$SCRIPT_DIR/snippets/dotnet" && QUICKSTART_RUN_ID="${RUN_ID}-dotnet" dotnet run --nologo)
 
 echo "[quickstart-cosmos] Running Go snippet..."
-(cd "$SCRIPT_DIR/snippets/go" && QUICKSTART_RUN_ID="${RUN_ID}-go" GOWORK=off GOTOOLCHAIN=local go run .)
+(cd "$SCRIPT_DIR/snippets/go" && QUICKSTART_RUN_ID="${RUN_ID}-go" GOWORK=off GOTOOLCHAIN=local "$GO_BIN" run .)
 
 echo "[quickstart-cosmos] ALL 5 LANGUAGES PASSED"
