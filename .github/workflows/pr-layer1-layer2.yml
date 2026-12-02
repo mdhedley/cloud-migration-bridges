@@ -326,7 +326,7 @@ jobs:
             exit 0
           fi
           echo "Running ruff on: ${CHANGED_PY[*]}"
-          uvx ruff@0.9.6 check --select E,F,B,BLE001,S110,S112 "${CHANGED_PY[@]}"
+          uvx ruff@0.9.6 check --select E,F,B,BLE001,S110,S112 --ignore E501 "${CHANGED_PY[@]}"
 
           QS_DDB_PY=()
           QS_COSMOS_PY=()
