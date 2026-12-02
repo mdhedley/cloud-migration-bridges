@@ -66,7 +66,7 @@ Key reconciled wire behaviors guaranteed by the Stage 1 Azure bridges:
 
 ```hcl
 module "fulfillment_cosmos" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/azure-cosmos-nosql?ref=v0.1.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/azure-cosmos-nosql?ref=v0.5.0"
 
   project_id          = var.gcp_project_id
   region              = "us-central1"
@@ -79,7 +79,7 @@ module "fulfillment_cosmos" {
 }
 
 module "fulfillment_servicebus" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/azure-servicebus-queues?ref=v0.1.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/azure-servicebus-queues?ref=v0.5.0"
 
   project_id          = var.gcp_project_id
   region              = "us-central1"
@@ -91,7 +91,7 @@ module "fulfillment_servicebus" {
 }
 
 module "fulfillment_functions" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/serverless-runtime-shims?ref=v0.1.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/serverless-runtime-shims?ref=v0.5.0"
 
   project_id          = var.gcp_project_id
   region              = "us-central1"

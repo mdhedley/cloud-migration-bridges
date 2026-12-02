@@ -241,7 +241,7 @@ All Tier-1 Terraform modules expose uniform identity and audit variables alongsi
 
 ```hcl
 module "s3_hipaa_bridge" {
-  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/aws-s3-advanced?ref=v0.1.0"
+  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/aws-s3-advanced?ref=v0.5.0"
 
   project_id          = var.project_id
   region              = var.region

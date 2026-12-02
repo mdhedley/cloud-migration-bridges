@@ -20,5 +20,7 @@ CGO_ENABLED=0 go build -o ../../bin/bridge-compass ./cmd/bridge-compass
    - Generates `terraform fmt`-compliant starter HCL (`versions.tf`, `variables.tf`, `main.tf`, `outputs.tf`) referencing `//terraform/modules/<bridge>` and exporting `app_env_vars` and `stage2_sdk_config`.
 3. **`bridge-compass plan-evolution <path> [--target-stage 1|2|3|all] [--format markdown|json] [--output <file>]`**
    - Maps file/line call sites from **Stage 1 (Wire Bridge)** → **Stage 2 (Wrapper SDK, e.g., `cloud-migration-bridges-*` / `@cloud-migration-bridges/*`)** → **Stage 3 (`deployment_topology = "resources_only"` Native GCP)**.
+4. **`bridge-compass version`** (or `--version` / `-v`)
+   - Prints the installed release version (currently `bridge-compass v0.5.0`).
 
 See [`docs/architecture/05-bridge-compass-and-conformance.md`](../../docs/architecture/05-bridge-compass-and-conformance.md) and [`manifests/schema.json`](../../manifests/schema.json).

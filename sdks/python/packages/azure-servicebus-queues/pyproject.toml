@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "cloud-migration-bridges-azure-servicebus-queues"
-version = "0.1.0"
+version = "0.5.0"
 description = "Stage 2 source-compatible Azure Service Bus & Azure Queue Storage wrappers backed by Cloud Pub/Sub with 4-layer audit attribution"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }

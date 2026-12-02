@@ -266,7 +266,7 @@ jobs:
 
 ---
 
-## 7. Live-GCP Layer 3 Full E2E Cohort Harness Specification (`F44` — Mandatory Pre-`v1.0.0` Gate)
+## 7. Live-GCP Layer 3 Full E2E Cohort Harness Specification (`F44` — Mandatory Pre-`v0.5.0` Gate)
 
 ### 7.1 Explicit Clarification: Opaque-Box E2E Tier 3 vs. Layer 3 Live-GCP
 
@@ -277,7 +277,7 @@ Do not confuse **E2E Tier 3** with **Layer 3 Live-GCP**:
 | **Harness & Scope** | [`conformance/e2e/suites/tier3_pairwise.py`](../../conformance/e2e/suites/tier3_pairwise.py) (`34` cross-feature pairwise tests) + [`tier4_scenarios.py`](../../conformance/e2e/suites/tier4_scenarios.py) (`14` scenarios) + Tiers 1–2 (`280` tests) = `328` tests | [`conformance/cohort/cohort-catalog.json`](../../conformance/cohort/cohort-catalog.json) (`C-01`..`C-14` covering all `15/15` bridges: Tier-1 + Tier-2, Firestore/Spanner/ephemeral Bigtable profiles, storage CLIs/Parquet, and Cloud Run drain) + live Tier 3/4 E2E probes + Stage 3 native SDK readback + Cloud Audit Logs |
 | **Execution Target** | Local Stage 1 Go binaries backed by local emulators & `conformance/mockgcp/` (`$0.00`) | Real provisioned Terraform stacks (`100`-PU Cloud Spanner, Firestore, Pub/Sub, GCS, KMS, `kind` + Cloud Run Distroless containers, ephemeral Bigtable window) in `gcp-migration-bridges-ci` (`us-central1`) |
 | **Current Status** | **COMPLETE** (`328/328 PASS` in PR #34 / `M6 Phase 1`) | **COMPLETE (`M9` / `F44`, PRs #50–#63):** `conformance/cohort/{terraform,runner}/`, `Makefile` `cohort-*` targets, `weekly-layer3-train.yml` fixes, and live `cohort_filter=all` certification on `gcp-migration-bridges-ci` implemented and verified. |
-| **Release Policy** | Required on every PR / `M6` | At least **1 full 100% green Layer 3 Live-GCP run (`cohort_filter=all`)** is a **hard blocker before tagging `v1.0.0`** |
+| **Release Policy** | Required on every PR / `M6` | At least **1 full 100% green Layer 3 Live-GCP run (`cohort_filter=all`)** is a **hard blocker before tagging `v0.5.0`** (and subsequent GA releases) |
 
 ### 7.2 Concrete Engineering Deliverables for `F44` (`M9`)
 
@@ -302,9 +302,9 @@ Do not confuse **E2E Tier 3** with **Layer 3 Live-GCP**:
    2. **Numeric Unix Epoch for `EXPIRES_EPOCH`:** Compute numeric epoch seconds (e.g., `EXPIRES_EPOCH=$(( $(date +%s) + 2700 ))`) instead of ISO-8601 `${{ github.run_started_at }}`, because GCP resource labels forbid `:` characters and [`reap.sh`](../../infra/ci-bootstrap/gcp/janitor/reap.sh) evaluates numeric comparison `$2 < now`.
    3. **Runner Toolchains & Full Manual Certification Tagging:** Install/configure `terraform`, `go`, `python`, `gcloud`, Docker Buildx, and `kind` (for K8s sidecar cohorts) inside `live-gcp-cohort`, and advance `last-green-layer3-train` on successful full `workflow_dispatch` certification runs (`inputs.cohort_filter == 'all'`) as well as `schedule` runs.
 
-### 7.3 Mandatory Pre-`v1.0.0` `M9` Certification Exit Criteria
+### 7.3 Mandatory Pre-`v0.5.0` `M9` Certification Exit Criteria
 
-Before cutting the `v1.0.0` release tag, maintainers MUST execute and archive **at least one complete, 100% green full Layer 3 Live-GCP cohort run** (`workflow_dispatch` with `cohort_filter=all` on `gcp-migration-bridges-ci`, spending `<= $0.45`):
+Before cutting the `v0.5.0` release tag, maintainers MUST execute and archive **at least one complete, 100% green full Layer 3 Live-GCP cohort run** (`workflow_dispatch` with `cohort_filter=all` on `gcp-migration-bridges-ci`, spending `<= $0.45`):
 - All applicable cohort applications (`C-01`..`C-14` across all `15/15` bridges with `pinnedCommit` SHAs) and live E2E Tier 3 / Tier 4 probes pass Gate A against live Cloud Run / `kind` Distroless bridges (covering `C-11` Tier-2 live, `C-12` Firestore+Spanner+Bigtable profiles, `C-13` storage CLIs/Parquet, and `C-14` rolling drain);
 - Stage 3 native GCP readback passes Gate B across Firestore, Spanner, GCS, and Pub/Sub;
 - Cloud Audit Logs (`cloudaudit.googleapis.com/data_access` + `bridge.audit.v1`) pass Gate C;

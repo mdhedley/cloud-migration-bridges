@@ -1,6 +1,6 @@
 # Cross-Instance Implementation Handoff — `cloud-migration-bridges`
 
-> **Checkpoint Date**: `2026-12-02` (`M1`–`M11` complete across `PR #2`–`PR #73`, `staging → main` release train active, `v1.0.0` untagged)
+> **Checkpoint Date**: `2026-12-02` (`M1`–`M11`, `F48` & Interactive Wasm Portal complete across `PR #2`–`PR #77`, versioned at `0.5.0`, `staging → main` release train active, `v0.5.0` untagged)
 > **Repository**: `https://github.com/mdhedley/cloud-migration-bridges` (protected `main` + `staging` integration branch)
 > **Purpose**: Self-contained resumption blueprint for starting a fresh Antigravity instance (which clones `origin/main` cleanly without prior VM-local `.agents/` or untracked planning files).
 
@@ -19,20 +19,17 @@
 | **M9 — Live-GCP Layer 3 Full E2E Cohort Certification (`F44`)** | Ephemeral live-GCP Terraform micro-stack, real `Makefile` `cohort-*` runner, `weekly-layer3-train.yml` fixes, immutable `pinnedCommit` SHAs on `C-01`..`C-14` (`15/15` bridges), live `cohort_filter=all` certification on `gcp-migration-bridges-ci` | **DONE** | PRs `#50`–`#63` |
 | **M10 — Go `1.24` 4-Bridge Wasm Kernel & Tier-B Retirement (`F47`)** | Canonical `bridges/pkg/querycore/` → `sdks/wasm/bridge-kernel.wasm` across Python/TS/Java/.NET (`0 µs` native Go), all 8 high-scale speedups (`make bench-wasm`), Tier-B Stage 2 package retirement (`80 → 40` packages: `5 core` + `35 Tier-A`, `tools/sdkgen/` removed), repo rename to `cloud-migration-bridges` & git email scrub | **DONE** | PRs `#64`–`#67` |
 | **M11 — Maintainer Automation CI OS & Pre-GA Day-0 Blockers (`F45`–`F46`)** | Path-filtered `staging → main` CI (`ci-gate`, `base-branch-guard`), PR Decision Cards, AWS Smithy/Cosmos/SQL-grammar AST drift pinning, 24/7 `tools/maintbot/`, two-mode Tier-A parity (`F45f`), native loopback HTTPS Cosmos + `/_explorer/emulator.pem` (`F46a`), 60s 5-lang quickstarts (`F46b`/`F46d`), self-healing hints (`F46c`), repro bundler (`F46e`), unmodified hero demos (`F46f`), OpenSSF Scorecard `v2.6.0` | **DONE** | PRs `#68`–`#73` |
-| **`F48` — Strict GenAI Model Garden Routing & Interactive Wasm Portal** | 4-tier zero-forced-migration GenAI routing (Anthropic Claude 4.x/5.x `:rawPredict`, OpenAI GPT-6 `/publishers/openai/v1/responses`, Gemini 4 default tier, fail-closed `bridge-semantic-strict`), `observe_test.go:874` flake fix, docs refresh, and interactive AWS/Azure → GCP API + live in-browser Wasm query translation portal | **ACTIVE** | Spec in `docs/architecture/11-genai-model-garden-routing-spec.md` |
-| **`v1.0.0` GA Release Cutover** | Manual maintainer launch checklist (flip repo `PUBLIC`, finish AWS OIDC `aws login`, enable Model Garden Anthropic/OpenAI terms in `gcp-migration-bridges-ci`, tag `v1.0.0`) | **AWAITING MAINTAINER SIGN-OFF** | — |
+| **`F48` — Strict GenAI Model Garden Routing & Interactive Wasm Portal** | 4-tier zero-forced-migration GenAI routing (Anthropic Claude 4.x/5.x `:rawPredict`, OpenAI GPT-6 `/publishers/openai/v1/responses`, Gemini 4 default tier, fail-closed `bridge-semantic-strict`), `observe_test.go:874` flake fix, full docs refresh, and interactive AWS/Azure → GCP API + live in-browser Wasm query translation portal (`docs/portal/`) | **DONE** | PRs `#74`–`#77` |
+| **`v0.5.0` Release Cutover** | Manual maintainer launch checklist (flip repo `PUBLIC`, finish AWS OIDC `aws login`, optionally enable Model Garden Anthropic/OpenAI terms in `gcp-migration-bridges-ci`, tag `v0.5.0`; `v1.0.0` GA planned after `0.5.x` field adoption) | **AWAITING MAINTAINER SIGN-OFF** | — |
 
 ### What Is Already Merged & Verified
-- **`M1`–`M11` (`F01`–`F47`)**: All 15 bridges (12 Tier-1 + 3 Tier-2 + `bridge-asl-transpiler`), `bridgecore`, `querycore` + `sdks/wasm/bridge-kernel.wasm`, **40** Stage 2 SDK packages (`5 core` + `35 Tier-A`), all composable Terraform modules (`tests/*.tftest.hcl`), `bridge-compass`, `tools/maintbot/`, `examples/{quickstart-{dynamodb,cosmos},hero-demos}/`, `docs/portal/`, `docs/playbooks/`, and the full Layer 1–3 conformance suites (`conformance/{e2e,queries,frameworks,chaos,storage-gauntlet,bilingual-fuzz,asl-and-events,canary,cohort}/`) are complete and verified (`PR #2`–`PR #73`).
+- **`M1`–`M11` (`F01`–`F47`), `F48` & Interactive Wasm Portal**: All 15 bridges (12 Tier-1 + 3 Tier-2 + `bridge-asl-transpiler`), `bridgecore`, `querycore` + `sdks/wasm/bridge-kernel.wasm`, **40** Stage 2 SDK packages (`5 core` + `35 Tier-A`, versioned `0.5.0`), all composable Terraform modules (`tests/*.tftest.hcl`, default `bridge_image_tag = "v0.5.0"`), `bridge-compass` (`v0.5.0`), `tools/maintbot/`, `examples/{quickstart-{dynamodb,cosmos},hero-demos}/`, `docs/portal/` (live GitHub Pages), `docs/playbooks/`, and the full Layer 1–3 conformance suites (`conformance/{e2e,queries,frameworks,chaos,storage-gauntlet,bilingual-fuzz,asl-and-events,canary,cohort}/`) are complete and verified (`PR #2`–`PR #77`).
 
 ---
 
-## 2. Active Follow-Up Scope & Launch Cutover Policy
+## 2. Launch Cutover Policy
 
-> **Branch & Release Policy:** All everyday PRs target **`staging`** (`base-branch-guard` blocks non-`staging` PRs to `main`). `main` advances exclusively via certified `staging → main` promotion PRs. Tagging **`v1.0.0`** (triggering [`.github/workflows/release.yml`](../../.github/workflows/release.yml)) remains a manual maintainer action after final sign-off.
-
-1. **`F48` GenAI Model Garden Routing (`docs/architecture/11-genai-model-garden-routing-spec.md`)**: Implement `bridges/internal/genai/model_catalog.go`, strict 4-tier routing without `VERTEX_FORCE_GEMINI_TRANSLATION`, Bedrock `/converse` ↔ Vertex Anthropic `:rawPredict`/`:streamRawPredict` (`global`), OpenAI `/chat/completions` ↔ `/publishers/openai/v1/responses` + `/responses` pass-through, Gemini 4 pass-through, `mockgcp` wire fidelity, `TestPublishedModelCatalogDocSync`, Layer 2 E2E & Layer 3 `C-11` updates, and the `observe_test.go:874` flake fix.
-2. **Documentation Refresh & Interactive API / Live Wasm Query Portal (`docs/portal/`)**: Keep all repository documentation synchronized with `M10`/`M11`/`F48` and provide interactive AWS/Azure → GCP component/API translation + live in-browser `bridge-kernel.wasm` query/pushdown translation in `docs/portal/`.
+> **Branch & Release Policy:** All everyday PRs target **`staging`** (`base-branch-guard` blocks non-`staging` PRs to `main`). `main` advances exclusively via certified `staging → main` promotion PRs. Tagging **`v0.5.0`** (triggering [`.github/workflows/release.yml`](../../.github/workflows/release.yml)) remains a manual maintainer action after final sign-off. (`v1.0.0` GA will follow real-world `0.5.x` adoption.)
 
 ---
 

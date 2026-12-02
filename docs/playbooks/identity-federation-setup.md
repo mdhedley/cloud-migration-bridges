@@ -510,7 +510,7 @@ Every bridge module wraps `//terraform/modules/_shared`. Here is an end-to-end p
 
 ```hcl
 module "s3_federated_bridge" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-s3-advanced?ref=v0.1.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-s3-advanced?ref=v0.5.0"
 
   project_id          = var.gcp_project_id
   region              = var.gcp_region
