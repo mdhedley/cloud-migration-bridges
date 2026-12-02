@@ -3,26 +3,27 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Cloud Migration Bridges — Interactive Compatibility Portal</title>
+  <title>Cloud Migration Bridges — Interactive API &amp; Wasm Query Portal</title>
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
   <header class="portal-header">
     <div class="container header-inner">
       <div class="brand-block">
-        <p class="eyebrow">cloud-migration-bridges &middot; Manifest-Synchronized Explorer</p>
-        <h1>Interactive Compatibility Portal</h1>
+        <p class="eyebrow">cloud-migration-bridges &middot; Manifest-Synchronized API &amp; Wasm Explorer</p>
+        <h1>AWS &amp; Azure &rarr; Google Cloud Compatibility Portal</h1>
         <p class="subtitle">
-          Explore AWS &amp; Azure to Google Cloud wire-protocol bridges across
-          <span class="badge badge-tier-1">tier-1</span> and
-          <span class="badge badge-tier-2">tier-2</span> manifests,
-          <code>FEDERATED_PRINCIPAL</code> identity modes, 5-language Stage 2 SDKs, and operation parity.
+          Select any AWS or Azure component to see its corresponding Google Cloud architecture, inspect every API function
+          (<span class="badge badge-supported">supported</span> vs <span class="badge badge-unsupported">unsupported</span>) across
+          <span class="badge badge-tier-1">tier-1</span> &amp; <span class="badge badge-tier-2">tier-2</span> manifests,
+          and translate DynamoDB, Cosmos DB, SNS, &amp; Service Bus queries live in our Go 1.24 Wasm kernel with pushdown highlighting.
         </p>
       </div>
       <div class="header-badges" id="header-kpis" aria-label="Portal summary KPIs">
+        <div class="kpi-card"><span class="kpi-value" id="kpi-components">19</span><span class="kpi-label">AWS/Azure Services</span></div>
+        <div class="kpi-card"><span class="kpi-value" id="kpi-slugs">15</span><span class="kpi-label">Canonical Bridges</span></div>
+        <div class="kpi-card"><span class="kpi-value" id="kpi-ops">169</span><span class="kpi-label">API Operations</span></div>
         <div class="kpi-card"><span class="kpi-value" id="kpi-manifests">11</span><span class="kpi-label">Manifests</span></div>
-        <div class="kpi-card"><span class="kpi-value" id="kpi-slugs">15</span><span class="kpi-label">Canonical Slugs</span></div>
-        <div class="kpi-card"><span class="kpi-value" id="kpi-ops">169</span><span class="kpi-label">Operations</span></div>
       </div>
     </div>
   </header>
@@ -30,9 +31,113 @@
   <main class="container portal-main">
     <div id="load-alert" class="alert-banner hidden" role="status"></div>
 
+    <!-- Step 1: Interactive AWS / Azure Component -> GCP Component Picker -->
+    <section class="panel" aria-labelledby="component-picker-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="component-picker-heading">1. Select an AWS or Azure Component &rarr; Corresponding GCP Component</h2>
+          <p class="muted-note">Pick a source cloud service below to see its corresponding Google Cloud target, API translation coverage, and live Wasm query translator.</p>
+        </div>
+        <div class="cloud-tabs" role="tablist" aria-label="Filter components by source cloud">
+          <button type="button" class="tab-btn active" data-cloud-tab="all" role="tab" aria-selected="true">All Clouds</button>
+          <button type="button" class="tab-btn" data-cloud-tab="aws" role="tab" aria-selected="false">AWS &rarr; GCP</button>
+          <button type="button" class="tab-btn" data-cloud-tab="azure" role="tab" aria-selected="false">Azure &rarr; GCP</button>
+          <button type="button" class="tab-btn tab-btn-wasm" id="jump-wasm-btn">Live Wasm Query Translator</button>
+        </div>
+      </div>
+      <div id="component-cards-grid" class="component-grid"></div>
+    </section>
+
+    <!-- Step 2: Interactive Selected Component Mapping + Function-to-Function Comparator -->
+    <section class="panel" id="api-translator-section" aria-labelledby="api-translator-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="api-translator-heading">2. Component &amp; API Function Mapping</h2>
+          <p class="muted-note" id="component-mapping-subtitle">Select any API function on the left to inspect its corresponding Google Cloud implementation, pushdown behavior, or migration remediation.</p>
+        </div>
+        <div class="status-pills" id="component-status-pills" aria-label="Filter operations by compatibility status"></div>
+      </div>
+      <div id="component-hero-card" class="component-hero"></div>
+      <div class="api-comparator-grid">
+        <div class="api-list-pane">
+          <div class="api-list-toolbar">
+            <input id="op-search-input" type="search" placeholder="Filter API functions (e.g. Query, PutItem, CreateTable)..." autocomplete="off">
+            <select id="op-status-select" aria-label="Operation status filter">
+              <option value="all">All Statuses</option>
+              <option value="supported">supported</option>
+              <option value="discovery_only">discovery_only</option>
+              <option value="ddl_guarded">ddl_guarded</option>
+              <option value="dev_only">dev_only</option>
+              <option value="unsupported">unsupported</option>
+            </select>
+          </div>
+          <ul id="api-function-list" class="api-function-list" aria-label="Source API operations"></ul>
+        </div>
+        <div id="api-function-inspector" class="api-inspector-pane" aria-live="polite">
+          <p class="muted-note">Click any AWS or Azure API function to see its corresponding Google Cloud API call and migration guidance.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Step 3: Live In-Browser Wasm Query & Pushdown Translator -->
+    <section class="panel wasm-panel" id="wasm-translator-section" aria-labelledby="wasm-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="wasm-heading">3. Live Wasm Query, Pushdown &amp; Filter Translator (In-Browser Go 1.24 Kernel)</h2>
+          <p class="muted-note">
+            Executes the real compiled <code>sdks/wasm/bridge-kernel.wasm</code> directly in your browser (zero server). Highlights exact GCP pushdowns
+            (<code>KeyRange</code>, sparse <code>__idx__</code> GSI shadow indexes, Firestore <code>WherePath</code>, Spanner <code>JSON_VALUE</code> SQL, Pub/Sub filters) vs. residual in-bridge evaluation and strict-mode rejections.
+          </p>
+        </div>
+        <div class="wasm-status-pill" id="wasm-kernel-status">Wasm kernel: ready to load on demand</div>
+      </div>
+
+      <div class="wasm-preset-bar">
+        <label class="filter-field wasm-preset-field">
+          <span>Choose a Query / Filter Scenario</span>
+          <select id="wasm-preset-select"></select>
+        </label>
+        <div class="wasm-preset-chips" id="wasm-preset-chips"></div>
+      </div>
+
+      <p class="muted-note" id="wasm-preset-description"></p>
+
+      <div class="wasm-workspace-grid">
+        <div class="wasm-input-pane">
+          <div class="wasm-input-header">
+            <strong id="wasm-input-title">Source Query / Filter Input</strong>
+            <button type="button" id="wasm-run-btn" class="btn-primary">Compile &amp; Run in Wasm</button>
+          </div>
+          <div id="wasm-form-fields" class="wasm-form-fields"></div>
+        </div>
+
+        <div class="wasm-output-pane" aria-live="polite">
+          <div id="wasm-pushdown-banner" class="pushdown-banner">Select a preset or click "Compile &amp; Run in Wasm" to execute live query translation.</div>
+          <div id="wasm-pushdown-split" class="pushdown-split-grid"></div>
+          <div class="gcp-preview-box">
+            <div class="preview-tabs" role="tablist" aria-label="Target GCP backend translation preview">
+              <button type="button" class="preview-tab active" data-preview-tab="firestore">Firestore Enterprise</button>
+              <button type="button" class="preview-tab" data-preview-tab="spanner">Cloud Spanner SQL</button>
+              <button type="button" class="preview-tab" data-preview-tab="bigtable">Cloud Bigtable</button>
+              <button type="button" class="preview-tab" data-preview-tab="raw">Raw Wasm Plan JSON</button>
+            </div>
+            <pre id="wasm-gcp-code" class="code-preview">Waiting for Wasm kernel execution...</pre>
+          </div>
+          <div class="wasm-eval-box">
+            <div class="wasm-eval-header">
+              <strong>Live Wasm Evaluation Against Sample Data</strong>
+              <span id="wasm-eval-meta" class="muted-note"></span>
+            </div>
+            <pre id="wasm-eval-output" class="code-preview code-preview-sm">Run a query to inspect matched/projected items.</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Full Manifest Filter, 15-Slug Index & Reference Explorer -->
     <section class="panel" aria-labelledby="filters-heading">
       <div class="panel-header">
-        <h2 id="filters-heading">Filter &amp; Search Operations</h2>
+        <h2 id="filters-heading">Full Matrix Search &amp; Filters</h2>
         <button id="reset-filters" type="button" class="btn-secondary">Reset Filters</button>
       </div>
       <div class="filters-grid">
@@ -100,7 +205,7 @@
     <section class="panel" aria-labelledby="slug-index-heading">
       <div class="panel-header">
         <h2 id="slug-index-heading">Canonical 15-Bridge Service &amp; Port Index</h2>
-        <span class="muted-note">Click any bridge slug to inspect its manifest, operations, SDKs, and limitations</span>
+        <span class="muted-note">Click any bridge slug to inspect its full manifest, wire protocols, 5-language SDKs, and limitations</span>
       </div>
       <div id="canonical-slugs-grid" class="slugs-grid"></div>
     </section>
@@ -119,11 +224,12 @@
 
   <footer class="portal-footer">
     <div class="container footer-inner">
-      <span>Generated deterministically from <code>manifests/*.manifest.json</code> by <code>scripts/generate_portal.py</code>.</span>
+      <span>Generated deterministically from <code>manifests/*.manifest.json</code> &amp; <code>sdks/wasm/bridge-kernel.wasm</code> by <code>scripts/generate_portal.py</code>.</span>
       <span>Default security posture: <code>AUTH_MODE=FEDERATED_PRINCIPAL</code> &middot; <code>SCHEMA_MODE=BILINGUAL_NATIVE</code> &middot; <code>AUTO_PROVISION_DEV=false</code></span>
     </div>
   </footer>
 
+  <script defer src="./wasm_translator.js"></script>
   <script defer src="./app.js"></script>
 </body>
 </html>

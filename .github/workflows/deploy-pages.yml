@@ -7,6 +7,8 @@ on:
       - "docs/portal/**"
       - "manifests/**"
       - "scripts/generate_portal.py"
+      - "scripts/portal_wasm_js.py"
+      - "sdks/wasm/bridge-kernel.wasm"
       - ".github/workflows/deploy-pages.yml"
   workflow_dispatch:
 
