@@ -586,10 +586,29 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 	})
 }
 
+const loopbackAuthHint = "Hint (127.0.0.1 loopback dev): for local testing without OIDC/STS, set AUTH_MODE=WORKLOAD_PASSTHROUGH (and AUTO_PROVISION_DEV=true for local DDL); see examples/quickstart-dynamodb/ or examples/quickstart-cosmos/."
+
+// AppendLoopbackAuthHint appends a concise single-line 127.0.0.1 local-dev
+// remediation hint to msg when r originates strictly from a loopback RemoteAddr.
+func AppendLoopbackAuthHint(r *http.Request, msg string) string {
+	if !IsLoopbackRequest(r) {
+		return msg
+	}
+	if strings.Contains(msg, "AUTH_MODE=WORKLOAD_PASSTHROUGH") {
+		return msg
+	}
+	if strings.TrimSpace(msg) == "" {
+		return loopbackAuthHint
+	}
+	return msg + " " + loopbackAuthHint
+}
+
 // WriteAuthError writes an authentication error onto w in the exact wire format
 // of cls (AWS JSON, AWS Query/XML, S3 REST-XML, Azure Storage XML/Cosmos/JSON).
 func WriteAuthError(w http.ResponseWriter, r *http.Request, cls protocol.Classification, err error) error {
-	ae := AsAuthError(err)
+	aeCopy := *AsAuthError(err)
+	aeCopy.Message = AppendLoopbackAuthHint(r, aeCopy.Message)
+	ae := &aeCopy
 
 	switch cls.Protocol {
 	case protocol.ProtocolAWSS3RESTXML:

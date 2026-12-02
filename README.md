@@ -11,6 +11,87 @@
 
 ---
 
+## 60-Second Local Quickstart
+
+Run unmodified AWS DynamoDB or Azure Cosmos DB NoSQL SDKs against a local **Firestore emulator + Stage 1 Go bridge** with zero cloud credentials (`AUTH_MODE=WORKLOAD_PASSTHROUGH`, `AUTO_PROVISION_DEV=true`):
+
+- **DynamoDB -> Firestore:** [`examples/quickstart-dynamodb/`](examples/quickstart-dynamodb/README.md) (`docker compose up -d --build`, endpoint `http://127.0.0.1:8081`)
+- **Cosmos DB NoSQL -> Firestore:** [`examples/quickstart-cosmos/`](examples/quickstart-cosmos/README.md) (`docker compose up -d --build`, native HTTPS `https://127.0.0.1:8082/` + `emulator.pem` via `GET /_explorer/emulator.pem`; always configure **Gateway mode**)
+- **Unmodified Official-Repo Hero Demos:** [`examples/hero-demos/`](examples/hero-demos/README.md) (`awsdocs/aws-doc-sdk-examples` `dynamodb_item_tracker` and `Azure-Samples/azure-cosmos-db-sql-api-nodejs-todo-app`)
+
+```bash
+# 1. Start DynamoDB bridge + Firestore emulator (or use examples/quickstart-cosmos/)
+cd examples/quickstart-dynamodb && docker compose up -d --build
+# Run all 5 languages end-to-end: ./smoke.sh
+```
+
+<details>
+<summary><strong>5-Language Quickstart Snippets (Python, TypeScript, Java, .NET, Go)</strong> — Stage 1 Stock SDKs (+ optional Stage 2 <code>cloud-migration-bridges</code> packages)</summary>
+
+**Python** (`boto3` / `azure-cosmos`; Stage 2: `cloud-migration-bridges-aws-dynamodb`, `cloud-migration-bridges-azure-cosmos-nosql`)
+```python
+import boto3
+ddb = boto3.client("dynamodb", endpoint_url="http://127.0.0.1:8081", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
+ddb.put_item(TableName="Orders", Item={"PK": {"S": "qs-1"}, "SK": {"S": "v1"}, "msg": {"S": "ok"}})
+print(ddb.get_item(TableName="Orders", Key={"PK": {"S": "qs-1"}, "SK": {"S": "v1"}})["Item"])
+
+from azure.cosmos import CosmosClient  # curl -fsSk https://127.0.0.1:8082/_explorer/emulator.pem -o emulator.pem
+cosmos = CosmosClient("https://127.0.0.1:8082/", credential="<emulator-key>", connection_mode="Gateway", connection_verify="emulator.pem")
+c = cosmos.get_database_client("shop").get_container_client("orders")
+c.upsert_item({"id": "qs-1", "pk": "qs-1", "msg": "ok"})
+print(list(c.query_items(query="SELECT * FROM c WHERE c.pk = @pk", parameters=[{"name": "@pk", "value": "qs-1"}])))
+```
+
+**TypeScript** (`@aws-sdk/client-dynamodb` / `@azure/cosmos`; Stage 2: `@cloud-migration-bridges/aws-dynamodb`, `@cloud-migration-bridges/azure-cosmos-nosql`)
+```ts
+import { DynamoDBClient, PutItemCommand, GetItemCommand } from "@aws-sdk/client-dynamodb";
+const ddb = new DynamoDBClient({ region: "us-east-1", endpoint: "http://127.0.0.1:8081", credentials: { accessKeyId: "test", secretAccessKey: "test" } });
+await ddb.send(new PutItemCommand({ TableName: "Orders", Item: { PK: { S: "qs-1" }, SK: { S: "v1" } } }));
+console.log((await ddb.send(new GetItemCommand({ TableName: "Orders", Key: { PK: { S: "qs-1" }, SK: { S: "v1" } } }))).Item);
+
+import { CosmosClient } from "@azure/cosmos"; // Run with NODE_EXTRA_CA_CERTS=emulator.pem
+const cosmos = new CosmosClient({ endpoint: "https://127.0.0.1:8082/", key: "<emulator-key>", connectionPolicy: { enableEndpointDiscovery: false } });
+await cosmos.database("shop").container("orders").items.upsert({ id: "qs-1", pk: "qs-1", msg: "ok" });
+```
+
+**Java** (`software.amazon.awssdk:dynamodb` / `com.azure:azure-cosmos`; Stage 2: `io.github.mdhedley:aws-dynamodb`, `io.github.mdhedley:azure-cosmos-nosql`)
+```java
+var ddb = DynamoDbClient.builder().endpointOverride(URI.create("http://127.0.0.1:8081"))
+    .region(Region.US_EAST_1).credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test"))).build();
+ddb.putItem(PutItemRequest.builder().tableName("Orders").item(Map.of("PK", AttributeValue.fromS("qs-1"), "SK", AttributeValue.fromS("v1"))).build());
+
+// Import emulator.pem into truststore.p12 via keytool (-Djavax.net.ssl.trustStore=truststore.p12)
+try (var cosmos = new CosmosClientBuilder().endpoint("https://127.0.0.1:8082/").key("<emulator-key>")
+        .gatewayMode().endpointDiscoveryEnabled(false).buildClient()) {
+    cosmos.getDatabase("shop").getContainer("orders").upsertItem(Map.of("id", "qs-1", "pk", "qs-1"), new PartitionKey("qs-1"), null);
+}
+```
+
+**.NET** (`AWSSDK.DynamoDBv2` / `Microsoft.Azure.Cosmos`; Stage 2: `CloudMigrationBridges.Aws.DynamoDb`, `CloudMigrationBridges.Azure.Cosmos`)
+```csharp
+using var ddb = new AmazonDynamoDBClient(new BasicAWSCredentials("test", "test"), new AmazonDynamoDBConfig { ServiceURL = "http://127.0.0.1:8081" });
+await ddb.PutItemAsync("Orders", new() { ["PK"] = new("qs-1"), ["SK"] = new("v1") });
+
+// Validate emulator.pem via HttpClientFactory (cross-platform) or SSL_CERT_FILE=emulator.pem
+using var cosmos = new CosmosClient("https://127.0.0.1:8082/", "<emulator-key>", new CosmosClientOptions { ConnectionMode = ConnectionMode.Gateway });
+await cosmos.GetContainer("shop", "orders").UpsertItemAsync(new { id = "qs-1", pk = "qs-1" }, new PartitionKey("qs-1"));
+```
+
+**Go** (`aws-sdk-go-v2/service/dynamodb` / `azcosmos`; Stage 2: `github.com/mdhedley/cloud-migration-bridges/sdks/go/...`)
+```go
+ddb := dynamodb.NewFromConfig(cfg, func(o *dynamodb.Options) { o.BaseEndpoint = aws.String("http://127.0.0.1:8081") })
+_, _ = ddb.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String("Orders"), Item: map[string]types.AttributeValue{"PK": &types.AttributeValueMemberS{Value: "qs-1"}, "SK": &types.AttributeValueMemberS{Value: "v1"}}})
+
+cred, _ := azcosmos.NewKeyCredential("<emulator-key>") // Load emulator.pem into tls.Config.RootCAs via azcore.ClientOptions.Transport
+client, _ := azcosmos.NewClientWithKey("https://127.0.0.1:8082/", cred, clientOpts)
+cont, _ := client.NewContainer("shop", "orders")
+_, _ = cont.UpsertItem(ctx, azcosmos.NewPartitionKeyString("qs-1"), []byte(`{"id":"qs-1","pk":"qs-1"}`), nil)
+```
+
+</details>
+
+---
+
 ## Why `cloud-migration-bridges`?
 
 Moving compute containers or VMs from AWS and Azure to GCP is straightforward; rewriting thousands of call sites coupled to proprietary data planes (`DynamoDB`, `Cosmos DB`, `SQS/SNS`, `Service Bus`, `Kinesis`, `Event Hubs`, `Azure Blob Storage`, `Secrets Manager`, `Key Vault`, `Lambda`, `Azure Functions`) is what stalls cloud migrations for quarters.
@@ -65,10 +146,10 @@ flowchart LR
 - [**05 — `bridge-compass` CLI & Conformance Testing**](docs/architecture/05-bridge-compass-and-conformance.md) — Static compatibility scanner design and cross-stage bilingual round-trip gates.
 - [**06 — Identity, Principal Attribution & Cloud Audit Architecture**](docs/architecture/06-identity-and-audit-architecture.md) — `FEDERATED_PRINCIPAL` (GCP Workforce/Workload Identity Federation + Built-in AWS STS & SigV4 verifier), `VERIFIED_HMAC_MAPPING`, `WORKLOAD_PASSTHROUGH`, and 4-layer Cloud Audit Logs attribution.
   - [**Identity Federation Setup Guide (GCP, AWS & Azure)**](docs/playbooks/identity-federation-setup.md) — Step-by-step Terraform and CLI setup across Google Cloud, Microsoft Entra ID, and AWS (runtime OIDC/STS, hybrid EKS/IAM, KMS session sealing, and Cloud Audit Log verification).
-- [**07 — 3-Layer Testing Strategy, Reference App Cohort & CI FinOps**](docs/architecture/07-testing-strategy-and-cost-governance.md) — Layer 1/2 local Unit, Emulator/`mockgcp`, and `F34` ORM/framework conformance (`$0` PR CI), plus Layer 3 (`F44`) live-GCP cohort across **14 cohort apps / 15 bridges** (`Apache-2.0`/`MIT`/`MIT-0`) via the **Weekly Test Train** (`<$5/mo`, anti-PR-storm singleton lock, 30m TTL Reaper, and `$25/mo` billing kill-switch) and planned `F46d` cold-user quickstart smoke gate.
+- [**07 — 3-Layer Testing Strategy, Reference App Cohort & CI FinOps**](docs/architecture/07-testing-strategy-and-cost-governance.md) — Layer 1/2 local Unit, Emulator/`mockgcp`, and `F34` unmodified 5-language ORM/framework conformance (`$0` PR CI), plus Layer 3 (`F44`) live-GCP cohort across **14 cohort apps / 15 bridges** (`Apache-2.0`/`MIT`/`MIT-0`) and real CLI interoperability (`rclone`, `terraform`, `duckdb`) via the **Weekly Test Train** (`<$5/mo`, anti-PR-storm singleton lock, 30m TTL Reaper, and `$25/mo` billing kill-switch) alongside the `F46d` cold-user local & live Cloud Run 5-language quickstart smoke gate.
 - [**08 — Platform Drift Defense, Semantic Fidelity & Day-2 Production Resilience**](docs/architecture/08-platform-drift-and-production-resilience.md) — Multi-cloud spec locks & live wire probes (`F31`), weekly unpinned polyglot SDK wire canaries (`F32`), Stage 2 Tier-A/core tiering & Category 0 graduation (`F33`), fail-loudly `BRIDGE_SEMANTIC_MODE=strict` guards & `F34` Layer 2 ORM/framework conformance gates, sanitized staging traffic replay (`F35`), sidecar `SIGTERM` drain, `X-Bridge-Error-Origin`, `bridge-compass doctor`, and exit-ramp burn-down telemetry (`F36`), and the `>= 1,500`-vector differential query/filter conformance corpus & 4-way backend pushdown equivalence gate (`F37`).
 - [**09 — Adversarial Battle-Testing, Concurrency Chaos & Conformance Gauntlets**](docs/architecture/09-adversarial-battle-testing-and-chaos-gauntlets.md) — Differential SigV4/SAS crypto fuzzing (`F38`), Mini-Jepsen multi-worker linearizability & millisecond lease-expiry chaos (`F39`), `ceph/s3-tests` + `>32`-block GCS Compose + `rclone` + `terraform` S3/DDB dogfooding (`F40`), CBOR/EventStream/AMQP split-frame & TCP `RST` leak torture (`F41`), stateful Stage 1 ↔ Stage 3 `BILINGUAL_NATIVE` ping-pong fuzzing (`F42`), and Step Functions ASL & serverless event-envelope conformance (`F43`).
-- [**10 — Maintainer Automation, Upstream Drift Repair, Two-Mode Tier-A Parity & Go 1.24 Wasm Kernel OS**](docs/architecture/10-maintainer-automation-drift-and-triage-os.md) — Post-`M9` execution sequence (`M10` `F47` Go `1.24` 4-bridge Sans-I/O Wasm kernel + 8 high-scale speedups → `M11` `F45a`–`F45f` CI OS with streamlined two-mode Tier-A parity & AWS Smithy 2.0 AST drift pinning → `F46a`–`F46f` Day-0 launch blockers including the planned `F46d` cold-user quickstart smoke gate) prior to `v1.0.0`.
+- [**10 — Maintainer Automation, Upstream Drift Repair, Two-Mode Tier-A Parity & Go 1.24 Wasm Kernel OS**](docs/architecture/10-maintainer-automation-drift-and-triage-os.md) — Post-`M9` execution sequence (`M10` `F47` Go `1.24` 4-bridge Sans-I/O Wasm kernel + 8 high-scale speedups → `M11` `F45a`–`F45f` CI OS with streamlined two-mode Tier-A parity & AWS Smithy 2.0 AST drift pinning → `F46a`–`F46f` Day-0 launch blockers including the `F46d` cold-user local & live Cloud Run 5-language quickstart smoke gate and `F46f` unmodified hero demos) prior to `v1.0.0`.
 - [**Execution Plan & Open-Source Launch Roadmap**](docs/plan/execution-and-oss-launch-plan.md) — Wave 0–4 engineering plan, `F31`–`F43` resilience, query oracle & chaos battle-testing workstreams, release channels, SLSA security, and OSS launch checklist.
 
 ### 3. Tier-1 Service Bridge Requirement Specifications (`docs/specs/tier-1/`)
@@ -104,7 +185,8 @@ flowchart LR
 - [`sdks/`](sdks/) — Optional Stage 2 source-compatible wrapper SDK workspace (Python, TypeScript, Java, C#/.NET, Go) with **40 packages** (`5` `core` packages with `Stage2SDKConfig` + `Stage2Envelope` and `35` Tier-A stateful bridge packages across `01`–`04`, `09`–`11`; Tier-B services use Stage 1 Go Gateways → Stage 3 native GCP + optional `core`).
 - [`terraform/`](terraform/) — Composable GCP Terraform module catalog.
 - [`tools/bridge-compass/`](tools/bridge-compass/) — Pre-migration compatibility assessment, Category 0 graduation & evolution CLI workspace.
-- [`conformance/`](conformance/) — 3-Layer test suite: Layer 1/2 Golden vectors, weekly live AWS/Azure drift recorder, Local GCP Emulators + `mockgcp`, and `F34` ORM/framework conformance; plus Layer 3 (`F44`) [`cohort-catalog.json`](conformance/cohort/cohort-catalog.json) (**14 live-GCP cohort apps / 15 bridges**) and planned `F46d` cold-user quickstart smoke gate.
+- [`examples/`](examples/) — 60-second local quickstarts ([`quickstart-dynamodb/`](examples/quickstart-dynamodb/README.md), [`quickstart-cosmos/`](examples/quickstart-cosmos/README.md)) and unmodified official-repo hero demos ([`hero-demos/`](examples/hero-demos/README.md)).
+- [`conformance/`](conformance/) — 3-Layer test suite: Layer 1/2 Golden vectors, weekly live AWS/Azure drift recorder, Local GCP Emulators + `mockgcp`, and `F34` unmodified 5-language ORM/framework conformance; plus Layer 3 (`F44`) [`cohort-catalog.json`](conformance/cohort/cohort-catalog.json) (**14 live-GCP cohort apps / 15 bridges**, real `rclone`/`terraform`/`duckdb`) and `F46d` cold-user local & live Cloud Run 5-language quickstart smoke gate.
 - [`infra/ci-bootstrap/`](infra/ci-bootstrap/) — One-command keyless OIDC, TTL Reaper, and budget-guardrail Terraform bootstrap across GCP (`$25` kill-switch), AWS (`$10`), Azure (`$10`), and GitHub Actions.
 
 ---

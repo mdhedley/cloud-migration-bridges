@@ -1,0 +1,67 @@
+services:
+  firestore:
+    image: gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators
+    command:
+      - gcloud
+      - beta
+      - emulators
+      - firestore
+      - start
+      - --host-port=0.0.0.0:8080
+    environment:
+      CLOUDSDK_CORE_PROJECT: demo-project
+    ports:
+      - "18080:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/ >/dev/null || exit 1"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+
+  tls-init:
+    image: gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        if [ ! -s /tls/cert.pem ] || [ ! -s /tls/key.pem ]; then
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+            -days 30 -subj "/O=cloud-migration-bridges-local-dev/CN=127.0.0.1" \
+            -addext "subjectAltName=DNS:localhost,IP:127.0.0.1,IP:::1" \
+            -addext "basicConstraints=critical,CA:TRUE" \
+            -addext "keyUsage=critical,digitalSignature,keyCertSign" \
+            -addext "extendedKeyUsage=serverAuth" \
+            -keyout /tls/key.pem -out /tls/cert.pem
+          chmod 644 /tls/cert.pem /tls/key.pem
+        fi
+    volumes:
+      - tls_data:/tls
+
+  azure-cosmos-nosql:
+    build:
+      context: ../../bridges
+      dockerfile: Dockerfile.bridge
+      args:
+        BRIDGE: azure-cosmos-nosql
+    depends_on:
+      firestore:
+        condition: service_healthy
+      tls-init:
+        condition: service_completed_successfully
+    ports:
+      - "8082:8082"
+    volumes:
+      - tls_data:/tls:ro
+    environment:
+      BRIDGE_LISTEN_ADDR: "0.0.0.0:8082"
+      AUTH_MODE: "WORKLOAD_PASSTHROUGH"
+      BRIDGE_ALLOW_NON_LOOPBACK_PASSTHROUGH: "true"
+      AUTO_PROVISION_DEV: "true"
+      ALLOW_DESTRUCTIVE_DEV: "true"
+      GCP_PROJECT_ID: "demo-project"
+      FIRESTORE_EMULATOR_HOST: "firestore:8080"
+      BRIDGE_TLS_CERT_FILE: "/tls/cert.pem"
+      BRIDGE_TLS_KEY_FILE: "/tls/key.pem"
+
+volumes:
+  tls_data:

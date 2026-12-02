@@ -769,3 +769,119 @@ func TestPipelineErrorOriginSuppressionMetricsLogsObserveAndSTS(t *testing.T) {
 		t.Fatalf("HandleUserDelegationKey(nil deriver) = (%d, origin=%q)", udkRR.Code, udkRR.Header().Get(errmap.HeaderBridgeErrorOrigin))
 	}
 }
+
+func TestPipelineLoopbackHintsAndStrictDefaults(t *testing.T) {
+	// Default ConfigFromLookup(nil) preserves FEDERATED_PRINCIPAL and AUTO_PROVISION_DEV=false.
+	cfg, err := ConfigFromLookup(nil)
+	if err != nil {
+		t.Fatalf("ConfigFromLookup(nil): %v", err)
+	}
+	if cfg.AuthMode != auth.AuthModeFederatedPrincipal || cfg.CPGuard.AutoProvisionDev {
+		t.Fatalf("unexpected defaults: AuthMode=%q AutoProvisionDev=%v", cfg.AuthMode, cfg.CPGuard.AutoProvisionDev)
+	}
+
+	// Pipeline auth denial on loopback vs non-loopback RemoteAddr.
+	pAuth, err := NewPipeline(t.Context(), PipelineOptions{
+		Config: Config{
+			BridgeName: "aws-dynamodb",
+			AuthMode:   auth.AuthModeFederatedPrincipal,
+			ListenAddr: "127.0.0.1:0",
+		},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}),
+	})
+	if err != nil {
+		t.Fatalf("NewPipeline(auth): %v", err)
+	}
+	defer func() { _ = pAuth.Telemetry.Shutdown(t.Context()) }()
+
+	reqLoopAuth := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8081/", strings.NewReader(`{}`))
+	reqLoopAuth.RemoteAddr = "127.0.0.1:51000"
+	reqLoopAuth.Header.Set("Content-Type", protocol.ContentTypeAWSJSON10)
+	reqLoopAuth.Header.Set("X-Amz-Target", "DynamoDB_20120810.ListTables")
+	rrLoopAuth := httptest.NewRecorder()
+	pAuth.ServeHTTP(rrLoopAuth, reqLoopAuth)
+	if rrLoopAuth.Code != http.StatusBadRequest || rrLoopAuth.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginBridgeAuth) {
+		t.Fatalf("loopback auth err = (%d, origin=%q)", rrLoopAuth.Code, rrLoopAuth.Header().Get(errmap.HeaderBridgeErrorOrigin))
+	}
+	if !strings.Contains(rrLoopAuth.Body.String(), "AUTH_MODE=WORKLOAD_PASSTHROUGH") {
+		t.Fatalf("pipeline auth loopback missing hint: %s", rrLoopAuth.Body.String())
+	}
+
+	reqRemoteAuth := httptest.NewRequest(http.MethodPost, "http://localhost:8081/", strings.NewReader(`{}`))
+	reqRemoteAuth.RemoteAddr = "203.0.113.5:51000"
+	reqRemoteAuth.Host = "localhost"
+	reqRemoteAuth.Header.Set("Content-Type", protocol.ContentTypeAWSJSON10)
+	reqRemoteAuth.Header.Set("X-Amz-Target", "DynamoDB_20120810.ListTables")
+	rrRemoteAuth := httptest.NewRecorder()
+	pAuth.ServeHTTP(rrRemoteAuth, reqRemoteAuth)
+	if strings.Contains(rrRemoteAuth.Body.String(), "AUTH_MODE=WORKLOAD_PASSTHROUGH") {
+		t.Fatalf("pipeline non-loopback leaked hint: %s", rrRemoteAuth.Body.String())
+	}
+
+	// Pipeline cpguard denial on loopback vs non-loopback X-Forwarded-For.
+	pCP, err := NewPipeline(t.Context(), PipelineOptions{
+		Config: Config{
+			BridgeName: "aws-dynamodb",
+			AuthMode:   auth.AuthModeWorkloadPassthrough,
+			ListenAddr: "127.0.0.1:0",
+		},
+		OperationClassifier: func(r *http.Request, cls protocol.Classification) (cpguard.EvalRequest, bool) {
+			return cpguard.EvalRequest{Operation: "CreateTable", Class: cpguard.ClassControlWrite, Resource: "Orders"}, true
+		},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}),
+	})
+	if err != nil {
+		t.Fatalf("NewPipeline(cpguard): %v", err)
+	}
+	defer func() { _ = pCP.Telemetry.Shutdown(t.Context()) }()
+
+	reqLoopCP := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8081/", strings.NewReader(`{"TableName":"Orders"}`))
+	reqLoopCP.RemoteAddr = "127.0.0.1:52000"
+	reqLoopCP.Header.Set("Content-Type", protocol.ContentTypeAWSJSON10)
+	reqLoopCP.Header.Set("X-Amz-Target", "DynamoDB_20120810.CreateTable")
+	rrLoopCP := httptest.NewRecorder()
+	pCP.ServeHTTP(rrLoopCP, reqLoopCP)
+	if rrLoopCP.Code != http.StatusBadRequest || rrLoopCP.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginBridgeCPGuard) {
+		t.Fatalf("loopback cpguard err = (%d, origin=%q)", rrLoopCP.Code, rrLoopCP.Header().Get(errmap.HeaderBridgeErrorOrigin))
+	}
+	if !strings.Contains(rrLoopCP.Body.String(), "AUTO_PROVISION_DEV=true") {
+		t.Fatalf("pipeline cpguard loopback missing hint: %s", rrLoopCP.Body.String())
+	}
+
+	reqXFFCP := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8081/", strings.NewReader(`{"TableName":"Orders"}`))
+	reqXFFCP.RemoteAddr = "127.0.0.1:52001"
+	reqXFFCP.Header.Set("X-Forwarded-For", "198.51.100.7")
+	reqXFFCP.Header.Set("Content-Type", protocol.ContentTypeAWSJSON10)
+	reqXFFCP.Header.Set("X-Amz-Target", "DynamoDB_20120810.CreateTable")
+	rrXFFCP := httptest.NewRecorder()
+	pCP.ServeHTTP(rrXFFCP, reqXFFCP)
+	if strings.Contains(rrXFFCP.Body.String(), "127.0.0.1 loopback dev") {
+		t.Fatalf("pipeline cpguard with non-loopback XFF leaked hint: %s", rrXFFCP.Body.String())
+	}
+
+	// WriteWireError directly with OriginBridgeAuth DomainError on loopback.
+	reqWire := httptest.NewRequest(http.MethodGet, "https://127.0.0.1:8082/dbs", nil)
+	reqWire.RemoteAddr = "127.0.0.1:53000"
+	rrWire := httptest.NewRecorder()
+	err = WriteWireError(rrWire, reqWire, protocol.Classification{Protocol: protocol.ProtocolAzureREST, AzureSurface: "cosmos"}, &errmap.DomainError{
+		Kind:         errmap.KindUnauthenticated,
+		Origin:       errmap.OriginBridgeAuth,
+		Code:         "Unauthorized",
+		HTTPStatus:   http.StatusUnauthorized,
+		Message:      "auth token required",
+		ExtraHeaders: map[string]string{"X-Ms-Authentication-Error-Detail": "auth token required"},
+	})
+	if err != nil {
+		t.Fatalf("WriteWireError(OriginBridgeAuth): %v", err)
+	}
+	if !strings.Contains(rrWire.Body.String(), "AUTH_MODE=WORKLOAD_PASSTHROUGH") {
+		t.Fatalf("WriteWireError(OriginBridgeAuth) missing hint: %s", rrWire.Body.String())
+	}
+	if detail := rrWire.Header().Get("X-Ms-Authentication-Error-Detail"); !strings.Contains(detail, "AUTH_MODE=WORKLOAD_PASSTHROUGH") || strings.ContainsAny(detail, "\r\n") {
+		t.Fatalf("X-Ms-Authentication-Error-Detail unexpected: %q", detail)
+	}
+}

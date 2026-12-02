@@ -41,6 +41,10 @@ func FuzzSanitizeCapture(f *testing.F) {
 
 		b64Payload := base64.StdEncoding.EncodeToString([]byte(mPayload))
 		fnMarker := "FUZZFN_" + strings.ToUpper(mPayload)
+		exprNameKey := "#n_" + mPayload
+		exprValKey := ":v_" + mPayload
+		cosmosParamKey := "@p_" + mPayload
+		fieldMarker := "fld_" + mPayload
 		itemPayload := map[string]any{
 			mPayload: map[string]any{"S": mPayload},
 			"status": map[string]any{"S": mPayload},
@@ -59,23 +63,35 @@ func FuzzSanitizeCapture(f *testing.F) {
 			},
 		}
 		jsonBodyWithCode, _ := json.Marshal(map[string]any{
-			"TableName":        mPayload,
-			"Plaintext":        b64Payload,
-			"CiphertextBlob":   b64Payload,
-			"SecretString":     mPayload,
-			"SecretBinary":     b64Payload,
-			"code":             mPayload,
-			"Code":             mPayload,
-			"__type":           mPayload,
-			"Item":             itemPayload,
-			"query":            "SELECT * FROM c WHERE " + fnMarker + "(c." + mPayload + ") = '" + mPayload + "' AND ST_" + fnMarker + "(1) = 1",
-			"Statement":        fnMarker + "(1)",
-			"FilterExpression": fnMarker + "(" + mPayload + ")",
+			"TableName":              mPayload,
+			"Plaintext":              b64Payload,
+			"CiphertextBlob":         b64Payload,
+			"SecretString":           mPayload,
+			"SecretBinary":           b64Payload,
+			"code":                   mPayload,
+			"Code":                   mPayload,
+			"__type":                 mPayload,
+			"Item":                   itemPayload,
+			"query":                  "SELECT * FROM c WHERE " + fnMarker + "(c." + fieldMarker + ") = '" + mPayload + "' AND c." + fieldMarker + " = " + cosmosParamKey + " AND ST_" + fnMarker + "(1) = 1",
+			"parameters":             []any{map[string]any{"name": cosmosParamKey, "value": mPayload}},
+			"Statement":              fnMarker + "(1)",
+			"KeyConditionExpression": fieldMarker + " = " + exprValKey,
+			"FilterExpression":       exprNameKey + " = " + exprValKey + " AND " + fnMarker + "(" + mPayload + ")",
+			"ExpressionAttributeNames": map[string]any{
+				exprNameKey: fieldMarker,
+			},
+			"ExpressionAttributeValues": map[string]any{
+				exprValKey: map[string]any{"S": mPayload},
+			},
 			"nested": map[string]any{
 				"query":            fnMarker + "(1)",
 				"Statement":        fnMarker + "(2)",
 				"FilterExpression": fnMarker + "(3)",
 			},
+		})
+		correlatedCosmosMapBody, _ := json.Marshal(map[string]any{
+			"query":      "SELECT * FROM c WHERE c." + fieldMarker + " = " + cosmosParamKey,
+			"parameters": map[string]any{cosmosParamKey: mPayload},
 		})
 		jsonBodyBareCall, _ := json.Marshal(map[string]any{
 			"id":        "doc-1",
@@ -149,11 +165,25 @@ func FuzzSanitizeCapture(f *testing.F) {
 				query:       "sig=" + url.QueryEscape(mSAS) + "&item=" + url.QueryEscape(mPayload),
 			},
 			{
+				contentType: "application/json",
+				statusCode:  http.StatusCreated,
+				reqBody:     correlatedCosmosMapBody,
+				respBody:    correlatedCosmosMapBody,
+				query:       "api-version=2020-07-15",
+			},
+			{
 				contentType: "application/x-www-form-urlencoded",
 				statusCode:  http.StatusOK,
 				reqBody:     []byte(mPayload),
 				respBody:    []byte(mPayload),
 				query:       "api-version=2023-11-03&" + url.QueryEscape(mPayload) + "=" + url.QueryEscape(mSAS),
+			},
+			{
+				contentType: "application/json",
+				statusCode:  http.StatusCreated,
+				reqBody:     correlatedCosmosMapBody,
+				respBody:    correlatedCosmosMapBody,
+				query:       "api-version=2020-07-15",
 			},
 			{
 				contentType: "application/x-www-form-urlencoded",
@@ -205,6 +235,53 @@ func FuzzSanitizeCapture(f *testing.F) {
 			}
 			if mAcct != "000000000000" && strings.Contains(out, mAcct) {
 				t.Fatalf("case %d leaked 12-digit account ID %q in sanitized capture:\n%s", idx, mAcct, out)
+			}
+			// Verify deterministic token correlation for DDB & Cosmos cases.
+			if idx == 0 || idx == 1 {
+				var reqMap map[string]any
+				if uerr := json.Unmarshal([]byte(rec.RequestBody), &reqMap); uerr != nil {
+					t.Fatalf("case %d unmarshal sanitized RequestBody: %v", idx, uerr)
+				}
+				wantN := "#n_" + shortHash4("exprname:"+exprNameKey)
+				wantV := ":v_" + shortHash4("exprval:"+exprValKey)
+				wantP := "@p_" + shortHash4("param:"+cosmosParamKey)
+				wantF := "f_" + shortHash4("field:"+fieldMarker)
+				ean := reqMap["ExpressionAttributeNames"].(map[string]any)
+				eav := reqMap["ExpressionAttributeValues"].(map[string]any)
+				if _, ok := ean[wantN]; !ok {
+					t.Fatalf("case %d missing correlated #n token %q", idx, wantN)
+				}
+				if _, ok := eav[wantV]; !ok {
+					t.Fatalf("case %d missing correlated :v token %q", idx, wantV)
+				}
+				if fe, _ := reqMap["FilterExpression"].(string); !strings.Contains(fe, wantN) || !strings.Contains(fe, wantV) {
+					t.Fatalf("case %d FilterExpression %q missing %q or %q", idx, fe, wantN, wantV)
+				}
+				if kce, _ := reqMap["KeyConditionExpression"].(string); !strings.Contains(kce, wantF) || !strings.Contains(kce, wantV) {
+					t.Fatalf("case %d KeyConditionExpression %q missing %q or %q", idx, kce, wantF, wantV)
+				}
+				if q, _ := reqMap["query"].(string); !strings.Contains(q, wantP) || !strings.Contains(q, wantF) {
+					t.Fatalf("case %d query %q missing %q or %q", idx, q, wantP, wantF)
+				}
+				params := reqMap["parameters"].([]any)
+				if p0, _ := params[0].(map[string]any); p0["name"] != wantP {
+					t.Fatalf("case %d parameters[0].name = %v, want %q", idx, p0["name"], wantP)
+				}
+			}
+			if idx == 4 {
+				var reqMap map[string]any
+				if uerr := json.Unmarshal([]byte(rec.RequestBody), &reqMap); uerr != nil {
+					t.Fatalf("case %d unmarshal sanitized RequestBody: %v", idx, uerr)
+				}
+				wantP := "@p_" + shortHash4("param:"+cosmosParamKey)
+				wantF := "f_" + shortHash4("field:"+fieldMarker)
+				if q, _ := reqMap["query"].(string); !strings.Contains(q, wantP) || !strings.Contains(q, wantF) {
+					t.Fatalf("case %d query %q missing %q or %q", idx, q, wantP, wantF)
+				}
+				pmap := reqMap["parameters"].(map[string]any)
+				if _, ok := pmap[wantP]; !ok {
+					t.Fatalf("case %d parameters map missing %q", idx, wantP)
+				}
 			}
 		}
 	})

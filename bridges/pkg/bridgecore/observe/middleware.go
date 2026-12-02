@@ -146,14 +146,14 @@ func newRecorder(cfg Config, bridgeID string, w io.Writer, closer io.Closer) (*R
 		stopCh:    make(chan struct{}),
 		doneCh:    make(chan struct{}),
 	}
-	if r.mode == ModeRecordSanitized {
+	if r.mode == ModeRecordSanitized || r.mode == ModeRecordErrors {
 		r.captureCh = make(chan *CaptureRecord, cfg.RingCapacity)
 	}
 	go r.run()
 	return r, nil
 }
 
-// Mode returns the effective observe mode ("passive" or "record_sanitized").
+// Mode returns the effective observe mode ("off", "passive", "record_sanitized", or "record_errors").
 func (r *Recorder) Mode() string {
 	if r == nil {
 		return ModeOff
@@ -171,12 +171,12 @@ func (r *Recorder) MaxBodyBytes() int {
 
 // CapturesBody reports whether the recorder inspects request bodies.
 func (r *Recorder) CapturesBody() bool {
-	return r != nil && (r.mode == ModePassive || r.mode == ModeRecordSanitized)
+	return r != nil && (r.mode == ModePassive || r.mode == ModeRecordSanitized || r.mode == ModeRecordErrors)
 }
 
 // CapturesResponseBody reports whether the recorder captures response bodies.
 func (r *Recorder) CapturesResponseBody() bool {
-	return r != nil && r.mode == ModeRecordSanitized
+	return r != nil && (r.mode == ModeRecordSanitized || r.mode == ModeRecordErrors)
 }
 
 // DroppedCaptures returns the number of sanitized captures dropped due to a full ring buffer.
@@ -208,11 +208,26 @@ func (r *Recorder) Observe(pair RawPair) {
 		pair.SourceOp = "unknown"
 	}
 
+	isErr := pair.StatusCode >= http.StatusBadRequest || strings.TrimSpace(pair.SemanticGuard) != ""
 	switch r.mode {
 	case ModePassive:
 		r.observePassive(pair)
+	case ModeRecordErrors:
+		if !isErr {
+			return
+		}
+		// Sanitize BEFORE buffering so unsanitized scalars never enter captureCh.
+		rec, err := SanitizeCapture(pair)
+		if err != nil {
+			return
+		}
+		select {
+		case r.captureCh <- rec:
+		default:
+			r.droppedCaptures.Add(1)
+		}
 	case ModeRecordSanitized:
-		if !r.shouldSample() {
+		if !(r.cfg.AlwaysCaptureErrors && isErr) && !r.shouldSample() {
 			return
 		}
 		// Sanitize BEFORE buffering so unsanitized scalars never enter captureCh.

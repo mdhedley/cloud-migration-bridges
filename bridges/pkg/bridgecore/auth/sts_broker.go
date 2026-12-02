@@ -164,13 +164,13 @@ func (b *STSBroker) handleAssumeRoleWithWebIdentity(w http.ResponseWriter, r *ht
 		rawActor, err := extractActorTokenHeader(r.Header)
 		if err != nil {
 			b.notifyDecision(ctx, "AssumeRoleWithWebIdentity", nil, err)
-			b.writeAuthError(w, err)
+			b.writeAuthError(w, r, err)
 			return nil, err
 		}
 		if rawActor != "" {
 			if err := verifyAndApplyActorToken(ctx, b.cfg.JWKSVerifier, nil, rawActor); err != nil {
 				b.notifyDecision(ctx, "AssumeRoleWithWebIdentity", nil, err)
-				b.writeAuthError(w, err)
+				b.writeAuthError(w, r, err)
 				return nil, err
 			}
 		}
@@ -367,7 +367,7 @@ func (b *STSBroker) handleAssumeRole(w http.ResponseWriter, r *http.Request, par
 	caller, err := b.resolveCaller(ctx, r)
 	if err != nil {
 		b.notifyDecision(ctx, "AssumeRole", nil, err)
-		b.writeAuthError(w, err)
+		b.writeAuthError(w, r, err)
 		return nil, err
 	}
 
@@ -471,7 +471,7 @@ func (b *STSBroker) handleGetSessionToken(w http.ResponseWriter, r *http.Request
 	caller, err := b.resolveCaller(ctx, r)
 	if err != nil {
 		b.notifyDecision(ctx, "GetSessionToken", nil, err)
-		b.writeAuthError(w, err)
+		b.writeAuthError(w, r, err)
 		return nil, err
 	}
 	durSec, err := parseDurationSeconds(params.Get("DurationSeconds"), int(b.cfg.DefaultDuration.Seconds()))
@@ -535,7 +535,7 @@ func (b *STSBroker) handleGetCallerIdentity(w http.ResponseWriter, r *http.Reque
 	caller, err := b.resolveCaller(ctx, r)
 	if err != nil {
 		b.notifyDecision(ctx, "GetCallerIdentity", nil, err)
-		b.writeAuthError(w, err)
+		b.writeAuthError(w, r, err)
 		return nil, err
 	}
 	b.notifyDecision(ctx, "GetCallerIdentity", caller, nil)
@@ -633,7 +633,7 @@ func (b *STSBroker) mintSealedSession(ctx context.Context, sess STSSession) (STS
 	return sess, sealed, nil
 }
 
-func (b *STSBroker) writeAuthError(w http.ResponseWriter, err error) {
+func (b *STSBroker) writeAuthError(w http.ResponseWriter, r *http.Request, err error) {
 	ae := AsAuthError(err)
 	code := ae.AWSCode
 	status := ae.HTTPStatus
@@ -644,7 +644,7 @@ func (b *STSBroker) writeAuthError(w http.ResponseWriter, err error) {
 	if status == 0 {
 		status = http.StatusForbidden
 	}
-	b.writeSTSError(w, status, code, ae.Message)
+	b.writeSTSError(w, status, code, AppendLoopbackAuthHint(r, ae.Message))
 }
 
 func (b *STSBroker) writeSTSError(w http.ResponseWriter, status int, code, msg string) {

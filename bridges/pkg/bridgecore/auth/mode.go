@@ -3,6 +3,7 @@ package auth
 import (
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"strconv"
@@ -246,4 +247,63 @@ func ValidateListenAddr(mode AuthMode, listenAddr string, allowNonLoopback bool)
 		)
 	}
 	return nil
+}
+
+// IsLoopbackRequest reports whether r originated strictly from a loopback
+// RemoteAddr without any non-loopback X-Forwarded-For hop. Spoofable Host
+// headers are ignored.
+func IsLoopbackRequest(r *http.Request) bool {
+	if r == nil || strings.TrimSpace(r.RemoteAddr) == "" {
+		return false
+	}
+	for _, rawXFF := range r.Header.Values("X-Forwarded-For") {
+		for _, part := range strings.Split(rawXFF, ",") {
+			trimmed := strings.TrimSpace(part)
+			if trimmed == "" {
+				continue
+			}
+			if !isLoopbackIPOnly(trimmed) {
+				return false
+			}
+		}
+	}
+	return isLoopbackHostOrAddr(r.RemoteAddr)
+}
+
+func isLoopbackIPOnly(raw string) bool {
+	host := strings.TrimSpace(raw)
+	if host == "" {
+		return false
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	} else if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil || ip.Zone() != "" {
+		return false
+	}
+	return ip.Unmap().IsLoopback()
+}
+
+func isLoopbackHostOrAddr(addr string) bool {
+	trimmed := strings.TrimSpace(addr)
+	if trimmed == "" {
+		return false
+	}
+	host := trimmed
+	if h, _, err := net.SplitHostPort(trimmed); err == nil {
+		host = h
+	} else if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+		host = trimmed[1 : len(trimmed)-1]
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil || ip.Zone() != "" {
+		return false
+	}
+	return ip.Unmap().IsLoopback()
 }

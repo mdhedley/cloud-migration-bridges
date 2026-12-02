@@ -2299,3 +2299,161 @@ func TestParseBearerTokenAndHTABRegressions(t *testing.T) {
 		t.Fatalf("WriteAuthError(Bearer\\t) status = %d, want 401", rec.Code)
 	}
 }
+
+func TestIsLoopbackRequestAndAuthErrorHints(t *testing.T) {
+	// Strict default remains FEDERATED_PRINCIPAL.
+	cfg, err := auth.ConfigFromLookup(nil)
+	if err != nil {
+		t.Fatalf("ConfigFromLookup(nil): %v", err)
+	}
+	if cfg.Mode != auth.AuthModeFederatedPrincipal {
+		t.Fatalf("default AuthMode = %q, want %q", cfg.Mode, auth.AuthModeFederatedPrincipal)
+	}
+
+	// Strict RemoteAddr + X-Forwarded-For checks (ignoring spoofable Host).
+	cases := []struct {
+		name       string
+		remoteAddr string
+		host       string
+		xff        string
+		want       bool
+	}{
+		{"ipv4_loopback", "127.0.0.1:54321", "example.com", "", true},
+		{"ipv6_loopback", "[::1]:54321", "example.com", "", true},
+		{"ipv4_mapped_loopback", "[::ffff:127.0.0.1]:54321", "example.com", "", true},
+		{"localhost_remote", "localhost:54321", "example.com", "", true},
+		{"loopback_with_loopback_xff", "127.0.0.1:54321", "127.0.0.1", "127.0.0.1, ::1", true},
+		{"non_loopback_with_spoofed_localhost_host", "203.0.113.5:443", "localhost", "", false},
+		{"non_loopback_with_spoofed_xff", "203.0.113.5:443", "127.0.0.1", "127.0.0.1", false},
+		{"loopback_with_non_loopback_xff", "127.0.0.1:54321", "127.0.0.1", "203.0.113.9", false},
+		{"loopback_with_mixed_xff", "127.0.0.1:54321", "127.0.0.1", "127.0.0.1, 10.0.0.5", false},
+		{"loopback_with_invalid_xff", "127.0.0.1:54321", "127.0.0.1", "invalid-ip", false},
+		{"empty_remote_addr", "", "127.0.0.1", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "http://"+tc.host+"/", nil)
+			req.RemoteAddr = tc.remoteAddr
+			req.Host = tc.host
+			if tc.xff != "" {
+				req.Header.Set("X-Forwarded-For", tc.xff)
+			}
+			if got := auth.IsLoopbackRequest(req); got != tc.want {
+				t.Fatalf("IsLoopbackRequest() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	// WriteAuthError: loopback appends single-line hint across AWS JSON, CBOR, and Azure Cosmos REST.
+	t.Run("aws_json_loopback_vs_remote", func(t *testing.T) {
+		cls := protocol.Classification{Protocol: protocol.ProtocolAWSJSON10, Service: "dynamodb", Operation: "ListTables"}
+
+		reqLoop := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8081/", nil)
+		reqLoop.RemoteAddr = "127.0.0.1:41000"
+		recLoop := httptest.NewRecorder()
+		if err := auth.WriteAuthError(recLoop, reqLoop, cls, auth.ErrMissingAuthToken); err != nil {
+			t.Fatalf("WriteAuthError(loopback): %v", err)
+		}
+		if recLoop.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400", recLoop.Code)
+		}
+		var bodyLoop map[string]any
+		if err := json.Unmarshal(recLoop.Body.Bytes(), &bodyLoop); err != nil {
+			t.Fatalf("unmarshal loopback json: %v", err)
+		}
+		if bodyLoop["__type"] != "com.amazonaws.dynamodb.v20120810#MissingAuthenticationToken" {
+			t.Fatalf("__type = %v, want com.amazonaws.dynamodb.v20120810#MissingAuthenticationToken", bodyLoop["__type"])
+		}
+		msgLoop, _ := bodyLoop["message"].(string)
+		if !strings.Contains(msgLoop, "127.0.0.1") || !strings.Contains(msgLoop, "AUTH_MODE=WORKLOAD_PASSTHROUGH") || !strings.Contains(msgLoop, "examples/quickstart-dynamodb/") {
+			t.Fatalf("loopback message missing remediation hint: %q", msgLoop)
+		}
+		if strings.ContainsAny(msgLoop, "\r\n") {
+			t.Fatalf("loopback hint must be single-line, got %q", msgLoop)
+		}
+
+		reqRemote := httptest.NewRequest(http.MethodPost, "http://localhost:8081/", nil)
+		reqRemote.RemoteAddr = "203.0.113.5:41000"
+		reqRemote.Host = "localhost"
+		recRemote := httptest.NewRecorder()
+		if err := auth.WriteAuthError(recRemote, reqRemote, cls, auth.ErrMissingAuthToken); err != nil {
+			t.Fatalf("WriteAuthError(remote): %v", err)
+		}
+		if strings.Contains(recRemote.Body.String(), "AUTH_MODE=WORKLOAD_PASSTHROUGH") {
+			t.Fatalf("non-loopback RemoteAddr leaked dev hint: %s", recRemote.Body.String())
+		}
+	})
+
+	t.Run("aws_cbor_loopback", func(t *testing.T) {
+		cls := protocol.Classification{Protocol: protocol.ProtocolSmithyRPCv2CBOR, Service: "dynamodb"}
+		reqLoop := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8081/", nil)
+		reqLoop.RemoteAddr = "[::1]:42000"
+		recLoop := httptest.NewRecorder()
+		if err := auth.WriteAuthError(recLoop, reqLoop, cls, auth.ErrSignatureDoesNotMatch); err != nil {
+			t.Fatalf("WriteAuthError(cbor): %v", err)
+		}
+		var decoded map[string]any
+		if err := protocol.UnmarshalCBOR(protocol.CBORModeSmithyRPCv2, recLoop.Body.Bytes(), &decoded); err != nil {
+			t.Fatalf("UnmarshalCBOR: %v", err)
+		}
+		msg, _ := decoded["message"].(string)
+		if !strings.Contains(msg, "AUTH_MODE=WORKLOAD_PASSTHROUGH") || strings.ContainsAny(msg, "\r\n") {
+			t.Fatalf("CBOR loopback message unexpected: %q", msg)
+		}
+	})
+
+	t.Run("azure_cosmos_header_single_line", func(t *testing.T) {
+		cls := protocol.Classification{Protocol: protocol.ProtocolAzureREST, AzureSurface: "cosmos"}
+		reqLoop := httptest.NewRequest(http.MethodGet, "https://127.0.0.1:8082/dbs", nil)
+		reqLoop.RemoteAddr = "127.0.0.1:43000"
+		recLoop := httptest.NewRecorder()
+		if err := auth.WriteAuthError(recLoop, reqLoop, cls, auth.ErrInvalidSAS); err != nil {
+			t.Fatalf("WriteAuthError(cosmos): %v", err)
+		}
+		detail := recLoop.Header().Get("X-Ms-Authentication-Error-Detail")
+		if !strings.Contains(detail, "AUTH_MODE=WORKLOAD_PASSTHROUGH") || !strings.Contains(detail, "examples/quickstart-cosmos/") {
+			t.Fatalf("X-Ms-Authentication-Error-Detail missing hint: %q", detail)
+		}
+		if strings.ContainsAny(detail, "\r\n") {
+			t.Fatalf("X-Ms-Authentication-Error-Detail contains newline: %q", detail)
+		}
+	})
+
+	t.Run("sts_broker_loopback_vs_remote", func(t *testing.T) {
+		sealer, err := auth.NewSoftwareAEADSealer("", nil)
+		if err != nil {
+			t.Fatalf("NewSoftwareAEADSealer: %v", err)
+		}
+		authN, err := auth.NewAuthenticator(auth.AuthenticatorConfig{Mode: auth.AuthModeFederatedPrincipal})
+		if err != nil {
+			t.Fatalf("NewAuthenticator: %v", err)
+		}
+		broker, err := auth.NewSTSBroker(auth.STSBrokerConfig{
+			Mode:          auth.AuthModeFederatedPrincipal,
+			Sealer:        sealer,
+			Authenticator: authN,
+		})
+		if err != nil {
+			t.Fatalf("NewSTSBroker: %v", err)
+		}
+
+		reqLoop := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8081/?Action=GetCallerIdentity&Version=2011-06-15", nil)
+		reqLoop.RemoteAddr = "127.0.0.1:44000"
+		recLoop := httptest.NewRecorder()
+		broker.ServeHTTP(recLoop, reqLoop)
+		if recLoop.Code != http.StatusForbidden {
+			t.Fatalf("STS loopback status = %d, want 403", recLoop.Code)
+		}
+		if !strings.Contains(recLoop.Body.String(), "AUTH_MODE=WORKLOAD_PASSTHROUGH") {
+			t.Fatalf("STS loopback error missing hint: %s", recLoop.Body.String())
+		}
+
+		reqRemote := httptest.NewRequest(http.MethodPost, "http://localhost:8081/?Action=GetCallerIdentity&Version=2011-06-15", nil)
+		reqRemote.RemoteAddr = "203.0.113.5:44000"
+		recRemote := httptest.NewRecorder()
+		broker.ServeHTTP(recRemote, reqRemote)
+		if strings.Contains(recRemote.Body.String(), "AUTH_MODE=WORKLOAD_PASSTHROUGH") {
+			t.Fatalf("STS non-loopback leaked hint: %s", recRemote.Body.String())
+		}
+	})
+}

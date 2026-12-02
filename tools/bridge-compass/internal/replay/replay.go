@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -17,20 +20,38 @@ import (
 	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/observe"
 )
 
+// ReproSchemaV1 identifies the compact zero-PII bug-report bundle format.
+const ReproSchemaV1 = "bridge.repro.v1"
+
 var requiredWireHeaders = []string{
 	"x-amz-crc32",
 	"ETag",
 	"x-ms-request-id",
 }
 
-// Options configures sanitized capture replay.
+// Options configures sanitized capture replay and reproducer export.
 type Options struct {
 	CapturePath        string
 	TargetURL          string
+	FilterErrors       bool
+	ExportReproPath    string
 	Concurrency        int
 	MaxP99RegressionMS float64 // < 0 disables threshold failure while still reporting delta
 	RequestTimeout     time.Duration
 	Client             *http.Client
+}
+
+// ReproBundle is a compact, zero-PII reproducer bundle (bridge.repro.v1)
+// suitable for bug reports and automated bridge-compass replay.
+type ReproBundle struct {
+	Schema         string                  `json:"schema"`
+	GeneratedAt    string                  `json:"generatedAt"`
+	CapturePath    string                  `json:"capturePath"`
+	FilteredErrors bool                    `json:"filteredErrors"`
+	RecordCount    int                     `json:"recordCount"`
+	BridgeIDs      []string                `json:"bridgeIds,omitempty"`
+	Records        []observe.CaptureRecord `json:"records"`
+	ReplayReport   *Report                 `json:"replayReport,omitempty"`
 }
 
 // Failure captures a single per-record parity or transport mismatch.
@@ -86,12 +107,127 @@ type recordOutcome struct {
 	reasons        []string
 }
 
-// Run executes the capture replay against opts.TargetURL and returns the diff Report.
+// FilterErrorRecords selects capture records representing HTTP >= 400 errors
+// or triggered semantic guards.
+func FilterErrorRecords(records []observe.CaptureRecord) []observe.CaptureRecord {
+	out := make([]observe.CaptureRecord, 0, len(records))
+	for _, rec := range records {
+		if rec.StatusCode >= http.StatusBadRequest || strings.TrimSpace(rec.SemanticGuard) != "" {
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
+// LoadRecords loads capture records from either a bridge.capture.v1 NDJSON file
+// or an exported bridge.repro.v1 JSON bundle.
+func LoadRecords(path string) ([]observe.CaptureRecord, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("open capture file %q: %w", path, err)
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) > 0 && trimmed[0] == '{' {
+		var probe struct {
+			Schema string `json:"schema"`
+		}
+		if json.Unmarshal(trimmed, &probe) == nil && probe.Schema == ReproSchemaV1 {
+			var bundle ReproBundle
+			if err := json.Unmarshal(trimmed, &bundle); err != nil {
+				return nil, fmt.Errorf("parse repro bundle %q: %w", path, err)
+			}
+			for i, rec := range bundle.Records {
+				if rec.Schema != "" && rec.Schema != observe.CaptureSchemaV1 {
+					return nil, fmt.Errorf("repro bundle %q record %d: unsupported schema %q (expected %q)", path, i+1, rec.Schema, observe.CaptureSchemaV1)
+				}
+			}
+			return bundle.Records, nil
+		}
+	}
+	return observe.ParseCaptureNDJSON(path)
+}
+
+// ExportReproBundle writes a compact zero-PII bridge.repro.v1 JSON bundle to outPath.
+func ExportReproBundle(outPath, capturePath string, filtered bool, records []observe.CaptureRecord, rep *Report) error {
+	if strings.TrimSpace(outPath) == "" {
+		return fmt.Errorf("export repro path is required")
+	}
+	bridgeSet := make(map[string]struct{})
+	for _, rec := range records {
+		if bid := strings.TrimSpace(rec.BridgeID); bid != "" {
+			bridgeSet[bid] = struct{}{}
+		}
+	}
+	bridgeIDs := make([]string, 0, len(bridgeSet))
+	for bid := range bridgeSet {
+		bridgeIDs = append(bridgeIDs, bid)
+	}
+	sort.Strings(bridgeIDs)
+
+	recs := records
+	if recs == nil {
+		recs = []observe.CaptureRecord{}
+	}
+	bundle := ReproBundle{
+		Schema:         ReproSchemaV1,
+		GeneratedAt:    time.Now().UTC().Format(time.RFC3339Nano),
+		CapturePath:    capturePath,
+		FilteredErrors: filtered,
+		RecordCount:    len(recs),
+		BridgeIDs:      bridgeIDs,
+		Records:        recs,
+		ReplayReport:   rep,
+	}
+	data, err := json.MarshalIndent(bundle, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal repro bundle: %w", err)
+	}
+	data = append(data, '\n')
+	if dir := filepath.Dir(outPath); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("create repro dir %q: %w", dir, err)
+		}
+	}
+	if err := os.WriteFile(outPath, data, 0o644); err != nil {
+		return fmt.Errorf("write repro bundle %q: %w", outPath, err)
+	}
+	return nil
+}
+
+// Run executes the capture replay against opts.TargetURL (and/or exports a
+// bridge.repro.v1 bundle when opts.ExportReproPath is set) and returns the diff Report.
 func Run(ctx context.Context, opts Options) (*Report, error) {
 	if strings.TrimSpace(opts.CapturePath) == "" {
 		return nil, fmt.Errorf("capture path is required")
 	}
-	targetParsed, err := url.Parse(strings.TrimSpace(opts.TargetURL))
+	records, err := LoadRecords(opts.CapturePath)
+	if err != nil {
+		return nil, err
+	}
+	if opts.FilterErrors {
+		records = FilterErrorRecords(records)
+	}
+
+	targetTrimmed := strings.TrimSpace(opts.TargetURL)
+	exportPath := strings.TrimSpace(opts.ExportReproPath)
+	if targetTrimmed == "" {
+		if exportPath == "" {
+			return nil, fmt.Errorf("invalid target URL %q (expected http:// or https:// URL)", opts.TargetURL)
+		}
+		if err := ExportReproBundle(exportPath, opts.CapturePath, opts.FilterErrors, records, nil); err != nil {
+			return nil, err
+		}
+		return &Report{
+			CapturePath:        opts.CapturePath,
+			Concurrency:        opts.Concurrency,
+			MaxP99RegressionMS: opts.MaxP99RegressionMS,
+			TotalRecords:       len(records),
+			Passed:             true,
+			Ops:                []OpSummary{},
+		}, nil
+	}
+
+	targetParsed, err := url.Parse(targetTrimmed)
 	if err != nil || (targetParsed.Scheme != "http" && targetParsed.Scheme != "https") || targetParsed.Host == "" {
 		return nil, fmt.Errorf("invalid target URL %q (expected http:// or https:// URL)", opts.TargetURL)
 	}
@@ -104,11 +240,6 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	client := opts.Client
 	if client == nil {
 		client = &http.Client{Timeout: opts.RequestTimeout}
-	}
-
-	records, err := observe.ParseCaptureNDJSON(opts.CapturePath)
-	if err != nil {
-		return nil, err
 	}
 
 	outcomes := make([]recordOutcome, len(records))
@@ -129,13 +260,19 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		go func() {
 			defer wg.Done()
 			for idx := range jobs {
-				outcomes[idx] = executeOne(ctx, client, strings.TrimRight(opts.TargetURL, "/"), records[idx])
+				outcomes[idx] = executeOne(ctx, client, strings.TrimRight(targetTrimmed, "/"), records[idx])
 			}
 		}()
 	}
 	wg.Wait()
 
-	return aggregateReport(opts, outcomes), nil
+	rep := aggregateReport(opts, outcomes)
+	if exportPath != "" {
+		if err := ExportReproBundle(exportPath, opts.CapturePath, opts.FilterErrors, records, rep); err != nil {
+			return nil, err
+		}
+	}
+	return rep, nil
 }
 
 func executeOne(ctx context.Context, client *http.Client, targetBase string, rec observe.CaptureRecord) recordOutcome {

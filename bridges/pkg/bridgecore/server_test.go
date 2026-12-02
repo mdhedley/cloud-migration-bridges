@@ -3,10 +3,20 @@ package bridgecore
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -385,4 +395,344 @@ func TestServerPrefaceTimeoutH2CAndSlowlorisRegression(t *testing.T) {
 			t.Fatalf("http1 slow-body response = %d %q, want 200 \"hello-http1\"", resp.StatusCode, string(body))
 		}
 	})
+}
+
+func TestServerAutoSelfSignedLoopbackHTTPSAndEmulatorPEM(t *testing.T) {
+	addr := getFreeLocalAddr(t)
+	p, err := NewPipeline(t.Context(), PipelineOptions{
+		Config: Config{
+			BridgeName: "azure-cosmos-nosql",
+			AuthMode:   auth.AuthModeFederatedPrincipal,
+			ListenAddr: addr,
+			TLS:        TLSConfig{AutoSelfSigned: true},
+		},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			scheme := "http"
+			if r.TLS != nil {
+				scheme = "https"
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"endpoint":"` + scheme + `://` + r.Host + `/"}`))
+		}),
+	})
+	if err != nil {
+		t.Fatalf("NewPipeline: %v", err)
+	}
+
+	srv, err := NewServer(ServerOptions{Pipeline: p})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	if !srv.TLSEnabled() {
+		t.Fatal("expected srv.TLSEnabled() == true")
+	}
+	if srv.httpServer.Protocols.UnencryptedHTTP2() {
+		t.Fatal("expected UnencryptedHTTP2() == false when TLS is enabled")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	serveErrCh := make(chan error, 1)
+	go func() {
+		serveErrCh <- srv.Start(ctx)
+	}()
+	defer func() {
+		cancel()
+		if err := <-serveErrCh; err != nil {
+			t.Errorf("srv.Start: %v", err)
+		}
+	}()
+
+	baseURL := "https://" + addr
+	bootstrapClient := &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		},
+	}
+	defer bootstrapClient.CloseIdleConnections()
+
+	// Wait for HTTPS listener to accept and serve /_explorer/emulator.pem without auth.
+	var pemBytes []byte
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, gerr := bootstrapClient.Get(baseURL + "/_explorer/emulator.pem")
+		if gerr == nil {
+			body, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				if ct := resp.Header.Get("Content-Type"); ct != "application/x-pem-file" {
+					t.Fatalf("/_explorer/emulator.pem Content-Type = %q, want application/x-pem-file", ct)
+				}
+				if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+					t.Fatalf("/_explorer/emulator.pem Cache-Control = %q, want no-store", cc)
+				}
+				if cl := resp.Header.Get("Content-Length"); cl == "" {
+					t.Fatal("/_explorer/emulator.pem missing Content-Length")
+				}
+				pemBytes = body
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if len(pemBytes) == 0 {
+		t.Fatal("failed to fetch /_explorer/emulator.pem over loopback HTTPS")
+	}
+
+	// Verify PEM certificate structure, IsCA, KeyUsage, ExtKeyUsage, and SANs.
+	block, _ := pem.Decode(pemBytes)
+	if block == nil || block.Type != "CERTIFICATE" {
+		t.Fatalf("invalid PEM block: %v", block)
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatalf("ParseCertificate: %v", err)
+	}
+	if !cert.IsCA || !cert.BasicConstraintsValid {
+		t.Fatalf("expected IsCA=true BasicConstraintsValid=true, got (%v, %v)", cert.IsCA, cert.BasicConstraintsValid)
+	}
+	wantKU := x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment
+	if cert.KeyUsage&wantKU != wantKU {
+		t.Fatalf("KeyUsage = %v, want %v", cert.KeyUsage, wantKU)
+	}
+	hasServerAuth := false
+	for _, eku := range cert.ExtKeyUsage {
+		if eku == x509.ExtKeyUsageServerAuth {
+			hasServerAuth = true
+		}
+	}
+	if !hasServerAuth {
+		t.Fatalf("ExtKeyUsage missing ExtKeyUsageServerAuth: %v", cert.ExtKeyUsage)
+	}
+	hasLocalhost := false
+	for _, dns := range cert.DNSNames {
+		if dns == "localhost" {
+			hasLocalhost = true
+		}
+	}
+	if !hasLocalhost {
+		t.Fatalf("DNSNames missing localhost: %v", cert.DNSNames)
+	}
+	hasV4, hasV6 := false, false
+	for _, ip := range cert.IPAddresses {
+		if ip.Equal(net.ParseIP("127.0.0.1")) {
+			hasV4 = true
+		}
+		if ip.Equal(net.ParseIP("::1")) {
+			hasV6 = true
+		}
+	}
+	if !hasV4 || !hasV6 {
+		t.Fatalf("IPAddresses missing 127.0.0.1 or ::1: %v", cert.IPAddresses)
+	}
+
+	// Verify HEAD /_explorer/emulator.pem returns 200 with Content-Length and empty body.
+	headResp, err := bootstrapClient.Head(baseURL + "/_explorer/emulator.pem")
+	if err != nil {
+		t.Fatalf("HEAD /_explorer/emulator.pem: %v", err)
+	}
+	headBody, _ := io.ReadAll(headResp.Body)
+	_ = headResp.Body.Close()
+	if headResp.StatusCode != http.StatusOK || len(headBody) != 0 || headResp.Header.Get("Content-Type") != "application/x-pem-file" {
+		t.Fatalf("HEAD /_explorer/emulator.pem unexpected: status=%d bodyLen=%d ct=%q", headResp.StatusCode, len(headBody), headResp.Header.Get("Content-Type"))
+	}
+
+	// Build a strictly verified HTTPS client trusting ONLY the fetched emulator.pem.
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pemBytes) {
+		t.Fatal("AppendCertsFromPEM failed")
+	}
+	verifiedClient := &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{
+				RootCAs:    pool,
+				MinVersion: tls.VersionTLS12,
+			},
+			ForceAttemptHTTP2: true,
+		},
+	}
+	defer verifiedClient.CloseIdleConnections()
+
+	readyResp, err := verifiedClient.Get(baseURL + "/healthz/ready")
+	if err != nil {
+		t.Fatalf("verified GET /healthz/ready failed: %v", err)
+	}
+	_ = readyResp.Body.Close()
+	if readyResp.StatusCode != http.StatusOK || readyResp.TLS == nil || readyResp.Proto != "HTTP/2.0" {
+		t.Fatalf("verified /healthz/ready = status=%d tls=%v proto=%q, want 200 non-nil HTTP/2.0",
+			readyResp.StatusCode, readyResp.TLS != nil, readyResp.Proto)
+	}
+
+	// Request with cloud auth header to /_explorer/emulator.pem must NOT bypass auth pipeline.
+	authReq, _ := http.NewRequest(http.MethodGet, baseURL+"/_explorer/emulator.pem", nil)
+	authReq.Header.Set("Authorization", "Bearer invalid-jwt")
+	authResp, err := verifiedClient.Do(authReq)
+	if err != nil {
+		t.Fatalf("verified GET with Bearer failed: %v", err)
+	}
+	_ = authResp.Body.Close()
+	if authResp.StatusCode != http.StatusForbidden && authResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("GET /_explorer/emulator.pem with Bearer status = %d, want 401/403", authResp.StatusCode)
+	}
+
+	// Plain HTTP request against TLS port must fail (not h2c/http).
+	plainResp, plainErr := (&http.Client{Timeout: time.Second}).Get("http://" + addr + "/healthz/ready")
+	if plainErr == nil {
+		_ = plainResp.Body.Close()
+		if plainResp.StatusCode == http.StatusOK {
+			t.Fatal("plain HTTP unexpectedly succeeded against TLS server")
+		}
+	}
+}
+
+func TestServerAutoSelfSignedDistinctLoopbackIPInSANs(t *testing.T) {
+	mat, err := generateLoopbackSelfSignedTLS("127.0.0.2:8082")
+	if err != nil {
+		t.Fatalf("generateLoopbackSelfSignedTLS: %v", err)
+	}
+	block, _ := pem.Decode(mat.certPEM)
+	if block == nil {
+		t.Fatal("expected PEM block")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatalf("ParseCertificate: %v", err)
+	}
+	found := false
+	for _, ip := range cert.IPAddresses {
+		if ip.Equal(net.ParseIP("127.0.0.2")) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected 127.0.0.2 in cert IPAddresses SANs, got %v", cert.IPAddresses)
+	}
+}
+
+func TestServerExplicitTLSCertAndKey(t *testing.T) {
+	tmpDir := t.TempDir()
+	certPath := filepath.Join(tmpDir, "tls.crt")
+	keyPath := filepath.Join(tmpDir, "tls.key")
+
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	tmpl := x509.Certificate{
+		SerialNumber: big.NewInt(42),
+		Subject:      pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IsCA:         true,
+		BasicConstraintsValid: true,
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatalf("CreateCertificate: %v", err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(priv)
+	if err != nil {
+		t.Fatalf("MarshalECPrivateKey: %v", err)
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	if err := os.WriteFile(certPath, certPEM, 0o600); err != nil {
+		t.Fatalf("WriteFile cert: %v", err)
+	}
+	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
+		t.Fatalf("WriteFile key: %v", err)
+	}
+
+	addr := getFreeLocalAddr(t)
+	p, err := NewPipeline(t.Context(), PipelineOptions{
+		Config: Config{
+			BridgeName: "test-explicit-tls",
+			AuthMode:   auth.AuthModeWorkloadPassthrough,
+			ListenAddr: addr,
+			TLS: TLSConfig{
+				CertFile: certPath,
+				KeyFile:  keyPath,
+			},
+		},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.TLS == nil {
+				http.Error(w, "missing TLS", http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("tls-ok"))
+		}),
+	})
+	if err != nil {
+		t.Fatalf("NewPipeline: %v", err)
+	}
+
+	srv, err := NewServer(ServerOptions{Pipeline: p})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.Start(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-errCh; err != nil {
+			t.Errorf("srv.Start: %v", err)
+		}
+	}()
+
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(certPEM)
+	client := &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{RootCAs: pool},
+		},
+	}
+	defer client.CloseIdleConnections()
+
+	var resp *http.Response
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, err = client.Get("https://" + addr + "/check")
+		if err == nil {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("GET https://.../check failed: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "tls-ok" {
+		t.Fatalf("unexpected TLS response: status=%d body=%q", resp.StatusCode, string(body))
+	}
+
+	// Missing cert file fails closed in NewServer.
+	pBad, err := NewPipeline(t.Context(), PipelineOptions{
+		Config: Config{
+			BridgeName: "test-bad-tls",
+			AuthMode:   auth.AuthModeWorkloadPassthrough,
+			ListenAddr: "127.0.0.1:0",
+			TLS: TLSConfig{
+				CertFile: filepath.Join(tmpDir, "missing.crt"),
+				KeyFile:  keyPath,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewPipeline(bad): %v", err)
+	}
+	if _, err := NewServer(ServerOptions{Pipeline: pBad}); err == nil {
+		t.Fatal("expected NewServer to fail closed on missing TLS cert file")
+	}
 }

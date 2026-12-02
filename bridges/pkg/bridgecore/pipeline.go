@@ -564,7 +564,7 @@ func (p *Pipeline) servePipeline(w http.ResponseWriter, r *http.Request) {
 					serviceNameForClassification(cls),
 				)
 				scw.Header().Set("X-Bridge-Error-Origin", "bridge-cpguard")
-				_ = WriteWireError(scw, r, cls, cpErr)
+				_ = WriteWireError(scw, r, cls, cpguard.WithLoopbackHint(r, cpErr))
 				return
 			}
 			ctx = cpguard.WithResult(ctx, res)
@@ -806,6 +806,23 @@ func (p *Pipeline) emitAllowRecord(
 
 // WriteWireError writes err onto w in the exact wire format of cls.
 func WriteWireError(w http.ResponseWriter, r *http.Request, cls protocol.Classification, err error) error {
+	var domErr *errmap.DomainError
+	if errors.As(err, &domErr) && domErr.Origin == errmap.OriginBridgeAuth && auth.IsLoopbackRequest(r) {
+		cp := *domErr
+		cp.Message = auth.AppendLoopbackAuthHint(r, cp.Message)
+		if cp.ExtraHeaders != nil {
+			if detail, ok := cp.ExtraHeaders["X-Ms-Authentication-Error-Detail"]; ok && detail != "" {
+				cp.ExtraHeaders = maps.Clone(cp.ExtraHeaders)
+				cp.ExtraHeaders["X-Ms-Authentication-Error-Detail"] = auth.AppendLoopbackAuthHint(r, detail)
+			}
+		}
+		err = &cp
+	}
+	var denied *cpguard.DeniedError
+	if errors.As(err, &denied) {
+		err = cpguard.WithLoopbackHint(r, err)
+	}
+
 	switch cls.Protocol {
 	case protocol.ProtocolAWSJSON10, protocol.ProtocolAWSJSON11, protocol.ProtocolAWSJSONGeneric:
 		return errmap.WriteAWSJSON(w, err, errmap.AWSJSONOptions{

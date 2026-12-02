@@ -181,6 +181,36 @@ func TestCLIScanWithRuntimeProfileAndReplay(t *testing.T) {
 	if code != 1 || !strings.Contains(out.String(), "FAIL") {
 		t.Fatalf("expected replay fail exit 1 with FAIL report, got code=%d out=%s err=%s", code, out.String(), errBuf.String())
 	}
+
+	// Boolean --filter-errors followed by --export-repro without --target, and then direct replay of repro JSON.
+	mixedCap := filepath.Join(t.TempDir(), "mixed.ndjson")
+	_ = os.WriteFile(mixedCap, []byte(strings.Join([]string{
+		`{"schema":"bridge.capture.v1","timestamp":"2026-12-01T00:00:00Z","bridgeId":"aws-dynamodb","sourceOp":"GetItem","method":"POST","path":"/fail","requestHeaders":{},"requestBody":"{}","statusCode":200,"responseHeaders":{"x-amz-crc32":["999"]},"latencyMs":5.0}`,
+		`{"schema":"bridge.capture.v1","timestamp":"2026-12-01T00:00:01Z","bridgeId":"aws-dynamodb","sourceOp":"PutItem","method":"POST","path":"/","requestHeaders":{},"requestBody":"{}","statusCode":400,"responseHeaders":{"x-amz-crc32":["999"],"x-bridge-error-origin":["bridge-validation"]},"latencyMs":5.0}`,
+	}, "\n")+"\n"), 0o644)
+
+	reproPath := filepath.Join(t.TempDir(), "repro.json")
+	out.Reset()
+	errBuf.Reset()
+	code = run([]string{"replay", "--capture", mixedCap, "--filter-errors", "--export-repro", reproPath}, &out, &errBuf)
+	if code != 0 || !strings.Contains(out.String(), "exported 1 reproducer record(s)") {
+		t.Fatalf("offline replay --filter-errors --export-repro failed: code=%d out=%s err=%s", code, out.String(), errBuf.String())
+	}
+
+	// Verify exported repro bundle can be replayed with --filter-errors before --target.
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("x-amz-crc32", "111222")
+		w.Header().Set("X-Bridge-Error-Origin", "bridge-validation")
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer errSrv.Close()
+
+	out.Reset()
+	errBuf.Reset()
+	code = run([]string{"replay", "--capture", reproPath, "--filter-errors", "--target", errSrv.URL}, &out, &errBuf)
+	if code != 0 || !strings.Contains(out.String(), "PASS") {
+		t.Fatalf("replay of exported repro.json failed: code=%d out=%s err=%s", code, out.String(), errBuf.String())
+	}
 }
 
 func TestCLIDoctorAndPlanEvolutionMetrics(t *testing.T) {

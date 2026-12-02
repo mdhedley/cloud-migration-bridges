@@ -73,3 +73,13 @@ The clean-room object storage protocol gauntlet and ecosystem CLI torture suites
 | `rclone/rclone` (`https://github.com/rclone/rclone`) | `MIT` | `e982ff36668f5130d94b4f70409babb3d964df42` | Copyright (c) Nick Craig-Wood and rclone contributors | Stock `rclone sync` / `rclone check --download` dual-bridge interoperability torture |
 
 See [`conformance/storage-gauntlet/THIRD_PARTY_NOTICES.md`](conformance/storage-gauntlet/THIRD_PARTY_NOTICES.md) for full details and license texts.
+
+## Unmodified Official Hero Demo References (`examples/hero-demos/`)
+
+The hero demo harnesses under [`examples/hero-demos/`](examples/hero-demos/README.md) clone pinned commits of unmodified official upstream sample repositories at runtime (zero upstream source code is vendored or committed in this repository):
+
+| Upstream Repository | SPDX License | Pinned Commit SHA | Copyright / Attribution | Scope |
+|---|---|---|---|---|
+| `awsdocs/aws-doc-sdk-examples` (`https://github.com/awsdocs/aws-doc-sdk-examples`) | `Apache-2.0` | `7534a45813c46ea0ea915f150286fc2b7764fd0f` | Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved. | `python/cross_service/dynamodb_item_tracker`, `resources/clients/react/elwing` |
+| `Azure-Samples/azure-cosmos-db-sql-api-nodejs-todo-app` (`https://github.com/Azure-Samples/azure-cosmos-db-sql-api-nodejs-todo-app`) | `MIT` | `ee25f0009edbb2585bb37ad5d00f2feed715937d` | Copyright (c) Microsoft Corporation. All rights reserved. | Express + `@azure/cosmos` ToDo web app (`HOST=https://localhost:8082/`) |
+| `Azure-Samples/cosmos-db-nosql-nodejs-quickstart` (`https://github.com/Azure-Samples/cosmos-db-nosql-nodejs-quickstart`) | `MIT` | `7e87b44fb7af3a7d333d22443ae22f89f218df1f` | Copyright (c) Microsoft Corporation. All rights reserved. | Fallback Node.js Azure Cosmos DB NoSQL quickstart reference |

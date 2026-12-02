@@ -1,6 +1,7 @@
 package bridgecore
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -21,6 +22,10 @@ import (
 // errors.Is matches identically against either package sentinel.
 var ErrNonLoopbackPassthrough = auth.ErrNonLoopbackPassthrough
 
+// ErrNonLoopbackAutoTLS is returned when BRIDGE_TLS_AUTO_SELF_SIGNED=true is
+// configured without explicit cert/key files on a non-loopback BRIDGE_LISTEN_ADDR.
+var ErrNonLoopbackAutoTLS = errors.New("bridgecore: BRIDGE_TLS_AUTO_SELF_SIGNED refused on non-loopback BRIDGE_LISTEN_ADDR")
+
 const (
 	EnvBridgeName                = "BRIDGE_NAME"
 	EnvGCPProjectID              = "GCP_PROJECT_ID"
@@ -34,6 +39,9 @@ const (
 	EnvShutdownTimeout           = "BRIDGE_SHUTDOWN_TIMEOUT"
 	EnvSuppressDiagnosticHeaders = "BRIDGE_SUPPRESS_DIAGNOSTIC_HEADERS"
 	EnvMaxResidualScanDocs       = "BRIDGE_MAX_RESIDUAL_SCAN_DOCS"
+	EnvTLSCertFile               = "BRIDGE_TLS_CERT_FILE"
+	EnvTLSKeyFile                = "BRIDGE_TLS_KEY_FILE"
+	EnvTLSAutoSelfSigned         = "BRIDGE_TLS_AUTO_SELF_SIGNED"
 
 	DefaultMaxResidualScanDocs = 10000
 )
@@ -56,11 +64,24 @@ type STSConfig struct {
 	DefaultDuration time.Duration
 }
 
+// TLSConfig configures optional native HTTPS/TLS termination on bridgecore.Server.
+type TLSConfig struct {
+	CertFile       string
+	KeyFile        string
+	AutoSelfSigned bool
+}
+
+// Enabled reports whether TLS termination is configured.
+func (c TLSConfig) Enabled() bool {
+	return strings.TrimSpace(c.CertFile) != "" || strings.TrimSpace(c.KeyFile) != "" || c.AutoSelfSigned
+}
+
 // Config aggregates all canonical bridge runtime environment settings from PROJECT.md.
 type Config struct {
 	BridgeName                  string
 	ServiceVersion              string
 	ListenAddr                  string
+	TLS                         TLSConfig
 	AuthMode                    auth.AuthMode
 	AllowNonLoopbackPassthrough bool
 	SchemaMode                  codec.SchemaMode
@@ -303,6 +324,19 @@ func ConfigFromLookup(lookup func(string) (string, bool), opts ...ConfigOption) 
 			cfg.UnlimitedResidualScan = false
 		}
 	}
+	if raw, ok := lookup(EnvTLSCertFile); ok {
+		cfg.TLS.CertFile = strings.TrimSpace(raw)
+	}
+	if raw, ok := lookup(EnvTLSKeyFile); ok {
+		cfg.TLS.KeyFile = strings.TrimSpace(raw)
+	}
+	if raw, ok := lookup(EnvTLSAutoSelfSigned); ok && strings.TrimSpace(raw) != "" {
+		v, err := strconv.ParseBool(strings.TrimSpace(raw))
+		if err != nil {
+			return Config{}, fmt.Errorf("bridgecore: invalid boolean for %s=%q: %w", EnvTLSAutoSelfSigned, raw, err)
+		}
+		cfg.TLS.AutoSelfSigned = v
+	}
 
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
@@ -355,6 +389,23 @@ func (c Config) Validate() error {
 	}
 	if c.UnlimitedResidualScan && c.MaxResidualScanDocs != 0 {
 		return fmt.Errorf("bridgecore: UnlimitedResidualScan=true requires MaxResidualScanDocs=0, got %d", c.MaxResidualScanDocs)
+	}
+	certSet := strings.TrimSpace(c.TLS.CertFile) != ""
+	keySet := strings.TrimSpace(c.TLS.KeyFile) != ""
+	if certSet != keySet {
+		return fmt.Errorf("bridgecore: %s and %s must both be set when configuring explicit TLS certificates", EnvTLSCertFile, EnvTLSKeyFile)
+	}
+	if c.TLS.AutoSelfSigned && !certSet {
+		isLoopback, err := auth.IsLoopbackListenAddr(c.ListenAddr)
+		if err != nil {
+			return err
+		}
+		if !isLoopback {
+			return fmt.Errorf(
+				"%w: listen_addr=%q; bind to 127.0.0.1:<port>, [::1]:<port>, or localhost:<port>, or supply %s and %s",
+				ErrNonLoopbackAutoTLS, c.ListenAddr, EnvTLSCertFile, EnvTLSKeyFile,
+			)
+		}
 	}
 	return nil
 }
