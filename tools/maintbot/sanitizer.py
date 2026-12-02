@@ -81,7 +81,7 @@ _SHELL_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
         re.IGNORECASE,
     ),
     re.compile(
-        r"(?<!\w)(?:/[^\s|]*/)?(?:ba|z|da|k|a)?sh(?:\s+--?[A-Za-z0-9-]+)*\s+<<<?",
+        r"(?<!\w)(?:/[^\s|]*/)?(?:ba|z|da|k|a)?sh(?:\s+--?[A-Za-z0-9-]+)*\s*(?:<<<|<<\s*(?:['\"\\-]|[A-Za-z_]))",
         re.IGNORECASE,
     ),
     re.compile(

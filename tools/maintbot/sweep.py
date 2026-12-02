@@ -63,7 +63,7 @@ _SKIP_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "JS/TS skip/only/todo",
         re.compile(
-            r"(?<!\.)(?:\bdescribe|\bit|\btest)(?:\s*\.\s*(?:concurrent|sequential))?\s*\.\s*(?:skip(?:If)?|only|todo)\b"
+            r"(?<!\.)(?:\bdescribe|\bit|\btest)(?:\s*\.\s*(?:concurrent|sequential))?\s*\.\s*(?:skip(?:If)?|runIf|only|todo)\b"
         ),
     ),
     ("JS/TS xit(", re.compile(r"\bxit\s*\(")),
@@ -83,7 +83,7 @@ _JS_SKIP_TARGET_TAIL_RE = re.compile(
     r"(?<!\.)(\b(?:describe|it|test)(?:\s*\.\s*(?:concurrent|sequential))?\s*\.?\s*)$"
 )
 _JS_SKIP_COMBINED_RE = re.compile(
-    r"^(?:describe|it|test)(?:\s*\.\s*(?:concurrent|sequential))?\s*\.\s*(?:skip(?:If)?|only|todo)\b"
+    r"^(?:describe|it|test)(?:\s*\.\s*(?:concurrent|sequential))?\s*\.\s*(?:skip(?:If)?|runIf|only|todo)\b"
 )
 _JS_SKIP_PREFIX_RE = re.compile(
     r"^(?:describe|it|test)(?:\s*\.\s*(?:concurrent|sequential))?(?:\s*\.)?$"
@@ -91,7 +91,27 @@ _JS_SKIP_PREFIX_RE = re.compile(
 _JS_TEST_CALL_WORD_RE = re.compile(
     r"(?<!\.)\b(?:describe|it|test)(?:\s*\.\s*(?:concurrent|sequential))?\b"
 )
-_JS_OPT_SKIP_KEY_RE = re.compile(r"(?:skip|\"skip\"|'skip')\s*:")
+_JS_OPT_SKIP_KEY_RE = re.compile(
+    r"(?:\"(?:skip|only|todo)\"|'(?:skip|only|todo)')\s*:|(?:skip|only|todo)(?!\w)\s*(?::|(?=,|\}|//|/\*|$))"
+)
+_JS_REGEX_PREFIX_KEYWORDS: frozenset[str] = frozenset(
+    {
+        "return",
+        "throw",
+        "case",
+        "delete",
+        "void",
+        "typeof",
+        "in",
+        "instanceof",
+        "new",
+        "else",
+        "do",
+        "yield",
+        "await",
+        "of",
+    }
+)
 _PY_SKIP_TARGET_TAIL_RE = re.compile(
     r"(?<!\.)(\b(?:pytest(?:\s*\.\s*(?:mark|skip))?|unittest)\s*\.?\s*)$"
 )
@@ -709,12 +729,45 @@ def _next_py_code_line(
     return None
 
 
+def _find_js_regex_end(body: str, start: int) -> int | None:
+    """Return index after closing `/flags` if `body[start:]` is a single-line regex literal."""
+    n = len(body)
+    k = start + 1
+    if k >= n:
+        return None
+    in_class = False
+    while k < n:
+        ch = body[k]
+        if ch == "\\":
+            if k + 1 < n:
+                k += 2
+                continue
+            return None
+        if in_class:
+            if ch == "]":
+                in_class = False
+            k += 1
+            continue
+        if ch == "[":
+            in_class = True
+            k += 1
+            continue
+        if ch == "/":
+            k += 1
+            while k < n and body[k].isalpha():
+                k += 1
+            return k
+        k += 1
+    return None
+
+
 def _blank_c_strings(text: str) -> str:
-    """Replace characters inside C/JS string literals with spaces, preserving indices."""
+    """Replace characters inside C/JS string and single-line regex literals with spaces."""
     out: list[str] = []
     i = 0
     n = len(text)
     quote: str | None = None
+    prev_allows_regex = True
     while i < n:
         ch = text[i]
         if quote is not None:
@@ -725,12 +778,75 @@ def _blank_c_strings(text: str) -> str:
             if ch == quote:
                 out.append(ch)
                 quote = None
+                prev_allows_regex = False
             else:
                 out.append(" ")
             i += 1
             continue
         if ch in ('"', "'", "`"):
             quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and prev_allows_regex:
+            regex_end = _find_js_regex_end(text, i)
+            if regex_end is not None:
+                close_slash = text.rfind("/", i + 1, regex_end)
+                out.append("/")
+                out.append(" " * (close_slash - i - 1))
+                out.append(text[close_slash:regex_end])
+                prev_allows_regex = False
+                i = regex_end
+                continue
+        if text.startswith(("++", "--"), i):
+            out.append(text[i : i + 2])
+            prev_allows_regex = False
+            i += 2
+            continue
+        if text.startswith("=>", i):
+            out.append("=>")
+            prev_allows_regex = True
+            i += 2
+            continue
+        if ch.isalpha() or ch in ("_", "$"):
+            end_id = i + 1
+            while end_id < n and (text[end_id].isalnum() or text[end_id] in ("_", "$")):
+                end_id += 1
+            ident = text[i:end_id]
+            out.append(ident)
+            prev_allows_regex = ident in _JS_REGEX_PREFIX_KEYWORDS
+            i = end_id
+            continue
+        if ch.isdigit():
+            end_num = i + 1
+            while end_num < n and (text[end_num].isalnum() or text[end_num] in ("_", ".")):
+                end_num += 1
+            out.append(text[i:end_num])
+            prev_allows_regex = False
+            i = end_num
+            continue
+        if not ch.isspace() and ch != "!":
+            prev_allows_regex = ch in (
+                "(",
+                "[",
+                "{",
+                ",",
+                ";",
+                ":",
+                "?",
+                "=",
+                "+",
+                "-",
+                "*",
+                "/",
+                "%",
+                "&",
+                "|",
+                "^",
+                "~",
+                "<",
+                ">",
+            )
         out.append(ch)
         i += 1
     return "".join(out)
@@ -743,14 +859,21 @@ def _scan_js_test_options_skip(
     start_col: int,
     line_in_block: bool,
 ) -> bool:
-    """Return True if a JS/TS `describe|it|test(...)` call passes a `{ skip: ... }` option."""
+    """Return True if a JS/TS `describe|it|test(...)` call passes a skip/only/todo option."""
     phase = "expect_paren"
+    seen_chain = False
+    chain_paren_depth = 0
     paren_depth = 0
     brace_depth = 0
+    bracket_depth = 0
     saw_fn_arrow = False
     in_fn_body = False
+    at_opt_key_pos = False
     any_added = False
     in_block = False
+    in_template = False
+    template_interp_stack: list[int] = []
+    prev_allows_regex = True
 
     j = start_idx
     max_scan = min(len(lines), start_idx + 100)
@@ -780,12 +903,31 @@ def _scan_js_test_options_skip(
                 i = end_c + 2
                 continue
             ch = body[i]
+            if in_template:
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if body.startswith("${", i):
+                    template_interp_stack.append(brace_depth)
+                    brace_depth += 1
+                    in_template = False
+                    prev_allows_regex = True
+                    i += 2
+                    continue
+                if ch == "`":
+                    in_template = False
+                    prev_allows_regex = False
+                    if phase == "in_chain_template":
+                        phase = "expect_paren_after_chain"
+                i += 1
+                continue
             if quote is not None:
                 if ch == "\\" and i + 1 < n:
                     i += 2
                     continue
                 if ch == quote:
                     quote = None
+                    prev_allows_regex = False
                 i += 1
                 continue
             if body.startswith("//", i):
@@ -802,28 +944,216 @@ def _scan_js_test_options_skip(
                 if ch == "(":
                     phase = "in_call"
                     paren_depth = 1
+                    prev_allows_regex = True
+                    i += 1
+                    continue
+                if ch == "." and not seen_chain:
+                    seen_chain = True
+                    phase = "expect_chain_method"
                     i += 1
                     continue
                 return False
 
-            if paren_depth == 1 and brace_depth == 1 and not in_fn_body:
+            if phase == "expect_chain_method":
+                matched_chain = False
+                for method in ("each", "for"):
+                    if body.startswith(method, i):
+                        end_m = i + len(method)
+                        if end_m == n or not (
+                            body[end_m].isalnum() or body[end_m] in ("_", "$")
+                        ):
+                            i = end_m
+                            phase = "expect_chain_paren"
+                            matched_chain = True
+                            break
+                if matched_chain:
+                    continue
+                return False
+
+            if phase == "expect_chain_paren":
+                if ch == "(":
+                    phase = "in_chain_paren"
+                    chain_paren_depth = 1
+                    prev_allows_regex = True
+                    i += 1
+                    continue
+                if ch == "`":
+                    in_template = True
+                    phase = "in_chain_template"
+                    i += 1
+                    continue
+                return False
+
+            if phase == "in_chain_template":
+                if ch == "`":
+                    in_template = True
+                    prev_allows_regex = False
+                elif ch in ('"', "'"):
+                    quote = ch
+                    prev_allows_regex = False
+                elif ch == "/" and prev_allows_regex:
+                    regex_end = _find_js_regex_end(body, i)
+                    if regex_end is not None:
+                        prev_allows_regex = False
+                        i = regex_end
+                        continue
+                elif ch == "{":
+                    brace_depth += 1
+                    prev_allows_regex = True
+                elif ch == "}":
+                    if brace_depth > 0:
+                        brace_depth -= 1
+                        if template_interp_stack and brace_depth == template_interp_stack[-1]:
+                            template_interp_stack.pop()
+                            in_template = True
+                    prev_allows_regex = False
+                elif ch != "!":
+                    prev_allows_regex = ch in (
+                        "(",
+                        "[",
+                        ",",
+                        ";",
+                        ":",
+                        "?",
+                        "=",
+                        "+",
+                        "-",
+                        "*",
+                        "/",
+                        "%",
+                        "&",
+                        "|",
+                        "^",
+                        "~",
+                        "<",
+                        ">",
+                    )
+                i += 1
+                continue
+
+            if phase == "expect_paren_after_chain":
+                if ch == "(":
+                    phase = "in_call"
+                    paren_depth = 1
+                    prev_allows_regex = True
+                    i += 1
+                    continue
+                return False
+
+            in_opt_obj = (
+                phase == "in_call"
+                and paren_depth == 1
+                and brace_depth == 1
+                and bracket_depth == 0
+                and not in_fn_body
+                and not template_interp_stack
+            )
+            if in_opt_obj and at_opt_key_pos:
                 if ch in ('"', "'") and _JS_OPT_SKIP_KEY_RE.match(body, i):
                     return any_added
                 if (
-                    ch == "s"
+                    ch in ("s", "o", "t")
                     and (i == 0 or not (body[i - 1].isalnum() or body[i - 1] == "_"))
                     and _JS_OPT_SKIP_KEY_RE.match(body, i)
                 ):
                     return any_added
 
-            if ch in ('"', "'", "`"):
-                quote = ch
+            if ch == "`":
+                in_template = True
+                at_opt_key_pos = False
+                prev_allows_regex = False
                 i += 1
                 continue
 
-            if paren_depth == 1 and brace_depth == 0:
+            if ch in ('"', "'"):
+                quote = ch
+                at_opt_key_pos = False
+                prev_allows_regex = False
+                i += 1
+                continue
+
+            if ch == "/" and prev_allows_regex:
+                regex_end = _find_js_regex_end(body, i)
+                if regex_end is not None:
+                    at_opt_key_pos = False
+                    prev_allows_regex = False
+                    i = regex_end
+                    continue
+
+            if phase == "in_chain_paren":
+                if ch == "{":
+                    brace_depth += 1
+                    prev_allows_regex = True
+                elif ch == "}":
+                    if brace_depth > 0:
+                        brace_depth -= 1
+                        if template_interp_stack and brace_depth == template_interp_stack[-1]:
+                            template_interp_stack.pop()
+                            in_template = True
+                    prev_allows_regex = False
+                elif ch == "(":
+                    chain_paren_depth += 1
+                    prev_allows_regex = True
+                elif ch == ")":
+                    chain_paren_depth -= 1
+                    prev_allows_regex = False
+                    if chain_paren_depth == 0:
+                        phase = "expect_paren_after_chain"
+                        brace_depth = 0
+                        bracket_depth = 0
+                elif body.startswith(("++", "--"), i):
+                    prev_allows_regex = False
+                    i += 2
+                    continue
+                elif body.startswith("=>", i):
+                    prev_allows_regex = True
+                    i += 2
+                    continue
+                elif ch.isalpha() or ch in ("_", "$"):
+                    end_id = i + 1
+                    while end_id < n and (
+                        body[end_id].isalnum() or body[end_id] in ("_", "$")
+                    ):
+                        end_id += 1
+                    prev_allows_regex = body[i:end_id] in _JS_REGEX_PREFIX_KEYWORDS
+                    i = end_id
+                    continue
+                elif ch.isdigit():
+                    end_num = i + 1
+                    while end_num < n and (
+                        body[end_num].isalnum() or body[end_num] in ("_", ".")
+                    ):
+                        end_num += 1
+                    prev_allows_regex = False
+                    i = end_num
+                    continue
+                elif ch != "!":
+                    prev_allows_regex = ch in (
+                        "[",
+                        ",",
+                        ";",
+                        ":",
+                        "?",
+                        "=",
+                        "+",
+                        "-",
+                        "*",
+                        "/",
+                        "%",
+                        "&",
+                        "|",
+                        "^",
+                        "~",
+                        "<",
+                        ">",
+                    )
+                i += 1
+                continue
+
+            if paren_depth == 1 and brace_depth == 0 and not template_interp_stack:
                 if body.startswith("=>", i):
                     saw_fn_arrow = True
+                    prev_allows_regex = True
                     i += 2
                     continue
                 if (
@@ -832,28 +1162,117 @@ def _scan_js_test_options_skip(
                     and (i + 8 == n or not (body[i + 8].isalnum() or body[i + 8] == "_"))
                 ):
                     saw_fn_arrow = True
+                    prev_allows_regex = False
                     i += 8
                     continue
                 if ch == ",":
                     saw_fn_arrow = False
+                    prev_allows_regex = True
+                    i += 1
+                    continue
 
             if ch == "{":
-                if paren_depth == 1 and brace_depth == 0 and saw_fn_arrow:
-                    in_fn_body = True
+                if paren_depth == 1 and brace_depth == 0 and not template_interp_stack:
+                    if saw_fn_arrow:
+                        in_fn_body = True
+                    else:
+                        at_opt_key_pos = True
                 brace_depth += 1
-            elif ch == "}":
+                prev_allows_regex = True
+                i += 1
+                continue
+            if ch == "}":
                 if brace_depth > 0:
                     brace_depth -= 1
-                    if brace_depth == 0:
+                    if template_interp_stack and brace_depth == template_interp_stack[-1]:
+                        template_interp_stack.pop()
+                        in_template = True
+                    elif brace_depth == 0:
                         in_fn_body = False
                         saw_fn_arrow = False
-            elif ch == "(":
+                        at_opt_key_pos = False
+                prev_allows_regex = False
+                i += 1
+                continue
+            if ch == "[":
+                bracket_depth += 1
+                at_opt_key_pos = False
+                prev_allows_regex = True
+                i += 1
+                continue
+            if ch == "]":
+                if bracket_depth > 0:
+                    bracket_depth -= 1
+                at_opt_key_pos = False
+                prev_allows_regex = False
+                i += 1
+                continue
+            if ch == "(":
                 paren_depth += 1
-            elif ch == ")":
+                at_opt_key_pos = False
+                prev_allows_regex = True
+                i += 1
+                continue
+            if ch == ")":
                 paren_depth -= 1
+                at_opt_key_pos = False
+                prev_allows_regex = False
                 if paren_depth == 0:
                     return False
+                i += 1
+                continue
+            if ch == "," and in_opt_obj:
+                at_opt_key_pos = True
+                prev_allows_regex = True
+                i += 1
+                continue
+            if body.startswith(("++", "--"), i):
+                at_opt_key_pos = False
+                prev_allows_regex = False
+                i += 2
+                continue
+            if body.startswith("=>", i):
+                at_opt_key_pos = False
+                prev_allows_regex = True
+                i += 2
+                continue
+            if ch.isalpha() or ch in ("_", "$"):
+                end_id = i + 1
+                while end_id < n and (body[end_id].isalnum() or body[end_id] in ("_", "$")):
+                    end_id += 1
+                at_opt_key_pos = False
+                prev_allows_regex = body[i:end_id] in _JS_REGEX_PREFIX_KEYWORDS
+                i = end_id
+                continue
+            if ch.isdigit():
+                end_num = i + 1
+                while end_num < n and (body[end_num].isalnum() or body[end_num] in ("_", ".")):
+                    end_num += 1
+                at_opt_key_pos = False
+                prev_allows_regex = False
+                i = end_num
+                continue
 
+            at_opt_key_pos = False
+            if ch != "!":
+                prev_allows_regex = ch in (
+                    ",",
+                    ";",
+                    ":",
+                    "?",
+                    "=",
+                    "+",
+                    "-",
+                    "*",
+                    "/",
+                    "%",
+                    "&",
+                    "|",
+                    "^",
+                    "~",
+                    "<",
+                    ">",
+                )
             i += 1
 
         if j == start_idx:

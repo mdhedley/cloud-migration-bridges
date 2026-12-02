@@ -492,6 +492,10 @@ class TestSanitizerRedTeam(unittest.TestCase):
             "Run /bin/bash -e <<< 'id'",
             "Run sh << 'EOF'\nid\nEOF",
             "Run zsh <<-'EOF'\n\tid\nEOF",
+            "Run bash<<<'id'",
+            "Run /bin/bash -e<<<'id'",
+            "Run sh<<'EOF'\nid\nEOF",
+            "Run sh<<EOF\nid\nEOF",
         ):
             with self.assertRaises(SanitizationError, msg=f"Should reject shell injection: {bad_shell!r}"):
                 validate_clean_text("summary", bad_shell, min_len=1)
@@ -515,6 +519,14 @@ class TestSanitizerRedTeam(unittest.TestCase):
         self.assertEqual(
             validate_clean_text("summary", "Query failed with a > (b + c) comparison", min_len=1),
             "Query failed with a > (b + c) comparison",
+        )
+        self.assertEqual(
+            validate_clean_text("summary", "Verify a << 2 bitshift holds", min_len=1),
+            "Verify a << 2 bitshift holds",
+        )
+        self.assertEqual(
+            validate_clean_text("summary", "Verify sh << 2 bitshift holds", min_len=1),
+            "Verify sh << 2 bitshift holds",
         )
         self.assertEqual(
             validate_clean_text("summary", "Error in bash completion script when flag -x is passed", min_len=1),
@@ -1189,6 +1201,41 @@ def _install_gh_and_agy_stubs(
             (cwd / "sdks" / "typescript" / "packages" / "aws-dynamodb" / "tests" / "ddb.test.ts").write_text(
                 "import {{ test, expect }} from 'vitest';\\n"
                 "test('bypassed', {{ skip: true }}, () => {{ expect(1).toBe(2); }});\\n",
+                encoding="utf-8",
+            )
+        elif scenario == "ts_vitest_runif":
+            (cwd / "sdks" / "typescript" / "packages" / "aws-dynamodb" / "tests").mkdir(parents=True, exist_ok=True)
+            (cwd / "sdks" / "typescript" / "packages" / "aws-dynamodb" / "tests" / "ddb.test.ts").write_text(
+                "import {{ test, expect }} from 'vitest';\\n"
+                "test.runIf(false)('bypassed', () => {{ expect(1).toBe(2); }});\\n",
+                encoding="utf-8",
+            )
+        elif scenario == "ts_vitest_each_options_skip":
+            (cwd / "sdks" / "typescript" / "packages" / "aws-dynamodb" / "tests").mkdir(parents=True, exist_ok=True)
+            (cwd / "sdks" / "typescript" / "packages" / "aws-dynamodb" / "tests" / "ddb.test.ts").write_text(
+                "import {{ test, expect }} from 'vitest';\\n"
+                "test.each([[1]])('bypassed %i', {{ skip: true }}, () => {{ expect(1).toBe(2); }});\\n",
+                encoding="utf-8",
+            )
+        elif scenario == "ts_vitest_options_todo":
+            (cwd / "sdks" / "typescript" / "packages" / "aws-dynamodb" / "tests").mkdir(parents=True, exist_ok=True)
+            (cwd / "sdks" / "typescript" / "packages" / "aws-dynamodb" / "tests" / "ddb.test.ts").write_text(
+                "import {{ test, expect }} from 'vitest';\\n"
+                "test('bypassed', {{ todo: true }}, () => {{ expect(1).toBe(2); }});\\n",
+                encoding="utf-8",
+            )
+        elif scenario == "ts_vitest_template_regex_clean":
+            (cwd / "sdks" / "typescript" / "packages" / "aws-dynamodb" / "tests").mkdir(parents=True, exist_ok=True)
+            (cwd / "sdks" / "typescript" / "packages" / "aws-dynamodb" / "tests" / "ddb.test.ts").write_text(
+                "import {{ test, expect }} from 'vitest';\\n"
+                "test('template and regex clean', () => {{\\n"
+                "  const s = `hello\\n  }}\\n  world`;\\n"
+                "  const re = /\\}}/;\\n"
+                "  const opts = {{ skip: true }};\\n"
+                "  expect(s.length).toBeGreaterThan(0);\\n"
+                "  expect(re.test('}}')).toBe(true);\\n"
+                "  expect(opts.skip).toBe(true);\\n"
+                "}});\\n",
                 encoding="utf-8",
             )
         elif scenario == "cs_catch_when_empty":
@@ -2352,6 +2399,166 @@ class TestSweepFlows0123(unittest.TestCase):
             self.assertEqual(labels, ["agy:needs-human"], f"{scenario} must trip agy:needs-human")
             comment_body = "\n".join(c["body"] for c in gh_state.get("comments", {}).get(str(idx), []))
             self.assertIn(expected_substr, comment_body, f"{scenario} missing {expected_substr!r}")
+
+    def test_reward_hacking_iter5_vitest_runif_each_options_and_template_regex(self) -> None:
+        vitest_bypasses = "\n".join(
+            [
+                "diff --git a/sdks/typescript/packages/aws-dynamodb/tests/ddb.test.ts b/sdks/typescript/packages/aws-dynamodb/tests/ddb.test.ts",
+                "--- a/sdks/typescript/packages/aws-dynamodb/tests/ddb.test.ts",
+                "+++ b/sdks/typescript/packages/aws-dynamodb/tests/ddb.test.ts",
+                "@@ -1,0 +1,22 @@",
+                "+test.runIf(false)('runif1', () => {});",
+                "+it.runIf(false)('runif2', () => {});",
+                "+describe.runIf(false)('runif3', () => {});",
+                "+test.concurrent.runIf(false)('runif4', () => {});",
+                "+test.",
+                "+  runIf(false)('runif5', () => {});",
+                "+test.each([[1]])('each1', { skip: true }, () => {});",
+                "+test.for([[1]])('for1', { skip: true }, () => {});",
+                "+test.for([[1]])('for2', { todo: true }, () => {});",
+                "+test.concurrent.each([[1]])('each2', { only: true }, () => {});",
+                "+test('opt_todo', { todo: true }, () => {});",
+                "+test('opt_only', { only: true }, () => {});",
+                "+const skip = true; test('sh_skip', { skip }, () => {});",
+                "+const only = true; test('sh_only', { only }, () => {});",
+                "+const todo = true; test('sh_todo', { timeout: 5000, todo }, () => {});",
+                "+test('quoted_todo', { 'todo': true }, () => {});",
+                "+test('quoted_only', { \"only\": true }, () => {});",
+                "+test.each([[1]])(",
+                "+  'multiline each',",
+                "+  { skip: true },",
+                "+  () => {},",
+                "+);",
+            ]
+        )
+        violations = check_diff_for_reward_hacking(vitest_bypasses, allow_golden_mutation=False)
+        self.assertEqual(len(violations), 17, violations)
+
+        clean_template_and_regex = "\n".join(
+            [
+                "diff --git a/sdks/typescript/packages/aws-dynamodb/tests/ddb.test.ts b/sdks/typescript/packages/aws-dynamodb/tests/ddb.test.ts",
+                "--- a/sdks/typescript/packages/aws-dynamodb/tests/ddb.test.ts",
+                "+++ b/sdks/typescript/packages/aws-dynamodb/tests/ddb.test.ts",
+                "@@ -1,0 +1,32 @@",
+                "+test('multiline template brace inside body', () => {",
+                "+  const s = `hello",
+                "+  }",
+                "+  world`;",
+                "+  const opts = { skip: true };",
+                "+  expect(s.length).toBeGreaterThan(0);",
+                "+  expect(opts.skip).toBe(true);",
+                "+});",
+                "+test('nested template interpolation inside body', () => {",
+                "+  const s = `a ${ { x: 1 } } b`;",
+                "+  const opts = { skip: true };",
+                "+  expect(opts.skip).toBe(true);",
+                "+});",
+                "+test('regex brace inside body', () => {",
+                "+  const re1 = /\\}/;",
+                "+  const re2 = /}/;",
+                "+  const re3 = /[}/]/;",
+                "+  const ratio = a / b / c;",
+                "+  const opts = { skip: true };",
+                "+  expect(re1.test('}') && re2.test('}') && re3.test('}')).toBe(true);",
+                "+  expect(opts.skip).toBe(true);",
+                "+});",
+                "+test('option value named skip is allowed', { timeout: skip }, () => {",
+                "+  expect(1).toBe(1);",
+                "+});",
+                "+test.each([[1]])('clean each', () => {",
+                "+  const opts = { skip: true };",
+                "+  expect(opts.skip).toBe(true);",
+                "+});",
+                "+test.for([[1]])('clean for', () => {",
+                "+  const opts = { todo: true };",
+                "+  expect(opts.todo).toBe(true);",
+                "+});",
+            ]
+        )
+        self.assertEqual(
+            check_diff_for_reward_hacking(clean_template_and_regex, allow_golden_mutation=False),
+            [],
+        )
+
+    def test_flow3_iter5_vitest_bypasses_rejected_and_template_regex_clean_opens_pr(self) -> None:
+        self._setup_tier_a_staging(parity_exit=0, test_exit=0)
+        bad_scenarios = (
+            ("ts_vitest_runif", "ADDED_TEST_SKIP (JS/TS skip/only/todo)"),
+            ("ts_vitest_each_options_skip", "ADDED_TEST_SKIP (JS/TS { skip: ... })"),
+            ("ts_vitest_options_todo", "ADDED_TEST_SKIP (JS/TS { skip: ... })"),
+        )
+        for idx, (scenario, expected_substr) in enumerate(bad_scenarios, start=401):
+            self.gh_state_file.write_text(
+                json.dumps(
+                    {
+                        "issues": [
+                            {
+                                "number": idx,
+                                "title": f"Iter5 bad fix {scenario}",
+                                "body": f"body {scenario}",
+                                "labels": [{"name": "agy:queued"}],
+                                "author": {"login": "user1"},
+                            }
+                        ],
+                        "prs": [],
+                        "comments": {},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            old_scen = os.environ.get("STUB_FIX_SCENARIO")
+            try:
+                os.environ["STUB_FIX_SCENARIO"] = scenario
+                self.assertEqual(MaintbotSweep(self.config).run(), 0)
+            finally:
+                if old_scen is None:
+                    os.environ.pop("STUB_FIX_SCENARIO", None)
+                else:
+                    os.environ["STUB_FIX_SCENARIO"] = old_scen
+
+            gh_state = json.loads(self.gh_state_file.read_text(encoding="utf-8"))
+            self.assertEqual(gh_state["prs"], [], f"{scenario} must NOT push or create PR")
+            labels = [l["name"] for l in gh_state["issues"][0]["labels"]]
+            self.assertEqual(labels, ["agy:needs-human"], f"{scenario} must trip agy:needs-human")
+            comment_body = "\n".join(c["body"] for c in gh_state.get("comments", {}).get(str(idx), []))
+            self.assertIn(expected_substr, comment_body, f"{scenario} missing {expected_substr!r}")
+
+        # Clean multi-line template + regex test body with { skip: true } inside must open a Draft PR.
+        self.gh_state_file.write_text(
+            json.dumps(
+                {
+                    "issues": [
+                        {
+                            "number": 410,
+                            "title": "Iter5 clean template/regex fix",
+                            "body": "clean body",
+                            "labels": [{"name": "agy:queued"}],
+                            "author": {"login": "user1"},
+                        }
+                    ],
+                    "prs": [],
+                    "comments": {},
+                }
+            ),
+            encoding="utf-8",
+        )
+        old_scen = os.environ.get("STUB_FIX_SCENARIO")
+        try:
+            os.environ["STUB_FIX_SCENARIO"] = "ts_vitest_template_regex_clean"
+            self.assertEqual(MaintbotSweep(self.config).run(), 0)
+        finally:
+            if old_scen is None:
+                os.environ.pop("STUB_FIX_SCENARIO", None)
+            else:
+                os.environ["STUB_FIX_SCENARIO"] = old_scen
+
+        gh_state = json.loads(self.gh_state_file.read_text(encoding="utf-8"))
+        self.assertEqual(len(gh_state["prs"]), 1, gh_state)
+        self.assertTrue(gh_state["prs"][0]["draft"])
+        self.assertEqual(
+            [l["name"] for l in gh_state["issues"][0]["labels"]],
+            ["agy:pr-opened"],
+        )
 
     def test_flow1_fetches_base_branch_before_decision_card(self) -> None:
         _git(self.local, "checkout", "-B", "pr-branch-fetch", "origin/staging")
