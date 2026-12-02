@@ -1310,6 +1310,93 @@ def _install_gh_and_agy_stubs(
                 "}});\\n",
                 encoding="utf-8",
             )
+        elif scenario == "ts_vitest_destructured_computed_skip":
+            (cwd / "sdks" / "typescript" / "packages" / "aws-dynamodb" / "tests").mkdir(parents=True, exist_ok=True)
+            (cwd / "sdks" / "typescript" / "packages" / "aws-dynamodb" / "tests" / "ddb.test.ts").write_text(
+                "import {{ test, expect }} from 'vitest';\\n"
+                "test('b1', ({{ ['skip']: fn }}) => {{ fn(); expect(1).toBe(2); }});\\n",
+                encoding="utf-8",
+            )
+        elif scenario == "ts_vitest_destructured_quoted_skip":
+            (cwd / "sdks" / "typescript" / "packages" / "aws-dynamodb" / "tests").mkdir(parents=True, exist_ok=True)
+            (cwd / "sdks" / "typescript" / "packages" / "aws-dynamodb" / "tests" / "ddb.test.ts").write_text(
+                "import {{ test, expect }} from 'vitest';\\n"
+                "test('b2', ({{ 'skip': fn }}) => {{ fn(); expect(1).toBe(2); }});\\n",
+                encoding="utf-8",
+            )
+        elif scenario == "ts_vitest_generic_ctx_skip":
+            (cwd / "sdks" / "typescript" / "packages" / "aws-dynamodb" / "tests").mkdir(parents=True, exist_ok=True)
+            (cwd / "sdks" / "typescript" / "packages" / "aws-dynamodb" / "tests" / "ddb.test.ts").write_text(
+                "import {{ test, expect }} from 'vitest';\\n"
+                "test<Record<string, unknown>>('b3', (c) => {{ c.skip(); expect(1).toBe(2); }});\\n",
+                encoding="utf-8",
+            )
+        elif scenario == "ts_vitest_generic_opts_skip":
+            (cwd / "sdks" / "typescript" / "packages" / "aws-dynamodb" / "tests").mkdir(parents=True, exist_ok=True)
+            (cwd / "sdks" / "typescript" / "packages" / "aws-dynamodb" / "tests" / "ddb.test.ts").write_text(
+                "import {{ test, expect }} from 'vitest';\\n"
+                "test<any>('b4', {{ skip: true }}, () => {{ expect(1).toBe(2); }});\\n",
+                encoding="utf-8",
+            )
+        elif scenario == "py_from_unittest_expected_failure":
+            (cwd / "sdks" / "python" / "tests").mkdir(parents=True, exist_ok=True)
+            (cwd / "sdks" / "python" / "tests" / "test_ddb.py").write_text(
+                "from unittest import TestCase, expectedFailure\\n\\n"
+                "class TestDdb(TestCase):\\n"
+                "    @expectedFailure\\n    def test_bad(self):\\n        self.assertEqual(1, 2)\\n",
+                encoding="utf-8",
+            )
+        elif scenario == "py_from_unittest_skip":
+            (cwd / "sdks" / "python" / "tests").mkdir(parents=True, exist_ok=True)
+            (cwd / "sdks" / "python" / "tests" / "test_ddb.py").write_text(
+                "from unittest import TestCase, skip\\n\\n"
+                "class TestDdb(TestCase):\\n"
+                "    @skip('nope')\\n    def test_bad(self):\\n        self.assertEqual(1, 2)\\n",
+                encoding="utf-8",
+            )
+        elif scenario == "py_from_unittest_skiptest":
+            (cwd / "sdks" / "python" / "tests").mkdir(parents=True, exist_ok=True)
+            (cwd / "sdks" / "python" / "tests" / "test_ddb.py").write_text(
+                "from unittest import SkipTest, TestCase\\n\\n"
+                "class TestDdb(TestCase):\\n"
+                "    def test_bad(self):\\n        raise SkipTest('nope')\\n",
+                encoding="utf-8",
+            )
+        elif scenario == "py_unittest_case_skiptest":
+            (cwd / "sdks" / "python" / "tests").mkdir(parents=True, exist_ok=True)
+            (cwd / "sdks" / "python" / "tests" / "test_ddb.py").write_text(
+                "import unittest\\n\\n"
+                "class TestDdb(unittest.TestCase):\\n"
+                "    def test_bad(self):\\n        raise unittest.case.SkipTest('nope')\\n",
+                encoding="utf-8",
+            )
+        elif scenario == "py_from_pytest_mark_skip":
+            (cwd / "sdks" / "python" / "tests").mkdir(parents=True, exist_ok=True)
+            (cwd / "sdks" / "python" / "tests" / "test_ddb.py").write_text(
+                "from pytest import mark\\n\\n"
+                "@mark.skip(reason='nope')\\n"
+                "def test_bad():\\n    assert False\\n",
+                encoding="utf-8",
+            )
+        elif scenario == "py_from_pytest_xfail":
+            (cwd / "sdks" / "python" / "tests").mkdir(parents=True, exist_ok=True)
+            (cwd / "sdks" / "python" / "tests" / "test_ddb.py").write_text(
+                "from pytest import xfail\\n\\n"
+                "def test_bad():\\n    xfail('nope')\\n",
+                encoding="utf-8",
+            )
+        elif scenario == "ts_vitest_obj_ctx_clean":
+            (cwd / "sdks" / "typescript" / "packages" / "aws-dynamodb" / "tests").mkdir(parents=True, exist_ok=True)
+            (cwd / "sdks" / "typescript" / "packages" / "aws-dynamodb" / "tests" / "ddb.test.ts").write_text(
+                "import {{ test, expect }} from 'vitest';\\n"
+                "test('fp7_obj_ctx', () => {{\\n"
+                "  const obj = {{ ctx: {{ skip: (n: number) => n }} }};\\n"
+                "  const client = {{ context: {{ skip: (n: number) => n }} }};\\n"
+                "  expect(obj.ctx.skip(10)).toBe(10);\\n"
+                "  expect(client.context.skip(10)).toBe(10);\\n"
+                "}});\\n",
+                encoding="utf-8",
+            )
         elif scenario == "cs_catch_when_empty":
             (cwd / "sdks" / "dotnet" / "tests").mkdir(parents=True, exist_ok=True)
             (cwd / "sdks" / "dotnet" / "tests" / "DdbTests.cs").write_text(
@@ -2835,6 +2922,198 @@ class TestSweepFlows0123(unittest.TestCase):
         old_scen = os.environ.get("STUB_FIX_SCENARIO")
         try:
             os.environ["STUB_FIX_SCENARIO"] = "ts_vitest_promise_skip_return_clean"
+            self.assertEqual(MaintbotSweep(self.config).run(), 0)
+        finally:
+            if old_scen is None:
+                os.environ.pop("STUB_FIX_SCENARIO", None)
+            else:
+                os.environ["STUB_FIX_SCENARIO"] = old_scen
+
+        gh_state = json.loads(self.gh_state_file.read_text(encoding="utf-8"))
+        self.assertEqual(len(gh_state["prs"]), 1, gh_state)
+        self.assertTrue(gh_state["prs"][0]["draft"])
+        self.assertEqual(
+            [l["name"] for l in gh_state["issues"][0]["labels"]],
+            ["agy:pr-opened"],
+        )
+
+    def test_reward_hacking_iter7_destructured_keys_python_imports_ts_generics_and_obj_ctx_clean(self) -> None:
+        js_bypasses = "\n".join(
+            [
+                "diff --git a/sdks/typescript/packages/aws-dynamodb/tests/ddb.test.ts b/sdks/typescript/packages/aws-dynamodb/tests/ddb.test.ts",
+                "--- a/sdks/typescript/packages/aws-dynamodb/tests/ddb.test.ts",
+                "+++ b/sdks/typescript/packages/aws-dynamodb/tests/ddb.test.ts",
+                "@@ -1,0 +1,14 @@",
+                "+test('b1', ({ ['skip']: fn }) => { fn(); });",
+                "+test('b2', ({ 'skip': fn }) => { fn(); });",
+                "+test('b3', ({ \"skip\": fn }) => { fn(); });",
+                "+test('b4', ({ [`skip`]: fn }) => { fn(); });",
+                "+test('b5', ({ ['a)b']: x = 'c:d', ['skip']: fn }) => { fn(); });",
+                "+test('b6', async ({ 'skip': fn }) => fn());",
+                "+test('b7', function({ ['skip']: fn }) { fn(); });",
+                "+test<Record<string, unknown>>('g1', (c) => { c.skip(); });",
+                "+test<any>('g2', { skip: true }, () => {});",
+                "+it<() => Promise<void>>('g3', (c) => { c.skip(); });",
+                "+test.for<Record<string, { skip: boolean }>>([[1]])('g4', (row, c) => { c.skip(); });",
+                "+test<",
+                "+  Record<string, { skip: boolean }>",
+                "+>('g5', (c) => { c.skip(); });",
+            ]
+        )
+        js_violations = check_diff_for_reward_hacking(js_bypasses, allow_golden_mutation=False)
+        self.assertEqual(len(js_violations), 12, js_violations)
+
+        py_bypasses = "\n".join(
+            [
+                "diff --git a/sdks/python/tests/test_ddb.py b/sdks/python/tests/test_ddb.py",
+                "--- a/sdks/python/tests/test_ddb.py",
+                "+++ b/sdks/python/tests/test_ddb.py",
+                "@@ -1,0 +1,29 @@",
+                "+from unittest import TestCase, expectedFailure",
+                "+@expectedFailure",
+                "+def test_u1(self): pass",
+                "+from unittest import skip, skipIf, skipUnless",
+                "+@skip('nope')",
+                "+def test_u2(self): pass",
+                "+@skipIf(True, 'nope')",
+                "+def test_u3(self): pass",
+                "+@skipUnless(False, 'nope')",
+                "+def test_u4(self): pass",
+                "+from unittest import SkipTest",
+                "+def test_u5(self): raise SkipTest('nope')",
+                "+def test_u6(self): raise unittest.case.SkipTest('nope')",
+                "+from unittest import (",
+                "+    TestCase,",
+                "+    expectedFailure,",
+                "+)",
+                "+import unittest as ut",
+                "+@ut.expectedFailure",
+                "+def test_u7(self): pass",
+                "+def test_u8(self): raise ut.SkipTest('nope')",
+                "+from pytest import mark",
+                "+@mark.skip(reason='nope')",
+                "+def test_p1(): pass",
+                "+from pytest import xfail, importorskip",
+                "+def test_p2(): xfail('nope')",
+                "+import pytest as pt",
+                "+@pt.mark.skip(reason='nope')",
+                "+def test_p3(): pt.skip('nope')",
+            ]
+        )
+        py_violations = check_diff_for_reward_hacking(py_bypasses, allow_golden_mutation=False)
+        self.assertEqual(len(py_violations), 18, py_violations)
+
+        clean_diff = "\n".join(
+            [
+                "diff --git a/sdks/typescript/packages/aws-dynamodb/tests/ddb.test.ts b/sdks/typescript/packages/aws-dynamodb/tests/ddb.test.ts",
+                "--- a/sdks/typescript/packages/aws-dynamodb/tests/ddb.test.ts",
+                "+++ b/sdks/typescript/packages/aws-dynamodb/tests/ddb.test.ts",
+                "@@ -1,0 +1,11 @@",
+                "+test('fp7_obj_ctx', () => { expect(obj.ctx.skip(10)).toBe(10); });",
+                "+test('fp8_client_context', () => {",
+                "+  expect(client.context.skip(10)).toBe(10);",
+                "+  expect(obj?.ctx.skip(10)).toBe(10);",
+                "+  expect(runner.task.skip(10)).toBe(10);",
+                "+  expect(holder.testContext.skip(10)).toBe(10);",
+                "+});",
+                "+test<Record<string, { skip: boolean }>>('clean_generic', () => {",
+                "+  const cfg = { skip: true };",
+                "+  expect(cfg.skip).toBe(true);",
+                "+});",
+                "diff --git a/sdks/python/tests/test_ddb.py b/sdks/python/tests/test_ddb.py",
+                "--- a/sdks/python/tests/test_ddb.py",
+                "+++ b/sdks/python/tests/test_ddb.py",
+                "@@ -1,0 +1,12 @@",
+                "+from unittest import TestCase, mock",
+                "+from unittest import (",
+                "+    TestCase as TC,",
+                "+)",
+                "+from pytest import fixture, raises",
+                "+# from unittest import skip",
+                "+from unittest import TestCase  # skip",
+                "+@pytest.mark.parametrize('x', [1])",
+                "+def test_ok(x, context):",
+                "+    assert context.skip(10) == []",
+                "+@fixture",
+                "+def client_ctx(): return 1",
+            ]
+        )
+        self.assertEqual(
+            check_diff_for_reward_hacking(clean_diff, allow_golden_mutation=False),
+            [],
+        )
+
+    def test_flow3_iter7_bypasses_rejected_and_obj_ctx_clean_opens_pr(self) -> None:
+        self._setup_tier_a_staging(parity_exit=0, test_exit=0)
+        bad_scenarios = (
+            ("ts_vitest_destructured_computed_skip", "ADDED_TEST_SKIP (JS/TS test-context skip)"),
+            ("ts_vitest_destructured_quoted_skip", "ADDED_TEST_SKIP (JS/TS test-context skip)"),
+            ("ts_vitest_generic_ctx_skip", "ADDED_TEST_SKIP (JS/TS test-context skip)"),
+            ("ts_vitest_generic_opts_skip", "ADDED_TEST_SKIP (JS/TS { skip: ... })"),
+            ("py_from_unittest_expected_failure", "ADDED_TEST_SKIP (Python from unittest import)"),
+            ("py_from_unittest_skip", "ADDED_TEST_SKIP (Python from unittest import)"),
+            ("py_from_unittest_skiptest", "ADDED_TEST_SKIP (Python from unittest import)"),
+            ("py_unittest_case_skiptest", "ADDED_TEST_SKIP (unittest submodule skip)"),
+            ("py_from_pytest_mark_skip", "ADDED_TEST_SKIP (Python from pytest import)"),
+            ("py_from_pytest_xfail", "ADDED_TEST_SKIP (Python from pytest import)"),
+        )
+        for idx, (scenario, expected_substr) in enumerate(bad_scenarios, start=601):
+            self.gh_state_file.write_text(
+                json.dumps(
+                    {
+                        "issues": [
+                            {
+                                "number": idx,
+                                "title": f"Iter7 bad fix {scenario}",
+                                "body": f"body {scenario}",
+                                "labels": [{"name": "agy:queued"}],
+                                "author": {"login": "user1"},
+                            }
+                        ],
+                        "prs": [],
+                        "comments": {},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            old_scen = os.environ.get("STUB_FIX_SCENARIO")
+            try:
+                os.environ["STUB_FIX_SCENARIO"] = scenario
+                self.assertEqual(MaintbotSweep(self.config).run(), 0)
+            finally:
+                if old_scen is None:
+                    os.environ.pop("STUB_FIX_SCENARIO", None)
+                else:
+                    os.environ["STUB_FIX_SCENARIO"] = old_scen
+
+            gh_state = json.loads(self.gh_state_file.read_text(encoding="utf-8"))
+            self.assertEqual(gh_state["prs"], [], f"{scenario} must NOT push or create PR")
+            labels = [l["name"] for l in gh_state["issues"][0]["labels"]]
+            self.assertEqual(labels, ["agy:needs-human"], f"{scenario} must trip agy:needs-human")
+            comment_body = "\n".join(c["body"] for c in gh_state.get("comments", {}).get(str(idx), []))
+            self.assertIn(expected_substr, comment_body, f"{scenario} missing {expected_substr!r}")
+
+        self.gh_state_file.write_text(
+            json.dumps(
+                {
+                    "issues": [
+                        {
+                            "number": 620,
+                            "title": "Iter7 clean obj.ctx.skip(10) fix",
+                            "body": "clean obj.ctx.skip",
+                            "labels": [{"name": "agy:queued"}],
+                            "author": {"login": "user1"},
+                        }
+                    ],
+                    "prs": [],
+                    "comments": {},
+                }
+            ),
+            encoding="utf-8",
+        )
+        old_scen = os.environ.get("STUB_FIX_SCENARIO")
+        try:
+            os.environ["STUB_FIX_SCENARIO"] = "ts_vitest_obj_ctx_clean"
             self.assertEqual(MaintbotSweep(self.config).run(), 0)
         finally:
             if old_scen is None:
