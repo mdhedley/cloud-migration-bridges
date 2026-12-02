@@ -56,17 +56,42 @@ _DISALLOWED_CONTROL_CHAR_RE = re.compile(
 )
 
 # Reject shell command substitution / pipe-to-shell, process substitution, or interpreter injection wrappers.
+_PIPE_WRAPPER_PREFIX = (
+    r"(?:(?:/[^\s|]*/)?(?:env|xargs)\s+(?:[^\s|]+\s+){0,8})?"
+)
 _SHELL_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\$\([^)]+\)"),
     re.compile(r"\$\{[^}]+\}"),
-    re.compile(r"<\("),
+    re.compile(r"[<>]\("),
     re.compile(r"`[^`]*(?:curl|wget|bash|sh|zsh|dash|ksh|ash|python|perl|ruby|node|nc|eval|exec|rm\s+-rf|\|)[^`]*`", re.IGNORECASE),
-    re.compile(r"(?:curl|wget)\s+\S+[^|\n]*\|\s*(?:env\s+)?(?:/[^\s|]*/)?(?:ba|z|da|k|a)?sh\b", re.IGNORECASE),
-    re.compile(r"\|\s*(?:env\s+)?(?:/[^\s|]*/)?(?:ba|z|da|k|a)?sh\b", re.IGNORECASE),
-    re.compile(r"\|\s*(?:env\s+)?(?:/[^\s|]*/)?(?:python[0-9.]*|perl|ruby|node)\b", re.IGNORECASE),
-    re.compile(r"(?<!\w)(?:/[^\s|]*/)?(?:ba|z|da|k|a)?sh\s+-c\b", re.IGNORECASE),
-    re.compile(r"(?<!\w)(?:/[^\s|]*/)?python[0-9.]*\s+-c\b", re.IGNORECASE),
-    re.compile(r"(?:;|&&|\|\|)\s*(?:curl|wget|bash|zsh|dash|ksh|ash|sh|rm\s+-rf|chmod\s+\+x|python[0-9.]*\s+-c)\b", re.IGNORECASE),
+    re.compile(
+        rf"(?:curl|wget)\s+\S+[^|\n]*\|\s*{_PIPE_WRAPPER_PREFIX}(?:/[^\s|]*/)?(?:ba|z|da|k|a)?sh\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        rf"\|\s*{_PIPE_WRAPPER_PREFIX}(?:/[^\s|]*/)?(?:ba|z|da|k|a)?sh\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        rf"\|\s*{_PIPE_WRAPPER_PREFIX}(?:/[^\s|]*/)?(?:python[0-9.]*|perl|ruby|node)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?<!\w)(?:/[^\s|]*/)?(?:ba|z|da|k|a)?sh(?:\s+--?[A-Za-z0-9-]+)*\s+-[A-Za-z0-9]*c\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?<!\w)(?:/[^\s|]*/)?python[0-9.]*(?:\s+--?[A-Za-z0-9-]+)*\s+-[A-Za-z0-9]*c\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?<!\w)(?:/[^\s|]*/)?(?:perl|ruby|node)(?:\s+--?[A-Za-z0-9-]+)*\s+-[A-Za-z0-9]*e\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:;|&&|\|\|)\s*(?:curl|wget|bash|zsh|dash|ksh|ash|sh|rm\s+-rf|chmod\s+\+x|python[0-9.]*(?:\s+--?[A-Za-z0-9-]+)*\s+-[A-Za-z0-9]*c)\b",
+        re.IGNORECASE,
+    ),
 )
 
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (

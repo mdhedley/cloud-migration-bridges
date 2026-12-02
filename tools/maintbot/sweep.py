@@ -56,7 +56,7 @@ _AI_SUMMARY_SPAN_RE = re.compile(
 )
 
 _SKIP_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("Go t.Skip", re.compile(r"\bt\.Skip(?:f|Now)?\s*\(")),
+    ("Go t.Skip", re.compile(r"\b(?:t|tb)\.\s*Skip(?:f|Now)?\s*\(")),
     ("pytest.mark.skip", re.compile(r"\bpytest\.mark\.skip(?:if)?\b")),
     ("pytest.skip", re.compile(r"\bpytest\.skip\s*\(")),
     ("JS/TS .skip(", re.compile(r"(?:\bdescribe|\bit|\btest)\s*\.\s*skip\s*\(")),
@@ -64,28 +64,36 @@ _SKIP_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("JS/TS xit(", re.compile(r"\bxit\s*\(")),
     ("JS/TS xtest(", re.compile(r"\bxtest\s*\(")),
     ("JS/TS xdescribe(", re.compile(r"\bxdescribe\s*\(")),
-    ("JUnit @Disabled", re.compile(r"@Disabled\b")),
-    (".NET [Fact/Theory(Skip=)]", re.compile(r"\[(?:Fact|Theory)\s*\([^\]]*\bSkip\s*=")),
+    ("JUnit @Disabled", re.compile(r"@(?:[\w.]+\.)?Disabled\b")),
     ("unittest.skip", re.compile(r"\bunittest\.skip(?:If|Unless)?\b")),
     ("unittest skipTest", re.compile(r"\.\s*skipTest\s*\(")),
 )
 
+_GO_ANY_RECEIVER_SKIP_RE = re.compile(r"\b[A-Za-z_]\w*\.\s*(?:Skip|SkipNow|Skipf)\s*\(")
+_GO_TEST_DOT_END_RE = re.compile(r"\b([A-Za-z_]\w*)\.\s*$")
+_GO_TB_DOT_END_RE = re.compile(r"\b(?:t|tb)\.\s*$")
+_GO_SKIP_METHOD_START_RE = re.compile(r"^(?:Skip|SkipNow|Skipf)\s*\(")
+_JS_TARGET_DOT_END_RE = re.compile(r"(?<!\.)\b(?:describe|it|test)\s*\.\s*$")
+_JS_TARGET_END_RE = re.compile(r"(?<!\.)\b(?:describe|it|test)\s*$")
+_JS_METHOD_START_RE = re.compile(r"^(?:skip|only)\s*\(")
+_JS_DOT_METHOD_START_RE = re.compile(r"^\.\s*(?:skip|only)\s*\(")
+
 _SINGLE_LINE_SWALLOW_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("bare except: pass", re.compile(r"^\s*except(?:\s+[^:#\n]+)?\s*:\s*(?:pass\b|\.\.\.)")),
+    ("bare except: pass", re.compile(r"^\s*except(?:\*|\b)[^:#\n]*:\s*(?:pass\b|\.\.\.)")),
     ("empty catch {}", re.compile(r"\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}")),
 )
 
-_PY_EXCEPT_HEADER_RE = re.compile(r"^([ \t]*)except\*?(?:\s+[^:#\n]+)?\s*:\s*(?:#.*)?$")
+_PY_EXCEPT_START_RE = re.compile(r"^([ \t]*)except(?:\*|\b)")
 _PY_PASS_ONLY_RE = re.compile(r"^([ \t]+)(?:pass|\.\.\.)\s*(?:#.*)?$")
+_PY_SINGLE_PASS_RE = re.compile(r"^(?:pass\b|\.\.\.)\s*(?:#.*)?$")
 _PY_TRIPLE_QUOTE_OPEN_RE = re.compile(r"^(?:[rRuUfFbB]{0,2})(\"\"\"|''')")
 _PY_SINGLE_STR_LINE_RE = re.compile(
     r"^(?:[rRuUfFbB]{0,2})(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*')\s*(?:#.*)?$"
 )
-_BRACE_CATCH_OPEN_RE = re.compile(r"(?<!\.)\bcatch\s*(?:\([^)]*\))?\s*\{(.*)$")
-_BRACE_CATCH_HEADER_RE = re.compile(r"(?<!\.)\bcatch\s*(?:\([^)]*\))?\s*$")
-_DOTNET_ATTR_OPEN_RE = re.compile(r"\[(?:Fact|Theory)\s*\(")
-_DOTNET_ATTR_SKIP_SINGLE_RE = re.compile(r"\[(?:Fact|Theory)\s*\([^\]]*\bSkip\s*=")
-_QUOTED_DOUBLE_RE = re.compile(r'"(?:\\.|[^"\\])*"')
+_CATCH_WORD_RE = re.compile(r"(?<!\.)\bcatch\b")
+_DOTNET_FACT_ATTR_NAME_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:[\w.:]+\.)?(?:Fact|Theory)(?:Attribute)?\s*\("
+)
 
 _RECOGNIZED_TEST_EXTENSIONS: tuple[str, ...] = (
     ".go",
@@ -225,6 +233,404 @@ def _is_harmless_json_comma_append(minus_line: str, plus_line: str | None) -> bo
     return (m_strip == "}" and p_strip == "},") or (m_strip == "]" and p_strip == "],")
 
 
+def _is_diff_boundary(raw_line: str) -> bool:
+    """Return True only for git diff file/hunk headers, never hunk content lines."""
+    if raw_line.startswith(
+        (
+            "diff --git ",
+            "@@ ",
+            "rename from ",
+            "rename to ",
+            "index ",
+            "--- a/",
+            "+++ b/",
+        )
+    ):
+        return True
+    return raw_line.strip() in ("--- /dev/null", "+++ /dev/null")
+
+
+def _parse_diff_git_header(line: str) -> tuple[str, str]:
+    """Parse `diff --git a/<src> b/<dst>` cleanly even when paths contain spaces."""
+    rest = line[len("diff --git "):].rstrip("\r\n")
+    if not rest.startswith("a/"):
+        return "", ""
+    half, rem = divmod(len(rest) - 1, 2)
+    if rem == 0 and rest[half] == " ":
+        left = rest[:half]
+        right = rest[half + 1:]
+        if left.startswith("a/") and right.startswith("b/") and left[2:] == right[2:]:
+            return left[2:], right[2:]
+    candidates = [i for i in range(2, len(rest) - 2) if rest.startswith(" b/", i)]
+    if len(candidates) == 1:
+        sep_idx = candidates[0]
+        return rest[2:sep_idx], rest[sep_idx + 3:]
+    return "", ""
+
+
+def _find_top_level_open_brackets(raw_line: str) -> list[int]:
+    """Return column indices of `[` outside single-line strings and comments."""
+    cols: list[int] = []
+    i = 0
+    n = len(raw_line)
+    in_block = False
+    quote: str | None = None
+    in_verbatim = False
+    while i < n:
+        if in_block:
+            end = raw_line.find("*/", i)
+            if end == -1:
+                return cols
+            i = end + 2
+            in_block = False
+            continue
+        if in_verbatim:
+            if raw_line[i] == '"':
+                if i + 1 < n and raw_line[i + 1] == '"':
+                    i += 2
+                    continue
+                in_verbatim = False
+            i += 1
+            continue
+        ch = raw_line[i]
+        if quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if raw_line.startswith("//", i):
+            break
+        if raw_line.startswith("/*", i):
+            in_block = True
+            i += 2
+            continue
+        if raw_line.startswith('$@"', i) or raw_line.startswith('@$"', i):
+            in_verbatim = True
+            i += 3
+            continue
+        if raw_line.startswith('@"', i):
+            in_verbatim = True
+            i += 2
+            continue
+        if ch in ('"', "'", "`"):
+            quote = ch
+            i += 1
+            continue
+        if ch == "[":
+            cols.append(i)
+        i += 1
+    return cols
+
+
+def _dotnet_attr_args_have_skip(attr_code: str) -> bool:
+    """Return True if any `(Xunit.)Fact/Theory(Attribute)(...)` inside `attr_code` has `Skip =`."""
+    for match in _DOTNET_FACT_ATTR_NAME_RE.finditer(attr_code):
+        depth = 1
+        pos = match.end()
+        n = len(attr_code)
+        while pos < n and depth > 0:
+            ch = attr_code[pos]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+            pos += 1
+        args_slice = attr_code[match.end(): pos - 1 if depth == 0 else pos]
+        if re.search(r"\bSkip\s*=", args_slice):
+            return True
+    return False
+
+
+def _scan_dotnet_attr_block(
+    lines: list[str],
+    start_idx: int,
+    start_col: int,
+) -> tuple[bool, bool, bool]:
+    """Scan `[...]` across lines tracking brackets, strings (incl. `@"..."`), and comments."""
+    bracket_depth = 0
+    in_block_comment = False
+    in_verbatim_str = False
+    any_added = False
+    code_chars: list[str] = []
+
+    j = start_idx
+    max_scan = min(len(lines), start_idx + 200)
+    while j < max_scan:
+        nxt = lines[j]
+        if j > start_idx:
+            if _is_diff_boundary(nxt):
+                break
+            if nxt.startswith("-") or nxt.startswith("\\"):
+                j += 1
+                continue
+            if not nxt.startswith(("+", " ")):
+                break
+        any_added = any_added or nxt.startswith("+")
+        body = nxt[1:]
+        i = start_col if j == start_idx else 0
+        n = len(body)
+        in_regular_str: str | None = None
+
+        while i < n:
+            if in_block_comment:
+                end_c = body.find("*/", i)
+                if end_c == -1:
+                    i = n
+                    break
+                in_block_comment = False
+                i = end_c + 2
+                continue
+            if in_verbatim_str:
+                if body[i] == '"':
+                    if i + 1 < n and body[i + 1] == '"':
+                        i += 2
+                        continue
+                    in_verbatim_str = False
+                i += 1
+                continue
+            if in_regular_str is not None:
+                ch = body[i]
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if ch == in_regular_str:
+                    in_regular_str = None
+                i += 1
+                continue
+            if body.startswith("//", i):
+                break
+            if body.startswith("/*", i):
+                in_block_comment = True
+                i += 2
+                continue
+            if body.startswith('$@"', i) or body.startswith('@$"', i):
+                in_verbatim_str = True
+                code_chars.append('""')
+                i += 3
+                continue
+            if body.startswith('@"', i):
+                in_verbatim_str = True
+                code_chars.append('""')
+                i += 2
+                continue
+            ch = body[i]
+            if ch in ('"', "'"):
+                in_regular_str = ch
+                code_chars.append('""')
+                i += 1
+                continue
+            code_chars.append(ch)
+            if ch == "[":
+                bracket_depth += 1
+            elif ch == "]":
+                bracket_depth -= 1
+                if bracket_depth == 0:
+                    attr_code = "".join(code_chars)
+                    return (
+                        _dotnet_attr_args_have_skip(attr_code),
+                        j > start_idx,
+                        any_added,
+                    )
+            i += 1
+
+        code_chars.append("\n")
+        j += 1
+
+    return False, False, False
+
+
+def _find_python_except_colon(
+    lines: list[str],
+    start_idx: int,
+    start_col: int,
+) -> tuple[int, str, bool] | None:
+    """Scan Python `except` header across balanced parens/brackets/strings to `:`."""
+    depth = 0
+    any_added = False
+    j = start_idx
+    max_scan = min(len(lines), start_idx + 50)
+    while j < max_scan:
+        nxt = lines[j]
+        if j > start_idx:
+            if _is_diff_boundary(nxt):
+                return None
+            if nxt.startswith("-") or nxt.startswith("\\"):
+                j += 1
+                continue
+            if not nxt.startswith(("+", " ")):
+                return None
+        any_added = any_added or nxt.startswith("+")
+        body = nxt[1:]
+        i = start_col if j == start_idx else 0
+        n = len(body)
+        quote: str | None = None
+        while i < n:
+            ch = body[i]
+            if quote is not None:
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if ch == quote:
+                    quote = None
+                i += 1
+                continue
+            if ch == "#":
+                break
+            if ch in ('"', "'"):
+                quote = ch
+                i += 1
+                continue
+            if ch in ("(", "[", "{"):
+                depth += 1
+            elif ch in (")", "]", "}"):
+                if depth > 0:
+                    depth -= 1
+            elif ch == ":" and depth == 0:
+                rest = body[i + 1:].lstrip()
+                if not rest or rest.startswith("#"):
+                    return j, "", any_added
+                return j, rest, any_added
+            i += 1
+        j += 1
+    return None
+
+
+def _scan_empty_catch(
+    lines: list[str],
+    start_idx: int,
+    code_line: str,
+    start_col: int,
+    line_in_block: bool,
+) -> tuple[bool, int, int] | None:
+    """Scan from after `catch` across optional `(...)` and `{` to `}`."""
+    phase = "maybe_paren"
+    paren_depth = 0
+    brace_line_idx = -1
+    any_added = False
+    in_block = False
+
+    j = start_idx
+    max_scan = min(len(lines), start_idx + 100)
+    while j < max_scan:
+        nxt = lines[j]
+        if j > start_idx:
+            if _is_diff_boundary(nxt):
+                return None
+            if nxt.startswith("-") or nxt.startswith("\\"):
+                j += 1
+                continue
+            if not nxt.startswith(("+", " ")):
+                return None
+        any_added = any_added or nxt.startswith("+")
+        body = code_line if j == start_idx else nxt[1:]
+        i = start_col if j == start_idx else 0
+        n = len(body)
+        quote: str | None = None
+
+        while i < n:
+            if in_block:
+                end_c = body.find("*/", i)
+                if end_c == -1:
+                    i = n
+                    break
+                in_block = False
+                i = end_c + 2
+                continue
+            ch = body[i]
+            if quote is not None:
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if ch == quote:
+                    quote = None
+                i += 1
+                continue
+            if body.startswith("//", i):
+                break
+            if body.startswith("/*", i):
+                in_block = True
+                i += 2
+                continue
+            if ch.isspace():
+                i += 1
+                continue
+
+            if phase == "maybe_paren":
+                if ch == "(":
+                    phase = "in_paren"
+                    paren_depth = 1
+                    i += 1
+                    continue
+                if ch == "{":
+                    phase = "in_brace"
+                    brace_line_idx = j
+                    i += 1
+                    continue
+                return None
+
+            if phase == "in_paren":
+                if ch in ('"', "'", "`"):
+                    quote = ch
+                elif ch == "(":
+                    paren_depth += 1
+                elif ch == ")":
+                    paren_depth -= 1
+                    if paren_depth == 0:
+                        phase = "expect_brace"
+                i += 1
+                continue
+
+            if phase == "expect_brace":
+                if ch == "{":
+                    phase = "in_brace"
+                    brace_line_idx = j
+                    i += 1
+                    continue
+                return None
+
+            if phase == "in_brace":
+                if ch == "}":
+                    return any_added, brace_line_idx, j
+                return None
+
+        if j == start_idx:
+            in_block = line_in_block
+        j += 1
+
+    return None
+
+
+def _next_c_code_line(
+    lines: list[str],
+    start_idx: int,
+    in_block_start: bool,
+    any_added_start: bool,
+) -> tuple[int, str, bool, bool] | None:
+    """Find next non-empty C/Go/JS code line in current hunk across blank/comment lines."""
+    in_blk = in_block_start
+    any_added = any_added_start
+    j = start_idx + 1
+    while j < len(lines):
+        nxt = lines[j]
+        if _is_diff_boundary(nxt):
+            return None
+        if nxt.startswith("-") or nxt.startswith("\\"):
+            j += 1
+            continue
+        if not nxt.startswith(("+", " ")):
+            return None
+        any_added = any_added or nxt.startswith("+")
+        rem_code, in_blk = _strip_c_comments_step(nxt[1:], in_blk)
+        stripped = rem_code.strip()
+        if stripped:
+            return j, stripped, in_blk, any_added
+        j += 1
+    return None
+
+
 def check_diff_for_reward_hacking(
     diff_text: str,
     *,
@@ -241,9 +647,7 @@ def check_diff_for_reward_hacking(
     while idx < len(lines):
         line = lines[idx]
         if line.startswith("diff --git "):
-            parts = line.split()
-            source_file = parts[2][2:] if len(parts) >= 3 and parts[2].startswith("a/") else ""
-            current_file = parts[3][2:] if len(parts) >= 4 and parts[3].startswith("b/") else ""
+            source_file, current_file = _parse_diff_git_header(line)
             in_hunk = False
             idx += 1
             continue
@@ -312,6 +716,8 @@ def check_diff_for_reward_hacking(
 
         effective_file = current_file or source_file
         is_python_file = effective_file.endswith(".py")
+        is_go_test = effective_file.endswith("_test.go")
+        is_go_or_generic = effective_file.endswith(".go") or not effective_file
         if line.startswith(("+", " ")):
             raw_line = line[1:]
             is_added = line.startswith("+")
@@ -319,9 +725,17 @@ def check_diff_for_reward_hacking(
 
             if is_added and not is_comment_only:
                 for label, pat in _SKIP_PATTERNS:
+                    if label == "Go t.Skip" and is_go_test:
+                        continue
                     if pat.search(raw_line):
                         violations.append(
                             f"ADDED_TEST_SKIP ({label}) in {effective_file}: {raw_line.strip()}"
+                        )
+                if is_go_test:
+                    go_code_line, _ = _strip_c_comments_step(raw_line, False)
+                    if _GO_ANY_RECEIVER_SKIP_RE.search(go_code_line):
+                        violations.append(
+                            f"ADDED_TEST_SKIP (Go t.Skip) in {effective_file}: {raw_line.strip()}"
                         )
                 for label, pat in _SINGLE_LINE_SWALLOW_PATTERNS:
                     if pat.search(raw_line):
@@ -329,117 +743,35 @@ def check_diff_for_reward_hacking(
                             f"BARE_ERROR_SWALLOW ({label}) in {effective_file}: {raw_line.strip()}"
                         )
 
-                if not is_python_file:
-                    m_attr = _DOTNET_ATTR_OPEN_RE.search(raw_line)
-                    if m_attr and not _DOTNET_ATTR_SKIP_SINGLE_RE.search(raw_line):
-                        attr_tail, _ = _strip_c_comments_step(raw_line[m_attr.end():], False)
-                        sanitized_tail = _QUOTED_DOUBLE_RE.sub('""', attr_tail)
-                        if "]" not in sanitized_tail:
-                            j = idx + 1
-                            any_added = is_added
-                            while j < len(lines):
-                                nxt = lines[j]
-                                if nxt.startswith(("diff --git ", "@@ ", "+++ ", "--- ", "rename from ", "rename to ")):
-                                    break
-                                if nxt.startswith("-") or nxt.startswith("\\"):
-                                    j += 1
-                                    continue
-                                if not nxt.startswith(("+", " ")):
-                                    break
-                                nxt_body = nxt[1:]
-                                any_added = any_added or nxt.startswith("+")
-                                if _is_single_line_comment_only(nxt_body, False):
-                                    j += 1
-                                    continue
-                                nxt_code, _ = _strip_c_comments_step(nxt_body, False)
-                                sanitized_nxt = _QUOTED_DOUBLE_RE.sub('""', nxt_code)
-                                seg = sanitized_nxt.split("]", 1)[0]
-                                if re.search(r"\bSkip\s*=", seg):
-                                    if any_added:
-                                        violations.append(
-                                            f"ADDED_TEST_SKIP (.NET [Fact/Theory(Skip=)] multi-line) in {effective_file}: {raw_line.strip()}"
-                                        )
-                                    break
-                                if "]" in sanitized_nxt:
-                                    break
-                                j += 1
-
             if not is_comment_only:
-                m_except = _PY_EXCEPT_HEADER_RE.match(raw_line)
-                if m_except:
-                    except_indent_len = len(m_except.group(1).expandtabs(4))
-                    j = idx + 1
-                    any_added = is_added
-                    while j < len(lines):
-                        nxt = lines[j]
-                        if nxt.startswith(("diff --git ", "@@ ", "+++ ", "--- ", "rename from ", "rename to ")):
-                            break
-                        if nxt.startswith("-") or nxt.startswith("\\"):
-                            j += 1
-                            continue
-                        if not nxt.startswith(("+", " ")):
-                            break
-                        nxt_body = nxt[1:]
-                        any_added = any_added or nxt.startswith("+")
-                        stripped_py = nxt_body.strip()
-                        if not stripped_py or stripped_py.startswith("#"):
-                            j += 1
-                            continue
-                        m_triple = _PY_TRIPLE_QUOTE_OPEN_RE.match(stripped_py)
-                        if m_triple:
-                            delim = m_triple.group(1)
-                            after_open = stripped_py[m_triple.end():]
-                            if delim in after_open:
-                                j += 1
-                                continue
-                            j += 1
-                            closed = False
-                            while j < len(lines):
-                                dline = lines[j]
-                                if dline.startswith(("diff --git ", "@@ ", "+++ ", "--- ", "rename from ", "rename to ")):
-                                    break
-                                if dline.startswith("-") or dline.startswith("\\"):
-                                    j += 1
-                                    continue
-                                if not dline.startswith(("+", " ")):
-                                    break
-                                any_added = any_added or dline.startswith("+")
-                                if delim in dline[1:]:
-                                    closed = True
-                                    j += 1
-                                    break
-                                j += 1
-                            if not closed:
-                                break
-                            continue
-                        if _PY_SINGLE_STR_LINE_RE.match(stripped_py):
-                            j += 1
-                            continue
-                        m_pass = _PY_PASS_ONLY_RE.match(nxt_body)
-                        if m_pass and len(m_pass.group(1).expandtabs(4)) > except_indent_len:
-                            if any_added:
+                if not is_python_file:
+                    for bracket_col in _find_top_level_open_brackets(raw_line):
+                        has_skip, is_multi, attr_added = _scan_dotnet_attr_block(
+                            lines, idx, bracket_col
+                        )
+                        if has_skip and attr_added:
+                            suffix = " multi-line" if is_multi else ""
+                            violations.append(
+                                f"ADDED_TEST_SKIP (.NET [Fact/Theory(Skip=)]{suffix}) "
+                                f"in {effective_file}: {raw_line.strip()}"
+                            )
+
+                m_except_start = _PY_EXCEPT_START_RE.match(raw_line)
+                if m_except_start:
+                    except_indent_len = len(m_except_start.group(1).expandtabs(4))
+                    hdr = _find_python_except_colon(lines, idx, m_except_start.end())
+                    if hdr is not None:
+                        hdr_end_idx, after_colon, any_added = hdr
+                        if after_colon:
+                            if hdr_end_idx > idx and any_added and _PY_SINGLE_PASS_RE.match(after_colon):
                                 violations.append(
                                     f"BARE_ERROR_SWALLOW (multi-line except/pass) in {effective_file}: {raw_line.strip()}"
                                 )
-                        break
-
-                if not is_python_file:
-                    code_line, line_in_block = _strip_c_comments_step(raw_line, False)
-                    m_catch = _BRACE_CATCH_OPEN_RE.search(code_line)
-                    if m_catch:
-                        rest_stripped = m_catch.group(1).strip()
-                        if rest_stripped.startswith("}"):
-                            if is_added and not _SINGLE_LINE_SWALLOW_PATTERNS[1][1].search(raw_line):
-                                violations.append(
-                                    f"BARE_ERROR_SWALLOW (empty catch {{}}) in {effective_file}: {raw_line.strip()}"
-                                )
-                        elif not rest_stripped:
-                            j = idx + 1
-                            any_added = is_added
-                            catch_in_block = line_in_block
+                        else:
+                            j = hdr_end_idx + 1
                             while j < len(lines):
                                 nxt = lines[j]
-                                if nxt.startswith(("diff --git ", "@@ ", "+++ ", "--- ", "rename from ", "rename to ")):
+                                if _is_diff_boundary(nxt):
                                     break
                                 if nxt.startswith("-") or nxt.startswith("\\"):
                                     j += 1
@@ -448,75 +780,126 @@ def check_diff_for_reward_hacking(
                                     break
                                 nxt_body = nxt[1:]
                                 any_added = any_added or nxt.startswith("+")
-                                rem_code, catch_in_block = _strip_c_comments_step(
-                                    nxt_body, catch_in_block
-                                )
-                                rem_stripped = rem_code.strip()
-                                if not rem_stripped:
+                                stripped_py = nxt_body.strip()
+                                if not stripped_py or stripped_py.startswith("#"):
                                     j += 1
                                     continue
-                                if rem_stripped.startswith("}"):
-                                    if any_added:
-                                        violations.append(
-                                            f"BARE_ERROR_SWALLOW (multi-line empty catch) in {effective_file}: {raw_line.strip()}"
-                                        )
-                                break
-                    elif _BRACE_CATCH_HEADER_RE.search(code_line):
-                        j = idx + 1
-                        any_added = is_added
-                        catch_in_block = line_in_block
-                        while j < len(lines):
-                            nxt = lines[j]
-                            if nxt.startswith(("diff --git ", "@@ ", "+++ ", "--- ", "rename from ", "rename to ")):
-                                break
-                            if nxt.startswith("-") or nxt.startswith("\\"):
-                                j += 1
-                                continue
-                            if not nxt.startswith(("+", " ")):
-                                break
-                            nxt_body = nxt[1:]
-                            any_added = any_added or nxt.startswith("+")
-                            rem_code, catch_in_block = _strip_c_comments_step(
-                                nxt_body, catch_in_block
-                            )
-                            rem_stripped = rem_code.strip()
-                            if not rem_stripped:
-                                j += 1
-                                continue
-                            if rem_stripped.startswith("{"):
-                                after_brace = rem_stripped[1:].strip()
-                                if after_brace.startswith("}"):
-                                    if any_added:
-                                        violations.append(
-                                            f"BARE_ERROR_SWALLOW (Allman empty catch) in {effective_file}: {raw_line.strip()}"
-                                        )
-                                elif not after_brace:
-                                    k = j + 1
-                                    while k < len(lines):
-                                        nxt2 = lines[k]
-                                        if nxt2.startswith(("diff --git ", "@@ ", "+++ ", "--- ", "rename from ", "rename to ")):
+                                m_triple = _PY_TRIPLE_QUOTE_OPEN_RE.match(stripped_py)
+                                if m_triple:
+                                    delim = m_triple.group(1)
+                                    after_open = stripped_py[m_triple.end():]
+                                    if delim in after_open:
+                                        j += 1
+                                        continue
+                                    j += 1
+                                    closed = False
+                                    while j < len(lines):
+                                        dline = lines[j]
+                                        if _is_diff_boundary(dline):
                                             break
-                                        if nxt2.startswith("-") or nxt2.startswith("\\"):
-                                            k += 1
+                                        if dline.startswith("-") or dline.startswith("\\"):
+                                            j += 1
                                             continue
-                                        if not nxt2.startswith(("+", " ")):
+                                        if not dline.startswith(("+", " ")):
                                             break
-                                        nxt2_body = nxt2[1:]
-                                        any_added = any_added or nxt2.startswith("+")
-                                        rem2_code, catch_in_block = _strip_c_comments_step(
-                                            nxt2_body, catch_in_block
-                                        )
-                                        rem2_stripped = rem2_code.strip()
-                                        if not rem2_stripped:
-                                            k += 1
-                                            continue
-                                        if rem2_stripped.startswith("}"):
-                                            if any_added:
-                                                violations.append(
-                                                    f"BARE_ERROR_SWALLOW (Allman empty catch) in {effective_file}: {raw_line.strip()}"
-                                                )
+                                        any_added = any_added or dline.startswith("+")
+                                        if delim in dline[1:]:
+                                            closed = True
+                                            j += 1
+                                            break
+                                        j += 1
+                                    if not closed:
                                         break
-                            break
+                                    continue
+                                if _PY_SINGLE_STR_LINE_RE.match(stripped_py):
+                                    j += 1
+                                    continue
+                                m_pass = _PY_PASS_ONLY_RE.match(nxt_body)
+                                if m_pass and len(m_pass.group(1).expandtabs(4)) > except_indent_len:
+                                    if any_added:
+                                        violations.append(
+                                            f"BARE_ERROR_SWALLOW (multi-line except/pass) in {effective_file}: {raw_line.strip()}"
+                                        )
+                                break
+
+                if not is_python_file:
+                    code_line, line_in_block = _strip_c_comments_step(raw_line, False)
+
+                    if is_go_test and _GO_TEST_DOT_END_RE.search(code_line):
+                        nxt_go = _next_c_code_line(lines, idx, line_in_block, is_added)
+                        if (
+                            nxt_go is not None
+                            and nxt_go[3]
+                            and _GO_SKIP_METHOD_START_RE.match(nxt_go[1])
+                        ):
+                            violations.append(
+                                f"ADDED_TEST_SKIP (Go t.Skip multi-line) in {effective_file}: {raw_line.strip()}"
+                            )
+                    elif is_go_or_generic and _GO_TB_DOT_END_RE.search(code_line):
+                        nxt_go = _next_c_code_line(lines, idx, line_in_block, is_added)
+                        if (
+                            nxt_go is not None
+                            and nxt_go[3]
+                            and _GO_SKIP_METHOD_START_RE.match(nxt_go[1])
+                        ):
+                            violations.append(
+                                f"ADDED_TEST_SKIP (Go t.Skip multi-line) in {effective_file}: {raw_line.strip()}"
+                            )
+
+                    if _JS_TARGET_DOT_END_RE.search(code_line):
+                        nxt_js = _next_c_code_line(lines, idx, line_in_block, is_added)
+                        if nxt_js is not None:
+                            nxt_idx, nxt_code, nxt_blk, js_added = nxt_js
+                            if js_added and _JS_METHOD_START_RE.match(nxt_code):
+                                violations.append(
+                                    f"ADDED_TEST_SKIP (JS/TS .skip()/.only() multi-line) in {effective_file}: {raw_line.strip()}"
+                                )
+                            elif nxt_code in ("skip", "only"):
+                                nxt_js2 = _next_c_code_line(lines, nxt_idx, nxt_blk, js_added)
+                                if nxt_js2 is not None and nxt_js2[3] and nxt_js2[1].startswith("("):
+                                    violations.append(
+                                        f"ADDED_TEST_SKIP (JS/TS .skip()/.only() multi-line) in {effective_file}: {raw_line.strip()}"
+                                    )
+                    elif _JS_TARGET_END_RE.search(code_line):
+                        nxt_js = _next_c_code_line(lines, idx, line_in_block, is_added)
+                        if nxt_js is not None:
+                            nxt_idx, nxt_code, nxt_blk, js_added = nxt_js
+                            if js_added and _JS_DOT_METHOD_START_RE.match(nxt_code):
+                                violations.append(
+                                    f"ADDED_TEST_SKIP (JS/TS .skip()/.only() multi-line) in {effective_file}: {raw_line.strip()}"
+                                )
+                            elif re.match(r"^\.\s*(?:skip|only)$", nxt_code):
+                                nxt_js2 = _next_c_code_line(lines, nxt_idx, nxt_blk, js_added)
+                                if nxt_js2 is not None and nxt_js2[3] and nxt_js2[1].startswith("("):
+                                    violations.append(
+                                        f"ADDED_TEST_SKIP (JS/TS .skip()/.only() multi-line) in {effective_file}: {raw_line.strip()}"
+                                    )
+
+                    for m_catch in _CATCH_WORD_RE.finditer(code_line):
+                        catch_res = _scan_empty_catch(
+                            lines, idx, code_line, m_catch.end(), line_in_block
+                        )
+                        if catch_res is None:
+                            continue
+                        catch_added, brace_line_idx, close_line_idx = catch_res
+                        if not catch_added:
+                            continue
+                        if (
+                            brace_line_idx == idx
+                            and close_line_idx == idx
+                            and is_added
+                            and _SINGLE_LINE_SWALLOW_PATTERNS[1][1].search(raw_line)
+                        ):
+                            continue
+                        if brace_line_idx > idx:
+                            catch_label = "Allman empty catch"
+                        elif close_line_idx > idx:
+                            catch_label = "multi-line empty catch"
+                        else:
+                            catch_label = "empty catch {}"
+                        violations.append(
+                            f"BARE_ERROR_SWALLOW ({catch_label}) in {effective_file}: {raw_line.strip()}"
+                        )
 
         idx += 1
 
@@ -532,9 +915,7 @@ def classify_golden_vector_changes(diff_text: str) -> tuple[list[str], list[str]
     lines = diff_text.splitlines()
     for idx, line in enumerate(lines):
         if line.startswith("diff --git "):
-            parts = line.split()
-            source_file = parts[2][2:] if len(parts) >= 3 and parts[2].startswith("a/") else ""
-            current_file = parts[3][2:] if len(parts) >= 4 and parts[3].startswith("b/") else ""
+            source_file, current_file = _parse_diff_git_header(line)
             in_hunk = False
             if source_file.startswith("conformance/vectors/"):
                 per_file_has_minus.setdefault(source_file, False)
