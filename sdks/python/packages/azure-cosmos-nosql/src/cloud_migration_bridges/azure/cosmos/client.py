@@ -15,6 +15,7 @@ from cloud_migration_bridges.core import (
     BridgeClient,
     METADATA_REQUEST_REASON,
     SchemaMode,
+    max_residual_scan_docs_from_env,
     parse_schema_mode,
     schema_mode_from_env,
 )
@@ -24,11 +25,12 @@ from google.cloud import firestore
 from .codec import (
     OVERFLOW_COLLECTION,
     apply_cosmos_patch,
+    compile_cosmos_sql_query,
     cosmos_doc_id,
     document_fields_to_cosmos_item,
     encode_cosmos_document_with_overflow,
     encode_doc_key_component,
-    execute_cosmos_sql,
+    execute_cosmos_sql_stream,
     format_cosmos_etag,
     is_doc_expired,
     parse_cosmos_etag,
@@ -454,33 +456,54 @@ class GcpContainerProxy:
         pk_prefix: str | None = None
         if partition_key is not None:
             pk_prefix = f"{encode_doc_key_component(str(partition_key))}#~#"
+        resolved_limit, unlimited = max_residual_scan_docs_from_env()
+        effective_limit = 0 if unlimited else resolved_limit
+
+        compiled = compile_cosmos_sql_query(
+            query,
+            parameters=parameters,
+            container_id=self.id,
+            partition_key=partition_key,
+            schema_mode=self.schema_mode,
+            max_scan_docs=effective_limit,
+        )
+
         with self._client._audit_rpc_scope("QueryItems", self.id):
             col = self.native.collection(self.id)
-            snaps = col.stream()
-            docs: list[dict[str, Any]] = []
-            for snap in snaps:
-                if not getattr(snap, "exists", True):
-                    continue
-                fields = snap.to_dict()
-                if is_doc_expired(fields):
-                    continue
-                snap_id = str(getattr(snap, "id", "") or "")
-                if pk_prefix is not None and "#~#" in snap_id:
-                    if not snap_id.startswith(pk_prefix):
-                        continue
-                doc = document_fields_to_cosmos_item(
-                    fields or {},
-                    database_id=self.database_id,
-                    container_id=self.id,
-                    doc_id=snap_id,
-                    update_time_ns=_snap_update_ns(snap),
-                    fetch_chunk=self._fetch_overflow_chunk,
-                )
-                if pk_prefix is not None and "#~#" not in snap_id and doc.get("pk") != partition_key:
-                    continue
-                docs.append(doc)
 
-        return execute_cosmos_sql(query, docs, parameters)
+            def _iter_docs() -> Iterator[dict[str, Any]]:
+                for snap in col.stream():
+                    if not getattr(snap, "exists", True):
+                        continue
+                    fields = snap.to_dict()
+                    if is_doc_expired(fields):
+                        continue
+                    snap_id = str(getattr(snap, "id", "") or "")
+                    if pk_prefix is not None and "#~#" in snap_id:
+                        if not snap_id.startswith(pk_prefix):
+                            continue
+                    doc = document_fields_to_cosmos_item(
+                        fields or {},
+                        database_id=self.database_id,
+                        container_id=self.id,
+                        doc_id=snap_id,
+                        update_time_ns=_snap_update_ns(snap),
+                        fetch_chunk=self._fetch_overflow_chunk,
+                    )
+                    if pk_prefix is not None and "#~#" not in snap_id and doc.get("pk") != partition_key:
+                        continue
+                    yield doc
+
+            return execute_cosmos_sql_stream(
+                query,
+                _iter_docs(),
+                parameters,
+                container_id=self.id,
+                partition_key=partition_key,
+                schema_mode=SchemaMode.BILINGUAL_NATIVE,
+                max_scan_docs=effective_limit,
+                compile_result=compiled,
+            )
 
     def execute_transactional_batch(
         self,

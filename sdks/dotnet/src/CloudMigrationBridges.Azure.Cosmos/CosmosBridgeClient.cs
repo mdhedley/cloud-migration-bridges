@@ -36,6 +36,7 @@ public sealed class CosmosBridgeOptions
     public ICosmosDocumentStoreBackend? Backend { get; init; }
     public LargeItemOverflowMode OverflowMode { get; init; } = LargeItemOverflowMode.AutoChunk;
     public bool StrictItemLimit { get; init; } = true;
+    public int? MaxResidualScanDocs { get; init; }
 }
 
 public sealed record CosmosBatchOp(
@@ -68,6 +69,7 @@ public sealed class CosmosBridgeClient : BridgeClient<FirestoreDb>
     private readonly ICosmosDocumentStoreBackend _backend;
     private readonly LargeItemOverflowMode _overflowMode;
     private readonly bool _strictItemLimit;
+    private readonly int? _maxResidualScanDocs;
 
     public string ProjectId { get; }
     public string DatabaseId { get; }
@@ -85,6 +87,7 @@ public sealed class CosmosBridgeClient : BridgeClient<FirestoreDb>
         DatabaseId = options.DatabaseId;
         _overflowMode = options.OverflowMode;
         _strictItemLimit = options.StrictItemLimit;
+        _maxResidualScanDocs = options.MaxResidualScanDocs;
         _backend = options.Backend ?? new FirestoreBackend(NativeClient);
     }
 
@@ -124,6 +127,7 @@ public sealed class CosmosBridgeClient : BridgeClient<FirestoreDb>
                 Backend = _backend,
                 OverflowMode = _overflowMode,
                 StrictItemLimit = _strictItemLimit,
+                MaxResidualScanDocs = _maxResidualScanDocs,
             },
             NativeClient);
     }
@@ -370,12 +374,27 @@ public sealed class CosmosBridgeClient : BridgeClient<FirestoreDb>
             string? pkStr = partitionKey is null
                 ? null
                 : Convert.ToString(partitionKey, System.Globalization.CultureInfo.InvariantCulture);
-            string? pkPrefix = pkStr is not null ? $"{CosmosCodec.EncodeDocKeyComponent(pkStr)}#~#" : null;
+            string effectiveSql = string.IsNullOrWhiteSpace(queryText) ? "SELECT * FROM c" : queryText;
+
+            // Compile and validate query + compute PushdownPlan / ReferencedFields / SelectKind up front.
+            var compiled = CosmosCodec.CompileCosmosSql(
+                effectiveSql,
+                parameters,
+                pkStr,
+                _client.SchemaMode,
+                Id,
+                _client._maxResidualScanDocs ?? 0);
+
+            string? pkPrefix = pkStr is not null
+                ? $"{CosmosCodec.EncodeDocKeyComponent(pkStr)}#~#"
+                : (!string.IsNullOrEmpty(compiled.PushdownPlan.Query.KeyRange.PrefixId)
+                    ? compiled.PushdownPlan.Query.KeyRange.PrefixId
+                    : null);
 
             return _client.WithAuditReasonAsync<IReadOnlyList<object?>>("cosmos", "QueryItems", Id, async () =>
             {
                 var storedDocs = await _client._backend.ListAsync(Id, ct).ConfigureAwait(false);
-                var decodedItems = new List<Dictionary<string, object?>>();
+                var candidates = new List<(CosmosStoredDoc Doc, string DocId)>();
                 foreach (var stored in storedDocs)
                 {
                     if (CosmosCodec.IsDocExpired(stored.Fields))
@@ -392,12 +411,12 @@ public sealed class CosmosBridgeClient : BridgeClient<FirestoreDb>
                             if (!docId.StartsWith(pkPrefix, StringComparison.Ordinal))
                                 continue;
                         }
-                        else if (stored.Fields.TryGetValue(CosmosCodec.StrictPkField, out var spk))
+                        else if (pkStr is not null && stored.Fields.TryGetValue(CosmosCodec.StrictPkField, out var spk))
                         {
                             if (!string.Equals(spk?.ToString(), pkStr, StringComparison.Ordinal))
                                 continue;
                         }
-                        else if (stored.Fields.TryGetValue("pk", out var pkField))
+                        else if (pkStr is not null && stored.Fields.TryGetValue("pk", out var pkField))
                         {
                             if (!string.Equals(pkField?.ToString(), pkStr, StringComparison.Ordinal))
                                 continue;
@@ -408,11 +427,56 @@ public sealed class CosmosBridgeClient : BridgeClient<FirestoreDb>
                         }
                     }
 
+                    candidates.Add((stored, docId));
+                }
+
+                try
+                {
+                    BridgeQueryKernel.EnforceResidualScanCeiling(candidates.Count, _client._maxResidualScanDocs);
+                }
+                catch (BridgeQueryException ex)
+                {
+                    throw CosmosCodec.MapKernelException(ex);
+                }
+
+                var decodedItems = new List<Dictionary<string, object?>>(candidates.Count);
+                foreach (var (stored, docId) in candidates)
+                {
                     decodedItems.Add(await DecodeWithOverflowAsync(stored, docId, ct).ConfigureAwait(false));
                 }
 
-                string effectiveSql = string.IsNullOrWhiteSpace(queryText) ? "SELECT * FROM c" : queryText;
-                return CosmosSqlEngine.ExecuteQuery(effectiveSql, decodedItems, parameters);
+                var extraFields = new List<BatchField>(1);
+                if (parameters is { Count: > 0 })
+                {
+                    extraFields.Add(new BatchField("params", CosmosCodec.ToKernelBatchValue(parameters)));
+                }
+
+                try
+                {
+                    bool canChunk = !BridgeQueryKernel.HasGlobalCosmosSqlClause(effectiveSql);
+                    var rows = BridgeQueryKernel.Shared.EvalProjectedResidualScan(
+                        "cosmos-sql",
+                        effectiveSql,
+                        compiled,
+                        decodedItems,
+                        extraFields,
+                        CosmosCodec.ToKernelBatchValue,
+                        SchemaMode.BilingualNative,
+                        BridgeQueryKernel.DefaultResidualChunkSize,
+                        maxScanDocsOverride: _client._maxResidualScanDocs,
+                        canChunk: canChunk);
+
+                    var outList = new List<object?>(rows.Count);
+                    for (int i = 0; i < rows.Count; i++)
+                    {
+                        outList.Add(rows[i].ToClrObject());
+                    }
+                    return outList;
+                }
+                catch (BridgeQueryException ex)
+                {
+                    throw CosmosCodec.MapKernelException(ex);
+                }
             });
         }
 
@@ -640,6 +704,26 @@ public sealed class CosmosBridgeClient : BridgeClient<FirestoreDb>
                     }
                     return null;
                 }, ct));
+        }
+
+        public Task<IReadOnlyList<Dictionary<string, object?>>> QueryEntitiesAsync(
+            string? filter = null,
+            IReadOnlyList<string>? selectFields = null,
+            CancellationToken ct = default)
+        {
+            return _client.WithAuditReasonAsync<IReadOnlyList<Dictionary<string, object?>>>("table", "QueryEntities", TableName, async () =>
+            {
+                var storedDocs = await _client._backend.ListAsync(TableName, ct).ConfigureAwait(false);
+                var entities = new List<Dictionary<string, object?>>(storedDocs.Count);
+                foreach (var doc in storedDocs)
+                {
+                    if (CosmosCodec.IsDocExpired(doc.Fields)) continue;
+                    var copy = (Dictionary<string, object?>)CosmosCodec.DeepClone(doc.Fields)!;
+                    copy["odata.etag"] = CosmosCodec.FormatAzureTableEtag(doc.UpdateTimeNs);
+                    entities.Add(copy);
+                }
+                return CosmosCodec.EvaluateTableOData(filter, entities, selectFields, TableName);
+            });
         }
     }
 

@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using CloudMigrationBridges.Core;
 using Google.Cloud.Firestore;
 
@@ -379,8 +378,57 @@ public static partial class CosmosCodec
         return Convert.ToBase64String(hash, 0, 9).Replace('+', '-').Replace('/', '_').TrimEnd('=');
     }
 
-    [GeneratedRegex(@"^\s*from\s+(\w+)\s+where\s+(.+)$", RegexOptions.IgnoreCase)]
-    private static partial Regex CondRegex();
+    internal static BatchValue ToKernelBatchValue(object? val) => val switch
+    {
+        null => BatchValue.Null,
+        BatchValue bv => bv,
+        Timestamp ts => BatchValue.FromString(ts.ToDateTimeOffset().ToString("O", CultureInfo.InvariantCulture)),
+        Blob blob => BatchValue.FromBytes(blob.ByteString.ToByteArray()),
+        IReadOnlyDictionary<string, object?> dict => ConvertDictToBatchValue(dict),
+        System.Collections.IDictionary rawDict => ConvertNonGenericDictToBatchValue(rawDict),
+        System.Collections.IEnumerable list when val is not string && val is not byte[] => ConvertListToBatchValue(list),
+        _ => BatchValue.FromClrObject(val),
+    };
+
+    private static BatchValue ConvertDictToBatchValue(IReadOnlyDictionary<string, object?> dict)
+    {
+        var fields = new List<BatchField>(dict.Count);
+        foreach (var (k, v) in dict)
+        {
+            fields.Add(new BatchField(k, ToKernelBatchValue(v)));
+        }
+        return BatchValue.FromObject(fields);
+    }
+
+    private static BatchValue ConvertNonGenericDictToBatchValue(System.Collections.IDictionary dict)
+    {
+        var fields = new List<BatchField>(dict.Count);
+        foreach (System.Collections.DictionaryEntry entry in dict)
+        {
+            string k = Convert.ToString(entry.Key, CultureInfo.InvariantCulture) ?? string.Empty;
+            fields.Add(new BatchField(k, ToKernelBatchValue(entry.Value)));
+        }
+        return BatchValue.FromObject(fields);
+    }
+
+    private static BatchValue ConvertListToBatchValue(System.Collections.IEnumerable list)
+    {
+        var items = new List<BatchValue>();
+        foreach (var el in list)
+        {
+            items.Add(ToKernelBatchValue(el));
+        }
+        return BatchValue.FromArray(items);
+    }
+
+    internal static CosmosBridgeException MapKernelException(BridgeQueryException ex) => ex.HttpStatus switch
+    {
+        404 => new CosmosNotFoundException(ex.DiagnosticMessage, ex.SubStatus, ex.ErrorOrigin),
+        409 => new CosmosConflictException(ex.DiagnosticMessage),
+        412 => new CosmosPreconditionFailedException(ex.DiagnosticMessage, ex.ErrorOrigin),
+        413 => new CosmosPayloadTooLargeException(ex.DiagnosticMessage),
+        _ => new CosmosBadRequestException(ex.DiagnosticMessage, ex.SubStatus, ex.ErrorOrigin),
+    };
 
     public static Dictionary<string, object?> ApplyPatch(
         IReadOnlyDictionary<string, object?> existing,
@@ -388,162 +436,198 @@ public static partial class CosmosCodec
         string? condition = null)
     {
         if (operations.Count == 0 || operations.Count > MaxPatchOps)
-            throw new CosmosBadRequestException($"Patch requires 1..{MaxPatchOps} operations");
-        var doc = (Dictionary<string, object?>)DeepClone(existing)!;
-        if (!string.IsNullOrWhiteSpace(condition) && !EvaluatePatchCondition(doc, condition))
-            throw new CosmosPreconditionFailedException($"Patch condition not satisfied: {condition}");
+        {
+            throw new CosmosBadRequestException($"Patch requires 1..{MaxPatchOps} operations", 0, "bridge-validation");
+        }
 
+        var opVals = new List<BatchValue>(operations.Count);
         foreach (var op in operations)
         {
-            if (string.IsNullOrEmpty(op.Path) || !op.Path.StartsWith('/') || op.Path == "/")
-                throw new CosmosBadRequestException($"Invalid patch path: {op.Path}");
-            string kind = op.Op.ToLowerInvariant();
-            string[] segs = op.Path[1..].Split('/').Select(s => s.Replace("~1", "/").Replace("~0", "~")).ToArray();
-            switch (kind)
+            var fields = new List<BatchField>(4)
             {
-                case "add":
-                case "set":
-                case "replace":
-                    ApplySet(doc, segs, DeepClone(op.Value), mustExist: kind == "replace", allowAppend: kind == "add");
-                    break;
-                case "remove":
-                    ApplyRemove(doc, segs);
-                    break;
-                case "incr":
-                    ApplyIncr(doc, segs, op.Value ?? 0);
-                    break;
-                case "move":
-                    if (string.IsNullOrEmpty(op.From) || !op.From.StartsWith('/') || op.From == "/")
-                        throw new CosmosBadRequestException("move requires valid from path");
-                    string[] fromSegs = op.From[1..].Split('/').Select(s => s.Replace("~1", "/").Replace("~0", "~")).ToArray();
-                    object? moved = RemoveAndReturn(doc, fromSegs);
-                    ApplySet(doc, segs, moved, mustExist: false, allowAppend: true);
-                    break;
-                default:
-                    throw new CosmosBadRequestException($"Unsupported patch op: {op.Op}");
-            }
-        }
-        return doc;
-    }
-
-    private static void ApplySet(object? target, string[] segs, object? val, bool mustExist, bool allowAppend)
-    {
-        if (allowAppend && segs.Length >= 2 && segs[^1] == "-")
-        {
-            object? arrParent = target;
-            for (int i = 0; i < segs.Length - 2; i++)
+                new("op", BatchValue.FromString(op.Op)),
+                new("path", BatchValue.FromString(op.Path)),
+            };
+            if (!string.IsNullOrEmpty(op.From))
             {
-                if (arrParent is IDictionary<string, object?> pd)
-                {
-                    if (!pd.TryGetValue(segs[i], out var nxt) || nxt is null)
-                    {
-                        nxt = new Dictionary<string, object?>(StringComparer.Ordinal);
-                        pd[segs[i]] = nxt;
-                    }
-                    arrParent = nxt;
-                }
+                fields.Add(new BatchField("from", BatchValue.FromString(op.From)));
             }
-            if (arrParent is IDictionary<string, object?> pm)
+            if (op.Value is not null)
             {
-                string arrField = segs[^2];
-                if (!pm.TryGetValue(arrField, out var existingArr) || existingArr is null)
-                {
-                    pm[arrField] = new List<object?> { val };
-                    return;
-                }
-                if (existingArr is IList<object?> arrList)
-                {
-                    arrList.Add(val);
-                    return;
-                }
-                throw new CosmosBadRequestException($"Field {arrField} is not an array");
+                fields.Add(new BatchField("value", ToKernelBatchValue(op.Value)));
             }
+            else if (!string.Equals(op.Op, "remove", StringComparison.OrdinalIgnoreCase)
+                     && !string.Equals(op.Op, "move", StringComparison.OrdinalIgnoreCase))
+            {
+                fields.Add(new BatchField("value", BatchValue.Null));
+            }
+            opVals.Add(BatchValue.FromObject(fields));
         }
 
-        object? cur = target;
-        for (int i = 0; i < segs.Length - 1; i++)
+        var reqFields = new List<BatchField>(3)
         {
-            string seg = segs[i];
-            if (cur is IDictionary<string, object?> d)
-            {
-                if (!d.TryGetValue(seg, out var next) || next is null)
-                {
-                    if (mustExist) throw new CosmosBadRequestException($"Path segment missing: {seg}");
-                    next = new Dictionary<string, object?>(StringComparer.Ordinal);
-                    d[seg] = next;
-                }
-                cur = next;
-            }
-            else if (cur is IList<object?> list && int.TryParse(seg, out int idx) && idx >= 0 && idx < list.Count)
-            {
-                cur = list[idx];
-            }
-            else
-            {
-                throw new CosmosBadRequestException($"Invalid patch path at {seg}");
-            }
+            new("doc", ToKernelBatchValue(existing)),
+            new("operations", BatchValue.FromArray(opVals)),
+        };
+        if (!string.IsNullOrWhiteSpace(condition))
+        {
+            reqFields.Add(new BatchField("condition", BatchValue.FromString(condition)));
         }
-        string last = segs[^1];
-        if (cur is IDictionary<string, object?> dm)
+
+        try
         {
-            if (mustExist && !dm.ContainsKey(last))
-                throw new CosmosBadRequestException($"Target path does not exist: {last}");
-            dm[last] = val;
+            var patched = BridgeQueryKernel.Shared.EvalCosmosPatch(BatchValue.FromObject(reqFields));
+            return patched.ToClrObject() as Dictionary<string, object?>
+                ?? throw new CosmosBadRequestException("Patch returned non-object document");
         }
-        else if (cur is IList<object?> lm)
+        catch (BridgeQueryException ex)
         {
-            if (last == "-" && allowAppend) { lm.Add(val); return; }
-            int idx = int.Parse(last, CultureInfo.InvariantCulture);
-            if (allowAppend && idx >= 0 && idx <= lm.Count) { lm.Insert(idx, val); return; }
-            if (idx < 0 || idx >= lm.Count) throw new CosmosBadRequestException($"Index out of range: {idx}");
-            lm[idx] = val;
+            throw MapKernelException(ex);
         }
     }
 
-    private static object? RemoveAndReturn(object? target, string[] segs)
+    public static QueryCompileResult CompileCosmosSql(
+        string queryText,
+        IReadOnlyDictionary<string, object?>? parameters = null,
+        string? partitionKey = null,
+        SchemaMode schemaMode = SchemaMode.BilingualNative,
+        string? containerId = null,
+        long maxScanDocs = 0)
     {
-        object? cur = target;
-        for (int i = 0; i < segs.Length - 1; i++)
+        string effectiveSql = string.IsNullOrWhiteSpace(queryText) ? "SELECT * FROM c" : queryText;
+        var reqFields = new List<BatchField>(8)
         {
-            cur = cur is IDictionary<string, object?> d && d.TryGetValue(segs[i], out var next) ? next : null;
-        }
-        string last = segs[^1];
-        if (cur is IDictionary<string, object?> dm && dm.Remove(last, out var removed))
-            return removed;
-        if (cur is IList<object?> lm && int.TryParse(last, out int idx) && idx >= 0 && idx < lm.Count)
+            new("dialect", BatchValue.FromString("cosmos-sql")),
+            new("query", BatchValue.FromString(effectiveSql)),
+            new("schemaMode", BatchValue.FromString(schemaMode.ToWireValue())),
+        };
+        if (parameters is { Count: > 0 })
         {
-            var r = lm[idx];
-            lm.RemoveAt(idx);
-            return r;
+            reqFields.Add(new BatchField("params", ToKernelBatchValue(parameters)));
         }
-        throw new CosmosBadRequestException($"Target path missing for remove/move: {last}");
+        if (!string.IsNullOrEmpty(containerId))
+        {
+            reqFields.Add(new BatchField("containerId", BatchValue.FromString(containerId)));
+        }
+        if (partitionKey is not null)
+        {
+            reqFields.Add(new BatchField("partitionKey", BatchValue.FromString(partitionKey)));
+            reqFields.Add(new BatchField("hasPartitionKey", BatchValue.FromBool(true)));
+        }
+        if (maxScanDocs > 0)
+        {
+            reqFields.Add(new BatchField("maxScanDocs", BatchValue.FromInt64(maxScanDocs)));
+        }
+        try
+        {
+            return BridgeQueryKernel.Shared.CompileQuery(BatchValue.FromObject(reqFields));
+        }
+        catch (BridgeQueryException ex)
+        {
+            throw MapKernelException(ex);
+        }
     }
 
-    private static void ApplyRemove(object? target, string[] segs) => _ = RemoveAndReturn(target, segs);
-
-    private static void ApplyIncr(object? target, string[] segs, object deltaObj)
+    public static IReadOnlyList<object?> ExecuteCosmosSql(
+        string? queryText,
+        IReadOnlyList<IReadOnlyDictionary<string, object?>> docs,
+        IReadOnlyDictionary<string, object?>? parameters = null,
+        string? partitionKey = null,
+        SchemaMode schemaMode = SchemaMode.BilingualNative,
+        int? maxScanDocsOverride = null)
     {
-        object? cur = target;
-        for (int i = 0; i < segs.Length - 1; i++)
+        string effectiveSql = string.IsNullOrWhiteSpace(queryText) ? "SELECT * FROM c" : queryText;
+        var compiled = CompileCosmosSql(effectiveSql, parameters, partitionKey, schemaMode, maxScanDocs: maxScanDocsOverride ?? 0);
+
+        var extraFields = new List<BatchField>(1);
+        if (parameters is { Count: > 0 })
         {
-            cur = cur is IDictionary<string, object?> d && d.TryGetValue(segs[i], out var next) ? next : null;
+            extraFields.Add(new BatchField("params", ToKernelBatchValue(parameters)));
         }
-        if (cur is not IDictionary<string, object?> dm)
-            throw new CosmosBadRequestException("incr target must be an object property");
-        string last = segs[^1];
-        double baseVal = dm.TryGetValue(last, out var curVal) && curVal is not null
-            ? Convert.ToDouble(curVal, CultureInfo.InvariantCulture)
-            : 0d;
-        double delta = Convert.ToDouble(deltaObj, CultureInfo.InvariantCulture);
-        double res = baseVal + delta;
-        dm[last] = Math.Abs(res % 1) < 1e-12 ? (object)(long)res : res;
+
+        try
+        {
+            bool canChunk = !BridgeQueryKernel.HasGlobalCosmosSqlClause(effectiveSql);
+            var rows = BridgeQueryKernel.Shared.EvalProjectedResidualScan(
+                "cosmos-sql",
+                effectiveSql,
+                compiled,
+                docs,
+                extraFields,
+                ToKernelBatchValue,
+                schemaMode,
+                BridgeQueryKernel.DefaultResidualChunkSize,
+                maxScanDocsOverride,
+                canChunk);
+            var outList = new List<object?>(rows.Count);
+            for (int i = 0; i < rows.Count; i++)
+            {
+                outList.Add(rows[i].ToClrObject());
+            }
+            return outList;
+        }
+        catch (BridgeQueryException ex)
+        {
+            throw MapKernelException(ex);
+        }
     }
 
-    private static bool EvaluatePatchCondition(IReadOnlyDictionary<string, object?> doc, string cond)
+    public static IReadOnlyList<Dictionary<string, object?>> EvaluateTableOData(
+        string? filter,
+        IReadOnlyList<IReadOnlyDictionary<string, object?>> entities,
+        IReadOnlyList<string>? selectFields = null,
+        string? tableName = null,
+        int? maxScanDocsOverride = null)
     {
-        var m = CondRegex().Match(cond);
-        string alias = m.Success ? m.Groups[1].Value : "c";
-        string expr = m.Success ? m.Groups[2].Value.Trim() : cond.Trim();
-        return CosmosSqlEngine.EvalPredicate(expr, new Dictionary<string, object?>(StringComparer.Ordinal) { [alias] = doc }, null);
+        string effectiveFilter = filter ?? string.Empty;
+        var compileFields = new List<BatchField>(4)
+        {
+            new("dialect", BatchValue.FromString("table-odata")),
+            new("query", BatchValue.FromString(effectiveFilter)),
+        };
+        if (!string.IsNullOrEmpty(tableName))
+        {
+            compileFields.Add(new BatchField("table", BatchValue.FromString(tableName)));
+        }
+        if (selectFields is { Count: > 0 })
+        {
+            compileFields.Add(new BatchField("selectFields", BatchValue.FromArray(selectFields.Select(BatchValue.FromString).ToArray())));
+        }
+
+        try
+        {
+            var compiled = BridgeQueryKernel.Shared.CompileQuery(BatchValue.FromObject(compileFields));
+            var extraFields = new List<BatchField>(1);
+            if (selectFields is { Count: > 0 })
+            {
+                extraFields.Add(new BatchField("selectFields", BatchValue.FromArray(selectFields.Select(BatchValue.FromString).ToArray())));
+            }
+
+            var matched = BridgeQueryKernel.Shared.EvalProjectedResidualScan(
+                "table-odata",
+                effectiveFilter,
+                compiled,
+                entities,
+                extraFields,
+                ToKernelBatchValue,
+                SchemaMode.BilingualNative,
+                BridgeQueryKernel.DefaultResidualChunkSize,
+                maxScanDocsOverride,
+                canChunk: true);
+
+            var outList = new List<Dictionary<string, object?>>(matched.Count);
+            for (int i = 0; i < matched.Count; i++)
+            {
+                if (matched[i].ToClrObject() is Dictionary<string, object?> dict)
+                {
+                    outList.Add(dict);
+                }
+            }
+            return outList;
+        }
+        catch (BridgeQueryException ex)
+        {
+            throw MapKernelException(ex);
+        }
     }
 }

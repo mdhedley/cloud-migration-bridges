@@ -384,5 +384,56 @@ public class CosmosBridgeClientTests
 
         var ord4 = await container.ReadItemAsync<SampleOrder>("ord-4", new PartitionKey("TENANT#77"));
         Assert.Equal("shipped", ord4.Resource.status);
+
+        // Strict SQL builtin error preserves bridge-semantic-strict ErrorOrigin
+        var strictEx = await Assert.ThrowsAnyAsync<CosmosBridgeException>(async () =>
+        {
+            using var it = container.GetItemQueryIterator<object>(
+                "SELECT * FROM c WHERE ST_DISTANCE(c.loc, {'type':'Point','coordinates':[0,0]}) < 10");
+            await it.ReadNextAsync();
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, strictEx.StatusCode);
+        Assert.Equal("bridge-semantic-strict", strictEx.ErrorOrigin);
+
+        // TableClient QueryEntitiesAsync OData $filter + $select
+        var tbl = gcpClient.GetTableClient("orders_tbl");
+        await tbl.CreateEntityAsync(new Dictionary<string, object?> { ["PartitionKey"] = "p1", ["RowKey"] = "r1", ["total"] = 50 });
+        await tbl.CreateEntityAsync(new Dictionary<string, object?> { ["PartitionKey"] = "p1", ["RowKey"] = "r2", ["total"] = 150 });
+        var tblMatches = await tbl.QueryEntitiesAsync("PartitionKey eq 'p1' and total gt 100", ["RowKey", "total"]);
+        Assert.Single(tblMatches);
+        Assert.Equal("r2", tblMatches[0]["RowKey"]);
+        Assert.False(tblMatches[0].ContainsKey("PartitionKey"));
+    }
+
+    [Fact]
+    public async Task QueryItemsEnforcesMaxResidualScanDocsCeiling()
+    {
+        var backend = new InMemoryBackend();
+        var limitedClient = new CosmosBridgeClient(new CosmosBridgeOptions
+        {
+            ProjectId = "p",
+            Backend = backend,
+            MaxResidualScanDocs = 3,
+        });
+        var container = limitedClient.GetDatabase("db").GetContainer("items");
+        for (int i = 0; i < 6; i++)
+        {
+            await container.CreateItemAsync(new Dictionary<string, object?> { ["id"] = $"i-{i}", ["pk"] = "p1", ["v"] = i }, "p1");
+        }
+
+        var ex = await Assert.ThrowsAsync<CosmosBadRequestException>(() =>
+            container.QueryItemsAsync("SELECT * FROM c WHERE c.v >= 0"));
+        Assert.Equal(HttpStatusCode.BadRequest, ex.StatusCode);
+        Assert.Equal("bridge-semantic-strict", ex.ErrorOrigin);
+
+        var unlimitedClient = new CosmosBridgeClient(new CosmosBridgeOptions
+        {
+            ProjectId = "p",
+            Backend = backend,
+            MaxResidualScanDocs = 0,
+        });
+        var all = await unlimitedClient.GetDatabase("db").GetContainer("items")
+            .QueryItemsAsync("SELECT * FROM c WHERE c.v >= 0");
+        Assert.Equal(6, all.Count);
     }
 }

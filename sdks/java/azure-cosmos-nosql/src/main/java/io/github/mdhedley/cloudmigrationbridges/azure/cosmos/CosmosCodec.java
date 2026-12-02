@@ -4,6 +4,9 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.cloud.Timestamp;
 import io.github.mdhedley.cloudmigrationbridges.core.SchemaMode;
+import io.github.mdhedley.cloudmigrationbridges.core.wasm.BatchCodec;
+import io.github.mdhedley.cloudmigrationbridges.core.wasm.WasmKernelClient;
+import io.github.mdhedley.cloudmigrationbridges.core.wasm.WasmKernelException;
 import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -18,8 +21,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Stage 1 &lt;-&gt; Stage 2 Cosmos NoSQL &amp; Azure Table codec (BILINGUAL_NATIVE &amp; STRICT_ENVELOPE).
@@ -40,8 +41,6 @@ public final class CosmosCodec {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final TypeReference<LinkedHashMap<String, Object>> MAP_TYPE = new TypeReference<>() {};
     private static final HexFormat HEX = HexFormat.of();
-    private static final Pattern COND_PATTERN =
-            Pattern.compile("^\\s*from\\s+(\\w+)\\s+where\\s+(.+)$", Pattern.CASE_INSENSITIVE);
 
     private CosmosCodec() {}
 
@@ -351,188 +350,90 @@ public final class CosmosCodec {
         return base;
     }
 
-    @SuppressWarnings("unchecked")
     public static Map<String, Object> applyPatch(
             Map<String, Object> doc, List<PatchOp> operations, String condition) {
-        if (operations == null || operations.isEmpty()) {
-            throw new CosmosBridgeException.BadRequestException("Patch requires at least 1 operation");
-        }
-        if (operations.size() > MAX_PATCH_OPS) {
-            throw new CosmosBridgeException.BadRequestException("Patch exceeds maximum of " + MAX_PATCH_OPS + " operations");
-        }
-        if (condition != null && !condition.isBlank() && !evalCondition(condition, doc)) {
-            throw new CosmosBridgeException.PreconditionFailedException("Patch condition evaluated to false");
-        }
-
-        Map<String, Object> cur = (Map<String, Object>) deepClone(doc);
-        for (PatchOp op : operations) {
-            String[] segs = parsePatchPointer(op.path());
-            String kind = op.op().toLowerCase();
-            switch (kind) {
-                case "add" -> applyAdd(cur, segs, deepClone(op.value()));
-                case "set" -> applySet(cur, segs, deepClone(op.value()), false);
-                case "replace" -> applySet(cur, segs, deepClone(op.value()), true);
-                case "remove" -> applyRemove(cur, segs);
-                case "incr" -> {
-                    if (!(op.value() instanceof Number delta)) {
-                        throw new CosmosBridgeException.BadRequestException("Patch incr value must be numeric");
-                    }
-                    ParentLeaf pl = resolveParent(cur, segs);
-                    if (!(pl.parent instanceof Map<?, ?>)) {
-                        throw new CosmosBridgeException.BadRequestException("Patch incr parent must be an object");
-                    }
-                    Map<String, Object> pm = (Map<String, Object>) pl.parent;
-                    Object prev = pm.getOrDefault(pl.leaf, 0L);
-                    if (!(prev instanceof Number pNum)) {
-                        throw new CosmosBridgeException.BadRequestException("Target field is not numeric");
-                    }
-                    if ((prev instanceof Long || prev instanceof Integer) && (delta instanceof Long || delta instanceof Integer)) {
-                        pm.put(pl.leaf, pNum.longValue() + delta.longValue());
-                    } else {
-                        pm.put(pl.leaf, pNum.doubleValue() + delta.doubleValue());
-                    }
+        List<Map<String, Object>> opMaps = new ArrayList<>(operations == null ? 0 : operations.size());
+        if (operations != null) {
+            for (PatchOp op : operations) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("op", op.op());
+                m.put("path", op.path());
+                if (op.from() != null) {
+                    m.put("from", op.from());
                 }
-                case "move" -> {
-                    String[] fromSegs = parsePatchPointer(op.from());
-                    Object moved = applyRemove(cur, fromSegs);
-                    applyAdd(cur, segs, deepClone(moved));
+                if (op.value() != null || !"remove".equalsIgnoreCase(op.op()) && !"move".equalsIgnoreCase(op.op())) {
+                    m.put("value", op.value());
                 }
-                default -> throw new CosmosBridgeException.BadRequestException("Unsupported patch op: " + op.op());
+                opMaps.add(m);
             }
         }
-        return cur;
-    }
-
-    private static String[] parsePatchPointer(String path) {
-        if (path == null || !path.startsWith("/") || "/".equals(path)) {
-            throw new CosmosBridgeException.BadRequestException("Invalid patch path: " + path);
-        }
-        String[] rawSegs = path.substring(1).split("/");
-        String[] segs = new String[rawSegs.length];
-        for (int i = 0; i < rawSegs.length; i++) {
-            segs[i] = rawSegs[i].replace("~1", "/").replace("~0", "~");
-        }
-        return segs;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static void applyAdd(Map<String, Object> cur, String[] segs, Object val) {
-        if (segs.length >= 2 && "-".equals(segs[segs.length - 1])) {
-            String[] pSegs = new String[segs.length - 1];
-            System.arraycopy(segs, 0, pSegs, 0, pSegs.length);
-            ParentLeaf pl = resolveParent(cur, pSegs);
-            if (!(pl.parent instanceof Map<?, ?>)) {
-                throw new CosmosBridgeException.BadRequestException("Array parent must be an object");
-            }
-            Map<String, Object> pm = (Map<String, Object>) pl.parent;
-            Object existing = pm.get(pl.leaf);
-            if (existing == null) {
-                List<Object> arr = new ArrayList<>();
-                arr.add(val);
-                pm.put(pl.leaf, arr);
-            } else if (existing instanceof List<?> list) {
-                List<Object> mutable = new ArrayList<>(list);
-                mutable.add(val);
-                pm.put(pl.leaf, mutable);
-            } else {
-                throw new CosmosBridgeException.BadRequestException("Target field is not an array");
-            }
-            return;
-        }
-        ParentLeaf pl = resolveParent(cur, segs);
-        if (pl.parent instanceof List<?> list) {
-            List<Object> mutable = (List<Object>) list;
-            int idx = parseArrayIndex(pl.leaf);
-            if (idx < 0 || idx > mutable.size()) {
-                throw new CosmosBridgeException.BadRequestException("Array index out of bounds: " + pl.leaf);
-            }
-            mutable.add(idx, val);
-        } else if (pl.parent instanceof Map<?, ?>) {
-            ((Map<String, Object>) pl.parent).put(pl.leaf, val);
-        } else {
-            throw new CosmosBridgeException.BadRequestException("Parent is not an object or array");
-        }
-    }
-
-    @SuppressWarnings("unchecked")
-    private static void applySet(Map<String, Object> cur, String[] segs, Object val, boolean mustExist) {
-        ParentLeaf pl = resolveParent(cur, segs);
-        if (pl.parent instanceof List<?> list) {
-            List<Object> mutable = (List<Object>) list;
-            int idx = parseArrayIndex(pl.leaf);
-            if (idx < 0 || idx >= mutable.size()) {
-                throw new CosmosBridgeException.BadRequestException("Array index out of bounds: " + pl.leaf);
-            }
-            mutable.set(idx, val);
-        } else if (pl.parent instanceof Map<?, ?>) {
-            Map<String, Object> pm = (Map<String, Object>) pl.parent;
-            if (mustExist && !pm.containsKey(pl.leaf)) {
-                throw new CosmosBridgeException.BadRequestException("Path does not exist for replace: " + pl.leaf);
-            }
-            pm.put(pl.leaf, val);
-        } else {
-            throw new CosmosBridgeException.BadRequestException("Parent is not an object or array");
-        }
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Object applyRemove(Map<String, Object> cur, String[] segs) {
-        ParentLeaf pl = resolveParent(cur, segs);
-        if (pl.parent instanceof List<?> list) {
-            List<Object> mutable = (List<Object>) list;
-            int idx = parseArrayIndex(pl.leaf);
-            if (idx < 0 || idx >= mutable.size()) {
-                throw new CosmosBridgeException.BadRequestException("Array index out of bounds: " + pl.leaf);
-            }
-            return mutable.remove(idx);
-        }
-        if (pl.parent instanceof Map<?, ?>) {
-            Map<String, Object> pm = (Map<String, Object>) pl.parent;
-            if (!pm.containsKey(pl.leaf)) {
-                throw new CosmosBridgeException.BadRequestException("Path does not exist for remove: " + pl.leaf);
-            }
-            return pm.remove(pl.leaf);
-        }
-        throw new CosmosBridgeException.BadRequestException("Parent is not an object or array");
-    }
-
-    private static int parseArrayIndex(String s) {
         try {
-            return Integer.parseInt(s);
-        } catch (NumberFormatException e) {
-            throw new CosmosBridgeException.BadRequestException("Invalid array index: " + s);
+            return WasmKernelClient.shared().evalCosmosPatch(doc, opMaps, condition);
+        } catch (WasmKernelException ex) {
+            throw mapKernelException(ex);
         }
     }
 
-    private record ParentLeaf(Object parent, String leaf) {}
-
-    @SuppressWarnings("unchecked")
-    private static ParentLeaf resolveParent(Map<String, Object> root, String[] segs) {
-        Object cur = root;
-        for (int i = 0; i < segs.length - 1; i++) {
-            if (cur instanceof Map<?, ?> m) {
-                cur = ((Map<String, Object>) m).get(segs[i]);
-            } else if (cur instanceof List<?> list) {
-                int idx = parseArrayIndex(segs[i]);
-                if (idx < 0 || idx >= list.size()) {
-                    throw new CosmosBridgeException.BadRequestException("Array index out of bounds: " + segs[i]);
-                }
-                cur = list.get(idx);
-            } else {
-                throw new CosmosBridgeException.BadRequestException("Cannot traverse segment " + segs[i]);
-            }
-            if (cur == null) {
-                throw new CosmosBridgeException.BadRequestException("Missing path segment " + segs[i]);
-            }
-        }
-        return new ParentLeaf(cur, segs[segs.length - 1]);
+    public static List<Object> executeCosmosSql(
+            String query, List<Map<String, Object>> docs, Map<String, Object> params) {
+        return executeCosmosSql(query, docs, params, "", null, SchemaMode.BILINGUAL_NATIVE, -1);
     }
 
-    private static boolean evalCondition(String condition, Map<String, Object> doc) {
-        Matcher m = COND_PATTERN.matcher(condition);
-        String alias = m.matches() ? m.group(1) : "c";
-        String expr = m.matches() ? m.group(2) : condition;
-        return CosmosSqlEngine.evalPredicate(expr, Map.of(alias, doc), Map.of());
+    public static List<Object> executeCosmosSql(
+            String query,
+            List<Map<String, Object>> docs,
+            Map<String, Object> params,
+            String containerId,
+            Object partitionKey,
+            SchemaMode schemaMode,
+            int maxScanDocsOverride) {
+        try {
+            Map<String, Object> compileReq = new LinkedHashMap<>();
+            compileReq.put("dialect", "cosmos-sql");
+            compileReq.put("query", query == null ? "" : query);
+            compileReq.put("params", params == null ? Map.of() : params);
+            if (containerId != null && !containerId.isEmpty()) {
+                compileReq.put("containerId", containerId);
+            }
+            if (partitionKey != null) {
+                compileReq.put("partitionKey", String.valueOf(partitionKey));
+                compileReq.put("hasPartitionKey", true);
+            }
+            if (schemaMode != null) {
+                compileReq.put("schemaMode", schemaMode.wireValue());
+            }
+            compileReq.put(
+                    "maxScanDocs",
+                    maxScanDocsOverride >= 0
+                            ? (long) maxScanDocsOverride
+                            : (long) WasmKernelClient.resolveMaxResidualScanDocs());
+
+            BatchCodec.CompileResult plan = WasmKernelClient.shared().compileQuery(compileReq);
+
+            Map<String, Object> evalReq = new LinkedHashMap<>();
+            evalReq.put("query", query == null ? "" : query);
+            evalReq.put("params", params == null ? Map.of() : params);
+            if (schemaMode != null) {
+                evalReq.put("schemaMode", schemaMode.wireValue());
+            }
+            return WasmKernelClient.shared()
+                    .evalProjectedResidualScan("cosmos-sql", evalReq, plan, docs, d -> d, maxScanDocsOverride);
+        } catch (WasmKernelException ex) {
+            throw mapKernelException(ex);
+        }
+    }
+
+    public static CosmosBridgeException mapKernelException(WasmKernelException ex) {
+        return switch (ex.httpStatus()) {
+            case 404 -> new CosmosBridgeException.NotFoundException(ex.getMessage(), ex.subStatus());
+            case 409 -> new CosmosBridgeException.ConflictException(ex.getMessage());
+            case 412 -> new CosmosBridgeException.PreconditionFailedException(ex.getMessage());
+            case 413 -> new CosmosBridgeException.PayloadTooLargeException(ex.getMessage());
+            case 400 -> new CosmosBridgeException.BadRequestException(
+                    ex.getMessage(), ex.subStatus(), ex.errorOrigin());
+            default -> new CosmosBridgeException(
+                    ex.httpStatus(), ex.code(), ex.subStatus(), ex.errorOrigin(), ex.getMessage());
+        };
     }
 
     private static Timestamp computeExpireAt(Map<String, Object> doc) {

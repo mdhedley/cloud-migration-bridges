@@ -3,6 +3,7 @@ import { createAuditActor } from "@cloud-migration-bridges/core";
 import { PubSub } from "@google-cloud/pubsub";
 import { describe, expect, it, vi } from "vitest";
 import {
+  InvalidArgumentError,
   MessageLockLostError,
   MessageSizeExceededError,
   PopReceiptMismatchError,
@@ -12,7 +13,15 @@ import {
   ServiceBusyError,
   ServiceTimeoutError,
   UnauthorizedAccessError,
+  applySqlRuleAction,
+  compileCorrelationFilterToPubSub,
+  compileRuleToPubSub,
+  compileSqlFilterToPubSub,
   dotNetGuidBytesToUuid,
+  evalSqlFilterBatch,
+  matchesCorrelationFilter,
+  matchesRule,
+  matchesSqlFilter,
   uuidToDotNetGuidBytes,
 } from "../src/index.js";
 
@@ -251,5 +260,85 @@ describe("azure-servicebus-queues Stage 2 TypeScript SDK", () => {
 
     await sb.close();
     await qc.close();
+  });
+
+  it("evaluates SQL-92 filters, CorrelationFilter, SqlRuleAction, and Pub/Sub compilation via Wasm kernel", () => {
+    const msg = {
+      messageId: "msg-42",
+      contentType: "application/json",
+      subject: "OrderCreated",
+      correlationId: "corr-99",
+      sessionId: "sess-1",
+      replyTo: "reply-q",
+      to: "dest-q",
+      applicationProperties: {
+        region: "eu",
+        total: 750,
+        count: 5,
+        name: "O'Neil",
+        rate: "100%_ok",
+        tag: "café",
+      },
+    };
+
+    expect(matchesSqlFilter("sys.Subject = 'OrderCreated' AND total >= 500 AND region IN ('us', 'eu')", msg)).toBe(true);
+    expect(matchesSqlFilter("rate LIKE '100\\%\\_ok' ESCAPE '\\' AND tag LIKE 'caf_'", msg)).toBe(true);
+    expect(matchesSqlFilter("rate LIKE '100\\%\\_ok' ESCAPE '\\'", { applicationProperties: { rate: "100xxok" } })).toBe(false);
+    expect(matchesSqlFilter("name = 'O''Neil' AND missing IS NULL", msg)).toBe(true);
+    expect(matchesSqlFilter("1=0", msg)).toBe(false);
+
+    expect(
+      matchesCorrelationFilter(
+        { subject: "OrderCreated", correlationId: "corr-99", properties: { region: "eu" } },
+        msg,
+      ),
+    ).toBe(true);
+    expect(
+      matchesCorrelationFilter(
+        { subject: "OrderCreated", sessionId: "other-session" },
+        msg,
+      ),
+    ).toBe(false);
+
+    expect(
+      matchesRule(
+        { filterType: "SqlFilter", sqlExpression: "sys.MessageId = 'msg-42' AND count <> 6" },
+        msg,
+      ),
+    ).toBe(true);
+
+    const batchIdx = evalSqlFilterBatch("priority >= 3", [
+      { messageId: "m1", applicationProperties: { priority: 1 } },
+      { messageId: "m2", applicationProperties: { priority: 5 } },
+      { messageId: "m3", applicationProperties: { priority: 3 } },
+    ]);
+    expect(batchIdx).toEqual([1, 2]);
+
+    const updated = applySqlRuleAction(
+      "SET tier = 'gold'; SET score = score + 5; SET sys.Label = 'Updated'; REMOVE temp",
+      {
+        messageId: "m1",
+        applicationProperties: { score: 10, temp: "drop" },
+      },
+    );
+    const appProps = updated["appProperties"] as Record<string, unknown>;
+    expect(appProps["tier"]).toBe("gold");
+    expect(appProps["score"]).toBe(15);
+    expect(appProps["temp"]).toBeUndefined();
+
+    expect(() => applySqlRuleAction("UPSERT x = 1", msg)).toThrow(InvalidArgumentError);
+
+    expect(compileSqlFilterToPubSub("sys.Subject = 'OrderCreated' AND region IN ('us', 'eu')")).toBe(
+      'attributes._sb_subject = "OrderCreated" AND (attributes.region = "us" OR attributes.region = "eu")',
+    );
+    expect(compileCorrelationFilterToPubSub({ subject: "alerts", properties: { env: "prod" } })).toContain(
+      'attributes._sb_subject = "alerts"',
+    );
+    expect(
+      compileRuleToPubSub({
+        filterType: "CorrelationFilter",
+        correlationFilter: { subject: "alerts" },
+      }),
+    ).toBe('attributes._sb_subject = "alerts"');
   });
 });

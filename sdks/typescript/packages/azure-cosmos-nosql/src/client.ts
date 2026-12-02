@@ -6,6 +6,9 @@ import {
   type BridgeClientOptions,
   METADATA_REQUEST_REASON,
   SchemaMode,
+  compileQuery,
+  evalChunkedResidualScan,
+  getMaxResidualScanDocs,
   schemaModeFromEnv,
 } from "@cloud-migration-bridges/core";
 import { Firestore } from "@google-cloud/firestore";
@@ -17,11 +20,11 @@ import {
   documentFieldsToCosmosItemAsync,
   encodeCosmosDocumentWithOverflow,
   encodeDocKeyComponent,
-  executeCosmosSql,
   formatCosmosEtag,
   isDocExpired,
   parseCosmosEtag,
   stripSystemFields,
+  validateCosmosParameters,
 } from "./codec.js";
 import {
   type BatchResultEntry,
@@ -31,6 +34,7 @@ import {
   CosmosConflictError,
   CosmosPreconditionFailedError,
   CosmosResourceNotFoundError,
+  mapKernelErrorToCosmos,
 } from "./errors.js";
 
 const requestReasonStorage = new AsyncLocalStorage<string>();
@@ -506,11 +510,45 @@ export class GcpContainer {
     query: <T = unknown>(spec: CosmosQuerySpec, partitionKey?: unknown) => ({
       fetchAll: async (): Promise<{ resources: T[] }> => {
         return this.client.runAudited("QueryItems", this.id, async () => {
+          const params = validateCosmosParameters(spec.parameters);
+          const maxScanDocs = getMaxResidualScanDocs();
+          const hasPartitionKey = partitionKey !== undefined;
+          const pkString =
+            partitionKey === undefined
+              ? undefined
+              : partitionKey === null
+                ? "__undefined__"
+                : String(partitionKey);
+
+          let compiled;
+          try {
+            compiled = compileQuery({
+              dialect: "cosmos-sql",
+              query: spec.query,
+              ...(params !== undefined ? { params } : {}),
+              containerId: this.id,
+              ...(pkString !== undefined ? { partitionKey: pkString } : {}),
+              hasPartitionKey,
+              schemaMode: this.schemaMode,
+              maxScanDocs,
+            });
+          } catch (err) {
+            throw mapKernelErrorToCosmos(err);
+          }
+
+          const plan = compiled.pushdownPlan;
           const pkPrefix =
-            partitionKey !== undefined
-              ? `${encodeDocKeyComponent(partitionKey === null ? "__undefined__" : String(partitionKey))}#~#`
-              : undefined;
-          const col = this.fs.collection(this.id);
+            plan.query.keyRange.prefixId !== ""
+              ? plan.query.keyRange.prefixId
+              : pkString !== undefined
+                ? `${encodeDocKeyComponent(pkString)}#~#`
+                : undefined;
+
+          const col = this.fs.collection(this.id) as {
+            get?(): Promise<{ docs: FirestoreDocSnapLike[] }>;
+            where?(field: string, op: string, val: unknown): unknown;
+          };
+
           const snapList = col.get ? (await col.get()).docs : [];
           const docs: Record<string, unknown>[] = [];
           for (const snap of snapList) {
@@ -533,7 +571,21 @@ export class GcpContainer {
             }
             docs.push(item);
           }
-          return { resources: executeCosmosSql(spec.query, docs, spec.parameters) as T[] };
+
+          try {
+            const scanRes = evalChunkedResidualScan<T>({
+              dialect: "cosmos-sql",
+              query: spec.query,
+              compileResult: compiled,
+              ...(params !== undefined ? { params } : {}),
+              docs,
+              schemaMode: this.schemaMode,
+              maxScanDocs,
+            });
+            return { resources: scanRes.items };
+          } catch (err) {
+            throw mapKernelErrorToCosmos(err);
+          }
         });
       },
     }),

@@ -17,7 +17,12 @@ from .exceptions import (
     TransientServiceException,
     map_pubsub_error,
 )
-from .filter import compile_pubsub_filter, matches_filter_policy
+from .filter import (
+    MAX_PUBSUB_FILTER_BYTES,
+    compile_pubsub_filter,
+    matches_filter_policy,
+    matches_filter_policy_batch,
+)
 from .md5 import (
     SQS_INTERNAL_ATTR_EXACT,
     SQS_INTERNAL_ATTR_PREFIXES,
@@ -44,6 +49,7 @@ __all__ = [
     "InvalidParameterValueException",
     "MAX_BATCH_ENTRIES",
     "MAX_MESSAGE_BYTES",
+    "MAX_PUBSUB_FILTER_BYTES",
     "MAX_VISIBILITY_TIMEOUT_SECONDS",
     "MAX_WAIT_TIME_SECONDS",
     "PurgeQueueInProgressException",
@@ -64,6 +70,7 @@ __all__ = [
     "is_internal_sqs_attribute",
     "map_pubsub_error",
     "matches_filter_policy",
+    "matches_filter_policy_batch",
     "md5_of_message_attributes",
     "md5_of_message_body",
     "strip_internal_attributes",

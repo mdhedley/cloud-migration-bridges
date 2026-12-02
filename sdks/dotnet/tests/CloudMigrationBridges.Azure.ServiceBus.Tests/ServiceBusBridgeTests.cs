@@ -226,4 +226,82 @@ public sealed class ServiceBusBridgeTests
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => qc.ReceiveMessagesAsync(1, 30));
         transport.ModAckErr = null;
     }
+
+    [Fact]
+    public void WasmSqlFilterCorrelationFilterRuleActionAndCompileWorkEndToEnd()
+    {
+        var msg1 = new ServiceBusMessage(
+            System.Text.Encoding.UTF8.GetBytes("{\"orderId\":1}"),
+            MessageId: "m1",
+            Subject: "orders.created",
+            ContentType: "application/json",
+            CorrelationId: "corr-1",
+            ApplicationProperties: new Dictionary<string, object>
+            {
+                ["priority"] = 5L,
+                ["region"] = "us-east",
+                ["big"] = 9_007_199_254_740_993L,
+            });
+        var msg2 = new ServiceBusMessage(
+            System.Text.Encoding.UTF8.GetBytes("{\"orderId\":2}"),
+            MessageId: "m2",
+            Subject: "orders.cancelled",
+            ApplicationProperties: new Dictionary<string, object>
+            {
+                ["priority"] = 1L,
+                ["region"] = "eu-west",
+            });
+
+        // SQL-92 filter match
+        Assert.True(ServiceBusRuleEvaluator.MatchesSqlFilter(
+            "sys.Subject LIKE 'orders.%' AND priority >= 3 AND region IN ('us-east', 'us-west') AND big = 9007199254740993",
+            msg1));
+        Assert.False(ServiceBusRuleEvaluator.MatchesSqlFilter("priority >= 3", msg2));
+
+        // Batch evaluation
+        int[] batchIdx = ServiceBusRuleEvaluator.EvalSqlFilterBatch("priority >= 3", [msg2, msg1]);
+        Assert.Equal([1], batchIdx);
+
+        // ReceivedMessage match
+        var recMsg = new ServiceBusReceivedMessage(
+            msg1.Body,
+            "m1",
+            Guid.NewGuid().ToString("D"),
+            new byte[16],
+            10L,
+            1,
+            "orders.created",
+            "application/json",
+            "corr-1",
+            null,
+            new Dictionary<string, string> { ["region"] = "us-east" });
+        Assert.True(ServiceBusRuleEvaluator.MatchesSqlFilter("sys.Subject = 'orders.created' AND region = 'us-east'", recMsg));
+
+        // CorrelationFilter match & compile
+        var cf = new CorrelationFilter(
+            CorrelationId: "corr-1",
+            Subject: "orders.created",
+            Properties: new Dictionary<string, object?> { ["region"] = "us-east" });
+        Assert.True(ServiceBusRuleEvaluator.MatchesCorrelationFilter(cf, msg1));
+        Assert.False(ServiceBusRuleEvaluator.MatchesCorrelationFilter(cf, msg2));
+
+        string compiledCf = ServiceBusRuleEvaluator.CompileCorrelationFilterToPubSub(cf);
+        Assert.False(string.IsNullOrEmpty(compiledCf));
+
+        // Rule definition match & compile
+        var rule = new ServiceBusRuleDefinition(
+            "high-prio",
+            "SqlFilter",
+            SqlExpression: "sys.Subject = 'orders.created' AND region = 'us-east'",
+            Action: "SET routed = 'yes'; SET priority = priority + 10");
+        Assert.True(ServiceBusRuleEvaluator.MatchesRule(rule, msg1));
+        Assert.False(ServiceBusRuleEvaluator.MatchesRule(rule, msg2));
+        Assert.False(string.IsNullOrEmpty(ServiceBusRuleEvaluator.CompileRuleToPubSub(rule)));
+
+        // SqlRuleAction
+        var updated = ServiceBusRuleEvaluator.ApplyRuleAction("SET priority = priority + 10; SET routed = 'yes'", msg1);
+        Assert.NotNull(updated.ApplicationProperties);
+        Assert.Equal("yes", updated.ApplicationProperties!["routed"]);
+        Assert.Equal(15L, updated.ApplicationProperties["priority"]);
+    }
 }

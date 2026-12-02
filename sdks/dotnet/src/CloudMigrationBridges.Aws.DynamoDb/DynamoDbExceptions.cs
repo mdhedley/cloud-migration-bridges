@@ -10,22 +10,25 @@ public class DynamoDbBridgeException(
     string message,
     int httpStatus = 400,
     IReadOnlyDictionary<string, DynamoAttributeValue>? item = null,
-    IReadOnlyList<CancellationReason>? cancellationReasons = null)
+    IReadOnlyList<CancellationReason>? cancellationReasons = null,
+    string errorOrigin = "")
     : Exception($"{errorCode}: {message}")
 {
     public string ErrorCode { get; } = errorCode;
     public int HttpStatus { get; } = httpStatus;
     public IReadOnlyDictionary<string, DynamoAttributeValue>? Item { get; } = item;
     public IReadOnlyList<CancellationReason> CancellationReasons { get; } = cancellationReasons ?? [];
+    public string ErrorOrigin { get; } = errorOrigin ?? string.Empty;
 }
 
-public sealed class ValidationException(string message)
-    : DynamoDbBridgeException("ValidationException", message, 400);
+public sealed class ValidationException(string message, string errorOrigin = "")
+    : DynamoDbBridgeException("ValidationException", message, 400, errorOrigin: errorOrigin);
 
 public sealed class ConditionalCheckFailedException(
     string message = "The conditional request failed",
-    IReadOnlyDictionary<string, DynamoAttributeValue>? item = null)
-    : DynamoDbBridgeException("ConditionalCheckFailedException", message, 400, item);
+    IReadOnlyDictionary<string, DynamoAttributeValue>? item = null,
+    string errorOrigin = "")
+    : DynamoDbBridgeException("ConditionalCheckFailedException", message, 400, item, errorOrigin: errorOrigin);
 
 public sealed class TransactionCanceledException(
     string message = "Transaction cancelled",

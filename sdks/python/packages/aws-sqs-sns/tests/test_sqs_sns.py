@@ -382,12 +382,24 @@ def test_sns_filter_policy_and_pubsub_compiler() -> None:
         {"n": [{"numeric": [">=", "bad-bound"]}]},
         {"n": {"DataType": "Number", "StringValue": "10"}},
     )
-    assert not matches_filter_policy(
+    assert matches_filter_policy(
         {"n": [{"numeric": ["!=", 10]}]},
         {"n": {"DataType": "Number", "StringValue": "42"}},
     )
     assert not matches_filter_policy(
+        {"n": [{"numeric": ["!=", 10]}]},
+        {"n": {"DataType": "Number", "StringValue": "10"}},
+    )
+    assert matches_filter_policy(
         {"n": [{"numeric": [">=", 10, "!=", 20]}]},
+        {"n": {"DataType": "Number", "StringValue": "42"}},
+    )
+    assert not matches_filter_policy(
+        {"n": [{"numeric": [">=", 10, "!=", 20]}]},
+        {"n": {"DataType": "Number", "StringValue": "20"}},
+    )
+    assert not matches_filter_policy(
+        {"n": [{"numeric": ["<>", 10]}]},
         {"n": {"DataType": "Number", "StringValue": "42"}},
     )
     assert not matches_filter_policy(

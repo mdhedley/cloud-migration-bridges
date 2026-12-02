@@ -60,6 +60,9 @@ import io.github.mdhedley.cloudmigrationbridges.core.AuditSanitizer;
 import io.github.mdhedley.cloudmigrationbridges.core.AuditScope;
 import io.github.mdhedley.cloudmigrationbridges.core.BridgeClient;
 import io.github.mdhedley.cloudmigrationbridges.core.SchemaMode;
+import io.github.mdhedley.cloudmigrationbridges.core.wasm.BatchCodec;
+import io.github.mdhedley.cloudmigrationbridges.core.wasm.WasmKernelClient;
+import io.github.mdhedley.cloudmigrationbridges.core.wasm.WasmKernelException;
 import io.grpc.CallOptions;
 import io.grpc.Channel;
 import io.grpc.ClientCall;
@@ -1182,7 +1185,8 @@ public final class CosmosBridgeClient extends BridgeClient<Firestore> implements
                     }
                     docs.add(doc);
                 }
-                return CosmosSqlEngine.executeQuery(query, docs, params);
+                return CosmosCodec.executeCosmosSql(
+                        query, docs, params, containerId, partitionKey, client.schemaMode(), -1);
             });
         }
 
@@ -1378,6 +1382,55 @@ public final class CosmosBridgeClient extends BridgeClient<Firestore> implements
                 Map<String, Object> out = (Map<String, Object>) CosmosCodec.deepClone(sd.fields());
                 out.put("odata.etag", CosmosCodec.formatAzureTableEtag(sd.updateTimeNs()));
                 return out;
+            });
+        }
+
+        public List<Map<String, Object>> queryEntities(String filter) {
+            return queryEntities(filter, List.of());
+        }
+
+        @SuppressWarnings("unchecked")
+        public List<Map<String, Object>> queryEntities(String filter, List<String> selectFields) {
+            return client.withRequestReason("table", "QueryEntities", tableName, () -> {
+                try {
+                    Map<String, Object> compileReq = new LinkedHashMap<>();
+                    compileReq.put("dialect", "table-odata");
+                    compileReq.put("table", tableName);
+                    compileReq.put("query", filter == null ? "" : filter);
+                    if (selectFields != null && !selectFields.isEmpty()) {
+                        compileReq.put("selectFields", selectFields);
+                    }
+                    compileReq.put("maxScanDocs", (long) WasmKernelClient.resolveMaxResidualScanDocs());
+                    BatchCodec.CompileResult plan = WasmKernelClient.shared().compileQuery(compileReq);
+
+                    List<StoredDoc> rawDocs = client.backend.list(tableName);
+                    List<Map<String, Object>> entities = new ArrayList<>(rawDocs.size());
+                    for (StoredDoc sd : rawDocs) {
+                        if (CosmosCodec.isDocExpired(sd.fields())) {
+                            continue;
+                        }
+                        Map<String, Object> entity = (Map<String, Object>) CosmosCodec.deepClone(sd.fields());
+                        entity.put("odata.etag", CosmosCodec.formatAzureTableEtag(sd.updateTimeNs()));
+                        entities.add(entity);
+                    }
+
+                    Map<String, Object> evalReq = new LinkedHashMap<>();
+                    evalReq.put("query", filter == null ? "" : filter);
+                    if (selectFields != null && !selectFields.isEmpty()) {
+                        evalReq.put("selectFields", selectFields);
+                    }
+                    List<Object> rows = WasmKernelClient.shared().evalProjectedResidualScan(
+                            "table-odata", evalReq, plan, entities, e -> e, -1);
+                    List<Map<String, Object>> out = new ArrayList<>(rows.size());
+                    for (Object r : rows) {
+                        if (r instanceof Map<?, ?> m) {
+                            out.add((Map<String, Object>) m);
+                        }
+                    }
+                    return out;
+                } catch (WasmKernelException ex) {
+                    throw CosmosCodec.mapKernelException(ex);
+                }
             });
         }
 

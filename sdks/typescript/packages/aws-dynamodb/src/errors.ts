@@ -9,6 +9,7 @@ export interface CancellationReason {
 export class DynamoDBBridgeError extends Error {
   readonly code: string;
   readonly httpStatus: number;
+  readonly errorOrigin: string;
   readonly $metadata: { readonly httpStatusCode: number };
   readonly Item?: AttributeValueMap;
   readonly CancellationReasons?: readonly CancellationReason[];
@@ -18,6 +19,7 @@ export class DynamoDBBridgeError extends Error {
     message: string,
     options: {
       readonly httpStatus?: number;
+      readonly errorOrigin?: string;
       readonly item?: AttributeValueMap;
       readonly cancellationReasons?: readonly CancellationReason[];
     } = {},
@@ -26,6 +28,7 @@ export class DynamoDBBridgeError extends Error {
     this.name = code;
     this.code = code;
     this.httpStatus = options.httpStatus ?? 400;
+    this.errorOrigin = options.errorOrigin ?? "";
     this.$metadata = { httpStatusCode: this.httpStatus };
     if (options.item) {
       this.Item = options.item;
@@ -37,14 +40,14 @@ export class DynamoDBBridgeError extends Error {
 }
 
 export class ValidationException extends DynamoDBBridgeError {
-  constructor(message: string) {
-    super("ValidationException", message, { httpStatus: 400 });
+  constructor(message: string, errorOrigin = "") {
+    super("ValidationException", message, { httpStatus: 400, errorOrigin });
   }
 }
 
 export class ConditionalCheckFailedException extends DynamoDBBridgeError {
-  constructor(message = "The conditional request failed", item?: AttributeValueMap) {
-    super("ConditionalCheckFailedException", message, { httpStatus: 400, item });
+  constructor(message = "The conditional request failed", item?: AttributeValueMap, errorOrigin = "") {
+    super("ConditionalCheckFailedException", message, { httpStatus: 400, item, errorOrigin });
   }
 }
 

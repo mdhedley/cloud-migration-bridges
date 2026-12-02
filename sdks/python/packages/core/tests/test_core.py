@@ -437,9 +437,9 @@ def test_audit_actor_secret_redaction_and_zero_runtime_deps() -> None:
     assert all(secret_jwt not in v for v in hdrs.to_grpc_metadata(include_gcs=True).values())
     assert all(secret_jwt not in v for v in hdrs.pubsub_attributes.values())
 
-    # Verify zero external runtime dependencies declared on distribution metadata
+    # Verify minimal runtime dependencies declared on distribution metadata (wasmtime only)
     requires = importlib.metadata.requires("cloud-migration-bridges-core") or []
-    assert requires == []
+    assert requires == ["wasmtime>=51.0.0"]
 
 
 def test_go_whitespace_parity_and_control_char_fail_closed() -> None:

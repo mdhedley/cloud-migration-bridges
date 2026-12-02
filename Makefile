@@ -1,4 +1,4 @@
-.PHONY: test-unit test-integration test-e2e test-sdk-canary test-frameworks test-queries test-crypto-fuzz test-chaos test-storage-gauntlet test-protocol-torture test-bilingual-fuzz test-asl-events test-cohort-unit lint fmt-check cohort-up cohort-verify cohort-destroy bench
+.PHONY: test-unit test-integration test-e2e test-sdk-canary test-frameworks test-queries test-crypto-fuzz test-chaos test-storage-gauntlet test-protocol-torture test-bilingual-fuzz test-asl-events test-cohort-unit lint fmt-check cohort-up cohort-verify cohort-destroy bench bench-wasm
 
 SHELL := /usr/bin/env bash
 GO ?= go
@@ -178,3 +178,6 @@ bench:
 	if [ -f docs/benchmarks/check_budget.py ]; then \
 		PYTHONDONTWRITEBYTECODE=1 $(PYTHON) docs/benchmarks/check_budget.py; \
 	fi
+
+bench-wasm:
+	@PYTHONDONTWRITEBYTECODE=1 $(PYTHON) docs/benchmarks/wasm/run_bench_wasm.py

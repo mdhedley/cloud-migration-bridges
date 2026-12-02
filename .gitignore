@@ -88,3 +88,6 @@ Thumbs.db
 *.swp
 *.swo
 *~
+
+# Generated local benchmark reports
+docs/benchmarks/wasm/report.json

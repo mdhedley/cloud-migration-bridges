@@ -344,10 +344,12 @@ describe("Stage 2 TypeScript SQS & SNS bridge clients", () => {
     expect(compilePubSubFilter("[1]")).toBe("");
     expect(compilePubSubFilter("{bad-json")).toBe("");
 
-    // Unknown / malformed numeric comparator guards
+    // Unknown / malformed numeric comparator guards + canonical != numeric comparator
     const numAttr = { amount: { DataType: "Number", StringValue: "42" } };
-    expect(matchesFilterPolicy({ amount: [{ numeric: ["!=", 10] }] }, numAttr)).toBe(false);
-    expect(matchesFilterPolicy({ amount: [{ numeric: [">=", 10, "!=", 20] }] }, numAttr)).toBe(false);
+    expect(matchesFilterPolicy({ amount: [{ numeric: ["!=", 10] }] }, numAttr)).toBe(true);
+    expect(matchesFilterPolicy({ amount: [{ numeric: ["!=", 42] }] }, numAttr)).toBe(false);
+    expect(matchesFilterPolicy({ amount: [{ numeric: ["~=", 10] }] }, numAttr)).toBe(false);
+    expect(matchesFilterPolicy({ amount: [{ numeric: [">=", 10, "~=", 20] }] }, numAttr)).toBe(false);
     expect(matchesFilterPolicy({ amount: [{ numeric: [123, 10] }] }, numAttr)).toBe(false);
     expect(matchesFilterPolicy({ amount: [{ numeric: [">=", "bad-bound"] }] }, numAttr)).toBe(false);
     expect(matchesFilterPolicy({ amount: [{ numeric: [">=", true] }] }, numAttr)).toBe(false);

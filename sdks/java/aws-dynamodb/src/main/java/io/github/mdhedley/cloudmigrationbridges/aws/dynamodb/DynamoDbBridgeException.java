@@ -10,11 +10,16 @@ public class DynamoDbBridgeException extends RuntimeException {
 
     private final String errorCode;
     private final int httpStatus;
+    private final String errorOrigin;
     private final transient Map<String, DynamoAttributeValue> item;
     private final transient List<CancellationReason> cancellationReasons;
 
     public DynamoDbBridgeException(String errorCode, String message, int httpStatus) {
-        this(errorCode, message, httpStatus, null, List.of());
+        this(errorCode, message, httpStatus, "", null, List.of());
+    }
+
+    public DynamoDbBridgeException(String errorCode, String message, int httpStatus, String errorOrigin) {
+        this(errorCode, message, httpStatus, errorOrigin, null, List.of());
     }
 
     public DynamoDbBridgeException(
@@ -23,9 +28,20 @@ public class DynamoDbBridgeException extends RuntimeException {
             int httpStatus,
             Map<String, DynamoAttributeValue> item,
             List<CancellationReason> cancellationReasons) {
+        this(errorCode, message, httpStatus, "", item, cancellationReasons);
+    }
+
+    public DynamoDbBridgeException(
+            String errorCode,
+            String message,
+            int httpStatus,
+            String errorOrigin,
+            Map<String, DynamoAttributeValue> item,
+            List<CancellationReason> cancellationReasons) {
         super(errorCode + ": " + message);
         this.errorCode = errorCode;
         this.httpStatus = httpStatus;
+        this.errorOrigin = errorOrigin == null ? "" : errorOrigin;
         this.item = item;
         this.cancellationReasons = cancellationReasons == null ? List.of() : List.copyOf(cancellationReasons);
     }
@@ -36,6 +52,10 @@ public class DynamoDbBridgeException extends RuntimeException {
 
     public int httpStatus() {
         return httpStatus;
+    }
+
+    public String errorOrigin() {
+        return errorOrigin;
     }
 
     public Map<String, DynamoAttributeValue> item() {
@@ -50,7 +70,11 @@ public class DynamoDbBridgeException extends RuntimeException {
         private static final long serialVersionUID = 1L;
 
         public ValidationException(String message) {
-            super("ValidationException", message, 400);
+            this(message, "");
+        }
+
+        public ValidationException(String message, String errorOrigin) {
+            super("ValidationException", message, 400, errorOrigin);
         }
     }
 
@@ -58,7 +82,12 @@ public class DynamoDbBridgeException extends RuntimeException {
         private static final long serialVersionUID = 1L;
 
         public ConditionalCheckFailedException(String message, Map<String, DynamoAttributeValue> item) {
-            super("ConditionalCheckFailedException", message, 400, item, List.of());
+            this(message, item, "");
+        }
+
+        public ConditionalCheckFailedException(
+                String message, Map<String, DynamoAttributeValue> item, String errorOrigin) {
+            super("ConditionalCheckFailedException", message, 400, errorOrigin, item, List.of());
         }
     }
 

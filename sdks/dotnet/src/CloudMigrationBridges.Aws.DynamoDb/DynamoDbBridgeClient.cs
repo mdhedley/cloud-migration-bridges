@@ -20,6 +20,9 @@ public interface IDocumentStoreBackend
     Task SetAsync(string collection, string id, Dictionary<string, object?> fields, CancellationToken ct = default);
     Task DeleteAsync(string collection, string id, CancellationToken ct = default);
 
+    Task<IReadOnlyList<Dictionary<string, object?>>> ListAsync(string collection, CancellationToken ct = default) =>
+        Task.FromException<IReadOnlyList<Dictionary<string, object?>>>(new NotSupportedException("ListAsync not implemented on backend"));
+
     async Task<T> RunTransactionAsync<T>(Func<ITxContext, Task<T>> fn, CancellationToken ct = default)
     {
         var pending = new List<Func<Task>>();
@@ -62,7 +65,9 @@ public sealed record DynamoDbBridgeOptions
 public sealed record TransactPutRequest(
     string TableName,
     IReadOnlyDictionary<string, DynamoAttributeValue> Item,
-    string? ConditionExpression = null);
+    string? ConditionExpression = null,
+    IReadOnlyDictionary<string, string>? ExpressionAttributeNames = null,
+    IReadOnlyDictionary<string, DynamoAttributeValue>? ExpressionAttributeValues = null);
 
 public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
 {
@@ -161,7 +166,9 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
         string tableName,
         IReadOnlyDictionary<string, DynamoAttributeValue> item,
         string? conditionExpression = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IReadOnlyDictionary<string, string>? expressionAttributeNames = null,
+        IReadOnlyDictionary<string, DynamoAttributeValue>? expressionAttributeValues = null)
     {
         if (item is null || item.Count == 0) throw new ValidationException("Item cannot be empty");
         var id = DocIdForKey(ExtractKey(item));
@@ -170,19 +177,16 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
         {
             if (conditionExpression is not null)
             {
+                ValidateConditionExpression(conditionExpression, expressionAttributeNames, expressionAttributeValues);
                 await _backend.RunTransactionAsync<object?>(async tx =>
                 {
                     var existing = await tx.GetAsync(tableName, id, ct).ConfigureAwait(false);
-                    var cond = conditionExpression.Replace(" ", "", StringComparison.Ordinal);
-                    if (cond.Contains("attribute_not_exists(", StringComparison.Ordinal) && existing is not null)
+                    var existingItem = existing is null ? null : DynamoDbCodec.DocumentFieldsToItem(existing);
+                    if (!EvaluateConditionExpression(conditionExpression, existingItem, expressionAttributeNames, expressionAttributeValues))
                     {
                         throw new ConditionalCheckFailedException(
                             "The conditional request failed",
-                            DynamoDbCodec.DocumentFieldsToItem(existing));
-                    }
-                    if (cond.Contains("attribute_exists(", StringComparison.Ordinal) && existing is null)
-                    {
-                        throw new ConditionalCheckFailedException();
+                            existingItem);
                     }
                     tx.Set(tableName, id, fields);
                     return null;
@@ -212,13 +216,158 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
     public async Task DeleteItemAsync(
         string tableName,
         IReadOnlyDictionary<string, DynamoAttributeValue> key,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? conditionExpression = null,
+        IReadOnlyDictionary<string, string>? expressionAttributeNames = null,
+        IReadOnlyDictionary<string, DynamoAttributeValue>? expressionAttributeValues = null)
     {
         var id = DocIdForKey(key);
         await WithAuditReasonAsync<object?>("DeleteItem", tableName, async () =>
         {
-            await _backend.DeleteAsync(tableName, id, ct).ConfigureAwait(false);
+            if (conditionExpression is not null)
+            {
+                ValidateConditionExpression(conditionExpression, expressionAttributeNames, expressionAttributeValues);
+                await _backend.RunTransactionAsync<object?>(async tx =>
+                {
+                    var existing = await tx.GetAsync(tableName, id, ct).ConfigureAwait(false);
+                    var existingItem = existing is null ? null : DynamoDbCodec.DocumentFieldsToItem(existing);
+                    if (!EvaluateConditionExpression(conditionExpression, existingItem, expressionAttributeNames, expressionAttributeValues))
+                    {
+                        throw new ConditionalCheckFailedException("The conditional request failed", existingItem);
+                    }
+                    tx.Delete(tableName, id);
+                    return null;
+                }, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                await _backend.DeleteAsync(tableName, id, ct).ConfigureAwait(false);
+            }
             return null;
+        }).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<Dictionary<string, DynamoAttributeValue>>> ScanAsync(
+        string tableName,
+        string? filterExpression = null,
+        IReadOnlyDictionary<string, string>? expressionAttributeNames = null,
+        IReadOnlyDictionary<string, DynamoAttributeValue>? expressionAttributeValues = null,
+        int? limit = null,
+        CancellationToken ct = default)
+    {
+        if (limit is <= 0) throw new ValidationException("Limit must be greater than or equal to 1");
+        string effectiveFilter = filterExpression ?? string.Empty;
+        var compiled = CompileDdbExpression(effectiveFilter, expressionAttributeNames, expressionAttributeValues, tableName);
+
+        return await WithAuditReasonAsync("Scan", tableName, async () =>
+        {
+            var rawDocs = await _backend.ListAsync(tableName, ct).ConfigureAwait(false);
+            var items = new List<Dictionary<string, DynamoAttributeValue>>(rawDocs.Count);
+            var wireDocs = new List<IReadOnlyDictionary<string, object?>>(rawDocs.Count);
+            foreach (var doc in rawDocs)
+            {
+                var decoded = DynamoDbCodec.DocumentFieldsToItem(doc);
+                items.Add(decoded);
+                wireDocs.Add(ToWireObjectMap(decoded));
+            }
+
+            if (string.IsNullOrWhiteSpace(effectiveFilter))
+            {
+                try
+                {
+                    BridgeQueryKernel.EnforceResidualScanCeiling(items.Count);
+                }
+                catch (BridgeQueryException ex)
+                {
+                    throw MapKernelException(ex);
+                }
+                return limit.HasValue && items.Count > limit.Value ? items.Take(limit.Value).ToList() : items;
+            }
+
+            var extraFields = BuildDdbExtraFields(expressionAttributeNames, expressionAttributeValues, wireItems: true);
+            int[] matchedIdx;
+            try
+            {
+                matchedIdx = BridgeQueryKernel.Shared.EvalProjectedResidualIndices(
+                    "ddb-expr",
+                    effectiveFilter,
+                    compiled,
+                    wireDocs,
+                    extraFields,
+                    schemaMode: SchemaMode.BilingualNative);
+            }
+            catch (BridgeQueryException ex)
+            {
+                throw MapKernelException(ex);
+            }
+
+            var matched = new List<Dictionary<string, DynamoAttributeValue>>(matchedIdx.Length);
+            foreach (int idx in matchedIdx)
+            {
+                matched.Add(items[idx]);
+                if (limit.HasValue && matched.Count >= limit.Value) break;
+            }
+            return matched;
+        }).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<Dictionary<string, DynamoAttributeValue>>> ExecutePartiQLAsync(
+        string statement,
+        IReadOnlyList<DynamoAttributeValue>? parameters = null,
+        CancellationToken ct = default,
+        string? tableName = null)
+    {
+        if (string.IsNullOrWhiteSpace(statement))
+        {
+            throw new ValidationException("PartiQL statement cannot be empty");
+        }
+
+        var compiled = CompilePartiQL(statement, parameters);
+        string resolvedTable = !string.IsNullOrEmpty(tableName)
+            ? tableName
+            : (!string.IsNullOrEmpty(compiled.PushdownPlan.Query.Collection)
+                ? compiled.PushdownPlan.Query.Collection
+                : ExtractPartiQLTableName(statement));
+        if (string.IsNullOrEmpty(resolvedTable))
+        {
+            throw new ValidationException("PartiQL statement missing table name");
+        }
+
+        return await WithAuditReasonAsync("ExecuteStatement", resolvedTable, async () =>
+        {
+            var rawDocs = await _backend.ListAsync(resolvedTable, ct).ConfigureAwait(false);
+            var items = new List<Dictionary<string, DynamoAttributeValue>>(rawDocs.Count);
+            var wireDocs = new List<IReadOnlyDictionary<string, object?>>(rawDocs.Count);
+            foreach (var doc in rawDocs)
+            {
+                var decoded = DynamoDbCodec.DocumentFieldsToItem(doc);
+                items.Add(decoded);
+                wireDocs.Add(ToWireObjectMap(decoded));
+            }
+
+            var extraFields = BuildPartiQLExtraFields(parameters, wireItems: true);
+            int[] matchedIdx;
+            try
+            {
+                matchedIdx = BridgeQueryKernel.Shared.EvalProjectedResidualIndices(
+                    "ddb-partiql",
+                    statement,
+                    compiled,
+                    wireDocs,
+                    extraFields,
+                    schemaMode: SchemaMode.BilingualNative);
+            }
+            catch (BridgeQueryException ex)
+            {
+                throw MapKernelException(ex);
+            }
+
+            var matched = new List<Dictionary<string, DynamoAttributeValue>>(matchedIdx.Length);
+            foreach (int idx in matchedIdx)
+            {
+                matched.Add(items[idx]);
+            }
+            return matched;
         }).ConfigureAwait(false);
     }
 
@@ -230,6 +379,10 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
         foreach (var p in puts)
         {
             if (p.Item is null || p.Item.Count == 0) throw new ValidationException("Item cannot be empty");
+            if (!string.IsNullOrWhiteSpace(p.ConditionExpression))
+            {
+                ValidateConditionExpression(p.ConditionExpression, p.ExpressionAttributeNames, p.ExpressionAttributeValues);
+            }
         }
         var fingerprint = JsonSerializer.Serialize(puts.Select(p => new
         {
@@ -256,10 +409,11 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
                 {
                     var id = DocIdForKey(ExtractKey(p.Item));
                     var existing = await tx.GetAsync(p.TableName, id, ct).ConfigureAwait(false);
-                    if (p.ConditionExpression?.Replace(" ", "", StringComparison.Ordinal).Contains("attribute_not_exists(", StringComparison.Ordinal) == true && existing is not null)
+                    var existingItem = existing is null ? null : DynamoDbCodec.DocumentFieldsToItem(existing);
+                    if (!EvaluateConditionExpression(p.ConditionExpression, existingItem, p.ExpressionAttributeNames, p.ExpressionAttributeValues))
                     {
                         failed = true;
-                        reasons.Add(new CancellationReason("ConditionalCheckFailed", "", DynamoDbCodec.DocumentFieldsToItem(existing)));
+                        reasons.Add(new CancellationReason("ConditionalCheckFailed", "", existingItem));
                     }
                     else
                     {
@@ -277,6 +431,194 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
             }, ct).ConfigureAwait(false)).ConfigureAwait(false);
 
         if (!string.IsNullOrEmpty(clientRequestToken)) _txTokens[clientRequestToken] = fingerprint;
+    }
+
+    public static QueryCompileResult CompileDdbExpression(
+        string? expression,
+        IReadOnlyDictionary<string, string>? names = null,
+        IReadOnlyDictionary<string, DynamoAttributeValue>? values = null,
+        string? tableName = null)
+    {
+        var reqFields = new List<BatchField>(5)
+        {
+            new("dialect", BatchValue.FromString("ddb-expr")),
+            new("query", BatchValue.FromString(expression ?? string.Empty)),
+        };
+        if (!string.IsNullOrEmpty(tableName))
+        {
+            reqFields.Add(new("table", BatchValue.FromString(tableName)));
+        }
+        if (names is { Count: > 0 })
+        {
+            reqFields.Add(new("names", BatchValue.FromClrObject(names)));
+        }
+        if (values is { Count: > 0 })
+        {
+            reqFields.Add(new("values", ToWireValuesBatchValue(values)));
+        }
+        try
+        {
+            return BridgeQueryKernel.Shared.CompileQuery(BatchValue.FromObject(reqFields));
+        }
+        catch (BridgeQueryException ex)
+        {
+            throw MapKernelException(ex);
+        }
+    }
+
+    public static QueryCompileResult CompilePartiQL(
+        string statement,
+        IReadOnlyList<DynamoAttributeValue>? parameters = null)
+    {
+        var reqFields = new List<BatchField>(3)
+        {
+            new("dialect", BatchValue.FromString("ddb-partiql")),
+            new("query", BatchValue.FromString(statement)),
+        };
+        if (parameters is { Count: > 0 })
+        {
+            reqFields.Add(new("params", BatchValue.FromArray(parameters.Select(p => BatchValue.FromClrObject(p.ToWireMap())).ToArray())));
+        }
+        try
+        {
+            return BridgeQueryKernel.Shared.CompileQuery(BatchValue.FromObject(reqFields));
+        }
+        catch (BridgeQueryException ex)
+        {
+            throw MapKernelException(ex);
+        }
+    }
+
+    public static bool EvaluateConditionExpression(
+        string? conditionExpression,
+        IReadOnlyDictionary<string, DynamoAttributeValue>? existingItem,
+        IReadOnlyDictionary<string, string>? names = null,
+        IReadOnlyDictionary<string, DynamoAttributeValue>? values = null)
+    {
+        if (string.IsNullOrWhiteSpace(conditionExpression))
+        {
+            return true;
+        }
+        ValidateConditionExpression(conditionExpression, names, values);
+        var wireDoc = existingItem is null
+            ? BatchValue.FromObject(Array.Empty<BatchField>())
+            : BatchValue.FromClrObject(ToWireObjectMap(existingItem));
+        var reqFields = new List<BatchField>(6)
+        {
+            new("dialect", BatchValue.FromString("ddb-expr")),
+            new("query", BatchValue.FromString(conditionExpression)),
+            new("wireItems", BatchValue.FromBool(true)),
+            new("docs", BatchValue.FromArray([wireDoc])),
+        };
+        if (names is { Count: > 0 })
+        {
+            reqFields.Add(new("names", BatchValue.FromClrObject(names)));
+        }
+        if (values is { Count: > 0 })
+        {
+            reqFields.Add(new("values", ToWireValuesBatchValue(values)));
+        }
+        try
+        {
+            var res = BridgeQueryKernel.Shared.EvalResidualBatch(BatchValue.FromObject(reqFields));
+            return res.MatchedIndices.Length > 0;
+        }
+        catch (BridgeQueryException ex)
+        {
+            throw MapKernelException(ex);
+        }
+    }
+
+    private static void ValidateConditionExpression(
+        string conditionExpression,
+        IReadOnlyDictionary<string, string>? names,
+        IReadOnlyDictionary<string, DynamoAttributeValue>? values)
+    {
+        _ = CompileDdbExpression(conditionExpression, names, values);
+    }
+
+    private static List<BatchField> BuildDdbExtraFields(
+        IReadOnlyDictionary<string, string>? names,
+        IReadOnlyDictionary<string, DynamoAttributeValue>? values,
+        bool wireItems)
+    {
+        var fields = new List<BatchField>(3)
+        {
+            new("wireItems", BatchValue.FromBool(wireItems)),
+        };
+        if (names is { Count: > 0 })
+        {
+            fields.Add(new("names", BatchValue.FromClrObject(names)));
+        }
+        if (values is { Count: > 0 })
+        {
+            fields.Add(new("values", ToWireValuesBatchValue(values)));
+        }
+        return fields;
+    }
+
+    private static List<BatchField> BuildPartiQLExtraFields(
+        IReadOnlyList<DynamoAttributeValue>? parameters,
+        bool wireItems)
+    {
+        var fields = new List<BatchField>(2)
+        {
+            new("wireItems", BatchValue.FromBool(wireItems)),
+        };
+        if (parameters is { Count: > 0 })
+        {
+            fields.Add(new("params", BatchValue.FromArray(parameters.Select(p => BatchValue.FromClrObject(p.ToWireMap())).ToArray())));
+        }
+        return fields;
+    }
+
+    private static BatchValue ToWireValuesBatchValue(IReadOnlyDictionary<string, DynamoAttributeValue> values)
+    {
+        var fields = new List<BatchField>(values.Count);
+        foreach (var (k, v) in values)
+        {
+            fields.Add(new(k, BatchValue.FromClrObject(v.ToWireMap())));
+        }
+        return BatchValue.FromObject(fields);
+    }
+
+    private static Dictionary<string, object?> ToWireObjectMap(IReadOnlyDictionary<string, DynamoAttributeValue> item)
+    {
+        var dict = new Dictionary<string, object?>(item.Count, StringComparer.Ordinal);
+        foreach (var (k, v) in item)
+        {
+            dict[k] = v.ToWireMap();
+        }
+        return dict;
+    }
+
+    private static string ExtractPartiQLTableName(string statement)
+    {
+        var idx = statement.IndexOf("FROM", StringComparison.OrdinalIgnoreCase);
+        if (idx < 0) return string.Empty;
+        string rest = statement[(idx + 4)..].TrimStart();
+        if (rest.StartsWith('"'))
+        {
+            int end = rest.IndexOf('"', 1);
+            if (end > 1)
+            {
+                string full = rest[1..end];
+                int dot = full.IndexOf('.', StringComparison.Ordinal);
+                return dot > 0 ? full[..dot] : full;
+            }
+        }
+        int ws = 0;
+        while (ws < rest.Length && !char.IsWhiteSpace(rest[ws]) && rest[ws] is not ('.' or ';')) ws++;
+        return ws > 0 ? rest[..ws] : string.Empty;
+    }
+
+    private static DynamoDbBridgeException MapKernelException(BridgeQueryException ex)
+    {
+        if (string.Equals(ex.Code, "ConditionalCheckFailedException", StringComparison.Ordinal))
+        {
+            return new ConditionalCheckFailedException(ex.DiagnosticMessage, errorOrigin: ex.ErrorOrigin);
+        }
+        return new ValidationException(ex.DiagnosticMessage, ex.ErrorOrigin);
     }
 
     private static IReadOnlyDictionary<string, DynamoAttributeValue> ExtractKey(IReadOnlyDictionary<string, DynamoAttributeValue> item)
@@ -325,6 +667,17 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
 
         public Task DeleteAsync(string collection, string id, CancellationToken ct) =>
             fs.Collection(collection).Document(id).DeleteAsync(cancellationToken: ct);
+
+        public async Task<IReadOnlyList<Dictionary<string, object?>>> ListAsync(string collection, CancellationToken ct)
+        {
+            var snap = await fs.Collection(collection).GetSnapshotAsync(ct).ConfigureAwait(false);
+            var list = new List<Dictionary<string, object?>>(snap.Documents.Count);
+            foreach (var doc in snap.Documents)
+            {
+                list.Add(doc.ToDictionary());
+            }
+            return list;
+        }
 
         public Task<T> RunTransactionAsync<T>(Func<ITxContext, Task<T>> fn, CancellationToken ct) =>
             fs.RunTransactionAsync(async ftx =>
