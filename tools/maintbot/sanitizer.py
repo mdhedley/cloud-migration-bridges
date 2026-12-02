@@ -57,7 +57,7 @@ _DISALLOWED_CONTROL_CHAR_RE = re.compile(
 
 # Reject shell command substitution / pipe-to-shell, process substitution, or interpreter injection wrappers.
 _PIPE_WRAPPER_PREFIX = (
-    r"(?:(?:/[^\s|]*/)?(?:env|xargs)\s+(?:[^\s|]+\s+){0,8})?"
+    r"(?:(?:/[^\s|]*/)?(?:env|xargs|sudo)\s+(?:[^\s|]+\s+){0,8})?"
 )
 _SHELL_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\$\([^)]+\)"),
@@ -78,6 +78,10 @@ _SHELL_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
     re.compile(
         r"(?<!\w)(?:/[^\s|]*/)?(?:ba|z|da|k|a)?sh(?:\s+--?[A-Za-z0-9-]+)*\s+-[A-Za-z0-9]*c\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?<!\w)(?:/[^\s|]*/)?(?:ba|z|da|k|a)?sh(?:\s+--?[A-Za-z0-9-]+)*\s+<<<?",
         re.IGNORECASE,
     ),
     re.compile(
