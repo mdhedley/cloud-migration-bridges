@@ -28,7 +28,6 @@ jobs:
   analyze:
     name: CodeQL (${{ matrix.language }})
     runs-on: ubuntu-latest
-    continue-on-error: ${{ github.event.repository.visibility == 'private' }}
     strategy:
       fail-fast: false
       matrix:
@@ -40,7 +39,7 @@ jobs:
           - language: javascript-typescript
             build-mode: none
           - language: java-kotlin
-            build-mode: autobuild
+            build-mode: manual
           - language: csharp
             build-mode: autobuild
     steps:
@@ -73,7 +72,13 @@ jobs:
         if: matrix.build-mode == 'autobuild'
         uses: github/codeql-action/autobuild@v3
 
+      - name: Build Java SDKs
+        if: matrix.language == 'java-kotlin' && matrix.build-mode == 'manual'
+        run: mvn -B -f sdks/java/pom.xml test-compile -DskipTests
+
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v3
         with:
           category: "/language:${{ matrix.language }}"
+          upload: ${{ github.event.repository.visibility == 'public' && 'always' || 'never' }}
+          upload-database: ${{ github.event.repository.visibility == 'public' }}

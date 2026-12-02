@@ -36,11 +36,68 @@ jobs:
         uses: reviewdog/action-golangci-lint@v2
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          go_version: "1.24"
+          golangci_lint_version: v2.15.0
+          tool_name: golangci-bridges
           workdir: bridges
-          golangci_lint_flags: "--config=../.golangci.yml"
+          golangci_lint_flags: "--config=../.golangci.yml --timeout=5m"
           reporter: github-pr-check
           filter_mode: added
-          fail_on_error: false
+          fail_level: none
+
+      - name: Run golangci-lint via reviewdog (bridges/pkg/bridgecore)
+        uses: reviewdog/action-golangci-lint@v2
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          go_version: "1.24"
+          golangci_lint_version: v2.15.0
+          tool_name: golangci-bridgecore
+          workdir: bridges/pkg/bridgecore
+          golangci_lint_flags: "--config=../../../.golangci.yml --timeout=5m"
+          reporter: github-pr-check
+          filter_mode: added
+          fail_level: none
+
+      - name: Run golangci-lint via reviewdog (bridges/pkg/querycore)
+        uses: reviewdog/action-golangci-lint@v2
+        env:
+          GOWORK: "off"
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          go_version: "1.24"
+          golangci_lint_version: v2.15.0
+          tool_name: golangci-querycore
+          workdir: bridges/pkg/querycore
+          golangci_lint_flags: "--config=../../../.golangci.yml --timeout=5m"
+          reporter: github-pr-check
+          filter_mode: added
+          fail_level: none
+
+      - name: Run golangci-lint via reviewdog (sdks/go)
+        uses: reviewdog/action-golangci-lint@v2
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          go_version: "1.24"
+          golangci_lint_version: v2.15.0
+          tool_name: golangci-sdks-go
+          workdir: sdks/go
+          golangci_lint_flags: "--config=../../.golangci.yml --timeout=5m ./awsdynamodb/... ./awssqssns/... ./azblob/... ./azcosmos/... ./azservicebus/... ./core/... ./s3adv/... ./secretskms/..."
+          reporter: github-pr-check
+          filter_mode: added
+          fail_level: none
+
+      - name: Run golangci-lint via reviewdog (tools/bridge-compass)
+        uses: reviewdog/action-golangci-lint@v2
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          go_version: "1.24"
+          golangci_lint_version: v2.15.0
+          tool_name: golangci-bridge-compass
+          workdir: tools/bridge-compass
+          golangci_lint_flags: "--config=../../.golangci.yml --timeout=5m"
+          reporter: github-pr-check
+          filter_mode: added
+          fail_level: none
 
   tflint:
     name: Reviewdog tflint
@@ -53,7 +110,9 @@ jobs:
         uses: reviewdog/action-tflint@v1
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          tflint_version: v0.66.0
+          tflint_config: /dev/null
           reporter: github-pr-check
           filter_mode: added
-          fail_on_error: false
+          fail_level: none
           flags: "--recursive"

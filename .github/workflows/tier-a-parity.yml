@@ -34,13 +34,21 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Ensure binaryen (wasm-opt) is installed
+      - name: Install pinned binaryen (wasm-opt version_108)
         run: |
-          if ! command -v wasm-opt >/dev/null 2>&1; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends binaryen
-          fi
-          wasm-opt --version
+          set -euo pipefail
+          BINARYEN_TAG="version_108"
+          BINARYEN_TAR="binaryen-${BINARYEN_TAG}-x86_64-linux.tar.gz"
+          BINARYEN_SHA256="7bb8a2d97214f40bf34abc31d49b34aa5deab10b25d6d13c5f72cb395cf142fb"
+          mkdir -p "${RUNNER_TEMP}/binaryen"
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+            "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_TAG}/${BINARYEN_TAR}" \
+            -o "${RUNNER_TEMP}/${BINARYEN_TAR}"
+          echo "${BINARYEN_SHA256}  ${RUNNER_TEMP}/${BINARYEN_TAR}" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/${BINARYEN_TAR}" -C "${RUNNER_TEMP}/binaryen"
+          rm -f "${RUNNER_TEMP}/${BINARYEN_TAR}"
+          echo "${RUNNER_TEMP}/binaryen/binaryen-${BINARYEN_TAG}/bin" >> "${GITHUB_PATH}"
+          "${RUNNER_TEMP}/binaryen/binaryen-${BINARYEN_TAG}/bin/wasm-opt" --version
 
       - name: Check Tier-A Parity & Wasm Kernel Freshness
         env:
