@@ -4,3 +4,6 @@ export * from "./audit.js";
 export * from "./context.js";
 export * from "./client.js";
 export * from "./stage2Config.js";
+export * from "./batchCodec.js";
+export * from "./wasmKernel.js";
+export * from "./residualScan.js";

@@ -8,25 +8,10 @@ namespace CloudMigrationBridges.Azure.Cosmos.Tests;
 
 public class CosmosQueryParityTests
 {
-    private static readonly string[] ExcludedTokens =
+    private static readonly string[] ExternalDatasetTokens =
     [
-        "DISTINCT",
-        "GROUP BY",
-        "COUNT(",
-        "MAX(",
-        "MIN(",
-        "SUM(",
         "FAMILIES.",
-        "REGEXMATCH",
-        "IIF(",
-        "DATETIME",
-        "ST_DISTANCE",
-        "UDF.",
-        "OVER ",
-        "EXISTS(",
-        "ARRAY(SELECT",
         "FROM R",
-        "{",
     ];
 
     private sealed class InMemoryBackend : ICosmosDocumentStoreBackend
@@ -73,10 +58,10 @@ public class CosmosQueryParityTests
             throw new NotSupportedException();
     }
 
-    private static bool IsTierASql(string query)
+    private static bool IsTortureSeedSql(string query)
     {
         var upper = query.ToUpperInvariant();
-        return !ExcludedTokens.Any(upper.Contains);
+        return !ExternalDatasetTokens.Any(upper.Contains);
     }
 
     private static object? FromJsonElement(JsonElement el) => el.ValueKind switch
@@ -85,7 +70,9 @@ public class CosmosQueryParityTests
         JsonValueKind.True => true,
         JsonValueKind.False => false,
         JsonValueKind.String => el.GetString(),
-        JsonValueKind.Number => el.TryGetInt64(out var l) ? (object)l : el.GetDouble(),
+        JsonValueKind.Number => el.TryGetInt64(out var l)
+            ? (object)l
+            : (el.TryGetUInt64(out var ul) ? (object)ul : el.GetDouble()),
         JsonValueKind.Array => el.EnumerateArray().Select(FromJsonElement).ToList(),
         JsonValueKind.Object => el.EnumerateObject().ToDictionary(p => p.Name, p => FromJsonElement(p.Value)),
         _ => null,
@@ -200,7 +187,7 @@ public class CosmosQueryParityTests
             var vid = vec.GetProperty("id").GetString()!;
             var inp = vec.GetProperty("input");
             var query = inp.GetProperty("query").GetString()!;
-            if (!IsTierASql(query)) continue;
+            if (!IsTortureSeedSql(query)) continue;
 
             tested++;
             var qDef = new QueryDefinition(query);
@@ -220,13 +207,18 @@ public class CosmosQueryParityTests
 
             var exp = vec.GetProperty("expected");
             int status = exp.GetProperty("status").GetInt32();
-            if (status >= 400)
+            bool strictExpected = vec.TryGetProperty("strictModeExpected", out var smEl) && smEl.GetBoolean();
+            if (status >= 400 || strictExpected)
             {
-                await Assert.ThrowsAnyAsync<CosmosException>(async () =>
+                var ex = await Assert.ThrowsAnyAsync<CosmosException>(async () =>
                 {
                     using var badIt = container.GetItemQueryIterator<object>(qDef, requestOptions: reqOpts);
                     await badIt.ReadNextAsync();
                 });
+                if (strictExpected && ex is CosmosBridgeException bEx)
+                {
+                    Assert.Equal("bridge-semantic-strict", bEx.ErrorOrigin);
+                }
                 continue;
             }
 
@@ -249,6 +241,223 @@ public class CosmosQueryParityTests
             Assert.Equal(wantList, gotList);
         }
 
-        Assert.True(tested >= 100, $"Expected >= 100 Tier-A parity vectors, tested {tested}");
+        Assert.True(tested >= 230, $"Expected >= 230 torture-seed Cosmos SQL parity vectors, tested {tested}");
+    }
+
+    [Fact]
+    public async Task CosmosPatchOracleParityAsync()
+    {
+        var repoRoot = FindRepoRoot();
+        var goldenPath = Path.Combine(repoRoot, "conformance", "vectors", "queries", "cosmos-patch.golden.json");
+        if (!File.Exists(goldenPath)) return;
+
+        var seedPath = Path.Combine(repoRoot, "conformance", "queries", "datasets", "torture-seed.v1.json");
+        using var goldenDoc = JsonDocument.Parse(await File.ReadAllTextAsync(goldenPath));
+        using var seedDoc = JsonDocument.Parse(await File.ReadAllTextAsync(seedPath));
+
+        var byId = new Dictionary<string, Dictionary<string, object?>>(StringComparer.Ordinal);
+        foreach (var rec in seedDoc.RootElement.GetProperty("records").EnumerateArray())
+        {
+            var dict = (Dictionary<string, object?>)FromJsonElement(rec)!;
+            dict.Remove("numDec");
+            if (dict.TryGetValue("id", out var idVal) && idVal is string idStr)
+            {
+                byId[idStr] = dict;
+            }
+        }
+
+        int tested = 0;
+        foreach (var vec in goldenDoc.RootElement.GetProperty("vectors").EnumerateArray())
+        {
+            tested++;
+            var vid = vec.GetProperty("id").GetString()!;
+            var inp = vec.GetProperty("input");
+
+            Dictionary<string, object?> doc;
+            if (inp.TryGetProperty("targetId", out var tidEl) && tidEl.ValueKind == JsonValueKind.String)
+            {
+                doc = (Dictionary<string, object?>)CosmosCodec.DeepClone(byId[tidEl.GetString()!])!;
+            }
+            else if (inp.TryGetProperty("document", out var docEl) && docEl.ValueKind == JsonValueKind.Object)
+            {
+                doc = (Dictionary<string, object?>)FromJsonElement(docEl)!;
+            }
+            else
+            {
+                doc = new Dictionary<string, object?>(StringComparer.Ordinal) { ["id"] = $"patch-{tested}", ["pk"] = "P1" };
+            }
+
+            JsonElement patchSrc = inp.TryGetProperty("patch", out var pEl) && pEl.ValueKind == JsonValueKind.Object ? pEl : inp;
+            string? condition = null;
+            if (patchSrc.TryGetProperty("filterPredicate", out var fpEl) && fpEl.ValueKind == JsonValueKind.String)
+                condition = fpEl.GetString();
+            else if (patchSrc.TryGetProperty("condition", out var cEl) && cEl.ValueKind == JsonValueKind.String)
+                condition = cEl.GetString();
+
+            var ops = new List<PatchOperation>();
+            if (patchSrc.TryGetProperty("operations", out var opsEl) && opsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var opEl in opsEl.EnumerateArray())
+                {
+                    string opName = opEl.TryGetProperty("op", out var oEl) ? oEl.GetString() ?? "" : "";
+                    string path = opEl.TryGetProperty("path", out var paEl) ? paEl.GetString() ?? "" : "";
+                    string? from = opEl.TryGetProperty("from", out var frEl) && frEl.ValueKind == JsonValueKind.String ? frEl.GetString() : null;
+                    object? val = opEl.TryGetProperty("value", out var vEl) ? FromJsonElement(vEl) : null;
+                    ops.Add(new PatchOperation(opName, path, val, from));
+                }
+            }
+
+            var exp = vec.GetProperty("expected");
+            int wantStatus = exp.TryGetProperty("status", out var stEl) ? stEl.GetInt32() : 200;
+            bool strictExpected = vec.TryGetProperty("strictModeExpected", out var smEl) && smEl.GetBoolean();
+
+            if (wantStatus >= 400 || strictExpected)
+            {
+                var ex = Assert.ThrowsAny<CosmosBridgeException>(() => CosmosCodec.ApplyPatch(doc, ops, condition));
+                if (wantStatus >= 400)
+                {
+                    Assert.Equal(wantStatus, (int)ex.StatusCode);
+                }
+                if (strictExpected)
+                {
+                    Assert.Equal("bridge-semantic-strict", ex.ErrorOrigin);
+                }
+                continue;
+            }
+
+            var patched = CosmosCodec.ApplyPatch(doc, ops, condition);
+            if (exp.TryGetProperty("result", out var resEl) && resEl.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var prop in resEl.EnumerateObject())
+                {
+                    if (prop.Name.StartsWith("_", StringComparison.Ordinal)) continue;
+                    Assert.True(patched.ContainsKey(prop.Name), $"[{vid}] missing field '{prop.Name}'");
+                    string gotJson = CanonicalJson(patched[prop.Name]);
+                    string wantJson = CanonicalJson(FromJsonElement(prop.Value));
+                    Assert.True(gotJson == wantJson, $"[{vid}] field '{prop.Name}' mismatch: got={gotJson} want={wantJson}");
+                }
+            }
+        }
+        Assert.True(tested >= 100, $"Expected >= 100 cosmos-patch vectors, tested {tested}");
+    }
+
+    [Fact]
+    public async Task TableODataOracleParityAsync()
+    {
+        var repoRoot = FindRepoRoot();
+        var goldenPath = Path.Combine(repoRoot, "conformance", "vectors", "queries", "table-odata.golden.json");
+        if (!File.Exists(goldenPath)) return;
+
+        var seedPath = Path.Combine(repoRoot, "conformance", "queries", "datasets", "torture-seed.v1.json");
+        using var goldenDoc = JsonDocument.Parse(await File.ReadAllTextAsync(goldenPath));
+        using var seedDoc = JsonDocument.Parse(await File.ReadAllTextAsync(seedPath));
+
+        static Dictionary<string, object?> PrepEntity(Dictionary<string, object?> ec)
+        {
+            if (!ec.ContainsKey("PartitionKey") && ec.TryGetValue("pk", out var pkObj) && pkObj is string pkStr)
+            {
+                ec["PartitionKey"] = pkStr.Replace("/", "_SLASH_", StringComparison.Ordinal).Replace("#", "_HASH_", StringComparison.Ordinal);
+            }
+            if (!ec.ContainsKey("RowKey") && ec.TryGetValue("id", out var idObj))
+            {
+                ec["RowKey"] = idObj;
+            }
+            if (ec.TryGetValue("str", out var strVal) && strVal is null)
+            {
+                ec.Remove("str");
+            }
+            if (ec.TryGetValue("num", out var numObj) && numObj is not null &&
+                ec.TryGetValue("numDec", out var ndObj) && ndObj is string numDec &&
+                !numDec.Contains('.') && !numDec.Contains('e') && !numDec.Contains('E'))
+            {
+                double d = Convert.ToDouble(numObj, System.Globalization.CultureInfo.InvariantCulture);
+                if (d > 9007199254740991.0 || d < -9007199254740991.0)
+                {
+                    ec.Remove("num");
+                }
+            }
+            return ec;
+        }
+
+        var baseEntities = new List<Dictionary<string, object?>>();
+        foreach (var rec in seedDoc.RootElement.GetProperty("records").EnumerateArray())
+        {
+            baseEntities.Add(PrepEntity((Dictionary<string, object?>)FromJsonElement(rec)!));
+        }
+        baseEntities.Sort((a, b) =>
+        {
+            int c = string.CompareOrdinal(a["PartitionKey"]?.ToString(), b["PartitionKey"]?.ToString());
+            return c != 0 ? c : string.CompareOrdinal(a["RowKey"]?.ToString(), b["RowKey"]?.ToString());
+        });
+
+        int tested = 0;
+        foreach (var vec in goldenDoc.RootElement.GetProperty("vectors").EnumerateArray())
+        {
+            tested++;
+            var vid = vec.GetProperty("id").GetString()!;
+            var inp = vec.GetProperty("input");
+
+            var entities = baseEntities;
+            if (inp.TryGetProperty("entities", out var inlineEl) && inlineEl.ValueKind == JsonValueKind.Array && inlineEl.GetArrayLength() > 0)
+            {
+                entities = new List<Dictionary<string, object?>>();
+                foreach (var el in inlineEl.EnumerateArray())
+                {
+                    entities.Add(PrepEntity((Dictionary<string, object?>)FromJsonElement(el)!));
+                }
+                entities.Sort((a, b) =>
+                {
+                    int c = string.CompareOrdinal(a["PartitionKey"]?.ToString(), b["PartitionKey"]?.ToString());
+                    return c != 0 ? c : string.CompareOrdinal(a["RowKey"]?.ToString(), b["RowKey"]?.ToString());
+                });
+            }
+
+            string? filter = inp.TryGetProperty("filter", out var fEl) && fEl.ValueKind == JsonValueKind.String ? fEl.GetString() : null;
+            if (!string.IsNullOrEmpty(filter))
+            {
+                filter = filter.Replace("P/SPECIAL", "P_SLASH_SPECIAL", StringComparison.Ordinal)
+                               .Replace("P#🚀", "P_HASH_🚀", StringComparison.Ordinal);
+            }
+            IReadOnlyList<string>? selectFields = null;
+            if (inp.TryGetProperty("select", out var sEl) && sEl.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(sEl.GetString()))
+            {
+                selectFields = sEl.GetString()!.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            }
+
+            var exp = vec.GetProperty("expected");
+            int wantStatus = exp.TryGetProperty("status", out var stEl) ? stEl.GetInt32() : 200;
+            bool strictExpected = vec.TryGetProperty("strictModeExpected", out var smEl) && smEl.GetBoolean();
+
+            if (wantStatus >= 400 || strictExpected)
+            {
+                var ex = Assert.ThrowsAny<CosmosBridgeException>(() =>
+                    CosmosCodec.EvaluateTableOData(filter, entities, selectFields));
+                if (strictExpected)
+                {
+                    Assert.Equal("bridge-semantic-strict", ex.ErrorOrigin);
+                }
+                continue;
+            }
+
+            var got = CosmosCodec.EvaluateTableOData(filter, entities, selectFields);
+            if (inp.TryGetProperty("top", out var topEl) && topEl.TryGetInt32(out int top) && top > 0 && got.Count > top)
+            {
+                got = got.Take(top).ToList();
+            }
+            if (exp.TryGetProperty("matchedIds", out var midsEl) && midsEl.ValueKind == JsonValueKind.Array && selectFields is null)
+            {
+                var wantIds = midsEl.EnumerateArray().Select(x => x.GetString()!).OrderBy(x => x, StringComparer.Ordinal).ToList();
+                bool wantComposite = wantIds.Count > 0 && wantIds[0].Contains('#', StringComparison.Ordinal);
+                var gotIds = got.Select(d =>
+                {
+                    string rk = d.TryGetValue("RowKey", out var r) ? r?.ToString() ?? "" : "";
+                    if (!wantComposite) return rk;
+                    string pk = d.TryGetValue("PartitionKey", out var p) ? p?.ToString() ?? "" : "";
+                    return $"{pk}#{rk}";
+                }).OrderBy(x => x, StringComparer.Ordinal).ToList();
+                Assert.True(wantIds.SequenceEqual(gotIds), $"[{vid}] filter={filter} got={string.Join(",", gotIds)} want={string.Join(",", wantIds)}");
+            }
+        }
+        Assert.True(tested >= 100, $"Expected >= 100 table-odata vectors, tested {tested}");
     }
 }

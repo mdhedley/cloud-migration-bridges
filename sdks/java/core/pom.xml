@@ -15,10 +15,35 @@
     <packaging>jar</packaging>
 
     <name>Cloud Migration Bridges Java Core</name>
-    <description>Zero-dependency core SchemaMode, 4-layer audit attribution, trace normalization, and BridgeClient primitives</description>
+    <description>Core SchemaMode, 4-layer audit attribution, trace normalization, BridgeClient, and Wasm kernel host SPI</description>
 
-    <!-- Zero compile/runtime dependencies! Test-scope dependencies only. -->
+    <properties>
+        <wasmtime-java.version>0.19.0</wasmtime-java.version>
+        <chicory.version>1.7.5</chicory.version>
+    </properties>
+
     <dependencies>
+        <dependency>
+            <groupId>io.github.kawamuray.wasmtime</groupId>
+            <artifactId>wasmtime-java</artifactId>
+            <version>${wasmtime-java.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>com.dylibso.chicory</groupId>
+            <artifactId>runtime</artifactId>
+            <version>${chicory.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>com.dylibso.chicory</groupId>
+            <artifactId>wasi</artifactId>
+            <version>${chicory.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>com.dylibso.chicory</groupId>
+            <artifactId>annotations</artifactId>
+            <version>${chicory.version}</version>
+            <scope>provided</scope>
+        </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>
@@ -30,4 +55,40 @@
             <scope>test</scope>
         </dependency>
     </dependencies>
+
+    <build>
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+            </resource>
+            <resource>
+                <directory>${project.basedir}/../../wasm</directory>
+                <targetPath>io/github/mdhedley/cloudmigrationbridges/core/wasm</targetPath>
+                <includes>
+                    <include>bridge-kernel.wasm</include>
+                    <include>bridge-kernel.sha256</include>
+                </includes>
+            </resource>
+        </resources>
+        <plugins>
+            <plugin>
+                <groupId>com.dylibso.chicory</groupId>
+                <artifactId>chicory-compiler-maven-plugin</artifactId>
+                <version>${chicory.version}</version>
+                <executions>
+                    <execution>
+                        <id>aot-compile-bridge-kernel</id>
+                        <goals>
+                            <goal>compile</goal>
+                        </goals>
+                        <configuration>
+                            <wasmFile>${project.basedir}/../../wasm/bridge-kernel.wasm</wasmFile>
+                            <name>io.github.mdhedley.cloudmigrationbridges.core.wasm.BridgeKernelAot</name>
+                            <interpreterFallback>WARN</interpreterFallback>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
 </project>

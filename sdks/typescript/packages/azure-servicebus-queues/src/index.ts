@@ -31,3 +31,16 @@ export {
   mapPubSubError,
 } from "./errors.js";
 export { dotNetGuidBytesToUuid, uuidToDotNetGuidBytes } from "./guid.js";
+export {
+  type CorrelationFilter,
+  type ServiceBusFilterMessage,
+  type ServiceBusRule,
+  applySqlRuleAction,
+  compileCorrelationFilterToPubSub,
+  compileRuleToPubSub,
+  compileSqlFilterToPubSub,
+  evalSqlFilterBatch,
+  matchesCorrelationFilter,
+  matchesRule,
+  matchesSqlFilter,
+} from "./filter.js";

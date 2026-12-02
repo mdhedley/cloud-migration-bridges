@@ -123,6 +123,18 @@ def _run_stage2_parity(env: dict[str, str]) -> dict[str, float]:
         env=env,
         label="Stage 2 Go awssqssns parity",
     )
+    timings["go_dynamodb"] = _run(
+        ["go", "test", "-race", "-count=1", "./..."],
+        cwd=REPO_ROOT / "sdks" / "go" / "awsdynamodb",
+        env=env,
+        label="Stage 2 Go awsdynamodb parity",
+    )
+    timings["go_servicebus"] = _run(
+        ["go", "test", "-race", "-count=1", "./..."],
+        cwd=REPO_ROOT / "sdks" / "go" / "azservicebus",
+        env=env,
+        label="Stage 2 Go azservicebus parity",
+    )
     timings["python_cosmos"] = _run(
         ["uv", "run", "--frozen", "pytest", "-v", "packages/azure-cosmos-nosql/tests"],
         cwd=REPO_ROOT / "sdks" / "python",
@@ -134,6 +146,18 @@ def _run_stage2_parity(env: dict[str, str]) -> dict[str, float]:
         cwd=REPO_ROOT / "sdks" / "python",
         env=env,
         label="Stage 2 Python aws-sqs-sns parity",
+    )
+    timings["python_dynamodb"] = _run(
+        ["uv", "run", "--frozen", "pytest", "-v", "packages/aws-dynamodb/tests"],
+        cwd=REPO_ROOT / "sdks" / "python",
+        env=env,
+        label="Stage 2 Python aws-dynamodb parity",
+    )
+    timings["python_servicebus"] = _run(
+        ["uv", "run", "--frozen", "pytest", "-v", "packages/azure-servicebus-queues/tests"],
+        cwd=REPO_ROOT / "sdks" / "python",
+        env=env,
+        label="Stage 2 Python azure-servicebus-queues parity",
     )
     _run(
         ["pnpm", "--filter", "@cloud-migration-bridges/core", "build"],
@@ -153,6 +177,18 @@ def _run_stage2_parity(env: dict[str, str]) -> dict[str, float]:
         env=env,
         label="Stage 2 TypeScript aws-sqs-sns parity",
     )
+    timings["typescript_dynamodb"] = _run(
+        ["pnpm", "--filter", "@cloud-migration-bridges/aws-dynamodb", "test"],
+        cwd=REPO_ROOT / "sdks" / "typescript",
+        env=env,
+        label="Stage 2 TypeScript aws-dynamodb parity",
+    )
+    timings["typescript_servicebus"] = _run(
+        ["pnpm", "--filter", "@cloud-migration-bridges/azure-servicebus-queues", "test"],
+        cwd=REPO_ROOT / "sdks" / "typescript",
+        env=env,
+        label="Stage 2 TypeScript azure-servicebus-queues parity",
+    )
     timings["java_cosmos"] = _run(
         ["mvn", "-B", "-pl", "azure-cosmos-nosql", "-am", "test"],
         cwd=REPO_ROOT / "sdks" / "java",
@@ -164,6 +200,18 @@ def _run_stage2_parity(env: dict[str, str]) -> dict[str, float]:
         cwd=REPO_ROOT / "sdks" / "java",
         env=env,
         label="Stage 2 Java aws-sqs-sns parity",
+    )
+    timings["java_dynamodb"] = _run(
+        ["mvn", "-B", "-pl", "aws-dynamodb", "-am", "test"],
+        cwd=REPO_ROOT / "sdks" / "java",
+        env=env,
+        label="Stage 2 Java aws-dynamodb parity",
+    )
+    timings["java_servicebus"] = _run(
+        ["mvn", "-B", "-pl", "azure-servicebus-queues", "-am", "test"],
+        cwd=REPO_ROOT / "sdks" / "java",
+        env=env,
+        label="Stage 2 Java azure-servicebus-queues parity",
     )
     timings["dotnet_cosmos"] = _run(
         [
@@ -190,6 +238,32 @@ def _run_stage2_parity(env: dict[str, str]) -> dict[str, float]:
         cwd=REPO_ROOT / "sdks" / "dotnet",
         env=env,
         label="Stage 2 .NET aws-sqs-sns parity",
+    )
+    timings["dotnet_dynamodb"] = _run(
+        [
+            "dotnet",
+            "test",
+            "tests/CloudMigrationBridges.Aws.DynamoDb.Tests/CloudMigrationBridges.Aws.DynamoDb.Tests.csproj",
+            "--configuration",
+            "Release",
+            "--nologo",
+        ],
+        cwd=REPO_ROOT / "sdks" / "dotnet",
+        env=env,
+        label="Stage 2 .NET aws-dynamodb parity",
+    )
+    timings["dotnet_servicebus"] = _run(
+        [
+            "dotnet",
+            "test",
+            "tests/CloudMigrationBridges.Azure.ServiceBus.Tests/CloudMigrationBridges.Azure.ServiceBus.Tests.csproj",
+            "--configuration",
+            "Release",
+            "--nologo",
+        ],
+        cwd=REPO_ROOT / "sdks" / "dotnet",
+        env=env,
+        label="Stage 2 .NET azure-servicebus-queues parity",
     )
     return timings
 
@@ -266,7 +340,7 @@ def main() -> int:
             f"- **Recorded Oracle Golden Files**: `{json.dumps(corpus_info['recordedGolden'], sort_keys=True)}`",
             f"- **Blocked Oracles (Local)**: `{json.dumps(corpus_info.get('blockedOracles', {}), sort_keys=True)}`",
             f"- **Fuzz Packages Executed**: `{fuzz_pkgs}`",
-            f"- **Stage 2 10-Suite Timings (s)**: `{json.dumps(sdk_timings, sort_keys=True)}`",
+            f"- **Stage 2 20-Suite Timings (s)**: `{json.dumps(sdk_timings, sort_keys=True)}`",
         ]
         args.report_out.parent.mkdir(parents=True, exist_ok=True)
         args.report_out.write_text("\n".join(lines) + "\n", encoding="utf-8")

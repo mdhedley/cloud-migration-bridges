@@ -23,6 +23,7 @@ import com.google.auth.RequestMetadataCallback;
 import com.google.auth.oauth2.AccessToken;
 import com.google.auth.oauth2.GoogleCredentials;
 import com.google.auth.oauth2.OAuth2Credentials;
+import com.google.cloud.firestore.Blob;
 import com.google.cloud.firestore.DocumentReference;
 import com.google.cloud.firestore.DocumentSnapshot;
 import com.google.cloud.firestore.Firestore;
@@ -32,6 +33,9 @@ import com.google.cloud.firestore.spi.v1.FirestoreRpc;
 import com.google.cloud.firestore.spi.v1.GrpcFirestoreRpc;
 import com.google.cloud.firestore.v1.FirestoreClient;
 import com.google.cloud.firestore.v1.stub.FirestoreStubSettings;
+import io.github.mdhedley.cloudmigrationbridges.core.wasm.BatchCodec;
+import io.github.mdhedley.cloudmigrationbridges.core.wasm.WasmKernelClient;
+import io.github.mdhedley.cloudmigrationbridges.core.wasm.WasmKernelException;
 import com.google.firestore.v1.BatchGetDocumentsRequest;
 import com.google.firestore.v1.BatchGetDocumentsResponse;
 import com.google.firestore.v1.BatchWriteRequest;
@@ -96,6 +100,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Stage 2 DynamoDbBridgeClient wrapping Cloud Firestore with {@link #nativeClient()} escape hatch.
@@ -169,6 +175,10 @@ public final class DynamoDbBridgeClient extends BridgeClient<Firestore> implemen
         Map<String, Object> get(String collection, String id);
         void set(String collection, String id, Map<String, Object> fields);
         void delete(String collection, String id);
+
+        default List<Map<String, Object>> list(String collection) {
+            return List.of();
+        }
 
         default <T> T runInTransaction(Function<TxContext, T> fn) {
             List<Runnable> pending = new ArrayList<>();
@@ -982,10 +992,19 @@ public final class DynamoDbBridgeClient extends BridgeClient<Firestore> implemen
     }
 
     public void putItem(String tableName, Map<String, DynamoAttributeValue> item) {
-        putItem(tableName, item, null);
+        putItem(tableName, item, null, Map.of(), Map.of());
     }
 
     public void putItem(String tableName, Map<String, DynamoAttributeValue> item, String conditionExpression) {
+        putItem(tableName, item, conditionExpression, Map.of(), Map.of());
+    }
+
+    public void putItem(
+            String tableName,
+            Map<String, DynamoAttributeValue> item,
+            String conditionExpression,
+            Map<String, String> expressionAttributeNames,
+            Map<String, DynamoAttributeValue> expressionAttributeValues) {
         if (item == null || item.isEmpty()) {
             throw new DynamoDbBridgeException.ValidationException("Item cannot be empty");
         }
@@ -995,14 +1014,12 @@ public final class DynamoDbBridgeClient extends BridgeClient<Firestore> implemen
             if (conditionExpression != null && !conditionExpression.isEmpty()) {
                 backend.runInTransaction(tx -> {
                     Map<String, Object> existing = tx.get(tableName, id);
-                    String cond = conditionExpression.replace(" ", "");
-                    if (cond.contains("attribute_not_exists(") && existing != null) {
+                    boolean ok = evaluateCondition(
+                            conditionExpression, expressionAttributeNames, expressionAttributeValues, existing);
+                    if (!ok) {
                         throw new DynamoDbBridgeException.ConditionalCheckFailedException(
-                                "The conditional request failed", DynamoDbCodec.documentFieldsToItem(existing));
-                    }
-                    if (cond.contains("attribute_exists(") && existing == null) {
-                        throw new DynamoDbBridgeException.ConditionalCheckFailedException(
-                                "The conditional request failed", null);
+                                "The conditional request failed",
+                                existing == null ? null : DynamoDbCodec.documentFieldsToItem(existing));
                     }
                     tx.set(tableName, id, fields);
                     return null;
@@ -1023,14 +1040,47 @@ public final class DynamoDbBridgeClient extends BridgeClient<Firestore> implemen
     }
 
     public void deleteItem(String tableName, Map<String, DynamoAttributeValue> key) {
+        deleteItem(tableName, key, null, Map.of(), Map.of());
+    }
+
+    public void deleteItem(
+            String tableName,
+            Map<String, DynamoAttributeValue> key,
+            String conditionExpression,
+            Map<String, String> expressionAttributeNames,
+            Map<String, DynamoAttributeValue> expressionAttributeValues) {
         String id = docIdForKey(key);
         withRequestReason("DeleteItem", tableName, () -> {
-            backend.delete(tableName, id);
+            if (conditionExpression != null && !conditionExpression.isEmpty()) {
+                backend.runInTransaction(tx -> {
+                    Map<String, Object> existing = tx.get(tableName, id);
+                    boolean ok = evaluateCondition(
+                            conditionExpression, expressionAttributeNames, expressionAttributeValues, existing);
+                    if (!ok) {
+                        throw new DynamoDbBridgeException.ConditionalCheckFailedException(
+                                "The conditional request failed",
+                                existing == null ? null : DynamoDbCodec.documentFieldsToItem(existing));
+                    }
+                    tx.delete(tableName, id);
+                    return null;
+                });
+            } else {
+                backend.delete(tableName, id);
+            }
             return null;
         });
     }
 
-    public record TransactPut(String tableName, Map<String, DynamoAttributeValue> item, String conditionExpression) {}
+    public record TransactPut(
+            String tableName,
+            Map<String, DynamoAttributeValue> item,
+            String conditionExpression,
+            Map<String, String> expressionAttributeNames,
+            Map<String, DynamoAttributeValue> expressionAttributeValues) {
+        public TransactPut(String tableName, Map<String, DynamoAttributeValue> item, String conditionExpression) {
+            this(tableName, item, conditionExpression, Map.of(), Map.of());
+        }
+    }
 
     public void transactWritePuts(List<TransactPut> puts, String clientRequestToken) {
         List<Map<String, Object>> fingerprint = puts.stream().map(p -> {
@@ -1060,12 +1110,20 @@ public final class DynamoDbBridgeClient extends BridgeClient<Firestore> implemen
             for (TransactPut p : puts) {
                 String id = docIdForKey(extractKey(p.item()));
                 Map<String, Object> existing = tx.get(p.tableName(), id);
-                if (p.conditionExpression() != null
-                        && p.conditionExpression().replace(" ", "").contains("attribute_not_exists(")
-                        && existing != null) {
+                boolean condOk = true;
+                if (p.conditionExpression() != null && !p.conditionExpression().isEmpty()) {
+                    condOk = evaluateCondition(
+                            p.conditionExpression(),
+                            p.expressionAttributeNames(),
+                            p.expressionAttributeValues(),
+                            existing);
+                }
+                if (!condOk) {
                     failed = true;
                     reasons.add(new DynamoDbBridgeException.CancellationReason(
-                            "ConditionalCheckFailed", "", DynamoDbCodec.documentFieldsToItem(existing)));
+                            "ConditionalCheckFailed",
+                            "",
+                            existing == null ? null : DynamoDbCodec.documentFieldsToItem(existing)));
                 } else {
                     reasons.add(new DynamoDbBridgeException.CancellationReason("None", "", null));
                     writes.add(Map.entry(
@@ -1086,12 +1144,294 @@ public final class DynamoDbBridgeClient extends BridgeClient<Firestore> implemen
         }
     }
 
+    public List<Map<String, DynamoAttributeValue>> queryItems(
+            String tableName,
+            String keyConditionExpression,
+            String filterExpression,
+            Map<String, String> expressionAttributeNames,
+            Map<String, DynamoAttributeValue> expressionAttributeValues,
+            Map<String, Object> tableSchema,
+            String indexName) {
+        return queryItems(
+                tableName,
+                keyConditionExpression,
+                filterExpression,
+                expressionAttributeNames,
+                expressionAttributeValues,
+                tableSchema,
+                indexName,
+                null);
+    }
+
+    @SuppressWarnings("unchecked")
+    public List<Map<String, DynamoAttributeValue>> queryItems(
+            String tableName,
+            String keyConditionExpression,
+            String filterExpression,
+            Map<String, String> expressionAttributeNames,
+            Map<String, DynamoAttributeValue> expressionAttributeValues,
+            Map<String, Object> tableSchema,
+            String indexName,
+            List<Map<String, Object>> candidateDocs) {
+        return withRequestReason("Query", tableName, () -> {
+            Map<String, Object> wireValues = toWireValueMap(expressionAttributeValues);
+            try {
+                Map<String, Object> compileReq = new LinkedHashMap<>();
+                compileReq.put("dialect", "ddb-expr");
+                compileReq.put("query", filterExpression == null ? "" : filterExpression);
+                compileReq.put("schemaMode", schemaMode().wireValue());
+                compileReq.put("maxScanDocs", (long) WasmKernelClient.resolveMaxResidualScanDocs());
+                if (tableSchema != null && !tableSchema.isEmpty()) {
+                    compileReq.put("tableSchema", tableSchema);
+                } else if (tableName != null && !tableName.isEmpty()) {
+                    compileReq.put("table", tableName);
+                }
+                if (indexName != null && !indexName.isEmpty()) {
+                    compileReq.put("indexName", indexName);
+                }
+                if (keyConditionExpression != null && !keyConditionExpression.isEmpty()) {
+                    compileReq.put("keyCondition", keyConditionExpression);
+                }
+                if (expressionAttributeNames != null && !expressionAttributeNames.isEmpty()) {
+                    compileReq.put("names", expressionAttributeNames);
+                }
+                if (!wireValues.isEmpty()) {
+                    compileReq.put("values", wireValues);
+                }
+                BatchCodec.CompileResult plan = WasmKernelClient.shared().compileQuery(compileReq);
+
+                List<Map<String, Object>> docs = candidateDocs != null ? candidateDocs : backend.list(tableName);
+                Map<String, Object> evalReq = new LinkedHashMap<>();
+                evalReq.put("query", filterExpression == null ? "" : filterExpression);
+                evalReq.put("schemaMode", schemaMode().wireValue());
+                evalReq.put("wireItems", false);
+                if (expressionAttributeNames != null && !expressionAttributeNames.isEmpty()) {
+                    evalReq.put("names", expressionAttributeNames);
+                }
+                if (!wireValues.isEmpty()) {
+                    evalReq.put("values", wireValues);
+                }
+                List<Object> matched = WasmKernelClient.shared().evalProjectedResidualScan(
+                        "ddb-expr",
+                        evalReq,
+                        plan,
+                        docs,
+                        DynamoDbBridgeClient::normalizeFirestoreMap,
+                        -1);
+                List<Map<String, DynamoAttributeValue>> out = new ArrayList<>(matched.size());
+                for (Object row : matched) {
+                    if (row instanceof Map<?, ?> m) {
+                        out.add(DynamoDbCodec.documentFieldsToItem((Map<String, Object>) m));
+                    }
+                }
+                return out;
+            } catch (WasmKernelException ex) {
+                throw mapKernelException(ex);
+            }
+        });
+    }
+
+    @SuppressWarnings("unchecked")
+    public List<Map<String, DynamoAttributeValue>> executePartiQL(
+            String statement,
+            List<DynamoAttributeValue> parameters,
+            Map<String, Object> tableSchema,
+            List<Map<String, Object>> candidateDocs) {
+        return withRequestReason("ExecuteStatement", "<partiql>", () -> {
+            List<Map<String, Object>> wireParams = new ArrayList<>();
+            if (parameters != null) {
+                for (DynamoAttributeValue av : parameters) {
+                    wireParams.add(av.toWireMap());
+                }
+            }
+            try {
+                Map<String, Object> compileReq = new LinkedHashMap<>();
+                compileReq.put("dialect", "ddb-partiql");
+                compileReq.put("query", statement == null ? "" : statement);
+                compileReq.put("schemaMode", schemaMode().wireValue());
+                compileReq.put("maxScanDocs", (long) WasmKernelClient.resolveMaxResidualScanDocs());
+                if (!wireParams.isEmpty()) {
+                    compileReq.put("params", wireParams);
+                }
+                if (tableSchema != null && !tableSchema.isEmpty()) {
+                    compileReq.put("tableSchema", tableSchema);
+                }
+                BatchCodec.CompileResult plan = WasmKernelClient.shared().compileQuery(compileReq);
+
+                String baseTableName = null;
+                if (tableSchema != null && tableSchema.get("name") != null) {
+                    String schemaName = String.valueOf(tableSchema.get("name"));
+                    if (!schemaName.isEmpty()) {
+                        baseTableName = schemaName;
+                    }
+                }
+                if (baseTableName == null || baseTableName.isEmpty()) {
+                    String planCollection = plan.pushdownPlan().query().collection();
+                    if (planCollection != null && !planCollection.isEmpty()) {
+                        baseTableName = planCollection;
+                    }
+                }
+                if (baseTableName == null || baseTableName.isEmpty()) {
+                    baseTableName = extractPartiqlTableName(statement);
+                }
+                List<Map<String, Object>> docs = candidateDocs != null
+                        ? candidateDocs
+                        : (baseTableName != null && !baseTableName.isEmpty() ? backend.list(baseTableName) : List.of());
+
+                Map<String, Object> evalReq = new LinkedHashMap<>();
+                evalReq.put("query", statement == null ? "" : statement);
+                evalReq.put("schemaMode", schemaMode().wireValue());
+                evalReq.put("wireItems", false);
+                if (!wireParams.isEmpty()) {
+                    evalReq.put("params", wireParams);
+                }
+                List<Object> matched = WasmKernelClient.shared().evalProjectedResidualScan(
+                        "ddb-partiql",
+                        evalReq,
+                        plan,
+                        docs,
+                        DynamoDbBridgeClient::normalizeFirestoreMap,
+                        -1);
+                List<Map<String, DynamoAttributeValue>> out = new ArrayList<>(matched.size());
+                for (Object row : matched) {
+                    if (row instanceof Map<?, ?> m) {
+                        out.add(DynamoDbCodec.documentFieldsToItem((Map<String, Object>) m));
+                    }
+                }
+                return out;
+            } catch (WasmKernelException ex) {
+                throw mapKernelException(ex);
+            }
+        });
+    }
+
+    private boolean evaluateCondition(
+            String conditionExpression,
+            Map<String, String> expressionAttributeNames,
+            Map<String, DynamoAttributeValue> expressionAttributeValues,
+            Map<String, Object> existingFields) {
+        Map<String, Object> wireValues = toWireValueMap(expressionAttributeValues);
+        try {
+            Map<String, Object> compileReq = new LinkedHashMap<>();
+            compileReq.put("dialect", "ddb-expr");
+            compileReq.put("query", conditionExpression);
+            if (expressionAttributeNames != null && !expressionAttributeNames.isEmpty()) {
+                compileReq.put("names", expressionAttributeNames);
+            }
+            if (!wireValues.isEmpty()) {
+                compileReq.put("values", wireValues);
+            }
+            WasmKernelClient.shared().compileQuery(compileReq);
+
+            Map<String, Object> doc = existingFields == null
+                    ? Map.of()
+                    : normalizeFirestoreMap(existingFields);
+            Map<String, Object> evalReq = new LinkedHashMap<>();
+            evalReq.put("dialect", "ddb-expr");
+            evalReq.put("query", conditionExpression);
+            evalReq.put("schemaMode", schemaMode().wireValue());
+            evalReq.put("wireItems", false);
+            if (expressionAttributeNames != null && !expressionAttributeNames.isEmpty()) {
+                evalReq.put("names", expressionAttributeNames);
+            }
+            if (!wireValues.isEmpty()) {
+                evalReq.put("values", wireValues);
+            }
+            evalReq.put("docs", BatchCodec.encodeBatch(List.of(doc)));
+            WasmKernelClient.ResidualBatchResult res = WasmKernelClient.shared().evalResidualBatch(evalReq);
+            return res.matchedIndices().length > 0;
+        } catch (WasmKernelException ex) {
+            throw mapKernelException(ex);
+        }
+    }
+
+    private static final Pattern PARTIQL_FROM_PATTERN =
+            Pattern.compile("\\bFROM\\s+(?:\"([^\"]+)\"|([A-Za-z_][A-Za-z0-9_-]*))", Pattern.CASE_INSENSITIVE);
+
+    private static String extractPartiqlTableName(String statement) {
+        if (statement == null || statement.isBlank()) {
+            return "";
+        }
+        Matcher matcher = PARTIQL_FROM_PATTERN.matcher(statement);
+        if (!matcher.find()) {
+            return "";
+        }
+        String quoted = matcher.group(1);
+        if (quoted != null) {
+            return quoted;
+        }
+        String unquoted = matcher.group(2);
+        return unquoted != null ? unquoted : "";
+    }
+
+    private static Map<String, Object> toWireValueMap(Map<String, DynamoAttributeValue> values) {
+        if (values == null || values.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Object> out = new LinkedHashMap<>(values.size());
+        values.forEach((k, v) -> {
+            if (v != null) {
+                out.put(k, v.toWireMap());
+            }
+        });
+        return out;
+    }
+
+    private static Map<String, Object> normalizeFirestoreMap(Map<String, Object> raw) {
+        if (raw == null || raw.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Object> out = new LinkedHashMap<>(raw.size());
+        for (Map.Entry<String, Object> e : raw.entrySet()) {
+            out.put(e.getKey(), normalizeFirestoreValue(e.getValue()));
+        }
+        return out;
+    }
+
+    private static Object normalizeFirestoreValue(Object v) {
+        if (v instanceof Blob blob) {
+            return blob.toBytes();
+        }
+        if (v instanceof List<?> list) {
+            List<Object> out = new ArrayList<>(list.size());
+            for (Object item : list) {
+                out.add(normalizeFirestoreValue(item));
+            }
+            return out;
+        }
+        if (v instanceof Map<?, ?> m) {
+            Map<String, Object> out = new LinkedHashMap<>(m.size());
+            m.forEach((k, val) -> out.put(String.valueOf(k), normalizeFirestoreValue(val)));
+            return out;
+        }
+        return v;
+    }
+
+    private static DynamoDbBridgeException mapKernelException(WasmKernelException ex) {
+        if ("ConditionalCheckFailedException".equals(ex.code()) || ex.httpStatus() == 412) {
+            return new DynamoDbBridgeException.ConditionalCheckFailedException(
+                    ex.getMessage(), null, ex.errorOrigin());
+        }
+        if (ex.httpStatus() == 400) {
+            return new DynamoDbBridgeException.ValidationException(ex.getMessage(), ex.errorOrigin());
+        }
+        return new DynamoDbBridgeException(ex.code(), ex.getMessage(), ex.httpStatus(), ex.errorOrigin());
+    }
+
     private static Map<String, DynamoAttributeValue> extractKey(Map<String, DynamoAttributeValue> item) {
         if (item.containsKey("PK")) {
             Map<String, DynamoAttributeValue> k = new LinkedHashMap<>();
             k.put("PK", item.get("PK"));
             if (item.containsKey("SK")) {
                 k.put("SK", item.get("SK"));
+            }
+            return k;
+        }
+        if (item.containsKey("pk")) {
+            Map<String, DynamoAttributeValue> k = new LinkedHashMap<>();
+            k.put("pk", item.get("pk"));
+            if (item.containsKey("sk")) {
+                k.put("sk", item.get("sk"));
             }
             return k;
         }
@@ -1105,6 +1445,10 @@ public final class DynamoDbBridgeClient extends BridgeClient<Firestore> implemen
         if (key.containsKey("PK")) {
             String pk = encodeKeyAv(key.get("PK"), false);
             return key.containsKey("SK") ? pk + "#~#" + encodeKeyAv(key.get("SK"), true) : pk;
+        }
+        if (key.containsKey("pk")) {
+            String pk = encodeKeyAv(key.get("pk"), false);
+            return key.containsKey("sk") ? pk + "#~#" + encodeKeyAv(key.get("sk"), true) : pk;
         }
         List<Map.Entry<String, DynamoAttributeValue>> sorted = key.entrySet().stream()
                 .sorted(Map.Entry.comparingByKey())
@@ -1164,6 +1508,23 @@ public final class DynamoDbBridgeClient extends BridgeClient<Firestore> implemen
         public void delete(String collection, String id) {
             try {
                 fs.collection(collection).document(id).delete().get();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new RuntimeException(e);
+            } catch (ExecutionException e) {
+                throw new RuntimeException(e);
+            }
+        }
+
+        @Override
+        public List<Map<String, Object>> list(String collection) {
+            try {
+                var snaps = fs.collection(collection).get().get().getDocuments();
+                List<Map<String, Object>> out = new ArrayList<>(snaps.size());
+                for (var snap : snaps) {
+                    out.add(snap.getData());
+                }
+                return out;
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new RuntimeException(e);

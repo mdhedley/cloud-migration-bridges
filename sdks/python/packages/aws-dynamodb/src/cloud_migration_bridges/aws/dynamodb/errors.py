@@ -22,6 +22,7 @@ class DynamoDBBridgeError(Exception):
         message: str,
         *,
         http_status: int = 400,
+        error_origin: str = "",
         item: dict[str, dict[str, Any]] | None = None,
         cancellation_reasons: list[CancellationReason] | None = None,
     ) -> None:
@@ -29,6 +30,7 @@ class DynamoDBBridgeError(Exception):
         self.code = code
         self.message = message
         self.http_status = http_status
+        self.error_origin = error_origin
         self.item = item
         self.cancellation_reasons = cancellation_reasons or []
         self.response: dict[str, Any] = {
@@ -49,8 +51,8 @@ class DynamoDBBridgeError(Exception):
 
 
 class ValidationException(DynamoDBBridgeError):
-    def __init__(self, message: str) -> None:
-        super().__init__("ValidationException", message, http_status=400)
+    def __init__(self, message: str, *, error_origin: str = "") -> None:
+        super().__init__("ValidationException", message, http_status=400, error_origin=error_origin)
 
 
 class ConditionalCheckFailedException(DynamoDBBridgeError):

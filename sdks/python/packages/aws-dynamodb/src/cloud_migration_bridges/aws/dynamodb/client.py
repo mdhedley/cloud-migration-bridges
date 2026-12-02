@@ -17,12 +17,23 @@ from cloud_migration_bridges.core import (
     BridgeClient,
     METADATA_REQUEST_REASON,
     SchemaMode,
+    WasmKernelError,
+    compile_query,
     parse_schema_mode,
     schema_mode_from_env,
 )
 from google.auth.credentials import AnonymousCredentials
 from google.cloud import firestore
 
+from ._expr import (
+    apply_ddb_projection,
+    apply_ddb_update_expression,
+    compile_ddb_expression,
+    eval_ddb_condition,
+    eval_ddb_residual_stream,
+    extract_partiql_table_name,
+    map_wasm_error_to_ddb,
+)
 from .codec import (
     document_fields_to_item,
     encode_doc_key_component,
@@ -226,6 +237,8 @@ class DynamoDBBridgeClient(BridgeClient[firestore.Client]):
         TableName: str,
         Item: dict[str, dict[str, Any]],
         ConditionExpression: str | None = None,
+        ExpressionAttributeNames: dict[str, str] | None = None,
+        ExpressionAttributeValues: dict[str, dict[str, Any]] | None = None,
         ReturnValues: str = "NONE",
     ) -> dict[str, Any]:
         if not Item:
@@ -238,6 +251,12 @@ class DynamoDBBridgeClient(BridgeClient[firestore.Client]):
         fields = item_to_document_fields(
             Item, self.schema_mode, strict_item_limit=self.strict_item_limit
         )
+        if ConditionExpression:
+            compile_ddb_expression(
+                filter_expr=ConditionExpression,
+                names=ExpressionAttributeNames,
+                values=ExpressionAttributeValues,
+            )
         doc_ref = self.native.collection(TableName).document(key_id)
 
         with self._audit_rpc_scope("PutItem", TableName):
@@ -250,12 +269,14 @@ class DynamoDBBridgeClient(BridgeClient[firestore.Client]):
                         if exists
                         else None
                     )
-                    if ConditionExpression:
-                        expr = ConditionExpression.replace(" ", "")
-                        if "attribute_not_exists(" in expr and exists:
-                            raise ConditionalCheckFailedException(item=old_item)
-                        if "attribute_exists(" in expr and not exists:
-                            raise ConditionalCheckFailedException()
+                    if ConditionExpression and not eval_ddb_condition(
+                        ConditionExpression,
+                        old_item,
+                        names=ExpressionAttributeNames,
+                        values=ExpressionAttributeValues,
+                        wire_items=True,
+                    ):
+                        raise ConditionalCheckFailedException(item=old_item)
                     tx.set(doc_ref, fields)
                     return old_item
 
@@ -291,8 +312,16 @@ class DynamoDBBridgeClient(BridgeClient[firestore.Client]):
         TableName: str,
         Key: dict[str, dict[str, Any]],
         ConditionExpression: str | None = None,
+        ExpressionAttributeNames: dict[str, str] | None = None,
+        ExpressionAttributeValues: dict[str, dict[str, Any]] | None = None,
         ReturnValues: str = "NONE",
     ) -> dict[str, Any]:
+        if ConditionExpression:
+            compile_ddb_expression(
+                filter_expr=ConditionExpression,
+                names=ExpressionAttributeNames,
+                values=ExpressionAttributeValues,
+            )
         doc_ref = self.native.collection(TableName).document(_doc_id_for_key(Key))
         with self._audit_rpc_scope("DeleteItem", TableName):
             if ConditionExpression or ReturnValues == "ALL_OLD":
@@ -304,12 +333,14 @@ class DynamoDBBridgeClient(BridgeClient[firestore.Client]):
                         if exists
                         else None
                     )
-                    if (
-                        ConditionExpression
-                        and "attribute_exists(" in ConditionExpression.replace(" ", "")
-                        and not exists
+                    if ConditionExpression and not eval_ddb_condition(
+                        ConditionExpression,
+                        old_item,
+                        names=ExpressionAttributeNames,
+                        values=ExpressionAttributeValues,
+                        wire_items=True,
                     ):
-                        raise ConditionalCheckFailedException()
+                        raise ConditionalCheckFailedException(item=old_item)
                     if exists:
                         tx.delete(doc_ref)
                     return old_item
@@ -338,6 +369,14 @@ class DynamoDBBridgeClient(BridgeClient[firestore.Client]):
         doc_ref = self.native.collection(TableName).document(_doc_id_for_key(Key))
         names = ExpressionAttributeNames or {}
         vals = ExpressionAttributeValues or {}
+        if ConditionExpression:
+            cond_names = {k: v for k, v in names.items() if k in ConditionExpression}
+            cond_vals = {k: v for k, v in vals.items() if k in ConditionExpression}
+            compile_ddb_expression(
+                filter_expr=ConditionExpression,
+                names=cond_names,
+                values=cond_vals,
+            )
 
         with self._audit_rpc_scope("UpdateItem", TableName):
             def _txn(tx: Any) -> tuple[dict[str, Any] | None, dict[str, dict[str, Any]]]:
@@ -348,28 +387,30 @@ class DynamoDBBridgeClient(BridgeClient[firestore.Client]):
                     if exists
                     else None
                 )
-                if (
-                    ConditionExpression
-                    and "attribute_exists(" in ConditionExpression.replace(" ", "")
-                    and not exists
-                ):
-                    raise ConditionalCheckFailedException()
+                if ConditionExpression:
+                    cond_names = {k: v for k, v in names.items() if k in ConditionExpression}
+                    cond_vals = {k: v for k, v in vals.items() if k in ConditionExpression}
+                    if not eval_ddb_condition(
+                        ConditionExpression,
+                        old_item,
+                        names=cond_names,
+                        values=cond_vals,
+                        wire_items=True,
+                    ):
+                        raise ConditionalCheckFailedException(item=old_item)
 
-                current = (
+                base_item = (
                     dict(old_item)
                     if old_item is not None
                     else {k: dict(v) for k, v in Key.items()}
                 )
-                if UpdateExpression.strip().upper().startswith("SET "):
-                    body = UpdateExpression.strip()[4:]
-                    for clause in body.split(","):
-                        if "=" not in clause:
-                            raise ValidationException(f"Unsupported SET clause: {clause!r}")
-                        lhs, rhs = [part.strip() for part in clause.split("=", 1)]
-                        attr = names.get(lhs, lhs)
-                        if rhs not in vals:
-                            raise ValidationException(f"Missing ExpressionAttributeValue {rhs!r}")
-                        current[attr] = vals[rhs]
+                current = apply_ddb_update_expression(
+                    base_item,
+                    UpdateExpression,
+                    names=names,
+                    values=vals,
+                    check_unused_aliases=False,
+                )
                 tx.set(
                     doc_ref,
                     item_to_document_fields(
@@ -392,40 +433,207 @@ class DynamoDBBridgeClient(BridgeClient[firestore.Client]):
         *,
         TableName: str,
         KeyConditionExpression: str | None = None,
+        FilterExpression: str | None = None,
+        ProjectionExpression: str | None = None,
+        ExpressionAttributeNames: dict[str, str] | None = None,
         ExpressionAttributeValues: dict[str, dict[str, Any]] | None = None,
+        IndexName: str | None = None,
+        ExclusiveStartKey: dict[str, dict[str, Any]] | None = None,
         Limit: int | None = None,
         ScanIndexForward: bool = True,
+        Select: str | None = None,
+        TableSchema: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        del KeyConditionExpression
-        pk_filter = (ExpressionAttributeValues or {}).get(":pk")
+        del ExclusiveStartKey
+        names = ExpressionAttributeNames or {}
+        vals = ExpressionAttributeValues or {}
+        kc_expr = KeyConditionExpression or ""
+        if not kc_expr and not FilterExpression and ":pk" in vals:
+            kc_expr = "PK = :pk"
+
+        schema_arg = TableSchema
+        if kc_expr and schema_arg is None:
+            schema_arg = {
+                "name": TableName,
+                "pk": {"name": "PK", "type": "S"},
+                "sk": {"name": "SK", "type": "S"},
+            }
+
+        compile_res = compile_ddb_expression(
+            filter_expr=FilterExpression or "",
+            key_condition=kc_expr,
+            projection=ProjectionExpression or "",
+            names=names,
+            values=vals,
+            table_name=TableName,
+            table_schema=schema_arg,
+            index_name=IndexName or "",
+            limit=Limit or 0,
+            scan_forward=ScanIndexForward,
+            select=Select or "",
+        )
+
+        # Evaluate combined KeyConditionExpression + FilterExpression via Wasm residual batch
+        if kc_expr and FilterExpression:
+            combined_expr = f"({kc_expr}) AND ({FilterExpression})"
+        else:
+            combined_expr = kc_expr or FilterExpression or ""
+
+        eval_names = {k: v for k, v in names.items() if k in combined_expr}
+        eval_vals = {k: v for k, v in vals.items() if k in combined_expr}
+
+        if combined_expr:
+            eval_compile = compile_ddb_expression(
+                filter_expr=combined_expr,
+                names=eval_names,
+                values=eval_vals,
+            )
+            if ProjectionExpression:
+                all_refs = sorted(set(eval_compile.referenced_fields) | set(compile_res.referenced_fields))
+                from cloud_migration_bridges.core import CompileResult as _CR
+
+                eval_compile = _CR(
+                    pushdown_plan=eval_compile.pushdown_plan,
+                    has_residual=eval_compile.has_residual,
+                    referenced_fields=all_refs,
+                    select_kind=eval_compile.select_kind,
+                    ast_key=eval_compile.ast_key,
+                    diagnostics=eval_compile.diagnostics,
+                    error=eval_compile.error,
+                )
+        else:
+            eval_compile = compile_res
+
         with self._audit_rpc_scope("Query", TableName):
-            snaps = list(self.native.collection(TableName).stream())
-        docs = sorted(snaps, key=lambda s: s.id, reverse=not ScanIndexForward)
-        items: list[dict[str, dict[str, Any]]] = []
-        for snap in docs:
-            it = document_fields_to_item(snap.to_dict() or {}, self.schema_mode)
-            if pk_filter is not None and it.get("PK") != pk_filter:
-                continue
-            items.append(it)
-            if Limit is not None and len(items) >= Limit:
-                break
-        return {
-            "Items": items,
-            "Count": len(items),
-            "ScannedCount": len(items),
+            snaps = sorted(
+                self.native.collection(TableName).stream(),
+                key=lambda s: s.id,
+                reverse=not ScanIndexForward,
+            )
+
+        scanned_count = len(snaps)
+        wire_docs = (
+            document_fields_to_item(s.to_dict() or {}, self.schema_mode) for s in snaps
+        )
+        matched = eval_ddb_residual_stream(
+            wire_docs,
+            dialect="ddb-expr",
+            expr=combined_expr,
+            compile_result=eval_compile,
+            names=eval_names,
+            values=eval_vals,
+            wire_items=True,
+            schema_mode=self.schema_mode,
+        )
+        if Limit is not None:
+            matched = matched[:Limit]
+        if ProjectionExpression:
+            matched = [apply_ddb_projection(it, ProjectionExpression, names) for it in matched]
+
+        out: dict[str, Any] = {
+            "Count": len(matched),
+            "ScannedCount": scanned_count,
             "ResponseMetadata": {"HTTPStatusCode": 200},
         }
+        if (Select or "").upper() != "COUNT":
+            out["Items"] = matched
+        return out
 
-    def scan(self, *, TableName: str, Limit: int | None = None) -> dict[str, Any]:
+    def scan(
+        self,
+        *,
+        TableName: str,
+        FilterExpression: str | None = None,
+        ProjectionExpression: str | None = None,
+        ExpressionAttributeNames: dict[str, str] | None = None,
+        ExpressionAttributeValues: dict[str, dict[str, Any]] | None = None,
+        IndexName: str | None = None,
+        Limit: int | None = None,
+        Select: str | None = None,
+    ) -> dict[str, Any]:
+        names = ExpressionAttributeNames or {}
+        vals = ExpressionAttributeValues or {}
+        compile_res = compile_ddb_expression(
+            filter_expr=FilterExpression or "",
+            projection=ProjectionExpression or "",
+            names=names,
+            values=vals,
+            table_name=TableName,
+            index_name=IndexName or "",
+            limit=Limit or 0,
+            select=Select or "",
+        )
         with self._audit_rpc_scope("Scan", TableName):
             snaps = sorted(self.native.collection(TableName).stream(), key=lambda s: s.id)
+        scanned_count = len(snaps)
+        flt_expr = FilterExpression or ""
+        eval_names = {k: v for k, v in names.items() if k in flt_expr}
+        eval_vals = {k: v for k, v in vals.items() if k in flt_expr}
+        wire_docs = (
+            document_fields_to_item(s.to_dict() or {}, self.schema_mode) for s in snaps
+        )
+        matched = eval_ddb_residual_stream(
+            wire_docs,
+            dialect="ddb-expr",
+            expr=flt_expr,
+            compile_result=compile_res,
+            names=eval_names,
+            values=eval_vals,
+            wire_items=True,
+            schema_mode=self.schema_mode,
+        )
         if Limit is not None:
-            snaps = snaps[:Limit]
-        items = [document_fields_to_item(s.to_dict() or {}, self.schema_mode) for s in snaps]
+            matched = matched[:Limit]
+        if ProjectionExpression:
+            matched = [apply_ddb_projection(it, ProjectionExpression, names) for it in matched]
+
+        out: dict[str, Any] = {
+            "Count": len(matched),
+            "ScannedCount": scanned_count,
+            "ResponseMetadata": {"HTTPStatusCode": 200},
+        }
+        if (Select or "").upper() != "COUNT":
+            out["Items"] = matched
+        return out
+
+    def execute_statement(
+        self,
+        *,
+        Statement: str,
+        Parameters: list[dict[str, Any]] | None = None,
+        ConsistentRead: bool = False,
+    ) -> dict[str, Any]:
+        """Execute a DynamoDB PartiQL SELECT statement via the Wasm query kernel."""
+        del ConsistentRead
+        params = Parameters or []
+        try:
+            compile_res = compile_query(
+                {
+                    "dialect": "ddb-partiql",
+                    "query": Statement,
+                    "params": params,
+                }
+            )
+        except WasmKernelError as exc:
+            raise map_wasm_error_to_ddb(exc) from exc
+
+        table_name = extract_partiql_table_name(Statement)
+        with self._audit_rpc_scope("ExecuteStatement", table_name):
+            snaps = sorted(self.native.collection(table_name).stream(), key=lambda s: s.id)
+        wire_docs = (
+            document_fields_to_item(s.to_dict() or {}, self.schema_mode) for s in snaps
+        )
+        matched = eval_ddb_residual_stream(
+            wire_docs,
+            dialect="ddb-partiql",
+            expr=Statement,
+            compile_result=compile_res,
+            params=params,
+            wire_items=True,
+            schema_mode=self.schema_mode,
+        )
         return {
-            "Items": items,
-            "Count": len(items),
-            "ScannedCount": len(items),
+            "Items": matched,
             "ResponseMetadata": {"HTTPStatusCode": 200},
         }
 
@@ -440,6 +648,18 @@ class DynamoDBBridgeClient(BridgeClient[firestore.Client]):
                 if self._tx_tokens[ClientRequestToken] != TransactItems:
                     raise IdempotentParameterMismatchException()
                 return {"ResponseMetadata": {"HTTPStatusCode": 200}}
+
+        for entry in TransactItems:
+            for op_key in ("Put", "Delete", "ConditionCheck"):
+                if op_key in entry:
+                    spec = entry[op_key]
+                    cond = spec.get("ConditionExpression")
+                    if cond:
+                        compile_ddb_expression(
+                            filter_expr=cond,
+                            names=spec.get("ExpressionAttributeNames"),
+                            values=spec.get("ExpressionAttributeValues"),
+                        )
 
         with self._audit_rpc_scope("TransactWriteItems", "<transaction>"):
             def _txn(tx: Any) -> None:
@@ -460,10 +680,20 @@ class DynamoDBBridgeClient(BridgeClient[firestore.Client]):
                         kid = _doc_id_for_key(key_map)
                         ref = self.native.collection(tbl).document(kid)
                         snap = self._tx_get(ref, tx)
-                        cond = spec.get("ConditionExpression", "").replace(" ", "")
-                        if "attribute_not_exists(" in cond and snap.exists:
+                        old_it = (
+                            document_fields_to_item(snap.to_dict() or {}, self.schema_mode)
+                            if snap.exists
+                            else None
+                        )
+                        cond = spec.get("ConditionExpression")
+                        if cond and not eval_ddb_condition(
+                            cond,
+                            old_it,
+                            names=spec.get("ExpressionAttributeNames"),
+                            values=spec.get("ExpressionAttributeValues"),
+                            wire_items=True,
+                        ):
                             failed = True
-                            old_it = document_fields_to_item(snap.to_dict() or {}, self.schema_mode)
                             reasons.append(CancellationReason("ConditionalCheckFailed", item=old_it))
                         else:
                             reasons.append(CancellationReason("None"))
@@ -480,6 +710,24 @@ class DynamoDBBridgeClient(BridgeClient[firestore.Client]):
                         tbl = spec["TableName"]
                         kid = _doc_id_for_key(spec["Key"])
                         ref = self.native.collection(tbl).document(kid)
+                        cond = spec.get("ConditionExpression")
+                        if cond:
+                            snap = self._tx_get(ref, tx)
+                            old_it = (
+                                document_fields_to_item(snap.to_dict() or {}, self.schema_mode)
+                                if snap.exists
+                                else None
+                            )
+                            if not eval_ddb_condition(
+                                cond,
+                                old_it,
+                                names=spec.get("ExpressionAttributeNames"),
+                                values=spec.get("ExpressionAttributeValues"),
+                                wire_items=True,
+                            ):
+                                failed = True
+                                reasons.append(CancellationReason("ConditionalCheckFailed", item=old_it))
+                                continue
                         reasons.append(CancellationReason("None"))
                         staged.append((ref, None))
                     elif "ConditionCheck" in entry:
@@ -488,12 +736,21 @@ class DynamoDBBridgeClient(BridgeClient[firestore.Client]):
                         kid = _doc_id_for_key(spec["Key"])
                         ref = self.native.collection(tbl).document(kid)
                         snap = self._tx_get(ref, tx)
-                        if (
-                            "attribute_exists(" in spec.get("ConditionExpression", "").replace(" ", "")
-                            and not snap.exists
+                        old_it = (
+                            document_fields_to_item(snap.to_dict() or {}, self.schema_mode)
+                            if snap.exists
+                            else None
+                        )
+                        cond = spec.get("ConditionExpression", "")
+                        if cond and not eval_ddb_condition(
+                            cond,
+                            old_it,
+                            names=spec.get("ExpressionAttributeNames"),
+                            values=spec.get("ExpressionAttributeValues"),
+                            wire_items=True,
                         ):
                             failed = True
-                            reasons.append(CancellationReason("ConditionalCheckFailed"))
+                            reasons.append(CancellationReason("ConditionalCheckFailed", item=old_it))
                         else:
                             reasons.append(CancellationReason("None"))
                     else:
@@ -653,9 +910,15 @@ class DynamoDBBridgeTable:
         self,
         *,
         KeyConditionExpression: str | None = None,
+        FilterExpression: str | None = None,
+        ProjectionExpression: str | None = None,
+        ExpressionAttributeNames: dict[str, str] | None = None,
         ExpressionAttributeValues: dict[str, Any] | None = None,
+        IndexName: str | None = None,
         Limit: int | None = None,
         ScanIndexForward: bool = True,
+        Select: str | None = None,
+        TableSchema: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         typed_vals = (
             {k: marshal_plain_value(v) for k, v in ExpressionAttributeValues.items()}
@@ -665,16 +928,48 @@ class DynamoDBBridgeTable:
         resp = self._client.query(
             TableName=self.name,
             KeyConditionExpression=KeyConditionExpression,
+            FilterExpression=FilterExpression,
+            ProjectionExpression=ProjectionExpression,
+            ExpressionAttributeNames=ExpressionAttributeNames,
             ExpressionAttributeValues=typed_vals,
+            IndexName=IndexName,
             Limit=Limit,
             ScanIndexForward=ScanIndexForward,
+            Select=Select,
+            TableSchema=TableSchema,
         )
-        resp["Items"] = [unmarshal_typed_item(it) for it in resp.get("Items", [])]
+        if "Items" in resp:
+            resp["Items"] = [unmarshal_typed_item(it) for it in resp.get("Items", [])]
         return resp
 
-    def scan(self, *, Limit: int | None = None) -> dict[str, Any]:
-        resp = self._client.scan(TableName=self.name, Limit=Limit)
-        resp["Items"] = [unmarshal_typed_item(it) for it in resp.get("Items", [])]
+    def scan(
+        self,
+        *,
+        FilterExpression: str | None = None,
+        ProjectionExpression: str | None = None,
+        ExpressionAttributeNames: dict[str, str] | None = None,
+        ExpressionAttributeValues: dict[str, Any] | None = None,
+        IndexName: str | None = None,
+        Limit: int | None = None,
+        Select: str | None = None,
+    ) -> dict[str, Any]:
+        typed_vals = (
+            {k: marshal_plain_value(v) for k, v in ExpressionAttributeValues.items()}
+            if ExpressionAttributeValues is not None
+            else None
+        )
+        resp = self._client.scan(
+            TableName=self.name,
+            FilterExpression=FilterExpression,
+            ProjectionExpression=ProjectionExpression,
+            ExpressionAttributeNames=ExpressionAttributeNames,
+            ExpressionAttributeValues=typed_vals,
+            IndexName=IndexName,
+            Limit=Limit,
+            Select=Select,
+        )
+        if "Items" in resp:
+            resp["Items"] = [unmarshal_typed_item(it) for it in resp.get("Items", [])]
         return resp
 
 

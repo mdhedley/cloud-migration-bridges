@@ -10,12 +10,18 @@ public class CosmosBridgeException extends RuntimeException {
     private final int statusCode;
     private final String code;
     private final int subStatus;
+    private final String errorOrigin;
 
     public CosmosBridgeException(int statusCode, String code, int subStatus, String message) {
+        this(statusCode, code, subStatus, "", message);
+    }
+
+    public CosmosBridgeException(int statusCode, String code, int subStatus, String errorOrigin, String message) {
         super(message);
         this.statusCode = statusCode;
         this.code = code;
         this.subStatus = subStatus;
+        this.errorOrigin = errorOrigin == null ? "" : errorOrigin;
     }
 
     public int statusCode() {
@@ -28,6 +34,10 @@ public class CosmosBridgeException extends RuntimeException {
 
     public int subStatus() {
         return subStatus;
+    }
+
+    public String errorOrigin() {
+        return errorOrigin;
     }
 
     public static final class NotFoundException extends CosmosBridgeException {
@@ -58,7 +68,11 @@ public class CosmosBridgeException extends RuntimeException {
         private static final long serialVersionUID = 1L;
 
         public BadRequestException(String message) {
-            super(400, "BadRequest", 0, message);
+            super(400, "BadRequest", 0, "", message);
+        }
+
+        public BadRequestException(String message, int subStatus, String errorOrigin) {
+            super(400, "BadRequest", subStatus, errorOrigin, message);
         }
     }
 

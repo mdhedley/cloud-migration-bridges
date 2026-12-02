@@ -8,7 +8,12 @@ from typing import Any
 
 import pytest
 
-from cloud_migration_bridges.aws.sqs_sns import compile_pubsub_filter, matches_filter_policy
+from cloud_migration_bridges.aws.sqs_sns import (
+    MAX_PUBSUB_FILTER_BYTES,
+    compile_pubsub_filter,
+    matches_filter_policy,
+    matches_filter_policy_batch,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[5]
 GOLDEN_PATH = REPO_ROOT / "conformance" / "vectors" / "queries" / "sns-eventbridge-pattern.golden.json"
@@ -212,3 +217,37 @@ def test_sns_filter_golden_parity_and_pubsub_soundness() -> None:
         == 'attributes:"my-key" AND ((attributes:status AND attributes.status != "closed") OR attributes."_t.status" = "String.Array")'
     )
     assert compile_pubsub_filter({"k": ["a" * 250]}) == ""
+
+
+def test_sns_filter_batch_string_array_and_unsafe_int_bounds() -> None:
+    assert MAX_PUBSUB_FILTER_BYTES == 256
+    policy = {"tier": ["gold"], "num": [{"numeric": ["=", 9007199254740993]}]}
+    msgs = [
+        {
+            "attributes": {
+                "tier": {"DataType": "String", "StringValue": "gold"},
+                "num": {"DataType": "Number", "StringValue": "9007199254740993"},
+            }
+        },
+        {
+            "attributes": {
+                "tier": {"DataType": "String", "StringValue": "gold"},
+                "num": {"DataType": "Number", "StringValue": "9007199254740992"},
+            }
+        },
+        {
+            "attributes": {
+                "tier": {"DataType": "String.Array", "StringValue": '["silver", "gold"]'},
+                "num": {"DataType": "Number", "StringValue": "9007199254740993"},
+            }
+        },
+    ]
+    assert matches_filter_policy_batch(policy, msgs) == [0, 2]
+    assert matches_filter_policy(
+        {"num": [{"numeric": ["=", 9007199254740993]}]},
+        {"num": {"DataType": "Number", "StringValue": "9007199254740993"}},
+    )
+    assert not matches_filter_policy(
+        {"num": [{"numeric": ["=", 9007199254740993]}]},
+        {"num": {"DataType": "Number", "StringValue": "9007199254740992"}},
+    )

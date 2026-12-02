@@ -274,4 +274,169 @@ class CosmosQueryParityTest {
             assertTrue(tested >= 100, "Expected >= 100 Tier-A parity vectors, tested " + tested);
         }
     }
+
+    @Test
+    void cosmosPatchGoldenParity() throws Exception {
+        Path repoRoot = findRepoRoot();
+        Path goldenPath = repoRoot.resolve("conformance/vectors/queries/cosmos-patch.golden.json");
+        Assumptions.assumeTrue(Files.isRegularFile(goldenPath), "cosmos-patch.golden.json missing");
+        Path seedPath = repoRoot.resolve("conformance/queries/datasets/torture-seed.v1.json");
+        JsonNode golden = MAPPER.readTree(Files.readString(goldenPath));
+        JsonNode seed = MAPPER.readTree(Files.readString(seedPath));
+
+        Map<String, Map<String, Object>> seedById = new LinkedHashMap<>();
+        for (JsonNode rec : seed.get("records")) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> doc = (Map<String, Object>) decodePreservingInt64(rec);
+            doc.remove("numDec");
+            seedById.put(String.valueOf(doc.get("id")), doc);
+        }
+
+        int tested = 0;
+        for (JsonNode vec : golden.get("vectors")) {
+            String vid = vec.get("id").asText();
+            JsonNode inp = vec.get("input");
+            String targetId = inp.get("targetId").asText();
+            Object pk = inp.has("partitionKey") && !inp.get("partitionKey").isNull()
+                    ? decodePreservingInt64(inp.get("partitionKey"))
+                    : null;
+            String condition = inp.has("filterPredicate") && !inp.get("filterPredicate").isNull()
+                    ? inp.get("filterPredicate").asText()
+                    : null;
+
+            List<CosmosCodec.PatchOp> ops = new ArrayList<>();
+            if (inp.has("operations") && inp.get("operations").isArray()) {
+                for (JsonNode opNode : inp.get("operations")) {
+                    String op = opNode.get("op").asText();
+                    String path = opNode.get("path").asText();
+                    String from = opNode.has("from") && !opNode.get("from").isNull() ? opNode.get("from").asText() : null;
+                    Object val = opNode.has("value") ? decodePreservingInt64(opNode.get("value")) : null;
+                    ops.add(new CosmosCodec.PatchOp(op, path, from, val));
+                }
+            }
+
+            InMemoryBackend backend = new InMemoryBackend();
+            try (CosmosBridgeClient client = CosmosBridgeClient.builder()
+                    .projectId("patch-parity")
+                    .backend(backend)
+                    .build()) {
+                CosmosBridgeClient.ContainerProxy container = client.getDatabase("conformance").getContainer("torture");
+                Map<String, Object> seedDoc = seedById.get(targetId);
+                assertNotNull(seedDoc, "Missing seed doc " + targetId);
+                container.createItem(seedDoc, pk);
+
+                int wantStatus = vec.get("expected").get("status").asInt();
+                if (wantStatus == 412) {
+                    assertThrows(CosmosBridgeException.PreconditionFailedException.class,
+                            () -> container.patchItem(targetId, pk, ops, condition, null),
+                            "[" + vid + "] expected 412");
+                } else if (wantStatus >= 400) {
+                    CosmosBridgeException ex = assertThrows(CosmosBridgeException.BadRequestException.class,
+                            () -> container.patchItem(targetId, pk, ops, condition, null),
+                            "[" + vid + "] expected 400");
+                    if (vec.path("strictModeExpected").asBoolean(false)) {
+                        assertEquals(vec.path("strictErrorOrigin").asText(), ex.errorOrigin(), "[" + vid + "]");
+                    }
+                } else {
+                    Map<String, Object> patched = container.patchItem(targetId, pk, ops, condition, null);
+                    assertEquals(targetId, patched.get("id"), "[" + vid + "]");
+                }
+                tested++;
+            }
+        }
+        assertTrue(tested >= 100, "Expected >= 100 cosmos-patch vectors, tested " + tested);
+    }
+
+    @Test
+    void tableOdataGoldenParity() throws Exception {
+        Path repoRoot = findRepoRoot();
+        Path goldenPath = repoRoot.resolve("conformance/vectors/queries/table-odata.golden.json");
+        Assumptions.assumeTrue(Files.isRegularFile(goldenPath), "table-odata.golden.json missing");
+        Path seedPath = repoRoot.resolve("conformance/queries/datasets/torture-seed.v1.json");
+        JsonNode golden = MAPPER.readTree(Files.readString(goldenPath));
+        JsonNode seed = MAPPER.readTree(Files.readString(seedPath));
+
+        InMemoryBackend backend = new InMemoryBackend();
+        try (CosmosBridgeClient client = CosmosBridgeClient.builder()
+                .projectId("odata-parity")
+                .backend(backend)
+                .build()) {
+            CosmosBridgeClient.TableProxy table = client.getTableClient("torture");
+            for (JsonNode rec : seed.get("records")) {
+                Map<String, Object> ent = new LinkedHashMap<>();
+                String pkSafe = rec.get("pk").asText().replace("/", "_SLASH_").replace("#", "_HASH_");
+                ent.put("PartitionKey", pkSafe);
+                ent.put("RowKey", rec.get("id").asText());
+                ent.put("id", rec.get("id").asText());
+                ent.put("sk", rec.get("sk").asText());
+                ent.put("bool", rec.get("bool").asBoolean());
+                ent.put("status", rec.get("status").asText());
+                ent.put("count", rec.get("count").asLong());
+                ent.put("count64", rec.get("count").asLong());
+                ent.put("value", rec.get("value").asText());
+                ent.put("createdAt", rec.get("createdAt").asText());
+                ent.put("guid", rec.get("guid").asText());
+                ent.put("bin", java.util.Base64.getDecoder().decode(rec.get("bin").asText()));
+                if (rec.has("str") && !rec.get("str").isNull()) {
+                    ent.put("str", rec.get("str").asText());
+                }
+                JsonNode numNode = rec.get("num");
+                if (numNode != null && !numNode.isNull()) {
+                    if (numNode.isIntegralNumber() && numNode.canConvertToLong()) {
+                        long lv = numNode.longValue();
+                        if (Math.abs(lv) <= 9007199254740991L) {
+                            ent.put("num", lv);
+                        }
+                    } else if (numNode.isFloatingPointNumber()) {
+                        ent.put("num", numNode.doubleValue());
+                    }
+                }
+                table.createEntity(ent);
+            }
+
+            int tested = 0;
+            for (JsonNode vec : golden.get("vectors")) {
+                String vid = vec.get("id").asText();
+                JsonNode inp = vec.get("input");
+                String filter = inp.path("filter").asText("")
+                        .replace("P/SPECIAL", "P_SLASH_SPECIAL")
+                        .replace("P#🚀", "P_HASH_🚀");
+                List<String> selectCols = List.of();
+                if (inp.has("select") && !inp.get("select").isNull() && !inp.get("select").asText().isBlank()) {
+                    selectCols = List.of(inp.get("select").asText().split(","));
+                }
+                int wantStatus = vec.get("expected").get("status").asInt();
+                if (wantStatus >= 400) {
+                    assertThrows(CosmosBridgeException.BadRequestException.class,
+                            () -> table.queryEntities(filter),
+                            "[" + vid + "] expected 400 for filter=" + filter);
+                } else {
+                    List<Map<String, Object>> got = table.queryEntities(filter, selectCols);
+                    List<String> gotIds = new ArrayList<>(got.size());
+                    for (Map<String, Object> row : got) {
+                        if (row.containsKey("RowKey")) {
+                            gotIds.add(String.valueOf(row.get("RowKey")));
+                        }
+                    }
+                    gotIds.sort(Comparator.naturalOrder());
+                    if (inp.has("top") && !inp.get("top").isNull()) {
+                        int top = inp.get("top").asInt();
+                        if (gotIds.size() > top) {
+                            gotIds = gotIds.subList(0, top);
+                        }
+                        assertEquals(vec.get("expected").get("matchedIds").size(), gotIds.size(), "[" + vid + "]");
+                    } else {
+                        List<String> wantIds = new ArrayList<>();
+                        for (JsonNode idNode : vec.get("expected").get("matchedIds")) {
+                            wantIds.add(idNode.asText());
+                        }
+                        wantIds.sort(Comparator.naturalOrder());
+                        assertEquals(wantIds, gotIds, "[" + vid + "] filter=" + filter);
+                    }
+                }
+                tested++;
+            }
+            assertTrue(tested >= 100, "Expected >= 100 table-odata vectors, tested " + tested);
+        }
+    }
 }

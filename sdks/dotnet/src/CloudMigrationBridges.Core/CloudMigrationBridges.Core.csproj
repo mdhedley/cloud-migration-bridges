@@ -3,7 +3,18 @@
     <TargetFramework>net8.0</TargetFramework>
     <PackageId>CloudMigrationBridges.Core</PackageId>
     <Version>0.1.0</Version>
-    <Description>Zero-dependency core SchemaMode, 4-layer audit attribution, trace normalization, and BridgeClient primitives for Cloud Migration Bridges .NET SDKs</Description>
+    <Description>Core SchemaMode, 4-layer audit attribution, trace normalization, BridgeClient, and Wasmtime Wasm query kernel host for Cloud Migration Bridges .NET SDKs</Description>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
   </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Wasmtime" Version="50.0.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\..\wasm\bridge-kernel.wasm"
+                      LogicalName="CloudMigrationBridges.Core.bridge-kernel.wasm"
+                      Pack="true"
+                      PackagePath="contentFiles\any\any\bridge-kernel.wasm" />
+  </ItemGroup>
 </Project>

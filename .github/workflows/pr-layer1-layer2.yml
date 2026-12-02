@@ -476,6 +476,7 @@ jobs:
           make -n fmt-check
           make -n lint
           make -n bench
+          make -n bench-wasm
           make -n test-sdk-canary
           make -n test-frameworks
           make -n test-queries

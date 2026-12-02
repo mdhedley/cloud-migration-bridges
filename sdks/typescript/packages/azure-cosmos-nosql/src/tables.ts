@@ -3,17 +3,27 @@ import {
   type AuditActorInput,
   BridgeClient,
   type BridgeClientOptions,
+  compileQuery,
+  evalChunkedResidualScan,
+  getMaxResidualScanDocs,
   schemaModeFromEnv,
 } from "@cloud-migration-bridges/core";
 import { Firestore } from "@google-cloud/firestore";
 import { type FirestoreLike, runFirestoreTransaction } from "./client.js";
-import { formatAzureTableEtag, tableDocId } from "./codec.js";
-import { TableBridgeError } from "./errors.js";
+import { formatAzureTableEtag, normalizeDecodedFirestoreValue, tableDocId } from "./codec.js";
+import { TableBridgeError, mapKernelErrorToTable } from "./errors.js";
 
 export interface TableEntity {
   readonly partitionKey: string;
   readonly rowKey: string;
   readonly [key: string]: unknown;
+}
+
+export interface TableQueryOptions {
+  readonly filter?: string;
+  readonly select?: readonly string[] | string;
+  readonly top?: number;
+  readonly maxScanDocs?: number;
 }
 
 export interface TableClientOptions extends BridgeClientOptions {
@@ -80,6 +90,82 @@ export class GcpTableClient extends BridgeClient<Firestore> {
     const data = structuredClone(snap.data() ?? {});
     data["odata.etag"] = formatAzureTableEtag(BigInt(Date.now()) * 1_000_000n);
     return data;
+  }
+
+  async queryEntities(
+    optionsOrFilter?: string | TableQueryOptions,
+  ): Promise<Record<string, unknown>[]> {
+    const opts: TableQueryOptions =
+      typeof optionsOrFilter === "string" ? { filter: optionsOrFilter } : (optionsOrFilter ?? {});
+    const filter = opts.filter ?? "";
+    const selectFields =
+      typeof opts.select === "string"
+        ? opts.select
+            .split(",")
+            .map((s) => s.trim())
+            .filter((s) => s.length > 0)
+        : opts.select
+          ? [...opts.select]
+          : undefined;
+    const maxScanDocs = getMaxResidualScanDocs(opts.maxScanDocs);
+
+    let compiled;
+    try {
+      compiled = compileQuery({
+        dialect: "table-odata",
+        table: this.tableName,
+        query: filter,
+        ...(selectFields !== undefined ? { selectFields } : {}),
+        maxScanDocs,
+      });
+    } catch (err) {
+      throw mapKernelErrorToTable(err);
+    }
+
+    const col = this.fs.collection(this.tableName);
+    const snapList = col.get ? (await col.get()).docs : [];
+    const entities: Record<string, unknown>[] = [];
+    for (const snap of snapList) {
+      if (!snap.exists) continue;
+      const raw = snap.data();
+      if (!raw) continue;
+      const ent = normalizeDecodedFirestoreValue(structuredClone(raw)) as Record<string, unknown>;
+      if (ent["PartitionKey"] === undefined && typeof ent["partitionKey"] === "string") {
+        ent["PartitionKey"] = ent["partitionKey"];
+      }
+      if (ent["RowKey"] === undefined && typeof ent["rowKey"] === "string") {
+        ent["RowKey"] = ent["rowKey"];
+      }
+      entities.push(ent);
+    }
+
+    entities.sort((a, b) => {
+      const pka = String(a["PartitionKey"] ?? "");
+      const pkb = String(b["PartitionKey"] ?? "");
+      if (pka !== pkb) return pka < pkb ? -1 : 1;
+      const rka = String(a["RowKey"] ?? "");
+      const rkb = String(b["RowKey"] ?? "");
+      return rka < rkb ? -1 : rka > rkb ? 1 : 0;
+    });
+
+    let items: Record<string, unknown>[];
+    try {
+      items = evalChunkedResidualScan<Record<string, unknown>>({
+        dialect: "table-odata",
+        query: filter,
+        compileResult: compiled,
+        ...(selectFields !== undefined ? { selectFields } : {}),
+        docs: entities,
+        maxScanDocs,
+      }).items;
+    } catch (err) {
+      throw mapKernelErrorToTable(err);
+    }
+
+    if (opts.top !== undefined && opts.top >= 0 && items.length > opts.top) {
+      items = items.slice(0, opts.top);
+    }
+    return items;
   }
 
   async submitTransaction(

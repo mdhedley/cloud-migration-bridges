@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import datetime
 import time
+from collections.abc import Iterator
 from typing import Any
 
 from cloud_migration_bridges.core import (
@@ -12,6 +13,10 @@ from cloud_migration_bridges.core import (
     AuditActorScope,
     BridgeClient,
     SchemaMode,
+    WasmKernelError,
+    chunked_residual_scan,
+    compile_query,
+    max_residual_scan_docs_from_env,
     schema_mode_from_env,
 )
 from google.cloud import firestore
@@ -24,7 +29,7 @@ from .client import (
     _tx_get_snap,
 )
 from .codec import format_azure_table_etag, table_doc_id
-from .errors import TableBridgeError
+from .errors import TableBridgeError, map_wasm_error_to_table
 
 
 class TableServiceClient(BridgeClient[firestore.Client]):
@@ -233,3 +238,80 @@ class TableClient:
             return _run_firestore_tx(self.native, _txn)
         finally:
             _CURRENT_REQUEST_REASON.reset(tok)
+
+    def query_entities(
+        self,
+        query_filter: str = "",
+        *,
+        select: list[str] | str | None = None,
+        results_per_page: int | None = None,
+        top: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Query Table entities using an OData $filter expression via the Wasm kernel."""
+        if select is None:
+            select_fields: list[str] = []
+        elif isinstance(select, str):
+            select_fields = [s.strip() for s in select.split(",") if s.strip()]
+        else:
+            select_fields = [str(s).strip() for s in select if str(s).strip()]
+
+        resolved_limit, unlimited = max_residual_scan_docs_from_env()
+        effective_limit = 0 if unlimited else resolved_limit
+        eff_top = top if top is not None else results_per_page
+
+        try:
+            compiled = compile_query(
+                {
+                    "dialect": "table-odata",
+                    "table": self.table_name,
+                    "query": query_filter,
+                    "selectFields": select_fields,
+                    "maxScanDocs": effective_limit,
+                }
+            )
+        except WasmKernelError as exc:
+            raise map_wasm_error_to_table(exc) from exc
+
+        tok = self._scope("QueryEntities")
+        try:
+            col = self.native.collection(self.table_name)
+
+            def _iter_entities() -> Iterator[dict[str, Any]]:
+                for snap in col.stream():
+                    if not getattr(snap, "exists", True):
+                        continue
+                    data = snap.to_dict()
+                    if data is None:
+                        continue
+                    ent = copy.deepcopy(data)
+                    ent["odata.etag"] = format_azure_table_etag(_snap_update_ns(snap))
+                    yield ent
+
+            try:
+                res = chunked_residual_scan(
+                    _iter_entities(),
+                    compile_result=compiled,
+                    build_request=lambda qb: {
+                        "dialect": "table-odata",
+                        "query": query_filter,
+                        "selectFields": select_fields,
+                        "docs": qb,
+                    },
+                    max_scan_docs=effective_limit,
+                    allow_chunking=True,
+                )
+            except WasmKernelError as exc:
+                raise map_wasm_error_to_table(exc) from exc
+            if eff_top is not None and eff_top > 0:
+                return res[:eff_top]
+            return res
+        finally:
+            _CURRENT_REQUEST_REASON.reset(tok)
+
+    def list_entities(
+        self,
+        *,
+        select: list[str] | str | None = None,
+    ) -> list[dict[str, Any]]:
+        """List all entities in the table, optionally projecting select fields."""
+        return self.query_entities("", select=select)

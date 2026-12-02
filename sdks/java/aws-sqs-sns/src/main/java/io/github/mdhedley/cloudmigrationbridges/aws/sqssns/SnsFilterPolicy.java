@@ -1,24 +1,19 @@
 package io.github.mdhedley.cloudmigrationbridges.aws.sqssns;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import java.net.InetAddress;
-import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.Collections;
+import io.github.mdhedley.cloudmigrationbridges.core.wasm.BatchCodec;
+import io.github.mdhedley.cloudmigrationbridges.core.wasm.WasmKernelClient;
+import io.github.mdhedley.cloudmigrationbridges.core.wasm.WasmKernelException;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 
-/** AWS SNS FilterPolicy evaluator and Cloud Pub/Sub subscription filter compiler. */
+/**
+ * AWS SNS FilterPolicy evaluator and Cloud Pub/Sub subscription filter compiler
+ * delegated to the shared {@code bridge-kernel.wasm} ({@code eval_sns_filter}).
+ */
 public final class SnsFilterPolicy {
-    private static final int MAX_PUBSUB_FILTER_BYTES = 256;
-    private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
-    private static final TypeReference<List<Object>> LIST_TYPE = new TypeReference<>() {};
-    private static final Set<String> OP_KEYS = Set.of(
-            "exists", "prefix", "suffix", "anything-but", "numeric", "cidr", "equals-ignore-case", "wildcard");
+    public static final int MAX_PUBSUB_FILTER_BYTES = 256;
 
     private SnsFilterPolicy() {}
 
@@ -28,12 +23,12 @@ public final class SnsFilterPolicy {
             return true;
         }
         try {
-            Map<String, Object> parsed = MAPPER.readValue(policyJson, MAP_TYPE);
-            if (parsed == null) {
-                return false;
-            }
-            return matchesFilterPolicy(parsed, attributes, body, scope);
-        } catch (Exception e) {
+            return WasmKernelClient.shared().evalSnsMatch(
+                    BatchCodec.RawJson.of(policyJson),
+                    normalizeScope(scope),
+                    body == null ? "" : body,
+                    convertAttributes(attributes));
+        } catch (WasmKernelException | IllegalArgumentException ex) {
             return false;
         }
     }
@@ -43,21 +38,31 @@ public final class SnsFilterPolicy {
         if (policy == null || policy.isEmpty()) {
             return true;
         }
-        boolean isBody = "MessageBody".equals(scope);
-        Map<String, ?> target;
-        if (isBody) {
-            try {
-                target = (body == null || body.isBlank()) ? Map.of() : MAPPER.readValue(body, MAP_TYPE);
-            } catch (Exception e) {
-                return false;
-            }
-            if (target == null) {
-                return false;
-            }
-        } else {
-            target = attributes == null ? Map.of() : attributes;
+        try {
+            return WasmKernelClient.shared().evalSnsMatch(
+                    policy,
+                    normalizeScope(scope),
+                    body == null ? "" : body,
+                    convertAttributes(attributes));
+        } catch (WasmKernelException | IllegalArgumentException ex) {
+            return false;
         }
-        return evalPolicyObject(policy, target, isBody);
+    }
+
+    public static int[] matchesFilterPolicyBatch(
+            String policyJson, List<Map<String, Object>> messages, String scope) {
+        if (messages == null || messages.isEmpty()) {
+            return new int[0];
+        }
+        if (policyJson == null || policyJson.isBlank()) {
+            int[] all = new int[messages.size()];
+            for (int i = 0; i < all.length; i++) {
+                all[i] = i;
+            }
+            return all;
+        }
+        return WasmKernelClient.shared().evalSnsBatch(
+                BatchCodec.RawJson.of(policyJson), normalizeScope(scope), messages);
     }
 
     public static String compilePubSubFilter(String policyJson) {
@@ -69,8 +74,10 @@ public final class SnsFilterPolicy {
             return "";
         }
         try {
-            return compilePubSubFilter(MAPPER.readValue(policyJson, MAP_TYPE), scope);
-        } catch (Exception e) {
+            WasmKernelClient.CompiledFilter res = WasmKernelClient.shared().evalSnsCompile(
+                    BatchCodec.RawJson.of(policyJson), normalizeScope(scope));
+            return res.ok() ? res.compiled() : "";
+        } catch (WasmKernelException | IllegalArgumentException ex) {
             return "";
         }
     }
@@ -83,346 +90,46 @@ public final class SnsFilterPolicy {
         if (policy == null || policy.isEmpty() || "MessageBody".equals(scope)) {
             return "";
         }
-        List<String> keys = new ArrayList<>(policy.keySet());
-        Collections.sort(keys);
-        List<String> clauses = new ArrayList<>();
-        for (String key : keys) {
-            if ("$or".equals(key) || SqsMd5.isInternalSqsAttribute(key)) {
-                return "";
-            }
-            Object rule = policy.get(key);
-            if (!(rule instanceof List<?> list) || list.isEmpty()) {
-                return "";
-            }
-            String[] refs = formatPubSubAttrRefs(key);
-            if (refs == null) {
-                return "";
-            }
-            String attrRef = refs[0];
-            String hasAttrRef = refs[1];
-            List<String> subClauses = new ArrayList<>();
-            boolean needsStringArrayFallback = false;
-            for (Object clause : list) {
-                if (clause instanceof String s) {
-                    needsStringArrayFallback = true;
-                    subClauses.add(attrRef + " = " + quotePubSubStr(s));
-                } else if (clause instanceof Map<?, ?> m) {
-                    if (m.get("exists") instanceof Boolean ex) {
-                        subClauses.add(ex ? hasAttrRef : "NOT " + hasAttrRef);
-                    } else if (m.get("prefix") instanceof String p) {
-                        needsStringArrayFallback = true;
-                        subClauses.add("hasPrefix(" + attrRef + ", " + quotePubSubStr(p) + ")");
-                    } else if (m.get("anything-but") instanceof List<?> ab && !ab.isEmpty()) {
-                        needsStringArrayFallback = true;
-                        List<String> abParts = new ArrayList<>();
-                        abParts.add(hasAttrRef);
-                        for (Object item : ab) {
-                            if (!(item instanceof String s)) {
-                                return "";
-                            }
-                            abParts.add(attrRef + " != " + quotePubSubStr(s));
-                        }
-                        subClauses.add("(" + String.join(" AND ", abParts) + ")");
-                    } else {
-                        return "";
-                    }
-                } else {
-                    return "";
-                }
-            }
-            if (needsStringArrayFallback) {
-                subClauses.add("attributes." + quotePubSubStr("_t." + key) + " = \"String.Array\"");
-            }
-            if (subClauses.size() == 1) {
-                clauses.add(subClauses.get(0));
-            } else {
-                clauses.add("(" + String.join(" OR ", subClauses) + ")");
-            }
-        }
-        String expr = String.join(" AND ", clauses);
-        if (expr.getBytes(StandardCharsets.UTF_8).length > MAX_PUBSUB_FILTER_BYTES) {
+        try {
+            WasmKernelClient.CompiledFilter res =
+                    WasmKernelClient.shared().evalSnsCompile(policy, normalizeScope(scope));
+            return res.ok() ? res.compiled() : "";
+        } catch (WasmKernelException | IllegalArgumentException ex) {
             return "";
         }
-        return expr;
-    }
-
-    private static String[] formatPubSubAttrRefs(String key) {
-        if (isSimplePubSubIdent(key)) {
-            return new String[] {"attributes." + key, "attributes:" + key};
-        }
-        if (!isQuotablePubSubKey(key)) {
-            return null;
-        }
-        String q = "\"" + key + "\"";
-        return new String[] {"attributes." + q, "attributes:" + q};
-    }
-
-    private static boolean isSimplePubSubIdent(String s) {
-        if (s == null || s.isEmpty()) {
-            return false;
-        }
-        char c0 = s.charAt(0);
-        if (!((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || c0 == '_')) {
-            return false;
-        }
-        for (int i = 1; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static boolean isQuotablePubSubKey(String s) {
-        if (s == null || s.isEmpty()) {
-            return false;
-        }
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c < 0x20 || c > 0x7e || c == '"' || c == '\\') {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static String quotePubSubStr(String s) {
-        try {
-            return MAPPER.writeValueAsString(s);
-        } catch (Exception e) {
-            return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
-        }
-    }
-
-    @SuppressWarnings("unchecked")
-    private static boolean evalPolicyObject(Map<String, Object> policy, Map<String, ?> target, boolean isBody) {
-        for (Map.Entry<String, Object> entry : policy.entrySet()) {
-            String key = entry.getKey();
-            Object rule = entry.getValue();
-            if ("$or".equals(key)) {
-                if (!(rule instanceof List<?> branches) || branches.isEmpty()) {
-                    return false;
-                }
-                boolean any = false;
-                for (Object b : branches) {
-                    if (b instanceof Map<?, ?> bm && evalPolicyObject((Map<String, Object>) bm, target, isBody)) {
-                        any = true;
-                        break;
-                    }
-                }
-                if (!any) {
-                    return false;
-                }
-                continue;
-            }
-            if (isBody && rule instanceof Map<?, ?> nestedRule && !looksLikeOpMap(nestedRule)) {
-                Object nestedTarget = target.get(key);
-                if (!(nestedTarget instanceof Map<?, ?> nt)) {
-                    return false;
-                }
-                if (!evalPolicyObject((Map<String, Object>) nestedRule, (Map<String, ?>) nt, true)) {
-                    return false;
-                }
-                continue;
-            }
-            if (!(rule instanceof List<?> list)) {
-                return false;
-            }
-            if (!matchKeyRules(key, list, target, isBody)) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static boolean looksLikeOpMap(Map<?, ?> m) {
-        for (Object k : m.keySet()) {
-            if (k instanceof String s && OP_KEYS.contains(s)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean matchKeyRules(String key, List<?> rules, Map<String, ?> target, boolean isBody) {
-        boolean present = target.containsKey(key);
-        List<Object> values = extractValues(key, target, isBody);
-        for (Object clause : rules) {
-            if (clause instanceof Map<?, ?> m && m.containsKey("exists")) {
-                if (m.get("exists") instanceof Boolean want && present == want) {
-                    return true;
-                }
-                continue;
-            }
-            if (!present) {
-                continue;
-            }
-            for (Object v : values) {
-                if (matchSingleClause(clause, v)) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    private static List<Object> extractValues(String key, Map<String, ?> target, boolean isBody) {
-        if (!target.containsKey(key)) {
-            return List.of();
-        }
-        Object raw = target.get(key);
-        if (isBody && raw instanceof List<?> l) {
-            return new ArrayList<>(l);
-        }
-        if (!isBody && raw instanceof MessageAttributeValue mav) {
-            if ("String.Array".equals(mav.dataType()) && mav.stringValue() != null) {
-                try {
-                    List<Object> parsedArr = MAPPER.readValue(mav.stringValue(), LIST_TYPE);
-                    if (parsedArr != null) {
-                        return parsedArr;
-                    }
-                } catch (Exception ignored) {
-                    // fall through
-                }
-            }
-            return Collections.singletonList(mav.stringValue() == null ? "" : mav.stringValue());
-        }
-        return Collections.singletonList(raw);
-    }
-
-    private static boolean matchSingleClause(Object clause, Object actual) {
-        if (clause == null) {
-            return actual == null;
-        }
-        if (clause instanceof Boolean b) {
-            return actual instanceof Boolean ab && ab.equals(b);
-        }
-        if (clause instanceof Number n) {
-            Double parsed = tryDouble(actual);
-            return parsed != null && Double.compare(parsed, n.doubleValue()) == 0;
-        }
-        if (clause instanceof String s) {
-            return s.equals(String.valueOf(actual));
-        }
-        if (!(clause instanceof Map<?, ?> op)) {
-            return false;
-        }
-        if (op.containsKey("prefix")) {
-            return String.valueOf(actual).startsWith(String.valueOf(op.get("prefix")));
-        }
-        if (op.containsKey("suffix")) {
-            return String.valueOf(actual).endsWith(String.valueOf(op.get("suffix")));
-        }
-        if (op.containsKey("equals-ignore-case")) {
-            return String.valueOf(actual).equalsIgnoreCase(String.valueOf(op.get("equals-ignore-case")));
-        }
-        if (op.containsKey("wildcard")) {
-            return op.get("wildcard") instanceof String pat && wildcardMatch(pat, String.valueOf(actual));
-        }
-        if (op.containsKey("anything-but")) {
-            Object banned = op.get("anything-but");
-            if (banned instanceof Map<?, ?> bm) {
-                return !matchSingleClause(bm, actual);
-            }
-            if (banned instanceof List<?> l) {
-                for (Object item : l) {
-                    if (matchSingleClause(item, actual)) {
-                        return false;
-                    }
-                }
-                return true;
-            }
-            return !String.valueOf(actual).equals(String.valueOf(banned));
-        }
-        if (op.containsKey("numeric") && op.get("numeric") instanceof List<?> spec) {
-            Double num = tryDouble(actual);
-            if (num == null || spec.size() < 2 || spec.size() % 2 != 0) {
-                return false;
-            }
-            for (int i = 0; i < spec.size(); i += 2) {
-                String cmp = String.valueOf(spec.get(i));
-                Double bound = tryDouble(spec.get(i + 1));
-                if (bound == null) return false;
-                switch (cmp) {
-                    case "=" -> { if (!(num.doubleValue() == bound.doubleValue())) return false; }
-                    case ">" -> { if (!(num > bound)) return false; }
-                    case ">=" -> { if (!(num >= bound)) return false; }
-                    case "<" -> { if (!(num < bound)) return false; }
-                    case "<=" -> { if (!(num <= bound)) return false; }
-                    default -> { return false; }
-                }
-            }
-            return true;
-        }
-        if (op.containsKey("cidr")) {
-            return matchCidr(String.valueOf(op.get("cidr")), String.valueOf(actual));
-        }
-        return false;
-    }
-
-    private static Double tryDouble(Object v) {
-        if (v instanceof Number n) return n.doubleValue();
-        try {
-            return Double.parseDouble(String.valueOf(v));
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    private static boolean matchCidr(String cidr, String ipStr) {
-        String[] parts = cidr.split("/", 2);
-        if (parts.length != 2) return false;
-        try {
-            int prefix = Integer.parseInt(parts[1]);
-            byte[] netBytes = InetAddress.getByName(parts[0]).getAddress();
-            byte[] addrBytes = InetAddress.getByName(ipStr).getAddress();
-            if (netBytes.length != addrBytes.length || prefix < 0 || prefix > netBytes.length * 8) {
-                return false;
-            }
-            int fullBytes = prefix / 8;
-            for (int i = 0; i < fullBytes; i++) {
-                if (netBytes[i] != addrBytes[i]) return false;
-            }
-            int rem = prefix % 8;
-            if (rem > 0) {
-                int mask = (0xff << (8 - rem)) & 0xff;
-                return (netBytes[fullBytes] & mask) == (addrBytes[fullBytes] & mask);
-            }
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    private static boolean wildcardMatch(String pat, String s) {
-        int pi = 0;
-        int si = 0;
-        int starIdx = -1;
-        int matchIdx = 0;
-        while (si < s.length()) {
-            if (pi < pat.length() && pat.charAt(pi) == s.charAt(si)) {
-                pi++;
-                si++;
-            } else if (pi < pat.length() && pat.charAt(pi) == '*') {
-                starIdx = pi;
-                matchIdx = si;
-                pi++;
-            } else if (starIdx != -1) {
-                pi = starIdx + 1;
-                matchIdx++;
-                si = matchIdx;
-            } else {
-                return false;
-            }
-        }
-        while (pi < pat.length() && pat.charAt(pi) == '*') {
-            pi++;
-        }
-        return pi == pat.length();
     }
 
     public static String normalizeName(String name) {
         return name == null ? "" : name.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static String normalizeScope(String scope) {
+        return (scope == null || scope.isBlank()) ? "MessageAttributes" : scope;
+    }
+
+    private static Map<String, Object> convertAttributes(Map<String, ?> attributes) {
+        if (attributes == null || attributes.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Object> out = new LinkedHashMap<>(attributes.size());
+        for (Map.Entry<String, ?> e : attributes.entrySet()) {
+            Object v = e.getValue();
+            if (v instanceof MessageAttributeValue mav) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                if (mav.dataType() != null) {
+                    m.put("DataType", mav.dataType());
+                }
+                if (mav.stringValue() != null) {
+                    m.put("StringValue", mav.stringValue());
+                }
+                if (mav.binaryValue() != null) {
+                    m.put("BinaryValue", mav.binaryValue());
+                }
+                out.put(e.getKey(), m);
+            } else {
+                out.put(e.getKey(), v);
+            }
+        }
+        return out;
     }
 }

@@ -1,0 +1,2 @@
+io.github.mdhedley.cloudmigrationbridges.core.wasm.WasmtimeKernelEngine
+io.github.mdhedley.cloudmigrationbridges.core.wasm.ChicoryAotKernelEngine
