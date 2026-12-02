@@ -56,7 +56,7 @@ while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
     exit 1
   fi
 
-  if ! git -c core.quotePath=false diff --name-only "${BASE_REF}..${local_sha}" >/dev/null 2>&1; then
+  if ! git -c core.quotePath=false diff --name-only --no-renames "${BASE_REF}..${local_sha}" >/dev/null 2>&1; then
     echo "pre_push_guard: BLOCKED unable to diff '${BASE_REF}..${local_sha}'" >&2
     exit 1
   fi
@@ -67,7 +67,7 @@ while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
       echo "pre_push_guard: BLOCKED protected path modified in '${remote_ref}': ${path}" >&2
       exit 1
     fi
-  done < <(git -c core.quotePath=false diff --name-only -z "${BASE_REF}..${local_sha}")
+  done < <(git -c core.quotePath=false diff --name-only --no-renames -z "${BASE_REF}..${local_sha}")
 done
 
 if [[ "${seen_ref}" -eq 0 ]]; then

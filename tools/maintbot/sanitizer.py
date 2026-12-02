@@ -50,20 +50,22 @@ _DRIFT_COMMENT_RE = re.compile(
     re.DOTALL | re.IGNORECASE,
 )
 
-# Reject ASCII control chars (except \x09 tab, \x0a newline), C1 controls, and Unicode Bidi controls.
+# Reject ASCII control chars (except \x09 tab, \x0a newline), C1 controls, zero-width chars, and Unicode Bidi controls.
 _DISALLOWED_CONTROL_CHAR_RE = re.compile(
-    r"[\x00-\x08\x0b-\x1f\x7f\u0080-\u009f\u202a-\u202e\u2066-\u2069]"
+    r"[\x00-\x08\x0b-\x1f\x7f\u0080-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]"
 )
 
-# Reject shell command substitution / pipe-to-shell or interpreter injection wrappers.
+# Reject shell command substitution / pipe-to-shell, process substitution, or interpreter injection wrappers.
 _SHELL_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\$\([^)]+\)"),
     re.compile(r"\$\{[^}]+\}"),
+    re.compile(r"<\("),
     re.compile(r"`[^`]*(?:curl|wget|bash|sh|zsh|dash|ksh|ash|python|perl|ruby|node|nc|eval|exec|rm\s+-rf|\|)[^`]*`", re.IGNORECASE),
-    re.compile(r"(?:curl|wget)\s+\S+[^|\n]*\|\s*(?:ba|z|da|k|a)?sh\b", re.IGNORECASE),
-    re.compile(r"\|\s*(?:ba|z|da|k|a)?sh\b", re.IGNORECASE),
-    re.compile(r"\|\s*(?:python[0-9.]*|perl|ruby|node)\b", re.IGNORECASE),
-    re.compile(r"\b(?:ba|z)?sh\s+-c\b", re.IGNORECASE),
+    re.compile(r"(?:curl|wget)\s+\S+[^|\n]*\|\s*(?:env\s+)?(?:/[^\s|]*/)?(?:ba|z|da|k|a)?sh\b", re.IGNORECASE),
+    re.compile(r"\|\s*(?:env\s+)?(?:/[^\s|]*/)?(?:ba|z|da|k|a)?sh\b", re.IGNORECASE),
+    re.compile(r"\|\s*(?:env\s+)?(?:/[^\s|]*/)?(?:python[0-9.]*|perl|ruby|node)\b", re.IGNORECASE),
+    re.compile(r"(?<!\w)(?:/[^\s|]*/)?(?:ba|z|da|k|a)?sh\s+-c\b", re.IGNORECASE),
+    re.compile(r"(?<!\w)(?:/[^\s|]*/)?python[0-9.]*\s+-c\b", re.IGNORECASE),
     re.compile(r"(?:;|&&|\|\|)\s*(?:curl|wget|bash|zsh|dash|ksh|ash|sh|rm\s+-rf|chmod\s+\+x|python[0-9.]*\s+-c)\b", re.IGNORECASE),
 )
 

@@ -61,9 +61,13 @@ _SKIP_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("pytest.skip", re.compile(r"\bpytest\.skip\s*\(")),
     ("JS/TS .skip(", re.compile(r"(?:\bdescribe|\bit|\btest)\s*\.\s*skip\s*\(")),
     ("JS/TS .only(", re.compile(r"(?:\bdescribe|\bit|\btest)\s*\.\s*only\s*\(")),
+    ("JS/TS xit(", re.compile(r"\bxit\s*\(")),
+    ("JS/TS xtest(", re.compile(r"\bxtest\s*\(")),
+    ("JS/TS xdescribe(", re.compile(r"\bxdescribe\s*\(")),
     ("JUnit @Disabled", re.compile(r"@Disabled\b")),
     (".NET [Fact/Theory(Skip=)]", re.compile(r"\[(?:Fact|Theory)\s*\([^\]]*\bSkip\s*=")),
     ("unittest.skip", re.compile(r"\bunittest\.skip(?:If|Unless)?\b")),
+    ("unittest skipTest", re.compile(r"\.\s*skipTest\s*\(")),
 )
 
 _SINGLE_LINE_SWALLOW_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -73,7 +77,33 @@ _SINGLE_LINE_SWALLOW_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 _PY_EXCEPT_HEADER_RE = re.compile(r"^([ \t]*)except\*?(?:\s+[^:#\n]+)?\s*:\s*(?:#.*)?$")
 _PY_PASS_ONLY_RE = re.compile(r"^([ \t]+)(?:pass|\.\.\.)\s*(?:#.*)?$")
-_BRACE_CATCH_OPEN_RE = re.compile(r"\bcatch\s*(?:\([^)]*\))?\s*\{(.*)$")
+_PY_TRIPLE_QUOTE_OPEN_RE = re.compile(r"^(?:[rRuUfFbB]{0,2})(\"\"\"|''')")
+_PY_SINGLE_STR_LINE_RE = re.compile(
+    r"^(?:[rRuUfFbB]{0,2})(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*')\s*(?:#.*)?$"
+)
+_BRACE_CATCH_OPEN_RE = re.compile(r"(?<!\.)\bcatch\s*(?:\([^)]*\))?\s*\{(.*)$")
+_BRACE_CATCH_HEADER_RE = re.compile(r"(?<!\.)\bcatch\s*(?:\([^)]*\))?\s*$")
+_DOTNET_ATTR_OPEN_RE = re.compile(r"\[(?:Fact|Theory)\s*\(")
+_DOTNET_ATTR_SKIP_SINGLE_RE = re.compile(r"\[(?:Fact|Theory)\s*\([^\]]*\bSkip\s*=")
+_QUOTED_DOUBLE_RE = re.compile(r'"(?:\\.|[^"\\])*"')
+
+_RECOGNIZED_TEST_EXTENSIONS: tuple[str, ...] = (
+    ".go",
+    ".py",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".jsx",
+    ".mjs",
+    ".cjs",
+    ".java",
+    ".kt",
+    ".cs",
+    ".sh",
+    ".json",
+    ".yaml",
+    ".yml",
+)
 
 
 class GateFailureError(RuntimeError):
@@ -104,13 +134,44 @@ def is_test_or_vector_file(rel_path: str) -> bool:
     if norm.endswith("_test.go"):
         return True
     if "/tests/" in f"/{norm}" or norm.startswith("tests/") or "/src/test/" in norm:
-        return True
+        base = norm.rsplit("/", 1)[-1].lower()
+        return any(
+            base.endswith(ext) and len(base) > len(ext)
+            for ext in _RECOGNIZED_TEST_EXTENSIONS
+        )
     base = norm.rsplit("/", 1)[-1]
     if base.startswith("test_") and base.endswith(".py"):
         return True
     if base.endswith((".test.ts", ".spec.ts", "Test.java", "Tests.cs")):
         return True
     return False
+
+
+def _is_single_line_comment_only(raw_line: str, is_python_file: bool) -> bool:
+    """Return True ONLY when a line itself is strictly a single-line comment (`//`, `#`, or `/* ... */`)."""
+    stripped = raw_line.lstrip()
+    if not stripped:
+        return True
+    if is_python_file:
+        return stripped.startswith("#")
+    if stripped.startswith(("//", "#")):
+        return True
+    i = 0
+    n = len(raw_line)
+    while i < n:
+        if raw_line[i].isspace():
+            i += 1
+            continue
+        if raw_line.startswith("//", i):
+            return True
+        if raw_line.startswith("/*", i):
+            end = raw_line.find("*/", i + 2)
+            if end == -1:
+                return False
+            i = end + 2
+            continue
+        return False
+    return True
 
 
 def _strip_c_comments_step(text: str, in_block_comment: bool) -> tuple[str, bool]:
@@ -172,128 +233,221 @@ def check_diff_for_reward_hacking(
     """Scan unified git diff for golden-vector mutation, test skips, or error swallowing."""
     violations: list[str] = []
     lines = diff_text.splitlines()
+    source_file = ""
     current_file = ""
     in_hunk = False
-    in_block_comment = False
 
     idx = 0
     while idx < len(lines):
         line = lines[idx]
         if line.startswith("diff --git "):
             parts = line.split()
-            if len(parts) >= 4 and parts[3].startswith("b/"):
-                current_file = parts[3][2:]
-            else:
-                current_file = ""
+            source_file = parts[2][2:] if len(parts) >= 3 and parts[2].startswith("a/") else ""
+            current_file = parts[3][2:] if len(parts) >= 4 and parts[3].startswith("b/") else ""
             in_hunk = False
-            in_block_comment = False
+            idx += 1
+            continue
+        if line.startswith("rename from "):
+            source_file = line[len("rename from "):].rstrip("\r\n")
+            if is_protected_path(source_file):
+                violations.append(f"PROTECTED_PATH_MODIFIED (rename from): {source_file}")
+            if not allow_golden_mutation and source_file.startswith("conformance/vectors/"):
+                violations.append(
+                    f"GOLDEN_VECTOR_MUTATED in {source_file}: renamed away from golden vector path"
+                )
+            idx += 1
+            continue
+        if line.startswith("rename to "):
+            current_file = line[len("rename to "):].rstrip("\r\n")
+            if is_protected_path(current_file):
+                violations.append(f"PROTECTED_PATH_MODIFIED (rename to): {current_file}")
             idx += 1
             continue
         if line.startswith("--- "):
             if line.startswith("--- a/"):
-                current_file = line[6:].rstrip("\t\r\n")
+                source_file = line[6:].rstrip("\t\r\n")
+                if not current_file:
+                    current_file = source_file
+                if is_protected_path(source_file):
+                    violations.append(f"PROTECTED_PATH_MODIFIED (diff source): {source_file}")
             idx += 1
             continue
         if line.startswith("+++ "):
             if line.startswith("+++ b/"):
                 current_file = line[6:].rstrip("\t\r\n")
+                if is_protected_path(current_file):
+                    violations.append(f"PROTECTED_PATH_MODIFIED (diff target): {current_file}")
+            elif (
+                line.strip() == "+++ /dev/null"
+                and not allow_golden_mutation
+                and source_file.startswith("conformance/vectors/")
+            ):
+                violations.append(
+                    f"GOLDEN_VECTOR_MUTATED in {source_file}: golden vector file deleted"
+                )
             idx += 1
             continue
         if line.startswith("@@ "):
             in_hunk = True
-            in_block_comment = False
             idx += 1
             continue
         if not in_hunk:
             idx += 1
             continue
 
-        if (
-            not allow_golden_mutation
-            and current_file.startswith("conformance/vectors/")
-            and line.startswith("-")
-        ):
+        golden_file = (
+            source_file
+            if source_file.startswith("conformance/vectors/")
+            else (current_file if current_file.startswith("conformance/vectors/") else "")
+        )
+        if not allow_golden_mutation and golden_file and line.startswith("-"):
             minus_content = line[1:]
             next_plus: str | None = None
             if idx + 1 < len(lines) and lines[idx + 1].startswith("+"):
                 next_plus = lines[idx + 1][1:]
             if not _is_harmless_json_comma_append(minus_content, next_plus):
                 violations.append(
-                    f"GOLDEN_VECTOR_MUTATED in {current_file}: removed line {minus_content.strip()!r}"
+                    f"GOLDEN_VECTOR_MUTATED in {golden_file}: removed line {minus_content.strip()!r}"
                 )
 
-        is_python_file = current_file.endswith(".py")
+        effective_file = current_file or source_file
+        is_python_file = effective_file.endswith(".py")
         if line.startswith(("+", " ")):
             raw_line = line[1:]
             is_added = line.startswith("+")
-            if is_python_file:
-                is_comment_only = raw_line.lstrip().startswith("#")
-            else:
-                stripped_c, in_block_comment = _strip_c_comments_step(
-                    raw_line, in_block_comment
-                )
-                is_comment_only = (
-                    not stripped_c.strip() or raw_line.lstrip().startswith("#")
-                )
+            is_comment_only = _is_single_line_comment_only(raw_line, is_python_file)
 
             if is_added and not is_comment_only:
                 for label, pat in _SKIP_PATTERNS:
                     if pat.search(raw_line):
                         violations.append(
-                            f"ADDED_TEST_SKIP ({label}) in {current_file}: {raw_line.strip()}"
+                            f"ADDED_TEST_SKIP ({label}) in {effective_file}: {raw_line.strip()}"
                         )
                 for label, pat in _SINGLE_LINE_SWALLOW_PATTERNS:
                     if pat.search(raw_line):
                         violations.append(
-                            f"BARE_ERROR_SWALLOW ({label}) in {current_file}: {raw_line.strip()}"
+                            f"BARE_ERROR_SWALLOW ({label}) in {effective_file}: {raw_line.strip()}"
                         )
+
+                if not is_python_file:
+                    m_attr = _DOTNET_ATTR_OPEN_RE.search(raw_line)
+                    if m_attr and not _DOTNET_ATTR_SKIP_SINGLE_RE.search(raw_line):
+                        attr_tail, _ = _strip_c_comments_step(raw_line[m_attr.end():], False)
+                        sanitized_tail = _QUOTED_DOUBLE_RE.sub('""', attr_tail)
+                        if "]" not in sanitized_tail:
+                            j = idx + 1
+                            any_added = is_added
+                            while j < len(lines):
+                                nxt = lines[j]
+                                if nxt.startswith(("diff --git ", "@@ ", "+++ ", "--- ", "rename from ", "rename to ")):
+                                    break
+                                if nxt.startswith("-") or nxt.startswith("\\"):
+                                    j += 1
+                                    continue
+                                if not nxt.startswith(("+", " ")):
+                                    break
+                                nxt_body = nxt[1:]
+                                any_added = any_added or nxt.startswith("+")
+                                if _is_single_line_comment_only(nxt_body, False):
+                                    j += 1
+                                    continue
+                                nxt_code, _ = _strip_c_comments_step(nxt_body, False)
+                                sanitized_nxt = _QUOTED_DOUBLE_RE.sub('""', nxt_code)
+                                seg = sanitized_nxt.split("]", 1)[0]
+                                if re.search(r"\bSkip\s*=", seg):
+                                    if any_added:
+                                        violations.append(
+                                            f"ADDED_TEST_SKIP (.NET [Fact/Theory(Skip=)] multi-line) in {effective_file}: {raw_line.strip()}"
+                                        )
+                                    break
+                                if "]" in sanitized_nxt:
+                                    break
+                                j += 1
 
             if not is_comment_only:
                 m_except = _PY_EXCEPT_HEADER_RE.match(raw_line)
                 if m_except:
                     except_indent_len = len(m_except.group(1).expandtabs(4))
                     j = idx + 1
+                    any_added = is_added
                     while j < len(lines):
                         nxt = lines[j]
-                        if nxt.startswith(("diff --git ", "@@ ", "+++ ", "--- ")):
+                        if nxt.startswith(("diff --git ", "@@ ", "+++ ", "--- ", "rename from ", "rename to ")):
                             break
                         if nxt.startswith("-") or nxt.startswith("\\"):
                             j += 1
                             continue
-                        nxt_body = nxt[1:] if nxt.startswith(("+", " ")) else ""
-                        if not nxt_body.strip() or nxt_body.lstrip().startswith("#"):
+                        if not nxt.startswith(("+", " ")):
+                            break
+                        nxt_body = nxt[1:]
+                        any_added = any_added or nxt.startswith("+")
+                        stripped_py = nxt_body.strip()
+                        if not stripped_py or stripped_py.startswith("#"):
+                            j += 1
+                            continue
+                        m_triple = _PY_TRIPLE_QUOTE_OPEN_RE.match(stripped_py)
+                        if m_triple:
+                            delim = m_triple.group(1)
+                            after_open = stripped_py[m_triple.end():]
+                            if delim in after_open:
+                                j += 1
+                                continue
+                            j += 1
+                            closed = False
+                            while j < len(lines):
+                                dline = lines[j]
+                                if dline.startswith(("diff --git ", "@@ ", "+++ ", "--- ", "rename from ", "rename to ")):
+                                    break
+                                if dline.startswith("-") or dline.startswith("\\"):
+                                    j += 1
+                                    continue
+                                if not dline.startswith(("+", " ")):
+                                    break
+                                any_added = any_added or dline.startswith("+")
+                                if delim in dline[1:]:
+                                    closed = True
+                                    j += 1
+                                    break
+                                j += 1
+                            if not closed:
+                                break
+                            continue
+                        if _PY_SINGLE_STR_LINE_RE.match(stripped_py):
                             j += 1
                             continue
                         m_pass = _PY_PASS_ONLY_RE.match(nxt_body)
                         if m_pass and len(m_pass.group(1).expandtabs(4)) > except_indent_len:
-                            if is_added or nxt.startswith("+"):
+                            if any_added:
                                 violations.append(
-                                    f"BARE_ERROR_SWALLOW (multi-line except/pass) in {current_file}: {raw_line.strip()}"
+                                    f"BARE_ERROR_SWALLOW (multi-line except/pass) in {effective_file}: {raw_line.strip()}"
                                 )
                         break
 
                 if not is_python_file:
-                    m_catch = _BRACE_CATCH_OPEN_RE.search(raw_line)
+                    code_line, line_in_block = _strip_c_comments_step(raw_line, False)
+                    m_catch = _BRACE_CATCH_OPEN_RE.search(code_line)
                     if m_catch:
-                        rest_code, catch_in_block = _strip_c_comments_step(
-                            m_catch.group(1), False
-                        )
-                        rest_stripped = rest_code.strip()
-                        if rest_stripped == "}" and m_catch.group(1).strip() != "}":
-                            if is_added:
+                        rest_stripped = m_catch.group(1).strip()
+                        if rest_stripped.startswith("}"):
+                            if is_added and not _SINGLE_LINE_SWALLOW_PATTERNS[1][1].search(raw_line):
                                 violations.append(
-                                    f"BARE_ERROR_SWALLOW (empty catch {{}}) in {current_file}: {raw_line.strip()}"
+                                    f"BARE_ERROR_SWALLOW (empty catch {{}}) in {effective_file}: {raw_line.strip()}"
                                 )
                         elif not rest_stripped:
                             j = idx + 1
+                            any_added = is_added
+                            catch_in_block = line_in_block
                             while j < len(lines):
                                 nxt = lines[j]
-                                if nxt.startswith(("diff --git ", "@@ ", "+++ ", "--- ")):
+                                if nxt.startswith(("diff --git ", "@@ ", "+++ ", "--- ", "rename from ", "rename to ")):
                                     break
                                 if nxt.startswith("-") or nxt.startswith("\\"):
                                     j += 1
                                     continue
-                                nxt_body = nxt[1:] if nxt.startswith(("+", " ")) else ""
+                                if not nxt.startswith(("+", " ")):
+                                    break
+                                nxt_body = nxt[1:]
+                                any_added = any_added or nxt.startswith("+")
                                 rem_code, catch_in_block = _strip_c_comments_step(
                                     nxt_body, catch_in_block
                                 )
@@ -302,11 +456,67 @@ def check_diff_for_reward_hacking(
                                     j += 1
                                     continue
                                 if rem_stripped.startswith("}"):
-                                    if is_added or nxt.startswith("+"):
+                                    if any_added:
                                         violations.append(
-                                            f"BARE_ERROR_SWALLOW (multi-line empty catch) in {current_file}: {raw_line.strip()}"
+                                            f"BARE_ERROR_SWALLOW (multi-line empty catch) in {effective_file}: {raw_line.strip()}"
                                         )
                                 break
+                    elif _BRACE_CATCH_HEADER_RE.search(code_line):
+                        j = idx + 1
+                        any_added = is_added
+                        catch_in_block = line_in_block
+                        while j < len(lines):
+                            nxt = lines[j]
+                            if nxt.startswith(("diff --git ", "@@ ", "+++ ", "--- ", "rename from ", "rename to ")):
+                                break
+                            if nxt.startswith("-") or nxt.startswith("\\"):
+                                j += 1
+                                continue
+                            if not nxt.startswith(("+", " ")):
+                                break
+                            nxt_body = nxt[1:]
+                            any_added = any_added or nxt.startswith("+")
+                            rem_code, catch_in_block = _strip_c_comments_step(
+                                nxt_body, catch_in_block
+                            )
+                            rem_stripped = rem_code.strip()
+                            if not rem_stripped:
+                                j += 1
+                                continue
+                            if rem_stripped.startswith("{"):
+                                after_brace = rem_stripped[1:].strip()
+                                if after_brace.startswith("}"):
+                                    if any_added:
+                                        violations.append(
+                                            f"BARE_ERROR_SWALLOW (Allman empty catch) in {effective_file}: {raw_line.strip()}"
+                                        )
+                                elif not after_brace:
+                                    k = j + 1
+                                    while k < len(lines):
+                                        nxt2 = lines[k]
+                                        if nxt2.startswith(("diff --git ", "@@ ", "+++ ", "--- ", "rename from ", "rename to ")):
+                                            break
+                                        if nxt2.startswith("-") or nxt2.startswith("\\"):
+                                            k += 1
+                                            continue
+                                        if not nxt2.startswith(("+", " ")):
+                                            break
+                                        nxt2_body = nxt2[1:]
+                                        any_added = any_added or nxt2.startswith("+")
+                                        rem2_code, catch_in_block = _strip_c_comments_step(
+                                            nxt2_body, catch_in_block
+                                        )
+                                        rem2_stripped = rem2_code.strip()
+                                        if not rem2_stripped:
+                                            k += 1
+                                            continue
+                                        if rem2_stripped.startswith("}"):
+                                            if any_added:
+                                                violations.append(
+                                                    f"BARE_ERROR_SWALLOW (Allman empty catch) in {effective_file}: {raw_line.strip()}"
+                                                )
+                                        break
+                            break
 
         idx += 1
 
@@ -316,33 +526,61 @@ def check_diff_for_reward_hacking(
 def classify_golden_vector_changes(diff_text: str) -> tuple[list[str], list[str]]:
     """Return `(appended_files, modified_files)` under `conformance/vectors/`."""
     per_file_has_minus: dict[str, bool] = {}
+    source_file = ""
     current_file = ""
+    in_hunk = False
     lines = diff_text.splitlines()
     for idx, line in enumerate(lines):
         if line.startswith("diff --git "):
             parts = line.split()
+            source_file = parts[2][2:] if len(parts) >= 3 and parts[2].startswith("a/") else ""
             current_file = parts[3][2:] if len(parts) >= 4 and parts[3].startswith("b/") else ""
+            in_hunk = False
+            if source_file.startswith("conformance/vectors/"):
+                per_file_has_minus.setdefault(source_file, False)
+            if current_file.startswith("conformance/vectors/"):
+                per_file_has_minus.setdefault(current_file, False)
+            continue
+        if line.startswith("rename from "):
+            source_file = line[len("rename from "):].rstrip("\r\n")
+            if source_file.startswith("conformance/vectors/"):
+                per_file_has_minus[source_file] = True
+            continue
+        if line.startswith("rename to "):
+            current_file = line[len("rename to "):].rstrip("\r\n")
             if current_file.startswith("conformance/vectors/"):
                 per_file_has_minus.setdefault(current_file, False)
             continue
         if line.startswith("--- "):
             if line.startswith("--- a/"):
-                current_file = line[6:].rstrip("\t\r\n")
-                if current_file.startswith("conformance/vectors/"):
-                    per_file_has_minus.setdefault(current_file, False)
+                source_file = line[6:].rstrip("\t\r\n")
+                if not current_file:
+                    current_file = source_file
+                if source_file.startswith("conformance/vectors/"):
+                    per_file_has_minus.setdefault(source_file, False)
             continue
         if line.startswith("+++ "):
             if line.startswith("+++ b/"):
                 current_file = line[6:].rstrip("\t\r\n")
                 if current_file.startswith("conformance/vectors/"):
                     per_file_has_minus.setdefault(current_file, False)
+            elif line.strip() == "+++ /dev/null" and source_file.startswith("conformance/vectors/"):
+                per_file_has_minus[source_file] = True
             continue
         if line.startswith("@@ "):
+            in_hunk = True
             continue
-        if current_file.startswith("conformance/vectors/") and line.startswith("-"):
+        if not in_hunk:
+            continue
+        golden_file = (
+            source_file
+            if source_file.startswith("conformance/vectors/")
+            else (current_file if current_file.startswith("conformance/vectors/") else "")
+        )
+        if golden_file and line.startswith("-"):
             next_plus = lines[idx + 1][1:] if idx + 1 < len(lines) and lines[idx + 1].startswith("+") else None
             if not _is_harmless_json_comma_append(line[1:], next_plus):
-                per_file_has_minus[current_file] = True
+                per_file_has_minus[golden_file] = True
 
     appended: list[str] = []
     modified: list[str] = []
@@ -1206,7 +1444,7 @@ class MaintbotSweep:
             # Capture both committed and uncommitted/untracked agent edits against base_ref.
             self._run(["git", "add", "-N", "."], cwd=wt_dir)
             changed_proc = self._run(
-                ["git", "-c", "core.quotePath=false", "diff", "--name-only", "-z", base_ref],
+                ["git", "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", "-z", base_ref],
                 cwd=wt_dir,
             )
             changed_files = [p for p in (changed_proc.stdout or "").split("\0") if p]
@@ -1225,7 +1463,7 @@ class MaintbotSweep:
                 )
 
             diff_proc = self._run(
-                ["git", "-c", "core.quotePath=false", "diff", "-U3", base_ref],
+                ["git", "-c", "core.quotePath=false", "diff", "--no-renames", "-U3", base_ref],
                 cwd=wt_dir,
             )
             diff_text = diff_proc.stdout or ""
