@@ -25,10 +25,23 @@ func main() {
 	if pk == "" {
 		pk = "qs-go-1"
 	}
+	ak := os.Getenv("AWS_ACCESS_KEY_ID")
+	if ak == "" {
+		ak = "test"
+	}
+	sk := os.Getenv("AWS_SECRET_ACCESS_KEY")
+	if sk == "" {
+		sk = "test"
+	}
+	st := os.Getenv("AWS_SESSION_TOKEN")
+	region := os.Getenv("AWS_DEFAULT_REGION")
+	if region == "" {
+		region = "us-east-1"
+	}
 	ctx := context.Background()
 	cfg, err := config.LoadDefaultConfig(ctx,
-		config.WithRegion("us-east-1"),
-		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider("test", "test", "")),
+		config.WithRegion(region),
+		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(ak, sk, st)),
 	)
 	if err != nil {
 		panic(err)
