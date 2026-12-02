@@ -18,6 +18,10 @@ End-to-end operational guides for migrating AWS and Microsoft Azure workloads to
 ## Canonical Reference Resources
 
 - **Interactive Compatibility Portal**: [Compatibility Portal (`docs/portal/index.html`)](../portal/index.html) (served locally via `python3 -m http.server --directory docs/portal 8000`) — generated 1:1 from all 11 manifests in [`manifests/`](../../manifests/schema.json).
+- **60-Second Local Quickstarts & Hero Demos (`F46b`/`F46f`)**:
+  - [DynamoDB Quickstart (`examples/quickstart-dynamodb/`)](../../examples/quickstart-dynamodb/README.md) &middot; [Cosmos DB HTTPS Quickstart (`examples/quickstart-cosmos/`)](../../examples/quickstart-cosmos/README.md)
+  - [Unmodified Official-Repo Hero Demos (`examples/hero-demos/`)](../../examples/hero-demos/README.md)
+  - Sanitized repro bundle export (`F46e`): `bridge-compass bundle-repro --capture <capture.ndjson> --out repro-bundle.tar.gz`
 - **Architecture Guides**:
   - [Three-Stage Evolution Model & `BILINGUAL_NATIVE` Contract](../architecture/02-three-stage-evolution-model.md)
   - [Terraform Topologies & `_shared` Contract](../architecture/03-terraform-and-deployment-topologies.md)

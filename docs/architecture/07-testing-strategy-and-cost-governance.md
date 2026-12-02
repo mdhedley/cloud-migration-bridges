@@ -22,7 +22,7 @@ flowchart TB
     end
 
     subgraph L3["Layer 3: True Application Cohort on Live GCP (Weekly Test Train + On-Demand Canary — <$5/mo)"]
-        A1["10 Permissively Licensed AWS & Azure Apps\n(Apache-2.0 / MIT / MIT-0 from GitHub)"]
+        A1["14 Permissively Licensed AWS & Azure Apps (15 Bridges)\n(Apache-2.0 / MIT / MIT-0 from GitHub)"]
         A2["Ephemeral Shared GCP Train Stack\n(100-PU Spanner, Scale-to-Zero Cloud Run,\nkind-in-Runner for GKE Sidecars)"]
         A3["FinOps Guardrails:\nDirty-Diff Skip + Singleton Lock + Quota Caps +\nHourly TTL Reaper + $25 Billing Kill-Switch"]
         A1 --> A2 --> A3
@@ -97,11 +97,11 @@ Detailed implementation blueprints live in **[`09-adversarial-battle-testing-and
 
 ## 4. Layer 3: True Application Testing Cohort (Permissively Licensed GitHub Repos)
 
-To prove our bridges run **real, uncontrived third-party code**, Layer 3 clones pinned commits of **10 permissively licensed (`Apache-2.0`, `MIT`, `MIT-0`) open-source repositories** directly from official AWS, Azure, and ecosystem organizations, provisions their GCP backing stack via `//terraform/modules/<bridge>`, injects `app_env_vars` (**zero patches to application business logic**), and executes automated functional + audit verification probes.
+To prove our bridges run **real, uncontrived third-party code**, Layer 3 clones pinned commits of **14 permissively licensed (`Apache-2.0`, `MIT`, `MIT-0`) open-source cohort workloads (`C-01`..`C-14`, covering all 15 bridges)** directly from official AWS, Azure, and ecosystem organizations, provisions their GCP backing stack via `//terraform/modules/<bridge>`, injects `app_env_vars` (**zero patches to application business logic**), and executes automated functional + audit verification probes.
 
 The machine-readable catalog lives at [`conformance/cohort/cohort-catalog.json`](../../conformance/cohort/cohort-catalog.json).
 
-### 4.1 Curated 10-Repository Reference Cohort
+### 4.1 Curated Reference Cohort (`C-01`..`C-10` Core Tier-1 + `C-11`..`C-14` Tier-2, Multi-Backend, Storage CLI & Drain)
 
 | Cohort ID | Upstream GitHub Repository | License | Languages | Real-World Scenario Tested Unmodified on GCP | Bridges Covered |
 |---|---|---|---|---|---|
@@ -276,7 +276,7 @@ Do not confuse **E2E Tier 3** with **Layer 3 Live-GCP**:
 |---|---|---|
 | **Harness & Scope** | [`conformance/e2e/suites/tier3_pairwise.py`](../../conformance/e2e/suites/tier3_pairwise.py) (`34` cross-feature pairwise tests) + [`tier4_scenarios.py`](../../conformance/e2e/suites/tier4_scenarios.py) (`14` scenarios) + Tiers 1–2 (`280` tests) = `328` tests | [`conformance/cohort/cohort-catalog.json`](../../conformance/cohort/cohort-catalog.json) (`C-01`..`C-14` covering all `15/15` bridges: Tier-1 + Tier-2, Firestore/Spanner/ephemeral Bigtable profiles, storage CLIs/Parquet, and Cloud Run drain) + live Tier 3/4 E2E probes + Stage 3 native SDK readback + Cloud Audit Logs |
 | **Execution Target** | Local Stage 1 Go binaries backed by local emulators & `conformance/mockgcp/` (`$0.00`) | Real provisioned Terraform stacks (`100`-PU Cloud Spanner, Firestore, Pub/Sub, GCS, KMS, `kind` + Cloud Run Distroless containers, ephemeral Bigtable window) in `gcp-migration-bridges-ci` (`us-central1`) |
-| **Current Status** | **COMPLETE** (`328/328 PASS` in PR #34 / `M6 Phase 1`) | **NOT YET IMPLEMENTED** (`Makefile` `cohort-*` targets are currently placeholder `echo` stubs; scheduled run `#46219249375` failed on teardown) |
+| **Current Status** | **COMPLETE** (`328/328 PASS` in PR #34 / `M6 Phase 1`) | **COMPLETE (`M9` / `F44`, PRs #50–#63):** `conformance/cohort/{terraform,runner}/`, `Makefile` `cohort-*` targets, `weekly-layer3-train.yml` fixes, and live `cohort_filter=all` certification on `gcp-migration-bridges-ci` implemented and verified. |
 | **Release Policy** | Required on every PR / `M6` | At least **1 full 100% green Layer 3 Live-GCP run (`cohort_filter=all`)** is a **hard blocker before tagging `v1.0.0`** |
 
 ### 7.2 Concrete Engineering Deliverables for `F44` (`M9`)

@@ -19,11 +19,11 @@ AWS employed four distinct technical archetypes to bridge external/legacy worklo
 
 ```mermaid
 flowchart LR
-    subgraph Archetypes["AWS Migration Bridge Archetypes"]
-        A1["1. Bilingual Wire Engine\n(Babelfish for Aurora PG)"]
+    subgraph Archetypes["Cloud Migration Bridge Archetypes"]
+        A1["1. Bilingual Wire Engine\n(Dual-Protocol + Native Storage)"]
         A2["2. Wire-Compatible Managed Frontends\n(DocumentDB, Keyspaces)"]
         A3["3. Runtime & Protocol Shims\n(AWS Lambda Web Adapter)"]
-        A4["4. Pre-Flight Static Scanners\n(Babelfish Compass, AWS SCT)"]
+        A4["4. Pre-Flight Static Scanners\n(Offline Compatibility & AWS SCT)"]
     end
 
     A1 --> Lesson1["Shared Storage = Zero-ETL Modernization"]
@@ -32,14 +32,14 @@ flowchart LR
     A4 --> Lesson4["Day-0 Codebase Compatibility Scoring"]
 ```
 
-### 2.1 Archetype 1: The "Bilingual" Wire-Protocol Engine — *Babelfish for Aurora PostgreSQL*
+### 2.1 Archetype 1: The "Bilingual" Wire-Protocol + Native Storage Engine
 
-Launched as both an AWS capability and an Apache 2.0 open-source project (`babelfish-for-postgresql`), **Babelfish** is the gold standard of cloud migration bridges:
+A dual-protocol database bridge—adding a legacy wire endpoint directly atop a native storage engine—demonstrates the gold-standard architecture for cloud migration bridges:
 
-- **Mechanism:** Adds a SQL Server Tabular Data Stream (**TDS**) wire-protocol listener on port `1433` and a **T-SQL** parser/semantic translator directly alongside native PostgreSQL on port `5432`.
-- **Zero-Code Day 1:** Unmodified `.NET`, `Java`, or `Python` applications continue using Microsoft's native `SqlClient` / `pyodbc` TDS drivers, T-SQL stored procedures, `@@ERROR` semantics, and SQL Server transaction isolation behavior.
-- **Bilingual Coexistence (The Killer Feature):** Data written via TDS (`1433`) is stored natively in PostgreSQL tables—not inside opaque serialized blobs. New microservices can immediately query and mutate the *exact same tables* over native PostgreSQL (`5432`) while legacy modules are refactored module-by-module over months.
-- **Pre-Flight Assessment (*Babelfish Compass*):** AWS paired Babelfish with **Babelfish Compass**, a standalone static analysis CLI that parses SQL/DDL scripts against a machine-readable compatibility catalog and outputs an exact readiness percentage, unsupported T-SQL constructs, and recommended workarounds *before* a team begins migration.
+- **Mechanism:** Adds a legacy SQL wire-protocol listener (such as SQL Server Tabular Data Stream, **TDS**, on port `1433`) and query/semantic translator directly alongside native PostgreSQL on port `5432`.
+- **Zero-Code Day 1:** Unmodified `.NET`, `Java`, or `Python` applications continue using existing database drivers (`SqlClient` / `pyodbc`), query dialects, error semantics, and transaction isolation behavior.
+- **Bilingual Coexistence (The Killer Feature):** Data written via the legacy wire port (`1433`) is stored natively in underlying relational tables—not inside opaque serialized blobs. New microservices can immediately query and mutate the *exact same tables* over the native protocol (`5432`) while legacy modules are refactored module-by-module over months.
+- **Pre-Flight Offline Static Assessment:** Pairing a bilingual wire bridge with a standalone offline static analysis CLI that parses source code and DDL/SQL scripts against a machine-readable compatibility catalog gives teams an exact readiness percentage, unsupported constructs, and recommended workarounds *before* a team begins migration.
 
 ### 2.2 Archetype 2: Wire-Compatible Cloud-Native Frontends — *Amazon DocumentDB & Amazon Keyspaces*
 
@@ -97,10 +97,10 @@ When enterprises migrate **from AWS or Microsoft Azure to Google Cloud Platform 
 
 | # | AWS Precedent | `cloud-migration-bridges` Architectural Principle |
 |---|---|---|
-| **1** | **Babelfish Bilingual Storage** | **`BILINGUAL_NATIVE` Default Contract:** Stage 1 wire bridges and Stage 2 SDKs write clean, native GCP schemas/messages (with an opt-in `STRICT_ENVELOPE` escape hatch for exotic edge-case types). Legacy bridged services and newly refactored Stage 3 native GCP services read and write the **exact same live Spanner/Firestore tables, GCS buckets, and Pub/Sub topics** concurrently with zero ETL. |
+| **1** | **Bilingual Wire + Native Storage Coexistence** | **`BILINGUAL_NATIVE` Default Contract:** Stage 1 wire bridges and Stage 2 SDKs write clean, native GCP schemas/messages (with an opt-in `STRICT_ENVELOPE` escape hatch for exotic edge-case types). Legacy bridged services and newly refactored Stage 3 native GCP services read and write the **exact same live Spanner/Firestore tables, GCS buckets, and Pub/Sub topics** concurrently with zero ETL. |
 | **2** | **AWS Lambda Web Adapter** | **Localhost Sidecar First (`127.0.0.1`):** Default to deploying lightweight static Go bridge containers as sidecars in **Cloud Run multi-container** services and **GKE Pods** (with an optional VPC-internal Cloud Run standalone gateway). |
 | **3** | **Zero-Secret IAM & Non-Repudiable Audit** | **Configurable 3-Mode Identity & 4-Layer Audit Attribution:** Route via standard `AWS_ENDPOINT_URL*` / Azure env vars without brittle DNS hijacking. Support **`FEDERATED_PRINCIPAL`** (exchanging verified Entra/OIDC JWTs and AWS STS `AssumeRole*` + verified SigV4 sessions into **GCP Workforce/Workload Identity Federation** `principalSubject` audit trails), **`VERIFIED_HMAC_MAPPING`** (Secret Manager-backed multi-caller SA impersonation), and **`WORKLOAD_PASSTHROUGH`** (strictly `127.0.0.1` headless background workers). |
 | **4** | **Move First, Modernize Incrementally** | **3-Stage Evolution Path:** Every bridge defines a seamless continuum: **Stage 1 (Zero-Code Go Wire Bridge)** → **Stage 2 (5-Language Source-Compatible Wrapper SDKs with `.native` client escape hatches)** → **Stage 3 (Full Native GCP SDK)**. |
 | **5** | **DocumentDB / Keyspaces Scoped Fidelity** | **100% Data Plane + Safe Discovery Control Plane:** Support full runtime data-plane operations plus startup discovery (`Describe*`, `GetQueueUrl`, `List*`) in production (`AUTO_PROVISION_DEV=false`), opt-in idempotent `Create*` in dev/test, and strict **Terraform ownership** of production infrastructure provisioning. |
 | **6** | **Single Responsibility Runtime** | **Pure GCP Runtime Translation:** Keep bridges lean, fast, and single-cloud-credentialed. Delegate historical bulk data migration and dual-write replication to purpose-built tools (GCP Storage Transfer Service, Datastream, Dataflow). |
-| **7** | **Babelfish Compass** | **`bridge-compass` Assessment CLI + Emulator Conformance CI:** Pair human specifications with machine-readable compatibility manifests (`manifests/*.manifest.json`) so teams can statically scan AWS/Azure repos before migrating, backed by CI suites running unmodified official AWS/Azure SDKs against GCP emulators. |
+| **7** | **Offline Static Readiness Scanner** | **`bridge-compass` Assessment CLI + Emulator Conformance CI:** Pair human specifications with machine-readable compatibility manifests (`manifests/*.manifest.json`) so teams can statically scan AWS/Azure repos before migrating, backed by CI suites running unmodified official AWS/Azure SDKs against GCP emulators. |

@@ -1,7 +1,7 @@
 # `cloud-migration-bridges`
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Status: Architecture & Specs v0.1](https://img.shields.io/badge/Phase-Architecture_%26_Specs-success.svg)](ROADMAP.md)
+[![Status: Pre-v1.0.0 Certified](https://img.shields.io/badge/Phase-Pre--v1.0.0_Certified-success.svg)](ROADMAP.md)
 
 **Open-source wire-protocol migration bridges, 5-language progressive compatibility SDKs, composable Terraform modules, and pre-flight assessment tooling for migrating AWS and Microsoft Azure workloads to Google Cloud Platform—fast, safely, and without dead ends.**
 
@@ -96,7 +96,7 @@ _, _ = cont.UpsertItem(ctx, azcosmos.NewPartitionKeyString("qs-1"), []byte(`{"id
 
 Moving compute containers or VMs from AWS and Azure to GCP is straightforward; rewriting thousands of call sites coupled to proprietary data planes (`DynamoDB`, `Cosmos DB`, `SQS/SNS`, `Service Bus`, `Kinesis`, `Event Hubs`, `Azure Blob Storage`, `Secrets Manager`, `Key Vault`, `Lambda`, `Azure Functions`) is what stalls cloud migrations for quarters.
 
-Inspired by AWS's own migration bridge playbook—such as **Babelfish for Aurora PostgreSQL** (bilingual wire-protocol + native storage coexistence), **Babelfish Compass** (static readiness scanning), and **AWS Lambda Web Adapter** (localhost protocol shims)—`cloud-migration-bridges` decouples **Day-1 cloud cutover** from **application code modernization**:
+Inspired by proven cloud migration bridge archetypes—**bilingual wire-protocol + native storage coexistence** (such as dual-protocol relational database bridges), **offline static readiness scanning**, and **AWS Lambda Web Adapter** (localhost protocol shims)—`cloud-migration-bridges` decouples **Day-1 cloud cutover** from **application code modernization**:
 
 ```mermaid
 flowchart LR
@@ -119,23 +119,23 @@ flowchart LR
 
 1. **Non-Repudiable User Identity & 4-Layer Cloud Audit Attribution (Zero Static Secrets):**
    Route unmodified SDKs via standard `AWS_ENDPOINT_URL_<SERVICE>` or Azure env vars without brittle DNS hijacking. Supports **`FEDERATED_PRINCIPAL`** (validating Entra/OIDC JWTs and AWS STS `AssumeRole*` + `AWS4-HMAC-SHA256` signatures into **GCP Workforce/Workload Identity Federation** `principalSubject` audit logs, `X-Goog-Request-Reason`, GCS `x-goog-custom-audit-*`, and locked audit sinks), **`VERIFIED_HMAC_MAPPING`** (Secret Manager-backed SA impersonation), and **`WORKLOAD_PASSTHROUGH`** (`127.0.0.1` headless background workers).
-2. **Babelfish-Style `BILINGUAL_NATIVE` Storage & Messaging:**
+2. **Bilingual Wire + Native Storage (`BILINGUAL_NATIVE`) Coexistence:**
    By default, Stage 1 wire bridges and Stage 2 wrapper libraries write clean, idiomatic GCP schemas, objects, and Pub/Sub messages (with an opt-in `STRICT_ENVELOPE` mode for exotic edge-case types). Legacy Stage 1 services and newly refactored Stage 3 native GCP services operate on the **exact same live tables, buckets, and topics concurrently**.
 3. **Composable GCP Terraform Templates (`Stage 1 → Stage 3` `resources_only` Default):**
    Every bridge ships with a direct Git-subpath Terraform module (`//terraform/modules/<bridge>`) provisioning backing GCP resources, least-privilege IAM, and **Cloud Run / GKE localhost sidecars** (`127.0.0.1` default) or **VPC-internal standalone Cloud Run** gateways—with a 1-line `deployment_topology = "resources_only"` switch when graduating directly from Stage 1 to Stage 3 (or via optional Stage 2).
-4. **Tiered 5-Language Stage 2 Ecosystem (`40` Packages: `5` Core + `35` Tier-A, Optional Accelerator):**
-   Supports **Python, TypeScript/Node.js, Java, C#/.NET, and Go** across `40` packages (`5` shared `sdks/*/core` packages with generic `Stage2SDKConfig` + `Stage2Envelope` helpers, plus `35` rich **Tier-A** stateful bridge packages across `01`–`04`, `09`–`11`), each exposing a `.native` / `.NativeClient` escape hatch and `with_audit_actor(...)` principal attribution. **Tier-B** services (`05`–`08`, `12`, Tier-2) graduate directly from **Stage 1 Go Gateways to Stage 3 native GCP** (with optional `sdks/*/core` config/audit binding and zero separate Tier-B Stage 2 wrapper packages).
+4. **Tiered 5-Language Stage 2 Ecosystem (`40` Packages: `5` Core + `35` Tier-A) & Shared Go `1.24` Wasm Kernel:**
+   Supports **Python, TypeScript/Node.js, Java, C#/.NET, and Go** across `40` packages (`5` shared `sdks/*/core` packages with generic `Stage2SDKConfig` + `Stage2Envelope` helpers, plus `35` rich **Tier-A** stateful bridge packages across `01`–`04`, `09`–`11`), each exposing a `.native` / `.NativeClient` escape hatch and `with_audit_actor(...)` principal attribution. The 4 query/filter bridges (`aws-dynamodb`, `azure-cosmos-nosql`, `aws-sqs-sns`, `azure-servicebus-queues`) execute one canonical Go `1.24` Sans-I/O engine (`bridges/pkg/querycore/`)—imported directly in Go (`0 µs` overhead) and embedded as `sdks/wasm/bridge-kernel.wasm` across Python, TypeScript, Java, and .NET—while **Tier-B** services (`05`–`08`, `12`, Tier-2) graduate directly from **Stage 1 Go Gateways to Stage 3 native GCP**.
 5. **Explicit Scaling & Quota Engineering:**
    Every bridge documents and mitigates cloud-to-cloud physics mismatches (Pub/Sub `1 MB/s` ordering keys, `>600s` visibility-timeout heartbeats, GCS `1 write/sec/object` & 32-ary `Compose` trees, Cloud Run `cpu_idle` throttling, STS token exchange `singleflight` caching, and Secret Manager/KMS TTL caching).
-6. **`bridge-compass` Static Readiness Scanner & Category 0 Graduation:**
-   Machine-readable compatibility manifests (`manifests/*.manifest.json`, including `lifecycleStatus` and `category0Target`) power pre-migration repository scanning, readiness scoring, starter Terraform generation, and `bridge-compass plan-evolution --to-category0` native GCP graduation checklists.
+6. **`bridge-compass` Static Readiness Scanner, Interactive API/Wasm Compatibility Portal & Category 0 Graduation:**
+   Machine-readable compatibility manifests (`manifests/*.manifest.json`, including `lifecycleStatus` and `category0Target`) power pre-migration repository scanning, readiness scoring, starter Terraform generation, the interactive compatibility portal ([`docs/portal/`](docs/portal/index.html) — featuring an AWS/Azure → GCP component & API comparator with explicit supported/unsupported highlighting plus a live in-browser `bridge-kernel.wasm` query, pushdown, and filter translator for DynamoDB, Cosmos DB, Azure Table OData, SNS, and Service Bus; launch locally with `python3 -m http.server --directory docs/portal 8000`), and `bridge-compass plan-evolution --to-category0` native GCP graduation checklists.
 
 ---
 
 ## Documentation & Specification Index
 
 ### 1. Research & Gap Analysis
-- [**Review of Migration Bridges at AWS & Lessons for GCP**](docs/research/01-aws-migration-bridges-analysis.md) — Analysis of Babelfish, DocumentDB/Keyspaces, Lambda Web Adapter, and Babelfish Compass.
+- [**Review of Migration Bridges at AWS & Lessons for GCP**](docs/research/01-aws-migration-bridges-analysis.md) — Analysis of bilingual wire-protocol engines, DocumentDB/Keyspaces, Lambda Web Adapter, and offline static readiness scanners.
 - [**AWS & Azure → GCP Platform Gap Analysis & Master Catalog**](docs/research/02-platform-gap-analysis-and-catalog.md) — Separates **Category 0** (services already natively compatible on GCP like Firestore MongoDB compatibility, Bigtable Cassandra proxy, Managed Kafka, Memorystore) from **Tier-1** and **Tier-2** bridge gaps.
 
 ### 2. Core Architecture & Engineering Guides
@@ -150,7 +150,8 @@ flowchart LR
 - [**08 — Platform Drift Defense, Semantic Fidelity & Day-2 Production Resilience**](docs/architecture/08-platform-drift-and-production-resilience.md) — Multi-cloud spec locks & live wire probes (`F31`), weekly unpinned polyglot SDK wire canaries (`F32`), Stage 2 Tier-A/core tiering & Category 0 graduation (`F33`), fail-loudly `BRIDGE_SEMANTIC_MODE=strict` guards & `F34` Layer 2 ORM/framework conformance gates, sanitized staging traffic replay (`F35`), sidecar `SIGTERM` drain, `X-Bridge-Error-Origin`, `bridge-compass doctor`, and exit-ramp burn-down telemetry (`F36`), and the `>= 1,500`-vector differential query/filter conformance corpus & 4-way backend pushdown equivalence gate (`F37`).
 - [**09 — Adversarial Battle-Testing, Concurrency Chaos & Conformance Gauntlets**](docs/architecture/09-adversarial-battle-testing-and-chaos-gauntlets.md) — Differential SigV4/SAS crypto fuzzing (`F38`), Mini-Jepsen multi-worker linearizability & millisecond lease-expiry chaos (`F39`), `ceph/s3-tests` + `>32`-block GCS Compose + `rclone` + `terraform` S3/DDB dogfooding (`F40`), CBOR/EventStream/AMQP split-frame & TCP `RST` leak torture (`F41`), stateful Stage 1 ↔ Stage 3 `BILINGUAL_NATIVE` ping-pong fuzzing (`F42`), and Step Functions ASL & serverless event-envelope conformance (`F43`).
 - [**10 — Maintainer Automation, Upstream Drift Repair, Two-Mode Tier-A Parity & Go 1.24 Wasm Kernel OS**](docs/architecture/10-maintainer-automation-drift-and-triage-os.md) — Post-`M9` execution sequence (`M10` `F47` Go `1.24` 4-bridge Sans-I/O Wasm kernel + 8 high-scale speedups → `M11` `F45a`–`F45f` CI OS with streamlined two-mode Tier-A parity & AWS Smithy 2.0 AST drift pinning → `F46a`–`F46f` Day-0 launch blockers including the `F46d` cold-user local & live Cloud Run 5-language quickstart smoke gate and `F46f` unmodified hero demos) prior to `v1.0.0`.
-- [**Execution Plan & Open-Source Launch Roadmap**](docs/plan/execution-and-oss-launch-plan.md) — Wave 0–4 engineering plan, `F31`–`F43` resilience, query oracle & chaos battle-testing workstreams, release channels, SLSA security, and OSS launch checklist.
+- [**11 — Strict GenAI Model Garden Routing, Published Translation Table & Zero-Forced-Migration (`F48`)**](docs/architecture/11-genai-model-garden-routing-spec.md) — 4-tier zero-forced-migration routing for `genai-bedrock-aoai` (Anthropic Claude 4.x/5.x `:rawPredict`, OpenAI GPT-6 & prior-gen `/publishers/openai/v1/responses`, OpenAI MaaS, direct Gemini 4 pass-through, and fail-closed `bridge-semantic-strict` rejections).
+- [**Execution Plan & Open-Source Launch Roadmap**](docs/plan/execution-and-oss-launch-plan.md) — Wave 0–4 engineering plan, `F31`–`F48` resilience, query oracle, Wasm kernel, CI OS, and GenAI routing workstreams, release channels, SLSA security, and OSS launch checklist.
 
 ### 3. Tier-1 Service Bridge Requirement Specifications (`docs/specs/tier-1/`)
 
@@ -173,7 +174,7 @@ flowchart LR
 
 | # | Bridge | Source Service(s) | GCP Backing Target (Default + Pluggable Profiles) | Specification |
 |---|---|---|---|---|
-| **T2-01** | `genai-bedrock-aoai` | AWS Bedrock Runtime + Azure OpenAI Service | **Vertex AI + Model Armor** *(Gemini 2.5 + Model Garden)* | [Spec](docs/specs/tier-2/01-genai-bedrock-aoai.md) |
+| **T2-01** | `genai-bedrock-aoai` | AWS Bedrock Runtime + Azure OpenAI Service | **Vertex AI Model Garden + Model Armor** *(Anthropic Claude 4.x/5.x, OpenAI GPT-6 `/v1/responses` & Gemini 4)* | [Spec](docs/specs/tier-2/01-genai-bedrock-aoai.md) |
 | **T2-02** | `workflows-stepfunctions` | AWS Step Functions (`ASL`) + Azure Logic Apps | **Google Cloud Workflows** *(+ Cloud Tasks, `bridge-asl-transpiler`)* | [Spec](docs/specs/tier-2/02-workflows-stepfunctions.md) |
 | **T2-03** | `identity-cognito-entra` | AWS Cognito User Pools + Microsoft Entra External ID / B2C | **Cloud Identity Platform** *(+ Cloud Run Blocking Functions, Firestore)* | [Spec](docs/specs/tier-2/03-identity-cognito-entra.md) |
 
@@ -181,8 +182,9 @@ flowchart LR
 
 ### 5. Machine-Readable Compatibility Manifests & Workspaces
 - [`manifests/`](manifests/) — JSON Schema ([`schema.json`](manifests/schema.json)) + per-bridge compatibility manifests consumed by `bridge-compass`.
-- [`bridges/`](bridges/) — Stage 1 Go wire-protocol bridge workspace.
-- [`sdks/`](sdks/) — Optional Stage 2 source-compatible wrapper SDK workspace (Python, TypeScript, Java, C#/.NET, Go) with **40 packages** (`5` `core` packages with `Stage2SDKConfig` + `Stage2Envelope` and `35` Tier-A stateful bridge packages across `01`–`04`, `09`–`11`; Tier-B services use Stage 1 Go Gateways → Stage 3 native GCP + optional `core`).
+- [`bridges/`](bridges/) — Stage 1 Go `1.24` wire-protocol bridge workspace, including shared `bridgecore` and the Sans-I/O `bridges/pkg/querycore/` engine.
+- [`sdks/`](sdks/) — Optional Stage 2 source-compatible wrapper SDK workspace (Python, TypeScript, Java, C#/.NET, Go) with **40 packages** (`5` `core` packages embedding `sdks/wasm/bridge-kernel.wasm` + `Stage2SDKConfig`/`Stage2Envelope` and `35` Tier-A stateful bridge packages across `01`–`04`, `09`–`11`; Tier-B services use Stage 1 Go Gateways → Stage 3 native GCP + optional `core`).
+- [`docs/portal/`](docs/portal/index.html) — Manifest-synchronized Interactive Compatibility Portal (generated by `scripts/generate_portal.py`).
 - [`terraform/`](terraform/) — Composable GCP Terraform module catalog.
 - [`tools/bridge-compass/`](tools/bridge-compass/) — Pre-migration compatibility assessment, Category 0 graduation & evolution CLI workspace.
 - [`examples/`](examples/) — 60-second local quickstarts ([`quickstart-dynamodb/`](examples/quickstart-dynamodb/README.md), [`quickstart-cosmos/`](examples/quickstart-cosmos/README.md)) and unmodified official-repo hero demos ([`hero-demos/`](examples/hero-demos/README.md)).

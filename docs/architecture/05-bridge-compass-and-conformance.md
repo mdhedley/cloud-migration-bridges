@@ -1,8 +1,8 @@
 # `bridge-compass` Assessment CLI & Conformance Testing Architecture
 
-## 1. Learning from AWS *Babelfish Compass*
+## 1. Offline Pre-Flight Readiness Scanning
 
-When AWS launched Babelfish for Aurora PostgreSQL, enterprise adoption accelerated dramatically once AWS released **Babelfish Compass**—an offline, zero-risk static analyzer that answered the architect's first question in five minutes:
+Enterprise migration adoption accelerates dramatically when wire-protocol bridges are paired with an **offline, zero-risk static readiness analyzer** that answers the architect's first question in five minutes:
 
 > *"If we point our existing codebase at this bridge tomorrow, which exact API calls will work out of the box, which edge cases require config flags, and which scaling limits could bite us?"*
 
@@ -69,7 +69,7 @@ Every discovered AWS or Azure SDK call site is scored deterministically against 
 
 ## 3. 3-Layer Conformance & Reference Cohort Testing (`conformance/`)
 
-Full testing architecture, curated 10-repo GitHub application cohort, and FinOps cost controls are specified in **[`07-testing-strategy-and-cost-governance.md`](07-testing-strategy-and-cost-governance.md)**.
+Full testing architecture, curated 14-repo GitHub application cohort (15 bridges), and FinOps cost controls are specified in **[`07-testing-strategy-and-cost-governance.md`](07-testing-strategy-and-cost-governance.md)**.
 
 ### 3.1 Three-Layer Testing Pyramid
 
@@ -87,7 +87,7 @@ flowchart TB
     end
 
     subgraph Layer3["Layer 3: True Application Cohort on Live GCP (Weekly Test Train — <$5/mo)"]
-        Cohort["10 Permissively Licensed AWS & Azure GitHub Apps\n(conformance/cohort/cohort-catalog.json)"]
+        Cohort["14 Permissively Licensed AWS & Azure GitHub Apps (15 Bridges)\n(conformance/cohort/cohort-catalog.json)"]
         LiveGCP["Ephemeral Micro-Sized GCP Stack (100-PU Spanner, Cloud Run, kind)\n+ Dirty-Diff Skip, Singleton Lock, 30m Reaper & $25 Kill-Switch"]
         Cohort --> LiveGCP
     end
@@ -101,7 +101,7 @@ Every pull request modifying a bridge codec MUST pass the **Cross-Stage Round-Tr
 1. **Write via Stage 1** (unmodified `boto3` / `Azure.*` SDK → Go Wire Bridge) → **Read & Mutate via Stage 2** (all 5 wrapper SDKs) → **Read & Query via Stage 3** (unmodified `@google-cloud/*` / `Google.Cloud.*` native SDK).
 2. **Write via Stage 3** (native GCP SDK) → **Read via Stage 2** → **Read via Stage 1** (unmodified AWS/Azure SDK).
 
-This guarantees that the **Babelfish Bilingual Contract** never regresses across releases and that teams can safely run mixed Stage 1, Stage 2, and Stage 3 microservices in production simultaneously.
+This guarantees that the **`BILINGUAL_NATIVE` Bilingual Contract** never regresses across releases and that teams can safely run mixed Stage 1, Stage 2, and Stage 3 microservices in production simultaneously.
 
 ### 3.3 Automated Compatibility Matrix Generation
 

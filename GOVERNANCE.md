@@ -7,15 +7,15 @@
 - **Users & Adopters:** Community members using the wire bridges, Stage 2 SDKs, Terraform modules, or `bridge-compass` CLI and reporting real-world migration feedback or edge cases.
 - **Contributors:** Anyone submitting specification improvements, conformance vectors, bug fixes, documentation, or bridge/SDK implementations.
 - **Subsystem Maintainers:** Domain owners responsible for reviewing PRs across specific pillars:
-  - `bridgecore` & Go Wire Proxies (`bridges/`)
-  - Language SDK Workspaces (`sdks/python`, `sdks/typescript`, `sdks/java`, `sdks/dotnet`, `sdks/go`)
+  - `bridgecore`, `querycore` Sans-I/O Wasm Kernel & Go Wire Proxies (`bridges/`, `sdks/wasm/`)
+  - Language SDK Workspaces (`sdks/python`, `sdks/typescript`, `sdks/java`, `sdks/dotnet`, `sdks/go` — 40 packages: `5 core` + `35 Tier-A`)
   - Terraform Modules (`terraform/modules/`)
-  - `bridge-compass` & Manifests (`tools/bridge-compass/`, `manifests/`)
-- **Steering Maintainers:** Oversee architectural invariants, cross-stage bilingual compatibility guarantees, security releases, and roadmap prioritization.
+  - `bridge-compass`, Manifests, Compatibility Portal & Maintainer Automation (`tools/bridge-compass/`, `tools/maintbot/`, `manifests/`, `docs/portal/`, `scripts/`)
+- **Steering Maintainers:** Oversee architectural invariants, cross-stage bilingual compatibility guarantees, certified `staging → main` release train promotions, security releases, and roadmap prioritization.
 
-## 2. Decision Making & RFC Process
+## 2. Decision Making, Release Train & RFC Process
 
-1. **Routine Changes** (bug fixes, adding already-specified operations, documentation clarifications) require approval from at least one Subsystem Maintainer and passing CI conformance checks.
+1. **Routine Changes** (bug fixes, adding already-specified operations, documentation clarifications) target `staging`, require approval from at least one Subsystem Maintainer, and must pass the path-filtered `ci-gate` + `Tier-A Parity Gate`. Certified `staging` states promote to `main` via `staging → main` promotion PRs (`base-branch-guard`).
 2. **Architectural Changes** (adding a new Tier-1/Tier-2 bridge, changing a `BILINGUAL_NATIVE` storage/message layout, or altering Terraform module input/output contracts) require a Specification PR in [`docs/specs/`](docs/specs/) with a 7-day review window to ensure backward compatibility across Stage 1, Stage 2, and Stage 3 consumers.
 
 ## 3. Compatibility & Deprecation Policy

@@ -48,8 +48,8 @@ AUTH_MODE=FEDERATED_PRINCIPAL
 SCHEMA_MODE=BILINGUAL_NATIVE
 AUTO_PROVISION_DEV=false
 
-COSMOS_ENDPOINT=http://127.0.0.1:8082
-AZURE_STORAGE_TABLE_ENDPOINT=http://127.0.0.1:8082/bridge
+COSMOS_ENDPOINT=https://127.0.0.1:8082
+AZURE_STORAGE_TABLE_ENDPOINT=https://127.0.0.1:8082/bridge
 AZURE_SERVICEBUS_FULLY_QUALIFIED_NAMESPACE=127.0.0.1:8084
 AZURE_STORAGE_QUEUE_ENDPOINT=http://127.0.0.1:8084/devstoreaccount1
 EVENTGRID_TOPIC_ENDPOINT=http://127.0.0.1:8086/api/events
@@ -59,6 +59,7 @@ AZURE_APPCONFIG_ENDPOINT=http://127.0.0.1:8091
 ```
 
 Key reconciled wire behaviors guaranteed by the Stage 1 Azure bridges:
+- **Cosmos DB Native Loopback HTTPS (`F46a`) & Gateway Mode**: `azure-cosmos-nosql` serves native loopback HTTPS on `https://127.0.0.1:8082/` and exposes its CA certificate at `GET /_explorer/emulator.pem` (mirroring the official Cosmos emulator trust pattern). Always configure official Cosmos SDKs in **Gateway mode** (`ConnectionMode.Gateway`, `enableEndpointDiscovery: false`; see [`examples/quickstart-cosmos/`](../../examples/quickstart-cosmos/README.md)).
 - **Service Bus AMQP WebSockets (`TransportType=AmqpWebSockets`)**: On Cloud Run (`sidecar_spec` or `cloud_run_internal`), configure `ServiceBusClientOptions { TransportType = ServiceBusTransportType.AmqpWebSockets }` over `:8084` (since Cloud Run ingress speaks HTTP/WebSockets; raw AMQP TCP `:5672` is available on `127.0.0.1:5672` in GKE native sidecars). [`//terraform/modules/azure-servicebus-queues`](../../terraform/modules/azure-servicebus-queues/README.md) sets `cpu_idle = false` automatically so lock renewal never throttles.
 - **Mixed-Endian `.NET Guid` Lock Tokens**: The Service Bus AMQP 1.0 bridge encodes and decodes 16-byte `delivery-tag` lock tokens using `.NET Guid` mixed-endian byte order (`Data1`/`Data2`/`Data3` little-endian, `Data4` big-endian) for lossless interoperability with `Azure.Messaging.ServiceBus`.
 - **Blob Storage 32-ary GCS `Compose` & CRC-64/NVME**: [`//terraform/modules/azure-blob-storage`](../../terraform/modules/azure-blob-storage/README.md) computes Rocksoft CRC-64/NVME little-endian checksums for `x-ms-content-crc64` and executes hierarchical 32-ary GCS `Compose` trees whenever `CommitBlockList` exceeds 32 staged blocks.
@@ -106,7 +107,7 @@ module "fulfillment_functions" {
 
 ## Stage 2 (Optional): Retire Sidecars with `.NET` & Polyglot Stage 2 SDKs
 
-For low-call-density event/serverless bridges (`Event Grid`, `Event Hubs`, `Functions` shim), cut over directly from **Stage 1 Go Gateways to Stage 3 native Google Cloud SDKs** (`resources_only`), optionally using `Stage2SDKConfig` / `Stage2Envelope` in `sdks/*/core` for typed `stage2_sdk_config` binding and audit headers. For high-call-density stateful services (`Cosmos DB`, `Service Bus`, `Blob Storage`, `Key Vault`), replace `Azure.*` / `Microsoft.Azure.Cosmos` packages with our zero-FFI `.NET 8` Tier-A Stage 2 libraries (or Python, TypeScript, Java, Go equivalents) to talk directly over gRPC to Firestore, Pub/Sub, and GCS without the sidecar container:
+For low-call-density event/serverless bridges (`Event Grid`, `Event Hubs`, `Functions` shim), cut over directly from **Stage 1 Go Gateways to Stage 3 native Google Cloud SDKs** (`resources_only`), optionally using `Stage2SDKConfig` / `Stage2Envelope` in `sdks/*/core` for typed `stage2_sdk_config` binding and audit headers. For high-call-density stateful services (`Cosmos DB`, `Service Bus`, `Blob Storage`, `Key Vault`), replace `Azure.*` / `Microsoft.Azure.Cosmos` packages with our `.NET 8` Tier-A Stage 2 libraries (powered by the shared `bridge-kernel.wasm` query/filter kernel in `CloudMigrationBridges.Core`, requiring `glibc` Linux on containerized hosts, or Python, TypeScript, Java, Go equivalents) to talk directly over gRPC to Firestore, Pub/Sub, and GCS without the sidecar container:
 
 | Azure Service | C# / .NET 8 Package | Python | TypeScript | Java 21 | Go 1.24 |
 |---|---|---|---|---|---|
