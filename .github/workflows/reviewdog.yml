@@ -1,0 +1,59 @@
+name: Reviewdog Inline Lint
+
+on:
+  pull_request:
+    branches:
+      - main
+      - staging
+    paths:
+      - "bridges/**"
+      - "sdks/go/**"
+      - "tools/**"
+      - "conformance/**"
+      - "terraform/**"
+      - ".golangci.yml"
+      - ".github/workflows/reviewdog.yml"
+
+permissions:
+  contents: read
+  pull-requests: write
+  checks: write
+
+jobs:
+  golangci-lint:
+    name: Reviewdog golangci-lint
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ github.event.pull_request.head.repo.fork }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+
+      - name: Run golangci-lint via reviewdog (bridges)
+        uses: reviewdog/action-golangci-lint@v2
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          workdir: bridges
+          golangci_lint_flags: "--config=../.golangci.yml"
+          reporter: github-pr-check
+          filter_mode: added
+          fail_on_error: false
+
+  tflint:
+    name: Reviewdog tflint
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ github.event.pull_request.head.repo.fork }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run tflint via reviewdog
+        uses: reviewdog/action-tflint@v1
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          reporter: github-pr-check
+          filter_mode: added
+          fail_on_error: false
+          flags: "--recursive"

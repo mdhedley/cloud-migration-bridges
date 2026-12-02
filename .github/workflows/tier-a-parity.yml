@@ -1,0 +1,58 @@
+name: Tier-A Parity Gate (Required)
+
+on:
+  pull_request:
+    branches:
+      - main
+      - staging
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - edited
+      - labeled
+      - unlabeled
+
+permissions:
+  contents: read
+
+jobs:
+  tier-a-parity-gate:
+    name: Tier-A Parity Gate (Required)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Ensure binaryen (wasm-opt) is installed
+        run: |
+          if ! command -v wasm-opt >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends binaryen
+          fi
+          wasm-opt --version
+
+      - name: Check Tier-A Parity & Wasm Kernel Freshness
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_tier_a_parity.py \
+            --base "origin/${BASE_REF}" \
+            --head HEAD \
+            --format text
+          if [ -x scripts/build_wasm_kernel.sh ]; then
+            scripts/build_wasm_kernel.sh --check
+          fi

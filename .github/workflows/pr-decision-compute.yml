@@ -1,0 +1,57 @@
+name: PR Decision Compute
+
+on:
+  pull_request:
+    branches:
+      - main
+      - staging
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - edited
+      - labeled
+      - unlabeled
+
+permissions:
+  contents: read
+
+jobs:
+  compute-decision-card:
+    name: Compute PR Decision Card
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Generate Decision Card JSON & Markdown
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          BASE_REF: ${{ github.base_ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/decision-card"
+          printf '%s\n' "${PR_NUMBER}" > "${RUNNER_TEMP}/decision-card/pr-number"
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/pr_decision_card.py \
+            --base-ref "origin/${BASE_REF}" \
+            --head-ref HEAD \
+            --target-branch "${BASE_REF}" \
+            --out-json "${RUNNER_TEMP}/decision-card/decision-card.json" \
+            --out-md "${RUNNER_TEMP}/decision-card/decision-card.md"
+
+      - name: Upload Decision Card Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr-decision-card
+          path: |
+            ${{ runner.TEMP }}/decision-card/pr-number
+            ${{ runner.TEMP }}/decision-card/decision-card.json
+            ${{ runner.TEMP }}/decision-card/decision-card.md
+          retention-days: 7

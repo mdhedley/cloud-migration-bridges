@@ -1,0 +1,50 @@
+language: en-US
+reviews:
+  high_level_summary: false
+  collapse_walkthrough: true
+  auto_review:
+    enabled: true
+    drafts: false
+  path_instructions:
+    - path: "bridges/pkg/bridgecore/auth/**"
+      instructions: >-
+        Enforce fail-closed FEDERATED_PRINCIPAL default, loopback-only
+        WORKLOAD_PASSTHROUGH guard, zero secret logging, and
+        X-Bridge-Error-Origin: bridge-auth on all auth rejections.
+    - path: "bridges/internal/{ddb,cosmos,nosqlstore}/**"
+      instructions: >-
+        Flag full-collection scans bypassing nosqlstore.QueryStore or KeyRange,
+        verify BRIDGE_MAX_RESIDUAL_SCAN_DOCS guard enforcement, and verify
+        BILINGUAL_NATIVE preservation.
+    - path: "bridges/pkg/querycore/**,sdks/wasm/**"
+      instructions: >-
+        Verify sdks/wasm/bridge-kernel.wasm and bridge-kernel.sha256 match
+        (scripts/build_wasm_kernel.sh --check), shared golden vectors are
+        updated, zero encoding/json reflection regressions on bulk binary batch
+        codecs, and thin host ABI wrappers in sdks/*/core are updated only when
+        bridges/pkg/querycore/abi/** or batchcodec/** changes.
+    - path: "bridges/internal/{azblob,s3adv,secretskms}/**,sdks/**"
+      instructions: >-
+        Verify Strict 6-Way Parity against manifests/tier-a-parity.json
+        (native_6way_sync) plus shared golden vectors in
+        conformance/vectors/tier-a/. For the 4 wasm_kernel_backed bridges
+        (ddb, cosmos, sqssns, servicebus), do NOT require 5-way Stage 2 parser
+        edits unless abi/** changed. Flag copy-pasted Go helpers duplicating
+        bridges/pkg/bridgecore/, and flag mock-only tests lacking emulator,
+        fake, or golden-vector assertions.
+    - path: "manifests/**"
+      instructions: >-
+        Verify byte-identical sync with
+        tools/bridge-compass/internal/manifests/embedded/ and docs/portal/, and
+        reject deprecated env vars (AWS_ENDPOINT_URL_EVENTS,
+        AWS_ENDPOINT_URL_DYNAMODBSTREAMS).
+    - path: "conformance/**"
+      instructions: >-
+        Enforce clean-room SPDX license firewall (Apache-2.0, MIT, MIT-0,
+        BSD-3-Clause only; reject AGPL-3.0, SSPL, BSL), and challenge any
+        mutation/deletion of pre-existing golden vectors or added test skips.
+    - path: "terraform/**"
+      instructions: >-
+        Enforce rejecting deployment_topology == "cloud_run_internal" &&
+        auth_mode == "WORKLOAD_PASSTHROUGH", and verify hermetic
+        tests/*.tftest.hcl coverage.

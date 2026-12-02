@@ -1,0 +1,120 @@
+name: PR Decision Publish
+
+on:
+  workflow_run:
+    workflows:
+      - "PR Decision Compute"
+    types:
+      - completed
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  publish-decision-card:
+    name: Publish Sticky Decision Card & Labels
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download & Publish Decision Card
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const os = require('os');
+            const { execFileSync } = require('child_process');
+
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const runId = context.payload.workflow_run.id;
+
+            const artifactsResp = await github.rest.actions.listWorkflowRunArtifacts({
+              owner,
+              repo,
+              run_id: runId,
+            });
+            const artifact = artifactsResp.data.artifacts.find(a => a.name === 'pr-decision-card');
+            if (!artifact) {
+              core.info('No pr-decision-card artifact found; skipping.');
+              return;
+            }
+
+            const dl = await github.rest.actions.downloadArtifact({
+              owner,
+              repo,
+              artifact_id: artifact.id,
+              archive_format: 'zip',
+            });
+
+            const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'decision-card-'));
+            const zipPath = path.join(tmpDir, 'artifact.zip');
+            fs.writeFileSync(zipPath, Buffer.from(dl.data));
+            execFileSync('unzip', ['-o', '-q', zipPath, '-d', tmpDir]);
+
+            const prNumberRaw = fs.readFileSync(path.join(tmpDir, 'pr-number'), 'utf8').trim();
+            const prNumber = parseInt(prNumberRaw, 10);
+            if (!Number.isInteger(prNumber) || prNumber <= 0) {
+              core.setFailed(`Invalid pr-number: ${prNumberRaw}`);
+              return;
+            }
+
+            const cardRaw = fs.readFileSync(path.join(tmpDir, 'decision-card.json'), 'utf8');
+            const card = JSON.parse(cardRaw);
+            if (card.schemaVersion !== 'decision-card.v1' || !Array.isArray(card.labels)) {
+              core.setFailed('Invalid decision-card.json schema.');
+              return;
+            }
+
+            const md = fs.readFileSync(path.join(tmpDir, 'decision-card.md'), 'utf8');
+            if (!md.startsWith('<!-- agy-decision-card -->')) {
+              core.setFailed('decision-card.md missing sticky marker.');
+              return;
+            }
+            if (Buffer.byteLength(md, 'utf8') > 65536) {
+              core.setFailed('decision-card.md exceeds 64 KiB.');
+              return;
+            }
+
+            // Apply computed labels (best-effort on label creation if missing).
+            const labelsToAdd = card.labels.filter(l => typeof l === 'string' && l.length > 0);
+            if (labelsToAdd.length > 0) {
+              try {
+                await github.rest.issues.addLabels({
+                  owner,
+                  repo,
+                  issue_number: prNumber,
+                  labels: labelsToAdd,
+                });
+              } catch (err) {
+                core.warning(`Failed to apply some labels: ${err.message}`);
+              }
+            }
+
+            // Upsert single sticky <!-- agy-decision-card --> comment.
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number: prNumber,
+              per_page: 100,
+            });
+            const existing = comments.find(c => (c.body || '').includes('<!-- agy-decision-card -->'));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: existing.id,
+                body: md,
+              });
+              core.info(`Updated sticky Decision Card comment ${existing.id} on PR #${prNumber}.`);
+            } else {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: prNumber,
+                body: md,
+              });
+              core.info(`Created sticky Decision Card comment on PR #${prNumber}.`);
+            }
