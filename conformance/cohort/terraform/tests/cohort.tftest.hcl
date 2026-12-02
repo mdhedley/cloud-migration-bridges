@@ -112,9 +112,9 @@ run "default_ephemeral_stack_without_bigtable" {
       anytrue([for e in google_cloud_run_v2_service.bridge["aws-eventbridge"].template[0].containers[0].env : e.name == "DEFAULT_MESSAGE_BUS" && e.value == google_eventarc_message_bus.cohort.message_bus_id]) &&
       output.eventarc_message_bus_id == google_eventarc_message_bus.cohort.message_bus_id &&
       output.service_names["aws-sqs-sns"] == google_cloud_run_v2_service.bridge["aws-sqs-sns"].name &&
-      anytrue([for e in google_cloud_run_v2_service.bridge["genai-bedrock-aoai"].template[0].containers[0].env : e.name == "VERTEX_FORCE_GEMINI_TRANSLATION" && e.value == "true"])
+      !anytrue([for e in google_cloud_run_v2_service.bridge["genai-bedrock-aoai"].template[0].containers[0].env : e.name == "VERTEX_FORCE_GEMINI_TRANSLATION"])
     )
-    error_message = "aws-eventbridge must receive EVENTARC_BUS_NAME and DEFAULT_MESSAGE_BUS, genai-bedrock-aoai must set VERTEX_FORCE_GEMINI_TRANSLATION=true, and outputs must export eventarc_message_bus_id and service_names."
+    error_message = "aws-eventbridge must receive EVENTARC_BUS_NAME and DEFAULT_MESSAGE_BUS, genai-bedrock-aoai must not set removed VERTEX_FORCE_GEMINI_TRANSLATION, and outputs must export eventarc_message_bus_id and service_names."
   }
 
   assert {

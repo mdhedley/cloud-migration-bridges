@@ -6,7 +6,7 @@
 | **Feature ID** | `F28` (Wave 4 — `M5.4a`) |
 | **Tier** | Tier-2 (Generative AI & Foundation Model Inference) |
 | **Source Services** | AWS Bedrock Runtime (`Converse`, `ConverseStream`, `InvokeModel`, `InvokeModelWithResponseStream`, Bedrock Guardrails) & Azure OpenAI Service (`Chat Completions`, `Responses API`, `Embeddings`, Azure AI Content Safety) |
-| **Target GCP Services** | Vertex AI (`generateContent`, `streamGenerateContent`, OpenAI-Compatible Endpoint, Model Garden `rawPredict`/`streamRawPredict`, Vertex Embeddings `predict`) & Google Cloud Model Armor (`sanitizeUserPrompt`, `sanitizeModelResponse`) |
+| **Target GCP Services** | Vertex AI (`generateContent`, `streamGenerateContent`, Anthropic Model Garden `rawPredict`/`streamRawPredict`, OpenAI Publisher `/publishers/openai/v1/responses`, OpenAI-Compatible MaaS `/endpoints/openapi/chat/completions`, Vertex Embeddings `predict`) & Google Cloud Model Armor (`sanitizeUserPrompt`, `sanitizeModelResponse`) |
 | **Stage 1 Binary & Port** | `ghcr.io/mdhedley/cloud-migration-bridges/genai-bedrock-aoai` (`127.0.0.1:8092`, Go 1.24, distroless nonroot, `<26 MB`) |
 | **Terraform Module** | `//terraform/modules/genai-bedrock-aoai` |
 | **Default Data Mode** | `BILINGUAL_NATIVE` (`STRICT_ENVELOPE` opt-in) |
@@ -18,7 +18,7 @@
 
 Enterprise applications built on **AWS Bedrock Runtime** (`boto3.client("bedrock-runtime")`, Spring AI, LangChain, LlamaIndex) and **Azure OpenAI Service** (`AzureOpenAI`, Semantic Kernel, `Microsoft.Extensions.AI`) couple tightly to two distinct streaming wire protocols (**AWS binary `application/vnd.amazon.eventstream` with CRC32 framing** vs. **OpenAI `text/event-stream` SSE**), provider-specific tool-calling JSON Schema dialects, and proprietary guardrail error payloads.
 
-`genai-bedrock-aoai` eliminates Day-1 prompt/client rewrites by terminating both AWS Bedrock Runtime and Azure OpenAI wire protocols on a single `127.0.0.1:8092` Go sidecar (Stage 1) and 5-language wrapper SDK suite (Stage 2), routing inference to **Vertex AI** (Gemini 2.5+ or same-weights Anthropic Claude / Llama / Mistral via Vertex Model Garden) and enforcing prompt-injection/jailbreak/PII policies via **Google Cloud Model Armor** with full **4-Layer Cloud Audit Log user/tenant attribution**.
+`genai-bedrock-aoai` eliminates Day-1 prompt/client rewrites by terminating both AWS Bedrock Runtime and Azure OpenAI wire protocols on a single `127.0.0.1:8092` Go sidecar (Stage 1) and 5-language wrapper SDK suite (Stage 2), routing inference with strict zero-forced-migration fidelity to **Vertex AI Model Garden** (same-family Anthropic Claude 4.x/5.x, OpenAI GPT-6 `/publishers/openai/v1/responses`, open-weight OpenAI MaaS, or direct opt-in **Gemini 4** / `gemini-*` pass-through) and enforcing prompt-injection/jailbreak/PII policies via **Google Cloud Model Armor** with full **4-Layer Cloud Audit Log user/tenant attribution**.
 
 ### 1.1 Go Workspace & Package Blueprint (`bridges/`)
 
@@ -29,16 +29,18 @@ bridges/
 ├── cmd/genai-bedrock-aoai/
 │   └── main.go                         # Boots bridgecore.Server on :8092 via internal/bridgeboot
 └── internal/genai/
-    ├── config.go                       # Env & JSON config (MODEL_ROUTING_MAP, Vertex/Armor endpoints)
-    ├── router.go                       # O(1) path/header mux: Bedrock REST/EventStream, AOAI REST/SSE, STS
+    ├── model_catalog.go                # Single source of truth for Tier-2 published 1:1 translation table
+    ├── config.go                       # Env & JSON config (4-tier ResolveRoute, MODEL_ROUTING_MAP, endpoints)
+    ├── router.go                       # O(1) path/header mux: Bedrock REST/EventStream, AOAI/OpenAI REST/SSE, STS
+    ├── translate.go                    # Wire translators across IR, Anthropic Messages, OpenAI Responses & MaaS
     ├── bedrock.go                      # Converse, ConverseStream (binary eventstream), InvokeModel* codecs
     ├── aoai.go                         # Chat Completions (JSON + SSE [DONE]), Responses API, Embeddings
     ├── schema_norm.go                  # Tool JSON Schema & responseSchema sanitizer + deterministic toolUseId
     ├── modelarmor.go                   # Pre-prompt & post-response Model Armor v1 client + wire block mappers
-    ├── backend.go                      # Backend interface (Generate, StreamGenerate, Embed, Sanitize)
+    ├── backend.go                      # Backend interface (Generate, RawPredict, OpenAIResponses, MaaS, Embed, Sanitize)
     ├── backend_vertex.go               # HTTP/2 + ADC/Federated-Token client for Vertex AI & Model Armor (and mockgcp!)
     ├── backend_memory.go               # Deterministic offline unit-test backend
-    └── genai_test.go                   # Layer 1 unit, EventStream CRC32, SSE, schema & guardrail tests
+    └── genai_test.go                   # Layer 1 unit, EventStream CRC32, SSE, catalog doc-sync & guardrail tests
 ```
 
 ---
@@ -65,31 +67,92 @@ bridges/
 | Inbound HTTP Method & Path | Protocol Family | Dispatched Handler & Wire Response Framing |
 | :--- | :--- | :--- |
 | `POST /` (`Action=AssumeRole*` / `GetCallerIdentity`) | AWS STS Query XML | Built-in `bridgecore/auth` STS Broker (`ASIA...` + KMS AEAD `SessionToken`). |
-| `POST /model/{modelId}/converse` | AWS Bedrock REST JSON | `bedrock.HandleConverse` → `application/json` (`output`, `usage`, `stopReason`, `metrics`). |
-| `POST /model/{modelId}/converse-stream` | AWS Bedrock EventStream | `bedrock.HandleConverseStream` → `Content-Type: application/vnd.amazon.eventstream` binary CRC32 frames. |
-| `POST /model/{modelId}/invoke` | AWS Bedrock Raw Model JSON | `bedrock.HandleInvokeModel` → Anthropic Messages (`:rawPredict`) or Gemini translation. |
-| `POST /model/{modelId}/invoke-with-response-stream` | AWS Bedrock EventStream | `bedrock.HandleInvokeStream` → EventStream frames with `{"bytes": "<base64-chunk>"}` payloads. |
-| `POST /openai/deployments/{deployment}/chat/completions` | Azure OpenAI REST / SSE | `aoai.HandleChatCompletions` → `application/json` (`stream=false`) or `text/event-stream` terminated by `data: [DONE]\n\n` (`stream=true`). |
-| `POST /openai/deployments/{deployment}/responses` | Azure OpenAI Responses API | `aoai.HandleResponses` → translates `input`, `instructions`, `tools`, `text.format` to `:generateContent`. |
-| `POST /openai/deployments/{deployment}/embeddings` | Azure OpenAI REST JSON | `aoai.HandleEmbeddings` → Vertex `:predict` (`outputDimensionality`) → OpenAI `{"object":"list","data":[{"embedding":[...]}]}`. |
-| `GET /healthz/live`, `GET /healthz/ready`, `GET /metrics` | Bridge Observability | Standard `bridgecore/telemetry` probes and Prometheus metrics. |
+| `POST /model/{modelId}/converse` | AWS Bedrock REST JSON | `bedrock.handleBedrockConverse` → routes by resolved publisher (`anthropic_raw_predict` `:rawPredict`, `openai_responses`, `openai_maas`, or `gemini_generate`) → `application/json` (`output`, `usage`, `stopReason`, `metrics`). |
+| `POST /model/{modelId}/converse-stream` | AWS Bedrock EventStream | `bedrock.handleBedrockConverse` (`stream=true`) → translates Anthropic SSE / OpenAI Responses SSE / MaaS SSE / Gemini SSE → `Content-Type: application/vnd.amazon.eventstream` binary CRC32 frames. |
+| `POST /model/{modelId}/invoke` | AWS Bedrock Raw Model JSON | `bedrock.handleBedrockInvoke` → Anthropic Messages (`:rawPredict` on `global`), OpenAI Responses/MaaS, Gemini `:generateContent`, or Vertex `:predict` embeddings. |
+| `POST /model/{modelId}/invoke-with-response-stream` | AWS Bedrock EventStream | `bedrock.handleBedrockInvoke` (`stream=true`) → EventStream frames with `{"bytes": "<base64-chunk>"}` payloads. |
+| `POST /openai/deployments/{deployment}/chat/completions`, `POST /openai/v1/chat/completions`, `POST /v1/chat/completions` | Azure OpenAI / OpenAI REST & SSE | `aoai.handleAOAIChatCompletions` → transparently translates `/chat/completions` ↔ Vertex `/publishers/openai/v1/responses` (or dispatches to `openai_maas`, `anthropic_raw_predict`, or direct `gemini_generate`) → `application/json` or `text/event-stream` terminated by `data: [DONE]\n\n`. |
+| `POST /openai/deployments/{deployment}/responses`, `POST /openai/v1/responses`, `POST /v1/responses` | Azure OpenAI / OpenAI Responses API | `aoai.handleAOAIResponses` → passes OpenAI Responses JSON/SSE straight through to Vertex `/publishers/openai/v1/responses` (`store: false` default), or translates to Anthropic/MaaS/Gemini when targeting those families. |
+| `POST /openai/deployments/{deployment}/embeddings`, `POST /openai/v1/embeddings`, `POST /v1/embeddings` | Azure OpenAI / OpenAI REST JSON | `aoai.handleAOAIEmbeddings` → Vertex `:predict` (`outputDimensionality`, `global` for `gemini-embedding-2`, `{region}` for `gemini-embedding-001`) → OpenAI `{"object":"list","data":[{"embedding":[...]}]}`. |
+| `GET /healthz/live`, `GET /healthz/ready`, `GET /metrics` | Bridge Observability | Standard `bridgecore/telemetry` probes and Prometheus metrics (including `gcp_bridge_semantic_rejections_total` for Tier-4 strict rejections). |
 
-*(Note: URL-encoded colons `%3A` in `{modelId}`, such as `anthropic.claude-sonnet-4-20250514-v1%3A0`, MUST be URL-unescaped before lookup in `MODEL_ROUTING_MAP`.)*
+*(Note: URL-encoded colons `%3A` in `{modelId}`, such as `anthropic.claude-sonnet-4-20250514-v1%3A0`, MUST be URL-unescaped before lookup. On deployment-less `/openai/v1/*` and `/v1/*` routes, the bridge resolves the model from the JSON body's `"model"` field.)*
 
 ---
 
 ## 3. Deep Protocol, Streaming & Guardrail Translation Specifications
 
-### 3.1 Default `MODEL_ROUTING_MAP` Resolution
+### 3.1 Strict 4-Tier Model Routing, `MODEL_ROUTING_MAP` & Published Translation Table (`F48`)
 
-If `MODEL_ROUTING_MAP` does not contain an explicit override for `{modelId}` or `{deployment}`, `config.go` applies deterministic prefix rules:
+`genai-bedrock-aoai` enforces **zero forced migration**: it never silently swaps a caller across model families. `ResolveRoute(rawModelID)` evaluates cleanly in four deterministic tiers:
 
-| Source Identifier Pattern | Target Vertex AI Resource & Endpoint Mode |
-| :--- | :--- |
-| `(?:us\.|eu\.|apac\.)?anthropic\.claude-.*` | `projects/{p}/locations/{l}/publishers/anthropic/models/{mapped}:rawPredict` (or `:generateContent` when `VERTEX_FORCE_GEMINI_TRANSLATION=true` or targeting `mockgcp`). |
-| `amazon\.titan-embed-.*` / `cohere\.embed-.*` / `text-embedding-.*` | `projects/{p}/locations/{l}/publishers/google/models/gemini-embedding-001:predict` (preserving caller `dimensions` / `outputDimensionality`). |
-| `gpt-4o-mini*` / `gpt-4.1-mini*` / `amazon.nova-lite*` / `amazon.nova-micro*` | `projects/{p}/locations/{l}/publishers/google/models/gemini-2.5-flash:generateContent`. |
-| `gpt-4o*` / `gpt-4.1*` / `o1*` / `o3*` / `*` (fallback) | `projects/{p}/locations/{l}/publishers/google/models/gemini-2.5-pro:generateContent`. |
+1. **Tier 1 — Explicit Operator `MODEL_ROUTING_MAP`:** Exact lookup (URL-unescaped key, then raw key) in JSON env `MODEL_ROUTING_MAP`. Target values may be full `projects/.../locations/.../publishers/.../models/...[:action]` paths, `publishers/.../models/...` paths, or shorthand GCP model IDs (`gemini-4-hydrogen`, `gemini-4-neon`, `claude-sonnet-4-6`, `claude-sonnet-5-5`, `gpt-6-luna`, `gpt-6.1-sol`, `openai/gpt-oss-120b-maas`, `gemini-embedding-2`).
+2. **Tier 2 — Published 1:1 Same-Family Translation Table (`model_catalog.go`):** Deterministic lookup across the published tables below (Anthropic Claude 4.x/5.x, OpenAI GPT-6 + prior-gen same-family mappings, and AWS Bedrock OpenAI MaaS).
+3. **Tier 3 — Direct Exact GCP Model Name Pass-Through:** Accepts exact Vertex AI model IDs directly on both AWS Bedrock and Azure OpenAI / OpenAI endpoints (Gemini 4 default tier and version-agnostic `gemini-*`, `gemini-embedding-*`, direct `claude-*`, direct `gpt-6*`, `openai/gpt-oss-*`, `publishers/.../models/...`, and `projects/.../locations/.../publishers/.../models/...`).
+4. **Tier 4 — Fail Closed (`Unsupported`):** Any model not matched in Tiers 1–3 fails closed with **HTTP `400 ValidationException`** (Bedrock) or **HTTP `404 DeploymentNotFound`** (Azure OpenAI / OpenAI), stamped with `X-Bridge-Error-Origin: bridge-semantic-strict` and incrementing `gcp_bridge_semantic_rejections_total` (`semantic_guard="genai.unsupported_model"`).
+
+#### 3.1a Tier 2 — AWS Bedrock Anthropic Claude (4.x & 5.x) → Vertex AI Anthropic Model Garden
+
+Cross-region AWS Bedrock inference prefixes (`us.`, `eu.`, `apac.`, `global.`) and trailing throughput profile tags (`:0`) are stripped deterministically before lookup. All entries target `locations/global` (`anthropic_raw_predict`).
+
+| Source Platform & Model ID Pattern | Canonical Target Vertex AI Model ID | Vertex AI Location | Mode |
+| :--- | :--- | :--- | :--- |
+| `(?:us.\|eu.\|apac.\|global.)?anthropic.claude-opus-5-5(?:-v[12])?(?::0)?` | `claude-opus-5-5` | `global` | `anthropic_raw_predict` |
+| `(?:us.\|eu.\|apac.\|global.)?anthropic.claude-sonnet-5-5(?:-v[12])?(?::0)?` | `claude-sonnet-5-5` | `global` | `anthropic_raw_predict` |
+| `(?:us.\|eu.\|apac.\|global.)?anthropic.claude-haiku-5-5(?:-v[12])?(?::0)?` | `claude-haiku-5-5` | `global` | `anthropic_raw_predict` |
+| `(?:us.\|eu.\|apac.\|global.)?anthropic.claude-opus-5(?:-v[12])?(?::0)?` | `claude-opus-5` | `global` | `anthropic_raw_predict` |
+| `(?:us.\|eu.\|apac.\|global.)?anthropic.claude-sonnet-5(?:-v[12])?(?::0)?` | `claude-sonnet-5` | `global` | `anthropic_raw_predict` |
+| `(?:us.\|eu.\|apac.\|global.)?anthropic.claude-fable-5(?:-v[12])?(?::0)?` | `claude-fable-5` | `global` | `anthropic_raw_predict` |
+| `(?:us.\|eu.\|apac.\|global.)?anthropic.claude-fable-5-1(?:-v[12])?(?::0)?` | `claude-fable-5-1` | `global` | `anthropic_raw_predict` |
+| `(?:us.\|eu.\|apac.\|global.)?anthropic.claude-fable-5-2(?:-v[12])?(?::0)?` | `claude-fable-5-2` | `global` | `anthropic_raw_predict` |
+| `(?:us.\|eu.\|apac.\|global.)?anthropic.claude-opus-4-8(?:-v[12])?(?::0)?` | `claude-opus-4-8` | `global` | `anthropic_raw_predict` |
+| `(?:us.\|eu.\|apac.\|global.)?anthropic.claude-opus-4-7(?:-v[12])?(?::0)?` | `claude-opus-4-7` | `global` | `anthropic_raw_predict` |
+| `(?:us.\|eu.\|apac.\|global.)?anthropic.claude-opus-4-6(?:-v[12])?(?::0)?` | `claude-opus-4-6` | `global` | `anthropic_raw_predict` |
+| `(?:us.\|eu.\|apac.\|global.)?anthropic.claude-sonnet-4-6(?:-v[12])?(?::0)?` | `claude-sonnet-4-6` | `global` | `anthropic_raw_predict` |
+| `(?:us.\|eu.\|apac.\|global.)?anthropic.claude-opus-4-5-20251101(?:-v[12])?(?::0)?` | `claude-opus-4-5@20251101` | `global` | `anthropic_raw_predict` |
+| `(?:us.\|eu.\|apac.\|global.)?anthropic.claude-sonnet-4-5-20250929(?:-v[12])?(?::0)?` | `claude-sonnet-4-5@20250929` | `global` | `anthropic_raw_predict` |
+| `(?:us.\|eu.\|apac.\|global.)?anthropic.claude-haiku-4-5-20251001(?:-v[12])?(?::0)?` | `claude-haiku-4-5@20251001` | `global` | `anthropic_raw_predict` |
+| `(?:us.\|eu.\|apac.\|global.)?anthropic.claude-opus-4-1-20250805(?:-v[12])?(?::0)?` | `claude-opus-4-1@20250805` | `global` | `anthropic_raw_predict` |
+| `(?:us.\|eu.\|apac.\|global.)?anthropic.claude-opus-4(?:-20250514)?(?:-v[12])?(?::0)?` | `claude-opus-4-6` *(unpinned)* / `claude-opus-4@20250514` *(date-pinned)* | `global` | `anthropic_raw_predict` |
+| `(?:us.\|eu.\|apac.\|global.)?anthropic.claude-sonnet-4(?:-20250514)?(?:-v[12])?(?::0)?` | `claude-sonnet-4-6` *(unpinned)* / `claude-sonnet-4@20250514` *(date-pinned)* | `global` | `anthropic_raw_predict` |
+| `(?:us.\|eu.\|apac.\|global.)?anthropic.claude-<family>-<YYYYMMDD>(?:-v[12])?(?::0)?` | `claude-<family>@<YYYYMMDD>` | `global` | `anthropic_raw_predict` |
+
+#### 3.1b Tier 2 — OpenAI / Azure OpenAI & Bedrock OpenAI MaaS → Vertex AI OpenAI Publisher
+
+OpenAI's frontier models on Vertex AI Model Garden execute natively via the Vertex AI OpenAI Responses API at `POST https://aiplatform.googleapis.com/v1/projects/{project}/locations/global/publishers/openai/v1/responses` (`openai_responses`). Because Vertex AI does not expose `publishers/openai/v1/chat/completions`, the bridge transparently translates `/chat/completions` ↔ `/v1/responses` and passes `/responses` straight through. Open-weight Bedrock `openai.gpt-oss-*` models route via `endpoints/openapi/chat/completions` (`openai_maas`).
+
+| Source Platform & Model ID / Deployment | Canonical Target Vertex AI Model ID | Vertex AI Endpoint / Location | Mode |
+| :--- | :--- | :--- | :--- |
+| `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-astra`, `gpt-6-luna` | Preserved verbatim (`gpt-6*`) | `publishers/openai/v1/responses` (`global`) | `openai_responses` |
+| `o1`, `o1-pro`, `o3`, `o3-pro`, `gpt-5-pro`, `gpt-5.2-pro`, `gpt-5-codex` *(prior-gen frontier reasoning / Codex)* | `gpt-6.2-astra` | `publishers/openai/v1/responses` (`global`) | `openai_responses` |
+| `gpt-4o`, `gpt-4.1`, `gpt-4-turbo`, `gpt-5`, `gpt-5.1`, `gpt-5.2`, `o3-mini`, `o4-mini` *(prior-gen flagship & general coding)* | `gpt-6.1-sol` | `publishers/openai/v1/responses` (`global`) | `openai_responses` |
+| `gpt-4o-mini`, `gpt-4.1-mini`, `gpt-4.1-nano`, `gpt-5-mini`, `gpt-5-nano`, `gpt-35-turbo`, `gpt-3.5-turbo` *(fast mini/nano)* | `gpt-6-luna` | `publishers/openai/v1/responses` (`global`) | `openai_responses` |
+| `(?:us.\|eu.\|apac.\|global.)?openai.gpt-oss-120b(?:-1)?(?::0)?` | `openai/gpt-oss-120b-maas` | `endpoints/openapi/chat/completions` (`global`) | `openai_maas` |
+| `(?:us.\|eu.\|apac.\|global.)?openai.gpt-oss-20b(?:-1)?(?::0)?` | `openai/gpt-oss-20b-maas` | `endpoints/openapi/chat/completions` (`global`) | `openai_maas` |
+
+#### 3.1c Tier 3 — Direct Exact GCP Model Name Pass-Through (Bedrock + AOAI APIs)
+
+Callers using AWS Bedrock SDKs, Azure OpenAI SDKs, or OpenAI SDKs can pass exact Vertex AI model names directly to evaluate or adopt GCP models without rewriting client libraries:
+
+| Caller Input Format | Resolved Vertex AI Resource & Location | Mode |
+| :--- | :--- | :--- |
+| **Gemini 4 (Default Gemini Tier):** `gemini-4-hydrogen` *(fast daily driver)*, `gemini-4-neon` *(balanced high-performance)*, `gemini-4-argon` *(fast efficient reasoning)*, `gemini-4-carbon` *(deep frontier reasoning)* — plus any `gemini-*` *(version-agnostic: `gemini-3.8-flash`, `gemini-3.1-flash-lite`, `gemini-3.1-pro-preview`, future `gemini-5*`)* | `projects/{p}/locations/global/publishers/google/models/{model}` | `gemini_generate` |
+| `gemini-embedding-2` | `projects/{p}/locations/global/publishers/google/models/gemini-embedding-2` | `vertex_embed` |
+| `gemini-embedding-*` *(e.g., `gemini-embedding-001`)* | `projects/{p}/locations/{region}/publishers/google/models/{model}` | `vertex_embed` |
+| Direct `claude-*` *(4.x & 5.x — e.g., `claude-sonnet-4-6`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-haiku-5-5`)* | `projects/{p}/locations/global/publishers/anthropic/models/{model}` | `anthropic_raw_predict` |
+| Direct `gpt-6*` *(and `gpt-7*` via explicit publisher path)* | `projects/{p}/locations/global/publishers/openai/v1/responses` (`model` preserved) | `openai_responses` |
+| `openai/gpt-oss-*` *(e.g., `openai/gpt-oss-120b-maas`, `openai/gpt-oss-20b-maas`)* | `projects/{p}/locations/global/endpoints/openapi/chat/completions` (`model` preserved) | `openai_maas` |
+| `publishers/{pub}/models/{id}` or `projects/{p}/locations/{loc}/publishers/{pub}/models/{id}` | Preserved verbatim (`global` or explicit `{loc}`) | Inferred from `{pub}` (`anthropic` → `anthropic_raw_predict`, `openai` + `*-maas` → `openai_maas`, `openai` → `openai_responses`, `gemini-embedding-*` → `vertex_embed`, `google` → `gemini_generate`) |
+
+*(Note on Gemini 4 Inference Parameters: Gemini 4 uses dynamic thinking budgets and ignores legacy `temperature` / `top_p` / `top_k` sampling fields; allow sufficient `max_tokens` / `max_output_tokens`, e.g. `>= 256`, to avoid truncating visible output after thinking tokens.)*
+
+#### 3.1d Tier 4 — Unsupported Unmapped Models & Explicit `MODEL_ROUTING_MAP` Opt-In
+
+| Unmapped Pattern | Default Decision | Explicit Opt-In Example (`MODEL_ROUTING_MAP`) |
+| :--- | :--- | :--- |
+| `amazon.nova-*`, `amazon.titan-*`, `ai21.*`, `cohere.*`, `meta.llama*` *(unmapped)* | **Unsupported** (`400 ValidationException`, `X-Bridge-Error-Origin: bridge-semantic-strict`) | `'{"amazon.nova-lite-v1:0":"gemini-4-hydrogen"}'` |
+| `text-embedding-3-small`, `text-embedding-3-large`, `text-embedding-ada-002`, `amazon.titan-embed-*` *(unmapped embeddings)* | **Unsupported** (`404 DeploymentNotFound` / `400 ValidationException`, `X-Bridge-Error-Origin: bridge-semantic-strict`) | `'{"text-embedding-3-small":"gemini-embedding-2"}'` |
+| Arbitrary custom AOAI deployments (`my-prod-chat`, `finance-assistant`) or unsupported families (`dall-e-*`, `tts-*`) | **Unsupported** (`404 DeploymentNotFound`, `X-Bridge-Error-Origin: bridge-semantic-strict`) | `'{"my-prod-chat":"gpt-6.1-sol","finance-assistant":"gemini-4-neon"}'` |
 
 ### 3.2 Google Cloud Model Armor Guardrail Contract (`modelarmor.go`)
 
@@ -190,6 +253,6 @@ Wraps `../_shared` (`listen_port = 8092`, `source_cloud = "multi-cloud"`) and pr
 
 ## 5. Scaling, Quotas & Conformance Exit Criteria
 
-1. **Embedding Vector Space Incompatibility Alert (`LIM-T201-01`):** Switching runtime embedding calls from OpenAI `text-embedding-3-*` / Titan to `gemini-embedding-001` preserves vector *dimensionality* (`outputDimensionality = 1536`), avoiding database DDL changes, **but vector cosine spaces are model-specific**—existing stored vectors MUST be re-embedded via a one-time Vertex Batch Prediction job before query cutover.
+1. **Embedding Vector Space Incompatibility Alert (`LIM-T201-01`):** Switching runtime embedding calls from OpenAI `text-embedding-3-*` / Titan to `gemini-embedding-2` or `gemini-embedding-001` (via direct pass-through or explicit `MODEL_ROUTING_MAP` opt-in) preserves vector *dimensionality* (`outputDimensionality = 1536`), avoiding database DDL changes, **but vector cosine spaces are model-specific**—existing stored vectors MUST be re-embedded via a one-time Vertex Batch Prediction job before query cutover.
 2. **Vertex Dynamic Shared Quota (DSQ) & Regional Failover (`SCALE-T201-01`):** Maps Vertex `429 RESOURCE_EXHAUSTED` to Bedrock `429 ThrottlingException` / Azure `429 Too Many Requests` (`Retry-After` + `X-Bridge-Error-Origin: gcp-quota`) and supports comma-separated fallback locations (`VERTEX_FALLBACK_LOCATIONS=us-east5,global`).
 3. **Mandatory Verification Gates:** Must pass `go test -race ./internal/genai/...`, `sdks/*/core` test suites across all 5 languages, `terraform test` in `terraform/modules/genai-bedrock-aoai`, and E2E tests `E2E-T1-F28-01`, `E2E-T1-F28-05`, `E2E-T2-F28-01`, `E2E-T2-F28-05`, and `E2E-T4-11`.

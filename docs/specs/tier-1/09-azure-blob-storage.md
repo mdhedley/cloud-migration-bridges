@@ -277,11 +277,11 @@ Uri signedDownloadUri = blob.GenerateSasUri(BlobSasPermissions.Read, DateTimeOff
 StorageClient nativeGcs = ((GcpBlobClient)blob).Native;
 ```
 
-### 6.2 Python (`gcp-bridge-azure-storage-blob`) — `azure.storage.blob`
+### 6.2 Python (`cloud-migration-bridges-azure-blob-storage`) — `azure.storage.blob`
 
 ```python
 from datetime import datetime, timedelta, timezone
-from gcp_bridge.azure.storage.blob import GcpBlobServiceClient
+from cloud_migration_bridges.azure.blob import GcpBlobServiceClient
 from google.cloud import storage
 
 service = GcpBlobServiceClient(project_id="prod-media-gcp", bucket_prefix="prod-media-")
@@ -296,10 +296,10 @@ with blob_client.with_audit_actor(oidc_token=entra_bearer_jwt, reason="invoice-p
 gcs_client: storage.Client = service.native
 ```
 
-### 6.3 TypeScript / Node.js (`@gcp-bridge/azure-storage-blob`) — `@azure/storage-blob`
+### 6.3 TypeScript / Node.js (`@cloud-migration-bridges/azure-blob-storage`) — `@azure/storage-blob`
 
 ```typescript
-import { GcpBlobServiceClient } from "@gcp-bridge/azure-storage-blob";
+import { GcpBlobServiceClient } from "@cloud-migration-bridges/azure-blob-storage";
 import { Storage } from "@google-cloud/storage";
 
 const blobService = new GcpBlobServiceClient({

@@ -436,15 +436,15 @@ Stage 2 SDKs communicate **directly with Google Cloud Pub/Sub over gRPC** using 
 
 | Language | Package Name | Wrapped Source API Surface | `.native` Escape Hatch Type |
 | :--- | :--- | :--- | :--- |
-| **Python** | `gcp-bridge-aws-sqs-sns` | `boto3.client("sqs")`, `boto3.client("sns")` | `google.cloud.pubsub_v1.PublisherClient` & `SubscriberClient` |
+| **Python** | `cloud-migration-bridges-aws-sqs-sns` | `boto3.client("sqs")`, `boto3.client("sns")` | `google.cloud.pubsub_v1.PublisherClient` & `SubscriberClient` |
 | **TypeScript / Node.js** | `@cloud-migration-bridges/aws-sqs-sns` | `@aws-sdk/client-sqs` (`SQSClient` + Commands), `@aws-sdk/client-sns` | `@google-cloud/pubsub` (`PubSub`) |
 | **Java** | `io.github.mdhedley:aws-sqs-sns` | `software.amazon.awssdk.services.sqs.SqsClient` / `SqsAsyncClient` & `SnsClient` | `com.google.cloud.pubsub.v1.Publisher` / `SubscriberStub` |
 | **C# / .NET** | `CloudMigrationBridges.Aws.SqsSns` | `Amazon.SQS.IAmazonSQS`, `Amazon.SimpleNotificationService.IAmazonSimpleNotificationService` | `Google.Cloud.PubSub.V1.PublisherServiceApiClient` & `SubscriberServiceApiClient` |
 | **Go** | `github.com/mdhedley/cloud-migration-bridges/sdks/go/awssqssns` | `*sqs.Client` / `*sns.Client` interface-compatible methods | `*pubsub.Client` (`cloud.google.com/go/pubsub/v2`) |
 
-### 7.1 Python (`gcp-bridge-aws-sqs-sns`)
+### 7.1 Python (`cloud-migration-bridges-aws-sqs-sns`)
 ```python
-from gcp_bridge_aws_sqs_sns import SQSBridgeClient, SNSBridgeClient
+from cloud_migration_bridges.aws.sqs_sns import SQSBridgeClient, SNSBridgeClient
 
 sqs = SQSBridgeClient(project_id="my-gcp-proj")
 sns = SNSBridgeClient(project_id="my-gcp-proj")

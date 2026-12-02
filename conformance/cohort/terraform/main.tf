@@ -383,14 +383,6 @@ resource "google_cloud_run_v2_service" "bridge" {
       }
 
       dynamic "env" {
-        for_each = each.key == "genai-bedrock-aoai" ? [1] : []
-        content {
-          name  = "VERTEX_FORCE_GEMINI_TRANSLATION"
-          value = "true"
-        }
-      }
-
-      dynamic "env" {
         for_each = each.key == "aws-kinesis" ? [1] : []
         content {
           name  = "KINESIS_ITERATOR_HMAC_KEY"

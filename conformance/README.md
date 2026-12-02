@@ -8,14 +8,24 @@ This workspace implements the **3-Layer Testing Architecture** and **CI FinOps G
 conformance/
 ├── README.md
 ├── vectors/                    # Layer 1 (Local & PR, $0): Language-neutral YAML/JSON golden codec,
-│                               # AST/SQL compilation, and error-mapping vectors for Go/Py/TS/Java/C#
+│                               # crypto, query/filter (1,500+ oracle vectors), and upstream spec locks
+├── queries/                    # F37 4-way differential query conformance & oracle recorders
 ├── emulators/                  # Layer 2 (Local & PR, $0): Docker Compose stack running official
 │                               # Spanner, Firestore, Bigtable, Pub/Sub, and GCS local emulators
-├── mockgcp/                    # Layer 2 (Local & PR, $0): Deterministic Go gRPC contract mocks & I/O
-│                               # header verifiers for Cloud KMS, Secret Manager, Tasks, and GCP STS
+├── mockgcp/                    # Layer 2 (Local & PR, $0): Deterministic Go gRPC/HTTP contract mocks
+│                               # for KMS, Secret Manager, Tasks, STS, Vertex Model Garden & Model Armor
+├── e2e/                        # Layer 2 (Local & PR, $0): 328-test opaque-box E2E suite (Tiers 1-4)
+├── frameworks/                 # F34 unmodified 5-language ORM & framework conformance suite
+├── chaos/                      # F39 Mini-Jepsen linearizability & messaging lease-expiry chaos
+├── storage-gauntlet/           # F40 S3/Azurite, >32-block Compose, rclone & Terraform lock tests
+├── bilingual-fuzz/             # F42 stateful Stage 1 <-> Stage 3 BILINGUAL_NATIVE ping-pong fuzzer
+├── asl-and-events/             # F43 Step Functions ASL & Lambda/Functions event-envelope corpus
+├── canary/polyglot/            # F32 weekly unpinned @latest 5-language SDK wire canary
 └── cohort/                     # Layer 3 (Weekly Test Train + Optional Local Dev Sandbox):
-    └── cohort-catalog.json     # 10 permissively licensed (Apache-2.0/MIT/MIT-0) AWS & Azure GitHub
-                                # apps giving 100% coverage of all 12 Tier-1 bridges & 5 languages
+    ├── cohort-catalog.json     # 14 permissively licensed (Apache-2.0/MIT/MIT-0) AWS & Azure GitHub
+    │                           # apps giving 100% coverage of all 15 bridges (Tier-1 + Tier-2) & 5 langs
+    ├── terraform/              # Ephemeral live-GCP micro-stack (100-PU Spanner, Cloud Run, kind)
+    └── runner/                 # Live cohort adapters C-01..C-14 + F46d live Cloud Run quickstart probe
 ```
 
 ## Execution Model & FinOps Guardrails

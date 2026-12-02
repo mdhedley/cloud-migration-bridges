@@ -307,7 +307,7 @@ All Stage 2 libraries implement the exact method signatures and exception types 
 
 ### 6.1 Python (`cloud-migration-bridges-secrets-kms`)
 ```python
-from gcp_bridges.aws import secretsmanager, kms
+from cloud_migration_bridges.secrets_config_kms import secretsmanager, kms
 from google.cloud import secretmanager_v1
 
 # Drop-in replacement for boto3.client("secretsmanager")
@@ -329,10 +329,10 @@ native_sm: secretmanager_v1.SecretManagerServiceClient = sm_client.native
 secret_meta = native_sm.get_secret(name="projects/acme-prod/secrets/prod__payments__stripe-key")
 ```
 
-### 6.2 TypeScript / Node.js (`@gcp-bridges/secrets-config-kms`)
+### 6.2 TypeScript / Node.js (`@cloud-migration-bridges/secrets-config-kms`)
 ```typescript
-import { SecretsManagerBridgeClient, GetSecretValueCommand } from "@gcp-bridges/secrets-config-kms/aws-secrets";
-import { SecretClient as KeyVaultSecretBridgeClient } from "@gcp-bridges/secrets-config-kms/azure-keyvault";
+import { SecretsManagerBridgeClient, GetSecretValueCommand } from "@cloud-migration-bridges/secrets-config-kms";
+import { SecretClient as KeyVaultSecretBridgeClient } from "@cloud-migration-bridges/secrets-config-kms";
 
 // AWS SDK v3 command-pattern compatibility
 const sm = new SecretsManagerBridgeClient({ projectId: "acme-prod", cacheTtlMs: 60_000 });

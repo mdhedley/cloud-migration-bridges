@@ -8,7 +8,7 @@ We classify every major AWS and Azure workload dependency into three categories:
 
 - **Category 0 — Native / First-Party GCP Compatibility (No Custom Bridge Needed):** GCP already speaks the exact wire protocol natively or provides an official supported proxy/interface. Teams should migrate directly via Terraform.
 - **Tier 1 — Core Proprietary Lock-In Bridges (12 Full Specifications):** High-adoption AWS and Azure services with proprietary wire protocols (`X-Amz-Target`, Smithy CBOR, Query/XML, Azure REST `x-ms-version`, Microsoft AMQP 1.0 extensions, or serverless runtime APIs) that block lift-and-shift migrations to GCP.
-- **Tier 2 — Extended Ecosystem Roadmap Bridges (3 Specifications):** High-value emerging and orchestration surfaces (GenAI APIs, state-machine workflows, and customer identity) targeted for Phase 2+.
+- **Tier 2 — Extended Ecosystem Bridges (3 Full Specifications, Implemented):** High-value GenAI inference/Model Garden routing, state-machine workflows, and customer identity bridges (`genai-bedrock-aoai`, `workflows-stepfunctions`, `identity-cognito-entra`).
 
 ---
 
@@ -19,7 +19,7 @@ Before deploying a `cloud-migration-bridges` artifact, verify whether the source
 | Domain | AWS Source | Azure Source | Native GCP Target & Wire Compatibility | Remaining Gap? |
 |---|---|---|---|---|
 | **Relational PostgreSQL / MySQL** | RDS / Aurora (PG, MySQL) | Azure Database for PG / MySQL | **AlloyDB for PostgreSQL**, **Cloud SQL**, **Spanner PostgreSQL Interface** | None (standard PG/MySQL wire protocols; migrate data via DMS). |
-| **SQL Server** | RDS for SQL Server / Babelfish | Azure SQL Database / Managed Instance | **Cloud SQL for SQL Server** | None for lift-and-shift TDS; T-SQL → PG requires schema refactoring. |
+| **SQL Server** | RDS for SQL Server (TDS) / T-SQL-on-PG Bridges | Azure SQL Database / Managed Instance | **Cloud SQL for SQL Server** | None for lift-and-shift TDS; T-SQL → PG requires schema refactoring. |
 | **MongoDB Wire Protocol** | Amazon DocumentDB | Azure Cosmos DB for MongoDB (RU & vCore) | **Firestore with MongoDB Compatibility** (GA) | None — native MongoDB wire protocol (`mongosh` / standard drivers) with up to 16 MiB docs, text/geo search, and TTL. |
 | **Apache Cassandra CQL** | Amazon Keyspaces | Azure Cosmos DB for Apache Cassandra | **Cloud Bigtable** + official `cassandra-bigtable-proxy` / Java CQL client | Minimal (UDTs/tuples require schema mapping; proxy + ZDM already maintained by Google). |
 | **In-Memory Cache** | ElastiCache / MemoryDB (Redis/Valkey/Memcached) | Azure Cache for Redis / Managed Redis | **Memorystore for Valkey**, **Memorystore for Redis Cluster**, **Memorystore for Memcached** | None (native RESP2/RESP3 & Memcached wire protocols). |

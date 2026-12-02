@@ -15,7 +15,6 @@ import datetime
 import hashlib
 import json
 import os
-import re
 import sys
 import tempfile
 import threading
@@ -26,11 +25,11 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Callable
 
-sys.dont_write_bytecode = True
-
 from .. import wire
 from ..framework import HttpResponse, TestCase, TestContext
 from .wave4_ga_tier2 import run_asl_transpiler
+
+sys.dont_write_bytecode = True
 
 
 # ---------------------------------------------------------------------------
@@ -94,7 +93,7 @@ def _safe_cbor_decode(ctx: TestContext, raw: bytes, label: str) -> Any:
         return wire.cbor_decode(raw)
     except (ValueError, TypeError) as exc:
         ctx.fail(f"{label}: CBOR decode error: {exc}; raw={raw[:160]!r}")
-        raise AssertionError("unreachable")
+        raise AssertionError("unreachable") from exc
 
 
 def _safe_eventstream_decode(ctx: TestContext, raw: bytes, label: str) -> list[tuple[dict[str, Any], bytes]]:
@@ -102,7 +101,7 @@ def _safe_eventstream_decode(ctx: TestContext, raw: bytes, label: str) -> list[t
         return wire.eventstream_decode(raw)
     except (ValueError, TypeError) as exc:
         ctx.fail(f"{label}: EventStream decode error: {exc}")
-        raise AssertionError("unreachable")
+        raise AssertionError("unreachable") from exc
 
 
 def _safe_b64_decode(ctx: TestContext, raw: Any, label: str) -> bytes:
@@ -115,7 +114,7 @@ def _safe_b64_decode(ctx: TestContext, raw: Any, label: str) -> bytes:
         return base64.b64decode(raw)
     except (ValueError, TypeError, binascii.Error) as exc:
         ctx.fail(f"{label}: invalid base64: {exc}")
-        raise AssertionError("unreachable")
+        raise AssertionError("unreachable") from exc
 
 
 def _verify_cohort_entry(ctx: TestContext, cohort_id: str, expected_bridges: set[str]) -> dict[str, Any]:
@@ -840,7 +839,7 @@ def _t4_11(ctx: TestContext) -> None:
 
     r_emb = ctx.http_request(
         "POST",
-        ctx.url("genai-bedrock-aoai", "/openai/deployments/text-embedding-3-small/embeddings?api-version=2024-06-01", subservice_env="AZURE_OPENAI_ENDPOINT"),
+        ctx.url("genai-bedrock-aoai", "/openai/deployments/gemini-embedding-2/embeddings?api-version=2024-06-01", subservice_env="AZURE_OPENAI_ENDPOINT"),
         headers=auth,
         body=json.dumps({"input": "cloud migration notes", "dimensions": 1536}),
     )
@@ -1000,7 +999,7 @@ def _t4_13(ctx: TestContext) -> None:
 
 def _t4_14(ctx: TestContext) -> None:
     # Full 3-Stage Evolution & Supply-Chain Certification
-    portal_dir = ctx.require_dir("docs", "portal")
+    ctx.require_dir("docs", "portal")
     pb_dir = ctx.require_dir("docs", "playbooks")
     bench_dir = ctx.require_dir("docs", "benchmarks")
     df = ctx.require_file("bridges", "Dockerfile.bridge").read_text(encoding="utf-8")

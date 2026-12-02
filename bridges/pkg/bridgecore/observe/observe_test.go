@@ -880,14 +880,23 @@ func TestSanitizeAndPassiveCosmosQueryFieldRedaction(t *testing.T) {
 			t.Fatalf("pQuery.Close: %v", err)
 		}
 		queryOut := passiveQueryBuf.String()
-		for _, forbidden := range []string{"users", "loc", "@pt", "500", "AKIAIOSFODNN7EXAMPLE", "ST_SECRET_KEY"} {
-			if strings.Contains(queryOut, forbidden) {
-				t.Fatalf("passive QueryItems leaked %q in %s", forbidden, queryOut)
-			}
-		}
 		var querySummary SummaryRecord
 		if err := json.Unmarshal([]byte(strings.TrimSpace(queryOut)), &querySummary); err != nil {
 			t.Fatalf("unmarshal querySummary: %v", err)
+		}
+		// Blank out live RFC3339Nano Timestamp before scanning serialized summary fields
+		// so numeric literals like "500" cannot spuriously match nanosecond wall-clock digits.
+		scrubbed := querySummary
+		scrubbed.Timestamp = ""
+		scrubbedBytes, err := json.Marshal(scrubbed)
+		if err != nil {
+			t.Fatalf("marshal scrubbed querySummary: %v", err)
+		}
+		scrubbedOut := string(scrubbedBytes)
+		for _, forbidden := range []string{"users", "loc", "@pt", "500", "AKIAIOSFODNN7EXAMPLE", "ST_SECRET_KEY"} {
+			if strings.Contains(scrubbedOut, forbidden) || strings.Contains(querySummary.SQLSkeleton, forbidden) {
+				t.Fatalf("passive QueryItems leaked %q in %s", forbidden, scrubbedOut)
+			}
 		}
 		want := "SELECT COUNT(0) FROM #root #ident WHERE ST_DISTANCE(#ident, @p) < 0 AND #fn(0) = 0 AND #fn(0) = 0"
 		if querySummary.SQLSkeleton != want {

@@ -13,11 +13,13 @@ Pure Python 3.12 stdlib; zero internal Go imports; zero dummy/mock passes.
 from __future__ import annotations
 
 import base64
+import binascii
 import copy
 import json
-import os
 import re
 import shutil
+import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -25,10 +27,10 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-sys.dont_write_bytecode = True
-
 from .. import wire
-from ..framework import CmdResult, HttpResponse, TestCase, TestContext
+from ..framework import HttpResponse, TestCase, TestContext
+
+sys.dont_write_bytecode = True
 
 
 # ---------------------------------------------------------------------------
@@ -97,9 +99,9 @@ def _find_benchmark_report(ctx: TestContext, bench_dir: Path) -> tuple[Path, dic
     path = candidates[0]
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
-    except Exception as exc:
+    except (OSError, ValueError) as exc:
         ctx.fail(f"Invalid benchmark JSON in {path.name}: {exc}")
-        raise AssertionError("unreachable")
+        raise AssertionError("unreachable") from exc
     ctx.assert_true(isinstance(doc, dict), f"Benchmark report {path.name} must be a JSON object")
     return path, doc
 
@@ -304,9 +306,9 @@ def _decode_jwt_payload(ctx: TestContext, token: str, label: str) -> dict[str, A
     try:
         raw = base64.urlsafe_b64decode(parts[1] + pad)
         doc = json.loads(raw.decode("utf-8"))
-    except Exception as exc:
+    except (ValueError, binascii.Error) as exc:
         ctx.fail(f"{label}: invalid JWT payload: {exc}")
-        raise AssertionError("unreachable")
+        raise AssertionError("unreachable") from exc
     ctx.assert_true(isinstance(doc, dict), f"{label}: JWT payload must be dict")
     return doc
 
@@ -612,9 +614,9 @@ def _load_portal_json(ctx: TestContext, portal_dir: Path) -> tuple[Path, Any]:
     p = cands[0]
     try:
         return p, json.loads(p.read_text(encoding="utf-8"))
-    except Exception as exc:
+    except (OSError, ValueError) as exc:
         ctx.fail(f"Invalid portal JSON {p.name}: {exc}")
-        raise AssertionError("unreachable")
+        raise AssertionError("unreachable") from exc
 
 
 def _extract_portal_bridges(data: Any) -> dict[str, dict[str, Any]]:
@@ -784,7 +786,7 @@ def _t2_f27_05(ctx: TestContext) -> None:
         raw = jf.read_text(encoding="utf-8")
         try:
             json.loads(raw)
-        except Exception as exc:
+        except ValueError as exc:
             ctx.fail(f"Malformed JSON in {jf.relative_to(ctx.repo_root)}: {exc}")
         ctx.assert_not_in(": NaN", raw, f"NaN literal in {jf.name}")
         ctx.assert_false(
@@ -841,48 +843,185 @@ def run_asl_transpiler(
     return res_sub, yaml_sub, "subcommand"
 
 
+def _free_loopback_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _resolve_genai_binary(ctx: TestContext, build_dir: Path) -> Path | None:
+    env_bin = ctx.env.get("E2E_BIN_GENAI_BEDROCK_AOAI", "").strip()
+    if env_bin:
+        p = Path(env_bin)
+        if not p.is_file():
+            ctx.fail(f"E2E_BIN_GENAI_BEDROCK_AOAI points to missing binary: {env_bin!r}")
+        return p
+    local_bin = ctx.repo_path("bin", "genai-bedrock-aoai")
+    if local_bin.is_file():
+        return local_bin
+    cmd_dir = ctx.repo_path("bridges", "cmd", "genai-bedrock-aoai")
+    if (ctx.repo_path("bridges", "go.mod")).is_file() and cmd_dir.is_dir():
+        out_bin = build_dir / "genai-bedrock-aoai"
+        res = ctx.run_cmd(
+            ["go", "build", "-o", str(out_bin), "./cmd/genai-bedrock-aoai"],
+            cwd=ctx.repo_path("bridges"),
+            timeout=max(ctx.timeout, 60.0),
+        )
+        ctx.assert_exit_code(res, 0, "go build genai-bedrock-aoai for MODEL_ROUTING_MAP opt-in check")
+        return out_bin
+    return None
+
+
 def _t1_f28_01(ctx: TestContext) -> None:
     auth = {"Authorization": f"Bearer {_valid_test_oidc_jwt('genai-t1@corp.com')}", "Content-Type": "application/json"}
-    model_id = "anthropic.claude-sonnet-4-20250514-v1:0"
 
-    r_conv = ctx.http_request(
-        "POST",
-        ctx.url("genai-bedrock-aoai", f"/model/{model_id}/converse", subservice_env="AWS_ENDPOINT_URL_BEDROCK_RUNTIME"),
-        headers={**auth, "X-Amzn-Bedrock-GuardrailIdentifier": "e2e-armor"},
-        body=json.dumps({"messages": [{"role": "user", "content": [{"text": "Say hello in 3 words."}]}]}),
-    )
-    ctx.assert_status(r_conv, 200, "Bedrock Converse")
-    cdoc = r_conv.json_dict()
-    ctx.assert_json_keys(cdoc, ("output", "usage", "stopReason"), "Bedrock Converse response")
-    ctx.assert_json_keys(cdoc["usage"], ("inputTokens", "outputTokens"), "Bedrock Converse usage")
+    # 1. Bedrock Anthropic Claude 4.6 & 5.5 -> :rawPredict / :streamRawPredict (Anthropic-framed, never silent Gemini)
+    for model_id in ("anthropic.claude-sonnet-4-6", "anthropic.claude-sonnet-5-5"):
+        r_conv = ctx.http_request(
+            "POST",
+            ctx.url("genai-bedrock-aoai", f"/model/{model_id}/converse", subservice_env="AWS_ENDPOINT_URL_BEDROCK_RUNTIME"),
+            headers={**auth, "X-Amzn-Bedrock-GuardrailIdentifier": "e2e-armor"},
+            body=json.dumps({"messages": [{"role": "user", "content": [{"text": "Say hello in 3 words."}]}]}),
+        )
+        ctx.assert_status(r_conv, 200, f"Bedrock Converse ({model_id})")
+        cdoc = r_conv.json_dict()
+        ctx.assert_json_keys(cdoc, ("output", "usage", "stopReason"), f"Bedrock Converse response ({model_id})")
+        ctx.assert_json_keys(cdoc["usage"], ("inputTokens", "outputTokens"), f"Bedrock Converse usage ({model_id})")
+        ctx.assert_not_in("mockgcp-gemini-response", r_conv.text(), f"Bedrock Converse ({model_id}) must not fall back to Gemini")
+        if "mockgcp-" in r_conv.text():
+            ctx.assert_in("mockgcp-anthropic-", r_conv.text(), f"Bedrock Converse ({model_id}) expected Anthropic mockgcp frame")
 
-    r_stream = ctx.http_request(
-        "POST",
-        ctx.url("genai-bedrock-aoai", f"/model/{model_id}/converse-stream", subservice_env="AWS_ENDPOINT_URL_BEDROCK_RUNTIME"),
-        headers={**auth, "Accept": "application/vnd.amazon.eventstream"},
-        body=json.dumps({"messages": [{"role": "user", "content": [{"text": "Count 1 2 3."}]}]}),
-    )
-    ctx.assert_status(r_stream, 200, "Bedrock ConverseStream")
-    ctx.assert_header(r_stream, "content-type", contains="application/vnd.amazon.eventstream")
-    try:
-        frames = wire.eventstream_decode(r_stream.body)
-    except ValueError as exc:
-        ctx.fail(f"Bedrock EventStream CRC/framing invalid: {exc}")
-        return
-    ctx.assert_true(len(frames) >= 1, "Bedrock ConverseStream must emit >=1 binary EventStream frame")
-    ctx.assert_true(any(h.get(":message-type") == "event" for h, _ in frames), "Expected :message-type == event frame")
+        r_stream = ctx.http_request(
+            "POST",
+            ctx.url("genai-bedrock-aoai", f"/model/{model_id}/converse-stream", subservice_env="AWS_ENDPOINT_URL_BEDROCK_RUNTIME"),
+            headers={**auth, "Accept": "application/vnd.amazon.eventstream"},
+            body=json.dumps({"messages": [{"role": "user", "content": [{"text": "Count 1 2 3."}]}]}),
+        )
+        ctx.assert_status(r_stream, 200, f"Bedrock ConverseStream ({model_id})")
+        ctx.assert_header(r_stream, "content-type", contains="application/vnd.amazon.eventstream")
+        try:
+            frames = wire.eventstream_decode(r_stream.body)
+        except ValueError as exc:
+            ctx.fail(f"Bedrock EventStream CRC/framing invalid ({model_id}): {exc}")
+            return
+        ctx.assert_true(len(frames) >= 1, f"Bedrock ConverseStream ({model_id}) must emit >=1 binary EventStream frame")
+        ctx.assert_true(any(h.get(":message-type") == "event" for h, _ in frames), f"Expected :message-type == event frame ({model_id})")
+        raw_payloads = b"".join(p for _, p in frames).decode("utf-8", errors="replace")
+        ctx.assert_not_in("mockgcp-stream-chunk", raw_payloads, f"Bedrock ConverseStream ({model_id}) must not hit Gemini stream")
+        if "mockgcp-" in raw_payloads:
+            ctx.assert_in("mockgcp-anthropic-stream", raw_payloads, f"Bedrock ConverseStream ({model_id}) expected Anthropic SSE translation")
 
+    # 2. AOAI gpt-4o /chat/completions SSE + native gpt-6-luna /openai/v1/responses -> /publishers/openai/v1/responses
     r_aoai = ctx.http_request(
         "POST",
         ctx.url("genai-bedrock-aoai", "/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21", subservice_env="AZURE_OPENAI_ENDPOINT"),
         headers=auth,
         body=json.dumps({"messages": [{"role": "user", "content": "hi"}], "stream": True}),
     )
-    ctx.assert_status(r_aoai, 200, "Azure OpenAI SSE chat completions")
+    ctx.assert_status(r_aoai, 200, "Azure OpenAI gpt-4o SSE chat completions")
     ctx.assert_header(r_aoai, "content-type", contains="text/event-stream")
     events, saw_done = wire.parse_sse_stream(r_aoai.text())
     ctx.assert_true(len(events) >= 1, "Azure OpenAI SSE must emit >=1 data chunk")
     ctx.assert_true(saw_done, "Azure OpenAI SSE must terminate with data: [DONE]")
+    ctx.assert_not_in("mockgcp-stream-chunk", r_aoai.text(), "AOAI gpt-4o must hit OpenAI Publisher, not Gemini")
+
+    r_resp = ctx.http_request(
+        "POST",
+        ctx.url("genai-bedrock-aoai", "/openai/v1/responses", subservice_env="AZURE_OPENAI_ENDPOINT"),
+        headers=auth,
+        body=json.dumps({"model": "gpt-6-luna", "input": "Say hi in one word."}),
+    )
+    ctx.assert_status(r_resp, 200, "OpenAI gpt-6-luna /openai/v1/responses")
+    rdoc = r_resp.json_dict()
+    ctx.assert_eq(rdoc.get("object"), "response", "Responses API object")
+    ctx.assert_true(isinstance(rdoc.get("output"), list) and len(rdoc["output"]) >= 1, "Responses API output items")
+    if "mockgcp-" in r_resp.text():
+        ctx.assert_in("mockgcp-openai-response", r_resp.text(), "gpt-6-luna expected mockgcp OpenAI Responses handler")
+
+    # 3. Direct exact GCP pass-through: Gemini 4 (gemini-4-hydrogen) via AOAI SDK -> :generateContent
+    r_gem4 = ctx.http_request(
+        "POST",
+        ctx.url("genai-bedrock-aoai", "/openai/deployments/gemini-4-hydrogen/chat/completions?api-version=2024-10-21", subservice_env="AZURE_OPENAI_ENDPOINT"),
+        headers=auth,
+        body=json.dumps({"messages": [{"role": "user", "content": "Hello Gemini 4"}], "max_tokens": 256}),
+    )
+    ctx.assert_status(r_gem4, 200, "AOAI direct Gemini 4 pass-through (gemini-4-hydrogen)")
+    gdoc = r_gem4.json_dict()
+    ctx.assert_true(isinstance(gdoc.get("choices"), list) and len(gdoc["choices"]) >= 1, "Gemini 4 choices")
+    if "mockgcp-" in r_gem4.text():
+        ctx.assert_in("mockgcp-gemini-response", r_gem4.text(), "gemini-4-hydrogen expected mockgcp Gemini generateContent")
+
+    # 4. Dedicated positive MODEL_ROUTING_MAP opt-in override check (ephemeral sidecar against mockgcp)
+    mock_ep = ctx.env.get("MOCKGCP_ENDPOINT", "").strip()
+    if mock_ep:
+        with tempfile.TemporaryDirectory(prefix="e2e-genai-optin-") as tmp:
+            bin_path = _resolve_genai_binary(ctx, Path(tmp))
+            if bin_path is not None:
+                port = _free_loopback_port()
+                addr = f"127.0.0.1:{port}"
+                env = dict(ctx.env)
+                env.update(
+                    {
+                        "BRIDGE_LISTEN_ADDR": addr,
+                        "BRIDGE_PUBLIC_ENDPOINT": f"http://{addr}",
+                        "MOCKGCP_ENDPOINT": mock_ep,
+                        "AUTH_MODE": "WORKLOAD_PASSTHROUGH",
+                        "MODEL_ROUTING_MAP": json.dumps(
+                            {
+                                "amazon.nova-pro-v1:0": "gemini-4-hydrogen",
+                                "text-embedding-3-small": "gemini-embedding-2",
+                            }
+                        ),
+                    }
+                )
+                proc = subprocess.Popen(
+                    [str(bin_path)],
+                    cwd=str(ctx.repo_root),
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                try:
+                    base_url = f"http://{addr}"
+                    deadline = time.monotonic() + min(ctx.timeout, 10.0)
+                    ready = False
+                    while time.monotonic() < deadline:
+                        if proc.poll() is not None:
+                            out, err = proc.communicate(timeout=2)
+                            ctx.fail(f"Ephemeral genai MODEL_ROUTING_MAP bridge exited rc={proc.returncode}: {err[:300]}")
+                        try:
+                            if ctx.http_request("GET", f"{base_url}/healthz/live", timeout=0.5).status == 200:
+                                ready = True
+                                break
+                        except AssertionError:
+                            time.sleep(0.1)
+                    ctx.assert_true(ready, "Ephemeral genai MODEL_ROUTING_MAP bridge failed to become live")
+
+                    r_opt_nova = ctx.http_request(
+                        "POST",
+                        f"{base_url}/model/amazon.nova-pro-v1:0/converse",
+                        headers=auth,
+                        body=json.dumps({"messages": [{"role": "user", "content": [{"text": "Opt-in Nova"}]}]}),
+                    )
+                    ctx.assert_status(r_opt_nova, 200, "MODEL_ROUTING_MAP opt-in amazon.nova-pro-v1:0 -> gemini-4-hydrogen")
+
+                    r_opt_emb = ctx.http_request(
+                        "POST",
+                        f"{base_url}/openai/deployments/text-embedding-3-small/embeddings?api-version=2024-06-01",
+                        headers=auth,
+                        body=json.dumps({"input": "opt-in embedding"}),
+                    )
+                    ctx.assert_status(r_opt_emb, 200, "MODEL_ROUTING_MAP opt-in text-embedding-3-small -> gemini-embedding-2")
+                    emb_data = r_opt_emb.json_dict().get("data") or []
+                    ctx.assert_true(len(emb_data) == 1 and len(emb_data[0].get("embedding", [])) == 1536, "MODEL_ROUTING_MAP opt-in embedding dims=1536")
+                finally:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=3)
 
 
 def _t1_f28_02(ctx: TestContext) -> None:
@@ -1079,6 +1218,37 @@ def _t2_f28_01(ctx: TestContext) -> None:
         code in ("content_filter", "ResponsibleAIPolicyViolation") or "jailbreak" in r_aoai.text().lower(),
         f"Expected content_filter/ResponsibleAIPolicyViolation, got {err!r}",
     )
+
+    # Strict zero-forced-migration fail-closed rejections (Tier 4):
+    r_nova = ctx.http_request(
+        "POST",
+        ctx.url("genai-bedrock-aoai", "/model/amazon.nova-pro-v1:0/converse", subservice_env="AWS_ENDPOINT_URL_BEDROCK_RUNTIME"),
+        headers=auth,
+        body=json.dumps({"messages": [{"role": "user", "content": [{"text": "hello"}]}]}),
+    )
+    ctx.assert_status(r_nova, 400, "Unmapped Bedrock amazon.nova-pro-v1:0 must fail closed 400")
+    ctx.assert_header(r_nova, "x-bridge-error-origin", expected="bridge-semantic-strict")
+    ctx.assert_in("MODEL_ROUTING_MAP", r_nova.text(), "Bedrock unsupported error must name MODEL_ROUTING_MAP")
+
+    r_unmapped_aoai = ctx.http_request(
+        "POST",
+        ctx.url("genai-bedrock-aoai", "/openai/deployments/my-unmapped-deployment/chat/completions?api-version=2024-10-21", subservice_env="AZURE_OPENAI_ENDPOINT"),
+        headers=auth,
+        body=json.dumps({"messages": [{"role": "user", "content": "hello"}]}),
+    )
+    ctx.assert_status(r_unmapped_aoai, 404, "Unmapped AOAI custom deployment must fail closed 404")
+    ctx.assert_header(r_unmapped_aoai, "x-bridge-error-origin", expected="bridge-semantic-strict")
+    ctx.assert_in("DeploymentNotFound", r_unmapped_aoai.text(), "AOAI unmapped deployment error code")
+
+    r_unmapped_emb = ctx.http_request(
+        "POST",
+        ctx.url("genai-bedrock-aoai", "/openai/deployments/text-embedding-3-small/embeddings?api-version=2024-06-01", subservice_env="AZURE_OPENAI_ENDPOINT"),
+        headers=auth,
+        body=json.dumps({"input": "hello"}),
+    )
+    ctx.assert_status(r_unmapped_emb, 404, "Unmapped AOAI text-embedding-3-small must fail closed 404")
+    ctx.assert_header(r_unmapped_emb, "x-bridge-error-origin", expected="bridge-semantic-strict")
+    ctx.assert_in("DeploymentNotFound", r_unmapped_emb.text(), "AOAI unmapped embeddings error code")
 
 
 def _t2_f28_02(ctx: TestContext) -> None:

@@ -293,7 +293,7 @@ Stage 2 packages replicate the modern Track 2 Azure SDK APIs (`ServiceBusClient`
 
 | Language | Package Name | Source SDK Surface Mirrored | `.native` Escape Hatch |
 | :--- | :--- | :--- | :--- |
-| **Python** | `gcp-bridge-azure-servicebus` | `azure.servicebus` (`ServiceBusClient`) & `azure.storage.queue` (`QueueClient`) | `google.cloud.pubsub_v1.PublisherClient` / `SubscriberClient` |
+| **Python** | `cloud-migration-bridges-azure-servicebus-queues` | `azure.servicebus` (`ServiceBusClient`) & `azure.storage.queue` (`QueueClient`) | `google.cloud.pubsub_v1.PublisherClient` / `SubscriberClient` |
 | **TypeScript / Node.js** | `@cloud-migration-bridges/azure-servicebus` | `@azure/service-bus` & `@azure/storage-queue` | `@google-cloud/pubsub` (`PubSub`) |
 | **Java** | `io.github.mdhedley:azure-servicebus` | `com.azure.messaging.servicebus.ServiceBusClientBuilder` & `QueueClientBuilder` | `com.google.cloud.pubsub.v1.Publisher` / `Subscriber` |
 | **C# / .NET** | `CloudMigrationBridges.Azure.ServiceBus` | `Azure.Messaging.ServiceBus.ServiceBusClient` & `Azure.Storage.Queues.QueueClient` | `Google.Cloud.PubSub.V1.PublisherClient` / `SubscriberClient` |
@@ -329,9 +329,9 @@ await processor.StartProcessingAsync();
 var nativePub = await client.Native.GetPublisherAsync("sb-orders-topic");
 ```
 
-### 7.2 Python (`gcp-bridge-azure-servicebus`)
+### 7.2 Python (`cloud-migration-bridges-azure-servicebus-queues`)
 ```python
-from gcp_bridge_azure_servicebus import ServiceBusClient, ServiceBusMessage, QueueClient
+from cloud_migration_bridges.azure.servicebus import ServiceBusClient, ServiceBusMessage, QueueClient
 
 with ServiceBusClient(project_id="my-gcp-proj") as sb_client:
     with sb_client.get_queue_sender("invoices") as sender:

@@ -1,6 +1,6 @@
 # Maintainer Automation, Upstream Drift Repair & Triage Operating System (`F45`) — Agent Implementation Specification
 
-> **Document Status:** Approved & Committed — Locked Post-`M9` Pre-`v1.0.0` Execution Order: **`M10` (`F47` Go `1.24` 4-Bridge Wasm Kernel) → `M11` (`F45a`–`F45f` Maintainer Automation CI OS) → `M11` (`F46a`–`F46e` Pre-GA Day-0 Blockers)**
+> **Document Status:** Implemented (`M10` `F47` PRs `#64`–`#67` & `M11` `F45a`–`F45f` / `F46a`–`F46f` PRs `#68`–`#73`) — Pre-`v1.0.0` Execution Order: **`M10` (`F47` Go `1.24` 4-Bridge Wasm Kernel) → `M11` (`F45a`–`F45f` Maintainer Automation CI OS) → `M11` (`F46a`–`F46f` Pre-GA Day-0 Blockers)**
 > **Target Repository:** `mdhedley/cloud-migration-bridges` (`1,173`+ tracked files across Go, Python, TypeScript, Java, C#/.NET, Terraform, and Conformance)
 > **Cost Objective:** **\$0.00/mo** on GitHub (public OSS tier) and **\$0.00/mo** incremental GCP infrastructure cost (runs on the existing 24/7 Antigravity VM via `systemd --user` timer; total project cloud spend including weekly `F31`/`F44` live runs remains **< \$4.00/mo**, hard-capped by the existing \$25/mo billing kill-switch).
 
