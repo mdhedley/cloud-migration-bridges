@@ -2,7 +2,7 @@
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
     <PackageId>CloudMigrationBridges.Core</PackageId>
-    <Version>0.1.0</Version>
+    <Version>0.5.0</Version>
     <Description>Core SchemaMode, 4-layer audit attribution, trace normalization, BridgeClient, and Wasmtime Wasm query kernel host for Cloud Migration Bridges .NET SDKs</Description>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
   </PropertyGroup>

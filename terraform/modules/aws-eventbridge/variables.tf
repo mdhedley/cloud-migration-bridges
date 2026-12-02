@@ -153,7 +153,7 @@ variable "workload_sa_email" {
 variable "bridge_image_tag" {
   description = "Pinned immutable OCI image tag or sha256 digest for the distroless aws-eventbridge container."
   type        = string
-  default     = "v0.1.0"
+  default     = "v0.5.0"
   nullable    = false
 
   validation {

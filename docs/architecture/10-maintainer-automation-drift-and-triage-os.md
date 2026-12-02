@@ -1,6 +1,6 @@
 # Maintainer Automation, Upstream Drift Repair & Triage Operating System (`F45`) — Agent Implementation Specification
 
-> **Document Status:** Implemented (`M10` `F47` PRs `#64`–`#67` & `M11` `F45a`–`F45f` / `F46a`–`F46f` PRs `#68`–`#73`) — Pre-`v1.0.0` Execution Order: **`M10` (`F47` Go `1.24` 4-Bridge Wasm Kernel) → `M11` (`F45a`–`F45f` Maintainer Automation CI OS) → `M11` (`F46a`–`F46f` Pre-GA Day-0 Blockers)**
+> **Document Status:** Implemented (`M10` `F47` PRs `#64`–`#67` & `M11` `F45a`–`F45f` / `F46a`–`F46f` PRs `#68`–`#73`) — Pre-`v0.5.0` Execution Order: **`M10` (`F47` Go `1.24` 4-Bridge Wasm Kernel) → `M11` (`F45a`–`F45f` Maintainer Automation CI OS) → `M11` (`F46a`–`F46f` Pre-Launch Day-0 Blockers)**
 > **Target Repository:** `mdhedley/cloud-migration-bridges` (`1,173`+ tracked files across Go, Python, TypeScript, Java, C#/.NET, Terraform, and Conformance)
 > **Cost Objective:** **\$0.00/mo** on GitHub (public OSS tier) and **\$0.00/mo** incremental GCP infrastructure cost (runs on the existing 24/7 Antigravity VM via `systemd --user` timer; total project cloud spend including weekly `F31`/`F44` live runs remains **< \$4.00/mo**, hard-capped by the existing \$25/mo billing kill-switch).
 
@@ -297,7 +297,7 @@ python3 scripts/pr_decision_card.py \
        - `manifests/**`: Verify byte-identical sync with `tools/bridge-compass/internal/manifests/embedded/` and `docs/portal/`, reject deprecated env vars (`AWS_ENDPOINT_URL_EVENTS`, `AWS_ENDPOINT_URL_DYNAMODBSTREAMS`).
        - `conformance/**`: Enforce clean-room SPDX license firewall (`Apache-2.0`/`MIT`/`MIT-0`/`BSD-3-Clause` only; reject `AGPL-3.0`/`SSPL`/`BSL`), and challenge any mutation/deletion of pre-existing golden vectors or added test skips.
        - `terraform/**`: Enforce rejecting `deployment_topology == "cloud_run_internal" && auth_mode == "WORKLOAD_PASSTHROUGH"` and verify hermetic `tests/*.tftest.hcl`.
-   - *(While the repo remains `PRIVATE` pre-`v1.0.0`, `pr_decision_card.py` + Reviewdog + Antigravity `agy:review` provide full review coverage with zero paid SaaS seats.)*
+   - *(While the repo remains `PRIVATE` pre-`v0.5.0`, `pr_decision_card.py` + Reviewdog + Antigravity `agy:review` provide full review coverage with zero paid SaaS seats.)*
 
 ---
 
@@ -687,7 +687,7 @@ All new Python test suites strictly use **Python 3.12 stdlib `unittest`** (zero 
 
 ---
 
-## 10. Steady-State Cost Summary (Post-`v1.0.0` Public Repository)
+## 10. Steady-State Cost Summary (Post-`v0.5.0` Public Repository)
 
 | Layer | Services Used | Incremental Monthly Cost |
 | :--- | :--- | :--- |
@@ -699,9 +699,9 @@ All new Python test suites strictly use **Python 3.12 stdlib `unittest`** (zero 
 
 ---
 
-## 11. Pre-GA Day-0 Launch Readiness Blockers (`F46` — Executed in `M11` After `M10`, Before Public `v1.0.0` Tag)
+## 11. Pre-Launch Day-0 Readiness Blockers (`F46` — Executed in `M11` After `M10`, Before Public `v0.5.0` Tag)
 
-Do NOT flip the repository `PUBLIC` or tag `v1.0.0` until these **6 pre-launch Day-0, hero-demo & edge-case capture items** (`F46a`–`F46f`) are implemented right after `M9` (`F44`) → `M10` (`F47` Wasm Kernel) → `M11` (`F45` CI OS)—eliminating first-5-minute user abandonment on DynamoDB and Cosmos DB and making rare production edge cases 1-click capturable and replayable:
+Do NOT flip the repository `PUBLIC` or tag `v0.5.0` until these **6 pre-launch Day-0, hero-demo & edge-case capture items** (`F46a`–`F46f`) are implemented right after `M9` (`F44`) → `M10` (`F47` Wasm Kernel) → `M11` (`F45` CI OS)—eliminating first-5-minute user abandonment on DynamoDB and Cosmos DB and making rare production edge cases 1-click capturable and replayable:
 
 | Item | Concrete Gap Found in Current Codebase | Required Post-Sprint Pre-Launch Deliverable |
 | :--- | :--- | :--- |
@@ -716,7 +716,7 @@ Do NOT flip the repository `PUBLIC` or tag `v1.0.0` until these **6 pre-launch D
 
 ## 12. Pre-CI Milestone `M10` (`F47`) — Go `1.24` 4-Bridge Sans-I/O WebAssembly Stage 2 Kernel & Production-Scale Speedup Architecture
 
-> **Execution Sequence Lock:** Runs **immediately after `M9` (`F44`) and BEFORE `M11` (`F45` Maintainer Automation CI OS & `F46` Pre-GA Day-0 Blockers)**, keeping **`v1.0.0` GA blocked** until `M10` + `M11` are complete and verified green on `main`. Go remains pinned to **`1.24`** across all `go.mod`, CI workflows, and Dockerfiles.
+> **Execution Sequence Lock:** Runs **immediately after `M9` (`F44`) and BEFORE `M11` (`F45` Maintainer Automation CI OS & `F46` Pre-Launch Day-0 Blockers)**, keeping the initial **`v0.5.0`** release blocked until `M10` + `M11` are complete and verified green on `main`. Go remains pinned to **`1.24`** across all `go.mod`, CI workflows, and Dockerfiles.
 
 ### 12.1 Architecture, Scope & Go `1.24` Compilation Model
 - **Zero Go Version Bump (`go 1.24`):** Uses Go `1.24`'s native WASI reactor mode (`GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -ldflags="-s -w"`) and `//go:wasmexport` to compile pure Go `1.24` engines directly into one platform-independent `sdks/wasm/bridge-kernel.wasm` — zero Rust rewrite and zero TinyGo dependency.

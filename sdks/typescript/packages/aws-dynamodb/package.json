@@ -1,6 +1,6 @@
 {
   "name": "@cloud-migration-bridges/aws-dynamodb",
-  "version": "0.1.0",
+  "version": "0.5.0",
   "description": "Stage 2 source-compatible AWS DynamoDB wrapper backed by Cloud Firestore with 4-layer audit attribution",
   "license": "Apache-2.0",
   "type": "module",

@@ -276,7 +276,7 @@ wheels = [
 
 [[package]]
 name = "cloud-migration-bridges-aws-dynamodb"
-version = "0.1.0"
+version = "0.5.0"
 source = { editable = "packages/aws-dynamodb" }
 dependencies = [
     { name = "cloud-migration-bridges-core" },
@@ -291,7 +291,7 @@ requires-dist = [
 
 [[package]]
 name = "cloud-migration-bridges-aws-s3-advanced"
-version = "0.1.0"
+version = "0.5.0"
 source = { editable = "packages/aws-s3-advanced" }
 dependencies = [
     { name = "cloud-migration-bridges-core" },
@@ -306,7 +306,7 @@ requires-dist = [
 
 [[package]]
 name = "cloud-migration-bridges-aws-sqs-sns"
-version = "0.1.0"
+version = "0.5.0"
 source = { editable = "packages/aws-sqs-sns" }
 dependencies = [
     { name = "cloud-migration-bridges-core" },
@@ -321,7 +321,7 @@ requires-dist = [
 
 [[package]]
 name = "cloud-migration-bridges-azure-blob-storage"
-version = "0.1.0"
+version = "0.5.0"
 source = { editable = "packages/azure-blob-storage" }
 dependencies = [
     { name = "cloud-migration-bridges-core" },
@@ -336,7 +336,7 @@ requires-dist = [
 
 [[package]]
 name = "cloud-migration-bridges-azure-cosmos-nosql"
-version = "0.1.0"
+version = "0.5.0"
 source = { editable = "packages/azure-cosmos-nosql" }
 dependencies = [
     { name = "cloud-migration-bridges-core" },
@@ -351,7 +351,7 @@ requires-dist = [
 
 [[package]]
 name = "cloud-migration-bridges-azure-servicebus-queues"
-version = "0.1.0"
+version = "0.5.0"
 source = { editable = "packages/azure-servicebus-queues" }
 dependencies = [
     { name = "cloud-migration-bridges-core" },
@@ -366,7 +366,7 @@ requires-dist = [
 
 [[package]]
 name = "cloud-migration-bridges-core"
-version = "0.1.0"
+version = "0.5.0"
 source = { editable = "packages/core" }
 dependencies = [
     { name = "wasmtime" },
@@ -377,7 +377,7 @@ requires-dist = [{ name = "wasmtime", specifier = ">=51.0.0" }]
 
 [[package]]
 name = "cloud-migration-bridges-secrets-config-kms"
-version = "0.1.0"
+version = "0.5.0"
 source = { editable = "packages/secrets-config-kms" }
 dependencies = [
     { name = "cloud-migration-bridges-core" },
@@ -394,7 +394,7 @@ requires-dist = [
 
 [[package]]
 name = "cloud-migration-bridges-workspace"
-version = "0.1.0"
+version = "0.5.0"
 source = { virtual = "." }
 dependencies = [
     { name = "cloud-migration-bridges-aws-dynamodb" },

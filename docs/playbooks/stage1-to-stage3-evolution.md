@@ -144,7 +144,7 @@ Once all call sites in a service have moved off Stage 1 wire protocols (and opti
 
 ```hcl
 module "orders_dynamodb" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.1.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.5.0"
 
   project_id          = var.gcp_project_id
   region              = "us-central1"

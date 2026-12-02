@@ -6,7 +6,7 @@ Every Tier-1 migration bridge ships with a drop-in, composable **Terraform modul
 
 ```hcl
 module "dynamodb_bridge" {
-  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/aws-dynamodb?ref=v0.1.0"
+  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/aws-dynamodb?ref=v0.5.0"
 
   project_id          = var.project_id
   region              = var.region
@@ -104,7 +104,7 @@ Every module under `terraform/modules/<bridge-slug>` adheres to a uniform input/
 | `schema_mode` | `string` | `"BILINGUAL_NATIVE"` | `"BILINGUAL_NATIVE"` or `"STRICT_ENVELOPE"`. |
 | `auto_provision_dev` | `bool` | `false` | Enables `AUTO_PROVISION_DEV=true` for non-production environments. |
 | `workload_sa_email` | `string` | `null` | Existing workload GCP Service Account email to grant least-privilege IAM roles on provisioned backing resources. |
-| `bridge_image_tag` | `string` | `"v0.1.0"` | Pinned immutable container tag/digest from Artifact Registry / GHCR. |
+| `bridge_image_tag` | `string` | `"v0.5.0"` | Pinned immutable container tag/digest from Artifact Registry / GHCR. |
 | `vpc_network_id` | `string` | `null` | Required when `deployment_topology = "cloud_run_internal"`. |
 | `labels` | `map(string)` | `{}` | GCP resource labels applied to all managed resources for FinOps cost attribution. |
 

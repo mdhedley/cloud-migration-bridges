@@ -176,9 +176,9 @@ variable "workload_sa_email" {
 }
 
 variable "bridge_image_tag" {
-  description = "Pinned immutable OCI image tag (for example, v0.1.0), lowercase sha256 digest (@sha256:<64-hex> or sha256:<64-hex>), or pinned tag@sha256:<64-hex> reference for the distroless Go bridge container. Floating 'latest' is rejected."
+  description = "Pinned immutable OCI image tag (for example, v0.5.0), lowercase sha256 digest (@sha256:<64-hex> or sha256:<64-hex>), or pinned tag@sha256:<64-hex> reference for the distroless Go bridge container. Floating 'latest' is rejected."
   type        = string
-  default     = "v0.1.0"
+  default     = "v0.5.0"
   nullable    = false
 
   validation {

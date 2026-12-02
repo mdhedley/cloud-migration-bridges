@@ -17,6 +17,9 @@ import (
 	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/terraform"
 )
 
+// Version is the semantic release version of bridge-compass (overridable via -ldflags -X main.Version=...).
+var Version = "0.5.0"
+
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
@@ -34,6 +37,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "-h", "--help", "help":
 		printUsage(stdout)
 		return 0
+	case "-v", "--version", "version":
+		fmt.Fprintf(stdout, "bridge-compass v%s\n", strings.TrimPrefix(Version, "v"))
+		return 0
 	case "scan":
 		return runScan(rest, stdout, stderr)
 	case "replay":
@@ -45,13 +51,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "plan-evolution":
 		return runPlanEvolution(rest, stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "error: unknown command %q (expected scan, replay, doctor, init-terraform, or plan-evolution)\n", subcmd)
+		fmt.Fprintf(stderr, "error: unknown command %q (expected scan, replay, doctor, init-terraform, plan-evolution, or version)\n", subcmd)
 		return 2
 	}
 }
 
 func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage:")
+	fmt.Fprintln(w, "  bridge-compass version")
 	fmt.Fprintln(w, "  bridge-compass scan <path> [--runtime-profile <file>] [--format json|markdown|html] [--output <file>] [--manifests-dir <dir>]")
 	fmt.Fprintln(w, "  bridge-compass replay --capture <file> [--target <url>] [--filter-errors] [--export-repro <out.json>] [--concurrency N] [--max-p99-regression-ms M] [--report-out <md>]")
 	fmt.Fprintln(w, "  bridge-compass doctor --bridge <slug> --bridge-url <url> --config <file> [--format json|markdown] [--strict] [--manifests-dir <dir>]")

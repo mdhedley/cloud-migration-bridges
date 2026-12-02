@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "cloud-migration-bridges-core"
-version = "0.1.0"
+version = "0.5.0"
 description = "Core SchemaMode, 4-layer audit attribution, trace normalization, and BridgeClient primitives for Cloud Migration Bridges Python SDKs"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
