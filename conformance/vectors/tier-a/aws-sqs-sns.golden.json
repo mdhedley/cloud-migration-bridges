@@ -1,0 +1,113 @@
+{
+  "schemaVersion": "tier-a.vectors.v1",
+  "bridgeId": "aws-sqs-sns",
+  "bodyMd5": [
+    {
+      "name": "empty",
+      "body": "",
+      "expected": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    {
+      "name": "ascii",
+      "body": "hello world",
+      "expected": "5eb63bbbe01eeed093cb22bb8f5acdc3"
+    },
+    {
+      "name": "utf8_emoji",
+      "body": "café 🚀",
+      "expected": "afc3eed508012bf7da592f3bcb8c5cb9"
+    }
+  ],
+  "messageAttributesMd5": [
+    {
+      "name": "empty",
+      "attributes": {},
+      "expected": ""
+    },
+    {
+      "name": "only_internal_attributes_returns_empty",
+      "attributes": {
+        "_bridge_schema": { "DataType": "String", "StringValue": "BILINGUAL_NATIVE" },
+        "googclient_trace": { "DataType": "String", "StringValue": "1" },
+        "x-bridge-audit": { "DataType": "String", "StringValue": "a" },
+        "_t.color": { "DataType": "String", "StringValue": "String" },
+        "_sqs_delay": { "DataType": "Number", "StringValue": "5" },
+        "_dedup_id": { "DataType": "String", "StringValue": "d1" },
+        "_dlq_reason": { "DataType": "String", "StringValue": "r1" },
+        "ce-actorsubject": { "DataType": "String", "StringValue": "alice@example.com" }
+      },
+      "expected": ""
+    },
+    {
+      "name": "mixed_types_with_internal_excluded",
+      "attributes": {
+        "color": { "DataType": "String", "StringValue": "blue" },
+        "count": { "DataType": "Number", "StringValue": "42" },
+        "payload": { "DataType": "Binary", "BinaryValueBase64": "AQID/w==" },
+        "meta": { "DataType": "String.json", "StringValue": "{\"ok\":true}" },
+        "_bridge_schema": { "DataType": "String", "StringValue": "BILINGUAL_NATIVE" },
+        "googclient_trace": { "DataType": "String", "StringValue": "1" },
+        "x-bridge-audit": { "DataType": "String", "StringValue": "a" },
+        "_t.color": { "DataType": "String", "StringValue": "String" },
+        "_sqs_delay": { "DataType": "Number", "StringValue": "5" },
+        "_dedup_id": { "DataType": "String", "StringValue": "d1" },
+        "_dlq_reason": { "DataType": "String", "StringValue": "r1" },
+        "ce-actorsubject": { "DataType": "String", "StringValue": "alice@example.com" }
+      },
+      "expected": "22b6d58573d147236219b308a015eb54"
+    }
+  ],
+  "bilingualPubSubAttributes": {
+    "inputMessageAttributes": {
+      "color": { "DataType": "String", "StringValue": "blue" },
+      "count": { "DataType": "Number", "StringValue": "42" },
+      "payload": { "DataType": "Binary", "BinaryValueBase64": "AQID/w==" },
+      "meta": { "DataType": "String.json", "StringValue": "{\"ok\":true}" },
+      "_bridge_schema": { "DataType": "String", "StringValue": "BILINGUAL_NATIVE" },
+      "ce-actorsubject": { "DataType": "String", "StringValue": "alice@example.com" }
+    },
+    "expectedStage1PubSubAttributes": {
+      "color": "blue",
+      "count": "42",
+      "_t.count": "Number",
+      "payload": "AQID/w==",
+      "_t.payload": "Binary",
+      "meta": "{\"ok\":true}",
+      "_t.meta": "String.json"
+    },
+    "inboundPubSubAttributes": {
+      "color": "blue",
+      "count": "42",
+      "_t.count": "Number",
+      "payload": "AQID/w==",
+      "_t.payload": "Binary",
+      "meta": "{\"ok\":true}",
+      "_t.meta": "String.json",
+      "_bridge_schema": "BILINGUAL_NATIVE",
+      "googclient_foo": "bar",
+      "ce-actorsubject": "alice@example.com"
+    }
+  },
+  "receiptCodec": {
+    "secret": "golden-test-hmac-secret-32bytes!",
+    "payload": {
+      "subShortId": "orders-sub",
+      "leaseUuid": "lease-uuid-1234",
+      "expiresEpochMs": 1735689600000,
+      "ackId": "ack-id-999"
+    },
+    "stage2VerifiedHandles": [
+      "AQEBv1.eyJzIjoib3JkZXJzLXN1YiIsImwiOiJsZWFzZS11dWlkLTEyMzQiLCJlIjoxNzM1Njg5NjAwMDAwLCJhIjoiYWNrLWlkLTk5OSJ9.dd26b4b65281136a",
+      "AQEBv1.eyJhIjoiYWNrLWlkLTk5OSIsImUiOjE3MzU2ODk2MDAwMDAsImwiOiJsZWFzZS11dWlkLTEyMzQiLCJzIjoib3JkZXJzLXN1YiJ9.c980fb9c1f336288"
+    ],
+    "stage1PipeHandle": "AQEBv1.b3JkZXJzLXN1YnxsZWFzZS11dWlkLTEyMzR8MTczNTY4OTYwMDAwMHxhY2staWQtOTk5.83d6aae7319eb802",
+    "invalidHandles": [
+      { "name": "empty", "handle": "", "expectedSub": "orders-sub" },
+      { "name": "wrong_prefix", "handle": "BADv1.abc.0123456789abcdef", "expectedSub": "orders-sub" },
+      { "name": "missing_sig", "handle": "AQEBv1.abc", "expectedSub": "orders-sub" },
+      { "name": "bad_sig_len", "handle": "AQEBv1.abc.0123", "expectedSub": "orders-sub" },
+      { "name": "tampered_sig", "handle": "AQEBv1.eyJhIjoiYWNrLWlkLTk5OSIsImUiOjE3MzU2ODk2MDAwMDAsImwiOiJsZWFzZS11dWlkLTEyMzQiLCJzIjoib3JkZXJzLXN1YiJ9.0000000000000000", "expectedSub": "orders-sub" },
+      { "name": "wrong_subscription", "handle": "AQEBv1.eyJhIjoiYWNrLWlkLTk5OSIsImUiOjE3MzU2ODk2MDAwMDAsImwiOiJsZWFzZS11dWlkLTEyMzQiLCJzIjoib3JkZXJzLXN1YiJ9.c980fb9c1f336288", "expectedSub": "other-sub" }
+    ]
+  }
+}

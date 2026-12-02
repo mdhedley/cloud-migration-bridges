@@ -1,0 +1,121 @@
+{
+  "schemaVersion": "tier-a.vectors.v1",
+  "bridgeId": "aws-s3-advanced",
+  "checksums": [
+    {
+      "name": "empty",
+      "inputBase64": "",
+      "crc32Base64": "AAAAAA==",
+      "crc32cBase64": "AAAAAA==",
+      "crc64NvmeS3Base64": "AAAAAAAAAAA="
+    },
+    {
+      "name": "hello_gcp_bridge",
+      "inputBase64": "aGVsbG8tZ2NwLWJyaWRnZQ==",
+      "crc32Base64": "fqorZQ==",
+      "crc32cBase64": "TU6MgA==",
+      "crc64NvmeS3Base64": "dn73Eccz5M8="
+    },
+    {
+      "name": "ascii_digits_123456789",
+      "inputBase64": "MTIzNDU2Nzg5",
+      "crc32Base64": "y/Q5Jg==",
+      "crc32cBase64": "4waSgw==",
+      "crc64NvmeS3Base64": "rosUhgp5mIg="
+    },
+    {
+      "name": "binary_bytes",
+      "inputBase64": "AAEC//4=",
+      "crc32Base64": "tDtmfw==",
+      "crc32cBase64": "K616UQ==",
+      "crc64NvmeS3Base64": "p0M1XxzAdkU="
+    }
+  ],
+  "stripAwsChunkedEncoding": [
+    {
+      "name": "empty",
+      "input": "",
+      "expected": ""
+    },
+    {
+      "name": "only_aws_chunked",
+      "input": "aws-chunked",
+      "expected": ""
+    },
+    {
+      "name": "aws_chunked_then_gzip",
+      "input": "aws-chunked, gzip",
+      "expected": "gzip"
+    },
+    {
+      "name": "mixed_case_middle",
+      "input": "gzip, AWS-CHUNKED, br",
+      "expected": "gzip, br"
+    },
+    {
+      "name": "preserves_non_chunked",
+      "input": "gzip, br",
+      "expected": "gzip, br"
+    }
+  ],
+  "decodeAwsChunked": [
+    {
+      "name": "empty_zero_chunk",
+      "raw": "0\r\n\r\n",
+      "expectedBody": "",
+      "expectedTrailers": {},
+      "expectError": false
+    },
+    {
+      "name": "single_chunk_no_trailers",
+      "raw": "5\r\nhello\r\n0\r\n\r\n",
+      "expectedBody": "hello",
+      "expectedTrailers": {},
+      "expectError": false
+    },
+    {
+      "name": "multi_chunk_with_sig_and_crc32_trailer",
+      "raw": "5;chunk-signature=0000000000000000000000000000000000000000000000000000000000000000\r\nhello\r\n6;chunk-signature=1111111111111111111111111111111111111111111111111111111111111111\r\n world\r\n0;chunk-signature=2222222222222222222222222222222222222222222222222222222222222222\r\nx-amz-checksum-crc32:DUoRhQ==\r\n\r\n",
+      "expectedBody": "hello world",
+      "expectedTrailers": {
+        "x-amz-checksum-crc32": "DUoRhQ=="
+      },
+      "expectError": false
+    },
+    {
+      "name": "empty_stream_error",
+      "raw": "",
+      "expectedBody": "",
+      "expectedTrailers": {},
+      "expectError": true
+    },
+    {
+      "name": "invalid_hex_size",
+      "raw": "zz\r\nhello\r\n0\r\n\r\n",
+      "expectedBody": "",
+      "expectedTrailers": {},
+      "expectError": true
+    },
+    {
+      "name": "truncated_chunk",
+      "raw": "5\r\nabc",
+      "expectedBody": "",
+      "expectedTrailers": {},
+      "expectError": true
+    },
+    {
+      "name": "missing_terminating_zero_chunk",
+      "raw": "5\r\nhello\r\n",
+      "expectedBody": "",
+      "expectedTrailers": {},
+      "expectError": true
+    },
+    {
+      "name": "truncated_second_chunk",
+      "raw": "5\r\nhello\r\n10\r\nabc",
+      "expectedBody": "",
+      "expectedTrailers": {},
+      "expectError": true
+    }
+  ]
+}

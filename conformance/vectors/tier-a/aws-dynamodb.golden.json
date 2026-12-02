@@ -1,0 +1,102 @@
+{
+  "schemaVersion": "tier-a.vectors.v1",
+  "bridgeId": "aws-dynamodb",
+  "docKeyEncoding": [
+    {
+      "name": "plain_safe_ascii",
+      "input": "ORD#1001",
+      "isPlainSafe": true,
+      "expectedDocKey": "ORD#1001",
+      "expectedOrderedKey": "ORD#1001"
+    },
+    {
+      "name": "unsafe_slash_and_space",
+      "input": "a/b c",
+      "isPlainSafe": false,
+      "expectedDocKey": "~b64u~YS9iIGM",
+      "expectedOrderedKey": "~x~612f622063"
+    },
+    {
+      "name": "single_dot",
+      "input": ".",
+      "isPlainSafe": false,
+      "expectedDocKey": "~b64u~Lg",
+      "expectedOrderedKey": "~x~2e"
+    },
+    {
+      "name": "double_dot",
+      "input": "..",
+      "isPlainSafe": false,
+      "expectedDocKey": "~b64u~Li4",
+      "expectedOrderedKey": "~x~2e2e"
+    },
+    {
+      "name": "dunder_reserved",
+      "input": "__reserved__",
+      "isPlainSafe": false,
+      "expectedDocKey": "~b64u~X19yZXNlcnZlZF9f",
+      "expectedOrderedKey": "~x~5f5f72657365727665645f5f"
+    },
+    {
+      "name": "utf8_accent_and_slash",
+      "input": "café/1",
+      "isPlainSafe": false,
+      "expectedDocKey": "~b64u~Y2Fmw6kvMQ",
+      "expectedOrderedKey": "~x~636166c3a92f31"
+    }
+  ],
+  "encodeElen": [
+    { "name": "zero", "input": "0", "expected": "1", "expectError": false },
+    { "name": "neg_zero", "input": "-0", "expected": "1", "expectError": false },
+    { "name": "zero_decimals", "input": "0.00", "expected": "1", "expectError": false },
+    { "name": "neg_100", "input": "-100", "expected": "04968~", "expectError": false },
+    { "name": "neg_10", "input": "-10", "expected": "04978~", "expectError": false },
+    { "name": "neg_1", "input": "-1", "expected": "04988~", "expectError": false },
+    { "name": "neg_half", "input": "-0.5", "expected": "04994~", "expectError": false },
+    { "name": "neg_cent", "input": "-0.01", "expected": "05008~", "expectError": false },
+    { "name": "pos_cent", "input": "0.01", "expected": "24991", "expectError": false },
+    { "name": "pos_half", "input": "0.5", "expected": "25005", "expectError": false },
+    { "name": "pos_1", "input": "1", "expected": "25011", "expectError": false },
+    { "name": "pos_10", "input": "10", "expected": "25021", "expectError": false },
+    { "name": "pos_100", "input": "100", "expected": "25031", "expectError": false },
+    { "name": "trailing_zeros_decimal", "input": "123.4500", "expected": "250312345", "expectError": false },
+    { "name": "sci_pos", "input": "1.5e3", "expected": "250415", "expectError": false },
+    { "name": "sci_neg", "input": "1e-5", "expected": "24961", "expectError": false },
+    { "name": "beyond_js_safe_int", "input": "9007199254740993", "expected": "25169007199254740993", "expectError": false },
+    { "name": "empty_invalid", "input": "", "expected": "", "expectError": true },
+    { "name": "non_numeric_invalid", "input": "abc", "expected": "", "expectError": true },
+    { "name": "nan_invalid", "input": "NaN", "expected": "", "expectError": true },
+    { "name": "exceeds_38_digits", "input": "123456789012345678901234567890123456789", "expected": "", "expectError": true },
+    { "name": "exponent_out_of_range", "input": "1e200", "expected": "", "expectError": true }
+  ],
+  "itemBilingualRoundTrip": {
+    "modes": ["BILINGUAL_NATIVE", "STRICT_ENVELOPE"],
+    "item": {
+      "PK": { "S": "ORD#1001" },
+      "SK": { "S": "META" },
+      "count": { "N": "42" },
+      "price": { "N": "19.99" },
+      "bigInt": { "N": "9007199254740993" },
+      "highPrec": { "N": "123456789012345678901234567890.123456" },
+      "active": { "BOOL": true },
+      "deletedAt": { "NULL": true },
+      "payload": { "B": "AQID/w==" },
+      "tags": { "SS": ["alpha", "beta"] },
+      "scores": { "NS": ["1.50", "2"] },
+      "blobs": { "BS": ["AQI=", "AwQ="] },
+      "nested": {
+        "M": {
+          "flag": { "BOOL": false },
+          "arr": { "L": [{ "S": "x" }, { "N": "7" }] }
+        }
+      }
+    },
+    "invalidItems": [
+      {
+        "name": "empty_attribute_name",
+        "item": { "": { "S": "bad" } },
+        "expectError": true
+      }
+    ]
+  }
+}

@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "tier-a.vectors.v1",
+  "bridgeId": "azure-cosmos-nosql",
+  "docKeyEncoding": [
+    {
+      "name": "plain_safe_id",
+      "partitionKey": "pk-1",
+      "itemId": "doc-1",
+      "expectedCosmosDocId": "pk-1#~#doc-1",
+      "pkIsPlainSafe": true,
+      "pkDocKey": "pk-1",
+      "pkOrderedKey": "pk-1"
+    },
+    {
+      "name": "slash_in_id",
+      "partitionKey": "tenant-1",
+      "itemId": "item/1",
+      "expectedCosmosDocId": "tenant-1#~#~b64u~aXRlbS8x",
+      "pkIsPlainSafe": true,
+      "pkDocKey": "tenant-1",
+      "pkOrderedKey": "tenant-1"
+    },
+    {
+      "name": "dotdot_and_dunder",
+      "partitionKey": "..",
+      "itemId": "__bad__",
+      "expectedCosmosDocId": "~b64u~Li4#~#~b64u~X19iYWRfXw",
+      "pkIsPlainSafe": false,
+      "pkDocKey": "~b64u~Li4",
+      "pkOrderedKey": "~x~2e2e"
+    }
+  ],
+  "etag": {
+    "roundTrip": [
+      {
+        "name": "nanosecond_timestamp",
+        "tsNs": 1700000000123456789,
+        "tsNsStr": "1700000000123456789",
+        "expectedEtag": "\"01700000000123456789\"",
+        "weakEtag": "W/\"01700000000123456789\""
+      }
+    ],
+    "invalid": [
+      { "name": "empty", "input": "", "expectError": true },
+      { "name": "non_numeric", "input": "\"abc\"", "expectError": true },
+      { "name": "quotes_only", "input": "\"\"", "expectError": true },
+      { "name": "negative", "input": "\"-5\"", "expectError": true }
+    ]
+  },
+  "deterministicRid": [
+    {
+      "name": "standard_doc",
+      "databaseId": "mydb",
+      "containerId": "mycoll",
+      "docId": "mydoc",
+      "expectedStage1Rid": "PRpKdJvbiOH-1bEwtl9NCg==",
+      "expectedStage2Rid": "_9WxMLZfTWo_"
+    },
+    {
+      "name": "slash_ids",
+      "databaseId": "db-a",
+      "containerId": "coll/1",
+      "docId": "id/2",
+      "expectedStage1Rid": "Dy3GIt8-C0ijTwlSczj5CA==",
+      "expectedStage2Rid": "o08JUnM4-Xhu"
+    }
+  ]
+}
