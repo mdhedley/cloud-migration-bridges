@@ -16,9 +16,13 @@ jobs:
     name: Scorecard Supply-Chain Audit
     runs-on: ubuntu-latest
     permissions:
+      actions: read
+      checks: read
+      contents: read
+      issues: read
+      pull-requests: read
       security-events: write
       id-token: write
-      contents: read
     steps:
       - name: Checkout code
         uses: actions/checkout@v4

@@ -1,8 +1,9 @@
 {
-  "schemaVersion": "1.0.0",
+  "schemaVersion": "1.1.0",
   "summary": {
     "manifestCount": 11,
     "canonicalSlugCount": 15,
+    "cloudComponentCount": 19,
     "totalOperations": 169,
     "tierCounts": {
       "tier-1": 8,
@@ -26,6 +27,625 @@
       "control_write": 22
     }
   },
+  "cloudComponents": [
+    {
+      "componentId": "aws-dynamodb",
+      "sourceCloud": "aws",
+      "category": "NoSQL & Databases",
+      "sourceName": "Amazon DynamoDB & Streams",
+      "gcpComponent": "Cloud Firestore Enterprise (default) / Cloud Spanner / Cloud Bigtable",
+      "bridgeId": "aws-dynamodb",
+      "tier": "tier-1",
+      "subServices": [
+        "DynamoDB",
+        "DynamoDBStreams"
+      ],
+      "operationCount": 18,
+      "statusCounts": {
+        "supported": 12,
+        "discovery_only": 2,
+        "ddl_guarded": 0,
+        "dev_only": 2,
+        "unsupported": 2
+      },
+      "wasmDialects": [
+        "ddb-expr",
+        "ddb-partiql"
+      ],
+      "defaultPresetId": "ddb-pk-sk-pushdown",
+      "stage2Tier": "Tier-A (Wasm Kernel)",
+      "envVars": [
+        "AWS_ENDPOINT_URL_DYNAMODB",
+        "AWS_ENDPOINT_URL_DYNAMODB_STREAMS",
+        "AWS_ENDPOINT_URL_STS",
+        "AWS_ENDPOINT_URL"
+      ],
+      "ports": [
+        8081
+      ]
+    },
+    {
+      "componentId": "aws-sqs-sns",
+      "sourceCloud": "aws",
+      "category": "Messaging & Queues",
+      "sourceName": "Amazon SQS & Amazon SNS",
+      "gcpComponent": "Cloud Pub/Sub (Topics, Pull Subscriptions, Ordering Keys) + Cloud Tasks",
+      "bridgeId": "aws-sqs-sns",
+      "tier": "tier-1",
+      "subServices": [
+        "SQS",
+        "SNS"
+      ],
+      "operationCount": 15,
+      "statusCounts": {
+        "supported": 9,
+        "discovery_only": 3,
+        "ddl_guarded": 0,
+        "dev_only": 2,
+        "unsupported": 1
+      },
+      "wasmDialects": [
+        "sns-filter"
+      ],
+      "defaultPresetId": "sns-filter-pubsub",
+      "stage2Tier": "Tier-A (Wasm Kernel)",
+      "envVars": [
+        "AWS_ENDPOINT_URL_SQS",
+        "AWS_ENDPOINT_URL_SNS",
+        "AWS_ENDPOINT_URL_STS"
+      ],
+      "ports": [
+        8083
+      ]
+    },
+    {
+      "componentId": "aws-s3-advanced",
+      "sourceCloud": "aws",
+      "category": "Object Storage",
+      "sourceName": "Amazon S3 (Workload Identity & Advanced)",
+      "gcpComponent": "Google Cloud Storage (GCS XML/JSON/gRPC + Eventarc)",
+      "bridgeId": "storage-s3-azureblob",
+      "tier": "tier-1",
+      "subServices": [
+        "S3"
+      ],
+      "operationCount": 21,
+      "statusCounts": {
+        "supported": 16,
+        "discovery_only": 2,
+        "ddl_guarded": 0,
+        "dev_only": 2,
+        "unsupported": 1
+      },
+      "wasmDialects": [],
+      "defaultPresetId": "",
+      "stage2Tier": "Tier-A (Native 6-Way)",
+      "envVars": [
+        "AWS_ENDPOINT_URL_S3",
+        "AWS_ENDPOINT_URL_STS"
+      ],
+      "ports": [
+        8090
+      ]
+    },
+    {
+      "componentId": "aws-eventbridge",
+      "sourceCloud": "aws",
+      "category": "Event Buses & Streaming",
+      "sourceName": "Amazon EventBridge",
+      "gcpComponent": "Eventarc Advanced + Cloud Pub/Sub",
+      "bridgeId": "aws-eventbridge-kinesis",
+      "tier": "tier-1",
+      "subServices": [
+        "EventBridge"
+      ],
+      "operationCount": 4,
+      "statusCounts": {
+        "supported": 2,
+        "discovery_only": 1,
+        "ddl_guarded": 0,
+        "dev_only": 1,
+        "unsupported": 0
+      },
+      "wasmDialects": [],
+      "defaultPresetId": "",
+      "stage2Tier": "Tier-B (Stage 1 -> Stage 3 + core)",
+      "envVars": [
+        "AWS_ENDPOINT_URL_EVENTBRIDGE",
+        "AWS_ENDPOINT_URL_KINESIS",
+        "AWS_ENDPOINT_URL_CLOUDWATCH",
+        "AWS_ENDPOINT_URL_STS"
+      ],
+      "ports": [
+        8085,
+        8087
+      ]
+    },
+    {
+      "componentId": "aws-kinesis",
+      "sourceCloud": "aws",
+      "category": "Event Buses & Streaming",
+      "sourceName": "Amazon Kinesis Data Streams",
+      "gcpComponent": "Cloud Pub/Sub Ordered Topics (Alt: Managed Service for Apache Kafka)",
+      "bridgeId": "aws-eventbridge-kinesis",
+      "tier": "tier-1",
+      "subServices": [
+        "Kinesis"
+      ],
+      "operationCount": 9,
+      "statusCounts": {
+        "supported": 5,
+        "discovery_only": 2,
+        "ddl_guarded": 0,
+        "dev_only": 1,
+        "unsupported": 1
+      },
+      "wasmDialects": [],
+      "defaultPresetId": "",
+      "stage2Tier": "Tier-B (Stage 1 -> Stage 3 + core)",
+      "envVars": [
+        "AWS_ENDPOINT_URL_EVENTBRIDGE",
+        "AWS_ENDPOINT_URL_KINESIS",
+        "AWS_ENDPOINT_URL_CLOUDWATCH",
+        "AWS_ENDPOINT_URL_STS"
+      ],
+      "ports": [
+        8085,
+        8087
+      ]
+    },
+    {
+      "componentId": "aws-secrets-ssm-kms",
+      "sourceCloud": "aws",
+      "category": "Security, Secrets & KMS",
+      "sourceName": "AWS Secrets Manager, SSM Parameter Store & KMS",
+      "gcpComponent": "Secret Manager + Parameter Manager + Cloud KMS",
+      "bridgeId": "secrets-kms-serverless",
+      "tier": "tier-1",
+      "subServices": [
+        "SecretsManager",
+        "SSMParameterStore",
+        "KMS",
+        "SecretsAndKMS"
+      ],
+      "operationCount": 10,
+      "statusCounts": {
+        "supported": 7,
+        "discovery_only": 1,
+        "ddl_guarded": 0,
+        "dev_only": 1,
+        "unsupported": 1
+      },
+      "wasmDialects": [],
+      "defaultPresetId": "",
+      "stage2Tier": "Tier-A (Native 6-Way)",
+      "envVars": [
+        "AWS_ENDPOINT_URL_STS",
+        "AWS_ENDPOINT_URL_SECRETS_MANAGER",
+        "AWS_ENDPOINT_URL_SSM",
+        "AWS_ENDPOINT_URL_KMS",
+        "AWS_LAMBDA_RUNTIME_API"
+      ],
+      "ports": [
+        8091,
+        9001
+      ]
+    },
+    {
+      "componentId": "aws-lambda-shim",
+      "sourceCloud": "aws",
+      "category": "Serverless Runtimes",
+      "sourceName": "AWS Lambda Runtime & Event Triggers",
+      "gcpComponent": "Cloud Run + Cloud Run Functions + Eventarc",
+      "bridgeId": "secrets-kms-serverless",
+      "tier": "tier-1",
+      "subServices": [
+        "AWSLambdaShim"
+      ],
+      "operationCount": 1,
+      "statusCounts": {
+        "supported": 1,
+        "discovery_only": 0,
+        "ddl_guarded": 0,
+        "dev_only": 0,
+        "unsupported": 0
+      },
+      "wasmDialects": [],
+      "defaultPresetId": "",
+      "stage2Tier": "Tier-B (Stage 1 -> Stage 3 + core)",
+      "envVars": [
+        "AWS_ENDPOINT_URL_STS",
+        "AWS_ENDPOINT_URL_SECRETS_MANAGER",
+        "AWS_ENDPOINT_URL_SSM",
+        "AWS_ENDPOINT_URL_KMS",
+        "AWS_LAMBDA_RUNTIME_API"
+      ],
+      "ports": [
+        8091,
+        9001
+      ]
+    },
+    {
+      "componentId": "aws-bedrock",
+      "sourceCloud": "aws",
+      "category": "Generative AI",
+      "sourceName": "AWS Bedrock Runtime & Guardrails",
+      "gcpComponent": "Vertex AI Model Garden (Anthropic Claude 4.x/5.x, OpenAI MaaS, Gemini 4) + Model Armor",
+      "bridgeId": "genai-bedrock-aoai",
+      "tier": "tier-2",
+      "subServices": [
+        "BedrockRuntime",
+        "BedrockControlPlane"
+      ],
+      "operationCount": 6,
+      "statusCounts": {
+        "supported": 5,
+        "discovery_only": 0,
+        "ddl_guarded": 0,
+        "dev_only": 0,
+        "unsupported": 1
+      },
+      "wasmDialects": [],
+      "defaultPresetId": "",
+      "stage2Tier": "Tier-B (Stage 1 -> Stage 3 + core)",
+      "envVars": [
+        "AWS_ENDPOINT_URL_BEDROCK_RUNTIME",
+        "AWS_ENDPOINT_URL_STS"
+      ],
+      "ports": [
+        8092
+      ]
+    },
+    {
+      "componentId": "aws-stepfunctions",
+      "sourceCloud": "aws",
+      "category": "Workflows & Orchestration",
+      "sourceName": "AWS Step Functions (ASL)",
+      "gcpComponent": "Google Cloud Workflows + bridge-asl-transpiler + Cloud Tasks",
+      "bridgeId": "workflows-stepfunctions",
+      "tier": "tier-2",
+      "subServices": [
+        "StepFunctions"
+      ],
+      "operationCount": 11,
+      "statusCounts": {
+        "supported": 9,
+        "discovery_only": 1,
+        "ddl_guarded": 0,
+        "dev_only": 1,
+        "unsupported": 0
+      },
+      "wasmDialects": [],
+      "defaultPresetId": "",
+      "stage2Tier": "Tier-B (Stage 1 -> Stage 3 + core)",
+      "envVars": [
+        "AWS_ENDPOINT_URL_STATES",
+        "AWS_ENDPOINT_URL_STS"
+      ],
+      "ports": [
+        8093
+      ]
+    },
+    {
+      "componentId": "aws-cognito",
+      "sourceCloud": "aws",
+      "category": "Identity & CIAM",
+      "sourceName": "Amazon Cognito User Pools",
+      "gcpComponent": "Google Cloud Identity Platform + Cloud Run Blocking Functions + Firestore",
+      "bridgeId": "identity-cognito-entra",
+      "tier": "tier-2",
+      "subServices": [
+        "CognitoUserPools",
+        "CognitoAndEntraOIDC"
+      ],
+      "operationCount": 11,
+      "statusCounts": {
+        "supported": 10,
+        "discovery_only": 0,
+        "ddl_guarded": 0,
+        "dev_only": 1,
+        "unsupported": 0
+      },
+      "wasmDialects": [],
+      "defaultPresetId": "",
+      "stage2Tier": "Tier-B (Stage 1 -> Stage 3 + core)",
+      "envVars": [
+        "AWS_ENDPOINT_URL_COGNITO_IDP",
+        "AWS_ENDPOINT_URL_STS"
+      ],
+      "ports": [
+        8094
+      ]
+    },
+    {
+      "componentId": "azure-cosmos-nosql",
+      "sourceCloud": "azure",
+      "category": "NoSQL & Databases",
+      "sourceName": "Azure Cosmos DB (NoSQL SQL, Table & Change Feed)",
+      "gcpComponent": "Cloud Firestore Enterprise (default) / Cloud Spanner / Cloud Bigtable",
+      "bridgeId": "azure-cosmos-nosql",
+      "tier": "tier-1",
+      "subServices": [
+        "CosmosNoSQL",
+        "AzureTableAPI"
+      ],
+      "operationCount": 22,
+      "statusCounts": {
+        "supported": 15,
+        "discovery_only": 3,
+        "ddl_guarded": 0,
+        "dev_only": 3,
+        "unsupported": 1
+      },
+      "wasmDialects": [
+        "cosmos-sql",
+        "table-odata",
+        "cosmos-patch"
+      ],
+      "defaultPresetId": "cosmos-sql-pushdown",
+      "stage2Tier": "Tier-A (Wasm Kernel)",
+      "envVars": [
+        "COSMOS_ENDPOINT",
+        "COSMOS_CONNECTION_STRING",
+        "AZURE_STORAGE_TABLE_ENDPOINT"
+      ],
+      "ports": [
+        8082
+      ]
+    },
+    {
+      "componentId": "azure-servicebus-queues",
+      "sourceCloud": "azure",
+      "category": "Messaging & Queues",
+      "sourceName": "Azure Service Bus (AMQP 1.0 & REST) & Queue Storage",
+      "gcpComponent": "Cloud Pub/Sub (Ordered Topics, Filters) + Firestore Sessions + Cloud Tasks",
+      "bridgeId": "azure-servicebus-queues",
+      "tier": "tier-1",
+      "subServices": [
+        "ServiceBus",
+        "QueueStorage"
+      ],
+      "operationCount": 14,
+      "statusCounts": {
+        "supported": 11,
+        "discovery_only": 1,
+        "ddl_guarded": 0,
+        "dev_only": 1,
+        "unsupported": 1
+      },
+      "wasmDialects": [
+        "sb-sql"
+      ],
+      "defaultPresetId": "sb-sql-filter-pubsub",
+      "stage2Tier": "Tier-A (Wasm Kernel)",
+      "envVars": [
+        "AZURE_SERVICEBUS_FULLY_QUALIFIED_NAMESPACE",
+        "AZURE_SERVICEBUS_CONNECTION_STRING",
+        "AZURE_STORAGE_QUEUE_ENDPOINT"
+      ],
+      "ports": [
+        8084
+      ]
+    },
+    {
+      "componentId": "azure-blob-storage",
+      "sourceCloud": "azure",
+      "category": "Object Storage",
+      "sourceName": "Azure Blob Storage (Block, Append & Page Blobs)",
+      "gcpComponent": "Google Cloud Storage (GCS Zero-Copy + 32-ary Compose Trees)",
+      "bridgeId": "storage-s3-azureblob",
+      "tier": "tier-1",
+      "subServices": [
+        "AzureBlob"
+      ],
+      "operationCount": 6,
+      "statusCounts": {
+        "supported": 6,
+        "discovery_only": 0,
+        "ddl_guarded": 0,
+        "dev_only": 0,
+        "unsupported": 0
+      },
+      "wasmDialects": [],
+      "defaultPresetId": "",
+      "stage2Tier": "Tier-A (Native 6-Way)",
+      "envVars": [
+        "AZURE_STORAGE_BLOB_ENDPOINT"
+      ],
+      "ports": [
+        8089
+      ]
+    },
+    {
+      "componentId": "azure-eventgrid",
+      "sourceCloud": "azure",
+      "category": "Event Buses & Streaming",
+      "sourceName": "Azure Event Grid (Topics, Domains & Namespaces)",
+      "gcpComponent": "Eventarc + Cloud Pub/Sub Pull/Push",
+      "bridgeId": "azure-eventgrid-eventhubs",
+      "tier": "tier-1",
+      "subServices": [
+        "EventGrid",
+        "EventGridNamespaces"
+      ],
+      "operationCount": 9,
+      "statusCounts": {
+        "supported": 8,
+        "discovery_only": 0,
+        "ddl_guarded": 0,
+        "dev_only": 1,
+        "unsupported": 0
+      },
+      "wasmDialects": [],
+      "defaultPresetId": "",
+      "stage2Tier": "Tier-B (Stage 1 -> Stage 3 + core)",
+      "envVars": [
+        "EVENTGRID_TOPIC_ENDPOINT",
+        "AZURE_EVENTGRID_NAMESPACE_ENDPOINT",
+        "EVENTHUB_FULLY_QUALIFIED_NAMESPACE",
+        "EVENTHUB_CONNECTION_STRING"
+      ],
+      "ports": [
+        8086,
+        8088
+      ]
+    },
+    {
+      "componentId": "azure-eventhubs",
+      "sourceCloud": "azure",
+      "category": "Event Buses & Streaming",
+      "sourceName": "Azure Event Hubs (AMQP 1.0 & REST)",
+      "gcpComponent": "Cloud Pub/Sub Ordered Topics (Alt: Managed Service for Apache Kafka)",
+      "bridgeId": "azure-eventgrid-eventhubs",
+      "tier": "tier-1",
+      "subServices": [
+        "EventHubs"
+      ],
+      "operationCount": 6,
+      "statusCounts": {
+        "supported": 3,
+        "discovery_only": 2,
+        "ddl_guarded": 0,
+        "dev_only": 0,
+        "unsupported": 1
+      },
+      "wasmDialects": [],
+      "defaultPresetId": "",
+      "stage2Tier": "Tier-B (Stage 1 -> Stage 3 + core)",
+      "envVars": [
+        "EVENTGRID_TOPIC_ENDPOINT",
+        "AZURE_EVENTGRID_NAMESPACE_ENDPOINT",
+        "EVENTHUB_FULLY_QUALIFIED_NAMESPACE",
+        "EVENTHUB_CONNECTION_STRING"
+      ],
+      "ports": [
+        8086,
+        8088
+      ]
+    },
+    {
+      "componentId": "azure-keyvault-appconfig",
+      "sourceCloud": "azure",
+      "category": "Security, Secrets & KMS",
+      "sourceName": "Azure Key Vault & Azure App Configuration",
+      "gcpComponent": "Secret Manager + Parameter Manager + Cloud KMS",
+      "bridgeId": "secrets-kms-serverless",
+      "tier": "tier-1",
+      "subServices": [
+        "AzureKeyVault",
+        "AzureAppConfig",
+        "SecretsAndKMS"
+      ],
+      "operationCount": 4,
+      "statusCounts": {
+        "supported": 2,
+        "discovery_only": 1,
+        "ddl_guarded": 0,
+        "dev_only": 1,
+        "unsupported": 0
+      },
+      "wasmDialects": [],
+      "defaultPresetId": "",
+      "stage2Tier": "Tier-A (Native 6-Way)",
+      "envVars": [
+        "AZURE_KEYVAULT_URL",
+        "AZURE_APPCONFIG_ENDPOINT"
+      ],
+      "ports": [
+        8080,
+        8091
+      ]
+    },
+    {
+      "componentId": "azure-functions-shim",
+      "sourceCloud": "azure",
+      "category": "Serverless Runtimes",
+      "sourceName": "Azure Functions Isolated Worker Triggers",
+      "gcpComponent": "Cloud Run + Cloud Run Functions + Eventarc",
+      "bridgeId": "secrets-kms-serverless",
+      "tier": "tier-1",
+      "subServices": [
+        "AzureFunctionsShim"
+      ],
+      "operationCount": 1,
+      "statusCounts": {
+        "supported": 1,
+        "discovery_only": 0,
+        "ddl_guarded": 0,
+        "dev_only": 0,
+        "unsupported": 0
+      },
+      "wasmDialects": [],
+      "defaultPresetId": "",
+      "stage2Tier": "Tier-B (Stage 1 -> Stage 3 + core)",
+      "envVars": [
+        "AZURE_KEYVAULT_URL",
+        "AZURE_APPCONFIG_ENDPOINT"
+      ],
+      "ports": [
+        8080,
+        8091
+      ]
+    },
+    {
+      "componentId": "azure-openai",
+      "sourceCloud": "azure",
+      "category": "Generative AI",
+      "sourceName": "Azure OpenAI Service & Content Safety",
+      "gcpComponent": "Vertex AI Model Garden (OpenAI GPT-6 /v1/responses, Gemini 4) + Model Armor",
+      "bridgeId": "genai-bedrock-aoai",
+      "tier": "tier-2",
+      "subServices": [
+        "AzureOpenAI"
+      ],
+      "operationCount": 3,
+      "statusCounts": {
+        "supported": 3,
+        "discovery_only": 0,
+        "ddl_guarded": 0,
+        "dev_only": 0,
+        "unsupported": 0
+      },
+      "wasmDialects": [],
+      "defaultPresetId": "",
+      "stage2Tier": "Tier-B (Stage 1 -> Stage 3 + core)",
+      "envVars": [
+        "AZURE_OPENAI_ENDPOINT"
+      ],
+      "ports": [
+        8092
+      ]
+    },
+    {
+      "componentId": "azure-entra-external-id",
+      "sourceCloud": "azure",
+      "category": "Identity & CIAM",
+      "sourceName": "Microsoft Entra External ID / Azure AD B2C",
+      "gcpComponent": "Google Cloud Identity Platform + Cloud Run Blocking Functions + Firestore",
+      "bridgeId": "identity-cognito-entra",
+      "tier": "tier-2",
+      "subServices": [
+        "CognitoAndEntraOIDC"
+      ],
+      "operationCount": 1,
+      "statusCounts": {
+        "supported": 1,
+        "discovery_only": 0,
+        "ddl_guarded": 0,
+        "dev_only": 0,
+        "unsupported": 0
+      },
+      "wasmDialects": [],
+      "defaultPresetId": "",
+      "stage2Tier": "Tier-B (Stage 1 -> Stage 3 + core)",
+      "envVars": [
+        "ENTRA_AUTHORITY_ENDPOINT"
+      ],
+      "ports": [
+        8094
+      ]
+    }
+  ],
   "canonicalSlugs": [
     {
       "slug": "aws-dynamodb",
@@ -473,14 +1093,16 @@
           "subService": "DynamoDB",
           "plane": "data",
           "status": "supported",
-          "gcpMapping": "Firestore RunQuery translating KeyConditionExpression (=, <, <=, >, >=, BETWEEN, begins_with), FilterExpression, ScanIndexForward, and ExclusiveStartKey cursors."
+          "gcpMapping": "Firestore RunQuery translating KeyConditionExpression (=, <, <=, >, >=, BETWEEN, begins_with), FilterExpression, ScanIndexForward, and ExclusiveStartKey cursors.",
+          "wasmPresetId": "ddb-pk-sk-pushdown"
         },
         {
           "operation": "Scan",
           "subService": "DynamoDB",
           "plane": "data",
           "status": "supported",
-          "gcpMapping": "Firestore collection RunQuery with deterministic __name__ range partitioning for Parallel Scan (Segment / TotalSegments)."
+          "gcpMapping": "Firestore collection RunQuery with deterministic __name__ range partitioning for Parallel Scan (Segment / TotalSegments).",
+          "wasmPresetId": "ddb-unindexed-scan"
         },
         {
           "operation": "BatchGetItem",
@@ -515,7 +1137,8 @@
           "subService": "DynamoDB",
           "plane": "data",
           "status": "supported",
-          "gcpMapping": "PartiQL SELECT/INSERT/UPDATE/DELETE AST parser compiled to Firestore RunQuery / RunTransaction."
+          "gcpMapping": "PartiQL SELECT/INSERT/UPDATE/DELETE AST parser compiled to Firestore RunQuery / RunTransaction.",
+          "wasmPresetId": "ddb-partiql-pk"
         },
         {
           "operation": "DescribeTable",
@@ -1281,7 +1904,8 @@
           "subService": "SNS",
           "plane": "data",
           "status": "supported",
-          "gcpMapping": "Pub/Sub Publish to fan-out topic; subscription FilterPolicy maps directly to Pub/Sub native subscription message filters."
+          "gcpMapping": "Pub/Sub Publish to fan-out topic; subscription FilterPolicy maps directly to Pub/Sub native subscription message filters.",
+          "wasmPresetId": "sns-filter-pubsub"
         },
         {
           "operation": "PublishBatch",
@@ -1647,7 +2271,8 @@
           "subService": "CosmosNoSQL",
           "plane": "data",
           "status": "supported",
-          "gcpMapping": "Firestore RunTransaction / FieldTransform applying JSON Patch ops (add, set, replace, remove, incr) with optional filterPredicate."
+          "gcpMapping": "Firestore RunTransaction / FieldTransform applying JSON Patch ops (add, set, replace, remove, incr) with optional filterPredicate.",
+          "wasmPresetId": "cosmos-json-patch"
         },
         {
           "operation": "DeleteItem",
@@ -1661,7 +2286,8 @@
           "subService": "CosmosNoSQL",
           "plane": "data",
           "status": "supported",
-          "gcpMapping": "Cosmos SQL AST parser (SELECT, WHERE, IN, ARRAY_CONTAINS, STARTSWITH, ORDER BY, OFFSET/LIMIT, COUNT/SUM/AVG) transpiled to Firestore RunQuery / RunAggregationQuery (or Spanner GSQL)."
+          "gcpMapping": "Cosmos SQL AST parser (SELECT, WHERE, IN, ARRAY_CONTAINS, STARTSWITH, ORDER BY, OFFSET/LIMIT, COUNT/SUM/AVG) transpiled to Firestore RunQuery / RunAggregationQuery (or Spanner GSQL).",
+          "wasmPresetId": "cosmos-sql-pushdown"
         },
         {
           "operation": "TransactionalBatch",
@@ -1769,7 +2395,8 @@
           "gcpMapping": "OData v3 $filter / $select / $top parser compiled to Firestore RunQuery or Bigtable row-key prefix range scans with x-ms-continuation-NextPartitionKey / NextRowKey headers.",
           "upstreamOperations": [
             "azure:cosmos-table:Table_QueryEntities"
-          ]
+          ],
+          "wasmPresetId": "cosmos-table-odata"
         },
         {
           "operation": "SubmitTransactionBatch",
@@ -4652,5 +5279,13 @@
         }
       ]
     }
-  ]
+  ],
+  "wasmKernel": {
+    "asset": "bridge-kernel.wasm.gz",
+    "sourcePath": "sdks/wasm/bridge-kernel.wasm",
+    "rawBytes": 5959701,
+    "gzipBytes": 1693521,
+    "rawSha256": "d57a1221add312f6309f35fa375f09818fa4e880de533bfad1211ae92664911b",
+    "gzipSha256": "ec90e502bee7025c3e8368bcf19935a7a82a010eb5bd6b48ee5092daec40a91a"
+  }
 }
