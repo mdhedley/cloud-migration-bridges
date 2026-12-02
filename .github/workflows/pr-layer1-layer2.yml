@@ -2,19 +2,111 @@ name: PR CI — Layer 1 (Unit & Specs) & Layer 2 (Local Emulators)
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, staging]
   push:
-    branches: [main]
+    branches: [main, staging]
 
 permissions:
   contents: read
 
 jobs:
+  base-branch-guard:
+    name: Base Branch Guard ($0)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enforce staging -> main Promotion Topology
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "pull_request" ] && [ "${BASE_REF}" = "main" ] && [ "${HEAD_REF}" != "staging" ]; then
+            echo "ERROR: Direct PRs from '${HEAD_REF}' into 'main' are blocked." >&2
+            echo "Retarget this PR to 'staging' (gh pr edit --base staging); 'main' only accepts Layer 3-certified promotions from 'staging'." >&2
+            exit 1
+          fi
+          echo "Base branch guard passed (event=${EVENT_NAME}, base=${BASE_REF:-n/a}, head=${HEAD_REF:-n/a})."
+
+  changes:
+    name: Detect Changed Subsystems ($0)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      all: ${{ steps.set-all.outputs.all }}
+      go: ${{ github.event_name == 'push' && 'true' || steps.filter.outputs.go }}
+      sdks: ${{ github.event_name == 'push' && 'true' || steps.filter.outputs.sdks }}
+      terraform: ${{ github.event_name == 'push' && 'true' || steps.filter.outputs.terraform }}
+      docker: ${{ github.event_name == 'push' && 'true' || steps.filter.outputs.docker }}
+      layer2: ${{ github.event_name == 'push' && 'true' || steps.filter.outputs.layer2 }}
+      python_tools: ${{ github.event_name == 'push' && 'true' || steps.filter.outputs.python_tools }}
+    steps:
+      - name: Emit Full Run on Push
+        id: set-all
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            echo "all=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "all=false" >> "${GITHUB_OUTPUT}"
+          fi
+      - name: Filter PR Changed Paths
+        if: github.event_name == 'pull_request'
+        id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            go:
+              - 'bridges/**'
+              - 'bridges/pkg/querycore/**'
+              - 'conformance/mockgcp/**'
+              - 'conformance/vectors/queries/**'
+              - 'conformance/vectors/tier-a/**'
+              - 'tools/**'
+              - 'Makefile'
+              - '.github/workflows/pr-layer1-layer2.yml'
+            sdks:
+              - 'sdks/**'
+              - 'sdks/wasm/**'
+              - 'bridges/pkg/querycore/**'
+              - 'conformance/vectors/stage2-core.golden.json'
+              - 'conformance/vectors/queries/**'
+              - 'conformance/vectors/tier-a/**'
+              - '.github/workflows/pr-layer1-layer2.yml'
+            terraform:
+              - 'terraform/**'
+              - 'conformance/cohort/terraform/**'
+              - '.github/workflows/pr-layer1-layer2.yml'
+            docker:
+              - 'bridges/**'
+              - 'manifests/**'
+              - '.github/workflows/pr-layer1-layer2.yml'
+            layer2:
+              - 'bridges/**'
+              - 'sdks/**'
+              - 'terraform/**'
+              - 'conformance/**'
+              - 'tools/**'
+              - 'manifests/**'
+              - 'examples/**'
+              - 'Makefile'
+              - '.github/workflows/pr-layer1-layer2.yml'
+            python_tools:
+              - 'scripts/**'
+              - 'tools/maintbot/**'
+              - 'conformance/**'
+              - 'examples/**'
+              - '.github/workflows/pr-layer1-layer2.yml'
+
   spec-and-manifest-integrity:
     name: Manifests, Cohort, Links & Terraform Format ($0)
+    needs: [changes]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version: "1.24"
@@ -22,6 +114,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: "1.9.8"
@@ -184,8 +277,68 @@ jobs:
           bash -n conformance/scripts/plan-train-matrix.sh
           make test-cohort-unit
 
+      - name: Run Python Automation Unit Tests (scripts, conformance/scripts, tools/maintbot)
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/tests -p "test_*.py" -v
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s conformance/scripts/tests -p "test_*.py" -v
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tools/maintbot/tests -p "test_*.py" -v
+
+      - name: Diff-Scoped Python Lint (ruff) & Typecheck (pyright) for Automation & Examples
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${PR_BASE_SHA:-}" ]; then
+            DIFF_BASE="${PR_BASE_SHA}"
+          elif [ -n "${BEFORE_SHA:-}" ] && [ "${BEFORE_SHA}" != "0000000000000000000000000000000000000000" ]; then
+            DIFF_BASE="${BEFORE_SHA}"
+          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            DIFF_BASE="HEAD~1"
+          else
+            echo "No diff base available; skipping diff-scoped Python lint."
+            exit 0
+          fi
+          if ! git rev-parse --verify "${DIFF_BASE}^{commit}" >/dev/null 2>&1; then
+            echo "Diff base ${DIFF_BASE} not present locally; skipping."
+            exit 0
+          fi
+          mapfile -t CHANGED_PY < <(git diff --name-only --diff-filter=ACMR "${DIFF_BASE}" HEAD | grep -E '^(scripts|tools/maintbot|conformance|examples)/.*\.py$' | while IFS= read -r f; do [ -f "$f" ] && echo "$f"; done || true)
+          if [ "${#CHANGED_PY[@]}" -eq 0 ]; then
+            echo "No changed Python files under scripts/, tools/maintbot/, conformance/, or examples/."
+            exit 0
+          fi
+          echo "Running ruff on: ${CHANGED_PY[*]}"
+          uvx ruff@0.9.6 check --select E,F,B,BLE001,S110,S112 "${CHANGED_PY[@]}"
+
+          QS_DDB_PY=()
+          QS_COSMOS_PY=()
+          OTHER_PY=()
+          for f in "${CHANGED_PY[@]}"; do
+            case "$f" in
+              examples/quickstart-dynamodb/snippets/python/*) QS_DDB_PY+=("$f") ;;
+              examples/quickstart-cosmos/snippets/python/*) QS_COSMOS_PY+=("$f") ;;
+              *) OTHER_PY+=("$f") ;;
+            esac
+          done
+          if [ "${#QS_DDB_PY[@]}" -gt 0 ]; then
+            (cd examples/quickstart-dynamodb/snippets/python && uv sync --frozen --quiet)
+            uvx pyright@1.1.396 --pythonpath examples/quickstart-dynamodb/snippets/python/.venv/bin/python "${QS_DDB_PY[@]}"
+          fi
+          if [ "${#QS_COSMOS_PY[@]}" -gt 0 ]; then
+            (cd examples/quickstart-cosmos/snippets/python && uv sync --frozen --quiet)
+            uvx pyright@1.1.396 --pythonpath examples/quickstart-cosmos/snippets/python/.venv/bin/python "${QS_COSMOS_PY[@]}"
+          fi
+          if [ "${#OTHER_PY[@]}" -gt 0 ]; then
+            uvx pyright@1.1.396 --pythonpath "$(command -v python3)" "${OTHER_PY[@]}"
+          fi
+
   docker-distroless-validate:
     name: Distroless Container Build, Size & Runtime Hardening ($0)
+    needs: [changes]
+    if: needs.changes.outputs.all == 'true' || needs.changes.outputs.docker == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -271,6 +424,8 @@ jobs:
 
   go-bridges-tools-and-mockgcp:
     name: Go Bridges, bridge-compass & mockgcp ($0)
+    needs: [changes]
+    if: needs.changes.outputs.all == 'true' || needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -327,9 +482,13 @@ jobs:
 
   sdks-stage2-5lang:
     name: Stage 2 5-Language SDK Cores ($0)
+    needs: [changes]
+    if: needs.changes.outputs.all == 'true' || needs.changes.outputs.sdks == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
@@ -340,6 +499,34 @@ jobs:
           cd sdks/python
           uv sync --frozen
           uv run --frozen pytest -v
+
+      - name: Diff-Scoped Python SDK Lint (ruff) & Strict Typecheck (pyright)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${PR_BASE_SHA:-}" ]; then
+            DIFF_BASE="${PR_BASE_SHA}"
+          elif [ -n "${BEFORE_SHA:-}" ] && [ "${BEFORE_SHA}" != "0000000000000000000000000000000000000000" ]; then
+            DIFF_BASE="${BEFORE_SHA}"
+          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            DIFF_BASE="HEAD~1"
+          else
+            exit 0
+          fi
+          if ! git rev-parse --verify "${DIFF_BASE}^{commit}" >/dev/null 2>&1; then
+            exit 0
+          fi
+          mapfile -t CHANGED_SDK_PY < <(git diff --name-only --diff-filter=ACMR "${DIFF_BASE}" HEAD | grep -E '^sdks/python/packages/.*\.py$' | while IFS= read -r f; do [ -f "$f" ] && echo "$f"; done || true)
+          if [ "${#CHANGED_SDK_PY[@]}" -eq 0 ]; then
+            echo "No changed Python files under sdks/python/packages/."
+            exit 0
+          fi
+          echo "Running ruff + pyright on: ${CHANGED_SDK_PY[*]}"
+          uvx ruff@0.9.6 check --select E,F,B,BLE001,S110,S112 "${CHANGED_SDK_PY[@]}"
+          uvx pyright@1.1.396 --pythonpath sdks/python/.venv/bin/python "${CHANGED_SDK_PY[@]}"
 
       - uses: pnpm/action-setup@v4
         with:
@@ -388,6 +575,8 @@ jobs:
 
   terraform-hermetic-tests:
     name: Hermetic Terraform Validate & Tests ($0)
+    needs: [changes]
+    if: needs.changes.outputs.all == 'true' || needs.changes.outputs.terraform == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -430,10 +619,12 @@ jobs:
     name: Layer 2 Conformance & Opaque-Box E2E ($0)
     runs-on: ubuntu-latest
     needs:
+      - changes
       - spec-and-manifest-integrity
       - go-bridges-tools-and-mockgcp
       - sdks-stage2-5lang
       - terraform-hermetic-tests
+    if: always() && (needs.changes.outputs.all == 'true' || needs.changes.outputs.layer2 == 'true') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -557,13 +748,101 @@ jobs:
         if: always()
         run: docker compose -f conformance/emulators/docker-compose.emulators.yml down -v || true
 
+  quickstart-and-hero-demos:
+    name: Quickstarts (5-Lang) & Hero Demos ($0)
+    runs-on: ubuntu-latest
+    needs:
+      - changes
+      - spec-and-manifest-integrity
+      - go-bridges-tools-and-mockgcp
+      - sdks-stage2-5lang
+    if: always() && (needs.changes.outputs.all == 'true' || needs.changes.outputs.layer2 == 'true') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Run F46d DynamoDB 60-Second Quickstart (All 5 Languages)
+        run: (cd examples/quickstart-dynamodb && ./smoke.sh)
+
+      - name: Run F46d Cosmos DB 60-Second Quickstart (All 5 Languages)
+        run: (cd examples/quickstart-cosmos && ./smoke.sh)
+
+      - name: Run F46f Unmodified DynamoDB Hero Demo (--local)
+        run: ./examples/hero-demos/run-dynamodb-demo.sh --local
+
+      - name: Run F46f Unmodified Cosmos DB Hero Demo (--local)
+        run: ./examples/hero-demos/run-cosmos-demo.sh --local
+
+      - name: Tear Down Quickstart & Hero Demo Stacks
+        if: always()
+        run: |
+          docker compose -f examples/quickstart-dynamodb/docker-compose.yml down -v --remove-orphans || true
+          docker compose -f examples/quickstart-cosmos/docker-compose.yml down -v --remove-orphans || true
+          docker compose -f examples/hero-demos/docker-compose.yml --profile dynamodb --profile cosmos down -v --remove-orphans || true
+
+  ci-gate:
+    name: CI Gate (Required)
+    needs:
+      - base-branch-guard
+      - changes
+      - spec-and-manifest-integrity
+      - docker-distroless-validate
+      - go-bridges-tools-and-mockgcp
+      - sdks-stage2-5lang
+      - terraform-hermetic-tests
+      - layer2-conformance-e2e
+      - layer2-query-equivalence
+      - layer2-chaos-storage-bilingual
+      - quickstart-and-hero-demos
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enforce Zero Failures Across Executed Jobs
+        env:
+          RESULTS_JSON: ${{ toJSON(needs.*.result) }}
+        run: |
+          python3 - << 'EOF'
+          import json
+          import os
+          import sys
+
+          results = json.loads(os.environ["RESULTS_JSON"])
+          bad = [r for r in results if r not in ("success", "skipped")]
+          print(f"Job results: {results}")
+          if bad:
+              print(f"CI gate failed due to non-passing results: {bad}", file=sys.stderr)
+              sys.exit(1)
+          EOF
+
   layer2-query-equivalence:
     name: Layer 2 4-Way NoSQL Query Equivalence & Stage 2 Parity ($0)
     runs-on: ubuntu-latest
     needs:
+      - changes
       - spec-and-manifest-integrity
       - go-bridges-tools-and-mockgcp
       - sdks-stage2-5lang
+    if: always() && (needs.changes.outputs.all == 'true' || needs.changes.outputs.layer2 == 'true') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -701,13 +980,101 @@ jobs:
         if: always()
         run: docker compose -f conformance/emulators/docker-compose.emulators.yml down -v || true
 
+  quickstart-and-hero-demos:
+    name: Quickstarts (5-Lang) & Hero Demos ($0)
+    runs-on: ubuntu-latest
+    needs:
+      - changes
+      - spec-and-manifest-integrity
+      - go-bridges-tools-and-mockgcp
+      - sdks-stage2-5lang
+    if: always() && (needs.changes.outputs.all == 'true' || needs.changes.outputs.layer2 == 'true') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Run F46d DynamoDB 60-Second Quickstart (All 5 Languages)
+        run: (cd examples/quickstart-dynamodb && ./smoke.sh)
+
+      - name: Run F46d Cosmos DB 60-Second Quickstart (All 5 Languages)
+        run: (cd examples/quickstart-cosmos && ./smoke.sh)
+
+      - name: Run F46f Unmodified DynamoDB Hero Demo (--local)
+        run: ./examples/hero-demos/run-dynamodb-demo.sh --local
+
+      - name: Run F46f Unmodified Cosmos DB Hero Demo (--local)
+        run: ./examples/hero-demos/run-cosmos-demo.sh --local
+
+      - name: Tear Down Quickstart & Hero Demo Stacks
+        if: always()
+        run: |
+          docker compose -f examples/quickstart-dynamodb/docker-compose.yml down -v --remove-orphans || true
+          docker compose -f examples/quickstart-cosmos/docker-compose.yml down -v --remove-orphans || true
+          docker compose -f examples/hero-demos/docker-compose.yml --profile dynamodb --profile cosmos down -v --remove-orphans || true
+
+  ci-gate:
+    name: CI Gate (Required)
+    needs:
+      - base-branch-guard
+      - changes
+      - spec-and-manifest-integrity
+      - docker-distroless-validate
+      - go-bridges-tools-and-mockgcp
+      - sdks-stage2-5lang
+      - terraform-hermetic-tests
+      - layer2-conformance-e2e
+      - layer2-query-equivalence
+      - layer2-chaos-storage-bilingual
+      - quickstart-and-hero-demos
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enforce Zero Failures Across Executed Jobs
+        env:
+          RESULTS_JSON: ${{ toJSON(needs.*.result) }}
+        run: |
+          python3 - << 'EOF'
+          import json
+          import os
+          import sys
+
+          results = json.loads(os.environ["RESULTS_JSON"])
+          bad = [r for r in results if r not in ("success", "skipped")]
+          print(f"Job results: {results}")
+          if bad:
+              print(f"CI gate failed due to non-passing results: {bad}", file=sys.stderr)
+              sys.exit(1)
+          EOF
+
   layer2-chaos-storage-bilingual:
     name: Layer 2 Chaos, Storage Gauntlet & Bilingual Fuzz ($0)
     runs-on: ubuntu-latest
     needs:
+      - changes
       - spec-and-manifest-integrity
       - go-bridges-tools-and-mockgcp
       - sdks-stage2-5lang
+    if: always() && (needs.changes.outputs.all == 'true' || needs.changes.outputs.layer2 == 'true') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -814,3 +1181,89 @@ jobs:
       - name: Tear Down GCP Emulators
         if: always()
         run: docker compose -f conformance/emulators/docker-compose.emulators.yml down -v || true
+
+  quickstart-and-hero-demos:
+    name: Quickstarts (5-Lang) & Hero Demos ($0)
+    runs-on: ubuntu-latest
+    needs:
+      - changes
+      - spec-and-manifest-integrity
+      - go-bridges-tools-and-mockgcp
+      - sdks-stage2-5lang
+    if: always() && (needs.changes.outputs.all == 'true' || needs.changes.outputs.layer2 == 'true') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Run F46d DynamoDB 60-Second Quickstart (All 5 Languages)
+        run: (cd examples/quickstart-dynamodb && ./smoke.sh)
+
+      - name: Run F46d Cosmos DB 60-Second Quickstart (All 5 Languages)
+        run: (cd examples/quickstart-cosmos && ./smoke.sh)
+
+      - name: Run F46f Unmodified DynamoDB Hero Demo (--local)
+        run: ./examples/hero-demos/run-dynamodb-demo.sh --local
+
+      - name: Run F46f Unmodified Cosmos DB Hero Demo (--local)
+        run: ./examples/hero-demos/run-cosmos-demo.sh --local
+
+      - name: Tear Down Quickstart & Hero Demo Stacks
+        if: always()
+        run: |
+          docker compose -f examples/quickstart-dynamodb/docker-compose.yml down -v --remove-orphans || true
+          docker compose -f examples/quickstart-cosmos/docker-compose.yml down -v --remove-orphans || true
+          docker compose -f examples/hero-demos/docker-compose.yml --profile dynamodb --profile cosmos down -v --remove-orphans || true
+
+  ci-gate:
+    name: CI Gate (Required)
+    needs:
+      - base-branch-guard
+      - changes
+      - spec-and-manifest-integrity
+      - docker-distroless-validate
+      - go-bridges-tools-and-mockgcp
+      - sdks-stage2-5lang
+      - terraform-hermetic-tests
+      - layer2-conformance-e2e
+      - layer2-query-equivalence
+      - layer2-chaos-storage-bilingual
+      - quickstart-and-hero-demos
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enforce Zero Failures Across Executed Jobs
+        env:
+          RESULTS_JSON: ${{ toJSON(needs.*.result) }}
+        run: |
+          python3 - << 'EOF'
+          import json
+          import os
+          import sys
+
+          results = json.loads(os.environ["RESULTS_JSON"])
+          bad = [r for r in results if r not in ("success", "skipped")]
+          print(f"Job results: {results}")
+          if bad:
+              print(f"CI gate failed due to non-passing results: {bad}", file=sys.stderr)
+              sys.exit(1)
+          EOF

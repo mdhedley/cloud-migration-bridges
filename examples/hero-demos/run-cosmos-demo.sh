@@ -3,7 +3,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-export PATH="$HOME/.local/bin:$HOME/.local/go/bin:$HOME/.local/dotnet:$PATH"
+export PATH="$PATH:$HOME/.local/bin:$HOME/.local/go/bin:$HOME/.local/dotnet"
+GO_BIN="${GO:-go}"
 
 UPSTREAM_REPO="https://github.com/Azure-Samples/azure-cosmos-db-sql-api-nodejs-todo-app.git"
 UPSTREAM_SHA="ee25f0009edbb2585bb37ad5d00f2feed715937d"
@@ -88,7 +89,7 @@ if [ "$MODE" = "local" ]; then
   fi
 else
   echo "[hero-cosmos] Starting azure-cosmos-nosql HTTPS bridge against live GCP project '$GCP_PROJECT'..."
-  (cd "$REPO_ROOT/bridges" && GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=0 go build -o "$WORK_DIR/azure-cosmos-nosql" ./cmd/azure-cosmos-nosql)
+  (cd "$REPO_ROOT/bridges" && GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=0 "$GO_BIN" build -o "$WORK_DIR/azure-cosmos-nosql" ./cmd/azure-cosmos-nosql)
   AUTH_MODE=WORKLOAD_PASSTHROUGH AUTO_PROVISION_DEV=true ALLOW_DESTRUCTIVE_DEV=true \
     BRIDGE_TLS_AUTO_SELF_SIGNED=true GCP_PROJECT_ID="$GCP_PROJECT" BRIDGE_LISTEN_ADDR="127.0.0.1:8082" \
     "$WORK_DIR/azure-cosmos-nosql" > "$WORK_DIR/bridge.log" 2>&1 &

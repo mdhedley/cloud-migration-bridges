@@ -10,10 +10,13 @@ Uses pure Python 3.12 stdlib HTTP server + lazy google-auth / gcloud fallback.
 
 from __future__ import annotations
 
+import datetime
 import http.client
 import http.server
+import ipaddress
 import json
 import os
+import shutil
 import socketserver
 import ssl
 import subprocess
@@ -23,6 +26,7 @@ import threading
 import time
 import urllib.parse
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
 from .cli import redact_secrets
@@ -44,10 +48,16 @@ HOP_BY_HOP_HEADERS: frozenset[str] = frozenset(
 
 BRIDGE_TO_SDK_ENV_VARS: dict[str, tuple[str, ...]] = {
     "serverless-runtime-shims": ("SERVERLESS_SHIM_ENDPOINT",),
-    "aws-dynamodb": ("AWS_ENDPOINT_URL_DYNAMODB", "AWS_ENDPOINT_URL_DYNAMODB_STREAMS"),
+    "aws-dynamodb": (
+        "AWS_ENDPOINT_URL_DYNAMODB",
+        "AWS_ENDPOINT_URL_DYNAMODB_STREAMS",
+    ),
     "azure-cosmos-nosql": ("COSMOS_ENDPOINT", "AZURE_TABLE_ENDPOINT"),
     "aws-sqs-sns": ("AWS_ENDPOINT_URL_SQS", "AWS_ENDPOINT_URL_SNS"),
-    "azure-servicebus-queues": ("AZURE_SERVICEBUS_ENDPOINT", "AZURE_STORAGE_QUEUE_ENDPOINT"),
+    "azure-servicebus-queues": (
+        "AZURE_SERVICEBUS_ENDPOINT",
+        "AZURE_STORAGE_QUEUE_ENDPOINT",
+    ),
     "aws-eventbridge": ("AWS_ENDPOINT_URL_EVENTBRIDGE",),
     "azure-eventgrid": ("AZURE_EVENTGRID_ENDPOINT",),
     "aws-kinesis": ("AWS_ENDPOINT_URL_KINESIS", "AWS_ENDPOINT_URL_CLOUDWATCH"),
@@ -61,7 +71,10 @@ BRIDGE_TO_SDK_ENV_VARS: dict[str, tuple[str, ...]] = {
         "AZURE_KEYVAULT_URL",
         "AZURE_APPCONFIG_ENDPOINT",
     ),
-    "genai-bedrock-aoai": ("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", "AZURE_OPENAI_ENDPOINT"),
+    "genai-bedrock-aoai": (
+        "AWS_ENDPOINT_URL_BEDROCK_RUNTIME",
+        "AZURE_OPENAI_ENDPOINT",
+    ),
     "workflows-stepfunctions": ("AWS_ENDPOINT_URL_STATES",),
     "identity-cognito-entra": ("AWS_ENDPOINT_URL_COGNITO_IDP",),
 }
@@ -90,7 +103,9 @@ class IdentityTokenCache:
                     return tok
         tok = self._fetcher(audience).strip()
         if not tok:
-            raise RuntimeError(f"Empty Google ID token returned for audience {audience}")
+            raise RuntimeError(
+                f"Empty Google ID token returned for audience {audience}"
+            )
         with self._lock:
             self._tokens[audience] = (tok, time.monotonic() + self._ttl_seconds)
         return tok
@@ -99,14 +114,14 @@ class IdentityTokenCache:
 def _extract_external_account_impersonation(
     cred_path: str,
 ) -> tuple[str, dict[str, Any]] | None:
-    """If cred_path is a WIF external_account JSON, return (target_sa, stripped_info)."""
+    """Return (target_sa, stripped_info) if cred_path is WIF external_account."""
     path = cred_path.strip()
     if not path:
         return None
     try:
         with open(path, "r", encoding="utf-8") as fh:
             info = json.load(fh)
-    except Exception:
+    except (OSError, ValueError):
         return None
     if not isinstance(info, dict) or info.get("type") != "external_account":
         return None
@@ -125,14 +140,26 @@ def _extract_external_account_impersonation(
     stripped = {
         k: v
         for k, v in info.items()
-        if k not in ("service_account_impersonation_url", "service_account_impersonation")
+        if k
+        not in (
+            "service_account_impersonation_url",
+            "service_account_impersonation",
+        )
     }
     return target_sa, stripped
 
 
 def fetch_google_id_token(audience: str) -> str:
-    """Obtain a Cloud Run audience-scoped ID token via google-auth (incl. WIF) or gcloud."""
+    """Obtain a Cloud Run audience ID token via google-auth or gcloud."""
     py_errs: list[str] = []
+    auth_err_cls: type[BaseException] = RuntimeError
+    try:
+        from google.auth.exceptions import GoogleAuthError  # type: ignore[import-untyped]
+
+        auth_err_cls = GoogleAuthError
+    except ImportError:
+        pass
+
     try:
         from google.auth.transport.requests import Request  # type: ignore[import-untyped]
         from google.oauth2 import id_token  # type: ignore[import-untyped]
@@ -142,16 +169,20 @@ def fetch_google_id_token(audience: str) -> str:
             tok = id_token.fetch_id_token(req, audience)
             if tok:
                 return str(tok).strip()
-        except Exception as exc:
+        except (auth_err_cls, OSError, ValueError, RuntimeError) as exc:
             py_errs.append(f"{type(exc).__name__}: {exc}")
 
         try:
             import google.auth  # type: ignore[import-untyped]
-            from google.auth import external_account, impersonated_credentials  # type: ignore[import-untyped]
+            from google.auth import (  # type: ignore[import-untyped]
+                external_account,
+                impersonated_credentials,
+            )
 
             scopes = ["https://www.googleapis.com/auth/cloud-platform"]
-            # Call google.auth.default() without scopes so external_account.Credentials.get_project_id()
-            # does not trigger an un-stripped :generateAccessToken HTTP call before we strip impersonation.
+            # Call google.auth.default() without scopes so
+            # external_account.Credentials.get_project_id() does not trigger an
+            # un-stripped :generateAccessToken call before stripping impersonation.
             creds, _ = google.auth.default()
             if isinstance(creds, external_account.Credentials):
                 target_sa = str(
@@ -170,7 +201,9 @@ def fetch_google_id_token(audience: str) -> str:
                                 "service_account_impersonation",
                             )
                         }
-                        source_creds = type(creds).from_info(stripped_info, scopes=scopes)
+                        source_creds = type(creds).from_info(
+                            stripped_info, scopes=scopes
+                        )
                     else:
                         source_creds = creds
                     target_creds = impersonated_credentials.Credentials(
@@ -195,9 +228,16 @@ def fetch_google_id_token(audience: str) -> str:
                 id_creds.refresh(req)
                 if getattr(id_creds, "token", None):
                     return str(id_creds.token).strip()
-        except Exception as exc:
+        except (
+            auth_err_cls,
+            AttributeError,
+            OSError,
+            ValueError,
+            RuntimeError,
+            TypeError,
+        ) as exc:
             py_errs.append(f"{type(exc).__name__}: {exc}")
-    except Exception as exc:
+    except ImportError as exc:
         py_errs.append(f"{type(exc).__name__}: {exc}")
 
     cred_path = (
@@ -227,7 +267,12 @@ def fetch_google_id_token(audience: str) -> str:
             ]
         else:
             gcloud_env = None
-            cmd = ["gcloud", "auth", "print-identity-token", f"--audiences={audience}"]
+            cmd = [
+                "gcloud",
+                "auth",
+                "print-identity-token",
+                f"--audiences={audience}",
+            ]
 
         proc = subprocess.run(
             cmd,
@@ -246,7 +291,11 @@ def fetch_google_id_token(audience: str) -> str:
 
     if proc.returncode != 0 or not proc.stdout.strip():
         py_detail = "; ".join(py_errs) if py_errs else "none"
-        gcloud_detail = proc.stderr.strip() or proc.stdout.strip() or f"exit code {proc.returncode}"
+        gcloud_detail = (
+            proc.stderr.strip()
+            or proc.stdout.strip()
+            or f"exit code {proc.returncode}"
+        )
         raise RuntimeError(
             redact_secrets(
                 f"Failed to acquire Cloud Run ID token for {audience}: "
@@ -295,24 +344,160 @@ def _read_request_body(handler: http.server.BaseHTTPRequestHandler) -> bytes:
     return b""
 
 
+def _generate_loopback_tls_cert_cryptography() -> tuple[bytes, bytes]:
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+    priv = ec.generate_private_key(ec.SECP256R1())
+    pub = priv.public_key()
+    subject = issuer = x509.Name(
+        [x509.NameAttribute(NameOID.COMMON_NAME, "localhost")]
+    )
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer)
+        .public_key(pub)
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=1))
+        .not_valid_after(now + datetime.timedelta(hours=24))
+        .add_extension(
+            x509.BasicConstraints(ca=True, path_length=None), critical=True
+        )
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                content_commitment=False,
+                key_encipherment=True,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=True,
+                crl_sign=False,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(
+            x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]),
+            critical=False,
+        )
+        .add_extension(
+            x509.SubjectAlternativeName(
+                [
+                    x509.DNSName("localhost"),
+                    x509.IPAddress(ipaddress.IPv4Address("127.0.0.1")),
+                    x509.IPAddress(ipaddress.IPv6Address("::1")),
+                ]
+            ),
+            critical=False,
+        )
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(pub), critical=False)
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(pub),
+            critical=False,
+        )
+        .sign(priv, hashes.SHA256())
+    )
+    cert_pem = cert.public_bytes(serialization.Encoding.PEM)
+    key_pem = priv.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+    return cert_pem, key_pem
+
+
+def _generate_loopback_tls_cert_openssl() -> tuple[bytes, bytes]:
+    if not shutil.which("openssl"):
+        raise RuntimeError(
+            "Neither 'cryptography' nor 'openssl' CLI is available for loopback TLS"
+        )
+    with tempfile.TemporaryDirectory(prefix="proxy-tls-gen-") as td:
+        td_path = Path(td)
+        cfg_path = td_path / "openssl.cnf"
+        cert_path = td_path / "cert.pem"
+        key_path = td_path / "key.pem"
+        cfg_path.write_text(
+            "[req]\n"
+            "distinguished_name=dn\n"
+            "x509_extensions=v3_req\n"
+            "prompt=no\n"
+            "[dn]\n"
+            "CN=localhost\n"
+            "[v3_req]\n"
+            "basicConstraints=critical,CA:TRUE\n"
+            "keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign\n"
+            "extendedKeyUsage=serverAuth\n"
+            "subjectAltName=DNS:localhost,IP:127.0.0.1,IP:::1\n",
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [
+                "openssl",
+                "req",
+                "-x509",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:prime256v1",
+                "-nodes",
+                "-days",
+                "1",
+                "-keyout",
+                str(key_path),
+                "-out",
+                str(cert_path),
+                "-config",
+                str(cfg_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"openssl req failed: {proc.stderr or proc.stdout}")
+        return cert_path.read_bytes(), key_path.read_bytes()
+
+
+def generate_loopback_tls_cert() -> tuple[bytes, bytes]:
+    """Generate an ephemeral self-signed loopback CA+server TLS cert and key."""
+    try:
+        return _generate_loopback_tls_cert_cryptography()
+    except ImportError:
+        return _generate_loopback_tls_cert_openssl()
+
+
 @dataclass
 class BridgeProxyServer:
-    """Single loopback HTTP server forwarding to one upstream Cloud Run bridge."""
+    """Single loopback HTTP/HTTPS server forwarding to one Cloud Run bridge."""
 
     bridge_name: str
     target_url: str
     token_cache: IdentityTokenCache
     timeout: float = 60.0
     default_auth_header: str | None = None
+    use_tls: bool = False
     _server: _ThreadedHTTPServer | None = None
     _thread: threading.Thread | None = None
+    _cert_pem: bytes | None = None
+    _tls_tmpdir: tempfile.TemporaryDirectory[str] | None = None
 
     @property
     def local_url(self) -> str:
         if self._server is None:
             raise RuntimeError("Proxy server is not started")
         host, port = self._server.server_address[:2]
-        return f"http://{host}:{port}"
+        scheme = "https" if self.use_tls else "http"
+        return f"{scheme}://{host}:{port}"
+
+    @property
+    def cert_pem(self) -> bytes | None:
+        return self._cert_pem
 
     def start(self) -> str:
         if self._server is not None:
@@ -330,6 +515,24 @@ class BridgeProxyServer:
         token_cache = self.token_cache
         timeout = self.timeout
         default_auth_header = self.default_auth_header
+        use_tls = self.use_tls
+        cert_pem: bytes | None = None
+        server_ssl_ctx: ssl.SSLContext | None = None
+        if use_tls:
+            cert_pem, key_pem = generate_loopback_tls_cert()
+            self._cert_pem = cert_pem
+            tmpdir = tempfile.TemporaryDirectory(prefix="bridge-proxy-tls-")
+            self._tls_tmpdir = tmpdir
+            cert_file = Path(tmpdir.name) / "cert.pem"
+            key_file = Path(tmpdir.name) / "key.pem"
+            cert_file.write_bytes(cert_pem)
+            key_file.write_bytes(key_pem)
+            os.chmod(key_file, 0o600)
+            server_ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            server_ssl_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+            server_ssl_ctx.load_cert_chain(
+                certfile=str(cert_file), keyfile=str(key_file)
+            )
         tls_ctx = ssl.create_default_context() if target_scheme == "https" else None
 
         class _Handler(http.server.BaseHTTPRequestHandler):
@@ -351,22 +554,49 @@ class BridgeProxyServer:
                     self.send_response_only(100, "Continue")
                     self.end_headers()
                 self._sent_100_continue = False
+
+                req_path_only = self.path.split("?", 1)[0]
+                if (
+                    use_tls
+                    and cert_pem is not None
+                    and self.command.upper() in ("GET", "HEAD")
+                    and req_path_only == "/_explorer/emulator.pem"
+                ):
+                    self.send_response(200, "OK")
+                    self.send_header("Content-Type", "application/x-pem-file")
+                    self.send_header("Content-Length", str(len(cert_pem)))
+                    self.end_headers()
+                    if self.command.upper() != "HEAD":
+                        self.wfile.write(cert_pem)
+                    return
+
                 req_body = _read_request_body(self)
                 orig_host = (self.headers.get("Host") or "").strip()
 
-                # Preserve caller headers verbatim (including Authorization, X-Goog-Request-Reason, etc.)
+                # Preserve caller headers verbatim (Authorization, audit headers, etc.)
                 fwd_headers: list[tuple[str, str]] = []
                 has_serverless_auth = False
                 has_caller_auth = False
                 for k, v in self.headers.items():
                     lk = k.lower()
-                    if lk in HOP_BY_HOP_HEADERS or lk in ("host", "content-length", "expect"):
+                    if lk in HOP_BY_HOP_HEADERS or lk in (
+                        "host",
+                        "content-length",
+                        "expect",
+                    ):
                         continue
-                    if lk in ("x-bridge-forwarded-host", "x-bridge-forwarded-proto"):
+                    if lk in (
+                        "x-bridge-forwarded-host",
+                        "x-bridge-forwarded-proto",
+                    ):
                         continue
                     if lk == "x-serverless-authorization":
                         has_serverless_auth = True
-                    if lk in ("authorization", "x-bridge-actor-token", "x-amz-security-token"):
+                    if lk in (
+                        "authorization",
+                        "x-bridge-actor-token",
+                        "x-amz-security-token",
+                    ):
                         has_caller_auth = True
                     fwd_headers.append((k, v))
 
@@ -380,28 +610,44 @@ class BridgeProxyServer:
                 fwd_headers.append(("Host", target_netloc))
                 if orig_host:
                     fwd_headers.append(("X-Bridge-Forwarded-Host", orig_host))
-                    fwd_headers.append(("X-Bridge-Forwarded-Proto", "http"))
+                    fwd_headers.append(
+                        (
+                            "X-Bridge-Forwarded-Proto",
+                            "https" if use_tls else "http",
+                        )
+                    )
                 if req_body or self.command.upper() in ("POST", "PUT", "PATCH"):
                     fwd_headers.append(("Content-Length", str(len(req_body))))
 
-                # Only attach X-Serverless-Authorization for HTTPS (Cloud Run) or if token fetcher yields one.
+                # Attach Cloud Run IAM ID token.
                 if not has_serverless_auth:
                     id_tok = token_cache.get(audience)
-                    fwd_headers.append(("X-Serverless-Authorization", f"Bearer {id_tok}"))
+                    fwd_headers.append(
+                        ("X-Serverless-Authorization", f"Bearer {id_tok}")
+                    )
 
                 rel_path = self.path if self.path.startswith("/") else "/" + self.path
                 full_path = f"{base_path}{rel_path}" if base_path else rel_path
 
-                def _send_once(headers_list: list[tuple[str, str]]) -> tuple[int, str, list[tuple[str, str]], bytes]:
+                def _send_once(
+                    headers_list: list[tuple[str, str]],
+                ) -> tuple[int, str, list[tuple[str, str]], bytes]:
                     conn: http.client.HTTPConnection
                     if target_scheme == "https":
                         conn = http.client.HTTPSConnection(
                             target_host, target_port, timeout=timeout, context=tls_ctx
                         )
                     else:
-                        conn = http.client.HTTPConnection(target_host, target_port, timeout=timeout)
+                        conn = http.client.HTTPConnection(
+                            target_host, target_port, timeout=timeout
+                        )
                     try:
-                        conn.putrequest(self.command.upper(), full_path, skip_host=True, skip_accept_encoding=True)
+                        conn.putrequest(
+                            self.command.upper(),
+                            full_path,
+                            skip_host=True,
+                            skip_accept_encoding=True,
+                        )
                         for hk, hv in headers_list:
                             conn.putheader(hk, hv)
                         conn.endheaders(req_body if req_body else None)
@@ -413,18 +659,32 @@ class BridgeProxyServer:
 
                 try:
                     status, reason, resp_headers, resp_body = _send_once(fwd_headers)
-                    # Refresh Cloud Run IAM token once on edge 401/403 if not from bridge app
+                    # Refresh Cloud Run IAM token once on edge 401/403
                     if status in (401, 403) and not any(
                         k.lower() == "x-bridge-error-origin" for k, _ in resp_headers
                     ):
                         fresh_tok = token_cache.get(audience, force_refresh=True)
                         refreshed = [
-                            (k, f"Bearer {fresh_tok}" if k.lower() == "x-serverless-authorization" else v)
+                            (
+                                k,
+                                f"Bearer {fresh_tok}"
+                                if k.lower() == "x-serverless-authorization"
+                                else v,
+                            )
                             for k, v in fwd_headers
                         ]
                         status, reason, resp_headers, resp_body = _send_once(refreshed)
-                except Exception as exc:
-                    msg = redact_secrets(f"Proxy upstream error for {target_netloc}: {exc}").encode("utf-8")
+                except (
+                    http.client.HTTPException,
+                    OSError,
+                    ssl.SSLError,
+                    TimeoutError,
+                    RuntimeError,
+                    ValueError,
+                ) as exc:
+                    msg = redact_secrets(
+                        f"Proxy upstream error for {target_netloc}: {exc}"
+                    ).encode("utf-8")
                     self.send_response(502, "Bad Gateway")
                     self.send_header("Content-Type", "text/plain; charset=utf-8")
                     self.send_header("Content-Length", str(len(msg)))
@@ -475,6 +735,8 @@ class BridgeProxyServer:
                 self._proxy()
 
         srv = _ThreadedHTTPServer(("127.0.0.1", 0), _Handler)
+        if server_ssl_ctx is not None:
+            srv.socket = server_ssl_ctx.wrap_socket(srv.socket, server_side=True)
         t = threading.Thread(
             target=srv.serve_forever,
             name=f"iam-proxy-{self.bridge_name}",
@@ -493,6 +755,10 @@ class BridgeProxyServer:
         if self._thread is not None:
             self._thread.join(timeout=5)
             self._thread = None
+        if self._tls_tmpdir is not None:
+            self._tls_tmpdir.cleanup()
+            self._tls_tmpdir = None
+        self._cert_pem = None
 
 
 class BridgeProxyPool:
@@ -505,11 +771,13 @@ class BridgeProxyPool:
         token_fetcher: Callable[[str], str] | None = None,
         timeout: float = 60.0,
         default_auth_header: str | None = None,
+        tls_bridges: set[str] | frozenset[str] | tuple[str, ...] | None = None,
     ) -> None:
         self._service_urls = dict(service_urls)
         self._token_cache = IdentityTokenCache(fetcher=token_fetcher)
         self._timeout = timeout
         self._default_auth_header = default_auth_header
+        self._tls_bridges = frozenset(tls_bridges or ())
         self._proxies: dict[str, BridgeProxyServer] = {}
         self._local_urls: dict[str, str] = {}
 
@@ -523,6 +791,7 @@ class BridgeProxyPool:
                 token_cache=self._token_cache,
                 timeout=self._timeout,
                 default_auth_header=self._default_auth_header,
+                use_tls=(bridge in self._tls_bridges),
             )
             self._local_urls[bridge] = srv.start()
             self._proxies[bridge] = srv
@@ -551,7 +820,7 @@ class BridgeProxyPool:
         return self._local_urls[bridge]
 
     def sdk_env(self) -> dict[str, str]:
-        """Build unmodified AWS/Azure SDK endpoint env vars pointing at local IAM proxies."""
+        """Build AWS/Azure SDK endpoint env vars pointing at local IAM proxies."""
         env: dict[str, str] = {}
         for bridge, local_ep in self._local_urls.items():
             for var_name in BRIDGE_TO_SDK_ENV_VARS.get(bridge, ()):

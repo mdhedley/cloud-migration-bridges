@@ -308,7 +308,85 @@ jobs:
           make PYTHON="${{ runner.temp }}/cohort-venv/bin/python" cohort-verify
           echo "=== Disk usage after cohort-verify ==="
           df -h / "${RUNNER_TEMP}"
-          # Wave 4 (F46d): 5-language live Cloud Run quickstart smoke gate executes here
+
+      - name: Wave 4 (F46d) Live Cloud Run 5-Language Quickstart Smoke Gate
+        id: f46d_run
+        if: steps.cohort_run.outcome == 'success'
+        continue-on-error: true
+        env:
+          PYTHON: ${{ runner.temp }}/cohort-venv/bin/python
+          RUN_ID: ${{ env.RUN_ID }}
+          GCP_CI_TRAIN_SA: ${{ vars.GCP_CI_TRAIN_SA }}
+        run: |
+          set -euo pipefail
+          STATE_FILE="${RUNNER_TEMP}/cohort-state-${RUN_ID}.json"
+          ENV_FILE="${RUNNER_TEMP}/f46d-env.sh"
+          PID_FILE="${RUNNER_TEMP}/f46d-proxy.pid"
+          LOG_FILE="${RUNNER_TEMP}/f46d-proxy.log"
+          rm -f "${ENV_FILE}" "${PID_FILE}" "${LOG_FILE}"
+
+          "${PYTHON}" -m conformance.cohort.runner.f46d_live_smoke \
+            --state-file "${STATE_FILE}" \
+            --env-file "${ENV_FILE}" \
+            --pid-file "${PID_FILE}" > "${LOG_FILE}" 2>&1 &
+          PROXY_PID=$!
+
+          READY=0
+          for _ in $(seq 1 60); do
+            if [ -s "${ENV_FILE}" ]; then
+              READY=1
+              break
+            fi
+            if ! kill -0 "${PROXY_PID}" 2>/dev/null; then
+              if [ -f "${ENV_FILE}" ]; then
+                READY=1
+                break
+              fi
+              echo "F46d loopback proxy exited unexpectedly:" >&2
+              cat "${LOG_FILE}" >&2 || true
+              exit 1
+            fi
+            sleep 0.5
+          done
+          if [ "${READY}" -ne 1 ]; then
+            echo "Timed out waiting for F46d loopback proxy env file" >&2
+            cat "${LOG_FILE}" >&2 || true
+            exit 1
+          fi
+
+          # shellcheck disable=SC1090
+          source "${ENV_FILE}"
+          if [ -n "${DDB_PROXY_URL:-}" ]; then
+            echo "Running F46d 5-language quickstart against live Cloud Run aws-dynamodb (${DDB_PROXY_URL})..."
+            bash examples/quickstart-dynamodb/smoke.sh --no-compose --endpoint "${DDB_PROXY_URL}"
+          else
+            echo "Skipping aws-dynamodb F46d quickstart (not active in cohort ${COHORT_IDS:-all})."
+          fi
+
+          if [ -n "${COSMOS_PROXY_URL:-}" ]; then
+            echo "Running F46d 5-language quickstart against live Cloud Run azure-cosmos-nosql (${COSMOS_PROXY_URL})..."
+            bash examples/quickstart-cosmos/smoke.sh --no-compose --endpoint "${COSMOS_PROXY_URL}"
+          else
+            echo "Skipping azure-cosmos-nosql F46d quickstart (not active in cohort ${COHORT_IDS:-all})."
+          fi
+
+          if kill -0 "${PROXY_PID}" 2>/dev/null; then
+            kill "${PROXY_PID}" || true
+            wait "${PROXY_PID}" || true
+          fi
+
+      - name: Cleanup F46d Loopback Proxies
+        if: always()
+        run: |
+          if [ -f "${RUNNER_TEMP}/f46d-proxy.pid" ]; then
+            pid="$(cat "${RUNNER_TEMP}/f46d-proxy.pid" 2>/dev/null || true)"
+            if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
+              kill "${pid}" || true
+              sleep 1
+              kill -9 "${pid}" 2>/dev/null || true
+            fi
+          fi
+          rm -f "${RUNNER_TEMP}/f46d-proxy.pid" "${RUNNER_TEMP}/f46d-env.sh" "${RUNNER_TEMP}/f46d-proxy.log"
 
       - name: Guaranteed Ephemeral Stack Teardown (Backed by 30m GCP TTL Reaper)
         if: always() && steps.wif_auth.outcome == 'success'
@@ -346,11 +424,11 @@ jobs:
           retention-days: 14
 
       - name: Emit layer3-canary-verified Commit Status (PR Canary Mode)
-        if: always() && needs.gate-and-diff.outputs.mode == 'canary' && (steps.cohort_run.outcome == 'success' || steps.cohort_run.outcome == 'failure')
+        if: always() && needs.gate-and-diff.outputs.mode == 'canary' && (steps.cohort_run.outcome == 'success' || steps.cohort_run.outcome == 'failure' || steps.f46d_run.outcome == 'failure')
         uses: actions/github-script@v7
         with:
           script: |
-            const ok = '${{ steps.cohort_run.outcome }}' === 'success';
+            const ok = '${{ steps.cohort_run.outcome }}' === 'success' && ('${{ steps.f46d_run.outcome }}' === 'success' || '${{ steps.f46d_run.outcome }}' === 'skipped');
             await github.rest.repos.createCommitStatus({
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -366,6 +444,7 @@ jobs:
       - name: Emit layer3-live-certified Commit Status (Promote Mode)
         if: >
           steps.cohort_run.outcome == 'success' &&
+          (steps.f46d_run.outcome == 'success' || steps.f46d_run.outcome == 'skipped') &&
           needs.gate-and-diff.outputs.mode == 'promote' &&
           (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.cohort_filter || 'all') == 'all'))
         uses: actions/github-script@v7
@@ -384,6 +463,7 @@ jobs:
       - name: Advance last-green-layer3-train & Promote staging -> main on Green Train
         if: >
           steps.cohort_run.outcome == 'success' &&
+          (steps.f46d_run.outcome == 'success' || steps.f46d_run.outcome == 'skipped') &&
           needs.gate-and-diff.outputs.mode == 'promote' &&
           (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.cohort_filter || 'all') == 'all'))
         env:
@@ -410,7 +490,7 @@ jobs:
           fi
 
       - name: Collect Unpromoted Staging Commits for Regression Report
-        if: steps.cohort_run.outcome == 'failure' && needs.gate-and-diff.outputs.mode == 'promote'
+        if: (steps.cohort_run.outcome == 'failure' || steps.f46d_run.outcome == 'failure') && needs.gate-and-diff.outputs.mode == 'promote'
         id: unpromoted
         env:
           TARGET_SHA: ${{ needs.gate-and-diff.outputs.target_sha }}
@@ -424,7 +504,7 @@ jobs:
           fi
 
       - name: Open Deduplicated P0 Regression Issue on Train Failure (Promote Mode)
-        if: steps.cohort_run.outcome == 'failure' && needs.gate-and-diff.outputs.mode == 'promote'
+        if: (steps.cohort_run.outcome == 'failure' || steps.f46d_run.outcome == 'failure') && needs.gate-and-diff.outputs.mode == 'promote'
         uses: actions/github-script@v7
         with:
           script: |
@@ -475,5 +555,5 @@ jobs:
             }
 
       - name: Fail Job if Cohort Verification Failed
-        if: steps.cohort_run.outcome == 'failure'
+        if: steps.cohort_run.outcome == 'failure' || steps.f46d_run.outcome == 'failure'
         run: exit 1

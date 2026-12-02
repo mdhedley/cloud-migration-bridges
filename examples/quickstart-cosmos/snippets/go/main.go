@@ -8,10 +8,23 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/data/azcosmos"
 )
+
+type staticBearerCredential struct {
+	token string
+}
+
+func (c staticBearerCredential) GetToken(_ context.Context, _ policy.TokenRequestOptions) (azcore.AccessToken, error) {
+	return azcore.AccessToken{
+		Token:     c.token,
+		ExpiresOn: time.Now().Add(time.Hour),
+	}, nil
+}
 
 func main() {
 	endpoint := os.Getenv("COSMOS_ENDPOINT")
@@ -22,6 +35,7 @@ func main() {
 	if key == "" {
 		key = "C2y6yDjf5/R+ob0N8A7Cgv30VRDJIWEHLM+4QDU5DE2nQ9nDuVTqobD4b8mGGyPMbIZnqyMsEcaGQy67XIw/Jw=="
 	}
+	bearerToken := os.Getenv("COSMOS_BEARER_TOKEN")
 	docID := os.Getenv("QUICKSTART_RUN_ID")
 	if docID == "" {
 		docID = "qs-go-1"
@@ -45,11 +59,18 @@ func main() {
 			},
 		}
 	}
-	cred, err := azcosmos.NewKeyCredential(key)
-	if err != nil {
-		panic(err)
+	var client *azcosmos.Client
+	var err error
+	if bearerToken != "" {
+		client, err = azcosmos.NewClient(endpoint, staticBearerCredential{token: bearerToken}, clientOpts)
+	} else {
+		var cred azcosmos.KeyCredential
+		cred, err = azcosmos.NewKeyCredential(key)
+		if err != nil {
+			panic(err)
+		}
+		client, err = azcosmos.NewClientWithKey(endpoint, cred, clientOpts)
 	}
-	client, err := azcosmos.NewClientWithKey(endpoint, cred, clientOpts)
 	if err != nil {
 		panic(err)
 	}
