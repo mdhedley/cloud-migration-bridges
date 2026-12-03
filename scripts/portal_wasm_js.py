@@ -1457,6 +1457,889 @@ def render_wasm_translator_js() -> str:
     return out;
   }
 
+  // ---- Paste-First Query Auto-Detector, Smart Inference & Repro Builder ----
+
+  const DIALECT_META = Object.freeze({
+    auto: {
+      id: "auto",
+      label: "Auto-Detect",
+      bridgeId: "aws-dynamodb",
+      placeholder:
+        "Paste any Cosmos DB SQL, DynamoDB PartiQL, DynamoDB Query/Scan JSON, DynamoDB expression, Azure Table OData $filter, SNS FilterPolicy JSON, or Service Bus SQL filter...\n\nExample (Cosmos SQL):\nSELECT * FROM c WHERE c.status = 'paid' AND c.total >= 100 ORDER BY c.total DESC\n\nExample (DynamoDB PartiQL):\nSELECT pk, sk, amount FROM \"orders\" WHERE pk = 'CUST#42' AND amount >= 100",
+    },
+    "cosmos-sql": {
+      id: "cosmos-sql",
+      label: "Cosmos SQL",
+      bridgeId: "azure-cosmos-nosql",
+      opName: "QueryItems (cosmos-sql)",
+      placeholder: "SELECT * FROM c WHERE c.status = 'paid' AND c.total >= @min ORDER BY c.total DESC",
+    },
+    "ddb-partiql": {
+      id: "ddb-partiql",
+      label: "DynamoDB PartiQL",
+      bridgeId: "aws-dynamodb",
+      opName: "ExecuteStatement (ddb-partiql)",
+      placeholder: 'SELECT pk, sk, amount FROM "orders" WHERE pk = \'CUST#42\' AND amount >= 100',
+    },
+    "ddb-expr": {
+      id: "ddb-expr",
+      label: "DynamoDB Query / Expr",
+      bridgeId: "aws-dynamodb",
+      opName: "Query / Scan (ddb-expr)",
+      placeholder:
+        'Paste a DynamoDB Query/Scan JSON payload or expression, e.g.:\n{\n  "TableName": "orders",\n  "KeyConditionExpression": "pk = :pk AND begins_with(sk, :prefix)",\n  "ExpressionAttributeValues": { ":pk": "CUST#42", ":prefix": "ORD#2026-" }\n}\n-- or simply --\npk = :pk AND begins_with(sk, :prefix)',
+    },
+    "table-odata": {
+      id: "table-odata",
+      label: "Table OData",
+      bridgeId: "azure-cosmos-nosql",
+      opName: "QueryEntities (table-odata)",
+      placeholder: "PartitionKey eq 'us-west' and RowKey ge 'shp-002' and weightKg gt 10",
+    },
+    "cosmos-patch": {
+      id: "cosmos-patch",
+      label: "Cosmos Patch",
+      bridgeId: "azure-cosmos-nosql",
+      opName: "PatchItem (cosmos-patch)",
+      placeholder:
+        '{\n  "condition": "from c where c.status = \'pending\'",\n  "operations": [{ "op": "incr", "path": "/retries", "value": 1 }, { "op": "set", "path": "/status", "value": "processed" }]\n}',
+    },
+    "sns-filter": {
+      id: "sns-filter",
+      label: "SNS FilterPolicy",
+      bridgeId: "aws-sqs-sns",
+      opName: "SetSubscriptionAttributes FilterPolicy (sns-filter)",
+      placeholder: '{\n  "tier": ["gold", "platinum"],\n  "region": [{ "prefix": "us-" }]\n}',
+    },
+    "sb-sql": {
+      id: "sb-sql",
+      label: "Service Bus SQL",
+      bridgeId: "azure-servicebus-queues",
+      opName: "CreateRule SqlFilter (sb-sql)",
+      placeholder: "sys.Subject = 'orders.created' AND priority = 'high'",
+    },
+  });
+
+  function stripQuotedStrings(text) {
+    const s = String(text || "");
+    let out = "";
+    let quote = "";
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (quote) {
+        if (ch === "\\" && i + 1 < s.length) {
+          i++;
+          out += "  ";
+          continue;
+        }
+        if (ch === quote) {
+          if (quote === "'" && i + 1 < s.length && s[i + 1] === "'") {
+            i++;
+            out += "  ";
+            continue;
+          }
+          quote = "";
+        }
+        out += " ";
+      } else {
+        if (ch === "'" || ch === '"') {
+          quote = ch;
+          out += " ";
+        } else {
+          out += ch;
+        }
+      }
+    }
+    return out;
+  }
+
+  function isDdbAttributeValueObj(v) {
+    if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+    const keys = Object.keys(v);
+    if (keys.length !== 1) return false;
+    const k = keys[0];
+    return (
+      k === "S" ||
+      k === "N" ||
+      k === "B" ||
+      k === "BOOL" ||
+      k === "NULL" ||
+      k === "SS" ||
+      k === "NS" ||
+      k === "BS" ||
+      k === "L" ||
+      k === "M"
+    );
+  }
+
+  function normalizeDdbAttrValue(v) {
+    if (isDdbAttributeValueObj(v)) return v;
+    if (v === null || v === undefined) return { NULL: true };
+    if (typeof v === "boolean") return { BOOL: v };
+    if (typeof v === "number") return { N: String(v) };
+    if (typeof v === "string") return { S: v };
+    if (Array.isArray(v)) {
+      return { L: v.map(normalizeDdbAttrValue) };
+    }
+    if (typeof v === "object") {
+      const m = {};
+      Object.keys(v).forEach(function (k) {
+        setSafeProp(m, k, normalizeDdbAttrValue(v[k]));
+      });
+      return { M: m };
+    }
+    return { S: String(v) };
+  }
+
+  function normalizeDdbValuesMap(raw) {
+    const out = {};
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+    Object.keys(raw).forEach(function (k) {
+      const key = k.charAt(0) === ":" ? k : ":" + k;
+      setSafeProp(out, key, normalizeDdbAttrValue(raw[k]));
+    });
+    return out;
+  }
+
+  function normalizeCosmosParams(raw) {
+    const out = {};
+    if (!raw) return out;
+    if (Array.isArray(raw)) {
+      raw.forEach(function (entry) {
+        if (entry && typeof entry === "object" && typeof entry.name === "string") {
+          const k = entry.name.charAt(0) === "@" ? entry.name : "@" + entry.name;
+          setSafeProp(out, k, entry.value);
+        }
+      });
+      return out;
+    }
+    if (typeof raw === "object") {
+      Object.keys(raw).forEach(function (k) {
+        const key = k.charAt(0) === "@" ? k : "@" + k;
+        setSafeProp(out, key, raw[k]);
+      });
+    }
+    return out;
+  }
+
+  function isNumericContext(unquoted, tokenIdx) {
+    const before = unquoted.slice(Math.max(0, tokenIdx - 24), tokenIdx).trim();
+    if (/(?:>=|<=|>|<|\bBETWEEN|\+|-|\*|\/)$/i.test(before)) {
+      return true;
+    }
+    return false;
+  }
+
+  function inferDdbAttrType(attrVal) {
+    if (attrVal && typeof attrVal === "object") {
+      if (Object.prototype.hasOwnProperty.call(attrVal, "N")) return "N";
+      if (Object.prototype.hasOwnProperty.call(attrVal, "B")) return "B";
+    }
+    return "S";
+  }
+
+  function inferDdbSchemaFromExpr(tableName, indexName, keyCond, namesMap, valuesMap) {
+    const tbl = (tableName && String(tableName).trim()) || "orders";
+    const resolved = String(keyCond || "").replace(/#[A-Za-z_][A-Za-z0-9_]*/g, function (m) {
+      return namesMap && namesMap[m] ? String(namesMap[m]) : m.slice(1);
+    });
+    let pkName = "pk";
+    let pkType = "S";
+    let skName = "sk";
+    let skType = "S";
+
+    const eqMatch = /\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(:[A-Za-z_][A-Za-z0-9_]*)/.exec(resolved);
+    if (eqMatch) {
+      pkName = eqMatch[1];
+      if (valuesMap && valuesMap[eqMatch[2]]) {
+        pkType = inferDdbAttrType(valuesMap[eqMatch[2]]);
+      }
+    }
+    const skPatterns = [
+      /\bbegins_with\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*,\s*(:[A-Za-z_][A-Za-z0-9_]*)/i,
+      /\b([A-Za-z_][A-Za-z0-9_]*)\s+BETWEEN\s+(:[A-Za-z_][A-Za-z0-9_]*)/i,
+      /\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:>=|<=|>|<)\s*(:[A-Za-z_][A-Za-z0-9_]*)/i,
+    ];
+    for (let i = 0; i < skPatterns.length; i++) {
+      const m = skPatterns[i].exec(resolved);
+      if (m && m[1] !== pkName) {
+        skName = m[1];
+        if (valuesMap && valuesMap[m[2]]) {
+          skType = inferDdbAttrType(valuesMap[m[2]]);
+        }
+        break;
+      }
+    }
+
+    const schema = {
+      name: tbl,
+      pk: { name: indexName ? "pk" : pkName, type: indexName ? "S" : pkType },
+      sk: { name: indexName ? "sk" : skName, type: indexName ? "S" : skType },
+    };
+    if (indexName) {
+      const gsis = {};
+      setSafeProp(gsis, indexName, {
+        name: indexName,
+        pk: { name: pkName, type: pkType },
+        sk: { name: skName, type: skType },
+        projectionType: "ALL",
+      });
+      schema.gsis = gsis;
+    }
+    return schema;
+  }
+
+  function inferPartiqlSchema(sql) {
+    const clean = String(sql || "");
+    let tableName = "orders";
+    const fromQuoted = /\bFROM\s+"([^"]+)"/i.exec(clean);
+    const fromBare = /\bFROM\s+([A-Za-z_][A-Za-z0-9_.-]*)/i.exec(clean);
+    if (fromQuoted) {
+      tableName = fromQuoted[1].split(".")[0];
+    } else if (fromBare) {
+      tableName = fromBare[1].split(".")[0];
+    }
+
+    const unquoted = stripQuotedStrings(clean);
+    let pkName = "pk";
+    let skName = "sk";
+    const whereIdx = unquoted.search(/\bWHERE\b/i);
+    if (whereIdx !== -1) {
+      const wherePart = unquoted.slice(whereIdx + 5);
+      const eqMatch = /\b([A-Za-z_][A-Za-z0-9_]*)\s*=/i.exec(wherePart);
+      if (eqMatch) {
+        pkName = eqMatch[1];
+      }
+      const rangeMatch = /\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:>=|<=|>|<|BETWEEN)\b/i.exec(wherePart);
+      if (rangeMatch && rangeMatch[1] !== pkName) {
+        skName = rangeMatch[1];
+      }
+    }
+    return {
+      name: tableName,
+      pk: { name: pkName, type: "S" },
+      sk: { name: skName, type: "S" },
+    };
+  }
+
+  function tryParseJson(text) {
+    const s = String(text || "").trim();
+    if (!s || (s[0] !== "{" && s[0] !== "[")) return null;
+    try {
+      return JSON.parse(s);
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function detectQueryDialect(rawText, forcedDialect) {
+    if (forcedDialect && forcedDialect !== "auto" && DIALECT_META[forcedDialect]) {
+      return forcedDialect;
+    }
+    const trimmed = String(rawText || "").trim();
+    if (!trimmed) return "cosmos-sql";
+
+    const parsed = tryParseJson(trimmed);
+    if (parsed !== null) {
+      if (Array.isArray(parsed)) {
+        if (parsed.length > 0 && parsed[0] && typeof parsed[0] === "object" && "op" in parsed[0]) {
+          return "cosmos-patch";
+        }
+        return "cosmos-patch";
+      }
+      if (typeof parsed === "object") {
+        if (typeof parsed.Statement === "string") return "ddb-partiql";
+        if (
+          "KeyConditionExpression" in parsed ||
+          "FilterExpression" in parsed ||
+          "ExpressionAttributeValues" in parsed ||
+          "TableName" in parsed ||
+          "IndexName" in parsed
+        ) {
+          return "ddb-expr";
+        }
+        if (typeof parsed.query === "string") return "cosmos-sql";
+        if (Array.isArray(parsed.operations)) return "cosmos-patch";
+        return "sns-filter";
+      }
+    }
+
+    const unquoted = stripQuotedStrings(trimmed);
+    if (/^\s*SELECT\b/i.test(unquoted)) {
+      if (
+        /\bFROM\s+(?:c|root)\b/i.test(unquoted) ||
+        /\bc\.[A-Za-z_]/.test(unquoted) ||
+        /@[A-Za-z_][A-Za-z0-9_]*/.test(unquoted) ||
+        /\b(?:ARRAY_CONTAINS|ST_DISTANCE|ST_WITHIN|IS_DEFINED|STRINGEQUALS|VALUE\s+)/i.test(unquoted)
+      ) {
+        return "cosmos-sql";
+      }
+      return "ddb-partiql";
+    }
+
+    if (/^\s*\$filter\s*=/i.test(trimmed) || /\b(?:PartitionKey|RowKey)\b/.test(unquoted)) {
+      return "table-odata";
+    }
+    if (/\b(?:eq|ne|gt|ge|lt|le)\b/.test(unquoted) && !/[=<>]/.test(unquoted)) {
+      return "table-odata";
+    }
+
+    if (
+      /\bsys\.[A-Za-z_]/i.test(unquoted) ||
+      /\buser\.[A-Za-z_]/i.test(unquoted) ||
+      /^\s*SET\s+/i.test(unquoted)
+    ) {
+      return "sb-sql";
+    }
+
+    if (
+      /:[A-Za-z_][A-Za-z0-9_]*/.test(unquoted) ||
+      /#[A-Za-z_][A-Za-z0-9_]*/.test(unquoted) ||
+      /\b(?:begins_with|attribute_exists|attribute_not_exists|attribute_type|contains|size)\s*\(/i.test(
+        unquoted
+      )
+    ) {
+      return "ddb-expr";
+    }
+
+    if (/\bFROM\s+c\b/i.test(unquoted)) {
+      return "cosmos-sql";
+    }
+
+    if (/[=<>]/.test(unquoted) && !/\bSELECT\b/i.test(unquoted)) {
+      return "sb-sql";
+    }
+
+    return "cosmos-sql";
+  }
+
+  function formatPresetAsPrimaryInput(preset) {
+    if (!preset) return "";
+    if (preset.mode === "cosmos-sql" || preset.mode === "ddb-partiql" || preset.mode === "table-odata") {
+      return preset.query || "";
+    }
+    if (preset.mode === "sb-sql") {
+      return preset.expr || "";
+    }
+    if (preset.mode === "sns-filter") {
+      return JSON.stringify(preset.policy || {}, null, 2);
+    }
+    if (preset.mode === "cosmos-patch") {
+      return JSON.stringify(
+        {
+          condition: preset.condition || "",
+          operations: preset.operations || [],
+        },
+        null,
+        2
+      );
+    }
+    if (preset.mode === "ddb-expr") {
+      const payload = {
+        TableName: (preset.tableSchema && preset.tableSchema.name) || "orders",
+      };
+      if (preset.indexName) payload.IndexName = preset.indexName;
+      if (preset.keyCondition) payload.KeyConditionExpression = preset.keyCondition;
+      if (preset.query) payload.FilterExpression = preset.query;
+      if (preset.projection) payload.ProjectionExpression = preset.projection;
+      if (preset.names && Object.keys(preset.names).length > 0) {
+        payload.ExpressionAttributeNames = preset.names;
+      }
+      if (preset.values && Object.keys(preset.values).length > 0) {
+        payload.ExpressionAttributeValues = preset.values;
+      }
+      if (preset.limit && preset.limit > 0) payload.Limit = preset.limit;
+      if (preset.scanForward === false) payload.ScanIndexForward = false;
+      return JSON.stringify(payload, null, 2);
+    }
+    return "";
+  }
+
+  function preparePastedQuery(rawText, options) {
+    const opts = options || {};
+    const trimmed = String(rawText || "").trim();
+    if (!trimmed) {
+      throw new Error("Paste a Cosmos SQL, DynamoDB, OData, SNS, or Service Bus query to translate.");
+    }
+    const mode = detectQueryDialect(trimmed, opts.dialect || "auto");
+    const assumptions = [];
+    const parsedJson = tryParseJson(trimmed);
+
+    if (mode === "cosmos-sql") {
+      let queryStr = trimmed;
+      let embeddedParams = {};
+      if (parsedJson && typeof parsedJson === "object" && typeof parsedJson.query === "string") {
+        queryStr = parsedJson.query.trim();
+        embeddedParams = normalizeCosmosParams(parsedJson.parameters || parsedJson.params);
+      }
+      if (queryStr.endsWith(";")) {
+        queryStr = queryStr.slice(0, -1).trim();
+      }
+      const userParams = normalizeCosmosParams(opts.params);
+      const params = Object.assign({}, embeddedParams, userParams);
+
+      const unquoted = stripQuotedStrings(queryStr);
+      const paramRe = /@[A-Za-z_][A-Za-z0-9_]*/g;
+      let match;
+      while ((match = paramRe.exec(unquoted)) !== null) {
+        const tok = match[0];
+        if (!Object.prototype.hasOwnProperty.call(params, tok)) {
+          let inferredVal;
+          const before = unquoted.slice(Math.max(0, match.index - 32), match.index);
+          if (/ST_DISTANCE\s*\(/i.test(before)) {
+            inferredVal = { type: "Point", coordinates: [-122.4, 37.7] };
+          } else if (isNumericContext(unquoted, match.index)) {
+            inferredVal = 100;
+          } else {
+            inferredVal = "sample_" + tok.slice(1);
+          }
+          setSafeProp(params, tok, inferredVal);
+          assumptions.push("Auto-filled parameter " + tok + " = " + JSON.stringify(inferredVal));
+        }
+      }
+
+      const containerId = (opts.containerId && String(opts.containerId).trim()) || "orders";
+      const pk = (opts.partitionKey && String(opts.partitionKey).trim()) || "";
+      const pkPaths =
+        Array.isArray(opts.partitionKeyPaths) && opts.partitionKeyPaths.length > 0
+          ? opts.partitionKeyPaths
+          : ["/tenantId"];
+      const maxItemCount = opts.limit > 0 ? opts.limit : 20;
+
+      return {
+        mode: "cosmos-sql",
+        bridgeId: "azure-cosmos-nosql",
+        label: DIALECT_META["cosmos-sql"].label,
+        opName: DIALECT_META["cosmos-sql"].opName,
+        rawQuery: queryStr,
+        compileReq: {
+          dialect: "cosmos-sql",
+          query: queryStr,
+          params: params,
+          containerId: containerId,
+          partitionKeyPaths: pkPaths,
+          partitionKey: pk,
+          hasPartitionKey: Boolean(pk),
+          maxItemCount: maxItemCount,
+        },
+        evalBaseReq: {
+          dialect: "cosmos-sql",
+          query: queryStr,
+          params: params,
+        },
+        assumptions: assumptions,
+        sampleDocs: Array.isArray(opts.sampleDocs) ? opts.sampleDocs : [],
+      };
+    }
+
+    if (mode === "ddb-partiql") {
+      let queryStr = trimmed;
+      let embeddedParams = [];
+      if (parsedJson && typeof parsedJson === "object" && typeof parsedJson.Statement === "string") {
+        queryStr = parsedJson.Statement.trim();
+        embeddedParams = Array.isArray(parsedJson.Parameters)
+          ? parsedJson.Parameters.map(normalizeDdbAttrValue)
+          : [];
+      }
+      if (queryStr.endsWith(";")) {
+        queryStr = queryStr.slice(0, -1).trim();
+      }
+      let params =
+        Array.isArray(opts.params) && opts.params.length > 0
+          ? opts.params.map(normalizeDdbAttrValue)
+          : embeddedParams.slice();
+
+      const unquoted = stripQuotedStrings(queryStr);
+      let qIdx = 0;
+      for (let i = 0; i < unquoted.length; i++) {
+        if (unquoted[i] === "?") {
+          if (qIdx >= params.length) {
+            const val = isNumericContext(unquoted, i)
+              ? { N: "100" }
+              : { S: "sample-" + String(qIdx + 1) };
+            params.push(val);
+            assumptions.push("Auto-filled positional ?[" + qIdx + "] = " + JSON.stringify(val));
+          }
+          qIdx++;
+        }
+      }
+
+      let schema = opts.tableSchema;
+      if (!schema) {
+        schema = inferPartiqlSchema(queryStr);
+        assumptions.push(
+          'Inferred TableSchema: table="' + schema.name + '", pk="' + schema.pk.name + '"'
+        );
+      }
+
+      return {
+        mode: "ddb-partiql",
+        bridgeId: "aws-dynamodb",
+        label: DIALECT_META["ddb-partiql"].label,
+        opName: DIALECT_META["ddb-partiql"].opName,
+        rawQuery: queryStr,
+        compileReq: {
+          dialect: "ddb-partiql",
+          tableSchema: schema,
+          query: queryStr,
+          params: params,
+        },
+        evalBaseReq: {
+          dialect: "ddb-partiql",
+          query: queryStr,
+          params: params,
+        },
+        assumptions: assumptions,
+        sampleDocs: Array.isArray(opts.sampleDocs) ? opts.sampleDocs : [],
+      };
+    }
+
+    if (mode === "ddb-expr") {
+      let tableName = "orders";
+      let indexName = (opts.indexName && String(opts.indexName).trim()) || "";
+      let keyCond = "";
+      let filterExpr = "";
+      let projection = (opts.projection && String(opts.projection).trim()) || "";
+      let limit = opts.limit > 0 ? opts.limit : 0;
+      let scanForward = opts.scanForward !== false;
+      let names = {};
+      let values = {};
+
+      if (parsedJson && typeof parsedJson === "object" && !Array.isArray(parsedJson)) {
+        if (typeof parsedJson.TableName === "string" && parsedJson.TableName.trim()) {
+          tableName = parsedJson.TableName.trim();
+        }
+        if (typeof parsedJson.IndexName === "string" && parsedJson.IndexName.trim() && !indexName) {
+          indexName = parsedJson.IndexName.trim();
+        }
+        if (typeof parsedJson.KeyConditionExpression === "string") {
+          keyCond = parsedJson.KeyConditionExpression.trim();
+        }
+        if (typeof parsedJson.FilterExpression === "string") {
+          filterExpr = parsedJson.FilterExpression.trim();
+        }
+        if (typeof parsedJson.ProjectionExpression === "string" && !projection) {
+          projection = parsedJson.ProjectionExpression.trim();
+        }
+        if (typeof parsedJson.Limit === "number" && parsedJson.Limit > 0 && !limit) {
+          limit = parsedJson.Limit;
+        }
+        if (parsedJson.ScanIndexForward === false) {
+          scanForward = false;
+        }
+        if (parsedJson.ExpressionAttributeNames && typeof parsedJson.ExpressionAttributeNames === "object") {
+          Object.keys(parsedJson.ExpressionAttributeNames).forEach(function (k) {
+            setSafeProp(names, k, parsedJson.ExpressionAttributeNames[k]);
+          });
+        }
+        if (parsedJson.ExpressionAttributeValues && typeof parsedJson.ExpressionAttributeValues === "object") {
+          values = normalizeDdbValuesMap(parsedJson.ExpressionAttributeValues);
+        }
+      } else {
+        // Plain pasted DynamoDB expression: treat as KeyCondition if it begins with an equality
+        // predicate (e.g. `pk = :pk AND begins_with(sk, :s)`), else as a Scan FilterExpression.
+        const single = trimmed;
+        if (/^(?:#?[A-Za-z_][A-Za-z0-9_]*)\s*=\s*:[A-Za-z_][A-Za-z0-9_]*/.test(single)) {
+          const parts = single
+            .split(/\bAND\b/i)
+            .map(function (p) {
+              return p.trim();
+            })
+            .filter(Boolean);
+          if (parts.length > 2) {
+            keyCond = parts.slice(0, 2).join(" AND ");
+            filterExpr = parts.slice(2).join(" AND ");
+            assumptions.push(
+              "Split pasted expression into KeyConditionExpression + FilterExpression"
+            );
+          } else if (
+            parts.length === 2 &&
+            /\b(?:contains|attribute_exists|attribute_not_exists|attribute_type|size)\s*\(/i.test(
+              parts[1]
+            )
+          ) {
+            keyCond = parts[0];
+            filterExpr = parts[1];
+            assumptions.push(
+              "Split key equality into KeyConditionExpression and non-key function into FilterExpression"
+            );
+          } else {
+            keyCond = single;
+          }
+        } else {
+          filterExpr = single;
+          assumptions.push("No key equality detected — compiled as DynamoDB Scan FilterExpression");
+        }
+      }
+
+      if (opts.names && typeof opts.names === "object") {
+        Object.keys(opts.names).forEach(function (k) {
+          setSafeProp(names, k, opts.names[k]);
+        });
+      }
+      if (opts.params && typeof opts.params === "object" && !Array.isArray(opts.params)) {
+        const userVals = normalizeDdbValuesMap(opts.params);
+        Object.keys(userVals).forEach(function (k) {
+          setSafeProp(values, k, userVals[k]);
+        });
+      }
+
+      const combinedExpr = [keyCond, filterExpr, projection].filter(Boolean).join(" ");
+      const unquoted = stripQuotedStrings(combinedExpr);
+
+      const nameRe = /#[A-Za-z_][A-Za-z0-9_]*/g;
+      let nm;
+      while ((nm = nameRe.exec(unquoted)) !== null) {
+        const tok = nm[0];
+        if (!Object.prototype.hasOwnProperty.call(names, tok)) {
+          setSafeProp(names, tok, tok.slice(1));
+          assumptions.push("Auto-mapped " + tok + ' -> "' + tok.slice(1) + '"');
+        }
+      }
+
+      const valRe = /:[A-Za-z_][A-Za-z0-9_]*/g;
+      let vm;
+      while ((vm = valRe.exec(unquoted)) !== null) {
+        const tok = vm[0];
+        if (!Object.prototype.hasOwnProperty.call(values, tok)) {
+          const inferred = isNumericContext(unquoted, vm.index)
+            ? { N: "100" }
+            : { S: "sample_" + tok.slice(1) };
+          setSafeProp(values, tok, inferred);
+          assumptions.push("Auto-filled " + tok + " = " + JSON.stringify(inferred));
+        }
+      }
+
+      let schema = opts.tableSchema;
+      if (!schema) {
+        schema = inferDdbSchemaFromExpr(tableName, indexName, keyCond, names, values);
+        assumptions.push(
+          'Inferred TableSchema: table="' +
+            schema.name +
+            '", pk="' +
+            (indexName ? schema.gsis[indexName].pk.name : schema.pk.name) +
+            '"' +
+            (indexName ? ' (GSI "' + indexName + '")' : "")
+        );
+      }
+
+      const effEvalExpr = [keyCond, filterExpr].filter(Boolean).join(" AND ");
+      return {
+        mode: "ddb-expr",
+        bridgeId: "aws-dynamodb",
+        label: DIALECT_META["ddb-expr"].label,
+        opName: keyCond ? "Query (ddb-expr)" : "Scan (ddb-expr)",
+        rawQuery: trimmed,
+        compileReq: {
+          dialect: "ddb-expr",
+          tableSchema: schema,
+          indexName: indexName,
+          keyCondition: keyCond,
+          query: filterExpr,
+          projection: projection,
+          names: names,
+          values: values,
+          limit: limit,
+          scanForward: scanForward,
+        },
+        evalBaseReq: effEvalExpr
+          ? {
+              dialect: "ddb-expr",
+              query: effEvalExpr,
+              projection: projection,
+              names: filterUsedTokens(effEvalExpr + " " + projection, names),
+              values: filterUsedTokens(effEvalExpr, values),
+            }
+          : null,
+        assumptions: assumptions,
+        sampleDocs: Array.isArray(opts.sampleDocs) ? opts.sampleDocs : [],
+      };
+    }
+
+    if (mode === "table-odata") {
+      let expr = trimmed;
+      if (/^\$filter\s*=/i.test(expr)) {
+        expr = expr.replace(/^\$filter\s*=/i, "").trim();
+      }
+      const tbl = (opts.table && String(opts.table).trim()) || "shipments";
+      const selectFields = Array.isArray(opts.selectFields) ? opts.selectFields : [];
+      return {
+        mode: "table-odata",
+        bridgeId: "azure-cosmos-nosql",
+        label: DIALECT_META["table-odata"].label,
+        opName: DIALECT_META["table-odata"].opName,
+        rawQuery: expr,
+        compileReq: {
+          dialect: "table-odata",
+          table: tbl,
+          query: expr,
+          selectFields: selectFields,
+        },
+        evalBaseReq: {
+          dialect: "table-odata",
+          query: expr,
+          selectFields: selectFields,
+        },
+        assumptions: assumptions,
+        sampleDocs: Array.isArray(opts.sampleDocs) ? opts.sampleDocs : [],
+      };
+    }
+
+    if (mode === "cosmos-patch") {
+      let condition = "";
+      let operations = [];
+      let doc =
+        opts.sampleDoc && typeof opts.sampleDoc === "object" && !Array.isArray(opts.sampleDoc)
+          ? opts.sampleDoc
+          : { id: "item-1", status: "pending", retries: 1 };
+      if (Array.isArray(parsedJson)) {
+        operations = parsedJson;
+      } else if (parsedJson && typeof parsedJson === "object") {
+        condition = typeof parsedJson.condition === "string" ? parsedJson.condition : "";
+        operations = Array.isArray(parsedJson.operations) ? parsedJson.operations : [];
+        if (parsedJson.doc && typeof parsedJson.doc === "object") {
+          doc = parsedJson.doc;
+        }
+      } else {
+        throw new Error(
+          'Cosmos Patch expects JSON like {"condition": "from c where ...", "operations": [{"op":"set","path":"/status","value":"done"}]}'
+        );
+      }
+      if (!opts.sampleDoc && !(parsedJson && parsedJson.doc)) {
+        assumptions.push("Used default sample document " + JSON.stringify(doc));
+      }
+      return {
+        mode: "cosmos-patch",
+        bridgeId: "azure-cosmos-nosql",
+        label: DIALECT_META["cosmos-patch"].label,
+        opName: DIALECT_META["cosmos-patch"].opName,
+        rawQuery: trimmed,
+        patchReq: {
+          doc: doc,
+          condition: condition,
+          operations: operations,
+        },
+        assumptions: assumptions,
+        sampleDocs: [],
+      };
+    }
+
+    if (mode === "sns-filter") {
+      if (!parsedJson || typeof parsedJson !== "object" || Array.isArray(parsedJson)) {
+        throw new Error(
+          'SNS FilterPolicy expects a JSON object like {"tier": ["gold"], "region": [{"prefix": "us-"}]}'
+        );
+      }
+      const scope = (opts.scope && String(opts.scope).trim()) || "MessageAttributes";
+      const attrs =
+        opts.sampleAttrs && typeof opts.sampleAttrs === "object"
+          ? opts.sampleAttrs
+          : {
+              tier: { DataType: "String", StringValue: "gold" },
+              region: { DataType: "String", StringValue: "us-central1" },
+            };
+      return {
+        mode: "sns-filter",
+        bridgeId: "aws-sqs-sns",
+        label: DIALECT_META["sns-filter"].label,
+        opName: DIALECT_META["sns-filter"].opName,
+        rawQuery: JSON.stringify(parsedJson, null, 2),
+        snsReq: {
+          policyStr: JSON.stringify(parsedJson),
+          scope: scope,
+          attributes: attrs,
+        },
+        assumptions: assumptions,
+        sampleDocs: [],
+      };
+    }
+
+    // sb-sql
+    let expr = trimmed;
+    let action = (opts.action && String(opts.action).trim()) || "";
+    const msg =
+      opts.sampleMessage && typeof opts.sampleMessage === "object"
+        ? opts.sampleMessage
+        : {
+            messageId: "msg-1",
+            subject: "orders.created",
+            appProperties: { priority: "high", attempts: 1 },
+          };
+    return {
+      mode: "sb-sql",
+      bridgeId: "azure-servicebus-queues",
+      label: DIALECT_META["sb-sql"].label,
+      opName: DIALECT_META["sb-sql"].opName,
+      rawQuery: expr,
+      sbReq: {
+        expr: expr,
+        action: action,
+        message: msg,
+      },
+      assumptions: assumptions,
+      sampleDocs: [],
+    };
+  }
+
+  function buildIssueReport(ctx) {
+    const c = ctx || {};
+    const bridgeSlug = c.bridgeId || "aws-dynamodb";
+    const dialect = c.mode || "unknown";
+    const opName = c.opName || dialect;
+    const isErr = Boolean(c.error);
+    const errorOrigin = isErr
+      ? (c.error && c.error.errorOrigin) || "bridge-validation"
+      : "none (unexpected translation / pushdown)";
+
+    const reproObj = {
+      schemaVersion: "portal.query.repro.v1",
+      bridgeSlug: bridgeSlug,
+      dialect: dialect,
+      rawInput: String(c.rawQuery || "").slice(0, 1800),
+      assumptions: Array.isArray(c.assumptions) ? c.assumptions.slice(0, 8) : [],
+      wasmKernelSha256: c.wasmSha256 || "",
+    };
+    if (c.error) {
+      reproObj.error = {
+        httpStatus: c.error.httpStatus || 400,
+        code: c.error.code || "Error",
+        subStatus: c.error.subStatus || 0,
+        errorOrigin: errorOrigin,
+        message: String(c.error.message || c.error),
+      };
+    } else if (c.pushdownSummary) {
+      reproObj.pushdownSummary = c.pushdownSummary;
+    }
+
+    const reproJson = JSON.stringify(reproObj, null, 2);
+    const shortSnippet =
+      reproJson.length > 2600 ? reproJson.slice(0, 2600) + "\n... (truncated — click Copy Repro JSON for full payload)" : reproJson;
+
+    const title = "[Bug]: [" + bridgeSlug + "] " + dialect + " query translation issue";
+    const params = new URLSearchParams();
+    params.set("template", "bug_report.yml");
+    params.set("title", title);
+    params.set("bridge_slug", bridgeSlug);
+    params.set("sdk_language_and_version", "Portal In-Browser Wasm Kernel (v0.5.0)");
+    params.set("operation_name", opName);
+    params.set("error_origin_header", errorOrigin);
+    params.set(
+      "repro_snippet",
+      "<!-- Reminder: remove any proprietary table names or secrets before submitting. -->\n```json\n" +
+        shortSnippet +
+        "\n```"
+    );
+
+    return {
+      title: title,
+      bridgeSlug: bridgeSlug,
+      operationName: opName,
+      errorOrigin: errorOrigin,
+      reproJson: reproJson,
+      githubUrl: "https://github.com/mdhedley/cloud-migration-bridges/issues/new?" + params.toString(),
+    };
+  }
+
   root.BridgeWasmTranslator = Object.freeze({
     RawJsonValue: RawJsonValue,
     BridgeKernelError: BridgeKernelError,
@@ -1469,6 +2352,11 @@ def render_wasm_translator_js() -> str:
     buildBigtablePreview: buildBigtablePreview,
     classifyPushdownStatus: classifyPushdownStatus,
     filterUsedTokens: filterUsedTokens,
+    DIALECT_META: DIALECT_META,
+    detectQueryDialect: detectQueryDialect,
+    formatPresetAsPrimaryInput: formatPresetAsPrimaryInput,
+    preparePastedQuery: preparePastedQuery,
+    buildIssueReport: buildIssueReport,
     QUERY_PRESETS: QUERY_PRESETS,
   });
 })(typeof globalThis !== "undefined" ? globalThis : window);

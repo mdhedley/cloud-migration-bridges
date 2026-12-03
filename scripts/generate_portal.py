@@ -784,34 +784,60 @@ def render_index_html() -> str:
         <div>
           <h2 id="wasm-heading">3. Live Wasm Query, Pushdown &amp; Filter Translator (In-Browser Go 1.24 Kernel)</h2>
           <p class="muted-note">
-            Executes the real compiled <code>sdks/wasm/bridge-kernel.wasm</code> directly in your browser (zero server). Highlights exact GCP pushdowns
-            (<code>KeyRange</code>, sparse <code>__idx__</code> GSI shadow indexes, Firestore <code>WherePath</code>, Spanner <code>JSON_VALUE</code> SQL, Pub/Sub filters) vs. residual in-bridge evaluation and strict-mode rejections.
+            Paste any <strong>Cosmos DB SQL</strong>, <strong>DynamoDB PartiQL</strong>, <strong>DynamoDB Query/Scan JSON or expression</strong>, <strong>Azure Table OData</strong>, <strong>SNS FilterPolicy</strong>, or <strong>Service Bus SQL</strong> query below. Runs the real compiled <code>sdks/wasm/bridge-kernel.wasm</code> directly in your browser with zero server round-trips.
           </p>
         </div>
         <div class="wasm-status-pill" id="wasm-kernel-status">Wasm kernel: ready to load on demand</div>
       </div>
 
-      <div class="wasm-preset-bar">
-        <label class="filter-field wasm-preset-field">
-          <span>Choose a Query / Filter Scenario</span>
-          <select id="wasm-preset-select"></select>
-        </label>
-        <div class="wasm-preset-chips" id="wasm-preset-chips"></div>
-      </div>
-
-      <p class="muted-note" id="wasm-preset-description"></p>
+      <div class="wasm-dialect-bar" id="wasm-dialect-bar" role="tablist" aria-label="Query dialect selector"></div>
 
       <div class="wasm-workspace-grid">
         <div class="wasm-input-pane">
           <div class="wasm-input-header">
-            <strong id="wasm-input-title">Source Query / Filter Input</strong>
-            <button type="button" id="wasm-run-btn" class="btn-primary">Compile &amp; Run in Wasm</button>
+            <div class="wasm-input-title-wrap">
+              <strong id="wasm-input-title">Paste Your Query or Filter</strong>
+              <span class="detected-pill" id="wasm-detected-badge">Detected: Cosmos SQL</span>
+            </div>
+            <div class="wasm-input-actions">
+              <button type="button" id="wasm-clear-btn" class="btn-secondary btn-sm">Clear</button>
+              <button type="button" id="wasm-run-btn" class="btn-primary">Translate in Wasm</button>
+            </div>
           </div>
-          <div id="wasm-form-fields" class="wasm-form-fields"></div>
+
+          <textarea
+            id="wasm-query-input"
+            class="wasm-primary-textarea"
+            rows="7"
+            spellcheck="false"
+            aria-label="Paste source query or filter"
+            placeholder="Paste any Cosmos DB SQL, DynamoDB PartiQL, DynamoDB Query/Scan JSON, DynamoDB expression, OData $filter, SNS FilterPolicy, or Service Bus SQL filter..."
+          ></textarea>
+          <div class="wasm-paste-hint">
+            <span>Tip: press <kbd>Ctrl</kbd>/<kbd>Cmd</kbd> + <kbd>Enter</kbd> to translate. Unbound <code>@param</code> / <code>:val</code> / <code>#attr</code> tokens and basic table schemas are auto-inferred unless customized below.</span>
+          </div>
+
+          <div class="wasm-examples-box">
+            <div class="wasm-examples-header">
+              <span class="wasm-examples-label">Try an example:</span>
+              <select id="wasm-preset-select" class="wasm-preset-select-compact" aria-label="All curated query examples"></select>
+            </div>
+            <div class="wasm-preset-chips" id="wasm-preset-chips"></div>
+            <p class="muted-note wasm-preset-note" id="wasm-preset-description"></p>
+          </div>
+
+          <details id="wasm-advanced-details" class="wasm-advanced-drawer">
+            <summary class="wasm-advanced-summary">
+              <span>Advanced Options (Parameters, Schema / GSI / Partition Key, Sample Data)</span>
+              <span id="wasm-advanced-badge" class="muted-note">Optional</span>
+            </summary>
+            <div id="wasm-form-fields" class="wasm-form-fields"></div>
+          </details>
         </div>
 
         <div class="wasm-output-pane" aria-live="polite">
-          <div id="wasm-pushdown-banner" class="pushdown-banner">Select a preset or click "Compile &amp; Run in Wasm" to execute live query translation.</div>
+          <div id="wasm-pushdown-banner" class="pushdown-banner">Paste a query or pick an example, then click "Translate in Wasm".</div>
+          <div id="wasm-assumptions-bar" class="assumptions-bar hidden"></div>
           <div id="wasm-pushdown-split" class="pushdown-split-grid"></div>
           <div class="gcp-preview-box">
             <div class="preview-tabs" role="tablist" aria-label="Target GCP backend translation preview">
@@ -824,10 +850,26 @@ def render_index_html() -> str:
           </div>
           <div class="wasm-eval-box">
             <div class="wasm-eval-header">
-              <strong>Live Wasm Evaluation Against Sample Data</strong>
+              <strong>Live Wasm Evaluation (Optional Sample Data)</strong>
               <span id="wasm-eval-meta" class="muted-note"></span>
             </div>
             <pre id="wasm-eval-output" class="code-preview code-preview-sm">Run a query to inspect matched/projected items.</pre>
+          </div>
+          <div class="wasm-report-bar" id="wasm-report-bar">
+            <div class="wasm-report-text">
+              <strong id="wasm-report-heading">Found a query that failed or translated unexpectedly?</strong>
+              <span class="muted-note">Opens a pre-filled GitHub Bug Report (reminder: never include credentials or PII).</span>
+            </div>
+            <div class="wasm-report-actions">
+              <button type="button" id="wasm-copy-repro-btn" class="btn-secondary btn-sm">Copy Repro JSON</button>
+              <a
+                id="wasm-report-issue-link"
+                class="btn-report"
+                href="https://github.com/mdhedley/cloud-migration-bridges/issues/new?template=bug_report.yml"
+                target="_blank"
+                rel="noopener noreferrer"
+              >Report Query on GitHub &rarr;</a>
+            </div>
           </div>
         </div>
       </div>
@@ -1521,33 +1563,270 @@ code {
   color: var(--unsupported-fg);
 }
 
-.wasm-preset-bar {
+.wasm-dialect-bar {
   display: flex;
-  flex-direction: column;
-  gap: 0.55rem;
-  margin-bottom: 0.6rem;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.7rem;
+}
+
+.dialect-pill {
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text);
+  border-radius: 999px;
+  padding: 0.3rem 0.75rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.dialect-pill:hover {
+  border-color: var(--accent);
+}
+.dialect-pill.active {
+  background: #0f172a;
+  border-color: #0f172a;
+  color: #ffffff;
+}
+
+.wasm-input-title-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.wasm-input-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.btn-sm {
+  padding: 0.35rem 0.7rem;
+  font-size: 0.8rem;
+}
+
+.detected-pill {
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+  background: #e0f2fe;
+  color: #075985;
+  border: 1px solid #bae6fd;
+}
+
+.wasm-primary-textarea {
+  width: 100%;
+  min-height: 155px;
+  padding: 0.75rem 0.85rem;
+  border: 1.5px solid #94a3b8;
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 0.84rem;
+  line-height: 1.5;
+  resize: vertical;
+  box-sizing: border-box;
+}
+.wasm-primary-textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+}
+
+.wasm-paste-hint {
+  margin-top: 0.35rem;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+.wasm-paste-hint kbd {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.05rem 0.3rem;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+}
+
+.wasm-examples-box {
+  margin-top: 0.8rem;
+  padding-top: 0.7rem;
+  border-top: 1px solid var(--border);
+}
+
+.wasm-examples-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.45rem;
+}
+
+.wasm-examples-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.wasm-preset-select-compact {
+  padding: 0.3rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 0.78rem;
+  background: var(--surface);
+  color: var(--text);
+  max-width: 100%;
+}
+
+.wasm-preset-note {
+  margin: 0.45rem 0 0;
+  font-size: 0.78rem;
 }
 
 .wasm-preset-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.4rem;
+  gap: 0.35rem;
 }
 
 .preset-chip {
   border: 1px solid var(--border);
-  background: var(--surface-alt);
+  background: var(--surface);
   border-radius: 999px;
-  padding: 0.26rem 0.65rem;
-  font-size: 0.76rem;
+  padding: 0.24rem 0.6rem;
+  font-size: 0.74rem;
   font-weight: 600;
   cursor: pointer;
   color: var(--text);
+}
+.preset-chip:hover {
+  border-color: #0284c7;
 }
 .preset-chip.active {
   background: #0284c7;
   border-color: #0284c7;
   color: #ffffff;
+}
+
+.wasm-advanced-drawer {
+  margin-top: 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  padding: 0.55rem 0.75rem;
+}
+
+.wasm-advanced-summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  cursor: pointer;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text);
+  list-style: none;
+}
+.wasm-advanced-summary::-webkit-details-marker {
+  display: none;
+}
+.wasm-advanced-summary::before {
+  content: "+ ";
+  font-family: var(--font-mono);
+  color: var(--accent);
+}
+.wasm-advanced-drawer[open] .wasm-advanced-summary::before {
+  content: "- ";
+}
+.wasm-advanced-drawer[open] .wasm-form-fields {
+  margin-top: 0.65rem;
+  padding-top: 0.6rem;
+  border-top: 1px solid var(--border);
+}
+
+.assumptions-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  padding: 0.5rem 0.7rem;
+  margin-bottom: 0.7rem;
+  border-radius: 7px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  font-size: 0.78rem;
+  color: #334155;
+}
+.assumptions-bar.hidden {
+  display: none;
+}
+.assumptions-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+.assumption-chip {
+  background: #e2e8f0;
+  color: #1e293b;
+  padding: 0.14rem 0.45rem;
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+}
+
+.wasm-report-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.65rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 0.8rem;
+}
+.wasm-report-bar.is-error {
+  border-color: #fca5a5;
+  background: #fef2f2;
+}
+.wasm-report-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+.wasm-report-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+.btn-report {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.42rem 0.8rem;
+  border-radius: 6px;
+  background: #0f172a;
+  color: #ffffff;
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-decoration: none;
+}
+.btn-report:hover {
+  background: #1e293b;
+}
+.wasm-report-bar.is-error .btn-report {
+  background: #b91c1c;
+}
+.wasm-report-bar.is-error .btn-report:hover {
+  background: #991b1b;
 }
 
 .wasm-workspace-grid {
@@ -1945,11 +2224,15 @@ def render_app_js() -> str:
     wasm: {
       kernel: null,
       loading: false,
-      presetId: "ddb-pk-sk-pushdown",
+      dialect: "auto",
+      presetId: "cosmos-sql-pushdown",
+      activePresetObj: null,
+      advancedTouched: false,
       previewTab: "firestore",
       lastCompile: null,
       lastMode: null,
       lastCustomResult: null,
+      lastReport: null,
     },
   };
 
@@ -2411,7 +2694,18 @@ def render_app_js() -> str:
     }
   }
 
-  // ---- Step 3: Live In-Browser Wasm Query Translator ----
+  // ---- Step 3: Paste-First Live In-Browser Wasm Query Translator ----
+  const DIALECT_PILLS = [
+    { id: "auto", label: "Auto-Detect" },
+    { id: "cosmos-sql", label: "Cosmos SQL" },
+    { id: "ddb-partiql", label: "DynamoDB PartiQL" },
+    { id: "ddb-expr", label: "DynamoDB Query / Expr" },
+    { id: "table-odata", label: "Table OData" },
+    { id: "cosmos-patch", label: "Cosmos Patch" },
+    { id: "sns-filter", label: "SNS FilterPolicy" },
+    { id: "sb-sql", label: "Service Bus SQL" },
+  ];
+
   function getWasmPresets() {
     if (!window.BridgeWasmTranslator) return [];
     return window.BridgeWasmTranslator.QUERY_PRESETS || [];
@@ -2432,6 +2726,49 @@ def render_app_js() -> str:
     pill.className = "wasm-status-pill" + (cls ? " " + cls : "");
   }
 
+  function updateDetectedBadge() {
+    const badge = document.getElementById("wasm-detected-badge");
+    const T = window.BridgeWasmTranslator;
+    const raw = readField("wasm-query-input");
+    if (!badge || !T) return;
+    const eff = T.detectQueryDialect(raw, state.wasm.dialect);
+    const meta = (T.DIALECT_META && T.DIALECT_META[eff]) || { label: eff };
+    badge.textContent =
+      (state.wasm.dialect === "auto" ? "Auto-detected: " : "Dialect: ") + meta.label;
+  }
+
+  function effDialectForForm() {
+    const T = window.BridgeWasmTranslator;
+    if (!T) return "cosmos-sql";
+    return T.detectQueryDialect(readField("wasm-query-input"), state.wasm.dialect);
+  }
+
+  function renderDialectBar() {
+    const bar = document.getElementById("wasm-dialect-bar");
+    if (!bar) return;
+    clearNode(bar);
+    DIALECT_PILLS.forEach(function (item) {
+      const btn = el("button", "dialect-pill", item.label);
+      btn.type = "button";
+      btn.setAttribute("role", "tab");
+      const active = state.wasm.dialect === item.id;
+      if (active) btn.classList.add("active");
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+      btn.addEventListener("click", function () {
+        state.wasm.dialect = item.id;
+        const inputEl = document.getElementById("wasm-query-input");
+        const T = window.BridgeWasmTranslator;
+        if (inputEl && T && T.DIALECT_META && T.DIALECT_META[item.id]) {
+          inputEl.placeholder = T.DIALECT_META[item.id].placeholder;
+        }
+        renderDialectBar();
+        updateDetectedBadge();
+        renderAdvancedFields(effDialectForForm(), state.wasm.activePresetObj);
+      });
+      bar.appendChild(btn);
+    });
+  }
+
   function renderWasmPresetControls() {
     const presets = getWasmPresets();
     const sel = document.getElementById("wasm-preset-select");
@@ -2441,20 +2778,37 @@ def render_app_js() -> str:
     clearNode(sel);
     clearNode(chips);
 
+    const customOpt = el("option", "", "-- Pick an example query (12 scenarios) --");
+    customOpt.value = "";
+    if (!state.wasm.presetId) customOpt.selected = true;
+    sel.appendChild(customOpt);
+
+    const featuredIds = {
+      "cosmos-sql-pushdown": "Cosmos SQL (Full Pushdown)",
+      "cosmos-sql-strict-reject": "Cosmos ST_DISTANCE (Strict 400)",
+      "ddb-pk-sk-pushdown": "DynamoDB Query (PK+SK)",
+      "ddb-gsi-shadow": "DynamoDB GSI Shadow Index",
+      "ddb-partiql-pk": "DynamoDB PartiQL",
+      "cosmos-table-odata": "Table OData $filter",
+      "sns-filter-pubsub": "SNS -> Pub/Sub Filter",
+      "sb-sql-filter-pubsub": "Service Bus SQL",
+    };
+
     presets.forEach(function (p) {
       const opt = el("option", "", "[" + p.mode + "] " + p.title);
       opt.value = p.id;
       if (p.id === state.wasm.presetId) opt.selected = true;
       sel.appendChild(opt);
 
-      const chip = el("button", "preset-chip");
-      chip.type = "button";
-      if (p.id === state.wasm.presetId) chip.classList.add("active");
-      chip.textContent = p.title.split(":")[0] + " — " + p.badge;
-      chip.addEventListener("click", function () {
-        selectWasmPreset(p.id, true);
-      });
-      chips.appendChild(chip);
+      if (Object.prototype.hasOwnProperty.call(featuredIds, p.id)) {
+        const chip = el("button", "preset-chip", featuredIds[p.id]);
+        chip.type = "button";
+        if (p.id === state.wasm.presetId) chip.classList.add("active");
+        chip.addEventListener("click", function () {
+          selectWasmPreset(p.id, true);
+        });
+        chips.appendChild(chip);
+      }
     });
   }
 
@@ -2464,66 +2818,181 @@ def render_app_js() -> str:
     const ctrl = isTextarea ? el("textarea") : el("input");
     ctrl.id = id;
     if (isTextarea && rows) ctrl.rows = rows;
-    ctrl.value = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+    ctrl.value =
+      value === null || typeof value === "undefined"
+        ? ""
+        : typeof value === "string"
+        ? value
+        : JSON.stringify(value, null, 2);
+    ctrl.addEventListener("input", function () {
+      state.wasm.advancedTouched = true;
+      updateAdvancedBadge();
+    });
     wrap.appendChild(ctrl);
     parent.appendChild(wrap);
     return ctrl;
   }
 
-  function renderWasmForm(preset) {
-    const form = document.getElementById("wasm-form-fields");
-    const desc = document.getElementById("wasm-preset-description");
-    const title = document.getElementById("wasm-input-title");
-    if (!form || !preset) return;
-    clearNode(form);
-    desc.textContent = preset.description || "";
-    title.textContent = preset.title + " (" + preset.mode + ")";
-
-    if (preset.mode === "ddb-expr") {
-      const row = el("div", "wasm-field-row");
-      addField(row, "wf-index", "IndexName (blank = base table)", preset.indexName || "", false);
-      addField(row, "wf-limit", "Limit (0 = unbounded)", String(preset.limit || 0), false);
-      form.appendChild(row);
-      addField(form, "wf-keycond", "KeyConditionExpression", preset.keyCondition || "", false);
-      addField(form, "wf-query", "FilterExpression", preset.query || "", false);
-      addField(form, "wf-proj", "ProjectionExpression", preset.projection || "", false);
-      addField(form, "wf-names", "ExpressionAttributeNames (JSON)", preset.names || {}, true, 2);
-      addField(form, "wf-values", "ExpressionAttributeValues (JSON)", preset.values || {}, true, 4);
-      addField(form, "wf-schema", "TableSchema (PK, SK, GSIs JSON)", preset.tableSchema || {}, true, 5);
-      addField(form, "wf-docs", "Sample DynamoDB Wire Items (JSON Array)", preset.sampleDocs || [], true, 4);
-    } else if (preset.mode === "ddb-partiql") {
-      addField(form, "wf-query", "DynamoDB PartiQL Statement", preset.query || "", true, 2);
-      addField(form, "wf-params", "Parameters (DynamoDB AttributeValue JSON Array)", preset.params || [], true, 2);
-      addField(form, "wf-schema", "TableSchema (JSON)", preset.tableSchema || {}, true, 3);
-      addField(form, "wf-docs", "Sample Bilingual Native Items (JSON Array)", preset.sampleDocs || [], true, 4);
-    } else if (preset.mode === "cosmos-sql") {
-      const row = el("div", "wasm-field-row");
-      addField(row, "wf-container", "Container ID", preset.containerId || "orders", false);
-      addField(row, "wf-pk", "PartitionKey (blank = cross-partition)", preset.partitionKey || "", false);
-      form.appendChild(row);
-      addField(form, "wf-query", "Cosmos DB SQL Query", preset.query || "", true, 3);
-      addField(form, "wf-params", "SQL Parameters (JSON Object)", preset.params || {}, true, 2);
-      addField(form, "wf-docs", "Sample Cosmos JSON Documents (JSON Array)", preset.sampleDocs || [], true, 5);
-    } else if (preset.mode === "table-odata") {
-      const row = el("div", "wasm-field-row");
-      addField(row, "wf-table", "Table Name", preset.table || "shipments", false);
-      addField(row, "wf-select", "$select Fields (comma-separated)", (preset.selectFields || []).join(", "), false);
-      form.appendChild(row);
-      addField(form, "wf-query", "OData $filter Expression", preset.query || "", true, 2);
-      addField(form, "wf-docs", "Sample Table Entities (JSON Array)", preset.sampleDocs || [], true, 5);
-    } else if (preset.mode === "cosmos-patch") {
-      addField(form, "wf-cond", "FilterPredicate Condition (optional)", preset.condition || "", false);
-      addField(form, "wf-ops", "Patch Operations (JSON Array)", preset.operations || [], true, 4);
-      addField(form, "wf-doc", "Input Document (JSON Object)", preset.doc || {}, true, 3);
-    } else if (preset.mode === "sns-filter") {
-      addField(form, "wf-scope", "FilterPolicyScope", preset.scope || "MessageAttributes", false);
-      addField(form, "wf-policy", "AWS SNS FilterPolicy (JSON)", preset.policy || {}, true, 5);
-      addField(form, "wf-attrs", "Sample MessageAttributes (JSON)", preset.attributes || {}, true, 4);
-    } else if (preset.mode === "sb-sql") {
-      addField(form, "wf-expr", "Azure Service Bus SQL Filter Expression", preset.expr || "", true, 2);
-      addField(form, "wf-action", "Service Bus SQL Action (optional)", preset.action || "", false);
-      addField(form, "wf-msg", "Sample Service Bus Message (JSON)", preset.message || {}, true, 4);
+  function updateAdvancedBadge() {
+    const badge = document.getElementById("wasm-advanced-badge");
+    if (!badge) return;
+    if (state.wasm.advancedTouched) {
+      badge.textContent = "Custom overrides active";
+      return;
     }
+    const p = state.wasm.activePresetObj;
+    if (p && ((p.sampleDocs && p.sampleDocs.length > 0) || p.doc || p.attributes || p.message)) {
+      badge.textContent = "Example params & sample data loaded";
+      return;
+    }
+    badge.textContent = "Auto-inferred (click to customize)";
+  }
+
+  function renderAdvancedFields(mode, preset) {
+    const form = document.getElementById("wasm-form-fields");
+    if (!form) return;
+    clearNode(form);
+    const p = preset && preset.mode === mode ? preset : null;
+
+    if (mode === "cosmos-sql") {
+      const row = el("div", "wasm-field-row");
+      addField(row, "wf-container", "Container ID", p ? p.containerId || "orders" : "orders", false);
+      addField(row, "wf-pk", "PartitionKey (blank = cross-partition)", p ? p.partitionKey || "" : "", false);
+      form.appendChild(row);
+      addField(
+        form,
+        "wf-params",
+        "SQL Parameters JSON (optional — unbound @params auto-fill)",
+        p && p.params && Object.keys(p.params).length > 0 ? p.params : "",
+        true,
+        2
+      );
+      addField(
+        form,
+        "wf-docs",
+        "Sample Cosmos Documents JSON Array (optional)",
+        p && p.sampleDocs ? p.sampleDocs : "",
+        true,
+        4
+      );
+    } else if (mode === "ddb-expr") {
+      const row = el("div", "wasm-field-row");
+      addField(row, "wf-index", "IndexName Override (optional)", p ? p.indexName || "" : "", false);
+      addField(row, "wf-limit", "Limit Override (0 = from query)", p && p.limit ? String(p.limit) : "", false);
+      form.appendChild(row);
+      addField(
+        form,
+        "wf-params",
+        "Extra ExpressionAttributeValues JSON (optional — plain JSON or AttributeValue)",
+        "",
+        true,
+        2
+      );
+      addField(
+        form,
+        "wf-names",
+        "Extra ExpressionAttributeNames JSON (optional)",
+        "",
+        true,
+        2
+      );
+      addField(
+        form,
+        "wf-schema",
+        "Custom TableSchema JSON (optional — PK/SK/GSI auto-inferred)",
+        p && p.tableSchema ? p.tableSchema : "",
+        true,
+        4
+      );
+      addField(
+        form,
+        "wf-docs",
+        "Sample Plain JSON Items Array (optional)",
+        p && p.sampleDocs ? p.sampleDocs : "",
+        true,
+        4
+      );
+    } else if (mode === "ddb-partiql") {
+      addField(
+        form,
+        "wf-params",
+        "Positional ? Parameters JSON Array (optional — auto-filled)",
+        p && p.params && p.params.length > 0 ? p.params : "",
+        true,
+        2
+      );
+      addField(
+        form,
+        "wf-schema",
+        "Custom TableSchema JSON (optional — table & PK auto-inferred)",
+        p && p.tableSchema ? p.tableSchema : "",
+        true,
+        3
+      );
+      addField(
+        form,
+        "wf-docs",
+        "Sample Plain JSON Items Array (optional)",
+        p && p.sampleDocs ? p.sampleDocs : "",
+        true,
+        4
+      );
+    } else if (mode === "table-odata") {
+      const row = el("div", "wasm-field-row");
+      addField(row, "wf-table", "Table Name", p ? p.table || "shipments" : "shipments", false);
+      addField(
+        row,
+        "wf-select",
+        "$select Fields (comma-separated, optional)",
+        p && p.selectFields ? p.selectFields.join(", ") : "",
+        false
+      );
+      form.appendChild(row);
+      addField(
+        form,
+        "wf-docs",
+        "Sample Table Entities JSON Array (optional)",
+        p && p.sampleDocs ? p.sampleDocs : "",
+        true,
+        4
+      );
+    } else if (mode === "cosmos-patch") {
+      addField(
+        form,
+        "wf-doc",
+        "Sample Input Document JSON Object (optional)",
+        p && p.doc ? p.doc : "",
+        true,
+        3
+      );
+    } else if (mode === "sns-filter") {
+      addField(
+        form,
+        "wf-scope",
+        "FilterPolicyScope",
+        p ? p.scope || "MessageAttributes" : "MessageAttributes",
+        false
+      );
+      addField(
+        form,
+        "wf-attrs",
+        "Sample MessageAttributes JSON (optional)",
+        p && p.attributes ? p.attributes : "",
+        true,
+        4
+      );
+    } else if (mode === "sb-sql") {
+      addField(form, "wf-action", "Service Bus SQL Action (optional)", p ? p.action || "" : "", false);
+      addField(
+        form,
+        "wf-msg",
+        "Sample Service Bus Message JSON (optional)",
+        p && p.message ? p.message : "",
+        true,
+        4
+      );
+    }
+    updateAdvancedBadge();
   }
 
   function readField(id) {
@@ -2531,7 +3000,7 @@ def render_app_js() -> str:
     return node ? node.value : "";
   }
 
-  function parseJSONField(id, label) {
+  function parseOptionalJSONField(id, label) {
     const raw = readField(id).trim();
     if (!raw) return null;
     try {
@@ -2543,13 +3012,45 @@ def render_app_js() -> str:
 
   function selectWasmPreset(presetId, shouldRun) {
     const preset = getPresetById(presetId);
-    if (!preset) return;
+    const T = window.BridgeWasmTranslator;
+    if (!preset || !T) return;
     state.wasm.presetId = preset.id;
+    state.wasm.activePresetObj = preset;
+    state.wasm.advancedTouched = false;
+    state.wasm.dialect = "auto";
+
+    const inputEl = document.getElementById("wasm-query-input");
+    if (inputEl) {
+      inputEl.value = T.formatPresetAsPrimaryInput(preset);
+    }
+    const descEl = document.getElementById("wasm-preset-description");
+    if (descEl) {
+      descEl.textContent = preset.description || "";
+    }
+    renderDialectBar();
     renderWasmPresetControls();
-    renderWasmForm(preset);
+    renderAdvancedFields(preset.mode, preset);
+    updateDetectedBadge();
+
     if (shouldRun) {
       runActiveWasmPreset();
     }
+  }
+
+  function clearWasmInput() {
+    state.wasm.presetId = "";
+    state.wasm.activePresetObj = null;
+    state.wasm.advancedTouched = false;
+    const inputEl = document.getElementById("wasm-query-input");
+    if (inputEl) {
+      inputEl.value = "";
+      inputEl.focus();
+    }
+    const descEl = document.getElementById("wasm-preset-description");
+    if (descEl) descEl.textContent = "";
+    renderWasmPresetControls();
+    renderAdvancedFields(effDialectForForm(), null);
+    updateDetectedBadge();
   }
 
   async function ensureWasmKernel() {
@@ -2576,6 +3077,60 @@ def render_app_js() -> str:
     banner.className = "pushdown-banner level-" + level;
     banner.appendChild(el("strong", "", titleText + " — "));
     banner.appendChild(el("span", "", detailText));
+  }
+
+  function renderAssumptionsBar(assumptions) {
+    const bar = document.getElementById("wasm-assumptions-bar");
+    if (!bar) return;
+    clearNode(bar);
+    if (!assumptions || assumptions.length === 0) {
+      bar.classList.add("hidden");
+      return;
+    }
+    bar.classList.remove("hidden");
+    const listWrap = el("div", "assumptions-list");
+    listWrap.appendChild(el("strong", "", "Assumed defaults: "));
+    assumptions.forEach(function (note) {
+      listWrap.appendChild(el("span", "assumption-chip", note));
+    });
+    bar.appendChild(listWrap);
+
+    const openBtn = el("button", "btn-secondary btn-sm", "Customize");
+    openBtn.type = "button";
+    openBtn.addEventListener("click", function () {
+      const det = document.getElementById("wasm-advanced-details");
+      if (det) {
+        det.open = true;
+        if (typeof det.scrollIntoView === "function") {
+          det.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+      }
+    });
+    bar.appendChild(openBtn);
+  }
+
+  function updateReportBar(reportCtx) {
+    const T = window.BridgeWasmTranslator;
+    const bar = document.getElementById("wasm-report-bar");
+    const link = document.getElementById("wasm-report-issue-link");
+    const heading = document.getElementById("wasm-report-heading");
+    if (!T || !bar || !link) return;
+
+    const wasmSha =
+      state.data && state.data.wasmKernel && state.data.wasmKernel.rawSha256
+        ? state.data.wasmKernel.rawSha256
+        : "";
+    const report = T.buildIssueReport(Object.assign({ wasmSha256: wasmSha }, reportCtx || {}));
+    state.wasm.lastReport = report;
+    link.href = report.githubUrl;
+
+    const isErr = Boolean(reportCtx && reportCtx.error);
+    bar.classList.toggle("is-error", isErr);
+    if (heading) {
+      heading.textContent = isErr
+        ? "Query rejected or failed — submit this directly as a GitHub Bug Report:"
+        : "Unexpected GCP translation or pushdown plan? Submit it with 1 click:";
+    }
   }
 
   function renderSplitCards(pushedLines, residualLines) {
@@ -2628,259 +3183,196 @@ def render_app_js() -> str:
     }
   }
 
+  function collectAdvancedOptions(detectedMode) {
+    const usePresetDefaults =
+      !state.wasm.advancedTouched &&
+      state.wasm.activePresetObj &&
+      state.wasm.activePresetObj.mode === detectedMode;
+    const p = usePresetDefaults ? state.wasm.activePresetObj : null;
+
+    const opts = { dialect: state.wasm.dialect };
+    if (detectedMode === "cosmos-sql") {
+      opts.containerId = readField("wf-container").trim() || (p ? p.containerId : "orders");
+      opts.partitionKey = readField("wf-pk").trim();
+      opts.partitionKeyPaths = p && p.partitionKeyPaths ? p.partitionKeyPaths : ["/tenantId"];
+      opts.params = parseOptionalJSONField("wf-params", "SQL Parameters") || (p ? p.params : null);
+      opts.sampleDocs = parseOptionalJSONField("wf-docs", "Sample Documents") || (p ? p.sampleDocs : []);
+    } else if (detectedMode === "ddb-expr") {
+      opts.indexName = readField("wf-index").trim();
+      opts.limit = parseInt(readField("wf-limit").trim() || "0", 10) || 0;
+      opts.names = parseOptionalJSONField("wf-names", "ExpressionAttributeNames");
+      opts.params = parseOptionalJSONField("wf-params", "ExpressionAttributeValues");
+      opts.tableSchema = parseOptionalJSONField("wf-schema", "TableSchema") || (p ? p.tableSchema : null);
+      opts.sampleDocs = parseOptionalJSONField("wf-docs", "Sample Items") || (p ? p.sampleDocs : []);
+    } else if (detectedMode === "ddb-partiql") {
+      opts.params = parseOptionalJSONField("wf-params", "Parameters") || (p ? p.params : null);
+      opts.tableSchema = parseOptionalJSONField("wf-schema", "TableSchema") || (p ? p.tableSchema : null);
+      opts.sampleDocs = parseOptionalJSONField("wf-docs", "Sample Items") || (p ? p.sampleDocs : []);
+    } else if (detectedMode === "table-odata") {
+      opts.table = readField("wf-table").trim() || (p ? p.table : "shipments");
+      const selStr = readField("wf-select").trim();
+      opts.selectFields = selStr
+        ? selStr.split(",").map(function (s) { return s.trim(); }).filter(Boolean)
+        : p && p.selectFields
+        ? p.selectFields
+        : [];
+      opts.sampleDocs = parseOptionalJSONField("wf-docs", "Sample Table Entities") || (p ? p.sampleDocs : []);
+    } else if (detectedMode === "cosmos-patch") {
+      opts.sampleDoc = parseOptionalJSONField("wf-doc", "Input Document") || (p ? p.doc : null);
+    } else if (detectedMode === "sns-filter") {
+      opts.scope = readField("wf-scope").trim() || (p ? p.scope : "MessageAttributes");
+      opts.sampleAttrs = parseOptionalJSONField("wf-attrs", "Sample MessageAttributes") || (p ? p.attributes : null);
+    } else if (detectedMode === "sb-sql") {
+      opts.action = readField("wf-action").trim() || (p ? p.action : "");
+      opts.sampleMessage = parseOptionalJSONField("wf-msg", "Sample Service Bus Message") || (p ? p.message : null);
+    }
+    return opts;
+  }
+
   async function runActiveWasmPreset() {
-    const preset = getPresetById(state.wasm.presetId);
     const T = window.BridgeWasmTranslator;
     const evalOut = document.getElementById("wasm-eval-output");
     const evalMeta = document.getElementById("wasm-eval-meta");
-    if (!preset || !T) return;
+    if (!T) return;
 
+    const rawText = readField("wasm-query-input");
+    const detectedMode = T.detectQueryDialect(rawText, state.wasm.dialect);
+    updateDetectedBadge();
+
+    let prepared = null;
     try {
+      const advOpts = collectAdvancedOptions(detectedMode);
+      prepared = T.preparePastedQuery(rawText, advOpts);
+      renderAssumptionsBar(prepared.assumptions);
+
       const kernel = await ensureWasmKernel();
       const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
       state.wasm.lastCompile = null;
       state.wasm.lastCustomResult = null;
-      state.wasm.lastMode = preset.mode;
+      state.wasm.lastMode = prepared.mode;
 
-      if (preset.mode === "ddb-expr") {
-        const schema = parseJSONField("wf-schema", "TableSchema");
-        const names = parseJSONField("wf-names", "ExpressionAttributeNames") || {};
-        const values = parseJSONField("wf-values", "ExpressionAttributeValues") || {};
-        const sampleDocs = parseJSONField("wf-docs", "Sample Items") || [];
-        const keyCond = readField("wf-keycond").trim();
-        const filterExpr = readField("wf-query").trim();
-        const projection = readField("wf-proj").trim();
-        const indexName = readField("wf-index").trim();
-        const limit = parseInt(readField("wf-limit").trim() || "0", 10) || 0;
+      let pushdownSummary = "";
 
-        const comp = kernel.compileQuery({
-          dialect: "ddb-expr",
-          tableSchema: schema,
-          indexName: indexName,
-          keyCondition: keyCond,
-          query: filterExpr,
-          projection: projection,
-          names: names,
-          values: values,
-          limit: limit,
-          scanForward: preset.scanForward !== false,
-        });
+      if (
+        prepared.mode === "ddb-expr" ||
+        prepared.mode === "ddb-partiql" ||
+        prepared.mode === "cosmos-sql" ||
+        prepared.mode === "table-odata"
+      ) {
+        const comp = kernel.compileQuery(prepared.compileReq);
         state.wasm.lastCompile = comp;
         const cls = T.classifyPushdownStatus(comp);
+        pushdownSummary = cls.label + ": " + cls.summary;
         renderPushdownBanner(cls.level, cls.label, cls.summary);
 
         const q = comp.pushdownPlan.query;
         const kr = q.keyRange || {};
-        renderSplitCards(
-          [
-            "Target Collection: " + (q.collection || "(default)"),
-            "KeyRange Prefix: " + (kr.prefixId || "(none)"),
-            "KeyRange Bounds: startAt=" + JSON.stringify(kr.startAt) + ", endAt=" + JSON.stringify(kr.endAt) + ", endBefore=" + JSON.stringify(kr.endBefore),
-            "Limit Pushed Down: " + String(comp.pushdownPlan.canPushLimit) + (kr.limit ? " (limit=" + kr.limit + ")" : ""),
-          ],
-          [
-            "hasResidual: " + String(comp.hasResidual),
-            "selectKind: " + comp.selectKind,
-            "referencedFields (projection split): " + JSON.stringify(comp.referencedFields),
-            "fallbackReason: " + (comp.pushdownPlan.fallbackReason || "(none)"),
-            "maxScanDocs guard: " + String(q.maxScanDocs || 10000),
-          ]
-        );
+        if (prepared.mode === "ddb-expr") {
+          renderSplitCards(
+            [
+              "Target Collection: " + (q.collection || "(default)"),
+              "KeyRange Prefix: " + (kr.prefixId || "(none)"),
+              "KeyRange Bounds: startAt=" + JSON.stringify(kr.startAt) + ", endAt=" + JSON.stringify(kr.endAt) + ", endBefore=" + JSON.stringify(kr.endBefore),
+              "Limit Pushed Down: " + String(comp.pushdownPlan.canPushLimit) + (kr.limit ? " (limit=" + kr.limit + ")" : ""),
+            ],
+            [
+              "hasResidual: " + String(comp.hasResidual),
+              "selectKind: " + comp.selectKind,
+              "referencedFields (projection split): " + JSON.stringify(comp.referencedFields),
+              "fallbackReason: " + (comp.pushdownPlan.fallbackReason || "(none)"),
+              "maxScanDocs guard: " + String(q.maxScanDocs || 10000),
+            ]
+          );
+        } else if (prepared.mode === "ddb-partiql") {
+          renderSplitCards(
+            [
+              "Target Collection: " + (q.collection || "(default)"),
+              "PartiQL PK Routing Prefix: " + (kr.prefixId || "(full scan)"),
+              "Bounds: startAt=" + JSON.stringify(kr.startAt) + ", endBefore=" + JSON.stringify(kr.endBefore),
+            ],
+            [
+              "hasResidual: " + String(comp.hasResidual),
+              "selectKind: " + comp.selectKind,
+              "referencedFields: " + JSON.stringify(comp.referencedFields),
+              "fallbackReason: " + (comp.pushdownPlan.fallbackReason || "(none)"),
+            ]
+          );
+        } else if (prepared.mode === "cosmos-sql") {
+          renderSplitCards(
+            [
+              "Collection: " + (q.collection || prepared.compileReq.containerId),
+              "Pushed Where Predicates (" + (q.filters || []).length + "): " +
+                ((q.filters || []).length > 0
+                  ? q.filters.map(function (f) { return f.path + " " + f.op + " " + JSON.stringify(f.value); }).join(" AND ")
+                  : "(none)"),
+              "OrderBy: " + ((q.orderBy || []).map(function (o) { return o.path + (o.descending ? " DESC" : " ASC"); }).join(", ") || "(default)"),
+              "Limit Pushed: " + String(comp.pushdownPlan.canPushLimit),
+            ],
+            [
+              "hasResidual: " + String(comp.hasResidual),
+              "selectKind: " + comp.selectKind,
+              "referencedFields: " + JSON.stringify(comp.referencedFields),
+              "fallbackReason: " + (comp.pushdownPlan.fallbackReason || "(none)"),
+            ]
+          );
+        } else {
+          renderSplitCards(
+            [
+              "Collection: " + (q.collection || prepared.compileReq.table),
+              "PartitionKey Prefix: " + (kr.prefixId || "(none)"),
+              "RowKey Bounds: startAt=" + JSON.stringify(kr.startAt) + ", endAt=" + JSON.stringify(kr.endAt),
+            ],
+            [
+              "hasResidual: " + String(comp.hasResidual),
+              "selectKind: " + comp.selectKind,
+              "selectFields: " + JSON.stringify(prepared.compileReq.selectFields || []),
+              "referencedFields: " + JSON.stringify(comp.referencedFields),
+            ]
+          );
+        }
 
-        const effExpr = [keyCond, filterExpr].filter(Boolean).join(" AND ");
-        let evalResult = { matchedCount: sampleDocs.length, matchedItems: sampleDocs };
-        if (effExpr && sampleDocs.length > 0) {
-          const rawRes = kernel.evalResidualBatch({
-            dialect: "ddb-expr",
-            query: effExpr,
-            names: T.filterUsedTokens(effExpr, names),
-            values: T.filterUsedTokens(effExpr, values),
-            wireItems: true,
+        const sampleDocs = prepared.sampleDocs || [];
+        if (sampleDocs.length > 0 && prepared.evalBaseReq) {
+          const evalPayload = Object.assign({}, prepared.evalBaseReq, {
             docs: sampleDocs.map(function (d) {
               return new T.RawJsonValue(JSON.stringify(d));
             }),
           });
-          if (rawRes.kind === "indices") {
-            evalResult = {
-              matchedIndices: rawRes.indices,
-              matchedItems: rawRes.indices.map(function (i) { return sampleDocs[i]; }),
-            };
-          } else {
-            evalResult = rawRes;
-          }
+          const rawRes = kernel.evalResidualBatch(evalPayload);
+          const shown =
+            rawRes.kind === "indices"
+              ? {
+                  matchedCount: rawRes.indices.length,
+                  matchedIndices: rawRes.indices,
+                  matchedItems: rawRes.indices.map(function (i) { return sampleDocs[i]; }),
+                }
+              : rawRes;
+          evalOut.textContent = JSON.stringify(shown, null, 2);
+        } else {
+          evalOut.textContent =
+            "Query compiled cleanly! Expand Advanced Options to add optional sample JSON documents if you want to test live item matching.";
         }
         const dt = ((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0).toFixed(2);
         evalMeta.textContent = "Wasm exec: " + dt + " ms | live_alloc_count: " + kernel.liveAllocCount();
-        evalOut.textContent = JSON.stringify(evalResult, null, 2);
-      } else if (preset.mode === "ddb-partiql") {
-        const schema = parseJSONField("wf-schema", "TableSchema");
-        const params = parseJSONField("wf-params", "Parameters") || [];
-        const sampleDocs = parseJSONField("wf-docs", "Sample Items") || [];
-        const query = readField("wf-query").trim();
-
-        const comp = kernel.compileQuery({
-          dialect: "ddb-partiql",
-          tableSchema: schema,
-          query: query,
-          params: params,
-        });
-        state.wasm.lastCompile = comp;
-        const cls = T.classifyPushdownStatus(comp);
-        renderPushdownBanner(cls.level, cls.label, cls.summary);
-
-        const q = comp.pushdownPlan.query;
-        const kr = q.keyRange || {};
-        renderSplitCards(
-          [
-            "Target Collection: " + (q.collection || "(default)"),
-            "PartiQL PK Routing Prefix: " + (kr.prefixId || "(full scan)"),
-            "Bounds: startAt=" + JSON.stringify(kr.startAt) + ", endBefore=" + JSON.stringify(kr.endBefore),
-          ],
-          [
-            "hasResidual: " + String(comp.hasResidual),
-            "selectKind: " + comp.selectKind,
-            "referencedFields: " + JSON.stringify(comp.referencedFields),
-            "fallbackReason: " + (comp.pushdownPlan.fallbackReason || "(none)"),
-          ]
-        );
-
-        const rawRes = kernel.evalResidualBatch({
-          dialect: "ddb-partiql",
-          query: query,
-          params: params,
-          docs: sampleDocs.map(function (d) {
-            return new T.RawJsonValue(JSON.stringify(d));
-          }),
-        });
-        const shown =
-          rawRes.kind === "indices"
-            ? { matchedIndices: rawRes.indices, matchedItems: rawRes.indices.map(function (i) { return sampleDocs[i]; }) }
-            : rawRes;
-        const dt = ((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0).toFixed(2);
-        evalMeta.textContent = "Wasm exec: " + dt + " ms | live_alloc_count: " + kernel.liveAllocCount();
-        evalOut.textContent = JSON.stringify(shown, null, 2);
-      } else if (preset.mode === "cosmos-sql") {
-        const query = readField("wf-query").trim();
-        const params = parseJSONField("wf-params", "SQL Parameters") || {};
-        const sampleDocs = parseJSONField("wf-docs", "Sample Documents") || [];
-        const containerId = readField("wf-container").trim() || "orders";
-        const pk = readField("wf-pk").trim();
-
-        const comp = kernel.compileQuery({
-          dialect: "cosmos-sql",
-          query: query,
-          params: params,
-          containerId: containerId,
-          partitionKeyPaths: preset.partitionKeyPaths || ["/tenantId"],
-          partitionKey: pk,
-          hasPartitionKey: Boolean(pk),
-          maxItemCount: preset.maxItemCount || 20,
-        });
-        state.wasm.lastCompile = comp;
-        const cls = T.classifyPushdownStatus(comp);
-        renderPushdownBanner(cls.level, cls.label, cls.summary);
-
-        const q = comp.pushdownPlan.query;
-        renderSplitCards(
-          [
-            "Collection: " + (q.collection || containerId),
-            "Pushed Where Predicates (" + (q.filters || []).length + "): " +
-              ((q.filters || []).length > 0
-                ? q.filters.map(function (f) { return f.path + " " + f.op + " " + JSON.stringify(f.value); }).join(" AND ")
-                : "(none)"),
-            "OrderBy: " + ((q.orderBy || []).map(function (o) { return o.path + (o.descending ? " DESC" : " ASC"); }).join(", ") || "(default)"),
-            "Limit Pushed: " + String(comp.pushdownPlan.canPushLimit),
-          ],
-          [
-            "hasResidual: " + String(comp.hasResidual),
-            "selectKind: " + comp.selectKind,
-            "referencedFields: " + JSON.stringify(comp.referencedFields),
-            "fallbackReason: " + (comp.pushdownPlan.fallbackReason || "(none)"),
-          ]
-        );
-
-        const rawRes = kernel.evalResidualBatch({
-          dialect: "cosmos-sql",
-          query: query,
-          params: params,
-          docs: sampleDocs.map(function (d) {
-            return new T.RawJsonValue(JSON.stringify(d));
-          }),
-        });
-        const shown =
-          rawRes.kind === "indices"
-            ? { matchedIndices: rawRes.indices, matchedItems: rawRes.indices.map(function (i) { return sampleDocs[i]; }) }
-            : rawRes;
-        const dt = ((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0).toFixed(2);
-        evalMeta.textContent = "Wasm exec: " + dt + " ms | live_alloc_count: " + kernel.liveAllocCount();
-        evalOut.textContent = JSON.stringify(shown, null, 2);
-      } else if (preset.mode === "table-odata") {
-        const table = readField("wf-table").trim() || "shipments";
-        const query = readField("wf-query").trim();
-        const selectFields = readField("wf-select")
-          .split(",")
-          .map(function (s) { return s.trim(); })
-          .filter(Boolean);
-        const sampleDocs = parseJSONField("wf-docs", "Sample Table Entities") || [];
-
-        const comp = kernel.compileQuery({
-          dialect: "table-odata",
-          table: table,
-          query: query,
-          selectFields: selectFields,
-        });
-        state.wasm.lastCompile = comp;
-        const cls = T.classifyPushdownStatus(comp);
-        renderPushdownBanner(cls.level, cls.label, cls.summary);
-
-        const q = comp.pushdownPlan.query;
-        const kr = q.keyRange || {};
-        renderSplitCards(
-          [
-            "Collection: " + (q.collection || table),
-            "PartitionKey Prefix: " + (kr.prefixId || "(none)"),
-            "RowKey Bounds: startAt=" + JSON.stringify(kr.startAt) + ", endAt=" + JSON.stringify(kr.endAt),
-          ],
-          [
-            "hasResidual: " + String(comp.hasResidual),
-            "selectKind: " + comp.selectKind,
-            "selectFields: " + JSON.stringify(selectFields),
-            "referencedFields: " + JSON.stringify(comp.referencedFields),
-          ]
-        );
-
-        const rawRes = kernel.evalResidualBatch({
-          dialect: "table-odata",
-          query: query,
-          selectFields: selectFields,
-          docs: sampleDocs.map(function (d) {
-            return new T.RawJsonValue(JSON.stringify(d));
-          }),
-        });
-        const shown =
-          rawRes.kind === "indices"
-            ? { matchedIndices: rawRes.indices, matchedItems: rawRes.indices.map(function (i) { return sampleDocs[i]; }) }
-            : rawRes;
-        const dt = ((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0).toFixed(2);
-        evalMeta.textContent = "Wasm exec: " + dt + " ms | live_alloc_count: " + kernel.liveAllocCount();
-        evalOut.textContent = JSON.stringify(shown, null, 2);
-      } else if (preset.mode === "cosmos-patch") {
-        const cond = readField("wf-cond").trim();
-        const ops = parseJSONField("wf-ops", "Patch Operations") || [];
-        const doc = parseJSONField("wf-doc", "Input Document") || {};
+      } else if (prepared.mode === "cosmos-patch") {
+        const pr = prepared.patchReq;
         const patched = kernel.evalCosmosPatch({
-          doc: new T.RawJsonValue(JSON.stringify(doc)),
-          condition: cond,
-          operations: ops,
+          doc: new T.RawJsonValue(JSON.stringify(pr.doc)),
+          condition: pr.condition,
+          operations: pr.operations,
         });
+        pushdownSummary = "Atomic Conditional JSON Patch Evaluated in Wasm";
         renderPushdownBanner(
           "full_pushdown",
-          "Atomic Conditional JSON Patch Evaluated in Wasm",
+          pushdownSummary,
           "Evaluated inside Firestore/Spanner ACID read-modify-write transaction with BigInt (>2^53) preservation."
         );
         renderSplitCards(
-          ["Backend Execution: Firestore/Spanner RunTx (optimistic _etag check)", "Condition: " + (cond || "(unconditional)")],
-          ["Operations Applied: " + ops.length, "BigInt Preservation: RawJSON exact int64"]
+          [
+            "Backend Execution: Firestore/Spanner RunTx (optimistic _etag check)",
+            "Condition: " + (pr.condition || "(unconditional)"),
+          ],
+          ["Operations Applied: " + pr.operations.length, "BigInt Preservation: RawJSON exact int64"]
         );
         state.wasm.lastCustomResult = {
           previewText:
@@ -2890,28 +3382,32 @@ def render_app_js() -> str:
             "  patched := wasmKernel.EvalCosmosPatch(doc, condition, operations)\n" +
             "  tx.Put(collection, docID, patched)\n" +
             "})",
-          raw: { before: doc, after: patched },
+          raw: { before: pr.doc, after: patched },
         };
         const dt = ((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0).toFixed(2);
         evalMeta.textContent = "Wasm exec: " + dt + " ms | live_alloc_count: " + kernel.liveAllocCount();
         evalOut.textContent = JSON.stringify(patched, null, 2);
-      } else if (preset.mode === "sns-filter") {
-        const scope = readField("wf-scope").trim() || "MessageAttributes";
-        const policyObj = parseJSONField("wf-policy", "FilterPolicy") || {};
-        const attrs = parseJSONField("wf-attrs", "MessageAttributes") || {};
-        const policyStr = JSON.stringify(policyObj);
-        const compiled = kernel.evalSnsFilter({ op: "compile", policy: policyStr, scope: scope });
-        const matched = kernel.evalSnsFilter({ op: "match", policy: policyStr, scope: scope, attributes: attrs });
+      } else if (prepared.mode === "sns-filter") {
+        const sr = prepared.snsReq;
+        const compiled = kernel.evalSnsFilter({ op: "compile", policy: sr.policyStr, scope: sr.scope });
+        const matched = kernel.evalSnsFilter({
+          op: "match",
+          policy: sr.policyStr,
+          scope: sr.scope,
+          attributes: sr.attributes,
+        });
         if (compiled && compiled.ok && compiled.compiled) {
+          pushdownSummary = "Pushed Down to Native GCP Pub/Sub Subscription Filter";
           renderPushdownBanner(
             "full_pushdown",
-            "Pushed Down to Native GCP Pub/Sub Subscription Filter",
+            pushdownSummary,
             "Zero wasted subscriber deliveries — compiled filter runs natively inside Google Cloud Pub/Sub."
           );
         } else {
+          pushdownSummary = "Bridge-Side Residual Filter Evaluation";
           renderPushdownBanner(
             "residual_scan",
-            "Bridge-Side Residual Filter Evaluation (Zero False Negatives)",
+            pushdownSummary + " (Zero False Negatives)",
             "Policy uses constructs outside Pub/Sub's <=256B filter grammar (e.g. numeric ranges or MessageBody); safely evaluated in-bridge."
           );
         }
@@ -2920,39 +3416,46 @@ def render_app_js() -> str:
             "Pub/Sub Native Filter Pushdown: " + String(Boolean(compiled && compiled.ok)),
             "Compiled Filter: " + ((compiled && compiled.compiled) || "(none — full bridge evaluation)"),
           ],
-          [
-            "Scope: " + scope,
-            "Sample Message Matched: " + String(Boolean(matched)),
-          ]
+          ["Scope: " + sr.scope, "Sample Message Matched: " + String(Boolean(matched))]
         );
         state.wasm.lastCustomResult = {
           previewText:
             compiled && compiled.ok && compiled.compiled
               ? "# Terraform google_pubsub_subscription filter:\nfilter = " + JSON.stringify(compiled.compiled)
-              : "# Pub/Sub filter omitted (evaluated in bridge Wasm kernel for 100% SNS fidelity):\n# Policy: " + policyStr,
+              : "# Pub/Sub filter omitted (evaluated in bridge Wasm kernel for 100% SNS fidelity):\n# Policy: " + sr.policyStr,
           raw: { compile: compiled, sampleMatch: matched },
         };
         const dt = ((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0).toFixed(2);
         evalMeta.textContent = "Wasm exec: " + dt + " ms | live_alloc_count: " + kernel.liveAllocCount();
-        evalOut.textContent = JSON.stringify({ pubsubPushdownOk: Boolean(compiled && compiled.ok), compiledPubSubFilter: (compiled && compiled.compiled) || "", sampleMessageMatched: Boolean(matched) }, null, 2);
-      } else if (preset.mode === "sb-sql") {
-        const expr = readField("wf-expr").trim();
-        const action = readField("wf-action").trim();
-        const msg = parseJSONField("wf-msg", "Service Bus Message") || {};
-        const compiled = kernel.evalSbSqlFilter({ op: "compile", expr: expr });
-        const matched = kernel.evalSbSqlFilter({ op: "match", expr: expr, message: msg });
-        const acted = action ? kernel.evalSbSqlFilter({ op: "action", action: action, message: msg }) : null;
+        evalOut.textContent = JSON.stringify(
+          {
+            pubsubPushdownOk: Boolean(compiled && compiled.ok),
+            compiledPubSubFilter: (compiled && compiled.compiled) || "",
+            sampleMessageMatched: Boolean(matched),
+          },
+          null,
+          2
+        );
+      } else if (prepared.mode === "sb-sql") {
+        const br = prepared.sbReq;
+        const compiled = kernel.evalSbSqlFilter({ op: "compile", expr: br.expr });
+        const matched = kernel.evalSbSqlFilter({ op: "match", expr: br.expr, message: br.message });
+        const acted = br.action
+          ? kernel.evalSbSqlFilter({ op: "action", action: br.action, message: br.message })
+          : null;
 
         if (compiled && compiled.ok && compiled.compiled) {
+          pushdownSummary = "Service Bus SQL Filter Pushed Down to GCP Pub/Sub";
           renderPushdownBanner(
             "full_pushdown",
-            "Service Bus SQL Filter Pushed Down to GCP Pub/Sub",
+            pushdownSummary,
             "Compiled to native Google Cloud Pub/Sub subscription filter + optional bridge-side SQL Action."
           );
         } else {
+          pushdownSummary = "Bridge-Side Service Bus SQL Filter Evaluation";
           renderPushdownBanner(
             "residual_scan",
-            "Bridge-Side Service Bus SQL Filter Evaluation",
+            pushdownSummary,
             "Expression uses predicates outside native Pub/Sub filter syntax; safely evaluated inside Wasm kernel."
           );
         }
@@ -2963,22 +3466,39 @@ def render_app_js() -> str:
           ],
           [
             "Sample Message Matched: " + String(Boolean(matched)),
-            "SQL Action Applied: " + (action ? "yes" : "none"),
+            "SQL Action Applied: " + (br.action ? "yes" : "none"),
           ]
         );
         state.wasm.lastCustomResult = {
           previewText:
             compiled && compiled.ok && compiled.compiled
               ? "# Terraform google_pubsub_subscription filter:\nfilter = " + JSON.stringify(compiled.compiled)
-              : "# Evaluated in bridge Wasm kernel for full Azure Service Bus SQL92 fidelity:\n# Expression: " + expr,
+              : "# Evaluated in bridge Wasm kernel for full Azure Service Bus SQL92 fidelity:\n# Expression: " + br.expr,
           raw: { compile: compiled, sampleMatch: matched, afterAction: acted },
         };
         const dt = ((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0).toFixed(2);
         evalMeta.textContent = "Wasm exec: " + dt + " ms | live_alloc_count: " + kernel.liveAllocCount();
-        evalOut.textContent = JSON.stringify({ pubsubPushdownOk: Boolean(compiled && compiled.ok), compiledPubSubFilter: (compiled && compiled.compiled) || "", sampleMessageMatched: Boolean(matched), messageAfterAction: acted }, null, 2);
+        evalOut.textContent = JSON.stringify(
+          {
+            pubsubPushdownOk: Boolean(compiled && compiled.ok),
+            compiledPubSubFilter: (compiled && compiled.compiled) || "",
+            sampleMessageMatched: Boolean(matched),
+            messageAfterAction: acted,
+          },
+          null,
+          2
+        );
       }
 
       refreshGcpCodePreview();
+      updateReportBar({
+        bridgeId: prepared.bridgeId,
+        mode: prepared.mode,
+        opName: prepared.opName,
+        rawQuery: prepared.rawQuery,
+        assumptions: prepared.assumptions,
+        pushdownSummary: pushdownSummary,
+      });
     } catch (err) {
       const isKernelErr = err && err.name === "BridgeKernelError";
       const isStrict = isKernelErr && err.errorOrigin === "bridge-semantic-strict";
@@ -2988,7 +3508,7 @@ def render_app_js() -> str:
           ? "Unsupported Construct — Rejected by BRIDGE_SEMANTIC_MODE=strict"
           : isKernelErr
           ? "Kernel Validation Error (" + err.code + ")"
-          : "Execution Error",
+          : "Input Error",
         (isKernelErr ? "HTTP " + err.httpStatus + (err.hasSubStatus ? " / SubStatus " + err.subStatus : "") + " [" + (err.errorOrigin || "kernel") + "]: " : "") +
           String(err && err.message ? err.message : err)
       );
@@ -3020,7 +3540,7 @@ def render_app_js() -> str:
               errorOrigin: err.errorOrigin,
               message: err.message,
             }
-          : { error: String(err) },
+          : { error: String(err && err.message ? err.message : err) },
       };
       refreshGcpCodePreview();
       if (evalMeta) {
@@ -3031,6 +3551,15 @@ def render_app_js() -> str:
       if (evalOut) {
         evalOut.textContent = JSON.stringify(state.wasm.lastCustomResult.raw, null, 2);
       }
+      const meta = (T.DIALECT_META && T.DIALECT_META[detectedMode]) || {};
+      updateReportBar({
+        bridgeId: (prepared && prepared.bridgeId) || meta.bridgeId || "aws-dynamodb",
+        mode: (prepared && prepared.mode) || detectedMode,
+        opName: (prepared && prepared.opName) || meta.opName || detectedMode,
+        rawQuery: rawText,
+        assumptions: prepared ? prepared.assumptions : [],
+        error: isKernelErr ? err : { message: String(err && err.message ? err.message : err), errorOrigin: "client" },
+      });
     }
   }
 
@@ -3520,13 +4049,67 @@ def render_app_js() -> str:
     const presetSel = document.getElementById("wasm-preset-select");
     if (presetSel) {
       presetSel.addEventListener("change", function () {
-        selectWasmPreset(presetSel.value, true);
+        if (presetSel.value) {
+          selectWasmPreset(presetSel.value, true);
+        }
+      });
+    }
+    const queryInput = document.getElementById("wasm-query-input");
+    if (queryInput) {
+      let lastRenderedAdvMode = effDialectForForm();
+      queryInput.addEventListener("input", function () {
+        // When the user pastes or edits their own query, detach stale preset state so
+        // auto-inference cleanly analyzes the pasted query without leftover preset params/docs.
+        if (state.wasm.presetId) {
+          state.wasm.presetId = "";
+          state.wasm.activePresetObj = null;
+          state.wasm.advancedTouched = false;
+          const descEl = document.getElementById("wasm-preset-description");
+          if (descEl) descEl.textContent = "";
+          renderWasmPresetControls();
+          renderAdvancedFields(effDialectForForm(), null);
+        } else {
+          const nextMode = effDialectForForm();
+          if (nextMode !== lastRenderedAdvMode && !state.wasm.advancedTouched) {
+            renderAdvancedFields(nextMode, null);
+          }
+        }
+        lastRenderedAdvMode = effDialectForForm();
+        updateDetectedBadge();
+      });
+      queryInput.addEventListener("keydown", function (ev) {
+        if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+          ev.preventDefault();
+          runActiveWasmPreset();
+        }
+      });
+    }
+    const clearBtn = document.getElementById("wasm-clear-btn");
+    if (clearBtn) {
+      clearBtn.addEventListener("click", function () {
+        clearWasmInput();
       });
     }
     const runBtn = document.getElementById("wasm-run-btn");
     if (runBtn) {
       runBtn.addEventListener("click", function () {
         runActiveWasmPreset();
+      });
+    }
+    const copyReproBtn = document.getElementById("wasm-copy-repro-btn");
+    if (copyReproBtn) {
+      copyReproBtn.addEventListener("click", function () {
+        const rep = state.wasm.lastReport;
+        if (!rep || !rep.reproJson) return;
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+          navigator.clipboard.writeText(rep.reproJson).then(function () {
+            const orig = copyReproBtn.textContent;
+            copyReproBtn.textContent = "Copied!";
+            setTimeout(function () {
+              copyReproBtn.textContent = orig;
+            }, 1500);
+          });
+        }
       });
     }
     document.querySelectorAll("[data-preview-tab]").forEach(function (btn) {
