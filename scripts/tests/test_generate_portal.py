@@ -776,6 +776,109 @@ main().catch((err) => {
         self.assertIn("bridge_slug=azure-cosmos-nosql", out["strictReport"]["githubUrl"])
         self.assertIn("error_origin_header=bridge-semantic-strict", out["strictReport"]["githubUrl"])
 
+    def test_docs_portal_landing_terraform_auth_and_agent_docs(self) -> None:
+        text_outputs, _ = generate_portal.generate_outputs(
+            REPO_ROOT / "manifests",
+            REPO_ROOT,
+            wasm_path=REPO_ROOT / "sdks" / "wasm" / "bridge-kernel.wasm",
+        )
+        data = json.loads(text_outputs["data.json"])
+        html = text_outputs["index.html"]
+
+        # All 7 documentation portal sections + sticky topnav + sidebar present in index.html
+        for dom_id in (
+            "docs-sidebar-nav",
+            "view-overview",
+            "view-quickstart",
+            "view-auth",
+            "view-components",
+            "view-terraform",
+            "view-compatibility",
+            "view-operations",
+        ):
+            self.assertIn(f'id="{dom_id}"', html)
+        self.assertIn("docs-topnav", html)
+
+        dp = data["docsPortal"]
+        self.assertEqual(dp["releaseVersion"], "v0.5.0")
+
+        # Overview: approachable solo vs enterprise dual-track + plain-English glossary + 3 stages
+        ov = dp["overview"]
+        self.assertEqual(len(ov["twoTracks"]), 2)
+        self.assertGreaterEqual(len(ov["plainEnglishTerms"]), 4)
+        self.assertEqual(len(ov["stages"]), 3)
+        self.assertEqual(len(ov["capabilityCards"]), 6)
+        self.assertEqual(len(ov["categoryDecision"]), 3)
+
+        # Quickstart: 3 progressive paths with numbered steps & copyable snippets
+        qs = dp["quickstart"]
+        qs_ids = [p["id"] for p in qs["paths"]]
+        self.assertEqual(qs_ids, ["live-gcp-hero", "local-60s", "cloud-run-deploy"])
+        for path in qs["paths"]:
+            self.assertGreaterEqual(len(path["steps"]), 3)
+            for step in path["steps"]:
+                self.assertTrue(step.get("code") or step.get("tabs"))
+
+        # Auth: all 3 explicit AUTH_MODE paths + enterprise assurance + 4-layer audit
+        auth = dp["auth"]
+        self.assertEqual(
+            [row["mode"] for row in auth["decisionMatrix"]],
+            ["FEDERATED_PRINCIPAL", "VERIFIED_HMAC_MAPPING", "WORKLOAD_PASSTHROUGH"],
+        )
+        self.assertEqual(
+            [p["mode"] for p in auth["paths"]],
+            ["FEDERATED_PRINCIPAL", "VERIFIED_HMAC_MAPPING", "WORKLOAD_PASSTHROUGH"],
+        )
+        self.assertTrue(auth["approachabilityNote"])
+        self.assertEqual(len(auth["enterpriseAssurance"]), 4)
+        self.assertEqual(len(auth["auditLayers"]), 4)
+        self.assertGreaterEqual(len(auth["envVars"]), 10)
+
+        # Components: all 15 canonical slugs + every apiComponentId resolves in cloudComponents
+        valid_comp_ids = {c["componentId"] for c in data["cloudComponents"]}
+        bridges = dp["components"]["bridges"]
+        self.assertEqual(
+            [b["slug"] for b in bridges], list(generate_portal.CANONICAL_ALL_15_BRIDGES)
+        )
+        for b in bridges:
+            self.assertTrue(b["summary"])
+            self.assertGreaterEqual(len(b["capabilities"]), 3)
+            for cid in b["apiComponentIds"]:
+                self.assertIn(cid, valid_comp_ids, f"Unresolved apiComponentId {cid} in {b['slug']}")
+        self.assertEqual(len(dp["components"]["nosqlBackends"]), 4)
+        self.assertEqual(dp["components"]["stage2Ecosystem"]["totalPackages"], 40)
+        self.assertEqual(len(dp["components"]["compassCommands"]), 6)
+
+        # Terraform: live-parsed _shared + 15 bridge modules + optional entry points
+        tf = dp["terraform"]
+        self.assertEqual(tf["moduleCount"], 16)
+        self.assertEqual(len(tf["modules"]), 15)
+        self.assertEqual(
+            [m["slug"] for m in tf["modules"]], list(generate_portal.CANONICAL_ALL_15_BRIDGES)
+        )
+        self.assertEqual(len(tf["canonical18Inputs"]), 18)
+        self.assertEqual(len(tf["canonical6Outputs"]), 6)
+        self.assertEqual(len(tf["topologies"]), 3)
+        self.assertEqual(len(tf["sharedOptionalGroups"]), 5)
+        self.assertIn("WORKLOAD_PASSTHROUGH", tf["minimalStarterHcl"])
+        for mod in tf["modules"]:
+            self.assertGreater(mod["specificInputCount"], 0, f"No specific inputs parsed for {mod['slug']}")
+            self.assertTrue(mod["defaultBackendProfile"], f"Missing backend_profile default for {mod['slug']}")
+
+        # Operations + Coding Agent Adoption Kit
+        ops = dp["operations"]
+        self.assertEqual(len(ops["lifecycleSteps"]), 5)
+        self.assertEqual(len(ops["errorOrigins"]), 5)
+        self.assertGreaterEqual(len(ops["scalingMitigations"]), 5)
+        self.assertIn("llms.txt", ops["agentAdoption"]["prompt"])
+        self.assertIn("docs/AGENT_ADOPTION.md", ops["agentAdoption"]["prompt"])
+
+        # Repo-level agent adoption files exist and stay aligned with ground truth
+        for rel in ("llms.txt", "docs/AGENT_ADOPTION.md", "docs/README.md"):
+            content = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            for token in ("bridge-compass", "FEDERATED_PRINCIPAL", "WORKLOAD_PASSTHROUGH", "resources_only"):
+                self.assertIn(token, content, f"Missing {token!r} in {rel}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -134,6 +134,8 @@ flowchart LR
 
 ## Documentation & Specification Index
 
+- [**Documentation Hub (`docs/README.md`)**](docs/README.md) &middot; [**Interactive Docs & Live Wasm Portal (`docs/portal/`)**](docs/portal/index.html) — Multi-section documentation landing page (Overview, 5-Minute Hero Demo Quickstart, 3-Path Auth Guide, 15-Bridge Component Specs, Terraform Module & Entry Point Explorer, Live API & Wasm Lab, and Day-2 Operations). Launch locally with `python3 -m http.server --directory docs/portal 8000` or visit `https://mdhedley.github.io/cloud-migration-bridges/`.
+
 ### 1. Research & Gap Analysis
 - [**Review of Migration Bridges at AWS & Lessons for GCP**](docs/research/01-aws-migration-bridges-analysis.md) — Analysis of bilingual wire-protocol engines, DocumentDB/Keyspaces, Lambda Web Adapter, and offline static readiness scanners.
 - [**AWS & Azure → GCP Platform Gap Analysis & Master Catalog**](docs/research/02-platform-gap-analysis-and-catalog.md) — Separates **Category 0** (services already natively compatible on GCP like Firestore MongoDB compatibility, Bigtable Cassandra proxy, Managed Kafka, Memorystore) from **Tier-1** and **Tier-2** bridge gaps.

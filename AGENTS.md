@@ -1,6 +1,10 @@
 # AGENTS.md — Coding Agent Playbook (`cloud-migration-bridges`)
 
-Cross-tool engineering instructions for all coding agents (Antigravity, Claude Code, Copilot, Codex, Cursor, Jules). Every agent MUST also obey the constitutional invariants in [GEMINI.md](GEMINI.md).
+Cross-tool engineering instructions for all coding agents (Antigravity `agy`, Claude Code, Copilot, Codex, Cursor, Jules).
+
+> **Adopting `cloud-migration-bridges` in an external AWS or Azure application?** Read [**`docs/AGENT_ADOPTION.md`**](docs/AGENT_ADOPTION.md) and [**`llms.txt`**](llms.txt) for the deterministic adoption workflow, port/env maps, Terraform module contracts, and anti-hallucination checklist.
+>
+> **Contributing to or maintaining this repository?** Follow the constitution in [GEMINI.md](GEMINI.md) and the parity & PR rules below.
 
 ## 1. Branch Target & Context Slicing
 - Target **`staging`** for all feature, bugfix, and dependency PRs (never open direct feature PRs against `main`; `main` accepts only certified `staging -> main` promotions).

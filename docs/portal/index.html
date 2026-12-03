@@ -3,33 +3,89 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Cloud Migration Bridges — Interactive API &amp; Wasm Query Portal</title>
+  <title>Cloud Migration Bridges — Documentation, Architecture, Terraform &amp; Wasm Portal</title>
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
-  <header class="portal-header">
-    <div class="container header-inner">
-      <div class="brand-block">
-        <p class="eyebrow">cloud-migration-bridges &middot; Manifest-Synchronized API &amp; Wasm Explorer</p>
-        <h1>AWS &amp; Azure &rarr; Google Cloud Compatibility Portal</h1>
-        <p class="subtitle">
-          Select any AWS or Azure component to see its corresponding Google Cloud architecture, inspect every API function
-          (<span class="badge badge-supported">supported</span> vs <span class="badge badge-unsupported">unsupported</span>) across
-          <span class="badge badge-tier-1">tier-1</span> &amp; <span class="badge badge-tier-2">tier-2</span> manifests,
-          and translate DynamoDB, Cosmos DB, SNS, &amp; Service Bus queries live in our Go 1.24 Wasm kernel with pushdown highlighting.
-        </p>
+  <header class="docs-topnav" role="banner">
+    <div class="container docs-topnav-inner">
+      <div class="docs-brand">
+        <button type="button" class="docs-brand-btn" data-nav-view="overview">
+          <span class="docs-brand-mark" aria-hidden="true">CMB</span>
+          <span class="docs-brand-name">cloud-migration-bridges</span>
+        </button>
+        <span class="docs-version-pill">v0.5.0</span>
       </div>
-      <div class="header-badges" id="header-kpis" aria-label="Portal summary KPIs">
-        <div class="kpi-card"><span class="kpi-value" id="kpi-components">19</span><span class="kpi-label">AWS/Azure Services</span></div>
-        <div class="kpi-card"><span class="kpi-value" id="kpi-slugs">15</span><span class="kpi-label">Canonical Bridges</span></div>
-        <div class="kpi-card"><span class="kpi-value" id="kpi-ops">169</span><span class="kpi-label">API Operations</span></div>
-        <div class="kpi-card"><span class="kpi-value" id="kpi-manifests">11</span><span class="kpi-label">Manifests</span></div>
+      <nav class="docs-nav-tabs" aria-label="Primary documentation sections">
+        <button type="button" class="docs-nav-btn active" data-nav-view="overview" aria-current="page">Overview</button>
+        <button type="button" class="docs-nav-btn" data-nav-view="quickstart">Quickstart</button>
+        <button type="button" class="docs-nav-btn" data-nav-view="auth">Auth &amp; Security</button>
+        <button type="button" class="docs-nav-btn" data-nav-view="components">Components</button>
+        <button type="button" class="docs-nav-btn" data-nav-view="terraform">Terraform</button>
+        <button type="button" class="docs-nav-btn docs-nav-btn-accent" data-nav-view="compatibility">API &amp; Wasm Lab</button>
+        <button type="button" class="docs-nav-btn" data-nav-view="operations">Operations</button>
+      </nav>
+      <div class="docs-nav-right">
+        <a class="docs-gh-link" href="https://github.com/mdhedley/cloud-migration-bridges" target="_blank" rel="noopener noreferrer">GitHub &rarr;</a>
       </div>
     </div>
   </header>
 
-  <main class="container portal-main">
-    <div id="load-alert" class="alert-banner hidden" role="status"></div>
+  <div class="container docs-layout">
+    <aside class="docs-sidebar" aria-label="On this page">
+      <div class="docs-sidebar-card">
+        <p class="docs-sidebar-eyebrow">On this page</p>
+        <h2 class="docs-sidebar-heading" id="docs-sidebar-title">Overview</h2>
+        <ul id="docs-sidebar-nav" class="docs-sidebar-list"></ul>
+      </div>
+    </aside>
+
+    <main class="docs-main portal-main">
+      <div id="load-alert" class="alert-banner hidden" role="status"></div>
+
+      <!-- Landing Page: Overview -->
+      <div id="view-overview" class="portal-view active" aria-label="Product overview">
+        <section class="docs-hero" id="ov-hero">
+          <p class="docs-eyebrow">cloud-migration-bridges v0.5.0 &middot; AWS &amp; Azure &rarr; Google Cloud Migration Platform</p>
+          <h1 class="docs-hero-title">Migrate AWS &amp; Azure Workloads to Google Cloud Without Rewriting on Day 1</h1>
+          <p class="docs-hero-lead">Loading full documentation catalog, Terraform modules, 3 auth paths, and live Wasm compatibility data...</p>
+        </section>
+      </div>
+
+      <!-- Section: Quickstart (GCP Setup + Official Hero Demos) -->
+      <div id="view-quickstart" class="portal-view hidden" aria-label="Quickstart and hero demo guide"></div>
+
+      <!-- Section: Auth & Security (3 Auth Paths Step-by-Step) -->
+      <div id="view-auth" class="portal-view hidden" aria-label="Authentication and security guide"></div>
+
+      <!-- Section: Components & Specs (15 Bridges, 4 Backends, 5-Lang SDKs, CLI) -->
+      <div id="view-components" class="portal-view hidden" aria-label="Component specifications and capabilities"></div>
+
+      <!-- Section: Terraform Modules & Optional Entry Points -->
+      <div id="view-terraform" class="portal-view hidden" aria-label="Terraform modules and deployment topologies"></div>
+
+      <!-- Section: Interactive API Support Matrix & Live Wasm Query Lab -->
+      <div id="view-compatibility" class="portal-view hidden" aria-label="API compatibility matrix and Wasm query translator">
+        <section class="panel compat-hero-panel">
+          <div class="header-inner">
+            <div class="brand-block">
+              <p class="docs-eyebrow">API SUPPORT MATRIX &amp; LIVE WASM LAB &middot; MANIFEST-SYNCHRONIZED</p>
+              <h1 class="docs-page-title">AWS &amp; Azure &rarr; Google Cloud API Comparator &amp; Wasm Query Translator</h1>
+              <p class="muted-note">
+                Select any AWS or Azure component to see its corresponding Google Cloud architecture, inspect every API function
+                (<span class="badge badge-supported">supported</span> vs <span class="badge badge-unsupported">unsupported</span>) across
+                <span class="badge badge-tier-1">tier-1</span> &amp; <span class="badge badge-tier-2">tier-2</span> manifests,
+                and translate DynamoDB, Cosmos DB, SNS, &amp; Service Bus queries live in our Go 1.24 Wasm kernel with pushdown highlighting.
+              </p>
+            </div>
+            <div class="header-badges" id="header-kpis" aria-label="Portal summary KPIs">
+              <div class="kpi-card"><span class="kpi-value" id="kpi-components">19</span><span class="kpi-label">AWS/Azure Services</span></div>
+              <div class="kpi-card"><span class="kpi-value" id="kpi-slugs">15</span><span class="kpi-label">Canonical Bridges</span></div>
+              <div class="kpi-card"><span class="kpi-value" id="kpi-ops">169</span><span class="kpi-label">API Operations</span></div>
+              <div class="kpi-card"><span class="kpi-value" id="kpi-manifests">11</span><span class="kpi-label">Manifests</span></div>
+            </div>
+          </div>
+        </section>
 
     <!-- Step 1: Interactive AWS / Azure Component -> GCP Component Picker -->
     <section class="panel" aria-labelledby="component-picker-heading">
@@ -262,11 +318,16 @@
         <p class="muted-note">Select a bridge manifest from the list or canonical slug grid to view full compatibility details.</p>
       </section>
     </section>
-  </main>
+      </div><!-- /#view-compatibility -->
+
+      <!-- Section: Operations, Diagnostics & Playbooks -->
+      <div id="view-operations" class="portal-view hidden" aria-label="Operations and troubleshooting guide"></div>
+    </main>
+  </div><!-- /.docs-layout -->
 
   <footer class="portal-footer">
     <div class="container footer-inner">
-      <span>Generated deterministically from <code>manifests/*.manifest.json</code> &amp; <code>sdks/wasm/bridge-kernel.wasm</code> by <code>scripts/generate_portal.py</code>.</span>
+      <span>Generated deterministically from <code>manifests/*.manifest.json</code>, <code>terraform/modules/*</code> &amp; <code>sdks/wasm/bridge-kernel.wasm</code> by <code>scripts/generate_portal.py</code>.</span>
       <span>Default security posture: <code>AUTH_MODE=FEDERATED_PRINCIPAL</code> &middot; <code>SCHEMA_MODE=BILINGUAL_NATIVE</code> &middot; <code>AUTO_PROVISION_DEV=false</code></span>
     </div>
   </footer>
