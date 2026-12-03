@@ -85,34 +85,60 @@
         <div>
           <h2 id="wasm-heading">3. Live Wasm Query, Pushdown &amp; Filter Translator (In-Browser Go 1.24 Kernel)</h2>
           <p class="muted-note">
-            Executes the real compiled <code>sdks/wasm/bridge-kernel.wasm</code> directly in your browser (zero server). Highlights exact GCP pushdowns
-            (<code>KeyRange</code>, sparse <code>__idx__</code> GSI shadow indexes, Firestore <code>WherePath</code>, Spanner <code>JSON_VALUE</code> SQL, Pub/Sub filters) vs. residual in-bridge evaluation and strict-mode rejections.
+            Paste any <strong>Cosmos DB SQL</strong>, <strong>DynamoDB PartiQL</strong>, <strong>DynamoDB Query/Scan JSON or expression</strong>, <strong>Azure Table OData</strong>, <strong>SNS FilterPolicy</strong>, or <strong>Service Bus SQL</strong> query below. Runs the real compiled <code>sdks/wasm/bridge-kernel.wasm</code> directly in your browser with zero server round-trips.
           </p>
         </div>
         <div class="wasm-status-pill" id="wasm-kernel-status">Wasm kernel: ready to load on demand</div>
       </div>
 
-      <div class="wasm-preset-bar">
-        <label class="filter-field wasm-preset-field">
-          <span>Choose a Query / Filter Scenario</span>
-          <select id="wasm-preset-select"></select>
-        </label>
-        <div class="wasm-preset-chips" id="wasm-preset-chips"></div>
-      </div>
-
-      <p class="muted-note" id="wasm-preset-description"></p>
+      <div class="wasm-dialect-bar" id="wasm-dialect-bar" role="tablist" aria-label="Query dialect selector"></div>
 
       <div class="wasm-workspace-grid">
         <div class="wasm-input-pane">
           <div class="wasm-input-header">
-            <strong id="wasm-input-title">Source Query / Filter Input</strong>
-            <button type="button" id="wasm-run-btn" class="btn-primary">Compile &amp; Run in Wasm</button>
+            <div class="wasm-input-title-wrap">
+              <strong id="wasm-input-title">Paste Your Query or Filter</strong>
+              <span class="detected-pill" id="wasm-detected-badge">Detected: Cosmos SQL</span>
+            </div>
+            <div class="wasm-input-actions">
+              <button type="button" id="wasm-clear-btn" class="btn-secondary btn-sm">Clear</button>
+              <button type="button" id="wasm-run-btn" class="btn-primary">Translate in Wasm</button>
+            </div>
           </div>
-          <div id="wasm-form-fields" class="wasm-form-fields"></div>
+
+          <textarea
+            id="wasm-query-input"
+            class="wasm-primary-textarea"
+            rows="7"
+            spellcheck="false"
+            aria-label="Paste source query or filter"
+            placeholder="Paste any Cosmos DB SQL, DynamoDB PartiQL, DynamoDB Query/Scan JSON, DynamoDB expression, OData $filter, SNS FilterPolicy, or Service Bus SQL filter..."
+          ></textarea>
+          <div class="wasm-paste-hint">
+            <span>Tip: press <kbd>Ctrl</kbd>/<kbd>Cmd</kbd> + <kbd>Enter</kbd> to translate. Unbound <code>@param</code> / <code>:val</code> / <code>#attr</code> tokens and basic table schemas are auto-inferred unless customized below.</span>
+          </div>
+
+          <div class="wasm-examples-box">
+            <div class="wasm-examples-header">
+              <span class="wasm-examples-label">Try an example:</span>
+              <select id="wasm-preset-select" class="wasm-preset-select-compact" aria-label="All curated query examples"></select>
+            </div>
+            <div class="wasm-preset-chips" id="wasm-preset-chips"></div>
+            <p class="muted-note wasm-preset-note" id="wasm-preset-description"></p>
+          </div>
+
+          <details id="wasm-advanced-details" class="wasm-advanced-drawer">
+            <summary class="wasm-advanced-summary">
+              <span>Advanced Options (Parameters, Schema / GSI / Partition Key, Sample Data)</span>
+              <span id="wasm-advanced-badge" class="muted-note">Optional</span>
+            </summary>
+            <div id="wasm-form-fields" class="wasm-form-fields"></div>
+          </details>
         </div>
 
         <div class="wasm-output-pane" aria-live="polite">
-          <div id="wasm-pushdown-banner" class="pushdown-banner">Select a preset or click "Compile &amp; Run in Wasm" to execute live query translation.</div>
+          <div id="wasm-pushdown-banner" class="pushdown-banner">Paste a query or pick an example, then click "Translate in Wasm".</div>
+          <div id="wasm-assumptions-bar" class="assumptions-bar hidden"></div>
           <div id="wasm-pushdown-split" class="pushdown-split-grid"></div>
           <div class="gcp-preview-box">
             <div class="preview-tabs" role="tablist" aria-label="Target GCP backend translation preview">
@@ -125,10 +151,26 @@
           </div>
           <div class="wasm-eval-box">
             <div class="wasm-eval-header">
-              <strong>Live Wasm Evaluation Against Sample Data</strong>
+              <strong>Live Wasm Evaluation (Optional Sample Data)</strong>
               <span id="wasm-eval-meta" class="muted-note"></span>
             </div>
             <pre id="wasm-eval-output" class="code-preview code-preview-sm">Run a query to inspect matched/projected items.</pre>
+          </div>
+          <div class="wasm-report-bar" id="wasm-report-bar">
+            <div class="wasm-report-text">
+              <strong id="wasm-report-heading">Found a query that failed or translated unexpectedly?</strong>
+              <span class="muted-note">Opens a pre-filled GitHub Bug Report (reminder: never include credentials or PII).</span>
+            </div>
+            <div class="wasm-report-actions">
+              <button type="button" id="wasm-copy-repro-btn" class="btn-secondary btn-sm">Copy Repro JSON</button>
+              <a
+                id="wasm-report-issue-link"
+                class="btn-report"
+                href="https://github.com/mdhedley/cloud-migration-bridges/issues/new?template=bug_report.yml"
+                target="_blank"
+                rel="noopener noreferrer"
+              >Report Query on GitHub &rarr;</a>
+            </div>
           </div>
         </div>
       </div>
