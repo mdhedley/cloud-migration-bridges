@@ -21,7 +21,7 @@ End-to-end operational guides for migrating AWS and Microsoft Azure workloads to
 - **60-Second Local Quickstarts & Hero Demos (`F46b`/`F46f`)**:
   - [DynamoDB Quickstart (`examples/quickstart-dynamodb/`)](../../examples/quickstart-dynamodb/README.md) &middot; [Cosmos DB HTTPS Quickstart (`examples/quickstart-cosmos/`)](../../examples/quickstart-cosmos/README.md)
   - [Unmodified Official-Repo Hero Demos (`examples/hero-demos/`)](../../examples/hero-demos/README.md)
-  - Sanitized repro bundle export (`F46e`): `bridge-compass bundle-repro --capture <capture.ndjson> --out repro-bundle.tar.gz`
+  - Sanitized repro bundle export (`F46e`): `bridge-compass replay --capture <capture.ndjson> --export-repro repro-bundle.json`
 - **Architecture Guides**:
   - [Three-Stage Evolution Model & `BILINGUAL_NATIVE` Contract](../architecture/02-three-stage-evolution-model.md)
   - [Terraform Topologies & `_shared` Contract](../architecture/03-terraform-and-deployment-topologies.md)

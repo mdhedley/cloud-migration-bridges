@@ -10,8 +10,8 @@ module "dynamodb_bridge" {
 
   project_id          = var.project_id
   region              = var.region
-  backend_profile     = "firestore_enterprise" # or "spanner" | "bigtable"
-  deployment_topology = "sidecar_spec"         # or "cloud_run_internal"
+  backend_profile     = "firestore-native"     # or "cloud-spanner" | "cloud-bigtable"
+  deployment_topology = "sidecar_spec"         # or "cloud_run_internal" | "resources_only"
   workload_sa_email   = google_service_account.orders_app.email
 
   tables = {
