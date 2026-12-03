@@ -7,7 +7,10 @@ on:
       - "docs/portal/**"
       - "manifests/**"
       - "scripts/generate_portal.py"
+      - "scripts/portal_docs_data.py"
+      - "scripts/portal_docs_js.py"
       - "scripts/portal_wasm_js.py"
+      - "terraform/modules/**"
       - "sdks/wasm/bridge-kernel.wasm"
       - ".github/workflows/deploy-pages.yml"
   workflow_dispatch:

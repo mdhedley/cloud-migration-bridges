@@ -1,0 +1,50 @@
+# cloud-migration-bridges (v0.5.0)
+
+> Open-source AWS & Azure -> Google Cloud wire-protocol migration bridges, composable Terraform modules, 5-language optional Stage 2 SDKs, and `bridge-compass` readiness CLI. Independent personal Apache-2.0 project (not an official Google Cloud product).
+
+## Start Here (For Coding Agents: Claude Code, Codex, Antigravity `agy`, Cursor)
+
+- [Agent Adoption Playbook](docs/AGENT_ADOPTION.md): Deterministic step-by-step workflow to adopt `cloud-migration-bridges` in an external AWS or Azure repository without hallucinating flags, ports, or IAM.
+- [Documentation Hub](docs/README.md): Human-readable guide index organized by solo fast-start vs enterprise architecture.
+- [Machine-Readable Catalog (`docs/portal/data.json`)](docs/portal/data.json): Complete JSON index of all 11 manifests, 15 canonical bridges, 169 mapped API operations, 16 Terraform modules (live-parsed inputs/outputs), 3 auth paths, and quickstarts.
+- [Per-Bridge Manifests (`manifests/`)](manifests/schema.json): Canonical operation support (`supported`, `discovery_only`, `dev_only`, `unsupported`) and env overrides.
+
+## Deterministic Adoption Flow (5 Steps)
+
+1. **Check Category 0 First**: Do NOT deploy a bridge for MongoDB (use Firestore MongoDB compat), Cassandra (Bigtable Cassandra proxy), Kafka (Managed Service for Apache Kafka), or Redis (Memorystore).
+2. **Scan Target Repo**: `bridge-compass scan <repo-path> --format json` -> inspect detected bridge slugs and `BLOCKER_UNSUPPORTED` items.
+3. **Choose Auth & Topology**:
+   - Solo / Prototype / Local / Headless `127.0.0.1` worker: `deployment_topology = "sidecar_spec"`, `auth_mode = "WORKLOAD_PASSTHROUGH"` (zero OIDC/KMS/GCP Org required).
+   - Production / Multi-user / Regulated / Shared VPC: `auth_mode = "FEDERATED_PRINCIPAL"` (default; `sidecar_spec` or `cloud_run_internal`).
+   - Legacy VMs with static `AKIA...` / Azure SharedKey: `auth_mode = "VERIFIED_HMAC_MAPPING"`.
+4. **Scaffold Terraform**: `bridge-compass init-terraform <repo-path> --out-dir ./infra --topology sidecar_spec` or reference `git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/<slug>?ref=v0.5.0`.
+5. **Verify & Graduate**: Run `bridge-compass doctor --bridge <slug> --bridge-url <url> --config <stage2_sdk_config.json> --strict`. When migrating to Stage 3 native GCP SDKs, flip `deployment_topology = "resources_only"` (zero data migration thanks to `SCHEMA_MODE=BILINGUAL_NATIVE`).
+
+## 15 Canonical Bridge Slugs, Ports & Terraform Modules
+
+- `aws-dynamodb` (`:8081`) — Firestore Enterprise (`firestore-native`, default), `cloud-spanner`, `cloud-bigtable` | `AWS_ENDPOINT_URL_DYNAMODB`
+- `azure-cosmos-nosql` (`:8082`, native HTTPS + `/_explorer/emulator.pem`, Gateway mode required) — `firestore-native` (default), `cloud-spanner`, `cloud-bigtable`
+- `aws-sqs-sns` (`:8083`) — Cloud Pub/Sub (`pubsub`) + Cloud Tasks | `AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL_SNS`
+- `azure-servicebus-queues` (`:8084`, AMQP `:5672`) — Cloud Pub/Sub (`pubsub`) + Cloud Tasks
+- `aws-eventbridge` (`:8085`) — Eventarc Advanced (`eventarc-advanced`) | `AWS_ENDPOINT_URL_EVENTBRIDGE`
+- `azure-eventgrid` (`:8086`) — Eventarc + Pub/Sub (`eventarc-pubsub`)
+- `aws-kinesis` (`:8087`, HTTP/2 `h2c`) — Cloud Pub/Sub (`pubsub`) | `AWS_ENDPOINT_URL_KINESIS`
+- `azure-eventhubs` (`:8088`, AMQP `:5673`) — Cloud Pub/Sub (`pubsub`)
+- `azure-blob-storage` (`:8089`) — Cloud Storage (`gcs`)
+- `aws-s3-advanced` (`:8090`) — Cloud Storage (`gcs`) | `AWS_ENDPOINT_URL_S3`
+- `secrets-config-kms` (`:8091`) — Secret Manager + Parameter Manager + Cloud KMS (`secret-manager-kms`)
+- `serverless-runtime-shims` (`:8080`, Lambda Runtime API `:9001`) — Cloud Run + Eventarc (`cloud-run-eventarc`)
+- `genai-bedrock-aoai` (`:8092`) — Vertex AI Model Garden + Model Armor (`vertex-gemini-and-model-armor`)
+- `workflows-stepfunctions` (`:8093`) — Cloud Workflows + Cloud Tasks (`cloud-workflows-native`)
+- `identity-cognito-entra` (`:8094`) — Cloud Identity Platform (`identity-platform-multi-tenant`)
+
+## Hard Rules (Avoid Common Agent Hallucinations)
+
+- NEVER use `WORKLOAD_PASSTHROUGH` with `deployment_topology = "cloud_run_internal"` (hard-rejected by Terraform & Go startup `ErrNonLoopbackPassthrough`).
+- NEVER use `bridge_image_tag = "latest"` (use `"v0.5.0"` or `@sha256:...`).
+- NEVER use snake_case `firestore_enterprise` / `spanner` / `bigtable` for `backend_profile` (use kebab-case `"firestore-native"`, `"cloud-spanner"`, `"cloud-bigtable"`).
+- Cloud Spanner & Bigtable drivers require compiling `bridges/Dockerfile.bridge` with `--build-arg GO_TAGS=nosql_multi_backend`.
+- Always configure Azure Cosmos DB SDKs in **Gateway** mode (`ConnectionMode.Gateway` / `connection_mode="Gateway"`), never Direct TCP/RNTBD.
+- Always use canonical per-service env overrides (`AWS_ENDPOINT_URL_EVENTBRIDGE`, `AWS_ENDPOINT_URL_DYNAMODB`, etc.), individual per-bridge Terraform subpaths (`//terraform/modules/<slug>`), and the `@cloud-migration-bridges/` TypeScript package scope (never invent combined multi-bridge Terraform paths or legacy package scopes).
+- `AUTO_PROVISION_DEV=false` in production: mutating DDL (`CreateTable`, `CreateQueue`, `CreateBucket`) fails with `403` + `X-Bridge-Error-Origin: bridge-cpguard`; provision resources via Terraform.
+- Contributing to this repo itself (not adopting)? Read [AGENTS.md](AGENTS.md) and [GEMINI.md](GEMINI.md).
