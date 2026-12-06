@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -34,10 +35,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 	rest := args[1:]
 
 	switch subcmd {
-	case "-h", "--help", "help":
+	case "-h", "--help", "-help", "help":
 		printUsage(stdout)
 		return 0
-	case "-v", "--version", "version":
+	case "-v", "--version", "-version", "version":
+		if subcmd == "version" {
+			for _, a := range rest {
+				if a == "-h" || a == "--help" || a == "-help" {
+					fmt.Fprintf(stdout, "Usage:\n  %s\n", usageVersion)
+					return 0
+				}
+			}
+		}
 		fmt.Fprintf(stdout, "bridge-compass v%s\n", strings.TrimPrefix(Version, "v"))
 		return 0
 	case "scan":
@@ -56,14 +65,34 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 }
 
+const (
+	usageVersion       = "bridge-compass version"
+	usageScan          = "bridge-compass scan <path> [--runtime-profile <file>] [--format json|markdown|html] [--output <file>] [--manifests-dir <dir>]"
+	usageReplay        = "bridge-compass replay --capture <file> [--target <url>] [--filter-errors] [--export-repro <out.json>] [--concurrency N] [--max-p99-regression-ms M] [--report-out <md>]"
+	usageDoctor        = "bridge-compass doctor [--bridge <slug>] --bridge-url <url> --config <file> [--format json|markdown] [--strict] [--manifests-dir <dir>] [--output <file>]"
+	usageInitTerraform = "bridge-compass init-terraform <path> --out-dir <dir> [--topology sidecar_spec|cloud_run_internal|resources_only] [--manifests-dir <dir>]"
+	usagePlanEvolution = "bridge-compass plan-evolution <path> [--target-stage 1|2|3|all] [--to-category0] [--metrics-url <url> | --metrics-snapshot <file>] [--format markdown|json] [--output <file>] [--manifests-dir <dir>]"
+)
+
 func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage:")
-	fmt.Fprintln(w, "  bridge-compass version")
-	fmt.Fprintln(w, "  bridge-compass scan <path> [--runtime-profile <file>] [--format json|markdown|html] [--output <file>] [--manifests-dir <dir>]")
-	fmt.Fprintln(w, "  bridge-compass replay --capture <file> [--target <url>] [--filter-errors] [--export-repro <out.json>] [--concurrency N] [--max-p99-regression-ms M] [--report-out <md>]")
-	fmt.Fprintln(w, "  bridge-compass doctor --bridge <slug> --bridge-url <url> --config <file> [--format json|markdown] [--strict] [--manifests-dir <dir>]")
-	fmt.Fprintln(w, "  bridge-compass init-terraform <path> --out-dir <dir> [--topology sidecar_spec|cloud_run_internal|resources_only] [--manifests-dir <dir>]")
-	fmt.Fprintln(w, "  bridge-compass plan-evolution <path> [--target-stage 1|2|3|all] [--to-category0] [--metrics-url <url> | --metrics-snapshot <file>] [--format markdown|json] [--output <file>] [--manifests-dir <dir>]")
+	fmt.Fprintln(w, "  "+usageVersion)
+	fmt.Fprintln(w, "  "+usageScan)
+	fmt.Fprintln(w, "  "+usageReplay)
+	fmt.Fprintln(w, "  "+usageDoctor)
+	fmt.Fprintln(w, "  "+usageInitTerraform)
+	fmt.Fprintln(w, "  "+usagePlanEvolution)
+}
+
+func handleParseError(fs *flag.FlagSet, usageLine string, err error, stdout, stderr io.Writer) int {
+	if errors.Is(err, flag.ErrHelp) {
+		fmt.Fprintf(stdout, "Usage:\n  %s\n\nFlags:\n", usageLine)
+		fs.SetOutput(stdout)
+		fs.PrintDefaults()
+		return 0
+	}
+	fmt.Fprintf(stderr, "error: invalid flags: %v\n", err)
+	return 2
 }
 
 // splitFlagsAndPositionals separates flags (whether before or after positional args)
@@ -113,8 +142,7 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 	runtimeProfile := fs.String("runtime-profile", "", "Optional bridge.observe.summary.v1 NDJSON runtime profile")
 
 	if err := fs.Parse(flagArgs); err != nil {
-		fmt.Fprintf(stderr, "error: invalid flags: %v\n", err)
-		return 2
+		return handleParseError(fs, usageScan, err, stdout, stderr)
 	}
 	if len(posArgs) == 0 {
 		fmt.Fprintln(stderr, "error: scan requires a target <path>")
@@ -176,7 +204,7 @@ func runReplay(args []string, stdout, stderr io.Writer) int {
 		"-output":                 true,
 		"-o":                      true,
 	}
-	flagArgs, _ := splitFlagsAndPositionals(args, valueFlags)
+	flagArgs, posArgs := splitFlagsAndPositionals(args, valueFlags)
 
 	fs := flag.NewFlagSet("replay", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -191,7 +219,10 @@ func runReplay(args []string, stdout, stderr io.Writer) int {
 	outputShort := fs.String("o", "", "Alias for --report-out")
 
 	if err := fs.Parse(flagArgs); err != nil {
-		fmt.Fprintf(stderr, "error: invalid flags: %v\n", err)
+		return handleParseError(fs, usageReplay, err, stdout, stderr)
+	}
+	if len(posArgs) > 0 {
+		fmt.Fprintf(stderr, "error: unexpected positional argument %q\n", posArgs[0])
 		return 2
 	}
 	if strings.TrimSpace(*capturePath) == "" {
@@ -266,7 +297,7 @@ func runDoctor(args []string, stdout, stderr io.Writer) int {
 		"-output":         true,
 		"-o":              true,
 	}
-	flagArgs, _ := splitFlagsAndPositionals(args, valueFlags)
+	flagArgs, posArgs := splitFlagsAndPositionals(args, valueFlags)
 
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -280,7 +311,10 @@ func runDoctor(args []string, stdout, stderr io.Writer) int {
 	outputShort := fs.String("o", "", "Output file path")
 
 	if err := fs.Parse(flagArgs); err != nil {
-		fmt.Fprintf(stderr, "error: invalid flags: %v\n", err)
+		return handleParseError(fs, usageDoctor, err, stdout, stderr)
+	}
+	if len(posArgs) > 0 {
+		fmt.Fprintf(stderr, "error: unexpected positional argument %q\n", posArgs[0])
 		return 2
 	}
 	if strings.TrimSpace(*bridgeURL) == "" {
@@ -353,8 +387,7 @@ func runInitTerraform(args []string, stdout, stderr io.Writer) int {
 	manifestsDir := fs.String("manifests-dir", "", "Manifests directory override")
 
 	if err := fs.Parse(flagArgs); err != nil {
-		fmt.Fprintf(stderr, "error: invalid flags: %v\n", err)
-		return 2
+		return handleParseError(fs, usageInitTerraform, err, stdout, stderr)
 	}
 	if len(posArgs) == 0 {
 		fmt.Fprintln(stderr, "error: init-terraform requires a target <path>")
@@ -430,8 +463,7 @@ func runPlanEvolution(args []string, stdout, stderr io.Writer) int {
 	metricsSnapshot := fs.String("metrics-snapshot", "", "Prometheus metrics exposition snapshot file")
 
 	if err := fs.Parse(flagArgs); err != nil {
-		fmt.Fprintf(stderr, "error: invalid flags: %v\n", err)
-		return 2
+		return handleParseError(fs, usagePlanEvolution, err, stdout, stderr)
 	}
 	targetPath := ""
 	if len(posArgs) > 0 {

@@ -14,9 +14,6 @@ import (
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
 	opts := bridgeboot.Options{
 		BridgeName:        "aws-eventbridge",
 		DefaultListenAddr: eventbridge.DefaultListenAddr,
@@ -26,6 +23,10 @@ func main() {
 		DefaultProtocol:   protocol.ProtocolAWSJSON11,
 		DefaultService:    "events",
 	}
+	bridgeboot.HandleCLIFlags(opts)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 
 	cfg, err := bridgeboot.LoadConfig(opts)
 	if err != nil {

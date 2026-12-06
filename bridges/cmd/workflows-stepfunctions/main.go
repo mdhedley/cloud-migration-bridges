@@ -15,9 +15,6 @@ import (
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
 	var (
 		h       *workflows.Handler
 		backend *workflows.GCPBackend
@@ -47,6 +44,10 @@ func main() {
 			return h.HandleError(w, r)
 		},
 	}
+	bridgeboot.HandleCLIFlags(opts)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 
 	cfg, err := bridgeboot.LoadConfig(opts)
 	if err != nil {

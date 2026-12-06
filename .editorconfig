@@ -1,0 +1,42 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[Makefile]
+indent_style = tab
+indent_size = 4
+
+[*.go]
+indent_style = tab
+indent_size = 4
+
+[{go.mod,go.work}]
+indent_style = tab
+indent_size = 4
+
+[*.{py,pyi}]
+indent_style = space
+indent_size = 4
+
+[*.{java,cs}]
+indent_style = space
+indent_size = 4
+
+[pom.xml]
+indent_style = space
+indent_size = 4
+
+[*.{ts,tsx,js,mjs,cjs,json,yml,yaml,toml,tf,tfvars,hcl,sh,bash,html,css,csproj,props}]
+indent_style = space
+indent_size = 2
+
+[*.md]
+indent_style = space
+indent_size = 2
+trim_trailing_whitespace = false

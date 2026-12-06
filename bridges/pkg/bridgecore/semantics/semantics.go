@@ -1,5 +1,3 @@
-// Package semantics implements fail-loudly semantic fidelity guards across
-// migration bridges (F34).
 package semantics
 
 import (

@@ -34,7 +34,7 @@ jobs:
     if: >
       github.event_name == 'schedule' ||
       github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request_target' && github.event.label.name == 'live-gcp-canary')
+      (github.event_name == 'pull_request_target' && github.event.label.name == 'live-gcp-canary' && github.event.pull_request.head.repo.fork == false)
     runs-on: ubuntu-latest
     outputs:
       should_run: ${{ steps.plan.outputs.should_run }}
@@ -92,6 +92,7 @@ jobs:
     name: Docs-Only Fast-Forward Promotion ($0)
     needs: gate-and-diff
     if: >
+      (github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.fork == false) &&
       needs.gate-and-diff.outputs.mode == 'promote' &&
       needs.gate-and-diff.outputs.docs_only_fast_forward == 'true' &&
       needs.gate-and-diff.outputs.should_run == 'false'
@@ -125,25 +126,54 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main staging || true
           git tag -f last-green-layer3-train "${TARGET_SHA}"
           git push -f origin last-green-layer3-train
           if git rev-parse --verify "origin/staging^{commit}" >/dev/null 2>&1; then
-            if ! git push origin "${TARGET_SHA}:refs/heads/main"; then
-              echo "Direct push to main blocked by Ruleset; opening/updating staging -> main PR."
-              if [ -z "$(gh pr list --base main --head staging --state open --json number --jq '.[0].number // empty')" ]; then
-                gh pr create \
-                  --base main \
-                  --head staging \
-                  --title "chore(release): promote certified staging (${TARGET_SHA:0:7}) to main [docs-only]" \
-                  --body "Automated docs-only promotion certified on \`${TARGET_SHA}\` (run #${GITHUB_RUN_NUMBER})."
+            if git rev-parse --verify "origin/main^{commit}" >/dev/null 2>&1; then
+              UNPROMOTED_COUNT="$(git rev-list --count "origin/main..${TARGET_SHA}")"
+              if [ "${UNPROMOTED_COUNT}" -eq 0 ]; then
+                echo "staging (${TARGET_SHA}) has 0 unpromoted commits ahead of origin/main; skipping promotion push/PR."
+                exit 0
               fi
+              if git merge-base --is-ancestor "origin/main" "${TARGET_SHA}"; then
+                if git push origin "${TARGET_SHA}:refs/heads/main"; then
+                  exit 0
+                fi
+                echo "Direct push to main blocked by Ruleset; opening/updating staging -> main PR."
+              else
+                echo "origin/main is not an ancestor of ${TARGET_SHA} (non-fast-forward); opening/updating staging -> main PR."
+              fi
+            else
+              if git push origin "${TARGET_SHA}:refs/heads/main"; then
+                exit 0
+              fi
+              echo "Direct push to main blocked by Ruleset; opening/updating staging -> main PR."
+            fi
+            PR_TITLE="chore(release): promote certified staging (${TARGET_SHA:0:7}) to main [docs-only]"
+            PR_BODY="Automated docs-only promotion certified on \`${TARGET_SHA}\` (run #${GITHUB_RUN_NUMBER})."
+            EXISTING_PR="$(gh pr list --base main --head staging --state open --json number --jq '.[0].number // empty')"
+            if [ -z "${EXISTING_PR}" ]; then
+              if git diff --quiet "origin/main" "${TARGET_SHA}" || (git merge-base "origin/main" "${TARGET_SHA}" >/dev/null 2>&1 && git diff --quiet "origin/main...${TARGET_SHA}"); then
+                echo "No net tree diff between origin/main and ${TARGET_SHA}; skipping promotion PR creation."
+                exit 0
+              fi
+              gh pr create \
+                --base main \
+                --head staging \
+                --title "${PR_TITLE}" \
+                --body "${PR_BODY}"
+            else
+              gh pr edit "${EXISTING_PR}" \
+                --title "${PR_TITLE}" \
+                --body "${PR_BODY}"
             fi
           fi
 
   live-gcp-cohort:
     name: Live GCP Reference Cohort Train (<$0.35)
     needs: gate-and-diff
-    if: needs.gate-and-diff.outputs.should_run == 'true' && vars.GCP_WIF_PROVIDER != ''
+    if: needs.gate-and-diff.outputs.should_run == 'true' && vars.GCP_WIF_PROVIDER != '' && (github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.fork == false)
     runs-on: ubuntu-latest
     environment: gcp-live-train # Protected Environment: blocks PR label runs until Maintainer approves!
     timeout-minutes: 45
@@ -474,18 +504,47 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main staging || true
           git tag -f last-green-layer3-train "${TARGET_SHA}"
           git push -f origin last-green-layer3-train
           if git rev-parse --verify "origin/staging^{commit}" >/dev/null 2>&1; then
-            if ! git push origin "${TARGET_SHA}:refs/heads/main"; then
-              echo "Direct push to main blocked by Ruleset; opening/updating staging -> main PR."
-              if [ -z "$(gh pr list --base main --head staging --state open --json number --jq '.[0].number // empty')" ]; then
-                gh pr create \
-                  --base main \
-                  --head staging \
-                  --title "chore(release): promote certified staging (${TARGET_SHA:0:7}) to main" \
-                  --body "Automated Layer 3 live-GCP certified promotion for \`${TARGET_SHA}\` (run #${GITHUB_RUN_NUMBER})."
+            if git rev-parse --verify "origin/main^{commit}" >/dev/null 2>&1; then
+              UNPROMOTED_COUNT="$(git rev-list --count "origin/main..${TARGET_SHA}")"
+              if [ "${UNPROMOTED_COUNT}" -eq 0 ]; then
+                echo "staging (${TARGET_SHA}) has 0 unpromoted commits ahead of origin/main; skipping promotion push/PR."
+                exit 0
               fi
+              if git merge-base --is-ancestor "origin/main" "${TARGET_SHA}"; then
+                if git push origin "${TARGET_SHA}:refs/heads/main"; then
+                  exit 0
+                fi
+                echo "Direct push to main blocked by Ruleset; opening/updating staging -> main PR."
+              else
+                echo "origin/main is not an ancestor of ${TARGET_SHA} (non-fast-forward); opening/updating staging -> main PR."
+              fi
+            else
+              if git push origin "${TARGET_SHA}:refs/heads/main"; then
+                exit 0
+              fi
+              echo "Direct push to main blocked by Ruleset; opening/updating staging -> main PR."
+            fi
+            PR_TITLE="chore(release): promote certified staging (${TARGET_SHA:0:7}) to main"
+            PR_BODY="Automated Layer 3 live-GCP certified promotion for \`${TARGET_SHA}\` (run #${GITHUB_RUN_NUMBER})."
+            EXISTING_PR="$(gh pr list --base main --head staging --state open --json number --jq '.[0].number // empty')"
+            if [ -z "${EXISTING_PR}" ]; then
+              if git diff --quiet "origin/main" "${TARGET_SHA}" || (git merge-base "origin/main" "${TARGET_SHA}" >/dev/null 2>&1 && git diff --quiet "origin/main...${TARGET_SHA}"); then
+                echo "No net tree diff between origin/main and ${TARGET_SHA}; skipping promotion PR creation."
+                exit 0
+              fi
+              gh pr create \
+                --base main \
+                --head staging \
+                --title "${PR_TITLE}" \
+                --body "${PR_BODY}"
+            else
+              gh pr edit "${EXISTING_PR}" \
+                --title "${PR_TITLE}" \
+                --body "${PR_BODY}"
             fi
           fi
 

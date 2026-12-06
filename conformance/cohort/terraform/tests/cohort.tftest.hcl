@@ -9,7 +9,7 @@ variables {
   ci_train_sa_email      = "ci-train-runner@gcp-migration-bridges-ci.iam.gserviceaccount.com"
   sts_session_kms_key_id = "projects/gcp-migration-bridges-ci/locations/us-central1/keyRings/bridge-ci-persistent-ring/cryptoKeys/bridge-sts-session-aead"
   cohort_test_kms_key_id = "projects/gcp-migration-bridges-ci/locations/us-central1/keyRings/bridge-ci-persistent-ring/cryptoKeys/bridge-cohort-test-key"
-  federated_pool_id      = "projects/828643019387/locations/global/workloadIdentityPools/bridge-federated-test-pool"
+  federated_pool_id      = "projects/123456789012/locations/global/workloadIdentityPools/bridge-federated-test-pool"
 }
 
 run "default_ephemeral_stack_without_bigtable" {

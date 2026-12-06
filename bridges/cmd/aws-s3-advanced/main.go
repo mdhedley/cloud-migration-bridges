@@ -20,9 +20,6 @@ import (
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
 	var h *s3adv.Handler
 	opts := bridgeboot.Options{
 		BridgeName:          "aws-s3-advanced",
@@ -42,6 +39,10 @@ func main() {
 			h.ServeHTTP(w, r)
 		}),
 	}
+	bridgeboot.HandleCLIFlags(opts)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 
 	cfg, err := bridgeboot.LoadConfig(opts)
 	if err != nil {

@@ -8,7 +8,7 @@ Enterprise migration adoption accelerates dramatically when wire-protocol bridge
 
 `cloud-migration-bridges` builds this capability directly into the project via two tightly coupled artifacts:
 1. **Machine-Readable Compatibility Manifests (`manifests/*.manifest.json`)** — Single source of truth defining every supported operation, SDK call pattern, limitation, and scaling alert per bridge.
-2. **`bridge-compass` Static Assessment & Evolution CLI (`tools/bridge-compass`)** — Fast static codebase & IaC scanner written in Go (using `tree-sitter` / AST rules across Python, TypeScript/JS, Java, C#/.NET, Go, and Terraform/CloudFormation/Bicep).
+2. **`bridge-compass` Static Assessment, Replay, Doctor & Evolution CLI (`tools/bridge-compass`)** — Fast zero-dependency Go `1.24` codebase & IaC analyzer using Go stdlib `go/parser` + `go/ast` for `.go` files (with text fallback on syntax errors) and deterministic pattern/regex rules (`internal/scanner/`) across Python, TypeScript/JS, Java, C#/.NET, Terraform, Bicep, and CloudFormation/SAM/ARM templates.
 
 ---
 
@@ -21,7 +21,7 @@ flowchart LR
         IaC["Source IaC\n(Terraform / CFN / Bicep / ARM)"]
     end
 
-    subgraph Compass["bridge-compass CLI (Go + Tree-Sitter)"]
+    subgraph Compass["bridge-compass CLI (Go go/ast + Pattern Rules)"]
         Detect["SDK & Protocol Detector"]
         Match["Manifest Rule Engine\n(manifests/*.manifest.json)"]
         Sizer["Backend Profile & Scaling Advisor"]
@@ -44,14 +44,24 @@ flowchart LR
 ### 2.1 Core CLI Commands
 
 ```bash
-# 1. Assess an AWS or Azure repository for Day-1 Stage 1 Wire Bridge readiness:
-bridge-compass scan ./my-aws-microservice --output report.md --format markdown
+# 1. Assess an AWS or Azure repository (optionally merged with live runtime observe profiles):
+bridge-compass scan ./my-aws-microservice [--runtime-profile ./observe.ndjson] --format markdown --output report.md
 
-# 2. Generate starter GCP Terraform module wiring from discovered tables/queues/buckets:
-bridge-compass init-terraform ./my-aws-microservice --out-dir ./deploy/gcp
+# 2. Replay sanitized staging captures against a candidate bridge build or export sanitized repro bundles:
+bridge-compass replay --capture ./capture.ndjson --target http://127.0.0.1:8081 [--filter-errors] [--export-repro repro.json] [--concurrency 8] [--max-p99-regression-ms 5] --report-out replay.md
 
-# 3. Generate a Stage 1 -> Stage 2 -> Stage 3 evolution checklist per file & line number:
-bridge-compass plan-evolution ./my-aws-microservice --target-stage 2
+# 3. Run the 6-stage pre-cutover environment & IAM doctor check (exits 0=PASS, 1=FAIL or WARN with --strict, 2=WARN):
+bridge-compass doctor [--bridge aws-dynamodb] --bridge-url http://127.0.0.1:8081 --config ./stage2_sdk_config.json --format markdown [--strict] --output doctor.md
+
+# 4. Generate starter GCP Terraform module wiring from discovered tables/queues/buckets:
+bridge-compass init-terraform ./my-aws-microservice --out-dir ./deploy/gcp [--topology sidecar_spec|cloud_run_internal|resources_only]
+
+# 5. Generate a Stage 1 -> Stage 2 -> Stage 3 (or Category 0 native GCP) evolution checklist weighted by live metrics:
+bridge-compass plan-evolution ./my-aws-microservice --target-stage 3 [--to-category0] [--metrics-url http://127.0.0.1:8081/metrics | --metrics-snapshot ./metrics.prom] --format markdown
+
+# 6. Print CLI version or command/subcommand usage (all `<subcmd> --help` flags exit 0):
+bridge-compass version
+bridge-compass help
 ```
 
 ### 2.2 Four-Tier Finding Classification

@@ -23,7 +23,7 @@ jobs:
   golangci-lint:
     name: Reviewdog golangci-lint
     runs-on: ubuntu-latest
-    continue-on-error: ${{ github.event.pull_request.head.repo.fork }}
+    continue-on-error: ${{ !github.event.pull_request.head.repo || github.event.pull_request.head.repo.fork }}
     steps:
       - uses: actions/checkout@v4
 
@@ -41,7 +41,7 @@ jobs:
           tool_name: golangci-bridges
           workdir: bridges
           golangci_lint_flags: "--config=../.golangci.yml --timeout=5m"
-          reporter: github-pr-check
+          reporter: ${{ (!github.event.pull_request.head.repo || github.event.pull_request.head.repo.fork) && 'local' || 'github-pr-check' }}
           filter_mode: added
           fail_level: none
 
@@ -54,7 +54,7 @@ jobs:
           tool_name: golangci-bridgecore
           workdir: bridges/pkg/bridgecore
           golangci_lint_flags: "--config=../../../.golangci.yml --timeout=5m"
-          reporter: github-pr-check
+          reporter: ${{ (!github.event.pull_request.head.repo || github.event.pull_request.head.repo.fork) && 'local' || 'github-pr-check' }}
           filter_mode: added
           fail_level: none
 
@@ -69,7 +69,7 @@ jobs:
           tool_name: golangci-querycore
           workdir: bridges/pkg/querycore
           golangci_lint_flags: "--config=../../../.golangci.yml --timeout=5m"
-          reporter: github-pr-check
+          reporter: ${{ (!github.event.pull_request.head.repo || github.event.pull_request.head.repo.fork) && 'local' || 'github-pr-check' }}
           filter_mode: added
           fail_level: none
 
@@ -82,7 +82,7 @@ jobs:
           tool_name: golangci-sdks-go
           workdir: sdks/go
           golangci_lint_flags: "--config=../../.golangci.yml --timeout=5m ./awsdynamodb/... ./awssqssns/... ./azblob/... ./azcosmos/... ./azservicebus/... ./core/... ./s3adv/... ./secretskms/..."
-          reporter: github-pr-check
+          reporter: ${{ (!github.event.pull_request.head.repo || github.event.pull_request.head.repo.fork) && 'local' || 'github-pr-check' }}
           filter_mode: added
           fail_level: none
 
@@ -95,14 +95,14 @@ jobs:
           tool_name: golangci-bridge-compass
           workdir: tools/bridge-compass
           golangci_lint_flags: "--config=../../.golangci.yml --timeout=5m"
-          reporter: github-pr-check
+          reporter: ${{ (!github.event.pull_request.head.repo || github.event.pull_request.head.repo.fork) && 'local' || 'github-pr-check' }}
           filter_mode: added
           fail_level: none
 
   tflint:
     name: Reviewdog tflint
     runs-on: ubuntu-latest
-    continue-on-error: ${{ github.event.pull_request.head.repo.fork }}
+    continue-on-error: ${{ !github.event.pull_request.head.repo || github.event.pull_request.head.repo.fork }}
     steps:
       - uses: actions/checkout@v4
 
@@ -112,7 +112,7 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           tflint_version: v0.66.0
           tflint_config: /dev/null
-          reporter: github-pr-check
+          reporter: ${{ (!github.event.pull_request.head.repo || github.event.pull_request.head.repo.fork) && 'local' || 'github-pr-check' }}
           filter_mode: added
           fail_level: none
           flags: "--recursive"

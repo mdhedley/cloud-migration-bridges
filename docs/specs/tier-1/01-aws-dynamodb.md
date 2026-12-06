@@ -7,7 +7,7 @@
 | **Tier** | Tier 1 (Core Data & Storage) |
 | **Source Services** | Amazon DynamoDB (`DynamoDB_20120810`), Amazon DynamoDB Streams (`DynamoDBStreams_20120810`) |
 | **Target GCP Services** | **Default:** Firestore Enterprise Edition (Native Mode + Pipeline Operations)<br>**Pluggable Profile A:** Cloud Spanner (Multi-item ACID, Global Scale, Relational/SQL Convergence)<br>**Pluggable Profile B:** Cloud Bigtable (Ultra-Low-Latency Multi-Million QPS Wide-Column KV) |
-| **Stage 1 Runtime** | Go 1.23+ (`CGO_ENABLED=0`), `gcr.io/distroless/static-debian12:nonroot` (`< 25 MB` compressed/uncompressed image) |
+| **Stage 1 Runtime** | Go 1.24 (`CGO_ENABLED=0`), `gcr.io/distroless/static-debian12:nonroot` (`< 25 MB` compressed/uncompressed image) |
 | **Stage 2 SDK Languages** | Python, TypeScript/Node.js, Java, C#/.NET, Go |
 | **Terraform Module** | `//terraform/modules/aws-dynamodb` |
 | **Default Data Mode** | `BILINGUAL_NATIVE` (opt-in `STRICT_ENVELOPE`) |
@@ -20,8 +20,8 @@ Amazon DynamoDB is deeply embedded in AWS microservices via proprietary JSON-RPC
 
 The `aws-dynamodb` bridge provides an authoritative, production-grade 3-stage migration path onto Google Cloud without DNS hijacking, Private CA MITM proxies, or static credentials:
 
-1. **Stage 1 (Zero-Code Go Wire-Protocol Bridge):** Applications keep unmodified AWS SDKs (`boto3`, `@aws-sdk/client-dynamodb`, AWS SDK for Java v2, `AWSSDK.DynamoDBv2`, `aws-sdk-go-v2`) and redirect traffic via `AWS_ENDPOINT_URL_DYNAMODB=http://127.0.0.1:8000` (and `AWS_ENDPOINT_URL_STS=http://127.0.0.1:8000` for STS federation) or an internal Cloud Run URL. Per [06-identity-and-audit-architecture.md](../../architecture/06-identity-and-audit-architecture.md), caller identity is governed by `AUTH_MODE` (`FEDERATED_PRINCIPAL` default with full STS + SigV4 cryptographic verification and end-user Cloud Audit attribution, `VERIFIED_HMAC_MAPPING` for Secret Manager static keys, or explicit opt-in `WORKLOAD_PASSTHROUGH` restricted to `127.0.0.1` headless workers).
-2. **Stage 2 (Source-Compatible Multi-Language Wrappers):** Drop-in libraries across **Python, TypeScript/Node.js, Java, C#/.NET, and Go** mirror DynamoDB client/document-client signatures in-process while translating directly to GCP gRPC SDKs, supporting `.with_audit_actor(...)` user attribution on shared pools, and exposing a `.native` client escape hatch for incremental modernization.
+1. **Stage 1 (Zero-Code Go Wire-Protocol Bridge):** Applications keep unmodified AWS SDKs (`boto3`, `@aws-sdk/client-dynamodb`, AWS SDK for Java v2, `AWSSDK.DynamoDBv2`, `aws-sdk-go-v2`) and redirect traffic via `AWS_ENDPOINT_URL_DYNAMODB=http://127.0.0.1:8081` (and `AWS_ENDPOINT_URL_STS=http://127.0.0.1:8081` for STS federation) or an internal Cloud Run URL. Per [06-identity-and-audit-architecture.md](../../architecture/06-identity-and-audit-architecture.md), caller identity is governed by `AUTH_MODE` (`FEDERATED_PRINCIPAL` default with full STS + SigV4 cryptographic verification and end-user Cloud Audit attribution, `VERIFIED_HMAC_MAPPING` for Secret Manager static keys, or explicit opt-in `WORKLOAD_PASSTHROUGH` restricted to `127.0.0.1` headless workers).
+2. **Stage 2 (Source-Compatible Multi-Language Wrappers):** Libraries across **Python, TypeScript/Node.js, Java, C#/.NET, and Go** translate directly to Cloud Firestore gRPC SDKs in-process (Python and TypeScript provide drop-in client/document-client interfaces; Java, Go, and .NET provide idiomatic `BridgeClient` wrappers without requiring upstream AWS SDK dependencies), supporting `.with_audit_actor(...)` / `WithAuditActor(...)` user attribution on shared pools and exposing `.native` / `.nativeClient(...)` / `.NativeClient` / `.NativeFirestore()` escape hatches for incremental modernization. See [`sdks/README.md`](../../../sdks/README.md#consumer-installation-pre-registry-050) for pre-registry `v0.5.0` local/Git install instructions and [`examples/quickstart-dynamodb/README.md`](../../../examples/quickstart-dynamodb/README.md) for a runnable quickstart.
 3. **Stage 3 (Pure Native GCP SDKs):** Services read and write the exact same live Firestore Enterprise collections, Cloud Spanner tables, or Cloud Bigtable column families concurrently with Stage 1 and Stage 2 workloads using `BILINGUAL_NATIVE` storage—requiring zero bulk ETL or downtime between stages.
 
 ### 1.1 Pluggable Storage Engine Profiles
@@ -43,7 +43,7 @@ Because DynamoDB workloads span serverless document CRUD, multi-table financial 
 flowchart LR
     subgraph Pod["GKE Pod / Cloud Run Revision"]
         S1["Stage 1 App (Unmodified AWS SDK)"]
-        Sidecar["Go DynamoDB + STS Bridge (127.0.0.1:8000, <25MB)"]
+        Sidecar["Go DynamoDB + STS Bridge (127.0.0.1:8081, <25MB)"]
         S1 -->|"HTTP POST / (Verified STS SigV4 or 127.0.0.1 Passthrough)"| Sidecar
     end
 
@@ -73,8 +73,8 @@ flowchart LR
 All identity verification and non-repudiable audit behaviors follow [06-identity-and-audit-architecture.md](../../architecture/06-identity-and-audit-architecture.md):
 
 - **Endpoint Environment Variables:**
-  - `AWS_ENDPOINT_URL_DYNAMODB=http://127.0.0.1:8000` and `AWS_ENDPOINT_URL_DYNAMODB_STREAMS=http://127.0.0.1:8000` (derived from Smithy `serviceId: "DynamoDB Streams"`).
-  - `AWS_ENDPOINT_URL_STS=http://127.0.0.1:8000` routes `AssumeRoleWithWebIdentity` / `AssumeRole` to the bridge's built-in **AWS STS Identity Broker**.
+  - `AWS_ENDPOINT_URL_DYNAMODB=http://127.0.0.1:8081` and `AWS_ENDPOINT_URL_DYNAMODB_STREAMS=http://127.0.0.1:8081` (derived from Smithy `serviceId: "DynamoDB Streams"`).
+  - `AWS_ENDPOINT_URL_STS=http://127.0.0.1:8081` routes `AssumeRoleWithWebIdentity` / `AssumeRole` to the bridge's built-in **AWS STS Identity Broker**.
 - **Configurable `AUTH_MODE` Enforcement:**
   1. **`FEDERATED_PRINCIPAL` *(Recommended Default for User-Attributed Workloads & `CLOUD_RUN_INTERNAL` Gateways)*:**
      - **STS + Full SigV4 Verification:** Applications call `AssumeRoleWithWebIdentity` (passing an OIDC user/workload JWT) or `AssumeRole` (`RoleSessionName` + `Tags`). The bridge verifies the OIDC JWT against cached IdP JWKS, exchanges it via **GCP Workforce/Workload Identity Federation (`sts.googleapis.com`)** (sharded singleflight encrypted token cache), and mints short-lived `ASIA...` credentials + a Cloud KMS AES-256-GCM AEAD-sealed `X-Amz-Security-Token`. On every subsequent DynamoDB call, the bridge unseals `X-Amz-Security-Token` and **cryptographically recomputes and verifies the full `AWS4-HMAC-SHA256` signature** (canonical headers, `X-Amz-Target`, `X-Amz-Date` ±5m replay window, and payload SHA-256), rejecting tampered requests with `InvalidSignatureException`!
@@ -106,7 +106,7 @@ AWS SDKs communicate with DynamoDB using two wire codecs. Both MUST be supported
 **Request:**
 ```http
 POST / HTTP/1.1
-Host: 127.0.0.1:8000
+Host: 127.0.0.1:8081
 Content-Type: application/x-amz-json-1.0
 X-Amz-Target: DynamoDB_20120810.UpdateItem
 X-Amz-Security-Token: v1.aead.kms.<sealed-sts-session-for-alice@corp.com>
@@ -375,7 +375,7 @@ DynamoDB returns HTTP `400 Bad Request` or `500 Internal Server Error` with a JS
 
 ## 6. 3-Stage Evolution Path & Multi-Language Stage 2 Wrapper SDKs
 
-All 5 Stage 2 libraries implement the exact method signatures of the idiomatic DynamoDB SDK in each ecosystem, run **in-process** (eliminating localhost HTTP serialization), share the exact `BILINGUAL_NATIVE` codec with the Stage 1 Go bridge, support **verified user attribution on shared pools (`.with_audit_actor(...)`)** stamping `X-Goog-Request-Reason` + Spanner `RequestOptions.RequestTag` + `bridge.audit.v1`, and expose `.native` (or `.Native()`) to access the underlying Firestore / Spanner / Bigtable client directly.
+Stage 2 libraries run **in-process** against Cloud Firestore (eliminating localhost HTTP serialization), share the exact `BILINGUAL_NATIVE` codec with the Stage 1 Go bridge, support **verified user attribution on shared pools (`with_audit_actor` / `WithAuditActor`)** stamping `X-Goog-Request-Reason` + `bridge.audit.v1`, and expose `.native` / `.nativeClient(...)` / `.NativeClient` / `.NativeFirestore()` escape hatches. Python (`cloud-migration-bridges-aws-dynamodb`) and TypeScript (`@cloud-migration-bridges/aws-dynamodb`) expose drop-in DynamoDB interfaces, while Java (`io.github.mdhedley:aws-dynamodb`), C#/.NET (`CloudMigrationBridges.Aws.DynamoDb`), and Go (`sdks/go/awsdynamodb`) expose idiomatic `BridgeClient` wrappers without pulling AWS SDK dependencies. (Note: `v0.5.0` is an untagged pre-release; follow [`sdks/README.md`](../../../sdks/README.md#consumer-installation-pre-registry-050) for local/Git installation and [`examples/quickstart-dynamodb/README.md`](../../../examples/quickstart-dynamodb/README.md) for a runnable quickstart.)
 
 ### 6.1 Python (`cloud-migration-bridges-aws-dynamodb`) — `boto3` Client & `Table` Resource Drop-In
 
@@ -387,12 +387,11 @@ from google.cloud import firestore
 dynamodb = DynamoDBBridgeResource(
     project_id="prod-commerce-gcp",
     database="(default)",
-    backend_profile="FIRESTORE_ENTERPRISE",  # or "SPANNER" | "BIGTABLE"
 )
 table = dynamodb.Table("Orders")
 
-# Stage 2 (3-Tier Shared Pool): Verified end-user audit attribution (X-Goog-Request-Reason + Spanner RequestTag)
-with table.with_audit_actor(oidc_token=request_bearer_jwt, reason="order-dispatch") as actor_table:
+# Stage 2 (3-Tier Shared Pool): Verified end-user audit attribution (X-Goog-Request-Reason)
+with table.with_audit_actor("checkout-svc", oidc_token=request_bearer_jwt, reason="order-dispatch") as actor_table:
     resp = actor_table.update_item(
         Key={"PK": "CUST#9841", "SK": "ORDER#2026-11-27T10:00:00Z"},
         UpdateExpression="SET #st = :s",
@@ -407,126 +406,133 @@ fs_client: firestore.Client = table.native
 agg_query = fs_client.collection("Orders").where("PK", "==", "CUST#9841").count()
 ```
 
-### 6.2 TypeScript / Node.js (`@cloud-migration-bridges/aws-dynamodb`) — `@aws-sdk/client-dynamodb` & `lib-dynamodb`
+### 6.2 TypeScript / Node.js (`@cloud-migration-bridges/aws-dynamodb`) — `@aws-sdk/lib-dynamodb` Style
 
 ```typescript
-import { DynamoDBBridgeDocumentClient } from "@cloud-migration-bridges/aws-dynamodb";
-import { UpdateCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
+import { DynamoDBBridgeDocumentClient, QueryCommand } from "@cloud-migration-bridges/aws-dynamodb";
 import { Firestore } from "@google-cloud/firestore";
 
 const docClient = DynamoDBBridgeDocumentClient.from({
   projectId: "prod-commerce-gcp",
-  backendProfile: "FIRESTORE_ENTERPRISE",
 });
 
-// Scoped verified actor context on shared client pool + standard lib-dynamodb Commands!
-const out = await docClient
-  .withAuditActor({ oidcToken: req.headers.authorization, reason: "order-history" })
-  .send(
-    new QueryCommand({
-      TableName: "Orders",
-      KeyConditionExpression: "PK = :pk AND begins_with(SK, :prefix)",
-      ExpressionAttributeValues: { ":pk": "CUST#9841", ":prefix": "ORDER#2026" },
-    })
-  );
+// Scoped verified actor context on shared client pool + standard Command pattern
+const out = await docClient.withAuditActor(
+  {
+    actor: "checkout-svc",
+    oid: "user-123",
+    oidcToken: req.headers.authorization,
+    reason: "order-history",
+  },
+  () =>
+    docClient.send(
+      new QueryCommand({
+        TableName: "Orders",
+        KeyConditionExpression: "PK = :pk AND begins_with(SK, :prefix)",
+        ExpressionAttributeValues: { ":pk": "CUST#9841", ":prefix": "ORDER#2026" },
+      }),
+    ),
+);
 
 // Escape Hatch: Native @google-cloud/firestore instance
-const nativeFirestore: Firestore = docClient.native<Firestore>();
+const nativeFirestore: Firestore = docClient.native;
 ```
 
-### 6.3 Java (`dev.gcpbridge:aws-dynamodb-v2`) — `software.amazon.awssdk.services.dynamodb.DynamoDbClient`
+### 6.3 Java (`io.github.mdhedley:aws-dynamodb`) — `DynamoDbBridgeClient` (`BridgeClient<Firestore>`)
 
 ```java
-import dev.gcpbridge.aws.dynamodb.GcpDynamoDbClient;
+import io.github.mdhedley.cloudmigrationbridges.aws.dynamodb.DynamoAttributeValue;
+import io.github.mdhedley.cloudmigrationbridges.aws.dynamodb.DynamoDbBridgeClient;
+import io.github.mdhedley.cloudmigrationbridges.core.AuditActor;
+import io.github.mdhedley.cloudmigrationbridges.core.AuditScope;
 import com.google.cloud.firestore.Firestore;
-import software.amazon.awssdk.services.dynamodb.model.*;
 import java.util.Map;
 
-GcpDynamoDbClient ddb = GcpDynamoDbClient.builder()
+DynamoDbBridgeClient ddb = DynamoDbBridgeClient.builder()
     .projectId("prod-commerce-gcp")
-    .backendProfile(BackendProfile.FIRESTORE_ENTERPRISE)
-    .build(); // Implements software.amazon.awssdk.services.dynamodb.DynamoDbClient!
+    .databaseId("(default)")
+    .build();
 
-GetItemResponse item = ddb.withAuditActor(userOidcJwt, "checkout-verify")
-    .getItem(GetItemRequest.builder()
-        .tableName("Orders")
-        .key(Map.of(
-            "PK", AttributeValue.fromS("CUST#9841"),
-            "SK", AttributeValue.fromS("ORDER#2026-11-27T10:00:00Z")))
-        .consistentRead(true)
-        .build());
+try (AuditScope scope = ddb.withAuditActor(
+    AuditActor.builder().actor("checkout@example.com").reason("checkout-verify").build())) {
+    Map<String, DynamoAttributeValue> item = ddb.getItem(
+        "Orders",
+        Map.of(
+            "PK", DynamoAttributeValue.fromS("CUST#9841"),
+            "SK", DynamoAttributeValue.fromS("ORDER#2026-11-27T10:00:00Z")));
+}
 
-// Escape Hatch: Unwrap native Firestore (or Spanner DatabaseClient / BigtableDataClient)
+// Escape Hatch: Unwrap native Firestore client
 Firestore firestore = ddb.nativeClient(Firestore.class);
 ```
 
-### 6.4 C# / .NET (`GcpBridge.Aws.DynamoDB`) — `Amazon.DynamoDBv2.IAmazonDynamoDB`
+### 6.4 C# / .NET (`CloudMigrationBridges.Aws.DynamoDb`) — `DynamoDbBridgeClient` (`BridgeClient<FirestoreDb>`)
 
 ```csharp
-using Amazon.DynamoDBv2;
-using Amazon.DynamoDBv2.Model;
-using GcpBridge.Aws.DynamoDB;
+using CloudMigrationBridges.Aws.DynamoDb;
+using CloudMigrationBridges.Core;
 using Google.Cloud.Firestore;
 
-// Implements IAmazonDynamoDB for seamless DI container registration
-var ddb = new GcpAmazonDynamoDBClient(new GcpDynamoDBOptions {
+var ddb = new DynamoDbBridgeClient(new DynamoDbBridgeOptions
+{
     ProjectId = "prod-commerce-gcp",
-    BackendProfile = BackendProfile.FirestoreEnterprise
+    DatabaseId = "(default)",
 });
 
-var response = await ddb.WithAuditActor(userOidcJwt, "order-create").PutItemAsync(new PutItemRequest {
-    TableName = "Orders",
-    Item = new Dictionary<string, AttributeValue> {
-        ["PK"] = new("CUST#9841"),
-        ["SK"] = new("ORDER#2026-11-27T10:00:00Z"),
-        ["status"] = new("CREATED")
-    }
+using var scope = ddb.WithAuditActor(new AuditActor
+{
+    Actor = "orders@example.com",
+    Reason = "order-create",
 });
+
+await ddb.PutItemAsync(
+    "Orders",
+    new Dictionary<string, DynamoAttributeValue>
+    {
+        ["PK"] = DynamoAttributeValue.FromS("CUST#9841"),
+        ["SK"] = DynamoAttributeValue.FromS("ORDER#2026-11-27T10:00:00Z"),
+        ["status"] = DynamoAttributeValue.FromS("CREATED"),
+    });
 
 // Escape Hatch: Native FirestoreDb
-FirestoreDb nativeDb = ddb.Native<FirestoreDb>();
+FirestoreDb nativeDb = ddb.NativeClient;
 ```
 
-### 6.5 Go (`github.com/mdhedley/cloud-migration-bridges/sdk/go/awsdynamodb`)
+### 6.5 Go (`github.com/mdhedley/cloud-migration-bridges/sdks/go/awsdynamodb`)
 
 ```go
 package main
 
 import (
 	"context"
+
 	"cloud.google.com/go/firestore"
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
-	"github.com/mdhedley/cloud-migration-bridges/sdk/go/awsdynamodb"
+	"github.com/mdhedley/cloud-migration-bridges/sdks/go/awsdynamodb"
+	"github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
 )
 
-func example(ctx context.Context, userOIDCToken string) error {
+func example(ctx context.Context) error {
 	bridge, err := awsdynamodb.NewClient(ctx, awsdynamodb.Options{
-		ProjectID:      "prod-commerce-gcp",
-		BackendProfile: awsdynamodb.ProfileFirestoreEnterprise,
+		ProjectID: "prod-commerce-gcp",
 	})
 	if err != nil {
 		return err
 	}
 	defer bridge.Close()
 
-	// Attach verified human actor context -> stamps X-Goog-Request-Reason & Spanner RequestTag
-	auditCtx, err := bridge.WithAuditActor(ctx, userOIDCToken, "order-lookup")
-	if err != nil {
-		return err
-	}
+	// Attach verified human actor context -> stamps X-Goog-Request-Reason
+	auditCtx := bridge.WithAuditActor(ctx, core.AuditActor{
+		Actor:  "orders@example.com",
+		Reason: "order-lookup",
+	})
 
-	_, err = bridge.GetItem(auditCtx, &dynamodb.GetItemInput{
-		TableName: aws.String("Orders"),
-		Key: map[string]types.AttributeValue{
-			"PK": &types.AttributeValueMemberS{Value: "CUST#9841"},
-			"SK": &types.AttributeValueMemberS{Value: "ORDER#2026-11-27T10:00:00Z"},
-		},
+	_, err = bridge.GetItem(auditCtx, "Orders", awsdynamodb.Item{
+		"PK": awsdynamodb.StringAV("CUST#9841"),
+		"SK": awsdynamodb.StringAV("ORDER#2026-11-27T10:00:00Z"),
 	})
 
 	// Escape Hatch: Native *firestore.Client
-	fsClient := bridge.NativeFirestore()
+	var fsClient *firestore.Client = bridge.NativeFirestore()
 	_ = fsClient
 	return err
 }
@@ -538,7 +544,7 @@ func example(ctx context.Context, userOIDCToken string) error {
 
 ### 7.1 Deployment Topologies
 
-1. **Topology A — Localhost Sidecar (`127.0.0.1:8000`, Default):**
+1. **Topology A — Localhost Sidecar (`127.0.0.1:8081`, Default):**
    - Deployed as a secondary container inside the same **GKE Pod** or **Cloud Run multi-container service**.
    - Zero network hops, zero TLS handshake overhead over loopback, `< 0.35 ms` p50 bridge translation latency, supporting `FEDERATED_PRINCIPAL` (default for user-attributed services) or explicit opt-in `WORKLOAD_PASSTHROUGH` (headless workers).
 2. **Topology B — Standalone VPC-Internal Cloud Run Service:**
@@ -548,7 +554,7 @@ func example(ctx context.Context, userOIDCToken string) error {
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `BRIDGE_LISTEN_ADDR` | `127.0.0.1:8000` | Bind address (`0.0.0.0:8080` on standalone Cloud Run). |
+| `BRIDGE_LISTEN_ADDR` | `127.0.0.1:8081` | Bind address (`0.0.0.0:8081` on standalone Cloud Run). |
 | `AUTH_MODE` | `FEDERATED_PRINCIPAL` | `FEDERATED_PRINCIPAL` (STS + full SigV4 + Workforce/Workload Federation), `VERIFIED_HMAC_MAPPING` (Secret Manager HMAC -> SA impersonation), or `WORKLOAD_PASSTHROUGH` (`127.0.0.1` headless only). |
 | `WORKFORCE_IDENTITY_POOL_ID` / `OIDC_JWKS_URI` | `""` | GCP Workforce/Workload Identity Pool & IdP JWKS URI for OIDC JWT verification and RFC 8693 STS exchange. |
 | `STS_SESSION_KMS_KEY_ID` | `""` | Cloud KMS AES-256-GCM key URI sealing stateless `X-Amz-Security-Token` sessions across bridge replicas. |
@@ -589,7 +595,7 @@ func example(ctx context.Context, userOIDCToken string) error {
 
 | Output | Description |
 | :--- | :--- |
-| `bridge_endpoint_url` | `http://127.0.0.1:8000` (sidecar) or internal Cloud Run HTTPS URL. |
+| `bridge_endpoint_url` | `http://127.0.0.1:8081` (sidecar) or internal Cloud Run HTTPS URL. |
 | `sidecar_container_spec` | Rendered Cloud Run / Kubernetes container YAML/JSON map (`image`, `env`, `ports`, `resources`). |
 | `client_env_vars` | Map of env vars (`AWS_ENDPOINT_URL_DYNAMODB`, `AWS_ENDPOINT_URL_STS`, `AWS_REGION`; plus loopback placeholder creds only when `auth_mode == "WORKLOAD_PASSTHROUGH"`). |
 | `service_account_email` | Least-privilege GCP Service Account bound via Workload Identity. |

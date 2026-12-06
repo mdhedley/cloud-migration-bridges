@@ -16,6 +16,14 @@
 
     <name>Cloud Migration Bridges Java Core</name>
     <description>Core SchemaMode, 4-layer audit attribution, trace normalization, BridgeClient, and Wasm kernel host SPI</description>
+    <url>https://github.com/mdhedley/cloud-migration-bridges/tree/main/sdks/java/core</url>
+
+    <scm>
+        <connection>scm:git:https://github.com/mdhedley/cloud-migration-bridges.git</connection>
+        <developerConnection>scm:git:ssh://git@github.com/mdhedley/cloud-migration-bridges.git</developerConnection>
+        <url>https://github.com/mdhedley/cloud-migration-bridges</url>
+        <tag>HEAD</tag>
+    </scm>
 
     <properties>
         <wasmtime-java.version>0.19.0</wasmtime-java.version>

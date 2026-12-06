@@ -242,6 +242,8 @@ jobs:
           pip install --upgrade boto3 azure-identity azure-mgmt-storage azure-storage-blob azure-storage-queue azure-data-tables azure-mgmt-cosmosdb azure-cosmos azure-mgmt-servicebus azure-servicebus azure-mgmt-keyvault azure-keyvault-secrets azure-keyvault-keys azure-mgmt-appconfiguration azure-appconfiguration
 
       - name: Authenticate to AWS via Keyless OIDC
+        id: aws_auth
+        continue-on-error: true
         if: (inputs.cloud == 'aws' || inputs.cloud == 'both' || github.event_name == 'schedule') && vars.AWS_VECTOR_ROLE_ARN != ''
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -249,12 +251,38 @@ jobs:
           aws-region: ${{ vars.AWS_VECTOR_REGION || 'us-east-2' }}
 
       - name: Authenticate to Azure via Keyless Entra OIDC
+        id: azure_auth
+        continue-on-error: true
         if: (inputs.cloud == 'azure' || inputs.cloud == 'both' || github.event_name == 'schedule') && vars.AZURE_SUBSCRIPTION_ID != ''
         uses: azure/login@v2
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Diagnose Cloud OIDC Authentication
+        if: always()
+        env:
+          AWS_ROLE_ARN: ${{ vars.AWS_VECTOR_ROLE_ARN }}
+          AWS_REGION: ${{ vars.AWS_VECTOR_REGION || 'us-east-2' }}
+          AWS_AUTH_OUTCOME: ${{ steps.aws_auth.outcome }}
+          AZURE_AUTH_OUTCOME: ${{ steps.azure_auth.outcome }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "${AWS_AUTH_OUTCOME}" = "success" ]; then
+            aws sts get-caller-identity --region "${AWS_REGION}" || true
+          elif [ "${AWS_AUTH_OUTCOME}" = "failure" ]; then
+            echo "::warning::AWS OIDC authentication failed (role=${AWS_ROLE_ARN}, region=${AWS_REGION})."
+            echo "Expected GitHub OIDC sub claims include repo:${GH_REPO}:environment:golden-vector-capture (or immutable sub_claim_prefix:environment:golden-vector-capture)."
+            echo "To resync IAM OIDC trust locally after refreshing AWS CLI session:"
+            echo "  aws login && AWS_REGION=${AWS_REGION} REQUIRE_AWS=true ./infra/ci-bootstrap/update-oidc-repo.sh"
+          fi
+          if [ "${AZURE_AUTH_OUTCOME}" = "failure" ]; then
+            echo "::warning::Azure Entra OIDC authentication failed for repository ${GH_REPO} (environment: golden-vector-capture)."
+            echo "To resync Azure federated identity credentials locally:"
+            echo "  ./infra/ci-bootstrap/update-oidc-repo.sh"
+          fi
 
       - name: Capture or Verify Golden Wire Vectors
         id: wire_probe
@@ -265,16 +293,41 @@ jobs:
           AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           AZURE_VECTOR_RG: ${{ vars.AZURE_VECTOR_RG }}
           AZURE_VECTOR_LOCATION: ${{ vars.AZURE_VECTOR_LOCATION }}
+          REQ_CLOUD: ${{ inputs.cloud || 'both' }}
+          AWS_ROLE_CONFIGURED: ${{ vars.AWS_VECTOR_ROLE_ARN != '' }}
+          AZURE_SUB_CONFIGURED: ${{ vars.AZURE_SUBSCRIPTION_ID != '' }}
+          AWS_AUTH_OUTCOME: ${{ steps.aws_auth.outcome }}
+          AZURE_AUTH_OUTCOME: ${{ steps.azure_auth.outcome }}
         run: |
+          set -euo pipefail
+          AWS_READY=false
+          AZURE_READY=false
+          if [ "${REQ_CLOUD}" = "aws" ] || [ "${REQ_CLOUD}" = "both" ] || [ "${{ github.event_name }}" = "schedule" ]; then
+            if [ "${AWS_ROLE_CONFIGURED}" = "true" ] && [ "${AWS_AUTH_OUTCOME}" = "success" ]; then
+              AWS_READY=true
+            fi
+          fi
+          if [ "${REQ_CLOUD}" = "azure" ] || [ "${REQ_CLOUD}" = "both" ] || [ "${{ github.event_name }}" = "schedule" ]; then
+            if [ "${AZURE_SUB_CONFIGURED}" = "true" ] && [ "${AZURE_AUTH_OUTCOME}" = "success" ]; then
+              AZURE_READY=true
+            fi
+          fi
+
+          if [ "${AWS_READY}" = "true" ] && [ "${AZURE_READY}" = "true" ]; then
+            CLOUD_TARGET="both"
+          elif [ "${AWS_READY}" = "true" ]; then
+            CLOUD_TARGET="aws"
+          elif [ "${AZURE_READY}" = "true" ]; then
+            CLOUD_TARGET="azure"
+          else
+            echo "No requested/configured cloud OIDC authentication succeeded; skipping record_golden_vectors.py."
+            exit 0
+          fi
+
           RUN_MODE="verify"
           if [ "${{ inputs.mode }}" = "seed_pr" ]; then
             RUN_MODE="seed"
             PYTHONDONTWRITEBYTECODE=1 python3 conformance/scripts/check_upstream_api_drift.py --cloud both --manifests-dir manifests --update-lock
-          fi
-          CLOUD_TARGET="${{ inputs.cloud || 'both' }}"
-          if [ "${CLOUD_TARGET}" = "both" ]; then
-            if [ -z "${{ vars.AWS_VECTOR_ROLE_ARN }}" ]; then CLOUD_TARGET="azure"; fi
-            if [ -z "${{ vars.AZURE_SUBSCRIPTION_ID }}" ]; then CLOUD_TARGET="aws"; fi
           fi
           python3 conformance/scripts/record_golden_vectors.py \
             --mode "${RUN_MODE}" \
@@ -282,7 +335,7 @@ jobs:
             --diff-report /tmp/golden-vector-diff.md
 
       - name: Open Seed / Refresh Pull Request (mode == seed_pr)
-        if: inputs.mode == 'seed_pr'
+        if: inputs.mode == 'seed_pr' && steps.wire_probe.outcome == 'success'
         run: |
           if [ -z "$(git status --porcelain conformance/vectors/)" ]; then
             echo "Golden vectors are already up to date; no PR needed."
@@ -358,6 +411,12 @@ jobs:
                 body
               });
             }
+
+      - name: Fail Job if Requested Cloud OIDC Authentication Failed
+        if: always() && (steps.aws_auth.outcome == 'failure' || steps.azure_auth.outcome == 'failure')
+        run: |
+          echo "One or more requested cloud OIDC authentication steps failed. See Diagnose Cloud OIDC Authentication output above." >&2
+          exit 1
 
   # ----------------------------------------------------------------------------
   # Job 3: Deep Differential Crypto Fuzzing ($0)

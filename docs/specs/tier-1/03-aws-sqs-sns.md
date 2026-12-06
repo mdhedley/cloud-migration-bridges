@@ -6,10 +6,10 @@
 | **Bridge Slug** | `aws-sqs-sns` |
 | **Source Services** | Amazon Simple Queue Service (SQS Standard & FIFO), Amazon Simple Notification Service (SNS Standard & FIFO) |
 | **Target GCP Services** | Google Cloud Pub/Sub (Core), Cloud Tasks (Delayed Delivery), Cloud Firestore (Optional Cross-Replica FIFO Dedup & >10m Lease Registry) |
-| **Stage 1 Runtime** | Go 1.23+ (`gcr.io/distroless/static-debian12:nonroot`, static binary `< 22 MB` compressed / `< 30 MB` image) |
+| **Stage 1 Runtime** | Go 1.24 (`gcr.io/distroless/static-debian12:nonroot`, static binary `< 22 MB` compressed / `< 30 MB` image) |
 | **Stage 2 SDK Languages** | Python, TypeScript/Node.js, Java, C#/.NET, Go |
 | **Default Wire Representation** | `BILINGUAL_NATIVE` (Opt-in `STRICT_ENVELOPE`) |
-| **Default Topology** | Localhost Sidecar (`127.0.0.1:4566`), Optional VPC-Internal Cloud Run / GKE Gateway |
+| **Default Topology** | Localhost Sidecar (`127.0.0.1:8083`), Optional VPC-Internal Cloud Run / GKE Gateway |
 
 ---
 
@@ -19,15 +19,15 @@
 
 Rather than forcing a "big-bang" rewrite of asynchronous workers, Celery/Spring Cloud AWS consumers, and SNS fanout pipelines, `aws-sqs-sns` decouples infrastructure cutover from source-code modernization across three evolutionary stages:
 
-1. **Stage 1 — Zero-Code Go Wire-Protocol Bridge**: Existing unmodified applications using AWS SDKs (`boto3`, `@aws-sdk/client-sqs`, AWS SDK for Java v1/v2, `AWSSDK.SQS`, `aws-sdk-go-v2`) point `AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL_SNS`, and `AWS_ENDPOINT_URL_STS` to `http://127.0.0.1:4566`. The Go bridge handles **both** modern AWS JSON 1.0 (`X-Amz-Target: AmazonSQS.*`) and legacy Query/XML (`Action=SendMessage`, SNS `Action=Publish`, STS `Action=AssumeRoleWithWebIdentity`) protocols, enforces configurable caller identity verification and 4-layer Cloud Audit attribution (`FEDERATED_PRINCIPAL`, `VERIFIED_HMAC_MAPPING`, or `127.0.0.1`-only `WORKLOAD_PASSTHROUGH`), and translates messages into clean `BILINGUAL_NATIVE` Pub/Sub payloads.
-2. **Stage 2 — Source-Compatible Multi-Language Wrappers**: Applications swap AWS SDK dependencies for thin `cloud-migration-bridges` client libraries in Python, TypeScript/Node.js, Java, C#/.NET, or Go. These libraries preserve SQS/SNS method signatures (`send_message`, `receive_message`, `publish`) in-process over native gRPC to Cloud Pub/Sub (eliminating the sidecar hop) while exposing `.with_audit_actor(...)` attribution helpers and a `.native` escape hatch returning the underlying Google Cloud Pub/Sub client for incremental refactoring.
+1. **Stage 1 — Zero-Code Go Wire-Protocol Bridge**: Existing unmodified applications using AWS SDKs (`boto3`, `@aws-sdk/client-sqs`, AWS SDK for Java v1/v2, `AWSSDK.SQS`, `aws-sdk-go-v2`) point `AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL_SNS`, and `AWS_ENDPOINT_URL_STS` to `http://127.0.0.1:8083`. The Go bridge handles **both** modern AWS JSON 1.0 (`X-Amz-Target: AmazonSQS.*`) and legacy Query/XML (`Action=SendMessage`, SNS `Action=Publish`, STS `Action=AssumeRoleWithWebIdentity`) protocols, enforces configurable caller identity verification and 4-layer Cloud Audit attribution (`FEDERATED_PRINCIPAL`, `VERIFIED_HMAC_MAPPING`, or `127.0.0.1`-only `WORKLOAD_PASSTHROUGH`), and translates messages into clean `BILINGUAL_NATIVE` Pub/Sub payloads.
+2. **Stage 2 — Source-Compatible Multi-Language Wrappers**: Applications swap AWS SDK dependencies for thin `cloud-migration-bridges` client libraries in Python, TypeScript/Node.js, Java, C#/.NET, or Go (Python and TypeScript provide drop-in `boto3`/`SQSClient` interfaces; Java, Go, and .NET provide idiomatic `BridgeClient` wrappers without pulling upstream AWS SDK dependencies). These libraries talk directly over native gRPC to Cloud Pub/Sub (eliminating the sidecar hop) while exposing `.with_audit_actor(...)` attribution helpers and `.native` / `.nativeClient()` / `.NativeClient` / `.Native()` escape hatches. See [`sdks/README.md`](../../../sdks/README.md#consumer-installation-pre-registry-050) for pre-registry `v0.5.0` local/Git install instructions and [`examples/quickstart-sqs-sns/README.md`](../../../examples/quickstart-sqs-sns/README.md) for a runnable quickstart.
 3. **Stage 3 — Pure Native Google Cloud Pub/Sub**: New and refactored services consume and publish directly via `@google-cloud/pubsub`, `google-cloud-pubsub`, or Eventarc triggers against the **exact same live Pub/Sub topics** used by Stage 1 and Stage 2 services—zero data migration or topic bridging required.
 
 ```mermaid
 flowchart LR
     subgraph Stage1["Stage 1: Unmodified Workload Pod / Cloud Run"]
         App1["Existing App (AWS SDK v2/v3)"]
-        Bridge["Go Wire Bridge (127.0.0.1:4566)"]
+        Bridge["Go Wire Bridge (127.0.0.1:8083)"]
         App1 -->|"AWS JSON 1.0 or Query/XML"| Bridge
     end
 
@@ -71,9 +71,9 @@ No `/etc/hosts` tampering, DNS hijacking, or Private CA TLS interception is perm
 
 ```bash
 # Service-specific overrides (AWS SDKs >= 2023: boto3 >= 1.28, JS v3, Go v2, Java v2, .NET v3.7+)
-export AWS_ENDPOINT_URL_SQS="http://127.0.0.1:4566"
-export AWS_ENDPOINT_URL_SNS="http://127.0.0.1:4566"
-export AWS_ENDPOINT_URL_STS="http://127.0.0.1:4566" # Built-in STS Broker for FEDERATED_PRINCIPAL
+export AWS_ENDPOINT_URL_SQS="http://127.0.0.1:8083"
+export AWS_ENDPOINT_URL_SNS="http://127.0.0.1:8083"
+export AWS_ENDPOINT_URL_STS="http://127.0.0.1:8083" # Built-in STS Broker for FEDERATED_PRINCIPAL
 export AWS_DEFAULT_REGION="us-east-1"
 
 # Mode A/B (FEDERATED_PRINCIPAL): SDK uses AWS_WEB_IDENTITY_TOKEN_FILE or AssumeRoleWithWebIdentity
@@ -83,8 +83,8 @@ export AWS_SECRET_ACCESS_KEY="unused-syntactic-placeholder"
 ```
 
 ### 2.2 QueueUrl and TopicArn Canonicalization
-Applications frequently store SQS Queue URLs or SNS Topic ARNs in config maps (e.g., `https://sqs.us-east-1.amazonaws.com/123456789012/orders-queue` or `http://127.0.0.1:4566/000000000000/orders-queue`).
-- **URL Rewrite Tolerance**: Note that older AWS SDK configurations sometimes use `QueueUrl` hostnames directly rather than `AWS_ENDPOINT_URL_SQS`. `GetQueueUrl` always returns URLs rooted at the bridge's advertised `BRIDGE_PUBLIC_ENDPOINT` (default `http://127.0.0.1:4566/000000000000/<queue-name>`). If an incoming request carries a full AWS `QueueUrl` inside its JSON/form body (`"QueueUrl": "https://sqs.us-east-1.amazonaws.com/123456789012/orders-queue"`), the bridge extracts the terminal `<queue-name>` segment regardless of the URL host or 12-digit AWS account ID.
+Applications frequently store SQS Queue URLs or SNS Topic ARNs in config maps (e.g., `https://sqs.us-east-1.amazonaws.com/123456789012/orders-queue` or `http://127.0.0.1:8083/000000000000/orders-queue`).
+- **URL Rewrite Tolerance**: Note that older AWS SDK configurations sometimes use `QueueUrl` hostnames directly rather than `AWS_ENDPOINT_URL_SQS`. `GetQueueUrl` always returns URLs rooted at the bridge's advertised `BRIDGE_PUBLIC_ENDPOINT` (default `http://127.0.0.1:8083/000000000000/<queue-name>`). If an incoming request carries a full AWS `QueueUrl` inside its JSON/form body (`"QueueUrl": "https://sqs.us-east-1.amazonaws.com/123456789012/orders-queue"`), the bridge extracts the terminal `<queue-name>` segment regardless of the URL host or 12-digit AWS account ID.
 - **TopicArn Resolution**: `arn:aws:sns:<region>:<account>:<topic-name>` resolves deterministically via the configurable `TOPIC_PREFIX` (default `sns-` or exact `<topic-name>` via Terraform resource map) to `projects/<GCP_PROJECT_ID>/topics/<mapped-topic>`.
 
 ### 2.3 Three-Mode Caller Verification & 4-Layer Cloud Audit Attribution (`AUTH_MODE`)
@@ -117,7 +117,7 @@ Production infrastructure lifecycle is owned by Terraform (`AUTO_PROVISION_DEV=f
 
 ## 4. Deep Wire-Protocol Contract (Stage 1 Go Bridge)
 
-### 4.1 Multi-Protocol HTTP Router (`127.0.0.1:4566`)
+### 4.1 Multi-Protocol HTTP Router (`127.0.0.1:8083`)
 In November 2023, AWS migrated SQS across all flagship SDKs from legacy Query/XML to **AWS JSON 1.0** (`smithy.protocols#awsJson1_0` with `@awsQueryCompatible`). Meanwhile, legacy SDK versions, custom HTTP clients, STS Query callers, and **all** SNS SDKs continue to transmit `application/x-www-form-urlencoded` Query/XML requests.
 
 The Stage 1 Go HTTP multiplexer inspects every `POST` (and legacy `GET`) request on a single listener port using deterministic dispatch precedence:
@@ -132,13 +132,13 @@ The Stage 1 Go HTTP multiplexer inspects every `POST` (and legacy `GET`) request
 #### A. SQS Modern AWS JSON 1.0 (`SendMessage` Request & Response)
 ```http
 POST / HTTP/1.1
-Host: 127.0.0.1:4566
+Host: 127.0.0.1:8083
 Content-Type: application/x-amz-json-1.0
 X-Amz-Target: AmazonSQS.SendMessage
 X-Amzn-Query-Mode: true
 
 {
-  "QueueUrl": "http://127.0.0.1:4566/000000000000/orders.fifo",
+  "QueueUrl": "http://127.0.0.1:8083/000000000000/orders.fifo",
   "MessageBody": "{\"orderId\":\"ord-9912\",\"amount\":149.50}",
   "MessageGroupId": "customer-42",
   "MessageDeduplicationId": "dedup-88712",
@@ -171,7 +171,7 @@ x-amzn-RequestId: 7a62c49f-347e-4fc4-9331-6e8e7a96aa73
 #### B. SQS Legacy Query / XML (`ReceiveMessage` Request & Response)
 ```http
 POST /000000000000/orders HTTP/1.1
-Host: 127.0.0.1:4566
+Host: 127.0.0.1:8083
 Content-Type: application/x-www-form-urlencoded
 
 Action=ReceiveMessage&Version=2012-11-05&MaxNumberOfMessages=5&WaitTimeSeconds=20&VisibilityTimeout=120&MessageAttributeName.1=All&AttributeName.1=All
@@ -220,7 +220,7 @@ x-amzn-RequestId: 91b2e110-81c4-4a2b-9f88-112039485711
 #### C. SNS Query / XML (`PublishBatch` Request & Response)
 ```http
 POST / HTTP/1.1
-Host: 127.0.0.1:4566
+Host: 127.0.0.1:8083
 Content-Type: application/x-www-form-urlencoded
 
 Action=PublishBatch&Version=2010-03-31&TopicArn=arn%3Aaws%3Asns%3Aus-east-1%3A000000000000%3Aorder-events&PublishBatchRequestEntries.member.1.Id=msg1&PublishBatchRequestEntries.member.1.Message=%7B%22id%22%3A1%7D&PublishBatchRequestEntries.member.1.MessageAttributes.entry.1.Name=event_type&PublishBatchRequestEntries.member.1.MessageAttributes.entry.1.Value.DataType=String&PublishBatchRequestEntries.member.1.MessageAttributes.entry.1.Value.StringValue=created
@@ -432,15 +432,15 @@ For AWS JSON 1.0 requests, error responses include header `x-amzn-query-mode: tr
 
 ## 7. Stage 2 Source-Compatible Wrapper Libraries (All 5 Languages)
 
-Stage 2 SDKs communicate **directly with Google Cloud Pub/Sub over gRPC** using ADC—bypassing HTTP/XML/JSON serialization and eliminating the Stage 1 sidecar while keeping application call sites virtually unchanged and exposing `.native` for gradual Stage 3 adoption.
+Stage 2 SDKs communicate **directly with Google Cloud Pub/Sub over gRPC**—bypassing HTTP/XML/JSON serialization and eliminating the Stage 1 sidecar while exposing `.native` / `.nativeClient()` / `.NativeClient` / `.Native()` escape hatches for gradual Stage 3 adoption. (Python and TypeScript provide drop-in SQS/SNS signatures; Java, Go, and .NET provide idiomatic `BridgeClient` wrappers without pulling upstream AWS SDK dependencies. Note: `v0.5.0` is an untagged pre-release; follow [`sdks/README.md`](../../../sdks/README.md#consumer-installation-pre-registry-050) for local/Git installation and [`examples/quickstart-sqs-sns/README.md`](../../../examples/quickstart-sqs-sns/README.md) for a runnable quickstart.)
 
-| Language | Package Name | Wrapped Source API Surface | `.native` Escape Hatch Type |
+| Language | Package Name | Wrapped Source API Surface | Native Escape Hatch Type |
 | :--- | :--- | :--- | :--- |
-| **Python** | `cloud-migration-bridges-aws-sqs-sns` | `boto3.client("sqs")`, `boto3.client("sns")` | `google.cloud.pubsub_v1.PublisherClient` & `SubscriberClient` |
-| **TypeScript / Node.js** | `@cloud-migration-bridges/aws-sqs-sns` | `@aws-sdk/client-sqs` (`SQSClient` + Commands), `@aws-sdk/client-sns` | `@google-cloud/pubsub` (`PubSub`) |
-| **Java** | `io.github.mdhedley:aws-sqs-sns` | `software.amazon.awssdk.services.sqs.SqsClient` / `SqsAsyncClient` & `SnsClient` | `com.google.cloud.pubsub.v1.Publisher` / `SubscriberStub` |
-| **C# / .NET** | `CloudMigrationBridges.Aws.SqsSns` | `Amazon.SQS.IAmazonSQS`, `Amazon.SimpleNotificationService.IAmazonSimpleNotificationService` | `Google.Cloud.PubSub.V1.PublisherServiceApiClient` & `SubscriberServiceApiClient` |
-| **Go** | `github.com/mdhedley/cloud-migration-bridges/sdks/go/awssqssns` | `*sqs.Client` / `*sns.Client` interface-compatible methods | `*pubsub.Client` (`cloud.google.com/go/pubsub/v2`) |
+| **Python** | `cloud-migration-bridges-aws-sqs-sns` | `boto3.client("sqs")`, `boto3.client("sns")` (`SQSBridgeClient`, `SNSBridgeClient`) | `google.cloud.pubsub_v1.PublisherClient` (`sqs.native`) & `SubscriberClient` (`sqs.subscriber`) |
+| **TypeScript / Node.js** | `@cloud-migration-bridges/aws-sqs-sns` | `@aws-sdk/client-sqs` / `@aws-sdk/client-sns` style (`SQSClient`, `SNSClient`: `sendMessage`, `receiveMessage`, `deleteMessage`, `publish`) | `@google-cloud/pubsub` (`PubSub`) |
+| **Java** | `io.github.mdhedley:aws-sqs-sns` | Idiomatic `BridgeClient` wrappers (`GcpSqsClient`, `GcpSnsClient`) | `com.google.cloud.pubsub.v1.TopicAdminClient` (`nativeClient()`) & `SubscriberStub` (`nativeSubscriber()`) |
+| **C# / .NET** | `CloudMigrationBridges.Aws.SqsSns` | Idiomatic `BridgeClient` wrappers (`SqsBridgeClient`, `SnsBridgeClient`) | `Google.Cloud.PubSub.V1.PublisherServiceApiClient` (`NativeClient`) & `SubscriberServiceApiClient` (`NativeSubscriberClient`) |
+| **Go** | `github.com/mdhedley/cloud-migration-bridges/sdks/go/awssqssns` | Idiomatic `BridgeClient` wrappers (`SQSClient`, `SNSClient`) | `*pubsub.Client` (`cloud.google.com/go/pubsub/v2`) |
 
 ### 7.1 Python (`cloud-migration-bridges-aws-sqs-sns`)
 ```python
@@ -460,30 +460,30 @@ resp = sqs.receive_message(QueueUrl="orders", MaxNumberOfMessages=5, WaitTimeSec
 for msg in resp.get("Messages", []):
     sqs.delete_message(QueueUrl="orders", ReceiptHandle=msg["ReceiptHandle"])
 
-# Escape hatch to native Google Cloud Pub/Sub PublisherClient / SubscriberClient
-topic_path = sqs.native.publisher.topic_path("my-gcp-proj", "sqs-orders")
-future = sqs.native.publisher.publish(topic_path, b'{"native": true}', event_type="created")
+# Escape hatch to native google.cloud.pubsub_v1.PublisherClient
+topic_path = sqs.native.topic_path("my-gcp-proj", "sqs-orders")
+future = sqs.native.publish(topic_path, b'{"native": true}', event_type="created")
 ```
 
 ### 7.2 TypeScript / Node.js (`@cloud-migration-bridges/aws-sqs-sns`)
 ```typescript
-import { SQSClient, SendMessageCommand, ReceiveMessageCommand, DeleteMessageCommand } from "@cloud-migration-bridges/aws-sqs-sns";
+import { SQSClient } from "@cloud-migration-bridges/aws-sqs-sns";
 
 const sqs = new SQSClient({ projectId: "my-gcp-proj" });
 
-await sqs.send(new SendMessageCommand({
+await sqs.sendMessage({
   QueueUrl: "orders",
   MessageBody: JSON.stringify({ orderId: "ord-9912" }),
   MessageAttributes: { event_type: { DataType: "String", StringValue: "created" } },
-}));
+});
 
-const { Messages = [] } = await sqs.send(new ReceiveMessageCommand({
+const { Messages = [] } = await sqs.receiveMessage({
   QueueUrl: "orders",
   MaxNumberOfMessages: 10,
   WaitTimeSeconds: 20,
-}));
+});
 for (const m of Messages) {
-  await sqs.send(new DeleteMessageCommand({ QueueUrl: "orders", ReceiptHandle: m.ReceiptHandle! }));
+  await sqs.deleteMessage({ QueueUrl: "orders", ReceiptHandle: m.ReceiptHandle });
 }
 
 // Stage 2 -> Stage 3 Escape Hatch: returns @google-cloud/pubsub PubSub instance
@@ -493,42 +493,34 @@ await nativeTopic.publishMessage({ data: Buffer.from('{"native":true}') });
 
 ### 7.3 Java (`io.github.mdhedley:aws-sqs-sns`)
 ```java
+import com.google.cloud.pubsub.v1.TopicAdminClient;
+import com.google.cloud.pubsub.v1.stub.SubscriberStub;
 import io.github.mdhedley.cloudmigrationbridges.aws.sqssns.GcpSqsClient;
-import software.amazon.awssdk.services.sqs.SqsClient;
-import software.amazon.awssdk.services.sqs.model.*;
+import java.util.Map;
 
-// Implements software.amazon.awssdk.services.sqs.SqsClient directly!
-// Works seamlessly with io.awspring.cloud:spring-cloud-aws-starter-sqs (@SqsListener)
+// Idiomatic BridgeClient<TopicAdminClient> wrapper (no upstream AWS SDK dependency)
 GcpSqsClient sqs = GcpSqsClient.builder().projectId("my-gcp-proj").build();
-SqsClient awsTypedClient = sqs;
 
-awsTypedClient.sendMessage(SendMessageRequest.builder()
-    .queueUrl("orders")
-    .messageBody("{\"orderId\":\"ord-9912\"}")
-    .build());
+sqs.sendMessage("orders", "{\"orderId\":\"ord-9912\"}", Map.of(), null, null, 0);
 
-// Escape hatch to native com.google.cloud.pubsub.v1.Publisher
-var publisher = sqs.getNative().publisherForTopic("sqs-orders");
+// Escape hatch to native Google Cloud Pub/Sub TopicAdminClient & SubscriberStub
+TopicAdminClient publisher = sqs.nativeClient();
+SubscriberStub subscriber = sqs.nativeSubscriber();
 ```
 
 ### 7.4 C# / .NET (`CloudMigrationBridges.Aws.SqsSns`)
 ```csharp
-using Amazon.SQS;
-using Amazon.SQS.Model;
 using CloudMigrationBridges.Aws.SqsSns;
+using Google.Cloud.PubSub.V1;
 
-// Implements IAmazonSQS (compatible with MassTransit AWS SQS transport & DI containers)
-GcpAmazonSqsClient sqs = new GcpAmazonSqsClient(new GcpSqsOptions { ProjectId = "my-gcp-proj" });
-IAmazonSQS client = sqs;
+// Idiomatic BridgeClient<PublisherServiceApiClient> wrapper (no upstream AWSSDK dependency)
+using var sqs = new SqsBridgeClient(new SqsSnsBridgeOptions { ProjectId = "my-gcp-proj" });
 
-await client.SendMessageAsync(new SendMessageRequest
-{
-    QueueUrl = "orders",
-    MessageBody = "{\"orderId\":\"ord-9912\"}"
-});
+await sqs.SendMessageAsync(sqs.GetQueueUrl("orders"), "{\"orderId\":\"ord-9912\"}");
 
 // Escape hatch to Google.Cloud.PubSub.V1
-var subscriberApi = sqs.Native.SubscriberApi;
+PublisherServiceApiClient publisherApi = sqs.NativeClient;
+SubscriberServiceApiClient subscriberApi = sqs.NativeSubscriberClient;
 ```
 
 ### 7.5 Go (`github.com/mdhedley/cloud-migration-bridges/sdks/go/awssqssns`)
@@ -537,21 +529,20 @@ package main
 
 import (
 	"context"
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/sqs"
+
 	"github.com/mdhedley/cloud-migration-bridges/sdks/go/awssqssns"
 )
 
 func run(ctx context.Context) error {
-	client, err := awssqssns.NewSQSClient(ctx, awssqssns.Config{ProjectID: "my-gcp-proj"})
+	client, err := awssqssns.NewSQSClient(ctx, awssqssns.ClientOptions{ProjectID: "my-gcp-proj"})
 	if err != nil {
 		return err
 	}
 	defer client.Close()
 
-	_, err = client.SendMessage(ctx, &sqs.SendMessageInput{
-		QueueUrl:    aws.String("orders"),
-		MessageBody: aws.String(`{"orderId":"ord-9912"}`),
+	_, err = client.SendMessage(ctx, awssqssns.SendMessageInput{
+		QueueURL:    "orders",
+		MessageBody: `{"orderId":"ord-9912"}`,
 	})
 
 	// Escape hatch to *pubsub.Client (cloud.google.com/go/pubsub/v2)
@@ -571,7 +562,7 @@ func run(ctx context.Context) error {
 
 ### 8.1 Deployment Topologies
 1. **Localhost Sidecar (`TOPOLOGY=sidecar`, Recommended Default)**:
-   - Runs as an auxiliary container inside the same **Cloud Run multi-container service** or **GKE Pod** listening on `127.0.0.1:4566`.
+   - Runs as an auxiliary container inside the same **Cloud Run multi-container service** or **GKE Pod** listening on `127.0.0.1:8083`.
    - **Advantages**: Zero network serialization latency (`< 0.15ms` loopback), zero TLS/IAM proxy overhead between app and bridge, 1:1 lifecycle coupling for `> 10m` `VisibilityTimeout` background lease renewers (no cross-pod lease sync required!).
 2. **Standalone VPC-Internal Gateway (`TOPOLOGY=gateway`)**:
    - Runs as a dedicated VPC-internal **Cloud Run service** (`INGRESS_TRAFFIC_INTERNAL_ONLY`) or **GKE Deployment** behind an Internal Application Load Balancer.
@@ -601,7 +592,7 @@ func run(ctx context.Context) error {
 #### Outputs (`outputs.tf`)
 | Output | Description |
 | :--- | :--- |
-| `sidecar_container_spec` | Ready-to-merge Cloud Run v2 / Kubernetes container block (`gcr.io/.../aws-sqs-sns`, env vars, `127.0.0.1:4566`, `64Mi` memory / `0.25` vCPU) |
+| `sidecar_container_spec` | Ready-to-merge Cloud Run v2 / Kubernetes container block (`ghcr.io/mdhedley/cloud-migration-bridges/aws-sqs-sns`, env vars, `127.0.0.1:8083`, `64Mi` memory / `0.25` vCPU) |
 | `client_env_vars` | Map of `AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL_SNS`, `AWS_DEFAULT_REGION` to inject into the application container |
 | `pubsub_topic_ids` | Map of logical SQS/SNS name -> `projects/<id>/topics/<name>` for Stage 2/3 consumers |
 | `pubsub_subscription_ids` | Map of logical SQS queue name -> `projects/<id>/subscriptions/<name>` |

@@ -9,7 +9,7 @@
 | **Stage 1 Runtime** | Go 1.24 (`gcr.io/distroless/static-debian12:nonroot`, static binary `< 21 MB` / `< 30 MB` image) |
 | **Stage 2 / Graduation Support** | Direct Stage 1 &rarr; Stage 3 native GCP + optional `sdks/*/core` (`Stage2SDKConfig`, `Stage2Envelope`, `.native`, `with_audit_actor`) across Python, TypeScript, Java, C#/.NET, Go |
 | **Default Wire Representation** | `BILINGUAL_NATIVE` (CloudEvents v1.0; Opt-in `STRICT_ENVELOPE`) |
-| **Default Topology** | Localhost Sidecar (`127.0.0.1:4568`), Optional VPC-Internal Cloud Run Gateway |
+| **Default Topology** | Localhost Sidecar (`127.0.0.1:8086`), Optional VPC-Internal Cloud Run Gateway |
 
 ---
 
@@ -19,25 +19,22 @@
 
 Because Azure Event Grid natively adopted CNCF **CloudEvents v1.0** alongside its legacy `EventGridEvent` schema, `azure-eventgrid` achieves remarkably clean cross-stage interoperability:
 
-1. **Stage 1 — Zero-Code Go Wire-Protocol Bridge**: Unmodified producers (`Azure.Messaging.EventGrid` and `Azure.Messaging.EventGrid.Namespaces`) point their Topic/Domain/Namespace URI to `http://127.0.0.1:4568` (or a VPC-internal gateway). The Go bridge ingests `EventGridEvent[]`, single `CloudEvent`, and `application/cloudevents-batch+json` payloads, enforces configurable 3-mode caller identity verification and 4-layer Cloud Audit attribution (`FEDERATED_PRINCIPAL` Entra/OIDC JWT federation, `VERIFIED_HMAC_MAPPING` Secret Manager SAS/Key verification, or `127.0.0.1`-only `WORKLOAD_PASSTHROUGH`), translates `EventGridEvent` records into clean `BILINGUAL_NATIVE` CloudEvents v1.0, routes Push/Domain traffic to **Eventarc Advanced** (or Pub/Sub), and serves Event Grid Namespace `:receive`, `:acknowledge`, `:release`, `:reject`, and `:renewLock` calls directly against **Cloud Pub/Sub** subscriptions.
+1. **Stage 1 — Zero-Code Go Wire-Protocol Bridge**: Unmodified producers (`Azure.Messaging.EventGrid` and `Azure.Messaging.EventGrid.Namespaces`) point their Topic/Domain/Namespace URI to `http://127.0.0.1:8086` (or a VPC-internal gateway). The Go bridge ingests `EventGridEvent[]`, single `CloudEvent`, and `application/cloudevents-batch+json` payloads, enforces configurable 3-mode caller identity verification and 4-layer Cloud Audit attribution (`FEDERATED_PRINCIPAL` Entra/OIDC JWT federation, `VERIFIED_HMAC_MAPPING` Secret Manager SAS/Key verification, or `127.0.0.1`-only `WORKLOAD_PASSTHROUGH`), translates `EventGridEvent` records into clean `BILINGUAL_NATIVE` CloudEvents v1.0, routes Push/Domain traffic to **Eventarc Advanced** (or Pub/Sub), and serves Event Grid Namespace `:receive`, `:acknowledge`, `:release`, `:reject`, and `:renewLock` calls directly against **Cloud Pub/Sub** subscriptions.
 2. **Stage 2 (Optional `sdks/*/core` Config & Audit Helper)**: Tier-B bridges do not ship separate Stage 2 wrapper packages; instead, teams graduating incrementally wrap native Google Cloud Eventarc Publishing & Pub/Sub clients with `Stage2Envelope` and `Stage2SDKConfig` from `sdks/*/core` to preserve `stage2_sdk_config` binding, `with_audit_actor(...)`, and `.native` access.
-3. **Stage 3 — Pure Native Eventarc & Cloud Run**: Cloud Run HTTP services receiving CloudEvents v1.0 from Eventarc require **zero wrapper or bridge** once subscribed via Eventarc Triggers/Pipelines, coexisting live with Stage 1 and Stage 2 workloads.
+3. **Stage 3 — Pure Native Eventarc & Cloud Run**: Cloud Run HTTP services receiving CloudEvents v1.0 from Eventarc require **zero wrapper or bridge** once subscribed via Eventarc Triggers/Pipelines, coexisting live with Stage 1 and Stage 3 (optionally `sdks/*/core`-wrapped) workloads.
 
 ```mermaid
 flowchart LR
     subgraph Stage1["Stage 1: Unmodified Azure Workloads"]
         PubApp["Publisher (EventGridPublisherClient)"]
         PullApp["Namespace Worker (EventGridReceiverClient)"]
-        Bridge["Go Wire Bridge (127.0.0.1:4568)"]
+        Bridge["Go Wire Bridge (127.0.0.1:8086)"]
         PubApp -->|"POST /api/events (EG or CE v1.0)"| Bridge
         PullApp -->|"POST :receive / :ack / :release / :reject"| Bridge
     end
 
-    subgraph Stage2["Stage 2: Wrapper SDKs"]
-        HybridApp["App (Bridge SDK + .native)"]
-    end
-
-    subgraph Stage3["Stage 3: Native CloudEvents"]
+    subgraph Stage3["Stage 3: Native CloudEvents (+ Optional sdks/*/core)"]
+        NativePub["Native Producer (Eventarc / Pub/Sub + Optional Stage2Envelope)"]
         NativeRun["Cloud Run / GKE (CloudEvents HTTP)"]
     end
 
@@ -51,8 +48,8 @@ flowchart LR
 
     Bridge -->|"gRPC PublishEvents"| Bus
     Bridge -->|"gRPC Publish / Pull / ModifyAck"| PSTopic
-    HybridApp -->|"gRPC"| Bus
-    HybridApp -->|"gRPC"| PSTopic
+    NativePub -->|"gRPC PublishEvents / Publish"| Bus
+    NativePub -->|"gRPC Publish"| PSTopic
     PSTopic --> PSSub
     PSSub -->|"Rejected / MaxAttempts"| PSDLQ
     Bus --> Enroll
@@ -68,11 +65,11 @@ Azure Event Grid SDKs construct clients directly from an endpoint `Uri` plus eit
 
 ```bash
 # Custom Topic or Event Domain Endpoint (2018-01-01)
-export AZURE_EVENTGRID_TOPIC_ENDPOINT="http://127.0.0.1:4568/topics/orders-topic/api/events"
-export AZURE_EVENTGRID_DOMAIN_ENDPOINT="http://127.0.0.1:4568/domains/saas-events/api/events"
+export AZURE_EVENTGRID_TOPIC_ENDPOINT="http://127.0.0.1:8086/topics/orders-topic/api/events"
+export AZURE_EVENTGRID_DOMAIN_ENDPOINT="http://127.0.0.1:8086/domains/saas-events/api/events"
 
 # Event Grid Namespace Endpoint (2024-06-01 Pull & Push)
-export AZURE_EVENTGRID_NAMESPACE_ENDPOINT="http://127.0.0.1:4568"
+export AZURE_EVENTGRID_NAMESPACE_ENDPOINT="http://127.0.0.1:8086"
 
 # Mode A (FEDERATED_PRINCIPAL): SDK authenticates via DefaultAzureCredential / Bearer JWT
 # Mode B (VERIFIED_HMAC_MAPPING): Verified against Secret Manager; Mode C (127.0.0.1 passthrough): placeholder
@@ -82,7 +79,7 @@ export AZURE_EVENTGRID_ACCESS_KEY="unused-workload-identity-placeholder"
 *Note on URL Path Routing*: Classic Azure Event Grid hosts each Custom Topic on its own subdomain (`https://<topic>.<region>-1.eventgrid.azure.net/api/events`). On localhost sidecars or shared gateways, the Go bridge resolves the target topic/domain in priority order:
 1. Path prefix `/topics/{topicName}/api/events`, `/domains/{domainName}/api/events`, or Namespace path `/topics/{topicName}:publish`.
 2. `Host` header subdomain prefix (`<topicName>.localhost` or `<topicName>.*`).
-3. Fallback `DEFAULT_TOPIC_NAME` configured on the sidecar container when applications pass bare `http://127.0.0.1:4568/api/events`.
+3. Fallback `DEFAULT_TOPIC_NAME` configured on the sidecar container when applications pass bare `http://127.0.0.1:8086/api/events`.
 
 ### 2.2 Three-Mode Caller Verification & 4-Layer Cloud Audit (`AUTH_MODE`)
 Per [06-identity-and-audit-architecture.md](../../architecture/06-identity-and-audit-architecture.md), `azure-eventgrid` enforces three configurable authentication and audit attribution modes across `Authorization: Bearer <JWT>`, `aeg-sas-token`, `aeg-sas-key`, and `Authorization: SharedAccessSignature`:
@@ -117,7 +114,7 @@ The bridge inspects `Content-Type` and payload structure on `POST .../api/events
 #### Schema A: `EventGridEvent` Batch (`Content-Type: application/json`)
 ```http
 POST /topics/orders-topic/api/events?api-version=2018-01-01 HTTP/1.1
-Host: 127.0.0.1:4568
+Host: 127.0.0.1:8086
 aeg-sas-key: unused-placeholder
 Content-Type: application/json; charset=utf-8
 
@@ -141,7 +138,7 @@ Response: `HTTP/1.1 200 OK` (empty body, header `x-ms-request-id: <uuid>`).
 #### Schema B: CloudEvents v1.0 Batch (`Content-Type: application/cloudevents-batch+json`)
 ```http
 POST /topics/orders-topic:publish?api-version=2024-06-01 HTTP/1.1
-Host: 127.0.0.1:4568
+Host: 127.0.0.1:8086
 Authorization: SharedAccessSignature r=http%3A%2F%2F127.0.0.1...
 Content-Type: application/cloudevents-batch+json; charset=utf-8
 
@@ -171,7 +168,7 @@ Event Grid Namespaces introduced brokered Pull Delivery (`Receive`, `Acknowledge
 ```mermaid
 sequenceDiagram
     participant C as "EventGridReceiverClient"
-    participant B as "Go Bridge (:4568)"
+    participant B as "Go Bridge (:8086)"
     participant PS as "Cloud Pub/Sub Subscription"
     participant DLQ as "Pub/Sub DLQ Topic"
 
@@ -296,7 +293,7 @@ Azure Event Grid returns standard Azure REST error envelopes: `{"error": {"code"
 
 ## 7. Stage 1 &rarr; Stage 3 Direct Cutover & Optional `sdks/*/core` Helper (All 5 Languages)
 
-Because `azure-eventgrid` is a **Tier-B** low-call-site-density bridge, there are no separate Stage 2 Event Grid wrapper packages. Teams cut over directly from the **Stage 1 Go Gateway** to **native Google Cloud Eventarc / Pub/Sub SDKs** (`resources_only`), optionally wrapping the native GCP client in `Stage2Envelope` + `Stage2SDKConfig` from `sdks/*/core` for typed `stage2_sdk_config` binding and 4-layer `AuditHeaders`:
+Because `azure-eventgrid` is a **Tier-B** low-call-site-density bridge, there are no separate Stage 2 Event Grid wrapper packages. Teams cut over directly from the **Stage 1 Go Gateway** to **native Google Cloud Eventarc / Pub/Sub SDKs** (`resources_only`), optionally wrapping the native GCP client in `Stage2Envelope` + `Stage2SDKConfig` from [`sdks/README.md`](../../../sdks/README.md#consumer-installation-pre-registry-050) (`sdks/*/core`) for typed `stage2_sdk_config` binding and 4-layer `AuditHeaders`:
 
 | Language | `core` Package | Native GCP Client (`.native`) | `Stage2SDKConfig` / Envelope Helper |
 | :--- | :--- | :--- | :--- |
@@ -390,7 +387,7 @@ func publish(ctx context.Context, pub *publishing.PublisherClient) error {
 | `custom_topics` | `map(object)` | `{}` | Event Grid Custom Topics (`backend = "eventarc" \| "pubsub"`, `push_subscriptions` with filters & Cloud Run/HTTP targets) |
 | `event_domains` | `map(object)` | `{}` | Multi-tenant Event Domains mapped onto shared Eventarc Message Buses with `egdomaintopic` CEL Enrollments |
 | `namespaces` | `map(object)` | `{}` | Event Grid Namespaces (`topics` and `pull_subscriptions` with `lock_duration_seconds`, `max_delivery_count`, `dlq_topic`, `filters`) |
-| `deployment_mode` | `string` | `"sidecar"` | `"sidecar"` (`127.0.0.1:4568`) or `"gateway"` (VPC-internal Cloud Run service) |
+| `deployment_mode` | `string` | `"sidecar"` | `"sidecar"` (`127.0.0.1:8086`) or `"gateway"` (VPC-internal Cloud Run service) |
 | `message_mode` | `string` | `"BILINGUAL_NATIVE"` | `"BILINGUAL_NATIVE"` or `"STRICT_ENVELOPE"` |
 | `auth_mode` | `string` | `"FEDERATED_PRINCIPAL"` | `"FEDERATED_PRINCIPAL"` (Entra/OIDC Bearer JWT -> Workforce/Workload Federation), `"VERIFIED_HMAC_MAPPING"` (Secret Manager SAS/Key), or `"WORKLOAD_PASSTHROUGH"` (`127.0.0.1` only) |
 | `workforce_identity_pool_id` | `string` | `null` | GCP Workforce/Workload Identity Pool ID for `FEDERATED_PRINCIPAL` token exchange |
@@ -401,7 +398,7 @@ func publish(ctx context.Context, pub *publishing.PublisherClient) error {
 #### Outputs (`outputs.tf`)
 | Output | Description |
 | :--- | :--- |
-| `sidecar_container_spec` | Cloud Run / Kubernetes sidecar block (`127.0.0.1:4568`, `< 30 MB` image) |
+| `sidecar_container_spec` | Cloud Run / Kubernetes sidecar block (`127.0.0.1:8086`, `< 30 MB` image) |
 | `topic_endpoints` | Map of logical topic/domain/namespace -> URI for `AZURE_EVENTGRID_*_ENDPOINT` |
 | `eventarc_message_bus_ids` | Provisioned Eventarc Message Bus resource IDs |
 | `namespace_pubsub_subscriptions` | Provisioned Cloud Pub/Sub Subscription IDs backing Namespace Pull Delivery |
@@ -409,8 +406,8 @@ func publish(ctx context.Context, pub *publishing.PublisherClient) error {
 #### Least-Privilege IAM Bindings
 | Principal | GCP Role | Scope | Justification |
 | :--- | :--- | :--- | :--- |
-| Bridge / Stage 2 Producer SA | `roles/eventarc.publisher` | Specific Eventarc Message Buses | Custom Topic & Event Domain Push publication |
-| Bridge / Stage 2 Namespace SA | `roles/pubsub.publisher` + `roles/pubsub.subscriber` | Namespace Topics, Subscriptions & DLQ Topics | `:publish`, `:receive`, `:acknowledge`, `:release`, `:reject`, `:renewLock` |
+| Bridge / Stage 3 (`sdks/*/core`) Producer SA | `roles/eventarc.publisher` | Specific Eventarc Message Buses | Custom Topic & Event Domain Push publication |
+| Bridge / Stage 3 (`sdks/*/core`) Namespace SA | `roles/pubsub.publisher` + `roles/pubsub.subscriber` | Namespace Topics, Subscriptions & DLQ Topics | `:publish`, `:receive`, `:acknowledge`, `:release`, `:reject`, `:renewLock` |
 | Eventarc Pipeline SA | `roles/run.invoker` | Target Cloud Run Webhook Services | Authenticated OIDC push delivery |
 
 ---

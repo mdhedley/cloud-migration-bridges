@@ -1,13 +1,13 @@
-# Tier-1 Bridge Specification 12: Serverless Runtime & Event Adapter Shims (`aws-lambda-shim` & `azure-functions-shim`)
+# Tier-1 Bridge Specification 12: Serverless Runtime & Event Adapter Shims (`serverless-runtime-shims`)
 
 | Metadata | Value |
 | :--- | :--- |
-| **Bridge Slugs** | `aws-lambda-shim`, `azure-functions-shim` (Unified Module: `serverless-shim`) |
+| **Bridge Slug** | `serverless-runtime-shims` (supports `SHIM_SOURCE_RUNTIME=aws-lambda` and `azure-functions`) |
 | **Tier** | Tier-1 (Serverless Compute & Event-Driven Execution) |
 | **Source Services** | AWS Lambda (Container Images, Zip Handlers, Runtime & Extensions APIs), Azure Functions v4 / Isolated Worker (.NET, Node.js, Python, Java) |
 | **Target GCP Services** | Google Cloud Run, Cloud Run Functions, Eventarc, Cloud Load Balancing, Cloud Pub/Sub, Cloud Scheduler, Cloud Tasks |
-| **Stage 1 Binaries** | `gcr.io/cloud-migration-bridges/aws-lambda-shim` (`<18 MB` Go), `gcr.io/cloud-migration-bridges/azure-functions-shim` (`<24 MB` Go) |
-| **Terraform Module** | `//terraform/modules/serverless-shim` |
+| **Stage 1 Binary** | `ghcr.io/mdhedley/cloud-migration-bridges/serverless-runtime-shims` (Go 1.24, distroless, `< 24 MB` image) |
+| **Terraform Module** | `//terraform/modules/serverless-runtime-shims` |
 | **Default Data Mode** | `BILINGUAL_NATIVE` (`STRICT_ENVELOPE` opt-in) |
 | **Default Identity & Audit Mode** | Cloud Run OIDC Invoker + `FEDERATED_PRINCIPAL` (`VERIFIED_HMAC_MAPPING` & `127.0.0.1`-only `WORKLOAD_PASSTHROUGH` supported) |
 
@@ -17,7 +17,7 @@
 
 AWS maintains the popular open-source `aws-lambda-web-adapter` project, which wraps standard HTTP web servers (`8080`) so they can run inside AWS Lambda by converting Lambda Runtime API polling loops into localhost HTTP requests.
 
-**`aws-lambda-shim` and `azure-functions-shim` implement the exact architectural inverse**: they wrap unmodified serverless function handlers (`def handler(event, context)`, `export const handler = async (event, context)`, `RequestHandler<I, O>`, `[Function("...")]`) and their official language runtime workers (`aws-lambda-ric` and Azure Functions Isolated Worker) so they run natively as standard HTTP / CloudEvents containers on **Google Cloud Run** and **Cloud Run Functions**—with **zero handler code modifications**.
+**`serverless-runtime-shims` (with `SHIM_SOURCE_RUNTIME=aws-lambda` or `azure-functions`) implements the exact architectural inverse**: they wrap unmodified serverless function handlers (`def handler(event, context)`, `export const handler = async (event, context)`, `RequestHandler<I, O>`, `[Function("...")]`) and their official language runtime workers (`aws-lambda-ric` and Azure Functions Isolated Worker) so they run natively as standard HTTP / CloudEvents containers on **Google Cloud Run** and **Cloud Run Functions**—with **zero handler code modifications**.
 
 ```mermaid
 flowchart LR
@@ -46,7 +46,7 @@ flowchart LR
 ### 1.1 Three-Stage Evolution Path
 
 1. **Stage 1 (Zero-Code Runtime & Event Shim)**: Deploy existing AWS Lambda container images (`public.ecr.aws/lambda/*`), packaged Lambda `.zip` artifacts, or Azure Functions worker containers directly onto Cloud Run. The Go shim translates Cloud Run HTTP requests, Eventarc CloudEvents, Pub/Sub Push deliveries, and Cloud Scheduler triggers into exact AWS Lambda `event` + `context` payloads or Azure Functions `InvocationRequest` bindings. When paired with Tier-1 data-plane sidecars (`127.0.0.1`), a function reading S3, querying DynamoDB, decrypting KMS keys, and returning an API Gateway v2 response runs on GCP with **zero lines of application code changed**.
-2. **Stage 2 (Typed Event/Handler Wrapper SDKs + `.native`)**: Lightweight adapters in **Python, TypeScript/Node.js, Java, C#/.NET, and Go** allow teams to remove the external Runtime API / Worker process wrapper, mount existing handler functions directly inside standard Cloud Run HTTP frameworks or Google Cloud Functions Framework (unlocking safe multi-concurrency `>1` once global state is audited), and inspect `.native` (`CloudEvent`, raw `http.Request`, GCP Cloud Trace span) incrementally.
+2. **Stage 2 (Optional `sdks/*/core` Config & Audit Helper)**: Because `serverless-runtime-shims` is a **Tier-B** runtime entrypoint bridge, there are no separate Stage 2 serverless wrapper packages. Teams graduating off the Stage 1 shim move directly to native Cloud Run HTTP or Functions Framework CloudEvents handlers (unlocking safe multi-concurrency `>1` once global state is audited), optionally wrapping native GCP downstream clients in `Stage2Envelope` and `Stage2SDKConfig` from `sdks/*/core` across **Python, TypeScript/Node.js, Java, C#/.NET, and Go** to preserve `stage2_sdk_config` binding, `with_audit_actor(...)`, and `.native` access.
 3. **Stage 3 (Pure Native Cloud Run / Cloud Run Functions)**: Idiomatic HTTP microservices and CloudEvents handlers consuming native `google.cloud.*` events and Google Cloud SDKs directly against the same `BILINGUAL_NATIVE` buckets, topics, and databases.
 
 ### 1.2 Identity, Principal Attribution & Architectural Boundaries
@@ -56,30 +56,30 @@ In alignment with [`06-identity-and-audit-architecture.md`](../../architecture/0
 - **Synchronous HTTP Ingress (`FEDERATED_PRINCIPAL` & `VERIFIED_HMAC_MAPPING`)**:
   - **JWT Authorizer Parity**: Verifies incoming `Authorization: Bearer <JWT>` against configured Entra ID / Cognito / Identity Platform JWKS keys (`<0.05 ms` cached), populating verified `requestContext.authorizer.jwt.claims` on synthesized API Gateway v2 events (rejecting invalid tokens with `401 Unauthorized` + `DENY` audit log) and exposing the verified token for co-located `FEDERATED_PRINCIPAL` sidecars (`X-Bridge-Actor-Token` / STS `AssumeRoleWithWebIdentity`).
   - **Lambda Function URL `AWS_IAM` & Azure Function Keys**: In `FEDERATED_PRINCIPAL` / `VERIFIED_HMAC_MAPPING`, cryptographically verifies `AWS4-HMAC-SHA256` SigV4 signatures (via `bridgecore` STS / Secret Manager) or Azure `x-functions-key` / `?code=` secrets stored in GCP Secret Manager. `WORKLOAD_PASSTHROUGH` is restricted strictly to internal/OIDC-fronted or `127.0.0.1` headless triggers.
-- **Control Plane Ownership**: Cloud Run services, Eventarc triggers, Pub/Sub dead-letter subscriptions, and Cloud Scheduler jobs are provisioned declaratively via `//terraform/modules/serverless-shim` (`AUTO_PROVISION_DEV=false` in production).
+- **Control Plane Ownership**: Cloud Run services, Eventarc triggers, Pub/Sub dead-letter subscriptions, and Cloud Scheduler jobs are provisioned declaratively via `//terraform/modules/serverless-runtime-shims` (`AUTO_PROVISION_DEV=false` in production).
 
 ---
 
-## 2. Part A: AWS Lambda Runtime & Event Adapter (`aws-lambda-shim`)
+## 2. Part A: AWS Lambda Runtime & Event Adapter (`SHIM_SOURCE_RUNTIME=aws-lambda`)
 
 ### 2.1 Packaging & Container Topologies
 
-`aws-lambda-shim` supports two zero-code packaging workflows:
+`serverless-runtime-shims` supports two zero-code packaging workflows:
 
 1. **Existing AWS Lambda Container Images (`public.ecr.aws/lambda/python:3.12`, `nodejs:22`, `java:21`, `dotnet:8`, `provided:al2023`)**:
    Add two lines to the existing Dockerfile (or run our automated OCI layer injector without rebuilding base layers):
    ```dockerfile
    FROM my-existing-ecr-lambda-image:latest
-   COPY --from=gcr.io/cloud-migration-bridges/aws-lambda-shim:latest /aws-lambda-shim /usr/local/bin/aws-lambda-shim
-   ENTRYPOINT ["/usr/local/bin/aws-lambda-shim", "--", "/lambda-entrypoint.sh"]
+   COPY --from=ghcr.io/mdhedley/cloud-migration-bridges/serverless-runtime-shims:v0.5.0 /bridge /usr/local/bin/serverless-runtime-shims
+   ENTRYPOINT ["/usr/local/bin/serverless-runtime-shims", "--", "/lambda-entrypoint.sh"]
    # Original CMD ["app.handler"] remains untouched!
    ```
 2. **Legacy AWS Lambda `.zip` Deployment Packages**:
-   A Cloud Native Buildpack / Terraform helper unpacks the `.zip` archive onto the matching open-source `aws-lambda-ric` runtime base (`awslabs/aws-lambda-python-runtime-interface-client`, `aws-lambda-nodejs-runtime-interface-client`, `aws-lambda-java-libs`, `aws-lambda-dotnet`, or `aws-lambda-go`) with `aws-lambda-shim` as PID 1.
+   A Cloud Native Buildpack / Terraform helper unpacks the `.zip` archive onto the matching open-source `aws-lambda-ric` runtime base (`awslabs/aws-lambda-python-runtime-interface-client`, `aws-lambda-nodejs-runtime-interface-client`, `aws-lambda-java-libs`, `aws-lambda-dotnet`, or `aws-lambda-go`) with `serverless-runtime-shims` as PID 1.
 
 ### 2.2 AWS Lambda Runtime API (`2018-06-01`) & Extensions API (`2020-01-01`) State Machine
 
-`aws-lambda-shim` runs as PID 1 inside the container:
+`serverless-runtime-shims` (`SHIM_SOURCE_RUNTIME=aws-lambda`) runs as PID 1 inside the container:
 1. Binds an internal loopback HTTP server on `127.0.0.1:9001` implementing the **AWS Lambda Runtime API (`2018-06-01`)**, **Lambda Extensions API (`2020-01-01`)**, and **Telemetry API (`2022-11-10`)** local receiver.
 2. Injects `AWS_LAMBDA_RUNTIME_API=127.0.0.1:9001` and spawns the child runtime (`aws-lambda-ric` + user handler) plus any registered external extensions found in `/opt/extensions/*`.
 3. Waits for the child runtime to complete module initialization (`INIT` phase) and block on `GET http://127.0.0.1:9001/2018-06-01/runtime/invocation/next` **before** reporting healthy on Cloud Run's startup probe (`GET :8080/_shim/readyz`)!
@@ -87,7 +87,7 @@ In alignment with [`06-identity-and-audit-architecture.md`](../../architecture/0
 ```mermaid
 sequenceDiagram
     participant CR as "Cloud Run Ingress (:8080)"
-    participant Shim as "aws-lambda-shim (PID 1)"
+    participant Shim as "serverless-runtime-shims (PID 1)"
     participant RIC as "aws-lambda-ric + Handler"
     participant Ext as "Lambda Extensions (/opt/extensions)"
 
@@ -138,7 +138,7 @@ Every response from `/invocation/next` populates exact headers consumed by `aws-
 
 ### 2.4 Inbound GCP -> AWS Event Envelope Translators
 
-`aws-lambda-shim` inspects inbound HTTP headers (`ce-type`, `Content-Type`, user-agent, or explicit `SHIM_EVENT_MODE` override) to synthesize byte-accurate AWS event envelopes:
+`serverless-runtime-shims` inspects inbound HTTP headers (`ce-type`, `Content-Type`, user-agent, or explicit `SHIM_EVENT_MODE` override) to synthesize byte-accurate AWS event envelopes:
 
 #### 1. Synchronous HTTP Requests -> API Gateway v2.0, REST v1.0, ALB, or Function URL
 Controlled by `SHIM_HTTP_FORMAT` (`APIGW_V2` default | `APIGW_V1` | `ALB` | `FUNCTION_URL`):
@@ -166,24 +166,24 @@ Controlled by `SHIM_PUBSUB_TARGET` (`SQS` default | `SNS` | `KINESIS`):
 
 ---
 
-## 3. Part B: Azure Functions Trigger & Binding Shim (`azure-functions-shim`)
+## 3. Part B: Azure Functions Trigger & Binding Shim (`SHIM_SOURCE_RUNTIME=azure-functions`)
 
 Azure Functions v4 applications (particularly the modern **Isolated Worker model** across **.NET 8/9+**, **Node.js v4 `@azure/functions`**, **Python v2 `@app.*` decorators**, and **Java `azure-functions-java-library`**) declare **Triggers**, **Input Bindings**, and **Output Bindings** via code attributes/decorators compiled into `functions.metadata` / `function.json`.
 
 ### 3.1 Dual Execution Modes on Cloud Run
 
 1. **Direct Worker gRPC Host Mode (Default & Recommended for Isolated Workers — Zero .NET Host Overhead)**:
-   - Instead of booting the heavy `AzureFunctionsJobHost` runtime (which normally polls Azure Blob Storage leases for singleton timers and queue locks), `azure-functions-shim` parses `functions.metadata` directly at startup and launches the language worker (`dotnet MyFuncApp.dll`, `node`, `python`, `java`) over the official **Azure Functions Worker gRPC Protocol (`FunctionRpc`)** (`WorkerInitRequest` -> `FunctionsMetadataRequest` -> `FunctionLoadRequest` -> `InvocationRequest`)!
+   - Instead of booting the heavy `AzureFunctionsJobHost` runtime (which normally polls Azure Blob Storage leases for singleton timers and queue locks), `serverless-runtime-shims` (`SHIM_SOURCE_RUNTIME=azure-functions`) parses `functions.metadata` directly at startup and launches the language worker (`dotnet MyFuncApp.dll`, `node`, `python`, `java`) over the official **Azure Functions Worker gRPC Protocol (`FunctionRpc`)** (`WorkerInitRequest` -> `FunctionsMetadataRequest` -> `FunctionLoadRequest` -> `InvocationRequest`)!
    - Cuts container memory footprint by **~160 MiB** and eliminates all hidden `AzureWebJobsStorage` background polling chatter!
 2. **Container Front-Proxy Mode (For Legacy In-Process .NET / Custom Host Extensions)**:
-   - Runs alongside `mcr.microsoft.com/azure-functions/*` (`AzureWebJobsScriptRoot=/home/site/wwwroot`, `AzureFunctionsJobHost__logging__console__isEnabled=true`), routing HTTP traffic to `/api/*` and translating non-HTTP CloudEvents into the local host's administrative trigger API (`POST http://127.0.0.1:8081/admin/functions/{FunctionName}`).
+   - Runs alongside `mcr.microsoft.com/azure-functions/*` (`AzureWebJobsScriptRoot=/home/site/wwwroot`, `AzureFunctionsJobHost__logging__console__isEnabled=true`), routing HTTP traffic to `/api/*` and translating non-HTTP CloudEvents into the local upstream host's administrative trigger API (configured via `AZURE_FUNCTIONS_UPSTREAM_URL`, e.g., `POST http://127.0.0.1:8081/admin/functions/{FunctionName}`, while the shim itself listens on `:8080`).
 
 ### 3.2 Trigger, Input Binding & Output Binding Translation Matrix
 
 ```mermaid
 sequenceDiagram
     participant EA as "Eventarc / Pub/Sub / Scheduler"
-    participant Shim as "azure-functions-shim"
+    participant Shim as "serverless-runtime-shims"
     participant Bridge as "Bridge Core (GCS / Firestore / PubSub)"
     participant Worker as "Azure Isolated Worker (gRPC)"
 
@@ -202,7 +202,7 @@ sequenceDiagram
 | :--- | :--- | :--- | :--- |
 | `httpTrigger` / `http` | Trigger + Output | Cloud Run HTTP / Cloud Load Balancing | Maps method, route params (`/api/orders/{id}`), headers, cookies, and body into `RpcHttp` (`HttpRequestData` / `HttpResponseData`). |
 | `timerTrigger` (`0 */5 * * * *`) | Trigger | **Cloud Scheduler** (HTTP OIDC POST `/_shim/timer/{fn}`) | Terraform transpiles 6-field `ncrontab` (`{sec} {min} ...`) into Cloud Scheduler cron; shim synthesizes `TimerInfo` JSON (`ScheduleStatus.{Last, Next, LastUpdated}`, `IsPastDue`). |
-| `blobTrigger` & `blob` | Trigger + In + Out | Eventarc GCS (`finalized`) + **Cloud Storage** | On trigger or `[BlobInput("invoices/{name}")]`, streams object from GCS via ADC (or `storage-s3-azureblob` sidecar); on `[BlobOutput]`, uploads returned `byte[]`/`string` to GCS before ACKing HTTP `200`. |
+| `blobTrigger` & `blob` | Trigger + In + Out | Eventarc GCS (`finalized`) + **Cloud Storage** | On trigger or `[BlobInput("invoices/{name}")]`, streams object from GCS via ADC (or `azure-blob-storage` sidecar); on `[BlobOutput]`, uploads returned `byte[]`/`string` to GCS before ACKing HTTP `200`. |
 | `queueTrigger` / `serviceBusTrigger` & Output | Trigger + Out | **Cloud Pub/Sub Push** + Pub/Sub Topic | Populates `ServiceBusReceivedMessage` (`MessageId`, `CorrelationId`, `SessionId` from `orderingKey`, `ApplicationProperties`, `DeliveryCount` from Pub/Sub `deliveryAttempt`); flushes `OutputData` messages to target Pub/Sub topics via `Publish`. |
 | `cosmosDBTrigger` & `cosmosDB` | Trigger + In + Out | **Firestore Eventarc** (`.written`) + Firestore / `azure-cosmos-nosql` | Converts changed Firestore documents into JSON array `IReadOnlyList<T>` matching Cosmos Change Feed batch format; resolves point-read/SQL input bindings and upserts output documents atomically. |
 | `eventGridTrigger` | Trigger | Eventarc CloudEvents |Passes CloudEvents v1.0 natively or wraps into `EventGridEvent[]` (`id`, `topic`, `subject`, `eventType`, `eventTime`, `data`). |
@@ -221,7 +221,7 @@ sequenceDiagram
 
 ## 5. Stage 1 &rarr; Stage 3 Direct Cutover & Optional `sdks/*/core` Helper (All 5 Languages)
 
-Because `serverless-runtime-shims` is a **Tier-B** runtime entrypoint bridge, there are no separate Stage 2 serverless wrapper packages. Teams cut over from the **Stage 1 Go Shims** directly to native **Cloud Run / Functions Framework HTTP & CloudEvents handlers** (`resources_only`), optionally wrapping native GCP downstream clients in `Stage2Envelope` + `Stage2SDKConfig` from `sdks/*/core` (`cloud-migration-bridges-core`, `@cloud-migration-bridges/core`, `io.github.mdhedley:core`, `CloudMigrationBridges.Core`, `sdks/go/core`) to preserve `stage2_sdk_config` loading and 4-layer `AuditHeaders` propagation.
+Because `serverless-runtime-shims` is a **Tier-B** runtime entrypoint bridge, there are no separate Stage 2 serverless wrapper packages. Teams cut over from the **Stage 1 Go Shims** directly to native **Cloud Run / Functions Framework HTTP & CloudEvents handlers** (`resources_only`), optionally wrapping native GCP downstream clients in `Stage2Envelope` + `Stage2SDKConfig` from [`sdks/README.md`](../../../sdks/README.md#consumer-installation-pre-registry-050) (`sdks/*/core`: `cloud-migration-bridges-core`, `@cloud-migration-bridges/core`, `io.github.mdhedley:core`, `CloudMigrationBridges.Core`, `sdks/go/core`) to preserve `stage2_sdk_config` loading and 4-layer `AuditHeaders` propagation.
 
 ### 5.1 Python (`functions-framework` + `cloud-migration-bridges-core`)
 ```python
@@ -286,11 +286,11 @@ func main() {
 
 ---
 
-## 6. Terraform Module Contract (`//terraform/modules/serverless-shim`)
+## 6. Terraform Module Contract (`//terraform/modules/serverless-runtime-shims`)
 
 ```hcl
 module "order_processor_function" {
-  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/serverless-shim"
+  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/serverless-runtime-shims"
 
   project_id       = var.project_id
   region           = "us-central1"
@@ -356,24 +356,24 @@ module "order_processor_function" {
   - Writing scratch files to hardcoded paths like `/tmp/report.pdf` instead of `/tmp/{uuid}.pdf`.
 - **What Happens on Default Cloud Run (`concurrency = 80`)**: Concurrent requests overwrite module globals and `/tmp` files mid-execution, causing **severe cross-tenant data leaks and race crashes**—and `aws-lambda-ric` itself only processes one `/invocation/next` poll at a time!
 - **Mandatory Two-Layer Protection**:
-  1. `//terraform/modules/serverless-shim` sets **`max_instance_request_concurrency = 1` by default** whenever `source_runtime = "aws-lambda"`.
-  2. Inside `aws-lambda-shim`, an internal mutex queue serializes requests if multiple ever arrive simultaneously.
+  1. `//terraform/modules/serverless-runtime-shims` sets **`max_instance_request_concurrency = 1` by default** whenever `source_runtime = "aws-lambda"`.
+  2. Inside `serverless-runtime-shims`, an internal mutex queue serializes requests if multiple ever arrive simultaneously.
 - **How to Unlock Multi-Concurrency Cost Savings Safely**:
   - **Option A (Stage 1 Multi-Worker Pool)**: Set `SHIM_WORKER_PROCESSES=4` and `max_instance_request_concurrency=4` (spawns 4 isolated OS processes with separate memory heaps and `/tmp/worker-{n}` submounts inside one container).
-  - **Option B (Azure Functions & Stage 2 HTTP Adapters)**: Azure Functions Isolated Workers natively execute concurrent async invocations (`FUNCTIONS_WORKER_PROCESS_COUNT` / async task dispatch); audited Lambdas moving to Stage 2 SDKs can safely raise `max_instance_request_concurrency` to `20–80`, reducing Cloud Run CPU/RAM bill by **60%–85%**.
+  - **Option B (Azure Functions & Stage 3 Native HTTP / Functions Framework Handlers)**: Azure Functions Isolated Workers natively execute concurrent async invocations (`FUNCTIONS_WORKER_PROCESS_COUNT` / async task dispatch); audited Lambdas moving directly to Stage 3 native handlers (optionally using `sdks/*/core`) can safely raise `max_instance_request_concurrency` to `20–80`, reducing Cloud Run CPU/RAM bill by **60%–85%**.
 
 ### 7.2 GOTCHA #2: CPU Throttling Between Invocations (`cpu_idle = true` vs `false`)
 
 - **Lambda Freeze vs Cloud Run CPU Throttling**: AWS Lambda completely freezes container processes (`cgroup` freezer) the microsecond `/invocation/{id}/response` completes. On Cloud Run with default **`cpu_idle = true`** (request-based billing), vCPU is throttled to near-zero outside active requests, closely mirroring Lambda's lifecycle and charging **\$0 when idle**.
 - **Edge Case**: If an application spawns fire-and-forget background threads/tasks (`asyncio.create_task` without `await`, or buffered OpenTelemetry/Log shippers not registered via the Lambda Extensions API), those threads stall until the next request arrives.
-  - **Fix**: Either register flush hooks via the supported **Lambda Extensions API** (`aws-lambda-shim` holds the HTTP response open until all registered `INVOKE` extensions poll `/event/next`, matching AWS Lambda's post-invoke phase!) or set `cpu_idle = false` (instance-based billing) for continuous background worker containers.
+  - **Fix**: Either register flush hooks via the supported **Lambda Extensions API** (`serverless-runtime-shims` holds the HTTP response open until all registered `INVOKE` extensions poll `/event/next`, matching AWS Lambda's post-invoke phase!) or set `cpu_idle = false` (instance-based billing) for continuous background worker containers.
 
 ### 7.3 GOTCHA #3: Cold Starts & JVM / .NET JIT Latency (SnapStart Equivalent)
 
 - AWS Lambda Java/.NET workloads often rely on **Lambda SnapStart** (Firecracker microVM snapshot restore) to mask 3–8 second JVM/Spring/CLR cold starts. Cloud Run boots fresh containers from OCI layers.
 - **Mitigations**:
   1. Enable **`startup_cpu_boost = true`** (enabled by default in our Terraform module), temporarily doubling/quadrupling vCPU during container `INIT` phase before `/invocation/next` marks the instance ready.
-  2. Because `aws-lambda-shim` blocks Cloud Run's startup probe until `aws-lambda-ric` finishes running top-level handler imports / static initializers and calls `/invocation/next`, **100% of module initialization runs under boosted startup CPU** before the first request is routed!
+  2. Because `serverless-runtime-shims` blocks Cloud Run's startup probe until `aws-lambda-ric` finishes running top-level handler imports / static initializers and calls `/invocation/next`, **100% of module initialization runs under boosted startup CPU** before the first request is routed!
   3. For p99 `<50 ms` synchronous APIs in Java/.NET, enable AppCDS / ReadyToRun (`PublishReadyToRun=true`), GraalVM Native Image, or `min_instance_count >= 1`.
 
 ### 7.4 Payload Size Limits Comparison
@@ -393,5 +393,5 @@ module "order_processor_function" {
   - If an SQS/S3-triggered Lambda takes **12 minutes (`720s`)** to transcode a video, Cloud Run will happily keep running it for 12 minutes—**however**, Pub/Sub Push's maximum ACK deadline (`600s`) expires at minute 10:00, causing Pub/Sub to assume delivery failed and **push a duplicate copy of the event** while the first execution is still running!
   - **Mandatory Rule**:
     - For async functions with timeout **`<= 580s`**: Standard **Eventarc / Pub/Sub Push** works natively (Terraform asserts `ack_deadline_seconds >= timeout_seconds + 10`).
-    - For async functions with timeout **`580s < T <= 1,800s` (30m)**: Route events via **Cloud Tasks HTTP Targets** (supports up to 30-minute dispatch deadlines) or enable **`SHIM_PUBSUB_MODE=STREAMING_PULL`** inside `aws-lambda-shim` (where the Go shim pulls via gRPC `StreamingPull` and continuously sends `ModifyAckDeadline` heartbeats for up to **60 minutes**!).
-    - For batch workloads requiring **`>60m` (up to 24 hours / 168 hours)**: Deploy the same container image + `aws-lambda-shim --oneshot-job` as a **Cloud Run Job** triggered by Eventarc / Workflows!
+    - For async functions with timeout **`580s < T <= 1,800s` (30m)**: Route events via **Cloud Tasks HTTP Targets** (supports up to 30-minute dispatch deadlines) or enable **`SHIM_PUBSUB_MODE=STREAMING_PULL`** inside `serverless-runtime-shims` (where the Go shim pulls via gRPC `StreamingPull` and continuously sends `ModifyAckDeadline` heartbeats for up to **60 minutes**!).
+    - For batch workloads requiring **`>60m` (up to 24 hours / 168 hours)**: Deploy the same container image + `serverless-runtime-shims --oneshot-job` as a **Cloud Run Job** triggered by Eventarc / Workflows!

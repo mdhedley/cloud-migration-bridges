@@ -9,7 +9,7 @@
 | **Stage 1 Runtime** | Go 1.24 (`gcr.io/distroless/static-debian12:nonroot`, static binary `< 21 MB` / `< 30 MB` image) |
 | **Stage 2 / Graduation Support** | Direct Stage 1 &rarr; Stage 3 native GCP + optional `sdks/*/core` (`Stage2SDKConfig`, `Stage2Envelope`, `.native`, `with_audit_actor`) across Python, TypeScript, Java, C#/.NET, Go |
 | **Default Wire Representation** | `BILINGUAL_NATIVE` (CloudEvents v1.0 Binary/Structured Mode; Opt-in `STRICT_ENVELOPE`) |
-| **Default Topology** | Localhost Sidecar (`127.0.0.1:4567`), Optional VPC-Internal Cloud Run Gateway |
+| **Default Topology** | Localhost Sidecar (`127.0.0.1:8085`), Optional VPC-Internal Cloud Run Gateway |
 
 ---
 
@@ -17,7 +17,7 @@
 
 `aws-eventbridge` translates **Amazon EventBridge** custom and default event buses, content-based Event Patterns, input transformations, and target deliveries onto **Google Cloud Eventarc Advanced** (Message Buses, CEL Enrollments, and Pipelines) and **Google Cloud Pub/Sub**.
 
-1. **Stage 1 — Zero-Code Go Wire-Protocol Bridge**: Unmodified applications using AWS EventBridge SDKs configure `AWS_ENDPOINT_URL_EVENTBRIDGE=http://127.0.0.1:4567` (and `AWS_ENDPOINT_URL_STS=http://127.0.0.1:4567` when using STS session federation). The Go bridge accepts `X-Amz-Target: AWSEvents.*` (`application/x-amz-json-1.1`) as well as Smithy RPC v2 CBOR (`application/cbor`), enforces 3-mode caller identity verification and 4-layer Cloud Audit attribution (`FEDERATED_PRINCIPAL`, `VERIFIED_HMAC_MAPPING`, or `127.0.0.1`-only `WORKLOAD_PASSTHROUGH`), validates entry sizes and JSON `Detail` objects, converts events into clean **CloudEvents v1.0** (`BILINGUAL_NATIVE`), and publishes them over gRPC to Eventarc Advanced (`Publisher.PublishEvents`) or Cloud Pub/Sub.
+1. **Stage 1 — Zero-Code Go Wire-Protocol Bridge**: Unmodified applications using AWS EventBridge SDKs configure `AWS_ENDPOINT_URL_EVENTBRIDGE=http://127.0.0.1:8085` (and `AWS_ENDPOINT_URL_STS=http://127.0.0.1:8085` when using STS session federation). The Go bridge accepts `X-Amz-Target: AWSEvents.*` (`application/x-amz-json-1.1`) as well as Smithy RPC v2 CBOR (`application/cbor`), enforces 3-mode caller identity verification and 4-layer Cloud Audit attribution (`FEDERATED_PRINCIPAL`, `VERIFIED_HMAC_MAPPING`, or `127.0.0.1`-only `WORKLOAD_PASSTHROUGH`), validates entry sizes and JSON `Detail` objects, converts events into clean **CloudEvents v1.0** (`BILINGUAL_NATIVE`), and publishes them over gRPC to Eventarc Advanced (`Publisher.PublishEvents`) or Cloud Pub/Sub.
 2. **Stage 2 (Optional `sdks/*/core` Config & Audit Helper)**: Tier-B bridges do not ship separate Stage 2 wrapper packages; instead, teams graduating incrementally wrap native Google Cloud Eventarc Publishing & Pub/Sub clients with `Stage2Envelope` and `Stage2SDKConfig` from `sdks/*/core` to preserve `stage2_sdk_config` binding, `with_audit_actor(...)`, and `.native` access.
 3. **Stage 3 — Pure Native Eventarc & CloudEvents**: Cloud Run services, GKE workloads, Cloud Workflows, and Pub/Sub consumers emit and receive standard **CloudEvents v1.0** natively on the exact same Eventarc Message Bus—zero dual-bus bridging or schema translation required.
 
@@ -25,16 +25,12 @@
 flowchart LR
     subgraph Stage1["Stage 1: Unmodified Producer Pod"]
         App1["Producer App (AWS EventBridge SDK)"]
-        Bridge["Go Wire Bridge (127.0.0.1:4567)"]
+        Bridge["Go Wire Bridge (127.0.0.1:8085)"]
         App1 -->|"AWSEvents.PutEvents (JSON 1.1 / CBOR)"| Bridge
     end
 
-    subgraph Stage2["Stage 2: Wrapper SDK Producer"]
-        App2["Hybrid App (Bridge SDK + .native)"]
-    end
-
-    subgraph Stage3["Stage 3: Native CloudEvents"]
-        App3["Native App (CloudEvents SDK / GCP Services)"]
+    subgraph Stage3["Stage 3: Native CloudEvents (+ Optional sdks/*/core)"]
+        App3["Native App (Eventarc / CloudEvents SDK + Optional Stage2Envelope)"]
     end
 
     subgraph GCP["Google Cloud Platform (Federated Principal / ADC)"]
@@ -48,8 +44,7 @@ flowchart LR
     end
 
     Bridge -->|"gRPC PublishEvents"| Bus
-    App2 -->|"gRPC PublishEvents"| Bus
-    App3 -->|"Native CloudEvents"| Bus
+    App3 -->|"Native CloudEvents (gRPC PublishEvents)"| Bus
     Bus --> Enroll1
     Bus --> Enroll2
     Enroll1 --> Pipe1
@@ -73,8 +68,8 @@ flowchart LR
 > Per the AWS SDK Service-Specific Endpoints SEP, all official AWS SDKs (`botocore`/Python, JS v3, Java v2, Go v2, .NET, AWS CLI v2) derive service-specific endpoint environment variables from the Smithy **`serviceId`** (uppercased with spaces replaced by `_`), **not** from the client constructor name (`events`). Because Amazon EventBridge's Smithy `serviceId` is **`"EventBridge"`**, the official service-specific endpoint override variable is **`AWS_ENDPOINT_URL_EVENTBRIDGE`** (empirically verified with `botocore`; `AWS_ENDPOINT_URL_EVENTS` is silently ignored).
 
 ```bash
-export AWS_ENDPOINT_URL_EVENTBRIDGE="http://127.0.0.1:4567"
-export AWS_ENDPOINT_URL_STS="http://127.0.0.1:4567" # Built-in STS Broker for FEDERATED_PRINCIPAL
+export AWS_ENDPOINT_URL_EVENTBRIDGE="http://127.0.0.1:8085"
+export AWS_ENDPOINT_URL_STS="http://127.0.0.1:8085" # Built-in STS Broker for FEDERATED_PRINCIPAL
 export AWS_DEFAULT_REGION="us-east-1"
 
 # Mode A/B (FEDERATED_PRINCIPAL): SDK uses AWS_WEB_IDENTITY_TOKEN_FILE or AssumeRoleWithWebIdentity
@@ -131,7 +126,7 @@ Per [06-identity-and-audit-architecture.md](../../architecture/06-identity-and-a
 #### Request (`AWSEvents.PutEvents`)
 ```http
 POST / HTTP/1.1
-Host: 127.0.0.1:4567
+Host: 127.0.0.1:8085
 Content-Type: application/x-amz-json-1.1
 X-Amz-Target: AWSEvents.PutEvents
 
@@ -223,7 +218,7 @@ The bridge and its accompanying Terraform rule compiler (`eb_pattern_to_cel`) de
 ## 5. Message Representation: `BILINGUAL_NATIVE` vs. `STRICT_ENVELOPE`
 
 ### 5.1 `BILINGUAL_NATIVE` CloudEvents v1.0 Mapping (Default)
-Eventarc's native envelope **is** CNCF **CloudEvents v1.0**. By mapping EventBridge fields directly onto standard CloudEvents attributes and keeping `data` as the clean `Detail` JSON object, Stage 1, Stage 2, and Stage 3 producers/consumers interoperate seamlessly:
+Eventarc's native envelope **is** CNCF **CloudEvents v1.0**. By mapping EventBridge fields directly onto standard CloudEvents attributes and keeping `data` as the clean `Detail` JSON object, Stage 1 bridges and Stage 3 native Eventarc/Pub/Sub producers and consumers (optionally wrapped with `sdks/*/core`) interoperate seamlessly:
 
 | EventBridge `PutEvents` Field | CloudEvents v1.0 Attribute / Protobuf Field | Pub/Sub `PubsubMessage` Equivalent (`pubsub_hybrid`) | Value & Reversible Normalization Rules |
 | :--- | :--- | :--- | :--- |
@@ -265,7 +260,7 @@ When enabled bus-wide, `data` carries the full AWS EventBridge outer JSON envelo
 
 ## 7. Stage 1 &rarr; Stage 3 Direct Cutover & Optional `sdks/*/core` Helper (All 5 Languages)
 
-Because `aws-eventbridge` is a **Tier-B** low-call-site-density bridge, there are no separate Stage 2 EventBridge wrapper packages. Teams cut over directly from the **Stage 1 Go Gateway** to **native Google Cloud Eventarc Publishing / Pub/Sub SDKs** (`resources_only`), optionally wrapping the native GCP client in `Stage2Envelope` + `Stage2SDKConfig` from `sdks/*/core` for typed `stage2_sdk_config` loading and 4-layer `AuditHeaders` propagation:
+Because `aws-eventbridge` is a **Tier-B** low-call-site-density bridge, there are no separate Stage 2 EventBridge wrapper packages. Teams cut over directly from the **Stage 1 Go Gateway** to **native Google Cloud Eventarc Publishing / Pub/Sub SDKs** (`resources_only`), optionally wrapping the native GCP client in `Stage2Envelope` + `Stage2SDKConfig` from [`sdks/README.md`](../../../sdks/README.md#consumer-installation-pre-registry-050) (`sdks/*/core`) for typed `stage2_sdk_config` loading and 4-layer `AuditHeaders` propagation:
 
 | Language | `core` Package | Native GCP Client (`.native`) | `Stage2SDKConfig` / Envelope Helper |
 | :--- | :--- | :--- | :--- |
@@ -359,7 +354,7 @@ The Terraform module provisions **Eventarc Advanced Message Buses**, compiles AW
 | `region` | `string` | *(required)* | GCP Region for Eventarc Message Buses & Pipelines |
 | `event_buses` | `map(object)` | `{"default" = {}}` | Map of EventBridge bus names (`backend_mode = "eventarc_advanced" \| "pubsub_hybrid"`, `kms_key_name`) |
 | `rules` | `map(object)` | `{}` | Map of rules: `event_bus_name`, `event_pattern_json` (auto-compiled to CEL!), `enabled`, and `targets` list (`type = "cloud_run" \| "pubsub" \| "workflows" \| "http"`, `uri`, `enable_aws_envelope_transform`, `dlq_topic`, `max_retry_attempts`) |
-| `deployment_mode` | `string` | `"sidecar"` | `"sidecar"` (`127.0.0.1:4567`) or `"gateway"` (VPC-internal Cloud Run service) |
+| `deployment_mode` | `string` | `"sidecar"` | `"sidecar"` (`127.0.0.1:8085`) or `"gateway"` (VPC-internal Cloud Run service) |
 | `message_mode` | `string` | `"BILINGUAL_NATIVE"` | `"BILINGUAL_NATIVE"` or `"STRICT_ENVELOPE"` |
 | `auth_mode` | `string` | `"FEDERATED_PRINCIPAL"` | `"FEDERATED_PRINCIPAL"` (STS + SigV4 + Workforce/Workload Federation), `"VERIFIED_HMAC_MAPPING"`, or `"WORKLOAD_PASSTHROUGH"` (`127.0.0.1` only) |
 | `workforce_identity_pool_id` | `string` | `null` | GCP Workforce/Workload Identity Pool ID for `FEDERATED_PRINCIPAL` token exchange |
@@ -371,16 +366,16 @@ The Terraform module provisions **Eventarc Advanced Message Buses**, compiles AW
 #### Outputs (`outputs.tf`)
 | Output | Description |
 | :--- | :--- |
-| `sidecar_container_spec` | Container definition (`gcr.io/.../aws-eventbridge`, port `4567`, `< 30 MB` distroless) |
-| `client_env_vars` | `{ AWS_ENDPOINT_URL_EVENTBRIDGE = "http://127.0.0.1:4567", ... }` |
+| `sidecar_container_spec` | Container definition (`ghcr.io/mdhedley/cloud-migration-bridges/aws-eventbridge`, port `8085`, `< 30 MB` distroless) |
+| `client_env_vars` | `{ AWS_ENDPOINT_URL_EVENTBRIDGE = "http://127.0.0.1:8085", ... }` |
 | `message_bus_ids` | Map of logical bus name -> `projects/<id>/locations/<region>/messageBuses/<name>` |
 | `compiled_cel_expressions` | Diagnostic map showing each rule's AWS EventPattern -> compiled Eventarc CEL expression |
 
 #### Least-Privilege IAM Roles
 | Principal | GCP Role | Scope | Justification |
 | :--- | :--- | :--- | :--- |
-| Bridge / Stage 2 Producer SA | `roles/eventarc.publisher` | Specific Eventarc Message Buses | Publish CloudEvents via `Publisher.PublishEvents` |
-| Bridge / Stage 2 Producer SA *(if `pubsub_hybrid`)* | `roles/pubsub.publisher` | Specific Bus Pub/Sub Topics | High-throughput Pub/Sub publication |
+| Bridge / Stage 3 (`sdks/*/core`) Producer SA | `roles/eventarc.publisher` | Specific Eventarc Message Buses | Publish CloudEvents via `Publisher.PublishEvents` |
+| Bridge / Stage 3 (`sdks/*/core`) Producer SA *(if `pubsub_hybrid`)* | `roles/pubsub.publisher` | Specific Bus Pub/Sub Topics | High-throughput Pub/Sub publication |
 | Bridge SA | `roles/eventarc.viewer` | Project / Location | `DescribeEventBus`, `ListRules`, `ListTargetsByRule` |
 | Eventarc Pipeline SA | `roles/run.invoker` / `roles/workflows.invoker` / `roles/pubsub.publisher` | Specific Target Cloud Run / Workflows / Pub/Sub DLQ | Least-privilege downstream target invocation |
 

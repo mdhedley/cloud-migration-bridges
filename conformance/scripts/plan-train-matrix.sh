@@ -151,7 +151,20 @@ if [[ "${MODE}" == "promote" ]]; then
     exit 0
   fi
 
-  if git -c core.quotepath=false diff --quiet "${BASE_SHA_RESOLVED}..${TARGET_SHA_RESOLVED}" -- "${RUNTIME_PATHS[@]}"; then
+  UNPROMOTED_COUNT="$(git rev-list --count "${BASE_SHA_RESOLVED}..${TARGET_SHA_RESOLVED}")"
+  if [[ "${UNPROMOTED_COUNT}" -eq 0 ]]; then
+    echo "Target SHA (${TARGET_SHA_RESOLVED}) has 0 unpromoted commits ahead of base SHA (${BASE_SHA_RESOLVED}). Skipping train ($0)." >&2
+    emit_outputs "false" "false" "none" "${TARGET_SHA_RESOLVED}"
+    exit 0
+  fi
+
+  if git merge-base "${BASE_SHA_RESOLVED}" "${TARGET_SHA_RESOLVED}" >/dev/null 2>&1; then
+    DIFF_RANGE="${BASE_SHA_RESOLVED}...${TARGET_SHA_RESOLVED}"
+  else
+    DIFF_RANGE="${BASE_SHA_RESOLVED}..${TARGET_SHA_RESOLVED}"
+  fi
+
+  if git -c core.quotepath=false diff --quiet "${DIFF_RANGE}" -- "${RUNTIME_PATHS[@]}"; then
     echo "Docs-only delta between ${BASE_SHA_RESOLVED} and ${TARGET_SHA_RESOLVED}. Fast-forwarding ($0)." >&2
     emit_outputs "false" "true" "none" "${TARGET_SHA_RESOLVED}"
     exit 0

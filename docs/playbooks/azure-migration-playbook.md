@@ -1,6 +1,6 @@
 # Microsoft Azure to Google Cloud Migration Playbook
 
-End-to-end migration playbook for moving a Microsoft Azure workload (`.NET` on `AKS`, `Cosmos DB`, `Service Bus`, `Blob Storage`, `Event Grid`, `Key Vault`, and `Azure Functions`) onto Google Cloud Platform (`GKE Autopilot` / `Cloud Run`, `Firestore` / `Cloud Spanner`, `Cloud Pub/Sub`, `Cloud Storage`, `Eventarc`, and `Secret Manager`) with zero Day-1 data migration. The default recommended evolution path is **Stage 1 (`sidecar_spec`) &rarr; Stage 3 (`resources_only`)**, with **Stage 2** (`core` + Tier-A stateful SDKs) as an optional accelerator.
+End-to-end migration playbook for moving a Microsoft Azure workload (`.NET` on `AKS`, `Cosmos DB`, `Service Bus`, `Blob Storage`, `Event Grid`, `Key Vault`, and `Azure Functions`) onto Google Cloud Platform (`GKE Autopilot` / `Cloud Run`, `Firestore` / `Cloud Spanner`, `Cloud Pub/Sub`, `Cloud Storage`, `Eventarc`, and `Secret Manager`) with zero initial data migration. The default recommended evolution path is **Stage 1 (`sidecar_spec`) &rarr; Stage 3 (`resources_only`)**, with **Stage 2** (`core` + Tier-A stateful SDKs) as an optional accelerator.
 
 For Stage 1 &rarr; Stage 3 mechanics, see the [Stage 1 to Stage 3 Evolution Walkthrough](stage1-to-stage3-evolution.md) and the [Compatibility Portal](../portal/index.html).
 
@@ -31,7 +31,7 @@ bridge-compass plan-evolution ./services/azure-fulfillment --target-stage 3 --to
 
 ---
 
-## Stage 1: Day-1 GKE Autopilot & Cloud Run Cutover (Zero Code Rewrite)
+## Stage 1: Initial GKE Autopilot & Cloud Run Cutover (Zero Code Rewrite)
 
 ### 1.1 Federated Identity (`FEDERATED_PRINCIPAL`) & 4-Layer Audit
 
@@ -59,7 +59,7 @@ AZURE_APPCONFIG_ENDPOINT=http://127.0.0.1:8091
 ```
 
 Key reconciled wire behaviors guaranteed by the Stage 1 Azure bridges:
-- **Cosmos DB Native Loopback HTTPS (`F46a`) & Gateway Mode**: `azure-cosmos-nosql` serves native loopback HTTPS on `https://127.0.0.1:8082/` and exposes its CA certificate at `GET /_explorer/emulator.pem` (mirroring the official Cosmos emulator trust pattern). Always configure official Cosmos SDKs in **Gateway mode** (`ConnectionMode.Gateway`, `enableEndpointDiscovery: false`; see [`examples/quickstart-cosmos/`](../../examples/quickstart-cosmos/README.md)).
+- **Cosmos DB Native Loopback HTTPS & Gateway Mode**: `azure-cosmos-nosql` serves native loopback HTTPS on `https://127.0.0.1:8082/` and exposes its CA certificate at `GET /_explorer/emulator.pem` (mirroring the official Cosmos emulator trust pattern). Always configure official Cosmos SDKs in **Gateway mode** (`ConnectionMode.Gateway`, `enableEndpointDiscovery: false`; see [`examples/quickstart-cosmos/`](../../examples/quickstart-cosmos/README.md)).
 - **Service Bus AMQP WebSockets (`TransportType=AmqpWebSockets`)**: On Cloud Run (`sidecar_spec` or `cloud_run_internal`), configure `ServiceBusClientOptions { TransportType = ServiceBusTransportType.AmqpWebSockets }` over `:8084` (since Cloud Run ingress speaks HTTP/WebSockets; raw AMQP TCP `:5672` is available on `127.0.0.1:5672` in GKE native sidecars). [`//terraform/modules/azure-servicebus-queues`](../../terraform/modules/azure-servicebus-queues/README.md) sets `cpu_idle = false` automatically so lock renewal never throttles.
 - **Mixed-Endian `.NET Guid` Lock Tokens**: The Service Bus AMQP 1.0 bridge encodes and decodes 16-byte `delivery-tag` lock tokens using `.NET Guid` mixed-endian byte order (`Data1`/`Data2`/`Data3` little-endian, `Data4` big-endian) for lossless interoperability with `Azure.Messaging.ServiceBus`.
 - **Blob Storage 32-ary GCS `Compose` & CRC-64/NVME**: [`//terraform/modules/azure-blob-storage`](../../terraform/modules/azure-blob-storage/README.md) computes Rocksoft CRC-64/NVME little-endian checksums for `x-ms-content-crc64` and executes hierarchical 32-ary GCS `Compose` trees whenever `CommitBlockList` exceeds 32 staged blocks.

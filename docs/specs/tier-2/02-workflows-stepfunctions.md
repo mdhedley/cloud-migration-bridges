@@ -3,7 +3,6 @@
 | Metadata | Value |
 | :--- | :--- |
 | **Bridge ID / Slug** | `T2-02` / `workflows-stepfunctions` |
-| **Feature ID** | `F28` (Wave 4 — `M5.4b`) + `F43` (ASL Conformance Corpus) |
 | **Tier** | Tier-2 (Stateful Orchestration & Durable Workflows) |
 | **Source Services** | AWS Step Functions (Standard & Express Workflows, Amazon States Language `.asl.json`, Task Token Callbacks) & Azure Logic Apps / Durable Functions Orchestrations |
 | **Target GCP Services** | Google Cloud Workflows (`workflows.googleapis.com`, `workflowexecutions.googleapis.com` + Native Callbacks) & Google Cloud Tasks (Distributed Map / Delayed Dispatch) |
@@ -31,10 +30,12 @@ bridges/
 │       └── main.go                     # Standalone zero-CGO CLI compiling .asl.json -> .workflows.yaml
 └── internal/workflows/
     ├── asl/
+    │   ├── doc.go                      # Package GoDoc overview
     │   ├── parser.go                   # Strict ASL JSON parser & structural validator (zero panics!)
     │   ├── compiler.go                 # Emits Cloud Workflows YAML (main/steps/switch/parallel/try/callbacks)
     │   ├── jsonpath.go                 # 5-stage ASL I/O path pipeline + 18 States.* intrinsic compilers
-    │   └── asl_test.go                 # Unit + F43 conformance tests
+    │   └── asl_test.go                 # Unit & ASL conformance tests
+    ├── doc.go                          # Package GoDoc overview
     ├── config.go                       # WORKFLOWS_ENDPOINT, ARN-to-Workflow resolver, idempotency TTL
     ├── handler.go                      # Dual X-Amz-Target (AWSStepFunctions.* & AmazonStatesService.*) handler
     ├── tasktoken.go                    # Base64url + optional HMAC-SHA256 taskToken codec ({execArn, callbackUrl})
@@ -49,9 +50,9 @@ bridges/
 
 ## 2. Build-Time Component: `bridge-asl-transpiler` CLI Specification
 
-### 2.1 Dual CLI Invocation Contract (Mandatory for CI & `E2E-T1-F28-03` / `E2E-T2-F28-02`)
+### 2.1 Dual CLI Invocation Contract
 
-`bridges/cmd/bridge-asl-transpiler/main.go` (built via `go -C bridges build -o ../bin/bridge-asl-transpiler ./cmd/bridge-asl-transpiler`) MUST accept **both** invocation styles seamlessly:
+`bridges/cmd/bridge-asl-transpiler/main.go` (built via `go -C bridges build -o ../bin/bridge-asl-transpiler ./cmd/bridge-asl-transpiler`) accepts **both** invocation styles seamlessly (as well as `--help`/`-h` and `--version`/`-v`):
 
 ```bash
 # Form 1 — Positional CLI (writes YAML to stdout by default, or to -o / --output if provided):
@@ -62,7 +63,7 @@ bridge-asl-transpiler ./order-saga.asl.json -o ./order-saga.workflows.yaml
 bridge-asl-transpiler transpile --input ./order-saga.asl.json --output ./order-saga.workflows.yaml [--strict]
 ```
 
-#### Validation & Error Handling Invariants (`E2E-T2-F28-02`)
+#### Validation & Error Handling Invariants
 - **Malformed JSON:** Exits with code `1` (never `0`, never `panic:`), printing `asl parse error: invalid JSON: ...` to `stderr`.
 - **Missing `StartAt` / Dangling `Next` / Unknown State `Type`:** Exits with code `1` (never CLI usage error), printing `unsupported or invalid ASL state type "<Type>" in state "<StateName>"` to `stderr`.
 - **Payload Accumulation Warning:** Emits a structured comment/warning when `ResultPath` appends inside unbounded loops approaching Cloud Workflows' `512 KiB` variable memory ceiling.
@@ -95,19 +96,19 @@ AWS_ENDPOINT_URL_STS=http://127.0.0.1:8093
 WORKFLOWS_ENDPOINT=https://workflowexecutions.googleapis.com # Overridden by MOCKGCP_URL in Layer 2 / E2E
 ```
 
-- **Mandatory Dual Target Prefix (`E2E-T1-F28-02`):** `handler.go` MUST accept `POST /` (`Content-Type: application/x-amz-json-1.0`) with **either** `X-Amz-Target: AWSStepFunctions.<Action>` **or** `X-Amz-Target: AmazonStatesService.<Action>`, plus AWS STS `Action=AssumeRole*` on the same port.
+- **Dual Target Prefix:** `handler.go` accepts `POST /` (`Content-Type: application/x-amz-json-1.0`) with **either** `X-Amz-Target: AWSStepFunctions.<Action>` **or** `X-Amz-Target: AmazonStatesService.<Action>`, plus AWS STS `Action=AssumeRole*` on the same port.
 
 ### 3.2 Operation-by-Operation Translation & Wire Error Semantics
 
 | Action | Request Payload | Cloud Workflows (`workflowexecutions/v1`) Mapping & Wire Contract |
 | :--- | :--- | :--- |
-| **`StartExecution`** | `{"stateMachineArn": "...", "name": "optional", "input": "{...}"}` | 1. **Validate `input` JSON (`E2E-T2-F28-02`):** If `input` is non-empty and not valid JSON, immediately return HTTP **`400`** `{"__type": "com.amazonaws.swf.service.v2.model#InvalidExecutionInput", "message": "Invalid State Machine Execution Input: ..."}`.<br>2. **Name Idempotency Check (`E2E-T2-F28-02`):** Extract workflow ID from `stateMachineArn` (`arn:aws:states:{r}:{acct}:stateMachine:{wfName}`). If `name` is provided and `(stateMachineArn, name)` already ran within the 90-day window: if `sha256(canonical(input))` matches and execution is active/succeeded, return idempotent **`200`** `{executionArn, startDate}`; if `input` **differs**, return HTTP **`400`** `{"__type": "com.amazonaws.swf.service.v2.model#ExecutionAlreadyExists", "message": "Execution Already Exists: ..."}`!<br>3. **Execute:** `POST /v1/projects/{p}/locations/{l}/workflows/{wfName}/executions` with `{"argument": input}`. Return `200` `{"executionArn": "arn:aws:states:{r}:{acct}:execution:{wfName}:{execId}", "startDate": <epoch_float_seconds>}` (plus `"taskToken"` helper field if `callbackId` is immediately issued in mock/callback mode). |
+| **`StartExecution`** | `{"stateMachineArn": "...", "name": "optional", "input": "{...}"}` | 1. **Validate `input` JSON:** If `input` is non-empty and not valid JSON, immediately return HTTP **`400`** `{"__type": "com.amazonaws.swf.service.v2.model#InvalidExecutionInput", "message": "Invalid State Machine Execution Input: ..."}`.<br>2. **Name Idempotency Check:** Extract workflow ID from `stateMachineArn` (`arn:aws:states:{r}:{acct}:stateMachine:{wfName}`). If `name` is provided and `(stateMachineArn, name)` already ran within the 90-day window: if `sha256(canonical(input))` matches and execution is active/succeeded, return idempotent **`200`** `{executionArn, startDate}`; if `input` **differs**, return HTTP **`400`** `{"__type": "com.amazonaws.swf.service.v2.model#ExecutionAlreadyExists", "message": "Execution Already Exists: ..."}`!<br>3. **Execute:** `POST /v1/projects/{p}/locations/{l}/workflows/{wfName}/executions` with `{"argument": input}`. Return `200` `{"executionArn": "arn:aws:states:{r}:{acct}:execution:{wfName}:{execId}", "startDate": <epoch_float_seconds>}` (plus `"taskToken"` helper field if `callbackId` is immediately issued in mock/callback mode). |
 | **`StartSyncExecution`** | `{"stateMachineArn": "...", "name": "...", "input": "{...}"}` | Creates execution and polls/awaits completion (`10ms` → `200ms` exponential backoff up to `5m`), returning `{"executionArn": "...", "stateMachineArn": "...", "status": "SUCCEEDED"|"FAILED"|"TIMED_OUT", "startDate": ..., "stopDate": ..., "input": "...", "output": "..."}`. |
 | **`DescribeExecution`** | `{"executionArn": "..."}` | `GET /v1/projects/{p}/locations/{l}/workflows/{wfName}/executions/{execId}`. Maps Cloud Workflows `state` (`ACTIVE` → `"RUNNING"`, `SUCCEEDED` → `"SUCCEEDED"`, `FAILED` → `"FAILED"`, `CANCELLED` → `"ABORTED"`), returning `{"executionArn", "stateMachineArn", "name", "status", "startDate", "stopDate", "input", "output"}`. |
 | **`GetExecutionHistory`** | `{"executionArn": "...", "maxResults": 100, "reverseOrder": false}` | Calls `GET .../executions/{execId}` + `GET .../executions/{execId}/stepEntries`. Synthesizes ordered Step Functions history events starting with `{"id": 1, "type": "ExecutionStarted", "timestamp": ..., "executionStartedEventDetails": {"input": ...}}`, per-step `TaskStateEntered`/`TaskStateExited`, and terminal `ExecutionSucceeded`/`ExecutionFailed`/`ExecutionAborted`. |
 | **`ListExecutions`** | `{"stateMachineArn": "...", "statusFilter": "RUNNING"}` | `GET /v1/.../workflows/{wfName}/executions` filtered by mapped status, returning `{"executions": [...]}`. |
 | **`StopExecution`** | `{"executionArn": "...", "error": "...", "cause": "..."}` | `POST /v1/.../executions/{execId}:cancel` → `{"stopDate": <epoch_float_seconds>}`. |
-| **`SendTaskSuccess`** | `{"taskToken": "...", "output": "{...}"}` | Validates `output` is valid JSON (`400 InvalidOutput` if malformed). Decodes `taskToken` (supporting both structured JSON/HMAC-sealed callback URLs and `E2E-T4-12` base64url `executionArn` tokens mapped to active `callbackId` → `POST /_mockgcp/workflows/callbacks/{callbackId}` or live Cloud Workflows `callbackUrl`), waking the suspended workflow with `output` and returning `200 {}`. |
+| **`SendTaskSuccess`** | `{"taskToken": "...", "output": "{...}"}` | Validates `output` is valid JSON (`400 InvalidOutput` if malformed). Decodes `taskToken` (supporting both structured JSON/HMAC-sealed callback URLs and legacy base64url `executionArn` tokens mapped to active `callbackId` → `POST /_mockgcp/workflows/callbacks/{callbackId}` or live Cloud Workflows `callbackUrl`), waking the suspended workflow with `output` and returning `200 {}`. |
 | **`SendTaskFailure`** | `{"taskToken": "...", "error": "...", "cause": "..."}` | Invokes callback endpoint with `{"ok": false, "error": error, "cause": cause}` → `200 {}`. |
 | **`SendTaskHeartbeat`** | `{"taskToken": "..."}` | Checks execution is still `ACTIVE` (`400 TaskTimedOut` if `CANCELLED`/`FAILED`/`SUCCEEDED`) and updates lease heartbeat timestamp → `200 {}`. |
 | **`DescribeStateMachine` / `ListStateMachines`** | Discovery Read | `discovery_only`: Synthesizes response from configured workflow catalog / `GET /v1/projects/{p}/locations/{l}/workflows`. |
@@ -135,13 +136,13 @@ Wraps `../_shared` (`listen_port = 8093`, `source_cloud = "multi-cloud"`) and pr
 - `google_workflows_workflow` resources populated from transpiled `.workflows.yaml` definitions (`workflows` map input).
 - Optional `google_cloud_tasks_queue` for Distributed Map / high-fanout rate-limited dispatches (`enable_distributed_map_queue = true`).
 - Least-privilege IAM bindings (`roles/workflows.invoker`, `roles/workflows.viewer`, and conditional `roles/cloudtasks.enqueuer`).
-- Hermetic `tests/module.tftest.hcl` verifying `sidecar_spec`, `cloud_run_internal`, `resources_only`, and rejecting `cloud_run_internal` + `WORKLOAD_PASSTHROUGH` (`E2E-T1-F28-05`, `E2E-T2-F28-05`).
+- Hermetic `tests/module.tftest.hcl` verifying `sidecar_spec`, `cloud_run_internal`, `resources_only`, and rejecting `cloud_run_internal` + `WORKLOAD_PASSTHROUGH`.
 
 ---
 
-## 5. Mandatory Verification Gates
+## 5. Verification Gates
 
 1. `go -C bridges test -race ./internal/workflows/... ./cmd/bridge-asl-transpiler/...`
-2. `F43` ASL conformance corpus (`make test-asl-events` across `Choice`, `Retry`/`Catch`, `Parallel`, `Map`, 5-stage I/O paths, and 18 `States.*` intrinsics).
+2. ASL conformance corpus (`make test-asl-events` across `Choice`, `Retry`/`Catch`, `Parallel`, `Map`, 5-stage I/O paths, and 18 `States.*` intrinsics).
 3. All 5 `sdks/*/core` test suites + `terraform test` in `terraform/modules/workflows-stepfunctions`.
-4. Opaque-box E2E tests: `E2E-T1-F28-02`, `E2E-T1-F28-03`, `E2E-T1-F28-05`, `E2E-T2-F28-02`, `E2E-T2-F28-05`, and `E2E-T4-12`.
+4. Opaque-box E2E suite (`conformance/e2e/run_e2e.py`) covering Step Functions execution/idempotency, ASL transpilation, callback task tokens, and Terraform module constraints.

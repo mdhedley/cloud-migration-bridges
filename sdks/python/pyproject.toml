@@ -2,7 +2,12 @@
 name = "cloud-migration-bridges-workspace"
 version = "0.5.0"
 description = "Python Stage 2 source-compatible Cloud Migration Bridges SDK workspace"
+readme = "README.md"
 requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+authors = [
+    { name = "mdhedley" },
+]
 dependencies = [
     "cloud-migration-bridges-core",
     "cloud-migration-bridges-aws-dynamodb",
@@ -13,6 +18,11 @@ dependencies = [
     "cloud-migration-bridges-azure-servicebus-queues",
     "cloud-migration-bridges-secrets-config-kms",
 ]
+
+[project.urls]
+Homepage = "https://github.com/mdhedley/cloud-migration-bridges"
+Repository = "https://github.com/mdhedley/cloud-migration-bridges"
+Issues = "https://github.com/mdhedley/cloud-migration-bridges/issues"
 
 [dependency-groups]
 dev = [

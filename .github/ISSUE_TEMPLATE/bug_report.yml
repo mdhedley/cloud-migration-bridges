@@ -51,11 +51,11 @@ body:
   - type: input
     id: error_origin_header
     attributes:
-      label: X-Bridge-Error-Origin Header
-      description: Value of the X-Bridge-Error-Origin HTTP response header (or 'unknown').
+      label: X-Bridge-Error-Origin Header (Optional)
+      description: Value of the X-Bridge-Error-Origin HTTP response header, if applicable (leave blank for CLI, Terraform, or Stage 2 SDK bugs).
       placeholder: "e.g., bridge-auth, bridge-semantic-strict, gcp-upstream, unknown"
     validations:
-      required: true
+      required: false
 
   - type: textarea
     id: repro_snippet

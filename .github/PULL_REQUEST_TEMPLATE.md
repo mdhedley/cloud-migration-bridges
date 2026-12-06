@@ -24,5 +24,5 @@ Tier-A-Sync-Exempt: <slug> | single-lang-bugfix|stage1-wire-only|docs-or-refacto
 
 ## Verification Checklist
 - [ ] `PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_tier_a_parity.py --base origin/staging --head HEAD --format text` passed
-- [ ] `PYTHONDONTWRITEBYTECODE=1 python3 scripts/generate_portal.py --check` passed (if manifests/docs changed)
+- [ ] `PYTHONDONTWRITEBYTECODE=1 python3 scripts/generate_portal.py --check` passed (if manifests, docs, `bridges/pkg/querycore`, or `sdks/wasm` changed)
 - [ ] No pre-existing golden vector expectations mutated/weakened and no test skips added

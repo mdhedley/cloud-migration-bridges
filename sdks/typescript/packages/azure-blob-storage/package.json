@@ -3,6 +3,13 @@
   "version": "0.5.0",
   "description": "Stage 2 source-compatible Azure Blob Storage SDK backed by Cloud Storage with 4-layer audit attribution",
   "license": "Apache-2.0",
+  "author": "mdhedley",
+  "homepage": "https://github.com/mdhedley/cloud-migration-bridges/tree/main/sdks/typescript/packages/azure-blob-storage#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mdhedley/cloud-migration-bridges.git",
+    "directory": "sdks/typescript/packages/azure-blob-storage"
+  },
   "type": "module",
   "engines": {
     "node": ">=20.0.0"

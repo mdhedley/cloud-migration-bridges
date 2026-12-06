@@ -17,9 +17,6 @@ import (
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
 	opts := bridgeboot.Options{
 		BridgeName:        "azure-cosmos-nosql",
 		DefaultListenAddr: "127.0.0.1:8082",
@@ -28,6 +25,10 @@ func main() {
 		PrimaryEmulator:   gcpclient.ServiceFirestore,
 		EnableSTSBroker:   false,
 	}
+	bridgeboot.HandleCLIFlags(opts)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 
 	cfg, err := bridgeboot.LoadConfig(opts)
 	if err != nil {
