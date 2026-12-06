@@ -53,6 +53,9 @@ func TestCLIVersionAndHelp(t *testing.T) {
 	for _, args := range [][]string{
 		{"--version"},
 		{"-v"},
+		{"-version"},
+		{"--version=true"},
+		{"-version=true"},
 		{"transpile", "--version"},
 		{"transpile", "-v"},
 	} {
@@ -86,6 +89,9 @@ func TestCLIVersionAndHelp(t *testing.T) {
 	for _, args := range [][]string{
 		{"--help"},
 		{"-h"},
+		{"-help"},
+		{"--help=true"},
+		{"-help=true"},
 		{"transpile", "--help"},
 	} {
 		var out, errBuf bytes.Buffer
@@ -96,6 +102,25 @@ func TestCLIVersionAndHelp(t *testing.T) {
 		if !strings.Contains(out.String(), "Usage:") || !strings.Contains(out.String(), "--version") {
 			t.Fatalf("help %v unexpected stdout:\n%s", args, out.String())
 		}
+	}
+
+	// "--" end-of-options allows positional paths (including dash-prefixed names).
+	tmp := t.TempDir()
+	dashIn := filepath.Join(tmp, "-wf.asl.json")
+	dashOut := filepath.Join(tmp, "-wf.workflows.yaml")
+	if err := os.WriteFile(dashIn, []byte(`{"StartAt":"Ok","States":{"Ok":{"Type":"Pass","End":true}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := parseCLIArgs([]string{"--", "-wf.asl.json", "-wf.workflows.yaml"})
+	if err != nil || parsed.inputPath != "-wf.asl.json" || parsed.outputPath != "-wf.workflows.yaml" {
+		t.Fatalf("parseCLIArgs(--) = (%+v, %v)", parsed, err)
+	}
+	var ddOut, ddErr bytes.Buffer
+	if code := runWithIO([]string{"--", dashIn, dashOut}, &ddOut, &ddErr); code != 0 {
+		t.Fatalf("runWithIO(--) exit=%d stderr=%q", code, ddErr.String())
+	}
+	if raw, readErr := os.ReadFile(dashOut); readErr != nil || !strings.Contains(string(raw), "main:") {
+		t.Fatalf("runWithIO(--) output invalid: err=%v body=%q", readErr, string(raw))
 	}
 
 	var out, errBuf bytes.Buffer

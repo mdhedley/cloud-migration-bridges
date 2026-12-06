@@ -35,10 +35,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 	rest := args[1:]
 
 	switch subcmd {
-	case "-h", "--help", "help":
+	case "-h", "--help", "-help", "help":
 		printUsage(stdout)
 		return 0
-	case "-v", "--version", "version":
+	case "-v", "--version", "-version", "version":
+		if subcmd == "version" {
+			for _, a := range rest {
+				if a == "-h" || a == "--help" || a == "-help" {
+					fmt.Fprintf(stdout, "Usage:\n  %s\n", usageVersion)
+					return 0
+				}
+			}
+		}
 		fmt.Fprintf(stdout, "bridge-compass v%s\n", strings.TrimPrefix(Version, "v"))
 		return 0
 	case "scan":
@@ -196,7 +204,7 @@ func runReplay(args []string, stdout, stderr io.Writer) int {
 		"-output":                 true,
 		"-o":                      true,
 	}
-	flagArgs, _ := splitFlagsAndPositionals(args, valueFlags)
+	flagArgs, posArgs := splitFlagsAndPositionals(args, valueFlags)
 
 	fs := flag.NewFlagSet("replay", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -212,6 +220,10 @@ func runReplay(args []string, stdout, stderr io.Writer) int {
 
 	if err := fs.Parse(flagArgs); err != nil {
 		return handleParseError(fs, usageReplay, err, stdout, stderr)
+	}
+	if len(posArgs) > 0 {
+		fmt.Fprintf(stderr, "error: unexpected positional argument %q\n", posArgs[0])
+		return 2
 	}
 	if strings.TrimSpace(*capturePath) == "" {
 		fmt.Fprintln(stderr, "error: replay requires --capture <file>")
@@ -285,7 +297,7 @@ func runDoctor(args []string, stdout, stderr io.Writer) int {
 		"-output":         true,
 		"-o":              true,
 	}
-	flagArgs, _ := splitFlagsAndPositionals(args, valueFlags)
+	flagArgs, posArgs := splitFlagsAndPositionals(args, valueFlags)
 
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -300,6 +312,10 @@ func runDoctor(args []string, stdout, stderr io.Writer) int {
 
 	if err := fs.Parse(flagArgs); err != nil {
 		return handleParseError(fs, usageDoctor, err, stdout, stderr)
+	}
+	if len(posArgs) > 0 {
+		fmt.Fprintf(stderr, "error: unexpected positional argument %q\n", posArgs[0])
+		return 2
 	}
 	if strings.TrimSpace(*bridgeURL) == "" {
 		fmt.Fprintln(stderr, "error: doctor requires --bridge-url <url>")

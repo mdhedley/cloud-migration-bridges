@@ -107,11 +107,22 @@ func parseCLIArgs(args []string) (cliArgs, error) {
 	for i := 0; i < len(rest); i++ {
 		arg := rest[i]
 		switch {
-		case arg == "-h" || arg == "--help":
+		case arg == "-h" || arg == "--help" || arg == "-help" || arg == "--help=true" || arg == "-help=true":
 			out.help = true
 			return out, nil
-		case arg == "-v" || arg == "--version":
+		case arg == "-v" || arg == "--version" || arg == "-version" || arg == "--version=true" || arg == "-version=true":
 			out.version = true
+			return out, nil
+		case arg == "--":
+			for _, pos := range rest[i+1:] {
+				if out.inputPath == "" {
+					out.inputPath = pos
+				} else if out.outputPath == "" {
+					out.outputPath = pos
+				} else {
+					return out, fmt.Errorf("unexpected positional argument %q", pos)
+				}
+			}
 			return out, nil
 		case arg == "--strict":
 			out.strict = true

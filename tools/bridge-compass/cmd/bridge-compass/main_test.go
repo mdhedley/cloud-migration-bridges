@@ -372,7 +372,7 @@ func TestCLIDoctorAndPlanEvolutionMetrics(t *testing.T) {
 }
 
 func TestRunVersion(t *testing.T) {
-	for _, flag := range []string{"version", "--version", "-v"} {
+	for _, flag := range []string{"version", "--version", "-v", "-version"} {
 		var out, errBuf bytes.Buffer
 		code := run([]string{flag}, &out, &errBuf)
 		if code != 0 {
@@ -380,6 +380,22 @@ func TestRunVersion(t *testing.T) {
 		}
 		if got, want := strings.TrimSpace(out.String()), "bridge-compass v0.5.0"; got != want {
 			t.Fatalf("run(%q) = %q, want %q", flag, got, want)
+		}
+	}
+
+	for _, args := range [][]string{
+		{"-help"},
+		{"--help"},
+		{"-h"},
+		{"help"},
+		{"version", "--help"},
+		{"version", "-h"},
+		{"version", "-help"},
+	} {
+		var out, errBuf bytes.Buffer
+		code := run(args, &out, &errBuf)
+		if code != 0 || errBuf.Len() != 0 || !strings.Contains(out.String(), "Usage:") {
+			t.Fatalf("run(%v) failed: code=%d out=%q err=%q", args, code, out.String(), errBuf.String())
 		}
 	}
 }
@@ -455,6 +471,17 @@ func TestSubcommandHelp(t *testing.T) {
 		}
 		if out.Len() != 0 {
 			t.Fatalf("%s --no-such-flag unexpected stdout: %q", subcmd, out.String())
+		}
+	}
+
+	for _, args := range [][]string{
+		{"replay", "unexpected-positional"},
+		{"doctor", "unexpected-positional"},
+	} {
+		var out, errBuf bytes.Buffer
+		code := run(args, &out, &errBuf)
+		if code != 2 || out.Len() != 0 || !strings.Contains(errBuf.String(), "unexpected positional argument") {
+			t.Fatalf("%v: got code=%d out=%q err=%q, want code=2 unexpected positional argument", args, code, out.String(), errBuf.String())
 		}
 	}
 }

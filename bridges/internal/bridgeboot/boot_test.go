@@ -1280,6 +1280,19 @@ func TestHandleCLIFlagsWithArgs(t *testing.T) {
 		if !handled || code != 2 || !strings.Contains(errBuf.String(), "unexpected argument") || out.Len() != 0 {
 			t.Fatalf("unexpected argument: got (%v, %d, %q, %q)", handled, code, out.String(), errBuf.String())
 		}
+
+		for _, args := range [][]string{
+			{"--", "--help"},
+			{"--", "--unknown"},
+			{"--", "foo"},
+		} {
+			out.Reset()
+			errBuf.Reset()
+			handled, code = HandleCLIFlagsWithArgs(stdOpts, args, &out, &errBuf)
+			if !handled || code != 2 || !strings.Contains(errBuf.String(), "unexpected argument") || out.Len() != 0 {
+				t.Fatalf("double-dash trailing args %v: got (%v, %d, %q, %q)", args, handled, code, out.String(), errBuf.String())
+			}
+		}
 	})
 
 	t.Run("serverless_shims_boundary", func(t *testing.T) {

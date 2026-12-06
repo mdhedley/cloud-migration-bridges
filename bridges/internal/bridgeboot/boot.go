@@ -436,8 +436,15 @@ func HandleCLIFlagsWithArgs(opts Options, args []string, stdout, stderr io.Write
 	if stderr == nil {
 		stderr = os.Stderr
 	}
-	for _, a := range args {
+	for i, a := range args {
 		if a == "--" {
+			if opts.PassThroughChildArgs {
+				break
+			}
+			if i+1 < len(args) {
+				fmt.Fprintf(stderr, "error: unexpected argument %q (run with --help for usage)\n", args[i+1])
+				return true, 2
+			}
 			break
 		}
 		if !strings.HasPrefix(a, "-") || a == "-" {
