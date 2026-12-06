@@ -127,9 +127,29 @@ type Precondition struct {
 
 // Tx provides snapshot-isolated reads, range scans, and buffered conditional/atomic mutations.
 type Tx interface {
+	// Get reads the document identified by (collection, id) within the transaction,
+	// honoring uncommitted writes and deletes staged earlier in Tx. Missing or
+	// expired documents (ExpireAt <= now) return ErrNotFound.
 	Get(ctx context.Context, collection, id string) (*Document, error)
+
+	// Set evaluates precond against the transaction's view of (doc.Collection, doc.ID)
+	// and stages a copy of doc for atomic commit when RunTx succeeds. It returns
+	// ErrAlreadyExists if MustNotExist fails, ErrPreconditionFailed if MustExist or
+	// ExpectedUpdTime fails, and ErrTxUnsupported on Bigtable when staging more than
+	// one mutation.
 	Set(ctx context.Context, doc *Document, precond Precondition) error
+
+	// Delete evaluates precond against the transaction's view of (collection, id)
+	// and stages deletion for atomic commit when RunTx succeeds. It returns
+	// ErrAlreadyExists if MustNotExist fails, ErrPreconditionFailed if MustExist or
+	// ExpectedUpdTime fails, and ErrTxUnsupported on Bigtable when staging more than
+	// one mutation.
 	Delete(ctx context.Context, collection, id string, precond Precondition) error
+
+	// ScanRange returns non-expired documents in q.Collection matching q bounds in
+	// ascending (or descending when q.Descending is true) document-ID order,
+	// overlaying uncommitted writes and deletes staged in Tx. When q.Limit > 0, at
+	// most q.Limit documents are returned and the boolean indicates whether more exist.
 	ScanRange(ctx context.Context, q KeyRange) ([]*Document, bool, error)
 }
 
@@ -198,21 +218,67 @@ type ChangeEvent struct {
 // Store abstracts transactional KV/document/index/CDC operations across
 // MemoryStore (Dockerless local mode), Firestore, Spanner, and Bigtable.
 type Store interface {
+	// BackendName returns the active storage driver identifier
+	// ("memory", "firestore", "spanner", or "bigtable").
 	BackendName() string
+
+	// CollectionExists reports whether collection is registered or contains at least
+	// one document in the backing store.
 	CollectionExists(ctx context.Context, collection string) (bool, error)
+
+	// EnsureCollection idempotently registers collection in the store's metadata
+	// without issuing backend DDL.
 	EnsureCollection(ctx context.Context, collection string) error
+
+	// DeleteCollection removes all documents in collection along with its registration
+	// and buffered change history; it is idempotent when collection does not exist.
 	DeleteCollection(ctx context.Context, collection string) error
+
+	// ListCollections returns a lexicographically sorted slice of known or populated
+	// collection names.
 	ListCollections(ctx context.Context) ([]string, error)
 
+	// Get reads a single document by (collection, id) outside a transaction.
+	// Missing or expired documents (ExpireAt <= now) return ErrNotFound.
 	Get(ctx context.Context, collection, id string) (*Document, error)
+
+	// BatchGet fetches multiple documents from collection by ids and returns a map
+	// keyed by document ID. Missing or expired documents are omitted rather than
+	// returning ErrNotFound.
 	BatchGet(ctx context.Context, collection string, ids []string) (map[string]*Document, error)
+
+	// Put atomically replaces doc when precond is satisfied, returning
+	// ErrAlreadyExists on failed MustNotExist or ErrPreconditionFailed on failed
+	// MustExist or ExpectedUpdTime, and returns the committed document snapshot.
 	Put(ctx context.Context, doc *Document, precond Precondition) (*Document, error)
+
+	// Delete atomically removes (collection, id) when precond is satisfied and
+	// returns the pre-delete document snapshot if one existed (or nil if absent).
 	Delete(ctx context.Context, collection, id string, precond Precondition) (*Document, error)
+
+	// ScanRange returns non-expired documents in q.Collection matching q bounds in
+	// ascending (or descending when q.Descending is true) document-ID order. When
+	// q.Limit > 0, at most q.Limit documents are returned and the boolean indicates
+	// whether more matching documents exist.
 	ScanRange(ctx context.Context, q KeyRange) ([]*Document, bool, error)
+
+	// RunTx executes fn inside a transaction and commits all staged mutations
+	// atomically if fn returns nil, discarding them on error. Callers must ensure fn
+	// is retry-safe because Firestore and Spanner may re-invoke fn on contention.
+	// Bigtable supports at most one staged mutation per transaction and returns
+	// ErrTxUnsupported otherwise.
 	RunTx(ctx context.Context, fn func(ctx context.Context, tx Tx) error) error
 
+	// ReadChanges returns committed ChangeEvent records for collection with
+	// LSN > afterLSN in ascending LSN order (filtered to shardID when shardID >= 0),
+	// capped at limit when limit > 0, along with the last LSN observed (or afterLSN).
 	ReadChanges(ctx context.Context, collection string, shardID int, afterLSN int64, limit int) ([]ChangeEvent, int64, error)
+
+	// HealthCheck verifies connectivity and readiness of the backing store or
+	// configured emulator.
 	HealthCheck(ctx context.Context) error
+
+	// Close releases underlying backend client connections and resources.
 	Close() error
 }
 

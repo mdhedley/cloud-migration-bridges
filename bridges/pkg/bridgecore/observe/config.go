@@ -1,5 +1,3 @@
-// Package observe implements passive runtime AST skeleton observation and
-// pre-buffer sanitized traffic capture middleware (F35).
 package observe
 
 import (
