@@ -2,43 +2,177 @@
 
 Thank you for contributing to `cloud-migration-bridges`! Our mission is to make migrating from AWS and Microsoft Azure to Google Cloud Platform seamless, auditable, predictable, and dead-end-free.
 
-## 1. Spec-First Workflow & Branching Model
+Please review our [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md), [`GOVERNANCE.md`](GOVERNANCE.md), [`SUPPORT.md`](SUPPORT.md), and [`SECURITY.md`](SECURITY.md) before opening an issue or pull request.
 
-All feature, fix, and documentation PRs MUST target the **`staging`** branch (direct PRs to `main` are blocked by `base-branch-guard`; `main` is updated exclusively via certified `staging → main` promotion PRs).
+---
 
-Because every migration bridge spans coupled artifacts—a Go `1.24` Stage 1 wire proxy, optional Stage 2 language SDKs (40 packages across 5 languages: `5` `core` + `35` Tier-A stateful bridges; Tier-B uses Stage 1 → Stage 3 direct + `sdks/*/core`), a Terraform module, and a `bridge-compass` compatibility manifest—we enforce a **Spec-First Workflow**:
+## 1. Prerequisites & Toolchain
 
-1. **Update Specification & Manifest First:**
-   - Propose new API operations, backend profiles, or behavioral changes in [`docs/specs/`](docs/specs/) and update the corresponding JSON compatibility manifest in [`manifests/`](manifests/) (validated against [`manifests/schema.json`](manifests/schema.json)), syncing `tools/bridge-compass/internal/manifests/embedded/` and running `PYTHONDONTWRITEBYTECODE=1 python3 scripts/generate_portal.py --check`.
-2. **Add Golden Conformance Vectors:**
-   - Add language-neutral request/response, expression/SQL compilation, error-mapping, and `BILINGUAL_NATIVE` schema round-trip vectors in [`conformance/`](conformance/).
-3. **Implement Across Stage 1, Stage 2 (Two-Mode Tier-A Parity) & Terraform:**
-   - Stage 1 wire bridges are implemented in **Go `1.24`** under [`bridges/`](bridges/).
-   - For the 4 query/filter Tier-A bridges (`aws-dynamodb`, `azure-cosmos-nosql`, `aws-sqs-sns`, `azure-servicebus-queues`), implement query/filter logic once in pure Go `1.24` under `bridges/pkg/querycore/` and rebuild the embedded Wasm kernel via `./scripts/build_wasm_kernel.sh` (`sdks/wasm/bridge-kernel.wasm`). For the 3 streaming/crypto Tier-A bridges (`azure-blob-storage`, `aws-s3-advanced`, `secrets-config-kms`), maintain 6-way native parity across Stage 1 Go and all 5 Stage 2 SDKs (`scripts/check_tier_a_parity.py`).
-   - Terraform updates live under [`terraform/modules/<bridge-slug>`](terraform/modules/).
+> **Dev Container Ready:** Open the repository in VS Code Dev Containers or GitHub Codespaces using [`.devcontainer/devcontainer.json`](.devcontainer/devcontainer.json) to get all pinned toolchains pre-configured on Ubuntu 24.04.
 
-## 2. Core Architectural Guardrails (Must Not Be Violated)
+For local setups, match the CI toolchain pins below (you only need the language toolchains for the component you are modifying):
 
-Every contribution must uphold our core design invariants (see [`docs/architecture/01-system-architecture.md`](docs/architecture/01-system-architecture.md) and [`docs/architecture/06-identity-and-audit-architecture.md`](docs/architecture/06-identity-and-audit-architecture.md)):
+| Component | Required Version / Tooling | Notes |
+|---|---|---|
+| **Go** | **`Go 1.24`** (`GOTOOLCHAIN=local`) | Bridges, `querycore`, `bridge-compass`, `mockgcp`, Go SDKs. `Makefile` runs with `GOWORK=off GOTOOLCHAIN=local`. |
+| **Python** | **`Python 3.12`** + `uv`, `ruff`, `pyright` | Repo automation (`scripts/`, `conformance/scripts/`, `tools/maintbot/`) uses **Python 3.12 stdlib + `unittest` only** (zero external `pip` deps). Python SDK tests use `uv run --frozen pytest -v`. |
+| **TypeScript / Node.js** | **Node `22`** + **`pnpm 9`** | `sdks/typescript` workspace (`pnpm install --frozen-lockfile && pnpm run build && pnpm run typecheck && pnpm test`). |
+| **Java** | **JDK `21`** (Eclipse Temurin) + **Maven** | `sdks/java` (`mvn -B test`, compiled with `-Xlint:all -Werror`). |
+| **.NET** | **.NET SDK `8.0`** | `sdks/dotnet` (`dotnet test CloudMigrationBridges.sln --configuration Release --nologo`). |
+| **Terraform** | **Terraform `1.9.8`** + `tflint` | `terraform/modules/` validation and `terraform test` (isolated temp copy avoids polluting `.terraform/`). |
+| **Docker** *(Optional)* | Docker Engine + Compose v2 | Only needed for `make build-wasm-docker` or local Compose emulator quickstarts (`conformance/emulators/docker-compose.emulators.yml`). |
 
-- **No DNS Hijacking or MITM Certs:** Client routing relies strictly on standard SDK endpoint environment overrides (`AWS_ENDPOINT_URL*`, Azure connection strings/endpoints).
-- **3-Mode Non-Repudiable Identity & 4-Layer Cloud Audit (`AUTH_MODE`):** Bridges support `FEDERATED_PRINCIPAL` (Entra/OIDC JWKS + AWS STS `AssumeRole*` + verified SigV4 -> GCP Workforce/Workload Identity Federation `principalSubject`), `VERIFIED_HMAC_MAPPING`, and loopback-only `WORKLOAD_PASSTHROUGH`, stamping verified user principals across `principalSubject`, `X-Goog-Request-Reason`, `x-goog-custom-audit-*`, and locked audit sinks.
-- **`BILINGUAL_NATIVE` Default:** Stage 1 and Stage 2 must read and write native-idiomatic GCP data/messages so Stage 3 native GCP clients can operate on the exact same live resources concurrently without ETL (use `STRICT_ENVELOPE` only as an opt-in flag for documented edge cases).
-- **Pure GCP Runtime Translation:** Do not embed historical ETL or multi-cloud dual-write engines inside runtime bridge binaries.
-- **Terraform Owns Prod DDL:** Production defaults to `AUTO_PROVISION_DEV=false` (Data Plane + Read/Discovery Control Plane only).
+---
 
-## 3. Clean-Room & Licensing Requirements
+## 2. Repository Directory Map
 
-- All contributions are licensed under the **Apache License 2.0**.
-- Protocol parsers and SDK shims must be authored solely from **publicly documented AWS, Azure, OASIS AMQP 1.0, CloudEvents, and GCP API specifications** and tested against official open-source client SDKs (`boto3`, `@aws-sdk/*`, `Azure.*`, `cloud.google.com/go`).
-- Never copy proprietary or non-Apache-compatible source code into this repository.
+| Directory | Contents |
+|---|---|
+| [`bridges/`](bridges/README.md) | Go `1.24` Stage 1 runtime wire bridges (`cmd/`, `internal/`), `pkg/bridgecore/`, and Sans-I/O `pkg/querycore/`. |
+| [`tools/bridge-compass/`](tools/bridge-compass/README.md) | Go `1.24` pre-flight scanner, `init-terraform`, `doctor`, `replay`, and Category 0 `plan-evolution` CLI. |
+| [`sdks/`](sdks/README.md) | Optional Stage 2 polyglot SDKs (`python/`, `typescript/`, `java/`, `dotnet/`, `go/` — `40` packages) and `wasm/` kernel artifacts. |
+| [`terraform/modules/`](terraform/modules/) | 15 composable bridge Terraform modules + `_shared` core module. |
+| [`manifests/`](manifests/) | Compatibility manifests (`*.manifest.json`), [`schema.json`](manifests/schema.json), and [`tier-a-parity.json`](manifests/tier-a-parity.json). |
+| [`conformance/`](conformance/README.md) | Golden vectors, `mockgcp`, emulators, query/crypto/protocol/chaos/storage/bilingual/framework/cohort suites, and E2E runner. |
+| [`examples/`](examples/hero-demos/README.md) | Six 60-second local quickstart stacks (`quickstart-*`) and unmodified official-repo `hero-demos/`. |
+| [`scripts/`](scripts/) | Portal generator (`generate_portal.py`), Wasm build script (`build_wasm_kernel.sh`), Tier-A parity check, and PR checks. |
+| [`docs/`](docs/README.md) | Architecture guides, Tier-1/2 specs, playbooks, [`AGENT_ADOPTION.md`](docs/AGENT_ADOPTION.md), and static [`portal/`](docs/portal/index.html). |
 
-## 4. Pull Request Checklist
+---
 
-- [ ] PR targets `--base staging` (never directly `main`).
-- [ ] Relevant bridge spec in `docs/specs/` and manifest in `manifests/*.manifest.json` updated, embedded mirrors synced, and `PYTHONDONTWRITEBYTECODE=1 python3 scripts/generate_portal.py --check` passing.
-- [ ] If `bridges/pkg/querycore/` changed, `./scripts/build_wasm_kernel.sh --check` and `make bench-wasm` pass; `python3 scripts/check_tier_a_parity.py` passes.
-- [ ] Identity & Cloud Audit attribution fields (`principalSubject`, `X-Goog-Request-Reason`, service-native audit tags) preserved across all operations.
+## 3. Branching & Pull Request Workflow (`staging`)
+
+1. **Always branch from `origin/staging`:**
+   ```bash
+   git fetch origin
+   git checkout -b feat/my-change origin/staging
+   ```
+2. **Always target `--base staging`:**
+   - Direct PRs (including fork PRs) targeting `main` are rejected by `base-branch-guard`. `main` is updated exclusively via certified `staging -> main` promotion PRs.
+3. **Complete the PR template honestly:**
+   - Fill out [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md), including the **Author Comprehension & AI Disclosure** and **Tier-A Parity (`tier-a-parity.v2`)** sections.
+   - This repository does **not** require a DCO `Signed-off-by` bot trailer.
+
+---
+
+## 4. Local Development & Testing (Dockerless & Single-Bridge)
+
+Run `make help` at the repository root to view all targets and variables. Most unit and integration loops require **zero Docker containers** and **zero cloud credentials**:
+
+- **Test a single bridge (Go vet + `-race`, plus its `querycore` package when applicable):**
+  ```bash
+  make test-bridge BRIDGE=aws-dynamodb
+  # Or directly inside bridges/:
+  cd bridges && GOWORK=off GOTOOLCHAIN=local go test -race -count=1 ./internal/ddb/...
+  ```
+- **Run a Stage 1 bridge locally without Docker using the in-memory store (`nosqlstore.NewMemoryStore`):**
+  ```bash
+  cd bridges && BRIDGE_STORE_DRIVER=memory AUTH_MODE=WORKLOAD_PASSTHROUGH AUTO_PROVISION_DEV=true \
+    GOWORK=off GOTOOLCHAIN=local go run ./cmd/aws-dynamodb
+  ```
+- **Run Dockerless Layer 2 integration tests against pure-Go `mockgcp` (`conformance/mockgcp/cmd/mockgcp`):**
+  ```bash
+  make test-integration
+  ```
+- **Run all Go modules or the full Layer 1 unit suite:**
+  ```bash
+  make test-go      # go vet + go test -race across bridges, bridgecore, querycore, bridge-compass, mockgcp, Go SDKs
+  make test-unit    # test-go + Python (uv/pytest), TypeScript (pnpm), Java (mvn), .NET, isolated Terraform tests, E2E self-test
+  ```
+- **Formatting, linting, and E2E verification:**
+  ```bash
+  make fmt-check
+  make lint
+  PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --self-test
+  PYTHONDONTWRITEBYTECODE=1 python3 conformance/e2e/run_e2e.py --feature F27
+  ```
+  Python scripts in `scripts/`, `conformance/scripts/`, and `tools/maintbot/` must also pass `ruff` and `pyright` using Python 3.12 stdlib only.
+
+---
+
+## 5. Rebuilding the Wasm Kernel & Regenerating the Portal
+
+The four query/filter Tier-A bridges (`aws-dynamodb`, `azure-cosmos-nosql`, `aws-sqs-sns`, `azure-servicebus-queues`) execute one canonical pure Go `1.24` engine in `bridges/pkg/querycore/` compiled to `sdks/wasm/bridge-kernel.wasm`.
+
+Reproducible builds are pinned to **`go1.24.13`** and **`binaryen` `version 108`** (`wasm-opt -O3 --enable-bulk-memory --enable-sign-ext`) with a `<= 2.0 MB` gzip-9 size budget:
+
+- **Recommended reproducible Docker build (rebuilds Wasm, verifies `--check`, and regenerates/checks `docs/portal/`):**
+  ```bash
+  make build-wasm-docker
+  ```
+- **Native host build (when `go1.24.13` and `binaryen` `version 108` are installed locally; supports Linux `sha256sum` and macOS `shasum -a 256`):**
+  ```bash
+  ./scripts/build_wasm_kernel.sh
+  ./scripts/build_wasm_kernel.sh --check
+  make bench-wasm
+  ```
+- **Sync manifests & regenerate the interactive portal (whenever `manifests/*.manifest.json`, `bridges/pkg/querycore/`, or `sdks/wasm/` change):**
+  ```bash
+  make sync-manifests
+  # Or check determinism directly:
+  PYTHONDONTWRITEBYTECODE=1 python3 scripts/generate_portal.py --check
+  ```
+
+---
+
+## 6. How to Add a New API Operation or Query Function
+
+Before writing code, check whether your proposed operation falls within the **80/20 Data-Plane Scope Freeze** (see [`GOVERNANCE.md`](GOVERNANCE.md) and [`docs/architecture/08-platform-drift-and-production-resilience.md`](docs/architecture/08-platform-drift-and-production-resilience.md)):
+
+> **Intentionally Frozen (Do NOT Implement at Runtime):**
+> Mutating DDL (`CreateTable`, `DeleteTable`, `UpdateTable`, queue/bucket/key creation in production), account/billing administration, cross-region replication control, and niche proprietary extensions belong in **Terraform** (`terraform/modules/<slug>`) or **Stage 3 native GCP**. They must remain classified as `"ddl_guarded"` or `"unsupported"` in `manifests/*.manifest.json`.
+>
+> **Welcome Contributions:**
+> - Missing **data-plane** operations or startup read-only **discovery** operations (`"supported"` / `"discovery_only"`)
+> - Query, filter, expression, or built-in function parity in `bridges/pkg/querycore/` (`ddbcore`, `cosmoscore`, `snscore`, `sbcore`)
+> - Backend pushdown optimizations in `bridges/internal/nosqlstore/` (`firestore.go`, `spanner.go`, `bigtable.go`, `memory.go`)
+> - Framework/ORM test cases (`conformance/frameworks/`), `bridge-compass` rules, Terraform module enhancements, and quickstart examples
+
+### 5-Step Implementation Workflow
+
+Because every bridge spans coupled artifacts, follow this **Spec-First Workflow**:
+
+1. **Update Spec & Manifest First:**
+   - Update the bridge specification in [`docs/specs/`](docs/specs/tier-1/) and classify the operation in `manifests/<bridge>.manifest.json` (validated against [`manifests/schema.json`](manifests/schema.json)).
+   - Run `make sync-manifests` to sync `tools/bridge-compass/internal/manifests/embedded/` and verify `scripts/generate_portal.py --check`.
+2. **Add a Failing Golden Vector First:**
+   - Add language-neutral request/response, query/filter, error-mapping, or `BILINGUAL_NATIVE` round-trip cases under [`conformance/vectors/`](conformance/vectors/). Never mutate or weaken pre-existing `expected` vector outputs.
+3. **Implement According to Bridge Tier ([`manifests/tier-a-parity.json`](manifests/tier-a-parity.json)):**
+   - **Wasm-backed Tier-A bridges (`aws-dynamodb`, `azure-cosmos-nosql`, `aws-sqs-sns`, `azure-servicebus-queues`):** Implement query/filter logic **once** in `bridges/pkg/querycore/{ddbcore,cosmoscore,snscore,sbcore}/` (and Stage 1 wire/store wiring in `bridges/internal/{ddb,cosmos,sqssns,servicebus}/` + `nosqlstore/`), then rebuild Wasm via `make build-wasm-docker` (or `./scripts/build_wasm_kernel.sh`). Modify `sdks/{python,typescript,java,dotnet}/core/` host bindings only if `querycore/{abi,batchcodec}/` or `cmd/wasmkernel/` exports change.
+   - **Native 6-way Tier-A bridges (`azure-blob-storage`, `aws-s3-advanced`, `secrets-config-kms`):** Synchronize Stage 1 (`bridges/internal/{azblob,s3adv,secretskms}/`) and all five Stage 2 SDKs (Go, Python, TypeScript, Java, .NET) against the shared golden vector.
+   - **Tier-B & Tier-2 Stage 1 bridges (`aws-eventbridge`, `azure-eventgrid`, `aws-kinesis`, `azure-eventhubs`, `serverless-runtime-shims`, `genai-bedrock-aoai`, `workflows-stepfunctions`, `identity-cognito-entra`):** Implement in `bridges/internal/<pkg>/` only (no separate Stage 2 wrapper packages).
+4. **Verify Parity, Formatting & Test Suites:**
+   ```bash
+   make test-bridge BRIDGE=<slug>
+   PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_tier_a_parity.py --base origin/staging --head HEAD --format text
+   make test-queries      # When touching querycore or nosqlstore pushdowns
+   make fmt-check
+   make lint
+   ```
+   For Tier-A changes across languages, run the `testCommands` listed in `manifests/tier-a-parity.json` (or `make test-unit`). If modifying Terraform under [`terraform/modules/`](terraform/modules/), also verify `tflint`, `terraform validate`, and `terraform test` in an isolated temp copy (as `make test-unit` does).
+5. **Open a PR to `staging`:**
+   - Complete [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md). Do not add `Tier-A-Sync-Exempt:` trailers unless approved for an explicit single-language bugfix or docs/wire-only change.
+
+---
+
+## 7. Core Architectural Guardrails & Clean-Room Licensing
+
+Every contribution must uphold the invariants in [`docs/architecture/01-system-architecture.md`](docs/architecture/01-system-architecture.md) and [`docs/architecture/06-identity-and-audit-architecture.md`](docs/architecture/06-identity-and-audit-architecture.md):
+
+- **No DNS Hijacking or MITM Certs:** Client routing relies strictly on standard SDK endpoint environment overrides (`AWS_ENDPOINT_URL_*`, Azure endpoints/connection strings).
+- **3-Mode Non-Repudiable Identity & 4-Layer Cloud Audit (`AUTH_MODE`):** Preserve verified principal attribution (`principalSubject`, `X-Goog-Request-Reason`, `x-goog-custom-audit-*`, and locked audit sinks) across `FEDERATED_PRINCIPAL`, `VERIFIED_HMAC_MAPPING`, and loopback-guarded `WORKLOAD_PASSTHROUGH`.
+- **`BILINGUAL_NATIVE` Default:** Stage 1 and Stage 2 must read and write idiomatic GCP schemas/messages concurrently with Stage 3 native clients without ETL (`STRICT_ENVELOPE` is opt-in only).
+- **Strict Semantics & Terraform-Owned Prod DDL:** Default to `BRIDGE_SEMANTIC_MODE=strict` (`X-Bridge-Error-Origin: bridge-semantic-strict`) and `AUTO_PROVISION_DEV=false` in production.
+- **Clean-Room & Permissive Licensing (`Apache-2.0`):** All contributions are licensed under the [Apache License 2.0](LICENSE). Protocol parsers and SDK shims must be authored solely from publicly documented specifications and tested against official open-source client SDKs. Imported conformance test corpora must use permissive licenses (`Apache-2.0`, `MIT`, `MIT-0`, `BSD-3-Clause`) with attribution in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and [`NOTICE`](NOTICE)—copyleft (`AGPL-3.0`/`GPL`) and source-available (`SSPL`/`BSL`) test sources are strictly prohibited.
+
+---
+
+## 8. Pull Request Checklist
+
+- [ ] PR branches from `origin/staging` and targets `--base staging` (never `main`).
+- [ ] Relevant spec (`docs/specs/`) and manifest (`manifests/*.manifest.json`) updated, embedded manifests synced (`make sync-manifests`), and `PYTHONDONTWRITEBYTECODE=1 python3 scripts/generate_portal.py --check` passes.
+- [ ] If `bridges/pkg/querycore/` changed: Wasm rebuilt (`make build-wasm-docker` or `./scripts/build_wasm_kernel.sh --check`) and `make bench-wasm` passes.
+- [ ] `PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_tier_a_parity.py --base origin/staging --head HEAD --format text` passes.
+- [ ] Identity and Cloud Audit attribution fields (`principalSubject`, `X-Goog-Request-Reason`, service-native audit tags) preserved.
 - [ ] Scaling implications or GCP quota interactions documented in the spec and [`docs/architecture/04-scaling-and-performance-guide.md`](docs/architecture/04-scaling-and-performance-guide.md).
-- [ ] Golden conformance vectors and emulator integration tests passing across Stage 1 → Stage 2 → Stage 3 round trips.
-- [ ] `tflint`, `terraform validate`, and `terraform test` passing for modified Terraform modules.
+- [ ] `make test-bridge BRIDGE=<slug>` (or `make test-unit`), `make fmt-check`, and `make lint` pass without weakened golden vectors or skipped tests.

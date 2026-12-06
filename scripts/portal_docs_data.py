@@ -352,7 +352,7 @@ BRIDGE_ARCHITECTURAL_SPECS: dict[str, dict[str, Any]] = {
             "Optional GCS event archiving and multi-bus fanout via Eventarc MessageBus & Pipelines",
         ],
         "scalingNotes": [
-            "Tier-B service: run Stage 1 wire bridge on Day 1 and graduate directly to Stage 3 Eventarc/Pub/Sub (resources_only).",
+            "Tier-B service: run Stage 1 wire bridge initially and graduate directly to Stage 3 Eventarc/Pub/Sub (resources_only).",
             "Rules and buses are provisioned via Terraform (control-plane DDL mutations fail closed when AUTO_PROVISION_DEV=false).",
         ],
         "tfResources": [
@@ -652,7 +652,7 @@ BRIDGE_ARCHITECTURAL_SPECS: dict[str, dict[str, Any]] = {
         "apiComponentIds": ["aws-bedrock", "azure-openai"],
         "defaultPresetId": None,
         "summary": (
-            "Strict zero-forced-migration GenAI gateway (F48) routing AWS Bedrock Runtime (Converse, InvokeModel, streaming) "
+            "Strict zero-forced-migration GenAI gateway routing AWS Bedrock Runtime (Converse, InvokeModel, streaming) "
             "and Azure OpenAI (Responses API, Chat Completions, Embeddings) to Vertex AI Model Garden with Model Armor guardrails."
         ),
         "capabilities": [
@@ -1187,7 +1187,7 @@ def build_docs_portal_data(
         "repoUrl": GITHUB_REPO_URL,
         "overview": {
             "tagline": (
-                "Migrate AWS and Azure workloads to Google Cloud on Day 1 without rewriting data-plane code—then "
+                "Migrate AWS and Azure workloads to Google Cloud immediately without rewriting data-plane code—then "
                 "modernize to native GCP services on your own schedule with zero data re-migration."
             ),
             "disclaimer": (
@@ -1216,7 +1216,7 @@ def build_docs_portal_data(
                     "badge": "Enterprise Platform · Security · Regulated Workloads",
                     "title": "Production-Grade Security, Audit & Multi-Cloud Governance",
                     "summary": (
-                        "Built from Day 1 for enterprise review: fail-closed FEDERATED_PRINCIPAL identity federation, "
+                        "Built from the ground up for enterprise review: fail-closed FEDERATED_PRINCIPAL identity federation, "
                         "stateless Cloud KMS AEAD STS sealing, 4-layer locked Cloud Audit Logs, strict semantic guards, "
                         "pluggable Spanner/Bigtable backends, and deterministic Terraform modules."
                     ),
@@ -1251,7 +1251,7 @@ def build_docs_portal_data(
                 {
                     "stage": "Stage 1",
                     "title": "Drop-In Go Wire Bridge",
-                    "badge": "Day-1 Cutover · Zero Code Changes",
+                    "badge": "Drop-In Cutover · Zero Code Changes",
                     "summary": (
                         "Run unmodified AWS & Azure SDKs pointed at a hardened 127.0.0.1 sidecar (or VPC-internal Cloud Run gateway) "
                         "via standard AWS_ENDPOINT_URL_* or Azure endpoint env vars."
@@ -1394,7 +1394,7 @@ def build_docs_portal_data(
                 {
                     "category": "Tier-1 Bridges (12 Core Services)",
                     "examples": "DynamoDB, Cosmos DB, SQS/SNS, Service Bus, EventBridge, Event Grid, Kinesis, Event Hubs, Azure Blob, S3 Advanced, Secrets/KMS, Lambda/Functions",
-                    "guidance": "Deploy the Stage 1 Go bridge sidecar (default) and graduate via Stage 3 resources_only (or optional Stage 2 Tier-A SDKs for 01-04, 09-11).",
+                    "guidance": "Deploy the Stage 1 Go bridge sidecar (default) and graduate via Stage 3 resources_only (or optional Stage 2 Tier-A SDKs for the 7 stateful Tier-A bridges (DynamoDB, Cosmos DB, SQS/SNS, Service Bus, Azure Blob, S3 Advanced, and Secrets/KMS)).",
                 },
                 {
                     "category": "Tier-2 Bridges (3 Platform Extensions)",
@@ -1409,9 +1409,9 @@ def build_docs_portal_data(
                 "Google Cloud with zero source-code rewrites—from a 60-second local emulator check to live GCP Firestore and Cloud Run."
             ),
             "prerequisites": [
-                "Local Emulator Path: Docker + Docker Compose v2, curl, git (optional: uv/node/JDK 21/.NET 8/Go 1.24 for 5-language smoke.sh).",
+                "Local Emulator Path: Docker + Docker Compose v2, curl, git (single-language smoke.sh --lang <python|typescript|java|dotnet|go> only requires that language's toolchain; --no-compose reuses an already-running stack).",
                 "Live GCP Hero Demo Path: Google Cloud project with billing enabled, gcloud CLI authenticated, Go 1.24, git, and uv (DynamoDB demo) or Node.js/npm (Cosmos demo).",
-                "Cloud Run Terraform Path: Terraform >= 1.6 and an authenticated gcloud session with Cloud Run & IAM permissions.",
+                "Cloud Run Terraform Path: Terraform >= 1.9.0 and an authenticated gcloud session with Cloud Run & IAM permissions.",
             ],
             "paths": [
                 {
@@ -1557,13 +1557,15 @@ curl -fsS --cacert emulator.pem https://127.0.0.1:8082/healthz/ready""",
                         {
                             "number": 2,
                             "title": "Run the 5-language smoke test or local Hero Demo",
-                            "description": "Execute unmodified AWS/Azure SDK snippets across Python, TypeScript, Java, .NET, and Go—or run the official Hero Demos in --local mode.",
+                            "description": "Execute unmodified AWS/Azure SDK snippets across Python, TypeScript, Java, .NET, and Go (or filter to one installed toolchain via --lang <python|typescript|java|dotnet|go> and reuse an existing Compose stack with --no-compose)—or run the official Hero Demos in --local mode.",
                             "tabs": [
                                 {
                                     "id": "local-smoke",
                                     "label": "5-Language Smoke Test",
                                     "code": """# Inside examples/quickstart-dynamodb/ or examples/quickstart-cosmos/
-./smoke.sh""",
+./smoke.sh
+# Or target a single installed toolchain and preserve an already-running Compose stack:
+./smoke.sh --lang python --no-compose""",
                                 },
                                 {
                                     "id": "local-hero",
@@ -1784,7 +1786,7 @@ bash examples/quickstart-dynamodb/smoke.sh --no-compose --endpoint "http://127.0
                                     "label": "Project-Level Workload Pool (gcloud)",
                                     "code": """export GCP_PROJECT_ID="my-gcp-prod"
 export GCP_PROJECT_NUMBER="$(gcloud projects describe "$GCP_PROJECT_ID" --format='value(projectNumber)')"
-export ENTRA_TENANT_ID="817ae42e-482c-4782-b693-5ccdaa6cf510"
+export ENTRA_TENANT_ID="00000000-0000-0000-0000-000000000000"
 
 gcloud iam workload-identity-pools create bridge-federated-pool \\
   --project="$GCP_PROJECT_ID" --location="global" \\
@@ -1802,7 +1804,7 @@ gcloud iam workload-identity-pools providers create-oidc entra-id-oidc \\
                                     "id": "gcp-workforce-cli",
                                     "label": "Org-Level Workforce Pool (gcloud)",
                                     "code": """export GCP_ORG_ID="123456789012"
-export ENTRA_TENANT_ID="817ae42e-482c-4782-b693-5ccdaa6cf510"
+export ENTRA_TENANT_ID="00000000-0000-0000-0000-000000000000"
 
 gcloud iam workforce-pools create corp-workforce-pool \\
   --organization="$GCP_ORG_ID" --location="global" \\
@@ -1949,8 +1951,8 @@ gcloud secrets add-iam-policy-binding bridge-hmac-legacy-erp \\
                             ),
                             "code": """# Configure OIDC_JWKS_URI + OIDC_ISSUER on the bridge, then send per-request:
 #   X-Bridge-Actor-Token: <eyJhbGciOiJSUzI1NiIs...>
-# Stage 2 SDK equivalent (Python/TS/Java/.NET/Go):
-#   client.with_audit_actor(jwt_token).put_item(...)""",
+# Stage 2 SDK equivalent (Python context manager; TS/Java/.NET/Go helpers also available):
+#   with client.with_audit_actor(oidc_token=jwt_token): ...""",
                         },
                     ],
                 },
@@ -2043,17 +2045,17 @@ gcloud secrets add-iam-policy-binding bridge-hmac-legacy-erp \\
                 },
                 {
                     "cmd": "bridge-compass scan <path> [--runtime-profile <ndjson>] [--format json|markdown|html]",
-                    "stage": "Day 0 Assessment",
+                    "stage": "Pre-Migration Assessment",
                     "description": "Statically scans Python, TS/JS, Java, C#/.NET, Go, Terraform, CloudFormation, and Bicep codebases and emits PASS_NATIVE_GCP, PASS_STAGE1, WARN_CONFIG_OR_SCALE, or BLOCKER_UNSUPPORTED verdicts.",
                 },
                 {
                     "cmd": "bridge-compass init-terraform <path> --out-dir <dir> [--topology sidecar_spec|cloud_run_internal|resources_only]",
-                    "stage": "Day 1 Scaffolding",
+                    "stage": "Initial Scaffolding",
                     "description": "Generates terraform fmt-compliant starter HCL referencing //terraform/modules/<slug> for every bridge detected in your repo.",
                 },
                 {
                     "cmd": "bridge-compass doctor --bridge <slug> --bridge-url <url> --config <stage2_sdk_config.json> [--strict]",
-                    "stage": "Day 2 Diagnostics",
+                    "stage": "Live Diagnostics",
                     "description": "Validates live sidecar health, auth mode alignment, schema mode, and backing GCP connectivity (--strict fails CI on WARN).",
                 },
                 {
@@ -2198,7 +2200,7 @@ First read `llms.txt` and `docs/AGENT_ADOPTION.md` in that repo.
                         {"title": "04 — Scaling Concerns, Quotas & Performance", "url": f"{GITHUB_BLOB_BASE}/docs/architecture/04-scaling-and-performance-guide.md", "desc": "Cloud physics mismatches, <1.2 ms sidecar budgets, and mitigations."},
                         {"title": "05 — bridge-compass CLI & Conformance", "url": f"{GITHUB_BLOB_BASE}/docs/architecture/05-bridge-compass-and-conformance.md", "desc": "Static AST readiness scanner and cross-stage conformance testing."},
                         {"title": "06 — Identity, Principal Attribution & 4-Layer Audit", "url": f"{GITHUB_BLOB_BASE}/docs/architecture/06-identity-and-audit-architecture.md", "desc": "Cryptographic design of FEDERATED_PRINCIPAL, HMAC mapping, and audit sinks."},
-                        {"title": "11 — GenAI Model Garden Strict Routing (F48)", "url": f"{GITHUB_BLOB_BASE}/docs/architecture/11-genai-model-garden-routing-spec.md", "desc": "Zero-forced-migration routing across Claude 4.x/5.x, GPT-6, and Gemini 4."},
+                        {"title": "11 — GenAI Model Garden Strict Routing", "url": f"{GITHUB_BLOB_BASE}/docs/architecture/11-genai-model-garden-routing-spec.md", "desc": "Zero-forced-migration routing across Claude 4.x/5.x, GPT-6, and Gemini 4."},
                     ],
                 },
                 {
@@ -2207,6 +2209,10 @@ First read `llms.txt` and `docs/AGENT_ADOPTION.md` in that repo.
                         {"title": "Unmodified Official-Repo Hero Demos", "url": f"{GITHUB_BLOB_BASE}/examples/hero-demos/README.md", "desc": "Turnkey AWS DynamoDB Item Tracker and Azure Cosmos DB Node.js sample harnesses."},
                         {"title": "DynamoDB 60-Second 5-Language Quickstart", "url": f"{GITHUB_BLOB_BASE}/examples/quickstart-dynamodb/README.md", "desc": "Local Firestore emulator + Python, TS, Java, .NET, Go stock SDK snippets."},
                         {"title": "Cosmos DB 60-Second HTTPS 5-Language Quickstart", "url": f"{GITHUB_BLOB_BASE}/examples/quickstart-cosmos/README.md", "desc": "Native HTTPS + emulator.pem trust across all 5 languages."},
+                        {"title": "AWS SQS & SNS 60-Second Local Quickstart", "url": f"{GITHUB_BLOB_BASE}/examples/quickstart-sqs-sns/README.md", "desc": "Local Pub/Sub emulator + Python & Go queue/topic smoke checks (:8083)."},
+                        {"title": "AWS S3 Advanced 60-Second Local Quickstart", "url": f"{GITHUB_BLOB_BASE}/examples/quickstart-s3-advanced/README.md", "desc": "Local fake-gcs-server + Python & Go object, CRC32, and tagging checks (:8090)."},
+                        {"title": "Secrets, Config & KMS 60-Second Local Quickstart", "url": f"{GITHUB_BLOB_BASE}/examples/quickstart-secrets-kms/README.md", "desc": "Local GCP mock backend + AWS/Azure secrets, config, and KMS checks (:8091)."},
+                        {"title": "GenAI (Bedrock + Azure OpenAI) 60-Second Local Quickstart", "url": f"{GITHUB_BLOB_BASE}/examples/quickstart-genai/README.md", "desc": "Local Vertex AI & Model Armor mock backend + Bedrock/AOAI checks (:8092)."},
                     ],
                 },
             ],

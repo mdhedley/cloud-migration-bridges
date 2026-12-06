@@ -2,7 +2,7 @@
 
 ## 1. Architectural Overview
 
-`cloud-migration-bridges` provides a modular, open-source translation suite enabling workloads written against proprietary **AWS** and **Microsoft Azure** SDKs to run on **Google Cloud Platform (GCP)** with zero Day-1 code changes, and then evolve cleanly to native GCP services.
+`cloud-migration-bridges` provides a modular, open-source translation suite enabling workloads written against proprietary **AWS** and **Microsoft Azure** SDKs to run on **Google Cloud Platform (GCP)** with zero initial code changes, and then evolve cleanly to native GCP services.
 
 The architecture is deliberately constrained by five operational guardrails to avoid the fragility of traditional cloud emulators:
 
@@ -52,9 +52,9 @@ flowchart LR
 
 ## 3. Internal Architecture of a Stage 1 Go Wire Bridge
 
-All 12 Tier-1 wire bridges share a common Go foundation (`bridges/pkg/bridgecore`) so cross-cutting operational behaviors are implemented once and audited uniformly:
+All 15 wire bridges (12 Tier-1 + 3 Tier-2: `genai-bedrock-aoai`, `workflows-stepfunctions`, `identity-cognito-entra`, alongside the companion `bridge-asl-transpiler` CLI) share a common Go `1.24` foundation (`bridges/pkg/bridgecore/`) and pure Go query/filter engine (`bridges/pkg/querycore/`) so cross-cutting operational behaviors are implemented once and audited uniformly:
 
-### 3.1 Multi-Protocol Listener & Demultiplexer (`pkg/protocol`)
+### 3.1 Multi-Protocol Listener & Demultiplexer (`bridges/pkg/bridgecore/protocol`)
 
 AWS and Azure SDKs use six distinct wire encodings across generations of client libraries. A single unified bridge port (or dedicated AMQP port) demultiplexes requests deterministically:
 
@@ -67,9 +67,9 @@ AWS and Azure SDKs use six distinct wire encodings across generations of client 
 | **Azure Versioned REST** | Path resource hierarchy + `x-ms-version` header or `?api-version=` query param | Cosmos DB NoSQL/Table, Azure Blob, Queue Storage, Event Grid, Key Vault, App Config | Enforce conditional `If-Match`/`If-None-Match` against GCP generation/updateTime ETags, emit `x-ms-request-id`, `x-ms-version`, `x-ms-request-charge`. |
 | **Azure AMQP 1.0 + CBS/Mgmt** | TCP `5672`/`5671` or WebSocket `/$servicebus/websocket` (`WS-AMQP`) | Azure Service Bus, Azure Event Hubs | Validate Entra JWT / SAS tokens on `/$cbs` link, handle `/$management` request/reply frames, bridge sender/receiver link credits to Pub/Sub `StreamingPull`. |
 
-### 3.2 Identity, Principal Attribution & Security Boundary (`pkg/auth`)
+### 3.2 Identity, Principal Attribution & Security Boundary (`bridges/pkg/bridgecore/auth`)
 
-Full specification in **[`06-identity-and-audit-architecture.md`](06-identity-and-audit-architecture.md)**. `pkg/auth` eliminates the false choice between "manage static cloud secrets" and "lose per-user audit trails" via three configurable modes (`AUTH_MODE`):
+Full specification in **[`06-identity-and-audit-architecture.md`](06-identity-and-audit-architecture.md)**. `bridges/pkg/bridgecore/auth` eliminates the false choice between "manage static cloud secrets" and "lose per-user audit trails" via three configurable modes (`AUTH_MODE`):
 
 1. **`FEDERATED_PRINCIPAL` (Recommended Default for User-Attributed & Shared Gateways):**
    - **Azure / OIDC:** Cryptographically verifies incoming `Authorization: Bearer <JWT>` tokens against cached Entra ID / IdP JWKS keys and exchanges them (with `singleflight` + encrypted in-memory caching) via **GCP Workforce / Workload Identity Federation (`sts.googleapis.com`)** so GCP executes and logs the action directly under `principalSubject` (`alice@corp.com`).
@@ -82,7 +82,7 @@ Full specification in **[`06-identity-and-audit-architecture.md`](06-identity-an
 4. **4-Layer Cloud Audit Attribution:**
    Every verified principal is stamped simultaneously across: (1) GCP IAM `principalSubject` / `serviceAccountDelegationInfo`, (2) `X-Goog-Request-Reason`, (3) service-native audit metadata (`x-goog-custom-audit-actor` on GCS, `RequestTag` on Spanner), and (4) a structured `bridge.audit.v1` stream routed to a **Locked Cloud Logging Bucket**.
 
-### 3.3 Control-Plane Guard (`pkg/cpguard`)
+### 3.3 Control-Plane Guard (`bridges/pkg/bridgecore/cpguard`)
 
 Application frameworks (Spring Cloud AWS, MassTransit, NServiceBus, Celery, KCL, Hibernate/DynamoDB Mapper) routinely invoke metadata APIs on boot. Every bridge classifies operations into three tiers:
 
@@ -93,7 +93,7 @@ Application frameworks (Spring Cloud AWS, MassTransit, NServiceBus, Celery, KCL,
 | **Mutating Control Plane (DDL)** | `CreateTable`, `CreateQueue`, `CreateTopic`, `CreateContainer` | **Idempotent Verify Only:** Returns `200 OK` *if and only if* the Terraform-provisioned GCP resource already exists; otherwise returns `AccessDeniedException` with a message pointing to Terraform! | **Auto-Creates** the backing GCP resource with default dev settings. |
 | **Destructive Control Plane** | `DeleteTable`, `DeleteQueue`, `DeleteBucket`, `ScheduleKeyDeletion` | **Blocked (`AccessDeniedException`)** — Terraform owns lifecycle. | **Allowed** (only when `ALLOW_DESTRUCTIVE_DEV=true`). |
 
-### 3.4 Wire-Accurate Error & Retry Semantics (`pkg/errmap`)
+### 3.4 Wire-Accurate Error & Retry Semantics (`bridges/pkg/bridgecore/errmap`)
 
 AWS and Azure SDKs contain sophisticated built-in retry loops, exponential backoff, jitter, and circuit breakers that trigger *only* on exact error codes and HTTP status codes:
 
@@ -104,9 +104,9 @@ AWS and Azure SDKs contain sophisticated built-in retry loops, exponential backo
   - AWS: `ConditionalCheckFailedException` / `TransactionCanceledException` (including ordered `CancellationReasons` array!) or S3 `412 PreconditionFailed`.
   - Azure: HTTP `412 PreconditionFailed` (`If-Match` ETag mismatch) or `409 Conflict` (`EntityAlreadyExists` / `BlobAlreadyExists`).
 
-### 3.5 Unified Observability (`pkg/telemetry`)
+### 3.5 Unified Observability (`bridges/pkg/bridgecore/telemetry`)
 
-Every bridge emits structured JSON logs compatible with **Cloud Logging** and instruments requests via **OpenTelemetry** (`otelhttp` + `otelgrpc`):
+Every bridge emits structured JSON logs compatible with **Cloud Logging** and instruments requests via **OpenTelemetry** (`otelhttp` + `otelgrpc`) alongside `bridges/pkg/bridgecore/{audit,cache,codec,gcpclient,lease,observe,semantics}` and `bridges/pkg/querycore/`:
 
 - **Trace Propagation:** Extracts incoming W3C `traceparent`, AWS `X-Amzn-Trace-Id` (X-Ray format—converted to W3C TraceContext!), or Azure `Request-Id` / `Diagnostic-Id`, linking the application's span directly to the downstream GCP Spanner/Firestore/PubSub gRPC spans in **Cloud Trace**.
 - **Bridge Metrics (Prometheus `/metrics` + Cloud Monitoring):**
@@ -122,31 +122,51 @@ Every bridge emits structured JSON logs compatible with **Cloud Logging** and in
 
 ```text
 cloud-migration-bridges/
-├── README.md                          # Project overview, quickstart & navigation
+├── README.md                          # Project overview, quickstart & 15-bridge catalog
 ├── LICENSE                            # Apache License 2.0
-├── ROADMAP.md                         # Phased delivery milestones
-├── CONTRIBUTING.md                    # Contributor guide & spec-first workflow
+├── NOTICE                             # Apache 2.0 attribution notices
+├── THIRD_PARTY_NOTICES.md             # Upstream conformance/vector license attributions
+├── CHANGELOG.md                       # Keep a Changelog release history (v0.5.0)
+├── ROADMAP.md                         # Public OSS roadmap (v0.5.0 -> v1.0.0 GA)
+├── CONTRIBUTING.md                    # Developer onboarding & spec-first workflow
+├── CODE_OF_CONDUCT.md                 # Contributor Covenant code of conduct
 ├── GOVERNANCE.md                      # Open-source maintainer & RFC governance
 ├── SECURITY.md                        # Vulnerability disclosure & Workload Identity model
+├── SUPPORT.md                         # Community support & triage channels
+├── Makefile                           # Build, test, Wasm, portal & Layer 3 cohort targets
+├── AGENTS.md / CLAUDE.md / GEMINI.md  # Repo AI coding rules & llms.txt index
 ├── docs/
+│   ├── README.md & AGENT_ADOPTION.md  # Documentation hub & agent-assisted migration guide
 │   ├── research/                      # AWS precedent review & AWS/Azure->GCP gap matrix
-│   ├── architecture/                  # Core system design, 3-stage evolution, Terraform, scaling, CLI
+│   ├── architecture/                  # System design, 3-stage evolution, Terraform, CLI, resilience
+│   ├── benchmarks/                    # Reproducible k6/ghz scale, chaos & Wasm kernel benchmarks
+│   ├── playbooks/                     # End-to-end AWS, Azure, Stage 1->3 & Identity Federation guides
+│   ├── portal/                        # Interactive compatibility explorer & live Wasm query portal
 │   ├── specs/
 │   │   ├── tier-1/                    # 12 exhaustive Tier-1 bridge requirement specs
-│   │   └── tier-2/                    # Tier-2 roadmap specs (GenAI, Workflows, Identity)
-│   └── plan/                          # Engineering execution & OSS launch plan
-├── manifests/                         # Machine-readable JSON compatibility manifests + JSON Schema
-├── bridges/                           # Stage 1 Go wire-protocol bridge workspace
-│   └── pkg/bridgecore/                # Shared protocol demux, cpguard, telemetry, codec interfaces
-├── sdks/                              # Stage 2 source-compatible wrapper libraries (5 languages)
+│   │   └── tier-2/                    # 3 implemented Tier-2 bridge specs (GenAI, Workflows, Identity)
+│   └── plan/                          # OSS certification & launch plan
+├── examples/                          # 6 runnable 60s quickstarts + unmodified official hero demos
+├── manifests/                         # 11 compatibility manifests (15 bridges) + JSON Schema
+├── bridges/                           # Stage 1 Go 1.24 wire-protocol bridge workspace
+│   ├── cmd/                           # 15 bridge binaries + bridge-asl-transpiler CLI
+│   ├── internal/                      # Per-bridge handlers, nosqlstore, gcsstore & bridgeboot
+│   ├── pkg/bridgecore/                # Shared protocol, auth, cpguard, errmap, semantics, observe, telemetry
+│   └── pkg/querycore/                 # Pure Go 1.24 Sans-I/O query/filter engine (shared with Wasm)
+├── sdks/                              # Stage 2 source-compatible libraries (40 packages + Wasm kernel)
 │   ├── python/                        # PyPI workspace (cloud-migration-bridges-*)
 │   ├── typescript/                    # npm workspace (@cloud-migration-bridges/*)
 │   ├── java/                          # Maven multi-module (io.github.mdhedley:*)
 │   ├── dotnet/                        # NuGet solution (CloudMigrationBridges.*)
-│   └── go/                            # Go SDK modules (reusing bridgecore codecs in-process)
+│   ├── go/                            # Go SDK modules (importing querycore/bridgecore in-process)
+│   └── wasm/                          # Deterministic bridge-kernel.wasm + SHA-256 checksum
 ├── terraform/
-│   └── modules/                       # Direct Git-subpath Terraform modules per bridge
+│   └── modules/                       # _shared + 15 composable bridge Terraform modules
 ├── tools/
-│   └── bridge-compass/                # Static compatibility assessment & evolution CLI workspace
-└── conformance/                       # Official AWS/Azure SDK test suites backed by GCP Emulators
+│   ├── bridge-compass/                # Static & runtime readiness, replay, doctor & evolution CLI
+│   └── maintbot/                      # Autonomous upstream API drift & triage monitor
+├── infra/
+│   └── ci-bootstrap/                  # Multi-cloud OIDC federation & FinOps guardrail Terraform/scripts
+├── scripts/                           # Portal generator (portal_templates/), PR decision card, parity & Wasm scripts
+└── conformance/                       # E2E, query oracle, crypto fuzz, chaos, storage, canary & cohort suites
 ```

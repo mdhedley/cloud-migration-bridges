@@ -3,7 +3,6 @@
 | Metadata | Value |
 | :--- | :--- |
 | **Bridge ID / Slug** | `T2-01` / `genai-bedrock-aoai` |
-| **Feature ID** | `F28` (Wave 4 — `M5.4a`) |
 | **Tier** | Tier-2 (Generative AI & Foundation Model Inference) |
 | **Source Services** | AWS Bedrock Runtime (`Converse`, `ConverseStream`, `InvokeModel`, `InvokeModelWithResponseStream`, Bedrock Guardrails) & Azure OpenAI Service (`Chat Completions`, `Responses API`, `Embeddings`, Azure AI Content Safety) |
 | **Target GCP Services** | Vertex AI (`generateContent`, `streamGenerateContent`, Anthropic Model Garden `rawPredict`/`streamRawPredict`, OpenAI Publisher `/publishers/openai/v1/responses`, OpenAI-Compatible MaaS `/endpoints/openapi/chat/completions`, Vertex Embeddings `predict`) & Google Cloud Model Armor (`sanitizeUserPrompt`, `sanitizeModelResponse`) |
@@ -18,17 +17,18 @@
 
 Enterprise applications built on **AWS Bedrock Runtime** (`boto3.client("bedrock-runtime")`, Spring AI, LangChain, LlamaIndex) and **Azure OpenAI Service** (`AzureOpenAI`, Semantic Kernel, `Microsoft.Extensions.AI`) couple tightly to two distinct streaming wire protocols (**AWS binary `application/vnd.amazon.eventstream` with CRC32 framing** vs. **OpenAI `text/event-stream` SSE**), provider-specific tool-calling JSON Schema dialects, and proprietary guardrail error payloads.
 
-`genai-bedrock-aoai` eliminates Day-1 prompt/client rewrites by terminating both AWS Bedrock Runtime and Azure OpenAI wire protocols on a single `127.0.0.1:8092` Go sidecar (Stage 1) and 5-language wrapper SDK suite (Stage 2), routing inference with strict zero-forced-migration fidelity to **Vertex AI Model Garden** (same-family Anthropic Claude 4.x/5.x, OpenAI GPT-6 `/publishers/openai/v1/responses`, open-weight OpenAI MaaS, or direct opt-in **Gemini 4** / `gemini-*` pass-through) and enforcing prompt-injection/jailbreak/PII policies via **Google Cloud Model Armor** with full **4-Layer Cloud Audit Log user/tenant attribution**.
+`genai-bedrock-aoai` eliminates Day-1 prompt/client rewrites by terminating both AWS Bedrock Runtime and Azure OpenAI wire protocols on a single `127.0.0.1:8092` Go sidecar (Stage 1) with direct Stage 3 native Vertex AI cutover and optional `sdks/*/core` audit/config helpers, routing inference with strict zero-forced-migration fidelity to **Vertex AI Model Garden** (same-family Anthropic Claude 4.x/5.x, OpenAI GPT-6 `/publishers/openai/v1/responses`, open-weight OpenAI MaaS, or direct opt-in **Gemini 4** / `gemini-*` pass-through) and enforcing prompt-injection/jailbreak/PII policies via **Google Cloud Model Armor** with full **4-Layer Cloud Audit Log user/tenant attribution**.
 
 ### 1.1 Go Workspace & Package Blueprint (`bridges/`)
 
-Workers implementing `genai-bedrock-aoai` MUST organize the Stage 1 binary under the following structure:
+The Stage 1 `genai-bedrock-aoai` binary is organized under the following package structure:
 
 ```text
 bridges/
 ├── cmd/genai-bedrock-aoai/
 │   └── main.go                         # Boots bridgecore.Server on :8092 via internal/bridgeboot
 └── internal/genai/
+    ├── doc.go                          # Package GoDoc overview
     ├── model_catalog.go                # Single source of truth for Tier-2 published 1:1 translation table
     ├── config.go                       # Env & JSON config (4-tier ResolveRoute, MODEL_ROUTING_MAP, endpoints)
     ├── router.go                       # O(1) path/header mux: Bedrock REST/EventStream, AOAI/OpenAI REST/SSE, STS
@@ -51,7 +51,7 @@ bridges/
 
 | Variable | Sidecar Default / Example | Required | Purpose |
 | :--- | :--- | :--- | :--- |
-| `BRIDGE_LISTEN_ADDR` | `127.0.0.1:8092` | No | Default collision-free loopback port (`D-5`). |
+| `BRIDGE_LISTEN_ADDR` | `127.0.0.1:8092` | No | Default collision-free loopback port. |
 | `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` | `http://127.0.0.1:8092` | App Env | Redirects AWS SDK v2/v3/`boto3` `bedrock-runtime` clients. |
 | `AWS_ENDPOINT_URL_STS` | `http://127.0.0.1:8092` | App Env | Built-in STS Broker (`AssumeRoleWithWebIdentity` / `AssumeRole`) for `FEDERATED_PRINCIPAL`. |
 | `AZURE_OPENAI_ENDPOINT` | `http://127.0.0.1:8092` | App Env | Redirects `AzureOpenAI` / `Azure.AI.OpenAI` SDKs. |
@@ -76,13 +76,13 @@ bridges/
 | `POST /openai/deployments/{deployment}/embeddings`, `POST /openai/v1/embeddings`, `POST /v1/embeddings` | Azure OpenAI / OpenAI REST JSON | `aoai.handleAOAIEmbeddings` → Vertex `:predict` (`outputDimensionality`, `global` for `gemini-embedding-2`, `{region}` for `gemini-embedding-001`) → OpenAI `{"object":"list","data":[{"embedding":[...]}]}`. |
 | `GET /healthz/live`, `GET /healthz/ready`, `GET /metrics` | Bridge Observability | Standard `bridgecore/telemetry` probes and Prometheus metrics (including `gcp_bridge_semantic_rejections_total` for Tier-4 strict rejections). |
 
-*(Note: URL-encoded colons `%3A` in `{modelId}`, such as `anthropic.claude-sonnet-4-20250514-v1%3A0`, MUST be URL-unescaped before lookup. On deployment-less `/openai/v1/*` and `/v1/*` routes, the bridge resolves the model from the JSON body's `"model"` field.)*
+*(Note: URL-encoded colons `%3A` in `{modelId}`, such as `anthropic.claude-sonnet-4-20250514-v1%3A0`, are URL-unescaped before lookup. On deployment-less `/openai/v1/*` and `/v1/*` routes, the bridge resolves the model from the JSON body's `"model"` field.)*
 
 ---
 
 ## 3. Deep Protocol, Streaming & Guardrail Translation Specifications
 
-### 3.1 Strict 4-Tier Model Routing, `MODEL_ROUTING_MAP` & Published Translation Table (`F48`)
+### 3.1 Strict 4-Tier Model Routing, `MODEL_ROUTING_MAP` & Published Translation Table
 
 `genai-bedrock-aoai` enforces **zero forced migration**: it never silently swaps a caller across model families. `ResolveRoute(rawModelID)` evaluates cleanly in four deterministic tiers:
 
@@ -161,7 +161,7 @@ Callers using AWS Bedrock SDKs, Azure OpenAI SDKs, or OpenAI SDKs can pass exact
 1. **Outbound RPC to Model Armor / `mockgcp`:**
    - `POST {MODEL_ARMOR_ENDPOINT}/v1/{templatePath}:sanitizeUserPrompt` with body `{"userPromptData": {"text": "<concatenated user text parts>"}}`.
    - Inspects `sanitizationResult.filterMatchState`: `"MATCH_FOUND"` triggers an immediate guardrail intervention **without** billing downstream Vertex AI tokens!
-2. **Exact Wire Behavior on `"MATCH_FOUND"` (Verified by `E2E-T2-F28-01` & `E2E-T4-11`):**
+2. **Exact Wire Behavior on `"MATCH_FOUND"`:**
    - **AWS Bedrock `/converse`:** Returns HTTP **`200 OK`** (matching real Bedrock `Converse` guardrail behavior!) with:
      ```json
      {
@@ -247,12 +247,12 @@ Wraps `../_shared` (`listen_port = 8092`, `source_cloud = "multi-cloud"`) and pr
 - Optional `google_model_armor_template` (configuring prompt-injection/jailbreak, RAI harm thresholds, and SDP PII templates when `create_model_armor_template = true`).
 - Least-privilege IAM bindings (`roles/aiplatform.user` and `roles/modelarmor.user`) on `workload_sa_email` and `workforce_principal_set`.
 - Exports `app_env_vars` (`AWS_ENDPOINT_URL_BEDROCK_RUNTIME`, `AWS_ENDPOINT_URL_STS`, `AZURE_OPENAI_ENDPOINT`), `cloud_run_sidecar_container`, `k8s_native_sidecar_spec`, and `stage2_sdk_config`.
-- Includes hermetic `tests/module.tftest.hcl` (`mock_provider "google" {}`) verifying `sidecar_spec`, `cloud_run_internal`, `resources_only`, and rejection of `deployment_topology = "cloud_run_internal"` + `auth_mode = "WORKLOAD_PASSTHROUGH"` (`E2E-T1-F28-05`, `E2E-T2-F28-05`).
+- Includes hermetic `tests/module.tftest.hcl` (`mock_provider "google" {}`) verifying `sidecar_spec`, `cloud_run_internal`, `resources_only`, and rejection of `deployment_topology = "cloud_run_internal"` + `auth_mode = "WORKLOAD_PASSTHROUGH"`.
 
 ---
 
 ## 5. Scaling, Quotas & Conformance Exit Criteria
 
-1. **Embedding Vector Space Incompatibility Alert (`LIM-T201-01`):** Switching runtime embedding calls from OpenAI `text-embedding-3-*` / Titan to `gemini-embedding-2` or `gemini-embedding-001` (via direct pass-through or explicit `MODEL_ROUTING_MAP` opt-in) preserves vector *dimensionality* (`outputDimensionality = 1536`), avoiding database DDL changes, **but vector cosine spaces are model-specific**—existing stored vectors MUST be re-embedded via a one-time Vertex Batch Prediction job before query cutover.
-2. **Vertex Dynamic Shared Quota (DSQ) & Regional Failover (`SCALE-T201-01`):** Maps Vertex `429 RESOURCE_EXHAUSTED` to Bedrock `429 ThrottlingException` / Azure `429 Too Many Requests` (`Retry-After` + `X-Bridge-Error-Origin: gcp-quota`) and supports comma-separated fallback locations (`VERTEX_FALLBACK_LOCATIONS=us-east5,global`).
-3. **Mandatory Verification Gates:** Must pass `go test -race ./internal/genai/...`, `sdks/*/core` test suites across all 5 languages, `terraform test` in `terraform/modules/genai-bedrock-aoai`, and E2E tests `E2E-T1-F28-01`, `E2E-T1-F28-05`, `E2E-T2-F28-01`, `E2E-T2-F28-05`, and `E2E-T4-11`.
+1. **Embedding Vector Space Incompatibility Alert:** Switching runtime embedding calls from OpenAI `text-embedding-3-*` / Titan to `gemini-embedding-2` or `gemini-embedding-001` (via direct pass-through or explicit `MODEL_ROUTING_MAP` opt-in) preserves vector *dimensionality* (`outputDimensionality = 1536`), avoiding database DDL changes, **but vector cosine spaces are model-specific**—existing stored vectors must be re-embedded via a one-time Vertex Batch Prediction job before query cutover.
+2. **Vertex Dynamic Shared Quota (DSQ) & Regional Failover:** Maps Vertex `429 RESOURCE_EXHAUSTED` to Bedrock `429 ThrottlingException` / Azure `429 Too Many Requests` (`Retry-After` + `X-Bridge-Error-Origin: gcp-quota`) and supports comma-separated fallback locations (`VERTEX_FALLBACK_LOCATIONS=us-east5,global`).
+3. **Verification Gates:** Covered by `go -C bridges test -race ./internal/genai/...`, the 5-language `sdks/*/core` test suites, `terraform test` in `terraform/modules/genai-bedrock-aoai`, the local Docker Compose quickstart ([quickstart-genai](../../../examples/quickstart-genai/README.md)), and the opaque-box E2E suite (`conformance/e2e/run_e2e.py`) covering Bedrock/Azure OpenAI wire parity, Model Armor guardrails, and Terraform module constraints.

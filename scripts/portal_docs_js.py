@@ -89,7 +89,7 @@ DOCS_PORTAL_JS = r"""
       label: "Operations",
       shortLabel: "Operations",
       anchors: [
-        { id: "ops-lifecycle", label: "Day-0 to Day-2 Lifecycle" },
+        { id: "ops-lifecycle", label: "Migration & Operations Lifecycle" },
         { id: "ops-agents", label: "Coding Agent Adoption" },
         { id: "ops-errors", label: "Error Origin Diagnostics" },
         { id: "ops-scaling", label: "Scaling & Cloud Physics" },
@@ -390,7 +390,7 @@ DOCS_PORTAL_JS = r"""
       )
     );
     hero.appendChild(
-      el("h1", "docs-hero-title", "Migrate AWS & Azure Workloads to Google Cloud Without Rewriting on Day 1")
+      el("h1", "docs-hero-title", "Migrate AWS & Azure Workloads to Google Cloud Without Initial Code Rewrites")
     );
     hero.appendChild(el("p", "docs-hero-lead", ov.tagline));
 
@@ -1462,7 +1462,7 @@ DOCS_PORTAL_JS = r"""
 
     const ops = state.data.docsPortal.operations;
 
-    // Day-0 to Day-2 Lifecycle
+    // Migration & Operations Lifecycle
     const lifePanel = el("section", "docs-panel");
     lifePanel.id = "ops-lifecycle";
     lifePanel.appendChild(el("p", "docs-eyebrow", "DAY-2 OPERATIONS · TROUBLESHOOTING · PLAYBOOKS"));

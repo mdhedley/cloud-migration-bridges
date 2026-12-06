@@ -7,8 +7,8 @@
 | **Tier** | Tier 1 (Core Data & Storage) |
 | **Source Service** | Azure Blob Storage REST API (`Microsoft.Storage/storageAccounts/blobServices` — Block, Append, and Page Blobs) |
 | **Target GCP Service** | **Google Cloud Storage (GCS)** (Standard Regional/Multi-Regional Buckets + Optional GCS Zonal Rapid Storage for high-QPS Append Blobs + Optional Firestore Lease/Extent Coordinator) |
-| **Stage 1 Runtime** | Go 1.23+ (`CGO_ENABLED=0`), `gcr.io/distroless/static-debian12:nonroot` (`< 24 MB` image) |
-| **Stage 2 SDK Languages** | C#/.NET (`Azure.Storage.Blobs`), Python, TypeScript/Node.js, Java, Go |
+| **Stage 1 Runtime** | Go 1.24 (`CGO_ENABLED=0`), `gcr.io/distroless/static-debian12:nonroot` (`< 24 MB` image) |
+| **Stage 2 SDK Languages** | Python, TypeScript/Node.js, C#/.NET, Java, Go |
 | **Terraform Module** | `//terraform/modules/azure-blob-storage` |
 | **Default Data Mode** | `BILINGUAL_NATIVE` (opt-in `STRICT_ENVELOPE`) |
 
@@ -20,8 +20,8 @@ While Google Cloud Storage (GCS) provides built-in XML API interoperability for 
 
 The `azure-blob-storage` bridge eliminates this blocker across three progressive stages:
 
-1. **Stage 1 (Zero-Code Go Wire-Protocol Bridge):** Applications point `BlobServiceClient` at `http://127.0.0.1:10000/gcpbridge` (with `DefaultAzureCredential` / `OnBehalfOfCredential` Entra ID Bearer tokens, User-Delegation SAS, or connection strings) or an internal Cloud Run URL. Per [06-identity-and-audit-architecture.md](../../architecture/06-identity-and-audit-architecture.md), caller identity is governed by `AUTH_MODE`: **`FEDERATED_PRINCIPAL`** (default—cryptographically verifies Entra ID `Bearer` JWTs via JWKS and **User-Delegation SAS `skoid`/`sig`** tokens, exchanges via GCP Workforce/Workload Identity Federation so GCS Data Access Audit Logs record `principalSubject` + `x-goog-custom-audit-*`), **`VERIFIED_HMAC_MAPPING`** (Secret Manager-backed `SharedKey`/Account SAS HMAC verification -> per-caller SA impersonation), or **`WORKLOAD_PASSTHROUGH`** (explicit opt-in strictly restricted to `127.0.0.1` headless workers using pod ADC).
-2. **Stage 2 (Source-Compatible Multi-Language Wrappers):** Drop-in libraries for C#/.NET (`Azure.Storage.Blobs`), Python (`azure-storage-blob`), TypeScript (`@azure/storage-blob`), Java (`com.azure:azure-storage-blob`), and Go (`azblob`) execute directly against GCS in-process, support `.WithAuditActor(...)` / `.with_audit_actor(...)` custom audit stamping, translate `GenerateSasUri(...)` into **IAM-signed GCS V4 Signed URLs** (zero static service-account keys), and expose `.Native` / `.native` escape hatches.
+1. **Stage 1 (Zero-Code Go Wire-Protocol Bridge):** Applications point `BlobServiceClient` at `http://127.0.0.1:8089/gcpbridge` (with `DefaultAzureCredential` / `OnBehalfOfCredential` Entra ID Bearer tokens, User-Delegation SAS, or connection strings) or an internal Cloud Run URL. Per [06-identity-and-audit-architecture.md](../../architecture/06-identity-and-audit-architecture.md), caller identity is governed by `AUTH_MODE`: **`FEDERATED_PRINCIPAL`** (default—cryptographically verifies Entra ID `Bearer` JWTs via JWKS and **User-Delegation SAS `skoid`/`sig`** tokens, exchanges via GCP Workforce/Workload Identity Federation so GCS Data Access Audit Logs record `principalSubject` + `x-goog-custom-audit-*`), **`VERIFIED_HMAC_MAPPING`** (Secret Manager-backed `SharedKey`/Account SAS HMAC verification -> per-caller SA impersonation), or **`WORKLOAD_PASSTHROUGH`** (explicit opt-in strictly restricted to `127.0.0.1` headless workers using pod ADC).
+2. **Stage 2 (Source-Compatible Multi-Language Wrappers):** Libraries across Python (`cloud-migration-bridges-azure-blob-storage`: `BlobServiceClient`), TypeScript (`@cloud-migration-bridges/azure-blob-storage`: `BlobServiceClient` + `signUserDelegationSasQuery`), C#/.NET (`CloudMigrationBridges.Azure.BlobStorage`: `BlobServiceBridgeClient`), Java (`io.github.mdhedley:azure-blob-storage`: `BlobServiceBridgeClient`), and Go (`sdks/go/azblob`: `azblob.Client`) execute directly against GCS in-process, support `with_audit_actor(...)` / `WithAuditActor(...)` custom audit stamping, and expose `.native` / `.nativeClient()` / `.NativeClient` / `.Native()` escape hatches so applications can issue **IAM-signed GCS V4 Signed URLs** directly via the underlying GCS client (zero static service-account keys). See [`sdks/README.md`](../../../sdks/README.md#consumer-installation-pre-registry-050) for pre-registry `v0.5.0` local/Git install instructions.
 3. **Stage 3 (Pure Native GCS SDKs):** Because `BILINGUAL_NATIVE` mode writes clean, unmangled GCS objects (`gs://{bucket}/{key}`), Stage 1, Stage 2, and Stage 3 workloads (plus BigQuery BigLake external tables, Dataflow, and Vertex AI) read and write the exact same live GCS objects concurrently with zero ETL.
 
 ### 1.1 Architecture & Data-Path Overview
@@ -30,11 +30,11 @@ The `azure-blob-storage` bridge eliminates this blocker across three progressive
 flowchart LR
     subgraph WorkloadPod["GKE Pod / Cloud Run Multi-Container"]
         App["Stage 1 App (Azure.Storage.Blobs)"]
-        Bridge["Go Azure Blob Bridge (127.0.0.1:10000, <24MB)"]
+        Bridge["Go Azure Blob Bridge (127.0.0.1:8089, <24MB)"]
         App -->|"HTTP/1.1 & H2 Streaming + Entra JWT / Verified User-SAS / 127.0.0.1"| Bridge
     end
 
-    S2["Stage 2 App (GcpBlobServiceClient + WithAuditActor + .Native)"]
+    S2["Stage 2 App (BlobServiceClient / BlobServiceBridgeClient + WithAuditActor + .Native)"]
     Browser["External Client (Presigned Upload/Download)"]
 
     subgraph GCP["Google Cloud Platform"]
@@ -47,7 +47,7 @@ flowchart LR
     Bridge -->|"Uncommitted Blocks & 32-Ary Tree Compose"| Staging
     Staging -->|"Server-Side Objects.Compose (0 Bridge Bytes)"| GCS
     S2 -->|"Direct GCS SDK + x-goog-custom-audit-*"| GCS
-    S2 -.->|"GenerateSasUri -> signBlob"| IAM
+    S2 -.->|"Native V4 Signed URL -> signBlob"| IAM
     Bridge -.->|"RFC 8693 Entra JWT Exchange"| IAM
     Browser -->|"Direct HTTPS V4 Signed URL"| GCS
 ```
@@ -58,7 +58,7 @@ flowchart LR
 
 ### 2.1 URI Addressing & Container-to-Bucket Mapping
 
-Azure Blob SDKs address resources using either **Path-Style** (`http://127.0.0.1:10000/{account}/{container}/{blob}`)—which is automatically selected by all official Azure SDKs when `BlobEndpoint` includes an account path segment—or **Host-Style** (`https://{account}.blob.<domain>/{container}/{blob}`). Both styles are parsed by the Stage 1 router.
+Azure Blob SDKs address resources using either **Path-Style** (`http://127.0.0.1:8089/{account}/{container}/{blob}`)—which is automatically selected by all official Azure SDKs when `BlobEndpoint` includes an account path segment—or **Host-Style** (`https://{account}.blob.<domain>/{container}/{blob}`). Both styles are parsed by the Stage 1 router.
 
 Because Azure Storage Accounts nest dynamic **Containers** inside an **Account** (and container names have looser uniqueness scope than globally unique GCS bucket names), the bridge supports two configurable mapping strategies (`BUCKET_MAPPING_MODE`):
 
@@ -243,135 +243,120 @@ Azure Blob Storage returns HTTP `4xx`/`5xx` responses with an XML `<Error><Code>
 
 ## 6. 3-Stage Evolution Path & Multi-Language Stage 2 Wrapper SDKs
 
-All 5 Stage 2 libraries wrap the native GCS SDK in-process, match the official Azure Blob SDK classes/methods, support **verified user audit attribution (`WithAuditActor` / `with_audit_actor`)** stamping GCS `x-goog-custom-audit-actor`/`-oid`/`-tenant`/`-src-op` + `X-Goog-Request-Reason`, expose `.Native` / `.native` escape hatches, and translate **User-Delegation / Service SAS URL generation (`GenerateSasUri`) directly into IAM-signed GCS V4 Signed URLs** (binding `x-goog-custom-audit-actor` into signed headers when user-delegated!) so external uploads/downloads bypass application compute completely!
+All 5 Stage 2 libraries wrap the native GCS SDK in-process (Python and TypeScript expose `BlobServiceClient` / `ContainerClient` / `BlobClient`; C#/.NET, Java, and Go expose idiomatic `BridgeClient` wrappers without pulling upstream Azure SDK dependencies), support **verified user audit attribution (`with_audit_actor` / `WithAuditActor`)** stamping GCS `x-goog-custom-audit-actor`/`-oid`/`-tenant`/`-src-op` + `X-Goog-Request-Reason`, and expose `.native` / `.nativeClient()` / `.NativeClient` / `.Native()` escape hatches so callers can generate **IAM-signed GCS V4 Signed URLs** directly on the underlying Google Cloud Storage client (or use `signUserDelegationSasQuery` in TypeScript). (Note: `v0.5.0` is an untagged pre-release; follow [`sdks/README.md`](../../../sdks/README.md#consumer-installation-pre-registry-050) for local/Git installation.)
 
-### 6.1 C# / .NET (`GcpBridge.Azure.Storage.Blobs`) — `Azure.Storage.Blobs` Drop-In
+### 6.1 C# / .NET (`CloudMigrationBridges.Azure.BlobStorage`) — `BlobServiceBridgeClient` (`BridgeClient<StorageClient>`)
 
 ```csharp
-using Azure.Storage.Blobs;
-using Azure.Storage.Blobs.Models;
-using Azure.Storage.Sas;
-using GcpBridge.Azure.Storage.Blobs;
+using CloudMigrationBridges.Azure.BlobStorage;
+using CloudMigrationBridges.Core;
 using Google.Cloud.Storage.V1;
 
-// Inherits from BlobServiceClient for seamless ASP.NET Core DI registration
-BlobServiceClient blobService = new GcpBlobServiceClient(new GcpBlobOptions {
-    ProjectId = "prod-media-gcp",
-    BucketPrefix = "prod-media-"
+// Idiomatic BridgeClient<StorageClient> wrapper (no upstream Azure.Storage.Blobs dependency)
+using var blobService = new BlobServiceBridgeClient(StorageClient.Create(), SchemaMode.BilingualNative);
+
+// Verified Entra user attribution -> stamps GCS x-goog-custom-audit-actor / -oid / -tenant / -src-op
+using var scope = blobService.WithAuditActor(new AuditActor
+{
+    Actor = "user@example.com",
+    Cloud = "azure",
+    Reason = "invoice-upload",
 });
 
-BlobContainerClient container = blobService.GetBlobContainerClient("invoices");
-// Verified Entra user attribution -> stamps GCS x-goog-custom-audit-actor / -oid / -tenant / -src-op!
-BlobClient blob = ((GcpBlobClient)container.GetBlobClient("2026/11/inv-9001.pdf"))
-    .WithAuditActor(entraUserJwt, reason: "invoice-upload");
-
-await blob.UploadAsync(pdfStream, new BlobUploadOptions {
-    HttpHeaders = new BlobHttpHeaders { ContentType = "application/pdf" },
-    Metadata = new Dictionary<string, string> { ["tenant"] = "acme" }
-});
-
-// User-Delegation SAS Translation -> Generates a real GCS V4 Signed URL via Workload Identity signBlob!
-Uri signedDownloadUri = blob.GenerateSasUri(BlobSasPermissions.Read, DateTimeOffset.UtcNow.AddHours(1));
+blobService.UploadBlockBlob("invoices", "2026/11/inv-9001.pdf", pdfBytes, "application/pdf");
 
 // Stage 2 -> 3 Escape Hatch: Access underlying Google.Cloud.Storage.V1.StorageClient
-StorageClient nativeGcs = ((GcpBlobClient)blob).Native;
+// (Use UrlSigner.FromCredential(...) with NativeClient to issue GCS V4 Signed URLs)
+StorageClient nativeGcs = blobService.NativeClient;
 ```
 
 ### 6.2 Python (`cloud-migration-bridges-azure-blob-storage`) — `azure.storage.blob`
 
 ```python
-from datetime import datetime, timedelta, timezone
-from cloud_migration_bridges.azure.blob import GcpBlobServiceClient
+from cloud_migration_bridges.azure.blob import BlobServiceClient
 from google.cloud import storage
 
-service = GcpBlobServiceClient(project_id="prod-media-gcp", bucket_prefix="prod-media-")
-blob_client = service.get_blob_client(container="invoices", blob="2026/11/inv-9001.pdf")
+service = BlobServiceClient(storage.Client(project="prod-media-gcp"))
+blob_client = service.get_container_client("invoices").get_blob_client("2026/11/inv-9001.pdf")
 
-with blob_client.with_audit_actor(oidc_token=entra_bearer_jwt, reason="invoice-preview") as audited_blob:
-    data = audited_blob.download_blob(offset=0, length=4096).readall()
-    # SAS Helper -> GCS V4 Signed URL via IAM signBlob with user audit context
-    v4_url = audited_blob.generate_sas_url(permission="r", expiry=datetime.now(timezone.utc) + timedelta(minutes=30))
+with blob_client.with_audit_actor("user@example.com", oidc_token=entra_bearer_jwt, reason="invoice-preview") as audited_blob:
+    data = audited_blob.download_blob(offset=0, length=4096)
 
-# Escape Hatch
+# Escape Hatch (use service.native.bucket(...).blob(...).generate_signed_url(...) for V4 Signed URLs)
 gcs_client: storage.Client = service.native
 ```
 
 ### 6.3 TypeScript / Node.js (`@cloud-migration-bridges/azure-blob-storage`) — `@azure/storage-blob`
 
 ```typescript
-import { GcpBlobServiceClient } from "@cloud-migration-bridges/azure-blob-storage";
+import { BlobServiceClient } from "@cloud-migration-bridges/azure-blob-storage";
 import { Storage } from "@google-cloud/storage";
 
-const blobService = new GcpBlobServiceClient({
-  projectId: "prod-media-gcp",
-  bucketPrefix: "prod-media-",
-});
+const blobService = new BlobServiceClient(new Storage({ projectId: "prod-media-gcp" }));
 
-const blockBlob = blobService
-  .getContainerClient("invoices")
-  .getBlockBlobClient("2026/11/inv-9001.pdf")
-  .withAuditActor({ oidcToken: req.headers.authorization, reason: "invoice-write" });
-
-await blockBlob.uploadData(Buffer.from("..."), {
-  blobHTTPHeaders: { blobContentType: "application/pdf" },
-});
+await blobService.withAuditActor(
+  { actor: "user@example.com", oidcToken: req.headers.authorization, reason: "invoice-write" },
+  async () => {
+    const blob = blobService.getContainerClient("invoices").getBlobClient("2026/11/inv-9001.pdf");
+    await blob.uploadData(Buffer.from("..."), "application/pdf");
+  },
+);
 
 // Escape Hatch
 const gcs: Storage = blobService.native;
 ```
 
-### 6.4 Java (`dev.gcpbridge:azure-storage-blob`) — `com.azure.storage.blob`
+### 6.4 Java (`io.github.mdhedley:azure-blob-storage`) — `BlobServiceBridgeClient` (`BridgeClient<Storage>`)
 
 ```java
-import com.azure.storage.blob.BlobClient;
-import com.azure.storage.blob.BlobServiceClient;
-import dev.gcpbridge.azure.storage.blob.GcpBlobClient;
-import dev.gcpbridge.azure.storage.blob.GcpBlobServiceClientBuilder;
 import com.google.cloud.storage.Storage;
+import io.github.mdhedley.cloudmigrationbridges.azure.blob.BlobServiceBridgeClient;
+import io.github.mdhedley.cloudmigrationbridges.core.AuditActor;
+import java.nio.charset.StandardCharsets;
 
-BlobServiceClient serviceClient = new GcpBlobServiceClientBuilder()
-    .projectId("prod-media-gcp")
-    .bucketPrefix("prod-media-")
-    .buildClient();
+BlobServiceBridgeClient serviceClient = BlobServiceBridgeClient.builder().build();
 
-BlobClient blob = ((GcpBlobClient) serviceClient.getBlobContainerClient("invoices")
-    .getBlobClient("2026/11/inv-9001.pdf"))
-    .withAuditActor(entraJwt, "batch-export");
-blob.uploadFromFile("/tmp/inv-9001.pdf", true);
+BlobServiceBridgeClient scoped = serviceClient.forAuditActor(
+    AuditActor.builder().actor("user@example.com").reason("batch-export").build());
+scoped.uploadBlockBlob("invoices", "2026/11/inv-9001.pdf", "pdf-bytes".getBytes(StandardCharsets.UTF_8), "application/pdf");
 
 // Escape Hatch
-Storage nativeStorage = ((dev.gcpbridge.azure.storage.blob.GcpBlobServiceClient) serviceClient).nativeStorage();
+Storage nativeStorage = serviceClient.nativeClient();
 ```
 
-### 6.5 Go (`github.com/mdhedley/cloud-migration-bridges/sdk/go/azureblob`) — `azblob`
+### 6.5 Go (`github.com/mdhedley/cloud-migration-bridges/sdks/go/azblob`)
 
 ```go
 package main
 
 import (
 	"context"
+
 	"cloud.google.com/go/storage"
-	"github.com/mdhedley/cloud-migration-bridges/sdk/go/azureblob"
+	"github.com/mdhedley/cloud-migration-bridges/sdks/go/azblob"
+	"github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
 )
 
-func example(ctx context.Context, entraJWT string) error {
-	client, err := azureblob.NewClient(ctx, azureblob.Options{
-		ProjectID:    "prod-media-gcp",
-		BucketPrefix: "prod-media-",
+func example(ctx context.Context) error {
+	gcs, err := storage.NewClient(ctx)
+	if err != nil {
+		return err
+	}
+	defer gcs.Close()
+
+	client, err := azblob.NewClient(gcs)
+	if err != nil {
+		return err
+	}
+
+	auditCtx := core.WithAuditActor(ctx, core.AuditActor{
+		Actor:  "user@example.com",
+		Reason: "invoice-upload",
 	})
-	if err != nil {
-		return err
-	}
-	defer client.Close()
+	_, _, err = client.UploadBlockBlob(auditCtx, "invoices", "2026/11/inv-9001.pdf", []byte("pdf-bytes"), "application/pdf")
 
-	auditCtx, err := client.WithAuditActor(ctx, entraJWT, "invoice-upload")
-	if err != nil {
-		return err
-	}
-	_, err = client.UploadBuffer(auditCtx, "invoices", "2026/11/inv-9001.pdf", []byte("pdf-bytes"), nil)
-
-	var gcs *storage.Client = client.Native()
-	_ = gcs
+	var gcsClient *storage.Client = client.Native()
+	_ = gcsClient
 	return err
 }
 ```
@@ -384,7 +369,7 @@ func example(ctx context.Context, entraJWT string) error {
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `BRIDGE_LISTEN_ADDR` | `127.0.0.1:10000` | Bind address (`10000` matches Azurite/standard local Blob port). |
+| `BRIDGE_LISTEN_ADDR` | `127.0.0.1:8089` | Bind address (`8089` is the canonical `azure-blob-storage` bridge port). |
 | `AUTH_MODE` | `FEDERATED_PRINCIPAL` | `FEDERATED_PRINCIPAL` (Entra ID `Bearer` JWKS + User-Delegation SAS `skoid` verification -> GCP Workforce/Workload Federation), `VERIFIED_HMAC_MAPPING` (Secret Manager `SharedKey`/SAS HMAC -> SA impersonation), or `WORKLOAD_PASSTHROUGH` (`127.0.0.1` headless only). |
 | `WORKFORCE_IDENTITY_POOL_ID` / `OIDC_JWKS_URI` | `""` | GCP Workforce/Workload Pool & Entra ID JWKS URI for RFC 8693 token exchange and `X-Bridge-Actor-Token` verification. |
 | `STS_SESSION_KMS_KEY_ID` | `""` | Cloud KMS AES-256-GCM key sealing `<UserDelegationKey>` tokens for stateless User-Delegation SAS `sig`/`skoid` verification. |
@@ -418,13 +403,13 @@ func example(ctx context.Context, entraJWT string) error {
 | `audit_profile` | `string` | `"mutations_and_denials"` | `"compliance_strict"` (enables GCS `DATA_READ`/`DATA_WRITE` Audit Logs + locked `bridge.audit.v1` sink), `"mutations_and_denials"`, or `"minimal"`. |
 | `immutable_audit_retention_days` | `number` | `365` | Retention days (e.g. `2555` for 7-year HIPAA/FinServ) on locked `_ImmutableBridgeAudit` bucket. |
 | `staging_ttl_days` | `number` | `7` | GCS Object Lifecycle `Delete` age on `matches_prefix = ["_bridge_staging/"]` (matches Azure's 7-day uncommitted block GC). |
-| `enable_signed_url_iam` | `bool` | `true` | Grants `roles/iam.serviceAccountTokenCreator` to the workload SA on itself so Stage 2 `GenerateSasUri` can call `signBlob` keyless! |
+| `enable_signed_url_iam` | `bool` | `true` | Grants `roles/iam.serviceAccountTokenCreator` to the workload SA on itself so Stage 2 native GCS V4 Signed URLs can call `signBlob` keyless! |
 
 #### Output Values
 
 | Output | Description |
 | :--- | :--- |
-| `blob_service_endpoint` | `http://127.0.0.1:10000/gcpbridge` (sidecar) or internal Cloud Run URL for `BlobServiceClient(uri, tokenCredential)` (`FEDERATED_PRINCIPAL`). |
+| `blob_service_endpoint` | `http://127.0.0.1:8089/gcpbridge` (sidecar) or internal Cloud Run URL for `BlobServiceClient(uri, tokenCredential)` (`FEDERATED_PRINCIPAL`). |
 | `blob_connection_string` | Connection string (`BlobEndpoint=...;AccountKey=...`) populated for `VERIFIED_HMAC_MAPPING` or `127.0.0.1` `WORKLOAD_PASSTHROUGH`. |
 | `bucket_names` | Map of Azure container name -> provisioned GCS bucket name. |
 | `audit_log_bucket_id` | Provisioned locked Cloud Logging / BigQuery-linked audit bucket URI. |

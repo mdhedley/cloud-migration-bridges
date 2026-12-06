@@ -13,7 +13,7 @@ While acceptable for headless single-tenant background workers, **ignoring calle
 2. **Spoofing Risk Without Cryptographic Verification:** Simply logging an unverified `RoleSessionName` or HTTP header is **repudiable**—a compromised caller could forge `user=ceo@corp.com` in audit trails unless the bridge cryptographically verifies the incoming token or SigV4/HMAC signature.
 3. **Coarse Blast Radius on Shared Gateways:** In `cloud_run_internal` VPC gateway deployments, multiple calling VMs or microservices may hit the same bridge endpoint with distinct AWS IAM roles or Azure Managed Identities expecting per-caller authorization boundaries.
 
-To solve this without sacrificing Day-1 zero-code ergonomics, `cloud-migration-bridges` implements a **3-Mode Configurable Identity & Audit Architecture (`AUTH_MODE`)** backed by **Google Cloud Workforce/Workload Identity Federation**, **Built-in AWS STS Session Binding**, **Per-RPC IAM Impersonation**, and **4-Layer Native Cloud Audit Log Attribution**.
+To solve this without sacrificing initial zero-code ergonomics, `cloud-migration-bridges` implements a **3-Mode Configurable Identity & Audit Architecture (`AUTH_MODE`)** backed by **Google Cloud Workforce/Workload Identity Federation**, **Built-in AWS STS Session Binding**, **Per-RPC IAM Impersonation**, and **4-Layer Native Cloud Audit Log Attribution**.
 
 ---
 

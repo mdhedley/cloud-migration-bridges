@@ -7,8 +7,8 @@
 | **Tier** | Tier 1 (Core Data & Storage) |
 | **Source Service** | Amazon Simple Storage Service (`Amazon S3` REST XML API, `2006-03-01`) |
 | **Target GCP Service** | **Google Cloud Storage (GCS)** (leveraging GCS Native gRPC/JSON/XML APIs + Pub/Sub / Eventarc Notifications) |
-| **Stage 1 Runtime** | Go 1.23+ (`CGO_ENABLED=0`), `gcr.io/distroless/static-debian12:nonroot` (`< 24 MB` image) |
-| **Stage 2 SDK Languages** | Python (`boto3`), TypeScript/Node.js (`@aws-sdk/client-s3`), Java (`S3Client`), C#/.NET (`IAmazonS3`), Go (`s3.Client`) |
+| **Stage 1 Runtime** | Go 1.24 (`CGO_ENABLED=0`), `gcr.io/distroless/static-debian12:nonroot` (`< 24 MB` image) |
+| **Stage 2 SDK Languages** | Python (`S3Client`), TypeScript/Node.js (`S3Client`), Java (`S3BridgeClient`), C#/.NET (`S3BridgeClient`), Go (`s3adv.Client`) |
 | **Terraform Module** | `//terraform/modules/aws-s3-advanced` |
 | **Default Data Mode** | `BILINGUAL_NATIVE` (opt-in `STRICT_ENVELOPE`) |
 
@@ -33,7 +33,7 @@ Google Cloud Storage natively exposes an S3-compatible XML API at `https://stora
 flowchart LR
     subgraph Pod["GKE Pod / Cloud Run Revision"]
         S1["Stage 1 App (Unmodified boto3 / S3Client / Loki / Spark)"]
-        Bridge["Go S3 + STS Bridge (127.0.0.1:9000, <24MB)"]
+        Bridge["Go S3 + STS Bridge (127.0.0.1:8090, <24MB)"]
         S1 -->|"HTTP S3 REST + SigV4 aws-chunked + STS Session"| Bridge
     end
 
@@ -51,7 +51,7 @@ flowchart LR
     Bridge -.->|"STS WebIdentity Exchange"| IAM
     GCS -->|"OBJECT_FINALIZE / DELETE"| PubSub
     S2 -->|"Direct GCS SDK + x-goog-custom-audit-*"| GCS
-    S2 -.->|"generate_presigned_url -> signBlob"| IAM
+    S2 -.->|"Native GCS V4 Signed URL -> signBlob"| IAM
     Ext -->|"Direct Multi-GB PUT/GET (Bypasses App & Bridge!)"| GCS
     S3 -->|"Direct Native Read/Write"| GCS
 ```
@@ -65,8 +65,8 @@ flowchart LR
 All caller verification and audit controls implement [06-identity-and-audit-architecture.md](../../architecture/06-identity-and-audit-architecture.md):
 
 - **Endpoint Configuration & Path-Style Routing:**
-  - `AWS_ENDPOINT_URL_S3=http://127.0.0.1:9000` and `AWS_ENDPOINT_URL_STS=http://127.0.0.1:9000` (built-in STS Identity Broker).
-  - **Automatic Path-Style Behavior on `127.0.0.1`:** All official AWS SDKs (`botocore`, `aws-sdk-go-v2`, `@aws-sdk/client-s3`, AWS SDK for Java v2, `AWSSDK.S3`) automatically select Path-Style (`http://127.0.0.1:9000/{bucket}/{key}`) when the endpoint host is an IP literal (`127.0.0.1` / `[::1]`). For standalone Cloud Run hostnames, set `AWS_S3_FORCE_PATH_STYLE=true` (or wildcard DNS `*.s3.internal`).
+  - `AWS_ENDPOINT_URL_S3=http://127.0.0.1:8090` and `AWS_ENDPOINT_URL_STS=http://127.0.0.1:8090` (built-in STS Identity Broker).
+  - **Automatic Path-Style Behavior on `127.0.0.1`:** All official AWS SDKs (`botocore`, `aws-sdk-go-v2`, `@aws-sdk/client-s3`, AWS SDK for Java v2, `AWSSDK.S3`) automatically select Path-Style (`http://127.0.0.1:8090/{bucket}/{key}`) when the endpoint host is an IP literal (`127.0.0.1` / `[::1]`). For standalone Cloud Run hostnames, set `AWS_S3_FORCE_PATH_STYLE=true` (or wildcard DNS `*.s3.internal`).
 - **3-Mode `AUTH_MODE` & Cryptographic SigV4 Verification:**
   1. **`FEDERATED_PRINCIPAL` *(Recommended Default for User-Attributed Workloads & `CLOUD_RUN_INTERNAL`)*:**
      - Built-in STS Broker (`AssumeRoleWithWebIdentity` / `AssumeRole`) validates OIDC JWTs via cached JWKS, exchanges via **GCP Workforce/Workload Identity Federation (`sts.googleapis.com`)**, and mints ephemeral `ASIA...` + Cloud KMS AES-256-GCM AEAD-sealed `X-Amz-Security-Token`.
@@ -102,7 +102,7 @@ Modern AWS SDKs frame `PutObject` and `UploadPart` requests using four `x-amz-co
 **Request:**
 ```http
 PUT /analytics-raw-prod/events/2026/11/27/batch-01.json HTTP/1.1
-Host: 127.0.0.1:9000
+Host: 127.0.0.1:8090
 Content-Encoding: aws-chunked
 x-amz-content-sha256: STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER
 x-amz-decoded-content-length: 29
@@ -257,160 +257,146 @@ S3 errors return an HTTP `4xx`/`5xx` status with `application/xml` body:
 
 ## 6. 3-Stage Evolution Path & Multi-Language Stage 2 Wrapper SDKs
 
-In Stage 2, all 5 language wrappers execute in-process against the native GCS SDK, support **verified user audit attribution (`with_audit_actor` / `WithAuditActor`)** stamping GCS `x-goog-custom-audit-actor`/`-tenant`/`-src-op` + `X-Goog-Request-Reason`, expose `.native` escape hatches, and **automatically translate S3 Presigned URL calls (`generate_presigned_url`, `getSignedUrl`, `PresignPutObject`, `GetPreSignedURL`) into IAM-signed GCS V4 Signed URLs** (`https://storage.googleapis.com/...`) so multi-gigabyte client/partner transfers flow directly to Google's edge network without touching application pods!
+In Stage 2, all 5 language wrappers execute in-process against the native GCS SDK (Python and TypeScript provide `S3Client` wrappers; Java, C#/.NET, and Go provide idiomatic `BridgeClient` wrappers without pulling upstream AWS SDK dependencies), support **verified user audit attribution (`with_audit_actor` / `WithAuditActor`)** stamping GCS `x-goog-custom-audit-actor`/`-tenant`/`-src-op` + `X-Goog-Request-Reason`, and expose `.native` / `.nativeClient()` / `.NativeClient` / `.Native()` escape hatches so applications can issue **IAM-signed GCS V4 Signed URLs** (`https://storage.googleapis.com/...`) directly via the underlying GCS client (`storage.Blob.generate_signed_url`, `file.getSignedUrl`, `Storage.signUrl`, `UrlSigner`, `storage.SignedURL`). (Note: `v0.5.0` is an untagged pre-release; follow [`sdks/README.md`](../../../sdks/README.md#consumer-installation-pre-registry-050) for local/Git installation and [`examples/quickstart-s3-advanced/README.md`](../../../examples/quickstart-s3-advanced/README.md) for a runnable quickstart.)
 
-### 6.1 Python (`cloud-migration-bridges-aws-s3-advanced`) — `boto3` S3 Client & Resource Drop-In
+### 6.1 Python (`cloud-migration-bridges-aws-s3-advanced`) — `boto3` S3 Client Drop-In
 
 ```python
-from cloud_migration_bridges.aws.s3 import GcpS3Client
+from datetime import timedelta
+from cloud_migration_bridges.aws.s3 import S3Client
 from google.cloud import storage
 
-# Drop-in replacement for boto3.client("s3")
-s3 = GcpS3Client(project_id="prod-analytics-gcp")
+# Drop-in S3Client wrapper backed by google.cloud.storage.Client
+s3 = S3Client(storage.Client(project="prod-analytics-gcp"))
 
-# Stage 2: Verified user audit attribution -> stamps GCS x-goog-custom-audit-actor / -tenant / -src-op!
-with s3.with_audit_actor(oidc_token=request_bearer_jwt, reason="event-ingest") as user_s3:
+# Stage 2: Verified user audit attribution -> stamps GCS x-goog-custom-audit-actor / -tenant / -src-op
+with s3.with_audit_actor("user@example.com", oidc_token=request_bearer_jwt, reason="event-ingest") as user_s3:
     user_s3.put_object(
         Bucket="analytics-raw-prod",
         Key="events/2026/11/27/batch-01.json",
         Body=b'{"event":"signup"}',
-        Tagging="env=prod&team=core",
+        ContentType="application/json",
+        ChecksumAlgorithm="CRC32C",
     )
 
-# Presigned URL -> Generates native GCS V4 Signed URL via Workload Identity signBlob!
-upload_url = s3.generate_presigned_url(
-    ClientMethod="put_object",
-    Params={"Bucket": "analytics-raw-prod", "Key": "uploads/large.mp4", "ContentType": "video/mp4"},
-    ExpiresIn=3600,
-)
-
-# Stage 2 -> 3 Escape Hatch: Underlying google.cloud.storage.Client
+# Stage 2 -> 3 Escape Hatch: Underlying google.cloud.storage.Client (incl. V4 Signed URLs)
 gcs_client: storage.Client = s3.native
+upload_url = gcs_client.bucket("analytics-raw-prod").blob("uploads/large.mp4").generate_signed_url(
+    version="v4",
+    expiration=timedelta(hours=1),
+    method="PUT",
+    content_type="video/mp4",
+)
 ```
 
-### 6.2 TypeScript / Node.js (`@cloud-migration-bridges/aws-s3-advanced`) — `@aws-sdk/client-s3` & `s3-request-presigner`
+### 6.2 TypeScript / Node.js (`@cloud-migration-bridges/aws-s3-advanced`) — `S3Client`
 
 ```typescript
-import { GcpS3Client, getGcpSignedUrl } from "@cloud-migration-bridges/aws-s3-advanced";
-import { DeleteObjectsCommand, PutObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client } from "@cloud-migration-bridges/aws-s3-advanced";
 import { Storage } from "@google-cloud/storage";
 
-const s3 = new GcpS3Client({ projectId: "prod-analytics-gcp" });
+const s3 = new S3Client(new Storage({ projectId: "prod-analytics-gcp" }));
 
-// Accepts standard @aws-sdk/client-s3 Commands + stamps GCS customAudit headers!
-await s3
-  .withAuditActor({ oidcToken: req.headers.authorization, reason: "tmp-cleanup" })
-  .send(
-    new DeleteObjectsCommand({
+// Scoped audit actor + CRC32C / CRC64NVME checksums + GCS customAudit metadata
+await s3.withAuditActor(
+  { actor: "ingest-worker", oidcToken: req.headers.authorization, reason: "event-upload" },
+  async () => {
+    await s3.putObject({
       Bucket: "analytics-raw-prod",
-      Delete: { Objects: [{ Key: "tmp/a.parquet" }, { Key: "tmp/b.parquet" }] },
-    })
-  );
-
-// Presigned URL bypass -> Direct GCS V4 Signed URL
-const presignedPut = await getGcpSignedUrl(
-  s3,
-  new PutObjectCommand({ Bucket: "analytics-raw-prod", Key: "uploads/large.mp4" }),
-  { expiresIn: 3600 }
+      Key: "events/batch-01.json",
+      Body: new TextEncoder().encode('{"ok":true}'),
+      ContentType: "application/json",
+      ChecksumAlgorithm: "CRC32C",
+    });
+  },
 );
+
+// Escape Hatch -> Direct GCS V4 Signed URL
+const [presignedPut] = await s3.native
+  .bucket("analytics-raw-prod")
+  .file("uploads/large.mp4")
+  .getSignedUrl({ version: "v4", action: "write", expires: Date.now() + 3600_000 });
 
 const nativeGcs: Storage = s3.native;
 ```
 
-### 6.3 Java (`dev.gcpbridge:aws-s3-v2`) — `software.amazon.awssdk.services.s3.S3Client` & `S3Presigner`
+### 6.3 Java (`io.github.mdhedley:aws-s3-advanced`) — `S3BridgeClient` (`BridgeClient<Storage>`)
 
 ```java
-import dev.gcpbridge.aws.s3.GcpS3Client;
-import dev.gcpbridge.aws.s3.GcpS3Presigner;
 import com.google.cloud.storage.Storage;
-import software.amazon.awssdk.core.sync.RequestBody;
-import software.amazon.awssdk.services.s3.model.*;
+import io.github.mdhedley.cloudmigrationbridges.aws.s3.S3BridgeClient;
+import io.github.mdhedley.cloudmigrationbridges.core.AuditActor;
+import java.nio.charset.StandardCharsets;
 
-GcpS3Client s3 = GcpS3Client.builder()
-    .projectId("prod-analytics-gcp")
-    .build(); // Implements software.amazon.awssdk.services.s3.S3Client!
+S3BridgeClient s3 = S3BridgeClient.builder().build();
 
-s3.withAuditActor(userOidcJwt, "report-upload")
-    .putObject(PutObjectRequest.builder()
-        .bucket("analytics-raw-prod")
-        .key("events/batch-01.json")
-        .tagging("env=prod")
-        .build(), RequestBody.fromString("{\"ok\":true}"));
+S3BridgeClient scoped = s3.forAuditActor(
+    AuditActor.builder().actor("user@example.com").reason("report-upload").build());
+scoped.putObject(
+    "analytics-raw-prod",
+    "events/batch-01.json",
+    "{\"ok\":true}".getBytes(StandardCharsets.UTF_8),
+    "application/json");
 
 // Escape Hatch
-Storage gcs = s3.nativeStorage();
+Storage gcs = s3.nativeClient();
 ```
 
-### 6.4 C# / .NET (`GcpBridge.Aws.S3`) — `Amazon.S3.IAmazonS3`
+### 6.4 C# / .NET (`CloudMigrationBridges.Aws.S3Advanced`) — `S3BridgeClient` (`BridgeClient<StorageClient>`)
 
 ```csharp
-using Amazon.S3;
-using Amazon.S3.Model;
-using GcpBridge.Aws.S3;
+using CloudMigrationBridges.Aws.S3Advanced;
+using CloudMigrationBridges.Core;
 using Google.Cloud.Storage.V1;
 
-var s3 = new GcpAmazonS3Client(new GcpS3Options {
-    ProjectId = "prod-analytics-gcp"
-});
+using var s3 = new S3BridgeClient(StorageClient.Create(), SchemaMode.BilingualNative);
 
-await s3.WithAuditActor(userOidcJwt, "log-prune").DeleteObjectsAsync(new DeleteObjectsRequest {
-    BucketName = "analytics-raw-prod",
-    Objects = [new KeyVersion { Key = "tmp/old-1.log" }, new KeyVersion { Key = "tmp/old-2.log" }]
-});
+s3.ValidateMultipartParts([new CompletedPartInfo(1, "\"etag-1\"", S3BridgeClient.MinMpuPartBytes)]);
 
-// Presigned URL -> Keyless GCS V4 Signed URL
-string v4Url = await s3.GetPreSignedURLAsync(new GetPreSignedUrlRequest {
-    BucketName = "analytics-raw-prod",
-    Key = "uploads/large.mp4",
-    Verb = HttpVerb.PUT,
-    Expires = DateTime.UtcNow.AddMinutes(30)
-});
-
-StorageClient nativeStorage = s3.Native;
+// Escape Hatch to Google.Cloud.Storage.V1.StorageClient (use UrlSigner.FromCredential for V4 Signed URLs)
+StorageClient nativeStorage = s3.NativeClient;
 ```
 
-### 6.5 Go (`github.com/mdhedley/cloud-migration-bridges/sdk/go/awss3`) — `aws-sdk-go-v2/service/s3`
+### 6.5 Go (`github.com/mdhedley/cloud-migration-bridges/sdks/go/s3adv`)
 
 ```go
 package main
 
 import (
-	"bytes"
 	"context"
-	"time"
+
 	"cloud.google.com/go/storage"
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/mdhedley/cloud-migration-bridges/sdk/go/awss3"
+	"github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
+	"github.com/mdhedley/cloud-migration-bridges/sdks/go/s3adv"
 )
 
-func example(ctx context.Context, userOIDCToken string) error {
-	bridge, err := awss3.NewClient(ctx, awss3.Options{ProjectID: "prod-analytics-gcp"})
+func example(ctx context.Context) error {
+	gcs, err := storage.NewClient(ctx)
 	if err != nil {
 		return err
 	}
-	defer bridge.Close()
+	defer gcs.Close()
 
-	auditCtx, err := bridge.WithAuditActor(ctx, userOIDCToken, "event-upload")
+	bridge, err := s3adv.NewClient(gcs)
 	if err != nil {
 		return err
 	}
 
-	_, err = bridge.PutObject(auditCtx, &s3.PutObjectInput{
-		Bucket:  aws.String("analytics-raw-prod"),
-		Key:     aws.String("events/batch-01.json"),
-		Body:    bytes.NewReader([]byte(`{"ok":true}`)),
-		Tagging: aws.String("env=prod"),
+	auditCtx := core.WithAuditActor(ctx, core.AuditActor{
+		Actor:  "user@example.com",
+		Reason: "event-upload",
 	})
 
-	presigned, err := bridge.PresignPutObject(auditCtx, &s3.PutObjectInput{
-		Bucket: aws.String("analytics-raw-prod"),
-		Key:    aws.String("uploads/large.mp4"),
-	}, 30*time.Minute)
-	_ = presigned
+	_, err = bridge.PutObject(
+		auditCtx,
+		"analytics-raw-prod",
+		"events/batch-01.json",
+		[]byte(`{"ok":true}`),
+		"application/json",
+	)
 
-	var gcs *storage.Client = bridge.Native()
-	_ = gcs
+	var gcsClient *storage.Client = bridge.Native()
+	_ = gcsClient
 	return err
 }
 ```
@@ -423,7 +409,7 @@ func example(ctx context.Context, userOIDCToken string) error {
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `BRIDGE_LISTEN_ADDR` | `127.0.0.1:9000` | S3 + STS HTTP/H2C bind address (`0.0.0.0:8080` on standalone Cloud Run). |
+| `BRIDGE_LISTEN_ADDR` | `127.0.0.1:8090` | S3 + STS HTTP/H2C bind address (`0.0.0.0:8090` on standalone Cloud Run). |
 | `AUTH_MODE` | `FEDERATED_PRINCIPAL` | `FEDERATED_PRINCIPAL` (STS Broker + full streaming SigV4 verification -> GCP Workforce/Workload Federation + GCS `x-goog-custom-audit-*`), `VERIFIED_HMAC_MAPPING` (Secret Manager SigV4 -> SA impersonation), or `WORKLOAD_PASSTHROUGH` (`127.0.0.1` headless only). |
 | `WORKFORCE_IDENTITY_POOL_ID` / `OIDC_JWKS_URI` | `""` | GCP Workforce/Workload Identity Pool & IdP JWKS URI for STS `AssumeRoleWithWebIdentity` and `X-Bridge-Actor-Token`. |
 | `STS_SESSION_KMS_KEY_ID` | `""` | Cloud KMS AES-256-GCM key sealing stateless `X-Amz-Security-Token` sessions across replicas. |
@@ -444,7 +430,7 @@ func example(ctx context.Context, userOIDCToken string) error {
 | `project_id` | `string` | *(Required)* | GCP Project ID. |
 | `location` | `string` | *(Required)* | GCS bucket location (`US`, `EU`, `us-central1`). |
 | `buckets` | `list(object)` | *(Required)* | Declarative bucket configs (`s3_alias_name`, `gcs_bucket_name`, `storage_class`, `versioning_enabled`, `object_lock_enabled`, `lifecycle_rules`, `pubsub_notification_topic`). |
-| `deployment_topology` | `string` | `"SIDECAR"` | `"SIDECAR"` (default `127.0.0.1:9000`) or `"CLOUD_RUN_INTERNAL"`. |
+| `deployment_topology` | `string` | `"SIDECAR"` | `"SIDECAR"` (default `127.0.0.1:8090`) or `"CLOUD_RUN_INTERNAL"`. |
 | `auth_mode` | `string` | `"FEDERATED_PRINCIPAL"` | `"FEDERATED_PRINCIPAL"`, `"VERIFIED_HMAC_MAPPING"`, or `"WORKLOAD_PASSTHROUGH"`. |
 | `workforce_identity_pool_id` | `string` | `null` | GCP Workforce/Workload Identity Pool ID for per-user GCS Cloud Audit attribution (`principalSubject`). |
 | `oidc_jwks_uri` / `oidc_issuer` | `string` | `null` | OIDC IdP JWKS URI & issuer URL for STS `WebIdentityToken` and `X-Bridge-Actor-Token` verification. |
@@ -458,7 +444,7 @@ func example(ctx context.Context, userOIDCToken string) error {
 
 | Output | Description |
 | :--- | :--- |
-| `bridge_endpoint_url` | `http://127.0.0.1:9000` (sidecar) or internal Cloud Run HTTPS URL. |
+| `bridge_endpoint_url` | `http://127.0.0.1:8090` (sidecar) or internal Cloud Run HTTPS URL. |
 | `client_env_vars` | `AWS_ENDPOINT_URL_S3`, `AWS_ENDPOINT_URL_STS`, `AWS_REGION`, `AWS_S3_FORCE_PATH_STYLE="true"` (plus loopback placeholder creds only when `auth_mode == "WORKLOAD_PASSTHROUGH"`). |
 | `bucket_alias_map` | Rendered `BUCKET_NAME_MAP` JSON injected automatically into Stage 1 & Stage 2 containers. |
 | `audit_log_bucket_id` | Provisioned locked Cloud Logging / BigQuery-linked audit bucket URI. |
@@ -473,7 +459,7 @@ func example(ctx context.Context, userOIDCToken string) error {
 > [!IMPORTANT]
 > **Critical Cloud Run Transport Constraint (Topology A vs. Topology B):**
 > Google Cloud Run's external/internal Google Front End (GFE) enforces a **`32 MiB` maximum request body limit on non-streaming HTTP/1.1 requests**, whereas **HTTP/2 (`h2c` / TLS ALPN `h2`) supports unlimited bidirectional streaming sizes** (bounded only by request timeout up to 60 minutes)!
-> - **Topology A — Localhost Sidecar (`127.0.0.1:9000`, Recommended Default):** Traffic flows directly over the Linux kernel loopback socket inside the GKE Pod or Cloud Run multi-container sandbox, **completely bypassing GFE**. HTTP/1.1 `PutObject` and `UploadPart` streams of **`5 GiB` per part (`5 TiB` multipart)** work at `> 20 Gbps` loopback speed with **zero `32 MiB` limit**!
+> - **Topology A — Localhost Sidecar (`127.0.0.1:8090`, Recommended Default):** Traffic flows directly over the Linux kernel loopback socket inside the GKE Pod or Cloud Run multi-container sandbox, **completely bypassing GFE**. HTTP/1.1 `PutObject` and `UploadPart` streams of **`5 GiB` per part (`5 TiB` multipart)** work at `> 20 Gbps` loopback speed with **zero `32 MiB` limit**!
 > - **Topology B — Standalone VPC-Internal Cloud Run Service:** Because standard AWS SDKs (`boto3`, Java `ApacheHttpClient`, Go `net/http` over `https://` without `h2` or `http://` without `h2c`) often negotiate HTTP/1.1 for S3 uploads:
 >   1. Multipart transfer managers (`s3.upload_file`, `@aws-sdk/lib-storage`, Java `S3TransferManager`) default to **`8 MiB` (`boto3` / Java) or `5 MiB` (JS / Go) part sizes**, which fit comfortably below Cloud Run's `32 MiB` HTTP/1.1 ceiling!
 >   2. Single-shot `PutObject` calls `> 32 MiB` over HTTP/1.1 against Standalone Cloud Run WILL be rejected with `413 Content Too Large` by GFE unless the client uses multipart upload (`MultipartThreshold <= 16 MiB`), negotiates HTTP/2, runs Topology A (Localhost Sidecar), or uses Stage 2 Presigned V4 URLs!
@@ -481,7 +467,7 @@ func example(ctx context.Context, userOIDCToken string) error {
 ### 8.2 Data-Path Bypass, Streaming Memory & QPS Scaling
 
 1. **Multi-Gigabyte Presigned URL Bypass (Stage 2):**
-   - When web/mobile clients or partner pipelines upload/download `100 MiB–5 TiB` artifacts, Stage 2's `generate_presigned_url` / `getSignedUrl` emits a native `https://storage.googleapis.com/...` V4 Signed URL. Zero payload bytes traverse the application container or bridge!
+   - When web/mobile clients or partner pipelines upload/download `100 MiB–5 TiB` artifacts, Stage 2 wrappers expose `.native` / `.nativeClient()` / `.NativeClient` / `.Native()` to invoke native GCS V4 Signed URL generation (`https://storage.googleapis.com/...` via `storage.Blob.generate_signed_url`, `file.getSignedUrl`, `Storage.signUrl`, `UrlSigner`, `storage.SignedURL`). Zero payload bytes traverse the application container or bridge!
    - *(Why Stage 1 cannot transparently `307 Redirect` signed `PUT`/`GET` requests to GCS:* Official AWS SDKs attach `Authorization: AWS4-HMAC-SHA256` headers and either refuse to forward credentials across cross-host `307` redirects or forward the AWS `Authorization` header alongside the GCS V4 query signature, causing GCS to reject the dual-authenticated request with `400 InvalidArgument`. Moving presigned generation to Stage 2 solves this cleanly!)*
 2. **Bounded `aws-chunked` Decoder Memory:**
    - Each active upload/download allocates a single `64 KiB` pooled ring buffer (`sync.Pool`) + `128 B` hash state (`CRC32C` + `CRC64NVME` + `SHA256`), yielding `< 160 MiB` total Go bridge RSS at `100` concurrent multi-gigabyte streams.

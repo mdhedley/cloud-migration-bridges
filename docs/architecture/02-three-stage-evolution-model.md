@@ -8,18 +8,18 @@ Traditional compatibility proxies trap engineering teams in a painful dilemma:
 
 `cloud-migration-bridges` eliminates that dead end by coupling a **Stage 1 &rarr; Stage 3 (`resources_only`) Default Evolution Path** (with **Stage 2** as an optional accelerator) and a **bilingual wire-plus-native `BILINGUAL_NATIVE` Data & Message Contract**.
 
-> **Default Path & Tiered Stage 2 Strategy:** For stateless, event-driven, and low-call-density workloads (**Tier-B**: `05`–`08`, `12`, and Tier-2), **`Stage 1` (`sidecar_spec`) &rarr; `Stage 3` (`resources_only`)** is the default recommended path (with shared `Stage2SDKConfig` + `Stage2Envelope` helpers folded into `sdks/*/core` when typed `stage2_sdk_config` binding and `.native` / `with_audit_actor(...)` are desired—zero separate Tier-B Stage 2 wrapper packages). Rich hand-crafted **Tier-A** Stage 2 wrapper SDKs are focused on high-call-density stateful bridges (`01`–`04`, `09`–`11`) alongside `sdks/*/core`. Whenever Google Cloud ships GA native compatibility (**Category 0**), manifests set `lifecycleStatus: "maintenance_category0_available"` + `category0Target`, and `bridge-compass plan-evolution --to-category0` generates the native graduation checklist backed by a 12-month / 2-minor-release SLA.
+> **Default Path & Tiered Stage 2 Strategy:** For stateless, event-driven, and low-call-density workloads (**Tier-B**: `aws-eventbridge`, `azure-eventgrid`, `aws-kinesis`, `azure-eventhubs`, `serverless-runtime-shims`, plus **Tier-2**: `genai-bedrock-aoai`, `workflows-stepfunctions`, `identity-cognito-entra`), **`Stage 1` (`sidecar_spec`) &rarr; `Stage 3` (`resources_only`)** is the default recommended path (with shared `Stage2SDKConfig` + `Stage2Envelope` helpers folded into `sdks/*/core` when typed `stage2_sdk_config` binding and `.native` / `with_audit_actor(...)` are desired—zero separate Tier-B/Tier-2 Stage 2 wrapper packages). Rich hand-crafted **Tier-A** Stage 2 wrapper SDKs cover the **7 stateful Tier-A bridges** (`aws-dynamodb`, `azure-cosmos-nosql`, `aws-sqs-sns`, `azure-servicebus-queues`, `azure-blob-storage`, `aws-s3-advanced`, `secrets-config-kms`) across 5 languages (`35` Tier-A packages + `5` shared `core` packages = **40 published packages total**). Whenever Google Cloud ships GA native compatibility (**Category 0**), manifests set `lifecycleStatus: "maintenance_category0_available"` + `category0Target`, and `bridge-compass plan-evolution --to-category0` generates the native graduation checklist backed by a 12-month / 2-minor-release SLA.
 
 ```mermaid
 flowchart TD
-    subgraph Stage1["Stage 1: Drop-In Wire Bridge (Day 1 Lift & Shift)"]
+    subgraph Stage1["Stage 1: Drop-In Wire Bridge (Zero-Code Cutover)"]
         S1App["Unmodified App Code\n(boto3 / @aws-sdk / Azure.*)"]
         S1Proxy["Go Wire-Protocol Sidecar\n(127.0.0.1)"]
         S1App -->|"HTTP / AMQP"| S1Proxy
     end
 
     subgraph Stage2["Stage 2: Source-Compatible Wrapper SDK (Retire Sidecar)"]
-        S2App["1-Line Import Swap\n(Python, TS, Java, C#, Go)\n+ .native Escape Hatch"]
+        S2App["Drop-In Stage 2 Client\n(Python, TS, Java, C#, Go)\n+ .native Escape Hatch"]
     end
 
     subgraph Stage3["Stage 3: Full Native GCP Implementation"]
@@ -42,7 +42,7 @@ flowchart TD
 
 ## 2. Detailed Breakdown of the Three Stages
 
-### 2.1 Stage 1: Zero-Code Wire-Protocol Bridge (Day 1 Cutover)
+### 2.1 Stage 1: Zero-Code Wire-Protocol Bridge (Initial Cutover)
 
 - **Code Changes Required:** **Zero lines of application code.**
 - **Configuration:** Inject `AWS_ENDPOINT_URL_<SERVICE>` or Azure connection-string environment variables via Terraform and attach the Go bridge sidecar container (`127.0.0.1:<port>`).
@@ -54,7 +54,7 @@ flowchart TD
 
 ### 2.2 Stage 2: Source-Compatible Wrapper Libraries (5 Languages + `.native` Escape Hatch)
 
-Once workloads are running stably on GCP, teams can eliminate the sidecar container and HTTP/AMQP serialization hop **without rewriting business logic** by adopting the Stage 2 library in any of our **5 Day-1 supported languages**:
+Once workloads are running stably on GCP, teams can eliminate the sidecar container and HTTP/AMQP serialization hop **without rewriting business logic** by adopting the Stage 2 library in any of our **5 supported languages**:
 
 - **Python** (`cloud-migration-bridges-core`, `cloud-migration-bridges-aws-dynamodb`, `cloud-migration-bridges-azure-cosmos-nosql`, `cloud-migration-bridges-aws-sqs-sns`, `cloud-migration-bridges-azure-servicebus`, ...)
 - **TypeScript / Node.js** (`@cloud-migration-bridges/core`, `@cloud-migration-bridges/aws-dynamodb`, `@cloud-migration-bridges/azure-cosmos-nosql`, `@cloud-migration-bridges/aws-sqs-sns`, `@cloud-migration-bridges/azure-servicebus`, ...)
@@ -82,7 +82,7 @@ import boto3
 ddb = boto3.resource("dynamodb").Table("Orders")
 item = ddb.get_item(Key={"pk": "ORD#1001", "sk": "META"})["Item"]
 
-# STAGE 2 (Python - 1-Line Import Swap + .native Escape Hatch, No Sidecar!):
+# STAGE 2 (Python - Drop-In Stage 2 Client + .native Escape Hatch, No Sidecar!):
 from cloud_migration_bridges.aws import dynamodb
 ddb = dynamodb.Table("Orders", backend="spanner", instance="prod", database="commerce")
 # Legacy code continues working unchanged:
@@ -151,14 +151,14 @@ In rare workloads where 100% lossless round-tripping of exotic source types outw
 
 ## 4. SDK Architecture Across All 5 Supported Languages
 
-Supporting **Python, TypeScript/Node.js, Java, C#/.NET, and Go** uniformly from Day 1 without 5x maintenance drift requires disciplined architecture:
+Supporting **Python, TypeScript/Node.js, Java, C#/.NET, and Go** uniformly without 5x maintenance drift requires disciplined architecture:
 
 1. **Shared Specification & Golden Test Vectors (`conformance/vectors/`):**
    Every expression grammar (DynamoDB Expressions, Cosmos SQL subset), error mapping, key encoding, and `BILINGUAL_NATIVE` / `STRICT_ENVELOPE` payload transformation is defined via language-neutral YAML/JSON golden test vectors run across `pytest`, `vitest`, `JUnit 5`, `xUnit`, and `go test`.
-2. **Native Idiomatic gRPC Transport + Shared Go `1.24` Sans-I/O Wasm Kernel (`M10` / `F47`):**
+2. **Native Idiomatic gRPC Transport + Shared Go `1.24` Sans-I/O Wasm Kernel:**
    Each Stage 2 SDK uses that language's **official first-party Google Cloud gRPC SDK** for network transport, while eliminating 5× query/filter parser drift via a two-mode Tier-A parity model:
    - **4 Query & Filter Bridges (`aws-dynamodb`, `azure-cosmos-nosql`, `aws-sqs-sns`, `azure-servicebus-queues`):** All expression, PartiQL, Cosmos SQL, OData, JSON Patch, SNS Filter, and Service Bus SQL compilers/evaluators live once in pure Go `1.24` (`bridges/pkg/querycore/`). Stage 1 Go bridges and Stage 2 Go SDKs import `querycore` natively (`0 µs` overhead); Python (`wasmtime`), TypeScript (`node:wasi` + `WebAssembly`), Java (`wasmtime-java` + Chicory AOT fallback), and .NET (`Wasmtime`) embed one deterministic `sdks/wasm/bridge-kernel.wasm` in `sdks/*/core` with scratch-buffer ABI, `batchcodec`, AST LRU cache, and `KernelPool` (`make bench-wasm`).
    - **3 Streaming & Crypto Bridges (`azure-blob-storage`, `aws-s3-advanced`, `secrets-config-kms`):** Thin native wrappers verified by 6-way golden parity (`scripts/check_tier_a_parity.py`).
-   - **Tier-B Services (`05`–`08`, `12`, Tier-2):** Retire directly from Stage 1 Go Gateways to Stage 3 native GCP (using `Stage2SDKConfig` / `Stage2Envelope` in `sdks/*/core` when needed; `40` published packages total: `5` `core` + `35` Tier-A).
+   - **Tier-B & Tier-2 Services (`aws-eventbridge`, `azure-eventgrid`, `aws-kinesis`, `azure-eventhubs`, `serverless-runtime-shims`, `genai-bedrock-aoai`, `workflows-stepfunctions`, `identity-cognito-entra`):** Graduate directly from Stage 1 Go Gateways to Stage 3 native GCP (using `Stage2SDKConfig` / `Stage2Envelope` in `sdks/*/core` when needed). Together, the 7 stateful Tier-A bridges across 5 languages (`35` packages) plus `5` `core` packages yield **40 published packages total**.
 3. **Drop-In Package Naming & Dependency Isolation:**
    Each bridge is published as an independent micro-package (e.g., `@cloud-migration-bridges/aws-sqs` only pulls `@google-cloud/pubsub`, never `@google-cloud/spanner`), keeping serverless bundle sizes minimal.

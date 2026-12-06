@@ -7,31 +7,31 @@ Historically, multi-cloud wire-protocol proxies and database compatibility layer
 1. **Unbounded Platform Drift & Maintenance-Surface Explosion:** Source cloud providers continuously add operations, alter default SDK wire encodings (such as AWS SDKs enabling Smithy `rpc-v2-cbor` or `x-amz-checksum-crc32` by default), and introduce new API versions (`x-ms-version`), while hand-maintaining bespoke wrapper SDKs across `N bridges × M languages` overwhelms maintainers.
 2. **Real-World Production Brittleness:** Solutions pass synthetic CRUD unit tests against mocks/emulators, only to fail in production due to opinionated ORM/framework quirks (`Spring Cloud AWS`, `DynamoDBMapper`, `ElectroDB`, `EF Core Cosmos`, `MassTransit`, `Celery`), silent semantic mismatches (eventual vs. strong consistency, partial batch atomicity), dynamic runtime expressions invisible to static AST scanners, sidecar startup/shutdown race conditions, or opaque `500` errors during cutover.
 
-This specification defines the seven engineering subsystems (**Features `F31`–`F37`**) that harden `cloud-migration-bridges` against both failure modes across **Waves 2–4** and gate **`v1.0.0` (GA)**.
+This specification defines the seven engineering subsystems that harden `cloud-migration-bridges` against both failure modes across the **`v0.5.0`** platform and future GA releases.
 
 ```mermaid
 flowchart TB
-    subgraph Drift["Part I: Anti-Drift & Bounded Maintenance Surface (F31–F33)"]
-        F31["F31: Multi-Cloud Spec Lock &\nExpanded Live Wire Probes\n(Botocore + Azure TypeSpec + GCP)"]
-        F32["F32: Weekly Unpinned Polyglot\nLatest-SDK Wire Canary ($0)\n(Go / Java / JS / .NET / Python)"]
-        F33["F33: Data-Plane 80/20 Freeze,\nManifest-Driven Stage 2 Codegen,\n& Category 0 Retirement SLA"]
+    subgraph Drift["Part I: Anti-Drift & Bounded Maintenance Surface"]
+        SpecLock["Multi-Cloud Spec Lock &\nExpanded Live Wire Probes\n(Botocore + Azure TypeSpec + GCP)"]
+        PolyCanary["Weekly Unpinned Polyglot\nLatest-SDK Wire Canary ($0)\n(Go / Java / JS / .NET / Python)"]
+        ScopeFreeze["Data-Plane 80/20 Freeze,\nTiered Stage 2 SDKs,\n& Category 0 Retirement SLA"]
     end
 
-    subgraph Resilience["Part II: Query Correctness, Real-World Fidelity & Day-2 Operability (F34–F37)"]
-        F37["F37: Differential Query & Filter\nConformance Corpus (>=1,500 Vectors)\n(Upstream OSS + Oracle + 4-Way Pushdown)"]
-        F34["F34: Fail-Loudly Strict Semantics\n(BRIDGE_SEMANTIC_MODE) &\nORM/Framework Conformance Gate"]
-        F35["F35: Passive Runtime Observe &\nSanitized Traffic Record/Replay\n(bridge.capture.v1 -> bridge-compass)"]
-        F36["F36: Sidecar Drain Lifecycle,\nX-Bridge-Error-Origin, doctor CLI,\n& Exit-Ramp Burn-Down Metrics"]
+    subgraph Resilience["Part II: Query Correctness, Real-World Fidelity & Day-2 Operability"]
+        QueryCorpus["Differential Query & Filter\nConformance Corpus (>=1,500 Vectors)\n(Upstream OSS + Oracle + 4-Way Pushdown)"]
+        StrictSem["Fail-Loudly Strict Semantics\n(BRIDGE_SEMANTIC_MODE) &\nORM/Framework Conformance Gate"]
+        Observe["Passive Runtime Observe &\nSanitized Traffic Record/Replay\n(bridge.capture.v1 -> bridge-compass)"]
+        Day2Ops["Sidecar Drain Lifecycle,\nX-Bridge-Error-Origin, doctor CLI,\n& Exit-Ramp Burn-Down Metrics"]
     end
 
-    F31 --> F32 --> F33
-    F37 --> F34 --> F35 --> F36
+    SpecLock --> PolyCanary --> ScopeFreeze
+    QueryCorpus --> StrictSem --> Observe --> Day2Ops
     Drift -->|"Protects Wire & SDK Contracts"| Resilience
 ```
 
 ---
 
-## 2. `F31` — Multi-Cloud Upstream Specification Lock & Live Wire Probe Expansion
+## 2. Multi-Cloud Upstream Specification Lock & Live Wire Probe Expansion
 
 ### 2.1 Current Baseline & Identified Gaps
 - [`conformance/scripts/check_upstream_api_drift.py`](../../conformance/scripts/check_upstream_api_drift.py) currently locks **10 AWS `botocore` Smithy service models** in [`conformance/vectors/upstream-spec-lock.json`](../../conformance/vectors/upstream-spec-lock.json), leaving **Azure** specifications unlocked.
@@ -69,7 +69,7 @@ python3 conformance/scripts/check_upstream_api_drift.py \
 
 ---
 
-## 3. `F32` — Weekly Unpinned Polyglot "Latest-SDK" Wire Canary
+## 3. Weekly Unpinned Polyglot "Latest-SDK" Wire Canary
 
 ### 3.1 Problem Solved
 `record_golden_vectors.py` executes Python `boto3` and `azure-*`. However, **AWS SDK for Go v2, Java v2, JavaScript v3, and .NET v3.7+/v4**—as well as **Azure SDKs for .NET, Java, JS, and Go**—ship independent wire-level behavioral changes. Examples from recent cloud history include:
@@ -100,7 +100,7 @@ Each language canary executes a compact 12-operation smoke matrix routed through
 
 ---
 
-## 4. `F33` — Bounded Maintenance Surface: Data-Plane 80/20 Freeze, Stage 2 Codegen & Category 0 Graduation
+## 4. Bounded Maintenance Surface: Data-Plane 80/20 Freeze, Tiered Stage 2 SDKs & Category 0 Graduation
 
 ### 4.1 Rule 1: Data-Plane 80/20 Scope Freeze (`manifests/schema.json` Enforcement)
 Bridges MUST NOT chase 100% control-plane parity with AWS or Azure (e.g., S3's 116 operations or SSM's 154 operations). Every operation in `upstream-spec-lock.json` maps to one of four immutable statuses in `manifests/*.manifest.json`:
@@ -114,8 +114,8 @@ Hand-writing and maintaining **75 independent Stage 2 SDK libraries** (`15 bridg
 
 | Stage 2 Tier | Applicable Bridges | Implementation Mechanism | Rationale |
 |---|---|---|---|
-| **Tier-A: Rich Idiomatic Wrapper SDKs** | `01-aws-dynamodb`, `02-azure-cosmos-nosql`, `03-aws-sqs-sns`, `04-azure-servicebus-queues`, `09-azure-blob-storage`, `10-aws-s3-advanced`, `11-secrets-config-kms` | Shared `sdks/<lang>/core` + service-specific codec/client packages tested against `conformance/vectors/stage2-*.golden.json`. | High call-site density (hundreds of call sites per repo) where a 1-line import swap saves weeks of refactoring while retiring the sidecar. |
-| **Tier-B: Direct Stage 1 &rarr; Stage 3 (+ `sdks/*/core`)** | `05-aws-eventbridge`, `06-azure-eventgrid`, `07-aws-kinesis`, `08-azure-eventhubs`, `12-serverless-runtime-shims`, plus Tier-2 (`genai`, `workflows`, `identity`) | **Stage 1 Go Gateways &rarr; direct Stage 3 native Google Cloud SDKs** (`resources_only`), optionally using shared `Stage2SDKConfig` + `Stage2Envelope` (`.native`, `with_audit_actor(...)`) in `sdks/*/core`—with zero separate Tier-B Stage 2 wrapper packages. | Event buses, streaming consumers, and serverless entrypoints typically have `<5` call sites per service; consolidating config/audit binding once in `sdks/*/core` avoids maintaining 40 redundant wrapper packages. |
+| **Tier-A: Rich Idiomatic Wrapper SDKs** | `aws-dynamodb`, `azure-cosmos-nosql`, `aws-sqs-sns`, `azure-servicebus-queues`, `azure-blob-storage`, `aws-s3-advanced`, `secrets-config-kms` | Shared `sdks/<lang>/core` + service-specific codec/client packages tested against `conformance/vectors/stage2-*.golden.json`. | High call-site density (hundreds of call sites per repo) where a drop-in Stage 2 client saves weeks of refactoring while retiring the sidecar. |
+| **Tier-B: Direct Stage 1 &rarr; Stage 3 (+ `sdks/*/core`)** | `aws-eventbridge`, `azure-eventgrid`, `aws-kinesis`, `azure-eventhubs`, `serverless-runtime-shims`, plus Tier-2 (`genai`, `workflows`, `identity`) | **Stage 1 Go Gateways &rarr; direct Stage 3 native Google Cloud SDKs** (`resources_only`), optionally using shared `Stage2SDKConfig` + `Stage2Envelope` (`.native`, `with_audit_actor(...)`) in `sdks/*/core`—with zero separate Tier-B Stage 2 wrapper packages. | Event buses, streaming consumers, and serverless entrypoints typically have `<5` call sites per service; consolidating config/audit binding once in `sdks/*/core` avoids maintaining 40 redundant wrapper packages. |
 
 ### 4.3 Rule 3: Category 0 Native GCP Graduation Policy
 Whenever Google Cloud launches general-availability (GA) native wire compatibility for a bridged protocol (for example, Firestore with MongoDB compatibility or Bigtable Cassandra proxy):
@@ -125,10 +125,10 @@ Whenever Google Cloud launches general-availability (GA) native wire compatibili
 
 ---
 
-## 5. `F34` — Strict Semantic Fidelity Guards & ORM/Framework Conformance Gate
+## 5. Strict Semantic Fidelity Guards & ORM/Framework Conformance Gate
 
 ### 5.1 Fail-Loudly Semantic Fidelity Contract (`bridges/pkg/bridgecore/semantics`)
-Silent semantic approximations cause subtle production bugs weeks after Day-1 cutover. Every Stage 1 bridge and Stage 2 Tier-A SDK enforces **`BRIDGE_SEMANTIC_MODE=strict`** by default:
+Silent semantic approximations cause subtle production bugs weeks after initial cutover. Every Stage 1 bridge and Stage 2 Tier-A SDK enforces **`BRIDGE_SEMANTIC_MODE=strict`** by default:
 
 | Environment Variable | Allowed Values | Default | Runtime Behavior |
 |---|---|---|---|
@@ -163,7 +163,7 @@ Before any bridge transitions from **Alpha → Beta (`v0.5.0`)** or **RC → GA 
 
 ---
 
-## 6. `F35` — Passive Runtime Observe, Sanitized Traffic Replay & Dynamic `bridge-compass`
+## 6. Passive Runtime Observe, Sanitized Traffic Replay & Dynamic `bridge-compass`
 
 ### 6.1 Closing the Static-Analysis Blind Spot
 `bridge-compass scan` uses static AST/pattern rules, which cannot see **dynamically constructed queries or parameters** (e.g., runtime-assembled DynamoDB `FilterExpression` strings, interpolated Cosmos SQL queries, or config-driven SQS queue attributes).
@@ -198,7 +198,7 @@ bridge-compass replay \
 
 ---
 
-## 7. `F36` — Day-2 Operational Hardening: Lifecycle, Diagnostics, `doctor` & Exit-Ramp Telemetry
+## 7. Day-2 Operational Hardening: Lifecycle, Diagnostics, `doctor` & Exit-Ramp Telemetry
 
 ### 7.1 Zero-Drop Container Startup & Shutdown Lifecycle (`terraform/modules/_shared` & `bridgeboot`)
 
@@ -277,20 +277,20 @@ The ultimate defense against long-term platform drift is ensuring teams **gradua
 
 ---
 
-## 8. `F37` — Differential Query, Expression & Filter Conformance Corpus (`conformance/queries/`)
+## 8. Differential Query, Expression & Filter Conformance Corpus (`conformance/queries/`)
 
 ### 8.1 Why Query & Filter Engines Are the Highest-Risk Bug Surface
-Across the data and messaging bridges, query and filter languages represent the deepest combinatorial surface area—and the #1 source of subtle correctness bugs because execution splits between **backend index/subscription pushdown** (`Firestore`, `Spanner`, `Bigtable`, `Pub/Sub` 256-byte filter strings) and **in-process AST evaluation**:
+Across the data and messaging bridges, query and filter languages represent the deepest combinatorial surface area—and the #1 source of subtle correctness bugs because execution splits between **backend index/subscription pushdown** (`Firestore`, `Spanner`, `Bigtable`, `Pub/Sub` 256-byte filter strings) and **in-process AST evaluation**. Canonical pure Go `1.24` query/filter engines live in `bridges/pkg/querycore/{ddbcore,cosmoscore,snscore,sbcore}` (shared directly with `sdks/wasm/bridge-kernel.wasm`) and are re-exported by `bridges/internal/{ddb,cosmos,sqssns,servicebus}/`:
 
-| DSL ID | Bridge(s) & Stage 2 Packages | Source Grammar & Compiler Packages Exercised |
+| DSL ID | Bridge(s) & Stage 2 Packages | Canonical `querycore` & Bridge Re-Export Packages |
 |---|---|---|
-| **`ddb-expr`** | `01-aws-dynamodb` (`bridges/internal/ddb/{expr_ast,expr_eval}.go`, `sdks/*/aws-dynamodb`) | `KeyConditionExpression`, `FilterExpression`, `ConditionExpression`, `UpdateExpression` (`SET`, `REMOVE`, `ADD`, `DELETE`), `ProjectionExpression` (`attribute_exists`, `attribute_not_exists`, `attribute_type`, `begins_with`, `contains`, `size`, `if_not_exists`, `list_append`). |
-| **`ddb-partiql`** | `01-aws-dynamodb` (`bridges/internal/ddb/partiql.go`) | DynamoDB PartiQL `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `EXISTS(...)`, `?` parameters, 3-valued `MISSING` vs `NULL` logic. |
-| **`cosmos-sql`** | `02-azure-cosmos-nosql` (`bridges/internal/cosmos/{sql_ast,sql_eval}.go`, `sdks/*/azure-cosmos-nosql`) | `SELECT VALUE`/`DISTINCT`/`TOP`, `JOIN ... IN`, 60+ built-in functions (`STRINGEQUALS`, `CONTAINS`, `STARTSWITH`, `REGEXMATCH`, `ARRAY_CONTAINS` 2/3-arg, `ARRAY_SLICE`, `IS_DEFINED`/`IS_NULL`/`IS_*`, `DateTime*`, `IIF`, `COALESCE`, `??`), `GROUP BY`, `ORDER BY`, `OFFSET LIMIT`. |
-| **`cosmos-patch`** | `02-azure-cosmos-nosql` (`bridges/internal/cosmos/patch.go`) | Conditional JSON Patch (`from c where ...` filter predicate + RFC 6902 `add`/`set`/`replace`/`remove`/`incr`/`move`). |
-| **`table-odata`** | `02-azure-cosmos-nosql` & `09-azure-blob-storage` (`bridges/internal/cosmos/table_odata.go`) | Azure Table OData `$filter` & `$select` (`eq`, `ne`, `gt`, `ge`, `lt`, `le`, `and`, `or`, `not`, `datetime'...'`, `guid'...'`, `X'...'`/`binary'...'`, `64L` int64s, `'O''Neil'` quote escaping) + Blob Index Tag SQL filters. |
-| **`sns-eventbridge-pattern`** | `03-aws-sqs-sns` & `05-aws-eventbridge` (`bridges/internal/sqssns/filter.go`, `bridges/internal/eventbridge/`) | JSON `FilterPolicy` (`MessageAttributes` & nested `MessageBody`) and `EventPattern`: `prefix`, `suffix`, `equals-ignore-case`, `wildcard`, `anything-but`, `numeric`, IPv4/IPv6 `cidr`, `exists`, `$or` + `<=256B` Pub/Sub filter compilation. |
-| **`servicebus-eventgrid-filter`** | `04-azure-servicebus-queues` & `06-azure-eventgrid` (`bridges/internal/servicebus/sql_filter.go`, `bridges/internal/eventgrid/`) | SQL92 `SqlFilter` (`LIKE ... ESCAPE`, `IN`, `IS NULL`, `sys.*`, `user.*`), `SqlRuleAction` (`SET`/`REMOVE`), `CorrelationFilter`, and Event Grid Advanced Filters + `<=256B` Pub/Sub filter compilation. |
+| **`ddb-expr`** | `aws-dynamodb` (`sdks/*/aws-dynamodb`) | `bridges/pkg/querycore/ddbcore` (re-exported via `bridges/internal/ddb/{expr_ast,expr_eval}.go`): `KeyConditionExpression`, `FilterExpression`, `ConditionExpression`, `UpdateExpression` (`SET`, `REMOVE`, `ADD`, `DELETE`), `ProjectionExpression` (`attribute_exists`, `attribute_not_exists`, `attribute_type`, `begins_with`, `contains`, `size`, `if_not_exists`, `list_append`). |
+| **`ddb-partiql`** | `aws-dynamodb` | `bridges/pkg/querycore/ddbcore` (re-exported via `bridges/internal/ddb/partiql.go`): DynamoDB PartiQL `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `EXISTS(...)`, `?` parameters, 3-valued `MISSING` vs `NULL` logic. |
+| **`cosmos-sql`** | `azure-cosmos-nosql` (`sdks/*/azure-cosmos-nosql`) | `bridges/pkg/querycore/cosmoscore` (re-exported via `bridges/internal/cosmos/{sql_ast,sql_eval}.go`): `SELECT VALUE`/`DISTINCT`/`TOP`, `JOIN ... IN`, 60+ built-in functions (`STRINGEQUALS`, `CONTAINS`, `STARTSWITH`, `REGEXMATCH`, `ARRAY_CONTAINS` 2/3-arg, `ARRAY_SLICE`, `IS_DEFINED`/`IS_NULL`/`IS_*`, `DateTime*`, `IIF`, `COALESCE`, `??`), `GROUP BY`, `ORDER BY`, `OFFSET LIMIT`. |
+| **`cosmos-patch`** | `azure-cosmos-nosql` | `bridges/pkg/querycore/cosmoscore` (re-exported via `bridges/internal/cosmos/patch.go`): Conditional JSON Patch (`from c where ...` filter predicate + RFC 6902 `add`/`set`/`replace`/`remove`/`incr`/`move`). |
+| **`table-odata`** | `azure-cosmos-nosql` & `azure-blob-storage` | `bridges/pkg/querycore/cosmoscore` (re-exported via `bridges/internal/cosmos/table_odata.go`): Azure Table OData `$filter` & `$select` (`eq`, `ne`, `gt`, `ge`, `lt`, `le`, `and`, `or`, `not`, `datetime'...'`, `guid'...'`, `X'...'`/`binary'...'`, `64L` int64s, `'O''Neil'` quote escaping) + Blob Index Tag SQL filters. |
+| **`sns-eventbridge-pattern`** | `aws-sqs-sns` & `aws-eventbridge` | `bridges/pkg/querycore/snscore` (re-exported via `bridges/internal/sqssns/filter.go`, `bridges/internal/eventbridge/`): JSON `FilterPolicy` (`MessageAttributes` & nested `MessageBody`) and `EventPattern`: `prefix`, `suffix`, `equals-ignore-case`, `wildcard`, `anything-but`, `numeric`, IPv4/IPv6 `cidr`, `exists`, `$or` + `<=256B` Pub/Sub filter compilation. |
+| **`servicebus-eventgrid-filter`** | `azure-servicebus-queues` & `azure-eventgrid` | `bridges/pkg/querycore/sbcore` (re-exported via `bridges/internal/servicebus/sql_filter.go`, `bridges/internal/eventgrid/`): SQL92 `SqlFilter` (`LIKE ... ESCAPE`, `IN`, `IS NULL`, `sys.*`, `user.*`), `SqlRuleAction` (`SET`/`REMOVE`), `CorrelationFilter`, and Event Grid Advanced Filters + `<=256B` Pub/Sub filter compilation. |
 
 ### 8.2 Curated Permissively Licensed Upstream GitHub Query Suites & License Firewall
 
@@ -371,7 +371,7 @@ Every pull request runs the committed `conformance/vectors/queries/*.golden.json
 
 ### 8.6 Mandatory NoSQL Backend Query & Index Pushdown Architecture (`nosqlstore`, `ddb`, `cosmos`)
 
-Passing `F37` semantic correctness on 50-item fixtures is insufficient for production if queries still pull entire collections into sidecar Go memory:
+Passing differential query semantic correctness on 50-item fixtures is insufficient for production if queries still pull entire collections into sidecar Go memory:
 
 1. **Current Full-Scan Bottlenecks Identified in Code:**
    - [`bridges/internal/nosqlstore/store.go`](../../bridges/internal/nosqlstore/store.go) currently exposes only `Get`, `BatchGet`, `Put`, `Delete`, and lexicographical ID `ScanRange` (no secondary index lookup or `WHERE` predicate pushdown).
@@ -397,7 +397,7 @@ Passing `F37` semantic correctness on 50-item fixtures is insufficient for produ
      - **`FirestoreStore.Query`:** Maps conjunctive `FieldFilter`s onto `firestore.Query.WherePath(...)` + `.OrderByPath(...)` + `.Limit(...)` (`Collection(q.Collection)` directly, keeping `BILINGUAL_NATIVE` paths intact). If Cloud Firestore returns `codes.FailedPrecondition` (missing composite index on multiple properties / inequality + sort), record a structured warning with the required Firestore composite index definition, increment `gcp_bridge_nosql_pushdown_fallbacks_total{reason="missing_composite_index"}`, and fall back to the most selective single-field/PK-prefix query capped strictly by `BRIDGE_MAX_RESIDUAL_SCAN_DOCS`.
      - **`SpannerStore.Query`:** Compiles conjunctive predicates against `bridge_documents.fields_json` into parameterized Spanner SQL (`JSON_VALUE(fields_json, '$.path')` for strings, `CAST(JSON_VALUE(...) AS FLOAT64)` for numerics, `STARTS_WITH(doc_id, @prefix)`, `ORDER BY`, `LIMIT`), attaching `spannerRequestTag(ctx)`.
      - **`BigtableStore.Query`:** Pushes `KeyRange` bounds (`PrefixID`, `StartAfter`, `EndAt`, `Limit`) directly into Bigtable `RowRange` + `RowLimit` filters, enforcing `BRIDGE_MAX_RESIDUAL_SCAN_DOCS` before evaluating residual filters in Go.
-   - **Hybrid Residual Safety & Strict Fail-Loudly Boundary:** Always execute [`ExecuteCosmosSQL`](../../bridges/internal/cosmos/sql_eval.go) in Go over the backend-narrowed candidate slice for complex residual expressions (`REGEXMATCH`, partial-object `ARRAY_CONTAINS`, `JOIN`, `GROUP BY`, `LIKE`, arithmetic projections) so exact 4-way backend equivalence (`memory == firestore == spanner == bigtable`) holds identically. Under `BRIDGE_SEMANTIC_MODE=strict` (`F34`), reject unsupported non-OLTP SQL constructs (geospatial `ST_*`, UDFs `udf.*`, correlated `EXISTS`/`ARRAY(SELECT ...)` subqueries) immediately with HTTP `400` (`X-Bridge-Error-Origin: bridge-semantic-strict`) and flag them statically in `bridge-compass scan`.
+   - **Hybrid Residual Safety & Strict Fail-Loudly Boundary:** Always execute [`ExecuteCosmosSQL`](../../bridges/internal/cosmos/sql_eval.go) in Go over the backend-narrowed candidate slice for complex residual expressions (`REGEXMATCH`, partial-object `ARRAY_CONTAINS`, `JOIN`, `GROUP BY`, `LIKE`, arithmetic projections) so exact 4-way backend equivalence (`memory == firestore == spanner == bigtable`) holds identically. Under `BRIDGE_SEMANTIC_MODE=strict` (§5), reject unsupported non-OLTP SQL constructs (geospatial `ST_*`, UDFs `udf.*`, correlated `EXISTS`/`ARRAY(SELECT ...)` subqueries) immediately with HTTP `400` (`X-Bridge-Error-Origin: bridge-semantic-strict`) and flag them statically in `bridge-compass scan`.
 
 5. **Mandatory 2,000-Document Spy Read-Amplification Gate (`make test-queries`):**
    - Implement row-counting spy wrappers (`bridges/internal/nosqlstore/pushdown_test.go`, `bridges/internal/ddb/pushdown_test.go`, `bridges/internal/cosmos/pushdown_test.go`) over seeded `2,000`-document tables/collections spanning multiple partitions and GSIs, asserting:
@@ -409,16 +409,16 @@ Passing `F37` semantic correctness on 50-item fixtures is insufficient for produ
 
 ---
 
-## 9. Implementation Mapping & Verification Matrix (`F31`–`F37`)
+## 9. Implementation Mapping & Verification Matrix
 
-| Feature ID | Target Wave | Primary Repository Paths | Automated Verification Gate |
+| Subsystem | Release Scope | Primary Repository Paths | Automated Verification Gate |
 |---|---|---|---|
-| **`F31`** | Wave 2–3 | `conformance/scripts/check_upstream_api_drift.py`, `conformance/scripts/record_golden_vectors.py`, `conformance/vectors/upstream-spec-lock.json` | `.github/workflows/weekly-golden-vectors.yml` verifies AWS Botocore + Azure TypeSpec locks + expanded live probes. |
-| **`F32`** | Wave 2–3 | `conformance/canary/polyglot/{python,typescript,java,dotnet,go}/`, `.github/workflows/weekly-polyglot-sdk-canary.yml` | `make test-sdk-canary` passes all 5 unpinned `@latest` SDK suites against Stage 1 bridges + emulators (`$0` cloud spend). |
-| **`F33`** | Wave 3 | `sdks/*/core`, `manifests/schema.json`, `manifests/*.manifest.json`, `GOVERNANCE.md` | 40-package (`5 core + 35 Tier-A`) workspace tests pass; 100% of `upstream-spec-lock.json` ops classified in manifests. |
-| **`F37`** | Wave 2–3 | `conformance/queries/`, `conformance/vectors/queries/*.golden.json`, `bridges/internal/{ddb,cosmos,sqssns,servicebus,nosqlstore}/` | `make test-queries` passes `>= 1,500` oracle-recorded vectors with 4-way `memory`/`firestore`/`spanner`/`bigtable` equivalence + `FuzzFilterPushdownSoundness` + `nosqlstore.QueryStore` pushdown (DDB SK/Limit + GSI shadow index + PartiQL PK, Cosmos Firestore `WherePath` & Spanner `JSON_VALUE` SQL, `BRIDGE_MAX_RESIDUAL_SCAN_DOCS` guard, and 2,000-doc spy read-count assertions). |
-| **`F34`** | Wave 3–4 | `bridges/pkg/bridgecore/semantics/`, `conformance/frameworks/{java,python,typescript,dotnet,go}/` | Unit tests for `BRIDGE_SEMANTIC_MODE=strict` vs `BRIDGE_ALLOW_RELAXED_SEMANTICS`; `make test-frameworks` gates Beta/GA. |
-| **`F35`** | Wave 4 | `bridges/pkg/bridgecore/observe/`, `tools/bridge-compass/internal/{observe,replay}/` | Zero-PII redaction fuzz tests (`go test -fuzz=FuzzSanitizeCapture`); `bridge-compass replay` E2E round-trip test. |
-| **`F36`** | Wave 4 (GA) | `bridges/pkg/bridgecore/errmap/`, `bridges/pkg/bridgecore/telemetry/`, `terraform/modules/_shared/`, `tools/bridge-compass/internal/doctor/` | `X-Bridge-Error-Origin` header assertions across all error kinds; `terraform test` drain/probe checks; `bridge-compass doctor` against `mockgcp`. |
+| **Multi-Cloud Spec Lock & Live Probes** | `v0.5.0` | `conformance/scripts/check_upstream_api_drift.py`, `conformance/scripts/record_golden_vectors.py`, `conformance/vectors/upstream-spec-lock.json` | `.github/workflows/weekly-golden-vectors.yml` verifies AWS Botocore + Azure TypeSpec locks + expanded live probes. |
+| **Unpinned Polyglot Wire Canary** | `v0.5.0` | `conformance/canary/polyglot/{python,typescript,java,dotnet,go}/`, `.github/workflows/weekly-polyglot-sdk-canary.yml` | `make test-sdk-canary` passes all 5 unpinned `@latest` SDK suites against Stage 1 bridges + emulators (`$0` cloud spend). |
+| **80/20 Freeze & Tiered Stage 2 SDKs** | `v0.5.0` | `sdks/*/core`, `manifests/schema.json`, `manifests/*.manifest.json`, `GOVERNANCE.md` | 40-package (`5 core + 35 Tier-A`) workspace tests pass; 100% of `upstream-spec-lock.json` ops classified in manifests. |
+| **Differential Query Corpus & Pushdown** | `v0.5.0` | `conformance/queries/`, `conformance/vectors/queries/*.golden.json`, `bridges/pkg/querycore/{ddbcore,cosmoscore,snscore,sbcore}/`, `bridges/internal/{ddb,cosmos,sqssns,servicebus,nosqlstore}/` | `make test-queries` passes `>= 1,500` oracle-recorded vectors with 4-way `memory`/`firestore`/`spanner`/`bigtable` equivalence + `FuzzFilterPushdownSoundness` + `nosqlstore.QueryStore` pushdown (DDB SK/Limit + GSI shadow index + PartiQL PK, Cosmos Firestore `WherePath` & Spanner `JSON_VALUE` SQL, `BRIDGE_MAX_RESIDUAL_SCAN_DOCS` guard, and 2,000-doc spy read-count assertions). |
+| **Strict Semantic Guards & ORM Gate** | `v0.5.0` / GA | `bridges/pkg/bridgecore/semantics/`, `conformance/frameworks/{java,python,typescript,dotnet,go}/` | Unit tests for `BRIDGE_SEMANTIC_MODE=strict` vs `BRIDGE_ALLOW_RELAXED_SEMANTICS`; `make test-frameworks` gates releases. |
+| **Passive Observe & Replay CLI** | `v0.5.0` | `bridges/pkg/bridgecore/observe/`, `tools/bridge-compass/internal/{observe,replay}/` | Zero-PII redaction fuzz tests (`go test -fuzz=FuzzSanitizeCapture`); `bridge-compass replay` E2E round-trip test. |
+| **Drain, Error Origin & `doctor` CLI** | `v0.5.0` / GA | `bridges/pkg/bridgecore/errmap/`, `bridges/pkg/bridgecore/telemetry/`, `terraform/modules/_shared/`, `tools/bridge-compass/internal/doctor/` | `X-Bridge-Error-Origin` header assertions across all error kinds; `terraform test` drain/probe checks; `bridge-compass doctor` against `mockgcp`. |
 
-> **Companion Adversarial Battle-Testing Specification (`F38`–`F43`):** For differential crypto signer fuzzing (`F38`), Mini-Jepsen transaction & lease-expiry chaos (`F39`), `ceph/s3-tests` + `rclone` + `terraform` S3/DDB dogfooding (`F40`), binary framing & aborted-stream leak torture (`F41`), stateful Stage 1 ↔ Stage 3 `BILINGUAL_NATIVE` ping-pong fuzzing (`F42`), and ASL/serverless event-envelope conformance (`F43`), see **[`09-adversarial-battle-testing-and-chaos-gauntlets.md`](09-adversarial-battle-testing-and-chaos-gauntlets.md)**.
+> **Companion Adversarial Battle-Testing Specification:** For differential crypto signer fuzzing, Mini-Jepsen transaction & lease-expiry chaos, `ceph/s3-tests` + `rclone` + `terraform` S3/DDB dogfooding, binary framing & aborted-stream leak torture, stateful Stage 1 ↔ Stage 3 `BILINGUAL_NATIVE` ping-pong fuzzing, and ASL/serverless event-envelope conformance, see **[`09-adversarial-battle-testing-and-chaos-gauntlets.md`](09-adversarial-battle-testing-and-chaos-gauntlets.md)**.
