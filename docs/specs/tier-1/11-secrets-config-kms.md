@@ -6,7 +6,7 @@
 | **Tier** | Tier-1 (Core Infrastructure & Security Primitives) |
 | **Source Services** | AWS Secrets Manager, AWS Systems Manager (SSM) Parameter Store, AWS KMS, Azure Key Vault (Secrets, Keys, Certificates), Azure App Configuration |
 | **Target GCP Services** | Google Cloud Secret Manager, Google Cloud Parameter Manager, Google Cloud KMS (Software & Cloud HSM), Cloud Firestore (optional prefix index) |
-| **Stage 1 Binary** | `gcr.io/cloud-migration-bridges/secrets-config-kms` (Go 1.23+, distroless, `<28 MB`) |
+| **Stage 1 Binary** | `ghcr.io/mdhedley/cloud-migration-bridges/secrets-config-kms` (Go 1.24, distroless, `<28 MB`) |
 | **Terraform Module** | `//terraform/modules/secrets-config-kms` |
 | **Default Data Mode** | `BILINGUAL_NATIVE` (`STRICT_ENVELOPE` opt-in) |
 | **Default Identity & Audit Mode** | `FEDERATED_PRINCIPAL` (`VERIFIED_HMAC_MAPPING` & `127.0.0.1`-only `WORKLOAD_PASSTHROUGH` supported; `audit_profile = "compliance_strict"`) |
@@ -41,7 +41,7 @@ flowchart LR
 ```
 
 1. **Stage 1 (Zero-Code Wire-Protocol Bridge)**: Applications keep their existing `boto3`, `@aws-sdk/*`, AWS Java/.NET/Go SDKs, or `@azure/keyvault-*` / `@azure/app-configuration` SDKs unchanged. Pointing endpoint environment variables at the Go bridge (`http://127.0.0.1:8091` or VPC-internal `cloud_run_internal` gateway) cryptographically verifies caller identity (`FEDERATED_PRINCIPAL` default) and translates JSON-RPC 1.1 and Azure REST calls into native GCP gRPC RPCs with end-to-end **Cloud Audit Log principal attribution**.
-2. **Stage 2 (Source-Compatible Wrapper Libraries + `.native`)**: Drop-in libraries in **Python, TypeScript/Node.js, Java, C#/.NET, and Go** eliminate the HTTP proxy hop while preserving exact AWS/Azure method signatures, error hierarchies, scoped actor attribution (`with_audit_actor`), and in-process TTL caching. Every Stage 2 client exposes a `.native` (or `.Native()`) escape hatch returning the underlying Google Cloud SDK client for incremental modernization.
+2. **Stage 2 (Source-Compatible Wrapper Libraries + `.native`)**: Libraries in **Python, TypeScript/Node.js, Java, C#/.NET, and Go** eliminate the HTTP proxy hop (Python and TypeScript provide drop-in `SecretsManagerClient` / `SSMClient` / `KMSClient` / `ConfigurationClient` wrappers; Java, C#/.NET, and Go provide idiomatic `BridgeClient` wrappers without pulling upstream AWS/Azure SDK dependencies), preserve scoped actor attribution (`with_audit_actor` / `WithAuditActor`) and principal-partitioned TTL caching, and expose `.native` / `.nativeClient()` / `.NativeClient` / `.Native()` escape hatches returning the underlying Google Cloud SDK clients. See [`sdks/README.md`](../../../sdks/README.md#consumer-installation-pre-registry-050) for pre-registry `v0.5.0` local/Git install instructions and [`examples/quickstart-secrets-kms/README.md`](../../../examples/quickstart-secrets-kms/README.md) for a runnable quickstart.
 3. **Stage 3 (Native GCP SDK)**: Applications call `SecretManagerServiceClient`, `ParameterManagerClient`, and `KeyManagementServiceClient` directly against the **exact same live GCP resources** provisioned in Stage 1—with zero data migration, zero secret rotation downtime, and zero re-encryption ETL when running in default `BILINGUAL_NATIVE` mode.
 
 ### 1.2 Identity, Cryptographic Non-Repudiation & Architectural Boundaries
@@ -92,7 +92,7 @@ AZURE_APPCONFIG_ENDPOINT=http://127.0.0.1:8091
 
 ### 2.2 Single-Port Wire-Protocol Router
 
-The Go server listens on `127.0.0.1:8091` (or TLS/H2C `:8080` in `cloud_run_internal` gateway deployments) and dispatches requests in `O(1)` time:
+The Go server listens on `127.0.0.1:8091` (or `0.0.0.0:8091` in `cloud_run_internal` gateway deployments) and dispatches requests in `O(1)` time:
 
 | Inbound Matcher | Source Protocol | Dispatched Handler |
 | :--- | :--- | :--- |
@@ -303,23 +303,24 @@ Azure Key Vault exposes REST sub-collections under `?api-version=7.4|7.5|7.6|202
 
 ## 6. Stage 2 Source-Compatible Wrapper SDKs (All 5 Languages)
 
-All Stage 2 libraries implement the exact method signatures and exception types of the source cloud SDKs, perform **direct in-process gRPC calls** to Google Cloud APIs (propagating `X-Goog-Request-Reason`, federated per-RPC credentials, and `bridge.audit.v1` events), share the principal-scoped TTL + jitter cache, and expose `.native` / `.Native()` for gradual Stage 3 adoption.
+All Stage 2 libraries perform **direct in-process gRPC calls** to Google Cloud APIs (propagating `X-Goog-Request-Reason` and `bridge.audit.v1` events), share the principal-scoped TTL cache (`PrincipalCache`), and expose `.native` / `.nativeClient()` / `.NativeClient` / `.Native()` escape hatches. Python (`cloud-migration-bridges-secrets-config-kms`) and TypeScript (`@cloud-migration-bridges/secrets-config-kms`) provide drop-in AWS/Azure client classes, while Java (`io.github.mdhedley:secrets-config-kms`), C#/.NET (`CloudMigrationBridges.SecretsConfigKms`), and Go (`sdks/go/secretskms`) provide idiomatic `BridgeClient` wrappers (`SecretsKmsBridgeClient` / `secretskms.Client`) without pulling upstream AWS/Azure SDK dependencies. (Note: `v0.5.0` is an untagged pre-release; follow [`sdks/README.md`](../../../sdks/README.md#consumer-installation-pre-registry-050) for local/Git installation and [`examples/quickstart-secrets-kms/README.md`](../../../examples/quickstart-secrets-kms/README.md) for a runnable quickstart.)
 
-### 6.1 Python (`cloud-migration-bridges-secrets-kms`)
+### 6.1 Python (`cloud-migration-bridges-secrets-config-kms`)
 ```python
-from cloud_migration_bridges.secrets_config_kms import secretsmanager, kms
-from google.cloud import secretmanager_v1
+from cloud_migration_bridges.aws.kms import KMSClient
+from cloud_migration_bridges.aws.secretsmanager import SecretsManagerClient
+from google.cloud import kms_v1, secretmanager_v1
 
-# Drop-in replacement for boto3.client("secretsmanager")
-sm_client = secretsmanager.Client(project_id="acme-prod", cache_ttl_seconds=60)
+# Drop-in wrapper for boto3.client("secretsmanager")
+sm_client = SecretsManagerClient(secretmanager_v1.SecretManagerServiceClient(), project_id="acme-prod")
 resp = sm_client.get_secret_value(SecretId="prod/payments/stripe-key")
 api_key = resp["SecretString"]
 
-# Drop-in replacement for boto3.client("kms") with canonical AAD + verified user attribution
-kms_client = kms.Client(project_id="acme-prod", default_location="us-central1", default_key_ring="app-ring")
-with kms_client.with_audit_actor(oidc_token=user_bearer_jwt, reason="customer-dek-mint") as user_kms:
+# Drop-in wrapper for boto3.client("kms") with canonical AAD + verified user attribution
+kms_client = KMSClient(kms_v1.KeyManagementServiceClient())
+with kms_client.with_audit_actor("user@example.com", oidc_token=user_bearer_jwt, reason="customer-dek-mint") as user_kms:
     dek = user_kms.generate_data_key(
-        KeyId="alias/pii-encryption",
+        KeyId="projects/acme-prod/locations/us-central1/keyRings/app-ring/cryptoKeys/pii-encryption",
         KeySpec="AES_256",
         EncryptionContext={"tenant": "acme", "table": "customers"},
     )
@@ -331,69 +332,61 @@ secret_meta = native_sm.get_secret(name="projects/acme-prod/secrets/prod__paymen
 
 ### 6.2 TypeScript / Node.js (`@cloud-migration-bridges/secrets-config-kms`)
 ```typescript
-import { SecretsManagerBridgeClient, GetSecretValueCommand } from "@cloud-migration-bridges/secrets-config-kms";
-import { SecretClient as KeyVaultSecretBridgeClient } from "@cloud-migration-bridges/secrets-config-kms";
+import { KMSClient, SecretsManagerClient } from "@cloud-migration-bridges/secrets-config-kms";
+import { KeyManagementServiceClient } from "@google-cloud/kms";
+import { SecretManagerServiceClient } from "@google-cloud/secret-manager";
 
-// AWS SDK v3 command-pattern compatibility
-const sm = new SecretsManagerBridgeClient({ projectId: "acme-prod", cacheTtlMs: 60_000 });
-const { SecretString } = await sm.send(new GetSecretValueCommand({ SecretId: "prod/db/credentials" }));
+const sm = new SecretsManagerClient(new SecretManagerServiceClient(), { projectId: "acme-prod" });
+const { SecretString } = await sm.getSecretValue({ SecretId: "prod/db/credentials" });
 
-// Azure Key Vault SecretClient drop-in compatibility
-const kv = new KeyVaultSecretBridgeClient("https://acme-vault.vault.azure.net", { projectId: "acme-prod" });
-const dbPass = await kv.getSecret("postgres-master-password");
+const kms = new KMSClient(new KeyManagementServiceClient());
+const { CiphertextBlob } = await kms.encrypt({
+  KeyId: "projects/acme-prod/locations/us-central1/keyRings/app-ring/cryptoKeys/pii-encryption",
+  Plaintext: Buffer.from("sensitive-payload"),
+  EncryptionContext: { tenant: "acme" },
+});
 
 // Escape hatch to @google-cloud/secret-manager SecretManagerServiceClient
-const [versions] = await kv.native.listSecretVersions({
-  parent: "projects/acme-prod/secrets/postgres-master-password",
+const [versions] = await sm.native.listSecretVersions({
+  parent: "projects/acme-prod/secrets/prod__db__credentials",
 });
 ```
 
 ### 6.3 Java (`io.github.mdhedley:secrets-config-kms`)
 ```java
-import io.github.mdhedley.cloudmigrationbridges.secretskms.aws.BridgeSecretsManagerClient;
-import io.github.mdhedley.cloudmigrationbridges.secretskms.aws.BridgeKmsClient;
-import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
-import software.amazon.awssdk.services.secretsmanager.model.GetSecretValueRequest;
+import com.google.cloud.kms.v1.KeyManagementServiceClient;
 import com.google.cloud.secretmanager.v1.SecretManagerServiceClient;
+import io.github.mdhedley.cloudmigrationbridges.secretskms.SecretsKmsBridgeClient;
 
-// Implements software.amazon.awssdk.services.secretsmanager.SecretsManagerClient!
-BridgeSecretsManagerClient smClient = BridgeSecretsManagerClient.builder()
+// Idiomatic BridgeClient<SecretManagerServiceClient> wrapper (no upstream AWS SDK dependency)
+SecretsKmsBridgeClient smClient = SecretsKmsBridgeClient.builder()
     .projectId("acme-prod")
-    .cacheTtlSeconds(60)
     .build();
 
-SecretsManagerClient awsTyped = smClient; // 100% interface-compatible for Spring / Guice DI
-String secretJson = awsTyped.getSecretValue(
-    GetSecretValueRequest.builder().secretId("prod/payments/stripe-key").build()
-).secretString();
+String secretJson = smClient.getSecretValue("prod/payments/stripe-key");
 
-// Escape hatch to Google Cloud Java SDK
+// Escape hatches to Google Cloud Java SDKs
 SecretManagerServiceClient gcpNative = smClient.nativeClient();
+KeyManagementServiceClient gcpKms = smClient.nativeKmsClient();
 ```
 
 ### 6.4 C# / .NET (`CloudMigrationBridges.SecretsConfigKms`)
 ```csharp
-using Amazon.KeyManagementService;
-using Amazon.KeyManagementService.Model;
-using Azure.Security.KeyVault.Secrets;
 using CloudMigrationBridges.SecretsConfigKms;
 using Google.Cloud.Kms.V1;
+using Google.Cloud.SecretManager.V1;
 
-// Implements IAmazonKeyManagementService for seamless ASP.NET Core DI replacement
-IAmazonKeyManagementService kms = new BridgeAmazonKmsClient(new BridgeKmsOptions {
-    ProjectId = "acme-prod",
-    Location = "us-central1",
-    KeyRing = "payments-ring"
-});
+// Idiomatic BridgeClient<SecretManagerServiceClient> wrapper (no upstream AWSSDK/Azure dependency)
+using var client = new SecretsKmsBridgeClient(
+    SecretManagerServiceClient.Create(),
+    KeyManagementServiceClient.Create(),
+    projectId: "acme-prod");
 
-var encrypted = await kms.EncryptAsync(new EncryptRequest {
-    KeyId = "alias/card-vault",
-    Plaintext = new MemoryStream( bytesToEncrypt ),
-    EncryptionContext = new Dictionary<string, string> { ["merchant"] = "m_42" }
-});
+string secret = client.GetSecretValue("prod/payments/stripe-key");
 
-// Escape hatch to Google.Cloud.Kms.V1.KeyManagementServiceClient
-KeyManagementServiceClient nativeKms = ((BridgeAmazonKmsClient)kms).Native;
+// Escape hatches to Google.Cloud.SecretManager.V1 & Google.Cloud.Kms.V1
+SecretManagerServiceClient nativeSm = client.NativeClient;
+KeyManagementServiceClient nativeKms = client.NativeKmsClient;
 ```
 
 ### 6.5 Go (`github.com/mdhedley/cloud-migration-bridges/sdks/go/secretskms`)
@@ -404,33 +397,38 @@ import (
 	"context"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/ssm"
+	kms "cloud.google.com/go/kms/apiv1"
+	secretmanager "cloud.google.com/go/secretmanager/apiv1"
 	"github.com/mdhedley/cloud-migration-bridges/sdks/go/secretskms"
 )
 
 func loadConfig(ctx context.Context) error {
-	bridge, err := secretskms.NewSSMClient(ctx, secretskms.Config{
-		ProjectID: "acme-prod",
-		Location:  "global",
-		CacheTTL:  60 * time.Second,
-	})
+	smClient, err := secretmanager.NewClient(ctx)
+	if err != nil {
+		return err
+	}
+	defer smClient.Close()
+
+	kmsClient, err := kms.NewKeyManagementClient(ctx)
+	if err != nil {
+		return err
+	}
+	defer kmsClient.Close()
+
+	cache := secretskms.NewPrincipalCache(nil, 60*time.Second)
+	bridge, err := secretskms.NewClient(smClient, kmsClient, "acme-prod", cache)
 	if err != nil {
 		return err
 	}
 
-	// Matches aws-sdk-go-v2 ssmClient signature
-	out, err := bridge.GetParametersByPath(ctx, &ssm.GetParametersByPathInput{
-		Path:           aws.String("/app/prod"),
-		Recursive:      aws.Bool(true),
-		WithDecryption: aws.Bool(true),
-	})
-	_ = out
+	val, err := bridge.GetSecretValue(ctx, "prod/payments/stripe-key")
+	_ = val
 
-	// Escape hatch to *parametermanager.Client & *secretmanager.Client
-	nativePM := bridge.Native().ParameterManager
-	_ = nativePM
-	return nil
+	// Escape hatches to *secretmanager.Client & *kms.KeyManagementClient
+	nativeSM := bridge.Native()
+	nativeKMS := bridge.NativeKMS()
+	_, _ = nativeSM, nativeKMS
+	return err
 }
 ```
 

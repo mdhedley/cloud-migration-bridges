@@ -4,6 +4,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <PackageId>CloudMigrationBridges.Azure.BlobStorage</PackageId>
+    <Description>Stage 2 source-compatible Azure Blob Storage .NET SDK wrapper backed by Google Cloud Storage with lease handles, CRC64-NVME/MD5 checksums, and 4-layer audit attribution</Description>
   </PropertyGroup>
 
   <ItemGroup>
@@ -12,5 +14,9 @@
 
   <ItemGroup>
     <ProjectReference Include="..\CloudMigrationBridges.Core\CloudMigrationBridges.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 </Project>

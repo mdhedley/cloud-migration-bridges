@@ -39,6 +39,7 @@ public static class Program
         try
         {
             var runId = Environment.GetEnvironmentVariable("CANARY_RUN_ID")!;
+            var awsRegion = Environment.GetEnvironmentVariable("AWS_REGION") ?? "us-east-1";
             var creds = new BasicAWSCredentials(
                 Environment.GetEnvironmentVariable("AWS_ACCESS_KEY_ID") ?? "test",
                 Environment.GetEnvironmentVariable("AWS_SECRET_ACCESS_KEY") ?? "test");
@@ -47,7 +48,8 @@ public static class Program
             // 1-3. DynamoDB
             var ddb = new AmazonDynamoDBClient(creds, new AmazonDynamoDBConfig
             {
-                ServiceURL = Environment.GetEnvironmentVariable("CANARY_DDB_ENDPOINT")
+                ServiceURL = Environment.GetEnvironmentVariable("CANARY_DDB_ENDPOINT"),
+                AuthenticationRegion = awsRegion
             });
             var tblName = $"canary-tbl-{runId}";
             await ddb.CreateTableAsync(new CreateTableRequest
@@ -79,7 +81,7 @@ public static class Program
                 TableName = tblName,
                 Key = new Dictionary<string, AttributeValue> { ["pk"] = new($"item-{runId}") }
             });
-            if (got.Item["payload"].S != "hello-ddb")
+            if (got.Item == null || !got.Item.TryGetValue("payload", out var payloadAttr) || payloadAttr.S != "hello-ddb")
             {
                 throw new InvalidOperationException("DDB GetItem payload mismatch");
             }
@@ -112,7 +114,8 @@ public static class Program
             // 4-5. SQS
             var sqs = new AmazonSQSClient(creds, new AmazonSQSConfig
             {
-                ServiceURL = Environment.GetEnvironmentVariable("CANARY_SQS_ENDPOINT")
+                ServiceURL = Environment.GetEnvironmentVariable("CANARY_SQS_ENDPOINT"),
+                AuthenticationRegion = awsRegion
             });
             var cq = await sqs.CreateQueueAsync(new CreateQueueRequest { QueueName = $"canary-q-{runId}" });
             var qUrl = cq.QueueUrl;
@@ -133,7 +136,7 @@ public static class Program
                 MaxNumberOfMessages = 1,
                 WaitTimeSeconds = 1
             });
-            if (recvResp.Messages.Count != 1 || recvResp.Messages[0].Body != $"sqs-{runId}")
+            if (recvResp.Messages == null || recvResp.Messages.Count != 1 || recvResp.Messages[0].Body != $"sqs-{runId}")
             {
                 throw new InvalidOperationException("SQS ReceiveMessage mismatch");
             }
@@ -148,6 +151,7 @@ public static class Program
             var s3 = new AmazonS3Client(creds, new AmazonS3Config
             {
                 ServiceURL = Environment.GetEnvironmentVariable("CANARY_S3_ENDPOINT"),
+                AuthenticationRegion = awsRegion,
                 ForcePathStyle = true
             });
             var bucket = $"canary-bkt-{runId}";
@@ -196,7 +200,8 @@ public static class Program
             var secEndpoint = Environment.GetEnvironmentVariable("CANARY_SECRETS_ENDPOINT");
             var sm = new AmazonSecretsManagerClient(creds, new AmazonSecretsManagerConfig
             {
-                ServiceURL = secEndpoint
+                ServiceURL = secEndpoint,
+                AuthenticationRegion = awsRegion
             });
             var secName = $"canary-sec-{runId}";
             await sm.CreateSecretAsync(new CreateSecretRequest
@@ -214,10 +219,11 @@ public static class Program
             // 8. KMS
             var kms = new AmazonKeyManagementServiceClient(creds, new AmazonKeyManagementServiceConfig
             {
-                ServiceURL = secEndpoint
+                ServiceURL = secEndpoint,
+                AuthenticationRegion = awsRegion
             });
             var ck = await kms.CreateKeyAsync(new CreateKeyRequest { Description = "canary-key" });
-            var keyId = ck.KeyMetadata.KeyId;
+            var keyId = ck.KeyMetadata?.KeyId ?? throw new InvalidOperationException("KMS CreateKey missing KeyId");
             var ptBytes = Encoding.UTF8.GetBytes($"kms-plaintext-{runId}");
             var enc = await kms.EncryptAsync(new EncryptRequest
             {
@@ -229,7 +235,7 @@ public static class Program
                 KeyId = keyId,
                 CiphertextBlob = enc.CiphertextBlob
             });
-            if (!dec.Plaintext.ToArray().SequenceEqual(ptBytes))
+            if (dec.Plaintext == null || !dec.Plaintext.ToArray().SequenceEqual(ptBytes))
             {
                 throw new InvalidOperationException("KMS decrypt mismatch");
             }

@@ -7,7 +7,7 @@
 | **Tier** | Tier 1 (Core Data & Storage) |
 | **Source Services** | Azure Cosmos DB for NoSQL (Core SQL API + Change Feed), Azure Cosmos DB for Table / Azure Table Storage (OData REST) |
 | **Target GCP Services** | **Default:** Firestore Enterprise Edition<br>**Pluggable Profile A:** Cloud Spanner (Global Strong/Bounded-Staleness ACID, >1 MiB Native JSON, Relational SQL)<br>**Pluggable Profile B:** Cloud Bigtable (Ultra-Low-Latency Wide-Column KV — optimal for **Table API** at scale) |
-| **Stage 1 Runtime** | Go 1.23+ (`CGO_ENABLED=0`), `gcr.io/distroless/static-debian12:nonroot` (`< 26 MB` image) |
+| **Stage 1 Runtime** | Go 1.24 (`CGO_ENABLED=0`), `gcr.io/distroless/static-debian12:nonroot` (`< 26 MB` image) |
 | **Stage 2 SDK Languages** | C#/.NET (`Microsoft.Azure.Cosmos` / `Azure.Data.Tables`), Python, TypeScript/Node.js, Java, Go |
 | **Terraform Module** | `//terraform/modules/azure-cosmos-nosql` |
 | **Default Data Mode** | `BILINGUAL_NATIVE` (opt-in `STRICT_ENVELOPE`) |
@@ -30,7 +30,7 @@
 ### 1.1 Architectural Alignment & 3-Stage Evolution
 
 1. **Stage 1 (Zero-Code Go Wire-Protocol Bridge):** Applications configure their Cosmos DB endpoint (`AccountEndpoint=https://127.0.0.1:8082/` with `GET /_explorer/emulator.pem` CA trust in native loopback HTTPS mode, using `DefaultAzureCredential` / Entra ID RBAC `type=aad` tokens, or `AccountKey=...` / `TableEndpoint=https://127.0.0.1:8082/bridge`) in **Gateway Mode**. Per [06-identity-and-audit-architecture.md](../../architecture/06-identity-and-audit-architecture.md), caller identity is governed by `AUTH_MODE`: **`FEDERATED_PRINCIPAL`** (default—cryptographically verifies Entra ID `type=aad` / `Bearer` OIDC JWTs via JWKS and exchanges them via GCP Workforce/Workload Identity Federation so Cloud Audit Logs record `principalSubject`, plus `X-Bridge-Actor-Token` for 3-tier shared pools), **`VERIFIED_HMAC_MAPPING`** (verifies Cosmos MasterKey / Table SharedKey / SAS HMAC-SHA256 against Secret Manager -> per-caller GCP SA impersonation), or **`WORKLOAD_PASSTHROUGH`** (explicit opt-in strictly restricted to `127.0.0.1` headless workers using pod ADC).
-2. **Stage 2 (Source-Compatible Multi-Language Wrappers):** Drop-in wrappers for `Microsoft.Azure.Cosmos.CosmosClient`, `Azure.Data.Tables.TableServiceClient`, `@azure/cosmos`, `azure-cosmos` (Python), `com.azure:azure-cosmos` (Java), and `azcosmos` (Go) translate directly to GCP gRPC SDKs in-process, support `.WithAuditActor(...)` / `.with_audit_actor(...)` user attribution, and expose a `.Native` / `.native` client escape hatch.
+2. **Stage 2 (Source-Compatible Multi-Language Wrappers):** Libraries across **C#/.NET (`CloudMigrationBridges.Azure.Cosmos`, where `GcpCosmosClient` subclasses `Microsoft.Azure.Cosmos.CosmosClient`), Python (`cloud-migration-bridges-azure-cosmos-nosql`), TypeScript (`@cloud-migration-bridges/azure-cosmos-nosql`), Java (`io.github.mdhedley:azure-cosmos-nosql`), and Go (`sdks/go/azcosmos`)** translate directly to Cloud Firestore gRPC SDKs in-process (Python, TypeScript, and .NET `GcpCosmosClient` provide drop-in interfaces; Java `CosmosBridgeClient` and Go `azcosmos.Client` provide idiomatic `BridgeClient` wrappers), support `WithAuditActor(...)` / `with_audit_actor(...)` user attribution, and expose `.NativeClient` / `.native` / `.nativeClient()` / `.NativeFirestore()` escape hatches. See [`sdks/README.md`](../../../sdks/README.md#consumer-installation-pre-registry-050) for pre-registry `v0.5.0` local/Git install instructions.
 3. **Stage 3 (Pure Native GCP SDKs):** Native Firestore Enterprise, Cloud Spanner, or Cloud Bigtable clients read and write the exact same `BILINGUAL_NATIVE` documents/rows concurrently with Stage 1 and Stage 2 workloads with zero ETL.
 
 ### 1.2 Pluggable Backend Profile Selection
@@ -52,7 +52,7 @@ flowchart TD
     end
 
     Mux -->|"Cosmos SQL AST + 4-Layer Audit Metadata"| Router["Profile Storage Driver (Federated / Impersonated / ADC)"]
-    S2App["Stage 2 App (GcpCosmosClient + WithAuditActor + .Native)"] -->|"In-Process gRPC + Audit"| FS
+    S2App["Stage 2 App (GcpCosmosClient / CosmosBridgeClient + WithAuditActor + .Native)"] -->|"In-Process gRPC + Audit"| FS
     S3App["Stage 3 App (Native GCP SDK)"] -->|"Direct gRPC + ADC"| FS
 
     subgraph Backends["GCP Backing Resources (BILINGUAL_NATIVE + Cloud Audit)"]
@@ -73,7 +73,7 @@ flowchart TD
 ### 2.1 Gateway Mode Discovery & `rntbd://` Guardrail
 
 Cosmos DB SDKs in Python (`azure-cosmos`), Node.js (`@azure/cosmos`), and Go (`azcosmos`) use **HTTP/HTTPS Gateway Mode** exclusively. However, `.NET` (`Microsoft.Azure.Cosmos`) and Java (`com.azure:azure-cosmos`) default to `ConnectionMode.Direct` (`rntbd://` binary TCP transport).
-- **Gateway Mode & Native Loopback HTTPS (`F46a`):** Stage 1 `.NET` and Java applications set `ConnectionMode = ConnectionMode.Gateway` (via `AZURE_COSMOS_CONNECTION_MODE=Gateway` config binding or `CosmosClientOptions`). Official Cosmos SDKs enforce `https://` endpoints on loopback; `azure-cosmos-nosql` serves native loopback HTTPS on `https://127.0.0.1:8082/` via `BRIDGE_TLS_SELF_SIGNED_LOOPBACK=true` (or operator `BRIDGE_TLS_CERT_FILE`/`BRIDGE_TLS_KEY_FILE`) and exposes the self-signed CA cert at `GET /_explorer/emulator.pem` (mirroring the official Cosmos emulator trust workflow; see [`examples/quickstart-cosmos/`](../../../examples/quickstart-cosmos/README.md)). Plain HTTP remains available for non-TLS loopback or TLS-terminating Cloud Run ingress.
+- **Gateway Mode & Native Loopback HTTPS:** Stage 1 `.NET` and Java applications set `ConnectionMode = ConnectionMode.Gateway` (via `AZURE_COSMOS_CONNECTION_MODE=Gateway` config binding or `CosmosClientOptions`). Official Cosmos SDKs enforce `https://` endpoints on loopback; `azure-cosmos-nosql` serves native loopback HTTPS on `https://127.0.0.1:8082/` via `BRIDGE_TLS_SELF_SIGNED_LOOPBACK=true` (or operator `BRIDGE_TLS_CERT_FILE`/`BRIDGE_TLS_KEY_FILE`) and exposes the self-signed CA cert at `GET /_explorer/emulator.pem` (mirroring the official Cosmos emulator trust workflow; see [`examples/quickstart-cosmos/`](../../../examples/quickstart-cosmos/README.md)). Plain HTTP remains available for non-TLS loopback or TLS-terminating Cloud Run ingress.
 - **Account & Partition Key Range Bootstrap (`GET /` & `pkranges`):** Every Cosmos SDK executes three discovery calls before sending its first data request. The bridge MUST implement all three accurately:
   1. `GET /` -> Returns `DatabaseAccount` JSON with `writableLocations` and `readableLocations` echoing the incoming `Host` URL (`https://127.0.0.1:8082/`), `userConsistencyPolicy.defaultConsistencyLevel = "Session"`, and `enableMultipleWriteLocations = false`.
   2. `GET /dbs/{db}/colls/{coll}` -> Returns `DocumentCollection` JSON containing `partitionKey` (`paths: ["/tenantId"]`, `kind: "Hash"` or `"MultiHash"` for Hierarchical Partition Keys, `version: 2`) and `_rid` resource identifiers.
@@ -299,44 +299,52 @@ Cosmos DB SDKs rely heavily on **both** the HTTP status code and `x-ms-substatus
 
 ## 6. 3-Stage Evolution Path & Multi-Language Stage 2 Wrapper SDKs
 
-Because `.NET` dominates enterprise Azure Cosmos DB estates, the C#/.NET Stage 2 package provides full fidelity with `Microsoft.Azure.Cosmos` (`CosmosClient`, `Database`, `Container`, `TransactionalBatch`, `FeedIterator<T>`, LINQ `GetItemLinqQueryable<T>()`, and `ChangeFeedProcessorBuilder`) as well as `Azure.Data.Tables`, including **verified user attribution on shared pools (`WithAuditActor` / `with_audit_actor`)** stamping `X-Goog-Request-Reason` + Spanner `RequestOptions.RequestTag` + `bridge.audit.v1`!
+In Stage 2, `CloudMigrationBridges.Azure.Cosmos` (`GcpCosmosClient : Microsoft.Azure.Cosmos.CosmosClient` + `CosmosBridgeClient`) provides compatibility with `Microsoft.Azure.Cosmos` (`CosmosClient`, `Database`, `Container`, `TransactionalBatch`, `FeedIterator<T>`) and `AzureTableProxy` (alongside Python, TypeScript, Java, and Go packages backed by Cloud Firestore), including **verified user attribution on shared pools (`WithAuditActor` / `with_audit_actor`)** stamping `X-Goog-Request-Reason` + `bridge.audit.v1`. (Note: `v0.5.0` is an untagged pre-release; see [`sdks/README.md`](../../../sdks/README.md#consumer-installation-pre-registry-050) for local/Git installation and [`examples/quickstart-cosmos/README.md`](../../../examples/quickstart-cosmos/README.md) for a runnable quickstart.)
 
-### 6.1 C# / .NET (`GcpBridge.Azure.Cosmos` & `GcpBridge.Azure.Data.Tables`)
+### 6.1 C# / .NET (`CloudMigrationBridges.Azure.Cosmos`) — `Microsoft.Azure.Cosmos.CosmosClient` Drop-In
 
 ```csharp
-using Microsoft.Azure.Cosmos;
-using GcpBridge.Azure.Cosmos;
+using CloudMigrationBridges.Azure.Cosmos;
+using CloudMigrationBridges.Core;
 using Google.Cloud.Firestore;
+using Microsoft.Azure.Cosmos;
 
 // Drop-in replacement inheriting from Microsoft.Azure.Cosmos.CosmosClient
-CosmosClient cosmosClient = new GcpCosmosClient(new GcpCosmosOptions {
+CosmosClient cosmosClient = new GcpCosmosClient(new CosmosBridgeOptions
+{
     ProjectId = "prod-retail-gcp",
-    BackendProfile = CosmosBackendProfile.FirestoreEnterprise
+    DatabaseId = "(default)",
 });
 
 Container orders = cosmosClient.GetContainer("shop", "orders");
+var gcpClient = (GcpCosmosClient)cosmosClient;
 
-// Stage 2 (3-Tier Shared Pool): Verified Entra ID user attribution -> X-Goog-Request-Reason & Spanner RequestTag!
-Container actorOrders = ((GcpCosmosContainer)orders).WithAuditActor(httpContextUserJwt, reason: "order-detail-view");
-ItemResponse<Order> read = await actorOrders.ReadItemAsync<Order>(
+// Stage 2 (3-Tier Shared Pool): Verified Entra ID user attribution -> X-Goog-Request-Reason
+using var scope = gcpClient.WithAuditActor(new AuditActor
+{
+    Actor = "user@example.com",
+    Reason = "order-detail-view",
+});
+
+ItemResponse<Order> read = await orders.ReadItemAsync<Order>(
     id: "ord-9001",
-    partitionKey: new PartitionKey("TENANT#77")
-);
+    partitionKey: new PartitionKey("TENANT#77"));
 
 QueryDefinition sql = new QueryDefinition(
     "SELECT c.id, t.sku FROM c JOIN t IN c.items WHERE c.tenantId = @tid AND t.qty >= @minQty")
     .WithParameter("@tid", "TENANT#77")
     .WithParameter("@minQty", 2);
 
-using FeedIterator<OrderLineDto> feed = actorOrders.GetItemQueryIterator<OrderLineDto>(
+using FeedIterator<OrderLineDto> feed = orders.GetItemQueryIterator<OrderLineDto>(
     sql, requestOptions: new QueryRequestOptions { PartitionKey = new PartitionKey("TENANT#77") });
 
-while (feed.HasMoreResults) {
+while (feed.HasMoreResults)
+{
     FeedResponse<OrderLineDto> page = await feed.ReadNextAsync();
 }
 
 // Stage 2 -> 3 Escape Hatch: Access underlying Google.Cloud.Firestore.FirestoreDb
-FirestoreDb nativeDb = ((GcpCosmosContainer)orders).Native<FirestoreDb>();
+FirestoreDb nativeDb = gcpClient.NativeClient;
 ```
 
 ### 6.2 Python (`cloud-migration-bridges-azure-cosmos-nosql`) — `azure.cosmos.CosmosClient` & `azure.data.tables`
@@ -345,12 +353,12 @@ FirestoreDb nativeDb = ((GcpCosmosContainer)orders).Native<FirestoreDb>();
 from cloud_migration_bridges.azure.cosmos import GcpCosmosClient
 from google.cloud import firestore
 
-client = GcpCosmosClient(project_id="prod-retail-gcp", backend_profile="FIRESTORE_ENTERPRISE")
+client = GcpCosmosClient(project_id="prod-retail-gcp")
 container = client.get_database_client("shop").get_container_client("orders")
 
 # Scoped verified user audit context on pooled container client
-with container.with_audit_actor(oidc_token=entra_bearer_jwt, reason="increment-view") as user_container:
-    doc = user_container.patch_item(
+with container.with_audit_actor("user@example.com", oidc_token=entra_bearer_jwt, reason="increment-view"):
+    doc = container.patch_item(
         item="ord-9001",
         partition_key="TENANT#77",
         patch_operations=[{"op": "incr", "path": "/viewCount", "value": 1}],
@@ -368,76 +376,81 @@ import { Firestore } from "@google-cloud/firestore";
 
 const client = new GcpCosmosClient({
   projectId: "prod-retail-gcp",
-  backendProfile: "FIRESTORE_ENTERPRISE",
 });
 const container = client.database("shop").container("orders");
 
-const { resources } = await container
-  .withAuditActor({ oidcToken: req.headers.authorization, reason: "vip-search" })
-  .items.query({
-    query: "SELECT * FROM c WHERE c.tenantId = @tid AND ARRAY_CONTAINS(c.tags, @tag)",
-    parameters: [
-      { name: "@tid", value: "TENANT#77" },
-      { name: "@tag", value: "VIP" },
-    ],
-  })
-  .fetchAll();
+const { resources } = await container.withAuditActor(
+  { actor: "vip-search", oidcToken: req.headers.authorization, reason: "vip-search" },
+  () =>
+    container.items
+      .query(
+        {
+          query: "SELECT * FROM c WHERE c.tenantId = @tid AND ARRAY_CONTAINS(c.tags, @tag)",
+          parameters: [
+            { name: "@tid", value: "TENANT#77" },
+            { name: "@tag", value: "VIP" },
+          ],
+        },
+        "TENANT#77",
+      )
+      .fetchAll(),
+);
 
-const nativeFs: Firestore = container.native<Firestore>();
+const nativeFs: Firestore = container.native;
 ```
 
-### 6.4 Java (`dev.gcpbridge:azure-cosmos`) — `com.azure.cosmos.CosmosClient` / `CosmosAsyncClient`
+### 6.4 Java (`io.github.mdhedley:azure-cosmos-nosql`) — `CosmosBridgeClient` (`BridgeClient<Firestore>`)
 
 ```java
-import com.azure.cosmos.models.*;
-import dev.gcpbridge.azure.cosmos.GcpCosmosClient;
-import dev.gcpbridge.azure.cosmos.GcpCosmosClientBuilder;
-import com.google.cloud.spanner.DatabaseClient;
+import com.google.cloud.firestore.Firestore;
+import io.github.mdhedley.cloudmigrationbridges.azure.cosmos.CosmosBridgeClient;
+import io.github.mdhedley.cloudmigrationbridges.core.AuditActor;
+import io.github.mdhedley.cloudmigrationbridges.core.AuditScope;
+import java.util.Map;
 
-GcpCosmosClient client = new GcpCosmosClientBuilder()
+CosmosBridgeClient client = CosmosBridgeClient.builder()
     .projectId("prod-retail-gcp")
-    .backendProfile(BackendProfile.SPANNER)
-    .spannerInstance("retail-spanner")
-    .spannerDatabase("cosmos-shop")
-    .buildClient();
+    .databaseId("(default)")
+    .build();
 
 var container = client.getDatabase("shop").getContainer("orders");
-// Stamps Spanner RequestOptions.RequestTag + X-Goog-Request-Reason
-CosmosItemResponse<Order> resp = container.withAuditActor(entraJwt, "order-upsert")
-    .upsertItem(order, new PartitionKey("TENANT#77"), new CosmosItemRequestOptions());
+try (AuditScope scope = client.withAuditActor(
+    AuditActor.builder().actor("user@example.com").reason("order-upsert").build())) {
+    container.upsertItem(Map.of("id", "ord-9001", "tenantId", "TENANT#77"), "TENANT#77");
+}
 
-// Escape Hatch to Cloud Spanner DatabaseClient
-DatabaseClient spanner = container.nativeClient(DatabaseClient.class);
+// Escape Hatch to Cloud Firestore
+Firestore nativeFs = client.nativeClient();
 ```
 
-### 6.5 Go (`github.com/mdhedley/cloud-migration-bridges/sdk/go/azurecosmos`) — `azcosmos`
+### 6.5 Go (`github.com/mdhedley/cloud-migration-bridges/sdks/go/azcosmos`)
 
 ```go
 package main
 
 import (
 	"context"
+
 	"cloud.google.com/go/firestore"
-	"github.com/Azure/azure-sdk-for-go/sdk/data/azcosmos"
-	"github.com/mdhedley/cloud-migration-bridges/sdk/go/azurecosmos"
+	"github.com/mdhedley/cloud-migration-bridges/sdks/go/azcosmos"
+	"github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
 )
 
-func example(ctx context.Context, entraJWT string) error {
-	client, err := azurecosmos.NewClient(ctx, azurecosmos.Options{
-		ProjectID:      "prod-retail-gcp",
-		BackendProfile: azurecosmos.ProfileFirestoreEnterprise,
+func example(ctx context.Context) error {
+	client, err := azcosmos.NewClient(ctx, azcosmos.ClientOptions{
+		ProjectID: "prod-retail-gcp",
 	})
 	if err != nil {
 		return err
 	}
-	container, _ := client.NewContainer("shop", "orders")
+	defer client.Close()
 
-	auditCtx, err := container.WithAuditActor(ctx, entraJWT, "order-read")
-	if err != nil {
-		return err
-	}
-	pk := azcosmos.NewPartitionKeyString("TENANT#77")
-	_, err = container.ReadItem(auditCtx, pk, "ord-9001", nil)
+	container := client.Database("shop").Container("orders")
+	auditCtx := client.WithAuditActor(ctx, core.AuditActor{
+		Actor:  "user@example.com",
+		Reason: "order-read",
+	})
+	_, err = container.ReadItem(auditCtx, "TENANT#77", "ord-9001")
 
 	var fs *firestore.Client = container.NativeFirestore()
 	_ = fs

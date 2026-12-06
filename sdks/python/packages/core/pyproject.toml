@@ -6,11 +6,20 @@ build-backend = "hatchling.build"
 name = "cloud-migration-bridges-core"
 version = "0.5.0"
 description = "Core SchemaMode, 4-layer audit attribution, trace normalization, and BridgeClient primitives for Cloud Migration Bridges Python SDKs"
+readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
+authors = [
+    { name = "mdhedley" },
+]
 dependencies = [
     "wasmtime>=51.0.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/mdhedley/cloud-migration-bridges"
+Repository = "https://github.com/mdhedley/cloud-migration-bridges"
+Issues = "https://github.com/mdhedley/cloud-migration-bridges/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/cloud_migration_bridges", "src/cloud_migration_bridges_core"]

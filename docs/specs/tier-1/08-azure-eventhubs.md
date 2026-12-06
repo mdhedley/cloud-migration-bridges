@@ -9,7 +9,7 @@
 | **Stage 1 Runtime** | Go 1.24 (`gcr.io/distroless/static-debian12:nonroot`, static binary `< 23 MB` / `< 30 MB` image) |
 | **Stage 2 / Graduation Support** | Direct Stage 1 &rarr; Stage 3 native GCP + optional `sdks/*/core` (`Stage2SDKConfig`, `Stage2Envelope`, `.native`, `with_audit_actor`) across Python, TypeScript, Java, C#/.NET, Go |
 | **Default Wire Representation** | `BILINGUAL_NATIVE` (Opt-in `STRICT_ENVELOPE`) |
-| **Default Topology** | Localhost Sidecar (`127.0.0.1:5672` AMQP TCP + `127.0.0.1:8080` WebSockets/REST) |
+| **Default Topology** | Localhost Sidecar (`127.0.0.1:5673` AMQP TCP + `127.0.0.1:8088` WebSockets/REST) |
 
 ---
 
@@ -23,15 +23,15 @@
 > - **Workloads using Native Azure Event Hubs SDKs (`Azure.Messaging.EventHubs`, AMQP 1.0 & HTTP REST)**: Use **this `azure-eventhubs` bridge** to run unmodified on **Google Cloud Pub/Sub** (and integrate directly with native Pub/Sub BigQuery Subscriptions, Cloud Storage Subscriptions, and Dataflow!).
 
 ### Three-Stage Evolution Path
-1. **Stage 1 — Zero-Code Go Wire-Protocol Bridge**: Unmodified applications connect via `UseDevelopmentEmulator=true` (`127.0.0.1:5672` AMQP 1.0 TCP on sidecars), `AmqpWebSockets` (`/$servicebus/websocket` on Cloud Run gateways), or Entra ID `TokenCredential`. `EventProcessorClient` instances point their `BlobCheckpointStore` connection string to **Tier-1 Bridge `09-azure-blob-storage`** (`127.0.0.1:10000`, backed by Google Cloud Storage). The Go bridge implements `$cbs` + HTTP 3-mode caller identity verification and 4-layer Cloud Audit attribution (`FEDERATED_PRINCIPAL`, `VERIFIED_HMAC_MAPPING`, or `127.0.0.1`-only `WORKLOAD_PASSTHROUGH`), `$management` hub/partition metadata, AMQP batched frames (`0x80013700`), JMS selector offset filters (`x-opt-offset`, `x-opt-enqueued-time`), and epoch fencing (`com.microsoft:epoch`) over **Cloud Pub/Sub**.
+1. **Stage 1 — Zero-Code Go Wire-Protocol Bridge**: Unmodified applications connect via `UseDevelopmentEmulator=true` (`127.0.0.1:5673` AMQP 1.0 TCP on sidecars), `AmqpWebSockets` (`/$servicebus/websocket` on Cloud Run gateways), or Entra ID `TokenCredential`. `EventProcessorClient` instances point their `BlobCheckpointStore` connection string to **Tier-1 Bridge `09-azure-blob-storage`** (`127.0.0.1:8089`, backed by Google Cloud Storage). The Go bridge implements `$cbs` + HTTP 3-mode caller identity verification and 4-layer Cloud Audit attribution (`FEDERATED_PRINCIPAL`, `VERIFIED_HMAC_MAPPING`, or `127.0.0.1`-only `WORKLOAD_PASSTHROUGH`), `$management` hub/partition metadata, AMQP batched frames (`0x80013700`), JMS selector offset filters (`x-opt-offset`, `x-opt-enqueued-time`), and epoch fencing (`com.microsoft:epoch`) over **Cloud Pub/Sub**.
 2. **Stage 2 (Optional `sdks/*/core` Config & Audit Helper)**: Tier-B bridges do not ship separate Stage 2 wrapper packages; instead, teams graduating incrementally wrap native Google Cloud Pub/Sub (`Publisher` / `Subscriber`) clients with `Stage2Envelope` and `Stage2SDKConfig` from `sdks/*/core` to preserve `stage2_sdk_config` binding, `with_audit_actor(...)`, and `.native` access.
-3. **Stage 3 — Pure Native GCP Streaming**: BigQuery Subscriptions, Dataflow pipelines, and Cloud Run/GKE services consume clean `BILINGUAL_NATIVE` payloads from the same live `eh-<hub>` Pub/Sub topic concurrently with Stage 1 and Stage 2 workloads.
+3. **Stage 3 — Pure Native GCP Streaming**: BigQuery Subscriptions, Dataflow pipelines, and Cloud Run/GKE services consume clean `BILINGUAL_NATIVE` payloads from the same live `eh-<hub>` Pub/Sub topic concurrently with Stage 1 and Stage 3 (optionally `sdks/*/core`-wrapped) workloads.
 
 ```mermaid
 flowchart LR
     subgraph Stage1Prod["Stage 1 Producers"]
         PApp["EventHubProducerClient"]
-        PBridge["Go Bridge (:5672 AMQP / :8080 REST)"]
+        PBridge["Go Bridge (:5673 AMQP / :8088 REST)"]
         PApp -->|"AMQP Batch 0x80013700"| PBridge
     end
 
@@ -44,7 +44,7 @@ flowchart LR
     end
 
     subgraph Stage1Cons["Stage 1 EventProcessorClient Pod"]
-        CBridge["Go Bridge (:5672 AMQP / WS)"]
+        CBridge["Go Bridge (:5673 AMQP / WS)"]
         EPC["EventProcessorClient (.NET / Java / Python / JS)"]
         CBridge -->|"AMQP TRANSFER (x-opt-offset)"| EPC
     end
@@ -66,18 +66,18 @@ flowchart LR
 All modern Track 2 Azure Event Hubs SDKs (`Azure.Messaging.EventHubs` >= 5.11.2, `@azure/event-hubs` >= 5.12.0, `azure-eventhub` >= 5.12.1, `com.azure:azure-messaging-eventhubs` >= 5.18.2, `azeventhubs` >= 1.2.1) support Entra ID `TokenCredential` (`DefaultAzureCredential`, `OnBehalfOfCredential`) as well as plaintext loopback AMQP 1.0 via `UseDevelopmentEmulator=true`:
 
 ```ini
-# 1. Localhost Sidecar over Raw AMQP 1.0 TCP (:5672) — Default on Cloud Run Multi-Container & GKE
-AZURE_EVENTHUBS_CONNECTION_STRING="Endpoint=sb://127.0.0.1:5672;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=unused-dummy-key;UseDevelopmentEmulator=true;EntityPath=telemetry"
+# 1. Localhost Sidecar over Raw AMQP 1.0 TCP (:5673) — Default on Cloud Run Multi-Container & GKE
+AZURE_EVENTHUBS_CONNECTION_STRING="Endpoint=sb://127.0.0.1:5673;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=unused-dummy-key;UseDevelopmentEmulator=true;EntityPath=telemetry"
 
-# 2. EventProcessorClient BlobCheckpointStore -> Tier-1 Bridge 09 (azure-blob-storage on :10000)
-AZURE_STORAGE_BLOB_CONNECTION_STRING="DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://127.0.0.1:10000/devstoreaccount1;"
+# 2. EventProcessorClient BlobCheckpointStore -> Tier-1 Bridge 09 (azure-blob-storage on :8089)
+AZURE_STORAGE_BLOB_CONNECTION_STRING="DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://127.0.0.1:8089/devstoreaccount1;"
 
 # 3. Standalone VPC-Internal Cloud Run Gateway (Requires TransportType = AmqpWebSockets; supports Entra ID or Verified SAS)
 AZURE_EVENTHUBS_GATEWAY_CONNECTION_STRING="Endpoint=sb://eh-bridge-internal-uc.a.run.app;SharedAccessKeyName=TelemetrySenderKey;SharedAccessKey=<secret-or-entra-credential>;EntityPath=telemetry"
 ```
 
 > [!WARNING]
-> **Cloud Run Ingress Transport Rule**: Just like `04-azure-servicebus-queues`, Cloud Run's external/VPC ingress proxy terminates HTTP/1.1, HTTP/2, and **WebSockets** (`wss://<host>/$servicebus/websocket`, subprotocol `AMQPWSB10`), not raw TCP `5671`/`5672`. Use **Localhost Sidecar** (`127.0.0.1:5672` inside the Cloud Run pod) for raw TCP AMQP, **AmqpWebSockets** for Standalone Cloud Run Gateways, or **GKE Internal NLB** if shared raw TCP `5672` is mandatory.
+> **Cloud Run Ingress Transport Rule**: Just like `04-azure-servicebus-queues`, Cloud Run's external/VPC ingress proxy terminates HTTP/1.1, HTTP/2, and **WebSockets** (`wss://<host>/$servicebus/websocket`, subprotocol `AMQPWSB10`), not raw TCP `5671`/`5673`. Use **Localhost Sidecar** (`127.0.0.1:5673` inside the Cloud Run pod) for raw TCP AMQP, **AmqpWebSockets** for Standalone Cloud Run Gateways, or **GKE Internal NLB** if shared raw TCP `5673` is mandatory.
 
 ### 2.2 Three-Mode `$cbs` / REST Caller Verification & 4-Layer Cloud Audit (`AUTH_MODE`)
 Per [06-identity-and-audit-architecture.md](../../architecture/06-identity-and-audit-architecture.md), both the AMQP 1.0 `$cbs` (`put-token`) node and HTTP REST `Authorization` headers enforce three configurable identity and audit modes:
@@ -204,12 +204,12 @@ Event Hubs receivers operate in AMQP `rcv-settle-mode = 0` (`settled = true` fir
 - On the bridge side, pulled Pub/Sub messages are acknowledged onto the partition subscription once transmitted over the healthy TCP/WebSocket stream **because** `retain_acked_messages = true` is enabled on all Event Hubs Pub/Sub subscriptions!
 - **Why `retain_acked_messages = true` is essential here**: Even after Pub/Sub marks delivered messages as acknowledged (preventing Pub/Sub's `600s` unacked deadline from spuriously redelivering in-order batches before a slow `EventProcessorClient` checkpoints every 5 minutes), if the worker crashes before calling `UpdateCheckpointAsync`, the replacement worker reads the last committed `offset` from `BlobCheckpointStore` and issues `amqp.annotation.x-opt-offset > '<last_offset>'` -> which triggers **Pub/Sub `Seek` back to `last_offset`'s timestamp**, replaying every uncheckpointed event with **zero data loss**!
 
-### 4.5 Event Hubs HTTP / REST Ingestion (`:8080`)
+### 4.5 Event Hubs HTTP / REST Ingestion (`:8088`)
 Supports both single-event and batch-JSON HTTP publishing (`?timeout=60&api-version=2014-01`):
 
 ```http
 POST /telemetry/messages?timeout=60&api-version=2014-01 HTTP/1.1
-Host: 127.0.0.1:8080
+Host: 127.0.0.1:8088
 Authorization: SharedAccessSignature sr=http%3A%2F%2F127.0.0.1...
 Content-Type: application/vnd.microsoft.servicebus.json
 BrokerProperties: {"PartitionKey": "sensor-77"}
@@ -266,7 +266,7 @@ Encapsulates raw AMQP `AmqpValue` / `AmqpSequence` / multi-`Data` sections and t
 
 ## 7. Stage 1 &rarr; Stage 3 Direct Cutover & Optional `sdks/*/core` Helper (All 5 Languages)
 
-Because `azure-eventhubs` is a **Tier-B** streaming bridge, there are no separate Stage 2 Event Hubs wrapper packages. Teams cut over directly from the **Stage 1 Go Gateway** to **native Google Cloud Pub/Sub SDKs** (`resources_only`), optionally wrapping the native Pub/Sub client in `Stage2Envelope` + `Stage2SDKConfig` from `sdks/*/core`:
+Because `azure-eventhubs` is a **Tier-B** streaming bridge, there are no separate Stage 2 Event Hubs wrapper packages. Teams cut over directly from the **Stage 1 Go Gateway** to **native Google Cloud Pub/Sub SDKs** (`resources_only`), optionally wrapping the native Pub/Sub client in `Stage2Envelope` + `Stage2SDKConfig` from [`sdks/README.md`](../../../sdks/README.md#consumer-installation-pre-registry-050) (`sdks/*/core`):
 
 | Language | `core` Package | Native GCP Client (`.native`) | `Stage2SDKConfig` / Envelope Helper |
 | :--- | :--- | :--- | :--- |
@@ -348,7 +348,7 @@ func publishTelemetry(ctx context.Context, ps *pubsub.Client) error {
 ## 8. Deployment Topologies & Composable Terraform Contract
 
 ### 8.1 Stage 1 Co-Deployment with Bridge `09-azure-blob-storage`
-When running unmodified Stage 1 `EventProcessorClient` workers, deploy `azure-eventhubs` (`:5672`) alongside `azure-blob-storage` (`:10000`) in the same Pod / Cloud Run multi-container spec. `BlobCheckpointStore` acquires partition leases via GCS object generation `If-Match` preconditions on `:10000` while streaming partition events from `:5672`.
+When running unmodified Stage 1 `EventProcessorClient` workers, deploy `azure-eventhubs` (`:5673`) alongside `azure-blob-storage` (`:8089`) in the same Pod / Cloud Run multi-container spec. `BlobCheckpointStore` acquires partition leases via GCS object generation `If-Match` preconditions on `:8089` while streaming partition events from `:5673`.
 
 ### 8.2 Terraform Module (`//terraform/modules/azure-eventhubs`)
 
@@ -369,7 +369,7 @@ When running unmodified Stage 1 `EventProcessorClient` workers, deploy `azure-ev
 #### Outputs (`outputs.tf`)
 | Output | Description |
 | :--- | :--- |
-| `sidecar_container_spec` | Cloud Run / Kubernetes sidecar block (`127.0.0.1:5672` AMQP, `127.0.0.1:8080` WS/REST, `< 30 MB` image) |
+| `sidecar_container_spec` | Cloud Run / Kubernetes sidecar block (`127.0.0.1:5673` AMQP, `127.0.0.1:8088` WS/REST, `< 30 MB` image) |
 | `eventhubs_connection_string` | Pre-formatted connection string (`UseDevelopmentEmulator=true` for sidecar) |
 | `pubsub_topic_ids` | Map of Event Hub name -> `projects/<id>/topics/eh-<hub>` |
 | `partition_subscription_ids` | Nested map `(hub, consumer_group, partition_id) -> subscription_id` |
@@ -389,7 +389,7 @@ When running unmodified Stage 1 `EventProcessorClient` workers, deploy `azure-ev
 | Dimension | Azure Event Hubs Limit | GCP Pub/Sub + `azure-eventhubs` | Architectural Impact & Guidance |
 | :--- | :--- | :--- | :--- |
 | **Throughput Scaling** | Standard: `1 MB/s` ingress, `2 MB/s` egress per TU (max 20–40 TUs); Premium/Dedicated: PU/CU capacity units | **Serverless auto-scaling to `GB/s`** per topic; **`1 MB/s` per `PartitionKey` (`OrderingKey`)**, unlimited when `PartitionKey` is unset | Unkeyed telemetry (`PartitionKey == null`) scales linearly to `GB/s` with zero TU/PU capacity throttling; keyed streams get `1 MB/s` *per distinct `PartitionKey`* rather than sharing `1 MB/s` per partition! |
-| **Partition Count (`P`)** | Standard: `32`; Dedicated: `1,024` | Configurable `partition_count` (typically `4..64`) | On GCP Pub/Sub, `partition_count` strictly bounds Stage 1 `EventProcessorClient` worker concurrency (`1` active epoch owner per partition per consumer group). Once upgraded to Stage 2/3 native Pub/Sub, worker pools autoscale beyond `P` seamlessly! |
+| **Partition Count (`P`)** | Standard: `32`; Dedicated: `1,024` | Configurable `partition_count` (typically `4..64`) | On GCP Pub/Sub, `partition_count` strictly bounds Stage 1 `EventProcessorClient` worker concurrency (`1` active epoch owner per partition per consumer group). Once upgraded to Stage 3 native Pub/Sub (optionally wrapped with `sdks/*/core`), worker pools autoscale beyond `P` seamlessly! |
 | **Event Hubs Capture** | Managed export to Azure Blob / ADLS Gen2 (Avro / Parquet) | **Native Cloud Pub/Sub Cloud Storage Subscription** (Avro or Text) & **BigQuery Direct Subscription** | Setting `enable_capture_gcs = true` in Terraform replaces Event Hubs Capture with zero compute/Dataflow cost using Pub/Sub's native managed GCS Avro export! |
 | **Retention Window** | Standard: `7 days`; Premium/Dedicated: `90 days` | Topic & Subscription retention up to **`31 days`** (`retain_acked_messages = true`) | Full `Seek` replay up to `31 days`; longer retention automatically archives via GCS Subscription. |
 | **Max Event / Batch Size** | `1 MiB` (`256 KiB` Basic) | **`10 MB`** per `PubsubMessage` / `PublishRequest` | Full `1 MiB` parity (`MAX_MESSAGE_BYTES=1048576` default, expandable to `10 MB`). |

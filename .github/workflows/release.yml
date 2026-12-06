@@ -211,3 +211,112 @@ jobs:
           subject-digest: ${{ steps.build.outputs.digest }}
           sbom-path: ${{ runner.temp }}/${{ matrix.bridge }}.spdx.json
           push-to-registry: true
+
+  build-cli-binaries:
+    name: Build & Attach Cross-Platform CLI Binaries
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Cross-compile bridge-compass and bridge-asl-transpiler (Go 1.24)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG_EVENT: ${{ github.event.release.tag_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          case "${EVENT_NAME}" in
+            release) RAW_TAG="${RELEASE_TAG_EVENT}" ;;
+            push) RAW_TAG="${REF_NAME}" ;;
+            workflow_dispatch) RAW_TAG="${INPUT_TAG}" ;;
+            *) RAW_TAG="" ;;
+          esac
+          VERSION="${RAW_TAG#v}"
+
+          DIST_DIR="${RUNNER_TEMP}/cli-dist"
+          mkdir -p "${DIST_DIR}"
+
+          docker run --rm \
+            -u "$(id -u):$(id -g)" \
+            -e HOME=/tmp \
+            -e GOCACHE=/tmp/gocache \
+            -e GOMODCACHE=/tmp/gomodcache \
+            -e GOTOOLCHAIN=local \
+            -e VERSION="${VERSION}" \
+            -v "${GITHUB_WORKSPACE}:/src" \
+            -v "${DIST_DIR}:/dist" \
+            golang:1.24-bookworm bash -s << 'EOF'
+          set -euo pipefail
+          go version
+          LDFLAGS="-s -w"
+          if [ -n "${VERSION}" ]; then
+            LDFLAGS="-s -w -X main.Version=${VERSION}"
+          fi
+
+          TARGETS=(
+            "linux amd64 "
+            "linux arm64 "
+            "darwin amd64 "
+            "darwin arm64 "
+            "windows amd64 .exe"
+          )
+
+          for entry in "${TARGETS[@]}"; do
+            read -r os arch ext <<< "${entry}"
+            echo "Building bridge-compass (${os}/${arch})..."
+            (
+              cd /src/tools/bridge-compass
+              CGO_ENABLED=0 GOOS="${os}" GOARCH="${arch}" GOWORK=off GOTOOLCHAIN=local \
+                go build -trimpath -ldflags="${LDFLAGS}" \
+                -o "/dist/bridge-compass-${os}-${arch}${ext}" ./cmd/bridge-compass
+            )
+            echo "Building bridge-asl-transpiler (${os}/${arch})..."
+            (
+              cd /src/bridges
+              CGO_ENABLED=0 GOOS="${os}" GOARCH="${arch}" GOWORK=off GOTOOLCHAIN=local \
+                go build -trimpath -ldflags="${LDFLAGS}" \
+                -o "/dist/bridge-asl-transpiler-${os}-${arch}${ext}" ./cmd/bridge-asl-transpiler
+            )
+          done
+          EOF
+
+          "${DIST_DIR}/bridge-compass-linux-amd64" --version
+          "${DIST_DIR}/bridge-asl-transpiler-linux-amd64" --help >/dev/null
+          (
+            cd "${DIST_DIR}"
+            LC_ALL=C sha256sum bridge-* > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+          ls -lh "${DIST_DIR}"
+
+      - name: Attach CLI binaries and SHA256SUMS.txt to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG_EVENT: ${{ github.event.release.tag_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          case "${EVENT_NAME}" in
+            release) RAW_TAG="${RELEASE_TAG_EVENT}" ;;
+            push) RAW_TAG="${REF_NAME}" ;;
+            workflow_dispatch) RAW_TAG="${INPUT_TAG}" ;;
+            *) RAW_TAG="" ;;
+          esac
+          if [ -z "${RAW_TAG}" ]; then
+            echo "No release tag specified; skipping GitHub Release asset upload."
+            exit 0
+          fi
+
+          DIST_DIR="${RUNNER_TEMP}/cli-dist"
+          if gh release view "${RAW_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${RAW_TAG}" --repo "${GITHUB_REPOSITORY}" --clobber "${DIST_DIR}"/*
+          else
+            gh release create "${RAW_TAG}" --repo "${GITHUB_REPOSITORY}" --verify-tag --generate-notes "${DIST_DIR}"/* \
+              || gh release upload "${RAW_TAG}" --repo "${GITHUB_REPOSITORY}" --clobber "${DIST_DIR}"/*
+          fi

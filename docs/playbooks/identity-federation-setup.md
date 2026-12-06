@@ -145,7 +145,7 @@ resource "google_iam_workforce_pool_provider" "entra_oidc" {
 
 ```bash
 export GCP_ORG_ID="123456789012"
-export ENTRA_TENANT_ID="817ae42e-482c-4782-b693-5ccdaa6cf510"
+export ENTRA_TENANT_ID="00000000-0000-0000-0000-000000000000"
 
 gcloud iam workforce-pools create corp-workforce-pool \
   --organization="$GCP_ORG_ID" \
@@ -437,7 +437,7 @@ Configure AWS according to which scenario applies:
 
 ### 4.1 Scenario A — Migrated AWS App Running on GCP (Cognito, Entra ID, Okta, or GKE OIDC)
 
-1. **If you are still using AWS Cognito User Pools as your user IdP during Stage 1 cutover** (or migrating Cognito via `T2-03` `identity-cognito-entra`):
+1. **If you are still using AWS Cognito User Pools as your user IdP during Stage 1 cutover** (or migrating Cognito via `identity-cognito-entra`):
    - Note your Cognito User Pool OIDC issuer and JWKS endpoints:
      - `OIDC_ISSUER="https://cognito-idp.<aws-region>.amazonaws.com/<user-pool-id>"`
      - `OIDC_JWKS_URI="https://cognito-idp.<aws-region>.amazonaws.com/<user-pool-id>/.well-known/jwks.json"`

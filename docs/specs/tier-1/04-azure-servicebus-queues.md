@@ -6,10 +6,10 @@
 | **Bridge Slug** | `azure-servicebus-queues` |
 | **Source Services** | Azure Service Bus (Queues, Topics & Subscriptions, Sessions) and Azure Queue Storage |
 | **Target GCP Services** | Google Cloud Pub/Sub (Core), Cloud Firestore (Message Sessions, Session State & Deferred Messages), Cloud Tasks (`ScheduledEnqueueTimeUtc`) |
-| **Stage 1 Runtime** | Go 1.23+ (`gcr.io/distroless/static-debian12:nonroot`, static binary `< 24 MB` / `< 30 MB` image) |
+| **Stage 1 Runtime** | Go 1.24 (`gcr.io/distroless/static-debian12:nonroot`, static binary `< 24 MB` / `< 30 MB` image) |
 | **Stage 2 SDK Languages** | Python, TypeScript/Node.js, Java, C#/.NET, Go |
 | **Default Wire Representation** | `BILINGUAL_NATIVE` (Opt-in `STRICT_ENVELOPE`) |
-| **Default Topology** | Localhost Sidecar (`127.0.0.1:5672` AMQP TCP + `127.0.0.1:8080` WebSockets/REST + `127.0.0.1:10001` Queue Storage) |
+| **Default Topology** | Localhost Sidecar (`127.0.0.1:5672` AMQP TCP + `127.0.0.1:8084` WebSockets/REST/Queue Storage) |
 
 ---
 
@@ -19,8 +19,8 @@
 
 Enterprise .NET, Java, Node.js, Python, and Go systems—including **MassTransit**, **NServiceBus**, **Spring Cloud Azure**, and **Azure Functions** worker codebases—adopt GCP across three progressive stages:
 
-1. **Stage 1 — Zero-Code Go Wire-Protocol Bridge**: Unmodified applications connect via standard Azure Service Bus connection strings (`UseDevelopmentEmulator=true` over TCP `:5672` on localhost sidecars, `AmqpWebSockets` over `wss://` on standalone Cloud Run gateways, or Entra ID `TokenCredential` / `OnBehalfOfCredential`) and Azure Storage Queue endpoints (`http://127.0.0.1:10001`). The Go bridge speaks **AMQP 1.0** (including `$cbs` Claims-Based Security and `$management` RPC links), **AMQP-over-WebSockets (`AMQPWSB10`)**, **Service Bus HTTP/AtomPub REST**, and **Azure Queue Storage XML REST**, enforcing configurable 3-mode caller verification and 4-layer Cloud Audit attribution (`FEDERATED_PRINCIPAL`, `VERIFIED_HMAC_MAPPING`, or `127.0.0.1`-only `WORKLOAD_PASSTHROUGH`) onto `BILINGUAL_NATIVE` Pub/Sub messages.
-2. **Stage 2 — Source-Compatible Multi-Language Wrappers**: Drop-in libraries mirroring `ServiceBusClient`, `ServiceBusSender`, `ServiceBusProcessor`, and `QueueClient` across all 5 languages communicate directly with Cloud Pub/Sub over gRPC, support verified actor propagation (`WithAuditActor`), and expose `.native` / `.Native` to access the underlying Google Cloud Pub/Sub client.
+1. **Stage 1 — Zero-Code Go Wire-Protocol Bridge**: Unmodified applications connect via standard Azure Service Bus connection strings (`UseDevelopmentEmulator=true` over TCP `:5672` on localhost sidecars, `AmqpWebSockets` over `wss://` on standalone Cloud Run gateways, or Entra ID `TokenCredential` / `OnBehalfOfCredential`) and Azure Storage Queue endpoints (`http://127.0.0.1:8084`). The Go bridge speaks **AMQP 1.0** (including `$cbs` Claims-Based Security and `$management` RPC links), **AMQP-over-WebSockets (`AMQPWSB10`)**, **Service Bus HTTP/AtomPub REST**, and **Azure Queue Storage XML REST**, enforcing configurable 3-mode caller verification and 4-layer Cloud Audit attribution (`FEDERATED_PRINCIPAL`, `VERIFIED_HMAC_MAPPING`, or `127.0.0.1`-only `WORKLOAD_PASSTHROUGH`) onto `BILINGUAL_NATIVE` Pub/Sub messages.
+2. **Stage 2 — Source-Compatible Multi-Language Wrappers**: Libraries across all 5 languages communicate directly with Cloud Pub/Sub over gRPC (Python and TypeScript mirror `ServiceBusClient`/`ServiceBusSender`/`ServiceBusReceiver`/`QueueClient`; Java `GcpServiceBusClient`, .NET `ServiceBusClient : BridgeClient<PublisherServiceApiClient>`, and Go `azservicebus.Client` provide idiomatic `BridgeClient` wrappers without pulling upstream Azure SDK dependencies), support verified actor propagation (`WithAuditActor` / `with_audit_actor`), and expose `.native` / `.nativeClient()` / `.NativeClient` / `.Native()` escape hatches. See [`sdks/README.md`](../../../sdks/README.md#consumer-installation-pre-registry-050) for pre-registry `v0.5.0` local/Git install instructions.
 3. **Stage 3 — Pure Native Google Cloud Pub/Sub**: Cloud-native microservices publish and subscribe directly on the exact same Pub/Sub topics with zero envelope unwrapping or ETL.
 
 ```mermaid
@@ -33,8 +33,8 @@ flowchart TB
     subgraph GoBridge["Stage 1 Go Wire Bridge (Sidecar or Gateway)"]
         AMQP["AMQP 1.0 Engine (:5672 TCP & /$servicebus/websocket)"]
         CBS["$cbs Identity Broker + $management RPC Node"]
-        SBRest["Service Bus REST & AtomPub Admin (:8080)"]
-        QSRest["Queue Storage XML REST (:10001)"]
+        SBRest["Service Bus REST & AtomPub Admin (:8084)"]
+        QSRest["Queue Storage XML REST (:8084)"]
         AMQP --> CBS
     end
 
@@ -79,14 +79,14 @@ AZURE_SERVICEBUS_CONNECTION_STRING="Endpoint=sb://sb-bridge-internal-uc.a.run.ap
 ```
 
 > [!WARNING]
-> **Cloud Run TCP vs. WebSockets Ingress Constraint**: Managed Cloud Run services terminate HTTP/1.1, HTTP/2, and **WebSockets** on ingress—they do **not** expose raw arbitrary TCP ports (`5671`/`5672`) to external VPC callers.
+> **Cloud Run TCP vs. WebSockets Ingress Constraint**: Managed Cloud Run services terminate HTTP/1.1, HTTP/2, and **WebSockets** on ingress—they do **not** expose raw arbitrary TCP ports (`5672` bridge AMQP TCP / `5671` Azure AMQPS TLS) to external VPC callers.
 > - In **Localhost Sidecar** mode (Cloud Run multi-container or GKE Pod), raw AMQP 1.0 over TCP `127.0.0.1:5672` works natively inside the shared network namespace!
 > - In **Standalone Cloud Run Gateway** mode, clients MUST use `AmqpWebSockets` (`wss://<gateway>/$servicebus/websocket`, subprotocol `AMQPWSB10`) or HTTP REST.
 > - If raw TCP `5672` is required across a shared standalone gateway without changing client `TransportType`, deploy the gateway on **GKE** behind a VPC-Internal Pass-Through Network Load Balancer.
 
 #### B. Azure Queue Storage Connection String / Entra Endpoint
 ```ini
-AZURE_STORAGE_CONNECTION_STRING="DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;QueueEndpoint=http://127.0.0.1:10001/devstoreaccount1;"
+AZURE_STORAGE_CONNECTION_STRING="DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;QueueEndpoint=http://127.0.0.1:8084/devstoreaccount1;"
 ```
 
 ### 2.2 Three-Mode `$cbs` / REST Caller Verification & 4-Layer Cloud Audit (`AUTH_MODE`)
@@ -200,12 +200,12 @@ sequenceDiagram
 1. Every message sent with `SessionId` sets `PubsubMessage.OrderingKey = SessionId` on a subscription with `enable_message_ordering = true`.
 2. Before granting an AMQP session receiver link attachment, the bridge acquires a transactional lease in Firestore (`sb_sessions/<entity>_<session_id>`). If a specific `SessionId` was requested and is currently locked by another live worker (`locked_until > now`), the bridge rejects link attachment after `SessionIdleTimeout` with AMQP error `com.microsoft:SessionCannotBeLockedError`—matching Azure Service Bus exact semantics!
 
-### 4.5 Azure Queue Storage REST API (`:10001`)
+### 4.5 Azure Queue Storage REST API (`:8084`)
 Supports all operations used by `Azure.Storage.Queues` (`QueueClient`) and Azure Functions Queue Triggers:
 
 ```http
 POST /devstoreaccount1/workitems/messages?visibilitytimeout=0&messagettl=604800 HTTP/1.1
-Host: 127.0.0.1:10001
+Host: 127.0.0.1:8084
 x-ms-version: 2023-11-03
 Content-Type: application/xml
 
@@ -289,103 +289,107 @@ Opt-in mode encapsulating the raw AMQP 1.0 binary message frame (Base64) or full
 
 ## 7. Stage 2 Source-Compatible Wrapper Libraries (All 5 Languages)
 
-Stage 2 packages replicate the modern Track 2 Azure SDK APIs (`ServiceBusClient`, `ServiceBusSender`, `ServiceBusReceiver`, `ServiceBusProcessor`, `QueueClient`) directly atop Google Cloud Pub/Sub gRPC, eliminating AMQP/HTTP framing overhead while exposing `.native` / `.Native`.
+Stage 2 packages execute directly atop Google Cloud Pub/Sub gRPC, eliminating AMQP/HTTP framing overhead while exposing `.native` / `.nativeClient()` / `.NativeClient` / `.Native()` escape hatches. Python and TypeScript mirror Track 2 Azure naming (`ServiceBusClient`, `ServiceBusSender`, `ServiceBusReceiver`, `QueueClient`), while Java (`GcpServiceBusClient`), .NET (`ServiceBusClient : BridgeClient<PublisherServiceApiClient>`), and Go (`azservicebus.Client`) provide idiomatic `BridgeClient` wrappers without pulling upstream Azure SDK dependencies. (Note: `v0.5.0` is an untagged pre-release; follow [`sdks/README.md`](../../../sdks/README.md#consumer-installation-pre-registry-050) for local/Git installation.)
 
-| Language | Package Name | Source SDK Surface Mirrored | `.native` Escape Hatch |
+| Language | Package Name | Source SDK Surface Mirrored | Native Escape Hatch |
 | :--- | :--- | :--- | :--- |
-| **Python** | `cloud-migration-bridges-azure-servicebus-queues` | `azure.servicebus` (`ServiceBusClient`) & `azure.storage.queue` (`QueueClient`) | `google.cloud.pubsub_v1.PublisherClient` / `SubscriberClient` |
-| **TypeScript / Node.js** | `@cloud-migration-bridges/azure-servicebus` | `@azure/service-bus` & `@azure/storage-queue` | `@google-cloud/pubsub` (`PubSub`) |
-| **Java** | `io.github.mdhedley:azure-servicebus` | `com.azure.messaging.servicebus.ServiceBusClientBuilder` & `QueueClientBuilder` | `com.google.cloud.pubsub.v1.Publisher` / `Subscriber` |
-| **C# / .NET** | `CloudMigrationBridges.Azure.ServiceBus` | `Azure.Messaging.ServiceBus.ServiceBusClient` & `Azure.Storage.Queues.QueueClient` | `Google.Cloud.PubSub.V1.PublisherClient` / `SubscriberClient` |
-| **Go** | `github.com/mdhedley/cloud-migration-bridges/sdks/go/azservicebus` | `github.com/Azure/azure-sdk-for-go/sdk/messaging/azservicebus` | `*pubsub.Client` (`cloud.google.com/go/pubsub/v2`) |
+| **Python** | `cloud-migration-bridges-azure-servicebus-queues` | `azure.servicebus` (`ServiceBusClient`) & `azure.storage.queue` (`QueueClient`) | `google.cloud.pubsub_v1.PublisherClient` (`native`) / `SubscriberClient` (`subscriber`) |
+| **TypeScript / Node.js** | `@cloud-migration-bridges/azure-servicebus-queues` | `@azure/service-bus` (`ServiceBusClient`, `ServiceBusSender`, `ServiceBusReceiver`) & `QueueClient` | `@google-cloud/pubsub` (`PubSub`) |
+| **Java** | `io.github.mdhedley:azure-servicebus-queues` | Idiomatic `BridgeClient` wrappers (`GcpServiceBusClient`, `GcpQueueClient`) | `com.google.cloud.pubsub.v1.TopicAdminClient` (`nativeClient()`) / `SubscriberStub` (`nativeSubscriber()`) |
+| **C# / .NET** | `CloudMigrationBridges.Azure.ServiceBus` | Idiomatic `BridgeClient` wrappers (`ServiceBusClient`, `ServiceBusSender`, `ServiceBusReceiver`, `QueueClient`) | `Google.Cloud.PubSub.V1.PublisherServiceApiClient` (`NativeClient`) / `SubscriberServiceApiClient` (`NativeSubscriber`) |
+| **Go** | `github.com/mdhedley/cloud-migration-bridges/sdks/go/azservicebus` | Idiomatic `BridgeClient` wrappers (`Client`, `Sender`, `Receiver`, `QueueClient`) | `*pubsub.Client` (`cloud.google.com/go/pubsub/v2`) |
 
 ### 7.1 C# / .NET (`CloudMigrationBridges.Azure.ServiceBus`)
 ```csharp
-using Azure.Messaging.ServiceBus;
 using CloudMigrationBridges.Azure.ServiceBus;
+using Google.Cloud.PubSub.V1;
 
-// Inherits from Azure.Messaging.ServiceBus.ServiceBusClient (virtual methods mocked/overridden)!
-await using var client = new GcpServiceBusClient(new GcpServiceBusOptions { ProjectId = "my-gcp-proj" });
+// Idiomatic BridgeClient<PublisherServiceApiClient> wrapper (no upstream Azure.Messaging.ServiceBus dependency)
+using var client = new ServiceBusClient(projectId: "my-gcp-proj");
 ServiceBusSender sender = client.CreateSender("orders-topic");
 
-var msg = new ServiceBusMessage(BinaryData.FromObjectAsJson(new { OrderId = "ord-42" }))
+var msg = new ServiceBusMessage("{\"OrderId\":\"ord-42\"}")
 {
     Subject = "OrderCreated",
     ContentType = "application/json",
-    SessionId = "customer-99"
+    SessionId = "customer-99",
+    ApplicationProperties = new Dictionary<string, object> { ["tenant"] = "acme" },
 };
-msg.ApplicationProperties["tenant"] = "acme";
-await sender.SendMessageAsync(msg);
+await sender.SendMessagesAsync([msg]);
 
-await using ServiceBusProcessor processor = client.CreateProcessor("orders-topic", "billing-sub");
-processor.ProcessMessageAsync += async args =>
+ServiceBusReceiver receiver = client.CreateReceiver("orders-topic", "billing-sub");
+var msgs = await receiver.ReceiveMessagesAsync(maxMessages: 5);
+foreach (var m in msgs)
 {
-    var body = args.Message.Body.ToString();
-    await args.CompleteMessageAsync(args.Message);
-};
-await processor.StartProcessingAsync();
+    await receiver.CompleteMessageAsync(m);
+}
 
 // Escape hatch to native Google.Cloud.PubSub.V1
-var nativePub = await client.Native.GetPublisherAsync("sb-orders-topic");
+PublisherServiceApiClient nativePub = client.NativeClient;
+SubscriberServiceApiClient nativeSub = client.NativeSubscriber;
 ```
 
 ### 7.2 Python (`cloud-migration-bridges-azure-servicebus-queues`)
 ```python
 from cloud_migration_bridges.azure.servicebus import ServiceBusClient, ServiceBusMessage, QueueClient
 
-with ServiceBusClient(project_id="my-gcp-proj") as sb_client:
-    with sb_client.get_queue_sender("invoices") as sender:
-        sender.send_messages(ServiceBusMessage('{"invoice": 1001}', subject="InvoiceIssued"))
+sb_client = ServiceBusClient(project_id="my-gcp-proj")
+with sb_client.get_queue_sender("invoices") as sender:
+    sender.send_messages(ServiceBusMessage('{"invoice": 1001}', subject="InvoiceIssued"))
 
-    with sb_client.get_queue_receiver("invoices", max_wait_time=10) as receiver:
-        for msg in receiver:
-            receiver.complete_message(msg)
+with sb_client.get_queue_receiver("invoices") as receiver:
+    for msg in receiver.receive_messages(max_message_count=5, max_wait_time=10):
+        receiver.complete_message(msg)
 
-    # Escape hatch to google.cloud.pubsub_v1
-    topic_path = sb_client.native.publisher.topic_path("my-gcp-proj", "sb-invoices")
+# Escape hatch to google.cloud.pubsub_v1.PublisherClient (and sb_client.subscriber)
+topic_path = sb_client.native.topic_path("my-gcp-proj", "sb-invoices")
+sb_client.close()
 
 # Azure Queue Storage drop-in wrapper
 q_client = QueueClient(project_id="my-gcp-proj", queue_name="workitems")
 q_client.send_message("eyJqb2IiOiAxfQ==")
 ```
 
-### 7.3 TypeScript / Node.js (`@cloud-migration-bridges/azure-servicebus`)
+### 7.3 TypeScript / Node.js (`@cloud-migration-bridges/azure-servicebus-queues`)
 ```typescript
-import { ServiceBusClient } from "@cloud-migration-bridges/azure-servicebus";
+import { ServiceBusClient } from "@cloud-migration-bridges/azure-servicebus-queues";
 
 const sbClient = new ServiceBusClient({ projectId: "my-gcp-proj" });
 const sender = sbClient.createSender("orders-topic");
 
 await sender.sendMessages({
-  body: { orderId: "ord-42" },
+  body: JSON.stringify({ orderId: "ord-42" }),
   subject: "OrderCreated",
   applicationProperties: { tenant: "acme" },
 });
 
 const receiver = sbClient.createReceiver("orders-topic", "billing-sub");
-receiver.subscribe({
-  processMessage: async (msg) => {
-    await receiver.completeMessage(msg);
-  },
-  processError: async (err) => console.error(err),
-});
+const msgs = await receiver.receiveMessages(5);
+for (const msg of msgs) {
+  await receiver.completeMessage(msg);
+}
 
 // Escape hatch to @google-cloud/pubsub
 const nativeTopic = sbClient.native.topic("sb-orders-topic");
 ```
 
-### 7.4 Java (`io.github.mdhedley:azure-servicebus`)
+### 7.4 Java (`io.github.mdhedley:azure-servicebus-queues`)
 ```java
-import io.github.mdhedley.cloudmigrationbridges.azure.servicebus.*;
-import com.azure.messaging.servicebus.ServiceBusMessage;
+import com.google.cloud.pubsub.v1.TopicAdminClient;
+import com.google.cloud.pubsub.v1.stub.SubscriberStub;
+import io.github.mdhedley.cloudmigrationbridges.azure.servicebus.GcpServiceBusClient;
+import io.github.mdhedley.cloudmigrationbridges.azure.servicebus.ServiceBusMessage;
+import java.util.List;
 
-GcpServiceBusClientBuilder builder = new GcpServiceBusClientBuilder().projectId("my-gcp-proj");
-var sender = builder.sender().topicName("orders-topic").buildClient();
+GcpServiceBusClient sb = GcpServiceBusClient.builder().projectId("my-gcp-proj").build();
+var sender = sb.createSender("orders-topic");
 
-sender.sendMessage(new ServiceBusMessage("{\"orderId\":\"ord-42\"}").setSubject("OrderCreated"));
+sender.sendMessages(List.of(
+    ServiceBusMessage.builder("{\"orderId\":\"ord-42\"}").subject("OrderCreated").build()));
 
-// Escape hatch to com.google.cloud.pubsub.v1.Publisher
-var nativePublisher = sender.getNativePublisher();
+// Escape hatch to com.google.cloud.pubsub.v1.TopicAdminClient & SubscriberStub
+TopicAdminClient nativePub = sb.nativeClient();
+SubscriberStub nativeSub = sb.nativeSubscriber();
 ```
 
 ### 7.5 Go (`github.com/mdhedley/cloud-migration-bridges/sdks/go/azservicebus`)
@@ -394,23 +398,23 @@ package main
 
 import (
 	"context"
-	"github.com/Azure/azure-sdk-for-go/sdk/messaging/azservicebus"
+
 	gcpazsb "github.com/mdhedley/cloud-migration-bridges/sdks/go/azservicebus"
 )
 
 func run(ctx context.Context) error {
-	client, err := gcpazsb.NewClient(ctx, gcpazsb.Config{ProjectID: "my-gcp-proj"})
+	client, err := gcpazsb.NewClient(ctx, gcpazsb.ClientOptions{ProjectID: "my-gcp-proj"})
 	if err != nil {
 		return err
 	}
-	defer client.Close(ctx)
+	defer client.Close()
 
-	sender, _ := client.NewSender("orders-topic", nil)
-	_ = sender.SendMessage(ctx, &azservicebus.Message{Body: []byte(`{"orderId":"ord-42"}`)}, nil)
+	sender := client.NewSender("orders-topic")
+	_, err = sender.SendMessages(ctx, []gcpazsb.Message{{Body: []byte(`{"orderId":"ord-42"}`)}})
 
 	// Escape hatch to *pubsub.Client
 	_ = client.Native()
-	return nil
+	return err
 }
 ```
 
@@ -427,9 +431,9 @@ func run(ctx context.Context) error {
 ### 8.1 Deployment Topologies
 | Topology | Transport Ports | Best Fit |
 | :--- | :--- | :--- |
-| **Localhost Sidecar (`sidecar`, Default)** | `127.0.0.1:5672` (AMQP TCP), `127.0.0.1:8080` (WS + SB REST), `127.0.0.1:10001` (Queue REST) | Cloud Run multi-container & GKE Pods. Supports raw AMQP TCP `:5672` *even on Cloud Run* via shared pod loopback! |
+| **Localhost Sidecar (`sidecar`, Default)** | `127.0.0.1:5672` (AMQP TCP), `127.0.0.1:8084` (WS + SB REST + Queue REST) | Cloud Run multi-container & GKE Pods. Supports raw AMQP TCP `:5672` *even on Cloud Run* via shared pod loopback! |
 | **Standalone Cloud Run Gateway (`cloud_run_gateway`)** | `:443` HTTPS (`/$servicebus/websocket` `AMQPWSB10` + SB REST + Queue REST) | Shared VPC-internal gateway for serverless functions/jobs using `AmqpWebSockets` or Queue Storage HTTP. |
-| **Standalone GKE Gateway (`gke_gateway`)** | `:5672`/`:5671` (VPC-Internal NLB TCP) + `:8080` (HTTP/WS) | Shared cluster gateway when legacy apps cannot set `AmqpWebSockets` or sidecars. |
+| **Standalone GKE Gateway (`gke_gateway`)** | `:5672` (VPC-Internal NLB AMQP TCP; `:5671` via external TLS-terminating NLB/proxy) + `:8084` (HTTP/WS/Queue REST) | Shared cluster gateway when legacy apps cannot set `AmqpWebSockets` or sidecars. |
 
 ### 8.2 Terraform Module (`//terraform/modules/azure-servicebus-queues`)
 
@@ -454,7 +458,7 @@ func run(ctx context.Context) error {
 #### Outputs (`outputs.tf`)
 | Output | Description |
 | :--- | :--- |
-| `sidecar_container_spec` | Cloud Run / Kubernetes sidecar definition (`< 30 MB` image, ports `5672`, `8080`, `10001`) |
+| `sidecar_container_spec` | Cloud Run / Kubernetes sidecar definition (`< 30 MB` image, ports `5672`, `8084`) |
 | `servicebus_connection_string` | Pre-formatted connection string (`UseDevelopmentEmulator=true` for sidecar, or `sb://<gateway>` for gateway) |
 | `storage_queue_connection_string` | Pre-formatted `QueueEndpoint=...` connection string |
 | `pubsub_topics` / `pubsub_subscriptions` | Full resource ID maps for Stage 2 and Stage 3 consumers |

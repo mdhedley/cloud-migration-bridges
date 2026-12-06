@@ -1,6 +1,6 @@
 # AWS to Google Cloud Migration Playbook
 
-End-to-end migration playbook for moving an AWS workload (`DynamoDB`, `SQS`/`SNS`, `EventBridge`, `S3`, `Secrets Manager`/`KMS`, and `Lambda`) onto Google Cloud Platform (`Cloud Run`, `Firestore`/`Cloud Spanner`, `Cloud Pub/Sub`, `Eventarc`, `Cloud Storage`, and `Secret Manager`/`Cloud KMS`) without a Day-1 rewrite. The default recommended evolution path is **Stage 1 (`sidecar_spec`) &rarr; Stage 3 (`resources_only`)**, with **Stage 2** (`core` + Tier-A stateful SDKs) as an optional accelerator.
+End-to-end migration playbook for moving an AWS workload (`DynamoDB`, `SQS`/`SNS`, `EventBridge`, `S3`, `Secrets Manager`/`KMS`, and `Lambda`) onto Google Cloud Platform (`Cloud Run`, `Firestore`/`Cloud Spanner`, `Cloud Pub/Sub`, `Eventarc`, `Cloud Storage`, and `Secret Manager`/`Cloud KMS`) without an initial code rewrite. The default recommended evolution path is **Stage 1 (`sidecar_spec`) &rarr; Stage 3 (`resources_only`)**, with **Stage 2** (`core` + Tier-A stateful SDKs) as an optional accelerator.
 
 For Stage 1 &rarr; Stage 3 mechanics, see the [Stage 1 to Stage 3 Evolution Walkthrough](stage1-to-stage3-evolution.md) and the [Compatibility Portal](../portal/index.html).
 
@@ -31,7 +31,7 @@ bridge-compass plan-evolution ./services/aws-orders --target-stage 3 --to-catego
 
 ---
 
-## Stage 1: Day-1 Cloud Run Cutover (Zero Application Code Changes)
+## Stage 1: Initial Cloud Run Cutover (Zero Application Code Changes)
 
 ### 1.1 Identity & 4-Layer Audit (`FEDERATED_PRINCIPAL`)
 
@@ -116,7 +116,7 @@ module "orders_lambda_shim" {
 
 ---
 
-## Stage 2 (Optional): Retire Sidecars with Stage 2 SDKs (1-Line Import Swap)
+## Stage 2 (Optional): Retire Sidecars with Drop-In Stage 2 SDKs
 
 For low-call-density event/serverless bridges (`EventBridge`, `Kinesis`, `Lambda` shim), cut over directly from **Stage 1 Go Gateways to Stage 3 native Google Cloud SDKs** (`resources_only`), optionally using `Stage2SDKConfig` / `Stage2Envelope` in `sdks/*/core` for typed `stage2_sdk_config` binding and audit headers. For high-call-density stateful services (`DynamoDB`, `SQS`/`SNS`, `S3`, `Secrets`/`KMS`), swap `boto3` / `@aws-sdk/*` / `aws-sdk-go-v2` imports for the Tier-A Stage 2 packages to move directly onto in-process gRPC against the **same** live `BILINGUAL_NATIVE` Firestore/Spanner tables, Pub/Sub topics, and GCS buckets:
 

@@ -1,4 +1,4 @@
-# Hero Demo Recording Script (`F46f`)
+# Hero Demo Recording Script
 
 Use this script to record a side-by-side live demo proving **unmodified official AWS and Microsoft sample apps** running against Google Cloud Firestore with real-time `BILINGUAL_NATIVE` coexistence.
 
@@ -9,8 +9,8 @@ Use this script to record a side-by-side live demo proving **unmodified official
    gcloud auth application-default login
    ```
 2. Open two windows side-by-side:
-   - **Left:** Terminal / browser showing the unmodified upstream web app (`http://127.0.0.1:3000`).
-   - **Right:** Google Cloud Console → Firestore → Data (`doc-example-work-item-tracker` and `Items` collections).
+   - **Left:** Terminal / browser showing the unmodified upstream web app (`http://127.0.0.1:3000` for React/Express UI; `http://127.0.0.1:8080` for DynamoDB Flask API).
+   - **Right:** Google Cloud Console -> Firestore -> Data (`doc-example-work-item-tracker` and `Items` collections).
 
 ## Scene 1: Unmodified AWS DynamoDB Item Tracker (`awsdocs/aws-doc-sdk-examples`)
 
@@ -21,12 +21,12 @@ Use this script to record a side-by-side live demo proving **unmodified official
 2. Show the terminal verification output:
    - Cloned pinned commit `7534a45813c46ea0ea915f150286fc2b7764fd0f` (`Apache-2.0`).
    - `git diff` in the upstream repo is **empty** (pointed solely via `AWS_ENDPOINT_URL_DYNAMODB=http://127.0.0.1:8081`).
-3. Create and archive a work item in the React UI (`http://127.0.0.1:3000`) or via `curl`.
+3. Create and archive a work item in the React UI (`http://127.0.0.1:3000`) or directly via the Flask API (`http://127.0.0.1:8080/api/items`).
 4. Refresh the GCP Firestore Console right pane: show the native document in collection `doc-example-work-item-tracker` with clean fields (`iditem`, `description`, `name`, `archived: true`) — zero proprietary wrapper envelopes.
 
 ## Scene 2: Unmodified Azure Cosmos DB ToDo App (`Azure-Samples/azure-cosmos-db-sql-api-nodejs-todo-app`)
 
-1. Start the demo over native loopback HTTPS (`F46a` `https://localhost:8082/` + `emulator.pem`):
+1. Start the demo over native loopback HTTPS (`https://localhost:8082/` + `emulator.pem`):
    ```bash
    ./examples/hero-demos/run-cosmos-demo.sh --gcp-project <your-gcp-project> --keep
    ```

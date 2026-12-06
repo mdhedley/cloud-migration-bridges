@@ -17,9 +17,6 @@ import (
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
 	opts := bridgeboot.Options{
 		BridgeName:        "aws-kinesis",
 		DefaultListenAddr: kinesis.DefaultListenAddr,
@@ -30,6 +27,10 @@ func main() {
 		DefaultProtocol:   protocol.ProtocolAWSJSON11,
 		DefaultService:    "kinesis",
 	}
+	bridgeboot.HandleCLIFlags(opts)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 
 	cfg, err := bridgeboot.LoadConfig(opts)
 	if err != nil {

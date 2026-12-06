@@ -1,6 +1,6 @@
 # Tier-2 Architectural Overview & Specification Index: Generative AI, Stateful Workflows & Customer Identity
 
-This document serves as the architectural overview and master index for the three **Tier-2 Migration Bridges (`F28` — Wave 4 `M5.4`)**. Full, implementation-ready engineering specifications, Go package layouts, wire codecs, error mappings, Stage 2 SDK coordinates, and Terraform contracts live in the dedicated per-bridge specifications below:
+This document serves as the architectural overview and master index for the three **Tier-2 Migration Bridges**. Full engineering specifications, Go package layouts, wire codecs, error mappings, shared `sdks/*/core` graduation helpers, and Terraform contracts live in the dedicated per-bridge specifications below:
 
 | Bridge ID | Slug & Sidecar Port | Source Cloud Services | Target GCP Services | Authoritative Specification & Manifest |
 | :--- | :--- | :--- | :--- | :--- |
@@ -41,8 +41,8 @@ Tier-2 bridges route directly from Stage 1 Go Gateways to Stage 3 native Google 
 
 ## 3. Summary of Key Technical Contracts Per Bridge
 
-### 3.1 `T2-01`: `genai-bedrock-aoai` (`:8092`) — [Full Spec](01-genai-bedrock-aoai.md) · [`F48` Spec](../../architecture/11-genai-model-garden-routing-spec.md)
-- **Wire Endpoints & Strict 4-Tier Model Garden Routing (`F48`):** Bedrock `POST /model/{modelId}/converse`, `/converse-stream` (RFC-compliant `application/vnd.amazon.eventstream` binary CRC32 framing), `/invoke`, `/invoke-with-response-stream`; Azure OpenAI / OpenAI `POST /openai/deployments/{id}/chat/completions`, `/openai/v1/responses`, `/v1/responses`, `/v1/chat/completions`, and `/embeddings` (`outputDimensionality`). Enforces zero-forced-migration 4-tier routing (`MODEL_ROUTING_MAP` → published `model_catalog.go` table for Anthropic Claude 4.x/5.x `:rawPredict`, OpenAI GPT-6 & prior-gen `/publishers/openai/v1/responses`, Bedrock OpenAI MaaS → direct exact GCP pass-through incl. Gemini 4 `gemini-4-*` → fail-closed `400`/`404` `X-Bridge-Error-Origin: bridge-semantic-strict`).
+### 3.1 `T2-01`: `genai-bedrock-aoai` (`:8092`) — [Full Spec](01-genai-bedrock-aoai.md) · [Model Garden Routing Spec](../../architecture/11-genai-model-garden-routing-spec.md)
+- **Wire Endpoints & Strict 4-Tier Model Garden Routing:** Bedrock `POST /model/{modelId}/converse`, `/converse-stream` (RFC-compliant `application/vnd.amazon.eventstream` binary CRC32 framing), `/invoke`, `/invoke-with-response-stream`; Azure OpenAI / OpenAI `POST /openai/deployments/{id}/chat/completions`, `/openai/v1/responses`, `/v1/responses`, `/v1/chat/completions`, and `/embeddings` (`outputDimensionality`). Enforces zero-forced-migration 4-tier routing (`MODEL_ROUTING_MAP` → published `model_catalog.go` table for Anthropic Claude 4.x/5.x `:rawPredict`, OpenAI GPT-6 & prior-gen `/publishers/openai/v1/responses`, Bedrock OpenAI MaaS → direct exact GCP pass-through incl. Gemini 4 `gemini-4-*` → fail-closed `400`/`404` `X-Bridge-Error-Origin: bridge-semantic-strict`).
 - **Guardrails:** Integrates Google Cloud Model Armor (`:sanitizeUserPrompt` & `:sanitizeModelResponse`) uniformly across all model routes. Prompt-injection/safety matches return `stopReason: "guardrail_intervened"` on Bedrock `Converse` and HTTP `400` `content_filter` (`ResponsibleAIPolicyViolation` / `jailbreak`) on Azure OpenAI.
 
 ### 3.2 `T2-02`: `workflows-stepfunctions` (`:8093` + `bridge-asl-transpiler`) — [Full Spec](02-workflows-stepfunctions.md)

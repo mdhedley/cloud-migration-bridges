@@ -22,6 +22,98 @@ EXEMPT_TRAILER_RE = re.compile(
     r"^\s*Tier-A-Sync-Exempt:\s*([^|\n]+?)\s*\|\s*([^|\n]+?)\s*\|\s*(.+?)\s*$",
     re.MULTILINE,
 )
+HTML_COMMENT_RE = re.compile(r"<!--.*?(?:-->|$)", re.DOTALL)
+_FENCE_OPEN_RE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$")
+
+
+def _strip_html_comments(text: str) -> str:
+    """Strip HTML comments outside Markdown fenced code blocks and inline code spans."""
+    if not text or "<!--" not in text:
+        return text
+
+    out: list[str] = []
+    in_html_comment = False
+    fence_char: str | None = None
+    fence_len = 0
+
+    for line in text.splitlines(keepends=True):
+        if not in_html_comment:
+            if fence_char is not None:
+                out.append(line)
+                stripped_leading = line.lstrip(" ")
+                if len(line) - len(stripped_leading) <= 3:
+                    body = stripped_leading.rstrip("\r\n")
+                    if len(body) >= fence_len and body.startswith(fence_char * fence_len):
+                        rest = body.lstrip(fence_char)
+                        if not rest.strip(" \t"):
+                            fence_char = None
+                            fence_len = 0
+                continue
+
+            m = _FENCE_OPEN_RE.match(line.rstrip("\r\n"))
+            if m:
+                marker, info = m.group(1), m.group(2)
+                if marker[0] != "`" or "`" not in info:
+                    fence_char = marker[0]
+                    fence_len = len(marker)
+                    out.append(line)
+                    continue
+
+        pos = 0
+        n = len(line)
+        while pos < n:
+            if in_html_comment:
+                end_idx = line.find("-->", pos)
+                if end_idx == -1:
+                    pos = n
+                else:
+                    in_html_comment = False
+                    pos = end_idx + 3
+                continue
+
+            if line[pos] == "`":
+                run_end = pos + 1
+                while run_end < n and line[run_end] == "`":
+                    run_end += 1
+                run_len = run_end - pos
+                ticks = "`" * run_len
+                search = run_end
+                close_idx = -1
+                while True:
+                    cand = line.find(ticks, search)
+                    if cand == -1:
+                        break
+                    after = cand + run_len
+                    if after < n and line[after] == "`":
+                        while after < n and line[after] == "`":
+                            after += 1
+                        search = after
+                        continue
+                    close_idx = cand
+                    break
+                if close_idx != -1:
+                    out.append(line[pos : close_idx + run_len])
+                    pos = close_idx + run_len
+                else:
+                    out.append(line[pos:run_end])
+                    pos = run_end
+                continue
+
+            if line.startswith("<!--", pos):
+                in_html_comment = True
+                pos += 4
+                continue
+
+            next_tick = line.find("`", pos)
+            next_comment = line.find("<!--", pos)
+            stops = [idx for idx in (next_tick, next_comment) if idx != -1]
+            nxt = min(stops) if stops else n
+            if nxt == pos:
+                nxt = pos + 1
+            out.append(line[pos:nxt])
+            pos = nxt
+
+    return "".join(out)
 
 
 def _norm(path: str) -> str:
@@ -69,7 +161,8 @@ def parse_exemptions(pr_body: str) -> tuple[dict[str, dict[str, str]], list[str]
     """Parse Tier-A-Sync-Exempt trailers; return (valid_by_slug, invalid_messages)."""
     valid: dict[str, dict[str, str]] = {}
     errors: list[str] = []
-    for match in EXEMPT_TRAILER_RE.finditer(pr_body or ""):
+    cleaned_body = _strip_html_comments(pr_body or "")
+    for match in EXEMPT_TRAILER_RE.finditer(cleaned_body):
         slug = match.group(1).strip()
         ex_class = match.group(2).strip()
         reason = match.group(3).strip()

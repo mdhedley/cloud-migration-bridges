@@ -3,6 +3,13 @@
   "version": "0.5.0",
   "description": "Stage 2 source-compatible Secrets Manager, SSM, KMS, Key Vault & App Configuration SDK backed by Secret Manager & Cloud KMS",
   "license": "Apache-2.0",
+  "author": "mdhedley",
+  "homepage": "https://github.com/mdhedley/cloud-migration-bridges/tree/main/sdks/typescript/packages/secrets-config-kms#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mdhedley/cloud-migration-bridges.git",
+    "directory": "sdks/typescript/packages/secrets-config-kms"
+  },
   "type": "module",
   "engines": {
     "node": ">=20.0.0"

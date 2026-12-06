@@ -15,6 +15,7 @@ func FuzzSanitizeCapture(f *testing.F) {
 	f.Add("Bearer eyJhbGciOiJSUzI1NiJ9.payload.sig", "SecretDatabasePassword999", "sig_token_abc12345", "998877665544", []byte(`<Error><Code>Bad</Code><Message>secret</Message></Error>`))
 	f.Add("SharedKey acct:secretHmacKey==", "KMSKeyMaterialBytes12345", "az_sas_token_xyz99", "555566667777", []byte(`{"query":"SELECT * FROM c WHERE c.x = 'hello'"}`))
 	f.Add("AKIAIOSFODNN7EXAMPLE_SECRET", "AKIAIOSFODNN7EXAMPLE", "MySecretSAS987654", "123456789012", []byte(`{"id":"d1","query":"AKIAIOSFODNN7EXAMPLE(1)","nested":{"query":"NESTED_SECRET(2)","Statement":"NESTED_STMT(3)"}}`))
+	f.Add("AKIAIOSFODNN7EXAMPLE_SECRET", "Secret-With-Hyphens-123", "MySecretSAS987654", "123456789012", []byte(`{"TableName":"T","Item":{"secret":{"S":"Secret-With-Hyphens-123"}}}`))
 
 	f.Fuzz(func(t *testing.T, authSecret, payloadSecret, sasSecret, acctDigits string, rawBody []byte) {
 		// Normalize injected markers to >= 8 printable ASCII chars so substring checks are meaningful.
@@ -40,11 +41,14 @@ func FuzzSanitizeCapture(f *testing.F) {
 		}
 
 		b64Payload := base64.StdEncoding.EncodeToString([]byte(mPayload))
-		fnMarker := "FUZZFN_" + strings.ToUpper(mPayload)
-		exprNameKey := "#n_" + mPayload
-		exprValKey := ":v_" + mPayload
-		cosmosParamKey := "@p_" + mPayload
-		fieldMarker := "fld_" + mPayload
+		// SQL/DynamoDB expression identifiers cannot contain '-' (subtraction operator);
+		// keep '-' in mPayload to test hyphenated secret redaction while using valid tokens here.
+		identPayload := strings.ReplaceAll(mPayload, "-", "_")
+		fnMarker := "FUZZFN_" + strings.ToUpper(identPayload)
+		exprNameKey := "#n_" + identPayload
+		exprValKey := ":v_" + identPayload
+		cosmosParamKey := "@p_" + identPayload
+		fieldMarker := "fld_" + identPayload
 		itemPayload := map[string]any{
 			mPayload: map[string]any{"S": mPayload},
 			"status": map[string]any{"S": mPayload},

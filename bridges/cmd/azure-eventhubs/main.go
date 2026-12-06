@@ -19,9 +19,6 @@ import (
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
 	opts := bridgeboot.Options{
 		BridgeName:          "azure-eventhubs",
 		DefaultListenAddr:   eventhubs.DefaultListenAddr,
@@ -33,6 +30,10 @@ func main() {
 		DefaultService:      "azure-eventhubs",
 		DefaultAzureSurface: "eventhubs",
 	}
+	bridgeboot.HandleCLIFlags(opts)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 
 	cfg, err := bridgeboot.LoadConfig(opts)
 	if err != nil {

@@ -16,9 +16,6 @@ import (
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
 	var h *secretskms.Handler
 	opts := bridgeboot.Options{
 		BridgeName:          "secrets-config-kms",
@@ -36,6 +33,10 @@ func main() {
 			h.ServeHTTP(w, r)
 		}),
 	}
+	bridgeboot.HandleCLIFlags(opts)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 
 	cfg, err := bridgeboot.LoadConfig(opts)
 	if err != nil {

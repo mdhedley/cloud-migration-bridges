@@ -4,6 +4,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <PackageId>CloudMigrationBridges.Aws.S3Advanced</PackageId>
+    <Description>Stage 2 source-compatible AWS S3 Advanced .NET SDK wrapper backed by Google Cloud Storage with CRC32C/MD5 checksum helpers, multipart validation, and 4-layer audit attribution</Description>
   </PropertyGroup>
 
   <ItemGroup>
@@ -12,5 +14,9 @@
 
   <ItemGroup>
     <ProjectReference Include="..\CloudMigrationBridges.Core\CloudMigrationBridges.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 </Project>

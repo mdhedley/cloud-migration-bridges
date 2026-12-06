@@ -1,9 +1,18 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>CloudMigrationBridges.Aws.DynamoDb</PackageId>
+    <Description>Stage 2 source-compatible AWS DynamoDB .NET SDK wrapper backed by Google Cloud Firestore with Wasm query compilation and 4-layer audit attribution</Description>
+  </PropertyGroup>
+
   <ItemGroup>
     <PackageReference Include="Google.Cloud.Firestore" Version="3.10.0" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\CloudMigrationBridges.Core\CloudMigrationBridges.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 </Project>

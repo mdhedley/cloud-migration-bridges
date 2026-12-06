@@ -1,8 +1,8 @@
-# Adversarial Battle-Testing, Concurrency Chaos & Conformance Gauntlets (`F38`–`F43`)
+# Adversarial Battle-Testing, Concurrency Chaos & Conformance Gauntlets
 
 ## 1. Purpose & Architectural Scope
 
-Functional unit tests (`Layer 1`), happy-path emulator tests (`Layer 2`), and query/filter golden corpora ([`F37` in `08-platform-drift-and-production-resilience.md`](08-platform-drift-and-production-resilience.md)) verify deterministic request/response translation. However, production infrastructure bridges face **adversarial runtime conditions** that sequential functional tests never exercise:
+Functional unit tests (`Layer 1`), happy-path emulator tests (`Layer 2`), and query/filter golden corpora ([`08-platform-drift-and-production-resilience.md` (§8)](08-platform-drift-and-production-resilience.md)) verify deterministic request/response translation. However, production infrastructure bridges face **adversarial runtime conditions** that sequential functional tests never exercise:
 
 1. **Cryptographic Canonicalization Corner Cases:** Pathological URI escaping, duplicate query parameters, folded headers, and SAS version skew in custom SigV4/SAS verifiers.
 2. **Distributed Concurrency & Lease-Expiry Races:** Contending multi-key ACID transactions under `codes.Aborted` retries, and message visibility/peek-lock expirations colliding at the exact millisecond with `DeleteMessage`/`Complete` or abrupt worker `SIGKILL`s.
@@ -11,23 +11,23 @@ Functional unit tests (`Layer 1`), happy-path emulator tests (`Layer 2`), and qu
 5. **Cross-Stage `BILINGUAL_NATIVE` Mutation Interference:** Legacy Stage 1 SDKs partially mutating records created or extended directly by Stage 3 native GCP services.
 6. **Workflow State-Machine & Event-Envelope Edge Cases:** Complex Amazon States Language (ASL) `Choice`/`Retry`/`Catch`/`States.*` intrinsics and real Lambda/Functions trigger payloads.
 
-This specification defines **six self-contained battle-testing gauntlets (`F38`–`F43`)**—all executable locally and in CI at **`$0.00` cloud spend** against local emulators and `mockgcp`—with unambiguous implementation blueprints, file paths, mathematical invariants, and permissively licensed (`Apache-2.0` / `MIT`) upstream test sources.
+This specification defines **six self-contained battle-testing gauntlets**—all executable locally and in CI at **`$0.00` cloud spend** against local emulators and `mockgcp`—with unambiguous implementation blueprints, file paths, mathematical invariants, and permissively licensed (`Apache-2.0` / `MIT`) upstream test sources.
 
 ```mermaid
 flowchart TB
     subgraph CryptoProto["Wire & Crypto Torture (Layer 1 — < 30s, $0)"]
-        F38["F38: Crypto Canonicalization &\nDifferential Signer Fuzzing\n(aws-c-auth + Azurite + 1-Bit Tamper)"]
-        F41["F41: Binary Framing, Byte-Dribble\n& Aborted-Stream Leak Gauntlet\n(CBOR / EventStream / Chunked / AMQP)"]
+        CryptoFuzz["Crypto Canonicalization &\nDifferential Signer Fuzzing\n(aws-c-auth + Azurite + 1-Bit Tamper)"]
+        ProtoTorture["Binary Framing, Byte-Dribble\n& Aborted-Stream Leak Gauntlet\n(CBOR / EventStream / Chunked / AMQP)"]
     end
 
     subgraph StatefulChaos["Concurrency, Storage & Coexistence Gauntlets (Layer 2 — < 3m, $0)"]
-        F39["F39: Mini-Jepsen Linearizability\n& Lease/FIFO Nemesis Chaos\n(50-Worker Txns + Millisecond Expiry)"]
-        F40["F40: Object Storage Gauntlet &\nCLI Dogfooding (ceph/s3-tests,\nrclone, Terraform S3+DDB Backend)"]
-        F42["F42: Stateful Stage 1 <-> Stage 3\nBILINGUAL_NATIVE Ping-Pong Fuzzer\n(Non-Clobber & ETag Integrity)"]
+        MiniJepsen["Mini-Jepsen Linearizability\n& Lease/FIFO Nemesis Chaos\n(50-Worker Txns + Millisecond Expiry)"]
+        StorageGauntlet["Object Storage Gauntlet &\nCLI Dogfooding (ceph/s3-tests,\nrclone, Terraform S3+DDB Backend)"]
+        BilingualFuzz["Stateful Stage 1 <-> Stage 3\nBILINGUAL_NATIVE Ping-Pong Fuzzer\n(Non-Clobber & ETag Integrity)"]
     end
 
-    subgraph ServerlessWorkflows["Workflows & Event Envelopes (Wave 4 — < 45s, $0)"]
-        F43["F43: ASL State-Machine & Lambda/Func\nEvent-Envelope Conformance Corpus\n(stepfunctions-examples + powertools)"]
+    subgraph ServerlessWorkflows["Workflows & Event Envelopes (Layer 1/2 — < 45s, $0)"]
+        AslEvents["ASL State-Machine & Lambda/Func\nEvent-Envelope Conformance Corpus\n(stepfunctions-examples + powertools)"]
     end
 
     CryptoProto --> StatefulChaos --> ServerlessWorkflows
@@ -35,7 +35,7 @@ flowchart TB
 
 ---
 
-## 2. `F38` — Cryptographic Canonicalization Vectors & Differential Signer Fuzzing
+## 2. Cryptographic Canonicalization Vectors & Differential Signer Fuzzing
 
 ### 2.1 Codebase Targets Under Test
 - `bridges/pkg/bridgecore/auth/sigv4.go` (`CompositeSigV4Resolver`, `SigV4Credential`, canonical URI/query/header builder, presigned URL verifier)
@@ -84,7 +84,7 @@ Workers MUST implement three Go native fuzz targets (`go test -fuzz` in `bridges
 
 ---
 
-## 3. `F39` — Distributed Concurrency, Linearizability & Lease-Expiry Chaos ("Mini-Jepsen")
+## 3. Distributed Concurrency, Linearizability & Lease-Expiry Chaos ("Mini-Jepsen")
 
 ### 3.1 Codebase Targets Under Test
 - `bridges/internal/ddb/` (`TransactWriteItems`, `PutItem`/`UpdateItem`/`DeleteItem` `ConditionExpression`)
@@ -143,7 +143,7 @@ Executed with `go test -race` against the local `pubsub` + `firestore` emulators
 
 ---
 
-## 4. `F40` — Object Storage Protocol Gauntlet & Ecosystem CLI Dogfooding
+## 4. Object Storage Protocol Gauntlet & Ecosystem CLI Dogfooding
 
 ### 4.1 Codebase Targets Under Test
 - `bridges/internal/azblob/` (`PutBlock`, `PutBlockList` logarithmic 32-ary `Compose` tree, `AppendBlock`, `PageBlob`, Blob Leases, conditional headers)
@@ -197,16 +197,16 @@ conformance/storage-gauntlet/
      ```
    - Runs `terraform init`, triggers **two simultaneous `terraform apply` processes** (using a short `local_file` / sleep provisioner) to prove process #2 fails fast with Terraform's native DynamoDB `ConditionalCheckFailedException` lock error containing process #1's Lock Info JSON, verifies process #1 completes and writes valid `.tfstate` + `.tflock` digest to S3/DynamoDB, and runs `terraform destroy`.
 
-- **Makefile & CI Gate:** `make test-storage-gauntlet` runs all 4 suites locally and in CI (`pr-layer1-layer2.yml`) gating Wave 2 (`v0.5.0`) and GA (`v1.0.0`).
+- **Makefile & CI Gate:** `make test-storage-gauntlet` runs all 4 suites locally and in CI (`pr-layer1-layer2.yml`) gating `v0.5.0` and GA (`v1.0.0`).
 
 ---
 
-## 5. `F41` — Binary Protocol Framing, Byte-Dribble & Aborted-Stream Leak Gauntlet
+## 5. Binary Protocol Framing, Byte-Dribble & Aborted-Stream Leak Gauntlet
 
 ### 5.1 Codebase Targets Under Test
 - `bridges/pkg/bridgecore/protocol/{cbor,eventstream,awschunked}.go`
 - `bridges/pkg/bridgecore/gcpclient/bufpool.go` & `bridges/pkg/bridgecore/server.go`
-- `bridges/internal/servicebus/amqp/{conn,ws_conn}.go` (and `08-azure-eventhubs` AMQP listener)
+- `bridges/internal/servicebus/amqp/{conn,ws_conn}.go` (and `azure-eventhubs` AMQP listener)
 
 ### 5.2 Implementation Blueprint (`torture_test.go` Suites)
 
@@ -229,7 +229,7 @@ conformance/storage-gauntlet/
 
 ---
 
-## 6. `F42` — Stateful Cross-Stage `BILINGUAL_NATIVE` Coexistence Ping-Pong Fuzzer
+## 6. Stateful Cross-Stage `BILINGUAL_NATIVE` Coexistence Ping-Pong Fuzzer
 
 ### 6.1 Problem Solved
 `BILINGUAL_NATIVE` mode allows legacy Stage 1 services (`boto3` / `Azure.*` → Go Bridge), Stage 2 wrapper SDKs, and modernized Stage 3 native GCP services (`cloud.google.com/go/*`, `@google-cloud/*`) to read and write **the exact same live Firestore documents, Spanner rows, GCS objects, and Pub/Sub topics simultaneously**. Simple two-step round-trip tests miss multi-step state-evolution bugs (such as a Stage 1 `UpdateItem` accidentally overwriting native fields added by a Stage 3 microservice!).
@@ -267,11 +267,11 @@ Using deterministic PRNG seeds (reproducible via `-seed=<int>` on failure) again
 
 ---
 
-## 7. `F43` — Step Functions ASL & Serverless Event-Envelope Conformance Corpus
+## 7. Step Functions ASL & Serverless Event-Envelope Conformance Corpus
 
-### 7.1 Codebase Targets Under Test (Wave 3 & Wave 4)
-- `bridges/cmd/serverless-runtime-shims` (`12-serverless-runtime-shims`: AWS Lambda `2018-06-01` Runtime API + Eventarc event translators; Azure Functions Isolated Worker shim)
-- `bridges/cmd/workflows-stepfunctions` & `tools/bridge-asl-transpiler` (Tier-2 `T2-02`: Amazon States Language JSON → Google Cloud Workflows YAML transpiler & runtime bridge)
+### 7.1 Codebase Targets Under Test
+- `bridges/cmd/serverless-runtime-shims` (AWS Lambda `2018-06-01` Runtime API + Eventarc event translators; Azure Functions Isolated Worker shim)
+- `bridges/cmd/workflows-stepfunctions` & `bridges/cmd/bridge-asl-transpiler` (Tier-2: Amazon States Language JSON → Google Cloud Workflows YAML transpiler & runtime bridge)
 
 ### 7.2 Workspace Layout & Permissive Upstream Fixtures (`conformance/asl-and-events/`)
 
@@ -297,22 +297,22 @@ conformance/asl-and-events/
 ```
 
 ### 7.3 Mandatory Conformance Gates
-1. **Event-Envelope Deserialization Parity (`12-serverless-runtime-shims`):**
+1. **Event-Envelope Deserialization Parity (`serverless-runtime-shims`):**
    - Feeds live GCP Cloud Run HTTP requests and Eventarc CloudEvents (`google.cloud.storage.object.v1.finalized`, `google.cloud.pubsub.topic.v1.messagePublished`, `google.cloud.firestore.document.v1.written`) into `serverless-runtime-shims` and unmarshals the translated payload inside **unmodified official handler types** across all 5 languages (`aws-lambda-go/events`, `aws-lambda-java-events`, `aws_lambda_powertools.utilities.data_classes`, `@types/aws-lambda`, `Amazon.Lambda.SQSEvents`/`S3Events` + `Microsoft.Azure.Functions.Worker`), asserting 0 deserialization errors and exact partial-batch failure (`batchItemFailures`) propagation.
 2. **ASL State-Machine Input/Output & Intrinsic Equivalence (`workflows-stepfunctions`):**
    - Executes every `.asl.json` state machine in `conformance/asl-and-events/asl/` through `bridge-asl-transpiler` (validating output YAML against Google Cloud Workflows syntax schema) AND runs the state-transition evaluator in `mockgcp` Workflows engine against `(input_json, mock_task_responses) -> expected_output_json` vectors—verifying exact 5-stage ASL I/O pipeline ordering (`InputPath` → `Parameters` → `ResultSelector` → `ResultPath` → `OutputPath`) and all 18 `States.*` intrinsic functions.
 
-- **Makefile & CI Gate:** `make test-asl-events` gates Wave 3 (`12-serverless-runtime-shims`) and Wave 4 (`workflows-stepfunctions`).
+- **Makefile & CI Gate:** `make test-asl-events` validates `serverless-runtime-shims` and `workflows-stepfunctions`.
 
 ---
 
-## 8. Master Execution & Milestone Summary (`F38`–`F43`)
+## 8. Master Execution & Gauntlet Summary
 
-| Feature ID | Makefile Target | Target Wave | Execution Layer & Budget | Primary Bug Class Eliminated |
+| Gauntlet | Makefile Target | Release Gate | Execution Layer & Budget | Primary Bug Class Eliminated |
 |---|---|---|---|---|
-| **`F38`** | `make test-crypto-fuzz` | **Wave 2–3** | Layer 1 (`< 20s`, `$0`) | SigV4 URI single-vs-double encoding, SAS `sv=` version skew, 1-bit auth bypasses. |
-| **`F39`** | `make test-chaos` | **Wave 3** | Layer 2 (`< 90s`, `$0`) | Contending transaction lost updates, millisecond lease-expiry races, FIFO/session crash reordering. |
-| **`F40`** | `make test-storage-gauntlet` | **Wave 2–3** | Layer 2 (`< 60s`, `$0`) | `>32`-block GCS Compose trees, multipart ETags, RFC 9110 conditionals, `rclone` & `terraform` S3+DDB locking. |
-| **`F41`** | `make test-protocol-torture` | **Wave 3–4** | Layer 1 (`< 25s`, `$0`) | CBOR OOM bombs, split `aws-chunked`/AMQP/WS frames, goroutine & buffer leaks on TCP `RST`. |
-| **`F42`** | `make test-bilingual-fuzz` | **Wave 3–4** | Layer 2 (`< 45s`, `$0`) | Stage 1 updates clobbering Stage 3 native GCP fields or breaking cross-stage `_etag` preconditions. |
-| **`F43`** | `make test-asl-events` | **Wave 3–4** | Layer 1/2 (`< 30s`, `$0`) | Lambda/Functions event deserialization mismatches and ASL `Choice`/`Retry`/`States.*` transpilation bugs. |
+| **Crypto Canonicalization & Fuzzing** | `make test-crypto-fuzz` | `v0.5.0` | Layer 1 (`< 20s`, `$0`) | SigV4 URI single-vs-double encoding, SAS `sv=` version skew, 1-bit auth bypasses. |
+| **Mini-Jepsen & Lease Nemesis** | `make test-chaos` | `v0.5.0` | Layer 2 (`< 90s`, `$0`) | Contending transaction lost updates, millisecond lease-expiry races, FIFO/session crash reordering. |
+| **Object Storage & CLI Dogfooding** | `make test-storage-gauntlet` | `v0.5.0` | Layer 2 (`< 60s`, `$0`) | `>32`-block GCS Compose trees, multipart ETags, RFC 9110 conditionals, `rclone` & `terraform` S3+DDB locking. |
+| **Binary Framing & Leak Torture** | `make test-protocol-torture` | `v0.5.0` | Layer 1 (`< 25s`, `$0`) | CBOR OOM bombs, split `aws-chunked`/AMQP/WS frames, goroutine & buffer leaks on TCP `RST`. |
+| **`BILINGUAL_NATIVE` Ping-Pong Fuzzer** | `make test-bilingual-fuzz` | `v0.5.0` | Layer 2 (`< 45s`, `$0`) | Stage 1 updates clobbering Stage 3 native GCP fields or breaking cross-stage `_etag` preconditions. |
+| **ASL & Event-Envelope Corpus** | `make test-asl-events` | `v0.5.0` | Layer 1/2 (`< 30s`, `$0`) | Lambda/Functions event deserialization mismatches and ASL `Choice`/`Retry`/`States.*` transpilation bugs. |

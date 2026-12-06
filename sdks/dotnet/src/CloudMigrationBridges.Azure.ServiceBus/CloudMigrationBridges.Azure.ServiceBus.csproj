@@ -4,6 +4,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <PackageId>CloudMigrationBridges.Azure.ServiceBus</PackageId>
+    <Description>Stage 2 source-compatible Azure Service Bus and Azure Queue Storage .NET SDK wrappers backed by Google Cloud Pub/Sub with Wasm SQL rule evaluation and 4-layer audit attribution</Description>
   </PropertyGroup>
 
   <ItemGroup>
@@ -12,5 +14,9 @@
 
   <ItemGroup>
     <ProjectReference Include="..\CloudMigrationBridges.Core\CloudMigrationBridges.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 </Project>

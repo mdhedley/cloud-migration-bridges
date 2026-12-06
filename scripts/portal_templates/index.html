@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cloud Migration Bridges — Documentation, Architecture, Terraform &amp; Wasm Portal</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="docs-topnav" role="banner">
+    <div class="container docs-topnav-inner">
+      <div class="docs-brand">
+        <button type="button" class="docs-brand-btn" data-nav-view="overview">
+          <span class="docs-brand-mark" aria-hidden="true">CMB</span>
+          <span class="docs-brand-name">cloud-migration-bridges</span>
+        </button>
+        <span class="docs-version-pill">v0.5.0</span>
+      </div>
+      <nav class="docs-nav-tabs" aria-label="Primary documentation sections">
+        <button type="button" class="docs-nav-btn active" data-nav-view="overview" aria-current="page">Overview</button>
+        <button type="button" class="docs-nav-btn" data-nav-view="quickstart">Quickstart</button>
+        <button type="button" class="docs-nav-btn" data-nav-view="auth">Auth &amp; Security</button>
+        <button type="button" class="docs-nav-btn" data-nav-view="components">Components</button>
+        <button type="button" class="docs-nav-btn" data-nav-view="terraform">Terraform</button>
+        <button type="button" class="docs-nav-btn docs-nav-btn-accent" data-nav-view="compatibility">API &amp; Wasm Lab</button>
+        <button type="button" class="docs-nav-btn" data-nav-view="operations">Operations</button>
+      </nav>
+      <div class="docs-nav-right">
+        <a class="docs-gh-link" href="https://github.com/mdhedley/cloud-migration-bridges" target="_blank" rel="noopener noreferrer">GitHub &rarr;</a>
+      </div>
+    </div>
+  </header>
+
+  <div class="container docs-layout">
+    <aside class="docs-sidebar" aria-label="On this page">
+      <div class="docs-sidebar-card">
+        <p class="docs-sidebar-eyebrow">On this page</p>
+        <h2 class="docs-sidebar-heading" id="docs-sidebar-title">Overview</h2>
+        <ul id="docs-sidebar-nav" class="docs-sidebar-list"></ul>
+      </div>
+    </aside>
+
+    <main class="docs-main portal-main">
+      <div id="load-alert" class="alert-banner hidden" role="status"></div>
+
+      <!-- Landing Page: Overview -->
+      <div id="view-overview" class="portal-view active" aria-label="Product overview">
+        <section class="docs-hero" id="ov-hero">
+          <p class="docs-eyebrow">cloud-migration-bridges v0.5.0 &middot; AWS &amp; Azure &rarr; Google Cloud Migration Platform</p>
+          <h1 class="docs-hero-title">Migrate AWS &amp; Azure Workloads to Google Cloud Without Rewriting</h1>
+          <p class="docs-hero-lead">Loading full documentation catalog, Terraform modules, 3 auth paths, and live Wasm compatibility data...</p>
+        </section>
+      </div>
+
+      <!-- Section: Quickstart (GCP Setup + Official Hero Demos) -->
+      <div id="view-quickstart" class="portal-view hidden" aria-label="Quickstart and hero demo guide"></div>
+
+      <!-- Section: Auth & Security (3 Auth Paths Step-by-Step) -->
+      <div id="view-auth" class="portal-view hidden" aria-label="Authentication and security guide"></div>
+
+      <!-- Section: Components & Specs (15 Bridges, 4 Backends, 5-Lang SDKs, CLI) -->
+      <div id="view-components" class="portal-view hidden" aria-label="Component specifications and capabilities"></div>
+
+      <!-- Section: Terraform Modules & Optional Entry Points -->
+      <div id="view-terraform" class="portal-view hidden" aria-label="Terraform modules and deployment topologies"></div>
+
+      <!-- Section: Interactive API Support Matrix & Live Wasm Query Lab -->
+      <div id="view-compatibility" class="portal-view hidden" aria-label="API compatibility matrix and Wasm query translator">
+        <section class="panel compat-hero-panel">
+          <div class="header-inner">
+            <div class="brand-block">
+              <p class="docs-eyebrow">API SUPPORT MATRIX &amp; LIVE WASM LAB &middot; MANIFEST-SYNCHRONIZED</p>
+              <h1 class="docs-page-title">AWS &amp; Azure &rarr; Google Cloud API Comparator &amp; Wasm Query Translator</h1>
+              <p class="muted-note">
+                Select any AWS or Azure component to see its corresponding Google Cloud architecture, inspect every API function
+                (<span class="badge badge-supported">supported</span> vs <span class="badge badge-unsupported">unsupported</span>) across
+                <span class="badge badge-tier-1">tier-1</span> &amp; <span class="badge badge-tier-2">tier-2</span> manifests,
+                and translate DynamoDB, Cosmos DB, SNS, &amp; Service Bus queries live in our Go 1.24 Wasm kernel with pushdown highlighting.
+              </p>
+            </div>
+            <div class="header-badges" id="header-kpis" aria-label="Portal summary KPIs">
+              <div class="kpi-card"><span class="kpi-value" id="kpi-components">19</span><span class="kpi-label">AWS/Azure Services</span></div>
+              <div class="kpi-card"><span class="kpi-value" id="kpi-slugs">15</span><span class="kpi-label">Canonical Bridges</span></div>
+              <div class="kpi-card"><span class="kpi-value" id="kpi-ops">169</span><span class="kpi-label">API Operations</span></div>
+              <div class="kpi-card"><span class="kpi-value" id="kpi-manifests">11</span><span class="kpi-label">Manifests</span></div>
+            </div>
+          </div>
+        </section>
+
+    <!-- Step 1: Interactive AWS / Azure Component -> GCP Component Picker -->
+    <section class="panel" aria-labelledby="component-picker-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="component-picker-heading">1. Select an AWS or Azure Component &rarr; Corresponding GCP Component</h2>
+          <p class="muted-note">Pick a source cloud service below to see its corresponding Google Cloud target, API translation coverage, and live Wasm query translator.</p>
+        </div>
+        <div class="cloud-tabs" role="tablist" aria-label="Filter components by source cloud">
+          <button type="button" class="tab-btn active" data-cloud-tab="all" role="tab" aria-selected="true">All Clouds</button>
+          <button type="button" class="tab-btn" data-cloud-tab="aws" role="tab" aria-selected="false">AWS &rarr; GCP</button>
+          <button type="button" class="tab-btn" data-cloud-tab="azure" role="tab" aria-selected="false">Azure &rarr; GCP</button>
+          <button type="button" class="tab-btn tab-btn-wasm" id="jump-wasm-btn">Live Wasm Query Translator</button>
+        </div>
+      </div>
+      <div id="component-cards-grid" class="component-grid"></div>
+    </section>
+
+    <!-- Step 2: Interactive Selected Component Mapping + Function-to-Function Comparator -->
+    <section class="panel" id="api-translator-section" aria-labelledby="api-translator-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="api-translator-heading">2. Component &amp; API Function Mapping</h2>
+          <p class="muted-note" id="component-mapping-subtitle">Select any API function on the left to inspect its corresponding Google Cloud implementation, pushdown behavior, or migration remediation.</p>
+        </div>
+        <div class="status-pills" id="component-status-pills" aria-label="Filter operations by compatibility status"></div>
+      </div>
+      <div id="component-hero-card" class="component-hero"></div>
+      <div class="api-comparator-grid">
+        <div class="api-list-pane">
+          <div class="api-list-toolbar">
+            <input id="op-search-input" type="search" placeholder="Filter API functions (e.g. Query, PutItem, CreateTable)..." autocomplete="off">
+            <select id="op-status-select" aria-label="Operation status filter">
+              <option value="all">All Statuses</option>
+              <option value="supported">supported</option>
+              <option value="discovery_only">discovery_only</option>
+              <option value="ddl_guarded">ddl_guarded</option>
+              <option value="dev_only">dev_only</option>
+              <option value="unsupported">unsupported</option>
+            </select>
+          </div>
+          <ul id="api-function-list" class="api-function-list" aria-label="Source API operations"></ul>
+        </div>
+        <div id="api-function-inspector" class="api-inspector-pane" aria-live="polite">
+          <p class="muted-note">Click any AWS or Azure API function to see its corresponding Google Cloud API call and migration guidance.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Step 3: Live In-Browser Wasm Query & Pushdown Translator -->
+    <section class="panel wasm-panel" id="wasm-translator-section" aria-labelledby="wasm-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="wasm-heading">3. Live Wasm Query, Pushdown &amp; Filter Translator (In-Browser Go 1.24 Kernel)</h2>
+          <p class="muted-note">
+            Paste any <strong>Cosmos DB SQL</strong>, <strong>DynamoDB PartiQL</strong>, <strong>DynamoDB Query/Scan JSON or expression</strong>, <strong>Azure Table OData</strong>, <strong>SNS FilterPolicy</strong>, or <strong>Service Bus SQL</strong> query below. Runs the real compiled <code>sdks/wasm/bridge-kernel.wasm</code> directly in your browser with zero server round-trips.
+          </p>
+        </div>
+        <div class="wasm-status-pill" id="wasm-kernel-status">Wasm kernel: ready to load on demand</div>
+      </div>
+
+      <div class="wasm-dialect-bar" id="wasm-dialect-bar" role="tablist" aria-label="Query dialect selector"></div>
+
+      <div class="wasm-workspace-grid">
+        <div class="wasm-input-pane">
+          <div class="wasm-input-header">
+            <div class="wasm-input-title-wrap">
+              <strong id="wasm-input-title">Paste Your Query or Filter</strong>
+              <span class="detected-pill" id="wasm-detected-badge">Detected: Cosmos SQL</span>
+            </div>
+            <div class="wasm-input-actions">
+              <button type="button" id="wasm-clear-btn" class="btn-secondary btn-sm">Clear</button>
+              <button type="button" id="wasm-run-btn" class="btn-primary">Translate in Wasm</button>
+            </div>
+          </div>
+
+          <textarea
+            id="wasm-query-input"
+            class="wasm-primary-textarea"
+            rows="7"
+            spellcheck="false"
+            aria-label="Paste source query or filter"
+            placeholder="Paste any Cosmos DB SQL, DynamoDB PartiQL, DynamoDB Query/Scan JSON, DynamoDB expression, OData $filter, SNS FilterPolicy, or Service Bus SQL filter..."
+          ></textarea>
+          <div class="wasm-paste-hint">
+            <span>Tip: press <kbd>Ctrl</kbd>/<kbd>Cmd</kbd> + <kbd>Enter</kbd> to translate. Unbound <code>@param</code> / <code>:val</code> / <code>#attr</code> tokens and basic table schemas are auto-inferred unless customized below.</span>
+          </div>
+
+          <div class="wasm-examples-box">
+            <div class="wasm-examples-header">
+              <span class="wasm-examples-label">Try an example:</span>
+              <select id="wasm-preset-select" class="wasm-preset-select-compact" aria-label="All curated query examples"></select>
+            </div>
+            <div class="wasm-preset-chips" id="wasm-preset-chips"></div>
+            <p class="muted-note wasm-preset-note" id="wasm-preset-description"></p>
+          </div>
+
+          <details id="wasm-advanced-details" class="wasm-advanced-drawer">
+            <summary class="wasm-advanced-summary">
+              <span>Advanced Options (Parameters, Schema / GSI / Partition Key, Sample Data)</span>
+              <span id="wasm-advanced-badge" class="muted-note">Optional</span>
+            </summary>
+            <div id="wasm-form-fields" class="wasm-form-fields"></div>
+          </details>
+        </div>
+
+        <div class="wasm-output-pane" aria-live="polite">
+          <div id="wasm-pushdown-banner" class="pushdown-banner">Paste a query or pick an example, then click "Translate in Wasm".</div>
+          <div id="wasm-assumptions-bar" class="assumptions-bar hidden"></div>
+          <div id="wasm-pushdown-split" class="pushdown-split-grid"></div>
+          <div class="gcp-preview-box">
+            <div class="preview-tabs" role="tablist" aria-label="Target GCP backend translation preview">
+              <button type="button" class="preview-tab active" data-preview-tab="firestore">Firestore Enterprise</button>
+              <button type="button" class="preview-tab" data-preview-tab="spanner">Cloud Spanner SQL</button>
+              <button type="button" class="preview-tab" data-preview-tab="bigtable">Cloud Bigtable</button>
+              <button type="button" class="preview-tab" data-preview-tab="raw">Raw Wasm Plan JSON</button>
+            </div>
+            <pre id="wasm-gcp-code" class="code-preview">Waiting for Wasm kernel execution...</pre>
+          </div>
+          <div class="wasm-eval-box">
+            <div class="wasm-eval-header">
+              <strong>Live Wasm Evaluation (Optional Sample Data)</strong>
+              <span id="wasm-eval-meta" class="muted-note"></span>
+            </div>
+            <pre id="wasm-eval-output" class="code-preview code-preview-sm">Run a query to inspect matched/projected items.</pre>
+          </div>
+          <div class="wasm-report-bar" id="wasm-report-bar">
+            <div class="wasm-report-text">
+              <strong id="wasm-report-heading">Found a query that failed or translated unexpectedly?</strong>
+              <span class="muted-note">Opens a pre-filled GitHub Bug Report (reminder: never include credentials or PII).</span>
+            </div>
+            <div class="wasm-report-actions">
+              <button type="button" id="wasm-copy-repro-btn" class="btn-secondary btn-sm">Copy Repro JSON</button>
+              <a
+                id="wasm-report-issue-link"
+                class="btn-report"
+                href="https://github.com/mdhedley/cloud-migration-bridges/issues/new?template=bug_report.yml"
+                target="_blank"
+                rel="noopener noreferrer"
+              >Report Query on GitHub &rarr;</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Full Manifest Filter, 15-Slug Index & Reference Explorer -->
+    <section class="panel" aria-labelledby="filters-heading">
+      <div class="panel-header">
+        <h2 id="filters-heading">Full Matrix Search &amp; Filters</h2>
+        <button id="reset-filters" type="button" class="btn-secondary">Reset Filters</button>
+      </div>
+      <div class="filters-grid">
+        <label class="filter-field filter-search">
+          <span>Search bridge, slug, operation, env var, or GCP target</span>
+          <input id="search-input" type="search" placeholder="e.g. PutItem, FEDERATED_PRINCIPAL, Spanner, 8081, dynamodb" autocomplete="off">
+        </label>
+        <label class="filter-field">
+          <span>Tier</span>
+          <select id="filter-tier">
+            <option value="all">All Tiers (tier-1 + tier-2)</option>
+            <option value="tier-1">tier-1</option>
+            <option value="tier-2">tier-2</option>
+          </select>
+        </label>
+        <label class="filter-field">
+          <span>Source Cloud</span>
+          <select id="filter-cloud">
+            <option value="all">All Clouds</option>
+            <option value="aws">aws</option>
+            <option value="azure">azure</option>
+            <option value="multi-cloud">multi-cloud</option>
+          </select>
+        </label>
+        <label class="filter-field">
+          <span>Compatibility Status</span>
+          <select id="filter-status">
+            <option value="all">All Statuses</option>
+            <option value="supported">supported</option>
+            <option value="discovery_only">discovery_only</option>
+            <option value="ddl_guarded">ddl_guarded</option>
+            <option value="dev_only">dev_only</option>
+            <option value="unsupported">unsupported</option>
+          </select>
+        </label>
+        <label class="filter-field">
+          <span>Operation Plane</span>
+          <select id="filter-plane">
+            <option value="all">All Planes</option>
+            <option value="data">data</option>
+            <option value="control_read">control_read</option>
+            <option value="control_write">control_write</option>
+          </select>
+        </label>
+        <label class="filter-field">
+          <span>Auth Mode</span>
+          <select id="filter-auth">
+            <option value="all">All Auth Modes</option>
+            <option value="FEDERATED_PRINCIPAL">FEDERATED_PRINCIPAL</option>
+            <option value="VERIFIED_HMAC_MAPPING">VERIFIED_HMAC_MAPPING</option>
+            <option value="WORKLOAD_PASSTHROUGH">WORKLOAD_PASSTHROUGH</option>
+          </select>
+        </label>
+      </div>
+      <div class="status-legend" aria-label="Compatibility status summary">
+        <span class="badge badge-supported">supported</span>
+        <span class="badge badge-discovery_only">discovery_only</span>
+        <span class="badge badge-ddl_guarded">ddl_guarded</span>
+        <span class="badge badge-dev_only">dev_only</span>
+        <span class="badge badge-unsupported">unsupported</span>
+        <span id="filter-result-summary" class="result-summary">Loading manifest matrix...</span>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="slug-index-heading">
+      <div class="panel-header">
+        <h2 id="slug-index-heading">Canonical 15-Bridge Service &amp; Port Index</h2>
+        <span class="muted-note">Click any bridge slug to inspect its full manifest, wire protocols, 5-language SDKs, and limitations</span>
+      </div>
+      <div id="canonical-slugs-grid" class="slugs-grid"></div>
+    </section>
+
+    <section class="portal-workspace" aria-label="Manifest Explorer">
+      <aside class="manifest-sidebar panel">
+        <h2>Manifests (11)</h2>
+        <ul id="manifest-list" class="manifest-list"></ul>
+      </aside>
+
+      <section id="bridge-detail" class="bridge-detail panel" aria-live="polite">
+        <p class="muted-note">Select a bridge manifest from the list or canonical slug grid to view full compatibility details.</p>
+      </section>
+    </section>
+      </div><!-- /#view-compatibility -->
+
+      <!-- Section: Operations, Diagnostics & Playbooks -->
+      <div id="view-operations" class="portal-view hidden" aria-label="Operations and troubleshooting guide"></div>
+    </main>
+  </div><!-- /.docs-layout -->
+
+  <footer class="portal-footer">
+    <div class="container footer-inner">
+      <span>Generated deterministically from <code>manifests/*.manifest.json</code>, <code>terraform/modules/*</code> &amp; <code>sdks/wasm/bridge-kernel.wasm</code> by <code>scripts/generate_portal.py</code>.</span>
+      <span>Default security posture: <code>AUTH_MODE=FEDERATED_PRINCIPAL</code> &middot; <code>SCHEMA_MODE=BILINGUAL_NATIVE</code> &middot; <code>AUTO_PROVISION_DEV=false</code></span>
+    </div>
+  </footer>
+
+  <script defer src="./wasm_translator.js"></script>
+  <script defer src="./app.js"></script>
+</body>
+</html>

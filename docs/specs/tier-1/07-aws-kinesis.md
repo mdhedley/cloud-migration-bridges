@@ -9,7 +9,7 @@
 | **Stage 1 Runtime** | Go 1.24 (`gcr.io/distroless/static-debian12:nonroot`, static binary `< 23 MB` / `< 30 MB` image) |
 | **Stage 2 / Graduation Support** | Direct Stage 1 &rarr; Stage 3 native GCP + optional `sdks/*/core` (`Stage2SDKConfig`, `Stage2Envelope`, `.native`, `with_audit_actor`) across Python, TypeScript, Java, C#/.NET, Go |
 | **Default Wire Representation** | `BILINGUAL_NATIVE` (Automatic KPL De-Aggregation; Opt-in `STRICT_ENVELOPE`) |
-| **Default Topology** | Localhost Sidecar (`127.0.0.1:4569`), Optional VPC-Internal Cloud Run / GKE Gateway |
+| **Default Topology** | Localhost Sidecar (`127.0.0.1:8087`), Optional VPC-Internal Cloud Run / GKE Gateway |
 
 ---
 
@@ -23,7 +23,7 @@
 > - **When to Choose Google Cloud Managed Service for Apache Kafka Directly**: If your workload requires arbitrary, repeatable per-offset random seeks (`AT_SEQUENCE_NUMBER` across dozens of ad-hoc historical readers without pre-created subscriptions), compacted key-value changelogs, or existing Kafka/Flink KafkaSource topologies, migrate directly to **Google Cloud Managed Service for Apache Kafka** at Stage 3 instead of Cloud Pub/Sub.
 
 ### Three-Stage Evolution Path
-1. **Stage 1 — Zero-Code Go Wire-Protocol Bridge**: Unmodified KPL/SDK producers and KCL/SDK consumers set `AWS_ENDPOINT_URL_KINESIS=http://127.0.0.1:4569` (plus `AWS_ENDPOINT_URL_STS=http://127.0.0.1:4569` for STS federation, while KCL workers point `AWS_ENDPOINT_URL_DYNAMODB` at Bridge `01-aws-dynamodb` + `AWS_ENDPOINT_URL_CLOUDWATCH` at `:4569`'s built-in OTel metrics sink). The Go bridge decodes **both `application/x-amz-cbor-1.1` and `application/x-amz-json-1.1`**, enforces configurable 3-mode caller identity verification and 4-layer Cloud Audit attribution (`FEDERATED_PRINCIPAL`, `VERIFIED_HMAC_MAPPING`, or `127.0.0.1`-only `WORKLOAD_PASSTHROUGH`), unpacks KPL aggregated records into clean `BILINGUAL_NATIVE` `PubsubMessage` items, and maps Kinesis Virtual Shards onto filtered, ordered Pub/Sub Subscriptions.
+1. **Stage 1 — Zero-Code Go Wire-Protocol Bridge**: Unmodified KPL/SDK producers and KCL/SDK consumers set `AWS_ENDPOINT_URL_KINESIS=http://127.0.0.1:8087` (plus `AWS_ENDPOINT_URL_STS=http://127.0.0.1:8087` for STS federation, while KCL workers point `AWS_ENDPOINT_URL_DYNAMODB` at Bridge `01-aws-dynamodb` + `AWS_ENDPOINT_URL_CLOUDWATCH` at `:8087`'s built-in OTel metrics sink). The Go bridge decodes **both `application/x-amz-cbor-1.1` and `application/x-amz-json-1.1`**, enforces configurable 3-mode caller identity verification and 4-layer Cloud Audit attribution (`FEDERATED_PRINCIPAL`, `VERIFIED_HMAC_MAPPING`, or `127.0.0.1`-only `WORKLOAD_PASSTHROUGH`), unpacks KPL aggregated records into clean `BILINGUAL_NATIVE` `PubsubMessage` items, and maps Kinesis Virtual Shards onto filtered, ordered Pub/Sub Subscriptions.
 2. **Stage 2 (Optional `sdks/*/core` Config & Audit Helper)**: Tier-B bridges do not ship separate Stage 2 wrapper packages; instead, teams graduating incrementally wrap native Google Cloud Pub/Sub (`Publisher` / `Subscriber`) clients with `Stage2Envelope` and `Stage2SDKConfig` from `sdks/*/core` to preserve `stage2_sdk_config` binding, `with_audit_actor(...)`, and `.native` access.
 3. **Stage 3 — Pure Native GCP Streaming**: Dataflow jobs, BigQuery Direct Subscriptions, and Cloud Run services consume directly from the single `kin-<stream>` Pub/Sub topic concurrently with Stage 1 KCL consumers.
 
@@ -31,7 +31,7 @@
 flowchart LR
     subgraph Stage1Prod["Stage 1 Producers"]
         KPL["KPL / AWS SDK Producer"]
-        PBridge["Go Bridge (:4569 CBOR/JSON)"]
+        PBridge["Go Bridge (:8087 CBOR/JSON)"]
         KPL -->|"PutRecords (CBOR + 0xF3899AC2)"| PBridge
     end
 
@@ -44,7 +44,7 @@ flowchart LR
     end
 
     subgraph Stage1Cons["Stage 1 KCL v2/v3 Worker Pod"]
-        CBridge["Go Bridge (:4569 HTTP/2 EventStream)"]
+        CBridge["Go Bridge (:8087 HTTP/2 EventStream)"]
         KCL["KCL Worker (Java / Python / .NET)"]
         CBridge -->|"SubscribeToShard / GetRecords"| KCL
     end
@@ -65,14 +65,14 @@ flowchart LR
 ### 2.1 Environment Variables (SDKs, KPL & KCL v2/v3)
 ```bash
 # 1. Kinesis Data Streams & Built-in STS Broker Endpoints
-export AWS_ENDPOINT_URL_KINESIS="http://127.0.0.1:4569"
-export AWS_ENDPOINT_URL_STS="http://127.0.0.1:4569"
+export AWS_ENDPOINT_URL_KINESIS="http://127.0.0.1:8087"
+export AWS_ENDPOINT_URL_STS="http://127.0.0.1:8087"
 
 # 2. KCL Lease/Checkpoint Coordination (handled seamlessly by Tier-1 Bridge 01: aws-dynamodb)
-export AWS_ENDPOINT_URL_DYNAMODB="http://127.0.0.1:8000"
+export AWS_ENDPOINT_URL_DYNAMODB="http://127.0.0.1:8081"
 
-# 3. KCL Worker Telemetry Sink (built into aws-kinesis :4569 to prevent KCL CloudWatch errors!)
-export AWS_ENDPOINT_URL_CLOUDWATCH="http://127.0.0.1:4569"
+# 3. KCL Worker Telemetry Sink (built into aws-kinesis :8087 to prevent KCL CloudWatch errors!)
+export AWS_ENDPOINT_URL_CLOUDWATCH="http://127.0.0.1:8087"
 
 export AWS_DEFAULT_REGION="us-east-1"
 # Mode A/B (FEDERATED_PRINCIPAL): SDK uses AWS_WEB_IDENTITY_TOKEN_FILE or AssumeRoleWithWebIdentity
@@ -82,9 +82,9 @@ export AWS_SECRET_ACCESS_KEY="unused-syntactic-placeholder"
 ```
 
 > [!TIP]
-> **KPL C++ Daemon Note**: If legacy applications use the classic Java `KinesisProducer` wrapper around the native `kinesis_producer` C++ binary (rather than AWS SDK v2 `KinesisAsyncClient` batching), configure `KinesisProducerConfiguration.setKinesisEndpoint("127.0.0.1").setKinesisPort(4569).setVerifyCertificate(false)` (note: `aws-kinesis` supports an optional self-contained loopback-only listener or plaintext HTTP depending on KPL version; AWS SDK v2 + KCL v3 pure-Java clients speak plaintext HTTP natively via `AWS_ENDPOINT_URL_KINESIS`).
+> **KPL C++ Daemon Note**: If legacy applications use the classic Java `KinesisProducer` wrapper around the native `kinesis_producer` C++ binary (rather than AWS SDK v2 `KinesisAsyncClient` batching), configure `KinesisProducerConfiguration.setKinesisEndpoint("127.0.0.1").setKinesisPort(8087).setVerifyCertificate(false)` (note: `aws-kinesis` supports an optional self-contained loopback-only listener or plaintext HTTP depending on KPL version; AWS SDK v2 + KCL v3 pure-Java clients speak plaintext HTTP natively via `AWS_ENDPOINT_URL_KINESIS`).
 >
-> **KCL CloudWatch Sink**: By default, KCL v2/v3 instantiates a `CloudWatchAsyncClient` and periodically calls `PutMetricData` (`MillisBehindLatest`, `LeaseRenewals`); if CloudWatch fails, KCL logs noisy errors or stalls shutdown. `aws-kinesis` exposes a built-in `PutMetricData` handler (both Query/XML and `GraniteServiceVersion20100801.PutMetricData` CBOR/JSON) on `:4569` that translates KCL metrics into OpenTelemetry gauges and returns `200 OK`.
+> **KCL CloudWatch Sink**: By default, KCL v2/v3 instantiates a `CloudWatchAsyncClient` and periodically calls `PutMetricData` (`MillisBehindLatest`, `LeaseRenewals`); if CloudWatch fails, KCL logs noisy errors or stalls shutdown. `aws-kinesis` exposes a built-in `PutMetricData` handler (both Query/XML and `GraniteServiceVersion20100801.PutMetricData` CBOR/JSON) on `:8087` that translates KCL metrics into OpenTelemetry gauges and returns `200 OK`.
 
 ### 2.2 Three-Mode Caller Verification & 4-Layer Cloud Audit (`AUTH_MODE`)
 Per [06-identity-and-audit-architecture.md](../../architecture/06-identity-and-audit-architecture.md), `aws-kinesis` supports three configurable identity and audit modes:
@@ -176,7 +176,7 @@ Kinesis `GetRecords` does not have an explicit `DeleteMessage` RPC—instead, ad
 #### `PutRecords` Wire Example (JSON 1.1)
 ```http
 POST / HTTP/1.1
-Host: 127.0.0.1:4569
+Host: 127.0.0.1:8087
 Content-Type: application/x-amz-json-1.1
 X-Amz-Target: Kinesis_20131202.PutRecords
 
@@ -225,7 +225,7 @@ KCL v2/v3 defaults to **Enhanced Fan-Out (EFO)** using `RegisterStreamConsumer` 
 | :--- | :--- | :--- |
 | `Data` *(de-aggregated user bytes)* | `Data` (`[]byte`) | Clean raw JSON / Protobuf / Avro bytes directly usable by **BigQuery Subscriptions**, **Dataflow**, and **Cloud Run**! |
 | `PartitionKey` | `OrderingKey` | `msg.OrderingKey` (`u-42`) |
-| Computed Virtual `ShardId` | `Attributes["_kin_shard"]` | Used by Stage 1/2 shard-filtered subscriptions; ignored harmlessly by Stage 3 topic subscribers |
+| Computed Virtual `ShardId` | `Attributes["_kin_shard"]` | Used by Stage 1 shard-filtered subscriptions; ignored harmlessly by Stage 3 topic subscribers |
 | `ExplicitHashKey` *(if supplied)* | `Attributes["_kin_ehk"]` | Preserved only when explicitly set |
 | `ApproximateArrivalTimestamp` | `PublishTime` | Native Pub/Sub broker `PublishTime` |
 | `SequenceNumber` | Synthesized deterministically from `(shardIdx, PublishTime, MessageId)` | Monotonic 56-digit string for KCL checkpointing |
@@ -233,8 +233,8 @@ KCL v2/v3 defaults to **Enhanced Fan-Out (EFO)** using `RegisterStreamConsumer` 
 
 > [!NOTE]
 > **Stage 3 Producer -> Stage 1 KCL Consumer Interoperability**: What if a Stage 3 native GCP microservice publishes directly to `kin-<stream>` without setting `Attributes["_kin_shard"]`?
-> - Stage 2 SDKs always stamp `_kin_shard = hashRing(OrderingKey)`.
-> - For pure Stage 3 native producers, either include the 5-line helper setting `_kin_shard` OR enable Terraform option `enable_unsharded_catchall = true`, which routes messages missing `_kin_shard` (`NOT attributes:_kin_shard`) onto `shardId-000000000000` (or re-stamps via SMT / Single-Message Transform in Pub/Sub!). In fact, **Google Cloud Pub/Sub Single-Message Transforms (SMTs / JavaScript UDFs)** on the Topic can compute `attributes["_kin_shard"]` automatically at ingest on the Pub/Sub broker for *every* publisher—Stage 1, Stage 2, and Stage 3 alike! Terraform module enables a topic-level Pub/Sub UDF (`enable_topic_shard_udf = true`) when hybrid Stage 3 publishing into Stage 1 KCL consumers is active.
+> - The Stage 1 `aws-kinesis` bridge always stamps `_kin_shard = hashRing(OrderingKey)`.
+> - For Stage 3 native Pub/Sub producers (including workloads using optional `sdks/*/core` helpers), either include the 5-line helper setting `_kin_shard` OR enable Terraform option `enable_unsharded_catchall = true`, which routes messages missing `_kin_shard` (`NOT attributes:_kin_shard`) onto `shardId-000000000000` (or re-stamps via SMT / Single-Message Transform in Pub/Sub!). In fact, **Google Cloud Pub/Sub Single-Message Transforms (SMTs / JavaScript UDFs)** on the Topic can compute `attributes["_kin_shard"]` automatically at ingest on the Pub/Sub broker for *every* publisher—Stage 1 and Stage 3 alike! Terraform module enables a topic-level Pub/Sub UDF (`enable_topic_shard_udf = true`) when hybrid Stage 3 publishing into Stage 1 KCL consumers is active.
 
 ### 5.2 `STRICT_ENVELOPE` Mode (`MESSAGE_MODE=STRICT_ENVELOPE`)
 Preserves KPL `0xF3899AC2` aggregated frames without unpacking and wraps record metadata (`explicitHashKey`, `encryptionType`, `kplAggregated`) in a JSON/Protobuf envelope inside `PubsubMessage.Data`.
@@ -261,7 +261,7 @@ Responses match the caller's negotiated encoding (`application/x-amz-cbor-1.1` o
 
 ## 7. Stage 1 &rarr; Stage 3 Direct Cutover & Optional `sdks/*/core` Helper (All 5 Languages)
 
-Because `aws-kinesis` is a **Tier-B** streaming bridge, there are no separate Stage 2 Kinesis wrapper packages. Teams cut over directly from the **Stage 1 Go Gateway** to **native Google Cloud Pub/Sub SDKs** (`resources_only`), optionally wrapping the native Pub/Sub client in `Stage2Envelope` + `Stage2SDKConfig` from `sdks/*/core`:
+Because `aws-kinesis` is a **Tier-B** streaming bridge, there are no separate Stage 2 Kinesis wrapper packages. Teams cut over directly from the **Stage 1 Go Gateway** to **native Google Cloud Pub/Sub SDKs** (`resources_only`), optionally wrapping the native Pub/Sub client in `Stage2Envelope` + `Stage2SDKConfig` from [`sdks/README.md`](../../../sdks/README.md#consumer-installation-pre-registry-050) (`sdks/*/core`):
 
 | Language | `core` Package | Native GCP Client (`.native`) | `Stage2SDKConfig` / Envelope Helper |
 | :--- | :--- | :--- | :--- |
@@ -345,8 +345,8 @@ func send(ctx context.Context, ps *pubsub.Client) error {
 ### 8.1 KCL Co-Deployment Pattern (Combining Bridge `07-aws-kinesis` + Bridge `01-aws-dynamodb`)
 For KCL v2/v3 applications in Stage 1, the Pod / Cloud Run service runs:
 1. Application container (unmodified KCL Java/Python/.NET binary).
-2. `aws-kinesis` sidecar (`127.0.0.1:4569` — handles Kinesis CBOR/JSON/HTTP2 EventStream + KCL CloudWatch metric sink).
-3. `aws-dynamodb` sidecar (`127.0.0.1:8000` — handles KCL's `<appName>` shard lease, owner heartbeat, and sequence checkpoint table in Cloud Firestore!).
+2. `aws-kinesis` sidecar (`127.0.0.1:8087` — handles Kinesis CBOR/JSON/HTTP2 EventStream + KCL CloudWatch metric sink).
+3. `aws-dynamodb` sidecar (`127.0.0.1:8081` — handles KCL's `<appName>` shard lease, owner heartbeat, and sequence checkpoint table in Cloud Firestore!).
 
 ### 8.2 Terraform Module (`//terraform/modules/aws-kinesis`)
 
@@ -356,7 +356,7 @@ For KCL v2/v3 applications in Stage 1, the Pod / Cloud Run service runs:
 | `project_id` | `string` | *(required)* | Target GCP Project ID |
 | `region` | `string` | *(required)* | GCP Region |
 | `streams` | `map(object)` | `{}` | Map of Kinesis streams: `virtual_shard_count` (default `4`), `retention_hours` (`24..8760`, up to `31d` in Pub/Sub), `efo_consumers = list(string)`, `enable_bigquery_sink`, `enable_topic_shard_udf` |
-| `deployment_mode` | `string` | `"sidecar"` | `"sidecar"` (`127.0.0.1:4569`, HTTP/1.1 + HTTP/2 `h2c`) or `"gateway"` (VPC-internal Cloud Run with HTTP/2 enabled) |
+| `deployment_mode` | `string` | `"sidecar"` | `"sidecar"` (`127.0.0.1:8087`, HTTP/1.1 + HTTP/2 `h2c`) or `"gateway"` (VPC-internal Cloud Run with HTTP/2 enabled) |
 | `message_mode` | `string` | `"BILINGUAL_NATIVE"` | `"BILINGUAL_NATIVE"` (with KPL de-aggregation) or `"STRICT_ENVELOPE"` |
 | `auth_mode` | `string` | `"FEDERATED_PRINCIPAL"` | `"FEDERATED_PRINCIPAL"` (STS + SigV4 + Workforce/Workload Federation), `"VERIFIED_HMAC_MAPPING"`, or `"WORKLOAD_PASSTHROUGH"` (`127.0.0.1` only) |
 | `workforce_identity_pool_id` | `string` | `null` | GCP Workforce/Workload Identity Pool ID for `FEDERATED_PRINCIPAL` token exchange |
@@ -368,8 +368,8 @@ For KCL v2/v3 applications in Stage 1, the Pod / Cloud Run service runs:
 #### Outputs (`outputs.tf`)
 | Output | Description |
 | :--- | :--- |
-| `sidecar_container_spec` | Container definition (`127.0.0.1:4569`, `h2c` enabled for `SubscribeToShard`, `< 30 MB` image) |
-| `client_env_vars` | `{ AWS_ENDPOINT_URL_KINESIS = "http://127.0.0.1:4569", AWS_ENDPOINT_URL_CLOUDWATCH = "http://127.0.0.1:4569" }` |
+| `sidecar_container_spec` | Container definition (`127.0.0.1:8087`, `h2c` enabled for `SubscribeToShard`, `< 30 MB` image) |
+| `client_env_vars` | `{ AWS_ENDPOINT_URL_KINESIS = "http://127.0.0.1:8087", AWS_ENDPOINT_URL_CLOUDWATCH = "http://127.0.0.1:8087" }` |
 | `pubsub_topic_ids` | Map of stream name -> `projects/<id>/topics/kin-<stream>` (connect Stage 3 BigQuery / Dataflow directly here!) |
 | `shard_subscription_ids` | Nested map `(stream, consumer, shard_id) -> subscription_id` |
 

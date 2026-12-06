@@ -1,6 +1,6 @@
 # Migration Playbooks Index (`docs/playbooks/`)
 
-End-to-end operational guides for migrating AWS and Microsoft Azure workloads to Google Cloud Platform using `cloud-migration-bridges`, defaulting to **`Stage 1` (Drop-In Wire Sidecar) &rarr; `Stage 3` (Native Google Cloud SDKs & `resources_only` Sidecar Retirement)**, with **Stage 2** (`sdks/*/core` and Tier-A stateful bridges `01`–`04`, `09`–`11`) as an optional accelerator.
+End-to-end operational guides for migrating AWS and Microsoft Azure workloads to Google Cloud Platform using `cloud-migration-bridges`, defaulting to **`Stage 1` (Drop-In Wire Sidecar) &rarr; `Stage 3` (Native Google Cloud SDKs & `resources_only` Sidecar Retirement)**, with **Stage 2** (`sdks/*/core` and the 7 stateful Tier-A bridges) as an optional accelerator.
 
 ---
 
@@ -17,11 +17,11 @@ End-to-end operational guides for migrating AWS and Microsoft Azure workloads to
 
 ## Canonical Reference Resources
 
-- **Interactive Compatibility Portal**: [Compatibility Portal (`docs/portal/index.html`)](../portal/index.html) (served locally via `python3 -m http.server --directory docs/portal 8000`) — generated 1:1 from all 11 manifests in [`manifests/`](../../manifests/schema.json).
-- **60-Second Local Quickstarts & Hero Demos (`F46b`/`F46f`)**:
-  - [DynamoDB Quickstart (`examples/quickstart-dynamodb/`)](../../examples/quickstart-dynamodb/README.md) &middot; [Cosmos DB HTTPS Quickstart (`examples/quickstart-cosmos/`)](../../examples/quickstart-cosmos/README.md)
+- **Interactive Compatibility Portal**: [Compatibility Portal (`docs/portal/index.html`)](../portal/index.html) (served locally via `python3 -m http.server --directory docs/portal 8000`) — generated 1:1 from all 11 manifests (covering all 15 Tier-1 & Tier-2 bridges) in [`manifests/`](../../manifests/schema.json).
+- **60-Second Local Quickstarts & Hero Demos**:
+  - [DynamoDB Quickstart (`examples/quickstart-dynamodb/`)](../../examples/quickstart-dynamodb/README.md) &middot; [Cosmos DB HTTPS Quickstart (`examples/quickstart-cosmos/`)](../../examples/quickstart-cosmos/README.md) &middot; [SQS/SNS Quickstart (`examples/quickstart-sqs-sns/`)](../../examples/quickstart-sqs-sns/README.md) &middot; [S3 Advanced Quickstart (`examples/quickstart-s3-advanced/`)](../../examples/quickstart-s3-advanced/README.md) &middot; [Secrets/KMS Quickstart (`examples/quickstart-secrets-kms/`)](../../examples/quickstart-secrets-kms/README.md) &middot; [GenAI Quickstart (`examples/quickstart-genai/`)](../../examples/quickstart-genai/README.md)
   - [Unmodified Official-Repo Hero Demos (`examples/hero-demos/`)](../../examples/hero-demos/README.md)
-  - Sanitized repro bundle export (`F46e`): `bridge-compass replay --capture <capture.ndjson> --export-repro repro-bundle.json`
+  - Sanitized repro bundle export: `bridge-compass replay --capture <capture.ndjson> --export-repro repro-bundle.json`
 - **Architecture Guides**:
   - [Three-Stage Evolution Model & `BILINGUAL_NATIVE` Contract](../architecture/02-three-stage-evolution-model.md)
   - [Terraform Topologies & `_shared` Contract](../architecture/03-terraform-and-deployment-topologies.md)

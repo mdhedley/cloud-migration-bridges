@@ -100,7 +100,7 @@ Every module under `terraform/modules/<bridge-slug>` adheres to a uniform input/
 | `auth_mode` | `string` | `"FEDERATED_PRINCIPAL"` | `"FEDERATED_PRINCIPAL"` (Entra/OIDC JWT + AWS STS SigV4 verification -> GCP WIF), `"VERIFIED_HMAC_MAPPING"`, or `"WORKLOAD_PASSTHROUGH"` (`127.0.0.1` workers only). |
 | `workforce_identity_pool_id` | `string` | `null` | GCP Workforce / Workload Identity Pool ID for `FEDERATED_PRINCIPAL` token exchange & `principalSubject` audit logging. |
 | `audit_profile` | `string` | `"mutations_and_denials"` | `"compliance_strict"` (`DATA_READ`+`DATA_WRITE` + locked audit bucket), `"mutations_and_denials"`, or `"minimal"`. |
-| `backend_profile` | `string` | *(bridge default)* | Selects pluggable GCP target profile (e.g., `"firestore_enterprise"`, `"spanner"`, `"bigtable"`). |
+| `backend_profile` | `string` | *(bridge default)* | Selects pluggable GCP target profile (e.g., `"firestore-native"`, `"cloud-spanner"`, `"cloud-bigtable"`). |
 | `schema_mode` | `string` | `"BILINGUAL_NATIVE"` | `"BILINGUAL_NATIVE"` or `"STRICT_ENVELOPE"`. |
 | `auto_provision_dev` | `bool` | `false` | Enables `AUTO_PROVISION_DEV=true` for non-production environments. |
 | `workload_sa_email` | `string` | `null` | Existing workload GCP Service Account email to grant least-privilege IAM roles on provisioned backing resources. |

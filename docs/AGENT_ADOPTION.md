@@ -2,7 +2,7 @@
 
 **Audience:** Coding agents (`Claude Code`, `OpenAI Codex`, `Antigravity / agy`, `Cursor`, `Windsurf`, `GitHub Copilot`) tasked with migrating an external AWS or Microsoft Azure application onto Google Cloud Platform using `cloud-migration-bridges`.
 
-*(If you are contributing to `cloud-migration-bridges` itself, read [`AGENTS.md`](../AGENTS.md) and [`GEMINI.md`](../GEMINI.md) instead.)*
+*(If you are contributing to `cloud-migration-bridges` itself, read [`AGENTS.md`](../AGENTS.md), [`GEMINI.md`](../GEMINI.md), and [`CONTRIBUTING.md`](../CONTRIBUTING.md) instead.)*
 
 ---
 
@@ -16,7 +16,7 @@ Before proposing architecture, Terraform, or SDK changes, inspect these canonica
 | Compact LLM summary | [`llms.txt`](../llms.txt) |
 | Exact API support status (`supported` / `discovery_only` / `dev_only` / `unsupported`) | [`manifests/*.manifest.json`](../manifests/schema.json) |
 | Exact Terraform inputs/defaults/validations | `terraform/modules/<slug>/variables.tf` and `terraform/modules/_shared/variables.tf` |
-| Official runnable examples | [`examples/quickstart-dynamodb/`](../examples/quickstart-dynamodb/README.md), [`examples/quickstart-cosmos/`](../examples/quickstart-cosmos/README.md), [`examples/hero-demos/`](../examples/hero-demos/README.md) |
+| Official runnable examples | [`quickstart-dynamodb`](../examples/quickstart-dynamodb/README.md), [`quickstart-cosmos`](../examples/quickstart-cosmos/README.md), [`quickstart-sqs-sns`](../examples/quickstart-sqs-sns/README.md), [`quickstart-s3-advanced`](../examples/quickstart-s3-advanced/README.md), [`quickstart-secrets-kms`](../examples/quickstart-secrets-kms/README.md), [`quickstart-genai`](../examples/quickstart-genai/README.md), [`hero-demos`](../examples/hero-demos/README.md) |
 
 ---
 
@@ -30,11 +30,16 @@ Do **not** deploy a migration bridge when Google Cloud already speaks the wire p
 - Redis / Valkey -> **Memorystore**
 
 ### Step 2 — Run `bridge-compass scan` on the Target Application Repo
-Build or invoke `bridge-compass` against the user's application repository:
+Install, build, or download a standalone release binary of `bridge-compass` ([`tools/bridge-compass/README.md`](../tools/bridge-compass/README.md)) and scan the user's application repository:
 
 ```bash
-cd tools/bridge-compass && go build -o bridge-compass ./cmd/bridge-compass
-./bridge-compass scan /path/to/user-app --format json -o readiness.json
+# Option A: Install via Go 1.24+
+go install github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/cmd/bridge-compass@latest
+
+# Option B: Build from a local checkout (outside bridges/go.work)
+make build-compass  # -> ./bin/bridge-compass (or: cd tools/bridge-compass && GOWORK=off GOTOOLCHAIN=local go build -o ../../bin/bridge-compass ./cmd/bridge-compass)
+
+bridge-compass scan /path/to/user-app --format json -o readiness.json
 ```
 
 Read `readiness.json` and check:
@@ -57,7 +62,7 @@ Read `readiness.json` and check:
 Either generate starter HCL automatically:
 
 ```bash
-./bridge-compass init-terraform /path/to/user-app --out-dir ./infra --topology sidecar_spec
+bridge-compass init-terraform /path/to/user-app --out-dir ./infra --topology sidecar_spec
 ```
 
 Or reference individual modules directly via pinned Git subpath (`?ref=v0.5.0`):
@@ -84,29 +89,29 @@ Then splat `module.<name>.cloud_run_sidecar_container` + `module.<name>.app_env_
 
 | Bridge Slug | Port(s) | Primary App Env Override(s) | Critical SDK Requirement |
 |---|---|---|---|
-| `aws-dynamodb` | `:8081` | `AWS_ENDPOINT_URL_DYNAMODB=http://127.0.0.1:8081` | Alias DynamoDB reserved keywords (`#status`) in expressions |
-| `azure-cosmos-nosql` | `:8082` | Cosmos endpoint `https://127.0.0.1:8082/` | **MUST** use **Gateway mode** + trust `/_explorer/emulator.pem` (`NODE_EXTRA_CA_CERTS` / `connection_verify` / JVM `trustStore`) |
-| `aws-sqs-sns` | `:8083` | `AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL_SNS` | `_shared` auto-sets `sidecar_cpu_idle = false` for lease heartbeats |
-| `azure-servicebus-queues` | `:8084`, AMQP `:5672` | Service Bus endpoint / AMQP host `127.0.0.1:5672` | `_shared` auto-sets `sidecar_cpu_idle = false` |
-| `aws-eventbridge` | `:8085` | `AWS_ENDPOINT_URL_EVENTBRIDGE=http://127.0.0.1:8085` | Always use the full `EVENTBRIDGE` env suffix |
-| `azure-eventgrid` | `:8086` | Event Grid topic endpoint `http://127.0.0.1:8086` | Tier-B: Stage 1 -> Stage 3 direct |
-| `aws-kinesis` | `:8087` | `AWS_ENDPOINT_URL_KINESIS=http://127.0.0.1:8087` | HTTP/2 `h2c` enabled for `SubscribeToShard` |
-| `azure-eventhubs` | `:8088`, AMQP `:5673` | Event Hubs endpoint / AMQP `127.0.0.1:5673` | Optional GCS/BigQuery Capture via Terraform |
-| `azure-blob-storage` | `:8089` | Storage Blob endpoint `http://127.0.0.1:8089` | Recursive 32-ary GCS Compose handles >32 blocks automatically |
-| `aws-s3-advanced` | `:8090` | `AWS_ENDPOINT_URL_S3=http://127.0.0.1:8090` | Leave AWS SDK v2/v3 `aws-chunked` streaming enabled (supported natively) |
-| `secrets-config-kms` | `:8091` | `AWS_ENDPOINT_URL_SECRETSMANAGER`, `AWS_ENDPOINT_URL_SSM`, `AWS_ENDPOINT_URL_KMS`, Key Vault URL | Default 60s TTL cache (`cache_ttl_seconds`) |
+| `aws-dynamodb` | `:8081` | `AWS_ENDPOINT_URL_DYNAMODB`, `AWS_ENDPOINT_URL_DYNAMODB_STREAMS`, `AWS_ENDPOINT_URL_STS` | Alias DynamoDB reserved keywords (`#status`) in expressions |
+| `azure-cosmos-nosql` | `:8082` | `COSMOS_ENDPOINT`, `COSMOS_CONNECTION_STRING`, `AZURE_STORAGE_TABLE_ENDPOINT` | **MUST** use **Gateway mode** over HTTPS + trust `/_explorer/emulator.pem` (`NODE_EXTRA_CA_CERTS` / `connection_verify` / JVM `trustStore`) |
+| `aws-sqs-sns` | `:8083` | `AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL_SNS`, `AWS_ENDPOINT_URL_STS` | `_shared` auto-sets `sidecar_cpu_idle = false` for lease heartbeats |
+| `azure-servicebus-queues` | `:8084`, AMQP `:5672` | `AZURE_SERVICEBUS_FULLY_QUALIFIED_NAMESPACE`, `AZURE_SERVICEBUS_CONNECTION_STRING`, `AZURE_STORAGE_QUEUE_ENDPOINT` | `_shared` auto-sets `sidecar_cpu_idle = false` |
+| `aws-eventbridge` | `:8085` | `AWS_ENDPOINT_URL_EVENTBRIDGE`, `AWS_ENDPOINT_URL_STS` | Always use the full `EVENTBRIDGE` env suffix |
+| `azure-eventgrid` | `:8086` | `EVENTGRID_TOPIC_ENDPOINT`, `AZURE_EVENTGRID_NAMESPACE_ENDPOINT` | Tier-B: Stage 1 -> Stage 3 direct |
+| `aws-kinesis` | `:8087` | `AWS_ENDPOINT_URL_KINESIS`, `AWS_ENDPOINT_URL_CLOUDWATCH`, `AWS_ENDPOINT_URL_STS` | HTTP/2 `h2c` enabled for `SubscribeToShard` |
+| `azure-eventhubs` | `:8088`, AMQP `:5673` | `EVENTHUB_FULLY_QUALIFIED_NAMESPACE`, `EVENTHUB_CONNECTION_STRING` | Optional GCS/BigQuery Capture via Terraform |
+| `azure-blob-storage` | `:8089` | `AZURE_STORAGE_BLOB_ENDPOINT` | Recursive 32-ary GCS Compose handles >32 blocks automatically |
+| `aws-s3-advanced` | `:8090` | `AWS_ENDPOINT_URL_S3`, `AWS_ENDPOINT_URL_STS` | Leave AWS SDK v2/v3 `aws-chunked` streaming enabled (supported natively) |
+| `secrets-config-kms` | `:8091` | `AWS_ENDPOINT_URL_SECRETS_MANAGER`, `AWS_ENDPOINT_URL_SSM`, `AWS_ENDPOINT_URL_KMS`, `AWS_ENDPOINT_URL_STS`, `AZURE_KEYVAULT_URL`, `AZURE_APPCONFIG_ENDPOINT` | Default 60s TTL cache (`cache_ttl_seconds`) |
 | `serverless-runtime-shims` | `:8080`, `:9001` | `AWS_LAMBDA_RUNTIME_API=127.0.0.1:9001` | Keeps Lambda `concurrency=1` safe default |
-| `genai-bedrock-aoai` | `:8092` | `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`, `AZURE_OPENAI_ENDPOINT` | Strict 4-tier routing (`F48`); zero silent model swaps |
-| `workflows-stepfunctions` | `:8093` | `AWS_ENDPOINT_URL_STATES` | Use `bridge-asl-transpiler` for Step Functions ASL |
-| `identity-cognito-entra` | `:8094` | `AWS_ENDPOINT_URL_COGNITO_IDP` | Auto-spills >950-byte JWT claims to Firestore |
+| `genai-bedrock-aoai` | `:8092` | `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`, `AZURE_OPENAI_ENDPOINT`, `AWS_ENDPOINT_URL_STS` | Strict 4-tier routing; zero silent model swaps |
+| `workflows-stepfunctions` | `:8093` | `AWS_ENDPOINT_URL_STATES`, `AZURE_LOGICAPPS_TRIGGER_ENDPOINT`, `AWS_ENDPOINT_URL_STS` | Use `bridge-asl-transpiler` for Step Functions ASL |
+| `identity-cognito-entra` | `:8094` | `AWS_ENDPOINT_URL_COGNITO_IDP`, `ENTRA_AUTHORITY_ENDPOINT`, `AWS_ENDPOINT_URL_STS` | Auto-spills >950-byte JWT claims to Firestore |
 
 ### Step 6 — Verify Before Finishing
 
 1. Run `terraform fmt -check && terraform validate` on generated Terraform.
-2. Run a local smoke check (`examples/quickstart-dynamodb/smoke.sh` or `examples/quickstart-cosmos/smoke.sh`) or test the target app against a local bridge + Firestore emulator.
+2. Run a local quickstart smoke test (`examples/quickstart-{dynamodb,cosmos,sqs-sns,s3-advanced,secrets-kms,genai}/smoke.sh` — use `--lang <lang>` to target a single toolchain and `--no-compose` against an already-running bridge) or test the target app against a local bridge + GCP emulator.
 3. Against a live bridge, verify `/healthz/ready` and run:
    ```bash
-   ./bridge-compass doctor --bridge <slug> --bridge-url <url> --config stage2_sdk_config.json --strict
+   bridge-compass doctor --bridge <slug> --bridge-url <url> --config stage2_sdk_config.json --strict
    ```
 4. If any request returns non-2xx, read the **`X-Bridge-Error-Origin`** response header first:
    - `bridge-cpguard` (`403`): Provision table/queue/bucket in Terraform (do not enable `AUTO_PROVISION_DEV=true` in prod).
