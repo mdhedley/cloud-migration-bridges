@@ -2688,7 +2688,7 @@ class RemediationAndAuthTests(unittest.TestCase):
 
         orig_info = {
             "type": "external_account",
-            "audience": "//iam.googleapis.com/projects/828643019387/locations/global/workloadIdentityPools/github-actions-ci-pool/providers/github-oidc",
+            "audience": "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/github-actions-ci-pool/providers/github-oidc",
             "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
             "token_url": "https://sts.googleapis.com/v1/token",
             "service_account_impersonation_url": f"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/{target_sa}:generateAccessToken",
@@ -2777,7 +2777,7 @@ class RemediationAndAuthTests(unittest.TestCase):
         audience = "https://aws-sqs-sns-gh-123-1.a.run.app"
         orig_info = {
             "type": "external_account",
-            "audience": "//iam.googleapis.com/projects/828643019387/locations/global/workloadIdentityPools/github-actions-ci-pool/providers/github-oidc",
+            "audience": "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/github-actions-ci-pool/providers/github-oidc",
             "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
             "token_url": "https://sts.googleapis.com/v1/token",
             "service_account_impersonation_url": f"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/{target_sa}:generateAccessToken",

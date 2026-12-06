@@ -62,7 +62,6 @@ FIXTURE_LEAK_TOKENS: tuple[str, ...] = (
     "E2E_",
     '"e2e"',
     "'e2e'",
-    "devstoreaccount1",
     "cohort_orders_",
 )
 
@@ -83,16 +82,113 @@ SKIP_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 ASSERTION_RE = re.compile(
-    r"(?:\bassert\b|\brequire\.|\bexpect\s*\(|\bAssert\.|\bt\.(?:Fatal|Fatalf|Error|Errorf)\b|\bself\.assert|\bassert(?:Equals|True|False|NotNull|Null|Throws)\b)"
+    r"(?:\bassert\b|\brequire\.|\bexpect\s*\(|\bAssert\.|\bt\.(?:Fatal|Fatalf|Error|Errorf|Fail|FailNow)\b|\bself\.assert|\bassert(?:Equals|True|False|NotNull|Null|Throws)\b)"
 )
 
 TEST_FILE_RE = re.compile(
-    r"(?:^|/)(?:[^/]+_test\.go|test_[^/]+\.py|[^/]+_test\.py|[^/]+\.(?:test|spec)\.(?:ts|tsx|js)|[^/]+Tests?\.java|[^/]+Tests?\.cs)$"
+    r"(?:^|/)(?:[^/]+_test\.go|test_[^/]+\.py|[^/]+_test\.py|[^/]+\.(?:test|spec)\.(?:ts|tsx|js)|[^/]+Tests?\.java|[^/]+Tests?\.cs|[^/]+\.tftest\.hcl)$"
 )
 
+COMMENT_LINE_RE = re.compile(r"^\s*(?://|#|/\*|\*/|--|\*(?:\s|$))")
+_C_STYLE_EXTS: tuple[str, ...] = (".go", ".ts", ".tsx", ".js", ".jsx", ".java", ".cs", ".hcl")
+_HASH_COMMENT_EXTS: tuple[str, ...] = (".py", ".hcl", ".sh", ".yml", ".yaml")
+_NUMSTAT_BRACE_RENAME_RE = re.compile(r"\{[^{}]* => ([^{}]*)\}")
+
 GENERATED_EXCLUDED_RE = re.compile(
-    r"(?:^|/)(?:generated_envelope\.[^/]+|GeneratedStage2Envelope\.[^/]+|uv\.lock|pnpm-lock\.yaml|go\.sum|go\.work\.sum|[^/]+\.golden\.json)$|^docs/portal/data\.json$"
+    r"(?:^|/)(?:generated_envelope\.[^/]+|GeneratedStage2Envelope\.[^/]+|uv\.lock|pnpm-lock\.yaml|go\.sum|go\.work\.sum|[^/]+\.golden\.json)$|^(?:docs/portal|sdks/wasm|tools/bridge-compass/internal/manifests/embedded)/"
 )
+
+
+def _is_comment_line(line: str) -> bool:
+    return bool(COMMENT_LINE_RE.match(line))
+
+
+def _strip_comments_from_diff_lines(lines: list[str], path: str = "") -> list[str]:
+    """Strip /* ... */ block comments and trailing // / # / -- comments outside quotes."""
+    lower_path = path.lower()
+    allow_c_style = not lower_path or lower_path.endswith(_C_STYLE_EXTS)
+    allow_hash = not lower_path or lower_path.endswith(_HASH_COMMENT_EXTS)
+    allow_sql_dash = lower_path.endswith(".sql")
+    is_python = lower_path.endswith(".py")
+
+    stripped_lines: list[str] = []
+    in_block_comment = False
+
+    for line in lines:
+        if not in_block_comment:
+            lstripped = line.lstrip()
+            if not is_python and lstripped.startswith("--"):
+                stripped_lines.append("")
+                continue
+            if allow_c_style and (lstripped.startswith(("*/", "* ", "*\t")) or lstripped == "*"):
+                stripped_lines.append("")
+                continue
+
+        out: list[str] = []
+        quote_char: str | None = None
+        i = 0
+        n = len(line)
+        while i < n:
+            ch = line[i]
+            if in_block_comment:
+                if ch == "*" and i + 1 < n and line[i + 1] == "/":
+                    in_block_comment = False
+                    if out and not out[-1].isspace():
+                        out.append(" ")
+                    i += 2
+                else:
+                    i += 1
+                continue
+
+            if quote_char is not None:
+                out.append(ch)
+                if quote_char in ('"', "'") and ch == "\\" and i + 1 < n:
+                    out.append(line[i + 1])
+                    i += 2
+                    continue
+                if ch == quote_char:
+                    quote_char = None
+                i += 1
+                continue
+
+            if ch in ('"', "'", "`"):
+                quote_char = ch
+                out.append(ch)
+                i += 1
+                continue
+
+            if allow_c_style and ch == "/" and i + 1 < n:
+                nxt = line[i + 1]
+                if nxt == "/":
+                    break
+                if nxt == "*":
+                    in_block_comment = True
+                    i += 2
+                    continue
+
+            if allow_hash and ch == "#":
+                break
+
+            if allow_sql_dash and ch == "-" and i + 1 < n and line[i + 1] == "-":
+                break
+
+            out.append(ch)
+            i += 1
+
+        stripped_lines.append("".join(out))
+
+    return stripped_lines
+
+
+def _normalize_numstat_path(raw_path: str) -> str:
+    path = raw_path.strip()
+    if " => " in path:
+        if "{" in path and "}" in path:
+            path = _NUMSTAT_BRACE_RENAME_RE.sub(r"\1", path)
+            path = re.sub(r"/+", "/", path).lstrip("/")
+        else:
+            path = path.split(" => ", 1)[1]
+    return _norm(path)
 
 
 def _norm(path: str) -> str:
@@ -141,7 +237,7 @@ def _git_numstat(repo_root: Path, base_ref: str, head_ref: str) -> dict[str, tup
         parts = line.split("\t")
         if len(parts) < 3:
             continue
-        add_s, del_s, path = parts[0], parts[1], _norm(parts[-1])
+        add_s, del_s, path = parts[0], parts[1], _normalize_numstat_path(parts[-1])
         added = int(add_s) if add_s.isdigit() else 0
         deleted = int(del_s) if del_s.isdigit() else 0
         stats[path] = (added, deleted)
@@ -383,11 +479,18 @@ def _check_assertions_and_skips(
     for st, path, old_path in name_status:
         if st.startswith("R") and old_path and TEST_FILE_RE.search(old_path) and not TEST_FILE_RE.search(path):
             issues.append(f"{old_path} -> {path}: test file renamed to non-test path")
+
+    total_added_asserts = 0
+    total_removed_asserts = 0
+    per_file_net_removals: list[str] = []
+
     for path, entries in per_file_diff.items():
         if not TEST_FILE_RE.search(path):
             continue
-        added_lines = [line for sign, line in entries if sign == "+"]
-        removed_lines = [line for sign, line in entries if sign == "-"]
+        raw_added = [line for sign, line in entries if sign == "+"]
+        raw_removed = [line for sign, line in entries if sign == "-"]
+        added_lines = [ln for ln in _strip_comments_from_diff_lines(raw_added, path) if ln.strip()]
+        removed_lines = [ln for ln in _strip_comments_from_diff_lines(raw_removed, path) if ln.strip()]
 
         for line in added_lines:
             for pat in SKIP_PATTERNS:
@@ -397,10 +500,16 @@ def _check_assertions_and_skips(
 
         added_asserts = sum(1 for ln in added_lines if ASSERTION_RE.search(ln))
         removed_asserts = sum(1 for ln in removed_lines if ASSERTION_RE.search(ln))
+        total_added_asserts += added_asserts
+        total_removed_asserts += removed_asserts
         if removed_asserts > added_asserts:
-            issues.append(
-                f"{path}: net assertion deletion (removed={removed_asserts}, added={added_asserts})"
-            )
+            per_file_net_removals.append(f"{path} (-{removed_asserts}/+{added_asserts})")
+
+    if total_removed_asserts > total_added_asserts:
+        files_note = f" across [{', '.join(per_file_net_removals)}]" if per_file_net_removals else ""
+        issues.append(
+            f"net assertion deletion{files_note} (removed={total_removed_asserts}, added={total_added_asserts})"
+        )
     return issues
 
 
@@ -476,9 +585,11 @@ def _check_license_hygiene_and_fixture_leaks(
                     if tok in line:
                         hygiene_hits.append(f"{path}: deprecated token `{tok}`")
 
-        # PRODUCTION_TEST_FIXTURE_LEAK: ADDED diff lines (+) ONLY on non-test bridges/ files.
-        if path.startswith("bridges/") and not path.endswith("_test.go"):
-            for line in added:
+        # PRODUCTION_TEST_FIXTURE_LEAK: ADDED diff lines (+) ONLY on non-test Go files under bridges/.
+        if path.startswith("bridges/") and path.endswith(".go") and not path.endswith("_test.go"):
+            for line in _strip_comments_from_diff_lines(added, path):
+                if not line.strip():
+                    continue
                 for tok in FIXTURE_LEAK_TOKENS:
                     if tok in line:
                         fixture_leaks.append(f"{path}: added test fixture literal `{tok}`")

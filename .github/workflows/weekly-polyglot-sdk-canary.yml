@@ -110,7 +110,10 @@ jobs:
                 '</details>',
               );
             }
-            const body = bodyParts.join('\n');
+            const rawBody = bodyParts.join('\n');
+            const capBody = (text) =>
+              text.length > 60000 ? text.slice(0, 60000) + '\n... (truncated)' : text;
+            const body = capBody(rawBody);
             const title = '🚨 [Automated] Polyglot @latest SDK Wire-Tap Canary Drift Detected';
 
             const { data: openIssues } = await github.rest.issues.listForRepo({
@@ -121,11 +124,14 @@ jobs:
             });
 
             if (openIssues.length > 0) {
+              const commentBody = capBody(
+                `### Weekly Canary Re-Scan (${new Date().toISOString().slice(0, 10)})\n\n${rawBody}`,
+              );
               await github.rest.issues.createComment({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 issue_number: openIssues[0].number,
-                body: `### Weekly Canary Re-Scan (${new Date().toISOString().slice(0, 10)})\n\n${body}`,
+                body: commentBody,
               });
             } else {
               await github.rest.issues.create({

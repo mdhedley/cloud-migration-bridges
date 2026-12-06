@@ -16,7 +16,7 @@ AZURE_SUBSCRIPTION_ID="${AZURE_SUBSCRIPTION_ID:-}"
 ALERT_EMAIL="${ALERT_EMAIL:-}"
 SKIP_AWS="${SKIP_AWS:-false}"
 GCP_REGION="${GCP_REGION:-us-central1}"
-AWS_REGION="${AWS_REGION:-us-east-1}"
+AWS_REGION="${AWS_REGION:-us-east-2}"
 AZURE_LOCATION="${AZURE_LOCATION:-eastus}"
 
 GITHUB_SUB_PREFIX="$(gh api "repos/${GITHUB_REPO}/actions/oidc/customization/sub" --jq '.sub_claim_prefix // empty' 2>/dev/null || true)"

@@ -22,6 +22,7 @@ EXEMPT_TRAILER_RE = re.compile(
     r"^\s*Tier-A-Sync-Exempt:\s*([^|\n]+?)\s*\|\s*([^|\n]+?)\s*\|\s*(.+?)\s*$",
     re.MULTILINE,
 )
+HTML_COMMENT_RE = re.compile(r"<!--.*?(?:-->|$)", re.DOTALL)
 
 
 def _norm(path: str) -> str:
@@ -69,7 +70,8 @@ def parse_exemptions(pr_body: str) -> tuple[dict[str, dict[str, str]], list[str]
     """Parse Tier-A-Sync-Exempt trailers; return (valid_by_slug, invalid_messages)."""
     valid: dict[str, dict[str, str]] = {}
     errors: list[str] = []
-    for match in EXEMPT_TRAILER_RE.finditer(pr_body or ""):
+    cleaned_body = HTML_COMMENT_RE.sub("", pr_body or "")
+    for match in EXEMPT_TRAILER_RE.finditer(cleaned_body):
         slug = match.group(1).strip()
         ex_class = match.group(2).strip()
         reason = match.group(3).strip()

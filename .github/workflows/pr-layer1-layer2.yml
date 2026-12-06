@@ -19,17 +19,19 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
           HEAD_REF: ${{ github.head_ref }}
+          HEAD_FORK: ${{ github.event.pull_request.head.repo.fork }}
         run: |
           set -euo pipefail
-          if [ "${EVENT_NAME}" = "pull_request" ] && [ "${BASE_REF}" = "main" ] && [ "${HEAD_REF}" != "staging" ]; then
-            echo "ERROR: Direct PRs from '${HEAD_REF}' into 'main' are blocked." >&2
-            echo "Retarget this PR to 'staging' (gh pr edit --base staging); 'main' only accepts Layer 3-certified promotions from 'staging'." >&2
+          if [ "${EVENT_NAME}" = "pull_request" ] && [ "${BASE_REF}" = "main" ] && { [ "${HEAD_REF}" != "staging" ] || [ "${HEAD_FORK}" != "false" ]; }; then
+            echo "ERROR: Direct or fork PRs (head='${HEAD_REF}', fork='${HEAD_FORK:-unknown}') into 'main' are blocked." >&2
+            echo "Retarget this PR to 'staging' (gh pr edit --base staging); 'main' only accepts same-repo Layer 3-certified promotions from 'staging'." >&2
             exit 1
           fi
-          echo "Base branch guard passed (event=${EVENT_NAME}, base=${BASE_REF:-n/a}, head=${HEAD_REF:-n/a})."
+          echo "Base branch guard passed (event=${EVENT_NAME}, base=${BASE_REF:-n/a}, head=${HEAD_REF:-n/a}, fork=${HEAD_FORK:-n/a})."
 
   changes:
     name: Detect Changed Subsystems ($0)
+    needs: [base-branch-guard]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -639,7 +641,7 @@ jobs:
       - go-bridges-tools-and-mockgcp
       - sdks-stage2-5lang
       - terraform-hermetic-tests
-    if: always() && (needs.changes.outputs.all == 'true' || needs.changes.outputs.layer2 == 'true') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    if: always() && needs.changes.result == 'success' && (needs.changes.outputs.all == 'true' || needs.changes.outputs.layer2 == 'true') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -771,7 +773,7 @@ jobs:
       - spec-and-manifest-integrity
       - go-bridges-tools-and-mockgcp
       - sdks-stage2-5lang
-    if: always() && (needs.changes.outputs.all == 'true' || needs.changes.outputs.layer2 == 'true') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    if: always() && needs.changes.result == 'success' && (needs.changes.outputs.all == 'true' || needs.changes.outputs.layer2 == 'true') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -917,7 +919,7 @@ jobs:
       - spec-and-manifest-integrity
       - go-bridges-tools-and-mockgcp
       - sdks-stage2-5lang
-    if: always() && (needs.changes.outputs.all == 'true' || needs.changes.outputs.layer2 == 'true') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    if: always() && needs.changes.result == 'success' && (needs.changes.outputs.all == 'true' || needs.changes.outputs.layer2 == 'true') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -1033,7 +1035,7 @@ jobs:
       - spec-and-manifest-integrity
       - go-bridges-tools-and-mockgcp
       - sdks-stage2-5lang
-    if: always() && (needs.changes.outputs.all == 'true' || needs.changes.outputs.layer2 == 'true') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    if: always() && needs.changes.result == 'success' && (needs.changes.outputs.all == 'true' || needs.changes.outputs.layer2 == 'true') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

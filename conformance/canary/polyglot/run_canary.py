@@ -12,6 +12,7 @@ writes Markdown + JSON reports.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -629,22 +630,23 @@ class AMQPWireTapProxy:
 
     def stop(self) -> None:
         self._stop_evt.set()
-        try:
+        with contextlib.suppress(OSError):
             self._sock.close()
-        except OSError:
-            pass
         self._thread.join(timeout=5)
         for t in self._conn_threads:
             t.join(timeout=2)
 
     def _accept_loop(self) -> None:
         while not self._stop_evt.is_set():
+            client_sock: socket.socket | None = None
             try:
                 client_sock, _ = self._sock.accept()
-            except socket.timeout:
-                continue
+            except TimeoutError:
+                client_sock = None
             except OSError:
                 break
+            if client_sock is None:
+                continue
             lang = self.recorder.get_current_language()
             t = threading.Thread(
                 target=self._handle_conn, args=(client_sock, lang), daemon=True
@@ -665,19 +667,16 @@ class AMQPWireTapProxy:
 
         def relay(src: socket.socket, dst: socket.socket, inspector: AMQPStreamInspector) -> None:
             try:
-                while not self._stop_evt.is_set():
-                    chunk = src.recv(65536)
-                    if not chunk:
-                        break
-                    dst.sendall(chunk)
-                    inspector.feed(chunk)
-            except OSError:
-                pass
+                with contextlib.suppress(OSError):
+                    while not self._stop_evt.is_set():
+                        chunk = src.recv(65536)
+                        if not chunk:
+                            break
+                        dst.sendall(chunk)
+                        inspector.feed(chunk)
             finally:
-                try:
+                with contextlib.suppress(OSError):
                     dst.shutdown(socket.SHUT_WR)
-                except OSError:
-                    pass
 
         t1 = threading.Thread(target=relay, args=(client_sock, backend_sock, c2s), daemon=True)
         t2 = threading.Thread(target=relay, args=(backend_sock, client_sock, s2c), daemon=True)
@@ -706,11 +705,12 @@ def allocate_free_port() -> int:
 
 def wait_for_ready(url: str, timeout_s: float = 20.0) -> None:
     parts = urlsplit(url)
+    host = parts.hostname or "127.0.0.1"
     deadline = time.monotonic() + timeout_s
     last_err: str = ""
     while time.monotonic() < deadline:
         try:
-            conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=1.5)
+            conn = http.client.HTTPConnection(host, parts.port, timeout=1.5)
             conn.request("GET", parts.path or "/healthz/ready")
             resp = conn.getresponse()
             resp.read()
@@ -936,19 +936,23 @@ def _prepare_unpinned_java(src_dir: Path, work_dir: Path) -> Path:
     pom_path = dst / "pom.xml"
     pom = pom_path.read_text(encoding="utf-8")
     pom = re.sub(
-        r"(<aws\.sdk\.version>)([^<]+)(</aws\.sdk\.version>)", r"\g<1>[2.20.0,)\3", pom
+        r"(<aws\.sdk\.version>)([^<]+)(</aws\.sdk\.version>)",
+        r"\g<1>[2.20.0,3.0.0-alpha-0)\3",
+        pom,
     )
     pom = re.sub(
-        r"(<azure\.cosmos\.version>)([^<]+)(</azure\.cosmos\.version>)", r"\g<1>[4.50.0,)\3", pom
+        r"(<azure\.cosmos\.version>)([^<]+)(</azure\.cosmos\.version>)",
+        r"\g<1>[4.50.0,5.0.0-alpha-0)\3",
+        pom,
     )
     pom = re.sub(
         r"(<azure\.servicebus\.version>)([^<]+)(</azure\.servicebus\.version>)",
-        r"\g<1>[7.14.0,)\3",
+        r"\g<1>[7.14.0,8.0.0-alpha-0)\3",
         pom,
     )
     pom = re.sub(
         r"(<azure\.storage\.blob\.version>)([^<]+)(</azure\.storage\.blob\.version>)",
-        r"\g<1>[12.25.0,)\3",
+        r"\g<1>[12.25.0,13.0.0-alpha-0)\3",
         pom,
     )
     pom_path.write_text(pom, encoding="utf-8")
@@ -985,14 +989,31 @@ def _run_with_process_group_timeout(
     )
     try:
         stdout, stderr = proc.communicate(timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        try:
+    except subprocess.TimeoutExpired as exc:
+        with contextlib.suppress(ProcessLookupError):
             os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-        except ProcessLookupError:
-            pass
         stdout, stderr = proc.communicate()
-        raise subprocess.TimeoutExpired(cmd=cmd, timeout=timeout_s, output=stdout, stderr=stderr)
+        raise subprocess.TimeoutExpired(
+            cmd=cmd, timeout=timeout_s, output=stdout, stderr=stderr
+        ) from exc
     return subprocess.CompletedProcess(args=cmd, returncode=proc.returncode, stdout=stdout, stderr=stderr)
+
+
+def _run_setup_cmd(
+    cmd: list[str],
+    cwd: Path,
+    env: dict[str, str],
+) -> subprocess.CompletedProcess[str]:
+    """Run setup/build command capturing combined stdout+stderr for diagnostics."""
+    return subprocess.run(
+        cmd,
+        cwd=cwd,
+        env=env,
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
 
 
 def _run_language(
@@ -1015,7 +1036,7 @@ def _run_language(
             if unpinned:
                 proj = _prepare_unpinned_python(src_dir, scratch_dir)
                 env["UV_PROJECT_ENVIRONMENT"] = str(venv_dir)
-                subprocess.run(["uv", "sync", "--upgrade"], cwd=proj, env=env, check=True)
+                _run_setup_cmd(["uv", "sync", "--upgrade"], cwd=proj, env=env)
                 proc = _run_with_process_group_timeout(
                     ["uv", "run", "python", "canary.py"],
                     cwd=proj,
@@ -1024,7 +1045,7 @@ def _run_language(
                 )
             else:
                 env["UV_PROJECT_ENVIRONMENT"] = str(venv_dir)
-                subprocess.run(["uv", "sync", "--frozen"], cwd=src_dir, env=env, check=True)
+                _run_setup_cmd(["uv", "sync", "--frozen"], cwd=src_dir, env=env)
                 proc = _run_with_process_group_timeout(
                     ["uv", "run", "--frozen", "python", "canary.py"],
                     cwd=src_dir,
@@ -1034,13 +1055,13 @@ def _run_language(
         elif lang == "typescript":
             if unpinned:
                 proj = _prepare_unpinned_typescript(src_dir, scratch_dir)
-                subprocess.run(
-                    ["pnpm", "install", "--no-frozen-lockfile"], cwd=proj, env=env, check=True
+                _run_setup_cmd(
+                    ["pnpm", "install", "--no-frozen-lockfile"], cwd=proj, env=env
                 )
             else:
                 proj = scratch_dir / "ts-pinned"
                 shutil.copytree(src_dir, proj, ignore=shutil.ignore_patterns("node_modules", "dist"))
-                subprocess.run(["pnpm", "install", "--frozen-lockfile"], cwd=proj, env=env, check=True)
+                _run_setup_cmd(["pnpm", "install", "--frozen-lockfile"], cwd=proj, env=env)
             proc = _run_with_process_group_timeout(
                 ["pnpm", "exec", "tsx", "canary.ts"],
                 cwd=proj,
@@ -1054,11 +1075,10 @@ def _run_language(
             else:
                 proj = scratch_dir / "java-pinned"
                 shutil.copytree(src_dir, proj, ignore=shutil.ignore_patterns("target"))
-            subprocess.run(
+            _run_setup_cmd(
                 ["mvn", "-B", "-q", f"-Dcanary.build.dir={target_dir}", "compile"],
                 cwd=proj,
                 env=env,
-                check=True,
             )
             proc = _run_with_process_group_timeout(
                 [
@@ -1085,20 +1105,18 @@ def _run_language(
                     "Azure.Messaging.ServiceBus",
                     "Azure.Storage.Blobs",
                 ):
-                    subprocess.run(
-                        ["dotnet", "add", "Canary.csproj", "package", pkg],
+                    _run_setup_cmd(
+                        ["dotnet", "add", "Canary.csproj", "package", pkg, "--no-restore"],
                         cwd=proj,
                         env=env,
-                        check=True,
                     )
             else:
                 proj = scratch_dir / "dotnet-pinned"
                 shutil.copytree(src_dir, proj, ignore=shutil.ignore_patterns("bin", "obj"))
-            subprocess.run(
+            _run_setup_cmd(
                 ["dotnet", "build", str(proj / "Canary.csproj"), "--nologo", "-v", "q"],
                 cwd=proj,
                 env=env,
-                check=True,
             )
             proc = _run_with_process_group_timeout(
                 ["dotnet", "run", "--no-build", "--project", str(proj / "Canary.csproj")],
@@ -1111,7 +1129,7 @@ def _run_language(
             env["GOWORK"] = "off"
             if unpinned:
                 proj = _prepare_unpinned_go(src_dir, scratch_dir)
-                subprocess.run(
+                _run_setup_cmd(
                     [
                         "go",
                         "get",
@@ -1129,17 +1147,15 @@ def _run_language(
                     ],
                     cwd=proj,
                     env=env,
-                    check=True,
                 )
-                subprocess.run(["go", "mod", "tidy"], cwd=proj, env=env, check=True)
+                _run_setup_cmd(["go", "mod", "tidy"], cwd=proj, env=env)
             else:
                 proj = src_dir
             go_bin = scratch_dir / "go-canary-bin"
-            subprocess.run(
+            _run_setup_cmd(
                 ["go", "build", "-o", str(go_bin), "."],
                 cwd=proj,
                 env=env,
-                check=True,
             )
             proc = _run_with_process_group_timeout(
                 [str(go_bin)],
@@ -1156,13 +1172,43 @@ def _run_language(
             "language": lang,
             "status": "fail",
             "durationSec": elapsed,
-            "error": f"timeout after {timeout_s}s; stderr={stderr_txt.strip()[-1000:]}",
+            "error": f"timeout after {timeout_s}s; stderr={sanitize_text(stderr_txt).strip()[-1000:]}",
+            "operations": {},
+        }
+    except subprocess.CalledProcessError as exc:
+        elapsed = round(time.monotonic() - t0, 3)
+        out_parts: list[str] = []
+        for raw_stream in (exc.stdout, exc.stderr):
+            if isinstance(raw_stream, bytes):
+                txt = raw_stream.decode("utf-8", errors="replace").strip()
+            elif isinstance(raw_stream, str):
+                txt = raw_stream.strip()
+            else:
+                txt = ""
+            if txt:
+                out_parts.append(txt)
+        combined = sanitize_text("\n".join(out_parts))
+        tail = combined[-2500:] if combined else "(no output)"
+        return {
+            "language": lang,
+            "status": "fail",
+            "durationSec": elapsed,
+            "error": f"command {exc.cmd!r} exited {exc.returncode}: {tail}",
+            "operations": {},
+        }
+    except OSError as exc:
+        elapsed = round(time.monotonic() - t0, 3)
+        return {
+            "language": lang,
+            "status": "fail",
+            "durationSec": elapsed,
+            "error": sanitize_text(str(exc)),
             "operations": {},
         }
 
     elapsed = round(time.monotonic() - t0, 3)
     if proc.returncode != 0:
-        combined = (proc.stderr or "") + "\n" + (proc.stdout or "")
+        combined = sanitize_text((proc.stderr or "") + "\n" + (proc.stdout or ""))
         return {
             "language": lang,
             "status": "fail",
@@ -1178,15 +1224,16 @@ def _run_language(
         if ln.startswith("{") and ln.endswith("}"):
             try:
                 parsed = json.loads(ln)
-                break
             except json.JSONDecodeError:
-                continue
+                parsed = None
+            if parsed is not None:
+                break
     if parsed is None:
         return {
             "language": lang,
             "status": "fail",
             "durationSec": elapsed,
-            "error": f"runner did not emit JSON result; stdout={proc.stdout[-500:]!r}",
+            "error": f"runner did not emit JSON result; stdout={sanitize_text(proc.stdout[-500:])!r}",
             "operations": {},
         }
     parsed["durationSec"] = elapsed
@@ -1376,6 +1423,12 @@ def run_canary(
                 java_bin = shutil.which("java")
                 if java_bin:
                     cand = Path(java_bin).resolve().parent / "keytool"
+                    if cand.is_file():
+                        keytool_bin = str(cand)
+            if not keytool_bin:
+                java_home = os.environ.get("JAVA_HOME", "").strip()
+                if java_home:
+                    cand = Path(java_home) / "bin" / "keytool"
                     if cand.is_file():
                         keytool_bin = str(cand)
             if "java" in selected_langs and openssl_bin and keytool_bin:

@@ -15,7 +15,9 @@ import subprocess
 import sys
 import tempfile
 import threading
+from typing import Any
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -316,10 +318,10 @@ class TestHTTPWireTapProxy(unittest.TestCase):
 
 class TestWireDriftAssertions(unittest.TestCase):
     @staticmethod
-    def _passing_fixture() -> tuple[dict[str, dict[str, object]], dict[str, object]]:
+    def _passing_fixture() -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
         ops = {op: True for op in run_canary.EXPECTED_OPERATIONS}
-        results = {"python": {"language": "python", "status": "pass", "operations": ops}}
-        wire_dump = {
+        results: dict[str, dict[str, Any]] = {"python": {"language": "python", "status": "pass", "operations": ops}}
+        wire_dump: dict[str, Any] = {
             "httpEvents": [
                 {
                     "language": "python",
@@ -444,6 +446,204 @@ class TestWireDriftAssertions(unittest.TestCase):
         wire_dump["amqpSessions"][0]["serverToClient"]["performatives"].pop("DISPOSITION")
         errs = run_canary.validate_wire_invariants(results, wire_dump, ["python"])
         self.assertTrue(any("DISPOSITION" in e for e in errs), errs)
+
+
+class TestCanaryOrchestration(unittest.TestCase):
+    def test_run_language_catches_called_process_error_during_setup(self) -> None:
+        err = subprocess.CalledProcessError(
+            1,
+            ["dotnet", "add", "Canary.csproj", "package", "AWSSDK.DynamoDBv2", "--no-restore"],
+            output="error NU1107: Version conflict for AWSSDK.Core https://example.invalid/blob?sv=2024-11-04&sig=secret123",
+        )
+        with (
+            tempfile.TemporaryDirectory() as td,
+            mock.patch.object(run_canary.subprocess, "run", side_effect=err),
+        ):
+            res = run_canary._run_language(
+                lang="dotnet",
+                unpinned=True,
+                scratch_dir=Path(td),
+                base_env={"PATH": ""},
+            )
+        self.assertEqual(res["language"], "dotnet")
+        self.assertEqual(res["status"], "fail")
+        self.assertEqual(res["operations"], {})
+        self.assertIn("NU1107", res["error"])
+        self.assertNotIn("secret123", res["error"])
+        self.assertIn("&sig=[REDACTED]", res["error"])
+
+    def test_run_language_catches_oserror_when_toolchain_missing(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as td,
+            mock.patch.object(
+                run_canary.subprocess, "run", side_effect=FileNotFoundError("dotnet not found")
+            ),
+        ):
+            res = run_canary._run_language(
+                lang="dotnet",
+                unpinned=False,
+                scratch_dir=Path(td),
+                base_env={"PATH": ""},
+            )
+        self.assertEqual(res["language"], "dotnet")
+        self.assertEqual(res["status"], "fail")
+        self.assertEqual(res["operations"], {})
+        self.assertIn("dotnet not found", res["error"])
+
+    def test_dotnet_unpinned_uses_no_restore_for_all_packages(self) -> None:
+        seen_cmds: list[list[str]] = []
+
+        def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            seen_cmds.append(list(cmd))
+            return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
+
+        fake_payload = json.dumps(
+            {
+                "language": "dotnet",
+                "status": "pass",
+                "operations": {op: True for op in run_canary.EXPECTED_OPERATIONS},
+                "sdkVersions": {"AWSSDK.DynamoDBv2": "4.0.0"},
+            }
+        )
+        fake_proc = subprocess.CompletedProcess(
+            args=["dotnet", "run"], returncode=0, stdout=fake_payload + "\n", stderr=""
+        )
+
+        with (
+            tempfile.TemporaryDirectory() as td,
+            mock.patch.object(run_canary.subprocess, "run", side_effect=fake_run),
+            mock.patch.object(run_canary, "_run_with_process_group_timeout", return_value=fake_proc),
+        ):
+            res = run_canary._run_language(
+                lang="dotnet",
+                unpinned=True,
+                scratch_dir=Path(td),
+                base_env={"PATH": ""},
+            )
+
+        self.assertEqual(res["status"], "pass")
+        add_cmds = [c for c in seen_cmds if c[:3] == ["dotnet", "add", "Canary.csproj"]]
+        self.assertEqual(len(add_cmds), 8)
+        for cmd in add_cmds:
+            self.assertIn("--no-restore", cmd)
+        build_cmds = [c for c in seen_cmds if c[:2] == ["dotnet", "build"]]
+        self.assertEqual(len(build_cmds), 1)
+
+    def test_prepare_unpinned_java_bounds_major_versions(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            proj = run_canary._prepare_unpinned_java(
+                run_canary.CANARY_DIR / "java",
+                Path(td),
+            )
+            pom_txt = (proj / "pom.xml").read_text(encoding="utf-8")
+        self.assertIn("<aws.sdk.version>[2.20.0,3.0.0-alpha-0)</aws.sdk.version>", pom_txt)
+        self.assertIn("<azure.cosmos.version>[4.50.0,5.0.0-alpha-0)</azure.cosmos.version>", pom_txt)
+        self.assertIn("<azure.servicebus.version>[7.14.0,8.0.0-alpha-0)</azure.servicebus.version>", pom_txt)
+        self.assertIn(
+            "<azure.storage.blob.version>[12.25.0,13.0.0-alpha-0)</azure.storage.blob.version>",
+            pom_txt,
+        )
+
+    def test_run_canary_writes_report_and_wire_dump_on_language_failure(self) -> None:
+        class _FakeProc:
+            def poll(self) -> int:
+                return 0
+
+            def terminate(self) -> None:
+                return
+
+            def wait(self, timeout: float | None = None) -> int:
+                return 0
+
+            def kill(self) -> None:
+                return
+
+        class _FakeProxy:
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                self.args = args
+                self.kwargs = kwargs
+
+            def start(self) -> None:
+                return
+
+            def stop(self) -> None:
+                return
+
+        def fake_run_lang(
+            lang: str,
+            unpinned: bool,
+            scratch_dir: Path,
+            base_env: dict[str, str],
+            timeout_s: int = 120,
+        ) -> dict[str, object]:
+            if lang == "dotnet":
+                return {
+                    "language": "dotnet",
+                    "status": "fail",
+                    "durationSec": 1.2,
+                    "error": "NU1107 simulated failure",
+                    "operations": {},
+                }
+            return {
+                "language": lang,
+                "status": "pass",
+                "durationSec": 0.5,
+                "operations": {op: True for op in run_canary.EXPECTED_OPERATIONS},
+            }
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            report_path = td_path / "sdk-canary-report.md"
+            dump_path = td_path / "sdk-wire-dump.json"
+            fake_bins = {name: td_path / name for name in ["mockgcp", *run_canary.BRIDGE_NAMES]}
+            with (
+                mock.patch.object(run_canary, "_build_binaries", return_value=fake_bins),
+                mock.patch.object(run_canary.subprocess, "Popen", return_value=_FakeProc()),
+                mock.patch.object(run_canary, "wait_for_ready"),
+                mock.patch.object(run_canary, "HTTPWireTapProxy", _FakeProxy),
+                mock.patch.object(run_canary, "AMQPWireTapProxy", _FakeProxy),
+                mock.patch.object(run_canary, "_run_language", side_effect=fake_run_lang),
+            ):
+                rc = run_canary.run_canary(
+                    unpinned=True,
+                    languages=["dotnet", "go"],
+                    report_out=report_path,
+                    wire_dump_out=dump_path,
+                )
+
+            self.assertEqual(rc, 1)
+            self.assertTrue(report_path.is_file())
+            self.assertTrue(dump_path.is_file())
+            report_txt = report_path.read_text(encoding="utf-8")
+            self.assertIn("`dotnet` | `FAIL` | `0/12`", report_txt)
+            self.assertIn("NU1107 simulated failure", report_txt)
+            dump_obj = json.loads(dump_path.read_text(encoding="utf-8"))
+            self.assertEqual(dump_obj["results"]["dotnet"]["status"], "fail")
+            self.assertEqual(dump_obj["results"]["go"]["status"], "pass")
+            self.assertTrue(
+                any("NU1107 simulated failure" in err for err in dump_obj["invariantErrors"])
+            )
+
+    def test_format_markdown_report_renders_failed_language(self) -> None:
+        results: dict[str, dict[str, object]] = {
+            "dotnet": {
+                "language": "dotnet",
+                "status": "fail",
+                "durationSec": 2.5,
+                "error": "?sig=secret123 failed",
+                "operations": {},
+            }
+        }
+        report = run_canary.format_markdown_report(
+            "unpinned-latest",
+            results,
+            {"httpEvents": [], "amqpSessions": []},
+            ["[dotnet] runner failed: ?sig=secret123 failed"],
+        )
+        self.assertIn("- **Overall Status**: `FAIL`", report)
+        self.assertIn("| `dotnet` | `FAIL` | `0/12` | `2.5` |  |", report)
+        self.assertIn("?sig=[REDACTED] failed", report)
+        self.assertNotIn("secret123", report)
 
 
 if __name__ == "__main__":

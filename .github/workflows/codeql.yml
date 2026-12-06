@@ -76,9 +76,25 @@ jobs:
         if: matrix.language == 'java-kotlin' && matrix.build-mode == 'manual'
         run: mvn -B -f sdks/java/pom.xml test-compile -DskipTests
 
+      - name: Resolve repository visibility
+        id: repo_visibility
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_VISIBILITY: ${{ github.event.repository.visibility }}
+        run: |
+          vis="${EVENT_VISIBILITY}"
+          if [ -z "${vis}" ]; then
+            vis="$(gh api "repos/${GITHUB_REPOSITORY}" --jq '.visibility' 2>/dev/null || echo private)"
+          fi
+          if [ "${vis}" = "public" ]; then
+            echo "is_public=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "is_public=false" >> "${GITHUB_OUTPUT}"
+          fi
+
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v3
         with:
           category: "/language:${{ matrix.language }}"
-          upload: ${{ github.event.repository.visibility == 'public' && 'always' || 'never' }}
-          upload-database: ${{ github.event.repository.visibility == 'public' }}
+          upload: ${{ steps.repo_visibility.outputs.is_public == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo && github.event.pull_request.head.repo.fork == false)) && 'always' || 'never' }}
+          upload-database: ${{ steps.repo_visibility.outputs.is_public == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo && github.event.pull_request.head.repo.fork == false)) && true || false }}

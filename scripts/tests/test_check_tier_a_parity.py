@@ -263,6 +263,77 @@ class TestCheckTierAParity(unittest.TestCase):
         )
         self.assertTrue(pass_res["passed"])
 
+    def test_pr_template_html_comments_produce_no_exemption_warnings(self) -> None:
+        template_body = (REPO_ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8")
+        exemptions, errors = check_tier_a_parity.parse_exemptions(template_body)
+        self.assertEqual(exemptions, {})
+        self.assertEqual(errors, [])
+
+        res = check_tier_a_parity.evaluate_parity(
+            self.registry,
+            ["README.md"],
+            pr_body=template_body,
+        )
+        self.assertTrue(res["passed"])
+        self.assertEqual(res["exemptionErrors"], [])
+
+    def test_html_comment_stripping_multiline_multiple_and_inline(self) -> None:
+        pr_body = (
+            "<!--\n"
+            "Tier-A-Sync-Exempt: <slug> | single-lang-bugfix|stage1-wire-only | <reason>\n"
+            "-->\n"
+            "Summary of changes.\n"
+            "Tier-A-Sync-Exempt: aws-dynamodb | docs-or-refactor-no-behavior-change | "
+            "Refactor helper without changing runtime behavior <!-- trailing inline note -->\n"
+            "<!-- Tier-A-Sync-Exempt: aws-s3-advanced | invalid-class | short -->\n"
+        )
+        exemptions, errors = check_tier_a_parity.parse_exemptions(pr_body)
+        self.assertEqual(errors, [])
+        self.assertEqual(set(exemptions.keys()), {"aws-dynamodb"})
+        self.assertEqual(
+            exemptions["aws-dynamodb"]["reason"],
+            "Refactor helper without changing runtime behavior",
+        )
+
+    def test_invalid_exemption_outside_html_comments_still_flagged(self) -> None:
+        pr_body = (
+            "<!-- If using an exemption:\n"
+            "Tier-A-Sync-Exempt: <slug> | invalid-placeholder | <concise reason>\n"
+            "-->\n"
+            "Tier-A-Sync-Exempt: azure-blob-storage | single-lang-bugfix | too short\n"
+        )
+        res = check_tier_a_parity.evaluate_parity(
+            self.registry,
+            [
+                "sdks/python/packages/azure-blob-storage/src/cloud_migration_bridges/azure/blob/checksums.py",
+                "conformance/vectors/tier-a/azure-blob-storage.golden.json",
+            ],
+            pr_body=pr_body,
+        )
+        self.assertFalse(res["passed"])
+        self.assertEqual(len(res["exemptionErrors"]), 1)
+        self.assertIn("azure-blob-storage", res["exemptionErrors"][0])
+
+    def test_unclosed_html_comment_hides_trailing_exemptions(self) -> None:
+        unclosed_only = (
+            "Summary\n"
+            "<!-- unclosed comment\n"
+            "Tier-A-Sync-Exempt: aws-dynamodb | single-lang-bugfix | inside unclosed comment should not apply\n"
+        )
+        exemptions, errors = check_tier_a_parity.parse_exemptions(unclosed_only)
+        self.assertEqual(exemptions, {})
+        self.assertEqual(errors, [])
+
+        reclosed_later = (
+            "<!-- unclosed\n"
+            "Tier-A-Sync-Exempt: azure-blob-storage | invalid-class | short\n"
+            "<!-- closed -->\n"
+            "Tier-A-Sync-Exempt: aws-s3-advanced | single-lang-bugfix | Valid active exemption outside comments.\n"
+        )
+        exemptions2, errors2 = check_tier_a_parity.parse_exemptions(reclosed_later)
+        self.assertEqual(errors2, [])
+        self.assertEqual(set(exemptions2.keys()), {"aws-s3-advanced"})
+
 
 if __name__ == "__main__":
     unittest.main()

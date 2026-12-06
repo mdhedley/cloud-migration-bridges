@@ -342,6 +342,313 @@ class TestPrDecisionCard(unittest.TestCase):
         str_card, _ = pr_decision_card.generate_decision_card(repo, base_ref="staging", head_ref="HEAD")
         self.assertIn("GOLDEN_VECTOR_MUTATED", str_card["findings"])
 
+    def test_generated_portal_wasm_and_embedded_manifests_excluded_from_overload(self) -> None:
+        repo = self._init_temp_repo()
+        big_body = "\n".join(f"// line {i}" for i in range(120)) + "\n"
+        for name in (
+            "app.js",
+            "bridge-kernel.wasm.gz",
+            "data.json",
+            "index.html",
+            "styles.css",
+            "wasm_translator.js",
+        ):
+            _write(repo, f"docs/portal/{name}", big_body)
+        _write(repo, "sdks/wasm/bridge-kernel.wasm", "wasm-binary-placeholder\n")
+        _write(repo, "sdks/wasm/bridge-kernel.sha256", "deadbeef  bridge-kernel.wasm\n")
+        _write(repo, "tools/bridge-compass/internal/manifests/embedded/embed.go", "package embedded\n")
+        for i in range(11):
+            _write(
+                repo,
+                f"tools/bridge-compass/internal/manifests/embedded/m{i:02d}.manifest.json",
+                '{"ok": true}\n',
+            )
+        _write(repo, "docs/guide.md", "# Guide\nLine 2\nLine 3\nLine 4\nLine 5\n")
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "generated portal wasm and embedded manifests")
+
+        card, _ = pr_decision_card.generate_decision_card(repo, base_ref="staging", head_ref="HEAD")
+        self.assertEqual(card["nonGeneratedFiles"], 1)
+        self.assertEqual(card["reviewableLoc"], 5)
+        self.assertEqual(card["totalChangedFiles"], 21)
+        self.assertEqual(card["sizeLabel"], "size/S")
+        self.assertFalse(card["comprehensionOverload"])
+        self.assertNotIn("COMPREHENSION_OVERLOAD", card["findings"])
+
+    def test_devstoreaccount1_and_comments_do_not_trigger_fixture_leak(self) -> None:
+        repo = self._init_temp_repo()
+        _write(
+            repo,
+            "bridges/internal/servicebus/config.go",
+            'package servicebus\n\nconst DefaultStorageAccountName = "devstoreaccount1"\n',
+        )
+        _write(
+            repo,
+            "bridges/internal/ddb/catalog.go",
+            'package ddb\n\n'
+            '// BRIDGE_E2E_TEST_JWT_SECRET and "e2e" in GoDoc comment.\n'
+            '/*\n * E2E_DDB_TABLE in block comment.\n */\n'
+            'const existing = "e2e"\n'
+            'func f() {}\n',
+        )
+        _write(repo, "bridges/README.md", 'Use `E2E_DDB_TABLE` and "e2e" in docs.\n')
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "devstoreaccount1 and comments")
+
+        clean_card, _ = pr_decision_card.generate_decision_card(repo, base_ref="staging", head_ref="HEAD")
+        self.assertNotIn("PRODUCTION_TEST_FIXTURE_LEAK", clean_card["findings"])
+        self.assertEqual(clean_card["fixtureLeaks"], [])
+
+        _write(
+            repo,
+            "bridges/internal/ddb/catalog.go",
+            'package ddb\n\n'
+            'const existing = "e2e"\n'
+            'const leakA = "cohort_orders_2"\n'
+            "const leakB = 'e2e'\n"
+            'func f() {}\n',
+        )
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "real fixture literals in go code")
+
+        leak_card, _ = pr_decision_card.generate_decision_card(repo, base_ref="staging", head_ref="HEAD")
+        self.assertIn("PRODUCTION_TEST_FIXTURE_LEAK", leak_card["findings"])
+        self.assertEqual(len(leak_card["fixtureLeaks"]), 2)
+
+    def test_split_test_file_net_assertions_across_files_allowed(self) -> None:
+        repo = self._init_temp_repo()
+        _git(repo, "checkout", "staging")
+        _write(
+            repo,
+            "bridges/internal/ddb/split_base_test.go",
+            'package ddb\n\nimport "testing"\n\n'
+            "func TestSplitA(t *testing.T) {\n\tt.Fatal(\"a\")\n}\n"
+            "func TestSplitB(t *testing.T) {\n\tt.Errorf(\"b\")\n}\n"
+            "func TestSplitC(t *testing.T) {\n\tt.FailNow()\n}\n",
+        )
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "seed split base test")
+        _git(repo, "checkout", "-b", "split-tests")
+
+        _write(
+            repo,
+            "bridges/internal/ddb/split_base_test.go",
+            'package ddb\n\nimport "testing"\n\nfunc TestSplitKeep(t *testing.T) {\n\tt.Log("ok")\n}\n',
+        )
+        _write(
+            repo,
+            "bridges/internal/ddb/split_part_test.go",
+            'package ddb\n\nimport "testing"\n\n'
+            "func TestSplitA(t *testing.T) {\n\tt.Fail()\n}\n"
+            "func TestSplitB(t *testing.T) {\n\tt.Error(\"b\")\n}\n"
+            "func TestSplitC(t *testing.T) {\n\tt.Fatalf(\"c\")\n}\n",
+        )
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "split assertions across test files")
+
+        split_ok_card, _ = pr_decision_card.generate_decision_card(repo, base_ref="staging", head_ref="HEAD")
+        self.assertNotIn("ASSERTION_REMOVED", split_ok_card["findings"])
+        self.assertEqual(split_ok_card["assertionIssues"], [])
+
+        _write(
+            repo,
+            "bridges/internal/ddb/split_part_test.go",
+            'package ddb\n\nimport "testing"\n\nfunc TestSplitA(t *testing.T) {\n\tt.Fail()\n}\n',
+        )
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "net assertion deletion across split files")
+
+        split_bad_card, _ = pr_decision_card.generate_decision_card(repo, base_ref="staging", head_ref="HEAD")
+        self.assertIn("ASSERTION_REMOVED", split_bad_card["findings"])
+
+    def test_comment_lines_ignored_for_assertions_and_skips(self) -> None:
+        repo = self._init_temp_repo()
+        _git(repo, "checkout", "staging")
+        _write(
+            repo,
+            "bridges/internal/ddb/comments_test.go",
+            'package ddb\n\nimport "testing"\n\n'
+            "// assert old comment\n"
+            "/* expect(old) */\n"
+            " * t.Fatal(\"doc\")\n"
+            "-- assert sql comment\n"
+            "func TestReal(t *testing.T) {\n\tif 1 != 1 {\n\t\tt.Fail()\n\t}\n}\n",
+        )
+        _write(
+            repo,
+            "sdks/python/packages/aws-dynamodb/tests/test_comments.py",
+            "# assert old py comment\ndef test_py() -> None:\n    assert True\n",
+        )
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "seed comment test lines")
+        _git(repo, "checkout", "-b", "edit-comments")
+
+        _write(
+            repo,
+            "bridges/internal/ddb/comments_test.go",
+            'package ddb\n\nimport "testing"\n\n'
+            "// do not call t." + "Skip(\"x\") in tests\n"
+            " * @" + "Disabled only in comment\n"
+            "func TestReal(t *testing.T) {\n\tif 1 != 1 {\n\t\tt.Fail()\n\t}\n}\n",
+        )
+        _write(
+            repo,
+            "sdks/python/packages/aws-dynamodb/tests/test_comments.py",
+            "# avoid pytest.mark." + "skip in tests\ndef test_py() -> None:\n    assert True\n",
+        )
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "remove assertion comments and add skip comments")
+
+        ok_card, _ = pr_decision_card.generate_decision_card(repo, base_ref="staging", head_ref="HEAD")
+        self.assertNotIn("ASSERTION_REMOVED", ok_card["findings"])
+        self.assertEqual(ok_card["assertionIssues"], [])
+
+        _write(
+            repo,
+            "bridges/internal/ddb/comments_test.go",
+            'package ddb\n\nimport "testing"\n\n'
+            "// assert fake cannot mask real deletion\n"
+            "func TestReal(t *testing.T) {}\n",
+        )
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "delete real assertion and add comment")
+
+        masked_card, _ = pr_decision_card.generate_decision_card(repo, base_ref="staging", head_ref="HEAD")
+        self.assertIn("ASSERTION_REMOVED", masked_card["findings"])
+
+    def test_tftest_hcl_recognized_as_test_file(self) -> None:
+        repo = self._init_temp_repo()
+        _git(repo, "checkout", "staging")
+        _write(
+            repo,
+            "terraform/modules/aws-dynamodb/tests/module.tftest.hcl",
+            'run "smoke" {\n  assert {\n    condition     = true\n    error_message = "ok"\n  }\n}\n',
+        )
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "seed tftest")
+        _git(repo, "checkout", "-b", "remove-tftest-assert")
+
+        _write(
+            repo,
+            "terraform/modules/aws-dynamodb/tests/module.tftest.hcl",
+            'run "smoke" {\n  command = plan\n}\n',
+        )
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "remove tftest assertion")
+
+        card, _ = pr_decision_card.generate_decision_card(repo, base_ref="staging", head_ref="HEAD")
+        self.assertIn("ASSERTION_REMOVED", card["findings"])
+        self.assertEqual(card["riskTier"], "risk/high")
+
+    def test_multiline_block_comment_without_star_and_inline_comment_masking(self) -> None:
+        # 1. Multiline /* ... */ without leading * cannot mask assertion deletion.
+        block_repo = self._init_temp_repo()
+        _write(
+            block_repo,
+            "bridges/internal/ddb/catalog_test.go",
+            'package ddb\n\nimport "testing"\n\nfunc TestF(t *testing.T) {\n/*\nt.Fatalf("fake")\n*/\n}\n',
+        )
+        _git(block_repo, "add", ".")
+        _git(block_repo, "commit", "-m", "mask assertion inside plain block comment")
+        block_card, _ = pr_decision_card.generate_decision_card(block_repo, base_ref="staging", head_ref="HEAD")
+        self.assertIn("ASSERTION_REMOVED", block_card["findings"])
+
+        # 2. Trailing // inline comment cannot mask assertion deletion.
+        inline_repo = self._init_temp_repo()
+        _write(
+            inline_repo,
+            "bridges/internal/ddb/catalog_test.go",
+            'package ddb\n\nimport "testing"\n\nfunc TestF(t *testing.T) {\n\t_ = 1 // t.Fatalf("fake")\n}\n',
+        )
+        _git(inline_repo, "add", ".")
+        _git(inline_repo, "commit", "-m", "mask assertion behind trailing inline comment")
+        inline_card, _ = pr_decision_card.generate_decision_card(inline_repo, base_ref="staging", head_ref="HEAD")
+        self.assertIn("ASSERTION_REMOVED", inline_card["findings"])
+
+        # 3. Multiline /* ... */ without leading * in prod Go file does not trigger fixture leak,
+        # while code before trailing // still triggers PRODUCTION_TEST_FIXTURE_LEAK.
+        prod_repo = self._init_temp_repo()
+        _write(
+            prod_repo,
+            "bridges/internal/ddb/doc.go",
+            "package ddb\n\n/*\nExample env: E2E_TABLE_NAME\n*/\n",
+        )
+        _git(prod_repo, "add", ".")
+        _git(prod_repo, "commit", "-m", "block comment with E2E_ example")
+        clean_prod_card, _ = pr_decision_card.generate_decision_card(prod_repo, base_ref="staging", head_ref="HEAD")
+        self.assertNotIn("PRODUCTION_TEST_FIXTURE_LEAK", clean_prod_card["findings"])
+
+        _write(
+            prod_repo,
+            "bridges/internal/ddb/doc.go",
+            'package ddb\n\nconst RealLeak = "E2E_SECRET" // inline comment\n',
+        )
+        _git(prod_repo, "add", ".")
+        _git(prod_repo, "commit", "-m", "real leak with trailing inline comment")
+        leak_prod_card, _ = pr_decision_card.generate_decision_card(prod_repo, base_ref="staging", head_ref="HEAD")
+        self.assertIn("PRODUCTION_TEST_FIXTURE_LEAK", leak_prod_card["findings"])
+
+        # 4. Quoted URLs ("https://example.com"), Go i--, and Python // or "#status" are not stripped.
+        quote_repo = self._init_temp_repo()
+        _write(
+            quote_repo,
+            "bridges/internal/ddb/catalog_test.go",
+            'package ddb\n\nimport "testing"\n\nfunc TestF(t *testing.T) {\n'
+            '\turl := "https://example.com"\n'
+            '\tfor i := 1; i > 0; i-- { require.Equal(t, "https://example.com", url) }\n'
+            '}\n',
+        )
+        _write(
+            quote_repo,
+            "sdks/python/packages/aws-dynamodb/tests/test_quotes.py",
+            'def test_q() -> None:\n'
+            '    assert "#status" in "#status:ok" # trailing py comment\n'
+            '    assert 5 // 2 == 2\n',
+        )
+        _git(quote_repo, "add", ".")
+        _git(quote_repo, "commit", "-m", "replace assertion with quoted url and decrement")
+        quote_card, _ = pr_decision_card.generate_decision_card(quote_repo, base_ref="staging", head_ref="HEAD")
+        self.assertNotIn("ASSERTION_REMOVED", quote_card["findings"])
+
+    def test_git_numstat_rename_notation_counts_reviewable_loc(self) -> None:
+        self.assertEqual(
+            pr_decision_card._normalize_numstat_path("bridges/internal/ddb/{old.go => new.go}"),
+            "bridges/internal/ddb/new.go",
+        )
+        self.assertEqual(
+            pr_decision_card._normalize_numstat_path("dir/{ => sub}/file.go"),
+            "dir/sub/file.go",
+        )
+        self.assertEqual(
+            pr_decision_card._normalize_numstat_path("dir/{sub => }/file.go"),
+            "dir/file.go",
+        )
+        self.assertEqual(
+            pr_decision_card._normalize_numstat_path("old.go => new.go"),
+            "new.go",
+        )
+
+        repo = self._init_temp_repo()
+        _git(repo, "checkout", "staging")
+        _write(repo, "bridges/internal/ddb/old.go", "package ddb\nfunc Old() {}\n")
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "seed rename target")
+        _git(repo, "checkout", "-b", "rename-big")
+
+        _git(repo, "mv", "bridges/internal/ddb/old.go", "bridges/internal/ddb/new.go")
+        _write(
+            repo,
+            "bridges/internal/ddb/new.go",
+            "package ddb\nfunc Old() {}\n" + "\n".join(f"var renamedVar{i} = {i}" for i in range(450)) + "\n",
+        )
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "rename and add 450 LOC")
+
+        card, _ = pr_decision_card.generate_decision_card(repo, base_ref="staging", head_ref="HEAD")
+        self.assertGreaterEqual(card["reviewableLoc"], 450)
+        self.assertTrue(card["comprehensionOverload"])
+        self.assertIn("COMPREHENSION_OVERLOAD", card["findings"])
+
 
 if __name__ == "__main__":
     unittest.main()

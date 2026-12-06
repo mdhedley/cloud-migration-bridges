@@ -3,3 +3,6 @@ contact_links:
   - name: Security Vulnerability Report
     url: https://github.com/mdhedley/cloud-migration-bridges/security/advisories/new
     about: Please report security issues privately via GitHub Security Advisories instead of public issues.
+  - name: Questions & General Discussion (Q&A)
+    url: https://github.com/mdhedley/cloud-migration-bridges/discussions
+    about: Ask usage, architecture, or migration questions in GitHub Discussions instead of opening a bug report.
