@@ -101,8 +101,8 @@ RUN_JAVA=0
 RUN_DOTNET=0
 RUN_GO=0
 
-if [ -z "$LANGS" ]; then
-  echo "[quickstart-cosmos] ERROR: --lang value cannot be empty" >&2
+if [ -z "$LANGS" ] || [[ "$LANGS" == *, ]]; then
+  echo "[quickstart-cosmos] ERROR: --lang value cannot be empty or end with ','" >&2
   exit 2
 fi
 

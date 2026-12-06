@@ -517,6 +517,14 @@ def _check_assertions_and_skips(
     return issues
 
 
+def _next_nonempty_stripped(lines: list[str], start_idx: int) -> str | None:
+    for j in range(start_idx + 1, len(lines)):
+        s = lines[j].strip()
+        if s:
+            return s
+    return None
+
+
 def _check_anti_swallow_and_escape_hatches(
     per_file_diff: dict[str, list[tuple[str, str]]],
 ) -> list[str]:
@@ -543,7 +551,7 @@ def _check_anti_swallow_and_escape_hatches(
                 if re.search(r"\bexcept(?:\s+Exception(?:\s+as\s+\w+)?)?\s*:\s*pass\b", stripped):
                     findings.append(f"{path}: silent except/pass `{stripped[:70]}`")
                 elif re.search(r"\bexcept(?:\s+Exception(?:\s+as\s+\w+)?)?\s*:\s*$", stripped):
-                    if idx + 1 < len(code_added) and code_added[idx + 1].strip() == "pass":
+                    if _next_nonempty_stripped(code_added, idx) == "pass":
                         findings.append(f"{path}: silent except/pass block")
         elif path.endswith((".ts", ".tsx")):
             for line in raw_added:
@@ -557,7 +565,7 @@ def _check_anti_swallow_and_escape_hatches(
                 if re.search(r"\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}", stripped):
                     findings.append(f"{path}: empty catch block")
                 elif re.search(r"\bcatch\s*(?:\([^)]*\))?\s*\{\s*$", stripped):
-                    if idx + 1 < len(code_added) and code_added[idx + 1].strip() == "}":
+                    if _next_nonempty_stripped(code_added, idx) == "}":
                         findings.append(f"{path}: empty catch block")
         elif path.endswith((".java", ".cs")):
             for idx, line in enumerate(code_added):
@@ -565,16 +573,17 @@ def _check_anti_swallow_and_escape_hatches(
                 if re.search(r"\bcatch\s*\([^)]*\)\s*\{\s*\}", stripped):
                     findings.append(f"{path}: empty catch block")
                 elif re.search(r"\bcatch\s*\([^)]*\)\s*\{\s*$", stripped):
-                    if idx + 1 < len(code_added) and code_added[idx + 1].strip() == "}":
+                    if _next_nonempty_stripped(code_added, idx) == "}":
                         findings.append(f"{path}: empty catch block")
         elif path.endswith(".go"):
             for line in raw_added:
                 stripped = line.strip()
                 # Flag bare //nolint or //nolint:<rule> without rationale comment.
-                m = re.search(r"//\s*nolint(?::[a-zA-Z0-9_,]+)?(.*)$", stripped)
+                m = re.search(r"//\s*nolint(?::[a-zA-Z0-9_,-]+)?(.*)$", stripped)
                 if m:
                     tail = m.group(1).strip()
-                    if not tail or (not tail.startswith("//") and len(tail) < 8):
+                    rationale = tail.lstrip("/").strip()
+                    if len(rationale) < 8:
                         findings.append(f"{path}: unjustified //nolint `{stripped[:70]}`")
     return findings
 

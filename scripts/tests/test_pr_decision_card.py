@@ -789,6 +789,145 @@ class TestPrDecisionCard(unittest.TestCase):
         self.assertIn("ERROR_MASKING_OR_ESCAPE_HATCH", dirty_card["findings"])
         self.assertEqual(len(dirty_card["escapeHatchHits"]), 8)
 
+    def test_multiline_comment_or_blank_inside_except_catch_and_hyphenated_nolint(self) -> None:
+        # 1. Commented/blank multi-line silent except/pass and empty catch blocks MUST trigger.
+        swallow_repo = self._init_temp_repo()
+        _write(
+            swallow_repo,
+            "sdks/python/packages/core/src/swallow_multiline.py",
+            "def f() -> None:\n"
+            "    try:\n"
+            "        work()\n"
+            "    except Exception:\n"
+            "        # silently ignore\n"
+            "        pass\n"
+            "\n"
+            "    try:\n"
+            "        work()\n"
+            "    except:\n"
+            "\n"
+            "        pass\n",
+        )
+        _write(
+            swallow_repo,
+            "sdks/typescript/packages/core/src/swallow_multiline.ts",
+            "export function f(): void {\n"
+            "  try {\n"
+            "    work();\n"
+            "  } catch (e) {\n"
+            "    // silently ignore\n"
+            "  }\n"
+            "}\n",
+        )
+        _write(
+            swallow_repo,
+            "sdks/typescript/packages/core/src/swallow_multiline.tsx",
+            "export function g(): void {\n"
+            "  try {\n"
+            "    work();\n"
+            "  } catch {\n"
+            "    /* multi-line\n"
+            "       comment */\n"
+            "  }\n"
+            "}\n",
+        )
+        _write(
+            swallow_repo,
+            "sdks/java/core/src/SwallowMultiline.java",
+            "class SwallowMultiline {\n"
+            "  void f() {\n"
+            "    try {\n"
+            "      work();\n"
+            "    } catch (Exception e) {\n"
+            "      /* ignore */\n"
+            "    }\n"
+            "  }\n"
+            "}\n",
+        )
+        _write(
+            swallow_repo,
+            "sdks/dotnet/src/CloudMigrationBridges.Core/SwallowMultiline.cs",
+            "class SwallowMultiline {\n"
+            "  void F() {\n"
+            "    try {\n"
+            "      Work();\n"
+            "    } catch (Exception e) {\n"
+            "      // ignore\n"
+            "    }\n"
+            "  }\n"
+            "}\n",
+        )
+        _write(
+            swallow_repo,
+            "bridges/internal/ddb/nolint_edge.go",
+            "package ddb\n\nfunc edge() {\n"
+            "\t_ = 1 //nolint:wrap-check-all\n"
+            "\t_ = 2 //nolint:errcheck //\n"
+            "\t_ = 3 //nolint:errcheck // short\n"
+            "}\n",
+        )
+        _write(swallow_repo, "bridges/internal/ddb/nolint_edge_test.go", "package ddb\n")
+        _git(swallow_repo, "add", ".")
+        _git(swallow_repo, "commit", "-m", "multiline swallow with comments and bad nolint edges")
+
+        swallow_card, _ = pr_decision_card.generate_decision_card(swallow_repo, base_ref="staging", head_ref="HEAD")
+        self.assertIn("ERROR_MASKING_OR_ESCAPE_HATCH", swallow_card["findings"])
+        hits = swallow_card["escapeHatchHits"]
+        self.assertEqual(len(hits), 9, f"Unexpected escapeHatchHits: {hits}")
+
+        # 2. Non-empty handlers after comments and justified hyphenated //nolint MUST NOT trigger.
+        clean_repo = self._init_temp_repo()
+        _write(
+            clean_repo,
+            "sdks/python/packages/core/src/handled.py",
+            "def f() -> None:\n"
+            "    try:\n"
+            "        work()\n"
+            "    except Exception as exc:\n"
+            "        # log before rethrowing or handling\n"
+            "        handle(exc)\n",
+        )
+        _write(
+            clean_repo,
+            "sdks/typescript/packages/core/src/handled.ts",
+            "export function f(): void {\n"
+            "  try {\n"
+            "    work();\n"
+            "  } catch (e) {\n"
+            "    // record error\n"
+            "    report(e);\n"
+            "  }\n"
+            "}\n",
+        )
+        _write(
+            clean_repo,
+            "sdks/java/core/src/Handled.java",
+            "class Handled {\n"
+            "  void f() {\n"
+            "    try {\n"
+            "      work();\n"
+            "    } catch (Exception e) {\n"
+            "      /* propagate */\n"
+            "      throw new RuntimeException(e);\n"
+            "    }\n"
+            "  }\n"
+            "}\n",
+        )
+        _write(
+            clean_repo,
+            "bridges/internal/ddb/nolint_hyphen_ok.go",
+            "package ddb\n\nfunc ok() {\n"
+            "\t_ = 1 //nolint:wrap-check-all // intentional wrapper skip here\n"
+            "}\n",
+        )
+        _write(clean_repo, "bridges/internal/ddb/nolint_hyphen_ok_test.go", "package ddb\n")
+        _git(clean_repo, "add", ".")
+        _git(clean_repo, "commit", "-m", "commented real handlers and justified hyphenated nolint")
+
+        clean_card, _ = pr_decision_card.generate_decision_card(clean_repo, base_ref="staging", head_ref="HEAD")
+        self.assertNotIn("ERROR_MASKING_OR_ESCAPE_HATCH", clean_card["findings"])
+        self.assertEqual(clean_card["escapeHatchHits"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
