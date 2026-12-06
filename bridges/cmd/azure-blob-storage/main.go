@@ -21,17 +21,7 @@ import (
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
 	var h *azblob.Handler
-	udkDeriver, err := auth.NewHMACUDKDeriver(nil)
-	if err != nil {
-		bridgeboot.FatalConfigError(err)
-	}
-
-	azureAcct := strings.TrimSpace(os.Getenv("AZURE_STORAGE_ACCOUNT"))
-
 	opts := bridgeboot.Options{
 		BridgeName:          "azure-blob-storage",
 		DefaultListenAddr:   "127.0.0.1:8089",
@@ -39,10 +29,8 @@ func main() {
 		GCPBackendName:      "gcs",
 		PrimaryEmulator:     gcpclient.ServiceStorage,
 		AllowActorTokenOnly: true,
-		UDKDeriver:          udkDeriver,
 		DefaultProtocol:     protocol.ProtocolAzureREST,
 		DefaultAzureSurface: "blob",
-		AzureAccountName:    azureAcct,
 		OperationClassifier: func(r *http.Request, cls protocol.Classification) (cpguard.EvalRequest, bool) {
 			return h.OperationClassifier(r, cls)
 		},
@@ -51,6 +39,19 @@ func main() {
 			h.ServeHTTP(w, r)
 		}),
 	}
+	bridgeboot.HandleCLIFlags(opts)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	udkDeriver, err := auth.NewHMACUDKDeriver(nil)
+	if err != nil {
+		bridgeboot.FatalConfigError(err)
+	}
+
+	azureAcct := strings.TrimSpace(os.Getenv("AZURE_STORAGE_ACCOUNT"))
+	opts.UDKDeriver = udkDeriver
+	opts.AzureAccountName = azureAcct
 
 	cfg, err := bridgeboot.LoadConfig(opts)
 	if err != nil {

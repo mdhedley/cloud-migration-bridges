@@ -111,7 +111,7 @@ func (h *Handler) cognitoInitiateAuth(w http.ResponseWriter, r *http.Request) er
 	switch strings.ToUpper(strings.TrimSpace(req.AuthFlow)) {
 	case "USER_SRP_AUTH":
 		if !h.cfg.AllowSRPChallenge {
-			return cognitoInvalidParam("USER_SRP_AUTH is disabled on this bridge (LIM-T203-01); use USER_PASSWORD_AUTH over TLS or Stage 2 SDK.")
+			return cognitoInvalidParam("USER_SRP_AUTH is disabled on this bridge (LIM-T203-01); use USER_PASSWORD_AUTH over TLS or native Identity Platform SDKs.")
 		}
 		username := strings.TrimSpace(req.AuthParameters["USERNAME"])
 		if username == "" {

@@ -15,24 +15,20 @@ import (
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
-	childCmd, childArgs := serverlessshims.ParseEntrypointArgs(os.Args[1:])
-
 	var (
 		handler    *serverlessshims.Handler
 		dispatcher *serverlessshims.Dispatcher
 	)
 
 	opts := bridgeboot.Options{
-		BridgeName:          "serverless-runtime-shims",
-		DefaultListenAddr:   serverlessshims.DefaultListenAddr,
-		TerraformModule:     "//terraform/modules/serverless-runtime-shims",
-		GCPBackendName:      "cloudrun",
-		EnableSTSBroker:     true,
-		DefaultProtocol:     protocol.ProtocolUnknown,
-		ExtraReadinessPaths: []string{"/_shim/readyz"},
+		BridgeName:           "serverless-runtime-shims",
+		DefaultListenAddr:    serverlessshims.DefaultListenAddr,
+		TerraformModule:      "//terraform/modules/serverless-runtime-shims",
+		GCPBackendName:       "cloudrun",
+		EnableSTSBroker:      true,
+		DefaultProtocol:      protocol.ProtocolUnknown,
+		ExtraReadinessPaths:  []string{"/_shim/readyz"},
+		PassThroughChildArgs: true,
 		SkipAuthFunc: func(r *http.Request, cls protocol.Classification) bool {
 			return handler != nil && handler.SkipAuth(r, cls)
 		},
@@ -52,6 +48,12 @@ func main() {
 			return dispatcher.ReadinessCheck(checkCtx)
 		},
 	}
+	bridgeboot.HandleCLIFlags(opts)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	childCmd, childArgs := serverlessshims.ParseEntrypointArgs(os.Args[1:])
 
 	cfg, err := bridgeboot.LoadConfig(opts)
 	if err != nil {

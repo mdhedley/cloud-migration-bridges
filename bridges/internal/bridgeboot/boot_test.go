@@ -894,7 +894,7 @@ func TestPoolOnlyWorkloadIdentityPoolSkipsLiveSTSClient(t *testing.T) {
 	t.Setenv("BRIDGE_E2E_TEST_JWT_SECRET", "")
 	t.Setenv("MOCKGCP_ENDPOINT", "")
 
-	const poolOnlyID = "projects/828643019387/locations/global/workloadIdentityPools/bridge-federated-test-pool"
+	const poolOnlyID = "projects/000000000000/locations/global/workloadIdentityPools/bridge-federated-test-pool"
 
 	// 1. Pool-only WORKLOAD_IDENTITY_POOL_ID with default GCPEndpoint and no MockGCP must NOT
 	// wire GCPSTSClient (Bearer JWT and AssumeRoleWithWebIdentity succeed with pool attribution).
@@ -1183,4 +1183,163 @@ func TestBridgebootAzureAccountNameCloudRunUDKSAS(t *testing.T) {
 			t.Fatalf("Authenticate UDK SAS (%s) with AZURE_STORAGE_ACCOUNT=customacct failed: %v", target, err)
 		}
 	}
+}
+
+func TestHandleCLIFlagsWithArgs(t *testing.T) {
+	stdOpts := Options{
+		BridgeName:        "aws-dynamodb",
+		DefaultListenAddr: "127.0.0.1:8081",
+		TerraformModule:   "//terraform/modules/aws-dynamodb",
+		GCPBackendName:    "firestore",
+	}
+
+	t.Run("standard_help_flags", func(t *testing.T) {
+		for _, flag := range []string{"--help", "-h", "-help"} {
+			var out, errBuf bytes.Buffer
+			handled, code := HandleCLIFlagsWithArgs(stdOpts, []string{flag}, &out, &errBuf)
+			if !handled || code != 0 {
+				t.Fatalf("flag %s: handled=%v code=%d, want (true, 0)", flag, handled, code)
+			}
+			if errBuf.Len() != 0 {
+				t.Fatalf("flag %s: unexpected stderr %q", flag, errBuf.String())
+			}
+			for _, want := range []string{
+				"aws-dynamodb",
+				"127.0.0.1:8081",
+				"//terraform/modules/aws-dynamodb",
+				"firestore",
+				"--help",
+				"--version",
+			} {
+				if !strings.Contains(out.String(), want) {
+					t.Fatalf("flag %s: stdout missing %q:\n%s", flag, want, out.String())
+				}
+			}
+		}
+	})
+
+	t.Run("standard_version_flags_and_ldflags_normalization", func(t *testing.T) {
+		origVer := Version
+		defer func() { Version = origVer }()
+
+		for _, flag := range []string{"--version", "-v", "-version"} {
+			var out, errBuf bytes.Buffer
+			handled, code := HandleCLIFlagsWithArgs(stdOpts, []string{flag}, &out, &errBuf)
+			if !handled || code != 0 {
+				t.Fatalf("flag %s: handled=%v code=%d, want (true, 0)", flag, handled, code)
+			}
+			if errBuf.Len() != 0 {
+				t.Fatalf("flag %s: unexpected stderr %q", flag, errBuf.String())
+			}
+			if got, want := out.String(), "aws-dynamodb v"+strings.TrimPrefix(origVer, "v")+"\n"; got != want {
+				t.Fatalf("flag %s: got %q, want %q", flag, got, want)
+			}
+		}
+
+		for _, customVer := range []string{"0.6.1", "v0.6.1"} {
+			Version = customVer
+			var out, errBuf bytes.Buffer
+			handled, code := HandleCLIFlagsWithArgs(stdOpts, []string{"--version"}, &out, &errBuf)
+			if !handled || code != 0 {
+				t.Fatalf("Version=%q: handled=%v code=%d, want (true, 0)", customVer, handled, code)
+			}
+			if got, want := out.String(), "aws-dynamodb v0.6.1\n"; got != want {
+				t.Fatalf("Version=%q: got %q, want %q", customVer, got, want)
+			}
+		}
+
+		Version = ""
+		var out, errBuf bytes.Buffer
+		handled, code := HandleCLIFlagsWithArgs(Options{}, []string{"--version"}, &out, &errBuf)
+		if !handled || code != 0 {
+			t.Fatalf("empty Version/BridgeName: handled=%v code=%d", handled, code)
+		}
+		if got, want := out.String(), "gcp-migration-bridge v0.0.0-dev\n"; got != want {
+			t.Fatalf("empty Version/BridgeName: got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("standard_passthrough_and_errors", func(t *testing.T) {
+		for _, args := range [][]string{nil, {}, {"--"}} {
+			var out, errBuf bytes.Buffer
+			handled, code := HandleCLIFlagsWithArgs(stdOpts, args, &out, &errBuf)
+			if handled || code != 0 || out.Len() != 0 || errBuf.Len() != 0 {
+				t.Fatalf("args %v: got (%v, %d, %q, %q), want (false, 0, '', '')", args, handled, code, out.String(), errBuf.String())
+			}
+		}
+
+		var out, errBuf bytes.Buffer
+		handled, code := HandleCLIFlagsWithArgs(stdOpts, []string{"--unknown"}, &out, &errBuf)
+		if !handled || code != 2 || !strings.Contains(errBuf.String(), "unknown flag") || out.Len() != 0 {
+			t.Fatalf("unknown flag: got (%v, %d, %q, %q)", handled, code, out.String(), errBuf.String())
+		}
+
+		out.Reset()
+		errBuf.Reset()
+		handled, code = HandleCLIFlagsWithArgs(stdOpts, []string{"extra"}, &out, &errBuf)
+		if !handled || code != 2 || !strings.Contains(errBuf.String(), "unexpected argument") || out.Len() != 0 {
+			t.Fatalf("unexpected argument: got (%v, %d, %q, %q)", handled, code, out.String(), errBuf.String())
+		}
+	})
+
+	t.Run("serverless_shims_boundary", func(t *testing.T) {
+		shimOpts := Options{
+			BridgeName:           "serverless-runtime-shims",
+			DefaultListenAddr:    "127.0.0.1:8080",
+			TerraformModule:      "//terraform/modules/serverless-runtime-shims",
+			GCPBackendName:       "cloudrun",
+			PassThroughChildArgs: true,
+		}
+
+		// Flags targeting the shim itself (no child command or before "--"/child).
+		shimHandledCases := []struct {
+			args     []string
+			wantCode int
+			wantOut  string
+			wantErr  string
+		}{
+			{args: []string{"--help"}, wantCode: 0, wantOut: "passed verbatim to the child entrypoint"},
+			{args: []string{"-h"}, wantCode: 0, wantOut: "LAMBDA_RUNTIME_LISTEN_ADDR"},
+			{args: []string{"--version"}, wantCode: 0, wantOut: "serverless-runtime-shims v" + strings.TrimPrefix(Version, "v") + "\n"},
+			{args: []string{"-v"}, wantCode: 0, wantOut: "serverless-runtime-shims v" + strings.TrimPrefix(Version, "v") + "\n"},
+			{args: []string{"-h", "--", "/lambda-entrypoint.sh"}, wantCode: 0, wantOut: "serverless-runtime-shims"},
+			{args: []string{"--version", "--", "/app"}, wantCode: 0, wantOut: "serverless-runtime-shims v"},
+			{args: []string{"--help", "/lambda-entrypoint.sh"}, wantCode: 0, wantOut: "serverless-runtime-shims"},
+			{args: []string{"--unknown", "/app"}, wantCode: 2, wantErr: "unknown flag"},
+		}
+		for _, tc := range shimHandledCases {
+			var out, errBuf bytes.Buffer
+			handled, code := HandleCLIFlagsWithArgs(shimOpts, tc.args, &out, &errBuf)
+			if !handled || code != tc.wantCode {
+				t.Fatalf("shim args %v: got (%v, %d), want (true, %d)", tc.args, handled, code, tc.wantCode)
+			}
+			if tc.wantOut != "" && !strings.Contains(out.String(), tc.wantOut) {
+				t.Fatalf("shim args %v: stdout %q missing %q", tc.args, out.String(), tc.wantOut)
+			}
+			if tc.wantErr != "" && !strings.Contains(errBuf.String(), tc.wantErr) {
+				t.Fatalf("shim args %v: stderr %q missing %q", tc.args, errBuf.String(), tc.wantErr)
+			}
+		}
+
+		// Flags belonging to the wrapped child entrypoint MUST NOT be intercepted.
+		childPassThroughCases := [][]string{
+			{"/lambda-entrypoint.sh", "--help"},
+			{"/lambda-entrypoint.sh", "--version"},
+			{"/lambda-entrypoint.sh", "-h"},
+			{"/lambda-entrypoint.sh", "-v"},
+			{"--", "/app", "--version"},
+			{"--", "/app", "--help"},
+			{"--", "--help"},
+			{"--", "--version"},
+			{"/app", "--unknown"},
+			{"--", "/app", "--unknown"},
+		}
+		for _, args := range childPassThroughCases {
+			var out, errBuf bytes.Buffer
+			handled, code := HandleCLIFlagsWithArgs(shimOpts, args, &out, &errBuf)
+			if handled || code != 0 || out.Len() != 0 || errBuf.Len() != 0 {
+				t.Fatalf("child passthrough %v: got (%v, %d, %q, %q), want (false, 0, '', '')", args, handled, code, out.String(), errBuf.String())
+			}
+		}
+	})
 }

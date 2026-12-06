@@ -383,3 +383,78 @@ func TestRunVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestSubcommandHelp(t *testing.T) {
+	cases := []struct {
+		subcmd   string
+		expected []string
+	}{
+		{
+			subcmd:   "scan",
+			expected: []string{"Usage:", "bridge-compass scan", "-runtime-profile", "-manifests-dir", "-format"},
+		},
+		{
+			subcmd:   "replay",
+			expected: []string{"Usage:", "bridge-compass replay", "-capture", "-filter-errors", "-export-repro", "-concurrency"},
+		},
+		{
+			subcmd:   "doctor",
+			expected: []string{"Usage:", "bridge-compass doctor", "-bridge-url", "-config", "-strict", "-output"},
+		},
+		{
+			subcmd:   "init-terraform",
+			expected: []string{"Usage:", "bridge-compass init-terraform", "-out-dir", "-topology", "-manifests-dir"},
+		},
+		{
+			subcmd:   "plan-evolution",
+			expected: []string{"Usage:", "bridge-compass plan-evolution", "-target-stage", "-to-category0", "-metrics-url", "-metrics-snapshot"},
+		},
+	}
+
+	for _, tc := range cases {
+		for _, helpFlag := range []string{"--help", "-h"} {
+			t.Run(tc.subcmd+"_"+helpFlag, func(t *testing.T) {
+				var out, errBuf bytes.Buffer
+				code := run([]string{tc.subcmd, helpFlag}, &out, &errBuf)
+				if code != 0 {
+					t.Fatalf("run(%q, %q) exit=%d stderr=%q", tc.subcmd, helpFlag, code, errBuf.String())
+				}
+				if errBuf.Len() != 0 {
+					t.Fatalf("run(%q, %q) unexpected stderr: %q", tc.subcmd, helpFlag, errBuf.String())
+				}
+				for _, want := range tc.expected {
+					if !strings.Contains(out.String(), want) {
+						t.Fatalf("run(%q, %q) output missing %q:\n%s", tc.subcmd, helpFlag, want, out.String())
+					}
+				}
+			})
+		}
+	}
+
+	for _, args := range [][]string{
+		{"scan", ".", "--help"},
+		{"init-terraform", ".", "-h"},
+		{"plan-evolution", ".", "--help"},
+	} {
+		var out, errBuf bytes.Buffer
+		code := run(args, &out, &errBuf)
+		if code != 0 || errBuf.Len() != 0 || !strings.Contains(out.String(), "Usage:") {
+			t.Fatalf("positional-before-help %v failed: code=%d out=%q err=%q", args, code, out.String(), errBuf.String())
+		}
+	}
+
+	// Non-help invalid flag must still exit 2 and write to stderr.
+	for _, subcmd := range []string{"scan", "replay", "doctor", "init-terraform", "plan-evolution"} {
+		var out, errBuf bytes.Buffer
+		code := run([]string{subcmd, "--no-such-flag"}, &out, &errBuf)
+		if code != 2 {
+			t.Fatalf("%s --no-such-flag exit=%d, want 2", subcmd, code)
+		}
+		if !strings.Contains(errBuf.String(), "invalid flags") {
+			t.Fatalf("%s --no-such-flag expected invalid flags on stderr, got %q", subcmd, errBuf.String())
+		}
+		if out.Len() != 0 {
+			t.Fatalf("%s --no-such-flag unexpected stdout: %q", subcmd, out.String())
+		}
+	}
+}

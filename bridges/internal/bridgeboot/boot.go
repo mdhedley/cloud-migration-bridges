@@ -3,6 +3,7 @@ package bridgeboot
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -47,6 +48,10 @@ type Options struct {
 	BackendReadiness     telemetry.ReadinessCheckFunc
 	Handler              http.Handler
 	ErrorHandler         bridgecore.ErrorHandler
+	// PassThroughChildArgs stops CLI flag scanning at "--" or the first non-flag
+	// positional argument (used by serverless-runtime-shims so wrapped child
+	// entrypoints retain their own --help/--version flags).
+	PassThroughChildArgs bool
 }
 
 // Runtime bundles the initialized bridgecore Pipeline, Server, Telemetry, and helpers.
@@ -412,4 +417,104 @@ func runHooks(hooks []bridgecore.ShutdownHook) error {
 func FatalConfigError(err error) {
 	slog.Error("bridge startup configuration validation failed", "error", err.Error())
 	os.Exit(1)
+}
+
+// HandleCLIFlags inspects os.Args[1:] for --help/-h and --version/-v (and
+// exits via os.Exit when handled). Must be called before LoadConfig.
+func HandleCLIFlags(opts Options) {
+	if handled, code := HandleCLIFlagsWithArgs(opts, os.Args[1:], os.Stdout, os.Stderr); handled {
+		os.Exit(code)
+	}
+}
+
+// HandleCLIFlagsWithArgs processes CLI flags without calling os.Exit,
+// returning (true, exitCode) when the invocation should terminate immediately.
+func HandleCLIFlagsWithArgs(opts Options, args []string, stdout, stderr io.Writer) (bool, int) {
+	if stdout == nil {
+		stdout = os.Stdout
+	}
+	if stderr == nil {
+		stderr = os.Stderr
+	}
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			if opts.PassThroughChildArgs {
+				break
+			}
+			fmt.Fprintf(stderr, "error: unexpected argument %q (run with --help for usage)\n", a)
+			return true, 2
+		}
+		switch a {
+		case "-h", "--help", "-help":
+			PrintUsage(stdout, opts)
+			return true, 0
+		case "-v", "--version", "-version":
+			PrintVersion(stdout, opts)
+			return true, 0
+		default:
+			fmt.Fprintf(stderr, "error: unknown flag %q (run with --help for usage)\n", a)
+			return true, 2
+		}
+	}
+	return false, 0
+}
+
+// PrintVersion writes "<bridge-name> v<version>\n" to w.
+func PrintVersion(w io.Writer, opts Options) {
+	name := strings.TrimSpace(opts.BridgeName)
+	if name == "" {
+		name = "gcp-migration-bridge"
+	}
+	ver := strings.TrimPrefix(strings.TrimSpace(Version), "v")
+	if ver == "" {
+		ver = "0.0.0-dev"
+	}
+	fmt.Fprintf(w, "%s v%s\n", name, ver)
+}
+
+// PrintUsage writes bridge CLI usage, defaults, and canonical env vars to w.
+func PrintUsage(w io.Writer, opts Options) {
+	name := strings.TrimSpace(opts.BridgeName)
+	if name == "" {
+		name = "gcp-migration-bridge"
+	}
+	listen := strings.TrimSpace(opts.DefaultListenAddr)
+	if listen == "" {
+		listen = "127.0.0.1:8080"
+	}
+	if opts.PassThroughChildArgs {
+		fmt.Fprintf(w, "Usage:\n  %s [--help | -h] [--version | -v] [--] [<child-command> [args...]]\n\n", name)
+		fmt.Fprintln(w, "  Arguments after \"--\" or a <child-command> are passed verbatim to the child entrypoint.")
+		fmt.Fprintln(w)
+	} else {
+		fmt.Fprintf(w, "Usage:\n  %s [--help | -h] [--version | -v]\n\n", name)
+	}
+	fmt.Fprintln(w, "Flags:")
+	fmt.Fprintln(w, "  -h, --help      Show this help message and exit")
+	fmt.Fprintln(w, "  -v, --version   Print version information and exit")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Configuration (environment variables):")
+	fmt.Fprintf(w, "  BRIDGE_LISTEN_ADDR   HTTP listen address (default %s)\n", listen)
+	fmt.Fprintln(w, "  AUTH_MODE            FEDERATED_PRINCIPAL | VERIFIED_HMAC_MAPPING | WORKLOAD_PASSTHROUGH")
+	fmt.Fprintln(w, "  GCP_PROJECT_ID       Target Google Cloud project ID")
+	fmt.Fprintln(w, "  GCP_REGION           Target Google Cloud region (default us-central1)")
+	fmt.Fprintln(w, "  SCHEMA_MODE          BILINGUAL_NATIVE | STRICT_ENVELOPE")
+	fmt.Fprintln(w, "  LOG_LEVEL            debug | info | warn | error (default info)")
+	if opts.PassThroughChildArgs {
+		fmt.Fprintln(w, "  LAMBDA_RUNTIME_LISTEN_ADDR  Lambda Runtime API bind address (default 127.0.0.1:9001)")
+		fmt.Fprintln(w, "  SHIM_HTTP_FORMAT     APIGW_V2 | APIGW_V1 | ALB | FUNCTION_URL")
+	}
+	if opts.GCPBackendName != "" || opts.TerraformModule != "" {
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Metadata:")
+		if opts.GCPBackendName != "" {
+			fmt.Fprintf(w, "  GCP Backend:         %s\n", opts.GCPBackendName)
+		}
+		if opts.TerraformModule != "" {
+			fmt.Fprintf(w, "  Terraform Module:    %s\n", opts.TerraformModule)
+		}
+	}
 }

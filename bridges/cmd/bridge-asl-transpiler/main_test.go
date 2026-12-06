@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,5 +46,61 @@ func TestCLIModesAndNegativeInputs(t *testing.T) {
 	_ = os.WriteFile(badJSON, []byte(`{not-valid-json`), 0o644)
 	if code := run([]string{"transpile", "--input", badJSON}); code == 0 {
 		t.Fatalf("expected non-zero exit for bad json")
+	}
+}
+
+func TestCLIVersionAndHelp(t *testing.T) {
+	for _, args := range [][]string{
+		{"--version"},
+		{"-v"},
+		{"transpile", "--version"},
+		{"transpile", "-v"},
+	} {
+		var out, errBuf bytes.Buffer
+		code := runWithIO(args, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("runWithIO(%v) exit=%d stderr=%q", args, code, errBuf.String())
+		}
+		if errBuf.Len() != 0 {
+			t.Fatalf("runWithIO(%v) unexpected stderr %q", args, errBuf.String())
+		}
+		if got, want := strings.TrimSpace(out.String()), "bridge-asl-transpiler v0.5.0"; got != want {
+			t.Fatalf("runWithIO(%v) = %q, want %q", args, got, want)
+		}
+	}
+
+	orig := Version
+	defer func() { Version = orig }()
+	for _, custom := range []string{"1.2.3", "v1.2.3"} {
+		Version = custom
+		var out, errBuf bytes.Buffer
+		code := runWithIO([]string{"--version"}, &out, &errBuf)
+		if code != 0 || errBuf.Len() != 0 {
+			t.Fatalf("Version=%q failed: code=%d stderr=%q", custom, code, errBuf.String())
+		}
+		if got, want := strings.TrimSpace(out.String()), "bridge-asl-transpiler v1.2.3"; got != want {
+			t.Fatalf("Version=%q: got %q, want %q", custom, got, want)
+		}
+	}
+
+	for _, args := range [][]string{
+		{"--help"},
+		{"-h"},
+		{"transpile", "--help"},
+	} {
+		var out, errBuf bytes.Buffer
+		code := runWithIO(args, &out, &errBuf)
+		if code != 0 || errBuf.Len() != 0 {
+			t.Fatalf("help %v failed: code=%d stderr=%q", args, code, errBuf.String())
+		}
+		if !strings.Contains(out.String(), "Usage:") || !strings.Contains(out.String(), "--version") {
+			t.Fatalf("help %v unexpected stdout:\n%s", args, out.String())
+		}
+	}
+
+	var out, errBuf bytes.Buffer
+	code := runWithIO([]string{"--bogus"}, &out, &errBuf)
+	if code != 1 || out.Len() != 0 || !strings.Contains(errBuf.String(), "unsupported flag") {
+		t.Fatalf("invalid flag: code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
 }
