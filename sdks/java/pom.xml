@@ -21,6 +21,21 @@
         </license>
     </licenses>
 
+    <scm>
+        <connection>scm:git:https://github.com/mdhedley/cloud-migration-bridges.git</connection>
+        <developerConnection>scm:git:ssh://git@github.com/mdhedley/cloud-migration-bridges.git</developerConnection>
+        <url>https://github.com/mdhedley/cloud-migration-bridges</url>
+        <tag>HEAD</tag>
+    </scm>
+
+    <developers>
+        <developer>
+            <id>mdhedley</id>
+            <name>mdhedley</name>
+            <url>https://github.com/mdhedley</url>
+        </developer>
+    </developers>
+
     <modules>
         <module>core</module>
         <module>aws-dynamodb</module>

@@ -6,12 +6,21 @@ build-backend = "hatchling.build"
 name = "cloud-migration-bridges-azure-servicebus-queues"
 version = "0.5.0"
 description = "Stage 2 source-compatible Azure Service Bus & Azure Queue Storage wrappers backed by Cloud Pub/Sub with 4-layer audit attribution"
+readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
+authors = [
+    { name = "mdhedley" },
+]
 dependencies = [
     "cloud-migration-bridges-core",
     "google-cloud-pubsub>=2.23,<3",
 ]
+
+[project.urls]
+Homepage = "https://github.com/mdhedley/cloud-migration-bridges"
+Repository = "https://github.com/mdhedley/cloud-migration-bridges"
+Issues = "https://github.com/mdhedley/cloud-migration-bridges/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/cloud_migration_bridges"]

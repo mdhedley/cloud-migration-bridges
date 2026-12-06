@@ -3,6 +3,13 @@
   "version": "0.5.0",
   "description": "Core SchemaMode, 4-layer audit attribution, trace normalization, and BridgeClient primitives for Cloud Migration Bridges TypeScript SDKs",
   "license": "Apache-2.0",
+  "author": "mdhedley",
+  "homepage": "https://github.com/mdhedley/cloud-migration-bridges/tree/main/sdks/typescript/packages/core#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mdhedley/cloud-migration-bridges.git",
+    "directory": "sdks/typescript/packages/core"
+  },
   "type": "module",
   "engines": {
     "node": ">=20.0.0"

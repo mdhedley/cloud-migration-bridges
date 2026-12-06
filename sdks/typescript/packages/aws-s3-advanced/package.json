@@ -3,6 +3,13 @@
   "version": "0.5.0",
   "description": "Stage 2 source-compatible AWS S3 Advanced SDK backed by Cloud Storage with 4-layer audit attribution",
   "license": "Apache-2.0",
+  "author": "mdhedley",
+  "homepage": "https://github.com/mdhedley/cloud-migration-bridges/tree/main/sdks/typescript/packages/aws-s3-advanced#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mdhedley/cloud-migration-bridges.git",
+    "directory": "sdks/typescript/packages/aws-s3-advanced"
+  },
   "type": "module",
   "engines": {
     "node": ">=20.0.0"

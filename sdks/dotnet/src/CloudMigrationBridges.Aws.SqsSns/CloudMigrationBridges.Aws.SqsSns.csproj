@@ -2,6 +2,8 @@
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <PackageId>CloudMigrationBridges.Aws.SqsSns</PackageId>
+    <Description>Stage 2 source-compatible AWS SQS and SNS .NET SDK wrappers backed by Google Cloud Pub/Sub with Wasm filter-policy evaluation, receipt codecs, and 4-layer audit attribution</Description>
   </PropertyGroup>
 
   <ItemGroup>
@@ -10,5 +12,9 @@
 
   <ItemGroup>
     <ProjectReference Include="..\CloudMigrationBridges.Core\CloudMigrationBridges.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 </Project>

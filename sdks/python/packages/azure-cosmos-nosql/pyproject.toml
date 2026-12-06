@@ -6,12 +6,21 @@ build-backend = "hatchling.build"
 name = "cloud-migration-bridges-azure-cosmos-nosql"
 version = "0.5.0"
 description = "Stage 2 source-compatible Azure Cosmos DB NoSQL & Azure Table API wrapper backed by Cloud Firestore with 4-layer audit attribution"
+readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
+authors = [
+    { name = "mdhedley" },
+]
 dependencies = [
     "cloud-migration-bridges-core",
     "google-cloud-firestore>=2.19,<3",
 ]
+
+[project.urls]
+Homepage = "https://github.com/mdhedley/cloud-migration-bridges"
+Repository = "https://github.com/mdhedley/cloud-migration-bridges"
+Issues = "https://github.com/mdhedley/cloud-migration-bridges/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/cloud_migration_bridges"]
