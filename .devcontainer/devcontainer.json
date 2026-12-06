@@ -1,0 +1,59 @@
+{
+  "name": "cloud-migration-bridges (Go 1.24 / Python 3.12 / Node 22 / Java 21 / .NET 8 / Terraform 1.9.8)",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+  "features": {
+    "ghcr.io/devcontainers/features/go:1": {
+      "version": "1.24"
+    },
+    "ghcr.io/devcontainers/features/python:1": {
+      "version": "3.12",
+      "installTools": false
+    },
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "22"
+    },
+    "ghcr.io/devcontainers/features/java:1": {
+      "version": "21",
+      "jdkDistro": "tem",
+      "installMaven": "true"
+    },
+    "ghcr.io/devcontainers/features/dotnet:1": {
+      "version": "8.0"
+    },
+    "ghcr.io/devcontainers/features/terraform:1": {
+      "version": "1.9.8",
+      "tflint": "latest"
+    },
+    "ghcr.io/devcontainers/features/docker-outside-of-docker:1": {
+      "moby": false
+    }
+  },
+  "containerEnv": {
+    "GOTOOLCHAIN": "local",
+    "PYTHONDONTWRITEBYTECODE": "1"
+  },
+  "postCreateCommand": "bash -lc 'set -euo pipefail; npm install -g pnpm@9; python3 -m pip install --user --upgrade uv ruff pyright; go version; python3 --version; node --version; pnpm --version; java -version; dotnet --version; terraform version'",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "golang.go",
+        "ms-python.python",
+        "charliermarsh.ruff",
+        "ms-python.vscode-pyright",
+        "dbaeumer.vscode-eslint",
+        "vscjava.vscode-java-pack",
+        "ms-dotnettools.csdevkit",
+        "hashicorp.terraform",
+        "editorconfig.editorconfig",
+        "redhat.vscode-yaml",
+        "ms-azuretools.vscode-docker"
+      ],
+      "settings": {
+        "go.toolsManagement.autoUpdate": false,
+        "files.eol": "\n",
+        "editor.formatOnSave": true
+      }
+    }
+  },
+  "remoteUser": "vscode"
+}

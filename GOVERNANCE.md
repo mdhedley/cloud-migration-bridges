@@ -13,6 +13,16 @@
   - `bridge-compass`, Manifests, Compatibility Portal & Maintainer Automation (`tools/bridge-compass/`, `tools/maintbot/`, `manifests/`, `docs/portal/`, `scripts/`)
 - **Steering Maintainers:** Oversee architectural invariants, cross-stage bilingual compatibility guarantees, certified `staging → main` release train promotions, security releases, and roadmap prioritization.
 
+### Current Maintainers
+
+- **Lead / Steering Maintainer:** [`@mdhedley`](https://github.com/mdhedley) — overall project stewardship, architectural invariants, `staging → main` release train promotions, security response, and initial subsystem oversight across `bridges/`, `sdks/`, `terraform/modules/`, `tools/bridge-compass/`, `manifests/`, and `docs/portal/`.
+
+### Becoming a Subsystem Maintainer
+
+Contributors who demonstrate sustained, high-quality pull requests targeting `staging` and consistent architectural judgment in a pillar (Go bridges, Stage 2 SDKs, Terraform modules, `bridge-compass`/portal, or conformance) may be nominated—or self-nominate—for Subsystem Maintainer status via a pull request updating this file, approved by the Steering Maintainer.
+
+Community expectations, security reporting, and support triage channels are documented in [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md), [`SECURITY.md`](SECURITY.md), and [`SUPPORT.md`](SUPPORT.md).
+
 ## 2. Decision Making, Release Train & RFC Process
 
 1. **Routine Changes** (bug fixes, adding already-specified operations, documentation clarifications) target `staging`, require approval from at least one Subsystem Maintainer, and must pass the path-filtered `ci-gate` + `Tier-A Parity Gate`. Certified `staging` states promote to `main` via `staging → main` promotion PRs (`base-branch-guard`).
@@ -41,4 +51,4 @@ To prevent maintenance-surface explosion and keep reliability high across releas
    - Retiring a bridge because Google Cloud shipped general-availability (GA) native protocol compatibility (**Category 0**) is an explicit project success milestone.
    - Upon GA of a Category 0 native GCP capability, the corresponding manifest transitions to `"lifecycleStatus": "maintenance_category0_available"` with `"category0Target"` metadata, `bridge-compass scan` automatically steers new migrations to `PASS_NATIVE_GCP`, `bridge-compass plan-evolution --to-category0` generates the native graduation checklist (`resources_only`), and existing bridge users receive **at least 12 months (or 2 minor release cycles)** of security and bug-fix support before deprecation/archival.
 5. **Clean-Room Permissive Test Corpus Licensing (`conformance/`):**
-   - External query, expression, filter, or application conformance suites imported into `conformance/` MUST originate exclusively from repositories under `Apache-2.0`, `MIT`, `MIT-0`, or `BSD-3-Clause` licenses with preserved attribution in `THIRD_PARTY_NOTICES.md`. Importing or translating test cases from copyleft (`AGPL-3.0`/`GPL`) or source-available (`SSPL`/`BSL`) repositories is strictly prohibited.
+   - External query, expression, filter, or application conformance suites imported into `conformance/` MUST originate exclusively from repositories under `Apache-2.0`, `MIT`, `MIT-0`, or `BSD-3-Clause` licenses with preserved attribution in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and [`NOTICE`](NOTICE). Importing or translating test cases from copyleft (`AGPL-3.0`/`GPL`) or source-available (`SSPL`/`BSL`) repositories is strictly prohibited.

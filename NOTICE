@@ -1,0 +1,23 @@
+cloud-migration-bridges
+https://github.com/mdhedley/cloud-migration-bridges
+Copyright 2026 cloud-migration-bridges Contributors
+
+This product includes software developed by the cloud-migration-bridges
+Contributors, licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-Party Conformance Corpus & Dependency Attributions:
+Portions of the clean-room conformance test suites and vector corpora
+incorporate normalized fixtures derived from permissively licensed upstream
+open-source projects (Apache-2.0, MIT, MIT-0, BSD-3-Clause). Full upstream
+repository URLs, pinned commit SHAs, SPDX identifiers, and copyright notices
+are documented in THIRD_PARTY_NOTICES.md and the per-suite notice files under
+conformance/.
+
+Trademark Notice:
+cloud-migration-bridges is an independent open-source interoperability project
+and is not affiliated with, endorsed by, or a product of Google LLC, Amazon
+Web Services, Inc., or Microsoft Corporation. AWS, Amazon DynamoDB, Amazon S3,
+Amazon SQS, Amazon SNS, Microsoft Azure, Azure Cosmos DB, Google Cloud, Cloud
+Firestore, Cloud Spanner, Cloud Pub/Sub, Cloud Storage, and related names are
+trademarks of their respective owners, used strictly for nominative protocol
+and API compatibility identification.

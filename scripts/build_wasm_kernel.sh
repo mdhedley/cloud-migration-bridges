@@ -9,6 +9,30 @@ OUT_WASM="${OUT_DIR}/bridge-kernel.wasm"
 OUT_SHA="${OUT_DIR}/bridge-kernel.sha256"
 MAX_GZIP_BYTES=2097152
 
+sha256_file() {
+  local target="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$target" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$target" | awk '{print $1}'
+  else
+    echo "ERROR: neither 'sha256sum' nor 'shasum' found in PATH" >&2
+    return 1
+  fi
+}
+
+sha256_check() {
+  local sha_file="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum -c "$sha_file"
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 -c "$sha_file"
+  else
+    echo "ERROR: neither 'sha256sum' nor 'shasum' found in PATH" >&2
+    return 1
+  fi
+}
+
 CHECK_MODE=false
 for arg in "$@"; do
   case "$arg" in
@@ -82,7 +106,7 @@ wasm-opt -O3 --enable-bulk-memory --enable-sign-ext \
 
 RAW_BYTES="$(wc -c < "${TMP_DIR}/bridge-kernel.wasm" | tr -d ' ')"
 GZIP_BYTES="$(gzip -9 -c "${TMP_DIR}/bridge-kernel.wasm" | wc -c | tr -d ' ')"
-BUILT_SHA="$(sha256sum "${TMP_DIR}/bridge-kernel.wasm" | awk '{print $1}')"
+BUILT_SHA="$(sha256_file "${TMP_DIR}/bridge-kernel.wasm")"
 
 echo "Built bridge-kernel.wasm: raw=${RAW_BYTES} bytes, gzip-9=${GZIP_BYTES} bytes, sha256=${BUILT_SHA}"
 
@@ -101,9 +125,9 @@ if [ "$CHECK_MODE" = true ]; then
     exit 1
   fi
 
-  (cd "$OUT_DIR" && sha256sum -c "$(basename "$OUT_SHA")")
+  (cd "$OUT_DIR" && sha256_check "$(basename "$OUT_SHA")")
 
-  EXISTING_SHA="$(sha256sum "$OUT_WASM" | awk '{print $1}')"
+  EXISTING_SHA="$(sha256_file "$OUT_WASM")"
   RECORDED_SHA="$(awk '{print $1}' "$OUT_SHA")"
   if [ "$BUILT_SHA" != "$EXISTING_SHA" ] || [ "$BUILT_SHA" != "$RECORDED_SHA" ]; then
     echo "ERROR: deterministic build mismatch!" >&2
@@ -126,5 +150,5 @@ fi
 mkdir -p "$OUT_DIR"
 cp "${TMP_DIR}/bridge-kernel.wasm" "$OUT_WASM"
 printf '%s  bridge-kernel.wasm\n' "$BUILT_SHA" > "$OUT_SHA"
-(cd "$OUT_DIR" && sha256sum -c "$(basename "$OUT_SHA")")
+(cd "$OUT_DIR" && sha256_check "$(basename "$OUT_SHA")")
 echo "Wrote ${OUT_WASM} and ${OUT_SHA}"
