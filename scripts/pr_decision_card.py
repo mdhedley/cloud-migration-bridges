@@ -255,32 +255,36 @@ def _parse_diff_per_file(diff_text: str) -> dict[str, list[tuple[str, str]]]:
     """Return {path: [('+'|'-', line_content), ...]} per file from unified diff."""
     per_file: dict[str, list[tuple[str, str]]] = {}
     current_file: str | None = None
+    in_hunk = False
     for line in diff_text.splitlines():
         if line.startswith("diff --git "):
             current_file = None
+            in_hunk = False
             continue
-        if line.startswith("+++ "):
-            target = line[4:].strip()
-            if target == "/dev/null":
-                if current_file is not None:
+        if not in_hunk:
+            if line.startswith("+++ "):
+                target = line[4:].strip()
+                if target == "/dev/null":
+                    if current_file is not None:
+                        per_file.setdefault(current_file, [])
+                else:
+                    if target.startswith("b/"):
+                        target = target[2:]
+                    current_file = _norm(target)
                     per_file.setdefault(current_file, [])
-            else:
-                if target.startswith("b/"):
-                    target = target[2:]
-                current_file = _norm(target)
-                per_file.setdefault(current_file, [])
-            continue
-        if line.startswith("--- "):
-            if current_file is None:
-                src = line[4:].strip()
-                if src != "/dev/null":
-                    if src.startswith("a/"):
-                        src = src[2:]
-                    current_file = _norm(src)
-            continue
+                continue
+            if line.startswith("--- "):
+                if current_file is None:
+                    src = line[4:].strip()
+                    if src != "/dev/null":
+                        if src.startswith("a/"):
+                            src = src[2:]
+                        current_file = _norm(src)
+                continue
         if line.startswith("@@"):
+            in_hunk = True
             continue
-        if current_file is not None:
+        if in_hunk and current_file is not None:
             if line.startswith("+"):
                 per_file.setdefault(current_file, []).append(("+", line[1:]))
             elif line.startswith("-"):
@@ -524,32 +528,48 @@ def _check_anti_swallow_and_escape_hatches(
         # Do not flag scanner test fixtures or the scanner itself for mentioning forbidden patterns.
         if path in ("scripts/pr_decision_card.py",) or path.startswith("scripts/tests/"):
             continue
-        added = [line for sign, line in entries if sign == "+"]
-        for idx, line in enumerate(added):
-            stripped = line.strip()
-            if path.endswith(".py"):
+        raw_added = [line for sign, line in entries if sign == "+"]
+        if not raw_added:
+            continue
+        code_added = _strip_comments_from_diff_lines(raw_added, path)
+
+        if path.endswith(".py"):
+            for line in raw_added:
+                stripped = line.strip()
+                if re.search(r"#\s*type:\s*ignore\b", stripped):
+                    findings.append(f"{path}: `# type: ignore` escape hatch")
+            for idx, line in enumerate(code_added):
+                stripped = line.strip()
                 if re.search(r"\bexcept(?:\s+Exception(?:\s+as\s+\w+)?)?\s*:\s*pass\b", stripped):
                     findings.append(f"{path}: silent except/pass `{stripped[:70]}`")
                 elif re.search(r"\bexcept(?:\s+Exception(?:\s+as\s+\w+)?)?\s*:\s*$", stripped):
-                    if idx + 1 < len(added) and added[idx + 1].strip() == "pass":
+                    if idx + 1 < len(code_added) and code_added[idx + 1].strip() == "pass":
                         findings.append(f"{path}: silent except/pass block")
-                if re.search(r"#\s*type:\s*ignore\b", stripped):
-                    findings.append(f"{path}: `# type: ignore` escape hatch")
-            elif path.endswith((".ts", ".tsx")):
-                if re.search(r":\s*any\b|\bas\s+any\b|@ts-ignore\b", stripped):
+        elif path.endswith((".ts", ".tsx")):
+            for line in raw_added:
+                stripped = line.strip()
+                if re.search(r"@ts-ignore\b", stripped):
+                    findings.append(f"{path}: TypeScript escape hatch `{stripped[:70]}`")
+            for idx, line in enumerate(code_added):
+                stripped = line.strip()
+                if re.search(r":\s*any\b|\bas\s+any\b", stripped):
                     findings.append(f"{path}: TypeScript escape hatch `{stripped[:70]}`")
                 if re.search(r"\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}", stripped):
                     findings.append(f"{path}: empty catch block")
                 elif re.search(r"\bcatch\s*(?:\([^)]*\))?\s*\{\s*$", stripped):
-                    if idx + 1 < len(added) and added[idx + 1].strip() == "}":
+                    if idx + 1 < len(code_added) and code_added[idx + 1].strip() == "}":
                         findings.append(f"{path}: empty catch block")
-            elif path.endswith((".java", ".cs")):
+        elif path.endswith((".java", ".cs")):
+            for idx, line in enumerate(code_added):
+                stripped = line.strip()
                 if re.search(r"\bcatch\s*\([^)]*\)\s*\{\s*\}", stripped):
                     findings.append(f"{path}: empty catch block")
                 elif re.search(r"\bcatch\s*\([^)]*\)\s*\{\s*$", stripped):
-                    if idx + 1 < len(added) and added[idx + 1].strip() == "}":
+                    if idx + 1 < len(code_added) and code_added[idx + 1].strip() == "}":
                         findings.append(f"{path}: empty catch block")
-            elif path.endswith(".go"):
+        elif path.endswith(".go"):
+            for line in raw_added:
+                stripped = line.strip()
                 # Flag bare //nolint or //nolint:<rule> without rationale comment.
                 m = re.search(r"//\s*nolint(?::[a-zA-Z0-9_,]+)?(.*)$", stripped)
                 if m:

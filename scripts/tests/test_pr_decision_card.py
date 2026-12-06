@@ -649,6 +649,146 @@ class TestPrDecisionCard(unittest.TestCase):
         self.assertTrue(card["comprehensionOverload"])
         self.assertIn("COMPREHENSION_OVERLOAD", card["findings"])
 
+    def test_hunk_lines_starting_with_plus_plus_or_minus_minus_do_not_corrupt_diff_parsing(self) -> None:
+        # 1. Added `++ header` above `const leak = "E2E_SECRET"` in same hunk still triggers PRODUCTION_TEST_FIXTURE_LEAK.
+        leak_repo = self._init_temp_repo()
+        _write(
+            leak_repo,
+            "bridges/internal/ddb/catalog.go",
+            'package ddb\n\nconst existing = "e2e"\n'
+            'const doc = `\n++ header\n`\n'
+            'const leak = "E2E_SECRET"\n'
+            'func f() {}\n',
+        )
+        _git(leak_repo, "add", ".")
+        _git(leak_repo, "commit", "-m", "add ++ header above fixture leak")
+        leak_card, _ = pr_decision_card.generate_decision_card(leak_repo, base_ref="staging", head_ref="HEAD")
+        self.assertIn("PRODUCTION_TEST_FIXTURE_LEAK", leak_card["findings"])
+        self.assertTrue(any("bridges/internal/ddb/catalog.go" in hit for hit in leak_card["fixtureLeaks"]))
+
+        # 2. Added `++ note` above removed assertion in same hunk still triggers ASSERTION_REMOVED.
+        assert_repo = self._init_temp_repo()
+        _write(
+            assert_repo,
+            "bridges/internal/ddb/catalog_test.go",
+            'package ddb\n\nimport "testing"\n\nfunc TestF(t *testing.T) {\n'
+            '\t_ = `\n++ note about counter\n`\n'
+            '}\n',
+        )
+        _git(assert_repo, "add", ".")
+        _git(assert_repo, "commit", "-m", "add ++ line and remove assertion in same hunk")
+        assert_card, _ = pr_decision_card.generate_decision_card(assert_repo, base_ref="staging", head_ref="HEAD")
+        self.assertIn("ASSERTION_REMOVED", assert_card["findings"])
+
+        # 3. Removed `-- removed` line in a golden vector hunk still triggers GOLDEN_VECTOR_MUTATED.
+        gv_repo = self._init_temp_repo()
+        _git(gv_repo, "checkout", "staging")
+        _write(
+            gv_repo,
+            "conformance/vectors/queries/ddb-expr.golden.sql",
+            "SELECT 1;\n-- removed vector line\nSELECT 2;\n",
+        )
+        _git(gv_repo, "add", ".")
+        _git(gv_repo, "commit", "-m", "seed sql golden vector")
+        _git(gv_repo, "checkout", "-b", "mutate-sql-vector")
+        _write(
+            gv_repo,
+            "conformance/vectors/queries/ddb-expr.golden.sql",
+            "SELECT 1;\n++ header\nSELECT 2;\n",
+        )
+        _git(gv_repo, "add", ".")
+        _git(gv_repo, "commit", "-m", "remove -- line and add ++ line in golden vector")
+        gv_card, _ = pr_decision_card.generate_decision_card(gv_repo, base_ref="staging", head_ref="HEAD")
+        self.assertIn("GOLDEN_VECTOR_MUTATED", gv_card["findings"])
+        self.assertTrue(any("ddb-expr.golden.sql" in m for m in gv_card["goldenVectorMutations"]))
+
+        # 4. Direct _parse_diff_per_file check with +++ / --- inside a hunk.
+        synthetic_diff = (
+            "diff --git a/conformance/vectors/queries/ddb-expr.golden.json b/conformance/vectors/queries/ddb-expr.golden.json\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/conformance/vectors/queries/ddb-expr.golden.json\n"
+            "+++ b/conformance/vectors/queries/ddb-expr.golden.json\n"
+            "@@ -1,2 +1,2 @@\n"
+            "--- removed\n"
+            "+++ header\n"
+        )
+        parsed = pr_decision_card._parse_diff_per_file(synthetic_diff)
+        self.assertEqual(
+            parsed,
+            {"conformance/vectors/queries/ddb-expr.golden.json": [("-", "-- removed"), ("+", "++ header")]},
+        )
+        muts = pr_decision_card._check_golden_vector_mutations([], parsed, repo_root=None)
+        self.assertEqual(len(muts), 1)
+        self.assertIn("-- removed", muts[0])
+
+    def test_anti_swallow_and_escape_hatch_ignores_comments_but_flags_directives_and_code(self) -> None:
+        # 1. Comments mentioning `: any`, `as any`, `catch () {}`, `except Exception: pass` MUST NOT trigger.
+        clean_repo = self._init_temp_repo()
+        _write(
+            clean_repo,
+            "sdks/typescript/packages/core/src/comments.ts",
+            "// Do not use : any or as any in public types.\n"
+            "/* Never write try {} catch () {} or catch (e) {} */\n"
+            "// catch (e) {\n"
+            "// }\n"
+            "export const ok: number = 1;\n",
+        )
+        _write(
+            clean_repo,
+            "sdks/python/packages/core/src/comments.py",
+            "# Never write except Exception: pass in handlers.\n"
+            "# except:\n"
+            "#     pass\n"
+            "def ok() -> int:\n    return 1\n",
+        )
+        _write(
+            clean_repo,
+            "sdks/java/core/src/Comments.java",
+            "// Avoid catch (Exception e) {} empty handlers\n"
+            "class Comments {\n  /* catch (Exception e) {} */\n  int ok() { return 1; }\n}\n",
+        )
+        _write(
+            clean_repo,
+            "bridges/internal/ddb/nolint_ok.go",
+            "package ddb\n\nfunc ok() {\n\t_ = 1 //nolint:errcheck // intentional best-effort cleanup\n}\n",
+        )
+        _write(clean_repo, "bridges/internal/ddb/nolint_ok_test.go", "package ddb\n")
+        _git(clean_repo, "add", ".")
+        _git(clean_repo, "commit", "-m", "comments mentioning escape hatches and justified nolint")
+
+        clean_card, _ = pr_decision_card.generate_decision_card(clean_repo, base_ref="staging", head_ref="HEAD")
+        self.assertNotIn("ERROR_MASKING_OR_ESCAPE_HATCH", clean_card["findings"])
+        self.assertEqual(clean_card["escapeHatchHits"], [])
+
+        # 2. Real escape hatches and comment directives MUST still trigger.
+        dirty_repo = self._init_temp_repo()
+        _write(
+            dirty_repo,
+            "sdks/typescript/packages/core/src/dirty.ts",
+            "// @" + "ts-ignore\n"
+            "export const a: any = 1;\n"
+            "export const b = (1 as any);\n"
+            "export function c(): void { try {} catch (e) {} }\n",
+        )
+        _write(
+            dirty_repo,
+            "sdks/python/packages/core/src/dirty.py",
+            "x = 1  # type: ignore\n"
+            "def f() -> None:\n    try:\n        pass\n    except Exception: pass\n",
+        )
+        _write(
+            dirty_repo,
+            "bridges/internal/ddb/nolint_bad.go",
+            "package ddb\n\nfunc bad() {\n\t_ = 1 //nolint\n\t_ = 2 // nolint:errcheck\n}\n",
+        )
+        _write(dirty_repo, "bridges/internal/ddb/nolint_bad_test.go", "package ddb\n")
+        _git(dirty_repo, "add", ".")
+        _git(dirty_repo, "commit", "-m", "real escape hatches and directives")
+
+        dirty_card, _ = pr_decision_card.generate_decision_card(dirty_repo, base_ref="staging", head_ref="HEAD")
+        self.assertIn("ERROR_MASKING_OR_ESCAPE_HATCH", dirty_card["findings"])
+        self.assertEqual(len(dirty_card["escapeHatchHits"]), 8)
+
 
 if __name__ == "__main__":
     unittest.main()

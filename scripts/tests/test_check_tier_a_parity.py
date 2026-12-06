@@ -334,6 +334,31 @@ class TestCheckTierAParity(unittest.TestCase):
         self.assertEqual(errors2, [])
         self.assertEqual(set(exemptions2.keys()), {"aws-s3-advanced"})
 
+    def test_unclosed_html_comment_in_code_fence_or_inline_code_does_not_hide_trailers(self) -> None:
+        pr_body = (
+            "Example HTML snippet:\n"
+            "```html\n"
+            "<!-- unclosed comment inside fenced code block\n"
+            "```\n"
+            "Also mention `<!--` in inline code and `` `<!--` `` double-backtick code.\n"
+            "Tier-A-Sync-Exempt: aws-dynamodb | docs-or-refactor-no-behavior-change | "
+            "Valid exemption after fenced and inline code spans.\n"
+        )
+        exemptions, errors = check_tier_a_parity.parse_exemptions(pr_body)
+        self.assertEqual(errors, [])
+        self.assertEqual(set(exemptions.keys()), {"aws-dynamodb"})
+
+        tilde_fence = (
+            "~~~markdown\n"
+            "<!-- unclosed inside tilde fence\n"
+            "~~~\n"
+            "Tier-A-Sync-Exempt: secrets-config-kms | stage1-wire-only | "
+            "Valid exemption after tilde fenced code block.\n"
+        )
+        exemptions2, errors2 = check_tier_a_parity.parse_exemptions(tilde_fence)
+        self.assertEqual(errors2, [])
+        self.assertEqual(set(exemptions2.keys()), {"secrets-config-kms"})
+
 
 if __name__ == "__main__":
     unittest.main()

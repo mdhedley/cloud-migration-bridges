@@ -645,6 +645,13 @@ class TestCanaryOrchestration(unittest.TestCase):
         self.assertIn("?sig=[REDACTED] failed", report)
         self.assertNotIn("secret123", report)
 
+    def test_main_rejects_empty_languages_flag(self) -> None:
+        for arg in ("", " , "):
+            with mock.patch.object(run_canary, "run_canary") as mock_run:
+                rc = run_canary.main(["--languages", arg])
+            self.assertEqual(rc, 2)
+            mock_run.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

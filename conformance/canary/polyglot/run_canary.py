@@ -1602,7 +1602,7 @@ def run_canary(
     return 0 if not invariant_errors else 1
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Polyglot SDK Wire-Tap Canary")
     parser.add_argument(
         "--unpinned",
@@ -1617,9 +1617,12 @@ def main() -> int:
     parser.add_argument("--report-out", type=Path, default=None, help="Markdown report output path")
     parser.add_argument("--wire-dump-out", type=Path, default=None, help="Sanitized JSON dump path")
     parser.add_argument("--timeout-sec", type=int, default=120, help="Per-language execution timeout")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     langs = [x.strip() for x in args.languages.split(",") if x.strip()]
+    if not langs:
+        print(f"No languages specified; valid: {LANGUAGES}", file=sys.stderr)
+        return 2
     for lang in langs:
         if lang not in LANGUAGES:
             print(f"Unsupported language {lang!r}; valid: {LANGUAGES}", file=sys.stderr)
