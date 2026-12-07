@@ -841,7 +841,9 @@
       "$" +
       segs
         .map(function (s) {
-          return /^[A-Za-z_][A-Za-z0-9_]*$/.test(s) ? "." + s : '["' + s.replace(/"/g, '\\"') + '"]';
+          return /^[A-Za-z_][A-Za-z0-9_]*$/.test(s)
+            ? "." + s
+            : '["' + s.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"]';
         })
         .join("")
     );

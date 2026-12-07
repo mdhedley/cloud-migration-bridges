@@ -105,8 +105,9 @@ class AuditActor:
     def __repr__(self) -> str:
         token_display = "[REDACTED]" if self.oidc_token else ""
         return (
-            f"AuditActor(actor={self.actor!r}, oid={self.oid!r}, reason={self.reason!r}, "
-            f"oidc_token={token_display!r}, tenant={self.tenant!r}, src_op={self.src_op!r}, "
+            f"AuditActor(actor={self.actor!r}, oid={self.oid!r}, "
+            f"reason={self.reason!r}, oidc_token={token_display!r}, "
+            f"tenant={self.tenant!r}, src_op={self.src_op!r}, "
             f"trace_id={self.trace_id!r}, auth_mode={self.auth_mode.value!r}, "
             f"actor_verified={self.actor_verified!r}, cloud={self.cloud!r}, "
             f"arn={self.arn!r}, access_key_id={self.access_key_id!r})"
@@ -192,11 +193,15 @@ def format_workforce_principal(workforce_pool_id: str, subject: str) -> str:
         if "/subject/" in pool:
             return pool
         return f"{pool}/subject/{sub}"
-    if pool.startswith("iam.googleapis.com/"):
+    host, sep, _ = pool.partition("/")
+    if sep and host == "iam.googleapis.com":
         return f"principal://{pool}/subject/{sub}"
     if "workforcePools/" in pool:
         return f"principal://iam.googleapis.com/{pool}/subject/{sub}"
-    return f"principal://iam.googleapis.com/locations/global/workforcePools/{pool}/subject/{sub}"
+    return (
+        f"principal://iam.googleapis.com/locations/global/"
+        f"workforcePools/{pool}/subject/{sub}"
+    )
 
 
 def format_workload_principal(workload_pool_id: str, subject: str) -> str:
@@ -208,7 +213,8 @@ def format_workload_principal(workload_pool_id: str, subject: str) -> str:
         if "/subject/" in pool:
             return pool
         return f"{pool}/subject/{sub}"
-    if pool.startswith("iam.googleapis.com/"):
+    host, sep, _ = pool.partition("/")
+    if sep and host == "iam.googleapis.com":
         return f"principal://{pool}/subject/{sub}"
     return f"principal://iam.googleapis.com/{pool}/subject/{sub}"
 
@@ -366,7 +372,10 @@ def should_emit_audit_record(
         return True
     cat_val = category.value if isinstance(category, OperationCategory) else category
     if prof == AuditProfile.MINIMAL:
-        return cat_val in (OperationCategory.ADMIN_READ.value, OperationCategory.ADMIN_WRITE.value)
+        return cat_val in (
+            OperationCategory.ADMIN_READ.value,
+            OperationCategory.ADMIN_WRITE.value,
+        )
     if cat_val == OperationCategory.DATA_READ.value:
         if data_read_sample_rate <= 0.0:
             return False
@@ -542,7 +551,7 @@ def build_audit_record(
     salt: bytes | str = b"",
     log_raw_keys: bool = False,
 ) -> AuditRecord:
-    """Normalize and finalize a bridge.audit.v1 record with keyHash and rawKey redaction."""
+    """Normalize a bridge.audit.v1 record with keyHash and rawKey redaction."""
     final_ts = timestamp or datetime.now(UTC).isoformat().replace("+00:00", "Z")
     final_category = category
     if decision == AuditDecision.DENY:

@@ -180,6 +180,14 @@ export class ServiceBusSender {
   async close(): Promise<void> {}
 }
 
+function trimSlashes(input: string): string {
+  let start = 0;
+  let end = input.length;
+  while (start < end && input.charCodeAt(start) === 47) start++;
+  while (end > start && input.charCodeAt(end - 1) === 47) end--;
+  return input.slice(start, end);
+}
+
 export class ServiceBusReceiver {
   private readonly entityName: string;
   private readonly subscriptionName?: string;
@@ -192,8 +200,8 @@ export class ServiceBusReceiver {
     subscriptionName?: string,
     options: { readonly lockDurationSeconds?: number; readonly sessionId?: string } = {},
   ) {
-    this.entityName = entityName.replace(/^\/+|\/+$/g, "");
-    this.subscriptionName = subscriptionName?.replace(/^\/+|\/+$/g, "");
+    this.entityName = trimSlashes(entityName);
+    this.subscriptionName = subscriptionName !== undefined ? trimSlashes(subscriptionName) : undefined;
     this.lockDurationSeconds = options.lockDurationSeconds ?? DEFAULT_LOCK_DURATION_SECONDS;
     this.sessionId = options.sessionId;
   }

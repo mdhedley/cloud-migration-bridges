@@ -176,6 +176,9 @@ func (c *wsNetConn) writeFrame(opcode byte, payload []byte) error {
 	var hdr [10]byte
 	hdr[0] = 0x80 | (opcode & 0x0f)
 	n := len(payload)
+	if n > maxWSFrameSize {
+		return fmt.Errorf("websocket frame payload %d exceeds limit %d", n, maxWSFrameSize)
+	}
 	hdrLen := 2
 	switch {
 	case n < 126:

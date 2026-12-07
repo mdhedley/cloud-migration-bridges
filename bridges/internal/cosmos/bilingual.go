@@ -217,8 +217,13 @@ func DecodeCosmosDocument(ctx context.Context, store nosqlstore.Store, tx nosqls
 	}
 	var chunkPayloads [][]byte
 	if nChunks, ok := toInt64(stored.Fields[overflowCountField]); ok && nChunks > 0 {
-		chunkPayloads = make([][]byte, 0, nChunks)
-		for i := 0; i < int(nChunks); i++ {
+		const maxOverflowChunks = 1024
+		if nChunks > maxOverflowChunks {
+			return nil, fmt.Errorf("cosmos overflow chunk count %d exceeds limit %d", nChunks, maxOverflowChunks)
+		}
+		count := int(nChunks)
+		chunkPayloads = make([][]byte, 0, count)
+		for i := 0; i < count; i++ {
 			chunkID := cosmoscore.OverflowChunkID(schema.ID, stored.ID, i)
 			var cdoc *nosqlstore.Document
 			var err error

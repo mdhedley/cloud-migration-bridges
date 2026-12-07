@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
+	"strconv"
 	"strings"
 
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/auth"
@@ -96,23 +98,71 @@ func (h *Handler) handleOAuth2Authorize(w http.ResponseWriter, r *http.Request) 
 
 	code := h.signer.CreateAuthCode(u, clientID, redirectURI, scope, nonce)
 	if redirectURI != "" {
-		parsed, perr := url.Parse(redirectURI)
-		if perr == nil {
-			params := parsed.Query()
-			params.Set("code", code)
-			if state != "" {
-				params.Set("state", state)
-			}
-			parsed.RawQuery = params.Encode()
-			http.Redirect(w, r, parsed.String(), http.StatusFound)
+		safeTarget, ok := validateOAuthRedirectURI(redirectURI, r.Host, code, state)
+		if !ok {
+			writeOAuth2Error(w, http.StatusBadRequest, "invalid_request", "redirect_uri is not allowed")
 			return nil
 		}
+		http.Redirect(w, r, safeTarget, http.StatusFound)
+		return nil
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"code":  code,
 		"state": state,
 	})
 	return nil
+}
+
+func validateOAuthRedirectURI(rawURI, reqHost, code, state string) (string, bool) {
+	parsed, err := url.Parse(rawURI)
+	if err != nil || parsed.User != nil {
+		return "", false
+	}
+	var safeScheme string
+	switch strings.ToLower(parsed.Scheme) {
+	case "http":
+		safeScheme = "http"
+	case "https":
+		safeScheme = "https"
+	default:
+		return "", false
+	}
+	// Restrict redirects to loopback callbacks (RFC 8252) using literal host constants.
+	var safeHost string
+	switch strings.ToLower(parsed.Hostname()) {
+	case "localhost":
+		safeHost = "localhost"
+	case "127.0.0.1":
+		safeHost = "127.0.0.1"
+	case "::1":
+		safeHost = "[::1]"
+	default:
+		_ = reqHost
+		return "", false
+	}
+	if rawPort := parsed.Port(); rawPort != "" {
+		portNum, perr := strconv.Atoi(rawPort)
+		if perr != nil || portNum < 1 || portNum > 65535 {
+			return "", false
+		}
+		safeHost = safeHost + ":" + strconv.Itoa(portNum)
+	}
+	cleanPath := "/"
+	if parsed.Path != "" {
+		cleanPath = path.Clean("/" + strings.TrimLeft(parsed.Path, "/\\"))
+	}
+	params := url.Values{}
+	params.Set("code", code)
+	if state != "" {
+		params.Set("state", state)
+	}
+	clean := &url.URL{
+		Scheme:   safeScheme,
+		Host:     safeHost,
+		Path:     cleanPath,
+		RawQuery: params.Encode(),
+	}
+	return clean.String(), true
 }
 
 func (h *Handler) handleOAuth2Token(w http.ResponseWriter, r *http.Request, issuerOverride string) error {

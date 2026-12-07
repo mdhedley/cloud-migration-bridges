@@ -152,9 +152,15 @@ func NewMemoryBackend(cfg Config, metrics *KinesisMetrics) *MemoryBackend {
 }
 
 func (b *MemoryBackend) seedStream(seed StreamSeed) {
+	const maxMemVirtualShards = 1024
 	sc := seed.VirtualShardCount
 	if sc <= 0 {
 		sc = b.cfg.VirtualShardCount
+	}
+	if sc <= 0 {
+		sc = 1
+	} else if sc > maxMemVirtualShards {
+		sc = maxMemVirtualShards
 	}
 	ret := seed.RetentionHours
 	if ret <= 0 {

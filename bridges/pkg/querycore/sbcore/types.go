@@ -2,6 +2,7 @@ package sbcore
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"time"
@@ -176,8 +177,9 @@ func MessageFromBatchValue(v batchcodec.Value) (Message, error) {
 			}
 		case "deliveryCount", "DeliveryCount":
 			if n, ok := batchValueInt64(val); ok {
-				msg.DeliveryCount = int(n)
-				msg.Properties.DeliveryCount = int(n)
+				dc := clampDeliveryCount(n)
+				msg.DeliveryCount = dc
+				msg.Properties.DeliveryCount = dc
 			}
 		case "orderingKey", "OrderingKey":
 			if s, ok := batchValueString(val); ok {
@@ -430,7 +432,7 @@ func applyBrokerPropertiesFromObject(bp *BrokerProperties, fields []batchcodec.F
 			}
 		case "DeliveryCount", "deliveryCount":
 			if n, ok := batchValueInt64(val); ok {
-				bp.DeliveryCount = int(n)
+				bp.DeliveryCount = clampDeliveryCount(n)
 			}
 		case "State", "state":
 			if s, ok := batchValueString(val); ok {
@@ -530,14 +532,30 @@ func batchValueString(v batchcodec.Value) (string, bool) {
 	return "", false
 }
 
+func clampDeliveryCount(n int64) int {
+	if n < 0 {
+		return 0
+	}
+	if n > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	return int(n)
+}
+
 func batchValueInt64(v batchcodec.Value) (int64, bool) {
 	switch v.Kind {
 	case batchcodec.KindInt64:
 		return v.Int64, true
 	case batchcodec.KindUint64:
-		return int64(v.Uint64), true
+		if v.Uint64 <= math.MaxInt64 {
+			return int64(v.Uint64), true
+		}
+		return 0, false
 	case batchcodec.KindFloat64:
-		return int64(v.Float64), true
+		if !math.IsNaN(v.Float64) && !math.IsInf(v.Float64, 0) && v.Float64 >= math.MinInt64 && v.Float64 < float64(math.MaxInt64) {
+			return int64(v.Float64), true
+		}
+		return 0, false
 	case batchcodec.KindString:
 		n, err := strconv.ParseInt(v.Str, 10, 64)
 		return n, err == nil

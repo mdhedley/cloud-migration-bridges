@@ -16,24 +16,26 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write
-  checks: write
 
 jobs:
   golangci-lint:
     name: Reviewdog golangci-lint
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      checks: write
     continue-on-error: ${{ !github.event.pull_request.head.repo || github.event.pull_request.head.repo.fork }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26"
           cache: false
 
       - name: Run golangci-lint via reviewdog (bridges)
-        uses: reviewdog/action-golangci-lint@v2
+        uses: reviewdog/action-golangci-lint@284129a3ac23bc5d8ac1522e0b6511df74a8836d # v2
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           go_version: "1.26"
@@ -46,7 +48,7 @@ jobs:
           fail_level: none
 
       - name: Run golangci-lint via reviewdog (bridges/pkg/bridgecore)
-        uses: reviewdog/action-golangci-lint@v2
+        uses: reviewdog/action-golangci-lint@284129a3ac23bc5d8ac1522e0b6511df74a8836d # v2
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           go_version: "1.26"
@@ -59,7 +61,7 @@ jobs:
           fail_level: none
 
       - name: Run golangci-lint via reviewdog (bridges/pkg/querycore)
-        uses: reviewdog/action-golangci-lint@v2
+        uses: reviewdog/action-golangci-lint@284129a3ac23bc5d8ac1522e0b6511df74a8836d # v2
         env:
           GOWORK: "off"
         with:
@@ -74,7 +76,7 @@ jobs:
           fail_level: none
 
       - name: Run golangci-lint via reviewdog (sdks/go)
-        uses: reviewdog/action-golangci-lint@v2
+        uses: reviewdog/action-golangci-lint@284129a3ac23bc5d8ac1522e0b6511df74a8836d # v2
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           go_version: "1.26"
@@ -87,7 +89,7 @@ jobs:
           fail_level: none
 
       - name: Run golangci-lint via reviewdog (tools/bridge-compass)
-        uses: reviewdog/action-golangci-lint@v2
+        uses: reviewdog/action-golangci-lint@284129a3ac23bc5d8ac1522e0b6511df74a8836d # v2
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           go_version: "1.26"
@@ -102,12 +104,16 @@ jobs:
   tflint:
     name: Reviewdog tflint
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      checks: write
     continue-on-error: ${{ !github.event.pull_request.head.repo || github.event.pull_request.head.repo.fork }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Run tflint via reviewdog
-        uses: reviewdog/action-tflint@v1
+        uses: reviewdog/action-tflint@8de8f6134bd8068970d7261f6b831964df82b92c # v1
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           tflint_version: v0.66.0

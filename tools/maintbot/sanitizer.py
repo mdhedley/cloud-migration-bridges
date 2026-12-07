@@ -77,23 +77,23 @@ _SHELL_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
         re.IGNORECASE,
     ),
     re.compile(
-        r"(?<!\w)(?:/[^\s|]*/)?(?:ba|z|da|k|a)?sh(?:\s+--?[A-Za-z0-9-]+)*\s+-[A-Za-z0-9]*c\b",
+        r"(?<!\w)(?:/[^\s|]*/)?(?:ba|z|da|k|a)?sh(?:\s+(?:--(?=\s)|--?[A-Za-z0-9][A-Za-z0-9-]*))*\s+-[A-Za-z0-9]*c\b",
         re.IGNORECASE,
     ),
     re.compile(
-        r"(?<!\w)(?:/[^\s|]*/)?(?:ba|z|da|k|a)?sh(?:\s+--?[A-Za-z0-9-]+)*\s*(?:<<<|<<\s*(?:['\"\\-]|[A-Za-z_]))",
+        r"(?<!\w)(?:/[^\s|]*/)?(?:ba|z|da|k|a)?sh(?:\s+(?:--(?=\s)|--?[A-Za-z0-9][A-Za-z0-9-]*))*\s*(?:<<<|<<\s*(?:['\"\\-]|[A-Za-z_]))",
         re.IGNORECASE,
     ),
     re.compile(
-        r"(?<!\w)(?:/[^\s|]*/)?python[0-9.]*(?:\s+--?[A-Za-z0-9-]+)*\s+-[A-Za-z0-9]*c\b",
+        r"(?<!\w)(?:/[^\s|]*/)?python[0-9.]*(?:\s+(?:--(?=\s)|--?[A-Za-z0-9][A-Za-z0-9-]*))*\s+-[A-Za-z0-9]*c\b",
         re.IGNORECASE,
     ),
     re.compile(
-        r"(?<!\w)(?:/[^\s|]*/)?(?:perl|ruby|node)(?:\s+--?[A-Za-z0-9-]+)*\s+-[A-Za-z0-9]*e\b",
+        r"(?<!\w)(?:/[^\s|]*/)?(?:perl|ruby|node)(?:\s+(?:--(?=\s)|--?[A-Za-z0-9][A-Za-z0-9-]*))*\s+-[A-Za-z0-9]*e\b",
         re.IGNORECASE,
     ),
     re.compile(
-        r"(?:;|&&|\|\|)\s*(?:curl|wget|bash|zsh|dash|ksh|ash|sh|rm\s+-rf|chmod\s+\+x|python[0-9.]*(?:\s+--?[A-Za-z0-9-]+)*\s+-[A-Za-z0-9]*c)\b",
+        r"(?:;|&&|\|\|)\s*(?:curl|wget|bash|zsh|dash|ksh|ash|sh|rm\s+-rf|chmod\s+\+x|python[0-9.]*(?:\s+(?:--(?=\s)|--?[A-Za-z0-9][A-Za-z0-9-]*))*\s+-[A-Za-z0-9]*c)\b",
         re.IGNORECASE,
     ),
 )

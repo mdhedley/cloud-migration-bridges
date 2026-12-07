@@ -1104,6 +1104,10 @@ func (w *statusCapturingWriter) WriteHeader(code int) {
 
 func (w *statusCapturingWriter) Write(p []byte) (int, error) {
 	if !w.wroteHeader {
+		if w.ResponseWriter.Header().Get("Content-Type") == "" {
+			w.ResponseWriter.Header().Set("Content-Type", "application/octet-stream")
+		}
+		w.ResponseWriter.Header().Set("X-Content-Type-Options", "nosniff")
 		w.WriteHeader(http.StatusOK)
 	}
 	if w.captureBody && w.respBody.Len() < w.maxBody {
@@ -1286,6 +1290,10 @@ func (w *azureFramingWriter) WriteHeader(code int) {
 
 func (w *azureFramingWriter) Write(p []byte) (int, error) {
 	w.stampHeaders()
+	if w.ResponseWriter.Header().Get("Content-Type") == "" {
+		w.ResponseWriter.Header().Set("Content-Type", "application/octet-stream")
+	}
+	w.ResponseWriter.Header().Set("X-Content-Type-Options", "nosniff")
 	return w.ResponseWriter.Write(p)
 }
 

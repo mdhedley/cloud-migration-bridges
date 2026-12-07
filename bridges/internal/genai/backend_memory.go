@@ -368,9 +368,12 @@ func (m *MemoryBackend) PredictEmbeddings(ctx context.Context, req EmbedRequest)
 	if fn != nil {
 		return fn(ctx, req)
 	}
+	const maxEmbedDims = 4096
 	dims := req.OutputDimensionality
 	if dims <= 0 {
 		dims = 768
+	} else if dims > maxEmbedDims {
+		dims = maxEmbedDims
 	}
 	embs := make([][]float64, len(req.Inputs))
 	for i := range req.Inputs {
