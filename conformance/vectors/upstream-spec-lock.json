@@ -2085,16 +2085,16 @@
     "goModPath": "bridges/go.mod",
     "goModules": {
       "cloud.google.com/go": "v0.123.0",
-      "cloud.google.com/go/auth": "v0.18.0",
+      "cloud.google.com/go/auth": "v0.20.0",
       "cloud.google.com/go/auth/oauth2adapt": "v0.2.8",
-      "cloud.google.com/go/bigtable": "v1.40.1",
+      "cloud.google.com/go/bigtable": "v1.58.2",
       "cloud.google.com/go/compute/metadata": "v0.9.0",
-      "cloud.google.com/go/firestore": "v1.20.0",
-      "cloud.google.com/go/iam": "v1.5.3",
-      "cloud.google.com/go/longrunning": "v0.7.0",
-      "cloud.google.com/go/monitoring": "v1.24.3",
-      "cloud.google.com/go/pubsub/v2": "v2.4.0",
-      "cloud.google.com/go/spanner": "v1.86.1"
+      "cloud.google.com/go/firestore": "v1.22.0",
+      "cloud.google.com/go/iam": "v1.11.0",
+      "cloud.google.com/go/longrunning": "v1.2.0",
+      "cloud.google.com/go/monitoring": "v1.29.0",
+      "cloud.google.com/go/pubsub/v2": "v2.5.1",
+      "cloud.google.com/go/spanner": "v1.91.0"
     }
   },
   "grammars": {
