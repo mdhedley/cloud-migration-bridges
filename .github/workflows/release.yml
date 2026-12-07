@@ -120,12 +120,13 @@ jobs:
 
       - name: Enforce <30 MB container image size budget per platform
         env:
+          IMAGE_REPO: ${{ steps.target.outputs.image }}
           IMAGE_REF: ${{ steps.target.outputs.image }}@${{ steps.build.outputs.digest }}
           MAX_BYTES: ${{ env.MAX_IMAGE_SIZE_BYTES }}
         run: |
           set -euo pipefail
           INDEX_JSON="$(docker buildx imagetools inspect --raw "${IMAGE_REF}")"
-          echo "${INDEX_JSON}" | python3 - "${steps.target.outputs.image}" "${MAX_BYTES}" << 'EOF'
+          echo "${INDEX_JSON}" | python3 - "${IMAGE_REPO}" "${MAX_BYTES}" << 'EOF'
           import json
           import subprocess
           import sys
@@ -240,7 +241,7 @@ jobs:
           DIST_DIR="${RUNNER_TEMP}/cli-dist"
           mkdir -p "${DIST_DIR}"
 
-          docker run --rm \
+          docker run --rm -i \
             -u "$(id -u):$(id -g)" \
             -e HOME=/tmp \
             -e GOCACHE=/tmp/gocache \
