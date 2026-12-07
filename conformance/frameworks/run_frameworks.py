@@ -309,13 +309,13 @@ def _run_with_process_group_timeout(
     )
     try:
         stdout, stderr = proc.communicate(timeout=timeout_s)
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
         try:
             os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
         except ProcessLookupError:
             pass
         stdout, stderr = proc.communicate()
-        raise subprocess.TimeoutExpired(cmd=cmd, timeout=timeout_s, output=stdout, stderr=stderr)
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=timeout_s, output=stdout, stderr=stderr) from exc
     return subprocess.CompletedProcess(
         args=cmd, returncode=proc.returncode, stdout=stdout, stderr=stderr
     )
@@ -647,7 +647,7 @@ def _run_cpguard_discovery_check(
                     "durationMs": int(round((time.monotonic() - c0) * 1000)),
                 }
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 — test runner records arbitrary check failures
             failed += 1
             tests.append(
                 {
@@ -862,7 +862,7 @@ def _run_cpguard_discovery_check(
             "tests": tests,
             "error": "" if ok else "One or more AUTO_PROVISION_DEV=false cpguard discovery checks failed",
         }
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — top-level runner converts unexpected failures to report JSON
         elapsed = round(time.monotonic() - t0, 3)
         return {
             "language": "cpguard-discovery",

@@ -26,8 +26,6 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-sys.dont_write_bytecode = True
-
 from . import wire
 from .framework import (
     HttpResponse,
@@ -41,6 +39,8 @@ from .framework import (
     _parse_host_port,
 )
 from .suites import all_tests
+
+sys.dont_write_bytecode = True
 
 # Full E2E-2 catalog enforcement constants (F01-F28 + Tier 3 + Tier 4).
 EXPECTED_FEATURES: tuple[str, ...] = tuple(f"F{i:02d}" for i in range(1, 29))
@@ -1178,8 +1178,8 @@ def _st_loopback_contract(ctx: TestContext) -> None:
                         _op, data = wire.ws_decode_frame(self.connection)
                         if data == wire.AMQP_PROTO_HEADER:
                             self.connection.sendall(wire.ws_encode_frame(wire.AMQP_PROTO_HEADER, opcode=0x02, masked=False))
-                    except Exception:
-                        pass
+                    except (OSError, ValueError):
+                        return
                 return
             if self.path == "/$servicebus/websocket-coalesced":
                 ws_key = self.headers.get("Sec-WebSocket-Key", "")

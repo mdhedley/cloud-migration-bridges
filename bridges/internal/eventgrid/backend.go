@@ -948,13 +948,13 @@ func (b *Backend) Release(ctx context.Context, topicName, subName string, lockTo
 			res.SucceededLockTokens = append(res.SucceededLockTokens, tok)
 			continue
 		}
-		boundedDelay := delaySeconds
-		if boundedDelay < 0 {
-			boundedDelay = 0
-		} else if boundedDelay > math.MaxInt32 {
-			boundedDelay = math.MaxInt32
+		var delay32 int32
+		if delaySeconds >= 0 && delaySeconds <= math.MaxInt32 {
+			delay32 = int32(delaySeconds)
+		} else if delaySeconds > math.MaxInt32 {
+			delay32 = math.MaxInt32
 		}
-		if err := b.driver.ModifyAckDeadline(ctx, lk.SubShort, lk.AckID, int32(boundedDelay)); err != nil {
+		if err := b.driver.ModifyAckDeadline(ctx, lk.SubShort, lk.AckID, delay32); err != nil {
 			res.FailedLockTokens = append(res.FailedLockTokens, failedEntryFromErr(tok, err))
 			continue
 		}

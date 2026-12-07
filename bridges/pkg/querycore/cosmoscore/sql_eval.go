@@ -1222,10 +1222,14 @@ func evalSQLExpr(expr SQLExpr, env evalEnv) any {
 			return v
 		case []any:
 			idx, ok := ToInt64(idxVal)
-			if !ok || idx < 0 || idx >= int64(len(container)) {
+			if !ok || idx < 0 || idx > math.MaxInt32 {
 				return undefinedVal
 			}
-			return container[int(idx)]
+			i := int(idx)
+			if i >= len(container) {
+				return undefinedVal
+			}
+			return container[i]
 		default:
 			return undefinedVal
 		}
@@ -1515,19 +1519,25 @@ func evalSQLFunction(name string, args []SQLExpr, env evalEnv) any {
 		if start < 0 {
 			start = 0
 		}
-		if start >= int64(len(arr)) {
+		if start > math.MaxInt32 {
 			return []any{}
 		}
 		startIdx := int(start)
+		if startIdx >= len(arr) {
+			return []any{}
+		}
 		end := len(arr)
 		if len(args) >= 3 {
 			if length, ok := ToInt64(evalArg(2)); ok {
 				if length <= 0 {
 					return []any{}
 				}
-				rem := int64(end - startIdx)
-				if length < rem {
-					end = startIdx + int(length)
+				rem := end - startIdx
+				if length <= math.MaxInt32 {
+					l := int(length)
+					if l < rem {
+						end = startIdx + l
+					}
 				}
 			}
 		}
@@ -1605,10 +1615,14 @@ func evalSQLFunction(name string, args []SQLExpr, env evalEnv) any {
 			return undefinedVal
 		}
 		r := []rune(s)
-		if n >= int64(len(r)) {
+		if n > math.MaxInt32 {
 			return s
 		}
-		return string(r[:int(n)])
+		cnt := int(n)
+		if cnt >= len(r) {
+			return s
+		}
+		return string(r[:cnt])
 	case "RIGHT":
 		s, ok := evalArg(0).(string)
 		n, ok2 := ToInt64(evalArg(1))
@@ -1616,10 +1630,14 @@ func evalSQLFunction(name string, args []SQLExpr, env evalEnv) any {
 			return undefinedVal
 		}
 		r := []rune(s)
-		if n >= int64(len(r)) {
+		if n > math.MaxInt32 {
 			return s
 		}
-		return string(r[len(r)-int(n):])
+		cnt := int(n)
+		if cnt >= len(r) {
+			return s
+		}
+		return string(r[len(r)-cnt:])
 	case "SUBSTRING":
 		s, ok := evalArg(0).(string)
 		start, ok2 := ToInt64(evalArg(1))
@@ -1628,14 +1646,20 @@ func evalSQLFunction(name string, args []SQLExpr, env evalEnv) any {
 			return undefinedVal
 		}
 		r := []rune(s)
-		if start >= int64(len(r)) {
+		if start > math.MaxInt32 {
 			return ""
 		}
 		startIdx := int(start)
-		rem := int64(len(r) - startIdx)
+		if startIdx >= len(r) {
+			return ""
+		}
+		rem := len(r) - startIdx
 		end := len(r)
-		if length < rem {
-			end = startIdx + int(length)
+		if length <= math.MaxInt32 {
+			l := int(length)
+			if l < rem {
+				end = startIdx + l
+			}
 		}
 		return string(r[startIdx:end])
 	case "CONCAT":

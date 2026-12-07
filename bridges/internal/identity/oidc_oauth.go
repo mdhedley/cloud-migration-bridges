@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
+	"strconv"
 	"strings"
 
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/auth"
@@ -125,34 +127,31 @@ func validateOAuthRedirectURI(rawURI, reqHost, code, state string) (string, bool
 	default:
 		return "", false
 	}
-	host := parsed.Hostname()
-	if host == "" {
-		return "", false
-	}
-	// Restrict redirects to loopback callbacks (RFC 8252) or the request's own host.
-	allowedHost := false
-	switch strings.ToLower(host) {
-	case "localhost", "127.0.0.1", "::1":
-		allowedHost = true
+	// Restrict redirects to loopback callbacks (RFC 8252) using literal host constants.
+	var safeHost string
+	switch strings.ToLower(parsed.Hostname()) {
+	case "localhost":
+		safeHost = "localhost"
+	case "127.0.0.1":
+		safeHost = "127.0.0.1"
+	case "::1":
+		safeHost = "[::1]"
 	default:
-		if reqHost != "" && strings.EqualFold(parsed.Host, reqHost) {
-			allowedHost = true
-		}
-	}
-	if !allowedHost {
+		_ = reqHost
 		return "", false
 	}
-	safeHost := parsed.Hostname()
-	if port := parsed.Port(); port != "" {
-		if strings.Contains(safeHost, ":") {
-			safeHost = "[" + safeHost + "]:" + port
-		} else {
-			safeHost = safeHost + ":" + port
+	if rawPort := parsed.Port(); rawPort != "" {
+		portNum, perr := strconv.Atoi(rawPort)
+		if perr != nil || portNum < 1 || portNum > 65535 {
+			return "", false
 		}
-	} else if strings.Contains(safeHost, ":") {
-		safeHost = "[" + safeHost + "]"
+		safeHost = safeHost + ":" + strconv.Itoa(portNum)
 	}
-	params := parsed.Query()
+	cleanPath := "/"
+	if parsed.Path != "" {
+		cleanPath = path.Clean("/" + strings.TrimLeft(parsed.Path, "/\\"))
+	}
+	params := url.Values{}
 	params.Set("code", code)
 	if state != "" {
 		params.Set("state", state)
@@ -160,7 +159,7 @@ func validateOAuthRedirectURI(rawURI, reqHost, code, state string) (string, bool
 	clean := &url.URL{
 		Scheme:   safeScheme,
 		Host:     safeHost,
-		Path:     parsed.Path,
+		Path:     cleanPath,
 		RawQuery: params.Encode(),
 	}
 	return clean.String(), true
