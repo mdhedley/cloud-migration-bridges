@@ -89,7 +89,7 @@ services:
     profiles:
       - full
       - mockgcp
-    image: golang:1.24-bookworm
+    image: golang:1.26-bookworm
     working_dir: /workspace/conformance/mockgcp
     volumes:
       - ../../:/workspace:ro
