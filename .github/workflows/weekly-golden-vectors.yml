@@ -41,8 +41,8 @@ jobs:
     name: Upstream AWS/Azure Spec, Wire & Grammar Diff ($0)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -155,7 +155,7 @@ jobs:
 
       - name: Open or Update Deduplicated GitHub Issue on Upstream Drift (3-Tier Routed)
         if: steps.spec_check.outcome == 'failure' && inputs.mode != 'seed_pr'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const fs = require('fs');
@@ -232,8 +232,8 @@ jobs:
     environment: golden-vector-capture
     if: vars.AWS_VECTOR_ROLE_ARN != '' || vars.AZURE_SUBSCRIPTION_ID != ''
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -245,7 +245,7 @@ jobs:
         id: aws_auth
         continue-on-error: true
         if: (inputs.cloud == 'aws' || inputs.cloud == 'both' || github.event_name == 'schedule') && vars.AWS_VECTOR_ROLE_ARN != ''
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.AWS_VECTOR_ROLE_ARN }}
           aws-region: ${{ vars.AWS_VECTOR_REGION || 'us-east-2' }}
@@ -254,7 +254,7 @@ jobs:
         id: azure_auth
         continue-on-error: true
         if: (inputs.cloud == 'azure' || inputs.cloud == 'both' || github.event_name == 'schedule') && vars.AZURE_SUBSCRIPTION_ID != ''
-        uses: azure/login@v2
+        uses: azure/login@v3
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
@@ -360,7 +360,7 @@ jobs:
 
       - name: Open or Update Deduplicated GitHub Issue on Wire Vector Drift
         if: steps.wire_probe.outcome == 'failure' && inputs.mode != 'seed_pr'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const fs = require('fs');
@@ -425,12 +425,12 @@ jobs:
     name: Deep Differential Crypto Fuzzing ($0)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: "1.26"
           cache: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
