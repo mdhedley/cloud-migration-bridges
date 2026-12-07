@@ -1,9 +1,9 @@
 {
-  "name": "cloud-migration-bridges (Go 1.24 / Python 3.12 / Node 22 / Java 21 / .NET 8 / Terraform 1.9.8)",
+  "name": "cloud-migration-bridges (Go 1.26 / Python 3.12 / Node 22 / Java 21 / .NET 8 / Terraform 1.9.8)",
   "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
   "features": {
     "ghcr.io/devcontainers/features/go:1": {
-      "version": "1.24"
+      "version": "1.26"
     },
     "ghcr.io/devcontainers/features/python:1": {
       "version": "3.12",

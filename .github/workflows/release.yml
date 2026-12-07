@@ -224,7 +224,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Cross-compile bridge-compass and bridge-asl-transpiler (Go 1.24)
+      - name: Cross-compile bridge-compass and bridge-asl-transpiler (Go 1.26)
         env:
           EVENT_NAME: ${{ github.event_name }}
           RELEASE_TAG_EVENT: ${{ github.event.release.tag_name }}
@@ -252,7 +252,7 @@ jobs:
             -e VERSION="${VERSION}" \
             -v "${GITHUB_WORKSPACE}:/src" \
             -v "${DIST_DIR}:/dist" \
-            golang:1.24-bookworm bash -s << 'EOF'
+            golang:1.26-bookworm bash -s << 'EOF'
           set -euo pipefail
           go version
           LDFLAGS="-s -w"

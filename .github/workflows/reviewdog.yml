@@ -29,14 +29,14 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version: "1.26"
           cache: false
 
       - name: Run golangci-lint via reviewdog (bridges)
         uses: reviewdog/action-golangci-lint@v2
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          go_version: "1.24"
+          go_version: "1.26"
           golangci_lint_version: v2.15.0
           tool_name: golangci-bridges
           workdir: bridges
@@ -49,7 +49,7 @@ jobs:
         uses: reviewdog/action-golangci-lint@v2
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          go_version: "1.24"
+          go_version: "1.26"
           golangci_lint_version: v2.15.0
           tool_name: golangci-bridgecore
           workdir: bridges/pkg/bridgecore
@@ -64,7 +64,7 @@ jobs:
           GOWORK: "off"
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          go_version: "1.24"
+          go_version: "1.26"
           golangci_lint_version: v2.15.0
           tool_name: golangci-querycore
           workdir: bridges/pkg/querycore
@@ -77,7 +77,7 @@ jobs:
         uses: reviewdog/action-golangci-lint@v2
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          go_version: "1.24"
+          go_version: "1.26"
           golangci_lint_version: v2.15.0
           tool_name: golangci-sdks-go
           workdir: sdks/go
@@ -90,7 +90,7 @@ jobs:
         uses: reviewdog/action-golangci-lint@v2
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          go_version: "1.24"
+          go_version: "1.26"
           golangci_lint_version: v2.15.0
           tool_name: golangci-bridge-compass
           workdir: tools/bridge-compass

@@ -222,7 +222,7 @@ jobs:
       - name: Set Up Go, Terraform, Python, uv, pnpm, Node, Java, .NET & Buildx
         uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version: "1.26"
           cache: false
       - uses: hashicorp/setup-terraform@v3
         with:

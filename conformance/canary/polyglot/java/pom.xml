@@ -16,7 +16,7 @@
         <azure.cosmos.version>4.66.0</azure.cosmos.version>
         <azure.servicebus.version>7.17.9</azure.servicebus.version>
         <azure.storage.blob.version>12.29.0</azure.storage.blob.version>
-        <jackson.version>2.18.3</jackson.version>
+        <jackson.version>2.18.11</jackson.version>
     </properties>
 
     <dependencies>

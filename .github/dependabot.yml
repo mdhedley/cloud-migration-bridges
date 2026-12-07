@@ -1,0 +1,118 @@
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "staging"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+
+  - package-ecosystem: "gomod"
+    directories:
+      - "/bridges"
+      - "/bridges/pkg/bridgecore"
+      - "/tools/bridge-compass"
+      - "/sdks/go/awsdynamodb"
+      - "/sdks/go/awssqssns"
+      - "/sdks/go/azblob"
+      - "/sdks/go/azcosmos"
+      - "/sdks/go/azservicebus"
+      - "/sdks/go/core"
+      - "/sdks/go/s3adv"
+      - "/sdks/go/secretskms"
+      - "/conformance/asl-and-events/go"
+      - "/conformance/bilingual-fuzz"
+      - "/conformance/canary/polyglot/go"
+      - "/conformance/chaos"
+      - "/conformance/crypto-fuzz"
+      - "/conformance/frameworks/go"
+      - "/conformance/mockgcp"
+      - "/examples/quickstart-cosmos/snippets/go"
+    target-branch: "staging"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      go-dependencies:
+        patterns:
+          - "*"
+
+  - package-ecosystem: "maven"
+    directories:
+      - "/sdks/java"
+      - "/conformance/asl-and-events/java"
+      - "/conformance/canary/polyglot/java"
+      - "/conformance/queries/event-ruler-oracle"
+    target-branch: "staging"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      maven-dependencies:
+        patterns:
+          - "*"
+
+  - package-ecosystem: "npm"
+    directory: "/sdks/typescript"
+    target-branch: "staging"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      typescript-dependencies:
+        patterns:
+          - "*"
+
+  - package-ecosystem: "pip"
+    directory: "/sdks/python"
+    target-branch: "staging"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      python-dependencies:
+        patterns:
+          - "*"
+
+  - package-ecosystem: "nuget"
+    directory: "/sdks/dotnet"
+    target-branch: "staging"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      dotnet-dependencies:
+        patterns:
+          - "*"
+
+  - package-ecosystem: "docker"
+    directory: "/bridges"
+    target-branch: "staging"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "chore(deps)"
