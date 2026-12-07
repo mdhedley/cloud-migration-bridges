@@ -126,14 +126,16 @@ jobs:
         run: |
           set -euo pipefail
           INDEX_JSON="$(docker buildx imagetools inspect --raw "${IMAGE_REF}")"
-          echo "${INDEX_JSON}" | python3 - "${IMAGE_REPO}" "${MAX_BYTES}" << 'EOF'
+          export INDEX_JSON
+          python3 - "${IMAGE_REPO}" "${MAX_BYTES}" << 'EOF'
           import json
+          import os
           import subprocess
           import sys
 
           image_repo = sys.argv[1]
           max_bytes = int(sys.argv[2])
-          index = json.loads(sys.stdin.read())
+          index = json.loads(os.environ["INDEX_JSON"])
           manifests = index.get("manifests", [])
           assert manifests, "Expected multi-arch OCI manifest list"
 
