@@ -51,17 +51,17 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <maven.compiler.release>21</maven.compiler.release>
-        <junit.version>5.11.4</junit.version>
-        <jackson.version>2.18.11</jackson.version>
-        <firestore.version>3.30.6</firestore.version>
-        <pubsub.version>1.133.0</pubsub.version>
-        <eventarc-publishing-bom.version>0.51.0</eventarc-publishing-bom.version>
-        <storage-bom.version>2.43.1</storage-bom.version>
-        <secretmanager-bom.version>2.51.0</secretmanager-bom.version>
-        <kms-bom.version>2.54.0</kms-bom.version>
-        <genai.version>2.6.0</genai.version>
-        <workflow-executions-bom.version>2.51.0</workflow-executions-bom.version>
-        <firebase-admin.version>9.4.3</firebase-admin.version>
+        <junit.version>6.1.3</junit.version>
+        <jackson.version>2.23.0</jackson.version>
+        <firestore.version>3.53.0</firestore.version>
+        <pubsub.version>1.161.0</pubsub.version>
+        <eventarc-publishing-bom.version>0.103.0</eventarc-publishing-bom.version>
+        <storage-bom.version>2.79.0</storage-bom.version>
+        <secretmanager-bom.version>2.103.0</secretmanager-bom.version>
+        <kms-bom.version>2.106.0</kms-bom.version>
+        <genai.version>2.7.0</genai.version>
+        <workflow-executions-bom.version>2.103.0</workflow-executions-bom.version>
+        <firebase-admin.version>9.12.0</firebase-admin.version>
     </properties>
 
     <dependencyManagement>
@@ -142,7 +142,7 @@
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-compiler-plugin</artifactId>
-                    <version>3.14.1</version>
+                    <version>3.16.0</version>
                     <configuration>
                         <release>21</release>
                         <compilerArgs>
@@ -154,7 +154,7 @@
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-surefire-plugin</artifactId>
-                    <version>3.5.5</version>
+                    <version>3.6.1</version>
                     <configuration>
                         <failIfNoTests>true</failIfNoTests>
                     </configuration>

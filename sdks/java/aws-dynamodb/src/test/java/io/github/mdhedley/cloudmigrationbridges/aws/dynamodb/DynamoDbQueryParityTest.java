@@ -78,7 +78,7 @@ class DynamoDbQueryParityTest {
         }
         if (node.isObject()) {
             Map<String, DynamoAttributeValue> map = new LinkedHashMap<>();
-            var fields = node.fields();
+            var fields = node.properties().iterator();
             while (fields.hasNext()) {
                 var e = fields.next();
                 map.put(e.getKey(), jsonToAv(e.getValue()));
@@ -90,7 +90,7 @@ class DynamoDbQueryParityTest {
 
     private static Map<String, DynamoAttributeValue> recordToDdbItem(JsonNode rec) {
         Map<String, DynamoAttributeValue> item = new LinkedHashMap<>();
-        var fields = rec.fields();
+        var fields = rec.properties().iterator();
         while (fields.hasNext()) {
             var e = fields.next();
             String k = e.getKey();
@@ -151,7 +151,7 @@ class DynamoDbQueryParityTest {
         }
         if (v.has("M")) {
             Map<String, DynamoAttributeValue> map = new LinkedHashMap<>();
-            var f = v.get("M").fields();
+            var f = v.get("M").properties().iterator();
             while (f.hasNext()) {
                 var e = f.next();
                 map.put(e.getKey(), wireNodeToAv(e.getValue()));
@@ -289,7 +289,7 @@ class DynamoDbQueryParityTest {
                 }
                 Map<String, String> names = new LinkedHashMap<>();
                 if (inp.has("expressionAttributeNames") && inp.get("expressionAttributeNames").isObject()) {
-                    var f = inp.get("expressionAttributeNames").fields();
+                    var f = inp.get("expressionAttributeNames").properties().iterator();
                     while (f.hasNext()) {
                         var e = f.next();
                         names.put(e.getKey(), e.getValue().asText());
@@ -297,7 +297,7 @@ class DynamoDbQueryParityTest {
                 }
                 Map<String, DynamoAttributeValue> values = new LinkedHashMap<>();
                 if (inp.has("expressionAttributeValues") && inp.get("expressionAttributeValues").isObject()) {
-                    var f = inp.get("expressionAttributeValues").fields();
+                    var f = inp.get("expressionAttributeValues").properties().iterator();
                     while (f.hasNext()) {
                         var e = f.next();
                         values.put(e.getKey(), wireNodeToAv(e.getValue()));

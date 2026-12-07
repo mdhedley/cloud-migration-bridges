@@ -12,11 +12,11 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven.compiler.release>21</maven.compiler.release>
         <canary.build.dir>${project.basedir}/target</canary.build.dir>
-        <aws.sdk.version>2.29.51</aws.sdk.version>
-        <azure.cosmos.version>4.66.0</azure.cosmos.version>
-        <azure.servicebus.version>7.17.9</azure.servicebus.version>
-        <azure.storage.blob.version>12.29.0</azure.storage.blob.version>
-        <jackson.version>2.18.11</jackson.version>
+        <aws.sdk.version>2.59.16</aws.sdk.version>
+        <azure.cosmos.version>4.83.0</azure.cosmos.version>
+        <azure.servicebus.version>7.19.1</azure.servicebus.version>
+        <azure.storage.blob.version>12.37.2</azure.storage.blob.version>
+        <jackson.version>2.23.0</jackson.version>
     </properties>
 
     <dependencies>
@@ -73,7 +73,7 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
-                <version>3.13.0</version>
+                <version>3.16.0</version>
                 <configuration>
                     <release>21</release>
                 </configuration>
@@ -81,7 +81,7 @@
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>
                 <artifactId>exec-maven-plugin</artifactId>
-                <version>3.5.0</version>
+                <version>3.8.0</version>
                 <configuration>
                     <mainClass>io.github.mdhedley.cloudmigrationbridges.canary.Canary</mainClass>
                     <cleanupDaemonThreads>false</cleanupDaemonThreads>

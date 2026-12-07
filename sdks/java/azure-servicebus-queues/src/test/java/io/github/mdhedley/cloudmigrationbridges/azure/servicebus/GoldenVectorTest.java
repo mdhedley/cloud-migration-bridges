@@ -52,10 +52,10 @@ final class GoldenVectorTest {
 
     private static Map<String, Object> toMessageMap(JsonNode msgNode) {
         Map<String, Object> msg = new LinkedHashMap<>();
-        msgNode.fields().forEachRemaining(e -> {
+        msgNode.properties().forEach(e -> {
             if ("appProperties".equals(e.getKey())) {
                 Map<String, Object> ap = new LinkedHashMap<>();
-                e.getValue().fields().forEachRemaining(ae -> ap.put(ae.getKey(), jsonScalar(ae.getValue())));
+                e.getValue().properties().forEach(ae -> ap.put(ae.getKey(), jsonScalar(ae.getValue())));
                 msg.put("appProperties", ap);
             } else {
                 msg.put(e.getKey(), jsonScalar(e.getValue()));
@@ -106,7 +106,7 @@ final class GoldenVectorTest {
             Map<String, Object> updated = ServiceBusRuleEvaluator.applyRuleAction(action, msg);
             @SuppressWarnings("unchecked")
             Map<String, Object> ap = (Map<String, Object>) updated.get("appProperties");
-            c.get("expectedAppProperties").fields().forEachRemaining(e -> {
+            c.get("expectedAppProperties").properties().forEach(e -> {
                 assertEquals(jsonScalar(e.getValue()), ap.get(e.getKey()), name + ":" + e.getKey());
             });
             if (c.has("removedKeys")) {

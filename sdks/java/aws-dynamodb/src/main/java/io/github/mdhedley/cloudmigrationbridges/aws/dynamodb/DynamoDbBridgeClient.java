@@ -44,6 +44,8 @@ import com.google.firestore.v1.BeginTransactionRequest;
 import com.google.firestore.v1.BeginTransactionResponse;
 import com.google.firestore.v1.CommitRequest;
 import com.google.firestore.v1.CommitResponse;
+import com.google.firestore.v1.ExecutePipelineRequest;
+import com.google.firestore.v1.ExecutePipelineResponse;
 import com.google.firestore.v1.ListCollectionIdsRequest;
 import com.google.firestore.v1.ListDocumentsRequest;
 import com.google.firestore.v1.ListenRequest;
@@ -1767,6 +1769,11 @@ public final class DynamoDbBridgeClient extends BridgeClient<Firestore> implemen
         @Override
         public ServerStreamingCallable<RunQueryRequest, RunQueryResponse> runQueryCallable() {
             return wrapServerStreaming(delegate.runQueryCallable());
+        }
+
+        @Override
+        public ServerStreamingCallable<ExecutePipelineRequest, ExecutePipelineResponse> executePipelineCallable() {
+            return wrapServerStreaming(delegate.executePipelineCallable());
         }
 
         @Override

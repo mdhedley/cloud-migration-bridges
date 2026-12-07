@@ -20,7 +20,7 @@
     <dependency>
       <groupId>com.fasterxml.jackson.core</groupId>
       <artifactId>jackson-databind</artifactId>
-      <version>2.18.11</version>
+      <version>2.23.0</version>
     </dependency>
   </dependencies>
   <build>
@@ -29,7 +29,7 @@
       <plugin>
         <groupId>org.codehaus.mojo</groupId>
         <artifactId>exec-maven-plugin</artifactId>
-        <version>3.5.0</version>
+        <version>3.8.0</version>
         <configuration>
           <mainClass>io.github.mdhedley.cloudmigrationbridges.oracles.EventRulerOracleServer</mainClass>
         </configuration>
