@@ -94,7 +94,8 @@ def wait_for_ready(url: str, timeout_s: float = 20.0) -> None:
     last_err = ""
     while time.monotonic() < deadline:
         try:
-            conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=1.5)
+            host = parts.hostname or "127.0.0.1"
+            conn = http.client.HTTPConnection(host, parts.port, timeout=1.5)
             conn.request("GET", parts.path or "/healthz/ready")
             resp = conn.getresponse()
             resp.read()
