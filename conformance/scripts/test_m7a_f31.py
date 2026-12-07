@@ -409,6 +409,9 @@ class TestRecordGoldenVectors(unittest.TestCase):
         hdrs = recorder.normalize_headers(
             {
                 "X-Amz-Crc32": "12345",
+                "X-Amz-Bucket-Arn": "arn:aws:s3:::gcp-bridge-vec-06108a5683",
+                "Location": "http://gcp-bridge-vec-06108a5683.s3.amazonaws.com/",
+                "X-Custom-Resource": "resource/gcp-bridge-vec-06108a5683",
                 "ETag": '"abc"',
                 "x-ms-continuation": "tok-123",
                 "x-ms-request-charge": "12.5",
@@ -417,11 +420,28 @@ class TestRecordGoldenVectors(unittest.TestCase):
             }
         )
         self.assertEqual(hdrs["x-amz-crc32"], "<CRC32_PRESENT>")
+        self.assertEqual(hdrs["x-amz-bucket-arn"], "<VOLATILE>")
+        self.assertEqual(hdrs["location"], "<VOLATILE>")
+        self.assertEqual(hdrs["x-custom-resource"], "resource/gcp-bridge-vec-<RUN_ID>")
         self.assertEqual(hdrs["etag"], "<ETAG_PRESENT>")
         self.assertEqual(hdrs["x-ms-continuation"], "<CONTINUATION_PRESENT>")
         self.assertEqual(hdrs["x-ms-request-charge"], "<VOLATILE>")
         self.assertEqual(hdrs["brokerproperties"], "<BROKER_PROPS:LockToken,SequenceNumber>")
         self.assertEqual(hdrs["content-type"], "application/json")
+
+    def test_ast_extract_handles_utf8_bom_python_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bom_py = pathlib.Path(tmp) / "http_constants.py"
+            bom_py.write_bytes(
+                b"\xef\xbb\xbf# The MIT License (MIT)\n"
+                b"TOP_CONST = 'ok'\n"
+                b"class HttpHeaders:\n"
+                b"    ETag = 'etag'\n"
+            )
+            cls_consts = drift._ast_extract_class_constants(bom_py, target_classes={"HttpHeaders"})
+            self.assertEqual(cls_consts, {"HttpHeaders": {"ETag": "etag"}})
+            mod_consts = drift._ast_extract_module_constants(bom_py)
+            self.assertEqual(mod_consts["TOP_CONST"], "ok")
 
     def test_default_aws_region_is_us_east_2(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
