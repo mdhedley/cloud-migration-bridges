@@ -24,11 +24,7 @@ import base64
 import concurrent.futures
 import contextlib
 import datetime
-import glob
-import hashlib
-import hmac
 import json
-import os
 import re
 import shutil
 import socket
@@ -43,8 +39,6 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-sys.dont_write_bytecode = True
-
 from .. import wire
 from ..framework import (
     CANONICAL_HTTP_TARGETS,
@@ -54,6 +48,8 @@ from ..framework import (
     TestContext,
     _ensure_http_scheme,
 )
+
+sys.dont_write_bytecode = True
 
 MANDATORY_METRICS = (
     "gcp_bridge_requests_total",
@@ -3016,7 +3012,7 @@ def _t1_f12_04(ctx: TestContext) -> None:
 
 def _t1_f12_05(ctx: TestContext) -> None:
     wf = ctx.require_file(".github", "workflows", "pr-layer1-layer2.yml").read_text(encoding="utf-8")
-    ctx.assert_in("1.24", wf, "pr-layer1-layer2.yml must pin Go 1.24")
+    ctx.assert_in("1.26", wf, "pr-layer1-layer2.yml must pin Go 1.26")
     ctx.assert_in("terraform", wf.lower(), "pr-layer1-layer2.yml must include Terraform checks")
     ctx.assert_in("bridge-compass", wf, "pr-layer1-layer2.yml must test bridge-compass")
     ctx.assert_in("mockgcp", wf, "pr-layer1-layer2.yml must test mockgcp")
@@ -3262,7 +3258,7 @@ def get_tests() -> list[TestCase]:
         TestCase("E2E-T1-F12-02", 1, "F12", "manifests-ci", "Zero broken specPaths & 100% Tier-1 spec coverage", "Verify all specPaths exist and all 12 Tier-1 specs are referenced.", _t1_f12_02),
         TestCase("E2E-T1-F12-03", 1, "F12", "manifests-ci", "Canonical AWS_ENDPOINT_URL_EVENTBRIDGE / DYNAMODB_STREAMS & 12 modules", "Verify botocore canonical env vars and zero legacy combined modules.", _t1_f12_03),
         TestCase("E2E-T1-F12-04", 1, "F12", "manifests-ci", "Collision-free canonical sidecar ports (D-5)", "Verify distinct sidecar ports 8081..8091 across Tier-1 bridges.", _t1_f12_04),
-        TestCase("E2E-T1-F12-05", 1, "F12", "manifests-ci", "pr-layer1-layer2.yml Wave 0 CI gates & $0 invariant", "Verify Go 1.24, bridge-compass, mockgcp, SDKs, tf test, zero live GCP auth.", _t1_f12_05),
+        TestCase("E2E-T1-F12-05", 1, "F12", "manifests-ci", "pr-layer1-layer2.yml Wave 0 CI gates & $0 invariant", "Verify Go 1.26, bridge-compass, mockgcp, SDKs, tf test, zero live GCP auth.", _t1_f12_05),
         TestCase("E2E-T2-F12-01", 2, "F12", "manifests-ci", "Reconciled feature parity (no Phase-1 contradictions)", "Verify PageBlob/AppendBlob, Table API, S3 Tagging/Copy/Lock, TestEventPattern, PurgeQueue.", _t2_f12_01),
         TestCase("E2E-T2-F12-02", 2, "F12", "manifests-ci", "Zero broken relative Markdown links repo-wide", "Run exact PR CI relative markdown link check across repo.", _t2_f12_02),
         TestCase("E2E-T2-F12-03", 2, "F12", "manifests-ci", ".gitignore hygiene & zero tracked state/bytecode files", "Verify .gitignore patterns and git ls-files cleanliness.", _t2_f12_03),

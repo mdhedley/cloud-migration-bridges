@@ -333,7 +333,11 @@ func TestReceiptHandleTamperAndWrongQueue(t *testing.T) {
 	}
 
 	// Tampered handle must fail
-	for _, bad := range []string{"invalid-handle", "AQEBv1.ZmFrZQ.0000000000000000", rh[:len(rh)-2] + "ff"} {
+	tamperSuffix := "ff"
+	if strings.HasSuffix(rh, tamperSuffix) {
+		tamperSuffix = "00"
+	}
+	for _, bad := range []string{"invalid-handle", "AQEBv1.ZmFrZQ.0000000000000000", rh[:len(rh)-2] + tamperSuffix} {
 		rTamper := h.sqsJSON("DeleteMessage", map[string]any{
 			"QueueUrl":      "http://127.0.0.1:8083/000000000000/orders",
 			"ReceiptHandle": bad,
