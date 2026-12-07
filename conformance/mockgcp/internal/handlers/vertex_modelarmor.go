@@ -98,11 +98,17 @@ func (h *VertexModelArmorHandler) HandleVertex(w http.ResponseWriter, r *http.Re
 		})
 		_, _ = fmt.Fprintf(w, "data: %s\n\n", chunk)
 	case "predict":
+		const maxMockDims = 4096
 		dims := 768
 		if params, ok := payload["parameters"].(map[string]any); ok {
-			if d, ok := params["outputDimensionality"].(float64); ok && int(d) > 0 && int(d) <= 4096 {
-				dims = int(d)
+			if d, ok := params["outputDimensionality"].(float64); ok {
+				if n := int(d); n > 0 && n <= maxMockDims {
+					dims = n
+				}
 			}
+		}
+		if dims <= 0 || dims > maxMockDims {
+			dims = 768
 		}
 		instances, _ := payload["instances"].([]any)
 		if len(instances) == 0 {

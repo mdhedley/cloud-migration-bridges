@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -127,6 +128,9 @@ func ParseAzureETag(etag string) (int64, error) {
 	u, err := strconv.ParseUint(trimmed[2:], 16, 64)
 	if err != nil {
 		return 0, fmt.Errorf("protocol: invalid Azure ETag %q: %w", etag, err)
+	}
+	if u > math.MaxInt64 {
+		return 0, fmt.Errorf("protocol: Azure ETag %q exceeds int64 range", etag)
 	}
 	return int64(u), nil
 }

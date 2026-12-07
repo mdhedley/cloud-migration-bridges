@@ -358,6 +358,15 @@ func EncodeCosmosDocFields(
 				Message:    "Request size is too large for Firestore 1 MiB limit under LARGE_ITEM_OVERFLOW_MODE=REJECT_413",
 			}
 		}
+		const maxOverflowBytes = 64 << 20
+		if len(rawBytes) > maxOverflowBytes {
+			return nil, nil, nil, &coretypes.QueryError{
+				HTTPStatus: 413,
+				Code:       "RequestEntityTooLarge",
+				Kind:       "payload_too_large",
+				Message:    "Request size exceeds maximum overflow chunking limit",
+			}
+		}
 		numChunks := (len(rawBytes) + OverflowChunkSize - 1) / OverflowChunkSize
 		fields = map[string]any{
 			"id":               id,
@@ -566,12 +575,12 @@ func ToInt64(v any) (int64, bool) {
 		return 0, false
 	case float32:
 		f := float64(n)
-		if math.IsNaN(f) || math.IsInf(f, 0) || math.Trunc(f) != f {
+		if math.IsNaN(f) || math.IsInf(f, 0) || math.Trunc(f) != f || f < math.MinInt64 || f >= float64(math.MaxInt64) {
 			return 0, false
 		}
 		return int64(f), true
 	case float64:
-		if math.IsNaN(n) || math.IsInf(n, 0) || math.Trunc(n) != n {
+		if math.IsNaN(n) || math.IsInf(n, 0) || math.Trunc(n) != n || n < math.MinInt64 || n >= float64(math.MaxInt64) {
 			return 0, false
 		}
 		return int64(n), true

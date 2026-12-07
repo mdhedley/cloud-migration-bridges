@@ -337,8 +337,12 @@ func (s *Service) mgmtPeekMessage(ctx context.Context, target SubTarget, body ma
 	if v, ok := asInt64(body["from-sequence-number"]); ok {
 		fromSeq = v
 	}
+	const maxPeekCount = 1000
 	count := 10
 	if v, ok := asInt64(body["message-count"]); ok && v > 0 {
+		if v > maxPeekCount {
+			v = maxPeekCount
+		}
 		count = int(v)
 	}
 	var msgs []Message

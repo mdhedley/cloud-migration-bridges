@@ -158,6 +158,12 @@ func (d *MemoryDriver) EnsureHub(_ context.Context, seed EventHubSeed) (EventHub
 		return cloneEventHubMeta(existing.meta), nil
 	}
 
+	const maxMemPartitions = 1024
+	if pCount <= 0 {
+		pCount = 1
+	} else if pCount > maxMemPartitions {
+		pCount = maxMemPartitions
+	}
 	partIDs := make([]string, pCount)
 	parts := make([]*memPartition, pCount)
 	for i := 0; i < pCount; i++ {

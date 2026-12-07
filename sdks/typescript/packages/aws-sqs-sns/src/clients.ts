@@ -53,8 +53,16 @@ export interface SqsSnsBridgeOptions extends BridgeClientOptions {
   readonly purgeState?: Map<string, number>;
 }
 
+function trimTrailingSlashes(input: string): string {
+  let end = input.length;
+  while (end > 0 && input.charCodeAt(end - 1) === 47) {
+    end--;
+  }
+  return input.slice(0, end);
+}
+
 function extractQueueName(queueUrlOrName: string): string {
-  const trimmed = queueUrlOrName.trim().replace(/\/+$/, "");
+  const trimmed = trimTrailingSlashes(queueUrlOrName.trim());
   const idx = trimmed.lastIndexOf("/");
   return idx >= 0 ? trimmed.slice(idx + 1) : trimmed;
 }
@@ -155,9 +163,9 @@ export class SQSClient extends BridgeClient<PubSub> {
     this.opts = options;
     this.projectId = projectId;
     this.codec = new ReceiptCodec(options.receiptSecret ?? DEFAULT_RECEIPT_SECRET);
-    this.endpointBaseUrl = (
-      options.endpointBaseUrl ?? "http://localhost:8083/000000000000"
-    ).replace(/\/+$/, "");
+    this.endpointBaseUrl = trimTrailingSlashes(
+      options.endpointBaseUrl ?? "http://localhost:8083/000000000000",
+    );
     this.purgeState = options.purgeState ?? new Map<string, number>();
   }
 

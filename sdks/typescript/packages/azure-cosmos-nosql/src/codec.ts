@@ -84,7 +84,11 @@ export function formatCosmosEtag(tsNs: bigint): string {
 export function parseCosmosEtag(etag: string): bigint {
   let clean = etag.trim();
   if (clean.startsWith("W/")) clean = clean.slice(2).trim();
-  clean = clean.replace(/^"+|"+$/g, "");
+  let start = 0;
+  let end = clean.length;
+  while (start < end && clean.charCodeAt(start) === 34) start++;
+  while (end > start && clean.charCodeAt(end - 1) === 34) end--;
+  clean = clean.slice(start, end);
   if (!/^\d+$/.test(clean)) {
     throw new CosmosPreconditionFailedError(`Invalid Cosmos ETag: ${etag}`);
   }

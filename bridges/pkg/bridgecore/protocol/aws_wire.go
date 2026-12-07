@@ -128,6 +128,10 @@ func WithAWSCRC32(next http.Handler) http.Handler {
 			dst[k] = cp
 		}
 		body := bw.buf.Bytes()
+		if dst.Get("Content-Type") == "" {
+			dst.Set("Content-Type", "application/octet-stream")
+		}
+		dst.Set("X-Content-Type-Options", "nosniff")
 		dst.Set("X-Amz-Crc32", FormatAWSCrc32Header(CRC32IEEE(body)))
 		dst.Set("Content-Length", strconv.Itoa(len(body)))
 		w.WriteHeader(bw.status)

@@ -3,6 +3,7 @@ package abi
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -82,7 +83,7 @@ func CompileQuery(in []byte) []byte {
 	if qerr != nil {
 		return encodeError(qerr)
 	}
-	maxScanDocs := int(getInt64Field(reqObj, 0, "maxScanDocs"))
+	maxScanDocs := getIntField(reqObj, 0, "maxScanDocs")
 
 	var res coretypes.CompileResult
 	switch dialect {
@@ -97,7 +98,7 @@ func CompileQuery(in []byte) []byte {
 			PartitionKey:      getStringField(reqObj, "partitionKey"),
 			HasPartitionKey:   getBoolField(reqObj, "hasPartitionKey"),
 			SchemaMode:        schemaMode,
-			MaxItemCount:      int(getInt64Field(reqObj, 0, "maxItemCount")),
+			MaxItemCount:      getIntField(reqObj, 0, "maxItemCount"),
 			Continuation:      getStringField(reqObj, "continuation"),
 			MaxScanDocs:       maxScanDocs,
 		}
@@ -133,7 +134,7 @@ func CompileQuery(in []byte) []byte {
 		if err != nil {
 			return encodeError(toQueryError(err, "ValidationException"))
 		}
-		limit := int(getInt64Field(reqObj, 0, "limit"))
+		limit := getIntField(reqObj, 0, "limit")
 		scanForwardPtr := getOptionalBoolField(reqObj, "scanForward")
 		selectStr := getStringField(reqObj, "select")
 
@@ -210,7 +211,7 @@ func EvalResidualBatch(in []byte) []byte {
 		if err != nil {
 			return encodeError(toQueryError(err, "BadRequest"))
 		}
-		maxItemCount := int(getInt64Field(reqObj, 0, "maxItemCount"))
+		maxItemCount := getIntField(reqObj, 0, "maxItemCount")
 		continuation := getStringField(reqObj, "continuation")
 		res, nextCont, qerr := cosmoscore.EvalResidualBatchWithPagination(query, docs, paramsMap, schemaMode, maxItemCount, continuation)
 		if qerr != nil {
@@ -573,6 +574,10 @@ func EvalSBSQLFilter(in []byte) []byte {
 // --- Response & Error Helpers ---
 
 func encodeOK(payload []byte) []byte {
+	const maxABIPayloadBytes = 64 << 20
+	if len(payload) > maxABIPayloadBytes {
+		return encodeError(coretypes.NewBadRequestError("BadRequest", fmt.Sprintf("ABI payload size %d exceeds limit %d", len(payload), maxABIPayloadBytes)))
+	}
 	out := make([]byte, 1+len(payload))
 	out[0] = StatusOK
 	copy(out[1:], payload)
@@ -718,15 +723,32 @@ func getInt64Field(obj batchcodec.Value, def int64, keys ...string) int64 {
 	case batchcodec.KindInt64:
 		return v.Int64
 	case batchcodec.KindUint64:
-		return int64(v.Uint64)
+		if v.Uint64 <= math.MaxInt64 {
+			return int64(v.Uint64)
+		}
+		return def
 	case batchcodec.KindFloat64:
-		return int64(v.Float64)
+		if !math.IsNaN(v.Float64) && !math.IsInf(v.Float64, 0) && v.Float64 >= math.MinInt64 && v.Float64 < float64(math.MaxInt64) {
+			return int64(v.Float64)
+		}
+		return def
 	case batchcodec.KindString:
 		if n, err := strconv.ParseInt(v.Str, 10, 64); err == nil {
 			return n
 		}
 	}
 	return def
+}
+
+func getIntField(obj batchcodec.Value, def int, keys ...string) int {
+	n := getInt64Field(obj, int64(def), keys...)
+	if n < math.MinInt32 {
+		return math.MinInt32
+	}
+	if n > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	return int(n)
 }
 
 func getStringSliceField(obj batchcodec.Value, keys ...string) []string {

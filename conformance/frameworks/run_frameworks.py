@@ -94,7 +94,8 @@ def wait_for_ready(url: str, timeout_s: float = 20.0) -> None:
     last_err = ""
     while time.monotonic() < deadline:
         try:
-            conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=1.5)
+            host = parts.hostname or "127.0.0.1"
+            conn = http.client.HTTPConnection(host, parts.port, timeout=1.5)
             conn.request("GET", parts.path or "/healthz/ready")
             resp = conn.getresponse()
             resp.read()
@@ -184,7 +185,9 @@ class _TLSForwardHandler(BaseHTTPRequestHandler):
             kl = k.lower()
             if kl in HOP_BY_HOP_HEADERS or (kl == "content-length" and self.command != "HEAD"):
                 continue
-            self.send_header(k, v)
+            safe_k = k.replace("\r", "").replace("\n", "")
+            safe_v = v.replace("\r", "").replace("\n", "")
+            self.send_header(safe_k, safe_v)
         if self.command != "HEAD" and status not in (204, 304):
             self.send_header("Content-Length", str(len(resp_body)))
         self.send_header("Connection", "close")
@@ -216,6 +219,7 @@ class _CosmosTLSProxy:
     def __init__(self, backend_port: int, certfile: Path, keyfile: Path) -> None:
         self._srv = _TLSForwardServer(("127.0.0.1", 0), _TLSForwardHandler, backend_port)
         ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ssl_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         ssl_ctx.load_cert_chain(certfile=str(certfile), keyfile=str(keyfile))
         self._srv.socket = ssl_ctx.wrap_socket(self._srv.socket, server_side=True)
         self.listen_port = self._srv.server_address[1]
@@ -306,13 +310,13 @@ def _run_with_process_group_timeout(
     )
     try:
         stdout, stderr = proc.communicate(timeout=timeout_s)
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
         try:
             os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
         except ProcessLookupError:
             pass
         stdout, stderr = proc.communicate()
-        raise subprocess.TimeoutExpired(cmd=cmd, timeout=timeout_s, output=stdout, stderr=stderr)
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=timeout_s, output=stdout, stderr=stderr) from exc
     return subprocess.CompletedProcess(
         args=cmd, returncode=proc.returncode, stdout=stdout, stderr=stderr
     )
@@ -644,7 +648,7 @@ def _run_cpguard_discovery_check(
                     "durationMs": int(round((time.monotonic() - c0) * 1000)),
                 }
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 — test runner records arbitrary check failures
             failed += 1
             tests.append(
                 {
@@ -859,7 +863,7 @@ def _run_cpguard_discovery_check(
             "tests": tests,
             "error": "" if ok else "One or more AUTO_PROVISION_DEV=false cpguard discovery checks failed",
         }
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — top-level runner converts unexpected failures to report JSON
         elapsed = round(time.monotonic() - t0, 3)
         return {
             "language": "cpguard-discovery",
