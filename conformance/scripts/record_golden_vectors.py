@@ -26,6 +26,7 @@ import hmac
 import json
 import os
 import pathlib
+import re
 import sys
 import time
 import urllib.error
@@ -41,6 +42,7 @@ VOLATILE_HEADERS = {
     "x-amz-sts-extended-request-id",
     "x-amz-request-id",
     "x-amz-id-2",
+    "x-amz-bucket-arn",
     "x-ms-request-id",
     "x-ms-client-request-id",
     "x-ms-gateway-service-instanceid",
@@ -62,6 +64,9 @@ VOLATILE_HEADERS = {
 }
 
 
+_EPHEMERAL_RUN_RE = re.compile(r"gcp-bridge-vec-[0-9a-zA-Z_-]+")
+
+
 def normalize_headers(headers: dict[str, Any]) -> dict[str, str]:
     out: dict[str, str] = {}
     for k, v in headers.items():
@@ -78,10 +83,10 @@ def normalize_headers(headers: dict[str, Any]) -> dict[str, str]:
             try:
                 bp = json.loads(str(v))
                 out[lk] = f"<BROKER_PROPS:{','.join(sorted(bp.keys()))}>"
-            except Exception:
+            except Exception:  # noqa: BLE001 — preserve placeholder on non-JSON broker properties
                 out[lk] = "<BROKER_PROPS>"
         else:
-            out[lk] = str(v)
+            out[lk] = _EPHEMERAL_RUN_RE.sub("gcp-bridge-vec-<RUN_ID>", str(v))
     return dict(sorted(out.items()))
 
 
@@ -145,8 +150,8 @@ def probe_aws_kinesis(session: Any, run_id: str, recorded: dict[str, Any]) -> No
     finally:
         try:
             kin.delete_stream(StreamName=stream_name, EnforceConsumerDeletion=True)
-        except Exception:
-            pass
+        except Exception as cleanup_exc:  # noqa: BLE001 — best-effort ephemeral teardown
+            print(f"[cleanup-warn] {cleanup_exc}", file=sys.stderr)
 
 
 def capture_aws_vectors(run_id: str, region: str, kms_key_arn: str) -> dict[str, Any]:
@@ -190,8 +195,8 @@ def capture_aws_vectors(run_id: str, region: str, kms_key_arn: str) -> dict[str,
     finally:
         try:
             ddb.delete_table(TableName=table_name)
-        except Exception:
-            pass
+        except Exception as cleanup_exc:  # noqa: BLE001 — best-effort ephemeral teardown
+            print(f"[cleanup-warn] {cleanup_exc}", file=sys.stderr)
 
     # 2. SQS (captures current default AWS JSON 1.0 vs Query protocol headers & MD5 behavior)
     sqs = session.client("sqs")
@@ -215,8 +220,8 @@ def capture_aws_vectors(run_id: str, region: str, kms_key_arn: str) -> dict[str,
         if q_url:
             try:
                 sqs.delete_queue(QueueUrl=q_url)
-            except Exception:
-                pass
+            except Exception as cleanup_exc:  # noqa: BLE001 — best-effort ephemeral teardown
+                print(f"[cleanup-warn] {cleanup_exc}", file=sys.stderr)
 
     # 3. SNS (captures AWS Query XML wire response & TopicArn envelope)
     sns = session.client("sns")
@@ -233,8 +238,8 @@ def capture_aws_vectors(run_id: str, region: str, kms_key_arn: str) -> dict[str,
         if topic_arn:
             try:
                 sns.delete_topic(TopicArn=topic_arn)
-            except Exception:
-                pass
+            except Exception as cleanup_exc:  # noqa: BLE001 — best-effort ephemeral teardown
+                print(f"[cleanup-warn] {cleanup_exc}", file=sys.stderr)
 
     # 4. S3 (captures REST-XML headers, ETag quoting, and default x-amz-checksum-* behavior)
     s3 = session.client("s3")
@@ -256,12 +261,12 @@ def capture_aws_vectors(run_id: str, region: str, kms_key_arn: str) -> dict[str,
     finally:
         try:
             s3.delete_object(Bucket=bucket_name, Key="probe.txt")
-        except Exception:
-            pass
+        except Exception as cleanup_exc:  # noqa: BLE001 — best-effort ephemeral teardown
+            print(f"[cleanup-warn] {cleanup_exc}", file=sys.stderr)
         try:
             s3.delete_bucket(Bucket=bucket_name)
-        except Exception:
-            pass
+        except Exception as cleanup_exc:  # noqa: BLE001 — best-effort ephemeral teardown
+            print(f"[cleanup-warn] {cleanup_exc}", file=sys.stderr)
 
     # 5. EventBridge, Kinesis, SSM Parameter Store & Secrets Manager
     ev = session.client("events")
@@ -286,8 +291,8 @@ def capture_aws_vectors(run_id: str, region: str, kms_key_arn: str) -> dict[str,
     finally:
         try:
             ev.delete_event_bus(Name=bus_name)
-        except Exception:
-            pass
+        except Exception as cleanup_exc:  # noqa: BLE001 — best-effort ephemeral teardown
+            print(f"[cleanup-warn] {cleanup_exc}", file=sys.stderr)
 
     probe_aws_kinesis(session, run_id, recorded)
 
@@ -304,8 +309,8 @@ def capture_aws_vectors(run_id: str, region: str, kms_key_arn: str) -> dict[str,
     finally:
         try:
             ssm.delete_parameter(Name=param_name)
-        except Exception:
-            pass
+        except Exception as cleanup_exc:  # noqa: BLE001 — best-effort ephemeral teardown
+            print(f"[cleanup-warn] {cleanup_exc}", file=sys.stderr)
 
     sm = session.client("secretsmanager")
     _attach_botocore_recorder(sm, "secretsmanager", recorded)
@@ -320,8 +325,8 @@ def capture_aws_vectors(run_id: str, region: str, kms_key_arn: str) -> dict[str,
     finally:
         try:
             sm.delete_secret(SecretId=sec_name, ForceDeleteWithoutRecovery=True)
-        except Exception:
-            pass
+        except Exception as cleanup_exc:  # noqa: BLE001 — best-effort ephemeral teardown
+            print(f"[cleanup-warn] {cleanup_exc}", file=sys.stderr)
 
     # 6. KMS (uses persistent CI KMS key when create_kms_key=true)
     if kms_key_arn:
@@ -441,8 +446,8 @@ def probe_azure_cosmos(
     finally:
         try:
             cosmos_mgmt.database_accounts.begin_delete(rg, acct_name).result()
-        except Exception:
-            pass
+        except Exception as cleanup_exc:  # noqa: BLE001 — best-effort ephemeral teardown
+            print(f"[cleanup-warn] {cleanup_exc}", file=sys.stderr)
 
 
 def probe_azure_servicebus(
@@ -531,8 +536,8 @@ def probe_azure_servicebus(
     finally:
         try:
             sb_mgmt.namespaces.begin_delete(rg, ns_name).result()
-        except Exception:
-            pass
+        except Exception as cleanup_exc:  # noqa: BLE001 — best-effort ephemeral teardown
+            print(f"[cleanup-warn] {cleanup_exc}", file=sys.stderr)
 
 
 def probe_azure_keyvault(
@@ -577,12 +582,12 @@ def probe_azure_keyvault(
     finally:
         try:
             kv_mgmt.vaults.delete(rg, vault_name)
-        except Exception:
-            pass
+        except Exception as cleanup_exc:  # noqa: BLE001 — best-effort ephemeral teardown
+            print(f"[cleanup-warn] {cleanup_exc}", file=sys.stderr)
         try:
             kv_mgmt.vaults.begin_purge_deleted(vault_name, location).result()
-        except Exception:
-            pass
+        except Exception as cleanup_exc:  # noqa: BLE001 — best-effort ephemeral teardown
+            print(f"[cleanup-warn] {cleanup_exc}", file=sys.stderr)
 
 
 def probe_azure_appconfig(
@@ -622,8 +627,8 @@ def probe_azure_appconfig(
     finally:
         try:
             appcfg_mgmt.configuration_stores.begin_delete(rg, store_name).result()
-        except Exception:
-            pass
+        except Exception as cleanup_exc:  # noqa: BLE001 — best-effort ephemeral teardown
+            print(f"[cleanup-warn] {cleanup_exc}", file=sys.stderr)
 
 
 def capture_azure_vectors(run_id: str, rg: str, location: str, sub_id: str) -> dict[str, Any]:
@@ -691,8 +696,8 @@ def capture_azure_vectors(run_id: str, rg: str, location: str, sub_id: str) -> d
     finally:
         try:
             storage_mgmt.storage_accounts.delete(rg, acct_name)
-        except Exception:
-            pass
+        except Exception as cleanup_exc:  # noqa: BLE001 — best-effort ephemeral teardown
+            print(f"[cleanup-warn] {cleanup_exc}", file=sys.stderr)
 
     # 4. Cosmos DB Serverless, Service Bus, Key Vault, App Configuration
     probe_azure_cosmos(cred, sub_id, rg, location, run_id, recorded)

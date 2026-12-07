@@ -986,7 +986,9 @@ def load_botocore_snapshot() -> dict[str, dict[str, Any]]:
             proto = meta.get("protocol")
             protocols = [proto] if proto else []
         http_checksum_traits: dict[str, dict[str, Any]] = {}
-        for op_name in sorted(model.operation_names):
+        raw_op_names: Any = model.operation_names
+        op_names_sorted: list[str] = sorted(raw_op_names)
+        for op_name in op_names_sorted:
             op_model = model.operation_model(op_name)
             hc = getattr(op_model, "http_checksum", None)
             if hc:
@@ -1005,8 +1007,8 @@ def load_botocore_snapshot() -> dict[str, dict[str, Any]]:
             "targetPrefix": meta.get("targetPrefix", ""),
             "checksumFormat": meta.get("checksumFormat", ""),
             "httpChecksumTraits": http_checksum_traits,
-            "operationCount": len(model.operation_names),
-            "operations": sorted(model.operation_names),
+            "operationCount": len(op_names_sorted),
+            "operations": op_names_sorted,
         }
         if svc == "stepfunctions":
             entry["aliases"] = ["states"]
@@ -1018,7 +1020,7 @@ def _ast_extract_class_constants(
     py_file: pathlib.Path, target_classes: set[str] | None = None
 ) -> dict[str, dict[str, Any]]:
     """Extract constant attributes inside Python classes via stdlib `ast.parse()`."""
-    tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+    tree = ast.parse(py_file.read_text(encoding="utf-8-sig"), filename=str(py_file))
     out: dict[str, dict[str, Any]] = {}
 
     def _const_val(node: ast.AST | None) -> tuple[bool, Any]:
@@ -1054,7 +1056,7 @@ def _ast_extract_class_constants(
 
 def _ast_extract_module_constants(py_file: pathlib.Path) -> dict[str, Any]:
     """Extract top-level scalar/dict/list constants from a Python module via `ast.parse()`."""
-    tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+    tree = ast.parse(py_file.read_text(encoding="utf-8-sig"), filename=str(py_file))
     out: dict[str, Any] = {}
 
     def _eval_simple(node: ast.AST | None) -> tuple[bool, Any]:
@@ -1675,9 +1677,9 @@ def extract_event_ruler_ast(event_ruler_dir: pathlib.Path) -> dict[str, Any]:
     if res_dir.is_dir():
         for jfile in sorted(res_dir.rglob("*.json")):
             try:
-                parsed = json.loads(jfile.read_text(encoding="utf-8"))
+                parsed = json.loads(jfile.read_text(encoding="utf-8-sig"))
                 vector_count += len(parsed) if isinstance(parsed, list) else 1
-            except Exception:
+            except (OSError, ValueError):
                 vector_count += 1
 
     return {
