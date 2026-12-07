@@ -24,11 +24,7 @@ import base64
 import concurrent.futures
 import contextlib
 import datetime
-import glob
-import hashlib
-import hmac
 import json
-import os
 import re
 import shutil
 import socket
@@ -43,8 +39,6 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-sys.dont_write_bytecode = True
-
 from .. import wire
 from ..framework import (
     CANONICAL_HTTP_TARGETS,
@@ -54,6 +48,8 @@ from ..framework import (
     TestContext,
     _ensure_http_scheme,
 )
+
+sys.dont_write_bytecode = True
 
 MANDATORY_METRICS = (
     "gcp_bridge_requests_total",
