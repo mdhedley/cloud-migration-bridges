@@ -52,7 +52,7 @@
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <maven.compiler.release>21</maven.compiler.release>
         <junit.version>5.11.4</junit.version>
-        <jackson.version>2.18.3</jackson.version>
+        <jackson.version>2.18.11</jackson.version>
         <firestore.version>3.30.6</firestore.version>
         <pubsub.version>1.133.0</pubsub.version>
         <eventarc-publishing-bom.version>0.51.0</eventarc-publishing-bom.version>
