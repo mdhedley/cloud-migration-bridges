@@ -32,7 +32,7 @@
   },
   "dependencies": {
     "@cloud-migration-bridges/core": "workspace:*",
-    "@google-cloud/kms": "^6.0.0",
+    "@google-cloud/kms": "^6.4.0",
     "@google-cloud/secret-manager": "^8.0.0"
   }
 }
