@@ -1142,7 +1142,9 @@ def _st_loopback_contract(ctx: TestContext) -> None:
         def _send(self, status: int, headers: dict[str, str], body: bytes) -> None:
             self.send_response(status)
             for k, v in headers.items():
-                self.send_header(k, v)
+                safe_k = k.replace("\r", "").replace("\n", "")
+                safe_v = v.replace("\r", "").replace("\n", "")
+                self.send_header(safe_k, safe_v)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             if body:

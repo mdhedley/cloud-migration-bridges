@@ -20,7 +20,7 @@ export type DynamoAttributeValue =
 
 export type AttributeValueMap = Record<string, DynamoAttributeValue>;
 
-const NUM_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+const NUM_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 const ELEN_EXP_OFFSET = 500;
 const ELEN_PRECISION = 38;
 const MIN_DYNAMODB_EXP = -130;

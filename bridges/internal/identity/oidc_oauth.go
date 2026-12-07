@@ -96,23 +96,74 @@ func (h *Handler) handleOAuth2Authorize(w http.ResponseWriter, r *http.Request) 
 
 	code := h.signer.CreateAuthCode(u, clientID, redirectURI, scope, nonce)
 	if redirectURI != "" {
-		parsed, perr := url.Parse(redirectURI)
-		if perr == nil {
-			params := parsed.Query()
-			params.Set("code", code)
-			if state != "" {
-				params.Set("state", state)
-			}
-			parsed.RawQuery = params.Encode()
-			http.Redirect(w, r, parsed.String(), http.StatusFound)
+		safeTarget, ok := validateOAuthRedirectURI(redirectURI, r.Host, code, state)
+		if !ok {
+			writeOAuth2Error(w, http.StatusBadRequest, "invalid_request", "redirect_uri is not allowed")
 			return nil
 		}
+		http.Redirect(w, r, safeTarget, http.StatusFound)
+		return nil
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"code":  code,
 		"state": state,
 	})
 	return nil
+}
+
+func validateOAuthRedirectURI(rawURI, reqHost, code, state string) (string, bool) {
+	parsed, err := url.Parse(rawURI)
+	if err != nil || parsed.User != nil {
+		return "", false
+	}
+	var safeScheme string
+	switch strings.ToLower(parsed.Scheme) {
+	case "http":
+		safeScheme = "http"
+	case "https":
+		safeScheme = "https"
+	default:
+		return "", false
+	}
+	host := parsed.Hostname()
+	if host == "" {
+		return "", false
+	}
+	// Restrict redirects to loopback callbacks (RFC 8252) or the request's own host.
+	allowedHost := false
+	switch strings.ToLower(host) {
+	case "localhost", "127.0.0.1", "::1":
+		allowedHost = true
+	default:
+		if reqHost != "" && strings.EqualFold(parsed.Host, reqHost) {
+			allowedHost = true
+		}
+	}
+	if !allowedHost {
+		return "", false
+	}
+	safeHost := parsed.Hostname()
+	if port := parsed.Port(); port != "" {
+		if strings.Contains(safeHost, ":") {
+			safeHost = "[" + safeHost + "]:" + port
+		} else {
+			safeHost = safeHost + ":" + port
+		}
+	} else if strings.Contains(safeHost, ":") {
+		safeHost = "[" + safeHost + "]"
+	}
+	params := parsed.Query()
+	params.Set("code", code)
+	if state != "" {
+		params.Set("state", state)
+	}
+	clean := &url.URL{
+		Scheme:   safeScheme,
+		Host:     safeHost,
+		Path:     parsed.Path,
+		RawQuery: params.Encode(),
+	}
+	return clean.String(), true
 }
 
 func (h *Handler) handleOAuth2Token(w http.ResponseWriter, r *http.Request, issuerOverride string) error {

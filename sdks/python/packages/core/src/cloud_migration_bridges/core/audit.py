@@ -192,7 +192,8 @@ def format_workforce_principal(workforce_pool_id: str, subject: str) -> str:
         if "/subject/" in pool:
             return pool
         return f"{pool}/subject/{sub}"
-    if pool.startswith("iam.googleapis.com/"):
+    host, sep, _ = pool.partition("/")
+    if sep and host == "iam.googleapis.com":
         return f"principal://{pool}/subject/{sub}"
     if "workforcePools/" in pool:
         return f"principal://iam.googleapis.com/{pool}/subject/{sub}"
@@ -208,7 +209,8 @@ def format_workload_principal(workload_pool_id: str, subject: str) -> str:
         if "/subject/" in pool:
             return pool
         return f"{pool}/subject/{sub}"
-    if pool.startswith("iam.googleapis.com/"):
+    host, sep, _ = pool.partition("/")
+    if sep and host == "iam.googleapis.com":
         return f"principal://{pool}/subject/{sub}"
     return f"principal://iam.googleapis.com/{pool}/subject/{sub}"
 

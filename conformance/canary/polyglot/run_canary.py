@@ -528,7 +528,9 @@ class _WireTapHTTPHandler(BaseHTTPRequestHandler):
                 continue
             if kl == "content-length" and self.command != "HEAD":
                 continue
-            self.send_header(k, v)
+            safe_k = k.replace("\r", "").replace("\n", "")
+            safe_v = v.replace("\r", "").replace("\n", "")
+            self.send_header(safe_k, safe_v)
         if self.command != "HEAD" and status not in (204, 304):
             self.send_header("Content-Length", str(len(resp_body)))
         self.send_header("Connection", "close")
@@ -587,6 +589,7 @@ class HTTPWireTapProxy:
         )
         if is_tls:
             ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ssl_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
             ssl_ctx.load_cert_chain(certfile=str(tls_certfile), keyfile=str(tls_keyfile))
             self._srv.socket = ssl_ctx.wrap_socket(self._srv.socket, server_side=True)
         self.listen_port = self._srv.server_address[1]

@@ -91,7 +91,7 @@ func (f *FirestoreEmulator) handleREST(w http.ResponseWriter, r *http.Request) {
 	if len(parts) == 6 {
 		pageSize := int32(0)
 		if ps := r.URL.Query().Get("pageSize"); ps != "" {
-			if n, err := strconv.Atoi(ps); err == nil && n > 0 {
+			if n, err := strconv.ParseInt(ps, 10, 32); err == nil && n > 0 {
 				pageSize = int32(n)
 			}
 		}

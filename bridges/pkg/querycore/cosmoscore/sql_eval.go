@@ -1222,10 +1222,10 @@ func evalSQLExpr(expr SQLExpr, env evalEnv) any {
 			return v
 		case []any:
 			idx, ok := ToInt64(idxVal)
-			if !ok || idx < 0 || int(idx) >= len(container) {
+			if !ok || idx < 0 || idx >= int64(len(container)) {
 				return undefinedVal
 			}
-			return container[idx]
+			return container[int(idx)]
 		default:
 			return undefinedVal
 		}
@@ -1515,19 +1515,23 @@ func evalSQLFunction(name string, args []SQLExpr, env evalEnv) any {
 		if start < 0 {
 			start = 0
 		}
-		if int(start) >= len(arr) {
+		if start >= int64(len(arr)) {
 			return []any{}
 		}
+		startIdx := int(start)
 		end := len(arr)
 		if len(args) >= 3 {
-			if length, ok := ToInt64(evalArg(2)); ok && int(start+length) < end {
+			if length, ok := ToInt64(evalArg(2)); ok {
 				if length <= 0 {
 					return []any{}
 				}
-				end = int(start + length)
+				rem := int64(end - startIdx)
+				if length < rem {
+					end = startIdx + int(length)
+				}
 			}
 		}
-		return append([]any{}, arr[start:end]...)
+		return append([]any{}, arr[startIdx:end]...)
 	case "ARRAY_CONCAT":
 		var out []any
 		for i := range args {
@@ -1601,10 +1605,10 @@ func evalSQLFunction(name string, args []SQLExpr, env evalEnv) any {
 			return undefinedVal
 		}
 		r := []rune(s)
-		if int(n) >= len(r) {
+		if n >= int64(len(r)) {
 			return s
 		}
-		return string(r[:n])
+		return string(r[:int(n)])
 	case "RIGHT":
 		s, ok := evalArg(0).(string)
 		n, ok2 := ToInt64(evalArg(1))
@@ -1612,7 +1616,7 @@ func evalSQLFunction(name string, args []SQLExpr, env evalEnv) any {
 			return undefinedVal
 		}
 		r := []rune(s)
-		if int(n) >= len(r) {
+		if n >= int64(len(r)) {
 			return s
 		}
 		return string(r[len(r)-int(n):])
@@ -1624,14 +1628,16 @@ func evalSQLFunction(name string, args []SQLExpr, env evalEnv) any {
 			return undefinedVal
 		}
 		r := []rune(s)
-		if int(start) >= len(r) {
+		if start >= int64(len(r)) {
 			return ""
 		}
-		end := int(start + length)
-		if end > len(r) {
-			end = len(r)
+		startIdx := int(start)
+		rem := int64(len(r) - startIdx)
+		end := len(r)
+		if length < rem {
+			end = startIdx + int(length)
 		}
-		return string(r[start:end])
+		return string(r[startIdx:end])
 	case "CONCAT":
 		var sb strings.Builder
 		for i := range args {
@@ -1830,14 +1836,29 @@ func normalizeDateTimePart(raw string) string {
 func addCosmosDateTime(partRaw string, delta int64, dt time.Time) (time.Time, bool) {
 	switch normalizeDateTimePart(partRaw) {
 	case "year":
+		if delta < math.MinInt32 || delta > math.MaxInt32 {
+			return time.Time{}, false
+		}
 		return dt.AddDate(int(delta), 0, 0), true
 	case "quarter":
+		if delta < math.MinInt32/3 || delta > math.MaxInt32/3 {
+			return time.Time{}, false
+		}
 		return dt.AddDate(0, int(delta)*3, 0), true
 	case "month":
+		if delta < math.MinInt32 || delta > math.MaxInt32 {
+			return time.Time{}, false
+		}
 		return dt.AddDate(0, int(delta), 0), true
 	case "week":
+		if delta < math.MinInt32/7 || delta > math.MaxInt32/7 {
+			return time.Time{}, false
+		}
 		return dt.AddDate(0, 0, int(delta)*7), true
 	case "day", "dayofyear", "weekday":
+		if delta < math.MinInt32 || delta > math.MaxInt32 {
+			return time.Time{}, false
+		}
 		return dt.AddDate(0, 0, int(delta)), true
 	case "hour":
 		return dt.Add(time.Duration(delta) * time.Hour), true

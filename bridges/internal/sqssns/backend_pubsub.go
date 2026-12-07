@@ -683,10 +683,16 @@ func (d *PubSubDriver) PullQueue(ctx context.Context, queueName string, maxMessa
 				pullTimeout = rem
 			}
 		}
+		boundedMax := maxMessages
+		if boundedMax <= 0 {
+			boundedMax = 1
+		} else if boundedMax > math.MaxInt32 {
+			boundedMax = math.MaxInt32
+		}
 		pullCtx, cancel := context.WithTimeout(d.withAuditContext(ctx), pullTimeout)
 		r, err := d.subAdmin.Pull(pullCtx, &pubsubpb.PullRequest{
 			Subscription:      d.fullSub(meta.SubName),
-			MaxMessages:       int32(maxMessages),
+			MaxMessages:       int32(boundedMax),
 			ReturnImmediately: deadline.IsZero(),
 		})
 		cancel()

@@ -1345,7 +1345,7 @@ func scanQuotedString(src string, start int) (string, int, error) {
 				if i+4 >= len(src) {
 					return "", 0, fmt.Errorf("invalid \\u escape")
 				}
-				code, err := strconv.ParseUint(src[i+1:i+5], 16, 32)
+				code, err := strconv.ParseUint(src[i+1:i+5], 16, 16)
 				if err != nil {
 					return "", 0, fmt.Errorf("invalid \\u escape: %w", err)
 				}

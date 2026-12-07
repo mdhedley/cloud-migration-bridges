@@ -208,11 +208,16 @@ func DocumentFieldsToCosmosItemWithFetcher(
 ) (map[string]any, error) {
 	var chunkPayloads [][]byte
 	if nChunks, ok := cosmoscore.ToInt64(fields[OverflowCountField]); ok && nChunks > 0 {
+		const maxOverflowChunks = 1024
+		if nChunks > maxOverflowChunks {
+			return nil, &BridgeError{Sentinel: ErrBadRequest, StatusCode: 400, Message: fmt.Sprintf("overflow chunk count %d exceeds limit %d", nChunks, maxOverflowChunks)}
+		}
 		if fetcher == nil {
 			return nil, &BridgeError{Sentinel: ErrBadRequest, StatusCode: 400, Message: "overflow document requires chunk fetcher"}
 		}
-		chunkPayloads = make([][]byte, 0, nChunks)
-		for i := 0; i < int(nChunks); i++ {
+		count := int(nChunks)
+		chunkPayloads = make([][]byte, 0, count)
+		for i := 0; i < count; i++ {
 			cid := OverflowChunkID(collID, docID, i)
 			cdoc, err := fetcher(cid)
 			if err != nil {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"sort"
 	"strings"
@@ -947,7 +948,13 @@ func (b *Backend) Release(ctx context.Context, topicName, subName string, lockTo
 			res.SucceededLockTokens = append(res.SucceededLockTokens, tok)
 			continue
 		}
-		if err := b.driver.ModifyAckDeadline(ctx, lk.SubShort, lk.AckID, int32(delaySeconds)); err != nil {
+		boundedDelay := delaySeconds
+		if boundedDelay < 0 {
+			boundedDelay = 0
+		} else if boundedDelay > math.MaxInt32 {
+			boundedDelay = math.MaxInt32
+		}
+		if err := b.driver.ModifyAckDeadline(ctx, lk.SubShort, lk.AckID, int32(boundedDelay)); err != nil {
 			res.FailedLockTokens = append(res.FailedLockTokens, failedEntryFromErr(tok, err))
 			continue
 		}

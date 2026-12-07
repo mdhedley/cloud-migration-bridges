@@ -325,6 +325,10 @@ func patchAdd(root map[string]any, segs []string, val any) *coretypes.QueryError
 		if qerr != nil {
 			return qerr
 		}
+		const maxPatchArrayLen = 1 << 20
+		if len(p) >= maxPatchArrayLen {
+			return coretypes.NewBadRequestError("BadRequest", "Array length exceeds maximum patch limit")
+		}
 		updated := make([]any, 0, len(p)+1)
 		updated = append(updated, p[:idx]...)
 		updated = append(updated, val)
@@ -411,7 +415,7 @@ func patchIncr(root map[string]any, segs []string, delta any) *coretypes.QueryEr
 	if !exists {
 		if dInt, okDI := ToExactInt64(delta); okDI {
 			pm[leaf] = dInt
-		} else if math.Trunc(dNum) == dNum {
+		} else if math.Trunc(dNum) == dNum && dNum >= math.MinInt64 && dNum < float64(math.MaxInt64) {
 			pm[leaf] = int64(dNum)
 		} else {
 			pm[leaf] = dNum
