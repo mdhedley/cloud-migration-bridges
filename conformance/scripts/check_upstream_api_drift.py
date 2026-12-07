@@ -986,7 +986,9 @@ def load_botocore_snapshot() -> dict[str, dict[str, Any]]:
             proto = meta.get("protocol")
             protocols = [proto] if proto else []
         http_checksum_traits: dict[str, dict[str, Any]] = {}
-        for op_name in sorted(model.operation_names):
+        raw_op_names: Any = model.operation_names
+        op_names_sorted: list[str] = sorted(raw_op_names)
+        for op_name in op_names_sorted:
             op_model = model.operation_model(op_name)
             hc = getattr(op_model, "http_checksum", None)
             if hc:
@@ -1005,8 +1007,8 @@ def load_botocore_snapshot() -> dict[str, dict[str, Any]]:
             "targetPrefix": meta.get("targetPrefix", ""),
             "checksumFormat": meta.get("checksumFormat", ""),
             "httpChecksumTraits": http_checksum_traits,
-            "operationCount": len(model.operation_names),
-            "operations": sorted(model.operation_names),
+            "operationCount": len(op_names_sorted),
+            "operations": op_names_sorted,
         }
         if svc == "stepfunctions":
             entry["aliases"] = ["states"]
