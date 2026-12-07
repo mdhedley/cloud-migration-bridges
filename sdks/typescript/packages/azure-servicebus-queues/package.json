@@ -32,6 +32,6 @@
   },
   "dependencies": {
     "@cloud-migration-bridges/core": "workspace:*",
-    "@google-cloud/pubsub": "^4.9.0"
+    "@google-cloud/pubsub": "^6.4.1"
   }
 }

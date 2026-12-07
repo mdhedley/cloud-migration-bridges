@@ -32,6 +32,6 @@
   },
   "dependencies": {
     "@cloud-migration-bridges/core": "workspace:*",
-    "@google-cloud/storage": "^7.15.0"
+    "@google-cloud/storage": "^9.0.0"
   }
 }
