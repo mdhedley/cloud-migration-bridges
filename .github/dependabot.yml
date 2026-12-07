@@ -14,9 +14,14 @@ updates:
         patterns:
           - "*"
 
+  # Note: /bridges is intentionally excluded from automated weekly gomod bumps
+  # because (1) bridges/go.mod cloud.google.com/go/* versions are locked in
+  # conformance/vectors/upstream-spec-lock.json and (2) bridges/go.work includes
+  # ./pkg/querycore, which must stay pinned to go 1.24.0 for deterministic Wasm
+  # kernel builds (scripts/build_wasm_kernel.sh). Dependabot security alerts
+  # still monitor /bridges automatically.
   - package-ecosystem: "gomod"
     directories:
-      - "/bridges"
       - "/bridges/pkg/bridgecore"
       - "/tools/bridge-compass"
       - "/sdks/go/awsdynamodb"
@@ -116,3 +121,10 @@ updates:
     open-pull-requests-limit: 3
     commit-message:
       prefix: "chore(deps)"
+    # Keep Docker Go builder aligned with repo-wide Go toolchain (1.26) until
+    # a coordinated Go minor/major upgrade across workflows, go.work, and E2E.
+    ignore:
+      - dependency-name: "golang"
+        update-types:
+          - "version-update:semver-minor"
+          - "version-update:semver-major"
