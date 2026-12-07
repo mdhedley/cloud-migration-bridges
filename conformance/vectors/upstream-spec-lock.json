@@ -2078,7 +2078,7 @@
       "bigtable": "gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators",
       "fake-gcs-server": "fsouza/fake-gcs-server:1.52.2",
       "firestore": "gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators",
-      "mockgcp": "golang:1.24-bookworm",
+      "mockgcp": "golang:1.26-bookworm",
       "pubsub": "gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators",
       "spanner": "gcr.io/cloud-spanner-emulator/emulator:latest"
     },
