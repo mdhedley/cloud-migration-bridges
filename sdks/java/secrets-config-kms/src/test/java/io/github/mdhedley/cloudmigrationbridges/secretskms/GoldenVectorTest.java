@@ -48,7 +48,7 @@ final class GoldenVectorTest {
 
         for (JsonNode c : vec.get("canonicalAad")) {
             Map<String, String> ctx = new LinkedHashMap<>();
-            c.get("context").fields().forEachRemaining(e -> ctx.put(e.getKey(), e.getValue().asText()));
+            c.get("context").properties().forEach(e -> ctx.put(e.getKey(), e.getValue().asText()));
             byte[] aad = SecretsKmsCrypto.canonicalAad(ctx);
             assertEquals(c.get("expected").asText(), new String(aad, StandardCharsets.UTF_8), c.get("name").asText());
         }

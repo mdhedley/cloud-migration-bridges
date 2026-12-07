@@ -225,7 +225,7 @@ class SnsQueryParityTest {
             }
             Map<String, MessageAttributeValue> attrs = new LinkedHashMap<>();
             if (inp.has("messageAttributes") && inp.get("messageAttributes").isObject()) {
-                var fields = inp.get("messageAttributes").fields();
+                var fields = inp.get("messageAttributes").properties().iterator();
                 while (fields.hasNext()) {
                     var e = fields.next();
                     JsonNode v = e.getValue();

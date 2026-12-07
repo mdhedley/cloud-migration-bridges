@@ -73,7 +73,7 @@ final class GoldenVectorTest {
 
     private static Map<String, MessageAttributeValue> toSdkAttrs(JsonNode attrsNode) {
         Map<String, MessageAttributeValue> out = new LinkedHashMap<>();
-        attrsNode.fields().forEachRemaining(e -> {
+        attrsNode.properties().forEach(e -> {
             JsonNode v = e.getValue();
             String dt = v.get("DataType").asText();
             if (v.has("StringValue")) {
@@ -117,8 +117,8 @@ final class GoldenVectorTest {
         PubsubMessage.Builder inboundBuilder = PubsubMessage.newBuilder()
                 .setMessageId("in-1")
                 .setData(ByteString.copyFromUtf8("hi"));
-        bp.get("inboundPubSubAttributes").fields()
-                .forEachRemaining(e -> inboundBuilder.putAttributes(e.getKey(), e.getValue().asText()));
+        bp.get("inboundPubSubAttributes").properties()
+                .forEach(e -> inboundBuilder.putAttributes(e.getKey(), e.getValue().asText()));
         pullQueue.add(ReceivedMessage.newBuilder()
                 .setAckId("ack-in-1")
                 .setDeliveryAttempt(1)
@@ -161,7 +161,7 @@ final class GoldenVectorTest {
                     .build()) {
                 sqs.sendMessage("http://localhost:8083/000000000000/orders", "hi", inAttrs, null, null, 0);
                 Map<String, String> sentAttrs = publishes.get(0).getMessages(0).getAttributesMap();
-                bp.get("expectedStage1PubSubAttributes").fields().forEachRemaining(e ->
+                bp.get("expectedStage1PubSubAttributes").properties().forEach(e ->
                         assertEquals(e.getValue().asText(), sentAttrs.get(e.getKey()), e.getKey()));
 
                 List<GcpSqsClient.ReceivedSqsMessage> received =

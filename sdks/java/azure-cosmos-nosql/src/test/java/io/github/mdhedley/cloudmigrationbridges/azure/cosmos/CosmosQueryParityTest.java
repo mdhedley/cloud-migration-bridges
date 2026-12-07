@@ -78,7 +78,7 @@ class CosmosQueryParityTest {
         }
         if (node.isObject()) {
             Map<String, Object> map = new LinkedHashMap<>();
-            var fields = node.fields();
+            var fields = node.properties().iterator();
             while (fields.hasNext()) {
                 var e = fields.next();
                 map.put(e.getKey(), decodePreservingInt64(e.getValue()));
@@ -109,7 +109,7 @@ class CosmosQueryParityTest {
         }
         if (node.isObject()) {
             ObjectNode obj = MAPPER.createObjectNode();
-            var fields = node.fields();
+            var fields = node.properties().iterator();
             while (fields.hasNext()) {
                 var e = fields.next();
                 if (stripUnderscoreTopLevel && e.getKey().startsWith("_")) {

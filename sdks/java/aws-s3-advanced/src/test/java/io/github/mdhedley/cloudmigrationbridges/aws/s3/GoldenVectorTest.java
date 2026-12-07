@@ -62,7 +62,7 @@ final class GoldenVectorTest {
                 S3BridgeChecksums.DecodedChunked res = S3BridgeChecksums.decodeAwsChunked(raw);
                 assertEquals(c.get("expectedBody").asText(), new String(res.body(), StandardCharsets.UTF_8), name);
                 Map<String, String> expectedTrailers = new LinkedHashMap<>();
-                c.get("expectedTrailers").fields().forEachRemaining(e -> expectedTrailers.put(e.getKey(), e.getValue().asText()));
+                c.get("expectedTrailers").properties().forEach(e -> expectedTrailers.put(e.getKey(), e.getValue().asText()));
                 assertEquals(expectedTrailers, res.trailers(), name);
             }
         }
