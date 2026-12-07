@@ -26,6 +26,7 @@ import hmac
 import json
 import os
 import pathlib
+import re
 import sys
 import time
 import urllib.error
@@ -41,6 +42,7 @@ VOLATILE_HEADERS = {
     "x-amz-sts-extended-request-id",
     "x-amz-request-id",
     "x-amz-id-2",
+    "x-amz-bucket-arn",
     "x-ms-request-id",
     "x-ms-client-request-id",
     "x-ms-gateway-service-instanceid",
@@ -62,6 +64,9 @@ VOLATILE_HEADERS = {
 }
 
 
+_EPHEMERAL_RUN_RE = re.compile(r"gcp-bridge-vec-[0-9a-zA-Z_-]+")
+
+
 def normalize_headers(headers: dict[str, Any]) -> dict[str, str]:
     out: dict[str, str] = {}
     for k, v in headers.items():
@@ -78,10 +83,10 @@ def normalize_headers(headers: dict[str, Any]) -> dict[str, str]:
             try:
                 bp = json.loads(str(v))
                 out[lk] = f"<BROKER_PROPS:{','.join(sorted(bp.keys()))}>"
-            except Exception:
+            except Exception:  # noqa: BLE001 — preserve placeholder on non-JSON broker properties
                 out[lk] = "<BROKER_PROPS>"
         else:
-            out[lk] = str(v)
+            out[lk] = _EPHEMERAL_RUN_RE.sub("gcp-bridge-vec-<RUN_ID>", str(v))
     return dict(sorted(out.items()))
 
 

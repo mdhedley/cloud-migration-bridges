@@ -180,9 +180,9 @@
       "headers": {
         "content-length": "<VOLATILE>",
         "date": "<VOLATILE>",
-        "location": "http://gcp-bridge-vec-7869d5b88c.s3.amazonaws.com/",
+        "location": "<VOLATILE>",
         "server": "<VOLATILE>",
-        "x-amz-bucket-arn": "arn:aws:s3:::gcp-bridge-vec-7869d5b88c",
+        "x-amz-bucket-arn": "<VOLATILE>",
         "x-amz-id-2": "<VOLATILE>",
         "x-amz-request-id": "<VOLATILE>"
       },

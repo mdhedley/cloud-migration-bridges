@@ -1018,7 +1018,7 @@ def _ast_extract_class_constants(
     py_file: pathlib.Path, target_classes: set[str] | None = None
 ) -> dict[str, dict[str, Any]]:
     """Extract constant attributes inside Python classes via stdlib `ast.parse()`."""
-    tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+    tree = ast.parse(py_file.read_text(encoding="utf-8-sig"), filename=str(py_file))
     out: dict[str, dict[str, Any]] = {}
 
     def _const_val(node: ast.AST | None) -> tuple[bool, Any]:
@@ -1054,7 +1054,7 @@ def _ast_extract_class_constants(
 
 def _ast_extract_module_constants(py_file: pathlib.Path) -> dict[str, Any]:
     """Extract top-level scalar/dict/list constants from a Python module via `ast.parse()`."""
-    tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+    tree = ast.parse(py_file.read_text(encoding="utf-8-sig"), filename=str(py_file))
     out: dict[str, Any] = {}
 
     def _eval_simple(node: ast.AST | None) -> tuple[bool, Any]:
