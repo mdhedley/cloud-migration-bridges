@@ -1675,9 +1675,9 @@ def extract_event_ruler_ast(event_ruler_dir: pathlib.Path) -> dict[str, Any]:
     if res_dir.is_dir():
         for jfile in sorted(res_dir.rglob("*.json")):
             try:
-                parsed = json.loads(jfile.read_text(encoding="utf-8"))
+                parsed = json.loads(jfile.read_text(encoding="utf-8-sig"))
                 vector_count += len(parsed) if isinstance(parsed, list) else 1
-            except Exception:
+            except (OSError, ValueError):
                 vector_count += 1
 
     return {
