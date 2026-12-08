@@ -16,7 +16,7 @@ from typing import Any
 
 GITHUB_REPO_URL = "https://github.com/mdhedley/cloud-migration-bridges"
 GITHUB_BLOB_BASE = f"{GITHUB_REPO_URL}/blob/main"
-RELEASE_TAG = "v0.5.0"
+RELEASE_TAG = "v0.5.1"
 
 CANONICAL_18_INPUT_NAMES: tuple[str, ...] = (
     "project_id",
@@ -169,7 +169,7 @@ BRIDGE_ARCHITECTURAL_SPECS: dict[str, dict[str, Any]] = {
             "Least-privilege workload SA IAM + Layer 4 bridge.audit.v1 sink",
         ],
         "tfExample": """module "dynamodb_bridge" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.5.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.5.1"
 
   project_id          = var.project_id
   region              = var.region
@@ -224,7 +224,7 @@ BRIDGE_ARCHITECTURAL_SPECS: dict[str, dict[str, Any]] = {
             "Container & Azure Table metadata + least-privilege IAM + Layer 4 audit sink",
         ],
         "tfExample": """module "cosmos_bridge" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/azure-cosmos-nosql?ref=v0.5.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/azure-cosmos-nosql?ref=v0.5.1"
 
   project_id               = var.project_id
   region                   = var.region
@@ -274,7 +274,7 @@ BRIDGE_ARCHITECTURAL_SPECS: dict[str, dict[str, Any]] = {
             "Optional Cloud Tasks delay queue + Firestore FIFO dedup state + custom Pub/Sub Seek IAM role",
         ],
         "tfExample": """module "sqs_sns_bridge" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-sqs-sns?ref=v0.5.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-sqs-sns?ref=v0.5.1"
 
   project_id              = var.project_id
   region                  = var.region
@@ -320,7 +320,7 @@ BRIDGE_ARCHITECTURAL_SPECS: dict[str, dict[str, Any]] = {
             "Optional Cloud Tasks scheduled-delivery queue + custom Pub/Sub Seek IAM role",
         ],
         "tfExample": """module "servicebus_bridge" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/azure-servicebus-queues?ref=v0.5.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/azure-servicebus-queues?ref=v0.5.1"
 
   project_id                    = var.project_id
   region                        = var.region
@@ -360,7 +360,7 @@ BRIDGE_ARCHITECTURAL_SPECS: dict[str, dict[str, Any]] = {
             "Backing Cloud Pub/Sub topics + least-privilege IAM + Layer 4 audit sink",
         ],
         "tfExample": """module "eventbridge_bridge" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-eventbridge?ref=v0.5.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-eventbridge?ref=v0.5.1"
 
   project_id          = var.project_id
   region              = var.region
@@ -397,7 +397,7 @@ BRIDGE_ARCHITECTURAL_SPECS: dict[str, dict[str, Any]] = {
             "Least-privilege IAM + Layer 4 audit sink",
         ],
         "tfExample": """module "eventgrid_bridge" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/azure-eventgrid?ref=v0.5.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/azure-eventgrid?ref=v0.5.1"
 
   project_id          = var.project_id
   region              = var.region
@@ -435,7 +435,7 @@ BRIDGE_ARCHITECTURAL_SPECS: dict[str, dict[str, Any]] = {
             "Custom Pub/Sub Seek IAM role + optional Cloud Monitoring sink",
         ],
         "tfExample": """module "kinesis_bridge" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-kinesis?ref=v0.5.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-kinesis?ref=v0.5.1"
 
   project_id          = var.project_id
   region              = var.region
@@ -473,7 +473,7 @@ BRIDGE_ARCHITECTURAL_SPECS: dict[str, dict[str, Any]] = {
             "Optional GCS / BigQuery Capture export subscriptions + custom Pub/Sub Seek IAM role",
         ],
         "tfExample": """module "eventhubs_bridge" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/azure-eventhubs?ref=v0.5.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/azure-eventhubs?ref=v0.5.1"
 
   project_id              = var.project_id
   region                  = var.region
@@ -513,7 +513,7 @@ BRIDGE_ARCHITECTURAL_SPECS: dict[str, dict[str, Any]] = {
             "Least-privilege bucket IAM + Layer 4 audit sink",
         ],
         "tfExample": """module "blob_bridge" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/azure-blob-storage?ref=v0.5.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/azure-blob-storage?ref=v0.5.1"
 
   project_id           = var.project_id
   region               = var.region
@@ -553,7 +553,7 @@ BRIDGE_ARCHITECTURAL_SPECS: dict[str, dict[str, Any]] = {
             "Least-privilege bucket IAM + KMS IAM + Layer 4 audit sink",
         ],
         "tfExample": """module "s3_bridge" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-s3-advanced?ref=v0.5.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-s3-advanced?ref=v0.5.1"
 
   project_id          = var.project_id
   region              = var.region
@@ -594,7 +594,7 @@ BRIDGE_ARCHITECTURAL_SPECS: dict[str, dict[str, Any]] = {
             "Layer 4 immutable bridge.audit.v1 sink",
         ],
         "tfExample": """module "secrets_kms_bridge" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/secrets-config-kms?ref=v0.5.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/secrets-config-kms?ref=v0.5.1"
 
   project_id          = var.project_id
   region              = var.region
@@ -633,7 +633,7 @@ BRIDGE_ARCHITECTURAL_SPECS: dict[str, dict[str, Any]] = {
             "Cloud Run invoker IAM + hardened sidecar container spec",
         ],
         "tfExample": """module "lambda_shim" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/serverless-runtime-shims?ref=v0.5.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/serverless-runtime-shims?ref=v0.5.1"
 
   project_id          = var.project_id
   region              = var.region
@@ -670,7 +670,7 @@ BRIDGE_ARCHITECTURAL_SPECS: dict[str, dict[str, Any]] = {
             "Vertex AI & Model Armor least-privilege IAM + Data Access audit logging",
         ],
         "tfExample": """module "genai_bridge" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/genai-bedrock-aoai?ref=v0.5.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/genai-bedrock-aoai?ref=v0.5.1"
 
   project_id                  = var.project_id
   region                      = var.region
@@ -706,7 +706,7 @@ BRIDGE_ARCHITECTURAL_SPECS: dict[str, dict[str, Any]] = {
             "Workflows invoker/editor IAM + Data Access audit logging",
         ],
         "tfExample": """module "workflows_bridge" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/workflows-stepfunctions?ref=v0.5.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/workflows-stepfunctions?ref=v0.5.1"
 
   project_id                    = var.project_id
   region                        = var.region
@@ -742,7 +742,7 @@ BRIDGE_ARCHITECTURAL_SPECS: dict[str, dict[str, Any]] = {
             "Optional Firestore claims overflow collection + IAM + audit sink",
         ],
         "tfExample": """module "identity_bridge" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/identity-cognito-entra?ref=v0.5.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/identity-cognito-entra?ref=v0.5.1"
 
   project_id                  = var.project_id
   region                      = var.region
@@ -1033,7 +1033,7 @@ locals {
                     "id": "vpc-internal",
                     "label": "VPC-Internal Gateway",
                     "code": """module "dynamodb_gateway" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.5.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.5.1"
 
   project_id          = var.project_id
   region              = var.region
@@ -1070,7 +1070,7 @@ output "gateway_url" {
                     "id": "stage3-retire",
                     "label": "1-Line Sidecar Retirement",
                     "code": """module "dynamodb_bridge" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.5.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.5.1"
 
   project_id          = var.project_id
   region              = var.region
@@ -1105,7 +1105,7 @@ output "gateway_url" {
         "minimalStarterHcl": """# Minimal 10-line starter for an individual developer or personal GCP project
 # (No GCP Org, no KMS, no VPC required — sensible defaults handle everything else!)
 module "dynamodb_bridge" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.5.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.5.1"
 
   project_id = var.project_id
   region     = "us-central1"
@@ -1612,7 +1612,7 @@ curl -fsS --cacert emulator.pem https://127.0.0.1:8082/healthz/ready""",
                                     "id": "qs-tf-solo",
                                     "label": "Solo / Prototype Starter (10 lines)",
                                     "code": """module "dynamodb_bridge" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.5.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.5.1"
 
   project_id          = var.project_id
   region              = var.region
@@ -1629,7 +1629,7 @@ curl -fsS --cacert emulator.pem https://127.0.0.1:8082/healthz/ready""",
                                     "id": "qs-tf-enterprise",
                                     "label": "Enterprise Production (FEDERATED_PRINCIPAL)",
                                     "code": """module "dynamodb_bridge" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.5.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.5.1"
 
   project_id          = var.project_id
   region              = var.region
@@ -1650,7 +1650,7 @@ curl -fsS --cacert emulator.pem https://127.0.0.1:8082/healthz/ready""",
 }""",
                                 },
                             ],
-                            "note": "Need to build your own bridge image instead of ghcr.io/mdhedley/cloud-migration-bridges/<slug>:v0.5.0? Build bridges/Dockerfile.bridge with --build-arg BRIDGE=aws-dynamodb (add --build-arg GO_TAGS=nosql_multi_backend for Spanner/Bigtable).",
+                            "note": "Need to build your own bridge image instead of ghcr.io/mdhedley/cloud-migration-bridges/<slug>:v0.5.1? Build bridges/Dockerfile.bridge with --build-arg BRIDGE=aws-dynamodb (add --build-arg GO_TAGS=nosql_multi_backend for Spanner/Bigtable).",
                         },
                         {
                             "number": 3,
@@ -1898,7 +1898,7 @@ gcloud secrets add-iam-policy-binding bridge-hmac-legacy-erp \\
                             "title": "Enable VERIFIED_HMAC_MAPPING in Terraform",
                             "description": "Set auth_mode = \"VERIFIED_HMAC_MAPPING\" on either sidecar_spec or cloud_run_internal, and schedule a follow-up ticket to migrate the caller to FEDERATED_PRINCIPAL.",
                             "code": """module "legacy_s3_gateway" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-s3-advanced?ref=v0.5.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-s3-advanced?ref=v0.5.1"
 
   project_id          = var.project_id
   region              = var.region
@@ -1932,7 +1932,7 @@ gcloud secrets add-iam-policy-binding bridge-hmac-legacy-erp \\
                             "title": "Use sidecar_spec with WORKLOAD_PASSTHROUGH for headless workers",
                             "description": "Only valid for sidecar_spec (never cloud_run_internal). Ideal for batch jobs, queue consumers, and local emulators.",
                             "code": """module "worker_sqs_bridge" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-sqs-sns?ref=v0.5.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-sqs-sns?ref=v0.5.1"
 
   project_id          = var.project_id
   region              = var.region
@@ -2041,7 +2041,7 @@ gcloud secrets add-iam-policy-binding bridge-hmac-legacy-erp \\
                 {
                     "cmd": "bridge-compass version",
                     "stage": "Info",
-                    "description": "Prints the embedded CLI and manifest release version (v0.5.0).",
+                    "description": "Prints the embedded CLI and manifest release version (v0.5.1).",
                 },
                 {
                     "cmd": "bridge-compass scan <path> [--runtime-profile <ndjson>] [--format json|markdown|html]",
@@ -2081,7 +2081,7 @@ gcloud secrets add-iam-policy-binding bridge-hmac-legacy-erp \\
                 {
                     "step": "2. Scaffold",
                     "command": "bridge-compass init-terraform ./my-service --out-dir ./infra --topology sidecar_spec",
-                    "detail": "Generate starter Terraform modules pinned to v0.5.0 with FEDERATED_PRINCIPAL and AUTO_PROVISION_DEV=false defaults.",
+                    "detail": "Generate starter Terraform modules pinned to v0.5.1 with FEDERATED_PRINCIPAL and AUTO_PROVISION_DEV=false defaults.",
                 },
                 {
                     "step": "3. Pre-Flight Doctor",
@@ -2174,11 +2174,11 @@ gcloud secrets add-iam-policy-binding bridge-hmac-legacy-erp \\
                     {"label": "docs/AGENT_ADOPTION.md (6-Step Playbook)", "url": f"{GITHUB_BLOB_BASE}/docs/AGENT_ADOPTION.md", "desc": "Deterministic procedure for migrating an external AWS or Azure repo onto Google Cloud."},
                     {"label": "docs/portal/data.json (Full Machine Catalog)", "url": "./data.json", "desc": "Structured JSON of all 11 manifests, 169 API operations, and live-parsed Terraform module schemas."},
                 ],
-                "prompt": """Migrate this service to Google Cloud using https://github.com/mdhedley/cloud-migration-bridges (v0.5.0).
+                "prompt": """Migrate this service to Google Cloud using https://github.com/mdhedley/cloud-migration-bridges (v0.5.1).
 First read `llms.txt` and `docs/AGENT_ADOPTION.md` in that repo.
 1. Run `bridge-compass scan` on this repo and report any Category 0 native GCP matches or BLOCKER_UNSUPPORTED calls.
 2. Ask me whether this is a solo/prototype deployment (`WORKLOAD_PASSTHROUGH` sidecar) or enterprise production (`FEDERATED_PRINCIPAL`).
-3. Scaffold pinned `//terraform/modules/<slug>?ref=v0.5.0` Terraform config using `sidecar_spec` (keep `BILINGUAL_NATIVE` and `AUTO_PROVISION_DEV=false`).
+3. Scaffold pinned `//terraform/modules/<slug>?ref=v0.5.1` Terraform config using `sidecar_spec` (keep `BILINGUAL_NATIVE` and `AUTO_PROVISION_DEV=false`).
 4. Wire endpoint env overrides without rewriting our business logic, and verify locally against the Firestore/PubSub/GCS emulator before finishing.""",
             },
             "docsDirectory": [

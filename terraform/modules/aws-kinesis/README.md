@@ -1,6 +1,6 @@
 # AWS Kinesis Bridge Terraform Module (`terraform/modules/aws-kinesis`)
 
-Provisions **Cloud Pub/Sub** stream topics, ordered shard-filtered replayable subscriptions, least-privilege Pub/Sub Seek and Cloud Monitoring IAM bindings, and Stage 1/2/3 wiring for the `aws-kinesis` migration bridge (`ghcr.io/mdhedley/cloud-migration-bridges/aws-kinesis:v0.5.0`, default port `:8087` with `h2c` HTTP/2 EventStream multiplexing for `SubscribeToShard` and `cpu_idle = false`). Emits `AWS_ENDPOINT_URL_KINESIS`, `AWS_ENDPOINT_URL_CLOUDWATCH`, and `AWS_ENDPOINT_URL_STS` in `app_env_vars`.
+Provisions **Cloud Pub/Sub** stream topics, ordered shard-filtered replayable subscriptions, least-privilege Pub/Sub Seek and Cloud Monitoring IAM bindings, and Stage 1/2/3 wiring for the `aws-kinesis` migration bridge (`ghcr.io/mdhedley/cloud-migration-bridges/aws-kinesis:v0.5.1`, default port `:8087` with `h2c` HTTP/2 EventStream multiplexing for `SubscribeToShard` and `cpu_idle = false`). Emits `AWS_ENDPOINT_URL_KINESIS`, `AWS_ENDPOINT_URL_CLOUDWATCH`, and `AWS_ENDPOINT_URL_STS` in `app_env_vars`.
 
 See [`../_shared/README.md`](../_shared/README.md) for base module invariants, [`../../../docs/specs/tier-1/07-aws-kinesis.md`](../../../docs/specs/tier-1/07-aws-kinesis.md) for the service specification, [`../../../docs/architecture/03-terraform-and-deployment-topologies.md`](../../../docs/architecture/03-terraform-and-deployment-topologies.md) and [`../../../docs/architecture/06-identity-and-audit-architecture.md`](../../../docs/architecture/06-identity-and-audit-architecture.md) for deployment and security architecture, or return to the [modules index](../README.md).
 
@@ -15,7 +15,7 @@ See [`../_shared/README.md`](../_shared/README.md) for base module invariants, [
 
 ```hcl
 module "kinesis_bridge" {
-  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/aws-kinesis?ref=v0.5.0"
+  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/aws-kinesis?ref=v0.5.1"
 
   project_id                   = "my-gcp-project"
   region                       = "us-central1"
@@ -68,7 +68,7 @@ module "kinesis_bridge" {
 | `schema_mode` | Payload mode: BILINGUAL_NATIVE (unpacks KPL batches and emits native Pub/Sub records) or STRICT_ENVELOPE (preserves raw/KPL wire payloads intact). | `string` | `"BILINGUAL_NATIVE"` | no |
 | `auto_provision_dev` | Enables AUTO_PROVISION_DEV=true for non-production/emulator environments. Must remain false in production where Terraform owns stream DDL. | `bool` | `false` | no |
 | `workload_sa_email` | Optional existing workload GCP Service Account email granted least-privilege Pub/Sub publisher, subscriber, seek, and Cloud Monitoring metricWriter IAM bindings. | `string` | `null` | no |
-| `bridge_image_tag` | Pinned immutable OCI image tag, sha256 digest, or tag@sha256 digest for the distroless aws-kinesis bridge container. | `string` | `"v0.5.0"` | no |
+| `bridge_image_tag` | Pinned immutable OCI image tag, sha256 digest, or tag@sha256 digest for the distroless aws-kinesis bridge container. | `string` | `"v0.5.1"` | no |
 | `vpc_network_id` | VPC network resource ID required when deployment_topology == cloud_run_internal. | `string` | `null` | no |
 | `labels` | User GCP resource labels applied to all managed resources. | `map(string)` | `{}` | no |
 | `streams` | Declarative AWS Kinesis Data Streams mapped to Cloud Pub/Sub topics (`kin-<stream>`) and ordered shard-filtered replayable subscriptions (`kin-<stream>-<consumer>-shard-<k>`). | `list(object({ name = string, virtual_shard_count = optional(number, 4), retention_hours = optional(number, 24), efo_consumers = optional(list(string), ["default"]) }))` | `[]` | no |

@@ -1,6 +1,6 @@
 # `serverless-runtime-shims` Terraform Module
 
-Composable Terraform module for the `serverless-runtime-shims` bridge (`ghcr.io/mdhedley/cloud-migration-bridges/serverless-runtime-shims:<bridge_image_tag>`, default `v0.5.0`). It provisions Eventarc triggers, Pub/Sub Push subscriptions, Cloud Scheduler jobs, least-privilege invoker/receiver IAM bindings, and dual-port Stage 1 / Stage 2 wiring for AWS Lambda and Azure Functions workloads.
+Composable Terraform module for the `serverless-runtime-shims` bridge (`ghcr.io/mdhedley/cloud-migration-bridges/serverless-runtime-shims:<bridge_image_tag>`, default `v0.5.1`). It provisions Eventarc triggers, Pub/Sub Push subscriptions, Cloud Scheduler jobs, least-privilege invoker/receiver IAM bindings, and dual-port Stage 1 / Stage 2 wiring for AWS Lambda and Azure Functions workloads.
 
 - **Source Runtimes & APIs Emulated:** AWS Lambda (`aws-lambda`, including the AWS Lambda Runtime/Extensions/Telemetry API, synchronous HTTP events `APIGW_V2`/`APIGW_V1`/`ALB`/`FUNCTION_URL`, and asynchronous `SQS`/`SNS`/`KINESIS` envelopes) and Azure Functions (`azure-functions`).
 - **GCP Target Services:** Cloud Run (`run.googleapis.com`), Eventarc (`eventarc.googleapis.com`), Cloud Pub/Sub Push (`pubsub.googleapis.com`), Cloud Scheduler (`cloudscheduler.googleapis.com`), and optional Cloud Tasks (`cloudrun-cloudtasks-long-async` profile).
@@ -39,7 +39,7 @@ When referencing this module from a local checkout, replace the Git `source` bel
 
 ```hcl
 module "serverless_shim" {
-  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/serverless-runtime-shims?ref=v0.5.0"
+  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/serverless-runtime-shims?ref=v0.5.1"
 
   project_id          = "my-gcp-project"
   region              = "us-central1"
@@ -57,7 +57,7 @@ module "serverless_shim" {
 
 ```hcl
 module "serverless_shim_triggers" {
-  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/serverless-runtime-shims?ref=v0.5.0"
+  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/serverless-runtime-shims?ref=v0.5.1"
 
   project_id          = "my-gcp-project"
   region              = "us-central1"
@@ -132,7 +132,7 @@ Exports `LAMBDA_RUNTIME_LISTEN_ADDR`, `SHIM_SOURCE_RUNTIME`, `SHIM_HTTP_FORMAT`,
 | `schema_mode` | Data representation mode: BILINGUAL_NATIVE or STRICT_ENVELOPE. | `string` | `"BILINGUAL_NATIVE"` | no |
 | `auto_provision_dev` | Enables AUTO_PROVISION_DEV=true for non-production/emulator environments. | `bool` | `false` | no |
 | `workload_sa_email` | Optional existing workload GCP Service Account email granted least-privilege OIDC invoker and event receiver IAM bindings. | `string` | `null` | no |
-| `bridge_image_tag` | Pinned immutable OCI image tag or sha256 digest for the distroless serverless-runtime-shims container. | `string` | `"v0.5.0"` | no |
+| `bridge_image_tag` | Pinned immutable OCI image tag or sha256 digest for the distroless serverless-runtime-shims container. | `string` | `"v0.5.1"` | no |
 | `vpc_network_id` | VPC network resource ID required when deployment_topology is cloud_run_internal. | `string` | `null` | no |
 | `labels` | User GCP resource labels applied to managed resources. | `map(string)` | `{}` | no |
 | `source_runtime` | Source serverless runtime: aws-lambda (defaults max_instance_request_concurrency=1) or azure-functions. | `string` | `"aws-lambda"` | no |

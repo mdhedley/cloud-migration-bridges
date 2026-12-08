@@ -1,4 +1,4 @@
-# Coding Agent Adoption Playbook (`cloud-migration-bridges` `v0.5.0`)
+# Coding Agent Adoption Playbook (`cloud-migration-bridges` `v0.5.1`)
 
 **Audience:** Coding agents (`Claude Code`, `OpenAI Codex`, `Antigravity / agy`, `Cursor`, `Windsurf`, `GitHub Copilot`) tasked with migrating an external AWS or Microsoft Azure application onto Google Cloud Platform using `cloud-migration-bridges`.
 
@@ -33,7 +33,7 @@ Do **not** deploy a migration bridge when Google Cloud already speaks the wire p
 Install, build, or download a standalone release binary of `bridge-compass` ([`tools/bridge-compass/README.md`](../tools/bridge-compass/README.md)) and scan the user's application repository:
 
 ```bash
-# Option A: Install via Go 1.24+
+# Option A: Install via Go 1.26+
 go install github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/cmd/bridge-compass@latest
 
 # Option B: Build from a local checkout (outside bridges/go.work)
@@ -65,11 +65,11 @@ Either generate starter HCL automatically:
 bridge-compass init-terraform /path/to/user-app --out-dir ./infra --topology sidecar_spec
 ```
 
-Or reference individual modules directly via pinned Git subpath (`?ref=v0.5.0`):
+Or reference individual modules directly via pinned Git subpath (`?ref=v0.5.1`):
 
 ```hcl
 module "dynamodb_bridge" {
-  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.5.0"
+  source = "git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.5.1"
 
   project_id          = var.project_id
   region              = "us-central1"
@@ -125,7 +125,7 @@ Then splat `module.<name>.cloud_run_sidecar_container` + `module.<name>.app_env_
 ## 2. Anti-Hallucination Checklist (Do NOT Generate These)
 
 - **Do NOT** combine `deployment_topology = "cloud_run_internal"` with `auth_mode = "WORKLOAD_PASSTHROUGH"` (rejected at `terraform plan` and Go startup).
-- **Do NOT** set `bridge_image_tag = "latest"` (use `"v0.5.0"` or an immutable `@sha256:` digest).
+- **Do NOT** set `bridge_image_tag = "latest"` (use `"v0.5.1"` or an immutable `@sha256:` digest).
 - **Do NOT** use `"firestore_enterprise"`, `"spanner"`, or `"bigtable"` for `backend_profile` — use `"firestore-native"`, `"cloud-spanner"`, or `"cloud-bigtable"`.
 - **Do NOT** expect Spanner or Bigtable in the default container image unless built with `--build-arg GO_TAGS=nosql_multi_backend`.
 - **Do NOT** invent Stage 2 wrapper packages for Tier-B bridges (`aws-eventbridge`, `azure-eventgrid`, `aws-kinesis`, `azure-eventhubs`, `serverless-runtime-shims`, `genai-bedrock-aoai`, `workflows-stepfunctions`, `identity-cognito-entra`). Only the 7 Tier-A bridges (`01`–`04`, `09`–`11`) + 5 `core` packages ship Stage 2 SDKs (40 total packages).
@@ -139,10 +139,10 @@ Then splat `module.<name>.cloud_run_sidecar_container` + `module.<name>.app_env_
 Give this prompt to your coding agent inside your AWS or Azure repository:
 
 ```text
-Migrate this service to Google Cloud using https://github.com/mdhedley/cloud-migration-bridges (v0.5.0).
+Migrate this service to Google Cloud using https://github.com/mdhedley/cloud-migration-bridges (v0.5.1).
 First read `llms.txt` and `docs/AGENT_ADOPTION.md` in that repo.
 1. Run `bridge-compass scan` on this repo and report any Category 0 native GCP matches or BLOCKER_UNSUPPORTED calls.
 2. Ask me whether this is a solo/prototype deployment (`WORKLOAD_PASSTHROUGH` sidecar) or enterprise production (`FEDERATED_PRINCIPAL`).
-3. Scaffold pinned `//terraform/modules/<slug>?ref=v0.5.0` Terraform config using `sidecar_spec` (keep `BILINGUAL_NATIVE` and `AUTO_PROVISION_DEV=false`).
+3. Scaffold pinned `//terraform/modules/<slug>?ref=v0.5.1` Terraform config using `sidecar_spec` (keep `BILINGUAL_NATIVE` and `AUTO_PROVISION_DEV=false`).
 4. Wire endpoint env overrides without rewriting our business logic, and verify locally against the Firestore/PubSub/GCS emulator before finishing.
 ```

@@ -1,6 +1,6 @@
 # `secrets-config-kms` Terraform Module
 
-Composable Terraform module for the unified `secrets-config-kms` bridge (`ghcr.io/mdhedley/cloud-migration-bridges/secrets-config-kms:v0.5.0`, configurable via `bridge_image_registry` and `bridge_image_tag`). It provisions Google Cloud Secret Manager secrets, Cloud KMS key rings and crypto keys, resource-level least-privilege IAM bindings, and Stage 1 / Stage 2 application wiring.
+Composable Terraform module for the unified `secrets-config-kms` bridge (`ghcr.io/mdhedley/cloud-migration-bridges/secrets-config-kms:v0.5.1`, configurable via `bridge_image_registry` and `bridge_image_tag`). It provisions Google Cloud Secret Manager secrets, Cloud KMS key rings and crypto keys, resource-level least-privilege IAM bindings, and Stage 1 / Stage 2 application wiring.
 
 - **Source APIs Emulated:** AWS Secrets Manager (`AWS_ENDPOINT_URL_SECRETS_MANAGER`), AWS SSM Parameter Store (`AWS_ENDPOINT_URL_SSM`), AWS KMS (`AWS_ENDPOINT_URL_KMS`), optional embedded AWS STS (`AWS_ENDPOINT_URL_STS` when `enable_sts_broker = true`), Azure Key Vault (`AZURE_KEYVAULT_URL`), and Azure App Configuration (`AZURE_APPCONFIG_ENDPOINT`).
 - **GCP Target Services:** Cloud Secret Manager (`secretmanager.googleapis.com`) and Cloud KMS (`cloudkms.googleapis.com`).
@@ -38,7 +38,7 @@ When referencing this module from a local checkout, replace the Git `source` bel
 
 ```hcl
 module "secrets_bridge" {
-  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/secrets-config-kms?ref=v0.5.0"
+  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/secrets-config-kms?ref=v0.5.1"
 
   project_id          = "my-gcp-project"
   region              = "us-central1"
@@ -79,7 +79,7 @@ module "secrets_bridge" {
 
 ```hcl
 module "secrets_bridge_internal" {
-  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/secrets-config-kms?ref=v0.5.0"
+  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/secrets-config-kms?ref=v0.5.1"
 
   project_id          = "my-gcp-project"
   region              = "us-central1"
@@ -136,7 +136,7 @@ Exports `GCP_PROJECT_ID`, `GCP_REGION`, `ENABLE_STS_BROKER`, and `SECRET_CACHE_T
 | `schema_mode` | Data representation mode: BILINGUAL_NATIVE or STRICT_ENVELOPE. | `string` | `"BILINGUAL_NATIVE"` | no |
 | `auto_provision_dev` | Enables AUTO_PROVISION_DEV=true for non-production/emulator environments. | `bool` | `false` | no |
 | `workload_sa_email` | Optional existing workload GCP Service Account email granted least-privilege resource-level IAM bindings. | `string` | `null` | no |
-| `bridge_image_tag` | Pinned immutable OCI image tag or sha256 digest for the distroless secrets-config-kms container. | `string` | `"v0.5.0"` | no |
+| `bridge_image_tag` | Pinned immutable OCI image tag or sha256 digest for the distroless secrets-config-kms container. | `string` | `"v0.5.1"` | no |
 | `vpc_network_id` | VPC network resource ID required when deployment_topology is cloud_run_internal. | `string` | `null` | no |
 | `labels` | User GCP resource labels applied to managed resources. | `map(string)` | `{}` | no |
 | `secrets` | Optional list of Secrets Manager / Key Vault secrets to provision in GCP Secret Manager. | `list(object({ name = string replication_locations = optional(list(string), []) kms_key_name = optional(string) labels = optional(map(string), {}) }))` | `[]` | no |

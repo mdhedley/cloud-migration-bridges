@@ -72,7 +72,7 @@ type Runtime struct {
 
 // Version is the default Stage 1 bridge release version stamped onto OpenTelemetry resources
 // (overridable at build time via -ldflags "-X github.com/mdhedley/cloud-migration-bridges/bridges/internal/bridgeboot.Version=...").
-var Version = "0.5.0"
+var Version = "0.5.1"
 
 // LoadConfig parses and validates bridgecore.Config from env.
 func LoadConfig(opts Options) (bridgecore.Config, error) {

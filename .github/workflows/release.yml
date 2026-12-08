@@ -71,10 +71,22 @@ jobs:
 
       - name: Compute canonical OCI image reference
         id: target
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG_EVENT: ${{ github.event.release.tag_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           IMAGE="${{ needs.prepare-matrix.outputs.image_prefix }}/${{ matrix.bridge }}"
           echo "image=${IMAGE}" >> "${GITHUB_OUTPUT}"
+          case "${EVENT_NAME}" in
+            release) RAW_TAG="${RELEASE_TAG_EVENT}" ;;
+            push) RAW_TAG="${REF_NAME}" ;;
+            workflow_dispatch) RAW_TAG="${INPUT_TAG}" ;;
+            *) RAW_TAG="" ;;
+          esac
+          echo "version=${RAW_TAG#v}" >> "${GITHUB_OUTPUT}"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -112,6 +124,7 @@ jobs:
           provenance: false
           build-args: |
             BRIDGE=${{ matrix.bridge }}
+            VERSION=${{ steps.target.outputs.version }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
 

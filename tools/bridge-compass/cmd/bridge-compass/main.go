@@ -19,7 +19,7 @@ import (
 )
 
 // Version is the semantic release version of bridge-compass (overridable via -ldflags -X main.Version=...).
-var Version = "0.5.0"
+var Version = "0.5.1"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))

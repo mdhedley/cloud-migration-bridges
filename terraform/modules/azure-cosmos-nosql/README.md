@@ -1,6 +1,6 @@
 # Azure Cosmos DB NoSQL & Table Storage Bridge (`terraform/modules/azure-cosmos-nosql`)
 
-Composable Terraform module wrapping [`../_shared`](../_shared/README.md) for the Azure Cosmos DB NoSQL and Azure Table Storage migration bridge. Provisions Cloud Firestore Native (default `firestore-native`), Cloud Spanner (`cloud-spanner`), or Cloud Bigtable (`cloud-bigtable`) backing resources with exact collection naming, least-privilege IAM bindings, and Stage 1 / Stage 2 bridge wiring on canonical HTTP port **`:8082`** (overridable via `listen_port`) using container image `ghcr.io/mdhedley/cloud-migration-bridges/azure-cosmos-nosql:v0.5.0` (default `auth_mode = "FEDERATED_PRINCIPAL"`, `schema_mode = "BILINGUAL_NATIVE"`).
+Composable Terraform module wrapping [`../_shared`](../_shared/README.md) for the Azure Cosmos DB NoSQL and Azure Table Storage migration bridge. Provisions Cloud Firestore Native (default `firestore-native`), Cloud Spanner (`cloud-spanner`), or Cloud Bigtable (`cloud-bigtable`) backing resources with exact collection naming, least-privilege IAM bindings, and Stage 1 / Stage 2 bridge wiring on canonical HTTP port **`:8082`** (overridable via `listen_port`) using container image `ghcr.io/mdhedley/cloud-migration-bridges/azure-cosmos-nosql:v0.5.1` (default `auth_mode = "FEDERATED_PRINCIPAL"`, `schema_mode = "BILINGUAL_NATIVE"`).
 
 See [`../_shared/README.md`](../_shared/README.md), the [modules index](../README.md), [`docs/architecture/03-terraform-and-deployment-topologies.md`](../../../docs/architecture/03-terraform-and-deployment-topologies.md), [`docs/architecture/06-identity-and-audit-architecture.md`](../../../docs/architecture/06-identity-and-audit-architecture.md), and the [Azure Cosmos DB NoSQL bridge specification](../../../docs/specs/tier-1/02-azure-cosmos-nosql.md).
 
@@ -15,7 +15,7 @@ See [`../_shared/README.md`](../_shared/README.md), the [modules index](../READM
 
 ```hcl
 module "azure_cosmos_nosql" {
-  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/azure-cosmos-nosql?ref=v0.5.0"
+  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/azure-cosmos-nosql?ref=v0.5.1"
 
   project_id                = "my-gcp-project"
   region                    = "us-central1"
@@ -81,7 +81,7 @@ module "azure_cosmos_nosql" {
 | `schema_mode` | Data representation mode: BILINGUAL_NATIVE or STRICT_ENVELOPE. | `string` | `"BILINGUAL_NATIVE"` | no |
 | `auto_provision_dev` | Enables AUTO_PROVISION_DEV=true for non-production/emulator environments. | `bool` | `false` | no |
 | `workload_sa_email` | Optional existing workload GCP Service Account email granted least-privilege IAM bindings. | `string` | `null` | no |
-| `bridge_image_tag` | Pinned immutable OCI image tag or sha256 digest for the distroless azure-cosmos-nosql container. | `string` | `"v0.5.0"` | no |
+| `bridge_image_tag` | Pinned immutable OCI image tag or sha256 digest for the distroless azure-cosmos-nosql container. | `string` | `"v0.5.1"` | no |
 | `vpc_network_id` | VPC network resource ID required when deployment_topology is cloud_run_internal. | `string` | `null` | no |
 | `labels` | User GCP resource labels applied to managed resources. | `map(string)` | `{}` | no |
 | `databases` | Optional map of Cosmos DB SQL databases and their containers: { db_name = { container_name = { partition_key_paths = ["/pk"], default_ttl = null, composite_indexes = [] } } }. | `map(map(object({ partition_key_paths = optional(list(string), ["/pk"]), default_ttl = optional(number, null), composite_indexes = optional(list(object({ fields = list(object({ field_path = string, order = optional(string, "ASCENDING") })) })), []) })))` | `{}` | no |
