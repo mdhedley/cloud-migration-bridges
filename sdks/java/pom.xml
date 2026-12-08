@@ -53,14 +53,14 @@
         <maven.compiler.release>21</maven.compiler.release>
         <junit.version>6.1.3</junit.version>
         <jackson.version>2.23.0</jackson.version>
-        <firestore.version>3.53.0</firestore.version>
-        <pubsub.version>1.161.0</pubsub.version>
-        <eventarc-publishing-bom.version>0.103.0</eventarc-publishing-bom.version>
-        <storage-bom.version>2.79.0</storage-bom.version>
-        <secretmanager-bom.version>2.103.0</secretmanager-bom.version>
-        <kms-bom.version>2.106.0</kms-bom.version>
+        <firestore.version>3.54.0</firestore.version>
+        <pubsub.version>1.162.0</pubsub.version>
+        <eventarc-publishing-bom.version>0.104.0</eventarc-publishing-bom.version>
+        <storage-bom.version>2.80.0</storage-bom.version>
+        <secretmanager-bom.version>2.104.0</secretmanager-bom.version>
+        <kms-bom.version>2.107.0</kms-bom.version>
         <genai.version>2.7.0</genai.version>
-        <workflow-executions-bom.version>2.103.0</workflow-executions-bom.version>
+        <workflow-executions-bom.version>2.104.0</workflow-executions-bom.version>
         <firebase-admin.version>9.12.0</firebase-admin.version>
     </properties>
 
@@ -171,7 +171,7 @@
                     <plugin>
                         <groupId>org.apache.maven.plugins</groupId>
                         <artifactId>maven-source-plugin</artifactId>
-                        <version>3.3.1</version>
+                        <version>3.4.0</version>
                         <executions>
                             <execution>
                                 <id>attach-sources</id>
@@ -184,7 +184,7 @@
                     <plugin>
                         <groupId>org.apache.maven.plugins</groupId>
                         <artifactId>maven-javadoc-plugin</artifactId>
-                        <version>3.11.2</version>
+                        <version>3.12.0</version>
                         <configuration>
                             <doclint>none</doclint>
                             <quiet>true</quiet>
@@ -201,7 +201,7 @@
                     <plugin>
                         <groupId>org.apache.maven.plugins</groupId>
                         <artifactId>maven-gpg-plugin</artifactId>
-                        <version>3.2.7</version>
+                        <version>3.2.8</version>
                         <executions>
                             <execution>
                                 <id>sign-artifacts</id>
@@ -221,7 +221,7 @@
                     <plugin>
                         <groupId>org.sonatype.central</groupId>
                         <artifactId>central-publishing-maven-plugin</artifactId>
-                        <version>0.7.0</version>
+                        <version>0.12.0</version>
                         <extensions>true</extensions>
                         <configuration>
                             <publishingServerId>central</publishingServerId>
