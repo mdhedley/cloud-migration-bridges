@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="500" viewBox="0 0 880 500" role="img" aria-labelledby="demo-title demo-desc">
+  <title id="demo-title">cloud-migration-bridges 30-second demo: scan, run, call</title>
+  <desc id="demo-desc">Terminal walkthrough showing bridge-compass scan scoring 100% readiness, launching the 8.9 MB distroless aws-dynamodb v0.5.1 container, and executing unmodified AWS DynamoDB PutItem and GetItem calls against localhost:8081.</desc>
+  <style>
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      font-size: 13px;
+    }
+    .title-txt {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      font-size: 12px;
+      font-weight: 600;
+      fill: #8b949e;
+    }
+    .badge { fill: #79c0ff; font-weight: 700; }
+    .prompt { fill: #3fb950; font-weight: 700; }
+    .cmd { fill: #f0f6fc; font-weight: 600; }
+    .out { fill: #c9d1d9; }
+    .dim { fill: #8b949e; }
+    .ok { fill: #3fb950; font-weight: 700; }
+    .hi { fill: #d2a8ff; }
+    .warn { fill: #ffa657; }
+    .footer-txt {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      font-size: 12px;
+      fill: #8b949e;
+    }
+
+    @keyframes scene1 {
+      0% { opacity: 0; }
+      4%, 92% { opacity: 1; }
+      98%, 100% { opacity: 0; }
+    }
+    @keyframes scene2 {
+      0%, 24% { opacity: 0; }
+      30%, 92% { opacity: 1; }
+      98%, 100% { opacity: 0; }
+    }
+    @keyframes scene3 {
+      0%, 52% { opacity: 0; }
+      58%, 92% { opacity: 1; }
+      98%, 100% { opacity: 0; }
+    }
+    @keyframes blink {
+      0%, 49% { opacity: 1; }
+      50%, 100% { opacity: 0; }
+    }
+
+    .s1 { animation: scene1 15s ease-in-out infinite; }
+    .s2 { animation: scene2 15s ease-in-out infinite; }
+    .s3 { animation: scene3 15s ease-in-out infinite; }
+    .cursor { animation: blink 1s step-end infinite; }
+
+    @media (prefers-reduced-motion: reduce) {
+      .s1, .s2, .s3 { animation: none; opacity: 1; }
+      .cursor { animation: none; opacity: 1; }
+    }
+  </style>
+
+  <!-- Outer window -->
+  <rect x="1" y="1" width="878" height="498" rx="12" fill="#0d1117" stroke="#30363d" stroke-width="2"/>
+  <!-- Title bar -->
+  <path d="M1,13 A12,12 0 0,1 13,1 L867,1 A12,12 0 0,1 879,13 L879,38 L1,38 Z" fill="#161b22"/>
+  <line x1="1" y1="38" x2="879" y2="38" stroke="#30363d" stroke-width="1"/>
+  <circle cx="24" cy="20" r="6" fill="#ff5f56"/>
+  <circle cx="44" cy="20" r="6" fill="#ffbd2e"/>
+  <circle cx="64" cy="20" r="6" fill="#27c93f"/>
+  <text x="440" y="24" text-anchor="middle" class="title-txt">cloud-migration-bridges — Scan &#x2192; Run 9 MB Sidecar &#x2192; Call Unmodified AWS SDK</text>
+
+  <!-- Scene 1: Scan -->
+  <g class="s1">
+    <text x="26" y="68" class="mono"><tspan class="badge">[1/3 Scan]</tspan><tspan class="dim">  Pre-flight compatibility check (zero cloud calls)</tspan></text>
+    <text x="26" y="92" class="mono"><tspan class="prompt">$ </tspan><tspan class="cmd">bridge-compass scan ./orders-app --format markdown</tspan></text>
+    <text x="26" y="114" class="mono out">bridge-compass v0.5.1 | Target: ./orders-app (5 files)</text>
+    <text x="26" y="136" class="mono"><tspan class="out">Readiness Score: </tspan><tspan class="ok">100.0%</tspan><tspan class="out">   |   PASS_STAGE1: </tspan><tspan class="ok">22</tspan><tspan class="out">   |   BLOCKER_UNSUPPORTED: </tspan><tspan class="ok">0</tspan></text>
+    <text x="26" y="158" class="mono"><tspan class="out">Detected Bridge: </tspan><tspan class="hi">aws-dynamodb</tspan><tspan class="out">  &#x2192;  Terraform: </tspan><tspan class="dim">//terraform/modules/aws-dynamodb?ref=v0.5.1</tspan></text>
+  </g>
+
+  <line x1="26" y1="176" x2="854" y2="176" stroke="#21262d" stroke-width="1"/>
+
+  <!-- Scene 2: Run -->
+  <g class="s2">
+    <text x="26" y="202" class="mono"><tspan class="badge">[2/3 Run]</tspan><tspan class="dim">   Zero-clone distroless bridge container (&lt; 9 MB, Cosign + SLSA L3)</tspan></text>
+    <text x="26" y="226" class="mono"><tspan class="prompt">$ </tspan><tspan class="cmd">docker run --rm -d -p 127.0.0.1:8081:8081 -e AUTH_MODE=WORKLOAD_PASSTHROUGH \</tspan></text>
+    <text x="26" y="246" class="mono cmd">    -e BRIDGE_STORE_DRIVER=memory -e AUTO_PROVISION_DEV=true \</text>
+    <text x="26" y="266" class="mono cmd">    ghcr.io/mdhedley/cloud-migration-bridges/aws-dynamodb:v0.5.1</text>
+    <text x="26" y="288" class="mono"><tspan class="dim">Pulling 8.98 MB distroless static nonroot image... </tspan><tspan class="ok">verified</tspan></text>
+    <text x="26" y="310" class="mono"><tspan class="ok">&#x2713; /healthz/ready </tspan><tspan class="out">{"status":"ready","checks":{"backend":"ok"}} listening on 127.0.0.1:8081</tspan></text>
+  </g>
+
+  <line x1="26" y1="328" x2="854" y2="328" stroke="#21262d" stroke-width="1"/>
+
+  <!-- Scene 3: Call with unmodified AWS SDK -->
+  <g class="s3">
+    <text x="26" y="354" class="mono"><tspan class="badge">[3/3 Call]</tspan><tspan class="dim">  Unmodified stock boto3 / AWS SDK pointed at http://127.0.0.1:8081</tspan></text>
+    <text x="26" y="378" class="mono"><tspan class="prompt">&gt;&gt;&gt; </tspan><tspan class="cmd">ddb = boto3.client("dynamodb", endpoint_url="http://127.0.0.1:8081")</tspan></text>
+    <text x="26" y="398" class="mono"><tspan class="prompt">&gt;&gt;&gt; </tspan><tspan class="cmd">ddb.put_item(TableName="Orders", Item={"PK":{"S":"order-1"},"SK":{"S":"v1"},"status":{"S":"SHIPPED"}})</tspan></text>
+    <text x="26" y="418" class="mono"><tspan class="prompt">&gt;&gt;&gt; </tspan><tspan class="cmd">print(ddb.get_item(TableName="Orders", Key={"PK":{"S":"order-1"},"SK":{"S":"v1"}})["Item"])</tspan></text>
+    <text x="26" y="442" class="mono"><tspan class="ok">{'PK': {'S': 'order-1'}, 'SK': {'S': 'v1'}, 'status': {'S': 'SHIPPED'}}</tspan></text>
+    <rect x="26" y="452" width="8" height="15" rx="1" fill="#3fb950" class="cursor"/>
+  </g>
+
+  <!-- Footer -->
+  <line x1="1" y1="472" x2="879" y2="472" stroke="#30363d" stroke-width="1"/>
+  <text x="26" y="490" class="footer-txt">Stage 1 Wire Sidecar  &#x2192;  Optional Stage 2 SDKs (5 Languages + Wasm)  &#x2192;  Stage 3 Native GCP (Zero Re-Migration)</text>
+  <text x="854" y="490" text-anchor="end" class="footer-txt" fill="#58a6ff">Click to open Live Wasm Portal &#x2192;</text>
+</svg>

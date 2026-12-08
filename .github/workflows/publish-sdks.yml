@@ -1,0 +1,290 @@
+name: Publish Stage 2 SDKs (PyPI, npm, NuGet & Maven Central)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version matching SDK manifests (for example 0.6.0)"
+        required: true
+        type: string
+      dry_run:
+        description: "Build and validate publishable packages without uploading to external registries"
+        required: true
+        default: true
+        type: boolean
+      target:
+        description: "Registry target to build/publish"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - pypi
+          - npm
+          - nuget
+          - maven
+
+permissions:
+  contents: read
+
+jobs:
+  publish-pypi:
+    name: Build & Publish Python SDKs (PyPI)
+    if: inputs.target == 'all' || inputs.target == 'pypi'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Build Python Stage 2 wheels and sdists
+        env:
+          TARGET_VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          cd sdks/python
+          rm -rf dist
+          mkdir -p dist
+          if [ "${DRY_RUN}" = "false" ]; then
+            python3 - "${TARGET_VERSION}" << 'EOF'
+          import pathlib, sys, tomllib
+          want = sys.argv[1]
+          for p in sorted(pathlib.Path("packages").glob("*/pyproject.toml")):
+              got = tomllib.loads(p.read_text(encoding="utf-8"))["project"]["version"]
+              if got != want:
+                  raise SystemExit(f"{p} version {got!r} != target {want!r}")
+          EOF
+          fi
+          for pkg_dir in \
+            packages/core \
+            packages/aws-dynamodb \
+            packages/aws-s3-advanced \
+            packages/aws-sqs-sns \
+            packages/azure-blob-storage \
+            packages/azure-cosmos-nosql \
+            packages/azure-servicebus-queues \
+            packages/secrets-config-kms; do
+            uv build "${pkg_dir}" --out-dir dist
+          done
+          ls -lh dist/
+          whl_count="$(ls -1 dist/*.whl | wc -l)"
+          [ "${whl_count}" -eq 8 ] || { echo "Expected 8 wheels, got ${whl_count}" >&2; exit 1; }
+
+      - name: Publish to PyPI via OIDC Trusted Publishing
+        if: inputs.dry_run == false
+        run: |
+          set -euo pipefail
+          cd sdks/python
+          uv publish dist/cloud_migration_bridges_core-*
+          uv publish dist/cloud_migration_bridges_*
+
+  publish-npm:
+    name: Build & Publish TypeScript SDKs (npm)
+    if: inputs.target == 'all' || inputs.target == 'npm'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up pnpm 9
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 9
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Install, build, typecheck, and pack tarballs
+        env:
+          TARGET_VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          cd sdks/typescript
+          pnpm install --frozen-lockfile
+          pnpm run build
+          pnpm run typecheck
+          if [ "${DRY_RUN}" = "false" ]; then
+            node -e '
+              const fs = require("node:fs");
+              const want = process.argv[1];
+              for (const dir of fs.readdirSync("packages")) {
+                const pkgPath = `packages/${dir}/package.json`;
+                const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+                if (pkg.version !== want) {
+                  throw new Error(`${pkgPath} version ${pkg.version} != target ${want}`);
+                }
+              }
+            ' "${TARGET_VERSION}"
+          fi
+          rm -rf tarballs
+          mkdir -p tarballs
+          for pkg in packages/*; do
+            (cd "${pkg}" && pnpm pack --pack-destination ../../tarballs)
+          done
+          ls -lh tarballs/
+          tgz_count="$(ls -1 tarballs/*.tgz | wc -l)"
+          [ "${tgz_count}" -eq 8 ] || { echo "Expected 8 npm tarballs, got ${tgz_count}" >&2; exit 1; }
+
+      - name: Publish to npm with provenance
+        if: inputs.dry_run == false
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "ERROR: NPM_TOKEN repository secret is required for non-dry-run npm publish" >&2
+            exit 1
+          fi
+          cd sdks/typescript
+          pnpm --filter "@cloud-migration-bridges/core" publish --access public --provenance --no-git-checks
+          for slug in \
+            aws-dynamodb \
+            aws-s3-advanced \
+            aws-sqs-sns \
+            azure-blob-storage \
+            azure-cosmos-nosql \
+            azure-servicebus-queues \
+            secrets-config-kms; do
+            pnpm --filter "@cloud-migration-bridges/${slug}" publish --access public --provenance --no-git-checks
+          done
+
+  publish-nuget:
+    name: Build & Publish .NET SDKs (NuGet)
+    if: inputs.target == 'all' || inputs.target == 'nuget'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up .NET 8
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Pack .NET NuGet archives
+        env:
+          TARGET_VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          cd sdks/dotnet
+          if [ "${DRY_RUN}" = "false" ]; then
+            grep -q "<Version>${TARGET_VERSION}</Version>" Directory.Build.props || {
+              echo "ERROR: sdks/dotnet/Directory.Build.props does not match ${TARGET_VERSION}" >&2
+              exit 1
+            }
+          fi
+          rm -rf nupkgs
+          dotnet pack CloudMigrationBridges.sln --configuration Release --output ./nupkgs --nologo
+          ls -lh nupkgs/
+          nupkg_count="$(ls -1 nupkgs/*.nupkg | wc -l)"
+          [ "${nupkg_count}" -eq 8 ] || { echo "Expected 8 .nupkg archives, got ${nupkg_count}" >&2; exit 1; }
+
+      - name: Push to NuGet.org
+        if: inputs.dry_run == false
+        env:
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NUGET_API_KEY:-}" ]; then
+            echo "ERROR: NUGET_API_KEY repository secret is required for non-dry-run NuGet push" >&2
+            exit 1
+          fi
+          cd sdks/dotnet
+          dotnet nuget push "nupkgs/CloudMigrationBridges.Core.*.nupkg" \
+            --api-key "${NUGET_API_KEY}" \
+            --source "https://api.nuget.org/v3/index.json" \
+            --skip-duplicate
+          dotnet nuget push "nupkgs/*.nupkg" \
+            --api-key "${NUGET_API_KEY}" \
+            --source "https://api.nuget.org/v3/index.json" \
+            --skip-duplicate
+
+  publish-maven:
+    name: Build & Publish Java SDKs (Maven Central)
+    if: inputs.target == 'all' || inputs.target == 'maven'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Validate Maven Central release package build (dry-run)
+        if: inputs.dry_run == true
+        run: |
+          set -euo pipefail
+          mvn -B -f sdks/java/pom.xml -Pcentral-release -Dgpg.skip=true -DskipTests package
+          for mod in \
+            core \
+            aws-dynamodb \
+            aws-s3-advanced \
+            aws-sqs-sns \
+            azure-blob-storage \
+            azure-cosmos-nosql \
+            azure-servicebus-queues \
+            secrets-config-kms; do
+            ls -1 "sdks/java/${mod}/target/"*.jar
+          done
+
+      - name: Sign & Deploy to Maven Central
+        if: inputs.dry_run == false
+        env:
+          TARGET_VERSION: ${{ inputs.version }}
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          MAVEN_GPG_PRIVATE_KEY: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          for var_name in MAVEN_CENTRAL_USERNAME MAVEN_CENTRAL_PASSWORD MAVEN_GPG_PRIVATE_KEY MAVEN_GPG_PASSPHRASE; do
+            if [ -z "${!var_name:-}" ]; then
+              echo "ERROR: ${var_name} secret is required for non-dry-run Maven Central deploy" >&2
+              exit 1
+            fi
+          done
+          mvn -B -f sdks/java/pom.xml help:evaluate -Dexpression=project.version -q -DforceStdout | grep -qxF "${TARGET_VERSION}" || {
+            echo "ERROR: sdks/java/pom.xml project.version does not match ${TARGET_VERSION}" >&2
+            exit 1
+          }
+          printf '%s\n' "${MAVEN_GPG_PRIVATE_KEY}" | gpg --batch --import
+          mkdir -p "${HOME}/.m2"
+          cat << 'EOF' > "${HOME}/.m2/settings.xml"
+          <settings>
+            <servers>
+              <server>
+                <id>central</id>
+                <username>${env.MAVEN_CENTRAL_USERNAME}</username>
+                <password>${env.MAVEN_CENTRAL_PASSWORD}</password>
+              </server>
+            </servers>
+          </settings>
+          EOF
+          mvn -B -f sdks/java/pom.xml -Pcentral-release -DskipTests -Dgpg.passphrase="${MAVEN_GPG_PASSPHRASE}" deploy

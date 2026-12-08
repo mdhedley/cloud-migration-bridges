@@ -14,9 +14,35 @@
 >
 > Disclaimer: This is a personal project, the views, code and opinions expressed here are my own and do not represent those of my current or past employer.
 
+[![cloud-migration-bridges 30-second walkthrough: scan, run 9 MB distroless bridge, call with unmodified AWS SDK](docs/assets/demo.svg)](https://mdhedley.github.io/cloud-migration-bridges/)
+
 ---
 
-## 60-Second Local Quickstart
+## 30-Second Zero-Clone Quickstart (Docker Only)
+
+Try an unmodified AWS DynamoDB wire endpoint on your laptop with **no repository clone, no cloud credentials, and no emulator download** (`aws-dynamodb:v0.5.1` is an 8.98 MB distroless image running in-memory via `BRIDGE_STORE_DRIVER=memory`):
+
+```bash
+# 1. Start the 9 MB distroless DynamoDB bridge in-memory (no git clone, no GCP creds)
+docker run --rm -d --name ddb-bridge -p 127.0.0.1:8081:8081 \
+  -e BRIDGE_LISTEN_ADDR=0.0.0.0:8081 \
+  -e AUTH_MODE=WORKLOAD_PASSTHROUGH \
+  -e BRIDGE_ALLOW_NON_LOOPBACK_PASSTHROUGH=true \
+  -e BRIDGE_STORE_DRIVER=memory \
+  -e AUTO_PROVISION_DEV=true \
+  ghcr.io/mdhedley/cloud-migration-bridges/aws-dynamodb:v0.5.1
+
+# 2. Send standard DynamoDB PutItem + GetItem wire requests (or point boto3 / AWS CLI at http://127.0.0.1:8081)
+curl -fsS http://127.0.0.1:8081/ -H "Content-Type: application/x-amz-json-1.0" -H "X-Amz-Target: DynamoDB_20120810.PutItem" \
+  -d '{"TableName":"Orders","Item":{"PK":{"S":"order-1"},"SK":{"S":"v1"},"status":{"S":"SHIPPED"}}}'
+curl -fsS http://127.0.0.1:8081/ -H "Content-Type: application/x-amz-json-1.0" -H "X-Amz-Target: DynamoDB_20120810.GetItem" \
+  -d '{"TableName":"Orders","Key":{"PK":{"S":"order-1"},"SK":{"S":"v1"}}}'
+
+# 3. Clean up
+docker stop ddb-bridge
+```
+
+## 60-Second Full-Emulator Quickstarts (Repo Clone)
 
 Run unmodified AWS or Azure SDKs against local GCP emulators and **Stage 1 Go `1.26` bridges** with zero cloud credentials (`AUTH_MODE=WORKLOAD_PASSTHROUGH`, `AUTO_PROVISION_DEV=true`):
 
@@ -105,8 +131,14 @@ _, _ = cont.UpsertItem(ctx, azcosmos.NewPartitionKeyString("qs-1"), []byte(`{"id
 Scan an existing AWS or Azure repository offline before writing Terraform or deploying a bridge:
 
 ```bash
-# Install with Go 1.26+ (or run `make build-compass` in a local checkout -> bin/bridge-compass)
-go install github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/cmd/bridge-compass@latest
+# Option 1: Homebrew (macOS / Linux)
+brew install mdhedley/tap/bridge-compass
+
+# Option 2: One-line installer (macOS / Linux, SHA-256 verified)
+curl -fsSL https://raw.githubusercontent.com/mdhedley/cloud-migration-bridges/main/scripts/install.sh | sh
+
+# Option 3: Go 1.26+ (or run `make build-compass` in a local checkout -> bin/bridge-compass)
+go install github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/cmd/bridge-compass@v0.5.1
 
 # Scan an app repo for API compatibility, scale advisories, and Category 0 native GCP matches
 bridge-compass scan /path/to/your-app --format markdown -o readiness.md
