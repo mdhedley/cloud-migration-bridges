@@ -20,7 +20,7 @@ is_protected_path() {
     .github/*|infra/*|tools/maintbot/*|scripts/*|.agent/*)
       return 0
       ;;
-    bridges/Dockerfile.bridge|renovate.json|.coderabbit.yaml|.golangci.yml|AGENTS.md|CLAUDE.md|manifests/tier-a-parity.json|GEMINI.md|Makefile)
+    bridges/Dockerfile.bridge|.coderabbit.yaml|.golangci.yml|AGENTS.md|CLAUDE.md|manifests/tier-a-parity.json|GEMINI.md|Makefile)
       return 0
       ;;
     *)

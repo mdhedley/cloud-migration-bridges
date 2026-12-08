@@ -678,7 +678,6 @@ def _concern_group(path: str) -> str:
     if path.startswith("sdks/"):
         return "3. Stage 2 SDKs"
     if path.startswith(("terraform/", ".github/", "infra/", "scripts/", "Makefile")) or path in (
-        "renovate.json",
         ".coderabbit.yaml",
         ".golangci.yml",
     ):

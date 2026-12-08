@@ -103,7 +103,6 @@ PROTECTED_DIR_PREFIXES: tuple[str, ...] = (
 PROTECTED_EXACT_PATHS: frozenset[str] = frozenset(
     {
         "bridges/Dockerfile.bridge",
-        "renovate.json",
         ".coderabbit.yaml",
         ".golangci.yml",
         "AGENTS.md",
@@ -120,7 +119,6 @@ PROTECTED_PATH_PATTERNS: tuple[str, ...] = (
     "bridges/Dockerfile.bridge",
     "tools/maintbot/**",
     "scripts/**",
-    "renovate.json",
     ".coderabbit.yaml",
     ".golangci.yml",
     "AGENTS.md",

@@ -11,7 +11,7 @@ import (
 )
 
 // Version is the semantic release version of bridge-asl-transpiler (overridable via -ldflags "-X main.Version=...").
-var Version = "0.5.0"
+var Version = "0.5.1"
 
 type cliArgs struct {
 	inputPath       string

@@ -1,6 +1,6 @@
 # `workflows-stepfunctions` Terraform Module
 
-Composable Terraform module for the unified `workflows-stepfunctions` bridge (`ghcr.io/mdhedley/cloud-migration-bridges/workflows-stepfunctions:v0.5.0`, configurable via `bridge_image_registry` and `bridge_image_tag`). It provisions Google Cloud Workflows from transpiled `.workflows.yaml` definitions, optional Cloud Tasks Distributed Map fan-out queues, least-privilege Workflows and Cloud Tasks IAM bindings, Data Access Audit Logs, and Stage 1 / Stage 2 application wiring.
+Composable Terraform module for the unified `workflows-stepfunctions` bridge (`ghcr.io/mdhedley/cloud-migration-bridges/workflows-stepfunctions:v0.5.1`, configurable via `bridge_image_registry` and `bridge_image_tag`). It provisions Google Cloud Workflows from transpiled `.workflows.yaml` definitions, optional Cloud Tasks Distributed Map fan-out queues, least-privilege Workflows and Cloud Tasks IAM bindings, Data Access Audit Logs, and Stage 1 / Stage 2 application wiring.
 
 - **Source APIs Emulated:** AWS Step Functions (`AWSStepFunctions.*` / `AmazonStatesService.*`, executing ASL state machines transpiled via `bridge-asl-transpiler`), optional embedded AWS STS (`AWS_ENDPOINT_URL_STS` when `enable_sts_broker = true`), and optional Azure Logic Apps / Durable Functions HTTP trigger & webhook adapter (`AZURE_LOGICAPPS_TRIGGER_ENDPOINT` when `enable_azure_trigger_adapter = true`).
 - **GCP Target Services:** Google Cloud Workflows (`workflows.googleapis.com`, `workflowexecutions.googleapis.com`) and optional Google Cloud Tasks (`cloudtasks.googleapis.com`) for Distributed Map fan-out.
@@ -37,7 +37,7 @@ When referencing this module from a local checkout, replace the Git `source` bel
 
 ```hcl
 module "workflows_bridge" {
-  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/workflows-stepfunctions?ref=v0.5.0"
+  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/workflows-stepfunctions?ref=v0.5.1"
 
   project_id          = "my-gcp-project"
   region              = "us-central1"
@@ -65,7 +65,7 @@ module "workflows_bridge" {
 
 ```hcl
 module "workflows_bridge_fanout" {
-  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/workflows-stepfunctions?ref=v0.5.0"
+  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/workflows-stepfunctions?ref=v0.5.1"
 
   project_id          = "my-gcp-project"
   region              = "us-central1"
@@ -120,7 +120,7 @@ Exports `GCP_PROJECT_ID`, `GCP_REGION`, `ENABLE_STS_BROKER`, `ENABLE_AZURE_TRIGG
 | `schema_mode` | Data representation mode: BILINGUAL_NATIVE or STRICT_ENVELOPE. | `string` | `"BILINGUAL_NATIVE"` | no |
 | `auto_provision_dev` | Enables AUTO_PROVISION_DEV=true for non-production/emulator environments. | `bool` | `false` | no |
 | `workload_sa_email` | Optional existing workload GCP Service Account email granted least-privilege Cloud Workflows (and conditional Cloud Tasks) IAM bindings. | `string` | `null` | no |
-| `bridge_image_tag` | Pinned immutable OCI image tag or sha256 digest for the distroless workflows-stepfunctions container. | `string` | `"v0.5.0"` | no |
+| `bridge_image_tag` | Pinned immutable OCI image tag or sha256 digest for the distroless workflows-stepfunctions container. | `string` | `"v0.5.1"` | no |
 | `vpc_network_id` | VPC network resource ID required when deployment_topology is cloud_run_internal. | `string` | `null` | no |
 | `labels` | User GCP resource labels applied to managed resources. | `map(string)` | `{}` | no |
 | `bridge_image_registry` | OCI image registry prefix for the bridge container image. | `string` | `"ghcr.io/mdhedley/cloud-migration-bridges"` | no |

@@ -1,6 +1,6 @@
 # AWS DynamoDB Bridge Terraform Module (`terraform/modules/aws-dynamodb`)
 
-Provisions GCP backing NoSQL infrastructure (**Cloud Firestore Enterprise** by default, **Cloud Spanner**, or **Cloud Bigtable**), least-privilege database IAM, Data Access Audit Logs, Layer 4 immutable audit sinks, and Stage 1/2/3 wiring for the `aws-dynamodb` migration bridge (`ghcr.io/mdhedley/cloud-migration-bridges/aws-dynamodb:v0.5.0`, default HTTP port `:8081`). Emits `AWS_ENDPOINT_URL_DYNAMODB`, `AWS_ENDPOINT_URL_DYNAMODB_STREAMS`, and `AWS_ENDPOINT_URL_STS` in `app_env_vars`.
+Provisions GCP backing NoSQL infrastructure (**Cloud Firestore Enterprise** by default, **Cloud Spanner**, or **Cloud Bigtable**), least-privilege database IAM, Data Access Audit Logs, Layer 4 immutable audit sinks, and Stage 1/2/3 wiring for the `aws-dynamodb` migration bridge (`ghcr.io/mdhedley/cloud-migration-bridges/aws-dynamodb:v0.5.1`, default HTTP port `:8081`). Emits `AWS_ENDPOINT_URL_DYNAMODB`, `AWS_ENDPOINT_URL_DYNAMODB_STREAMS`, and `AWS_ENDPOINT_URL_STS` in `app_env_vars`.
 
 See [`../_shared/README.md`](../_shared/README.md) for base module invariants, [`../../../docs/specs/tier-1/01-aws-dynamodb.md`](../../../docs/specs/tier-1/01-aws-dynamodb.md) for the service specification, [`../../../docs/architecture/03-terraform-and-deployment-topologies.md`](../../../docs/architecture/03-terraform-and-deployment-topologies.md) and [`../../../docs/architecture/06-identity-and-audit-architecture.md`](../../../docs/architecture/06-identity-and-audit-architecture.md) for deployment and security architecture, [`../../../examples/quickstart-dynamodb/README.md`](../../../examples/quickstart-dynamodb/README.md) for a runnable quickstart, or return to the [modules index](../README.md).
 
@@ -15,7 +15,7 @@ See [`../_shared/README.md`](../_shared/README.md) for base module invariants, [
 
 ```hcl
 module "orders_ddb" {
-  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/aws-dynamodb?ref=v0.5.0"
+  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/aws-dynamodb?ref=v0.5.1"
 
   project_id                = "my-gcp-project"
   region                    = "us-central1"
@@ -79,7 +79,7 @@ module "orders_ddb" {
 | `schema_mode` | Data representation mode: BILINGUAL_NATIVE (default) or STRICT_ENVELOPE. | `string` | `"BILINGUAL_NATIVE"` | no |
 | `auto_provision_dev` | Enables AUTO_PROVISION_DEV=true for ephemeral dev/emulator environments. Must remain false in production. | `bool` | `false` | no |
 | `workload_sa_email` | Optional existing workload GCP Service Account email granted least-privilege database IAM. | `string` | `null` | no |
-| `bridge_image_tag` | Pinned immutable OCI image tag or sha256 digest (floating 'latest' rejected). | `string` | `"v0.5.0"` | no |
+| `bridge_image_tag` | Pinned immutable OCI image tag or sha256 digest (floating 'latest' rejected). | `string` | `"v0.5.1"` | no |
 | `vpc_network_id` | VPC network resource ID required when deployment_topology == "cloud_run_internal". | `string` | `null` | no |
 | `labels` | User GCP resource labels applied to all managed resources. | `map(string)` | `{}` | no |
 | `tables` | Declarative DynamoDB table definitions provisioned into backing collections/indexes/tables and wired to BRIDGE_DDB_TABLES_JSON. | `list(object({ name = string, hash_key = string, hash_key_type = optional(string, "S"), range_key = optional(string), range_key_type = optional(string, "S"), ttl_attribute = optional(string), stream_enabled = optional(bool, false), global_secondary_indexes = optional(list(object({ name = string, hash_key = string, hash_key_type = optional(string, "S"), range_key = optional(string), range_key_type = optional(string, "S"), projection_type = optional(string, "ALL") })), []) }))` | `[]` | no |

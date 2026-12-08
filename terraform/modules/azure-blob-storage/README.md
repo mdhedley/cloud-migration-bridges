@@ -1,6 +1,6 @@
 # Azure Blob Storage Bridge (`terraform/modules/azure-blob-storage`)
 
-Composable Terraform module wrapping [`../_shared`](../_shared/README.md) for the Azure Blob Storage migration bridge. Provisions Google Cloud Storage (GCS) buckets with `_bridge_staging/` lifecycle cleanup rules, optional Customer-Managed Encryption Keys (CMEK), resource-level least-privilege IAM bindings, and Stage 1 / Stage 2 bridge wiring on canonical HTTP port **`:8089`** using container image `ghcr.io/mdhedley/cloud-migration-bridges/azure-blob-storage:v0.5.0` (default `auth_mode = "FEDERATED_PRINCIPAL"`, `schema_mode = "BILINGUAL_NATIVE"`).
+Composable Terraform module wrapping [`../_shared`](../_shared/README.md) for the Azure Blob Storage migration bridge. Provisions Google Cloud Storage (GCS) buckets with `_bridge_staging/` lifecycle cleanup rules, optional Customer-Managed Encryption Keys (CMEK), resource-level least-privilege IAM bindings, and Stage 1 / Stage 2 bridge wiring on canonical HTTP port **`:8089`** using container image `ghcr.io/mdhedley/cloud-migration-bridges/azure-blob-storage:v0.5.1` (default `auth_mode = "FEDERATED_PRINCIPAL"`, `schema_mode = "BILINGUAL_NATIVE"`).
 
 See [`../_shared/README.md`](../_shared/README.md), the [modules index](../README.md), [`docs/architecture/03-terraform-and-deployment-topologies.md`](../../../docs/architecture/03-terraform-and-deployment-topologies.md), [`docs/architecture/06-identity-and-audit-architecture.md`](../../../docs/architecture/06-identity-and-audit-architecture.md), and the [Azure Blob Storage bridge specification](../../../docs/specs/tier-1/09-azure-blob-storage.md).
 
@@ -15,7 +15,7 @@ See [`../_shared/README.md`](../_shared/README.md), the [modules index](../READM
 
 ```hcl
 module "azure_blob_storage" {
-  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/azure-blob-storage?ref=v0.5.0"
+  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/azure-blob-storage?ref=v0.5.1"
 
   project_id             = "my-gcp-project"
   region                 = "us-central1"
@@ -69,7 +69,7 @@ module "azure_blob_storage" {
 | `schema_mode` | Data representation mode: BILINGUAL_NATIVE or STRICT_ENVELOPE. | `string` | `"BILINGUAL_NATIVE"` | no |
 | `auto_provision_dev` | Enables AUTO_PROVISION_DEV=true for non-production/emulator environments. | `bool` | `false` | no |
 | `workload_sa_email` | Optional existing workload GCP Service Account email granted least-privilege resource-level IAM bindings. | `string` | `null` | no |
-| `bridge_image_tag` | Pinned immutable OCI image tag or sha256 digest for the distroless azure-blob-storage container. | `string` | `"v0.5.0"` | no |
+| `bridge_image_tag` | Pinned immutable OCI image tag or sha256 digest for the distroless azure-blob-storage container. | `string` | `"v0.5.1"` | no |
 | `vpc_network_id` | VPC network resource ID required when deployment_topology is cloud_run_internal. | `string` | `null` | no |
 | `labels` | User GCP resource labels applied to managed resources. | `map(string)` | `{}` | no |
 | `containers` | Optional list of Azure Blob Storage containers to provision as GCS buckets with optional versioning, soft delete, CMEK, and _bridge_staging/ lifecycle cleanup. | `list(object({ name = string, bucket_name = optional(string), location = optional(string), storage_class = optional(string, "STANDARD"), versioning_enabled = optional(bool, false), soft_delete_retention_days = optional(number, 7), staging_cleanup_days = optional(number, 7), kms_key_name = optional(string), uniform_bucket_level_access = optional(bool, true) }))` | `[]` | no |

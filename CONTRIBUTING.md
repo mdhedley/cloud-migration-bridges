@@ -14,7 +14,7 @@ For local setups, match the CI toolchain pins below (you only need the language 
 
 | Component | Required Version / Tooling | Notes |
 |---|---|---|
-| **Go** | **`Go 1.24`** (`GOTOOLCHAIN=local`) | Bridges, `querycore`, `bridge-compass`, `mockgcp`, Go SDKs. `Makefile` runs with `GOWORK=off GOTOOLCHAIN=local`. |
+| **Go** | **`Go 1.26`** (`GOTOOLCHAIN=local`; **`Go 1.24.13`** for `querycore` Wasm rebuilds) | Bridges, `bridge-compass`, `mockgcp`, Go SDKs (`Makefile` runs with `GOWORK=off GOTOOLCHAIN=local`). `bridges/pkg/querycore/` stays pinned to `go1.24.13` for deterministic `bridge-kernel.wasm` builds. |
 | **Python** | **`Python 3.12`** + `uv`, `ruff`, `pyright` | Repo automation (`scripts/`, `conformance/scripts/`, `tools/maintbot/`) uses **Python 3.12 stdlib + `unittest` only** (zero external `pip` deps). Python SDK tests use `uv run --frozen pytest -v`. |
 | **TypeScript / Node.js** | **Node `22`** + **`pnpm 9`** | `sdks/typescript` workspace (`pnpm install --frozen-lockfile && pnpm run build && pnpm run typecheck && pnpm test`). |
 | **Java** | **JDK `21`** (Eclipse Temurin) + **Maven** | `sdks/java` (`mvn -B test`, compiled with `-Xlint:all -Werror`). |
@@ -28,8 +28,8 @@ For local setups, match the CI toolchain pins below (you only need the language 
 
 | Directory | Contents |
 |---|---|
-| [`bridges/`](bridges/README.md) | Go `1.24` Stage 1 runtime wire bridges (`cmd/`, `internal/`), `pkg/bridgecore/`, and Sans-I/O `pkg/querycore/`. |
-| [`tools/bridge-compass/`](tools/bridge-compass/README.md) | Go `1.24` pre-flight scanner, `init-terraform`, `doctor`, `replay`, and Category 0 `plan-evolution` CLI. |
+| [`bridges/`](bridges/README.md) | Go `1.26` Stage 1 runtime wire bridges (`cmd/`, `internal/`), `pkg/bridgecore/`, and Sans-I/O `pkg/querycore/` (Go `1.24` Wasm kernel). |
+| [`tools/bridge-compass/`](tools/bridge-compass/README.md) | Go `1.26` pre-flight scanner, `init-terraform`, `doctor`, `replay`, and Category 0 `plan-evolution` CLI. |
 | [`sdks/`](sdks/README.md) | Optional Stage 2 polyglot SDKs (`python/`, `typescript/`, `java/`, `dotnet/`, `go/` — `40` packages) and `wasm/` kernel artifacts. |
 | [`terraform/modules/`](terraform/modules/) | 15 composable bridge Terraform modules + `_shared` core module. |
 | [`manifests/`](manifests/) | Compatibility manifests (`*.manifest.json`), [`schema.json`](manifests/schema.json), and [`tier-a-parity.json`](manifests/tier-a-parity.json). |

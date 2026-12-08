@@ -1,8 +1,8 @@
-# `cloud-migration-bridges` Documentation Hub (`v0.5.0`)
+# `cloud-migration-bridges` Documentation Hub (`v0.5.1`)
 
 Welcome to the documentation for **`cloud-migration-bridges`**. Whether you are an individual developer trying to get a personal AWS or Azure app running on Google Cloud in 5 minutes, or an enterprise platform architect reviewing security federation, Terraform topologies, and audit compliance, start with the track that matches your goal.
 
-> **Release & Portal Note:** `v0.5.0` is prepared across manifests, SDKs, CLIs, and Terraform modules (untagged pending maintainer sign-off; see [`CHANGELOG.md`](../CHANGELOG.md)). Launch the **Interactive Documentation & Live Wasm Portal** locally with `python3 -m http.server --directory docs/portal 8000` (or browse `https://mdhedley.github.io/cloud-migration-bridges/`).
+> **Release & Portal:** [`v0.5.1`](https://github.com/mdhedley/cloud-migration-bridges/releases) is published with signed multi-arch GHCR bridge images, CLI binaries, and Terraform modules pinned to `v0.5.1` (see [`CHANGELOG.md`](../CHANGELOG.md)). Launch the **Interactive Documentation & Live Wasm Portal** locally with `python3 -m http.server --directory docs/portal 8000` or browse it live at `https://mdhedley.github.io/cloud-migration-bridges/`.
 
 ---
 
@@ -17,7 +17,7 @@ Welcome to the documentation for **`cloud-migration-bridges`**. Whether you are 
 | **API Compatibility & Live Wasm Query Lab** | Comparing AWS/Azure APIs against GCP equivalents and testing DynamoDB / Cosmos / OData / SNS / Service Bus queries live in-browser | [Interactive Portal (`docs/portal/index.html`)](portal/index.html) |
 | **Coding Agents (`Claude Code`, `Codex`, `agy`, `Cursor`)** | Machine-readable adoption instructions, exact flags/ports/Terraform contracts, and anti-hallucination guardrails so AI agents adopt bridges cleanly | [Agent Adoption Playbook](AGENT_ADOPTION.md) · [`llms.txt`](../llms.txt) · [`data.json`](portal/data.json) |
 | **Day-2 Operations & Cutover** | Static repo scanning (`bridge-compass scan`), live diagnostics (`doctor`), staging traffic replay, `X-Bridge-Error-Origin` troubleshooting, and Stage 3 retirement | [Migration Playbooks Index](playbooks/README.md) · [Stage 1 -> Stage 3 Walkthrough](playbooks/stage1-to-stage3-evolution.md) |
-| **Contributors & Local Development** | Setting up Go `1.24` / polyglot toolchains, Dockerless testing, Wasm rebuilds, and the 80/20 data-plane contribution workflow | [Contributing Guide](../CONTRIBUTING.md) · [Governance](../GOVERNANCE.md) · [Support](../SUPPORT.md) |
+| **Contributors & Local Development** | Setting up Go `1.26` runtime (`Go 1.24.13` for Wasm kernel) / polyglot toolchains, Dockerless testing, Wasm rebuilds, and the 80/20 data-plane contribution workflow | [Contributing Guide](../CONTRIBUTING.md) · [Governance](../GOVERNANCE.md) · [Support](../SUPPORT.md) |
 
 ---
 

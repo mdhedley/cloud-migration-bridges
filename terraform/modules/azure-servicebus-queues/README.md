@@ -1,6 +1,6 @@
 # Azure Service Bus & Queue Storage Bridge (`terraform/modules/azure-servicebus-queues`)
 
-Composable Terraform module wrapping [`../_shared`](../_shared/README.md) for the Azure Service Bus and Azure Queue Storage migration bridge. Provisions Cloud Pub/Sub topics, subscriptions, dead-letter queues (DLQs), CorrelationFilter compilation, an optional Cloud Tasks delayed-enqueue queue, least-privilege IAM bindings (including the custom Pub/Sub Seek role), and Stage 1 / Stage 2 bridge wiring on canonical HTTP/WebSocket/Queue REST port **`:8084`** and AMQP 1.0 TCP loopback port **`:5672`** using container image `ghcr.io/mdhedley/cloud-migration-bridges/azure-servicebus-queues:v0.5.0` (default `auth_mode = "FEDERATED_PRINCIPAL"`, `schema_mode = "BILINGUAL_NATIVE"`). Because `azure-servicebus-queues` is a streaming lease bridge, `sidecar_cpu_idle` defaults to `false` in `_shared` (`cpu_idle = false` on `cloud_run_sidecar_container`).
+Composable Terraform module wrapping [`../_shared`](../_shared/README.md) for the Azure Service Bus and Azure Queue Storage migration bridge. Provisions Cloud Pub/Sub topics, subscriptions, dead-letter queues (DLQs), CorrelationFilter compilation, an optional Cloud Tasks delayed-enqueue queue, least-privilege IAM bindings (including the custom Pub/Sub Seek role), and Stage 1 / Stage 2 bridge wiring on canonical HTTP/WebSocket/Queue REST port **`:8084`** and AMQP 1.0 TCP loopback port **`:5672`** using container image `ghcr.io/mdhedley/cloud-migration-bridges/azure-servicebus-queues:v0.5.1` (default `auth_mode = "FEDERATED_PRINCIPAL"`, `schema_mode = "BILINGUAL_NATIVE"`). Because `azure-servicebus-queues` is a streaming lease bridge, `sidecar_cpu_idle` defaults to `false` in `_shared` (`cpu_idle = false` on `cloud_run_sidecar_container`).
 
 See [`../_shared/README.md`](../_shared/README.md), the [modules index](../README.md), [`docs/architecture/03-terraform-and-deployment-topologies.md`](../../../docs/architecture/03-terraform-and-deployment-topologies.md), [`docs/architecture/06-identity-and-audit-architecture.md`](../../../docs/architecture/06-identity-and-audit-architecture.md), and the [Azure Service Bus and Queue Storage bridge specification](../../../docs/specs/tier-1/04-azure-servicebus-queues.md).
 
@@ -15,7 +15,7 @@ See [`../_shared/README.md`](../_shared/README.md), the [modules index](../READM
 
 ```hcl
 module "azure_servicebus_queues" {
-  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/azure-servicebus-queues?ref=v0.5.0"
+  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/azure-servicebus-queues?ref=v0.5.1"
 
   project_id                     = "my-gcp-project"
   region                         = "us-central1"
@@ -95,7 +95,7 @@ module "azure_servicebus_queues" {
 | `schema_mode` | Data representation mode: BILINGUAL_NATIVE or STRICT_ENVELOPE. | `string` | `"BILINGUAL_NATIVE"` | no |
 | `auto_provision_dev` | Enables AUTO_PROVISION_DEV=true for non-production/emulator environments. | `bool` | `false` | no |
 | `workload_sa_email` | Optional existing workload GCP Service Account email granted least-privilege IAM bindings. | `string` | `null` | no |
-| `bridge_image_tag` | Pinned immutable OCI image tag or sha256 digest for the distroless azure-servicebus-queues container. | `string` | `"v0.5.0"` | no |
+| `bridge_image_tag` | Pinned immutable OCI image tag or sha256 digest for the distroless azure-servicebus-queues container. | `string` | `"v0.5.1"` | no |
 | `vpc_network_id` | VPC network resource ID required when deployment_topology is cloud_run_internal. | `string` | `null` | no |
 | `labels` | User GCP resource labels applied to managed resources. | `map(string)` | `{}` | no |
 | `servicebus_queues` | Optional list of Azure Service Bus queues to provision in Cloud Pub/Sub (supports sessions, lock duration, and native DLQ for max_delivery_count in 5..100). | `list(object({ name = string, lock_duration_seconds = optional(number, 60), message_ttl_seconds = optional(number, 1209600), max_delivery_count = optional(number, 10), requires_session = optional(bool, false), enable_dlq = optional(bool, true) }))` | `[]` | no |

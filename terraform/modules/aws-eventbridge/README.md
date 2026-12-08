@@ -1,6 +1,6 @@
 # AWS EventBridge Bridge Terraform Module (`terraform/modules/aws-eventbridge`)
 
-Provisions **Google Cloud Eventarc Advanced** (`google_eventarc_message_bus`, `google_eventarc_pipeline`, `google_eventarc_enrollment`), optional Pub/Sub hybrid bus and archive topics, least-privilege IAM bindings, and Stage 1/2/3 wiring for the `aws-eventbridge` migration bridge (`ghcr.io/mdhedley/cloud-migration-bridges/aws-eventbridge:v0.5.0`, default HTTP port `:8085`). Emits `AWS_ENDPOINT_URL_EVENTBRIDGE` and `AWS_ENDPOINT_URL_STS` in `app_env_vars`.
+Provisions **Google Cloud Eventarc Advanced** (`google_eventarc_message_bus`, `google_eventarc_pipeline`, `google_eventarc_enrollment`), optional Pub/Sub hybrid bus and archive topics, least-privilege IAM bindings, and Stage 1/2/3 wiring for the `aws-eventbridge` migration bridge (`ghcr.io/mdhedley/cloud-migration-bridges/aws-eventbridge:v0.5.1`, default HTTP port `:8085`). Emits `AWS_ENDPOINT_URL_EVENTBRIDGE` and `AWS_ENDPOINT_URL_STS` in `app_env_vars`.
 
 See [`../_shared/README.md`](../_shared/README.md) for base module invariants, [`../../../docs/specs/tier-1/05-aws-eventbridge.md`](../../../docs/specs/tier-1/05-aws-eventbridge.md) for the service specification, [`../../../docs/architecture/03-terraform-and-deployment-topologies.md`](../../../docs/architecture/03-terraform-and-deployment-topologies.md) and [`../../../docs/architecture/06-identity-and-audit-architecture.md`](../../../docs/architecture/06-identity-and-audit-architecture.md) for deployment and security architecture, or return to the [modules index](../README.md).
 
@@ -15,7 +15,7 @@ See [`../_shared/README.md`](../_shared/README.md) for base module invariants, [
 
 ```hcl
 module "events_bridge" {
-  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/aws-eventbridge?ref=v0.5.0"
+  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/aws-eventbridge?ref=v0.5.1"
 
   project_id          = "my-gcp-project"
   region              = "us-central1"
@@ -94,7 +94,7 @@ module "events_bridge" {
 | `schema_mode` | Data representation mode: BILINGUAL_NATIVE or STRICT_ENVELOPE. | `string` | `"BILINGUAL_NATIVE"` | no |
 | `auto_provision_dev` | Enables AUTO_PROVISION_DEV=true for non-production/emulator environments. | `bool` | `false` | no |
 | `workload_sa_email` | Optional existing workload GCP Service Account email granted least-privilege IAM bindings. | `string` | `null` | no |
-| `bridge_image_tag` | Pinned immutable OCI image tag or sha256 digest for the distroless aws-eventbridge container. | `string` | `"v0.5.0"` | no |
+| `bridge_image_tag` | Pinned immutable OCI image tag or sha256 digest for the distroless aws-eventbridge container. | `string` | `"v0.5.1"` | no |
 | `vpc_network_id` | VPC network resource ID required when deployment_topology is cloud_run_internal. | `string` | `null` | no |
 | `labels` | User GCP resource labels applied to managed resources. | `map(string)` | `{}` | no |
 | `event_buses` | Map of EventBridge logical bus names to Eventarc Message Bus / Pub/Sub Hybrid configurations. | `map(object({ backend_mode = optional(string, "eventarc_advanced"), kms_key_name = optional(string, null), display_name = optional(string, null) }))` | `{}` | no |

@@ -1,6 +1,6 @@
 # `genai-bedrock-aoai` Terraform Module
 
-Composable Terraform module for the unified `genai-bedrock-aoai` bridge (`ghcr.io/mdhedley/cloud-migration-bridges/genai-bedrock-aoai:v0.5.0`, configurable via `bridge_image_registry` and `bridge_image_tag`). It provisions optional Google Cloud Model Armor templates, least-privilege Vertex AI and Model Armor IAM bindings, Data Access Audit Logs, and Stage 1 / Stage 2 application wiring.
+Composable Terraform module for the unified `genai-bedrock-aoai` bridge (`ghcr.io/mdhedley/cloud-migration-bridges/genai-bedrock-aoai:v0.5.1`, configurable via `bridge_image_registry` and `bridge_image_tag`). It provisions optional Google Cloud Model Armor templates, least-privilege Vertex AI and Model Armor IAM bindings, Data Access Audit Logs, and Stage 1 / Stage 2 application wiring.
 
 - **Source APIs Emulated:** AWS Bedrock Runtime (`Converse`, `ConverseStream`, `InvokeModel`, `InvokeModelWithResponseStream`, `ApplyGuardrail`), optional embedded AWS STS (`AssumeRole`, `AssumeRoleWithWebIdentity` when `enable_sts_broker = true`), and Azure OpenAI (Chat Completions, Responses, Embeddings).
 - **GCP Target Services:** Vertex AI (`aiplatform.googleapis.com` — Gemini and Model Garden) and Google Cloud Model Armor (`modelarmor.googleapis.com`).
@@ -37,7 +37,7 @@ When referencing this module from a local checkout, replace the Git `source` bel
 
 ```hcl
 module "genai_bridge" {
-  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/genai-bedrock-aoai?ref=v0.5.0"
+  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/genai-bedrock-aoai?ref=v0.5.1"
 
   project_id          = "my-gcp-project"
   region              = "us-central1"
@@ -61,7 +61,7 @@ module "genai_bridge" {
 
 ```hcl
 module "genai_bridge_internal" {
-  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/genai-bedrock-aoai?ref=v0.5.0"
+  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/genai-bedrock-aoai?ref=v0.5.1"
 
   project_id          = "my-gcp-project"
   region              = "us-central1"
@@ -112,7 +112,7 @@ Exports `GCP_PROJECT_ID`, `GCP_REGION`, `ENABLE_STS_BROKER`, `MODEL_ARMOR_SCAN_O
 | `schema_mode` | Data representation mode: BILINGUAL_NATIVE or STRICT_ENVELOPE. | `string` | `"BILINGUAL_NATIVE"` | no |
 | `auto_provision_dev` | Enables AUTO_PROVISION_DEV=true for non-production/emulator environments. | `bool` | `false` | no |
 | `workload_sa_email` | Optional existing workload GCP Service Account email granted least-privilege Vertex AI & Model Armor IAM bindings. | `string` | `null` | no |
-| `bridge_image_tag` | Pinned immutable OCI image tag or sha256 digest for the distroless genai-bedrock-aoai container. | `string` | `"v0.5.0"` | no |
+| `bridge_image_tag` | Pinned immutable OCI image tag or sha256 digest for the distroless genai-bedrock-aoai container. | `string` | `"v0.5.1"` | no |
 | `vpc_network_id` | VPC network resource ID required when deployment_topology is cloud_run_internal. | `string` | `null` | no |
 | `labels` | User GCP resource labels applied to managed resources. | `map(string)` | `{}` | no |
 | `bridge_image_registry` | OCI image registry prefix for the bridge container image. | `string` | `"ghcr.io/mdhedley/cloud-migration-bridges"` | no |

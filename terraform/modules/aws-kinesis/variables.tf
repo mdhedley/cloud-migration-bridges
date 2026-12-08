@@ -153,7 +153,7 @@ variable "workload_sa_email" {
 variable "bridge_image_tag" {
   description = "Pinned immutable OCI image tag, sha256 digest, or tag@sha256 digest for the distroless aws-kinesis bridge container."
   type        = string
-  default     = "v0.5.0"
+  default     = "v0.5.1"
   nullable    = false
 }
 

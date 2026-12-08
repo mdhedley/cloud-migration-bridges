@@ -659,7 +659,6 @@ class TestPrePushGuard(unittest.TestCase):
             "bridges/Dockerfile.bridge",
             "tools/maintbot/sweep.py",
             "scripts/check_tier_a_parity.py",
-            "renovate.json",
             ".coderabbit.yaml",
             ".golangci.yml",
             "AGENTS.md",

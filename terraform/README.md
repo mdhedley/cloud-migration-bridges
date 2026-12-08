@@ -4,7 +4,7 @@ Each Tier-1 and Tier-2 migration bridge exposes a standalone, direct Git-subpath
 
 ```hcl
 module "sqs_bridge" {
-  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/aws-sqs-sns?ref=v0.5.0"
+  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/aws-sqs-sns?ref=v0.5.1"
   # ...
 }
 ```

@@ -2322,7 +2322,7 @@ def render_wasm_translator_js() -> str:
     params.set("template", "bug_report.yml");
     params.set("title", title);
     params.set("bridge_slug", bridgeSlug);
-    params.set("sdk_language_and_version", "Portal In-Browser Wasm Kernel (v0.5.0)");
+    params.set("sdk_language_and_version", "Portal In-Browser Wasm Kernel (v0.5.1)");
     params.set("operation_name", opName);
     params.set("error_origin_header", errorOrigin);
     params.set(

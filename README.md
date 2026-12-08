@@ -1,11 +1,14 @@
 # `cloud-migration-bridges`
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Release: v0.5.0 Prepared](https://img.shields.io/badge/Release-v0.5.0_Prepared-blue.svg)](CHANGELOG.md)
+[![Release](https://img.shields.io/github/v/release/mdhedley/cloud-migration-bridges?label=Release&color=blue)](https://github.com/mdhedley/cloud-migration-bridges/releases)
+[![CI](https://github.com/mdhedley/cloud-migration-bridges/actions/workflows/pr-layer1-layer2.yml/badge.svg?branch=main)](https://github.com/mdhedley/cloud-migration-bridges/actions/workflows/pr-layer1-layer2.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/mdhedley/cloud-migration-bridges/badge)](https://scorecard.dev/viewer/?uri=github.com/mdhedley/cloud-migration-bridges)
+[![Docs & Wasm Portal](https://img.shields.io/badge/Docs_%26_Wasm_Portal-Live-brightgreen.svg)](https://mdhedley.github.io/cloud-migration-bridges/)
 
 **Open-source wire-protocol migration bridges, 5-language progressive compatibility SDKs, composable Terraform modules, and pre-flight assessment tooling for migrating AWS and Microsoft Azure workloads to Google Cloud Platform—fast, safely, and without dead ends.**
 
-> **Release Status:** `v0.5.0` is prepared and versioned across project manifests, SDKs, CLIs, and Terraform modules. **`v0.5.0` remains untagged** and the repository remains private pending final maintainer release sign-off (see [`CHANGELOG.md`](CHANGELOG.md)).
+> **Latest Release:** [`v0.5.1`](https://github.com/mdhedley/cloud-migration-bridges/releases) — signed multi-arch distroless Go `1.26` bridge images on [GHCR](https://github.com/mdhedley?tab=packages&repo_name=cloud-migration-bridges), standalone `bridge-compass` and `bridge-asl-transpiler` binaries, and the live [Interactive Docs & Wasm Query Portal](https://mdhedley.github.io/cloud-migration-bridges/) (see [`CHANGELOG.md`](CHANGELOG.md)).
 >
 > **Independent Personal Project:** `cloud-migration-bridges` is an independent personal open-source project and is **not** a Google or Google Cloud project.
 >
@@ -15,7 +18,7 @@
 
 ## 60-Second Local Quickstart
 
-Run unmodified AWS or Azure SDKs against local GCP emulators and **Stage 1 Go `1.24` bridges** with zero cloud credentials (`AUTH_MODE=WORKLOAD_PASSTHROUGH`, `AUTO_PROVISION_DEV=true`):
+Run unmodified AWS or Azure SDKs against local GCP emulators and **Stage 1 Go `1.26` bridges** with zero cloud credentials (`AUTH_MODE=WORKLOAD_PASSTHROUGH`, `AUTO_PROVISION_DEV=true`):
 
 - **DynamoDB -> Firestore:** [`examples/quickstart-dynamodb/`](examples/quickstart-dynamodb/README.md) (`http://127.0.0.1:8081`, 5 languages via `./smoke.sh --lang python|typescript|java|dotnet|go`)
 - **Cosmos DB NoSQL -> Firestore:** [`examples/quickstart-cosmos/`](examples/quickstart-cosmos/README.md) (native HTTPS `https://127.0.0.1:8082/` + `GET /_explorer/emulator.pem`; always configure **Gateway mode**)
@@ -102,7 +105,7 @@ _, _ = cont.UpsertItem(ctx, azcosmos.NewPartitionKeyString("qs-1"), []byte(`{"id
 Scan an existing AWS or Azure repository offline before writing Terraform or deploying a bridge:
 
 ```bash
-# Install with Go 1.24+ (or run `make build-compass` in a local checkout -> bin/bridge-compass)
+# Install with Go 1.26+ (or run `make build-compass` in a local checkout -> bin/bridge-compass)
 go install github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/cmd/bridge-compass@latest
 
 # Scan an app repo for API compatibility, scale advisories, and Category 0 native GCP matches
@@ -160,7 +163,7 @@ flowchart LR
 
 ## Unified 15-Bridge Catalog
 
-All 15 Go `1.24` runtime bridges (plus `bridge-asl-transpiler`), authoritative default ports, GCP targets, migration paths, Terraform modules, specifications, and quickstarts:
+All 15 Go `1.26` runtime bridges (plus `bridge-asl-transpiler`), authoritative default ports, GCP targets, migration paths, Terraform modules, specifications, and quickstarts:
 
 | # | Bridge | Port(s) | GCP Target(s) | Migration Path | Terraform Module | Spec | Quickstart / Example |
 |---|---|---|---|---|---|---|---|
@@ -188,8 +191,8 @@ See also the [Tier-2 Master Architectural Overview](docs/specs/tier-2/roadmap-ge
 
 ```text
 .
-├── bridges/                 # Go 1.24 Stage 1 wire bridges (15 bridges + bridge-asl-transpiler, bridgecore, querycore)
-├── tools/bridge-compass/    # Go 1.24 pre-flight scanner, init-terraform, doctor, replay & evolution CLI
+├── bridges/                 # Go 1.26 Stage 1 wire bridges (15 bridges + bridge-asl-transpiler, bridgecore, querycore)
+├── tools/bridge-compass/    # Go 1.26 pre-flight scanner, init-terraform, doctor, replay & evolution CLI
 ├── sdks/                    # Stage 2 SDKs (Python, TS, Java, .NET, Go — 40 packages) + bridge-kernel.wasm
 ├── terraform/modules/       # 15 composable GCP bridge Terraform modules + _shared core
 ├── examples/                # 60-second local quickstarts (6 bridges) + unmodified hero-demos
@@ -227,7 +230,7 @@ See also the [Tier-2 Master Architectural Overview](docs/specs/tier-2/roadmap-ge
 
 ### 3. Workspaces & Operational Suites
 - [`manifests/`](manifests/) — JSON Schema ([`schema.json`](manifests/schema.json)) + per-bridge compatibility manifests consumed by `bridge-compass`.
-- [`bridges/`](bridges/README.md) — Stage 1 Go `1.24` wire-protocol bridge workspace, `bridgecore`, and Sans-I/O `bridges/pkg/querycore/`.
+- [`bridges/`](bridges/README.md) — Stage 1 Go `1.26` wire-protocol bridge workspace, `bridgecore`, and Sans-I/O `bridges/pkg/querycore/`.
 - [`sdks/`](sdks/README.md) — Optional Stage 2 SDK workspace (Python, TypeScript, Java, .NET, Go; `40` packages: `5` `core` + `35` Tier-A).
 - [`terraform/`](terraform/README.md) — Composable GCP Terraform module catalog.
 - [`tools/bridge-compass/`](tools/bridge-compass/README.md) — Pre-migration compatibility assessment, diagnostics, replay, and Category 0 evolution CLI.

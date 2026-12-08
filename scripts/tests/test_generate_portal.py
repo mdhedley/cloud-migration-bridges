@@ -800,7 +800,7 @@ main().catch((err) => {
         self.assertIn("docs-topnav", html)
 
         dp = data["docsPortal"]
-        self.assertEqual(dp["releaseVersion"], "v0.5.0")
+        self.assertEqual(dp["releaseVersion"], "v0.5.1")
 
         # Overview: approachable solo vs enterprise dual-track + plain-English glossary + 3 stages
         ov = dp["overview"]

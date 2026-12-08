@@ -1,6 +1,6 @@
 # `identity-cognito-entra` Terraform Module
 
-Composable Terraform module for the unified `identity-cognito-entra` bridge (`ghcr.io/mdhedley/cloud-migration-bridges/identity-cognito-entra:v0.5.0`, configurable via `bridge_image_registry` and `bridge_image_tag`). It provisions Google Cloud Identity Platform configuration, multi-tenant pools, inbound OIDC and SAML identity provider configs, least-privilege IAM bindings, compliance-strict Data Access Audit Logs, and Stage 1 / Stage 2 application wiring.
+Composable Terraform module for the unified `identity-cognito-entra` bridge (`ghcr.io/mdhedley/cloud-migration-bridges/identity-cognito-entra:v0.5.1`, configurable via `bridge_image_registry` and `bridge_image_tag`). It provisions Google Cloud Identity Platform configuration, multi-tenant pools, inbound OIDC and SAML identity provider configs, least-privilege IAM bindings, compliance-strict Data Access Audit Logs, and Stage 1 / Stage 2 application wiring.
 
 - **Source APIs Emulated:** AWS Cognito Identity Provider (`AWS_ENDPOINT_URL_COGNITO_IDP`), optional embedded AWS STS (`AWS_ENDPOINT_URL_STS` when `enable_sts_broker = true`), and Microsoft Entra External ID / B2C OIDC discovery and OAuth2 token/userInfo endpoints (`ENTRA_AUTHORITY_ENDPOINT` when `enable_entra_oidc_adapter = true`).
 - **GCP Target Services:** Google Cloud Identity Platform (`identitytoolkit.googleapis.com`), Cloud Run (`run.googleapis.com`), and optional Cloud Firestore (`firestore.googleapis.com`) for `>1,000B` custom claims overflow storage (`_bridge_idp_claims`).
@@ -44,7 +44,7 @@ variable "entra_client_secret" {
 }
 
 module "identity_bridge" {
-  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/identity-cognito-entra?ref=v0.5.0"
+  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/identity-cognito-entra?ref=v0.5.1"
 
   project_id                  = "my-gcp-project"
   region                      = "us-central1"
@@ -75,7 +75,7 @@ module "identity_bridge" {
 
 ```hcl
 module "identity_bridge_internal" {
-  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/identity-cognito-entra?ref=v0.5.0"
+  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/identity-cognito-entra?ref=v0.5.1"
 
   project_id            = "my-gcp-project"
   region                = "us-central1"
@@ -131,7 +131,7 @@ Exports `GCP_PROJECT_ID`, `GCP_REGION`, `ENABLE_STS_BROKER`, `ENABLE_ENTRA_OIDC_
 | `schema_mode` | Data representation mode: BILINGUAL_NATIVE or STRICT_ENVELOPE. | `string` | `"BILINGUAL_NATIVE"` | no |
 | `auto_provision_dev` | Enables AUTO_PROVISION_DEV=true for non-production/emulator environments. | `bool` | `false` | no |
 | `workload_sa_email` | Optional existing workload GCP Service Account email granted least-privilege Identity Platform (and conditional Firestore claims-overflow) IAM bindings. | `string` | `null` | no |
-| `bridge_image_tag` | Pinned immutable OCI image tag or sha256 digest for the distroless identity-cognito-entra container. | `string` | `"v0.5.0"` | no |
+| `bridge_image_tag` | Pinned immutable OCI image tag or sha256 digest for the distroless identity-cognito-entra container. | `string` | `"v0.5.1"` | no |
 | `vpc_network_id` | VPC network resource ID required when deployment_topology is cloud_run_internal. | `string` | `null` | no |
 | `labels` | User GCP resource labels applied to managed resources. | `map(string)` | `{}` | no |
 | `bridge_image_registry` | OCI image registry prefix for the bridge container image. | `string` | `"ghcr.io/mdhedley/cloud-migration-bridges"` | no |

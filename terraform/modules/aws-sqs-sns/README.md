@@ -1,6 +1,6 @@
 # AWS SQS & SNS Bridge Terraform Module (`terraform/modules/aws-sqs-sns`)
 
-Provisions **Cloud Pub/Sub** topics and subscriptions, optional **Cloud Tasks** delay queues (`SQS DelaySeconds > 0`), optional **Cloud Firestore** 5-minute FIFO deduplication IAM, least-privilege IAM bindings, custom Pub/Sub Seek IAM roles, and Stage 1/2/3 wiring for the `aws-sqs-sns` migration bridge (`ghcr.io/mdhedley/cloud-migration-bridges/aws-sqs-sns:v0.5.0`, default HTTP port `:8083`, `cpu_idle = false`). Emits `AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL_SNS`, and `AWS_ENDPOINT_URL_STS` in `app_env_vars`.
+Provisions **Cloud Pub/Sub** topics and subscriptions, optional **Cloud Tasks** delay queues (`SQS DelaySeconds > 0`), optional **Cloud Firestore** 5-minute FIFO deduplication IAM, least-privilege IAM bindings, custom Pub/Sub Seek IAM roles, and Stage 1/2/3 wiring for the `aws-sqs-sns` migration bridge (`ghcr.io/mdhedley/cloud-migration-bridges/aws-sqs-sns:v0.5.1`, default HTTP port `:8083`, `cpu_idle = false`). Emits `AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL_SNS`, and `AWS_ENDPOINT_URL_STS` in `app_env_vars`.
 
 See [`../_shared/README.md`](../_shared/README.md) for base module invariants, [`../../../docs/specs/tier-1/03-aws-sqs-sns.md`](../../../docs/specs/tier-1/03-aws-sqs-sns.md) for the service specification, [`../../../docs/architecture/03-terraform-and-deployment-topologies.md`](../../../docs/architecture/03-terraform-and-deployment-topologies.md) and [`../../../docs/architecture/06-identity-and-audit-architecture.md`](../../../docs/architecture/06-identity-and-audit-architecture.md) for deployment and security architecture, or return to the [modules index](../README.md).
 
@@ -15,7 +15,7 @@ See [`../_shared/README.md`](../_shared/README.md) for base module invariants, [
 
 ```hcl
 module "sqs_sns_bridge" {
-  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/aws-sqs-sns?ref=v0.5.0"
+  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/aws-sqs-sns?ref=v0.5.1"
 
   project_id              = "my-gcp-project"
   region                  = "us-central1"
@@ -92,7 +92,7 @@ module "sqs_sns_bridge" {
 | `schema_mode` | Data representation mode: BILINGUAL_NATIVE or STRICT_ENVELOPE. | `string` | `"BILINGUAL_NATIVE"` | no |
 | `auto_provision_dev` | Enables AUTO_PROVISION_DEV=true for non-production/emulator environments. | `bool` | `false` | no |
 | `workload_sa_email` | Optional existing workload GCP Service Account email granted least-privilege IAM bindings. | `string` | `null` | no |
-| `bridge_image_tag` | Pinned immutable OCI image tag or sha256 digest for the distroless aws-sqs-sns container. | `string` | `"v0.5.0"` | no |
+| `bridge_image_tag` | Pinned immutable OCI image tag or sha256 digest for the distroless aws-sqs-sns container. | `string` | `"v0.5.1"` | no |
 | `vpc_network_id` | VPC network resource ID required when deployment_topology is cloud_run_internal. | `string` | `null` | no |
 | `labels` | User GCP resource labels applied to managed resources. | `map(string)` | `{}` | no |
 | `queues` | Optional list of AWS SQS queues to provision in Cloud Pub/Sub (supports .fifo ordering, visibility timeout, retention, and native Pub/Sub DLQ for max_receive_count >= 5). | `list(object({ name = string, visibility_timeout_seconds = optional(number, 30), message_retention_seconds = optional(number, 345600), receive_wait_time_seconds = optional(number, 0), content_based_dedup = optional(bool, false), dead_letter_target = optional(string, null), max_receive_count = optional(number, 5) }))` | `[]` | no |
