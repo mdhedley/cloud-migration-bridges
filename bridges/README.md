@@ -7,7 +7,7 @@ This workspace houses all **15 Stage 1 Zero-Code Wire-Protocol Bridge** binaries
 Published multi-arch (`linux/amd64`, `linux/arm64`) runtime bridge images are hosted on GitHub Container Registry:
 
 ```text
-ghcr.io/mdhedley/cloud-migration-bridges/<bridge>:v0.5.0
+ghcr.io/mdhedley/cloud-migration-bridges/<bridge>:v0.5.1
 ```
 
 `bridge-asl-transpiler` is distributed as a standalone cross-platform CLI binary attached to GitHub Releases.

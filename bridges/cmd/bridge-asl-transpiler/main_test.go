@@ -67,7 +67,7 @@ func TestCLIVersionAndHelp(t *testing.T) {
 		if errBuf.Len() != 0 {
 			t.Fatalf("runWithIO(%v) unexpected stderr %q", args, errBuf.String())
 		}
-		if got, want := strings.TrimSpace(out.String()), "bridge-asl-transpiler v0.5.0"; got != want {
+		if got, want := strings.TrimSpace(out.String()), "bridge-asl-transpiler v0.5.1"; got != want {
 			t.Fatalf("runWithIO(%v) = %q, want %q", args, got, want)
 		}
 	}

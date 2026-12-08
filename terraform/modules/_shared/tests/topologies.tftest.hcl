@@ -398,7 +398,7 @@ run "null_fallback_for_non_nullable_defaulted_variables" {
   }
 
   assert {
-    condition     = output.cloud_run_sidecar_container != null && output.cloud_run_sidecar_container.image == "ghcr.io/mdhedley/cloud-migration-bridges/bridge-core:v0.5.0" && output.cloud_run_sidecar_container.resources.limits.cpu == "1000m"
+    condition     = output.cloud_run_sidecar_container != null && output.cloud_run_sidecar_container.image == "ghcr.io/mdhedley/cloud-migration-bridges/bridge-core:v0.5.1" && output.cloud_run_sidecar_container.resources.limits.cpu == "1000m"
     error_message = "Passing null to defaulted non-nullable variables must cleanly fall back to defaults without HCL crashes."
   }
 

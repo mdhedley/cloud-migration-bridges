@@ -1,6 +1,6 @@
 # AWS S3 Advanced Bridge Terraform Module (`terraform/modules/aws-s3-advanced`)
 
-Provisions **Google Cloud Storage (GCS)** buckets with versioning, optional Object Lock retention policies, multipart upload staging lifecycle cleanup, optional Cloud KMS customer-managed encryption keys (CMEK), resource-level least-privilege IAM, and Stage 1/2/3 wiring for the `aws-s3-advanced` migration bridge (`ghcr.io/mdhedley/cloud-migration-bridges/aws-s3-advanced:v0.5.0`, fixed HTTP port `:8090`). Emits `AWS_ENDPOINT_URL_S3` and, when `enable_sts_broker = true` *(default)*, `AWS_ENDPOINT_URL_STS` in `app_env_vars`.
+Provisions **Google Cloud Storage (GCS)** buckets with versioning, optional Object Lock retention policies, multipart upload staging lifecycle cleanup, optional Cloud KMS customer-managed encryption keys (CMEK), resource-level least-privilege IAM, and Stage 1/2/3 wiring for the `aws-s3-advanced` migration bridge (`ghcr.io/mdhedley/cloud-migration-bridges/aws-s3-advanced:v0.5.1`, fixed HTTP port `:8090`). Emits `AWS_ENDPOINT_URL_S3` and, when `enable_sts_broker = true` *(default)*, `AWS_ENDPOINT_URL_STS` in `app_env_vars`.
 
 See [`../_shared/README.md`](../_shared/README.md) for base module invariants, [`../../../docs/specs/tier-1/10-aws-s3-advanced.md`](../../../docs/specs/tier-1/10-aws-s3-advanced.md) for the service specification, [`../../../docs/architecture/03-terraform-and-deployment-topologies.md`](../../../docs/architecture/03-terraform-and-deployment-topologies.md) and [`../../../docs/architecture/06-identity-and-audit-architecture.md`](../../../docs/architecture/06-identity-and-audit-architecture.md) for deployment and security architecture, or return to the [modules index](../README.md).
 
@@ -15,7 +15,7 @@ See [`../_shared/README.md`](../_shared/README.md) for base module invariants, [
 
 ```hcl
 module "s3_bridge" {
-  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/aws-s3-advanced?ref=v0.5.0"
+  source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/aws-s3-advanced?ref=v0.5.1"
 
   project_id          = "my-gcp-project"
   region              = "us-central1"
@@ -68,7 +68,7 @@ module "s3_bridge" {
 | `schema_mode` | Data representation mode: BILINGUAL_NATIVE or STRICT_ENVELOPE. | `string` | `"BILINGUAL_NATIVE"` | no |
 | `auto_provision_dev` | Enables AUTO_PROVISION_DEV=true for non-production/emulator environments. | `bool` | `false` | no |
 | `workload_sa_email` | Optional existing workload GCP Service Account email granted least-privilege resource-level IAM bindings. | `string` | `null` | no |
-| `bridge_image_tag` | Pinned immutable OCI image tag or sha256 digest for the distroless aws-s3-advanced container. | `string` | `"v0.5.0"` | no |
+| `bridge_image_tag` | Pinned immutable OCI image tag or sha256 digest for the distroless aws-s3-advanced container. | `string` | `"v0.5.1"` | no |
 | `vpc_network_id` | VPC network resource ID required when deployment_topology is cloud_run_internal. | `string` | `null` | no |
 | `labels` | User GCP resource labels applied to managed resources. | `map(string)` | `{}` | no |
 | `buckets` | Optional list of S3 buckets to provision in GCS with versioning, optional Object Lock retention, CMEK, and MPU staging cleanup. | `list(object({ name = string, bucket_name = optional(string), location = optional(string), storage_class = optional(string, "STANDARD"), versioning_enabled = optional(bool, false), object_lock_enabled = optional(bool, false), default_retention_days = optional(number), default_retention_mode = optional(string, "GOVERNANCE"), abort_incomplete_multipart_days = optional(number, 7), kms_key_name = optional(string) }))` | `[]` | no |

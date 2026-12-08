@@ -18,10 +18,11 @@ ARG BRIDGE=aws-dynamodb
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
 ARG GO_TAGS=
+ARG VERSION=
 
 # Target container image size budget: < 30 MB (30000000 bytes).
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOWORK=off GOTOOLCHAIN=local \
-    go build ${GO_TAGS:+-tags "${GO_TAGS}"} -trimpath -ldflags="-s -w" -o /out/bridge "./cmd/${BRIDGE}"
+    go build ${GO_TAGS:+-tags "${GO_TAGS}"} -trimpath -ldflags="-s -w${VERSION:+ -X github.com/mdhedley/cloud-migration-bridges/bridges/internal/bridgeboot.Version=${VERSION}}" -o /out/bridge "./cmd/${BRIDGE}"
 
 FROM gcr.io/distroless/static-debian12:nonroot
 

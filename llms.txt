@@ -1,4 +1,4 @@
-# cloud-migration-bridges (v0.5.0)
+# cloud-migration-bridges (v0.5.1)
 
 > Open-source AWS & Azure -> Google Cloud wire-protocol migration bridges, composable Terraform modules, 5-language optional Stage 2 SDKs, and `bridge-compass` readiness CLI. Independent personal Apache-2.0 project (not an official Google Cloud product).
 
@@ -17,7 +17,7 @@
    - Solo / Prototype / Local / Headless `127.0.0.1` worker: `deployment_topology = "sidecar_spec"`, `auth_mode = "WORKLOAD_PASSTHROUGH"` (zero OIDC/KMS/GCP Org required).
    - Production / Multi-user / Regulated / Shared VPC: `auth_mode = "FEDERATED_PRINCIPAL"` (default; `sidecar_spec` or `cloud_run_internal`).
    - Legacy VMs with static `AKIA...` / Azure SharedKey: `auth_mode = "VERIFIED_HMAC_MAPPING"`.
-4. **Scaffold Terraform**: `bridge-compass init-terraform <repo-path> --out-dir ./infra --topology sidecar_spec` or reference `git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/<slug>?ref=v0.5.0`.
+4. **Scaffold Terraform**: `bridge-compass init-terraform <repo-path> --out-dir ./infra --topology sidecar_spec` or reference `git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/<slug>?ref=v0.5.1`.
 5. **Verify & Graduate**: Run `bridge-compass doctor --bridge <slug> --bridge-url <url> --config <stage2_sdk_config.json> --strict`. When migrating to Stage 3 native GCP SDKs, flip `deployment_topology = "resources_only"` (zero data migration thanks to `SCHEMA_MODE=BILINGUAL_NATIVE`).
 
 ## 15 Canonical Bridge Slugs, Ports & Terraform Modules
@@ -41,7 +41,7 @@
 ## Hard Rules (Avoid Common Agent Hallucinations)
 
 - NEVER use `WORKLOAD_PASSTHROUGH` with `deployment_topology = "cloud_run_internal"` (hard-rejected by Terraform & Go startup `ErrNonLoopbackPassthrough`).
-- NEVER use `bridge_image_tag = "latest"` (use `"v0.5.0"` or `@sha256:...`).
+- NEVER use `bridge_image_tag = "latest"` (use `"v0.5.1"` or `@sha256:...`).
 - NEVER use snake_case `firestore_enterprise` / `spanner` / `bigtable` for `backend_profile` (use kebab-case `"firestore-native"`, `"cloud-spanner"`, `"cloud-bigtable"`).
 - Cloud Spanner & Bigtable drivers require compiling `bridges/Dockerfile.bridge` with `--build-arg GO_TAGS=nosql_multi_backend`.
 - Always configure Azure Cosmos DB SDKs in **Gateway** mode (`ConnectionMode.Gateway` / `connection_mode="Gateway"`), never Direct TCP/RNTBD.

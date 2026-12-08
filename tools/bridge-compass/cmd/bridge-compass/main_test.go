@@ -378,7 +378,7 @@ func TestRunVersion(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("run(%q) exit=%d stderr=%s", flag, code, errBuf.String())
 		}
-		if got, want := strings.TrimSpace(out.String()), "bridge-compass v0.5.0"; got != want {
+		if got, want := strings.TrimSpace(out.String()), "bridge-compass v0.5.1"; got != want {
 			t.Fatalf("run(%q) = %q, want %q", flag, got, want)
 		}
 	}

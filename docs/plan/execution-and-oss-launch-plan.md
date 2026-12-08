@@ -244,7 +244,7 @@ Tagging **`v0.5.0`** (which triggers [`.github/workflows/release.yml`](../../.gi
 ### 5.2 Version & Release Timeline (`v0.5.0` → `v1.0.0`)
 
 Consistent with [`CHANGELOG.md`](../../CHANGELOG.md) and [`ROADMAP.md`](../../ROADMAP.md):
-- **`v0.5.0` (Initial Public Release — Prepared & Untagged):** All 12 Tier-1 bridges, 3 Tier-2 bridges, `bridge-compass`, `bridge-asl-transpiler`, 40 Stage 2 SDK packages, Terraform modules, and interactive portal are versioned at `0.5.0`. Git tag `v0.5.0` remains untagged and the repository remains `PRIVATE` until final maintainer sign-off.
+- **`v0.5.0` – `v0.5.1` (Initial Public Releases — Tagged & Public):** The repository is `PUBLIC`. `v0.5.0` (tagged `2026-12-06`) shipped all 12 Tier-1 bridges, 3 Tier-2 bridges, `bridge-compass`, `bridge-asl-transpiler`, 40 Stage 2 SDK packages, 15 Terraform modules, and the interactive portal; `v0.5.1` (tagged `2026-12-08`) upgrades the runtime Go toolchain to `1.26` and lands security/CVE/CodeQL/Scorecard hardening.
 - **`v0.6.0`–`v0.9.0` (Field Adoption & Ecosystem Stabilization):** Package-registry publishing milestones (PyPI, npm, Maven Central, NuGet, Go module tags), additional quickstarts, community-contributed `querycore` / data-plane operations, and real-world pilot feedback hardening.
 - **`v1.0.0` GA (Long-Term SemVer Commitment):** Long-term Semantic Versioning 2.0 API stability guarantee following `v0.5.x`–`v0.9.x` field adoption.
 

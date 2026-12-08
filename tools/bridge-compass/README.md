@@ -59,6 +59,6 @@ Run `bridge-compass --help` (or `bridge-compass <subcommand> --help` / `-h`) to 
    - `--metrics-url <url>` / `--metrics-snapshot <file>`: scores Stage 3 graduation burn-down from live Prometheus `/metrics` or an exposition snapshot (`<path>` defaults to `.` when a metrics source is supplied).
 
 6. **`bridge-compass version`** (`--version` / `-v`) and **`bridge-compass help`** (`--help` / `-h`)
-   - Prints the installed release version (for example `bridge-compass v0.5.0`) or top-level CLI usage.
+   - Prints the installed release version (for example `bridge-compass v0.5.1`) or top-level CLI usage.
 
 See [`docs/architecture/05-bridge-compass-and-conformance.md`](../../docs/architecture/05-bridge-compass-and-conformance.md) and [`manifests/schema.json`](../../manifests/schema.json).
