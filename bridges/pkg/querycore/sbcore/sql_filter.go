@@ -474,11 +474,11 @@ func parseSQLFilterNode(expr string) *sqlFilterNode {
 		return &sqlFilterNode{kind: sqlNodeAnd, children: children}
 	}
 
-	// Leading NOT.
-	if len(trimmed) > 4 && strings.EqualFold(trimmed[:4], "NOT ") {
+	// Leading NOT (supports both `NOT expr` and `NOT(expr)`).
+	if len(trimmed) > 3 && strings.EqualFold(trimmed[:3], "NOT") && (trimmed[3] == ' ' || trimmed[3] == '\t' || trimmed[3] == '(') {
 		return &sqlFilterNode{
 			kind:     sqlNodeNot,
-			children: []*sqlFilterNode{parseSQLFilterNode(trimmed[4:])},
+			children: []*sqlFilterNode{parseSQLFilterNode(strings.TrimSpace(trimmed[3:]))},
 		}
 	}
 
@@ -582,48 +582,89 @@ func buildSQLLikeNode(key, rest string, negate bool) *sqlFilterNode {
 	}
 }
 
+type sqlTri uint8
+
+const (
+	triFalse sqlTri = iota
+	triTrue
+	triUnknown
+)
+
+func boolToTri(b bool) sqlTri {
+	if b {
+		return triTrue
+	}
+	return triFalse
+}
+
 func (n *sqlFilterNode) eval(msg Message) bool {
+	return n.evalTri(msg) == triTrue
+}
+
+// evalTri evaluates SQL-92 3-valued logic (TRUE / FALSE / UNKNOWN) per Azure Service Bus SQL filter semantics.
+func (n *sqlFilterNode) evalTri(msg Message) sqlTri {
 	switch n.kind {
 	case sqlNodeConst:
-		return n.constVal
+		return boolToTri(n.constVal)
 	case sqlNodeOr:
+		hasUnknown := false
 		for _, c := range n.children {
-			if c.eval(msg) {
-				return true
+			switch c.evalTri(msg) {
+			case triTrue:
+				return triTrue
+			case triUnknown:
+				hasUnknown = true
 			}
 		}
-		return false
+		if hasUnknown {
+			return triUnknown
+		}
+		return triFalse
 	case sqlNodeAnd:
+		hasUnknown := false
 		for _, c := range n.children {
-			if !c.eval(msg) {
-				return false
+			switch c.evalTri(msg) {
+			case triFalse:
+				return triFalse
+			case triUnknown:
+				hasUnknown = true
 			}
 		}
-		return true
+		if hasUnknown {
+			return triUnknown
+		}
+		return triTrue
 	case sqlNodeNot:
-		return !n.children[0].eval(msg)
+		switch n.children[0].evalTri(msg) {
+		case triTrue:
+			return triFalse
+		case triFalse:
+			return triTrue
+		default:
+			return triUnknown
+		}
 	case sqlNodeIsNull:
 		v, ok := lookupMessageProp(msg, n.key)
 		if n.negate {
-			return ok && v != nil
+			return boolToTri(ok && v != nil)
 		}
-		return !ok || v == nil
+		return boolToTri(!ok || v == nil)
 	case sqlNodeIn:
 		val, ok := lookupMessageProp(msg, n.key)
-		if !ok {
-			return false
+		if !ok || val == nil {
+			return triUnknown
 		}
 		valStr := anyToString(val)
 		for _, item := range n.inValues {
 			if item == valStr {
-				return !n.negate
+				return boolToTri(!n.negate)
 			}
 		}
-		return n.negate
+		return boolToTri(n.negate)
 	case sqlNodeLike:
 		val, ok := lookupMessageProp(msg, n.key)
-		if !ok {
-			return false
+		if !ok || val == nil {
+			return triUnknown
 		}
 		valStr := anyToString(val)
 		var matched bool
@@ -633,17 +674,17 @@ func (n *sqlFilterNode) eval(msg Message) bool {
 			matched = matchSQLLike(valStr, n.likePat)
 		}
 		if n.negate {
-			return !matched
+			return boolToTri(!matched)
 		}
-		return matched
+		return boolToTri(matched)
 	case sqlNodeCmp:
 		val, ok := lookupMessageProp(msg, n.key)
-		if !ok {
-			return false
+		if !ok || val == nil {
+			return triUnknown
 		}
-		return compareSQLCompiled(val, n.cmpOp, n.rhs, n.rhsFloat, n.rhsIsNum)
+		return boolToTri(compareSQLCompiled(val, n.cmpOp, n.rhs, n.rhsFloat, n.rhsIsNum))
 	default:
-		return false
+		return triFalse
 	}
 }
 
@@ -1287,27 +1328,20 @@ func parseSQLActionExpr(expr string) (*actionExprNode, error) {
 	if t == "" {
 		return nil, fmt.Errorf("servicebus: empty SET expression")
 	}
-	if plusIdx := indexOutsideQuotes(t, "+"); plusIdx > 0 {
-		ln, err := parseSQLActionExpr(t[:plusIdx])
+	if opIdx, opChar := lastBinaryAdditiveOpOutsideQuotes(t); opIdx > 0 {
+		ln, err := parseSQLActionExpr(t[:opIdx])
 		if err != nil {
 			return nil, err
 		}
-		rn, err := parseSQLActionExpr(t[plusIdx+1:])
+		rn, err := parseSQLActionExpr(t[opIdx+1:])
 		if err != nil {
 			return nil, err
 		}
-		return &actionExprNode{kind: actionExprAdd, raw: t, left: ln, right: rn}, nil
-	}
-	if minusIdx := indexOutsideQuotes(t, "-"); minusIdx > 0 {
-		ln, err := parseSQLActionExpr(t[:minusIdx])
-		if err != nil {
-			return nil, err
+		kind := actionExprAdd
+		if opChar == '-' {
+			kind = actionExprSub
 		}
-		rn, err := parseSQLActionExpr(t[minusIdx+1:])
-		if err != nil {
-			return nil, err
-		}
-		return &actionExprNode{kind: actionExprSub, raw: t, left: ln, right: rn}, nil
+		return &actionExprNode{kind: kind, raw: t, left: ln, right: rn}, nil
 	}
 	if isSingleQuotedSQLLit(t) {
 		return &actionExprNode{kind: actionExprLit, lit: unquoteSQL(t)}, nil
@@ -1470,4 +1504,36 @@ func assignSQLActionPropParsed(msg *Message, lower, userKey string, val any) {
 	default:
 		msg.AppProperties[userKey] = val
 	}
+}
+
+// lastBinaryAdditiveOpOutsideQuotes scans left-to-right to track single-quoted SQL strings
+// accurately and returns the rightmost binary '+' or '-' index for left-associative evaluation.
+func lastBinaryAdditiveOpOutsideQuotes(s string) (int, byte) {
+	inQuote := false
+	lastIdx := -1
+	var lastOp byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '\'' {
+			if inQuote && i+1 < len(s) && s[i+1] == '\'' {
+				i++
+				continue
+			}
+			inQuote = !inQuote
+			continue
+		}
+		if inQuote || (c != '+' && c != '-') {
+			continue
+		}
+		// Binary iff preceded by a non-whitespace character other than '+' or '-'.
+		j := i - 1
+		for j >= 0 && (s[j] == ' ' || s[j] == '\t') {
+			j--
+		}
+		if j >= 0 && s[j] != '+' && s[j] != '-' {
+			lastIdx = i
+			lastOp = c
+		}
+	}
+	return lastIdx, lastOp
 }

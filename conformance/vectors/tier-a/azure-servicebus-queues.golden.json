@@ -20,9 +20,21 @@
       }
     ],
     "invalidBytesHex": [
-      { "name": "empty", "hex": "", "expectError": true },
-      { "name": "too_short", "hex": "00112233", "expectError": true },
-      { "name": "too_long", "hex": "00112233445566778899aabbccddeeff00", "expectError": true }
+      {
+        "name": "empty",
+        "hex": "",
+        "expectError": true
+      },
+      {
+        "name": "too_short",
+        "hex": "00112233",
+        "expectError": true
+      },
+      {
+        "name": "too_long",
+        "hex": "00112233445566778899aabbccddeeff00",
+        "expectError": true
+      }
     ]
   },
   "sqlFilter": {
@@ -45,18 +57,86 @@
       }
     },
     "cases": [
-      { "name": "const_1_eq_1", "expr": "1=1", "expected": true },
-      { "name": "const_1_eq_0", "expr": "1=0", "expected": false },
-      { "name": "sys_props", "expr": "sys.Subject = 'OrderCreated' AND sys.MessageId = 'msg-42'", "expected": true },
-      { "name": "numeric_and_user_prefix", "expr": "user.region = 'eu' AND total >= 500 AND count > 4", "expected": true },
-      { "name": "in_match", "expr": "region IN ('us', 'eu')", "expected": true },
-      { "name": "not_in_match", "expr": "region NOT IN ('us', 'apac')", "expected": true },
-      { "name": "not_in_missing_false", "expr": "missing NOT IN ('a')", "expected": false },
-      { "name": "is_null_and_not_null", "expr": "nullv IS NULL AND region IS NOT NULL", "expected": true },
-      { "name": "escaped_single_quote", "expr": "name = 'O''Neil'", "expected": true },
-      { "name": "like_escape", "expr": "rate LIKE '100\\%\\_ok' ESCAPE '\\'", "expected": true },
-      { "name": "like_single_char_utf8_true", "expr": "tag LIKE 'caf_'", "expected": true },
-      { "name": "like_single_char_utf8_false", "expr": "tag LIKE 'caf__'", "expected": false }
+      {
+        "name": "const_1_eq_1",
+        "expr": "1=1",
+        "expected": true
+      },
+      {
+        "name": "const_1_eq_0",
+        "expr": "1=0",
+        "expected": false
+      },
+      {
+        "name": "sys_props",
+        "expr": "sys.Subject = 'OrderCreated' AND sys.MessageId = 'msg-42'",
+        "expected": true
+      },
+      {
+        "name": "numeric_and_user_prefix",
+        "expr": "user.region = 'eu' AND total >= 500 AND count > 4",
+        "expected": true
+      },
+      {
+        "name": "in_match",
+        "expr": "region IN ('us', 'eu')",
+        "expected": true
+      },
+      {
+        "name": "not_in_match",
+        "expr": "region NOT IN ('us', 'apac')",
+        "expected": true
+      },
+      {
+        "name": "not_in_missing_false",
+        "expr": "missing NOT IN ('a')",
+        "expected": false
+      },
+      {
+        "name": "is_null_and_not_null",
+        "expr": "nullv IS NULL AND region IS NOT NULL",
+        "expected": true
+      },
+      {
+        "name": "escaped_single_quote",
+        "expr": "name = 'O''Neil'",
+        "expected": true
+      },
+      {
+        "name": "like_escape",
+        "expr": "rate LIKE '100\\%\\_ok' ESCAPE '\\'",
+        "expected": true
+      },
+      {
+        "name": "like_single_char_utf8_true",
+        "expr": "tag LIKE 'caf_'",
+        "expected": true
+      },
+      {
+        "name": "like_single_char_utf8_false",
+        "expr": "tag LIKE 'caf__'",
+        "expected": false
+      },
+      {
+        "name": "not_paren_no_space_true",
+        "expr": "NOT(region = 'us')",
+        "expected": true
+      },
+      {
+        "name": "not_paren_no_space_false",
+        "expr": "NOT(region = 'eu')",
+        "expected": false
+      },
+      {
+        "name": "not_missing_unknown_false",
+        "expr": "NOT missing = 1",
+        "expected": false
+      },
+      {
+        "name": "not_paren_missing_unknown_false",
+        "expr": "NOT(missing = 1)",
+        "expected": false
+      }
     ]
   },
   "sqlAction": {
@@ -76,7 +156,9 @@
           "tier": "vip",
           "keep": 1
         },
-        "removedKeys": ["temp"],
+        "removedKeys": [
+          "temp"
+        ],
         "expectError": false
       },
       {
@@ -93,7 +175,9 @@
           "processed": true,
           "discount": 15
         },
-        "removedKeys": ["region"],
+        "removedKeys": [
+          "region"
+        ],
         "expectError": false
       },
       {
@@ -103,6 +187,19 @@
           "appProperties": {}
         },
         "expectError": true
+      },
+      {
+        "name": "set_left_associative_subtraction",
+        "action": "SET x = 10 - 3 - 2; SET y = 10 - 3 + 2",
+        "message": {
+          "appProperties": {}
+        },
+        "expectedAppProperties": {
+          "x": 5,
+          "y": 9
+        },
+        "removedKeys": [],
+        "expectError": false
       }
     ]
   }

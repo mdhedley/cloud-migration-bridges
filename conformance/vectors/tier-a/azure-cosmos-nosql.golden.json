@@ -41,10 +41,26 @@
       }
     ],
     "invalid": [
-      { "name": "empty", "input": "", "expectError": true },
-      { "name": "non_numeric", "input": "\"abc\"", "expectError": true },
-      { "name": "quotes_only", "input": "\"\"", "expectError": true },
-      { "name": "negative", "input": "\"-5\"", "expectError": true }
+      {
+        "name": "empty",
+        "input": "",
+        "expectError": true
+      },
+      {
+        "name": "non_numeric",
+        "input": "\"abc\"",
+        "expectError": true
+      },
+      {
+        "name": "quotes_only",
+        "input": "\"\"",
+        "expectError": true
+      },
+      {
+        "name": "negative",
+        "input": "\"-5\"",
+        "expectError": true
+      }
     ]
   },
   "deterministicRid": [
@@ -63,6 +79,23 @@
       "docId": "id/2",
       "expectedStage1Rid": "Dy3GIt8-C0ijTwlSczj5CA==",
       "expectedStage2Rid": "o08JUnM4-Xhu"
+    }
+  ],
+  "sqlLexerInvalid": [
+    {
+      "name": "bare_bang",
+      "query": "SELECT * FROM c WHERE !(c.active = true)",
+      "expectError": true
+    },
+    {
+      "name": "bare_pipe",
+      "query": "SELECT * FROM c WHERE (c.flags | 1) = 1",
+      "expectError": true
+    },
+    {
+      "name": "bare_question",
+      "query": "SELECT c.active ? 1 : 0 FROM c",
+      "expectError": true
     }
   ]
 }

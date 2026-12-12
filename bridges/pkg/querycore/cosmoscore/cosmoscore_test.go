@@ -887,3 +887,15 @@ func TestGoldenTableODataVectorsDirect(t *testing.T) {
 		})
 	}
 }
+
+func TestCosmosSQLRejectsBareUnsupportedOperators(t *testing.T) {
+	for _, bad := range []string{
+		"SELECT * FROM c WHERE !(c.active = true)",
+		"SELECT * FROM c WHERE (c.flags | 1) = 1",
+		"SELECT c.active ? 1 : 0 FROM c",
+	} {
+		if _, err := cosmoscore.ParseCosmosSQLRaw(bad); err == nil {
+			t.Fatalf("expected syntax error for %q, got nil", bad)
+		}
+	}
+}
