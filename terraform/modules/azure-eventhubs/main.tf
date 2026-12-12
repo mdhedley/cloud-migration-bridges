@@ -28,6 +28,10 @@ resource "google_pubsub_subscription" "partition" {
     "managed-by"  = "cloud-migration-bridges"
     "bridge-slug" = "azure-eventhubs"
   })
+
+  expiration_policy {
+    ttl = ""
+  }
 }
 
 resource "google_pubsub_subscription" "capture_gcs" {
@@ -48,6 +52,10 @@ resource "google_pubsub_subscription" "capture_gcs" {
     "managed-by"  = "cloud-migration-bridges"
     "bridge-slug" = "azure-eventhubs"
   })
+
+  expiration_policy {
+    ttl = ""
+  }
 }
 
 resource "google_pubsub_subscription" "capture_bigquery" {
@@ -68,6 +76,10 @@ resource "google_pubsub_subscription" "capture_bigquery" {
     "managed-by"  = "cloud-migration-bridges"
     "bridge-slug" = "azure-eventhubs"
   })
+
+  expiration_policy {
+    ttl = ""
+  }
 }
 
 resource "google_pubsub_topic_iam_member" "hub_publisher" {

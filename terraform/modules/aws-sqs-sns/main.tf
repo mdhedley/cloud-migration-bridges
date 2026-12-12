@@ -78,6 +78,10 @@ resource "google_pubsub_subscription" "sqs_queue" {
       max_delivery_attempts = each.value.max_receive_count
     }
   }
+
+  expiration_policy {
+    ttl = ""
+  }
 }
 
 # =============================================================================
@@ -102,6 +106,10 @@ resource "google_pubsub_subscription" "sns_sub" {
   filter                  = each.value.pubsub_filter
   enable_message_ordering = each.value.is_fifo
   labels                  = module.shared.effective_labels
+
+  expiration_policy {
+    ttl = ""
+  }
 }
 
 # =============================================================================
