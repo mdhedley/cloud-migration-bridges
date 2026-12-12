@@ -104,3 +104,73 @@ func TestScanWithProfileMergesRuntimeObservations(t *testing.T) {
 		t.Fatalf("json report missing runtime-profile source:\n%s", string(jsonBytes))
 	}
 }
+
+func TestRecommendationsUseCanonicalKebabCaseBackendProfiles(t *testing.T) {
+	dir := t.TempDir()
+	// Trigger static TransactWriteItems recommendation in rules.go
+	if err := os.WriteFile(filepath.Join(dir, "txn.py"), []byte(
+		"import boto3\nddb = boto3.client(\"dynamodb\")\nddb.transact_write_items(TransactItems=[])\n",
+	), 0o644); err != nil {
+		t.Fatalf("write txn.py: %v", err)
+	}
+
+	// Trigger all three backend_profile runtime guard recommendations in runtime.go
+	profilePath := filepath.Join(t.TempDir(), "guards.ndjson")
+	profileData := strings.Join([]string{
+		`{"schema":"bridge.observe.summary.v1","timestamp":"2026-11-29T00:00:10Z","bridgeId":"aws-dynamodb","sourceOp":"Query","method":"POST","statusClass":"4xx","count":1,"payloadBucket":"1B-1KB","semanticGuard":"ddb.gsi_consistent_read"}`,
+		`{"schema":"bridge.observe.summary.v1","timestamp":"2026-11-29T00:00:20Z","bridgeId":"aws-dynamodb","sourceOp":"TransactWriteItems","method":"POST","statusClass":"4xx","count":1,"payloadBucket":"1B-1KB","semanticGuard":"ddb.transact_limit_exceeded"}`,
+		`{"schema":"bridge.observe.summary.v1","timestamp":"2026-11-29T00:00:30Z","bridgeId":"azure-cosmos-nosql","sourceOp":"ReadItem","method":"GET","statusClass":"4xx","count":1,"payloadBucket":"1B-1KB","semanticGuard":"cosmos.consistency_level_mismatch"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(profilePath, []byte(profileData), 0o644); err != nil {
+		t.Fatalf("write profile: %v", err)
+	}
+
+	ms := loadTestManifests(t)
+	res, err := scanner.ScanWithProfile(dir, ms, profilePath)
+	if err != nil {
+		t.Fatalf("ScanWithProfile failed: %v", err)
+	}
+
+	checked := map[string]bool{
+		"static:TransactWriteItems":         false,
+		"ddb.gsi_consistent_read":           false,
+		"ddb.transact_limit_exceeded":       false,
+		"cosmos.consistency_level_mismatch": false,
+	}
+
+	assertCanonical := func(label, rec string, wants ...string) {
+		for _, bad := range []string{`"spanner"`, `"firestore_enterprise"`, `"bigtable"`, "(bigtable "} {
+			if strings.Contains(rec, bad) {
+				t.Errorf("%s recommendation uses non-canonical profile token %s: %q", label, bad, rec)
+			}
+		}
+		for _, want := range wants {
+			if !strings.Contains(rec, want) {
+				t.Errorf("%s recommendation missing canonical profile %q: %q", label, want, rec)
+			}
+		}
+	}
+
+	for _, f := range res.Findings {
+		switch {
+		case f.Source != scanner.SourceRuntimeProfile && f.Operation == "TransactWriteItems":
+			checked["static:TransactWriteItems"] = true
+			assertCanonical("static:TransactWriteItems", f.Recommendation, `"cloud-spanner"`, `"firestore-native"`, `"cloud-bigtable"`)
+		case f.SemanticGuard == "ddb.gsi_consistent_read":
+			checked["ddb.gsi_consistent_read"] = true
+			assertCanonical(f.SemanticGuard, f.Recommendation, `"cloud-spanner"`)
+		case f.SemanticGuard == "ddb.transact_limit_exceeded":
+			checked["ddb.transact_limit_exceeded"] = true
+			assertCanonical(f.SemanticGuard, f.Recommendation, `"firestore-native"`, `"cloud-spanner"`, "cloud-bigtable")
+		case f.SemanticGuard == "cosmos.consistency_level_mismatch":
+			checked["cosmos.consistency_level_mismatch"] = true
+			assertCanonical(f.SemanticGuard, f.Recommendation, `"cloud-spanner"`)
+		}
+	}
+
+	for key, seen := range checked {
+		if !seen {
+			t.Errorf("did not observe expected finding %q in scan output", key)
+		}
+	}
+}
