@@ -10,5 +10,7 @@ EnvironmentFile=%h/.config/agy-bot/env
 Environment="HOME=%h"
 Environment="PYTHONDONTWRITEBYTECODE=1"
 Environment="PATH=%h/.local/bin:%h/.local/go/bin:%h/.local/dotnet:%h/.gemini/antigravity-cli/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+NoNewPrivileges=yes
+UMask=0077
 TimeoutStartSec=3000
-ExecStart=/usr/bin/flock -n %h/.local/share/agy-bot/sweep.lock /usr/bin/python3 -m tools.maintbot.sweep --repo %h/.local/share/agy-bot/repo --state %h/.local/share/agy-bot/state.json
+ExecStart=/usr/bin/flock -n %h/.local/share/agy-bot/systemd.lock /usr/bin/python3 -m tools.maintbot.sweep --repo %h/.local/share/agy-bot/repo --state %h/.local/share/agy-bot/state.json --lock %h/.local/share/agy-bot/sweep.lock
