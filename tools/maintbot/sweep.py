@@ -2672,9 +2672,9 @@ def _format_flow3_pr_body(
         f"- **Bridge / Area:** `{ticket.bridge_slug}` (`{ticket.issue_type}`)",
         f"- **Context Slice Files ({len(context_files)}):** "
         + (", ".join(f"`{p}`" for p in context_files[:20]) if context_files else "none"),
-        f"- **Golden Vectors Appended:** "
+        "- **Golden Vectors Appended:** "
         + (", ".join(f"`{p}`" for p in appended_vectors) if appended_vectors else "none"),
-        f"- **Golden Vectors Modified:** "
+        "- **Golden Vectors Modified:** "
         + (", ".join(f"`{p}`" for p in modified_vectors) if modified_vectors else "none"),
         f"- **Tier-A Parity Status:** `{parity_status}`",
         "- **Verification Commands:**",
@@ -2947,7 +2947,6 @@ class MaintbotSweep:
         base_ref = f"origin/{self.config.base_branch}"
 
         self._swap_labels("issue", number, remove=[LABEL_QUEUED], add=[LABEL_WORKING])
-        pushed = False
         try:
             self._run(["git", "fetch", "origin", self.config.base_branch])
             self._create_worktree(wt_dir, branch_name=branch, start_point=base_ref)
@@ -3069,7 +3068,7 @@ class MaintbotSweep:
                 self.state.record_attempt(
                     "issue", number, content_sha, "pr-opened", pr_number=pr_number, attempts=1
                 )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 — outer Flow 0 circuit breaker
             self._swap_labels("issue", number, remove=[LABEL_WORKING], add=[LABEL_NEEDS_HUMAN])
             self._post_comment(
                 "issue",
@@ -3203,7 +3202,7 @@ class MaintbotSweep:
             self._upsert_sticky_decision_card(number, brief)
             self._swap_labels("pr", number, remove=[LABEL_REVIEW], add=[LABEL_REVIEWED])
             self.state.record_attempt("pr", number, content_sha, "reviewed", attempts=1)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 — outer Flow 1 circuit breaker
             self._swap_labels("pr", number, remove=[LABEL_REVIEW], add=[LABEL_NEEDS_HUMAN])
             self._post_comment(
                 "pr",
@@ -3293,7 +3292,7 @@ class MaintbotSweep:
             )
             self._swap_labels("issue", number, remove=[LABEL_INVESTIGATE], add=[LABEL_REVIEWED])
             self.state.record_attempt("issue", number, content_sha, "reviewed", attempts=1)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 — outer Flow 2 circuit breaker
             self._swap_labels("issue", number, remove=[LABEL_INVESTIGATE], add=[LABEL_NEEDS_HUMAN])
             self._post_comment(
                 "issue",
@@ -3604,7 +3603,7 @@ class MaintbotSweep:
                 self.state.record_attempt(
                     "issue", number, content_sha, "pr-opened", pr_number=pr_number, attempts=1
                 )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 — outer Flow 3 circuit breaker
             self._swap_labels("issue", number, remove=[LABEL_WORKING], add=[LABEL_NEEDS_HUMAN])
             stage_msg = (
                 f"failed after pushing branch `{branch}`"
