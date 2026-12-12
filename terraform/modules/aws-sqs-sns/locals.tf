@@ -173,7 +173,7 @@ locals {
   audit_services = length(var.audit_config_services) > 0 ? var.audit_config_services : concat(
     ["pubsub.googleapis.com"],
     var.enable_delayed_delivery ? ["cloudtasks.googleapis.com"] : [],
-    var.enable_firestore_state ? ["firestore.googleapis.com"] : [],
+    var.enable_firestore_state ? ["datastore.googleapis.com"] : [],
   )
 
   workload_sa_member = var.workload_sa_email != null ? "serviceAccount:${var.workload_sa_email}" : null

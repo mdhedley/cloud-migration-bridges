@@ -12,7 +12,7 @@ locals {
   audit_services = (
     local.is_spanner ? ["spanner.googleapis.com"] :
     local.is_bigtable ? ["bigtable.googleapis.com"] :
-    ["firestore.googleapis.com"]
+    ["datastore.googleapis.com"] # GCP IAM Data Access audit config uses datastore.googleapis.com for Firestore
   )
 
   manage_firestore_db = local.is_firestore && var.create_firestore_database
@@ -71,7 +71,7 @@ locals {
         }
       }
       streamEnabled = tbl.stream_enabled
-      ttlAttribute  = coalesce(tbl.ttl_attribute, "")
+      ttlAttribute  = tbl.ttl_attribute != null ? tbl.ttl_attribute : ""
       ttlEnabled    = tbl.ttl_attribute != null
     }
   ])
