@@ -16,7 +16,7 @@ permissions:
 jobs:
   publish-decision-card:
     name: Publish Sticky Decision Card & Labels
-    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    if: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'pull_request' }}
     runs-on: ubuntu-latest
     steps:
       - name: Download & Publish Decision Card
@@ -30,7 +30,42 @@ jobs:
 
             const owner = context.repo.owner;
             const repo = context.repo.repo;
-            const runId = context.payload.workflow_run.id;
+            const run = context.payload.workflow_run;
+            const runId = run.id;
+
+            const ALLOWED_LABELS = new Set([
+              'risk/low',
+              'risk/medium',
+              'risk/high',
+              'size/S',
+              'size/M',
+              'size/L',
+              'size/XL',
+              'area/bridgecore',
+              'area/auth-security',
+              'area/nosql-pushdown',
+              'area/sdks',
+              'area/terraform',
+              'area/conformance',
+              'area/docs',
+              'bridge/aws-dynamodb',
+              'bridge/azure-cosmos-nosql',
+              'bridge/aws-sqs-sns',
+              'bridge/azure-servicebus-queues',
+              'bridge/aws-eventbridge',
+              'bridge/azure-eventgrid',
+              'bridge/aws-kinesis',
+              'bridge/azure-eventhubs',
+              'bridge/azure-blob-storage',
+              'bridge/aws-s3-advanced',
+              'bridge/secrets-config-kms',
+              'bridge/serverless-runtime-shims',
+              'bridge/genai-bedrock-aoai',
+              'bridge/workflows-stepfunctions',
+              'bridge/identity-cognito-entra',
+              'do-not-merge/verify-spec',
+            ]);
+            const ALLOWED_BASES = new Set(['main', 'staging']);
 
             const artifactsResp = await github.rest.actions.listWorkflowRunArtifacts({
               owner,
@@ -55,10 +90,43 @@ jobs:
             fs.writeFileSync(zipPath, Buffer.from(dl.data));
             execFileSync('unzip', ['-o', '-q', zipPath, '-d', tmpDir]);
 
-            const prNumberRaw = fs.readFileSync(path.join(tmpDir, 'pr-number'), 'utf8').trim();
-            const prNumber = parseInt(prNumberRaw, 10);
+            // Resolve target PR from trusted workflow_run context / API lookup (never trust artifact pr-number alone).
+            let artifactPrNumber = null;
+            const prNumberPath = path.join(tmpDir, 'pr-number');
+            if (fs.existsSync(prNumberPath)) {
+              const prNumberRaw = fs.readFileSync(prNumberPath, 'utf8').trim();
+              const parsed = parseInt(prNumberRaw, 10);
+              if (Number.isInteger(parsed) && parsed > 0) {
+                artifactPrNumber = parsed;
+              }
+            }
+
+            let prNumber = null;
+            const eventPrs = Array.isArray(run.pull_requests) ? run.pull_requests : [];
+            if (eventPrs.length > 0 && Number.isInteger(eventPrs[0].number) && eventPrs[0].number > 0) {
+              prNumber = eventPrs[0].number;
+            } else if (run.head_sha) {
+              const openPrs = await github.paginate(github.rest.pulls.list, {
+                owner,
+                repo,
+                state: 'open',
+                per_page: 100,
+              });
+              const headMatched = openPrs.filter(
+                p => p.head && p.head.sha === run.head_sha && p.base && ALLOWED_BASES.has(p.base.ref)
+              );
+              if (headMatched.length === 1) {
+                prNumber = headMatched[0].number;
+              } else if (headMatched.length > 1 && artifactPrNumber !== null) {
+                const picked = headMatched.find(p => p.number === artifactPrNumber);
+                if (picked) {
+                  prNumber = picked.number;
+                }
+              }
+            }
+
             if (!Number.isInteger(prNumber) || prNumber <= 0) {
-              core.setFailed(`Invalid pr-number: ${prNumberRaw}`);
+              core.info(`No open PR verified for workflow_run ${runId} (head_sha=${run.head_sha || 'unknown'}); skipping.`);
               return;
             }
 
@@ -79,8 +147,13 @@ jobs:
               return;
             }
 
-            // Apply computed labels (best-effort on label creation if missing).
-            const labelsToAdd = card.labels.filter(l => typeof l === 'string' && l.length > 0);
+            // Apply only static-allowlisted decision card labels (forbidding automation trigger labels).
+            const candidateLabels = card.labels.filter(l => typeof l === 'string' && l.length > 0);
+            const droppedLabels = candidateLabels.filter(l => !ALLOWED_LABELS.has(l));
+            if (droppedLabels.length > 0) {
+              core.warning(`Ignored non-allowlisted labels from decision card: ${droppedLabels.join(', ')}`);
+            }
+            const labelsToAdd = candidateLabels.filter(l => ALLOWED_LABELS.has(l));
             if (labelsToAdd.length > 0) {
               try {
                 await github.rest.issues.addLabels({
@@ -94,14 +167,16 @@ jobs:
               }
             }
 
-            // Upsert single sticky <!-- agy-decision-card --> comment.
+            // Upsert single sticky <!-- agy-decision-card --> comment authored by github-actions[bot].
             const comments = await github.paginate(github.rest.issues.listComments, {
               owner,
               repo,
               issue_number: prNumber,
               per_page: 100,
             });
-            const existing = comments.find(c => (c.body || '').includes('<!-- agy-decision-card -->'));
+            const existing = comments.find(
+              c => c.user && c.user.login === 'github-actions[bot]' && (c.body || '').includes('<!-- agy-decision-card -->')
+            );
             if (existing) {
               await github.rest.issues.updateComment({
                 owner,

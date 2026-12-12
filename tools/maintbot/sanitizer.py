@@ -50,9 +50,10 @@ _DRIFT_COMMENT_RE = re.compile(
     re.DOTALL | re.IGNORECASE,
 )
 
-# Reject ASCII control chars (except \x09 tab, \x0a newline), C1 controls, zero-width chars, and Unicode Bidi controls.
+# Reject ASCII control chars (except \x09 tab, \x0a newline), C1 controls, zero-width/Bidi/line-sep chars,
+# variation selectors, and Unicode tag characters.
 _DISALLOWED_CONTROL_CHAR_RE = re.compile(
-    r"[\x00-\x08\x0b-\x1f\x7f\u0080-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]"
+    r"[\x00-\x08\x0b-\x1f\x7f\u0080-\u009f\u200b-\u200f\u2028-\u202e\u2060\u2066-\u2069\ufeff\ufe00-\ufe0f\U000e0000-\U000e01ef]"
 )
 
 # Reject shell command substitution / pipe-to-shell, process substitution, or interpreter injection wrappers.
@@ -61,9 +62,12 @@ _PIPE_WRAPPER_PREFIX = (
 )
 _SHELL_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\$\([^)]+\)"),
-    re.compile(r"\$\{[^}]+\}"),
+    re.compile(r"\$\{(?!(?:var|local|module|data|each|self|path)\.[A-Za-z0-9_.\[\]-]+\})[^}]+\}"),
     re.compile(r"[<>]\("),
-    re.compile(r"`[^`]*(?:curl|wget|bash|sh|zsh|dash|ksh|ash|python|perl|ruby|node|nc|eval|exec|rm\s+-rf|\|)[^`]*`", re.IGNORECASE),
+    re.compile(
+        r"`[^`]*(?:\b(?:curl|wget|bash|sh|zsh|dash|ksh|ash|python[0-9.]*|perl|ruby|node|nc|eval|exec)\b|\brm\s+-rf\b|\|)[^`]*`",
+        re.IGNORECASE,
+    ),
     re.compile(
         rf"(?:curl|wget)\s+\S+[^|\n]*\|\s*{_PIPE_WRAPPER_PREFIX}(?:/[^\s|]*/)?(?:ba|z|da|k|a)?sh\b",
         re.IGNORECASE,
@@ -104,7 +108,13 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "[REDACTED_GH_TOKEN]"),
     (re.compile(r"\bAIza[0-9A-Za-z\-_]{35}\b"), "[REDACTED_GCP_KEY]"),
     (re.compile(r"(?i)\bBearer\s+[A-Za-z0-9\-._~+/]+=*"), "Bearer [REDACTED]"),
+    (re.compile(r"(?i)\b(AccountKey|SharedAccessKey)\s*=\s*[^;\s\"']+"), r"\1=[REDACTED_AZURE_KEY]"),
+    (re.compile(r"(?i)(X-(?:Amz|Goog)-Signature\s*[=:]\s*)[^&\s\"',;]+"), r"\1[REDACTED_SIG]"),
     (re.compile(r"(?i)([?&]sig=)[^&\s\"']+"), r"\1[REDACTED_SIG]"),
+    (
+        re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
+        "[REDACTED_JWT]",
+    ),
     (
         re.compile(
             r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"
@@ -182,12 +192,25 @@ class SanitizedTicket:
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def strip_disallowed_controls(text: str) -> str:
+    """Normalize CRLF newlines and strip disallowed control characters."""
+    return _DISALLOWED_CONTROL_CHAR_RE.sub("", text.replace("\r\n", "\n"))
+
+
 def redact_secrets(text: str) -> str:
     """Redact common cloud credentials, tokens, and private keys from text."""
     redacted = text
     for pattern, replacement in _SECRET_PATTERNS:
         redacted = pattern.sub(replacement, redacted)
     return redacted
+
+
+def sanitize_untrusted_snippet(text: str, *, max_len: int = 2000) -> str:
+    """Normalize CRLF, strip disallowed control chars, redact secrets, and bound length."""
+    cleaned = redact_secrets(strip_disallowed_controls(str(text or "")))
+    if len(cleaned) > max_len:
+        return cleaned[:max_len]
+    return cleaned
 
 
 def validate_clean_text(
@@ -200,6 +223,7 @@ def validate_clean_text(
     """Validate string bounds, absence of control chars/shell wrappers, and redact secrets."""
     if not isinstance(value, str):
         raise SanitizationError(f"Field {field_name!r} must be a string")
+    value = value.replace("\r\n", "\n")
     if len(value) > max_len:
         raise SanitizationError(
             f"Field {field_name!r} exceeds maximum length ({len(value)} > {max_len})"

@@ -529,7 +529,10 @@ func runPlanEvolution(args []string, stdout, stderr io.Writer) int {
 
 func writeOutput(data []byte, outPath string, stdout, stderr io.Writer) int {
 	if outPath == "" {
-		_, _ = stdout.Write(data)
+		if _, err := stdout.Write(data); err != nil {
+			fmt.Fprintf(stderr, "error: write stdout: %v\n", err)
+			return 1
+		}
 		return 0
 	}
 	if err := os.WriteFile(outPath, data, 0o644); err != nil {

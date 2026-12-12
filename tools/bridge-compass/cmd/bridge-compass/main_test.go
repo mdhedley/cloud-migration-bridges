@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -483,5 +484,22 @@ func TestSubcommandHelp(t *testing.T) {
 		if code != 2 || out.Len() != 0 || !strings.Contains(errBuf.String(), "unexpected positional argument") {
 			t.Fatalf("%v: got code=%d out=%q err=%q, want code=2 unexpected positional argument", args, code, out.String(), errBuf.String())
 		}
+	}
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) {
+	return 0, fmt.Errorf("simulated broken pipe")
+}
+
+func TestWriteOutputStdoutError(t *testing.T) {
+	var errBuf bytes.Buffer
+	code := writeOutput([]byte("hello"), "", failingWriter{}, &errBuf)
+	if code != 1 {
+		t.Fatalf("writeOutput exit=%d, want 1", code)
+	}
+	if !strings.Contains(errBuf.String(), "error: write stdout: simulated broken pipe") {
+		t.Fatalf("stderr=%q, want simulated broken pipe error", errBuf.String())
 	}
 }
