@@ -251,6 +251,7 @@ class TestConfigAndIsolationEnv(unittest.TestCase):
         isolated = build_isolated_agent_env(dirty_env)
         self.assertNotIn("GH_TOKEN", isolated)
         self.assertNotIn("GITHUB_TOKEN", isolated)
+        self.assertEqual(isolated["GH_CONFIG_DIR"], "/nonexistent-gh-config")
         for key, expected in ISOLATION_ENV_OVERRIDES.items():
             self.assertEqual(isolated[key], expected)
 
