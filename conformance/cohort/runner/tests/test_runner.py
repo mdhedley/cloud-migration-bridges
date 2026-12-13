@@ -2606,7 +2606,7 @@ class RemediationAndAuthTests(unittest.TestCase):
                         genai_paths,
                         [
                             "/model/us.anthropic.claude-sonnet-4-6/converse",
-                            "/openai/deployments/gpt-4o-mini/chat/completions?api-version=2024-10-21",
+                            "/openai/deployments/gpt-6-luna/chat/completions?api-version=2024-10-21",
                             "/openai/v1/responses",
                             "/openai/deployments/gemini-4-hydrogen/chat/completions?api-version=2024-10-21",
                             "/model/amazon.nova-pro-v1:0/converse",

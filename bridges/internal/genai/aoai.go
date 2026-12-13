@@ -194,6 +194,8 @@ func (h *Handler) handleAOAIChatCompletions(w http.ResponseWriter, r *http.Reque
 	completionID := "chatcmpl-" + strings.ReplaceAll(reqID, "-", "")[:16]
 	includeUsage := req.StreamOptions != nil && req.StreamOptions.IncludeUsage
 
+	setResolvedModelHeader(w, route)
+
 	switch route.Mode {
 	case RouteOpenAIResponses:
 		return h.handleAOAIChatViaOpenAIResponses(ctx, w, route, req, sysBuf.String(), maxTok, reqID, completionID, modelLabel, created, includeUsage)
@@ -1246,6 +1248,8 @@ func (h *Handler) handleAOAIResponses(w http.ResponseWriter, r *http.Request, ra
 
 	reqID := uuid.NewString()
 
+	setResolvedModelHeader(w, route)
+
 	// Native OpenAI Responses pass-through to Vertex /publishers/openai/v1/responses.
 	if route.Mode == RouteOpenAIResponses {
 		return h.handleAOAIResponsesNativePassThrough(ctx, w, route, rawBody, req.Stream, reqID)
@@ -1784,6 +1788,8 @@ func (h *Handler) handleAOAIEmbeddings(w http.ResponseWriter, r *http.Request, r
 		}
 		dims = *req.Dimensions
 	}
+
+	setResolvedModelHeader(w, route)
 
 	resp, err := h.backend.PredictEmbeddings(r.Context(), EmbedRequest{
 		TargetModelPath:      route.ModelPath,

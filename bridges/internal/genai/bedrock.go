@@ -208,6 +208,7 @@ func (h *Handler) handleBedrockConverse(w http.ResponseWriter, r *http.Request, 
 	}
 
 	start := time.Now()
+	setResolvedModelHeader(w, route)
 	if !stream {
 		resp, err := h.executeNormalizedGenerate(ctx, route, genReq)
 		if err != nil {
@@ -999,6 +1000,7 @@ func (h *Handler) handleBedrockInvoke(w http.ResponseWriter, r *http.Request, ra
 		if stream {
 			return validationErr("streaming is not supported for embedding models")
 		}
+		setResolvedModelHeader(w, route)
 		return h.handleBedrockEmbedInvoke(w, r, route, payload)
 	}
 
@@ -1011,6 +1013,8 @@ func (h *Handler) handleBedrockInvoke(w http.ResponseWriter, r *http.Request, ra
 	if sanRes.Matched() {
 		return validationErr(modelArmorBlockedMessage)
 	}
+
+	setResolvedModelHeader(w, route)
 
 	switch route.Mode {
 	case RouteAnthropicRawPredict:
