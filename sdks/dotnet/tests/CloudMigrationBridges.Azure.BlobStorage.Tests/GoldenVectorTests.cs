@@ -54,5 +54,18 @@ public sealed class GoldenVectorTests
                 client.ValidatePageRange(offset, length);
             }
         }
+
+        foreach (var c in root.GetProperty("rangeCrc64Validation").EnumerateArray())
+        {
+            long length = c.GetProperty("length").GetInt64();
+            if (c.GetProperty("expectError").GetBoolean())
+            {
+                Assert.Throws<ArgumentOutOfRangeException>(() => BlobBridgeChecksums.ValidateRangeCrc64Length(length));
+            }
+            else
+            {
+                BlobBridgeChecksums.ValidateRangeCrc64Length(length);
+            }
+        }
     }
 }

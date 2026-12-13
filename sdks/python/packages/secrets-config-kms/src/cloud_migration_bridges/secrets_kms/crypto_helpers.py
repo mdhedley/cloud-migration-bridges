@@ -46,3 +46,15 @@ def unwrap_gkms(blob: bytes) -> tuple[str, bytes]:
     if sep <= 0 or sep >= len(rest) - 1:
         raise ValueError("malformed GKMS envelope")
     return rest[:sep].decode("utf-8"), rest[sep + 1 :]
+
+
+def parse_json_object_payload(raw: str | bytes) -> dict[str, object]:
+    """Strictly parse a JSON object payload; empty/whitespace defaults to {}."""
+    text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+    stripped = text.strip()
+    if not stripped:
+        return {}
+    parsed = json.loads(stripped)
+    if not isinstance(parsed, dict):
+        raise ValueError("JSON payload must be an object")
+    return parsed

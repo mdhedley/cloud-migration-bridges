@@ -476,7 +476,7 @@ func decodeRequest(r *http.Request, cls protocol.Classification, dst any) error 
 	}
 	if len(raw) > maxRequestBodyBytes {
 		return &errmap.DomainError{
-			Kind: errmap.KindPayloadTooLarge, Code: "ValidationException", HTTPStatus: http.StatusBadRequest,
+			Kind: errmap.KindPayloadTooLarge, Code: "RequestEntityTooLarge", HTTPStatus: http.StatusRequestEntityTooLarge,
 			Message: "Request body exceeds maximum wire size.",
 		}
 	}
@@ -530,10 +530,13 @@ func peekBodyForClassifier(r *http.Request) []byte {
 	if r == nil || r.Body == nil {
 		return nil
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBodyBytes))
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBodyBytes+1))
 	if err != nil {
 		return nil
 	}
 	r.Body = io.NopCloser(bytes.NewReader(raw))
+	if len(raw) > maxRequestBodyBytes {
+		return nil
+	}
 	return raw
 }

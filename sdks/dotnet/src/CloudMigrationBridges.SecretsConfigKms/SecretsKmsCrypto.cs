@@ -98,6 +98,30 @@ public static partial class SecretsKmsCrypto
         byte[] ct = rest[(sep + 1)..].ToArray();
         return (key, ct);
     }
+
+    public static JsonDocument ParseJsonObjectPayload(string? raw)
+    {
+        string trimmed = (raw ?? string.Empty).Trim();
+        if (trimmed.Length == 0)
+        {
+            return JsonDocument.Parse("{}");
+        }
+        JsonDocument doc;
+        try
+        {
+            doc = JsonDocument.Parse(trimmed);
+        }
+        catch (JsonException ex)
+        {
+            throw new FormatException("Malformed JSON payload", ex);
+        }
+        if (doc.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            doc.Dispose();
+            throw new FormatException("JSON payload must be an object");
+        }
+        return doc;
+    }
 }
 
 public sealed class PrincipalCache<T>

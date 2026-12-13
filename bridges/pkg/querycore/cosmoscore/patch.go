@@ -285,6 +285,8 @@ func patchSet(root map[string]any, segs []string, val any) *coretypes.QueryError
 	}
 }
 
+const maxPatchArrayLen = 1 << 20
+
 func patchAdd(root map[string]any, segs []string, val any) *coretypes.QueryError {
 	if len(segs) >= 2 && segs[len(segs)-1] == "-" {
 		grand, arrField, qerr := resolveParent(root, segs[:len(segs)-1])
@@ -303,6 +305,9 @@ func patchAdd(root map[string]any, segs []string, val any) *coretypes.QueryError
 		arr, ok := existing.([]any)
 		if !ok {
 			return coretypes.NewBadRequestError("BadRequest", fmt.Sprintf("Field %q is not an array", arrField))
+		}
+		if len(arr) >= maxPatchArrayLen {
+			return coretypes.NewBadRequestError("BadRequest", "Array length exceeds maximum patch limit")
 		}
 		gm[arrField] = append(arr, val)
 		return nil
@@ -325,7 +330,6 @@ func patchAdd(root map[string]any, segs []string, val any) *coretypes.QueryError
 		if qerr != nil {
 			return qerr
 		}
-		const maxPatchArrayLen = 1 << 20
 		if len(p) >= maxPatchArrayLen {
 			return coretypes.NewBadRequestError("BadRequest", "Array length exceeds maximum patch limit")
 		}

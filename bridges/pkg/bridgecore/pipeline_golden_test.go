@@ -498,14 +498,28 @@ func TestPipelineGoldenAll39LiveWireProbes(t *testing.T) {
 		t.Fatalf("handler attribution counts: token=%d reason=%d, want 38, 38",
 			handlerSawFederatedToken.Load(), handlerSawRequestReason.Load())
 	}
-	// Total Audit L4 records: 1 ARWI + 31 AWS + 8 Azure = 40 ALLOW records with traceId!
+	// Total Audit L4 records: 1 ARWI + 31 AWS (30 ALLOW + 1 failed conditional PutItem ERROR) + 8 Azure = 40 records with traceId!
 	if auditSink.Len() != 40 {
 		t.Fatalf("audit L4 records = %d, want 40", auditSink.Len())
 	}
+	errorCount := 0
 	for i, r := range auditSink.Records() {
-		if r.SchemaVersion != audit.SchemaVersionV1 || r.Decision != audit.DecisionAllow || !r.ActorVerified {
+		if r.SchemaVersion != audit.SchemaVersionV1 || !r.ActorVerified {
+			t.Fatalf("audit record[%d] schema/actor mismatch: %+v", i, r)
+		}
+		if r.SourceOperation.Service == "dynamodb" && r.SourceOperation.Action == "PutItem" && r.Decision == audit.DecisionError {
+			errorCount++
+			if r.ErrorCode == "" {
+				t.Fatalf("audit record[%d] failed conditional PutItem missing ErrorCode: %+v", i, r)
+			}
+			continue
+		}
+		if r.Decision != audit.DecisionAllow {
 			t.Fatalf("audit record[%d] mismatch: %+v", i, r)
 		}
+	}
+	if errorCount != 1 {
+		t.Fatalf("expected exactly 1 ERROR audit record for dynamodb.PutItem.400, got %d", errorCount)
 	}
 }
 

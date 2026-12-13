@@ -80,6 +80,18 @@ export function unwrapGkms(blob: Uint8Array): { keyName: string; ciphertext: Buf
   };
 }
 
+export function parseJsonObjectPayload(raw: string): Record<string, unknown> {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return {};
+  }
+  const parsed: unknown = JSON.parse(trimmed);
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new SyntaxError("JSON payload must be an object");
+  }
+  return parsed as Record<string, unknown>;
+}
+
 export class PrincipalCache<T = unknown> {
   private readonly bootKey: Buffer;
   private readonly ttlMs: number;

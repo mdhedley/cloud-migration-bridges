@@ -95,9 +95,17 @@ public final class ChicoryAotKernelEngine implements WasmKernelEngine {
             if (req.length <= SCRATCH_BUFFER_BYTES) {
                 inPtr = scratchPtr;
             } else {
+                if (req.length > WasmtimeKernelEngine.MAX_LIVE_ALLOC_BYTES) {
+                    throw new IllegalStateException(
+                            "Wasm kernel request size "
+                                    + req.length
+                                    + " exceeds ABI memory budget "
+                                    + WasmtimeKernelEngine.MAX_LIVE_ALLOC_BYTES);
+                }
                 inPtr = (int) allocFn.apply(Integer.toUnsignedLong(req.length))[0];
                 if (inPtr == 0) {
-                    throw new IllegalStateException("Wasm kernel alloc(" + req.length + ") returned 0");
+                    throw new IllegalStateException(
+                            "Wasm kernel alloc(" + req.length + ") returned 0 (ABI memory budget exceeded)");
                 }
                 needFreeIn = true;
             }

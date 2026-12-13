@@ -10,6 +10,7 @@ from cloud_migration_bridges.azure.blob import (
     InvalidPageRangeError,
     crc64_nvme_azure_b64,
     md5_b64,
+    validate_range_crc64_length,
 )
 
 
@@ -63,3 +64,10 @@ def test_tier_a_golden_vectors() -> None:
                 blob_client.upload_pages(data, offset=c["offset"], length=length)
         else:
             blob_client.upload_pages(data, offset=c["offset"], length=length)
+
+    for c in vec["rangeCrc64Validation"]:
+        if c["expectError"]:
+            with pytest.raises(ValueError):
+                validate_range_crc64_length(c["length"])
+        else:
+            validate_range_crc64_length(c["length"])
