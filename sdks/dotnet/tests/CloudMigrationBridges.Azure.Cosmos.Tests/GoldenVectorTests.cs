@@ -65,7 +65,14 @@ public sealed class GoldenVectorTests
                 collId,
                 docId,
                 1700000000123456789L);
-            Assert.Equal(c.GetProperty("expectedStage2Rid").GetString()!, fields["_rid"]);
+            Assert.Equal(c.GetProperty("expectedStage1Rid").GetString()!, fields["_rid"]);
+            Assert.Equal(24, ((string)fields["_rid"]!).Length);
+        }
+
+        foreach (var c in root.GetProperty("deterministicRidHierarchy").EnumerateArray())
+        {
+            var parts = c.GetProperty("parts").EnumerateArray().Select(p => p.GetString()!).ToArray();
+            Assert.Equal(c.GetProperty("expectedRid").GetString()!, CosmosCodec.DeterministicRid(parts));
         }
     }
 }

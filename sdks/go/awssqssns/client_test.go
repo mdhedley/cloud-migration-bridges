@@ -11,7 +11,10 @@ import (
 
 	pubsub "cloud.google.com/go/pubsub/v2"
 	"github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
+	"google.golang.org/api/option"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
@@ -88,13 +91,18 @@ func (f *fakePubSubTransport) ModifyAckDeadline(_ context.Context, _ string, _ [
 
 func TestNativeEscapeHatchOffline(t *testing.T) {
 	ctx := context.Background()
-	sqs, err := NewSQSClient(ctx, ClientOptions{ProjectID: "offline-proj"})
+	testOpts := []option.ClientOption{
+		option.WithoutAuthentication(),
+		option.WithEndpoint("127.0.0.1:1"),
+		option.WithGRPCDialOption(grpc.WithTransportCredentials(insecure.NewCredentials())),
+	}
+	sqs, err := NewSQSClient(ctx, ClientOptions{ProjectID: "offline-proj", ClientOptions: testOpts})
 	if err != nil {
 		t.Fatalf("NewSQSClient: %v", err)
 	}
 	defer sqs.Close()
 
-	sns, err := NewSNSClient(ctx, ClientOptions{ProjectID: "offline-proj"})
+	sns, err := NewSNSClient(ctx, ClientOptions{ProjectID: "offline-proj", ClientOptions: testOpts})
 	if err != nil {
 		t.Fatalf("NewSNSClient: %v", err)
 	}
@@ -104,6 +112,16 @@ func TestNativeEscapeHatchOffline(t *testing.T) {
 	var psSNS *pubsub.Client = sns.Native()
 	if psSQS == nil || psSNS == nil {
 		t.Fatal("expected non-nil *pubsub.Client native escape hatch")
+	}
+
+	// Production constructors must require ProjectID (no hidden test defaults).
+	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
+	t.Setenv("GCP_PROJECT", "")
+	if _, err := NewSQSClient(ctx, ClientOptions{Transport: &fakePubSubTransport{}}); err == nil {
+		t.Fatal("expected error when SQS ProjectID and env vars are empty")
+	}
+	if _, err := NewSNSClient(ctx, ClientOptions{Transport: &fakePubSubTransport{}}); err == nil {
+		t.Fatal("expected error when SNS ProjectID and env vars are empty")
 	}
 }
 

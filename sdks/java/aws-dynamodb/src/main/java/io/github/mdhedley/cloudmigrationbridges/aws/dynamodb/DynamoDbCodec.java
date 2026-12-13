@@ -7,11 +7,14 @@ import io.github.mdhedley.cloudmigrationbridges.core.SchemaMode;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
 
@@ -254,6 +257,116 @@ public final class DynamoDbCodec {
         return out;
     }
 
+    public static String formatFloatGoG(double d) {
+        if (Double.isNaN(d)) {
+            return "NaN";
+        }
+        if (Double.isInfinite(d)) {
+            return d > 0 ? "+Inf" : "-Inf";
+        }
+        if (d == 0.0d) {
+            return "0";
+        }
+        boolean neg = d < 0.0d;
+        String s = Double.toString(Math.abs(d));
+        int expAdjust = 0;
+        int eIdx = s.indexOf('E');
+        if (eIdx < 0) {
+            eIdx = s.indexOf('e');
+        }
+        String mantissa;
+        if (eIdx >= 0) {
+            expAdjust = Integer.parseInt(s.substring(eIdx + 1));
+            mantissa = s.substring(0, eIdx);
+        } else {
+            mantissa = s;
+        }
+        int dotIdx = mantissa.indexOf('.');
+        int intLen = dotIdx >= 0 ? dotIdx : mantissa.length();
+        String combined = dotIdx >= 0 ? mantissa.substring(0, dotIdx) + mantissa.substring(dotIdx + 1) : mantissa;
+        int lead = 0;
+        while (lead < combined.length() && combined.charAt(lead) == '0') {
+            lead++;
+        }
+        int exp = expAdjust + intLen - lead - 1;
+        int end = combined.length();
+        while (end > lead && combined.charAt(end - 1) == '0') {
+            end--;
+        }
+        String digits = combined.substring(lead, end);
+        String sign = neg ? "-" : "";
+        if (exp < -4 || exp >= 6) {
+            String mant = digits.length() == 1 ? digits : digits.charAt(0) + "." + digits.substring(1);
+            String expSign = exp >= 0 ? "+" : "-";
+            return String.format("%s%se%s%02d", sign, mant, expSign, Math.abs(exp));
+        }
+        if (exp < 0) {
+            return sign + "0." + "0".repeat(-exp - 1) + digits;
+        }
+        if (exp + 1 >= digits.length()) {
+            return sign + digits + "0".repeat(exp + 1 - digits.length());
+        }
+        return sign + digits.substring(0, exp + 1) + "." + digits.substring(exp + 1);
+    }
+
+    private static List<String> dedupNumericStrings(List<String> values) {
+        Set<String> seen = new LinkedHashSet<>();
+        List<String> out = new ArrayList<>(values.size());
+        for (String raw : values) {
+            String key;
+            try {
+                key = encodeElen(raw);
+            } catch (DynamoDbBridgeException.ValidationException ignored) {
+                key = raw;
+            }
+            if (seen.add(key)) {
+                out.add(raw);
+            }
+        }
+        return out;
+    }
+
+    private static List<byte[]> dedupByteArrays(List<byte[]> values) {
+        List<byte[]> out = new ArrayList<>(values.size());
+        for (byte[] b : values) {
+            boolean found = false;
+            for (byte[] existing : out) {
+                if (Arrays.equals(existing, b)) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                out.add(Arrays.copyOf(b, b.length));
+            }
+        }
+        return out;
+    }
+
+    private static boolean nsExactMatchesLive(List<String> exact, List<String> liveNums, List<Boolean> liveIsStr) {
+        if (exact == null || exact.isEmpty() || exact.size() != liveNums.size()) {
+            return false;
+        }
+        for (int i = 0; i < exact.size(); i++) {
+            String ex = exact.get(i);
+            String lv = liveNums.get(i);
+            if (liveIsStr.get(i)) {
+                if (!lv.equals(ex)) {
+                    return false;
+                }
+                continue;
+            }
+            try {
+                if (!encodeElen(ex).equals(encodeElen(lv))) {
+                    return false;
+                }
+            } catch (DynamoDbBridgeException.ValidationException ignored) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static Object encodeNativeNumber(String raw) {
         if (!raw.contains(".") && !raw.contains("e") && !raw.contains("E")) {
             try {
@@ -265,14 +378,11 @@ public final class DynamoDbCodec {
                 // fall through
             }
         }
-        if (raw.contains(".") && !raw.contains("e") && !raw.contains("E") && raw.length() <= 15) {
+        if (raw.contains(".") || raw.contains("e") || raw.contains("E")) {
             try {
                 double d = Double.parseDouble(raw);
-                if (Double.isFinite(d)) {
-                    String plain = BigDecimal.valueOf(d).stripTrailingZeros().toPlainString();
-                    if (plain.equals(raw)) {
-                        return d;
-                    }
+                if (Double.isFinite(d) && formatFloatGoG(d).equals(raw)) {
+                    return d;
                 }
             } catch (NumberFormatException ignored) {
                 // fall through
@@ -317,7 +427,7 @@ public final class DynamoDbCodec {
             }
             case NS -> {
                 meta.sets.put(path, "NS");
-                List<String> dedup = av.ns().stream().distinct().toList();
+                List<String> dedup = dedupNumericStrings(av.ns());
                 meta.nsExact.put(path, dedup);
                 List<Object> out = new ArrayList<>(dedup.size());
                 for (String raw : dedup) {
@@ -328,30 +438,78 @@ public final class DynamoDbCodec {
             }
             case BS -> {
                 meta.sets.put(path, "BS");
-                yield av.bs().stream().map(Blob::fromBytes).toList();
+                yield dedupByteArrays(av.bs()).stream().map(Blob::fromBytes).toList();
             }
         };
     }
 
     private static DynamoAttributeValue fromNative(String path, Object val, MetaReader meta) {
         String setType = meta.sets.get(path);
-        if ("SS".equals(setType) && val instanceof List<?> l) {
-            return DynamoAttributeValue.fromSs(l.stream().map(String::valueOf).sorted().toList());
-        }
-        if ("NS".equals(setType)) {
-            List<String> exact = meta.nsExact.get(path);
-            if (exact != null && !exact.isEmpty()) {
-                return DynamoAttributeValue.fromNs(exact);
+        if ("SS".equals(setType) && val instanceof List<?> l && !l.isEmpty()) {
+            boolean allStrings = true;
+            List<String> ss = new ArrayList<>(l.size());
+            for (Object el : l) {
+                if (!(el instanceof String s)) {
+                    allStrings = false;
+                    break;
+                }
+                ss.add(s);
             }
-            if (val instanceof List<?> l) {
-                return DynamoAttributeValue.fromNs(l.stream().map(DynamoDbCodec::formatNumber).toList());
+            if (allStrings) {
+                return DynamoAttributeValue.fromSs(ss.stream().distinct().sorted().toList());
             }
         }
-        if ("BS".equals(setType) && val instanceof List<?> l) {
-            return DynamoAttributeValue.fromBs(l.stream().map(DynamoDbCodec::extractBytes).toList());
+        if ("NS".equals(setType) && val instanceof List<?> l && !l.isEmpty()) {
+            boolean allNums = true;
+            List<String> liveNums = new ArrayList<>(l.size());
+            List<Boolean> liveIsStr = new ArrayList<>(l.size());
+            for (Object el : l) {
+                if (el instanceof Number num) {
+                    if (num instanceof Double d && !Double.isFinite(d)) {
+                        allNums = false;
+                        break;
+                    }
+                    if (num instanceof Float f && !Float.isFinite(f)) {
+                        allNums = false;
+                        break;
+                    }
+                    liveNums.add(formatNumber(num));
+                    liveIsStr.add(false);
+                } else if (el instanceof String s && NUM_PATTERN.matcher(s.trim()).matches()) {
+                    liveNums.add(s);
+                    liveIsStr.add(true);
+                } else {
+                    allNums = false;
+                    break;
+                }
+            }
+            if (allNums) {
+                List<String> exact = meta.nsExact.get(path);
+                if (nsExactMatchesLive(exact, liveNums, liveIsStr)) {
+                    return DynamoAttributeValue.fromNs(dedupNumericStrings(exact));
+                }
+                return DynamoAttributeValue.fromNs(dedupNumericStrings(liveNums));
+            }
+        }
+        if ("BS".equals(setType) && val instanceof List<?> l && !l.isEmpty()) {
+            boolean allBytes = true;
+            List<byte[]> bs = new ArrayList<>(l.size());
+            for (Object el : l) {
+                if (el instanceof Blob blob) {
+                    bs.add(blob.toBytes());
+                } else if (el instanceof byte[] raw) {
+                    bs.add(raw);
+                } else {
+                    allBytes = false;
+                    break;
+                }
+            }
+            if (allBytes) {
+                return DynamoAttributeValue.fromBs(dedupByteArrays(bs));
+            }
         }
         String bigNum = meta.bigNums.get(path);
-        if (bigNum != null) {
+        if (bigNum != null && val instanceof String s && s.equals(bigNum)) {
             return DynamoAttributeValue.fromN(bigNum);
         }
         if (val == null) return DynamoAttributeValue.fromNul(true);
@@ -380,17 +538,11 @@ public final class DynamoDbCodec {
 
     private static String formatNumber(Object n) {
         if (n instanceof Double d) {
-            if (d == Math.rint(d) && Math.abs(d) < Long.MAX_VALUE) {
-                return Long.toString(d.longValue());
-            }
-            return Double.toString(d);
+            return formatFloatGoG(d);
+        }
+        if (n instanceof Float f) {
+            return formatFloatGoG(f.doubleValue());
         }
         return String.valueOf(n);
-    }
-
-    private static byte[] extractBytes(Object o) {
-        if (o instanceof Blob blob) return blob.toBytes();
-        if (o instanceof byte[] raw) return raw;
-        return new byte[0];
     }
 }

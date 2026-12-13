@@ -372,10 +372,68 @@ public static partial class CosmosCodec
         return outMap;
     }
 
-    private static string DeterministicRid(params string[] parts)
+    private static string EncodeRidBytes(byte[] raw) =>
+        Convert.ToBase64String(raw).Replace('/', '-');
+
+    private static byte[] RidDbBytes(string db)
     {
+        byte[] h = SHA256.HashData(Encoding.UTF8.GetBytes($"db\0{db}"));
+        byte[] b = new byte[4];
+        Buffer.BlockCopy(h, 0, b, 0, 4);
+        b[0] |= 1;
+        b[3] &= 0x7f;
+        return b;
+    }
+
+    private static byte[] RidCollBytes(string db, string coll)
+    {
+        byte[] h = SHA256.HashData(Encoding.UTF8.GetBytes($"coll\0{db}\0{coll}"));
+        byte[] b = new byte[4];
+        Buffer.BlockCopy(h, 0, b, 0, 4);
+        b[0] |= 0x81;
+        return b;
+    }
+
+    private static byte[] RidDocBytes(string db, string coll, string docId)
+    {
+        byte[] h = SHA256.HashData(Encoding.UTF8.GetBytes($"doc\0{db}\0{coll}\0{docId}"));
+        byte[] b = new byte[8];
+        Buffer.BlockCopy(h, 0, b, 0, 8);
+        b[0] |= 1;
+        b[7] &= 0x0f;
+        return b;
+    }
+
+    public static string DeterministicRid(params string[] parts)
+    {
+        if (parts.Length >= 2 && parts[0] == "db")
+        {
+            return EncodeRidBytes(RidDbBytes(parts[1]));
+        }
+        if (parts.Length >= 3 && parts[0] == "coll")
+        {
+            byte[] raw = new byte[8];
+            Buffer.BlockCopy(RidDbBytes(parts[1]), 0, raw, 0, 4);
+            Buffer.BlockCopy(RidCollBytes(parts[1], parts[2]), 0, raw, 4, 4);
+            return EncodeRidBytes(raw);
+        }
+        if (parts.Length >= 4 && parts[0] == "doc")
+        {
+            byte[] raw = new byte[16];
+            Buffer.BlockCopy(RidDbBytes(parts[1]), 0, raw, 0, 4);
+            Buffer.BlockCopy(RidCollBytes(parts[1], parts[2]), 0, raw, 4, 4);
+            Buffer.BlockCopy(RidDocBytes(parts[1], parts[2], parts[3]), 0, raw, 8, 8);
+            return EncodeRidBytes(raw);
+        }
         byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\0', parts)));
-        return Convert.ToBase64String(hash, 0, 9).Replace('+', '-').Replace('/', '_').TrimEnd('=');
+        byte[] fallback = new byte[16];
+        Buffer.BlockCopy(hash, 0, fallback, 0, 16);
+        fallback[0] |= 1;
+        fallback[3] &= 0x7f;
+        fallback[4] |= 0x81;
+        fallback[8] |= 1;
+        fallback[15] &= 0x0f;
+        return EncodeRidBytes(fallback);
     }
 
     internal static BatchValue ToKernelBatchValue(object? val) => val switch

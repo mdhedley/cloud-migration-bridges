@@ -155,8 +155,9 @@ func TestStage1Stage2DocIDAndTableParityVectors(t *testing.T) {
 func TestNativeClientAndForAuditActorConcreteAndRedaction(t *testing.T) {
 	backend := newMemBackend()
 	client, err := azcosmos.NewClient(context.Background(), azcosmos.ClientOptions{
-		ProjectID: "test-proj",
-		Backend:   backend,
+		ProjectID:     "test-proj",
+		Backend:       backend,
+		ClientOptions: []option.ClientOption{option.WithoutAuthentication()},
 	})
 	if err != nil {
 		t.Fatalf("NewClient failed: %v", err)
@@ -165,6 +166,13 @@ func TestNativeClientAndForAuditActorConcreteAndRedaction(t *testing.T) {
 
 	if client.NativeFirestore() == nil {
 		t.Fatal("expected non-nil *firestore.Client from NativeFirestore()")
+	}
+
+	// Production constructor must require ProjectID (no hidden test defaults).
+	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
+	t.Setenv("GCP_PROJECT", "")
+	if _, err := azcosmos.NewClient(context.Background(), azcosmos.ClientOptions{Backend: backend}); err == nil {
+		t.Fatal("expected error when ProjectID and env vars are empty")
 	}
 
 	const secret = "go-cosmos-oidc-secret"
