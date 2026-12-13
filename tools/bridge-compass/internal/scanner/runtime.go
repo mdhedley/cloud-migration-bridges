@@ -181,11 +181,11 @@ func scanRuntimeProfile(profilePath string, engine *ruleEngine) ([]Finding, *Run
 func semanticGuardRecommendation(guard string, target serviceTarget) string {
 	switch guard {
 	case "ddb.gsi_consistent_read":
-		return "Switch backend_profile = \"spanner\" for strongly consistent GSIs or explicitly opt in via BRIDGE_ALLOW_RELAXED_SEMANTICS=ddb.gsi_consistent_read."
+		return "Switch backend_profile = \"cloud-spanner\" for strongly consistent GSIs or explicitly opt in via BRIDGE_ALLOW_RELAXED_SEMANTICS=ddb.gsi_consistent_read."
 	case "ddb.transact_limit_exceeded":
-		return "Use backend_profile = \"firestore_enterprise\" or \"spanner\" (bigtable does not support multi-row ACID transactions)."
+		return "Use backend_profile = \"firestore-native\" or \"cloud-spanner\" (cloud-bigtable does not support multi-row ACID transactions)."
 	case "cosmos.consistency_level_mismatch":
-		return "Use backend_profile = \"spanner\" for Linearizable consistency or downgrade client consistency to Session/BoundedStaleness."
+		return "Use backend_profile = \"cloud-spanner\" for Linearizable consistency or downgrade client consistency to Session/BoundedStaleness."
 	case "sqs.visibility_exceeds_max_heartbeat":
 		return "Set Cloud Run cpu_idle = false and tune BRIDGE_MAX_LEASE_DURATION, or cap VisibilityTimeout <= 12h."
 	case "s3.non_uniform_acl_grant":

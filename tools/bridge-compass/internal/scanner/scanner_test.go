@@ -3,6 +3,7 @@ package scanner_test
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -444,5 +445,61 @@ func TestScanCategory0AvailableAndDDLGuardedWithRemediation(t *testing.T) {
 	}
 	if !sawNative || !sawGuarded || !sawUnsupported {
 		t.Fatalf("missing expected Category 0 / ddl_guarded / remediation findings: native=%v guarded=%v unsupported=%v findings=%+v", sawNative, sawGuarded, sawUnsupported, res.Findings)
+	}
+}
+
+func TestScanTransactWriteItemsRecommendsCanonicalBackendProfiles(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "tx.py"), []byte(
+		"import boto3\nddb = boto3.client(\"dynamodb\")\nddb.transact_write_items(TransactItems=[])\n",
+	), 0o644); err != nil {
+		t.Fatalf("write tx.py: %v", err)
+	}
+
+	res, err := scanner.Scan(dir, loadTestManifests(t))
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+
+	kebabRe := regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+	quotedRe := regexp.MustCompile(`"([^"]+)"`)
+	allowedNoSQLProfiles := map[string]bool{
+		"firestore-native": true,
+		"cloud-spanner":    true,
+		"cloud-bigtable":   true,
+	}
+
+	found := false
+	for _, f := range res.Findings {
+		if f.Operation != "TransactWriteItems" {
+			continue
+		}
+		found = true
+		if f.Verdict != scanner.VerdictWarnConfigOrScale {
+			t.Fatalf("expected WARN_CONFIG_OR_SCALE for TransactWriteItems, got %s", f.Verdict)
+		}
+		for _, want := range []string{`backend_profile = "cloud-spanner"`, `"firestore-native"`, `"cloud-bigtable"`} {
+			if !strings.Contains(f.Recommendation, want) {
+				t.Fatalf("TransactWriteItems recommendation missing %s: %q", want, f.Recommendation)
+			}
+		}
+		for _, bad := range []string{`"spanner"`, `"firestore_enterprise"`, `firestore_enterprise`, `"bigtable"`} {
+			if strings.Contains(f.Recommendation, bad) {
+				t.Fatalf("TransactWriteItems recommendation contains non-canonical backend_profile %s: %q", bad, f.Recommendation)
+			}
+		}
+		matches := quotedRe.FindAllStringSubmatch(f.Recommendation, -1)
+		if len(matches) == 0 {
+			t.Fatalf("expected quoted backend_profile values in recommendation: %q", f.Recommendation)
+		}
+		for _, m := range matches {
+			val := m[1]
+			if !kebabRe.MatchString(val) || !allowedNoSQLProfiles[val] {
+				t.Fatalf("quoted backend_profile %q is not a valid canonical NoSQL profile in %q", val, f.Recommendation)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected TransactWriteItems finding, got %+v", res.Findings)
 	}
 }

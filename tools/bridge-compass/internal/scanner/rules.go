@@ -246,7 +246,7 @@ func (e *ruleEngine) classifyOperation(target serviceTarget, opName, lineText st
 	case "transactwriteitems":
 		return VerdictWarnConfigOrScale, "TransactWriteItems",
 			"DynamoDB multi-item ACID transactions require Spanner or Firestore Enterprise backend profile (DDB-SCALE-01).",
-			"Set backend_profile = \"spanner\" or \"firestore_enterprise\" instead of \"bigtable\"."
+			"Set backend_profile = \"cloud-spanner\" or \"firestore-native\" instead of \"cloud-bigtable\"."
 	case "appendblock", "putpage":
 		return VerdictWarnConfigOrScale, opName,
 			"Azure AppendBlob/PageBlob writes require COALESCED_COMPOSE (1 Hz) or ZONAL_APPENDABLE/SPARSE_EXTENTS config (STOR-LIM-03).",
