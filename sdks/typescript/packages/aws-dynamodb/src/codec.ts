@@ -224,6 +224,15 @@ function avByteSize(av: DynamoAttributeValue): number {
   throw new ValidationException(`Unsupported AttributeValue keys: ${keys.join(",")}`);
 }
 
+export function isReservedAttributeName(name: string): boolean {
+  return (
+    name === DDB_META_FIELD ||
+    name === STRICT_RAW_FIELD ||
+    name === STRICT_VER_FIELD ||
+    name.startsWith("_bridge_")
+  );
+}
+
 export function validateTypedItem(item: AttributeValueMap, strictItemLimit = true): number {
   if (!isPlainObject(item)) {
     throw new ValidationException("Item must be a plain object");
@@ -232,6 +241,9 @@ export function validateTypedItem(item: AttributeValueMap, strictItemLimit = tru
   for (const [k, v] of Object.entries(item)) {
     if (k === "") {
       throw new ValidationException("Attribute name cannot be empty");
+    }
+    if (isReservedAttributeName(k)) {
+      throw new ValidationException(`Attribute name '${k}' is reserved for internal bridge metadata`);
     }
     total += Buffer.byteLength(k, "utf8") + avByteSize(v);
   }

@@ -114,11 +114,25 @@ public final class DynamoDbCodec {
         return String.format("0%03d%s~", 999 - shiftedExp, compDigits);
     }
 
+    public static boolean isReservedAttributeName(String name) {
+        if (name == null) {
+            return false;
+        }
+        return DDB_META_FIELD.equals(name)
+                || STRICT_RAW_FIELD.equals(name)
+                || STRICT_VER_FIELD.equals(name)
+                || name.startsWith("_bridge_");
+    }
+
     public static int validateItemSize(Map<String, DynamoAttributeValue> item, boolean strictItemLimit) {
         int total = 0;
         for (Map.Entry<String, DynamoAttributeValue> e : item.entrySet()) {
             if (e.getKey().isEmpty()) {
                 throw new DynamoDbBridgeException.ValidationException("Attribute name cannot be empty");
+            }
+            if (isReservedAttributeName(e.getKey())) {
+                throw new DynamoDbBridgeException.ValidationException(
+                        "Attribute name '" + e.getKey() + "' is reserved for internal bridge metadata");
             }
             total += e.getKey().getBytes(StandardCharsets.UTF_8).length + avByteSize(e.getValue());
         }

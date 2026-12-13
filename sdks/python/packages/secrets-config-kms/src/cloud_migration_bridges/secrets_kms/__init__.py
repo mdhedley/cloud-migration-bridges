@@ -2,7 +2,17 @@
 
 from .appconfig import AppConfigError, ConfigurationClient, ConfigurationSetting
 from .cache import PrincipalCache
-from .crypto_helpers import canonical_aad, normalize_secret_name, unwrap_gkms, wrap_gkms
+from .crypto_helpers import (
+    DEFAULT_RECOVERY_WINDOW_DAYS,
+    MAX_RECOVERY_WINDOW_DAYS,
+    MIN_RECOVERY_WINDOW_DAYS,
+    canonical_aad,
+    normalize_secret_name,
+    resolve_secret_version_ref,
+    unwrap_gkms,
+    validate_delete_secret_window,
+    wrap_gkms,
+)
 from .exceptions import (
     AccessDeniedException,
     InvalidCiphertextException,
@@ -23,11 +33,14 @@ __all__ = [
     "CertificateClient",
     "ConfigurationClient",
     "ConfigurationSetting",
+    "DEFAULT_RECOVERY_WINDOW_DAYS",
     "InvalidCiphertextException",
     "KMSClient",
     "KMSInvalidSignatureException",
     "KeyClient",
     "KeyVaultError",
+    "MAX_RECOVERY_WINDOW_DAYS",
+    "MIN_RECOVERY_WINDOW_DAYS",
     "ParameterAlreadyExistsError",
     "ParameterNotFoundError",
     "PrincipalCache",
@@ -38,6 +51,8 @@ __all__ = [
     "SecretsManagerClient",
     "canonical_aad",
     "normalize_secret_name",
+    "resolve_secret_version_ref",
     "unwrap_gkms",
+    "validate_delete_secret_window",
     "wrap_gkms",
 ]

@@ -9,6 +9,8 @@ from cloud_migration_bridges.secrets_kms import (
     PrincipalCache,
     canonical_aad,
     normalize_secret_name,
+    resolve_secret_version_ref,
+    validate_delete_secret_window,
     unwrap_gkms,
     wrap_gkms,
 )
@@ -83,3 +85,23 @@ def test_tier_a_golden_vectors() -> None:
                 assert cache.generation(ns, res) == step["expected"], f"{c['name']} step {idx}"
             else:
                 raise AssertionError(f"unknown op: {op}")
+
+    for c in vec["deleteSecretRecoveryWindow"]:
+        if c["expectError"]:
+            with pytest.raises(ValueError):
+                validate_delete_secret_window(c["forceDelete"], c["recoveryWindowInDays"])
+        else:
+            assert (
+                validate_delete_secret_window(c["forceDelete"], c["recoveryWindowInDays"])
+                == c["expectedDays"]
+            ), c["name"]
+
+    for c in vec["secretVersionResolution"]:
+        if c["expectError"]:
+            with pytest.raises(LookupError):
+                resolve_secret_version_ref(c["versionId"], c["versionStage"], c["enabledVersions"])
+        else:
+            assert (
+                resolve_secret_version_ref(c["versionId"], c["versionStage"], c["enabledVersions"])
+                == c["expectedVersion"]
+            ), c["name"]

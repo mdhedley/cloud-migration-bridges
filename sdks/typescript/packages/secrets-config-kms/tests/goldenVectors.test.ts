@@ -2,7 +2,15 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { PrincipalCache, canonicalAad, normalizeSecretName, unwrapGkms, wrapGkms } from "../src/index.js";
+import {
+  PrincipalCache,
+  canonicalAad,
+  normalizeSecretName,
+  resolveSecretVersionRef,
+  unwrapGkms,
+  validateDeleteSecretWindow,
+  wrapGkms,
+} from "../src/index.js";
 
 interface CacheCoherenceStep {
   op: string;
@@ -36,6 +44,21 @@ interface SecretsKmsGoldenVectors {
     }>;
     invalid: Array<{ name: string; blobBase64: string }>;
   };
+  deleteSecretRecoveryWindow: Array<{
+    name: string;
+    forceDelete: boolean;
+    recoveryWindowInDays: number | null;
+    expectedDays: number;
+    expectError: boolean;
+  }>;
+  secretVersionResolution: Array<{
+    name: string;
+    versionId: string;
+    versionStage: string;
+    enabledVersions: string[];
+    expectedVersion: string;
+    expectError: boolean;
+  }>;
   cacheCoherence: Array<{
     name: string;
     namespace: string;
@@ -138,6 +161,22 @@ describe("secrets-config-kms tier-a golden vectors", () => {
           default:
             throw new Error(`Unknown cacheCoherence op: ${step.op}`);
         }
+      }
+    }
+
+    for (const c of vec.deleteSecretRecoveryWindow) {
+      if (c.expectError) {
+        expect(() => validateDeleteSecretWindow(c.forceDelete, c.recoveryWindowInDays), c.name).toThrow();
+      } else {
+        expect(validateDeleteSecretWindow(c.forceDelete, c.recoveryWindowInDays), c.name).toBe(c.expectedDays);
+      }
+    }
+
+    for (const c of vec.secretVersionResolution) {
+      if (c.expectError) {
+        expect(() => resolveSecretVersionRef(c.versionId, c.versionStage, c.enabledVersions), c.name).toThrow();
+      } else {
+        expect(resolveSecretVersionRef(c.versionId, c.versionStage, c.enabledVersions), c.name).toBe(c.expectedVersion);
       }
     }
   });

@@ -57,6 +57,21 @@ type secretskmsGolden struct {
 		Resource  string               `json:"resource"`
 		Steps     []cacheCoherenceStep `json:"steps"`
 	} `json:"cacheCoherence"`
+	DeleteSecretRecoveryWindow []struct {
+		Name                 string `json:"name"`
+		ForceDelete          bool   `json:"forceDelete"`
+		RecoveryWindowInDays *int   `json:"recoveryWindowInDays"`
+		ExpectedDays         int    `json:"expectedDays"`
+		ExpectError          bool   `json:"expectError"`
+	} `json:"deleteSecretRecoveryWindow"`
+	SecretVersionResolution []struct {
+		Name            string   `json:"name"`
+		VersionID       string   `json:"versionId"`
+		VersionStage    string   `json:"versionStage"`
+		EnabledVersions []string `json:"enabledVersions"`
+		ExpectedVersion string   `json:"expectedVersion"`
+		ExpectError     bool     `json:"expectError"`
+	} `json:"secretVersionResolution"`
 }
 
 func loadSecretskmsGolden(t *testing.T) secretskmsGolden {
@@ -165,6 +180,32 @@ func TestGoldenVectors(t *testing.T) {
 			default:
 				t.Fatalf("cacheCoherence/%s step %d: unknown op %q", tc.Name, idx, step.Op)
 			}
+		}
+	}
+
+	for _, tc := range g.DeleteSecretRecoveryWindow {
+		got, err := ValidateDeleteSecretWindow(tc.ForceDelete, tc.RecoveryWindowInDays)
+		if tc.ExpectError {
+			if err == nil {
+				t.Errorf("deleteWindow/%s: expected error, got %d", tc.Name, got)
+			}
+			continue
+		}
+		if err != nil || got != tc.ExpectedDays {
+			t.Errorf("deleteWindow/%s: got (%d, %v), want (%d, nil)", tc.Name, got, err, tc.ExpectedDays)
+		}
+	}
+
+	for _, tc := range g.SecretVersionResolution {
+		got, err := ResolveSecretVersionRef(tc.VersionID, tc.VersionStage, tc.EnabledVersions)
+		if tc.ExpectError {
+			if err == nil {
+				t.Errorf("versionResolve/%s: expected error, got %q", tc.Name, got)
+			}
+			continue
+		}
+		if err != nil || got != tc.ExpectedVersion {
+			t.Errorf("versionResolve/%s: got (%q, %v), want (%q, nil)", tc.Name, got, err, tc.ExpectedVersion)
 		}
 	}
 }

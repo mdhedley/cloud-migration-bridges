@@ -563,7 +563,24 @@ func (s *Service) emitAMQPAudit(ctx context.Context, op, entity string, cat audi
 
 // --- Service Bus Operations ---
 
+func validateAppProperties(props map[string]any) error {
+	for k := range props {
+		if isInternalSBAttr(k) {
+			return &errmap.DomainError{
+				Kind:       errmap.KindInvalidArgument,
+				HTTPStatus: http.StatusBadRequest,
+				Code:       "InvalidArgument",
+				Message:    fmt.Sprintf("ApplicationProperty %q is reserved for internal bridge metadata.", k),
+			}
+		}
+	}
+	return nil
+}
+
 func (s *Service) SendMessage(ctx context.Context, entity string, msg Message) (int64, error) {
+	if err := validateAppProperties(msg.AppProperties); err != nil {
+		return 0, err
+	}
 	if len(msg.Body) > s.cfg.MaxSBMessageBytes {
 		return 0, &errmap.DomainError{
 			Kind:       errmap.KindPayloadTooLarge,
@@ -615,6 +632,9 @@ func (s *Service) SendMessage(ctx context.Context, entity string, msg Message) (
 func (s *Service) SendMessageBatch(ctx context.Context, entity string, msgs []Message) ([]int64, error) {
 	total := 0
 	for i := range msgs {
+		if err := validateAppProperties(msgs[i].AppProperties); err != nil {
+			return nil, err
+		}
 		total += len(msgs[i].Body)
 		if len(msgs[i].Body) > s.cfg.MaxSBMessageBytes || total > s.cfg.MaxSBMessageBytes {
 			return nil, &errmap.DomainError{

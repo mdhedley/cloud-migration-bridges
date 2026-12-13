@@ -10,10 +10,17 @@ import com.google.cloud.kms.v1.EncryptRequest;
 import com.google.cloud.kms.v1.KeyManagementServiceClient;
 import com.google.cloud.kms.v1.KeyManagementServiceSettings;
 import com.google.cloud.secretmanager.v1.AccessSecretVersionResponse;
+import com.google.cloud.secretmanager.v1.DeleteSecretRequest;
+import com.google.cloud.secretmanager.v1.ListSecretVersionsRequest;
+import com.google.cloud.secretmanager.v1.Secret;
 import com.google.cloud.secretmanager.v1.SecretManagerServiceClient;
 import com.google.cloud.secretmanager.v1.SecretManagerServiceSettings;
 import com.google.cloud.secretmanager.v1.SecretPayload;
+import com.google.cloud.secretmanager.v1.SecretVersion;
+import com.google.cloud.secretmanager.v1.UpdateSecretRequest;
 import com.google.protobuf.ByteString;
+import com.google.protobuf.FieldMask;
+import com.google.protobuf.Timestamp;
 import io.github.mdhedley.cloudmigrationbridges.core.AuditActor;
 import io.github.mdhedley.cloudmigrationbridges.core.AuditHeaderOptions;
 import io.github.mdhedley.cloudmigrationbridges.core.AuditHeaders;
@@ -26,6 +33,9 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -71,24 +81,84 @@ public final class SecretsKmsBridgeClient extends BridgeClient<SecretManagerServ
     }
 
     public String getSecretValue(String secretId) {
+        return getSecretValue(secretId, null, "AWSCURRENT");
+    }
+
+    public String getSecretValue(String secretId, String versionId, String versionStage) {
         AuditHeaders hdrs = buildAuditHeaders(
                 AuditHeaderOptions.builder().srcOp("secretsmanager.GetSecretValue").build());
         String principal = effectiveAuditActor().map(AuditActor::actor).filter(s -> !s.isEmpty()).orElse("anonymous");
         SecretsKmsCrypto.NormalizedName norm = SecretsKmsCrypto.normalizeSecretName(secretId);
         checkPrincipalAcl(principal, norm.awsName());
+        String stage = (versionStage == null || versionStage.isBlank()) ? "AWSCURRENT" : versionStage.trim();
+        String variant = (versionId != null && !versionId.isBlank()) ? versionId.trim() : stage;
         long gen = cache.generation("secretsmanager", norm.awsName());
-        String hit = cache.get(principal, "secretsmanager", norm.awsName(), "AWSCURRENT");
+        String hit = cache.get(principal, "secretsmanager", norm.awsName(), variant);
         if (hit != null) {
             return hit;
         }
-        String name = "projects/" + projectId + "/secrets/" + norm.gcpId() + "/versions/latest";
+        GrpcCallContext callCtx = GrpcCallContext.createDefault().withExtraHeaders(mapListHeaders(hdrs));
+        List<String> enabledVersions = List.of();
+        if ((versionId == null || versionId.isBlank()) && "AWSPREVIOUS".equals(stage)) {
+            var paged = nativeClient()
+                    .listSecretVersionsPagedCallable()
+                    .call(ListSecretVersionsRequest.newBuilder()
+                            .setParent("projects/" + projectId + "/secrets/" + norm.gcpId())
+                            .build(), callCtx);
+            List<String> names = new ArrayList<>();
+            for (SecretVersion sv : paged.iterateAll()) {
+                if (sv.getState() == SecretVersion.State.ENABLED) {
+                    names.add(sv.getName());
+                }
+            }
+            enabledVersions = names;
+        }
+        String verRef = SecretsKmsCrypto.resolveSecretVersionRef(versionId, stage, enabledVersions);
+        String name = "projects/" + projectId + "/secrets/" + norm.gcpId() + "/versions/" + verRef;
         AccessSecretVersionResponse resp = nativeClient()
                 .accessSecretVersionCallable()
                 .call(com.google.cloud.secretmanager.v1.AccessSecretVersionRequest.newBuilder().setName(name).build(),
-                        GrpcCallContext.createDefault().withExtraHeaders(mapListHeaders(hdrs)));
+                        callCtx);
         String val = resp.getPayload().getData().toStringUtf8();
-        cache.setIfGeneration(principal, "secretsmanager", norm.awsName(), val, "AWSCURRENT", gen);
+        cache.setIfGeneration(principal, "secretsmanager", norm.awsName(), val, variant, gen);
         return val;
+    }
+
+    public Instant deleteSecret(String secretId, boolean forceDelete, Integer recoveryWindowInDays) {
+        int days = SecretsKmsCrypto.validateDeleteSecretWindow(forceDelete, recoveryWindowInDays);
+        AuditHeaders hdrs = buildAuditHeaders(
+                AuditHeaderOptions.builder().srcOp("secretsmanager.DeleteSecret").build());
+        SecretsKmsCrypto.NormalizedName norm = SecretsKmsCrypto.normalizeSecretName(secretId);
+        String secretPath = "projects/" + projectId + "/secrets/" + norm.gcpId();
+        GrpcCallContext callCtx = GrpcCallContext.createDefault().withExtraHeaders(mapListHeaders(hdrs));
+        Instant now = Instant.now();
+        Instant deletionTime = now;
+        if (forceDelete) {
+            nativeClient()
+                    .deleteSecretCallable()
+                    .call(DeleteSecretRequest.newBuilder().setName(secretPath).build(), callCtx);
+        } else {
+            deletionTime = now.plus(Duration.ofDays(days));
+            Timestamp expireTs = Timestamp.newBuilder()
+                    .setSeconds(deletionTime.getEpochSecond())
+                    .setNanos(deletionTime.getNano())
+                    .build();
+            nativeClient()
+                    .updateSecretCallable()
+                    .call(UpdateSecretRequest.newBuilder()
+                            .setSecret(Secret.newBuilder()
+                                    .setName(secretPath)
+                                    .setExpireTime(expireTs)
+                                    .putLabels("bridge_deleted", "true")
+                                    .build())
+                            .setUpdateMask(FieldMask.newBuilder()
+                                    .addPaths("expire_time")
+                                    .addPaths("labels")
+                                    .build())
+                            .build(), callCtx);
+        }
+        cache.invalidateResource("secretsmanager", norm.awsName());
+        return deletionTime;
     }
 
     public void putSecretValue(String secretId, String secretString) {
