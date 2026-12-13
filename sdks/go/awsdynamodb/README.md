@@ -1,10 +1,12 @@
 # `github.com/mdhedley/cloud-migration-bridges/sdks/go/awsdynamodb`
 
-Pure-Go Stage 2 source-compatible AWS DynamoDB wrapper around Cloud Firestore (`*firestore.Client` from `cloud.google.com/go/firestore`), importing `bridges/pkg/querycore/ddbcore` directly in Go (`0 µs` overhead, no Wasm runtime required).
+> **Maturity: Preview** — `Client` currently implements `PutItem`, `GetItem`, `DeleteItem`, and `TransactWritePuts` (plus DynamoDB `AttributeValue` and key codecs). `Query`, `Scan`, `UpdateItem`, `ExecuteStatement` (PartiQL), `BatchGetItem`, and `BatchWriteItem` are **not yet wrapped** in this Go Stage 2 client — use `client.NativeFirestore()` (`*firestore.Client`) or the Stage 1 Go `aws-dynamodb` sidecar for full DynamoDB API coverage.
+
+Pure-Go Stage 2 **preview** AWS DynamoDB wrapper around Cloud Firestore (`*firestore.Client` from `cloud.google.com/go/firestore`), importing `bridges/pkg/querycore/ddbcore` directly in Go (`0 µs` overhead, no Wasm runtime required).
 
 - **Repository:** [`https://github.com/mdhedley/cloud-migration-bridges`](https://github.com/mdhedley/cloud-migration-bridges)
 - **License:** Apache-2.0 ([`LICENSE`](../../../LICENSE))
-- **Release Status:** `v0.5.0` (currently untagged in git; requires `sdks/go/core` and `bridges/pkg/querycore`)
+- **Maturity / Release Status:** **Preview** (`v0.5.0`, currently untagged in git; requires `sdks/go/core` and `bridges/pkg/querycore`)
 
 ## Capabilities
 

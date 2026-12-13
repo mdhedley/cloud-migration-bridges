@@ -137,7 +137,23 @@
         "QueueClient.from_connection_string("
       ],
       "stage2WrapperPackage": "cloud-migration-bridges-azure-servicebus-queues",
-      "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.pubsub_v1.SubscriberClient"
+      "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.pubsub_v1.SubscriberClient",
+      "stage2Maturity": "ga",
+      "stage2ImplementedOperations": [
+        "ServiceBus.EnsureQueue",
+        "ServiceBus.SendMessages",
+        "ServiceBus.ReceiveMessages",
+        "ServiceBus.CompleteMessage",
+        "ServiceBus.AbandonMessage",
+        "ServiceBus.DeadLetterMessage",
+        "ServiceBus.RenewMessageLock",
+        "Queue.CreateQueue",
+        "Queue.SendMessage",
+        "Queue.ReceiveMessages",
+        "Queue.UpdateMessage",
+        "Queue.DeleteMessage"
+      ],
+      "stage2CoverageNotes": "Full Service Bus messaging, Storage Queue data plane, .NET Guid codec, and Wasm SQL/correlation rule evaluation."
     },
     "typescript": {
       "packageNames": [
@@ -154,7 +170,23 @@
         "new QueueClient("
       ],
       "stage2WrapperPackage": "@cloud-migration-bridges/azure-servicebus-queues",
-      "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
+      "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub",
+      "stage2Maturity": "ga",
+      "stage2ImplementedOperations": [
+        "ServiceBus.EnsureQueue",
+        "ServiceBus.SendMessages",
+        "ServiceBus.ReceiveMessages",
+        "ServiceBus.CompleteMessage",
+        "ServiceBus.AbandonMessage",
+        "ServiceBus.DeadLetterMessage",
+        "ServiceBus.RenewMessageLock",
+        "Queue.Create",
+        "Queue.SendMessage",
+        "Queue.ReceiveMessages",
+        "Queue.UpdateMessage",
+        "Queue.DeleteMessage"
+      ],
+      "stage2CoverageNotes": "Full Service Bus messaging, Storage Queue data plane, .NET Guid codec, and Wasm SQL/correlation rule evaluation."
     },
     "java": {
       "packageNames": [
@@ -171,7 +203,23 @@
         "new QueueServiceClientBuilder()"
       ],
       "stage2WrapperPackage": "io.github.mdhedley:azure-servicebus-queues",
-      "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
+      "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher",
+      "stage2Maturity": "ga",
+      "stage2ImplementedOperations": [
+        "ServiceBus.EnsureQueue",
+        "ServiceBus.SendMessages",
+        "ServiceBus.ReceiveMessages",
+        "ServiceBus.CompleteMessage",
+        "ServiceBus.AbandonMessage",
+        "ServiceBus.DeadLetterMessage",
+        "ServiceBus.RenewMessageLock",
+        "Queue.CreateQueue",
+        "Queue.SendMessage",
+        "Queue.ReceiveMessages",
+        "Queue.UpdateMessage",
+        "Queue.DeleteMessage"
+      ],
+      "stage2CoverageNotes": "Full Service Bus messaging, Storage Queue data plane, .NET Guid codec, and Wasm SQL/correlation rule evaluation."
     },
     "csharp": {
       "packageNames": [
@@ -188,7 +236,23 @@
         "new QueueClient("
       ],
       "stage2WrapperPackage": "CloudMigrationBridges.Azure.ServiceBus",
-      "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
+      "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient",
+      "stage2Maturity": "ga",
+      "stage2ImplementedOperations": [
+        "ServiceBus.EnsureQueueAsync",
+        "ServiceBus.SendMessagesAsync",
+        "ServiceBus.ReceiveMessagesAsync",
+        "ServiceBus.CompleteMessageAsync",
+        "ServiceBus.AbandonMessageAsync",
+        "ServiceBus.DeadLetterMessageAsync",
+        "ServiceBus.RenewMessageLockAsync",
+        "Queue.CreateAsync",
+        "Queue.SendMessageAsync",
+        "Queue.ReceiveMessagesAsync",
+        "Queue.UpdateMessageAsync",
+        "Queue.DeleteMessageAsync"
+      ],
+      "stage2CoverageNotes": "Full Service Bus messaging, Storage Queue data plane, .NET Guid codec, and Wasm SQL/correlation rule evaluation."
     },
     "go": {
       "packageNames": [
@@ -205,7 +269,23 @@
         "azqueue.NewServiceClient("
       ],
       "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/azservicebus",
-      "nativeEscapeHatchType": "*pubsub.Client"
+      "nativeEscapeHatchType": "*pubsub.Client",
+      "stage2Maturity": "ga",
+      "stage2ImplementedOperations": [
+        "ServiceBus.EnsureQueue",
+        "ServiceBus.SendMessages",
+        "ServiceBus.ReceiveMessages",
+        "ServiceBus.CompleteMessage",
+        "ServiceBus.AbandonMessage",
+        "ServiceBus.DeadLetterMessage",
+        "ServiceBus.RenewMessageLock",
+        "Queue.Create",
+        "Queue.SendMessage",
+        "Queue.ReceiveMessages",
+        "Queue.UpdateMessage",
+        "Queue.DeleteMessage"
+      ],
+      "stage2CoverageNotes": "Full Service Bus messaging, Storage Queue data plane, .NET Guid codec, and direct Go sbcore SQL/correlation rule evaluation."
     }
   },
   "operations": [

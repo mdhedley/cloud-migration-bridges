@@ -129,7 +129,9 @@
         "AsyncAzureOpenAI("
       ],
       "stage2WrapperPackage": "cloud-migration-bridges-core (Stage 1 -> Stage 3 direct)",
-      "nativeEscapeHatchType": "google.genai.Client"
+      "nativeEscapeHatchType": "google.genai.Client",
+      "stage2Maturity": "core_only",
+      "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
     },
     "typescript": {
       "packageNames": [
@@ -147,7 +149,9 @@
         "new OpenAIClient("
       ],
       "stage2WrapperPackage": "@cloud-migration-bridges/core (Stage 1 -> Stage 3 direct)",
-      "nativeEscapeHatchType": "GoogleGenAI (@google/genai)"
+      "nativeEscapeHatchType": "GoogleGenAI (@google/genai)",
+      "stage2Maturity": "core_only",
+      "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
     },
     "java": {
       "packageNames": [
@@ -164,7 +168,9 @@
         "new OpenAIClientBuilder("
       ],
       "stage2WrapperPackage": "io.github.mdhedley:core (Stage 1 -> Stage 3 direct)",
-      "nativeEscapeHatchType": "com.google.genai.Client"
+      "nativeEscapeHatchType": "com.google.genai.Client",
+      "stage2Maturity": "core_only",
+      "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
     },
     "csharp": {
       "packageNames": [
@@ -180,7 +186,9 @@
         "new AzureOpenAIClient("
       ],
       "stage2WrapperPackage": "CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct)",
-      "nativeEscapeHatchType": "Google.GenAI.Client"
+      "nativeEscapeHatchType": "Google.GenAI.Client",
+      "stage2Maturity": "core_only",
+      "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
     },
     "go": {
       "packageNames": [
@@ -197,7 +205,9 @@
         "azopenai.NewClient("
       ],
       "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct)",
-      "nativeEscapeHatchType": "*genai.Client (google.golang.org/genai)"
+      "nativeEscapeHatchType": "*genai.Client (google.golang.org/genai)",
+      "stage2Maturity": "core_only",
+      "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
     }
   },
   "operations": [

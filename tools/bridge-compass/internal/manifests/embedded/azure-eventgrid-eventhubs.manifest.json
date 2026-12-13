@@ -138,7 +138,9 @@
         "EventHubConsumerClient.from_connection_string("
       ],
       "stage2WrapperPackage": "cloud-migration-bridges-core (Stage 1 -> Stage 3 direct)",
-      "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.eventarc_publishing_v1.PublisherClient"
+      "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.eventarc_publishing_v1.PublisherClient",
+      "stage2Maturity": "core_only",
+      "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
     },
     "typescript": {
       "packageNames": [
@@ -160,7 +162,9 @@
         "new EventHubConsumerClient("
       ],
       "stage2WrapperPackage": "@cloud-migration-bridges/core (Stage 1 -> Stage 3 direct)",
-      "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
+      "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub",
+      "stage2Maturity": "core_only",
+      "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
     },
     "java": {
       "packageNames": [
@@ -181,7 +185,9 @@
         "new EventHubClientBuilder()"
       ],
       "stage2WrapperPackage": "io.github.mdhedley:core (Stage 1 -> Stage 3 direct)",
-      "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
+      "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher",
+      "stage2Maturity": "core_only",
+      "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
     },
     "csharp": {
       "packageNames": [
@@ -204,7 +210,9 @@
         "new EventProcessorClient("
       ],
       "stage2WrapperPackage": "CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct)",
-      "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
+      "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient",
+      "stage2Maturity": "core_only",
+      "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
     },
     "go": {
       "packageNames": [
@@ -225,7 +233,9 @@
         "azeventhubs.NewConsumerClientFromConnectionString("
       ],
       "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct)",
-      "nativeEscapeHatchType": "*pubsub.Client"
+      "nativeEscapeHatchType": "*pubsub.Client",
+      "stage2Maturity": "core_only",
+      "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
     }
   },
   "operations": [

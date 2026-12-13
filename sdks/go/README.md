@@ -1,6 +1,6 @@
 # Go Stage 2 Compatibility SDKs (`sdks/go/`)
 
-Pure-Go (`CGO_ENABLED=0`, Go 1.24+) source-compatible wrapper libraries matching `aws-sdk-go-v2` API client interfaces and Azure `az*` client structs, backed directly by official Google Cloud Go SDKs with typed `.Native()` / `.NativeFirestore()` / `.NativeKMS()` Stage 3 escape hatches and zero sidecar hop.
+Pure-Go (`CGO_ENABLED=0`, Go 1.24+) Stage 2 compatibility wrapper libraries for AWS and Azure workloads, backed directly by official Google Cloud Go SDKs with typed `.Native()` / `.NativeFirestore()` / `.NativeKMS()` Stage 3 escape hatches and zero sidecar hop. *(See the [Package Catalog](#package-catalog-8-modules) below for GA vs. Preview module operation coverage.)*
 
 - **Repository:** [`https://github.com/mdhedley/cloud-migration-bridges`](https://github.com/mdhedley/cloud-migration-bridges)
 - **Maintainer:** `mdhedley`
@@ -22,16 +22,18 @@ Pure-Go (`CGO_ENABLED=0`, Go 1.24+) source-compatible wrapper libraries matching
 
 ## Package Catalog (8 Modules)
 
-| Package | Go Module Path | Source SDK Equivalent | GCP Target Client | `querycore` Import | Docs |
-|---|---|---|---|---|---|
-| `core` | `github.com/mdhedley/cloud-migration-bridges/sdks/go/core` | Shared Stage 2 foundation | Generic `[TNative any]` (stdlib only) | No | [`core/README.md`](core/README.md) |
-| `awsdynamodb` | `github.com/mdhedley/cloud-migration-bridges/sdks/go/awsdynamodb` | AWS SDK Go v2 DynamoDB | `*firestore.Client` (`cloud.google.com/go/firestore`) | Yes (`ddbcore`, `coretypes`) | [`awsdynamodb/README.md`](awsdynamodb/README.md) |
-| `awssqssns` | `github.com/mdhedley/cloud-migration-bridges/sdks/go/awssqssns` | AWS SDK Go v2 SQS & SNS | `*pubsub.Client` (`cloud.google.com/go/pubsub/v2`) | Yes (`snscore`, `coretypes`) | [`awssqssns/README.md`](awssqssns/README.md) |
-| `azblob` | `github.com/mdhedley/cloud-migration-bridges/sdks/go/azblob` | Azure SDK Go `azblob` | `*storage.Client` (`cloud.google.com/go/storage`) | No | [`azblob/README.md`](azblob/README.md) |
-| `azcosmos` | `github.com/mdhedley/cloud-migration-bridges/sdks/go/azcosmos` | Azure SDK Go `azcosmos` & `aztables` | `*firestore.Client` (`cloud.google.com/go/firestore`) | Yes (`cosmoscore`, `coretypes`) | [`azcosmos/README.md`](azcosmos/README.md) |
-| `azservicebus` | `github.com/mdhedley/cloud-migration-bridges/sdks/go/azservicebus` | Azure SDK Go `azservicebus` & `azqueue` | `*pubsub.Client` (`cloud.google.com/go/pubsub/v2`) | Yes (`sbcore`) | [`azservicebus/README.md`](azservicebus/README.md) |
-| `s3adv` | `github.com/mdhedley/cloud-migration-bridges/sdks/go/s3adv` | AWS SDK Go v2 S3 (checksums, chunked, MPU) | `*storage.Client` (`cloud.google.com/go/storage`) | No | [`s3adv/README.md`](s3adv/README.md) |
-| `secretskms` | `github.com/mdhedley/cloud-migration-bridges/sdks/go/secretskms` | AWS Secrets Manager & AWS KMS | `*secretmanager.Client` & `*kms.KeyManagementClient` | No | [`secretskms/README.md`](secretskms/README.md) |
+> **API Coverage & Preview Modules:** While all 4 query/filter Go modules import `bridges/pkg/querycore` directly and all 3 native modules pass shared golden-vector checks, client operation surfaces vary by module. Partial Go wrappers are marked **Preview**: `awsdynamodb` currently lacks `Query`, `Scan`, `UpdateItem`, and `ExecuteStatement`; `s3adv` exposes only `PutObject`, `ValidateMultipartParts`, and checksum/`aws-chunked` helpers; `secretskms` exposes `GetSecretValue`, `KMSEncrypt`, and `KMSDecrypt` only; and `azblob` omits `DeleteBlob` and `StageBlock`/`CommitBlockList`. Use `.Native()` / `.NativeFirestore()` / `.NativeKMS()` or the Stage 1 Go sidecar for uncovered operations. See [`sdks/README.md#per-language-stage-2-maturity--implemented-operation-coverage`](../README.md#per-language-stage-2-maturity--implemented-operation-coverage).
+
+| Package | Maturity | Go Module Path | Implemented Client Operations | GCP Target Client | `querycore` Import | Docs |
+|---|---|---|---|---|---|---|
+| `core` | **GA** | `github.com/mdhedley/cloud-migration-bridges/sdks/go/core` | `BridgeClient[TNative]`, `Stage2SDKConfig`, `Stage2Envelope`, audit & trace | Generic `[TNative any]` (stdlib only) | No | [`core/README.md`](core/README.md) |
+| `awsdynamodb` | **Preview** | `github.com/mdhedley/cloud-migration-bridges/sdks/go/awsdynamodb` | `PutItem`, `GetItem`, `DeleteItem`, `TransactWritePuts`, codecs *(missing `Query`, `Scan`, `UpdateItem`, `ExecuteStatement`)* | `*firestore.Client` (`cloud.google.com/go/firestore`) | Yes (`ddbcore`, `coretypes`) | [`awsdynamodb/README.md`](awsdynamodb/README.md) |
+| `awssqssns` | **GA** | `github.com/mdhedley/cloud-migration-bridges/sdks/go/awssqssns` | SQS (`GetQueueURL`, `SendMessage*`, `ReceiveMessage`, `DeleteMessage`, `ChangeMessageVisibility`, `PurgeQueue`), SNS (`Publish`), filter compiler | `*pubsub.Client` (`cloud.google.com/go/pubsub/v2`) | Yes (`snscore`, `coretypes`) | [`awssqssns/README.md`](awssqssns/README.md) |
+| `azblob` | **Preview** | `github.com/mdhedley/cloud-migration-bridges/sdks/go/azblob` | `UploadBlockBlob`, `DownloadBlob`, `ListBlobs`, `ValidatePageRange`, `ComposeTree`, `LeaseHandle` *(missing `DeleteBlob`, `StageBlock`, `CommitBlockList`)* | `*storage.Client` (`cloud.google.com/go/storage`) | No | [`azblob/README.md`](azblob/README.md) |
+| `azcosmos` | **GA** | `github.com/mdhedley/cloud-migration-bridges/sdks/go/azcosmos` | Full Cosmos CRUD, `PatchItem`, `QueryItems`, `ExecuteTransactionalBatch`, Table (`CreateEntity`, `GetEntity`, `SubmitTransaction`; *missing Table `QueryEntities`*) | `*firestore.Client` (`cloud.google.com/go/firestore`) | Yes (`cosmoscore`, `coretypes`) | [`azcosmos/README.md`](azcosmos/README.md) |
+| `azservicebus` | **GA** | `github.com/mdhedley/cloud-migration-bridges/sdks/go/azservicebus` | Full Service Bus (`EnsureQueue`, `SendMessages`, `ReceiveMessages`, `Complete`/`Abandon`/`DeadLetter`/`RenewMessageLock`) + Storage Queue | `*pubsub.Client` (`cloud.google.com/go/pubsub/v2`) | Yes (`sbcore`) | [`azservicebus/README.md`](azservicebus/README.md) |
+| `s3adv` | **Preview** | `github.com/mdhedley/cloud-migration-bridges/sdks/go/s3adv` | `PutObject`, `ValidateMultipartParts`, checksum & `aws-chunked` helpers *(missing `GetObject`, `DeleteObject`, `ListObjectsV2`, MPU execution)* | `*storage.Client` (`cloud.google.com/go/storage`) | No | [`s3adv/README.md`](s3adv/README.md) |
+| `secretskms` | **Preview** | `github.com/mdhedley/cloud-migration-bridges/sdks/go/secretskms` | `GetSecretValue`, `KMSEncrypt`, `KMSDecrypt`, `GKMS`/JCS crypto, `PrincipalCache` *(missing `PutSecretValue`, SSM, Key Vault, App Config)* | `*secretmanager.Client` & `*kms.KeyManagementClient` | No | [`secretskms/README.md`](secretskms/README.md) |
 
 ---
 

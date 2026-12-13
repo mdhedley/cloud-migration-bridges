@@ -1,11 +1,14 @@
 # CloudMigrationBridges.SecretsConfigKms
 
-Stage 2 .NET 8.0 wrapper (`0.5.0`) for AWS Secrets Manager / SSM Parameter Store / KMS and Azure Key Vault / App Configuration workloads backed by Google Cloud Secret Manager (`Google.Cloud.SecretManager.V1`) and Cloud KMS (`Google.Cloud.Kms.V1`), with `GKMS` ciphertext enveloping, RFC 8785 JCS canonical AAD, principal-scoped caching, and 4-layer audit attribution.
+> **Maturity: Preview (`0.5.0-preview.1`)** — `SecretsKmsBridgeClient` currently exposes **only** `GetSecretValue`, `ForAuditActor`, `NativeClient`, and `NativeKmsClient` alongside `SecretsKmsCrypto` (`NormalizeSecretName`, `CanonicalAad`, `WrapGkms`, `UnwrapGkms`) and `PrincipalCache<T>`. Secret writes (`PutSecretValue`, `CreateSecret`, `DeleteSecret`), KMS `Encrypt`/`Decrypt`, SSM Parameter Store, Azure Key Vault, and Azure App Configuration client methods are **not yet wrapped** in .NET — use `client.NativeClient` (`SecretManagerServiceClient`), `client.NativeKmsClient` (`KeyManagementServiceClient`), or the Stage 1 Go `secrets-config-kms` sidecar.
+
+Stage 2 .NET 8.0 **preview** wrapper (`0.5.0-preview.1`) for Secrets Manager and KMS workloads backed by Google Cloud Secret Manager (`Google.Cloud.SecretManager.V1`) and Cloud KMS (`Google.Cloud.Kms.V1`), with `GKMS` ciphertext enveloping, RFC 8785 JCS canonical AAD, principal-scoped caching, and 4-layer audit attribution.
 
 - **Package ID:** `CloudMigrationBridges.SecretsConfigKms`
+- **Maturity / Version:** `Preview` (`0.5.0-preview.1`)
 - **Target Framework:** `net8.0`
 - **Namespace:** `CloudMigrationBridges.SecretsConfigKms`
-- **Dependencies:** `Google.Cloud.Kms.V1` `3.10.0`, `Google.Cloud.SecretManager.V1` `2.5.0`, `CloudMigrationBridges.Core`
+- **Dependencies:** `Google.Cloud.Kms.V1`, `Google.Cloud.SecretManager.V1`, `CloudMigrationBridges.Core`
 
 ## Key APIs
 
@@ -17,7 +20,7 @@ Stage 2 .NET 8.0 wrapper (`0.5.0`) for AWS Secrets Manager / SSM Parameter Store
 
 ## Installing
 
-Packages are versioned `0.5.0` and ready for local packing pending NuGet.org publication.
+Packages are versioned `0.5.0-preview.1` (prerelease preview) and ready for local packing pending NuGet.org publication.
 
 ### Git Checkout + Project Reference
 
@@ -32,7 +35,7 @@ dotnet add path/to/YourApp.csproj reference \
 ```bash
 cd sdks/dotnet
 dotnet pack CloudMigrationBridges.sln --configuration Release --output ./nupkgs
-dotnet add path/to/YourApp.csproj package CloudMigrationBridges.SecretsConfigKms --version 0.5.0 --source ./sdks/dotnet/nupkgs
+dotnet add path/to/YourApp.csproj package CloudMigrationBridges.SecretsConfigKms --version 0.5.0-preview.1 --source ./sdks/dotnet/nupkgs
 ```
 
 Consumer `nuget.config` snippet:

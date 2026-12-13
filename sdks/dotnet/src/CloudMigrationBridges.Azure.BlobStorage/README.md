@@ -1,11 +1,14 @@
 # CloudMigrationBridges.Azure.BlobStorage
 
-Stage 2 .NET 8.0 wrapper (`0.5.0`) for Azure Blob Storage workloads backed by Google Cloud Storage (`Google.Cloud.Storage.V1`), providing lease handles, CRC64-NVME/MD5 checksums, page-range validation, block staging keys, and 4-layer audit attribution.
+> **Maturity: Preview (`0.5.0-preview.1`)** — `BlobServiceBridgeClient` currently exposes `UploadBlockBlob`, `ValidatePageRange`, `StageBlockKey`, `BlobLeaseHandle`, and `BlobBridgeChecksums`. `DownloadBlob`, `ListBlobs`, `DeleteBlob`, and `CommitBlockList` are **not yet wrapped** in .NET — use `client.NativeClient` (`Google.Cloud.Storage.V1.StorageClient`) or the Stage 1 Go `azure-blob-storage` sidecar for full blob operations.
+
+Stage 2 .NET 8.0 **preview** wrapper (`0.5.0-preview.1`) for Azure Blob Storage workloads backed by Google Cloud Storage (`Google.Cloud.Storage.V1`), providing lease handles, CRC64-NVME/MD5 checksums, page-range validation, block staging keys, and 4-layer audit attribution.
 
 - **Package ID:** `CloudMigrationBridges.Azure.BlobStorage`
+- **Maturity / Version:** `Preview` (`0.5.0-preview.1`)
 - **Target Framework:** `net8.0`
 - **Namespace:** `CloudMigrationBridges.Azure.BlobStorage`
-- **Dependencies:** `Google.Cloud.Storage.V1` `4.10.0`, `CloudMigrationBridges.Core`
+- **Dependencies:** `Google.Cloud.Storage.V1`, `CloudMigrationBridges.Core`
 
 ## Key APIs
 
@@ -17,7 +20,7 @@ Stage 2 .NET 8.0 wrapper (`0.5.0`) for Azure Blob Storage workloads backed by Go
 
 ## Installing
 
-Packages are versioned `0.5.0` and ready for local packing pending NuGet.org publication.
+Packages are versioned `0.5.0-preview.1` (prerelease preview) and ready for local packing pending NuGet.org publication.
 
 ### Git Checkout + Project Reference
 
@@ -32,7 +35,7 @@ dotnet add path/to/YourApp.csproj reference \
 ```bash
 cd sdks/dotnet
 dotnet pack CloudMigrationBridges.sln --configuration Release --output ./nupkgs
-dotnet add path/to/YourApp.csproj package CloudMigrationBridges.Azure.BlobStorage --version 0.5.0 --source ./sdks/dotnet/nupkgs
+dotnet add path/to/YourApp.csproj package CloudMigrationBridges.Azure.BlobStorage --version 0.5.0-preview.1 --source ./sdks/dotnet/nupkgs
 ```
 
 Consumer `nuget.config` snippet:

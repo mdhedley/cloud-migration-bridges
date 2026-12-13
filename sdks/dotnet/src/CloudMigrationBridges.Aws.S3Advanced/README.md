@@ -1,11 +1,14 @@
 # CloudMigrationBridges.Aws.S3Advanced
 
-Stage 2 .NET 8.0 wrapper (`0.5.0`) for AWS S3 Advanced workloads backed by Google Cloud Storage (`Google.Cloud.Storage.V1`), providing CRC32/CRC32C/CRC64-NVME checksum helpers, `aws-chunked` decoding, multipart validation, and 4-layer audit attribution.
+> **Maturity: Preview (`0.5.0-preview.1`)** — `S3BridgeClient` currently exposes **only** `ValidateMultipartParts`, `ForAuditActor`, and `NativeClient` alongside `S3BridgeChecksums` (`Crc32Base64`, `Crc32CBase64`, `Crc64NvmeS3Base64`, `StripAwsChunkedEncoding`, `DecodeAwsChunked`). S3 object I/O operations (`PutObject`, `GetObject`, `DeleteObject`, `DeleteObjects`, `ListObjectsV2`, `GetBucketTagging`, and multipart upload execution) are **not yet wrapped** in .NET — use `client.NativeClient` (`Google.Cloud.Storage.V1.StorageClient`) or the Stage 1 Go `aws-s3-advanced` sidecar for full object operations.
+
+Stage 2 .NET 8.0 **preview** wrapper (`0.5.0-preview.1`) for AWS S3 Advanced workloads backed by Google Cloud Storage (`Google.Cloud.Storage.V1`), providing CRC32/CRC32C/CRC64-NVME checksum helpers, `aws-chunked` decoding, multipart validation, and 4-layer audit attribution.
 
 - **Package ID:** `CloudMigrationBridges.Aws.S3Advanced`
+- **Maturity / Version:** `Preview` (`0.5.0-preview.1`)
 - **Target Framework:** `net8.0`
 - **Namespace:** `CloudMigrationBridges.Aws.S3Advanced`
-- **Dependencies:** `Google.Cloud.Storage.V1` `4.10.0`, `CloudMigrationBridges.Core`
+- **Dependencies:** `Google.Cloud.Storage.V1`, `CloudMigrationBridges.Core`
 
 ## Key APIs
 
@@ -17,7 +20,7 @@ Stage 2 .NET 8.0 wrapper (`0.5.0`) for AWS S3 Advanced workloads backed by Googl
 
 ## Installing
 
-Packages are versioned `0.5.0` and ready for local packing pending NuGet.org publication.
+Packages are versioned `0.5.0-preview.1` (prerelease preview) and ready for local packing pending NuGet.org publication.
 
 ### Git Checkout + Project Reference
 
@@ -32,7 +35,7 @@ dotnet add path/to/YourApp.csproj reference \
 ```bash
 cd sdks/dotnet
 dotnet pack CloudMigrationBridges.sln --configuration Release --output ./nupkgs
-dotnet add path/to/YourApp.csproj package CloudMigrationBridges.Aws.S3Advanced --version 0.5.0 --source ./sdks/dotnet/nupkgs
+dotnet add path/to/YourApp.csproj package CloudMigrationBridges.Aws.S3Advanced --version 0.5.0-preview.1 --source ./sdks/dotnet/nupkgs
 ```
 
 Consumer `nuget.config` snippet:
