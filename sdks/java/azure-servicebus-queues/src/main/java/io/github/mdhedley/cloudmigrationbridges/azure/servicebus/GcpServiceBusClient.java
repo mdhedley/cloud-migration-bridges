@@ -187,6 +187,23 @@ public final class GcpServiceBusClient extends BridgeClient<TopicAdminClient> im
         return Math.min(seconds, MAX_PUBSUB_ACK_DEADLINE_SECONDS);
     }
 
+    public static boolean isReservedApplicationProperty(String key) {
+        if (key == null) {
+            return false;
+        }
+        return key.startsWith("_sb_")
+                || key.startsWith("_bridge_")
+                || key.startsWith("googclient_")
+                || key.startsWith("x-bridge-")
+                || key.startsWith("_t.")
+                || key.startsWith("_qs_")
+                || key.equals("ce-actorsubject")
+                || key.equals("ce-id")
+                || key.equals("ce-subject")
+                || key.equals("content-type")
+                || key.equals("correlation-id");
+    }
+
     static String sanitizeId(String name) {
         return name.trim()
                 .toLowerCase(Locale.ROOT)
@@ -224,6 +241,12 @@ public final class GcpServiceBusClient extends BridgeClient<TopicAdminClient> im
             Objects.requireNonNull(messages, "messages must not be null");
             int total = 0;
             for (ServiceBusMessage m : messages) {
+                for (String k : m.applicationProperties().keySet()) {
+                    if (isReservedApplicationProperty(k)) {
+                        throw new ServiceBusBridgeException.InvalidArgumentException(
+                                "ApplicationProperty '" + k + "' is reserved for internal bridge metadata.", null);
+                    }
+                }
                 total += m.body().length;
             }
             if (total > MAX_MESSAGE_BYTES) {
@@ -377,16 +400,7 @@ public final class GcpServiceBusClient extends BridgeClient<TopicAdminClient> im
 
                 Map<String, String> appProps = new LinkedHashMap<>();
                 attrs.forEach((k, v) -> {
-                    if (!k.startsWith("_sb_")
-                            && !k.startsWith("_bridge_")
-                            && !k.startsWith("googclient_")
-                            && !k.startsWith("x-bridge-")
-                            && !k.startsWith("_t.")
-                            && !k.equals("ce-actorsubject")
-                            && !k.equals("ce-id")
-                            && !k.equals("ce-subject")
-                            && !k.equals("content-type")
-                            && !k.equals("correlation-id")) {
+                    if (!isReservedApplicationProperty(k)) {
                         appProps.put(k, v);
                     }
                 });

@@ -8,9 +8,12 @@ import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -24,7 +27,94 @@ public final class SecretsKmsCrypto {
     private static final Pattern ARN_SUFFIX = Pattern.compile("-[A-Za-z0-9]{6}$");
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    public static final int MIN_RECOVERY_WINDOW_DAYS = 7;
+    public static final int MAX_RECOVERY_WINDOW_DAYS = 30;
+    public static final int DEFAULT_RECOVERY_WINDOW_DAYS = 30;
+
     private SecretsKmsCrypto() {}
+
+    public static int validateDeleteSecretWindow(boolean forceDelete, Integer recoveryWindowInDays) {
+        if (forceDelete) {
+            if (recoveryWindowInDays != null) {
+                throw new IllegalArgumentException(
+                        "Cannot specify both ForceDeleteWithoutRecovery and RecoveryWindowInDays");
+            }
+            return 0;
+        }
+        if (recoveryWindowInDays == null) {
+            return DEFAULT_RECOVERY_WINDOW_DAYS;
+        }
+        int days = recoveryWindowInDays;
+        if (days < MIN_RECOVERY_WINDOW_DAYS || days > MAX_RECOVERY_WINDOW_DAYS) {
+            throw new IllegalArgumentException(
+                    "RecoveryWindowInDays must be between "
+                            + MIN_RECOVERY_WINDOW_DAYS
+                            + " and "
+                            + MAX_RECOVERY_WINDOW_DAYS);
+        }
+        return days;
+    }
+
+    public static String resolveSecretVersionRef(
+            String versionId, String versionStage, List<String> enabledVersions) {
+        String vid = versionId == null ? "" : versionId.trim();
+        if (!vid.isEmpty()) {
+            return vid;
+        }
+        String stage = versionStage == null ? "" : versionStage.trim();
+        if (stage.isEmpty() || "AWSCURRENT".equals(stage)) {
+            return "latest";
+        }
+        if ("AWSPREVIOUS".equals(stage)) {
+            Set<Integer> unique = new HashSet<>();
+            if (enabledVersions != null) {
+                for (String raw : enabledVersions) {
+                    if (raw == null) {
+                        continue;
+                    }
+                    String trimmed = raw.trim();
+                    int slash = trimmed.lastIndexOf('/');
+                    String seg = slash >= 0 ? trimmed.substring(slash + 1) : trimmed;
+                    if (isAsciiDigits(seg) && seg.length() <= 9) {
+                        int n = Integer.parseInt(seg);
+                        if (n > 0) {
+                            unique.add(n);
+                        }
+                    }
+                }
+            }
+            if (unique.size() < 2) {
+                throw new IllegalArgumentException("ResourceNotFoundException: no AWSPREVIOUS version exists");
+            }
+            List<Integer> sorted = new ArrayList<>(unique);
+            sorted.sort(Collections.reverseOrder());
+            return Integer.toString(sorted.get(1));
+        }
+        String lower = stage.toLowerCase(Locale.ROOT);
+        StringBuilder sb = new StringBuilder("stage-");
+        for (int i = 0; i < lower.length(); i++) {
+            char c = lower.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+                sb.append(c);
+            } else {
+                sb.append('-');
+            }
+        }
+        return sb.toString();
+    }
+
+    private static boolean isAsciiDigits(String s) {
+        if (s.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
+    }
 
     public record NormalizedName(String awsName, String gcpId) {}
 

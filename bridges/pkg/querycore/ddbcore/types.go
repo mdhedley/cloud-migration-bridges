@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/querycore/coretypes"
 )
@@ -265,6 +266,15 @@ func ValidateAndNormalize(av AttributeValue) (AttributeValue, error) {
 	return av, nil
 }
 
+// IsReservedAttributeName reports whether a top-level attribute name is reserved
+// for internal bridge storage metadata and cannot be written by user items.
+func IsReservedAttributeName(name string) bool {
+	return name == MetaFieldName ||
+		name == StrictRawFieldName ||
+		name == StrictVerFieldName ||
+		strings.HasPrefix(name, "_bridge_")
+}
+
 // ValidateAndNormalizeItem validates all attributes in item and returns a normalized copy.
 func ValidateAndNormalizeItem(item Item) (Item, error) {
 	if len(item) == 0 {
@@ -272,6 +282,12 @@ func ValidateAndNormalizeItem(item Item) (Item, error) {
 	}
 	out := make(Item, len(item))
 	for k, v := range item {
+		if k == "" {
+			return nil, validationErr("Attribute name cannot be empty")
+		}
+		if IsReservedAttributeName(k) {
+			return nil, validationErr(fmt.Sprintf("Attribute name %q is reserved for internal bridge metadata", k))
+		}
 		nv, err := ValidateAndNormalize(v)
 		if err != nil {
 			return nil, err
@@ -281,7 +297,7 @@ func ValidateAndNormalizeItem(item Item) (Item, error) {
 	return out, nil
 }
 
-// ValidateItem validates AttributeValues, rejects empty attribute names,
+// ValidateItem validates AttributeValues, rejects empty and reserved attribute names,
 // checks the 400 KiB item limit when strictLimit is true, and returns the byte size.
 func ValidateItem(item Item, strictLimit bool) (int, error) {
 	if len(item) == 0 {
@@ -291,6 +307,9 @@ func ValidateItem(item Item, strictLimit bool) (int, error) {
 	for k, v := range item {
 		if k == "" {
 			return 0, validationErr("Attribute name cannot be empty")
+		}
+		if IsReservedAttributeName(k) {
+			return 0, validationErr(fmt.Sprintf("Attribute name %q is reserved for internal bridge metadata", k))
 		}
 		if _, err := ValidateAndNormalize(v); err != nil {
 			return 0, err

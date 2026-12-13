@@ -105,5 +105,19 @@
         "expectError": true
       }
     ]
-  }
+  },
+  "reservedApplicationProperties": [
+    { "name": "sb_id", "key": "_sb_id", "isReserved": true },
+    { "name": "sb_subject", "key": "_sb_subject", "isReserved": true },
+    { "name": "sb_session_id", "key": "_sb_session_id", "isReserved": true },
+    { "name": "bridge_envelope", "key": "_bridge_envelope", "isReserved": true },
+    { "name": "bridge_custom", "key": "_bridge_custom", "isReserved": true },
+    { "name": "ce_id", "key": "ce-id", "isReserved": true },
+    { "name": "x_bridge_actor", "key": "x-bridge-actor", "isReserved": true },
+    { "name": "type_hint", "key": "_t.total", "isReserved": true },
+    { "name": "queue_storage_prefix", "key": "_qs_queue", "isReserved": true },
+    { "name": "plain_region", "key": "region", "isReserved": false },
+    { "name": "plain_order_id", "key": "order_id", "isReserved": false },
+    { "name": "plain_sb_without_leading_underscore", "key": "sb_id", "isReserved": false }
+  ]
 }

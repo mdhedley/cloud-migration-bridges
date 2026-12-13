@@ -6,6 +6,7 @@ import {
   ConfigurationClient,
   KMSClient,
   PrincipalCache,
+  SSMClient,
   SecretsKmsError,
   SecretsManagerClient,
   canonicalAad,
@@ -128,5 +129,112 @@ describe("secrets-config-kms Stage 2 SDK", () => {
     expect(delRes).toEqual({ key: "app:k", label: "prod" });
     expect(deleteSecret).toHaveBeenCalledTimes(1);
     await expect(ac.getConfigurationSetting("app:k", "prod")).rejects.toThrow(SecretsKmsError);
+  });
+
+  it("returns plaintext for SSM String parameters when WithDecryption=false and never synthesizes ENC:<name>", async () => {
+    const store = new Map<string, { labels: Record<string, string>; versions: Array<{ data: Buffer; state: string }> }>();
+    const makeErr = (msg: string, code: number): Error & { code: number } => {
+      const e = new Error(msg) as Error & { code: number };
+      e.code = code;
+      return e;
+    };
+    const fakeSm = {
+      createSecret: vi.fn(async (req: { parent: string; secretId: string; secret?: { labels?: Record<string, string> } }) => {
+        const name = `${req.parent}/secrets/${req.secretId}`;
+        if (store.has(name)) throw makeErr("ALREADY_EXISTS", 6);
+        store.set(name, { labels: { ...(req.secret?.labels ?? {}) }, versions: [] });
+        return [{ name }];
+      }),
+      getSecret: vi.fn(async (req: { name: string }) => {
+        const entry = store.get(req.name);
+        if (!entry) throw makeErr("NOT_FOUND", 5);
+        return [{ name: req.name, labels: entry.labels }];
+      }),
+      addSecretVersion: vi.fn(async (req: { parent: string; payload: { data: Buffer } }) => {
+        const entry = store.get(req.parent);
+        if (!entry) throw makeErr("NOT_FOUND", 5);
+        entry.versions.push({ data: Buffer.from(req.payload.data), state: "ENABLED" });
+        return [{ name: `${req.parent}/versions/${entry.versions.length}` }];
+      }),
+      listSecretVersions: vi.fn(async (req: { parent: string }) => {
+        const entry = store.get(req.parent);
+        if (!entry) throw makeErr("NOT_FOUND", 5);
+        return [
+          entry.versions.map((v, idx) => ({ name: `${req.parent}/versions/${idx + 1}`, state: v.state })).reverse(),
+        ];
+      }),
+      accessSecretVersion: vi.fn(async (req: { name: string }) => {
+        const [secretName, verRef] = req.name.split("/versions/");
+        const entry = store.get(secretName!);
+        if (!entry || entry.versions.length === 0) throw makeErr("NOT_FOUND", 5);
+        if (verRef === "latest") {
+          const enabled = [...entry.versions].reverse().find((v) => v.state === "ENABLED");
+          if (!enabled) throw makeErr("NOT_FOUND", 5);
+          return [{ payload: { data: enabled.data } }];
+        }
+        const idx = Number.parseInt(verRef!, 10) - 1;
+        const found = entry.versions[idx];
+        if (!found || found.state !== "ENABLED") throw makeErr("NOT_FOUND", 5);
+        return [{ payload: { data: found.data } }];
+      }),
+      updateSecret: vi.fn(async (req: { secret: { name: string; labels?: Record<string, string> } }) => {
+        const entry = store.get(req.secret.name);
+        if (!entry) throw makeErr("NOT_FOUND", 5);
+        entry.labels = { ...(req.secret.labels ?? {}) };
+        return [{ name: req.secret.name }];
+      }),
+      deleteSecret: vi.fn(async (req: { name: string }) => {
+        if (!store.has(req.name)) throw makeErr("NOT_FOUND", 5);
+        store.delete(req.name);
+        return [{}];
+      }),
+    } as unknown as SecretManagerServiceClient;
+
+    const ssm = new SSMClient(fakeSm, { projectId: "prod-proj" });
+    await ssm.putParameter({ Name: "/prod/api/endpoint", Value: "https://api.example.com", Type: "String" });
+
+    // WithDecryption omitted or false MUST return the real value for String parameters (never synthetic ENC:<name>)
+    const pDefault = await ssm.getParameter({ Name: "/prod/api/endpoint" });
+    const pFalse = await ssm.getParameter({ Name: "/prod/api/endpoint", WithDecryption: false });
+    expect((pDefault["Parameter"] as Record<string, unknown>)["Value"]).toBe("https://api.example.com");
+    expect((pFalse["Parameter"] as Record<string, unknown>)["Value"]).toBe("https://api.example.com");
+    expect(String((pFalse["Parameter"] as Record<string, unknown>)["Value"])).not.toBe(
+      Buffer.from("ENC:/prod/api/endpoint").toString("base64"),
+    );
+
+    // Cold client (no in-memory paramTypes) still reads plain String parameter value when WithDecryption=false
+    const coldSsm = new SSMClient(fakeSm, { projectId: "prod-proj" });
+    const pCold = await coldSsm.getParameter({ Name: "/prod/api/endpoint", WithDecryption: false });
+    expect((pCold["Parameter"] as Record<string, unknown>)["Value"]).toBe("https://api.example.com");
+
+    // SecureString with WithDecryption=false rejects explicitly instead of fabricating synthetic ENC:<name>
+    await ssm.putParameter({ Name: "/prod/db/password", Value: "s3cr3t", Type: "SecureString" });
+    await expect(
+      coldSsm.getParameter({ Name: "/prod/db/password", WithDecryption: false }),
+    ).rejects.toThrow(SecretsKmsError);
+    const pDec = await coldSsm.getParameter({ Name: "/prod/db/password", WithDecryption: true });
+    expect((pDec["Parameter"] as Record<string, unknown>)["Value"]).toBe("s3cr3t");
+
+    // SecretsManagerClient AWSPREVIOUS resolution & recovery-window deleteSecret
+    const sm = new SecretsManagerClient(fakeSm, { projectId: "prod-proj" });
+    store.set("projects/prod-proj/secrets/rot_--_key", {
+      labels: {},
+      versions: [{ data: Buffer.from("v1"), state: "ENABLED" }],
+    });
+    await expect(sm.getSecretValue({ SecretId: "rot/key", VersionStage: "AWSPREVIOUS" })).rejects.toThrow(
+      SecretsKmsError,
+    );
+    await sm.putSecretValue({ SecretId: "rot/key", SecretString: "v2" });
+    const prev = await sm.getSecretValue({ SecretId: "rot/key", VersionStage: "AWSPREVIOUS" });
+    expect(prev["SecretString"]).toBe("v1");
+    expect(prev["VersionId"]).toBe("1");
+
+    await sm.deleteSecret({ SecretId: "rot/key", RecoveryWindowInDays: 14 });
+    expect(fakeSm.deleteSecret).not.toHaveBeenCalled();
+    expect(fakeSm.updateSecret).toHaveBeenCalledTimes(1);
+    await expect(sm.getSecretValue({ SecretId: "rot/key" })).rejects.toThrow(SecretsKmsError);
+
+    await sm.deleteSecret({ SecretId: "rot/key", ForceDeleteWithoutRecovery: true });
+    expect(fakeSm.deleteSecret).toHaveBeenCalledTimes(1);
   });
 });

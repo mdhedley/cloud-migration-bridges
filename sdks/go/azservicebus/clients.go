@@ -258,6 +258,11 @@ func ClampAckDeadline(seconds int32) int32 {
 	return sbcore.ClampAckDeadline(seconds)
 }
 
+// IsReservedApplicationProperty reports whether key collides with bridge-internal Pub/Sub metadata.
+func IsReservedApplicationProperty(key string) bool {
+	return sbcore.IsInternalSBAttribute(key)
+}
+
 func sanitizeID(name string) string {
 	return sbcore.SanitizeID(name)
 }
@@ -308,6 +313,16 @@ func (c *Client) NewSender(queueOrTopicName string) *Sender {
 func (s *Sender) SendMessages(ctx context.Context, messages []Message) ([]string, error) {
 	total := 0
 	for _, m := range messages {
+		for k := range m.ApplicationProperties {
+			if IsReservedApplicationProperty(k) {
+				return nil, &BridgeError{
+					Code:       "InvalidArgument",
+					Message:    fmt.Sprintf("application property %q is reserved for internal bridge metadata", k),
+					StatusCode: 400,
+					Sentinel:   ErrInvalidArgument,
+				}
+			}
+		}
 		total += len(m.Body)
 	}
 	if total > MaxSBMessageBytes {

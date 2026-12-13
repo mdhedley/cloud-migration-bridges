@@ -59,6 +59,11 @@ type sbGolden struct {
 			ExpectError           bool           `json:"expectError"`
 		} `json:"cases"`
 	} `json:"sqlAction"`
+	ReservedApplicationProperties []struct {
+		Name       string `json:"name"`
+		Key        string `json:"key"`
+		IsReserved bool   `json:"isReserved"`
+	} `json:"reservedApplicationProperties"`
 }
 
 func loadSbGolden(t *testing.T) sbGolden {
@@ -176,6 +181,12 @@ func TestGoldenVectors(t *testing.T) {
 			if _, exists := updated.AppProperties[rk]; exists {
 				t.Errorf("sqlAction/%s expected %q removed", tc.Name, rk)
 			}
+		}
+	}
+
+	for _, tc := range g.ReservedApplicationProperties {
+		if got := IsReservedApplicationProperty(tc.Key); got != tc.IsReserved {
+			t.Errorf("reservedAppProp/%s (%q): got %v, want %v", tc.Name, tc.Key, got, tc.IsReserved)
 		}
 	}
 }

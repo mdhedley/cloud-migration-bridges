@@ -64,5 +64,35 @@ public sealed class GoldenVectorTests
             byte[] blob = Convert.FromBase64String(c.GetProperty("blobBase64").GetString()!);
             Assert.Throws<FormatException>(() => SecretsKmsCrypto.UnwrapGkms(blob));
         }
+
+        foreach (var c in root.GetProperty("deleteSecretRecoveryWindow").EnumerateArray())
+        {
+            bool force = c.GetProperty("forceDelete").GetBoolean();
+            var winProp = c.GetProperty("recoveryWindowInDays");
+            int? window = winProp.ValueKind == JsonValueKind.Null ? null : winProp.GetInt32();
+            if (c.GetProperty("expectError").GetBoolean())
+            {
+                Assert.Throws<ArgumentException>(() => SecretsKmsCrypto.ValidateDeleteSecretWindow(force, window));
+            }
+            else
+            {
+                Assert.Equal(c.GetProperty("expectedDays").GetInt32(), SecretsKmsCrypto.ValidateDeleteSecretWindow(force, window));
+            }
+        }
+
+        foreach (var c in root.GetProperty("secretVersionResolution").EnumerateArray())
+        {
+            string vid = c.GetProperty("versionId").GetString()!;
+            string stage = c.GetProperty("versionStage").GetString()!;
+            var enabled = c.GetProperty("enabledVersions").EnumerateArray().Select(e => e.GetString()!).ToList();
+            if (c.GetProperty("expectError").GetBoolean())
+            {
+                Assert.Throws<InvalidOperationException>(() => SecretsKmsCrypto.ResolveSecretVersionRef(vid, stage, enabled));
+            }
+            else
+            {
+                Assert.Equal(c.GetProperty("expectedVersion").GetString()!, SecretsKmsCrypto.ResolveSecretVersionRef(vid, stage, enabled));
+            }
+        }
     }
 }

@@ -3,6 +3,64 @@ import { createHash, createHmac, randomBytes } from "node:crypto";
 const GKMS_MAGIC = Buffer.from("GKMS\x01", "latin1");
 const ARN_SUFFIX = /-[A-Za-z0-9]{6}$/;
 
+export const MIN_RECOVERY_WINDOW_DAYS = 7;
+export const MAX_RECOVERY_WINDOW_DAYS = 30;
+export const DEFAULT_RECOVERY_WINDOW_DAYS = 30;
+
+export function validateDeleteSecretWindow(
+  forceDelete = false,
+  recoveryWindowInDays?: number | null,
+): number {
+  if (forceDelete) {
+    if (recoveryWindowInDays !== undefined && recoveryWindowInDays !== null) {
+      throw new Error("Cannot specify both ForceDeleteWithoutRecovery and RecoveryWindowInDays");
+    }
+    return 0;
+  }
+  if (recoveryWindowInDays === undefined || recoveryWindowInDays === null) {
+    return DEFAULT_RECOVERY_WINDOW_DAYS;
+  }
+  if (!Number.isInteger(recoveryWindowInDays)) {
+    throw new Error("RecoveryWindowInDays must be an integer");
+  }
+  if (recoveryWindowInDays < MIN_RECOVERY_WINDOW_DAYS || recoveryWindowInDays > MAX_RECOVERY_WINDOW_DAYS) {
+    throw new Error(
+      `RecoveryWindowInDays must be between ${MIN_RECOVERY_WINDOW_DAYS} and ${MAX_RECOVERY_WINDOW_DAYS}`,
+    );
+  }
+  return recoveryWindowInDays;
+}
+
+export function resolveSecretVersionRef(
+  versionId = "",
+  versionStage = "AWSCURRENT",
+  enabledVersions: readonly string[] = [],
+): string {
+  const vid = versionId.trim();
+  if (vid) return vid;
+  const stage = versionStage.trim();
+  if (!stage || stage === "AWSCURRENT") return "latest";
+  if (stage === "AWSPREVIOUS") {
+    const nums = new Set<number>();
+    for (const raw of enabledVersions) {
+      const trimmed = raw.trim();
+      const slash = trimmed.lastIndexOf("/");
+      const seg = slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
+      if (/^\d+$/.test(seg)) {
+        const n = Number.parseInt(seg, 10);
+        if (n > 0) nums.add(n);
+      }
+    }
+    if (nums.size < 2) {
+      throw new Error("ResourceNotFoundException: no AWSPREVIOUS version exists for secret");
+    }
+    const sorted = Array.from(nums).sort((a, b) => b - a);
+    return String(sorted[1]);
+  }
+  const norm = stage.toLowerCase().replace(/[^a-z0-9_-]/g, "-");
+  return `stage-${norm}`;
+}
+
 export function appConfigSecretId(key: string, label?: string): string {
   const encode = (raw: string): string => {
     let out = "";
