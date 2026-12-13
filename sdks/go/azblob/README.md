@@ -1,10 +1,12 @@
 # `github.com/mdhedley/cloud-migration-bridges/sdks/go/azblob`
 
-Pure-Go Stage 2 source-compatible Azure Blob Storage wrapper around Google Cloud Storage (`*storage.Client` from `cloud.google.com/go/storage`).
+> **Maturity: Preview** — `Client` currently implements `UploadBlockBlob`, `DownloadBlob`, `ListBlobs`, `ValidatePageRange`, `ComposeTree`, and local `LeaseHandle` helpers. `DeleteBlob`, `StageBlock`, and `CommitBlockList` are **not yet wrapped** in Go — use `client.Native()` (`*storage.Client`) or the Stage 1 Go `azure-blob-storage` sidecar for uncovered blob operations.
+
+Pure-Go Stage 2 **preview** Azure Blob Storage wrapper around Google Cloud Storage (`*storage.Client` from `cloud.google.com/go/storage`).
 
 - **Repository:** [`https://github.com/mdhedley/cloud-migration-bridges`](https://github.com/mdhedley/cloud-migration-bridges)
 - **License:** Apache-2.0 ([`LICENSE`](../../../LICENSE))
-- **Release Status:** `v0.5.0` (currently untagged in git; requires `sdks/go/core` only)
+- **Maturity / Release Status:** **Preview** (`v0.5.0`, currently untagged in git; requires `sdks/go/core` only)
 
 ## Capabilities
 

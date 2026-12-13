@@ -8,7 +8,7 @@ Pure-Go Stage 2 source-compatible Azure Cosmos DB NoSQL and Azure Table Storage 
 
 ## Capabilities
 
-- `Client` (`NewClient`), `DatabaseClient`, `ContainerClient` (`CreateItem`, `UpsertItem`, `ReadItem`, `ReplaceItem`, `PatchItem`, `DeleteItem`, `QueryItems`, `ExecuteTransactionalBatch`), and `TableClient` (`CreateEntity`, `GetEntity`, `SubmitTransaction`).
+- `Client` (`NewClient`), `DatabaseClient`, `ContainerClient` (`CreateItem`, `UpsertItem`, `ReadItem`, `ReplaceItem`, `PatchItem`, `DeleteItem`, `QueryItems`, `ExecuteTransactionalBatch`), and `TableClient` (`CreateEntity`, `GetEntity`, `SubmitTransaction`; note `QueryEntities` is not yet wrapped on `TableClient` — use `NativeFirestore()` or the Stage 1 sidecar).
 - Cosmos SQL query execution and JSON Patch (`ExecuteCosmosSQL`, `ApplyPatch`, `PatchOp`).
 - 2 MiB Cosmos / >1 MiB Firestore overflow chunking (`OverflowMode`: `OverflowAutoChunk`, `OverflowReject413`, `EncodeCosmosDocumentWithOverflow`, `DocumentFieldsToCosmosItemWithFetcher`), TTL expiry (`IsDocExpired`), and key/ETag helpers (`CosmosDocID`, `TableDocID`, `FormatCosmosETag`, `ParseCosmosETag`, `FormatAzureTableETag`).
 - `BridgeError` / `BatchFailedError` sentinels, `NativeFirestore()` Stage 3 escape hatch, and `ForAuditActor` / `WithAuditActor` / `core.WithAuditActor` propagation.

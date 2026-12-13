@@ -1,10 +1,12 @@
 # `github.com/mdhedley/cloud-migration-bridges/sdks/go/secretskms`
 
-Pure-Go Stage 2 source-compatible AWS Secrets Manager and AWS KMS wrapper around GCP Secret Manager (`*secretmanager.Client` from `cloud.google.com/go/secretmanager/apiv1`) and Cloud KMS (`*kms.KeyManagementClient` from `cloud.google.com/go/kms/apiv1`).
+> **Maturity: Preview** — `Client` currently implements `GetSecretValue`, `KMSEncrypt`, and `KMSDecrypt` alongside `GKMS`/JCS crypto helpers and `PrincipalCache`. Secret writes (`PutSecretValue`, `CreateSecret`, `DeleteSecret`), SSM Parameter Store, Azure Key Vault, and Azure App Configuration methods are **not yet wrapped** in Go — use `client.Native()` (`*secretmanager.Client`), `client.NativeKMS()` (`*kms.KeyManagementClient`), or the Stage 1 Go `secrets-config-kms` sidecar.
+
+Pure-Go Stage 2 **preview** AWS Secrets Manager and AWS KMS wrapper around GCP Secret Manager (`*secretmanager.Client` from `cloud.google.com/go/secretmanager/apiv1`) and Cloud KMS (`*kms.KeyManagementClient` from `cloud.google.com/go/kms/apiv1`).
 
 - **Repository:** [`https://github.com/mdhedley/cloud-migration-bridges`](https://github.com/mdhedley/cloud-migration-bridges)
 - **License:** Apache-2.0 ([`LICENSE`](../../../LICENSE))
-- **Release Status:** `v0.5.0` (currently untagged in git; requires `sdks/go/core` only)
+- **Maturity / Release Status:** **Preview** (`v0.5.0`, currently untagged in git; requires `sdks/go/core` only)
 
 ## Capabilities
 

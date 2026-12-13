@@ -129,7 +129,24 @@
         "boto3.client('sns')"
       ],
       "stage2WrapperPackage": "cloud-migration-bridges-aws-sqs-sns",
-      "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.pubsub_v1.SubscriberClient"
+      "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.pubsub_v1.SubscriberClient",
+      "stage2Maturity": "ga",
+      "stage2ImplementedOperations": [
+        "SQS.GetQueueUrl",
+        "SQS.CreateQueue",
+        "SQS.SendMessage",
+        "SQS.SendMessageBatch",
+        "SQS.ReceiveMessage",
+        "SQS.DeleteMessage",
+        "SQS.ChangeMessageVisibility",
+        "SQS.PurgeQueue",
+        "SNS.CreateTopic",
+        "SNS.Subscribe",
+        "SNS.Publish",
+        "SNS.PublishBatch",
+        "SNS.ListTopics"
+      ],
+      "stage2CoverageNotes": "Full SQS and SNS data-plane wrapper plus Wasm SNS FilterPolicy evaluation and receipt codecs."
     },
     "typescript": {
       "packageNames": [
@@ -148,7 +165,23 @@
         "Consumer.create("
       ],
       "stage2WrapperPackage": "@cloud-migration-bridges/aws-sqs-sns",
-      "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
+      "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub",
+      "stage2Maturity": "ga",
+      "stage2ImplementedOperations": [
+        "SQS.GetQueueUrl",
+        "SQS.SendMessage",
+        "SQS.SendMessageBatch",
+        "SQS.ReceiveMessage",
+        "SQS.DeleteMessage",
+        "SQS.ChangeMessageVisibility",
+        "SQS.PurgeQueue",
+        "SNS.Publish"
+      ],
+      "stage2MissingOperations": [
+        "SNS.PublishBatch",
+        "SNS.Subscribe"
+      ],
+      "stage2CoverageNotes": "Core SQS data plane, SNS Publish, receipt codecs, and Wasm SNS FilterPolicy compilation; use .native Pub/Sub client or Stage 1 sidecar for SNS Subscribe/PublishBatch."
     },
     "java": {
       "packageNames": [
@@ -167,7 +200,23 @@
         "SnsClient.builder()"
       ],
       "stage2WrapperPackage": "io.github.mdhedley:aws-sqs-sns",
-      "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
+      "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher",
+      "stage2Maturity": "ga",
+      "stage2ImplementedOperations": [
+        "SQS.GetQueueUrl",
+        "SQS.SendMessage",
+        "SQS.SendMessageBatch",
+        "SQS.ReceiveMessage",
+        "SQS.DeleteMessage",
+        "SQS.ChangeMessageVisibility",
+        "SQS.PurgeQueue",
+        "SNS.Publish"
+      ],
+      "stage2MissingOperations": [
+        "SNS.PublishBatch",
+        "SNS.Subscribe"
+      ],
+      "stage2CoverageNotes": "Core SQS data plane, SNS Publish, receipt codecs, and Wasm SNS FilterPolicy compilation; use .nativeClient() or Stage 1 sidecar for SNS Subscribe/PublishBatch."
     },
     "csharp": {
       "packageNames": [
@@ -183,7 +232,23 @@
         "new AmazonSimpleNotificationServiceClient("
       ],
       "stage2WrapperPackage": "CloudMigrationBridges.Aws.SqsSns",
-      "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
+      "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient",
+      "stage2Maturity": "ga",
+      "stage2ImplementedOperations": [
+        "SQS.GetQueueUrl",
+        "SQS.SendMessageAsync",
+        "SQS.SendMessageBatchAsync",
+        "SQS.ReceiveMessageAsync",
+        "SQS.DeleteMessageAsync",
+        "SQS.ChangeMessageVisibilityAsync",
+        "SQS.PurgeQueue",
+        "SNS.PublishAsync"
+      ],
+      "stage2MissingOperations": [
+        "SNS.PublishBatch",
+        "SNS.Subscribe"
+      ],
+      "stage2CoverageNotes": "Core SQS data plane, SNS PublishAsync, receipt codecs, and Wasm SNS FilterPolicy compilation; use .NativeClient or Stage 1 sidecar for SNS Subscribe/PublishBatch."
     },
     "go": {
       "packageNames": [
@@ -199,7 +264,23 @@
         "sns.NewFromConfig("
       ],
       "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/awssqssns",
-      "nativeEscapeHatchType": "*pubsub.Client"
+      "nativeEscapeHatchType": "*pubsub.Client",
+      "stage2Maturity": "ga",
+      "stage2ImplementedOperations": [
+        "SQS.GetQueueURL",
+        "SQS.SendMessage",
+        "SQS.SendMessageBatch",
+        "SQS.ReceiveMessage",
+        "SQS.DeleteMessage",
+        "SQS.ChangeMessageVisibility",
+        "SQS.PurgeQueue",
+        "SNS.Publish"
+      ],
+      "stage2MissingOperations": [
+        "SNS.PublishBatch",
+        "SNS.Subscribe"
+      ],
+      "stage2CoverageNotes": "Core SQS data plane, SNS Publish, receipt codecs, and direct Go snscore filter evaluation; use .Native() or Stage 1 sidecar for SNS Subscribe/PublishBatch."
     }
   },
   "operations": [

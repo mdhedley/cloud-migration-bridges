@@ -46,6 +46,8 @@ To release Go SDK module tags (`sdks/go/*`) for `v0.6.0`, use [`scripts/tag_go_m
 
 ## 2. Stage 2 SDK Registry Setup (`v0.6.0`)
 
+> **Preview Status for Partial Wrappers (`v0.6.0` Publish Gate):** Before publishing packages to public registries, verify per-language maturity in [`sdks/README.md`](../../sdks/README.md#per-language-stage-2-maturity--implemented-operation-coverage) and `manifests/*.manifest.json` (`stage2Maturity` / `stage2ImplementedOperations`). Partial `.NET` wrappers (`CloudMigrationBridges.Aws.DynamoDb`, `CloudMigrationBridges.Aws.S3Advanced`, `CloudMigrationBridges.Azure.BlobStorage`, `CloudMigrationBridges.SecretsConfigKms`) carry `-preview.1` prerelease versions, `[Preview]` descriptions, and `preview` NuGet tags; partial `Go` modules (`awsdynamodb`, `s3adv`, `secretskms`, `azblob`) and partial `Java`/`TypeScript` wrappers are explicitly documented as **Preview** with their implemented operation subsets.
+
 All 4 non-Go Stage 2 workspaces are automated via [`.github/workflows/publish-sdks.yml`](../../.github/workflows/publish-sdks.yml).
 
 ### Dry-Run Validation (No Credentials Required)
