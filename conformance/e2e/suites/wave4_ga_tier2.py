@@ -911,19 +911,19 @@ def _t1_f28_01(ctx: TestContext) -> None:
         if "mockgcp-" in raw_payloads:
             ctx.assert_in("mockgcp-anthropic-stream", raw_payloads, f"Bedrock ConverseStream ({model_id}) expected Anthropic SSE translation")
 
-    # 2. AOAI gpt-4o /chat/completions SSE + native gpt-6-luna /openai/v1/responses -> /publishers/openai/v1/responses
+    # 2. AOAI gpt-6.1-sol /chat/completions SSE + native gpt-6-luna /openai/v1/responses -> /publishers/openai/v1/responses
     r_aoai = ctx.http_request(
         "POST",
-        ctx.url("genai-bedrock-aoai", "/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21", subservice_env="AZURE_OPENAI_ENDPOINT"),
+        ctx.url("genai-bedrock-aoai", "/openai/deployments/gpt-6.1-sol/chat/completions?api-version=2024-10-21", subservice_env="AZURE_OPENAI_ENDPOINT"),
         headers=auth,
         body=json.dumps({"messages": [{"role": "user", "content": "hi"}], "stream": True}),
     )
-    ctx.assert_status(r_aoai, 200, "Azure OpenAI gpt-4o SSE chat completions")
+    ctx.assert_status(r_aoai, 200, "Azure OpenAI gpt-6.1-sol SSE chat completions")
     ctx.assert_header(r_aoai, "content-type", contains="text/event-stream")
     events, saw_done = wire.parse_sse_stream(r_aoai.text())
     ctx.assert_true(len(events) >= 1, "Azure OpenAI SSE must emit >=1 data chunk")
     ctx.assert_true(saw_done, "Azure OpenAI SSE must terminate with data: [DONE]")
-    ctx.assert_not_in("mockgcp-stream-chunk", r_aoai.text(), "AOAI gpt-4o must hit OpenAI Publisher, not Gemini")
+    ctx.assert_not_in("mockgcp-stream-chunk", r_aoai.text(), "AOAI gpt-6.1-sol must hit OpenAI Publisher, not Gemini")
 
     r_resp = ctx.http_request(
         "POST",
@@ -966,6 +966,7 @@ def _t1_f28_01(ctx: TestContext) -> None:
                         "BRIDGE_PUBLIC_ENDPOINT": f"http://{addr}",
                         "MOCKGCP_ENDPOINT": mock_ep,
                         "AUTH_MODE": "WORKLOAD_PASSTHROUGH",
+                        "ENABLE_OPENAI_UPGRADE_MAP": "true",
                         "MODEL_ROUTING_MAP": json.dumps(
                             {
                                 "amazon.nova-pro-v1:0": "gemini-4-hydrogen",
@@ -1005,6 +1006,16 @@ def _t1_f28_01(ctx: TestContext) -> None:
                         body=json.dumps({"messages": [{"role": "user", "content": [{"text": "Opt-in Nova"}]}]}),
                     )
                     ctx.assert_status(r_opt_nova, 200, "MODEL_ROUTING_MAP opt-in amazon.nova-pro-v1:0 -> gemini-4-hydrogen")
+                    ctx.assert_header(r_opt_nova, "x-bridge-resolved-model", expected="gemini-4-hydrogen")
+
+                    r_opt_gpt4o = ctx.http_request(
+                        "POST",
+                        f"{base_url}/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21",
+                        headers=auth,
+                        body=json.dumps({"messages": [{"role": "user", "content": "Opt-in gpt-4o"}]}),
+                    )
+                    ctx.assert_status(r_opt_gpt4o, 200, "ENABLE_OPENAI_UPGRADE_MAP opt-in gpt-4o -> gpt-6.1-sol")
+                    ctx.assert_header(r_opt_gpt4o, "x-bridge-resolved-model", expected="gpt-6.1-sol")
 
                     r_opt_emb = ctx.http_request(
                         "POST",
@@ -1013,6 +1024,7 @@ def _t1_f28_01(ctx: TestContext) -> None:
                         body=json.dumps({"input": "opt-in embedding"}),
                     )
                     ctx.assert_status(r_opt_emb, 200, "MODEL_ROUTING_MAP opt-in text-embedding-3-small -> gemini-embedding-2")
+                    ctx.assert_header(r_opt_emb, "x-bridge-resolved-model", expected="gemini-embedding-2")
                     emb_data = r_opt_emb.json_dict().get("data") or []
                     ctx.assert_true(len(emb_data) == 1 and len(emb_data[0].get("embedding", [])) == 1536, "MODEL_ROUTING_MAP opt-in embedding dims=1536")
                 finally:
@@ -1206,7 +1218,7 @@ def _t2_f28_01(ctx: TestContext) -> None:
 
     r_aoai = ctx.http_request(
         "POST",
-        ctx.url("genai-bedrock-aoai", "/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21", subservice_env="AZURE_OPENAI_ENDPOINT"),
+        ctx.url("genai-bedrock-aoai", "/openai/deployments/gpt-6.1-sol/chat/completions?api-version=2024-10-21", subservice_env="AZURE_OPENAI_ENDPOINT"),
         headers=auth,
         body=json.dumps({"messages": [{"role": "user", "content": injection}]}),
     )
@@ -1249,6 +1261,16 @@ def _t2_f28_01(ctx: TestContext) -> None:
     ctx.assert_status(r_unmapped_emb, 404, "Unmapped AOAI text-embedding-3-small must fail closed 404")
     ctx.assert_header(r_unmapped_emb, "x-bridge-error-origin", expected="bridge-semantic-strict")
     ctx.assert_in("DeploymentNotFound", r_unmapped_emb.text(), "AOAI unmapped embeddings error code")
+
+    r_priorgen_gpt4o = ctx.http_request(
+        "POST",
+        ctx.url("genai-bedrock-aoai", "/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21", subservice_env="AZURE_OPENAI_ENDPOINT"),
+        headers=auth,
+        body=json.dumps({"messages": [{"role": "user", "content": "hello"}]}),
+    )
+    ctx.assert_status(r_priorgen_gpt4o, 404, "Default prior-gen AOAI gpt-4o must fail closed 404 without opt-in")
+    ctx.assert_header(r_priorgen_gpt4o, "x-bridge-error-origin", expected="bridge-semantic-strict")
+    ctx.assert_in("ENABLE_OPENAI_UPGRADE_MAP", r_priorgen_gpt4o.text(), "Prior-gen OpenAI error must name ENABLE_OPENAI_UPGRADE_MAP")
 
 
 def _t2_f28_02(ctx: TestContext) -> None:

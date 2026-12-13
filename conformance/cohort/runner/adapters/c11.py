@@ -57,7 +57,7 @@ def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
     aoai_reply = ctx.http_request(
         "genai-bedrock-aoai",
         "POST",
-        "/openai/deployments/gpt-4o-mini/chat/completions?api-version=2024-10-21",
+        "/openai/deployments/gpt-6-luna/chat/completions?api-version=2024-10-21",
         headers={**auth, "Content-Type": "application/json"},
         body=json.dumps(
             {
@@ -67,7 +67,7 @@ def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
         ),
         timeout=60.0,
     )
-    ctx.assert_status(aoai_reply, 200, "C-11 AOAI gpt-4o-mini chat/completions -> OpenAI Publisher")
+    ctx.assert_status(aoai_reply, 200, "C-11 AOAI gpt-6-luna chat/completions -> OpenAI Publisher")
 
     responses_reply = ctx.http_request(
         "genai-bedrock-aoai",

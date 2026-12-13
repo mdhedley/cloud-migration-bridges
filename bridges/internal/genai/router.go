@@ -340,6 +340,12 @@ func operationNameForPath(lowerPath string) string {
 	}
 }
 
+func setResolvedModelHeader(w http.ResponseWriter, route RouteTarget) {
+	if route.Mapped && route.ModelName != "" {
+		w.Header().Set(HeaderBridgeResolvedModel, route.ModelName)
+	}
+}
+
 func writeJSONResponse(w http.ResponseWriter, status int, payload any, extraHeaders map[string]string) {
 	raw, _ := json.Marshal(payload)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")

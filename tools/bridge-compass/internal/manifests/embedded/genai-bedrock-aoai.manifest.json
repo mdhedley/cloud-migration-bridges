@@ -80,7 +80,7 @@
         "aiplatform.googleapis.com",
         "modelarmor.googleapis.com"
       ],
-      "whenToUse": "Default production profile enforcing strict 4-tier zero-forced-migration routing: same-family Anthropic Claude (4.x/5.x) via :rawPredict/:streamRawPredict on global, OpenAI GPT-6 & prior-gen models via /publishers/openai/v1/responses on global, Bedrock OpenAI MaaS via /endpoints/openapi/chat/completions, direct exact GCP model pass-through (Gemini 4 default tier & gemini-embedding-2), explicit MODEL_ROUTING_MAP opt-in, and fail-closed Unsupported rejections with Model Armor guardrails.",
+      "whenToUse": "Default production profile enforcing strict 4-tier zero-forced-migration routing: same-family Anthropic Claude (4.x/5.x) via :rawPredict/:streamRawPredict on global, matching-weights OpenAI GPT-6 via /publishers/openai/v1/responses on global (prior-gen OpenAI fails closed unless ENABLE_OPENAI_UPGRADE_MAP=true or MODEL_ROUTING_MAP is set), Bedrock OpenAI MaaS via /endpoints/openapi/chat/completions, direct exact GCP model pass-through (Gemini 4 default tier & gemini-embedding-2), explicit MODEL_ROUTING_MAP opt-in, X-Bridge-Resolved-Model transparency header on mapped routes, and fail-closed Unsupported rejections with Model Armor guardrails.",
       "leastPrivilegeIamRoles": [
         "roles/aiplatform.user",
         "roles/modelarmor.user"
@@ -246,8 +246,8 @@
       "subService": "AzureOpenAI",
       "plane": "data",
       "status": "supported",
-      "gcpMapping": "Vertex AI OpenAI Publisher /publishers/openai/v1/responses (global, gpt-6* & same-family gpt-4o/4.1/5/o1/o3 translations), /endpoints/openapi/chat/completions (MaaS), :rawPredict (Claude), or :generateContent (direct Gemini 4)",
-      "notes": "Translates /chat/completions <-> /publishers/openai/v1/responses (store: false, tools, structured outputs, SSE [DONE]), enforces 400 content_filter Model Armor blocks, and fails closed (404 DeploymentNotFound, bridge-semantic-strict) on unmapped deployments."
+      "gcpMapping": "Vertex AI OpenAI Publisher /publishers/openai/v1/responses (global, gpt-6* matching weights by default; opt-in ENABLE_OPENAI_UPGRADE_MAP=true or MODEL_ROUTING_MAP for prior-gen gpt-4o/4.1/5/o1/o3), /endpoints/openapi/chat/completions (MaaS), :rawPredict (Claude), or :generateContent (direct Gemini 4)",
+      "notes": "Translates /chat/completions <-> /publishers/openai/v1/responses (store: false, tools, structured outputs, SSE [DONE]), emits X-Bridge-Resolved-Model whenever a model mapping occurs, enforces 400 content_filter Model Armor blocks, and fails closed (404 DeploymentNotFound, bridge-semantic-strict) on unmapped or prior-gen deployments."
     },
     {
       "operation": "ResponsesCreate",
