@@ -12,7 +12,7 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven.compiler.release>21</maven.compiler.release>
         <canary.build.dir>${project.basedir}/target</canary.build.dir>
-        <aws.sdk.version>2.59.16</aws.sdk.version>
+        <aws.sdk.version>2.60.0</aws.sdk.version>
         <azure.cosmos.version>4.83.0</azure.cosmos.version>
         <azure.servicebus.version>7.19.1</azure.servicebus.version>
         <azure.storage.blob.version>12.37.2</azure.storage.blob.version>
