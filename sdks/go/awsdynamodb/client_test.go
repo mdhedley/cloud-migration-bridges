@@ -12,6 +12,7 @@ import (
 
 	"github.com/mdhedley/cloud-migration-bridges/sdks/go/awsdynamodb"
 	"github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
+	"google.golang.org/api/option"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -127,7 +128,10 @@ func (t *memTx) Delete(ctx context.Context, col, id string) error {
 }
 
 func TestNativeFirestoreEscapeHatchOffline(t *testing.T) {
-	c, err := awsdynamodb.NewClient(context.Background(), awsdynamodb.Options{ProjectID: "test-proj"})
+	c, err := awsdynamodb.NewClient(context.Background(), awsdynamodb.Options{
+		ProjectID:     "test-proj",
+		ClientOptions: []option.ClientOption{option.WithoutAuthentication()},
+	})
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
@@ -137,6 +141,13 @@ func TestNativeFirestoreEscapeHatchOffline(t *testing.T) {
 	}
 	if c.SchemaMode() != core.BilingualNative {
 		t.Fatalf("SchemaMode = %v, want BilingualNative", c.SchemaMode())
+	}
+
+	// Production constructor must require ProjectID (no hidden test defaults).
+	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
+	t.Setenv("GCP_PROJECT", "")
+	if _, err := awsdynamodb.NewClient(context.Background(), awsdynamodb.Options{Backend: newMemBackend()}); err == nil {
+		t.Fatal("expected error when ProjectID and env vars are empty")
 	}
 }
 

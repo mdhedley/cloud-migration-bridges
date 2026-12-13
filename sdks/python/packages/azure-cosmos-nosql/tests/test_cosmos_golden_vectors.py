@@ -48,4 +48,9 @@ def test_tier_a_golden_vectors() -> None:
 
     for c in vec["deterministicRid"]:
         got = deterministic_rid("doc", c["databaseId"], c["containerId"], c["docId"])
-        assert got == c["expectedStage2Rid"], c["name"]
+        assert got == c["expectedStage1Rid"], c["name"]
+        assert len(got) == 24, c["name"]
+
+    for c in vec["deterministicRidHierarchy"]:
+        got = deterministic_rid(*c["parts"])
+        assert got == c["expectedRid"], c["name"]

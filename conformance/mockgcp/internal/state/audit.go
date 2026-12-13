@@ -3,6 +3,7 @@ package state
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -11,6 +12,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 )
 
 const defaultMaxAuditRecords = 4096
@@ -187,6 +191,132 @@ func (s *AuditStore) CaptureHTTPRequest(r *http.Request, service string, statusC
 		rec.CloudEvents = ce
 	}
 	s.Append(rec)
+}
+
+// CaptureGRPCRequest extracts Layer 1/2/3 audit attribution metadata from an
+// incoming gRPC context and appends an AuditRecord.
+func (s *AuditStore) CaptureGRPCRequest(ctx context.Context, fullMethod, service string, grpcCode codes.Code) {
+	custom := make(map[string]string)
+	ce := make(map[string]string)
+	var actor, reqReason, traceparent, cloudTrace, authHeader string
+
+	if md, ok := metadata.FromIncomingContext(ctx); ok {
+		for k, vals := range md {
+			if len(vals) == 0 {
+				continue
+			}
+			lk := strings.ToLower(k)
+			val := vals[0]
+			switch {
+			case lk == "x-goog-request-reason":
+				reqReason = val
+			case lk == "traceparent":
+				traceparent = val
+			case lk == "x-cloud-trace-context":
+				cloudTrace = val
+			case lk == "authorization":
+				authHeader = val
+			case strings.HasPrefix(lk, "x-goog-custom-audit-"):
+				custom[lk] = val
+				if lk == "x-goog-custom-audit-actor" && actor == "" {
+					actor = val
+				}
+			case strings.HasPrefix(lk, "ce-"):
+				ce[lk] = val
+				if lk == "ce-actorsubject" && actor == "" {
+					actor = val
+				}
+			case lk == "x-bridge-audit-actor":
+				custom[lk] = val
+				if actor == "" {
+					actor = val
+				}
+			}
+		}
+	}
+
+	if actor == "" && reqReason != "" {
+		for _, part := range strings.Split(reqReason, ";") {
+			if strings.HasPrefix(part, "actor=") {
+				actor = strings.TrimPrefix(part, "actor=")
+				break
+			}
+		}
+	}
+
+	traceID := extractTraceID(traceparent, cloudTrace, reqReason)
+	principalSub := extractPrincipalFromAuth(authHeader)
+	if actor == "" && principalSub != "" {
+		actor = principalSub
+	}
+
+	httpStatus := http.StatusOK
+	errCode := ""
+	if grpcCode != codes.OK {
+		errCode = strings.ToUpper(grpcCode.String())
+		httpStatus = DefaultHTTPStatusForCode(grpcCodeToCanonicalName(grpcCode))
+	}
+
+	rec := AuditRecord{
+		Timestamp:     time.Now().UTC().Format(time.RFC3339Nano),
+		Method:        "GRPC",
+		Path:          fullMethod,
+		Service:       service,
+		StatusCode:    httpStatus,
+		ErrorCode:     errCode,
+		RequestReason: reqReason,
+		Actor:         actor,
+		PrincipalSub:  principalSub,
+		TraceID:       traceID,
+		Traceparent:   traceparent,
+		CloudTrace:    cloudTrace,
+	}
+	if len(custom) > 0 {
+		rec.CustomAudit = custom
+	}
+	if len(ce) > 0 {
+		rec.CloudEvents = ce
+	}
+	s.Append(rec)
+}
+
+func grpcCodeToCanonicalName(c codes.Code) string {
+	switch c {
+	case codes.Canceled:
+		return "CANCELLED"
+	case codes.Unknown:
+		return "UNKNOWN"
+	case codes.InvalidArgument:
+		return "INVALID_ARGUMENT"
+	case codes.DeadlineExceeded:
+		return "DEADLINE_EXCEEDED"
+	case codes.NotFound:
+		return "NOT_FOUND"
+	case codes.AlreadyExists:
+		return "ALREADY_EXISTS"
+	case codes.PermissionDenied:
+		return "PERMISSION_DENIED"
+	case codes.ResourceExhausted:
+		return "RESOURCE_EXHAUSTED"
+	case codes.FailedPrecondition:
+		return "FAILED_PRECONDITION"
+	case codes.Aborted:
+		return "ABORTED"
+	case codes.OutOfRange:
+		return "OUT_OF_RANGE"
+	case codes.Unimplemented:
+		return "UNIMPLEMENTED"
+	case codes.Internal:
+		return "INTERNAL"
+	case codes.Unavailable:
+		return "UNAVAILABLE"
+	case codes.DataLoss:
+		return "DATA_LOSS"
+	case codes.Unauthenticated:
+		return "UNAUTHENTICATED"
+	default:
+		return "UNAVAILABLE"
+	}
 }
 
 // IngestPayload parses either a single JSON object, a JSON array of records,

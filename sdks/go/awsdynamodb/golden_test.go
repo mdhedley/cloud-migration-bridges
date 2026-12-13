@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/querycore/batchcodec"
@@ -40,6 +42,22 @@ type ddbGolden struct {
 			ExpectError bool            `json:"expectError"`
 		} `json:"invalidItems"`
 	} `json:"itemBilingualRoundTrip"`
+	StaleMetaCases []struct {
+		Name         string          `json:"name"`
+		Fields       json.RawMessage `json:"fields"`
+		ExpectedItem json.RawMessage `json:"expectedItem"`
+	} `json:"staleMetaCases"`
+	SetDedupCases []struct {
+		Name         string          `json:"name"`
+		InputItem    json.RawMessage `json:"inputItem"`
+		ExpectedItem json.RawMessage `json:"expectedItem"`
+	} `json:"setDedupCases"`
+	FloatFormattingCases []struct {
+		Name     string  `json:"name"`
+		Value    float64 `json:"value"`
+		Expected string  `json:"expected"`
+	} `json:"floatFormattingCases"`
+	FloatRoundTripItem json.RawMessage `json:"floatRoundTripItem"`
 }
 
 func loadDdbGolden(t *testing.T) ddbGolden {
@@ -138,5 +156,128 @@ func TestGoldenVectors(t *testing.T) {
 		if (err != nil) != inv.ExpectError {
 			t.Errorf("%s: err=%v, expectError=%v", inv.Name, err, inv.ExpectError)
 		}
+	}
+
+	for _, tc := range g.StaleMetaCases {
+		dec := json.NewDecoder(strings.NewReader(string(tc.Fields)))
+		dec.UseNumber()
+		var rawFields map[string]any
+		if err := dec.Decode(&rawFields); err != nil {
+			t.Fatalf("%s decode fields: %v", tc.Name, err)
+		}
+		got, err := awsdynamodb.DocumentFieldsToItem(normalizeSDKGoldenFields(rawFields))
+		if err != nil {
+			t.Fatalf("%s DocumentFieldsToItem: %v", tc.Name, err)
+		}
+		ebv, err := batchcodec.DecodeJSONValue(tc.ExpectedItem)
+		if err != nil {
+			t.Fatalf("%s decode expectedItem: %v", tc.Name, err)
+		}
+		want, err := ddbcore.BatchValueToWireItem(ebv)
+		if err != nil {
+			t.Fatalf("%s BatchValueToWireItem: %v", tc.Name, err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s mismatch:\ngot:  %#v\nwant: %#v", tc.Name, got, want)
+		}
+	}
+
+	for _, tc := range g.SetDedupCases {
+		ibv, err := batchcodec.DecodeJSONValue(tc.InputItem)
+		if err != nil {
+			t.Fatalf("%s decode inputItem: %v", tc.Name, err)
+		}
+		inItem, err := ddbcore.BatchValueToWireItem(ibv)
+		if err != nil {
+			t.Fatalf("%s inputItem: %v", tc.Name, err)
+		}
+		ebv, err := batchcodec.DecodeJSONValue(tc.ExpectedItem)
+		if err != nil {
+			t.Fatalf("%s decode expectedItem: %v", tc.Name, err)
+		}
+		want, err := ddbcore.BatchValueToWireItem(ebv)
+		if err != nil {
+			t.Fatalf("%s expectedItem: %v", tc.Name, err)
+		}
+		fields, err := awsdynamodb.ItemToDocumentFields(inItem, core.BilingualNative, true)
+		if err != nil {
+			t.Fatalf("%s ItemToDocumentFields: %v", tc.Name, err)
+		}
+		got, err := awsdynamodb.DocumentFieldsToItem(fields)
+		if err != nil {
+			t.Fatalf("%s DocumentFieldsToItem: %v", tc.Name, err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s mismatch:\ngot:  %#v\nwant: %#v", tc.Name, got, want)
+		}
+	}
+
+	for _, tc := range g.FloatFormattingCases {
+		if got := awsdynamodb.FormatFloatGoG(tc.Value); got != tc.Expected {
+			t.Errorf("%s FormatFloatGoG(%v) = %q, want %q", tc.Name, tc.Value, got, tc.Expected)
+		}
+		gotItem, err := awsdynamodb.DocumentFieldsToItem(map[string]any{"v": tc.Value})
+		if err != nil {
+			t.Fatalf("%s DocumentFieldsToItem: %v", tc.Name, err)
+		}
+		if gotItem["v"].N == nil || *gotItem["v"].N != tc.Expected {
+			t.Errorf("%s DocumentFieldsToItem float %v = %#v, want %q", tc.Name, tc.Value, gotItem["v"], tc.Expected)
+		}
+	}
+
+	if len(g.FloatRoundTripItem) > 0 {
+		fbv, err := batchcodec.DecodeJSONValue(g.FloatRoundTripItem)
+		if err != nil {
+			t.Fatalf("DecodeJSONValue floatRoundTripItem: %v", err)
+		}
+		fitem, err := ddbcore.BatchValueToWireItem(fbv)
+		if err != nil {
+			t.Fatalf("BatchValueToWireItem floatRoundTripItem: %v", err)
+		}
+		fields, err := awsdynamodb.ItemToDocumentFields(fitem, core.BilingualNative, true)
+		if err != nil {
+			t.Fatalf("ItemToDocumentFields floatRoundTripItem: %v", err)
+		}
+		got, err := awsdynamodb.DocumentFieldsToItem(fields)
+		if err != nil {
+			t.Fatalf("DocumentFieldsToItem floatRoundTripItem: %v", err)
+		}
+		if !reflect.DeepEqual(got, fitem) {
+			t.Errorf("floatRoundTripItem mismatch:\ngot:  %#v\nwant: %#v", got, fitem)
+		}
+	}
+}
+
+func normalizeSDKGoldenFields(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = normalizeSDKGoldenVal(v)
+	}
+	return out
+}
+
+func normalizeSDKGoldenVal(v any) any {
+	switch tv := v.(type) {
+	case json.Number:
+		s := tv.String()
+		if !strings.ContainsAny(s, ".eE") {
+			if iv, err := strconv.ParseInt(s, 10, 64); err == nil {
+				return iv
+			}
+		}
+		if fv, err := tv.Float64(); err == nil {
+			return fv
+		}
+		return s
+	case map[string]any:
+		return normalizeSDKGoldenFields(tv)
+	case []any:
+		arr := make([]any, len(tv))
+		for i, el := range tv {
+			arr[i] = normalizeSDKGoldenVal(el)
+		}
+		return arr
+	default:
+		return v
 	}
 }

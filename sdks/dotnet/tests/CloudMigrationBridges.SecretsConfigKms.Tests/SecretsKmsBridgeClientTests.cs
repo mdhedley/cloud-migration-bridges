@@ -40,9 +40,12 @@ public class SecretsKmsBridgeClientTests
     [Fact]
     public void DoubleDisposeAndPrincipalAclDenyWorkOffline()
     {
-        using var baseClient = SecretsKmsBridgeClient.CreateOfflineUnauthenticated();
+        using var baseClient = SecretsKmsBridgeClient.CreateOfflineUnauthenticated("test-project", "127.0.0.1:1");
         using var denied = baseClient.ForAuditActor(new AuditActor { Actor = "tenant-b-denied@corp.com" });
         Assert.Throws<UnauthorizedAccessException>(() => denied.GetSecretValue("e2e/tenant-a-secret"));
+
+        Assert.Throws<ArgumentException>(() => SecretsKmsBridgeClient.CreateOfflineUnauthenticated("", "127.0.0.1:1"));
+        Assert.Throws<ArgumentException>(() => SecretsKmsBridgeClient.CreateOfflineUnauthenticated("test-project", ""));
 
         denied.Dispose();
         denied.Dispose();

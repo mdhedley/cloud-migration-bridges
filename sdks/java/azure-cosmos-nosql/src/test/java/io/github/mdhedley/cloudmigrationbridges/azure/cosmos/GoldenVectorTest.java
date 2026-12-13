@@ -66,7 +66,17 @@ final class GoldenVectorTest {
                     c.get("databaseId").asText(),
                     c.get("containerId").asText(),
                     c.get("docId").asText());
-            assertEquals(c.get("expectedStage2Rid").asText(), rid, c.get("name").asText());
+            assertEquals(c.get("expectedStage1Rid").asText(), rid, c.get("name").asText());
+            assertEquals(24, rid.length(), c.get("name").asText());
+        }
+
+        for (JsonNode c : vec.get("deterministicRidHierarchy")) {
+            JsonNode partsNode = c.get("parts");
+            String[] parts = new String[partsNode.size()];
+            for (int i = 0; i < partsNode.size(); i++) {
+                parts[i] = partsNode.get(i).asText();
+            }
+            assertEquals(c.get("expectedRid").asText(), CosmosCodec.deterministicRid(parts), c.get("name").asText());
         }
     }
 }

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from typing import Any
 
 from cloud_migration_bridges.core import AuditActor, BridgeClient, SchemaMode
@@ -22,12 +23,15 @@ class SecretClient(BridgeClient[secretmanager.SecretManagerServiceClient]):
         self,
         native_client: secretmanager.SecretManagerServiceClient,
         *,
-        project_id: str = "e2e-project",
+        project_id: str | None = None,
         schema_mode: SchemaMode | str | None = None,
         bound_audit_actor: AuditActor | None = None,
     ) -> None:
         super().__init__(native_client, schema_mode=schema_mode, bound_audit_actor=bound_audit_actor)
-        self._project_id = project_id
+        resolved = (project_id or os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCP_PROJECT") or "").strip()
+        if not resolved:
+            raise ValueError("project_id is required (pass project_id or set GOOGLE_CLOUD_PROJECT)")
+        self._project_id = resolved
 
     def _clone_with_actor(self, actor: AuditActor) -> SecretClient:
         return SecretClient(
@@ -91,12 +95,15 @@ class CertificateClient(BridgeClient[secretmanager.SecretManagerServiceClient]):
         self,
         native_client: secretmanager.SecretManagerServiceClient,
         *,
-        project_id: str = "e2e-project",
+        project_id: str | None = None,
         schema_mode: SchemaMode | str | None = None,
         bound_audit_actor: AuditActor | None = None,
     ) -> None:
         super().__init__(native_client, schema_mode=schema_mode, bound_audit_actor=bound_audit_actor)
-        self._project_id = project_id
+        resolved = (project_id or os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCP_PROJECT") or "").strip()
+        if not resolved:
+            raise ValueError("project_id is required (pass project_id or set GOOGLE_CLOUD_PROJECT)")
+        self._project_id = resolved
 
     def _clone_with_actor(self, actor: AuditActor) -> CertificateClient:
         return CertificateClient(

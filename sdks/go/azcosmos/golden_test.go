@@ -42,6 +42,11 @@ type cosmosGolden struct {
 		DocID          string `json:"docId"`
 		ExpectedStage1 string `json:"expectedStage1Rid"`
 	} `json:"deterministicRid"`
+	DeterministicRidHierarchy []struct {
+		Name        string   `json:"name"`
+		Parts       []string `json:"parts"`
+		ExpectedRid string   `json:"expectedRid"`
+	} `json:"deterministicRidHierarchy"`
 }
 
 func loadCosmosGolden(t *testing.T) cosmosGolden {
@@ -122,6 +127,12 @@ func TestGoldenVectors(t *testing.T) {
 		}
 		if item["_rid"] != tc.ExpectedStage1 {
 			t.Errorf("%s _rid: got %v, want %q", tc.Name, item["_rid"], tc.ExpectedStage1)
+		}
+	}
+
+	for _, tc := range g.DeterministicRidHierarchy {
+		if got := azcosmos.DeterministicRID(tc.Parts...); got != tc.ExpectedRid {
+			t.Errorf("%s DeterministicRID(%v): got %q, want %q", tc.Name, tc.Parts, got, tc.ExpectedRid)
 		}
 	}
 }

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -69,14 +71,27 @@ type Client struct {
 	txTokens map[string]string
 }
 
+func resolveProjectID(explicit string) (string, error) {
+	if p := strings.TrimSpace(explicit); p != "" {
+		return p, nil
+	}
+	if p := strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_PROJECT")); p != "" {
+		return p, nil
+	}
+	if p := strings.TrimSpace(os.Getenv("GCP_PROJECT")); p != "" {
+		return p, nil
+	}
+	return "", errors.New("awsdynamodb: project ID is required (set Options.ProjectID or GOOGLE_CLOUD_PROJECT)")
+}
+
 // NewClient constructs a Stage 2 DynamoDB Client wrapping *firestore.Client.
 func NewClient(ctx context.Context, opts Options) (*Client, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	proj := strings.TrimSpace(opts.ProjectID)
-	if proj == "" {
-		proj = "cloud-migration-bridges"
+	proj, err := resolveProjectID(opts.ProjectID)
+	if err != nil {
+		return nil, err
 	}
 	db := strings.TrimSpace(opts.DatabaseID)
 	if db == "" {
@@ -99,13 +114,8 @@ func NewClient(ctx context.Context, opts Options) (*Client, error) {
 
 	fs := opts.FirestoreClient
 	owns := false
-	if fs == nil {
-		cOpts := append([]option.ClientOption(nil), opts.ClientOptions...)
-		if len(cOpts) == 0 {
-			cOpts = append(cOpts, option.WithoutAuthentication())
-		}
-		var err error
-		fs, err = firestore.NewClientWithDatabase(ctx, proj, db, cOpts...)
+	if fs == nil && (opts.Backend == nil || len(opts.ClientOptions) > 0) {
+		fs, err = firestore.NewClientWithDatabase(ctx, proj, db, opts.ClientOptions...)
 		if err != nil {
 			return nil, fmt.Errorf("awsdynamodb: firestore.NewClientWithDatabase: %w", err)
 		}

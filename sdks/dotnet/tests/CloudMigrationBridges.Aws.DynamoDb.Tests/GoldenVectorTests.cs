@@ -112,5 +112,48 @@ public sealed class GoldenVectorTests
             var badItem = ParseItem(c.GetProperty("item"));
             Assert.Throws<ValidationException>(() => DynamoDbCodec.ValidateItemSize(badItem, true));
         }
+
+        foreach (var c in root.GetProperty("staleMetaCases").EnumerateArray())
+        {
+            var fields = (Dictionary<string, object?>)NormalizeJsonNode(c.GetProperty("fields"))!;
+            var expected = ParseItem(c.GetProperty("expectedItem"));
+            var got = DynamoDbCodec.DocumentFieldsToItem(fields);
+            Assert.Equal(CanonicalWireJson(expected), CanonicalWireJson(got));
+        }
+
+        foreach (var c in root.GetProperty("setDedupCases").EnumerateArray())
+        {
+            var inItem = ParseItem(c.GetProperty("inputItem"));
+            var expected = ParseItem(c.GetProperty("expectedItem"));
+            var fields = DynamoDbCodec.ItemToDocumentFields(inItem, SchemaMode.BilingualNative, true);
+            var got = DynamoDbCodec.DocumentFieldsToItem(fields);
+            Assert.Equal(CanonicalWireJson(expected), CanonicalWireJson(got));
+        }
+
+        foreach (var c in root.GetProperty("floatFormattingCases").EnumerateArray())
+        {
+            double val = c.GetProperty("value").GetDouble();
+            string expected = c.GetProperty("expected").GetString()!;
+            Assert.Equal(expected, DynamoDbCodec.FormatFloatGoG(val));
+            var got = DynamoDbCodec.DocumentFieldsToItem(new Dictionary<string, object?> { ["v"] = val });
+            Assert.Equal(expected, got["v"].N);
+        }
+
+        var fltItem = ParseItem(root.GetProperty("floatRoundTripItem"));
+        var fltFields = DynamoDbCodec.ItemToDocumentFields(fltItem, SchemaMode.BilingualNative, true);
+        var fltRestored = DynamoDbCodec.DocumentFieldsToItem(fltFields);
+        Assert.Equal(CanonicalWireJson(fltItem), CanonicalWireJson(fltRestored));
     }
+
+    private static object? NormalizeJsonNode(JsonElement el) => el.ValueKind switch
+    {
+        JsonValueKind.Null or JsonValueKind.Undefined => null,
+        JsonValueKind.True => true,
+        JsonValueKind.False => false,
+        JsonValueKind.Number => el.TryGetInt64(out long l) ? (object)l : el.GetDouble(),
+        JsonValueKind.String => el.GetString(),
+        JsonValueKind.Array => el.EnumerateArray().Select(NormalizeJsonNode).ToList(),
+        JsonValueKind.Object => el.EnumerateObject().ToDictionary(p => p.Name, p => NormalizeJsonNode(p.Value), StringComparer.Ordinal),
+        _ => el.ToString(),
+    };
 }

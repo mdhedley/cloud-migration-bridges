@@ -22,8 +22,11 @@ import (
 
 	"github.com/mdhedley/cloud-migration-bridges/conformance/mockgcp/internal/server"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 func startTestServer(t *testing.T) (string, func()) {
@@ -694,5 +697,110 @@ func TestWorkflowsCRUDAndCallbackFailure(t *testing.T) {
 	errMap, _ := failed["error"].(map[string]any)
 	if errMap["payload"] != "PaymentDeclined" || errMap["context"] != "insufficient funds" {
 		t.Fatalf("callback error payload mismatch: %v", failed)
+	}
+}
+
+func TestGRPCInterceptorsAuditAndFaults(t *testing.T) {
+	base, stop := startTestServer(t)
+	defer stop()
+
+	addr := strings.TrimPrefix(base, "http://")
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatalf("grpc client: %v", err)
+	}
+	defer conn.Close()
+
+	hc := grpc_health_v1.NewHealthClient(conn)
+
+	// 1. Unary gRPC call with Layer 2/3 audit metadata is captured by the audit interceptor.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	mdCtx := metadata.NewOutgoingContext(ctx, metadata.Pairs(
+		"x-goog-request-reason", "actor=grpc-alice@corp.com;src=health.Check;trace=abcdef0123456789abcdef0123456789",
+		"x-goog-custom-audit-actor", "grpc-alice@corp.com",
+		"traceparent", "00-abcdef0123456789abcdef0123456789-1234567890abcdef-01",
+	))
+	resp, err := hc.Check(mdCtx, &grpc_health_v1.HealthCheckRequest{Service: "mockgcp"})
+	if err != nil || resp.GetStatus() != grpc_health_v1.HealthCheckResponse_SERVING {
+		t.Fatalf("unary health check failed: %v %v", resp, err)
+	}
+
+	code, _, rawAudit := doJSON(t, http.MethodGet, base+"/_debug/audit-logs", nil, nil)
+	if code != 200 || !strings.Contains(rawAudit, "grpc-alice@corp.com") || !strings.Contains(rawAudit, "/grpc.health.v1.Health/Check") || !strings.Contains(rawAudit, "abcdef0123456789abcdef0123456789") {
+		t.Fatalf("gRPC unary audit capture missing: %d %s", code, rawAudit)
+	}
+
+	// 2. Wildcard "*" fault rule must NOT break gRPC health probes.
+	code, _, _ = doJSON(t, http.MethodPost, base+"/_debug/faults", nil, map[string]any{
+		"code":    "UNAVAILABLE",
+		"service": "*",
+	})
+	if code != 201 {
+		t.Fatalf("add wildcard fault: %d", code)
+	}
+	resp, err = hc.Check(ctx, &grpc_health_v1.HealthCheckRequest{Service: "mockgcp"})
+	if err != nil || resp.GetStatus() != grpc_health_v1.HealthCheckResponse_SERVING {
+		t.Fatalf("wildcard fault broke gRPC health check: %v %v", resp, err)
+	}
+	_, _, _ = doJSON(t, http.MethodDelete, base+"/_debug/faults", nil, nil)
+
+	// 3. Explicit gRPC fault rule injects canonical gRPC status code on both unary and stream RPCs.
+	code, _, _ = doJSON(t, http.MethodPost, base+"/_debug/faults", nil, map[string]any{
+		"code":    "RESOURCE_EXHAUSTED",
+		"service": "grpc-health",
+		"count":   2,
+		"message": "quota exceeded in test",
+	})
+	if code != 201 {
+		t.Fatalf("add grpc-health fault: %d", code)
+	}
+
+	_, err = hc.Check(mdCtx, &grpc_health_v1.HealthCheckRequest{Service: "mockgcp"})
+	if status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("expected unary codes.ResourceExhausted, got %v", err)
+	}
+
+	stream, err := hc.Watch(mdCtx, &grpc_health_v1.HealthCheckRequest{Service: "mockgcp"})
+	if err == nil {
+		_, err = stream.Recv()
+	}
+	if status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("expected stream codes.ResourceExhausted, got %v", err)
+	}
+
+	// Verify fault counter and error audit capture.
+	code, statsMap, _ := doJSON(t, http.MethodGet, base+"/_debug/stats", nil, nil)
+	if code != 200 || int(statsMap["faults_injected"].(float64)) != 2 {
+		t.Fatalf("expected faults_injected=2, got %d %v", code, statsMap)
+	}
+	_, _, rawAudit = doJSON(t, http.MethodGet, base+"/_debug/audit-logs", nil, nil)
+	if !strings.Contains(rawAudit, "/grpc.health.v1.Health/Watch") || !strings.Contains(rawAudit, "RESOURCEEXHAUSTED") {
+		t.Fatalf("gRPC stream/error audit capture missing: %s", rawAudit)
+	}
+
+	// Exhausted count=2 rule -> next unary call succeeds again.
+	resp, err = hc.Check(ctx, &grpc_health_v1.HealthCheckRequest{Service: "mockgcp"})
+	if err != nil || resp.GetStatus() != grpc_health_v1.HealthCheckResponse_SERVING {
+		t.Fatalf("expected recovery after fault count exhausted: %v %v", resp, err)
+	}
+
+	// 4. Verify ClassifyGRPCService mapping.
+	grpcCases := []struct {
+		method string
+		want   string
+	}{
+		{"/grpc.health.v1.Health/Check", "health"},
+		{"/google.cloud.kms.v1.KeyManagementService/Encrypt", "kms"},
+		{"/google.cloud.secretmanager.v1.SecretManagerService/AccessSecretVersion", "secretmanager"},
+		{"/google.cloud.tasks.v2.CloudTasks/CreateTask", "tasks"},
+		{"/google.firestore.v1.Firestore/GetDocument", "firestore"},
+		{"/google.pubsub.v1.Publisher/Publish", "pubsub"},
+		{"/custom.pkg.Service/DoWork", "grpc"},
+	}
+	for _, tc := range grpcCases {
+		if got := server.ClassifyGRPCService(tc.method); got != tc.want {
+			t.Errorf("ClassifyGRPCService(%q) = %q, want %q", tc.method, got, tc.want)
+		}
 	}
 }

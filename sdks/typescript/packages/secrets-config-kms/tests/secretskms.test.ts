@@ -27,7 +27,7 @@ describe("secrets-config-kms Stage 2 SDK", () => {
     const mockSm = { accessSecretVersion, addSecretVersion } as unknown as SecretManagerServiceClient;
 
     const cache = new PrincipalCache<Record<string, unknown>>({ bootKey: Buffer.alloc(32, 9) });
-    const base = new SecretsManagerClient(mockSm, { cache });
+    const base = new SecretsManagerClient(mockSm, { projectId: "test-project", cache });
     const ca = base.forAuditActor({ actor: "tenant-a@corp.com", oidcToken: "tok-secret-a" });
     const cb = base.forAuditActor({ actor: "tenant-b-denied@corp.com", oidcToken: "tok-secret-b" });
 
@@ -128,5 +128,20 @@ describe("secrets-config-kms Stage 2 SDK", () => {
     expect(delRes).toEqual({ key: "app:k", label: "prod" });
     expect(deleteSecret).toHaveBeenCalledTimes(1);
     await expect(ac.getConfigurationSetting("app:k", "prod")).rejects.toThrow(SecretsKmsError);
+  });
+
+  it("requires projectId without hardcoded e2e-project defaults", () => {
+    const prevGcp = process.env["GOOGLE_CLOUD_PROJECT"];
+    const prevProj = process.env["GCP_PROJECT"];
+    delete process.env["GOOGLE_CLOUD_PROJECT"];
+    delete process.env["GCP_PROJECT"];
+    try {
+      const mockSm = {} as unknown as SecretManagerServiceClient;
+      expect(() => new SecretsManagerClient(mockSm)).toThrow(/projectId is required/);
+      expect(() => new ConfigurationClient(mockSm)).toThrow(/projectId is required/);
+    } finally {
+      if (prevGcp !== undefined) process.env["GOOGLE_CLOUD_PROJECT"] = prevGcp;
+      if (prevProj !== undefined) process.env["GCP_PROJECT"] = prevProj;
+    }
   });
 });
