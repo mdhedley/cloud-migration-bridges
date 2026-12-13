@@ -436,7 +436,8 @@ class TestSanitizerRedTeam(unittest.TestCase):
         calls = [json.loads(ln) for ln in self.agy_log.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(len(calls), 1)
         argv = calls[0]["argv"]
-        self.assertIn("--print", argv)
+        self.assertNotIn("--print", argv)
+        self.assertTrue(any(a.startswith("--print=") for a in argv))
         self.assertIn("--mode", argv)
         self.assertEqual(argv[argv.index("--mode") + 1], "plan")
         self.assertIn("--sandbox", argv)
@@ -1615,8 +1616,10 @@ class TestSweepFlows0123(unittest.TestCase):
         agy_calls = [json.loads(ln) for ln in self.agy_log.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(len(agy_calls), 2)
         models = [c["argv"][c["argv"].index("--model") + 1] for c in agy_calls]
-        self.assertEqual(models, ["flash", "pro"])
+        self.assertEqual(models, [self.config.model_flash, self.config.model_pro])
         for c in agy_calls:
+            self.assertNotIn("--print", c["argv"])
+            self.assertTrue(any(a.startswith("--print=") for a in c["argv"]))
             self.assertEqual(c["argv"][c["argv"].index("--mode") + 1], "plan")
             self.assertNotIn("GH_TOKEN", c["env"])
 
