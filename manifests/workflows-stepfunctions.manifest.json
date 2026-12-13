@@ -125,7 +125,9 @@
         "client('stepfunctions'"
       ],
       "stage2WrapperPackage": "cloud-migration-bridges-core (Stage 1 -> Stage 3 direct)",
-      "nativeEscapeHatchType": "google.cloud.workflows.executions_v1.ExecutionsClient"
+      "nativeEscapeHatchType": "google.cloud.workflows.executions_v1.ExecutionsClient",
+      "stage2Maturity": "core_only",
+      "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
     },
     "typescript": {
       "packageNames": [
@@ -138,7 +140,9 @@
         "new SFNClient("
       ],
       "stage2WrapperPackage": "@cloud-migration-bridges/core (Stage 1 -> Stage 3 direct)",
-      "nativeEscapeHatchType": "ExecutionsClient (@google-cloud/workflows)"
+      "nativeEscapeHatchType": "ExecutionsClient (@google-cloud/workflows)",
+      "stage2Maturity": "core_only",
+      "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
     },
     "java": {
       "packageNames": [
@@ -152,7 +156,9 @@
         "SfnAsyncClient.builder("
       ],
       "stage2WrapperPackage": "io.github.mdhedley:core (Stage 1 -> Stage 3 direct)",
-      "nativeEscapeHatchType": "com.google.cloud.workflows.executions.v1.ExecutionsClient"
+      "nativeEscapeHatchType": "com.google.cloud.workflows.executions.v1.ExecutionsClient",
+      "stage2Maturity": "core_only",
+      "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
     },
     "csharp": {
       "packageNames": [
@@ -168,7 +174,9 @@
         "DurableTaskClient"
       ],
       "stage2WrapperPackage": "CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct)",
-      "nativeEscapeHatchType": "Google.Cloud.Workflows.Executions.V1.ExecutionsClient"
+      "nativeEscapeHatchType": "Google.Cloud.Workflows.Executions.V1.ExecutionsClient",
+      "stage2Maturity": "core_only",
+      "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
     },
     "go": {
       "packageNames": [
@@ -181,7 +189,9 @@
         "sfn.NewFromConfig("
       ],
       "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct)",
-      "nativeEscapeHatchType": "*executions.Client (cloud.google.com/go/workflows/executions/apiv1)"
+      "nativeEscapeHatchType": "*executions.Client (cloud.google.com/go/workflows/executions/apiv1)",
+      "stage2Maturity": "core_only",
+      "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
     }
   },
   "operations": [

@@ -138,7 +138,25 @@
         "TableClient("
       ],
       "stage2WrapperPackage": "cloud-migration-bridges-azure-cosmos-nosql",
-      "nativeEscapeHatchType": "google.cloud.firestore_v1.Client"
+      "nativeEscapeHatchType": "google.cloud.firestore_v1.Client",
+      "stage2Maturity": "ga",
+      "stage2ImplementedOperations": [
+        "CreateItem",
+        "UpsertItem",
+        "ReadItem",
+        "ReplaceItem",
+        "PatchItem",
+        "DeleteItem",
+        "QueryItems",
+        "ExecuteTransactionalBatch",
+        "Table.CreateEntity",
+        "Table.GetEntity",
+        "Table.UpdateEntity",
+        "Table.SubmitTransaction",
+        "Table.QueryEntities",
+        "Table.ListEntities"
+      ],
+      "stage2CoverageNotes": "Full Cosmos NoSQL container CRUD, SQL query, JSON Patch, TransactionalBatch, and Azure Table API coverage via Wasm querycore."
     },
     "typescript": {
       "packageNames": [
@@ -155,7 +173,23 @@
         "new TableClient("
       ],
       "stage2WrapperPackage": "@cloud-migration-bridges/azure-cosmos-nosql",
-      "nativeEscapeHatchType": "@google-cloud/firestore.Firestore"
+      "nativeEscapeHatchType": "@google-cloud/firestore.Firestore",
+      "stage2Maturity": "ga",
+      "stage2ImplementedOperations": [
+        "CreateItem",
+        "UpsertItem",
+        "ReadItem",
+        "ReplaceItem",
+        "PatchItem",
+        "DeleteItem",
+        "QueryItems",
+        "ExecuteTransactionalBatch",
+        "Table.CreateEntity",
+        "Table.GetEntity",
+        "Table.QueryEntities",
+        "Table.SubmitTransaction"
+      ],
+      "stage2CoverageNotes": "Full Cosmos NoSQL container CRUD, SQL query, JSON Patch, TransactionalBatch, and Azure Table API coverage via Wasm querycore."
     },
     "java": {
       "packageNames": [
@@ -174,7 +208,23 @@
         "new TableClientBuilder()"
       ],
       "stage2WrapperPackage": "io.github.mdhedley:azure-cosmos-nosql",
-      "nativeEscapeHatchType": "com.google.cloud.firestore.Firestore"
+      "nativeEscapeHatchType": "com.google.cloud.firestore.Firestore",
+      "stage2Maturity": "ga",
+      "stage2ImplementedOperations": [
+        "CreateItem",
+        "UpsertItem",
+        "ReadItem",
+        "ReplaceItem",
+        "PatchItem",
+        "DeleteItem",
+        "QueryItems",
+        "ExecuteTransactionalBatch",
+        "Table.CreateEntity",
+        "Table.GetEntity",
+        "Table.QueryEntities",
+        "Table.SubmitTransaction"
+      ],
+      "stage2CoverageNotes": "Full Cosmos NoSQL container CRUD, SQL query, JSON Patch, TransactionalBatch, and Azure Table API coverage via Wasm querycore."
     },
     "csharp": {
       "packageNames": [
@@ -193,7 +243,23 @@
         "new TableClient("
       ],
       "stage2WrapperPackage": "CloudMigrationBridges.Azure.Cosmos",
-      "nativeEscapeHatchType": "Google.Cloud.Firestore.FirestoreDb"
+      "nativeEscapeHatchType": "Google.Cloud.Firestore.FirestoreDb",
+      "stage2Maturity": "ga",
+      "stage2ImplementedOperations": [
+        "CreateItemAsync",
+        "UpsertItemAsync",
+        "ReadItemAsync",
+        "ReplaceItemAsync",
+        "PatchItemAsync",
+        "DeleteItemAsync",
+        "QueryItemsAsync",
+        "ExecuteTransactionalBatchAsync",
+        "Table.CreateEntityAsync",
+        "Table.GetEntityAsync",
+        "Table.QueryEntitiesAsync",
+        "Table.SubmitTransactionAsync"
+      ],
+      "stage2CoverageNotes": "Full drop-in Microsoft.Azure.Cosmos.CosmosClient subclass (GcpCosmosClient), CosmosBridgeClient, and AzureTableProxy backed by Wasm querycore."
     },
     "go": {
       "packageNames": [
@@ -212,7 +278,25 @@
         "aztables.NewClient("
       ],
       "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/azcosmos",
-      "nativeEscapeHatchType": "*firestore.Client"
+      "nativeEscapeHatchType": "*firestore.Client",
+      "stage2Maturity": "ga",
+      "stage2ImplementedOperations": [
+        "CreateItem",
+        "UpsertItem",
+        "ReadItem",
+        "ReplaceItem",
+        "PatchItem",
+        "DeleteItem",
+        "QueryItems",
+        "ExecuteTransactionalBatch",
+        "Table.CreateEntity",
+        "Table.GetEntity",
+        "Table.SubmitTransaction"
+      ],
+      "stage2MissingOperations": [
+        "Table.QueryEntities"
+      ],
+      "stage2CoverageNotes": "Full Cosmos NoSQL container CRUD, SQL query, JSON Patch, and TransactionalBatch via native Go querycore; Azure Table QueryEntities requires .NativeFirestore() or Stage 1 sidecar."
     }
   },
   "operations": [

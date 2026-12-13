@@ -385,7 +385,29 @@
           "items": { "type": "string" }
         },
         "stage2WrapperPackage": { "type": "string" },
-        "nativeEscapeHatchType": { "type": "string" }
+        "nativeEscapeHatchType": { "type": "string" },
+        "stage2Maturity": {
+          "type": "string",
+          "enum": ["ga", "preview", "core_only"],
+          "description": "Per-language Stage 2 SDK maturity: 'ga' for broad data-plane coverage, 'preview' for partial/helper-only wrapper surfaces, or 'core_only' for Stage 1 -> Stage 3 direct graduation via core."
+        },
+        "stage2ImplementedOperations": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Source-cloud client operations implemented in this language's Stage 2 wrapper package(s)."
+        },
+        "stage2MissingOperations": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Notable Stage 1 data-plane operations not yet exposed on this language's Stage 2 wrapper (use the native GCP client escape hatch or Stage 1 sidecar)."
+        },
+        "stage2CoverageNotes": {
+          "type": "string",
+          "minLength": 5,
+          "description": "Concise summary of per-language Stage 2 wrapper coverage, preview scope, and Stage 1 / native escape-hatch guidance."
+        }
       }
     },
     "operationEntry": {

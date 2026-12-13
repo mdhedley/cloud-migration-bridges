@@ -119,3 +119,44 @@ func TestManifestCategory0TargetAndLifecycleUnmarshal(t *testing.T) {
 		t.Fatalf("unexpected string Category0Target: %+v", strTgt)
 	}
 }
+
+func TestManifestStage2PerLanguageCoverageMetadata(t *testing.T) {
+	loaded, err := manifests.Load("", ".")
+	if err != nil {
+		t.Fatalf("Load manifests: %v", err)
+	}
+	byID := make(map[string]manifests.Manifest, len(loaded))
+	for _, m := range loaded {
+		byID[m.BridgeID] = m
+	}
+
+	ddb, ok := byID["aws-dynamodb"]
+	if !ok {
+		t.Fatalf("aws-dynamodb manifest not loaded")
+	}
+	if ddb.SDKIdentifiers.Go.Stage2Maturity != "preview" {
+		t.Fatalf("expected aws-dynamodb Go stage2Maturity=preview, got %q", ddb.SDKIdentifiers.Go.Stage2Maturity)
+	}
+	if len(ddb.SDKIdentifiers.Go.Stage2ImplementedOperations) == 0 || len(ddb.SDKIdentifiers.Go.Stage2MissingOperations) == 0 {
+		t.Fatalf("expected non-empty Go aws-dynamodb implemented/missing operations: %+v", ddb.SDKIdentifiers.Go)
+	}
+
+	stor, ok := byID["storage-s3-azureblob"]
+	if !ok {
+		t.Fatalf("storage-s3-azureblob manifest not loaded")
+	}
+	if stor.SDKIdentifiers.CSharp.Stage2Maturity != "preview" {
+		t.Fatalf("expected storage-s3-azureblob C# stage2Maturity=preview, got %q", stor.SDKIdentifiers.CSharp.Stage2Maturity)
+	}
+	if stor.SDKIdentifiers.Go.Stage2Maturity != "preview" {
+		t.Fatalf("expected storage-s3-azureblob Go stage2Maturity=preview, got %q", stor.SDKIdentifiers.Go.Stage2Maturity)
+	}
+
+	sk, ok := byID["secrets-kms-serverless"]
+	if !ok {
+		t.Fatalf("secrets-kms-serverless manifest not loaded")
+	}
+	if sk.SDKIdentifiers.CSharp.Stage2Maturity != "preview" {
+		t.Fatalf("expected secrets-kms-serverless C# stage2Maturity=preview, got %q", sk.SDKIdentifiers.CSharp.Stage2Maturity)
+	}
+}
