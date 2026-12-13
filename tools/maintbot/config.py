@@ -15,9 +15,9 @@ DEFAULT_BASE_BRANCH = "staging"
 DEFAULT_GIT_AUTHOR_NAME = "mdhedley"
 DEFAULT_GIT_AUTHOR_EMAIL = "4700683+mdhedley@users.noreply.github.com"
 
-DEFAULT_MODEL_SANITIZER = "flash_lite"
-DEFAULT_MODEL_FLASH = "flash"
-DEFAULT_MODEL_PRO = "pro"
+DEFAULT_MODEL_SANITIZER = "gemini-4-hydrogen-low"
+DEFAULT_MODEL_FLASH = "gemini-4-hydrogen-medium"
+DEFAULT_MODEL_PRO = "gemini-4-neon-high"
 
 DEFAULT_SANITIZER_TIMEOUT_SEC = 120
 DEFAULT_FIX_TIMEOUT_SEC = 1800

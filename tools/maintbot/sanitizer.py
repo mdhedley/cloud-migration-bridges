@@ -473,7 +473,6 @@ def sanitize_issue(
     prompt = build_stage1_prompt(issue)
     cmd = [
         config.agy_bin,
-        "--print",
         "--model",
         config.model_sanitizer,
         "--mode",
@@ -484,7 +483,7 @@ def sanitize_issue(
         "json",
         "--json-schema",
         str(config.schema_path),
-        prompt,
+        f"--print={prompt}",
     ]
     try:
         proc = runner(

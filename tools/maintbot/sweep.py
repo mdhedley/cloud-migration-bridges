@@ -3183,7 +3183,6 @@ class MaintbotSweep:
             agy_proc = self._run(
                 [
                     self.config.agy_bin,
-                    "--print",
                     "--model",
                     model,
                     "--mode",
@@ -3192,7 +3191,7 @@ class MaintbotSweep:
                     "--disable-slash-commands",
                     "--add-dir",
                     str(self.config.repo_dir),
-                    review_prompt,
+                    f"--print={review_prompt}",
                 ],
                 cwd=self.config.repo_dir,
                 env=build_isolated_agent_env(),
@@ -3266,7 +3265,6 @@ class MaintbotSweep:
             agy_proc = self._run(
                 [
                     self.config.agy_bin,
-                    "--print",
                     "--model",
                     self.config.model_flash,
                     "--mode",
@@ -3275,7 +3273,7 @@ class MaintbotSweep:
                     "--disable-slash-commands",
                     "--add-dir",
                     str(self.config.repo_dir),
-                    prompt,
+                    f"--print={prompt}",
                 ],
                 cwd=self.config.repo_dir,
                 env=build_isolated_agent_env(),
@@ -3474,7 +3472,6 @@ class MaintbotSweep:
             agy_proc = self._run(
                 [
                     self.config.agy_bin,
-                    "--print",
                     "--model",
                     self.config.model_pro,
                     "--mode",
@@ -3484,7 +3481,7 @@ class MaintbotSweep:
                     "--disable-slash-commands",
                     "--print-timeout",
                     f"{timeout_sec}s",
-                    fix_prompt,
+                    f"--print={fix_prompt}",
                 ],
                 cwd=wt_dir,
                 env=build_isolated_agent_env(),
