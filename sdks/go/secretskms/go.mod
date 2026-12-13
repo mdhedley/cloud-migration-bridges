@@ -5,9 +5,10 @@ go 1.26.0
 require (
 	cloud.google.com/go/kms v1.37.0
 	cloud.google.com/go/secretmanager v1.25.0
-	github.com/mdhedley/cloud-migration-bridges/sdks/go/core v0.0.0
+	github.com/mdhedley/cloud-migration-bridges/sdks/go/core v0.5.2
 	google.golang.org/api v0.317.0
 	google.golang.org/grpc v1.85.0
+	google.golang.org/protobuf v1.36.12
 )
 
 require (
@@ -43,7 +44,4 @@ require (
 	google.golang.org/genproto v0.0.0-20261123191846-1e707ab9fbc2 // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20261123191846-1e707ab9fbc2 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261123191846-1e707ab9fbc2 // indirect
-	google.golang.org/protobuf v1.36.12 // indirect
 )
-
-replace github.com/mdhedley/cloud-migration-bridges/sdks/go/core => ../core
