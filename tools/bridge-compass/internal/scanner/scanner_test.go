@@ -86,7 +86,7 @@ func TestScanSkipsBinaryAndVendorAndIsDeterministic(t *testing.T) {
 			t.Fatalf("unexpected finding in skipped file: %+v", f)
 		}
 	}
-	if len(r1.Findings) != len(r2.Findings) || r1.Summary.ReadinessScore != r2.Summary.ReadinessScore {
+	if len(r1.Findings) != len(r2.Findings) || r1.Summary.ReadinessScoreString() != r2.Summary.ReadinessScoreString() {
 		t.Fatalf("non-deterministic scan results")
 	}
 }
@@ -98,7 +98,7 @@ func TestScanEmptyDirAndIaC(t *testing.T) {
 	if err != nil {
 		t.Fatalf("empty scan: %v", err)
 	}
-	if len(res.Findings) != 0 || res.Summary.ReadinessScore != 100.0 {
+	if len(res.Findings) != 0 || res.Summary.ReadinessScore != nil || res.Summary.ReadinessScoreString() != "N/A" {
 		t.Fatalf("unexpected empty scan result: %+v", res)
 	}
 

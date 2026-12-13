@@ -10,6 +10,7 @@ import (
 )
 
 func TestRenderFormatsAndRejection(t *testing.T) {
+	score := 100.0
 	res := &scanner.ScanResult{
 		TargetPath:   "/tmp/app",
 		ScannedFiles: []string{"app.py"},
@@ -19,7 +20,7 @@ func TestRenderFormatsAndRejection(t *testing.T) {
 		Findings: []scanner.Finding{
 			{File: "app.py", Line: 2, Column: 1, BridgeID: "aws-dynamodb", BridgeSlug: "aws-dynamodb", Symbol: "put_item", Verdict: scanner.VerdictPassStage1, Recommendation: "ok"},
 		},
-		Summary: scanner.Summary{TotalFindings: 1, PassStage1: 1, ReadinessScore: 100.0},
+		Summary: scanner.Summary{TotalFindings: 1, PassStage1: 1, ReadinessScore: &score},
 	}
 
 	js, err := report.Render(res, "json")

@@ -16,7 +16,25 @@ const (
 	VerdictPassStage1         = "PASS_STAGE1"
 	VerdictWarnConfigOrScale  = "WARN_CONFIG_OR_SCALE"
 	VerdictBlockerUnsupported = "BLOCKER_UNSUPPORTED"
+	VerdictUnknownUnverified  = "UNKNOWN_UNVERIFIED"
 )
+
+func verdictSeverity(verdict string) int {
+	switch verdict {
+	case VerdictBlockerUnsupported:
+		return 4
+	case VerdictUnknownUnverified:
+		return 3
+	case VerdictWarnConfigOrScale:
+		return 2
+	case VerdictPassStage1:
+		return 1
+	case VerdictPassNativeGCP:
+		return 0
+	default:
+		return 3
+	}
+}
 
 // Finding represents a single detected SDK import, client init, API call, IaC resource,
 // or runtime-profile observation.
@@ -52,13 +70,22 @@ type BridgeSummary struct {
 
 // Summary holds deterministic readiness totals.
 type Summary struct {
-	TotalFindings      int     `json:"totalFindings"`
-	RuntimeFindings    int     `json:"runtimeFindings,omitempty"`
-	PassNativeGCP      int     `json:"passNativeGcp"`
-	PassStage1         int     `json:"passStage1"`
-	WarnConfigOrScale  int     `json:"warnConfigOrScale"`
-	BlockerUnsupported int     `json:"blockerUnsupported"`
-	ReadinessScore     float64 `json:"readinessScore"`
+	TotalFindings      int      `json:"totalFindings"`
+	RuntimeFindings    int      `json:"runtimeFindings,omitempty"`
+	PassNativeGCP      int      `json:"passNativeGcp"`
+	PassStage1         int      `json:"passStage1"`
+	WarnConfigOrScale  int      `json:"warnConfigOrScale"`
+	BlockerUnsupported int      `json:"blockerUnsupported"`
+	UnknownUnverified  int      `json:"unknownUnverified"`
+	ReadinessScore     *float64 `json:"readinessScore"`
+}
+
+// ReadinessScoreString formats ReadinessScore as "XX.X%" or "N/A" when zero findings exist.
+func (s Summary) ReadinessScoreString() string {
+	if s.ReadinessScore == nil {
+		return "N/A"
+	}
+	return fmt.Sprintf("%.1f%%", *s.ReadinessScore)
 }
 
 // RuntimeProfileSummary captures aggregated telemetry merged from a bridge.observe.summary.v1 profile.
@@ -207,7 +234,7 @@ func normalizeOpName(name string) string {
 	return strings.ToLower(s)
 }
 
-var visibilityTimeoutRe = regexp.MustCompile(`(?i)VisibilityTimeout\s*[:=]\s*(\d+)`)
+var visibilityTimeoutRe = regexp.MustCompile(`(?i)VisibilityTimeout\s*[:=]\s*(?:(?:[A-Za-z_]\w*\.)?(?:Int(?:32|64)?|Ptr)\s*\(\s*)?(\d+)`)
 
 func (e *ruleEngine) classifyOperation(target serviceTarget, opName, lineText string) (verdict, canonicalOp, reason, rec string) {
 	norm := normalizeOpName(opName)
@@ -269,7 +296,7 @@ func (e *ruleEngine) classifyOperation(target serviceTarget, opName, lineText st
 			"Provision resource via Terraform module //terraform/modules/identity-cognito-entra."
 	}
 
-	if strings.Contains(lowerLine, "user_srp_auth") {
+	if strings.Contains(lowerLine, "user_srp_auth") || strings.Contains(lowerLine, "usersrpauth") {
 		return VerdictWarnConfigOrScale, "InitiateAuth",
 			"Cognito USER_SRP_AUTH zero-knowledge verifier cannot validate directly against Identity Platform SCRYPT hashes (LIM-T203-01).",
 			"Use TLS-protected USER_PASSWORD_AUTH (automatic in Stage 2 SDKs) or OIDC/PKCE flows."
@@ -282,42 +309,63 @@ func (e *ruleEngine) classifyOperation(target serviceTarget, opName, lineText st
 	}
 
 	if rules, ok := e.opsByNorm[norm]; ok {
-		for _, r := range rules {
-			if target.BridgeID == "" || r.Target.BridgeID == target.BridgeID {
-				switch r.Entry.Status {
-				case "unsupported":
-					rec := strings.TrimSpace(r.Entry.Remediation)
-					if rec == "" {
-						rec = r.Entry.GCPMapping
-					}
-					return VerdictBlockerUnsupported, r.Entry.Operation,
-						"Unsupported operation in manifest " + r.Target.BridgeID + ".",
-						rec
-				case "ddl_guarded", "dev_only":
-					return VerdictWarnConfigOrScale, r.Entry.Operation,
-						"DDL operation blocked when AUTO_PROVISION_DEV=false (" + r.Entry.Status + ").",
-						"Provision resource via Terraform module " + r.Target.TerraformModule + "."
-				default:
-					if m, ok := e.manifestsByID[r.Target.BridgeID]; ok && m.LifecycleStatus == "maintenance_category0_available" {
-						reason, rec := category0VerdictDetails(m, "Supported by native GCP Category 0 target ("+r.Target.BridgeSlug+").")
-						return VerdictPassNativeGCP, r.Entry.Operation, reason, rec
-					}
-					return VerdictPassStage1, r.Entry.Operation,
-						"Supported by Stage 1 Go wire bridge (" + r.Target.BridgeSlug + ").",
-						r.Entry.GCPMapping
+		if matched, found := matchOpRule(rules, target); found {
+			switch strings.TrimSpace(matched.Entry.Status) {
+			case "unsupported":
+				rec := strings.TrimSpace(matched.Entry.Remediation)
+				if rec == "" {
+					rec = matched.Entry.GCPMapping
 				}
+				return VerdictBlockerUnsupported, matched.Entry.Operation,
+					"Unsupported operation in manifest " + matched.Target.BridgeID + ".",
+					rec
+			case "ddl_guarded", "dev_only":
+				return VerdictWarnConfigOrScale, matched.Entry.Operation,
+					"DDL operation blocked when AUTO_PROVISION_DEV=false (" + matched.Entry.Status + ").",
+					"Provision resource via Terraform module " + matched.Target.TerraformModule + "."
+			case "supported", "discovery_only":
+				if m, ok := e.manifestsByID[matched.Target.BridgeID]; ok && m.LifecycleStatus == "maintenance_category0_available" {
+					reason, rec := category0VerdictDetails(m, "Supported by native GCP Category 0 target ("+matched.Target.BridgeSlug+").")
+					return VerdictPassNativeGCP, matched.Entry.Operation, reason, rec
+				}
+				return VerdictPassStage1, matched.Entry.Operation,
+					"Supported by Stage 1 Go wire bridge (" + matched.Target.BridgeSlug + ").",
+					matched.Entry.GCPMapping
+			default:
+				return VerdictUnknownUnverified, matched.Entry.Operation,
+					fmt.Sprintf("Unrecognized manifest status %q for operation %s in %s.", matched.Entry.Status, matched.Entry.Operation, matched.Target.BridgeID),
+					"Review manifest classification for " + matched.Entry.Operation + " in " + matched.Target.BridgeID + " before cutover."
 			}
 		}
 	}
 
-	if m, ok := e.manifestsByID[target.BridgeID]; ok && m.LifecycleStatus == "maintenance_category0_available" {
-		reason, rec := category0VerdictDetails(m, "Supported by native GCP Category 0 target ("+target.BridgeSlug+").")
-		return VerdictPassNativeGCP, opName, reason, rec
+	bridgeLabel := target.BridgeID
+	if bridgeLabel == "" {
+		bridgeLabel = target.BridgeSlug
 	}
+	slugLabel := target.BridgeSlug
+	if slugLabel == "" {
+		slugLabel = bridgeLabel
+	}
+	return VerdictUnknownUnverified, opName,
+		fmt.Sprintf("Operation %s is not listed in manifest %s (unverified compatibility).", opName, bridgeLabel),
+		fmt.Sprintf("Verify %s compatibility against the %s manifest/spec or validate with bridge-compass replay.", opName, slugLabel)
+}
 
-	return VerdictPassStage1, opName,
-		"Supported by Stage 1 Go wire bridge (" + target.BridgeSlug + ").",
-		"Deploy " + target.TerraformModule + " in sidecar_spec topology."
+func matchOpRule(rules []opRule, target serviceTarget) (opRule, bool) {
+	if target.BridgeSlug != "" {
+		for _, r := range rules {
+			if r.Target.BridgeSlug == target.BridgeSlug {
+				return r, true
+			}
+		}
+	}
+	for _, r := range rules {
+		if target.BridgeID == "" || r.Target.BridgeID == target.BridgeID {
+			return r, true
+		}
+	}
+	return opRule{}, false
 }
 
 // Scan inspects targetPath against loaded manifests and produces a deterministic ScanResult.
@@ -406,6 +454,8 @@ func ScanWithOptions(targetPath string, ms []manifests.Manifest, opts ScanOption
 			sum.WarnConfigOrScale++
 		case VerdictBlockerUnsupported:
 			sum.BlockerUnsupported++
+		case VerdictUnknownUnverified:
+			sum.UnknownUnverified++
 		}
 		bs, ok := bridgeMap[fn.BridgeSlug]
 		if !ok {
@@ -422,10 +472,11 @@ func ScanWithOptions(targetPath string, ms []manifests.Manifest, opts ScanOption
 	}
 
 	if sum.TotalFindings == 0 {
-		sum.ReadinessScore = 100.0
+		sum.ReadinessScore = nil
 	} else {
 		weighted := float64(sum.PassNativeGCP+sum.PassStage1) + 0.5*float64(sum.WarnConfigOrScale)
-		sum.ReadinessScore = math.Round((weighted/float64(sum.TotalFindings))*1000.0) / 10.0
+		score := math.Round((weighted/float64(sum.TotalFindings))*1000.0) / 10.0
+		sum.ReadinessScore = &score
 	}
 
 	slugs := make([]string, 0, len(bridgeMap))
