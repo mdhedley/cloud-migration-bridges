@@ -120,6 +120,19 @@ func setupDoctorEnv(t *testing.T, b mockBehavior) *doctorMockEnv {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"plaintext": base64.StdEncoding.EncodeToString(pt),
 			})
+		case strings.HasSuffix(r.URL.Path, "/iam/testPermissions"):
+			if r.Method != http.MethodGet {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			var granted []string
+			for _, p := range r.URL.Query()["permissions"] {
+				if b.missingIAMPerm != "" && p == b.missingIAMPerm {
+					continue
+				}
+				granted = append(granted, p)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"permissions": granted})
 		case strings.HasSuffix(r.URL.Path, ":testIamPermissions"):
 			var req struct {
 				Permissions []string `json:"permissions"`

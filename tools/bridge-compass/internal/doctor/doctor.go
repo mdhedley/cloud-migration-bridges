@@ -11,10 +11,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/manifests"
 )
@@ -134,11 +132,8 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	}
 	manifest := findManifestForBridge(ms, bridgeSlug)
 
-	client := opts.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
-	}
 	eps := resolveEndpoints(opts)
+	client := newGCPAuthClient(opts.HTTPClient, eps.metadata)
 
 	stages := []StageResult{
 		checkStage1Sidecar(ctx, client, strings.TrimRight(opts.BridgeURL, "/")),
@@ -258,13 +253,10 @@ func checkStage2Identity(ctx context.Context, client *http.Client, cfg Stage2Con
 			credOK = true
 			details = append(details, fmt.Sprintf("GOOGLE_APPLICATION_CREDENTIALS loaded from %s", gac))
 		}
-	} else {
-		if home, err := os.UserHomeDir(); err == nil {
-			adcPath := filepath.Join(home, ".config", "gcloud", "application_default_credentials.json")
-			if raw, err := os.ReadFile(adcPath); err == nil && json.Valid(raw) {
-				credOK = true
-				details = append(details, "ADC file present at "+adcPath)
-			}
+	} else if adcPath := gcloudADCPath(); adcPath != "" {
+		if raw, err := os.ReadFile(adcPath); err == nil && json.Valid(raw) {
+			credOK = true
+			details = append(details, "ADC file present at "+adcPath)
 		}
 	}
 
@@ -356,10 +348,11 @@ func checkStage3KMS(ctx context.Context, client *http.Client, cfg Stage2Config, 
 	}
 
 	keyPath := strings.TrimPrefix(strings.TrimSpace(cfg.STSSessionKMSKeyID), "/")
+	escapedKeyPath := escapeResourcePath(keyPath)
 	probe := []byte("0123456789abcdef") // 16-byte AEAD round-trip probe
 	probeB64 := base64.StdEncoding.EncodeToString(probe)
 
-	encURL := fmt.Sprintf("%s/v1/%s:encrypt", eps.kms, keyPath)
+	encURL := fmt.Sprintf("%s/v1/%s:encrypt", eps.kms, escapedKeyPath)
 	code, body, err := httpPostJSON(ctx, client, encURL, map[string]any{
 		"plaintext": probeB64,
 	})
@@ -382,7 +375,7 @@ func checkStage3KMS(ctx context.Context, client *http.Client, cfg Stage2Config, 
 		return res
 	}
 
-	decURL := fmt.Sprintf("%s/v1/%s:decrypt", eps.kms, keyPath)
+	decURL := fmt.Sprintf("%s/v1/%s:decrypt", eps.kms, escapedKeyPath)
 	code, body, err = httpPostJSON(ctx, client, decURL, map[string]any{
 		"ciphertext": encResp.Ciphertext,
 	})
@@ -430,29 +423,51 @@ func checkStage4IAM(ctx context.Context, client *http.Client, bridgeSlug string,
 	var fails []string
 
 	for _, entry := range resources {
-		perms := requiredPermissionsForResource(bridgeSlug, entry.key, entry.id, manifestRoles)
-		iamURL := testIAMPermissionsURL(eps.iam, entry.key, entry.id)
-		code, body, err := httpPostJSON(ctx, client, iamURL, map[string]any{
-			"permissions": perms,
-		})
+		normalizedID := normalizeResourceID(cfg.ProjectID, entry.key, entry.id)
+		perms := requiredPermissionsForResource(bridgeSlug, entry.key, normalizedID, manifestRoles)
+		if len(perms) == 0 {
+			fails = append(fails, fmt.Sprintf("%s (%s): empty required permissions set", entry.key, normalizedID))
+			continue
+		}
+		method, iamURL := testIAMPermissionsRequest(eps.iam, cfg.ProjectID, entry.key, normalizedID, perms)
+		var (
+			code int
+			body []byte
+			err  error
+		)
+		if method == http.MethodGet {
+			code, body, err = httpGet(ctx, client, iamURL, nil)
+		} else {
+			code, body, err = httpPostJSON(ctx, client, iamURL, map[string]any{
+				"permissions": perms,
+			})
+		}
 		if err != nil {
-			fails = append(fails, fmt.Sprintf("%s (%s): request error: %v", entry.key, entry.id, err))
+			fails = append(fails, fmt.Sprintf("%s (%s): request error: %v", entry.key, normalizedID, err))
 			continue
 		}
 		if code != http.StatusOK {
-			fails = append(fails, fmt.Sprintf("%s (%s): HTTP %d from %s", entry.key, entry.id, code, iamURL))
+			fails = append(fails, fmt.Sprintf("%s (%s): HTTP %d from %s", entry.key, normalizedID, code, iamURL))
 			continue
 		}
 		var iamResp struct {
 			Permissions []string `json:"permissions"`
 		}
 		if err := json.Unmarshal(body, &iamResp); err != nil {
-			fails = append(fails, fmt.Sprintf("%s (%s): invalid IAM response JSON: %v", entry.key, entry.id, err))
+			fails = append(fails, fmt.Sprintf("%s (%s): invalid IAM response JSON: %v", entry.key, normalizedID, err))
 			continue
 		}
 		granted := make(map[string]bool, len(iamResp.Permissions))
 		for _, p := range iamResp.Permissions {
-			granted[p] = true
+			if trimmed := strings.TrimSpace(p); trimmed != "" {
+				granted[trimmed] = true
+			}
+		}
+		if len(granted) == 0 {
+			missing := append([]string(nil), perms...)
+			sort.Strings(missing)
+			fails = append(fails, fmt.Sprintf("%s (%s): empty granted permissions set (missing permissions [%s])", entry.key, normalizedID, strings.Join(missing, ", ")))
+			continue
 		}
 		var missing []string
 		for _, reqPerm := range perms {
@@ -462,7 +477,7 @@ func checkStage4IAM(ctx context.Context, client *http.Client, bridgeSlug string,
 		}
 		if len(missing) > 0 {
 			sort.Strings(missing)
-			fails = append(fails, fmt.Sprintf("%s (%s): missing permissions [%s]", entry.key, entry.id, strings.Join(missing, ", ")))
+			fails = append(fails, fmt.Sprintf("%s (%s): missing permissions [%s]", entry.key, normalizedID, strings.Join(missing, ", ")))
 		} else {
 			details = append(details, fmt.Sprintf("%s: %d/%d permissions verified", entry.key, len(perms), len(perms)))
 		}
@@ -493,25 +508,26 @@ func checkStage5Resources(ctx context.Context, client *http.Client, bridgeSlug s
 	var fails []string
 
 	for _, entry := range resources {
-		metaURL := resourceMetadataURL(eps.resource, entry.key, entry.id)
+		normalizedID := normalizeResourceID(cfg.ProjectID, entry.key, entry.id)
+		metaURL := resourceMetadataURL(eps.resource, cfg.ProjectID, entry.key, normalizedID)
 		code, body, err := httpGet(ctx, client, metaURL, nil)
 		if err != nil {
-			fails = append(fails, fmt.Sprintf("%s (%s): metadata GET error: %v", entry.key, entry.id, err))
+			fails = append(fails, fmt.Sprintf("%s (%s): metadata GET error: %v", entry.key, normalizedID, err))
 			continue
 		}
 		if code != http.StatusOK {
-			fails = append(fails, fmt.Sprintf("%s (%s): metadata GET returned HTTP %d", entry.key, entry.id, code))
+			fails = append(fails, fmt.Sprintf("%s (%s): metadata GET returned HTTP %d", entry.key, normalizedID, code))
 			continue
 		}
 
 		var doc map[string]any
 		if err := json.Unmarshal(body, &doc); err != nil {
-			fails = append(fails, fmt.Sprintf("%s (%s): invalid metadata JSON: %v", entry.key, entry.id, err))
+			fails = append(fails, fmt.Sprintf("%s (%s): invalid metadata JSON: %v", entry.key, normalizedID, err))
 			continue
 		}
 
 		kl := strings.ToLower(entry.key)
-		il := strings.ToLower(entry.id)
+		il := strings.ToLower(normalizedID)
 		switch {
 		case strings.Contains(kl, "subscription") || strings.Contains(il, "/subscriptions/"):
 			ordering, _ := doc["enableMessageOrdering"].(bool)
@@ -519,12 +535,12 @@ func checkStage5Resources(ctx context.Context, client *http.Client, bridgeSlug s
 				strings.Contains(il, "fifo") ||
 				strings.Contains(strings.ToLower(cfg.BackendProfile), "ordered")
 			if needsOrdering && !ordering {
-				fails = append(fails, fmt.Sprintf("%s (%s): Pub/Sub subscription enableMessageOrdering=false (required true for ordered/FIFO)", entry.key, entry.id))
+				fails = append(fails, fmt.Sprintf("%s (%s): Pub/Sub subscription enableMessageOrdering=false (required true for ordered/FIFO)", entry.key, normalizedID))
 			} else {
 				details = append(details, fmt.Sprintf("%s: Pub/Sub subscription verified (enableMessageOrdering=%v)", entry.key, ordering))
 			}
 
-		case strings.Contains(kl, "bucket") || strings.Contains(kl, "gcs") || strings.Contains(il, "/b/"):
+		case isGCSBucketResource(entry.key, normalizedID):
 			ublaEnabled := false
 			if iamCfg, ok := doc["iamConfiguration"].(map[string]any); ok {
 				if ubla, ok := iamCfg["uniformBucketLevelAccess"].(map[string]any); ok {
@@ -532,13 +548,13 @@ func checkStage5Resources(ctx context.Context, client *http.Client, bridgeSlug s
 				}
 			}
 			if !ublaEnabled && (bridgeSlug == "aws-s3-advanced" || strings.Contains(strings.ToLower(cfg.BackendProfile), "ubla")) {
-				warns = append(warns, fmt.Sprintf("%s (%s): GCS uniformBucketLevelAccess.enabled is false", entry.key, entry.id))
+				warns = append(warns, fmt.Sprintf("%s (%s): GCS uniformBucketLevelAccess.enabled is false", entry.key, normalizedID))
 			} else {
 				details = append(details, fmt.Sprintf("%s: GCS bucket verified (uniformBucketLevelAccess=%v)", entry.key, ublaEnabled))
 			}
 
 		default:
-			details = append(details, fmt.Sprintf("%s (%s): resource reachable", entry.key, entry.id))
+			details = append(details, fmt.Sprintf("%s (%s): resource reachable", entry.key, normalizedID))
 		}
 	}
 
@@ -595,7 +611,7 @@ func checkStage6AuditSink(ctx context.Context, client *http.Client, cfg Stage2Co
 			probePath = fmt.Sprintf("projects/%s/sinks/%s", proj, probePath)
 		}
 	}
-	probeURL := fmt.Sprintf("%s/v2/%s", eps.logging, strings.TrimPrefix(probePath, "v2/"))
+	probeURL := fmt.Sprintf("%s/v2/%s", eps.logging, escapeResourcePath(strings.TrimPrefix(probePath, "v2/")))
 	code, _, err := httpGet(ctx, client, probeURL, nil)
 	if err != nil {
 		res.Status = StatusWarn
@@ -753,11 +769,11 @@ func requiredPermissionsForResource(bridgeSlug, key, id string, manifestRoles []
 		perms = rolePermissionsMap["roles/pubsub.subscriber"]
 	case strings.Contains(kl, "topic") || strings.Contains(il, "/topics/"):
 		perms = rolePermissionsMap["roles/pubsub.publisher"]
-	case strings.Contains(kl, "bucket") || strings.Contains(kl, "gcs") || strings.Contains(il, "/b/"):
+	case isGCSBucketResource(key, id):
 		perms = rolePermissionsMap["roles/storage.objectUser"]
-	case strings.Contains(kl, "secret"):
+	case strings.Contains(kl, "secret") || strings.Contains(il, "/secrets/"):
 		perms = rolePermissionsMap["roles/secretmanager.secretAccessor"]
-	case strings.Contains(kl, "kms") || strings.Contains(il, "/cryptokeys/"):
+	case strings.Contains(kl, "kms") || strings.Contains(il, "/cryptokeys/") || strings.Contains(il, "/keyrings/"):
 		perms = rolePermissionsMap["roles/cloudkms.cryptoKeyEncrypterDecrypter"]
 	default:
 		seen := make(map[string]bool)
@@ -779,70 +795,172 @@ func requiredPermissionsForResource(bridgeSlug, key, id string, manifestRoles []
 	return out
 }
 
-func testIAMPermissionsURL(iamOverride, key, id string) string {
-	cleanID := strings.TrimPrefix(id, "/")
-	if iamOverride != "" {
-		if strings.Contains(strings.ToLower(key), "bucket") && !strings.Contains(cleanID, "/") {
-			return fmt.Sprintf("%s/v1/projects/_/buckets/%s:testIamPermissions", iamOverride, cleanID)
-		}
-		return fmt.Sprintf("%s/v1/%s:testIamPermissions", iamOverride, cleanID)
-	}
+func isGCSBucketResource(key, id string) bool {
 	kl := strings.ToLower(key)
-	il := strings.ToLower(cleanID)
-	switch {
-	case strings.Contains(kl, "bucket") || strings.Contains(kl, "gcs"):
-		bucket := cleanID
-		if idx := strings.LastIndex(cleanID, "/"); idx >= 0 {
-			bucket = cleanID[idx+1:]
+	il := strings.ToLower(id)
+	return strings.Contains(kl, "bucket") ||
+		strings.Contains(kl, "gcs") ||
+		strings.Contains(il, "/b/") ||
+		strings.Contains(il, "/buckets/") ||
+		strings.HasPrefix(il, "gs://")
+}
+
+func extractBucketName(id string) string {
+	s := strings.TrimSpace(id)
+	s = strings.TrimPrefix(s, "gs://")
+	s = strings.TrimPrefix(s, "/")
+	s = strings.TrimRight(s, "/")
+	for _, prefix := range []string{"storage/v1/b/", "b/"} {
+		if strings.HasPrefix(s, prefix) {
+			return strings.TrimPrefix(s, prefix)
 		}
-		return fmt.Sprintf("https://storage.googleapis.com/storage/v1/b/%s/iam/testPermissions", bucket)
-	case strings.Contains(kl, "subscription") || strings.Contains(kl, "topic") || strings.Contains(il, "/subscriptions/") || strings.Contains(il, "/topics/"):
-		return fmt.Sprintf("https://pubsub.googleapis.com/v1/%s:testIamPermissions", cleanID)
-	case strings.Contains(kl, "spanner"):
-		return fmt.Sprintf("https://spanner.googleapis.com/v1/%s:testIamPermissions", cleanID)
-	case strings.Contains(kl, "bigtable"):
-		return fmt.Sprintf("https://bigtableadmin.googleapis.com/v2/%s:testIamPermissions", cleanID)
-	case strings.Contains(kl, "secret"):
-		return fmt.Sprintf("https://secretmanager.googleapis.com/v1/%s:testIamPermissions", cleanID)
-	case strings.Contains(kl, "kms"):
-		return fmt.Sprintf("https://cloudkms.googleapis.com/v1/%s:testIamPermissions", cleanID)
+	}
+	if strings.HasPrefix(s, "projects/") {
+		if idx := strings.Index(s, "/buckets/"); idx >= 0 {
+			return s[idx+len("/buckets/"):]
+		}
+	}
+	return s
+}
+
+func escapePathSegment(seg string) string {
+	switch seg {
+	case ".":
+		return "%2E"
+	case "..":
+		return "%2E%2E"
 	default:
-		return fmt.Sprintf("https://cloudresourcemanager.googleapis.com/v1/%s:testIamPermissions", cleanID)
+		return url.PathEscape(seg)
 	}
 }
 
-func resourceMetadataURL(resourceOverride, key, id string) string {
-	cleanID := strings.TrimPrefix(id, "/")
-	kl := strings.ToLower(key)
-	il := strings.ToLower(cleanID)
-	if resourceOverride != "" {
-		if strings.Contains(kl, "bucket") || strings.Contains(kl, "gcs") {
-			bucket := cleanID
-			if idx := strings.LastIndex(cleanID, "/"); idx >= 0 {
-				bucket = cleanID[idx+1:]
+func escapeResourcePath(raw string) string {
+	trimmed := strings.TrimPrefix(strings.TrimSpace(raw), "/")
+	if trimmed == "" {
+		return ""
+	}
+	parts := strings.Split(trimmed, "/")
+	escaped := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		if seg == "" {
+			continue
+		}
+		escaped = append(escaped, escapePathSegment(seg))
+	}
+	return strings.Join(escaped, "/")
+}
+
+func normalizeResourceID(projectID, key, id string) string {
+	cleanID := strings.TrimPrefix(strings.TrimSpace(id), "/")
+	if cleanID == "" {
+		return ""
+	}
+	if !strings.Contains(strings.ToLower(key), "spanner") {
+		return cleanID
+	}
+	return normalizeSpannerResourceID(projectID, key, cleanID)
+}
+
+func normalizeSpannerResourceID(projectID, key, cleanID string) string {
+	if strings.HasPrefix(cleanID, "projects/") {
+		return cleanID
+	}
+	parts := strings.Split(cleanID, "/")
+	proj := strings.TrimSpace(projectID)
+	if strings.Contains(strings.ToLower(key), "database") {
+		switch len(parts) {
+		case 3:
+			if parts[0] != "" && parts[1] != "" && parts[2] != "" {
+				return fmt.Sprintf("projects/%s/instances/%s/databases/%s", parts[0], parts[1], parts[2])
 			}
-			return fmt.Sprintf("%s/storage/v1/b/%s", resourceOverride, bucket)
+		case 2:
+			if proj != "" && parts[0] != "" && parts[1] != "" {
+				return fmt.Sprintf("projects/%s/instances/%s/databases/%s", proj, parts[0], parts[1])
+			}
 		}
-		return fmt.Sprintf("%s/v1/%s", resourceOverride, cleanID)
+		return cleanID
 	}
+	switch len(parts) {
+	case 3:
+		if parts[0] != "" && parts[1] != "" && parts[2] != "" {
+			return fmt.Sprintf("projects/%s/instances/%s/databases/%s", parts[0], parts[1], parts[2])
+		}
+	case 2:
+		if parts[0] != "" && parts[1] != "" {
+			return fmt.Sprintf("projects/%s/instances/%s", parts[0], parts[1])
+		}
+	case 1:
+		if proj != "" && parts[0] != "" {
+			return fmt.Sprintf("projects/%s/instances/%s", proj, parts[0])
+		}
+	}
+	return cleanID
+}
+
+func gcpResourceServiceRoute(key, normalizedID string, includeFirestore bool) (host, version string) {
+	kl := strings.ToLower(key)
+	il := strings.ToLower(normalizedID)
 	switch {
-	case strings.Contains(kl, "bucket") || strings.Contains(kl, "gcs"):
-		bucket := cleanID
-		if idx := strings.LastIndex(cleanID, "/"); idx >= 0 {
-			bucket = cleanID[idx+1:]
-		}
-		return fmt.Sprintf("https://storage.googleapis.com/storage/v1/b/%s", bucket)
 	case strings.Contains(kl, "subscription") || strings.Contains(kl, "topic") || strings.Contains(il, "/subscriptions/") || strings.Contains(il, "/topics/"):
-		return fmt.Sprintf("https://pubsub.googleapis.com/v1/%s", cleanID)
-	case strings.Contains(kl, "spanner"):
-		return fmt.Sprintf("https://spanner.googleapis.com/v1/%s", cleanID)
-	case strings.Contains(kl, "bigtable"):
-		return fmt.Sprintf("https://bigtableadmin.googleapis.com/v2/%s", cleanID)
-	case strings.Contains(kl, "firestore") || strings.Contains(il, "/databases/"):
-		return fmt.Sprintf("https://firestore.googleapis.com/v1/%s", cleanID)
+		return "pubsub.googleapis.com", "v1"
+	case strings.Contains(kl, "bigtable") || strings.Contains(il, "/tables/"):
+		return "bigtableadmin.googleapis.com", "v2"
+	case strings.Contains(kl, "spanner") || (strings.Contains(il, "/instances/") && strings.Contains(il, "/databases/")):
+		return "spanner.googleapis.com", "v1"
+	case strings.Contains(kl, "secret") || strings.Contains(il, "/secrets/"):
+		return "secretmanager.googleapis.com", "v1"
+	case strings.Contains(kl, "kms") || strings.Contains(il, "/cryptokeys/") || strings.Contains(il, "/keyrings/"):
+		return "cloudkms.googleapis.com", "v1"
+	case includeFirestore && (strings.Contains(kl, "firestore") || strings.Contains(il, "/databases/")):
+		return "firestore.googleapis.com", "v1"
 	default:
-		return fmt.Sprintf("https://cloudresourcemanager.googleapis.com/v1/%s", cleanID)
+		return "cloudresourcemanager.googleapis.com", "v1"
 	}
+}
+
+func testIAMPermissionsRequest(iamOverride, projectID, key, id string, perms []string) (string, string) {
+	normalizedID := normalizeResourceID(projectID, key, id)
+	if isGCSBucketResource(key, normalizedID) {
+		bucket := escapePathSegment(extractBucketName(normalizedID))
+		q := url.Values{}
+		for _, p := range perms {
+			q.Add("permissions", p)
+		}
+		base := "https://storage.googleapis.com"
+		if iamOverride != "" {
+			base = iamOverride
+		}
+		target := fmt.Sprintf("%s/storage/v1/b/%s/iam/testPermissions", base, bucket)
+		if encoded := q.Encode(); encoded != "" {
+			target += "?" + encoded
+		}
+		return http.MethodGet, target
+	}
+
+	escapedID := escapeResourcePath(normalizedID)
+	if iamOverride != "" {
+		return http.MethodPost, fmt.Sprintf("%s/v1/%s:testIamPermissions", iamOverride, escapedID)
+	}
+	host, ver := gcpResourceServiceRoute(key, normalizedID, false)
+	return http.MethodPost, fmt.Sprintf("https://%s/%s/%s:testIamPermissions", host, ver, escapedID)
+}
+
+func resourceMetadataURL(resourceOverride, projectID, key, id string) string {
+	normalizedID := normalizeResourceID(projectID, key, id)
+	if isGCSBucketResource(key, normalizedID) {
+		bucket := escapePathSegment(extractBucketName(normalizedID))
+		base := "https://storage.googleapis.com"
+		if resourceOverride != "" {
+			base = resourceOverride
+		}
+		return fmt.Sprintf("%s/storage/v1/b/%s", base, bucket)
+	}
+	escapedID := escapeResourcePath(normalizedID)
+	if resourceOverride != "" {
+		return fmt.Sprintf("%s/v1/%s", resourceOverride, escapedID)
+	}
+	host, ver := gcpResourceServiceRoute(key, normalizedID, true)
+	return fmt.Sprintf("https://%s/%s/%s", host, ver, escapedID)
 }
 
 func httpGet(ctx context.Context, client *http.Client, targetURL string, headers map[string]string) (int, []byte, error) {
