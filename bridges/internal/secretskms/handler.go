@@ -421,7 +421,20 @@ func (h *Handler) handleSecretsManager(w http.ResponseWriter, r *http.Request, o
 	case "DeleteSecret":
 		sid := strField(req, "SecretId")
 		force, _ := req["ForceDeleteWithoutRecovery"].(bool)
-		out, err := h.backend.DeleteSecret(ctx, sid, force)
+		var recoveryDays *int
+		if _, hasWindow := req["RecoveryWindowInDays"]; hasWindow && req["RecoveryWindowInDays"] != nil {
+			n, _, err := parseBoundedIntField(req, "RecoveryWindowInDays", MinRecoveryWindowDays, MaxRecoveryWindowDays)
+			if err != nil {
+				writeAWSJSONErrWithOrigin(w, http.StatusBadRequest, "InvalidParameterException", err.Error(), protocol.AWSJSONResponseOptions{Version: "1.1"}, errmap.OriginBridgeValidation)
+				return
+			}
+			recoveryDays = &n
+		}
+		if _, err := ValidateDeleteSecretWindow(force, recoveryDays); err != nil {
+			writeAWSJSONErrWithOrigin(w, http.StatusBadRequest, "InvalidParameterException", err.Error(), protocol.AWSJSONResponseOptions{Version: "1.1"}, errmap.OriginBridgeValidation)
+			return
+		}
+		out, err := h.backend.DeleteSecretWithWindow(ctx, sid, force, recoveryDays)
 		if err != nil {
 			h.writeAWSErr(w, err, protocol.AWSJSONResponseOptions{Version: "1.1"}, "ResourceNotFoundException", "ResourceExistsException")
 			return

@@ -22,6 +22,7 @@ from google.cloud.pubsub_v1.types import PublishResponse
 
 from cloud_migration_bridges.azure.servicebus import (
     AccessDeniedError,
+    InvalidArgumentError,
     MessageLockLostError,
     MessageSizeExceededError,
     MessagingEntityNotFoundError,
@@ -350,6 +351,14 @@ def test_real_pubsub_publisher_client_publish_regression() -> None:
         assert len(default_reqs) == 2
         assert default_reqs[0]["messages"][0].ordering_key == "s1"
         assert default_reqs[1]["messages"][0].ordering_key == "pk1"
+
+        # Write-side reserved ApplicationProperty guard rejects _sb_id and _bridge_envelope before publish.
+        for reserved_key in ("_sb_id", "_bridge_envelope", "_bridge_meta", "ce-id"):
+            with pytest.raises(InvalidArgumentError):
+                default_sb.get_queue_sender("q").send_messages(
+                    ServiceBusMessage("blocked", application_properties={reserved_key: "spoof"})
+                )
+        assert len(default_reqs) == 2
     finally:
         default_sb.native.stop()
         default_sb.subscriber.close()

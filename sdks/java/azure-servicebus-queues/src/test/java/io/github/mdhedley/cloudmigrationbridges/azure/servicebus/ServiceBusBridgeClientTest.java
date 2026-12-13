@@ -301,6 +301,18 @@ class ServiceBusBridgeClientTest {
                 assertEquals("alice@contoso.com", srv.publishes.get(0).getMessages(0).getAttributesOrThrow("ce-actorsubject"));
                 assertFalse(srv.reasons.isEmpty());
 
+                // Write-side reserved ApplicationProperty guard rejects _sb_id and _bridge_envelope before publish
+                int publishesBefore = srv.publishes.size();
+                for (String reservedKey : List.of("_sb_id", "_bridge_envelope", "_bridge_meta", "ce-id")) {
+                    assertThrows(
+                            ServiceBusBridgeException.InvalidArgumentException.class,
+                            () -> sender.sendMessages(List.of(
+                                    ServiceBusMessage.builder("blocked")
+                                            .applicationProperty(reservedKey, "spoof")
+                                            .build())));
+                }
+                assertEquals(publishesBefore, srv.publishes.size());
+
                 // Ack deadline clamped to 600s
                 var receiver = scoped.createReceiver("orders", 1800, null);
                 var msgs = receiver.receiveMessages(1);

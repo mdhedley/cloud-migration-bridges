@@ -112,12 +112,20 @@ public static partial class DynamoDbCodec
         return $"0{999 - shiftedExp:D3}{comp}~";
     }
 
+    public static bool IsReservedAttributeName(string? name) =>
+        name is not null && (name is DdbMetaField or StrictRawField or StrictVerField
+            || name.StartsWith("_bridge_", StringComparison.Ordinal));
+
     public static int ValidateItemSize(IReadOnlyDictionary<string, DynamoAttributeValue> item, bool strictItemLimit = true)
     {
         var total = 0;
         foreach (var (k, v) in item)
         {
             if (string.IsNullOrEmpty(k)) throw new ValidationException("Attribute name cannot be empty");
+            if (IsReservedAttributeName(k))
+            {
+                throw new ValidationException($"Attribute name '{k}' is reserved for internal bridge metadata");
+            }
             total += Encoding.UTF8.GetByteCount(k) + AvByteSize(v);
         }
         if (strictItemLimit && total > MaxDynamoDbItemBytes)

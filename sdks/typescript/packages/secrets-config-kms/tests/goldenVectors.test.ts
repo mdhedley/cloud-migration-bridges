@@ -2,7 +2,14 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { canonicalAad, normalizeSecretName, unwrapGkms, wrapGkms } from "../src/index.js";
+import {
+  canonicalAad,
+  normalizeSecretName,
+  resolveSecretVersionRef,
+  unwrapGkms,
+  validateDeleteSecretWindow,
+  wrapGkms,
+} from "../src/index.js";
 
 interface SecretsKmsGoldenVectors {
   schemaVersion: string;
@@ -23,6 +30,21 @@ interface SecretsKmsGoldenVectors {
     }>;
     invalid: Array<{ name: string; blobBase64: string }>;
   };
+  deleteSecretRecoveryWindow: Array<{
+    name: string;
+    forceDelete: boolean;
+    recoveryWindowInDays: number | null;
+    expectedDays: number;
+    expectError: boolean;
+  }>;
+  secretVersionResolution: Array<{
+    name: string;
+    versionId: string;
+    versionStage: string;
+    enabledVersions: string[];
+    expectedVersion: string;
+    expectError: boolean;
+  }>;
 }
 
 function loadVectors(): SecretsKmsGoldenVectors {
@@ -76,6 +98,22 @@ describe("secrets-config-kms tier-a golden vectors", () => {
     for (const c of vec.gkmsEnvelope.invalid as Array<{ name: string; blobBase64: string }>) {
       const blob = Buffer.from(c.blobBase64, "base64");
       expect(() => unwrapGkms(blob), c.name).toThrow();
+    }
+
+    for (const c of vec.deleteSecretRecoveryWindow) {
+      if (c.expectError) {
+        expect(() => validateDeleteSecretWindow(c.forceDelete, c.recoveryWindowInDays), c.name).toThrow();
+      } else {
+        expect(validateDeleteSecretWindow(c.forceDelete, c.recoveryWindowInDays), c.name).toBe(c.expectedDays);
+      }
+    }
+
+    for (const c of vec.secretVersionResolution) {
+      if (c.expectError) {
+        expect(() => resolveSecretVersionRef(c.versionId, c.versionStage, c.enabledVersions), c.name).toThrow();
+      } else {
+        expect(resolveSecretVersionRef(c.versionId, c.versionStage, c.enabledVersions), c.name).toBe(c.expectedVersion);
+      }
     }
   });
 });

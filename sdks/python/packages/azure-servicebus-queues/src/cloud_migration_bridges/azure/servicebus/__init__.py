@@ -12,6 +12,7 @@ from .client import (
     ServiceBusReceivedMessage,
     ServiceBusReceiver,
     ServiceBusSender,
+    is_reserved_application_property,
 )
 from .exceptions import (
     AccessDeniedError,
@@ -80,6 +81,7 @@ __all__ = [
     "eval_sql_filter_batch",
     "format_dotnet_guid",
     "is_already_exists_error",
+    "is_reserved_application_property",
     "map_pubsub_error",
     "matches_rule",
     "parse_dotnet_guid",

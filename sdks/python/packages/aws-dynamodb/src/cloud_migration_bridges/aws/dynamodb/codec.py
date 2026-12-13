@@ -200,6 +200,11 @@ def _av_bytes_size(av: dict[str, Any]) -> int:
     raise ValidationException(f"Unsupported AttributeValue type keys: {list(av.keys())}")
 
 
+def is_reserved_attribute_name(name: str) -> bool:
+    """Return True if a top-level DynamoDB attribute name collides with bridge storage metadata."""
+    return name in (DDB_META_FIELD, STRICT_RAW_FIELD, STRICT_VER_FIELD) or name.startswith("_bridge_")
+
+
 def validate_typed_item(item: dict[str, dict[str, Any]], *, strict_item_limit: bool = True) -> int:
     """Validate all 10 AttributeValue rules and calculate DynamoDB item byte size."""
     if not isinstance(item, dict):
@@ -208,6 +213,8 @@ def validate_typed_item(item: dict[str, dict[str, Any]], *, strict_item_limit: b
     for k, av in item.items():
         if not isinstance(k, str) or k == "":
             raise ValidationException("Attribute name cannot be empty")
+        if is_reserved_attribute_name(k):
+            raise ValidationException(f"Attribute name {k!r} is reserved for internal bridge metadata")
         total += len(k.encode("utf-8")) + _av_bytes_size(av)
     if strict_item_limit and total > MAX_DYNAMODB_ITEM_BYTES:
         raise ValidationException(

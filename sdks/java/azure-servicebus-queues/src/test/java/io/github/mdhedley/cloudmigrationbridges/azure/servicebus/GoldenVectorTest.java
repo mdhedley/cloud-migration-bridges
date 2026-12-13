@@ -122,5 +122,12 @@ final class GoldenVectorTest {
                 assertEquals(c.get("expectedSubject").asText(), subj, name);
             }
         }
+
+        for (JsonNode c : vec.get("reservedApplicationProperties")) {
+            assertEquals(
+                    c.get("isReserved").asBoolean(),
+                    GcpServiceBusClient.isReservedApplicationProperty(c.get("key").asText()),
+                    c.get("name").asText());
+        }
     }
 }

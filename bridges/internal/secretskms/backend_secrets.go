@@ -2,12 +2,89 @@ package secretskms
 
 import (
 	"context"
+	"fmt"
 	"maps"
+	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+const (
+	// MinRecoveryWindowDays is AWS Secrets Manager's minimum soft-delete recovery window.
+	MinRecoveryWindowDays = 7
+	// MaxRecoveryWindowDays is AWS Secrets Manager's maximum soft-delete recovery window.
+	MaxRecoveryWindowDays = 30
+	// DefaultRecoveryWindowDays is AWS Secrets Manager's default soft-delete recovery window.
+	DefaultRecoveryWindowDays = 30
+)
+
+// ValidateDeleteSecretWindow validates ForceDeleteWithoutRecovery and RecoveryWindowInDays
+// per AWS Secrets Manager rules and returns the effective recovery window in days (0 when forced).
+func ValidateDeleteSecretWindow(force bool, recoveryWindowDays *int) (int, error) {
+	if force {
+		if recoveryWindowDays != nil {
+			return 0, fmt.Errorf("cannot specify both ForceDeleteWithoutRecovery and RecoveryWindowInDays")
+		}
+		return 0, nil
+	}
+	if recoveryWindowDays == nil {
+		return DefaultRecoveryWindowDays, nil
+	}
+	days := *recoveryWindowDays
+	if days < MinRecoveryWindowDays || days > MaxRecoveryWindowDays {
+		return 0, fmt.Errorf("RecoveryWindowInDays must be between %d and %d", MinRecoveryWindowDays, MaxRecoveryWindowDays)
+	}
+	return days, nil
+}
+
+// ResolveSecretVersionRef maps AWS Secrets Manager VersionId / VersionStage to a GCP Secret Manager
+// version reference using the list of enabled GCP secret versions.
+func ResolveSecretVersionRef(versionID, versionStage string, enabledVersions []string) (string, error) {
+	vid := strings.TrimSpace(versionID)
+	if vid != "" {
+		return vid, nil
+	}
+	stage := strings.TrimSpace(versionStage)
+	if stage == "" || stage == "AWSCURRENT" {
+		return "latest", nil
+	}
+	if stage == "AWSPREVIOUS" {
+		seen := make(map[int]struct{}, len(enabledVersions))
+		nums := make([]int, 0, len(enabledVersions))
+		for _, raw := range enabledVersions {
+			seg := strings.TrimSpace(raw)
+			if idx := strings.LastIndex(seg, "/"); idx >= 0 {
+				seg = seg[idx+1:]
+			}
+			n, err := strconv.Atoi(seg)
+			if err != nil || n <= 0 {
+				continue
+			}
+			if _, ok := seen[n]; !ok {
+				seen[n] = struct{}{}
+				nums = append(nums, n)
+			}
+		}
+		if len(nums) < 2 {
+			return "", errNotFound
+		}
+		sort.Slice(nums, func(i, j int) bool { return nums[i] > nums[j] })
+		return strconv.Itoa(nums[1]), nil
+	}
+	var b strings.Builder
+	b.WriteString("stage-")
+	for _, r := range strings.ToLower(stage) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	return b.String(), nil
+}
 
 // ---------------------------------------------------------------------------
 // AWS Secrets Manager
@@ -299,6 +376,14 @@ func (b *Backend) DescribeSecretCtx(ctx context.Context, secretID string) (map[s
 }
 
 func (b *Backend) DeleteSecret(ctx context.Context, secretID string, force bool) (map[string]any, error) {
+	return b.DeleteSecretWithWindow(ctx, secretID, force, nil)
+}
+
+func (b *Backend) DeleteSecretWithWindow(ctx context.Context, secretID string, force bool, recoveryWindowDays *int) (map[string]any, error) {
+	days, err := ValidateDeleteSecretWindow(force, recoveryWindowDays)
+	if err != nil {
+		return nil, errInvalidRequest
+	}
 	awsName, gcpID := NormalizeSecretName(secretID)
 	if b.liveGCP && force {
 		if err := b.liveGCPDeleteSecret(ctx, gcpID); err != nil {
@@ -318,7 +403,7 @@ func (b *Backend) DeleteSecret(ctx context.Context, secretID string, force bool)
 			ARN:   randomARN("secretsmanager", "secret", awsName),
 		}
 	}
-	delAt := time.Now().Add(7 * 24 * time.Hour).Unix()
+	delAt := time.Now().Add(time.Duration(days) * 24 * time.Hour).Unix()
 	if force {
 		delAt = time.Now().Unix()
 		delete(b.secrets, awsName)

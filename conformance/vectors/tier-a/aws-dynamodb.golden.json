@@ -96,6 +96,26 @@
         "name": "empty_attribute_name",
         "item": { "": { "S": "bad" } },
         "expectError": true
+      },
+      {
+        "name": "reserved_ddb_meta",
+        "item": { "PK": { "S": "ORD#1" }, "_ddb_meta": { "S": "bad" } },
+        "expectError": true
+      },
+      {
+        "name": "reserved_ddb_raw",
+        "item": { "PK": { "S": "ORD#1" }, "_ddb_raw": { "S": "bad" } },
+        "expectError": true
+      },
+      {
+        "name": "reserved_ddb_schema_v",
+        "item": { "PK": { "S": "ORD#1" }, "_ddb_schema_v": { "N": "1" } },
+        "expectError": true
+      },
+      {
+        "name": "reserved_bridge_prefix",
+        "item": { "PK": { "S": "ORD#1" }, "_bridge_internal": { "S": "bad" } },
+        "expectError": true
       }
     ]
   }

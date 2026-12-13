@@ -10,6 +10,7 @@ from cloud_migration_bridges.azure.servicebus import (
     apply_sql_rule_action,
     dotnet_guid_bytes_to_uuid,
     eval_sql_filter,
+    is_reserved_application_property,
     uuid_to_dotnet_guid_bytes,
 )
 
@@ -57,3 +58,6 @@ def test_tier_a_golden_vectors() -> None:
         if "expectedSubject" in c:
             props = updated.get("properties", {})
             assert props.get("Subject") == c["expectedSubject"], c["name"]
+
+    for c in vec["reservedApplicationProperties"]:
+        assert is_reserved_application_property(c["key"]) is c["isReserved"], c["name"]

@@ -37,6 +37,21 @@ type secretskmsTierAGolden struct {
 			ExpectError bool   `json:"expectError"`
 		} `json:"invalid"`
 	} `json:"gkmsEnvelope"`
+	DeleteSecretRecoveryWindow []struct {
+		Name                 string `json:"name"`
+		ForceDelete          bool   `json:"forceDelete"`
+		RecoveryWindowInDays *int   `json:"recoveryWindowInDays"`
+		ExpectedDays         int    `json:"expectedDays"`
+		ExpectError          bool   `json:"expectError"`
+	} `json:"deleteSecretRecoveryWindow"`
+	SecretVersionResolution []struct {
+		Name            string   `json:"name"`
+		VersionID       string   `json:"versionId"`
+		VersionStage    string   `json:"versionStage"`
+		EnabledVersions []string `json:"enabledVersions"`
+		ExpectedVersion string   `json:"expectedVersion"`
+		ExpectError     bool     `json:"expectError"`
+	} `json:"secretVersionResolution"`
 }
 
 func loadSecretskmsTierAGolden(t *testing.T) secretskmsTierAGolden {
@@ -118,6 +133,44 @@ func TestTierAGoldenVectors(t *testing.T) {
 			}
 			if _, _, err := UnwrapGKMS(blob); (err != nil) != tc.ExpectError {
 				t.Errorf("%s: err=%v, expectError=%v", tc.Name, err, tc.ExpectError)
+			}
+		}
+	})
+
+	t.Run("deleteSecretRecoveryWindow", func(t *testing.T) {
+		for _, tc := range g.DeleteSecretRecoveryWindow {
+			got, err := ValidateDeleteSecretWindow(tc.ForceDelete, tc.RecoveryWindowInDays)
+			if tc.ExpectError {
+				if err == nil {
+					t.Errorf("%s: expected error, got %d", tc.Name, got)
+				}
+				continue
+			}
+			if err != nil {
+				t.Errorf("%s: unexpected error: %v", tc.Name, err)
+				continue
+			}
+			if got != tc.ExpectedDays {
+				t.Errorf("%s: got %d, want %d", tc.Name, got, tc.ExpectedDays)
+			}
+		}
+	})
+
+	t.Run("secretVersionResolution", func(t *testing.T) {
+		for _, tc := range g.SecretVersionResolution {
+			got, err := ResolveSecretVersionRef(tc.VersionID, tc.VersionStage, tc.EnabledVersions)
+			if tc.ExpectError {
+				if err == nil {
+					t.Errorf("%s: expected error, got %q", tc.Name, got)
+				}
+				continue
+			}
+			if err != nil {
+				t.Errorf("%s: unexpected error: %v", tc.Name, err)
+				continue
+			}
+			if got != tc.ExpectedVersion {
+				t.Errorf("%s: got %q, want %q", tc.Name, got, tc.ExpectedVersion)
 			}
 		}
 	})

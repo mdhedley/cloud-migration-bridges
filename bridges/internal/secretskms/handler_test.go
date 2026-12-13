@@ -1021,3 +1021,58 @@ func TestSecretsKMSUpstream403DiagnosticsPreservedAndLogged(t *testing.T) {
 		t.Fatalf("expected slog.Warn to log upstream 403 snippet, got %q", logBuf.String())
 	}
 }
+
+func TestDeleteSecretRecoveryWindowValidation(t *testing.T) {
+	h, sec := newTestSKHandler(t)
+	tok := mintHMACJWT(t, sec, "admin@corp.com")
+	hdrs := map[string]string{"X-Bridge-Actor-Token": tok}
+
+	cr := doAWSJSON(h, "secretsmanager.CreateSecret", map[string]any{
+		"Name":         "app/window-test",
+		"SecretString": "s1",
+	}, hdrs)
+	if cr.Code != http.StatusOK {
+		t.Fatalf("CreateSecret = %d body=%s", cr.Code, cr.Body.String())
+	}
+
+	// Out-of-range RecoveryWindowInDays rejected.
+	for _, badDays := range []int{6, 31} {
+		rr := doAWSJSON(h, "secretsmanager.DeleteSecret", map[string]any{
+			"SecretId":             "app/window-test",
+			"RecoveryWindowInDays": badDays,
+		}, hdrs)
+		if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "InvalidParameterException") {
+			t.Fatalf("DeleteSecret(%d days) = %d body=%s, want 400 InvalidParameterException", badDays, rr.Code, rr.Body.String())
+		}
+	}
+
+	// Conflict: ForceDeleteWithoutRecovery + RecoveryWindowInDays rejected.
+	rrConflict := doAWSJSON(h, "secretsmanager.DeleteSecret", map[string]any{
+		"SecretId":                   "app/window-test",
+		"ForceDeleteWithoutRecovery": true,
+		"RecoveryWindowInDays":       7,
+	}, hdrs)
+	if rrConflict.Code != http.StatusBadRequest || !strings.Contains(rrConflict.Body.String(), "InvalidParameterException") {
+		t.Fatalf("DeleteSecret(conflict) = %d body=%s, want 400 InvalidParameterException", rrConflict.Code, rrConflict.Body.String())
+	}
+
+	// Valid 14-day recovery window accepted and sets DeletionDate ~14 days out.
+	rrValid := doAWSJSON(h, "secretsmanager.DeleteSecret", map[string]any{
+		"SecretId":             "app/window-test",
+		"RecoveryWindowInDays": 14,
+	}, hdrs)
+	if rrValid.Code != http.StatusOK {
+		t.Fatalf("DeleteSecret(14 days) = %d body=%s", rrValid.Code, rrValid.Body.String())
+	}
+	var delDoc struct {
+		DeletionDate int64 `json:"DeletionDate"`
+	}
+	if err := json.Unmarshal(rrValid.Body.Bytes(), &delDoc); err != nil {
+		t.Fatalf("unmarshal DeleteSecret: %v", err)
+	}
+	wantMin := time.Now().Add(13 * 24 * time.Hour).Unix()
+	wantMax := time.Now().Add(15 * 24 * time.Hour).Unix()
+	if delDoc.DeletionDate < wantMin || delDoc.DeletionDate > wantMax {
+		t.Fatalf("DeletionDate = %d, want in [%d, %d]", delDoc.DeletionDate, wantMin, wantMax)
+	}
+}
