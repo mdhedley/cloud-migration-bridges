@@ -366,4 +366,32 @@ describe("azure-cosmos-nosql Stage 2 TypeScript SDK", () => {
     const exact = await c.items.query({ query: "SELECT VALUE c.id FROM c WHERE c.num = 9007199254740993" }, "P1").fetchAll();
     expect(exact.resources).toEqual(["bi-1"]);
   });
+
+  it("preserves __proto__ as an own property across Cosmos codec helpers without prototype pollution", () => {
+    const doc = JSON.parse(
+      '{"id":"proto-1","__proto__":{"polluted":true},"nested":{"__proto__":{"deep":1}}}',
+    ) as Record<string, unknown>;
+
+    const encoded = cosmosItemToDocumentFields(doc, "P1", SchemaMode.BILINGUAL_NATIVE);
+    expect(Object.getPrototypeOf(encoded)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(encoded, "__proto__")).toBe(true);
+    expect(encoded["__proto__"]).toEqual({ polluted: true });
+    expect("polluted" in encoded).toBe(false);
+
+    const decoded = documentFieldsToCosmosItem(encoded, {
+      databaseId: "db",
+      containerId: "c",
+      docId: "proto-1",
+      updateTimeNs: 1000n,
+    });
+    expect(Object.getPrototypeOf(decoded)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(decoded, "__proto__")).toBe(true);
+    expect(decoded["__proto__"]).toEqual({ polluted: true });
+    expect("polluted" in decoded).toBe(false);
+
+    const nested = decoded["nested"] as Record<string, unknown>;
+    expect(Object.getPrototypeOf(nested)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(nested, "__proto__")).toBe(true);
+    expect(nested["__proto__"]).toEqual({ deep: 1 });
+  });
 });

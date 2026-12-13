@@ -301,12 +301,17 @@ export class KernelPool {
   private compiledModule?: WebAssembly.Module;
   private compilePromise?: Promise<WebAssembly.Module>;
   private readonly allInstances: KernelInstance[] = [];
+  private readonly ownedInstances = new Set<KernelInstance>();
+  private readonly inUse = new Set<KernelInstance>();
   private readonly idle: KernelInstance[] = [];
   private readonly waiters: Array<(inst: KernelInstance) => void> = [];
 
   constructor(options: KernelPoolOptions = {}) {
     const cpuCount = Math.max(1, os.cpus().length || 1);
-    this.maxInstances = Math.max(1, Math.min(options.maxInstances ?? cpuCount, 8));
+    const rawMax = options.maxInstances;
+    const requested =
+      typeof rawMax === "number" && Number.isFinite(rawMax) ? Math.floor(rawMax) : cpuCount;
+    this.maxInstances = Math.max(1, Math.min(requested, 8));
     this.wasmPath = options.wasmPath;
   }
 
@@ -324,13 +329,20 @@ export class KernelPool {
       return this.compiledModule;
     }
     if (!this.compilePromise) {
-      this.compilePromise = (async () => {
+      const pending = (async () => {
         const resolved = resolveKernelWasmPath(this.wasmPath);
         const bytes = await fs.promises.readFile(resolved);
         const mod = await WebAssembly.compile(bytes);
         this.compiledModule = mod;
         return mod;
       })();
+      this.compilePromise = pending;
+      const clearPending = (): void => {
+        if (this.compilePromise === pending) {
+          this.compilePromise = undefined;
+        }
+      };
+      void pending.then(clearPending, clearPending);
     }
     return this.compilePromise;
   }
@@ -356,18 +368,27 @@ export class KernelPool {
   }
 
   async warmup(count = 1): Promise<void> {
-    const target = Math.min(Math.max(1, count), this.maxInstances);
+    const requested = typeof count === "number" && Number.isFinite(count) ? Math.floor(count) : 1;
+    const target = Math.min(Math.max(1, requested), this.maxInstances);
     const mod = await this.getModuleAsync();
     while (this.allInstances.length < target) {
       const inst = new KernelInstance(mod);
       this.allInstances.push(inst);
-      this.idle.push(inst);
+      this.ownedInstances.add(inst);
+      const nextWaiter = this.waiters.shift();
+      if (nextWaiter) {
+        this.inUse.add(inst);
+        nextWaiter(inst);
+      } else {
+        this.idle.push(inst);
+      }
     }
   }
 
   async acquire(): Promise<KernelInstance> {
     const existing = this.idle.pop();
     if (existing) {
+      this.inUse.add(existing);
       return existing;
     }
     if (this.allInstances.length < this.maxInstances) {
@@ -375,11 +396,14 @@ export class KernelPool {
       // Re-check after await in case another caller freed an instance or filled the pool.
       const freed = this.idle.pop();
       if (freed) {
+        this.inUse.add(freed);
         return freed;
       }
       if (this.allInstances.length < this.maxInstances) {
         const inst = new KernelInstance(mod);
         this.allInstances.push(inst);
+        this.ownedInstances.add(inst);
+        this.inUse.add(inst);
         return inst;
       }
     }
@@ -389,11 +413,18 @@ export class KernelPool {
   }
 
   release(inst: KernelInstance): void {
+    if (!this.ownedInstances.has(inst)) {
+      throw new Error("KernelPool: cannot release an instance not owned by this pool");
+    }
+    if (!this.inUse.has(inst)) {
+      return;
+    }
     const nextWaiter = this.waiters.shift();
     if (nextWaiter) {
       nextWaiter(inst);
       return;
     }
+    this.inUse.delete(inst);
     this.idle.push(inst);
   }
 
@@ -408,16 +439,18 @@ export class KernelPool {
 
   withInstanceSync<T>(fn: (inst: KernelInstance) => T): T {
     let inst = this.idle.pop();
-    if (!inst) {
-      if (this.allInstances.length < this.maxInstances) {
-        const mod = this.getModuleSync();
-        inst = new KernelInstance(mod);
-        this.allInstances.push(inst);
-      } else {
-        throw new Error(
-          `KernelPool(${this.maxInstances}) has no idle instance for synchronous execution`,
-        );
-      }
+    if (inst) {
+      this.inUse.add(inst);
+    } else if (this.allInstances.length < this.maxInstances) {
+      const mod = this.getModuleSync();
+      inst = new KernelInstance(mod);
+      this.allInstances.push(inst);
+      this.ownedInstances.add(inst);
+      this.inUse.add(inst);
+    } else {
+      throw new Error(
+        `KernelPool(${this.maxInstances}) has no idle instance for synchronous execution`,
+      );
     }
     try {
       return fn(inst);

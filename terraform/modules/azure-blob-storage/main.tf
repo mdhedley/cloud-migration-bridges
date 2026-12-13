@@ -7,7 +7,7 @@ resource "google_storage_bucket" "container" {
   storage_class               = each.value.storage_class
   uniform_bucket_level_access = each.value.uniform_bucket_level_access
   public_access_prevention    = "enforced"
-  labels                      = var.labels
+  labels                      = module.shared.effective_labels
 
   versioning {
     enabled = each.value.versioning_enabled
@@ -51,7 +51,7 @@ resource "google_storage_bucket_iam_member" "workload_bucket_reader" {
   for_each = local.workload_sa_member != null ? local.container_specs : {}
 
   bucket = google_storage_bucket.container[each.key].name
-  role   = "roles/storage.legacyBucketReader"
+  role   = "roles/storage.bucketViewer"
   member = local.workload_sa_member
 }
 

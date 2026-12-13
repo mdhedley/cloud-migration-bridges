@@ -11,6 +11,9 @@ run "sidecar_spec_object_lock_mpu_lifecycle_and_sts" {
     auth_mode              = "FEDERATED_PRINCIPAL"
     audit_profile          = "mutations_and_denials"
     sts_session_kms_key_id = "projects/demo-migration-proj/locations/us-central1/keyRings/ring/cryptoKeys/s3cmek"
+    labels = {
+      env = "prod"
+    }
 
     buckets = [
       {
@@ -46,6 +49,11 @@ run "sidecar_spec_object_lock_mpu_lifecycle_and_sts" {
   assert {
     condition     = output.bridge_env_vars["S3_UBLA_ENABLED"] == "true" && google_storage_bucket.s3_bucket["worm-ledger"].uniform_bucket_level_access == true && output.app_container_depends_on == tolist(["bridge-aws-s3-advanced"]) && output.k8s_termination_grace_period_seconds == 30
     error_message = "Expected default S3_UBLA_ENABLED=true, uniform_bucket_level_access=true, and F36 sidecar lifecycle outputs."
+  }
+
+  assert {
+    condition     = google_storage_bucket.s3_bucket["worm-ledger"].labels["env"] == "prod" && google_storage_bucket.s3_bucket["worm-ledger"].labels["managed-by"] == "cloud-migration-bridges" && google_storage_bucket.s3_bucket["worm-ledger"].labels["bridge-slug"] == "aws-s3-advanced"
+    error_message = "Expected GCS bucket labels to include merged effective_labels (user + managed governance labels)."
   }
 }
 
@@ -90,8 +98,8 @@ run "cloud_run_internal_with_resource_level_iam" {
   }
 
   assert {
-    condition     = google_storage_bucket_iam_member.workload_object_user["artifacts"].role == "roles/storage.objectAdmin" && google_storage_bucket_iam_member.workload_bucket_reader["artifacts"].role == "roles/storage.legacyBucketReader"
-    error_message = "Expected resource-level roles/storage.objectAdmin and roles/storage.legacyBucketReader."
+    condition     = google_storage_bucket_iam_member.workload_object_user["artifacts"].role == "roles/storage.objectAdmin" && google_storage_bucket_iam_member.workload_bucket_reader["artifacts"].role == "roles/storage.bucketViewer"
+    error_message = "Expected resource-level roles/storage.objectAdmin and roles/storage.bucketViewer."
   }
 }
 

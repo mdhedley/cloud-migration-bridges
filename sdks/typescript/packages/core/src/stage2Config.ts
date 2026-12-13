@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import type { AuditActor, AuditHeaders } from "./audit.js";
 import { BridgeClient, type BridgeClientOptions } from "./client.js";
 
+import { setOwnProperty } from "./batchCodec.js";
+
 export interface Stage2SdkConfig {
   readonly bridge_slug: string;
   readonly project_id: string;
@@ -54,7 +56,7 @@ function asStringMap(val: unknown): Record<string, string> {
   if (typeof val !== "object" || val === null || Array.isArray(val)) return {};
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(val)) {
-    out[k] = String(v);
+    setOwnProperty(out, k, String(v));
   }
   return out;
 }

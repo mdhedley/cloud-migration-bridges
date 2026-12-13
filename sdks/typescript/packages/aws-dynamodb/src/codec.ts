@@ -1,4 +1,4 @@
-import { SchemaMode } from "@cloud-migration-bridges/core";
+import { SchemaMode, setOwnProperty } from "@cloud-migration-bridges/core";
 import { ValidationException } from "./errors.js";
 
 export const MAX_DYNAMODB_ITEM_BYTES = 400 * 1024;
@@ -296,7 +296,7 @@ function avToNative(path: string, av: DynamoAttributeValue, meta: BilingualMetaC
     if (native !== undefined) {
       return native;
     }
-    meta.bigNums[path] = raw;
+    setOwnProperty(meta.bigNums, path, raw);
     return raw;
   }
   if ("B" in obj) return Buffer.from(bytesFromValue(obj["B"] as Uint8Array | string));
@@ -309,22 +309,22 @@ function avToNative(path: string, av: DynamoAttributeValue, meta: BilingualMetaC
   if ("M" in obj) {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(obj["M"] as Record<string, DynamoAttributeValue>)) {
-      out[k] = avToNative(`${path}.${k}`, v, meta);
+      setOwnProperty(out, k, avToNative(`${path}.${k}`, v, meta));
     }
     return out;
   }
   if ("SS" in obj) {
-    meta.sets[path] = "SS";
+    setOwnProperty(meta.sets, path, "SS");
     return Array.from(new Set((obj["SS"] as string[]).map(String))).sort();
   }
   if ("NS" in obj) {
-    meta.sets[path] = "NS";
+    setOwnProperty(meta.sets, path, "NS");
     const dedup = Array.from(new Set((obj["NS"] as string[]).map(String)));
-    meta.nsExact[path] = dedup;
+    setOwnProperty(meta.nsExact, path, dedup);
     return dedup.map((raw) => encodeNativeNumber(raw) ?? raw);
   }
   if ("BS" in obj) {
-    meta.sets[path] = "BS";
+    setOwnProperty(meta.sets, path, "BS");
     return (obj["BS"] as (Uint8Array | string)[]).map((b) => Buffer.from(bytesFromValue(b)));
   }
   throw new ValidationException("Unsupported AttributeValue");
@@ -337,12 +337,16 @@ interface BilingualMetaRead {
 }
 
 function nativeToAv(path: string, val: unknown, meta?: BilingualMetaRead): DynamoAttributeValue {
-  const setType = meta?.sets[path];
+  const setType =
+    meta && Object.prototype.hasOwnProperty.call(meta.sets, path) ? meta.sets[path] : undefined;
   if (setType === "SS") {
     return { SS: (val as string[]).map(String).sort() };
   }
   if (setType === "NS") {
-    const exact = meta?.nsExact[path];
+    const exact =
+      meta && Object.prototype.hasOwnProperty.call(meta.nsExact, path)
+        ? meta.nsExact[path]
+        : undefined;
     if (exact && exact.length > 0) {
       return { NS: [...exact] };
     }
@@ -353,7 +357,10 @@ function nativeToAv(path: string, val: unknown, meta?: BilingualMetaRead): Dynam
       BS: (val as (Uint8Array | string)[]).map((b) => Buffer.from(bytesFromValue(b)).toString("base64")),
     };
   }
-  const exactBig = meta?.bigNums[path];
+  const exactBig =
+    meta && Object.prototype.hasOwnProperty.call(meta.bigNums, path)
+      ? meta.bigNums[path]
+      : undefined;
   if (exactBig !== undefined) {
     return { N: exactBig };
   }
@@ -379,7 +386,7 @@ function nativeToAv(path: string, val: unknown, meta?: BilingualMetaRead): Dynam
   if (typeof val === "object") {
     const m: AttributeValueMap = {};
     for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-      m[k] = nativeToAv(`${path}.${k}`, v, meta);
+      setOwnProperty(m, k, nativeToAv(`${path}.${k}`, v, meta));
     }
     return { M: m };
   }
@@ -395,7 +402,7 @@ function canonicalStrictJson(item: AttributeValueMap): string {
     if (val && typeof val === "object") {
       const sorted: Record<string, unknown> = {};
       for (const k of Object.keys(val).sort()) {
-        sorted[k] = norm((val as Record<string, unknown>)[k]);
+        setOwnProperty(sorted, k, norm((val as Record<string, unknown>)[k]));
       }
       return sorted;
     }
@@ -428,7 +435,7 @@ export function itemToDocumentFields(
   const meta: BilingualMetaCollector = { sets: {}, bigNums: {}, nsExact: {} };
   const fields: Record<string, unknown> = {};
   for (const [k, av] of Object.entries(item)) {
-    fields[k] = avToNative(k, av, meta);
+    setOwnProperty(fields, k, avToNative(k, av, meta));
   }
   const metaOut: Record<string, unknown> = {};
   if (Object.keys(meta.sets).length > 0) metaOut["sets"] = meta.sets;
@@ -462,7 +469,7 @@ export function documentFieldsToItem(
     ) {
       continue;
     }
-    out[k] = nativeToAv(k, v, meta);
+    setOwnProperty(out, k, nativeToAv(k, v, meta));
   }
   return out;
 }
@@ -470,7 +477,7 @@ export function documentFieldsToItem(
 export function marshalDocumentItem(plain: Record<string, unknown>): AttributeValueMap {
   const out: AttributeValueMap = {};
   for (const [k, v] of Object.entries(plain)) {
-    out[k] = nativeToAv(k, v);
+    setOwnProperty(out, k, nativeToAv(k, v));
   }
   return out;
 }
@@ -496,7 +503,7 @@ function unmarshalAv(av: DynamoAttributeValue): unknown {
   if ("M" in obj) {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(obj["M"] as Record<string, DynamoAttributeValue>)) {
-      out[k] = unmarshalAv(v);
+      setOwnProperty(out, k, unmarshalAv(v));
     }
     return out;
   }
@@ -510,7 +517,7 @@ export function unmarshalTypedItem(item: AttributeValueMap): Record<string, unkn
   validateTypedItem(item, false);
   const out: Record<string, unknown> = {};
   for (const [k, av] of Object.entries(item)) {
-    out[k] = unmarshalAv(av);
+    setOwnProperty(out, k, unmarshalAv(av));
   }
   return out;
 }
