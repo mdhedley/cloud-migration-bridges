@@ -131,6 +131,7 @@ PROTECTED_PATH_PATTERNS: tuple[str, ...] = (
 
 ISOLATION_ENV_OVERRIDES: dict[str, str] = {
     "GOOGLE_APPLICATION_CREDENTIALS": "/nonexistent-adc.json",
+    "GH_CONFIG_DIR": "/nonexistent-gh-config",
     "GCE_METADATA_HOST": "127.0.0.1:1",
     "GCE_METADATA_IP": "127.0.0.1:1",
     "NO_GCE_CHECK": "true",
