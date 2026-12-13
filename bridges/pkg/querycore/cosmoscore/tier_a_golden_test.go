@@ -37,12 +37,12 @@ type cosmosTierAGolden struct {
 		} `json:"invalid"`
 	} `json:"etag"`
 	DeterministicRid []struct {
-		Name            string `json:"name"`
-		DatabaseID      string `json:"databaseId"`
-		ContainerID     string `json:"containerId"`
-		DocID           string `json:"docId"`
-		ExpectedStage1  string `json:"expectedStage1Rid"`
-		ExpectedStage2  string `json:"expectedStage2Rid"`
+		Name           string `json:"name"`
+		DatabaseID     string `json:"databaseId"`
+		ContainerID    string `json:"containerId"`
+		DocID          string `json:"docId"`
+		ExpectedStage1 string `json:"expectedStage1Rid"`
+		ExpectedStage2 string `json:"expectedStage2Rid"`
 	} `json:"deterministicRid"`
 }
 

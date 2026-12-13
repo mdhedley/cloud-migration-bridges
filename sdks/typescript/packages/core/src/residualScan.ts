@@ -2,6 +2,7 @@ import {
   type CompileResult,
   RawJsonValue,
   SelectKind,
+  setOwnProperty,
 } from "./batchCodec.js";
 import {
   BridgeKernelError,
@@ -70,7 +71,7 @@ export function projectDocumentForResidual(
   const projected: Record<string, unknown> = {};
   for (const field of referencedFields) {
     if (Object.prototype.hasOwnProperty.call(rec, field)) {
-      projected[field] = rec[field];
+      setOwnProperty(projected, field, rec[field]);
     }
   }
   return projected;

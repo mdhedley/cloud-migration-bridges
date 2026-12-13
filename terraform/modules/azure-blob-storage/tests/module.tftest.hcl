@@ -12,6 +12,9 @@ run "sidecar_spec_buckets_staging_lifecycle_and_cmek" {
     audit_profile          = "mutations_and_denials"
     sts_session_kms_key_id = "projects/demo-migration-proj/locations/us-central1/keyRings/ring/cryptoKeys/cmek"
     storage_account_name   = "mediastore1"
+    labels = {
+      env = "prod"
+    }
 
     containers = [
       {
@@ -50,6 +53,11 @@ run "sidecar_spec_buckets_staging_lifecycle_and_cmek" {
   assert {
     condition     = output.bridge_env_vars["AZURE_STORAGE_ACCOUNT"] == "mediastore1" && output.bridge_env_vars["ENABLE_PAGEBLOB_PROFILE"] == "false" && output.app_container_depends_on == tolist(["bridge-azure-blob-storage"]) && output.k8s_termination_grace_period_seconds == 30
     error_message = "Expected explicit AZURE_STORAGE_ACCOUNT=mediastore1, default ENABLE_PAGEBLOB_PROFILE=false, and F36 sidecar lifecycle outputs."
+  }
+
+  assert {
+    condition     = google_storage_bucket.container["uploads"].labels["env"] == "prod" && google_storage_bucket.container["uploads"].labels["managed-by"] == "cloud-migration-bridges" && google_storage_bucket.container["uploads"].labels["bridge-slug"] == "azure-blob-storage"
+    error_message = "Expected GCS container bucket labels to include merged effective_labels (user + managed governance labels)."
   }
 }
 
@@ -95,8 +103,8 @@ run "cloud_run_internal_with_resource_level_iam" {
   }
 
   assert {
-    condition     = google_storage_bucket_iam_member.workload_object_user["blobs"].role == "roles/storage.objectAdmin" && google_storage_bucket_iam_member.workload_bucket_reader["blobs"].role == "roles/storage.legacyBucketReader"
-    error_message = "Expected resource-level roles/storage.objectAdmin and roles/storage.legacyBucketReader."
+    condition     = google_storage_bucket_iam_member.workload_object_user["blobs"].role == "roles/storage.objectAdmin" && google_storage_bucket_iam_member.workload_bucket_reader["blobs"].role == "roles/storage.bucketViewer"
+    error_message = "Expected resource-level roles/storage.objectAdmin and roles/storage.bucketViewer."
   }
 
   assert {

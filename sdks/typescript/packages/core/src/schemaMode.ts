@@ -1,3 +1,4 @@
+import { setOwnProperty } from "./batchCodec.js";
 import { trimGoSpace } from "./whitespace.js";
 
 export const SchemaMode = {
@@ -78,7 +79,7 @@ export function stripBridgeMetadata<V>(
   const out: Record<string, V> = {};
   for (const [k, v] of Object.entries(input)) {
     if (!isBridgeMetadataKey(k)) {
-      out[k] = v;
+      setOwnProperty(out, k, v);
     }
   }
   return out;

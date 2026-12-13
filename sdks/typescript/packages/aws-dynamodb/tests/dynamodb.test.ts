@@ -2,6 +2,7 @@ import { Firestore } from "@google-cloud/firestore";
 import { SchemaMode, createAuditActor } from "@cloud-migration-bridges/core";
 import { describe, expect, it } from "vitest";
 import {
+  type AttributeValueMap,
   ConditionalCheckFailedException,
   DeleteCommand,
   DynamoDBBridgeClient,
@@ -21,6 +22,8 @@ import {
   encodeElen,
   encodeOrderedStringKey,
   itemToDocumentFields,
+  marshalDocumentItem,
+  unmarshalTypedItem,
 } from "../src/index.js";
 
 class FakeFirestore {
@@ -310,5 +313,34 @@ describe("@cloud-migration-bridges/aws-dynamodb", () => {
     await bound.send(new DeleteCommand({ TableName: "Orders", Key: { PK: "CUST#1", SK: "ORD#1" } }));
     const gone = await bound.send(new GetCommand({ TableName: "Orders", Key: { PK: "CUST#1", SK: "ORD#1" } }));
     expect(gone["Item"]).toBeUndefined();
+  });
+
+  it("preserves __proto__ and Object.prototype keys as own properties without prototype pollution", () => {
+    const item = JSON.parse(
+      '{"PK":{"S":"p1"},"__proto__":{"M":{"polluted":{"BOOL":true}}},"toString":{"S":"literal"}}',
+    ) as AttributeValueMap;
+
+    const fields = itemToDocumentFields(item);
+    expect(Object.getPrototypeOf(fields)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(fields, "__proto__")).toBe(true);
+    expect(fields["__proto__"]).toEqual({ polluted: true });
+    expect("polluted" in fields).toBe(false);
+    expect(fields["toString"]).toBe("literal");
+
+    const roundTripped = documentFieldsToItem(fields);
+    expect(Object.getPrototypeOf(roundTripped)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(roundTripped, "__proto__")).toBe(true);
+    expect(roundTripped["__proto__"]).toEqual({ M: { polluted: { BOOL: true } } });
+    expect(roundTripped["toString"]).toEqual({ S: "literal" });
+
+    const unmarshaled = unmarshalTypedItem(roundTripped);
+    expect(Object.getPrototypeOf(unmarshaled)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(unmarshaled, "__proto__")).toBe(true);
+    expect(unmarshaled["__proto__"]).toEqual({ polluted: true });
+
+    const marshaled = marshalDocumentItem(unmarshaled);
+    expect(Object.getPrototypeOf(marshaled)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(marshaled, "__proto__")).toBe(true);
+    expect(marshaled["__proto__"]).toEqual({ M: { polluted: { BOOL: true } } });
   });
 });
