@@ -51,8 +51,9 @@ type Handler struct {
 	oidcIssuer   string
 	faultChecker *bridgeboot.FaultChecker
 
-	invMu      sync.Mutex
-	cachedKeys map[string][]cache.Key // "ns|resource" -> keys to invalidate on mutation
+	invMu       sync.Mutex
+	cachedKeys  map[string]map[cache.Key]struct{} // "ns|resource" -> deduplicated stamped keys to invalidate on mutation
+	resourceGen map[string]uint64                 // "ns|resource" -> monotonic invalidation generation
 }
 
 // NewHandler constructs a Secrets/Config/KMS Handler.
@@ -79,7 +80,8 @@ func NewHandler(opts HandlerOptions) (*Handler, error) {
 		jwksVerifier: opts.JWKSVerifier,
 		oidcIssuer:   issuer,
 		faultChecker: opts.FaultChecker,
-		cachedKeys:   make(map[string][]cache.Key),
+		cachedKeys:   make(map[string]map[cache.Key]struct{}),
+		resourceGen:  make(map[string]uint64),
 	}, nil
 }
 
@@ -309,14 +311,108 @@ func checkPrincipalAccess(principal, resource string) error {
 	return nil
 }
 
+type staleLoadError struct {
+	val []byte
+}
+
+func (e *staleLoadError) Error() string {
+	return "secretskms: load invalidated by concurrent rotation"
+}
+
+func stampCacheKey(key cache.Key, gen uint64) cache.Key {
+	stamped := key
+	stamped.Alias = key.Alias + "\x00v=" + strconv.FormatUint(gen, 10)
+	return stamped
+}
+
+func (h *Handler) resourceGeneration(ns, resource string) uint64 {
+	invKey := ns + "|" + resource
+	h.invMu.Lock()
+	defer h.invMu.Unlock()
+	return h.resourceGen[invKey]
+}
+
+func (h *Handler) trackedKeyCount(ns, resource string) int {
+	invKey := ns + "|" + resource
+	h.invMu.Lock()
+	defer h.invMu.Unlock()
+	return len(h.cachedKeys[invKey])
+}
+
+func (h *Handler) trackKeyLocked(invKey string, stampedKey cache.Key) {
+	set := h.cachedKeys[invKey]
+	if set == nil {
+		set = make(map[cache.Key]struct{})
+		h.cachedKeys[invKey] = set
+	}
+	set[stampedKey] = struct{}{}
+}
+
+func (h *Handler) storeIfGeneration(key cache.Key, val []byte, expectedGen uint64) bool {
+	invKey := key.Namespace + "|" + key.Resource
+	stampedKey := stampCacheKey(key, expectedGen)
+
+	h.invMu.Lock()
+	if h.resourceGen[invKey] != expectedGen {
+		h.invMu.Unlock()
+		return false
+	}
+	h.trackKeyLocked(invKey, stampedKey)
+	h.invMu.Unlock()
+
+	if err := h.cache.Set(stampedKey, val, 0); err != nil {
+		return false
+	}
+
+	h.invMu.Lock()
+	if h.resourceGen[invKey] != expectedGen {
+		h.invMu.Unlock()
+		h.cache.Delete(stampedKey)
+		return false
+	}
+	h.invMu.Unlock()
+	return true
+}
+
+func (h *Handler) getCached(ctx context.Context, key cache.Key) ([]byte, bool, error) {
+	gen := h.resourceGeneration(key.Namespace, key.Resource)
+	return h.cache.Get(ctx, stampCacheKey(key, gen))
+}
+
 func (h *Handler) trackAndLoad(ctx context.Context, key cache.Key, loader cache.LoaderFunc) ([]byte, error) {
-	val, _, err := h.cache.GetOrLoad(ctx, key, loader)
+	invKey := key.Namespace + "|" + key.Resource
+	gen := h.resourceGeneration(key.Namespace, key.Resource)
+	stampedKey := stampCacheKey(key, gen)
+
+	val, _, err := h.cache.GetOrLoad(ctx, stampedKey, func(lctx context.Context) ([]byte, error) {
+		b, lerr := loader(lctx)
+		if lerr != nil {
+			return nil, lerr
+		}
+		h.invMu.Lock()
+		if h.resourceGen[invKey] != gen {
+			h.invMu.Unlock()
+			return nil, &staleLoadError{val: b}
+		}
+		h.trackKeyLocked(invKey, stampedKey)
+		h.invMu.Unlock()
+		return b, nil
+	})
 	if err != nil {
+		var stale *staleLoadError
+		if errors.As(err, &stale) {
+			return stale.val, nil
+		}
 		return nil, err
 	}
-	invKey := key.Namespace + "|" + key.Resource
+
 	h.invMu.Lock()
-	h.cachedKeys[invKey] = append(h.cachedKeys[invKey], key)
+	if h.resourceGen[invKey] != gen {
+		h.invMu.Unlock()
+		h.cache.Delete(stampedKey)
+		return val, nil
+	}
+	h.trackKeyLocked(invKey, stampedKey)
 	h.invMu.Unlock()
 	return val, nil
 }
@@ -324,10 +420,11 @@ func (h *Handler) trackAndLoad(ctx context.Context, key cache.Key, loader cache.
 func (h *Handler) invalidateResource(ns, resource string) {
 	invKey := ns + "|" + resource
 	h.invMu.Lock()
-	keys := h.cachedKeys[invKey]
+	h.resourceGen[invKey]++
+	keySet := h.cachedKeys[invKey]
 	delete(h.cachedKeys, invKey)
 	h.invMu.Unlock()
-	for _, k := range keys {
+	for k := range keySet {
 		h.cache.Delete(k)
 	}
 }
@@ -360,6 +457,8 @@ func (h *Handler) handleSecretsManager(w http.ResponseWriter, r *http.Request, o
 			h.writeAWSErr(w, err, protocol.AWSJSONResponseOptions{Version: "1.1"}, "ResourceNotFoundException", "ResourceExistsException")
 			return
 		}
+		awsName, _ := NormalizeSecretName(name)
+		h.invalidateResource("secretsmanager", awsName)
 		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, out, protocol.AWSJSONResponseOptions{Version: "1.1"})
 
 	case "PutSecretValue":

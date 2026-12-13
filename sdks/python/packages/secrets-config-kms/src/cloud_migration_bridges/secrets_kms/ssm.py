@@ -74,6 +74,7 @@ class SSMClient(BridgeClient[secretmanager.SecretManagerServiceClient]):
         self.build_audit_headers(src_op="ssm.GetParameter")
         principal = self._check_access(Name)
         variant = "dec" if WithDecryption else "raw"
+        gen = self._cache.generation("ssm", Name)
         hit, cached = self._cache.get(principal, "ssm", Name, variant)
         if hit:
             return dict(cached)
@@ -89,7 +90,7 @@ class SSMClient(BridgeClient[secretmanager.SecretManagerServiceClient]):
         if p_type == "SecureString" and not WithDecryption:
             val = base64.b64encode(f"ENCRYPTED:{Name}".encode("utf-8")).decode("ascii")
         doc = {"Parameter": {"Name": Name, "Type": p_type, "Value": val, "Version": 1}}
-        self._cache.set(principal, "ssm", Name, doc, variant)
+        self._cache.set_if_generation(principal, "ssm", Name, doc, gen, variant)
         return doc
 
     def delete_parameter(self, *, Name: str) -> dict[str, Any]:

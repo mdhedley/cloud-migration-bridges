@@ -64,5 +64,62 @@ public sealed class GoldenVectorTests
             byte[] blob = Convert.FromBase64String(c.GetProperty("blobBase64").GetString()!);
             Assert.Throws<FormatException>(() => SecretsKmsCrypto.UnwrapGkms(blob));
         }
+
+        foreach (var c in root.GetProperty("cacheCoherence").EnumerateArray())
+        {
+            var cache = new PrincipalCache<string>(new byte[32], TimeSpan.FromMinutes(1));
+            var gens = new Dictionary<string, long>(StringComparer.Ordinal);
+            string ns = c.GetProperty("namespace").GetString()!;
+            string res = c.GetProperty("resource").GetString()!;
+            foreach (var step in c.GetProperty("steps").EnumerateArray())
+            {
+                string op = step.GetProperty("op").GetString()!;
+                switch (op)
+                {
+                    case "snapshotGen":
+                        gens[step.GetProperty("saveAs").GetString()!] = cache.Generation(ns, res);
+                        break;
+                    case "setIfGen":
+                    {
+                        bool stored = cache.SetIfGeneration(
+                            step.GetProperty("principal").GetString()!,
+                            ns,
+                            res,
+                            step.GetProperty("value").GetString()!,
+                            gens[step.GetProperty("genRef").GetString()!],
+                            step.GetProperty("variant").GetString()!);
+                        Assert.Equal(step.GetProperty("expectStored").GetBoolean(), stored);
+                        break;
+                    }
+                    case "get":
+                    {
+                        bool hit = cache.TryGet(
+                            step.GetProperty("principal").GetString()!,
+                            ns,
+                            res,
+                            out string? val,
+                            step.GetProperty("variant").GetString()!);
+                        Assert.Equal(step.GetProperty("expectHit").GetBoolean(), hit);
+                        if (hit)
+                        {
+                            Assert.Equal(step.GetProperty("expectedValue").GetString()!, val);
+                        }
+                        break;
+                    }
+                    case "invalidate":
+                        cache.InvalidateResource(ns, res);
+                        break;
+                    case "assertTrackedCount":
+                        Assert.Equal(step.GetProperty("expected").GetInt32(), cache.TrackedKeyCount(ns, res));
+                        break;
+                    case "assertGen":
+                        Assert.Equal(step.GetProperty("expected").GetInt64(), cache.Generation(ns, res));
+                        break;
+                    default:
+                        Assert.Fail($"Unknown cacheCoherence op: {op}");
+                        break;
+                }
+            }
+        }
     }
 }

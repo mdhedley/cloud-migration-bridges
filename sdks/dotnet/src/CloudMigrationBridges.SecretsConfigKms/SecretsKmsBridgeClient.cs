@@ -57,12 +57,13 @@ public sealed class SecretsKmsBridgeClient : BridgeClient<SecretManagerServiceCl
         var (awsName, gcpId) = SecretsKmsCrypto.NormalizeSecretName(secretId);
         CheckPrincipalAcl(principal, awsName);
 
+        long gen = _cache.Generation("secretsmanager", awsName);
         if (_cache.TryGet(principal, "secretsmanager", awsName, out string? cached, "AWSCURRENT") && cached is not null)
             return cached;
 
         var resp = NativeClient.AccessSecretVersion($"projects/{_projectId}/secrets/{gcpId}/versions/latest");
         string val = resp.Payload.Data.ToStringUtf8();
-        _cache.Set(principal, "secretsmanager", awsName, val, "AWSCURRENT");
+        _cache.SetIfGeneration(principal, "secretsmanager", awsName, val, gen, "AWSCURRENT");
         return val;
     }
 

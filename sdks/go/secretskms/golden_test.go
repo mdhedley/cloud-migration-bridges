@@ -8,7 +8,21 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 )
+
+type cacheCoherenceStep struct {
+	Op            string `json:"op"`
+	SaveAs        string `json:"saveAs"`
+	GenRef        string `json:"genRef"`
+	Principal     string `json:"principal"`
+	Variant       string `json:"variant"`
+	Value         string `json:"value"`
+	ExpectStored  bool   `json:"expectStored"`
+	ExpectHit     bool   `json:"expectHit"`
+	ExpectedValue string `json:"expectedValue"`
+	Expected      int    `json:"expected"`
+}
 
 type secretskmsGolden struct {
 	SchemaVersion       string `json:"schemaVersion"`
@@ -37,6 +51,12 @@ type secretskmsGolden struct {
 			ExpectError bool   `json:"expectError"`
 		} `json:"invalid"`
 	} `json:"gkmsEnvelope"`
+	CacheCoherence []struct {
+		Name      string               `json:"name"`
+		Namespace string               `json:"namespace"`
+		Resource  string               `json:"resource"`
+		Steps     []cacheCoherenceStep `json:"steps"`
+	} `json:"cacheCoherence"`
 }
 
 func loadSecretskmsGolden(t *testing.T) secretskmsGolden {
@@ -110,6 +130,41 @@ func TestGoldenVectors(t *testing.T) {
 		}
 		if _, _, err := UnwrapGKMS(blob); (err != nil) != tc.ExpectError {
 			t.Errorf("invalid/%s: err=%v, expectError=%v", tc.Name, err, tc.ExpectError)
+		}
+	}
+
+	for _, tc := range g.CacheCoherence {
+		c := NewPrincipalCache(make([]byte, 32), time.Minute)
+		gens := make(map[string]uint64)
+		for idx, step := range tc.Steps {
+			switch step.Op {
+			case "snapshotGen":
+				gens[step.SaveAs] = c.Generation(tc.Namespace, tc.Resource)
+			case "setIfGen":
+				if got := c.SetIfGeneration(step.Principal, tc.Namespace, tc.Resource, step.Variant, step.Value, gens[step.GenRef]); got != step.ExpectStored {
+					t.Fatalf("cacheCoherence/%s step %d setIfGen = %v, want %v", tc.Name, idx, got, step.ExpectStored)
+				}
+			case "get":
+				val, hit := c.Get(step.Principal, tc.Namespace, tc.Resource, step.Variant)
+				if hit != step.ExpectHit {
+					t.Fatalf("cacheCoherence/%s step %d get hit = %v, want %v", tc.Name, idx, hit, step.ExpectHit)
+				}
+				if hit && val != step.ExpectedValue {
+					t.Fatalf("cacheCoherence/%s step %d get val = %q, want %q", tc.Name, idx, val, step.ExpectedValue)
+				}
+			case "invalidate":
+				c.InvalidateResource(tc.Namespace, tc.Resource)
+			case "assertTrackedCount":
+				if got := c.TrackedKeyCount(tc.Namespace, tc.Resource); got != step.Expected {
+					t.Fatalf("cacheCoherence/%s step %d tracked = %d, want %d", tc.Name, idx, got, step.Expected)
+				}
+			case "assertGen":
+				if got := c.Generation(tc.Namespace, tc.Resource); int(got) != step.Expected {
+					t.Fatalf("cacheCoherence/%s step %d gen = %d, want %d", tc.Name, idx, got, step.Expected)
+				}
+			default:
+				t.Fatalf("cacheCoherence/%s step %d: unknown op %q", tc.Name, idx, step.Op)
+			}
 		}
 	}
 }
