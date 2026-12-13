@@ -57,9 +57,14 @@ func TestClientACLAndTransientErrors(t *testing.T) {
 	}
 	defer kc.Close()
 
-	c, err := NewClient(sm, kc, "e2e-project", nil)
+	c, err := NewClient(sm, kc, "test-project", nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
+	t.Setenv("GCP_PROJECT", "")
+	if _, err := NewClient(sm, kc, "", nil); err == nil {
+		t.Fatal("expected error when projectID and env vars are empty")
 	}
 	denied := c.ForAuditActor(core.AuditActor{Actor: "tenant-b-denied@corp.com"})
 	if _, err := denied.GetSecretValue(ctx, "e2e/tenant-a-secret"); !errors.Is(err, ErrDenied) {

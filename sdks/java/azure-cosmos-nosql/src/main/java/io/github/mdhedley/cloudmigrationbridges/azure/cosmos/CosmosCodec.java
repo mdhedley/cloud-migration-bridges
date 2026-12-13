@@ -151,16 +151,71 @@ public final class CosmosCodec {
         return String.format("\"0x%016X\"", gen);
     }
 
-    public static String deterministicRid(String... parts) {
+    private static String encodeRidBytes(byte[] raw) {
+        // Azure Cosmos ResourceId strings use standard padded Base64 with '/' replaced by '-'.
+        return Base64.getEncoder().encodeToString(raw).replace('/', '-');
+    }
+
+    private static byte[] sha256(String input) {
         try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] digest = md.digest(String.join("\0", parts).getBytes(StandardCharsets.UTF_8));
-            byte[] slice = new byte[9];
-            System.arraycopy(digest, 0, slice, 0, 9);
-            return Base64.getUrlEncoder().withoutPadding().encodeToString(slice);
+            return MessageDigest.getInstance("SHA-256").digest(input.getBytes(StandardCharsets.UTF_8));
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    private static byte[] ridDbBytes(String db) {
+        byte[] h = sha256("db\0" + db);
+        byte[] b = new byte[4];
+        System.arraycopy(h, 0, b, 0, 4);
+        b[0] = (byte) ((b[0] & 0xFF) | 1);
+        b[3] = (byte) ((b[3] & 0xFF) & 0x7F);
+        return b;
+    }
+
+    private static byte[] ridCollBytes(String db, String coll) {
+        byte[] h = sha256("coll\0" + db + "\0" + coll);
+        byte[] b = new byte[4];
+        System.arraycopy(h, 0, b, 0, 4);
+        b[0] = (byte) ((b[0] & 0xFF) | 0x81);
+        return b;
+    }
+
+    private static byte[] ridDocBytes(String db, String coll, String docId) {
+        byte[] h = sha256("doc\0" + db + "\0" + coll + "\0" + docId);
+        byte[] b = new byte[8];
+        System.arraycopy(h, 0, b, 0, 8);
+        b[0] = (byte) ((b[0] & 0xFF) | 1);
+        b[7] = (byte) ((b[7] & 0xFF) & 0x0F);
+        return b;
+    }
+
+    public static String deterministicRid(String... parts) {
+        if (parts.length >= 2 && "db".equals(parts[0])) {
+            return encodeRidBytes(ridDbBytes(parts[1]));
+        }
+        if (parts.length >= 3 && "coll".equals(parts[0])) {
+            byte[] raw = new byte[8];
+            System.arraycopy(ridDbBytes(parts[1]), 0, raw, 0, 4);
+            System.arraycopy(ridCollBytes(parts[1], parts[2]), 0, raw, 4, 4);
+            return encodeRidBytes(raw);
+        }
+        if (parts.length >= 4 && "doc".equals(parts[0])) {
+            byte[] raw = new byte[16];
+            System.arraycopy(ridDbBytes(parts[1]), 0, raw, 0, 4);
+            System.arraycopy(ridCollBytes(parts[1], parts[2]), 0, raw, 4, 4);
+            System.arraycopy(ridDocBytes(parts[1], parts[2], parts[3]), 0, raw, 8, 8);
+            return encodeRidBytes(raw);
+        }
+        byte[] digest = sha256(String.join("\0", parts));
+        byte[] raw = new byte[16];
+        System.arraycopy(digest, 0, raw, 0, 16);
+        raw[0] = (byte) ((raw[0] & 0xFF) | 1);
+        raw[3] = (byte) ((raw[3] & 0xFF) & 0x7F);
+        raw[4] = (byte) ((raw[4] & 0xFF) | 0x81);
+        raw[8] = (byte) ((raw[8] & 0xFF) | 1);
+        raw[15] = (byte) ((raw[15] & 0xFF) & 0x0F);
+        return encodeRidBytes(raw);
     }
 
     public static Map<String, Object> stripSystemFields(Map<String, Object> doc) {

@@ -5283,10 +5283,10 @@
   "wasmKernel": {
     "asset": "bridge-kernel.wasm.gz",
     "sourcePath": "sdks/wasm/bridge-kernel.wasm",
-    "rawBytes": 5961192,
-    "gzipBytes": 1694378,
-    "rawSha256": "670b86fb9f0590471115bbe2a828146f13ea2b74440c93265540ea639ae2f72c",
-    "gzipSha256": "c4a1a2b085a7f56b2c41b0cfd65eb3a82eaa05804ce02cb52611ebe5c7bab859"
+    "rawBytes": 5969463,
+    "gzipBytes": 1697231,
+    "rawSha256": "ec6c41e471895e7086527078cf313a13b94628c9fc688de8d40ff81951594193",
+    "gzipSha256": "05b19995ba36862e004c66d232bbf07a023a1a13141594c468cd07731c27db64"
   },
   "docsPortal": {
     "releaseVersion": "v0.5.1",

@@ -122,6 +122,10 @@ func FormatAzureTableETag(gen int64) string {
 	return cosmoscore.FormatAzureTableETag(gen)
 }
 
+func DeterministicRID(parts ...string) string {
+	return cosmoscore.DeterministicRID(parts...)
+}
+
 func StripSystemFields(doc map[string]any) map[string]any {
 	return cosmoscore.StripSystemFields(doc)
 }

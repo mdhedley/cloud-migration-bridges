@@ -2,7 +2,9 @@ package azcosmos
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -64,13 +66,26 @@ type Client struct {
 	ownsClient      bool
 }
 
+func resolveProjectID(explicit string) (string, error) {
+	if p := strings.TrimSpace(explicit); p != "" {
+		return p, nil
+	}
+	if p := strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_PROJECT")); p != "" {
+		return p, nil
+	}
+	if p := strings.TrimSpace(os.Getenv("GCP_PROJECT")); p != "" {
+		return p, nil
+	}
+	return "", errors.New("azcosmos: project ID is required (set ClientOptions.ProjectID or GOOGLE_CLOUD_PROJECT)")
+}
+
 func NewClient(ctx context.Context, opts ClientOptions) (*Client, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	proj := opts.ProjectID
-	if proj == "" {
-		proj = "local-project"
+	proj, err := resolveProjectID(opts.ProjectID)
+	if err != nil {
+		return nil, err
 	}
 	db := opts.DatabaseID
 	if db == "" {
@@ -78,15 +93,10 @@ func NewClient(ctx context.Context, opts ClientOptions) (*Client, error) {
 	}
 	fs := opts.FirestoreClient
 	owns := false
-	if fs == nil {
-		copts := opts.ClientOptions
-		if len(copts) == 0 {
-			copts = []option.ClientOption{option.WithoutAuthentication()}
-		}
-		var err error
-		fs, err = firestore.NewClientWithDatabase(ctx, proj, db, copts...)
+	if fs == nil && (opts.Backend == nil || len(opts.ClientOptions) > 0) {
+		fs, err = firestore.NewClientWithDatabase(ctx, proj, db, opts.ClientOptions...)
 		if err != nil {
-			return nil, fmt.Errorf("azcosmos: create offline firestore client: %w", err)
+			return nil, fmt.Errorf("azcosmos: create firestore client: %w", err)
 		}
 		owns = true
 	}

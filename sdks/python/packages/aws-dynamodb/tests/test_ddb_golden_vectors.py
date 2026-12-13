@@ -10,6 +10,7 @@ from cloud_migration_bridges.aws.dynamodb import (
     encode_doc_key_component,
     encode_elen,
     encode_ordered_string_key,
+    format_float_go_g,
     item_to_document_fields,
     validate_typed_item,
 )
@@ -54,3 +55,21 @@ def test_tier_a_golden_vectors() -> None:
     for c in vec["itemBilingualRoundTrip"]["invalidItems"]:
         with pytest.raises(ValidationException):
             validate_typed_item(c["item"])
+
+    for c in vec["staleMetaCases"]:
+        got = document_fields_to_item(c["fields"])
+        assert got == c["expectedItem"], c["name"]
+
+    for c in vec["setDedupCases"]:
+        fields = item_to_document_fields(c["inputItem"], schema_mode=SchemaMode.BILINGUAL_NATIVE)
+        got = document_fields_to_item(fields)
+        assert got == c["expectedItem"], c["name"]
+
+    for c in vec["floatFormattingCases"]:
+        val = float(c["value"])
+        assert format_float_go_g(val) == c["expected"], c["name"]
+        assert document_fields_to_item({"v": val}) == {"v": {"N": c["expected"]}}, c["name"]
+
+    flt_item = vec["floatRoundTripItem"]
+    flt_fields = item_to_document_fields(flt_item, schema_mode=SchemaMode.BILINGUAL_NATIVE)
+    assert document_fields_to_item(flt_fields) == flt_item

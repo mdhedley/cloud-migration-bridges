@@ -9,6 +9,7 @@ import {
   encodeDocKeyComponent,
   encodeElen,
   encodeOrderedStringKey,
+  formatFloatGoG,
   isPlainSafeKey,
   itemToDocumentFields,
   validateTypedItem,
@@ -30,6 +31,22 @@ interface DynamoDbGoldenVectors {
     item: AttributeValueMap;
     invalidItems: Array<{ name: string; item: AttributeValueMap }>;
   };
+  staleMetaCases: Array<{
+    name: string;
+    fields: Record<string, unknown>;
+    expectedItem: AttributeValueMap;
+  }>;
+  setDedupCases: Array<{
+    name: string;
+    inputItem: AttributeValueMap;
+    expectedItem: AttributeValueMap;
+  }>;
+  floatFormattingCases: Array<{
+    name: string;
+    value: number;
+    expected: string;
+  }>;
+  floatRoundTripItem: AttributeValueMap;
 }
 
 function loadVectors(): DynamoDbGoldenVectors {
@@ -82,5 +99,24 @@ describe("aws-dynamodb tier-a golden vectors", () => {
     for (const c of vec.itemBilingualRoundTrip.invalidItems) {
       expect(() => validateTypedItem(c.item), c.name).toThrow(ValidationException);
     }
+
+    for (const c of vec.staleMetaCases) {
+      expect(documentFieldsToItem(c.fields), c.name).toEqual(c.expectedItem);
+    }
+
+    for (const c of vec.setDedupCases) {
+      const fields = itemToDocumentFields(c.inputItem, "BILINGUAL_NATIVE", true);
+      expect(documentFieldsToItem(fields), c.name).toEqual(c.expectedItem);
+    }
+
+    for (const c of vec.floatFormattingCases) {
+      expect(formatFloatGoG(c.value), c.name).toBe(c.expected);
+      if (!Number.isSafeInteger(c.value)) {
+        expect(documentFieldsToItem({ v: c.value }), c.name).toEqual({ v: { N: c.expected } });
+      }
+    }
+
+    const fltFields = itemToDocumentFields(vec.floatRoundTripItem, "BILINGUAL_NATIVE", true);
+    expect(documentFieldsToItem(fltFields)).toEqual(vec.floatRoundTripItem);
   });
 });

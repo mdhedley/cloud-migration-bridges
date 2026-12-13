@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+
+	"google.golang.org/grpc/codes"
 )
 
 // FaultRule configures an injected HTTP/gRPC fault on mockgcp.
@@ -84,6 +86,75 @@ func (f *FaultStore) Match(service string) (FaultRule, bool) {
 		}
 	}
 	return FaultRule{}, false
+}
+
+// MatchExact returns the first active fault rule whose Service explicitly equals
+// service (ignoring "*" / empty wildcards). Useful for targeting control/health
+// endpoints in tests without letting global wildcard faults break health probes.
+func (f *FaultStore) MatchExact(service string) (FaultRule, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	svc := strings.ToLower(strings.TrimSpace(service))
+	if svc == "" || svc == "*" {
+		return FaultRule{}, false
+	}
+	for i, rule := range f.rules {
+		target := strings.ToLower(strings.TrimSpace(rule.Service))
+		if target == svc {
+			matched := rule
+			if rule.Count > 0 {
+				if rule.Count == 1 {
+					f.rules = append(f.rules[:i], f.rules[i+1:]...)
+				} else {
+					f.rules[i].Count--
+				}
+			}
+			return matched, true
+		}
+	}
+	return FaultRule{}, false
+}
+
+// DefaultGRPCCodeForName maps canonical Google RPC / gRPC status names to codes.Code.
+func DefaultGRPCCodeForName(code string) codes.Code {
+	switch strings.ToUpper(strings.TrimSpace(code)) {
+	case "OK":
+		return codes.OK
+	case "CANCELLED", "CANCELED":
+		return codes.Canceled
+	case "UNKNOWN":
+		return codes.Unknown
+	case "INVALID_ARGUMENT":
+		return codes.InvalidArgument
+	case "DEADLINE_EXCEEDED":
+		return codes.DeadlineExceeded
+	case "NOT_FOUND":
+		return codes.NotFound
+	case "ALREADY_EXISTS":
+		return codes.AlreadyExists
+	case "PERMISSION_DENIED":
+		return codes.PermissionDenied
+	case "RESOURCE_EXHAUSTED":
+		return codes.ResourceExhausted
+	case "FAILED_PRECONDITION":
+		return codes.FailedPrecondition
+	case "ABORTED":
+		return codes.Aborted
+	case "OUT_OF_RANGE":
+		return codes.OutOfRange
+	case "UNIMPLEMENTED":
+		return codes.Unimplemented
+	case "INTERNAL":
+		return codes.Internal
+	case "UNAVAILABLE":
+		return codes.Unavailable
+	case "DATA_LOSS":
+		return codes.DataLoss
+	case "UNAUTHENTICATED":
+		return codes.Unauthenticated
+	default:
+		return codes.Unavailable
+	}
 }
 
 // DefaultHTTPStatusForCode maps canonical Google RPC / gRPC status names to HTTP status codes.

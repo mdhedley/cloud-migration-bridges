@@ -37,7 +37,7 @@ def test_principal_cache_isolation_and_invalidation() -> None:
         payload=SimpleNamespace(data=b"tenant-a-secret-val")
     )
     cache = PrincipalCache(boot_key=b"k" * 32)
-    base = SecretsManagerClient(mock_sm, cache=cache)
+    base = SecretsManagerClient(mock_sm, project_id="test-project", cache=cache)
     ca = base.for_audit_actor("tenant-a@corp.com", oidc_token="jwt-a")
     cb = base.for_audit_actor("tenant-b-denied@corp.com", oidc_token="jwt-b")
     assert "jwt-a" not in repr(ca)
@@ -75,16 +75,16 @@ def test_kms_ssm_kv_appconfig_wrappers() -> None:
 
     mock_sm = MagicMock()
     mock_sm.access_secret_version.return_value = SimpleNamespace(payload=SimpleNamespace(data=b"s"))
-    ssm = SSMClient(mock_sm)
+    ssm = SSMClient(mock_sm, project_id="test-project")
     ssm.put_parameter(Name="/app/pass", Value="s", Type="SecureString", Overwrite=True)
     assert ssm.get_parameter(Name="/app/pass", WithDecryption=False)["Parameter"]["Value"] != "s"
 
-    kv = SecretClient(mock_sm)
+    kv = SecretClient(mock_sm, project_id="test-project")
     assert kv.set_secret("db", "s")["value"] == "s"
 
     mock_sm.create_secret.side_effect = gexc.PermissionDenied("denied")
     with pytest.raises(AccessDeniedException):
-        SecretsManagerClient(mock_sm).create_secret(Name="x", SecretString="y")
+        SecretsManagerClient(mock_sm, project_id="test-project").create_secret(Name="x", SecretString="y")
 
 
 class _FakeSecretManager:
@@ -191,3 +191,12 @@ def test_certificate_and_key_clients_project_id_and_actor_clone() -> None:
     assert isinstance(actor_kc, KeyClient)
     assert "kms-secret-tok" not in repr(actor_kc)
     assert actor_kc.get_key("projects/prod-proj/locations/global/keyRings/r/cryptoKeys/k")["pem"] == "PEM-DATA"
+
+
+def test_constructors_require_project_id_without_test_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
+    monkeypatch.delenv("GCP_PROJECT", raising=False)
+    mock_sm = MagicMock()
+    for cls in (SecretsManagerClient, SSMClient, ConfigurationClient, SecretClient, CertificateClient):
+        with pytest.raises(ValueError, match="project_id is required"):
+            cls(mock_sm)

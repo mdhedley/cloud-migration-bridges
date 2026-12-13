@@ -95,6 +95,11 @@ func EncodeELEN(raw string) (string, error) {
 	return enc, nil
 }
 
+// FormatFloatGoG formats a float64 using canonical Go 'g' shortest representation.
+func FormatFloatGoG(f float64) string {
+	return ddbcore.FormatFloatGoG(f)
+}
+
 // ValidateItem validates AttributeValues and checks the 400 KiB item limit.
 func ValidateItem(item Item, strictLimit bool) (int, error) {
 	n, err := ddbcore.ValidateItem(item, strictLimit)
