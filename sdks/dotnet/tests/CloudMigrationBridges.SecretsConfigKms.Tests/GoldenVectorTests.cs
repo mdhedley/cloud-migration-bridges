@@ -151,5 +151,19 @@ public sealed class GoldenVectorTests
                 Assert.Equal(c.GetProperty("expectedVersion").GetString()!, SecretsKmsCrypto.ResolveSecretVersionRef(vid, stage, enabled));
             }
         }
+
+        foreach (var c in root.GetProperty("jsonObjectPayloadValidation").EnumerateArray())
+        {
+            string raw = c.GetProperty("raw").GetString()!;
+            if (c.GetProperty("expectError").GetBoolean())
+            {
+                Assert.Throws<FormatException>(() => SecretsKmsCrypto.ParseJsonObjectPayload(raw));
+            }
+            else
+            {
+                using var parsed = SecretsKmsCrypto.ParseJsonObjectPayload(raw);
+                Assert.Equal(JsonValueKind.Object, parsed.RootElement.ValueKind);
+            }
+        }
     }
 }

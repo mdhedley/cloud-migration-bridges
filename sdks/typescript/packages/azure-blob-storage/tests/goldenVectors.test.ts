@@ -3,7 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Storage } from "@google-cloud/storage";
 import { describe, expect, it } from "vitest";
-import { AzureBlobError, BlobServiceClient, crc64NvmeAzureB64, md5B64 } from "../src/index.js";
+import { AzureBlobError, BlobServiceClient, crc64NvmeAzureB64, md5B64, validateRangeCrc64Length } from "../src/index.js";
 
 interface AzureBlobGoldenVectors {
   schemaVersion: string;
@@ -11,6 +11,7 @@ interface AzureBlobGoldenVectors {
   crc64NvmeAzure: Array<{ name: string; inputBase64: string; expected: string }>;
   md5Base64: Array<{ name: string; inputBase64: string; expected: string }>;
   pageRangeValidation: Array<{ name: string; offset: number; length: number; expectError: boolean }>;
+  rangeCrc64Validation: Array<{ name: string; length: number; expectError: boolean }>;
 }
 
 function loadVectors(): AzureBlobGoldenVectors {
@@ -49,6 +50,14 @@ describe("azure-blob-storage tier-a golden vectors", () => {
         expect(() => blob.uploadPages(data, c.offset), c.name).toThrow(AzureBlobError);
       } else {
         expect(() => blob.uploadPages(data, c.offset), c.name).not.toThrow(AzureBlobError);
+      }
+    }
+
+    for (const c of vec.rangeCrc64Validation) {
+      if (c.expectError) {
+        expect(() => validateRangeCrc64Length(c.length), c.name).toThrow(RangeError);
+      } else {
+        expect(() => validateRangeCrc64Length(c.length), c.name).not.toThrow();
       }
     }
   });

@@ -1,7 +1,10 @@
 package io.github.mdhedley.cloudmigrationbridges.secretskms;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.charset.StandardCharsets;
 import java.security.InvalidKeyException;
 import java.security.NoSuchAlgorithmException;
@@ -26,6 +29,8 @@ public final class SecretsKmsCrypto {
     private static final byte[] GKMS_MAGIC = "GKMS\u0001".getBytes(StandardCharsets.ISO_8859_1);
     private static final Pattern ARN_SUFFIX = Pattern.compile("-[A-Za-z0-9]{6}$");
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper STRICT_MAPPER =
+            new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     public static final int MIN_RECOVERY_WINDOW_DAYS = 7;
     public static final int MAX_RECOVERY_WINDOW_DAYS = 30;
@@ -183,6 +188,22 @@ public final class SecretsKmsCrypto {
         byte[] ct = new byte[blob.length - sep - 1];
         System.arraycopy(blob, sep + 1, ct, 0, ct.length);
         return new UnwrappedGkms(key, ct);
+    }
+
+    public static ObjectNode parseJsonObjectPayload(String raw) {
+        String trimmed = raw == null ? "" : raw.trim();
+        if (trimmed.isEmpty()) {
+            return STRICT_MAPPER.createObjectNode();
+        }
+        try {
+            JsonNode node = STRICT_MAPPER.readTree(trimmed);
+            if (node == null || !node.isObject()) {
+                throw new IllegalArgumentException("JSON payload must be an object");
+            }
+            return (ObjectNode) node;
+        } catch (JsonProcessingException e) {
+            throw new IllegalArgumentException("Malformed JSON payload", e);
+        }
     }
 
     public static final class PrincipalCache<T> {

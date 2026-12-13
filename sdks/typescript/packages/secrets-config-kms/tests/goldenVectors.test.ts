@@ -6,6 +6,7 @@ import {
   PrincipalCache,
   canonicalAad,
   normalizeSecretName,
+  parseJsonObjectPayload,
   resolveSecretVersionRef,
   unwrapGkms,
   validateDeleteSecretWindow,
@@ -59,6 +60,7 @@ interface SecretsKmsGoldenVectors {
     expectedVersion: string;
     expectError: boolean;
   }>;
+  jsonObjectPayloadValidation: Array<{ name: string; raw: string; expectError: boolean }>;
   cacheCoherence: Array<{
     name: string;
     namespace: string;
@@ -177,6 +179,14 @@ describe("secrets-config-kms tier-a golden vectors", () => {
         expect(() => resolveSecretVersionRef(c.versionId, c.versionStage, c.enabledVersions), c.name).toThrow();
       } else {
         expect(resolveSecretVersionRef(c.versionId, c.versionStage, c.enabledVersions), c.name).toBe(c.expectedVersion);
+      }
+    }
+
+    for (const c of vec.jsonObjectPayloadValidation) {
+      if (c.expectError) {
+        expect(() => parseJsonObjectPayload(c.raw), c.name).toThrow();
+      } else {
+        expect(typeof parseJsonObjectPayload(c.raw), c.name).toBe("object");
       }
     }
   });

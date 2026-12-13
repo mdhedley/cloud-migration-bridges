@@ -28,6 +28,16 @@ export function crc64NvmeAzureB64(data: Uint8Array): string {
   return buf.toString("base64");
 }
 
+export const MAX_RANGE_CRC64_BYTES = 4 * 1024 * 1024;
+
+export function validateRangeCrc64Length(length: number): void {
+  if (!Number.isInteger(length) || length <= 0 || length > MAX_RANGE_CRC64_BYTES) {
+    throw new RangeError(
+      `x-ms-range-get-content-crc64 requires range length in [1, ${MAX_RANGE_CRC64_BYTES}], got ${length}`,
+    );
+  }
+}
+
 export function md5B64(data: Uint8Array): string {
   return createHash("md5").update(data).digest("base64");
 }

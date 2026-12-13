@@ -72,6 +72,11 @@ type secretskmsGolden struct {
 		ExpectedVersion string   `json:"expectedVersion"`
 		ExpectError     bool     `json:"expectError"`
 	} `json:"secretVersionResolution"`
+	JSONObjectPayloadValidation []struct {
+		Name        string `json:"name"`
+		Raw         string `json:"raw"`
+		ExpectError bool   `json:"expectError"`
+	} `json:"jsonObjectPayloadValidation"`
 }
 
 func loadSecretskmsGolden(t *testing.T) secretskmsGolden {
@@ -206,6 +211,12 @@ func TestGoldenVectors(t *testing.T) {
 		}
 		if err != nil || got != tc.ExpectedVersion {
 			t.Errorf("versionResolve/%s: got (%q, %v), want (%q, nil)", tc.Name, got, err, tc.ExpectedVersion)
+		}
+	}
+
+	for _, tc := range g.JSONObjectPayloadValidation {
+		if _, err := ParseJSONObjectPayload([]byte(tc.Raw)); (err != nil) != tc.ExpectError {
+			t.Errorf("jsonPayload/%s: err=%v, expectError=%v", tc.Name, err, tc.ExpectError)
 		}
 	}
 }

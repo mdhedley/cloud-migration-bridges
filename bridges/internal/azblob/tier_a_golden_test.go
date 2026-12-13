@@ -31,6 +31,11 @@ type azblobTierAGolden struct {
 		Length      int64  `json:"length"`
 		ExpectError bool   `json:"expectError"`
 	} `json:"pageRangeValidation"`
+	RangeCRC64Validation []struct {
+		Name        string `json:"name"`
+		Length      int64  `json:"length"`
+		ExpectError bool   `json:"expectError"`
+	} `json:"rangeCrc64Validation"`
 }
 
 func loadAzblobTierAGolden(t *testing.T) azblobTierAGolden {
@@ -99,6 +104,15 @@ func TestTierAGoldenVectors(t *testing.T) {
 			}
 			if !tc.ExpectError && !valid {
 				t.Errorf("%s: expected valid page range for offset=%d length=%d (start=%d end=%d ok=%v)", tc.Name, tc.Offset, tc.Length, start, end, ok)
+			}
+		}
+	})
+
+	t.Run("rangeCrc64Validation", func(t *testing.T) {
+		for _, tc := range g.RangeCRC64Validation {
+			err := ValidateRangeCRC64Length(tc.Length)
+			if (err != nil) != tc.ExpectError {
+				t.Errorf("%s: ValidateRangeCRC64Length(%d) err=%v, expectError=%v", tc.Name, tc.Length, err, tc.ExpectError)
 			}
 		}
 	})
