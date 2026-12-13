@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/cache"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
@@ -1019,5 +1020,73 @@ func TestSecretsKMSUpstream403DiagnosticsPreservedAndLogged(t *testing.T) {
 	}
 	if !strings.Contains(logBuf.String(), "Parameter Manager API has not been used") || !strings.Contains(logBuf.String(), "PERMISSION_DENIED") {
 		t.Fatalf("expected slog.Warn to log upstream 403 snippet, got %q", logBuf.String())
+	}
+}
+
+func TestSecretCacheReverseIndexDeduplicatesOnWarmHits(t *testing.T) {
+	h, sec := newTestSKHandler(t)
+	tokA := mintHMACJWT(t, sec, "tenant-a@corp.com")
+
+	for i := range 25 {
+		rr := doAWSJSON(h, "secretsmanager.GetSecretValue", map[string]any{"SecretId": "e2e/tenant-a-secret"}, map[string]string{
+			"X-Bridge-Actor-Token": tokA,
+		})
+		if rr.Code != http.StatusOK {
+			t.Fatalf("hit %d status=%d body=%s", i, rr.Code, rr.Body.String())
+		}
+	}
+
+	h.invMu.Lock()
+	gotTracked := len(h.cachedKeys["secretsmanager|e2e/tenant-a-secret"])
+	h.invMu.Unlock()
+	if gotTracked != 1 {
+		t.Fatalf("reverse-index entry count after 25 warm hits = %d, want 1", gotTracked)
+	}
+}
+
+func TestSecretCacheRotationPreventsStaleRepopulation(t *testing.T) {
+	h, _ := newTestSKHandler(t)
+	ctx := context.Background()
+	key := cache.Key{
+		Principal: "tenant-a@corp.com",
+		Namespace: "secretsmanager",
+		Resource:  "prod/db/pass",
+		Alias:     "AWSCURRENT",
+	}
+
+	loadEntered := make(chan struct{})
+	releaseLoad := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	var firstVal []byte
+	var firstErr error
+	go func() {
+		defer wg.Done()
+		firstVal, firstErr = h.trackAndLoad(ctx, key, func(context.Context) ([]byte, error) {
+			close(loadEntered)
+			<-releaseLoad
+			return []byte(`{"SecretString":"v1-stale"}`), nil
+		})
+	}()
+
+	<-loadEntered
+	// Rotate and invalidate while the stale loader is still in flight.
+	h.invalidateResource("secretsmanager", "prod/db/pass")
+	close(releaseLoad)
+	wg.Wait()
+
+	if firstErr != nil || string(firstVal) != `{"SecretString":"v1-stale"}` {
+		t.Fatalf("first load = (%q, %v), want v1-stale without error", string(firstVal), firstErr)
+	}
+
+	// Next read MUST NOT observe stale v1-stale from cache; it must invoke loader for v2-fresh.
+	freshVal, err := h.trackAndLoad(ctx, key, func(context.Context) ([]byte, error) {
+		return []byte(`{"SecretString":"v2-fresh"}`), nil
+	})
+	if err != nil {
+		t.Fatalf("post-rotation load error: %v", err)
+	}
+	if string(freshVal) != `{"SecretString":"v2-fresh"}` {
+		t.Fatalf("post-rotation load returned stale cached value %q, want v2-fresh", string(freshVal))
 	}
 }

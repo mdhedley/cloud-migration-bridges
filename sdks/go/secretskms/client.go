@@ -118,11 +118,12 @@ type cacheEntry struct {
 
 // PrincipalCache partitions cached values via HMAC(bootKey, principal|ns|resource|variant).
 type PrincipalCache struct {
-	mu         sync.Mutex
-	bootKey    []byte
-	ttl        time.Duration
-	entries    map[string]cacheEntry
-	byResource map[string][]string
+	mu          sync.Mutex
+	bootKey     []byte
+	ttl         time.Duration
+	entries     map[string]cacheEntry
+	byResource  map[string]map[string]struct{}
+	resourceGen map[string]uint64
 }
 
 func NewPrincipalCache(bootKey []byte, ttl time.Duration) *PrincipalCache {
@@ -135,10 +136,11 @@ func NewPrincipalCache(bootKey []byte, ttl time.Duration) *PrincipalCache {
 		ttl = 60 * time.Second
 	}
 	return &PrincipalCache{
-		bootKey:    bytes.Clone(k),
-		ttl:        ttl,
-		entries:    make(map[string]cacheEntry),
-		byResource: make(map[string][]string),
+		bootKey:     bytes.Clone(k),
+		ttl:         ttl,
+		entries:     make(map[string]cacheEntry),
+		byResource:  make(map[string]map[string]struct{}),
+		resourceGen: make(map[string]uint64),
 	}
 }
 
@@ -146,6 +148,18 @@ func (c *PrincipalCache) deriveKey(principal, ns, resource, variant string) stri
 	m := hmac.New(sha256.New, c.bootKey)
 	_, _ = m.Write([]byte(principal + "\x00" + ns + "\x00" + resource + "\x00" + variant))
 	return hex.EncodeToString(m.Sum(nil))
+}
+
+func (c *PrincipalCache) Generation(ns, resource string) uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.resourceGen[ns+"|"+resource]
+}
+
+func (c *PrincipalCache) TrackedKeyCount(ns, resource string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.byResource[ns+"|"+resource])
 }
 
 func (c *PrincipalCache) Get(principal, ns, resource, variant string) (string, bool) {
@@ -158,6 +172,13 @@ func (c *PrincipalCache) Get(principal, ns, resource, variant string) (string, b
 	}
 	if !time.Now().Before(ent.exp) {
 		delete(c.entries, dk)
+		rk := ns + "|" + resource
+		if set, exists := c.byResource[rk]; exists {
+			delete(set, dk)
+			if len(set) == 0 {
+				delete(c.byResource, rk)
+			}
+		}
 		return "", false
 	}
 	return ent.val, true
@@ -167,16 +188,37 @@ func (c *PrincipalCache) Set(principal, ns, resource, variant, val string) {
 	dk := c.deriveKey(principal, ns, resource, variant)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.entries[dk] = cacheEntry{exp: time.Now().Add(c.ttl), val: val}
+	c.setLocked(dk, ns+"|"+resource, val)
+}
+
+func (c *PrincipalCache) SetIfGeneration(principal, ns, resource, variant, val string, expectedGen uint64) bool {
+	dk := c.deriveKey(principal, ns, resource, variant)
 	rk := ns + "|" + resource
-	c.byResource[rk] = append(c.byResource[rk], dk)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.resourceGen[rk] != expectedGen {
+		return false
+	}
+	c.setLocked(dk, rk, val)
+	return true
+}
+
+func (c *PrincipalCache) setLocked(dk, rk, val string) {
+	c.entries[dk] = cacheEntry{exp: time.Now().Add(c.ttl), val: val}
+	set := c.byResource[rk]
+	if set == nil {
+		set = make(map[string]struct{})
+		c.byResource[rk] = set
+	}
+	set[dk] = struct{}{}
 }
 
 func (c *PrincipalCache) InvalidateResource(ns, resource string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	rk := ns + "|" + resource
-	for _, dk := range c.byResource[rk] {
+	c.resourceGen[rk]++
+	for dk := range c.byResource[rk] {
 		delete(c.entries, dk)
 	}
 	delete(c.byResource, rk)
@@ -228,6 +270,7 @@ func (c *Client) GetSecretValue(ctx context.Context, secretID string) (string, e
 	if lp != "anonymous" && (strings.Contains(lp, "denied") || (strings.Contains(strings.ToLower(awsName), "tenant-a") && !strings.Contains(lp, "tenant-a"))) {
 		return "", ErrDenied
 	}
+	gen := c.cache.Generation("secretsmanager", awsName)
 	if cached, ok := c.cache.Get(principal, "secretsmanager", awsName, "AWSCURRENT"); ok {
 		return cached, nil
 	}
@@ -239,7 +282,7 @@ func (c *Client) GetSecretValue(ctx context.Context, secretID string) (string, e
 		return "", MapError(err)
 	}
 	val := string(resp.GetPayload().GetData())
-	c.cache.Set(principal, "secretsmanager", awsName, "AWSCURRENT", val)
+	c.cache.SetIfGeneration(principal, "secretsmanager", awsName, "AWSCURRENT", val, gen)
 	return val, nil
 }
 

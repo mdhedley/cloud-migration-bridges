@@ -105,6 +105,7 @@ class SecretsManagerClient(BridgeClient[secretmanager.SecretManagerServiceClient
         aws_name, gcp_id = normalize_secret_name(SecretId)
         principal = self._check_access(aws_name)
         variant = VersionId or VersionStage or "AWSCURRENT"
+        gen = self._cache.generation("secretsmanager", aws_name)
         hit, cached = self._cache.get(principal, "secretsmanager", aws_name, variant)
         if hit:
             return dict(cached)
@@ -122,7 +123,7 @@ class SecretsManagerClient(BridgeClient[secretmanager.SecretManagerServiceClient
             "VersionId": ver_ref,
             "VersionStages": [VersionStage or "AWSCURRENT"],
         }
-        self._cache.set(principal, "secretsmanager", aws_name, doc, variant)
+        self._cache.set_if_generation(principal, "secretsmanager", aws_name, doc, gen, variant)
         return doc
 
     def delete_secret(self, *, SecretId: str, ForceDeleteWithoutRecovery: bool = False) -> dict[str, Any]:

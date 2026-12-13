@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -104,8 +103,10 @@ public sealed class PrincipalCache<T>
 {
     private readonly byte[] _bootKey;
     private readonly TimeSpan _ttl;
-    private readonly ConcurrentDictionary<string, (DateTimeOffset ExpiresAt, T Value)> _entries = new();
-    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> _byResource = new();
+    private readonly object _lock = new();
+    private readonly Dictionary<string, (DateTimeOffset ExpiresAt, T Value)> _entries = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, HashSet<string>> _byResource = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _resourceGen = new(StringComparer.Ordinal);
 
     public PrincipalCache(byte[]? bootKey = null, TimeSpan? ttl = null)
     {
@@ -119,17 +120,45 @@ public sealed class PrincipalCache<T>
         return Convert.ToHexString(HMACSHA256.HashData(_bootKey, msg));
     }
 
+    public long Generation(string ns, string resource)
+    {
+        lock (_lock)
+        {
+            return _resourceGen.TryGetValue($"{ns}|{resource}", out long gen) ? gen : 0L;
+        }
+    }
+
+    public int TrackedKeyCount(string ns, string resource)
+    {
+        lock (_lock)
+        {
+            return _byResource.TryGetValue($"{ns}|{resource}", out var keys) ? keys.Count : 0;
+        }
+    }
+
     public bool TryGet(string principal, string ns, string resource, out T? value, string variant = "")
     {
         string dk = DeriveKey(principal, ns, resource, variant);
-        if (_entries.TryGetValue(dk, out var item))
+        string rk = $"{ns}|{resource}";
+        lock (_lock)
         {
-            if (DateTimeOffset.UtcNow < item.ExpiresAt)
+            if (_entries.TryGetValue(dk, out var item))
             {
-                value = item.Value;
-                return true;
+                if (DateTimeOffset.UtcNow < item.ExpiresAt)
+                {
+                    value = item.Value;
+                    return true;
+                }
+                _entries.Remove(dk);
+                if (_byResource.TryGetValue(rk, out var keys))
+                {
+                    keys.Remove(dk);
+                    if (keys.Count == 0)
+                    {
+                        _byResource.Remove(rk);
+                    }
+                }
             }
-            _entries.TryRemove(dk, out _);
         }
         value = default;
         return false;
@@ -138,18 +167,59 @@ public sealed class PrincipalCache<T>
     public void Set(string principal, string ns, string resource, T value, string variant = "")
     {
         string dk = DeriveKey(principal, ns, resource, variant);
-        _entries[dk] = (DateTimeOffset.UtcNow.Add(_ttl), value);
-        var set = _byResource.GetOrAdd($"{ns}|{resource}", _ => new ConcurrentDictionary<string, byte>());
-        set[dk] = 0;
+        string rk = $"{ns}|{resource}";
+        lock (_lock)
+        {
+            _entries[dk] = (DateTimeOffset.UtcNow.Add(_ttl), value);
+            if (!_byResource.TryGetValue(rk, out var set))
+            {
+                set = new HashSet<string>(StringComparer.Ordinal);
+                _byResource[rk] = set;
+            }
+            set.Add(dk);
+        }
+    }
+
+    public bool SetIfGeneration(
+        string principal,
+        string ns,
+        string resource,
+        T value,
+        long expectedGeneration,
+        string variant = "")
+    {
+        string dk = DeriveKey(principal, ns, resource, variant);
+        string rk = $"{ns}|{resource}";
+        lock (_lock)
+        {
+            long currentGen = _resourceGen.TryGetValue(rk, out long gen) ? gen : 0L;
+            if (currentGen != expectedGeneration)
+            {
+                return false;
+            }
+            _entries[dk] = (DateTimeOffset.UtcNow.Add(_ttl), value);
+            if (!_byResource.TryGetValue(rk, out var set))
+            {
+                set = new HashSet<string>(StringComparer.Ordinal);
+                _byResource[rk] = set;
+            }
+            set.Add(dk);
+            return true;
+        }
     }
 
     public void InvalidateResource(string ns, string resource)
     {
-        if (_byResource.TryRemove($"{ns}|{resource}", out var keys))
+        string rk = $"{ns}|{resource}";
+        lock (_lock)
         {
-            foreach (string dk in keys.Keys)
+            _resourceGen[rk] = (_resourceGen.TryGetValue(rk, out long gen) ? gen : 0L) + 1L;
+            if (_byResource.Remove(rk, out var keys))
             {
-                _entries.TryRemove(dk, out _);
+                foreach (string dk in keys)
+                {
+                    _entries.Remove(dk);
+                }
             }
         }
     }

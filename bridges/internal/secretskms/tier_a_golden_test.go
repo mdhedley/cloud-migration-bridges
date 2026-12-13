@@ -2,13 +2,29 @@ package secretskms
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/cache"
 )
+
+type cacheCoherenceStep struct {
+	Op            string `json:"op"`
+	SaveAs        string `json:"saveAs"`
+	GenRef        string `json:"genRef"`
+	Principal     string `json:"principal"`
+	Variant       string `json:"variant"`
+	Value         string `json:"value"`
+	ExpectStored  bool   `json:"expectStored"`
+	ExpectHit     bool   `json:"expectHit"`
+	ExpectedValue string `json:"expectedValue"`
+	Expected      int    `json:"expected"`
+}
 
 type secretskmsTierAGolden struct {
 	SchemaVersion       string `json:"schemaVersion"`
@@ -37,6 +53,12 @@ type secretskmsTierAGolden struct {
 			ExpectError bool   `json:"expectError"`
 		} `json:"invalid"`
 	} `json:"gkmsEnvelope"`
+	CacheCoherence []struct {
+		Name      string               `json:"name"`
+		Namespace string               `json:"namespace"`
+		Resource  string               `json:"resource"`
+		Steps     []cacheCoherenceStep `json:"steps"`
+	} `json:"cacheCoherence"`
 }
 
 func loadSecretskmsTierAGolden(t *testing.T) secretskmsTierAGolden {
@@ -118,6 +140,61 @@ func TestTierAGoldenVectors(t *testing.T) {
 			}
 			if _, _, err := UnwrapGKMS(blob); (err != nil) != tc.ExpectError {
 				t.Errorf("%s: err=%v, expectError=%v", tc.Name, err, tc.ExpectError)
+			}
+		}
+	})
+
+	t.Run("cacheCoherence", func(t *testing.T) {
+		ctx := context.Background()
+		for _, tc := range g.CacheCoherence {
+			h, err := NewHandler(HandlerOptions{Backend: NewBackend(ctx, "", false)})
+			if err != nil {
+				t.Fatalf("%s: NewHandler: %v", tc.Name, err)
+			}
+			gens := make(map[string]uint64)
+			for idx, step := range tc.Steps {
+				switch step.Op {
+				case "snapshotGen":
+					gens[step.SaveAs] = h.resourceGeneration(tc.Namespace, tc.Resource)
+				case "setIfGen":
+					got := h.storeIfGeneration(cache.Key{
+						Principal: step.Principal,
+						Namespace: tc.Namespace,
+						Resource:  tc.Resource,
+						Alias:     step.Variant,
+					}, []byte(step.Value), gens[step.GenRef])
+					if got != step.ExpectStored {
+						t.Fatalf("%s step %d setIfGen: got %v, want %v", tc.Name, idx, got, step.ExpectStored)
+					}
+				case "get":
+					val, hit, gerr := h.getCached(ctx, cache.Key{
+						Principal: step.Principal,
+						Namespace: tc.Namespace,
+						Resource:  tc.Resource,
+						Alias:     step.Variant,
+					})
+					if gerr != nil {
+						t.Fatalf("%s step %d get err: %v", tc.Name, idx, gerr)
+					}
+					if hit != step.ExpectHit {
+						t.Fatalf("%s step %d get hit=%v, want %v", tc.Name, idx, hit, step.ExpectHit)
+					}
+					if hit && string(val) != step.ExpectedValue {
+						t.Fatalf("%s step %d get val=%q, want %q", tc.Name, idx, string(val), step.ExpectedValue)
+					}
+				case "invalidate":
+					h.invalidateResource(tc.Namespace, tc.Resource)
+				case "assertTrackedCount":
+					if got := h.trackedKeyCount(tc.Namespace, tc.Resource); got != step.Expected {
+						t.Fatalf("%s step %d trackedKeyCount=%d, want %d", tc.Name, idx, got, step.Expected)
+					}
+				case "assertGen":
+					if got := h.resourceGeneration(tc.Namespace, tc.Resource); int(got) != step.Expected {
+						t.Fatalf("%s step %d gen=%d, want %d", tc.Name, idx, got, step.Expected)
+					}
+				default:
+					t.Fatalf("%s step %d: unknown op %q", tc.Name, idx, step.Op)
+				}
 			}
 		}
 	})
