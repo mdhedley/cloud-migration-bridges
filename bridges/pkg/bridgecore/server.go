@@ -8,9 +8,12 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/telemetry"
 )
 
 const (
@@ -40,15 +43,17 @@ type ServerOptions struct {
 type Server struct {
 	pipeline        *Pipeline
 	httpServer      *http.Server
+	metricsServer   *http.Server
 	certPEM         []byte
 	drainDelay      time.Duration
 	shutdownTimeout time.Duration
 
-	mu           sync.Mutex
-	listenAddr   string
-	hooks        []ShutdownHook
-	shutdownOnce sync.Once
-	shutdownErr  error
+	mu                sync.Mutex
+	listenAddr        string
+	metricsListenAddr string
+	hooks             []ShutdownHook
+	shutdownOnce      sync.Once
+	shutdownErr       error
 }
 
 // NewServer validates opts.Pipeline.Config (including WORKLOAD_PASSTHROUGH
@@ -119,14 +124,30 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		shutTimeout = defaultShutdownTimeout
 	}
 
+	var metricsSrv *http.Server
+	if mAddr := strings.TrimSpace(opts.Pipeline.Config.MetricsListenAddr); mAddr != "" {
+		mux := http.NewServeMux()
+		mux.Handle("/metrics", opts.Pipeline.Telemetry.Metrics.Handler())
+		mux.Handle("/healthz/live", telemetry.LivenessHandler())
+		mux.Handle("/healthz/ready", opts.Pipeline.Telemetry.Readiness.Handler())
+		metricsSrv = &http.Server{
+			Addr:              mAddr,
+			Handler:           mux,
+			ReadHeaderTimeout: readHeaderTimeout,
+			IdleTimeout:       idleTimeout,
+		}
+	}
+
 	return &Server{
-		pipeline:        opts.Pipeline,
-		httpServer:      srv,
-		certPEM:         certPEM,
-		drainDelay:      drainDelay,
-		shutdownTimeout: shutTimeout,
-		listenAddr:      opts.Pipeline.Config.ListenAddr,
-		hooks:           hooks,
+		pipeline:          opts.Pipeline,
+		httpServer:        srv,
+		metricsServer:     metricsSrv,
+		certPEM:           certPEM,
+		drainDelay:        drainDelay,
+		shutdownTimeout:   shutTimeout,
+		listenAddr:        opts.Pipeline.Config.ListenAddr,
+		metricsListenAddr: strings.TrimSpace(opts.Pipeline.Config.MetricsListenAddr),
+		hooks:             hooks,
 	}, nil
 }
 
@@ -170,6 +191,30 @@ func (s *Server) Addr() string {
 	return s.listenAddr
 }
 
+// MetricsAddr returns the bound isolated metrics listener address when
+// Config.MetricsListenAddr is configured, or "" otherwise.
+func (s *Server) MetricsAddr() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.metricsListenAddr
+}
+
+// ServeMetrics accepts incoming connections on ln for the dedicated metrics
+// listener (when Config.MetricsListenAddr is configured).
+func (s *Server) ServeMetrics(ln net.Listener) error {
+	if s.metricsServer == nil {
+		return errors.New("bridgecore: dedicated metrics listener is not configured")
+	}
+	s.mu.Lock()
+	s.metricsListenAddr = ln.Addr().String()
+	s.mu.Unlock()
+	err := s.metricsServer.Serve(ln)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
 // RegisterShutdownHook registers a cleanup hook executed during Shutdown.
 func (s *Server) RegisterShutdownHook(fn ShutdownHook) {
 	if fn == nil {
@@ -191,6 +236,19 @@ func (s *Server) Start(ctx context.Context) error {
 		return err
 	}
 
+	var metricsErrCh chan error
+	if s.metricsServer != nil {
+		mln, merr := net.Listen("tcp", s.pipeline.Config.MetricsListenAddr)
+		if merr != nil {
+			_ = ln.Close()
+			return merr
+		}
+		metricsErrCh = make(chan error, 1)
+		go func() {
+			metricsErrCh <- s.ServeMetrics(mln)
+		}()
+	}
+
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- s.Serve(ln)
@@ -198,6 +256,16 @@ func (s *Server) Start(ctx context.Context) error {
 
 	select {
 	case err := <-errCh:
+		if s.metricsServer != nil {
+			_ = s.metricsServer.Close()
+			<-metricsErrCh
+		}
+		return err
+	case err := <-metricsErrCh:
+		shutCtx, cancel := context.WithTimeout(context.Background(), s.shutdownTimeout)
+		defer cancel()
+		_ = s.Shutdown(shutCtx)
+		<-errCh
 		return err
 	case <-ctx.Done():
 		shutTimeout := s.shutdownTimeout
@@ -211,7 +279,11 @@ func (s *Server) Start(ctx context.Context) error {
 		defer cancel()
 		shutErr := s.Shutdown(shutCtx)
 		serveErr := <-errCh
-		return errors.Join(serveErr, shutErr)
+		var mErr error
+		if metricsErrCh != nil {
+			mErr = <-metricsErrCh
+		}
+		return errors.Join(serveErr, mErr, shutErr)
 	}
 }
 
@@ -273,9 +345,14 @@ func (s *Server) Shutdown(ctx context.Context) error {
 			}
 		}
 
-		// 3. Graceful HTTP drain.
+		// 3. Graceful HTTP drain (data-plane + dedicated metrics listener if configured).
 		if err := s.httpServer.Shutdown(ctx); err != nil {
 			errs = append(errs, err)
+		}
+		if s.metricsServer != nil {
+			if err := s.metricsServer.Shutdown(ctx); err != nil {
+				errs = append(errs, err)
+			}
 		}
 
 		// 4. Execute shutdown hooks in LIFO order.

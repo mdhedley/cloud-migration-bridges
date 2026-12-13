@@ -67,5 +67,18 @@ final class GoldenVectorTest {
             byte[] blob = Base64.getDecoder().decode(c.get("blobBase64").asText());
             assertThrows(IllegalArgumentException.class, () -> SecretsKmsCrypto.unwrapGkms(blob), c.get("name").asText());
         }
+
+        for (JsonNode c : vec.get("jsonObjectPayloadValidation")) {
+            String raw = c.get("raw").asText();
+            String name = c.get("name").asText();
+            if (c.get("expectError").asBoolean()) {
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> SecretsKmsCrypto.parseJsonObjectPayload(raw),
+                        name);
+            } else {
+                SecretsKmsCrypto.parseJsonObjectPayload(raw);
+            }
+        }
     }
 }

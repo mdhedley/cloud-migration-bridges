@@ -2,7 +2,13 @@
 
 from .appconfig import AppConfigError, ConfigurationClient, ConfigurationSetting
 from .cache import PrincipalCache
-from .crypto_helpers import canonical_aad, normalize_secret_name, unwrap_gkms, wrap_gkms
+from .crypto_helpers import (
+    canonical_aad,
+    normalize_secret_name,
+    parse_json_object_payload,
+    unwrap_gkms,
+    wrap_gkms,
+)
 from .exceptions import (
     AccessDeniedException,
     InvalidCiphertextException,
@@ -38,6 +44,7 @@ __all__ = [
     "SecretsManagerClient",
     "canonical_aad",
     "normalize_secret_name",
+    "parse_json_object_payload",
     "unwrap_gkms",
     "wrap_gkms",
 ]

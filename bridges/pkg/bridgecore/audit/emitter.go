@@ -25,6 +25,7 @@ type Decision string
 const (
 	DecisionAllow Decision = "ALLOW"
 	DecisionDeny  Decision = "DENY"
+	DecisionError Decision = "ERROR"
 )
 
 // OperationCategory classifies audited operations for AUDIT_PROFILE filtering.
@@ -314,6 +315,8 @@ func (e *Emitter) Emit(ctx context.Context, rec Record) (bool, error) {
 	}
 	if rec.Decision == DecisionDeny {
 		rec.Severity = "WARNING"
+	} else if rec.Decision == DecisionError && rec.Severity == "" {
+		rec.Severity = "WARNING"
 	} else if rec.Severity == "" {
 		rec.Severity = "NOTICE"
 	}
@@ -343,6 +346,14 @@ func (e *Emitter) Emit(ctx context.Context, rec Record) (bool, error) {
 // EmitAllow stamps Decision=ALLOW and delegates to Emit.
 func (e *Emitter) EmitAllow(ctx context.Context, rec Record) (bool, error) {
 	rec.Decision = DecisionAllow
+	return e.Emit(ctx, rec)
+}
+
+// EmitError stamps Decision=ERROR for authorized operations whose handler or
+// backend failed (e.g. failed conditional writes or HTTP 4xx/5xx responses)
+// and delegates to Emit.
+func (e *Emitter) EmitError(ctx context.Context, rec Record) (bool, error) {
+	rec.Decision = DecisionError
 	return e.Emit(ctx, rec)
 }
 

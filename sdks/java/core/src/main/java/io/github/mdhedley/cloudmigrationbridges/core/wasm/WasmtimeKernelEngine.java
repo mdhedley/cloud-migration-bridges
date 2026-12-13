@@ -32,6 +32,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class WasmtimeKernelEngine implements WasmKernelEngine {
     public static final String ENGINE_NAME = "wasmtime";
+    public static final int MAX_LIVE_ALLOC_BYTES = 64 * 1024 * 1024; // Mirrors abi.MaxLiveAllocBytes (64 MiB)
     private static final HexFormat HEX = HexFormat.of();
     private static final Map<String, CompiledModuleHolder> MODULE_CACHE = new ConcurrentHashMap<>();
     private static volatile Boolean cachedAvailable;
@@ -337,10 +338,15 @@ public final class WasmtimeKernelEngine implements WasmKernelEngine {
                 inPtr = scratchPtr;
                 inPtrVal = scratchPtrVal;
             } else {
+                if (length > MAX_LIVE_ALLOC_BYTES) {
+                    throw new IllegalStateException(
+                            "Wasm kernel request size " + length + " exceeds ABI memory budget " + MAX_LIVE_ALLOC_BYTES);
+                }
                 freeArgs[0] = valI32(length);
                 inPtr = allocFn.call(store, freeArgs)[0].i32();
                 if (inPtr == 0) {
-                    throw new IllegalStateException("Wasm kernel alloc(" + length + ") returned 0");
+                    throw new IllegalStateException(
+                            "Wasm kernel alloc(" + length + ") returned 0 (ABI memory budget exceeded)");
                 }
                 inPtrVal = Val.fromI32(inPtr);
                 needFreeIn = true;

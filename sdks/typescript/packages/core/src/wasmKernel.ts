@@ -18,6 +18,7 @@ import {
 } from "./batchCodec.js";
 
 export const SCRATCH_BUFFER_SIZE = 65_536;
+export const MAX_LIVE_ALLOC_BYTES = 64 * 1024 * 1024; // Mirrors abi.MaxLiveAllocBytes (64 MiB)
 export const STATUS_OK = 0x00;
 export const STATUS_ERR = 0x01;
 
@@ -251,9 +252,14 @@ export class KernelInstance {
       }
       packed = fn(this.scratchPtr, reqLen);
     } else {
+      if (reqLen > MAX_LIVE_ALLOC_BYTES) {
+        throw new Error(
+          `bridge-kernel: request size ${reqLen} exceeds ABI memory budget ${MAX_LIVE_ALLOC_BYTES}`,
+        );
+      }
       const inPtr = this.fnAlloc(reqLen) >>> 0;
       if (inPtr === 0) {
-        throw new Error(`bridge-kernel: alloc(${reqLen}) returned 0`);
+        throw new Error(`bridge-kernel: alloc(${reqLen}) returned 0 (ABI memory budget exceeded)`);
       }
       try {
         this.getMemoryU8().set(reqBytes, inPtr);

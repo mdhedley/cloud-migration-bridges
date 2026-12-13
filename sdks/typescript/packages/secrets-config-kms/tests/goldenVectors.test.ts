@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { canonicalAad, normalizeSecretName, unwrapGkms, wrapGkms } from "../src/index.js";
+import { canonicalAad, normalizeSecretName, parseJsonObjectPayload, unwrapGkms, wrapGkms } from "../src/index.js";
 
 interface SecretsKmsGoldenVectors {
   schemaVersion: string;
@@ -23,6 +23,7 @@ interface SecretsKmsGoldenVectors {
     }>;
     invalid: Array<{ name: string; blobBase64: string }>;
   };
+  jsonObjectPayloadValidation: Array<{ name: string; raw: string; expectError: boolean }>;
 }
 
 function loadVectors(): SecretsKmsGoldenVectors {
@@ -76,6 +77,14 @@ describe("secrets-config-kms tier-a golden vectors", () => {
     for (const c of vec.gkmsEnvelope.invalid as Array<{ name: string; blobBase64: string }>) {
       const blob = Buffer.from(c.blobBase64, "base64");
       expect(() => unwrapGkms(blob), c.name).toThrow();
+    }
+
+    for (const c of vec.jsonObjectPayloadValidation) {
+      if (c.expectError) {
+        expect(() => parseJsonObjectPayload(c.raw), c.name).toThrow();
+      } else {
+        expect(typeof parseJsonObjectPayload(c.raw), c.name).toBe("object");
+      }
     }
   });
 });

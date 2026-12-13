@@ -64,5 +64,19 @@ public sealed class GoldenVectorTests
             byte[] blob = Convert.FromBase64String(c.GetProperty("blobBase64").GetString()!);
             Assert.Throws<FormatException>(() => SecretsKmsCrypto.UnwrapGkms(blob));
         }
+
+        foreach (var c in root.GetProperty("jsonObjectPayloadValidation").EnumerateArray())
+        {
+            string raw = c.GetProperty("raw").GetString()!;
+            if (c.GetProperty("expectError").GetBoolean())
+            {
+                Assert.Throws<FormatException>(() => SecretsKmsCrypto.ParseJsonObjectPayload(raw));
+            }
+            else
+            {
+                using var parsed = SecretsKmsCrypto.ParseJsonObjectPayload(raw);
+                Assert.Equal(JsonValueKind.Object, parsed.RootElement.ValueKind);
+            }
+        }
     }
 }

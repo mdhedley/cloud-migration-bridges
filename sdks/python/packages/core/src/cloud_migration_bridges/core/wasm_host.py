@@ -35,6 +35,7 @@ from .batchcodec import (
 )
 
 SCRATCH_BUFFER_SIZE = 65536
+MAX_LIVE_ALLOC_BYTES = 64 * 1024 * 1024  # Mirrors abi.MaxLiveAllocBytes (64 MiB)
 ENV_KERNEL_WASM_PATH = "BRIDGE_KERNEL_WASM_PATH"
 ENV_WASM_CACHE_DIR = "BRIDGE_WASM_CACHE_DIR"
 ENV_MAX_RESIDUAL_SCAN_DOCS = "BRIDGE_MAX_RESIDUAL_SCAN_DOCS"
@@ -224,9 +225,13 @@ class KernelInstance:
                 self._memory.write(self._store, req_bytes, in_ptr)
             packed = int(fn(self._store, in_ptr, req_len))
         else:
+            if req_len > MAX_LIVE_ALLOC_BYTES:
+                raise MemoryError(
+                    f"Wasm request size {req_len} exceeds ABI memory budget {MAX_LIVE_ALLOC_BYTES}"
+                )
             in_ptr = int(self._alloc(self._store, req_len))
             if in_ptr == 0:
-                raise MemoryError(f"Wasm alloc({req_len}) returned 0")
+                raise MemoryError(f"Wasm alloc({req_len}) returned 0 (ABI memory budget exceeded)")
             try:
                 self._memory.write(self._store, req_bytes, in_ptr)
                 packed = int(fn(self._store, in_ptr, req_len))

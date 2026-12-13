@@ -8,6 +8,7 @@ import pytest
 from cloud_migration_bridges.secrets_kms import (
     canonical_aad,
     normalize_secret_name,
+    parse_json_object_payload,
     unwrap_gkms,
     wrap_gkms,
 )
@@ -49,3 +50,11 @@ def test_tier_a_golden_vectors() -> None:
         blob = base64.b64decode(c["blobBase64"])
         with pytest.raises(ValueError):
             unwrap_gkms(blob)
+
+    for c in vec["jsonObjectPayloadValidation"]:
+        if c["expectError"]:
+            with pytest.raises(ValueError):
+                parse_json_object_payload(c["raw"])
+        else:
+            parsed = parse_json_object_payload(c["raw"])
+            assert isinstance(parsed, dict), c["name"]

@@ -3,6 +3,8 @@ package workflows
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -162,6 +164,10 @@ func (h *Handler) HandleError(w http.ResponseWriter, r *http.Request) error {
 
 	rawBody, err := readLimitedBody(r)
 	if err != nil {
+		var de *errmap.DomainError
+		if errors.As(err, &de) {
+			return de
+		}
 		return invalidArgErr("InvalidExecutionInput", "failed to read request body")
 	}
 	if len(strings.TrimSpace(string(rawBody))) == 0 {
@@ -535,6 +541,10 @@ func (h *Handler) handleLogicAppsTrigger(w http.ResponseWriter, r *http.Request,
 	}
 	raw, err := readLimitedBody(r)
 	if err != nil {
+		var de *errmap.DomainError
+		if errors.As(err, &de) {
+			return de
+		}
 		return invalidArgErr("InvalidRequestContent", "failed to read Logic Apps request body")
 	}
 	inputStr := strings.TrimSpace(string(raw))
@@ -566,6 +576,10 @@ func (h *Handler) handleDurableWebhook(w http.ResponseWriter, r *http.Request) e
 		wfName := segs[4]
 		raw, err := readLimitedBody(r)
 		if err != nil {
+			var de *errmap.DomainError
+			if errors.As(err, &de) {
+				return de
+			}
 			return invalidArgErr("InvalidRequestContent", "failed to read Durable Functions body")
 		}
 		inputStr := strings.TrimSpace(string(raw))
@@ -607,7 +621,14 @@ func (h *Handler) handleDurableWebhook(w http.ResponseWriter, r *http.Request) e
 			return nil
 		}
 		if len(segs) >= 6 && segs[5] == "raiseEvent" && r.Method == http.MethodPost {
-			raw, _ := readLimitedBody(r)
+			raw, err := readLimitedBody(r)
+			if err != nil {
+				var de *errmap.DomainError
+				if errors.As(err, &de) {
+					return de
+				}
+				return invalidArgErr("InvalidRequestContent", "failed to read Durable Functions event body")
+			}
 			outStr := strings.TrimSpace(string(raw))
 			if outStr == "" {
 				outStr = "{}"
@@ -700,7 +721,19 @@ func readLimitedBody(r *http.Request) ([]byte, error) {
 	if r.Body == nil {
 		return nil, nil
 	}
-	return io.ReadAll(io.LimitReader(r.Body, maxInboundBodyBytes))
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxInboundBodyBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > maxInboundBodyBytes {
+		return nil, &errmap.DomainError{
+			Kind:       errmap.KindPayloadTooLarge,
+			Code:       "RequestEntityTooLarge",
+			HTTPStatus: http.StatusRequestEntityTooLarge,
+			Message:    fmt.Sprintf("request body exceeds maximum allowed size of %d bytes", maxInboundBodyBytes),
+		}
+	}
+	return raw, nil
 }
 
 func writeAWSJSON10(w http.ResponseWriter, status int, payload any) {

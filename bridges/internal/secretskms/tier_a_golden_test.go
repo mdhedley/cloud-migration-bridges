@@ -37,6 +37,11 @@ type secretskmsTierAGolden struct {
 			ExpectError bool   `json:"expectError"`
 		} `json:"invalid"`
 	} `json:"gkmsEnvelope"`
+	JSONObjectPayloadValidation []struct {
+		Name        string `json:"name"`
+		Raw         string `json:"raw"`
+		ExpectError bool   `json:"expectError"`
+	} `json:"jsonObjectPayloadValidation"`
 }
 
 func loadSecretskmsTierAGolden(t *testing.T) secretskmsTierAGolden {
@@ -118,6 +123,15 @@ func TestTierAGoldenVectors(t *testing.T) {
 			}
 			if _, _, err := UnwrapGKMS(blob); (err != nil) != tc.ExpectError {
 				t.Errorf("%s: err=%v, expectError=%v", tc.Name, err, tc.ExpectError)
+			}
+		}
+	})
+
+	t.Run("jsonObjectPayloadValidation", func(t *testing.T) {
+		for _, tc := range g.JSONObjectPayloadValidation {
+			_, err := ParseJSONObjectPayload([]byte(tc.Raw))
+			if (err != nil) != tc.ExpectError {
+				t.Errorf("%s: ParseJSONObjectPayload(%q) err=%v, expectError=%v", tc.Name, tc.Raw, err, tc.ExpectError)
 			}
 		}
 	})

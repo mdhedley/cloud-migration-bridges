@@ -8,6 +8,15 @@ import hmac
 import struct
 
 _CRC64_NVME_POLY = 0x9A6C9329AC4BC9B5
+MAX_RANGE_CRC64_BYTES = 4 * 1024 * 1024
+
+
+def validate_range_crc64_length(length: int) -> None:
+    """Validate that a range requested with x-ms-range-get-content-crc64 is in [1, 4 MiB]."""
+    if length <= 0 or length > MAX_RANGE_CRC64_BYTES:
+        raise ValueError(
+            f"x-ms-range-get-content-crc64 requires range length in [1, {MAX_RANGE_CRC64_BYTES}], got {length}"
+        )
 
 
 def _build_crc64_table() -> list[int]:

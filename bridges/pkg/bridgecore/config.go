@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -42,6 +43,9 @@ const (
 	EnvTLSCertFile               = "BRIDGE_TLS_CERT_FILE"
 	EnvTLSKeyFile                = "BRIDGE_TLS_KEY_FILE"
 	EnvTLSAutoSelfSigned         = "BRIDGE_TLS_AUTO_SELF_SIGNED"
+	EnvMetricsListenAddr         = "BRIDGE_METRICS_LISTEN_ADDR"
+	EnvMetricsBearerToken        = "BRIDGE_METRICS_BEARER_TOKEN"
+	EnvMetricsAllowDataPlane     = "BRIDGE_METRICS_ALLOW_UNAUTHENTICATED_DATA_PLANE"
 
 	DefaultMaxResidualScanDocs = 10000
 )
@@ -98,9 +102,12 @@ type Config struct {
 	Observe                     observe.Config
 	ShutdownDrainDelay          time.Duration
 	ShutdownTimeout             time.Duration
-	SuppressDiagnosticHeaders   bool
-	MaxResidualScanDocs         int
-	UnlimitedResidualScan       bool
+	SuppressDiagnosticHeaders            bool
+	MaxResidualScanDocs                  int
+	UnlimitedResidualScan                bool
+	MetricsListenAddr                    string
+	MetricsBearerToken                   string
+	MetricsAllowUnauthenticatedDataPlane bool
 }
 
 type configDefaults struct {
@@ -337,6 +344,19 @@ func ConfigFromLookup(lookup func(string) (string, bool), opts ...ConfigOption) 
 		}
 		cfg.TLS.AutoSelfSigned = v
 	}
+	if raw, ok := lookup(EnvMetricsListenAddr); ok {
+		cfg.MetricsListenAddr = strings.TrimSpace(raw)
+	}
+	if raw, ok := lookup(EnvMetricsBearerToken); ok {
+		cfg.MetricsBearerToken = strings.TrimSpace(raw)
+	}
+	if raw, ok := lookup(EnvMetricsAllowDataPlane); ok && strings.TrimSpace(raw) != "" {
+		v, err := strconv.ParseBool(strings.TrimSpace(raw))
+		if err != nil {
+			return Config{}, fmt.Errorf("bridgecore: invalid boolean for %s=%q: %w", EnvMetricsAllowDataPlane, raw, err)
+		}
+		cfg.MetricsAllowUnauthenticatedDataPlane = v
+	}
 
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
@@ -405,6 +425,11 @@ func (c Config) Validate() error {
 				"%w: listen_addr=%q; bind to 127.0.0.1:<port>, [::1]:<port>, or localhost:<port>, or supply %s and %s",
 				ErrNonLoopbackAutoTLS, c.ListenAddr, EnvTLSCertFile, EnvTLSKeyFile,
 			)
+		}
+	}
+	if c.MetricsListenAddr != "" {
+		if _, _, err := net.SplitHostPort(c.MetricsListenAddr); err != nil {
+			return fmt.Errorf("bridgecore: invalid %s=%q: %w", EnvMetricsListenAddr, c.MetricsListenAddr, err)
 		}
 	}
 	return nil
