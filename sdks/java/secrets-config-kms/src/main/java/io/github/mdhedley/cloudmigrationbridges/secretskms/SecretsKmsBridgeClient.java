@@ -76,6 +76,7 @@ public final class SecretsKmsBridgeClient extends BridgeClient<SecretManagerServ
         String principal = effectiveAuditActor().map(AuditActor::actor).filter(s -> !s.isEmpty()).orElse("anonymous");
         SecretsKmsCrypto.NormalizedName norm = SecretsKmsCrypto.normalizeSecretName(secretId);
         checkPrincipalAcl(principal, norm.awsName());
+        long gen = cache.generation("secretsmanager", norm.awsName());
         String hit = cache.get(principal, "secretsmanager", norm.awsName(), "AWSCURRENT");
         if (hit != null) {
             return hit;
@@ -86,7 +87,7 @@ public final class SecretsKmsBridgeClient extends BridgeClient<SecretManagerServ
                 .call(com.google.cloud.secretmanager.v1.AccessSecretVersionRequest.newBuilder().setName(name).build(),
                         GrpcCallContext.createDefault().withExtraHeaders(mapListHeaders(hdrs)));
         String val = resp.getPayload().getData().toStringUtf8();
-        cache.set(principal, "secretsmanager", norm.awsName(), val, "AWSCURRENT");
+        cache.setIfGeneration(principal, "secretsmanager", norm.awsName(), val, "AWSCURRENT", gen);
         return val;
     }
 
