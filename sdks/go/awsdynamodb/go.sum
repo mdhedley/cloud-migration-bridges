@@ -38,6 +38,10 @@ github.com/googleapis/enterprise-certificate-proxy v0.3.25 h1:n/6K8rCcoQQjGZ+o5i
 github.com/googleapis/enterprise-certificate-proxy v0.3.25/go.mod h1:hEjCmnoakQzv5ImLUp6alkY7XgLlNoAxwTXmhHHNIsI=
 github.com/googleapis/gax-go/v2 v2.27.0 h1:qe2iQOUzxb3fd6x6ewpIEixPQhJ+0Ihc/RRZhKA/2g0=
 github.com/googleapis/gax-go/v2 v2.27.0/go.mod h1:RofiqDw3ehcG4L0H1zO3D2Itpwd3/uS/7wdmbNDF1DE=
+github.com/mdhedley/cloud-migration-bridges/bridges/pkg/querycore v0.0.0-20261213021702-0af6c435a633 h1:EoqP2LteS2TTkPQH2TKSQmXnKJQKO7BVndnbGR/LVdA=
+github.com/mdhedley/cloud-migration-bridges/bridges/pkg/querycore v0.0.0-20261213021702-0af6c435a633/go.mod h1:9ZbWKeXLUXerriVdH+pNNWi+FSPpWKYDwMNRhHopFfM=
+github.com/mdhedley/cloud-migration-bridges/sdks/go/core v0.0.0-20261213021702-0af6c435a633 h1:TC5rX4wwHSNsy8XA+esYzNhs4b5M3Mf/Fsf2VLVmV5M=
+github.com/mdhedley/cloud-migration-bridges/sdks/go/core v0.0.0-20261213021702-0af6c435a633/go.mod h1:/13AN+CvzIHmjnWrGSEoJBhDTiS57XhC0lAmizrIEaU=
 github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10 h1:GFCKgmp0tecUJ0sJuv4pzYCqS9+RGSn52M3FUwPs+uo=
 github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10/go.mod h1:t/avpk3KcrXxUnYOhZhMXJlSEyie6gQbtLq5NM3loB8=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
