@@ -59,7 +59,7 @@
         <storage-bom.version>2.80.0</storage-bom.version>
         <secretmanager-bom.version>2.104.0</secretmanager-bom.version>
         <kms-bom.version>2.107.0</kms-bom.version>
-        <genai.version>2.7.0</genai.version>
+        <genai.version>2.9.0</genai.version>
         <workflow-executions-bom.version>2.104.0</workflow-executions-bom.version>
         <firebase-admin.version>9.12.0</firebase-admin.version>
     </properties>
@@ -154,7 +154,7 @@
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-surefire-plugin</artifactId>
-                    <version>3.6.1</version>
+                    <version>3.7.0</version>
                     <configuration>
                         <failIfNoTests>true</failIfNoTests>
                     </configuration>
