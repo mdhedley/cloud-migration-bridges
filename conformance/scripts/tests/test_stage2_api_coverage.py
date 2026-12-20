@@ -229,9 +229,9 @@ class TestStage2ApiCoverageParity(unittest.TestCase):
             self.assertIn("[Preview]", desc, f"{rel} Description must include '[Preview]' (got {desc!r})")
             self.assertIn("preview", tags, f"{rel} PackageTags must include 'preview' (got {tags!r})")
 
-        # Directory.Build.props must retain exact base <Version>0.5.0</Version> for publish-sdks.yml
+        # Directory.Build.props must retain exact base <Version>0.6.0</Version> for publish-sdks.yml
         props_text = (REPO_ROOT / "sdks/dotnet/Directory.Build.props").read_text(encoding="utf-8")
-        self.assertIn("<Version>0.5.0</Version>", props_text)
+        self.assertIn("<Version>0.6.0</Version>", props_text)
 
     def test_docs_and_portal_accurately_reflect_preview_and_per_language_coverage(self) -> None:
         sdks_readme = (REPO_ROOT / "sdks/README.md").read_text(encoding="utf-8")
