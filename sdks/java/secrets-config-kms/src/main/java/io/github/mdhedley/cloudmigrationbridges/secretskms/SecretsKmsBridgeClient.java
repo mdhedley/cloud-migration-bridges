@@ -89,7 +89,6 @@ public final class SecretsKmsBridgeClient extends BridgeClient<SecretManagerServ
                 AuditHeaderOptions.builder().srcOp("secretsmanager.GetSecretValue").build());
         String principal = effectiveAuditActor().map(AuditActor::actor).filter(s -> !s.isEmpty()).orElse("anonymous");
         SecretsKmsCrypto.NormalizedName norm = SecretsKmsCrypto.normalizeSecretName(secretId);
-        checkPrincipalAcl(principal, norm.awsName());
         String stage = (versionStage == null || versionStage.isBlank()) ? "AWSCURRENT" : versionStage.trim();
         String variant = (versionId != null && !versionId.isBlank()) ? versionId.trim() : stage;
         long gen = cache.generation("secretsmanager", norm.awsName());
@@ -202,14 +201,6 @@ public final class SecretsKmsBridgeClient extends BridgeClient<SecretManagerServ
                         .build(),
                 GrpcCallContext.createDefault().withExtraHeaders(mapListHeaders(hdrs)));
         return resp.getPlaintext().toByteArray();
-    }
-
-    private static void checkPrincipalAcl(String principal, String resource) {
-        String lp = principal.toLowerCase();
-        String lr = resource.toLowerCase();
-        if (!lp.equals("anonymous") && (lp.contains("denied") || (lr.contains("tenant-a") && !lp.contains("tenant-a")))) {
-            throw new SecurityException("AccessDeniedException: principal denied access to " + resource);
-        }
     }
 
     private static Map<String, List<String>> mapListHeaders(AuditHeaders hdrs) {

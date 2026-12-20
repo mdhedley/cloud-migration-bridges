@@ -30,7 +30,7 @@ describe("secrets-config-kms Stage 2 SDK", () => {
     const cache = new PrincipalCache<Record<string, unknown>>({ bootKey: Buffer.alloc(32, 9) });
     const base = new SecretsManagerClient(mockSm, { projectId: "test-project", cache });
     const ca = base.forAuditActor({ actor: "tenant-a@corp.com", oidcToken: "tok-secret-a" });
-    const cb = base.forAuditActor({ actor: "tenant-b-denied@corp.com", oidcToken: "tok-secret-b" });
+    const cb = base.forAuditActor({ actor: "tenant-analytics-denied@corp.com", oidcToken: "tok-secret-b" });
 
     expect(JSON.stringify(ca)).not.toContain("tok-secret-a");
     expect(inspect(ca, { depth: 5 })).not.toContain("tok-secret-a");
@@ -38,11 +38,24 @@ describe("secrets-config-kms Stage 2 SDK", () => {
     await ca.getSecretValue({ SecretId: "e2e/tenant-a-secret" });
     await ca.getSecretValue({ SecretId: "e2e/tenant-a-secret" });
     expect(accessSecretVersion).toHaveBeenCalledTimes(1);
+    expect(accessSecretVersion.mock.calls[0]?.[1]?.otherArgs?.headers?.["x-goog-request-reason"]).toContain("tenant-a@corp.com");
 
-    await expect(cb.getSecretValue({ SecretId: "e2e/tenant-a-secret" })).rejects.toThrow(SecretsKmsError);
-    await ca.putSecretValue({ SecretId: "e2e/tenant-a-secret", SecretString: "v2" });
-    await ca.getSecretValue({ SecretId: "e2e/tenant-a-secret" });
+    // Non-matching or "denied"-substring actors are NOT blocked client-side; server IAM decides.
+    await cb.getSecretValue({ SecretId: "e2e/tenant-a-secret" });
     expect(accessSecretVersion).toHaveBeenCalledTimes(2);
+    expect(accessSecretVersion.mock.calls[1]?.[1]?.otherArgs?.headers?.["x-goog-request-reason"]).toContain("tenant-analytics-denied@corp.com");
+
+    // Server-side gRPC PermissionDenied (code 7) maps to SecretsKmsError("AccessDeniedException", ..., 403).
+    accessSecretVersion.mockRejectedValueOnce(Object.assign(new Error("iam denied"), { code: 7 }));
+    await expect(cb.getSecretValue({ SecretId: "restricted" })).rejects.toMatchObject({
+      code: "AccessDeniedException",
+      statusCode: 403,
+    });
+
+    await ca.putSecretValue({ SecretId: "e2e/tenant-a-secret", SecretString: "v2" });
+    expect(addSecretVersion.mock.calls[0]?.[1]?.otherArgs?.headers?.["x-goog-request-reason"]).toContain("tenant-a@corp.com");
+    await ca.getSecretValue({ SecretId: "e2e/tenant-a-secret" });
+    expect(accessSecretVersion).toHaveBeenCalledTimes(4);
 
     const mockKms = {
       encrypt: vi.fn().mockResolvedValue([{ ciphertext: Buffer.from("ct") }]),
@@ -53,7 +66,9 @@ describe("secrets-config-kms Stage 2 SDK", () => {
     expect(inspect(kc, { depth: 5 })).not.toContain("kms-secret-tok");
 
     const enc = await kc.encrypt({ KeyId: "projects/p/locations/global/keyRings/r/cryptoKeys/k", Plaintext: Buffer.from("pt"), EncryptionContext: { a: "1" } });
+    expect((mockKms.encrypt as ReturnType<typeof vi.fn>).mock.calls[0]?.[1]?.otherArgs?.headers?.["x-goog-request-reason"]).toContain("kms@corp.com");
     const dec = await kc.decrypt({ CiphertextBlob: enc.CiphertextBlob, EncryptionContext: { a: "1" } });
+    expect((mockKms.decrypt as ReturnType<typeof vi.fn>).mock.calls[0]?.[1]?.otherArgs?.headers?.["x-goog-request-reason"]).toContain("kms@corp.com");
     expect(dec.Plaintext.toString("utf8")).toBe("pt");
     await expect(kc.decrypt({ CiphertextBlob: Buffer.from("bad") })).rejects.toThrow(SecretsKmsError);
 
