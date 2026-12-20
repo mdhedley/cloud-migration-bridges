@@ -94,7 +94,7 @@ func (v *VertexBackend) GenerateContent(ctx context.Context, req GenerateRequest
 		return nil, validationErr("failed to encode Vertex generateContent request")
 	}
 
-	locs := v.locationCandidates(req.Location)
+	locs := v.locationCandidatesForResidency(req.Location, req.GeoResidency)
 	var lastErr error
 	for _, loc := range locs {
 		modelPath := replaceLocationInResource(req.TargetModelPath, loc)
@@ -131,7 +131,7 @@ func (v *VertexBackend) StreamGenerateContent(ctx context.Context, req GenerateR
 		return validationErr("failed to encode Vertex streamGenerateContent request")
 	}
 
-	locs := v.locationCandidates(req.Location)
+	locs := v.locationCandidatesForResidency(req.Location, req.GeoResidency)
 	var lastErr error
 	for _, loc := range locs {
 		modelPath := replaceLocationInResource(req.TargetModelPath, loc)
@@ -208,7 +208,7 @@ func (v *VertexBackend) RawPredict(ctx context.Context, req RawPredictRequest) (
 	if ct == "" {
 		ct = "application/json"
 	}
-	locs := v.locationCandidates(req.Location)
+	locs := v.locationCandidatesForResidency(req.Location, req.GeoResidency)
 	var lastErr error
 	for _, loc := range locs {
 		modelPath := replaceLocationInResource(req.TargetModelPath, loc)
@@ -247,7 +247,7 @@ func (v *VertexBackend) StreamRawPredict(ctx context.Context, req RawPredictRequ
 	if ct == "" {
 		ct = "application/json"
 	}
-	locs := v.locationCandidates(req.Location)
+	locs := v.locationCandidatesForResidency(req.Location, req.GeoResidency)
 	var lastErr error
 	for _, loc := range locs {
 		modelPath := replaceLocationInResource(req.TargetModelPath, loc)
@@ -280,7 +280,7 @@ func (v *VertexBackend) OpenAIResponses(ctx context.Context, req OpenAIResponses
 	if primaryLoc == "" {
 		primaryLoc = "global"
 	}
-	locs := v.locationCandidates(primaryLoc)
+	locs := v.locationCandidatesForResidency(primaryLoc, req.GeoResidency)
 	var lastErr error
 	for _, loc := range locs {
 		targetURL := fmt.Sprintf("%s/v1/projects/%s/locations/%s/publishers/openai/v1/responses", v.vertexBaseURL(loc), proj, loc)
@@ -326,7 +326,7 @@ func (v *VertexBackend) StreamOpenAIResponses(ctx context.Context, req OpenAIRes
 	if primaryLoc == "" {
 		primaryLoc = "global"
 	}
-	locs := v.locationCandidates(primaryLoc)
+	locs := v.locationCandidatesForResidency(primaryLoc, req.GeoResidency)
 	var lastErr error
 	for _, loc := range locs {
 		targetURL := fmt.Sprintf("%s/v1/projects/%s/locations/%s/publishers/openai/v1/responses", v.vertexBaseURL(loc), proj, loc)
@@ -358,7 +358,7 @@ func (v *VertexBackend) OpenAIMaaSChatCompletions(ctx context.Context, req OpenA
 	if primaryLoc == "" {
 		primaryLoc = "global"
 	}
-	locs := v.locationCandidates(primaryLoc)
+	locs := v.locationCandidatesForResidency(primaryLoc, req.GeoResidency)
 	var lastErr error
 	for _, loc := range locs {
 		targetURL := fmt.Sprintf("%s/v1beta1/projects/%s/locations/%s/endpoints/openapi/chat/completions", v.vertexBaseURL(loc), proj, loc)
@@ -404,7 +404,7 @@ func (v *VertexBackend) StreamOpenAIMaaSChatCompletions(ctx context.Context, req
 	if primaryLoc == "" {
 		primaryLoc = "global"
 	}
-	locs := v.locationCandidates(primaryLoc)
+	locs := v.locationCandidatesForResidency(primaryLoc, req.GeoResidency)
 	var lastErr error
 	for _, loc := range locs {
 		targetURL := fmt.Sprintf("%s/v1beta1/projects/%s/locations/%s/endpoints/openapi/chat/completions", v.vertexBaseURL(loc), proj, loc)
@@ -578,7 +578,7 @@ func (v *VertexBackend) PredictEmbeddings(ctx context.Context, req EmbedRequest)
 		return nil, validationErr("failed to encode Vertex predict request")
 	}
 
-	locs := v.locationCandidates(req.Location)
+	locs := v.locationCandidatesForResidency(req.Location, req.GeoResidency)
 	var lastErr error
 	for _, loc := range locs {
 		modelPath := replaceLocationInResource(req.TargetModelPath, loc)
@@ -696,6 +696,10 @@ func (v *VertexBackend) checkFault(ctx context.Context, svc string) error {
 }
 
 func (v *VertexBackend) locationCandidates(reqLocation string) []string {
+	return v.locationCandidatesForResidency(reqLocation, "")
+}
+
+func (v *VertexBackend) locationCandidatesForResidency(reqLocation, geoResidency string) []string {
 	primary := strings.TrimSpace(reqLocation)
 	if primary == "" {
 		primary = v.cfg.Region
@@ -703,12 +707,31 @@ func (v *VertexBackend) locationCandidates(reqLocation string) []string {
 	out := []string{primary}
 	seen := map[string]struct{}{primary: {}}
 	for _, fb := range v.cfg.FallbackLocations {
+		if !locationMatchesGeoResidency(fb, geoResidency) {
+			continue
+		}
 		if _, ok := seen[fb]; !ok {
 			seen[fb] = struct{}{}
 			out = append(out, fb)
 		}
 	}
 	return out
+}
+
+func locationMatchesGeoResidency(loc, geoResidency string) bool {
+	loc = strings.ToLower(strings.TrimSpace(loc))
+	switch strings.ToLower(strings.TrimSpace(geoResidency)) {
+	case "":
+		return true
+	case "us":
+		return strings.HasPrefix(loc, "us-")
+	case "eu":
+		return strings.HasPrefix(loc, "europe-")
+	case "apac":
+		return strings.HasPrefix(loc, "asia-") || strings.HasPrefix(loc, "australia-")
+	default:
+		return false
+	}
 }
 
 func (v *VertexBackend) vertexBaseURL(loc string) string {
