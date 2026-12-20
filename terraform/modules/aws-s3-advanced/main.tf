@@ -7,17 +7,20 @@ resource "google_storage_bucket" "s3_bucket" {
   storage_class               = each.value.storage_class
   uniform_bucket_level_access = var.ubla_enabled
   public_access_prevention    = "enforced"
+  enable_object_retention     = each.value.object_lock_enabled
   labels                      = module.shared.effective_labels
 
   versioning {
     enabled = each.value.versioning_enabled
   }
 
+  # Irreversible bucket-wide retention lock is strictly opt-in and isolated from
+  # _bridge_staging/ multipart cleanup; standard object_lock_enabled uses per-object retention.
   dynamic "retention_policy" {
-    for_each = each.value.object_lock_enabled && each.value.default_retention_days != null ? [each.value] : []
+    for_each = each.value.lock_bucket_retention_policy ? [each.value] : []
     content {
       retention_period = retention_policy.value.default_retention_days * 86400
-      is_locked        = retention_policy.value.default_retention_mode == "COMPLIANCE"
+      is_locked        = true
     }
   }
 

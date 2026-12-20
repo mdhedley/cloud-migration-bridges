@@ -188,6 +188,7 @@ variable "buckets" {
     storage_class                   = optional(string, "STANDARD")
     versioning_enabled              = optional(bool, false)
     object_lock_enabled             = optional(bool, false)
+    lock_bucket_retention_policy    = optional(bool, false)
     default_retention_days          = optional(number)
     default_retention_mode          = optional(string, "GOVERNANCE")
     abort_incomplete_multipart_days = optional(number, 7)
@@ -202,9 +203,10 @@ variable "buckets" {
       can(regex("^[a-z0-9]([a-z0-9.-]{1,61}[a-z0-9])?$", b.name)) &&
       contains(["GOVERNANCE", "COMPLIANCE"], b.default_retention_mode) &&
       b.abort_incomplete_multipart_days >= 1 && b.abort_incomplete_multipart_days <= 3650 &&
-      (b.default_retention_days == null ? true : b.default_retention_days >= 1)
+      (b.default_retention_days == null ? true : b.default_retention_days >= 1) &&
+      (!b.lock_bucket_retention_policy || (b.object_lock_enabled && b.default_retention_days != null && b.default_retention_mode == "COMPLIANCE" && !var.enable_staging_lifecycle_rule))
     ])
-    error_message = "Each S3 bucket name must be 3-63 chars; default_retention_mode must be GOVERNANCE or COMPLIANCE; abort_incomplete_multipart_days must be 1..3650."
+    error_message = "Each S3 bucket name must be 3-63 chars; default_retention_mode must be GOVERNANCE or COMPLIANCE; abort_incomplete_multipart_days must be 1..3650; lock_bucket_retention_policy = true requires object_lock_enabled = true, default_retention_days >= 1, default_retention_mode = \"COMPLIANCE\", and enable_staging_lifecycle_rule = false."
   }
 }
 

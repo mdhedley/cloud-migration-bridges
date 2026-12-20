@@ -37,8 +37,8 @@ run "sidecar_spec_object_lock_mpu_lifecycle_and_sts" {
   }
 
   assert {
-    condition     = one(google_storage_bucket.s3_bucket["worm-ledger"].versioning).enabled == true && one(google_storage_bucket.s3_bucket["worm-ledger"].retention_policy).is_locked == true && tonumber(one(google_storage_bucket.s3_bucket["worm-ledger"].retention_policy).retention_period) == 2592000
-    error_message = "Expected Object Lock COMPLIANCE bucket to enable versioning and locked 30-day retention."
+    condition     = one(google_storage_bucket.s3_bucket["worm-ledger"].versioning).enabled == true && google_storage_bucket.s3_bucket["worm-ledger"].enable_object_retention == true && length(google_storage_bucket.s3_bucket["worm-ledger"].retention_policy) == 0
+    error_message = "Expected object_lock_enabled to enable versioning and per-object retention without attaching a bucket-wide retention_policy lock."
   }
 
   assert {
@@ -121,4 +121,51 @@ run "ubla_disabled_override" {
     condition     = output.bridge_env_vars["S3_UBLA_ENABLED"] == "false" && google_storage_bucket.s3_bucket["legacy-acl"].uniform_bucket_level_access == false
     error_message = "Expected S3_UBLA_ENABLED=false and uniform_bucket_level_access=false when ubla_enabled is false."
   }
+}
+
+run "opt_in_locked_bucket_retention_isolated_from_staging" {
+  command = plan
+
+  variables {
+    project_id                    = "demo-migration-proj"
+    region                        = "us-central1"
+    enable_staging_lifecycle_rule = false
+    buckets = [
+      {
+        name                         = "compliance-vault"
+        object_lock_enabled          = true
+        lock_bucket_retention_policy = true
+        default_retention_days       = 30
+        default_retention_mode       = "COMPLIANCE"
+      }
+    ]
+  }
+
+  assert {
+    condition     = google_storage_bucket.s3_bucket["compliance-vault"].enable_object_retention == true && one(google_storage_bucket.s3_bucket["compliance-vault"].retention_policy).is_locked == true && tonumber(one(google_storage_bucket.s3_bucket["compliance-vault"].retention_policy).retention_period) == 2592000 && length(google_storage_bucket.s3_bucket["compliance-vault"].lifecycle_rule) == 0
+    error_message = "Expected opt-in locked bucket retention policy with no _bridge_staging/ lifecycle rule."
+  }
+}
+
+run "reject_locked_bucket_retention_with_staging_lifecycle" {
+  command = plan
+
+  variables {
+    project_id                    = "demo-migration-proj"
+    region                        = "us-central1"
+    enable_staging_lifecycle_rule = true
+    buckets = [
+      {
+        name                         = "bad-worm-bucket"
+        object_lock_enabled          = true
+        lock_bucket_retention_policy = true
+        default_retention_days       = 30
+        default_retention_mode       = "COMPLIANCE"
+      }
+    ]
+  }
+
+  expect_failures = [
+    var.buckets,
+  ]
 }
