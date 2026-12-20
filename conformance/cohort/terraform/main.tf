@@ -264,6 +264,10 @@ resource "google_cloud_run_v2_service" "bridge" {
         value = var.sts_session_kms_key_id
       }
       env {
+        name  = "AZURE_UDK_MASTER_KEY"
+        value = each.key == "azure-blob-storage" ? base64sha256("cohort-udk:${var.project_id}:${var.run_id}") : ""
+      }
+      env {
         name  = "COHORT_TEST_KMS_KEY_ID"
         value = local.effective_cohort_test_kms_key_id
       }

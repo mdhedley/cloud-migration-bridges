@@ -40,6 +40,7 @@ type Options struct {
 	DefaultAzureSurface  string
 	AzureAccountName     string
 	UDKDeriver           auth.UDKKeyDeriver
+	RequirePersistentUDK bool
 	SecretProvider       auth.SecretVerifierProvider
 	OperationClassifier  bridgecore.OperationClassifier
 	AuditTargetExtractor bridgecore.AuditTargetExtractor
@@ -256,14 +257,22 @@ func NewRuntime(ctx context.Context, cfg bridgecore.Config, opts Options) (*Runt
 	}
 
 	udkDeriver := opts.UDKDeriver
-	if udkDeriver == nil {
-		d, err := auth.NewHMACUDKDeriver(nil)
+	requirePersistentUDK := opts.RequirePersistentUDK || strings.EqualFold(strings.TrimSpace(opts.DefaultAzureSurface), "blob")
+	if udkDeriver == nil && (requirePersistentUDK || auth.HasPersistentUDKEnv(os.Getenv)) {
+		d, closer, err := auth.NewUDKDeriverFromEnv(ctx, auth.UDKEnvConfig{
+			ListenAddr:                     cfg.ListenAddr,
+			RequirePersistentOnNonLoopback: requirePersistentUDK,
+			STSSessionKMSKeyID:             kmsKeyID,
+		})
 		if err != nil {
 			_ = runHooks(shutdownHooks)
 			_ = tel.Shutdown(context.Background())
 			return nil, fmt.Errorf("bridgeboot: init udk deriver: %w", err)
 		}
 		udkDeriver = d
+		if closer != nil {
+			shutdownHooks = append(shutdownHooks, closer)
+		}
 	}
 
 	trustForwardedHost := false

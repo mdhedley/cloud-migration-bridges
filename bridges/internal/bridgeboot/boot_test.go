@@ -1356,3 +1356,91 @@ func TestHandleCLIFlagsWithArgs(t *testing.T) {
 		}
 	})
 }
+
+func TestAzureBlobPersistentUDKGuardsAndEnvInit(t *testing.T) {
+	noop := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	clearUDK := func(t *testing.T) {
+		t.Helper()
+		for _, k := range []string{
+			auth.EnvAzureUDKKMSKeyID,
+			auth.EnvAzureUDKKMSPreviousKeyIDs,
+			auth.EnvAzureUDKWrappedMasterKey,
+			auth.EnvAzureUDKWrappedPreviousKeys,
+			auth.EnvAzureUDKSecretName,
+			auth.EnvAzureUDKPreviousSecretNames,
+			auth.EnvAzureUDKMasterKey,
+			auth.EnvAzureUDKPreviousKeys,
+			"CLOUD_KMS_ENDPOINT",
+			"SECRET_MANAGER_ENDPOINT",
+		} {
+			t.Setenv(k, "")
+		}
+	}
+
+	t.Run("refuses ephemeral UDK on non-loopback bind", func(t *testing.T) {
+		clearUDK(t)
+		cfg := bridgecore.Config{
+			BridgeName:                  "azure-blob-storage",
+			ListenAddr:                  "0.0.0.0:8089",
+			AuthMode:                    auth.AuthModeWorkloadPassthrough,
+			AllowNonLoopbackPassthrough: true,
+		}
+		_, err := NewRuntime(context.Background(), cfg, Options{
+			BridgeName:           "azure-blob-storage",
+			DefaultAzureSurface:  "blob",
+			RequirePersistentUDK: true,
+			Handler:              noop,
+		})
+		if !errors.Is(err, auth.ErrNonLoopbackEphemeralUDK) {
+			t.Fatalf("expected ErrNonLoopbackEphemeralUDK, got %v", err)
+		}
+	})
+
+	t.Run("allows ephemeral UDK on loopback bind", func(t *testing.T) {
+		clearUDK(t)
+		cfg := bridgecore.Config{
+			BridgeName: "azure-blob-storage",
+			ListenAddr: "127.0.0.1:0",
+			AuthMode:   auth.AuthModeWorkloadPassthrough,
+		}
+		rt, err := NewRuntime(context.Background(), cfg, Options{
+			BridgeName:           "azure-blob-storage",
+			DefaultAzureSurface:  "blob",
+			RequirePersistentUDK: true,
+			Handler:              noop,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error on loopback: %v", err)
+		}
+		defer rt.Server.Shutdown(context.Background())
+		if rt.UDKDeriver == nil {
+			t.Fatal("expected loopback UDKDeriver to be initialized")
+		}
+	})
+
+	t.Run("allows non-loopback bind with shared master key", func(t *testing.T) {
+		clearUDK(t)
+		t.Setenv(auth.EnvAzureUDKMasterKey, base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x7a}, 32)))
+		cfg := bridgecore.Config{
+			BridgeName:                  "azure-blob-storage",
+			ListenAddr:                  "0.0.0.0:8089",
+			AuthMode:                    auth.AuthModeWorkloadPassthrough,
+			AllowNonLoopbackPassthrough: true,
+		}
+		rt, err := NewRuntime(context.Background(), cfg, Options{
+			BridgeName:           "azure-blob-storage",
+			DefaultAzureSurface:  "blob",
+			RequirePersistentUDK: true,
+			Handler:              noop,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error with AZURE_UDK_MASTER_KEY: %v", err)
+		}
+		defer rt.Server.Shutdown(context.Background())
+		if rt.UDKDeriver == nil {
+			t.Fatal("expected shared UDKDeriver to be initialized")
+		}
+	})
+}
