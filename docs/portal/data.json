@@ -11265,9 +11265,16 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 35,
-          "specificInputCount": 17,
+          "totalInputCount": 36,
+          "specificInputCount": 18,
           "specificInputs": [
+            {
+              "name": "project_number",
+              "description": "Optional numeric GCP project number used for deterministic Cloud Run v2 URLs (https://<service>-<project_number>.<region>.run.app). When null in cloud_run_internal topology, resolved automatically via data.google_project.current.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
             {
               "name": "source_runtime",
               "description": "Source serverless runtime: aws-lambda (defaults max_instance_request_concurrency=1) or azure-functions.",

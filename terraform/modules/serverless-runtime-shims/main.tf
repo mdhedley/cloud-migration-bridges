@@ -1,7 +1,13 @@
+data "google_project" "current" {
+  count      = var.deployment_topology == "cloud_run_internal" && var.project_number == null ? 1 : 0
+  project_id = var.project_id
+}
+
 module "shared" {
   source = "../_shared"
 
   project_id                     = var.project_id
+  project_number                 = var.project_number
   region                         = var.region
   name_prefix                    = var.name_prefix
   deployment_topology            = var.deployment_topology

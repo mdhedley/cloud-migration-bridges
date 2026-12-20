@@ -19,6 +19,12 @@ locals {
     if contains(["gcs_finalized", "firestore_written", "eventarc_custom"], t.type)
   }
 
+  effective_project_number = (
+    var.deployment_topology == "cloud_run_internal"
+    ? (var.project_number != null ? var.project_number : data.google_project.current[0].number)
+    : null
+  )
+
   pubsub_push_triggers = {
     for k, t in var.triggers : k => merge(t, {
       sub_name = trim(substr("${var.name_prefix}-ps-${replace(lower(k), "/[^a-z0-9-]/", "-")}", 0, 63), "-")
@@ -26,7 +32,7 @@ locals {
       push_endpoint = coalesce(
         t.target_uri,
         var.deployment_topology == "cloud_run_internal"
-        ? "https://${trim(substr("${var.name_prefix}-serverless-runtime-shims", 0, 49), "-")}-${var.project_id}.${var.region}.run.app${t.target_path}"
+        ? "https://${trim(substr("${var.name_prefix}-serverless-runtime-shims", 0, 49), "-")}-${local.effective_project_number}.${var.region}.run.app${t.target_path}"
         : "http://127.0.0.1:${coalesce(var.listen_port, 8080)}${t.target_path}"
       )
     })
@@ -39,7 +45,7 @@ locals {
       target_url = coalesce(
         t.target_uri,
         var.deployment_topology == "cloud_run_internal"
-        ? "https://${trim(substr("${var.name_prefix}-serverless-runtime-shims", 0, 49), "-")}-${var.project_id}.${var.region}.run.app${t.target_path}"
+        ? "https://${trim(substr("${var.name_prefix}-serverless-runtime-shims", 0, 49), "-")}-${local.effective_project_number}.${var.region}.run.app${t.target_path}"
         : "http://127.0.0.1:${coalesce(var.listen_port, 8080)}${t.target_path}"
       )
     })

@@ -2,6 +2,11 @@
 # Bridge Runtime Environment Contract & Hardened GKE 1.29+ Native Sidecar Spec
 # =============================================================================
 
+data "google_project" "current" {
+  count      = var.deployment_topology == "cloud_run_internal" && var.project_number == null ? 1 : 0
+  project_id = var.project_id
+}
+
 locals {
   # Exact bridgecore runtime environment contract; placed last during merge so
   # caller extra_env_vars cannot weaken AUTH_MODE, passthrough, or DDL guards.

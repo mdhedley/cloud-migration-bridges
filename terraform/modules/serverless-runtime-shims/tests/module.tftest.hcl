@@ -106,6 +106,11 @@ run "triggers_oidc_iam_and_cloud_run_internal" {
   }
 
   assert {
+    condition     = !strcontains(google_pubsub_subscription.push["sqs_orders"].push_config[0].push_endpoint, "demo-serverless-proj") && !strcontains(google_cloud_scheduler_job.cron["nightly"].http_target[0].uri, "demo-serverless-proj")
+    error_message = "Deterministic Cloud Run push/scheduler URLs must not interpolate project_id."
+  }
+
+  assert {
     condition     = google_cloud_scheduler_job.cron["nightly"].schedule == "0 2 * * *"
     error_message = "Expected Cloud Scheduler job for nightly cron."
   }
@@ -113,6 +118,34 @@ run "triggers_oidc_iam_and_cloud_run_internal" {
   assert {
     condition     = google_cloud_run_v2_service_iam_member.oidc_invoker[0].role == "roles/run.invoker" && google_project_iam_member.eventarc_receiver[0].role == "roles/eventarc.eventReceiver"
     error_message = "Expected least-privilege OIDC invoker and Eventarc eventReceiver IAM bindings."
+  }
+}
+
+run "cloud_run_internal_explicit_project_number_urls" {
+  command = plan
+
+  variables {
+    deployment_topology = "cloud_run_internal"
+    auth_mode           = "FEDERATED_PRINCIPAL"
+    vpc_network_id      = "projects/demo-serverless-proj/global/networks/prod-vpc"
+    workload_sa_email   = "shim-sa@demo-serverless-proj.iam.gserviceaccount.com"
+    project_number      = "123456789012"
+    triggers = {
+      sqs_orders = {
+        type                 = "pubsub_push"
+        topic_name           = "orders-topic"
+        ack_deadline_seconds = 310
+      }
+      nightly = {
+        type = "schedule"
+        cron = "0 2 * * *"
+      }
+    }
+  }
+
+  assert {
+    condition     = startswith(output.internal_service_uri, "https://bridge-serverless-runtime-shims-123456789012.us-central1.run.app") && startswith(google_pubsub_subscription.push["sqs_orders"].push_config[0].push_endpoint, "https://bridge-serverless-runtime-shims-123456789012.us-central1.run.app") && startswith(google_cloud_scheduler_job.cron["nightly"].http_target[0].uri, "https://bridge-serverless-runtime-shims-123456789012.us-central1.run.app")
+    error_message = "Expected explicit numeric project_number in internal_service_uri, Pub/Sub push_endpoint, and Scheduler target URL."
   }
 }
 
