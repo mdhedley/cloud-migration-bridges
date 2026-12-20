@@ -63,8 +63,8 @@ class SecretsManagerClient(BridgeClient[secretmanager.SecretManagerServiceClient
                     },
                     metadata=grpc_meta,
                 )
-            except gexc.AlreadyExists:
-                raise SecretsKmsError("ResourceExistsException", f"Secret {aws_name!r} already exists", 400)
+            except gexc.AlreadyExists as exc:
+                raise SecretsKmsError("ResourceExistsException", f"Secret {aws_name!r} already exists", 400) from exc
             self._native.add_secret_version(
                 request={
                     "parent": f"{parent}/secrets/{gcp_id}",

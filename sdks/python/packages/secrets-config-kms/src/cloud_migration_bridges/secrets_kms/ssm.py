@@ -58,9 +58,9 @@ class SSMClient(BridgeClient[secretmanager.SecretManagerServiceClient]):
                 self._native.create_secret(
                     request={"parent": parent, "secret_id": gcp_id, "secret": {"replication": {"automatic": {}}}}
                 )
-            except gexc.AlreadyExists:
+            except gexc.AlreadyExists as exc:
                 if not Overwrite:
-                    raise ParameterAlreadyExistsError(f"Parameter {Name!r} already exists")
+                    raise ParameterAlreadyExistsError(f"Parameter {Name!r} already exists") from exc
             self._native.add_secret_version(
                 request={"parent": f"{parent}/secrets/{gcp_id}", "payload": {"data": Value.encode("utf-8")}}
             )
