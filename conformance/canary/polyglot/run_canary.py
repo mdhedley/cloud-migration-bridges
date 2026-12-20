@@ -1083,6 +1083,11 @@ def _run_language(
                 cwd=proj,
                 env=env,
             )
+            exec_env = env.copy()
+            truststore_opts = env.get("CANARY_JAVA_TRUSTSTORE_OPTS", "").strip()
+            if truststore_opts:
+                existing_opts = exec_env.get("MAVEN_OPTS", "").strip()
+                exec_env["MAVEN_OPTS"] = f"{existing_opts} {truststore_opts}".strip()
             proc = _run_with_process_group_timeout(
                 [
                     "mvn",
@@ -1092,7 +1097,7 @@ def _run_language(
                     "exec:java",
                 ],
                 cwd=proj,
-                env=env,
+                env=exec_env,
                 timeout_s=timeout_s,
             )
         elif lang == "dotnet":
@@ -1328,6 +1333,66 @@ def format_markdown_report(
     return "\n".join(lines) + "\n"
 
 
+def _find_java_cacerts(keytool_bin: str) -> Path | None:
+    """Locate the JDK default cacerts truststore so public CAs remain trusted."""
+    candidates: list[Path] = [
+        Path(keytool_bin).resolve().parent.parent / "lib" / "security" / "cacerts",
+    ]
+    java_home = os.environ.get("JAVA_HOME", "").strip()
+    if java_home:
+        candidates.append(Path(java_home) / "lib" / "security" / "cacerts")
+        candidates.append(Path(java_home) / "jre" / "lib" / "security" / "cacerts")
+    candidates.append(Path("/etc/ssl/certs/java/cacerts"))
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _build_java_truststore(keytool_bin: str, cert_path: Path, p12_path: Path) -> None:
+    """Create a PKCS12 truststore containing JDK cacerts (if found) plus the local canary cert."""
+    cacerts = _find_java_cacerts(keytool_bin)
+    if cacerts is not None:
+        subprocess.run(
+            [
+                keytool_bin,
+                "-importkeystore",
+                "-noprompt",
+                "-srckeystore",
+                str(cacerts),
+                "-srcstorepass",
+                "changeit",
+                "-destkeystore",
+                str(p12_path),
+                "-deststoretype",
+                "PKCS12",
+                "-deststorepass",
+                "changeit",
+            ],
+            check=True,
+            capture_output=True,
+        )
+    subprocess.run(
+        [
+            keytool_bin,
+            "-importcert",
+            "-noprompt",
+            "-alias",
+            "canary-cosmos",
+            "-file",
+            str(cert_path),
+            "-keystore",
+            str(p12_path),
+            "-storetype",
+            "PKCS12",
+            "-storepass",
+            "changeit",
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+
 def run_canary(
     unpinned: bool = False,
     languages: list[str] | None = None,
@@ -1460,25 +1525,7 @@ def run_canary(
                     check=True,
                     capture_output=True,
                 )
-                subprocess.run(
-                    [
-                        keytool_bin,
-                        "-importcert",
-                        "-noprompt",
-                        "-alias",
-                        "canary-cosmos",
-                        "-file",
-                        str(cert_path),
-                        "-keystore",
-                        str(p12_path),
-                        "-storetype",
-                        "PKCS12",
-                        "-storepass",
-                        "changeit",
-                    ],
-                    check=True,
-                    capture_output=True,
-                )
+                _build_java_truststore(keytool_bin, cert_path, p12_path)
                 cosmos_tls_port = allocate_free_port()
                 tls_proxy = HTTPWireTapProxy(
                     service_name="azure-cosmos-nosql",
@@ -1539,10 +1586,7 @@ def run_canary(
             )
 
             if java_truststore_opts:
-                existing_opts = base_env.get("MAVEN_OPTS", "").strip()
-                base_env["MAVEN_OPTS"] = (
-                    f"{existing_opts} {java_truststore_opts}".strip()
-                )
+                base_env["CANARY_JAVA_TRUSTSTORE_OPTS"] = java_truststore_opts
 
             results: dict[str, dict[str, Any]] = {}
             for lang in selected_langs:
