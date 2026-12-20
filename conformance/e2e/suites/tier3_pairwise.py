@@ -1338,13 +1338,13 @@ def _t3_27(ctx: TestContext) -> None:
         "POST",
         ctx.url("workflows-stepfunctions", "/", subservice_env="AWS_ENDPOINT_URL_SFN"),
         headers={"Content-Type": "application/x-amz-json-1.0", "X-Amz-Target": "AWSStepFunctions.StartExecution"},
-        body=json.dumps({"stateMachineArn": sm_arn, "name": f"t3-27-{run}", "input": json.dumps({"bucket": _s3_bucket(ctx), "key": s3_key})}),
+        body=json.dumps({"stateMachineArn": sm_arn, "name": f"t3-27-{run}", "input": json.dumps({"bucket": _s3_bucket(ctx), "key": s3_key, "waitForCallback": True})}),
     )
     ctx.assert_status(r_st, 200, "AWSStepFunctions.StartExecution")
     st_doc = r_st.json_dict()
-    ctx.assert_json_keys(st_doc, ("executionArn",), "AWSStepFunctions.StartExecution")
+    ctx.assert_json_keys(st_doc, ("executionArn", "taskToken"), "AWSStepFunctions.StartExecution")
     exec_arn = str(st_doc["executionArn"])
-    task_tok = st_doc.get("taskToken") or base64.urlsafe_b64encode(exec_arn.encode("utf-8")).decode("ascii")
+    task_tok = str(st_doc["taskToken"])
 
     r_cb = ctx.http_request(
         "POST",

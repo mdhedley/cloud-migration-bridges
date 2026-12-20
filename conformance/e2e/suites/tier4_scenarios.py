@@ -929,13 +929,13 @@ def _t4_12(ctx: TestContext) -> None:
         "POST",
         ctx.url("workflows-stepfunctions", "/", subservice_env="AWS_ENDPOINT_URL_SFN"),
         headers={"Content-Type": "application/x-amz-json-1.0", "X-Amz-Target": "AWSStepFunctions.StartExecution"},
-        body=json.dumps({"stateMachineArn": sm_arn, "name": f"saga-{run}", "input": json.dumps({"orderId": run})}),
+        body=json.dumps({"stateMachineArn": sm_arn, "name": f"saga-{run}", "input": json.dumps({"orderId": run, "waitForCallback": True})}),
     )
     ctx.assert_status(r_st, 200, "T4-12 AWSStepFunctions.StartExecution")
     st_doc = r_st.json_dict()
-    ctx.assert_json_keys(st_doc, ("executionArn",), "T4-12 AWSStepFunctions.StartExecution")
+    ctx.assert_json_keys(st_doc, ("executionArn", "taskToken"), "T4-12 AWSStepFunctions.StartExecution")
     exec_arn = str(st_doc["executionArn"])
-    task_tok = st_doc.get("taskToken") or base64.urlsafe_b64encode(exec_arn.encode("utf-8")).decode("ascii")
+    task_tok = str(st_doc["taskToken"])
 
     r_cb = ctx.http_request(
         "POST",
