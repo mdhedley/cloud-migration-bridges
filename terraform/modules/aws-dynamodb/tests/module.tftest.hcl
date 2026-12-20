@@ -102,6 +102,11 @@ run "spanner_cloud_run_internal" {
     condition     = google_spanner_database_iam_member.spanner_user[0].role == "roles/spanner.databaseUser"
     error_message = "Spanner must grant least-privilege roles/spanner.databaseUser."
   }
+
+  assert {
+    condition     = output.gcp_resource_ids["spanner_instance"] == "projects/test-proj-01/instances/ledger-ddb-spanner" && output.gcp_resource_ids["spanner_database"] == "projects/test-proj-01/instances/ledger-ddb-spanner/databases/ledger_ddb"
+    error_message = "Spanner gcp_resource_ids must use full canonical projects/<proj>/instances/<inst>[/databases/<db>] paths."
+  }
 }
 
 run "bigtable_profile_and_resources_only_stage2" {

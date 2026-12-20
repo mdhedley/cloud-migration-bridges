@@ -81,8 +81,8 @@ locals {
       firestore_database = local.firestore_db_resource_id
     } : {},
     local.is_spanner ? {
-      spanner_instance = google_spanner_instance.this[0].id
-      spanner_database = google_spanner_database.this[0].id
+      spanner_instance = "projects/${var.project_id}/instances/${google_spanner_instance.this[0].name}"
+      spanner_database = "projects/${var.project_id}/instances/${google_spanner_instance.this[0].name}/databases/${google_spanner_database.this[0].name}"
     } : {},
     local.is_bigtable ? {
       bigtable_instance = google_bigtable_instance.this[0].id
