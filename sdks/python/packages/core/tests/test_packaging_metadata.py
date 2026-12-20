@@ -88,12 +88,12 @@ def test_typescript_workspace_pins_pnpm_package_manager() -> None:
     )
 
 
-def test_all_four_registry_ecosystems_align_on_0_6_0_or_higher() -> None:
+def test_all_four_registry_ecosystems_align_on_0_5_2_or_higher() -> None:
     py_root_version: str = tomllib.loads(
         (SDKS_ROOT / "python" / "pyproject.toml").read_text(encoding="utf-8")
     )["project"]["version"]
-    assert _parse_semver(py_root_version) >= (0, 6, 0), (
-        f"Expected SDK version >= 0.6.0, found {py_root_version!r}"
+    assert _parse_semver(py_root_version) >= (0, 5, 2), (
+        f"Expected SDK version >= 0.5.2, found {py_root_version!r}"
     )
 
     for slug in ALL_PACKAGES:

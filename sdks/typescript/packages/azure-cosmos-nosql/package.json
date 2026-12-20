@@ -1,6 +1,6 @@
 {
   "name": "@cloud-migration-bridges/azure-cosmos-nosql",
-  "version": "0.6.0",
+  "version": "0.5.2",
   "description": "Stage 2 source-compatible Azure Cosmos DB NoSQL & Azure Table API wrapper backed by Cloud Firestore with 4-layer audit attribution",
   "license": "Apache-2.0",
   "author": "mdhedley",

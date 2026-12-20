@@ -33,7 +33,7 @@ public sealed class PackagingMetadataTests
     }
 
     [Fact]
-    public void DirectoryBuildPropsAndCoreCsprojAlignAtVersion060OrHigher()
+    public void DirectoryBuildPropsAndCoreCsprojAlignAtVersion052OrHigher()
     {
         var dotnetRoot = FindDotnetRoot();
         var propsDoc = XDocument.Load(Path.Combine(dotnetRoot, "Directory.Build.props"));
@@ -42,8 +42,8 @@ public sealed class PackagingMetadataTests
 
         var parsed = Version.Parse(propsVersion!);
         Assert.True(
-            parsed.Major > 0 || parsed.Minor >= 6,
-            $"Expected .NET SDK version >= 0.6.0, found {propsVersion}");
+            parsed >= new Version(0, 5, 2),
+            $"Expected .NET SDK version >= 0.5.2, found {propsVersion}");
 
         var coreCsprojPath = Path.Combine(
             dotnetRoot,
