@@ -263,19 +263,9 @@ resource "google_logging_project_sink" "bridge_audit" {
   unique_writer_identity = true
 }
 
-resource "google_project_iam_member" "audit_sink_writer" {
-  count = local.create_audit_sink ? 1 : 0
-
-  project = var.project_id
-  role    = "roles/logging.bucketWriter"
-  member  = google_logging_project_sink.bridge_audit[0].writer_identity
-
-  condition {
-    title       = "bridge-audit-bucket-scope"
-    description = "Restrict audit sink writer identity strictly to the dedicated bridge audit bucket."
-    expression  = "resource.name == \"projects/${var.project_id}/locations/${var.audit_log_bucket_location}/buckets/${local.audit_bucket_id}\""
-  }
-}
+# Note: Same-project Cloud Logging bucket sinks have an empty writer_identity per
+# Cloud Logging REST v2 projects.sinks semantics (Cloud Logging routes natively
+# within the same project without an explicit roles/logging.bucketWriter binding).
 
 resource "google_project_iam_audit_config" "data_access" {
   for_each = toset(var.audit_profile == "minimal" ? [] : var.audit_config_services)
@@ -354,12 +344,11 @@ resource "google_project_iam_custom_role" "pubsub_seek" {
   project     = var.project_id
   role_id     = local.pubsub_seek_role_id
   title       = "Bridge Pub/Sub Seek Subscriber (${local.service_name})"
-  description = "Least-privilege subscriber role adding pubsub.subscriptions.seek without over-privileged roles/pubsub.editor."
+  description = "Least-privilege subscriber role for Pub/Sub consume and time-based seek (GCP IAM has no pubsub.subscriptions.seek permission; timestamp seek uses pubsub.subscriptions.consume)."
   stage       = "GA"
   permissions = [
     "pubsub.subscriptions.consume",
     "pubsub.subscriptions.get",
-    "pubsub.subscriptions.seek",
   ]
 }
 

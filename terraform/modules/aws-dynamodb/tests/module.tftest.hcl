@@ -148,3 +148,28 @@ run "reject_passthrough_with_cloud_run_internal" {
     var.auth_mode,
   ]
 }
+
+
+run "table_without_ttl_attribute_plans_cleanly" {
+  command = plan
+
+  variables {
+    project_id          = "cmb-test-project"
+    region              = "us-central1"
+    name_prefix         = "orders-nottl"
+    deployment_topology = "resources_only"
+    backend_profile     = "firestore-native"
+    tables = [
+      {
+        name      = "OrdersNoTTL"
+        hash_key  = "PK"
+        range_key = "SK"
+      }
+    ]
+  }
+
+  assert {
+    condition     = contains(keys(output.stage2_sdk_config.extra), "tables_json")
+    error_message = "Tables with default null ttl_attribute must plan cleanly without crashing coalesce()."
+  }
+}

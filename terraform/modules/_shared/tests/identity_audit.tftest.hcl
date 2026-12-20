@@ -119,8 +119,8 @@ run "audit_profile_compliance_strict_2555" {
   }
 
   assert {
-    condition     = length(google_logging_project_sink.bridge_audit) == 1 && google_logging_project_sink.bridge_audit[0].unique_writer_identity == true && length(google_project_iam_member.audit_sink_writer) == 1
-    error_message = "compliance_strict must provision the bridge.audit.v1 sink with unique_writer_identity and bucketWriter IAM."
+    condition     = length(google_logging_project_sink.bridge_audit) == 1 && google_logging_project_sink.bridge_audit[0].unique_writer_identity == true
+    error_message = "compliance_strict must provision the bridge.audit.v1 sink targeting the same-project audit bucket."
   }
 
   assert {
@@ -167,7 +167,7 @@ run "audit_profile_minimal_provisions_zero_audit_resources" {
   }
 
   assert {
-    condition     = length(google_logging_project_bucket_config.bridge_audit) == 0 && length(google_logging_project_sink.bridge_audit) == 0 && length(google_project_iam_member.audit_sink_writer) == 0 && length(google_project_iam_audit_config.data_access) == 0 && length(google_project_iam_member.audit_log_writer) == 0 && output.audit_log_bucket_id == null
+    condition     = length(google_logging_project_bucket_config.bridge_audit) == 0 && length(google_logging_project_sink.bridge_audit) == 0 && length(google_project_iam_audit_config.data_access) == 0 && length(google_project_iam_member.audit_log_writer) == 0 && output.audit_log_bucket_id == null
     error_message = "audit_profile = minimal must provision zero audit buckets, sinks, audit configs, or logWriter IAM bindings."
   }
 }
@@ -188,7 +188,7 @@ run "custom_pubsub_seek_role_and_subscription_bindings" {
   }
 
   assert {
-    condition     = google_project_iam_custom_role.pubsub_seek[0].permissions == toset(["pubsub.subscriptions.consume", "pubsub.subscriptions.get", "pubsub.subscriptions.seek"]) || google_project_iam_custom_role.pubsub_seek[0].permissions == ["pubsub.subscriptions.consume", "pubsub.subscriptions.get", "pubsub.subscriptions.seek"]
+    condition     = google_project_iam_custom_role.pubsub_seek[0].permissions == toset(["pubsub.subscriptions.consume", "pubsub.subscriptions.get"]) || google_project_iam_custom_role.pubsub_seek[0].permissions == ["pubsub.subscriptions.consume", "pubsub.subscriptions.get"]
     error_message = "Custom Pub/Sub Seek role must grant exact least-privilege seek permissions."
   }
 
