@@ -13,7 +13,6 @@ import (
 	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/bridgeboot"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/gcsstore"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/audit"
-	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/auth"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/cpguard"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/gcpclient"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/protocol"
@@ -44,13 +43,8 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	udkDeriver, err := auth.NewHMACUDKDeriver(nil)
-	if err != nil {
-		bridgeboot.FatalConfigError(err)
-	}
-
 	azureAcct := strings.TrimSpace(os.Getenv("AZURE_STORAGE_ACCOUNT"))
-	opts.UDKDeriver = udkDeriver
+	opts.RequirePersistentUDK = true
 	opts.AzureAccountName = azureAcct
 
 	cfg, err := bridgeboot.LoadConfig(opts)

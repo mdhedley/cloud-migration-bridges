@@ -23,10 +23,38 @@ import (
 )
 
 const (
+	// EnvAzureUDKKMSKeyID configures a Cloud KMS MAC key or key version resource name
+	// used to deterministically derive Azure Blob User Delegation SAS keys across replicas.
+	EnvAzureUDKKMSKeyID = "AZURE_UDK_KMS_KEY_ID"
+	// EnvAzureUDKKMSPreviousKeyIDs lists comma-separated previous Cloud KMS MAC key version names
+	// accepted during key rotation.
+	EnvAzureUDKKMSPreviousKeyIDs = "AZURE_UDK_KMS_PREVIOUS_KEY_IDS"
+	// EnvAzureUDKWrappedMasterKey holds a base64-encoded Cloud KMS ciphertext wrapping a
+	// cluster-shared Azure UDK master key (>=16 bytes plaintext).
+	EnvAzureUDKWrappedMasterKey = "AZURE_UDK_WRAPPED_MASTER_KEY"
+	// EnvAzureUDKWrappedPreviousKeys lists comma-separated previous KMS-wrapped master keys
+	// accepted during key rotation.
+	EnvAzureUDKWrappedPreviousKeys = "AZURE_UDK_WRAPPED_PREVIOUS_KEYS"
+	// EnvAzureUDKSecretName configures a Secret Manager secret version resource name holding
+	// the cluster-shared Azure UDK master key (raw or base64-encoded, >=16 bytes).
+	EnvAzureUDKSecretName = "AZURE_UDK_SECRET_NAME"
+	// EnvAzureUDKPreviousSecretNames lists comma-separated previous Secret Manager secret version
+	// names accepted during key rotation.
+	EnvAzureUDKPreviousSecretNames = "AZURE_UDK_PREVIOUS_SECRET_NAMES"
+	// EnvAzureUDKMasterKey holds a base64-encoded cluster-shared Azure UDK master key (>=16 bytes).
+	EnvAzureUDKMasterKey = "AZURE_UDK_MASTER_KEY"
+	// EnvAzureUDKPreviousKeys lists comma-separated base64-encoded previous Azure UDK master keys
+	// accepted during key rotation.
+	EnvAzureUDKPreviousKeys = "AZURE_UDK_PREVIOUS_KEYS"
+
 	maxUDKValidity    = 7 * 24 * time.Hour
 	defaultSASSkew    = 5 * time.Minute
 	maxUDKRequestSize = 64 << 10
 )
+
+// ErrNonLoopbackEphemeralUDK is returned when an Azure Blob bridge binds to a non-loopback
+// address without configuring a persistent, cluster-shared UDK master key source.
+var ErrNonLoopbackEphemeralUDK = errors.New("auth: ephemeral Azure UDK master key refused on non-loopback BRIDGE_LISTEN_ADDR")
 
 // UserDelegationKey is the canonical Azure Blob Storage XML response for
 // POST /?restype=service&comp=userdelegationkey.
