@@ -300,3 +300,32 @@ variable "enable_data_access_audit_logs" {
   default     = true
   nullable    = false
 }
+
+variable "workload_identity_pool_id" {
+  description = "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.workload_identity_pool_id == null ? true : try(trimspace(var.workload_identity_pool_id) != "" && !can(regex("[\\s\"'\\\\]", var.workload_identity_pool_id)), false)
+    error_message = "workload_identity_pool_id must be null or a non-blank string without whitespace, quotes, or backslashes."
+  }
+}
+
+variable "vpc_subnetwork_id" {
+  description = "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.vpc_subnetwork_id == null ? true : try(trimspace(var.vpc_subnetwork_id) != "" && !can(regex("[\\s\"'\\\\]", var.vpc_subnetwork_id)), false)
+    error_message = "vpc_subnetwork_id must be null or a non-blank VPC subnetwork resource ID without whitespace, quotes, or backslashes."
+  }
+}
+
+variable "manage_project_iam_audit_config" {
+  description = "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project."
+  type        = bool
+  default     = true
+  nullable    = false
+}

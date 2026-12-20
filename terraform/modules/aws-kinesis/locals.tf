@@ -1,4 +1,6 @@
 locals {
+  create_workload_iam = var.enable_workload_iam == false ? false : (var.enable_workload_iam == true ? true : var.workload_sa_email != null)
+
   streams_by_name = {
     for s in var.streams : s.name => {
       name                = s.name

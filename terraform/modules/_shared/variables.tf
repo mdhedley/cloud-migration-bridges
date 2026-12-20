@@ -464,6 +464,13 @@ variable "audit_config_services" {
   }
 }
 
+variable "manage_project_iam_audit_config" {
+  description = "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project to avoid clobbering another module's audit configuration."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
 variable "enable_kms_sts_iam" {
   description = "Controls roles/cloudkms.cryptoKeyEncrypterDecrypter IAM binding on sts_session_kms_key_id under FEDERATED_PRINCIPAL. null (default) auto-detects from statically known sts_session_kms_key_id and workload_sa_email; true explicitly creates the binding (enables single-apply composition with unknown-at-plan sibling KMS/SA resources, enforcing non-null via lifecycle precondition); false skips creation without inspecting unknown attributes."
   type        = bool

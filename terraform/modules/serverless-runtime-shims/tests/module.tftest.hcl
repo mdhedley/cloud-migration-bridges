@@ -218,3 +218,70 @@ run "reject_pubsub_push_null_ack_deadline" {
     var.triggers,
   ]
 }
+
+run "reject_missing_target_uri_in_sidecar_spec" {
+  command = plan
+
+  variables {
+    deployment_topology = "sidecar_spec"
+    timeout_seconds     = 60
+    triggers = {
+      orders = {
+        type                 = "pubsub_push"
+        topic_name           = "orders"
+        ack_deadline_seconds = 70
+      }
+    }
+  }
+
+  expect_failures = [var.triggers]
+}
+
+run "reject_loopback_target_uri_in_sidecar_spec" {
+  command = plan
+
+  variables {
+    deployment_topology = "sidecar_spec"
+    timeout_seconds     = 60
+    triggers = {
+      orders = {
+        type                 = "pubsub_push"
+        topic_name           = "orders"
+        ack_deadline_seconds = 70
+        target_uri           = "http://127.0.0.1:8080/orders"
+      }
+    }
+  }
+
+  expect_failures = [var.triggers]
+}
+
+run "dlq_service_agent_iam_opt_in" {
+  command = plan
+
+  variables {
+    deployment_topology          = "sidecar_spec"
+    timeout_seconds              = 60
+    enable_dlq_service_agent_iam = true
+    project_number               = "123456789012"
+    triggers = {
+      orders = {
+        type                 = "pubsub_push"
+        topic_name           = "orders"
+        ack_deadline_seconds = 70
+        dead_letter_topic    = "projects/demo-serverless-proj/topics/orders-dlq"
+        target_uri           = "https://shim.example.com/orders"
+      }
+    }
+  }
+
+  assert {
+    condition     = google_pubsub_topic_iam_member.dlq_service_agent_publisher["projects/demo-serverless-proj/topics/orders-dlq"].member == "serviceAccount:service-123456789012@gcp-sa-pubsub.iam.gserviceaccount.com"
+    error_message = "Expected Pub/Sub service agent DLQ publisher grant."
+  }
+
+  assert {
+    condition     = google_pubsub_subscription_iam_member.dlq_service_agent_subscriber["orders"].member == "serviceAccount:service-123456789012@gcp-sa-pubsub.iam.gserviceaccount.com"
+    error_message = "Expected Pub/Sub service agent DLQ subscriber grant."
+  }
+}

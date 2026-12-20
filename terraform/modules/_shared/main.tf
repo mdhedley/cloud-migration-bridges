@@ -264,7 +264,7 @@ resource "google_logging_project_sink" "bridge_audit" {
   name                   = local.audit_sink_name
   description            = "Routes bridge.audit.v1 structured audit logs to dedicated audit bucket ${local.audit_bucket_id}."
   destination            = "logging.googleapis.com/projects/${var.project_id}/locations/${var.audit_log_bucket_location}/buckets/${google_logging_project_bucket_config.bridge_audit[0].bucket_id}"
-  filter                 = "jsonPayload.schemaVersion=\"bridge.audit.v1\""
+  filter                 = "jsonPayload.schemaVersion=\"bridge.audit.v1\" AND (resource.labels.service_name=\"${local.service_name}\" OR resource.labels.container_name=\"${var.bridge_slug}\")"
   unique_writer_identity = true
 }
 
@@ -273,7 +273,7 @@ resource "google_logging_project_sink" "bridge_audit" {
 # within the same project without an explicit roles/logging.bucketWriter binding).
 
 resource "google_project_iam_audit_config" "data_access" {
-  for_each = toset(var.audit_profile == "minimal" ? [] : var.audit_config_services)
+  for_each = toset(var.manage_project_iam_audit_config && var.audit_profile != "minimal" ? var.audit_config_services : [])
 
   project = var.project_id
   service = each.value

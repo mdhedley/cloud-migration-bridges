@@ -324,6 +324,19 @@ variable "triggers" {
     ])
     error_message = "schedule triggers require a non-empty cron expression."
   }
+
+  validation {
+    condition = alltrue([
+      for k, t in var.triggers : (
+        !contains(["pubsub_push", "schedule"], t.type) ? true : (
+          var.deployment_topology == "cloud_run_internal"
+          ? (t.target_uri == null ? true : !can(regex("^https?://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:|/|$)", lower(t.target_uri))))
+          : try(startswith(lower(trimspace(t.target_uri)), "https://") && !can(regex("^https://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:|/|$)", lower(trimspace(t.target_uri)))), false)
+        )
+      )
+    ])
+    error_message = "pubsub_push and schedule triggers require an explicit non-loopback https:// target_uri when deployment_topology is not cloud_run_internal."
+  }
 }
 
 variable "listen_port" {
@@ -390,6 +403,48 @@ variable "oidc_audiences" {
 
 variable "direct_path_enabled" {
   description = "When true, enables gRPC DirectPath-xDS transport."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "workload_identity_pool_id" {
+  description = "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.workload_identity_pool_id == null ? true : try(trimspace(var.workload_identity_pool_id) != "" && !can(regex("[\\s\"'\\\\]", var.workload_identity_pool_id)), false)
+    error_message = "workload_identity_pool_id must be null or a non-blank string without whitespace, quotes, or backslashes."
+  }
+}
+
+variable "vpc_subnetwork_id" {
+  description = "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.vpc_subnetwork_id == null ? true : try(trimspace(var.vpc_subnetwork_id) != "" && !can(regex("[\\s\"'\\\\]", var.vpc_subnetwork_id)), false)
+    error_message = "vpc_subnetwork_id must be null or a non-blank VPC subnetwork resource ID without whitespace, quotes, or backslashes."
+  }
+}
+
+variable "manage_project_iam_audit_config" {
+  description = "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
+variable "enable_workload_iam" {
+  description = "Controls module-managed IAM bindings for workload_sa_email. null (default) auto-detects from workload_sa_email; true enables single-apply composition when workload_sa_email is unknown at plan time; false skips IAM creation."
+  type        = bool
+  default     = null
+}
+
+variable "enable_dlq_service_agent_iam" {
+  description = "When true, grants roles/pubsub.publisher on DLQ topics and roles/pubsub.subscriber on push subscriptions with dead_letter_policy to the Pub/Sub service agent."
   type        = bool
   default     = false
   nullable    = false

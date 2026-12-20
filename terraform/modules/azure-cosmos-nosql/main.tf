@@ -1,24 +1,27 @@
 module "shared" {
   source = "../_shared"
 
-  project_id                     = var.project_id
-  region                         = var.region
-  name_prefix                    = var.name_prefix
-  deployment_topology            = var.deployment_topology
-  auth_mode                      = var.auth_mode
-  workforce_identity_pool_id     = var.workforce_identity_pool_id
-  oidc_jwks_uri                  = var.oidc_jwks_uri
-  oidc_issuer                    = var.oidc_issuer
-  sts_session_kms_key_id         = var.sts_session_kms_key_id
-  audit_profile                  = var.audit_profile
-  immutable_audit_retention_days = var.immutable_audit_retention_days
-  backend_profile                = var.backend_profile
-  schema_mode                    = var.schema_mode
-  auto_provision_dev             = var.auto_provision_dev
-  workload_sa_email              = var.workload_sa_email
-  bridge_image_tag               = var.bridge_image_tag
-  vpc_network_id                 = var.vpc_network_id
-  labels                         = var.labels
+  project_id                      = var.project_id
+  region                          = var.region
+  name_prefix                     = var.name_prefix
+  deployment_topology             = var.deployment_topology
+  auth_mode                       = var.auth_mode
+  workforce_identity_pool_id      = var.workforce_identity_pool_id
+  oidc_jwks_uri                   = var.oidc_jwks_uri
+  oidc_issuer                     = var.oidc_issuer
+  sts_session_kms_key_id          = var.sts_session_kms_key_id
+  audit_profile                   = var.audit_profile
+  immutable_audit_retention_days  = var.immutable_audit_retention_days
+  backend_profile                 = var.backend_profile
+  schema_mode                     = var.schema_mode
+  auto_provision_dev              = var.auto_provision_dev
+  workload_sa_email               = var.workload_sa_email
+  bridge_image_tag                = var.bridge_image_tag
+  vpc_network_id                  = var.vpc_network_id
+  workload_identity_pool_id       = var.workload_identity_pool_id
+  vpc_subnetwork_id               = var.vpc_subnetwork_id
+  manage_project_iam_audit_config = var.manage_project_iam_audit_config
+  labels                          = var.labels
 
   bridge_slug                 = "azure-cosmos-nosql"
   source_cloud                = "azure"
@@ -52,10 +55,12 @@ module "shared" {
 resource "google_firestore_database" "this" {
   count = var.backend_profile == "firestore-native" && var.create_firestore_database ? 1 : 0
 
-  project     = var.project_id
-  name        = var.firestore_database_id
-  location_id = var.region
-  type        = "FIRESTORE_NATIVE"
+  project                 = var.project_id
+  name                    = var.firestore_database_id
+  location_id             = var.region
+  type                    = "FIRESTORE_NATIVE"
+  delete_protection_state = local.effective_deletion_protection ? "DELETE_PROTECTION_ENABLED" : "DELETE_PROTECTION_DISABLED"
+  deletion_policy         = local.effective_deletion_protection ? "ABANDON" : "DELETE"
 }
 
 resource "google_firestore_field" "ttl" {
@@ -110,7 +115,7 @@ resource "google_spanner_database" "this" {
   project             = var.project_id
   instance            = google_spanner_instance.this[0].name
   name                = "cosmos-nosql"
-  deletion_protection = !var.auto_provision_dev
+  deletion_protection = local.effective_deletion_protection
 
   ddl = [
     "CREATE TABLE bridge_documents (collection STRING(1024) NOT NULL, doc_id STRING(2048) NOT NULL, fields_json JSON NOT NULL, update_time TIMESTAMP NOT NULL OPTIONS (allow_commit_timestamp = true), expire_at TIMESTAMP, lsn INT64 NOT NULL) PRIMARY KEY (collection, doc_id)",
@@ -126,7 +131,7 @@ resource "google_bigtable_instance" "this" {
 
   project             = var.project_id
   name                = "${var.name_prefix}-cosmos"
-  deletion_protection = !var.auto_provision_dev
+  deletion_protection = local.effective_deletion_protection
   labels              = module.shared.effective_labels
 
   cluster {
@@ -153,7 +158,7 @@ resource "google_bigtable_table" "this" {
 # =============================================================================
 
 resource "google_project_iam_member" "firestore_user" {
-  count = var.workload_sa_email != null && var.backend_profile == "firestore-native" ? 1 : 0
+  count = local.create_workload_iam && var.backend_profile == "firestore-native" ? 1 : 0
 
   project = var.project_id
   role    = "roles/datastore.user"
@@ -161,7 +166,7 @@ resource "google_project_iam_member" "firestore_user" {
 }
 
 resource "google_spanner_database_iam_member" "spanner_user" {
-  count = var.workload_sa_email != null && var.backend_profile == "cloud-spanner" && local.has_backing_collections ? 1 : 0
+  count = local.create_workload_iam && var.backend_profile == "cloud-spanner" && local.has_backing_collections ? 1 : 0
 
   project  = var.project_id
   instance = google_spanner_instance.this[0].name
@@ -171,7 +176,7 @@ resource "google_spanner_database_iam_member" "spanner_user" {
 }
 
 resource "google_bigtable_instance_iam_member" "bigtable_user" {
-  count = var.workload_sa_email != null && var.backend_profile == "cloud-bigtable" && local.has_backing_collections ? 1 : 0
+  count = local.create_workload_iam && var.backend_profile == "cloud-bigtable" && local.has_backing_collections ? 1 : 0
 
   project  = var.project_id
   instance = google_bigtable_instance.this[0].name

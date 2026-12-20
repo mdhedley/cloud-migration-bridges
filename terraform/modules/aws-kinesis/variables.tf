@@ -333,3 +333,16 @@ variable "enable_http2" {
   default     = true
   nullable    = false
 }
+
+variable "manage_project_iam_audit_config" {
+  description = "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
+variable "enable_workload_iam" {
+  description = "Controls module-managed IAM bindings for workload_sa_email. null (default) auto-detects from workload_sa_email; true enables single-apply composition when workload_sa_email is unknown at plan time; false skips IAM creation."
+  type        = bool
+  default     = null
+}

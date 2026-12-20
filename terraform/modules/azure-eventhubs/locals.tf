@@ -1,4 +1,6 @@
 locals {
+  create_workload_iam = var.enable_workload_iam == false ? false : (var.enable_workload_iam == true ? true : var.workload_sa_email != null)
+
   hubs_by_name = {
     for h in var.event_hubs : h.name => {
       name                 = h.name
@@ -79,4 +81,8 @@ locals {
       }
     ])
   }
+
+  pubsub_cmek_key_names        = var.cmek_kms_key_id != null ? toset([var.cmek_kms_key_id]) : toset([])
+  service_agent_project_number = var.enable_cmek_service_agent_iam ? (var.project_number != null ? var.project_number : data.google_project.cmek_dlq[0].number) : null
+  pubsub_service_agent         = local.service_agent_project_number != null ? "serviceAccount:service-${local.service_agent_project_number}@gcp-sa-pubsub.iam.gserviceaccount.com" : null
 }

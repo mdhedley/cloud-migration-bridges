@@ -10,7 +10,8 @@ run "sidecar_spec_buckets_staging_lifecycle_and_cmek" {
     deployment_topology    = "sidecar_spec"
     auth_mode              = "FEDERATED_PRINCIPAL"
     audit_profile          = "mutations_and_denials"
-    sts_session_kms_key_id = "projects/demo-migration-proj/locations/us-central1/keyRings/ring/cryptoKeys/cmek"
+    sts_session_kms_key_id = "projects/demo-migration-proj/locations/us-central1/keyRings/ring/cryptoKeys/sts"
+    cmek_kms_key_id        = "projects/demo-migration-proj/locations/us-central1/keyRings/ring/cryptoKeys/cmek"
     storage_account_name   = "mediastore1"
     labels = {
       env = "prod"
@@ -88,7 +89,8 @@ run "cloud_run_internal_with_resource_level_iam" {
     auth_mode              = "VERIFIED_HMAC_MAPPING"
     vpc_network_id         = "projects/demo-migration-proj/global/networks/vpc-main"
     workload_sa_email      = "app@demo-migration-proj.iam.gserviceaccount.com"
-    sts_session_kms_key_id = "projects/demo-migration-proj/locations/us-central1/keyRings/ring/cryptoKeys/cmek"
+    sts_session_kms_key_id = "projects/demo-migration-proj/locations/us-central1/keyRings/ring/cryptoKeys/sts"
+    cmek_kms_key_id        = "projects/demo-migration-proj/locations/us-central1/keyRings/ring/cryptoKeys/cmek"
 
     containers = [
       {

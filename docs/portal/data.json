@@ -9620,8 +9620,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 28,
-          "specificInputCount": 10,
+          "totalInputCount": 32,
+          "specificInputCount": 14,
           "specificInputs": [
             {
               "name": "tables",
@@ -9692,6 +9692,34 @@
               "type": "bool",
               "required": false,
               "default": "false"
+            },
+            {
+              "name": "workload_identity_pool_id",
+              "description": "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "vpc_subnetwork_id",
+              "description": "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
+            },
+            {
+              "name": "enable_workload_iam",
+              "description": "Controls module-managed IAM bindings for workload_sa_email. null (default) auto-detects from workload_sa_email; true enables single-apply composition when workload_sa_email is unknown at plan time; false skips IAM creation.",
+              "type": "bool",
+              "required": false,
+              "default": "null"
             }
           ],
           "extraOutputs": [
@@ -9734,8 +9762,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 34,
-          "specificInputCount": 16,
+          "totalInputCount": 39,
+          "specificInputCount": 21,
           "specificInputs": [
             {
               "name": "databases",
@@ -9848,6 +9876,41 @@
               "type": "bool",
               "required": false,
               "default": "false"
+            },
+            {
+              "name": "workload_identity_pool_id",
+              "description": "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "vpc_subnetwork_id",
+              "description": "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
+            },
+            {
+              "name": "enable_workload_iam",
+              "description": "Controls module-managed IAM bindings for workload_sa_email. null (default) auto-detects from workload_sa_email; true enables single-apply composition when workload_sa_email is unknown at plan time; false skips IAM creation.",
+              "type": "bool",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "deletion_protection",
+              "description": "Explicit deletion protection safeguard for Firestore, Spanner, and Bigtable backends. When null, defaults to !var.auto_provision_dev (enabled in production).",
+              "type": "bool",
+              "required": false,
+              "default": "null"
             }
           ],
           "extraOutputs": [
@@ -9904,8 +9967,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 33,
-          "specificInputCount": 15,
+          "totalInputCount": 41,
+          "specificInputCount": 23,
           "specificInputs": [
             {
               "name": "queues",
@@ -10011,6 +10074,62 @@
               "type": "bool",
               "required": false,
               "default": "false"
+            },
+            {
+              "name": "workload_identity_pool_id",
+              "description": "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "vpc_subnetwork_id",
+              "description": "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
+            },
+            {
+              "name": "enable_workload_iam",
+              "description": "Controls module-managed IAM bindings for workload_sa_email. null (default) auto-detects from workload_sa_email; true enables single-apply composition when workload_sa_email is unknown at plan time; false skips IAM creation.",
+              "type": "bool",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "cmek_kms_key_id",
+              "description": "Optional Cloud KMS CryptoKey resource ID for data-at-rest CMEK encryption of bridge-provisioned GCP resources (decoupled from sts_session_kms_key_id).",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "enable_cmek_service_agent_iam",
+              "description": "When true, grants roles/cloudkms.cryptoKeyEncrypterDecrypter on configured CMEK keys to the corresponding GCP service agent(s).",
+              "type": "bool",
+              "required": false,
+              "default": "false"
+            },
+            {
+              "name": "project_number",
+              "description": "Optional numeric GCP project number used for GCP service agent emails. Falls back to data.google_project when omitted and needed.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "enable_dlq_service_agent_iam",
+              "description": "When true, grants roles/pubsub.publisher on DLQ topics and roles/pubsub.subscriber on source subscriptions with dead_letter_policy to the Pub/Sub service agent.",
+              "type": "bool",
+              "required": false,
+              "default": "false"
             }
           ],
           "extraOutputs": [
@@ -10072,8 +10191,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 26,
-          "specificInputCount": 8,
+          "totalInputCount": 34,
+          "specificInputCount": 16,
           "specificInputs": [
             {
               "name": "servicebus_queues",
@@ -10130,6 +10249,62 @@
               "type": "number",
               "required": false,
               "default": "0"
+            },
+            {
+              "name": "workload_identity_pool_id",
+              "description": "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "vpc_subnetwork_id",
+              "description": "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
+            },
+            {
+              "name": "enable_workload_iam",
+              "description": "Controls module-managed IAM bindings for workload_sa_email. null (default) auto-detects from workload_sa_email; true enables single-apply composition when workload_sa_email is unknown at plan time; false skips IAM creation.",
+              "type": "bool",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "cmek_kms_key_id",
+              "description": "Optional Cloud KMS CryptoKey resource ID for data-at-rest CMEK encryption of bridge-provisioned GCP resources (decoupled from sts_session_kms_key_id).",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "enable_cmek_service_agent_iam",
+              "description": "When true, grants roles/cloudkms.cryptoKeyEncrypterDecrypter on configured CMEK keys to the corresponding GCP service agent(s).",
+              "type": "bool",
+              "required": false,
+              "default": "false"
+            },
+            {
+              "name": "project_number",
+              "description": "Optional numeric GCP project number used for GCP service agent emails. Falls back to data.google_project when omitted and needed.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "enable_dlq_service_agent_iam",
+              "description": "When true, grants roles/pubsub.publisher on DLQ topics and roles/pubsub.subscriber on source subscriptions with dead_letter_policy to the Pub/Sub service agent.",
+              "type": "bool",
+              "required": false,
+              "default": "false"
             }
           ],
           "extraOutputs": [
@@ -10192,8 +10367,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 30,
-          "specificInputCount": 12,
+          "totalInputCount": 37,
+          "specificInputCount": 19,
           "specificInputs": [
             {
               "name": "event_buses",
@@ -10278,6 +10453,55 @@
               "type": "bool",
               "required": false,
               "default": "false"
+            },
+            {
+              "name": "workload_identity_pool_id",
+              "description": "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "vpc_subnetwork_id",
+              "description": "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
+            },
+            {
+              "name": "enable_workload_iam",
+              "description": "Controls module-managed IAM bindings for workload_sa_email. null (default) auto-detects from workload_sa_email; true enables single-apply composition when workload_sa_email is unknown at plan time; false skips IAM creation.",
+              "type": "bool",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "cmek_kms_key_id",
+              "description": "Optional Cloud KMS CryptoKey resource ID for data-at-rest CMEK encryption of bridge-provisioned GCP resources (decoupled from sts_session_kms_key_id).",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "enable_cmek_service_agent_iam",
+              "description": "When true, grants roles/cloudkms.cryptoKeyEncrypterDecrypter on configured CMEK keys to the corresponding GCP service agent(s).",
+              "type": "bool",
+              "required": false,
+              "default": "false"
+            },
+            {
+              "name": "project_number",
+              "description": "Optional numeric GCP project number used for GCP service agent emails. Falls back to data.google_project when omitted and needed.",
+              "type": "string",
+              "required": false,
+              "default": "null"
             }
           ],
           "extraOutputs": [
@@ -10345,8 +10569,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 30,
-          "specificInputCount": 12,
+          "totalInputCount": 38,
+          "specificInputCount": 20,
           "specificInputs": [
             {
               "name": "custom_topics",
@@ -10431,6 +10655,62 @@
               "type": "bool",
               "required": false,
               "default": "false"
+            },
+            {
+              "name": "workload_identity_pool_id",
+              "description": "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "vpc_subnetwork_id",
+              "description": "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
+            },
+            {
+              "name": "enable_workload_iam",
+              "description": "Controls module-managed IAM bindings for workload_sa_email. null (default) auto-detects from workload_sa_email; true enables single-apply composition when workload_sa_email is unknown at plan time; false skips IAM creation.",
+              "type": "bool",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "cmek_kms_key_id",
+              "description": "Optional Cloud KMS CryptoKey resource ID for data-at-rest CMEK encryption of bridge-provisioned GCP resources (decoupled from sts_session_kms_key_id).",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "enable_cmek_service_agent_iam",
+              "description": "When true, grants roles/cloudkms.cryptoKeyEncrypterDecrypter on configured CMEK keys to the corresponding GCP service agent(s).",
+              "type": "bool",
+              "required": false,
+              "default": "false"
+            },
+            {
+              "name": "project_number",
+              "description": "Optional numeric GCP project number used for GCP service agent emails. Falls back to data.google_project when omitted and needed.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "enable_dlq_service_agent_iam",
+              "description": "When true, grants roles/pubsub.publisher on DLQ topics and roles/pubsub.subscriber on source subscriptions with dead_letter_policy to the Pub/Sub service agent.",
+              "type": "bool",
+              "required": false,
+              "default": "false"
             }
           ],
           "extraOutputs": [
@@ -10499,8 +10779,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 36,
-          "specificInputCount": 18,
+          "totalInputCount": 38,
+          "specificInputCount": 20,
           "specificInputs": [
             {
               "name": "streams",
@@ -10627,6 +10907,20 @@
               "type": "bool",
               "required": false,
               "default": "true"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
+            },
+            {
+              "name": "enable_workload_iam",
+              "description": "Controls module-managed IAM bindings for workload_sa_email. null (default) auto-detects from workload_sa_email; true enables single-apply composition when workload_sa_email is unknown at plan time; false skips IAM creation.",
+              "type": "bool",
+              "required": false,
+              "default": "null"
             }
           ],
           "extraOutputs": [
@@ -10696,8 +10990,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 39,
-          "specificInputCount": 21,
+          "totalInputCount": 44,
+          "specificInputCount": 26,
           "specificInputs": [
             {
               "name": "event_hubs",
@@ -10845,6 +11139,41 @@
               "type": "bool",
               "required": false,
               "default": "false"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
+            },
+            {
+              "name": "enable_workload_iam",
+              "description": "Controls module-managed IAM bindings for workload_sa_email. null (default) auto-detects from workload_sa_email; true enables single-apply composition when workload_sa_email is unknown at plan time; false skips IAM creation.",
+              "type": "bool",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "cmek_kms_key_id",
+              "description": "Optional Cloud KMS CryptoKey resource ID for data-at-rest CMEK encryption of bridge-provisioned GCP resources (decoupled from sts_session_kms_key_id).",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "enable_cmek_service_agent_iam",
+              "description": "When true, grants roles/cloudkms.cryptoKeyEncrypterDecrypter on configured CMEK keys to the corresponding GCP service agent(s).",
+              "type": "bool",
+              "required": false,
+              "default": "false"
+            },
+            {
+              "name": "project_number",
+              "description": "Optional numeric GCP project number used for GCP service agent emails. Falls back to data.google_project when omitted and needed.",
+              "type": "string",
+              "required": false,
+              "default": "null"
             }
           ],
           "extraOutputs": [
@@ -10913,8 +11242,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 26,
-          "specificInputCount": 8,
+          "totalInputCount": 33,
+          "specificInputCount": 15,
           "specificInputs": [
             {
               "name": "containers",
@@ -10971,6 +11300,55 @@
               "type": "bool",
               "required": false,
               "default": "false"
+            },
+            {
+              "name": "workload_identity_pool_id",
+              "description": "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "vpc_subnetwork_id",
+              "description": "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
+            },
+            {
+              "name": "enable_workload_iam",
+              "description": "Controls module-managed IAM bindings for workload_sa_email. null (default) auto-detects from workload_sa_email; true enables single-apply composition when workload_sa_email is unknown at plan time; false skips IAM creation.",
+              "type": "bool",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "cmek_kms_key_id",
+              "description": "Optional Cloud KMS CryptoKey resource ID for data-at-rest CMEK encryption of bridge-provisioned GCP resources (decoupled from sts_session_kms_key_id).",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "enable_cmek_service_agent_iam",
+              "description": "When true, grants roles/cloudkms.cryptoKeyEncrypterDecrypter on configured CMEK keys to the corresponding GCP service agent(s).",
+              "type": "bool",
+              "required": false,
+              "default": "false"
+            },
+            {
+              "name": "project_number",
+              "description": "Optional numeric GCP project number used for GCP service agent emails. Falls back to data.google_project when omitted and needed.",
+              "type": "string",
+              "required": false,
+              "default": "null"
             }
           ],
           "extraOutputs": [
@@ -11027,8 +11405,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 26,
-          "specificInputCount": 8,
+          "totalInputCount": 33,
+          "specificInputCount": 15,
           "specificInputs": [
             {
               "name": "buckets",
@@ -11085,6 +11463,55 @@
               "type": "bool",
               "required": false,
               "default": "true"
+            },
+            {
+              "name": "workload_identity_pool_id",
+              "description": "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "vpc_subnetwork_id",
+              "description": "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
+            },
+            {
+              "name": "enable_workload_iam",
+              "description": "Controls module-managed IAM bindings for workload_sa_email. null (default) auto-detects from workload_sa_email; true enables single-apply composition when workload_sa_email is unknown at plan time; false skips IAM creation.",
+              "type": "bool",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "cmek_kms_key_id",
+              "description": "Optional Cloud KMS CryptoKey resource ID for data-at-rest CMEK encryption of bridge-provisioned GCP resources (decoupled from sts_session_kms_key_id).",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "enable_cmek_service_agent_iam",
+              "description": "When true, grants roles/cloudkms.cryptoKeyEncrypterDecrypter on configured CMEK keys to the corresponding GCP service agent(s).",
+              "type": "bool",
+              "required": false,
+              "default": "false"
+            },
+            {
+              "name": "project_number",
+              "description": "Optional numeric GCP project number used for GCP service agent emails. Falls back to data.google_project when omitted and needed.",
+              "type": "string",
+              "required": false,
+              "default": "null"
             }
           ],
           "extraOutputs": [
@@ -11142,8 +11569,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 27,
-          "specificInputCount": 9,
+          "totalInputCount": 34,
+          "specificInputCount": 16,
           "specificInputs": [
             {
               "name": "secrets",
@@ -11207,6 +11634,55 @@
               "type": "number",
               "required": false,
               "default": "0"
+            },
+            {
+              "name": "workload_identity_pool_id",
+              "description": "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "vpc_subnetwork_id",
+              "description": "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
+            },
+            {
+              "name": "enable_workload_iam",
+              "description": "Controls module-managed IAM bindings for workload_sa_email. null (default) auto-detects from workload_sa_email; true enables single-apply composition when workload_sa_email is unknown at plan time; false skips IAM creation.",
+              "type": "bool",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "cmek_kms_key_id",
+              "description": "Optional Cloud KMS CryptoKey resource ID for data-at-rest CMEK encryption of bridge-provisioned GCP resources (decoupled from sts_session_kms_key_id).",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "enable_cmek_service_agent_iam",
+              "description": "When true, grants roles/cloudkms.cryptoKeyEncrypterDecrypter on configured CMEK keys to the corresponding GCP service agent(s).",
+              "type": "bool",
+              "required": false,
+              "default": "false"
+            },
+            {
+              "name": "project_number",
+              "description": "Optional numeric GCP project number used for GCP service agent emails. Falls back to data.google_project when omitted and needed.",
+              "type": "string",
+              "required": false,
+              "default": "null"
             }
           ],
           "extraOutputs": [
@@ -11265,8 +11741,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 36,
-          "specificInputCount": 18,
+          "totalInputCount": 41,
+          "specificInputCount": 23,
           "specificInputs": [
             {
               "name": "project_number",
@@ -11393,6 +11869,41 @@
               "type": "bool",
               "required": false,
               "default": "false"
+            },
+            {
+              "name": "workload_identity_pool_id",
+              "description": "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "vpc_subnetwork_id",
+              "description": "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
+            },
+            {
+              "name": "enable_workload_iam",
+              "description": "Controls module-managed IAM bindings for workload_sa_email. null (default) auto-detects from workload_sa_email; true enables single-apply composition when workload_sa_email is unknown at plan time; false skips IAM creation.",
+              "type": "bool",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "enable_dlq_service_agent_iam",
+              "description": "When true, grants roles/pubsub.publisher on DLQ topics and roles/pubsub.subscriber on push subscriptions with dead_letter_policy to the Pub/Sub service agent.",
+              "type": "bool",
+              "required": false,
+              "default": "false"
             }
           ],
           "extraOutputs": [
@@ -11453,8 +11964,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 36,
-          "specificInputCount": 18,
+          "totalInputCount": 39,
+          "specificInputCount": 21,
           "specificInputs": [
             {
               "name": "bridge_image_registry",
@@ -11581,6 +12092,27 @@
               "type": "bool",
               "required": false,
               "default": "true"
+            },
+            {
+              "name": "workload_identity_pool_id",
+              "description": "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "vpc_subnetwork_id",
+              "description": "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
             }
           ],
           "extraOutputs": [
@@ -11641,8 +12173,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 34,
-          "specificInputCount": 16,
+          "totalInputCount": 37,
+          "specificInputCount": 19,
           "specificInputs": [
             {
               "name": "bridge_image_registry",
@@ -11755,6 +12287,27 @@
               "type": "bool",
               "required": false,
               "default": "true"
+            },
+            {
+              "name": "workload_identity_pool_id",
+              "description": "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "vpc_subnetwork_id",
+              "description": "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
             }
           ],
           "extraOutputs": [
@@ -11819,8 +12372,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 42,
-          "specificInputCount": 24,
+          "totalInputCount": 45,
+          "specificInputCount": 27,
           "specificInputs": [
             {
               "name": "bridge_image_registry",
@@ -11986,6 +12539,27 @@
             {
               "name": "enable_data_access_audit_logs",
               "description": "When true and audit_profile != minimal, enables Data Access Audit Logs for identitytoolkit.googleapis.com, run.googleapis.com, and (when enabled) firestore.googleapis.com.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
+            },
+            {
+              "name": "workload_identity_pool_id",
+              "description": "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "vpc_subnetwork_id",
+              "description": "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
               "type": "bool",
               "required": false,
               "default": "true"

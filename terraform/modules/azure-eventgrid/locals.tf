@@ -1,4 +1,6 @@
 locals {
+  create_workload_iam = var.enable_workload_iam == false ? false : (var.enable_workload_iam == true ? true : var.workload_sa_email != null)
+
   audit_services = (
     length(var.audit_config_services) > 0
     ? var.audit_config_services
@@ -16,7 +18,7 @@ locals {
     for k, v in var.custom_topics : "topic:${k}" => {
       bus_id        = trim(substr(replace(lower("${var.name_prefix}-eg-${k}"), "/[^a-z0-9-]/", "-"), 0, 63), "-")
       display_name  = v.display_name != null ? v.display_name : "Azure Event Grid topic ${k}"
-      effective_kms = v.kms_key_name != null ? v.kms_key_name : var.sts_session_kms_key_id
+      effective_kms = v.kms_key_name != null ? v.kms_key_name : var.cmek_kms_key_id
       logical_name  = k
     } if v.backend == "eventarc"
   }
@@ -25,7 +27,7 @@ locals {
     for k, v in var.event_domains : "domain:${k}" => {
       bus_id        = trim(substr(replace(lower("${var.name_prefix}-eg-dom-${k}"), "/[^a-z0-9-]/", "-"), 0, 63), "-")
       display_name  = v.display_name != null ? v.display_name : "Azure Event Grid domain ${k}"
-      effective_kms = v.kms_key_name != null ? v.kms_key_name : var.sts_session_kms_key_id
+      effective_kms = v.kms_key_name != null ? v.kms_key_name : var.cmek_kms_key_id
       logical_name  = k
     }
   }
@@ -36,7 +38,7 @@ locals {
   pubsub_custom_topics = {
     for k, v in var.custom_topics : k => {
       topic_name    = trim(substr(replace(lower("${var.name_prefix}-eg-${k}"), "/[^a-z0-9-._~%+]/", "-"), 0, 255), "-")
-      effective_kms = v.kms_key_name != null ? v.kms_key_name : var.sts_session_kms_key_id
+      effective_kms = v.kms_key_name != null ? v.kms_key_name : var.cmek_kms_key_id
     } if v.backend == "pubsub"
   }
 
@@ -85,7 +87,7 @@ locals {
         ns_name       = ns_key
         topic_name    = t_key
         pubsub_name   = trim(substr(replace(lower("${var.name_prefix}-egns-${ns_key}-${t_key}"), "/[^a-z0-9-._~%+]/", "-"), 0, 255), "-")
-        effective_kms = t_val.kms_key_name != null ? t_val.kms_key_name : var.sts_session_kms_key_id
+        effective_kms = t_val.kms_key_name != null ? t_val.kms_key_name : var.cmek_kms_key_id
       }
     ]
   ])
@@ -107,7 +109,7 @@ locals {
           max_delivery_attempts = min(max(s_val.max_delivery_count, 5), 100)
           filter                = s_val.filter
           enable_dlq            = s_val.enable_dlq
-          effective_kms         = t_val.kms_key_name != null ? t_val.kms_key_name : var.sts_session_kms_key_id
+          effective_kms         = t_val.kms_key_name != null ? t_val.kms_key_name : var.cmek_kms_key_id
         }
       ]
     ]
@@ -150,4 +152,10 @@ locals {
   extra_env_vars = {
     MAX_EVENT_BYTES = tostring(var.max_event_bytes)
   }
+
+  eventarc_cmek_key_names      = toset(compact(concat([for _, b in local.eventarc_buses : b.effective_kms], [var.cmek_kms_key_id])))
+  pubsub_cmek_key_names        = toset(compact(concat([for _, t in local.pubsub_custom_topics : t.effective_kms], [for _, t in local.namespace_topics_by_key : t.effective_kms], [for _, d in local.namespace_dlq_by_key : d.effective_kms])))
+  service_agent_project_number = (var.enable_cmek_service_agent_iam || var.enable_dlq_service_agent_iam) ? (var.project_number != null ? var.project_number : data.google_project.cmek_dlq[0].number) : null
+  eventarc_service_agent       = local.service_agent_project_number != null ? "serviceAccount:service-${local.service_agent_project_number}@gcp-sa-eventarc.iam.gserviceaccount.com" : null
+  pubsub_service_agent         = local.service_agent_project_number != null ? "serviceAccount:service-${local.service_agent_project_number}@gcp-sa-pubsub.iam.gserviceaccount.com" : null
 }
