@@ -150,28 +150,28 @@ func TestConfigAndModelRouting(t *testing.T) {
 		wantMode   RouteMode
 		wantMapped bool
 	}{
-		// Anthropic 5.x & 4.x with all cross-region prefixes and -v1/-v2/:0 suffixes
-		{"us.anthropic.claude-opus-5-5-v1:0", "claude-opus-5-5", "global", "anthropic", RouteAnthropicRawPredict, true},
-		{"eu.anthropic.claude-sonnet-5-5-v2:0", "claude-sonnet-5-5", "global", "anthropic", RouteAnthropicRawPredict, true},
-		{"apac.anthropic.claude-haiku-5-5", "claude-haiku-5-5", "global", "anthropic", RouteAnthropicRawPredict, true},
+		// Anthropic 5.x & 4.x with all cross-region prefixes (preserving geo-residency) and -v1/-v2/:0 suffixes
+		{"us.anthropic.claude-opus-5-5-v1:0", "claude-opus-5-5", "us-central1", "anthropic", RouteAnthropicRawPredict, true},
+		{"eu.anthropic.claude-sonnet-5-5-v2:0", "claude-sonnet-5-5", "europe-west4", "anthropic", RouteAnthropicRawPredict, true},
+		{"apac.anthropic.claude-haiku-5-5", "claude-haiku-5-5", "asia-southeast1", "anthropic", RouteAnthropicRawPredict, true},
 		{"global.anthropic.claude-opus-5-v1:0", "claude-opus-5", "global", "anthropic", RouteAnthropicRawPredict, true},
 		{"anthropic.claude-sonnet-5", "claude-sonnet-5", "global", "anthropic", RouteAnthropicRawPredict, true},
 		{"anthropic.claude-fable-5", "claude-fable-5", "global", "anthropic", RouteAnthropicRawPredict, true},
-		{"us.anthropic.claude-fable-5-1:0", "claude-fable-5-1", "global", "anthropic", RouteAnthropicRawPredict, true},
-		{"eu.anthropic.claude-fable-5-2-v1:0", "claude-fable-5-2", "global", "anthropic", RouteAnthropicRawPredict, true},
+		{"us.anthropic.claude-fable-5-1:0", "claude-fable-5-1", "us-central1", "anthropic", RouteAnthropicRawPredict, true},
+		{"eu.anthropic.claude-fable-5-2-v1:0", "claude-fable-5-2", "europe-west4", "anthropic", RouteAnthropicRawPredict, true},
 		{"anthropic.claude-opus-4-8", "claude-opus-4-8", "global", "anthropic", RouteAnthropicRawPredict, true},
 		{"anthropic.claude-opus-4-7", "claude-opus-4-7", "global", "anthropic", RouteAnthropicRawPredict, true},
-		{"us.anthropic.claude-opus-4-6-v1:0", "claude-opus-4-6", "global", "anthropic", RouteAnthropicRawPredict, true},
-		{"us.anthropic.claude-sonnet-4-6", "claude-sonnet-4-6", "global", "anthropic", RouteAnthropicRawPredict, true},
-		{"us.anthropic.claude-opus-4-5-20251101-v1%3A0", "claude-opus-4-5@20251101", "global", "anthropic", RouteAnthropicRawPredict, true},
+		{"us.anthropic.claude-opus-4-6-v1:0", "claude-opus-4-6", "us-central1", "anthropic", RouteAnthropicRawPredict, true},
+		{"us.anthropic.claude-sonnet-4-6", "claude-sonnet-4-6", "us-central1", "anthropic", RouteAnthropicRawPredict, true},
+		{"us.anthropic.claude-opus-4-5-20251101-v1%3A0", "claude-opus-4-5@20251101", "us-central1", "anthropic", RouteAnthropicRawPredict, true},
 		{"anthropic.claude-sonnet-4-5-20250929-v1:0", "claude-sonnet-4-5@20250929", "global", "anthropic", RouteAnthropicRawPredict, true},
 		{"anthropic.claude-haiku-4-5-20251001-v1:0", "claude-haiku-4-5@20251001", "global", "anthropic", RouteAnthropicRawPredict, true},
 		{"anthropic.claude-opus-4-1-20250805-v1:0", "claude-opus-4-1@20250805", "global", "anthropic", RouteAnthropicRawPredict, true},
-		{"us.anthropic.claude-opus-4", "claude-opus-4-6", "global", "anthropic", RouteAnthropicRawPredict, true},
+		{"us.anthropic.claude-opus-4", "claude-opus-4-6", "us-central1", "anthropic", RouteAnthropicRawPredict, true},
 		{"anthropic.claude-opus-4-20250514-v1:0", "claude-opus-4@20250514", "global", "anthropic", RouteAnthropicRawPredict, true},
-		{"us.anthropic.claude-sonnet-4", "claude-sonnet-4-6", "global", "anthropic", RouteAnthropicRawPredict, true},
-		{"us.anthropic.claude-sonnet-4-20250514-v1%3A0", "claude-sonnet-4@20250514", "global", "anthropic", RouteAnthropicRawPredict, true},
-		{"us.anthropic.claude-3-5-sonnet-20241022-v2:0", "claude-3-5-sonnet@20241022", "global", "anthropic", RouteAnthropicRawPredict, true},
+		{"us.anthropic.claude-sonnet-4", "claude-sonnet-4-6", "us-central1", "anthropic", RouteAnthropicRawPredict, true},
+		{"us.anthropic.claude-sonnet-4-20250514-v1%3A0", "claude-sonnet-4@20250514", "us-central1", "anthropic", RouteAnthropicRawPredict, true},
+		{"us.anthropic.claude-3-5-sonnet-20241022-v2:0", "claude-3-5-sonnet@20241022", "us-central1", "anthropic", RouteAnthropicRawPredict, true},
 		// OpenAI GPT-6 verbatim (matching weights, unmapped pass-through)
 		{"gpt-6.2-astra", "gpt-6.2-astra", "global", "openai", RouteOpenAIResponses, false},
 		{"gpt-6.2-sol", "gpt-6.2-sol", "global", "openai", RouteOpenAIResponses, false},
@@ -181,8 +181,9 @@ func TestConfigAndModelRouting(t *testing.T) {
 		{"gpt-6-luna", "gpt-6-luna", "global", "openai", RouteOpenAIResponses, false},
 		// Bedrock OpenAI open-weight MaaS
 		{"openai.gpt-oss-120b", "openai/gpt-oss-120b-maas", "global", "openai", RouteOpenAIMaaS, true},
-		{"us.openai.gpt-oss-120b-1:0", "openai/gpt-oss-120b-maas", "global", "openai", RouteOpenAIMaaS, true},
-		{"eu.openai.gpt-oss-20b-1%3A0", "openai/gpt-oss-20b-maas", "global", "openai", RouteOpenAIMaaS, true},
+		{"us.openai.gpt-oss-120b-1:0", "openai/gpt-oss-120b-maas", "us-central1", "openai", RouteOpenAIMaaS, true},
+		{"eu.openai.gpt-oss-20b-1%3A0", "openai/gpt-oss-20b-maas", "europe-west4", "openai", RouteOpenAIMaaS, true},
+		{"apac.openai.gpt-oss-20b-1:0", "openai/gpt-oss-20b-maas", "asia-southeast1", "openai", RouteOpenAIMaaS, true},
 	}
 	for _, tc := range tier2Cases {
 		rt, err := liveCfg.ResolveRoute(tc.input)
@@ -533,7 +534,7 @@ func TestBedrockConverseAndEventStreamCRC32(t *testing.T) {
 		t.Fatalf("unexpected invalid guardrail error response: code=%d hdr=%v body=%s", rrBad.Code, rrBad.Header(), rrBad.Body.String())
 	}
 
-	// 3. ConverseStream on Anthropic Claude 5.5 -> StreamRawPredict (global) translated to exact EventStream CRC32 frames
+	// 3. ConverseStream on Anthropic Claude 5.5 (us. prefix -> us-central1) -> StreamRawPredict translated to exact EventStream CRC32 frames
 	streamReq := httptest.NewRequest(http.MethodPost, "/model/us.anthropic.claude-sonnet-5-5/converse-stream", strings.NewReader(`{"messages":[{"role":"user","content":[{"text":"Count"}]}]}`))
 	streamRR := httptest.NewRecorder()
 	if err := h.HandleError(streamRR, streamReq); err != nil {
@@ -542,7 +543,7 @@ func TestBedrockConverseAndEventStreamCRC32(t *testing.T) {
 	if streamRR.Code != http.StatusOK || !strings.Contains(streamRR.Header().Get("Content-Type"), protocol.ContentTypeEventStream) {
 		t.Fatalf("unexpected stream headers: code=%d ct=%q", streamRR.Code, streamRR.Header().Get("Content-Type"))
 	}
-	if mem.LastRawReq == nil || mem.LastRawReq.Location != "global" || !strings.HasSuffix(mem.LastRawReq.TargetModelPath, "/publishers/anthropic/models/claude-sonnet-5-5") {
+	if mem.LastRawReq == nil || mem.LastRawReq.Location != "us-central1" || !strings.HasSuffix(mem.LastRawReq.TargetModelPath, "/locations/us-central1/publishers/anthropic/models/claude-sonnet-5-5") {
 		t.Fatalf("ConverseStream claude-sonnet-5-5 routed to wrong target: %+v", mem.LastRawReq)
 	}
 	frames := decodeAllEventStreamFrames(t, streamRR.Body.Bytes())
@@ -567,13 +568,13 @@ func TestBedrockConverseAndEventStreamCRC32(t *testing.T) {
 		t.Fatalf("unexpected Gemini 4 GenerateRequest: %+v", mem.LastGenerateReq)
 	}
 
-	// 5. Converse with Bedrock OpenAI MaaS (openai.gpt-oss-120b-1:0) -> OpenAIMaaSChatCompletions on global
+	// 5. Converse with Bedrock OpenAI MaaS (us.openai.gpt-oss-120b-1:0) -> OpenAIMaaSChatCompletions on us-central1
 	maasReq := httptest.NewRequest(http.MethodPost, "/model/us.openai.gpt-oss-120b-1%3A0/converse", strings.NewReader(`{"messages":[{"role":"user","content":[{"text":"hello oss"}]}]}`))
 	maasRR := httptest.NewRecorder()
 	if err := h.HandleError(maasRR, maasReq); err != nil {
 		t.Fatalf("Bedrock Converse(gpt-oss-120b): %v", err)
 	}
-	if mem.LastOpenAIMaaSReq == nil || mem.LastOpenAIMaaSReq.Location != "global" || mem.LastOpenAIMaaSReq.ModelName != "openai/gpt-oss-120b-maas" {
+	if mem.LastOpenAIMaaSReq == nil || mem.LastOpenAIMaaSReq.Location != "us-central1" || mem.LastOpenAIMaaSReq.ModelName != "openai/gpt-oss-120b-maas" {
 		t.Fatalf("unexpected OpenAI MaaS request: %+v", mem.LastOpenAIMaaSReq)
 	}
 
@@ -1123,7 +1124,7 @@ func TestVertexBackendHTTPFallback429SanitizationAndPublishers(t *testing.T) {
 			_, _ = w.Write([]byte(`{"sanitizationResult":{"filterMatchState":"NO_MATCH_FOUND"}}`))
 			return
 		}
-		if strings.Contains(r.URL.Path, "/locations/global/publishers/anthropic/models/") && strings.HasSuffix(r.URL.Path, ":streamRawPredict") {
+		if strings.Contains(r.URL.Path, "/locations/us-central1/publishers/anthropic/models/") && strings.HasSuffix(r.URL.Path, ":streamRawPredict") {
 			anthropicHits.Add(1)
 			// Multi-line SSE data payload to verify readSSEEvents buffers multi-line data cleanly!
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -1261,7 +1262,7 @@ func TestVertexBackendHTTPFallback429SanitizationAndPublishers(t *testing.T) {
 		t.Fatalf("429 leaked internal details: %s", rr429.Body.String())
 	}
 
-	// 3. Anthropic multi-line SSE :streamRawPredict on global -> Bedrock ConverseStream EventStream
+	// 3. Anthropic multi-line SSE :streamRawPredict on us-central1 (us. prefix) -> Bedrock ConverseStream EventStream
 	anthReq := httptest.NewRequest(http.MethodPost, "/model/us.anthropic.claude-sonnet-4-6/converse-stream", strings.NewReader(`{"messages":[{"role":"user","content":[{"text":"hi"}]}]}`)).WithContext(ctx)
 	anthRR := httptest.NewRecorder()
 	if err := h.HandleError(anthRR, anthReq); err != nil {
@@ -1471,7 +1472,7 @@ func TestSecretProviderFromEnvAndVerifiedHMACPipeline(t *testing.T) {
 }
 
 func TestStage1Iter2ProtocolAndStreamRegressions(t *testing.T) {
-	// 1. Converse with Claude MUST target publishers/anthropic/models/claude-sonnet-4-6 on global (NEVER silently override to Gemini!).
+	// 1. Converse with us. Claude MUST target publishers/anthropic/models/claude-sonnet-4-6 on us-central1 (NEVER silently override to Gemini or global!).
 	mem := NewMemoryBackend()
 	h := NewHandler(testConfig(), mem)
 	convReq := httptest.NewRequest(http.MethodPost, "/model/us.anthropic.claude-sonnet-4/converse", strings.NewReader(`{"messages":[{"role":"user","content":[{"text":"hi"}]}]}`))
@@ -1482,8 +1483,8 @@ func TestStage1Iter2ProtocolAndStreamRegressions(t *testing.T) {
 	if mem.LastGenerateReq != nil {
 		t.Fatalf("Claude Converse must never hit GenerateContent, got %+v", mem.LastGenerateReq)
 	}
-	if mem.LastRawReq == nil || mem.LastRawReq.Location != "global" || !strings.HasSuffix(mem.LastRawReq.TargetModelPath, "/locations/global/publishers/anthropic/models/claude-sonnet-4-6") {
-		t.Fatalf("expected Converse TargetModelPath to target global claude-sonnet-4-6, got %+v", mem.LastRawReq)
+	if mem.LastRawReq == nil || mem.LastRawReq.Location != "us-central1" || !strings.HasSuffix(mem.LastRawReq.TargetModelPath, "/locations/us-central1/publishers/anthropic/models/claude-sonnet-4-6") {
+		t.Fatalf("expected Converse TargetModelPath to target us-central1 claude-sonnet-4-6, got %+v", mem.LastRawReq)
 	}
 
 	// 2. InvokeModelWithResponseStream on embedding model -> 400 ValidationException.
@@ -2039,5 +2040,236 @@ func TestPriorGenOpenAIFailsClosedByDefaultAndResolvedModelHeader(t *testing.T) 
 		return "", false
 	}); err == nil {
 		t.Fatalf("expected malformed ENABLE_OPENAI_UPGRADE_MAP to fail")
+	}
+}
+
+func TestBedrockCrossRegionGeoResidencyRoutingAndFailover(t *testing.T) {
+	cfg := testConfig()
+
+	// 1. Regional prefixes (us., eu., apac.) MUST resolve to matching regional Vertex AI endpoints,
+	//    while global. and unprefixed IDs stay on global.
+	geoCases := []struct {
+		modelID  string
+		wantLoc  string
+		wantGeo  string
+		wantPath string
+		wantMode RouteMode
+	}{
+		{
+			modelID:  "us.anthropic.claude-sonnet-4-6",
+			wantLoc:  "us-central1",
+			wantGeo:  "us",
+			wantPath: "projects/test-proj/locations/us-central1/publishers/anthropic/models/claude-sonnet-4-6",
+			wantMode: RouteAnthropicRawPredict,
+		},
+		{
+			modelID:  "US.anthropic.claude-opus-5-5-v1:0",
+			wantLoc:  "us-central1",
+			wantGeo:  "us",
+			wantPath: "projects/test-proj/locations/us-central1/publishers/anthropic/models/claude-opus-5-5",
+			wantMode: RouteAnthropicRawPredict,
+		},
+		{
+			modelID:  "eu.anthropic.claude-sonnet-5-5-v2:0",
+			wantLoc:  "europe-west4",
+			wantGeo:  "eu",
+			wantPath: "projects/test-proj/locations/europe-west4/publishers/anthropic/models/claude-sonnet-5-5",
+			wantMode: RouteAnthropicRawPredict,
+		},
+		{
+			modelID:  "EU.anthropic.claude-3-5-sonnet-20241022-v2:0",
+			wantLoc:  "europe-west4",
+			wantGeo:  "eu",
+			wantPath: "projects/test-proj/locations/europe-west4/publishers/anthropic/models/claude-3-5-sonnet@20241022",
+			wantMode: RouteAnthropicRawPredict,
+		},
+		{
+			modelID:  "apac.anthropic.claude-haiku-5-5",
+			wantLoc:  "asia-southeast1",
+			wantGeo:  "apac",
+			wantPath: "projects/test-proj/locations/asia-southeast1/publishers/anthropic/models/claude-haiku-5-5",
+			wantMode: RouteAnthropicRawPredict,
+		},
+		{
+			modelID:  "APAC.anthropic.claude-3-7-sonnet-20250219-v1:0",
+			wantLoc:  "asia-southeast1",
+			wantGeo:  "apac",
+			wantPath: "projects/test-proj/locations/asia-southeast1/publishers/anthropic/models/claude-3-7-sonnet@20250219",
+			wantMode: RouteAnthropicRawPredict,
+		},
+		{
+			modelID:  "global.anthropic.claude-opus-5-v1:0",
+			wantLoc:  "global",
+			wantGeo:  "",
+			wantPath: "projects/test-proj/locations/global/publishers/anthropic/models/claude-opus-5",
+			wantMode: RouteAnthropicRawPredict,
+		},
+		{
+			modelID:  "anthropic.claude-sonnet-4-6",
+			wantLoc:  "global",
+			wantGeo:  "",
+			wantPath: "projects/test-proj/locations/global/publishers/anthropic/models/claude-sonnet-4-6",
+			wantMode: RouteAnthropicRawPredict,
+		},
+		{
+			modelID:  "us.openai.gpt-oss-120b-1:0",
+			wantLoc:  "us-central1",
+			wantGeo:  "us",
+			wantPath: "projects/test-proj/locations/us-central1/endpoints/openapi/chat/completions",
+			wantMode: RouteOpenAIMaaS,
+		},
+		{
+			modelID:  "eu.openai.gpt-oss-20b-1%3A0",
+			wantLoc:  "europe-west4",
+			wantGeo:  "eu",
+			wantPath: "projects/test-proj/locations/europe-west4/endpoints/openapi/chat/completions",
+			wantMode: RouteOpenAIMaaS,
+		},
+		{
+			modelID:  "apac.openai.gpt-oss-120b-1:0",
+			wantLoc:  "asia-southeast1",
+			wantGeo:  "apac",
+			wantPath: "projects/test-proj/locations/asia-southeast1/endpoints/openapi/chat/completions",
+			wantMode: RouteOpenAIMaaS,
+		},
+		{
+			modelID:  "global.openai.gpt-oss-120b-1:0",
+			wantLoc:  "global",
+			wantGeo:  "",
+			wantPath: "projects/test-proj/locations/global/endpoints/openapi/chat/completions",
+			wantMode: RouteOpenAIMaaS,
+		},
+		{
+			modelID:  "openai.gpt-oss-120b",
+			wantLoc:  "global",
+			wantGeo:  "",
+			wantPath: "projects/test-proj/locations/global/endpoints/openapi/chat/completions",
+			wantMode: RouteOpenAIMaaS,
+		},
+	}
+
+	for _, tc := range geoCases {
+		rt, err := cfg.ResolveRoute(tc.modelID)
+		if err != nil {
+			t.Fatalf("ResolveRoute(%q) unexpected error: %v", tc.modelID, err)
+		}
+		if rt.Location != tc.wantLoc || rt.ModelPath != tc.wantPath || rt.Mode != tc.wantMode || rt.GeoResidency != tc.wantGeo {
+			t.Errorf("ResolveRoute(%q) = {Location:%q GeoResidency:%q ModelPath:%q Mode:%q}, want {Location:%q GeoResidency:%q ModelPath:%q Mode:%q}",
+				tc.modelID, rt.Location, rt.GeoResidency, rt.ModelPath, rt.Mode,
+				tc.wantLoc, tc.wantGeo, tc.wantPath, tc.wantMode)
+		}
+	}
+
+	// 2. Unrecognized regional prefixes MUST fail closed (never silently downgraded to global).
+	for _, unknownGeo := range []string{
+		"ca.anthropic.claude-sonnet-4-6",
+		"us-gov.anthropic.claude-sonnet-4-6",
+		"cn.anthropic.claude-sonnet-4-6",
+		"jp.openai.gpt-oss-120b-1:0",
+		"us.gpt-4o",
+		"eu.gpt-6.1-sol",
+	} {
+		_, err := cfg.ResolveRoute(unknownGeo)
+		if err == nil {
+			t.Errorf("ResolveRoute(%q) succeeded, want fail-closed Unsupported error", unknownGeo)
+			continue
+		}
+		var de *errmap.DomainError
+		if !errors.As(err, &de) || de.Origin != errmap.OriginBridgeSemanticStrict {
+			t.Errorf("ResolveRoute(%q) error = %v, want OriginBridgeSemanticStrict", unknownGeo, err)
+		}
+	}
+
+	// 3. VertexBackend HTTP routing preserves regional URL paths and NEVER fails over outside
+	//    the caller-requested geo-residency boundary on HTTP 429.
+	var seenPaths []string
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenPaths = append(seenPaths, r.URL.Path)
+		if strings.Contains(r.URL.Path, "/locations/europe-west4/") {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", "2")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"code":429,"message":"eu primary quota exhausted"}}`))
+			return
+		}
+		if strings.Contains(r.URL.Path, "/locations/europe-west1/") && strings.HasSuffix(r.URL.Path, ":rawPredict") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"msg_eu_fb","type":"message","role":"assistant","model":"claude-sonnet-5-5","content":[{"type":"text","text":"eu-fallback-ok"}],"stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":3}}`))
+			return
+		}
+		if strings.Contains(r.URL.Path, "/locations/asia-southeast1/") && strings.HasSuffix(r.URL.Path, ":rawPredict") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"msg_apac","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":"apac-ok"}],"stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":3}}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mockSrv.Close()
+
+	// Verify live regional endpoint URLs resolve to regional Vertex hosts.
+	liveVB := NewVertexBackend(testConfig(), nil)
+	for loc, wantHost := range map[string]string{
+		"us-central1":     "https://us-central1-aiplatform.googleapis.com",
+		"europe-west4":    "https://europe-west4-aiplatform.googleapis.com",
+		"asia-southeast1": "https://asia-southeast1-aiplatform.googleapis.com",
+		"global":          "https://aiplatform.googleapis.com",
+	} {
+		if got := liveVB.vertexBaseURL(loc); got != wantHost {
+			t.Errorf("vertexBaseURL(%q) = %q, want %q", loc, got, wantHost)
+		}
+	}
+
+	// EU request with cross-continent fallbacks (us-east5, global) and one EU fallback (europe-west1)
+	// MUST only retry europe-west1 and NEVER touch us-east5 or global.
+	euCfg := Config{
+		ProjectID:         "geo-proj",
+		Region:            "us-central1",
+		VertexEndpoint:    mockSrv.URL,
+		FallbackLocations: []string{"us-east5", "global", "europe-west1"},
+		TargetingMockGCP:  true,
+	}
+	euHandler := NewHandler(euCfg, NewVertexBackend(euCfg, nil))
+	euReq := httptest.NewRequest(http.MethodPost, "/model/eu.anthropic.claude-sonnet-5-5-v2:0/converse", strings.NewReader(`{"messages":[{"role":"user","content":[{"text":"hello eu"}]}]}`))
+	euRR := httptest.NewRecorder()
+	if err := euHandler.HandleError(euRR, euReq); err != nil {
+		t.Fatalf("EU converse with EU fallback err: %v", err)
+	}
+	if !strings.Contains(euRR.Body.String(), "eu-fallback-ok") {
+		t.Fatalf("expected eu-fallback-ok, got %s", euRR.Body.String())
+	}
+	for _, p := range seenPaths {
+		if strings.Contains(p, "/locations/us-") || strings.Contains(p, "/locations/global/") {
+			t.Fatalf("EU request leaked outside EU residency boundary to path %q (all=%v)", p, seenPaths)
+		}
+	}
+
+	// EU request with ONLY non-EU fallbacks (us-east5, global) MUST fail closed with 429 rather than escaping EU.
+	seenPaths = nil
+	euNoFallbackCfg := Config{
+		ProjectID:         "geo-proj",
+		Region:            "us-central1",
+		VertexEndpoint:    mockSrv.URL,
+		FallbackLocations: []string{"us-east5", "global"},
+		TargetingMockGCP:  true,
+	}
+	euNoFallbackHandler := NewHandler(euNoFallbackCfg, NewVertexBackend(euNoFallbackCfg, nil))
+	euReq2 := httptest.NewRequest(http.MethodPost, "/model/eu.anthropic.claude-sonnet-5-5-v2:0/converse", strings.NewReader(`{"messages":[{"role":"user","content":[{"text":"hello eu strict"}]}]}`))
+	euErr := euNoFallbackHandler.HandleError(httptest.NewRecorder(), euReq2)
+	if euErr == nil || errmap.NormalizeDomainError(euErr).HTTPStatus != http.StatusTooManyRequests {
+		t.Fatalf("EU request with only non-EU fallbacks should fail closed with 429, got %v", euErr)
+	}
+	if len(seenPaths) != 1 || !strings.Contains(seenPaths[0], "/locations/europe-west4/") {
+		t.Fatalf("EU strict request should only attempt europe-west4, got paths %v", seenPaths)
+	}
+
+	// APAC request routes directly to asia-southeast1.
+	seenPaths = nil
+	apacReq := httptest.NewRequest(http.MethodPost, "/model/apac.anthropic.claude-haiku-5-5/converse", strings.NewReader(`{"messages":[{"role":"user","content":[{"text":"hello apac"}]}]}`))
+	apacRR := httptest.NewRecorder()
+	if err := euHandler.HandleError(apacRR, apacReq); err != nil {
+		t.Fatalf("APAC converse err: %v", err)
+	}
+	if !strings.Contains(apacRR.Body.String(), "apac-ok") || len(seenPaths) != 1 || !strings.Contains(seenPaths[0], "/locations/asia-southeast1/") {
+		t.Fatalf("expected asia-southeast1 route with apac-ok, got paths=%v body=%s", seenPaths, apacRR.Body.String())
 	}
 }

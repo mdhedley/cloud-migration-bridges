@@ -52,13 +52,14 @@ const (
 
 // RouteTarget is the resolved Vertex AI resource path, location, and invocation mode.
 type RouteTarget struct {
-	SourceModel string
-	ModelPath   string // e.g. projects/{p}/locations/global/publishers/google/models/gemini-4-hydrogen
-	ModelName   string
-	Location    string // e.g. "global", "us-central1", or explicit {loc} from resource path
-	Publisher   string
-	Mode        RouteMode
-	Mapped      bool // true when the requested model was mapped/translated to a resolved target model
+	SourceModel  string
+	ModelPath    string // e.g. projects/{p}/locations/global/publishers/google/models/gemini-4-hydrogen
+	ModelName    string
+	Location     string // e.g. "global", "us-central1", "europe-west4", "asia-southeast1", or explicit {loc}
+	GeoResidency string // optional geographic residency boundary ("us", "eu", "apac") enforced during failover
+	Publisher    string
+	Mode         RouteMode
+	Mapped       bool // true when the requested model was mapped/translated to a resolved target model
 }
 
 // Config holds runtime configuration for the genai-bedrock-aoai bridge.

@@ -180,6 +180,7 @@ func (h *Handler) handleBedrockConverse(w http.ResponseWriter, r *http.Request, 
 	genReq := GenerateRequest{
 		TargetModelPath: route.ModelPath,
 		Location:        route.Location,
+		GeoResidency:    route.GeoResidency,
 		SystemPrompt:    sysBuf.String(),
 		Messages:        irMsgs,
 	}
@@ -259,6 +260,7 @@ func (h *Handler) executeNormalizedGenerate(ctx context.Context, route RouteTarg
 		rawResp, err := h.backend.RawPredict(ctx, RawPredictRequest{
 			TargetModelPath: route.ModelPath,
 			Location:        route.Location,
+			GeoResidency:    route.GeoResidency,
 			Body:            body,
 			ContentType:     "application/json",
 		})
@@ -273,11 +275,12 @@ func (h *Handler) executeNormalizedGenerate(ctx context.Context, route RouteTarg
 			return nil, validationErr("failed to encode Vertex OpenAI Responses request")
 		}
 		rawResp, err := h.backend.OpenAIResponses(ctx, OpenAIResponsesRequest{
-			ProjectID:   projectFromResource(route.ModelPath, h.cfg.ProjectID),
-			Location:    route.Location,
-			ModelName:   route.ModelName,
-			Body:        body,
-			ContentType: "application/json",
+			ProjectID:    projectFromResource(route.ModelPath, h.cfg.ProjectID),
+			Location:     route.Location,
+			GeoResidency: route.GeoResidency,
+			ModelName:    route.ModelName,
+			Body:         body,
+			ContentType:  "application/json",
 		})
 		if err != nil {
 			return nil, err
@@ -290,11 +293,12 @@ func (h *Handler) executeNormalizedGenerate(ctx context.Context, route RouteTarg
 			return nil, validationErr("failed to encode Vertex OpenAI MaaS request")
 		}
 		rawResp, err := h.backend.OpenAIMaaSChatCompletions(ctx, OpenAIMaaSRequest{
-			ProjectID:   projectFromResource(route.ModelPath, h.cfg.ProjectID),
-			Location:    route.Location,
-			ModelName:   route.ModelName,
-			Body:        body,
-			ContentType: "application/json",
+			ProjectID:    projectFromResource(route.ModelPath, h.cfg.ProjectID),
+			Location:     route.Location,
+			GeoResidency: route.GeoResidency,
+			ModelName:    route.ModelName,
+			Body:         body,
+			ContentType:  "application/json",
 		})
 		if err != nil {
 			return nil, err
@@ -469,6 +473,7 @@ func (h *Handler) streamBedrockConverseFromAnthropic(ctx context.Context, w http
 	streamErr := h.backend.StreamRawPredict(ctx, RawPredictRequest{
 		TargetModelPath: route.ModelPath,
 		Location:        route.Location,
+		GeoResidency:    route.GeoResidency,
 		Body:            body,
 		ContentType:     "application/json",
 	}, func(raw []byte) error {
@@ -662,11 +667,12 @@ func (h *Handler) streamBedrockConverseFromOpenAIResponses(ctx context.Context, 
 	}
 
 	streamErr := h.backend.StreamOpenAIResponses(ctx, OpenAIResponsesRequest{
-		ProjectID:   projectFromResource(route.ModelPath, h.cfg.ProjectID),
-		Location:    route.Location,
-		ModelName:   route.ModelName,
-		Body:        body,
-		ContentType: "application/json",
+		ProjectID:    projectFromResource(route.ModelPath, h.cfg.ProjectID),
+		Location:     route.Location,
+		GeoResidency: route.GeoResidency,
+		ModelName:    route.ModelName,
+		Body:         body,
+		ContentType:  "application/json",
 	}, func(raw []byte) error {
 		var ev struct {
 			Type   string `json:"type"`
@@ -827,11 +833,12 @@ func (h *Handler) streamBedrockConverseFromOpenAIMaaS(ctx context.Context, w htt
 	}
 
 	streamErr := h.backend.StreamOpenAIMaaSChatCompletions(ctx, OpenAIMaaSRequest{
-		ProjectID:   projectFromResource(route.ModelPath, h.cfg.ProjectID),
-		Location:    route.Location,
-		ModelName:   route.ModelName,
-		Body:        body,
-		ContentType: "application/json",
+		ProjectID:    projectFromResource(route.ModelPath, h.cfg.ProjectID),
+		Location:     route.Location,
+		GeoResidency: route.GeoResidency,
+		ModelName:    route.ModelName,
+		Body:         body,
+		ContentType:  "application/json",
 	}, func(raw []byte) error {
 		var chunk struct {
 			Choices []struct {
@@ -1037,6 +1044,7 @@ func (h *Handler) handleBedrockInvoke(w http.ResponseWriter, r *http.Request, ra
 			rawResp, err := h.backend.RawPredict(ctx, RawPredictRequest{
 				TargetModelPath: route.ModelPath,
 				Location:        route.Location,
+				GeoResidency:    route.GeoResidency,
 				Body:            rewritten,
 				ContentType:     "application/json",
 			})
@@ -1055,6 +1063,7 @@ func (h *Handler) handleBedrockInvoke(w http.ResponseWriter, r *http.Request, ra
 		err := h.backend.StreamRawPredict(ctx, RawPredictRequest{
 			TargetModelPath: route.ModelPath,
 			Location:        route.Location,
+			GeoResidency:    route.GeoResidency,
 			Body:            rewritten,
 			ContentType:     "application/json",
 		}, func(chunk []byte) error {
@@ -1081,11 +1090,12 @@ func (h *Handler) handleBedrockInvoke(w http.ResponseWriter, r *http.Request, ra
 			return validationErr("failed to encode Vertex OpenAI Responses invoke payload")
 		}
 		req := OpenAIResponsesRequest{
-			ProjectID:   projectFromResource(route.ModelPath, h.cfg.ProjectID),
-			Location:    route.Location,
-			ModelName:   route.ModelName,
-			Body:        body,
-			ContentType: "application/json",
+			ProjectID:    projectFromResource(route.ModelPath, h.cfg.ProjectID),
+			Location:     route.Location,
+			GeoResidency: route.GeoResidency,
+			ModelName:    route.ModelName,
+			Body:         body,
+			ContentType:  "application/json",
 		}
 		if !stream {
 			rawResp, err := h.backend.OpenAIResponses(ctx, req)
@@ -1124,11 +1134,12 @@ func (h *Handler) handleBedrockInvoke(w http.ResponseWriter, r *http.Request, ra
 			return validationErr("failed to encode Vertex OpenAI MaaS invoke payload")
 		}
 		req := OpenAIMaaSRequest{
-			ProjectID:   projectFromResource(route.ModelPath, h.cfg.ProjectID),
-			Location:    route.Location,
-			ModelName:   route.ModelName,
-			Body:        body,
-			ContentType: "application/json",
+			ProjectID:    projectFromResource(route.ModelPath, h.cfg.ProjectID),
+			Location:     route.Location,
+			GeoResidency: route.GeoResidency,
+			ModelName:    route.ModelName,
+			Body:         body,
+			ContentType:  "application/json",
 		}
 		if !stream {
 			rawResp, err := h.backend.OpenAIMaaSChatCompletions(ctx, req)
@@ -1262,6 +1273,7 @@ func (h *Handler) handleBedrockEmbedInvoke(w http.ResponseWriter, r *http.Reques
 	resp, err := h.backend.PredictEmbeddings(r.Context(), EmbedRequest{
 		TargetModelPath:      route.ModelPath,
 		Location:             route.Location,
+		GeoResidency:         route.GeoResidency,
 		Inputs:               inputs,
 		OutputDimensionality: dims,
 	})
@@ -1431,6 +1443,7 @@ func buildGenerateRequestFromInvokePayload(route RouteTarget, payload map[string
 	req := GenerateRequest{
 		TargetModelPath: route.ModelPath,
 		Location:        route.Location,
+		GeoResidency:    route.GeoResidency,
 	}
 	if sys, ok := payload["system"].(string); ok {
 		req.SystemPrompt = sys

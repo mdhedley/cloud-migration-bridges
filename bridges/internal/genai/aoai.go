@@ -153,6 +153,7 @@ func (h *Handler) handleAOAIChatCompletions(w http.ResponseWriter, r *http.Reque
 	genReq := GenerateRequest{
 		TargetModelPath: route.ModelPath,
 		Location:        route.Location,
+		GeoResidency:    route.GeoResidency,
 		SystemPrompt:    sysBuf.String(),
 		Messages:        irMsgs,
 		ToolChoice:      req.ToolChoice,
@@ -356,11 +357,12 @@ func (h *Handler) handleAOAIChatViaOpenAIResponses(
 		return validationErr("failed to encode Vertex OpenAI Responses request")
 	}
 	oaiReq := OpenAIResponsesRequest{
-		ProjectID:   projectFromResource(route.ModelPath, h.cfg.ProjectID),
-		Location:    route.Location,
-		ModelName:   route.ModelName,
-		Body:        body,
-		ContentType: "application/json",
+		ProjectID:    projectFromResource(route.ModelPath, h.cfg.ProjectID),
+		Location:     route.Location,
+		GeoResidency: route.GeoResidency,
+		ModelName:    route.ModelName,
+		Body:         body,
+		ContentType:  "application/json",
 	}
 
 	if !req.Stream {
@@ -620,11 +622,12 @@ func (h *Handler) handleAOAIChatViaOpenAIMaaS(
 	rewritten, _ := json.Marshal(rawMap)
 
 	maasReq := OpenAIMaaSRequest{
-		ProjectID:   projectFromResource(route.ModelPath, h.cfg.ProjectID),
-		Location:    route.Location,
-		ModelName:   route.ModelName,
-		Body:        rewritten,
-		ContentType: "application/json",
+		ProjectID:    projectFromResource(route.ModelPath, h.cfg.ProjectID),
+		Location:     route.Location,
+		GeoResidency: route.GeoResidency,
+		ModelName:    route.ModelName,
+		Body:         rewritten,
+		ContentType:  "application/json",
 	}
 
 	if !stream {
@@ -697,6 +700,7 @@ func (h *Handler) handleAOAIChatViaAnthropic(
 	rawReq := RawPredictRequest{
 		TargetModelPath: route.ModelPath,
 		Location:        route.Location,
+		GeoResidency:    route.GeoResidency,
 		Body:            body,
 		ContentType:     "application/json",
 	}
@@ -1258,6 +1262,7 @@ func (h *Handler) handleAOAIResponses(w http.ResponseWriter, r *http.Request, ra
 	genReq := GenerateRequest{
 		TargetModelPath: route.ModelPath,
 		Location:        route.Location,
+		GeoResidency:    route.GeoResidency,
 		SystemPrompt:    req.Instructions,
 		Messages:        irMsgs,
 		ToolChoice:      req.ToolChoice,
@@ -1350,11 +1355,12 @@ func (h *Handler) handleAOAIResponsesNativePassThrough(
 	rewritten, _ := json.Marshal(bodyMap)
 
 	oaiReq := OpenAIResponsesRequest{
-		ProjectID:   projectFromResource(route.ModelPath, h.cfg.ProjectID),
-		Location:    route.Location,
-		ModelName:   route.ModelName,
-		Body:        rewritten,
-		ContentType: "application/json",
+		ProjectID:    projectFromResource(route.ModelPath, h.cfg.ProjectID),
+		Location:     route.Location,
+		GeoResidency: route.GeoResidency,
+		ModelName:    route.ModelName,
+		Body:         rewritten,
+		ContentType:  "application/json",
 	}
 
 	if !stream {
@@ -1557,6 +1563,7 @@ func (h *Handler) streamAOAIResponsesFromAnthropic(
 	streamErr := h.backend.StreamRawPredict(ctx, RawPredictRequest{
 		TargetModelPath: route.ModelPath,
 		Location:        route.Location,
+		GeoResidency:    route.GeoResidency,
 		Body:            body,
 		ContentType:     "application/json",
 	}, func(raw []byte) error {
@@ -1643,11 +1650,12 @@ func (h *Handler) streamAOAIResponsesFromOpenAIMaaS(
 		})
 	}
 	streamErr := h.backend.StreamOpenAIMaaSChatCompletions(ctx, OpenAIMaaSRequest{
-		ProjectID:   projectFromResource(route.ModelPath, h.cfg.ProjectID),
-		Location:    route.Location,
-		ModelName:   route.ModelName,
-		Body:        body,
-		ContentType: "application/json",
+		ProjectID:    projectFromResource(route.ModelPath, h.cfg.ProjectID),
+		Location:     route.Location,
+		GeoResidency: route.GeoResidency,
+		ModelName:    route.ModelName,
+		Body:         body,
+		ContentType:  "application/json",
 	}, func(raw []byte) error {
 		var ch struct {
 			Choices []struct {
@@ -1794,6 +1802,7 @@ func (h *Handler) handleAOAIEmbeddings(w http.ResponseWriter, r *http.Request, r
 	resp, err := h.backend.PredictEmbeddings(r.Context(), EmbedRequest{
 		TargetModelPath:      route.ModelPath,
 		Location:             route.Location,
+		GeoResidency:         route.GeoResidency,
 		Inputs:               inputs,
 		OutputDimensionality: dims,
 	})

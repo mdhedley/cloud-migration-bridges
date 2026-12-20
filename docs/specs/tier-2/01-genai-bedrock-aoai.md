@@ -96,7 +96,7 @@ bridges/
 
 #### 3.1a Tier 2 — AWS Bedrock Anthropic Claude (4.x & 5.x) → Vertex AI Anthropic Model Garden
 
-Cross-region AWS Bedrock inference prefixes (`us.`, `eu.`, `apac.`, `global.`) and trailing throughput profile tags (`:0`) are stripped deterministically before lookup. All entries target `locations/global` (`anthropic_raw_predict`).
+Cross-region AWS Bedrock geo-residency prefixes are preserved as matching regional Vertex AI endpoints (`us.` → `us-central1`, `eu.` → `europe-west4`, `apac.` → `asia-southeast1`) with strict same-boundary 429 failover, while `global.` and unprefixed IDs target `locations/global` (`anthropic_raw_predict`). Unrecognized regional prefixes fail closed in Tier 4. Trailing throughput profile tags (`:0`) are normalized before lookup.
 
 | Source Platform & Model ID Pattern | Canonical Target Vertex AI Model ID | Vertex AI Location | Mode |
 | :--- | :--- | :--- | :--- |
@@ -139,6 +139,8 @@ OpenAI's frontier models on Vertex AI Model Garden execute natively via the Vert
 | `o1`, `o1-pro`, `o3`, `o3-pro`, `gpt-5-pro`, `gpt-5.2-pro`, `gpt-5-codex` *(prior-gen frontier reasoning / Codex)* | `gpt-6.2-astra` | `publishers/openai/v1/responses` (`global`) | `openai_responses` |
 | `gpt-4o`, `gpt-4.1`, `gpt-4-turbo`, `gpt-5`, `gpt-5.1`, `gpt-5.2`, `o3-mini`, `o4-mini` *(prior-gen flagship & general coding)* | `gpt-6.1-sol` | `publishers/openai/v1/responses` (`global`) | `openai_responses` |
 | `gpt-4o-mini`, `gpt-4.1-mini`, `gpt-4.1-nano`, `gpt-5-mini`, `gpt-5-nano`, `gpt-35-turbo`, `gpt-3.5-turbo` *(fast mini/nano)* | `gpt-6-luna` | `publishers/openai/v1/responses` (`global`) | `openai_responses` |
+| `(?:us.\|eu.\|apac.\|global.)?openai.gpt-oss-120b(?:-1)?(?::0)?` | `openai/gpt-oss-120b-maas` | `endpoints/openapi/chat/completions` (`us-central1` / `europe-west4` / `asia-southeast1` / `global`) | `openai_maas` |
+| `(?:us.\|eu.\|apac.\|global.)?openai.gpt-oss-20b(?:-1)?(?::0)?` | `openai/gpt-oss-20b-maas` | `endpoints/openapi/chat/completions` (`us-central1` / `europe-west4` / `asia-southeast1` / `global`) | `openai_maas` |
 
 #### 3.1c Tier 3 — Direct Exact GCP Model Name Pass-Through (Bedrock + AOAI APIs)
 

@@ -18,8 +18,17 @@ type CatalogEntry struct {
 }
 
 var (
-	bedrockCrossRegionPrefixes = []string{"us.", "eu.", "apac.", "global."}
-	claudeDateStampedRe        = regexp.MustCompile(`^(claude-[a-z0-9][a-z0-9.-]*)-(\d{8})$`)
+	bedrockCrossRegionPrefixes = []struct {
+		prefix       string
+		geoResidency string
+		location     string
+	}{
+		{prefix: "us.", geoResidency: "us", location: "us-central1"},
+		{prefix: "eu.", geoResidency: "eu", location: "europe-west4"},
+		{prefix: "apac.", geoResidency: "apac", location: "asia-southeast1"},
+		{prefix: "global.", geoResidency: "", location: "global"},
+	}
+	claudeDateStampedRe = regexp.MustCompile(`^(claude-[a-z0-9][a-z0-9.-]*)-(\d{8})$`)
 )
 
 // publishedCatalogEntries is the single source of truth for default Tier-2
@@ -147,25 +156,30 @@ func IsOpenAIUpgradeModel(decodedModel string) bool {
 	return ok
 }
 
-// stripBedrockCrossRegionPrefix strips optional AWS Bedrock cross-region
-// inference prefixes ("us.", "eu.", "apac.", "global.") case-insensitively.
-func stripBedrockCrossRegionPrefix(modelID string) string {
+// splitBedrockCrossRegionPrefix extracts optional AWS Bedrock cross-region
+// inference prefixes ("us.", "eu.", "apac.", "global.") case-insensitively and
+// maps regional geo-residency prefixes to their corresponding Vertex AI
+// regional endpoints so caller-requested data residency boundaries are
+// preserved rather than downgraded to "global".
+func splitBedrockCrossRegionPrefix(modelID string) (geoResidency, location, rest string) {
 	lower := strings.ToLower(modelID)
-	for _, prefix := range bedrockCrossRegionPrefixes {
-		if strings.HasPrefix(lower, prefix) {
-			return modelID[len(prefix):]
+	for _, item := range bedrockCrossRegionPrefixes {
+		if strings.HasPrefix(lower, item.prefix) {
+			return item.geoResidency, item.location, modelID[len(item.prefix):]
 		}
 	}
-	return modelID
+	return "", "", modelID
 }
 
 // normalizeBedrockClaudeKey normalizes an AWS Bedrock Anthropic Claude ID by
-// stripping optional cross-region prefixes ("us.", "eu.", "apac.", "global."),
-// optional trailing ":0", and optional "-v1" / "-v2" suffixes.
-func normalizeBedrockClaudeKey(decoded string) (string, bool) {
-	stripped := strings.ToLower(stripBedrockCrossRegionPrefix(strings.TrimSpace(decoded)))
+// extracting optional cross-region prefixes ("us.", "eu.", "apac.", "global."),
+// optional trailing ":0", and optional "-v1" / "-v2" suffixes while preserving
+// any requested regional Vertex AI endpoint and geo-residency boundary.
+func normalizeBedrockClaudeKey(decoded string) (key, geoResidency, location string, ok bool) {
+	geoResidency, location, rest := splitBedrockCrossRegionPrefix(strings.TrimSpace(decoded))
+	stripped := strings.ToLower(rest)
 	if !strings.HasPrefix(stripped, "anthropic.claude-") {
-		return "", false
+		return "", "", "", false
 	}
 	stripped = strings.TrimSuffix(stripped, ":0")
 	if strings.HasSuffix(stripped, "-v1") {
@@ -175,25 +189,27 @@ func normalizeBedrockClaudeKey(decoded string) (string, bool) {
 	}
 	// Reject any remaining colon or slash suffixes outside the published pattern.
 	if strings.ContainsAny(stripped, ":/\\?#%") {
-		return "", false
+		return "", "", "", false
 	}
-	return stripped, true
+	return stripped, geoResidency, location, true
 }
 
 // normalizeBedrockOpenAIMaaSKey normalizes an AWS Bedrock open-weight OpenAI ID
-// by stripping optional cross-region prefixes ("us.", "eu.", "apac.", "global."),
-// optional trailing ":0", and optional "-1" suffix.
-func normalizeBedrockOpenAIMaaSKey(decoded string) (string, bool) {
-	stripped := strings.ToLower(stripBedrockCrossRegionPrefix(strings.TrimSpace(decoded)))
+// by extracting optional cross-region prefixes ("us.", "eu.", "apac.", "global."),
+// optional trailing ":0", and optional "-1" suffix while preserving any
+// requested regional Vertex AI endpoint and geo-residency boundary.
+func normalizeBedrockOpenAIMaaSKey(decoded string) (key, geoResidency, location string, ok bool) {
+	geoResidency, location, rest := splitBedrockCrossRegionPrefix(strings.TrimSpace(decoded))
+	stripped := strings.ToLower(rest)
 	if !strings.HasPrefix(stripped, "openai.gpt-oss-") {
-		return "", false
+		return "", "", "", false
 	}
 	stripped = strings.TrimSuffix(stripped, ":0")
 	stripped = strings.TrimSuffix(stripped, "-1")
 	if strings.ContainsAny(stripped, ":/\\?#%") {
-		return "", false
+		return "", "", "", false
 	}
-	return stripped, true
+	return stripped, geoResidency, location, true
 }
 
 // ResolvePublishedCatalogRoute resolves default Tier-2 published 1:1
@@ -201,38 +217,46 @@ func normalizeBedrockOpenAIMaaSKey(decoded string) (string, bool) {
 // OpenAI/Azure OpenAI GPT-6 (verbatim), and AWS Bedrock OpenAI MaaS models.
 // Prior-gen OpenAI upgrades (o1/o3/gpt-4o/etc.) are NOT resolved here; callers
 // must explicitly opt in via MODEL_ROUTING_MAP or ENABLE_OPENAI_UPGRADE_MAP.
+// Regional AWS Bedrock cross-region prefixes ("us.", "eu.", "apac.") resolve to
+// matching regional Vertex AI endpoints ("us-central1", "europe-west4",
+// "asia-southeast1"); "global." and unprefixed IDs target "global".
 func ResolvePublishedCatalogRoute(projectID, decodedModel string) (RouteTarget, bool) {
 	clean := strings.TrimSpace(decodedModel)
 	if clean == "" {
 		return RouteTarget{}, false
 	}
 
-	// 1. AWS Bedrock Anthropic Claude 4.x & 5.x -> Vertex AI Anthropic Model Garden (global)
-	if key, ok := normalizeBedrockClaudeKey(clean); ok {
+	// 1. AWS Bedrock Anthropic Claude 4.x & 5.x -> Vertex AI Anthropic Model Garden
+	if key, geoResidency, locOverride, ok := normalizeBedrockClaudeKey(clean); ok {
 		if entry, matched := anthropicCatalogByPattern[key]; matched {
-			return routeFromCatalogEntry(projectID, clean, entry), true
+			return routeFromCatalogEntry(projectID, clean, entry, geoResidency, locOverride), true
 		}
 		// Generic Bedrock date-stamped variant: anthropic.claude-<family>-<YYYYMMDD> -> claude-<family>@<YYYYMMDD>
 		claudeName := strings.TrimPrefix(key, "anthropic.")
 		if m := claudeDateStampedRe.FindStringSubmatch(claudeName); len(m) == 3 {
 			gcpModel := m[1] + "@" + m[2]
+			loc := locOverride
+			if loc == "" {
+				loc = "global"
+			}
 			return RouteTarget{
-				SourceModel: clean,
-				ModelPath:   fmt.Sprintf("projects/%s/locations/global/publishers/anthropic/models/%s", projectID, gcpModel),
-				ModelName:   gcpModel,
-				Location:    "global",
-				Publisher:   "anthropic",
-				Mode:        RouteAnthropicRawPredict,
-				Mapped:      true,
+				SourceModel:  clean,
+				ModelPath:    fmt.Sprintf("projects/%s/locations/%s/publishers/anthropic/models/%s", projectID, loc, gcpModel),
+				ModelName:    gcpModel,
+				Location:     loc,
+				GeoResidency: geoResidency,
+				Publisher:    "anthropic",
+				Mode:         RouteAnthropicRawPredict,
+				Mapped:       true,
 			}, true
 		}
 		return RouteTarget{}, false
 	}
 
-	// 2. AWS Bedrock OpenAI open-weight MaaS -> Vertex AI OpenAI-compat MaaS (global)
-	if key, ok := normalizeBedrockOpenAIMaaSKey(clean); ok {
+	// 2. AWS Bedrock OpenAI open-weight MaaS -> Vertex AI OpenAI-compat MaaS
+	if key, geoResidency, locOverride, ok := normalizeBedrockOpenAIMaaSKey(clean); ok {
 		if entry, matched := openaiMaaSByPattern[key]; matched {
-			return routeFromCatalogEntry(projectID, clean, entry), true
+			return routeFromCatalogEntry(projectID, clean, entry, geoResidency, locOverride), true
 		}
 		return RouteTarget{}, false
 	}
@@ -240,7 +264,7 @@ func ResolvePublishedCatalogRoute(projectID, decodedModel string) (RouteTarget, 
 	// 3. OpenAI / Azure OpenAI GPT-6 verbatim -> Vertex OpenAI Publisher (global)
 	lower := strings.ToLower(clean)
 	if entry, matched := openaiCatalogByPattern[lower]; matched {
-		return routeFromCatalogEntry(projectID, clean, entry), true
+		return routeFromCatalogEntry(projectID, clean, entry, "", ""), true
 	}
 
 	return RouteTarget{}, false
@@ -258,13 +282,16 @@ func ResolveOpenAIUpgradeRoute(projectID, decodedModel string) (RouteTarget, boo
 	if !matched {
 		return RouteTarget{}, false
 	}
-	rt := routeFromCatalogEntry(projectID, clean, entry)
+	rt := routeFromCatalogEntry(projectID, clean, entry, "", "")
 	rt.Mapped = true
 	return rt, true
 }
 
-func routeFromCatalogEntry(projectID, sourceModel string, entry CatalogEntry) RouteTarget {
-	loc := entry.Location
+func routeFromCatalogEntry(projectID, sourceModel string, entry CatalogEntry, geoResidency, locationOverride string) RouteTarget {
+	loc := locationOverride
+	if loc == "" {
+		loc = entry.Location
+	}
 	if loc == "" {
 		loc = "global"
 	}
@@ -280,12 +307,13 @@ func routeFromCatalogEntry(projectID, sourceModel string, entry CatalogEntry) Ro
 		modelPath = fmt.Sprintf("projects/%s/locations/%s/publishers/%s/models/%s", projectID, loc, entry.Publisher, entry.GCPModel)
 	}
 	return RouteTarget{
-		SourceModel: sourceModel,
-		ModelPath:   modelPath,
-		ModelName:   entry.GCPModel,
-		Location:    loc,
-		Publisher:   entry.Publisher,
-		Mode:        entry.Mode,
-		Mapped:      !strings.EqualFold(strings.TrimSpace(sourceModel), strings.TrimSpace(entry.GCPModel)),
+		SourceModel:  sourceModel,
+		ModelPath:    modelPath,
+		ModelName:    entry.GCPModel,
+		Location:     loc,
+		GeoResidency: geoResidency,
+		Publisher:    entry.Publisher,
+		Mode:         entry.Mode,
+		Mapped:       !strings.EqualFold(strings.TrimSpace(sourceModel), strings.TrimSpace(entry.GCPModel)),
 	}
 }
