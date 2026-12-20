@@ -69,7 +69,7 @@ AWS_LAMBDA_RUNTIME_API=127.0.0.1:9001
 ### 1.3 Critical Cloud Run & Terraform Runtime Guardrails
 
 - **AWS Lambda Concurrency Safety (`concurrency = 1`)**: [`//terraform/modules/serverless-runtime-shims`](../../terraform/modules/serverless-runtime-shims/README.md) automatically defaults `max_instance_request_concurrency = 1` when `source_runtime = "aws-lambda"` so Cloud Run mirrors single-invocation-per-sandbox isolation (`:8080` ingress + `:9001` Lambda Runtime/Extensions/Telemetry API) and safely translates Eventarc `%2B` encoded attributes.
-- **SQS Visibility-Timeout Heartbeat CPU (`cpu_idle = false`)**: [`//terraform/modules/aws-sqs-sns`](../../terraform/modules/aws-sqs-sns/README.md) sets `cpu_idle = false` in [`terraform/modules/_shared`](../../terraform/modules/_shared/README.md) so background Pub/Sub lease extension (`ModifyAckDeadline`) never stalls between HTTP requests, and provisions the custom `pubsub.subscriptions.seek` IAM role for queue purging.
+- **SQS Visibility-Timeout Heartbeat CPU (`cpu_idle = false`)**: [`//terraform/modules/aws-sqs-sns`](../../terraform/modules/aws-sqs-sns/README.md) sets `cpu_idle = false` in [`terraform/modules/_shared`](../../terraform/modules/_shared/README.md) so background Pub/Sub lease extension (`ModifyAckDeadline`) never stalls between HTTP requests, and provisions the custom `pubsub.subscriptions.consume` / `pubsub.subscriptions.get` IAM role for queue purging via timestamp-based Seek.
 - **S3 `aws-chunked` & Tagging Parity**: [`//terraform/modules/aws-s3-advanced`](../../terraform/modules/aws-s3-advanced/README.md) strips `aws-chunked` from `Content-Encoding` during streaming uploads (`O(1)` heap up to `5 GiB`) and returns HTTP `200 <Tagging><TagSet/></Tagging>` for untagged objects.
 
 ```hcl

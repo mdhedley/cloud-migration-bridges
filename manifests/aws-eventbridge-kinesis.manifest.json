@@ -89,7 +89,7 @@
         "eventarcpublishing.googleapis.com",
         "pubsub.googleapis.com"
       ],
-      "whenToUse": "Default serverless event routing (CloudEvents v1.0) and partition-ordered streaming up to 31-day message retention with zero shard management (Kinesis Seek replay uses a Terraform custom IAM role granting pubsub.subscriptions.seek).",
+      "whenToUse": "Default serverless event routing (CloudEvents v1.0) and partition-ordered streaming up to 31-day message retention with zero shard management (Kinesis timestamp-based Seek replay uses a Terraform custom IAM role granting pubsub.subscriptions.consume and pubsub.subscriptions.get).",
       "leastPrivilegeIamRoles": [
         "roles/eventarc.publisher",
         "roles/pubsub.publisher",

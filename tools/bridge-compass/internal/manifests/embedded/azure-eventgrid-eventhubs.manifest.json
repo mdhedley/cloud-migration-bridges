@@ -89,7 +89,7 @@
         "eventarcpublishing.googleapis.com",
         "pubsub.googleapis.com"
       ],
-      "whenToUse": "Default zero-ops CloudEvents routing (Event Grid Custom Topics, Domains & Namespaces Pull Delivery) and multi-subscriber telemetry streaming (Event Hubs Consumer Groups mapped 1:1 to Pub/Sub Subscriptions; replay uses a Terraform custom IAM role granting pubsub.subscriptions.seek).",
+      "whenToUse": "Default zero-ops CloudEvents routing (Event Grid Custom Topics, Domains & Namespaces Pull Delivery) and multi-subscriber telemetry streaming (Event Hubs Consumer Groups mapped 1:1 to Pub/Sub Subscriptions; timestamp-based replay uses a Terraform custom IAM role granting pubsub.subscriptions.consume and pubsub.subscriptions.get).",
       "leastPrivilegeIamRoles": [
         "roles/eventarc.publisher",
         "roles/pubsub.publisher",

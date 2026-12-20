@@ -1439,7 +1439,7 @@
             "eventarcpublishing.googleapis.com",
             "pubsub.googleapis.com"
           ],
-          "whenToUse": "Default serverless event routing (CloudEvents v1.0) and partition-ordered streaming up to 31-day message retention with zero shard management (Kinesis Seek replay uses a Terraform custom IAM role granting pubsub.subscriptions.seek).",
+          "whenToUse": "Default serverless event routing (CloudEvents v1.0) and partition-ordered streaming up to 31-day message retention with zero shard management (Kinesis timestamp-based Seek replay uses a Terraform custom IAM role granting pubsub.subscriptions.consume and pubsub.subscriptions.get).",
           "leastPrivilegeIamRoles": [
             "roles/eventarc.publisher",
             "roles/pubsub.publisher",
@@ -1810,7 +1810,7 @@
           "gcpServices": [
             "pubsub.googleapis.com"
           ],
-          "whenToUse": "Default high-throughput asynchronous queues, SNS fan-out topics, subscription filter policies, FIFO ordering keys (.fifo), PurgeQueue Seek (via Terraform custom IAM role granting pubsub.subscriptions.seek), and dead-letter topics.",
+          "whenToUse": "Default high-throughput asynchronous queues, SNS fan-out topics, subscription filter policies, FIFO ordering keys (.fifo), PurgeQueue timestamp-based Seek (via Terraform custom IAM role granting pubsub.subscriptions.consume and pubsub.subscriptions.get), and dead-letter topics.",
           "leastPrivilegeIamRoles": [
             "roles/pubsub.publisher",
             "roles/pubsub.subscriber",
@@ -2107,7 +2107,7 @@
           "plane": "data",
           "status": "supported",
           "gcpMapping": "Pub/Sub Seek subscription to current timestamp (SeekRequest.time = now) with 60-second PurgeQueueInProgress (HTTP 403) cooldown guard.",
-          "notes": "Requires the Terraform custom IAM role granting pubsub.subscriptions.consume, pubsub.subscriptions.get, and pubsub.subscriptions.seek."
+          "notes": "Requires the Terraform custom IAM role granting pubsub.subscriptions.consume and pubsub.subscriptions.get (GCP IAM uses pubsub.subscriptions.consume for timestamp-based Seek)."
         },
         {
           "operation": "CreateTopic",
@@ -2836,7 +2836,7 @@
             "eventarcpublishing.googleapis.com",
             "pubsub.googleapis.com"
           ],
-          "whenToUse": "Default zero-ops CloudEvents routing (Event Grid Custom Topics, Domains & Namespaces Pull Delivery) and multi-subscriber telemetry streaming (Event Hubs Consumer Groups mapped 1:1 to Pub/Sub Subscriptions; replay uses a Terraform custom IAM role granting pubsub.subscriptions.seek).",
+          "whenToUse": "Default zero-ops CloudEvents routing (Event Grid Custom Topics, Domains & Namespaces Pull Delivery) and multi-subscriber telemetry streaming (Event Hubs Consumer Groups mapped 1:1 to Pub/Sub Subscriptions; timestamp-based replay uses a Terraform custom IAM role granting pubsub.subscriptions.consume and pubsub.subscriptions.get).",
           "leastPrivilegeIamRoles": [
             "roles/eventarc.publisher",
             "roles/pubsub.publisher",
@@ -6865,7 +6865,7 @@
               "gcpServices": [
                 "pubsub.googleapis.com"
               ],
-              "whenToUse": "Default high-throughput asynchronous queues, SNS fan-out topics, subscription filter policies, FIFO ordering keys (.fifo), PurgeQueue Seek (via Terraform custom IAM role granting pubsub.subscriptions.seek), and dead-letter topics.",
+              "whenToUse": "Default high-throughput asynchronous queues, SNS fan-out topics, subscription filter policies, FIFO ordering keys (.fifo), PurgeQueue timestamp-based Seek (via Terraform custom IAM role granting pubsub.subscriptions.consume and pubsub.subscriptions.get), and dead-letter topics.",
               "leastPrivilegeIamRoles": [
                 "roles/pubsub.publisher",
                 "roles/pubsub.subscriber",
@@ -7187,7 +7187,7 @@
                 "eventarcpublishing.googleapis.com",
                 "pubsub.googleapis.com"
               ],
-              "whenToUse": "Default serverless event routing (CloudEvents v1.0) and partition-ordered streaming up to 31-day message retention with zero shard management (Kinesis Seek replay uses a Terraform custom IAM role granting pubsub.subscriptions.seek).",
+              "whenToUse": "Default serverless event routing (CloudEvents v1.0) and partition-ordered streaming up to 31-day message retention with zero shard management (Kinesis timestamp-based Seek replay uses a Terraform custom IAM role granting pubsub.subscriptions.consume and pubsub.subscriptions.get).",
               "leastPrivilegeIamRoles": [
                 "roles/eventarc.publisher",
                 "roles/pubsub.publisher",
@@ -7355,7 +7355,7 @@
                 "eventarcpublishing.googleapis.com",
                 "pubsub.googleapis.com"
               ],
-              "whenToUse": "Default zero-ops CloudEvents routing (Event Grid Custom Topics, Domains & Namespaces Pull Delivery) and multi-subscriber telemetry streaming (Event Hubs Consumer Groups mapped 1:1 to Pub/Sub Subscriptions; replay uses a Terraform custom IAM role granting pubsub.subscriptions.seek).",
+              "whenToUse": "Default zero-ops CloudEvents routing (Event Grid Custom Topics, Domains & Namespaces Pull Delivery) and multi-subscriber telemetry streaming (Event Hubs Consumer Groups mapped 1:1 to Pub/Sub Subscriptions; timestamp-based replay uses a Terraform custom IAM role granting pubsub.subscriptions.consume and pubsub.subscriptions.get).",
               "leastPrivilegeIamRoles": [
                 "roles/eventarc.publisher",
                 "roles/pubsub.publisher",
@@ -7506,7 +7506,7 @@
                 "eventarcpublishing.googleapis.com",
                 "pubsub.googleapis.com"
               ],
-              "whenToUse": "Default serverless event routing (CloudEvents v1.0) and partition-ordered streaming up to 31-day message retention with zero shard management (Kinesis Seek replay uses a Terraform custom IAM role granting pubsub.subscriptions.seek).",
+              "whenToUse": "Default serverless event routing (CloudEvents v1.0) and partition-ordered streaming up to 31-day message retention with zero shard management (Kinesis timestamp-based Seek replay uses a Terraform custom IAM role granting pubsub.subscriptions.consume and pubsub.subscriptions.get).",
               "leastPrivilegeIamRoles": [
                 "roles/eventarc.publisher",
                 "roles/pubsub.publisher",
@@ -7676,7 +7676,7 @@
                 "eventarcpublishing.googleapis.com",
                 "pubsub.googleapis.com"
               ],
-              "whenToUse": "Default zero-ops CloudEvents routing (Event Grid Custom Topics, Domains & Namespaces Pull Delivery) and multi-subscriber telemetry streaming (Event Hubs Consumer Groups mapped 1:1 to Pub/Sub Subscriptions; replay uses a Terraform custom IAM role granting pubsub.subscriptions.seek).",
+              "whenToUse": "Default zero-ops CloudEvents routing (Event Grid Custom Topics, Domains & Namespaces Pull Delivery) and multi-subscriber telemetry streaming (Event Hubs Consumer Groups mapped 1:1 to Pub/Sub Subscriptions; timestamp-based replay uses a Terraform custom IAM role granting pubsub.subscriptions.consume and pubsub.subscriptions.get).",
               "leastPrivilegeIamRoles": [
                 "roles/eventarc.publisher",
                 "roles/pubsub.publisher",
@@ -9470,7 +9470,7 @@
             },
             {
               "name": "enable_pubsub_seek_role",
-              "description": "When true, creates a least-privilege custom IAM role granting pubsub.subscriptions.consume, pubsub.subscriptions.get, and pubsub.subscriptions.seek.",
+              "description": "When true, creates a least-privilege custom IAM role granting pubsub.subscriptions.consume and pubsub.subscriptions.get (GCP IAM uses pubsub.subscriptions.consume for timestamp-based Seek).",
               "type": "bool",
               "required": false,
               "default": "false"
