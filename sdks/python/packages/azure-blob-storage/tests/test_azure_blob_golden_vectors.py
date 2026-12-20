@@ -3,6 +3,8 @@ from __future__ import annotations
 import base64
 import json
 from pathlib import Path
+from typing import Any, cast
+
 import pytest
 
 from cloud_migration_bridges.azure.blob import (
@@ -55,7 +57,7 @@ def test_tier_a_golden_vectors() -> None:
         def bucket(self, _name: str) -> _DummyBucket:
             return _DummyBucket()
 
-    blob_client = BlobServiceClient(native_client=_DummyStorageClient()).get_container_client("c").get_blob_client("b")
+    blob_client = BlobServiceClient(native_client=cast(Any, _DummyStorageClient())).get_container_client("c").get_blob_client("b")
     for c in vec["pageRangeValidation"]:
         length = c["length"]
         data = b"\x00" * length if length > 0 else b""

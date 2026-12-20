@@ -194,14 +194,14 @@ class KernelInstance:
         instance = linker.instantiate(store, module)
         exports = instance.exports(store)
 
-        init_fn = exports["_initialize"]
+        init_fn: Any = exports["_initialize"]
         init_fn(store)
 
         self._store = store
         self._memory: wasmtime.Memory = exports["memory"]  # type: ignore[assignment]
-        self._alloc = exports["alloc"]
-        self._free = exports["free"]
-        self._live_alloc_count = exports["live_alloc_count"]
+        self._alloc: Any = exports["alloc"]
+        self._free: Any = exports["free"]
+        self._live_alloc_count: Any = exports["live_alloc_count"]
         self._scratch_ptr: int = int(exports["get_scratch_buf"](store))  # type: ignore[operator]
         self._fns: dict[str, Any] = {
             "compile_query": exports["compile_query"],
