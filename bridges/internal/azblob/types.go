@@ -14,6 +14,7 @@ const DefaultAzureVersion = "2024-11-04"
 var (
 	errInvalidPageRange   = errors.New("page range must be 512-byte aligned and within blob bounds")
 	errInvalidBlockID     = errors.New("invalid base64 block id")
+	errInvalidBlobType    = errors.New("invalid blob type for operation")
 	errInvalidCopySource  = errors.New("invalid or forbidden copy source URL")
 	errAppendPosMismatch  = errors.New("append position condition not met")
 	errAppendMaxExceeded  = errors.New("max blob size condition not met")

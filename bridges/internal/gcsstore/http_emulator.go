@@ -756,8 +756,8 @@ func (h *HTTPEmulatorBackend) PutObject(ctx context.Context, in PutObjectInput) 
 		until := time.Now().UTC().AddDate(bInfo.ObjectLock.DefaultYears, 0, bInfo.ObjectLock.DefaultDays)
 		ret = &ObjectRetention{Mode: bInfo.ObjectLock.DefaultMode, RetainUntil: until}
 	}
-	sendIfGenMatchZero := !isStaging && (in.IfGenerationMatchZero ||
-		(!in.BypassPrecondition && in.IfMatch == "" && in.IfUnmodifiedSince == "" && strings.TrimSpace(in.IfNoneMatch) == "*"))
+	sendIfGenMatchZero := in.IfGenerationMatchZero ||
+		(!isStaging && !in.BypassPrecondition && in.IfMatch == "" && in.IfUnmodifiedSince == "" && strings.TrimSpace(in.IfNoneMatch) == "*")
 
 	src := in.Body
 	if src == nil {
@@ -846,6 +846,11 @@ func (h *HTTPEmulatorBackend) PutObject(ctx context.Context, in PutObjectInput) 
 		u := fmt.Sprintf("%s/upload/storage/v1/b/%s/o?uploadType=multipart", h.baseURL, url.PathEscape(in.Bucket))
 		if sendIfGenMatchZero {
 			u += "&ifGenerationMatch=0"
+		} else if in.IfGenerationMatch != nil {
+			u += fmt.Sprintf("&ifGenerationMatch=%d", *in.IfGenerationMatch)
+		}
+		if in.IfMetagenerationMatch != nil {
+			u += fmt.Sprintf("&ifMetagenerationMatch=%d", *in.IfMetagenerationMatch)
 		}
 		resp, err := h.doReq(ctx, http.MethodPost, u, mpBody, map[string]string{
 			"Content-Type": "multipart/related; boundary=" + mw.Boundary(),
@@ -922,6 +927,11 @@ func (h *HTTPEmulatorBackend) PutObject(ctx context.Context, in PutObjectInput) 
 		h.baseURL, url.PathEscape(in.Bucket), url.QueryEscape(in.Name))
 	if sendIfGenMatchZero {
 		u += "&ifGenerationMatch=0"
+	} else if in.IfGenerationMatch != nil {
+		u += fmt.Sprintf("&ifGenerationMatch=%d", *in.IfGenerationMatch)
+	}
+	if in.IfMetagenerationMatch != nil {
+		u += fmt.Sprintf("&ifMetagenerationMatch=%d", *in.IfMetagenerationMatch)
 	}
 	resp, err := h.doReq(ctx, http.MethodPost, u, pr, map[string]string{"Content-Type": ct})
 	if err != nil {
@@ -1043,10 +1053,10 @@ func (h *HTTPEmulatorBackend) rewriteObjectStorageClass(ctx context.Context, buc
 	}
 }
 
-func (h *HTTPEmulatorBackend) patchObjectMetadata(ctx context.Context, bucket, name, contentType string, meta, prevMeta map[string]string) (gcsObjectJSON, error) {
+func (h *HTTPEmulatorBackend) patchObjectMetadata(ctx context.Context, bucket, name, contentType string, meta, prevMeta map[string]string, ifMetagenerationMatch ...int64) (gcsObjectJSON, error) {
 	ctx, cancel := withControlTimeout(ctx)
 	defer cancel()
-	metaPatch := make(map[string]any, len(meta)+len(prevMeta))
+	metaPatch := make(map[string]any)
 	var deletedKeys []string
 	for k := range prevMeta {
 		if _, ok := meta[k]; !ok && (!strings.HasPrefix(k, "_bridge_") || isManagedBridgeMetaKey(k)) {
@@ -1069,6 +1079,9 @@ func (h *HTTPEmulatorBackend) patchObjectMetadata(ctx context.Context, bucket, n
 	}
 	raw, _ := json.Marshal(patch)
 	u := fmt.Sprintf("%s/storage/v1/b/%s/o/%s", h.baseURL, url.PathEscape(bucket), url.PathEscape(name))
+	if len(ifMetagenerationMatch) > 0 {
+		u += fmt.Sprintf("?ifMetagenerationMatch=%d", ifMetagenerationMatch[0])
+	}
 	resp, err := h.doReq(ctx, http.MethodPatch, u, bytes.NewReader(raw), map[string]string{"Content-Type": "application/json"})
 	if err != nil {
 		return gcsObjectJSON{}, err
@@ -1092,7 +1105,7 @@ func (h *HTTPEmulatorBackend) patchObjectMetadata(ctx context.Context, bucket, n
 			}
 		}
 		if needsPut {
-			fullMeta := make(map[string]string, len(meta)+len(prevMeta))
+			fullMeta := make(map[string]string)
 			for k, v := range prevMeta {
 				if strings.HasPrefix(k, "_bridge_") && !isManagedBridgeMetaKey(k) {
 					fullMeta[k] = v
@@ -1394,6 +1407,9 @@ func (h *HTTPEmulatorBackend) ComposeObjects(ctx context.Context, in ComposeInpu
 		if in.StorageClass != "" {
 			destObj["storageClass"] = in.StorageClass
 		}
+		if len(in.Metadata) > 0 {
+			destObj["metadata"] = cloneMap(in.Metadata)
+		}
 		reqBody, _ := json.Marshal(map[string]any{
 			"sourceObjects": srcs,
 			"destination":   destObj,
@@ -1526,6 +1542,9 @@ func (h *HTTPEmulatorBackend) UpdateObject(ctx context.Context, in UpdateObjectI
 	if err != nil {
 		return ObjectMetadata{}, err
 	}
+	if in.IfMetagenerationMatch != nil && cur.Metageneration != *in.IfMetagenerationMatch {
+		return ObjectMetadata{}, ErrPreconditionFailed
+	}
 	now := time.Now().UTC()
 	if in.ReplaceMetadata {
 		cur.Metadata = cloneMap(in.Metadata)
@@ -1596,7 +1615,12 @@ func (h *HTTPEmulatorBackend) UpdateObject(ctx context.Context, in UpdateObjectI
 	} else if scAux := rawMeta[metaStorageClass]; scAux != "" {
 		metaMap[metaStorageClass] = scAux
 	}
-	patched, err := h.patchObjectMetadata(ctx, in.Bucket, in.Name, cur.ContentType, metaMap, rawMeta)
+	var patched gcsObjectJSON
+	if in.IfMetagenerationMatch != nil {
+		patched, err = h.patchObjectMetadata(ctx, in.Bucket, in.Name, cur.ContentType, metaMap, rawMeta, *in.IfMetagenerationMatch)
+	} else {
+		patched, err = h.patchObjectMetadata(ctx, in.Bucket, in.Name, cur.ContentType, metaMap, rawMeta)
+	}
 	if err != nil {
 		return ObjectMetadata{}, err
 	}
@@ -1787,7 +1811,7 @@ func encodeAuxMetadata(
 	metagen int64,
 	s3StorageClass string,
 ) map[string]string {
-	out := make(map[string]string, len(userMeta)+len(tags)+13)
+	out := make(map[string]string)
 	for k, v := range userMeta {
 		out[k] = v
 	}

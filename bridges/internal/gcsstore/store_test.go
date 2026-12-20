@@ -2298,3 +2298,182 @@ func TestHTTPEmulatorBackendPatchNullFallbackToPutPropagatesError(t *testing.T) 
 		t.Fatalf("expected PUT fallback error message, got: %v", err)
 	}
 }
+
+func TestStagingCASAndMetagenerationMatch(t *testing.T) {
+	ctx := context.Background()
+	mem := NewMemoryBackend()
+	if _, err := mem.CreateBucket(ctx, "bkt", false); err != nil {
+		t.Fatalf("CreateBucket: %v", err)
+	}
+	stagingName := StagingPrefix + "leases/b/obj"
+	m1, err := mem.PutObject(ctx, PutObjectInput{
+		Bucket:                "bkt",
+		Name:                  stagingName,
+		Body:                  strings.NewReader(""),
+		Metadata:              map[string]string{"v": "1"},
+		IfGenerationMatchZero: true,
+	})
+	if err != nil {
+		t.Fatalf("first staging IfGenerationMatchZero: %v", err)
+	}
+	if _, err := mem.PutObject(ctx, PutObjectInput{
+		Bucket:                "bkt",
+		Name:                  stagingName,
+		Body:                  strings.NewReader(""),
+		Metadata:              map[string]string{"v": "2"},
+		IfGenerationMatchZero: true,
+	}); !errors.Is(err, ErrPreconditionFailed) {
+		t.Fatalf("duplicate staging IfGenerationMatchZero = %v, want ErrPreconditionFailed", err)
+	}
+	staleMG := m1.Metageneration + 99
+	if _, err := mem.UpdateObject(ctx, UpdateObjectInput{
+		Bucket:                "bkt",
+		Name:                  stagingName,
+		ReplaceMetadata:       true,
+		Metadata:              map[string]string{"v": "stale"},
+		IfMetagenerationMatch: &staleMG,
+	}); !errors.Is(err, ErrPreconditionFailed) {
+		t.Fatalf("stale UpdateObject IfMetagenerationMatch = %v, want ErrPreconditionFailed", err)
+	}
+	mg1 := m1.Metageneration
+	m2, err := mem.UpdateObject(ctx, UpdateObjectInput{
+		Bucket:                "bkt",
+		Name:                  stagingName,
+		ReplaceMetadata:       true,
+		Metadata:              map[string]string{"v": "2"},
+		IfMetagenerationMatch: &mg1,
+	})
+	if err != nil || m2.Metageneration <= mg1 {
+		t.Fatalf("matching UpdateObject IfMetagenerationMatch = (%+v, %v)", m2, err)
+	}
+
+	// Verify HTTPEmulatorBackend forwards ifGenerationMatch=0 on staging and ifMetagenerationMatch on PATCH.
+	var gotGenMatch, gotMetaMatch string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/storage/v1/b/bkt/o/"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":         "bkt",
+				"name":           stagingName,
+				"generation":     "1",
+				"metageneration": "3",
+				"size":           "0",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/storage/v1/b/bkt":
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "bkt"})
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/upload/storage/v1/b/bkt/o"):
+			gotGenMatch = r.URL.Query().Get("ifGenerationMatch")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":         "bkt",
+				"name":           stagingName,
+				"generation":     "1",
+				"metageneration": "1",
+				"size":           "0",
+			})
+		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/storage/v1/b/bkt/o/"):
+			gotMetaMatch = r.URL.Query().Get("ifMetagenerationMatch")
+			if gotMetaMatch != "3" {
+				w.WriteHeader(http.StatusPreconditionFailed)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":         "bkt",
+				"name":           stagingName,
+				"generation":     "1",
+				"metageneration": "4",
+				"size":           "0",
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	hb := NewHTTPEmulatorBackend(srv.URL, "test-proj", nil)
+	if _, err := hb.PutObject(ctx, PutObjectInput{
+		Bucket:                "bkt",
+		Name:                  stagingName,
+		Body:                  strings.NewReader(""),
+		IfGenerationMatchZero: true,
+	}); err != nil {
+		t.Fatalf("HTTP staging PutObject: %v", err)
+	}
+	if gotGenMatch != "0" {
+		t.Fatalf("expected ifGenerationMatch=0 query param on staging upload, got %q", gotGenMatch)
+	}
+	mg3 := int64(3)
+	if _, err := hb.UpdateObject(ctx, UpdateObjectInput{
+		Bucket:                "bkt",
+		Name:                  stagingName,
+		ReplaceMetadata:       true,
+		Metadata:              map[string]string{"v": "3"},
+		IfMetagenerationMatch: &mg3,
+	}); err != nil {
+		t.Fatalf("HTTP UpdateObject IfMetagenerationMatch: %v", err)
+	}
+	if gotMetaMatch != "3" {
+		t.Fatalf("expected ifMetagenerationMatch=3 query param on PATCH, got %q", gotMetaMatch)
+	}
+}
+
+func TestComposeSendsDestinationMetadataAtomically(t *testing.T) {
+	var gotDestMeta map[string]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/storage/v1/b/bkt":
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "bkt"})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/compose"):
+			var req struct {
+				Destination struct {
+					Metadata map[string]string `json:"metadata"`
+				} `json:"destination"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			gotDestMeta = req.Destination.Metadata
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":         "bkt",
+				"name":           "dst",
+				"generation":     "2",
+				"metageneration": "1",
+				"size":           "0",
+				"contentType":    "application/octet-stream",
+			})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/storage/v1/b/bkt/o/dst"):
+			if r.URL.Query().Get("alt") == "media" {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":         "bkt",
+				"name":           "dst",
+				"generation":     "2",
+				"metageneration": "1",
+				"size":           "0",
+			})
+		case r.Method == http.MethodPatch:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bucket":         "bkt",
+				"name":           "dst",
+				"generation":     "2",
+				"metageneration": "2",
+				"size":           "0",
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	hb := NewHTTPEmulatorBackend(srv.URL, "test-proj", nil)
+	if _, err := hb.ComposeObjects(context.Background(), ComposeInput{
+		Bucket:   "bkt",
+		DestName: "dst",
+		Sources:  []ComposeSource{{Bucket: "bkt", Name: "s1"}},
+		Metadata: map[string]string{"x-bridge-blob-type": "AppendBlob"},
+	}); err != nil {
+		t.Fatalf("ComposeObjects: %v", err)
+	}
+	if gotDestMeta["x-bridge-blob-type"] != "AppendBlob" {
+		t.Fatalf("expected destination.metadata x-bridge-blob-type=AppendBlob on compose, got %#v", gotDestMeta)
+	}
+}
