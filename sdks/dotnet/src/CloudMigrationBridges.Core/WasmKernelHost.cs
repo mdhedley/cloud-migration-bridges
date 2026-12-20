@@ -237,11 +237,18 @@ public sealed class KernelInstance : IDisposable
             }
             else
             {
+                const int maxLiveAllocBytes = 64 * 1024 * 1024; // Mirrors abi.MaxLiveAllocBytes (64 MiB)
+                if (request.Length > maxLiveAllocBytes)
+                {
+                    throw new OutOfMemoryException(
+                        $"Wasm kernel request size {request.Length} exceeds ABI memory budget {maxLiveAllocBytes}");
+                }
                 int inPtrRaw = _alloc(request.Length);
                 uint inPtr = unchecked((uint)inPtrRaw);
                 if (inPtr == 0)
                 {
-                    throw new OutOfMemoryException($"Wasm kernel alloc({request.Length}) returned 0");
+                    throw new OutOfMemoryException(
+                        $"Wasm kernel alloc({request.Length}) returned 0 (ABI memory budget exceeded)");
                 }
                 try
                 {

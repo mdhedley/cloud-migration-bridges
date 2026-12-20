@@ -74,7 +74,7 @@ func (h *Handler) handleCloudWatchPutMetricData(w http.ResponseWriter, r *http.R
 		return &errmap.DomainError{Kind: errmap.KindInvalidArgument, Code: "SerializationException", HTTPStatus: http.StatusBadRequest, Message: "Failed reading request body."}
 	}
 	if len(body) > maxRequestBodyBytes {
-		return &errmap.DomainError{Kind: errmap.KindPayloadTooLarge, Code: "ValidationException", HTTPStatus: http.StatusBadRequest, Message: "Request body too large."}
+		return &errmap.DomainError{Kind: errmap.KindPayloadTooLarge, Code: "RequestEntityTooLarge", HTTPStatus: http.StatusRequestEntityTooLarge, Message: "Request body too large."}
 	}
 
 	var req cwPutMetricDataRequest

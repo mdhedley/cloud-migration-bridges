@@ -9,6 +9,7 @@ from cloud_migration_bridges.secrets_kms import (
     PrincipalCache,
     canonical_aad,
     normalize_secret_name,
+    parse_json_object_payload,
     resolve_secret_version_ref,
     validate_delete_secret_window,
     unwrap_gkms,
@@ -105,3 +106,11 @@ def test_tier_a_golden_vectors() -> None:
                 resolve_secret_version_ref(c["versionId"], c["versionStage"], c["enabledVersions"])
                 == c["expectedVersion"]
             ), c["name"]
+
+    for c in vec["jsonObjectPayloadValidation"]:
+        if c["expectError"]:
+            with pytest.raises(ValueError):
+                parse_json_object_payload(c["raw"])
+        else:
+            parsed = parse_json_object_payload(c["raw"])
+            assert isinstance(parsed, dict), c["name"]

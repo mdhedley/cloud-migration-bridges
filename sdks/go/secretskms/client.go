@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"sort"
@@ -186,6 +187,29 @@ func UnwrapGKMS(blob []byte) (keyName string, ct []byte, err error) {
 		return "", nil, ErrBadCipher
 	}
 	return string(rest[:sep]), rest[sep+1:], nil
+}
+
+// ParseJSONObjectPayload strictly parses raw as a single JSON object (treating
+// empty/whitespace-only payloads as an empty object) and rejects malformed JSON,
+// non-object values, and trailing tokens.
+func ParseJSONObjectPayload(raw []byte) (map[string]any, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return map[string]any{}, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	var out map[string]any
+	if err := dec.Decode(&out); err != nil {
+		return nil, fmt.Errorf("secretskms: malformed JSON payload: %w", err)
+	}
+	if out == nil {
+		return nil, errors.New("secretskms: JSON payload must be an object")
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return nil, errors.New("secretskms: unexpected trailing data after JSON object")
+	}
+	return out, nil
 }
 
 type cacheEntry struct {

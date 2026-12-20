@@ -46,6 +46,18 @@ public final class BlobBridgeChecksums {
         }
     }
 
+    public static final long MAX_RANGE_CRC64_BYTES = 4L * 1024L * 1024L;
+
+    public static void validateRangeCrc64Length(long length) {
+        if (length <= 0L || length > MAX_RANGE_CRC64_BYTES) {
+            throw new IllegalArgumentException(
+                    "x-ms-range-get-content-crc64 requires range length in [1, "
+                            + MAX_RANGE_CRC64_BYTES
+                            + "], got "
+                            + length);
+        }
+    }
+
     public static String safeBlockId(String blockId) {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(blockId.getBytes(StandardCharsets.UTF_8));
     }

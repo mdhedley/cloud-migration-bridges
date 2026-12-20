@@ -152,5 +152,18 @@ final class GoldenVectorTest {
                         name);
             }
         }
+
+        for (JsonNode c : vec.get("jsonObjectPayloadValidation")) {
+            String raw = c.get("raw").asText();
+            String name = c.get("name").asText();
+            if (c.get("expectError").asBoolean()) {
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> SecretsKmsCrypto.parseJsonObjectPayload(raw),
+                        name);
+            } else {
+                SecretsKmsCrypto.parseJsonObjectPayload(raw);
+            }
+        }
     }
 }

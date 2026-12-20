@@ -39,7 +39,17 @@ import (
 const (
 	streamBufSize       = 64 * 1024
 	maxBlockOrPageBytes = 4 * 1024 * 1024
+	MaxRangeCRC64Bytes  = int64(4 << 20) // Azure Blob Get Blob x-ms-range-get-content-crc64 4 MiB cap
 )
+
+// ValidateRangeCRC64Length verifies that a range requested with
+// x-ms-range-get-content-crc64=true is positive and within Azure's 4 MiB cap.
+func ValidateRangeCRC64Length(length int64) error {
+	if length <= 0 || length > MaxRangeCRC64Bytes {
+		return fmt.Errorf("x-ms-range-get-content-crc64 requires a range length in [1, %d], got %d", MaxRangeCRC64Bytes, length)
+	}
+	return nil
+}
 
 var crc64Table = crc64.MakeTable(protocol.CRC64NVMEPoly)
 
@@ -1361,10 +1371,23 @@ func (h *Handler) handleGetOrHeadBlob(w http.ResponseWriter, r *http.Request, co
 	if got.PartialRange {
 		rangeLen = got.RangeEnd - got.RangeStart + 1
 		if strings.EqualFold(r.Header.Get("x-ms-range-get-content-crc64"), "true") {
-			raw, _ := io.ReadAll(got.Body)
+			if verr := ValidateRangeCRC64Length(rangeLen); verr != nil {
+				h.writeXMLErr(w, r, http.StatusBadRequest, "InvalidHeaderValue", verr.Error())
+				return
+			}
+			raw, rerr := io.ReadAll(io.LimitReader(got.Body, MaxRangeCRC64Bytes+1))
+			if rerr != nil {
+				h.writeStoreErr(w, r, cont, rerr)
+				return
+			}
+			if int64(len(raw)) > MaxRangeCRC64Bytes {
+				h.writeXMLErr(w, r, http.StatusBadRequest, "InvalidHeaderValue", fmt.Sprintf("Range body exceeds maximum %d bytes for x-ms-range-get-content-crc64.", MaxRangeCRC64Bytes))
+				return
+			}
 			var b [8]byte
 			binary.LittleEndian.PutUint64(b[:], crc64.Checksum(raw, crc64Table))
 			rangeCRC64 = base64.StdEncoding.EncodeToString(b[:])
+			rangeLen = int64(len(raw))
 			bodyBytes = io.NopCloser(bytes.NewReader(raw))
 		}
 	}

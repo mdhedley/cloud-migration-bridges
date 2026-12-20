@@ -58,5 +58,18 @@ final class GoldenVectorTest {
                 }
             }
         }
+
+        for (JsonNode c : vec.get("rangeCrc64Validation")) {
+            long length = c.get("length").asLong();
+            String name = c.get("name").asText();
+            if (c.get("expectError").asBoolean()) {
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> BlobBridgeChecksums.validateRangeCrc64Length(length),
+                        name);
+            } else {
+                assertDoesNotThrow(() -> BlobBridgeChecksums.validateRangeCrc64Length(length), name);
+            }
+        }
     }
 }

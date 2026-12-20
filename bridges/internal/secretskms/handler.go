@@ -1,6 +1,7 @@
 package secretskms
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -433,17 +434,61 @@ func (h *Handler) invalidateResource(ns, resource string) {
 // AWS Secrets Manager
 // ---------------------------------------------------------------------------
 
+const maxSecretsJSONBodyBytes int64 = 1 << 20
+
+// ParseJSONObjectPayload strictly parses raw as a single JSON object (treating
+// empty/whitespace-only payloads as an empty object) and rejects malformed JSON,
+// non-object values, and trailing tokens.
+func ParseJSONObjectPayload(raw []byte) (map[string]any, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return map[string]any{}, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	var out map[string]any
+	if err := dec.Decode(&out); err != nil {
+		return nil, fmt.Errorf("malformed JSON payload: %w", err)
+	}
+	if out == nil {
+		return nil, errors.New("JSON payload must be an object")
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return nil, errors.New("unexpected trailing data after JSON object")
+	}
+	return out, nil
+}
+
+func decodeJSONObjectBody(r *http.Request, maxBytes int64) (map[string]any, int, string, string) {
+	if r == nil || r.Body == nil {
+		return map[string]any{}, 0, "", ""
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
+	if err != nil {
+		return nil, http.StatusBadRequest, "SerializationException", "Failed to read JSON request body."
+	}
+	if int64(len(raw)) > maxBytes {
+		return nil, http.StatusRequestEntityTooLarge, "RequestEntityTooLarge", fmt.Sprintf("Request body exceeds maximum size of %d bytes.", maxBytes)
+	}
+	req, perr := ParseJSONObjectPayload(raw)
+	if perr != nil {
+		return nil, http.StatusBadRequest, "SerializationException", "Malformed JSON request payload."
+	}
+	return req, 0, "", ""
+}
+
 func (h *Handler) handleSecretsManager(w http.ResponseWriter, r *http.Request, op string) {
 	ctx := r.Context()
+	smOpts := protocol.AWSJSONResponseOptions{Version: "1.1"}
 	principal, err := h.resolvePrincipal(ctx, r, false)
 	if err != nil {
-		writeAWSJSONErrWithOrigin(w, http.StatusUnauthorized, "InvalidIdentityToken", errmap.SanitizeWireMessage(err.Error()), protocol.AWSJSONResponseOptions{Version: "1.1"}, errmap.OriginBridgeAuth)
+		writeAWSJSONErrWithOrigin(w, http.StatusUnauthorized, "InvalidIdentityToken", errmap.SanitizeWireMessage(err.Error()), smOpts, errmap.OriginBridgeAuth)
 		return
 	}
-	var req map[string]any
-	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
-	if req == nil {
-		req = map[string]any{}
+	req, status, errCode, errMsg := decodeJSONObjectBody(r, maxSecretsJSONBodyBytes)
+	if status != 0 {
+		writeAWSJSONErrWithOrigin(w, status, errCode, errMsg, smOpts, errmap.OriginBridgeValidation)
+		return
 	}
 
 	switch op {
@@ -581,10 +626,10 @@ func (h *Handler) handleSSM(w http.ResponseWriter, r *http.Request, op string) {
 		writeAWSJSONErrWithOrigin(w, http.StatusUnauthorized, "InvalidIdentityToken", errmap.SanitizeWireMessage(err.Error()), ssmOpts, errmap.OriginBridgeAuth)
 		return
 	}
-	var req map[string]any
-	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
-	if req == nil {
-		req = map[string]any{}
+	req, status, errCode, errMsg := decodeJSONObjectBody(r, maxSecretsJSONBodyBytes)
+	if status != 0 {
+		writeAWSJSONErrWithOrigin(w, status, errCode, errMsg, ssmOpts, errmap.OriginBridgeValidation)
+		return
 	}
 
 	switch op {
@@ -690,10 +735,10 @@ func (h *Handler) handleKMS(w http.ResponseWriter, r *http.Request, op string) {
 		writeAWSJSONErrWithOrigin(w, http.StatusUnauthorized, "InvalidIdentityToken", errmap.SanitizeWireMessage(err.Error()), kmsOpts, errmap.OriginBridgeAuth)
 		return
 	}
-	var req map[string]any
-	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
-	if req == nil {
-		req = map[string]any{}
+	req, status, errCode, errMsg := decodeJSONObjectBody(r, maxSecretsJSONBodyBytes)
+	if status != 0 {
+		writeAWSJSONErrWithOrigin(w, status, errCode, errMsg, kmsOpts, errmap.OriginBridgeValidation)
+		return
 	}
 
 	switch op {
@@ -961,11 +1006,12 @@ func (h *Handler) handleKeyVault(w http.ResponseWriter, r *http.Request) {
 			action = segs[len(segs)-1]
 		}
 		if r.Method == http.MethodPost && action == "create" {
-			var req struct {
-				Kty string `json:"kty"`
+			reqMap, status, _, errMsg := decodeJSONObjectBody(r, 64*1024)
+			if status != 0 {
+				writeAzureJSONErr(w, status, "BadParameter", errMsg)
+				return
 			}
-			_ = json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req)
-			k, _ := h.backend.EnsureKVKey(ctx, name, req.Kty)
+			k, _ := h.backend.EnsureKVKey(ctx, name, strField(reqMap, "kty"))
 			writeKVJSON(w, http.StatusOK, formatKVKeyBundle(baseURL, k))
 			return
 		}

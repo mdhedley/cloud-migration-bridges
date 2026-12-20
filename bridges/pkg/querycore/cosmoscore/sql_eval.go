@@ -37,6 +37,144 @@ type evalEnv struct {
 	bindings map[string]any
 	params   map[string]any
 	origIdx  int32
+	reCache  *regexEvalCache
+}
+
+const maxCachedRegexes = 1024
+
+type regexCacheKey struct {
+	kind string
+	pat  string
+	mods string
+}
+
+type cachedRegex struct {
+	re  *regexp.Regexp
+	err error
+}
+
+type regexEvalCache struct {
+	entries  map[regexCacheKey]cachedRegex
+	compiles int
+}
+
+func newRegexEvalCache() *regexEvalCache {
+	return &regexEvalCache{
+		entries: make(map[regexCacheKey]cachedRegex),
+	}
+}
+
+func (c *regexEvalCache) getOrCompile(key regexCacheKey, compileFn func() (*regexp.Regexp, error)) (*regexp.Regexp, error) {
+	if c == nil {
+		return compileFn()
+	}
+	if hit, ok := c.entries[key]; ok {
+		return hit.re, hit.err
+	}
+	c.compiles++
+	re, err := compileFn()
+	if len(c.entries) < maxCachedRegexes {
+		c.entries[key] = cachedRegex{re: re, err: err}
+	}
+	return re, err
+}
+
+func (c *regexEvalCache) precompileQuery(q *SelectQuery, params map[string]any) {
+	if c == nil || q == nil {
+		return
+	}
+	resolveStaticString := func(expr SQLExpr) (string, bool) {
+		switch ex := expr.(type) {
+		case LiteralExpr:
+			s, ok := ex.Val.(string)
+			return s, ok
+		case ParamExpr:
+			if params != nil {
+				if v, ok := params[ex.Name]; ok {
+					s, isStr := v.(string)
+					return s, isStr
+				}
+			}
+			return "", false
+		default:
+			return "", false
+		}
+	}
+	var visit func(SQLExpr)
+	visit = func(expr SQLExpr) {
+		if expr == nil {
+			return
+		}
+		switch e := expr.(type) {
+		case CallExpr:
+			if strings.EqualFold(e.Name, "REGEXMATCH") && (len(e.Args) == 2 || len(e.Args) == 3) {
+				if pat, ok := resolveStaticString(e.Args[1]); ok {
+					mods := ""
+					modsOK := true
+					if len(e.Args) == 3 {
+						mods, modsOK = resolveStaticString(e.Args[2])
+					}
+					if modsOK {
+						_, _ = c.getOrCompile(regexCacheKey{kind: "regex", pat: pat, mods: mods}, func() (*regexp.Regexp, error) {
+							return compileCosmosRegex(pat, mods)
+						})
+					}
+				}
+			}
+			for _, arg := range e.Args {
+				visit(arg)
+			}
+		case BinaryExpr:
+			if e.Op == "LIKE" {
+				if pat, ok := resolveStaticString(e.Right); ok {
+					_, _ = c.getOrCompile(regexCacheKey{kind: "like", pat: pat}, func() (*regexp.Regexp, error) {
+						return compileSQLLikeRegex(pat)
+					})
+				}
+			}
+			visit(e.Left)
+			visit(e.Right)
+		case UnaryExpr:
+			visit(e.Expr)
+		case MemberExpr:
+			visit(e.Object)
+		case IndexExpr:
+			visit(e.Object)
+			visit(e.Index)
+		case InExpr:
+			visit(e.Left)
+			for _, item := range e.List {
+				visit(item)
+			}
+		case BetweenExpr:
+			visit(e.Expr)
+			visit(e.Low)
+			visit(e.High)
+		case ArrayLiteralExpr:
+			for _, el := range e.Elements {
+				visit(el)
+			}
+		case ObjectLiteralExpr:
+			for _, f := range e.Fields {
+				visit(f.Val)
+			}
+		}
+	}
+	visit(q.Where)
+	visit(q.FromExpr)
+	visit(q.ValueExpr)
+	for _, item := range q.Projections {
+		visit(item.Expr)
+	}
+	for _, g := range q.GroupBy {
+		visit(g)
+	}
+	for _, ob := range q.OrderBy {
+		visit(ob.Expr)
+	}
+	for _, jc := range q.Joins {
+		visit(jc.Path)
+	}
 }
 
 // SQLQueryRequest models the Cosmos SQL REST query payload.
@@ -787,12 +925,26 @@ func executeParsedCosmosSQL(
 	maxItemCount int,
 	continuation string,
 ) (results []any, matchedIndices []int32, hasIndices bool, nextContinuation string) {
+	reCache := newRegexEvalCache()
+	reCache.precompileQuery(q, params)
+	return executeParsedCosmosSQLWithCache(q, docs, params, maxItemCount, continuation, reCache)
+}
+
+func executeParsedCosmosSQLWithCache(
+	q *SelectQuery,
+	docs []map[string]any,
+	params map[string]any,
+	maxItemCount int,
+	continuation string,
+	reCache *regexEvalCache,
+) (results []any, matchedIndices []int32, hasIndices bool, nextContinuation string) {
 	var envs []evalEnv
 	for i, d := range docs {
 		baseEnv := evalEnv{
 			bindings: map[string]any{q.RootAlias: d},
 			params:   params,
 			origIdx:  int32(i),
+			reCache:  reCache,
 		}
 		if q.FromExpr != nil {
 			sub := evalSQLExpr(q.FromExpr, baseEnv)
@@ -804,7 +956,7 @@ func executeParsedCosmosSQL(
 			for _, item := range arr {
 				nb := cloneBindings(baseEnv.bindings)
 				nb[q.RootAlias] = item
-				expanded = append(expanded, evalEnv{bindings: nb, params: params, origIdx: int32(i)})
+				expanded = append(expanded, evalEnv{bindings: nb, params: params, origIdx: int32(i), reCache: reCache})
 			}
 			envs = append(envs, expanded...)
 			continue
@@ -821,7 +973,7 @@ func executeParsedCosmosSQL(
 				for _, elem := range arr {
 					nb := cloneBindings(cur.bindings)
 					nb[jc.Alias] = elem
-					nextEnvs = append(nextEnvs, evalEnv{bindings: nb, params: params, origIdx: int32(i)})
+					nextEnvs = append(nextEnvs, evalEnv{bindings: nb, params: params, origIdx: int32(i), reCache: reCache})
 				}
 			}
 			rowEnvs = nextEnvs
@@ -1368,7 +1520,7 @@ func evalBinary(e BinaryExpr, env evalEnv) any {
 		if !ok1 || !ok2 {
 			return false
 		}
-		return matchSQLLike(ls, rs)
+		return matchSQLLikeWithCache(ls, rs, env.reCache)
 	case "+", "-", "*", "/", "%":
 		if li, ok1 := ToExactInt64(lv); ok1 {
 			if ri, ok2 := ToExactInt64(rv); ok2 {
@@ -1678,12 +1830,25 @@ func evalSQLFunction(name string, args []SQLExpr, env evalEnv) any {
 		}
 		return undefinedVal
 	case "REGEXMATCH":
+		if len(args) < 2 || len(args) > 3 {
+			return false
+		}
 		s, ok1 := evalArg(0).(string)
 		pat, ok2 := evalArg(1).(string)
 		if !ok1 || !ok2 {
 			return false
 		}
-		re, err := regexp.Compile(pat)
+		mods := ""
+		if len(args) == 3 {
+			m, ok3 := evalArg(2).(string)
+			if !ok3 {
+				return false
+			}
+			mods = m
+		}
+		re, err := env.reCache.getOrCompile(regexCacheKey{kind: "regex", pat: pat, mods: mods}, func() (*regexp.Regexp, error) {
+			return compileCosmosRegex(pat, mods)
+		})
 		if err != nil {
 			return false
 		}
@@ -1985,25 +2150,125 @@ func partialObjectMatch(candidate, pattern any) bool {
 	return true
 }
 
-func matchSQLLike(s, pattern string) bool {
+func stripExtendedRegexWhitespace(pat string) string {
+	var sb strings.Builder
+	sb.Grow(len(pat))
+	inClass := false
+	classStart := false
+	escaped := false
+	inComment := false
+	for i := 0; i < len(pat); i++ {
+		ch := pat[i]
+		if inComment {
+			if ch == '\n' {
+				inComment = false
+			}
+			continue
+		}
+		if escaped {
+			sb.WriteByte(ch)
+			escaped = false
+			classStart = false
+			continue
+		}
+		if ch == '\\' {
+			sb.WriteByte(ch)
+			escaped = true
+			classStart = false
+			continue
+		}
+		if inClass {
+			sb.WriteByte(ch)
+			if ch == ']' && !classStart {
+				inClass = false
+			} else if ch == '^' && classStart {
+				// Keep classStart true so [^]...] treats ']' right after '^' as literal.
+				continue
+			} else {
+				classStart = false
+			}
+			continue
+		}
+		switch ch {
+		case '[':
+			inClass = true
+			classStart = true
+			sb.WriteByte(ch)
+		case '#':
+			inComment = true
+		case ' ', '\t', '\n', '\r', '\f', '\v':
+			// Ignore unescaped whitespace outside character classes in 'x' mode.
+		default:
+			sb.WriteByte(ch)
+		}
+	}
+	return sb.String()
+}
+
+func compileCosmosRegex(pat, mods string) (*regexp.Regexp, error) {
+	var flagI, flagM, flagS, flagX bool
+	for _, r := range mods {
+		switch r {
+		case 'i':
+			flagI = true
+		case 'm':
+			flagM = true
+		case 's':
+			flagS = true
+		case 'x':
+			flagX = true
+		default:
+			return nil, fmt.Errorf("cosmoscore: unsupported REGEXMATCH modifier %q", r)
+		}
+	}
+	if flagX {
+		pat = stripExtendedRegexWhitespace(pat)
+	}
+	var flags strings.Builder
+	if flagI {
+		flags.WriteByte('i')
+	}
+	if flagM {
+		flags.WriteByte('m')
+	}
+	if flagS {
+		flags.WriteByte('s')
+	}
+	if flags.Len() > 0 {
+		pat = "(?" + flags.String() + ")" + pat
+	}
+	return regexp.Compile(pat)
+}
+
+func compileSQLLikeRegex(pattern string) (*regexp.Regexp, error) {
 	var rb strings.Builder
-	rb.WriteString("^")
-	for i := 0; i < len(pattern); i++ {
-		switch pattern[i] {
+	rb.WriteString("(?s)^")
+	for _, ch := range pattern {
+		switch ch {
 		case '%':
 			rb.WriteString(".*")
 		case '_':
 			rb.WriteString(".")
 		default:
-			rb.WriteString(regexp.QuoteMeta(pattern[i : i+1]))
+			rb.WriteString(regexp.QuoteMeta(string(ch)))
 		}
 	}
 	rb.WriteString("$")
-	re, err := regexp.Compile(rb.String())
+	return regexp.Compile(rb.String())
+}
+
+func matchSQLLikeWithCache(s, pattern string, cache *regexEvalCache) bool {
+	re, err := cache.getOrCompile(regexCacheKey{kind: "like", pat: pattern}, func() (*regexp.Regexp, error) {
+		return compileSQLLikeRegex(pattern)
+	})
 	if err != nil {
 		return false
 	}
 	return re.MatchString(s)
+}
+
+func matchSQLLike(s, pattern string) bool {
+	return matchSQLLikeWithCache(s, pattern, nil)
 }
 
 // IsTruthy evaluates Cosmos SQL boolean truthiness.

@@ -24,9 +24,10 @@ import (
 )
 
 const (
-	CRC64NVMEPoly     uint64 = 0x9A6C9329AC4BC9B5
-	MaxComposeSources        = 32
-	StagingPrefix            = "_bridge_staging/"
+	CRC64NVMEPoly      uint64 = 0x9A6C9329AC4BC9B5
+	MaxComposeSources         = 32
+	StagingPrefix             = "_bridge_staging/"
+	MaxRangeCRC64Bytes int64  = 4 << 20
 )
 
 var crc64NVMETable = crc64.MakeTable(CRC64NVMEPoly)
@@ -35,6 +36,7 @@ var (
 	ErrContainerNotFound = errors.New("azblob: container not found")
 	ErrBlobNotFound      = errors.New("azblob: blob not found")
 	ErrInvalidPageRange  = errors.New("azblob: page range must be 512-byte aligned")
+	ErrInvalidRangeCRC64 = errors.New("azblob: x-ms-range-get-content-crc64 requires range in [1, 4194304] bytes")
 	ErrLeaseConflict     = errors.New("azblob: lease conflict")
 	ErrAccessDenied      = errors.New("azblob: access denied")
 	ErrServiceBusy       = errors.New("azblob: service busy")
@@ -51,6 +53,15 @@ func CRC64NVMEAzureBase64(data []byte) string {
 func MD5Base64(data []byte) string {
 	sum := md5.Sum(data)
 	return base64.StdEncoding.EncodeToString(sum[:])
+}
+
+// ValidateRangeCRC64Length validates that a range requested with
+// x-ms-range-get-content-crc64=true is positive and within Azure's 4 MiB cap.
+func ValidateRangeCRC64Length(length int64) error {
+	if length <= 0 || length > MaxRangeCRC64Bytes {
+		return fmt.Errorf("%w: got %d", ErrInvalidRangeCRC64, length)
+	}
+	return nil
 }
 
 // LeaseHandle tracks a blob/container lease locally.
