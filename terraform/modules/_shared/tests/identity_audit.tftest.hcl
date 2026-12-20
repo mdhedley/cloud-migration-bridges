@@ -119,8 +119,8 @@ run "audit_profile_compliance_strict_2555" {
   }
 
   assert {
-    condition     = length(google_logging_project_sink.bridge_audit) == 1 && google_logging_project_sink.bridge_audit[0].unique_writer_identity == true
-    error_message = "compliance_strict must provision the bridge.audit.v1 sink targeting the same-project audit bucket."
+    condition     = length(google_logging_project_sink.bridge_audit) == 1 && google_logging_project_sink.bridge_audit[0].unique_writer_identity == true && can(regex("resource\\.labels\\.service_name=", google_logging_project_sink.bridge_audit[0].filter)) && can(regex("resource\\.labels\\.container_name=", google_logging_project_sink.bridge_audit[0].filter))
+    error_message = "compliance_strict must provision a bridge-scoped bridge.audit.v1 sink targeting the same-project audit bucket."
   }
 
   assert {
@@ -155,6 +155,21 @@ run "audit_profile_mutations_and_denials_default" {
   assert {
     condition     = output.bridge_env_vars["SCHEMA_MODE"] == "BILINGUAL_NATIVE" && output.stage2_sdk_config.schema_mode == "BILINGUAL_NATIVE"
     error_message = "Default schema_mode must be BILINGUAL_NATIVE."
+  }
+}
+
+run "manage_project_iam_audit_config_false_skips_authoritative_audit_config" {
+  command = plan
+
+  variables {
+    audit_profile                   = "mutations_and_denials"
+    audit_config_services           = ["storage.googleapis.com", "pubsub.googleapis.com"]
+    manage_project_iam_audit_config = false
+  }
+
+  assert {
+    condition     = length(google_project_iam_audit_config.data_access) == 0
+    error_message = "manage_project_iam_audit_config = false must skip authoritative google_project_iam_audit_config resources."
   }
 }
 

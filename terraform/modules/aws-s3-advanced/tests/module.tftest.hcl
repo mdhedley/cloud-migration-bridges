@@ -10,7 +10,7 @@ run "sidecar_spec_object_lock_mpu_lifecycle_and_sts" {
     deployment_topology    = "sidecar_spec"
     auth_mode              = "FEDERATED_PRINCIPAL"
     audit_profile          = "mutations_and_denials"
-    sts_session_kms_key_id = "projects/demo-migration-proj/locations/us-central1/keyRings/ring/cryptoKeys/s3cmek"
+    sts_session_kms_key_id = "projects/demo-migration-proj/locations/us-central1/keyRings/ring/cryptoKeys/s3sts"
     labels = {
       env = "prod"
     }
@@ -54,6 +54,11 @@ run "sidecar_spec_object_lock_mpu_lifecycle_and_sts" {
   assert {
     condition     = google_storage_bucket.s3_bucket["worm-ledger"].labels["env"] == "prod" && google_storage_bucket.s3_bucket["worm-ledger"].labels["managed-by"] == "cloud-migration-bridges" && google_storage_bucket.s3_bucket["worm-ledger"].labels["bridge-slug"] == "aws-s3-advanced"
     error_message = "Expected GCS bucket labels to include merged effective_labels (user + managed governance labels)."
+  }
+
+  assert {
+    condition     = length(google_storage_bucket.s3_bucket["worm-ledger"].encryption) == 0
+    error_message = "Setting sts_session_kms_key_id alone must not encrypt GCS buckets without cmek_kms_key_id."
   }
 }
 

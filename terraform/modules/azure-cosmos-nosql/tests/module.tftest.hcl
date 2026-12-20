@@ -184,3 +184,41 @@ run "reject_latest_bridge_image_tag" {
 
   expect_failures = [var.bridge_image_tag]
 }
+
+run "deletion_protection_and_forwarded_inputs" {
+  command = plan
+
+  variables {
+    create_firestore_database = true
+    auto_provision_dev        = false
+    deletion_protection       = null
+    workload_identity_pool_id = "projects/123456789012/locations/global/workloadIdentityPools/pool"
+    vpc_subnetwork_id         = "projects/demo-cosmos-proj/regions/us-central1/subnetworks/bridge"
+    enable_workload_iam       = false
+  }
+
+  assert {
+    condition     = google_firestore_database.this[0].delete_protection_state == "DELETE_PROTECTION_ENABLED" && google_firestore_database.this[0].deletion_policy == "ABANDON"
+    error_message = "Expected Firestore deletion protection enabled by default in production."
+  }
+
+  assert {
+    condition     = length(google_project_iam_member.firestore_user) == 0
+    error_message = "enable_workload_iam = false must skip Firestore IAM binding."
+  }
+}
+
+run "deletion_protection_explicit_false_allows_destroy" {
+  command = plan
+
+  variables {
+    create_firestore_database = true
+    auto_provision_dev        = false
+    deletion_protection       = false
+  }
+
+  assert {
+    condition     = google_firestore_database.this[0].delete_protection_state == "DELETE_PROTECTION_DISABLED" && google_firestore_database.this[0].deletion_policy == "DELETE"
+    error_message = "Explicit deletion_protection = false must disable Firestore deletion protection."
+  }
+}

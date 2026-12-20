@@ -226,3 +226,42 @@ run "sns_filter_policy_fifo_and_max_receive_count_over_100" {
     error_message = "Expected enable_message_ordering = true for .fifo SNS subscription."
   }
 }
+
+run "cmek_decoupled_and_opt_in_service_agent_iam" {
+  command = plan
+
+  variables {
+    project_id                    = "demo-sqs-proj"
+    region                        = "us-central1"
+    project_number                = "123456789012"
+    sts_session_kms_key_id        = "projects/demo-sqs-proj/locations/us-central1/keyRings/r/cryptoKeys/sts"
+    cmek_kms_key_id               = "projects/demo-sqs-proj/locations/us-central1/keyRings/r/cryptoKeys/pubsub-cmek"
+    enable_cmek_service_agent_iam = true
+    enable_dlq_service_agent_iam  = true
+    queues = [
+      {
+        name               = "jobs"
+        dead_letter_target = "jobs-dlq"
+        max_receive_count  = 5
+      },
+      {
+        name = "jobs-dlq"
+      }
+    ]
+  }
+
+  assert {
+    condition     = google_pubsub_topic.sqs_queue["jobs"].kms_key_name == "projects/demo-sqs-proj/locations/us-central1/keyRings/r/cryptoKeys/pubsub-cmek"
+    error_message = "Expected Pub/Sub topic to use cmek_kms_key_id, not sts_session_kms_key_id."
+  }
+
+  assert {
+    condition     = google_kms_crypto_key_iam_member.pubsub_cmek_service_agent["projects/demo-sqs-proj/locations/us-central1/keyRings/r/cryptoKeys/pubsub-cmek"].member == "serviceAccount:service-123456789012@gcp-sa-pubsub.iam.gserviceaccount.com"
+    error_message = "Expected Pub/Sub service agent CMEK encrypterDecrypter grant."
+  }
+
+  assert {
+    condition     = google_pubsub_topic_iam_member.dlq_service_agent_publisher["sqs-jobs-dlq"].role == "roles/pubsub.publisher" && google_pubsub_subscription_iam_member.dlq_service_agent_subscriber["jobs"].role == "roles/pubsub.subscriber"
+    error_message = "Expected Pub/Sub service agent DLQ publisher and subscriber grants."
+  }
+}

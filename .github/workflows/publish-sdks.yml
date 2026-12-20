@@ -80,14 +80,25 @@ jobs:
           ls -lh dist/
           whl_count="$(ls -1 dist/*.whl | wc -l)"
           [ "${whl_count}" -eq 8 ] || { echo "Expected 8 wheels, got ${whl_count}" >&2; exit 1; }
+          (cd dist && LC_ALL=C sha256sum *.whl *.tar.gz > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
 
       - name: Publish to PyPI via OIDC Trusted Publishing
         if: inputs.dry_run == false
         run: |
           set -euo pipefail
           cd sdks/python
-          uv publish dist/cloud_migration_bridges_core-*
-          uv publish dist/cloud_migration_bridges_*
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          uv publish dist/cloud_migration_bridges_core-*.whl dist/cloud_migration_bridges_core-*.tar.gz
+          for pkg in \
+            aws_dynamodb \
+            aws_s3_advanced \
+            aws_sqs_sns \
+            azure_blob_storage \
+            azure_cosmos_nosql \
+            azure_servicebus_queues \
+            secrets_config_kms; do
+            uv publish dist/cloud_migration_bridges_"${pkg}"-*.whl dist/cloud_migration_bridges_"${pkg}"-*.tar.gz
+          done
 
   publish-npm:
     name: Build & Publish TypeScript SDKs (npm)
@@ -142,8 +153,9 @@ jobs:
           ls -lh tarballs/
           tgz_count="$(ls -1 tarballs/*.tgz | wc -l)"
           [ "${tgz_count}" -eq 8 ] || { echo "Expected 8 npm tarballs, got ${tgz_count}" >&2; exit 1; }
+          (cd tarballs && LC_ALL=C sha256sum *.tgz > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
 
-      - name: Publish to npm with provenance
+      - name: Publish verified tarballs to npm with provenance
         if: inputs.dry_run == false
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -153,8 +165,9 @@ jobs:
             echo "ERROR: NPM_TOKEN repository secret is required for non-dry-run npm publish" >&2
             exit 1
           fi
-          cd sdks/typescript
-          pnpm --filter "@cloud-migration-bridges/core" publish --access public --provenance --no-git-checks
+          cd sdks/typescript/tarballs
+          sha256sum -c SHA256SUMS.txt
+          npm publish ./cloud-migration-bridges-core-*.tgz --access public --provenance
           for slug in \
             aws-dynamodb \
             aws-s3-advanced \
@@ -163,7 +176,7 @@ jobs:
             azure-cosmos-nosql \
             azure-servicebus-queues \
             secrets-config-kms; do
-            pnpm --filter "@cloud-migration-bridges/${slug}" publish --access public --provenance --no-git-checks
+            npm publish ./cloud-migration-bridges-"${slug}"-*.tgz --access public --provenance
           done
 
   publish-nuget:

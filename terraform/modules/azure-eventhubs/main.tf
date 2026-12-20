@@ -4,12 +4,14 @@ resource "google_pubsub_topic" "hub" {
   project                    = var.project_id
   name                       = each.value.pubsub_topic_name
   message_retention_duration = each.value.retention_duration
-  kms_key_name               = var.sts_session_kms_key_id
+  kms_key_name               = var.cmek_kms_key_id
 
   labels = merge(var.labels, {
     "managed-by"  = "cloud-migration-bridges"
     "bridge-slug" = "azure-eventhubs"
   })
+
+  depends_on = [google_kms_crypto_key_iam_member.pubsub_cmek_service_agent]
 }
 
 resource "google_pubsub_subscription" "partition" {
@@ -83,7 +85,7 @@ resource "google_pubsub_subscription" "capture_bigquery" {
 }
 
 resource "google_pubsub_topic_iam_member" "hub_publisher" {
-  for_each = local.workload_sa_member != null ? local.hubs_by_name : {}
+  for_each = local.create_workload_iam ? local.hubs_by_name : {}
 
   project = var.project_id
   topic   = google_pubsub_topic.hub[each.key].name
@@ -92,7 +94,7 @@ resource "google_pubsub_topic_iam_member" "hub_publisher" {
 }
 
 resource "google_pubsub_subscription_iam_member" "partition_subscriber" {
-  for_each = local.workload_sa_member != null ? local.partition_subscriptions : {}
+  for_each = local.create_workload_iam ? local.partition_subscriptions : {}
 
   project      = var.project_id
   subscription = google_pubsub_subscription.partition[each.key].name
@@ -103,24 +105,26 @@ resource "google_pubsub_subscription_iam_member" "partition_subscriber" {
 module "shared" {
   source = "../_shared"
 
-  project_id                     = var.project_id
-  region                         = var.region
-  name_prefix                    = var.name_prefix
-  deployment_topology            = var.deployment_topology
-  auth_mode                      = var.auth_mode
-  workforce_identity_pool_id     = var.workforce_identity_pool_id
-  oidc_jwks_uri                  = var.oidc_jwks_uri
-  oidc_issuer                    = var.oidc_issuer
-  sts_session_kms_key_id         = var.sts_session_kms_key_id
-  audit_profile                  = var.audit_profile
-  immutable_audit_retention_days = var.immutable_audit_retention_days
-  backend_profile                = var.backend_profile
-  schema_mode                    = var.schema_mode
-  auto_provision_dev             = var.auto_provision_dev
-  workload_sa_email              = var.workload_sa_email
-  bridge_image_tag               = var.bridge_image_tag
-  vpc_network_id                 = var.vpc_network_id
-  labels                         = var.labels
+  project_id                      = var.project_id
+  region                          = var.region
+  name_prefix                     = var.name_prefix
+  deployment_topology             = var.deployment_topology
+  auth_mode                       = var.auth_mode
+  workforce_identity_pool_id      = var.workforce_identity_pool_id
+  oidc_jwks_uri                   = var.oidc_jwks_uri
+  oidc_issuer                     = var.oidc_issuer
+  sts_session_kms_key_id          = var.sts_session_kms_key_id
+  audit_profile                   = var.audit_profile
+  immutable_audit_retention_days  = var.immutable_audit_retention_days
+  backend_profile                 = var.backend_profile
+  schema_mode                     = var.schema_mode
+  auto_provision_dev              = var.auto_provision_dev
+  workload_sa_email               = var.workload_sa_email
+  bridge_image_tag                = var.bridge_image_tag
+  vpc_network_id                  = var.vpc_network_id
+  workload_identity_pool_id       = var.workload_identity_pool_id
+  manage_project_iam_audit_config = var.manage_project_iam_audit_config
+  labels                          = var.labels
 
   bridge_slug                         = "azure-eventhubs"
   source_cloud                        = "azure"
@@ -152,4 +156,17 @@ module "shared" {
     amqp_tcp_port           = "5673"
     event_hubs              = jsonencode([for h in var.event_hubs : h.name])
   }
+}
+
+data "google_project" "cmek_dlq" {
+  count      = var.enable_cmek_service_agent_iam && var.project_number == null ? 1 : 0
+  project_id = var.project_id
+}
+
+resource "google_kms_crypto_key_iam_member" "pubsub_cmek_service_agent" {
+  for_each = var.enable_cmek_service_agent_iam ? local.pubsub_cmek_key_names : toset([])
+
+  crypto_key_id = each.value
+  role          = "roles/cloudkms.cryptoKeyEncrypterDecrypter"
+  member        = local.pubsub_service_agent
 }

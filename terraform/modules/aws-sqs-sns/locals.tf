@@ -1,4 +1,6 @@
 locals {
+  create_workload_iam = var.enable_workload_iam == false ? false : (var.enable_workload_iam == true ? true : var.workload_sa_email != null)
+
   sqs_queues_by_name = {
     for q in var.queues : q.name => merge(q, {
       pubsub_name    = "sqs-${replace(q.name, ".", "-")}"
@@ -209,4 +211,10 @@ locals {
       CLOUD_TASKS_QUEUE = "projects/${var.project_id}/locations/${var.region}/queues/${local.delay_queue_name}"
     } : {},
   )
+
+  pubsub_cmek_key_names        = var.cmek_kms_key_id != null ? toset([var.cmek_kms_key_id]) : toset([])
+  dlq_sqs_queues               = { for k, v in local.sqs_queues_by_name : k => v if v.has_native_dlq }
+  dlq_topic_names              = toset([for _, v in local.dlq_sqs_queues : "sqs-${replace(v.dead_letter_target, ".", "-")}"])
+  service_agent_project_number = (var.enable_cmek_service_agent_iam || var.enable_dlq_service_agent_iam) ? (var.project_number != null ? var.project_number : data.google_project.cmek_dlq[0].number) : null
+  pubsub_service_agent         = local.service_agent_project_number != null ? "serviceAccount:service-${local.service_agent_project_number}@gcp-sa-pubsub.iam.gserviceaccount.com" : null
 }

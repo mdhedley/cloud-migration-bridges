@@ -1,4 +1,6 @@
 locals {
+  create_workload_iam = var.enable_workload_iam == false ? false : (var.enable_workload_iam == true ? true : var.workload_sa_email != null)
+
   is_firestore = var.backend_profile == "firestore-native"
   is_spanner   = var.backend_profile == "cloud-spanner"
   is_bigtable  = var.backend_profile == "cloud-bigtable"
