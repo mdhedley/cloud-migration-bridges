@@ -297,6 +297,7 @@ func tokenizeSQL(s string) []sqlToken {
 				out = append(out, sqlToken{tokNEq, "!="})
 				i += 2
 			} else {
+				out = append(out, sqlToken{tokError, "unexpected token '!'"})
 				i++
 			}
 		case '<':
@@ -323,6 +324,7 @@ func tokenizeSQL(s string) []sqlToken {
 				out = append(out, sqlToken{tokConcat, "||"})
 				i += 2
 			} else {
+				out = append(out, sqlToken{tokError, "unexpected token '|'"})
 				i++
 			}
 		case '?':
@@ -330,6 +332,7 @@ func tokenizeSQL(s string) []sqlToken {
 				out = append(out, sqlToken{tokCoalesce, "??"})
 				i += 2
 			} else {
+				out = append(out, sqlToken{tokError, "unexpected token '?'"})
 				i++
 			}
 		case '\'', '"':
@@ -467,6 +470,11 @@ func ParseCosmosSQL(query string) (*SelectQuery, error) {
 // ParseCosmosSQLRaw parses a Cosmos SQL SELECT statement without consulting the cache.
 func ParseCosmosSQLRaw(query string) (*SelectQuery, error) {
 	p := newSQLParser(query)
+	for _, tok := range p.tokens {
+		if tok.kind == tokError {
+			return nil, fmt.Errorf("syntax error: %s", tok.lit)
+		}
+	}
 	if !p.matchKeyword("SELECT") {
 		return nil, fmt.Errorf("expected SELECT")
 	}
