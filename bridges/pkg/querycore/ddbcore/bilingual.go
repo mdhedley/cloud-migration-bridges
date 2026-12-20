@@ -92,6 +92,14 @@ func EncodeKeyPart(keyType string, av AttributeValue, isSortKey bool) (string, e
 // ItemToDocumentFields translates a DynamoDB Item into native Document.Fields
 // under BILINGUAL_NATIVE or STRICT_ENVELOPE.
 func ItemToDocumentFields(item Item, mode coretypes.SchemaMode) (map[string]any, error) {
+	for k := range item {
+		if k == "" {
+			return nil, validationErr("Attribute name cannot be empty")
+		}
+		if IsReservedAttributeName(k) {
+			return nil, validationErr(fmt.Sprintf("Attribute name %q is reserved for internal bridge metadata", k))
+		}
+	}
 	if mode == coretypes.SchemaModeStrictEnvelope {
 		raw, err := json.Marshal(item)
 		if err != nil {

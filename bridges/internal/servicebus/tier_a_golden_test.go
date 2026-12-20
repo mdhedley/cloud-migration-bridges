@@ -58,6 +58,11 @@ type sbTierAGolden struct {
 			ExpectError           bool           `json:"expectError"`
 		} `json:"cases"`
 	} `json:"sqlAction"`
+	ReservedApplicationProperties []struct {
+		Name       string `json:"name"`
+		Key        string `json:"key"`
+		IsReserved bool   `json:"isReserved"`
+	} `json:"reservedApplicationProperties"`
 }
 
 func loadSbTierAGolden(t *testing.T) sbTierAGolden {
@@ -184,6 +189,19 @@ func TestTierAGoldenVectors(t *testing.T) {
 				if _, exists := updated.AppProperties[rk]; exists {
 					t.Errorf("%s expected key %q to be removed", tc.Name, rk)
 				}
+			}
+		}
+	})
+
+	t.Run("reservedApplicationProperties", func(t *testing.T) {
+		for _, tc := range g.ReservedApplicationProperties {
+			got := sbcore.IsInternalSBAttribute(tc.Key)
+			if got != tc.IsReserved {
+				t.Errorf("%s (%q): IsInternalSBAttribute=%v, want %v", tc.Name, tc.Key, got, tc.IsReserved)
+			}
+			err := validateAppProperties(map[string]any{tc.Key: "val"})
+			if (err != nil) != tc.IsReserved {
+				t.Errorf("%s (%q): validateAppProperties err=%v, wantErr=%v", tc.Name, tc.Key, err, tc.IsReserved)
 			}
 		}
 	})

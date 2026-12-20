@@ -1076,3 +1076,34 @@ func runCoreGoldenVector(t *testing.T, ts ddbcore.TableSchema, vec goldenQueryVe
 		}
 	}
 }
+
+func TestReservedAttributeWriteGuards(t *testing.T) {
+	for _, reserved := range []string{"_ddb_meta", "_ddb_raw", "_ddb_schema_v", "_bridge_internal", "_bridge_ts"} {
+		item := ddbcore.Item{
+			"PK":     ddbcore.StringAV("ORD#1"),
+			reserved: ddbcore.StringAV("spoof"),
+		}
+		if _, err := ddbcore.ValidateAndNormalizeItem(item); err == nil {
+			t.Errorf("ValidateAndNormalizeItem(%q): expected error, got nil", reserved)
+		}
+		if _, err := ddbcore.ValidateItem(item, true); err == nil {
+			t.Errorf("ValidateItem(%q): expected error, got nil", reserved)
+		}
+		for _, mode := range []coretypes.SchemaMode{coretypes.SchemaModeBilingualNative, coretypes.SchemaModeStrictEnvelope} {
+			if _, err := ddbcore.ItemToDocumentFields(item, mode); err == nil {
+				t.Errorf("ItemToDocumentFields(%q, %s): expected error, got nil", reserved, mode)
+			}
+		}
+	}
+	// Normal top-level keys and nested map keys remain allowed.
+	okItem := ddbcore.Item{
+		"PK":   ddbcore.StringAV("ORD#1"),
+		"meta": ddbcore.MapAV(map[string]ddbcore.AttributeValue{"_ddb_meta": ddbcore.StringAV("nested-ok")}),
+	}
+	if _, err := ddbcore.ValidateAndNormalizeItem(okItem); err != nil {
+		t.Fatalf("ValidateAndNormalizeItem(okItem): unexpected error: %v", err)
+	}
+	if _, err := ddbcore.ItemToDocumentFields(okItem, coretypes.SchemaModeBilingualNative); err != nil {
+		t.Fatalf("ItemToDocumentFields(okItem): unexpected error: %v", err)
+	}
+}

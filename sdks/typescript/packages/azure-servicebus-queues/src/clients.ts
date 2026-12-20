@@ -110,6 +110,22 @@ export function clampAckDeadline(seconds: number): number {
   return seconds;
 }
 
+export function isReservedApplicationProperty(key: string): boolean {
+  return (
+    key.startsWith("_sb_") ||
+    key.startsWith("_bridge_") ||
+    key.startsWith("googclient_") ||
+    key.startsWith("x-bridge-") ||
+    key.startsWith("_t.") ||
+    key.startsWith("_qs_") ||
+    key === "ce-actorsubject" ||
+    key === "ce-id" ||
+    key === "ce-subject" ||
+    key === "content-type" ||
+    key === "correlation-id"
+  );
+}
+
 function sanitizeId(name: string): string {
   return name.trim().toLowerCase().replaceAll(".", "-").replaceAll("/", "-").replaceAll("$", "-");
 }
@@ -129,6 +145,17 @@ export class ServiceBusSender {
     messages: ServiceBusMessage | readonly ServiceBusMessage[],
   ): Promise<string[]> {
     const batch = Array.isArray(messages) ? messages : [messages];
+    for (const msg of batch) {
+      if (msg.applicationProperties) {
+        for (const k of Object.keys(msg.applicationProperties)) {
+          if (isReservedApplicationProperty(k)) {
+            throw new InvalidArgumentError(
+              `ApplicationProperty '${k}' is reserved for internal bridge metadata.`,
+            );
+          }
+        }
+      }
+    }
     const total = batch.reduce((acc, m) => acc + messageBodyBytes(m.body).byteLength, 0);
     if (total > MAX_SB_MESSAGE_BYTES) {
       throw new MessageSizeExceededError(
@@ -273,18 +300,7 @@ export class ServiceBusReceiver {
       this.client._registerLock(lockToken, subPath, ackId);
       const appProps: Record<string, string> = {};
       for (const [k, v] of Object.entries(attrs)) {
-        if (
-          k.startsWith("_sb_") ||
-          k.startsWith("_bridge_") ||
-          k.startsWith("googclient_") ||
-          k.startsWith("x-bridge-") ||
-          k.startsWith("_t.") ||
-          k === "ce-actorsubject" ||
-          k === "ce-id" ||
-          k === "ce-subject" ||
-          k === "content-type" ||
-          k === "correlation-id"
-        ) {
+        if (isReservedApplicationProperty(k)) {
           continue;
         }
         appProps[k] = v;

@@ -7,6 +7,7 @@ import {
   type ServiceBusFilterMessage,
   applySqlRuleAction,
   dotNetGuidBytesToUuid,
+  isReservedApplicationProperty,
   matchesSqlFilter,
   uuidToDotNetGuidBytes,
 } from "../src/index.js";
@@ -39,6 +40,7 @@ interface AzureServiceBusGoldenVectors {
       expectError: boolean;
     }>;
   };
+  reservedApplicationProperties: Array<{ name: string; key: string; isReserved: boolean }>;
 }
 
 function loadVectors(): AzureServiceBusGoldenVectors {
@@ -100,6 +102,10 @@ describe("azure-servicebus-queues tier-a golden vectors", () => {
         const subject = updated.subject ?? updated.properties?.Subject;
         expect(subject, c.name).toBe(c.expectedSubject);
       }
+    }
+
+    for (const c of vec.reservedApplicationProperties) {
+      expect(isReservedApplicationProperty(c.key), c.name).toBe(c.isReserved);
     }
   });
 });

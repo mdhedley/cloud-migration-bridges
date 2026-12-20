@@ -9,8 +9,79 @@ public static partial class SecretsKmsCrypto
 {
     private static readonly byte[] GkmsMagic = Encoding.Latin1.GetBytes("GKMS\u0001");
 
+    public const int MinRecoveryWindowDays = 7;
+    public const int MaxRecoveryWindowDays = 30;
+    public const int DefaultRecoveryWindowDays = 30;
+
     [GeneratedRegex("-[A-Za-z0-9]{6}$")]
     private static partial Regex ArnSuffixRegex();
+
+    public static int ValidateDeleteSecretWindow(bool forceDelete, int? recoveryWindowInDays = null)
+    {
+        if (forceDelete)
+        {
+            if (recoveryWindowInDays.HasValue)
+            {
+                throw new ArgumentException("Cannot specify both ForceDeleteWithoutRecovery and RecoveryWindowInDays");
+            }
+            return 0;
+        }
+        if (!recoveryWindowInDays.HasValue)
+        {
+            return DefaultRecoveryWindowDays;
+        }
+        int days = recoveryWindowInDays.Value;
+        if (days < MinRecoveryWindowDays || days > MaxRecoveryWindowDays)
+        {
+            throw new ArgumentException($"RecoveryWindowInDays must be between {MinRecoveryWindowDays} and {MaxRecoveryWindowDays}");
+        }
+        return days;
+    }
+
+    public static string ResolveSecretVersionRef(
+        string? versionId,
+        string? versionStage,
+        IReadOnlyList<string>? enabledVersions = null)
+    {
+        string vid = (versionId ?? string.Empty).Trim();
+        if (vid.Length > 0) return vid;
+
+        string stage = (versionStage ?? string.Empty).Trim();
+        if (stage.Length == 0 || string.Equals(stage, "AWSCURRENT", StringComparison.Ordinal))
+        {
+            return "latest";
+        }
+        if (string.Equals(stage, "AWSPREVIOUS", StringComparison.Ordinal))
+        {
+            var unique = new HashSet<int>();
+            if (enabledVersions is not null)
+            {
+                foreach (string raw in enabledVersions)
+                {
+                    if (string.IsNullOrWhiteSpace(raw)) continue;
+                    string trimmed = raw.Trim();
+                    int slash = trimmed.LastIndexOf('/');
+                    string seg = slash >= 0 ? trimmed[(slash + 1)..] : trimmed;
+                    if (int.TryParse(seg, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int n) && n > 0)
+                    {
+                        unique.Add(n);
+                    }
+                }
+            }
+            if (unique.Count < 2)
+            {
+                throw new InvalidOperationException("ResourceNotFoundException: no AWSPREVIOUS version exists");
+            }
+            var sorted = unique.OrderByDescending(x => x).ToList();
+            return sorted[1].ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+        var sb = new StringBuilder("stage-");
+        foreach (char c in stage.ToLowerInvariant())
+        {
+            sb.Append((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c is '-' or '_' ? c : '-');
+        }
+        return sb.ToString();
+    }
 
     public static (string AwsName, string GcpId) NormalizeSecretName(string raw)
     {

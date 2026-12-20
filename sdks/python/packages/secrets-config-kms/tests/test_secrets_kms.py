@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -14,6 +15,7 @@ from cloud_migration_bridges.secrets_kms import (
     InvalidCiphertextException,
     KeyVaultError,
     PrincipalCache,
+    ResourceNotFoundException,
     SecretsKmsError,
     canonical_aad,
     normalize_secret_name,
@@ -89,7 +91,10 @@ def test_kms_ssm_kv_appconfig_wrappers() -> None:
 
 class _FakeSecretManager:
     def __init__(self) -> None:
-        self.secrets: dict[str, list[bytes]] = {}
+        self.secrets: dict[str, list[tuple[bytes, str]]] = {}
+        self.metadata: dict[str, dict] = {}
+        self.delete_calls: list[str] = []
+        self.update_calls: list[dict] = []
 
     def create_secret(self, *, request: dict, metadata=None) -> SimpleNamespace:
         _ = metadata
@@ -97,6 +102,7 @@ class _FakeSecretManager:
         if name in self.secrets:
             raise gexc.AlreadyExists(f"{name} already exists")
         self.secrets[name] = []
+        self.metadata[name] = {"labels": dict(request.get("secret", {}).get("labels", {})), "expire_time": None}
         return SimpleNamespace(name=name)
 
     def add_secret_version(self, *, request: dict, metadata=None) -> SimpleNamespace:
@@ -104,24 +110,60 @@ class _FakeSecretManager:
         parent = request["parent"]
         if parent not in self.secrets:
             raise gexc.NotFound(f"{parent} not found")
-        self.secrets[parent].append(bytes(request["payload"]["data"]))
+        self.secrets[parent].append((bytes(request["payload"]["data"]), "ENABLED"))
         return SimpleNamespace(name=f"{parent}/versions/{len(self.secrets[parent])}")
+
+    def list_secret_versions(self, *, request: dict, metadata=None) -> list[SimpleNamespace]:
+        _ = metadata
+        parent = request["parent"]
+        if parent not in self.secrets:
+            raise gexc.NotFound(f"{parent} not found")
+        vers = self.secrets[parent]
+        # Return newest first like real GCP Secret Manager.
+        return [
+            SimpleNamespace(name=f"{parent}/versions/{idx}", state=state)
+            for idx, (_, state) in reversed(list(enumerate(vers, start=1)))
+        ]
 
     def access_secret_version(self, *, request: dict, metadata=None) -> SimpleNamespace:
         _ = metadata
         name = request["name"]
-        secret_name = name.rsplit("/versions/", 1)[0]
+        secret_name, ver_ref = name.rsplit("/versions/", 1)
         vers = self.secrets.get(secret_name)
         if not vers:
             raise gexc.NotFound(f"{name} not found")
-        return SimpleNamespace(payload=SimpleNamespace(data=vers[-1]))
+        if ver_ref == "latest":
+            for payload, state in reversed(vers):
+                if state == "ENABLED":
+                    return SimpleNamespace(payload=SimpleNamespace(data=payload))
+            raise gexc.NotFound(f"{name} not found")
+        if ver_ref.isdigit():
+            idx = int(ver_ref) - 1
+            if 0 <= idx < len(vers) and vers[idx][1] == "ENABLED":
+                return SimpleNamespace(payload=SimpleNamespace(data=vers[idx][0]))
+        raise gexc.NotFound(f"{name} not found")
+
+    def update_secret(self, *, request: dict, metadata=None) -> SimpleNamespace:
+        _ = metadata
+        sec = request["secret"]
+        name = sec["name"]
+        if name not in self.secrets:
+            raise gexc.NotFound(f"{name} not found")
+        self.update_calls.append(dict(request))
+        self.metadata[name] = {
+            "labels": dict(sec.get("labels", {})),
+            "expire_time": sec.get("expire_time"),
+        }
+        return SimpleNamespace(name=name, **self.metadata[name])
 
     def delete_secret(self, *, request: dict, metadata=None) -> None:
         _ = metadata
         name = request["name"]
         if name not in self.secrets:
             raise gexc.NotFound(f"{name} not found")
+        self.delete_calls.append(name)
         del self.secrets[name]
+        self.metadata.pop(name, None)
 
 
 def test_appconfig_delegates_to_secret_manager_and_clones() -> None:
@@ -200,3 +242,59 @@ def test_constructors_require_project_id_without_test_defaults(monkeypatch: pyte
     for cls in (SecretsManagerClient, SSMClient, ConfigurationClient, SecretClient, CertificateClient):
         with pytest.raises(ValueError, match="project_id is required"):
             cls(mock_sm)
+
+
+def test_secretsmanager_awsprevious_and_recovery_window_delete() -> None:
+    fake = _FakeSecretManager()
+    sm = SecretsManagerClient(cast(Any, fake), project_id="prod-proj")
+
+    created = sm.create_secret(Name="prod/db/pass", SecretString="v1-secret")
+    assert created["VersionId"] == "1"
+
+    # Single version has no AWSPREVIOUS -> must NOT silently return latest
+    with pytest.raises(ResourceNotFoundException):
+        sm.get_secret_value(SecretId="prod/db/pass", VersionStage="AWSPREVIOUS")
+
+    # Add v2 (enabled), v3 (disabled), v4 (enabled) -> AWSCURRENT=v4, AWSPREVIOUS=v2
+    sm.put_secret_value(SecretId="prod/db/pass", SecretString="v2-secret")
+    sm.put_secret_value(SecretId="prod/db/pass", SecretString="v3-disabled")
+    fake.secrets["projects/prod-proj/secrets/prod_--_db_--_pass"][2] = (b"v3-disabled", "DISABLED")
+    sm.put_secret_value(SecretId="prod/db/pass", SecretString="v4-secret")
+
+    cur = sm.get_secret_value(SecretId="prod/db/pass", VersionStage="AWSCURRENT")
+    prev = sm.get_secret_value(SecretId="prod/db/pass", VersionStage="AWSPREVIOUS")
+    assert cur["SecretString"] == "v4-secret"
+    assert prev["SecretString"] == "v2-secret"
+    assert prev["VersionId"] == "2"
+
+    # Validation of RecoveryWindowInDays & conflict with ForceDeleteWithoutRecovery
+    with pytest.raises(SecretsKmsError) as bad_low:
+        sm.delete_secret(SecretId="prod/db/pass", RecoveryWindowInDays=6)
+    assert bad_low.value.code == "InvalidParameterException"
+    with pytest.raises(SecretsKmsError) as bad_high:
+        sm.delete_secret(SecretId="prod/db/pass", RecoveryWindowInDays=31)
+    assert bad_high.value.code == "InvalidParameterException"
+    with pytest.raises(SecretsKmsError) as conflict:
+        sm.delete_secret(SecretId="prod/db/pass", ForceDeleteWithoutRecovery=True, RecoveryWindowInDays=7)
+    assert conflict.value.code == "InvalidParameterException"
+
+    # Soft delete with recovery window must NOT call native delete_secret; must schedule expire_time via update_secret
+    soft = sm.delete_secret(SecretId="prod/db/pass", RecoveryWindowInDays=14)
+    assert len(fake.delete_calls) == 0
+    assert len(fake.update_calls) == 1
+    assert fake.metadata["projects/prod-proj/secrets/prod_--_db_--_pass"]["labels"]["bridge_deleted"] == "true"
+    assert soft["DeletionDate"] == fake.metadata["projects/prod-proj/secrets/prod_--_db_--_pass"]["expire_time"]
+
+    # Reading or mutating a soft-deleted secret raises InvalidRequestException (even through actor clone)
+    actor_sm = sm.for_audit_actor("ops@corp.com")
+    with pytest.raises(SecretsKmsError) as del_read:
+        actor_sm.get_secret_value(SecretId="prod/db/pass")
+    assert del_read.value.code == "InvalidRequestException"
+
+    # Restore clears scheduled deletion so reads succeed again
+    actor_sm.restore_secret(SecretId="prod/db/pass")
+    assert sm.get_secret_value(SecretId="prod/db/pass")["SecretString"] == "v4-secret"
+
+    # ForceDeleteWithoutRecovery=True deletes immediately via native delete_secret
+    sm.delete_secret(SecretId="prod/db/pass", ForceDeleteWithoutRecovery=True)
+    assert fake.delete_calls == ["projects/prod-proj/secrets/prod_--_db_--_pass"]

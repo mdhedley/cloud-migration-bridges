@@ -100,6 +100,11 @@ func FormatFloatGoG(f float64) string {
 	return ddbcore.FormatFloatGoG(f)
 }
 
+// IsReservedAttributeName reports whether name is reserved for internal bridge storage metadata.
+func IsReservedAttributeName(name string) bool {
+	return ddbcore.IsReservedAttributeName(name)
+}
+
 // ValidateItem validates AttributeValues and checks the 400 KiB item limit.
 func ValidateItem(item Item, strictLimit bool) (int, error) {
 	n, err := ddbcore.ValidateItem(item, strictLimit)

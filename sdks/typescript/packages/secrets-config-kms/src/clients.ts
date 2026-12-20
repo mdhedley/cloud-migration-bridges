@@ -6,7 +6,16 @@ import {
 } from "@cloud-migration-bridges/core";
 import { type KeyManagementServiceClient } from "@google-cloud/kms";
 import { type SecretManagerServiceClient } from "@google-cloud/secret-manager";
-import { appConfigSecretId, canonicalAad, normalizeSecretName, PrincipalCache, unwrapGkms, wrapGkms } from "./helpers.js";
+import {
+  appConfigSecretId,
+  canonicalAad,
+  normalizeSecretName,
+  PrincipalCache,
+  resolveSecretVersionRef,
+  unwrapGkms,
+  validateDeleteSecretWindow,
+  wrapGkms,
+} from "./helpers.js";
 
 export class SecretsKmsError extends Error {
   readonly code: string;
@@ -41,43 +50,90 @@ function resolveProjectId(explicit?: string): string {
   return resolved;
 }
 
+export type SSMParameterType = "String" | "StringList" | "SecureString";
+
+function isVersionEnabled(ver: { readonly state?: unknown }): boolean {
+  const s = ver.state;
+  if (s === undefined || s === null) return true;
+  if (typeof s === "number") return s === 1;
+  if (typeof s === "string") return s.toUpperCase() === "ENABLED";
+  return false;
+}
+
 export class SecretsManagerClient extends BridgeClient<SecretManagerServiceClient> {
   readonly opts: SecretsBridgeOptions;
   private readonly projectId: string;
   private readonly cache: PrincipalCache<Record<string, unknown>>;
+  private readonly scheduledDeletions: Map<string, Date>;
 
-  constructor(nativeClient: SecretManagerServiceClient, options: SecretsBridgeOptions = {}) {
+  constructor(
+    nativeClient: SecretManagerServiceClient,
+    options: SecretsBridgeOptions = {},
+    scheduledDeletions?: Map<string, Date>,
+  ) {
     super(nativeClient, options);
     this.projectId = resolveProjectId(options.projectId);
     this.cache = (options.cache as PrincipalCache<Record<string, unknown>> | undefined) ?? new PrincipalCache();
+    this.scheduledDeletions = scheduledDeletions ?? new Map<string, Date>();
     this.opts = { ...options, projectId: this.projectId, cache: this.cache, boundAuditActor: this.boundAuditActor };
   }
 
   protected override cloneWithActor(actor: Readonly<AuditActor>): this {
-    return new SecretsManagerClient(this.native, {
-      ...this.opts,
-      boundAuditActor: actor,
-    }) as this;
+    return new SecretsManagerClient(
+      this.native,
+      {
+        ...this.opts,
+        boundAuditActor: actor,
+      },
+      this.scheduledDeletions,
+    ) as this;
   }
 
-  async getSecretValue(params: { SecretId: string; VersionId?: string }): Promise<Record<string, unknown>> {
+  async getSecretValue(params: {
+    SecretId: string;
+    VersionId?: string;
+    VersionStage?: string;
+  }): Promise<Record<string, unknown>> {
     this.buildAuditHeaders({ srcOp: "secretsmanager.GetSecretValue" });
     const { awsName, gcpId } = normalizeSecretName(params.SecretId);
     const principal = this.effectiveAuditActor()?.actor || "anonymous";
     checkPrincipalAcl(principal, awsName);
+    if (this.scheduledDeletions.has(awsName)) {
+      throw new SecretsKmsError(
+        "InvalidRequestException",
+        `You can't perform this operation on the secret '${awsName}' because it was marked for deletion.`,
+        400,
+      );
+    }
 
-    const variant = params.VersionId ?? "AWSCURRENT";
+    const stage = params.VersionStage || "AWSCURRENT";
+    const variant = params.VersionId || stage;
     const gen = this.cache.generation("secretsmanager", awsName);
     const cached = this.cache.get(principal, "secretsmanager", awsName, variant);
     if (cached) return { ...cached };
 
-    const ver = params.VersionId || "latest";
+    let enabledVersions: string[] = [];
+    if (!params.VersionId?.trim() && stage.trim() === "AWSPREVIOUS") {
+      const [vers] = await this.native.listSecretVersions({
+        parent: `projects/${this.projectId}/secrets/${gcpId}`,
+      });
+      enabledVersions = (vers ?? [])
+        .filter((v) => isVersionEnabled(v))
+        .map((v) => v.name ?? "")
+        .filter((n): n is string => n.length > 0);
+    }
+    let ver: string;
+    try {
+      ver = resolveSecretVersionRef(params.VersionId ?? "", stage, enabledVersions);
+    } catch (err) {
+      throw new SecretsKmsError("ResourceNotFoundException", (err as Error).message, 404);
+    }
     const [resp] = await this.native.accessSecretVersion({
       name: `projects/${this.projectId}/secrets/${gcpId}/versions/${ver}`,
     });
     const raw = resp.payload?.data;
     const secretStr = Buffer.isBuffer(raw) ? raw.toString("utf8") : String(raw ?? "");
-    const doc = { Name: awsName, SecretString: secretStr, VersionId: ver };
+    const doc = { Name: awsName, SecretString: secretStr, VersionId: ver, VersionStages: [stage] };
     this.cache.setIfGeneration(principal, "secretsmanager", awsName, doc, gen, variant);
     return doc;
   }
@@ -85,12 +141,66 @@ export class SecretsManagerClient extends BridgeClient<SecretManagerServiceClien
   async putSecretValue(params: { SecretId: string; SecretString: string }): Promise<{ Name: string; VersionId: string }> {
     this.buildAuditHeaders({ srcOp: "secretsmanager.PutSecretValue" });
     const { awsName, gcpId } = normalizeSecretName(params.SecretId);
-    await this.native.addSecretVersion({
+    if (this.scheduledDeletions.has(awsName)) {
+      throw new SecretsKmsError(
+        "InvalidRequestException",
+        `You can't perform this operation on the secret '${awsName}' because it was marked for deletion.`,
+        400,
+      );
+    }
+    const [verResp] = await this.native.addSecretVersion({
       parent: `projects/${this.projectId}/secrets/${gcpId}`,
       payload: { data: Buffer.from(params.SecretString, "utf8") },
     });
     this.cache.invalidateResource("secretsmanager", awsName);
-    return { Name: awsName, VersionId: randomUUID() };
+    const verName = verResp?.name;
+    const versionId =
+      typeof verName === "string" && verName.includes("/versions/")
+        ? verName.slice(verName.lastIndexOf("/versions/") + "/versions/".length)
+        : randomUUID();
+    return { Name: awsName, VersionId: versionId };
+  }
+
+  async deleteSecret(params: {
+    SecretId: string;
+    ForceDeleteWithoutRecovery?: boolean;
+    RecoveryWindowInDays?: number;
+  }): Promise<{ Name: string; ARN: string; DeletionDate: Date }> {
+    this.buildAuditHeaders({ srcOp: "secretsmanager.DeleteSecret" });
+    let days: number;
+    try {
+      days = validateDeleteSecretWindow(
+        Boolean(params.ForceDeleteWithoutRecovery),
+        params.RecoveryWindowInDays,
+      );
+    } catch (err) {
+      throw new SecretsKmsError("InvalidParameterException", (err as Error).message, 400);
+    }
+    const { awsName, gcpId } = normalizeSecretName(params.SecretId);
+    const secretPath = `projects/${this.projectId}/secrets/${gcpId}`;
+    const now = new Date();
+    let deletionDate = now;
+    if (params.ForceDeleteWithoutRecovery) {
+      await this.native.deleteSecret({ name: secretPath });
+      this.scheduledDeletions.delete(awsName);
+    } else {
+      deletionDate = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
+      await this.native.updateSecret({
+        secret: {
+          name: secretPath,
+          expireTime: { seconds: Math.floor(deletionDate.getTime() / 1000), nanos: 0 },
+          labels: { bridge_deleted: "true" },
+        },
+        updateMask: { paths: ["expire_time", "labels"] },
+      });
+      this.scheduledDeletions.set(awsName, deletionDate);
+    }
+    this.cache.invalidateResource("secretsmanager", awsName);
+    return {
+      Name: awsName,
+      ARN: `arn:aws:secretsmanager:us-east-1:000000000000:secret:${awsName}-000001`,
+      DeletionDate: deletionDate,
+    };
   }
 }
 
@@ -98,35 +208,138 @@ export class SSMClient extends BridgeClient<SecretManagerServiceClient> {
   readonly opts: SecretsBridgeOptions;
   private readonly projectId: string;
   private readonly cache: PrincipalCache<Record<string, unknown>>;
+  private readonly paramTypes: Map<string, SSMParameterType>;
 
-  constructor(nativeClient: SecretManagerServiceClient, options: SecretsBridgeOptions = {}) {
+  constructor(
+    nativeClient: SecretManagerServiceClient,
+    options: SecretsBridgeOptions = {},
+    paramTypes?: Map<string, SSMParameterType>,
+  ) {
     super(nativeClient, options);
     this.projectId = resolveProjectId(options.projectId);
     this.cache = (options.cache as PrincipalCache<Record<string, unknown>> | undefined) ?? new PrincipalCache();
+    this.paramTypes = paramTypes ?? new Map<string, SSMParameterType>();
     this.opts = { ...options, projectId: this.projectId, cache: this.cache, boundAuditActor: this.boundAuditActor };
   }
 
   protected override cloneWithActor(actor: Readonly<AuditActor>): this {
-    return new SSMClient(this.native, { ...this.opts, boundAuditActor: actor }) as this;
+    return new SSMClient(this.native, { ...this.opts, boundAuditActor: actor }, this.paramTypes) as this;
+  }
+
+  async putParameter(params: {
+    Name: string;
+    Value: string;
+    Type?: SSMParameterType;
+    Overwrite?: boolean;
+  }): Promise<{ Version: number; Tier: string }> {
+    this.buildAuditHeaders({ srcOp: "ssm.PutParameter" });
+    const paramType: SSMParameterType = params.Type ?? "String";
+    const { gcpId } = normalizeSecretName(`ssm/${params.Name.replace(/^\/+/, "")}`);
+    const parent = `projects/${this.projectId}`;
+    const bridgeType =
+      paramType === "SecureString"
+        ? "secure_string"
+        : paramType === "StringList"
+          ? "string_list"
+          : "string";
+    try {
+      await this.native.createSecret({
+        parent,
+        secretId: gcpId,
+        secret: { replication: { automatic: {} }, labels: { bridge_type: bridgeType } },
+      });
+    } catch (err) {
+      if (isGrpcAlreadyExists(err)) {
+        if (!params.Overwrite) {
+          throw new SecretsKmsError("ParameterAlreadyExists", `Parameter '${params.Name}' already exists`, 400);
+        }
+      } else {
+        throw mapSecretManagerError(err);
+      }
+    }
+    try {
+      await this.native.addSecretVersion({
+        parent: `${parent}/secrets/${gcpId}`,
+        payload: { data: Buffer.from(params.Value, "utf8") },
+      });
+    } catch (err) {
+      throw mapSecretManagerError(err);
+    }
+    this.paramTypes.set(params.Name, paramType);
+    this.cache.invalidateResource("ssm", params.Name);
+    return { Version: 1, Tier: "Standard" };
   }
 
   async getParameter(params: { Name: string; WithDecryption?: boolean }): Promise<Record<string, unknown>> {
     this.buildAuditHeaders({ srcOp: "ssm.GetParameter" });
     const principal = this.effectiveAuditActor()?.actor || "anonymous";
     checkPrincipalAcl(principal, params.Name);
-    const variant = params.WithDecryption ? "dec" : "raw";
+    const withDecryption = Boolean(params.WithDecryption);
+    const variant = withDecryption ? "dec" : "raw";
     const gen = this.cache.generation("ssm", params.Name);
     const cached = this.cache.get(principal, "ssm", params.Name, variant);
     if (cached) return { ...cached };
     const { gcpId } = normalizeSecretName(`ssm/${params.Name.replace(/^\/+/, "")}`);
-    const [resp] = await this.native.accessSecretVersion({
-      name: `projects/${this.projectId}/secrets/${gcpId}/versions/latest`,
-    });
-    const raw = resp.payload?.data;
-    const val = Buffer.isBuffer(raw) ? raw.toString("utf8") : String(raw ?? "");
-    const doc = { Parameter: { Name: params.Name, Value: params.WithDecryption ? val : Buffer.from(`ENC:${params.Name}`).toString("base64") } };
+    let paramType: SSMParameterType | undefined = this.paramTypes.get(params.Name);
+    if (paramType === undefined && !withDecryption && typeof this.native.getSecret === "function") {
+      try {
+        const [sec] = await this.native.getSecret({
+          name: `projects/${this.projectId}/secrets/${gcpId}`,
+        });
+        const label = sec?.labels?.["bridge_type"];
+        if (label === "secure_string") paramType = "SecureString";
+        else if (label === "string_list") paramType = "StringList";
+        else if (label === "string") paramType = "String";
+      } catch (err) {
+        if (isGrpcNotFound(err)) {
+          throw new SecretsKmsError("ParameterNotFound", `Parameter '${params.Name}' not found`, 404);
+        }
+        // If caller only has version-access IAM without secret-metadata read, fall through to accessSecretVersion.
+        if (grpcErrorCode(err) !== 7) {
+          throw mapSecretManagerError(err);
+        }
+      }
+    }
+    const resolvedType: SSMParameterType = paramType ?? "String";
+    if (resolvedType === "SecureString" && !withDecryption) {
+      throw new SecretsKmsError(
+        "UnsupportedOperationException",
+        "GCP Secret Manager does not expose raw ciphertext for SecureString parameters; call getParameter with WithDecryption: true",
+        400,
+      );
+    }
+    let val: string;
+    try {
+      const [resp] = await this.native.accessSecretVersion({
+        name: `projects/${this.projectId}/secrets/${gcpId}/versions/latest`,
+      });
+      const raw = resp.payload?.data;
+      val = Buffer.isBuffer(raw) ? raw.toString("utf8") : String(raw ?? "");
+    } catch (err) {
+      if (isGrpcNotFound(err)) {
+        throw new SecretsKmsError("ParameterNotFound", `Parameter '${params.Name}' not found`, 404);
+      }
+      throw mapSecretManagerError(err);
+    }
+    const doc = { Parameter: { Name: params.Name, Type: resolvedType, Value: val, Version: 1 } };
     this.cache.setIfGeneration(principal, "ssm", params.Name, doc, gen, variant);
     return doc;
+  }
+
+  async deleteParameter(params: { Name: string }): Promise<Record<string, never>> {
+    this.buildAuditHeaders({ srcOp: "ssm.DeleteParameter" });
+    const { gcpId } = normalizeSecretName(`ssm/${params.Name.replace(/^\/+/, "")}`);
+    try {
+      await this.native.deleteSecret({ name: `projects/${this.projectId}/secrets/${gcpId}` });
+    } catch (err) {
+      if (isGrpcNotFound(err)) {
+        throw new SecretsKmsError("ParameterNotFound", `Parameter '${params.Name}' not found`, 404);
+      }
+      throw mapSecretManagerError(err);
+    }
+    this.paramTypes.delete(params.Name);
+    this.cache.invalidateResource("ssm", params.Name);
+    return {};
   }
 }
 

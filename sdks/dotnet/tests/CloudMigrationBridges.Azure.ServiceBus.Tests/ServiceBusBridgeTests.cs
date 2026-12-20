@@ -225,6 +225,19 @@ public sealed class ServiceBusBridgeTests
         transport.ModAckErr = new RpcException(new Status(StatusCode.PermissionDenied, "modack denied"));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => qc.ReceiveMessagesAsync(1, 30));
         transport.ModAckErr = null;
+
+        // Write-side reserved ApplicationProperty guard rejects _sb_id and _bridge_envelope before publish.
+        int publishesBefore = transport.Publishes.Count;
+        foreach (string reservedKey in new[] { "_sb_id", "_bridge_envelope", "_bridge_meta", "ce-id" })
+        {
+            await Assert.ThrowsAsync<InvalidArgumentException>(() =>
+                sender.SendMessagesAsync([
+                    new ServiceBusMessage(
+                        System.Text.Encoding.UTF8.GetBytes("blocked"),
+                        ApplicationProperties: new Dictionary<string, object> { [reservedKey] = "spoof" }),
+                ]));
+        }
+        Assert.Equal(publishesBefore, transport.Publishes.Count);
     }
 
     [Fact]

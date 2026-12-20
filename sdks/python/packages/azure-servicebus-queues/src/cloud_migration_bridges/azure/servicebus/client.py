@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -69,6 +69,17 @@ def _sanitize_id(name: str) -> str:
     return name.strip().lower().replace(".", "-").replace("/", "-").replace("$", "-")
 
 
+def is_reserved_application_property(key: str) -> bool:
+    """Return True if an ApplicationProperty key collides with bridge-internal Pub/Sub metadata."""
+    return key.startswith(("_sb_", "_bridge_", "googclient_", "x-bridge-", "_t.", "_qs_")) or key in (
+        "ce-actorsubject",
+        "ce-id",
+        "ce-subject",
+        "content-type",
+        "correlation-id",
+    )
+
+
 @dataclass
 class ServiceBusMessage:
     body: bytes | str
@@ -130,6 +141,13 @@ class ServiceBusSender:
         timeout: float | None = None,
     ) -> list[str]:
         batch = [messages] if isinstance(messages, ServiceBusMessage) else list(messages)
+        for m in batch:
+            for k in m.application_properties:
+                key_str = str(k)
+                if is_reserved_application_property(key_str):
+                    raise InvalidArgumentError(
+                        f"ApplicationProperty {key_str!r} is reserved for internal bridge metadata."
+                    )
         total = sum(len(m.body_bytes()) for m in batch)
         if total > MAX_SB_MESSAGE_BYTES:
             raise MessageSizeExceededError(f"Batch payload {total} exceeds {MAX_SB_MESSAGE_BYTES} bytes.")
@@ -273,8 +291,7 @@ class ServiceBusReceiver:
                     session_id=attrs.get("_sb_session_id") or msg.ordering_key or None,
                     application_properties={
                         k: v for k, v in attrs.items()
-                        if not k.startswith(("_sb_", "_bridge_", "googclient_", "x-bridge-", "_t."))
-                        and k not in ("ce-actorsubject", "ce-id", "ce-subject", "content-type", "correlation-id")
+                        if not is_reserved_application_property(k)
                     },
                     _ack_id=rm.ack_id,
                     _subscription_path=sub_path,

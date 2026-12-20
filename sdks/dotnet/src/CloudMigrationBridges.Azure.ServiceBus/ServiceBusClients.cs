@@ -201,6 +201,16 @@ public class ServiceBusClient : BridgeClient<PublisherServiceApiClient>, IDispos
         _ => seconds,
     };
 
+    public static bool IsReservedApplicationProperty(string? key) =>
+        key is not null && (
+            key.StartsWith("_sb_", StringComparison.Ordinal)
+            || key.StartsWith("_bridge_", StringComparison.Ordinal)
+            || key.StartsWith("googclient_", StringComparison.Ordinal)
+            || key.StartsWith("x-bridge-", StringComparison.Ordinal)
+            || key.StartsWith("_t.", StringComparison.Ordinal)
+            || key.StartsWith("_qs_", StringComparison.Ordinal)
+            || key is "ce-actorsubject" or "ce-id" or "ce-subject" or "content-type" or "correlation-id");
+
     public new ServiceBusClient ForAuditActor(AuditActor actor)
     {
         ArgumentNullException.ThrowIfNull(actor);
@@ -311,6 +321,19 @@ public sealed class ServiceBusSender(ServiceBusClient client, string entityName)
     public async Task<IReadOnlyList<string>> SendMessagesAsync(IEnumerable<ServiceBusMessage> messages, CancellationToken ct = default)
     {
         var batch = messages as IReadOnlyList<ServiceBusMessage> ?? messages.ToList();
+        foreach (var msg in batch)
+        {
+            if (msg.ApplicationProperties is not null)
+            {
+                foreach (var k in msg.ApplicationProperties.Keys)
+                {
+                    if (ServiceBusClient.IsReservedApplicationProperty(k))
+                    {
+                        throw new InvalidArgumentException($"ApplicationProperty '{k}' is reserved for internal bridge metadata.");
+                    }
+                }
+            }
+        }
         var total = batch.Sum(m => m.Body.Length);
         if (total > ServiceBusClient.MaxMessageBytes)
         {
@@ -447,12 +470,7 @@ public sealed class ServiceBusReceiver(
             var appProps = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var (k, v) in attrs)
             {
-                if (!k.StartsWith("_sb_", StringComparison.Ordinal)
-                    && !k.StartsWith("_bridge_", StringComparison.Ordinal)
-                    && !k.StartsWith("googclient_", StringComparison.Ordinal)
-                    && !k.StartsWith("x-bridge-", StringComparison.Ordinal)
-                    && !k.StartsWith("_t.", StringComparison.Ordinal)
-                    && k is not ("ce-actorsubject" or "ce-id" or "ce-subject" or "content-type" or "correlation-id"))
+                if (!ServiceBusClient.IsReservedApplicationProperty(k))
                 {
                     appProps[k] = v;
                 }

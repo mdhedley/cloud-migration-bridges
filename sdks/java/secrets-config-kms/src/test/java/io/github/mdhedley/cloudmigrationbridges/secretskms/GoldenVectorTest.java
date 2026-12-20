@@ -13,9 +13,11 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
@@ -110,6 +112,44 @@ final class GoldenVectorTest {
                             step.get("expected").asLong(), cache.generation(ns, res), label);
                     default -> fail("Unknown cacheCoherence op: " + op);
                 }
+            }
+        }
+
+        for (JsonNode c : vec.get("deleteSecretRecoveryWindow")) {
+            String name = c.get("name").asText();
+            boolean force = c.get("forceDelete").asBoolean();
+            Integer window = c.get("recoveryWindowInDays").isNull() ? null : c.get("recoveryWindowInDays").asInt();
+            if (c.get("expectError").asBoolean()) {
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> SecretsKmsCrypto.validateDeleteSecretWindow(force, window),
+                        name);
+            } else {
+                assertEquals(
+                        c.get("expectedDays").asInt(),
+                        SecretsKmsCrypto.validateDeleteSecretWindow(force, window),
+                        name);
+            }
+        }
+
+        for (JsonNode c : vec.get("secretVersionResolution")) {
+            String name = c.get("name").asText();
+            String vid = c.get("versionId").asText();
+            String stage = c.get("versionStage").asText();
+            List<String> enabled = new ArrayList<>();
+            for (JsonNode v : c.get("enabledVersions")) {
+                enabled.add(v.asText());
+            }
+            if (c.get("expectError").asBoolean()) {
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> SecretsKmsCrypto.resolveSecretVersionRef(vid, stage, enabled),
+                        name);
+            } else {
+                assertEquals(
+                        c.get("expectedVersion").asText(),
+                        SecretsKmsCrypto.resolveSecretVersionRef(vid, stage, enabled),
+                        name);
             }
         }
     }

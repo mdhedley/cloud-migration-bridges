@@ -341,4 +341,23 @@ describe("azure-servicebus-queues Stage 2 TypeScript SDK", () => {
       }),
     ).toBe('attributes._sb_subject = "alerts"');
   });
+
+  it("rejects reserved bridge ApplicationProperties on sendMessages before publish", async () => {
+    const publishMessage = vi.fn().mockResolvedValue("should-not-publish");
+    const fakePubSub = {
+      topic: () => ({ publishMessage }),
+      close: async () => undefined,
+    } as unknown as import("@google-cloud/pubsub").PubSub;
+    const sb = new ServiceBusClient({ projectId: "proj-ts", pubsub: fakePubSub });
+    const sender = sb.createSender("orders");
+    for (const reservedKey of ["_sb_id", "_bridge_envelope", "_bridge_custom", "ce-id"]) {
+      await expect(
+        sender.sendMessages({
+          body: "payload",
+          applicationProperties: { [reservedKey]: "spoof" },
+        }),
+      ).rejects.toThrow(InvalidArgumentError);
+    }
+    expect(publishMessage).not.toHaveBeenCalled();
+  });
 });

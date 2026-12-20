@@ -255,6 +255,9 @@ func encodeMessageToPubSub(msg Message, mode codec.SchemaMode) ([]byte, map[stri
 		attrs[k] = v
 	}
 	for k, v := range msg.AppProperties {
+		if isInternalSBAttr(k) {
+			continue
+		}
 		switch tv := v.(type) {
 		case string:
 			attrs[k] = tv
