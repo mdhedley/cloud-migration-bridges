@@ -230,7 +230,7 @@ export function jsToBatchValue(val: unknown, depth = 0): BatchValue {
   throw new Error(`batchcodec: unsupported value type ${typeof val}`);
 }
 
-function setObjProp(obj: Record<string, unknown>, key: string, val: unknown): void {
+export function setOwnProperty<V>(obj: Record<string, V>, key: string, val: V): void {
   if (key === "__proto__") {
     Object.defineProperty(obj, key, {
       value: val,
@@ -275,7 +275,7 @@ export function batchValueToJs(val: BatchValue, depth = 0): unknown {
     case ValueKind.Object: {
       const out: Record<string, unknown> = {};
       for (const f of val.value) {
-        setObjProp(out, f.key, batchValueToJs(f.value, depth + 1));
+        setOwnProperty(out, f.key, batchValueToJs(f.value, depth + 1));
       }
       return out;
     }
@@ -754,7 +754,7 @@ class ByteReader {
         for (let i = 0; i < cnt; i++) {
           const key = this.readString();
           const val = this.readJsValue(depth + 1);
-          setObjProp(out, key, val);
+          setOwnProperty(out, key, val);
         }
         return out;
       }

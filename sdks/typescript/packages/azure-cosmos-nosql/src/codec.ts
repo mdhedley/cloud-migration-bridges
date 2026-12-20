@@ -4,6 +4,7 @@ import {
   evalChunkedResidualScan,
   evalCosmosPatch,
   rawJson,
+  setOwnProperty,
 } from "@cloud-migration-bridges/core";
 import {
   CosmosBadRequestError,
@@ -109,7 +110,7 @@ export function stripSystemFields(doc: Record<string, unknown>): Record<string, 
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(doc)) {
     if (!SYSTEM_FIELDS.has(k)) {
-      out[k] = structuredClone(v);
+      setOwnProperty(out, k, structuredClone(v));
     }
   }
   return out;
@@ -222,7 +223,7 @@ export function normalizeDecodedFirestoreValue(val: unknown): unknown {
     if (proto === Object.prototype || proto === null) {
       const out: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-        out[k] = normalizeDecodedFirestoreValue(v);
+        setOwnProperty(out, k, normalizeDecodedFirestoreValue(v));
       }
       return out;
     }
@@ -346,7 +347,7 @@ export async function documentFieldsToCosmosItemAsync(
       base = {};
       for (const [k, v] of Object.entries(fields)) {
         if (k !== EXPIRE_AT_FIELD) {
-          base[k] = normalizeDecodedFirestoreValue(structuredClone(v));
+          setOwnProperty(base, k, normalizeDecodedFirestoreValue(structuredClone(v)));
         }
       }
     }
@@ -373,7 +374,7 @@ export function documentFieldsToCosmosItem(
     base = {};
     for (const [k, v] of Object.entries(fields)) {
       if (k !== EXPIRE_AT_FIELD) {
-        base[k] = normalizeDecodedFirestoreValue(structuredClone(v));
+        setOwnProperty(base, k, normalizeDecodedFirestoreValue(structuredClone(v)));
       }
     }
   }

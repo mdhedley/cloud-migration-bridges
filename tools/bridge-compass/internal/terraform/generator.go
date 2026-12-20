@@ -11,10 +11,15 @@ import (
 	"github.com/mdhedley/cloud-migration-bridges/tools/bridge-compass/internal/scanner"
 )
 
+// DefaultModuleRef is the fallback Git ref pinned on generated Terraform module sources
+// when Options.ModuleRef is empty.
+const DefaultModuleRef = "v0.5.1"
+
 // Options controls Terraform starter configuration generation.
 type Options struct {
-	OutDir   string
-	Topology string
+	OutDir    string
+	Topology  string
+	ModuleRef string
 }
 
 // Generate writes terraform fmt-compliant starter HCL files for discovered bridges.
@@ -30,6 +35,13 @@ func Generate(res *scanner.ScanResult, opts Options) ([]string, error) {
 	case "sidecar_spec", "cloud_run_internal", "resources_only":
 	default:
 		return nil, fmt.Errorf("invalid topology %q (expected sidecar_spec, cloud_run_internal, or resources_only)", opts.Topology)
+	}
+	ref := strings.TrimSpace(opts.ModuleRef)
+	if ref == "" {
+		ref = DefaultModuleRef
+	}
+	if strings.ContainsAny(ref, "\r\n\t \"") {
+		return nil, fmt.Errorf("invalid module ref %q: must not contain whitespace or quotes", opts.ModuleRef)
 	}
 	if err := os.MkdirAll(opts.OutDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create output directory %q: %w", opts.OutDir, err)
@@ -51,7 +63,7 @@ func Generate(res *scanner.ScanResult, opts Options) ([]string, error) {
 	files := map[string]string{
 		"versions.tf":  renderVersionsTF(),
 		"variables.tf": renderVariablesTF(topo),
-		"main.tf":      renderMainTF(slugs),
+		"main.tf":      renderMainTF(slugs, ref),
 		"outputs.tf":   renderOutputsTF(slugs),
 	}
 
@@ -128,7 +140,7 @@ func snakeSlug(slug string) string {
 	return strings.ReplaceAll(slug, "-", "_")
 }
 
-func renderMainTF(slugs []string) string {
+func renderMainTF(slugs []string, moduleRef string) string {
 	if len(slugs) == 0 {
 		return "# No Stage 1 bridge modules required for scanned workload.\n"
 	}
@@ -139,7 +151,7 @@ func renderMainTF(slugs []string) string {
 		}
 		modName := snakeSlug(slug)
 		fmt.Fprintf(&buf, "module %q {\n", modName)
-		fmt.Fprintf(&buf, "  source = %q\n\n", "github.com/mdhedley/cloud-migration-bridges//terraform/modules/"+slug+"?ref=v0.5.1")
+		fmt.Fprintf(&buf, "  source = %q\n\n", "github.com/mdhedley/cloud-migration-bridges//terraform/modules/"+slug+"?ref="+moduleRef)
 		buf.WriteString("  project_id          = var.project_id\n")
 		buf.WriteString("  region              = var.region\n")
 		buf.WriteString("  name_prefix         = var.name_prefix\n")

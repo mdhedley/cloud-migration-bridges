@@ -54,3 +54,28 @@ func TestGenerateAndTerraformFmt(t *testing.T) {
 		}
 	}
 }
+
+func TestGenerateModuleRefParameterization(t *testing.T) {
+	res := &scanner.ScanResult{
+		Bridges: []scanner.BridgeSummary{
+			{BridgeID: "aws-dynamodb", BridgeSlug: "aws-dynamodb"},
+		},
+	}
+
+	customDir := t.TempDir()
+	if _, err := terraform.Generate(res, terraform.Options{OutDir: customDir, ModuleRef: "v0.6.0"}); err != nil {
+		t.Fatalf("Generate with custom ModuleRef failed: %v", err)
+	}
+	mainTF, err := os.ReadFile(filepath.Join(customDir, "main.tf"))
+	if err != nil {
+		t.Fatalf("read main.tf: %v", err)
+	}
+	want := `source = "github.com/mdhedley/cloud-migration-bridges//terraform/modules/aws-dynamodb?ref=v0.6.0"`
+	if !strings.Contains(string(mainTF), want) {
+		t.Fatalf("main.tf missing custom module ref %q:\n%s", want, mainTF)
+	}
+
+	if _, err := terraform.Generate(res, terraform.Options{OutDir: t.TempDir(), ModuleRef: "v0.6.0\ninjected"}); err == nil {
+		t.Fatalf("expected error for invalid ModuleRef with newline")
+	}
+}

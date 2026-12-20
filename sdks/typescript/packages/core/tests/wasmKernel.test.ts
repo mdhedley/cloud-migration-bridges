@@ -36,6 +36,7 @@ import {
   getMaxResidualScanDocs,
   jsToBatchValue,
   parseJsonLossless,
+  projectDocumentForResidual,
   rawJson,
   resolveKernelWasmPath,
   stringifyJsonLossless,
@@ -326,5 +327,76 @@ describe("@cloud-migration-bridges/core Wasm Kernel & batchcodec", () => {
       if (prev === undefined) delete process.env["BRIDGE_KERNEL_WASM_PATH"];
       else process.env["BRIDGE_KERNEL_WASM_PATH"] = prev;
     }
+  });
+
+  it("preserves __proto__ as an own property in projectDocumentForResidual without mutating prototype", () => {
+    const doc = JSON.parse('{"id":"d1","__proto__":{"polluted":true},"keep":"ok"}') as Record<
+      string,
+      unknown
+    >;
+    const projected = projectDocumentForResidual(doc, ["id", "__proto__"]) as Record<
+      string,
+      unknown
+    >;
+    expect(Object.getPrototypeOf(projected)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(projected, "__proto__")).toBe(true);
+    expect(projected["__proto__"]).toEqual({ polluted: true });
+    expect("polluted" in projected).toBe(false);
+    expect(projected["id"]).toBe("d1");
+  });
+
+  it("hardens KernelPool against transient compile failure, duplicate/foreign release, waiter warmup, and non-finite maxInstances", async () => {
+    // 1. Non-finite maxInstances falls back cleanly instead of becoming NaN.
+    const nanPool = new KernelPool({ maxInstances: Number.NaN });
+    expect(Number.isInteger(nanPool.maxInstances)).toBe(true);
+    expect(nanPool.maxInstances).toBeGreaterThanOrEqual(1);
+    expect(nanPool.maxInstances).toBeLessThanOrEqual(8);
+
+    // 2. Transient async compile failure must not permanently poison compilePromise.
+    const prevEnv = process.env["BRIDGE_KERNEL_WASM_PATH"];
+    const retryPool = new KernelPool({ maxInstances: 1 });
+    try {
+      process.env["BRIDGE_KERNEL_WASM_PATH"] = path.join(os.tmpdir(), "missing-transient-kernel.wasm");
+      await expect(retryPool.acquire()).rejects.toThrow(/BRIDGE_KERNEL_WASM_PATH/);
+
+      // Restore valid path and verify the same pool recovers cleanly.
+      if (prevEnv === undefined) delete process.env["BRIDGE_KERNEL_WASM_PATH"];
+      else process.env["BRIDGE_KERNEL_WASM_PATH"] = prevEnv;
+
+      const recovered = await retryPool.acquire();
+      expect(retryPool.instanceCount).toBe(1);
+      retryPool.release(recovered);
+      expect(retryPool.idleCount).toBe(1);
+    } finally {
+      if (prevEnv === undefined) delete process.env["BRIDGE_KERNEL_WASM_PATH"];
+      else process.env["BRIDGE_KERNEL_WASM_PATH"] = prevEnv;
+    }
+
+    // 3. Duplicate release is idempotent and foreign instance release throws.
+    const poolA = new KernelPool({ maxInstances: 2 });
+    const poolB = new KernelPool({ maxInstances: 1 });
+    const instA = await poolA.acquire();
+    const instB = await poolB.acquire();
+    expect(() => poolA.release(instB)).toThrow(/not owned/);
+    poolB.release(instB);
+
+    poolA.release(instA);
+    poolA.release(instA);
+    expect(poolA.idleCount).toBe(1);
+    expect(poolA.instanceCount).toBe(1);
+
+    // 4. warmup() wakes waiting acquire() callers instead of stranding them while instances sit idle.
+    const waiterPool = new KernelPool({ maxInstances: 2 });
+    const first = await waiterPool.acquire();
+    const second = await waiterPool.acquire();
+    const pendingThird = waiterPool.acquire();
+    expect(waiterPool.waitingCount).toBe(1);
+    waiterPool.release(first);
+    const third = await pendingThird;
+    expect(third).toBe(first);
+    waiterPool.release(second);
+    waiterPool.release(third);
+    expect(waiterPool.idleCount).toBe(2);
+    expect(waiterPool.waitingCount).toBe(0);
   });
 });

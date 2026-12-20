@@ -420,7 +420,7 @@ func TestSubcommandHelp(t *testing.T) {
 		},
 		{
 			subcmd:   "init-terraform",
-			expected: []string{"Usage:", "bridge-compass init-terraform", "-out-dir", "-topology", "-manifests-dir"},
+			expected: []string{"Usage:", "bridge-compass init-terraform", "-out-dir", "-topology", "-module-ref", "-manifests-dir"},
 		},
 		{
 			subcmd:   "plan-evolution",
@@ -501,5 +501,47 @@ func TestWriteOutputStdoutError(t *testing.T) {
 	}
 	if !strings.Contains(errBuf.String(), "error: write stdout: simulated broken pipe") {
 		t.Fatalf("stderr=%q, want simulated broken pipe error", errBuf.String())
+	}
+}
+
+func TestInitTerraformModuleRefFlagAndVersionDefault(t *testing.T) {
+	appDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(appDir, "app.py"), []byte("import boto3\nclient = boto3.client('dynamodb')\n"), 0o644); err != nil {
+		t.Fatalf("write app.py: %v", err)
+	}
+
+	// 1. Explicit --module-ref flag overrides default Version.
+	explicitOut := t.TempDir()
+	var out, errBuf bytes.Buffer
+	code := run([]string{"init-terraform", appDir, "--out-dir", explicitOut, "--module-ref", "staging"}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("init-terraform --module-ref exit=%d stderr=%s", code, errBuf.String())
+	}
+	mainBytes, err := os.ReadFile(filepath.Join(explicitOut, "main.tf"))
+	if err != nil {
+		t.Fatalf("read main.tf: %v", err)
+	}
+	if !strings.Contains(string(mainBytes), "?ref=staging\"") {
+		t.Fatalf("expected ?ref=staging in main.tf:\n%s", mainBytes)
+	}
+
+	// 2. Without --module-ref, ref is derived from main.Version.
+	origVersion := Version
+	Version = "0.6.0"
+	t.Cleanup(func() { Version = origVersion })
+
+	versionOut := t.TempDir()
+	out.Reset()
+	errBuf.Reset()
+	code = run([]string{"init-terraform", appDir, "--out-dir", versionOut}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("init-terraform with Version=0.6.0 exit=%d stderr=%s", code, errBuf.String())
+	}
+	mainBytes, err = os.ReadFile(filepath.Join(versionOut, "main.tf"))
+	if err != nil {
+		t.Fatalf("read main.tf: %v", err)
+	}
+	if !strings.Contains(string(mainBytes), "?ref=v0.6.0\"") {
+		t.Fatalf("expected ?ref=v0.6.0 in main.tf:\n%s", mainBytes)
 	}
 }

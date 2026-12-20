@@ -35,6 +35,7 @@ import {
   parseAzureDiagnosticId,
   parseCloudTraceContext,
   parseSchemaMode,
+  parseStage2SdkConfig,
   parseW3CTraceparent,
   parseXRayTraceId,
   pubsubAuditAttributes,
@@ -612,6 +613,27 @@ describe("Go unicode.IsSpace Whitespace Parity & Control/BOM Fail-Closed", () =>
         "principal://iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/p/subject/alice@corp.com",
       );
     }
+  });
+
+  it("preserves __proto__ as an own property in stripBridgeMetadata and parseStage2SdkConfig without prototype mutation", () => {
+    const rawMeta = JSON.parse(
+      '{"__proto__":{"admin":true},"_bridge_meta":"drop","keep":"val"}',
+    ) as Record<string, unknown>;
+    const stripped = stripBridgeMetadata(rawMeta);
+    expect(Object.getPrototypeOf(stripped)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(stripped, "__proto__")).toBe(true);
+    expect(stripped["__proto__"]).toEqual({ admin: true });
+    expect("admin" in stripped).toBe(false);
+    expect(stripped["keep"]).toBe("val");
+
+    const rawCfg = JSON.parse(
+      '{"bridge_slug":"aws-dynamodb","labels":{"__proto__":"v1","env":"prod"}}',
+    ) as Record<string, unknown>;
+    const cfg = parseStage2SdkConfig(rawCfg);
+    expect(Object.getPrototypeOf(cfg.labels)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(cfg.labels, "__proto__")).toBe(true);
+    expect(cfg.labels["__proto__"]).toBe("v1");
+    expect(cfg.labels["env"]).toBe("prod");
   });
 });
 
