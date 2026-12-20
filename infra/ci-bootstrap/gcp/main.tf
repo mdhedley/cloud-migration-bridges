@@ -433,6 +433,11 @@ resource "google_pubsub_subscription" "budget_killswitch_push" {
   name  = "ci-budget-killswitch-push"
   topic = google_pubsub_topic.budget_alerts.id
 
+  # Never expire due to inactivity (GCP default is 31 days).
+  expiration_policy {
+    ttl = ""
+  }
+
   push_config {
     push_endpoint = google_cloud_run_v2_service.budget_killswitch.uri
     oidc_token {
