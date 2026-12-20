@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.resources
+import logging
 import os
 import platform
 import tempfile
@@ -23,7 +24,6 @@ from .batchcodec import (
     STATUS_ERR,
     STATUS_OK,
     CompileResult,
-    SelectKind,
     WasmKernelError,
     decode_batch,
     decode_compile_result,
@@ -33,6 +33,8 @@ from .batchcodec import (
     encode_batch,
     encode_value,
 )
+
+_LOG = logging.getLogger(__name__)
 
 SCRATCH_BUFFER_SIZE = 65536
 MAX_LIVE_ALLOC_BYTES = 64 * 1024 * 1024  # Mirrors abi.MaxLiveAllocBytes (64 MiB)
@@ -114,8 +116,8 @@ def resolve_wasm_kernel_bytes(wasm_path: str | Path | None = None) -> tuple[byte
             data = res.read_bytes()
             disk_path = Path(str(res)) if Path(str(res)).is_file() else None
             return data, disk_path
-    except Exception:
-        pass
+    except (FileNotFoundError, ModuleNotFoundError, OSError, TypeError) as exc:
+        _LOG.debug("bundled wasm resource lookup failed: %s", exc)
 
     here = Path(__file__).resolve()
     for parent in here.parents:
@@ -157,8 +159,8 @@ def _load_or_compile_module(
         try:
             module = wasmtime.Module.deserialize(engine, cache_path.read_bytes())
             return module, cache_path, True
-        except Exception:
-            pass
+        except (OSError, ValueError, RuntimeError, wasmtime.WasmtimeError) as exc:
+            _LOG.debug("wasm cache deserialize failed, recompiling: %s", exc)
 
     module = wasmtime.Module(engine, wasm_bytes)
     try:
