@@ -26,6 +26,13 @@ const (
 	EnvModelArmorTemplate      = "MODEL_ARMOR_TEMPLATE"
 	EnvModelArmorScanOutput    = "MODEL_ARMOR_SCAN_OUTPUT"
 	EnvModelRoutingMap         = "MODEL_ROUTING_MAP"
+	EnvEnableOpenAIUpgradeMap  = "ENABLE_OPENAI_UPGRADE_MAP"
+
+	// HeaderBridgeResolvedModel is emitted on HTTP responses whenever the bridge
+	// maps or translates a caller's source model identifier into a resolved target
+	// Vertex AI model (via MODEL_ROUTING_MAP, Tier-2 catalog translation, or the
+	// explicit ENABLE_OPENAI_UPGRADE_MAP opt-in).
+	HeaderBridgeResolvedModel = "X-Bridge-Resolved-Model"
 
 	// SemanticGuardUnsupportedModel is the canonical semantic guard ID emitted
 	// when strict Model Garden routing rejects an unmapped/unsupported model.
@@ -51,23 +58,25 @@ type RouteTarget struct {
 	Location    string // e.g. "global", "us-central1", or explicit {loc} from resource path
 	Publisher   string
 	Mode        RouteMode
+	Mapped      bool // true when the requested model was mapped/translated to a resolved target model
 }
 
 // Config holds runtime configuration for the genai-bedrock-aoai bridge.
 type Config struct {
-	ProjectID            string
-	Region               string
-	VertexEndpoint       string
-	FallbackLocations    []string
-	TargetingMockGCP     bool
-	ModelArmorEndpoint   string
-	ModelArmorTemplate   string
-	ModelArmorEnabled    bool
-	ModelArmorScanOutput bool
-	ModelRoutingMap      map[string]string
-	SchemaMode           codec.SchemaMode
-	JWKSVerifier         *auth.JWKSVerifier
-	Metrics              *telemetry.Metrics
+	ProjectID              string
+	Region                 string
+	VertexEndpoint         string
+	FallbackLocations      []string
+	TargetingMockGCP       bool
+	ModelArmorEndpoint     string
+	ModelArmorTemplate     string
+	ModelArmorEnabled      bool
+	ModelArmorScanOutput   bool
+	ModelRoutingMap        map[string]string
+	EnableOpenAIUpgradeMap bool
+	SchemaMode             codec.SchemaMode
+	JWKSVerifier           *auth.JWKSVerifier
+	Metrics                *telemetry.Metrics
 }
 
 // LoadConfig builds Config from bridgecore.Config and process environment variables.
@@ -176,23 +185,33 @@ func LoadConfigFromLookup(base bridgecore.Config, lookup func(string) (string, b
 		}
 	}
 
+	enableOpenAIUpgradeMap := false
+	if raw, ok := lookup(EnvEnableOpenAIUpgradeMap); ok && strings.TrimSpace(raw) != "" {
+		v, err := strconv.ParseBool(strings.TrimSpace(raw))
+		if err != nil {
+			return Config{}, fmt.Errorf("genai: invalid %s=%q: %w", EnvEnableOpenAIUpgradeMap, raw, err)
+		}
+		enableOpenAIUpgradeMap = v
+	}
+
 	schemaMode := base.SchemaMode
 	if schemaMode == "" {
 		schemaMode = codec.SchemaModeBilingualNative
 	}
 
 	return Config{
-		ProjectID:            projectID,
-		Region:               region,
-		VertexEndpoint:       vertexEndpoint,
-		FallbackLocations:    fallbacks,
-		TargetingMockGCP:     targetingMockGCP,
-		ModelArmorEndpoint:   armorEndpoint,
-		ModelArmorTemplate:   templatePath,
-		ModelArmorEnabled:    armorEnabled,
-		ModelArmorScanOutput: scanOutput,
-		ModelRoutingMap:      routingMap,
-		SchemaMode:           schemaMode,
+		ProjectID:              projectID,
+		Region:                 region,
+		VertexEndpoint:         vertexEndpoint,
+		FallbackLocations:      fallbacks,
+		TargetingMockGCP:       targetingMockGCP,
+		ModelArmorEndpoint:     armorEndpoint,
+		ModelArmorTemplate:     templatePath,
+		ModelArmorEnabled:      armorEnabled,
+		ModelArmorScanOutput:   scanOutput,
+		ModelRoutingMap:        routingMap,
+		EnableOpenAIUpgradeMap: enableOpenAIUpgradeMap,
+		SchemaMode:             schemaMode,
 	}, nil
 }
 
@@ -299,9 +318,18 @@ func (c Config) ResolveRoute(rawModelID string) (RouteTarget, error) {
 		return c.parseExplicitRoute(decoded, target)
 	}
 
-	// Tier 2: Published 1:1 same-family translation table.
+	// Tier 2: Published 1:1 matching-weights translation table.
 	if route, ok := ResolvePublishedCatalogRoute(c.effectiveProject(), decoded); ok {
 		return route, nil
+	}
+
+	// Tier 2 (Opt-In): Explicit prior-gen OpenAI -> GPT-6 upgrade map when
+	// ENABLE_OPENAI_UPGRADE_MAP=true (disabled by default to preserve strict
+	// matching-weights guarantees).
+	if c.EnableOpenAIUpgradeMap {
+		if route, ok := ResolveOpenAIUpgradeRoute(c.effectiveProject(), decoded); ok {
+			return route, nil
+		}
 	}
 
 	// Tier 3: Direct exact GCP model name pass-through.
@@ -309,7 +337,7 @@ func (c Config) ResolveRoute(rawModelID string) (RouteTarget, error) {
 		return route, nil
 	}
 
-	// Tier 4: Fail closed — never silently swap across model families.
+	// Tier 4: Fail closed — never silently swap across model families or generations.
 	return RouteTarget{}, unsupportedModelErr(decoded)
 }
 
@@ -326,6 +354,7 @@ func (c Config) parseExplicitRoute(sourceModel, rawTarget string) (RouteTarget, 
 	}
 
 	if route, ok := c.resolveDirectGCPModel(sourceModel, clean, actionOverride); ok {
+		route.Mapped = true
 		return route, nil
 	}
 
@@ -333,6 +362,7 @@ func (c Config) parseExplicitRoute(sourceModel, rawTarget string) (RouteTarget, 
 	// explicit bare Vertex model ID (e.g. text-embedding-005).
 	if route, ok := ResolvePublishedCatalogRoute(c.effectiveProject(), clean); ok {
 		route.SourceModel = sourceModel
+		route.Mapped = true
 		return applyActionOverride(route, actionOverride), nil
 	}
 
@@ -352,6 +382,7 @@ func (c Config) parseExplicitRoute(sourceModel, rawTarget string) (RouteTarget, 
 			Location:    loc,
 			Publisher:   "google",
 			Mode:        mode,
+			Mapped:      true,
 		}
 		return applyActionOverride(route, actionOverride), nil
 	}
@@ -541,15 +572,22 @@ func validationErr(msg string) *errmap.DomainError {
 }
 
 func unsupportedModelErr(modelID string) *errmap.DomainError {
+	msg := fmt.Sprintf(
+		"model %q is unsupported under strict Model Garden routing (zero-forced-migration): no published 1:1 matching-weights Vertex AI Model Garden mapping or direct GCP model ID matched. Opt in explicitly via MODEL_ROUTING_MAP or see docs/specs/tier-2/01-genai-bedrock-aoai.md",
+		modelID,
+	)
+	if IsOpenAIUpgradeModel(modelID) {
+		msg = fmt.Sprintf(
+			"model %q is a prior-generation OpenAI model without matching weights on Vertex AI Model Garden and fails closed by default (zero-forced-migration). Opt in explicitly via MODEL_ROUTING_MAP or set %s=true to enable the published OpenAI upgrade map; see docs/specs/tier-2/01-genai-bedrock-aoai.md",
+			modelID, EnvEnableOpenAIUpgradeMap,
+		)
+	}
 	return &errmap.DomainError{
 		Kind:       errmap.KindInvalidArgument,
 		Origin:     errmap.OriginBridgeSemanticStrict,
 		Code:       "ValidationException",
 		HTTPStatus: http.StatusBadRequest,
-		Message: fmt.Sprintf(
-			"model %q is unsupported under strict Model Garden routing (zero-forced-migration): no published 1:1 same-family Vertex AI Model Garden mapping or direct GCP model ID matched. Opt in explicitly via MODEL_ROUTING_MAP or see docs/specs/tier-2/01-genai-bedrock-aoai.md",
-			modelID,
-		),
+		Message:    msg,
 		ExtraHeaders: map[string]string{
 			errmap.HeaderBridgeErrorOrigin: string(errmap.OriginBridgeSemanticStrict),
 		},
