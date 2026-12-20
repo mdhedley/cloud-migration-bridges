@@ -34,6 +34,16 @@ variable "github_repo" {
   description = "GitHub owner/repo allowed to federate via OIDC."
 }
 
+variable "github_repo_owner_id" {
+  type        = string
+  description = "Numeric GitHub repository owner ID pinned in the WIF OIDC attribute condition."
+
+  validation {
+    condition     = can(regex("^[0-9]+$", var.github_repo_owner_id))
+    error_message = "github_repo_owner_id must be a non-empty numeric GitHub owner ID."
+  }
+}
+
 variable "entra_tenant_id" {
   type        = string
   default     = ""
@@ -126,14 +136,17 @@ resource "google_iam_workload_identity_pool_provider" "github_oidc" {
   display_name                       = "GitHub Actions OIDC"
 
   attribute_mapping = {
-    "google.subject"       = "assertion.sub"
-    "attribute.actor"      = "assertion.actor"
-    "attribute.repository" = "assertion.repository"
-    "attribute.ref"        = "assertion.ref"
+    "google.subject"                = "assertion.sub"
+    "attribute.actor"               = "assertion.actor"
+    "attribute.repository"          = "assertion.repository"
+    "attribute.repository_owner_id" = "assertion.repository_owner_id"
+    "attribute.job_workflow_ref"    = "assertion.job_workflow_ref"
+    "attribute.environment"         = "assertion.environment"
+    "attribute.ref"                 = "assertion.ref"
   }
 
-  # Strict repository lock: untrusted forks cannot impersonate this pool
-  attribute_condition = "assertion.repository == '${var.github_repo}'"
+  # Strict repository, owner ID, environment, and workflow-ref lock.
+  attribute_condition = "assertion.repository == '${var.github_repo}' && assertion.repository_owner_id == '${var.github_repo_owner_id}' && assertion.environment == 'gcp-live-train' && (assertion.job_workflow_ref == '${var.github_repo}/.github/workflows/weekly-layer3-train.yml@refs/heads/main' || assertion.job_workflow_ref == '${var.github_repo}/.github/workflows/weekly-layer3-train.yml@refs/heads/staging')"
 
   oidc {
     issuer_uri = "https://token.actions.githubusercontent.com"

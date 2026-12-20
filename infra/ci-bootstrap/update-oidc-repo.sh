@@ -43,8 +43,15 @@ if [[ -z "${SUB_PREFIX}" ]]; then
   exit 1
 fi
 
+GITHUB_REPO_OWNER_ID="$(gh api "repos/${GITHUB_REPO}" --jq '.owner.id')"
+if [[ ! "${GITHUB_REPO_OWNER_ID}" =~ ^[0-9]+$ ]]; then
+  echo "ERROR: Failed to resolve numeric owner ID for ${GITHUB_REPO}." >&2
+  exit 1
+fi
+
 echo "==> Resolved GitHub OIDC config:"
 echo "    GITHUB_REPO=${GITHUB_REPO}"
+echo "    GITHUB_REPO_OWNER_ID=${GITHUB_REPO_OWNER_ID}"
 echo "    SUB_PREFIX=${SUB_PREFIX}"
 
 # ------------------------------------------------------------------------------
@@ -59,7 +66,8 @@ gcloud "${GCLOUD_ARGS[@]}" \
   iam workload-identity-pools providers update-oidc "${GCP_WIF_PROVIDER}" \
   --workload-identity-pool="${GCP_WIF_POOL}" \
   --location="global" \
-  --attribute-condition="assertion.repository == '${GITHUB_REPO}'" >/dev/null
+  --attribute-mapping="google.subject=assertion.sub,attribute.actor=assertion.actor,attribute.repository=assertion.repository,attribute.repository_owner_id=assertion.repository_owner_id,attribute.job_workflow_ref=assertion.job_workflow_ref,attribute.environment=assertion.environment,attribute.ref=assertion.ref" \
+  --attribute-condition="assertion.repository == '${GITHUB_REPO}' && assertion.repository_owner_id == '${GITHUB_REPO_OWNER_ID}' && assertion.environment == 'gcp-live-train' && (assertion.job_workflow_ref == '${GITHUB_REPO}/.github/workflows/weekly-layer3-train.yml@refs/heads/main' || assertion.job_workflow_ref == '${GITHUB_REPO}/.github/workflows/weekly-layer3-train.yml@refs/heads/staging')" >/dev/null
 
 NEW_PRINCIPAL_SET="principalSet://iam.googleapis.com/projects/${GCP_PROJECT_NUMBER}/locations/global/workloadIdentityPools/${GCP_WIF_POOL}/attribute.repository/${GITHUB_REPO}"
 OLD_PRINCIPAL_SET="principalSet://iam.googleapis.com/projects/${GCP_PROJECT_NUMBER}/locations/global/workloadIdentityPools/${GCP_WIF_POOL}/attribute.repository/${OLD_GITHUB_REPO}"

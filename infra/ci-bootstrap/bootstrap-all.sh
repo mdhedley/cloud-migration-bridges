@@ -54,6 +54,12 @@ else
 fi
 
 echo "==> [3/4] Bootstrapping GCP CI Sandbox (WIF, Persistent KMS, 30m Reaper, \$25 Kill-Switch)..."
+GITHUB_REPO_OWNER_ID="$(gh api "repos/${GITHUB_REPO}" --jq '.owner.id')"
+if [[ ! "${GITHUB_REPO_OWNER_ID}" =~ ^[0-9]+$ ]]; then
+  echo "ERROR: Failed to resolve numeric owner ID for ${GITHUB_REPO}." >&2
+  exit 1
+fi
+export TF_VAR_github_repo_owner_id="${GITHUB_REPO_OWNER_ID}"
 export USER_PROJECT_OVERRIDE=true
 export GOOGLE_BILLING_PROJECT="${GCP_PROJECT_ID}"
 terraform -chdir="${BOOTSTRAP_DIR}/gcp" init
@@ -62,6 +68,7 @@ terraform -chdir="${BOOTSTRAP_DIR}/gcp" apply -auto-approve \
   -var="billing_account_id=${GCP_BILLING_ACCOUNT}" \
   -var="region=${GCP_REGION}" \
   -var="github_repo=${GITHUB_REPO}" \
+  -var="github_repo_owner_id=${GITHUB_REPO_OWNER_ID}" \
   -var="entra_tenant_id=${AZURE_TENANT_ID}"
 
 GCP_WIF_PROVIDER="$(terraform -chdir="${BOOTSTRAP_DIR}/gcp" output -raw gcp_wif_provider)"
@@ -78,17 +85,17 @@ gh label create "upstream-api-drift"  --repo "${GITHUB_REPO}" --color "FBCA04" -
 gh label create "live-gcp-canary"     --repo "${GITHUB_REPO}" --color "0E8A16" --description "Maintainer trigger for targeted Layer 3 live-GCP canary" --force
 gh label create "train-regression"    --repo "${GITHUB_REPO}" --color "B60205" --description "Failure detected in Weekly Layer 3 Live-GCP Test Train" --force
 
-# Create Protected Environments (if repo is private without GitHub Pro, fallback gracefully without reviewers until public)
+# Create Protected Environments (fail closed if required reviewer protection cannot be applied).
 if ! gh api --method PUT "repos/${GITHUB_REPO}/environments/gcp-live-train" \
-  --input - <<EOF >/dev/null 2>&1
+  --input - <<EOF >/dev/null
 {
   "reviewers": [{"type": "User", "id": ${GH_USER_ID}}],
   "deployment_branch_policy": null
 }
 EOF
 then
-  gh api --method PUT "repos/${GITHUB_REPO}/environments/gcp-live-train" >/dev/null
-  echo "   Note: Created 'gcp-live-train' environment (re-run or add reviewer lock once repo is public)."
+  echo "ERROR: Failed to configure required reviewers on 'gcp-live-train' environment for ${GITHUB_REPO}." >&2
+  exit 1
 fi
 
 gh api --method PUT "repos/${GITHUB_REPO}/environments/golden-vector-capture" \

@@ -297,7 +297,12 @@ jobs:
                 <username>${env.MAVEN_CENTRAL_USERNAME}</username>
                 <password>${env.MAVEN_CENTRAL_PASSWORD}</password>
               </server>
+              <server>
+                <id>gpg.passphrase</id>
+                <passphrase>${env.MAVEN_GPG_PASSPHRASE}</passphrase>
+              </server>
             </servers>
           </settings>
           EOF
-          mvn -B -f sdks/java/pom.xml -Pcentral-release -DskipTests -Dgpg.passphrase="${MAVEN_GPG_PASSPHRASE}" deploy
+          chmod 600 "${HOME}/.m2/settings.xml"
+          mvn -B -f sdks/java/pom.xml -Pcentral-release -DskipTests deploy

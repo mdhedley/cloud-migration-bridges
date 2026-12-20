@@ -9,13 +9,15 @@ on:
         description: "Cohort ID (e.g. C-01..C-14) or 'all'"
         required: true
         default: "all"
+      target_ref:
+        description: "Reviewed branch or commit SHA to validate (only 'staging' promotes to main)"
+        required: false
+        default: "staging"
       force_run:
         description: "Force full Layer 3 train even when staging matches main or diff is docs-only"
         required: false
         default: false
         type: boolean
-  pull_request_target:
-    types: [labeled]    # Only enters gate when a maintainer adds 'live-gcp-canary'
 
 concurrency:
   group: gcp-layer3-live-singleton # Strictly max 1 live GCP deployment globally!
@@ -27,10 +29,7 @@ permissions:
 jobs:
   gate-and-diff:
     name: Anti-PR-Storm & Dirty-Diff Gate ($0)
-    if: >
-      github.event_name == 'schedule' ||
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request_target' && github.event.label.name == 'live-gcp-canary' && github.event.pull_request.head.repo.fork == false)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     outputs:
       should_run: ${{ steps.plan.outputs.should_run }}
@@ -45,31 +44,25 @@ jobs:
 
       - id: plan
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
           INPUT_COHORT_FILTER: ${{ inputs.cohort_filter || 'all' }}
+          INPUT_TARGET_REF: ${{ inputs.target_ref || 'staging' }}
           FORCE_RUN: ${{ inputs.force_run || false }}
         run: |
           set -euo pipefail
           git fetch origin main || true
           git fetch origin staging || true
-          if [ "${EVENT_NAME}" = "pull_request_target" ]; then
-            if [ -n "${PR_NUMBER:-}" ]; then
-              git fetch origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/origin/pr-head" || git fetch origin "${PR_HEAD_SHA}"
+          if [ "${INPUT_TARGET_REF}" != "staging" ]; then
+            if git rev-parse --verify "origin/${INPUT_TARGET_REF}^{commit}" >/dev/null 2>&1; then
+              TARGET_ARG="origin/${INPUT_TARGET_REF}"
             else
-              git fetch origin "${PR_HEAD_SHA}"
-            fi
-            BASE_NAME="${PR_BASE_REF:-staging}"
-            if git rev-parse --verify "origin/${BASE_NAME}^{commit}" >/dev/null 2>&1; then
-              BASE_ARG="origin/${BASE_NAME}"
-            else
-              BASE_ARG="origin/main"
+              git fetch origin "${INPUT_TARGET_REF}" || true
+              TARGET_ARG="${INPUT_TARGET_REF}"
             fi
             MODE="canary" \
-            BASE_REF="${BASE_ARG}" \
-            TARGET_REF="${PR_HEAD_SHA}" \
+            BASE_REF="origin/staging" \
+            TARGET_REF="${TARGET_ARG}" \
+            INPUT_COHORT_FILTER="${INPUT_COHORT_FILTER}" \
+            FORCE_RUN="${FORCE_RUN}" \
             bash conformance/scripts/plan-train-matrix.sh
           else
             if git rev-parse --verify "origin/staging^{commit}" >/dev/null 2>&1; then
@@ -92,7 +85,6 @@ jobs:
       statuses: write
       pull-requests: write
     if: >
-      (github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.fork == false) &&
       needs.gate-and-diff.outputs.mode == 'promote' &&
       needs.gate-and-diff.outputs.docs_only_fast_forward == 'true' &&
       needs.gate-and-diff.outputs.should_run == 'false'
@@ -179,7 +171,7 @@ jobs:
       issues: write
       statuses: write
       pull-requests: write
-    if: needs.gate-and-diff.outputs.should_run == 'true' && vars.GCP_WIF_PROVIDER != '' && (github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.fork == false)
+    if: needs.gate-and-diff.outputs.should_run == 'true' && vars.GCP_WIF_PROVIDER != ''
     runs-on: ubuntu-latest
     environment: gcp-live-train # Protected Environment: blocks PR label runs until Maintainer approves!
     timeout-minutes: 45
