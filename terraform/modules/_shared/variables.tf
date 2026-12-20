@@ -13,6 +13,17 @@ variable "project_id" {
   }
 }
 
+variable "project_number" {
+  description = "Optional numeric GCP project number used for deterministic Cloud Run v2 URLs (https://<service>-<project_number>.<region>.run.app). When null in cloud_run_internal topology, resolved automatically via data.google_project.current."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.project_number == null || can(regex("^[0-9]+$", var.project_number))
+    error_message = "project_number must be null or a numeric GCP project number string (digits only)."
+  }
+}
+
 variable "region" {
   description = "Primary GCP region (for example, us-central1) for regional Cloud Run services and backing resources."
   type        = string

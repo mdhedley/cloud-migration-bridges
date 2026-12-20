@@ -95,11 +95,18 @@ locals {
     substr(replace("${var.name_prefix}_${var.bridge_slug}_pubsub_seek", "/[^a-zA-Z0-9_.]/", "_"), 0, 64),
   )
 
+  # Numeric GCP project number required for Cloud Run v2 deterministic URLs
+  effective_project_number = (
+    var.deployment_topology == "cloud_run_internal"
+    ? (var.project_number != null ? var.project_number : data.google_project.current[0].number)
+    : null
+  )
+
   # Plan-time-known internal service URI for cloud_run_internal topology
   # (live GCP-assigned Cloud Run URI is also exposed via output.cloud_run_service_uri)
   planned_internal_service_uri = (
     var.deployment_topology == "cloud_run_internal"
-    ? "https://${google_cloud_run_v2_service.internal[0].name}-${var.project_id}.${var.region}.run.app"
+    ? "https://${google_cloud_run_v2_service.internal[0].name}-${local.effective_project_number}.${var.region}.run.app"
     : null
   )
 
