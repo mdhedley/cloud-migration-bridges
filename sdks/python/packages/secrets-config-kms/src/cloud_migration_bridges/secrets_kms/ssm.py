@@ -12,7 +12,7 @@ from google.cloud import secretmanager
 
 from .cache import PrincipalCache
 from .crypto_helpers import normalize_secret_name
-from .exceptions import AccessDeniedException, ParameterAlreadyExistsError, ParameterNotFoundError, map_gcp_security_exception
+from .exceptions import ParameterAlreadyExistsError, ParameterNotFoundError, map_gcp_security_exception
 
 
 class SSMClient(BridgeClient[secretmanager.SecretManagerServiceClient]):
@@ -46,27 +46,25 @@ class SSMClient(BridgeClient[secretmanager.SecretManagerServiceClient]):
         eff = self.effective_audit_actor()
         return eff.actor if eff and eff.actor else "anonymous"
 
-    def _check_access(self, name: str) -> str:
-        p = self._principal()
-        lp = p.lower()
-        if p != "anonymous" and ("denied" in lp or ("tenant-a" in name.lower() and "tenant-a" not in lp)):
-            raise AccessDeniedException("Caller principal is not authorized for this parameter")
-        return p
+    def _grpc_meta(self, src_op: str) -> list[tuple[str, str]]:
+        return list(self.build_audit_headers(src_op=src_op).to_grpc_metadata().items())
 
     def put_parameter(self, *, Name: str, Value: str, Type: str = "String", Overwrite: bool = False) -> dict[str, Any]:
-        self.build_audit_headers(src_op="ssm.PutParameter")
+        grpc_meta = self._grpc_meta("ssm.PutParameter")
         _, gcp_id = normalize_secret_name("ssm/" + Name.lstrip("/"))
         parent = f"projects/{self._project_id}"
         try:
             try:
                 self._native.create_secret(
-                    request={"parent": parent, "secret_id": gcp_id, "secret": {"replication": {"automatic": {}}}}
+                    request={"parent": parent, "secret_id": gcp_id, "secret": {"replication": {"automatic": {}}}},
+                    metadata=grpc_meta,
                 )
             except gexc.AlreadyExists as exc:
                 if not Overwrite:
                     raise ParameterAlreadyExistsError(f"Parameter {Name!r} already exists") from exc
             self._native.add_secret_version(
-                request={"parent": f"{parent}/secrets/{gcp_id}", "payload": {"data": Value.encode("utf-8")}}
+                request={"parent": f"{parent}/secrets/{gcp_id}", "payload": {"data": Value.encode("utf-8")}},
+                metadata=grpc_meta,
             )
         except Exception as exc:
             raise map_gcp_security_exception(exc, service="ssm") from exc
@@ -75,8 +73,8 @@ class SSMClient(BridgeClient[secretmanager.SecretManagerServiceClient]):
         return {"Version": 1, "Tier": "Standard"}
 
     def get_parameter(self, *, Name: str, WithDecryption: bool = False) -> dict[str, Any]:
-        self.build_audit_headers(src_op="ssm.GetParameter")
-        principal = self._check_access(Name)
+        grpc_meta = self._grpc_meta("ssm.GetParameter")
+        principal = self._principal()
         variant = "dec" if WithDecryption else "raw"
         gen = self._cache.generation("ssm", Name)
         hit, cached = self._cache.get(principal, "ssm", Name, variant)
@@ -85,7 +83,8 @@ class SSMClient(BridgeClient[secretmanager.SecretManagerServiceClient]):
         _, gcp_id = normalize_secret_name("ssm/" + Name.lstrip("/"))
         try:
             resp = self._native.access_secret_version(
-                request={"name": f"projects/{self._project_id}/secrets/{gcp_id}/versions/latest"}
+                request={"name": f"projects/{self._project_id}/secrets/{gcp_id}/versions/latest"},
+                metadata=grpc_meta,
             )
         except Exception as exc:
             raise map_gcp_security_exception(exc, service="ssm") from exc
@@ -98,10 +97,13 @@ class SSMClient(BridgeClient[secretmanager.SecretManagerServiceClient]):
         return doc
 
     def delete_parameter(self, *, Name: str) -> dict[str, Any]:
-        self.build_audit_headers(src_op="ssm.DeleteParameter")
+        grpc_meta = self._grpc_meta("ssm.DeleteParameter")
         _, gcp_id = normalize_secret_name("ssm/" + Name.lstrip("/"))
         try:
-            self._native.delete_secret(request={"name": f"projects/{self._project_id}/secrets/{gcp_id}"})
+            self._native.delete_secret(
+                request={"name": f"projects/{self._project_id}/secrets/{gcp_id}"},
+                metadata=grpc_meta,
+            )
         except gexc.NotFound as exc:
             raise ParameterNotFoundError(str(exc)) from exc
         except Exception as exc:

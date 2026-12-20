@@ -33,6 +33,12 @@ def test_canonical_aad_and_normalization() -> None:
     )
 
 
+def _has_request_reason(mock_fn: MagicMock, needle: str = "") -> bool:
+    meta = dict(mock_fn.call_args.kwargs.get("metadata") or [])
+    reason = meta.get("x-goog-request-reason", "")
+    return bool(reason) and (needle in reason)
+
+
 def test_principal_cache_isolation_and_invalidation() -> None:
     mock_sm = MagicMock()
     mock_sm.access_secret_version.return_value = SimpleNamespace(
@@ -41,32 +47,45 @@ def test_principal_cache_isolation_and_invalidation() -> None:
     cache = PrincipalCache(boot_key=b"k" * 32)
     base = SecretsManagerClient(mock_sm, project_id="test-project", cache=cache)
     ca = base.for_audit_actor("tenant-a@corp.com", oidc_token="jwt-a")
-    cb = base.for_audit_actor("tenant-b-denied@corp.com", oidc_token="jwt-b")
+    cb = base.for_audit_actor("tenant-analytics-denied@corp.com", oidc_token="jwt-b")
     assert "jwt-a" not in repr(ca)
 
     v1 = ca.get_secret_value(SecretId="e2e/tenant-a-secret")
     v2 = ca.get_secret_value(SecretId="e2e/tenant-a-secret")
     assert v1["SecretString"] == v2["SecretString"] == "tenant-a-secret-val"
     assert mock_sm.access_secret_version.call_count == 1  # second call served from cache
+    assert _has_request_reason(mock_sm.access_secret_version, "tenant-a@corp.com")
 
+    # Non-matching or "denied"-substring actors are NOT blocked client-side; server IAM decides.
+    v_other = cb.get_secret_value(SecretId="e2e/tenant-a-secret")
+    assert v_other["SecretString"] == "tenant-a-secret-val"
+    assert mock_sm.access_secret_version.call_count == 2
+    assert _has_request_reason(mock_sm.access_secret_version, "tenant-analytics-denied@corp.com")
+
+    # Server-side PermissionDenied maps to AccessDeniedException.
+    mock_sm.access_secret_version.side_effect = gexc.PermissionDenied("iam denied")
     with pytest.raises(AccessDeniedException):
-        cb.get_secret_value(SecretId="e2e/tenant-a-secret")
+        cb.get_secret_value(SecretId="restricted-secret")
+    mock_sm.access_secret_version.side_effect = None
 
     # Mutation invalidates cache so next read fetches fresh data
     ca.put_secret_value(SecretId="e2e/tenant-a-secret", SecretString="v2")
+    assert _has_request_reason(mock_sm.add_secret_version, "tenant-a@corp.com")
     ca.get_secret_value(SecretId="e2e/tenant-a-secret")
-    assert mock_sm.access_secret_version.call_count == 2
+    assert mock_sm.access_secret_version.call_count == 4
 
 
 def test_kms_ssm_kv_appconfig_wrappers() -> None:
     mock_kms = MagicMock()
     mock_kms.encrypt.return_value = SimpleNamespace(ciphertext=b"cipher-bytes")
     mock_kms.decrypt.return_value = SimpleNamespace(plaintext=b"plain-bytes")
-    kc = KMSClient(mock_kms)
+    kc = KMSClient(mock_kms).for_audit_actor("kms-actor@corp.com")
     enc = kc.encrypt(KeyId="projects/p/locations/global/keyRings/r/cryptoKeys/k", Plaintext=b"plain-bytes", EncryptionContext={"a": "1"})
     assert enc["CiphertextBlob"].startswith(b"GKMS\x01")
+    assert _has_request_reason(mock_kms.encrypt, "kms-actor@corp.com")
     dec = kc.decrypt(CiphertextBlob=enc["CiphertextBlob"], EncryptionContext={"a": "1"})
     assert dec["Plaintext"] == b"plain-bytes"
+    assert _has_request_reason(mock_kms.decrypt, "kms-actor@corp.com")
 
     with pytest.raises(InvalidCiphertextException):
         kc.decrypt(CiphertextBlob=b"not-gkms")
@@ -77,12 +96,20 @@ def test_kms_ssm_kv_appconfig_wrappers() -> None:
 
     mock_sm = MagicMock()
     mock_sm.access_secret_version.return_value = SimpleNamespace(payload=SimpleNamespace(data=b"s"))
-    ssm = SSMClient(mock_sm, project_id="test-project")
+    ssm = SSMClient(mock_sm, project_id="test-project").for_audit_actor("tenant-analytics@corp.com")
     ssm.put_parameter(Name="/app/pass", Value="s", Type="SecureString", Overwrite=True)
+    assert _has_request_reason(mock_sm.create_secret, "tenant-analytics@corp.com")
+    assert _has_request_reason(mock_sm.add_secret_version, "tenant-analytics@corp.com")
     assert ssm.get_parameter(Name="/app/pass", WithDecryption=False)["Parameter"]["Value"] != "s"
+    assert ssm.get_parameter(Name="/app/tenant-a-param", WithDecryption=True)["Parameter"]["Value"] == "s"
+    assert _has_request_reason(mock_sm.access_secret_version, "tenant-analytics@corp.com")
 
-    kv = SecretClient(mock_sm, project_id="test-project")
+    kv = SecretClient(mock_sm, project_id="test-project").for_audit_actor("kv-actor@corp.com")
     assert kv.set_secret("db", "s")["value"] == "s"
+    assert _has_request_reason(mock_sm.create_secret, "kv-actor@corp.com")
+    assert _has_request_reason(mock_sm.add_secret_version, "kv-actor@corp.com")
+    kv.get_secret("db")
+    assert _has_request_reason(mock_sm.access_secret_version, "kv-actor@corp.com")
 
     mock_sm.create_secret.side_effect = gexc.PermissionDenied("denied")
     with pytest.raises(AccessDeniedException):

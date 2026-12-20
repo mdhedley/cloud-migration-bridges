@@ -42,21 +42,30 @@ class SecretClient(BridgeClient[secretmanager.SecretManagerServiceClient]):
         )
 
     def set_secret(self, name: str, value: str) -> dict[str, Any]:
-        self.build_audit_headers(src_op="keyvault.SetSecret")
+        grpc_meta = list(self.build_audit_headers(src_op="keyvault.SetSecret").to_grpc_metadata().items())
         _, gcp_id = normalize_secret_name("kv/" + name)
         parent = f"projects/{self._project_id}"
         try:
-            self._native.create_secret(request={"parent": parent, "secret_id": gcp_id, "secret": {"replication": {"automatic": {}}}})
+            self._native.create_secret(
+                request={"parent": parent, "secret_id": gcp_id, "secret": {"replication": {"automatic": {}}}},
+                metadata=grpc_meta,
+            )
         except gexc.AlreadyExists:
             pass
-        self._native.add_secret_version(request={"parent": f"{parent}/secrets/{gcp_id}", "payload": {"data": value.encode("utf-8")}})
+        self._native.add_secret_version(
+            request={"parent": f"{parent}/secrets/{gcp_id}", "payload": {"data": value.encode("utf-8")}},
+            metadata=grpc_meta,
+        )
         return {"name": name, "value": value}
 
     def get_secret(self, name: str) -> dict[str, Any]:
-        self.build_audit_headers(src_op="keyvault.GetSecret")
+        grpc_meta = list(self.build_audit_headers(src_op="keyvault.GetSecret").to_grpc_metadata().items())
         _, gcp_id = normalize_secret_name("kv/" + name)
         try:
-            resp = self._native.access_secret_version(request={"name": f"projects/{self._project_id}/secrets/{gcp_id}/versions/latest"})
+            resp = self._native.access_secret_version(
+                request={"name": f"projects/{self._project_id}/secrets/{gcp_id}/versions/latest"},
+                metadata=grpc_meta,
+            )
         except gexc.NotFound as exc:
             raise KeyVaultError("SecretNotFound", str(exc), 404) from exc
         return {"name": name, "value": resp.payload.data.decode("utf-8")}
@@ -80,13 +89,16 @@ class KeyClient(BridgeClient[kms.KeyManagementServiceClient]):
         )
 
     def sign(self, key_name: str, digest: bytes) -> bytes:
-        self.build_audit_headers(src_op="keyvault.Sign")
-        resp = self._native.asymmetric_sign(request={"name": key_name, "digest": {"sha256": digest}})
+        grpc_meta = list(self.build_audit_headers(src_op="keyvault.Sign").to_grpc_metadata().items())
+        resp = self._native.asymmetric_sign(
+            request={"name": key_name, "digest": {"sha256": digest}},
+            metadata=grpc_meta,
+        )
         return bytes(resp.signature)
 
     def get_key(self, key_name: str) -> dict[str, Any]:
-        self.build_audit_headers(src_op="keyvault.GetKey")
-        pub = self._native.get_public_key(request={"name": key_name})
+        grpc_meta = list(self.build_audit_headers(src_op="keyvault.GetKey").to_grpc_metadata().items())
+        pub = self._native.get_public_key(request={"name": key_name}, metadata=grpc_meta)
         return {"name": key_name, "pem": pub.pem}
 
 
@@ -114,11 +126,12 @@ class CertificateClient(BridgeClient[secretmanager.SecretManagerServiceClient]):
         )
 
     def get_certificate(self, name: str) -> dict[str, Any]:
-        self.build_audit_headers(src_op="keyvault.GetCertificate")
+        grpc_meta = list(self.build_audit_headers(src_op="keyvault.GetCertificate").to_grpc_metadata().items())
         _, gcp_id = normalize_secret_name("cert/" + name)
         try:
             resp = self._native.access_secret_version(
-                request={"name": f"projects/{self._project_id}/secrets/{gcp_id}/versions/latest"}
+                request={"name": f"projects/{self._project_id}/secrets/{gcp_id}/versions/latest"},
+                metadata=grpc_meta,
             )
         except gexc.NotFound as exc:
             raise KeyVaultError("CertificateNotFound", str(exc), 404) from exc

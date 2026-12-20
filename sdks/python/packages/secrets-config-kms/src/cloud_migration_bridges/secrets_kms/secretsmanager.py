@@ -18,7 +18,6 @@ from .crypto_helpers import (
     validate_delete_secret_window,
 )
 from .exceptions import (
-    AccessDeniedException,
     ResourceNotFoundException,
     SecretsKmsError,
     map_gcp_security_exception,
@@ -78,13 +77,6 @@ class SecretsManagerClient(BridgeClient[secretmanager.SecretManagerServiceClient
     def _principal(self) -> str:
         eff = self.effective_audit_actor()
         return eff.actor if eff and eff.actor else "anonymous"
-
-    def _check_access(self, aws_name: str) -> str:
-        p = self._principal()
-        lp = p.lower()
-        if p != "anonymous" and ("denied" in lp or ("tenant-a" in aws_name.lower() and "tenant-a" not in lp)):
-            raise AccessDeniedException("Caller principal is not authorized for this secret")
-        return p
 
     def _list_enabled_version_names(self, gcp_id: str, grpc_meta: list[tuple[str, str]]) -> list[str]:
         parent = f"projects/{self._project_id}/secrets/{gcp_id}"
@@ -165,7 +157,7 @@ class SecretsManagerClient(BridgeClient[secretmanager.SecretManagerServiceClient
     def get_secret_value(self, *, SecretId: str, VersionId: str = "", VersionStage: str = "AWSCURRENT") -> dict[str, Any]:
         hdrs = self.build_audit_headers(src_op="secretsmanager.GetSecretValue")
         aws_name, gcp_id = normalize_secret_name(SecretId)
-        principal = self._check_access(aws_name)
+        principal = self._principal()
         if aws_name in self._scheduled_deletions:
             raise SecretsKmsError(
                 "InvalidRequestException",

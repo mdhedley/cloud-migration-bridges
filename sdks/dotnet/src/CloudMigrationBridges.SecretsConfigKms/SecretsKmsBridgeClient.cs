@@ -1,4 +1,5 @@
 using CloudMigrationBridges.Core;
+using Google.Api.Gax.Grpc;
 using Google.Cloud.Kms.V1;
 using Google.Cloud.SecretManager.V1;
 using Google.Protobuf.WellKnownTypes;
@@ -72,10 +73,9 @@ public sealed class SecretsKmsBridgeClient : BridgeClient<SecretManagerServiceCl
     public string GetSecretValue(string secretId, string? versionId, string? versionStage)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
-        BuildAuditHeaders(new AuditHeaderOptions { SrcOp = "secretsmanager.GetSecretValue" });
+        var callSettings = BuildAuditCallSettings("secretsmanager.GetSecretValue");
         string principal = EffectiveAuditActor?.Actor is { Length: > 0 } a ? a : "anonymous";
         var (awsName, gcpId) = SecretsKmsCrypto.NormalizeSecretName(secretId);
-        CheckPrincipalAcl(principal, awsName);
 
         string stage = string.IsNullOrWhiteSpace(versionStage) ? "AWSCURRENT" : versionStage.Trim();
         string variant = !string.IsNullOrWhiteSpace(versionId) ? versionId.Trim() : stage;
@@ -87,20 +87,37 @@ public sealed class SecretsKmsBridgeClient : BridgeClient<SecretManagerServiceCl
         if (string.IsNullOrWhiteSpace(versionId) && string.Equals(stage, "AWSPREVIOUS", StringComparison.Ordinal))
         {
             var names = new List<string>();
-            foreach (var sv in NativeClient.ListSecretVersions(new ListSecretVersionsRequest
-                     {
-                         Parent = $"projects/{_projectId}/secrets/{gcpId}",
-                     }))
+            try
             {
-                if (sv.State == SecretVersion.Types.State.Enabled)
+                foreach (var sv in NativeClient.ListSecretVersions(new ListSecretVersionsRequest
+                         {
+                             Parent = $"projects/{_projectId}/secrets/{gcpId}",
+                         }, callSettings))
                 {
-                    names.Add(sv.Name);
+                    if (sv.State == SecretVersion.Types.State.Enabled)
+                    {
+                        names.Add(sv.Name);
+                    }
                 }
+            }
+            catch (RpcException ex) when (ex.StatusCode == StatusCode.PermissionDenied)
+            {
+                throw new UnauthorizedAccessException($"AccessDeniedException: {ex.Status.Detail}", ex);
             }
             enabledVersions = names;
         }
         string verRef = SecretsKmsCrypto.ResolveSecretVersionRef(versionId, stage, enabledVersions);
-        var resp = NativeClient.AccessSecretVersion($"projects/{_projectId}/secrets/{gcpId}/versions/{verRef}");
+        AccessSecretVersionResponse resp;
+        try
+        {
+            resp = NativeClient.AccessSecretVersion(
+                $"projects/{_projectId}/secrets/{gcpId}/versions/{verRef}",
+                callSettings);
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.PermissionDenied)
+        {
+            throw new UnauthorizedAccessException($"AccessDeniedException: {ex.Status.Detail}", ex);
+        }
         string val = resp.Payload.Data.ToStringUtf8();
         _cache.SetIfGeneration(principal, "secretsmanager", awsName, val, gen, variant);
         return val;
@@ -110,40 +127,45 @@ public sealed class SecretsKmsBridgeClient : BridgeClient<SecretManagerServiceCl
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         int days = SecretsKmsCrypto.ValidateDeleteSecretWindow(forceDelete, recoveryWindowInDays);
-        BuildAuditHeaders(new AuditHeaderOptions { SrcOp = "secretsmanager.DeleteSecret" });
+        var callSettings = BuildAuditCallSettings("secretsmanager.DeleteSecret");
         var (awsName, gcpId) = SecretsKmsCrypto.NormalizeSecretName(secretId);
         string secretPath = $"projects/{_projectId}/secrets/{gcpId}";
         var now = DateTimeOffset.UtcNow;
         var deletionTime = now;
-        if (forceDelete)
+        try
         {
-            NativeClient.DeleteSecret(new DeleteSecretRequest { Name = secretPath });
+            if (forceDelete)
+            {
+                NativeClient.DeleteSecret(new DeleteSecretRequest { Name = secretPath }, callSettings);
+            }
+            else
+            {
+                deletionTime = now.AddDays(days);
+                var secret = new Secret
+                {
+                    Name = secretPath,
+                    ExpireTime = Timestamp.FromDateTimeOffset(deletionTime),
+                };
+                secret.Labels["bridge_deleted"] = "true";
+                NativeClient.UpdateSecret(new UpdateSecretRequest
+                {
+                    Secret = secret,
+                    UpdateMask = new FieldMask { Paths = { "expire_time", "labels" } },
+                }, callSettings);
+            }
         }
-        else
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.PermissionDenied)
         {
-            deletionTime = now.AddDays(days);
-            var secret = new Secret
-            {
-                Name = secretPath,
-                ExpireTime = Timestamp.FromDateTimeOffset(deletionTime),
-            };
-            secret.Labels["bridge_deleted"] = "true";
-            NativeClient.UpdateSecret(new UpdateSecretRequest
-            {
-                Secret = secret,
-                UpdateMask = new FieldMask { Paths = { "expire_time", "labels" } },
-            });
+            throw new UnauthorizedAccessException($"AccessDeniedException: {ex.Status.Detail}", ex);
         }
         _cache.InvalidateResource("secretsmanager", awsName);
         return deletionTime;
     }
 
-    private static void CheckPrincipalAcl(string principal, string resource)
+    private CallSettings BuildAuditCallSettings(string srcOp)
     {
-        string lp = principal.ToLowerInvariant();
-        string lr = resource.ToLowerInvariant();
-        if (lp != "anonymous" && (lp.Contains("denied") || (lr.Contains("tenant-a") && !lp.Contains("tenant-a"))))
-            throw new UnauthorizedAccessException("AccessDeniedException: caller principal is not authorized");
+        AuditHeaders hdrs = BuildAuditHeaders(new AuditHeaderOptions { SrcOp = srcOp });
+        return CallSettings.FromHeader("x-goog-request-reason", hdrs.RequestReason);
     }
 
     public void Dispose()

@@ -367,21 +367,21 @@ func (c *Client) ForAuditActor(actor core.AuditActor) *Client {
 	}
 }
 
+func (c *Client) withAuditContext(ctx context.Context, srcOp string) context.Context {
+	hdrs := c.base.AuditHeaders(ctx, core.AuditHeaderOptions{SrcOp: srcOp})
+	return metadata.AppendToOutgoingContext(ctx, "x-goog-request-reason", hdrs.RequestReason)
+}
+
 func (c *Client) GetSecretValue(ctx context.Context, secretID string) (string, error) {
 	return c.GetSecretValueWithOptions(ctx, secretID, "", "AWSCURRENT")
 }
 
 func (c *Client) GetSecretValueWithOptions(ctx context.Context, secretID, versionID, versionStage string) (string, error) {
-	hdrs := c.base.AuditHeaders(ctx, core.AuditHeaderOptions{SrcOp: "secretsmanager.GetSecretValue"})
 	principal := "anonymous"
 	if act, ok := c.base.EffectiveAuditActor(ctx); ok && act.Actor != "" {
 		principal = act.Actor
 	}
 	awsName, gcpID := NormalizeSecretName(secretID)
-	lp := strings.ToLower(principal)
-	if lp != "anonymous" && (strings.Contains(lp, "denied") || (strings.Contains(strings.ToLower(awsName), "tenant-a") && !strings.Contains(lp, "tenant-a"))) {
-		return "", ErrDenied
-	}
 	variant := versionID
 	if variant == "" {
 		variant = versionStage
@@ -393,7 +393,7 @@ func (c *Client) GetSecretValueWithOptions(ctx context.Context, secretID, versio
 	if cached, ok := c.cache.Get(principal, "secretsmanager", awsName, variant); ok {
 		return cached, nil
 	}
-	ctx = metadata.AppendToOutgoingContext(ctx, "x-goog-request-reason", hdrs.RequestReason)
+	ctx = c.withAuditContext(ctx, "secretsmanager.GetSecretValue")
 	var enabledVersions []string
 	if strings.TrimSpace(versionID) == "" && strings.TrimSpace(versionStage) == "AWSPREVIOUS" {
 		it := c.base.Native().ListSecretVersions(ctx, &secretmanagerpb.ListSecretVersionsRequest{
@@ -432,9 +432,8 @@ func (c *Client) DeleteSecret(ctx context.Context, secretID string, force bool, 
 	if err != nil {
 		return time.Time{}, err
 	}
-	hdrs := c.base.AuditHeaders(ctx, core.AuditHeaderOptions{SrcOp: "secretsmanager.DeleteSecret"})
 	awsName, gcpID := NormalizeSecretName(secretID)
-	ctx = metadata.AppendToOutgoingContext(ctx, "x-goog-request-reason", hdrs.RequestReason)
+	ctx = c.withAuditContext(ctx, "secretsmanager.DeleteSecret")
 	secretPath := fmt.Sprintf("projects/%s/secrets/%s", c.projectID, gcpID)
 	now := time.Now().UTC()
 	if force {
@@ -461,12 +460,11 @@ func (c *Client) DeleteSecret(ctx context.Context, secretID string, force bool, 
 }
 
 func (c *Client) KMSEncrypt(ctx context.Context, keyName string, pt []byte, encCtx map[string]string) ([]byte, error) {
-	hdrs := c.base.AuditHeaders(ctx, core.AuditHeaderOptions{SrcOp: "kms.Encrypt"})
 	aad, err := CanonicalAAD(encCtx)
 	if err != nil {
 		return nil, err
 	}
-	ctx = metadata.AppendToOutgoingContext(ctx, "x-goog-request-reason", hdrs.RequestReason)
+	ctx = c.withAuditContext(ctx, "kms.Encrypt")
 	resp, err := c.kms.Encrypt(ctx, &kmspb.EncryptRequest{
 		Name:                        keyName,
 		Plaintext:                   pt,
@@ -487,6 +485,7 @@ func (c *Client) KMSDecrypt(ctx context.Context, blob []byte, encCtx map[string]
 	if err != nil {
 		return nil, err
 	}
+	ctx = c.withAuditContext(ctx, "kms.Decrypt")
 	resp, err := c.kms.Decrypt(ctx, &kmspb.DecryptRequest{
 		Name:                        keyName,
 		Ciphertext:                  rawCT,

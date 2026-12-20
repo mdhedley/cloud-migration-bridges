@@ -1,12 +1,71 @@
 using System.Text;
 using CloudMigrationBridges.Core;
 using CloudMigrationBridges.SecretsConfigKms;
+using Google.Cloud.Kms.V1;
+using Google.Cloud.SecretManager.V1;
+using Google.Protobuf;
+using Google.Protobuf.WellKnownTypes;
+using Grpc.Core;
 using Xunit;
 
 namespace CloudMigrationBridges.SecretsConfigKms.Tests;
 
 public class SecretsKmsBridgeClientTests
 {
+    private sealed class RecordingCallInvoker : CallInvoker
+    {
+        public List<(string Method, string Reason)> Calls { get; } = new();
+
+        public override TResponse BlockingUnaryCall<TRequest, TResponse>(
+            Method<TRequest, TResponse> method,
+            string? host,
+            CallOptions options,
+            TRequest request)
+        {
+            string reason = options.Headers?.GetValue("x-goog-request-reason") ?? string.Empty;
+            Calls.Add((method.Name, reason));
+
+            if (request is AccessSecretVersionRequest accessReq)
+            {
+                if (accessReq.Name.Contains("/restricted/", StringComparison.Ordinal))
+                {
+                    throw new RpcException(new Status(StatusCode.PermissionDenied, "iam denied"));
+                }
+                object resp = new AccessSecretVersionResponse
+                {
+                    Name = accessReq.Name,
+                    Payload = new SecretPayload { Data = ByteString.CopyFromUtf8("server-val") },
+                };
+                return (TResponse)resp;
+            }
+            if (request is DeleteSecretRequest)
+            {
+                return (TResponse)(object)new Empty();
+            }
+            if (request is UpdateSecretRequest updReq)
+            {
+                return (TResponse)(object)updReq.Secret;
+            }
+            throw new NotSupportedException($"Unexpected RPC {method.FullName}");
+        }
+
+        public override AsyncUnaryCall<TResponse> AsyncUnaryCall<TRequest, TResponse>(
+            Method<TRequest, TResponse> method, string? host, CallOptions options, TRequest request) =>
+            throw new NotSupportedException();
+
+        public override AsyncServerStreamingCall<TResponse> AsyncServerStreamingCall<TRequest, TResponse>(
+            Method<TRequest, TResponse> method, string? host, CallOptions options, TRequest request) =>
+            throw new NotSupportedException();
+
+        public override AsyncClientStreamingCall<TRequest, TResponse> AsyncClientStreamingCall<TRequest, TResponse>(
+            Method<TRequest, TResponse> method, string? host, CallOptions options) =>
+            throw new NotSupportedException();
+
+        public override AsyncDuplexStreamingCall<TRequest, TResponse> AsyncDuplexStreamingCall<TRequest, TResponse>(
+            Method<TRequest, TResponse> method, string? host, CallOptions options) =>
+            throw new NotSupportedException();
+    }
+
     [Fact]
     public void CanonicalAadGkmsAndPrincipalCacheIsolationWork()
     {
@@ -38,17 +97,37 @@ public class SecretsKmsBridgeClientTests
     }
 
     [Fact]
-    public void DoubleDisposeAndPrincipalAclDenyWorkOffline()
+    public void DelegatesAuthToServerAndPropagatesAuditHeaders()
+    {
+        var invoker = new RecordingCallInvoker();
+        var sm = new SecretManagerServiceClientBuilder { CallInvoker = invoker }.Build();
+        var kms = new KeyManagementServiceClientBuilder { CallInvoker = invoker }.Build();
+        using var baseClient = new SecretsKmsBridgeClient(sm, kms, "test-project");
+        using var caller = baseClient.ForAuditActor(new AuditActor { Actor = "tenant-analytics-denied@corp.com" });
+
+        // Non-matching or "denied"-substring actors reach the server instead of being denied client-side.
+        Assert.Equal("server-val", caller.GetSecretValue("e2e/tenant-a-secret"));
+        Assert.Throws<UnauthorizedAccessException>(() => caller.GetSecretValue("restricted"));
+        caller.DeleteSecret("e2e/tenant-a-secret", forceDelete: true);
+        caller.DeleteSecret("e2e/tenant-a-secret", forceDelete: false, recoveryWindowInDays: 14);
+
+        Assert.Contains(invoker.Calls, c => c.Method == "AccessSecretVersion" && c.Reason.Contains("tenant-analytics-denied@corp.com", StringComparison.Ordinal));
+        Assert.Contains(invoker.Calls, c => c.Method == "DeleteSecret" && c.Reason.Contains("tenant-analytics-denied@corp.com", StringComparison.Ordinal));
+        Assert.Contains(invoker.Calls, c => c.Method == "UpdateSecret" && c.Reason.Contains("tenant-analytics-denied@corp.com", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void DoubleDisposeAndOfflineValidationWork()
     {
         using var baseClient = SecretsKmsBridgeClient.CreateOfflineUnauthenticated("test-project", "127.0.0.1:1");
-        using var denied = baseClient.ForAuditActor(new AuditActor { Actor = "tenant-b-denied@corp.com" });
-        Assert.Throws<UnauthorizedAccessException>(() => denied.GetSecretValue("e2e/tenant-a-secret"));
+        using var caller = baseClient.ForAuditActor(new AuditActor { Actor = "tenant-b-denied@corp.com" });
+        Assert.Throws<RpcException>(() => caller.GetSecretValue("e2e/tenant-a-secret"));
 
         Assert.Throws<ArgumentException>(() => SecretsKmsBridgeClient.CreateOfflineUnauthenticated("", "127.0.0.1:1"));
         Assert.Throws<ArgumentException>(() => SecretsKmsBridgeClient.CreateOfflineUnauthenticated("test-project", ""));
 
-        denied.Dispose();
-        denied.Dispose();
+        caller.Dispose();
+        caller.Dispose();
         baseClient.Dispose();
         baseClient.Dispose();
     }
