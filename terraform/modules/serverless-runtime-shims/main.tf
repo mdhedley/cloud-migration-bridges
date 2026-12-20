@@ -138,6 +138,10 @@ resource "google_pubsub_subscription" "push" {
       max_delivery_attempts = each.value.max_delivery_attempts
     }
   }
+
+  expiration_policy {
+    ttl = ""
+  }
 }
 
 # =============================================================================
@@ -178,6 +182,8 @@ resource "google_cloud_run_v2_service_iam_member" "oidc_invoker" {
   name     = local.cloud_run_service_name
   role     = "roles/run.invoker"
   member   = local.workload_sa_member
+
+  depends_on = [module.shared]
 }
 
 resource "google_project_iam_member" "eventarc_receiver" {

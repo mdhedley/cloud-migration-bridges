@@ -34,6 +34,10 @@ resource "google_pubsub_subscription" "sb_queue_sub" {
       max_delivery_attempts = each.value.max_delivery_count
     }
   }
+
+  expiration_policy {
+    ttl = ""
+  }
 }
 
 resource "google_pubsub_topic" "sb_topic" {
@@ -73,6 +77,10 @@ resource "google_pubsub_subscription" "sb_topic_sub" {
       max_delivery_attempts = each.value.max_delivery
     }
   }
+
+  expiration_policy {
+    ttl = ""
+  }
 }
 
 resource "google_pubsub_topic" "az_storage_topic" {
@@ -93,6 +101,10 @@ resource "google_pubsub_subscription" "az_storage_sub" {
   topic                = google_pubsub_topic.az_storage_topic[each.key].id
   ack_deadline_seconds = 30
   labels               = var.labels
+
+  expiration_policy {
+    ttl = ""
+  }
 }
 
 resource "google_cloud_tasks_queue" "delayed_enqueue" {

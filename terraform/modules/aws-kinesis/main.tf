@@ -74,6 +74,10 @@ resource "google_pubsub_subscription" "shard" {
   message_retention_duration = each.value.retention_duration
   ack_deadline_seconds       = 60
   labels                     = module.shared.effective_labels
+
+  expiration_policy {
+    ttl = ""
+  }
 }
 
 # =============================================================================

@@ -110,7 +110,7 @@ resource "google_spanner_database" "this" {
   project             = var.project_id
   instance            = google_spanner_instance.this[0].name
   name                = "cosmos-nosql"
-  deletion_protection = false
+  deletion_protection = !var.auto_provision_dev
 
   ddl = [
     "CREATE TABLE bridge_documents (collection STRING(1024) NOT NULL, doc_id STRING(2048) NOT NULL, fields_json JSON NOT NULL, update_time TIMESTAMP NOT NULL OPTIONS (allow_commit_timestamp = true), expire_at TIMESTAMP, lsn INT64 NOT NULL) PRIMARY KEY (collection, doc_id)",
@@ -126,7 +126,7 @@ resource "google_bigtable_instance" "this" {
 
   project             = var.project_id
   name                = "${var.name_prefix}-cosmos"
-  deletion_protection = false
+  deletion_protection = !var.auto_provision_dev
   labels              = module.shared.effective_labels
 
   cluster {

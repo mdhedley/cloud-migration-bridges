@@ -163,6 +163,10 @@ resource "google_pubsub_subscription" "ns_sub" {
       max_delivery_attempts = each.value.max_delivery_attempts
     }
   }
+
+  expiration_policy {
+    ttl = ""
+  }
 }
 
 # =============================================================================
