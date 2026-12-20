@@ -77,9 +77,9 @@ module "dynamodb_bridge" {
   auth_mode           = "WORKLOAD_PASSTHROUGH" # Switch to "FEDERATED_PRINCIPAL" for multi-user prod
   backend_profile     = "firestore-native"     # Valid: "firestore-native" | "cloud-spanner" | "cloud-bigtable"
 
-  tables = {
-    Orders = { partition_key = { name = "PK", type = "S" }, sort_key = { name = "SK", type = "S" } }
-  }
+  tables = [
+    { name = "Orders", hash_key = "PK", range_key = "SK" }
+  ]
 }
 ```
 

@@ -14,16 +14,17 @@ module "dynamodb_bridge" {
   deployment_topology = "sidecar_spec"         # or "cloud_run_internal" | "resources_only"
   workload_sa_email   = google_service_account.orders_app.email
 
-  tables = {
-    "Orders" = {
-      partition_key = { name = "pk", type = "S" }
-      sort_key      = { name = "sk", type = "S" }
+  tables = [
+    {
+      name          = "Orders"
+      hash_key      = "pk"
+      range_key     = "sk"
       ttl_attribute = "expires_at"
-      gsis = [
-        { name = "ByCustomer", partition_key = "customer_id", sort_key = "created_at" }
+      global_secondary_indexes = [
+        { name = "ByCustomer", hash_key = "customer_id", range_key = "created_at" }
       ]
     }
-  }
+  ]
 }
 ```
 
