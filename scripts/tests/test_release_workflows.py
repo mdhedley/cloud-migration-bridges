@@ -26,6 +26,29 @@ class ReleaseWorkflowsAndMultiBridgeHardeningTests(unittest.TestCase):
         self.assertIn("actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8", txt)
         self.assertIn("already contains immutable CLI assets", txt)
 
+    def test_publish_sdks_uses_maven_settings_for_gpg_passphrase(self) -> None:
+        wf_txt = (ROOT / ".github/workflows/publish-sdks.yml").read_text(encoding="utf-8")
+        pom_txt = (ROOT / "sdks/java/pom.xml").read_text(encoding="utf-8")
+        self.assertNotIn("-Dgpg.passphrase=", wf_txt)
+        self.assertIn("<id>gpg.passphrase</id>", wf_txt)
+        self.assertIn("<passphrase>${env.MAVEN_GPG_PASSPHRASE}</passphrase>", wf_txt)
+        self.assertIn('chmod 600 "${HOME}/.m2/settings.xml"', wf_txt)
+        self.assertIn("<passphraseServerId>gpg.passphrase</passphraseServerId>", pom_txt)
+
+    def test_layer3_train_disables_pull_request_target(self) -> None:
+        wf_txt = (ROOT / ".github/workflows/weekly-layer3-train.yml").read_text(encoding="utf-8")
+        self.assertNotIn("pull_request_target", wf_txt)
+        self.assertIn("target_ref:", wf_txt)
+
+    def test_ci_bootstrap_pins_wif_and_requires_reviewers(self) -> None:
+        tf_txt = (ROOT / "infra/ci-bootstrap/gcp/main.tf").read_text(encoding="utf-8")
+        self.assertIn("assertion.repository_owner_id", tf_txt)
+        self.assertIn("assertion.job_workflow_ref", tf_txt)
+        self.assertIn("assertion.environment == 'gcp-live-train'", tf_txt)
+        sh_txt = (ROOT / "infra/ci-bootstrap/bootstrap-all.sh").read_text(encoding="utf-8")
+        self.assertIn("Failed to configure required reviewers on 'gcp-live-train'", sh_txt)
+        self.assertNotIn("fallback gracefully without reviewers", sh_txt)
+
     def test_all_15_bridge_modules_declare_and_forward_shared_inputs(self) -> None:
         modules_dir = ROOT / "terraform/modules"
         bridge_dirs = sorted(
