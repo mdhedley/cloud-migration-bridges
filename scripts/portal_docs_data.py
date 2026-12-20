@@ -1839,10 +1839,11 @@ gcloud kms keys create sts-session-aead \\
                             "number": 3,
                             "title": "Grant least-privilege IAM to the federated principalSet & wire Terraform",
                             "description": "Grant backing resource access to the federated principal (or impersonated SA) and pass the pool, JWKS, issuer, and KMS key into your bridge Terraform module.",
-                            "code": """# Example: allow federated pool subjects to access Firestore / GCS / Pub/Sub
+                            "code": """# Example: allow an attribute-scoped federated principalSet to access a single Firestore database
 gcloud projects add-iam-policy-binding "$GCP_PROJECT_ID" \\
-  --member="principalSet://iam.googleapis.com/projects/${GCP_PROJECT_NUMBER}/locations/global/workloadIdentityPools/bridge-federated-pool/*" \\
-  --role="roles/datastore.user"
+  --member="principalSet://iam.googleapis.com/projects/${GCP_PROJECT_NUMBER}/locations/global/workloadIdentityPools/bridge-federated-pool/attribute.app/orders-service" \\
+  --role="roles/datastore.user" \\
+  --condition='expression=resource.name == "projects/'"${GCP_PROJECT_ID}"'/databases/(default)" || resource.name.startsWith("projects/'"${GCP_PROJECT_ID}"'/databases/(default)/"),title=scoped-firestore-db'
 
 # In Terraform (child bridge modules accept workforce_identity_pool_id;
 # direct //terraform/modules/_shared composition also accepts workload_identity_pool_id):

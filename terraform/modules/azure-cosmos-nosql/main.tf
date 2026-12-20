@@ -163,6 +163,12 @@ resource "google_project_iam_member" "firestore_user" {
   project = var.project_id
   role    = "roles/datastore.user"
   member  = "serviceAccount:${var.workload_sa_email}"
+
+  condition {
+    title       = "scoped-firestore-db"
+    description = "Scope Firestore access to target database only"
+    expression  = "resource.name == \"projects/${var.project_id}/databases/${var.firestore_database_id}\" || resource.name.startsWith(\"projects/${var.project_id}/databases/${var.firestore_database_id}/\")"
+  }
 }
 
 resource "google_spanner_database_iam_member" "spanner_user" {
@@ -175,11 +181,12 @@ resource "google_spanner_database_iam_member" "spanner_user" {
   member   = "serviceAccount:${var.workload_sa_email}"
 }
 
-resource "google_bigtable_instance_iam_member" "bigtable_user" {
+resource "google_bigtable_table_iam_member" "bigtable_user" {
   count = local.create_workload_iam && var.backend_profile == "cloud-bigtable" && local.has_backing_collections ? 1 : 0
 
-  project  = var.project_id
-  instance = google_bigtable_instance.this[0].name
-  role     = "roles/bigtable.user"
-  member   = "serviceAccount:${var.workload_sa_email}"
+  project       = var.project_id
+  instance_name = google_bigtable_instance.this[0].name
+  table         = google_bigtable_table.this[0].name
+  role          = "roles/bigtable.user"
+  member        = "serviceAccount:${var.workload_sa_email}"
 }

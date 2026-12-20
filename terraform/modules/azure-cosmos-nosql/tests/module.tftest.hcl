@@ -75,8 +75,11 @@ run "firestore_exact_collection_ttl_and_least_privilege_iam" {
   }
 
   assert {
-    condition     = google_project_iam_member.firestore_user[0].role == "roles/datastore.user"
-    error_message = "Expected least-privilege roles/datastore.user binding."
+    condition = (
+      google_project_iam_member.firestore_user[0].role == "roles/datastore.user" &&
+      strcontains(google_project_iam_member.firestore_user[0].condition[0].expression, "projects/demo-cosmos-proj/databases/(default)")
+    )
+    error_message = "Expected database-scoped least-privilege roles/datastore.user binding."
   }
 
   assert {
@@ -158,8 +161,8 @@ run "cloud_bigtable_backend_creates_bridge_kv_table" {
   }
 
   assert {
-    condition     = google_bigtable_instance_iam_member.bigtable_user[0].role == "roles/bigtable.user"
-    error_message = "Expected least-privilege roles/bigtable.user binding."
+    condition     = google_bigtable_table_iam_member.bigtable_user[0].role == "roles/bigtable.user" && google_bigtable_table_iam_member.bigtable_user[0].table == "bridge_kv"
+    error_message = "Expected table-scoped least-privilege roles/bigtable.user binding on bridge_kv."
   }
 }
 
@@ -167,6 +170,7 @@ run "reject_passthrough_with_cloud_run_internal" {
   command = plan
 
   variables {
+    workload_sa_email   = "app@demo-cosmos-proj.iam.gserviceaccount.com"
     deployment_topology = "cloud_run_internal"
     auth_mode           = "WORKLOAD_PASSTHROUGH"
     vpc_network_id      = "projects/demo-cosmos-proj/global/networks/default"

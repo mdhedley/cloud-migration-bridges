@@ -178,6 +178,12 @@ resource "google_project_iam_member" "firestore_state_user" {
   project = var.project_id
   role    = "roles/datastore.user"
   member  = local.workload_sa_member
+
+  condition {
+    title       = "scoped-firestore-db"
+    description = "Scope Firestore access to target database only"
+    expression  = "resource.name == \"projects/${var.project_id}/databases/${var.firestore_database_id}\" || resource.name.startsWith(\"projects/${var.project_id}/databases/${var.firestore_database_id}/\")"
+  }
 }
 
 data "google_project" "cmek_dlq" {

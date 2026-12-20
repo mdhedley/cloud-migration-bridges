@@ -13,6 +13,9 @@ func RenderMarkdown(res *scanner.ScanResult) []byte {
 	var buf bytes.Buffer
 	buf.WriteString("# `bridge-compass` Readiness Report\n\n")
 	fmt.Fprintf(&buf, "- **Target Path**: `%s`\n", res.TargetPath)
+	if res.ManifestSource != "" {
+		fmt.Fprintf(&buf, "- **Manifests**: `%s` (sha256: `%s`)\n", res.ManifestSource, res.ManifestSHA256)
+	}
 	fmt.Fprintf(&buf, "- **Scanned Files**: %d\n", len(res.ScannedFiles))
 	if res.RuntimeProfile != nil {
 		fmt.Fprintf(&buf, "- **Runtime Profile**: `%s` (%d records, %d observed requests, %d runtime findings)\n",

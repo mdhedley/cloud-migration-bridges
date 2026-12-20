@@ -162,19 +162,21 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	ms, err := manifests.Load(*manifestsDir, targetPath)
+	loaded, err := manifests.LoadWithMetadata(*manifestsDir, targetPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: load manifests: %v\n", err)
 		return 1
 	}
 
-	res, err := scanner.ScanWithOptions(targetPath, ms, scanner.ScanOptions{
+	res, err := scanner.ScanWithOptions(targetPath, loaded.Manifests, scanner.ScanOptions{
 		RuntimeProfilePath: *runtimeProfile,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
+	res.ManifestSource = loaded.Source
+	res.ManifestSHA256 = loaded.SHA256
 
 	rendered, err := report.Render(res, *format)
 	if err != nil {

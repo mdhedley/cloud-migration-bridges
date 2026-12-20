@@ -6320,7 +6320,7 @@
               "number": 3,
               "title": "Grant least-privilege IAM to the federated principalSet & wire Terraform",
               "description": "Grant backing resource access to the federated principal (or impersonated SA) and pass the pool, JWKS, issuer, and KMS key into your bridge Terraform module.",
-              "code": "# Example: allow federated pool subjects to access Firestore / GCS / Pub/Sub\ngcloud projects add-iam-policy-binding \"$GCP_PROJECT_ID\" \\\n  --member=\"principalSet://iam.googleapis.com/projects/${GCP_PROJECT_NUMBER}/locations/global/workloadIdentityPools/bridge-federated-pool/*\" \\\n  --role=\"roles/datastore.user\"\n\n# In Terraform (child bridge modules accept workforce_identity_pool_id;\n# direct //terraform/modules/_shared composition also accepts workload_identity_pool_id):\n#   auth_mode                  = \"FEDERATED_PRINCIPAL\"\n#   workforce_identity_pool_id = \"locations/global/workforcePools/bridge-federated-pool\"\n#   # workload_identity_pool_id = \"//iam.googleapis.com/projects/${var.gcp_project_number}/locations/global/workloadIdentityPools/bridge-federated-pool/providers/entra-id-oidc\" # (_shared only)\n#   oidc_jwks_uri              = \"https://login.microsoftonline.com/${var.entra_tenant_id}/discovery/v2.0/keys\"\n#   oidc_issuer                = \"https://login.microsoftonline.com/${var.entra_tenant_id}/v2.0\"\n#   sts_session_kms_key_id     = \"projects/${var.gcp_project_id}/locations/${var.gcp_region}/keyRings/bridge-sts-ring/cryptoKeys/sts-session-aead\" "
+              "code": "# Example: allow an attribute-scoped federated principalSet to access a single Firestore database\ngcloud projects add-iam-policy-binding \"$GCP_PROJECT_ID\" \\\n  --member=\"principalSet://iam.googleapis.com/projects/${GCP_PROJECT_NUMBER}/locations/global/workloadIdentityPools/bridge-federated-pool/attribute.app/orders-service\" \\\n  --role=\"roles/datastore.user\" \\\n  --condition='expression=resource.name == \"projects/'\"${GCP_PROJECT_ID}\"'/databases/(default)\" || resource.name.startsWith(\"projects/'\"${GCP_PROJECT_ID}\"'/databases/(default)/\"),title=scoped-firestore-db'\n\n# In Terraform (child bridge modules accept workforce_identity_pool_id;\n# direct //terraform/modules/_shared composition also accepts workload_identity_pool_id):\n#   auth_mode                  = \"FEDERATED_PRINCIPAL\"\n#   workforce_identity_pool_id = \"locations/global/workforcePools/bridge-federated-pool\"\n#   # workload_identity_pool_id = \"//iam.googleapis.com/projects/${var.gcp_project_number}/locations/global/workloadIdentityPools/bridge-federated-pool/providers/entra-id-oidc\" # (_shared only)\n#   oidc_jwks_uri              = \"https://login.microsoftonline.com/${var.entra_tenant_id}/discovery/v2.0/keys\"\n#   oidc_issuer                = \"https://login.microsoftonline.com/${var.entra_tenant_id}/v2.0\"\n#   sts_session_kms_key_id     = \"projects/${var.gcp_project_id}/locations/${var.gcp_region}/keyRings/bridge-sts-ring/cryptoKeys/sts-session-aead\" "
             }
           ]
         },
@@ -9108,7 +9108,7 @@
         },
         {
           "name": "workload_sa_email",
-          "description": "Optional existing workload GCP Service Account email granted least-privilege IAM bindings and attached to standalone Cloud Run services.",
+          "description": "Existing workload GCP Service Account email granted least-privilege IAM bindings and attached to standalone Cloud Run services. Required when deployment_topology is cloud_run_internal.",
           "type": "string",
           "required": false,
           "default": "null"
@@ -12372,8 +12372,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 45,
-          "specificInputCount": 27,
+          "totalInputCount": 46,
+          "specificInputCount": 28,
           "specificInputs": [
             {
               "name": "bridge_image_registry",
@@ -12524,8 +12524,15 @@
             },
             {
               "name": "oidc_idp_configs",
-              "description": "Map of inbound OIDC Identity Provider configurations for Identity Platform.",
+              "description": "Map of inbound OIDC Identity Provider configurations for Identity Platform. Supply client secrets via the sensitive oidc_idp_client_secrets map keyed by the same map key.",
               "type": "map(object(...)",
+              "required": false,
+              "default": "{}"
+            },
+            {
+              "name": "oidc_idp_client_secrets",
+              "description": "Sensitive map of OIDC client secrets keyed by oidc_idp_configs map key. Keep separate from oidc_idp_configs so secrets are masked in Terraform plan/apply output.",
+              "type": "map(string)",
               "required": false,
               "default": "{}"
             },

@@ -22,7 +22,7 @@ var htmlReportTmpl = template.Must(template.New("report").Parse(`<!DOCTYPE html>
 </head>
 <body>
 <h1>bridge-compass Readiness Report</h1>
-<p><strong>Target:</strong> <code>{{.TargetPath}}</code> | <strong>Files:</strong> {{len .ScannedFiles}} | <strong>Readiness Score:</strong> {{.Summary.ReadinessScoreString}}</p>
+<p><strong>Target:</strong> <code>{{.TargetPath}}</code>{{if .ManifestSource}} | <strong>Manifests:</strong> <code>{{.ManifestSource}}</code> (<code>{{.ManifestSHA256}}</code>){{end}} | <strong>Files:</strong> {{len .ScannedFiles}} | <strong>Readiness Score:</strong> {{.Summary.ReadinessScoreString}}</p>
 <h2>Summary</h2>
 <table>
   <thead><tr><th>Verdict</th><th>Count</th></tr></thead>

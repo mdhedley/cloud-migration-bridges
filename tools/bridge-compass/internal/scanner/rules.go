@@ -107,6 +107,8 @@ type ScanOptions struct {
 // ScanResult is the top-level deterministic output of Scan.
 type ScanResult struct {
 	TargetPath     string                 `json:"targetPath"`
+	ManifestSource string                 `json:"manifestSource,omitempty"`
+	ManifestSHA256 string                 `json:"manifestSha256,omitempty"`
 	ScannedFiles   []string               `json:"scannedFiles"`
 	Bridges        []BridgeSummary        `json:"bridges"`
 	Findings       []Finding              `json:"findings"`

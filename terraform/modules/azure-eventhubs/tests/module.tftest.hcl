@@ -123,6 +123,7 @@ run "cloud_run_internal_forbids_workload_passthrough" {
   command = plan
 
   variables {
+    workload_sa_email   = "app@demo-eventhubs-proj.iam.gserviceaccount.com"
     deployment_topology = "cloud_run_internal"
     auth_mode           = "WORKLOAD_PASSTHROUGH"
     vpc_network_id      = "projects/demo-eventhubs-proj/global/networks/default"
