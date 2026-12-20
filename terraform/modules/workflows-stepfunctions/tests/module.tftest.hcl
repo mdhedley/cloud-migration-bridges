@@ -26,7 +26,7 @@ run "sidecar_spec_workflows_and_endpoints" {
 
   assert {
     condition = (
-      output.app_env_vars["AWS_ENDPOINT_URL_STATES"] == "http://127.0.0.1:8093" &&
+      output.app_env_vars["AWS_ENDPOINT_URL_SFN"] == "http://127.0.0.1:8093" &&
       output.app_env_vars["AWS_ENDPOINT_URL_STS"] == "http://127.0.0.1:8093" &&
       output.app_env_vars["AZURE_LOGICAPPS_TRIGGER_ENDPOINT"] == "http://127.0.0.1:8093"
     )

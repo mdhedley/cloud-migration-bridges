@@ -26,7 +26,7 @@ Non-negotiable invariants for all coding agents and automated tooling on `mdhedl
 
 ## 5. Licensing & Hygiene
 - Upstream test corpora and dependencies MUST obey [GOVERNANCE.md](GOVERNANCE.md)'s SPDX allowlist: `Apache-2.0`, `MIT`, `MIT-0`, `BSD-3-Clause` ONLY (forbid `AGPL-3.0`, `SSPL`, `BSL`, and OASIS/proprietary specs).
-- Forbid deprecated env vars/scopes (`AWS_ENDPOINT_URL_EVENTS`, `AWS_ENDPOINT_URL_DYNAMODBSTREAMS`, `@gcp-bridges/`, `@gcp-migration-bridges/`).
+- Forbid deprecated env vars/scopes (`AWS_ENDPOINT_URL_EVENTS`, `AWS_ENDPOINT_URL_DYNAMODBSTREAMS`, `AWS_ENDPOINT_URL_STATES`, `AWS_ENDPOINT_URL_COGNITO_IDP`, `@gcp-bridges/`, `@gcp-migration-bridges/`).
 - Forbid `TODO`, `TBD`, and `FIXME` in `docs/playbooks/` and `docs/portal/`.
 - Never commit `E2E_` / `"e2e"` / `devstoreaccount1` / `cohort_orders_` test fixtures inside non-test `bridges/` production code.
 

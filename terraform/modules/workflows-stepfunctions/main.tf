@@ -90,7 +90,7 @@ module "shared" {
   audit_config_services       = local.audit_services
 
   app_env_var_keys = compact([
-    "AWS_ENDPOINT_URL_STATES",
+    "AWS_ENDPOINT_URL_SFN",
     var.enable_sts_broker ? "AWS_ENDPOINT_URL_STS" : "",
     var.enable_azure_trigger_adapter ? "AZURE_LOGICAPPS_TRIGGER_ENDPOINT" : "",
   ])

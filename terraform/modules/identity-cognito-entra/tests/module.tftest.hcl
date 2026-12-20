@@ -32,7 +32,7 @@ run "sidecar_spec_identity_and_least_privilege" {
 
   assert {
     condition = (
-      output.app_env_vars["AWS_ENDPOINT_URL_COGNITO_IDP"] == "http://127.0.0.1:8094" &&
+      output.app_env_vars["AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER"] == "http://127.0.0.1:8094" &&
       output.app_env_vars["AWS_ENDPOINT_URL_STS"] == "http://127.0.0.1:8094" &&
       output.app_env_vars["ENTRA_AUTHORITY_ENDPOINT"] == "http://127.0.0.1:8094"
     )

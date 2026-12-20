@@ -52,7 +52,7 @@ bridges/
 | Variable | Sidecar Default / Example | Purpose |
 | :--- | :--- | :--- |
 | `BRIDGE_LISTEN_ADDR` | `127.0.0.1:8094` | Canonical collision-free sidecar port. |
-| `AWS_ENDPOINT_URL_COGNITO_IDP` | `http://127.0.0.1:8094` | Redirects `boto3.client("cognito-idp")` and AWS SDK v2/v3 Cognito IDP clients. |
+| `AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER` | `http://127.0.0.1:8094` | Redirects `boto3.client("cognito-idp")` and AWS SDK v2/v3 Cognito IDP clients. |
 | `AWS_ENDPOINT_URL_STS` | `http://127.0.0.1:8094` | Built-in STS Broker for SigV4 verification on `Admin*` Cognito calls in `FEDERATED_PRINCIPAL`. |
 | `ENTRA_AUTHORITY_ENDPOINT` | `http://127.0.0.1:8094` | Redirects MSAL / ASP.NET / Spring OIDC discovery & token endpoints during Stage 1. |
 | `IDENTITY_TOOLKIT_ENDPOINT` | `https://identitytoolkit.googleapis.com` | Overridden in Layer 2 / E2E tests (`MOCKGCP_URL`) to route to `mockgcp` `IdentityHandler` (`/v1/accounts:*`). |

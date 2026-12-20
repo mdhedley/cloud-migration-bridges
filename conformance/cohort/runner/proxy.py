@@ -75,8 +75,8 @@ BRIDGE_TO_SDK_ENV_VARS: dict[str, tuple[str, ...]] = {
         "AWS_ENDPOINT_URL_BEDROCK_RUNTIME",
         "AZURE_OPENAI_ENDPOINT",
     ),
-    "workflows-stepfunctions": ("AWS_ENDPOINT_URL_STATES",),
-    "identity-cognito-entra": ("AWS_ENDPOINT_URL_COGNITO_IDP",),
+    "workflows-stepfunctions": ("AWS_ENDPOINT_URL_SFN",),
+    "identity-cognito-entra": ("AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER",),
 }
 
 

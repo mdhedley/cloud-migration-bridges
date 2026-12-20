@@ -23,9 +23,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
-sys.dont_write_bytecode = True
-
 from . import wire
+
+sys.dont_write_bytecode = True
 
 # ---------------------------------------------------------------------------
 # Data Models
@@ -137,8 +137,8 @@ CANONICAL_HTTP_TARGETS: dict[str, tuple[int, tuple[str, ...]]] = {
         ),
     ),
     "genai-bedrock-aoai": (8092, ("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", "AZURE_OPENAI_ENDPOINT")),
-    "workflows-stepfunctions": (8093, ("AWS_ENDPOINT_URL_STATES",)),
-    "identity-cognito-entra": (8094, ("AWS_ENDPOINT_URL_COGNITO_IDP",)),
+    "workflows-stepfunctions": (8093, ("AWS_ENDPOINT_URL_SFN",)),
+    "identity-cognito-entra": (8094, ("AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER",)),
     "bridgecore": (8081, ("BRIDGECORE_ENDPOINT", "AWS_ENDPOINT_URL_DYNAMODB")),
     "mockgcp": (8099, ("MOCKGCP_ENDPOINT",)),
     "firestore-emulator": (8080, ("FIRESTORE_EMULATOR_HOST",)),
@@ -325,9 +325,9 @@ class TestContext:
         p = self.require_file(*parts)
         try:
             return json.loads(p.read_text(encoding="utf-8"))
-        except Exception as exc:
+        except (OSError, json.JSONDecodeError) as exc:
             self.fail(f"Invalid JSON in {p}: {exc}")
-            raise AssertionError("unreachable")
+            raise AssertionError("unreachable") from exc
 
     def load_golden_vectors(self) -> dict[str, dict[str, Any]]:
         """Load all 39 live golden wire vectors (31 AWS + 8 Azure) from disk."""
@@ -405,7 +405,7 @@ class TestContext:
             )
         except (OSError, http.client.HTTPException) as exc:
             self.fail(f"Target unreachable for {method.upper()} {url}: {exc}")
-            raise AssertionError("unreachable")
+            raise AssertionError("unreachable") from exc
         finally:
             if conn is not None:
                 try:
@@ -437,7 +437,7 @@ class TestContext:
             return sock
         except OSError as exc:
             self.fail(f"TCP target unreachable at {_format_host_header(host, port)}: {exc}")
-            raise AssertionError("unreachable")
+            raise AssertionError("unreachable") from exc
 
     def ws_handshake(
         self,
@@ -462,9 +462,9 @@ class TestContext:
                 extra_headers=extra_headers,
                 timeout=eff_timeout,
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             self.fail(f"WebSocket handshake failed for {url}: {exc}")
-            raise AssertionError("unreachable")
+            raise AssertionError("unreachable") from exc
 
     def run_cmd(
         self,
@@ -495,10 +495,10 @@ class TestContext:
             )
         except FileNotFoundError as exc:
             self.fail(f"Command binary not found for {list(cmd)!r}: {exc}")
-            raise AssertionError("unreachable")
+            raise AssertionError("unreachable") from exc
         except subprocess.TimeoutExpired as exc:
             self.fail(f"Command timed out after {eff_timeout}s: {list(cmd)!r}: {exc}")
-            raise AssertionError("unreachable")
+            raise AssertionError("unreachable") from exc
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         return CmdResult(
             returncode=proc.returncode,
@@ -732,7 +732,7 @@ class Runner:
                         message=str(exc),
                     )
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 dur = (time.perf_counter() - t0) * 1000.0
                 results.append(
                     TestResult(
