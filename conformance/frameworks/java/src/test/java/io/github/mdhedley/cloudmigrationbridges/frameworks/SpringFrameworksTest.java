@@ -220,7 +220,10 @@ public class SpringFrameworksTest {
 
         @Bean
         ServiceBusRecordMessageListener serviceBusRecordMessageListener(ServiceBusCapture capture) {
-            return context -> capture.messages.offer(context.getMessage().getBody().toString());
+            return context -> {
+                context.complete();
+                capture.messages.offer(context.getMessage().getBody().toString());
+            };
         }
 
         @Bean
