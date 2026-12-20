@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -245,7 +246,7 @@ def test_constructors_require_project_id_without_test_defaults(monkeypatch: pyte
 
 def test_secretsmanager_awsprevious_and_recovery_window_delete() -> None:
     fake = _FakeSecretManager()
-    sm = SecretsManagerClient(fake, project_id="prod-proj")
+    sm = SecretsManagerClient(cast(Any, fake), project_id="prod-proj")
 
     created = sm.create_secret(Name="prod/db/pass", SecretString="v1-secret")
     assert created["VersionId"] == "1"
