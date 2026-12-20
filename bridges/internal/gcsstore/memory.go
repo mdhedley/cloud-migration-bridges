@@ -297,15 +297,23 @@ func (m *MemoryBackend) PutObject(_ context.Context, in PutObjectInput) (ObjectM
 	}
 
 	isStaging := strings.HasPrefix(in.Name, StagingPrefix)
-	if !isStaging && (!in.BypassPrecondition || in.IfGenerationMatchZero) {
+	if in.IfGenerationMatchZero || in.IfGenerationMatch != nil || in.IfMetagenerationMatch != nil || (!isStaging && !in.BypassPrecondition) {
 		var cur *storedObject
-		if vers := bd.objects[in.Name]; len(vers) > 0 && !vers[0].meta.DeleteMarker {
+		if isStaging {
+			cur = bd.staging[in.Name]
+		} else if vers := bd.objects[in.Name]; len(vers) > 0 && !vers[0].meta.DeleteMarker {
 			cur = vers[0]
 		}
 		if in.IfGenerationMatchZero && cur != nil {
 			return ObjectMetadata{}, ErrPreconditionFailed
 		}
-		if !in.BypassPrecondition {
+		if in.IfGenerationMatch != nil && (cur == nil || cur.meta.Generation != *in.IfGenerationMatch) {
+			return ObjectMetadata{}, ErrPreconditionFailed
+		}
+		if in.IfMetagenerationMatch != nil && (cur == nil || cur.meta.Metageneration != *in.IfMetagenerationMatch) {
+			return ObjectMetadata{}, ErrPreconditionFailed
+		}
+		if !isStaging && !in.BypassPrecondition {
 			var metaPtr *ObjectMetadata
 			if cur != nil {
 				metaPtr = &cur.meta
@@ -765,6 +773,9 @@ func (m *MemoryBackend) UpdateObject(_ context.Context, in UpdateObjectInput) (O
 	obj, err := findObjectLocked(bd, in.Name, in.VersionID)
 	if err != nil {
 		return ObjectMetadata{}, err
+	}
+	if in.IfMetagenerationMatch != nil && obj.meta.Metageneration != *in.IfMetagenerationMatch {
+		return ObjectMetadata{}, ErrPreconditionFailed
 	}
 	now := m.clock().UTC()
 	if in.ReplaceMetadata {

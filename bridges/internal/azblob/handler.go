@@ -6,6 +6,7 @@ import (
 	"crypto/md5"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -397,7 +398,7 @@ func (h *Handler) handleListContainers(w http.ResponseWriter, r *http.Request, a
 		if prefix != "" && !strings.HasPrefix(b.Name, prefix) {
 			continue
 		}
-		ls, lst := h.state.leaseHeaders(b.Name, "")
+		ls, lst := h.state.leaseHeaders(r.Context(), h.store, b.Name, "")
 		items = append(items, containerItemXML{
 			Name: b.Name,
 			Properties: containerPropertiesXML{
@@ -425,7 +426,7 @@ func (h *Handler) handleContainer(w http.ResponseWriter, r *http.Request, acct, 
 			h.writeStoreErr(w, r, cont, err)
 			return
 		}
-		h.handleLeaseHTTP(w, r, containerLeaseKey(cont))
+		h.handleLeaseHTTP(w, r, cont, "")
 		return
 	}
 
@@ -437,7 +438,7 @@ func (h *Handler) handleContainer(w http.ResponseWriter, r *http.Request, acct, 
 				h.writeStoreErr(w, r, cont, err)
 				return
 			}
-			if err := h.state.checkLease(cont, "", leaseID, false); err != nil {
+			if err := h.state.checkLease(ctx, h.store, cont, "", leaseID, false); err != nil {
 				h.writeLeaseErr(w, r, true, err)
 				return
 			}
@@ -470,7 +471,7 @@ func (h *Handler) handleContainer(w http.ResponseWriter, r *http.Request, acct, 
 			h.writeStoreErr(w, r, cont, err)
 			return
 		}
-		if err := h.state.checkLease(cont, "", leaseID, true); err != nil {
+		if err := h.state.checkLease(ctx, h.store, cont, "", leaseID, true); err != nil {
 			h.writeLeaseErr(w, r, true, err)
 			return
 		}
@@ -484,7 +485,7 @@ func (h *Handler) handleContainer(w http.ResponseWriter, r *http.Request, acct, 
 					VersionID:  obj.VersionID,
 					HardDelete: true,
 				})
-				h.state.clearBlobState(cont, obj.Name)
+				h.state.clearBlobState(ctx, h.store, cont, obj.Name)
 			}
 		}
 		if err := h.store.DeleteBucket(ctx, cont); err != nil {
@@ -510,7 +511,7 @@ func (h *Handler) handleContainer(w http.ResponseWriter, r *http.Request, acct, 
 				w.Header().Set("X-Ms-Meta-"+k, v)
 			}
 		}
-		ls, lst := h.state.leaseHeaders(cont, "")
+		ls, lst := h.state.leaseHeaders(ctx, h.store, cont, "")
 		w.Header().Set("X-Ms-Lease-Status", ls)
 		w.Header().Set("X-Ms-Lease-State", lst)
 		h.setCommon(w, r, protocol.FormatAzureETag(info.Created.UnixNano()), info.Created)
@@ -548,14 +549,18 @@ func (h *Handler) handleListBlobs(w http.ResponseWriter, r *http.Request, acct, 
 		return
 	}
 
+	blobLeases := h.state.listBlobLeaseHeaders(r.Context(), h.store, cont)
 	var blobs []blobItemXML
 	for _, obj := range out.Objects {
-		kind := h.state.getBlobKind(cont, obj.Name)
-		ls, lst := h.state.leaseHeaders(cont, obj.Name)
+		kind := blobKindFromMeta(obj.Metadata)
+		ls, lst := "unlocked", "available"
+		if pair, ok := blobLeases[obj.Name]; ok {
+			ls, lst = pair[0], pair[1]
+		}
 		size := obj.Size
 		etag := azureObjectETag(obj)
 		if kind == blobKindPage {
-			if pst, ok := h.state.getPageState(cont, obj.Name); ok {
+			if pst, ok := h.state.getPageState(r.Context(), h.store, cont, obj.Name); ok {
 				size = pst.Size
 				etag = pst.ETag
 			}
@@ -577,16 +582,19 @@ func (h *Handler) handleListBlobs(w http.ResponseWriter, r *http.Request, acct, 
 			},
 		}
 		if incMeta && len(obj.Metadata) > 0 {
-			var entries []xmlEntry
-			keys := make([]string, 0, len(obj.Metadata))
-			for k := range obj.Metadata {
-				keys = append(keys, k)
+			userMeta := stripInternalMeta(obj.Metadata)
+			if len(userMeta) > 0 {
+				var entries []xmlEntry
+				keys := make([]string, 0, len(userMeta))
+				for k := range userMeta {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				for _, k := range keys {
+					entries = append(entries, xmlEntry{Key: k, Value: userMeta[k]})
+				}
+				item.Metadata = &rawMetadataXML{Entries: entries}
 			}
-			sort.Strings(keys)
-			for _, k := range keys {
-				entries = append(entries, xmlEntry{Key: k, Value: obj.Metadata[k]})
-			}
-			item.Metadata = &rawMetadataXML{Entries: entries}
 		}
 		if incTags && len(obj.Tags) > 0 {
 			var txs []tagXML
@@ -626,7 +634,7 @@ func (h *Handler) handleBlob(w http.ResponseWriter, r *http.Request, acct, cont,
 			h.writeStoreErr(w, r, cont, err)
 			return
 		}
-		h.handleLeaseHTTP(w, r, blobLeaseKey(cont, blob))
+		h.handleLeaseHTTP(w, r, cont, blob)
 		return
 	}
 
@@ -683,7 +691,7 @@ func (h *Handler) handleBlob(w http.ResponseWriter, r *http.Request, acct, cont,
 	}
 }
 
-func (h *Handler) handleLeaseHTTP(w http.ResponseWriter, r *http.Request, key string) {
+func (h *Handler) handleLeaseHTTP(w http.ResponseWriter, r *http.Request, cont, blob string) {
 	action := strings.ToLower(strings.TrimSpace(r.Header.Get("x-ms-lease-action")))
 	proposed := strings.TrimSpace(r.Header.Get("x-ms-lease-proposed-id"))
 	provided := strings.TrimSpace(r.Header.Get("x-ms-lease-id"))
@@ -707,7 +715,7 @@ func (h *Handler) handleLeaseHTTP(w http.ResponseWriter, r *http.Request, key st
 		breakPeriod = bp
 	}
 
-	res, err := h.state.handleLeaseOp(key, action, proposed, provided, duration, breakPeriod)
+	res, err := h.state.handleLeaseOp(r.Context(), h.store, cont, blob, action, proposed, provided, duration, breakPeriod)
 	if err != nil {
 		switch {
 		case errors.Is(err, errLeaseAlreadyLocked):
@@ -739,7 +747,7 @@ func (h *Handler) handlePutBlob(w http.ResponseWriter, r *http.Request, cont, bl
 		h.writeStoreErr(w, r, cont, err)
 		return
 	}
-	if err := h.state.checkLease(cont, blob, leaseID, true); err != nil {
+	if err := h.state.checkLease(ctx, h.store, cont, blob, leaseID, true); err != nil {
 		h.writeLeaseErr(w, r, false, err)
 		return
 	}
@@ -796,7 +804,7 @@ func (h *Handler) handlePutBlob(w http.ResponseWriter, r *http.Request, cont, bl
 			Name:                  blob,
 			Body:                  bytes.NewReader(nil),
 			ContentType:           ct,
-			Metadata:              meta,
+			Metadata:              withBlobMeta(meta, blobKindPage),
 			Tags:                  tags,
 			IfGenerationMatchZero: ifNoneMatchZero,
 			BypassPrecondition:    true,
@@ -805,8 +813,7 @@ func (h *Handler) handlePutBlob(w http.ResponseWriter, r *http.Request, cont, bl
 			h.writeStoreErr(w, r, cont, err)
 			return
 		}
-		pst, perr := h.state.initPageBlob(cont, blob, size, seq, ct, meta, tags)
-		h.state.setAzMetaKeys(cont, blob, meta)
+		pst, perr := h.state.initPageBlob(ctx, h.store, cont, blob, size, seq, ct, meta, tags)
 		if perr != nil {
 			h.writeXMLErr(w, r, http.StatusBadRequest, "InvalidHeaderValue", perr.Error())
 			return
@@ -825,7 +832,7 @@ func (h *Handler) handlePutBlob(w http.ResponseWriter, r *http.Request, cont, bl
 			Name:                  blob,
 			Body:                  bytes.NewReader(nil),
 			ContentType:           ct,
-			Metadata:              meta,
+			Metadata:              withBlobMeta(meta, blobKindAppend, metaBridgeCommittedBlocks, "0"),
 			Tags:                  tags,
 			IfGenerationMatchZero: ifNoneMatchZero,
 			BypassPrecondition:    true,
@@ -834,8 +841,6 @@ func (h *Handler) handlePutBlob(w http.ResponseWriter, r *http.Request, cont, bl
 			h.writeStoreErr(w, r, cont, err)
 			return
 		}
-		h.state.initAppendBlob(cont, blob)
-		h.state.setAzMetaKeys(cont, blob, meta)
 		w.Header().Set("X-Ms-Request-Server-Encrypted", "true")
 		h.setCommon(w, r, azureObjectETag(objMeta), objMeta.Updated)
 		w.WriteHeader(http.StatusCreated)
@@ -870,7 +875,7 @@ func (h *Handler) handlePutBlob(w http.ResponseWriter, r *http.Request, cont, bl
 			ContentLanguage:       r.Header.Get("x-ms-blob-content-language"),
 			CacheControl:          r.Header.Get("x-ms-blob-cache-control"),
 			StorageClass:          sc,
-			Metadata:              meta,
+			Metadata:              withBlobMeta(meta, blobKindBlock),
 			Tags:                  tags,
 			IfGenerationMatchZero: ifNoneMatchZero,
 			BypassPrecondition:    true,
@@ -889,8 +894,6 @@ func (h *Handler) handlePutBlob(w http.ResponseWriter, r *http.Request, cont, bl
 			h.writeStoreErr(w, r, cont, err)
 			return
 		}
-		h.state.setBlobKind(cont, blob, blobKindBlock)
-		h.state.setAzMetaKeys(cont, blob, meta)
 		w.Header().Set("Content-MD5", objMeta.Checksums.MD5Base64)
 		w.Header().Set("X-Ms-Content-Crc64", objMeta.Checksums.CRC64AzureLEBase64)
 		w.Header().Set("X-Ms-Request-Server-Encrypted", "true")
@@ -918,8 +921,7 @@ func (h *Handler) handlePutBlock(w http.ResponseWriter, r *http.Request, cont, b
 		return
 	}
 
-	safeID := base64.RawURLEncoding.EncodeToString([]byte(blockID))
-	stagingName := fmt.Sprintf("%sblocks/%s/%s-%s", gcsstore.StagingPrefix, url.PathEscape(blob), safeID, h.state.nextBlockNonce())
+	stagingName := uncommittedBlockObjName(blob, blockID)
 	expCRC64 := strings.TrimSpace(r.Header.Get("x-ms-content-crc64"))
 	expMD5 := strings.TrimSpace(r.Header.Get("Content-MD5"))
 
@@ -927,6 +929,7 @@ func (h *Handler) handlePutBlock(w http.ResponseWriter, r *http.Request, cont, b
 		Bucket:             cont,
 		Name:               stagingName,
 		Body:               r.Body,
+		Metadata:           map[string]string{metaBridgeBlockID: blockID},
 		ExpectedMD5Base64:  expMD5,
 		ExpectedCRC64Azure: expCRC64,
 	})
@@ -942,7 +945,6 @@ func (h *Handler) handlePutBlock(w http.ResponseWriter, r *http.Request, cont, b
 		h.writeStoreErr(w, r, cont, err)
 		return
 	}
-	h.state.stageUncommittedBlock(cont, blob, blockID, stagingName, meta.Size)
 	w.Header().Set("X-Ms-Content-Crc64", meta.Checksums.CRC64AzureLEBase64)
 	w.Header().Set("Content-MD5", meta.Checksums.MD5Base64)
 	w.Header().Set("X-Ms-Request-Server-Encrypted", "true")
@@ -956,7 +958,7 @@ func (h *Handler) handlePutBlockList(w http.ResponseWriter, r *http.Request, con
 		h.writeStoreErr(w, r, cont, err)
 		return
 	}
-	if err := h.state.checkLease(cont, blob, leaseID, true); err != nil {
+	if err := h.state.checkLease(ctx, h.store, cont, blob, leaseID, true); err != nil {
 		h.writeLeaseErr(w, r, false, err)
 		return
 	}
@@ -974,7 +976,7 @@ func (h *Handler) handlePutBlockList(w http.ResponseWriter, r *http.Request, con
 		h.writeXMLErr(w, r, http.StatusBadRequest, "InvalidXmlDocument", "Malformed BlockList XML.")
 		return
 	}
-	resolved, err := h.state.resolveBlockList(cont, blob, bl.Items)
+	resolved, prevUncomm, err := h.state.resolveBlockList(ctx, h.store, cont, blob, bl.Items)
 	if err != nil {
 		code := "InvalidBlockList"
 		if errors.Is(err, errInvalidBlockID) {
@@ -996,7 +998,7 @@ func (h *Handler) handlePutBlockList(w http.ResponseWriter, r *http.Request, con
 			ContentDisposition:    r.Header.Get("x-ms-blob-content-disposition"),
 			ContentLanguage:       r.Header.Get("x-ms-blob-content-language"),
 			CacheControl:          r.Header.Get("x-ms-blob-cache-control"),
-			Metadata:              azMeta,
+			Metadata:              withBlobMeta(azMeta, blobKindBlock),
 			Tags:                  azTags,
 			IfGenerationMatchZero: strings.TrimSpace(r.Header.Get("If-None-Match")) == "*",
 			BypassPrecondition:    true,
@@ -1005,9 +1007,10 @@ func (h *Handler) handlePutBlockList(w http.ResponseWriter, r *http.Request, con
 			h.writeStoreErr(w, r, cont, err)
 			return
 		}
-		h.state.setBlobKind(cont, blob, blobKindBlock)
-		h.state.setAzMetaKeys(cont, blob, azMeta)
-		h.state.commitBlocks(cont, blob, nil)
+		if cerr := h.state.commitBlocks(ctx, h.store, cont, blob, nil, prevUncomm); cerr != nil {
+			h.writeStoreErr(w, r, cont, cerr)
+			return
+		}
 		w.Header().Set("X-Ms-Content-Crc64", meta.Checksums.CRC64AzureLEBase64)
 		w.Header().Set("Content-MD5", meta.Checksums.MD5Base64)
 		w.Header().Set("X-Ms-Request-Server-Encrypted", "true")
@@ -1030,7 +1033,7 @@ func (h *Handler) handlePutBlockList(w http.ResponseWriter, r *http.Request, con
 		ContentDisposition:    r.Header.Get("x-ms-blob-content-disposition"),
 		ContentLanguage:       r.Header.Get("x-ms-blob-content-language"),
 		CacheControl:          r.Header.Get("x-ms-blob-cache-control"),
-		Metadata:              azMeta,
+		Metadata:              withBlobMeta(azMeta, blobKindBlock),
 		Tags:                  azTags,
 		IfGenerationMatchZero: strings.TrimSpace(r.Header.Get("If-None-Match")) == "*",
 	})
@@ -1038,9 +1041,10 @@ func (h *Handler) handlePutBlockList(w http.ResponseWriter, r *http.Request, con
 		h.writeStoreErr(w, r, cont, err)
 		return
 	}
-	h.state.setBlobKind(cont, blob, blobKindBlock)
-	h.state.setAzMetaKeys(cont, blob, azMeta)
-	h.state.commitBlocks(cont, blob, resolved)
+	if cerr := h.state.commitBlocks(ctx, h.store, cont, blob, resolved, prevUncomm); cerr != nil {
+		h.writeStoreErr(w, r, cont, cerr)
+		return
+	}
 	// Keep committed blocks available ONLY if future BlockList references <Committed>, or drop uncommitted staging cleanup safely.
 	w.Header().Set("X-Ms-Content-Crc64", meta.Checksums.CRC64AzureLEBase64)
 	w.Header().Set("Content-MD5", meta.Checksums.MD5Base64)
@@ -1058,7 +1062,11 @@ func (h *Handler) handleGetBlockList(w http.ResponseWriter, r *http.Request, con
 	if listType == "" {
 		listType = "committed"
 	}
-	comm, uncomm := h.state.getBlockLists(cont, blob)
+	comm, uncomm, err := h.state.getBlockLists(r.Context(), h.store, cont, blob)
+	if err != nil {
+		h.writeStoreErr(w, r, cont, err)
+		return
+	}
 	var resp blockListResponseXML
 	if listType == "committed" || listType == "all" {
 		for _, b := range comm {
@@ -1075,15 +1083,7 @@ func (h *Handler) handleGetBlockList(w http.ResponseWriter, r *http.Request, con
 
 func (h *Handler) handleAppendBlock(w http.ResponseWriter, r *http.Request, cont, blob, leaseID string) {
 	ctx := r.Context()
-	if _, err := h.store.HeadObject(ctx, cont, blob, ""); err != nil {
-		h.writeStoreErr(w, r, cont, err)
-		return
-	}
-	if h.state.getBlobKind(cont, blob) != blobKindAppend {
-		h.writeXMLErr(w, r, http.StatusConflict, "InvalidBlobType", "The blob type is invalid for this operation.")
-		return
-	}
-	if err := h.state.checkLease(cont, blob, leaseID, true); err != nil {
+	if err := h.state.checkLease(ctx, h.store, cont, blob, leaseID, true); err != nil {
 		h.writeLeaseErr(w, r, false, err)
 		return
 	}
@@ -1123,9 +1123,11 @@ func (h *Handler) handleAppendBlock(w http.ResponseWriter, r *http.Request, cont
 		}
 	}
 
-	offset, count, meta, err := h.state.queueAppendBlock(ctx, h.store, cont, blob, data, hasPos, appendPos, hasMax, maxSize)
+	offset, count, meta, err := h.state.appendBlock(ctx, h.store, cont, blob, data, hasPos, appendPos, hasMax, maxSize)
 	if err != nil {
 		switch {
+		case errors.Is(err, errInvalidBlobType):
+			h.writeXMLErr(w, r, http.StatusConflict, "InvalidBlobType", "The blob type is invalid for this operation.")
 		case errors.Is(err, errAppendPosMismatch):
 			h.writeXMLErr(w, r, http.StatusPreconditionFailed, "AppendPositionConditionNotMet", "The append position condition specified was not met.")
 		case errors.Is(err, errAppendMaxExceeded):
@@ -1160,11 +1162,11 @@ func (h *Handler) handlePutPage(w http.ResponseWriter, r *http.Request, cont, bl
 		h.writeStoreErr(w, r, cont, err)
 		return
 	}
-	if h.state.getBlobKind(cont, blob) != blobKindPage {
+	if h.state.getBlobKind(ctx, h.store, cont, blob) != blobKindPage {
 		h.writeXMLErr(w, r, http.StatusConflict, "InvalidBlobType", "The blob type is invalid for this operation.")
 		return
 	}
-	if err := h.state.checkLease(cont, blob, leaseID, true); err != nil {
+	if err := h.state.checkLease(ctx, h.store, cont, blob, leaseID, true); err != nil {
 		h.writeLeaseErr(w, r, false, err)
 		return
 	}
@@ -1199,7 +1201,7 @@ func (h *Handler) handlePutPage(w http.ResponseWriter, r *http.Request, cont, bl
 			return
 		}
 	}
-	pst, err := h.state.putPage(cont, blob, start, end, writeMode == "clear", data)
+	pst, err := h.state.putPage(ctx, h.store, cont, blob, start, end, writeMode == "clear", data)
 	if err != nil {
 		if errors.Is(err, errInvalidPageRange) {
 			semErr := h.semantics.Check(ctx, semantics.GuardAzBlobPageBlobUnsupported, "PutPage", err.Error(), &errmap.DomainError{
@@ -1225,7 +1227,7 @@ func (h *Handler) handleGetPageRanges(w http.ResponseWriter, r *http.Request, co
 		h.writeStoreErr(w, r, cont, err)
 		return
 	}
-	pst, ok := h.state.getPageState(cont, blob)
+	pst, ok := h.state.getPageState(r.Context(), h.store, cont, blob)
 	if !ok {
 		h.writeXMLErr(w, r, http.StatusConflict, "InvalidBlobType", "Not a PageBlob.")
 		return
@@ -1243,7 +1245,7 @@ func (h *Handler) handleGetOrHeadBlob(w http.ResponseWriter, r *http.Request, co
 	snapTS := q.Get("snapshot")
 	targetName := blob
 	if snapTS != "" {
-		sn, ok := h.state.getSnapshot(cont, blob, snapTS)
+		sn, ok := h.state.getSnapshot(ctx, h.store, cont, blob, snapTS)
 		if !ok {
 			h.writeXMLErr(w, r, http.StatusNotFound, "BlobNotFound", "Snapshot not found.")
 			return
@@ -1251,14 +1253,14 @@ func (h *Handler) handleGetOrHeadBlob(w http.ResponseWriter, r *http.Request, co
 		targetName = sn.Staging
 	}
 
-	if err := h.state.checkLease(cont, blob, leaseID, false); err != nil {
+	if err := h.state.checkLease(ctx, h.store, cont, blob, leaseID, false); err != nil {
 		h.writeLeaseErr(w, r, false, err)
 		return
 	}
 
-	kind := h.state.getBlobKind(cont, blob)
+	kind := h.state.getBlobKind(ctx, h.store, cont, blob)
 	if kind == blobKindAppend {
-		_, _ = h.state.flushAppendBlob(ctx, h.store, cont, blob)
+		// AppendBlock flushes directly to GCS; no process-local pending buffer exists.
 	}
 
 	rngHdr := firstStr(r.Header.Get("x-ms-range"), r.Header.Get("Range"))
@@ -1275,7 +1277,7 @@ func (h *Handler) handleGetOrHeadBlob(w http.ResponseWriter, r *http.Request, co
 	}
 
 	if kind == blobKindPage && snapTS == "" {
-		pst, ok := h.state.getPageState(cont, blob)
+		pst, ok := h.state.getPageState(r.Context(), h.store, cont, blob)
 		if !ok {
 			h.writeXMLErr(w, r, http.StatusNotFound, "BlobNotFound", "Blob not found.")
 			return
@@ -1297,7 +1299,7 @@ func (h *Handler) handleGetOrHeadBlob(w http.ResponseWriter, r *http.Request, co
 			status = http.StatusPartialContent
 			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, pst.Size))
 		}
-		ls, lst := h.state.leaseHeaders(cont, blob)
+		ls, lst := h.state.leaseHeaders(ctx, h.store, cont, blob)
 		w.Header().Set("Content-Type", pst.ContentType)
 		w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
 		w.Header().Set("Accept-Ranges", "bytes")
@@ -1306,16 +1308,21 @@ func (h *Handler) handleGetOrHeadBlob(w http.ResponseWriter, r *http.Request, co
 		w.Header().Set("X-Ms-Lease-Status", ls)
 		w.Header().Set("X-Ms-Lease-State", lst)
 		w.Header().Set("X-Ms-Server-Encrypted", "true")
-		for k, v := range pst.Metadata {
+		for k, v := range stripInternalMeta(pst.Metadata) {
 			w.Header().Set("X-Ms-Meta-"+k, v)
 		}
 		h.setCommon(w, r, pst.ETag, pst.Updated)
-		w.WriteHeader(status)
 		if r.Method == http.MethodHead {
+			w.WriteHeader(status)
 			return
 		}
-		rc := pst.streamRange(start, length)
+		rc, serr := h.state.streamPageRange(ctx, h.store, cont, pst, start, length)
+		if serr != nil {
+			h.writeStoreErr(w, r, cont, serr)
+			return
+		}
 		defer rc.Close()
+		w.WriteHeader(status)
 		buf := make([]byte, streamBufSize)
 		_, _ = io.CopyBuffer(w, rc, buf)
 		return
@@ -1411,7 +1418,7 @@ func (h *Handler) handleGetOrHeadBlob(w http.ResponseWriter, r *http.Request, co
 }
 
 func (h *Handler) stampBlobGetHeaders(w http.ResponseWriter, cont, blob string, kind blobKind, meta gcsstore.ObjectMetadata, partial bool, rStart, rEnd, totalSize int64) {
-	ls, lst := h.state.leaseHeaders(cont, blob)
+	ls, lst := h.state.leaseHeaders(context.Background(), h.store, cont, blob)
 	w.Header().Set("Content-Type", meta.ContentType)
 	w.Header().Set("Accept-Ranges", "bytes")
 	w.Header().Set("X-Ms-Blob-Type", string(kind))
@@ -1433,7 +1440,7 @@ func (h *Handler) stampBlobGetHeaders(w http.ResponseWriter, cont, blob string, 
 		w.Header().Set("X-Ms-Content-Crc64", meta.Checksums.CRC64AzureLEBase64)
 	}
 	if kind == blobKindAppend {
-		w.Header().Set("X-Ms-Blob-Committed-Block-Count", strconv.Itoa(h.state.committedBlockCount(cont, blob)))
+		w.Header().Set("X-Ms-Blob-Committed-Block-Count", strconv.Itoa(committedBlockCountFromMeta(meta.Metadata)))
 	}
 	if meta.ContentEncoding != "" {
 		w.Header().Set("Content-Encoding", meta.ContentEncoding)
@@ -1450,7 +1457,7 @@ func (h *Handler) stampBlobGetHeaders(w http.ResponseWriter, cont, blob string, 
 	if len(meta.Tags) > 0 {
 		w.Header().Set("X-Ms-Tag-Count", strconv.Itoa(len(meta.Tags)))
 	}
-	for k, v := range meta.Metadata {
+	for k, v := range stripInternalMeta(meta.Metadata) {
 		w.Header().Set("X-Ms-Meta-"+k, v)
 	}
 	if partial {
@@ -1461,7 +1468,7 @@ func (h *Handler) stampBlobGetHeaders(w http.ResponseWriter, cont, blob string, 
 func (h *Handler) handleDeleteBlob(w http.ResponseWriter, r *http.Request, cont, blob string, q url.Values, leaseID string) {
 	ctx := r.Context()
 	if snap := q.Get("snapshot"); snap != "" {
-		sn, ok := h.state.getSnapshot(cont, blob, snap)
+		sn, ok := h.state.getSnapshot(ctx, h.store, cont, blob, snap)
 		if !ok {
 			h.writeXMLErr(w, r, http.StatusNotFound, "BlobNotFound", "Snapshot not found.")
 			return
@@ -1475,7 +1482,7 @@ func (h *Handler) handleDeleteBlob(w http.ResponseWriter, r *http.Request, cont,
 		h.writeStoreErr(w, r, cont, err)
 		return
 	}
-	if err := h.state.checkLease(cont, blob, leaseID, true); err != nil {
+	if err := h.state.checkLease(ctx, h.store, cont, blob, leaseID, true); err != nil {
 		h.writeLeaseErr(w, r, false, err)
 		return
 	}
@@ -1483,7 +1490,7 @@ func (h *Handler) handleDeleteBlob(w http.ResponseWriter, r *http.Request, cont,
 		h.writeStoreErr(w, r, cont, err)
 		return
 	}
-	h.state.clearBlobState(cont, blob)
+	h.state.clearBlobState(ctx, h.store, cont, blob)
 	h.setCommon(w, r, "", time.Time{})
 	w.WriteHeader(http.StatusAccepted)
 }
@@ -1494,7 +1501,7 @@ func (h *Handler) handleCopyBlob(w http.ResponseWriter, r *http.Request, acct, d
 		h.writeStoreErr(w, r, dstCont, err)
 		return
 	}
-	if err := h.state.checkLease(dstCont, dstBlob, leaseID, true); err != nil {
+	if err := h.state.checkLease(ctx, h.store, dstCont, dstBlob, leaseID, true); err != nil {
 		h.writeLeaseErr(w, r, false, err)
 		return
 	}
@@ -1539,7 +1546,21 @@ func (h *Handler) handleCopyBlob(w http.ResponseWriter, r *http.Request, acct, d
 		h.writeStoreErr(w, r, srcCont, err)
 		return
 	}
-	h.state.setBlobKind(dstCont, dstBlob, blobKindBlock)
+	copiedMeta := maps.Clone(meta.Metadata)
+	if copiedMeta == nil {
+		copiedMeta = map[string]string{}
+	}
+	copiedMeta[metaBridgeBlobType] = string(blobKindBlock)
+	delete(copiedMeta, metaBridgeCommittedBlocks)
+	if updated, uerr := h.store.UpdateObject(ctx, gcsstore.UpdateObjectInput{
+		Bucket:                 dstCont,
+		Name:                   dstBlob,
+		ReplaceMetadata:        true,
+		Metadata:               copiedMeta,
+		SkipMetagenerationBump: true,
+	}); uerr == nil {
+		meta = updated
+	}
 	w.Header().Set("X-Ms-Copy-Id", fmt.Sprintf("copy-%d", meta.Generation))
 	w.Header().Set("X-Ms-Copy-Status", "success")
 	h.setCommon(w, r, azureObjectETag(meta), meta.Updated)
@@ -1555,7 +1576,7 @@ func (h *Handler) handleSetBlobTier(w http.ResponseWriter, r *http.Request, cont
 		h.writeXMLErr(w, r, http.StatusBadRequest, "InvalidHeaderValue", "Unsupported access tier.")
 		return
 	}
-	if err := h.state.checkLease(cont, blob, leaseID, true); err != nil {
+	if err := h.state.checkLease(ctx, h.store, cont, blob, leaseID, true); err != nil {
 		h.writeLeaseErr(w, r, false, err)
 		return
 	}
@@ -1579,7 +1600,7 @@ func (h *Handler) handleSetBlobTier(w http.ResponseWriter, r *http.Request, cont
 func (h *Handler) handleBlobMetadata(w http.ResponseWriter, r *http.Request, cont, blob, leaseID string) {
 	ctx := r.Context()
 	if r.Method == http.MethodPut {
-		if err := h.state.checkLease(cont, blob, leaseID, true); err != nil {
+		if err := h.state.checkLease(ctx, h.store, cont, blob, leaseID, true); err != nil {
 			h.writeLeaseErr(w, r, false, err)
 			return
 		}
@@ -1596,12 +1617,31 @@ func (h *Handler) handleBlobMetadata(w http.ResponseWriter, r *http.Request, con
 		if merged == nil {
 			merged = map[string]string{}
 		}
-		for k := range h.state.getAzMetaKeys(cont, blob) {
+		for k := range parseAzMetaKeys(cur.Metadata) {
 			delete(merged, k)
 		}
 		newAzMeta := extractAzureMetadata(r.Header)
 		for k, v := range newAzMeta {
-			merged[k] = v
+			if !isInternalBridgeMetaKey(k) {
+				merged[k] = v
+			}
+		}
+		azKeys := make([]string, 0, len(newAzMeta))
+		for k := range newAzMeta {
+			if !isInternalBridgeMetaKey(k) {
+				azKeys = append(azKeys, k)
+			}
+		}
+		sort.Strings(azKeys)
+		if len(azKeys) > 0 {
+			if rawKeys, jerr := json.Marshal(azKeys); jerr == nil {
+				merged[metaBridgeAzMetaKeys] = string(rawKeys)
+			}
+		} else {
+			delete(merged, metaBridgeAzMetaKeys)
+		}
+		if merged[metaBridgeBlobType] == "" {
+			merged[metaBridgeBlobType] = string(blobKindBlock)
 		}
 		meta, err := h.store.UpdateObject(ctx, gcsstore.UpdateObjectInput{
 			Bucket:          cont,
@@ -1613,7 +1653,6 @@ func (h *Handler) handleBlobMetadata(w http.ResponseWriter, r *http.Request, con
 			h.writeStoreErr(w, r, cont, err)
 			return
 		}
-		h.state.setAzMetaKeys(cont, blob, newAzMeta)
 		w.Header().Set("X-Ms-Request-Server-Encrypted", "true")
 		h.setCommon(w, r, azureObjectETag(meta), meta.Updated)
 		w.WriteHeader(http.StatusOK)
@@ -1624,7 +1663,7 @@ func (h *Handler) handleBlobMetadata(w http.ResponseWriter, r *http.Request, con
 		h.writeStoreErr(w, r, cont, err)
 		return
 	}
-	for k, v := range meta.Metadata {
+	for k, v := range stripInternalMeta(meta.Metadata) {
 		w.Header().Set("X-Ms-Meta-"+k, v)
 	}
 	h.setCommon(w, r, azureObjectETag(meta), meta.Updated)
@@ -1684,7 +1723,7 @@ func (h *Handler) handleBlobTags(w http.ResponseWriter, r *http.Request, cont, b
 }
 
 func (h *Handler) handleSetBlobProperties(w http.ResponseWriter, r *http.Request, cont, blob, leaseID string) {
-	if err := h.state.checkLease(cont, blob, leaseID, true); err != nil {
+	if err := h.state.checkLease(r.Context(), h.store, cont, blob, leaseID, true); err != nil {
 		h.writeLeaseErr(w, r, false, err)
 		return
 	}
@@ -1719,12 +1758,12 @@ func (h *Handler) handleSetBlobProperties(w http.ResponseWriter, r *http.Request
 
 func (h *Handler) handleCreateSnapshot(w http.ResponseWriter, r *http.Request, cont, blob, leaseID string) {
 	ctx := r.Context()
-	if err := h.state.checkLease(cont, blob, leaseID, false); err != nil {
+	if err := h.state.checkLease(ctx, h.store, cont, blob, leaseID, false); err != nil {
 		h.writeLeaseErr(w, r, false, err)
 		return
 	}
 	ts := h.clock().UTC().Format("2006-01-02T15:04:05.0000000Z")
-	snapStaging := fmt.Sprintf("%ssnapshots/%s/%s", gcsstore.StagingPrefix, url.PathEscape(blob), url.PathEscape(ts))
+	snapStaging := snapshotObjName(blob, ts)
 	meta, err := h.store.CopyObject(ctx, gcsstore.CopyObjectInput{
 		SrcBucket: cont,
 		SrcName:   blob,
@@ -1735,11 +1774,6 @@ func (h *Handler) handleCreateSnapshot(w http.ResponseWriter, r *http.Request, c
 		h.writeStoreErr(w, r, cont, err)
 		return
 	}
-	h.state.addSnapshot(cont, blob, snapshotEntry{
-		Timestamp: ts,
-		Object:    meta,
-		Staging:   snapStaging,
-	})
 	w.Header().Set("X-Ms-Snapshot", ts)
 	w.Header().Set("X-Ms-Request-Server-Encrypted", "true")
 	h.setCommon(w, r, azureObjectETag(meta), meta.Updated)
@@ -2063,8 +2097,8 @@ func (h *Handler) checkAzureWriteConditions(ctx context.Context, cont, blob stri
 		return err
 	}
 	azETag := azureObjectETag(cur)
-	if h.state.getBlobKind(cont, blob) == blobKindPage {
-		if pst, ok := h.state.getPageState(cont, blob); ok && pst.ETag != "" {
+	if blobKindFromMeta(cur.Metadata) == blobKindPage {
+		if pst, ok := h.state.getPageState(ctx, h.store, cont, blob); ok && pst.ETag != "" {
 			azETag = pst.ETag
 		}
 	}

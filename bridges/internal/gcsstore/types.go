@@ -238,6 +238,7 @@ type PutObjectInput struct {
 	IfUnmodifiedSince     string
 	IfNoneMatch           string
 	IfGenerationMatchZero bool
+	IfGenerationMatch     *int64
 	ETagOverride          string // optional S3 multipart-style ETag like `"md5-N"`
 	ExpectedMD5Base64     string
 	ExpectedCRC32         string
@@ -246,6 +247,7 @@ type PutObjectInput struct {
 	ExpectedCRC64Azure    string
 	ExpectedSHA1          string
 	ExpectedSHA256        string
+	IfMetagenerationMatch *int64
 	BypassPrecondition    bool
 }
 
@@ -364,6 +366,7 @@ type UpdateObjectInput struct {
 	ClearRetention         bool
 	BypassGovernance       bool
 	LegalHold              *bool
+	IfMetagenerationMatch  *int64
 	SkipMetagenerationBump bool
 }
 

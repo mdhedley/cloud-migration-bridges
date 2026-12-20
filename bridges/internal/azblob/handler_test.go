@@ -1336,7 +1336,8 @@ func TestAzBlobPutBlobIfNoneMatchStarSendsIfGenerationMatchZeroAndHandlesRace(t 
 				return
 			}
 			var metaDoc struct {
-				Name string `json:"name"`
+				Name     string            `json:"name"`
+				Metadata map[string]string `json:"metadata"`
 			}
 			if err := json.NewDecoder(metaPart).Decode(&metaDoc); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
@@ -1485,7 +1486,8 @@ func TestAzBlobPutBlockListIfNoneMatchStarSendsIfGenerationMatchZeroAndHandlesRa
 				return
 			}
 			var metaDoc struct {
-				Name string `json:"name"`
+				Name     string            `json:"name"`
+				Metadata map[string]string `json:"metadata"`
 			}
 			if err := json.NewDecoder(metaPart).Decode(&metaDoc); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
@@ -1501,7 +1503,7 @@ func TestAzBlobPutBlockListIfNoneMatchStarSendsIfGenerationMatchZeroAndHandlesRa
 			_ = dataPart.Close()
 
 			mu.Lock()
-			objects[metaDoc.Name] = &storedObj{body: data, gen: 101, metagen: 1}
+			objects[metaDoc.Name] = &storedObj{body: data, gen: 101, metagen: 1, meta: metaDoc.Metadata}
 			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"bucket":         "testcontainer",
@@ -1644,6 +1646,72 @@ func TestAzBlobPutBlockListIfNoneMatchStarSendsIfGenerationMatchZeroAndHandlesRa
 				"storageClass":   "STANDARD",
 				"metadata":       metaCopy,
 			})
+
+		case p == "/storage/v1/b/testcontainer/o" && r.Method == http.MethodGet:
+			prefix := r.URL.Query().Get("prefix")
+			mu.Lock()
+			var items []map[string]any
+			for name, obj := range objects {
+				if prefix != "" && !strings.HasPrefix(name, prefix) {
+					continue
+				}
+				items = append(items, map[string]any{
+					"bucket":         "testcontainer",
+					"name":           name,
+					"generation":     fmt.Sprintf("%d", obj.gen),
+					"metageneration": fmt.Sprintf("%d", obj.metagen),
+					"size":           fmt.Sprintf("%d", len(obj.body)),
+					"contentType":    "application/octet-stream",
+					"storageClass":   "STANDARD",
+					"metadata":       obj.meta,
+				})
+			}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
+
+		case strings.HasPrefix(p, "/storage/v1/b/testcontainer/o/") && strings.Contains(p, "/copyTo/b/testcontainer/o/") && r.Method == http.MethodPost:
+			rest := strings.TrimPrefix(p, "/storage/v1/b/testcontainer/o/")
+			parts := strings.SplitN(rest, "/copyTo/b/testcontainer/o/", 2)
+			srcName, dstName := parts[0], parts[1]
+			mu.Lock()
+			src, ok := objects[srcName]
+			if ok {
+				var metaCopy map[string]string
+				if len(src.meta) > 0 {
+					metaCopy = make(map[string]string, len(src.meta))
+					for k, v := range src.meta {
+						metaCopy[k] = v
+					}
+				}
+				dst := &storedObj{
+					body:    append([]byte(nil), src.body...),
+					gen:     src.gen + 1,
+					metagen: 1,
+					meta:    metaCopy,
+				}
+				objects[dstName] = dst
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"bucket":         "testcontainer",
+					"name":           dstName,
+					"generation":     fmt.Sprintf("%d", dst.gen),
+					"metageneration": fmt.Sprintf("%d", dst.metagen),
+					"size":           fmt.Sprintf("%d", len(dst.body)),
+					"contentType":    "application/octet-stream",
+					"storageClass":   "STANDARD",
+					"metadata":       dst.meta,
+				})
+				return
+			}
+			mu.Unlock()
+			w.WriteHeader(http.StatusNotFound)
+
+		case strings.HasPrefix(p, "/storage/v1/b/testcontainer/o/") && r.Method == http.MethodDelete:
+			name := strings.TrimPrefix(p, "/storage/v1/b/testcontainer/o/")
+			mu.Lock()
+			delete(objects, name)
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
 
 		default:
 			w.WriteHeader(http.StatusNotFound)
