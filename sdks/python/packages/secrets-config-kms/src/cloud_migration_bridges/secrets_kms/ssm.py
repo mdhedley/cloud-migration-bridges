@@ -58,9 +58,9 @@ class SSMClient(BridgeClient[secretmanager.SecretManagerServiceClient]):
                 self._native.create_secret(
                     request={"parent": parent, "secret_id": gcp_id, "secret": {"replication": {"automatic": {}}}}
                 )
-            except gexc.AlreadyExists:
+            except gexc.AlreadyExists as exc:
                 if not Overwrite:
-                    raise ParameterAlreadyExistsError(f"Parameter {Name!r} already exists")
+                    raise ParameterAlreadyExistsError(f"Parameter {Name!r} already exists") from exc
             self._native.add_secret_version(
                 request={"parent": f"{parent}/secrets/{gcp_id}", "payload": {"data": Value.encode("utf-8")}}
             )
@@ -74,6 +74,7 @@ class SSMClient(BridgeClient[secretmanager.SecretManagerServiceClient]):
         self.build_audit_headers(src_op="ssm.GetParameter")
         principal = self._check_access(Name)
         variant = "dec" if WithDecryption else "raw"
+        gen = self._cache.generation("ssm", Name)
         hit, cached = self._cache.get(principal, "ssm", Name, variant)
         if hit:
             return dict(cached)
@@ -89,7 +90,7 @@ class SSMClient(BridgeClient[secretmanager.SecretManagerServiceClient]):
         if p_type == "SecureString" and not WithDecryption:
             val = base64.b64encode(f"ENCRYPTED:{Name}".encode("utf-8")).decode("ascii")
         doc = {"Parameter": {"Name": Name, "Type": p_type, "Value": val, "Version": 1}}
-        self._cache.set(principal, "ssm", Name, doc, variant)
+        self._cache.set_if_generation(principal, "ssm", Name, doc, gen, variant)
         return doc
 
     def delete_parameter(self, *, Name: str) -> dict[str, Any]:

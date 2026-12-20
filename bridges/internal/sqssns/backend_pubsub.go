@@ -35,12 +35,13 @@ type PubSubDriver struct {
 	tasks      *CloudTasksClient
 	clock      func() time.Time
 
-	mu     sync.RWMutex
-	queues map[string]QueueMeta
-	bySub  map[string]QueueMeta
-	topics map[string]TopicMeta
-	subs   map[string][]SubscriptionMeta
-	subARN map[string]SubscriptionMeta
+	mu       sync.RWMutex
+	queues   map[string]QueueMeta
+	queueGen map[string]uint64
+	bySub    map[string]QueueMeta
+	topics   map[string]TopicMeta
+	subs     map[string][]SubscriptionMeta
+	subARN   map[string]SubscriptionMeta
 
 	stateMu        sync.Mutex
 	attempts       map[string]int                                             // sub+"\x00"+psMsgID -> count
@@ -120,6 +121,7 @@ func NewPubSubDriver(ctx context.Context, cfg Config) (*PubSubDriver, error) {
 		tasks:          tasks,
 		clock:          time.Now,
 		queues:         make(map[string]QueueMeta),
+		queueGen:       make(map[string]uint64),
 		bySub:          make(map[string]QueueMeta),
 		topics:         make(map[string]TopicMeta),
 		subs:           make(map[string][]SubscriptionMeta),
@@ -225,7 +227,17 @@ func (d *PubSubDriver) registerQueueMetaLocal(seed QueueSeed, tags map[string]st
 		meta.Tags = make(map[string]string)
 	}
 	d.mu.Lock()
+	if d.queues == nil {
+		d.queues = make(map[string]QueueMeta)
+	}
+	if d.queueGen == nil {
+		d.queueGen = make(map[string]uint64)
+	}
+	if d.bySub == nil {
+		d.bySub = make(map[string]QueueMeta)
+	}
 	d.queues[seed.Name] = meta
+	d.queueGen[seed.Name]++
 	d.bySub[meta.SubName] = meta
 	d.mu.Unlock()
 	return meta
@@ -398,24 +410,69 @@ func (d *PubSubDriver) SetQueueAttributes(_ context.Context, queueName string, a
 	return nil
 }
 
-func (d *PubSubDriver) DeleteQueue(ctx context.Context, queueName string) error {
-	d.mu.Lock()
-	meta, ok := d.queues[queueName]
-	if !ok {
-		d.mu.Unlock()
-		return queueNotFoundErr(queueName)
+func (d *PubSubDriver) clearSubRuntimeState(subName string) {
+	d.stateMu.Lock()
+	defer d.stateMu.Unlock()
+	delete(d.inFlightGroups, subName)
+	delete(d.fifoOrder, subName)
+	delete(d.fifoSeen, subName)
+	delete(d.fifoBuffered, subName)
+	prefix := subName + "\x00"
+	for k := range d.attempts {
+		if strings.HasPrefix(k, prefix) {
+			delete(d.attempts, k)
+		}
 	}
-	delete(d.queues, queueName)
-	delete(d.bySub, meta.SubName)
-	d.mu.Unlock()
+	for k := range d.ackMeta {
+		if strings.HasPrefix(k, prefix) {
+			delete(d.ackMeta, k)
+		}
+	}
+}
+
+func (d *PubSubDriver) DeleteQueue(ctx context.Context, queueName string) error {
+	d.mu.RLock()
+	meta, hasLocal := d.queues[queueName]
+	startGen := d.queueGen[queueName]
+	d.mu.RUnlock()
+
+	subName := "sqs-" + queueName + "-sub"
+	topicName := "sqs-" + queueName
+	if hasLocal {
+		subName = meta.SubName
+		topicName = meta.TopicName
+	}
 
 	actx := d.withAuditContext(ctx)
-	if err := d.subAdmin.DeleteSubscription(actx, &pubsubpb.DeleteSubscriptionRequest{Subscription: d.fullSub(meta.SubName)}); err != nil && status.Code(err) != codes.NotFound {
-		return err
+	subExisted := true
+	if err := d.subAdmin.DeleteSubscription(actx, &pubsubpb.DeleteSubscriptionRequest{Subscription: d.fullSub(subName)}); err != nil {
+		if status.Code(err) == codes.NotFound {
+			subExisted = false
+		} else {
+			return err
+		}
 	}
-	if err := d.topicAdmin.DeleteTopic(actx, &pubsubpb.DeleteTopicRequest{Topic: d.fullTopic(meta.TopicName)}); err != nil && status.Code(err) != codes.NotFound {
-		return err
+	topicExisted := true
+	if err := d.topicAdmin.DeleteTopic(actx, &pubsubpb.DeleteTopicRequest{Topic: d.fullTopic(topicName)}); err != nil {
+		if status.Code(err) == codes.NotFound {
+			topicExisted = false
+		} else {
+			return err
+		}
 	}
+
+	if !hasLocal && !subExisted && !topicExisted {
+		return queueNotFoundErr(queueName)
+	}
+
+	d.mu.Lock()
+	if cur, ok := d.queues[queueName]; ok && (!hasLocal || d.queueGen[queueName] == startGen) {
+		delete(d.queues, queueName)
+		delete(d.bySub, cur.SubName)
+	}
+	d.mu.Unlock()
+
+	d.clearSubRuntimeState(subName)
 	return nil
 }
 
@@ -1103,23 +1160,7 @@ func (d *PubSubDriver) SeekQueue(ctx context.Context, queueName string, target t
 	if !ok {
 		return queueNotFoundErr(queueName)
 	}
-	d.stateMu.Lock()
-	delete(d.inFlightGroups, meta.SubName)
-	delete(d.fifoOrder, meta.SubName)
-	delete(d.fifoSeen, meta.SubName)
-	delete(d.fifoBuffered, meta.SubName)
-	prefix := meta.SubName + "\x00"
-	for k := range d.attempts {
-		if strings.HasPrefix(k, prefix) {
-			delete(d.attempts, k)
-		}
-	}
-	for k := range d.ackMeta {
-		if strings.HasPrefix(k, prefix) {
-			delete(d.ackMeta, k)
-		}
-	}
-	d.stateMu.Unlock()
+	d.clearSubRuntimeState(meta.SubName)
 	_, err := d.subAdmin.Seek(d.withAuditContext(ctx), &pubsubpb.SeekRequest{
 		Subscription: d.fullSub(meta.SubName),
 		Target:       &pubsubpb.SeekRequest_Time{Time: timestamppb.New(target.UTC())},

@@ -59,6 +59,7 @@ export class SecretsManagerClient extends BridgeClient<SecretManagerServiceClien
     checkPrincipalAcl(principal, awsName);
 
     const variant = params.VersionId ?? "AWSCURRENT";
+    const gen = this.cache.generation("secretsmanager", awsName);
     const cached = this.cache.get(principal, "secretsmanager", awsName, variant);
     if (cached) return { ...cached };
 
@@ -69,7 +70,7 @@ export class SecretsManagerClient extends BridgeClient<SecretManagerServiceClien
     const raw = resp.payload?.data;
     const secretStr = Buffer.isBuffer(raw) ? raw.toString("utf8") : String(raw ?? "");
     const doc = { Name: awsName, SecretString: secretStr, VersionId: ver };
-    this.cache.set(principal, "secretsmanager", awsName, doc, variant);
+    this.cache.setIfGeneration(principal, "secretsmanager", awsName, doc, gen, variant);
     return doc;
   }
 
@@ -106,6 +107,7 @@ export class SSMClient extends BridgeClient<SecretManagerServiceClient> {
     const principal = this.effectiveAuditActor()?.actor || "anonymous";
     checkPrincipalAcl(principal, params.Name);
     const variant = params.WithDecryption ? "dec" : "raw";
+    const gen = this.cache.generation("ssm", params.Name);
     const cached = this.cache.get(principal, "ssm", params.Name, variant);
     if (cached) return { ...cached };
     const { gcpId } = normalizeSecretName(`ssm/${params.Name.replace(/^\/+/, "")}`);
@@ -115,7 +117,7 @@ export class SSMClient extends BridgeClient<SecretManagerServiceClient> {
     const raw = resp.payload?.data;
     const val = Buffer.isBuffer(raw) ? raw.toString("utf8") : String(raw ?? "");
     const doc = { Parameter: { Name: params.Name, Value: params.WithDecryption ? val : Buffer.from(`ENC:${params.Name}`).toString("base64") } };
-    this.cache.set(principal, "ssm", params.Name, doc, variant);
+    this.cache.setIfGeneration(principal, "ssm", params.Name, doc, gen, variant);
     return doc;
   }
 }

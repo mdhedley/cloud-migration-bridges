@@ -85,6 +85,7 @@ export class PrincipalCache<T = unknown> {
   private readonly ttlMs: number;
   private readonly entries = new Map<string, { expiresAt: number; value: T }>();
   private readonly byResource = new Map<string, Set<string>>();
+  private readonly resourceGen = new Map<string, number>();
 
   constructor(options: { bootKey?: Uint8Array; ttlMs?: number } = {}) {
     this.bootKey = options.bootKey ? Buffer.from(options.bootKey) : randomBytes(32);
@@ -97,12 +98,26 @@ export class PrincipalCache<T = unknown> {
       .digest("hex");
   }
 
+  generation(namespace: string, resource: string): number {
+    return this.resourceGen.get(`${namespace}|${resource}`) ?? 0;
+  }
+
+  trackedKeyCount(namespace: string, resource: string): number {
+    return this.byResource.get(`${namespace}|${resource}`)?.size ?? 0;
+  }
+
   get(principal: string, namespace: string, resource: string, variant = ""): T | undefined {
     const dk = this.deriveKey(principal, namespace, resource, variant);
     const entry = this.entries.get(dk);
     if (!entry) return undefined;
     if (Date.now() >= entry.expiresAt) {
       this.entries.delete(dk);
+      const rk = `${namespace}|${resource}`;
+      const keys = this.byResource.get(rk);
+      if (keys) {
+        keys.delete(dk);
+        if (keys.size === 0) this.byResource.delete(rk);
+      }
       return undefined;
     }
     return entry.value;
@@ -120,8 +135,32 @@ export class PrincipalCache<T = unknown> {
     set.add(dk);
   }
 
+  setIfGeneration(
+    principal: string,
+    namespace: string,
+    resource: string,
+    value: T,
+    expectedGeneration: number,
+    variant = "",
+  ): boolean {
+    const rk = `${namespace}|${resource}`;
+    if ((this.resourceGen.get(rk) ?? 0) !== expectedGeneration) {
+      return false;
+    }
+    const dk = this.deriveKey(principal, namespace, resource, variant);
+    this.entries.set(dk, { expiresAt: Date.now() + this.ttlMs, value });
+    let set = this.byResource.get(rk);
+    if (!set) {
+      set = new Set();
+      this.byResource.set(rk, set);
+    }
+    set.add(dk);
+    return true;
+  }
+
   invalidateResource(namespace: string, resource: string): void {
     const rk = `${namespace}|${resource}`;
+    this.resourceGen.set(rk, (this.resourceGen.get(rk) ?? 0) + 1);
     const keys = this.byResource.get(rk);
     if (!keys) return;
     for (const k of keys) this.entries.delete(k);
