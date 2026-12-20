@@ -1041,7 +1041,7 @@ def _t1_f28_02(ctx: TestContext) -> None:
     sm_arn = ctx.env.get("E2E_SFN_ARN", "arn:aws:states:us-east-1:000000000000:stateMachine:e2e-workflow")
     r_start = ctx.http_request(
         "POST",
-        ctx.url("workflows-stepfunctions", "/", subservice_env="AWS_ENDPOINT_URL_STATES"),
+        ctx.url("workflows-stepfunctions", "/", subservice_env="AWS_ENDPOINT_URL_SFN"),
         headers={"Content-Type": "application/x-amz-json-1.0", "X-Amz-Target": "AWSStepFunctions.StartExecution"},
         body=json.dumps({"stateMachineArn": sm_arn, "name": f"exec-{run}", "input": json.dumps({"orderId": run})}),
     )
@@ -1053,7 +1053,7 @@ def _t1_f28_02(ctx: TestContext) -> None:
     # Dual X-Amz-Target prefix per Tier-2 spec Section 2.3: AmazonStatesService.*
     r_desc = ctx.http_request(
         "POST",
-        ctx.url("workflows-stepfunctions", "/", subservice_env="AWS_ENDPOINT_URL_STATES"),
+        ctx.url("workflows-stepfunctions", "/", subservice_env="AWS_ENDPOINT_URL_SFN"),
         headers={"Content-Type": "application/x-amz-json-1.0", "X-Amz-Target": "AmazonStatesService.DescribeExecution"},
         body=json.dumps({"executionArn": exec_arn}),
     )
@@ -1063,7 +1063,7 @@ def _t1_f28_02(ctx: TestContext) -> None:
 
     r_hist = ctx.http_request(
         "POST",
-        ctx.url("workflows-stepfunctions", "/", subservice_env="AWS_ENDPOINT_URL_STATES"),
+        ctx.url("workflows-stepfunctions", "/", subservice_env="AWS_ENDPOINT_URL_SFN"),
         headers={"Content-Type": "application/x-amz-json-1.0", "X-Amz-Target": "AmazonStatesService.GetExecutionHistory"},
         body=json.dumps({"executionArn": exec_arn}),
     )
@@ -1130,7 +1130,7 @@ def _t1_f28_04(ctx: TestContext) -> None:
 
     r_auth = ctx.http_request(
         "POST",
-        ctx.url("identity-cognito-entra", "/", subservice_env="AWS_ENDPOINT_URL_COGNITO_IDP"),
+        ctx.url("identity-cognito-entra", "/", subservice_env="AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER"),
         headers={"Content-Type": "application/x-amz-json-1.1", "X-Amz-Target": "AWSCognitoIdentityProviderService.InitiateAuth"},
         body=json.dumps(
             {
@@ -1146,7 +1146,7 @@ def _t1_f28_04(ctx: TestContext) -> None:
 
     r_admin = ctx.http_request(
         "POST",
-        ctx.url("identity-cognito-entra", "/", subservice_env="AWS_ENDPOINT_URL_COGNITO_IDP"),
+        ctx.url("identity-cognito-entra", "/", subservice_env="AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER"),
         headers={"Content-Type": "application/x-amz-json-1.1", "X-Amz-Target": "AWSCognitoIdentityProviderService.AdminGetUser"},
         body=json.dumps({"UserPoolId": pool_id, "Username": username}),
     )
@@ -1155,19 +1155,19 @@ def _t1_f28_04(ctx: TestContext) -> None:
 
     r_disc = ctx.http_request(
         "GET",
-        ctx.url("identity-cognito-entra", f"/{pool_id}/.well-known/openid-configuration", subservice_env="AWS_ENDPOINT_URL_COGNITO_IDP"),
+        ctx.url("identity-cognito-entra", f"/{pool_id}/.well-known/openid-configuration", subservice_env="AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER"),
     )
     if r_disc.status == 404:
         r_disc = ctx.http_request(
             "GET",
-            ctx.url("identity-cognito-entra", "/.well-known/openid-configuration", subservice_env="AWS_ENDPOINT_URL_COGNITO_IDP"),
+            ctx.url("identity-cognito-entra", "/.well-known/openid-configuration", subservice_env="AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER"),
         )
     ctx.assert_status(r_disc, 200, "OIDC discovery document")
     ctx.assert_json_keys(r_disc.json_dict(), ("issuer", "jwks_uri", "token_endpoint"), "OIDC discovery")
 
     r_jwks = ctx.http_request(
         "GET",
-        ctx.url("identity-cognito-entra", "/jwks.json", subservice_env="AWS_ENDPOINT_URL_COGNITO_IDP"),
+        ctx.url("identity-cognito-entra", "/jwks.json", subservice_env="AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER"),
     )
     ctx.assert_status(r_jwks, 200, "OIDC /jwks.json")
     raw_keys = r_jwks.json_dict().get("keys")
@@ -1312,14 +1312,14 @@ def _t2_f28_02(ctx: TestContext) -> None:
     hdrs = {"Content-Type": "application/x-amz-json-1.0", "X-Amz-Target": "AWSStepFunctions.StartExecution"}
     r_ok = ctx.http_request(
         "POST",
-        ctx.url("workflows-stepfunctions", "/", subservice_env="AWS_ENDPOINT_URL_STATES"),
+        ctx.url("workflows-stepfunctions", "/", subservice_env="AWS_ENDPOINT_URL_SFN"),
         headers=hdrs,
         body=json.dumps({"stateMachineArn": sm_arn, "name": dup_name, "input": '{"v":1}'}),
     )
     ctx.assert_status(r_ok, 200, "First StartExecution")
     r_dup = ctx.http_request(
         "POST",
-        ctx.url("workflows-stepfunctions", "/", subservice_env="AWS_ENDPOINT_URL_STATES"),
+        ctx.url("workflows-stepfunctions", "/", subservice_env="AWS_ENDPOINT_URL_SFN"),
         headers=hdrs,
         body=json.dumps({"stateMachineArn": sm_arn, "name": dup_name, "input": '{"v":2}'}),
     )
@@ -1328,7 +1328,7 @@ def _t2_f28_02(ctx: TestContext) -> None:
 
     r_bad_in = ctx.http_request(
         "POST",
-        ctx.url("workflows-stepfunctions", "/", subservice_env="AWS_ENDPOINT_URL_STATES"),
+        ctx.url("workflows-stepfunctions", "/", subservice_env="AWS_ENDPOINT_URL_SFN"),
         headers=hdrs,
         body=json.dumps({"stateMachineArn": sm_arn, "name": f"badin-{run}", "input": "{bad"}),
     )
@@ -1341,7 +1341,7 @@ def _t2_f28_03(ctx: TestContext) -> None:
     ctx.assert_true(len(json.dumps({"cognito:groups": big_groups}).encode("utf-8")) > 1000, "Test groups must exceed 1,000B")
     r = ctx.http_request(
         "POST",
-        ctx.url("identity-cognito-entra", "/_blocking/beforeSignIn", subservice_env="AWS_ENDPOINT_URL_COGNITO_IDP"),
+        ctx.url("identity-cognito-entra", "/_blocking/beforeSignIn", subservice_env="AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER"),
         headers={"Content-Type": "application/json"},
         body=json.dumps({"uid": f"overflow-{_run_id()}", "customClaims": {"cognito:groups": big_groups}}),
     )
@@ -1359,7 +1359,7 @@ def _t2_f28_03(ctx: TestContext) -> None:
 def _t2_f28_04(ctx: TestContext) -> None:
     r_bad_pw = ctx.http_request(
         "POST",
-        ctx.url("identity-cognito-entra", "/", subservice_env="AWS_ENDPOINT_URL_COGNITO_IDP"),
+        ctx.url("identity-cognito-entra", "/", subservice_env="AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER"),
         headers={"Content-Type": "application/x-amz-json-1.1", "X-Amz-Target": "AWSCognitoIdentityProviderService.InitiateAuth"},
         body=json.dumps(
             {
@@ -1374,7 +1374,7 @@ def _t2_f28_04(ctx: TestContext) -> None:
 
     r_bad_tok = ctx.http_request(
         "POST",
-        ctx.url("identity-cognito-entra", "/", subservice_env="AWS_ENDPOINT_URL_COGNITO_IDP"),
+        ctx.url("identity-cognito-entra", "/", subservice_env="AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER"),
         headers={"Content-Type": "application/x-amz-json-1.1", "X-Amz-Target": "AWSCognitoIdentityProviderService.GetUser"},
         body=json.dumps({"AccessToken": "bad.jwt.sig"}),
     )
@@ -1383,7 +1383,7 @@ def _t2_f28_04(ctx: TestContext) -> None:
 
     r_ui = ctx.http_request(
         "GET",
-        ctx.url("identity-cognito-entra", "/oauth2/userInfo", subservice_env="AWS_ENDPOINT_URL_COGNITO_IDP"),
+        ctx.url("identity-cognito-entra", "/oauth2/userInfo", subservice_env="AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER"),
         headers={"Authorization": "Bearer bad.jwt.sig"},
     )
     ctx.assert_status(r_ui, 401, "/oauth2/userInfo forged Bearer JWT must return 401")

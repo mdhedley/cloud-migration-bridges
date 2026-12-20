@@ -319,7 +319,7 @@
       "defaultPresetId": "",
       "stage2Tier": "Tier-B (Stage 1 -> Stage 3 + core)",
       "envVars": [
-        "AWS_ENDPOINT_URL_STATES",
+        "AWS_ENDPOINT_URL_SFN",
         "AWS_ENDPOINT_URL_STS"
       ],
       "ports": [
@@ -350,7 +350,7 @@
       "defaultPresetId": "",
       "stage2Tier": "Tier-B (Stage 1 -> Stage 3 + core)",
       "envVars": [
-        "AWS_ENDPOINT_URL_COGNITO_IDP",
+        "AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER",
         "AWS_ENDPOINT_URL_STS"
       ],
       "ports": [
@@ -4003,7 +4003,7 @@
       ],
       "envOverrides": [
         {
-          "variable": "AWS_ENDPOINT_URL_COGNITO_IDP",
+          "variable": "AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER",
           "sourceCloud": "aws",
           "sidecarDefaultValue": "http://127.0.0.1:8094",
           "required": true,
@@ -5599,7 +5599,7 @@
       ],
       "envOverrides": [
         {
-          "variable": "AWS_ENDPOINT_URL_STATES",
+          "variable": "AWS_ENDPOINT_URL_SFN",
           "sourceCloud": "aws",
           "sidecarDefaultValue": "http://127.0.0.1:8093",
           "required": true,
@@ -8670,7 +8670,7 @@
           ],
           "envOverrides": [
             {
-              "variable": "AWS_ENDPOINT_URL_STATES",
+              "variable": "AWS_ENDPOINT_URL_SFN",
               "sourceCloud": "aws",
               "sidecarDefaultValue": "http://127.0.0.1:8093",
               "required": true,
@@ -8807,7 +8807,7 @@
           ],
           "envOverrides": [
             {
-              "variable": "AWS_ENDPOINT_URL_COGNITO_IDP",
+              "variable": "AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER",
               "sourceCloud": "aws",
               "sidecarDefaultValue": "http://127.0.0.1:8094",
               "required": true,

@@ -44,7 +44,7 @@
   ],
   "envOverrides": [
     {
-      "variable": "AWS_ENDPOINT_URL_STATES",
+      "variable": "AWS_ENDPOINT_URL_SFN",
       "sourceCloud": "aws",
       "sidecarDefaultValue": "http://127.0.0.1:8093",
       "required": true,

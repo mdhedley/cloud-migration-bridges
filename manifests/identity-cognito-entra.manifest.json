@@ -44,7 +44,7 @@
   ],
   "envOverrides": [
     {
-      "variable": "AWS_ENDPOINT_URL_COGNITO_IDP",
+      "variable": "AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER",
       "sourceCloud": "aws",
       "sidecarDefaultValue": "http://127.0.0.1:8094",
       "required": true,

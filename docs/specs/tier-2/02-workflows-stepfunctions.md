@@ -91,7 +91,7 @@ Every generated document begins with `main:\n  params: [input]\n  steps:` and co
 ### 3.1 Environment Variables & Dual `X-Amz-Target` Dispatch
 
 ```bash
-AWS_ENDPOINT_URL_STATES=http://127.0.0.1:8093
+AWS_ENDPOINT_URL_SFN=http://127.0.0.1:8093
 AWS_ENDPOINT_URL_STS=http://127.0.0.1:8093
 WORKFLOWS_ENDPOINT=https://workflowexecutions.googleapis.com # Overridden by MOCKGCP_URL in Layer 2 / E2E
 ```

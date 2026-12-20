@@ -2,7 +2,7 @@
 
 Composable Terraform module for the unified `identity-cognito-entra` bridge (`ghcr.io/mdhedley/cloud-migration-bridges/identity-cognito-entra:v0.5.1`, configurable via `bridge_image_registry` and `bridge_image_tag`). It provisions Google Cloud Identity Platform configuration, multi-tenant pools, inbound OIDC and SAML identity provider configs, least-privilege IAM bindings, compliance-strict Data Access Audit Logs, and Stage 1 / Stage 2 application wiring.
 
-- **Source APIs Emulated:** AWS Cognito Identity Provider (`AWS_ENDPOINT_URL_COGNITO_IDP`), optional embedded AWS STS (`AWS_ENDPOINT_URL_STS` when `enable_sts_broker = true`), and Microsoft Entra External ID / B2C OIDC discovery and OAuth2 token/userInfo endpoints (`ENTRA_AUTHORITY_ENDPOINT` when `enable_entra_oidc_adapter = true`).
+- **Source APIs Emulated:** AWS Cognito Identity Provider (`AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER`), optional embedded AWS STS (`AWS_ENDPOINT_URL_STS` when `enable_sts_broker = true`), and Microsoft Entra External ID / B2C OIDC discovery and OAuth2 token/userInfo endpoints (`ENTRA_AUTHORITY_ENDPOINT` when `enable_entra_oidc_adapter = true`).
 - **GCP Target Services:** Google Cloud Identity Platform (`identitytoolkit.googleapis.com`), Cloud Run (`run.googleapis.com`), and optional Cloud Firestore (`firestore.googleapis.com`) for `>1,000B` custom claims overflow storage (`_bridge_idp_claims`).
 - **Default Port:** HTTP `:8094` (overridable via `listen_port`).
 
@@ -17,7 +17,7 @@ Composable Terraform module for the unified `identity-cognito-entra` bridge (`gh
 
 This module composes [`../_shared`](../_shared/README.md) and supports three `deployment_topology` modes:
 
-- `sidecar_spec` *(default)*: Emits `cloud_run_sidecar_container` and `k8s_native_sidecar_spec` bound strictly to `127.0.0.1:8094`, and populates `AWS_ENDPOINT_URL_COGNITO_IDP`, `AWS_ENDPOINT_URL_STS` (when `enable_sts_broker = true`), and `ENTRA_AUTHORITY_ENDPOINT` (when `enable_entra_oidc_adapter = true`) in `app_env_vars`.
+- `sidecar_spec` *(default)*: Emits `cloud_run_sidecar_container` and `k8s_native_sidecar_spec` bound strictly to `127.0.0.1:8094`, and populates `AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER`, `AWS_ENDPOINT_URL_STS` (when `enable_sts_broker = true`), and `ENTRA_AUTHORITY_ENDPOINT` (when `enable_entra_oidc_adapter = true`) in `app_env_vars`.
 - `cloud_run_internal`: Provisions a VPC-internal Cloud Run v2 service (`INGRESS_TRAFFIC_INTERNAL_ONLY`) with Direct VPC Egress (`vpc_network_id` is required). Combining `cloud_run_internal` with `auth_mode = "WORKLOAD_PASSTHROUGH"` is strictly rejected at `plan` time.
 - `resources_only`: Retires Stage 1 proxy compute for Stage 2/3 migration, emitting `stage2_sdk_config` and `GCP_PROJECT_ID`/`GCP_REGION` in `app_env_vars` while preserving Identity Platform resources and IAM bindings.
 

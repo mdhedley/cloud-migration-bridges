@@ -148,7 +148,7 @@ module "shared" {
   audit_config_services       = local.audit_services
 
   app_env_var_keys = compact([
-    "AWS_ENDPOINT_URL_COGNITO_IDP",
+    "AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER",
     var.enable_sts_broker ? "AWS_ENDPOINT_URL_STS" : "",
     var.enable_entra_oidc_adapter ? "ENTRA_AUTHORITY_ENDPOINT" : "",
   ])
