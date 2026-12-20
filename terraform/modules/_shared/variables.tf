@@ -357,7 +357,7 @@ variable "stage2_extra_config" {
 }
 
 variable "enable_pubsub_seek_role" {
-  description = "When true, creates a least-privilege custom IAM role granting pubsub.subscriptions.consume, pubsub.subscriptions.get, and pubsub.subscriptions.seek."
+  description = "When true, creates a least-privilege custom IAM role granting pubsub.subscriptions.consume and pubsub.subscriptions.get (GCP IAM uses pubsub.subscriptions.consume for timestamp-based Seek)."
   type        = bool
   default     = false
   nullable    = false

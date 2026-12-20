@@ -378,7 +378,7 @@ When running unmodified Stage 1 `EventProcessorClient` workers, deploy `azure-ev
 | Principal | GCP Role | Scope | Justification |
 | :--- | :--- | :--- | :--- |
 | Producer SA | `roles/pubsub.publisher` | `eh-<hub>` Topics | AMQP & HTTP Batch Ingestion |
-| Consumer / Processor SA | Custom Role `eventHubsBridgeConsumer` (`pubsub.subscriptions.consume`, `pubsub.subscriptions.get`, `pubsub.subscriptions.seek`) | Partition Subscriptions for assigned Consumer Group | `StreamingPull` consumption + `EventPosition` `Seek` replay |
+| Consumer / Processor SA | Custom Role `eventHubsBridgeConsumer` (`pubsub.subscriptions.consume`, `pubsub.subscriptions.get`) | Partition Subscriptions for assigned Consumer Group | `StreamingPull` consumption + `EventPosition` timestamp `Seek` replay |
 
 ---
 

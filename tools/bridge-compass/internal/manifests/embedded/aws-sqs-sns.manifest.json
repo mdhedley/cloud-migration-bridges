@@ -78,7 +78,7 @@
       "gcpServices": [
         "pubsub.googleapis.com"
       ],
-      "whenToUse": "Default high-throughput asynchronous queues, SNS fan-out topics, subscription filter policies, FIFO ordering keys (.fifo), PurgeQueue Seek (via Terraform custom IAM role granting pubsub.subscriptions.seek), and dead-letter topics.",
+      "whenToUse": "Default high-throughput asynchronous queues, SNS fan-out topics, subscription filter policies, FIFO ordering keys (.fifo), PurgeQueue timestamp-based Seek (via Terraform custom IAM role granting pubsub.subscriptions.consume and pubsub.subscriptions.get), and dead-letter topics.",
       "leastPrivilegeIamRoles": [
         "roles/pubsub.publisher",
         "roles/pubsub.subscriber",
@@ -374,7 +374,7 @@
       "plane": "data",
       "status": "supported",
       "gcpMapping": "Pub/Sub Seek subscription to current timestamp (SeekRequest.time = now) with 60-second PurgeQueueInProgress (HTTP 403) cooldown guard.",
-      "notes": "Requires the Terraform custom IAM role granting pubsub.subscriptions.consume, pubsub.subscriptions.get, and pubsub.subscriptions.seek."
+      "notes": "Requires the Terraform custom IAM role granting pubsub.subscriptions.consume and pubsub.subscriptions.get (GCP IAM uses pubsub.subscriptions.consume for timestamp-based Seek)."
     },
     {
       "operation": "CreateTopic",
