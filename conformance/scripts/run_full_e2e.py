@@ -15,6 +15,7 @@ process/container teardown in `finally`.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import http.client
 import os
 from pathlib import Path
@@ -113,11 +114,14 @@ def _validate_non_colliding_ports(fs_raw: str, ps_raw: str, gcs_raw: str) -> Non
 
 def _probe_http(url: str, timeout_s: float = 5.0) -> tuple[bool, str]:
     parts = urlsplit(url)
+    host = parts.hostname
+    if not host:
+        return False, f"invalid URL (missing hostname): {url!r}"
     deadline = time.monotonic() + timeout_s
     last_err = "unknown error"
     while time.monotonic() < deadline:
         try:
-            conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=1.5)
+            conn = http.client.HTTPConnection(host, parts.port, timeout=1.5)
             path = parts.path or "/"
             if parts.query:
                 path += "?" + parts.query
@@ -261,6 +265,9 @@ def _wait_http_ready(
     timeout_s: float = 25.0,
 ) -> None:
     parts = urlsplit(url)
+    host = parts.hostname
+    if not host:
+        raise ValueError(f"{name} URL missing hostname: {url!r}")
     deadline = time.monotonic() + timeout_s
     last_err = "unknown error"
     while time.monotonic() < deadline:
@@ -268,7 +275,7 @@ def _wait_http_ready(
             tail = log_path.read_text(encoding="utf-8", errors="replace")[-1500:] if log_path.is_file() else ""
             raise RuntimeError(f"{name} exited prematurely with code {proc.returncode}:\n{tail}")
         try:
-            conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=1.5)
+            conn = http.client.HTTPConnection(host, parts.port, timeout=1.5)
             conn.request("GET", parts.path or "/healthz/ready")
             resp = conn.getresponse()
             resp.read()
@@ -442,10 +449,8 @@ def main() -> int:
                         proc.kill()
                         proc.wait(timeout=5)
                 for lf in log_handles:
-                    try:
+                    with contextlib.suppress(OSError):
                         lf.close()
-                    except Exception:
-                        pass
     finally:
         if started_compose:
             _teardown_compose()

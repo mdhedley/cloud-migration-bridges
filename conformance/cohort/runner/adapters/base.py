@@ -16,7 +16,7 @@ import subprocess
 import sys
 import time
 import urllib.parse
-import uuid
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -385,8 +385,6 @@ class AdapterContext:
                 timeout=15.0,
             )
             if sts_reply.status == 200 and "<AccessKeyId>" in sts_reply.text():
-                import xml.etree.ElementTree as ET
-
                 root = ET.fromstring(sts_reply.body)
                 vals: dict[str, str] = {}
                 for el in root.iter():
@@ -402,8 +400,8 @@ class AdapterContext:
                     self._sts_creds = creds
                     self._sts_creds_by_bridge[target_bridge] = creds
                     return creds
-        except Exception:
-            pass
+        except (OSError, ValueError, RuntimeError, ET.ParseError):
+            return None
         return None
 
     def sdk_env(self, extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -823,7 +821,7 @@ def run_adapter(
             checks=checks,
             details=details,
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         return AdapterResult(
             cohort_id=cohort_id,
             status="FAIL",
