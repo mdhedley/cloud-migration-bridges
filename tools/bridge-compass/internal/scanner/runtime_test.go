@@ -48,9 +48,9 @@ func TestScanWithProfileMergesRuntimeObservations(t *testing.T) {
 	if merged.Summary.RuntimeFindings != 4 {
 		t.Fatalf("expected 4 runtime findings, got %d", merged.Summary.RuntimeFindings)
 	}
-	if merged.Summary.ReadinessScore >= staticOnly.Summary.ReadinessScore {
-		t.Fatalf("expected readiness score to decrease due to runtime guard/blocker: static=%.1f merged=%.1f",
-			staticOnly.Summary.ReadinessScore, merged.Summary.ReadinessScore)
+	if merged.Summary.ReadinessScore == nil || staticOnly.Summary.ReadinessScore == nil || *merged.Summary.ReadinessScore >= *staticOnly.Summary.ReadinessScore {
+		t.Fatalf("expected readiness score to decrease due to runtime guard/blocker: static=%s merged=%s",
+			staticOnly.Summary.ReadinessScoreString(), merged.Summary.ReadinessScoreString())
 	}
 	if merged.RuntimeProfile == nil || merged.RuntimeProfile.TotalObservedRequests != 51 {
 		t.Fatalf("unexpected RuntimeProfile summary: %+v", merged.RuntimeProfile)

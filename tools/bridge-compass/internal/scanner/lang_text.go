@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -251,11 +252,29 @@ var sdkAndIaCRules = []patternRule{
 }
 
 var (
-	botoClientRe   = regexp.MustCompile(`(?:(\w+)\s*=\s*)?boto3\.(?:client|resource)\(\s*["']([a-z0-9-]+)["']`)
-	newClientVarRe = regexp.MustCompile(`(?:^|[^.\w])(?:(?:const|let|var|final\s+\w+|\w+)\s+)?(\w+)\s*=\s*(?:new\s+)?([A-Z]\w*Client)\b`)
-	methodCallRe   = regexp.MustCompile(`\b([A-Za-z_]\w*)\.([A-Za-z_]\w*)\s*\(`)
-	commandNewRe   = regexp.MustCompile(`\bnew\s+([A-Z]\w*Command)\s*\(`)
-	typedParamRe   = regexp.MustCompile(`\b([A-Z]\w*Client)\s+(\w+)\b`)
+	botoClientRe       = regexp.MustCompile(`(?:([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*=\s*)?boto3\.(?:client|resource)\s*\(\s*["']([a-z0-9-]+)["']`)
+	newClientVarRe     = regexp.MustCompile(`(?:^|[^\w.])(?:(?:(?:const|let|var|using\s+var|final\s+\w+|(?:private|public|protected|readonly)\s+(?:(?:final|readonly)\s+)?\w*|[A-Z]\w*Client)\s+)?([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*=\s*(?:new\s+)?([A-Z]\w*)\s*(?:\(|\.(?:from|create|builder)\s*\())`)
+	methodCallRe       = regexp.MustCompile(`\b([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\.([A-Za-z_]\w*)\s*\(`)
+	commandNewRe       = regexp.MustCompile(`\bnew\s+([A-Z]\w*Command)\s*\(`)
+	cmdVarAssignRe     = regexp.MustCompile(`\b(?:const|let|var)\s+([A-Za-z_]\w*)\s*=\s*new\s+([A-Z]\w*Command)\s*\(`)
+	typedParamRe       = regexp.MustCompile(`\b([A-Z]\w*Client)\s+([A-Za-z_]\w*)\b`)
+	tsTypedDeclRe      = regexp.MustCompile(`\b(?:(?:private|public|protected|readonly)\s+)*([A-Za-z_]\w*)\s*\??\s*:\s*([A-Z]\w*Client)\b`)
+	jsImportRe         = regexp.MustCompile(`(?s)\bimport\s*\{([^}]+)\}\s*from\s*["']([^"']+)["']`)
+	jsRequireRe        = regexp.MustCompile(`(?s)\b(?:const|let|var)\s*\{([^}]+)\}\s*=\s*require\s*\(\s*["']([^"']+)["']\s*\)`)
+	jsArrayDestructRe  = regexp.MustCompile(`(?s)\b(?:const|let|var)\s*\[([^\]]+)\]\s*=\s*\[([^\]]+)\]`)
+	jsVarDeclRe        = regexp.MustCompile(`\b(?:const|let|var)\s+([A-Za-z_]\w*)\s*=\s*([^\n;]+)`)
+	jsBareReassignRe   = regexp.MustCompile(`(?m)^[ \t]*([A-Za-z_]\w*)\s*=\s*([^=\n;]+)`)
+	identOrSelectorRe  = regexp.MustCompile(`^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$`)
+	jsSendPrefixRe     = regexp.MustCompile(`([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\.send\s*\(\s*$`)
+	pyDefRe            = regexp.MustCompile(`^([ \t]*)(?:async\s+)?def\s+[A-Za-z_]\w*\s*\(([^)]*)\)`)
+	pyClassRe          = regexp.MustCompile(`^([ \t]*)class\s+[A-Za-z_]\w*`)
+	pyTupleAssignRe    = regexp.MustCompile(`(?m)^[ \t]*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:\s*,\s*[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)+)\s*=\s*(.+)$`)
+	pySimpleAssignRe   = regexp.MustCompile(`(?m)^[ \t]*([A-Za-z_]\w*)\s*=\s*(.+)$`)
+	classHeaderRe      = regexp.MustCompile(`\bclass\s+[A-Za-z_]\w*[^{;]*$`)
+	singleIdentRe      = regexp.MustCompile(`^[A-Za-z_]\w*$`)
+	jsObjectLitDeclRe  = regexp.MustCompile(`\b(?:const|let|var)\s+([A-Za-z_]\w*)\s*=\s*\{`)
+	jsObjectPropNewRe  = regexp.MustCompile(`\b([A-Za-z_]\w*)\s*:\s*(?:new\s+)?([A-Z]\w*)\s*(?:\(|\.(?:from|create|builder)\s*\()`)
+	chainedDotMethodRe = regexp.MustCompile(`^\s*\.\s*([A-Za-z_]\w*)\s*\(`)
 )
 
 func botoServiceTarget(svc string) (serviceTarget, bool) {
@@ -288,6 +307,15 @@ func botoServiceTarget(svc string) (serviceTarget, bool) {
 func clientClassTarget(cls string) (serviceTarget, bool) {
 	for _, r := range sdkAndIaCRules {
 		if r.Pattern == cls {
+			return r.Target, true
+		}
+	}
+	return serviceTarget{}, false
+}
+
+func jsModuleTarget(mod string) (serviceTarget, bool) {
+	for _, r := range sdkAndIaCRules {
+		if r.Pattern == mod {
 			return r.Target, true
 		}
 	}
@@ -381,108 +409,702 @@ func stripCommentsLine(line, lang string, inBlockComment *bool, tripleQuote *str
 	return string(out)
 }
 
-func scanTextFile(sf SourceFile, engine *ruleEngine) []Finding {
-	lines := strings.Split(string(sf.Content), "\n")
-	var findings []Finding
+type textBinding struct {
+	known    bool
+	target   serviceTarget
+	isCmdVar bool
+}
 
-	varBindings := make(map[string]serviceTarget)
-	var fileTargets []serviceTarget
-	addFileTarget := func(t serviceTarget) {
-		for _, existing := range fileTargets {
-			if existing.BridgeSlug == t.BridgeSlug {
-				return
+type textScope struct {
+	parent   *textScope
+	start    int
+	end      int
+	isClass  bool
+	bindings map[string]textBinding
+	children []*textScope
+}
+
+func newTextScope(parent *textScope, start, end int, isClass bool) *textScope {
+	s := &textScope{
+		parent:   parent,
+		start:    start,
+		end:      end,
+		isClass:  isClass,
+		bindings: make(map[string]textBinding),
+	}
+	if parent != nil {
+		parent.children = append(parent.children, s)
+	}
+	return s
+}
+
+func (s *textScope) lookup(name string) (textBinding, bool) {
+	for cur := s; cur != nil; cur = cur.parent {
+		if b, exists := cur.bindings[name]; exists {
+			return b, true
+		}
+	}
+	return textBinding{}, false
+}
+
+func (s *textScope) enclosingClass() *textScope {
+	for cur := s; cur != nil; cur = cur.parent {
+		if cur.isClass {
+			return cur
+		}
+	}
+	return s
+}
+
+func (s *textScope) scopeAt(offset int) *textScope {
+	cur := s
+	for {
+		var next *textScope
+		for _, ch := range cur.children {
+			if offset >= ch.start && offset < ch.end {
+				next = ch
+				break
 			}
 		}
+		if next == nil {
+			return cur
+		}
+		cur = next
+	}
+}
+
+type importedCmd struct {
+	Target       serviceTarget
+	OriginalName string
+}
+
+type textEventKind int
+
+const (
+	eventBind textEventKind = iota
+	eventBoto
+	eventCommand
+	eventMethodCall
+)
+
+type textEvent struct {
+	offset       int
+	kind         textEventKind
+	scope        *textScope
+	bindName     string
+	bindVal      textBinding
+	bindCopyFrom string
+	bindClass    bool
+	botoVar      string
+	botoSvc      string
+	botoEnd      int
+	cmdName      string
+	cmdEnd       int
+	recvChain    string
+	methodName   string
+	dotOffset    int
+	openParen    int
+}
+
+func computeParenDepths(cleanText, lang string) []int {
+	depths := make([]int, len(cleanText)+1)
+	depth := 0
+	var quote byte
+	escaped := false
+	for i := 0; i < len(cleanText); i++ {
+		depths[i] = depth
+		c := cleanText[i]
+		if quote != 0 {
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' || (c == '`' && lang == "typescript") {
+			quote = c
+			continue
+		}
+		if c == '(' || c == '[' {
+			depth++
+		} else if (c == ')' || c == ']') && depth > 0 {
+			depth--
+		}
+	}
+	depths[len(cleanText)] = depth
+	return depths
+}
+
+func findMatchingDelim(text string, openIdx int, openCh, closeCh byte, lang string) int {
+	if openIdx < 0 || openIdx >= len(text) || text[openIdx] != openCh {
+		return -1
+	}
+	depth := 0
+	var quote byte
+	escaped := false
+	for i := openIdx; i < len(text); i++ {
+		c := text[i]
+		if quote != 0 {
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' || (c == '`' && lang == "typescript") {
+			quote = c
+			continue
+		}
+		if c == openCh {
+			depth++
+		} else if c == closeCh {
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func extractCallText(cleanText string, startIdx, openParenIdx int, lang string) string {
+	if openParenIdx >= 0 {
+		if closeIdx := findMatchingDelim(cleanText, openParenIdx, '(', ')', lang); closeIdx >= startIdx {
+			return cleanText[startIdx : closeIdx+1]
+		}
+	}
+	end := strings.IndexByte(cleanText[startIdx:], '\n')
+	if end < 0 {
+		return cleanText[startIdx:]
+	}
+	return cleanText[startIdx : startIdx+end]
+}
+
+func buildBraceScopes(cleanText, lang string, importedClients map[string]serviceTarget) *textScope {
+	root := newTextScope(nil, 0, len(cleanText)+1, false)
+	if lang != "typescript" && lang != "java" && lang != "csharp" {
+		return root
+	}
+
+	stack := []*textScope{root}
+	var quote byte
+	escaped := false
+	for i := 0; i < len(cleanText); i++ {
+		c := cleanText[i]
+		if quote != 0 {
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' || (c == '`' && lang == "typescript") {
+			quote = c
+			continue
+		}
+		if c == '{' {
+			parent := stack[len(stack)-1]
+			headerStart := i - 160
+			if headerStart < 0 {
+				headerStart = 0
+			}
+			header := cleanText[headerStart:i]
+			isClass := classHeaderRe.MatchString(header)
+			child := newTextScope(parent, i, len(cleanText)+1, isClass)
+			bindPrecedingHeaderParams(cleanText, i, lang, child, importedClients)
+			stack = append(stack, child)
+		} else if c == '}' && len(stack) > 1 {
+			top := stack[len(stack)-1]
+			top.end = i + 1
+			stack = stack[:len(stack)-1]
+		} else if lang == "typescript" && c == '=' && i+1 < len(cleanText) && cleanText[i+1] == '>' {
+			// Handle braceless arrow functions: `(c: S3Client) => c.send(...)`
+			k := i + 2
+			for k < len(cleanText) && isSpaceByte(cleanText[k]) {
+				k++
+			}
+			if k < len(cleanText) && cleanText[k] != '{' {
+				endIdx := findArrowExprEnd(cleanText, k)
+				parent := stack[len(stack)-1]
+				child := newTextScope(parent, k, endIdx, false)
+				bindPrecedingHeaderParams(cleanText, i+2, lang, child, importedClients)
+			}
+		}
+	}
+	return root
+}
+
+func findArrowExprEnd(cleanText string, start int) int {
+	pDepth, bDepth, cDepth := 0, 0, 0
+	var quote byte
+	escaped := false
+	for i := start; i < len(cleanText); i++ {
+		c := cleanText[i]
+		if quote != 0 {
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' || c == '`' {
+			quote = c
+			continue
+		}
+		switch c {
+		case '(':
+			pDepth++
+		case ')':
+			if pDepth > 0 {
+				pDepth--
+			} else {
+				return i
+			}
+		case '[':
+			bDepth++
+		case ']':
+			if bDepth > 0 {
+				bDepth--
+			}
+		case '{':
+			cDepth++
+		case '}':
+			if cDepth > 0 {
+				cDepth--
+			} else {
+				return i
+			}
+		case ';', '\n':
+			if pDepth == 0 && bDepth == 0 && cDepth == 0 {
+				return i
+			}
+		}
+	}
+	return len(cleanText)
+}
+
+func bindPrecedingHeaderParams(cleanText string, braceIdx int, lang string, scope *textScope, importedClients map[string]serviceTarget) {
+	// Walk backward from '{' skipping whitespace, return-type annotations, arrow '=>', throws clauses, etc.
+	j := braceIdx - 1
+	for j >= 0 && isSpaceByte(cleanText[j]) {
+		j--
+	}
+	if j < 0 {
+		return
+	}
+	// Skip TS arrow '=>'
+	if j >= 1 && cleanText[j-1] == '=' && cleanText[j] == '>' {
+		j -= 2
+		for j >= 0 && isSpaceByte(cleanText[j]) {
+			j--
+		}
+	}
+	// If we encounter a return type like `): Promise<void>` or `) throws IOException`, scan back to `)`
+	// within a bounded window without crossing statement separators `;`, `{`, `}`.
+	if j >= 0 && cleanText[j] != ')' {
+		limit := j - 120
+		if limit < 0 {
+			limit = 0
+		}
+		found := -1
+		for k := j; k >= limit; k-- {
+			ch := cleanText[k]
+			if ch == ';' || ch == '{' || ch == '}' {
+				break
+			}
+			if ch == ')' {
+				found = k
+				break
+			}
+		}
+		if found < 0 {
+			return
+		}
+		j = found
+	}
+	if j < 0 || cleanText[j] != ')' {
+		return
+	}
+	// Find matching '(' walking backward.
+	depth := 0
+	openIdx := -1
+	for k := j; k >= 0; k-- {
+		ch := cleanText[k]
+		if ch == ')' {
+			depth++
+		} else if ch == '(' {
+			depth--
+			if depth == 0 {
+				openIdx = k
+				break
+			}
+		}
+	}
+	if openIdx < 0 {
+		return
+	}
+	// Ignore control-flow conditions like `if (...)` / `while (...)` / `switch (...)` (except `try (...)`).
+	before := strings.TrimSpace(cleanText[maxInt(0, openIdx-32):openIdx])
+	if strings.HasSuffix(before, "if") || strings.HasSuffix(before, "while") || strings.HasSuffix(before, "switch") || strings.HasSuffix(before, "for") {
+		return
+	}
+
+	paramList := cleanText[openIdx+1 : j]
+	for _, rawParam := range splitTopLevelCommas(paramList) {
+		p := strings.TrimSpace(rawParam)
+		if p == "" {
+			continue
+		}
+		// Handle try-with-resources: `DynamoDbClient ddb = DynamoDbClient.builder()...`
+		if eqIdx := strings.IndexByte(p, '='); eqIdx >= 0 {
+			lhs := strings.TrimSpace(p[:eqIdx])
+			rhs := strings.TrimSpace(p[eqIdx+1:])
+			if t, ok := resolveClientExpr(rhs, importedClients); ok {
+				name := lastIdent(lhs)
+				if name != "" {
+					scope.bindings[name] = textBinding{known: true, target: t}
+					continue
+				}
+			}
+			p = lhs
+		}
+		if lang == "typescript" {
+			// TS param: `[private|readonly] name[?]: Type` or untyped `name`
+			if colonIdx := strings.IndexByte(p, ':'); colonIdx >= 0 {
+				namePart := strings.TrimSpace(p[:colonIdx])
+				namePart = strings.TrimSuffix(namePart, "?")
+				name := lastIdent(namePart)
+				typePart := strings.TrimSpace(p[colonIdx+1:])
+				typeIdent := firstIdent(typePart)
+				if name != "" {
+					if t, ok := lookupClientClass(typeIdent, importedClients); ok {
+						scope.bindings[name] = textBinding{known: true, target: t}
+						if strings.Contains(namePart, "private") || strings.Contains(namePart, "public") || strings.Contains(namePart, "protected") || strings.Contains(namePart, "readonly") {
+							scope.enclosingClass().bindings["this."+name] = textBinding{known: true, target: t}
+						}
+					} else {
+						scope.bindings[name] = textBinding{known: false}
+					}
+				}
+			} else if name := lastIdent(p); name != "" {
+				scope.bindings[name] = textBinding{known: false}
+			}
+		} else {
+			// Java / C# param: `[final] Type name`
+			parts := strings.Fields(p)
+			if len(parts) >= 2 {
+				name := parts[len(parts)-1]
+				typeName := strings.TrimSuffix(parts[len(parts)-2], "?")
+				if t, ok := lookupClientClass(typeName, importedClients); ok {
+					scope.bindings[name] = textBinding{known: true, target: t}
+				} else if singleIdentRe.MatchString(name) {
+					scope.bindings[name] = textBinding{known: false}
+				}
+			}
+		}
+	}
+}
+
+func buildPythonScopes(cleanLines []string, lineStarts []int, totalLen int) *textScope {
+	root := newTextScope(nil, 0, totalLen+1, false)
+	type pyFrame struct {
+		indent int
+		scope  *textScope
+	}
+	stack := []pyFrame{{indent: -1, scope: root}}
+
+	for idx, line := range cleanLines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		indent := leadingIndent(line)
+		for len(stack) > 1 && indent <= stack[len(stack)-1].indent {
+			stack[len(stack)-1].scope.end = lineStarts[idx]
+			stack = stack[:len(stack)-1]
+		}
+		if m := pyClassRe.FindStringSubmatch(line); len(m) > 0 {
+			sc := newTextScope(stack[len(stack)-1].scope, lineStarts[idx], totalLen+1, true)
+			stack = append(stack, pyFrame{indent: indent, scope: sc})
+			continue
+		}
+		if m := pyDefRe.FindStringSubmatch(line); len(m) == 3 {
+			sc := newTextScope(stack[len(stack)-1].scope, lineStarts[idx], totalLen+1, false)
+			for _, rawParam := range splitTopLevelCommas(m[2]) {
+				p := strings.TrimSpace(rawParam)
+				if p == "" || p == "*" || p == "/" {
+					continue
+				}
+				p = strings.TrimLeft(p, "*")
+				if eqIdx := strings.IndexByte(p, '='); eqIdx >= 0 {
+					p = strings.TrimSpace(p[:eqIdx])
+				}
+				if colonIdx := strings.IndexByte(p, ':'); colonIdx >= 0 {
+					name := strings.TrimSpace(p[:colonIdx])
+					typeName := firstIdent(strings.TrimSpace(p[colonIdx+1:]))
+					if name != "" && name != "self" && name != "cls" {
+						if t, ok := clientClassTarget(typeName); ok {
+							sc.bindings[name] = textBinding{known: true, target: t}
+						} else {
+							sc.bindings[name] = textBinding{known: false}
+						}
+					}
+				} else if singleIdentRe.MatchString(p) && p != "self" && p != "cls" {
+					sc.bindings[p] = textBinding{known: false}
+				}
+			}
+			stack = append(stack, pyFrame{indent: indent, scope: sc})
+		}
+	}
+	return root
+}
+
+func leadingIndent(line string) int {
+	n := 0
+	for i := 0; i < len(line); i++ {
+		if line[i] == ' ' {
+			n++
+		} else if line[i] == '\t' {
+			n += 4
+		} else {
+			break
+		}
+	}
+	return n
+}
+
+func isSpaceByte(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func firstIdent(s string) string {
+	s = strings.TrimSpace(s)
+	i := 0
+	for i < len(s) && (s[i] == '_' || (s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z') || (i > 0 && s[i] >= '0' && s[i] <= '9')) {
+		i++
+	}
+	return s[:i]
+}
+
+func lastIdent(s string) string {
+	parts := strings.Fields(s)
+	if len(parts) == 0 {
+		return ""
+	}
+	cand := parts[len(parts)-1]
+	cand = strings.TrimPrefix(cand, "...")
+	if singleIdentRe.MatchString(cand) {
+		return cand
+	}
+	return ""
+}
+
+func splitTopLevelCommas(s string) []string {
+	var out []string
+	depthParen, depthBrack, depthBrace, depthAngle := 0, 0, 0, 0
+	var quote byte
+	escaped := false
+	start := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'', '`':
+			quote = c
+		case '(':
+			depthParen++
+		case ')':
+			if depthParen > 0 {
+				depthParen--
+			}
+		case '[':
+			depthBrack++
+		case ']':
+			if depthBrack > 0 {
+				depthBrack--
+			}
+		case '{':
+			depthBrace++
+		case '}':
+			if depthBrace > 0 {
+				depthBrace--
+			}
+		case '<':
+			depthAngle++
+		case '>':
+			if depthAngle > 0 {
+				depthAngle--
+			}
+		case ',':
+			if depthParen == 0 && depthBrack == 0 && depthBrace == 0 && depthAngle == 0 {
+				out = append(out, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	out = append(out, s[start:])
+	return out
+}
+
+func lookupClientClass(cls string, importedClients map[string]serviceTarget) (serviceTarget, bool) {
+	if t, ok := clientClassTarget(cls); ok {
+		return t, true
+	}
+	if importedClients != nil {
+		if t, ok := importedClients[cls]; ok {
+			return t, true
+		}
+	}
+	return serviceTarget{}, false
+}
+
+func resolveClientExpr(expr string, importedClients map[string]serviceTarget) (serviceTarget, bool) {
+	trimmed := strings.TrimSpace(expr)
+	if m := botoClientRe.FindStringSubmatch(trimmed); len(m) == 3 {
+		if t, ok := botoServiceTarget(m[2]); ok {
+			return t, true
+		}
+	}
+	if strings.HasPrefix(trimmed, "new ") {
+		cls := firstIdent(strings.TrimSpace(trimmed[4:]))
+		if t, ok := lookupClientClass(cls, importedClients); ok {
+			return t, true
+		}
+	}
+	cls := firstIdent(trimmed)
+	if cls != "" {
+		if t, ok := lookupClientClass(cls, importedClients); ok {
+			return t, true
+		}
+	}
+	return serviceTarget{}, false
+}
+
+func parseJSImports(cleanText string) (map[string]importedCmd, map[string]serviceTarget) {
+	cmds := make(map[string]importedCmd)
+	clients := make(map[string]serviceTarget)
+
+	handleSpec := func(specList, modPath string) {
+		t, ok := jsModuleTarget(modPath)
+		if !ok {
+			return
+		}
+		for _, item := range strings.Split(specList, ",") {
+			item = strings.TrimSpace(item)
+			if item == "" {
+				continue
+			}
+			item = strings.TrimPrefix(item, "type ")
+			orig := item
+			local := item
+			if parts := strings.Split(item, " as "); len(parts) == 2 {
+				orig = strings.TrimSpace(parts[0])
+				local = strings.TrimSpace(parts[1])
+			} else if parts := strings.Split(item, ":"); len(parts) == 2 {
+				orig = strings.TrimSpace(parts[0])
+				local = strings.TrimSpace(parts[1])
+			}
+			if orig == "" || local == "" {
+				continue
+			}
+			if strings.HasSuffix(orig, "Command") {
+				cmds[local] = importedCmd{Target: t, OriginalName: orig}
+			} else if strings.HasSuffix(orig, "Client") {
+				clients[local] = t
+			}
+		}
+	}
+
+	for _, m := range jsImportRe.FindAllStringSubmatch(cleanText, -1) {
+		handleSpec(m[1], m[2])
+	}
+	for _, m := range jsRequireRe.FindAllStringSubmatch(cleanText, -1) {
+		handleSpec(m[1], m[2])
+	}
+	return cmds, clients
+}
+
+func scanTextFile(sf SourceFile, engine *ruleEngine) []Finding {
+	rawLines := strings.Split(string(sf.Content), "\n")
+	cleanLines := make([]string, len(rawLines))
+	lineStarts := make([]int, len(rawLines))
+	inBlockComment := false
+	tripleQuote := ""
+	offset := 0
+	for idx, rawLine := range rawLines {
+		lineStarts[idx] = offset
+		cleanLines[idx] = stripCommentsLine(rawLine, sf.Language, &inBlockComment, &tripleQuote)
+		offset += len(cleanLines[idx]) + 1
+	}
+	cleanText := strings.Join(cleanLines, "\n")
+
+	posAt := func(off int) (int, int) {
+		if off < 0 {
+			return 1, 1
+		}
+		idx := sort.Search(len(lineStarts), func(i int) bool {
+			return lineStarts[i] > off
+		}) - 1
+		if idx < 0 {
+			idx = 0
+		}
+		return idx + 1, off - lineStarts[idx] + 1
+	}
+
+	var findings []Finding
+	var fileTargets []serviceTarget
+	fileTargetSet := make(map[string]bool)
+	addFileTarget := func(t serviceTarget) {
+		if fileTargetSet[t.BridgeSlug] {
+			return
+		}
+		fileTargetSet[t.BridgeSlug] = true
 		fileTargets = append(fileTargets, t)
 	}
 
-	inBlockComment := false
-	tripleQuote := ""
-
-	for idx, rawLine := range lines {
-		lineNum := idx + 1
-		line := stripCommentsLine(rawLine, sf.Language, &inBlockComment, &tripleQuote)
+	// Pass 1: SDK imports, constructors, and IaC resources (highest-severity match per BridgeSlug per line).
+	for idx, line := range cleanLines {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
+		lineNum := idx + 1
+		bestBySlug := make(map[string]Finding)
+		bestTarget := make(map[string]serviceTarget)
+		var slugOrder []string
 
-		// 1. Track boto3.client("...") bindings & inline calls.
-		for _, m := range botoClientRe.FindAllStringSubmatchIndex(line, -1) {
-			varName := ""
-			if m[2] >= 0 && m[3] >= 0 {
-				varName = line[m[2]:m[3]]
-			}
-			svcName := line[m[4]:m[5]]
-			if t, ok := botoServiceTarget(svcName); ok {
-				if varName != "" {
-					varBindings[varName] = t
-				}
-				addFileTarget(t)
-				findings = append(findings, Finding{
-					File:            sf.RelPath,
-					Line:            lineNum,
-					Column:          m[0] + 1,
-					Language:        sf.Language,
-					BridgeID:        t.BridgeID,
-					BridgeSlug:      t.BridgeSlug,
-					TerraformModule: t.TerraformModule,
-					Symbol:          `boto3.client("` + svcName + `")`,
-					Verdict:         VerdictPassStage1,
-					Reason:          "Detected boto3 " + svcName + " client.",
-					Recommendation:  "Deploy " + t.TerraformModule + " in sidecar_spec topology.",
-				})
-				// Handle chained inline call: boto3.client("dynamodb").put_item()
-				rest := line[m[1]:]
-				if dotIdx := strings.Index(rest, ")."); dotIdx >= 0 {
-					after := rest[dotIdx+2:]
-					if paren := strings.IndexByte(after, '('); paren > 0 {
-						op := strings.TrimSpace(after[:paren])
-						verdict, canonicalOp, reason, rec := engine.classifyOperation(t, op, line)
-						findings = append(findings, Finding{
-							File:            sf.RelPath,
-							Line:            lineNum,
-							Column:          m[1] + dotIdx + 3,
-							Language:        sf.Language,
-							BridgeID:        t.BridgeID,
-							BridgeSlug:      t.BridgeSlug,
-							TerraformModule: t.TerraformModule,
-							Symbol:          svcName + "." + op,
-							Operation:       canonicalOp,
-							Verdict:         verdict,
-							Reason:          reason,
-							Recommendation:  rec,
-						})
-					}
-				}
-			}
-		}
-
-		// 2. Track typed parameters (e.g., BlobClient b) & client constructors (const c = new SQSClient({})).
-		for _, m := range typedParamRe.FindAllStringSubmatch(line, -1) {
-			if t, ok := clientClassTarget(m[1]); ok {
-				varBindings[m[2]] = t
-				addFileTarget(t)
-			}
-		}
-		for _, m := range newClientVarRe.FindAllStringSubmatch(line, -1) {
-			if t, ok := clientClassTarget(m[2]); ok {
-				varBindings[m[1]] = t
-				addFileTarget(t)
-			}
-		}
-
-		// 3. SDK imports, constructors, and IaC resources.
-		seenSlug := make(map[string]bool)
 		for _, rule := range sdkAndIaCRules {
-			if seenSlug[rule.Target.BridgeSlug] {
-				continue
-			}
 			col := strings.Index(line, rule.Pattern)
 			if col < 0 {
 				continue
 			}
-			seenSlug[rule.Target.BridgeSlug] = true
-			addFileTarget(rule.Target)
 			verdict := VerdictPassStage1
 			reason := "Detected Stage 1 compatible SDK/IaC reference: " + rule.Pattern
 			rec := "Deploy " + rule.Target.TerraformModule + " in sidecar_spec topology."
@@ -494,8 +1116,21 @@ func scanTextFile(sf SourceFile, engine *ruleEngine) []Finding {
 				verdict = VerdictWarnConfigOrScale
 				reason = "Azure AppendBlob/PageBlob client requires ZONAL_APPENDABLE or COALESCED_COMPOSE/SPARSE_EXTENTS configuration (STOR-LIM-03)."
 				rec = "Enable ZONAL_APPENDABLE or verify 1 Hz coalescing profile in azure-blob-storage module."
+			} else if rule.Pattern == "CosmosClient" {
+				absOff := lineStarts[idx] + col
+				openParen := strings.IndexByte(cleanText[absOff:], '(')
+				callSnippet := line
+				if openParen >= 0 && openParen < 40 {
+					callSnippet = extractCallText(cleanText, absOff, absOff+openParen, sf.Language)
+				}
+				if strings.Contains(strings.ToLower(callSnippet), "connectionmode.direct") {
+					verdict = VerdictWarnConfigOrScale
+					reason = "Cosmos Direct TCP mode is incompatible with HTTP wire bridge (COSMOS-LIM-01)."
+					rec = "Switch CosmosClientOptions to ConnectionMode.Gateway."
+				}
 			}
-			findings = append(findings, Finding{
+
+			cand := Finding{
 				File:            sf.RelPath,
 				Line:            lineNum,
 				Column:          col + 1,
@@ -507,67 +1142,528 @@ func scanTextFile(sf SourceFile, engine *ruleEngine) []Finding {
 				Verdict:         verdict,
 				Reason:          reason,
 				Recommendation:  rec,
-			})
+			}
+
+			slug := rule.Target.BridgeSlug
+			if prev, exists := bestBySlug[slug]; !exists {
+				bestBySlug[slug] = cand
+				bestTarget[slug] = rule.Target
+				slugOrder = append(slugOrder, slug)
+			} else if verdictSeverity(cand.Verdict) > verdictSeverity(prev.Verdict) {
+				bestBySlug[slug] = cand
+				bestTarget[slug] = rule.Target
+			}
 		}
 
-		// 4. AWS SDK v3 / JS Command constructors (e.g., SendMessageCommand, SelectObjectContentCommand).
-		for _, m := range commandNewRe.FindAllStringSubmatchIndex(line, -1) {
-			cmdName := line[m[2]:m[3]]
-			var chosen serviceTarget
-			var matched bool
-			if len(fileTargets) == 1 {
-				chosen = fileTargets[0]
-				matched = true
-			} else {
-				norm := normalizeOpName(cmdName)
-				if ops, ok := engine.opsByNorm[norm]; ok && len(ops) > 0 {
-					chosen = ops[0].Target
-					matched = true
-				}
-			}
-			if matched && chosen.BridgeID != "native-gcp" {
-				verdict, canonicalOp, reason, rec := engine.classifyOperation(chosen, cmdName, line)
-				findings = append(findings, Finding{
-					File:            sf.RelPath,
-					Line:            lineNum,
-					Column:          m[0] + 1,
-					Language:        sf.Language,
-					BridgeID:        chosen.BridgeID,
-					BridgeSlug:      chosen.BridgeSlug,
-					TerraformModule: chosen.TerraformModule,
-					Symbol:          cmdName,
-					Operation:       canonicalOp,
-					Verdict:         verdict,
-					Reason:          reason,
-					Recommendation:  rec,
+		for _, slug := range slugOrder {
+			addFileTarget(bestTarget[slug])
+			findings = append(findings, bestBySlug[slug])
+		}
+	}
+
+	// Pass 2: Parse JS/TS named imports/requires and build lexical scopes.
+	var importedCmds map[string]importedCmd
+	var importedClients map[string]serviceTarget
+	if sf.Language == "typescript" {
+		importedCmds, importedClients = parseJSImports(cleanText)
+	}
+
+	var rootScope *textScope
+	if sf.Language == "python" {
+		rootScope = buildPythonScopes(cleanLines, lineStarts, len(cleanText))
+	} else {
+		rootScope = buildBraceScopes(cleanText, sf.Language, importedClients)
+	}
+
+	// Pass 3: Collect bindings and call events across cleanText (multi-line aware) and replay in lexical offset order.
+	parenDepths := computeParenDepths(cleanText, sf.Language)
+	var events []textEvent
+	sdkBoundOffsets := make(map[int]bool)
+
+	// 3a. boto3.client / boto3.resource (single-line and multi-line).
+	for _, m := range botoClientRe.FindAllStringSubmatchIndex(cleanText, -1) {
+		varName := ""
+		if m[2] >= 0 && m[3] >= 0 {
+			varName = cleanText[m[2]:m[3]]
+			sdkBoundOffsets[m[2]] = true
+		}
+		svcName := cleanText[m[4]:m[5]]
+		if t, ok := botoServiceTarget(svcName); ok {
+			addFileTarget(t)
+			events = append(events, textEvent{
+				offset:  m[0],
+				kind:    eventBoto,
+				scope:   rootScope.scopeAt(m[0]),
+				botoVar: varName,
+				botoSvc: svcName,
+				botoEnd: m[1],
+				bindVal: textBinding{known: true, target: t},
+			})
+		}
+	}
+
+	// 3b. Client constructor assignments (supports multi-line, selector chains like this.ddb / self.s3, .from/.create/.builder).
+	for _, m := range newClientVarRe.FindAllStringSubmatchIndex(cleanText, -1) {
+		if parenDepths[m[2]] > 0 {
+			// Header bindings like `try (DynamoDbClient ddb = ...)` are scoped by bindPrecedingHeaderParams.
+			continue
+		}
+		lhs := cleanText[m[2]:m[3]]
+		cls := cleanText[m[4]:m[5]]
+		if t, ok := lookupClientClass(cls, importedClients); ok {
+			addFileTarget(t)
+			sdkBoundOffsets[m[2]] = true
+			bindClass := strings.HasPrefix(lhs, "this.") || strings.HasPrefix(lhs, "self.")
+			events = append(events, textEvent{
+				offset:    m[2],
+				kind:      eventBind,
+				scope:     rootScope.scopeAt(m[2]),
+				bindName:  lhs,
+				bindVal:   textBinding{known: true, target: t},
+				bindClass: bindClass,
+			})
+		}
+	}
+
+	// 3c. Typed variable/field declarations (Java/C# `Type name`, TS/Python `name: Type`) outside parameter lists.
+	for _, m := range typedParamRe.FindAllStringSubmatchIndex(cleanText, -1) {
+		if parenDepths[m[4]] > 0 {
+			continue
+		}
+		cls := cleanText[m[2]:m[3]]
+		name := cleanText[m[4]:m[5]]
+		if t, ok := lookupClientClass(cls, importedClients); ok {
+			addFileTarget(t)
+			sc := rootScope.scopeAt(m[4])
+			events = append(events, textEvent{
+				offset:   m[4],
+				kind:     eventBind,
+				scope:    sc,
+				bindName: name,
+				bindVal:  textBinding{known: true, target: t},
+			})
+			if sc.isClass {
+				events = append(events, textEvent{
+					offset:    m[4],
+					kind:      eventBind,
+					scope:     sc,
+					bindName:  "this." + name,
+					bindVal:   textBinding{known: true, target: t},
+					bindClass: true,
 				})
 			}
 		}
+	}
+	if sf.Language == "typescript" || sf.Language == "python" {
+		for _, m := range tsTypedDeclRe.FindAllStringSubmatchIndex(cleanText, -1) {
+			if parenDepths[m[2]] > 0 {
+				continue
+			}
+			name := cleanText[m[2]:m[3]]
+			cls := cleanText[m[4]:m[5]]
+			if t, ok := lookupClientClass(cls, importedClients); ok {
+				addFileTarget(t)
+				sc := rootScope.scopeAt(m[2])
+				if sc.isClass && sf.Language == "typescript" {
+					events = append(events, textEvent{
+						offset:    m[2],
+						kind:      eventBind,
+						scope:     sc,
+						bindName:  "this." + name,
+						bindVal:   textBinding{known: true, target: t},
+						bindClass: true,
+					})
+				} else {
+					events = append(events, textEvent{
+						offset:   m[2],
+						kind:     eventBind,
+						scope:    sc,
+						bindName: name,
+						bindVal:  textBinding{known: true, target: t},
+					})
+				}
+			}
+		}
+	}
 
-		// 5. Receiver method calls (e.g., ddb.put_item, sqs.change_message_visibility, s3.select_object_content, b.UploadAsync).
-		for _, m := range methodCallRe.FindAllStringSubmatchIndex(line, -1) {
-			recv := line[m[2]:m[3]]
-			op := line[m[4]:m[5]]
-			if recv == "boto3" || op == "client" || op == "resource" {
+	// 3d. Multi-value / destructuring / object-literal client bindings.
+	if sf.Language == "typescript" {
+		for _, m := range jsArrayDestructRe.FindAllStringSubmatchIndex(cleanText, -1) {
+			lhsParts := splitTopLevelCommas(cleanText[m[2]:m[3]])
+			rhsParts := splitTopLevelCommas(cleanText[m[4]:m[5]])
+			sc := rootScope.scopeAt(m[0])
+			for i := 0; i < len(lhsParts) && i < len(rhsParts); i++ {
+				name := strings.TrimSpace(lhsParts[i])
+				if !singleIdentRe.MatchString(name) {
+					continue
+				}
+				if t, ok := resolveClientExpr(rhsParts[i], importedClients); ok {
+					addFileTarget(t)
+					events = append(events, textEvent{
+						offset:   m[0],
+						kind:     eventBind,
+						scope:    sc,
+						bindName: name,
+						bindVal:  textBinding{known: true, target: t},
+					})
+				} else {
+					events = append(events, textEvent{
+						offset:   m[0],
+						kind:     eventBind,
+						scope:    sc,
+						bindName: name,
+						bindVal:  textBinding{known: false},
+					})
+				}
+			}
+		}
+
+		// Object literal client containers: `const clients = { ddb: new DynamoDBClient({}), s3: new S3Client({}) }`
+		for _, m := range jsObjectLitDeclRe.FindAllStringSubmatchIndex(cleanText, -1) {
+			objName := cleanText[m[2]:m[3]]
+			braceIdx := m[1] - 1
+			closeIdx := findMatchingDelim(cleanText, braceIdx, '{', '}', sf.Language)
+			if closeIdx <= braceIdx {
 				continue
 			}
-			t, ok := varBindings[recv]
-			if !ok {
+			body := cleanText[braceIdx+1 : closeIdx]
+			sc := rootScope.scopeAt(m[0])
+			for _, pm := range jsObjectPropNewRe.FindAllStringSubmatch(body, -1) {
+				if t, ok := lookupClientClass(pm[2], importedClients); ok {
+					addFileTarget(t)
+					events = append(events, textEvent{
+						offset:   m[0],
+						kind:     eventBind,
+						scope:    sc,
+						bindName: objName + "." + pm[1],
+						bindVal:  textBinding{known: true, target: t},
+					})
+				}
+			}
+		}
+
+		// Command variable bindings: `const cmd = new PutItemCommand(...)`
+		for _, m := range cmdVarAssignRe.FindAllStringSubmatchIndex(cleanText, -1) {
+			varName := cleanText[m[2]:m[3]]
+			sdkBoundOffsets[m[2]] = true
+			events = append(events, textEvent{
+				offset:   m[2],
+				kind:     eventBind,
+				scope:    rootScope.scopeAt(m[2]),
+				bindName: varName,
+				bindVal:  textBinding{known: false, isCmdVar: true},
+			})
+		}
+
+		// Shadowing non-SDK local variable declarations (`const x = otherClient()`) and variable copies (`const alias = ddb`).
+		for _, m := range jsVarDeclRe.FindAllStringSubmatchIndex(cleanText, -1) {
+			if sdkBoundOffsets[m[2]] || parenDepths[m[2]] > 0 {
 				continue
 			}
-			if t.BridgeID == "native-gcp" {
+			name := cleanText[m[2]:m[3]]
+			rhs := strings.TrimSpace(cleanText[m[4]:m[5]])
+			if _, ok := resolveClientExpr(rhs, importedClients); ok {
 				continue
 			}
-			verdict, canonicalOp, reason, rec := engine.classifyOperation(t, op, line)
+			if strings.HasPrefix(rhs, "new ") && strings.Contains(rhs, "Command") {
+				continue
+			}
+			copyFrom := ""
+			if identOrSelectorRe.MatchString(rhs) {
+				copyFrom = rhs
+			}
+			events = append(events, textEvent{
+				offset:       m[2],
+				kind:         eventBind,
+				scope:        rootScope.scopeAt(m[2]),
+				bindName:     name,
+				bindCopyFrom: copyFrom,
+				bindVal:      textBinding{known: false},
+			})
+		}
+
+		// Bare reassignments (`c = otherClient()` or `c = ddb`) at statement level.
+		for _, m := range jsBareReassignRe.FindAllStringSubmatchIndex(cleanText, -1) {
+			if sdkBoundOffsets[m[2]] || parenDepths[m[2]] > 0 {
+				continue
+			}
+			name := cleanText[m[2]:m[3]]
+			rhs := strings.TrimSpace(cleanText[m[4]:m[5]])
+			if _, ok := resolveClientExpr(rhs, importedClients); ok {
+				continue
+			}
+			copyFrom := ""
+			if identOrSelectorRe.MatchString(rhs) {
+				copyFrom = rhs
+			}
+			events = append(events, textEvent{
+				offset:       m[2],
+				kind:         eventBind,
+				scope:        rootScope.scopeAt(m[2]),
+				bindName:     name,
+				bindCopyFrom: copyFrom,
+				bindVal:      textBinding{known: false},
+			})
+		}
+	}
+
+	if sf.Language == "python" {
+		// Python tuple unpacking: `ddb, sqs = boto3.client("dynamodb"), boto3.client("sqs")`
+		for _, m := range pyTupleAssignRe.FindAllStringSubmatchIndex(cleanText, -1) {
+			if parenDepths[m[2]] > 0 {
+				continue
+			}
+			lhsParts := splitTopLevelCommas(cleanText[m[2]:m[3]])
+			rhsParts := splitTopLevelCommas(cleanText[m[4]:m[5]])
+			sc := rootScope.scopeAt(m[0])
+			for i := 0; i < len(lhsParts) && i < len(rhsParts); i++ {
+				lhs := strings.TrimSpace(lhsParts[i])
+				if lhs == "" {
+					continue
+				}
+				if t, ok := resolveClientExpr(rhsParts[i], nil); ok {
+					addFileTarget(t)
+					events = append(events, textEvent{
+						offset:    m[0],
+						kind:      eventBind,
+						scope:     sc,
+						bindName:  lhs,
+						bindVal:   textBinding{known: true, target: t},
+						bindClass: strings.HasPrefix(lhs, "self."),
+					})
+				} else {
+					events = append(events, textEvent{
+						offset:   m[0],
+						kind:     eventBind,
+						scope:    sc,
+						bindName: lhs,
+						bindVal:  textBinding{known: false},
+					})
+				}
+			}
+		}
+
+		// Python non-SDK rebinding/shadowing (`x = other_client()`) and variable copies (`alias = ddb`) outside parens.
+		for _, m := range pySimpleAssignRe.FindAllStringSubmatchIndex(cleanText, -1) {
+			if sdkBoundOffsets[m[2]] || parenDepths[m[2]] > 0 {
+				continue
+			}
+			rhs := strings.TrimSpace(cleanText[m[4]:m[5]])
+			if _, ok := resolveClientExpr(rhs, nil); ok {
+				continue
+			}
+			copyFrom := ""
+			if identOrSelectorRe.MatchString(rhs) {
+				copyFrom = rhs
+			}
+			events = append(events, textEvent{
+				offset:       m[2],
+				kind:         eventBind,
+				scope:        rootScope.scopeAt(m[2]),
+				bindName:     cleanText[m[2]:m[3]],
+				bindCopyFrom: copyFrom,
+				bindVal:      textBinding{known: false},
+			})
+		}
+	}
+
+	// 3e. Command constructors (`new XxxCommand(...)`).
+	for _, m := range commandNewRe.FindAllStringSubmatchIndex(cleanText, -1) {
+		events = append(events, textEvent{
+			offset:    m[0],
+			kind:      eventCommand,
+			scope:     rootScope.scopeAt(m[0]),
+			cmdName:   cleanText[m[2]:m[3]],
+			cmdEnd:    m[1],
+			openParen: m[1] - 1,
+		})
+	}
+
+	// 3f. Receiver method calls (`recv.op(...)` and selector chains like `this.ddb.send(...)`, `self.s3.put_object(...)`).
+	for _, m := range methodCallRe.FindAllStringSubmatchIndex(cleanText, -1) {
+		recv := cleanText[m[2]:m[3]]
+		op := cleanText[m[4]:m[5]]
+		if recv == "boto3" || op == "client" || op == "resource" {
+			continue
+		}
+		events = append(events, textEvent{
+			offset:     m[0],
+			kind:       eventMethodCall,
+			scope:      rootScope.scopeAt(m[0]),
+			recvChain:  recv,
+			methodName: op,
+			dotOffset:  m[3],
+			openParen:  m[1] - 1,
+		})
+	}
+
+	// Sort events deterministically by source offset; bindings at the same offset apply before calls.
+	// Commands run before their enclosing `.send(` only via look-behind, so process eventCommand before eventMethodCall
+	// ONLY for equal offsets; for `.send(new Cmd())`, `.send(` has an earlier offset than `new Cmd()`, so we pre-mark
+	// enclosing `.send(` offsets right before replaying!
+	handledSendDots := make(map[int]string) // dotOffset of `.send(` -> recvChain
+	sendPrefixForCmd := make(map[int]string)
+	for _, ev := range events {
+		if ev.kind != eventCommand {
+			continue
+		}
+		windowStart := maxInt(0, ev.offset-120)
+		prefix := cleanText[windowStart:ev.offset]
+		if sm := jsSendPrefixRe.FindStringSubmatchIndex(prefix); len(sm) == 4 {
+			recv := prefix[sm[2]:sm[3]]
+			dotOff := windowStart + sm[3]
+			handledSendDots[dotOff] = recv
+			sendPrefixForCmd[ev.offset] = recv
+		}
+	}
+
+	sort.SliceStable(events, func(i, j int) bool {
+		if events[i].offset != events[j].offset {
+			return events[i].offset < events[j].offset
+		}
+		return events[i].kind < events[j].kind
+	})
+
+	handledChainedCallDots := make(map[int]bool)
+
+	for _, ev := range events {
+		switch ev.kind {
+		case eventBind:
+			val := ev.bindVal
+			if ev.bindCopyFrom != "" {
+				if src, ok := ev.scope.lookup(ev.bindCopyFrom); ok {
+					val = src
+				}
+			}
+			targetScope := ev.scope
+			if ev.bindClass {
+				targetScope = ev.scope.enclosingClass()
+			}
+			targetScope.bindings[ev.bindName] = val
+
+		case eventBoto:
+			if ev.botoVar != "" {
+				targetScope := ev.scope
+				if strings.HasPrefix(ev.botoVar, "self.") {
+					targetScope = ev.scope.enclosingClass()
+				}
+				targetScope.bindings[ev.botoVar] = ev.bindVal
+			}
+			t := ev.bindVal.target
+			lineNum, col := posAt(ev.offset)
 			findings = append(findings, Finding{
 				File:            sf.RelPath,
 				Line:            lineNum,
-				Column:          m[0] + 1,
+				Column:          col,
 				Language:        sf.Language,
 				BridgeID:        t.BridgeID,
 				BridgeSlug:      t.BridgeSlug,
 				TerraformModule: t.TerraformModule,
-				Symbol:          recv + "." + op,
+				Symbol:          `boto3.client("` + ev.botoSvc + `")`,
+				Verdict:         VerdictPassStage1,
+				Reason:          "Detected boto3 " + ev.botoSvc + " client.",
+				Recommendation:  "Deploy " + t.TerraformModule + " in sidecar_spec topology.",
+			})
+
+			// Handle chained inline call: boto3.client("dynamodb", ...).put_item(...)
+			openParen := strings.IndexByte(cleanText[ev.offset:ev.botoEnd], '(')
+			if openParen >= 0 {
+				closeIdx := findMatchingDelim(cleanText, ev.offset+openParen, '(', ')', sf.Language)
+				if closeIdx >= 0 && closeIdx+1 < len(cleanText) {
+					rest := cleanText[closeIdx+1:]
+					if cm := chainedDotMethodRe.FindStringSubmatchIndex(rest); len(cm) == 4 {
+						op := rest[cm[2]:cm[3]]
+						opOpenParen := closeIdx + 1 + cm[1] - 1
+						opAbsStart := closeIdx + 1 + cm[2]
+						dotIdx := closeIdx + 1 + strings.IndexByte(rest[:cm[2]], '.')
+						handledChainedCallDots[dotIdx] = true
+						callText := extractCallText(cleanText, opAbsStart, opOpenParen, sf.Language)
+						verdict, canonicalOp, reason, rec := engine.classifyOperation(t, op, callText)
+						opLine, opCol := posAt(opAbsStart)
+						findings = append(findings, Finding{
+							File:            sf.RelPath,
+							Line:            opLine,
+							Column:          opCol,
+							Language:        sf.Language,
+							BridgeID:        t.BridgeID,
+							BridgeSlug:      t.BridgeSlug,
+							TerraformModule: t.TerraformModule,
+							Symbol:          ev.botoSvc + "." + op,
+							Operation:       canonicalOp,
+							Verdict:         verdict,
+							Reason:          reason,
+							Recommendation:  rec,
+						})
+					}
+				}
+			}
+
+		case eventCommand:
+			chosen, classifyName, matched := resolveCommandTarget(
+				ev.cmdName,
+				sendPrefixForCmd[ev.offset],
+				ev.scope,
+				importedCmds,
+				fileTargets,
+				fileTargetSet,
+				engine,
+			)
+			if !matched || chosen.BridgeID == "native-gcp" {
+				continue
+			}
+			callText := extractCallText(cleanText, ev.offset, ev.openParen, sf.Language)
+			verdict, canonicalOp, reason, rec := engine.classifyOperation(chosen, classifyName, callText)
+			lineNum, col := posAt(ev.offset)
+			findings = append(findings, Finding{
+				File:            sf.RelPath,
+				Line:            lineNum,
+				Column:          col,
+				Language:        sf.Language,
+				BridgeID:        chosen.BridgeID,
+				BridgeSlug:      chosen.BridgeSlug,
+				TerraformModule: chosen.TerraformModule,
+				Symbol:          ev.cmdName,
+				Operation:       canonicalOp,
+				Verdict:         verdict,
+				Reason:          reason,
+				Recommendation:  rec,
+			})
+
+		case eventMethodCall:
+			if handledChainedCallDots[ev.dotOffset] {
+				continue
+			}
+			if _, isHandledSend := handledSendDots[ev.dotOffset]; isHandledSend {
+				continue
+			}
+			b, exists := ev.scope.lookup(ev.recvChain)
+			if !exists || !b.known || b.target.BridgeID == "native-gcp" {
+				continue
+			}
+			callText := extractCallText(cleanText, ev.offset, ev.openParen, sf.Language)
+			// In JS/TS AWS SDK v3, if client.send(cmdVar) dispatches a tracked command variable already classified
+			// at its `new XxxCommand(...)` constructor, do not emit a duplicate `.send` finding.
+			if sf.Language == "typescript" && ev.methodName == "send" && ev.openParen >= ev.offset {
+				if closeIdx := findMatchingDelim(cleanText, ev.openParen, '(', ')', sf.Language); closeIdx > ev.openParen {
+					arg := strings.TrimSpace(cleanText[ev.openParen+1 : closeIdx])
+					if singleIdentRe.MatchString(arg) {
+						if argBinding, ok := ev.scope.lookup(arg); ok && argBinding.isCmdVar {
+							continue
+						}
+					}
+				}
+			}
+			verdict, canonicalOp, reason, rec := engine.classifyOperation(b.target, ev.methodName, callText)
+			lineNum, col := posAt(ev.offset)
+			findings = append(findings, Finding{
+				File:            sf.RelPath,
+				Line:            lineNum,
+				Column:          col,
+				Language:        sf.Language,
+				BridgeID:        b.target.BridgeID,
+				BridgeSlug:      b.target.BridgeSlug,
+				TerraformModule: b.target.TerraformModule,
+				Symbol:          ev.recvChain + "." + ev.methodName,
 				Operation:       canonicalOp,
 				Verdict:         verdict,
 				Reason:          reason,
@@ -577,4 +1673,71 @@ func scanTextFile(sf SourceFile, engine *ruleEngine) []Finding {
 	}
 
 	return findings
+}
+
+func resolveCommandTarget(
+	cmdName string,
+	sendRecv string,
+	scope *textScope,
+	importedCmds map[string]importedCmd,
+	fileTargets []serviceTarget,
+	fileTargetSet map[string]bool,
+	engine *ruleEngine,
+) (serviceTarget, string, bool) {
+	classifyName := cmdName
+	if ic, ok := importedCmds[cmdName]; ok && ic.OriginalName != "" {
+		classifyName = ic.OriginalName
+	}
+
+	// 1. Enclosing receiver binding: `recv.send(new XxxCommand(...))`
+	if sendRecv != "" && scope != nil {
+		if b, exists := scope.lookup(sendRecv); exists {
+			if b.known {
+				return b.target, classifyName, true
+			}
+			// Explicitly bound non-SDK receiver (e.g., shadowed variable): do not misattribute.
+			return serviceTarget{}, classifyName, false
+		}
+	}
+
+	// 2. Explicit ES/CommonJS import binding: `import { XxxCommand } from "@aws-sdk/client-..."`
+	if ic, ok := importedCmds[cmdName]; ok {
+		return ic.Target, classifyName, true
+	}
+
+	// 3. Single-bridge file target.
+	if len(fileTargets) == 1 {
+		return fileTargets[0], classifyName, true
+	}
+
+	// 4. Disambiguate manifest operations strictly against active fileTargets (never blindly pick ops[0]).
+	norm := normalizeOpName(classifyName)
+	if ops, ok := engine.opsByNorm[norm]; ok && len(ops) > 0 {
+		if len(fileTargets) > 0 {
+			seen := make(map[string]serviceTarget)
+			for _, r := range ops {
+				if fileTargetSet[r.Target.BridgeSlug] {
+					seen[r.Target.BridgeSlug] = r.Target
+				}
+			}
+			if len(seen) == 1 {
+				for _, t := range seen {
+					return t, classifyName, true
+				}
+			}
+			return serviceTarget{}, classifyName, false
+		}
+		// No file-level targets detected: accept only if all manifest matches point to a single unambiguous bridge.
+		seen := make(map[string]serviceTarget)
+		for _, r := range ops {
+			seen[r.Target.BridgeSlug] = r.Target
+		}
+		if len(seen) == 1 {
+			for _, t := range seen {
+				return t, classifyName, true
+			}
+		}
+	}
+
+	return serviceTarget{}, classifyName, false
 }

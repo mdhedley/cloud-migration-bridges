@@ -22,7 +22,7 @@ var htmlReportTmpl = template.Must(template.New("report").Parse(`<!DOCTYPE html>
 </head>
 <body>
 <h1>bridge-compass Readiness Report</h1>
-<p><strong>Target:</strong> <code>{{.TargetPath}}</code> | <strong>Files:</strong> {{len .ScannedFiles}} | <strong>Readiness Score:</strong> {{printf "%.1f" .Summary.ReadinessScore}}%</p>
+<p><strong>Target:</strong> <code>{{.TargetPath}}</code> | <strong>Files:</strong> {{len .ScannedFiles}} | <strong>Readiness Score:</strong> {{.Summary.ReadinessScoreString}}</p>
 <h2>Summary</h2>
 <table>
   <thead><tr><th>Verdict</th><th>Count</th></tr></thead>
@@ -31,6 +31,7 @@ var htmlReportTmpl = template.Must(template.New("report").Parse(`<!DOCTYPE html>
     <tr><td><code>PASS_STAGE1</code></td><td>{{.Summary.PassStage1}}</td></tr>
     <tr><td><code>WARN_CONFIG_OR_SCALE</code></td><td>{{.Summary.WarnConfigOrScale}}</td></tr>
     <tr><td><code>BLOCKER_UNSUPPORTED</code></td><td>{{.Summary.BlockerUnsupported}}</td></tr>
+    <tr><td><code>UNKNOWN_UNVERIFIED</code></td><td>{{.Summary.UnknownUnverified}}</td></tr>
   </tbody>
 </table>
 <h2>Detected Bridges</h2>
