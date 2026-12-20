@@ -146,7 +146,24 @@
         "session.client('dynamodb')"
       ],
       "stage2WrapperPackage": "cloud-migration-bridges-aws-dynamodb",
-      "nativeEscapeHatchType": "google.cloud.firestore_v1.Client"
+      "nativeEscapeHatchType": "google.cloud.firestore_v1.Client",
+      "stage2Maturity": "ga",
+      "stage2ImplementedOperations": [
+        "PutItem",
+        "GetItem",
+        "DeleteItem",
+        "UpdateItem",
+        "Query",
+        "Scan",
+        "ExecuteStatement",
+        "TransactWriteItems"
+      ],
+      "stage2MissingOperations": [
+        "BatchGetItem",
+        "BatchWriteItem",
+        "TransactGetItems"
+      ],
+      "stage2CoverageNotes": "Full core data plane (client + Table resource) via embedded Wasm querycore; use .native Firestore client or Stage 1 sidecar for Batch*/TransactGetItems."
     },
     "typescript": {
       "packageNames": [
@@ -166,7 +183,24 @@
         "new AWS.DynamoDB("
       ],
       "stage2WrapperPackage": "@cloud-migration-bridges/aws-dynamodb",
-      "nativeEscapeHatchType": "@google-cloud/firestore.Firestore"
+      "nativeEscapeHatchType": "@google-cloud/firestore.Firestore",
+      "stage2Maturity": "ga",
+      "stage2ImplementedOperations": [
+        "PutItem",
+        "GetItem",
+        "DeleteItem",
+        "UpdateItem",
+        "Query",
+        "Scan",
+        "ExecuteStatement",
+        "TransactWriteItems"
+      ],
+      "stage2MissingOperations": [
+        "BatchGetItem",
+        "BatchWriteItem",
+        "TransactGetItems"
+      ],
+      "stage2CoverageNotes": "Full core data plane via AWS SDK v3 Command pattern (DynamoDBBridgeClient and DynamoDBBridgeDocumentClient) backed by Wasm querycore."
     },
     "java": {
       "packageNames": [
@@ -184,8 +218,24 @@
         "DynamoDbAsyncClient.builder()",
         "DynamoDbEnhancedClient.builder()"
       ],
-      "stage2WrapperPackage": "io.github.mdhedley:aws-dynamodb",
-      "nativeEscapeHatchType": "com.google.cloud.firestore.Firestore"
+      "stage2WrapperPackage": "io.github.mdhedley:aws-dynamodb (preview)",
+      "nativeEscapeHatchType": "com.google.cloud.firestore.Firestore",
+      "stage2Maturity": "preview",
+      "stage2ImplementedOperations": [
+        "PutItem",
+        "GetItem",
+        "DeleteItem",
+        "QueryItems",
+        "ExecutePartiQL",
+        "TransactWritePuts"
+      ],
+      "stage2MissingOperations": [
+        "UpdateItem",
+        "Scan",
+        "BatchGetItem",
+        "BatchWriteItem"
+      ],
+      "stage2CoverageNotes": "Preview subset: implements CRUD, QueryItems, ExecutePartiQL, and TransactWritePuts via Wasm querycore; UpdateItem, Scan, and Batch* require .nativeClient() or Stage 1 sidecar."
     },
     "csharp": {
       "packageNames": [
@@ -200,8 +250,24 @@
         "new AmazonDynamoDBClient(",
         "new DynamoDBContext("
       ],
-      "stage2WrapperPackage": "CloudMigrationBridges.Aws.DynamoDb",
-      "nativeEscapeHatchType": "Google.Cloud.Firestore.FirestoreDb"
+      "stage2WrapperPackage": "CloudMigrationBridges.Aws.DynamoDb (preview)",
+      "nativeEscapeHatchType": "Google.Cloud.Firestore.FirestoreDb",
+      "stage2Maturity": "preview",
+      "stage2ImplementedOperations": [
+        "PutItemAsync",
+        "GetItemAsync",
+        "DeleteItemAsync",
+        "ScanAsync",
+        "ExecutePartiQLAsync",
+        "TransactWritePutsAsync"
+      ],
+      "stage2MissingOperations": [
+        "Query",
+        "UpdateItem",
+        "BatchGetItem",
+        "BatchWriteItem"
+      ],
+      "stage2CoverageNotes": "Preview subset: implements CRUD, ScanAsync, ExecutePartiQLAsync, TransactWritePutsAsync, and Wasm expression helpers; Query and UpdateItem require .NativeClient or Stage 1 sidecar."
     },
     "go": {
       "packageNames": [
@@ -217,8 +283,24 @@
         "dynamodb.NewFromConfig(",
         "dynamodb.New("
       ],
-      "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/awsdynamodb",
-      "nativeEscapeHatchType": "*firestore.Client"
+      "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/awsdynamodb (preview)",
+      "nativeEscapeHatchType": "*firestore.Client",
+      "stage2Maturity": "preview",
+      "stage2ImplementedOperations": [
+        "PutItem",
+        "GetItem",
+        "DeleteItem",
+        "TransactWritePuts"
+      ],
+      "stage2MissingOperations": [
+        "Query",
+        "Scan",
+        "UpdateItem",
+        "ExecuteStatement",
+        "BatchGetItem",
+        "BatchWriteItem"
+      ],
+      "stage2CoverageNotes": "Preview subset: implements PutItem, GetItem, DeleteItem, TransactWritePuts, and DynamoDB attribute/key codecs; Query, Scan, UpdateItem, and ExecuteStatement are not yet exposed (use .NativeFirestore() or Stage 1 sidecar)."
     }
   },
   "operations": [

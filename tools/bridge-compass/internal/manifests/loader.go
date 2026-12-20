@@ -23,11 +23,15 @@ type EnvOverride struct {
 
 // LanguageSDKIdentifier carries AST/import/Stage-2 metadata for one language.
 type LanguageSDKIdentifier struct {
-	PackageNames          []string `json:"packageNames"`
-	ASTImportPatterns     []string `json:"astImportPatterns"`
-	ClientInitSignatures  []string `json:"clientInitSignatures"`
-	Stage2WrapperPackage  string   `json:"stage2WrapperPackage"`
-	NativeEscapeHatchType string   `json:"nativeEscapeHatchType"`
+	PackageNames                []string `json:"packageNames"`
+	ASTImportPatterns           []string `json:"astImportPatterns"`
+	ClientInitSignatures        []string `json:"clientInitSignatures"`
+	Stage2WrapperPackage        string   `json:"stage2WrapperPackage"`
+	NativeEscapeHatchType       string   `json:"nativeEscapeHatchType"`
+	Stage2Maturity              string   `json:"stage2Maturity,omitempty"`
+	Stage2ImplementedOperations []string `json:"stage2ImplementedOperations,omitempty"`
+	Stage2MissingOperations     []string `json:"stage2MissingOperations,omitempty"`
+	Stage2CoverageNotes         string   `json:"stage2CoverageNotes,omitempty"`
 }
 
 // SDKIdentifiers maps all 5 supported languages.

@@ -984,7 +984,24 @@
             "session.client('dynamodb')"
           ],
           "stage2WrapperPackage": "cloud-migration-bridges-aws-dynamodb",
-          "nativeEscapeHatchType": "google.cloud.firestore_v1.Client"
+          "nativeEscapeHatchType": "google.cloud.firestore_v1.Client",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "PutItem",
+            "GetItem",
+            "DeleteItem",
+            "UpdateItem",
+            "Query",
+            "Scan",
+            "ExecuteStatement",
+            "TransactWriteItems"
+          ],
+          "stage2MissingOperations": [
+            "BatchGetItem",
+            "BatchWriteItem",
+            "TransactGetItems"
+          ],
+          "stage2CoverageNotes": "Full core data plane (client + Table resource) via embedded Wasm querycore; use .native Firestore client or Stage 1 sidecar for Batch*/TransactGetItems."
         },
         "typescript": {
           "packageNames": [
@@ -1004,7 +1021,24 @@
             "new AWS.DynamoDB("
           ],
           "stage2WrapperPackage": "@cloud-migration-bridges/aws-dynamodb",
-          "nativeEscapeHatchType": "@google-cloud/firestore.Firestore"
+          "nativeEscapeHatchType": "@google-cloud/firestore.Firestore",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "PutItem",
+            "GetItem",
+            "DeleteItem",
+            "UpdateItem",
+            "Query",
+            "Scan",
+            "ExecuteStatement",
+            "TransactWriteItems"
+          ],
+          "stage2MissingOperations": [
+            "BatchGetItem",
+            "BatchWriteItem",
+            "TransactGetItems"
+          ],
+          "stage2CoverageNotes": "Full core data plane via AWS SDK v3 Command pattern (DynamoDBBridgeClient and DynamoDBBridgeDocumentClient) backed by Wasm querycore."
         },
         "java": {
           "packageNames": [
@@ -1022,8 +1056,24 @@
             "DynamoDbAsyncClient.builder()",
             "DynamoDbEnhancedClient.builder()"
           ],
-          "stage2WrapperPackage": "io.github.mdhedley:aws-dynamodb",
-          "nativeEscapeHatchType": "com.google.cloud.firestore.Firestore"
+          "stage2WrapperPackage": "io.github.mdhedley:aws-dynamodb (preview)",
+          "nativeEscapeHatchType": "com.google.cloud.firestore.Firestore",
+          "stage2Maturity": "preview",
+          "stage2ImplementedOperations": [
+            "PutItem",
+            "GetItem",
+            "DeleteItem",
+            "QueryItems",
+            "ExecutePartiQL",
+            "TransactWritePuts"
+          ],
+          "stage2MissingOperations": [
+            "UpdateItem",
+            "Scan",
+            "BatchGetItem",
+            "BatchWriteItem"
+          ],
+          "stage2CoverageNotes": "Preview subset: implements CRUD, QueryItems, ExecutePartiQL, and TransactWritePuts via Wasm querycore; UpdateItem, Scan, and Batch* require .nativeClient() or Stage 1 sidecar."
         },
         "csharp": {
           "packageNames": [
@@ -1038,8 +1088,24 @@
             "new AmazonDynamoDBClient(",
             "new DynamoDBContext("
           ],
-          "stage2WrapperPackage": "CloudMigrationBridges.Aws.DynamoDb",
-          "nativeEscapeHatchType": "Google.Cloud.Firestore.FirestoreDb"
+          "stage2WrapperPackage": "CloudMigrationBridges.Aws.DynamoDb (preview)",
+          "nativeEscapeHatchType": "Google.Cloud.Firestore.FirestoreDb",
+          "stage2Maturity": "preview",
+          "stage2ImplementedOperations": [
+            "PutItemAsync",
+            "GetItemAsync",
+            "DeleteItemAsync",
+            "ScanAsync",
+            "ExecutePartiQLAsync",
+            "TransactWritePutsAsync"
+          ],
+          "stage2MissingOperations": [
+            "Query",
+            "UpdateItem",
+            "BatchGetItem",
+            "BatchWriteItem"
+          ],
+          "stage2CoverageNotes": "Preview subset: implements CRUD, ScanAsync, ExecutePartiQLAsync, TransactWritePutsAsync, and Wasm expression helpers; Query and UpdateItem require .NativeClient or Stage 1 sidecar."
         },
         "go": {
           "packageNames": [
@@ -1055,8 +1121,24 @@
             "dynamodb.NewFromConfig(",
             "dynamodb.New("
           ],
-          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/awsdynamodb",
-          "nativeEscapeHatchType": "*firestore.Client"
+          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/awsdynamodb (preview)",
+          "nativeEscapeHatchType": "*firestore.Client",
+          "stage2Maturity": "preview",
+          "stage2ImplementedOperations": [
+            "PutItem",
+            "GetItem",
+            "DeleteItem",
+            "TransactWritePuts"
+          ],
+          "stage2MissingOperations": [
+            "Query",
+            "Scan",
+            "UpdateItem",
+            "ExecuteStatement",
+            "BatchGetItem",
+            "BatchWriteItem"
+          ],
+          "stage2CoverageNotes": "Preview subset: implements PutItem, GetItem, DeleteItem, TransactWritePuts, and DynamoDB attribute/key codecs; Query, Scan, UpdateItem, and ExecuteStatement are not yet exposed (use .NativeFirestore() or Stage 1 sidecar)."
         }
       },
       "operations": [
@@ -1418,7 +1500,9 @@
             "boto3.client('kinesis')"
           ],
           "stage2WrapperPackage": "cloud-migration-bridges-core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.eventarc_publishing_v1.PublisherClient"
+          "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.eventarc_publishing_v1.PublisherClient",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "typescript": {
           "packageNames": [
@@ -1434,7 +1518,9 @@
             "new KinesisClient("
           ],
           "stage2WrapperPackage": "@cloud-migration-bridges/core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
+          "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "java": {
           "packageNames": [
@@ -1453,7 +1539,9 @@
             "KinesisAsyncClient.builder()"
           ],
           "stage2WrapperPackage": "io.github.mdhedley:core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
+          "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "csharp": {
           "packageNames": [
@@ -1469,7 +1557,9 @@
             "new AmazonKinesisClient("
           ],
           "stage2WrapperPackage": "CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
+          "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "go": {
           "packageNames": [
@@ -1485,7 +1575,9 @@
             "kinesis.NewFromConfig("
           ],
           "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "*pubsub.Client"
+          "nativeEscapeHatchType": "*pubsub.Client",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         }
       },
       "operations": [
@@ -1769,7 +1861,24 @@
             "boto3.client('sns')"
           ],
           "stage2WrapperPackage": "cloud-migration-bridges-aws-sqs-sns",
-          "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.pubsub_v1.SubscriberClient"
+          "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.pubsub_v1.SubscriberClient",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "SQS.GetQueueUrl",
+            "SQS.CreateQueue",
+            "SQS.SendMessage",
+            "SQS.SendMessageBatch",
+            "SQS.ReceiveMessage",
+            "SQS.DeleteMessage",
+            "SQS.ChangeMessageVisibility",
+            "SQS.PurgeQueue",
+            "SNS.CreateTopic",
+            "SNS.Subscribe",
+            "SNS.Publish",
+            "SNS.PublishBatch",
+            "SNS.ListTopics"
+          ],
+          "stage2CoverageNotes": "Full SQS and SNS data-plane wrapper plus Wasm SNS FilterPolicy evaluation and receipt codecs."
         },
         "typescript": {
           "packageNames": [
@@ -1788,7 +1897,23 @@
             "Consumer.create("
           ],
           "stage2WrapperPackage": "@cloud-migration-bridges/aws-sqs-sns",
-          "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
+          "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "SQS.GetQueueUrl",
+            "SQS.SendMessage",
+            "SQS.SendMessageBatch",
+            "SQS.ReceiveMessage",
+            "SQS.DeleteMessage",
+            "SQS.ChangeMessageVisibility",
+            "SQS.PurgeQueue",
+            "SNS.Publish"
+          ],
+          "stage2MissingOperations": [
+            "SNS.PublishBatch",
+            "SNS.Subscribe"
+          ],
+          "stage2CoverageNotes": "Core SQS data plane, SNS Publish, receipt codecs, and Wasm SNS FilterPolicy compilation; use .native Pub/Sub client or Stage 1 sidecar for SNS Subscribe/PublishBatch."
         },
         "java": {
           "packageNames": [
@@ -1807,7 +1932,23 @@
             "SnsClient.builder()"
           ],
           "stage2WrapperPackage": "io.github.mdhedley:aws-sqs-sns",
-          "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
+          "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "SQS.GetQueueUrl",
+            "SQS.SendMessage",
+            "SQS.SendMessageBatch",
+            "SQS.ReceiveMessage",
+            "SQS.DeleteMessage",
+            "SQS.ChangeMessageVisibility",
+            "SQS.PurgeQueue",
+            "SNS.Publish"
+          ],
+          "stage2MissingOperations": [
+            "SNS.PublishBatch",
+            "SNS.Subscribe"
+          ],
+          "stage2CoverageNotes": "Core SQS data plane, SNS Publish, receipt codecs, and Wasm SNS FilterPolicy compilation; use .nativeClient() or Stage 1 sidecar for SNS Subscribe/PublishBatch."
         },
         "csharp": {
           "packageNames": [
@@ -1823,7 +1964,23 @@
             "new AmazonSimpleNotificationServiceClient("
           ],
           "stage2WrapperPackage": "CloudMigrationBridges.Aws.SqsSns",
-          "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
+          "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "SQS.GetQueueUrl",
+            "SQS.SendMessageAsync",
+            "SQS.SendMessageBatchAsync",
+            "SQS.ReceiveMessageAsync",
+            "SQS.DeleteMessageAsync",
+            "SQS.ChangeMessageVisibilityAsync",
+            "SQS.PurgeQueue",
+            "SNS.PublishAsync"
+          ],
+          "stage2MissingOperations": [
+            "SNS.PublishBatch",
+            "SNS.Subscribe"
+          ],
+          "stage2CoverageNotes": "Core SQS data plane, SNS PublishAsync, receipt codecs, and Wasm SNS FilterPolicy compilation; use .NativeClient or Stage 1 sidecar for SNS Subscribe/PublishBatch."
         },
         "go": {
           "packageNames": [
@@ -1839,7 +1996,23 @@
             "sns.NewFromConfig("
           ],
           "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/awssqssns",
-          "nativeEscapeHatchType": "*pubsub.Client"
+          "nativeEscapeHatchType": "*pubsub.Client",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "SQS.GetQueueURL",
+            "SQS.SendMessage",
+            "SQS.SendMessageBatch",
+            "SQS.ReceiveMessage",
+            "SQS.DeleteMessage",
+            "SQS.ChangeMessageVisibility",
+            "SQS.PurgeQueue",
+            "SNS.Publish"
+          ],
+          "stage2MissingOperations": [
+            "SNS.PublishBatch",
+            "SNS.Subscribe"
+          ],
+          "stage2CoverageNotes": "Core SQS data plane, SNS Publish, receipt codecs, and direct Go snscore filter evaluation; use .Native() or Stage 1 sidecar for SNS Subscribe/PublishBatch."
         }
       },
       "operations": [
@@ -2160,7 +2333,25 @@
             "TableClient("
           ],
           "stage2WrapperPackage": "cloud-migration-bridges-azure-cosmos-nosql",
-          "nativeEscapeHatchType": "google.cloud.firestore_v1.Client"
+          "nativeEscapeHatchType": "google.cloud.firestore_v1.Client",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "CreateItem",
+            "UpsertItem",
+            "ReadItem",
+            "ReplaceItem",
+            "PatchItem",
+            "DeleteItem",
+            "QueryItems",
+            "ExecuteTransactionalBatch",
+            "Table.CreateEntity",
+            "Table.GetEntity",
+            "Table.UpdateEntity",
+            "Table.SubmitTransaction",
+            "Table.QueryEntities",
+            "Table.ListEntities"
+          ],
+          "stage2CoverageNotes": "Full Cosmos NoSQL container CRUD, SQL query, JSON Patch, TransactionalBatch, and Azure Table API coverage via Wasm querycore."
         },
         "typescript": {
           "packageNames": [
@@ -2177,7 +2368,23 @@
             "new TableClient("
           ],
           "stage2WrapperPackage": "@cloud-migration-bridges/azure-cosmos-nosql",
-          "nativeEscapeHatchType": "@google-cloud/firestore.Firestore"
+          "nativeEscapeHatchType": "@google-cloud/firestore.Firestore",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "CreateItem",
+            "UpsertItem",
+            "ReadItem",
+            "ReplaceItem",
+            "PatchItem",
+            "DeleteItem",
+            "QueryItems",
+            "ExecuteTransactionalBatch",
+            "Table.CreateEntity",
+            "Table.GetEntity",
+            "Table.QueryEntities",
+            "Table.SubmitTransaction"
+          ],
+          "stage2CoverageNotes": "Full Cosmos NoSQL container CRUD, SQL query, JSON Patch, TransactionalBatch, and Azure Table API coverage via Wasm querycore."
         },
         "java": {
           "packageNames": [
@@ -2196,7 +2403,23 @@
             "new TableClientBuilder()"
           ],
           "stage2WrapperPackage": "io.github.mdhedley:azure-cosmos-nosql",
-          "nativeEscapeHatchType": "com.google.cloud.firestore.Firestore"
+          "nativeEscapeHatchType": "com.google.cloud.firestore.Firestore",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "CreateItem",
+            "UpsertItem",
+            "ReadItem",
+            "ReplaceItem",
+            "PatchItem",
+            "DeleteItem",
+            "QueryItems",
+            "ExecuteTransactionalBatch",
+            "Table.CreateEntity",
+            "Table.GetEntity",
+            "Table.QueryEntities",
+            "Table.SubmitTransaction"
+          ],
+          "stage2CoverageNotes": "Full Cosmos NoSQL container CRUD, SQL query, JSON Patch, TransactionalBatch, and Azure Table API coverage via Wasm querycore."
         },
         "csharp": {
           "packageNames": [
@@ -2215,7 +2438,23 @@
             "new TableClient("
           ],
           "stage2WrapperPackage": "CloudMigrationBridges.Azure.Cosmos",
-          "nativeEscapeHatchType": "Google.Cloud.Firestore.FirestoreDb"
+          "nativeEscapeHatchType": "Google.Cloud.Firestore.FirestoreDb",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "CreateItemAsync",
+            "UpsertItemAsync",
+            "ReadItemAsync",
+            "ReplaceItemAsync",
+            "PatchItemAsync",
+            "DeleteItemAsync",
+            "QueryItemsAsync",
+            "ExecuteTransactionalBatchAsync",
+            "Table.CreateEntityAsync",
+            "Table.GetEntityAsync",
+            "Table.QueryEntitiesAsync",
+            "Table.SubmitTransactionAsync"
+          ],
+          "stage2CoverageNotes": "Full drop-in Microsoft.Azure.Cosmos.CosmosClient subclass (GcpCosmosClient), CosmosBridgeClient, and AzureTableProxy backed by Wasm querycore."
         },
         "go": {
           "packageNames": [
@@ -2234,7 +2473,25 @@
             "aztables.NewClient("
           ],
           "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/azcosmos",
-          "nativeEscapeHatchType": "*firestore.Client"
+          "nativeEscapeHatchType": "*firestore.Client",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "CreateItem",
+            "UpsertItem",
+            "ReadItem",
+            "ReplaceItem",
+            "PatchItem",
+            "DeleteItem",
+            "QueryItems",
+            "ExecuteTransactionalBatch",
+            "Table.CreateEntity",
+            "Table.GetEntity",
+            "Table.SubmitTransaction"
+          ],
+          "stage2MissingOperations": [
+            "Table.QueryEntities"
+          ],
+          "stage2CoverageNotes": "Full Cosmos NoSQL container CRUD, SQL query, JSON Patch, and TransactionalBatch via native Go querycore; Azure Table QueryEntities requires .NativeFirestore() or Stage 1 sidecar."
         }
       },
       "operations": [
@@ -2628,7 +2885,9 @@
             "EventHubConsumerClient.from_connection_string("
           ],
           "stage2WrapperPackage": "cloud-migration-bridges-core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.eventarc_publishing_v1.PublisherClient"
+          "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.eventarc_publishing_v1.PublisherClient",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "typescript": {
           "packageNames": [
@@ -2650,7 +2909,9 @@
             "new EventHubConsumerClient("
           ],
           "stage2WrapperPackage": "@cloud-migration-bridges/core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
+          "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "java": {
           "packageNames": [
@@ -2671,7 +2932,9 @@
             "new EventHubClientBuilder()"
           ],
           "stage2WrapperPackage": "io.github.mdhedley:core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
+          "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "csharp": {
           "packageNames": [
@@ -2694,7 +2957,9 @@
             "new EventProcessorClient("
           ],
           "stage2WrapperPackage": "CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
+          "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "go": {
           "packageNames": [
@@ -2715,7 +2980,9 @@
             "azeventhubs.NewConsumerClientFromConnectionString("
           ],
           "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "*pubsub.Client"
+          "nativeEscapeHatchType": "*pubsub.Client",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         }
       },
       "operations": [
@@ -3034,7 +3301,23 @@
             "QueueClient.from_connection_string("
           ],
           "stage2WrapperPackage": "cloud-migration-bridges-azure-servicebus-queues",
-          "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.pubsub_v1.SubscriberClient"
+          "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.pubsub_v1.SubscriberClient",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "ServiceBus.EnsureQueue",
+            "ServiceBus.SendMessages",
+            "ServiceBus.ReceiveMessages",
+            "ServiceBus.CompleteMessage",
+            "ServiceBus.AbandonMessage",
+            "ServiceBus.DeadLetterMessage",
+            "ServiceBus.RenewMessageLock",
+            "Queue.CreateQueue",
+            "Queue.SendMessage",
+            "Queue.ReceiveMessages",
+            "Queue.UpdateMessage",
+            "Queue.DeleteMessage"
+          ],
+          "stage2CoverageNotes": "Full Service Bus messaging, Storage Queue data plane, .NET Guid codec, and Wasm SQL/correlation rule evaluation."
         },
         "typescript": {
           "packageNames": [
@@ -3051,7 +3334,23 @@
             "new QueueClient("
           ],
           "stage2WrapperPackage": "@cloud-migration-bridges/azure-servicebus-queues",
-          "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
+          "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "ServiceBus.EnsureQueue",
+            "ServiceBus.SendMessages",
+            "ServiceBus.ReceiveMessages",
+            "ServiceBus.CompleteMessage",
+            "ServiceBus.AbandonMessage",
+            "ServiceBus.DeadLetterMessage",
+            "ServiceBus.RenewMessageLock",
+            "Queue.Create",
+            "Queue.SendMessage",
+            "Queue.ReceiveMessages",
+            "Queue.UpdateMessage",
+            "Queue.DeleteMessage"
+          ],
+          "stage2CoverageNotes": "Full Service Bus messaging, Storage Queue data plane, .NET Guid codec, and Wasm SQL/correlation rule evaluation."
         },
         "java": {
           "packageNames": [
@@ -3068,7 +3367,23 @@
             "new QueueServiceClientBuilder()"
           ],
           "stage2WrapperPackage": "io.github.mdhedley:azure-servicebus-queues",
-          "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
+          "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "ServiceBus.EnsureQueue",
+            "ServiceBus.SendMessages",
+            "ServiceBus.ReceiveMessages",
+            "ServiceBus.CompleteMessage",
+            "ServiceBus.AbandonMessage",
+            "ServiceBus.DeadLetterMessage",
+            "ServiceBus.RenewMessageLock",
+            "Queue.CreateQueue",
+            "Queue.SendMessage",
+            "Queue.ReceiveMessages",
+            "Queue.UpdateMessage",
+            "Queue.DeleteMessage"
+          ],
+          "stage2CoverageNotes": "Full Service Bus messaging, Storage Queue data plane, .NET Guid codec, and Wasm SQL/correlation rule evaluation."
         },
         "csharp": {
           "packageNames": [
@@ -3085,7 +3400,23 @@
             "new QueueClient("
           ],
           "stage2WrapperPackage": "CloudMigrationBridges.Azure.ServiceBus",
-          "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
+          "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "ServiceBus.EnsureQueueAsync",
+            "ServiceBus.SendMessagesAsync",
+            "ServiceBus.ReceiveMessagesAsync",
+            "ServiceBus.CompleteMessageAsync",
+            "ServiceBus.AbandonMessageAsync",
+            "ServiceBus.DeadLetterMessageAsync",
+            "ServiceBus.RenewMessageLockAsync",
+            "Queue.CreateAsync",
+            "Queue.SendMessageAsync",
+            "Queue.ReceiveMessagesAsync",
+            "Queue.UpdateMessageAsync",
+            "Queue.DeleteMessageAsync"
+          ],
+          "stage2CoverageNotes": "Full Service Bus messaging, Storage Queue data plane, .NET Guid codec, and Wasm SQL/correlation rule evaluation."
         },
         "go": {
           "packageNames": [
@@ -3102,7 +3433,23 @@
             "azqueue.NewServiceClient("
           ],
           "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/azservicebus",
-          "nativeEscapeHatchType": "*pubsub.Client"
+          "nativeEscapeHatchType": "*pubsub.Client",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "ServiceBus.EnsureQueue",
+            "ServiceBus.SendMessages",
+            "ServiceBus.ReceiveMessages",
+            "ServiceBus.CompleteMessage",
+            "ServiceBus.AbandonMessage",
+            "ServiceBus.DeadLetterMessage",
+            "ServiceBus.RenewMessageLock",
+            "Queue.Create",
+            "Queue.SendMessage",
+            "Queue.ReceiveMessages",
+            "Queue.UpdateMessage",
+            "Queue.DeleteMessage"
+          ],
+          "stage2CoverageNotes": "Full Service Bus messaging, Storage Queue data plane, .NET Guid codec, and direct Go sbcore SQL/correlation rule evaluation."
         }
       },
       "operations": [
@@ -3406,7 +3753,9 @@
             "AsyncAzureOpenAI("
           ],
           "stage2WrapperPackage": "cloud-migration-bridges-core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "google.genai.Client"
+          "nativeEscapeHatchType": "google.genai.Client",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "typescript": {
           "packageNames": [
@@ -3424,7 +3773,9 @@
             "new OpenAIClient("
           ],
           "stage2WrapperPackage": "@cloud-migration-bridges/core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "GoogleGenAI (@google/genai)"
+          "nativeEscapeHatchType": "GoogleGenAI (@google/genai)",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "java": {
           "packageNames": [
@@ -3441,7 +3792,9 @@
             "new OpenAIClientBuilder("
           ],
           "stage2WrapperPackage": "io.github.mdhedley:core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "com.google.genai.Client"
+          "nativeEscapeHatchType": "com.google.genai.Client",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "csharp": {
           "packageNames": [
@@ -3457,7 +3810,9 @@
             "new AzureOpenAIClient("
           ],
           "stage2WrapperPackage": "CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "Google.GenAI.Client"
+          "nativeEscapeHatchType": "Google.GenAI.Client",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "go": {
           "packageNames": [
@@ -3474,7 +3829,9 @@
             "azopenai.NewClient("
           ],
           "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "*genai.Client (google.golang.org/genai)"
+          "nativeEscapeHatchType": "*genai.Client (google.golang.org/genai)",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         }
       },
       "operations": [
@@ -3727,7 +4084,9 @@
             "ConfidentialClientApplication("
           ],
           "stage2WrapperPackage": "cloud-migration-bridges-core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "firebase_admin.auth.Client"
+          "nativeEscapeHatchType": "firebase_admin.auth.Client",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "typescript": {
           "packageNames": [
@@ -3743,7 +4102,9 @@
             "new ConfidentialClientApplication("
           ],
           "stage2WrapperPackage": "@cloud-migration-bridges/core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "Auth (firebase-admin/auth)"
+          "nativeEscapeHatchType": "Auth (firebase-admin/auth)",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "java": {
           "packageNames": [
@@ -3759,7 +4120,9 @@
             "ConfidentialClientApplication.builder("
           ],
           "stage2WrapperPackage": "io.github.mdhedley:core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "com.google.firebase.auth.FirebaseAuth"
+          "nativeEscapeHatchType": "com.google.firebase.auth.FirebaseAuth",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "csharp": {
           "packageNames": [
@@ -3775,7 +4138,9 @@
             "AddMicrosoftIdentityWebApi("
           ],
           "stage2WrapperPackage": "CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "FirebaseAdmin.Auth.FirebaseAuth"
+          "nativeEscapeHatchType": "FirebaseAdmin.Auth.FirebaseAuth",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "go": {
           "packageNames": [
@@ -3791,7 +4156,9 @@
             "confidential.New("
           ],
           "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "*auth.Client (firebase.google.com/go/v4/auth)"
+          "nativeEscapeHatchType": "*auth.Client (firebase.google.com/go/v4/auth)",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         }
       },
       "operations": [
@@ -4141,7 +4508,31 @@
             "func.FunctionApp("
           ],
           "stage2WrapperPackage": "cloud-migration-bridges-secrets-config-kms & cloud-migration-bridges-core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
-          "nativeEscapeHatchType": "google.cloud.secretmanager_v1.SecretManagerServiceClient | google.cloud.kms_v1.KeyManagementServiceClient"
+          "nativeEscapeHatchType": "google.cloud.secretmanager_v1.SecretManagerServiceClient | google.cloud.kms_v1.KeyManagementServiceClient",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "SecretsManager.CreateSecret",
+            "SecretsManager.PutSecretValue",
+            "SecretsManager.GetSecretValue",
+            "SecretsManager.DeleteSecret",
+            "SSM.PutParameter",
+            "SSM.GetParameter",
+            "SSM.DeleteParameter",
+            "KMS.Encrypt",
+            "KMS.Decrypt",
+            "KMS.GenerateDataKey",
+            "KMS.Sign",
+            "KeyVault.SetSecret",
+            "KeyVault.GetSecret",
+            "KeyVault.GetKey",
+            "KeyVault.Sign",
+            "KeyVault.GetCertificate",
+            "AppConfig.SetConfigurationSetting",
+            "AppConfig.GetConfigurationSetting",
+            "AppConfig.SetReadOnly",
+            "AppConfig.DeleteConfigurationSetting"
+          ],
+          "stage2CoverageNotes": "Full Stage 2 wrappers for AWS Secrets Manager, SSM, KMS, Azure Key Vault, and Azure App Configuration; serverless-runtime-shims graduates Stage 1 -> Stage 3 via core."
         },
         "typescript": {
           "packageNames": [
@@ -4174,8 +4565,29 @@
             "app.http(",
             "app.storageBlob("
           ],
-          "stage2WrapperPackage": "@cloud-migration-bridges/secrets-config-kms & @cloud-migration-bridges/core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
-          "nativeEscapeHatchType": "@google-cloud/secret-manager.SecretManagerServiceClient | @google-cloud/kms.KeyManagementServiceClient"
+          "stage2WrapperPackage": "@cloud-migration-bridges/secrets-config-kms (preview) & @cloud-migration-bridges/core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
+          "nativeEscapeHatchType": "@google-cloud/secret-manager.SecretManagerServiceClient | @google-cloud/kms.KeyManagementServiceClient",
+          "stage2Maturity": "preview",
+          "stage2ImplementedOperations": [
+            "SecretsManager.GetSecretValue",
+            "SecretsManager.PutSecretValue",
+            "SSM.GetParameter",
+            "KMS.Encrypt",
+            "KMS.Decrypt",
+            "KMS.GenerateDataKey",
+            "AppConfig.SetConfigurationSetting",
+            "AppConfig.GetConfigurationSetting",
+            "AppConfig.SetReadOnly",
+            "AppConfig.DeleteConfigurationSetting"
+          ],
+          "stage2MissingOperations": [
+            "SecretsManager.CreateSecret",
+            "SecretsManager.DeleteSecret",
+            "SSM.PutParameter",
+            "KeyVault.GetSecret",
+            "KeyVault.SetSecret"
+          ],
+          "stage2CoverageNotes": "Preview subset: covers SecretsManager Get/Put, SSM GetParameter, KMS Encrypt/Decrypt/GenerateDataKey, and App Configuration; Key Vault clients and secret/parameter lifecycle ops require .native clients or Stage 1 sidecar."
         },
         "java": {
           "packageNames": [
@@ -4205,8 +4617,23 @@
             "implements RequestHandler<",
             "@FunctionName("
           ],
-          "stage2WrapperPackage": "io.github.mdhedley:secrets-config-kms & io.github.mdhedley:core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
-          "nativeEscapeHatchType": "com.google.cloud.secretmanager.v1.SecretManagerServiceClient | com.google.cloud.kms.v1.KeyManagementServiceClient"
+          "stage2WrapperPackage": "io.github.mdhedley:secrets-config-kms (preview) & io.github.mdhedley:core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
+          "nativeEscapeHatchType": "com.google.cloud.secretmanager.v1.SecretManagerServiceClient | com.google.cloud.kms.v1.KeyManagementServiceClient",
+          "stage2Maturity": "preview",
+          "stage2ImplementedOperations": [
+            "SecretsManager.GetSecretValue",
+            "SecretsManager.PutSecretValue",
+            "KMS.Encrypt",
+            "KMS.Decrypt"
+          ],
+          "stage2MissingOperations": [
+            "SecretsManager.CreateSecret",
+            "SecretsManager.DeleteSecret",
+            "SSM.GetParameter",
+            "KeyVault.GetSecret",
+            "AppConfig.GetConfigurationSetting"
+          ],
+          "stage2CoverageNotes": "Preview subset: SecretsKmsBridgeClient implements GetSecretValue, PutSecretValue, KmsEncrypt, KmsDecrypt, plus GKMS/JCS crypto and PrincipalCache; use .nativeClient()/.nativeKmsClient() or Stage 1 sidecar for SSM, Key Vault, and App Configuration."
         },
         "csharp": {
           "packageNames": [
@@ -4236,8 +4663,23 @@
             "new KeyClient(",
             "[Function("
           ],
-          "stage2WrapperPackage": "CloudMigrationBridges.SecretsConfigKms & CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
-          "nativeEscapeHatchType": "Google.Cloud.SecretManager.V1.SecretManagerServiceClient | Google.Cloud.Kms.V1.KeyManagementServiceClient"
+          "stage2WrapperPackage": "CloudMigrationBridges.SecretsConfigKms (preview) & CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
+          "nativeEscapeHatchType": "Google.Cloud.SecretManager.V1.SecretManagerServiceClient | Google.Cloud.Kms.V1.KeyManagementServiceClient",
+          "stage2Maturity": "preview",
+          "stage2ImplementedOperations": [
+            "SecretsManager.GetSecretValue"
+          ],
+          "stage2MissingOperations": [
+            "SecretsManager.PutSecretValue",
+            "SecretsManager.CreateSecret",
+            "SecretsManager.DeleteSecret",
+            "KMS.Encrypt",
+            "KMS.Decrypt",
+            "SSM.GetParameter",
+            "KeyVault.GetSecret",
+            "AppConfig.GetConfigurationSetting"
+          ],
+          "stage2CoverageNotes": "Preview subset: SecretsKmsBridgeClient exposes only GetSecretValue plus SecretsKmsCrypto (GKMS/JCS AAD) and PrincipalCache; use .NativeClient/.NativeKmsClient or Stage 1 sidecar for secret writes, KMS Encrypt/Decrypt, SSM, Key Vault, and App Configuration."
         },
         "go": {
           "packageNames": [
@@ -4265,8 +4707,23 @@
             "azsecrets.NewClient(",
             "azkeys.NewClient("
           ],
-          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/secretskms & github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
-          "nativeEscapeHatchType": "*secretmanager.Client | *kms.KeyManagementClient"
+          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/secretskms (preview) & github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
+          "nativeEscapeHatchType": "*secretmanager.Client | *kms.KeyManagementClient",
+          "stage2Maturity": "preview",
+          "stage2ImplementedOperations": [
+            "SecretsManager.GetSecretValue",
+            "KMS.Encrypt",
+            "KMS.Decrypt"
+          ],
+          "stage2MissingOperations": [
+            "SecretsManager.PutSecretValue",
+            "SecretsManager.CreateSecret",
+            "SecretsManager.DeleteSecret",
+            "SSM.GetParameter",
+            "KeyVault.GetSecret",
+            "AppConfig.GetConfigurationSetting"
+          ],
+          "stage2CoverageNotes": "Preview subset: implements GetSecretValue, KMSEncrypt, KMSDecrypt, plus GKMS/JCS crypto and PrincipalCache; use .Native()/.NativeKMS() or Stage 1 sidecar for secret writes, SSM, Key Vault, and App Configuration."
         }
       },
       "operations": [
@@ -4621,7 +5078,30 @@
             "BlobServiceClient("
           ],
           "stage2WrapperPackage": "cloud-migration-bridges-azure-blob-storage & cloud-migration-bridges-aws-s3-advanced",
-          "nativeEscapeHatchType": "google.cloud.storage.Client"
+          "nativeEscapeHatchType": "google.cloud.storage.Client",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "S3.PutObject",
+            "S3.GetObject",
+            "S3.DeleteObject",
+            "S3.DeleteObjects",
+            "S3.ListObjectsV2",
+            "S3.GetBucketTagging",
+            "S3.CreateMultipartUpload",
+            "S3.UploadPart",
+            "S3.CompleteMultipartUpload",
+            "Blob.ListContainers",
+            "Blob.ListBlobs",
+            "Blob.UploadBlob",
+            "Blob.DownloadBlob",
+            "Blob.DeleteBlob",
+            "Blob.StageBlock",
+            "Blob.CommitBlockList",
+            "Blob.UploadPages",
+            "Blob.SetStandardBlobTier",
+            "Blob.AcquireLease"
+          ],
+          "stage2CoverageNotes": "Full Stage 2 S3 and Azure Blob object/multipart/block/page/lease operations plus checksum and aws-chunked codecs."
         },
         "typescript": {
           "packageNames": [
@@ -4641,8 +5121,32 @@
             "BlobServiceClient.fromConnectionString(",
             "new BlobServiceClient("
           ],
-          "stage2WrapperPackage": "@cloud-migration-bridges/azure-blob-storage & @cloud-migration-bridges/aws-s3-advanced",
-          "nativeEscapeHatchType": "@google-cloud/storage.Storage"
+          "stage2WrapperPackage": "@cloud-migration-bridges/azure-blob-storage & @cloud-migration-bridges/aws-s3-advanced (preview)",
+          "nativeEscapeHatchType": "@google-cloud/storage.Storage",
+          "stage2Maturity": "preview",
+          "stage2ImplementedOperations": [
+            "S3.PutObject",
+            "S3.GetBucketTagging",
+            "S3.CreateMultipartUpload",
+            "S3.UploadPart",
+            "S3.CompleteMultipartUpload",
+            "Blob.ListContainers",
+            "Blob.ListBlobs",
+            "Blob.UploadData",
+            "Blob.DownloadToBuffer",
+            "Blob.StageBlock",
+            "Blob.CommitBlockList",
+            "Blob.UploadPages",
+            "Blob.AcquireLease"
+          ],
+          "stage2MissingOperations": [
+            "S3.GetObject",
+            "S3.DeleteObject",
+            "S3.DeleteObjects",
+            "S3.ListObjectsV2",
+            "Blob.DeleteBlob"
+          ],
+          "stage2CoverageNotes": "Azure Blob covers core upload/download/block/page/lease flows; aws-s3-advanced is preview (PutObject, tagging, MPU, and checksum/aws-chunked codecs only; use .native GCS client or Stage 1 sidecar for GetObject/DeleteObject/ListObjectsV2)."
         },
         "java": {
           "packageNames": [
@@ -4659,8 +5163,27 @@
             "S3AsyncClient.builder()",
             "new BlobServiceClientBuilder()"
           ],
-          "stage2WrapperPackage": "io.github.mdhedley:azure-blob-storage & io.github.mdhedley:aws-s3-advanced",
-          "nativeEscapeHatchType": "com.google.cloud.storage.Storage"
+          "stage2WrapperPackage": "io.github.mdhedley:azure-blob-storage (preview) & io.github.mdhedley:aws-s3-advanced (preview)",
+          "nativeEscapeHatchType": "com.google.cloud.storage.Storage",
+          "stage2Maturity": "preview",
+          "stage2ImplementedOperations": [
+            "S3.PutObject",
+            "S3.GetBucketTagging",
+            "S3.ValidateMultipartParts",
+            "Blob.UploadBlockBlob",
+            "Blob.CommitBlockList",
+            "Blob.ValidatePageRange"
+          ],
+          "stage2MissingOperations": [
+            "S3.GetObject",
+            "S3.DeleteObject",
+            "S3.DeleteObjects",
+            "S3.ListObjectsV2",
+            "Blob.DownloadBlob",
+            "Blob.ListBlobs",
+            "Blob.DeleteBlob"
+          ],
+          "stage2CoverageNotes": "Preview subset: implements S3 PutObject/GetBucketTagging/ValidateMultipartParts, Azure Blob UploadBlockBlob/CommitBlockList/ValidatePageRange, and golden-parity checksum codecs; use .nativeClient() or Stage 1 sidecar for reads/deletes/listings."
         },
         "csharp": {
           "packageNames": [
@@ -4677,8 +5200,29 @@
             "new BlobServiceClient(",
             "new BlobContainerClient("
           ],
-          "stage2WrapperPackage": "CloudMigrationBridges.Azure.BlobStorage & CloudMigrationBridges.Aws.S3Advanced",
-          "nativeEscapeHatchType": "Google.Cloud.Storage.V1.StorageClient"
+          "stage2WrapperPackage": "CloudMigrationBridges.Azure.BlobStorage (preview) & CloudMigrationBridges.Aws.S3Advanced (preview)",
+          "nativeEscapeHatchType": "Google.Cloud.Storage.V1.StorageClient",
+          "stage2Maturity": "preview",
+          "stage2ImplementedOperations": [
+            "S3.ValidateMultipartParts",
+            "Blob.UploadBlockBlob",
+            "Blob.ValidatePageRange",
+            "Blob.StageBlockKey",
+            "Blob.AcquireLease"
+          ],
+          "stage2MissingOperations": [
+            "S3.PutObject",
+            "S3.GetObject",
+            "S3.DeleteObject",
+            "S3.DeleteObjects",
+            "S3.ListObjectsV2",
+            "S3.GetBucketTagging",
+            "Blob.DownloadBlob",
+            "Blob.ListBlobs",
+            "Blob.DeleteBlob",
+            "Blob.CommitBlockList"
+          ],
+          "stage2CoverageNotes": "Preview subset: S3BridgeClient currently exposes only ValidateMultipartParts plus S3BridgeChecksums (no S3 object I/O methods), and BlobServiceBridgeClient exposes UploadBlockBlob, leases, and helpers; use .NativeClient (StorageClient) or Stage 1 sidecar for full object operations."
         },
         "go": {
           "packageNames": [
@@ -4695,8 +5239,30 @@
             "azblob.NewClientFromConnectionString(",
             "azblob.NewClient("
           ],
-          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/azblob & github.com/mdhedley/cloud-migration-bridges/sdks/go/s3adv",
-          "nativeEscapeHatchType": "*storage.Client"
+          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/azblob (preview) & github.com/mdhedley/cloud-migration-bridges/sdks/go/s3adv (preview)",
+          "nativeEscapeHatchType": "*storage.Client",
+          "stage2Maturity": "preview",
+          "stage2ImplementedOperations": [
+            "S3.PutObject",
+            "S3.ValidateMultipartParts",
+            "Blob.UploadBlockBlob",
+            "Blob.DownloadBlob",
+            "Blob.ListBlobs",
+            "Blob.ValidatePageRange",
+            "Blob.ComposeTree",
+            "Blob.AcquireLease"
+          ],
+          "stage2MissingOperations": [
+            "S3.GetObject",
+            "S3.DeleteObject",
+            "S3.DeleteObjects",
+            "S3.ListObjectsV2",
+            "S3.GetBucketTagging",
+            "Blob.DeleteBlob",
+            "Blob.StageBlock",
+            "Blob.CommitBlockList"
+          ],
+          "stage2CoverageNotes": "Preview subset: s3adv exposes only PutObject, ValidateMultipartParts, and checksum/aws-chunked codecs; azblob exposes UploadBlockBlob, DownloadBlob, ListBlobs, ComposeTree, and leases. Use .Native() (*storage.Client) or Stage 1 sidecar for uncovered operations."
         }
       },
       "operations": [
@@ -5114,7 +5680,9 @@
             "client('stepfunctions'"
           ],
           "stage2WrapperPackage": "cloud-migration-bridges-core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "google.cloud.workflows.executions_v1.ExecutionsClient"
+          "nativeEscapeHatchType": "google.cloud.workflows.executions_v1.ExecutionsClient",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "typescript": {
           "packageNames": [
@@ -5127,7 +5695,9 @@
             "new SFNClient("
           ],
           "stage2WrapperPackage": "@cloud-migration-bridges/core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "ExecutionsClient (@google-cloud/workflows)"
+          "nativeEscapeHatchType": "ExecutionsClient (@google-cloud/workflows)",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "java": {
           "packageNames": [
@@ -5141,7 +5711,9 @@
             "SfnAsyncClient.builder("
           ],
           "stage2WrapperPackage": "io.github.mdhedley:core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "com.google.cloud.workflows.executions.v1.ExecutionsClient"
+          "nativeEscapeHatchType": "com.google.cloud.workflows.executions.v1.ExecutionsClient",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "csharp": {
           "packageNames": [
@@ -5157,7 +5729,9 @@
             "DurableTaskClient"
           ],
           "stage2WrapperPackage": "CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "Google.Cloud.Workflows.Executions.V1.ExecutionsClient"
+          "nativeEscapeHatchType": "Google.Cloud.Workflows.Executions.V1.ExecutionsClient",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "go": {
           "packageNames": [
@@ -5170,7 +5744,9 @@
             "sfn.NewFromConfig("
           ],
           "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "*executions.Client (cloud.google.com/go/workflows/executions/apiv1)"
+          "nativeEscapeHatchType": "*executions.Client (cloud.google.com/go/workflows/executions/apiv1)",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         }
       },
       "operations": [
