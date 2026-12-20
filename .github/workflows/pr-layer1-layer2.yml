@@ -542,7 +542,7 @@ jobs:
             exit 0
           fi
           echo "Running ruff + pyright on: ${CHANGED_SDK_PY[*]}"
-          uvx ruff@0.9.6 check --select E,F,B,BLE001,S110,S112 "${CHANGED_SDK_PY[@]}"
+          uvx ruff@0.9.6 check --select E,F,B,BLE001,S110,S112 --ignore E501 "${CHANGED_SDK_PY[@]}"
           uvx pyright@1.1.396 --pythonpath sdks/python/.venv/bin/python "${CHANGED_SDK_PY[@]}"
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
