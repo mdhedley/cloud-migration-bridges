@@ -40,8 +40,9 @@ module "s3_bridge" {
 
 - **Google Cloud Storage Buckets (`google_storage_bucket.s3_bucket`)**:
   - Provisions each bucket in `var.buckets` with `public_access_prevention = "enforced"` and `uniform_bucket_level_access = var.ubla_enabled` *(default `true`, matching `S3_UBLA_ENABLED`)*.
-  - Enables object versioning whenever `versioning_enabled = true` or `object_lock_enabled = true`.
-  - Attaches `retention_policy` (`retention_period = default_retention_days * 86400`, locked when `default_retention_mode == "COMPLIANCE"`) when Object Lock and retention days are configured.
+  - Enables object versioning and **per-object** GCS Object Retention (`enable_object_retention = true`) whenever `object_lock_enabled = true` so `_bridge_staging/` multipart upload cleanup is never blocked by a bucket-wide lock.
+  - Restricts irreversible bucket-level `retention_policy` (`is_locked = true`) strictly to explicit opt-in `lock_bucket_retention_policy = true` with `default_retention_mode = "COMPLIANCE"`, `default_retention_days >= 1`, and `enable_staging_lifecycle_rule = false`.
+  - **Operational caveat (ephemeral dev/CI projects):** Setting even `Unlocked` per-object retention on GCS causes `storage.googleapis.com` to attach a `resourcemanager.projects.delete` project lien that persists until explicitly removed (`gcloud alpha resource-manager liens delete <lien-name>`) after deleting all retained objects and buckets.
   - Configures CMEK via `kms_key_name` (falling back to `var.sts_session_kms_key_id` when unset) and attaches a GCS `Delete` lifecycle rule on `var.staging_prefix` (`_bridge_staging/` by default) after `abort_incomplete_multipart_days` when `enable_staging_lifecycle_rule = true`.
 - **Resource-Level Least-Privilege IAM (when `workload_sa_email` is set)**:
   - `google_storage_bucket_iam_member.workload_object_user`: Grants `roles/storage.objectAdmin` per provisioned bucket (never project-level Storage IAM roles).

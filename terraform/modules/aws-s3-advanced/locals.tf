@@ -17,6 +17,7 @@ locals {
       storage_class                   = b.storage_class
       versioning_enabled              = b.versioning_enabled || b.object_lock_enabled
       object_lock_enabled             = b.object_lock_enabled
+      lock_bucket_retention_policy    = b.lock_bucket_retention_policy
       default_retention_days          = b.default_retention_days
       default_retention_mode          = b.default_retention_mode
       abort_incomplete_multipart_days = b.abort_incomplete_multipart_days
