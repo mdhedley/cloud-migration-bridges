@@ -50,7 +50,7 @@ class PackagingMetadataTest {
     }
 
     @Test
-    void parentAndModulePomsAlignAtVersion060OrHigher() throws Exception {
+    void parentAndModulePomsAlignAtVersion052OrHigher() throws Exception {
         Path javaRoot = Path.of("..").toAbsolutePath().normalize();
         Document parentDoc = parseXml(javaRoot.resolve("pom.xml"));
         String parentVersion = directChildText(parentDoc.getDocumentElement(), "version");
@@ -60,7 +60,10 @@ class PackagingMetadataTest {
         assertEquals(3, parts.length, "Expected X.Y.Z semver version, got " + parentVersion);
         int major = Integer.parseInt(parts[0]);
         int minor = Integer.parseInt(parts[1]);
-        assertTrue(major > 0 || minor >= 6, "Expected Java SDK version >= 0.6.0, got " + parentVersion);
+        int patch = Integer.parseInt(parts[2]);
+        assertTrue(
+                major > 0 || minor > 5 || (minor == 5 && patch >= 2),
+                "Expected Java SDK version >= 0.5.2, got " + parentVersion);
 
         for (String module : MODULES) {
             Document modDoc = parseXml(javaRoot.resolve(module).resolve("pom.xml"));

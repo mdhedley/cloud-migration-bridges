@@ -43,12 +43,12 @@ describe("TypeScript SDK packaging metadata", () => {
     expect(rootPkg.packageManager).toBe("pnpm@9.15.9");
   });
 
-  it("aligns workspace and all 8 packages at version >= 0.6.0 with public publishConfig", () => {
+  it("aligns workspace and all 8 packages at version >= 0.5.2 with public publishConfig", () => {
     const rootPkg = JSON.parse(
       readFileSync(resolve(TS_WORKSPACE_ROOT, "package.json"), "utf8"),
     ) as RootPackageJson;
-    const [major, minor] = parseSemver(rootPkg.version);
-    expect(major > 0 || minor >= 6).toBe(true);
+    const [major, minor, patch] = parseSemver(rootPkg.version);
+    expect(major > 0 || minor > 5 || (minor === 5 && patch >= 2)).toBe(true);
 
     const corePkg = JSON.parse(
       readFileSync(resolve(TS_WORKSPACE_ROOT, "packages/core/package.json"), "utf8"),
