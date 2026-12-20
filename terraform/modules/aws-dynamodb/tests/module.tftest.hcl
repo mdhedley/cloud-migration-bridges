@@ -142,6 +142,7 @@ run "reject_passthrough_with_cloud_run_internal" {
   command = plan
 
   variables {
+    workload_sa_email   = "app@test-proj-01.iam.gserviceaccount.com"
     project_id          = "test-proj-01"
     region              = "us-central1"
     deployment_topology = "cloud_run_internal"

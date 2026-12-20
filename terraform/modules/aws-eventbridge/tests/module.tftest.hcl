@@ -236,6 +236,7 @@ run "cloud_run_internal_topology" {
     deployment_topology = "cloud_run_internal"
     auth_mode           = "FEDERATED_PRINCIPAL"
     vpc_network_id      = "projects/demo-eventbridge-proj/global/networks/default"
+    workload_sa_email   = "app@demo-eventbridge-proj.iam.gserviceaccount.com"
   }
 
   assert {
@@ -253,6 +254,7 @@ run "reject_passthrough_with_cloud_run_internal" {
   command = plan
 
   variables {
+    workload_sa_email   = "app@demo-eventbridge-proj.iam.gserviceaccount.com"
     deployment_topology = "cloud_run_internal"
     auth_mode           = "WORKLOAD_PASSTHROUGH"
     vpc_network_id      = "projects/demo-eventbridge-proj/global/networks/default"

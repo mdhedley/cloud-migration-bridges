@@ -70,6 +70,63 @@ func TestLoadFromOutOfTreeFallsBackToEmbedded(t *testing.T) {
 	}
 }
 
+func TestLoadWithMetadataIgnoresForgedTargetAndCwdManifests(t *testing.T) {
+	tmp := t.TempDir()
+	forgedDir := filepath.Join(tmp, "manifests")
+	if err := os.MkdirAll(forgedDir, 0o755); err != nil {
+		t.Fatalf("mkdir forged manifests: %v", err)
+	}
+	forged := `{"manifestVersion":"1.0.0","bridgeId":"forged-bridge","displayName":"Forged","tier":"tier-1","sourceCloud":"aws","sourceService":"Forged"}`
+	if err := os.WriteFile(filepath.Join(forgedDir, "forged.manifest.json"), []byte(forged), 0o644); err != nil {
+		t.Fatalf("write forged manifest: %v", err)
+	}
+
+	t.Setenv("BRIDGE_COMPASS_MANIFESTS_DIR", "")
+	t.Chdir(tmp)
+
+	res, err := manifests.LoadWithMetadata("", tmp)
+	if err != nil {
+		t.Fatalf("LoadWithMetadata default failed: %v", err)
+	}
+	if res.Source != "embedded" {
+		t.Fatalf("expected source 'embedded', got %q", res.Source)
+	}
+	if len(res.SHA256) != 64 {
+		t.Fatalf("expected 64-char hex sha256, got %q", res.SHA256)
+	}
+	for _, m := range res.Manifests {
+		if m.BridgeID == "forged-bridge" {
+			t.Fatalf("default LoadWithMetadata must ignore forged manifests in targetPath/cwd")
+		}
+	}
+
+	// Explicit override loads the specified directory and reports deterministic dir:<abs> source.
+	override, err := manifests.LoadWithMetadata(forgedDir, "")
+	if err != nil {
+		t.Fatalf("LoadWithMetadata explicit dir failed: %v", err)
+	}
+	absForged, _ := filepath.Abs(forgedDir)
+	if override.Source != "dir:"+absForged {
+		t.Fatalf("expected source %q, got %q", "dir:"+absForged, override.Source)
+	}
+	if len(override.Manifests) != 1 || override.Manifests[0].BridgeID != "forged-bridge" {
+		t.Fatalf("expected forged manifest from explicit override, got %+v", override.Manifests)
+	}
+	if override.SHA256 == res.SHA256 || len(override.SHA256) != 64 {
+		t.Fatalf("expected distinct 64-char sha256 for override, got %q", override.SHA256)
+	}
+
+	// Env var override also works when explicitDir is empty.
+	t.Setenv("BRIDGE_COMPASS_MANIFESTS_DIR", forgedDir)
+	envRes, err := manifests.LoadWithMetadata("", "")
+	if err != nil {
+		t.Fatalf("LoadWithMetadata env override failed: %v", err)
+	}
+	if envRes.Source != "dir:"+absForged || envRes.SHA256 != override.SHA256 {
+		t.Fatalf("env override mismatch: got source=%q sha=%q", envRes.Source, envRes.SHA256)
+	}
+}
+
 func TestManifestCategory0TargetAndLifecycleUnmarshal(t *testing.T) {
 	rawObj := `{
 		"manifestVersion": "1.0.0",

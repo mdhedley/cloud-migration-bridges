@@ -334,18 +334,25 @@ variable "tenants" {
 }
 
 variable "oidc_idp_configs" {
-  description = "Map of inbound OIDC Identity Provider configurations for Identity Platform."
+  description = "Map of inbound OIDC Identity Provider configurations for Identity Platform. Supply client secrets via the sensitive oidc_idp_client_secrets map keyed by the same map key."
   type = map(object({
     client_id              = string
     issuer                 = string
     display_name           = optional(string)
-    client_secret          = optional(string)
     enabled                = optional(bool, true)
     response_type_id_token = optional(bool, true)
     response_type_code     = optional(bool, false)
   }))
   default  = {}
   nullable = false
+}
+
+variable "oidc_idp_client_secrets" {
+  description = "Sensitive map of OIDC client secrets keyed by oidc_idp_configs map key. Keep separate from oidc_idp_configs so secrets are masked in Terraform plan/apply output."
+  type        = map(string)
+  default     = {}
+  nullable    = false
+  sensitive   = true
 }
 
 variable "saml_idp_configs" {

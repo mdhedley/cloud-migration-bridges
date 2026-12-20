@@ -107,6 +107,7 @@ run "reject_cloud_run_internal_with_workload_passthrough" {
   command = plan
 
   variables {
+    workload_sa_email   = "app@demo-migration-proj.iam.gserviceaccount.com"
     project_id          = "demo-migration-proj"
     region              = "us-central1"
     deployment_topology = "cloud_run_internal"

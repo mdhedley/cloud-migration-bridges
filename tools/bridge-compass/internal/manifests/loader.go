@@ -1,6 +1,8 @@
 package manifests
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -157,71 +159,72 @@ type Manifest struct {
 	ScalingAlerts    []ScalingAlert    `json:"scalingAlerts"`
 }
 
-// Load resolves compatibility manifests in priority order:
-// 1. explicitDir (or BRIDGE_COMPASS_MANIFESTS_DIR)
-// 2. upward filesystem walk from targetPath, cwd, and executable path
-// 3. embedded go:embed snapshot
+// LoadResult contains loaded compatibility manifests along with deterministic provenance metadata.
+type LoadResult struct {
+	Manifests []Manifest
+	Source    string
+	SHA256    string
+}
+
+// Load resolves compatibility manifests using LoadWithMetadata and returns only the manifests.
 func Load(explicitDir, targetPath string) ([]Manifest, error) {
-	if explicitDir == "" {
-		explicitDir = strings.TrimSpace(os.Getenv("BRIDGE_COMPASS_MANIFESTS_DIR"))
+	res, err := LoadWithMetadata(explicitDir, targetPath)
+	if err != nil {
+		return nil, err
 	}
-	if explicitDir != "" {
-		return loadFromOSDir(explicitDir)
-	}
-
-	var seeds []string
-	if targetPath != "" {
-		if abs, err := filepath.Abs(targetPath); err == nil {
-			seeds = append(seeds, abs)
-		}
-	}
-	if cwd, err := os.Getwd(); err == nil {
-		seeds = append(seeds, cwd)
-	}
-	if exe, err := os.Executable(); err == nil {
-		seeds = append(seeds, filepath.Dir(exe))
-	}
-
-	for _, seed := range seeds {
-		if dir := findManifestsDirUpward(seed); dir != "" {
-			return loadFromOSDir(dir)
-		}
-	}
-
-	return loadFromFS(embedded.FS, ".")
+	return res.Manifests, nil
 }
 
-func findManifestsDirUpward(start string) string {
-	cur := start
-	for i := 0; i < 12; i++ {
-		candidate := filepath.Join(cur, "manifests")
-		if matches, err := filepath.Glob(filepath.Join(candidate, "*.manifest.json")); err == nil && len(matches) > 0 {
-			return candidate
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			break
-		}
-		cur = parent
+// LoadWithMetadata resolves compatibility manifests in strict priority order:
+// 1. explicitDir (or BRIDGE_COMPASS_MANIFESTS_DIR) when explicitly configured
+// 2. embedded go:embed snapshot (never walks targetPath, cwd, or executable directories)
+func LoadWithMetadata(explicitDir, _ string) (*LoadResult, error) {
+	dir := strings.TrimSpace(explicitDir)
+	if dir == "" {
+		dir = strings.TrimSpace(os.Getenv("BRIDGE_COMPASS_MANIFESTS_DIR"))
 	}
-	return ""
+	if dir != "" {
+		absDir, err := filepath.Abs(dir)
+		if err != nil {
+			return nil, fmt.Errorf("manifests directory %q: %w", dir, err)
+		}
+		ms, digest, err := loadFromOSDir(absDir)
+		if err != nil {
+			return nil, err
+		}
+		return &LoadResult{
+			Manifests: ms,
+			Source:    "dir:" + absDir,
+			SHA256:    digest,
+		}, nil
+	}
+
+	ms, digest, err := loadFromFS(embedded.FS, ".")
+	if err != nil {
+		return nil, err
+	}
+	return &LoadResult{
+		Manifests: ms,
+		Source:    "embedded",
+		SHA256:    digest,
+	}, nil
 }
 
-func loadFromOSDir(dir string) ([]Manifest, error) {
+func loadFromOSDir(dir string) ([]Manifest, string, error) {
 	info, err := os.Stat(dir)
 	if err != nil {
-		return nil, fmt.Errorf("manifests directory %q: %w", dir, err)
+		return nil, "", fmt.Errorf("manifests directory %q: %w", dir, err)
 	}
 	if !info.IsDir() {
-		return nil, fmt.Errorf("manifests path %q is not a directory", dir)
+		return nil, "", fmt.Errorf("manifests path %q is not a directory", dir)
 	}
 	return loadFromFS(os.DirFS(dir), ".")
 }
 
-func loadFromFS(fsys fs.FS, root string) ([]Manifest, error) {
+func loadFromFS(fsys fs.FS, root string) ([]Manifest, string, error) {
 	entries, err := fs.ReadDir(fsys, root)
 	if err != nil {
-		return nil, fmt.Errorf("read manifests: %w", err)
+		return nil, "", fmt.Errorf("read manifests: %w", err)
 	}
 	var names []string
 	for _, e := range entries {
@@ -231,9 +234,10 @@ func loadFromFS(fsys fs.FS, root string) ([]Manifest, error) {
 	}
 	sort.Strings(names)
 	if len(names) == 0 {
-		return nil, fmt.Errorf("no *.manifest.json files found")
+		return nil, "", fmt.Errorf("no *.manifest.json files found")
 	}
 
+	hasher := sha256.New()
 	out := make([]Manifest, 0, len(names))
 	for _, name := range names {
 		p := name
@@ -242,16 +246,20 @@ func loadFromFS(fsys fs.FS, root string) ([]Manifest, error) {
 		}
 		raw, err := fs.ReadFile(fsys, p)
 		if err != nil {
-			return nil, fmt.Errorf("read manifest %s: %w", name, err)
+			return nil, "", fmt.Errorf("read manifest %s: %w", name, err)
 		}
+		_, _ = hasher.Write([]byte(name))
+		_, _ = hasher.Write([]byte{0})
+		_, _ = hasher.Write(raw)
+		_, _ = hasher.Write([]byte{0})
 		var m Manifest
 		if err := json.Unmarshal(raw, &m); err != nil {
-			return nil, fmt.Errorf("parse manifest %s: %w", name, err)
+			return nil, "", fmt.Errorf("parse manifest %s: %w", name, err)
 		}
 		out = append(out, m)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].BridgeID < out[j].BridgeID
 	})
-	return out, nil
+	return out, hex.EncodeToString(hasher.Sum(nil)), nil
 }

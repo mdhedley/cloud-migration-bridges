@@ -49,7 +49,7 @@ resource "google_identity_platform_oauth_idp_config" "oidc" {
   enabled       = each.value.enabled
   client_id     = each.value.client_id
   issuer        = each.value.issuer
-  client_secret = each.value.client_secret
+  client_secret = lookup(var.oidc_idp_client_secrets, each.key, null)
 
   response_type {
     id_token = each.value.response_type_id_token

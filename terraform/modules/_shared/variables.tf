@@ -176,13 +176,18 @@ variable "auto_provision_dev" {
 }
 
 variable "workload_sa_email" {
-  description = "Optional existing workload GCP Service Account email granted least-privilege IAM bindings and attached to standalone Cloud Run services."
+  description = "Existing workload GCP Service Account email granted least-privilege IAM bindings and attached to standalone Cloud Run services. Required when deployment_topology is cloud_run_internal."
   type        = string
   default     = null
 
   validation {
     condition     = var.workload_sa_email == null ? true : try(can(regex("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$", var.workload_sa_email)), false)
     error_message = "workload_sa_email must be null or a valid GCP Service Account email address."
+  }
+
+  validation {
+    condition     = var.deployment_topology != "cloud_run_internal" || try(trimspace(var.workload_sa_email) != "", false)
+    error_message = "workload_sa_email is required when deployment_topology is \"cloud_run_internal\" so the Cloud Run service never falls back to the default Compute Engine service account."
   }
 }
 
