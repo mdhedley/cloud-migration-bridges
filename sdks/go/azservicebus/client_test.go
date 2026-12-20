@@ -98,13 +98,30 @@ func (f *fakePubSubTransport) ModifyAckDeadline(_ context.Context, _ string, _ [
 
 func TestNativeEscapeHatchAndDotNetGuid(t *testing.T) {
 	ctx := context.Background()
-	c, err := NewClient(ctx, ClientOptions{ProjectID: "offline-proj"})
+	c, err := NewClient(ctx, ClientOptions{
+		ProjectID: "offline-proj",
+		ClientOptions: []option.ClientOption{
+			option.WithoutAuthentication(),
+			option.WithEndpoint("127.0.0.1:1"),
+			option.WithGRPCDialOption(grpc.WithTransportCredentials(insecure.NewCredentials())),
+		},
+	})
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
 	defer c.Close()
 	if c.Native() == (*pubsub.Client)(nil) {
 		t.Fatal("expected non-nil *pubsub.Client native escape hatch")
+	}
+
+	// Production constructor must require a ProjectID (no hidden test defaults).
+	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
+	t.Setenv("GCP_PROJECT", "")
+	if _, err := NewClient(ctx, ClientOptions{Transport: &fakePubSubTransport{}}); err == nil {
+		t.Fatal("expected error when ProjectID and env vars are empty")
+	}
+	if _, err := NewQueueClient(ctx, ClientOptions{Transport: &fakePubSubTransport{}}); err == nil {
+		t.Fatal("expected error when QueueClient ProjectID and env vars are empty")
 	}
 
 	u := uuid.MustParse("00112233-4455-6677-8899-aabbccddeeff")

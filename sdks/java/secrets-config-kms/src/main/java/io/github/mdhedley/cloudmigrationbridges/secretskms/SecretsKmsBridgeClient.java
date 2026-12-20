@@ -174,7 +174,7 @@ public final class SecretsKmsBridgeClient extends BridgeClient<SecretManagerServ
     public static final class Builder {
         private SecretManagerServiceClient smClient;
         private KeyManagementServiceClient kmsClient;
-        private String projectId = "e2e-project";
+        private String projectId;
         private SchemaMode schemaMode;
         private AuditActor boundActor;
         private SecretsKmsCrypto.PrincipalCache<String> cache;
@@ -210,11 +210,23 @@ public final class SecretsKmsBridgeClient extends BridgeClient<SecretManagerServ
         }
 
         public SecretsKmsBridgeClient build() {
+            String resolvedProjectId = projectId;
+            if (resolvedProjectId == null || resolvedProjectId.isBlank()) {
+                resolvedProjectId = System.getenv("GOOGLE_CLOUD_PROJECT");
+            }
+            if (resolvedProjectId == null || resolvedProjectId.isBlank()) {
+                resolvedProjectId = System.getenv("GCP_PROJECT");
+            }
+            if (resolvedProjectId == null || resolvedProjectId.isBlank()) {
+                throw new IllegalArgumentException(
+                        "projectId is required (set builder.projectId(...) or GOOGLE_CLOUD_PROJECT)");
+            }
+            resolvedProjectId = resolvedProjectId.trim();
             SchemaMode mode = schemaMode != null ? schemaMode : SchemaMode.fromEnv();
             SecretsKmsCrypto.PrincipalCache<String> c =
                     cache != null ? cache : new SecretsKmsCrypto.PrincipalCache<>(null, 60_000L);
             if (smClient != null && kmsClient != null) {
-                return new SecretsKmsBridgeClient(smClient, kmsClient, null, false, projectId, mode, boundActor, c);
+                return new SecretsKmsBridgeClient(smClient, kmsClient, null, false, resolvedProjectId, mode, boundActor, c);
             }
             CredentialsProvider cp = resolveOfflineSafeCredentials();
             ManagedChannel ch = null;
@@ -241,7 +253,7 @@ public final class SecretsKmsBridgeClient extends BridgeClient<SecretManagerServ
                 KeyManagementServiceClient kms = kmsClient != null
                         ? kmsClient
                         : KeyManagementServiceClient.create(kmsSet.build());
-                return new SecretsKmsBridgeClient(sm, kms, ch, true, projectId, mode, boundActor, c);
+                return new SecretsKmsBridgeClient(sm, kms, ch, true, resolvedProjectId, mode, boundActor, c);
             } catch (IOException e) {
                 if (ch != null) {
                     ch.shutdownNow();

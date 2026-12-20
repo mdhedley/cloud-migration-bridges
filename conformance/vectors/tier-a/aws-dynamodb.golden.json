@@ -98,5 +98,200 @@
         "expectError": true
       }
     ]
+  },
+  "staleMetaCases": [
+    {
+      "name": "stale_big_num_edited_to_string",
+      "fields": {
+        "PK": "ORD#stale-1",
+        "amount": "updated-by-native-writer",
+        "_ddb_meta": {
+          "big_nums": {
+            "amount": "123456789012345678901234567890.123456"
+          }
+        }
+      },
+      "expectedItem": {
+        "PK": { "S": "ORD#stale-1" },
+        "amount": { "S": "updated-by-native-writer" }
+      }
+    },
+    {
+      "name": "stale_big_num_edited_to_int",
+      "fields": {
+        "PK": "ORD#stale-2",
+        "amount": 42,
+        "_ddb_meta": {
+          "big_nums": {
+            "amount": "999999999999999999999999999999"
+          }
+        }
+      },
+      "expectedItem": {
+        "PK": { "S": "ORD#stale-2" },
+        "amount": { "N": "42" }
+      }
+    },
+    {
+      "name": "stale_ss_edited_to_string",
+      "fields": {
+        "PK": "ORD#stale-3",
+        "tags": "plain-string-not-set",
+        "_ddb_meta": {
+          "sets": {
+            "tags": "SS"
+          }
+        }
+      },
+      "expectedItem": {
+        "PK": { "S": "ORD#stale-3" },
+        "tags": { "S": "plain-string-not-set" }
+      }
+    },
+    {
+      "name": "stale_ss_edited_to_number",
+      "fields": {
+        "PK": "ORD#stale-4",
+        "tags": 123,
+        "_ddb_meta": {
+          "sets": {
+            "tags": "SS"
+          }
+        }
+      },
+      "expectedItem": {
+        "PK": { "S": "ORD#stale-4" },
+        "tags": { "N": "123" }
+      }
+    },
+    {
+      "name": "stale_ss_edited_to_mixed_list",
+      "fields": {
+        "PK": "ORD#stale-5",
+        "tags": ["alpha", 7],
+        "_ddb_meta": {
+          "sets": {
+            "tags": "SS"
+          }
+        }
+      },
+      "expectedItem": {
+        "PK": { "S": "ORD#stale-5" },
+        "tags": { "L": [{ "S": "alpha" }, { "N": "7" }] }
+      }
+    },
+    {
+      "name": "stale_ns_exact_edited_values",
+      "fields": {
+        "PK": "ORD#stale-6",
+        "scores": [99, 100],
+        "_ddb_meta": {
+          "sets": {
+            "scores": "NS"
+          },
+          "ns_exact": {
+            "scores": ["1.50", "2"]
+          }
+        }
+      },
+      "expectedItem": {
+        "PK": { "S": "ORD#stale-6" },
+        "scores": { "NS": ["99", "100"] }
+      }
+    },
+    {
+      "name": "stale_ns_exact_length_changed",
+      "fields": {
+        "PK": "ORD#stale-7",
+        "scores": ["1.50", 2, 3],
+        "_ddb_meta": {
+          "sets": {
+            "scores": "NS"
+          },
+          "ns_exact": {
+            "scores": ["1.50", "2"]
+          }
+        }
+      },
+      "expectedItem": {
+        "PK": { "S": "ORD#stale-7" },
+        "scores": { "NS": ["1.50", "2", "3"] }
+      }
+    },
+    {
+      "name": "stale_ns_edited_to_string",
+      "fields": {
+        "PK": "ORD#stale-8",
+        "scores": "not-a-number-set",
+        "_ddb_meta": {
+          "sets": {
+            "scores": "NS"
+          },
+          "ns_exact": {
+            "scores": ["1.50", "2"]
+          }
+        }
+      },
+      "expectedItem": {
+        "PK": { "S": "ORD#stale-8" },
+        "scores": { "S": "not-a-number-set" }
+      }
+    },
+    {
+      "name": "stale_bs_edited_to_string",
+      "fields": {
+        "PK": "ORD#stale-9",
+        "blobs": "plain-text",
+        "_ddb_meta": {
+          "sets": {
+            "blobs": "BS"
+          }
+        }
+      },
+      "expectedItem": {
+        "PK": { "S": "ORD#stale-9" },
+        "blobs": { "S": "plain-text" }
+      }
+    }
+  ],
+  "setDedupCases": [
+    {
+      "name": "ss_ns_bs_dedup",
+      "inputItem": {
+        "PK": { "S": "ORD#dedup-1" },
+        "tags": { "SS": ["beta", "alpha", "beta", "alpha"] },
+        "scores": { "NS": ["10", "2.5", "10", "2.50"] },
+        "blobs": { "BS": ["AQI=", "AwQ=", "AQI="] }
+      },
+      "expectedItem": {
+        "PK": { "S": "ORD#dedup-1" },
+        "tags": { "SS": ["alpha", "beta"] },
+        "scores": { "NS": ["10", "2.5"] },
+        "blobs": { "BS": ["AQI=", "AwQ="] }
+      }
+    }
+  ],
+  "floatFormattingCases": [
+    { "name": "zero", "value": 0.0, "expected": "0" },
+    { "name": "small_int_float", "value": 42.0, "expected": "42" },
+    { "name": "short_decimal", "value": 19.99, "expected": "19.99" },
+    { "name": "negative_decimal", "value": -42.5, "expected": "-42.5" },
+    { "name": "hundred_thousand", "value": 100000.0, "expected": "100000" },
+    { "name": "one_million_g", "value": 1000000.0, "expected": "1e+06" },
+    { "name": "million_half_g", "value": 1234567.5, "expected": "1.2345675e+06" },
+    { "name": "ten_million_half_g", "value": 10000000.5, "expected": "1.00000005e+07" },
+    { "name": "ten_thousandth_fixed", "value": 0.0001, "expected": "0.0001" },
+    { "name": "hundred_thousandth_g", "value": 0.00001, "expected": "1e-05" },
+    { "name": "one_millionth_g", "value": 0.000001, "expected": "1e-06" },
+    { "name": "pi_17char", "value": 3.141592653589793, "expected": "3.141592653589793" },
+    { "name": "large_sci_e20", "value": 1e20, "expected": "1e+20" }
+  ],
+  "floatRoundTripItem": {
+    "PK": { "S": "ORD#flt-1" },
+    "plainBigDec": { "N": "1234567.5" },
+    "sciNeg": { "N": "1e-06" },
+    "sciPos": { "N": "1e+06" },
+    "pi": { "N": "3.141592653589793" },
+    "millionInt": { "N": "1000000" }
   }
 }

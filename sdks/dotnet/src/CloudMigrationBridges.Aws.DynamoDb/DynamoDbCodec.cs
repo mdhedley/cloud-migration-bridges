@@ -282,32 +282,118 @@ public static partial class DynamoDbCodec
         throw new ValidationException("Unsupported strict AttributeValue JSON");
     }
 
-    private static string DoubleToFixedPlain(double d)
+    public static string FormatFloatGoG(double d)
     {
-        var s = d.ToString("G", CultureInfo.InvariantCulture);
-        var eIdx = s.IndexOfAny(['e', 'E']);
-        if (eIdx < 0) return s;
+        if (double.IsNaN(d)) return "NaN";
+        if (double.IsInfinity(d)) return d > 0 ? "+Inf" : "-Inf";
+        if (d == 0.0d) return "0";
 
-        var neg = s.StartsWith('-');
-        var body = neg ? s[1..eIdx] : s[..eIdx];
-        var dot = body.IndexOf('.');
-        var mant = dot >= 0 ? body[..dot] + body[(dot + 1)..] : body;
-        var intDigits = dot >= 0 ? dot : body.Length;
-        var exp = int.Parse(s[(eIdx + 1)..], CultureInfo.InvariantCulture) + intDigits;
-        string plain;
-        if (exp <= 0)
+        bool neg = d < 0.0d;
+        string s = Math.Abs(d).ToString("G", CultureInfo.InvariantCulture);
+        int expAdjust = 0;
+        int eIdx = s.IndexOfAny(['e', 'E']);
+        string mantissa;
+        if (eIdx >= 0)
         {
-            plain = $"0.{new string('0', -exp)}{mant}";
-        }
-        else if (exp >= mant.Length)
-        {
-            plain = $"{mant}{new string('0', exp - mant.Length)}";
+            expAdjust = int.Parse(s[(eIdx + 1)..], CultureInfo.InvariantCulture);
+            mantissa = s[..eIdx];
         }
         else
         {
-            plain = $"{mant[..exp]}.{mant[exp..]}";
+            mantissa = s;
         }
-        return neg ? $"-{plain}" : plain;
+        int dotIdx = mantissa.IndexOf('.');
+        int intLen = dotIdx >= 0 ? dotIdx : mantissa.Length;
+        string combined = dotIdx >= 0 ? mantissa[..dotIdx] + mantissa[(dotIdx + 1)..] : mantissa;
+        int lead = 0;
+        while (lead < combined.Length && combined[lead] == '0') lead++;
+        int exp = expAdjust + intLen - lead - 1;
+        string digits = combined[lead..].TrimEnd('0');
+        string sign = neg ? "-" : "";
+
+        if (exp < -4 || exp >= 6)
+        {
+            string mant = digits.Length == 1 ? digits : $"{digits[0]}.{digits[1..]}";
+            string expSign = exp >= 0 ? "+" : "-";
+            return $"{sign}{mant}e{expSign}{Math.Abs(exp):D2}";
+        }
+        if (exp < 0)
+        {
+            return $"{sign}0.{new string('0', -exp - 1)}{digits}";
+        }
+        if (exp + 1 >= digits.Length)
+        {
+            return $"{sign}{digits}{new string('0', exp + 1 - digits.Length)}";
+        }
+        return $"{sign}{digits[..(exp + 1)]}.{digits[(exp + 1)..]}";
+    }
+
+    private static List<string> DedupNumericStrings(IEnumerable<string> values)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var outList = new List<string>();
+        foreach (var raw in values)
+        {
+            string key;
+            try
+            {
+                key = EncodeElen(raw);
+            }
+            catch (ValidationException)
+            {
+                key = raw;
+            }
+            if (seen.Add(key))
+            {
+                outList.Add(raw);
+            }
+        }
+        return outList;
+    }
+
+    private static List<byte[]> DedupByteArrays(IEnumerable<byte[]> values)
+    {
+        var outList = new List<byte[]>();
+        foreach (var b in values)
+        {
+            bool found = false;
+            foreach (var existing in outList)
+            {
+                if (existing.AsSpan().SequenceEqual(b))
+                {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found)
+            {
+                outList.Add(b.ToArray());
+            }
+        }
+        return outList;
+    }
+
+    private static bool NsExactMatchesLive(IReadOnlyList<string> exact, IReadOnlyList<string> liveNums, IReadOnlyList<bool> liveIsStr)
+    {
+        if (exact.Count == 0 || exact.Count != liveNums.Count) return false;
+        for (int i = 0; i < exact.Count; i++)
+        {
+            if (liveIsStr[i])
+            {
+                if (!string.Equals(liveNums[i], exact[i], StringComparison.Ordinal)) return false;
+                continue;
+            }
+            try
+            {
+                if (!string.Equals(EncodeElen(exact[i]), EncodeElen(liveNums[i]), StringComparison.Ordinal))
+                    return false;
+            }
+            catch (ValidationException)
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static object? EncodeNativeNumber(string raw)
@@ -318,10 +404,10 @@ public static partial class DynamoDbCodec
         {
             return parsed;
         }
-        if (raw.Contains('.') && !raw.Contains('e') && !raw.Contains('E') && raw.Length <= 15
+        if ((raw.Contains('.') || raw.Contains('e') || raw.Contains('E'))
             && double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var d)
             && double.IsFinite(d)
-            && DoubleToFixedPlain(d) == raw)
+            && FormatFloatGoG(d) == raw)
         {
             return d;
         }
@@ -372,13 +458,13 @@ public static partial class DynamoDbCodec
             case DynamoAttributeType.Ns:
             {
                 meta.Sets[path] = "NS";
-                var dedup = av.Ns!.Distinct(StringComparer.Ordinal).ToList();
+                var dedup = DedupNumericStrings(av.Ns!);
                 meta.NsExact[path] = dedup;
                 return dedup.Select(r => EncodeNativeNumber(r) ?? r).ToList();
             }
             case DynamoAttributeType.Bs:
                 meta.Sets[path] = "BS";
-                return av.Bs!.Select(Blob.CopyFrom).ToList();
+                return DedupByteArrays(av.Bs!).Select(Blob.CopyFrom).ToList();
             default:
                 return null;
         }
@@ -388,32 +474,93 @@ public static partial class DynamoDbCodec
     {
         if (meta.Sets.TryGetValue(path, out var setType))
         {
-            if (setType == "SS" && val is IEnumerable<object?> ssList)
+            if (setType == "SS" && val is System.Collections.IEnumerable ssEnum && val is not string && val is not byte[] && val is not System.Collections.IDictionary)
             {
-                return DynamoAttributeValue.FromSs(ssList.Select(x => x?.ToString() ?? "").OrderBy(x => x, StringComparer.Ordinal));
+                var ss = new List<string>();
+                bool allStrings = true;
+                foreach (var el in ssEnum)
+                {
+                    if (el is not string s)
+                    {
+                        allStrings = false;
+                        break;
+                    }
+                    ss.Add(s);
+                }
+                if (allStrings && ss.Count > 0)
+                {
+                    return DynamoAttributeValue.FromSs(ss.Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal));
+                }
             }
-            if (setType == "NS")
+            if (setType == "NS" && val is System.Collections.IEnumerable nsEnum && val is not string && val is not byte[] && val is not System.Collections.IDictionary)
             {
-                if (meta.NsExact.TryGetValue(path, out var exact) && exact.Count > 0)
+                var liveNums = new List<string>();
+                var liveIsStr = new List<bool>();
+                bool allNums = true;
+                foreach (var el in nsEnum)
                 {
-                    return DynamoAttributeValue.FromNs(exact);
+                    switch (el)
+                    {
+                        case long l:
+                            liveNums.Add(l.ToString(CultureInfo.InvariantCulture));
+                            liveIsStr.Add(false);
+                            break;
+                        case int i:
+                            liveNums.Add(i.ToString(CultureInfo.InvariantCulture));
+                            liveIsStr.Add(false);
+                            break;
+                        case double d when double.IsFinite(d):
+                            liveNums.Add(FormatFloatGoG(d));
+                            liveIsStr.Add(false);
+                            break;
+                        case float f when float.IsFinite(f):
+                            liveNums.Add(FormatFloatGoG(f));
+                            liveIsStr.Add(false);
+                            break;
+                        case decimal dec:
+                            liveNums.Add(dec.ToString(CultureInfo.InvariantCulture));
+                            liveIsStr.Add(false);
+                            break;
+                        case string s when NumRegex().IsMatch(s.Trim()):
+                            liveNums.Add(s);
+                            liveIsStr.Add(true);
+                            break;
+                        default:
+                            allNums = false;
+                            break;
+                    }
+                    if (!allNums) break;
                 }
-                if (val is IEnumerable<object?> nsList)
+                if (allNums && liveNums.Count > 0)
                 {
-                    return DynamoAttributeValue.FromNs(nsList.Select(FormatNumber));
+                    if (meta.NsExact.TryGetValue(path, out var exact) && NsExactMatchesLive(exact, liveNums, liveIsStr))
+                    {
+                        return DynamoAttributeValue.FromNs(DedupNumericStrings(exact));
+                    }
+                    return DynamoAttributeValue.FromNs(DedupNumericStrings(liveNums));
                 }
             }
-            if (setType == "BS" && val is System.Collections.IEnumerable bsList && val is not string && val is not byte[])
+            if (setType == "BS" && val is System.Collections.IEnumerable bsList && val is not string && val is not byte[] && val is not System.Collections.IDictionary)
             {
                 var bytesList = new List<byte[]>();
+                bool allBytes = true;
                 foreach (var el in bsList)
                 {
-                    bytesList.Add(ExtractBytes(el));
+                    if (el is Blob blob) bytesList.Add(blob.ByteString.ToByteArray());
+                    else if (el is byte[] raw) bytesList.Add(raw);
+                    else
+                    {
+                        allBytes = false;
+                        break;
+                    }
                 }
-                return DynamoAttributeValue.FromBs(bytesList);
+                if (allBytes && bytesList.Count > 0)
+                {
+                    return DynamoAttributeValue.FromBs(DedupByteArrays(bytesList));
+                }
             }
         }
-        if (meta.BigNums.TryGetValue(path, out var bigNum))
+        if (meta.BigNums.TryGetValue(path, out var bigNum) && val is string bigStr && bigStr == bigNum)
         {
             return DynamoAttributeValue.FromN(bigNum);
         }
@@ -424,7 +571,8 @@ public static partial class DynamoDbCodec
             bool b => DynamoAttributeValue.FromBool(b),
             long l => DynamoAttributeValue.FromN(l.ToString(CultureInfo.InvariantCulture)),
             int i => DynamoAttributeValue.FromN(i.ToString(CultureInfo.InvariantCulture)),
-            double d => DynamoAttributeValue.FromN(FormatNumber(d)),
+            double d => DynamoAttributeValue.FromN(FormatFloatGoG(d)),
+            float f => DynamoAttributeValue.FromN(FormatFloatGoG(f)),
             decimal dec => DynamoAttributeValue.FromN(dec.ToString(CultureInfo.InvariantCulture)),
             Blob blob => DynamoAttributeValue.FromB(blob.ByteString.ToByteArray()),
             byte[] bytes => DynamoAttributeValue.FromB(bytes),
@@ -436,20 +584,4 @@ public static partial class DynamoDbCodec
             _ => DynamoAttributeValue.FromS(val.ToString() ?? ""),
         };
     }
-
-    private static string FormatNumber(object? n)
-    {
-        if (n is double d)
-        {
-            return d.ToString("G", CultureInfo.InvariantCulture);
-        }
-        return Convert.ToString(n, CultureInfo.InvariantCulture) ?? "0";
-    }
-
-    private static byte[] ExtractBytes(object? o) => o switch
-    {
-        Blob blob => blob.ByteString.ToByteArray(),
-        byte[] raw => raw,
-        _ => [],
-    };
 }

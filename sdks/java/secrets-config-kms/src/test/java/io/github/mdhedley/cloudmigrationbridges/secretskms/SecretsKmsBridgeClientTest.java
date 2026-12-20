@@ -58,7 +58,7 @@ class SecretsKmsBridgeClientTest {
             public void close() {}
         };
         root.addHandler(capture);
-        try (SecretsKmsBridgeClient client = SecretsKmsBridgeClient.builder().build()) {
+        try (SecretsKmsBridgeClient client = SecretsKmsBridgeClient.builder().projectId("test-project").build()) {
             SecretsKmsBridgeClient denied = client.forAuditActor(
                     AuditActor.builder().actor("tenant-b-denied@corp.com").build());
             assertThrows(SecurityException.class, () -> denied.getSecretValue("e2e/tenant-a-secret"));
@@ -66,5 +66,12 @@ class SecretsKmsBridgeClientTest {
             root.removeHandler(capture);
         }
         assertTrue(severe.isEmpty(), "Expected 0 SEVERE logs, got " + severe.size());
+    }
+
+    @Test
+    void builderRequiresProjectIdWhenNotConfigured() {
+        if (System.getenv("GOOGLE_CLOUD_PROJECT") == null && System.getenv("GCP_PROJECT") == null) {
+            assertThrows(IllegalArgumentException.class, () -> SecretsKmsBridgeClient.builder().build());
+        }
     }
 }

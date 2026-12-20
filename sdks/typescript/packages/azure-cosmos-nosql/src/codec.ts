@@ -101,9 +101,59 @@ export function formatAzureTableEtag(gen: bigint): string {
   return `"0x${masked.toString(16).toUpperCase().padStart(16, "0")}"`;
 }
 
+function encodeRidBytes(raw: Uint8Array): string {
+  // Azure Cosmos ResourceId strings use standard padded Base64 with '/' replaced by '-'.
+  return Buffer.from(raw).toString("base64").replace(/\//g, "-");
+}
+
+function ridDbBytes(db: string): Uint8Array {
+  const h = crypto.createHash("sha256").update(`db\0${db}`).digest();
+  const b = Uint8Array.from(h.subarray(0, 4));
+  b[0] = (b[0] ?? 0) | 1; // non-zero database id
+  b[3] = (b[3] ?? 0) & 0x7f; // positive int32 in little-endian
+  return b;
+}
+
+function ridCollBytes(db: string, coll: string): Uint8Array {
+  const h = crypto.createHash("sha256").update(`coll\0${db}\0${coll}`).digest();
+  const b = Uint8Array.from(h.subarray(0, 4));
+  b[0] = (b[0] ?? 0) | 0x81; // non-zero with DocumentCollection flag bit
+  return b;
+}
+
+function ridDocBytes(db: string, coll: string, docId: string): Uint8Array {
+  const h = crypto.createHash("sha256").update(`doc\0${db}\0${coll}\0${docId}`).digest();
+  const b = Uint8Array.from(h.subarray(0, 8));
+  b[0] = (b[0] ?? 0) | 1;
+  b[7] = (b[7] ?? 0) & 0x0f; // top nibble 0x0 denotes Document in Cosmos ResourceId
+  return b;
+}
+
 export function deterministicRid(...parts: string[]): string {
+  if (parts.length >= 2 && parts[0] === "db") {
+    return encodeRidBytes(ridDbBytes(parts[1] ?? ""));
+  }
+  if (parts.length >= 3 && parts[0] === "coll") {
+    const raw = new Uint8Array(8);
+    raw.set(ridDbBytes(parts[1] ?? ""), 0);
+    raw.set(ridCollBytes(parts[1] ?? "", parts[2] ?? ""), 4);
+    return encodeRidBytes(raw);
+  }
+  if (parts.length >= 4 && parts[0] === "doc") {
+    const raw = new Uint8Array(16);
+    raw.set(ridDbBytes(parts[1] ?? ""), 0);
+    raw.set(ridCollBytes(parts[1] ?? "", parts[2] ?? ""), 4);
+    raw.set(ridDocBytes(parts[1] ?? "", parts[2] ?? "", parts[3] ?? ""), 8);
+    return encodeRidBytes(raw);
+  }
   const digest = crypto.createHash("sha256").update(parts.join("\0")).digest();
-  return digest.subarray(0, 9).toString("base64url");
+  const raw = Uint8Array.from(digest.subarray(0, 16));
+  raw[0] = (raw[0] ?? 0) | 1;
+  raw[3] = (raw[3] ?? 0) & 0x7f;
+  raw[4] = (raw[4] ?? 0) | 0x81;
+  raw[8] = (raw[8] ?? 0) | 1;
+  raw[15] = (raw[15] ?? 0) & 0x0f;
+  return encodeRidBytes(raw);
 }
 
 export function stripSystemFields(doc: Record<string, unknown>): Record<string, unknown> {

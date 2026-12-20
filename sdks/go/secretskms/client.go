@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -239,8 +240,15 @@ func NewClient(sm *secretmanager.Client, kmsClient *kms.KeyManagementClient, pro
 	if err != nil {
 		return nil, err
 	}
+	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
-		projectID = "e2e-project"
+		projectID = strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_PROJECT"))
+	}
+	if projectID == "" {
+		projectID = strings.TrimSpace(os.Getenv("GCP_PROJECT"))
+	}
+	if projectID == "" {
+		return nil, errors.New("secretskms: projectID is required (pass projectID or set GOOGLE_CLOUD_PROJECT)")
 	}
 	if cache == nil {
 		cache = NewPrincipalCache(nil, 60*time.Second)

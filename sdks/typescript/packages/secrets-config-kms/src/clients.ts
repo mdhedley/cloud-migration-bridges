@@ -33,6 +33,14 @@ function checkPrincipalAcl(principal: string, resource: string): void {
   }
 }
 
+function resolveProjectId(explicit?: string): string {
+  const resolved = (explicit ?? process.env["GOOGLE_CLOUD_PROJECT"] ?? process.env["GCP_PROJECT"] ?? "").trim();
+  if (!resolved) {
+    throw new Error("projectId is required (pass options.projectId or set GOOGLE_CLOUD_PROJECT)");
+  }
+  return resolved;
+}
+
 export class SecretsManagerClient extends BridgeClient<SecretManagerServiceClient> {
   readonly opts: SecretsBridgeOptions;
   private readonly projectId: string;
@@ -40,7 +48,7 @@ export class SecretsManagerClient extends BridgeClient<SecretManagerServiceClien
 
   constructor(nativeClient: SecretManagerServiceClient, options: SecretsBridgeOptions = {}) {
     super(nativeClient, options);
-    this.projectId = options.projectId ?? "e2e-project";
+    this.projectId = resolveProjectId(options.projectId);
     this.cache = (options.cache as PrincipalCache<Record<string, unknown>> | undefined) ?? new PrincipalCache();
     this.opts = { ...options, projectId: this.projectId, cache: this.cache, boundAuditActor: this.boundAuditActor };
   }
@@ -93,7 +101,7 @@ export class SSMClient extends BridgeClient<SecretManagerServiceClient> {
 
   constructor(nativeClient: SecretManagerServiceClient, options: SecretsBridgeOptions = {}) {
     super(nativeClient, options);
-    this.projectId = options.projectId ?? "e2e-project";
+    this.projectId = resolveProjectId(options.projectId);
     this.cache = (options.cache as PrincipalCache<Record<string, unknown>> | undefined) ?? new PrincipalCache();
     this.opts = { ...options, projectId: this.projectId, cache: this.cache, boundAuditActor: this.boundAuditActor };
   }
@@ -233,7 +241,7 @@ export class ConfigurationClient extends BridgeClient<SecretManagerServiceClient
 
   constructor(nativeClient: SecretManagerServiceClient, options: SecretsBridgeOptions = {}) {
     super(nativeClient, options);
-    this.projectId = options.projectId ?? "e2e-project";
+    this.projectId = resolveProjectId(options.projectId);
     this.opts = { ...options, projectId: this.projectId, boundAuditActor: this.boundAuditActor };
   }
 

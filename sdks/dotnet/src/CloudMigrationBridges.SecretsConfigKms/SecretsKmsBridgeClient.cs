@@ -15,29 +15,46 @@ public sealed class SecretsKmsBridgeClient : BridgeClient<SecretManagerServiceCl
     public SecretsKmsBridgeClient(
         SecretManagerServiceClient smClient,
         KeyManagementServiceClient kmsClient,
-        string projectId = "e2e-project",
+        string? projectId = null,
         PrincipalCache<string>? cache = null,
         SchemaMode schemaMode = SchemaMode.BilingualNative,
         AuditActor? boundAuditActor = null)
         : base(smClient, schemaMode, boundAuditActor)
     {
         NativeKmsClient = kmsClient ?? throw new ArgumentNullException(nameof(kmsClient));
-        _projectId = projectId;
+        string? resolved = string.IsNullOrWhiteSpace(projectId)
+            ? Environment.GetEnvironmentVariable("GOOGLE_CLOUD_PROJECT")
+              ?? Environment.GetEnvironmentVariable("GCP_PROJECT")
+            : projectId;
+        if (string.IsNullOrWhiteSpace(resolved))
+        {
+            throw new ArgumentException("projectId is required (pass projectId or set GOOGLE_CLOUD_PROJECT)", nameof(projectId));
+        }
+        _projectId = resolved.Trim();
         _cache = cache ?? new PrincipalCache<string>();
     }
 
     public static SecretsKmsBridgeClient CreateOfflineUnauthenticated(
-        string projectId = "e2e-project",
+        string projectId,
+        string endpoint,
         AuditActor? boundAuditActor = null)
     {
+        if (string.IsNullOrWhiteSpace(projectId))
+        {
+            throw new ArgumentException("projectId is required", nameof(projectId));
+        }
+        if (string.IsNullOrWhiteSpace(endpoint))
+        {
+            throw new ArgumentException("endpoint is required", nameof(endpoint));
+        }
         var sm = new SecretManagerServiceClientBuilder
         {
-            Endpoint = "127.0.0.1:1",
+            Endpoint = endpoint,
             ChannelCredentials = ChannelCredentials.Insecure,
         }.Build();
         var kms = new KeyManagementServiceClientBuilder
         {
-            Endpoint = "127.0.0.1:1",
+            Endpoint = endpoint,
             ChannelCredentials = ChannelCredentials.Insecure,
         }.Build();
         return new SecretsKmsBridgeClient(sm, kms, projectId, boundAuditActor: boundAuditActor);
