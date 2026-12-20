@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -292,16 +293,19 @@ func isCallbackTerminatedLocked(rec *ExecutionRecord) bool {
 // ClaimCallback atomically verifies token metadata and terminal/replay state and
 // marks the execution's callback in-flight so concurrent or replayed callbacks fail closed.
 func (s *ExecutionStore) ClaimCallback(tok TokenPayload) (*ExecutionRecord, error) {
+	if !tok.Sealed {
+		return nil, invalidTokenErr("Invalid Token: unsealed taskToken rejected")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, ok := s.byARN[tok.ExecARN]
 	if !ok {
 		return nil, invalidTokenErr("Invalid Token: execution not found for taskToken")
 	}
-	if tok.CallbackURL != "" && tok.CallbackURL != rec.CallbackURL {
+	if subtle.ConstantTimeCompare([]byte(tok.CallbackURL), []byte(rec.CallbackURL)) != 1 {
 		return nil, invalidTokenErr("Invalid Token: callbackUrl mismatch")
 	}
-	if tok.CallbackID != "" && rec.CallbackID != "" && tok.CallbackID != rec.CallbackID {
+	if subtle.ConstantTimeCompare([]byte(tok.CallbackID), []byte(rec.CallbackID)) != 1 {
 		return nil, invalidTokenErr("Invalid Token: callbackId mismatch")
 	}
 	if isCallbackTerminatedLocked(rec) || rec.CallbackInFlight {

@@ -54,7 +54,7 @@ func NewMemoryBackend(cfg Config) *MemoryBackend {
 	return &MemoryBackend{
 		cfg:           cfg,
 		store:         NewExecutionStore(cfg.IdempotencyTTL),
-		codec:         NewTaskTokenCodec(cfg.TaskTokenSecret),
+		codec:         NewTaskTokenCodecWithOptions(cfg.TaskTokenSecret, cfg.TaskTokenTTL, nil),
 		stateMachines: sms,
 	}
 }

@@ -1886,7 +1886,7 @@ func TestSTSBrokerDirectConflictAndPassthroughActorDefense(t *testing.T) {
 
 func TestJWKSVerifierOptInTestHMACSecret(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	secret := []byte("e2e-test-hmac-secret")
+	secret := []byte("e2e-test-hmac-secret-0123456789abcdef")
 
 	v, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
 		AllowedIssuers:   []string{"https://issuer.e2e.local"},
@@ -1942,13 +1942,26 @@ func TestJWKSVerifierOptInTestHMACSecret(t *testing.T) {
 	if _, err := v.Verify(context.Background(), signHS("HS256", "e2e-test-key", secret, expClaims)); !errors.Is(err, auth.ErrExpiredToken) {
 		t.Errorf("expired HS256 err = %v, want ErrExpiredToken", err)
 	}
-	if _, err := v.Verify(context.Background(), signHS("RS256", "unknown-rsa-kid", secret, validClaims)); !errors.Is(err, auth.ErrUnknownKeyID) {
-		t.Errorf("RS256 without JWKS err = %v, want ErrUnknownKeyID", err)
+	if _, err := v.Verify(context.Background(), signHS("RS256", "unknown-rsa-kid", secret, validClaims)); !errors.Is(err, auth.ErrUnsupportedAlgorithm) {
+		t.Errorf("RS256 without JWKS err = %v, want ErrUnsupportedAlgorithm", err)
+	}
+	if _, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
+		JWKSURI:        "https://idp.example.com/.well-known/jwks.json",
+		TestHMACSecret: secret,
+		TestHMACKeyID:  "e2e-test-key",
+	}); err == nil {
+		t.Errorf("expected coexistence of JWKSURI and TestHMACSecret to fail closed")
+	}
+	if _, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
+		TestHMACSecret: []byte("too-short"),
+		TestHMACKeyID:  "e2e-test-key",
+	}); err == nil {
+		t.Errorf("expected short TestHMACSecret (<32 bytes) to fail closed")
 	}
 }
 
 func TestCosmosAADAuthorizationFederated(t *testing.T) {
-	secret := []byte("e2e-test-hmac-secret")
+	secret := []byte("e2e-test-hmac-secret-0123456789abcdef")
 	now := time.Now().UTC()
 	v, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
 		AllowedIssuers:   []string{"https://issuer.e2e.local"},
@@ -2077,7 +2090,7 @@ func TestAzureOpenAIAPIKeyAndBedrockAuthErrors(t *testing.T) {
 }
 
 func TestMultiHeaderAuthorizationSmugglingAndCosmosAADOrder(t *testing.T) {
-	secret := []byte("e2e-test-hmac-secret")
+	secret := []byte("e2e-test-hmac-secret-0123456789abcdef")
 	now := time.Now().UTC()
 	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
 		AllowedIssuers:   []string{"https://issuer.e2e.local"},

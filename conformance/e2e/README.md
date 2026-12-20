@@ -46,7 +46,7 @@ When running all 15 bridges + `mockgcp` simultaneously (via `make test-e2e` / [r
   - `ENABLE_PAGEBLOB_PROFILE=true` *(enables Azure PageBlob profile on `azure-blob-storage`)*
   - `BRIDGE_SEED_E2E_TOPOLOGY=true` *(seeds `alice@corp.com` and E2E fixtures when `AUTO_PROVISION_DEV=false`)*
   - `OIDC_JWKS_URI=http://127.0.0.1:8094/jwks.json` *(RS256 OIDC verification against `identity-cognito-entra`)*
-  - `BRIDGE_E2E_TEST_JWT_SECRET=e2e-test-hmac-secret` *(enables HS256 test JWT assertions alongside `OIDC_JWKS_URI`)*
+  - `BRIDGE_E2E_TEST_JWT_SECRET=e2e-test-hmac-secret-0123456789abcdef` *(enables loopback HS256 test JWT assertions in `-tags e2etest` builds alongside `OIDC_JWKS_URI`)*
   - `AZURE_STORAGE_ACCOUNT=e2e`
   - `MOCKGCP_ENDPOINT=http://127.0.0.1:8099`
 

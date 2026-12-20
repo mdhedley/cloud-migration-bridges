@@ -51,6 +51,9 @@ func NewHandler(cfg Config, dispatcher *Dispatcher, faultChecker *bridgeboot.Fau
 		faultChecker: faultChecker,
 		httpClient: &http.Client{
 			Timeout: 30 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 		},
 	}
 }
@@ -1226,6 +1229,39 @@ func (h *Handler) handleAzureShim(w http.ResponseWriter, r *http.Request, path s
 	}
 }
 
+func hopByHopHeaderSet(h http.Header) map[string]struct{} {
+	out := map[string]struct{}{
+		"connection":          {},
+		"keep-alive":          {},
+		"proxy-authenticate":  {},
+		"proxy-authorization": {},
+		"te":                  {},
+		"trailer":             {},
+		"transfer-encoding":   {},
+		"upgrade":             {},
+	}
+	for _, connVal := range h.Values("Connection") {
+		for _, tok := range strings.Split(connVal, ",") {
+			if k := strings.ToLower(strings.TrimSpace(tok)); k != "" {
+				out[k] = struct{}{}
+			}
+		}
+	}
+	return out
+}
+
+func isStrippedInboundProxyHeader(lowerKey string, hop map[string]struct{}) bool {
+	if _, ok := hop[lowerKey]; ok {
+		return true
+	}
+	switch lowerKey {
+	case "authorization", "cookie", "x-bridge-actor-token", "x-forwarded-for", "x-forwarded-proto", "x-forwarded-host":
+		return true
+	default:
+		return false
+	}
+}
+
 func (h *Handler) proxyAzureUpstream(w http.ResponseWriter, r *http.Request, path string) {
 	targetPath := strings.TrimPrefix(path, "/_shim/azure")
 	if targetPath == "" {
@@ -1245,7 +1281,11 @@ func (h *Handler) proxyAzureUpstream(w http.ResponseWriter, r *http.Request, pat
 		h.writeCleanJSON(w, http.StatusBadGateway, map[string]string{"error": "invalid upstream request"})
 		return
 	}
+	inHop := hopByHopHeaderSet(r.Header)
 	for k, vals := range r.Header {
+		if isStrippedInboundProxyHeader(strings.ToLower(k), inHop) {
+			continue
+		}
 		for _, v := range vals {
 			req.Header.Add(k, v)
 		}
@@ -1256,7 +1296,11 @@ func (h *Handler) proxyAzureUpstream(w http.ResponseWriter, r *http.Request, pat
 		return
 	}
 	defer resp.Body.Close()
+	outHop := hopByHopHeaderSet(resp.Header)
 	for k, vals := range resp.Header {
+		if _, skip := outHop[strings.ToLower(k)]; skip {
+			continue
+		}
 		for _, v := range vals {
 			w.Header().Add(k, v)
 		}

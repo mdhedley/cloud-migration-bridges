@@ -24,6 +24,16 @@ import (
 )
 
 func newTestSKHandler(t *testing.T) (*Handler, string) {
+	return newTestSKHandlerWithOpts(t, nil, "")
+}
+
+type testAuthorizerFunc func(ctx context.Context, principal, action, resource string) error
+
+func (f testAuthorizerFunc) Authorize(ctx context.Context, principal, action, resource string) error {
+	return f(ctx, principal, action, resource)
+}
+
+func newTestSKHandlerWithOpts(t *testing.T, authz Authorizer, mode auth.AuthMode) (*Handler, string) {
 	t.Helper()
 	secret := "test-hmac-secret-for-secretskms-32b!"
 	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
@@ -42,6 +52,8 @@ func newTestSKHandler(t *testing.T) (*Handler, string) {
 		Backend:      backend,
 		JWKSVerifier: jwks,
 		OIDCIssuer:   "https://issuer.e2e.local",
+		Authorizer:   authz,
+		AuthMode:     mode,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +109,14 @@ func mintHMACJWT(t *testing.T, secret, email string) string {
 }
 
 func TestSecretsManagerSSMAndPrincipalCacheIsolation(t *testing.T) {
-	h, sec := newTestSKHandler(t)
+	h, sec := newTestSKHandlerWithOpts(t, testAuthorizerFunc(func(_ context.Context, principal, _, resource string) error {
+		lp := strings.ToLower(principal)
+		lr := strings.ToLower(resource)
+		if strings.Contains(lp, "denied") || (strings.Contains(lr, "tenant-a") && !strings.Contains(lp, "tenant-a")) {
+			return errAccessDenied
+		}
+		return nil
+	}), auth.AuthModeWorkloadPassthrough)
 	tokA := mintHMACJWT(t, sec, "tenant-a@corp.com")
 	tokB := mintHMACJWT(t, sec, "tenant-b-denied@corp.com")
 
@@ -628,7 +647,12 @@ func TestSecretsKMSRandomLengthAndDataKeyBytesBounds(t *testing.T) {
 }
 
 func TestSecretsKMSErrorOrigins(t *testing.T) {
-	h, secret := newTestSKHandler(t)
+	h, secret := newTestSKHandlerWithOpts(t, testAuthorizerFunc(func(_ context.Context, principal, _, _ string) error {
+		if strings.Contains(strings.ToLower(principal), "denied") {
+			return errAccessDenied
+		}
+		return nil
+	}), auth.AuthModeWorkloadPassthrough)
 
 	cases := []struct {
 		name       string
@@ -1143,5 +1167,50 @@ func TestDeleteSecretRecoveryWindowValidation(t *testing.T) {
 	wantMax := time.Now().Add(15 * 24 * time.Hour).Unix()
 	if delDoc.DeletionDate < wantMin || delDoc.DeletionDate > wantMax {
 		t.Fatalf("DeletionDate = %d, want in [%d, %d]", delDoc.DeletionDate, wantMin, wantMax)
+	}
+}
+
+func TestSecretsKMSAuthorizerFailClosedAndDelegatedBearer(t *testing.T) {
+	// 1. Without an authorizer, secret names containing "tenant-a" or "denied" are NOT blocked by production handler.
+	hNoAuthz, sec := newTestSKHandler(t)
+	tok := mintHMACJWT(t, sec, "analytics@corp.com")
+	rr := doAWSJSON(hNoAuthz, "secretsmanager.GetSecretValue", map[string]any{"SecretId": "e2e/tenant-a-secret"}, map[string]string{
+		"X-Bridge-Actor-Token": tok,
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GetSecretValue without local authorizer = %d body=%s, want 200", rr.Code, rr.Body.String())
+	}
+
+	// 2. With an authorizer, CreateSecret is also checked and denied cleanly.
+	hAuthz, sec2 := newTestSKHandlerWithOpts(t, testAuthorizerFunc(func(_ context.Context, principal, action, resource string) error {
+		if action == "secretsmanager.CreateSecret" && principal == "readonly@corp.com" {
+			return errAccessDenied
+		}
+		return nil
+	}), auth.AuthModeFederatedPrincipal)
+	rrDenyCreate := doAWSJSON(hAuthz, "secretsmanager.CreateSecret", map[string]any{
+		"Name":         "app/new-secret",
+		"SecretString": "v1",
+	}, map[string]string{"Authorization": "Bearer " + mintHMACJWT(t, sec2, "readonly@corp.com")})
+	if rrDenyCreate.Code != http.StatusForbidden {
+		t.Fatalf("CreateSecret denied = %d body=%s, want 403", rrDenyCreate.Code, rrDenyCreate.Body.String())
+	}
+
+	// 3. In FEDERATED_PRINCIPAL mode, missing principal fails closed (401) rather than falling back to anonymous.
+	rrNoAuth := doAWSJSON(hAuthz, "secretsmanager.ListSecrets", map[string]any{}, nil)
+	if rrNoAuth.Code != http.StatusUnauthorized {
+		t.Fatalf("ListSecrets without principal in FEDERATED_PRINCIPAL = %d body=%s, want 401", rrNoAuth.Code, rrNoAuth.Body.String())
+	}
+
+	// 4. RequireDelegatedBearer refuses falling back to bridge ADC tokenProvider.
+	backend := NewBackendWithConfig(context.Background(), BackendConfig{
+		LiveGCP:                true,
+		RequireDelegatedBearer: true,
+		TokenProvider: func(context.Context) (string, error) {
+			return "bridge-adc-token", nil
+		},
+	})
+	if _, _, err := backend.doGCPJSON(context.Background(), "https://secretmanager.googleapis.com", http.MethodGet, "/v1/projects/p/secrets", nil); !errors.Is(err, errAccessDenied) {
+		t.Fatalf("doGCPJSON without delegated bearer err = %v, want errAccessDenied", err)
 	}
 }

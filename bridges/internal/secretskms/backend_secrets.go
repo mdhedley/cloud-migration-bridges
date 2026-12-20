@@ -2,6 +2,7 @@ package secretskms
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"sort"
@@ -316,7 +317,11 @@ func (b *Backend) GetSecretValue(ctx context.Context, secretID, versionID, stage
 
 	// Exercise real mockgcp Secret Manager access path on cold load when stage == AWSCURRENT or default.
 	if b.mockGCPEndpoint != "" && (stage == "" || stage == "AWSCURRENT") && versionID == "" {
-		if remoteVal, err := b.mockGCPAccessSecretVersion(ctx, gcpID, "latest"); err == nil && remoteVal != "" {
+		remoteVal, err := b.mockGCPAccessSecretVersion(ctx, gcpID, "latest")
+		if errors.Is(err, errAccessDenied) {
+			return nil, err
+		}
+		if err == nil && remoteVal != "" {
 			val = remoteVal
 		}
 	}

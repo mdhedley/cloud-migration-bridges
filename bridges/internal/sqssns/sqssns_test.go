@@ -1834,3 +1834,64 @@ func TestPubSubDriverDeleteQueueCoherenceAndMultiReplica(t *testing.T) {
 	}
 	fps.mu.Unlock()
 }
+
+func TestSNSConfirmSubscriptionHMACSingleUseReverseOrder(t *testing.T) {
+	ctx := context.Background()
+	d, err := NewMemoryDriver(Config{
+		AWSRegion:          "us-east-1",
+		AWSAccountID:       "000000000000",
+		ConfirmTokenSecret: []byte("0123456789abcdef0123456789abcdef"),
+		ConfirmTokenTTL:    time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.CreateTopic(ctx, TopicSeed{Name: "orders"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	s1, err := d.Subscribe(ctx, "orders", "https", "https://one.example.com/hook", nil)
+	if err != nil || !s1.PendingConfirm || s1.ConfirmToken == "" {
+		t.Fatalf("Subscribe s1 = (%+v, %v), want PendingConfirm with token", s1, err)
+	}
+	s2, err := d.Subscribe(ctx, "orders", "https", "https://two.example.com/hook", nil)
+	if err != nil || !s2.PendingConfirm || s2.ConfirmToken == "" {
+		t.Fatalf("Subscribe s2 = (%+v, %v), want PendingConfirm with token", s2, err)
+	}
+
+	// Empty and forged tokens rejected.
+	if _, err := d.ConfirmSubscription(ctx, "orders", ""); err == nil {
+		t.Fatal("expected empty token to be rejected")
+	}
+	if _, err := d.ConfirmSubscription(ctx, "orders", "forged-token"); err == nil {
+		t.Fatal("expected forged token to be rejected")
+	}
+
+	// Confirm second subscription FIRST; first subscription must remain pending.
+	c2, err := d.ConfirmSubscription(ctx, "orders", s2.ConfirmToken)
+	if err != nil || c2.ARN != s2.ARN || c2.PendingConfirm {
+		t.Fatalf("ConfirmSubscription(s2) = (%+v, %v), want %s confirmed", c2, err, s2.ARN)
+	}
+	got1, _ := d.GetSubscription(ctx, s1.ARN)
+	if !got1.PendingConfirm {
+		t.Fatal("expected s1 to remain pending after confirming s2")
+	}
+
+	// Replaying s2 token must fail (single-use).
+	if _, err := d.ConfirmSubscription(ctx, "orders", s2.ConfirmToken); err == nil {
+		t.Fatal("expected replayed token to be rejected")
+	}
+
+	// Wrong topic must fail.
+	if _, err := d.CreateTopic(ctx, TopicSeed{Name: "other"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ConfirmSubscription(ctx, "other", s1.ConfirmToken); err == nil {
+		t.Fatal("expected cross-topic token to be rejected")
+	}
+
+	// Confirm first subscription cleanly.
+	c1, err := d.ConfirmSubscription(ctx, "orders", s1.ConfirmToken)
+	if err != nil || c1.ARN != s1.ARN || c1.PendingConfirm {
+		t.Fatalf("ConfirmSubscription(s1) = (%+v, %v), want %s confirmed", c1, err, s1.ARN)
+	}
+}

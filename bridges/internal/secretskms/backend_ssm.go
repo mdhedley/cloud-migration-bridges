@@ -3,6 +3,7 @@ package secretskms
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -134,7 +135,11 @@ func (b *Backend) GetParameter(ctx context.Context, name string, withDecryption 
 			val = base64.StdEncoding.EncodeToString([]byte("AQICAHh+ENCRYPTED+" + cp.Name))
 		} else if b.mockGCPEndpoint != "" {
 			_, gcpID := NormalizeSecretName("ssm/" + strings.TrimPrefix(name, "/"))
-			if remote, err := b.mockGCPAccessSecretVersion(ctx, gcpID, "latest"); err == nil && remote != "" {
+			remote, err := b.mockGCPAccessSecretVersion(ctx, gcpID, "latest")
+			if errors.Is(err, errAccessDenied) {
+				return nil, err
+			}
+			if err == nil && remote != "" {
 				val = remote
 			}
 		}

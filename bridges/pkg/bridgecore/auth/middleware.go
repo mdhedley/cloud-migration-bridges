@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -30,7 +31,8 @@ type AuthenticatorConfig struct {
 	WorkforcePoolID     string
 	WorkloadPoolID      string
 	AllowActorTokenOnly bool
-	TrustForwardedHost  bool // Opt-in: allow X-Bridge-Forwarded-Host fallback in SigV4Verifier (default: false)
+	TrustForwardedHost  bool           // Opt-in: allow X-Bridge-Forwarded-Host fallback in SigV4Verifier (default: false)
+	TrustedProxyCIDRs   []netip.Prefix // Reverse proxy CIDRs trusted for X-Forwarded-For/Proto in SAS checks
 	JWKSVerifier        *JWKSVerifier
 	TokenExchanger      TokenExchanger
 	SigV4Verifier       *SigV4Verifier
@@ -116,7 +118,7 @@ func (a *Authenticator) Authenticate(ctx context.Context, r *http.Request) (*Cal
 	switch a.cfg.Mode {
 	case AuthModeWorkloadPassthrough:
 		if IsUserDelegationSASRequest(r) && a.cfg.UDKDeriver != nil {
-			sasP, sasErr := VerifyUserDelegationSAS(ctx, r, a.cfg.AzureAccountName, a.cfg.UDKDeriver, a.clock)
+			sasP, sasErr := VerifyUserDelegationSASWithTrustedProxies(ctx, r, a.cfg.AzureAccountName, a.cfg.UDKDeriver, a.clock, a.cfg.TrustedProxyCIDRs)
 			if sasErr != nil {
 				return nil, nil, sasErr
 			}
@@ -252,6 +254,7 @@ func (a *Authenticator) authenticateFederated(ctx context.Context, r *http.Reque
 			TenantID:         claims.TenantID,
 			GCPIdentityType:  gcpIDType,
 			GCPPrincipal:     gcpPrincipal,
+			TokenAuthMode:    claims.AuthMode,
 			ActorClaims:      claims,
 		}
 		if a.cfg.TokenExchanger != nil {
@@ -319,7 +322,7 @@ func (a *Authenticator) authenticateFederated(ctx context.Context, r *http.Reque
 
 	// 3. Azure User-Delegation SAS (?sig=...&skoid=...)
 	if IsUserDelegationSASRequest(r) {
-		sasP, err := VerifyUserDelegationSAS(ctx, r, a.cfg.AzureAccountName, a.cfg.UDKDeriver, a.clock)
+		sasP, err := VerifyUserDelegationSASWithTrustedProxies(ctx, r, a.cfg.AzureAccountName, a.cfg.UDKDeriver, a.clock, a.cfg.TrustedProxyCIDRs)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -478,7 +481,7 @@ func (a *Authenticator) authenticateVerifiedHMAC(ctx context.Context, r *http.Re
 
 	// 6. Azure Storage Account / Service SAS (?sv=...&sig=...)
 	if IsAzureSASRequest(r) {
-		sasP, rec, err := VerifyAccountOrServiceSAS(ctx, r, a.cfg.AzureAccountName, a.cfg.SecretProvider, a.clock)
+		sasP, rec, err := VerifyAccountOrServiceSASWithTrustedProxies(ctx, r, a.cfg.AzureAccountName, a.cfg.SecretProvider, a.clock, a.cfg.TrustedProxyCIDRs)
 		if err != nil {
 			return nil, nil, err
 		}

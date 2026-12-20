@@ -742,13 +742,28 @@ func (d *MemoryDriver) Subscribe(_ context.Context, topicName, proto, endpoint s
 		FilterPolicyJSON:   fpJSON,
 		FilterPolicyScope:  fpScope,
 		Filter:             fp,
+		PendingConfirm:     strings.EqualFold(proto, "http") || strings.EqualFold(proto, "https") || strings.EqualFold(proto, "email") || strings.EqualFold(proto, "email-json"),
+	}
+	if meta.PendingConfirm {
+		secret := d.confirmSecret()
+		if _, err := issueConfirmToken(secret, d.cfg.ConfirmTokenTTL, d.clock, &meta); err != nil {
+			return SubscriptionMeta{}, err
+		}
 	}
 	d.subs[topicName] = append(d.subs[topicName], meta)
 	d.subARN[subARN] = meta
 	return meta, nil
 }
 
-func (d *MemoryDriver) ConfirmSubscription(_ context.Context, topicName, _ string) (SubscriptionMeta, error) {
+func (d *MemoryDriver) confirmSecret() []byte {
+	if len(d.cfg.ConfirmTokenSecret) > 0 {
+		return d.cfg.ConfirmTokenSecret
+	}
+	d.cfg.ConfirmTokenSecret = loadHMACKey("")
+	return d.cfg.ConfirmTokenSecret
+}
+
+func (d *MemoryDriver) ConfirmSubscription(_ context.Context, topicName, token string) (SubscriptionMeta, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if _, ok := d.topics[topicName]; !ok {
@@ -758,9 +773,16 @@ func (d *MemoryDriver) ConfirmSubscription(_ context.Context, topicName, _ strin
 	if len(subs) == 0 {
 		return SubscriptionMeta{}, subscriptionNotFoundErr(topicName)
 	}
-	subs[0].PendingConfirm = false
-	d.subARN[subs[0].ARN] = subs[0]
-	return subs[0], nil
+	idx, err := verifyAndConsumeConfirmToken(d.cfg.ConfirmTokenSecret, d.clock, topicName, token, subs)
+	if err != nil {
+		return SubscriptionMeta{}, err
+	}
+	subs[idx].PendingConfirm = false
+	subs[idx].hasConfirmToken = false
+	clear(subs[idx].confirmTokenHash[:])
+	subs[idx].ConfirmToken = ""
+	d.subARN[subs[idx].ARN] = subs[idx]
+	return subs[idx], nil
 }
 
 func (d *MemoryDriver) Unsubscribe(_ context.Context, subARN string) error {

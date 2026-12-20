@@ -229,11 +229,15 @@ def _teardown_compose() -> None:
 def _build_binaries(bin_dir: Path, env: dict[str, str]) -> dict[str, Path]:
     bins: dict[str, Path] = {}
 
-    def _go_build(name: str, cwd: Path, pkg: str) -> None:
+    def _go_build(name: str, cwd: Path, pkg: str, tags: str | None = None) -> None:
         out = bin_dir / name
         print(f"==> Building {name}...", flush=True)
+        cmd = ["go", "build"]
+        if tags:
+            cmd.extend(["-tags", tags])
+        cmd.extend(["-o", str(out), pkg])
         subprocess.run(
-            ["go", "build", "-o", str(out), pkg],
+            cmd,
             cwd=cwd,
             env=env,
             check=True,
@@ -244,7 +248,7 @@ def _build_binaries(bin_dir: Path, env: dict[str, str]) -> dict[str, Path]:
     _go_build("bridge-compass", COMPASS_DIR, "./cmd/bridge-compass")
     _go_build("bridge-asl-transpiler", BRIDGES_DIR, "./cmd/bridge-asl-transpiler")
     for slug, _port in BRIDGE_SPECS:
-        _go_build(slug, BRIDGES_DIR, f"./cmd/{slug}")
+        _go_build(slug, BRIDGES_DIR, f"./cmd/{slug}", tags="e2etest")
 
     return bins
 
@@ -340,7 +344,7 @@ def main() -> int:
                     "ENABLE_PAGEBLOB_PROFILE": "true",
                     "BRIDGE_SEED_E2E_TOPOLOGY": "true",
                     "OIDC_JWKS_URI": "http://127.0.0.1:8094/jwks.json",
-                    "BRIDGE_E2E_TEST_JWT_SECRET": "e2e-test-hmac-secret",
+                    "BRIDGE_E2E_TEST_JWT_SECRET": "e2e-test-hmac-secret-0123456789abcdef",
                 }
             )
 

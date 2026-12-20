@@ -793,7 +793,7 @@ def make_hs256_jwt(subject: str) -> str:
         separators=(",", ":"),
     ).encode()
     signing_input = f"{_b64u(hdr)}.{_b64u(claims)}".encode("ascii")
-    sig = hmac.new(b"e2e-test-hmac-secret", signing_input, hashlib.sha256).digest()
+    sig = hmac.new(b"e2e-test-hmac-secret-0123456789abcdef", signing_input, hashlib.sha256).digest()
     return f"{signing_input.decode('ascii')}.{_b64u(sig)}"
 
 

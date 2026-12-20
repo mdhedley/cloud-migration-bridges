@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/bridgeboot"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore"
@@ -170,6 +171,91 @@ func TestDualTargetsIdempotencyAndValidation(t *testing.T) {
 	}
 }
 
+func TestTaskTokenStrictVerificationAndFraming(t *testing.T) {
+	now := int64(1797000000)
+	clock := func() time.Time { return time.Unix(now, 0).UTC() }
+	codec := NewTaskTokenCodecWithOptions([]byte("0123456789abcdef0123456789abcdef"), time.Hour, clock)
+
+	tok, err := codec.Seal(TokenPayload{
+		ExecARN:     "arn:aws:states:us-east-1:000000000000:execution:wf:e1",
+		CallbackURL: "https://workflowexecutions.googleapis.com/v1/cb-1",
+		CallbackID:  "cb-secret-999",
+	})
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	decoded, err := codec.Decode(tok)
+	if err != nil || !decoded.Sealed {
+		t.Fatalf("Decode valid sealed token = (%+v, %v), want Sealed=true", decoded, err)
+	}
+
+	// Unsigned bare-ARN token rejected.
+	if _, err := codec.Decode(base64.StdEncoding.EncodeToString([]byte(decoded.ExecARN))); err == nil {
+		t.Fatal("expected bare-ARN token to be rejected")
+	}
+
+	// ClaimCallback rejects unsealed payload and mismatched CallbackID/CallbackURL.
+	store := NewExecutionStore(time.Hour)
+	store.Put(&ExecutionRecord{
+		ExecutionARN: decoded.ExecARN,
+		CallbackURL:  decoded.CallbackURL,
+		CallbackID:   decoded.CallbackID,
+		Status:       "RUNNING",
+	})
+	unsealed := decoded
+	unsealed.Sealed = false
+	if _, err := store.ClaimCallback(unsealed); err == nil {
+		t.Fatal("expected ClaimCallback to reject Sealed=false")
+	}
+	mismatchID := decoded
+	mismatchID.CallbackID = ""
+	if _, err := store.ClaimCallback(mismatchID); err == nil {
+		t.Fatal("expected ClaimCallback to reject empty CallbackID when execution has one")
+	}
+	mismatchURL := decoded
+	mismatchURL.CallbackURL = ""
+	if _, err := store.ClaimCallback(mismatchURL); err == nil {
+		t.Fatal("expected ClaimCallback to reject empty CallbackURL when execution has one")
+	}
+
+	// Length-prefixed MAC prevents NUL-delimiter collisions.
+	s1 := codec.signBytes(1, "a\x00b", "c", "d", now)
+	s2 := codec.signBytes(1, "a", "b\x00c", "d", now)
+	if bytes.Equal(s1, s2) {
+		t.Fatal("expected length-prefixed MACs to differ on NUL-shifted boundaries")
+	}
+
+	// Non-canonical uppercase/whitespace signature rejected.
+	raw, _ := decodeBase64Flexible(tok)
+	var st sealedToken
+	_ = json.Unmarshal(raw, &st)
+	st.Signature = strings.ToUpper(st.Signature)
+	upperRaw, _ := json.Marshal(st)
+	if _, err := codec.Decode(base64.URLEncoding.EncodeToString(upperRaw)); err == nil {
+		t.Fatal("expected uppercase signature to be rejected")
+	}
+
+	// Expired and future-dated tokens rejected.
+	expCodec := NewTaskTokenCodecWithOptions([]byte("0123456789abcdef0123456789abcdef"), time.Hour, func() time.Time {
+		return time.Unix(now+3601, 0).UTC()
+	})
+	if _, err := expCodec.Decode(tok); err == nil {
+		t.Fatal("expected expired token to be rejected")
+	}
+	futureTok, _ := codec.Seal(TokenPayload{ExecARN: decoded.ExecARN, IssuedAt: now + 600})
+	if _, err := codec.Decode(futureTok); err == nil {
+		t.Fatal("expected future-dated token to be rejected")
+	}
+
+	// Non-loopback bind without SFN_TASK_TOKEN_SECRET fails closed.
+	if _, err := LoadConfigFromLookup(bridgecore.Config{
+		BridgeName: "workflows-stepfunctions",
+		ListenAddr: "0.0.0.0:8093",
+	}, nil); err == nil {
+		t.Fatal("expected non-loopback LoadConfigFromLookup without SFN_TASK_TOKEN_SECRET to fail")
+	}
+}
+
 func TestTaskTokensHeartbeatAndFallbackBase64URL(t *testing.T) {
 	p, _ := newTestPipelineHandler(t, true, nil)
 	smARN := "arn:aws:states:us-east-1:000000000000:stateMachine:cb-wf"
@@ -202,7 +288,7 @@ func TestTaskTokensHeartbeatAndFallbackBase64URL(t *testing.T) {
 		t.Fatalf("SendTaskSuccess bad output = %d %s", rBadOut.Code, rBadOut.Body.String())
 	}
 
-	// Valid base64url(execARN) fallback token (even when execution auto-completed without callback)
+	// Unsigned base64url(execARN) fallback token MUST be rejected.
 	rNoCB := doSFNRPC(t, p, "AWSStepFunctions.StartExecution", map[string]any{
 		"stateMachineArn": smARN,
 		"name":            "no-cb-1",
@@ -217,14 +303,8 @@ func TestTaskTokensHeartbeatAndFallbackBase64URL(t *testing.T) {
 		"taskToken": fallbackTok,
 		"output":    `{"approved":true}`,
 	})
-	if rSucc.Code != http.StatusOK {
-		t.Fatalf("SendTaskSuccess fallback = %d %s", rSucc.Code, rSucc.Body.String())
-	}
-	rDesc := doSFNRPC(t, p, "AmazonStatesService.DescribeExecution", map[string]any{
-		"executionArn": noCBArn,
-	})
-	if rDesc.Code != http.StatusOK || !strings.Contains(rDesc.Body.String(), `"SUCCEEDED"`) || !strings.Contains(rDesc.Body.String(), `approved`) {
-		t.Fatalf("DescribeExecution after fallback = %d %s", rDesc.Code, rDesc.Body.String())
+	if rSucc.Code != http.StatusBadRequest || !strings.Contains(rSucc.Body.String(), "InvalidToken") {
+		t.Fatalf("unsigned fallback SendTaskSuccess = %d %s, want 400 InvalidToken", rSucc.Code, rSucc.Body.String())
 	}
 
 	// SendTaskFailure + Heartbeat after termination -> TaskTimedOut
@@ -604,14 +684,8 @@ func TestCallbackReplayReturnsTaskTimedOut(t *testing.T) {
 		if r := doSFNRPC(t, p, "AWSStepFunctions.SendTaskSuccess", map[string]any{
 			"taskToken": fallbackTok,
 			"output":    `{"approved":true}`,
-		}); r.Code != http.StatusOK {
-			t.Fatalf("first fallback SendTaskSuccess = %d %s", r.Code, r.Body.String())
-		}
-		if r := doSFNRPC(t, p, "AWSStepFunctions.SendTaskSuccess", map[string]any{
-			"taskToken": fallbackTok,
-			"output":    `{"approved":false}`,
-		}); r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "TaskTimedOut") {
-			t.Fatalf("replay fallback SendTaskSuccess = %d %s, want 400 TaskTimedOut", r.Code, r.Body.String())
+		}); r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "InvalidToken") {
+			t.Fatalf("unsigned fallback SendTaskSuccess = %d %s, want 400 InvalidToken", r.Code, r.Body.String())
 		}
 	}
 

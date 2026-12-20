@@ -133,6 +133,8 @@ type Config struct {
 	FirestoreDatabaseID   string
 	MockGCPEndpoint       string
 	ReceiptHMACKey        []byte
+	ConfirmTokenSecret    []byte
+	ConfirmTokenTTL       time.Duration
 	FaultChecker          *bridgeboot.FaultChecker
 	Metrics               *telemetry.Metrics
 	Semantics             *semantics.Evaluator
@@ -211,6 +213,15 @@ func ConfigFromEnv(cfg bridgecore.Config, rt *bridgeboot.Runtime) (Config, error
 	}
 
 	hmacKey := loadHMACKey(os.Getenv("SQS_RECEIPT_HMAC_KEY"))
+	confirmSecret := loadHMACKey(os.Getenv("SNS_CONFIRM_TOKEN_SECRET"))
+	confirmTTL := 72 * time.Hour
+	if raw := strings.TrimSpace(os.Getenv("SNS_CONFIRM_TOKEN_TTL")); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil || d <= 0 {
+			return Config{}, fmt.Errorf("sqssns: invalid SNS_CONFIRM_TOKEN_TTL=%q", raw)
+		}
+		confirmTTL = d
+	}
 
 	psHost, _ := cfg.Emulators.GRPCTarget(gcpclient.ServicePubSub)
 	fsHost, _ := cfg.Emulators.GRPCTarget(gcpclient.ServiceFirestore)
@@ -280,6 +291,8 @@ func ConfigFromEnv(cfg bridgecore.Config, rt *bridgeboot.Runtime) (Config, error
 		FirestoreDatabaseID:   fsDB,
 		MockGCPEndpoint:       mockURL,
 		ReceiptHMACKey:        hmacKey,
+		ConfirmTokenSecret:    confirmSecret,
+		ConfirmTokenTTL:       confirmTTL,
 		FaultChecker:          fc,
 		Metrics:               metrics,
 		Semantics:             semEval,

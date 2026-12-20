@@ -310,7 +310,7 @@ func TestAzBlobExplicitBearerAuthRegressions(t *testing.T) {
 		t.Fatal(err)
 	}
 	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
-		TestHMACSecret:   []byte("e2e-test-hmac-secret"),
+		TestHMACSecret:   []byte("e2e-test-hmac-secret-0123456789abcdef"),
 		TestHMACKeyID:    "e2e-test-key",
 		AllowedAudiences: []string{"cloud-migration-bridges"},
 	})
@@ -365,7 +365,7 @@ func TestAzBlobExplicitBearerAuthRegressions(t *testing.T) {
 	}
 
 	// 2. Dual Authorization headers MUST fail closed with 401.
-	validTok := makeAzTestHS256JWT(t, "e2e-test-key", "e2e-test-hmac-secret", "l3-actor@corp.com")
+	validTok := makeAzTestHS256JWT(t, "e2e-test-key", "e2e-test-hmac-secret-0123456789abcdef", "l3-actor@corp.com")
 	dualReq := httptest.NewRequest(http.MethodGet, "/?comp=list", nil)
 	dualReq.Host = "127.0.0.1:8089"
 	dualReq.Header.Set("x-ms-version", "2026-10-06")
@@ -1986,5 +1986,69 @@ func TestAzBlobEmptyAccountNamePathStyleAndBlobVirtualHost(t *testing.T) {
 	t.Setenv("AZURE_STORAGE_ACCOUNT", "explicitacct")
 	if got := defaultAzureAccountFromEnv(); got != "explicitacct" {
 		t.Fatalf("defaultAzureAccountFromEnv() when set = %q, want explicitacct", got)
+	}
+}
+
+func TestAzBlobSASDefaultDenyPermissionMatrix(t *testing.T) {
+	ctx := context.Background()
+	store := gcsstore.NewMemoryBackend()
+	if _, err := store.CreateBucket(ctx, "c1", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PutObject(ctx, gcsstore.PutObjectInput{
+		Bucket: "c1",
+		Name:   "existing.txt",
+		Body:   bytes.NewReader([]byte("hello")),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(HandlerOptions{Store: store, AccountName: "acct"})
+
+	cases := []struct {
+		name    string
+		perms   string
+		method  string
+		restype string
+		comp    string
+		blob    string
+		want    bool
+	}{
+		{"empty_sp_denied", "", http.MethodGet, "", "", "existing.txt", false},
+		{"unknown_method_denied", "racwdlt", http.MethodPatch, "", "", "existing.txt", false},
+		{"acl_always_denied", "racwdlt", http.MethodPut, "container", "acl", "", false},
+		{"append_cannot_overwrite_blob", "a", http.MethodPut, "", "", "existing.txt", false},
+		{"append_can_appendblock", "a", http.MethodPut, "", "appendblock", "existing.txt", true},
+		{"append_cannot_set_metadata", "a", http.MethodPut, "", "metadata", "existing.txt", false},
+		{"create_cannot_overwrite_existing_blob", "c", http.MethodPut, "", "", "existing.txt", false},
+		{"create_can_create_new_blob", "c", http.MethodPut, "", "", "new.txt", true},
+		{"create_cannot_set_metadata", "c", http.MethodPut, "", "metadata", "existing.txt", false},
+		{"write_can_overwrite_existing_blob", "w", http.MethodPut, "", "", "existing.txt", true},
+		{"write_can_set_metadata", "w", http.MethodPut, "", "metadata", "existing.txt", true},
+		{"create_cannot_set_tags", "c", http.MethodPut, "", "tags", "existing.txt", false},
+		{"tag_can_set_tags", "t", http.MethodPut, "", "tags", "existing.txt", true},
+		{"read_can_get_blob", "r", http.MethodGet, "", "", "existing.txt", true},
+		{"read_cannot_delete_blob", "r", http.MethodDelete, "", "", "existing.txt", false},
+		{"delete_can_delete_blob", "d", http.MethodDelete, "", "", "existing.txt", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := h.sasAllowsOp(ctx, tc.perms, tc.method, tc.restype, tc.comp, "c1", tc.blob)
+			if got != tc.want {
+				t.Fatalf("sasAllowsOp(perms=%q, method=%s, restype=%q, comp=%q, blob=%q) = %v, want %v",
+					tc.perms, tc.method, tc.restype, tc.comp, tc.blob, got, tc.want)
+			}
+		})
+	}
+
+	// End-to-end handler check: AuthMethodAzureSAS with empty SASPermissions is denied with 403.
+	req := httptest.NewRequest(http.MethodGet, "http://acct.blob.core.windows.net/c1/existing.txt", nil)
+	req = req.WithContext(auth.ContextWithPrincipal(req.Context(), &auth.CallerPrincipal{
+		AuthMethod:     auth.AuthMethodAzureSAS,
+		SASPermissions: "",
+	}))
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("empty SASPermissions GET = %d body=%s, want 403", rr.Code, rr.Body.String())
 	}
 }
