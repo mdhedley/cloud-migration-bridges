@@ -1524,7 +1524,27 @@ func compileStaticJSONExpr(raw json.RawMessage) (string, error) {
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return "", err
 	}
-	return compileTemplateNode(v, "state_data", EvalContext{})
+	switch val := v.(type) {
+	case string:
+		return quoteCWString(val), nil
+	case float64:
+		return strconv.FormatFloat(val, 'f', -1, 64), nil
+	case bool:
+		if val {
+			return "true", nil
+		}
+		return "false", nil
+	case nil:
+		return "null", nil
+	default:
+		// Google Cloud Workflows expressions (${...}) do not allow inline `{...}` map literals,
+		// and ASL Pass.Result is strictly static JSON (no `.$` JSONPath template expansion).
+		canonical, err := json.Marshal(v)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("json.decode(%s)", quoteCWString(string(canonical))), nil
+	}
 }
 
 type pathStep struct {
