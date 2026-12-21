@@ -32,7 +32,7 @@
   },
   "dependencies": {
     "@cloud-migration-bridges/core": "workspace:*",
-    "@google-cloud/pubsub": "^6.4.1"
+    "@google-cloud/pubsub": "^6.5.2"
   },
   "publishConfig": {
     "access": "public"
