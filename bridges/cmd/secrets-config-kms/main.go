@@ -61,7 +61,7 @@ func main() {
 		Region:                cfg.GCPRegion,
 		DefaultKMSKeyResource:  kmsKeyRes,
 		LiveGCP:                liveGCP,
-		RequireDelegatedBearer: cfg.AuthMode != auth.AuthModeWorkloadPassthrough && cfg.Emulators.MockGCP == "",
+		RequireDelegatedBearer: cfg.AuthMode != auth.AuthModeWorkloadPassthrough && cfg.Emulators.MockGCP == "" && (rt.HasDelegatedTokenExchanger || !cfg.CPGuard.AutoProvisionDev),
 		SeedFixtures:           cfg.Emulators.MockGCP != "",
 	})
 	h, err = secretskms.NewHandler(secretskms.HandlerOptions{

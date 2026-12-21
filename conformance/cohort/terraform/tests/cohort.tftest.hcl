@@ -293,6 +293,21 @@ run "nosql_backend_profile_scoped_to_nosql_bridges" {
   }
 }
 
+run "workflows_sfn_task_token_secret_scoped" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for k, svc in google_cloud_run_v2_service.bridge : (
+        k == "workflows-stepfunctions"
+        ? anytrue([for e in svc.template[0].containers[0].env : e.name == "SFN_TASK_TOKEN_SECRET" && length(e.value) >= 32])
+        : !anytrue([for e in svc.template[0].containers[0].env : e.name == "SFN_TASK_TOKEN_SECRET"])
+      )
+    ])
+    error_message = "SFN_TASK_TOKEN_SECRET (>= 32 bytes) must be set only on workflows-stepfunctions."
+  }
+}
+
 run "reject_latest_image_tag" {
   command = plan
 

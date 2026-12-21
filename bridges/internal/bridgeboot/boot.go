@@ -65,9 +65,10 @@ type Runtime struct {
 	STSBroker     *auth.STSBroker
 	Authenticator *auth.Authenticator
 	Sealer            auth.Sealer
-	UDKDeriver        auth.UDKKeyDeriver
-	TrustedProxyCIDRs []netip.Prefix
-	FaultChecker      *FaultChecker
+	UDKDeriver                 auth.UDKKeyDeriver
+	TrustedProxyCIDRs          []netip.Prefix
+	HasDelegatedTokenExchanger bool
+	FaultChecker               *FaultChecker
 	Observer      *observe.Recorder
 	Pipeline      *bridgecore.Pipeline
 	Server        *bridgecore.Server
@@ -420,9 +421,10 @@ func NewRuntime(ctx context.Context, cfg bridgecore.Config, opts Options) (*Runt
 		STSBroker:     stsBroker,
 		Authenticator: authenticator,
 		Sealer:            sealer,
-		UDKDeriver:        udkDeriver,
-		TrustedProxyCIDRs: trustedProxyCIDRs,
-		FaultChecker:      NewFaultChecker(cfg.Emulators.MockGCP),
+		UDKDeriver:                 udkDeriver,
+		TrustedProxyCIDRs:          trustedProxyCIDRs,
+		HasDelegatedTokenExchanger: tokenExchanger != nil,
+		FaultChecker:               NewFaultChecker(cfg.Emulators.MockGCP),
 		Observer:      obsRec,
 		Pipeline:      pipeline,
 		Server:        srv,
