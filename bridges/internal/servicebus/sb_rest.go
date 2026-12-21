@@ -208,7 +208,10 @@ func writePeekLockHTTPResponse(w http.ResponseWriter, entry *LockEntry) {
 }
 
 func extractCustomSBHeaders(h http.Header) map[string]any {
-	return sbcore.ExtractCustomHeaders(h)
+	out := sbcore.ExtractCustomHeaders(h)
+	delete(out, "x-bridge-forwarded-host")
+	delete(out, "x-bridge-forwarded-proto")
+	return out
 }
 
 func writeServiceBusHTTPError(w http.ResponseWriter, err error) {

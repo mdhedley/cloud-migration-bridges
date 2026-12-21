@@ -2605,7 +2605,7 @@ class RemediationAndAuthTests(unittest.TestCase):
                     self.assertEqual(
                         genai_paths,
                         [
-                            "/model/us.anthropic.claude-sonnet-4-6/converse",
+                            "/model/global.anthropic.claude-sonnet-4-6/converse",
                             "/openai/deployments/gpt-6-luna/chat/completions?api-version=2024-10-21",
                             "/openai/v1/responses",
                             "/openai/deployments/gemini-4-hydrogen/chat/completions?api-version=2024-10-21",
