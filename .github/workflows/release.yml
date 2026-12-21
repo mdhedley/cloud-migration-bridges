@@ -310,7 +310,7 @@ jobs:
           set -euo pipefail
           DIST_DIR="${RUNNER_TEMP}/cli-dist"
           cosign sign-blob --yes \
-            --output-bundle "${DIST_DIR}/SHA256SUMS.txt.sigstore.json" \
+            --bundle "${DIST_DIR}/SHA256SUMS.txt.sigstore.json" \
             "${DIST_DIR}/SHA256SUMS.txt"
 
       - name: Attest SLSA L3 build provenance for CLI binaries

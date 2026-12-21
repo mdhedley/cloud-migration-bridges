@@ -22,6 +22,8 @@ class ReleaseWorkflowsAndMultiBridgeHardeningTests(unittest.TestCase):
         self.assertNotIn("golang:1.26-bookworm", txt)
         self.assertNotIn("--clobber", txt)
         self.assertIn("cosign sign-blob --yes", txt)
+        self.assertIn('--bundle "${DIST_DIR}/SHA256SUMS.txt.sigstore.json"', txt)
+        self.assertNotIn("--output-bundle", txt)
         self.assertIn("SHA256SUMS.txt.sigstore.json", txt)
         self.assertIn("actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8", txt)
         self.assertIn("already contains immutable CLI assets", txt)
