@@ -272,6 +272,39 @@
         "PK": { "S": "ORD#stale-9" },
         "blobs": { "S": "plain-text" }
       }
+    },
+    {
+      "name": "escaped_meta_dotted_and_bracketed_keys",
+      "fields": {
+        "PK": "ORD#escaped-meta-1",
+        "nested.map": {
+          "n/big": "900719925474099312345",
+          "tags.ss": ["alpha", "beta"],
+          "arr[0]~k": ["1.50", 2]
+        },
+        "_ddb_meta": {
+          "big_nums": {
+            "nested~1map.n/big": "900719925474099312345"
+          },
+          "sets": {
+            "nested~1map.tags~1ss": "SS",
+            "nested~1map.arr~20~3~0k": "NS"
+          },
+          "ns_exact": {
+            "nested~1map.arr~20~3~0k": ["1.50", "2"]
+          }
+        }
+      },
+      "expectedItem": {
+        "PK": { "S": "ORD#escaped-meta-1" },
+        "nested.map": {
+          "M": {
+            "n/big": { "N": "900719925474099312345" },
+            "tags.ss": { "SS": ["alpha", "beta"] },
+            "arr[0]~k": { "NS": ["1.50", "2"] }
+          }
+        }
+      }
     }
   ],
   "setDedupCases": [
