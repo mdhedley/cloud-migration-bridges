@@ -33,7 +33,7 @@ require (
 	github.com/mdhedley/cloud-migration-bridges/sdks/go/azblob v0.0.0
 	github.com/mdhedley/cloud-migration-bridges/sdks/go/azcosmos v0.0.0
 	github.com/mdhedley/cloud-migration-bridges/sdks/go/azservicebus v0.0.0
-	github.com/mdhedley/cloud-migration-bridges/sdks/go/core v0.0.0
+	github.com/mdhedley/cloud-migration-bridges/sdks/go/core v0.5.2
 	github.com/mdhedley/cloud-migration-bridges/sdks/go/s3adv v0.0.0
 	google.golang.org/api v0.317.0
 	google.golang.org/grpc v1.85.0
@@ -84,7 +84,7 @@ require (
 	github.com/googleapis/gax-go/v2 v2.27.0 // indirect
 	github.com/klauspost/compress v1.19.2 // indirect
 	github.com/klauspost/cpuid/v2 v2.4.0 // indirect
-	github.com/mdhedley/cloud-migration-bridges/bridges/pkg/querycore v0.0.0 // indirect
+	github.com/mdhedley/cloud-migration-bridges/bridges/pkg/querycore v0.5.2 // indirect
 	github.com/pierrec/lz4/v4 v4.1.28 // indirect
 	github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10 // indirect
 	github.com/spiffe/go-spiffe/v2 v2.8.1 // indirect
