@@ -12,7 +12,6 @@ import datetime
 import hashlib
 import hmac
 import json
-import math
 import os
 import re
 import socket
@@ -1986,7 +1985,7 @@ def make_test_jwt(
     *,
     kid: str = "e2e-test-key",
     alg: str = "HS256",
-    secret: bytes = b"e2e-test-hmac-secret",
+    secret: bytes = b"e2e-test-hmac-secret-0123456789abcdef",
 ) -> str:
     """Build a compact JWS/JWT for opaque-box auth boundary testing."""
     header: dict[str, Any] = {"alg": alg, "typ": "JWT"}

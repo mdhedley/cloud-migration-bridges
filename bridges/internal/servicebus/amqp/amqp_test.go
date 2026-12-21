@@ -52,7 +52,7 @@ func makeTestAMQPJWT(t *testing.T, subject string) string {
 	})
 	h := base64.RawURLEncoding.EncodeToString(hdrJSON)
 	p := base64.RawURLEncoding.EncodeToString(claimsJSON)
-	mac := hmac.New(sha256.New, []byte("e2e-test-hmac-secret"))
+	mac := hmac.New(sha256.New, []byte("e2e-test-hmac-secret-0123456789abcdef"))
 	_, _ = mac.Write([]byte(h + "." + p))
 	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 	return h + "." + p + "." + sig
@@ -133,10 +133,10 @@ func FuzzAMQPDecode(f *testing.F) {
 }
 
 func TestAMQPPeekLockMixedEndianGuidAndBatchAndCBS(t *testing.T) {
-	t.Setenv("BRIDGE_E2E_TEST_JWT_SECRET", "e2e-test-hmac-secret")
+	t.Setenv("BRIDGE_E2E_TEST_JWT_SECRET", "e2e-test-hmac-secret-0123456789abcdef")
 
 	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
-		TestHMACSecret:   []byte("e2e-test-hmac-secret"),
+		TestHMACSecret:   []byte("e2e-test-hmac-secret-0123456789abcdef"),
 		TestHMACKeyID:    "e2e-test-key",
 		AllowedAudiences: []string{"cloud-migration-bridges"},
 	})

@@ -82,6 +82,10 @@ func (h *SecretManagerHandler) Handle(w http.ResponseWriter, r *http.Request) {
 				writeGoogleError(w, http.StatusMethodNotAllowed, "UNIMPLEMENTED", "GET required")
 				return
 			}
+			if mockIAMDenies(r.Header.Get("X-Goog-Request-Reason"), secretName) {
+				writeGoogleError(w, http.StatusForbidden, "PERMISSION_DENIED", "mockgcp IAM denied access to secret")
+				return
+			}
 			h.accessVersion(w, secretName, verSpec)
 		case "disable":
 			h.setVersionState(w, secretName, verSpec, "DISABLED")
@@ -385,6 +389,18 @@ func (h *SecretManagerHandler) setVersionState(w http.ResponseWriter, secretName
 		ver.DataB64 = ""
 	}
 	writeJSON(w, http.StatusOK, ver)
+}
+
+func mockIAMDenies(requestReason, resource string) bool {
+	lr := strings.ToLower(strings.TrimSpace(resource))
+	lp := strings.ToLower(strings.TrimSpace(requestReason))
+	if lp == "" || lp == "anonymous" || lp == "workload-passthrough" {
+		return false
+	}
+	if strings.Contains(lp, "denied") {
+		return true
+	}
+	return strings.Contains(lr, "tenant-a") && !strings.Contains(lp, "tenant-a")
 }
 
 func cloneStringMap(in map[string]string) map[string]string {

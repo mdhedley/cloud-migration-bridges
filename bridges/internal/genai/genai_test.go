@@ -959,7 +959,7 @@ func TestThreeAuthModesAndCPGuardThroughPipeline(t *testing.T) {
 	}
 
 	// 2. FEDERATED_PRINCIPAL with STS Broker + JWKS Bearer + Bedrock SigV4 + CPGuard
-	secret := []byte("e2e-test-hmac-secret")
+	secret := []byte("e2e-test-hmac-secret-0123456789abcdef")
 	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
 		TestHMACSecret:   secret,
 		TestHMACKeyID:    "e2e-test-key",
@@ -1572,7 +1572,7 @@ func (s *captureGenAIAuditSink) Emit(_ context.Context, rec audit.Record) error 
 }
 
 func TestGenAIWorkloadPassthroughExplicitBearerAuditAndRejection(t *testing.T) {
-	secret := []byte("e2e-test-hmac-secret")
+	secret := []byte("e2e-test-hmac-secret-0123456789abcdef")
 	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
 		TestHMACSecret:   secret,
 		TestHMACKeyID:    "e2e-test-key",
@@ -1648,7 +1648,7 @@ func TestGenAIWorkloadPassthroughExplicitBearerAuditAndRejection(t *testing.T) {
 }
 
 func TestGenAIWorkloadPassthroughActorTokenPlusForgedBearerFailsClosed(t *testing.T) {
-	secret := []byte("e2e-test-hmac-secret")
+	secret := []byte("e2e-test-hmac-secret-0123456789abcdef")
 	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
 		TestHMACSecret:   secret,
 		TestHMACKeyID:    "e2e-test-key",

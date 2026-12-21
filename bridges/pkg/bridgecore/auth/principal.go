@@ -61,6 +61,7 @@ type CallerPrincipal struct {
 	RoleSessionName  string            `json:"roleSessionName,omitempty"`
 	SessionTags      map[string]string `json:"sessionTags,omitempty"`
 	SASPermissions   string            `json:"sasPermissions,omitempty"`
+	TokenAuthMode    string            `json:"tokenAuthMode,omitempty"`
 
 	GCPIdentityType GCPIdentityType `json:"gcpIdentityType"`
 	GCPPrincipal    string          `json:"gcpPrincipal,omitempty"`

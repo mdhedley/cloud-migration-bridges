@@ -15,6 +15,7 @@ process/container teardown in `finally`.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import http.client
 import os
 from pathlib import Path
@@ -113,11 +114,14 @@ def _validate_non_colliding_ports(fs_raw: str, ps_raw: str, gcs_raw: str) -> Non
 
 def _probe_http(url: str, timeout_s: float = 5.0) -> tuple[bool, str]:
     parts = urlsplit(url)
+    host = parts.hostname
+    if not host:
+        return False, f"invalid URL (missing hostname): {url!r}"
     deadline = time.monotonic() + timeout_s
     last_err = "unknown error"
     while time.monotonic() < deadline:
         try:
-            conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=1.5)
+            conn = http.client.HTTPConnection(host, parts.port, timeout=1.5)
             path = parts.path or "/"
             if parts.query:
                 path += "?" + parts.query
@@ -229,11 +233,15 @@ def _teardown_compose() -> None:
 def _build_binaries(bin_dir: Path, env: dict[str, str]) -> dict[str, Path]:
     bins: dict[str, Path] = {}
 
-    def _go_build(name: str, cwd: Path, pkg: str) -> None:
+    def _go_build(name: str, cwd: Path, pkg: str, tags: str | None = None) -> None:
         out = bin_dir / name
         print(f"==> Building {name}...", flush=True)
+        cmd = ["go", "build"]
+        if tags:
+            cmd.extend(["-tags", tags])
+        cmd.extend(["-o", str(out), pkg])
         subprocess.run(
-            ["go", "build", "-o", str(out), pkg],
+            cmd,
             cwd=cwd,
             env=env,
             check=True,
@@ -244,7 +252,7 @@ def _build_binaries(bin_dir: Path, env: dict[str, str]) -> dict[str, Path]:
     _go_build("bridge-compass", COMPASS_DIR, "./cmd/bridge-compass")
     _go_build("bridge-asl-transpiler", BRIDGES_DIR, "./cmd/bridge-asl-transpiler")
     for slug, _port in BRIDGE_SPECS:
-        _go_build(slug, BRIDGES_DIR, f"./cmd/{slug}")
+        _go_build(slug, BRIDGES_DIR, f"./cmd/{slug}", tags="e2etest")
 
     return bins
 
@@ -257,6 +265,9 @@ def _wait_http_ready(
     timeout_s: float = 25.0,
 ) -> None:
     parts = urlsplit(url)
+    host = parts.hostname
+    if not host:
+        raise ValueError(f"{name} URL missing hostname: {url!r}")
     deadline = time.monotonic() + timeout_s
     last_err = "unknown error"
     while time.monotonic() < deadline:
@@ -264,7 +275,7 @@ def _wait_http_ready(
             tail = log_path.read_text(encoding="utf-8", errors="replace")[-1500:] if log_path.is_file() else ""
             raise RuntimeError(f"{name} exited prematurely with code {proc.returncode}:\n{tail}")
         try:
-            conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=1.5)
+            conn = http.client.HTTPConnection(host, parts.port, timeout=1.5)
             conn.request("GET", parts.path or "/healthz/ready")
             resp = conn.getresponse()
             resp.read()
@@ -340,7 +351,7 @@ def main() -> int:
                     "ENABLE_PAGEBLOB_PROFILE": "true",
                     "BRIDGE_SEED_E2E_TOPOLOGY": "true",
                     "OIDC_JWKS_URI": "http://127.0.0.1:8094/jwks.json",
-                    "BRIDGE_E2E_TEST_JWT_SECRET": "e2e-test-hmac-secret",
+                    "BRIDGE_E2E_TEST_JWT_SECRET": "e2e-test-hmac-secret-0123456789abcdef",
                 }
             )
 
@@ -438,10 +449,8 @@ def main() -> int:
                         proc.kill()
                         proc.wait(timeout=5)
                 for lf in log_handles:
-                    try:
+                    with contextlib.suppress(OSError):
                         lf.close()
-                    except Exception:
-                        pass
     finally:
         if started_compose:
             _teardown_compose()

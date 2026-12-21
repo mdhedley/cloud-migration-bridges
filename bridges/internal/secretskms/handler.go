@@ -35,6 +35,14 @@ import (
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
+type principalReasonKey struct{}
+
+// Authorizer performs resource-level authorization checks when explicitly configured.
+// When nil, authorization is delegated to upstream GCP IAM via per-caller credentials.
+type Authorizer interface {
+	Authorize(ctx context.Context, principal, action, resource string) error
+}
+
 // HandlerOptions configures the unified 5-in-1 secrets/config/KMS handler.
 type HandlerOptions struct {
 	Backend      *Backend
@@ -42,6 +50,8 @@ type HandlerOptions struct {
 	JWKSVerifier *auth.JWKSVerifier
 	OIDCIssuer   string
 	FaultChecker *bridgeboot.FaultChecker
+	Authorizer   Authorizer
+	AuthMode     auth.AuthMode
 }
 
 // Handler serves AWS Secrets Manager, AWS SSM, AWS KMS, Azure Key Vault, and Azure App Configuration.
@@ -51,6 +61,8 @@ type Handler struct {
 	jwksVerifier *auth.JWKSVerifier
 	oidcIssuer   string
 	faultChecker *bridgeboot.FaultChecker
+	authorizer   Authorizer
+	authMode     auth.AuthMode
 
 	invMu       sync.Mutex
 	cachedKeys  map[string]map[cache.Key]struct{} // "ns|resource" -> deduplicated stamped keys to invalidate on mutation
@@ -81,6 +93,8 @@ func NewHandler(opts HandlerOptions) (*Handler, error) {
 		jwksVerifier: opts.JWKSVerifier,
 		oidcIssuer:   issuer,
 		faultChecker: opts.FaultChecker,
+		authorizer:   opts.Authorizer,
+		authMode:     opts.AuthMode,
 		cachedKeys:   make(map[string]map[cache.Key]struct{}),
 		resourceGen:  make(map[string]uint64),
 	}, nil
@@ -294,22 +308,17 @@ func (h *Handler) resolvePrincipal(ctx context.Context, r *http.Request, require
 			return p.FederatedSubject, nil
 		}
 	}
+	if h.authMode != "" && h.authMode != auth.AuthModeWorkloadPassthrough {
+		return "", auth.ErrUnauthenticated
+	}
 	return "anonymous", nil
 }
 
-func checkPrincipalAccess(principal, resource string) error {
-	lp := strings.ToLower(principal)
-	lr := strings.ToLower(resource)
-	if lp == "" || lp == "anonymous" || lp == "workload-passthrough" {
+func (h *Handler) authorize(ctx context.Context, principal, action, resource string) error {
+	if h.authorizer == nil {
 		return nil
 	}
-	if strings.Contains(lp, "denied") {
-		return errAccessDenied
-	}
-	if strings.Contains(lr, "tenant-a") && !strings.Contains(lp, "tenant-a") {
-		return errAccessDenied
-	}
-	return nil
+	return h.authorizer.Authorize(ctx, principal, action, resource)
 }
 
 type staleLoadError struct {
@@ -485,6 +494,12 @@ func (h *Handler) handleSecretsManager(w http.ResponseWriter, r *http.Request, o
 		writeAWSJSONErrWithOrigin(w, http.StatusUnauthorized, "InvalidIdentityToken", errmap.SanitizeWireMessage(err.Error()), smOpts, errmap.OriginBridgeAuth)
 		return
 	}
+	// Forward caller principal to backend context so mock/audit attribution records it.
+	if attr, ok := audit.AttributionFromContext(ctx); !ok || strings.TrimSpace(attr.RequestReason) == "" {
+		if principal != "" && principal != "anonymous" {
+			ctx = context.WithValue(ctx, principalReasonKey{}, principal)
+		}
+	}
 	req, status, errCode, errMsg := decodeJSONObjectBody(r, maxSecretsJSONBodyBytes)
 	if status != 0 {
 		writeAWSJSONErrWithOrigin(w, status, errCode, errMsg, smOpts, errmap.OriginBridgeValidation)
@@ -497,12 +512,16 @@ func (h *Handler) handleSecretsManager(w http.ResponseWriter, r *http.Request, o
 		val := strField(req, "SecretString")
 		desc := strField(req, "Description")
 		tok := strField(req, "ClientRequestToken")
+		awsName, _ := NormalizeSecretName(name)
+		if err := h.authorize(ctx, principal, "secretsmanager.CreateSecret", awsName); err != nil {
+			h.writeAWSErr(w, err, protocol.AWSJSONResponseOptions{Version: "1.1"}, "ResourceNotFoundException", "ResourceExistsException")
+			return
+		}
 		out, err := h.backend.CreateSecret(ctx, name, val, desc, nil, tok)
 		if err != nil {
 			h.writeAWSErr(w, err, protocol.AWSJSONResponseOptions{Version: "1.1"}, "ResourceNotFoundException", "ResourceExistsException")
 			return
 		}
-		awsName, _ := NormalizeSecretName(name)
 		h.invalidateResource("secretsmanager", awsName)
 		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, out, protocol.AWSJSONResponseOptions{Version: "1.1"})
 
@@ -510,12 +529,16 @@ func (h *Handler) handleSecretsManager(w http.ResponseWriter, r *http.Request, o
 		sid := strField(req, "SecretId")
 		val := strField(req, "SecretString")
 		tok := strField(req, "ClientRequestToken")
+		awsName, _ := NormalizeSecretName(sid)
+		if err := h.authorize(ctx, principal, "secretsmanager.PutSecretValue", awsName); err != nil {
+			h.writeAWSErr(w, err, protocol.AWSJSONResponseOptions{Version: "1.1"}, "ResourceNotFoundException", "ResourceExistsException")
+			return
+		}
 		out, err := h.backend.PutSecretValue(ctx, sid, val, tok, strSliceField(req, "VersionStages"))
 		if err != nil {
 			h.writeAWSErr(w, err, protocol.AWSJSONResponseOptions{Version: "1.1"}, "ResourceNotFoundException", "ResourceExistsException")
 			return
 		}
-		awsName, _ := NormalizeSecretName(sid)
 		h.invalidateResource("secretsmanager", awsName)
 		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, out, protocol.AWSJSONResponseOptions{Version: "1.1"})
 
@@ -524,7 +547,7 @@ func (h *Handler) handleSecretsManager(w http.ResponseWriter, r *http.Request, o
 		vid := strField(req, "VersionId")
 		stage := strField(req, "VersionStage")
 		awsName, _ := NormalizeSecretName(sid)
-		if err := checkPrincipalAccess(principal, awsName); err != nil {
+		if err := h.authorize(ctx, principal, "secretsmanager.GetSecretValue", awsName); err != nil {
 			h.writeAWSErr(w, err, protocol.AWSJSONResponseOptions{Version: "1.1"}, "ResourceNotFoundException", "ResourceExistsException")
 			return
 		}
@@ -555,6 +578,11 @@ func (h *Handler) handleSecretsManager(w http.ResponseWriter, r *http.Request, o
 
 	case "DescribeSecret":
 		sid := strField(req, "SecretId")
+		awsName, _ := NormalizeSecretName(sid)
+		if err := h.authorize(ctx, principal, "secretsmanager.DescribeSecret", awsName); err != nil {
+			h.writeAWSErr(w, err, protocol.AWSJSONResponseOptions{Version: "1.1"}, "ResourceNotFoundException", "ResourceExistsException")
+			return
+		}
 		out, err := h.backend.DescribeSecretCtx(ctx, sid)
 		if err != nil {
 			h.writeAWSErr(w, err, protocol.AWSJSONResponseOptions{Version: "1.1"}, "ResourceNotFoundException", "ResourceExistsException")
@@ -564,6 +592,11 @@ func (h *Handler) handleSecretsManager(w http.ResponseWriter, r *http.Request, o
 
 	case "DeleteSecret":
 		sid := strField(req, "SecretId")
+		awsName, _ := NormalizeSecretName(sid)
+		if err := h.authorize(ctx, principal, "secretsmanager.DeleteSecret", awsName); err != nil {
+			h.writeAWSErr(w, err, protocol.AWSJSONResponseOptions{Version: "1.1"}, "ResourceNotFoundException", "ResourceExistsException")
+			return
+		}
 		force, _ := req["ForceDeleteWithoutRecovery"].(bool)
 		var recoveryDays *int
 		if _, hasWindow := req["RecoveryWindowInDays"]; hasWindow && req["RecoveryWindowInDays"] != nil {
@@ -583,11 +616,14 @@ func (h *Handler) handleSecretsManager(w http.ResponseWriter, r *http.Request, o
 			h.writeAWSErr(w, err, protocol.AWSJSONResponseOptions{Version: "1.1"}, "ResourceNotFoundException", "ResourceExistsException")
 			return
 		}
-		awsName, _ := NormalizeSecretName(sid)
 		h.invalidateResource("secretsmanager", awsName)
 		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, out, protocol.AWSJSONResponseOptions{Version: "1.1"})
 
 	case "ListSecrets":
+		if err := h.authorize(ctx, principal, "secretsmanager.ListSecrets", "*"); err != nil {
+			h.writeAWSErr(w, err, protocol.AWSJSONResponseOptions{Version: "1.1"}, "ResourceNotFoundException", "ResourceExistsException")
+			return
+		}
 		_ = protocol.WriteAWSJSONResponse(w, http.StatusOK, map[string]any{"SecretList": h.backend.ListSecretsCtx(ctx)}, protocol.AWSJSONResponseOptions{Version: "1.1"})
 
 	case "GetRandomPassword":
@@ -626,6 +662,12 @@ func (h *Handler) handleSSM(w http.ResponseWriter, r *http.Request, op string) {
 		writeAWSJSONErrWithOrigin(w, http.StatusUnauthorized, "InvalidIdentityToken", errmap.SanitizeWireMessage(err.Error()), ssmOpts, errmap.OriginBridgeAuth)
 		return
 	}
+	// Forward caller principal to backend context so mock/audit attribution records it.
+	if attr, ok := audit.AttributionFromContext(ctx); !ok || strings.TrimSpace(attr.RequestReason) == "" {
+		if principal != "" && principal != "anonymous" {
+			ctx = context.WithValue(ctx, principalReasonKey{}, principal)
+		}
+	}
 	req, status, errCode, errMsg := decodeJSONObjectBody(r, maxSecretsJSONBodyBytes)
 	if status != 0 {
 		writeAWSJSONErrWithOrigin(w, status, errCode, errMsg, ssmOpts, errmap.OriginBridgeValidation)
@@ -639,6 +681,10 @@ func (h *Handler) handleSSM(w http.ResponseWriter, r *http.Request, op string) {
 		pType := strField(req, "Type")
 		desc := strField(req, "Description")
 		overwrite, _ := req["Overwrite"].(bool)
+		if err := h.authorize(ctx, principal, "ssm.PutParameter", name); err != nil {
+			h.writeAWSErr(w, err, ssmOpts, "ParameterNotFound", "ParameterAlreadyExists")
+			return
+		}
 		out, err := h.backend.PutParameter(ctx, name, val, pType, overwrite, desc)
 		if err != nil {
 			h.writeAWSErr(w, err, ssmOpts, "ParameterNotFound", "ParameterAlreadyExists")
@@ -650,7 +696,7 @@ func (h *Handler) handleSSM(w http.ResponseWriter, r *http.Request, op string) {
 	case "GetParameter":
 		name := strField(req, "Name")
 		withDec, _ := req["WithDecryption"].(bool)
-		if err := checkPrincipalAccess(principal, name); err != nil {
+		if err := h.authorize(ctx, principal, "ssm.GetParameter", name); err != nil {
 			h.writeAWSErr(w, err, ssmOpts, "ParameterNotFound", "ParameterAlreadyExists")
 			return
 		}
@@ -682,7 +728,7 @@ func (h *Handler) handleSSM(w http.ResponseWriter, r *http.Request, op string) {
 		var params []any
 		var invalid []string
 		for _, n := range names {
-			if err := checkPrincipalAccess(principal, n); err != nil {
+			if err := h.authorize(ctx, principal, "ssm.GetParameter", n); err != nil {
 				h.writeAWSErr(w, err, ssmOpts, "ParameterNotFound", "ParameterAlreadyExists")
 				return
 			}
@@ -707,6 +753,10 @@ func (h *Handler) handleSSM(w http.ResponseWriter, r *http.Request, op string) {
 
 	case "DeleteParameter":
 		name := strField(req, "Name")
+		if err := h.authorize(ctx, principal, "ssm.DeleteParameter", name); err != nil {
+			h.writeAWSErr(w, err, ssmOpts, "ParameterNotFound", "ParameterAlreadyExists")
+			return
+		}
 		if err := h.backend.DeleteParameterCtx(ctx, name); err != nil {
 			h.writeAWSErr(w, err, ssmOpts, "ParameterNotFound", "ParameterAlreadyExists")
 			return
@@ -731,9 +781,16 @@ func (h *Handler) handleKMS(w http.ResponseWriter, r *http.Request, op string) {
 		Pragma:       "no-cache",
 		Expires:      "0",
 	}
-	if _, err := h.resolvePrincipal(ctx, r, false); err != nil {
+	principal, err := h.resolvePrincipal(ctx, r, false)
+	if err != nil {
 		writeAWSJSONErrWithOrigin(w, http.StatusUnauthorized, "InvalidIdentityToken", errmap.SanitizeWireMessage(err.Error()), kmsOpts, errmap.OriginBridgeAuth)
 		return
+	}
+	// Forward caller principal to backend context so mock/audit attribution records it.
+	if attr, ok := audit.AttributionFromContext(ctx); !ok || strings.TrimSpace(attr.RequestReason) == "" {
+		if principal != "" && principal != "anonymous" {
+			ctx = context.WithValue(ctx, principalReasonKey{}, principal)
+		}
 	}
 	req, status, errCode, errMsg := decodeJSONObjectBody(r, maxSecretsJSONBodyBytes)
 	if status != 0 {

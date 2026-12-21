@@ -370,7 +370,7 @@ func TestAMQPMultiFrame512KiBTransferAndBounds(t *testing.T) {
 
 func TestAMQPCreditStarvationAndMidFlightCBSRefresh(t *testing.T) {
 	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
-		TestHMACSecret:   []byte("e2e-test-hmac-secret"),
+		TestHMACSecret:   []byte("e2e-test-hmac-secret-0123456789abcdef"),
 		TestHMACKeyID:    "e2e-test-key",
 		AllowedAudiences: []string{"cloud-migration-bridges"},
 	})
@@ -543,7 +543,7 @@ func TestAMQPCreditStarvationAndMidFlightCBSRefresh(t *testing.T) {
 
 func TestAMQP1ByteWebSocketFragmentation(t *testing.T) {
 	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
-		TestHMACSecret:   []byte("e2e-test-hmac-secret"),
+		TestHMACSecret:   []byte("e2e-test-hmac-secret-0123456789abcdef"),
 		TestHMACKeyID:    "e2e-test-key",
 		AllowedAudiences: []string{"cloud-migration-bridges"},
 	})

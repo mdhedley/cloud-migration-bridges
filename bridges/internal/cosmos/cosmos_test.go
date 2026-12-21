@@ -561,7 +561,7 @@ func TestCosmosWorkloadPassthroughExplicitBearerVerification(t *testing.T) {
 	}
 
 	jwksVerifier, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
-		TestHMACSecret:   []byte("e2e-test-hmac-secret"),
+		TestHMACSecret:   []byte("e2e-test-hmac-secret-0123456789abcdef"),
 		TestHMACKeyID:    "e2e-test-key",
 		AllowedAudiences: []string{"cloud-migration-bridges"},
 	})
@@ -640,7 +640,7 @@ func TestCosmosWorkloadPassthroughExplicitBearerVerification(t *testing.T) {
 	}
 
 	// 4. Valid Bearer token succeeds and attributes CallerPrincipal in L4 allow audit.
-	tok := makeCosmosTestHS256JWT("e2e-test-key", "e2e-test-hmac-secret", "alice@corp.com")
+	tok := makeCosmosTestHS256JWT("e2e-test-key", "e2e-test-hmac-secret-0123456789abcdef", "alice@corp.com")
 	rValid := doReq(p, http.MethodPost, "/dbs/shop/colls/orders/docs", map[string]string{
 		"Content-Type":                 "application/json",
 		"x-ms-documentdb-partitionkey": `["pk-good"]`,

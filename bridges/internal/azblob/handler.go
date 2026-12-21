@@ -16,6 +16,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"sort"
@@ -63,24 +64,26 @@ type HandlerOptions struct {
 	FaultChecker     *bridgeboot.FaultChecker
 	Metrics          *telemetry.Metrics
 	Semantics        *semantics.Evaluator
-	PageBlobMode     bool
-	AllowedCopyHosts []string
-	Clock            func() time.Time
+	PageBlobMode      bool
+	AllowedCopyHosts  []string
+	TrustedProxyCIDRs []netip.Prefix
+	Clock             func() time.Time
 }
 
 // Handler implements Azure Blob Storage REST v2024-11-04..2026-10-06 over gcsstore.Backend.
 type Handler struct {
-	store            gcsstore.Backend
-	accountName      string
-	udkDeriver       auth.UDKKeyDeriver
-	jwksVerifier     *auth.JWKSVerifier
-	faultChecker     *bridgeboot.FaultChecker
-	metrics          *telemetry.Metrics
-	semantics        *semantics.Evaluator
-	pageBlobMode     bool
-	allowedCopyHosts map[string]bool
-	state            *stateStore
-	clock            func() time.Time
+	store             gcsstore.Backend
+	accountName       string
+	udkDeriver        auth.UDKKeyDeriver
+	jwksVerifier      *auth.JWKSVerifier
+	faultChecker      *bridgeboot.FaultChecker
+	metrics           *telemetry.Metrics
+	semantics         *semantics.Evaluator
+	pageBlobMode      bool
+	allowedCopyHosts  map[string]bool
+	trustedProxyCIDRs []netip.Prefix
+	state             *stateStore
+	clock             func() time.Time
 }
 
 // NewHandler constructs an Azure Blob Storage REST Handler.
@@ -107,9 +110,10 @@ func NewHandler(opts HandlerOptions) *Handler {
 		faultChecker:     opts.FaultChecker,
 		metrics:          opts.Metrics,
 		semantics:        opts.Semantics,
-		pageBlobMode:     opts.PageBlobMode,
-		allowedCopyHosts: allowed,
-		state:            newStateStore(clock),
+		pageBlobMode:      opts.PageBlobMode,
+		allowedCopyHosts:  allowed,
+		trustedProxyCIDRs: opts.TrustedProxyCIDRs,
+		state:             newStateStore(clock),
 		clock:            clock,
 	}
 }
@@ -287,17 +291,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if restype == "account" && h.accountName != "" {
 			sasAcct = h.accountName
 		}
-		sasP, err := auth.VerifyUserDelegationSAS(ctx, r, sasAcct, h.udkDeriver, h.clock)
+		sasP, err := auth.VerifyUserDelegationSASWithTrustedProxies(ctx, r, sasAcct, h.udkDeriver, h.clock, h.trustedProxyCIDRs)
 		if err != nil {
 			h.writeXMLErrOrigin(w, r, http.StatusForbidden, "AuthenticationFailed", err.Error(), errmap.OriginBridgeAuth)
 			return
 		}
-		if !sasAllowsOp(sasP.Permissions, r.Method, q) {
+		if !h.sasAllowsOp(ctx, sasP.Permissions, r.Method, restype, comp, cont, blob) {
 			h.writeXMLErrOrigin(w, r, http.StatusForbidden, "AuthorizationPermissionMismatch", "This request is not authorized to perform this operation using this permission.", errmap.OriginBridgeAuth)
 			return
 		}
-	} else if p, ok := auth.PrincipalFromContext(ctx); ok && p != nil && p.SASPermissions != "" {
-		if !sasAllowsOp(p.SASPermissions, r.Method, q) {
+	} else if p, ok := auth.PrincipalFromContext(ctx); ok && p != nil && (p.AuthMethod == auth.AuthMethodAzureSAS || p.AuthMethod == auth.AuthMethodAzureUserDelegationSAS || p.SASPermissions != "") {
+		if !h.sasAllowsOp(ctx, p.SASPermissions, r.Method, restype, comp, cont, blob) {
 			h.writeXMLErrOrigin(w, r, http.StatusForbidden, "AuthorizationPermissionMismatch", "This request is not authorized to perform this operation using this permission.", errmap.OriginBridgeAuth)
 			return
 		}
@@ -2040,26 +2044,78 @@ func parseAzureTagsHeader(raw string) map[string]string {
 	return out
 }
 
-func sasAllowsOp(perms, method string, q url.Values) bool {
+func (h *Handler) sasAllowsOp(ctx context.Context, perms, method, restype, comp, cont, blob string) bool {
 	if perms == "" {
-		return true
+		return false
 	}
-	comp := strings.ToLower(q.Get("comp"))
-	if strings.EqualFold(q.Get("restype"), "account") && comp == "properties" && (method == http.MethodGet || method == http.MethodHead) {
+	if comp == "acl" {
+		return false
+	}
+	if method == http.MethodPost && comp == "userdelegationkey" {
+		return false
+	}
+	if restype == "account" && comp == "properties" && (method == http.MethodGet || method == http.MethodHead) {
 		return strings.ContainsAny(perms, "rl")
 	}
 	if comp == "list" {
-		return strings.ContainsAny(perms, "l")
+		return method == http.MethodGet && strings.ContainsAny(perms, "l")
+	}
+	if comp == "tags" {
+		switch method {
+		case http.MethodGet, http.MethodHead, http.MethodPut:
+			return strings.ContainsAny(perms, "t")
+		default:
+			return false
+		}
+	}
+	if comp == "appendblock" {
+		return method == http.MethodPut && strings.ContainsAny(perms, "aw")
+	}
+	switch comp {
+	case "metadata", "properties", "lease", "block", "blocklist", "page", "snapshot", "copy":
+		switch method {
+		case http.MethodGet, http.MethodHead:
+			return strings.ContainsAny(perms, "r")
+		case http.MethodPut, http.MethodPost:
+			return strings.ContainsAny(perms, "w")
+		default:
+			return false
+		}
+	}
+	if comp != "" {
+		return false
+	}
+	if restype == "container" || blob == "" {
+		switch method {
+		case http.MethodGet, http.MethodHead:
+			return strings.ContainsAny(perms, "r")
+		case http.MethodPut:
+			return strings.ContainsAny(perms, "cw")
+		case http.MethodDelete:
+			return strings.ContainsAny(perms, "d")
+		default:
+			return false
+		}
 	}
 	switch method {
 	case http.MethodGet, http.MethodHead:
 		return strings.ContainsAny(perms, "r")
-	case http.MethodPut, http.MethodPost:
-		return strings.ContainsAny(perms, "wcwa")
 	case http.MethodDelete:
 		return strings.ContainsAny(perms, "d")
+	case http.MethodPut:
+		if strings.ContainsAny(perms, "w") {
+			return true
+		}
+		if strings.ContainsAny(perms, "c") {
+			if h == nil || h.store == nil || cont == "" {
+				return false
+			}
+			_, err := h.store.HeadObject(ctx, cont, blob, "")
+			return errors.Is(err, gcsstore.ErrObjectNotFound)
+		}
+		return false
 	default:
-		return true
+		return false
 	}
 }
 

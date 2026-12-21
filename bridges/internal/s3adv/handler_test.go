@@ -345,7 +345,7 @@ func TestS3SignedAWSChunkedWorkloadPassthroughAndVerifiedSigV4(t *testing.T) {
 
 	// 1b. WORKLOAD_PASSTHROUGH with AEAD Sealer + STSBroker + X-Amz-Security-Token MUST enforce
 	//     chunk and trailer signatures for STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER.
-	jwtSecret := []byte("e2e-test-hmac-secret")
+	jwtSecret := []byte("e2e-test-hmac-secret-0123456789abcdef")
 	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
 		TestHMACSecret:   jwtSecret,
 		TestHMACKeyID:    "e2e-test-key",

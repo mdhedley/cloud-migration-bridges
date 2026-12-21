@@ -115,8 +115,9 @@ func main() {
 		FaultChecker:     rt.FaultChecker,
 		Metrics:          rt.Telemetry.Metrics,
 		Semantics:        semEval,
-		PageBlobMode:     azblob.PageBlobModeFromEnv(),
-		AllowedCopyHosts: allowedCopyHosts,
+		PageBlobMode:      azblob.PageBlobModeFromEnv(),
+		AllowedCopyHosts:  allowedCopyHosts,
+		TrustedProxyCIDRs: rt.TrustedProxyCIDRs,
 	})
 	_ = audit.TargetInfo{}
 
