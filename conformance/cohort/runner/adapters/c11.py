@@ -7,9 +7,33 @@ import logging
 import uuid
 from typing import Any
 
-from .base import AdapterContext, AdapterResult, run_adapter
+from .base import AdapterContext, AdapterResult, HttpReply, run_adapter
 
 _LOG = logging.getLogger(__name__)
+
+
+def _assert_third_party_model_or_quota_429(
+    ctx: AdapterContext,
+    reply: HttpReply,
+    label: str,
+    checks: list[str],
+    skip_check: str,
+) -> bool:
+    """Assert HTTP 200 for a third-party Model Garden publisher, soft-warning only on upstream GCP 429 quota."""
+    if reply.status == 200:
+        return True
+    origin = reply.headers.get("x-bridge-error-origin", "").lower()
+    if reply.status == 429 and origin == "gcp-quota":
+        _LOG.warning(
+            "%s hit external Vertex AI quota cap (HTTP 429, X-Bridge-Error-Origin=%s); skipping third-party publisher assertion: %s",
+            label,
+            origin,
+            reply.text()[:300],
+        )
+        checks.append(skip_check)
+        return False
+    ctx.assert_status(reply, 200, label)
+    return True
 
 
 def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
@@ -51,7 +75,13 @@ def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
         ),
         timeout=60.0,
     )
-    ctx.assert_status(bedrock_reply, 200, "C-11 Bedrock Anthropic /converse (claude-sonnet-4-6)")
+    _assert_third_party_model_or_quota_429(
+        ctx,
+        bedrock_reply,
+        "C-11 Bedrock Anthropic /converse (claude-sonnet-4-6)",
+        checks,
+        "genai_bedrock_anthropic_quota_429_skipped",
+    )
 
     # 1b. OpenAI same-family on AOAI (/chat/completions -> gpt-6-luna + native /openai/v1/responses)
     aoai_reply = ctx.http_request(
@@ -67,7 +97,13 @@ def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
         ),
         timeout=60.0,
     )
-    ctx.assert_status(aoai_reply, 200, "C-11 AOAI gpt-6-luna chat/completions -> OpenAI Publisher")
+    _assert_third_party_model_or_quota_429(
+        ctx,
+        aoai_reply,
+        "C-11 AOAI gpt-6-luna chat/completions -> OpenAI Publisher",
+        checks,
+        "genai_aoai_openai_chat_quota_429_skipped",
+    )
 
     responses_reply = ctx.http_request(
         "genai-bedrock-aoai",
@@ -83,7 +119,13 @@ def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
         ),
         timeout=60.0,
     )
-    ctx.assert_status(responses_reply, 200, "C-11 AOAI native /openai/v1/responses (gpt-6-luna)")
+    _assert_third_party_model_or_quota_429(
+        ctx,
+        responses_reply,
+        "C-11 AOAI native /openai/v1/responses (gpt-6-luna)",
+        checks,
+        "genai_aoai_openai_responses_quota_429_skipped",
+    )
 
     # 1c. Explicit Gemini 4 pass-through on AOAI SDK (zero SDK rewrite; max_tokens=256 for dynamic thinking)
     gemini4_reply = ctx.http_request(
