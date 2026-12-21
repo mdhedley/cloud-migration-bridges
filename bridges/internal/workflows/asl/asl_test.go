@@ -671,3 +671,57 @@ func TestChoiceIsPresentNestedMissingAndNonMap(t *testing.T) {
 		t.Errorf("IsString should retain direct ASL path access:\n%s", typeRes.YAML)
 	}
 }
+
+func TestPassStaticResultUsesJSONDecodeAndPreservesLiteralKeys(t *testing.T) {
+	c11ASL := `{"Comment":"C-11 Cohort ASL","StartAt":"Done","States":{"Done":{"Type":"Pass","Result":{"ok":true},"End":true}}}`
+	res, err := Compile([]byte(c11ASL), CompileOptions{})
+	if err != nil {
+		t.Fatalf("Compile c11ASL: %v", err)
+	}
+	assertValidYAML(t, res.YAML)
+	wantC11 := `- eff_result_Done: '${json.decode("{\"ok\":true}")}'`
+	if !strings.Contains(res.YAML, wantC11) {
+		t.Errorf("expected C-11 Pass.Result to use json.decode (%q):\n%s", wantC11, res.YAML)
+	}
+	if strings.Contains(res.YAML, "${{") {
+		t.Errorf("compiled YAML must not contain invalid `${{` expression syntax:\n%s", res.YAML)
+	}
+
+	nestedASL := `{"StartAt":"StaticObj","States":{"StaticObj":{"Type":"Pass","Result":{"items":[{"k.$":"$.notEvaluated"}]},"End":true}}}`
+	nestedRes, err := Compile([]byte(nestedASL), CompileOptions{})
+	if err != nil {
+		t.Fatalf("Compile nestedASL: %v", err)
+	}
+	assertValidYAML(t, nestedRes.YAML)
+	wantNested := `- eff_result_StaticObj: '${json.decode("{\"items\":[{\"k.$\":\"$.notEvaluated\"}]}")}'`
+	if !strings.Contains(nestedRes.YAML, wantNested) {
+		t.Errorf("expected nested Pass.Result to preserve literal .$ key via json.decode (%q):\n%s", wantNested, nestedRes.YAML)
+	}
+	if strings.Contains(nestedRes.YAML, "${{") {
+		t.Errorf("compiled YAML must not contain invalid `${{` expression syntax:\n%s", nestedRes.YAML)
+	}
+
+	scalarCases := []struct {
+		name   string
+		result string
+		want   string
+	}{
+		{"string", `"hello"`, `- eff_result_S: '${"hello"}'`},
+		{"number", `42`, `- eff_result_S: ${42}`},
+		{"bool", `true`, `- eff_result_S: ${true}`},
+		{"null", `null`, `- eff_result_S: ${null}`},
+	}
+	for _, tc := range scalarCases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := `{"StartAt":"S","States":{"S":{"Type":"Pass","Result":` + tc.result + `,"End":true}}}`
+			sRes, err := Compile([]byte(raw), CompileOptions{})
+			if err != nil {
+				t.Fatalf("Compile %s: %v", tc.name, err)
+			}
+			assertValidYAML(t, sRes.YAML)
+			if !strings.Contains(sRes.YAML, tc.want) {
+				t.Errorf("scalar %s missing %q:\n%s", tc.name, tc.want, sRes.YAML)
+			}
+		})
+	}
+}
