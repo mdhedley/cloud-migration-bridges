@@ -264,7 +264,8 @@ func TestOIDCJWKSJSONAndExplicitTestSecretWithoutMockGCP(t *testing.T) {
 
 	t.Run("BRIDGE_E2E_TEST_JWT_SECRET_without_mockgcp", func(t *testing.T) {
 		t.Setenv("OIDC_JWKS_JSON", "")
-		t.Setenv("BRIDGE_E2E_TEST_JWT_SECRET", "ci-explicit-test-secret-xyz")
+		const explicitSec = "ci-explicit-test-secret-0123456789abcdef"
+		t.Setenv("BRIDGE_E2E_TEST_JWT_SECRET", explicitSec)
 		t.Setenv("MOCKGCP_ENDPOINT", "")
 
 		cfg := bridgecore.Config{
@@ -284,13 +285,31 @@ func TestOIDCJWKSJSONAndExplicitTestSecretWithoutMockGCP(t *testing.T) {
 		if rt.JWKSVerifier == nil {
 			t.Fatal("expected JWKSVerifier to be initialized when BRIDGE_E2E_TEST_JWT_SECRET is explicitly set")
 		}
-		goodHS := signHS256TestToken(t, E2ETestHMACKeyID, "ci-explicit-test-secret-xyz", "ci-runner@corp.com", "cloud-migration-bridges")
+		goodHS := signHS256TestToken(t, E2ETestHMACKeyID, explicitSec, "ci-runner@corp.com", "cloud-migration-bridges")
 		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/", nil)
 		req.Header.Set("Authorization", "Bearer "+goodHS)
 		p, _, err := rt.Authenticator.Authenticate(context.Background(), req)
-		if err != nil || p.FederatedSubject != "ci-runner@corp.com" {
-			t.Fatalf("expected valid HS256 token to authenticate, got (%+v, %v)", p, err)
+		if err != nil || p.FederatedSubject != "ci-runner@corp.com" || p.TokenAuthMode != "test-hmac" {
+			t.Fatalf("expected valid HS256 token to authenticate with test-hmac mode, got (%+v, %v)", p, err)
 		}
+
+		// Non-loopback bind and short secret must fail closed.
+		nonLoop := cfg
+		nonLoop.ListenAddr = "0.0.0.0:8080"
+		if _, err := NewRuntime(context.Background(), nonLoop, Options{
+			BridgeName: "test-ci-secret-nonloop",
+			Handler:    http.NotFoundHandler(),
+		}); err == nil {
+			t.Fatal("expected non-loopback BRIDGE_E2E_TEST_JWT_SECRET to fail NewRuntime")
+		}
+		t.Setenv("BRIDGE_E2E_TEST_JWT_SECRET", "too-short")
+		if _, err := NewRuntime(context.Background(), cfg, Options{
+			BridgeName: "test-ci-secret-short",
+			Handler:    http.NotFoundHandler(),
+		}); err == nil {
+			t.Fatal("expected short BRIDGE_E2E_TEST_JWT_SECRET to fail NewRuntime")
+		}
+		t.Setenv("BRIDGE_E2E_TEST_JWT_SECRET", explicitSec)
 
 		// Reject wrong secret (including default E2ETestHMACSecret) and unsigned token.
 		for _, badTok := range []string{
@@ -389,7 +408,7 @@ func TestSTSSessionKMSKeyCrossBridgeSealUnseal(t *testing.T) {
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
 	t.Setenv("MOCKGCP_ENDPOINT", "")
 	t.Setenv("CLOUD_KMS_ENDPOINT", kmsSrv.URL)
-	t.Setenv("BRIDGE_E2E_TEST_JWT_SECRET", "cross-bridge-ci-jwt-secret")
+	t.Setenv("BRIDGE_E2E_TEST_JWT_SECRET", "cross-bridge-ci-jwt-secret-0123456789")
 	t.Setenv("OIDC_JWKS_JSON", "")
 
 	newKMSBridge := func(name string, enableSTS bool) *Runtime {
@@ -424,7 +443,7 @@ func TestSTSSessionKMSKeyCrossBridgeSealUnseal(t *testing.T) {
 	bridgeB := newKMSBridge("aws-dynamodb", false)
 
 	// Bridge A mints an STS session via AssumeRoleWithWebIdentity.
-	webJWT := signHS256TestToken(t, E2ETestHMACKeyID, "cross-bridge-ci-jwt-secret", "cohort-user@corp.com", "cloud-migration-bridges")
+	webJWT := signHS256TestToken(t, E2ETestHMACKeyID, "cross-bridge-ci-jwt-secret-0123456789", "cohort-user@corp.com", "cloud-migration-bridges")
 	form := url.Values{
 		"Action":           {"AssumeRoleWithWebIdentity"},
 		"Version":          {"2011-06-15"},
@@ -578,40 +597,35 @@ func TestHS256AndJWKSCoexistenceWithExplicitSecret(t *testing.T) {
 			MockGCP: "http://127.0.0.1:8099",
 		},
 	}
-	rt, err := NewRuntime(context.Background(), cfg, Options{
+	if allowE2ETestHMACWithJWKS {
+		t.Skip("default !e2etest rejection covered only without -tags e2etest")
+	}
+	if _, err := NewRuntime(context.Background(), cfg, Options{
 		BridgeName: "test-coexist",
+		Handler:    http.NotFoundHandler(),
+	}); err == nil {
+		t.Fatal("expected BRIDGE_E2E_TEST_JWT_SECRET + OIDC_JWKS_URI coexistence to be rejected in default builds")
+	}
+	// Non-loopback MOCKGCP_ENDPOINT without JWKS must NOT enable compiled-in HMAC secret.
+	t.Setenv("BRIDGE_E2E_TEST_JWT_SECRET", "")
+	nonLoopMock := bridgecore.Config{
+		BridgeName: "test-mock-nonloop",
+		ListenAddr: "0.0.0.0:8080",
+		AuthMode:   auth.AuthModeFederatedPrincipal,
+		Emulators: gcpclient.EmulatorEndpoints{
+			MockGCP: "http://127.0.0.1:8099",
+		},
+	}
+	rtMock, err := NewRuntime(context.Background(), nonLoopMock, Options{
+		BridgeName: "test-mock-nonloop",
 		Handler:    http.NotFoundHandler(),
 	})
 	if err != nil {
-		t.Fatalf("NewRuntime: %v", err)
+		t.Fatalf("NewRuntime(nonLoopMock): %v", err)
 	}
-	defer rt.Server.Shutdown(context.Background())
-
-	hsTok := signHS256TestToken(t, E2ETestHMACKeyID, E2ETestHMACSecret, "alice-hs", "cloud-migration-bridges")
-	hsClaims, err := rt.JWKSVerifier.Verify(context.Background(), hsTok)
-	if err != nil {
-		t.Fatalf("expected HS256 token to verify in coexistence mode, got: %v", err)
-	}
-	if hsClaims.PrimarySubject() != "alice-hs" {
-		t.Fatalf("HS256 subject = %q, want alice-hs", hsClaims.PrimarySubject())
-	}
-
-	rsTok := signRS256TestToken(t, rsaKid, priv, "alice-rs", "e2e-client-id")
-	rsClaims, err := rt.JWKSVerifier.Verify(context.Background(), rsTok)
-	if err != nil {
-		t.Fatalf("expected RS256 token to verify in coexistence mode, got: %v", err)
-	}
-	if rsClaims.PrimarySubject() != "alice-rs" {
-		t.Fatalf("RS256 subject = %q, want alice-rs", rsClaims.PrimarySubject())
-	}
-
-	// Forged tokens must still fail closed.
-	badHSTok := signHS256TestToken(t, E2ETestHMACKeyID, "wrong-secret", "mallory", "cloud-migration-bridges")
-	if _, err := rt.JWKSVerifier.Verify(context.Background(), badHSTok); err == nil {
-		t.Fatal("expected forged HS256 token to fail verification")
-	}
-	if _, err := rt.JWKSVerifier.Verify(context.Background(), "forged.bad.jwt"); err == nil {
-		t.Fatal("expected malformed JWT to fail verification")
+	defer rtMock.Server.Shutdown(context.Background())
+	if rtMock.JWKSVerifier != nil {
+		t.Fatal("expected JWKSVerifier to remain nil on non-loopback bind with MOCKGCP_ENDPOINT and no JWKS")
 	}
 }
 
@@ -1049,7 +1063,7 @@ func TestPoolOnlyWorkloadIdentityPoolSkipsLiveSTSClient(t *testing.T) {
 func TestBridgebootAzureAccountNameCloudRunUDKSAS(t *testing.T) {
 	t.Setenv("AZURE_STORAGE_ACCOUNT", "")
 	t.Setenv("OIDC_JWKS_JSON", "")
-	t.Setenv("BRIDGE_E2E_TEST_JWT_SECRET", "boot-az-secret")
+	t.Setenv("BRIDGE_E2E_TEST_JWT_SECRET", "boot-az-secret-0123456789abcdef012345")
 	t.Setenv("MOCKGCP_ENDPOINT", "")
 
 	deriver, err := auth.NewHMACUDKDeriver(bytes.Repeat([]byte{0x55}, 32))
@@ -1353,6 +1367,180 @@ func TestHandleCLIFlagsWithArgs(t *testing.T) {
 			if handled || code != 0 || out.Len() != 0 || errBuf.Len() != 0 {
 				t.Fatalf("child passthrough %v: got (%v, %d, %q, %q), want (false, 0, '', '')", args, handled, code, out.String(), errBuf.String())
 			}
+		}
+	})
+}
+
+func TestAzureBlobPersistentUDKGuardsAndEnvInit(t *testing.T) {
+	noop := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	clearUDK := func(t *testing.T) {
+		t.Helper()
+		for _, k := range []string{
+			auth.EnvAzureUDKKMSKeyID,
+			auth.EnvAzureUDKKMSPreviousKeyIDs,
+			auth.EnvAzureUDKWrappedMasterKey,
+			auth.EnvAzureUDKWrappedPreviousKeys,
+			auth.EnvAzureUDKSecretName,
+			auth.EnvAzureUDKPreviousSecretNames,
+			auth.EnvAzureUDKMasterKey,
+			auth.EnvAzureUDKPreviousKeys,
+			"CLOUD_KMS_ENDPOINT",
+			"SECRET_MANAGER_ENDPOINT",
+		} {
+			t.Setenv(k, "")
+		}
+	}
+
+	t.Run("refuses ephemeral UDK on non-loopback bind", func(t *testing.T) {
+		clearUDK(t)
+		cfg := bridgecore.Config{
+			BridgeName:                  "azure-blob-storage",
+			ListenAddr:                  "0.0.0.0:8089",
+			AuthMode:                    auth.AuthModeWorkloadPassthrough,
+			AllowNonLoopbackPassthrough: true,
+		}
+		_, err := NewRuntime(context.Background(), cfg, Options{
+			BridgeName:           "azure-blob-storage",
+			DefaultAzureSurface:  "blob",
+			RequirePersistentUDK: true,
+			Handler:              noop,
+		})
+		if !errors.Is(err, auth.ErrNonLoopbackEphemeralUDK) {
+			t.Fatalf("expected ErrNonLoopbackEphemeralUDK, got %v", err)
+		}
+	})
+
+	t.Run("allows ephemeral UDK on loopback bind", func(t *testing.T) {
+		clearUDK(t)
+		cfg := bridgecore.Config{
+			BridgeName: "azure-blob-storage",
+			ListenAddr: "127.0.0.1:0",
+			AuthMode:   auth.AuthModeWorkloadPassthrough,
+		}
+		rt, err := NewRuntime(context.Background(), cfg, Options{
+			BridgeName:           "azure-blob-storage",
+			DefaultAzureSurface:  "blob",
+			RequirePersistentUDK: true,
+			Handler:              noop,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error on loopback: %v", err)
+		}
+		defer rt.Server.Shutdown(context.Background())
+		if rt.UDKDeriver == nil {
+			t.Fatal("expected loopback UDKDeriver to be initialized")
+		}
+	})
+
+	t.Run("allows non-loopback bind with shared master key", func(t *testing.T) {
+		clearUDK(t)
+		t.Setenv(auth.EnvAzureUDKMasterKey, base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x7a}, 32)))
+		cfg := bridgecore.Config{
+			BridgeName:                  "azure-blob-storage",
+			ListenAddr:                  "0.0.0.0:8089",
+			AuthMode:                    auth.AuthModeWorkloadPassthrough,
+			AllowNonLoopbackPassthrough: true,
+		}
+		rt, err := NewRuntime(context.Background(), cfg, Options{
+			BridgeName:           "azure-blob-storage",
+			DefaultAzureSurface:  "blob",
+			RequirePersistentUDK: true,
+			Handler:              noop,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error with AZURE_UDK_MASTER_KEY: %v", err)
+		}
+		defer rt.Server.Shutdown(context.Background())
+		if rt.UDKDeriver == nil {
+			t.Fatal("expected shared UDKDeriver to be initialized")
+		}
+	})
+}
+
+func TestRuntimeHasDelegatedTokenExchangerPoolOnlyVsProvider(t *testing.T) {
+	t.Run("pool-only workload identity pool leaves HasDelegatedTokenExchanger false", func(t *testing.T) {
+		t.Setenv("MOCKGCP_ENDPOINT", "")
+		t.Setenv("OIDC_JWKS_JSON", "")
+		t.Setenv("BRIDGE_E2E_TEST_JWT_SECRET", "")
+		cfg := bridgecore.Config{
+			BridgeName: "secrets-config-kms",
+			ListenAddr: "127.0.0.1:0",
+			AuthMode:   auth.AuthModeFederatedPrincipal,
+			OIDC: bridgecore.OIDCConfig{
+				WorkloadIdentityPoolID: "projects/123456789/locations/global/workloadIdentityPools/pool-only",
+			},
+			STS: bridgecore.STSConfig{
+				GCPEndpoint: auth.DefaultGCPSTSEndpoint,
+			},
+		}
+		rt, err := NewRuntime(context.Background(), cfg, Options{
+			BridgeName: "secrets-config-kms",
+			Handler:    http.NotFoundHandler(),
+		})
+		if err != nil {
+			t.Fatalf("NewRuntime(pool-only): %v", err)
+		}
+		defer rt.Server.Shutdown(context.Background())
+		if rt.HasDelegatedTokenExchanger {
+			t.Fatal("expected HasDelegatedTokenExchanger=false for pool-only WORKLOAD_IDENTITY_POOL_ID without MOCKGCP_ENDPOINT")
+		}
+	})
+
+	t.Run("full provider path sets HasDelegatedTokenExchanger true", func(t *testing.T) {
+		t.Setenv("MOCKGCP_ENDPOINT", "")
+		t.Setenv("OIDC_JWKS_JSON", "")
+		t.Setenv("BRIDGE_E2E_TEST_JWT_SECRET", "")
+		cfg := bridgecore.Config{
+			BridgeName: "secrets-config-kms",
+			ListenAddr: "127.0.0.1:0",
+			AuthMode:   auth.AuthModeFederatedPrincipal,
+			OIDC: bridgecore.OIDCConfig{
+				WorkloadIdentityPoolID: "projects/123456789/locations/global/workloadIdentityPools/pool/providers/oidc",
+			},
+			STS: bridgecore.STSConfig{
+				GCPEndpoint: auth.DefaultGCPSTSEndpoint,
+			},
+		}
+		rt, err := NewRuntime(context.Background(), cfg, Options{
+			BridgeName: "secrets-config-kms",
+			Handler:    http.NotFoundHandler(),
+		})
+		if err != nil {
+			t.Fatalf("NewRuntime(provider): %v", err)
+		}
+		defer rt.Server.Shutdown(context.Background())
+		if !rt.HasDelegatedTokenExchanger {
+			t.Fatal("expected HasDelegatedTokenExchanger=true when provider path is configured")
+		}
+	})
+
+	t.Run("workforce identity pool sets HasDelegatedTokenExchanger true", func(t *testing.T) {
+		t.Setenv("MOCKGCP_ENDPOINT", "")
+		t.Setenv("OIDC_JWKS_JSON", "")
+		t.Setenv("BRIDGE_E2E_TEST_JWT_SECRET", "")
+		cfg := bridgecore.Config{
+			BridgeName: "secrets-config-kms",
+			ListenAddr: "127.0.0.1:0",
+			AuthMode:   auth.AuthModeFederatedPrincipal,
+			OIDC: bridgecore.OIDCConfig{
+				WorkforceIdentityPoolID: "locations/global/workforcePools/wf-pool/providers/oidc",
+			},
+			STS: bridgecore.STSConfig{
+				GCPEndpoint: auth.DefaultGCPSTSEndpoint,
+			},
+		}
+		rt, err := NewRuntime(context.Background(), cfg, Options{
+			BridgeName: "secrets-config-kms",
+			Handler:    http.NotFoundHandler(),
+		})
+		if err != nil {
+			t.Fatalf("NewRuntime(workforce): %v", err)
+		}
+		defer rt.Server.Shutdown(context.Background())
+		if !rt.HasDelegatedTokenExchanger {
+			t.Fatal("expected HasDelegatedTokenExchanger=true when WORKFORCE_IDENTITY_POOL_ID is configured")
 		}
 	})
 }

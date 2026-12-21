@@ -26,6 +26,9 @@ class KMSClient(BridgeClient[kms.KeyManagementServiceClient]):
     def _clone_with_actor(self, actor: AuditActor) -> KMSClient:
         return KMSClient(self._native, schema_mode=self._schema_mode, bound_audit_actor=actor)
 
+    def _grpc_meta(self, src_op: str) -> list[tuple[str, str]]:
+        return list(self.build_audit_headers(src_op=src_op).to_grpc_metadata().items())
+
     def encrypt(
         self,
         *,
@@ -33,7 +36,7 @@ class KMSClient(BridgeClient[kms.KeyManagementServiceClient]):
         Plaintext: bytes,
         EncryptionContext: dict[str, str] | None = None,
     ) -> dict[str, Any]:
-        self.build_audit_headers(src_op="kms.Encrypt")
+        grpc_meta = self._grpc_meta("kms.Encrypt")
         aad = canonical_aad(EncryptionContext)
         try:
             resp = self._native.encrypt(
@@ -41,7 +44,8 @@ class KMSClient(BridgeClient[kms.KeyManagementServiceClient]):
                     "name": KeyId,
                     "plaintext": Plaintext,
                     "additional_authenticated_data": aad,
-                }
+                },
+                metadata=grpc_meta,
             )
         except Exception as exc:
             raise map_gcp_security_exception(exc, service="kms") from exc
@@ -58,7 +62,7 @@ class KMSClient(BridgeClient[kms.KeyManagementServiceClient]):
         KeyId: str = "",
         EncryptionContext: dict[str, str] | None = None,
     ) -> dict[str, Any]:
-        self.build_audit_headers(src_op="kms.Decrypt")
+        grpc_meta = self._grpc_meta("kms.Decrypt")
         try:
             embedded_key, raw_ct = unwrap_gkms(CiphertextBlob)
         except ValueError as exc:
@@ -71,7 +75,8 @@ class KMSClient(BridgeClient[kms.KeyManagementServiceClient]):
                     "name": resolved_key,
                     "ciphertext": raw_ct,
                     "additional_authenticated_data": aad,
-                }
+                },
+                metadata=grpc_meta,
             )
         except Exception as exc:
             raise map_gcp_security_exception(exc, service="kms") from exc
@@ -103,11 +108,12 @@ class KMSClient(BridgeClient[kms.KeyManagementServiceClient]):
         MessageType: str = "RAW",
         SigningAlgorithm: str = "ECDSA_SHA_256",
     ) -> dict[str, Any]:
-        self.build_audit_headers(src_op="kms.Sign")
+        grpc_meta = self._grpc_meta("kms.Sign")
         digest = Message if MessageType == "DIGEST" else hashlib.sha256(Message).digest()
         try:
             resp = self._native.asymmetric_sign(
-                request={"name": KeyId, "digest": {"sha256": digest}}
+                request={"name": KeyId, "digest": {"sha256": digest}},
+                metadata=grpc_meta,
             )
         except Exception as exc:
             raise map_gcp_security_exception(exc, service="kms") from exc

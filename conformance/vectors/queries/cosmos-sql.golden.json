@@ -23622,6 +23622,156 @@
         "matched": false,
         "result": {}
       }
+    },
+    {
+      "id": "reg-cosmos-sql-regexmatch-i",
+      "dsl": "cosmos-sql",
+      "subMode": "cosmos-sql",
+      "source": "pub-21-regression",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "query": "SELECT VALUE c.id FROM c WHERE REGEXMATCH(c.str, '^PREFIX-', 'i') ORDER BY c.id ASC",
+        "parameters": [],
+        "partitionKey": null
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [
+          "rec-23",
+          "rec-48"
+        ],
+        "items": [
+          "rec-23",
+          "rec-48"
+        ],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "reg-cosmos-sql-regexmatch-m",
+      "dsl": "cosmos-sql",
+      "subMode": "cosmos-sql",
+      "source": "pub-21-regression",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "query": "SELECT VALUE c.id FROM c WHERE REGEXMATCH(c.str, '^line2', 'm') ORDER BY c.id ASC",
+        "parameters": [],
+        "partitionKey": null
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [
+          "rec-21",
+          "rec-46"
+        ],
+        "items": [
+          "rec-21",
+          "rec-46"
+        ],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "reg-cosmos-sql-regexmatch-s",
+      "dsl": "cosmos-sql",
+      "subMode": "cosmos-sql",
+      "source": "pub-21-regression",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "query": "SELECT VALUE c.id FROM c WHERE REGEXMATCH(c.str, 'line1.line2', 's') ORDER BY c.id ASC",
+        "parameters": [],
+        "partitionKey": null
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [
+          "rec-21",
+          "rec-46"
+        ],
+        "items": [
+          "rec-21",
+          "rec-46"
+        ],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "reg-cosmos-sql-regexmatch-x",
+      "dsl": "cosmos-sql",
+      "subMode": "cosmos-sql",
+      "source": "pub-21-regression",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "query": "SELECT VALUE c.id FROM c WHERE REGEXMATCH(c.str, '^prefix - match # comment', 'x') ORDER BY c.id ASC",
+        "parameters": [],
+        "partitionKey": null
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [
+          "rec-23",
+          "rec-48"
+        ],
+        "items": [
+          "rec-23",
+          "rec-48"
+        ],
+        "matched": true,
+        "result": {}
+      }
+    },
+    {
+      "id": "reg-cosmos-sql-like-multiline",
+      "dsl": "cosmos-sql",
+      "subMode": "cosmos-sql",
+      "source": "pub-21-regression",
+      "license": "Apache-2.0",
+      "strictModeExpected": false,
+      "strictErrorOrigin": "",
+      "input": {
+        "query": "SELECT VALUE c.id FROM c WHERE c.str LIKE 'line1%line2%' ORDER BY c.id ASC",
+        "parameters": [],
+        "partitionKey": null
+      },
+      "expected": {
+        "status": 200,
+        "errorCode": "",
+        "substatus": 0,
+        "errorOrigin": "",
+        "matchedIds": [
+          "rec-21",
+          "rec-46"
+        ],
+        "items": [
+          "rec-21",
+          "rec-46"
+        ],
+        "matched": true,
+        "result": {}
+      }
     }
   ]
 }

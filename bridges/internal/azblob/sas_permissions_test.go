@@ -195,7 +195,7 @@ func newTestAzFederatedPipeline(t *testing.T, clock func() time.Time) (*bridgeco
 	t.Cleanup(func() { _ = deriver.Close() })
 
 	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
-		TestHMACSecret:   []byte("e2e-vh-hmac-secret"),
+		TestHMACSecret:   []byte("e2e-vh-hmac-secret-0123456789abcdef01"),
 		TestHMACKeyID:    "e2e-vh-key",
 		AllowedAudiences: []string{"cloud-migration-bridges"},
 	})
@@ -266,7 +266,7 @@ func TestAzBlobVirtualHostedAndPathStyleNestedBlobs(t *testing.T) {
 	clock := func() time.Time { return now }
 	p, h, store, deriver, sink := newTestAzFederatedPipeline(t, clock)
 
-	jwt := makeAzTestHS256JWT(t, "e2e-vh-key", "e2e-vh-hmac-secret", "vh-actor@corp.com")
+	jwt := makeAzTestHS256JWT(t, "e2e-vh-key", "e2e-vh-hmac-secret-0123456789abcdef01", "vh-actor@corp.com")
 	udkContQ := makeTestUDKQuery(t, deriver, now, "e2e", "vhbucket", "", "c", "racwdl")
 	udkBlobQ := makeTestUDKQuery(t, deriver, now, "e2e", "vhbucket", "cohort/r20/azcopy-probe/c13-vh-blob-sas.txt", "b", "rcw")
 

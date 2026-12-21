@@ -10,6 +10,7 @@ import (
 
 	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/bridgeboot"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/internal/secretskms"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/auth"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/cpguard"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/gcpclient"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/protocol"
@@ -58,15 +59,17 @@ func main() {
 		MockGCPEndpoint:       cfg.Emulators.MockGCP,
 		ProjectID:             cfg.GCPProjectID,
 		Region:                cfg.GCPRegion,
-		DefaultKMSKeyResource: kmsKeyRes,
-		LiveGCP:               liveGCP,
-		SeedFixtures:          cfg.Emulators.MockGCP != "",
+		DefaultKMSKeyResource:  kmsKeyRes,
+		LiveGCP:                liveGCP,
+		RequireDelegatedBearer: cfg.AuthMode != auth.AuthModeWorkloadPassthrough && cfg.Emulators.MockGCP == "" && (rt.HasDelegatedTokenExchanger || !cfg.CPGuard.AutoProvisionDev),
+		SeedFixtures:           cfg.Emulators.MockGCP != "",
 	})
 	h, err = secretskms.NewHandler(secretskms.HandlerOptions{
 		Backend:      backend,
 		JWKSVerifier: rt.JWKSVerifier,
 		OIDCIssuer:   cfg.OIDC.Issuer,
 		FaultChecker: rt.FaultChecker,
+		AuthMode:     cfg.AuthMode,
 	})
 	if err != nil {
 		bridgeboot.FatalConfigError(err)

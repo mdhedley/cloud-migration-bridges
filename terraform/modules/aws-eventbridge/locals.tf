@@ -1,9 +1,11 @@
 locals {
+  create_workload_iam = var.enable_workload_iam == false ? false : (var.enable_workload_iam == true ? true : var.workload_sa_email != null)
+
   sanitized_bus_names = {
     for bus_name, cfg in var.event_buses : bus_name => merge(cfg, {
       bus_id        = trim(substr("${var.name_prefix}-eb-${replace(lower(bus_name), "/[^a-z0-9-]/", "-")}", 0, 63), "-")
       pubsub_name   = trim(substr("${var.name_prefix}-eb-${replace(lower(bus_name), "/[^a-z0-9-]/", "-")}", 0, 63), "-")
-      effective_kms = cfg.kms_key_name != null ? cfg.kms_key_name : var.sts_session_kms_key_id
+      effective_kms = cfg.kms_key_name != null ? cfg.kms_key_name : var.cmek_kms_key_id
       is_eventarc   = cfg.backend_mode == "eventarc_advanced"
       is_pubsub     = cfg.backend_mode == "pubsub_hybrid"
     })
@@ -738,4 +740,10 @@ locals {
       EB_ARCHIVE_TOPIC = "projects/${var.project_id}/topics/${local.archive_topic_name}"
     } : {},
   )
+
+  eventarc_cmek_key_names      = toset(compact(concat([for _, b in local.eventarc_buses : b.effective_kms], [var.cmek_kms_key_id])))
+  pubsub_cmek_key_names        = toset(compact(concat([for _, b in local.pubsub_hybrid_buses : b.effective_kms], [var.cmek_kms_key_id])))
+  service_agent_project_number = var.enable_cmek_service_agent_iam ? (var.project_number != null ? var.project_number : data.google_project.cmek_dlq[0].number) : null
+  eventarc_service_agent       = local.service_agent_project_number != null ? "serviceAccount:service-${local.service_agent_project_number}@gcp-sa-eventarc.iam.gserviceaccount.com" : null
+  pubsub_service_agent         = local.service_agent_project_number != null ? "serviceAccount:service-${local.service_agent_project_number}@gcp-sa-pubsub.iam.gserviceaccount.com" : null
 }

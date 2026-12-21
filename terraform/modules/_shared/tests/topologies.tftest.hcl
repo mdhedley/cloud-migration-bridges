@@ -190,6 +190,7 @@ run "cloud_run_internal_with_vpc_plan" {
     vpc_network_id      = "projects/test-proj-01/global/networks/prod-vpc"
     bridge_slug         = "aws-dynamodb"
     app_env_var_keys    = ["AWS_ENDPOINT_URL_DYNAMODB"]
+    project_number      = "123456789012"
   }
 
   assert {
@@ -198,8 +199,8 @@ run "cloud_run_internal_with_vpc_plan" {
   }
 
   assert {
-    condition     = output.internal_service_uri != null && startswith(output.internal_service_uri, "https://orders-aws-dynamodb-test-proj-01.us-central1.run.app")
-    error_message = "cloud_run_internal must expose a plan-time-known internal_service_uri."
+    condition     = output.internal_service_uri != null && startswith(output.internal_service_uri, "https://orders-aws-dynamodb-123456789012.us-central1.run.app") && !strcontains(output.internal_service_uri, "test-proj-01")
+    error_message = "cloud_run_internal must use numeric project_number (not project_id) in internal_service_uri."
   }
 
   assert {
@@ -241,6 +242,13 @@ run "cloud_run_internal_with_vpc_plan" {
 run "cloud_run_internal_with_vpc_apply" {
   command = apply
 
+  override_data {
+    target = data.google_project.current[0]
+    values = {
+      number = "987654321098"
+    }
+  }
+
   variables {
     deployment_topology = "cloud_run_internal"
     auth_mode           = "FEDERATED_PRINCIPAL"
@@ -249,14 +257,28 @@ run "cloud_run_internal_with_vpc_apply" {
   }
 
   assert {
-    condition     = output.internal_service_uri != null && output.cloud_run_service_uri != null && length(output.cloud_run_service_uri) > 0
-    error_message = "Apply must populate both internal_service_uri and live cloud_run_service_uri."
+    condition     = output.internal_service_uri == "https://orders-aws-dynamodb-987654321098.us-central1.run.app" && output.cloud_run_service_uri != null && length(output.cloud_run_service_uri) > 0
+    error_message = "Apply without project_number must resolve numeric project number via data.google_project.current."
   }
 
   assert {
     condition     = contains(keys(output.gcp_resource_ids), "internal_cloud_run_service") && contains(keys(output.gcp_resource_ids), "internal_cloud_run_uri")
     error_message = "gcp_resource_ids must export internal Cloud Run service identifiers."
   }
+}
+
+run "reject_non_numeric_project_number" {
+  command = plan
+
+  variables {
+    deployment_topology = "cloud_run_internal"
+    auth_mode           = "FEDERATED_PRINCIPAL"
+    vpc_network_id      = "projects/test-proj-01/global/networks/prod-vpc"
+    bridge_slug         = "aws-dynamodb"
+    project_number      = "not-a-number"
+  }
+
+  expect_failures = [var.project_number]
 }
 
 run "cloud_run_internal_all_traffic_http2_and_concurrency" {

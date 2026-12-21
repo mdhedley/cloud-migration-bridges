@@ -70,7 +70,7 @@ const (
 	usageScan          = "bridge-compass scan <path> [--runtime-profile <file>] [--format json|markdown|html] [--output <file>] [--manifests-dir <dir>]"
 	usageReplay        = "bridge-compass replay --capture <file> [--target <url>] [--filter-errors] [--export-repro <out.json>] [--concurrency N] [--max-p99-regression-ms M] [--report-out <md>]"
 	usageDoctor        = "bridge-compass doctor [--bridge <slug>] --bridge-url <url> --config <file> [--format json|markdown] [--strict] [--manifests-dir <dir>] [--output <file>]"
-	usageInitTerraform = "bridge-compass init-terraform <path> --out-dir <dir> [--topology sidecar_spec|cloud_run_internal|resources_only] [--manifests-dir <dir>]"
+	usageInitTerraform = "bridge-compass init-terraform <path> --out-dir <dir> [--topology sidecar_spec|cloud_run_internal|resources_only] [--module-ref <ref>] [--manifests-dir <dir>]"
 	usagePlanEvolution = "bridge-compass plan-evolution <path> [--target-stage 1|2|3|all] [--to-category0] [--metrics-url <url> | --metrics-snapshot <file>] [--format markdown|json] [--output <file>] [--manifests-dir <dir>]"
 )
 
@@ -162,19 +162,21 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	ms, err := manifests.Load(*manifestsDir, targetPath)
+	loaded, err := manifests.LoadWithMetadata(*manifestsDir, targetPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: load manifests: %v\n", err)
 		return 1
 	}
 
-	res, err := scanner.ScanWithOptions(targetPath, ms, scanner.ScanOptions{
+	res, err := scanner.ScanWithOptions(targetPath, loaded.Manifests, scanner.ScanOptions{
 		RuntimeProfilePath: *runtimeProfile,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
+	res.ManifestSource = loaded.Source
+	res.ManifestSHA256 = loaded.SHA256
 
 	rendered, err := report.Render(res, *format)
 	if err != nil {
@@ -370,6 +372,8 @@ func runInitTerraform(args []string, stdout, stderr io.Writer) int {
 		"-o":              true,
 		"--topology":      true,
 		"-topology":       true,
+		"--module-ref":    true,
+		"-module-ref":     true,
 		"--manifests-dir": true,
 		"-manifests-dir":  true,
 	}
@@ -384,6 +388,7 @@ func runInitTerraform(args []string, stdout, stderr io.Writer) int {
 	var outputShort string
 	fs.StringVar(&outputShort, "o", "", "Alias for --out-dir")
 	topology := fs.String("topology", "sidecar_spec", "Default deployment topology")
+	moduleRef := fs.String("module-ref", "", "Git ref pinned on generated Terraform module sources (defaults to bridge-compass version tag)")
 	manifestsDir := fs.String("manifests-dir", "", "Manifests directory override")
 
 	if err := fs.Parse(flagArgs); err != nil {
@@ -422,7 +427,14 @@ func runInitTerraform(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	written, err := terraform.Generate(res, terraform.Options{OutDir: outDir, Topology: *topology})
+	ref := strings.TrimSpace(*moduleRef)
+	if ref == "" {
+		if v := strings.TrimSpace(Version); v != "" {
+			ref = "v" + strings.TrimPrefix(v, "v")
+		}
+	}
+
+	written, err := terraform.Generate(res, terraform.Options{OutDir: outDir, Topology: *topology, ModuleRef: ref})
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1

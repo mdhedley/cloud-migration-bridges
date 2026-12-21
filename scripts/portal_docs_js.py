@@ -1064,7 +1064,7 @@ DOCS_PORTAL_JS = r"""
           b.category,
           b.primaryGcpTarget,
           b.summary,
-          (b.wireProtocols || []).join(" "),
+          (b.wireProtocols || []).map(function (wp) { return typeof wp === "string" ? wp : (wp && (wp.name || wp.transport)) || ""; }).join(" "),
         ]
           .join(" ")
           .toLowerCase();
@@ -1129,13 +1129,13 @@ DOCS_PORTAL_JS = r"""
       noteCol.appendChild(el("h4", "docs-mini-title", "Protocols, Overrides & Scaling Guardrails"));
       const kv = el("div", "docs-kv-list");
       if (b.wireProtocols && b.wireProtocols.length > 0) {
-        kv.appendChild(el("p", "docs-muted-sm", "Protocols: " + b.wireProtocols.join(", ")));
+        kv.appendChild(el("p", "docs-muted-sm", "Protocols: " + b.wireProtocols.map(function (wp) { return typeof wp === "string" ? wp : (wp && (wp.name || wp.transport)) || ""; }).filter(Boolean).join(", ")));
       }
       if (b.envOverrides && b.envOverrides.length > 0) {
         const pEnv = el("p", "docs-muted-sm", "Env Overrides: ");
         b.envOverrides.slice(0, 4).forEach(function (e, i) {
           if (i > 0) pEnv.appendChild(document.createTextNode(", "));
-          pEnv.appendChild(el("code", "docs-code-inline", e));
+          pEnv.appendChild(el("code", "docs-code-inline", typeof e === "string" ? e : (e && e.variable) || ""));
         });
         kv.appendChild(pEnv);
       }

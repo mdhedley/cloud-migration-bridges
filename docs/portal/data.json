@@ -319,7 +319,7 @@
       "defaultPresetId": "",
       "stage2Tier": "Tier-B (Stage 1 -> Stage 3 + core)",
       "envVars": [
-        "AWS_ENDPOINT_URL_STATES",
+        "AWS_ENDPOINT_URL_SFN",
         "AWS_ENDPOINT_URL_STS"
       ],
       "ports": [
@@ -350,7 +350,7 @@
       "defaultPresetId": "",
       "stage2Tier": "Tier-B (Stage 1 -> Stage 3 + core)",
       "envVars": [
-        "AWS_ENDPOINT_URL_COGNITO_IDP",
+        "AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER",
         "AWS_ENDPOINT_URL_STS"
       ],
       "ports": [
@@ -984,7 +984,24 @@
             "session.client('dynamodb')"
           ],
           "stage2WrapperPackage": "cloud-migration-bridges-aws-dynamodb",
-          "nativeEscapeHatchType": "google.cloud.firestore_v1.Client"
+          "nativeEscapeHatchType": "google.cloud.firestore_v1.Client",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "PutItem",
+            "GetItem",
+            "DeleteItem",
+            "UpdateItem",
+            "Query",
+            "Scan",
+            "ExecuteStatement",
+            "TransactWriteItems"
+          ],
+          "stage2MissingOperations": [
+            "BatchGetItem",
+            "BatchWriteItem",
+            "TransactGetItems"
+          ],
+          "stage2CoverageNotes": "Full core data plane (client + Table resource) via embedded Wasm querycore; use .native Firestore client or Stage 1 sidecar for Batch*/TransactGetItems."
         },
         "typescript": {
           "packageNames": [
@@ -1004,7 +1021,24 @@
             "new AWS.DynamoDB("
           ],
           "stage2WrapperPackage": "@cloud-migration-bridges/aws-dynamodb",
-          "nativeEscapeHatchType": "@google-cloud/firestore.Firestore"
+          "nativeEscapeHatchType": "@google-cloud/firestore.Firestore",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "PutItem",
+            "GetItem",
+            "DeleteItem",
+            "UpdateItem",
+            "Query",
+            "Scan",
+            "ExecuteStatement",
+            "TransactWriteItems"
+          ],
+          "stage2MissingOperations": [
+            "BatchGetItem",
+            "BatchWriteItem",
+            "TransactGetItems"
+          ],
+          "stage2CoverageNotes": "Full core data plane via AWS SDK v3 Command pattern (DynamoDBBridgeClient and DynamoDBBridgeDocumentClient) backed by Wasm querycore."
         },
         "java": {
           "packageNames": [
@@ -1022,8 +1056,24 @@
             "DynamoDbAsyncClient.builder()",
             "DynamoDbEnhancedClient.builder()"
           ],
-          "stage2WrapperPackage": "io.github.mdhedley:aws-dynamodb",
-          "nativeEscapeHatchType": "com.google.cloud.firestore.Firestore"
+          "stage2WrapperPackage": "io.github.mdhedley:aws-dynamodb (preview)",
+          "nativeEscapeHatchType": "com.google.cloud.firestore.Firestore",
+          "stage2Maturity": "preview",
+          "stage2ImplementedOperations": [
+            "PutItem",
+            "GetItem",
+            "DeleteItem",
+            "QueryItems",
+            "ExecutePartiQL",
+            "TransactWritePuts"
+          ],
+          "stage2MissingOperations": [
+            "UpdateItem",
+            "Scan",
+            "BatchGetItem",
+            "BatchWriteItem"
+          ],
+          "stage2CoverageNotes": "Preview subset: implements CRUD, QueryItems, ExecutePartiQL, and TransactWritePuts via Wasm querycore; UpdateItem, Scan, and Batch* require .nativeClient() or Stage 1 sidecar."
         },
         "csharp": {
           "packageNames": [
@@ -1038,8 +1088,24 @@
             "new AmazonDynamoDBClient(",
             "new DynamoDBContext("
           ],
-          "stage2WrapperPackage": "CloudMigrationBridges.Aws.DynamoDb",
-          "nativeEscapeHatchType": "Google.Cloud.Firestore.FirestoreDb"
+          "stage2WrapperPackage": "CloudMigrationBridges.Aws.DynamoDb (preview)",
+          "nativeEscapeHatchType": "Google.Cloud.Firestore.FirestoreDb",
+          "stage2Maturity": "preview",
+          "stage2ImplementedOperations": [
+            "PutItemAsync",
+            "GetItemAsync",
+            "DeleteItemAsync",
+            "ScanAsync",
+            "ExecutePartiQLAsync",
+            "TransactWritePutsAsync"
+          ],
+          "stage2MissingOperations": [
+            "Query",
+            "UpdateItem",
+            "BatchGetItem",
+            "BatchWriteItem"
+          ],
+          "stage2CoverageNotes": "Preview subset: implements CRUD, ScanAsync, ExecutePartiQLAsync, TransactWritePutsAsync, and Wasm expression helpers; Query and UpdateItem require .NativeClient or Stage 1 sidecar."
         },
         "go": {
           "packageNames": [
@@ -1055,8 +1121,24 @@
             "dynamodb.NewFromConfig(",
             "dynamodb.New("
           ],
-          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/awsdynamodb",
-          "nativeEscapeHatchType": "*firestore.Client"
+          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/awsdynamodb (preview)",
+          "nativeEscapeHatchType": "*firestore.Client",
+          "stage2Maturity": "preview",
+          "stage2ImplementedOperations": [
+            "PutItem",
+            "GetItem",
+            "DeleteItem",
+            "TransactWritePuts"
+          ],
+          "stage2MissingOperations": [
+            "Query",
+            "Scan",
+            "UpdateItem",
+            "ExecuteStatement",
+            "BatchGetItem",
+            "BatchWriteItem"
+          ],
+          "stage2CoverageNotes": "Preview subset: implements PutItem, GetItem, DeleteItem, TransactWritePuts, and DynamoDB attribute/key codecs; Query, Scan, UpdateItem, and ExecuteStatement are not yet exposed (use .NativeFirestore() or Stage 1 sidecar)."
         }
       },
       "operations": [
@@ -1357,7 +1439,7 @@
             "eventarcpublishing.googleapis.com",
             "pubsub.googleapis.com"
           ],
-          "whenToUse": "Default serverless event routing (CloudEvents v1.0) and partition-ordered streaming up to 31-day message retention with zero shard management (Kinesis Seek replay uses a Terraform custom IAM role granting pubsub.subscriptions.seek).",
+          "whenToUse": "Default serverless event routing (CloudEvents v1.0) and partition-ordered streaming up to 31-day message retention with zero shard management (Kinesis timestamp-based Seek replay uses a Terraform custom IAM role granting pubsub.subscriptions.consume and pubsub.subscriptions.get).",
           "leastPrivilegeIamRoles": [
             "roles/eventarc.publisher",
             "roles/pubsub.publisher",
@@ -1418,7 +1500,9 @@
             "boto3.client('kinesis')"
           ],
           "stage2WrapperPackage": "cloud-migration-bridges-core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.eventarc_publishing_v1.PublisherClient"
+          "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.eventarc_publishing_v1.PublisherClient",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "typescript": {
           "packageNames": [
@@ -1434,7 +1518,9 @@
             "new KinesisClient("
           ],
           "stage2WrapperPackage": "@cloud-migration-bridges/core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
+          "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "java": {
           "packageNames": [
@@ -1453,7 +1539,9 @@
             "KinesisAsyncClient.builder()"
           ],
           "stage2WrapperPackage": "io.github.mdhedley:core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
+          "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "csharp": {
           "packageNames": [
@@ -1469,7 +1557,9 @@
             "new AmazonKinesisClient("
           ],
           "stage2WrapperPackage": "CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
+          "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "go": {
           "packageNames": [
@@ -1485,7 +1575,9 @@
             "kinesis.NewFromConfig("
           ],
           "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "*pubsub.Client"
+          "nativeEscapeHatchType": "*pubsub.Client",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         }
       },
       "operations": [
@@ -1718,7 +1810,7 @@
           "gcpServices": [
             "pubsub.googleapis.com"
           ],
-          "whenToUse": "Default high-throughput asynchronous queues, SNS fan-out topics, subscription filter policies, FIFO ordering keys (.fifo), PurgeQueue Seek (via Terraform custom IAM role granting pubsub.subscriptions.seek), and dead-letter topics.",
+          "whenToUse": "Default high-throughput asynchronous queues, SNS fan-out topics, subscription filter policies, FIFO ordering keys (.fifo), PurgeQueue timestamp-based Seek (via Terraform custom IAM role granting pubsub.subscriptions.consume and pubsub.subscriptions.get), and dead-letter topics.",
           "leastPrivilegeIamRoles": [
             "roles/pubsub.publisher",
             "roles/pubsub.subscriber",
@@ -1769,7 +1861,24 @@
             "boto3.client('sns')"
           ],
           "stage2WrapperPackage": "cloud-migration-bridges-aws-sqs-sns",
-          "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.pubsub_v1.SubscriberClient"
+          "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.pubsub_v1.SubscriberClient",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "SQS.GetQueueUrl",
+            "SQS.CreateQueue",
+            "SQS.SendMessage",
+            "SQS.SendMessageBatch",
+            "SQS.ReceiveMessage",
+            "SQS.DeleteMessage",
+            "SQS.ChangeMessageVisibility",
+            "SQS.PurgeQueue",
+            "SNS.CreateTopic",
+            "SNS.Subscribe",
+            "SNS.Publish",
+            "SNS.PublishBatch",
+            "SNS.ListTopics"
+          ],
+          "stage2CoverageNotes": "Full SQS and SNS data-plane wrapper plus Wasm SNS FilterPolicy evaluation and receipt codecs."
         },
         "typescript": {
           "packageNames": [
@@ -1788,7 +1897,23 @@
             "Consumer.create("
           ],
           "stage2WrapperPackage": "@cloud-migration-bridges/aws-sqs-sns",
-          "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
+          "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "SQS.GetQueueUrl",
+            "SQS.SendMessage",
+            "SQS.SendMessageBatch",
+            "SQS.ReceiveMessage",
+            "SQS.DeleteMessage",
+            "SQS.ChangeMessageVisibility",
+            "SQS.PurgeQueue",
+            "SNS.Publish"
+          ],
+          "stage2MissingOperations": [
+            "SNS.PublishBatch",
+            "SNS.Subscribe"
+          ],
+          "stage2CoverageNotes": "Core SQS data plane, SNS Publish, receipt codecs, and Wasm SNS FilterPolicy compilation; use .native Pub/Sub client or Stage 1 sidecar for SNS Subscribe/PublishBatch."
         },
         "java": {
           "packageNames": [
@@ -1807,7 +1932,23 @@
             "SnsClient.builder()"
           ],
           "stage2WrapperPackage": "io.github.mdhedley:aws-sqs-sns",
-          "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
+          "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "SQS.GetQueueUrl",
+            "SQS.SendMessage",
+            "SQS.SendMessageBatch",
+            "SQS.ReceiveMessage",
+            "SQS.DeleteMessage",
+            "SQS.ChangeMessageVisibility",
+            "SQS.PurgeQueue",
+            "SNS.Publish"
+          ],
+          "stage2MissingOperations": [
+            "SNS.PublishBatch",
+            "SNS.Subscribe"
+          ],
+          "stage2CoverageNotes": "Core SQS data plane, SNS Publish, receipt codecs, and Wasm SNS FilterPolicy compilation; use .nativeClient() or Stage 1 sidecar for SNS Subscribe/PublishBatch."
         },
         "csharp": {
           "packageNames": [
@@ -1823,7 +1964,23 @@
             "new AmazonSimpleNotificationServiceClient("
           ],
           "stage2WrapperPackage": "CloudMigrationBridges.Aws.SqsSns",
-          "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
+          "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "SQS.GetQueueUrl",
+            "SQS.SendMessageAsync",
+            "SQS.SendMessageBatchAsync",
+            "SQS.ReceiveMessageAsync",
+            "SQS.DeleteMessageAsync",
+            "SQS.ChangeMessageVisibilityAsync",
+            "SQS.PurgeQueue",
+            "SNS.PublishAsync"
+          ],
+          "stage2MissingOperations": [
+            "SNS.PublishBatch",
+            "SNS.Subscribe"
+          ],
+          "stage2CoverageNotes": "Core SQS data plane, SNS PublishAsync, receipt codecs, and Wasm SNS FilterPolicy compilation; use .NativeClient or Stage 1 sidecar for SNS Subscribe/PublishBatch."
         },
         "go": {
           "packageNames": [
@@ -1839,7 +1996,23 @@
             "sns.NewFromConfig("
           ],
           "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/awssqssns",
-          "nativeEscapeHatchType": "*pubsub.Client"
+          "nativeEscapeHatchType": "*pubsub.Client",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "SQS.GetQueueURL",
+            "SQS.SendMessage",
+            "SQS.SendMessageBatch",
+            "SQS.ReceiveMessage",
+            "SQS.DeleteMessage",
+            "SQS.ChangeMessageVisibility",
+            "SQS.PurgeQueue",
+            "SNS.Publish"
+          ],
+          "stage2MissingOperations": [
+            "SNS.PublishBatch",
+            "SNS.Subscribe"
+          ],
+          "stage2CoverageNotes": "Core SQS data plane, SNS Publish, receipt codecs, and direct Go snscore filter evaluation; use .Native() or Stage 1 sidecar for SNS Subscribe/PublishBatch."
         }
       },
       "operations": [
@@ -1934,7 +2107,7 @@
           "plane": "data",
           "status": "supported",
           "gcpMapping": "Pub/Sub Seek subscription to current timestamp (SeekRequest.time = now) with 60-second PurgeQueueInProgress (HTTP 403) cooldown guard.",
-          "notes": "Requires the Terraform custom IAM role granting pubsub.subscriptions.consume, pubsub.subscriptions.get, and pubsub.subscriptions.seek."
+          "notes": "Requires the Terraform custom IAM role granting pubsub.subscriptions.consume and pubsub.subscriptions.get (GCP IAM uses pubsub.subscriptions.consume for timestamp-based Seek)."
         },
         {
           "operation": "CreateTopic",
@@ -2160,7 +2333,25 @@
             "TableClient("
           ],
           "stage2WrapperPackage": "cloud-migration-bridges-azure-cosmos-nosql",
-          "nativeEscapeHatchType": "google.cloud.firestore_v1.Client"
+          "nativeEscapeHatchType": "google.cloud.firestore_v1.Client",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "CreateItem",
+            "UpsertItem",
+            "ReadItem",
+            "ReplaceItem",
+            "PatchItem",
+            "DeleteItem",
+            "QueryItems",
+            "ExecuteTransactionalBatch",
+            "Table.CreateEntity",
+            "Table.GetEntity",
+            "Table.UpdateEntity",
+            "Table.SubmitTransaction",
+            "Table.QueryEntities",
+            "Table.ListEntities"
+          ],
+          "stage2CoverageNotes": "Full Cosmos NoSQL container CRUD, SQL query, JSON Patch, TransactionalBatch, and Azure Table API coverage via Wasm querycore."
         },
         "typescript": {
           "packageNames": [
@@ -2177,7 +2368,23 @@
             "new TableClient("
           ],
           "stage2WrapperPackage": "@cloud-migration-bridges/azure-cosmos-nosql",
-          "nativeEscapeHatchType": "@google-cloud/firestore.Firestore"
+          "nativeEscapeHatchType": "@google-cloud/firestore.Firestore",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "CreateItem",
+            "UpsertItem",
+            "ReadItem",
+            "ReplaceItem",
+            "PatchItem",
+            "DeleteItem",
+            "QueryItems",
+            "ExecuteTransactionalBatch",
+            "Table.CreateEntity",
+            "Table.GetEntity",
+            "Table.QueryEntities",
+            "Table.SubmitTransaction"
+          ],
+          "stage2CoverageNotes": "Full Cosmos NoSQL container CRUD, SQL query, JSON Patch, TransactionalBatch, and Azure Table API coverage via Wasm querycore."
         },
         "java": {
           "packageNames": [
@@ -2196,7 +2403,23 @@
             "new TableClientBuilder()"
           ],
           "stage2WrapperPackage": "io.github.mdhedley:azure-cosmos-nosql",
-          "nativeEscapeHatchType": "com.google.cloud.firestore.Firestore"
+          "nativeEscapeHatchType": "com.google.cloud.firestore.Firestore",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "CreateItem",
+            "UpsertItem",
+            "ReadItem",
+            "ReplaceItem",
+            "PatchItem",
+            "DeleteItem",
+            "QueryItems",
+            "ExecuteTransactionalBatch",
+            "Table.CreateEntity",
+            "Table.GetEntity",
+            "Table.QueryEntities",
+            "Table.SubmitTransaction"
+          ],
+          "stage2CoverageNotes": "Full Cosmos NoSQL container CRUD, SQL query, JSON Patch, TransactionalBatch, and Azure Table API coverage via Wasm querycore."
         },
         "csharp": {
           "packageNames": [
@@ -2215,7 +2438,23 @@
             "new TableClient("
           ],
           "stage2WrapperPackage": "CloudMigrationBridges.Azure.Cosmos",
-          "nativeEscapeHatchType": "Google.Cloud.Firestore.FirestoreDb"
+          "nativeEscapeHatchType": "Google.Cloud.Firestore.FirestoreDb",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "CreateItemAsync",
+            "UpsertItemAsync",
+            "ReadItemAsync",
+            "ReplaceItemAsync",
+            "PatchItemAsync",
+            "DeleteItemAsync",
+            "QueryItemsAsync",
+            "ExecuteTransactionalBatchAsync",
+            "Table.CreateEntityAsync",
+            "Table.GetEntityAsync",
+            "Table.QueryEntitiesAsync",
+            "Table.SubmitTransactionAsync"
+          ],
+          "stage2CoverageNotes": "Full drop-in Microsoft.Azure.Cosmos.CosmosClient subclass (GcpCosmosClient), CosmosBridgeClient, and AzureTableProxy backed by Wasm querycore."
         },
         "go": {
           "packageNames": [
@@ -2234,7 +2473,25 @@
             "aztables.NewClient("
           ],
           "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/azcosmos",
-          "nativeEscapeHatchType": "*firestore.Client"
+          "nativeEscapeHatchType": "*firestore.Client",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "CreateItem",
+            "UpsertItem",
+            "ReadItem",
+            "ReplaceItem",
+            "PatchItem",
+            "DeleteItem",
+            "QueryItems",
+            "ExecuteTransactionalBatch",
+            "Table.CreateEntity",
+            "Table.GetEntity",
+            "Table.SubmitTransaction"
+          ],
+          "stage2MissingOperations": [
+            "Table.QueryEntities"
+          ],
+          "stage2CoverageNotes": "Full Cosmos NoSQL container CRUD, SQL query, JSON Patch, and TransactionalBatch via native Go querycore; Azure Table QueryEntities requires .NativeFirestore() or Stage 1 sidecar."
         }
       },
       "operations": [
@@ -2579,7 +2836,7 @@
             "eventarcpublishing.googleapis.com",
             "pubsub.googleapis.com"
           ],
-          "whenToUse": "Default zero-ops CloudEvents routing (Event Grid Custom Topics, Domains & Namespaces Pull Delivery) and multi-subscriber telemetry streaming (Event Hubs Consumer Groups mapped 1:1 to Pub/Sub Subscriptions; replay uses a Terraform custom IAM role granting pubsub.subscriptions.seek).",
+          "whenToUse": "Default zero-ops CloudEvents routing (Event Grid Custom Topics, Domains & Namespaces Pull Delivery) and multi-subscriber telemetry streaming (Event Hubs Consumer Groups mapped 1:1 to Pub/Sub Subscriptions; timestamp-based replay uses a Terraform custom IAM role granting pubsub.subscriptions.consume and pubsub.subscriptions.get).",
           "leastPrivilegeIamRoles": [
             "roles/eventarc.publisher",
             "roles/pubsub.publisher",
@@ -2628,7 +2885,9 @@
             "EventHubConsumerClient.from_connection_string("
           ],
           "stage2WrapperPackage": "cloud-migration-bridges-core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.eventarc_publishing_v1.PublisherClient"
+          "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.eventarc_publishing_v1.PublisherClient",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "typescript": {
           "packageNames": [
@@ -2650,7 +2909,9 @@
             "new EventHubConsumerClient("
           ],
           "stage2WrapperPackage": "@cloud-migration-bridges/core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
+          "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "java": {
           "packageNames": [
@@ -2671,7 +2932,9 @@
             "new EventHubClientBuilder()"
           ],
           "stage2WrapperPackage": "io.github.mdhedley:core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
+          "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "csharp": {
           "packageNames": [
@@ -2694,7 +2957,9 @@
             "new EventProcessorClient("
           ],
           "stage2WrapperPackage": "CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
+          "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "go": {
           "packageNames": [
@@ -2715,7 +2980,9 @@
             "azeventhubs.NewConsumerClientFromConnectionString("
           ],
           "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "*pubsub.Client"
+          "nativeEscapeHatchType": "*pubsub.Client",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         }
       },
       "operations": [
@@ -3034,7 +3301,23 @@
             "QueueClient.from_connection_string("
           ],
           "stage2WrapperPackage": "cloud-migration-bridges-azure-servicebus-queues",
-          "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.pubsub_v1.SubscriberClient"
+          "nativeEscapeHatchType": "google.cloud.pubsub_v1.PublisherClient | google.cloud.pubsub_v1.SubscriberClient",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "ServiceBus.EnsureQueue",
+            "ServiceBus.SendMessages",
+            "ServiceBus.ReceiveMessages",
+            "ServiceBus.CompleteMessage",
+            "ServiceBus.AbandonMessage",
+            "ServiceBus.DeadLetterMessage",
+            "ServiceBus.RenewMessageLock",
+            "Queue.CreateQueue",
+            "Queue.SendMessage",
+            "Queue.ReceiveMessages",
+            "Queue.UpdateMessage",
+            "Queue.DeleteMessage"
+          ],
+          "stage2CoverageNotes": "Full Service Bus messaging, Storage Queue data plane, .NET Guid codec, and Wasm SQL/correlation rule evaluation."
         },
         "typescript": {
           "packageNames": [
@@ -3051,7 +3334,23 @@
             "new QueueClient("
           ],
           "stage2WrapperPackage": "@cloud-migration-bridges/azure-servicebus-queues",
-          "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub"
+          "nativeEscapeHatchType": "@google-cloud/pubsub.PubSub",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "ServiceBus.EnsureQueue",
+            "ServiceBus.SendMessages",
+            "ServiceBus.ReceiveMessages",
+            "ServiceBus.CompleteMessage",
+            "ServiceBus.AbandonMessage",
+            "ServiceBus.DeadLetterMessage",
+            "ServiceBus.RenewMessageLock",
+            "Queue.Create",
+            "Queue.SendMessage",
+            "Queue.ReceiveMessages",
+            "Queue.UpdateMessage",
+            "Queue.DeleteMessage"
+          ],
+          "stage2CoverageNotes": "Full Service Bus messaging, Storage Queue data plane, .NET Guid codec, and Wasm SQL/correlation rule evaluation."
         },
         "java": {
           "packageNames": [
@@ -3068,7 +3367,23 @@
             "new QueueServiceClientBuilder()"
           ],
           "stage2WrapperPackage": "io.github.mdhedley:azure-servicebus-queues",
-          "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher"
+          "nativeEscapeHatchType": "com.google.cloud.pubsub.v1.Publisher",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "ServiceBus.EnsureQueue",
+            "ServiceBus.SendMessages",
+            "ServiceBus.ReceiveMessages",
+            "ServiceBus.CompleteMessage",
+            "ServiceBus.AbandonMessage",
+            "ServiceBus.DeadLetterMessage",
+            "ServiceBus.RenewMessageLock",
+            "Queue.CreateQueue",
+            "Queue.SendMessage",
+            "Queue.ReceiveMessages",
+            "Queue.UpdateMessage",
+            "Queue.DeleteMessage"
+          ],
+          "stage2CoverageNotes": "Full Service Bus messaging, Storage Queue data plane, .NET Guid codec, and Wasm SQL/correlation rule evaluation."
         },
         "csharp": {
           "packageNames": [
@@ -3085,7 +3400,23 @@
             "new QueueClient("
           ],
           "stage2WrapperPackage": "CloudMigrationBridges.Azure.ServiceBus",
-          "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient"
+          "nativeEscapeHatchType": "Google.Cloud.PubSub.V1.PublisherClient",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "ServiceBus.EnsureQueueAsync",
+            "ServiceBus.SendMessagesAsync",
+            "ServiceBus.ReceiveMessagesAsync",
+            "ServiceBus.CompleteMessageAsync",
+            "ServiceBus.AbandonMessageAsync",
+            "ServiceBus.DeadLetterMessageAsync",
+            "ServiceBus.RenewMessageLockAsync",
+            "Queue.CreateAsync",
+            "Queue.SendMessageAsync",
+            "Queue.ReceiveMessagesAsync",
+            "Queue.UpdateMessageAsync",
+            "Queue.DeleteMessageAsync"
+          ],
+          "stage2CoverageNotes": "Full Service Bus messaging, Storage Queue data plane, .NET Guid codec, and Wasm SQL/correlation rule evaluation."
         },
         "go": {
           "packageNames": [
@@ -3102,7 +3433,23 @@
             "azqueue.NewServiceClient("
           ],
           "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/azservicebus",
-          "nativeEscapeHatchType": "*pubsub.Client"
+          "nativeEscapeHatchType": "*pubsub.Client",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "ServiceBus.EnsureQueue",
+            "ServiceBus.SendMessages",
+            "ServiceBus.ReceiveMessages",
+            "ServiceBus.CompleteMessage",
+            "ServiceBus.AbandonMessage",
+            "ServiceBus.DeadLetterMessage",
+            "ServiceBus.RenewMessageLock",
+            "Queue.Create",
+            "Queue.SendMessage",
+            "Queue.ReceiveMessages",
+            "Queue.UpdateMessage",
+            "Queue.DeleteMessage"
+          ],
+          "stage2CoverageNotes": "Full Service Bus messaging, Storage Queue data plane, .NET Guid codec, and direct Go sbcore SQL/correlation rule evaluation."
         }
       },
       "operations": [
@@ -3357,7 +3704,7 @@
             "aiplatform.googleapis.com",
             "modelarmor.googleapis.com"
           ],
-          "whenToUse": "Default production profile enforcing strict 4-tier zero-forced-migration routing: same-family Anthropic Claude (4.x/5.x) via :rawPredict/:streamRawPredict on global, OpenAI GPT-6 & prior-gen models via /publishers/openai/v1/responses on global, Bedrock OpenAI MaaS via /endpoints/openapi/chat/completions, direct exact GCP model pass-through (Gemini 4 default tier & gemini-embedding-2), explicit MODEL_ROUTING_MAP opt-in, and fail-closed Unsupported rejections with Model Armor guardrails.",
+          "whenToUse": "Default production profile enforcing strict 4-tier zero-forced-migration routing: same-family Anthropic Claude (4.x/5.x) via :rawPredict/:streamRawPredict on global, matching-weights OpenAI GPT-6 via /publishers/openai/v1/responses on global (prior-gen OpenAI fails closed unless ENABLE_OPENAI_UPGRADE_MAP=true or MODEL_ROUTING_MAP is set), Bedrock OpenAI MaaS via /endpoints/openapi/chat/completions, direct exact GCP model pass-through (Gemini 4 default tier & gemini-embedding-2), explicit MODEL_ROUTING_MAP opt-in, X-Bridge-Resolved-Model transparency header on mapped routes, and fail-closed Unsupported rejections with Model Armor guardrails.",
           "leastPrivilegeIamRoles": [
             "roles/aiplatform.user",
             "roles/modelarmor.user"
@@ -3406,7 +3753,9 @@
             "AsyncAzureOpenAI("
           ],
           "stage2WrapperPackage": "cloud-migration-bridges-core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "google.genai.Client"
+          "nativeEscapeHatchType": "google.genai.Client",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "typescript": {
           "packageNames": [
@@ -3424,7 +3773,9 @@
             "new OpenAIClient("
           ],
           "stage2WrapperPackage": "@cloud-migration-bridges/core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "GoogleGenAI (@google/genai)"
+          "nativeEscapeHatchType": "GoogleGenAI (@google/genai)",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "java": {
           "packageNames": [
@@ -3441,7 +3792,9 @@
             "new OpenAIClientBuilder("
           ],
           "stage2WrapperPackage": "io.github.mdhedley:core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "com.google.genai.Client"
+          "nativeEscapeHatchType": "com.google.genai.Client",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "csharp": {
           "packageNames": [
@@ -3457,7 +3810,9 @@
             "new AzureOpenAIClient("
           ],
           "stage2WrapperPackage": "CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "Google.GenAI.Client"
+          "nativeEscapeHatchType": "Google.GenAI.Client",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "go": {
           "packageNames": [
@@ -3474,7 +3829,9 @@
             "azopenai.NewClient("
           ],
           "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "*genai.Client (google.golang.org/genai)"
+          "nativeEscapeHatchType": "*genai.Client (google.golang.org/genai)",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         }
       },
       "operations": [
@@ -3523,8 +3880,8 @@
           "subService": "AzureOpenAI",
           "plane": "data",
           "status": "supported",
-          "gcpMapping": "Vertex AI OpenAI Publisher /publishers/openai/v1/responses (global, gpt-6* & same-family gpt-4o/4.1/5/o1/o3 translations), /endpoints/openapi/chat/completions (MaaS), :rawPredict (Claude), or :generateContent (direct Gemini 4)",
-          "notes": "Translates /chat/completions <-> /publishers/openai/v1/responses (store: false, tools, structured outputs, SSE [DONE]), enforces 400 content_filter Model Armor blocks, and fails closed (404 DeploymentNotFound, bridge-semantic-strict) on unmapped deployments."
+          "gcpMapping": "Vertex AI OpenAI Publisher /publishers/openai/v1/responses (global, gpt-6* matching weights by default; opt-in ENABLE_OPENAI_UPGRADE_MAP=true or MODEL_ROUTING_MAP for prior-gen gpt-4o/4.1/5/o1/o3), /endpoints/openapi/chat/completions (MaaS), :rawPredict (Claude), or :generateContent (direct Gemini 4)",
+          "notes": "Translates /chat/completions <-> /publishers/openai/v1/responses (store: false, tools, structured outputs, SSE [DONE]), emits X-Bridge-Resolved-Model whenever a model mapping occurs, enforces 400 content_filter Model Armor blocks, and fails closed (404 DeploymentNotFound, bridge-semantic-strict) on unmapped or prior-gen deployments."
         },
         {
           "operation": "ResponsesCreate",
@@ -3646,7 +4003,7 @@
       ],
       "envOverrides": [
         {
-          "variable": "AWS_ENDPOINT_URL_COGNITO_IDP",
+          "variable": "AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER",
           "sourceCloud": "aws",
           "sidecarDefaultValue": "http://127.0.0.1:8094",
           "required": true,
@@ -3727,7 +4084,9 @@
             "ConfidentialClientApplication("
           ],
           "stage2WrapperPackage": "cloud-migration-bridges-core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "firebase_admin.auth.Client"
+          "nativeEscapeHatchType": "firebase_admin.auth.Client",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "typescript": {
           "packageNames": [
@@ -3743,7 +4102,9 @@
             "new ConfidentialClientApplication("
           ],
           "stage2WrapperPackage": "@cloud-migration-bridges/core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "Auth (firebase-admin/auth)"
+          "nativeEscapeHatchType": "Auth (firebase-admin/auth)",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "java": {
           "packageNames": [
@@ -3759,7 +4120,9 @@
             "ConfidentialClientApplication.builder("
           ],
           "stage2WrapperPackage": "io.github.mdhedley:core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "com.google.firebase.auth.FirebaseAuth"
+          "nativeEscapeHatchType": "com.google.firebase.auth.FirebaseAuth",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "csharp": {
           "packageNames": [
@@ -3775,7 +4138,9 @@
             "AddMicrosoftIdentityWebApi("
           ],
           "stage2WrapperPackage": "CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "FirebaseAdmin.Auth.FirebaseAuth"
+          "nativeEscapeHatchType": "FirebaseAdmin.Auth.FirebaseAuth",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "go": {
           "packageNames": [
@@ -3791,7 +4156,9 @@
             "confidential.New("
           ],
           "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "*auth.Client (firebase.google.com/go/v4/auth)"
+          "nativeEscapeHatchType": "*auth.Client (firebase.google.com/go/v4/auth)",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         }
       },
       "operations": [
@@ -4141,7 +4508,31 @@
             "func.FunctionApp("
           ],
           "stage2WrapperPackage": "cloud-migration-bridges-secrets-config-kms & cloud-migration-bridges-core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
-          "nativeEscapeHatchType": "google.cloud.secretmanager_v1.SecretManagerServiceClient | google.cloud.kms_v1.KeyManagementServiceClient"
+          "nativeEscapeHatchType": "google.cloud.secretmanager_v1.SecretManagerServiceClient | google.cloud.kms_v1.KeyManagementServiceClient",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "SecretsManager.CreateSecret",
+            "SecretsManager.PutSecretValue",
+            "SecretsManager.GetSecretValue",
+            "SecretsManager.DeleteSecret",
+            "SSM.PutParameter",
+            "SSM.GetParameter",
+            "SSM.DeleteParameter",
+            "KMS.Encrypt",
+            "KMS.Decrypt",
+            "KMS.GenerateDataKey",
+            "KMS.Sign",
+            "KeyVault.SetSecret",
+            "KeyVault.GetSecret",
+            "KeyVault.GetKey",
+            "KeyVault.Sign",
+            "KeyVault.GetCertificate",
+            "AppConfig.SetConfigurationSetting",
+            "AppConfig.GetConfigurationSetting",
+            "AppConfig.SetReadOnly",
+            "AppConfig.DeleteConfigurationSetting"
+          ],
+          "stage2CoverageNotes": "Full Stage 2 wrappers for AWS Secrets Manager, SSM, KMS, Azure Key Vault, and Azure App Configuration; serverless-runtime-shims graduates Stage 1 -> Stage 3 via core."
         },
         "typescript": {
           "packageNames": [
@@ -4174,8 +4565,29 @@
             "app.http(",
             "app.storageBlob("
           ],
-          "stage2WrapperPackage": "@cloud-migration-bridges/secrets-config-kms & @cloud-migration-bridges/core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
-          "nativeEscapeHatchType": "@google-cloud/secret-manager.SecretManagerServiceClient | @google-cloud/kms.KeyManagementServiceClient"
+          "stage2WrapperPackage": "@cloud-migration-bridges/secrets-config-kms (preview) & @cloud-migration-bridges/core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
+          "nativeEscapeHatchType": "@google-cloud/secret-manager.SecretManagerServiceClient | @google-cloud/kms.KeyManagementServiceClient",
+          "stage2Maturity": "preview",
+          "stage2ImplementedOperations": [
+            "SecretsManager.GetSecretValue",
+            "SecretsManager.PutSecretValue",
+            "SSM.GetParameter",
+            "KMS.Encrypt",
+            "KMS.Decrypt",
+            "KMS.GenerateDataKey",
+            "AppConfig.SetConfigurationSetting",
+            "AppConfig.GetConfigurationSetting",
+            "AppConfig.SetReadOnly",
+            "AppConfig.DeleteConfigurationSetting"
+          ],
+          "stage2MissingOperations": [
+            "SecretsManager.CreateSecret",
+            "SecretsManager.DeleteSecret",
+            "SSM.PutParameter",
+            "KeyVault.GetSecret",
+            "KeyVault.SetSecret"
+          ],
+          "stage2CoverageNotes": "Preview subset: covers SecretsManager Get/Put, SSM GetParameter, KMS Encrypt/Decrypt/GenerateDataKey, and App Configuration; Key Vault clients and secret/parameter lifecycle ops require .native clients or Stage 1 sidecar."
         },
         "java": {
           "packageNames": [
@@ -4205,8 +4617,23 @@
             "implements RequestHandler<",
             "@FunctionName("
           ],
-          "stage2WrapperPackage": "io.github.mdhedley:secrets-config-kms & io.github.mdhedley:core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
-          "nativeEscapeHatchType": "com.google.cloud.secretmanager.v1.SecretManagerServiceClient | com.google.cloud.kms.v1.KeyManagementServiceClient"
+          "stage2WrapperPackage": "io.github.mdhedley:secrets-config-kms (preview) & io.github.mdhedley:core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
+          "nativeEscapeHatchType": "com.google.cloud.secretmanager.v1.SecretManagerServiceClient | com.google.cloud.kms.v1.KeyManagementServiceClient",
+          "stage2Maturity": "preview",
+          "stage2ImplementedOperations": [
+            "SecretsManager.GetSecretValue",
+            "SecretsManager.PutSecretValue",
+            "KMS.Encrypt",
+            "KMS.Decrypt"
+          ],
+          "stage2MissingOperations": [
+            "SecretsManager.CreateSecret",
+            "SecretsManager.DeleteSecret",
+            "SSM.GetParameter",
+            "KeyVault.GetSecret",
+            "AppConfig.GetConfigurationSetting"
+          ],
+          "stage2CoverageNotes": "Preview subset: SecretsKmsBridgeClient implements GetSecretValue, PutSecretValue, KmsEncrypt, KmsDecrypt, plus GKMS/JCS crypto and PrincipalCache; use .nativeClient()/.nativeKmsClient() or Stage 1 sidecar for SSM, Key Vault, and App Configuration."
         },
         "csharp": {
           "packageNames": [
@@ -4236,8 +4663,23 @@
             "new KeyClient(",
             "[Function("
           ],
-          "stage2WrapperPackage": "CloudMigrationBridges.SecretsConfigKms & CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
-          "nativeEscapeHatchType": "Google.Cloud.SecretManager.V1.SecretManagerServiceClient | Google.Cloud.Kms.V1.KeyManagementServiceClient"
+          "stage2WrapperPackage": "CloudMigrationBridges.SecretsConfigKms (preview) & CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
+          "nativeEscapeHatchType": "Google.Cloud.SecretManager.V1.SecretManagerServiceClient | Google.Cloud.Kms.V1.KeyManagementServiceClient",
+          "stage2Maturity": "preview",
+          "stage2ImplementedOperations": [
+            "SecretsManager.GetSecretValue"
+          ],
+          "stage2MissingOperations": [
+            "SecretsManager.PutSecretValue",
+            "SecretsManager.CreateSecret",
+            "SecretsManager.DeleteSecret",
+            "KMS.Encrypt",
+            "KMS.Decrypt",
+            "SSM.GetParameter",
+            "KeyVault.GetSecret",
+            "AppConfig.GetConfigurationSetting"
+          ],
+          "stage2CoverageNotes": "Preview subset: SecretsKmsBridgeClient exposes only GetSecretValue plus SecretsKmsCrypto (GKMS/JCS AAD) and PrincipalCache; use .NativeClient/.NativeKmsClient or Stage 1 sidecar for secret writes, KMS Encrypt/Decrypt, SSM, Key Vault, and App Configuration."
         },
         "go": {
           "packageNames": [
@@ -4265,8 +4707,23 @@
             "azsecrets.NewClient(",
             "azkeys.NewClient("
           ],
-          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/secretskms & github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
-          "nativeEscapeHatchType": "*secretmanager.Client | *kms.KeyManagementClient"
+          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/secretskms (preview) & github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
+          "nativeEscapeHatchType": "*secretmanager.Client | *kms.KeyManagementClient",
+          "stage2Maturity": "preview",
+          "stage2ImplementedOperations": [
+            "SecretsManager.GetSecretValue",
+            "KMS.Encrypt",
+            "KMS.Decrypt"
+          ],
+          "stage2MissingOperations": [
+            "SecretsManager.PutSecretValue",
+            "SecretsManager.CreateSecret",
+            "SecretsManager.DeleteSecret",
+            "SSM.GetParameter",
+            "KeyVault.GetSecret",
+            "AppConfig.GetConfigurationSetting"
+          ],
+          "stage2CoverageNotes": "Preview subset: implements GetSecretValue, KMSEncrypt, KMSDecrypt, plus GKMS/JCS crypto and PrincipalCache; use .Native()/.NativeKMS() or Stage 1 sidecar for secret writes, SSM, Key Vault, and App Configuration."
         }
       },
       "operations": [
@@ -4621,7 +5078,30 @@
             "BlobServiceClient("
           ],
           "stage2WrapperPackage": "cloud-migration-bridges-azure-blob-storage & cloud-migration-bridges-aws-s3-advanced",
-          "nativeEscapeHatchType": "google.cloud.storage.Client"
+          "nativeEscapeHatchType": "google.cloud.storage.Client",
+          "stage2Maturity": "ga",
+          "stage2ImplementedOperations": [
+            "S3.PutObject",
+            "S3.GetObject",
+            "S3.DeleteObject",
+            "S3.DeleteObjects",
+            "S3.ListObjectsV2",
+            "S3.GetBucketTagging",
+            "S3.CreateMultipartUpload",
+            "S3.UploadPart",
+            "S3.CompleteMultipartUpload",
+            "Blob.ListContainers",
+            "Blob.ListBlobs",
+            "Blob.UploadBlob",
+            "Blob.DownloadBlob",
+            "Blob.DeleteBlob",
+            "Blob.StageBlock",
+            "Blob.CommitBlockList",
+            "Blob.UploadPages",
+            "Blob.SetStandardBlobTier",
+            "Blob.AcquireLease"
+          ],
+          "stage2CoverageNotes": "Full Stage 2 S3 and Azure Blob object/multipart/block/page/lease operations plus checksum and aws-chunked codecs."
         },
         "typescript": {
           "packageNames": [
@@ -4641,8 +5121,32 @@
             "BlobServiceClient.fromConnectionString(",
             "new BlobServiceClient("
           ],
-          "stage2WrapperPackage": "@cloud-migration-bridges/azure-blob-storage & @cloud-migration-bridges/aws-s3-advanced",
-          "nativeEscapeHatchType": "@google-cloud/storage.Storage"
+          "stage2WrapperPackage": "@cloud-migration-bridges/azure-blob-storage & @cloud-migration-bridges/aws-s3-advanced (preview)",
+          "nativeEscapeHatchType": "@google-cloud/storage.Storage",
+          "stage2Maturity": "preview",
+          "stage2ImplementedOperations": [
+            "S3.PutObject",
+            "S3.GetBucketTagging",
+            "S3.CreateMultipartUpload",
+            "S3.UploadPart",
+            "S3.CompleteMultipartUpload",
+            "Blob.ListContainers",
+            "Blob.ListBlobs",
+            "Blob.UploadData",
+            "Blob.DownloadToBuffer",
+            "Blob.StageBlock",
+            "Blob.CommitBlockList",
+            "Blob.UploadPages",
+            "Blob.AcquireLease"
+          ],
+          "stage2MissingOperations": [
+            "S3.GetObject",
+            "S3.DeleteObject",
+            "S3.DeleteObjects",
+            "S3.ListObjectsV2",
+            "Blob.DeleteBlob"
+          ],
+          "stage2CoverageNotes": "Azure Blob covers core upload/download/block/page/lease flows; aws-s3-advanced is preview (PutObject, tagging, MPU, and checksum/aws-chunked codecs only; use .native GCS client or Stage 1 sidecar for GetObject/DeleteObject/ListObjectsV2)."
         },
         "java": {
           "packageNames": [
@@ -4659,8 +5163,27 @@
             "S3AsyncClient.builder()",
             "new BlobServiceClientBuilder()"
           ],
-          "stage2WrapperPackage": "io.github.mdhedley:azure-blob-storage & io.github.mdhedley:aws-s3-advanced",
-          "nativeEscapeHatchType": "com.google.cloud.storage.Storage"
+          "stage2WrapperPackage": "io.github.mdhedley:azure-blob-storage (preview) & io.github.mdhedley:aws-s3-advanced (preview)",
+          "nativeEscapeHatchType": "com.google.cloud.storage.Storage",
+          "stage2Maturity": "preview",
+          "stage2ImplementedOperations": [
+            "S3.PutObject",
+            "S3.GetBucketTagging",
+            "S3.ValidateMultipartParts",
+            "Blob.UploadBlockBlob",
+            "Blob.CommitBlockList",
+            "Blob.ValidatePageRange"
+          ],
+          "stage2MissingOperations": [
+            "S3.GetObject",
+            "S3.DeleteObject",
+            "S3.DeleteObjects",
+            "S3.ListObjectsV2",
+            "Blob.DownloadBlob",
+            "Blob.ListBlobs",
+            "Blob.DeleteBlob"
+          ],
+          "stage2CoverageNotes": "Preview subset: implements S3 PutObject/GetBucketTagging/ValidateMultipartParts, Azure Blob UploadBlockBlob/CommitBlockList/ValidatePageRange, and golden-parity checksum codecs; use .nativeClient() or Stage 1 sidecar for reads/deletes/listings."
         },
         "csharp": {
           "packageNames": [
@@ -4677,8 +5200,29 @@
             "new BlobServiceClient(",
             "new BlobContainerClient("
           ],
-          "stage2WrapperPackage": "CloudMigrationBridges.Azure.BlobStorage & CloudMigrationBridges.Aws.S3Advanced",
-          "nativeEscapeHatchType": "Google.Cloud.Storage.V1.StorageClient"
+          "stage2WrapperPackage": "CloudMigrationBridges.Azure.BlobStorage (preview) & CloudMigrationBridges.Aws.S3Advanced (preview)",
+          "nativeEscapeHatchType": "Google.Cloud.Storage.V1.StorageClient",
+          "stage2Maturity": "preview",
+          "stage2ImplementedOperations": [
+            "S3.ValidateMultipartParts",
+            "Blob.UploadBlockBlob",
+            "Blob.ValidatePageRange",
+            "Blob.StageBlockKey",
+            "Blob.AcquireLease"
+          ],
+          "stage2MissingOperations": [
+            "S3.PutObject",
+            "S3.GetObject",
+            "S3.DeleteObject",
+            "S3.DeleteObjects",
+            "S3.ListObjectsV2",
+            "S3.GetBucketTagging",
+            "Blob.DownloadBlob",
+            "Blob.ListBlobs",
+            "Blob.DeleteBlob",
+            "Blob.CommitBlockList"
+          ],
+          "stage2CoverageNotes": "Preview subset: S3BridgeClient currently exposes only ValidateMultipartParts plus S3BridgeChecksums (no S3 object I/O methods), and BlobServiceBridgeClient exposes UploadBlockBlob, leases, and helpers; use .NativeClient (StorageClient) or Stage 1 sidecar for full object operations."
         },
         "go": {
           "packageNames": [
@@ -4695,8 +5239,30 @@
             "azblob.NewClientFromConnectionString(",
             "azblob.NewClient("
           ],
-          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/azblob & github.com/mdhedley/cloud-migration-bridges/sdks/go/s3adv",
-          "nativeEscapeHatchType": "*storage.Client"
+          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/azblob (preview) & github.com/mdhedley/cloud-migration-bridges/sdks/go/s3adv (preview)",
+          "nativeEscapeHatchType": "*storage.Client",
+          "stage2Maturity": "preview",
+          "stage2ImplementedOperations": [
+            "S3.PutObject",
+            "S3.ValidateMultipartParts",
+            "Blob.UploadBlockBlob",
+            "Blob.DownloadBlob",
+            "Blob.ListBlobs",
+            "Blob.ValidatePageRange",
+            "Blob.ComposeTree",
+            "Blob.AcquireLease"
+          ],
+          "stage2MissingOperations": [
+            "S3.GetObject",
+            "S3.DeleteObject",
+            "S3.DeleteObjects",
+            "S3.ListObjectsV2",
+            "S3.GetBucketTagging",
+            "Blob.DeleteBlob",
+            "Blob.StageBlock",
+            "Blob.CommitBlockList"
+          ],
+          "stage2CoverageNotes": "Preview subset: s3adv exposes only PutObject, ValidateMultipartParts, and checksum/aws-chunked codecs; azblob exposes UploadBlockBlob, DownloadBlob, ListBlobs, ComposeTree, and leases. Use .Native() (*storage.Client) or Stage 1 sidecar for uncovered operations."
         }
       },
       "operations": [
@@ -5033,7 +5599,7 @@
       ],
       "envOverrides": [
         {
-          "variable": "AWS_ENDPOINT_URL_STATES",
+          "variable": "AWS_ENDPOINT_URL_SFN",
           "sourceCloud": "aws",
           "sidecarDefaultValue": "http://127.0.0.1:8093",
           "required": true,
@@ -5114,7 +5680,9 @@
             "client('stepfunctions'"
           ],
           "stage2WrapperPackage": "cloud-migration-bridges-core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "google.cloud.workflows.executions_v1.ExecutionsClient"
+          "nativeEscapeHatchType": "google.cloud.workflows.executions_v1.ExecutionsClient",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "typescript": {
           "packageNames": [
@@ -5127,7 +5695,9 @@
             "new SFNClient("
           ],
           "stage2WrapperPackage": "@cloud-migration-bridges/core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "ExecutionsClient (@google-cloud/workflows)"
+          "nativeEscapeHatchType": "ExecutionsClient (@google-cloud/workflows)",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "java": {
           "packageNames": [
@@ -5141,7 +5711,9 @@
             "SfnAsyncClient.builder("
           ],
           "stage2WrapperPackage": "io.github.mdhedley:core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "com.google.cloud.workflows.executions.v1.ExecutionsClient"
+          "nativeEscapeHatchType": "com.google.cloud.workflows.executions.v1.ExecutionsClient",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "csharp": {
           "packageNames": [
@@ -5157,7 +5729,9 @@
             "DurableTaskClient"
           ],
           "stage2WrapperPackage": "CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "Google.Cloud.Workflows.Executions.V1.ExecutionsClient"
+          "nativeEscapeHatchType": "Google.Cloud.Workflows.Executions.V1.ExecutionsClient",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         },
         "go": {
           "packageNames": [
@@ -5170,7 +5744,9 @@
             "sfn.NewFromConfig("
           ],
           "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct)",
-          "nativeEscapeHatchType": "*executions.Client (cloud.google.com/go/workflows/executions/apiv1)"
+          "nativeEscapeHatchType": "*executions.Client (cloud.google.com/go/workflows/executions/apiv1)",
+          "stage2Maturity": "core_only",
+          "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
         }
       },
       "operations": [
@@ -5283,10 +5859,10 @@
   "wasmKernel": {
     "asset": "bridge-kernel.wasm.gz",
     "sourcePath": "sdks/wasm/bridge-kernel.wasm",
-    "rawBytes": 5959091,
-    "gzipBytes": 1694067,
-    "rawSha256": "4032d6d5828e9220b1c172d96991b4ac8847f40f4bd80bbdf8c41e6e82af9af6",
-    "gzipSha256": "0954955aab21d5ea24f2dc345e9260a069f10300eee7b375caa75d41d32443cd"
+    "rawBytes": 6000515,
+    "gzipBytes": 1708126,
+    "rawSha256": "b6c0249af280754b29a72c65b00804f366310aea7a924ba2c6547a14838af72f",
+    "gzipSha256": "433490ddb9e1e39b18d20cb9fd2e2229690061199635bb6e7274ece38acc4cc3"
   },
   "docsPortal": {
     "releaseVersion": "v0.5.1",
@@ -5597,12 +6173,12 @@
                 {
                   "id": "qs-tf-solo",
                   "label": "Solo / Prototype Starter (10 lines)",
-                  "code": "module \"dynamodb_bridge\" {\n  source = \"git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.5.1\"\n\n  project_id          = var.project_id\n  region              = var.region\n  deployment_topology = \"sidecar_spec\"\n  auth_mode           = \"WORKLOAD_PASSTHROUGH\" # 127.0.0.1 sidecar — zero OIDC/KMS setup\n  workload_sa_email   = \"orders-app-sa@${var.project_id}.iam.gserviceaccount.com\"\n\n  tables = {\n    Orders = { partition_key = { name = \"PK\", type = \"S\" }, sort_key = { name = \"SK\", type = \"S\" } }\n  }\n}"
+                  "code": "module \"dynamodb_bridge\" {\n  source = \"git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.5.1\"\n\n  project_id          = var.project_id\n  region              = var.region\n  deployment_topology = \"sidecar_spec\"\n  auth_mode           = \"WORKLOAD_PASSTHROUGH\" # 127.0.0.1 sidecar — zero OIDC/KMS setup\n  workload_sa_email   = \"orders-app-sa@${var.project_id}.iam.gserviceaccount.com\"\n\n  tables = [\n    { name = \"Orders\", hash_key = \"PK\", range_key = \"SK\" }\n  ]\n}"
                 },
                 {
                   "id": "qs-tf-enterprise",
                   "label": "Enterprise Production (FEDERATED_PRINCIPAL)",
-                  "code": "module \"dynamodb_bridge\" {\n  source = \"git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.5.1\"\n\n  project_id          = var.project_id\n  region              = var.region\n  deployment_topology = \"sidecar_spec\"\n  auth_mode           = \"FEDERATED_PRINCIPAL\"\n  audit_profile       = \"compliance_strict\"\n  backend_profile     = \"firestore-native\"\n  workload_sa_email   = \"orders-app-sa@${var.project_id}.iam.gserviceaccount.com\"\n\n  workforce_identity_pool_id = var.workforce_identity_pool_id\n  oidc_jwks_uri              = var.oidc_jwks_uri\n  oidc_issuer                = var.oidc_issuer\n  sts_session_kms_key_id     = var.sts_session_kms_key_id\n\n  tables = {\n    Orders = { partition_key = { name = \"PK\", type = \"S\" }, sort_key = { name = \"SK\", type = \"S\" } }\n  }\n}"
+                  "code": "module \"dynamodb_bridge\" {\n  source = \"git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.5.1\"\n\n  project_id          = var.project_id\n  region              = var.region\n  deployment_topology = \"sidecar_spec\"\n  auth_mode           = \"FEDERATED_PRINCIPAL\"\n  audit_profile       = \"compliance_strict\"\n  backend_profile     = \"firestore-native\"\n  workload_sa_email   = \"orders-app-sa@${var.project_id}.iam.gserviceaccount.com\"\n\n  workforce_identity_pool_id = var.workforce_identity_pool_id\n  oidc_jwks_uri              = var.oidc_jwks_uri\n  oidc_issuer                = var.oidc_issuer\n  sts_session_kms_key_id     = var.sts_session_kms_key_id\n\n  tables = [\n    { name = \"Orders\", hash_key = \"PK\", range_key = \"SK\" }\n  ]\n}"
                 }
               ],
               "note": "Need to build your own bridge image instead of ghcr.io/mdhedley/cloud-migration-bridges/<slug>:v0.5.1? Build bridges/Dockerfile.bridge with --build-arg BRIDGE=aws-dynamodb (add --build-arg GO_TAGS=nosql_multi_backend for Spanner/Bigtable)."
@@ -5744,7 +6320,7 @@
               "number": 3,
               "title": "Grant least-privilege IAM to the federated principalSet & wire Terraform",
               "description": "Grant backing resource access to the federated principal (or impersonated SA) and pass the pool, JWKS, issuer, and KMS key into your bridge Terraform module.",
-              "code": "# Example: allow federated pool subjects to access Firestore / GCS / Pub/Sub\ngcloud projects add-iam-policy-binding \"$GCP_PROJECT_ID\" \\\n  --member=\"principalSet://iam.googleapis.com/projects/${GCP_PROJECT_NUMBER}/locations/global/workloadIdentityPools/bridge-federated-pool/*\" \\\n  --role=\"roles/datastore.user\"\n\n# In Terraform (any of the 15 bridge modules):\n#   auth_mode                  = \"FEDERATED_PRINCIPAL\"\n#   workload_identity_pool_id  = \"//iam.googleapis.com/projects/${var.gcp_project_number}/locations/global/workloadIdentityPools/bridge-federated-pool/providers/entra-id-oidc\"\n#   oidc_jwks_uri              = \"https://login.microsoftonline.com/${var.entra_tenant_id}/discovery/v2.0/keys\"\n#   oidc_issuer                = \"https://login.microsoftonline.com/${var.entra_tenant_id}/v2.0\"\n#   sts_session_kms_key_id     = \"projects/${var.gcp_project_id}/locations/${var.gcp_region}/keyRings/bridge-sts-ring/cryptoKeys/sts-session-aead\" "
+              "code": "# Example: allow an attribute-scoped federated principalSet to access a single Firestore database\ngcloud projects add-iam-policy-binding \"$GCP_PROJECT_ID\" \\\n  --member=\"principalSet://iam.googleapis.com/projects/${GCP_PROJECT_NUMBER}/locations/global/workloadIdentityPools/bridge-federated-pool/attribute.app/orders-service\" \\\n  --role=\"roles/datastore.user\" \\\n  --condition='expression=resource.name == \"projects/'\"${GCP_PROJECT_ID}\"'/databases/(default)\" || resource.name.startsWith(\"projects/'\"${GCP_PROJECT_ID}\"'/databases/(default)/\"),title=scoped-firestore-db'\n\n# In Terraform (child bridge modules accept workforce_identity_pool_id;\n# direct //terraform/modules/_shared composition also accepts workload_identity_pool_id):\n#   auth_mode                  = \"FEDERATED_PRINCIPAL\"\n#   workforce_identity_pool_id = \"locations/global/workforcePools/bridge-federated-pool\"\n#   # workload_identity_pool_id = \"//iam.googleapis.com/projects/${var.gcp_project_number}/locations/global/workloadIdentityPools/bridge-federated-pool/providers/entra-id-oidc\" # (_shared only)\n#   oidc_jwks_uri              = \"https://login.microsoftonline.com/${var.entra_tenant_id}/discovery/v2.0/keys\"\n#   oidc_issuer                = \"https://login.microsoftonline.com/${var.entra_tenant_id}/v2.0\"\n#   sts_session_kms_key_id     = \"projects/${var.gcp_project_id}/locations/${var.gcp_region}/keyRings/bridge-sts-ring/cryptoKeys/sts-session-aead\" "
             }
           ]
         },
@@ -6289,7 +6865,7 @@
               "gcpServices": [
                 "pubsub.googleapis.com"
               ],
-              "whenToUse": "Default high-throughput asynchronous queues, SNS fan-out topics, subscription filter policies, FIFO ordering keys (.fifo), PurgeQueue Seek (via Terraform custom IAM role granting pubsub.subscriptions.seek), and dead-letter topics.",
+              "whenToUse": "Default high-throughput asynchronous queues, SNS fan-out topics, subscription filter policies, FIFO ordering keys (.fifo), PurgeQueue timestamp-based Seek (via Terraform custom IAM role granting pubsub.subscriptions.consume and pubsub.subscriptions.get), and dead-letter topics.",
               "leastPrivilegeIamRoles": [
                 "roles/pubsub.publisher",
                 "roles/pubsub.subscriber",
@@ -6611,7 +7187,7 @@
                 "eventarcpublishing.googleapis.com",
                 "pubsub.googleapis.com"
               ],
-              "whenToUse": "Default serverless event routing (CloudEvents v1.0) and partition-ordered streaming up to 31-day message retention with zero shard management (Kinesis Seek replay uses a Terraform custom IAM role granting pubsub.subscriptions.seek).",
+              "whenToUse": "Default serverless event routing (CloudEvents v1.0) and partition-ordered streaming up to 31-day message retention with zero shard management (Kinesis timestamp-based Seek replay uses a Terraform custom IAM role granting pubsub.subscriptions.consume and pubsub.subscriptions.get).",
               "leastPrivilegeIamRoles": [
                 "roles/eventarc.publisher",
                 "roles/pubsub.publisher",
@@ -6779,7 +7355,7 @@
                 "eventarcpublishing.googleapis.com",
                 "pubsub.googleapis.com"
               ],
-              "whenToUse": "Default zero-ops CloudEvents routing (Event Grid Custom Topics, Domains & Namespaces Pull Delivery) and multi-subscriber telemetry streaming (Event Hubs Consumer Groups mapped 1:1 to Pub/Sub Subscriptions; replay uses a Terraform custom IAM role granting pubsub.subscriptions.seek).",
+              "whenToUse": "Default zero-ops CloudEvents routing (Event Grid Custom Topics, Domains & Namespaces Pull Delivery) and multi-subscriber telemetry streaming (Event Hubs Consumer Groups mapped 1:1 to Pub/Sub Subscriptions; timestamp-based replay uses a Terraform custom IAM role granting pubsub.subscriptions.consume and pubsub.subscriptions.get).",
               "leastPrivilegeIamRoles": [
                 "roles/eventarc.publisher",
                 "roles/pubsub.publisher",
@@ -6930,7 +7506,7 @@
                 "eventarcpublishing.googleapis.com",
                 "pubsub.googleapis.com"
               ],
-              "whenToUse": "Default serverless event routing (CloudEvents v1.0) and partition-ordered streaming up to 31-day message retention with zero shard management (Kinesis Seek replay uses a Terraform custom IAM role granting pubsub.subscriptions.seek).",
+              "whenToUse": "Default serverless event routing (CloudEvents v1.0) and partition-ordered streaming up to 31-day message retention with zero shard management (Kinesis timestamp-based Seek replay uses a Terraform custom IAM role granting pubsub.subscriptions.consume and pubsub.subscriptions.get).",
               "leastPrivilegeIamRoles": [
                 "roles/eventarc.publisher",
                 "roles/pubsub.publisher",
@@ -7100,7 +7676,7 @@
                 "eventarcpublishing.googleapis.com",
                 "pubsub.googleapis.com"
               ],
-              "whenToUse": "Default zero-ops CloudEvents routing (Event Grid Custom Topics, Domains & Namespaces Pull Delivery) and multi-subscriber telemetry streaming (Event Hubs Consumer Groups mapped 1:1 to Pub/Sub Subscriptions; replay uses a Terraform custom IAM role granting pubsub.subscriptions.seek).",
+              "whenToUse": "Default zero-ops CloudEvents routing (Event Grid Custom Topics, Domains & Namespaces Pull Delivery) and multi-subscriber telemetry streaming (Event Hubs Consumer Groups mapped 1:1 to Pub/Sub Subscriptions; timestamp-based replay uses a Terraform custom IAM role granting pubsub.subscriptions.consume and pubsub.subscriptions.get).",
               "leastPrivilegeIamRoles": [
                 "roles/eventarc.publisher",
                 "roles/pubsub.publisher",
@@ -7986,7 +8562,7 @@
                 "aiplatform.googleapis.com",
                 "modelarmor.googleapis.com"
               ],
-              "whenToUse": "Default production profile enforcing strict 4-tier zero-forced-migration routing: same-family Anthropic Claude (4.x/5.x) via :rawPredict/:streamRawPredict on global, OpenAI GPT-6 & prior-gen models via /publishers/openai/v1/responses on global, Bedrock OpenAI MaaS via /endpoints/openapi/chat/completions, direct exact GCP model pass-through (Gemini 4 default tier & gemini-embedding-2), explicit MODEL_ROUTING_MAP opt-in, and fail-closed Unsupported rejections with Model Armor guardrails.",
+              "whenToUse": "Default production profile enforcing strict 4-tier zero-forced-migration routing: same-family Anthropic Claude (4.x/5.x) via :rawPredict/:streamRawPredict on global, matching-weights OpenAI GPT-6 via /publishers/openai/v1/responses on global (prior-gen OpenAI fails closed unless ENABLE_OPENAI_UPGRADE_MAP=true or MODEL_ROUTING_MAP is set), Bedrock OpenAI MaaS via /endpoints/openapi/chat/completions, direct exact GCP model pass-through (Gemini 4 default tier & gemini-embedding-2), explicit MODEL_ROUTING_MAP opt-in, X-Bridge-Resolved-Model transparency header on mapped routes, and fail-closed Unsupported rejections with Model Armor guardrails.",
               "leastPrivilegeIamRoles": [
                 "roles/aiplatform.user",
                 "roles/modelarmor.user"
@@ -8094,7 +8670,7 @@
           ],
           "envOverrides": [
             {
-              "variable": "AWS_ENDPOINT_URL_STATES",
+              "variable": "AWS_ENDPOINT_URL_SFN",
               "sourceCloud": "aws",
               "sidecarDefaultValue": "http://127.0.0.1:8093",
               "required": true,
@@ -8231,7 +8807,7 @@
           ],
           "envOverrides": [
             {
-              "variable": "AWS_ENDPOINT_URL_COGNITO_IDP",
+              "variable": "AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER",
               "sourceCloud": "aws",
               "sidecarDefaultValue": "http://127.0.0.1:8094",
               "required": true,
@@ -8532,7 +9108,7 @@
         },
         {
           "name": "workload_sa_email",
-          "description": "Optional existing workload GCP Service Account email granted least-privilege IAM bindings and attached to standalone Cloud Run services.",
+          "description": "Existing workload GCP Service Account email granted least-privilege IAM bindings and attached to standalone Cloud Run services. Required when deployment_topology is cloud_run_internal.",
           "type": "string",
           "required": false,
           "default": "null"
@@ -8894,7 +9470,7 @@
             },
             {
               "name": "enable_pubsub_seek_role",
-              "description": "When true, creates a least-privilege custom IAM role granting pubsub.subscriptions.consume, pubsub.subscriptions.get, and pubsub.subscriptions.seek.",
+              "description": "When true, creates a least-privilege custom IAM role granting pubsub.subscriptions.consume and pubsub.subscriptions.get (GCP IAM uses pubsub.subscriptions.consume for timestamp-based Seek).",
               "type": "bool",
               "required": false,
               "default": "false"
@@ -9015,7 +9591,7 @@
             {
               "id": "stage3-retire",
               "label": "1-Line Sidecar Retirement",
-              "code": "module \"dynamodb_bridge\" {\n  source = \"git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.5.1\"\n\n  project_id          = var.project_id\n  region              = var.region\n  deployment_topology = \"resources_only\" # <-- 1-line flip retires the bridge!\n  backend_profile     = \"firestore-native\"\n  workload_sa_email   = google_service_account.orders_app.email\n\n  # Same tables block -> Terraform keeps Firestore/Spanner/Bigtable + IAM untouched!\n  tables = {\n    Orders = {\n      partition_key = { name = \"pk\", type = \"S\" }\n      sort_key      = { name = \"sk\", type = \"S\" }\n    }\n  }\n}"
+              "code": "module \"dynamodb_bridge\" {\n  source = \"git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.5.1\"\n\n  project_id          = var.project_id\n  region              = var.region\n  deployment_topology = \"resources_only\" # <-- 1-line flip retires the bridge!\n  backend_profile     = \"firestore-native\"\n  workload_sa_email   = google_service_account.orders_app.email\n\n  # Same tables block -> Terraform keeps Firestore/Spanner/Bigtable + IAM untouched!\n  tables = [\n    {\n      name     = \"Orders\"\n      hash_key = \"pk\"\n      range_key = \"sk\"\n    }\n  ]\n}"
             }
           ]
         }
@@ -9044,8 +9620,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 28,
-          "specificInputCount": 10,
+          "totalInputCount": 32,
+          "specificInputCount": 14,
           "specificInputs": [
             {
               "name": "tables",
@@ -9116,6 +9692,34 @@
               "type": "bool",
               "required": false,
               "default": "false"
+            },
+            {
+              "name": "workload_identity_pool_id",
+              "description": "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "vpc_subnetwork_id",
+              "description": "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
+            },
+            {
+              "name": "enable_workload_iam",
+              "description": "Controls module-managed IAM bindings for workload_sa_email. null (default) auto-detects from workload_sa_email; true enables single-apply composition when workload_sa_email is unknown at plan time; false skips IAM creation.",
+              "type": "bool",
+              "required": false,
+              "default": "null"
             }
           ],
           "extraOutputs": [
@@ -9133,7 +9737,7 @@
             "Optional Cloud Spanner instance/DB or Cloud Bigtable instance/table",
             "Least-privilege workload SA IAM + Layer 4 bridge.audit.v1 sink"
           ],
-          "exampleHcl": "module \"dynamodb_bridge\" {\n  source = \"git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.5.1\"\n\n  project_id          = var.project_id\n  region              = var.region\n  deployment_topology = \"sidecar_spec\"          # or \"cloud_run_internal\" | \"resources_only\"\n  auth_mode           = \"FEDERATED_PRINCIPAL\"   # default zero-static-secret mode\n  backend_profile     = \"firestore-native\"      # or \"cloud-spanner\" | \"cloud-bigtable\"\n  workload_sa_email   = google_service_account.orders_app.email\n\n  workforce_identity_pool_id = var.workforce_identity_pool_id\n  oidc_jwks_uri              = var.oidc_jwks_uri\n  oidc_issuer                = var.oidc_issuer\n  sts_session_kms_key_id     = var.sts_session_kms_key_id\n\n  tables = {\n    Orders = {\n      partition_key = { name = \"pk\", type = \"S\" }\n      sort_key      = { name = \"sk\", type = \"S\" }\n      ttl_attribute = \"expires_at\"\n      gsis = [\n        { name = \"StatusIdx\", partition_key = \"status\", sort_key = \"created_at\" }\n      ]\n    }\n  }\n}"
+          "exampleHcl": "module \"dynamodb_bridge\" {\n  source = \"git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.5.1\"\n\n  project_id          = var.project_id\n  region              = var.region\n  deployment_topology = \"sidecar_spec\"          # or \"cloud_run_internal\" | \"resources_only\"\n  auth_mode           = \"FEDERATED_PRINCIPAL\"   # default zero-static-secret mode\n  backend_profile     = \"firestore-native\"      # or \"cloud-spanner\" | \"cloud-bigtable\"\n  workload_sa_email   = google_service_account.orders_app.email\n\n  workforce_identity_pool_id = var.workforce_identity_pool_id\n  oidc_jwks_uri              = var.oidc_jwks_uri\n  oidc_issuer                = var.oidc_issuer\n  sts_session_kms_key_id     = var.sts_session_kms_key_id\n\n  tables = [\n    {\n      name          = \"Orders\"\n      hash_key      = \"pk\"\n      range_key     = \"sk\"\n      ttl_attribute = \"expires_at\"\n      global_secondary_indexes = [\n        { name = \"StatusIdx\", hash_key = \"status\", range_key = \"created_at\" }\n      ]\n    }\n  ]\n}"
         },
         {
           "slug": "azure-cosmos-nosql",
@@ -9158,8 +9762,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 34,
-          "specificInputCount": 16,
+          "totalInputCount": 39,
+          "specificInputCount": 21,
           "specificInputs": [
             {
               "name": "databases",
@@ -9272,6 +9876,41 @@
               "type": "bool",
               "required": false,
               "default": "false"
+            },
+            {
+              "name": "workload_identity_pool_id",
+              "description": "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "vpc_subnetwork_id",
+              "description": "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
+            },
+            {
+              "name": "enable_workload_iam",
+              "description": "Controls module-managed IAM bindings for workload_sa_email. null (default) auto-detects from workload_sa_email; true enables single-apply composition when workload_sa_email is unknown at plan time; false skips IAM creation.",
+              "type": "bool",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "deletion_protection",
+              "description": "Explicit deletion protection safeguard for Firestore, Spanner, and Bigtable backends. When null, defaults to !var.auto_provision_dev (enabled in production).",
+              "type": "bool",
+              "required": false,
+              "default": "null"
             }
           ],
           "extraOutputs": [
@@ -9328,8 +9967,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 33,
-          "specificInputCount": 15,
+          "totalInputCount": 41,
+          "specificInputCount": 23,
           "specificInputs": [
             {
               "name": "queues",
@@ -9435,6 +10074,62 @@
               "type": "bool",
               "required": false,
               "default": "false"
+            },
+            {
+              "name": "workload_identity_pool_id",
+              "description": "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "vpc_subnetwork_id",
+              "description": "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
+            },
+            {
+              "name": "enable_workload_iam",
+              "description": "Controls module-managed IAM bindings for workload_sa_email. null (default) auto-detects from workload_sa_email; true enables single-apply composition when workload_sa_email is unknown at plan time; false skips IAM creation.",
+              "type": "bool",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "cmek_kms_key_id",
+              "description": "Optional Cloud KMS CryptoKey resource ID for data-at-rest CMEK encryption of bridge-provisioned GCP resources (decoupled from sts_session_kms_key_id).",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "enable_cmek_service_agent_iam",
+              "description": "When true, grants roles/cloudkms.cryptoKeyEncrypterDecrypter on configured CMEK keys to the corresponding GCP service agent(s).",
+              "type": "bool",
+              "required": false,
+              "default": "false"
+            },
+            {
+              "name": "project_number",
+              "description": "Optional numeric GCP project number used for GCP service agent emails. Falls back to data.google_project when omitted and needed.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "enable_dlq_service_agent_iam",
+              "description": "When true, grants roles/pubsub.publisher on DLQ topics and roles/pubsub.subscriber on source subscriptions with dead_letter_policy to the Pub/Sub service agent.",
+              "type": "bool",
+              "required": false,
+              "default": "false"
             }
           ],
           "extraOutputs": [
@@ -9496,8 +10191,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 26,
-          "specificInputCount": 8,
+          "totalInputCount": 34,
+          "specificInputCount": 16,
           "specificInputs": [
             {
               "name": "servicebus_queues",
@@ -9554,6 +10249,62 @@
               "type": "number",
               "required": false,
               "default": "0"
+            },
+            {
+              "name": "workload_identity_pool_id",
+              "description": "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "vpc_subnetwork_id",
+              "description": "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
+            },
+            {
+              "name": "enable_workload_iam",
+              "description": "Controls module-managed IAM bindings for workload_sa_email. null (default) auto-detects from workload_sa_email; true enables single-apply composition when workload_sa_email is unknown at plan time; false skips IAM creation.",
+              "type": "bool",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "cmek_kms_key_id",
+              "description": "Optional Cloud KMS CryptoKey resource ID for data-at-rest CMEK encryption of bridge-provisioned GCP resources (decoupled from sts_session_kms_key_id).",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "enable_cmek_service_agent_iam",
+              "description": "When true, grants roles/cloudkms.cryptoKeyEncrypterDecrypter on configured CMEK keys to the corresponding GCP service agent(s).",
+              "type": "bool",
+              "required": false,
+              "default": "false"
+            },
+            {
+              "name": "project_number",
+              "description": "Optional numeric GCP project number used for GCP service agent emails. Falls back to data.google_project when omitted and needed.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "enable_dlq_service_agent_iam",
+              "description": "When true, grants roles/pubsub.publisher on DLQ topics and roles/pubsub.subscriber on source subscriptions with dead_letter_policy to the Pub/Sub service agent.",
+              "type": "bool",
+              "required": false,
+              "default": "false"
             }
           ],
           "extraOutputs": [
@@ -9616,8 +10367,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 30,
-          "specificInputCount": 12,
+          "totalInputCount": 37,
+          "specificInputCount": 19,
           "specificInputs": [
             {
               "name": "event_buses",
@@ -9702,6 +10453,55 @@
               "type": "bool",
               "required": false,
               "default": "false"
+            },
+            {
+              "name": "workload_identity_pool_id",
+              "description": "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "vpc_subnetwork_id",
+              "description": "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
+            },
+            {
+              "name": "enable_workload_iam",
+              "description": "Controls module-managed IAM bindings for workload_sa_email. null (default) auto-detects from workload_sa_email; true enables single-apply composition when workload_sa_email is unknown at plan time; false skips IAM creation.",
+              "type": "bool",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "cmek_kms_key_id",
+              "description": "Optional Cloud KMS CryptoKey resource ID for data-at-rest CMEK encryption of bridge-provisioned GCP resources (decoupled from sts_session_kms_key_id).",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "enable_cmek_service_agent_iam",
+              "description": "When true, grants roles/cloudkms.cryptoKeyEncrypterDecrypter on configured CMEK keys to the corresponding GCP service agent(s).",
+              "type": "bool",
+              "required": false,
+              "default": "false"
+            },
+            {
+              "name": "project_number",
+              "description": "Optional numeric GCP project number used for GCP service agent emails. Falls back to data.google_project when omitted and needed.",
+              "type": "string",
+              "required": false,
+              "default": "null"
             }
           ],
           "extraOutputs": [
@@ -9769,8 +10569,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 30,
-          "specificInputCount": 12,
+          "totalInputCount": 38,
+          "specificInputCount": 20,
           "specificInputs": [
             {
               "name": "custom_topics",
@@ -9855,6 +10655,62 @@
               "type": "bool",
               "required": false,
               "default": "false"
+            },
+            {
+              "name": "workload_identity_pool_id",
+              "description": "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "vpc_subnetwork_id",
+              "description": "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
+            },
+            {
+              "name": "enable_workload_iam",
+              "description": "Controls module-managed IAM bindings for workload_sa_email. null (default) auto-detects from workload_sa_email; true enables single-apply composition when workload_sa_email is unknown at plan time; false skips IAM creation.",
+              "type": "bool",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "cmek_kms_key_id",
+              "description": "Optional Cloud KMS CryptoKey resource ID for data-at-rest CMEK encryption of bridge-provisioned GCP resources (decoupled from sts_session_kms_key_id).",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "enable_cmek_service_agent_iam",
+              "description": "When true, grants roles/cloudkms.cryptoKeyEncrypterDecrypter on configured CMEK keys to the corresponding GCP service agent(s).",
+              "type": "bool",
+              "required": false,
+              "default": "false"
+            },
+            {
+              "name": "project_number",
+              "description": "Optional numeric GCP project number used for GCP service agent emails. Falls back to data.google_project when omitted and needed.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "enable_dlq_service_agent_iam",
+              "description": "When true, grants roles/pubsub.publisher on DLQ topics and roles/pubsub.subscriber on source subscriptions with dead_letter_policy to the Pub/Sub service agent.",
+              "type": "bool",
+              "required": false,
+              "default": "false"
             }
           ],
           "extraOutputs": [
@@ -9923,8 +10779,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 36,
-          "specificInputCount": 18,
+          "totalInputCount": 38,
+          "specificInputCount": 20,
           "specificInputs": [
             {
               "name": "streams",
@@ -10051,6 +10907,20 @@
               "type": "bool",
               "required": false,
               "default": "true"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
+            },
+            {
+              "name": "enable_workload_iam",
+              "description": "Controls module-managed IAM bindings for workload_sa_email. null (default) auto-detects from workload_sa_email; true enables single-apply composition when workload_sa_email is unknown at plan time; false skips IAM creation.",
+              "type": "bool",
+              "required": false,
+              "default": "null"
             }
           ],
           "extraOutputs": [
@@ -10120,8 +10990,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 39,
-          "specificInputCount": 21,
+          "totalInputCount": 44,
+          "specificInputCount": 26,
           "specificInputs": [
             {
               "name": "event_hubs",
@@ -10269,6 +11139,41 @@
               "type": "bool",
               "required": false,
               "default": "false"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
+            },
+            {
+              "name": "enable_workload_iam",
+              "description": "Controls module-managed IAM bindings for workload_sa_email. null (default) auto-detects from workload_sa_email; true enables single-apply composition when workload_sa_email is unknown at plan time; false skips IAM creation.",
+              "type": "bool",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "cmek_kms_key_id",
+              "description": "Optional Cloud KMS CryptoKey resource ID for data-at-rest CMEK encryption of bridge-provisioned GCP resources (decoupled from sts_session_kms_key_id).",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "enable_cmek_service_agent_iam",
+              "description": "When true, grants roles/cloudkms.cryptoKeyEncrypterDecrypter on configured CMEK keys to the corresponding GCP service agent(s).",
+              "type": "bool",
+              "required": false,
+              "default": "false"
+            },
+            {
+              "name": "project_number",
+              "description": "Optional numeric GCP project number used for GCP service agent emails. Falls back to data.google_project when omitted and needed.",
+              "type": "string",
+              "required": false,
+              "default": "null"
             }
           ],
           "extraOutputs": [
@@ -10337,8 +11242,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 26,
-          "specificInputCount": 8,
+          "totalInputCount": 33,
+          "specificInputCount": 15,
           "specificInputs": [
             {
               "name": "containers",
@@ -10395,6 +11300,55 @@
               "type": "bool",
               "required": false,
               "default": "false"
+            },
+            {
+              "name": "workload_identity_pool_id",
+              "description": "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "vpc_subnetwork_id",
+              "description": "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
+            },
+            {
+              "name": "enable_workload_iam",
+              "description": "Controls module-managed IAM bindings for workload_sa_email. null (default) auto-detects from workload_sa_email; true enables single-apply composition when workload_sa_email is unknown at plan time; false skips IAM creation.",
+              "type": "bool",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "cmek_kms_key_id",
+              "description": "Optional Cloud KMS CryptoKey resource ID for data-at-rest CMEK encryption of bridge-provisioned GCP resources (decoupled from sts_session_kms_key_id).",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "enable_cmek_service_agent_iam",
+              "description": "When true, grants roles/cloudkms.cryptoKeyEncrypterDecrypter on configured CMEK keys to the corresponding GCP service agent(s).",
+              "type": "bool",
+              "required": false,
+              "default": "false"
+            },
+            {
+              "name": "project_number",
+              "description": "Optional numeric GCP project number used for GCP service agent emails. Falls back to data.google_project when omitted and needed.",
+              "type": "string",
+              "required": false,
+              "default": "null"
             }
           ],
           "extraOutputs": [
@@ -10451,8 +11405,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 26,
-          "specificInputCount": 8,
+          "totalInputCount": 33,
+          "specificInputCount": 15,
           "specificInputs": [
             {
               "name": "buckets",
@@ -10509,6 +11463,55 @@
               "type": "bool",
               "required": false,
               "default": "true"
+            },
+            {
+              "name": "workload_identity_pool_id",
+              "description": "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "vpc_subnetwork_id",
+              "description": "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
+            },
+            {
+              "name": "enable_workload_iam",
+              "description": "Controls module-managed IAM bindings for workload_sa_email. null (default) auto-detects from workload_sa_email; true enables single-apply composition when workload_sa_email is unknown at plan time; false skips IAM creation.",
+              "type": "bool",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "cmek_kms_key_id",
+              "description": "Optional Cloud KMS CryptoKey resource ID for data-at-rest CMEK encryption of bridge-provisioned GCP resources (decoupled from sts_session_kms_key_id).",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "enable_cmek_service_agent_iam",
+              "description": "When true, grants roles/cloudkms.cryptoKeyEncrypterDecrypter on configured CMEK keys to the corresponding GCP service agent(s).",
+              "type": "bool",
+              "required": false,
+              "default": "false"
+            },
+            {
+              "name": "project_number",
+              "description": "Optional numeric GCP project number used for GCP service agent emails. Falls back to data.google_project when omitted and needed.",
+              "type": "string",
+              "required": false,
+              "default": "null"
             }
           ],
           "extraOutputs": [
@@ -10566,8 +11569,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 27,
-          "specificInputCount": 9,
+          "totalInputCount": 34,
+          "specificInputCount": 16,
           "specificInputs": [
             {
               "name": "secrets",
@@ -10631,6 +11634,55 @@
               "type": "number",
               "required": false,
               "default": "0"
+            },
+            {
+              "name": "workload_identity_pool_id",
+              "description": "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "vpc_subnetwork_id",
+              "description": "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
+            },
+            {
+              "name": "enable_workload_iam",
+              "description": "Controls module-managed IAM bindings for workload_sa_email. null (default) auto-detects from workload_sa_email; true enables single-apply composition when workload_sa_email is unknown at plan time; false skips IAM creation.",
+              "type": "bool",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "cmek_kms_key_id",
+              "description": "Optional Cloud KMS CryptoKey resource ID for data-at-rest CMEK encryption of bridge-provisioned GCP resources (decoupled from sts_session_kms_key_id).",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "enable_cmek_service_agent_iam",
+              "description": "When true, grants roles/cloudkms.cryptoKeyEncrypterDecrypter on configured CMEK keys to the corresponding GCP service agent(s).",
+              "type": "bool",
+              "required": false,
+              "default": "false"
+            },
+            {
+              "name": "project_number",
+              "description": "Optional numeric GCP project number used for GCP service agent emails. Falls back to data.google_project when omitted and needed.",
+              "type": "string",
+              "required": false,
+              "default": "null"
             }
           ],
           "extraOutputs": [
@@ -10689,9 +11741,16 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 35,
-          "specificInputCount": 17,
+          "totalInputCount": 41,
+          "specificInputCount": 23,
           "specificInputs": [
+            {
+              "name": "project_number",
+              "description": "Optional numeric GCP project number used for deterministic Cloud Run v2 URLs (https://<service>-<project_number>.<region>.run.app). When null in cloud_run_internal topology, resolved automatically via data.google_project.current.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
             {
               "name": "source_runtime",
               "description": "Source serverless runtime: aws-lambda (defaults max_instance_request_concurrency=1) or azure-functions.",
@@ -10810,6 +11869,41 @@
               "type": "bool",
               "required": false,
               "default": "false"
+            },
+            {
+              "name": "workload_identity_pool_id",
+              "description": "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "vpc_subnetwork_id",
+              "description": "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
+            },
+            {
+              "name": "enable_workload_iam",
+              "description": "Controls module-managed IAM bindings for workload_sa_email. null (default) auto-detects from workload_sa_email; true enables single-apply composition when workload_sa_email is unknown at plan time; false skips IAM creation.",
+              "type": "bool",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "enable_dlq_service_agent_iam",
+              "description": "When true, grants roles/pubsub.publisher on DLQ topics and roles/pubsub.subscriber on push subscriptions with dead_letter_policy to the Pub/Sub service agent.",
+              "type": "bool",
+              "required": false,
+              "default": "false"
             }
           ],
           "extraOutputs": [
@@ -10870,8 +11964,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 36,
-          "specificInputCount": 18,
+          "totalInputCount": 39,
+          "specificInputCount": 21,
           "specificInputs": [
             {
               "name": "bridge_image_registry",
@@ -10998,6 +12092,27 @@
               "type": "bool",
               "required": false,
               "default": "true"
+            },
+            {
+              "name": "workload_identity_pool_id",
+              "description": "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "vpc_subnetwork_id",
+              "description": "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
             }
           ],
           "extraOutputs": [
@@ -11058,8 +12173,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 34,
-          "specificInputCount": 16,
+          "totalInputCount": 37,
+          "specificInputCount": 19,
           "specificInputs": [
             {
               "name": "bridge_image_registry",
@@ -11172,6 +12287,27 @@
               "type": "bool",
               "required": false,
               "default": "true"
+            },
+            {
+              "name": "workload_identity_pool_id",
+              "description": "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "vpc_subnetwork_id",
+              "description": "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
             }
           ],
           "extraOutputs": [
@@ -11236,8 +12372,8 @@
             "cloud_run_internal",
             "resources_only"
           ],
-          "totalInputCount": 42,
-          "specificInputCount": 24,
+          "totalInputCount": 46,
+          "specificInputCount": 28,
           "specificInputs": [
             {
               "name": "bridge_image_registry",
@@ -11388,8 +12524,15 @@
             },
             {
               "name": "oidc_idp_configs",
-              "description": "Map of inbound OIDC Identity Provider configurations for Identity Platform.",
+              "description": "Map of inbound OIDC Identity Provider configurations for Identity Platform. Supply client secrets via the sensitive oidc_idp_client_secrets map keyed by the same map key.",
               "type": "map(object(...)",
+              "required": false,
+              "default": "{}"
+            },
+            {
+              "name": "oidc_idp_client_secrets",
+              "description": "Sensitive map of OIDC client secrets keyed by oidc_idp_configs map key. Keep separate from oidc_idp_configs so secrets are masked in Terraform plan/apply output.",
+              "type": "map(string)",
               "required": false,
               "default": "{}"
             },
@@ -11403,6 +12546,27 @@
             {
               "name": "enable_data_access_audit_logs",
               "description": "When true and audit_profile != minimal, enables Data Access Audit Logs for identitytoolkit.googleapis.com, run.googleapis.com, and (when enabled) firestore.googleapis.com.",
+              "type": "bool",
+              "required": false,
+              "default": "true"
+            },
+            {
+              "name": "workload_identity_pool_id",
+              "description": "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "vpc_subnetwork_id",
+              "description": "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress.",
+              "type": "string",
+              "required": false,
+              "default": "null"
+            },
+            {
+              "name": "manage_project_iam_audit_config",
+              "description": "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project.",
               "type": "bool",
               "required": false,
               "default": "true"
@@ -11453,7 +12617,7 @@
           "exampleHcl": "module \"identity_bridge\" {\n  source = \"git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/identity-cognito-entra?ref=v0.5.1\"\n\n  project_id                  = var.project_id\n  region                      = var.region\n  deployment_topology         = \"sidecar_spec\"\n  enable_claims_overflow_store = true\n  workload_sa_email           = google_service_account.auth_app.email\n}"
         }
       ],
-      "minimalStarterHcl": "# Minimal 10-line starter for an individual developer or personal GCP project\n# (No GCP Org, no KMS, no VPC required — sensible defaults handle everything else!)\nmodule \"dynamodb_bridge\" {\n  source = \"git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.5.1\"\n\n  project_id = var.project_id\n  region     = \"us-central1\"\n  auth_mode  = \"WORKLOAD_PASSTHROUGH\" # 127.0.0.1 sidecar using Cloud Run's built-in Service Account\n\n  tables = {\n    Items = { partition_key = { name = \"pk\", type = \"S\" } }\n  }\n}",
+      "minimalStarterHcl": "# Minimal 10-line starter for an individual developer or personal GCP project\n# (No GCP Org, no KMS, no VPC required — sensible defaults handle everything else!)\nmodule \"dynamodb_bridge\" {\n  source = \"git::https://github.com/mdhedley/cloud-migration-bridges.git//terraform/modules/aws-dynamodb?ref=v0.5.1\"\n\n  project_id = var.project_id\n  region     = \"us-central1\"\n  auth_mode  = \"WORKLOAD_PASSTHROUGH\" # 127.0.0.1 sidecar using Cloud Run's built-in Service Account\n\n  tables = [\n    { name = \"Items\", hash_key = \"pk\" }\n  ]\n}",
       "externalInfraNote": "Security boundaries like Cloud Armor policies, External/Internal Load Balancers, and Custom Domain mappings are intentionally left to your platform team's ingress Terraform; cloud_run_internal strictly binds INGRESS_TRAFFIC_INTERNAL_ONLY with Direct VPC Egress. Customer-Managed Encryption Keys (CMEK) are supported natively via sts_session_kms_key_id and per-resource kms_key_name inputs."
     },
     "operations": {

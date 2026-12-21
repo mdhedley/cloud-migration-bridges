@@ -172,6 +172,19 @@ run "default_ephemeral_stack_without_bigtable" {
 
   assert {
     condition = (
+      anytrue([
+        for e in google_cloud_run_v2_service.bridge["azure-cosmos-nosql"].template[0].containers[0].env : (
+          jsondecode(e.value).databases.cohortdb.containers.orders.partitionKeyPaths == ["/pk"] &&
+          contains(jsondecode(e.value).tables, "vectable")
+        ) if e.name == "BRIDGE_COSMOS_CATALOG_JSON"
+      ]) &&
+      !anytrue([for e in google_cloud_run_v2_service.bridge["aws-s3-advanced"].template[0].containers[0].env : e.name == "BRIDGE_COSMOS_CATALOG_JSON"])
+    )
+    error_message = "azure-cosmos-nosql must pre-seed cohortdb/orders (/pk) and vectable via BRIDGE_COSMOS_CATALOG_JSON."
+  }
+
+  assert {
+    condition = (
       anytrue([for e in google_cloud_run_v2_service.bridge["azure-blob-storage"].template[0].containers[0].env : e.name == "AZURE_STORAGE_ACCOUNT" && e.value == "e2e"]) &&
       !anytrue([for e in google_cloud_run_v2_service.bridge["aws-s3-advanced"].template[0].containers[0].env : e.name == "AZURE_STORAGE_ACCOUNT"])
     )
@@ -290,6 +303,21 @@ run "nosql_backend_profile_scoped_to_nosql_bridges" {
       )
     ])
     error_message = "Non-NoSQL services must keep BACKEND_PROFILE=FIRESTORE_ENTERPRISE when nosql_backend_profile = BIGTABLE."
+  }
+}
+
+run "workflows_sfn_task_token_secret_scoped" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for k, svc in google_cloud_run_v2_service.bridge : (
+        k == "workflows-stepfunctions"
+        ? anytrue([for e in svc.template[0].containers[0].env : e.name == "SFN_TASK_TOKEN_SECRET" && length(e.value) >= 32])
+        : !anytrue([for e in svc.template[0].containers[0].env : e.name == "SFN_TASK_TOKEN_SECRET"])
+      )
+    ])
+    error_message = "SFN_TASK_TOKEN_SECRET (>= 32 bytes) must be set only on workflows-stepfunctions."
   }
 }
 

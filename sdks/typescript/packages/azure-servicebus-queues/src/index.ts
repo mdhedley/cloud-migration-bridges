@@ -14,6 +14,7 @@ export {
   type ServiceBusMessage,
   type ServiceBusReceivedMessage,
   clampAckDeadline,
+  isReservedApplicationProperty,
 } from "./clients.js";
 export {
   InvalidArgumentError,

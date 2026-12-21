@@ -334,18 +334,25 @@ variable "tenants" {
 }
 
 variable "oidc_idp_configs" {
-  description = "Map of inbound OIDC Identity Provider configurations for Identity Platform."
+  description = "Map of inbound OIDC Identity Provider configurations for Identity Platform. Supply client secrets via the sensitive oidc_idp_client_secrets map keyed by the same map key."
   type = map(object({
     client_id              = string
     issuer                 = string
     display_name           = optional(string)
-    client_secret          = optional(string)
     enabled                = optional(bool, true)
     response_type_id_token = optional(bool, true)
     response_type_code     = optional(bool, false)
   }))
   default  = {}
   nullable = false
+}
+
+variable "oidc_idp_client_secrets" {
+  description = "Sensitive map of OIDC client secrets keyed by oidc_idp_configs map key. Keep separate from oidc_idp_configs so secrets are masked in Terraform plan/apply output."
+  type        = map(string)
+  default     = {}
+  nullable    = false
+  sensitive   = true
 }
 
 variable "saml_idp_configs" {
@@ -365,6 +372,35 @@ variable "saml_idp_configs" {
 
 variable "enable_data_access_audit_logs" {
   description = "When true and audit_profile != minimal, enables Data Access Audit Logs for identitytoolkit.googleapis.com, run.googleapis.com, and (when enabled) firestore.googleapis.com."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
+variable "workload_identity_pool_id" {
+  description = "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.workload_identity_pool_id == null ? true : try(trimspace(var.workload_identity_pool_id) != "" && !can(regex("[\\s\"'\\\\]", var.workload_identity_pool_id)), false)
+    error_message = "workload_identity_pool_id must be null or a non-blank string without whitespace, quotes, or backslashes."
+  }
+}
+
+variable "vpc_subnetwork_id" {
+  description = "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.vpc_subnetwork_id == null ? true : try(trimspace(var.vpc_subnetwork_id) != "" && !can(regex("[\\s\"'\\\\]", var.vpc_subnetwork_id)), false)
+    error_message = "vpc_subnetwork_id must be null or a non-blank VPC subnetwork resource ID without whitespace, quotes, or backslashes."
+  }
+}
+
+variable "manage_project_iam_audit_config" {
+  description = "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project."
   type        = bool
   default     = true
   nullable    = false

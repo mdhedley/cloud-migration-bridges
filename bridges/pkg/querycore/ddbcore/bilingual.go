@@ -1,6 +1,7 @@
 package ddbcore
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -91,6 +92,14 @@ func EncodeKeyPart(keyType string, av AttributeValue, isSortKey bool) (string, e
 // ItemToDocumentFields translates a DynamoDB Item into native Document.Fields
 // under BILINGUAL_NATIVE or STRICT_ENVELOPE.
 func ItemToDocumentFields(item Item, mode coretypes.SchemaMode) (map[string]any, error) {
+	for k := range item {
+		if k == "" {
+			return nil, validationErr("Attribute name cannot be empty")
+		}
+		if IsReservedAttributeName(k) {
+			return nil, validationErr(fmt.Sprintf("Attribute name %q is reserved for internal bridge metadata", k))
+		}
+	}
 	if mode == coretypes.SchemaModeStrictEnvelope {
 		raw, err := json.Marshal(item)
 		if err != nil {
@@ -204,16 +213,18 @@ func avToNative(path string, av AttributeValue, sets map[string]string, bigNums 
 		return out, nil
 	case av.HasSS():
 		sets[path] = "SS"
-		out := make([]any, len(av.SS))
-		for i, s := range av.SS {
+		dedup := dedupSortedStrings(av.SS)
+		out := make([]any, len(dedup))
+		for i, s := range dedup {
 			out[i] = s
 		}
 		return out, nil
 	case av.HasNS():
 		sets[path] = "NS"
-		nsExact[path] = append([]string(nil), av.NS...)
-		out := make([]any, len(av.NS))
-		for i, raw := range av.NS {
+		dedup := dedupNumericStrings(av.NS)
+		nsExact[path] = append([]string(nil), dedup...)
+		out := make([]any, len(dedup))
+		for i, raw := range dedup {
 			if iv, err := strconv.ParseInt(raw, 10, 64); err == nil && strconv.FormatInt(iv, 10) == raw {
 				out[i] = iv
 			} else if fv, ok := parseLosslessFloat64(raw); ok {
@@ -225,11 +236,10 @@ func avToNative(path string, av AttributeValue, sets map[string]string, bigNums 
 		return out, nil
 	case av.HasBS():
 		sets[path] = "BS"
-		out := make([]any, len(av.BS))
-		for i, b := range av.BS {
-			cp := make([]byte, len(b))
-			copy(cp, b)
-			out[i] = cp
+		dedup := dedupByteSlices(av.BS)
+		out := make([]any, len(dedup))
+		for i, b := range dedup {
+			out[i] = b
 		}
 		return out, nil
 	default:
@@ -315,53 +325,27 @@ func nativeToAV(path string, v any, sets map[string]string, bigNums map[string]s
 	if setType, isSet := sets[path]; isSet {
 		switch setType {
 		case "SS":
-			var ss []string
-			switch arr := v.(type) {
-			case []any:
-				for _, x := range arr {
-					if s, ok := x.(string); ok {
-						ss = append(ss, s)
-					}
-				}
-			case []string:
-				ss = append(ss, arr...)
+			if ss, ok := extractStringSet(v); ok {
+				return SSAV(dedupSortedStrings(ss)), nil
 			}
-			return SSAV(ss), nil
 		case "NS":
-			if exact, ok := nsExact[path]; ok && len(exact) > 0 {
-				return NSAV(append([]string(nil), exact...)), nil
-			}
-			var ns []string
-			if arr, ok := v.([]any); ok {
-				for _, x := range arr {
-					ns = append(ns, formatNativeNum(x))
+			if liveNums, liveIsStr, ok := extractNumberSet(v); ok {
+				if exact, hasExact := nsExact[path]; hasExact && nsExactMatchesLive(exact, liveNums, liveIsStr) {
+					return NSAV(dedupNumericStrings(exact)), nil
 				}
+				return NSAV(dedupNumericStrings(liveNums)), nil
 			}
-			return NSAV(ns), nil
 		case "BS":
-			var bs [][]byte
-			switch arr := v.(type) {
-			case [][]byte:
-				bs = arr
-			case []any:
-				for _, x := range arr {
-					switch b := x.(type) {
-					case []byte:
-						bs = append(bs, b)
-					case string:
-						dec, err := base64.StdEncoding.DecodeString(b)
-						if err == nil {
-							bs = append(bs, dec)
-						}
-					}
-				}
+			if bs, ok := extractBinarySet(v); ok {
+				return BSAV(dedupByteSlices(bs)), nil
 			}
-			return BSAV(bs), nil
 		}
 	}
 
 	if exactNum, isBig := bigNums[path]; isBig {
-		return NumAV(exactNum), nil
+		if s, ok := v.(string); ok && s == exactNum {
+			return NumAV(exactNum), nil
+		}
 	}
 
 	switch tv := v.(type) {
@@ -378,7 +362,9 @@ func nativeToAV(path string, v any, sets map[string]string, bigNums map[string]s
 	case uint64:
 		return NumAV(strconv.FormatUint(tv, 10)), nil
 	case float64:
-		return NumAV(strconv.FormatFloat(tv, 'g', -1, 64)), nil
+		return NumAV(FormatFloatGoG(tv)), nil
+	case float32:
+		return NumAV(FormatFloatGoG(float64(tv))), nil
 	case json.Number:
 		return NumAV(tv.String()), nil
 	case []byte:
@@ -416,6 +402,184 @@ func nativeToAV(path string, v any, sets map[string]string, bigNums map[string]s
 	}
 }
 
+// FormatFloatGoG formats a float64 using canonical Go 'g' shortest representation
+// with -0.0 normalized to "0".
+func FormatFloatGoG(f float64) string {
+	if f == 0 {
+		return "0"
+	}
+	return strconv.FormatFloat(f, 'g', -1, 64)
+}
+
+func dedupSortedStrings(in []string) []string {
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if _, ok := seen[s]; !ok {
+			seen[s] = struct{}{}
+			out = append(out, s)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func dedupNumericStrings(in []string) []string {
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		key, err := coretypes.EncodeELEN(raw)
+		if err != nil {
+			key = raw
+		}
+		if _, ok := seen[key]; !ok {
+			seen[key] = struct{}{}
+			out = append(out, raw)
+		}
+	}
+	return out
+}
+
+func dedupByteSlices(in [][]byte) [][]byte {
+	out := make([][]byte, 0, len(in))
+	for _, b := range in {
+		found := false
+		for _, existing := range out {
+			if bytes.Equal(existing, b) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			cp := make([]byte, len(b))
+			copy(cp, b)
+			out = append(out, cp)
+		}
+	}
+	return out
+}
+
+func extractStringSet(v any) ([]string, bool) {
+	switch arr := v.(type) {
+	case []string:
+		if len(arr) == 0 {
+			return nil, false
+		}
+		return append([]string(nil), arr...), true
+	case []any:
+		if len(arr) == 0 {
+			return nil, false
+		}
+		ss := make([]string, 0, len(arr))
+		for _, x := range arr {
+			s, ok := x.(string)
+			if !ok {
+				return nil, false
+			}
+			ss = append(ss, s)
+		}
+		return ss, true
+	default:
+		return nil, false
+	}
+}
+
+func extractNumberSet(v any) ([]string, []bool, bool) {
+	arr, ok := v.([]any)
+	if !ok || len(arr) == 0 {
+		return nil, nil, false
+	}
+	nums := make([]string, 0, len(arr))
+	isStr := make([]bool, 0, len(arr))
+	for _, x := range arr {
+		switch tv := x.(type) {
+		case int:
+			nums = append(nums, strconv.Itoa(tv))
+			isStr = append(isStr, false)
+		case int64:
+			nums = append(nums, strconv.FormatInt(tv, 10))
+			isStr = append(isStr, false)
+		case uint64:
+			nums = append(nums, strconv.FormatUint(tv, 10))
+			isStr = append(isStr, false)
+		case float64:
+			if math.IsNaN(tv) || math.IsInf(tv, 0) {
+				return nil, nil, false
+			}
+			nums = append(nums, FormatFloatGoG(tv))
+			isStr = append(isStr, false)
+		case float32:
+			f := float64(tv)
+			if math.IsNaN(f) || math.IsInf(f, 0) {
+				return nil, nil, false
+			}
+			nums = append(nums, FormatFloatGoG(f))
+			isStr = append(isStr, false)
+		case json.Number:
+			s := tv.String()
+			if coretypes.ValidateDecimal(s) != nil {
+				return nil, nil, false
+			}
+			nums = append(nums, s)
+			isStr = append(isStr, false)
+		case string:
+			if coretypes.ValidateDecimal(tv) != nil {
+				return nil, nil, false
+			}
+			nums = append(nums, tv)
+			isStr = append(isStr, true)
+		default:
+			return nil, nil, false
+		}
+	}
+	return nums, isStr, true
+}
+
+func extractBinarySet(v any) ([][]byte, bool) {
+	switch arr := v.(type) {
+	case [][]byte:
+		if len(arr) == 0 {
+			return nil, false
+		}
+		return arr, true
+	case []any:
+		if len(arr) == 0 {
+			return nil, false
+		}
+		bs := make([][]byte, 0, len(arr))
+		for _, x := range arr {
+			b, ok := x.([]byte)
+			if !ok {
+				return nil, false
+			}
+			bs = append(bs, b)
+		}
+		return bs, true
+	default:
+		return nil, false
+	}
+}
+
+func nsExactMatchesLive(exact []string, liveNums []string, liveIsStr []bool) bool {
+	if len(exact) == 0 || len(exact) != len(liveNums) {
+		return false
+	}
+	for i := range exact {
+		if liveIsStr[i] {
+			if liveNums[i] != exact[i] {
+				return false
+			}
+			continue
+		}
+		eExact, err1 := coretypes.EncodeELEN(exact[i])
+		eLive, err2 := coretypes.EncodeELEN(liveNums[i])
+		if err1 != nil || err2 != nil || eExact != eLive {
+			return false
+		}
+	}
+	return true
+}
+
 func parseLosslessFloat64(raw string) (float64, bool) {
 	if !strings.ContainsAny(raw, ".eE") {
 		return 0, false
@@ -424,7 +588,7 @@ func parseLosslessFloat64(raw string) (float64, bool) {
 	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 		return 0, false
 	}
-	if strconv.FormatFloat(f, 'g', -1, 64) == raw || strconv.FormatFloat(f, 'f', -1, 64) == raw {
+	if FormatFloatGoG(f) == raw {
 		return f, true
 	}
 	return 0, false
@@ -478,7 +642,7 @@ func formatNativeNum(v any) string {
 	case int:
 		return strconv.Itoa(tv)
 	case float64:
-		return strconv.FormatFloat(tv, 'g', -1, 64)
+		return FormatFloatGoG(tv)
 	case string:
 		return tv
 	default:
@@ -596,60 +760,85 @@ func batchValToAV(path string, v batchcodec.Value, sets map[string]string, bigNu
 	if setType, isSet := sets[path]; isSet {
 		switch setType {
 		case "SS":
-			var ss []string
-			if v.Kind == batchcodec.KindArray {
-				ss = make([]string, 0, len(v.Array))
+			if v.Kind == batchcodec.KindArray && len(v.Array) > 0 {
+				ss := make([]string, 0, len(v.Array))
+				allStrings := true
 				for _, el := range v.Array {
-					if el.Kind == batchcodec.KindString {
-						ss = append(ss, el.Str)
+					if el.Kind != batchcodec.KindString {
+						allStrings = false
+						break
 					}
+					ss = append(ss, el.Str)
+				}
+				if allStrings {
+					return SSAV(dedupSortedStrings(ss)), nil
 				}
 			}
-			return SSAV(ss), nil
 		case "NS":
-			if exact, ok := nsExact[path]; ok && len(exact) > 0 {
-				return NSAV(append([]string(nil), exact...)), nil
-			}
-			var ns []string
-			if v.Kind == batchcodec.KindArray {
-				ns = make([]string, 0, len(v.Array))
+			if v.Kind == batchcodec.KindArray && len(v.Array) > 0 {
+				liveNums := make([]string, 0, len(v.Array))
+				liveIsStr := make([]bool, 0, len(v.Array))
+				allNums := true
 				for _, el := range v.Array {
 					switch el.Kind {
 					case batchcodec.KindInt64:
-						ns = append(ns, strconv.FormatInt(el.Int64, 10))
+						liveNums = append(liveNums, strconv.FormatInt(el.Int64, 10))
+						liveIsStr = append(liveIsStr, false)
 					case batchcodec.KindUint64:
-						ns = append(ns, strconv.FormatUint(el.Uint64, 10))
+						liveNums = append(liveNums, strconv.FormatUint(el.Uint64, 10))
+						liveIsStr = append(liveIsStr, false)
 					case batchcodec.KindFloat64:
-						ns = append(ns, strconv.FormatFloat(el.Float64, 'g', -1, 64))
-					case batchcodec.KindString:
-						ns = append(ns, el.Str)
-					}
-				}
-			}
-			return NSAV(ns), nil
-		case "BS":
-			var bs [][]byte
-			if v.Kind == batchcodec.KindArray {
-				bs = make([][]byte, 0, len(v.Array))
-				for _, el := range v.Array {
-					switch el.Kind {
-					case batchcodec.KindBytes:
-						cp := make([]byte, len(el.Bytes))
-						copy(cp, el.Bytes)
-						bs = append(bs, cp)
-					case batchcodec.KindString:
-						if dec, err := base64.StdEncoding.DecodeString(el.Str); err == nil {
-							bs = append(bs, dec)
+						if math.IsNaN(el.Float64) || math.IsInf(el.Float64, 0) {
+							allNums = false
+						} else {
+							liveNums = append(liveNums, FormatFloatGoG(el.Float64))
+							liveIsStr = append(liveIsStr, false)
 						}
+					case batchcodec.KindString:
+						if coretypes.ValidateDecimal(el.Str) != nil {
+							allNums = false
+						} else {
+							liveNums = append(liveNums, el.Str)
+							liveIsStr = append(liveIsStr, true)
+						}
+					default:
+						allNums = false
+					}
+					if !allNums {
+						break
 					}
 				}
+				if allNums {
+					if exact, ok := nsExact[path]; ok && nsExactMatchesLive(exact, liveNums, liveIsStr) {
+						return NSAV(dedupNumericStrings(exact)), nil
+					}
+					return NSAV(dedupNumericStrings(liveNums)), nil
+				}
 			}
-			return BSAV(bs), nil
+		case "BS":
+			if v.Kind == batchcodec.KindArray && len(v.Array) > 0 {
+				bs := make([][]byte, 0, len(v.Array))
+				allBytes := true
+				for _, el := range v.Array {
+					if el.Kind != batchcodec.KindBytes {
+						allBytes = false
+						break
+					}
+					cp := make([]byte, len(el.Bytes))
+					copy(cp, el.Bytes)
+					bs = append(bs, cp)
+				}
+				if allBytes {
+					return BSAV(dedupByteSlices(bs)), nil
+				}
+			}
 		}
 	}
 
 	if exactNum, isBig := bigNums[path]; isBig {
-		return NumAV(exactNum), nil
+		if v.Kind == batchcodec.KindString && v.Str == exactNum {
+			return NumAV(exactNum), nil
+		}
 	}
 
 	switch v.Kind {
@@ -662,7 +851,7 @@ func batchValToAV(path string, v batchcodec.Value, sets map[string]string, bigNu
 	case batchcodec.KindUint64:
 		return NumAV(strconv.FormatUint(v.Uint64, 10)), nil
 	case batchcodec.KindFloat64:
-		return NumAV(strconv.FormatFloat(v.Float64, 'g', -1, 64)), nil
+		return NumAV(FormatFloatGoG(v.Float64)), nil
 	case batchcodec.KindString:
 		return StringAV(v.Str), nil
 	case batchcodec.KindBytes:

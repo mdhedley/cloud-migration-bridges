@@ -113,13 +113,33 @@ func TestAzureSASFixesIPProtoQueueTableAndCutoff(t *testing.T) {
 	if _, _, err := VerifyAccountOrServiceSAS(context.Background(), okReq, "acct1", secrets, clock); err != nil {
 		t.Fatalf("valid sip+spr failed: %v", err)
 	}
-	// X-Forwarded-Proto & X-Forwarded-For support
+	// X-Forwarded-Proto & X-Forwarded-For ignored from untrusted peers (fail closed).
 	fwdReq := httptest.NewRequest(http.MethodGet, "http://acct1.blob.core.windows.net/c1/b1?"+q.Encode(), nil)
-	fwdReq.RemoteAddr = "127.0.0.1:9000"
+	fwdReq.RemoteAddr = "198.51.100.42:9000"
 	fwdReq.Header.Set("X-Forwarded-Proto", "https")
-	fwdReq.Header.Set("X-Forwarded-For", "10.0.0.9, 127.0.0.1")
-	if _, _, err := VerifyAccountOrServiceSAS(context.Background(), fwdReq, "acct1", secrets, clock); err != nil {
-		t.Fatalf("forwarded sip+spr failed: %v", err)
+	fwdReq.Header.Set("X-Forwarded-For", "10.0.0.9, 198.51.100.42")
+	if _, _, err := VerifyAccountOrServiceSAS(context.Background(), fwdReq, "acct1", secrets, clock); !errors.Is(err, ErrInvalidSAS) {
+		t.Fatalf("spoofed forwarded sip+spr err = %v, want ErrInvalidSAS", err)
+	}
+	// X-Forwarded-Proto & X-Forwarded-For honored right-to-left ONLY from configured trusted proxy CIDRs.
+	trusted, err := ParseTrustedProxyCIDRs("127.0.0.1/32, 192.0.2.0/24")
+	if err != nil {
+		t.Fatalf("ParseTrustedProxyCIDRs: %v", err)
+	}
+	fwdTrusted := httptest.NewRequest(http.MethodGet, "http://acct1.blob.core.windows.net/c1/b1?"+q.Encode(), nil)
+	fwdTrusted.RemoteAddr = "127.0.0.1:9000"
+	fwdTrusted.Header.Set("X-Forwarded-Proto", "https")
+	fwdTrusted.Header.Set("X-Forwarded-For", "10.0.0.9, 192.0.2.10")
+	if _, _, err := VerifyAccountOrServiceSASWithTrustedProxies(context.Background(), fwdTrusted, "acct1", secrets, clock, trusted); err != nil {
+		t.Fatalf("trusted proxy sip+spr failed: %v", err)
+	}
+	// Spoofed leftmost XFF hop must NOT bypass right-to-left walk through trusted proxy.
+	fwdSpoofLeft := httptest.NewRequest(http.MethodGet, "http://acct1.blob.core.windows.net/c1/b1?"+q.Encode(), nil)
+	fwdSpoofLeft.RemoteAddr = "127.0.0.1:9000"
+	fwdSpoofLeft.Header.Set("X-Forwarded-Proto", "https")
+	fwdSpoofLeft.Header.Set("X-Forwarded-For", "10.0.0.9, 203.0.113.7, 192.0.2.10")
+	if _, _, err := VerifyAccountOrServiceSASWithTrustedProxies(context.Background(), fwdSpoofLeft, "acct1", secrets, clock, trusted); !errors.Is(err, ErrInvalidSAS) {
+		t.Fatalf("spoofed leftmost XFF through trusted proxy err = %v, want ErrInvalidSAS", err)
 	}
 	// Out-of-range IP rejected
 	badIPReq := httptest.NewRequest(http.MethodGet, "https://acct1.blob.core.windows.net/c1/b1?"+q.Encode(), nil)

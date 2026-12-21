@@ -188,6 +188,7 @@ variable "buckets" {
     storage_class                   = optional(string, "STANDARD")
     versioning_enabled              = optional(bool, false)
     object_lock_enabled             = optional(bool, false)
+    lock_bucket_retention_policy    = optional(bool, false)
     default_retention_days          = optional(number)
     default_retention_mode          = optional(string, "GOVERNANCE")
     abort_incomplete_multipart_days = optional(number, 7)
@@ -202,9 +203,10 @@ variable "buckets" {
       can(regex("^[a-z0-9]([a-z0-9.-]{1,61}[a-z0-9])?$", b.name)) &&
       contains(["GOVERNANCE", "COMPLIANCE"], b.default_retention_mode) &&
       b.abort_incomplete_multipart_days >= 1 && b.abort_incomplete_multipart_days <= 3650 &&
-      (b.default_retention_days == null ? true : b.default_retention_days >= 1)
+      (b.default_retention_days == null ? true : b.default_retention_days >= 1) &&
+      (!b.lock_bucket_retention_policy || (b.object_lock_enabled && b.default_retention_days != null && b.default_retention_mode == "COMPLIANCE" && !var.enable_staging_lifecycle_rule))
     ])
-    error_message = "Each S3 bucket name must be 3-63 chars; default_retention_mode must be GOVERNANCE or COMPLIANCE; abort_incomplete_multipart_days must be 1..3650."
+    error_message = "Each S3 bucket name must be 3-63 chars; default_retention_mode must be GOVERNANCE or COMPLIANCE; abort_incomplete_multipart_days must be 1..3650; lock_bucket_retention_policy = true requires object_lock_enabled = true, default_retention_days >= 1, default_retention_mode = \"COMPLIANCE\", and enable_staging_lifecycle_rule = false."
   }
 }
 
@@ -255,4 +257,68 @@ variable "ubla_enabled" {
   type        = bool
   default     = true
   nullable    = false
+}
+
+variable "workload_identity_pool_id" {
+  description = "Optional GCP Workload Identity Pool ID wired to WORKLOAD_IDENTITY_POOL_ID."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.workload_identity_pool_id == null ? true : try(trimspace(var.workload_identity_pool_id) != "" && !can(regex("[\\s\"'\\\\]", var.workload_identity_pool_id)), false)
+    error_message = "workload_identity_pool_id must be null or a non-blank string without whitespace, quotes, or backslashes."
+  }
+}
+
+variable "vpc_subnetwork_id" {
+  description = "Optional VPC subnetwork resource ID paired with vpc_network_id for Cloud Run Direct VPC Egress."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.vpc_subnetwork_id == null ? true : try(trimspace(var.vpc_subnetwork_id) != "" && !can(regex("[\\s\"'\\\\]", var.vpc_subnetwork_id)), false)
+    error_message = "vpc_subnetwork_id must be null or a non-blank VPC subnetwork resource ID without whitespace, quotes, or backslashes."
+  }
+}
+
+variable "manage_project_iam_audit_config" {
+  description = "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
+variable "enable_workload_iam" {
+  description = "Controls module-managed IAM bindings for workload_sa_email. null (default) auto-detects from workload_sa_email; true enables single-apply composition when workload_sa_email is unknown at plan time; false skips IAM creation."
+  type        = bool
+  default     = null
+}
+
+variable "cmek_kms_key_id" {
+  description = "Optional Cloud KMS CryptoKey resource ID for data-at-rest CMEK encryption of bridge-provisioned GCP resources (decoupled from sts_session_kms_key_id)."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.cmek_kms_key_id == null ? true : try(trimspace(var.cmek_kms_key_id) != "" && !can(regex("[\\s\"'\\\\]", var.cmek_kms_key_id)), false)
+    error_message = "cmek_kms_key_id must be null or a non-blank Cloud KMS CryptoKey resource ID without whitespace, quotes, or backslashes."
+  }
+}
+
+variable "enable_cmek_service_agent_iam" {
+  description = "When true, grants roles/cloudkms.cryptoKeyEncrypterDecrypter on configured CMEK keys to the corresponding GCP service agent(s)."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "project_number" {
+  description = "Optional numeric GCP project number used for GCP service agent emails. Falls back to data.google_project when omitted and needed."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.project_number == null ? true : can(regex("^[0-9]+$", var.project_number))
+    error_message = "project_number must contain digits only."
+  }
 }

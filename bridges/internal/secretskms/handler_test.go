@@ -18,11 +18,22 @@ import (
 	"time"
 
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/auth"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/cache"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/protocol"
 )
 
 func newTestSKHandler(t *testing.T) (*Handler, string) {
+	return newTestSKHandlerWithOpts(t, nil, "")
+}
+
+type testAuthorizerFunc func(ctx context.Context, principal, action, resource string) error
+
+func (f testAuthorizerFunc) Authorize(ctx context.Context, principal, action, resource string) error {
+	return f(ctx, principal, action, resource)
+}
+
+func newTestSKHandlerWithOpts(t *testing.T, authz Authorizer, mode auth.AuthMode) (*Handler, string) {
 	t.Helper()
 	secret := "test-hmac-secret-for-secretskms-32b!"
 	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
@@ -41,6 +52,8 @@ func newTestSKHandler(t *testing.T) (*Handler, string) {
 		Backend:      backend,
 		JWKSVerifier: jwks,
 		OIDCIssuer:   "https://issuer.e2e.local",
+		Authorizer:   authz,
+		AuthMode:     mode,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +109,14 @@ func mintHMACJWT(t *testing.T, secret, email string) string {
 }
 
 func TestSecretsManagerSSMAndPrincipalCacheIsolation(t *testing.T) {
-	h, sec := newTestSKHandler(t)
+	h, sec := newTestSKHandlerWithOpts(t, testAuthorizerFunc(func(_ context.Context, principal, _, resource string) error {
+		lp := strings.ToLower(principal)
+		lr := strings.ToLower(resource)
+		if strings.Contains(lp, "denied") || (strings.Contains(lr, "tenant-a") && !strings.Contains(lp, "tenant-a")) {
+			return errAccessDenied
+		}
+		return nil
+	}), auth.AuthModeWorkloadPassthrough)
 	tokA := mintHMACJWT(t, sec, "tenant-a@corp.com")
 	tokB := mintHMACJWT(t, sec, "tenant-b-denied@corp.com")
 
@@ -627,7 +647,12 @@ func TestSecretsKMSRandomLengthAndDataKeyBytesBounds(t *testing.T) {
 }
 
 func TestSecretsKMSErrorOrigins(t *testing.T) {
-	h, secret := newTestSKHandler(t)
+	h, secret := newTestSKHandlerWithOpts(t, testAuthorizerFunc(func(_ context.Context, principal, _, _ string) error {
+		if strings.Contains(strings.ToLower(principal), "denied") {
+			return errAccessDenied
+		}
+		return nil
+	}), auth.AuthModeWorkloadPassthrough)
 
 	cases := []struct {
 		name       string
@@ -1019,5 +1044,173 @@ func TestSecretsKMSUpstream403DiagnosticsPreservedAndLogged(t *testing.T) {
 	}
 	if !strings.Contains(logBuf.String(), "Parameter Manager API has not been used") || !strings.Contains(logBuf.String(), "PERMISSION_DENIED") {
 		t.Fatalf("expected slog.Warn to log upstream 403 snippet, got %q", logBuf.String())
+	}
+}
+
+func TestSecretCacheReverseIndexDeduplicatesOnWarmHits(t *testing.T) {
+	h, sec := newTestSKHandler(t)
+	tokA := mintHMACJWT(t, sec, "tenant-a@corp.com")
+
+	for i := range 25 {
+		rr := doAWSJSON(h, "secretsmanager.GetSecretValue", map[string]any{"SecretId": "e2e/tenant-a-secret"}, map[string]string{
+			"X-Bridge-Actor-Token": tokA,
+		})
+		if rr.Code != http.StatusOK {
+			t.Fatalf("hit %d status=%d body=%s", i, rr.Code, rr.Body.String())
+		}
+	}
+
+	h.invMu.Lock()
+	gotTracked := len(h.cachedKeys["secretsmanager|e2e/tenant-a-secret"])
+	h.invMu.Unlock()
+	if gotTracked != 1 {
+		t.Fatalf("reverse-index entry count after 25 warm hits = %d, want 1", gotTracked)
+	}
+}
+
+func TestSecretCacheRotationPreventsStaleRepopulation(t *testing.T) {
+	h, _ := newTestSKHandler(t)
+	ctx := context.Background()
+	key := cache.Key{
+		Principal: "tenant-a@corp.com",
+		Namespace: "secretsmanager",
+		Resource:  "prod/db/pass",
+		Alias:     "AWSCURRENT",
+	}
+
+	loadEntered := make(chan struct{})
+	releaseLoad := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	var firstVal []byte
+	var firstErr error
+	go func() {
+		defer wg.Done()
+		firstVal, firstErr = h.trackAndLoad(ctx, key, func(context.Context) ([]byte, error) {
+			close(loadEntered)
+			<-releaseLoad
+			return []byte(`{"SecretString":"v1-stale"}`), nil
+		})
+	}()
+
+	<-loadEntered
+	// Rotate and invalidate while the stale loader is still in flight.
+	h.invalidateResource("secretsmanager", "prod/db/pass")
+	close(releaseLoad)
+	wg.Wait()
+
+	if firstErr != nil || string(firstVal) != `{"SecretString":"v1-stale"}` {
+		t.Fatalf("first load = (%q, %v), want v1-stale without error", string(firstVal), firstErr)
+	}
+
+	// Next read MUST NOT observe stale v1-stale from cache; it must invoke loader for v2-fresh.
+	freshVal, err := h.trackAndLoad(ctx, key, func(context.Context) ([]byte, error) {
+		return []byte(`{"SecretString":"v2-fresh"}`), nil
+	})
+	if err != nil {
+		t.Fatalf("post-rotation load error: %v", err)
+	}
+	if string(freshVal) != `{"SecretString":"v2-fresh"}` {
+		t.Fatalf("post-rotation load returned stale cached value %q, want v2-fresh", string(freshVal))
+	}
+}
+
+func TestDeleteSecretRecoveryWindowValidation(t *testing.T) {
+	h, sec := newTestSKHandler(t)
+	tok := mintHMACJWT(t, sec, "admin@corp.com")
+	hdrs := map[string]string{"X-Bridge-Actor-Token": tok}
+
+	cr := doAWSJSON(h, "secretsmanager.CreateSecret", map[string]any{
+		"Name":         "app/window-test",
+		"SecretString": "s1",
+	}, hdrs)
+	if cr.Code != http.StatusOK {
+		t.Fatalf("CreateSecret = %d body=%s", cr.Code, cr.Body.String())
+	}
+
+	// Out-of-range RecoveryWindowInDays rejected.
+	for _, badDays := range []int{6, 31} {
+		rr := doAWSJSON(h, "secretsmanager.DeleteSecret", map[string]any{
+			"SecretId":             "app/window-test",
+			"RecoveryWindowInDays": badDays,
+		}, hdrs)
+		if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "InvalidParameterException") {
+			t.Fatalf("DeleteSecret(%d days) = %d body=%s, want 400 InvalidParameterException", badDays, rr.Code, rr.Body.String())
+		}
+	}
+
+	// Conflict: ForceDeleteWithoutRecovery + RecoveryWindowInDays rejected.
+	rrConflict := doAWSJSON(h, "secretsmanager.DeleteSecret", map[string]any{
+		"SecretId":                   "app/window-test",
+		"ForceDeleteWithoutRecovery": true,
+		"RecoveryWindowInDays":       7,
+	}, hdrs)
+	if rrConflict.Code != http.StatusBadRequest || !strings.Contains(rrConflict.Body.String(), "InvalidParameterException") {
+		t.Fatalf("DeleteSecret(conflict) = %d body=%s, want 400 InvalidParameterException", rrConflict.Code, rrConflict.Body.String())
+	}
+
+	// Valid 14-day recovery window accepted and sets DeletionDate ~14 days out.
+	rrValid := doAWSJSON(h, "secretsmanager.DeleteSecret", map[string]any{
+		"SecretId":             "app/window-test",
+		"RecoveryWindowInDays": 14,
+	}, hdrs)
+	if rrValid.Code != http.StatusOK {
+		t.Fatalf("DeleteSecret(14 days) = %d body=%s", rrValid.Code, rrValid.Body.String())
+	}
+	var delDoc struct {
+		DeletionDate int64 `json:"DeletionDate"`
+	}
+	if err := json.Unmarshal(rrValid.Body.Bytes(), &delDoc); err != nil {
+		t.Fatalf("unmarshal DeleteSecret: %v", err)
+	}
+	wantMin := time.Now().Add(13 * 24 * time.Hour).Unix()
+	wantMax := time.Now().Add(15 * 24 * time.Hour).Unix()
+	if delDoc.DeletionDate < wantMin || delDoc.DeletionDate > wantMax {
+		t.Fatalf("DeletionDate = %d, want in [%d, %d]", delDoc.DeletionDate, wantMin, wantMax)
+	}
+}
+
+func TestSecretsKMSAuthorizerFailClosedAndDelegatedBearer(t *testing.T) {
+	// 1. Without an authorizer, secret names containing "tenant-a" or "denied" are NOT blocked by production handler.
+	hNoAuthz, sec := newTestSKHandler(t)
+	tok := mintHMACJWT(t, sec, "analytics@corp.com")
+	rr := doAWSJSON(hNoAuthz, "secretsmanager.GetSecretValue", map[string]any{"SecretId": "e2e/tenant-a-secret"}, map[string]string{
+		"X-Bridge-Actor-Token": tok,
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GetSecretValue without local authorizer = %d body=%s, want 200", rr.Code, rr.Body.String())
+	}
+
+	// 2. With an authorizer, CreateSecret is also checked and denied cleanly.
+	hAuthz, sec2 := newTestSKHandlerWithOpts(t, testAuthorizerFunc(func(_ context.Context, principal, action, resource string) error {
+		if action == "secretsmanager.CreateSecret" && principal == "readonly@corp.com" {
+			return errAccessDenied
+		}
+		return nil
+	}), auth.AuthModeFederatedPrincipal)
+	rrDenyCreate := doAWSJSON(hAuthz, "secretsmanager.CreateSecret", map[string]any{
+		"Name":         "app/new-secret",
+		"SecretString": "v1",
+	}, map[string]string{"Authorization": "Bearer " + mintHMACJWT(t, sec2, "readonly@corp.com")})
+	if rrDenyCreate.Code != http.StatusForbidden {
+		t.Fatalf("CreateSecret denied = %d body=%s, want 403", rrDenyCreate.Code, rrDenyCreate.Body.String())
+	}
+
+	// 3. In FEDERATED_PRINCIPAL mode, missing principal fails closed (401) rather than falling back to anonymous.
+	rrNoAuth := doAWSJSON(hAuthz, "secretsmanager.ListSecrets", map[string]any{}, nil)
+	if rrNoAuth.Code != http.StatusUnauthorized {
+		t.Fatalf("ListSecrets without principal in FEDERATED_PRINCIPAL = %d body=%s, want 401", rrNoAuth.Code, rrNoAuth.Body.String())
+	}
+
+	// 4. RequireDelegatedBearer refuses falling back to bridge ADC tokenProvider.
+	backend := NewBackendWithConfig(context.Background(), BackendConfig{
+		LiveGCP:                true,
+		RequireDelegatedBearer: true,
+		TokenProvider: func(context.Context) (string, error) {
+			return "bridge-adc-token", nil
+		},
+	})
+	if _, _, err := backend.doGCPJSON(context.Background(), "https://secretmanager.googleapis.com", http.MethodGet, "/v1/projects/p/secrets", nil); !errors.Is(err, errAccessDenied) {
+		t.Fatalf("doGCPJSON without delegated bearer err = %v, want errAccessDenied", err)
 	}
 }

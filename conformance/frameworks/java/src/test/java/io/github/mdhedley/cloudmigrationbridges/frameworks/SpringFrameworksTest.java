@@ -42,6 +42,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.data.annotation.Id;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
@@ -74,6 +75,7 @@ import software.amazon.awssdk.services.ssm.model.PutParameterRequest;
     classes = SpringFrameworksTest.TestApp.class,
     webEnvironment = SpringBootTest.WebEnvironment.NONE
 )
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 public class SpringFrameworksTest {
 
     private static final String RUN_ID = System.getenv("FRAMEWORKS_RUN_ID");
@@ -218,7 +220,10 @@ public class SpringFrameworksTest {
 
         @Bean
         ServiceBusRecordMessageListener serviceBusRecordMessageListener(ServiceBusCapture capture) {
-            return context -> capture.messages.offer(context.getMessage().getBody().toString());
+            return context -> {
+                context.complete();
+                capture.messages.offer(context.getMessage().getBody().toString());
+            };
         }
 
         @Bean
@@ -396,26 +401,30 @@ public class SpringFrameworksTest {
         if (!serviceBusProcessorClient.isRunning()) {
             serviceBusProcessorClient.start();
         }
-        String expectedBody = "spring-sb-" + RUN_ID;
-        try (ServiceBusSenderClient sender = new ServiceBusClientBuilder()
-            .connectionString(System.getenv("FRAMEWORKS_SB_CONNECTION_STRING"))
-            .sender()
-            .queueName(System.getenv("FRAMEWORKS_SB_QUEUE"))
-            .buildClient()) {
-            sender.sendMessage(new ServiceBusMessage(expectedBody));
-        }
-
-        String matched = null;
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
-        while (System.nanoTime() < deadline) {
-            long remMs = Math.max(50, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()));
-            String candidate = serviceBusCapture.messages.poll(remMs, TimeUnit.MILLISECONDS);
-            if (candidate != null && candidate.contains(expectedBody)) {
-                matched = candidate;
-                break;
+        try {
+            String expectedBody = "spring-sb-" + RUN_ID;
+            try (ServiceBusSenderClient sender = new ServiceBusClientBuilder()
+                .connectionString(System.getenv("FRAMEWORKS_SB_CONNECTION_STRING"))
+                .sender()
+                .queueName(System.getenv("FRAMEWORKS_SB_QUEUE"))
+                .buildClient()) {
+                sender.sendMessage(new ServiceBusMessage(expectedBody));
             }
+
+            String matched = null;
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+            while (System.nanoTime() < deadline) {
+                long remMs = Math.max(50, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()));
+                String candidate = serviceBusCapture.messages.poll(remMs, TimeUnit.MILLISECONDS);
+                if (candidate != null && candidate.contains(expectedBody)) {
+                    matched = candidate;
+                    break;
+                }
+            }
+            assertNotNull(matched, "ServiceBusProcessorClient did not deliver expected message; lastError=" + serviceBusCapture.lastError.get());
+        } finally {
+            serviceBusProcessorClient.stop();
         }
-        assertNotNull(matched, "ServiceBusProcessorClient did not deliver expected message; lastError=" + serviceBusCapture.lastError.get());
     }
 
     @Test

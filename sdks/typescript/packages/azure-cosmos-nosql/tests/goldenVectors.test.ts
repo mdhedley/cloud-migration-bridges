@@ -39,7 +39,13 @@ interface AzureCosmosGoldenVectors {
     databaseId: string;
     containerId: string;
     docId: string;
+    expectedStage1Rid: string;
     expectedStage2Rid: string;
+  }>;
+  deterministicRidHierarchy: Array<{
+    name: string;
+    parts: string[];
+    expectedRid: string;
   }>;
 }
 
@@ -94,14 +100,14 @@ describe("azure-cosmos-nosql tier-a golden vectors", () => {
       expect(() => parseCosmosEtag(c.input), c.name).toThrow(CosmosPreconditionFailedError);
     }
 
-    for (const c of vec.deterministicRid as Array<{
-      name: string;
-      databaseId: string;
-      containerId: string;
-      docId: string;
-      expectedStage2Rid: string;
-    }>) {
-      expect(deterministicRid("doc", c.databaseId, c.containerId, c.docId), c.name).toBe(c.expectedStage2Rid);
+    for (const c of vec.deterministicRid) {
+      const rid = deterministicRid("doc", c.databaseId, c.containerId, c.docId);
+      expect(rid, c.name).toBe(c.expectedStage1Rid);
+      expect(rid.length, c.name).toBe(24);
+    }
+
+    for (const c of vec.deterministicRidHierarchy) {
+      expect(deterministicRid(...c.parts), c.name).toBe(c.expectedRid);
     }
   });
 });

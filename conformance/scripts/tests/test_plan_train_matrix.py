@@ -286,9 +286,10 @@ class TestPlanTrainMatrix(unittest.TestCase):
             "if: always() && steps.wif_auth.outcome == 'success'",
             "Wave 4 (F46d)",
             "RELEASE_PR_TOKEN",
-            "refs/pull/",
+            "target_ref",
         ):
             self.assertIn(token, l3, f"Missing token {token!r} in weekly-layer3-train.yml")
+        self.assertNotIn("pull_request_target", l3)
 
         gv = GOLDEN_WF.read_text(encoding="utf-8")
         for token in (

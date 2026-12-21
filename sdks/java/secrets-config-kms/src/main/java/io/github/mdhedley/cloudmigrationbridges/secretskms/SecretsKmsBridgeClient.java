@@ -10,10 +10,17 @@ import com.google.cloud.kms.v1.EncryptRequest;
 import com.google.cloud.kms.v1.KeyManagementServiceClient;
 import com.google.cloud.kms.v1.KeyManagementServiceSettings;
 import com.google.cloud.secretmanager.v1.AccessSecretVersionResponse;
+import com.google.cloud.secretmanager.v1.DeleteSecretRequest;
+import com.google.cloud.secretmanager.v1.ListSecretVersionsRequest;
+import com.google.cloud.secretmanager.v1.Secret;
 import com.google.cloud.secretmanager.v1.SecretManagerServiceClient;
 import com.google.cloud.secretmanager.v1.SecretManagerServiceSettings;
 import com.google.cloud.secretmanager.v1.SecretPayload;
+import com.google.cloud.secretmanager.v1.SecretVersion;
+import com.google.cloud.secretmanager.v1.UpdateSecretRequest;
 import com.google.protobuf.ByteString;
+import com.google.protobuf.FieldMask;
+import com.google.protobuf.Timestamp;
 import io.github.mdhedley.cloudmigrationbridges.core.AuditActor;
 import io.github.mdhedley.cloudmigrationbridges.core.AuditHeaderOptions;
 import io.github.mdhedley.cloudmigrationbridges.core.AuditHeaders;
@@ -26,6 +33,9 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -71,23 +81,83 @@ public final class SecretsKmsBridgeClient extends BridgeClient<SecretManagerServ
     }
 
     public String getSecretValue(String secretId) {
+        return getSecretValue(secretId, null, "AWSCURRENT");
+    }
+
+    public String getSecretValue(String secretId, String versionId, String versionStage) {
         AuditHeaders hdrs = buildAuditHeaders(
                 AuditHeaderOptions.builder().srcOp("secretsmanager.GetSecretValue").build());
         String principal = effectiveAuditActor().map(AuditActor::actor).filter(s -> !s.isEmpty()).orElse("anonymous");
         SecretsKmsCrypto.NormalizedName norm = SecretsKmsCrypto.normalizeSecretName(secretId);
-        checkPrincipalAcl(principal, norm.awsName());
-        String hit = cache.get(principal, "secretsmanager", norm.awsName(), "AWSCURRENT");
+        String stage = (versionStage == null || versionStage.isBlank()) ? "AWSCURRENT" : versionStage.trim();
+        String variant = (versionId != null && !versionId.isBlank()) ? versionId.trim() : stage;
+        long gen = cache.generation("secretsmanager", norm.awsName());
+        String hit = cache.get(principal, "secretsmanager", norm.awsName(), variant);
         if (hit != null) {
             return hit;
         }
-        String name = "projects/" + projectId + "/secrets/" + norm.gcpId() + "/versions/latest";
+        GrpcCallContext callCtx = GrpcCallContext.createDefault().withExtraHeaders(mapListHeaders(hdrs));
+        List<String> enabledVersions = List.of();
+        if ((versionId == null || versionId.isBlank()) && "AWSPREVIOUS".equals(stage)) {
+            var paged = nativeClient()
+                    .listSecretVersionsPagedCallable()
+                    .call(ListSecretVersionsRequest.newBuilder()
+                            .setParent("projects/" + projectId + "/secrets/" + norm.gcpId())
+                            .build(), callCtx);
+            List<String> names = new ArrayList<>();
+            for (SecretVersion sv : paged.iterateAll()) {
+                if (sv.getState() == SecretVersion.State.ENABLED) {
+                    names.add(sv.getName());
+                }
+            }
+            enabledVersions = names;
+        }
+        String verRef = SecretsKmsCrypto.resolveSecretVersionRef(versionId, stage, enabledVersions);
+        String name = "projects/" + projectId + "/secrets/" + norm.gcpId() + "/versions/" + verRef;
         AccessSecretVersionResponse resp = nativeClient()
                 .accessSecretVersionCallable()
                 .call(com.google.cloud.secretmanager.v1.AccessSecretVersionRequest.newBuilder().setName(name).build(),
-                        GrpcCallContext.createDefault().withExtraHeaders(mapListHeaders(hdrs)));
+                        callCtx);
         String val = resp.getPayload().getData().toStringUtf8();
-        cache.set(principal, "secretsmanager", norm.awsName(), val, "AWSCURRENT");
+        cache.setIfGeneration(principal, "secretsmanager", norm.awsName(), val, variant, gen);
         return val;
+    }
+
+    public Instant deleteSecret(String secretId, boolean forceDelete, Integer recoveryWindowInDays) {
+        int days = SecretsKmsCrypto.validateDeleteSecretWindow(forceDelete, recoveryWindowInDays);
+        AuditHeaders hdrs = buildAuditHeaders(
+                AuditHeaderOptions.builder().srcOp("secretsmanager.DeleteSecret").build());
+        SecretsKmsCrypto.NormalizedName norm = SecretsKmsCrypto.normalizeSecretName(secretId);
+        String secretPath = "projects/" + projectId + "/secrets/" + norm.gcpId();
+        GrpcCallContext callCtx = GrpcCallContext.createDefault().withExtraHeaders(mapListHeaders(hdrs));
+        Instant now = Instant.now();
+        Instant deletionTime = now;
+        if (forceDelete) {
+            nativeClient()
+                    .deleteSecretCallable()
+                    .call(DeleteSecretRequest.newBuilder().setName(secretPath).build(), callCtx);
+        } else {
+            deletionTime = now.plus(Duration.ofDays(days));
+            Timestamp expireTs = Timestamp.newBuilder()
+                    .setSeconds(deletionTime.getEpochSecond())
+                    .setNanos(deletionTime.getNano())
+                    .build();
+            nativeClient()
+                    .updateSecretCallable()
+                    .call(UpdateSecretRequest.newBuilder()
+                            .setSecret(Secret.newBuilder()
+                                    .setName(secretPath)
+                                    .setExpireTime(expireTs)
+                                    .putLabels("bridge_deleted", "true")
+                                    .build())
+                            .setUpdateMask(FieldMask.newBuilder()
+                                    .addPaths("expire_time")
+                                    .addPaths("labels")
+                                    .build())
+                            .build(), callCtx);
+        }
+        cache.invalidateResource("secretsmanager", norm.awsName());
+        return deletionTime;
     }
 
     public void putSecretValue(String secretId, String secretString) {
@@ -133,14 +203,6 @@ public final class SecretsKmsBridgeClient extends BridgeClient<SecretManagerServ
         return resp.getPlaintext().toByteArray();
     }
 
-    private static void checkPrincipalAcl(String principal, String resource) {
-        String lp = principal.toLowerCase();
-        String lr = resource.toLowerCase();
-        if (!lp.equals("anonymous") && (lp.contains("denied") || (lr.contains("tenant-a") && !lp.contains("tenant-a")))) {
-            throw new SecurityException("AccessDeniedException: principal denied access to " + resource);
-        }
-    }
-
     private static Map<String, List<String>> mapListHeaders(AuditHeaders hdrs) {
         return Map.of("x-goog-request-reason", List.of(hdrs.requestReason()));
     }
@@ -173,7 +235,7 @@ public final class SecretsKmsBridgeClient extends BridgeClient<SecretManagerServ
     public static final class Builder {
         private SecretManagerServiceClient smClient;
         private KeyManagementServiceClient kmsClient;
-        private String projectId = "e2e-project";
+        private String projectId;
         private SchemaMode schemaMode;
         private AuditActor boundActor;
         private SecretsKmsCrypto.PrincipalCache<String> cache;
@@ -209,11 +271,23 @@ public final class SecretsKmsBridgeClient extends BridgeClient<SecretManagerServ
         }
 
         public SecretsKmsBridgeClient build() {
+            String resolvedProjectId = projectId;
+            if (resolvedProjectId == null || resolvedProjectId.isBlank()) {
+                resolvedProjectId = System.getenv("GOOGLE_CLOUD_PROJECT");
+            }
+            if (resolvedProjectId == null || resolvedProjectId.isBlank()) {
+                resolvedProjectId = System.getenv("GCP_PROJECT");
+            }
+            if (resolvedProjectId == null || resolvedProjectId.isBlank()) {
+                throw new IllegalArgumentException(
+                        "projectId is required (set builder.projectId(...) or GOOGLE_CLOUD_PROJECT)");
+            }
+            resolvedProjectId = resolvedProjectId.trim();
             SchemaMode mode = schemaMode != null ? schemaMode : SchemaMode.fromEnv();
             SecretsKmsCrypto.PrincipalCache<String> c =
                     cache != null ? cache : new SecretsKmsCrypto.PrincipalCache<>(null, 60_000L);
             if (smClient != null && kmsClient != null) {
-                return new SecretsKmsBridgeClient(smClient, kmsClient, null, false, projectId, mode, boundActor, c);
+                return new SecretsKmsBridgeClient(smClient, kmsClient, null, false, resolvedProjectId, mode, boundActor, c);
             }
             CredentialsProvider cp = resolveOfflineSafeCredentials();
             ManagedChannel ch = null;
@@ -240,7 +314,7 @@ public final class SecretsKmsBridgeClient extends BridgeClient<SecretManagerServ
                 KeyManagementServiceClient kms = kmsClient != null
                         ? kmsClient
                         : KeyManagementServiceClient.create(kmsSet.build());
-                return new SecretsKmsBridgeClient(sm, kms, ch, true, projectId, mode, boundActor, c);
+                return new SecretsKmsBridgeClient(sm, kms, ch, true, resolvedProjectId, mode, boundActor, c);
             } catch (IOException e) {
                 if (ch != null) {
                     ch.shutdownNow();

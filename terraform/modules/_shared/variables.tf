@@ -13,6 +13,17 @@ variable "project_id" {
   }
 }
 
+variable "project_number" {
+  description = "Optional numeric GCP project number used for deterministic Cloud Run v2 URLs (https://<service>-<project_number>.<region>.run.app). When null in cloud_run_internal topology, resolved automatically via data.google_project.current."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.project_number == null || can(regex("^[0-9]+$", var.project_number))
+    error_message = "project_number must be null or a numeric GCP project number string (digits only)."
+  }
+}
+
 variable "region" {
   description = "Primary GCP region (for example, us-central1) for regional Cloud Run services and backing resources."
   type        = string
@@ -165,13 +176,18 @@ variable "auto_provision_dev" {
 }
 
 variable "workload_sa_email" {
-  description = "Optional existing workload GCP Service Account email granted least-privilege IAM bindings and attached to standalone Cloud Run services."
+  description = "Existing workload GCP Service Account email granted least-privilege IAM bindings and attached to standalone Cloud Run services. Required when deployment_topology is cloud_run_internal."
   type        = string
   default     = null
 
   validation {
     condition     = var.workload_sa_email == null ? true : try(can(regex("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$", var.workload_sa_email)), false)
     error_message = "workload_sa_email must be null or a valid GCP Service Account email address."
+  }
+
+  validation {
+    condition     = var.deployment_topology != "cloud_run_internal" || try(trimspace(var.workload_sa_email) != "", false)
+    error_message = "workload_sa_email is required when deployment_topology is \"cloud_run_internal\" so the Cloud Run service never falls back to the default Compute Engine service account."
   }
 }
 
@@ -357,7 +373,7 @@ variable "stage2_extra_config" {
 }
 
 variable "enable_pubsub_seek_role" {
-  description = "When true, creates a least-privilege custom IAM role granting pubsub.subscriptions.consume, pubsub.subscriptions.get, and pubsub.subscriptions.seek."
+  description = "When true, creates a least-privilege custom IAM role granting pubsub.subscriptions.consume and pubsub.subscriptions.get (GCP IAM uses pubsub.subscriptions.consume for timestamp-based Seek)."
   type        = bool
   default     = false
   nullable    = false
@@ -451,6 +467,13 @@ variable "audit_config_services" {
     condition     = alltrue([for s in var.audit_config_services : try(s != null && (s == "allServices" || can(regex("^[a-z0-9-]+(\\.[a-z0-9-]+)+$", s))), false)])
     error_message = "audit_config_services must contain only \"allServices\" or valid lowercase GCP API service names (for example, storage.googleapis.com)."
   }
+}
+
+variable "manage_project_iam_audit_config" {
+  description = "When true (default), manages authoritative google_project_iam_audit_config resources for audit_config_services. Set false on secondary bridge modules sharing one GCP project to avoid clobbering another module's audit configuration."
+  type        = bool
+  default     = true
+  nullable    = false
 }
 
 variable "enable_kms_sts_iam" {

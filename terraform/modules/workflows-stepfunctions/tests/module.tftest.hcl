@@ -26,7 +26,7 @@ run "sidecar_spec_workflows_and_endpoints" {
 
   assert {
     condition = (
-      output.app_env_vars["AWS_ENDPOINT_URL_STATES"] == "http://127.0.0.1:8093" &&
+      output.app_env_vars["AWS_ENDPOINT_URL_SFN"] == "http://127.0.0.1:8093" &&
       output.app_env_vars["AWS_ENDPOINT_URL_STS"] == "http://127.0.0.1:8093" &&
       output.app_env_vars["AZURE_LOGICAPPS_TRIGGER_ENDPOINT"] == "http://127.0.0.1:8093"
     )
@@ -117,6 +117,7 @@ run "reject_cloud_run_internal_with_workload_passthrough" {
   command = plan
 
   variables {
+    workload_sa_email   = "app@demo-migration-proj.iam.gserviceaccount.com"
     project_id          = "demo-migration-proj"
     region              = "us-central1"
     deployment_topology = "cloud_run_internal"

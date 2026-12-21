@@ -31,9 +31,9 @@ type sqssnsTierAGolden struct {
 		Expected   string                     `json:"expected"`
 	} `json:"messageAttributesMd5"`
 	BilingualPubSubAttributes struct {
-		InputMessageAttributes        map[string]sqssnsAttrInput `json:"inputMessageAttributes"`
-		ExpectedStage1PubSubAttributes map[string]string         `json:"expectedStage1PubSubAttributes"`
-		InboundPubSubAttributes        map[string]string         `json:"inboundPubSubAttributes"`
+		InputMessageAttributes         map[string]sqssnsAttrInput `json:"inputMessageAttributes"`
+		ExpectedStage1PubSubAttributes map[string]string          `json:"expectedStage1PubSubAttributes"`
+		InboundPubSubAttributes        map[string]string          `json:"inboundPubSubAttributes"`
 	} `json:"bilingualPubSubAttributes"`
 	ReceiptCodec struct {
 		Secret  string `json:"secret"`

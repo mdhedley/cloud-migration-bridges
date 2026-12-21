@@ -66,11 +66,19 @@ func (h *ParameterManagerHandler) Handle(w http.ResponseWriter, r *http.Request)
 		verID := basePath[idx+len("/versions/"):]
 
 		if action == "render" && r.Method == http.MethodGet {
+			if mockIAMDenies(r.Header.Get("X-Goog-Request-Reason"), paramName) {
+				writeGoogleError(w, http.StatusForbidden, "PERMISSION_DENIED", "mockgcp IAM denied access to parameter")
+				return
+			}
 			h.renderVersion(w, paramName, verID)
 			return
 		}
 		switch r.Method {
 		case http.MethodGet:
+			if mockIAMDenies(r.Header.Get("X-Goog-Request-Reason"), paramName) {
+				writeGoogleError(w, http.StatusForbidden, "PERMISSION_DENIED", "mockgcp IAM denied access to parameter")
+				return
+			}
 			h.getVersion(w, paramName, verID)
 		case http.MethodDelete:
 			h.deleteVersion(w, paramName, verID)

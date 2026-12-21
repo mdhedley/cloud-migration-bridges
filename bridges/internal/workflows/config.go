@@ -23,9 +23,11 @@ const (
 	EnvCloudTasksEndpoint     = "CLOUD_TASKS_ENDPOINT"
 	EnvWorkflowCatalogJSON    = "SFN_WORKFLOW_CATALOG_JSON"
 	EnvTaskTokenSecret        = "SFN_TASK_TOKEN_SECRET"
+	EnvTaskTokenTTL           = "SFN_TASK_TOKEN_TTL"
 	EnvIdempotencyTTL         = "SFN_IDEMPOTENCY_TTL"
 	EnvSyncExecutionTimeout   = "SFN_SYNC_EXECUTION_TIMEOUT"
 
+	DefaultTaskTokenTTL         = 365 * 24 * time.Hour
 	DefaultIdempotencyTTL       = 90 * 24 * time.Hour
 	DefaultSyncExecutionTimeout = 5 * time.Minute
 )
@@ -51,6 +53,7 @@ type Config struct {
 	CloudTasksEndpoint     string
 	TargetingMockGCP       bool
 	TaskTokenSecret        []byte
+	TaskTokenTTL           time.Duration
 	IdempotencyTTL         time.Duration
 	SyncExecutionTimeout   time.Duration
 	WorkflowCatalog        map[string]CatalogWorkflow
@@ -149,11 +152,33 @@ func LoadConfigFromLookup(base bridgecore.Config, lookup func(string) (string, b
 	var secret []byte
 	if raw, ok := lookup(EnvTaskTokenSecret); ok && strings.TrimSpace(raw) != "" {
 		secret = []byte(strings.TrimSpace(raw))
+		if len(secret) < 32 {
+			return Config{}, fmt.Errorf("workflows: %s must be at least 32 bytes", EnvTaskTokenSecret)
+		}
 	} else {
+		isLoopback := true
+		if strings.TrimSpace(base.ListenAddr) != "" {
+			okLoop, lerr := auth.IsLoopbackListenAddr(base.ListenAddr)
+			if lerr != nil || !okLoop {
+				isLoopback = false
+			}
+		}
+		if !isLoopback {
+			return Config{}, fmt.Errorf("workflows: %s (>= 32 bytes) is required on non-loopback listen address %q", EnvTaskTokenSecret, base.ListenAddr)
+		}
 		secret = make([]byte, 32)
 		if _, err := rand.Read(secret); err != nil {
 			return Config{}, fmt.Errorf("workflows: generate task token secret: %w", err)
 		}
+	}
+
+	taskTokenTTL := DefaultTaskTokenTTL
+	if raw, ok := lookup(EnvTaskTokenTTL); ok && strings.TrimSpace(raw) != "" {
+		d, err := time.ParseDuration(strings.TrimSpace(raw))
+		if err != nil || d <= 0 {
+			return Config{}, fmt.Errorf("workflows: invalid %s=%q", EnvTaskTokenTTL, raw)
+		}
+		taskTokenTTL = d
 	}
 
 	idempTTL := DefaultIdempotencyTTL
@@ -221,6 +246,7 @@ func LoadConfigFromLookup(base bridgecore.Config, lookup func(string) (string, b
 		CloudTasksEndpoint:     tasksEndpoint,
 		TargetingMockGCP:       targetingMockGCP,
 		TaskTokenSecret:        secret,
+		TaskTokenTTL:           taskTokenTTL,
 		IdempotencyTTL:         idempTTL,
 		SyncExecutionTimeout:   syncTimeout,
 		WorkflowCatalog:        catalog,

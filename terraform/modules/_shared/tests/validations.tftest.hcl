@@ -48,6 +48,19 @@ run "reject_cloud_run_internal_blank_vpc" {
   expect_failures = [var.vpc_network_id]
 }
 
+run "reject_cloud_run_internal_missing_workload_sa" {
+  command = plan
+
+  variables {
+    deployment_topology = "cloud_run_internal"
+    auth_mode           = "FEDERATED_PRINCIPAL"
+    vpc_network_id      = "projects/test-proj-01/global/networks/prod-vpc"
+    workload_sa_email   = null
+  }
+
+  expect_failures = [var.workload_sa_email]
+}
+
 # =============================================================================
 # Grouped Independent Variable Validation Checks (Zero Weakened Assertions)
 # =============================================================================

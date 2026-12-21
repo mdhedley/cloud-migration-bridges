@@ -70,7 +70,7 @@ module "sqs_sns_bridge" {
 - **Least-Privilege IAM (when `workload_sa_email` is set)**:
   - `roles/pubsub.publisher` on SQS and SNS topics (`google_pubsub_topic_iam_member.sqs_publisher`, `sns_publisher`) and `roles/pubsub.subscriber` on SQS subscriptions (`google_pubsub_subscription_iam_member.sqs_subscriber`).
   - `roles/cloudtasks.enqueuer` on the delay queue when `enable_delayed_delivery = true`.
-  - `roles/datastore.user` on the project when `enable_firestore_state = true`.
+  - `roles/datastore.user` scoped by an IAM CEL condition to `projects/${var.project_id}/databases/${var.firestore_database_id}` when `enable_firestore_state = true`.
 - **Shared Foundation (`module.shared` -> `../_shared`)**: Sets `enable_pubsub_seek_role = true` to provision a custom least-privilege Pub/Sub Seek IAM role bound to SQS subscriptions, sets `cpu_idle = false`, and conditionally provisions the internal Cloud Run service (`cloud_run_internal`), Layer 4 audit sinks, Data Access audit configs (`pubsub.googleapis.com`, plus optional `cloudtasks.googleapis.com` and `firestore.googleapis.com`), and STS Cloud KMS IAM.
 
 ## Inputs

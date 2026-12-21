@@ -44,7 +44,7 @@
   ],
   "envOverrides": [
     {
-      "variable": "AWS_ENDPOINT_URL_COGNITO_IDP",
+      "variable": "AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER",
       "sourceCloud": "aws",
       "sidecarDefaultValue": "http://127.0.0.1:8094",
       "required": true,
@@ -125,7 +125,9 @@
         "ConfidentialClientApplication("
       ],
       "stage2WrapperPackage": "cloud-migration-bridges-core (Stage 1 -> Stage 3 direct)",
-      "nativeEscapeHatchType": "firebase_admin.auth.Client"
+      "nativeEscapeHatchType": "firebase_admin.auth.Client",
+      "stage2Maturity": "core_only",
+      "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
     },
     "typescript": {
       "packageNames": [
@@ -141,7 +143,9 @@
         "new ConfidentialClientApplication("
       ],
       "stage2WrapperPackage": "@cloud-migration-bridges/core (Stage 1 -> Stage 3 direct)",
-      "nativeEscapeHatchType": "Auth (firebase-admin/auth)"
+      "nativeEscapeHatchType": "Auth (firebase-admin/auth)",
+      "stage2Maturity": "core_only",
+      "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
     },
     "java": {
       "packageNames": [
@@ -157,7 +161,9 @@
         "ConfidentialClientApplication.builder("
       ],
       "stage2WrapperPackage": "io.github.mdhedley:core (Stage 1 -> Stage 3 direct)",
-      "nativeEscapeHatchType": "com.google.firebase.auth.FirebaseAuth"
+      "nativeEscapeHatchType": "com.google.firebase.auth.FirebaseAuth",
+      "stage2Maturity": "core_only",
+      "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
     },
     "csharp": {
       "packageNames": [
@@ -173,7 +179,9 @@
         "AddMicrosoftIdentityWebApi("
       ],
       "stage2WrapperPackage": "CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct)",
-      "nativeEscapeHatchType": "FirebaseAdmin.Auth.FirebaseAuth"
+      "nativeEscapeHatchType": "FirebaseAdmin.Auth.FirebaseAuth",
+      "stage2Maturity": "core_only",
+      "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
     },
     "go": {
       "packageNames": [
@@ -189,7 +197,9 @@
         "confidential.New("
       ],
       "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct)",
-      "nativeEscapeHatchType": "*auth.Client (firebase.google.com/go/v4/auth)"
+      "nativeEscapeHatchType": "*auth.Client (firebase.google.com/go/v4/auth)",
+      "stage2Maturity": "core_only",
+      "stage2CoverageNotes": "Tier-B/Tier-2 service: graduates directly from Stage 1 Go gateway to Stage 3 native Google Cloud SDKs (optional core package provides Stage2SDKConfig and audit helpers; no separate Stage 2 service wrapper package)."
     }
   },
   "operations": [

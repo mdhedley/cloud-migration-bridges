@@ -2,7 +2,7 @@
 
 Composable Terraform module for the unified `identity-cognito-entra` bridge (`ghcr.io/mdhedley/cloud-migration-bridges/identity-cognito-entra:v0.5.1`, configurable via `bridge_image_registry` and `bridge_image_tag`). It provisions Google Cloud Identity Platform configuration, multi-tenant pools, inbound OIDC and SAML identity provider configs, least-privilege IAM bindings, compliance-strict Data Access Audit Logs, and Stage 1 / Stage 2 application wiring.
 
-- **Source APIs Emulated:** AWS Cognito Identity Provider (`AWS_ENDPOINT_URL_COGNITO_IDP`), optional embedded AWS STS (`AWS_ENDPOINT_URL_STS` when `enable_sts_broker = true`), and Microsoft Entra External ID / B2C OIDC discovery and OAuth2 token/userInfo endpoints (`ENTRA_AUTHORITY_ENDPOINT` when `enable_entra_oidc_adapter = true`).
+- **Source APIs Emulated:** AWS Cognito Identity Provider (`AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER`), optional embedded AWS STS (`AWS_ENDPOINT_URL_STS` when `enable_sts_broker = true`), and Microsoft Entra External ID / B2C OIDC discovery and OAuth2 token/userInfo endpoints (`ENTRA_AUTHORITY_ENDPOINT` when `enable_entra_oidc_adapter = true`).
 - **GCP Target Services:** Google Cloud Identity Platform (`identitytoolkit.googleapis.com`), Cloud Run (`run.googleapis.com`), and optional Cloud Firestore (`firestore.googleapis.com`) for `>1,000B` custom claims overflow storage (`_bridge_idp_claims`).
 - **Default Port:** HTTP `:8094` (overridable via `listen_port`).
 
@@ -17,7 +17,7 @@ Composable Terraform module for the unified `identity-cognito-entra` bridge (`gh
 
 This module composes [`../_shared`](../_shared/README.md) and supports three `deployment_topology` modes:
 
-- `sidecar_spec` *(default)*: Emits `cloud_run_sidecar_container` and `k8s_native_sidecar_spec` bound strictly to `127.0.0.1:8094`, and populates `AWS_ENDPOINT_URL_COGNITO_IDP`, `AWS_ENDPOINT_URL_STS` (when `enable_sts_broker = true`), and `ENTRA_AUTHORITY_ENDPOINT` (when `enable_entra_oidc_adapter = true`) in `app_env_vars`.
+- `sidecar_spec` *(default)*: Emits `cloud_run_sidecar_container` and `k8s_native_sidecar_spec` bound strictly to `127.0.0.1:8094`, and populates `AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER`, `AWS_ENDPOINT_URL_STS` (when `enable_sts_broker = true`), and `ENTRA_AUTHORITY_ENDPOINT` (when `enable_entra_oidc_adapter = true`) in `app_env_vars`.
 - `cloud_run_internal`: Provisions a VPC-internal Cloud Run v2 service (`INGRESS_TRAFFIC_INTERNAL_ONLY`) with Direct VPC Egress (`vpc_network_id` is required). Combining `cloud_run_internal` with `auth_mode = "WORKLOAD_PASSTHROUGH"` is strictly rejected at `plan` time.
 - `resources_only`: Retires Stage 1 proxy compute for Stage 2/3 migration, emitting `stage2_sdk_config` and `GCP_PROJECT_ID`/`GCP_REGION` in `app_env_vars` while preserving Identity Platform resources and IAM bindings.
 
@@ -28,7 +28,7 @@ This module composes [`../_shared`](../_shared/README.md) and supports three `de
 - **Compliance-Strict Audit Default:** `audit_profile` defaults to `"compliance_strict"` (unlike non-identity bridge modules that default to `"mutations_and_denials"`), locking the immutable Cloud Logging audit bucket and enabling `DATA_READ` Data Access Audit Logs.
 - **Least-Privilege Identity IAM:** Grants `roles/identityplatform.viewer` by default; `roles/identityplatform.admin` is provisioned only when `enable_admin_mutations = true` or `auto_provision_dev = true` (never `roles/owner` or `roles/editor`).
 - **Firestore Claims Overflow (`>1,000B`):** Setting `enable_claims_overflow_store = true` or `backend_profile = "identity-platform-firestore-claims-overflow"` configures Firestore overflow persistence (`claims_overflow_max_bytes` validated to `256..950` below Identity Platform's `1,000B` hard ceiling) and grants `roles/datastore.user` scoped by IAM condition to `projects/${var.project_id}/databases/${var.firestore_database_id}`.
-- **Secret-Handling Caution (`oidc_idp_configs[*].client_secret`):** `oidc_idp_configs` is a structured `map(object(...))` where `client_secret` is **not** marked `sensitive = true` in HCL. Supply OIDC client secrets via sensitive Terraform variables, Secret Manager data sources, or CI/CD secret injection—never commit plaintext `client_secret` literals in `.tf` files—and encrypt Terraform state at rest.
+- **Sensitive OIDC Client Secrets (`oidc_idp_client_secrets`):** Client secrets are supplied in a separate `sensitive = true` map (`oidc_idp_client_secrets`) keyed by `oidc_idp_configs` map key so Terraform masks them in plan/apply output. Never commit plaintext secrets in `.tf` files, and encrypt Terraform state at rest.
 
 ## Usage
 
@@ -63,10 +63,13 @@ module "identity_bridge" {
 
   oidc_idp_configs = {
     entra = {
-      client_id     = "entra-client-id"
-      issuer        = "https://login.microsoftonline.com/common/v2.0"
-      client_secret = var.entra_client_secret
+      client_id = "entra-client-id"
+      issuer    = "https://login.microsoftonline.com/common/v2.0"
     }
+  }
+
+  oidc_idp_client_secrets = {
+    entra = var.entra_client_secret
   }
 }
 ```
@@ -155,7 +158,8 @@ Exports `GCP_PROJECT_ID`, `GCP_REGION`, `ENABLE_STS_BROKER`, `ENABLE_ENTRA_OIDC_
 | `blocking_before_sign_in_uri` | Optional HTTPS Cloud Run / Blocking Function URI invoked for Identity Platform beforeSignIn. | `string` | `null` | no |
 | `blocking_before_create_uri` | Optional HTTPS Cloud Run / Blocking Function URI invoked for Identity Platform beforeCreate. | `string` | `null` | no |
 | `tenants` | Map of Identity Platform tenants to provision (mapped from Cognito User Pools or Entra B2C tenants). | `map(object({ display_name = string allow_password_signup = optional(bool, true) enable_email_link_signin = optional(bool, false) disable_auth = optional(bool, false) }))` | `{}` | no |
-| `oidc_idp_configs` | Map of inbound OIDC Identity Provider configurations for Identity Platform. | `map(object({ client_id = string issuer = string display_name = optional(string) client_secret = optional(string) enabled = optional(bool, true) response_type_id_token = optional(bool, true) response_type_code = optional(bool, false) }))` | `{}` | no |
+| `oidc_idp_configs` | Map of inbound OIDC Identity Provider configurations for Identity Platform. | `map(object({ client_id = string issuer = string display_name = optional(string) enabled = optional(bool, true) response_type_id_token = optional(bool, true) response_type_code = optional(bool, false) }))` | `{}` | no |
+| `oidc_idp_client_secrets` | Sensitive map of OIDC client secrets keyed by `oidc_idp_configs` map key. | `map(string)` (`sensitive`) | `{}` | no |
 | `saml_idp_configs` | Map of inbound SAML Identity Provider configurations for Identity Platform. | `map(object({ display_name = optional(string) enabled = optional(bool, true) idp_entity_id = string sso_url = string sp_entity_id = string callback_uri = string idp_certificates = list(string) }))` | `{}` | no |
 | `enable_data_access_audit_logs` | When true and audit_profile != minimal, enables Data Access Audit Logs for identitytoolkit.googleapis.com, run.googleapis.com, and (when enabled) firestore.googleapis.com. | `bool` | `true` | no |
 

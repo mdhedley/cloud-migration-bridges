@@ -2605,8 +2605,8 @@ class RemediationAndAuthTests(unittest.TestCase):
                     self.assertEqual(
                         genai_paths,
                         [
-                            "/model/us.anthropic.claude-sonnet-4-6/converse",
-                            "/openai/deployments/gpt-4o-mini/chat/completions?api-version=2024-10-21",
+                            "/model/global.anthropic.claude-sonnet-4-6/converse",
+                            "/openai/deployments/gpt-6-luna/chat/completions?api-version=2024-10-21",
                             "/openai/v1/responses",
                             "/openai/deployments/gemini-4-hydrogen/chat/completions?api-version=2024-10-21",
                             "/model/amazon.nova-pro-v1:0/converse",
@@ -2617,6 +2617,239 @@ class RemediationAndAuthTests(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
             t.join(timeout=2)
+
+    def test_c11_soft_skips_third_party_gcp_quota_429_and_enforces_strict_failures(self) -> None:
+        from conformance.cohort.runner.adapters import c11
+        from conformance.cohort.runner.adapters.base import AdapterContext, GateEvidence
+        from conformance.cohort.runner.catalog import ClonedCohortCheckout
+        from conformance.cohort.runner.oidc import generate_ephemeral_oidc_keypair
+
+        priv_pem, jwks_doc = generate_ephemeral_oidc_keypair(kid="c11-quota-kid")
+        cases: list[tuple[str, dict[str, tuple[int, dict[str, str], dict[str, Any]]], str]] = [
+            (
+                "third_party_gcp_quota_429",
+                {
+                    "/model/global.anthropic.claude-sonnet-4-6/converse": (
+                        429,
+                        {"X-Bridge-Error-Origin": "gcp-quota"},
+                        {"__type": "ThrottlingException", "message": "Quota exceeded"},
+                    ),
+                    "/openai/deployments/gpt-6-luna/chat/completions?api-version=2024-10-21": (
+                        429,
+                        {"X-Bridge-Error-Origin": "gcp-quota"},
+                        {"error": {"code": "RateLimitReached", "message": "Quota exceeded"}},
+                    ),
+                    "/openai/v1/responses": (
+                        429,
+                        {"X-Bridge-Error-Origin": "gcp-quota"},
+                        {"error": {"code": "RateLimitReached", "message": "Quota exceeded"}},
+                    ),
+                },
+                "PASS",
+            ),
+            (
+                "third_party_non_quota_404",
+                {
+                    "/model/global.anthropic.claude-sonnet-4-6/converse": (
+                        404,
+                        {"X-Bridge-Error-Origin": "gcp-backend"},
+                        {"__type": "ResourceNotFoundException", "message": "Model not found"},
+                    ),
+                },
+                "FAIL",
+            ),
+            (
+                "third_party_429_without_gcp_quota_origin",
+                {
+                    "/model/global.anthropic.claude-sonnet-4-6/converse": (
+                        429,
+                        {},
+                        {"__type": "ThrottlingException", "message": "Throttled"},
+                    ),
+                },
+                "FAIL",
+            ),
+            (
+                "first_party_gemini_gcp_quota_429",
+                {
+                    "/openai/deployments/gemini-4-hydrogen/chat/completions?api-version=2024-10-21": (
+                        429,
+                        {"X-Bridge-Error-Origin": "gcp-quota"},
+                        {"error": {"code": "RateLimitReached", "message": "Quota exceeded"}},
+                    ),
+                },
+                "FAIL",
+            ),
+        ]
+
+        for idx, (case_name, overrides, expected_status) in enumerate(cases):
+            with self.subTest(case=case_name):
+                genai_paths: list[str] = []
+
+                def _make_handler(
+                    paths: list[str],
+                    case_overrides: dict[str, tuple[int, dict[str, str], dict[str, Any]]],
+                ) -> type[http.server.BaseHTTPRequestHandler]:
+                    class _C11QuotaHandler(http.server.BaseHTTPRequestHandler):
+                        def log_message(self, format: str, *args: object) -> None:
+                            return
+
+                        def do_GET(self) -> None:
+                            if "openid-configuration" in self.path:
+                                body = json.dumps({"jwks_uri": "https://issuer.e2e.local/jwks"}).encode("utf-8")
+                                self.send_response(200)
+                                self.send_header("Content-Type", "application/json")
+                                self.send_header("Content-Length", str(len(body)))
+                                self.end_headers()
+                                self.wfile.write(body)
+                                return
+                            self.send_response(404)
+                            self.send_header("Content-Length", "0")
+                            self.end_headers()
+
+                        def do_POST(self) -> None:
+                            length = int(self.headers.get("Content-Length") or "0")
+                            _ = self.rfile.read(length)
+                            target = self.headers.get("X-Amz-Target", "")
+                            if self.path.startswith("/model/") or self.path.startswith("/openai/"):
+                                paths.append(self.path)
+                            if self.path in case_overrides:
+                                status, extra_headers, payload = case_overrides[self.path]
+                                body = json.dumps(payload).encode("utf-8")
+                                self.send_response(status)
+                                self.send_header("Content-Type", "application/json")
+                                for hk, hv in extra_headers.items():
+                                    self.send_header(hk, hv)
+                                self.send_header("Content-Length", str(len(body)))
+                                self.end_headers()
+                                self.wfile.write(body)
+                                return
+                            if "/model/amazon.nova-pro-v1:0/converse" in self.path:
+                                body = json.dumps({"message": "unsupported model; set MODEL_ROUTING_MAP"}).encode("utf-8")
+                                self.send_response(400)
+                                self.send_header("Content-Type", "application/json")
+                                self.send_header("X-Bridge-Error-Origin", "bridge-semantic-strict")
+                                self.send_header("Content-Length", str(len(body)))
+                                self.end_headers()
+                                self.wfile.write(body)
+                                return
+                            if "/openai/deployments/my-unmapped-deployment/" in self.path:
+                                body = json.dumps(
+                                    {"error": {"code": "DeploymentNotFound", "message": "unsupported"}}
+                                ).encode("utf-8")
+                                self.send_response(404)
+                                self.send_header("Content-Type", "application/json")
+                                self.send_header("X-Bridge-Error-Origin", "bridge-semantic-strict")
+                                self.send_header("Content-Length", str(len(body)))
+                                self.end_headers()
+                                self.wfile.write(body)
+                                return
+                            if self.path == "/_blocking/beforeSignIn":
+                                body = json.dumps(
+                                    {"sessionClaims": {"claims_overflow": True}, "customClaims": {"claims_overflow": True}}
+                                ).encode("utf-8")
+                            elif "CreateStateMachine" in target:
+                                body = json.dumps(
+                                    {"stateMachineArn": "arn:aws:states:us-east-1:000000000000:stateMachine:sm1"}
+                                ).encode("utf-8")
+                            elif "StartExecution" in target:
+                                body = json.dumps(
+                                    {"executionArn": "arn:aws:states:us-east-1:000000000000:execution:sm1:ex1"}
+                                ).encode("utf-8")
+                            elif "DescribeExecution" in target:
+                                body = json.dumps({"status": "SUCCEEDED"}).encode("utf-8")
+                            elif "DeleteStateMachine" in target:
+                                body = b"{}"
+                            else:
+                                body = b'{"ok":true}'
+                            self.send_response(200)
+                            self.send_header("Content-Type", "application/json")
+                            self.send_header("Content-Length", str(len(body)))
+                            self.end_headers()
+                            self.wfile.write(body)
+
+                    return _C11QuotaHandler
+
+                srv = http.server.HTTPServer(("127.0.0.1", 0), _make_handler(genai_paths, overrides))
+                t = threading.Thread(target=srv.serve_forever, daemon=True)
+                t.start()
+                host, port = srv.server_address[:2]
+                base_url = f"http://{host}:{port}"
+                try:
+                    with BridgeProxyPool(
+                        {
+                            "genai-bedrock-aoai": base_url,
+                            "workflows-stepfunctions": base_url,
+                            "identity-cognito-entra": base_url,
+                        },
+                        token_fetcher=lambda _aud: "id-tok",
+                    ) as pool:
+                        with tempfile.TemporaryDirectory() as td:
+                            root = Path(td)
+                            (root / "sample.asl.json").write_text('{"StartAt":"Done","States":{}}', encoding="utf-8")
+                            cat = load_catalog(CATALOG_PATH_DEFAULT)
+                            entry = cat.select(["C-11"])[0]
+                            comp_dirs: dict[str, Path] = {}
+                            for comp in entry.companions:
+                                cdir = root / "comp" / comp.repository.replace("/", "_")
+                                if "openai-python" in comp.repository:
+                                    (cdir / "src" / "openai").mkdir(parents=True, exist_ok=True)
+                                else:
+                                    cdir.mkdir(parents=True, exist_ok=True)
+                                    (cdir / "package.json").write_text("{}", encoding="utf-8")
+                                comp_dirs[comp.repository] = cdir
+                            ctx = build_run_context(
+                                project_id="gcp-migration-bridges-ci",
+                                region="us-central1",
+                                run_id=f"c11-quota-{idx}",
+                                expires_epoch=int(time.time()) + 2700,
+                                cohort_ids="C-11",
+                                repo_root=REPO_ROOT_DEFAULT,
+                            )
+                            actx = AdapterContext(
+                                run_ctx=ctx,
+                                entry=entry,
+                                checkout=ClonedCohortCheckout("C-11", root, comp_dirs),
+                                proxies=pool,
+                                state={
+                                    "oidc": {
+                                        "kid": "c11-quota-kid",
+                                        "issuer": "https://issuer.e2e.local",
+                                        "audience": "cloud-migration-bridges",
+                                        "jwks": jwks_doc,
+                                        "jwks_json": json.dumps(jwks_doc),
+                                        "private_key_pem": priv_pem,
+                                    }
+                                },
+                                evidence=GateEvidence(),
+                            )
+                            res = c11.run(actx)
+                            self.assertEqual(res.status, expected_status, f"{case_name}: {res.error}")
+                            if expected_status == "PASS":
+                                self.assertEqual(
+                                    genai_paths,
+                                    [
+                                        "/model/global.anthropic.claude-sonnet-4-6/converse",
+                                        "/openai/deployments/gpt-6-luna/chat/completions?api-version=2024-10-21",
+                                        "/openai/v1/responses",
+                                        "/openai/deployments/gemini-4-hydrogen/chat/completions?api-version=2024-10-21",
+                                        "/model/amazon.nova-pro-v1:0/converse",
+                                        "/openai/deployments/my-unmapped-deployment/chat/completions?api-version=2024-10-21",
+                                    ],
+                                )
+                                for expected_check in (
+                                    "genai_bedrock_anthropic_quota_429_skipped",
+                                    "genai_aoai_openai_chat_quota_429_skipped",
+                                    "genai_aoai_openai_responses_quota_429_skipped",
+                                    "genai_bedrock_aoai_live",
+                                    "workflows_stepfunctions_asl_live",
+                                    "identity_cognito_entra_oidc_and_claims_overflow",
+                                ):
+                                    self.assertIn(expected_check, res.checks)
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+                    t.join(timeout=2)
 
     def test_fetch_google_id_token_wif_external_account_single_hop(self) -> None:
         import sys

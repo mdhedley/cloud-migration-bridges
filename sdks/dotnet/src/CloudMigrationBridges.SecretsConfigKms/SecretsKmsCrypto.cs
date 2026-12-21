@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -10,8 +9,79 @@ public static partial class SecretsKmsCrypto
 {
     private static readonly byte[] GkmsMagic = Encoding.Latin1.GetBytes("GKMS\u0001");
 
+    public const int MinRecoveryWindowDays = 7;
+    public const int MaxRecoveryWindowDays = 30;
+    public const int DefaultRecoveryWindowDays = 30;
+
     [GeneratedRegex("-[A-Za-z0-9]{6}$")]
     private static partial Regex ArnSuffixRegex();
+
+    public static int ValidateDeleteSecretWindow(bool forceDelete, int? recoveryWindowInDays = null)
+    {
+        if (forceDelete)
+        {
+            if (recoveryWindowInDays.HasValue)
+            {
+                throw new ArgumentException("Cannot specify both ForceDeleteWithoutRecovery and RecoveryWindowInDays");
+            }
+            return 0;
+        }
+        if (!recoveryWindowInDays.HasValue)
+        {
+            return DefaultRecoveryWindowDays;
+        }
+        int days = recoveryWindowInDays.Value;
+        if (days < MinRecoveryWindowDays || days > MaxRecoveryWindowDays)
+        {
+            throw new ArgumentException($"RecoveryWindowInDays must be between {MinRecoveryWindowDays} and {MaxRecoveryWindowDays}");
+        }
+        return days;
+    }
+
+    public static string ResolveSecretVersionRef(
+        string? versionId,
+        string? versionStage,
+        IReadOnlyList<string>? enabledVersions = null)
+    {
+        string vid = (versionId ?? string.Empty).Trim();
+        if (vid.Length > 0) return vid;
+
+        string stage = (versionStage ?? string.Empty).Trim();
+        if (stage.Length == 0 || string.Equals(stage, "AWSCURRENT", StringComparison.Ordinal))
+        {
+            return "latest";
+        }
+        if (string.Equals(stage, "AWSPREVIOUS", StringComparison.Ordinal))
+        {
+            var unique = new HashSet<int>();
+            if (enabledVersions is not null)
+            {
+                foreach (string raw in enabledVersions)
+                {
+                    if (string.IsNullOrWhiteSpace(raw)) continue;
+                    string trimmed = raw.Trim();
+                    int slash = trimmed.LastIndexOf('/');
+                    string seg = slash >= 0 ? trimmed[(slash + 1)..] : trimmed;
+                    if (int.TryParse(seg, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int n) && n > 0)
+                    {
+                        unique.Add(n);
+                    }
+                }
+            }
+            if (unique.Count < 2)
+            {
+                throw new InvalidOperationException("ResourceNotFoundException: no AWSPREVIOUS version exists");
+            }
+            var sorted = unique.OrderByDescending(x => x).ToList();
+            return sorted[1].ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+        var sb = new StringBuilder("stage-");
+        foreach (char c in stage.ToLowerInvariant())
+        {
+            sb.Append((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c is '-' or '_' ? c : '-');
+        }
+        return sb.ToString();
+    }
 
     public static (string AwsName, string GcpId) NormalizeSecretName(string raw)
     {
@@ -98,14 +168,40 @@ public static partial class SecretsKmsCrypto
         byte[] ct = rest[(sep + 1)..].ToArray();
         return (key, ct);
     }
+
+    public static JsonDocument ParseJsonObjectPayload(string? raw)
+    {
+        string trimmed = (raw ?? string.Empty).Trim();
+        if (trimmed.Length == 0)
+        {
+            return JsonDocument.Parse("{}");
+        }
+        JsonDocument doc;
+        try
+        {
+            doc = JsonDocument.Parse(trimmed);
+        }
+        catch (JsonException ex)
+        {
+            throw new FormatException("Malformed JSON payload", ex);
+        }
+        if (doc.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            doc.Dispose();
+            throw new FormatException("JSON payload must be an object");
+        }
+        return doc;
+    }
 }
 
 public sealed class PrincipalCache<T>
 {
     private readonly byte[] _bootKey;
     private readonly TimeSpan _ttl;
-    private readonly ConcurrentDictionary<string, (DateTimeOffset ExpiresAt, T Value)> _entries = new();
-    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> _byResource = new();
+    private readonly object _lock = new();
+    private readonly Dictionary<string, (DateTimeOffset ExpiresAt, T Value)> _entries = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, HashSet<string>> _byResource = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _resourceGen = new(StringComparer.Ordinal);
 
     public PrincipalCache(byte[]? bootKey = null, TimeSpan? ttl = null)
     {
@@ -119,17 +215,45 @@ public sealed class PrincipalCache<T>
         return Convert.ToHexString(HMACSHA256.HashData(_bootKey, msg));
     }
 
+    public long Generation(string ns, string resource)
+    {
+        lock (_lock)
+        {
+            return _resourceGen.TryGetValue($"{ns}|{resource}", out long gen) ? gen : 0L;
+        }
+    }
+
+    public int TrackedKeyCount(string ns, string resource)
+    {
+        lock (_lock)
+        {
+            return _byResource.TryGetValue($"{ns}|{resource}", out var keys) ? keys.Count : 0;
+        }
+    }
+
     public bool TryGet(string principal, string ns, string resource, out T? value, string variant = "")
     {
         string dk = DeriveKey(principal, ns, resource, variant);
-        if (_entries.TryGetValue(dk, out var item))
+        string rk = $"{ns}|{resource}";
+        lock (_lock)
         {
-            if (DateTimeOffset.UtcNow < item.ExpiresAt)
+            if (_entries.TryGetValue(dk, out var item))
             {
-                value = item.Value;
-                return true;
+                if (DateTimeOffset.UtcNow < item.ExpiresAt)
+                {
+                    value = item.Value;
+                    return true;
+                }
+                _entries.Remove(dk);
+                if (_byResource.TryGetValue(rk, out var keys))
+                {
+                    keys.Remove(dk);
+                    if (keys.Count == 0)
+                    {
+                        _byResource.Remove(rk);
+                    }
+                }
             }
-            _entries.TryRemove(dk, out _);
         }
         value = default;
         return false;
@@ -138,18 +262,59 @@ public sealed class PrincipalCache<T>
     public void Set(string principal, string ns, string resource, T value, string variant = "")
     {
         string dk = DeriveKey(principal, ns, resource, variant);
-        _entries[dk] = (DateTimeOffset.UtcNow.Add(_ttl), value);
-        var set = _byResource.GetOrAdd($"{ns}|{resource}", _ => new ConcurrentDictionary<string, byte>());
-        set[dk] = 0;
+        string rk = $"{ns}|{resource}";
+        lock (_lock)
+        {
+            _entries[dk] = (DateTimeOffset.UtcNow.Add(_ttl), value);
+            if (!_byResource.TryGetValue(rk, out var set))
+            {
+                set = new HashSet<string>(StringComparer.Ordinal);
+                _byResource[rk] = set;
+            }
+            set.Add(dk);
+        }
+    }
+
+    public bool SetIfGeneration(
+        string principal,
+        string ns,
+        string resource,
+        T value,
+        long expectedGeneration,
+        string variant = "")
+    {
+        string dk = DeriveKey(principal, ns, resource, variant);
+        string rk = $"{ns}|{resource}";
+        lock (_lock)
+        {
+            long currentGen = _resourceGen.TryGetValue(rk, out long gen) ? gen : 0L;
+            if (currentGen != expectedGeneration)
+            {
+                return false;
+            }
+            _entries[dk] = (DateTimeOffset.UtcNow.Add(_ttl), value);
+            if (!_byResource.TryGetValue(rk, out var set))
+            {
+                set = new HashSet<string>(StringComparer.Ordinal);
+                _byResource[rk] = set;
+            }
+            set.Add(dk);
+            return true;
+        }
     }
 
     public void InvalidateResource(string ns, string resource)
     {
-        if (_byResource.TryRemove($"{ns}|{resource}", out var keys))
+        string rk = $"{ns}|{resource}";
+        lock (_lock)
         {
-            foreach (string dk in keys.Keys)
+            _resourceGen[rk] = (_resourceGen.TryGetValue(rk, out long gen) ? gen : 0L) + 1L;
+            if (_byResource.Remove(rk, out var keys))
             {
-                _entries.TryRemove(dk, out _);
+                foreach (string dk in keys)
+                {
+                    _entries.Remove(dk);
+                }
             }
         }
     }

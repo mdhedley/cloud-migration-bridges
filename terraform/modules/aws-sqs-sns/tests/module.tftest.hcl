@@ -125,8 +125,11 @@ run "queues_fifo_dlq_sns_cloud_tasks_firestore_and_iam" {
   }
 
   assert {
-    condition     = google_project_iam_member.firestore_state_user[0].role == "roles/datastore.user"
-    error_message = "Expected roles/datastore.user when enable_firestore_state = true."
+    condition = (
+      google_project_iam_member.firestore_state_user[0].role == "roles/datastore.user" &&
+      strcontains(google_project_iam_member.firestore_state_user[0].condition[0].expression, "projects/demo-sqssns-proj/databases/(default)")
+    )
+    error_message = "Expected database-scoped roles/datastore.user when enable_firestore_state = true."
   }
 }
 
@@ -137,6 +140,7 @@ run "cloud_run_internal_topology_cpu_idle_false_and_resources_only" {
     deployment_topology = "cloud_run_internal"
     auth_mode           = "FEDERATED_PRINCIPAL"
     vpc_network_id      = "projects/demo-sqssns-proj/global/networks/default"
+    workload_sa_email   = "app@demo-sqssns-proj.iam.gserviceaccount.com"
   }
 
   assert {
@@ -154,6 +158,7 @@ run "reject_passthrough_with_cloud_run_internal" {
   command = plan
 
   variables {
+    workload_sa_email   = "app@demo-sqssns-proj.iam.gserviceaccount.com"
     deployment_topology = "cloud_run_internal"
     auth_mode           = "WORKLOAD_PASSTHROUGH"
     vpc_network_id      = "projects/demo-sqssns-proj/global/networks/default"
@@ -224,5 +229,44 @@ run "sns_filter_policy_fifo_and_max_receive_count_over_100" {
   assert {
     condition     = google_pubsub_subscription.sns_sub["fifo-events.fifo:fifo-sub"].enable_message_ordering == true
     error_message = "Expected enable_message_ordering = true for .fifo SNS subscription."
+  }
+}
+
+run "cmek_decoupled_and_opt_in_service_agent_iam" {
+  command = plan
+
+  variables {
+    project_id                    = "demo-sqs-proj"
+    region                        = "us-central1"
+    project_number                = "123456789012"
+    sts_session_kms_key_id        = "projects/demo-sqs-proj/locations/us-central1/keyRings/r/cryptoKeys/sts"
+    cmek_kms_key_id               = "projects/demo-sqs-proj/locations/us-central1/keyRings/r/cryptoKeys/pubsub-cmek"
+    enable_cmek_service_agent_iam = true
+    enable_dlq_service_agent_iam  = true
+    queues = [
+      {
+        name               = "jobs"
+        dead_letter_target = "jobs-dlq"
+        max_receive_count  = 5
+      },
+      {
+        name = "jobs-dlq"
+      }
+    ]
+  }
+
+  assert {
+    condition     = google_pubsub_topic.sqs_queue["jobs"].kms_key_name == "projects/demo-sqs-proj/locations/us-central1/keyRings/r/cryptoKeys/pubsub-cmek"
+    error_message = "Expected Pub/Sub topic to use cmek_kms_key_id, not sts_session_kms_key_id."
+  }
+
+  assert {
+    condition     = google_kms_crypto_key_iam_member.pubsub_cmek_service_agent["projects/demo-sqs-proj/locations/us-central1/keyRings/r/cryptoKeys/pubsub-cmek"].member == "serviceAccount:service-123456789012@gcp-sa-pubsub.iam.gserviceaccount.com"
+    error_message = "Expected Pub/Sub service agent CMEK encrypterDecrypter grant."
+  }
+
+  assert {
+    condition     = google_pubsub_topic_iam_member.dlq_service_agent_publisher["sqs-jobs-dlq"].role == "roles/pubsub.publisher" && google_pubsub_subscription_iam_member.dlq_service_agent_subscriber["jobs"].role == "roles/pubsub.subscriber"
+    error_message = "Expected Pub/Sub service agent DLQ publisher and subscriber grants."
   }
 }

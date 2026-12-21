@@ -2,7 +2,9 @@ package azservicebus
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -13,8 +15,6 @@ import (
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/querycore/sbcore"
 	"github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
 	"google.golang.org/api/option"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -174,32 +174,33 @@ type Client struct {
 	locks      map[string]lockEntry
 }
 
-func newOfflinePubSubClient(ctx context.Context, projectID string, copts []option.ClientOption) (*pubsub.Client, error) {
-	if len(copts) == 0 {
-		copts = []option.ClientOption{
-			option.WithoutAuthentication(),
-			option.WithEndpoint("127.0.0.1:1"),
-			option.WithGRPCDialOption(grpc.WithTransportCredentials(insecure.NewCredentials())),
-		}
+func resolveProjectID(explicit string) (string, error) {
+	if p := strings.TrimSpace(explicit); p != "" {
+		return p, nil
 	}
-	return pubsub.NewClient(ctx, projectID, copts...)
+	if p := strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_PROJECT")); p != "" {
+		return p, nil
+	}
+	if p := strings.TrimSpace(os.Getenv("GCP_PROJECT")); p != "" {
+		return p, nil
+	}
+	return "", errors.New("azservicebus: project ID is required (set ClientOptions.ProjectID or GOOGLE_CLOUD_PROJECT)")
 }
 
 func NewClient(ctx context.Context, opts ClientOptions) (*Client, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	proj := opts.ProjectID
-	if proj == "" {
-		proj = "cloud-migration-bridges"
+	proj, err := resolveProjectID(opts.ProjectID)
+	if err != nil {
+		return nil, err
 	}
 	ps := opts.PubSubClient
 	owns := false
-	if ps == nil {
-		var err error
-		ps, err = newOfflinePubSubClient(ctx, proj, opts.ClientOptions)
+	if ps == nil && (opts.Transport == nil || len(opts.ClientOptions) > 0) {
+		ps, err = pubsub.NewClient(ctx, proj, opts.ClientOptions...)
 		if err != nil {
-			return nil, fmt.Errorf("azservicebus: create offline pubsub client: %w", err)
+			return nil, fmt.Errorf("azservicebus: create pubsub client: %w", err)
 		}
 		owns = true
 	}
@@ -258,6 +259,11 @@ func ClampAckDeadline(seconds int32) int32 {
 	return sbcore.ClampAckDeadline(seconds)
 }
 
+// IsReservedApplicationProperty reports whether key collides with bridge-internal Pub/Sub metadata.
+func IsReservedApplicationProperty(key string) bool {
+	return sbcore.IsInternalSBAttribute(key)
+}
+
 func sanitizeID(name string) string {
 	return sbcore.SanitizeID(name)
 }
@@ -308,6 +314,16 @@ func (c *Client) NewSender(queueOrTopicName string) *Sender {
 func (s *Sender) SendMessages(ctx context.Context, messages []Message) ([]string, error) {
 	total := 0
 	for _, m := range messages {
+		for k := range m.ApplicationProperties {
+			if IsReservedApplicationProperty(k) {
+				return nil, &BridgeError{
+					Code:       "InvalidArgument",
+					Message:    fmt.Sprintf("application property %q is reserved for internal bridge metadata", k),
+					StatusCode: 400,
+					Sentinel:   ErrInvalidArgument,
+				}
+			}
+		}
 		total += len(m.Body)
 	}
 	if total > MaxSBMessageBytes {
@@ -559,25 +575,24 @@ func NewQueueClient(ctx context.Context, opts ClientOptions) (*QueueClient, erro
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	proj := opts.ProjectID
-	if proj == "" {
-		proj = "cloud-migration-bridges"
+	proj, err := resolveProjectID(opts.ProjectID)
+	if err != nil {
+		return nil, err
 	}
-	acct := opts.AccountName
+	acct := strings.TrimSpace(opts.AccountName)
 	if acct == "" {
-		acct = "devstoreaccount1"
+		acct = "default"
 	}
-	qname := opts.QueueName
+	qname := strings.TrimSpace(opts.QueueName)
 	if qname == "" {
 		qname = "workitems"
 	}
 	ps := opts.PubSubClient
 	owns := false
-	if ps == nil {
-		var err error
-		ps, err = newOfflinePubSubClient(ctx, proj, opts.ClientOptions)
+	if ps == nil && (opts.Transport == nil || len(opts.ClientOptions) > 0) {
+		ps, err = pubsub.NewClient(ctx, proj, opts.ClientOptions...)
 		if err != nil {
-			return nil, fmt.Errorf("azservicebus: create offline pubsub client: %w", err)
+			return nil, fmt.Errorf("azservicebus: create pubsub client: %w", err)
 		}
 		owns = true
 	}

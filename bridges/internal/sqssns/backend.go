@@ -2,6 +2,13 @@ package sqssns
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -50,16 +57,146 @@ type TopicMeta struct {
 
 // SubscriptionMeta describes an SNS -> SQS subscription.
 type SubscriptionMeta struct {
-	ARN                string
-	TopicName          string
-	Protocol           string // "sqs"
-	Endpoint           string // queue name or ARN
-	QueueName          string
-	RawMessageDelivery bool
-	FilterPolicyJSON   string
-	FilterPolicyScope  string
-	Filter             *FilterPolicy
-	PendingConfirm     bool
+	ARN                   string
+	TopicName             string
+	Protocol              string // "sqs"
+	Endpoint              string // queue name or ARN
+	QueueName             string
+	RawMessageDelivery    bool
+	FilterPolicyJSON      string
+	FilterPolicyScope     string
+	Filter                *FilterPolicy
+	PendingConfirm        bool
+	ConfirmToken          string    `json:"-"`
+	confirmTokenHash      [32]byte
+	confirmTokenExpiresAt time.Time
+	hasConfirmToken       bool
+}
+
+const defaultConfirmTokenTTL = 72 * time.Hour
+
+func effectiveConfirmSecret(secret []byte) []byte {
+	if len(secret) > 0 {
+		return secret
+	}
+	return nil
+}
+
+func computeConfirmTokenMAC(secret []byte, topicName, subARN, nonce string, expiresAt int64) []byte {
+	mac := hmac.New(sha256.New, secret)
+	writeLP := func(s string) {
+		var buf [4]byte
+		binary.BigEndian.PutUint32(buf[:], uint32(len(s)))
+		_, _ = mac.Write(buf[:])
+		_, _ = mac.Write([]byte(s))
+	}
+	writeLP(topicName)
+	writeLP(subARN)
+	writeLP(nonce)
+	var u64 [8]byte
+	binary.BigEndian.PutUint64(u64[:], uint64(expiresAt))
+	_, _ = mac.Write(u64[:])
+	return mac.Sum(nil)
+}
+
+type confirmTokenPayload struct {
+	TopicName string `json:"t"`
+	SubARN    string `json:"s"`
+	Nonce     string `json:"n"`
+	ExpiresAt int64  `json:"e"`
+	Sig       string `json:"sig"`
+}
+
+func issueConfirmToken(secret []byte, ttl time.Duration, clock func() time.Time, meta *SubscriptionMeta) (string, error) {
+	if len(secret) == 0 {
+		return "", errors.New("sqssns: missing confirm token secret")
+	}
+	if ttl <= 0 {
+		ttl = defaultConfirmTokenTTL
+	}
+	if clock == nil {
+		clock = time.Now
+	}
+	var nonceBytes [16]byte
+	if _, err := rand.Read(nonceBytes[:]); err != nil {
+		return "", err
+	}
+	nonce := hex.EncodeToString(nonceBytes[:])
+	exp := clock().UTC().Add(ttl)
+	expUnix := exp.Unix()
+	sig := hex.EncodeToString(computeConfirmTokenMAC(secret, meta.TopicName, meta.ARN, nonce, expUnix))
+	raw, err := json.Marshal(confirmTokenPayload{
+		TopicName: meta.TopicName,
+		SubARN:    meta.ARN,
+		Nonce:     nonce,
+		ExpiresAt: expUnix,
+		Sig:       sig,
+	})
+	if err != nil {
+		return "", err
+	}
+	tok := base64.RawURLEncoding.EncodeToString(raw)
+	meta.ConfirmToken = tok
+	meta.confirmTokenHash = sha256.Sum256([]byte(tok))
+	meta.confirmTokenExpiresAt = exp
+	meta.hasConfirmToken = true
+	return tok, nil
+}
+
+func verifyAndConsumeConfirmToken(secret []byte, clock func() time.Time, topicName, token string, subs []SubscriptionMeta) (int, error) {
+	trimmed := strings.TrimSpace(token)
+	if trimmed == "" {
+		return -1, invalidParamErr("ConfirmSubscription requires a non-empty Token.")
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(trimmed)
+	if err != nil {
+		return -1, invalidParamErr("Invalid confirmation token.")
+	}
+	var payload confirmTokenPayload
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return -1, invalidParamErr("Invalid confirmation token.")
+	}
+	if payload.TopicName != topicName || payload.SubARN == "" || payload.Nonce == "" || payload.ExpiresAt <= 0 {
+		return -1, invalidParamErr("Invalid confirmation token.")
+	}
+	if len(payload.Sig) != sha256.Size*2 || payload.Sig != strings.ToLower(payload.Sig) {
+		return -1, invalidParamErr("Invalid confirmation token.")
+	}
+	sigBytes, err := hex.DecodeString(payload.Sig)
+	if err != nil || len(sigBytes) != sha256.Size {
+		return -1, invalidParamErr("Invalid confirmation token.")
+	}
+	if len(secret) == 0 {
+		return -1, invalidParamErr("Invalid confirmation token.")
+	}
+	expected := computeConfirmTokenMAC(secret, payload.TopicName, payload.SubARN, payload.Nonce, payload.ExpiresAt)
+	if !hmac.Equal(sigBytes, expected) {
+		return -1, invalidParamErr("Invalid confirmation token.")
+	}
+	if clock == nil {
+		clock = time.Now
+	}
+	now := clock().UTC()
+	if now.Unix() > payload.ExpiresAt {
+		return -1, invalidParamErr("Confirmation token has expired.")
+	}
+	tokHash := sha256.Sum256([]byte(trimmed))
+	for i := range subs {
+		if subs[i].ARN != payload.SubARN {
+			continue
+		}
+		if !subs[i].hasConfirmToken {
+			return -1, invalidParamErr("Confirmation token has already been used.")
+		}
+		if now.After(subs[i].confirmTokenExpiresAt) {
+			return -1, invalidParamErr("Confirmation token has expired.")
+		}
+		if subtle.ConstantTimeCompare(subs[i].confirmTokenHash[:], tokHash[:]) != 1 {
+			return -1, invalidParamErr("Invalid confirmation token.")
+		}
+		return i, nil
+	}
+	return -1, subscriptionNotFoundErr(payload.SubARN)
 }
 
 // ReceivedMsg represents a message pulled from the backing store.

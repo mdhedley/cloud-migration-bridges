@@ -183,16 +183,17 @@ BRIDGE_ARCHITECTURAL_SPECS: dict[str, dict[str, Any]] = {
   oidc_issuer                = var.oidc_issuer
   sts_session_kms_key_id     = var.sts_session_kms_key_id
 
-  tables = {
-    Orders = {
-      partition_key = { name = "pk", type = "S" }
-      sort_key      = { name = "sk", type = "S" }
+  tables = [
+    {
+      name          = "Orders"
+      hash_key      = "pk"
+      range_key     = "sk"
       ttl_attribute = "expires_at"
-      gsis = [
-        { name = "StatusIdx", partition_key = "status", sort_key = "created_at" }
+      global_secondary_indexes = [
+        { name = "StatusIdx", hash_key = "status", range_key = "created_at" }
       ]
     }
-  }
+  ]
 }""",
     },
     "azure-cosmos-nosql": {
@@ -1079,12 +1080,13 @@ output "gateway_url" {
   workload_sa_email   = google_service_account.orders_app.email
 
   # Same tables block -> Terraform keeps Firestore/Spanner/Bigtable + IAM untouched!
-  tables = {
-    Orders = {
-      partition_key = { name = "pk", type = "S" }
-      sort_key      = { name = "sk", type = "S" }
+  tables = [
+    {
+      name     = "Orders"
+      hash_key = "pk"
+      range_key = "sk"
     }
-  }
+  ]
 }""",
                 }
             ],
@@ -1111,9 +1113,9 @@ module "dynamodb_bridge" {
   region     = "us-central1"
   auth_mode  = "WORKLOAD_PASSTHROUGH" # 127.0.0.1 sidecar using Cloud Run's built-in Service Account
 
-  tables = {
-    Items = { partition_key = { name = "pk", type = "S" } }
-  }
+  tables = [
+    { name = "Items", hash_key = "pk" }
+  ]
 }""",
         "externalInfraNote": (
             "Security boundaries like Cloud Armor policies, External/Internal Load Balancers, and Custom Domain mappings "
@@ -1620,9 +1622,9 @@ curl -fsS --cacert emulator.pem https://127.0.0.1:8082/healthz/ready""",
   auth_mode           = "WORKLOAD_PASSTHROUGH" # 127.0.0.1 sidecar — zero OIDC/KMS setup
   workload_sa_email   = "orders-app-sa@${var.project_id}.iam.gserviceaccount.com"
 
-  tables = {
-    Orders = { partition_key = { name = "PK", type = "S" }, sort_key = { name = "SK", type = "S" } }
-  }
+  tables = [
+    { name = "Orders", hash_key = "PK", range_key = "SK" }
+  ]
 }""",
                                 },
                                 {
@@ -1644,9 +1646,9 @@ curl -fsS --cacert emulator.pem https://127.0.0.1:8082/healthz/ready""",
   oidc_issuer                = var.oidc_issuer
   sts_session_kms_key_id     = var.sts_session_kms_key_id
 
-  tables = {
-    Orders = { partition_key = { name = "PK", type = "S" }, sort_key = { name = "SK", type = "S" } }
-  }
+  tables = [
+    { name = "Orders", hash_key = "PK", range_key = "SK" }
+  ]
 }""",
                                 },
                             ],
@@ -1837,14 +1839,17 @@ gcloud kms keys create sts-session-aead \\
                             "number": 3,
                             "title": "Grant least-privilege IAM to the federated principalSet & wire Terraform",
                             "description": "Grant backing resource access to the federated principal (or impersonated SA) and pass the pool, JWKS, issuer, and KMS key into your bridge Terraform module.",
-                            "code": """# Example: allow federated pool subjects to access Firestore / GCS / Pub/Sub
+                            "code": """# Example: allow an attribute-scoped federated principalSet to access a single Firestore database
 gcloud projects add-iam-policy-binding "$GCP_PROJECT_ID" \\
-  --member="principalSet://iam.googleapis.com/projects/${GCP_PROJECT_NUMBER}/locations/global/workloadIdentityPools/bridge-federated-pool/*" \\
-  --role="roles/datastore.user"
+  --member="principalSet://iam.googleapis.com/projects/${GCP_PROJECT_NUMBER}/locations/global/workloadIdentityPools/bridge-federated-pool/attribute.app/orders-service" \\
+  --role="roles/datastore.user" \\
+  --condition='expression=resource.name == "projects/'"${GCP_PROJECT_ID}"'/databases/(default)" || resource.name.startsWith("projects/'"${GCP_PROJECT_ID}"'/databases/(default)/"),title=scoped-firestore-db'
 
-# In Terraform (any of the 15 bridge modules):
+# In Terraform (child bridge modules accept workforce_identity_pool_id;
+# direct //terraform/modules/_shared composition also accepts workload_identity_pool_id):
 #   auth_mode                  = "FEDERATED_PRINCIPAL"
-#   workload_identity_pool_id  = "//iam.googleapis.com/projects/${var.gcp_project_number}/locations/global/workloadIdentityPools/bridge-federated-pool/providers/entra-id-oidc"
+#   workforce_identity_pool_id = "locations/global/workforcePools/bridge-federated-pool"
+#   # workload_identity_pool_id = "//iam.googleapis.com/projects/${var.gcp_project_number}/locations/global/workloadIdentityPools/bridge-federated-pool/providers/entra-id-oidc" # (_shared only)
 #   oidc_jwks_uri              = "https://login.microsoftonline.com/${var.entra_tenant_id}/discovery/v2.0/keys"
 #   oidc_issuer                = "https://login.microsoftonline.com/${var.entra_tenant_id}/v2.0"
 #   sts_session_kms_key_id     = "projects/${var.gcp_project_id}/locations/${var.gcp_region}/keyRings/bridge-sts-ring/cryptoKeys/sts-session-aead" """,

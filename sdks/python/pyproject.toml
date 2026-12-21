@@ -1,6 +1,6 @@
 [project]
 name = "cloud-migration-bridges-workspace"
-version = "0.5.0"
+version = "0.5.2"
 description = "Python Stage 2 source-compatible Cloud Migration Bridges SDK workspace"
 readme = "README.md"
 requires-python = ">=3.11"

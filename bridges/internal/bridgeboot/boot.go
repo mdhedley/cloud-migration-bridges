@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -21,8 +22,8 @@ import (
 
 const (
 	// E2ETestHMACSecret and E2ETestHMACKeyID match conformance/e2e/wire.py's make_test_jwt.
-	// They are strictly gated to MOCKGCP_ENDPOINT != "" && (OIDC_JWKS_URI == "" || BRIDGE_E2E_TEST_JWT_SECRET != "").
-	E2ETestHMACSecret = "e2e-test-hmac-secret"
+	// They are strictly gated to loopback listen addresses and local mockgcp/e2etest modes.
+	E2ETestHMACSecret = "e2e-test-hmac-secret-0123456789abcdef"
 	E2ETestHMACKeyID  = "e2e-test-key"
 )
 
@@ -40,6 +41,7 @@ type Options struct {
 	DefaultAzureSurface  string
 	AzureAccountName     string
 	UDKDeriver           auth.UDKKeyDeriver
+	RequirePersistentUDK bool
 	SecretProvider       auth.SecretVerifierProvider
 	OperationClassifier  bridgecore.OperationClassifier
 	AuditTargetExtractor bridgecore.AuditTargetExtractor
@@ -62,9 +64,11 @@ type Runtime struct {
 	JWKSVerifier  *auth.JWKSVerifier
 	STSBroker     *auth.STSBroker
 	Authenticator *auth.Authenticator
-	Sealer        auth.Sealer
-	UDKDeriver    auth.UDKKeyDeriver
-	FaultChecker  *FaultChecker
+	Sealer            auth.Sealer
+	UDKDeriver                 auth.UDKKeyDeriver
+	TrustedProxyCIDRs          []netip.Prefix
+	HasDelegatedTokenExchanger bool
+	FaultChecker               *FaultChecker
 	Observer      *observe.Recorder
 	Pipeline      *bridgecore.Pipeline
 	Server        *bridgecore.Server
@@ -140,14 +144,33 @@ func NewRuntime(ctx context.Context, cfg bridgecore.Config, opts Options) (*Runt
 	}
 
 	// OIDC / JWKS verifier: initialized from OIDC_JWKS_URI, inline OIDC_JWKS_JSON,
-	// explicit BRIDGE_E2E_TEST_JWT_SECRET (in test/CI FEDERATED_PRINCIPAL environments),
-	// or mock-gated E2ETestHMACSecret when MOCKGCP_ENDPOINT != "" without JWKS.
+	// explicit loopback-only BRIDGE_E2E_TEST_JWT_SECRET (>= 32 bytes),
+	// or mock-gated E2ETestHMACSecret on loopback when MOCKGCP_ENDPOINT != "" without JWKS.
 	var jwksVerifier *auth.JWKSVerifier
 	jwksURI := strings.TrimSpace(cfg.OIDC.JWKSURI)
 	jwksJSON := strings.TrimSpace(os.Getenv("OIDC_JWKS_JSON"))
 	explicitTestSecret := strings.TrimSpace(os.Getenv("BRIDGE_E2E_TEST_JWT_SECRET"))
 	hasJWKS := jwksURI != "" || jwksJSON != ""
-	if hasJWKS || explicitTestSecret != "" || cfg.Emulators.MockGCP != "" {
+	isLoopback, loopErr := auth.IsLoopbackListenAddr(cfg.ListenAddr)
+	if loopErr != nil {
+		isLoopback = false
+	}
+	if explicitTestSecret != "" {
+		if !isLoopback {
+			_ = tel.Shutdown(context.Background())
+			return nil, fmt.Errorf("bridgeboot: BRIDGE_E2E_TEST_JWT_SECRET is only permitted on loopback listen addresses (got %q)", cfg.ListenAddr)
+		}
+		if len(explicitTestSecret) < 32 {
+			_ = tel.Shutdown(context.Background())
+			return nil, fmt.Errorf("bridgeboot: BRIDGE_E2E_TEST_JWT_SECRET must be at least 32 bytes")
+		}
+		if hasJWKS && !(allowE2ETestHMACWithJWKS && cfg.Emulators.MockGCP != "") {
+			_ = tel.Shutdown(context.Background())
+			return nil, fmt.Errorf("bridgeboot: BRIDGE_E2E_TEST_JWT_SECRET cannot be combined with OIDC_JWKS_URI or OIDC_JWKS_JSON")
+		}
+	}
+	enableMockHMAC := explicitTestSecret == "" && cfg.Emulators.MockGCP != "" && !hasJWKS && isLoopback
+	if hasJWKS || explicitTestSecret != "" || enableMockHMAC {
 		jwksCfg := auth.JWKSVerifierConfig{
 			JWKSURI:          jwksURI,
 			AllowedAudiences: cfg.OIDC.Audiences,
@@ -161,10 +184,13 @@ func NewRuntime(ctx context.Context, cfg bridgecore.Config, opts Options) (*Runt
 		if explicitTestSecret != "" {
 			jwksCfg.TestHMACSecret = []byte(explicitTestSecret)
 			jwksCfg.TestHMACKeyID = E2ETestHMACKeyID
+			if hasJWKS {
+				jwksCfg.AllowTestHMACWithJWKS = true
+			}
 			if len(jwksCfg.AllowedAudiences) == 0 && !hasJWKS {
 				jwksCfg.AllowedAudiences = []string{"cloud-migration-bridges"}
 			}
-		} else if cfg.Emulators.MockGCP != "" && !hasJWKS {
+		} else if enableMockHMAC {
 			jwksCfg.TestHMACSecret = []byte(E2ETestHMACSecret)
 			jwksCfg.TestHMACKeyID = E2ETestHMACKeyID
 			if len(jwksCfg.AllowedAudiences) == 0 {
@@ -256,14 +282,22 @@ func NewRuntime(ctx context.Context, cfg bridgecore.Config, opts Options) (*Runt
 	}
 
 	udkDeriver := opts.UDKDeriver
-	if udkDeriver == nil {
-		d, err := auth.NewHMACUDKDeriver(nil)
+	requirePersistentUDK := opts.RequirePersistentUDK || strings.EqualFold(strings.TrimSpace(opts.DefaultAzureSurface), "blob")
+	if udkDeriver == nil && (requirePersistentUDK || auth.HasPersistentUDKEnv(os.Getenv)) {
+		d, closer, err := auth.NewUDKDeriverFromEnv(ctx, auth.UDKEnvConfig{
+			ListenAddr:                     cfg.ListenAddr,
+			RequirePersistentOnNonLoopback: requirePersistentUDK,
+			STSSessionKMSKeyID:             kmsKeyID,
+		})
 		if err != nil {
 			_ = runHooks(shutdownHooks)
 			_ = tel.Shutdown(context.Background())
 			return nil, fmt.Errorf("bridgeboot: init udk deriver: %w", err)
 		}
 		udkDeriver = d
+		if closer != nil {
+			shutdownHooks = append(shutdownHooks, closer)
+		}
 	}
 
 	trustForwardedHost := false
@@ -275,6 +309,13 @@ func NewRuntime(ctx context.Context, cfg bridgecore.Config, opts Options) (*Runt
 			return nil, fmt.Errorf("bridgeboot: invalid boolean for %s=%q: %w", auth.EnvTrustForwardedHost, raw, perr)
 		}
 		trustForwardedHost = v
+	}
+
+	trustedProxyCIDRs, perr := auth.ParseTrustedProxyCIDRs(os.Getenv(auth.EnvTrustedProxyCIDRs))
+	if perr != nil {
+		_ = runHooks(shutdownHooks)
+		_ = tel.Shutdown(context.Background())
+		return nil, fmt.Errorf("bridgeboot: parse %s: %w", auth.EnvTrustedProxyCIDRs, perr)
 	}
 
 	azureAccountName := strings.TrimSpace(opts.AzureAccountName)
@@ -290,6 +331,7 @@ func NewRuntime(ctx context.Context, cfg bridgecore.Config, opts Options) (*Runt
 		WorkloadPoolID:      cfg.OIDC.WorkloadIdentityPoolID,
 		AllowActorTokenOnly: opts.AllowActorTokenOnly,
 		TrustForwardedHost:  trustForwardedHost,
+		TrustedProxyCIDRs:   trustedProxyCIDRs,
 		JWKSVerifier:        jwksVerifier,
 		TokenExchanger:      tokenExchanger,
 		Sealer:              sealer,
@@ -378,9 +420,11 @@ func NewRuntime(ctx context.Context, cfg bridgecore.Config, opts Options) (*Runt
 		JWKSVerifier:  jwksVerifier,
 		STSBroker:     stsBroker,
 		Authenticator: authenticator,
-		Sealer:        sealer,
-		UDKDeriver:    udkDeriver,
-		FaultChecker:  NewFaultChecker(cfg.Emulators.MockGCP),
+		Sealer:            sealer,
+		UDKDeriver:                 udkDeriver,
+		TrustedProxyCIDRs:          trustedProxyCIDRs,
+		HasDelegatedTokenExchanger: tokenExchanger != nil,
+		FaultChecker:               NewFaultChecker(cfg.Emulators.MockGCP),
 		Observer:      obsRec,
 		Pipeline:      pipeline,
 		Server:        srv,

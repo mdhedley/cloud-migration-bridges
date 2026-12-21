@@ -1378,14 +1378,25 @@ func (h *Handler) handleListDocs(ctx context.Context, w http.ResponseWriter, r *
 		return err
 	}
 	out := make([]map[string]any, 0, len(docs))
+	var maxLSN int64
 	for _, d := range docs {
+		if d.LSN > maxLSN {
+			maxLSN = d.LSN
+		}
 		decoded, derr := DecodeCosmosDocument(ctx, h.store, nil, db, schema, d)
 		if derr != nil {
-			continue
+			return derr
 		}
 		out = append(out, decoded)
 	}
-	setCosmosHeaders(w.Header(), r, ComputeRequestCharge(1024, false, len(docs)), FormatCosmosSessionToken(h.currentLSN()))
+	if maxLSN > 0 {
+		h.recordLSN(maxLSN)
+	}
+	lsn := maxLSN
+	if cur := h.currentLSN(); cur > lsn {
+		lsn = cur
+	}
+	setCosmosHeaders(w.Header(), r, ComputeRequestCharge(1024, false, len(docs)), FormatCosmosSessionToken(lsn))
 	w.Header().Set("x-ms-item-count", strconv.Itoa(len(out)))
 	return writeJSONWithStatus(w, r, http.StatusOK, map[string]any{
 		"_rid":      schema.RID,

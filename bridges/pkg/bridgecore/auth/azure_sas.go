@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -23,10 +24,38 @@ import (
 )
 
 const (
+	// EnvAzureUDKKMSKeyID configures a Cloud KMS MAC key or key version resource name
+	// used to deterministically derive Azure Blob User Delegation SAS keys across replicas.
+	EnvAzureUDKKMSKeyID = "AZURE_UDK_KMS_KEY_ID"
+	// EnvAzureUDKKMSPreviousKeyIDs lists comma-separated previous Cloud KMS MAC key version names
+	// accepted during key rotation.
+	EnvAzureUDKKMSPreviousKeyIDs = "AZURE_UDK_KMS_PREVIOUS_KEY_IDS"
+	// EnvAzureUDKWrappedMasterKey holds a base64-encoded Cloud KMS ciphertext wrapping a
+	// cluster-shared Azure UDK master key (>=16 bytes plaintext).
+	EnvAzureUDKWrappedMasterKey = "AZURE_UDK_WRAPPED_MASTER_KEY"
+	// EnvAzureUDKWrappedPreviousKeys lists comma-separated previous KMS-wrapped master keys
+	// accepted during key rotation.
+	EnvAzureUDKWrappedPreviousKeys = "AZURE_UDK_WRAPPED_PREVIOUS_KEYS"
+	// EnvAzureUDKSecretName configures a Secret Manager secret version resource name holding
+	// the cluster-shared Azure UDK master key (raw or base64-encoded, >=16 bytes).
+	EnvAzureUDKSecretName = "AZURE_UDK_SECRET_NAME"
+	// EnvAzureUDKPreviousSecretNames lists comma-separated previous Secret Manager secret version
+	// names accepted during key rotation.
+	EnvAzureUDKPreviousSecretNames = "AZURE_UDK_PREVIOUS_SECRET_NAMES"
+	// EnvAzureUDKMasterKey holds a base64-encoded cluster-shared Azure UDK master key (>=16 bytes).
+	EnvAzureUDKMasterKey = "AZURE_UDK_MASTER_KEY"
+	// EnvAzureUDKPreviousKeys lists comma-separated base64-encoded previous Azure UDK master keys
+	// accepted during key rotation.
+	EnvAzureUDKPreviousKeys = "AZURE_UDK_PREVIOUS_KEYS"
+
 	maxUDKValidity    = 7 * 24 * time.Hour
 	defaultSASSkew    = 5 * time.Minute
 	maxUDKRequestSize = 64 << 10
 )
+
+// ErrNonLoopbackEphemeralUDK is returned when an Azure Blob bridge binds to a non-loopback
+// address without configuring a persistent, cluster-shared UDK master key source.
+var ErrNonLoopbackEphemeralUDK = errors.New("auth: ephemeral Azure UDK master key refused on non-loopback BRIDGE_LISTEN_ADDR")
 
 // UserDelegationKey is the canonical Azure Blob Storage XML response for
 // POST /?restype=service&comp=userdelegationkey.
@@ -283,6 +312,19 @@ func VerifyUserDelegationSAS(
 	deriver UDKKeyDeriver,
 	clock func() time.Time,
 ) (*SASPrincipal, error) {
+	return VerifyUserDelegationSASWithTrustedProxies(ctx, r, accountName, deriver, clock, nil)
+}
+
+// VerifyUserDelegationSASWithTrustedProxies verifies an Azure Blob User-Delegation SAS
+// while honoring X-Forwarded-Proto and X-Forwarded-For only from trustedProxies.
+func VerifyUserDelegationSASWithTrustedProxies(
+	ctx context.Context,
+	r *http.Request,
+	accountName string,
+	deriver UDKKeyDeriver,
+	clock func() time.Time,
+	trustedProxies []netip.Prefix,
+) (*SASPrincipal, error) {
 	if r == nil || r.URL == nil || deriver == nil {
 		return nil, ErrInvalidSAS
 	}
@@ -345,7 +387,7 @@ func VerifyUserDelegationSAS(
 	if now.After(seTime) {
 		return nil, ErrExpiredToken
 	}
-	if err := validateSASIPAndProtocol(r, q); err != nil {
+	if err := validateSASIPAndProtocol(r, q, trustedProxies); err != nil {
 		return nil, err
 	}
 
@@ -417,6 +459,19 @@ func VerifyAccountOrServiceSAS(
 	secrets SecretVerifierProvider,
 	clock func() time.Time,
 ) (*SASPrincipal, *HMACKeyRecord, error) {
+	return VerifyAccountOrServiceSASWithTrustedProxies(ctx, r, accountName, secrets, clock, nil)
+}
+
+// VerifyAccountOrServiceSASWithTrustedProxies verifies an Azure Storage Account or
+// Service SAS while honoring X-Forwarded-Proto and X-Forwarded-For only from trustedProxies.
+func VerifyAccountOrServiceSASWithTrustedProxies(
+	ctx context.Context,
+	r *http.Request,
+	accountName string,
+	secrets SecretVerifierProvider,
+	clock func() time.Time,
+	trustedProxies []netip.Prefix,
+) (*SASPrincipal, *HMACKeyRecord, error) {
 	if r == nil || r.URL == nil || secrets == nil {
 		return nil, nil, ErrInvalidSAS
 	}
@@ -450,7 +505,7 @@ func VerifyAccountOrServiceSAS(
 			return nil, nil, ErrInvalidSAS
 		}
 	}
-	if err := validateSASIPAndProtocol(r, q); err != nil {
+	if err := validateSASIPAndProtocol(r, q, trustedProxies); err != nil {
 		return nil, nil, err
 	}
 
@@ -765,9 +820,9 @@ func stripODataTableSuffix(seg string) string {
 	return seg
 }
 
-func validateSASIPAndProtocol(r *http.Request, q url.Values) error {
+func validateSASIPAndProtocol(r *http.Request, q url.Values, trustedProxies []netip.Prefix) error {
 	if spr := strings.TrimSpace(q.Get("spr")); spr != "" {
-		isHTTPS := r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
+		isHTTPS := IsHTTPSRequest(r, trustedProxies)
 		switch strings.ToLower(spr) {
 		case "https":
 			if !isHTTPS {
@@ -779,29 +834,12 @@ func validateSASIPAndProtocol(r *http.Request, q url.Values) error {
 		}
 	}
 	if sip := strings.TrimSpace(q.Get("sip")); sip != "" {
-		clientIP := extractSASClientIP(r)
+		clientIP := ExtractClientIP(r, trustedProxies)
 		if clientIP == nil || !ipMatchesSASRange(clientIP, sip) {
 			return ErrInvalidSAS
 		}
 	}
 	return nil
-}
-
-func extractSASClientIP(r *http.Request) net.IP {
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		first, _, _ := strings.Cut(xff, ",")
-		return net.ParseIP(strings.TrimSpace(first))
-	}
-	addr := strings.TrimSpace(r.RemoteAddr)
-	if addr == "" {
-		return nil
-	}
-	if host, _, err := net.SplitHostPort(addr); err == nil {
-		addr = host
-	} else {
-		addr = strings.Trim(addr, "[]")
-	}
-	return net.ParseIP(addr)
 }
 
 func ipMatchesSASRange(clientIP net.IP, sip string) bool {

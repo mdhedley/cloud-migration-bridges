@@ -103,7 +103,7 @@ resource "google_bigtable_table" "this" {
 # =============================================================================
 
 resource "google_project_iam_member" "firestore_user" {
-  count = local.is_firestore && local.workload_sa_member != null ? 1 : 0
+  count = local.is_firestore && local.create_workload_iam ? 1 : 0
 
   project = var.project_id
   role    = "roles/datastore.user"
@@ -117,7 +117,7 @@ resource "google_project_iam_member" "firestore_user" {
 }
 
 resource "google_spanner_database_iam_member" "spanner_user" {
-  count = local.is_spanner && local.workload_sa_member != null ? 1 : 0
+  count = local.is_spanner && local.create_workload_iam ? 1 : 0
 
   project  = var.project_id
   instance = google_spanner_instance.this[0].name
@@ -127,7 +127,7 @@ resource "google_spanner_database_iam_member" "spanner_user" {
 }
 
 resource "google_bigtable_table_iam_member" "bigtable_user" {
-  count = local.is_bigtable && local.workload_sa_member != null ? 1 : 0
+  count = local.is_bigtable && local.create_workload_iam ? 1 : 0
 
   project       = var.project_id
   instance_name = google_bigtable_instance.this[0].name
@@ -143,25 +143,28 @@ resource "google_bigtable_table_iam_member" "bigtable_user" {
 module "shared" {
   source = "../_shared"
 
-  project_id                     = var.project_id
-  region                         = var.region
-  name_prefix                    = var.name_prefix
-  deployment_topology            = var.deployment_topology
-  auth_mode                      = var.auth_mode
-  workforce_identity_pool_id     = var.workforce_identity_pool_id
-  oidc_jwks_uri                  = var.oidc_jwks_uri
-  oidc_issuer                    = var.oidc_issuer
-  sts_session_kms_key_id         = var.sts_session_kms_key_id
-  audit_profile                  = var.audit_profile
-  immutable_audit_retention_days = var.immutable_audit_retention_days
-  backend_profile                = var.backend_profile
-  schema_mode                    = var.schema_mode
-  auto_provision_dev             = var.auto_provision_dev
-  allow_destructive_dev          = var.allow_destructive_dev
-  workload_sa_email              = var.workload_sa_email
-  bridge_image_tag               = var.bridge_image_tag
-  vpc_network_id                 = var.vpc_network_id
-  labels                         = var.labels
+  project_id                      = var.project_id
+  region                          = var.region
+  name_prefix                     = var.name_prefix
+  deployment_topology             = var.deployment_topology
+  auth_mode                       = var.auth_mode
+  workforce_identity_pool_id      = var.workforce_identity_pool_id
+  oidc_jwks_uri                   = var.oidc_jwks_uri
+  oidc_issuer                     = var.oidc_issuer
+  sts_session_kms_key_id          = var.sts_session_kms_key_id
+  audit_profile                   = var.audit_profile
+  immutable_audit_retention_days  = var.immutable_audit_retention_days
+  backend_profile                 = var.backend_profile
+  schema_mode                     = var.schema_mode
+  auto_provision_dev              = var.auto_provision_dev
+  allow_destructive_dev           = var.allow_destructive_dev
+  workload_sa_email               = var.workload_sa_email
+  bridge_image_tag                = var.bridge_image_tag
+  vpc_network_id                  = var.vpc_network_id
+  workload_identity_pool_id       = var.workload_identity_pool_id
+  vpc_subnetwork_id               = var.vpc_subnetwork_id
+  manage_project_iam_audit_config = var.manage_project_iam_audit_config
+  labels                          = var.labels
 
   bridge_slug                 = "aws-dynamodb"
   source_cloud                = "aws"

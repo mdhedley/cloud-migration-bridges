@@ -36,6 +36,8 @@ resource "google_secret_manager_secret" "managed_secret" {
       }
     }
   }
+
+  depends_on = [google_kms_crypto_key_iam_member.secretmanager_cmek_service_agent]
 }
 
 resource "google_kms_key_ring" "bridge_ring" {
@@ -63,7 +65,7 @@ resource "google_kms_crypto_key" "bridge_key" {
 
 # Resource-level least-privilege IAM bindings (never project-level secretmanager/cloudkms roles).
 resource "google_secret_manager_secret_iam_member" "workload_secret_accessor" {
-  for_each = local.workload_sa_member != null ? local.secret_specs : {}
+  for_each = local.create_workload_iam ? local.secret_specs : {}
 
   project   = var.project_id
   secret_id = google_secret_manager_secret.managed_secret[each.key].secret_id
@@ -72,7 +74,7 @@ resource "google_secret_manager_secret_iam_member" "workload_secret_accessor" {
 }
 
 resource "google_secret_manager_secret_iam_member" "workload_secret_version_manager" {
-  for_each = local.workload_sa_member != null ? local.secret_specs : {}
+  for_each = local.create_workload_iam ? local.secret_specs : {}
 
   project   = var.project_id
   secret_id = google_secret_manager_secret.managed_secret[each.key].secret_id
@@ -81,7 +83,7 @@ resource "google_secret_manager_secret_iam_member" "workload_secret_version_mana
 }
 
 resource "google_kms_crypto_key_iam_member" "workload_kms_crypto" {
-  for_each = local.workload_sa_member != null ? local.kms_key_specs : {}
+  for_each = local.create_workload_iam ? local.kms_key_specs : {}
 
   crypto_key_id = google_kms_crypto_key.bridge_key[each.key].id
   role = (
@@ -95,24 +97,27 @@ resource "google_kms_crypto_key_iam_member" "workload_kms_crypto" {
 module "shared" {
   source = "../_shared"
 
-  project_id                     = var.project_id
-  region                         = var.region
-  name_prefix                    = var.name_prefix
-  deployment_topology            = var.deployment_topology
-  auth_mode                      = var.auth_mode
-  workforce_identity_pool_id     = var.workforce_identity_pool_id
-  oidc_jwks_uri                  = var.oidc_jwks_uri
-  oidc_issuer                    = var.oidc_issuer
-  sts_session_kms_key_id         = var.sts_session_kms_key_id
-  audit_profile                  = var.audit_profile
-  immutable_audit_retention_days = var.immutable_audit_retention_days
-  backend_profile                = var.backend_profile
-  schema_mode                    = var.schema_mode
-  auto_provision_dev             = var.auto_provision_dev
-  workload_sa_email              = var.workload_sa_email
-  bridge_image_tag               = var.bridge_image_tag
-  vpc_network_id                 = var.vpc_network_id
-  labels                         = var.labels
+  project_id                      = var.project_id
+  region                          = var.region
+  name_prefix                     = var.name_prefix
+  deployment_topology             = var.deployment_topology
+  auth_mode                       = var.auth_mode
+  workforce_identity_pool_id      = var.workforce_identity_pool_id
+  oidc_jwks_uri                   = var.oidc_jwks_uri
+  oidc_issuer                     = var.oidc_issuer
+  sts_session_kms_key_id          = var.sts_session_kms_key_id
+  audit_profile                   = var.audit_profile
+  immutable_audit_retention_days  = var.immutable_audit_retention_days
+  backend_profile                 = var.backend_profile
+  schema_mode                     = var.schema_mode
+  auto_provision_dev              = var.auto_provision_dev
+  workload_sa_email               = var.workload_sa_email
+  bridge_image_tag                = var.bridge_image_tag
+  vpc_network_id                  = var.vpc_network_id
+  workload_identity_pool_id       = var.workload_identity_pool_id
+  vpc_subnetwork_id               = var.vpc_subnetwork_id
+  manage_project_iam_audit_config = var.manage_project_iam_audit_config
+  labels                          = var.labels
 
   bridge_slug            = "secrets-config-kms"
   source_cloud           = "multi-cloud"
@@ -145,4 +150,17 @@ module "shared" {
     secret_ids        = join(",", [for _, s in google_secret_manager_secret.managed_secret : s.secret_id])
     kms_keys          = join(",", [for k in var.kms_keys : k.name])
   }
+}
+
+data "google_project" "cmek_dlq" {
+  count      = var.enable_cmek_service_agent_iam && var.project_number == null ? 1 : 0
+  project_id = var.project_id
+}
+
+resource "google_kms_crypto_key_iam_member" "secretmanager_cmek_service_agent" {
+  for_each = var.enable_cmek_service_agent_iam ? local.secret_cmek_key_names : toset([])
+
+  crypto_key_id = each.value
+  role          = "roles/cloudkms.cryptoKeyEncrypterDecrypter"
+  member        = local.sm_service_agent
 }

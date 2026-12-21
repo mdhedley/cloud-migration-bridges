@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
+import logging
 import subprocess
 import sys
 import tempfile
 import time
-import urllib.parse
 import uuid
 from pathlib import Path
 from typing import Any
 
 from .base import AdapterContext, AdapterResult, ddb_composite_doc_id, run_adapter
+
+_LOG = logging.getLogger(__name__)
 
 LIVE_GCP_FALLBACK_TIER3_IDS: tuple[str, ...] = (
     "E2E-T3-14",
@@ -54,11 +56,13 @@ def _format_e2e_failure(
     if json_report_path.is_file():
         try:
             doc = json.loads(json_report_path.read_text(encoding="utf-8"))
-        except Exception:
+        except (OSError, json.JSONDecodeError, ValueError):
             doc = None
         if isinstance(doc, dict):
-            summary = doc.get("summary") if isinstance(doc.get("summary"), dict) else {}
-            results = doc.get("results") if isinstance(doc.get("results"), list) else []
+            raw_summary = doc.get("summary")
+            summary: dict[str, Any] = raw_summary if isinstance(raw_summary, dict) else {}
+            raw_results = doc.get("results")
+            results: list[Any] = raw_results if isinstance(raw_results, list) else []
             failures = [
                 r for r in results if isinstance(r, dict) and r.get("status") != "PASS"
             ]
@@ -210,8 +214,8 @@ def _run_e2e_live_probes(ctx: AdapterContext, checks: list[str]) -> dict[str, An
                     f"/{isolated_sb_queue}?api-version=2021-05",
                     headers={"Authorization": f"Bearer {live_bearer}"},
                 )
-            except Exception:
-                pass
+            except (OSError, RuntimeError, ValueError) as exc:
+                _LOG.warning("C-14 cleanup delete Service Bus queue %s failed: %s", isolated_sb_queue, exc)
 
 
 def _rolling_drain_check(ctx: AdapterContext, tag: str) -> dict[str, Any]:
@@ -234,6 +238,8 @@ def _rolling_drain_check(ctx: AdapterContext, tag: str) -> dict[str, Any]:
     stop_flag = False
 
     def _sender() -> None:
+        from botocore.exceptions import BotoCoreError, ClientError
+
         idx = 0
         while not stop_flag and idx < 15:
             try:
@@ -242,7 +248,7 @@ def _rolling_drain_check(ctx: AdapterContext, tag: str) -> dict[str, Any]:
                     MessageBody=json.dumps({"drain_probe": idx, "tag": tag}),
                 )
                 sent_ids.append(res["MessageId"])
-            except Exception as exc:
+            except (BotoCoreError, ClientError, OSError, KeyError, RuntimeError, ValueError) as exc:
                 send_errors.append(str(exc))
             idx += 1
             time.sleep(0.5)
@@ -296,6 +302,8 @@ def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
     checks.append("cloud_run_rolling_drain_zero_drops")
 
     table = ctx.ensure_ddb_table(ddb, actor=actor, force=True)
+    if "azure-cosmos-nosql" in ctx.proxies.local_urls:
+        ctx.ensure_cosmos_container(actor=actor, force=True)
     e2e_res = _run_e2e_live_probes(ctx, checks)
 
     # Bilingual Stage 1 write -> Stage 3 native SDK readback check recorded in GateEvidence

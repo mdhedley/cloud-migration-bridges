@@ -128,5 +128,12 @@ public sealed class GoldenVectorTests
                 Assert.Equal(expSubj.GetString()!, updated.Subject);
             }
         }
+
+        foreach (var c in root.GetProperty("reservedApplicationProperties").EnumerateArray())
+        {
+            Assert.Equal(
+                c.GetProperty("isReserved").GetBoolean(),
+                ServiceBusClient.IsReservedApplicationProperty(c.GetProperty("key").GetString()!));
+        }
     }
 }

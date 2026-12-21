@@ -1,19 +1,25 @@
 package io.github.mdhedley.cloudmigrationbridges.secretskms;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.charset.StandardCharsets;
 import java.security.InvalidKeyException;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -23,8 +29,97 @@ public final class SecretsKmsCrypto {
     private static final byte[] GKMS_MAGIC = "GKMS\u0001".getBytes(StandardCharsets.ISO_8859_1);
     private static final Pattern ARN_SUFFIX = Pattern.compile("-[A-Za-z0-9]{6}$");
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper STRICT_MAPPER =
+            new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+
+    public static final int MIN_RECOVERY_WINDOW_DAYS = 7;
+    public static final int MAX_RECOVERY_WINDOW_DAYS = 30;
+    public static final int DEFAULT_RECOVERY_WINDOW_DAYS = 30;
 
     private SecretsKmsCrypto() {}
+
+    public static int validateDeleteSecretWindow(boolean forceDelete, Integer recoveryWindowInDays) {
+        if (forceDelete) {
+            if (recoveryWindowInDays != null) {
+                throw new IllegalArgumentException(
+                        "Cannot specify both ForceDeleteWithoutRecovery and RecoveryWindowInDays");
+            }
+            return 0;
+        }
+        if (recoveryWindowInDays == null) {
+            return DEFAULT_RECOVERY_WINDOW_DAYS;
+        }
+        int days = recoveryWindowInDays;
+        if (days < MIN_RECOVERY_WINDOW_DAYS || days > MAX_RECOVERY_WINDOW_DAYS) {
+            throw new IllegalArgumentException(
+                    "RecoveryWindowInDays must be between "
+                            + MIN_RECOVERY_WINDOW_DAYS
+                            + " and "
+                            + MAX_RECOVERY_WINDOW_DAYS);
+        }
+        return days;
+    }
+
+    public static String resolveSecretVersionRef(
+            String versionId, String versionStage, List<String> enabledVersions) {
+        String vid = versionId == null ? "" : versionId.trim();
+        if (!vid.isEmpty()) {
+            return vid;
+        }
+        String stage = versionStage == null ? "" : versionStage.trim();
+        if (stage.isEmpty() || "AWSCURRENT".equals(stage)) {
+            return "latest";
+        }
+        if ("AWSPREVIOUS".equals(stage)) {
+            Set<Integer> unique = new HashSet<>();
+            if (enabledVersions != null) {
+                for (String raw : enabledVersions) {
+                    if (raw == null) {
+                        continue;
+                    }
+                    String trimmed = raw.trim();
+                    int slash = trimmed.lastIndexOf('/');
+                    String seg = slash >= 0 ? trimmed.substring(slash + 1) : trimmed;
+                    if (isAsciiDigits(seg) && seg.length() <= 9) {
+                        int n = Integer.parseInt(seg);
+                        if (n > 0) {
+                            unique.add(n);
+                        }
+                    }
+                }
+            }
+            if (unique.size() < 2) {
+                throw new IllegalArgumentException("ResourceNotFoundException: no AWSPREVIOUS version exists");
+            }
+            List<Integer> sorted = new ArrayList<>(unique);
+            sorted.sort(Collections.reverseOrder());
+            return Integer.toString(sorted.get(1));
+        }
+        String lower = stage.toLowerCase(Locale.ROOT);
+        StringBuilder sb = new StringBuilder("stage-");
+        for (int i = 0; i < lower.length(); i++) {
+            char c = lower.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+                sb.append(c);
+            } else {
+                sb.append('-');
+            }
+        }
+        return sb.toString();
+    }
+
+    private static boolean isAsciiDigits(String s) {
+        if (s.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
+    }
 
     public record NormalizedName(String awsName, String gcpId) {}
 
@@ -95,13 +190,31 @@ public final class SecretsKmsCrypto {
         return new UnwrappedGkms(key, ct);
     }
 
+    public static ObjectNode parseJsonObjectPayload(String raw) {
+        String trimmed = raw == null ? "" : raw.trim();
+        if (trimmed.isEmpty()) {
+            return STRICT_MAPPER.createObjectNode();
+        }
+        try {
+            JsonNode node = STRICT_MAPPER.readTree(trimmed);
+            if (node == null || !node.isObject()) {
+                throw new IllegalArgumentException("JSON payload must be an object");
+            }
+            return (ObjectNode) node;
+        } catch (JsonProcessingException e) {
+            throw new IllegalArgumentException("Malformed JSON payload", e);
+        }
+    }
+
     public static final class PrincipalCache<T> {
         private record CacheEntry<V>(Instant expiresAt, V value) {}
 
         private final byte[] bootKey;
         private final long ttlMillis;
-        private final Map<String, CacheEntry<T>> entries = new ConcurrentHashMap<>();
-        private final Map<String, Set<String>> byResource = new ConcurrentHashMap<>();
+        private final Object lock = new Object();
+        private final Map<String, CacheEntry<T>> entries = new HashMap<>();
+        private final Map<String, Set<String>> byResource = new HashMap<>();
+        private final Map<String, Long> resourceGen = new HashMap<>();
 
         public PrincipalCache(byte[] bootKey, long ttlMillis) {
             if (bootKey == null || bootKey.length < 16) {
@@ -126,29 +239,73 @@ public final class SecretsKmsCrypto {
             }
         }
 
+        public long generation(String namespace, String resource) {
+            synchronized (lock) {
+                return resourceGen.getOrDefault(namespace + "|" + resource, 0L);
+            }
+        }
+
+        public int trackedKeyCount(String namespace, String resource) {
+            synchronized (lock) {
+                Set<String> keys = byResource.get(namespace + "|" + resource);
+                return keys == null ? 0 : keys.size();
+            }
+        }
+
         public T get(String principal, String namespace, String resource, String variant) {
             String dk = deriveKey(principal, namespace, resource, variant);
-            CacheEntry<T> entry = entries.get(dk);
-            if (entry == null) {
-                return null;
+            String rk = namespace + "|" + resource;
+            synchronized (lock) {
+                CacheEntry<T> entry = entries.get(dk);
+                if (entry == null) {
+                    return null;
+                }
+                if (!Instant.now().isBefore(entry.expiresAt())) {
+                    entries.remove(dk);
+                    Set<String> keys = byResource.get(rk);
+                    if (keys != null) {
+                        keys.remove(dk);
+                        if (keys.isEmpty()) {
+                            byResource.remove(rk);
+                        }
+                    }
+                    return null;
+                }
+                return entry.value();
             }
-            if (!Instant.now().isBefore(entry.expiresAt())) {
-                entries.remove(dk);
-                return null;
-            }
-            return entry.value();
         }
 
         public void set(String principal, String namespace, String resource, T value, String variant) {
             String dk = deriveKey(principal, namespace, resource, variant);
-            entries.put(dk, new CacheEntry<>(Instant.now().plusMillis(ttlMillis), value));
-            byResource.computeIfAbsent(namespace + "|" + resource, k -> ConcurrentHashMap.newKeySet()).add(dk);
+            String rk = namespace + "|" + resource;
+            synchronized (lock) {
+                entries.put(dk, new CacheEntry<>(Instant.now().plusMillis(ttlMillis), value));
+                byResource.computeIfAbsent(rk, k -> new HashSet<>()).add(dk);
+            }
+        }
+
+        public boolean setIfGeneration(
+                String principal, String namespace, String resource, T value, String variant, long expectedGeneration) {
+            String dk = deriveKey(principal, namespace, resource, variant);
+            String rk = namespace + "|" + resource;
+            synchronized (lock) {
+                if (resourceGen.getOrDefault(rk, 0L) != expectedGeneration) {
+                    return false;
+                }
+                entries.put(dk, new CacheEntry<>(Instant.now().plusMillis(ttlMillis), value));
+                byResource.computeIfAbsent(rk, k -> new HashSet<>()).add(dk);
+                return true;
+            }
         }
 
         public void invalidateResource(String namespace, String resource) {
-            Set<String> keys = byResource.remove(namespace + "|" + resource);
-            if (keys != null) {
-                keys.forEach(entries::remove);
+            String rk = namespace + "|" + resource;
+            synchronized (lock) {
+                resourceGen.put(rk, resourceGen.getOrDefault(rk, 0L) + 1L);
+                Set<String> keys = byResource.remove(rk);
+                if (keys != null) {
+                    keys.forEach(entries::remove);
+                }
             }
         }
     }

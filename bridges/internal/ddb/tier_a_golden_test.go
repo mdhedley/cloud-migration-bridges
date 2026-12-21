@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/codec"
@@ -39,6 +41,22 @@ type ddbTierAGolden struct {
 			ExpectError bool            `json:"expectError"`
 		} `json:"invalidItems"`
 	} `json:"itemBilingualRoundTrip"`
+	StaleMetaCases []struct {
+		Name         string          `json:"name"`
+		Fields       json.RawMessage `json:"fields"`
+		ExpectedItem json.RawMessage `json:"expectedItem"`
+	} `json:"staleMetaCases"`
+	SetDedupCases []struct {
+		Name         string          `json:"name"`
+		InputItem    json.RawMessage `json:"inputItem"`
+		ExpectedItem json.RawMessage `json:"expectedItem"`
+	} `json:"setDedupCases"`
+	FloatFormattingCases []struct {
+		Name     string  `json:"name"`
+		Value    float64 `json:"value"`
+		Expected string  `json:"expected"`
+	} `json:"floatFormattingCases"`
+	FloatRoundTripItem json.RawMessage `json:"floatRoundTripItem"`
 }
 
 func loadDdbTierAGolden(t *testing.T) ddbTierAGolden {
@@ -160,4 +178,145 @@ func TestTierAGoldenVectors(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("staleMetaCases", func(t *testing.T) {
+		for _, tc := range g.StaleMetaCases {
+			dec := json.NewDecoder(strings.NewReader(string(tc.Fields)))
+			dec.UseNumber()
+			var rawFields map[string]any
+			if err := dec.Decode(&rawFields); err != nil {
+				t.Fatalf("%s decode fields: %v", tc.Name, err)
+			}
+			fields := normalizeGoldenFields(rawFields)
+			got, err := DocumentFieldsToItem(fields, codec.SchemaModeBilingualNative)
+			if err != nil {
+				t.Fatalf("%s DocumentFieldsToItem: %v", tc.Name, err)
+			}
+			ebv, err := batchcodec.DecodeJSONValue(tc.ExpectedItem)
+			if err != nil {
+				t.Fatalf("%s decode expectedItem: %v", tc.Name, err)
+			}
+			want, err := ddbcore.BatchValueToWireItem(ebv)
+			if err != nil {
+				t.Fatalf("%s BatchValueToWireItem: %v", tc.Name, err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s mismatch:\ngot:  %#v\nwant: %#v", tc.Name, got, want)
+			}
+			// Also verify zero-reflection BatchValueToItem path used by Wasm kernel.
+			fbv, err := batchcodec.DecodeJSONValue(tc.Fields)
+			if err != nil {
+				t.Fatalf("%s DecodeJSONValue fields: %v", tc.Name, err)
+			}
+			gotBatch, err := ddbcore.BatchValueToItem(fbv, coretypes.SchemaModeBilingualNative)
+			if err != nil {
+				t.Fatalf("%s BatchValueToItem: %v", tc.Name, err)
+			}
+			if !reflect.DeepEqual(gotBatch, want) {
+				t.Errorf("%s BatchValueToItem mismatch:\ngot:  %#v\nwant: %#v", tc.Name, gotBatch, want)
+			}
+		}
+	})
+
+	t.Run("setDedupCases", func(t *testing.T) {
+		for _, tc := range g.SetDedupCases {
+			ibv, err := batchcodec.DecodeJSONValue(tc.InputItem)
+			if err != nil {
+				t.Fatalf("%s decode inputItem: %v", tc.Name, err)
+			}
+			inItem, err := ddbcore.BatchValueToWireItem(ibv)
+			if err != nil {
+				t.Fatalf("%s inputItem: %v", tc.Name, err)
+			}
+			ebv, err := batchcodec.DecodeJSONValue(tc.ExpectedItem)
+			if err != nil {
+				t.Fatalf("%s decode expectedItem: %v", tc.Name, err)
+			}
+			want, err := ddbcore.BatchValueToWireItem(ebv)
+			if err != nil {
+				t.Fatalf("%s expectedItem: %v", tc.Name, err)
+			}
+			fields, err := ItemToDocumentFields(inItem, codec.SchemaModeBilingualNative)
+			if err != nil {
+				t.Fatalf("%s ItemToDocumentFields: %v", tc.Name, err)
+			}
+			got, err := DocumentFieldsToItem(fields, codec.SchemaModeBilingualNative)
+			if err != nil {
+				t.Fatalf("%s DocumentFieldsToItem: %v", tc.Name, err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s mismatch:\ngot:  %#v\nwant: %#v", tc.Name, got, want)
+			}
+		}
+	})
+
+	t.Run("floatFormattingCases", func(t *testing.T) {
+		for _, tc := range g.FloatFormattingCases {
+			if got := ddbcore.FormatFloatGoG(tc.Value); got != tc.Expected {
+				t.Errorf("%s FormatFloatGoG(%v) = %q, want %q", tc.Name, tc.Value, got, tc.Expected)
+			}
+			gotItem, err := DocumentFieldsToItem(map[string]any{"v": tc.Value}, codec.SchemaModeBilingualNative)
+			if err != nil {
+				t.Fatalf("%s DocumentFieldsToItem: %v", tc.Name, err)
+			}
+			if gotItem["v"].N == nil || *gotItem["v"].N != tc.Expected {
+				t.Errorf("%s DocumentFieldsToItem float %v = %#v, want %q", tc.Name, tc.Value, gotItem["v"], tc.Expected)
+			}
+		}
+		if len(g.FloatRoundTripItem) > 0 {
+			bv, err := batchcodec.DecodeJSONValue(g.FloatRoundTripItem)
+			if err != nil {
+				t.Fatalf("DecodeJSONValue floatRoundTripItem: %v", err)
+			}
+			item, err := ddbcore.BatchValueToWireItem(bv)
+			if err != nil {
+				t.Fatalf("BatchValueToWireItem floatRoundTripItem: %v", err)
+			}
+			fields, err := ItemToDocumentFields(item, codec.SchemaModeBilingualNative)
+			if err != nil {
+				t.Fatalf("ItemToDocumentFields floatRoundTripItem: %v", err)
+			}
+			got, err := DocumentFieldsToItem(fields, codec.SchemaModeBilingualNative)
+			if err != nil {
+				t.Fatalf("DocumentFieldsToItem floatRoundTripItem: %v", err)
+			}
+			if !reflect.DeepEqual(got, item) {
+				t.Errorf("floatRoundTripItem mismatch:\ngot:  %#v\nwant: %#v", got, item)
+			}
+		}
+	})
+}
+
+func normalizeGoldenFields(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = normalizeGoldenVal(v)
+	}
+	return out
+}
+
+func normalizeGoldenVal(v any) any {
+	switch tv := v.(type) {
+	case json.Number:
+		s := tv.String()
+		if !strings.ContainsAny(s, ".eE") {
+			if iv, err := strconv.ParseInt(s, 10, 64); err == nil {
+				return iv
+			}
+		}
+		if fv, err := tv.Float64(); err == nil {
+			return fv
+		}
+		return s
+	case map[string]any:
+		return normalizeGoldenFields(tv)
+	case []any:
+		arr := make([]any, len(tv))
+		for i, el := range tv {
+			arr[i] = normalizeGoldenVal(el)
+		}
+		return arr
+	default:
+		return v
+	}
 }

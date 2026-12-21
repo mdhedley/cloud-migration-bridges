@@ -77,9 +77,9 @@ module "dynamodb_bridge" {
   auth_mode           = "WORKLOAD_PASSTHROUGH" # Switch to "FEDERATED_PRINCIPAL" for multi-user prod
   backend_profile     = "firestore-native"     # Valid: "firestore-native" | "cloud-spanner" | "cloud-bigtable"
 
-  tables = {
-    Orders = { partition_key = { name = "PK", type = "S" }, sort_key = { name = "SK", type = "S" } }
-  }
+  tables = [
+    { name = "Orders", hash_key = "PK", range_key = "SK" }
+  ]
 }
 ```
 
@@ -102,8 +102,8 @@ Then splat `module.<name>.cloud_run_sidecar_container` + `module.<name>.app_env_
 | `secrets-config-kms` | `:8091` | `AWS_ENDPOINT_URL_SECRETS_MANAGER`, `AWS_ENDPOINT_URL_SSM`, `AWS_ENDPOINT_URL_KMS`, `AWS_ENDPOINT_URL_STS`, `AZURE_KEYVAULT_URL`, `AZURE_APPCONFIG_ENDPOINT` | Default 60s TTL cache (`cache_ttl_seconds`) |
 | `serverless-runtime-shims` | `:8080`, `:9001` | `AWS_LAMBDA_RUNTIME_API=127.0.0.1:9001` | Keeps Lambda `concurrency=1` safe default |
 | `genai-bedrock-aoai` | `:8092` | `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`, `AZURE_OPENAI_ENDPOINT`, `AWS_ENDPOINT_URL_STS` | Strict 4-tier routing; zero silent model swaps |
-| `workflows-stepfunctions` | `:8093` | `AWS_ENDPOINT_URL_STATES`, `AZURE_LOGICAPPS_TRIGGER_ENDPOINT`, `AWS_ENDPOINT_URL_STS` | Use `bridge-asl-transpiler` for Step Functions ASL |
-| `identity-cognito-entra` | `:8094` | `AWS_ENDPOINT_URL_COGNITO_IDP`, `ENTRA_AUTHORITY_ENDPOINT`, `AWS_ENDPOINT_URL_STS` | Auto-spills >950-byte JWT claims to Firestore |
+| `workflows-stepfunctions` | `:8093` | `AWS_ENDPOINT_URL_SFN`, `AZURE_LOGICAPPS_TRIGGER_ENDPOINT`, `AWS_ENDPOINT_URL_STS` | Use `bridge-asl-transpiler` for Step Functions ASL |
+| `identity-cognito-entra` | `:8094` | `AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER`, `ENTRA_AUTHORITY_ENDPOINT`, `AWS_ENDPOINT_URL_STS` | Auto-spills >950-byte JWT claims to Firestore |
 
 ### Step 6 — Verify Before Finishing
 

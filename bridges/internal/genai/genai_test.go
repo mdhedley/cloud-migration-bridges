@@ -140,81 +140,112 @@ func TestConfigAndModelRouting(t *testing.T) {
 		t.Fatalf("mockgcp claude must use Anthropic rawPredict on global, got %+v", rtMockClaude)
 	}
 
-	// Tier 2: Published 1:1 Same-Family Catalog (Anthropic 4.x/5.x, OpenAI GPT-6 + prior-gen, Bedrock OpenAI MaaS).
+	// Tier 2: Published 1:1 Matching-Weights Catalog (Anthropic 4.x/5.x, OpenAI GPT-6 verbatim, Bedrock OpenAI MaaS).
 	liveCfg := testConfig()
 	tier2Cases := []struct {
-		input     string
-		wantModel string
-		wantLoc   string
-		wantPub   string
-		wantMode  RouteMode
+		input      string
+		wantModel  string
+		wantLoc    string
+		wantPub    string
+		wantMode   RouteMode
+		wantMapped bool
 	}{
-		// Anthropic 5.x & 4.x with all cross-region prefixes and -v1/-v2/:0 suffixes
-		{"us.anthropic.claude-opus-5-5-v1:0", "claude-opus-5-5", "global", "anthropic", RouteAnthropicRawPredict},
-		{"eu.anthropic.claude-sonnet-5-5-v2:0", "claude-sonnet-5-5", "global", "anthropic", RouteAnthropicRawPredict},
-		{"apac.anthropic.claude-haiku-5-5", "claude-haiku-5-5", "global", "anthropic", RouteAnthropicRawPredict},
-		{"global.anthropic.claude-opus-5-v1:0", "claude-opus-5", "global", "anthropic", RouteAnthropicRawPredict},
-		{"anthropic.claude-sonnet-5", "claude-sonnet-5", "global", "anthropic", RouteAnthropicRawPredict},
-		{"anthropic.claude-fable-5", "claude-fable-5", "global", "anthropic", RouteAnthropicRawPredict},
-		{"us.anthropic.claude-fable-5-1:0", "claude-fable-5-1", "global", "anthropic", RouteAnthropicRawPredict},
-		{"eu.anthropic.claude-fable-5-2-v1:0", "claude-fable-5-2", "global", "anthropic", RouteAnthropicRawPredict},
-		{"anthropic.claude-opus-4-8", "claude-opus-4-8", "global", "anthropic", RouteAnthropicRawPredict},
-		{"anthropic.claude-opus-4-7", "claude-opus-4-7", "global", "anthropic", RouteAnthropicRawPredict},
-		{"us.anthropic.claude-opus-4-6-v1:0", "claude-opus-4-6", "global", "anthropic", RouteAnthropicRawPredict},
-		{"us.anthropic.claude-sonnet-4-6", "claude-sonnet-4-6", "global", "anthropic", RouteAnthropicRawPredict},
-		{"us.anthropic.claude-opus-4-5-20251101-v1%3A0", "claude-opus-4-5@20251101", "global", "anthropic", RouteAnthropicRawPredict},
-		{"anthropic.claude-sonnet-4-5-20250929-v1:0", "claude-sonnet-4-5@20250929", "global", "anthropic", RouteAnthropicRawPredict},
-		{"anthropic.claude-haiku-4-5-20251001-v1:0", "claude-haiku-4-5@20251001", "global", "anthropic", RouteAnthropicRawPredict},
-		{"anthropic.claude-opus-4-1-20250805-v1:0", "claude-opus-4-1@20250805", "global", "anthropic", RouteAnthropicRawPredict},
-		{"us.anthropic.claude-opus-4", "claude-opus-4-6", "global", "anthropic", RouteAnthropicRawPredict},
-		{"anthropic.claude-opus-4-20250514-v1:0", "claude-opus-4@20250514", "global", "anthropic", RouteAnthropicRawPredict},
-		{"us.anthropic.claude-sonnet-4", "claude-sonnet-4-6", "global", "anthropic", RouteAnthropicRawPredict},
-		{"us.anthropic.claude-sonnet-4-20250514-v1%3A0", "claude-sonnet-4@20250514", "global", "anthropic", RouteAnthropicRawPredict},
-		{"us.anthropic.claude-3-5-sonnet-20241022-v2:0", "claude-3-5-sonnet@20241022", "global", "anthropic", RouteAnthropicRawPredict},
-		// OpenAI GPT-6 verbatim
-		{"gpt-6.2-astra", "gpt-6.2-astra", "global", "openai", RouteOpenAIResponses},
-		{"gpt-6.2-sol", "gpt-6.2-sol", "global", "openai", RouteOpenAIResponses},
-		{"gpt-6.1-sol", "gpt-6.1-sol", "global", "openai", RouteOpenAIResponses},
-		{"gpt-6.1-terra", "gpt-6.1-terra", "global", "openai", RouteOpenAIResponses},
-		{"gpt-6-astra", "gpt-6-astra", "global", "openai", RouteOpenAIResponses},
-		{"gpt-6-luna", "gpt-6-luna", "global", "openai", RouteOpenAIResponses},
-		// OpenAI prior-gen frontier reasoning -> gpt-6.2-astra
-		{"o1", "gpt-6.2-astra", "global", "openai", RouteOpenAIResponses},
-		{"o1-pro", "gpt-6.2-astra", "global", "openai", RouteOpenAIResponses},
-		{"o3", "gpt-6.2-astra", "global", "openai", RouteOpenAIResponses},
-		{"o3-pro", "gpt-6.2-astra", "global", "openai", RouteOpenAIResponses},
-		{"gpt-5-pro", "gpt-6.2-astra", "global", "openai", RouteOpenAIResponses},
-		{"gpt-5.2-pro", "gpt-6.2-astra", "global", "openai", RouteOpenAIResponses},
-		{"gpt-5-codex", "gpt-6.2-astra", "global", "openai", RouteOpenAIResponses},
-		// OpenAI prior-gen flagship -> gpt-6.1-sol
-		{"gpt-4o", "gpt-6.1-sol", "global", "openai", RouteOpenAIResponses},
-		{"gpt-4.1", "gpt-6.1-sol", "global", "openai", RouteOpenAIResponses},
-		{"gpt-4-turbo", "gpt-6.1-sol", "global", "openai", RouteOpenAIResponses},
-		{"gpt-5", "gpt-6.1-sol", "global", "openai", RouteOpenAIResponses},
-		{"gpt-5.1", "gpt-6.1-sol", "global", "openai", RouteOpenAIResponses},
-		{"gpt-5.2", "gpt-6.1-sol", "global", "openai", RouteOpenAIResponses},
-		{"o3-mini", "gpt-6.1-sol", "global", "openai", RouteOpenAIResponses},
-		{"o4-mini", "gpt-6.1-sol", "global", "openai", RouteOpenAIResponses},
-		// OpenAI fast mini/nano -> gpt-6-luna
-		{"gpt-4o-mini", "gpt-6-luna", "global", "openai", RouteOpenAIResponses},
-		{"gpt-4.1-mini", "gpt-6-luna", "global", "openai", RouteOpenAIResponses},
-		{"gpt-4.1-nano", "gpt-6-luna", "global", "openai", RouteOpenAIResponses},
-		{"gpt-5-mini", "gpt-6-luna", "global", "openai", RouteOpenAIResponses},
-		{"gpt-5-nano", "gpt-6-luna", "global", "openai", RouteOpenAIResponses},
-		{"gpt-35-turbo", "gpt-6-luna", "global", "openai", RouteOpenAIResponses},
-		{"gpt-3.5-turbo", "gpt-6-luna", "global", "openai", RouteOpenAIResponses},
+		// Anthropic 5.x & 4.x with all cross-region prefixes (preserving geo-residency) and -v1/-v2/:0 suffixes
+		{"us.anthropic.claude-opus-5-5-v1:0", "claude-opus-5-5", "us-central1", "anthropic", RouteAnthropicRawPredict, true},
+		{"eu.anthropic.claude-sonnet-5-5-v2:0", "claude-sonnet-5-5", "europe-west4", "anthropic", RouteAnthropicRawPredict, true},
+		{"apac.anthropic.claude-haiku-5-5", "claude-haiku-5-5", "asia-southeast1", "anthropic", RouteAnthropicRawPredict, true},
+		{"global.anthropic.claude-opus-5-v1:0", "claude-opus-5", "global", "anthropic", RouteAnthropicRawPredict, true},
+		{"anthropic.claude-sonnet-5", "claude-sonnet-5", "global", "anthropic", RouteAnthropicRawPredict, true},
+		{"anthropic.claude-fable-5", "claude-fable-5", "global", "anthropic", RouteAnthropicRawPredict, true},
+		{"us.anthropic.claude-fable-5-1:0", "claude-fable-5-1", "us-central1", "anthropic", RouteAnthropicRawPredict, true},
+		{"eu.anthropic.claude-fable-5-2-v1:0", "claude-fable-5-2", "europe-west4", "anthropic", RouteAnthropicRawPredict, true},
+		{"anthropic.claude-opus-4-8", "claude-opus-4-8", "global", "anthropic", RouteAnthropicRawPredict, true},
+		{"anthropic.claude-opus-4-7", "claude-opus-4-7", "global", "anthropic", RouteAnthropicRawPredict, true},
+		{"us.anthropic.claude-opus-4-6-v1:0", "claude-opus-4-6", "us-central1", "anthropic", RouteAnthropicRawPredict, true},
+		{"us.anthropic.claude-sonnet-4-6", "claude-sonnet-4-6", "us-central1", "anthropic", RouteAnthropicRawPredict, true},
+		{"us.anthropic.claude-opus-4-5-20251101-v1%3A0", "claude-opus-4-5@20251101", "us-central1", "anthropic", RouteAnthropicRawPredict, true},
+		{"anthropic.claude-sonnet-4-5-20250929-v1:0", "claude-sonnet-4-5@20250929", "global", "anthropic", RouteAnthropicRawPredict, true},
+		{"anthropic.claude-haiku-4-5-20251001-v1:0", "claude-haiku-4-5@20251001", "global", "anthropic", RouteAnthropicRawPredict, true},
+		{"anthropic.claude-opus-4-1-20250805-v1:0", "claude-opus-4-1@20250805", "global", "anthropic", RouteAnthropicRawPredict, true},
+		{"us.anthropic.claude-opus-4", "claude-opus-4-6", "us-central1", "anthropic", RouteAnthropicRawPredict, true},
+		{"anthropic.claude-opus-4-20250514-v1:0", "claude-opus-4@20250514", "global", "anthropic", RouteAnthropicRawPredict, true},
+		{"us.anthropic.claude-sonnet-4", "claude-sonnet-4-6", "us-central1", "anthropic", RouteAnthropicRawPredict, true},
+		{"us.anthropic.claude-sonnet-4-20250514-v1%3A0", "claude-sonnet-4@20250514", "us-central1", "anthropic", RouteAnthropicRawPredict, true},
+		{"us.anthropic.claude-3-5-sonnet-20241022-v2:0", "claude-3-5-sonnet@20241022", "us-central1", "anthropic", RouteAnthropicRawPredict, true},
+		// OpenAI GPT-6 verbatim (matching weights, unmapped pass-through)
+		{"gpt-6.2-astra", "gpt-6.2-astra", "global", "openai", RouteOpenAIResponses, false},
+		{"gpt-6.2-sol", "gpt-6.2-sol", "global", "openai", RouteOpenAIResponses, false},
+		{"gpt-6.1-sol", "gpt-6.1-sol", "global", "openai", RouteOpenAIResponses, false},
+		{"gpt-6.1-terra", "gpt-6.1-terra", "global", "openai", RouteOpenAIResponses, false},
+		{"gpt-6-astra", "gpt-6-astra", "global", "openai", RouteOpenAIResponses, false},
+		{"gpt-6-luna", "gpt-6-luna", "global", "openai", RouteOpenAIResponses, false},
 		// Bedrock OpenAI open-weight MaaS
-		{"openai.gpt-oss-120b", "openai/gpt-oss-120b-maas", "global", "openai", RouteOpenAIMaaS},
-		{"us.openai.gpt-oss-120b-1:0", "openai/gpt-oss-120b-maas", "global", "openai", RouteOpenAIMaaS},
-		{"eu.openai.gpt-oss-20b-1%3A0", "openai/gpt-oss-20b-maas", "global", "openai", RouteOpenAIMaaS},
+		{"openai.gpt-oss-120b", "openai/gpt-oss-120b-maas", "global", "openai", RouteOpenAIMaaS, true},
+		{"us.openai.gpt-oss-120b-1:0", "openai/gpt-oss-120b-maas", "us-central1", "openai", RouteOpenAIMaaS, true},
+		{"eu.openai.gpt-oss-20b-1%3A0", "openai/gpt-oss-20b-maas", "europe-west4", "openai", RouteOpenAIMaaS, true},
+		{"apac.openai.gpt-oss-20b-1:0", "openai/gpt-oss-20b-maas", "asia-southeast1", "openai", RouteOpenAIMaaS, true},
 	}
 	for _, tc := range tier2Cases {
 		rt, err := liveCfg.ResolveRoute(tc.input)
 		if err != nil {
 			t.Fatalf("Tier 2 ResolveRoute(%q) err: %v", tc.input, err)
 		}
-		if rt.ModelName != tc.wantModel || rt.Location != tc.wantLoc || rt.Publisher != tc.wantPub || rt.Mode != tc.wantMode {
-			t.Errorf("Tier 2 ResolveRoute(%q) = %+v, want model=%q loc=%q pub=%q mode=%q", tc.input, rt, tc.wantModel, tc.wantLoc, tc.wantPub, tc.wantMode)
+		if rt.ModelName != tc.wantModel || rt.Location != tc.wantLoc || rt.Publisher != tc.wantPub || rt.Mode != tc.wantMode || rt.Mapped != tc.wantMapped {
+			t.Errorf("Tier 2 ResolveRoute(%q) = %+v, want model=%q loc=%q pub=%q mode=%q mapped=%v", tc.input, rt, tc.wantModel, tc.wantLoc, tc.wantPub, tc.wantMode, tc.wantMapped)
+		}
+	}
+
+	// Tier 2 Opt-In OpenAI Upgrade Map: MUST fail closed by default (EnableOpenAIUpgradeMap == false)
+	// and ONLY resolve when EnableOpenAIUpgradeMap == true (always with Mapped == true).
+	upgradeCfg := testConfig()
+	upgradeCfg.EnableOpenAIUpgradeMap = true
+	openAIUpgradeCases := []struct {
+		input     string
+		wantModel string
+	}{
+		// OpenAI prior-gen frontier reasoning -> gpt-6.2-astra
+		{"o1", "gpt-6.2-astra"},
+		{"o1-pro", "gpt-6.2-astra"},
+		{"o3", "gpt-6.2-astra"},
+		{"o3-pro", "gpt-6.2-astra"},
+		{"gpt-5-pro", "gpt-6.2-astra"},
+		{"gpt-5.2-pro", "gpt-6.2-astra"},
+		{"gpt-5-codex", "gpt-6.2-astra"},
+		// OpenAI prior-gen flagship -> gpt-6.1-sol
+		{"gpt-4o", "gpt-6.1-sol"},
+		{"gpt-4.1", "gpt-6.1-sol"},
+		{"gpt-4-turbo", "gpt-6.1-sol"},
+		{"gpt-5", "gpt-6.1-sol"},
+		{"gpt-5.1", "gpt-6.1-sol"},
+		{"gpt-5.2", "gpt-6.1-sol"},
+		{"o3-mini", "gpt-6.1-sol"},
+		{"o4-mini", "gpt-6.1-sol"},
+		// OpenAI fast mini/nano -> gpt-6-luna
+		{"gpt-4o-mini", "gpt-6-luna"},
+		{"gpt-4.1-mini", "gpt-6-luna"},
+		{"gpt-4.1-nano", "gpt-6-luna"},
+		{"gpt-5-mini", "gpt-6-luna"},
+		{"gpt-5-nano", "gpt-6-luna"},
+		{"gpt-35-turbo", "gpt-6-luna"},
+		{"gpt-3.5-turbo", "gpt-6-luna"},
+	}
+	for _, tc := range openAIUpgradeCases {
+		if _, err := liveCfg.ResolveRoute(tc.input); err == nil {
+			t.Errorf("default ResolveRoute(%q) succeeded, want fail-closed Unsupported error", tc.input)
+		} else {
+			var de *errmap.DomainError
+			if !errors.As(err, &de) || de.Origin != errmap.OriginBridgeSemanticStrict {
+				t.Errorf("default ResolveRoute(%q) err = %v, want OriginBridgeSemanticStrict", tc.input, err)
+			} else if !strings.Contains(de.Message, EnvEnableOpenAIUpgradeMap) || !strings.Contains(de.Message, "MODEL_ROUTING_MAP") {
+				t.Errorf("default ResolveRoute(%q) message missing opt-in hints: %q", tc.input, de.Message)
+			}
+		}
+		rt, err := upgradeCfg.ResolveRoute(tc.input)
+		if err != nil {
+			t.Fatalf("opt-in ResolveRoute(%q) err: %v", tc.input, err)
+		}
+		if rt.ModelName != tc.wantModel || rt.Location != "global" || rt.Publisher != "openai" || rt.Mode != RouteOpenAIResponses || !rt.Mapped {
+			t.Errorf("opt-in ResolveRoute(%q) = %+v, want model=%q global openai openai_responses mapped=true", tc.input, rt, tc.wantModel)
 		}
 	}
 
@@ -345,10 +376,21 @@ func TestPublishedModelCatalogDocSync(t *testing.T) {
 	}
 
 	entries := PublishedCatalogEntries()
-	if len(entries) < 40 {
-		t.Fatalf("expected >=40 published catalog entries, got %d", len(entries))
+	upgradeEntries := OpenAIUpgradeCatalogEntries()
+	if len(entries) < 28 {
+		t.Fatalf("expected >=28 default published catalog entries, got %d", len(entries))
 	}
-	for _, entry := range entries {
+	if len(upgradeEntries) < 22 {
+		t.Fatalf("expected >=22 opt-in OpenAI upgrade catalog entries, got %d", len(upgradeEntries))
+	}
+	if !strings.Contains(doc, EnvEnableOpenAIUpgradeMap) {
+		t.Errorf("%s must document %s", docPath, EnvEnableOpenAIUpgradeMap)
+	}
+	if !strings.Contains(doc, HeaderBridgeResolvedModel) {
+		t.Errorf("%s must document %s", docPath, HeaderBridgeResolvedModel)
+	}
+	allEntries := append(entries, upgradeEntries...)
+	for _, entry := range allEntries {
 		if !strings.Contains(doc, "`"+entry.GCPModel+"`") {
 			t.Errorf("PublishedCatalogEntries GCPModel %q (for %q) missing from %s", entry.GCPModel, entry.Pattern, docPath)
 		}
@@ -492,7 +534,7 @@ func TestBedrockConverseAndEventStreamCRC32(t *testing.T) {
 		t.Fatalf("unexpected invalid guardrail error response: code=%d hdr=%v body=%s", rrBad.Code, rrBad.Header(), rrBad.Body.String())
 	}
 
-	// 3. ConverseStream on Anthropic Claude 5.5 -> StreamRawPredict (global) translated to exact EventStream CRC32 frames
+	// 3. ConverseStream on Anthropic Claude 5.5 (us. prefix -> us-central1) -> StreamRawPredict translated to exact EventStream CRC32 frames
 	streamReq := httptest.NewRequest(http.MethodPost, "/model/us.anthropic.claude-sonnet-5-5/converse-stream", strings.NewReader(`{"messages":[{"role":"user","content":[{"text":"Count"}]}]}`))
 	streamRR := httptest.NewRecorder()
 	if err := h.HandleError(streamRR, streamReq); err != nil {
@@ -501,7 +543,7 @@ func TestBedrockConverseAndEventStreamCRC32(t *testing.T) {
 	if streamRR.Code != http.StatusOK || !strings.Contains(streamRR.Header().Get("Content-Type"), protocol.ContentTypeEventStream) {
 		t.Fatalf("unexpected stream headers: code=%d ct=%q", streamRR.Code, streamRR.Header().Get("Content-Type"))
 	}
-	if mem.LastRawReq == nil || mem.LastRawReq.Location != "global" || !strings.HasSuffix(mem.LastRawReq.TargetModelPath, "/publishers/anthropic/models/claude-sonnet-5-5") {
+	if mem.LastRawReq == nil || mem.LastRawReq.Location != "us-central1" || !strings.HasSuffix(mem.LastRawReq.TargetModelPath, "/locations/us-central1/publishers/anthropic/models/claude-sonnet-5-5") {
 		t.Fatalf("ConverseStream claude-sonnet-5-5 routed to wrong target: %+v", mem.LastRawReq)
 	}
 	frames := decodeAllEventStreamFrames(t, streamRR.Body.Bytes())
@@ -526,13 +568,13 @@ func TestBedrockConverseAndEventStreamCRC32(t *testing.T) {
 		t.Fatalf("unexpected Gemini 4 GenerateRequest: %+v", mem.LastGenerateReq)
 	}
 
-	// 5. Converse with Bedrock OpenAI MaaS (openai.gpt-oss-120b-1:0) -> OpenAIMaaSChatCompletions on global
+	// 5. Converse with Bedrock OpenAI MaaS (us.openai.gpt-oss-120b-1:0) -> OpenAIMaaSChatCompletions on us-central1
 	maasReq := httptest.NewRequest(http.MethodPost, "/model/us.openai.gpt-oss-120b-1%3A0/converse", strings.NewReader(`{"messages":[{"role":"user","content":[{"text":"hello oss"}]}]}`))
 	maasRR := httptest.NewRecorder()
 	if err := h.HandleError(maasRR, maasReq); err != nil {
 		t.Fatalf("Bedrock Converse(gpt-oss-120b): %v", err)
 	}
-	if mem.LastOpenAIMaaSReq == nil || mem.LastOpenAIMaaSReq.Location != "global" || mem.LastOpenAIMaaSReq.ModelName != "openai/gpt-oss-120b-maas" {
+	if mem.LastOpenAIMaaSReq == nil || mem.LastOpenAIMaaSReq.Location != "us-central1" || mem.LastOpenAIMaaSReq.ModelName != "openai/gpt-oss-120b-maas" {
 		t.Fatalf("unexpected OpenAI MaaS request: %+v", mem.LastOpenAIMaaSReq)
 	}
 
@@ -613,7 +655,11 @@ func TestAzureOpenAISSEEmbeddingsResponsesAndModelArmorBlocks(t *testing.T) {
 	}
 	h := NewHandler(cfg, mem)
 
-	// 1. AOAI Streaming Chat Completions (gpt-4o -> gpt-6.1-sol via /publishers/openai/v1/responses)
+	upgradeCfg := cfg
+	upgradeCfg.EnableOpenAIUpgradeMap = true
+	hUpgrade := NewHandler(upgradeCfg, mem)
+
+	// 1. AOAI Streaming Chat Completions (opt-in gpt-4o -> gpt-6.1-sol via /publishers/openai/v1/responses + X-Bridge-Resolved-Model)
 	sseReq := httptest.NewRequest(http.MethodPost, "/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21", strings.NewReader(`{
 		"messages":[{"role":"system","content":"Be brief"},{"role":"user","content":"hello"}],
 		"max_completion_tokens": 128,
@@ -621,8 +667,11 @@ func TestAzureOpenAISSEEmbeddingsResponsesAndModelArmorBlocks(t *testing.T) {
 		"stream_options":{"include_usage":true}
 	}`))
 	sseRR := httptest.NewRecorder()
-	if err := h.HandleError(sseRR, sseReq); err != nil {
+	if err := hUpgrade.HandleError(sseRR, sseReq); err != nil {
 		t.Fatalf("AOAI SSE: %v", err)
+	}
+	if got := sseRR.Header().Get(HeaderBridgeResolvedModel); got != "gpt-6.1-sol" {
+		t.Fatalf("AOAI opt-in gpt-4o SSE X-Bridge-Resolved-Model = %q, want gpt-6.1-sol", got)
 	}
 	bodyStr := sseRR.Body.String()
 	if !strings.Contains(sseRR.Header().Get("Content-Type"), "text/event-stream") || !strings.HasSuffix(bodyStr, "data: [DONE]\n\n") || !strings.Contains(bodyStr, "memory-openai-stream") && !strings.Contains(bodyStr, "openai-stream") {
@@ -637,7 +686,7 @@ func TestAzureOpenAISSEEmbeddingsResponsesAndModelArmorBlocks(t *testing.T) {
 		t.Fatalf("unexpected translated OpenAI Responses body: %+v", sentOAI)
 	}
 
-	// 2. AOAI Non-streaming Chat Completions with function calling via OpenAI Responses
+	// 2. AOAI Non-streaming Chat Completions with function calling via OpenAI Responses (opt-in gpt-4o-mini -> gpt-6-luna)
 	mem.OpenAIResponsesFn = func(_ context.Context, req OpenAIResponsesRequest) (*RawPredictResponse, error) {
 		raw, _ := json.Marshal(map[string]any{
 			"id":     "resp_fc_1",
@@ -658,8 +707,11 @@ func TestAzureOpenAISSEEmbeddingsResponsesAndModelArmorBlocks(t *testing.T) {
 		"response_format":{"type":"json_object"}
 	}`))
 	fcRR := httptest.NewRecorder()
-	if err := h.HandleError(fcRR, fcReq); err != nil {
+	if err := hUpgrade.HandleError(fcRR, fcReq); err != nil {
 		t.Fatalf("AOAI /v1/chat/completions tool call err: %v", err)
+	}
+	if got := fcRR.Header().Get(HeaderBridgeResolvedModel); got != "gpt-6-luna" {
+		t.Fatalf("AOAI opt-in gpt-4o-mini X-Bridge-Resolved-Model = %q, want gpt-6-luna", got)
 	}
 	var fcDoc struct {
 		Choices []struct {
@@ -748,9 +800,9 @@ func TestAzureOpenAISSEEmbeddingsResponsesAndModelArmorBlocks(t *testing.T) {
 	}
 
 	// Non-embedding model passed to /embeddings MUST fail cleanly with 400 ValidationException.
-	badEmbErr := h.HandleError(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/openai/deployments/gpt-4o/embeddings?api-version=2024-06-01", strings.NewReader(`{"input":"hi"}`)))
+	badEmbErr := h.HandleError(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/openai/deployments/gpt-6.1-sol/embeddings?api-version=2024-06-01", strings.NewReader(`{"input":"hi"}`)))
 	if badEmbErr == nil || errmap.NormalizeDomainError(badEmbErr).HTTPStatus != http.StatusBadRequest {
-		t.Fatalf("expected 400 validation error for gpt-4o on /embeddings, got %v", badEmbErr)
+		t.Fatalf("expected 400 validation error for gpt-6.1-sol on /embeddings, got %v", badEmbErr)
 	}
 
 	// 6. Uniform Model Armor Pre-Prompt Sanitization BEFORE ALL 4 Route Modes -> ZERO Vertex calls!
@@ -780,7 +832,7 @@ func TestAzureOpenAISSEEmbeddingsResponsesAndModelArmorBlocks(t *testing.T) {
 	}
 
 	// (b) OpenAI /v1/responses (via AOAI /chat/completions AND /openai/v1/responses)
-	aoaiBlkReq := httptest.NewRequest(http.MethodPost, "/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21", strings.NewReader(`{"messages":[{"role":"user","content":"`+injection+`"}]}`))
+	aoaiBlkReq := httptest.NewRequest(http.MethodPost, "/openai/deployments/gpt-6.1-sol/chat/completions?api-version=2024-10-21", strings.NewReader(`{"messages":[{"role":"user","content":"`+injection+`"}]}`))
 	aoaiBlkRR := httptest.NewRecorder()
 	if err := h.HandleError(aoaiBlkRR, aoaiBlkReq); err != nil {
 		t.Fatalf("AOAI chat block err: %v", err)
@@ -907,7 +959,7 @@ func TestThreeAuthModesAndCPGuardThroughPipeline(t *testing.T) {
 	}
 
 	// 2. FEDERATED_PRINCIPAL with STS Broker + JWKS Bearer + Bedrock SigV4 + CPGuard
-	secret := []byte("e2e-test-hmac-secret")
+	secret := []byte("e2e-test-hmac-secret-0123456789abcdef")
 	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
 		TestHMACSecret:   secret,
 		TestHMACKeyID:    "e2e-test-key",
@@ -1048,7 +1100,7 @@ func TestThreeAuthModesAndCPGuardThroughPipeline(t *testing.T) {
 	}
 	defer func() { _ = pHMAC.Telemetry.Shutdown(t.Context()) }()
 
-	aoaiHMACReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8092/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21", strings.NewReader(`{"messages":[{"role":"user","content":"hi"}]}`))
+	aoaiHMACReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8092/openai/deployments/gpt-6.1-sol/chat/completions?api-version=2024-10-21", strings.NewReader(`{"messages":[{"role":"user","content":"hi"}]}`))
 	aoaiHMACReq.Header.Set("Content-Type", "application/json")
 	aoaiHMACReq.Header.Set("api-key", "aoai-hmac-key")
 	aoaiHMACRR := httptest.NewRecorder()
@@ -1072,7 +1124,7 @@ func TestVertexBackendHTTPFallback429SanitizationAndPublishers(t *testing.T) {
 			_, _ = w.Write([]byte(`{"sanitizationResult":{"filterMatchState":"NO_MATCH_FOUND"}}`))
 			return
 		}
-		if strings.Contains(r.URL.Path, "/locations/global/publishers/anthropic/models/") && strings.HasSuffix(r.URL.Path, ":streamRawPredict") {
+		if strings.Contains(r.URL.Path, "/locations/us-central1/publishers/anthropic/models/") && strings.HasSuffix(r.URL.Path, ":streamRawPredict") {
 			anthropicHits.Add(1)
 			// Multi-line SSE data payload to verify readSSEEvents buffers multi-line data cleanly!
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -1210,7 +1262,7 @@ func TestVertexBackendHTTPFallback429SanitizationAndPublishers(t *testing.T) {
 		t.Fatalf("429 leaked internal details: %s", rr429.Body.String())
 	}
 
-	// 3. Anthropic multi-line SSE :streamRawPredict on global -> Bedrock ConverseStream EventStream
+	// 3. Anthropic multi-line SSE :streamRawPredict on us-central1 (us. prefix) -> Bedrock ConverseStream EventStream
 	anthReq := httptest.NewRequest(http.MethodPost, "/model/us.anthropic.claude-sonnet-4-6/converse-stream", strings.NewReader(`{"messages":[{"role":"user","content":[{"text":"hi"}]}]}`)).WithContext(ctx)
 	anthRR := httptest.NewRecorder()
 	if err := h.HandleError(anthRR, anthReq); err != nil {
@@ -1225,7 +1277,7 @@ func TestVertexBackendHTTPFallback429SanitizationAndPublishers(t *testing.T) {
 	}
 
 	// 4. OpenAI /publishers/openai/v1/responses multi-line SSE -> AOAI /chat/completions SSE + [DONE]
-	oaiSSEReq := httptest.NewRequest(http.MethodPost, "/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21", strings.NewReader(`{"messages":[{"role":"user","content":"hi"}],"stream":true}`)).WithContext(ctx)
+	oaiSSEReq := httptest.NewRequest(http.MethodPost, "/openai/deployments/gpt-6.1-sol/chat/completions?api-version=2024-10-21", strings.NewReader(`{"messages":[{"role":"user","content":"hi"}],"stream":true}`)).WithContext(ctx)
 	oaiSSERR := httptest.NewRecorder()
 	if err := h.HandleError(oaiSSERR, oaiSSEReq); err != nil {
 		t.Fatalf("OpenAI Responses HTTP SSE err: %v", err)
@@ -1386,7 +1438,7 @@ func TestSecretProviderFromEnvAndVerifiedHMACPipeline(t *testing.T) {
 	defer func() { _ = p.Telemetry.Shutdown(t.Context()) }()
 
 	// AOAI api-key -> 200 OK
-	aoaiReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8092/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21", strings.NewReader(`{"messages":[{"role":"user","content":"hi"}]}`))
+	aoaiReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8092/openai/deployments/gpt-6.1-sol/chat/completions?api-version=2024-10-21", strings.NewReader(`{"messages":[{"role":"user","content":"hi"}]}`))
 	aoaiReq.Header.Set("Content-Type", "application/json")
 	aoaiReq.Header.Set("api-key", "aoai-valid-key-999")
 	aoaiRR := httptest.NewRecorder()
@@ -1420,7 +1472,7 @@ func TestSecretProviderFromEnvAndVerifiedHMACPipeline(t *testing.T) {
 }
 
 func TestStage1Iter2ProtocolAndStreamRegressions(t *testing.T) {
-	// 1. Converse with Claude MUST target publishers/anthropic/models/claude-sonnet-4-6 on global (NEVER silently override to Gemini!).
+	// 1. Converse with us. Claude MUST target publishers/anthropic/models/claude-sonnet-4-6 on us-central1 (NEVER silently override to Gemini or global!).
 	mem := NewMemoryBackend()
 	h := NewHandler(testConfig(), mem)
 	convReq := httptest.NewRequest(http.MethodPost, "/model/us.anthropic.claude-sonnet-4/converse", strings.NewReader(`{"messages":[{"role":"user","content":[{"text":"hi"}]}]}`))
@@ -1431,8 +1483,8 @@ func TestStage1Iter2ProtocolAndStreamRegressions(t *testing.T) {
 	if mem.LastGenerateReq != nil {
 		t.Fatalf("Claude Converse must never hit GenerateContent, got %+v", mem.LastGenerateReq)
 	}
-	if mem.LastRawReq == nil || mem.LastRawReq.Location != "global" || !strings.HasSuffix(mem.LastRawReq.TargetModelPath, "/locations/global/publishers/anthropic/models/claude-sonnet-4-6") {
-		t.Fatalf("expected Converse TargetModelPath to target global claude-sonnet-4-6, got %+v", mem.LastRawReq)
+	if mem.LastRawReq == nil || mem.LastRawReq.Location != "us-central1" || !strings.HasSuffix(mem.LastRawReq.TargetModelPath, "/locations/us-central1/publishers/anthropic/models/claude-sonnet-4-6") {
+		t.Fatalf("expected Converse TargetModelPath to target us-central1 claude-sonnet-4-6, got %+v", mem.LastRawReq)
 	}
 
 	// 2. InvokeModelWithResponseStream on embedding model -> 400 ValidationException.
@@ -1499,7 +1551,7 @@ func TestStage1Iter2ProtocolAndStreamRegressions(t *testing.T) {
 	}
 
 	// OpenAI Responses mid-stream error
-	respErrReq := httptest.NewRequest(http.MethodPost, "/openai/deployments/gpt-4o/responses?api-version=2025-03-01-preview", strings.NewReader(`{"input":"hi","stream":true}`))
+	respErrReq := httptest.NewRequest(http.MethodPost, "/openai/deployments/gpt-6.1-sol/responses?api-version=2025-03-01-preview", strings.NewReader(`{"input":"hi","stream":true}`))
 	respErrRR := httptest.NewRecorder()
 	if err := hErr.HandleError(respErrRR, respErrReq); err != nil {
 		t.Fatalf("AOAI responses mid-stream err: %v", err)
@@ -1520,7 +1572,7 @@ func (s *captureGenAIAuditSink) Emit(_ context.Context, rec audit.Record) error 
 }
 
 func TestGenAIWorkloadPassthroughExplicitBearerAuditAndRejection(t *testing.T) {
-	secret := []byte("e2e-test-hmac-secret")
+	secret := []byte("e2e-test-hmac-secret-0123456789abcdef")
 	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
 		TestHMACSecret:   secret,
 		TestHMACKeyID:    "e2e-test-key",
@@ -1596,7 +1648,7 @@ func TestGenAIWorkloadPassthroughExplicitBearerAuditAndRejection(t *testing.T) {
 }
 
 func TestGenAIWorkloadPassthroughActorTokenPlusForgedBearerFailsClosed(t *testing.T) {
-	secret := []byte("e2e-test-hmac-secret")
+	secret := []byte("e2e-test-hmac-secret-0123456789abcdef")
 	jwks, err := auth.NewJWKSVerifier(auth.JWKSVerifierConfig{
 		TestHMACSecret:   secret,
 		TestHMACKeyID:    "e2e-test-key",
@@ -1658,7 +1710,7 @@ func TestGenAIWorkloadPassthroughActorTokenPlusForgedBearerFailsClosed(t *testin
 		}
 	}
 
-	reqTabOK := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8092/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21", strings.NewReader(`{"messages":[{"role":"user","content":"hi"}]}`))
+	reqTabOK := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8092/openai/deployments/gpt-6.1-sol/chat/completions?api-version=2024-10-21", strings.NewReader(`{"messages":[{"role":"user","content":"hi"}]}`))
 	reqTabOK.Header.Set("Content-Type", "application/json")
 	reqTabOK.Header.Set("Authorization", "Bearer\t"+actorTok)
 	rrTabOK := httptest.NewRecorder()
@@ -1697,7 +1749,7 @@ func TestGenAIMultiAuthHeaderAndAOAIStreamSanitization(t *testing.T) {
 	}
 	defer func() { _ = p.Telemetry.Shutdown(t.Context()) }()
 
-	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8092/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21", strings.NewReader(`{"messages":[{"role":"user","content":"hi"}]}`))
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8092/openai/deployments/gpt-6.1-sol/chat/completions?api-version=2024-10-21", strings.NewReader(`{"messages":[{"role":"user","content":"hi"}]}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Add("Authorization", "Custom dummy")
 	req.Header.Add("Authorization", "Bearer forged.bad.jwt")
@@ -1713,7 +1765,7 @@ func TestGenAIMultiAuthHeaderAndAOAIStreamSanitization(t *testing.T) {
 		oaiStreamErr:  fmt.Errorf("rpc error: code = Unavailable desc = upstream vertex /home/internal/secret/path failed\ngoroutine 99 [running]:\nruntime/debug.Stack()"),
 	}
 	hErr := NewHandler(testConfig(), errBackend)
-	streamReq := httptest.NewRequest(http.MethodPost, "/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21", strings.NewReader(`{"messages":[{"role":"user","content":"hi"}],"stream":true}`))
+	streamReq := httptest.NewRequest(http.MethodPost, "/openai/deployments/gpt-6.1-sol/chat/completions?api-version=2024-10-21", strings.NewReader(`{"messages":[{"role":"user","content":"hi"}],"stream":true}`))
 	streamRR := httptest.NewRecorder()
 	if err := hErr.HandleError(streamRR, streamReq); err != nil {
 		t.Fatalf("AOAI chat stream mid-stream err: %v", err)
@@ -1788,5 +1840,436 @@ func TestBedrockEmbedDimensionsValidation(t *testing.T) {
 	}
 	if mem.VertexCalls.Load() != 0 {
 		t.Fatalf("expected 0 backend calls for invalid dimensions, got %d", mem.VertexCalls.Load())
+	}
+}
+
+func TestPriorGenOpenAIFailsClosedByDefaultAndResolvedModelHeader(t *testing.T) {
+	// 1. Default runtime configuration MUST fail closed for prior-gen OpenAI models
+	// (o1, o3, gpt-4o, gpt-4o-mini, etc.) across ChatCompletions, Responses, and Bedrock InvokeModel/Converse.
+	defaultCfg, err := LoadConfigFromLookup(bridgecore.Config{
+		GCPProjectID: "test-proj",
+		GCPRegion:    "us-central1",
+	}, nil)
+	if err != nil {
+		t.Fatalf("LoadConfigFromLookup(default): %v", err)
+	}
+	mem := NewMemoryBackend()
+	hDefault := NewHandler(defaultCfg, mem)
+
+	pDefault, err := bridgecore.NewPipeline(t.Context(), bridgecore.PipelineOptions{
+		Config: bridgecore.Config{
+			BridgeName: "genai-bedrock-aoai",
+			AuthMode:   auth.AuthModeWorkloadPassthrough,
+			ListenAddr: "127.0.0.1:8092",
+		},
+		OperationClassifier:  hDefault.OperationClassifier,
+		AuditTargetExtractor: ExtractAuditTarget,
+		ErrorHandler:         hDefault.HandleError,
+	})
+	if err != nil {
+		t.Fatalf("NewPipeline(default): %v", err)
+	}
+	defer func() { _ = pDefault.Telemetry.Shutdown(t.Context()) }()
+
+	for _, model := range []string{"o1", "o3", "gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-5", "gpt-3.5-turbo"} {
+		// AOAI ChatCompletions -> 404 DeploymentNotFound + bridge-semantic-strict
+		chatReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8092/openai/deployments/"+model+"/chat/completions?api-version=2024-10-21", strings.NewReader(`{"messages":[{"role":"user","content":"hi"}]}`))
+		chatReq.Header.Set("Content-Type", "application/json")
+		chatRR := httptest.NewRecorder()
+		pDefault.ServeHTTP(chatRR, chatReq)
+		if chatRR.Code != http.StatusNotFound || chatRR.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginBridgeSemanticStrict) {
+			t.Errorf("default ChatCompletions(%q) code=%d origin=%q body=%s, want 404 bridge-semantic-strict", model, chatRR.Code, chatRR.Header().Get(errmap.HeaderBridgeErrorOrigin), chatRR.Body.String())
+		}
+		if got := chatRR.Header().Get("X-Bridge-Resolved-Model"); got != "" {
+			t.Errorf("default ChatCompletions(%q) emitted unexpected X-Bridge-Resolved-Model=%q", model, got)
+		}
+
+		// AOAI Responses -> 404 DeploymentNotFound + bridge-semantic-strict
+		respReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8092/openai/v1/responses", strings.NewReader(`{"model":"`+model+`","input":"hi"}`))
+		respReq.Header.Set("Content-Type", "application/json")
+		respRR := httptest.NewRecorder()
+		pDefault.ServeHTTP(respRR, respReq)
+		if respRR.Code != http.StatusNotFound || respRR.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginBridgeSemanticStrict) {
+			t.Errorf("default Responses(%q) code=%d origin=%q body=%s, want 404 bridge-semantic-strict", model, respRR.Code, respRR.Header().Get(errmap.HeaderBridgeErrorOrigin), respRR.Body.String())
+		}
+
+		// Bedrock InvokeModel -> 400 ValidationException + bridge-semantic-strict
+		invReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8092/model/"+model+"/invoke", strings.NewReader(`{"messages":[{"role":"user","content":"hi"}]}`))
+		invReq.Header.Set("Content-Type", "application/json")
+		invRR := httptest.NewRecorder()
+		pDefault.ServeHTTP(invRR, invReq)
+		if invRR.Code != http.StatusBadRequest || invRR.Header().Get(errmap.HeaderBridgeErrorOrigin) != string(errmap.OriginBridgeSemanticStrict) {
+			t.Errorf("default InvokeModel(%q) code=%d origin=%q body=%s, want 400 bridge-semantic-strict", model, invRR.Code, invRR.Header().Get(errmap.HeaderBridgeErrorOrigin), invRR.Body.String())
+		}
+	}
+	if mem.VertexCalls.Load() != 0 {
+		t.Fatalf("expected 0 Vertex calls for default-rejected prior-gen OpenAI models, got %d", mem.VertexCalls.Load())
+	}
+
+	// 2. Direct/verbatim exact-weights models succeed by default WITHOUT emitting X-Bridge-Resolved-Model.
+	for _, tc := range []struct {
+		name string
+		path string
+		body string
+	}{
+		{"verbatim-gpt-6-luna-responses", "/openai/v1/responses", `{"model":"gpt-6-luna","input":"hi"}`},
+		{"verbatim-gpt-6.1-sol-chat", "/openai/deployments/gpt-6.1-sol/chat/completions?api-version=2024-10-21", `{"messages":[{"role":"user","content":"hi"}]}`},
+		{"direct-gemini-4-chat", "/openai/deployments/gemini-4-hydrogen/chat/completions?api-version=2024-10-21", `{"messages":[{"role":"user","content":"hi"}]}`},
+		{"direct-claude-invoke", "/model/claude-sonnet-4-6/invoke", `{"messages":[{"role":"user","content":"hi"}]}`},
+		{"direct-embed", "/openai/deployments/gemini-embedding-2/embeddings?api-version=2024-06-01", `{"input":"hi"}`},
+	} {
+		req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+		rr := httptest.NewRecorder()
+		if err := hDefault.HandleError(rr, req); err != nil {
+			t.Fatalf("%s failed: %v", tc.name, err)
+		}
+		if rr.Code != http.StatusOK {
+			t.Fatalf("%s status=%d body=%s", tc.name, rr.Code, rr.Body.String())
+		}
+		if got := rr.Header().Get("X-Bridge-Resolved-Model"); got != "" {
+			t.Errorf("%s unmapped pass-through emitted unexpected X-Bridge-Resolved-Model=%q", tc.name, got)
+		}
+	}
+
+	// 3. Published Bedrock same-family 1:1 mapping emits X-Bridge-Resolved-Model.
+	for _, tc := range []struct {
+		name      string
+		path      string
+		body      string
+		wantModel string
+	}{
+		{"bedrock-claude-converse", "/model/us.anthropic.claude-sonnet-4-6/converse", `{"messages":[{"role":"user","content":[{"text":"hi"}]}]}`, "claude-sonnet-4-6"},
+		{"bedrock-claude-invoke", "/model/anthropic.claude-sonnet-4-20250514-v1%3A0/invoke", `{"messages":[{"role":"user","content":"hi"}]}`, "claude-sonnet-4@20250514"},
+		{"bedrock-claude-converse-stream", "/model/us.anthropic.claude-sonnet-5-5/converse-stream", `{"messages":[{"role":"user","content":[{"text":"hi"}]}]}`, "claude-sonnet-5-5"},
+		{"bedrock-oss-maas-converse", "/model/us.openai.gpt-oss-120b-1%3A0/converse", `{"messages":[{"role":"user","content":[{"text":"hi"}]}]}`, "openai/gpt-oss-120b-maas"},
+	} {
+		req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+		rr := httptest.NewRecorder()
+		if err := hDefault.HandleError(rr, req); err != nil {
+			t.Fatalf("%s failed: %v", tc.name, err)
+		}
+		if got := rr.Header().Get("X-Bridge-Resolved-Model"); got != tc.wantModel {
+			t.Errorf("%s X-Bridge-Resolved-Model = %q, want %q", tc.name, got, tc.wantModel)
+		}
+	}
+
+	// 4. Explicit opt-in upgrade map (ENABLE_OPENAI_UPGRADE_MAP=true) enables prior-gen OpenAI
+	// mappings and emits X-Bridge-Resolved-Model across ChatCompletions (JSON + SSE), Responses (JSON + SSE), and Bedrock InvokeModel.
+	upgradeCfg, err := LoadConfigFromLookup(bridgecore.Config{
+		GCPProjectID: "test-proj",
+		GCPRegion:    "us-central1",
+	}, func(k string) (string, bool) {
+		if k == "ENABLE_OPENAI_UPGRADE_MAP" {
+			return "true", true
+		}
+		return "", false
+	})
+	if err != nil {
+		t.Fatalf("LoadConfigFromLookup(upgrade opt-in): %v", err)
+	}
+	hUpgrade := NewHandler(upgradeCfg, mem)
+
+	for _, tc := range []struct {
+		name      string
+		path      string
+		body      string
+		wantModel string
+	}{
+		{"optin-o1-chat", "/openai/deployments/o1/chat/completions?api-version=2024-10-21", `{"messages":[{"role":"user","content":"hi"}]}`, "gpt-6.2-astra"},
+		{"optin-o3-responses", "/openai/v1/responses", `{"model":"o3","input":"hi"}`, "gpt-6.2-astra"},
+		{"optin-gpt4o-chat-sse", "/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21", `{"messages":[{"role":"user","content":"hi"}],"stream":true}`, "gpt-6.1-sol"},
+		{"optin-gpt4o-responses-sse", "/openai/deployments/gpt-4o/responses?api-version=2025-03-01-preview", `{"input":"hi","stream":true}`, "gpt-6.1-sol"},
+		{"optin-gpt4o-invoke", "/model/gpt-4o/invoke", `{"messages":[{"role":"user","content":"hi"}]}`, "gpt-6.1-sol"},
+		{"optin-o3-invoke-stream", "/model/o3/invoke-with-response-stream", `{"messages":[{"role":"user","content":"hi"}]}`, "gpt-6.2-astra"},
+		{"optin-gpt4omini-chat", "/v1/chat/completions", `{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}`, "gpt-6-luna"},
+	} {
+		req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+		rr := httptest.NewRecorder()
+		if err := hUpgrade.HandleError(rr, req); err != nil {
+			t.Fatalf("%s failed: %v", tc.name, err)
+		}
+		if rr.Code != http.StatusOK {
+			t.Fatalf("%s status=%d body=%s", tc.name, rr.Code, rr.Body.String())
+		}
+		if got := rr.Header().Get("X-Bridge-Resolved-Model"); got != tc.wantModel {
+			t.Errorf("%s X-Bridge-Resolved-Model = %q, want %q", tc.name, got, tc.wantModel)
+		}
+	}
+
+	// 5. Explicit MODEL_ROUTING_MAP opt-in also works with ENABLE_OPENAI_UPGRADE_MAP unset and emits X-Bridge-Resolved-Model.
+	mapCfg, err := LoadConfigFromLookup(bridgecore.Config{
+		GCPProjectID: "test-proj",
+		GCPRegion:    "us-central1",
+	}, func(k string) (string, bool) {
+		if k == EnvModelRoutingMap {
+			return `{"gpt-4o":"gpt-6.1-sol","text-embedding-3-small":"gemini-embedding-2"}`, true
+		}
+		return "", false
+	})
+	if err != nil {
+		t.Fatalf("LoadConfigFromLookup(MODEL_ROUTING_MAP): %v", err)
+	}
+	hMap := NewHandler(mapCfg, mem)
+
+	mapChatRR := httptest.NewRecorder()
+	if err := hMap.HandleError(mapChatRR, httptest.NewRequest(http.MethodPost, "/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21", strings.NewReader(`{"messages":[{"role":"user","content":"hi"}]}`))); err != nil {
+		t.Fatalf("MODEL_ROUTING_MAP gpt-4o err: %v", err)
+	}
+	if got := mapChatRR.Header().Get("X-Bridge-Resolved-Model"); got != "gpt-6.1-sol" {
+		t.Errorf("MODEL_ROUTING_MAP gpt-4o X-Bridge-Resolved-Model = %q, want gpt-6.1-sol", got)
+	}
+
+	mapEmbRR := httptest.NewRecorder()
+	if err := hMap.HandleError(mapEmbRR, httptest.NewRequest(http.MethodPost, "/openai/deployments/text-embedding-3-small/embeddings?api-version=2024-06-01", strings.NewReader(`{"input":"hi"}`))); err != nil {
+		t.Fatalf("MODEL_ROUTING_MAP text-embedding-3-small err: %v", err)
+	}
+	if got := mapEmbRR.Header().Get("X-Bridge-Resolved-Model"); got != "gemini-embedding-2" {
+		t.Errorf("MODEL_ROUTING_MAP text-embedding-3-small X-Bridge-Resolved-Model = %q, want gemini-embedding-2", got)
+	}
+
+	// Unmapped o1 still fails closed even when gpt-4o is in MODEL_ROUTING_MAP.
+	if _, err := mapCfg.ResolveRoute("o1"); err == nil {
+		t.Fatalf("expected unmapped o1 to fail closed when only gpt-4o is in MODEL_ROUTING_MAP")
+	}
+
+	// 6. Malformed ENABLE_OPENAI_UPGRADE_MAP fails closed at config load.
+	if _, err := LoadConfigFromLookup(bridgecore.Config{GCPProjectID: "test-proj"}, func(k string) (string, bool) {
+		if k == "ENABLE_OPENAI_UPGRADE_MAP" {
+			return "not-a-bool", true
+		}
+		return "", false
+	}); err == nil {
+		t.Fatalf("expected malformed ENABLE_OPENAI_UPGRADE_MAP to fail")
+	}
+}
+
+func TestBedrockCrossRegionGeoResidencyRoutingAndFailover(t *testing.T) {
+	cfg := testConfig()
+
+	// 1. Regional prefixes (us., eu., apac.) MUST resolve to matching regional Vertex AI endpoints,
+	//    while global. and unprefixed IDs stay on global.
+	geoCases := []struct {
+		modelID  string
+		wantLoc  string
+		wantGeo  string
+		wantPath string
+		wantMode RouteMode
+	}{
+		{
+			modelID:  "us.anthropic.claude-sonnet-4-6",
+			wantLoc:  "us-central1",
+			wantGeo:  "us",
+			wantPath: "projects/test-proj/locations/us-central1/publishers/anthropic/models/claude-sonnet-4-6",
+			wantMode: RouteAnthropicRawPredict,
+		},
+		{
+			modelID:  "US.anthropic.claude-opus-5-5-v1:0",
+			wantLoc:  "us-central1",
+			wantGeo:  "us",
+			wantPath: "projects/test-proj/locations/us-central1/publishers/anthropic/models/claude-opus-5-5",
+			wantMode: RouteAnthropicRawPredict,
+		},
+		{
+			modelID:  "eu.anthropic.claude-sonnet-5-5-v2:0",
+			wantLoc:  "europe-west4",
+			wantGeo:  "eu",
+			wantPath: "projects/test-proj/locations/europe-west4/publishers/anthropic/models/claude-sonnet-5-5",
+			wantMode: RouteAnthropicRawPredict,
+		},
+		{
+			modelID:  "EU.anthropic.claude-3-5-sonnet-20241022-v2:0",
+			wantLoc:  "europe-west4",
+			wantGeo:  "eu",
+			wantPath: "projects/test-proj/locations/europe-west4/publishers/anthropic/models/claude-3-5-sonnet@20241022",
+			wantMode: RouteAnthropicRawPredict,
+		},
+		{
+			modelID:  "apac.anthropic.claude-haiku-5-5",
+			wantLoc:  "asia-southeast1",
+			wantGeo:  "apac",
+			wantPath: "projects/test-proj/locations/asia-southeast1/publishers/anthropic/models/claude-haiku-5-5",
+			wantMode: RouteAnthropicRawPredict,
+		},
+		{
+			modelID:  "APAC.anthropic.claude-3-7-sonnet-20250219-v1:0",
+			wantLoc:  "asia-southeast1",
+			wantGeo:  "apac",
+			wantPath: "projects/test-proj/locations/asia-southeast1/publishers/anthropic/models/claude-3-7-sonnet@20250219",
+			wantMode: RouteAnthropicRawPredict,
+		},
+		{
+			modelID:  "global.anthropic.claude-opus-5-v1:0",
+			wantLoc:  "global",
+			wantGeo:  "",
+			wantPath: "projects/test-proj/locations/global/publishers/anthropic/models/claude-opus-5",
+			wantMode: RouteAnthropicRawPredict,
+		},
+		{
+			modelID:  "anthropic.claude-sonnet-4-6",
+			wantLoc:  "global",
+			wantGeo:  "",
+			wantPath: "projects/test-proj/locations/global/publishers/anthropic/models/claude-sonnet-4-6",
+			wantMode: RouteAnthropicRawPredict,
+		},
+		{
+			modelID:  "us.openai.gpt-oss-120b-1:0",
+			wantLoc:  "us-central1",
+			wantGeo:  "us",
+			wantPath: "projects/test-proj/locations/us-central1/endpoints/openapi/chat/completions",
+			wantMode: RouteOpenAIMaaS,
+		},
+		{
+			modelID:  "eu.openai.gpt-oss-20b-1%3A0",
+			wantLoc:  "europe-west4",
+			wantGeo:  "eu",
+			wantPath: "projects/test-proj/locations/europe-west4/endpoints/openapi/chat/completions",
+			wantMode: RouteOpenAIMaaS,
+		},
+		{
+			modelID:  "apac.openai.gpt-oss-120b-1:0",
+			wantLoc:  "asia-southeast1",
+			wantGeo:  "apac",
+			wantPath: "projects/test-proj/locations/asia-southeast1/endpoints/openapi/chat/completions",
+			wantMode: RouteOpenAIMaaS,
+		},
+		{
+			modelID:  "global.openai.gpt-oss-120b-1:0",
+			wantLoc:  "global",
+			wantGeo:  "",
+			wantPath: "projects/test-proj/locations/global/endpoints/openapi/chat/completions",
+			wantMode: RouteOpenAIMaaS,
+		},
+		{
+			modelID:  "openai.gpt-oss-120b",
+			wantLoc:  "global",
+			wantGeo:  "",
+			wantPath: "projects/test-proj/locations/global/endpoints/openapi/chat/completions",
+			wantMode: RouteOpenAIMaaS,
+		},
+	}
+
+	for _, tc := range geoCases {
+		rt, err := cfg.ResolveRoute(tc.modelID)
+		if err != nil {
+			t.Fatalf("ResolveRoute(%q) unexpected error: %v", tc.modelID, err)
+		}
+		if rt.Location != tc.wantLoc || rt.ModelPath != tc.wantPath || rt.Mode != tc.wantMode || rt.GeoResidency != tc.wantGeo {
+			t.Errorf("ResolveRoute(%q) = {Location:%q GeoResidency:%q ModelPath:%q Mode:%q}, want {Location:%q GeoResidency:%q ModelPath:%q Mode:%q}",
+				tc.modelID, rt.Location, rt.GeoResidency, rt.ModelPath, rt.Mode,
+				tc.wantLoc, tc.wantGeo, tc.wantPath, tc.wantMode)
+		}
+	}
+
+	// 2. Unrecognized regional prefixes MUST fail closed (never silently downgraded to global).
+	for _, unknownGeo := range []string{
+		"ca.anthropic.claude-sonnet-4-6",
+		"us-gov.anthropic.claude-sonnet-4-6",
+		"cn.anthropic.claude-sonnet-4-6",
+		"jp.openai.gpt-oss-120b-1:0",
+		"us.gpt-4o",
+		"eu.gpt-6.1-sol",
+	} {
+		_, err := cfg.ResolveRoute(unknownGeo)
+		if err == nil {
+			t.Errorf("ResolveRoute(%q) succeeded, want fail-closed Unsupported error", unknownGeo)
+			continue
+		}
+		var de *errmap.DomainError
+		if !errors.As(err, &de) || de.Origin != errmap.OriginBridgeSemanticStrict {
+			t.Errorf("ResolveRoute(%q) error = %v, want OriginBridgeSemanticStrict", unknownGeo, err)
+		}
+	}
+
+	// 3. VertexBackend HTTP routing preserves regional URL paths and NEVER fails over outside
+	//    the caller-requested geo-residency boundary on HTTP 429.
+	var seenPaths []string
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenPaths = append(seenPaths, r.URL.Path)
+		if strings.Contains(r.URL.Path, "/locations/europe-west4/") {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", "2")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"code":429,"message":"eu primary quota exhausted"}}`))
+			return
+		}
+		if strings.Contains(r.URL.Path, "/locations/europe-west1/") && strings.HasSuffix(r.URL.Path, ":rawPredict") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"msg_eu_fb","type":"message","role":"assistant","model":"claude-sonnet-5-5","content":[{"type":"text","text":"eu-fallback-ok"}],"stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":3}}`))
+			return
+		}
+		if strings.Contains(r.URL.Path, "/locations/asia-southeast1/") && strings.HasSuffix(r.URL.Path, ":rawPredict") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"msg_apac","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":"apac-ok"}],"stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":3}}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mockSrv.Close()
+
+	// Verify live regional endpoint URLs resolve to regional Vertex hosts.
+	liveVB := NewVertexBackend(testConfig(), nil)
+	for loc, wantHost := range map[string]string{
+		"us-central1":     "https://us-central1-aiplatform.googleapis.com",
+		"europe-west4":    "https://europe-west4-aiplatform.googleapis.com",
+		"asia-southeast1": "https://asia-southeast1-aiplatform.googleapis.com",
+		"global":          "https://aiplatform.googleapis.com",
+	} {
+		if got := liveVB.vertexBaseURL(loc); got != wantHost {
+			t.Errorf("vertexBaseURL(%q) = %q, want %q", loc, got, wantHost)
+		}
+	}
+
+	// EU request with cross-continent fallbacks (us-east5, global) and one EU fallback (europe-west1)
+	// MUST only retry europe-west1 and NEVER touch us-east5 or global.
+	euCfg := Config{
+		ProjectID:         "geo-proj",
+		Region:            "us-central1",
+		VertexEndpoint:    mockSrv.URL,
+		FallbackLocations: []string{"us-east5", "global", "europe-west1"},
+		TargetingMockGCP:  true,
+	}
+	euHandler := NewHandler(euCfg, NewVertexBackend(euCfg, nil))
+	euReq := httptest.NewRequest(http.MethodPost, "/model/eu.anthropic.claude-sonnet-5-5-v2:0/converse", strings.NewReader(`{"messages":[{"role":"user","content":[{"text":"hello eu"}]}]}`))
+	euRR := httptest.NewRecorder()
+	if err := euHandler.HandleError(euRR, euReq); err != nil {
+		t.Fatalf("EU converse with EU fallback err: %v", err)
+	}
+	if !strings.Contains(euRR.Body.String(), "eu-fallback-ok") {
+		t.Fatalf("expected eu-fallback-ok, got %s", euRR.Body.String())
+	}
+	for _, p := range seenPaths {
+		if strings.Contains(p, "/locations/us-") || strings.Contains(p, "/locations/global/") {
+			t.Fatalf("EU request leaked outside EU residency boundary to path %q (all=%v)", p, seenPaths)
+		}
+	}
+
+	// EU request with ONLY non-EU fallbacks (us-east5, global) MUST fail closed with 429 rather than escaping EU.
+	seenPaths = nil
+	euNoFallbackCfg := Config{
+		ProjectID:         "geo-proj",
+		Region:            "us-central1",
+		VertexEndpoint:    mockSrv.URL,
+		FallbackLocations: []string{"us-east5", "global"},
+		TargetingMockGCP:  true,
+	}
+	euNoFallbackHandler := NewHandler(euNoFallbackCfg, NewVertexBackend(euNoFallbackCfg, nil))
+	euReq2 := httptest.NewRequest(http.MethodPost, "/model/eu.anthropic.claude-sonnet-5-5-v2:0/converse", strings.NewReader(`{"messages":[{"role":"user","content":[{"text":"hello eu strict"}]}]}`))
+	euErr := euNoFallbackHandler.HandleError(httptest.NewRecorder(), euReq2)
+	if euErr == nil || errmap.NormalizeDomainError(euErr).HTTPStatus != http.StatusTooManyRequests {
+		t.Fatalf("EU request with only non-EU fallbacks should fail closed with 429, got %v", euErr)
+	}
+	if len(seenPaths) != 1 || !strings.Contains(seenPaths[0], "/locations/europe-west4/") {
+		t.Fatalf("EU strict request should only attempt europe-west4, got paths %v", seenPaths)
+	}
+
+	// APAC request routes directly to asia-southeast1.
+	seenPaths = nil
+	apacReq := httptest.NewRequest(http.MethodPost, "/model/apac.anthropic.claude-haiku-5-5/converse", strings.NewReader(`{"messages":[{"role":"user","content":[{"text":"hello apac"}]}]}`))
+	apacRR := httptest.NewRecorder()
+	if err := euHandler.HandleError(apacRR, apacReq); err != nil {
+		t.Fatalf("APAC converse err: %v", err)
+	}
+	if !strings.Contains(apacRR.Body.String(), "apac-ok") || len(seenPaths) != 1 || !strings.Contains(seenPaths[0], "/locations/asia-southeast1/") {
+		t.Fatalf("expected asia-southeast1 route with apac-ok, got paths=%v body=%s", seenPaths, apacRR.Body.String())
 	}
 }

@@ -12,6 +12,7 @@ import {
   evalResidualBatch,
   getMaxResidualScanDocs,
   schemaModeFromEnv,
+  setOwnProperty,
 } from "@cloud-migration-bridges/core";
 import { Firestore } from "@google-cloud/firestore";
 import {
@@ -408,8 +409,8 @@ function applySimpleProjection(item: AttributeValueMap, projection: string, name
   for (const part of parts) {
     const top = part.split(".")[0]?.split("[")[0]?.trim() ?? "";
     const resolved = names?.[top] ?? top;
-    if (resolved && resolved in item) {
-      out[resolved] = item[resolved]!;
+    if (resolved && Object.prototype.hasOwnProperty.call(item, resolved)) {
+      setOwnProperty(out, resolved, item[resolved]!);
     }
   }
   return out;

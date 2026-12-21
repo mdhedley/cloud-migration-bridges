@@ -119,6 +119,7 @@ type BackendConfig struct {
 	CloudKMSEndpoint         string
 	ParameterManagerEndpoint string
 	LiveGCP                  bool
+	RequireDelegatedBearer   bool
 	SeedFixtures             bool
 	HTTPClient               *http.Client
 	TokenProvider            func(context.Context) (string, error)
@@ -130,6 +131,7 @@ type BackendConfig struct {
 type Backend struct {
 	mockGCPEndpoint          string
 	liveGCP                  bool
+	requireDelegatedBearer   bool
 	projectID                string
 	region                   string
 	defaultKMSKeyResource    string
@@ -200,6 +202,7 @@ func NewBackendWithConfig(ctx context.Context, cfg BackendConfig) *Backend {
 	b := &Backend{
 		mockGCPEndpoint:          ep,
 		liveGCP:                  live,
+		requireDelegatedBearer:   cfg.RequireDelegatedBearer,
 		projectID:                proj,
 		region:                   reg,
 		defaultKMSKeyResource:    strings.TrimPrefix(strings.TrimSpace(cfg.DefaultKMSKeyResource), "/"),

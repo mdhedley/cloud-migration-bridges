@@ -3,6 +3,7 @@ package scanner_test
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -47,9 +48,9 @@ func TestScanWithProfileMergesRuntimeObservations(t *testing.T) {
 	if merged.Summary.RuntimeFindings != 4 {
 		t.Fatalf("expected 4 runtime findings, got %d", merged.Summary.RuntimeFindings)
 	}
-	if merged.Summary.ReadinessScore >= staticOnly.Summary.ReadinessScore {
-		t.Fatalf("expected readiness score to decrease due to runtime guard/blocker: static=%.1f merged=%.1f",
-			staticOnly.Summary.ReadinessScore, merged.Summary.ReadinessScore)
+	if merged.Summary.ReadinessScore == nil || staticOnly.Summary.ReadinessScore == nil || *merged.Summary.ReadinessScore >= *staticOnly.Summary.ReadinessScore {
+		t.Fatalf("expected readiness score to decrease due to runtime guard/blocker: static=%s merged=%s",
+			staticOnly.Summary.ReadinessScoreString(), merged.Summary.ReadinessScoreString())
 	}
 	if merged.RuntimeProfile == nil || merged.RuntimeProfile.TotalObservedRequests != 51 {
 		t.Fatalf("unexpected RuntimeProfile summary: %+v", merged.RuntimeProfile)
@@ -102,5 +103,75 @@ func TestScanWithProfileMergesRuntimeObservations(t *testing.T) {
 	}
 	if !strings.Contains(string(jsonBytes), `"source": "runtime-profile"`) {
 		t.Fatalf("json report missing runtime-profile source:\n%s", string(jsonBytes))
+	}
+}
+
+func TestScanWithProfileRecommendsCanonicalBackendProfiles(t *testing.T) {
+	dir := t.TempDir()
+	profilePath := filepath.Join(t.TempDir(), "guards.ndjson")
+	profileData := strings.Join([]string{
+		`{"schema":"bridge.observe.summary.v1","timestamp":"2026-11-29T00:00:00Z","bridgeId":"aws-dynamodb","sourceOp":"Query","method":"POST","statusClass":"4xx","count":2,"payloadBucket":"1B-1KB","semanticGuard":"ddb.gsi_consistent_read"}`,
+		`{"schema":"bridge.observe.summary.v1","timestamp":"2026-11-29T00:00:10Z","bridgeId":"aws-dynamodb","sourceOp":"TransactWriteItems","method":"POST","statusClass":"4xx","count":4,"payloadBucket":"1KB-16KB","semanticGuard":"ddb.transact_limit_exceeded"}`,
+		`{"schema":"bridge.observe.summary.v1","timestamp":"2026-11-29T00:00:20Z","bridgeId":"azure-cosmos-nosql","sourceOp":"ReadItem","method":"GET","statusClass":"4xx","count":1,"payloadBucket":"1B-1KB","semanticGuard":"cosmos.consistency_level_mismatch"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(profilePath, []byte(profileData), 0o644); err != nil {
+		t.Fatalf("write profile: %v", err)
+	}
+
+	merged, err := scanner.ScanWithProfile(dir, loadTestManifests(t), profilePath)
+	if err != nil {
+		t.Fatalf("ScanWithProfile failed: %v", err)
+	}
+
+	kebabRe := regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+	quotedRe := regexp.MustCompile(`"([^"]+)"`)
+	allowedNoSQLProfiles := map[string]bool{
+		"firestore-native": true,
+		"cloud-spanner":    true,
+		"cloud-bigtable":   true,
+	}
+
+	wantSubstrings := map[string][]string{
+		"ddb.gsi_consistent_read":           {`backend_profile = "cloud-spanner"`},
+		"ddb.transact_limit_exceeded":       {`backend_profile = "firestore-native"`, `"cloud-spanner"`, `cloud-bigtable`},
+		"cosmos.consistency_level_mismatch": {`backend_profile = "cloud-spanner"`},
+	}
+	seen := make(map[string]bool, len(wantSubstrings))
+
+	for _, f := range merged.Findings {
+		wants, ok := wantSubstrings[f.SemanticGuard]
+		if !ok {
+			continue
+		}
+		seen[f.SemanticGuard] = true
+		if f.Verdict != scanner.VerdictWarnConfigOrScale {
+			t.Fatalf("guard %s: expected WARN_CONFIG_OR_SCALE, got %s", f.SemanticGuard, f.Verdict)
+		}
+		for _, want := range wants {
+			if !strings.Contains(f.Recommendation, want) {
+				t.Fatalf("guard %s: recommendation missing %q: %q", f.SemanticGuard, want, f.Recommendation)
+			}
+		}
+		for _, bad := range []string{`"spanner"`, `"firestore_enterprise"`, `firestore_enterprise`, `"bigtable"`, `(bigtable `} {
+			if strings.Contains(f.Recommendation, bad) {
+				t.Fatalf("guard %s: recommendation contains non-canonical backend_profile %s: %q", f.SemanticGuard, bad, f.Recommendation)
+			}
+		}
+		matches := quotedRe.FindAllStringSubmatch(f.Recommendation, -1)
+		if len(matches) == 0 {
+			t.Fatalf("guard %s: expected quoted backend_profile values in %q", f.SemanticGuard, f.Recommendation)
+		}
+		for _, m := range matches {
+			val := m[1]
+			if !kebabRe.MatchString(val) || !allowedNoSQLProfiles[val] {
+				t.Fatalf("guard %s: quoted backend_profile %q is not a valid canonical NoSQL profile in %q", f.SemanticGuard, val, f.Recommendation)
+			}
+		}
+	}
+
+	for guard := range wantSubstrings {
+		if !seen[guard] {
+			t.Fatalf("missing runtime finding for semantic guard %q in %+v", guard, merged.Findings)
+		}
 	}
 }

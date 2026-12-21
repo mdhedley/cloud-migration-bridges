@@ -780,7 +780,11 @@ def validate_rendered_outputs(
 
 def build_deterministic_wasm_gz(wasm_path: Path) -> tuple[bytes, dict[str, Any]]:
     raw = wasm_path.read_bytes()
-    gz = gzip.compress(raw, compresslevel=9, mtime=0)
+    gz_buf = bytearray(gzip.compress(raw, compresslevel=9, mtime=0))
+    # Pin RFC 1952 OS header byte (offset 9) to Unix (0x03) for cross-platform/Python determinism
+    if len(gz_buf) >= 10:
+        gz_buf[9] = 0x03
+    gz = bytes(gz_buf)
     meta = {
         "asset": "bridge-kernel.wasm.gz",
         "sourcePath": "sdks/wasm/bridge-kernel.wasm",

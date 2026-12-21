@@ -37,13 +37,18 @@ type cosmosTierAGolden struct {
 		} `json:"invalid"`
 	} `json:"etag"`
 	DeterministicRid []struct {
-		Name            string `json:"name"`
-		DatabaseID      string `json:"databaseId"`
-		ContainerID     string `json:"containerId"`
-		DocID           string `json:"docId"`
-		ExpectedStage1  string `json:"expectedStage1Rid"`
-		ExpectedStage2  string `json:"expectedStage2Rid"`
+		Name           string `json:"name"`
+		DatabaseID     string `json:"databaseId"`
+		ContainerID    string `json:"containerId"`
+		DocID          string `json:"docId"`
+		ExpectedStage1 string `json:"expectedStage1Rid"`
+		ExpectedStage2 string `json:"expectedStage2Rid"`
 	} `json:"deterministicRid"`
+	DeterministicRidHierarchy []struct {
+		Name        string   `json:"name"`
+		Parts       []string `json:"parts"`
+		ExpectedRid string   `json:"expectedRid"`
+	} `json:"deterministicRidHierarchy"`
 }
 
 func loadCosmosTierAGolden(t *testing.T) cosmosTierAGolden {
@@ -122,6 +127,11 @@ func TestTierAGoldenVectors(t *testing.T) {
 			got := DeterministicRID("doc", tc.DatabaseID, tc.ContainerID, tc.DocID)
 			if got != tc.ExpectedStage1 {
 				t.Errorf("%s DeterministicRID: got %q, want %q", tc.Name, got, tc.ExpectedStage1)
+			}
+		}
+		for _, tc := range g.DeterministicRidHierarchy {
+			if got := DeterministicRID(tc.Parts...); got != tc.ExpectedRid {
+				t.Errorf("%s DeterministicRID(%v): got %q, want %q", tc.Name, tc.Parts, got, tc.ExpectedRid)
 			}
 		}
 	})

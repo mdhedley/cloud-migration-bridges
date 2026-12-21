@@ -10,8 +10,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,19 +25,94 @@ import (
 	secretmanager "cloud.google.com/go/secretmanager/apiv1"
 	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
 	"github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
+	"google.golang.org/api/iterator"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/fieldmaskpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
+)
+
+const (
+	MinRecoveryWindowDays     = 7
+	MaxRecoveryWindowDays     = 30
+	DefaultRecoveryWindowDays = 30
 )
 
 var (
-	gkmsMagic    = []byte("GKMS\x01")
-	arnSuffixRe  = regexp.MustCompile(`-[A-Za-z0-9]{6}$`)
-	ErrNotFound  = errors.New("secretskms: not found")
-	ErrDenied    = errors.New("secretskms: AccessDeniedException")
-	ErrBadCipher = errors.New("secretskms: InvalidCiphertextException")
-	ErrBusy      = errors.New("secretskms: upstream unavailable")
+	gkmsMagic       = []byte("GKMS\x01")
+	arnSuffixRe     = regexp.MustCompile(`-[A-Za-z0-9]{6}$`)
+	ErrNotFound     = errors.New("secretskms: not found")
+	ErrDenied       = errors.New("secretskms: AccessDeniedException")
+	ErrBadCipher    = errors.New("secretskms: InvalidCiphertextException")
+	ErrBusy         = errors.New("secretskms: upstream unavailable")
+	ErrInvalidParam = errors.New("secretskms: InvalidParameterException")
 )
+
+// ValidateDeleteSecretWindow validates ForceDeleteWithoutRecovery and RecoveryWindowInDays
+// per AWS Secrets Manager rules and returns the effective recovery window in days (0 when forced).
+func ValidateDeleteSecretWindow(force bool, recoveryWindowDays *int) (int, error) {
+	if force {
+		if recoveryWindowDays != nil {
+			return 0, fmt.Errorf("%w: cannot specify both ForceDeleteWithoutRecovery and RecoveryWindowInDays", ErrInvalidParam)
+		}
+		return 0, nil
+	}
+	if recoveryWindowDays == nil {
+		return DefaultRecoveryWindowDays, nil
+	}
+	days := *recoveryWindowDays
+	if days < MinRecoveryWindowDays || days > MaxRecoveryWindowDays {
+		return 0, fmt.Errorf("%w: RecoveryWindowInDays must be between %d and %d", ErrInvalidParam, MinRecoveryWindowDays, MaxRecoveryWindowDays)
+	}
+	return days, nil
+}
+
+// ResolveSecretVersionRef maps AWS Secrets Manager VersionId / VersionStage to a GCP Secret Manager
+// version reference using the list of enabled GCP secret versions.
+func ResolveSecretVersionRef(versionID, versionStage string, enabledVersions []string) (string, error) {
+	vid := strings.TrimSpace(versionID)
+	if vid != "" {
+		return vid, nil
+	}
+	stage := strings.TrimSpace(versionStage)
+	if stage == "" || stage == "AWSCURRENT" {
+		return "latest", nil
+	}
+	if stage == "AWSPREVIOUS" {
+		seen := make(map[int]struct{}, len(enabledVersions))
+		nums := make([]int, 0, len(enabledVersions))
+		for _, raw := range enabledVersions {
+			seg := strings.TrimSpace(raw)
+			if idx := strings.LastIndex(seg, "/"); idx >= 0 {
+				seg = seg[idx+1:]
+			}
+			n, err := strconv.Atoi(seg)
+			if err != nil || n <= 0 {
+				continue
+			}
+			if _, ok := seen[n]; !ok {
+				seen[n] = struct{}{}
+				nums = append(nums, n)
+			}
+		}
+		if len(nums) < 2 {
+			return "", fmt.Errorf("%w: no AWSPREVIOUS version exists", ErrNotFound)
+		}
+		sort.Slice(nums, func(i, j int) bool { return nums[i] > nums[j] })
+		return strconv.Itoa(nums[1]), nil
+	}
+	var b strings.Builder
+	b.WriteString("stage-")
+	for _, r := range strings.ToLower(stage) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	return b.String(), nil
+}
 
 func NormalizeSecretName(raw string) (awsName, gcpID string) {
 	s := strings.TrimSpace(raw)
@@ -111,6 +189,29 @@ func UnwrapGKMS(blob []byte) (keyName string, ct []byte, err error) {
 	return string(rest[:sep]), rest[sep+1:], nil
 }
 
+// ParseJSONObjectPayload strictly parses raw as a single JSON object (treating
+// empty/whitespace-only payloads as an empty object) and rejects malformed JSON,
+// non-object values, and trailing tokens.
+func ParseJSONObjectPayload(raw []byte) (map[string]any, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return map[string]any{}, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	var out map[string]any
+	if err := dec.Decode(&out); err != nil {
+		return nil, fmt.Errorf("secretskms: malformed JSON payload: %w", err)
+	}
+	if out == nil {
+		return nil, errors.New("secretskms: JSON payload must be an object")
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return nil, errors.New("secretskms: unexpected trailing data after JSON object")
+	}
+	return out, nil
+}
+
 type cacheEntry struct {
 	exp time.Time
 	val string
@@ -118,11 +219,12 @@ type cacheEntry struct {
 
 // PrincipalCache partitions cached values via HMAC(bootKey, principal|ns|resource|variant).
 type PrincipalCache struct {
-	mu         sync.Mutex
-	bootKey    []byte
-	ttl        time.Duration
-	entries    map[string]cacheEntry
-	byResource map[string][]string
+	mu          sync.Mutex
+	bootKey     []byte
+	ttl         time.Duration
+	entries     map[string]cacheEntry
+	byResource  map[string]map[string]struct{}
+	resourceGen map[string]uint64
 }
 
 func NewPrincipalCache(bootKey []byte, ttl time.Duration) *PrincipalCache {
@@ -135,10 +237,11 @@ func NewPrincipalCache(bootKey []byte, ttl time.Duration) *PrincipalCache {
 		ttl = 60 * time.Second
 	}
 	return &PrincipalCache{
-		bootKey:    bytes.Clone(k),
-		ttl:        ttl,
-		entries:    make(map[string]cacheEntry),
-		byResource: make(map[string][]string),
+		bootKey:     bytes.Clone(k),
+		ttl:         ttl,
+		entries:     make(map[string]cacheEntry),
+		byResource:  make(map[string]map[string]struct{}),
+		resourceGen: make(map[string]uint64),
 	}
 }
 
@@ -146,6 +249,18 @@ func (c *PrincipalCache) deriveKey(principal, ns, resource, variant string) stri
 	m := hmac.New(sha256.New, c.bootKey)
 	_, _ = m.Write([]byte(principal + "\x00" + ns + "\x00" + resource + "\x00" + variant))
 	return hex.EncodeToString(m.Sum(nil))
+}
+
+func (c *PrincipalCache) Generation(ns, resource string) uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.resourceGen[ns+"|"+resource]
+}
+
+func (c *PrincipalCache) TrackedKeyCount(ns, resource string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.byResource[ns+"|"+resource])
 }
 
 func (c *PrincipalCache) Get(principal, ns, resource, variant string) (string, bool) {
@@ -158,6 +273,13 @@ func (c *PrincipalCache) Get(principal, ns, resource, variant string) (string, b
 	}
 	if !time.Now().Before(ent.exp) {
 		delete(c.entries, dk)
+		rk := ns + "|" + resource
+		if set, exists := c.byResource[rk]; exists {
+			delete(set, dk)
+			if len(set) == 0 {
+				delete(c.byResource, rk)
+			}
+		}
 		return "", false
 	}
 	return ent.val, true
@@ -167,16 +289,37 @@ func (c *PrincipalCache) Set(principal, ns, resource, variant, val string) {
 	dk := c.deriveKey(principal, ns, resource, variant)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.entries[dk] = cacheEntry{exp: time.Now().Add(c.ttl), val: val}
+	c.setLocked(dk, ns+"|"+resource, val)
+}
+
+func (c *PrincipalCache) SetIfGeneration(principal, ns, resource, variant, val string, expectedGen uint64) bool {
+	dk := c.deriveKey(principal, ns, resource, variant)
 	rk := ns + "|" + resource
-	c.byResource[rk] = append(c.byResource[rk], dk)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.resourceGen[rk] != expectedGen {
+		return false
+	}
+	c.setLocked(dk, rk, val)
+	return true
+}
+
+func (c *PrincipalCache) setLocked(dk, rk, val string) {
+	c.entries[dk] = cacheEntry{exp: time.Now().Add(c.ttl), val: val}
+	set := c.byResource[rk]
+	if set == nil {
+		set = make(map[string]struct{})
+		c.byResource[rk] = set
+	}
+	set[dk] = struct{}{}
 }
 
 func (c *PrincipalCache) InvalidateResource(ns, resource string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	rk := ns + "|" + resource
-	for _, dk := range c.byResource[rk] {
+	c.resourceGen[rk]++
+	for dk := range c.byResource[rk] {
 		delete(c.entries, dk)
 	}
 	delete(c.byResource, rk)
@@ -197,8 +340,15 @@ func NewClient(sm *secretmanager.Client, kmsClient *kms.KeyManagementClient, pro
 	if err != nil {
 		return nil, err
 	}
+	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
-		projectID = "e2e-project"
+		projectID = strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_PROJECT"))
+	}
+	if projectID == "" {
+		projectID = strings.TrimSpace(os.Getenv("GCP_PROJECT"))
+	}
+	if projectID == "" {
+		return nil, errors.New("secretskms: projectID is required (pass projectID or set GOOGLE_CLOUD_PROJECT)")
 	}
 	if cache == nil {
 		cache = NewPrincipalCache(nil, 60*time.Second)
@@ -217,39 +367,104 @@ func (c *Client) ForAuditActor(actor core.AuditActor) *Client {
 	}
 }
 
+func (c *Client) withAuditContext(ctx context.Context, srcOp string) context.Context {
+	hdrs := c.base.AuditHeaders(ctx, core.AuditHeaderOptions{SrcOp: srcOp})
+	return metadata.AppendToOutgoingContext(ctx, "x-goog-request-reason", hdrs.RequestReason)
+}
+
 func (c *Client) GetSecretValue(ctx context.Context, secretID string) (string, error) {
-	hdrs := c.base.AuditHeaders(ctx, core.AuditHeaderOptions{SrcOp: "secretsmanager.GetSecretValue"})
+	return c.GetSecretValueWithOptions(ctx, secretID, "", "AWSCURRENT")
+}
+
+func (c *Client) GetSecretValueWithOptions(ctx context.Context, secretID, versionID, versionStage string) (string, error) {
 	principal := "anonymous"
 	if act, ok := c.base.EffectiveAuditActor(ctx); ok && act.Actor != "" {
 		principal = act.Actor
 	}
 	awsName, gcpID := NormalizeSecretName(secretID)
-	lp := strings.ToLower(principal)
-	if lp != "anonymous" && (strings.Contains(lp, "denied") || (strings.Contains(strings.ToLower(awsName), "tenant-a") && !strings.Contains(lp, "tenant-a"))) {
-		return "", ErrDenied
+	variant := versionID
+	if variant == "" {
+		variant = versionStage
 	}
-	if cached, ok := c.cache.Get(principal, "secretsmanager", awsName, "AWSCURRENT"); ok {
+	if variant == "" {
+		variant = "AWSCURRENT"
+	}
+	gen := c.cache.Generation("secretsmanager", awsName)
+	if cached, ok := c.cache.Get(principal, "secretsmanager", awsName, variant); ok {
 		return cached, nil
 	}
-	ctx = metadata.AppendToOutgoingContext(ctx, "x-goog-request-reason", hdrs.RequestReason)
+	ctx = c.withAuditContext(ctx, "secretsmanager.GetSecretValue")
+	var enabledVersions []string
+	if strings.TrimSpace(versionID) == "" && strings.TrimSpace(versionStage) == "AWSPREVIOUS" {
+		it := c.base.Native().ListSecretVersions(ctx, &secretmanagerpb.ListSecretVersionsRequest{
+			Parent: fmt.Sprintf("projects/%s/secrets/%s", c.projectID, gcpID),
+		})
+		for {
+			sv, err := it.Next()
+			if errors.Is(err, iterator.Done) {
+				break
+			}
+			if err != nil {
+				return "", MapError(err)
+			}
+			if sv.GetState() == secretmanagerpb.SecretVersion_ENABLED {
+				enabledVersions = append(enabledVersions, sv.GetName())
+			}
+		}
+	}
+	verRef, err := ResolveSecretVersionRef(versionID, versionStage, enabledVersions)
+	if err != nil {
+		return "", err
+	}
 	resp, err := c.base.Native().AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{
-		Name: fmt.Sprintf("projects/%s/secrets/%s/versions/latest", c.projectID, gcpID),
+		Name: fmt.Sprintf("projects/%s/secrets/%s/versions/%s", c.projectID, gcpID, verRef),
 	})
 	if err != nil {
 		return "", MapError(err)
 	}
 	val := string(resp.GetPayload().GetData())
-	c.cache.Set(principal, "secretsmanager", awsName, "AWSCURRENT", val)
+	c.cache.SetIfGeneration(principal, "secretsmanager", awsName, variant, val, gen)
 	return val, nil
 }
 
+func (c *Client) DeleteSecret(ctx context.Context, secretID string, force bool, recoveryWindowDays *int) (time.Time, error) {
+	days, err := ValidateDeleteSecretWindow(force, recoveryWindowDays)
+	if err != nil {
+		return time.Time{}, err
+	}
+	awsName, gcpID := NormalizeSecretName(secretID)
+	ctx = c.withAuditContext(ctx, "secretsmanager.DeleteSecret")
+	secretPath := fmt.Sprintf("projects/%s/secrets/%s", c.projectID, gcpID)
+	now := time.Now().UTC()
+	if force {
+		if err := c.base.Native().DeleteSecret(ctx, &secretmanagerpb.DeleteSecretRequest{Name: secretPath}); err != nil {
+			return time.Time{}, MapError(err)
+		}
+		c.cache.InvalidateResource("secretsmanager", awsName)
+		return now, nil
+	}
+	deletionTime := now.Add(time.Duration(days) * 24 * time.Hour)
+	_, err = c.base.Native().UpdateSecret(ctx, &secretmanagerpb.UpdateSecretRequest{
+		Secret: &secretmanagerpb.Secret{
+			Name:       secretPath,
+			Expiration: &secretmanagerpb.Secret_ExpireTime{ExpireTime: timestamppb.New(deletionTime)},
+			Labels:     map[string]string{"bridge_deleted": "true"},
+		},
+		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"expire_time", "labels"}},
+	})
+	if err != nil {
+		return time.Time{}, MapError(err)
+	}
+	c.cache.InvalidateResource("secretsmanager", awsName)
+	return deletionTime, nil
+}
+
 func (c *Client) KMSEncrypt(ctx context.Context, keyName string, pt []byte, encCtx map[string]string) ([]byte, error) {
-	hdrs := c.base.AuditHeaders(ctx, core.AuditHeaderOptions{SrcOp: "kms.Encrypt"})
 	aad, err := CanonicalAAD(encCtx)
 	if err != nil {
 		return nil, err
 	}
-	ctx = metadata.AppendToOutgoingContext(ctx, "x-goog-request-reason", hdrs.RequestReason)
+	ctx = c.withAuditContext(ctx, "kms.Encrypt")
 	resp, err := c.kms.Encrypt(ctx, &kmspb.EncryptRequest{
 		Name:                        keyName,
 		Plaintext:                   pt,
@@ -270,6 +485,7 @@ func (c *Client) KMSDecrypt(ctx context.Context, blob []byte, encCtx map[string]
 	if err != nil {
 		return nil, err
 	}
+	ctx = c.withAuditContext(ctx, "kms.Decrypt")
 	resp, err := c.kms.Decrypt(ctx, &kmspb.DecryptRequest{
 		Name:                        keyName,
 		Ciphertext:                  rawCT,

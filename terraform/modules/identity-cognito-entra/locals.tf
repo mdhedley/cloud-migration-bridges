@@ -26,7 +26,7 @@ locals {
     ? compact([
       "identitytoolkit.googleapis.com",
       "run.googleapis.com",
-      local.use_claims_overflow_store ? "firestore.googleapis.com" : "",
+      local.use_claims_overflow_store ? "datastore.googleapis.com" : "",
     ])
     : []
   )

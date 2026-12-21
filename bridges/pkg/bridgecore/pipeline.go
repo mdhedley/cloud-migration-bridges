@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
@@ -95,9 +96,10 @@ type Pipeline struct {
 	defaultAzureSurface string
 	extraReadinessPaths map[string]struct{}
 	observer            *observe.Recorder
-	handler             http.Handler
-	errHandler          ErrorHandler
-	otelWrapped         http.Handler
+	handler                 http.Handler
+	errHandler              ErrorHandler
+	otelWrapped             http.Handler
+	allowLoopbackDataMetric bool
 }
 
 // NewPipeline validates opts.Config (including the strict WORKLOAD_PASSTHROUGH
@@ -179,24 +181,27 @@ func NewPipeline(ctx context.Context, opts PipelineOptions) (*Pipeline, error) {
 		}
 	}
 
+	isLoopbackListen, _ := auth.IsLoopbackListenAddr(cfg.ListenAddr)
+
 	p := &Pipeline{
-		Config:              cfg,
-		Telemetry:           tel,
-		Authenticator:       authenticator,
-		STSBroker:           opts.STSBroker,
-		AuditEmitter:        emitter,
-		CPGuard:             guard,
-		opClassifier:        opts.OperationClassifier,
-		auditExtractor:      opts.AuditTargetExtractor,
-		skipAuthFunc:        opts.SkipAuthFunc,
-		gcpBackend:          backend,
-		defaultProtocol:     opts.DefaultProtocol,
-		defaultService:      opts.DefaultService,
-		defaultAzureSurface: opts.DefaultAzureSurface,
-		extraReadinessPaths: extraReadiness,
-		observer:            opts.Observer,
-		handler:             opts.Handler,
-		errHandler:          opts.ErrorHandler,
+		Config:                  cfg,
+		Telemetry:               tel,
+		Authenticator:           authenticator,
+		STSBroker:               opts.STSBroker,
+		AuditEmitter:            emitter,
+		CPGuard:                 guard,
+		opClassifier:            opts.OperationClassifier,
+		auditExtractor:          opts.AuditTargetExtractor,
+		skipAuthFunc:            opts.SkipAuthFunc,
+		gcpBackend:              backend,
+		defaultProtocol:         opts.DefaultProtocol,
+		defaultService:          opts.DefaultService,
+		defaultAzureSurface:     opts.DefaultAzureSurface,
+		extraReadinessPaths:     extraReadiness,
+		observer:                opts.Observer,
+		handler:                 opts.Handler,
+		errHandler:              opts.ErrorHandler,
+		allowLoopbackDataMetric: isLoopbackListen,
 	}
 
 	p.otelWrapped = tel.WrapHTTPHandler(http.HandlerFunc(p.servePipeline), cfg.BridgeName)
@@ -211,11 +216,26 @@ func (p *Pipeline) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.otelWrapped.ServeHTTP(w, r)
 }
 
-// tryServeBypass handles /healthz/live, /healthz/ready, and /metrics unconditionally
-// while guarding against S3 bucket-name collisions (e.g. a SigV4 request to /metrics).
+// tryServeBypass handles /healthz/live, /healthz/ready, and (when explicitly
+// permitted or authenticated) /metrics while guarding against S3/Azure
+// bucket-name collisions (e.g. a SigV4 request to /metrics).
+//
+// Security invariant for /metrics on the data-plane listener:
+//   - When Config.MetricsListenAddr is set, /metrics is isolated to the dedicated
+//     metrics listener and NEVER served on the data-plane port.
+//   - When Config.MetricsBearerToken is set, /metrics requires a matching
+//     Authorization: Bearer <token> header (constant-time verified) and rejects
+//     unauthenticated probes with 401.
+//   - Otherwise, unauthenticated /metrics on the data-plane port is ONLY served
+//     for loopback listeners (127.0.0.1 / [::1] / localhost) or when
+//     Config.MetricsAllowUnauthenticatedDataPlane is explicitly true; non-loopback
+//     data-plane ports fail closed so /metrics is not exposed unauthenticated.
 func (p *Pipeline) tryServeBypass(w http.ResponseWriter, r *http.Request) bool {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return false
+	}
+	if r.URL.Path == "/metrics" {
+		return p.tryServeDataPlaneMetrics(w, r)
 	}
 	if hasCloudProtocolHeaders(r) {
 		return false
@@ -227,9 +247,6 @@ func (p *Pipeline) tryServeBypass(w http.ResponseWriter, r *http.Request) bool {
 	case "/healthz/ready":
 		p.Telemetry.Readiness.Handler().ServeHTTP(w, r)
 		return true
-	case "/metrics":
-		p.Telemetry.Metrics.Handler().ServeHTTP(w, r)
-		return true
 	default:
 		if _, ok := p.extraReadinessPaths[r.URL.Path]; ok {
 			p.Telemetry.Readiness.Handler().ServeHTTP(w, r)
@@ -237,6 +254,120 @@ func (p *Pipeline) tryServeBypass(w http.ResponseWriter, r *http.Request) bool {
 		}
 		return false
 	}
+}
+
+func (p *Pipeline) tryServeDataPlaneMetrics(w http.ResponseWriter, r *http.Request) bool {
+	// Isolated off the data-plane port whenever a dedicated metrics listener is configured.
+	if strings.TrimSpace(p.Config.MetricsListenAddr) != "" {
+		return false
+	}
+	// Bearer-token authenticated /metrics on the data-plane port.
+	if token := strings.TrimSpace(p.Config.MetricsBearerToken); token != "" {
+		if hasNonBearerCloudProtocolHeaders(r) {
+			return false
+		}
+		authVals := r.Header.Values("Authorization")
+		var nonEmpty []string
+		for _, v := range authVals {
+			if t := strings.TrimSpace(v); t != "" {
+				nonEmpty = append(nonEmpty, t)
+			}
+		}
+		if len(nonEmpty) == 1 {
+			if gotTok, ok := auth.ParseBearerToken(nonEmpty[0]); ok &&
+				gotTok != "" &&
+				subtle.ConstantTimeCompare([]byte(gotTok), []byte(token)) == 1 {
+				p.Telemetry.Metrics.Handler().ServeHTTP(w, r)
+				return true
+			}
+			// Non-matching Authorization header may be a cloud protocol request (e.g. Azure JWT);
+			// let it fall through to normal cloud auth + audit DENY.
+			if hasCloudProtocolHeaders(r) {
+				return false
+			}
+		} else if len(nonEmpty) > 1 {
+			return false
+		}
+		// Unauthenticated or wrong-scheme /metrics request when bearer token is required: fail closed with 401.
+		_ = p.AuditEmitter.EmitDeny(r.Context(), audit.Record{
+			Category:      audit.CategoryDeny,
+			AuthMode:      string(p.Config.AuthMode),
+			ActorVerified: false,
+			GCPIdentity:   audit.GCPIdentity{Type: audit.GCPIdentityNone},
+			SourceOperation: audit.SourceOperation{
+				Service: "bridge-metrics",
+				Action:  "ScrapeMetrics",
+			},
+			Reason:    "missing or invalid metrics bearer token",
+			ErrorCode: "Unauthorized",
+		})
+		w.Header().Set("WWW-Authenticate", `Bearer realm="metrics"`)
+		errmap.SetOriginHeader(w.Header(), errmap.OriginBridgeAuth)
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return true
+	}
+	// Unauthenticated /metrics on non-loopback data-plane listeners fails closed by default.
+	if !p.allowLoopbackDataMetric && !p.Config.MetricsAllowUnauthenticatedDataPlane {
+		return false
+	}
+	if hasCloudProtocolHeaders(r) {
+		return false
+	}
+	p.Telemetry.Metrics.Handler().ServeHTTP(w, r)
+	return true
+}
+
+func hasNonBearerCloudProtocolHeaders(r *http.Request) bool {
+	for _, raw := range r.Header.Values("Authorization") {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if _, isBearer := auth.ParseBearerToken(trimmed); isBearer {
+			continue
+		}
+		lowerAuth := strings.ToLower(trimmed)
+		if strings.HasPrefix(lowerAuth, "aws4-") ||
+			strings.HasPrefix(lowerAuth, "sharedkey ") ||
+			strings.HasPrefix(lowerAuth, "sharedkeylite ") ||
+			strings.HasPrefix(lowerAuth, "sharedaccesssignature ") ||
+			strings.Contains(lowerAuth, "type=master") ||
+			strings.Contains(lowerAuth, "type%3dmaster") ||
+			strings.Contains(lowerAuth, "type=aad") ||
+			strings.Contains(lowerAuth, "type%3daad") {
+			return true
+		}
+	}
+	if r.Header.Get("X-Amz-Target") != "" ||
+		r.Header.Get("X-Amz-Date") != "" ||
+		r.Header.Get("X-Amz-Security-Token") != "" ||
+		r.Header.Get("X-Ms-Version") != "" ||
+		r.Header.Get("X-Ms-Date") != "" ||
+		r.Header.Get("Aeg-Sas-Key") != "" ||
+		r.Header.Get("Aeg-Sas-Token") != "" ||
+		r.Header.Get("Api-Key") != "" {
+		return true
+	}
+	for _, v := range r.Header.Values(auth.HeaderBridgeActorToken) {
+		if strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	if auth.IsAzureSASRequest(r) || auth.IsUserDelegationSASRequest(r) {
+		return true
+	}
+	if r.URL != nil {
+		q := r.URL.Query()
+		if q.Get("X-Amz-Signature") != "" ||
+			q.Get("X-Amz-Algorithm") != "" ||
+			q.Get("Action") != "" ||
+			q.Has("restype") ||
+			q.Has("comp") ||
+			q.Has("list-type") {
+			return true
+		}
+	}
+	return false
 }
 
 func hasCloudProtocolHeaders(r *http.Request) bool {
@@ -621,11 +752,14 @@ func (p *Pipeline) servePipeline(w http.ResponseWriter, r *http.Request) {
 			de.HTTPStatus == http.StatusForbidden ||
 			status == http.StatusUnauthorized ||
 			status == http.StatusForbidden
+		errCode := de.Code
+		if errCode == "" && de.Kind != "" {
+			errCode = string(de.Kind)
+		}
+		if errCode == "" {
+			errCode = http.StatusText(status)
+		}
 		if isDeny {
-			errCode := de.Code
-			if errCode == "" {
-				errCode = http.StatusText(status)
-			}
 			_ = p.AuditEmitter.EmitDeny(ctx, audit.Record{
 				Category:        audit.CategoryDeny,
 				AuthMode:        string(principal.AuthMode),
@@ -646,7 +780,7 @@ func (p *Pipeline) servePipeline(w http.ResponseWriter, r *http.Request) {
 				ErrorCode: errCode,
 			})
 		} else {
-			p.emitAllowRecord(ctx, principal, l1Identity, cls, r, cpRes, targetInfo)
+			p.emitErrorRecord(ctx, principal, l1Identity, cls, r, cpRes, targetInfo, errCode, de.Message, status)
 		}
 		return
 	}
@@ -655,7 +789,7 @@ func (p *Pipeline) servePipeline(w http.ResponseWriter, r *http.Request) {
 		ddbBuf.flush(r.Method == http.MethodHead)
 	}
 
-	// Emit Layer 4 ALLOW (or DENY if handler wrote 401/403 directly).
+	// Emit Layer 4 ALLOW (2xx/3xx), DENY (401/403), or ERROR (other >= 400).
 	status := scw.StatusCode()
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
 		_ = p.AuditEmitter.EmitDeny(ctx, audit.Record{
@@ -676,6 +810,10 @@ func (p *Pipeline) servePipeline(w http.ResponseWriter, r *http.Request) {
 			},
 			ErrorCode: http.StatusText(status),
 		})
+		return
+	}
+	if status >= http.StatusBadRequest {
+		p.emitErrorRecord(ctx, principal, l1Identity, cls, r, cpRes, targetInfo, http.StatusText(status), "", status)
 		return
 	}
 
@@ -801,6 +939,48 @@ func (p *Pipeline) emitAllowRecord(
 			Service:  target.GCPService,
 			Resource: target.GCPResource,
 		},
+	})
+}
+
+func (p *Pipeline) emitErrorRecord(
+	ctx context.Context,
+	principal *auth.CallerPrincipal,
+	l1 audit.GCPIdentity,
+	cls protocol.Classification,
+	r *http.Request,
+	cpRes cpguard.Result,
+	target audit.TargetInfo,
+	errCode string,
+	reason string,
+	status int,
+) {
+	cat := target.Category
+	if cat == "" {
+		cat = inferAuditCategory(cls, r, cpRes)
+	}
+	sev := "WARNING"
+	if status >= http.StatusInternalServerError {
+		sev = "ERROR"
+	}
+	_, _ = p.AuditEmitter.EmitError(ctx, audit.Record{
+		Severity:        sev,
+		Category:        cat,
+		AuthMode:        string(principal.AuthMode),
+		ActorVerified:   principal.ActorVerified,
+		SourcePrincipal: buildSourcePrincipal(principal),
+		GCPIdentity:     l1,
+		SourceOperation: audit.SourceOperation{
+			Service:  serviceNameForClassification(cls),
+			Action:   actionNameForClassification(cls, r),
+			Resource: target.Resource,
+			RawKey:   target.RawKey,
+		},
+		GCPTarget: audit.GCPTarget{
+			Service:  target.GCPService,
+			Resource: target.GCPResource,
+		},
+		Reason:    reason,
+		ErrorCode: errCode,
 	})
 }
 

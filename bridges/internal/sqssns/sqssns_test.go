@@ -34,6 +34,7 @@ import (
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/audit"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/auth"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/cpguard"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/errmap"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/gcpclient"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/lease"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/bridgecore/protocol"
@@ -1620,5 +1621,277 @@ func TestSQSQueueURLTrustForwardedHost(t *testing.T) {
 	_ = json.Unmarshal(rPub.Body.Bytes(), &outPub)
 	if outPub["QueueUrl"] != "https://sqs.public.example.com/000000000000/orders" {
 		t.Fatalf("public endpoint QueueUrl = %q, want https://sqs.public.example.com/000000000000/orders", outPub["QueueUrl"])
+	}
+}
+
+type fakeSQSDeletePubSubServer struct {
+	pubsubpb.UnimplementedPublisherServer
+	pubsubpb.UnimplementedSubscriberServer
+	mu           sync.Mutex
+	topics       map[string]bool
+	subs         map[string]bool
+	deleteSubErr error
+	deleteTopErr error
+}
+
+func newFakeSQSDeletePubSubServer() *fakeSQSDeletePubSubServer {
+	return &fakeSQSDeletePubSubServer{
+		topics: make(map[string]bool),
+		subs:   make(map[string]bool),
+	}
+}
+
+func (f *fakeSQSDeletePubSubServer) CreateTopic(_ context.Context, t *pubsubpb.Topic) (*pubsubpb.Topic, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.topics[t.Name] = true
+	return t, nil
+}
+
+func (f *fakeSQSDeletePubSubServer) CreateSubscription(_ context.Context, s *pubsubpb.Subscription) (*pubsubpb.Subscription, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.subs[s.Name] = true
+	return s, nil
+}
+
+func (f *fakeSQSDeletePubSubServer) GetSubscription(_ context.Context, req *pubsubpb.GetSubscriptionRequest) (*pubsubpb.Subscription, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.subs[req.Subscription] {
+		return nil, status.Error(codes.NotFound, "subscription not found")
+	}
+	return &pubsubpb.Subscription{Name: req.Subscription}, nil
+}
+
+func (f *fakeSQSDeletePubSubServer) DeleteSubscription(_ context.Context, req *pubsubpb.DeleteSubscriptionRequest) (*emptypb.Empty, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.deleteSubErr != nil {
+		return nil, f.deleteSubErr
+	}
+	if !f.subs[req.Subscription] {
+		return nil, status.Error(codes.NotFound, "subscription not found")
+	}
+	delete(f.subs, req.Subscription)
+	return &emptypb.Empty{}, nil
+}
+
+func (f *fakeSQSDeletePubSubServer) DeleteTopic(_ context.Context, req *pubsubpb.DeleteTopicRequest) (*emptypb.Empty, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.deleteTopErr != nil {
+		return nil, f.deleteTopErr
+	}
+	if !f.topics[req.Topic] {
+		return nil, status.Error(codes.NotFound, "topic not found")
+	}
+	delete(f.topics, req.Topic)
+	return &emptypb.Empty{}, nil
+}
+
+func TestPubSubDriverDeleteQueueCoherenceAndMultiReplica(t *testing.T) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lis.Close()
+
+	fps := newFakeSQSDeletePubSubServer()
+	gs := grpc.NewServer()
+	pubsubpb.RegisterPublisherServer(gs, fps)
+	pubsubpb.RegisterSubscriberServer(gs, fps)
+	go func() { _ = gs.Serve(lis) }()
+	defer gs.Stop()
+
+	t.Setenv("PUBSUB_EMULATOR_HOST", lis.Addr().String())
+	ctx := context.Background()
+	cfg := Config{
+		GCPProjectID:       "demo-project",
+		AWSAccountID:       "000000000000",
+		AWSRegion:          "us-east-1",
+		SeedE2ETopology:    false,
+		SchemaMode:         "bilingual_native",
+		PubSubEmulatorHost: lis.Addr().String(),
+	}
+
+	replicaA, err := NewPubSubDriver(ctx, cfg)
+	if err != nil {
+		t.Fatalf("NewPubSubDriver replicaA: %v", err)
+	}
+	defer replicaA.Close()
+
+	replicaB, err := NewPubSubDriver(ctx, cfg)
+	if err != nil {
+		t.Fatalf("NewPubSubDriver replicaB: %v", err)
+	}
+	defer replicaB.Close()
+
+	// 1. DeleteSubscription fails -> local queue state MUST remain intact for retry.
+	if _, err := replicaA.CreateQueue(ctx, QueueSeed{Name: "sub-fail-q"}, nil); err != nil {
+		t.Fatalf("CreateQueue sub-fail-q: %v", err)
+	}
+	fps.mu.Lock()
+	fps.deleteSubErr = status.Error(codes.Internal, "injected sub delete failure")
+	fps.mu.Unlock()
+
+	if err := replicaA.DeleteQueue(ctx, "sub-fail-q"); err == nil {
+		t.Fatal("expected DeleteQueue error when DeleteSubscription fails")
+	}
+	replicaA.mu.RLock()
+	_, stillLocal := replicaA.queues["sub-fail-q"]
+	replicaA.mu.RUnlock()
+	if !stillLocal {
+		t.Fatal("local queue state was removed prematurely despite DeleteSubscription failure")
+	}
+
+	// Clear error and retry -> both remote sub/topic and local state are cleanly removed.
+	fps.mu.Lock()
+	fps.deleteSubErr = nil
+	fps.mu.Unlock()
+	if err := replicaA.DeleteQueue(ctx, "sub-fail-q"); err != nil {
+		t.Fatalf("retry DeleteQueue sub-fail-q failed: %v", err)
+	}
+	fps.mu.Lock()
+	if fps.subs["projects/demo-project/subscriptions/sqs-sub-fail-q-sub"] || fps.topics["projects/demo-project/topics/sqs-sub-fail-q"] {
+		fps.mu.Unlock()
+		t.Fatal("remote Pub/Sub resources still exist after successful DeleteQueue retry")
+	}
+	fps.mu.Unlock()
+
+	// 2. Partial failure: DeleteSubscription succeeds, DeleteTopic fails -> local queue state MUST remain so retry deletes orphaned topic.
+	if _, err := replicaA.CreateQueue(ctx, QueueSeed{Name: "topic-fail-q"}, nil); err != nil {
+		t.Fatalf("CreateQueue topic-fail-q: %v", err)
+	}
+	fps.mu.Lock()
+	fps.deleteTopErr = status.Error(codes.Internal, "injected topic delete failure")
+	fps.mu.Unlock()
+
+	if err := replicaA.DeleteQueue(ctx, "topic-fail-q"); err == nil {
+		t.Fatal("expected DeleteQueue error when DeleteTopic fails")
+	}
+	replicaA.mu.RLock()
+	_, stillLocalAfterTopicFail := replicaA.queues["topic-fail-q"]
+	replicaA.mu.RUnlock()
+	if !stillLocalAfterTopicFail {
+		t.Fatal("local queue state was removed prematurely despite DeleteTopic failure, orphaning topic")
+	}
+
+	fps.mu.Lock()
+	fps.deleteTopErr = nil
+	fps.mu.Unlock()
+	if err := replicaA.DeleteQueue(ctx, "topic-fail-q"); err != nil {
+		t.Fatalf("retry DeleteQueue topic-fail-q failed: %v", err)
+	}
+	fps.mu.Lock()
+	if fps.topics["projects/demo-project/topics/sqs-topic-fail-q"] {
+		fps.mu.Unlock()
+		t.Fatal("orphaned Pub/Sub topic still exists after DeleteQueue retry")
+	}
+	fps.mu.Unlock()
+
+	// 3. Multi-replica delete: Replica A creates queue, Replica B (without local cache entry) deletes it cleanly.
+	if _, err := replicaA.CreateQueue(ctx, QueueSeed{Name: "cross-replica-q"}, nil); err != nil {
+		t.Fatalf("CreateQueue cross-replica-q: %v", err)
+	}
+	if err := replicaB.DeleteQueue(ctx, "cross-replica-q"); err != nil {
+		t.Fatalf("Replica B DeleteQueue(cross-replica-q) failed: %v", err)
+	}
+	fps.mu.Lock()
+	if fps.subs["projects/demo-project/subscriptions/sqs-cross-replica-q-sub"] || fps.topics["projects/demo-project/topics/sqs-cross-replica-q"] {
+		fps.mu.Unlock()
+		t.Fatal("remote Pub/Sub resources not deleted by Replica B")
+	}
+	fps.mu.Unlock()
+
+	// 4. Deleting a truly nonexistent queue (neither local nor remote) MUST still return QueueDoesNotExist / NonExistentQueue.
+	err = replicaB.DeleteQueue(ctx, "does-not-exist-q")
+	var domErr *errmap.DomainError
+	if !errors.As(err, &domErr) || domErr.Code != "QueueDoesNotExist" || !strings.Contains(domErr.QueryErrorCode, "NonExistentQueue") {
+		t.Fatalf("DeleteQueue(does-not-exist-q) = %v, want QueueDoesNotExist/NonExistentQueue", err)
+	}
+
+	// 5. Partial failure on Replica A (sub deleted, topic delete fails) retried on Replica B cleans up the orphaned topic.
+	if _, err := replicaA.CreateQueue(ctx, QueueSeed{Name: "cross-retry-q"}, nil); err != nil {
+		t.Fatalf("CreateQueue cross-retry-q: %v", err)
+	}
+	fps.mu.Lock()
+	fps.deleteTopErr = status.Error(codes.Internal, "injected topic delete failure")
+	fps.mu.Unlock()
+	if err := replicaA.DeleteQueue(ctx, "cross-retry-q"); err == nil {
+		t.Fatal("expected Replica A DeleteQueue error when DeleteTopic fails")
+	}
+	fps.mu.Lock()
+	fps.deleteTopErr = nil
+	fps.mu.Unlock()
+	if err := replicaB.DeleteQueue(ctx, "cross-retry-q"); err != nil {
+		t.Fatalf("Replica B retry DeleteQueue(cross-retry-q) failed: %v", err)
+	}
+	fps.mu.Lock()
+	if fps.subs["projects/demo-project/subscriptions/sqs-cross-retry-q-sub"] || fps.topics["projects/demo-project/topics/sqs-cross-retry-q"] {
+		fps.mu.Unlock()
+		t.Fatal("orphaned Pub/Sub resources still exist after cross-replica retry")
+	}
+	fps.mu.Unlock()
+}
+
+func TestSNSConfirmSubscriptionHMACSingleUseReverseOrder(t *testing.T) {
+	ctx := context.Background()
+	d, err := NewMemoryDriver(Config{
+		AWSRegion:          "us-east-1",
+		AWSAccountID:       "000000000000",
+		ConfirmTokenSecret: []byte("0123456789abcdef0123456789abcdef"),
+		ConfirmTokenTTL:    time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.CreateTopic(ctx, TopicSeed{Name: "orders"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	s1, err := d.Subscribe(ctx, "orders", "https", "https://one.example.com/hook", nil)
+	if err != nil || !s1.PendingConfirm || s1.ConfirmToken == "" {
+		t.Fatalf("Subscribe s1 = (%+v, %v), want PendingConfirm with token", s1, err)
+	}
+	s2, err := d.Subscribe(ctx, "orders", "https", "https://two.example.com/hook", nil)
+	if err != nil || !s2.PendingConfirm || s2.ConfirmToken == "" {
+		t.Fatalf("Subscribe s2 = (%+v, %v), want PendingConfirm with token", s2, err)
+	}
+
+	// Empty and forged tokens rejected.
+	if _, err := d.ConfirmSubscription(ctx, "orders", ""); err == nil {
+		t.Fatal("expected empty token to be rejected")
+	}
+	if _, err := d.ConfirmSubscription(ctx, "orders", "forged-token"); err == nil {
+		t.Fatal("expected forged token to be rejected")
+	}
+
+	// Confirm second subscription FIRST; first subscription must remain pending.
+	c2, err := d.ConfirmSubscription(ctx, "orders", s2.ConfirmToken)
+	if err != nil || c2.ARN != s2.ARN || c2.PendingConfirm {
+		t.Fatalf("ConfirmSubscription(s2) = (%+v, %v), want %s confirmed", c2, err, s2.ARN)
+	}
+	got1, _ := d.GetSubscription(ctx, s1.ARN)
+	if !got1.PendingConfirm {
+		t.Fatal("expected s1 to remain pending after confirming s2")
+	}
+
+	// Replaying s2 token must fail (single-use).
+	if _, err := d.ConfirmSubscription(ctx, "orders", s2.ConfirmToken); err == nil {
+		t.Fatal("expected replayed token to be rejected")
+	}
+
+	// Wrong topic must fail.
+	if _, err := d.CreateTopic(ctx, TopicSeed{Name: "other"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ConfirmSubscription(ctx, "other", s1.ConfirmToken); err == nil {
+		t.Fatal("expected cross-topic token to be rejected")
+	}
+
+	// Confirm first subscription cleanly.
+	c1, err := d.ConfirmSubscription(ctx, "orders", s1.ConfirmToken)
+	if err != nil || c1.ARN != s1.ARN || c1.PendingConfirm {
+		t.Fatalf("ConfirmSubscription(s1) = (%+v, %v), want %s confirmed", c1, err, s1.ARN)
 	}
 }

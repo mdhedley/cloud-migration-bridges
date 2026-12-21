@@ -377,9 +377,9 @@ For KCL v2/v3 applications in Stage 1, the Pod / Cloud Run service runs:
 | Principal | GCP Role | Scope | Justification |
 | :--- | :--- | :--- | :--- |
 | Producer SA | `roles/pubsub.publisher` | `kin-<stream>` Topics | `PutRecord` & `PutRecords` |
-| Consumer / KCL SA | `roles/pubsub.subscriber` + `roles/pubsub.viewer` | Stream's Shard Subscriptions | `GetRecords`, `SubscribeToShard`, `GetShardIterator` (`Seek` requires `pubsub.subscriptions.consume` + `seek` included in `roles/pubsub.subscriber` or custom role with `pubsub.subscriptions.seek` / `roles/pubsub.editor` on sub!) |
+| Consumer / KCL SA | `roles/pubsub.subscriber` + `roles/pubsub.viewer` | Stream's Shard Subscriptions | `GetRecords`, `SubscribeToShard`, `GetShardIterator` (timestamp-based `Seek` uses `pubsub.subscriptions.consume`) |
 
-*(Note: In GCP IAM, `pubsub.subscriptions.seek` is included in `roles/pubsub.editor` rather than base `roles/pubsub.subscriber`; the Terraform module creates a minimal custom role `kinesisBridgeConsumer` containing `pubsub.subscriptions.consume`, `pubsub.subscriptions.get`, and `pubsub.subscriptions.seek` scoped strictly to the stream's subscriptions!)*
+*(Note: GCP IAM has no `pubsub.subscriptions.seek` permission — timestamp-based subscription Seek uses `pubsub.subscriptions.consume` (already included in `roles/pubsub.subscriber`), and snapshot-based Seek uses `pubsub.snapshots.seek`. The Terraform module creates a minimal custom role `kinesisBridgeConsumer` containing `pubsub.subscriptions.consume` and `pubsub.subscriptions.get` scoped strictly to the stream's subscriptions.)*
 
 ---
 

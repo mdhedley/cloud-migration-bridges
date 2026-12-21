@@ -1,4 +1,6 @@
 locals {
+  create_workload_iam = var.enable_workload_iam == false ? false : (var.enable_workload_iam == true ? true : var.workload_sa_email != null)
+
   is_firestore = var.backend_profile == "firestore-native"
   is_spanner   = var.backend_profile == "cloud-spanner"
   is_bigtable  = var.backend_profile == "cloud-bigtable"
@@ -12,7 +14,7 @@ locals {
   audit_services = (
     local.is_spanner ? ["spanner.googleapis.com"] :
     local.is_bigtable ? ["bigtable.googleapis.com"] :
-    ["firestore.googleapis.com"]
+    ["datastore.googleapis.com"] # GCP IAM Data Access audit config uses datastore.googleapis.com for Firestore
   )
 
   manage_firestore_db = local.is_firestore && var.create_firestore_database
@@ -71,7 +73,7 @@ locals {
         }
       }
       streamEnabled = tbl.stream_enabled
-      ttlAttribute  = coalesce(tbl.ttl_attribute, "")
+      ttlAttribute  = tbl.ttl_attribute != null ? tbl.ttl_attribute : ""
       ttlEnabled    = tbl.ttl_attribute != null
     }
   ])
@@ -81,8 +83,8 @@ locals {
       firestore_database = local.firestore_db_resource_id
     } : {},
     local.is_spanner ? {
-      spanner_instance = google_spanner_instance.this[0].id
-      spanner_database = google_spanner_database.this[0].id
+      spanner_instance = "projects/${var.project_id}/instances/${google_spanner_instance.this[0].name}"
+      spanner_database = "projects/${var.project_id}/instances/${google_spanner_instance.this[0].name}/databases/${google_spanner_database.this[0].name}"
     } : {},
     local.is_bigtable ? {
       bigtable_instance = google_bigtable_instance.this[0].id

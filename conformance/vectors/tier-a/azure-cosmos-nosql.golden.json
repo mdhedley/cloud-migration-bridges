@@ -41,10 +41,26 @@
       }
     ],
     "invalid": [
-      { "name": "empty", "input": "", "expectError": true },
-      { "name": "non_numeric", "input": "\"abc\"", "expectError": true },
-      { "name": "quotes_only", "input": "\"\"", "expectError": true },
-      { "name": "negative", "input": "\"-5\"", "expectError": true }
+      {
+        "name": "empty",
+        "input": "",
+        "expectError": true
+      },
+      {
+        "name": "non_numeric",
+        "input": "\"abc\"",
+        "expectError": true
+      },
+      {
+        "name": "quotes_only",
+        "input": "\"\"",
+        "expectError": true
+      },
+      {
+        "name": "negative",
+        "input": "\"-5\"",
+        "expectError": true
+      }
     ]
   },
   "deterministicRid": [
@@ -63,6 +79,53 @@
       "docId": "id/2",
       "expectedStage1Rid": "Dy3GIt8-C0ijTwlSczj5CA==",
       "expectedStage2Rid": "o08JUnM4-Xhu"
+    },
+    {
+      "name": "unified_doc_rid_24char",
+      "databaseId": "prod-db",
+      "containerId": "orders",
+      "docId": "ord-42",
+      "expectedStage1Rid": "FeLXfo0MFx75p8qF-EtSDQ==",
+      "expectedStage2Rid": "FeLXfo0MFx75p8qF-EtSDQ=="
+    }
+  ],
+  "deterministicRidHierarchy": [
+    {
+      "name": "db_rid_8char",
+      "parts": ["db", "prod-db"],
+      "expectedRid": "FeLXfg=="
+    },
+    {
+      "name": "coll_rid_12char",
+      "parts": ["coll", "prod-db", "orders"],
+      "expectedRid": "FeLXfo0MFx4="
+    },
+    {
+      "name": "doc_rid_24char",
+      "parts": ["doc", "prod-db", "orders", "ord-42"],
+      "expectedRid": "FeLXfo0MFx75p8qF-EtSDQ=="
+    },
+    {
+      "name": "fallback_rid_24char",
+      "parts": ["custom", "part-1", "part-2"],
+      "expectedRid": "HSx4YoP9PHNJ9CJn2Ab7Cg=="
+    }
+  ],
+  "sqlLexerInvalid": [
+    {
+      "name": "bare_bang",
+      "query": "SELECT * FROM c WHERE !(c.active = true)",
+      "expectError": true
+    },
+    {
+      "name": "bare_pipe",
+      "query": "SELECT * FROM c WHERE (c.flags | 1) = 1",
+      "expectError": true
+    },
+    {
+      "name": "bare_question",
+      "query": "SELECT c.active ? 1 : 0 FROM c",
+      "expectError": true
     }
   ]
 }

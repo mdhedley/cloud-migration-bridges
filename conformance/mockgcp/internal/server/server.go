@@ -123,7 +123,10 @@ func New(cfg Config) *Server {
 		}
 	})
 
-	grpcSrv := grpc.NewServer()
+	grpcSrv := grpc.NewServer(
+		grpc.UnaryInterceptor(grpcUnaryInterceptor(auditStore, faultStore, stats)),
+		grpc.StreamInterceptor(grpcStreamInterceptor(auditStore, faultStore, stats)),
+	)
 	healthSrv := health.NewServer()
 	healthSrv.SetServingStatus("", grpc_health_v1.HealthCheckResponse_SERVING)
 	healthSrv.SetServingStatus("mockgcp", grpc_health_v1.HealthCheckResponse_SERVING)
@@ -160,6 +163,11 @@ func New(cfg Config) *Server {
 		httpServer: httpSrv,
 		grpcServer: grpcSrv,
 	}
+}
+
+// GRPCServer returns the underlying gRPC server with audit and fault interceptors installed.
+func (s *Server) GRPCServer() *grpc.Server {
+	return s.grpcServer
 }
 
 // Serve accepts connections on ln until Shutdown or Close.

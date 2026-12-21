@@ -13,6 +13,9 @@ func RenderMarkdown(res *scanner.ScanResult) []byte {
 	var buf bytes.Buffer
 	buf.WriteString("# `bridge-compass` Readiness Report\n\n")
 	fmt.Fprintf(&buf, "- **Target Path**: `%s`\n", res.TargetPath)
+	if res.ManifestSource != "" {
+		fmt.Fprintf(&buf, "- **Manifests**: `%s` (sha256: `%s`)\n", res.ManifestSource, res.ManifestSHA256)
+	}
 	fmt.Fprintf(&buf, "- **Scanned Files**: %d\n", len(res.ScannedFiles))
 	if res.RuntimeProfile != nil {
 		fmt.Fprintf(&buf, "- **Runtime Profile**: `%s` (%d records, %d observed requests, %d runtime findings)\n",
@@ -22,7 +25,7 @@ func RenderMarkdown(res *scanner.ScanResult) []byte {
 			res.Summary.RuntimeFindings,
 		)
 	}
-	fmt.Fprintf(&buf, "- **Readiness Score**: %.1f%%\n\n", res.Summary.ReadinessScore)
+	fmt.Fprintf(&buf, "- **Readiness Score**: %s\n\n", res.Summary.ReadinessScoreString())
 
 	buf.WriteString("## Verdict Summary\n\n")
 	buf.WriteString("| Verdict | Count |\n|---|---:|\n")
@@ -30,6 +33,7 @@ func RenderMarkdown(res *scanner.ScanResult) []byte {
 	fmt.Fprintf(&buf, "| `PASS_STAGE1` | %d |\n", res.Summary.PassStage1)
 	fmt.Fprintf(&buf, "| `WARN_CONFIG_OR_SCALE` | %d |\n", res.Summary.WarnConfigOrScale)
 	fmt.Fprintf(&buf, "| `BLOCKER_UNSUPPORTED` | %d |\n", res.Summary.BlockerUnsupported)
+	fmt.Fprintf(&buf, "| `UNKNOWN_UNVERIFIED` | %d |\n", res.Summary.UnknownUnverified)
 	fmt.Fprintf(&buf, "| **Total** | **%d** |\n\n", res.Summary.TotalFindings)
 
 	if res.RuntimeProfile != nil {

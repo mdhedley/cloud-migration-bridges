@@ -2,7 +2,29 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { canonicalAad, normalizeSecretName, unwrapGkms, wrapGkms } from "../src/index.js";
+import {
+  PrincipalCache,
+  canonicalAad,
+  normalizeSecretName,
+  parseJsonObjectPayload,
+  resolveSecretVersionRef,
+  unwrapGkms,
+  validateDeleteSecretWindow,
+  wrapGkms,
+} from "../src/index.js";
+
+interface CacheCoherenceStep {
+  op: string;
+  saveAs?: string;
+  genRef?: string;
+  principal?: string;
+  variant?: string;
+  value?: string;
+  expectStored?: boolean;
+  expectHit?: boolean;
+  expectedValue?: string;
+  expected?: number;
+}
 
 interface SecretsKmsGoldenVectors {
   schemaVersion: string;
@@ -23,6 +45,28 @@ interface SecretsKmsGoldenVectors {
     }>;
     invalid: Array<{ name: string; blobBase64: string }>;
   };
+  deleteSecretRecoveryWindow: Array<{
+    name: string;
+    forceDelete: boolean;
+    recoveryWindowInDays: number | null;
+    expectedDays: number;
+    expectError: boolean;
+  }>;
+  secretVersionResolution: Array<{
+    name: string;
+    versionId: string;
+    versionStage: string;
+    enabledVersions: string[];
+    expectedVersion: string;
+    expectError: boolean;
+  }>;
+  jsonObjectPayloadValidation: Array<{ name: string; raw: string; expectError: boolean }>;
+  cacheCoherence: Array<{
+    name: string;
+    namespace: string;
+    resource: string;
+    steps: CacheCoherenceStep[];
+  }>;
 }
 
 function loadVectors(): SecretsKmsGoldenVectors {
@@ -76,6 +120,74 @@ describe("secrets-config-kms tier-a golden vectors", () => {
     for (const c of vec.gkmsEnvelope.invalid as Array<{ name: string; blobBase64: string }>) {
       const blob = Buffer.from(c.blobBase64, "base64");
       expect(() => unwrapGkms(blob), c.name).toThrow();
+    }
+
+    for (const c of vec.cacheCoherence) {
+      const cache = new PrincipalCache<string>({ bootKey: Buffer.alloc(32, 0), ttlMs: 60_000 });
+      const gens = new Map<string, number>();
+      for (const [idx, step] of c.steps.entries()) {
+        const ctxLabel = `${c.name}#${idx}`;
+        switch (step.op) {
+          case "snapshotGen":
+            gens.set(step.saveAs!, cache.generation(c.namespace, c.resource));
+            break;
+          case "setIfGen": {
+            const stored = cache.setIfGeneration(
+              step.principal!,
+              c.namespace,
+              c.resource,
+              step.value!,
+              gens.get(step.genRef!)!,
+              step.variant!,
+            );
+            expect(stored, ctxLabel).toBe(step.expectStored);
+            break;
+          }
+          case "get": {
+            const got = cache.get(step.principal!, c.namespace, c.resource, step.variant!);
+            expect(got !== undefined, ctxLabel).toBe(step.expectHit);
+            if (step.expectHit) {
+              expect(got, ctxLabel).toBe(step.expectedValue);
+            }
+            break;
+          }
+          case "invalidate":
+            cache.invalidateResource(c.namespace, c.resource);
+            break;
+          case "assertTrackedCount":
+            expect(cache.trackedKeyCount(c.namespace, c.resource), ctxLabel).toBe(step.expected);
+            break;
+          case "assertGen":
+            expect(cache.generation(c.namespace, c.resource), ctxLabel).toBe(step.expected);
+            break;
+          default:
+            throw new Error(`Unknown cacheCoherence op: ${step.op}`);
+        }
+      }
+    }
+
+    for (const c of vec.deleteSecretRecoveryWindow) {
+      if (c.expectError) {
+        expect(() => validateDeleteSecretWindow(c.forceDelete, c.recoveryWindowInDays), c.name).toThrow();
+      } else {
+        expect(validateDeleteSecretWindow(c.forceDelete, c.recoveryWindowInDays), c.name).toBe(c.expectedDays);
+      }
+    }
+
+    for (const c of vec.secretVersionResolution) {
+      if (c.expectError) {
+        expect(() => resolveSecretVersionRef(c.versionId, c.versionStage, c.enabledVersions), c.name).toThrow();
+      } else {
+        expect(resolveSecretVersionRef(c.versionId, c.versionStage, c.enabledVersions), c.name).toBe(c.expectedVersion);
+      }
+    }
+
+    for (const c of vec.jsonObjectPayloadValidation) {
+      if (c.expectError) {
+        expect(() => parseJsonObjectPayload(c.raw), c.name).toThrow();
+      } else {
+        expect(typeof parseJsonObjectPayload(c.raw), c.name).toBe("object");
+      }
     }
   });
 });

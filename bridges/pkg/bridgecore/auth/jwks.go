@@ -58,6 +58,7 @@ type JWTClaims struct {
 	NotBefore         time.Time
 	IssuedAt          time.Time
 	JWTID             string
+	AuthMode          string // "jwks" or "test-hmac"
 	Raw               map[string]any
 }
 
@@ -94,10 +95,11 @@ type JWKSVerifierConfig struct {
 	Clock              func() time.Time
 	DisableBackground  bool
 	// TestHMACSecret & TestHMACKeyID enable opt-in HS256 verification ONLY when
-	// populated by local mockgcp/E2E runners (MOCKGCP_ENDPOINT != "" && OIDC_JWKS_URI == "").
-	// Default production paths leave these nil, keeping JWKSVerifier strictly asymmetric.
-	TestHMACSecret []byte
-	TestHMACKeyID  string
+	// populated by local mockgcp/E2E runners. Default production paths leave
+	// these nil, keeping JWKSVerifier strictly asymmetric.
+	TestHMACSecret        []byte
+	TestHMACKeyID         string
+	AllowTestHMACWithJWKS bool
 }
 
 type parsedJWK struct {
@@ -138,21 +140,36 @@ type JWKSVerifier struct {
 // NewJWKSVerifier validates cfg, optionally loads StaticJWKS, and starts the
 // background refresh loop unless DisableBackground is true.
 func NewJWKSVerifier(cfg JWKSVerifierConfig) (*JWKSVerifier, error) {
-	if strings.TrimSpace(cfg.JWKSURI) == "" && len(cfg.StaticJWKS) == 0 && len(cfg.TestHMACSecret) == 0 {
+	hasJWKS := strings.TrimSpace(cfg.JWKSURI) != "" || len(cfg.StaticJWKS) > 0
+	hasTestHMAC := len(cfg.TestHMACSecret) > 0
+	if !hasJWKS && !hasTestHMAC {
 		return nil, errors.New("auth: JWKSVerifier requires JWKSURI or StaticJWKS")
 	}
-
-	algs := cfg.AllowedAlgorithms
-	if len(algs) == 0 {
-		algs = defaultAllowedJWTAlgorithms
-	}
-	allowedAlg := make(map[string]struct{}, len(algs))
-	for _, a := range algs {
-		norm := strings.TrimSpace(a)
-		if _, ok := supportedAsymmetricAlgorithms[norm]; !ok {
-			return nil, fmt.Errorf("%w: %q is not a permitted asymmetric algorithm", ErrUnsupportedAlgorithm, a)
+	if hasTestHMAC {
+		if len(cfg.TestHMACSecret) < 32 {
+			return nil, errors.New("auth: TestHMACSecret must be at least 32 bytes")
 		}
-		allowedAlg[norm] = struct{}{}
+		if hasJWKS && !cfg.AllowTestHMACWithJWKS {
+			return nil, errors.New("auth: TestHMACSecret cannot coexist with JWKSURI or StaticJWKS")
+		}
+	}
+
+	allowedAlg := make(map[string]struct{})
+	if hasJWKS {
+		algs := cfg.AllowedAlgorithms
+		if len(algs) == 0 {
+			algs = defaultAllowedJWTAlgorithms
+		}
+		for _, a := range algs {
+			norm := strings.TrimSpace(a)
+			if _, ok := supportedAsymmetricAlgorithms[norm]; !ok {
+				return nil, fmt.Errorf("%w: %q is not a permitted asymmetric algorithm", ErrUnsupportedAlgorithm, a)
+			}
+			allowedAlg[norm] = struct{}{}
+		}
+	}
+	if hasTestHMAC {
+		allowedAlg["HS256"] = struct{}{}
 	}
 
 	if cfg.RefreshInterval <= 0 {
@@ -330,6 +347,10 @@ func (v *JWKSVerifier) Verify(ctx context.Context, rawJWT string) (*JWTClaims, e
 	if err := json.Unmarshal(headerBytes, &hdr); err != nil {
 		return nil, ErrInvalidIdentityToken
 	}
+	if _, ok := v.allowedAlg[hdr.Alg]; !ok {
+		return nil, fmt.Errorf("%w: %q", ErrUnsupportedAlgorithm, hdr.Alg)
+	}
+
 	if hdr.Alg == "HS256" && len(v.cfg.TestHMACSecret) > 0 {
 		if v.cfg.TestHMACKeyID != "" && hdr.Kid != v.cfg.TestHMACKeyID {
 			return nil, ErrUnknownKeyID
@@ -354,11 +375,8 @@ func (v *JWKSVerifier) Verify(ctx context.Context, rawJWT string) (*JWTClaims, e
 		if err := v.validateClaims(claims); err != nil {
 			return nil, err
 		}
+		claims.AuthMode = "test-hmac"
 		return claims, nil
-	}
-
-	if _, ok := v.allowedAlg[hdr.Alg]; !ok {
-		return nil, fmt.Errorf("%w: %q", ErrUnsupportedAlgorithm, hdr.Alg)
 	}
 
 	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
@@ -407,6 +425,7 @@ func (v *JWKSVerifier) Verify(ctx context.Context, rawJWT string) (*JWTClaims, e
 	if err := v.validateClaims(claims); err != nil {
 		return nil, err
 	}
+	claims.AuthMode = "jwks"
 	return claims, nil
 }
 

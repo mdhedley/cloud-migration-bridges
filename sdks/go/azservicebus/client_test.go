@@ -98,13 +98,30 @@ func (f *fakePubSubTransport) ModifyAckDeadline(_ context.Context, _ string, _ [
 
 func TestNativeEscapeHatchAndDotNetGuid(t *testing.T) {
 	ctx := context.Background()
-	c, err := NewClient(ctx, ClientOptions{ProjectID: "offline-proj"})
+	c, err := NewClient(ctx, ClientOptions{
+		ProjectID: "offline-proj",
+		ClientOptions: []option.ClientOption{
+			option.WithoutAuthentication(),
+			option.WithEndpoint("127.0.0.1:1"),
+			option.WithGRPCDialOption(grpc.WithTransportCredentials(insecure.NewCredentials())),
+		},
+	})
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
 	defer c.Close()
 	if c.Native() == (*pubsub.Client)(nil) {
 		t.Fatal("expected non-nil *pubsub.Client native escape hatch")
+	}
+
+	// Production constructor must require a ProjectID (no hidden test defaults).
+	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
+	t.Setenv("GCP_PROJECT", "")
+	if _, err := NewClient(ctx, ClientOptions{Transport: &fakePubSubTransport{}}); err == nil {
+		t.Fatal("expected error when ProjectID and env vars are empty")
+	}
+	if _, err := NewQueueClient(ctx, ClientOptions{Transport: &fakePubSubTransport{}}); err == nil {
+		t.Fatal("expected error when QueueClient ProjectID and env vars are empty")
 	}
 
 	u := uuid.MustParse("00112233-4455-6677-8899-aabbccddeeff")
@@ -247,6 +264,21 @@ func TestRoundTripClampingLockLossAndErrorPropagation(t *testing.T) {
 		t.Fatalf("expected ErrServiceBusy on session-mismatch ModifyAckDeadline error, got %v", err)
 	}
 	tr.modAckErr = nil
+
+	// Write-side reserved ApplicationProperty guard rejects _sb_id and _bridge_envelope before publish.
+	pubCountBefore := len(tr.published)
+	for _, reservedKey := range []string{"_sb_id", "_bridge_envelope", "_bridge_meta", "ce-id"} {
+		_, err := sender.SendMessages(ctx, []Message{{
+			Body:                  []byte("payload"),
+			ApplicationProperties: map[string]any{reservedKey: "spoof"},
+		}})
+		if !errors.Is(err, ErrInvalidArgument) {
+			t.Fatalf("expected ErrInvalidArgument for reserved key %q, got %v", reservedKey, err)
+		}
+	}
+	if len(tr.published) != pubCountBefore {
+		t.Fatalf("expected zero publishes on reserved-key rejection, got %d new", len(tr.published)-pubCountBefore)
+	}
 }
 
 type recordingPublisherServer struct {

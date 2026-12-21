@@ -53,6 +53,7 @@ type GenerationConfig struct {
 type GenerateRequest struct {
 	TargetModelPath string
 	Location        string
+	GeoResidency    string
 	SystemPrompt    string
 	Messages        []Message
 	Tools           []ToolDef
@@ -88,6 +89,7 @@ type StreamChunk struct {
 type RawPredictRequest struct {
 	TargetModelPath string
 	Location        string
+	GeoResidency    string
 	Body            []byte
 	ContentType     string
 }
@@ -102,27 +104,30 @@ type RawPredictResponse struct {
 // OpenAIResponsesRequest sends an OpenAI Responses JSON payload to Vertex AI
 // POST /v1/projects/{project}/locations/{loc}/publishers/openai/v1/responses.
 type OpenAIResponsesRequest struct {
-	ProjectID   string
-	Location    string
-	ModelName   string
-	Body        []byte
-	ContentType string
+	ProjectID    string
+	Location     string
+	GeoResidency string
+	ModelName    string
+	Body         []byte
+	ContentType  string
 }
 
 // OpenAIMaaSRequest sends an OpenAI-compatible Chat Completions JSON payload to Vertex AI
 // POST /v1beta1/projects/{project}/locations/{loc}/endpoints/openapi/chat/completions.
 type OpenAIMaaSRequest struct {
-	ProjectID   string
-	Location    string
-	ModelName   string
-	Body        []byte
-	ContentType string
+	ProjectID    string
+	Location     string
+	GeoResidency string
+	ModelName    string
+	Body         []byte
+	ContentType  string
 }
 
 // EmbedRequest describes a normalized Vertex AI :predict embedding call.
 type EmbedRequest struct {
 	TargetModelPath      string
 	Location             string
+	GeoResidency         string
 	Inputs               []string
 	OutputDimensionality int
 }

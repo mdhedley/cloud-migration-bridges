@@ -23,6 +23,14 @@ run "sidecar_spec_identity_and_least_privilege" {
         issuer    = "https://login.microsoftonline.com/common/v2.0"
       }
     }
+    oidc_idp_client_secrets = {
+      entra = "test-secret-placeholder"
+    }
+  }
+
+  assert {
+    condition     = google_identity_platform_oauth_idp_config.oidc["entra"].client_secret == "test-secret-placeholder"
+    error_message = "Expected OIDC client_secret to resolve from sensitive oidc_idp_client_secrets map."
   }
 
   assert {
@@ -32,7 +40,7 @@ run "sidecar_spec_identity_and_least_privilege" {
 
   assert {
     condition = (
-      output.app_env_vars["AWS_ENDPOINT_URL_COGNITO_IDP"] == "http://127.0.0.1:8094" &&
+      output.app_env_vars["AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER"] == "http://127.0.0.1:8094" &&
       output.app_env_vars["AWS_ENDPOINT_URL_STS"] == "http://127.0.0.1:8094" &&
       output.app_env_vars["ENTRA_AUTHORITY_ENDPOINT"] == "http://127.0.0.1:8094"
     )
@@ -127,6 +135,7 @@ run "reject_cloud_run_internal_with_workload_passthrough" {
   command = plan
 
   variables {
+    workload_sa_email   = "app@demo-migration-proj.iam.gserviceaccount.com"
     project_id          = "demo-migration-proj"
     region              = "us-central1"
     deployment_topology = "cloud_run_internal"

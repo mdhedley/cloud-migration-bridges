@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import math
 import re
 from decimal import Decimal
 from typing import Any
@@ -200,6 +201,11 @@ def _av_bytes_size(av: dict[str, Any]) -> int:
     raise ValidationException(f"Unsupported AttributeValue type keys: {list(av.keys())}")
 
 
+def is_reserved_attribute_name(name: str) -> bool:
+    """Return True if a top-level DynamoDB attribute name collides with bridge storage metadata."""
+    return name in (DDB_META_FIELD, STRICT_RAW_FIELD, STRICT_VER_FIELD) or name.startswith("_bridge_")
+
+
 def validate_typed_item(item: dict[str, dict[str, Any]], *, strict_item_limit: bool = True) -> int:
     """Validate all 10 AttributeValue rules and calculate DynamoDB item byte size."""
     if not isinstance(item, dict):
@@ -208,6 +214,8 @@ def validate_typed_item(item: dict[str, dict[str, Any]], *, strict_item_limit: b
     for k, av in item.items():
         if not isinstance(k, str) or k == "":
             raise ValidationException("Attribute name cannot be empty")
+        if is_reserved_attribute_name(k):
+            raise ValidationException(f"Attribute name {k!r} is reserved for internal bridge metadata")
         total += len(k.encode("utf-8")) + _av_bytes_size(av)
     if strict_item_limit and total > MAX_DYNAMODB_ITEM_BYTES:
         raise ValidationException(
@@ -227,17 +235,62 @@ def _decode_bytes(val: bytes | bytearray | str) -> bytes:
         raise ValidationException(f"Invalid base64 binary AttributeValue: {exc}") from exc
 
 
+def format_float_go_g(val: float) -> str:
+    """Format a float64 identically to Go's strconv.FormatFloat(val, 'g', -1, 64) with -0.0 -> '0'."""
+    if math.isnan(val):
+        return "NaN"
+    if math.isinf(val):
+        return "+Inf" if val > 0 else "-Inf"
+    if val == 0.0:
+        return "0"
+    neg = val < 0.0
+    s = repr(abs(val))
+    exp_adjust = 0
+    e_idx = s.find("e")
+    if e_idx < 0:
+        e_idx = s.find("E")
+    if e_idx >= 0:
+        exp_adjust = int(s[e_idx + 1 :])
+        mantissa = s[:e_idx]
+    else:
+        mantissa = s
+    dot_idx = mantissa.find(".")
+    if dot_idx >= 0:
+        int_len = dot_idx
+        combined = mantissa[:dot_idx] + mantissa[dot_idx + 1 :]
+    else:
+        int_len = len(mantissa)
+        combined = mantissa
+    lead = 0
+    while lead < len(combined) and combined[lead] == "0":
+        lead += 1
+    exp = exp_adjust + int_len - lead - 1
+    digits = combined[lead:].rstrip("0")
+    sign = "-" if neg else ""
+    if exp < -4 or exp >= 6:
+        mant = digits[0] if len(digits) == 1 else f"{digits[0]}.{digits[1:]}"
+        exp_sign = "+" if exp >= 0 else "-"
+        return f"{sign}{mant}e{exp_sign}{abs(exp):02d}"
+    if exp < 0:
+        return f"{sign}0.{'0' * (-exp - 1)}{digits}"
+    if exp + 1 >= len(digits):
+        return f"{sign}{digits}{'0' * (exp + 1 - len(digits))}"
+    return f"{sign}{digits[: exp + 1]}.{digits[exp + 1 :]}"
+
+
+_format_float_go_g = format_float_go_g
+
+
 def _short_float64_or_none(raw: str) -> float | None:
-    if "." not in raw or "e" in raw.lower() or len(raw) > 15:
+    if not any(ch in raw for ch in ".eE"):
         return None
     try:
         f = float(raw)
     except ValueError:
         return None
-    dec_str = format(Decimal(repr(f)), "f")
-    if "." in dec_str:
-        dec_str = dec_str.rstrip("0").rstrip(".")
-    if dec_str == raw:
+    if math.isnan(f) or math.isinf(f):
+        return None
+    if format_float_go_g(f) == raw:
         return f
     return None
 
@@ -256,10 +309,66 @@ def _encode_native_number(raw: str) -> int | float | str | None:
     return None
 
 
-def _format_float_go_g(val: float) -> str:
-    if val.is_integer():
-        return str(int(val))
-    return str(val)
+def _dedup_numeric_strings(values: list[str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in values:
+        try:
+            key = encode_elen(raw)
+        except ValidationException:
+            key = raw
+        if key not in seen:
+            seen.add(key)
+            out.append(raw)
+    return out
+
+
+def _ns_exact_matches_live(exact: list[str], live_nums: list[str], live_is_str: list[bool]) -> bool:
+    if not exact or len(exact) != len(live_nums):
+        return False
+    for ex, lv, is_s in zip(exact, live_nums, live_is_str, strict=True):
+        if is_s:
+            if lv != ex:
+                return False
+            continue
+        try:
+            if encode_elen(ex) != encode_elen(lv):
+                return False
+        except ValidationException:
+            return False
+    return True
+
+
+def _extract_number_set(val: Any) -> tuple[list[str], list[bool]] | None:
+    if not isinstance(val, list) or len(val) == 0:
+        return None
+    nums: list[str] = []
+    is_str: list[bool] = []
+    for x in val:
+        if isinstance(x, bool):
+            return None
+        if isinstance(x, int):
+            nums.append(str(x))
+            is_str.append(False)
+        elif isinstance(x, float):
+            if math.isnan(x) or math.isinf(x):
+                return None
+            nums.append(format_float_go_g(x))
+            is_str.append(False)
+        elif isinstance(x, Decimal):
+            s = str(x)
+            if not _NUM_RE.match(s):
+                return None
+            nums.append(s)
+            is_str.append(False)
+        elif isinstance(x, str):
+            if not _NUM_RE.match(x.strip()):
+                return None
+            nums.append(x)
+            is_str.append(True)
+        else:
+            return None
+    return nums, is_str
 
 
 def _av_to_native(
@@ -299,7 +408,7 @@ def _av_to_native(
         return sorted(set(str(x) for x in av["SS"]))
     if "NS" in av:
         sets[path] = "NS"
-        dedup = list(dict.fromkeys(str(x) for x in av["NS"]))
+        dedup = _dedup_numeric_strings([str(x) for x in av["NS"]])
         ns_exact[path] = dedup
         out_ns: list[Any] = []
         for raw_elem in dedup:
@@ -326,16 +435,26 @@ def _native_to_av(
 ) -> dict[str, Any]:
     set_type = sets.get(path)
     if set_type == "SS":
-        return {"SS": sorted(str(x) for x in val)}
-    if set_type == "NS":
-        exact = ns_exact.get(path)
-        if exact:
-            return {"NS": list(exact)}
-        return {"NS": [_format_float_go_g(x) if isinstance(x, float) else str(x) for x in val]}
-    if set_type == "BS":
-        return {"BS": [base64.b64encode(_decode_bytes(x)).decode("ascii") for x in val]}
+        if isinstance(val, list) and len(val) > 0 and all(isinstance(x, str) for x in val):
+            return {"SS": sorted(set(val))}
+    elif set_type == "NS":
+        extracted = _extract_number_set(val)
+        if extracted is not None:
+            live_nums, live_is_str = extracted
+            exact = ns_exact.get(path)
+            if exact and _ns_exact_matches_live(exact, live_nums, live_is_str):
+                return {"NS": _dedup_numeric_strings(list(exact))}
+            return {"NS": _dedup_numeric_strings(live_nums)}
+    elif set_type == "BS":
+        if isinstance(val, list) and len(val) > 0 and all(isinstance(x, (bytes, bytearray)) for x in val):
+            seen_b: list[bytes] = []
+            for x in val:
+                raw_b = bytes(x)
+                if raw_b not in seen_b:
+                    seen_b.append(raw_b)
+            return {"BS": [base64.b64encode(b).decode("ascii") for b in seen_b]}
 
-    if path in big_nums:
+    if path in big_nums and isinstance(val, str) and val == big_nums[path]:
         return {"N": big_nums[path]}
 
     if val is None:

@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 final class GoldenVectorTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final TypeReference<Map<String, Map<String, Object>>> WIRE_ITEM_TYPE = new TypeReference<>() {};
+    private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
 
     private static JsonNode loadVectors() throws IOException {
         Path cur = Path.of("").toAbsolutePath();
@@ -82,5 +83,34 @@ final class GoldenVectorTest {
                     () -> DynamoDbCodec.validateItemSize(badItem, true),
                     c.get("name").asText());
         }
+
+        for (JsonNode c : vec.get("staleMetaCases")) {
+            String name = c.get("name").asText();
+            Map<String, Object> fields = MAPPER.convertValue(c.get("fields"), MAP_TYPE);
+            Map<String, DynamoAttributeValue> expected = parseItem(c.get("expectedItem"));
+            assertEquals(expected, DynamoDbCodec.documentFieldsToItem(fields), name);
+        }
+
+        for (JsonNode c : vec.get("setDedupCases")) {
+            String name = c.get("name").asText();
+            Map<String, DynamoAttributeValue> inItem = parseItem(c.get("inputItem"));
+            Map<String, DynamoAttributeValue> expected = parseItem(c.get("expectedItem"));
+            Map<String, Object> fields = DynamoDbCodec.itemToDocumentFields(inItem, SchemaMode.BILINGUAL_NATIVE, true);
+            assertEquals(expected, DynamoDbCodec.documentFieldsToItem(fields), name);
+        }
+
+        for (JsonNode c : vec.get("floatFormattingCases")) {
+            String name = c.get("name").asText();
+            double val = c.get("value").asDouble();
+            String expected = c.get("expected").asText();
+            assertEquals(expected, DynamoDbCodec.formatFloatGoG(val), name);
+            Map<String, Object> f = new LinkedHashMap<>();
+            f.put("v", val);
+            assertEquals(DynamoAttributeValue.fromN(expected), DynamoDbCodec.documentFieldsToItem(f).get("v"), name);
+        }
+
+        Map<String, DynamoAttributeValue> fltItem = parseItem(vec.get("floatRoundTripItem"));
+        Map<String, Object> fltFields = DynamoDbCodec.itemToDocumentFields(fltItem, SchemaMode.BILINGUAL_NATIVE, true);
+        assertEquals(fltItem, DynamoDbCodec.documentFieldsToItem(fltFields), "floatRoundTripItem");
     }
 }

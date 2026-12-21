@@ -98,5 +98,32 @@
       "length": 513,
       "expectError": true
     }
+  ],
+  "rangeCrc64Validation": [
+    {
+      "name": "single_byte",
+      "length": 1,
+      "expectError": false
+    },
+    {
+      "name": "exact_4mib_limit",
+      "length": 4194304,
+      "expectError": false
+    },
+    {
+      "name": "zero_length",
+      "length": 0,
+      "expectError": true
+    },
+    {
+      "name": "negative_length",
+      "length": -1,
+      "expectError": true
+    },
+    {
+      "name": "exceeds_4mib_limit",
+      "length": 4194305,
+      "expectError": true
+    }
   ]
 }

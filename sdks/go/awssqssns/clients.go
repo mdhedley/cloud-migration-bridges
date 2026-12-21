@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,8 +15,6 @@ import (
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/querycore/snscore"
 	"github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
 	"google.golang.org/api/option"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -186,32 +185,33 @@ type SQSClient struct {
 	purgeAt         map[string]time.Time
 }
 
-func newOfflinePubSubClient(ctx context.Context, projectID string, copts []option.ClientOption) (*pubsub.Client, error) {
-	if len(copts) == 0 {
-		copts = []option.ClientOption{
-			option.WithoutAuthentication(),
-			option.WithEndpoint("127.0.0.1:1"),
-			option.WithGRPCDialOption(grpc.WithTransportCredentials(insecure.NewCredentials())),
-		}
+func resolveProjectID(explicit string) (string, error) {
+	if p := strings.TrimSpace(explicit); p != "" {
+		return p, nil
 	}
-	return pubsub.NewClient(ctx, projectID, copts...)
+	if p := strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_PROJECT")); p != "" {
+		return p, nil
+	}
+	if p := strings.TrimSpace(os.Getenv("GCP_PROJECT")); p != "" {
+		return p, nil
+	}
+	return "", errors.New("awssqssns: project ID is required (set ClientOptions.ProjectID or GOOGLE_CLOUD_PROJECT)")
 }
 
 func NewSQSClient(ctx context.Context, opts ClientOptions) (*SQSClient, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	proj := opts.ProjectID
-	if proj == "" {
-		proj = "local-project"
+	proj, err := resolveProjectID(opts.ProjectID)
+	if err != nil {
+		return nil, err
 	}
 	ps := opts.PubSubClient
 	owns := false
-	if ps == nil {
-		var err error
-		ps, err = newOfflinePubSubClient(ctx, proj, opts.ClientOptions)
+	if ps == nil && (opts.Transport == nil || len(opts.ClientOptions) > 0) {
+		ps, err = pubsub.NewClient(ctx, proj, opts.ClientOptions...)
 		if err != nil {
-			return nil, fmt.Errorf("awssqssns: create offline pubsub client: %w", err)
+			return nil, fmt.Errorf("awssqssns: create pubsub client: %w", err)
 		}
 		owns = true
 	}
@@ -554,17 +554,16 @@ func NewSNSClient(ctx context.Context, opts ClientOptions) (*SNSClient, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	proj := opts.ProjectID
-	if proj == "" {
-		proj = "local-project"
+	proj, err := resolveProjectID(opts.ProjectID)
+	if err != nil {
+		return nil, err
 	}
 	ps := opts.PubSubClient
 	owns := false
-	if ps == nil {
-		var err error
-		ps, err = newOfflinePubSubClient(ctx, proj, opts.ClientOptions)
+	if ps == nil && (opts.Transport == nil || len(opts.ClientOptions) > 0) {
+		ps, err = pubsub.NewClient(ctx, proj, opts.ClientOptions...)
 		if err != nil {
-			return nil, fmt.Errorf("awssqssns: create offline pubsub client: %w", err)
+			return nil, fmt.Errorf("awssqssns: create pubsub client: %w", err)
 		}
 		owns = true
 	}

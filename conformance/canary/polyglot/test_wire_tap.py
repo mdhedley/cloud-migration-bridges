@@ -645,6 +645,68 @@ class TestCanaryOrchestration(unittest.TestCase):
         self.assertIn("?sig=[REDACTED] failed", report)
         self.assertNotIn("secret123", report)
 
+    def test_build_java_truststore_seeds_cacerts_before_local_cert(self) -> None:
+        calls: list[list[str]] = []
+
+        def fake_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with tempfile.TemporaryDirectory() as td:
+            cacerts = Path(td) / "cacerts"
+            cert = Path(td) / "cosmos.crt"
+            p12 = Path(td) / "cosmos-trust.p12"
+            with (
+                mock.patch.object(run_canary, "_find_java_cacerts", return_value=cacerts),
+                mock.patch.object(run_canary.subprocess, "run", side_effect=fake_run),
+            ):
+                run_canary._build_java_truststore("/usr/bin/keytool", cert, p12)
+
+        self.assertEqual(len(calls), 2)
+        self.assertIn("-importkeystore", calls[0])
+        self.assertIn(str(cacerts), calls[0])
+        self.assertIn("-importcert", calls[1])
+        self.assertIn(str(cert), calls[1])
+        self.assertIn(str(p12), calls[1])
+
+    def test_run_language_java_scopes_truststore_opts_to_exec_only(self) -> None:
+        compile_envs: list[dict[str, str]] = []
+        exec_envs: list[dict[str, str]] = []
+
+        def fake_setup(_cmd: list[str], *, cwd: Path, env: dict[str, str]) -> None:
+            compile_envs.append(env.copy())
+
+        def fake_exec(
+            cmd: list[str], *, cwd: Path, env: dict[str, str], timeout_s: int
+        ) -> subprocess.CompletedProcess[str]:
+            exec_envs.append(env.copy())
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"status": "pass", "operations": {}}), ""
+            )
+
+        truststore_opt = "-Djavax.net.ssl.trustStore=/tmp/cosmos.p12 -Djavax.net.ssl.trustStorePassword=changeit"
+        with tempfile.TemporaryDirectory() as td:
+            scratch = Path(td) / "scratch"
+            scratch.mkdir()
+            with (
+                mock.patch.object(run_canary, "_run_setup_cmd", side_effect=fake_setup),
+                mock.patch.object(
+                    run_canary, "_run_with_process_group_timeout", side_effect=fake_exec
+                ),
+            ):
+                res = run_canary._run_language(
+                    lang="java",
+                    unpinned=False,
+                    scratch_dir=scratch,
+                    base_env={"CANARY_JAVA_TRUSTSTORE_OPTS": truststore_opt},
+                )
+
+        self.assertEqual(res["status"], "pass")
+        self.assertEqual(len(compile_envs), 1)
+        self.assertEqual(len(exec_envs), 1)
+        self.assertNotIn("-Djavax.net.ssl.trustStore=", compile_envs[0].get("MAVEN_OPTS", ""))
+        self.assertIn("-Djavax.net.ssl.trustStore=/tmp/cosmos.p12", exec_envs[0].get("MAVEN_OPTS", ""))
+
     def test_main_rejects_empty_languages_flag(self) -> None:
         for arg in ("", " , "):
             with mock.patch.object(run_canary, "run_canary") as mock_run:

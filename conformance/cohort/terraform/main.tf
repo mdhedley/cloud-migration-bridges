@@ -264,6 +264,17 @@ resource "google_cloud_run_v2_service" "bridge" {
         value = var.sts_session_kms_key_id
       }
       env {
+        name  = "AZURE_UDK_MASTER_KEY"
+        value = each.key == "azure-blob-storage" ? base64sha256("cohort-udk:${var.project_id}:${var.run_id}") : ""
+      }
+      dynamic "env" {
+        for_each = each.key == "workflows-stepfunctions" ? [1] : []
+        content {
+          name  = "SFN_TASK_TOKEN_SECRET"
+          value = base64sha256("cohort-sfn-task-token:${var.project_id}:${var.run_id}")
+        }
+      }
+      env {
         name  = "COHORT_TEST_KMS_KEY_ID"
         value = local.effective_cohort_test_kms_key_id
       }
@@ -306,6 +317,24 @@ resource "google_cloud_run_v2_service" "bridge" {
               streamEnabled = true
             }
           ])
+        }
+      }
+      dynamic "env" {
+        for_each = each.key == "azure-cosmos-nosql" ? [1] : []
+        content {
+          name = "BRIDGE_COSMOS_CATALOG_JSON"
+          value = jsonencode({
+            databases = {
+              cohortdb = {
+                containers = {
+                  orders = {
+                    partitionKeyPaths = ["/pk"]
+                  }
+                }
+              }
+            }
+            tables = ["vectable"]
+          })
         }
       }
       env {

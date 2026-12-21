@@ -1204,3 +1204,58 @@ func TestBilingualSNSUnwrapAPIGWV1ProtoAndAzureTriggers(t *testing.T) {
 		t.Fatalf("bad timer-trigger = %d origin=%q", badTimerResp.StatusCode, badTimerResp.Header.Get(errmap.HeaderBridgeErrorOrigin))
 	}
 }
+
+func TestAzureShimHeaderStrippingAndNoRedirect(t *testing.T) {
+	var seenHeaders http.Header
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenHeaders = r.Header.Clone()
+		if r.URL.Path == "/redirect" {
+			http.Redirect(w, r, "http://127.0.0.1:1/never-follow", http.StatusFound)
+			return
+		}
+		w.Header().Set("Connection", "X-Upstream-Hop")
+		w.Header().Set("X-Upstream-Hop", "secret-hop")
+		w.Header().Set("X-Upstream-Ok", "keep")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer upstream.Close()
+
+	h := NewHandler(Config{
+		AzureUpstreamURL:  upstream.URL,
+		MaxAsyncBodyBytes: 1 << 20,
+	}, nil, nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/_shim/azure/api/hello", nil)
+	req.Header.Set("Authorization", "Bearer caller-secret")
+	req.Header.Set("Cookie", "session=secret")
+	req.Header.Set("X-Bridge-Actor-Token", "actor-jwt")
+	req.Header.Set("Proxy-Authorization", "Basic secret")
+	req.Header.Set("Connection", "X-Client-Hop")
+	req.Header.Set("X-Client-Hop", "drop-me")
+	req.Header.Set("X-Forwarded-For", "10.0.0.1")
+	req.Header.Set("X-App-Header", "keep-me")
+	rr := httptest.NewRecorder()
+	h.proxyAzureUpstream(rr, req, "/_shim/azure/api/hello")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("proxy status = %d", rr.Code)
+	}
+	for _, stripped := range []string{"Authorization", "Cookie", "X-Bridge-Actor-Token", "Proxy-Authorization", "Connection", "X-Client-Hop", "X-Forwarded-For"} {
+		if v := seenHeaders.Get(stripped); v != "" {
+			t.Fatalf("expected inbound header %s to be stripped, got %q", stripped, v)
+		}
+	}
+	if seenHeaders.Get("X-App-Header") != "keep-me" {
+		t.Fatalf("expected X-App-Header=keep-me, got %q", seenHeaders.Get("X-App-Header"))
+	}
+	if rr.Header().Get("X-Upstream-Hop") != "" || rr.Header().Get("X-Upstream-Ok") != "keep" {
+		t.Fatalf("unexpected response headers: %v", rr.Header())
+	}
+
+	redirReq := httptest.NewRequest(http.MethodGet, "/_shim/azure/redirect", nil)
+	redirRR := httptest.NewRecorder()
+	h.proxyAzureUpstream(redirRR, redirReq, "/_shim/azure/redirect")
+	if redirRR.Code != http.StatusFound {
+		t.Fatalf("expected redirect to return 302 without following, got %d", redirRR.Code)
+	}
+}

@@ -105,9 +105,54 @@ def format_azure_table_etag(gen: int) -> str:
     return f'"0x{gen & 0xFFFFFFFFFFFFFFFF:016X}"'
 
 
+def _encode_rid_bytes(raw: bytes | bytearray) -> str:
+    # Azure Cosmos ResourceId strings use standard padded Base64 with '/' replaced by '-'.
+    return base64.b64encode(bytes(raw)).decode("ascii").replace("/", "-")
+
+
+def _rid_db_bytes(db: str) -> bytes:
+    h = hashlib.sha256(f"db\x00{db}".encode("utf-8")).digest()
+    b = bytearray(h[:4])
+    b[0] |= 1  # non-zero database id
+    b[3] &= 0x7F  # positive int32 in little-endian
+    return bytes(b)
+
+
+def _rid_coll_bytes(db: str, coll: str) -> bytes:
+    h = hashlib.sha256(f"coll\x00{db}\x00{coll}".encode("utf-8")).digest()
+    b = bytearray(h[:4])
+    b[0] |= 0x81  # non-zero with DocumentCollection flag bit (0x80 on byte 4 of 8-byte RID)
+    return bytes(b)
+
+
+def _rid_doc_bytes(db: str, coll: str, doc_id: str) -> bytes:
+    h = hashlib.sha256(f"doc\x00{db}\x00{coll}\x00{doc_id}".encode("utf-8")).digest()
+    b = bytearray(h[:8])
+    b[0] |= 1
+    b[7] &= 0x0F  # top nibble 0x0 denotes Document in Cosmos ResourceId
+    return bytes(b)
+
+
 def deterministic_rid(*parts: str) -> str:
+    """Compute a Cosmos-compatible ResourceId string matching Stage 1 cosmoscore.DeterministicRID."""
+    if len(parts) >= 2 and parts[0] == "db":
+        return _encode_rid_bytes(_rid_db_bytes(parts[1]))
+    if len(parts) >= 3 and parts[0] == "coll":
+        return _encode_rid_bytes(_rid_db_bytes(parts[1]) + _rid_coll_bytes(parts[1], parts[2]))
+    if len(parts) >= 4 and parts[0] == "doc":
+        return _encode_rid_bytes(
+            _rid_db_bytes(parts[1])
+            + _rid_coll_bytes(parts[1], parts[2])
+            + _rid_doc_bytes(parts[1], parts[2], parts[3])
+        )
     h = hashlib.sha256("\x00".join(parts).encode("utf-8")).digest()
-    return base64.urlsafe_b64encode(h[:9]).decode("ascii").rstrip("=")
+    raw = bytearray(h[:16])
+    raw[0] |= 1
+    raw[3] &= 0x7F
+    raw[4] |= 0x81
+    raw[8] |= 1
+    raw[15] &= 0x0F
+    return _encode_rid_bytes(raw)
 
 
 def strip_system_fields(doc: dict[str, Any]) -> dict[str, Any]:

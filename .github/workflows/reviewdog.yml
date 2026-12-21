@@ -13,6 +13,7 @@ on:
       - "terraform/**"
       - ".golangci.yml"
       - ".github/workflows/reviewdog.yml"
+      - "scripts/fork_pr_lint.py"
 
 permissions:
   contents: read
@@ -25,16 +26,30 @@ jobs:
       contents: read
       pull-requests: write
       checks: write
-    continue-on-error: ${{ !github.event.pull_request.head.repo || github.event.pull_request.head.repo.fork }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed Go files
+        id: changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --name-only "${BASE_SHA}" HEAD | grep -Eq '^(bridges/|sdks/go/|tools/bridge-compass/|\.golangci\.yml$|\.github/workflows/reviewdog\.yml$|scripts/fork_pr_lint\.py$)'; then
+            echo "has_go_changes=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "has_go_changes=false" >> "${GITHUB_OUTPUT}"
+          fi
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.changes.outputs.has_go_changes == 'true'
         with:
           go-version: "1.26"
           cache: false
 
       - name: Run golangci-lint via reviewdog (bridges)
+        if: steps.changes.outputs.has_go_changes == 'true' && github.event.pull_request.head.repo && !github.event.pull_request.head.repo.fork
         uses: reviewdog/action-golangci-lint@284129a3ac23bc5d8ac1522e0b6511df74a8836d # v2
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -43,11 +58,12 @@ jobs:
           tool_name: golangci-bridges
           workdir: bridges
           golangci_lint_flags: "--config=../.golangci.yml --timeout=5m"
-          reporter: ${{ (!github.event.pull_request.head.repo || github.event.pull_request.head.repo.fork) && 'local' || 'github-pr-check' }}
+          reporter: github-pr-check
           filter_mode: added
           fail_level: none
 
       - name: Run golangci-lint via reviewdog (bridges/pkg/bridgecore)
+        if: steps.changes.outputs.has_go_changes == 'true' && github.event.pull_request.head.repo && !github.event.pull_request.head.repo.fork
         uses: reviewdog/action-golangci-lint@284129a3ac23bc5d8ac1522e0b6511df74a8836d # v2
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -56,11 +72,12 @@ jobs:
           tool_name: golangci-bridgecore
           workdir: bridges/pkg/bridgecore
           golangci_lint_flags: "--config=../../../.golangci.yml --timeout=5m"
-          reporter: ${{ (!github.event.pull_request.head.repo || github.event.pull_request.head.repo.fork) && 'local' || 'github-pr-check' }}
+          reporter: github-pr-check
           filter_mode: added
           fail_level: none
 
       - name: Run golangci-lint via reviewdog (bridges/pkg/querycore)
+        if: steps.changes.outputs.has_go_changes == 'true' && github.event.pull_request.head.repo && !github.event.pull_request.head.repo.fork
         uses: reviewdog/action-golangci-lint@284129a3ac23bc5d8ac1522e0b6511df74a8836d # v2
         env:
           GOWORK: "off"
@@ -71,11 +88,12 @@ jobs:
           tool_name: golangci-querycore
           workdir: bridges/pkg/querycore
           golangci_lint_flags: "--config=../../../.golangci.yml --timeout=5m"
-          reporter: ${{ (!github.event.pull_request.head.repo || github.event.pull_request.head.repo.fork) && 'local' || 'github-pr-check' }}
+          reporter: github-pr-check
           filter_mode: added
           fail_level: none
 
       - name: Run golangci-lint via reviewdog (sdks/go)
+        if: steps.changes.outputs.has_go_changes == 'true' && github.event.pull_request.head.repo && !github.event.pull_request.head.repo.fork
         uses: reviewdog/action-golangci-lint@284129a3ac23bc5d8ac1522e0b6511df74a8836d # v2
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -84,11 +102,12 @@ jobs:
           tool_name: golangci-sdks-go
           workdir: sdks/go
           golangci_lint_flags: "--config=../../.golangci.yml --timeout=5m ./awsdynamodb/... ./awssqssns/... ./azblob/... ./azcosmos/... ./azservicebus/... ./core/... ./s3adv/... ./secretskms/..."
-          reporter: ${{ (!github.event.pull_request.head.repo || github.event.pull_request.head.repo.fork) && 'local' || 'github-pr-check' }}
+          reporter: github-pr-check
           filter_mode: added
           fail_level: none
 
       - name: Run golangci-lint via reviewdog (tools/bridge-compass)
+        if: steps.changes.outputs.has_go_changes == 'true' && github.event.pull_request.head.repo && !github.event.pull_request.head.repo.fork
         uses: reviewdog/action-golangci-lint@284129a3ac23bc5d8ac1522e0b6511df74a8836d # v2
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -97,9 +116,27 @@ jobs:
           tool_name: golangci-bridge-compass
           workdir: tools/bridge-compass
           golangci_lint_flags: "--config=../../.golangci.yml --timeout=5m"
-          reporter: ${{ (!github.event.pull_request.head.repo || github.event.pull_request.head.repo.fork) && 'local' || 'github-pr-check' }}
+          reporter: github-pr-check
           filter_mode: added
           fail_level: none
+
+      - name: Install pinned golangci-lint (v2.15.0)
+        if: steps.changes.outputs.has_go_changes == 'true' && (!github.event.pull_request.head.repo || github.event.pull_request.head.repo.fork)
+        run: |
+          set -euo pipefail
+          ARCHIVE="/tmp/golangci-lint-2.15.0-linux-amd64.tar.gz"
+          EXPECTED_SHA256="9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea"
+          curl -fsSL "https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-amd64.tar.gz" -o "${ARCHIVE}"
+          echo "${EXPECTED_SHA256}  ${ARCHIVE}" | sha256sum -c -
+          mkdir -p /tmp/golangci-lint-bin
+          tar -xzf "${ARCHIVE}" -C /tmp/golangci-lint-bin --strip-components=1
+          echo "/tmp/golangci-lint-bin" >> "${GITHUB_PATH}"
+
+      - name: Run diff-scoped golangci-lint (fork PR annotations)
+        if: steps.changes.outputs.has_go_changes == 'true' && (!github.event.pull_request.head.repo || github.event.pull_request.head.repo.fork)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: PYTHONDONTWRITEBYTECODE=1 python3 scripts/fork_pr_lint.py golangci --base-sha "${BASE_SHA}"
 
   tflint:
     name: Reviewdog tflint
@@ -108,17 +145,48 @@ jobs:
       contents: read
       pull-requests: write
       checks: write
-    continue-on-error: ${{ !github.event.pull_request.head.repo || github.event.pull_request.head.repo.fork }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed Terraform files
+        id: changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --name-only "${BASE_SHA}" HEAD | grep -Eq '^(terraform/|\.github/workflows/reviewdog\.yml$|scripts/fork_pr_lint\.py$)'; then
+            echo "has_tf_changes=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "has_tf_changes=false" >> "${GITHUB_OUTPUT}"
+          fi
 
       - name: Run tflint via reviewdog
+        if: steps.changes.outputs.has_tf_changes == 'true' && github.event.pull_request.head.repo && !github.event.pull_request.head.repo.fork
         uses: reviewdog/action-tflint@8de8f6134bd8068970d7261f6b831964df82b92c # v1
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           tflint_version: v0.66.0
           tflint_config: /dev/null
-          reporter: ${{ (!github.event.pull_request.head.repo || github.event.pull_request.head.repo.fork) && 'local' || 'github-pr-check' }}
+          reporter: github-pr-check
           filter_mode: added
           fail_level: none
           flags: "--recursive"
+
+      - name: Install pinned tflint (v0.66.0)
+        if: steps.changes.outputs.has_tf_changes == 'true' && (!github.event.pull_request.head.repo || github.event.pull_request.head.repo.fork)
+        run: |
+          set -euo pipefail
+          ARCHIVE="/tmp/tflint_linux_amd64.zip"
+          EXPECTED_SHA256="22be11cadc25cd02401e94c0ccc91aa63467debb8485c2a755d98f4c0a9d1e2e"
+          curl -fsSL "https://github.com/terraform-linters/tflint/releases/download/v0.66.0/tflint_linux_amd64.zip" -o "${ARCHIVE}"
+          echo "${EXPECTED_SHA256}  ${ARCHIVE}" | sha256sum -c -
+          mkdir -p /tmp/tflint-bin
+          unzip -oq "${ARCHIVE}" -d /tmp/tflint-bin
+          echo "/tmp/tflint-bin" >> "${GITHUB_PATH}"
+
+      - name: Run diff-scoped tflint (fork PR annotations)
+        if: steps.changes.outputs.has_tf_changes == 'true' && (!github.event.pull_request.head.repo || github.event.pull_request.head.repo.fork)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: PYTHONDONTWRITEBYTECODE=1 python3 scripts/fork_pr_lint.py tflint --base-sha "${BASE_SHA}"

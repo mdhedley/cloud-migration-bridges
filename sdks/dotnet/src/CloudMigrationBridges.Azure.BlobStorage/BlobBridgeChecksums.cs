@@ -40,6 +40,19 @@ public static class BlobBridgeChecksums
         return Convert.ToBase64String(buf);
     }
 
+    public const long MaxRangeCrc64Bytes = 4L * 1024L * 1024L;
+
+    public static void ValidateRangeCrc64Length(long length)
+    {
+        if (length <= 0 || length > MaxRangeCrc64Bytes)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(length),
+                length,
+                $"x-ms-range-get-content-crc64 requires range length in [1, {MaxRangeCrc64Bytes}].");
+        }
+    }
+
     public static string Md5Base64(ReadOnlySpan<byte> data)
     {
         Span<byte> hash = stackalloc byte[16];

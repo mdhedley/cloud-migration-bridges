@@ -102,6 +102,11 @@ run "spanner_cloud_run_internal" {
     condition     = google_spanner_database_iam_member.spanner_user[0].role == "roles/spanner.databaseUser"
     error_message = "Spanner must grant least-privilege roles/spanner.databaseUser."
   }
+
+  assert {
+    condition     = output.gcp_resource_ids["spanner_instance"] == "projects/test-proj-01/instances/ledger-ddb-spanner" && output.gcp_resource_ids["spanner_database"] == "projects/test-proj-01/instances/ledger-ddb-spanner/databases/ledger_ddb"
+    error_message = "Spanner gcp_resource_ids must use full canonical projects/<proj>/instances/<inst>[/databases/<db>] paths."
+  }
 }
 
 run "bigtable_profile_and_resources_only_stage2" {
@@ -137,6 +142,7 @@ run "reject_passthrough_with_cloud_run_internal" {
   command = plan
 
   variables {
+    workload_sa_email   = "app@test-proj-01.iam.gserviceaccount.com"
     project_id          = "test-proj-01"
     region              = "us-central1"
     deployment_topology = "cloud_run_internal"
@@ -147,4 +153,29 @@ run "reject_passthrough_with_cloud_run_internal" {
   expect_failures = [
     var.auth_mode,
   ]
+}
+
+
+run "table_without_ttl_attribute_plans_cleanly" {
+  command = plan
+
+  variables {
+    project_id          = "cmb-test-project"
+    region              = "us-central1"
+    name_prefix         = "orders-nottl"
+    deployment_topology = "resources_only"
+    backend_profile     = "firestore-native"
+    tables = [
+      {
+        name      = "OrdersNoTTL"
+        hash_key  = "PK"
+        range_key = "SK"
+      }
+    ]
+  }
+
+  assert {
+    condition     = contains(keys(output.stage2_sdk_config.extra), "tables_json")
+    error_message = "Tables with default null ttl_attribute must plan cleanly without crashing coalesce()."
+  }
 }

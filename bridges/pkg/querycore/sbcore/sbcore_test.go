@@ -472,3 +472,31 @@ func TestHelpersGUIDClampSanitizeHeadersAndBatchCodec(t *testing.T) {
 		t.Fatalf("MessageToBatchValue round-trip failed: (%+v, %v)", msg2, err)
 	}
 }
+
+func TestSQL92ThreeValuedLogicAndLeftAssociativeActions(t *testing.T) {
+	// NOT(expr) without space between NOT and '('
+	if !EvalSQLFilter("NOT(a = 1)", Message{AppProperties: map[string]any{"a": int64(2)}}) {
+		t.Fatal("expected NOT(a = 1) to match when a = 2")
+	}
+	if EvalSQLFilter("NOT(a = 1)", Message{AppProperties: map[string]any{"a": int64(1)}}) {
+		t.Fatal("expected NOT(a = 1) not to match when a = 1")
+	}
+	// SQL-92 3-valued logic: NOT(UNKNOWN) == UNKNOWN -> false
+	if EvalSQLFilter("NOT a = 1", Message{AppProperties: map[string]any{}}) {
+		t.Fatal("expected NOT a = 1 on missing property to evaluate to UNKNOWN (false)")
+	}
+	if EvalSQLFilter("NOT(a = 1)", Message{AppProperties: map[string]any{}}) {
+		t.Fatal("expected NOT(a = 1) on missing property to evaluate to UNKNOWN (false)")
+	}
+	// Left-associative subtraction in SET actions: 10 - 3 - 2 == 5 (not 9)
+	updated, err := ApplyRuleAction("SET x = 10 - 3 - 2; SET y = 10 - 3 + 2", Message{AppProperties: map[string]any{}})
+	if err != nil {
+		t.Fatalf("ApplyRuleAction: %v", err)
+	}
+	if updated.AppProperties["x"] != int64(5) {
+		t.Fatalf("x = %#v, want int64(5)", updated.AppProperties["x"])
+	}
+	if updated.AppProperties["y"] != int64(9) {
+		t.Fatalf("y = %#v, want int64(9)", updated.AppProperties["y"])
+	}
+}

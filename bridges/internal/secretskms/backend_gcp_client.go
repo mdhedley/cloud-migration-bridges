@@ -34,6 +34,13 @@ func (b *Backend) doMockJSON(ctx context.Context, method, path string, body any)
 		return nil, 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if attr, ok := audit.AttributionFromContext(ctx); ok && strings.TrimSpace(attr.RequestReason) != "" {
+		attr.InjectHTTPHeaders(req.Header, false)
+	} else if reason, ok := gcpclient.RequestReasonFromContext(ctx); ok && strings.TrimSpace(reason) != "" {
+		req.Header.Set(audit.HeaderRequestReason, reason)
+	} else if p, ok := ctx.Value(principalReasonKey{}).(string); ok && strings.TrimSpace(p) != "" {
+		req.Header.Set(audit.HeaderRequestReason, p)
+	}
 	resp, err := b.httpClient.Do(req)
 	if err != nil {
 		return nil, 0, err
@@ -63,7 +70,13 @@ func (b *Backend) mockGCPAddSecretVersion(ctx context.Context, gcpID, payload st
 func (b *Backend) mockGCPAccessSecretVersion(ctx context.Context, gcpID, ver string) (string, error) {
 	data, code, err := b.doMockJSON(ctx, http.MethodGet,
 		fmt.Sprintf("/v1/projects/%s/secrets/%s/versions/%s:access", b.projectID, url.PathEscape(gcpID), url.PathEscape(ver)), nil)
-	if err != nil || code < 200 || code >= 300 {
+	if err != nil {
+		return "", err
+	}
+	if code == http.StatusForbidden || code == http.StatusUnauthorized {
+		return "", errAccessDenied
+	}
+	if code < 200 || code >= 300 {
 		return "", fmt.Errorf("status %d", code)
 	}
 	var res struct {
@@ -193,6 +206,9 @@ func (b *Backend) resolveADCToken(ctx context.Context) string {
 	if tok, ok := gcpclient.BearerTokenFromContext(ctx); ok && tok != "" {
 		return tok
 	}
+	if b.requireDelegatedBearer {
+		return ""
+	}
 	if b.tokenProvider != nil {
 		if tok, err := b.tokenProvider(ctx); err == nil {
 			return strings.TrimSpace(tok)
@@ -219,6 +235,10 @@ func (b *Backend) resolveADCToken(ctx context.Context) string {
 }
 
 func (b *Backend) doGCPJSON(ctx context.Context, baseURL, method, path string, body any) ([]byte, int, error) {
+	tok := b.resolveADCToken(ctx)
+	if b.requireDelegatedBearer && tok == "" {
+		return nil, http.StatusUnauthorized, errAccessDenied
+	}
 	var r io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -232,7 +252,7 @@ func (b *Backend) doGCPJSON(ctx context.Context, baseURL, method, path string, b
 		return nil, 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if tok := b.resolveADCToken(ctx); tok != "" {
+	if tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	if attr, ok := audit.AttributionFromContext(ctx); ok {

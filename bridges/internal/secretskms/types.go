@@ -14,8 +14,8 @@ import (
 
 const (
 	doubleUnderscore = "_--_"
-	defaultProject   = "e2e-project"
-	defaultKeyRing   = "e2e-keyring"
+	defaultProject   = "default-project"
+	defaultKeyRing   = "default-keyring"
 )
 
 var (

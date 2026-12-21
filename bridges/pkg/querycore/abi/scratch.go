@@ -11,6 +11,10 @@ const (
 	// ScratchBufferSize is the static 64 KiB linear-memory scratch buffer size
 	// used by the 1-crossing Wasm ABI (Speedup #3).
 	ScratchBufferSize = 65536
+
+	// MaxLiveAllocBytes caps the total byte size of concurrently pinned Alloc
+	// and WriteOutput buffers to prevent unbounded linear-memory growth / OOM traps.
+	MaxLiveAllocBytes uint64 = 64 << 20 // 64 MiB
 )
 
 var (
@@ -44,11 +48,28 @@ func ScratchSlice() []byte {
 }
 
 // Alloc allocates a size-byte buffer in Go heap and pins it until Free is called.
-// Returns 0 when size == 0.
+// Returns 0 when size == 0 or when the allocation would exceed MaxLiveAllocBytes.
 func Alloc(size uint32) uint32 {
-	if size == 0 {
+	if size == 0 || uint64(size) > MaxLiveAllocBytes {
 		return 0
 	}
+	allocMu.Lock()
+	if liveAllocBytes > MaxLiveAllocBytes || uint64(size) > MaxLiveAllocBytes-liveAllocBytes {
+		allocMu.Unlock()
+		return 0
+	}
+	liveAllocBytes += uint64(size)
+	allocMu.Unlock()
+
+	committed := false
+	defer func() {
+		if !committed {
+			allocMu.Lock()
+			liveAllocBytes -= uint64(size)
+			allocMu.Unlock()
+		}
+	}()
+
 	buf := make([]byte, size)
 	ptr := nextBufPtr(buf)
 	allocMu.Lock()
@@ -58,7 +79,7 @@ func Alloc(size uint32) uint32 {
 		ptr = nextFallbackPtr(ptr)
 	}
 	pinnedAllocs[ptr] = buf
-	liveAllocBytes += uint64(size)
+	committed = true
 	allocMu.Unlock()
 	return ptr
 }
@@ -138,9 +159,26 @@ func WriteOutput(payload []byte) uint64 {
 		copy(scratchBuf[:n], payload)
 		return PackPtrLen(scratchPtr, uint32(n))
 	}
-	if uint64(n) > math.MaxUint32 {
+	if uint64(n) > math.MaxUint32 || uint64(n) > MaxLiveAllocBytes {
 		return 0
 	}
+	allocMu.Lock()
+	if liveAllocBytes > MaxLiveAllocBytes || uint64(n) > MaxLiveAllocBytes-liveAllocBytes {
+		allocMu.Unlock()
+		return 0
+	}
+	liveAllocBytes += uint64(n)
+	allocMu.Unlock()
+
+	committed := false
+	defer func() {
+		if !committed {
+			allocMu.Lock()
+			liveAllocBytes -= uint64(n)
+			allocMu.Unlock()
+		}
+	}()
+
 	buf := make([]byte, n)
 	copy(buf, payload)
 	ptr := nextBufPtr(buf)
@@ -149,7 +187,7 @@ func WriteOutput(payload []byte) uint64 {
 		ptr = nextFallbackPtr(ptr)
 	}
 	pinnedAllocs[ptr] = buf
-	liveAllocBytes += uint64(n)
+	committed = true
 	allocMu.Unlock()
 	return PackPtrLen(ptr, uint32(n))
 }

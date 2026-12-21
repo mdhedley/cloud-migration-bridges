@@ -46,7 +46,7 @@ When running all 15 bridges + `mockgcp` simultaneously (via `make test-e2e` / [r
   - `ENABLE_PAGEBLOB_PROFILE=true` *(enables Azure PageBlob profile on `azure-blob-storage`)*
   - `BRIDGE_SEED_E2E_TOPOLOGY=true` *(seeds `alice@corp.com` and E2E fixtures when `AUTO_PROVISION_DEV=false`)*
   - `OIDC_JWKS_URI=http://127.0.0.1:8094/jwks.json` *(RS256 OIDC verification against `identity-cognito-entra`)*
-  - `BRIDGE_E2E_TEST_JWT_SECRET=e2e-test-hmac-secret` *(enables HS256 test JWT assertions alongside `OIDC_JWKS_URI`)*
+  - `BRIDGE_E2E_TEST_JWT_SECRET=e2e-test-hmac-secret-0123456789abcdef` *(enables loopback HS256 test JWT assertions in `-tags e2etest` builds alongside `OIDC_JWKS_URI`)*
   - `AZURE_STORAGE_ACCOUNT=e2e`
   - `MOCKGCP_ENDPOINT=http://127.0.0.1:8099`
 
@@ -70,8 +70,8 @@ Default host is `127.0.0.1` (override with `E2E_TARGET_HOST`; supports IPv4, hos
 | `aws-s3-advanced` | `8090` | `AWS_ENDPOINT_URL_S3` |
 | `secrets-config-kms` | `8091` | `AWS_ENDPOINT_URL_SECRETS_MANAGER`, `AWS_ENDPOINT_URL_SSM`, `AWS_ENDPOINT_URL_KMS`, `AZURE_KEYVAULT_URL`, `AZURE_APPCONFIG_ENDPOINT` |
 | `genai-bedrock-aoai` | `8092` | `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`, `AZURE_OPENAI_ENDPOINT` |
-| `workflows-stepfunctions` | `8093` | `AWS_ENDPOINT_URL_STATES` |
-| `identity-cognito-entra` | `8094` | `AWS_ENDPOINT_URL_COGNITO_IDP` |
+| `workflows-stepfunctions` | `8093` | `AWS_ENDPOINT_URL_SFN` |
+| `identity-cognito-entra` | `8094` | `AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER` |
 | `bridgecore` | `8081` | `BRIDGECORE_ENDPOINT`, `AWS_ENDPOINT_URL_DYNAMODB` |
 | `mockgcp` | `8099` | `MOCKGCP_ENDPOINT` |
 | `firestore-emulator` | `8080` | `FIRESTORE_EMULATOR_HOST` |

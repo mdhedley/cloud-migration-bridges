@@ -18,10 +18,11 @@ from cloud_migration_bridges.core import (
 from google.api_core import exceptions as gcp_exceptions
 from google.auth.credentials import AnonymousCredentials
 from google.cloud import pubsub_v1
-from google.cloud.pubsub_v1.types import PublishResponse
+from google.pubsub_v1.types import PublishResponse
 
 from cloud_migration_bridges.azure.servicebus import (
     AccessDeniedError,
+    InvalidArgumentError,
     MessageLockLostError,
     MessageSizeExceededError,
     MessagingEntityNotFoundError,
@@ -113,6 +114,7 @@ class _FakeSubscriber:
         self.mod_ack: list[tuple[str, list[str], int, Any]] = []
         self.raise_on_create_sub: BaseException | None = None
         self.raise_on_pull: BaseException | None = None
+        self.raise_on_mod_ack: BaseException | None = None
 
     def create_subscription(self, *, request: dict[str, Any], metadata: Any = None) -> dict[str, Any]:
         del metadata
@@ -134,7 +136,7 @@ class _FakeSubscriber:
         self.acked.append((request["subscription"], list(request["ack_ids"]), metadata))
 
     def modify_ack_deadline(self, *, request: dict[str, Any], metadata: Any = None) -> None:
-        if getattr(self, "raise_on_mod_ack", None) is not None:
+        if self.raise_on_mod_ack is not None:
             raise self.raise_on_mod_ack
         self.mod_ack.append(
             (request["subscription"], list(request["ack_ids"]), int(request["ack_deadline_seconds"]), metadata)
@@ -350,6 +352,14 @@ def test_real_pubsub_publisher_client_publish_regression() -> None:
         assert len(default_reqs) == 2
         assert default_reqs[0]["messages"][0].ordering_key == "s1"
         assert default_reqs[1]["messages"][0].ordering_key == "pk1"
+
+        # Write-side reserved ApplicationProperty guard rejects _sb_id and _bridge_envelope before publish.
+        for reserved_key in ("_sb_id", "_bridge_envelope", "_bridge_meta", "ce-id"):
+            with pytest.raises(InvalidArgumentError):
+                default_sb.get_queue_sender("q").send_messages(
+                    ServiceBusMessage("blocked", application_properties={reserved_key: "spoof"})
+                )
+        assert len(default_reqs) == 2
     finally:
         default_sb.native.stop()
         default_sb.subscriber.close()

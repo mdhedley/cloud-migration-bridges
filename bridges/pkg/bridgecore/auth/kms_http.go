@@ -9,6 +9,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -37,7 +40,22 @@ type CloudKMSClient struct {
 	tokenProvider gcpclient.TokenProvider
 }
 
-var _ KMSCryptoClient = (*CloudKMSClient)(nil)
+// KMSMacClient is a minimal Cloud KMS MAC signing adapter implementable with
+// Cloud KMS REST v1 or an emulator/mock server.
+type KMSMacClient interface {
+	MacSign(ctx context.Context, keyVersionName string, data []byte) (mac []byte, err error)
+}
+
+// KMSVersionLister optionally resolves enabled CryptoKeyVersion names for a CryptoKey.
+type KMSVersionLister interface {
+	ListEnabledCryptoKeyVersions(ctx context.Context, cryptoKeyName string) ([]string, error)
+}
+
+var (
+	_ KMSCryptoClient  = (*CloudKMSClient)(nil)
+	_ KMSMacClient     = (*CloudKMSClient)(nil)
+	_ KMSVersionLister = (*CloudKMSClient)(nil)
+)
 
 // NewCloudKMSClient constructs a CloudKMSClient backed by Cloud KMS REST v1
 // and ADC bearer credentials.
@@ -120,16 +138,104 @@ func (c *CloudKMSClient) Decrypt(ctx context.Context, keyName string, ciphertext
 	return pt, nil
 }
 
-func (c *CloudKMSClient) doKMS(ctx context.Context, path string, payload any) ([]byte, error) {
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return nil, fmt.Errorf("auth: encode cloud kms request: %w", err)
+// MacSign signs data using Cloud KMS REST v1 :macSign on keyVersionName.
+func (c *CloudKMSClient) MacSign(ctx context.Context, keyVersionName string, data []byte) ([]byte, error) {
+	trimmedKey := strings.TrimPrefix(strings.TrimSpace(keyVersionName), "/")
+	if trimmedKey == "" {
+		return nil, errors.New("auth: cloud kms keyVersionName is required")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+path, bytes.NewReader(raw))
+	reqBody := map[string]any{
+		"data": base64.StdEncoding.EncodeToString(data),
+	}
+	respBytes, err := c.doKMS(ctx, fmt.Sprintf("/v1/%s:macSign", trimmedKey), reqBody)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Mac string `json:"mac"`
+	}
+	if err := json.Unmarshal(respBytes, &out); err != nil {
+		return nil, fmt.Errorf("auth: decode cloud kms macSign response: %w", err)
+	}
+	mac, err := base64.StdEncoding.DecodeString(out.Mac)
+	if err != nil || len(mac) == 0 {
+		return nil, errors.New("auth: invalid mac in cloud kms macSign response")
+	}
+	return mac, nil
+}
+
+// ListEnabledCryptoKeyVersions lists ENABLED CryptoKeyVersions under cryptoKeyName,
+// sorted newest-first by numeric version ID.
+func (c *CloudKMSClient) ListEnabledCryptoKeyVersions(ctx context.Context, cryptoKeyName string) ([]string, error) {
+	trimmedKey := strings.TrimPrefix(strings.TrimSpace(cryptoKeyName), "/")
+	if trimmedKey == "" {
+		return nil, errors.New("auth: cloud kms cryptoKeyName is required")
+	}
+	q := url.Values{}
+	q.Set("filter", "state=ENABLED")
+	respBytes, err := c.doKMSRequest(ctx, http.MethodGet, fmt.Sprintf("/v1/%s/cryptoKeyVersions?%s", trimmedKey, q.Encode()), nil)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		CryptoKeyVersions []struct {
+			Name  string `json:"name"`
+			State string `json:"state"`
+		} `json:"cryptoKeyVersions"`
+	}
+	if err := json.Unmarshal(respBytes, &out); err != nil {
+		return nil, fmt.Errorf("auth: decode cloud kms cryptoKeyVersions response: %w", err)
+	}
+	versions := make([]string, 0, len(out.CryptoKeyVersions))
+	for _, v := range out.CryptoKeyVersions {
+		name := strings.TrimPrefix(strings.TrimSpace(v.Name), "/")
+		if name == "" {
+			continue
+		}
+		if v.State != "" && !strings.EqualFold(v.State, "ENABLED") {
+			continue
+		}
+		versions = append(versions, name)
+	}
+	sort.Slice(versions, func(i, j int) bool {
+		return cryptoKeyVersionNumber(versions[i]) > cryptoKeyVersionNumber(versions[j])
+	})
+	return versions, nil
+}
+
+func cryptoKeyVersionNumber(name string) int64 {
+	idx := strings.LastIndex(name, "/cryptoKeyVersions/")
+	if idx < 0 {
+		return -1
+	}
+	numStr := name[idx+len("/cryptoKeyVersions/"):]
+	n, err := strconv.ParseInt(numStr, 10, 64)
+	if err != nil {
+		return -1
+	}
+	return n
+}
+
+func (c *CloudKMSClient) doKMS(ctx context.Context, path string, payload any) ([]byte, error) {
+	return c.doKMSRequest(ctx, http.MethodPost, path, payload)
+}
+
+func (c *CloudKMSClient) doKMSRequest(ctx context.Context, method, path string, payload any) ([]byte, error) {
+	var bodyReader io.Reader
+	if payload != nil {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return nil, fmt.Errorf("auth: encode cloud kms request: %w", err)
+		}
+		bodyReader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.endpoint+path, bodyReader)
 	if err != nil {
 		return nil, fmt.Errorf("auth: build cloud kms request: %w", err)
 	}
-	req.Header.Set("Content-Type", "application/json")
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 
 	if c.tokenProvider != nil {
 		tok, err := c.tokenProvider(ctx)

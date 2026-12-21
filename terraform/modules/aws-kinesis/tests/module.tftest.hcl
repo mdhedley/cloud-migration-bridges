@@ -110,6 +110,7 @@ run "cloud_run_internal_rejects_workload_passthrough" {
   command = plan
 
   variables {
+    workload_sa_email   = "app@demo-kinesis-proj.iam.gserviceaccount.com"
     deployment_topology = "cloud_run_internal"
     auth_mode           = "WORKLOAD_PASSTHROUGH"
     vpc_network_id      = "projects/demo-kinesis-proj/global/networks/default"

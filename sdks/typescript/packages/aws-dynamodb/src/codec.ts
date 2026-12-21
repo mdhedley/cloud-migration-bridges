@@ -1,4 +1,4 @@
-import { SchemaMode } from "@cloud-migration-bridges/core";
+import { SchemaMode, setOwnProperty } from "@cloud-migration-bridges/core";
 import { ValidationException } from "./errors.js";
 
 export const MAX_DYNAMODB_ITEM_BYTES = 400 * 1024;
@@ -224,6 +224,15 @@ function avByteSize(av: DynamoAttributeValue): number {
   throw new ValidationException(`Unsupported AttributeValue keys: ${keys.join(",")}`);
 }
 
+export function isReservedAttributeName(name: string): boolean {
+  return (
+    name === DDB_META_FIELD ||
+    name === STRICT_RAW_FIELD ||
+    name === STRICT_VER_FIELD ||
+    name.startsWith("_bridge_")
+  );
+}
+
 export function validateTypedItem(item: AttributeValueMap, strictItemLimit = true): number {
   if (!isPlainObject(item)) {
     throw new ValidationException("Item must be a plain object");
@@ -232,6 +241,9 @@ export function validateTypedItem(item: AttributeValueMap, strictItemLimit = tru
   for (const [k, v] of Object.entries(item)) {
     if (k === "") {
       throw new ValidationException("Attribute name cannot be empty");
+    }
+    if (isReservedAttributeName(k)) {
+      throw new ValidationException(`Attribute name '${k}' is reserved for internal bridge metadata`);
     }
     total += Buffer.byteLength(k, "utf8") + avByteSize(v);
   }
@@ -243,26 +255,52 @@ export function validateTypedItem(item: AttributeValueMap, strictItemLimit = tru
   return total;
 }
 
-function jsNumberToFixedPlain(f: number): string {
-  const s = String(f);
+export function formatFloatGoG(val: number): string {
+  if (Number.isNaN(val)) return "NaN";
+  if (!Number.isFinite(val)) return val > 0 ? "+Inf" : "-Inf";
+  if (val === 0) return "0";
+  const neg = val < 0;
+  const s = String(Math.abs(val));
   const eIdx = s.search(/[eE]/);
-  if (eIdx < 0) {
-    return s;
+  let expAdjust = 0;
+  let mantissa = s;
+  if (eIdx >= 0) {
+    expAdjust = Number.parseInt(s.slice(eIdx + 1), 10);
+    mantissa = s.slice(0, eIdx);
   }
-  const neg = s.startsWith("-");
-  const mant = (neg ? s.slice(1, eIdx) : s.slice(0, eIdx)).replace(".", "");
-  const dot = (neg ? s.slice(1, eIdx) : s.slice(0, eIdx)).indexOf(".");
-  const intDigits = dot >= 0 ? dot : (neg ? eIdx - 1 : eIdx);
-  const exp = Number.parseInt(s.slice(eIdx + 1), 10) + intDigits;
-  let plain: string;
-  if (exp <= 0) {
-    plain = `0.${"0".repeat(-exp)}${mant}`;
-  } else if (exp >= mant.length) {
-    plain = `${mant}${"0".repeat(exp - mant.length)}`;
-  } else {
-    plain = `${mant.slice(0, exp)}.${mant.slice(exp)}`;
+  const dotIdx = mantissa.indexOf(".");
+  const intLen = dotIdx >= 0 ? dotIdx : mantissa.length;
+  const combined = dotIdx >= 0 ? mantissa.slice(0, dotIdx) + mantissa.slice(dotIdx + 1) : mantissa;
+  let lead = 0;
+  while (lead < combined.length && combined[lead] === "0") {
+    lead++;
   }
-  return neg ? `-${plain}` : plain;
+  const exp = expAdjust + intLen - lead - 1;
+  let end = combined.length;
+  while (end > lead && combined[end - 1] === "0") {
+    end--;
+  }
+  const digits = combined.slice(lead, end);
+  const sign = neg ? "-" : "";
+  if (exp < -4 || exp >= 6) {
+    const mant = digits.length === 1 ? digits : `${digits[0]}.${digits.slice(1)}`;
+    const expSign = exp >= 0 ? "+" : "-";
+    const expStr = String(Math.abs(exp)).padStart(2, "0");
+    return `${sign}${mant}e${expSign}${expStr}`;
+  }
+  if (exp < 0) {
+    return `${sign}0.${"0".repeat(-exp - 1)}${digits}`;
+  }
+  if (exp + 1 >= digits.length) {
+    return `${sign}${digits}${"0".repeat(exp + 1 - digits.length)}`;
+  }
+  return `${sign}${digits.slice(0, exp + 1)}.${digits.slice(exp + 1)}`;
+}
+
+function formatNativeNumber(val: number | bigint): string {
+  if (typeof val === "bigint") return val.toString();
+  if (Number.isSafeInteger(val)) return String(val);
+  return formatFloatGoG(val);
 }
 
 function encodeNativeNumber(raw: string): number | string | undefined {
@@ -272,13 +310,89 @@ function encodeNativeNumber(raw: string): number | string | undefined {
       return n;
     }
   }
-  if (raw.includes(".") && !/[eE]/.test(raw) && raw.length <= 15) {
+  if (/[.eE]/.test(raw)) {
     const f = Number(raw);
-    if (Number.isFinite(f) && jsNumberToFixedPlain(f) === raw) {
+    if (Number.isFinite(f) && !Number.isSafeInteger(f) && formatFloatGoG(f) === raw) {
       return f;
     }
   }
   return undefined;
+}
+
+function dedupNumericStrings(values: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of values) {
+    let key: string;
+    try {
+      key = encodeElen(raw);
+    } catch {
+      key = raw;
+    }
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(raw);
+    }
+  }
+  return out;
+}
+
+function dedupBuffers(values: readonly Buffer[]): Buffer[] {
+  const seen = new Set<string>();
+  const out: Buffer[] = [];
+  for (const buf of values) {
+    const key = buf.toString("base64");
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(buf);
+    }
+  }
+  return out;
+}
+
+function nsExactMatchesLive(exact: readonly string[], liveNums: readonly string[], liveIsStr: readonly boolean[]): boolean {
+  if (exact.length === 0 || exact.length !== liveNums.length) {
+    return false;
+  }
+  for (let i = 0; i < exact.length; i++) {
+    const ex = exact[i]!;
+    const lv = liveNums[i]!;
+    if (liveIsStr[i]) {
+      if (lv !== ex) return false;
+      continue;
+    }
+    try {
+      if (encodeElen(ex) !== encodeElen(lv)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function extractNumberSet(val: unknown): { nums: string[]; isStr: boolean[] } | undefined {
+  if (!Array.isArray(val) || val.length === 0) {
+    return undefined;
+  }
+  const nums: string[] = [];
+  const isStr: boolean[] = [];
+  for (const el of val) {
+    if (typeof el === "number") {
+      if (!Number.isFinite(el)) return undefined;
+      nums.push(formatNativeNumber(el));
+      isStr.push(false);
+    } else if (typeof el === "bigint") {
+      nums.push(el.toString());
+      isStr.push(false);
+    } else if (typeof el === "string") {
+      if (!NUM_RE.test(el.trim())) return undefined;
+      nums.push(el);
+      isStr.push(true);
+    } else {
+      return undefined;
+    }
+  }
+  return { nums, isStr };
 }
 
 interface BilingualMetaCollector {
@@ -296,7 +410,7 @@ function avToNative(path: string, av: DynamoAttributeValue, meta: BilingualMetaC
     if (native !== undefined) {
       return native;
     }
-    meta.bigNums[path] = raw;
+    setOwnProperty(meta.bigNums, path, raw);
     return raw;
   }
   if ("B" in obj) return Buffer.from(bytesFromValue(obj["B"] as Uint8Array | string));
@@ -309,23 +423,23 @@ function avToNative(path: string, av: DynamoAttributeValue, meta: BilingualMetaC
   if ("M" in obj) {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(obj["M"] as Record<string, DynamoAttributeValue>)) {
-      out[k] = avToNative(`${path}.${k}`, v, meta);
+      setOwnProperty(out, k, avToNative(`${path}.${k}`, v, meta));
     }
     return out;
   }
   if ("SS" in obj) {
-    meta.sets[path] = "SS";
+    setOwnProperty(meta.sets, path, "SS");
     return Array.from(new Set((obj["SS"] as string[]).map(String))).sort();
   }
   if ("NS" in obj) {
-    meta.sets[path] = "NS";
-    const dedup = Array.from(new Set((obj["NS"] as string[]).map(String)));
-    meta.nsExact[path] = dedup;
+    setOwnProperty(meta.sets, path, "NS");
+    const dedup = dedupNumericStrings((obj["NS"] as string[]).map(String));
+    setOwnProperty(meta.nsExact, path, dedup);
     return dedup.map((raw) => encodeNativeNumber(raw) ?? raw);
   }
   if ("BS" in obj) {
-    meta.sets[path] = "BS";
-    return (obj["BS"] as (Uint8Array | string)[]).map((b) => Buffer.from(bytesFromValue(b)));
+    setOwnProperty(meta.sets, path, "BS");
+    return dedupBuffers((obj["BS"] as (Uint8Array | string)[]).map((b) => Buffer.from(bytesFromValue(b))));
   }
   throw new ValidationException("Unsupported AttributeValue");
 }
@@ -337,30 +451,43 @@ interface BilingualMetaRead {
 }
 
 function nativeToAv(path: string, val: unknown, meta?: BilingualMetaRead): DynamoAttributeValue {
-  const setType = meta?.sets[path];
+  const setType =
+    meta && Object.prototype.hasOwnProperty.call(meta.sets, path) ? meta.sets[path] : undefined;
   if (setType === "SS") {
-    return { SS: (val as string[]).map(String).sort() };
-  }
-  if (setType === "NS") {
-    const exact = meta?.nsExact[path];
-    if (exact && exact.length > 0) {
-      return { NS: [...exact] };
+    if (Array.isArray(val) && val.length > 0 && val.every((x) => typeof x === "string")) {
+      return { SS: Array.from(new Set(val as string[])).sort() };
     }
-    return { NS: (val as unknown[]).map(String) };
+  } else if (setType === "NS") {
+    const extracted = extractNumberSet(val);
+    if (extracted !== undefined) {
+      const exact =
+        meta && Object.prototype.hasOwnProperty.call(meta.nsExact, path)
+          ? meta.nsExact[path]
+          : undefined;
+      if (exact && nsExactMatchesLive(exact, extracted.nums, extracted.isStr)) {
+        return { NS: dedupNumericStrings(exact) };
+      }
+      return { NS: dedupNumericStrings(extracted.nums) };
+    }
+  } else if (setType === "BS") {
+    if (Array.isArray(val) && val.length > 0 && val.every((x) => x instanceof Uint8Array)) {
+      const dedup = dedupBuffers((val as Uint8Array[]).map((b) => Buffer.from(b)));
+      return {
+        BS: dedup.map((b) => b.toString("base64")),
+      };
+    }
   }
-  if (setType === "BS") {
-    return {
-      BS: (val as (Uint8Array | string)[]).map((b) => Buffer.from(bytesFromValue(b)).toString("base64")),
-    };
-  }
-  const exactBig = meta?.bigNums[path];
-  if (exactBig !== undefined) {
+  const exactBig =
+    meta && Object.prototype.hasOwnProperty.call(meta.bigNums, path)
+      ? meta.bigNums[path]
+      : undefined;
+  if (exactBig !== undefined && typeof val === "string" && val === exactBig) {
     return { N: exactBig };
   }
 
   if (val === null || val === undefined) return { NULL: true };
   if (typeof val === "boolean") return { BOOL: val };
-  if (typeof val === "number" || typeof val === "bigint") return { N: String(val) };
+  if (typeof val === "number" || typeof val === "bigint") return { N: formatNativeNumber(val) };
   if (val instanceof Uint8Array) return { B: Buffer.from(val).toString("base64") };
   if (typeof val === "string") return { S: val };
   if (val instanceof Set) {
@@ -379,7 +506,7 @@ function nativeToAv(path: string, val: unknown, meta?: BilingualMetaRead): Dynam
   if (typeof val === "object") {
     const m: AttributeValueMap = {};
     for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-      m[k] = nativeToAv(`${path}.${k}`, v, meta);
+      setOwnProperty(m, k, nativeToAv(`${path}.${k}`, v, meta));
     }
     return { M: m };
   }
@@ -395,7 +522,7 @@ function canonicalStrictJson(item: AttributeValueMap): string {
     if (val && typeof val === "object") {
       const sorted: Record<string, unknown> = {};
       for (const k of Object.keys(val).sort()) {
-        sorted[k] = norm((val as Record<string, unknown>)[k]);
+        setOwnProperty(sorted, k, norm((val as Record<string, unknown>)[k]));
       }
       return sorted;
     }
@@ -428,7 +555,7 @@ export function itemToDocumentFields(
   const meta: BilingualMetaCollector = { sets: {}, bigNums: {}, nsExact: {} };
   const fields: Record<string, unknown> = {};
   for (const [k, av] of Object.entries(item)) {
-    fields[k] = avToNative(k, av, meta);
+    setOwnProperty(fields, k, avToNative(k, av, meta));
   }
   const metaOut: Record<string, unknown> = {};
   if (Object.keys(meta.sets).length > 0) metaOut["sets"] = meta.sets;
@@ -462,7 +589,7 @@ export function documentFieldsToItem(
     ) {
       continue;
     }
-    out[k] = nativeToAv(k, v, meta);
+    setOwnProperty(out, k, nativeToAv(k, v, meta));
   }
   return out;
 }
@@ -470,7 +597,7 @@ export function documentFieldsToItem(
 export function marshalDocumentItem(plain: Record<string, unknown>): AttributeValueMap {
   const out: AttributeValueMap = {};
   for (const [k, v] of Object.entries(plain)) {
-    out[k] = nativeToAv(k, v);
+    setOwnProperty(out, k, nativeToAv(k, v));
   }
   return out;
 }
@@ -496,7 +623,7 @@ function unmarshalAv(av: DynamoAttributeValue): unknown {
   if ("M" in obj) {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(obj["M"] as Record<string, DynamoAttributeValue>)) {
-      out[k] = unmarshalAv(v);
+      setOwnProperty(out, k, unmarshalAv(v));
     }
     return out;
   }
@@ -510,7 +637,7 @@ export function unmarshalTypedItem(item: AttributeValueMap): Record<string, unkn
   validateTypedItem(item, false);
   const out: Record<string, unknown> = {};
   for (const [k, av] of Object.entries(item)) {
-    out[k] = unmarshalAv(av);
+    setOwnProperty(out, k, unmarshalAv(av));
   }
   return out;
 }

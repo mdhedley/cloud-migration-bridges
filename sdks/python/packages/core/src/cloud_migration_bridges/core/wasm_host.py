@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.resources
+import logging
 import os
 import platform
 import tempfile
@@ -23,7 +24,6 @@ from .batchcodec import (
     STATUS_ERR,
     STATUS_OK,
     CompileResult,
-    SelectKind,
     WasmKernelError,
     decode_batch,
     decode_compile_result,
@@ -34,7 +34,10 @@ from .batchcodec import (
     encode_value,
 )
 
+_LOG = logging.getLogger(__name__)
+
 SCRATCH_BUFFER_SIZE = 65536
+MAX_LIVE_ALLOC_BYTES = 64 * 1024 * 1024  # Mirrors abi.MaxLiveAllocBytes (64 MiB)
 ENV_KERNEL_WASM_PATH = "BRIDGE_KERNEL_WASM_PATH"
 ENV_WASM_CACHE_DIR = "BRIDGE_WASM_CACHE_DIR"
 ENV_MAX_RESIDUAL_SCAN_DOCS = "BRIDGE_MAX_RESIDUAL_SCAN_DOCS"
@@ -113,8 +116,8 @@ def resolve_wasm_kernel_bytes(wasm_path: str | Path | None = None) -> tuple[byte
             data = res.read_bytes()
             disk_path = Path(str(res)) if Path(str(res)).is_file() else None
             return data, disk_path
-    except Exception:
-        pass
+    except (FileNotFoundError, ModuleNotFoundError, OSError, TypeError) as exc:
+        _LOG.debug("bundled wasm resource lookup failed: %s", exc)
 
     here = Path(__file__).resolve()
     for parent in here.parents:
@@ -156,8 +159,8 @@ def _load_or_compile_module(
         try:
             module = wasmtime.Module.deserialize(engine, cache_path.read_bytes())
             return module, cache_path, True
-        except Exception:
-            pass
+        except (OSError, ValueError, RuntimeError, wasmtime.WasmtimeError) as exc:
+            _LOG.debug("wasm cache deserialize failed, recompiling: %s", exc)
 
     module = wasmtime.Module(engine, wasm_bytes)
     try:
@@ -191,14 +194,14 @@ class KernelInstance:
         instance = linker.instantiate(store, module)
         exports = instance.exports(store)
 
-        init_fn = exports["_initialize"]
+        init_fn: Any = exports["_initialize"]
         init_fn(store)
 
         self._store = store
         self._memory: wasmtime.Memory = exports["memory"]  # type: ignore[assignment]
-        self._alloc = exports["alloc"]
-        self._free = exports["free"]
-        self._live_alloc_count = exports["live_alloc_count"]
+        self._alloc: Any = exports["alloc"]
+        self._free: Any = exports["free"]
+        self._live_alloc_count: Any = exports["live_alloc_count"]
         self._scratch_ptr: int = int(exports["get_scratch_buf"](store))  # type: ignore[operator]
         self._fns: dict[str, Any] = {
             "compile_query": exports["compile_query"],
@@ -224,9 +227,13 @@ class KernelInstance:
                 self._memory.write(self._store, req_bytes, in_ptr)
             packed = int(fn(self._store, in_ptr, req_len))
         else:
+            if req_len > MAX_LIVE_ALLOC_BYTES:
+                raise MemoryError(
+                    f"Wasm request size {req_len} exceeds ABI memory budget {MAX_LIVE_ALLOC_BYTES}"
+                )
             in_ptr = int(self._alloc(self._store, req_len))
             if in_ptr == 0:
-                raise MemoryError(f"Wasm alloc({req_len}) returned 0")
+                raise MemoryError(f"Wasm alloc({req_len}) returned 0 (ABI memory budget exceeded)")
             try:
                 self._memory.write(self._store, req_bytes, in_ptr)
                 packed = int(fn(self._store, in_ptr, req_len))

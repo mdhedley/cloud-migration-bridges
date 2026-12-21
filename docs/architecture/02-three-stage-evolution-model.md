@@ -54,7 +54,7 @@ flowchart TD
 
 ### 2.2 Stage 2: Source-Compatible Wrapper Libraries (5 Languages + `.native` Escape Hatch)
 
-Once workloads are running stably on GCP, teams can eliminate the sidecar container and HTTP/AMQP serialization hop **without rewriting business logic** by adopting the Stage 2 library in any of our **5 supported languages**:
+Once workloads are running stably on GCP, teams can eliminate the sidecar container and HTTP/AMQP serialization hop for supported operations by adopting the Stage 2 library in any of our **5 supported languages** *(see [`sdks/README.md`](../../sdks/README.md#per-language-stage-2-maturity--implemented-operation-coverage) and `manifests/*.manifest.json` for exact per-language GA vs. Preview client operation coverage; partial `.NET` and `Go` wrappers are marked **Preview** and pair with `.native` or Stage 1 sidecars for uncovered operations)*:
 
 - **Python** (`cloud-migration-bridges-core`, `cloud-migration-bridges-aws-dynamodb`, `cloud-migration-bridges-azure-cosmos-nosql`, `cloud-migration-bridges-aws-sqs-sns`, `cloud-migration-bridges-azure-servicebus`, ...)
 - **TypeScript / Node.js** (`@cloud-migration-bridges/core`, `@cloud-migration-bridges/aws-dynamodb`, `@cloud-migration-bridges/azure-cosmos-nosql`, `@cloud-migration-bridges/aws-sqs-sns`, `@cloud-migration-bridges/azure-servicebus`, ...)

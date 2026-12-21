@@ -86,7 +86,7 @@ func NewGCPBackend(cfg Config, faultChecker *bridgeboot.FaultChecker) *GCPBacken
 		cfg:          cfg,
 		faultChecker: faultChecker,
 		store:        NewExecutionStore(cfg.IdempotencyTTL),
-		codec:        NewTaskTokenCodec(cfg.TaskTokenSecret),
+		codec:        NewTaskTokenCodecWithOptions(cfg.TaskTokenSecret, cfg.TaskTokenTTL, nil),
 		httpClient: &http.Client{
 			Timeout:   30 * time.Second,
 			Transport: tr,

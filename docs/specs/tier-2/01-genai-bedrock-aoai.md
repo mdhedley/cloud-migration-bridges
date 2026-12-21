@@ -61,6 +61,7 @@ bridges/
 | `MODEL_ARMOR_ENDPOINT` | `https://modelarmor.us-central1.rep.googleapis.com` | No | Overridden in Layer 2 / E2E tests (`MOCKGCP_URL`) to route to `mockgcp` `/v1/{template}:sanitize*`. |
 | `MODEL_ARMOR_TEMPLATE` | `projects/{p}/locations/{l}/templates/default` | No | Default Model Armor template invoked when configured (or overridden per-request by `X-Amzn-Bedrock-GuardrailIdentifier`). |
 | `MODEL_ROUTING_MAP` | JSON map (see §3.1) | No | Maps source Bedrock `modelId`s and Azure deployment names to Vertex AI publisher model paths. |
+| `ENABLE_OPENAI_UPGRADE_MAP` | `false` | No | Explicit opt-in (`true`) enabling the published prior-gen OpenAI (`o1`, `o3`, `gpt-4o`, `gpt-4.1`, `gpt-5*`, `gpt-3.5-turbo`, etc.) &rarr; GPT-6 upgrade map (§3.1b). Disabled by default so prior-gen OpenAI models fail closed unless mapped explicitly. |
 
 ### 2.2 Single-Port HTTP/1.1 + `h2c` Multiplexer (`router.go`)
 
@@ -87,13 +88,15 @@ bridges/
 `genai-bedrock-aoai` enforces **zero forced migration**: it never silently swaps a caller across model families. `ResolveRoute(rawModelID)` evaluates cleanly in four deterministic tiers:
 
 1. **Tier 1 — Explicit Operator `MODEL_ROUTING_MAP`:** Exact lookup (URL-unescaped key, then raw key) in JSON env `MODEL_ROUTING_MAP`. Target values may be full `projects/.../locations/.../publishers/.../models/...[:action]` paths, `publishers/.../models/...` paths, or shorthand GCP model IDs (`gemini-4-hydrogen`, `gemini-4-neon`, `claude-sonnet-4-6`, `claude-sonnet-5-5`, `gpt-6-luna`, `gpt-6.1-sol`, `openai/gpt-oss-120b-maas`, `gemini-embedding-2`).
-2. **Tier 2 — Published 1:1 Same-Family Translation Table (`model_catalog.go`):** Deterministic lookup across the published tables below (Anthropic Claude 4.x/5.x, OpenAI GPT-6 + prior-gen same-family mappings, and AWS Bedrock OpenAI MaaS).
+2. **Tier 2 — Published 1:1 Matching-Weights Translation Table (`model_catalog.go`):** Deterministic lookup across the published matching-weights tables below (Anthropic Claude 4.x/5.x, OpenAI GPT-6 verbatim, and AWS Bedrock OpenAI MaaS). Prior-generation OpenAI models (`o1*`, `o3*`, `o4-mini`, `gpt-4o*`, `gpt-4.1*`, `gpt-4-turbo`, `gpt-5*`, `gpt-3.5-turbo`, `gpt-35-turbo`) do **not** have matching weights on Vertex AI Model Garden and **fail closed by default** unless the operator explicitly binds them in `MODEL_ROUTING_MAP` or sets `ENABLE_OPENAI_UPGRADE_MAP=true`.
 3. **Tier 3 — Direct Exact GCP Model Name Pass-Through:** Accepts exact Vertex AI model IDs directly on both AWS Bedrock and Azure OpenAI / OpenAI endpoints (Gemini 4 default tier and version-agnostic `gemini-*`, `gemini-embedding-*`, direct `claude-*`, direct `gpt-6*`, `openai/gpt-oss-*`, `publishers/.../models/...`, and `projects/.../locations/.../publishers/.../models/...`).
 4. **Tier 4 — Fail Closed (`Unsupported`):** Any model not matched in Tiers 1–3 fails closed with **HTTP `400 ValidationException`** (Bedrock) or **HTTP `404 DeploymentNotFound`** (Azure OpenAI / OpenAI), stamped with `X-Bridge-Error-Origin: bridge-semantic-strict` and incrementing `gcp_bridge_semantic_rejections_total` (`semantic_guard="genai.unsupported_model"`).
 
+*(Transparency Header: Whenever the bridge maps or translates a caller's source model identifier into a resolved target Vertex AI model — via `MODEL_ROUTING_MAP`, Tier-2 catalog translation, or opt-in `ENABLE_OPENAI_UPGRADE_MAP=true` — it emits the `X-Bridge-Resolved-Model: <resolved-model>` HTTP response header across both JSON and streaming responses. Direct/verbatim pass-through calls such as `gpt-6-luna` or `gemini-4-hydrogen` omit `X-Bridge-Resolved-Model`.)*
+
 #### 3.1a Tier 2 — AWS Bedrock Anthropic Claude (4.x & 5.x) → Vertex AI Anthropic Model Garden
 
-Cross-region AWS Bedrock inference prefixes (`us.`, `eu.`, `apac.`, `global.`) and trailing throughput profile tags (`:0`) are stripped deterministically before lookup. All entries target `locations/global` (`anthropic_raw_predict`).
+Cross-region AWS Bedrock geo-residency prefixes are preserved as matching regional Vertex AI endpoints (`us.` → `us-central1`, `eu.` → `europe-west4`, `apac.` → `asia-southeast1`) with strict same-boundary 429 failover, while `global.` and unprefixed IDs target `locations/global` (`anthropic_raw_predict`). Unrecognized regional prefixes fail closed in Tier 4. Trailing throughput profile tags (`:0`) are normalized before lookup.
 
 | Source Platform & Model ID Pattern | Canonical Target Vertex AI Model ID | Vertex AI Location | Mode |
 | :--- | :--- | :--- | :--- |
@@ -121,14 +124,23 @@ Cross-region AWS Bedrock inference prefixes (`us.`, `eu.`, `apac.`, `global.`) a
 
 OpenAI's frontier models on Vertex AI Model Garden execute natively via the Vertex AI OpenAI Responses API at `POST https://aiplatform.googleapis.com/v1/projects/{project}/locations/global/publishers/openai/v1/responses` (`openai_responses`). Because Vertex AI does not expose `publishers/openai/v1/chat/completions`, the bridge transparently translates `/chat/completions` ↔ `/v1/responses` and passes `/responses` straight through. Open-weight Bedrock `openai.gpt-oss-*` models route via `endpoints/openapi/chat/completions` (`openai_maas`).
 
+**Default Matching-Weights Entries (Active by Default):**
+
 | Source Platform & Model ID / Deployment | Canonical Target Vertex AI Model ID | Vertex AI Endpoint / Location | Mode |
 | :--- | :--- | :--- | :--- |
 | `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-astra`, `gpt-6-luna` | Preserved verbatim (`gpt-6*`) | `publishers/openai/v1/responses` (`global`) | `openai_responses` |
+| `(?:us.\|eu.\|apac.\|global.)?openai.gpt-oss-120b(?:-1)?(?::0)?` | `openai/gpt-oss-120b-maas` | `endpoints/openapi/chat/completions` (`global`) | `openai_maas` |
+| `(?:us.\|eu.\|apac.\|global.)?openai.gpt-oss-20b(?:-1)?(?::0)?` | `openai/gpt-oss-20b-maas` | `endpoints/openapi/chat/completions` (`global`) | `openai_maas` |
+
+**Opt-In Prior-Generation OpenAI Upgrade Map (Disabled by Default — Requires `ENABLE_OPENAI_UPGRADE_MAP=true` or Explicit `MODEL_ROUTING_MAP`; emits `X-Bridge-Resolved-Model`):**
+
+| Source Platform & Model ID / Deployment | Opt-In Target Vertex AI Model ID | Vertex AI Endpoint / Location | Mode |
+| :--- | :--- | :--- | :--- |
 | `o1`, `o1-pro`, `o3`, `o3-pro`, `gpt-5-pro`, `gpt-5.2-pro`, `gpt-5-codex` *(prior-gen frontier reasoning / Codex)* | `gpt-6.2-astra` | `publishers/openai/v1/responses` (`global`) | `openai_responses` |
 | `gpt-4o`, `gpt-4.1`, `gpt-4-turbo`, `gpt-5`, `gpt-5.1`, `gpt-5.2`, `o3-mini`, `o4-mini` *(prior-gen flagship & general coding)* | `gpt-6.1-sol` | `publishers/openai/v1/responses` (`global`) | `openai_responses` |
 | `gpt-4o-mini`, `gpt-4.1-mini`, `gpt-4.1-nano`, `gpt-5-mini`, `gpt-5-nano`, `gpt-35-turbo`, `gpt-3.5-turbo` *(fast mini/nano)* | `gpt-6-luna` | `publishers/openai/v1/responses` (`global`) | `openai_responses` |
-| `(?:us.\|eu.\|apac.\|global.)?openai.gpt-oss-120b(?:-1)?(?::0)?` | `openai/gpt-oss-120b-maas` | `endpoints/openapi/chat/completions` (`global`) | `openai_maas` |
-| `(?:us.\|eu.\|apac.\|global.)?openai.gpt-oss-20b(?:-1)?(?::0)?` | `openai/gpt-oss-20b-maas` | `endpoints/openapi/chat/completions` (`global`) | `openai_maas` |
+| `(?:us.\|eu.\|apac.\|global.)?openai.gpt-oss-120b(?:-1)?(?::0)?` | `openai/gpt-oss-120b-maas` | `endpoints/openapi/chat/completions` (`us-central1` / `europe-west4` / `asia-southeast1` / `global`) | `openai_maas` |
+| `(?:us.\|eu.\|apac.\|global.)?openai.gpt-oss-20b(?:-1)?(?::0)?` | `openai/gpt-oss-20b-maas` | `endpoints/openapi/chat/completions` (`us-central1` / `europe-west4` / `asia-southeast1` / `global`) | `openai_maas` |
 
 #### 3.1c Tier 3 — Direct Exact GCP Model Name Pass-Through (Bedrock + AOAI APIs)
 
@@ -151,6 +163,7 @@ Callers using AWS Bedrock SDKs, Azure OpenAI SDKs, or OpenAI SDKs can pass exact
 | Unmapped Pattern | Default Decision | Explicit Opt-In Example (`MODEL_ROUTING_MAP`) |
 | :--- | :--- | :--- |
 | `amazon.nova-*`, `amazon.titan-*`, `ai21.*`, `cohere.*`, `meta.llama*` *(unmapped)* | **Unsupported** (`400 ValidationException`, `X-Bridge-Error-Origin: bridge-semantic-strict`) | `'{"amazon.nova-lite-v1:0":"gemini-4-hydrogen"}'` |
+| `o1*`, `o3*`, `o4-mini`, `gpt-4o*`, `gpt-4.1*`, `gpt-4-turbo`, `gpt-5*`, `gpt-3.5-turbo`, `gpt-35-turbo` *(prior-gen OpenAI without matching Vertex weights)* | **Unsupported** (`404 DeploymentNotFound` / `400 ValidationException`, `X-Bridge-Error-Origin: bridge-semantic-strict`) | `ENABLE_OPENAI_UPGRADE_MAP=true` or `'{"gpt-4o":"gpt-6.1-sol","o3":"gpt-6.2-astra"}'` |
 | `text-embedding-3-small`, `text-embedding-3-large`, `text-embedding-ada-002`, `amazon.titan-embed-*` *(unmapped embeddings)* | **Unsupported** (`404 DeploymentNotFound` / `400 ValidationException`, `X-Bridge-Error-Origin: bridge-semantic-strict`) | `'{"text-embedding-3-small":"gemini-embedding-2"}'` |
 | Arbitrary custom AOAI deployments (`my-prod-chat`, `finance-assistant`) or unsupported families (`dall-e-*`, `tts-*`) | **Unsupported** (`404 DeploymentNotFound`, `X-Bridge-Error-Origin: bridge-semantic-strict`) | `'{"my-prod-chat":"gpt-6.1-sol","finance-assistant":"gemini-4-neon"}'` |
 
