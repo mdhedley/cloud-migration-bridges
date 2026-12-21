@@ -105,6 +105,127 @@ class ProxyTlsTests(unittest.TestCase):
             srv.server_close()
             t.join(timeout=2)
 
+    def test_tls_proxy_rewrites_cosmos_database_account_endpoints(self) -> None:
+        captured: list[dict[str, Any]] = []
+
+        class _CosmosAccountUpstream(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+            def do_GET(self) -> None:
+                captured.append(
+                    {
+                        "path": self.path,
+                        "headers": {k.lower(): v for k, v in self.headers.items()},
+                    }
+                )
+                if self.path == "/":
+                    payload = {
+                        "_rid": "abcd==",
+                        "id": "gcp-migration-bridge-cosmos",
+                        "writableLocations": [
+                            {
+                                "name": "Local",
+                                "databaseAccountEndpoint": "https://azure-cosmos-nosql-upstream.a.run.app/",
+                            }
+                        ],
+                        "readableLocations": [
+                            {
+                                "name": "Local",
+                                "databaseAccountEndpoint": "https://azure-cosmos-nosql-upstream.a.run.app/",
+                            }
+                        ],
+                    }
+                else:
+                    payload = {
+                        "id": "orders",
+                        "writableLocations": [
+                            {
+                                "name": "Local",
+                                "databaseAccountEndpoint": "https://azure-cosmos-nosql-upstream.a.run.app/",
+                            }
+                        ],
+                    }
+                body = json.dumps(payload).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _CosmosAccountUpstream)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        host, port = srv.server_address[:2]
+
+        try:
+            with BridgeProxyPool(
+                {"azure-cosmos-nosql": f"http://{host}:{port}"},
+                token_fetcher=lambda _aud: "cloud-run-id-token-456",
+                tls_bridges={"azure-cosmos-nosql"},
+            ) as pool:
+                local = pool.url_for("azure-cosmos-nosql")
+                proxy_port = int(local.rsplit(":", 1)[1])
+                expected_origin = f"https://127.0.0.1:{proxy_port}/"
+
+                unverified = ssl._create_unverified_context()
+                conn = http.client.HTTPSConnection(
+                    "127.0.0.1", proxy_port, timeout=5, context=unverified
+                )
+                conn.request("GET", "/_explorer/emulator.pem")
+                pem_bytes = conn.getresponse().read()
+                conn.close()
+
+                with tempfile.NamedTemporaryFile(suffix=".pem") as pem_file:
+                    pem_file.write(pem_bytes)
+                    pem_file.flush()
+                    verified = ssl.create_default_context(cafile=pem_file.name)
+
+                    # 1. GET / rewrites writableLocations & readableLocations to loopback proxy
+                    conn1 = http.client.HTTPSConnection(
+                        "127.0.0.1", proxy_port, timeout=5, context=verified
+                    )
+                    conn1.request("GET", "/", headers={"Accept-Encoding": "gzip"})
+                    r1 = conn1.getresponse()
+                    b1 = r1.read()
+                    cl1 = r1.getheader("Content-Length")
+                    conn1.close()
+
+                    self.assertEqual(r1.status, 200)
+                    self.assertEqual(cl1, str(len(b1)))
+                    doc1 = json.loads(b1.decode("utf-8"))
+                    self.assertEqual(doc1["_rid"], "abcd==")
+                    self.assertEqual(doc1["id"], "gcp-migration-bridge-cosmos")
+                    self.assertEqual(
+                        doc1["writableLocations"][0]["databaseAccountEndpoint"],
+                        expected_origin,
+                    )
+                    self.assertEqual(
+                        doc1["readableLocations"][0]["databaseAccountEndpoint"],
+                        expected_origin,
+                    )
+                    self.assertNotIn("accept-encoding", captured[0]["headers"])
+
+                    # 2. Non-root path is NOT rewritten
+                    conn2 = http.client.HTTPSConnection(
+                        "127.0.0.1", proxy_port, timeout=5, context=verified
+                    )
+                    conn2.request("GET", "/dbs/shop/colls/orders")
+                    r2 = conn2.getresponse()
+                    b2 = r2.read()
+                    conn2.close()
+
+                    self.assertEqual(r2.status, 200)
+                    doc2 = json.loads(b2.decode("utf-8"))
+                    self.assertEqual(
+                        doc2["writableLocations"][0]["databaseAccountEndpoint"],
+                        "https://azure-cosmos-nosql-upstream.a.run.app/",
+                    )
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=2)
+
     def test_f46d_prepare_and_serve_proxies_sts_and_cosmos_bearer(self) -> None:
         sts_calls: list[bytes] = []
 

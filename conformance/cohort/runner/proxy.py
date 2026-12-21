@@ -11,6 +11,7 @@ Uses pure Python 3.12 stdlib HTTP server + lazy google-auth / gcloud fallback.
 from __future__ import annotations
 
 import datetime
+import gzip
 import http.client
 import http.server
 import ipaddress
@@ -472,6 +473,38 @@ def generate_loopback_tls_cert() -> tuple[bytes, bytes]:
         return _generate_loopback_tls_cert_openssl()
 
 
+def _rewrite_cosmos_database_account_endpoints(
+    body: bytes, *, proxy_origin: str
+) -> tuple[bytes, bool]:
+    """Rewrite Cosmos GET / account endpoint URLs to stay pinned to the local proxy."""
+    raw = body
+    if raw.startswith(b"\x1f\x8b"):
+        try:
+            raw = gzip.decompress(raw)
+        except (OSError, ValueError):
+            return body, False
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        return body, False
+    if not isinstance(doc, dict):
+        return body, False
+    changed = False
+    for key in ("writableLocations", "readableLocations"):
+        locs = doc.get(key)
+        if not isinstance(locs, list):
+            continue
+        for entry in locs:
+            if isinstance(entry, dict) and isinstance(
+                entry.get("databaseAccountEndpoint"), str
+            ):
+                entry["databaseAccountEndpoint"] = proxy_origin
+                changed = True
+    if not changed:
+        return body, False
+    return json.dumps(doc).encode("utf-8"), True
+
+
 @dataclass
 class BridgeProxyServer:
     """Single loopback HTTP/HTTPS server forwarding to one Cloud Run bridge."""
@@ -515,7 +548,9 @@ class BridgeProxyServer:
         token_cache = self.token_cache
         timeout = self.timeout
         default_auth_header = self.default_auth_header
+        bridge_name = self.bridge_name
         use_tls = self.use_tls
+        bound_netloc: list[str] = [""]
         cert_pem: bytes | None = None
         server_ssl_ctx: ssl.SSLContext | None = None
         if use_tls:
@@ -572,6 +607,11 @@ class BridgeProxyServer:
 
                 req_body = _read_request_body(self)
                 orig_host = (self.headers.get("Host") or "").strip()
+                is_cosmos_account_get = (
+                    bridge_name == "azure-cosmos-nosql"
+                    and self.command.upper() == "GET"
+                    and req_path_only == "/"
+                )
 
                 # Preserve caller headers verbatim (Authorization, audit headers, etc.)
                 fwd_headers: list[tuple[str, str]] = []
@@ -584,6 +624,8 @@ class BridgeProxyServer:
                         "content-length",
                         "expect",
                     ):
+                        continue
+                    if is_cosmos_account_get and lk == "accept-encoding":
                         continue
                     if lk in (
                         "x-bridge-forwarded-host",
@@ -693,6 +735,22 @@ class BridgeProxyServer:
                         self.wfile.write(msg)
                     return
 
+                if is_cosmos_account_get and status == 200 and resp_body:
+                    proxy_host = orig_host or bound_netloc[0]
+                    proxy_scheme = "https" if use_tls else "http"
+                    rewritten_body, was_rewritten = (
+                        _rewrite_cosmos_database_account_endpoints(
+                            resp_body, proxy_origin=f"{proxy_scheme}://{proxy_host}/"
+                        )
+                    )
+                    if was_rewritten:
+                        resp_body = rewritten_body
+                        resp_headers = [
+                            (hk, hv)
+                            for hk, hv in resp_headers
+                            if hk.lower() != "content-encoding"
+                        ]
+
                 is_head = self.command.upper() == "HEAD"
                 self.send_response(status, reason)
                 saw_content_length = False
@@ -735,6 +793,8 @@ class BridgeProxyServer:
                 self._proxy()
 
         srv = _ThreadedHTTPServer(("127.0.0.1", 0), _Handler)
+        bound_host, bound_port = srv.server_address[:2]
+        bound_netloc[0] = f"{bound_host}:{bound_port}"
         if server_ssl_ctx is not None:
             srv.socket = server_ssl_ctx.wrap_socket(srv.socket, server_side=True)
         t = threading.Thread(
