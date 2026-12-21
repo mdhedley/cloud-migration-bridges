@@ -319,6 +319,24 @@ resource "google_cloud_run_v2_service" "bridge" {
           ])
         }
       }
+      dynamic "env" {
+        for_each = each.key == "azure-cosmos-nosql" ? [1] : []
+        content {
+          name = "BRIDGE_COSMOS_CATALOG_JSON"
+          value = jsonencode({
+            databases = {
+              cohortdb = {
+                containers = {
+                  orders = {
+                    partitionKeyPaths = ["/pk"]
+                  }
+                }
+              }
+            }
+            tables = ["vectable"]
+          })
+        }
+      }
       env {
         name  = "LEASE_STORE"
         value = "firestore"
