@@ -1458,3 +1458,89 @@ func TestAzureBlobPersistentUDKGuardsAndEnvInit(t *testing.T) {
 		}
 	})
 }
+
+func TestRuntimeHasDelegatedTokenExchangerPoolOnlyVsProvider(t *testing.T) {
+	t.Run("pool-only workload identity pool leaves HasDelegatedTokenExchanger false", func(t *testing.T) {
+		t.Setenv("MOCKGCP_ENDPOINT", "")
+		t.Setenv("OIDC_JWKS_JSON", "")
+		t.Setenv("BRIDGE_E2E_TEST_JWT_SECRET", "")
+		cfg := bridgecore.Config{
+			BridgeName: "secrets-config-kms",
+			ListenAddr: "127.0.0.1:0",
+			AuthMode:   auth.AuthModeFederatedPrincipal,
+			OIDC: bridgecore.OIDCConfig{
+				WorkloadIdentityPoolID: "projects/123456789/locations/global/workloadIdentityPools/pool-only",
+			},
+			STS: bridgecore.STSConfig{
+				GCPEndpoint: auth.DefaultGCPSTSEndpoint,
+			},
+		}
+		rt, err := NewRuntime(context.Background(), cfg, Options{
+			BridgeName: "secrets-config-kms",
+			Handler:    http.NotFoundHandler(),
+		})
+		if err != nil {
+			t.Fatalf("NewRuntime(pool-only): %v", err)
+		}
+		defer rt.Server.Shutdown(context.Background())
+		if rt.HasDelegatedTokenExchanger {
+			t.Fatal("expected HasDelegatedTokenExchanger=false for pool-only WORKLOAD_IDENTITY_POOL_ID without MOCKGCP_ENDPOINT")
+		}
+	})
+
+	t.Run("full provider path sets HasDelegatedTokenExchanger true", func(t *testing.T) {
+		t.Setenv("MOCKGCP_ENDPOINT", "")
+		t.Setenv("OIDC_JWKS_JSON", "")
+		t.Setenv("BRIDGE_E2E_TEST_JWT_SECRET", "")
+		cfg := bridgecore.Config{
+			BridgeName: "secrets-config-kms",
+			ListenAddr: "127.0.0.1:0",
+			AuthMode:   auth.AuthModeFederatedPrincipal,
+			OIDC: bridgecore.OIDCConfig{
+				WorkloadIdentityPoolID: "projects/123456789/locations/global/workloadIdentityPools/pool/providers/oidc",
+			},
+			STS: bridgecore.STSConfig{
+				GCPEndpoint: auth.DefaultGCPSTSEndpoint,
+			},
+		}
+		rt, err := NewRuntime(context.Background(), cfg, Options{
+			BridgeName: "secrets-config-kms",
+			Handler:    http.NotFoundHandler(),
+		})
+		if err != nil {
+			t.Fatalf("NewRuntime(provider): %v", err)
+		}
+		defer rt.Server.Shutdown(context.Background())
+		if !rt.HasDelegatedTokenExchanger {
+			t.Fatal("expected HasDelegatedTokenExchanger=true when provider path is configured")
+		}
+	})
+
+	t.Run("workforce identity pool sets HasDelegatedTokenExchanger true", func(t *testing.T) {
+		t.Setenv("MOCKGCP_ENDPOINT", "")
+		t.Setenv("OIDC_JWKS_JSON", "")
+		t.Setenv("BRIDGE_E2E_TEST_JWT_SECRET", "")
+		cfg := bridgecore.Config{
+			BridgeName: "secrets-config-kms",
+			ListenAddr: "127.0.0.1:0",
+			AuthMode:   auth.AuthModeFederatedPrincipal,
+			OIDC: bridgecore.OIDCConfig{
+				WorkforceIdentityPoolID: "locations/global/workforcePools/wf-pool/providers/oidc",
+			},
+			STS: bridgecore.STSConfig{
+				GCPEndpoint: auth.DefaultGCPSTSEndpoint,
+			},
+		}
+		rt, err := NewRuntime(context.Background(), cfg, Options{
+			BridgeName: "secrets-config-kms",
+			Handler:    http.NotFoundHandler(),
+		})
+		if err != nil {
+			t.Fatalf("NewRuntime(workforce): %v", err)
+		}
+		defer rt.Server.Shutdown(context.Background())
+		if !rt.HasDelegatedTokenExchanger {
+			t.Fatal("expected HasDelegatedTokenExchanger=true when WORKFORCE_IDENTITY_POOL_ID is configured")
+		}
+	})
+}
