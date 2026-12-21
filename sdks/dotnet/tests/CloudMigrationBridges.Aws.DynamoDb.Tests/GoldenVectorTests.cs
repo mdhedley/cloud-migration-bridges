@@ -143,7 +143,34 @@ public sealed class GoldenVectorTests
         var fltFields = DynamoDbCodec.ItemToDocumentFields(fltItem, SchemaMode.BilingualNative, true);
         var fltRestored = DynamoDbCodec.DocumentFieldsToItem(fltFields);
         Assert.Equal(CanonicalWireJson(fltItem), CanonicalWireJson(fltRestored));
+
+        foreach (var c in root.GetProperty("metaPathEscapingCases").EnumerateArray())
+        {
+            var escItem = ParseItem(c.GetProperty("item"));
+            var escFields = DynamoDbCodec.ItemToDocumentFields(escItem, SchemaMode.BilingualNative, true);
+            Assert.True(escFields.TryGetValue(DynamoDbCodec.DdbMetaField, out var gotMetaObj));
+            var expectedMeta = CanonicalJsonElement(c.GetProperty("expectedMeta"));
+            var actualMeta = CanonicalJsonElement(JsonSerializer.SerializeToElement(gotMetaObj));
+            Assert.Equal(expectedMeta, actualMeta);
+            var escRestored = DynamoDbCodec.DocumentFieldsToItem(escFields);
+            Assert.Equal(CanonicalWireJson(escItem), CanonicalWireJson(escRestored));
+            if (c.TryGetProperty("stage1Fields", out var stage1El))
+            {
+                var stage1Fields = (Dictionary<string, object?>)NormalizeJsonNode(stage1El)!;
+                var decodedStage1 = DynamoDbCodec.DocumentFieldsToItem(stage1Fields);
+                Assert.Equal(CanonicalWireJson(escItem), CanonicalWireJson(decodedStage1));
+            }
+        }
     }
+
+    private static string CanonicalJsonElement(JsonElement el) => el.ValueKind switch
+    {
+        JsonValueKind.Object => "{" + string.Join(",", el.EnumerateObject()
+            .OrderBy(p => p.Name, StringComparer.Ordinal)
+            .Select(p => JsonSerializer.Serialize(p.Name) + ":" + CanonicalJsonElement(p.Value))) + "}",
+        JsonValueKind.Array => "[" + string.Join(",", el.EnumerateArray().Select(CanonicalJsonElement)) + "]",
+        _ => el.GetRawText(),
+    };
 
     private static object? NormalizeJsonNode(JsonElement el) => el.ValueKind switch
     {

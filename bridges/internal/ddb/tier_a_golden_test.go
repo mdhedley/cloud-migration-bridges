@@ -56,7 +56,13 @@ type ddbTierAGolden struct {
 		Value    float64 `json:"value"`
 		Expected string  `json:"expected"`
 	} `json:"floatFormattingCases"`
-	FloatRoundTripItem json.RawMessage `json:"floatRoundTripItem"`
+	FloatRoundTripItem    json.RawMessage `json:"floatRoundTripItem"`
+	MetaPathEscapingCases []struct {
+		Name         string          `json:"name"`
+		Item         json.RawMessage `json:"item"`
+		ExpectedMeta json.RawMessage `json:"expectedMeta"`
+		Stage1Fields json.RawMessage `json:"stage1Fields"`
+	} `json:"metaPathEscapingCases"`
 }
 
 func loadDdbTierAGolden(t *testing.T) ddbTierAGolden {
@@ -282,6 +288,63 @@ func TestTierAGoldenVectors(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got, item) {
 				t.Errorf("floatRoundTripItem mismatch:\ngot:  %#v\nwant: %#v", got, item)
+			}
+		}
+	})
+
+	t.Run("metaPathEscapingCases", func(t *testing.T) {
+		for _, tc := range g.MetaPathEscapingCases {
+			bv, err := batchcodec.DecodeJSONValue(tc.Item)
+			if err != nil {
+				t.Fatalf("%s DecodeJSONValue item: %v", tc.Name, err)
+			}
+			item, err := ddbcore.BatchValueToWireItem(bv)
+			if err != nil {
+				t.Fatalf("%s BatchValueToWireItem: %v", tc.Name, err)
+			}
+			fields, err := ItemToDocumentFields(item, codec.SchemaModeBilingualNative)
+			if err != nil {
+				t.Fatalf("%s ItemToDocumentFields: %v", tc.Name, err)
+			}
+			var wantMeta map[string]any
+			if err := json.Unmarshal(tc.ExpectedMeta, &wantMeta); err != nil {
+				t.Fatalf("%s unmarshal expectedMeta: %v", tc.Name, err)
+			}
+			if !reflect.DeepEqual(fields[metaFieldName], wantMeta) {
+				t.Errorf("%s _ddb_meta mismatch:\ngot:  %#v\nwant: %#v", tc.Name, fields[metaFieldName], wantMeta)
+			}
+			got, err := DocumentFieldsToItem(fields, codec.SchemaModeBilingualNative)
+			if err != nil {
+				t.Fatalf("%s DocumentFieldsToItem: %v", tc.Name, err)
+			}
+			if !reflect.DeepEqual(got, item) {
+				t.Errorf("%s roundTrip mismatch:\ngot:  %#v\nwant: %#v", tc.Name, got, item)
+			}
+			if len(tc.Stage1Fields) > 0 {
+				dec := json.NewDecoder(strings.NewReader(string(tc.Stage1Fields)))
+				dec.UseNumber()
+				var rawFields map[string]any
+				if err := dec.Decode(&rawFields); err != nil {
+					t.Fatalf("%s decode stage1Fields: %v", tc.Name, err)
+				}
+				gotStage1, err := DocumentFieldsToItem(normalizeGoldenFields(rawFields), codec.SchemaModeBilingualNative)
+				if err != nil {
+					t.Fatalf("%s DocumentFieldsToItem(stage1Fields): %v", tc.Name, err)
+				}
+				if !reflect.DeepEqual(gotStage1, item) {
+					t.Errorf("%s stage1Fields decode mismatch:\ngot:  %#v\nwant: %#v", tc.Name, gotStage1, item)
+				}
+				fbv, err := batchcodec.DecodeJSONValue(tc.Stage1Fields)
+				if err != nil {
+					t.Fatalf("%s DecodeJSONValue stage1Fields: %v", tc.Name, err)
+				}
+				gotBatch, err := ddbcore.BatchValueToItem(fbv, coretypes.SchemaModeBilingualNative)
+				if err != nil {
+					t.Fatalf("%s BatchValueToItem(stage1Fields): %v", tc.Name, err)
+				}
+				if !reflect.DeepEqual(gotBatch, item) {
+					t.Errorf("%s BatchValueToItem(stage1Fields) mismatch:\ngot:  %#v\nwant: %#v", tc.Name, gotBatch, item)
+				}
 			}
 		}
 	})

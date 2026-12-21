@@ -6,7 +6,7 @@ import base64
 import json
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from cloud_migration_bridges.core import AuditActor, SchemaMode
@@ -343,3 +343,68 @@ def test_table_methods_audit_redaction_and_atomic_transactions() -> None:
     with pytest.raises(TransactionCanceledException) as exc_info2:
         res.client.transact_write_items(TransactItems=tx_items)
     assert exc_info2.value.cancellation_reasons[0].code == "ConditionalCheckFailed"
+
+
+def test_put_get_item_bidirectional_meta_path_escaping() -> None:
+    """Issue #151: bidirectional PutItem/GetItem _ddb_meta escaping on '.', '[', ']', '~' keys."""
+    fake_fs = _FakeFirestore()
+    client = DynamoDBBridgeClient(project_id="p", firestore_client=cast(firestore.Client, fake_fs))
+
+    # Direction 1: Stage 1 (Go) writes canonical ~0/~1/~2/~3 escaped _ddb_meta -> Stage 2 Python get_item reads it.
+    fake_fs.collections.setdefault("Items", {})["S1#151#~#META"] = {
+        "PK": "S1#151",
+        "SK": "META",
+        "attrs": {
+            "plain": ["a", "b"],
+            "a.b": ["x", "y"],
+            "a~1b": ["x", "y"],
+            "arr[0]": ["1.50", 2],
+            "tilde~key": "10000000000000000000000000000000000000",
+        },
+        "_ddb_meta": {
+            "sets": {
+                "attrs.plain": "SS",
+                "attrs.a~1b": "SS",
+                "attrs.arr~20~3": "NS",
+            },
+            "big_nums": {
+                "attrs.tilde~0key": "10000000000000000000000000000000000000",
+            },
+            "ns_exact": {
+                "attrs.arr~20~3": ["1.50", "2"],
+            },
+        },
+    }
+    got = client.get_item(TableName="Items", Key={"PK": {"S": "S1#151"}, "SK": {"S": "META"}})
+    assert got["Item"]["attrs"] == {
+        "M": {
+            "plain": {"SS": ["a", "b"]},
+            "a.b": {"SS": ["x", "y"]},
+            "a~1b": {"L": [{"S": "x"}, {"S": "y"}]},
+            "arr[0]": {"NS": ["1.50", "2"]},
+            "tilde~key": {"N": "10000000000000000000000000000000000000"},
+        }
+    }
+
+    # Direction 2: Stage 2 Python put_item writes escaped _ddb_meta matching Stage 1 (Go).
+    s2_item = {
+        "PK": {"S": "S2#151"},
+        "SK": {"S": "META"},
+        "attrs": got["Item"]["attrs"],
+    }
+    client.put_item(TableName="Items", Item=s2_item)
+    stored = fake_fs.collections["Items"]["S2#151#~#META"]
+    assert stored["_ddb_meta"] == {
+        "sets": {
+            "attrs.plain": "SS",
+            "attrs.a~1b": "SS",
+            "attrs.arr~20~3": "NS",
+        },
+        "big_nums": {
+            "attrs.tilde~0key": "10000000000000000000000000000000000000",
+        },
+        "ns_exact": {
+            "attrs.arr~20~3": ["1.50", "2"],
+        },
+    }
+    assert client.get_item(TableName="Items", Key={"PK": {"S": "S2#151"}, "SK": {"S": "META"}})["Item"] == s2_item

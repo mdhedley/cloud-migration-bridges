@@ -401,6 +401,14 @@ interface BilingualMetaCollector {
   readonly nsExact: Record<string, string[]>;
 }
 
+export function escapeMetaPathSegment(seg: string): string {
+  return seg
+    .replaceAll("~", "~0")
+    .replaceAll(".", "~1")
+    .replaceAll("[", "~2")
+    .replaceAll("]", "~3");
+}
+
 function avToNative(path: string, av: DynamoAttributeValue, meta: BilingualMetaCollector): unknown {
   const obj = av as Record<string, unknown>;
   if ("S" in obj) return String(obj["S"]);
@@ -423,7 +431,7 @@ function avToNative(path: string, av: DynamoAttributeValue, meta: BilingualMetaC
   if ("M" in obj) {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(obj["M"] as Record<string, DynamoAttributeValue>)) {
-      setOwnProperty(out, k, avToNative(`${path}.${k}`, v, meta));
+      setOwnProperty(out, k, avToNative(`${path}.${escapeMetaPathSegment(k)}`, v, meta));
     }
     return out;
   }
@@ -506,7 +514,7 @@ function nativeToAv(path: string, val: unknown, meta?: BilingualMetaRead): Dynam
   if (typeof val === "object") {
     const m: AttributeValueMap = {};
     for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-      setOwnProperty(m, k, nativeToAv(`${path}.${k}`, v, meta));
+      setOwnProperty(m, k, nativeToAv(`${path}.${escapeMetaPathSegment(k)}`, v, meta));
     }
     return { M: m };
   }
@@ -555,7 +563,7 @@ export function itemToDocumentFields(
   const meta: BilingualMetaCollector = { sets: {}, bigNums: {}, nsExact: {} };
   const fields: Record<string, unknown> = {};
   for (const [k, av] of Object.entries(item)) {
-    setOwnProperty(fields, k, avToNative(k, av, meta));
+    setOwnProperty(fields, k, avToNative(escapeMetaPathSegment(k), av, meta));
   }
   const metaOut: Record<string, unknown> = {};
   if (Object.keys(meta.sets).length > 0) metaOut["sets"] = meta.sets;
@@ -589,7 +597,7 @@ export function documentFieldsToItem(
     ) {
       continue;
     }
-    setOwnProperty(out, k, nativeToAv(k, v, meta));
+    setOwnProperty(out, k, nativeToAv(escapeMetaPathSegment(k), v, meta));
   }
   return out;
 }
@@ -597,7 +605,7 @@ export function documentFieldsToItem(
 export function marshalDocumentItem(plain: Record<string, unknown>): AttributeValueMap {
   const out: AttributeValueMap = {};
   for (const [k, v] of Object.entries(plain)) {
-    setOwnProperty(out, k, nativeToAv(k, v));
+    setOwnProperty(out, k, nativeToAv(escapeMetaPathSegment(k), v));
   }
   return out;
 }
