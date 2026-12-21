@@ -172,6 +172,19 @@ run "default_ephemeral_stack_without_bigtable" {
 
   assert {
     condition = (
+      anytrue([
+        for e in google_cloud_run_v2_service.bridge["azure-cosmos-nosql"].template[0].containers[0].env : (
+          jsondecode(e.value).databases.cohortdb.containers.orders.partitionKeyPaths == ["/pk"] &&
+          contains(jsondecode(e.value).tables, "vectable")
+        ) if e.name == "BRIDGE_COSMOS_CATALOG_JSON"
+      ]) &&
+      !anytrue([for e in google_cloud_run_v2_service.bridge["aws-s3-advanced"].template[0].containers[0].env : e.name == "BRIDGE_COSMOS_CATALOG_JSON"])
+    )
+    error_message = "azure-cosmos-nosql must pre-seed cohortdb/orders (/pk) and vectable via BRIDGE_COSMOS_CATALOG_JSON."
+  }
+
+  assert {
+    condition = (
       anytrue([for e in google_cloud_run_v2_service.bridge["azure-blob-storage"].template[0].containers[0].env : e.name == "AZURE_STORAGE_ACCOUNT" && e.value == "e2e"]) &&
       !anytrue([for e in google_cloud_run_v2_service.bridge["aws-s3-advanced"].template[0].containers[0].env : e.name == "AZURE_STORAGE_ACCOUNT"])
     )
