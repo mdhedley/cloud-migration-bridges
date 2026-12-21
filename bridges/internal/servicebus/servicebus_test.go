@@ -1155,3 +1155,40 @@ func TestServiceBusRESTPreservesLowercaseCustomAttributes(t *testing.T) {
 		t.Fatalf("unexpected canonicalized key \"Native_custom\" in AppProperties: %#v", appProps)
 	}
 }
+
+func TestServiceBusRESTStripsProxyForwardedHeaders(t *testing.T) {
+	pipe, svc, cleanup := newTestPipeline(t, false, "")
+	defer cleanup()
+	ts := httptest.NewServer(pipe)
+	defer ts.Close()
+
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/orders/messages", strings.NewReader(`{"ok":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Bridge-Forwarded-Host", "127.0.0.1:18084")
+	req.Header.Set("X-Bridge-Forwarded-Proto", "http")
+	req.Header.Set("X-Order-Priority", "42")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("send POST: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("send status = %d body=%s, want 201", resp.StatusCode, string(body))
+	}
+
+	entries, err := svc.ReceivePeekLock(context.Background(), "orders", 1, "", time.Second, "")
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("ReceivePeekLock entries=%d err=%v", len(entries), err)
+	}
+	appProps := entries[0].Message.AppProperties
+	if _, found := appProps["x-bridge-forwarded-host"]; found {
+		t.Fatalf("expected x-bridge-forwarded-host to be stripped, got %#v", appProps)
+	}
+	if _, found := appProps["x-bridge-forwarded-proto"]; found {
+		t.Fatalf("expected x-bridge-forwarded-proto to be stripped, got %#v", appProps)
+	}
+	if appProps["x-order-priority"] != float64(42) {
+		t.Fatalf("expected x-order-priority=42 preserved, got %#v", appProps)
+	}
+}
