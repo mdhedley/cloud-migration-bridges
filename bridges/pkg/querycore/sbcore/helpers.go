@@ -143,7 +143,8 @@ func ExtractCustomHeaders(headers map[string][]string) map[string]any {
 		case "host", "user-agent", "accept", "accept-encoding", "connection",
 			"content-type", "content-length", "authorization", "brokerproperties",
 			"x-ms-version", "x-ms-date", "x-ms-client-request-id", "x-ms-request-id",
-			"x-bridge-actor-token", "traceparent", "tracestate", "diagnostic-id",
+			"x-bridge-actor-token", "x-bridge-forwarded-host", "x-bridge-forwarded-proto",
+			"traceparent", "tracestate", "diagnostic-id",
 			"x-client-id":
 			continue
 		}

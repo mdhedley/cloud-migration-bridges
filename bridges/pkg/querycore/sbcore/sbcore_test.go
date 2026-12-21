@@ -429,13 +429,15 @@ func TestHelpersGUIDClampSanitizeHeadersAndBatchCodec(t *testing.T) {
 
 	// ExtractCustomHeaders.
 	hdrs := map[string][]string{
-		"Authorization":      {"Bearer secret"},
-		"BrokerProperties":   {`{"MessageId":"m1"}`},
-		"x-amzn-trace-id":    {"1-2-3"},
-		"x-amz-request-id":   {"req-1"},
-		"X-Order-Priority":   {"42"},
-		"X-Region":           {"eu-west"},
-		"X-Empty-Slice-Skip": {},
+		"Authorization":            {"Bearer secret"},
+		"BrokerProperties":         {`{"MessageId":"m1"}`},
+		"X-Bridge-Forwarded-Host":  {"127.0.0.1:18084"},
+		"X-Bridge-Forwarded-Proto": {"http"},
+		"x-amzn-trace-id":          {"1-2-3"},
+		"x-amz-request-id":         {"req-1"},
+		"X-Order-Priority":         {"42"},
+		"X-Region":                 {"eu-west"},
+		"X-Empty-Slice-Skip":       {},
 	}
 	extracted := ExtractCustomHeaders(hdrs)
 	if len(extracted) != 2 || extracted["x-order-priority"] != float64(42) || extracted["x-region"] != "eu-west" {

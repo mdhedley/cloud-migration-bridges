@@ -40,7 +40,7 @@ def _execute(ctx: AdapterContext, checks: list[str]) -> dict[str, Any]:
     bedrock_reply = ctx.http_request(
         "genai-bedrock-aoai",
         "POST",
-        "/model/us.anthropic.claude-sonnet-4-6/converse",
+        "/model/global.anthropic.claude-sonnet-4-6/converse",
         headers={**auth, "Content-Type": "application/json"},
         body=json.dumps(
             {
