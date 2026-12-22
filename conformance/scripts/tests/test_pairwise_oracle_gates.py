@@ -9,16 +9,18 @@ import json
 import sys
 import tempfile
 import unittest
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
-def _load_conformance_modules() -> tuple[Any, Any, Any, Any, Any]:
+def _load_conformance_modules() -> tuple[Any, Any, Any, Any, Any, Any]:
     if str(REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(REPO_ROOT))
-    from conformance.e2e.framework import TargetConfig, TestContext
+    from conformance.e2e.framework import CmdResult, TargetConfig, TestContext
     from conformance.e2e.suites import tier3_pairwise, wave0_foundation
 
     spec = importlib.util.spec_from_file_location(
@@ -29,10 +31,10 @@ def _load_conformance_modules() -> tuple[Any, Any, Any, Any, Any]:
         raise RuntimeError("Failed to load conformance/queries/run_queries.py")
     run_queries = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(run_queries)
-    return TargetConfig, TestContext, tier3_pairwise, wave0_foundation, run_queries
+    return CmdResult, TargetConfig, TestContext, tier3_pairwise, wave0_foundation, run_queries
 
 
-TargetConfig, TestContext, tier3_pairwise, wave0_foundation, run_queries = _load_conformance_modules()
+CmdResult, TargetConfig, TestContext, tier3_pairwise, wave0_foundation, run_queries = _load_conformance_modules()
 
 
 def _write_valid_query_golden(path: Path, dsl: str) -> None:
@@ -148,6 +150,25 @@ class TestQueryOracleGates(unittest.TestCase):
             self.assertEqual(recorded["servicebus-eventgrid-filter"], 1)
 
 
+def _make_fake_5lang_repo(tmp: Path) -> Path:
+    (tmp / "sdks").mkdir(parents=True, exist_ok=True)
+    (tmp / "sdks" / "python").symlink_to(REPO_ROOT / "sdks" / "python")
+    (tmp / "sdks" / "go" / "core").mkdir(parents=True, exist_ok=True)
+    (tmp / "sdks" / "typescript").mkdir(parents=True, exist_ok=True)
+    (tmp / "sdks" / "java").mkdir(parents=True, exist_ok=True)
+    dotnet_core = tmp / "sdks" / "dotnet" / "src" / "CloudMigrationBridges.Core"
+    dotnet_core.mkdir(parents=True, exist_ok=True)
+    (dotnet_core / "CloudMigrationBridges.Core.csproj").write_text("<Project />\n", encoding="utf-8")
+    return tmp
+
+
+def _is_python_runner_cmd(cmd_list: list[str]) -> bool:
+    return (
+        (len(cmd_list) >= 1 and cmd_list[0] == sys.executable)
+        or (len(cmd_list) >= 3 and cmd_list[:3] == ["uv", "run", "python"])
+    )
+
+
 class TestSchemaMode5LangGate(unittest.TestCase):
     def test_t2_f08_02_does_not_grep_source_text(self) -> None:
         src = inspect.getsource(wave0_foundation._t2_f08_02)
@@ -160,9 +181,133 @@ class TestSchemaMode5LangGate(unittest.TestCase):
         self.assertNotIn("read_text", called_attrs, "_t2_f08_02 must execute real SDKs, not read_text grep")
         self.assertNotIn("rglob", called_attrs, "_t2_f08_02 must execute real SDKs, not rglob text grep")
 
-    def test_t2_f08_02_executes_real_5_language_snippets(self) -> None:
-        ctx = TestContext(targets=TargetConfig(), repo_root=REPO_ROOT, timeout=180.0)
-        wave0_foundation._t2_f08_02(ctx)
+    def test_t2_f08_02_executes_all_5_language_checks_hermetically(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="schemamode-5lang-") as td:
+            fake_repo = _make_fake_5lang_repo(Path(td))
+            ctx = TestContext(targets=TargetConfig(), repo_root=fake_repo, timeout=180.0)
+            orig_run_cmd = ctx.run_cmd
+            recorded: list[tuple[list[str], Path | None]] = []
+
+            def fake_run_cmd(
+                cmd: Sequence[str],
+                cwd: Path | None = None,
+                env: dict[str, str] | None = None,
+                timeout: float | None = None,
+                input_data: str | None = None,
+            ) -> Any:
+                cmd_list = list(cmd)
+                recorded.append((cmd_list, cwd))
+                if _is_python_runner_cmd(cmd_list):
+                    if cmd_list[:3] == ["uv", "run", "python"]:
+                        return orig_run_cmd(cmd_list, cwd=cwd, env=env, timeout=timeout, input_data=input_data)
+                    for token in ("BILINGUAL_NATIVE", "STRICT_ENVELOPE", "INVALID_MODE"):
+                        self.assertIn(token, cmd_list[-1])
+                elif cmd_list == ["go", "run", "."]:
+                    self.assertIsNotNone(cwd)
+                    assert cwd is not None
+                    main_go = (cwd / "main.go").read_text(encoding="utf-8")
+                    for token in ("BilingualNative", "StrictEnvelope", "INVALID_MODE"):
+                        self.assertIn(token, main_go)
+                elif cmd_list == ["pnpm", "install", "--frozen-lockfile"]:
+                    (fake_repo / "sdks" / "typescript" / "node_modules").mkdir(parents=True, exist_ok=True)
+                elif cmd_list == ["pnpm", "--filter", "@cloud-migration-bridges/core", "build"]:
+                    dist_entry = fake_repo / "sdks" / "typescript" / "packages" / "core" / "dist" / "index.js"
+                    dist_entry.parent.mkdir(parents=True, exist_ok=True)
+                    dist_entry.write_text("export {};\n", encoding="utf-8")
+                elif len(cmd_list) == 4 and cmd_list[:3] == ["node", "--input-type=module", "-e"]:
+                    snippet = cmd_list[3]
+                    for token in ("BILINGUAL_NATIVE", "STRICT_ENVELOPE", "INVALID_MODE"):
+                        self.assertIn(token, snippet)
+                elif cmd_list and cmd_list[0] == "mvn":
+                    schema_cls = (
+                        fake_repo
+                        / "sdks"
+                        / "java"
+                        / "core"
+                        / "target"
+                        / "classes"
+                        / "io"
+                        / "github"
+                        / "mdhedley"
+                        / "cloudmigrationbridges"
+                        / "core"
+                        / "SchemaMode.class"
+                    )
+                    schema_cls.parent.mkdir(parents=True, exist_ok=True)
+                    schema_cls.write_bytes(b"")
+                elif cmd_list and cmd_list[0] == "javac":
+                    self.assertIsNotNone(cwd)
+                    assert cwd is not None
+                    java_src = (cwd / "SchemaModeCheck.java").read_text(encoding="utf-8")
+                    for token in ("BILINGUAL_NATIVE", "STRICT_ENVELOPE", "INVALID_MODE"):
+                        self.assertIn(token, java_src)
+                elif cmd_list and cmd_list[0] == "java":
+                    self.assertIn("SchemaModeCheck", cmd_list)
+                elif len(cmd_list) >= 2 and cmd_list[:2] == ["dotnet", "build"]:
+                    core_dll = (
+                        fake_repo
+                        / "sdks"
+                        / "dotnet"
+                        / "src"
+                        / "CloudMigrationBridges.Core"
+                        / "bin"
+                        / "Release"
+                        / "net8.0"
+                        / "CloudMigrationBridges.Core.dll"
+                    )
+                    core_dll.parent.mkdir(parents=True, exist_ok=True)
+                    core_dll.write_bytes(b"")
+                elif len(cmd_list) >= 2 and cmd_list[:2] == ["dotnet", "run"]:
+                    self.assertIsNotNone(cwd)
+                    assert cwd is not None
+                    program_cs = (cwd / "Program.cs").read_text(encoding="utf-8")
+                    for token in ("BilingualNative", "StrictEnvelope", "INVALID_MODE"):
+                        self.assertIn(token, program_cs)
+                else:
+                    self.fail(f"Unexpected command in _t2_f08_02: {cmd_list!r}")
+                return CmdResult(returncode=0, stdout="", stderr="", elapsed_ms=1.0, cmd=cmd_list)
+
+            with patch.object(ctx, "run_cmd", side_effect=fake_run_cmd):
+                wave0_foundation._t2_f08_02(ctx)
+
+            cmds = [c for c, _ in recorded]
+            self.assertTrue(any(_is_python_runner_cmd(c) for c in cmds), f"Python runner missing: {cmds!r}")
+            self.assertTrue(any(c == ["go", "run", "."] for c in cmds), f"Go runner missing: {cmds!r}")
+            self.assertTrue(any(c and c[0] == "node" for c in cmds), f"Node runner missing: {cmds!r}")
+            self.assertTrue(any(c and c[0] == "java" for c in cmds), f"Java runner missing: {cmds!r}")
+            self.assertTrue(any(len(c) >= 2 and c[:2] == ["dotnet", "run"] for c in cmds), f".NET runner missing: {cmds!r}")
+
+    def test_t2_f08_02_fails_closed_when_language_check_fails(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="schemamode-failclosed-") as td:
+            fake_repo = _make_fake_5lang_repo(Path(td))
+            ctx = TestContext(targets=TargetConfig(), repo_root=fake_repo, timeout=180.0)
+            orig_run_cmd = ctx.run_cmd
+
+            def failing_node_run_cmd(
+                cmd: Sequence[str],
+                cwd: Path | None = None,
+                env: dict[str, str] | None = None,
+                timeout: float | None = None,
+                input_data: str | None = None,
+            ) -> Any:
+                cmd_list = list(cmd)
+                if _is_python_runner_cmd(cmd_list):
+                    if cmd_list[:3] == ["uv", "run", "python"]:
+                        return orig_run_cmd(cmd_list, cwd=cwd, env=env, timeout=timeout, input_data=input_data)
+                    return CmdResult(returncode=0, stdout="", stderr="", elapsed_ms=1.0, cmd=cmd_list)
+                if cmd_list == ["pnpm", "install", "--frozen-lockfile"]:
+                    (fake_repo / "sdks" / "typescript" / "node_modules").mkdir(parents=True, exist_ok=True)
+                elif cmd_list == ["pnpm", "--filter", "@cloud-migration-bridges/core", "build"]:
+                    dist_entry = fake_repo / "sdks" / "typescript" / "packages" / "core" / "dist" / "index.js"
+                    dist_entry.parent.mkdir(parents=True, exist_ok=True)
+                    dist_entry.write_text("export {};\n", encoding="utf-8")
+                elif cmd_list and cmd_list[0] == "node":
+                    return CmdResult(returncode=1, stdout="", stderr="simulated node failure", elapsed_ms=1.0, cmd=cmd_list)
+                return CmdResult(returncode=0, stdout="", stderr="", elapsed_ms=1.0, cmd=cmd_list)
+
+            with patch.object(ctx, "run_cmd", side_effect=failing_node_run_cmd):
+                with self.assertRaisesRegex(AssertionError, "TypeScript SchemaMode"):
+                    wave0_foundation._t2_f08_02(ctx)
 
 
 class TestPairwiseStage1Stage2Gates(unittest.TestCase):
