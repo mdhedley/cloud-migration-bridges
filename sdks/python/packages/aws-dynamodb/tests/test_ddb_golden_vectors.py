@@ -73,3 +73,10 @@ def test_tier_a_golden_vectors() -> None:
     flt_item = vec["floatRoundTripItem"]
     flt_fields = item_to_document_fields(flt_item, schema_mode=SchemaMode.BILINGUAL_NATIVE)
     assert document_fields_to_item(flt_fields) == flt_item
+
+    for c in vec["metaPathEscapingCases"]:
+        fields = item_to_document_fields(c["item"], schema_mode=SchemaMode.BILINGUAL_NATIVE)
+        assert fields.get("_ddb_meta") == c["expectedMeta"], c["name"]
+        assert document_fields_to_item(fields) == c["item"], c["name"]
+        if "stage1Fields" in c:
+            assert document_fields_to_item(c["stage1Fields"]) == c["item"], f"{c['name']}:stage1Fields"

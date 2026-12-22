@@ -47,6 +47,12 @@ interface DynamoDbGoldenVectors {
     expected: string;
   }>;
   floatRoundTripItem: AttributeValueMap;
+  metaPathEscapingCases: Array<{
+    name: string;
+    item: AttributeValueMap;
+    expectedMeta: Record<string, unknown>;
+    stage1Fields?: Record<string, unknown>;
+  }>;
 }
 
 function loadVectors(): DynamoDbGoldenVectors {
@@ -118,5 +124,14 @@ describe("aws-dynamodb tier-a golden vectors", () => {
 
     const fltFields = itemToDocumentFields(vec.floatRoundTripItem, "BILINGUAL_NATIVE", true);
     expect(documentFieldsToItem(fltFields)).toEqual(vec.floatRoundTripItem);
+
+    for (const c of vec.metaPathEscapingCases) {
+      const fields = itemToDocumentFields(c.item, "BILINGUAL_NATIVE", true);
+      expect(fields["_ddb_meta"], c.name).toEqual(c.expectedMeta);
+      expect(documentFieldsToItem(fields), c.name).toEqual(c.item);
+      if (c.stage1Fields !== undefined) {
+        expect(documentFieldsToItem(c.stage1Fields), `${c.name}:stage1Fields`).toEqual(c.item);
+      }
+    }
   });
 });

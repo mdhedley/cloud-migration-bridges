@@ -179,6 +179,33 @@ public final class DynamoDbCodec {
         final Map<String, List<String>> nsExact = new LinkedHashMap<>();
     }
 
+    public static String escapeMetaPathSegment(String seg) {
+        if (seg == null || seg.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = null;
+        for (int i = 0; i < seg.length(); i++) {
+            char c = seg.charAt(i);
+            String repl = switch (c) {
+                case '~' -> "~0";
+                case '.' -> "~1";
+                case '[' -> "~2";
+                case ']' -> "~3";
+                default -> null;
+            };
+            if (repl != null) {
+                if (sb == null) {
+                    sb = new StringBuilder(seg.length() + 4);
+                    sb.append(seg, 0, i);
+                }
+                sb.append(repl);
+            } else if (sb != null) {
+                sb.append(c);
+            }
+        }
+        return sb == null ? seg : sb.toString();
+    }
+
     public static Map<String, Object> itemToDocumentFields(
             Map<String, DynamoAttributeValue> item, SchemaMode schemaMode, boolean strictItemLimit) {
         validateItemSize(item, strictItemLimit);
@@ -208,7 +235,7 @@ public final class DynamoDbCodec {
         Map<String, Object> fields = new LinkedHashMap<>();
         MetaCollector meta = new MetaCollector();
         for (Map.Entry<String, DynamoAttributeValue> e : item.entrySet()) {
-            fields.put(e.getKey(), toNative(e.getKey(), e.getValue(), meta));
+            fields.put(e.getKey(), toNative(escapeMetaPathSegment(e.getKey()), e.getValue(), meta));
         }
         Map<String, Object> metaMap = new LinkedHashMap<>();
         if (!meta.sets.isEmpty()) metaMap.put("sets", meta.sets);
@@ -266,7 +293,7 @@ public final class DynamoDbCodec {
                     || k.startsWith("_bridge_")) {
                 continue;
             }
-            out.put(k, fromNative(k, e.getValue(), meta));
+            out.put(k, fromNative(escapeMetaPathSegment(k), e.getValue(), meta));
         }
         return out;
     }
@@ -431,7 +458,7 @@ public final class DynamoDbCodec {
             case M -> {
                 Map<String, Object> map = new LinkedHashMap<>();
                 for (Map.Entry<String, DynamoAttributeValue> e : av.m().entrySet()) {
-                    map.put(e.getKey(), toNative(path + "." + e.getKey(), e.getValue(), meta));
+                    map.put(e.getKey(), toNative(path + "." + escapeMetaPathSegment(e.getKey()), e.getValue(), meta));
                 }
                 yield map;
             }
@@ -543,7 +570,7 @@ public final class DynamoDbCodec {
             Map<String, DynamoAttributeValue> out = new LinkedHashMap<>();
             m.forEach((k, v) -> {
                 String key = String.valueOf(k);
-                out.put(key, fromNative(path + "." + key, v, meta));
+                out.put(key, fromNative(path + "." + escapeMetaPathSegment(key), v, meta));
             });
             return DynamoAttributeValue.fromM(out);
         }

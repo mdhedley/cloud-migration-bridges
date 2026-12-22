@@ -163,6 +163,17 @@ public static partial class DynamoDbCodec
         public Dictionary<string, List<string>> NsExact { get; } = new();
     }
 
+    public static string EscapeMetaPathSegment(string seg)
+    {
+        if (string.IsNullOrEmpty(seg)) return "";
+        if (seg.IndexOfAny(['~', '.', '[', ']']) < 0) return seg;
+        return seg
+            .Replace("~", "~0", StringComparison.Ordinal)
+            .Replace(".", "~1", StringComparison.Ordinal)
+            .Replace("[", "~2", StringComparison.Ordinal)
+            .Replace("]", "~3", StringComparison.Ordinal);
+    }
+
     public static Dictionary<string, object?> ItemToDocumentFields(
         IReadOnlyDictionary<string, DynamoAttributeValue> item,
         SchemaMode schemaMode = SchemaMode.BilingualNative,
@@ -193,7 +204,7 @@ public static partial class DynamoDbCodec
         var meta = new MetaCollector();
         foreach (var (k, v) in item)
         {
-            nativeFields[k] = ToNative(k, v, meta);
+            nativeFields[k] = ToNative(EscapeMetaPathSegment(k), v, meta);
         }
         var metaObj = new Dictionary<string, object>();
         if (meta.Sets.Count > 0) metaObj["sets"] = meta.Sets;
@@ -266,7 +277,7 @@ public static partial class DynamoDbCodec
             {
                 continue;
             }
-            result[k] = FromNative(k, v, meta);
+            result[k] = FromNative(EscapeMetaPathSegment(k), v, meta);
         }
         return result;
     }
@@ -456,7 +467,7 @@ public static partial class DynamoDbCodec
                 var map = new Dictionary<string, object?>();
                 foreach (var (k, v) in av.M!)
                 {
-                    map[k] = ToNative($"{path}.{k}", v, meta);
+                    map[k] = ToNative($"{path}.{EscapeMetaPathSegment(k)}", v, meta);
                 }
                 return map;
             }
@@ -588,7 +599,7 @@ public static partial class DynamoDbCodec
             IList<object?> list => DynamoAttributeValue.FromL(list.Select((item, idx) => FromNative($"{path}[{idx}]", item, meta))),
             IDictionary<string, object?> dict => DynamoAttributeValue.FromM(dict.ToDictionary(
                 kv => kv.Key,
-                kv => FromNative($"{path}.{kv.Key}", kv.Value, meta))),
+                kv => FromNative($"{path}.{EscapeMetaPathSegment(kv.Key)}", kv.Value, meta))),
             _ => DynamoAttributeValue.FromS(val.ToString() ?? ""),
         };
     }
