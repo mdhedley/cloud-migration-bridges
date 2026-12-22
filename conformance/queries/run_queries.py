@@ -10,7 +10,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import time
@@ -25,6 +24,15 @@ REQUIRED_EMULATOR_VARS = (
     "SPANNER_EMULATOR_HOST",
     "BIGTABLE_EMULATOR_HOST",
 )
+
+FORBIDDEN_ORACLE_ENGINES = frozenset({"local-fallback", "synthetic", "bridge-oracle"})
+
+BLOCKED_ORACLE_REASONS: dict[str, str] = {
+    "servicebus-eventgrid-filter": (
+        "BLOCKED locally (0 recorded vectors): no standalone local Docker Event Grid/Service Bus SQL-filter oracle "
+        "on aarch64 (requires live Azure Service Bus/Event Grid or x86_64 Service Bus Emulator + Azure SQL Edge)."
+    ),
+}
 
 QUERY_GO_PACKAGES = [
     "./internal/nosqlstore/...",
@@ -61,7 +69,120 @@ def _discover_fuzz_packages(env: dict[str, str]) -> list[str]:
     return fuzz_pkgs
 
 
-def _verify_corpus(env: dict[str, str]) -> dict[str, Any]:
+def _validate_query_golden_file(gf: Path, expected_dsl: str | None = None) -> tuple[str, int]:
+    data = json.loads(gf.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise RuntimeError(f"{gf} must contain a JSON object")
+    if data.get("schemaVersion") != "bridge.query.vector.v1":
+        raise RuntimeError(f"{gf} has invalid schemaVersion: {data.get('schemaVersion')}")
+    oracle = data.get("oracle")
+    if not isinstance(oracle, dict) or not oracle.get("engine") or not oracle.get("imageDigest"):
+        raise RuntimeError(f"{gf} is missing oracle.engine or oracle.imageDigest provenance")
+    if oracle.get("engine") in FORBIDDEN_ORACLE_ENGINES:
+        raise RuntimeError(f"{gf} uses forbidden self-oracle engine {oracle.get('engine')!r}")
+    dsl = str(data.get("dsl") or "").strip()
+    if not dsl:
+        raise RuntimeError(f"{gf} is missing non-empty 'dsl' field")
+    if expected_dsl is not None and dsl != expected_dsl:
+        raise RuntimeError(f"{gf} has dsl={dsl!r}, expected {expected_dsl!r}")
+    vectors = data.get("vectors")
+    if not isinstance(vectors, list) or len(vectors) == 0:
+        raise RuntimeError(f"{gf} ({dsl}) must contain at least 1 recorded oracle vector")
+    return dsl, len(vectors)
+
+
+def verify_golden_oracles(
+    *,
+    repo_root: Path = REPO_ROOT,
+    matrix: dict[str, Any],
+    parity_manifest_path: Path | None = None,
+    blocked_oracles_allowlist: dict[str, str] | None = None,
+    strict_blocked: bool = False,
+) -> tuple[dict[str, int], dict[str, str]]:
+    """Verify every declared query and Tier-A golden/oracle file exists and is valid.
+
+    Fails closed on any missing non-blocked golden/oracle file. When ``strict_blocked`` is
+    True, even explicitly blocked local oracles fail closed if absent.
+    """
+    allowlist = BLOCKED_ORACLE_REASONS if blocked_oracles_allowlist is None else blocked_oracles_allowlist
+    manifest_path = parity_manifest_path or (repo_root / "manifests" / "tier-a-parity.json")
+    if not manifest_path.is_file():
+        raise RuntimeError(f"Missing Tier-A parity manifest: {manifest_path}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    expected_query_dsls: set[str] = set()
+    counts_by_dsl = matrix.get("countsByDsl", {})
+    if isinstance(counts_by_dsl, dict):
+        for dsl_name in counts_by_dsl:
+            if isinstance(dsl_name, str) and dsl_name.strip():
+                expected_query_dsls.add(dsl_name.strip())
+
+    required_non_query_goldens: list[str] = []
+    bridges_cfg = manifest.get("bridges", {})
+    if isinstance(bridges_cfg, dict):
+        for cfg in bridges_cfg.values():
+            if not isinstance(cfg, dict):
+                continue
+            for rel_gv in cfg.get("goldenVectors", []):
+                if not isinstance(rel_gv, str) or not rel_gv.strip():
+                    continue
+                norm = rel_gv.strip().replace("\\", "/")
+                if norm.startswith("conformance/vectors/queries/") and norm.endswith(".golden.json"):
+                    dsl_slug = norm.removeprefix("conformance/vectors/queries/").removesuffix(".golden.json")
+                    expected_query_dsls.add(dsl_slug)
+                else:
+                    required_non_query_goldens.append(norm)
+
+    if not expected_query_dsls:
+        raise RuntimeError("No expected query DSLs discovered from synthetic-matrix.v1.json or tier-a-parity.json")
+
+    golden_dir = repo_root / "conformance" / "vectors" / "queries"
+    if not golden_dir.is_dir():
+        raise RuntimeError(f"Missing query golden vector directory: {golden_dir}")
+
+    recorded_counts: dict[str, int] = {}
+    blocked_oracles: dict[str, str] = {}
+    missing_required: list[str] = []
+    validated_paths: set[Path] = set()
+
+    for dsl in sorted(expected_query_dsls):
+        gf = golden_dir / f"{dsl}.golden.json"
+        if not gf.is_file():
+            if not strict_blocked and dsl in allowlist:
+                blocked_oracles[dsl] = allowlist[dsl]
+                print(f"NOTE: {dsl} -> {blocked_oracles[dsl]}", flush=True)
+                continue
+            missing_required.append(f"conformance/vectors/queries/{dsl}.golden.json (dsl={dsl})")
+            continue
+        validated_paths.add(gf.resolve())
+        validated_dsl, vec_count = _validate_query_golden_file(gf, expected_dsl=dsl)
+        recorded_counts[validated_dsl] = vec_count
+
+    for gf in sorted(golden_dir.glob("*.golden.json")):
+        if gf.resolve() in validated_paths:
+            continue
+        validated_dsl, vec_count = _validate_query_golden_file(gf)
+        recorded_counts[validated_dsl] = vec_count
+
+    for rel_gv in sorted(set(required_non_query_goldens)):
+        gv_path = repo_root / rel_gv
+        if not gv_path.is_file():
+            missing_required.append(rel_gv)
+            continue
+        raw_obj = json.loads(gv_path.read_text(encoding="utf-8"))
+        if not isinstance(raw_obj, dict) or not raw_obj:
+            raise RuntimeError(f"Tier-A golden vector file {rel_gv} must contain a non-empty JSON object")
+
+    if missing_required:
+        raise RuntimeError(
+            "Fail-closed golden/oracle check: missing required non-blocked golden/oracle file(s): "
+            + ", ".join(missing_required)
+        )
+
+    return recorded_counts, blocked_oracles
+
+
+def _verify_corpus(env: dict[str, str], *, strict_blocked: bool = False) -> dict[str, Any]:
     _run(
         [sys.executable, str(QUERIES_DIR / "import_upstream_suites.py"), "--verify-only"],
         cwd=REPO_ROOT,
@@ -79,27 +200,11 @@ def _verify_corpus(env: dict[str, str]) -> dict[str, Any]:
     if total < 1500:
         raise RuntimeError(f"Expected >= 1,500 query matrix vectors, got {total}")
 
-    golden_dir = REPO_ROOT / "conformance" / "vectors" / "queries"
-    recorded_counts: dict[str, int] = {}
-    if golden_dir.is_dir():
-        for gf in sorted(golden_dir.glob("*.golden.json")):
-            data = json.loads(gf.read_text(encoding="utf-8"))
-            if data.get("schemaVersion") != "bridge.query.vector.v1":
-                raise RuntimeError(f"{gf} has invalid schemaVersion: {data.get('schemaVersion')}")
-            oracle = data.get("oracle", {})
-            if not oracle.get("engine") or not oracle.get("imageDigest"):
-                raise RuntimeError(f"{gf} is missing oracle.engine or oracle.imageDigest provenance")
-            if oracle.get("engine") in ("local-fallback", "synthetic", "bridge-oracle"):
-                raise RuntimeError(f"{gf} uses forbidden self-oracle engine {oracle.get('engine')!r}")
-            recorded_counts[data.get("dsl", gf.stem)] = len(data.get("vectors", []))
-
-    blocked_oracles: dict[str, str] = {}
-    if "servicebus-eventgrid-filter" not in recorded_counts:
-        blocked_oracles["servicebus-eventgrid-filter"] = (
-            "BLOCKED locally (0 recorded vectors): no standalone local Docker Event Grid/Service Bus SQL-filter oracle "
-            "on aarch64 (requires live Azure Service Bus/Event Grid or x86_64 Service Bus Emulator + Azure SQL Edge)."
-        )
-        print(f"NOTE: servicebus-eventgrid-filter -> {blocked_oracles['servicebus-eventgrid-filter']}", flush=True)
+    recorded_counts, blocked_oracles = verify_golden_oracles(
+        repo_root=REPO_ROOT,
+        matrix=matrix,
+        strict_blocked=strict_blocked,
+    )
 
     return {
         "matrixTotal": total,
@@ -271,6 +376,11 @@ def _run_stage2_parity(env: dict[str, str]) -> dict[str, float]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run F37 differential query, pushdown, fuzz & 5-lang parity tests")
     parser.add_argument("--require-emulators", action="store_true", help="Fail closed unless all 3 NoSQL emulators are configured")
+    parser.add_argument(
+        "--require-all-oracles",
+        action="store_true",
+        help="Fail closed if any declared query oracle golden file is missing (including locally blocked oracles)",
+    )
     parser.add_argument("--fuzz-time", default="5s", help="Duration for FuzzFilterPushdownSoundness")
     parser.add_argument("--skip-sdks", action="store_true", help="Skip Stage 2 Tier-A 5-language SDK parity tests")
     parser.add_argument("--report-out", type=Path, default=None, help="Optional Markdown summary report path")
@@ -292,7 +402,10 @@ def main() -> int:
             + ", ".join(missing_emus)
         )
 
-    corpus_info = _verify_corpus(env)
+    strict_blocked = args.require_all_oracles or (
+        env.get("REQUIRE_ALL_QUERY_ORACLES", "").strip().lower() in ("1", "true", "yes")
+    )
+    corpus_info = _verify_corpus(env, strict_blocked=strict_blocked)
 
     use_multi_backend = len(present_emus) == len(REQUIRED_EMULATOR_VARS)
     if use_multi_backend:
