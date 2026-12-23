@@ -43,6 +43,7 @@ def compile_ddb_expression(
     table_name: str = "",
     table_schema: Mapping[str, Any] | None = None,
     index_name: str = "",
+    exclusive_start_key: Mapping[str, Any] | None = None,
     limit: int = 0,
     scan_forward: bool | None = None,
     select: str = "",
@@ -65,6 +66,8 @@ def compile_ddb_expression(
         req["keyCondition"] = key_condition
     if projection:
         req["projection"] = projection
+    if exclusive_start_key:
+        req["exclusiveStartKey"] = dict(exclusive_start_key)
     if limit:
         req["limit"] = limit
     if scan_forward is not None:

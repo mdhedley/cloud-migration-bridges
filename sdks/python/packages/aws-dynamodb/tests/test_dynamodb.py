@@ -408,3 +408,252 @@ def test_put_get_item_bidirectional_meta_path_escaping() -> None:
         },
     }
     assert client.get_item(TableName="Items", Key={"PK": {"S": "S2#151"}, "SK": {"S": "META"}})["Item"] == s2_item
+
+
+class _PushdownFakeQuery:
+    def __init__(
+        self,
+        fs: _PushdownFakeFirestore,
+        col_name: str,
+        filters: list[tuple[str, str, str]] | None = None,
+        descending: bool = False,
+        limit_val: int | None = None,
+    ) -> None:
+        self._fs = fs
+        self._col_name = col_name
+        self._filters = list(filters or [])
+        self._descending = descending
+        self._limit_val = limit_val
+
+    def where(self, *, filter: Any) -> _PushdownFakeQuery:
+        bound_ref = filter.value
+        bound_id = bound_ref.id if hasattr(bound_ref, "id") else str(bound_ref)
+        return _PushdownFakeQuery(
+            self._fs,
+            self._col_name,
+            [*self._filters, (filter.field_path, filter.op_string, bound_id)],
+            self._descending,
+            self._limit_val,
+        )
+
+    def order_by(self, field_path: str, *, direction: str = "ASCENDING") -> _PushdownFakeQuery:
+        assert field_path == "__name__"
+        return _PushdownFakeQuery(
+            self._fs,
+            self._col_name,
+            self._filters,
+            direction == firestore.Query.DESCENDING,
+            self._limit_val,
+        )
+
+    def limit(self, count: int) -> _PushdownFakeQuery:
+        return _PushdownFakeQuery(
+            self._fs,
+            self._col_name,
+            self._filters,
+            self._descending,
+            count,
+        )
+
+    def stream(self) -> list[_FakeSnapshot]:
+        self._fs.query_stream_calls += 1
+        col = self._fs.collections.get(self._col_name, {})
+        docs: list[_FakeSnapshot] = []
+        for doc_id, data in col.items():
+            ok = True
+            for fp, op, bound in self._filters:
+                assert fp == "__name__"
+                if op == ">=" and not (doc_id >= bound):
+                    ok = False
+                elif op == ">" and not (doc_id > bound):
+                    ok = False
+                elif op == "<=" and not (doc_id <= bound):
+                    ok = False
+                elif op == "<" and not (doc_id < bound):
+                    ok = False
+            if ok:
+                docs.append(_FakeSnapshot(doc_id, data))
+        docs.sort(key=lambda s: s.id, reverse=self._descending)
+        if self._limit_val is not None:
+            docs = docs[: self._limit_val]
+        self._fs.docs_read += len(docs)
+        return docs
+
+
+class _PushdownFakeCollection:
+    def __init__(self, fs: _PushdownFakeFirestore, name: str) -> None:
+        self._fs = fs
+        self._name = name
+
+    def document(self, doc_id: str) -> _FakeDocRef:
+        return _FakeDocRef(self._fs, self._name, doc_id)  # type: ignore[arg-type]
+
+    def where(self, *, filter: Any) -> _PushdownFakeQuery:
+        return _PushdownFakeQuery(self._fs, self._name).where(filter=filter)
+
+    def order_by(self, field_path: str, *, direction: str = "ASCENDING") -> _PushdownFakeQuery:
+        return _PushdownFakeQuery(self._fs, self._name).order_by(field_path, direction=direction)
+
+    def limit(self, count: int) -> _PushdownFakeQuery:
+        return _PushdownFakeQuery(self._fs, self._name).limit(count)
+
+    def stream(self) -> list[_FakeSnapshot]:
+        raise AssertionError("Unbounded collection.stream() must not be called when pushdown methods exist")
+
+
+class _PushdownFakeFirestore:
+    def __init__(self) -> None:
+        self.collections: dict[str, dict[str, dict[str, Any]]] = {}
+        self.recorded_reasons: list[str] = []
+        self.query_stream_calls: int = 0
+        self.docs_read: int = 0
+
+    def collection(self, name: str) -> _PushdownFakeCollection:
+        return _PushdownFakeCollection(self, name)
+
+
+def test_query_and_scan_pagination_prefilter_limit_and_pushdown(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_fs = _PushdownFakeFirestore()
+    client = DynamoDBBridgeClient(project_id="p", firestore_client=fake_fs)  # type: ignore[arg-type]
+
+    # Seed 50 items under PK=U1 and 2 items under PK=U2.
+    # For U1, SK=000..001 have status=skip so page 1 with Limit=2 & FilterExpression returns empty Items
+    # while STILL returning ScannedCount=2 and LastEvaluatedKey!
+    for i in range(50):
+        status = "keep" if i in (2, 3, 5, 49) else "skip"
+        client.put_item(
+            TableName="Events",
+            Item={
+                "PK": {"S": "U1"},
+                "SK": {"S": f"{i:03d}"},
+                "status": {"S": status},
+            },
+        )
+    for i in range(2):
+        client.put_item(
+            TableName="Events",
+            Item={
+                "PK": {"S": "U2"},
+                "SK": {"S": f"{i:03d}"},
+                "status": {"S": "keep"},
+            },
+        )
+
+    # Query Limit=2 on 50 items reads at most 3 docs (Limit + 1).
+    fake_fs.docs_read = 0
+    page1 = client.query(
+        TableName="Events",
+        KeyConditionExpression="PK = :pk",
+        FilterExpression="#s = :keep",
+        ExpressionAttributeNames={"#s": "status"},
+        ExpressionAttributeValues={":pk": {"S": "U1"}, ":keep": {"S": "keep"}},
+        Limit=2,
+    )
+    assert page1["Items"] == []
+    assert page1["Count"] == 0
+    assert page1["ScannedCount"] == 2
+    assert page1["LastEvaluatedKey"] == {"PK": {"S": "U1"}, "SK": {"S": "001"}}
+    assert fake_fs.docs_read == 3
+
+    # Walk the rest of the forward pagination loop.
+    seen_sks: list[str] = []
+    esk: dict[str, dict[str, Any]] | None = page1["LastEvaluatedKey"]
+    while esk is not None:
+        resp = client.query(
+            TableName="Events",
+            KeyConditionExpression="PK = :pk",
+            FilterExpression="#s = :keep",
+            ExpressionAttributeNames={"#s": "status"},
+            ExpressionAttributeValues={":pk": {"S": "U1"}, ":keep": {"S": "keep"}},
+            ExclusiveStartKey=esk,
+            Limit=2,
+        )
+        seen_sks.extend(it["SK"]["S"] for it in resp["Items"])
+        esk = resp.get("LastEvaluatedKey")
+    assert seen_sks == ["002", "003", "005", "049"]
+
+    # Reverse pagination (ScanIndexForward=False) collects exact descending order.
+    rev_sks: list[str] = []
+    esk = None
+    while True:
+        resp = client.query(
+            TableName="Events",
+            KeyConditionExpression="PK = :pk",
+            FilterExpression="#s = :keep",
+            ExpressionAttributeNames={"#s": "status"},
+            ExpressionAttributeValues={":pk": {"S": "U1"}, ":keep": {"S": "keep"}},
+            ExclusiveStartKey=esk,
+            Limit=5,
+            ScanIndexForward=False,
+        )
+        rev_sks.extend(it["SK"]["S"] for it in resp["Items"])
+        esk = resp.get("LastEvaluatedKey")
+        if esk is None:
+            break
+    assert rev_sks == ["049", "005", "003", "002"]
+
+    # Scan pagination with pre-filter Limit & empty first page still advancing cursor.
+    fake_fs.docs_read = 0
+    sp1 = client.scan(
+        TableName="Events",
+        FilterExpression="#s = :keep",
+        ExpressionAttributeNames={"#s": "status"},
+        ExpressionAttributeValues={":keep": {"S": "keep"}},
+        Limit=2,
+    )
+    assert sp1["Items"] == []
+    assert sp1["ScannedCount"] == 2
+    assert sp1["LastEvaluatedKey"] == {"PK": {"S": "U1"}, "SK": {"S": "001"}}
+    assert fake_fs.docs_read == 3
+
+    all_scan_keys: list[tuple[str, str]] = []
+    esk = sp1["LastEvaluatedKey"]
+    while esk is not None:
+        sr = client.scan(
+            TableName="Events",
+            FilterExpression="#s = :keep",
+            ExpressionAttributeNames={"#s": "status"},
+            ExpressionAttributeValues={":keep": {"S": "keep"}},
+            ExclusiveStartKey=esk,
+            Limit=10,
+        )
+        all_scan_keys.extend((it["PK"]["S"], it["SK"]["S"]) for it in sr["Items"])
+        esk = sr.get("LastEvaluatedKey")
+    assert all_scan_keys == [
+        ("U1", "002"),
+        ("U1", "003"),
+        ("U1", "005"),
+        ("U1", "049"),
+        ("U2", "000"),
+        ("U2", "001"),
+    ]
+
+    # Pre-read scan cap enforces BRIDGE_MAX_RESIDUAL_SCAN_DOCS without reading entire collection.
+    monkeypatch.setenv("BRIDGE_MAX_RESIDUAL_SCAN_DOCS", "5")
+    fake_fs.docs_read = 0
+    with pytest.raises(ValidationException, match="BRIDGE_MAX_RESIDUAL_SCAN_DOCS"):
+        client.scan(TableName="Events")
+    assert fake_fs.docs_read == 6
+
+    # Invalid Limit <= 0 raises ValidationException.
+    with pytest.raises(ValidationException, match="Limit"):
+        client.query(TableName="Events", KeyConditionExpression="PK = :pk", ExpressionAttributeValues={":pk": {"S": "U1"}}, Limit=0)
+    with pytest.raises(ValidationException, match="Limit"):
+        client.scan(TableName="Events", Limit=0)
+
+    # High-level DynamoDBBridgeTable marshals plain ExclusiveStartKey & unmarshals LastEvaluatedKey.
+    monkeypatch.delenv("BRIDGE_MAX_RESIDUAL_SCAN_DOCS", raising=False)
+    tbl = DynamoDBBridgeTable(client, "Events")
+    tp1 = tbl.query(
+        KeyConditionExpression="PK = :pk",
+        ExpressionAttributeValues={":pk": "U1"},
+        Limit=2,
+    )
+    assert tp1["LastEvaluatedKey"] == {"PK": "U1", "SK": "001"}
+    tp2 = tbl.query(
+        KeyConditionExpression="PK = :pk",
+        ExpressionAttributeValues={":pk": "U1"},
+        ExclusiveStartKey=tp1["LastEvaluatedKey"],
+        Limit=2,
+    )
+    assert [it["SK"] for it in tp2["Items"]] == ["002", "003"]

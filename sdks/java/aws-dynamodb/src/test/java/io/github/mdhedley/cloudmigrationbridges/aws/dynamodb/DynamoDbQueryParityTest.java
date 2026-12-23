@@ -520,4 +520,189 @@ class DynamoDbQueryParityTest {
             assertEquals("SK#1", emptyNameSchemaRows.get(0).get("SK").s());
         }
     }
+
+    @Test
+    void queryAndScanPagePaginationPreFilterLimitAndBoundedPushdown() {
+        final class PushdownBackend implements DynamoDbBridgeClient.DocumentStoreBackend {
+            final Map<String, Map<String, Map<String, Object>>> cols = new ConcurrentHashMap<>();
+            int docsRead = 0;
+
+            @Override
+            public Map<String, Object> get(String collection, String id) {
+                Map<String, Object> d = cols.getOrDefault(collection, Map.of()).get(id);
+                return d == null ? null : new LinkedHashMap<>(d);
+            }
+
+            @Override
+            public void set(String collection, String id, Map<String, Object> fields) {
+                cols.computeIfAbsent(collection, k -> new ConcurrentHashMap<>()).put(id, new LinkedHashMap<>(fields));
+            }
+
+            @Override
+            public void delete(String collection, String id) {
+                cols.getOrDefault(collection, Map.of()).remove(id);
+            }
+
+            @Override
+            public List<Map<String, Object>> list(String collection) {
+                throw new AssertionError("Unbounded list() must not be called when scanRange() is implemented");
+            }
+
+            @Override
+            public DynamoDbBridgeClient.ScanRangeResult scanRange(
+                    String collection,
+                    io.github.mdhedley.cloudmigrationbridges.core.wasm.BatchCodec.KeyRange kr,
+                    int maxReadDocs) {
+                Map<String, Map<String, Object>> col = cols.getOrDefault(collection, Map.of());
+                List<DynamoDbBridgeClient.DocumentEntry> out = new ArrayList<>();
+                for (Map.Entry<String, Map<String, Object>> e : col.entrySet()) {
+                    String id = e.getKey();
+                    if (kr != null) {
+                        if (kr.prefixId() != null && !kr.prefixId().isEmpty() && !id.startsWith(kr.prefixId())) continue;
+                        if (kr.startAt() != null && !kr.startAt().isEmpty() && id.compareTo(kr.startAt()) < 0) continue;
+                        if (kr.afterId() != null && !kr.afterId().isEmpty() && id.compareTo(kr.afterId()) <= 0) continue;
+                        if (kr.endAt() != null && !kr.endAt().isEmpty() && id.compareTo(kr.endAt()) > 0) continue;
+                        if (kr.endBefore() != null && !kr.endBefore().isEmpty() && id.compareTo(kr.endBefore()) >= 0) continue;
+                        if (kr.startAfter() != null && !kr.startAfter().isEmpty()) {
+                            if (kr.descending() && id.compareTo(kr.startAfter()) >= 0) continue;
+                            if (!kr.descending() && id.compareTo(kr.startAfter()) <= 0) continue;
+                        }
+                    }
+                    out.add(new DynamoDbBridgeClient.DocumentEntry(id, new LinkedHashMap<>(e.getValue())));
+                }
+                Comparator<DynamoDbBridgeClient.DocumentEntry> cmp = Comparator.comparing(DynamoDbBridgeClient.DocumentEntry::id);
+                if (kr != null && kr.descending()) {
+                    cmp = cmp.reversed();
+                }
+                out.sort(cmp);
+                boolean more = false;
+                if (maxReadDocs > 0 && out.size() > maxReadDocs) {
+                    more = true;
+                    out = new ArrayList<>(out.subList(0, maxReadDocs));
+                }
+                docsRead += out.size();
+                return new DynamoDbBridgeClient.ScanRangeResult(out, more);
+            }
+        }
+
+        PushdownBackend backend = new PushdownBackend();
+        try (DynamoDbBridgeClient client = DynamoDbBridgeClient.builder()
+                .projectId("ddb-page")
+                .schemaMode(SchemaMode.BILINGUAL_NATIVE)
+                .backend(backend)
+                .build()) {
+            for (int i = 0; i < 50; i++) {
+                String sk = String.format("%03d", i);
+                String status = (i == 2 || i == 3 || i == 5 || i == 49) ? "keep" : "skip";
+                client.putItem("Events", Map.of(
+                        "PK", DynamoAttributeValue.fromS("U1"),
+                        "SK", DynamoAttributeValue.fromS(sk),
+                        "status", DynamoAttributeValue.fromS(status)));
+            }
+            for (int i = 0; i < 2; i++) {
+                client.putItem("Events", Map.of(
+                        "PK", DynamoAttributeValue.fromS("U2"),
+                        "SK", DynamoAttributeValue.fromS(String.format("%03d", i)),
+                        "status", DynamoAttributeValue.fromS("keep")));
+            }
+
+            backend.docsRead = 0;
+            DynamoDbBridgeClient.QueryResult p1 = client.queryPage(
+                    "Events",
+                    "PK = :pk",
+                    "#s = :keep",
+                    null,
+                    Map.of("#s", "status"),
+                    Map.of(":pk", DynamoAttributeValue.fromS("U1"), ":keep", DynamoAttributeValue.fromS("keep")),
+                    null,
+                    null,
+                    null,
+                    2,
+                    true,
+                    null);
+            assertEquals(0, p1.count());
+            assertTrue(p1.items().isEmpty());
+            assertEquals(2, p1.scannedCount());
+            assertNotNull(p1.lastEvaluatedKey());
+            assertEquals("U1", p1.lastEvaluatedKey().get("PK").s());
+            assertEquals("001", p1.lastEvaluatedKey().get("SK").s());
+            assertEquals(3, backend.docsRead);
+
+            List<String> seenSks = new ArrayList<>();
+            Map<String, DynamoAttributeValue> esk = p1.lastEvaluatedKey();
+            while (esk != null) {
+                DynamoDbBridgeClient.QueryResult r = client.queryPage(
+                        "Events",
+                        "PK = :pk",
+                        "#s = :keep",
+                        null,
+                        Map.of("#s", "status"),
+                        Map.of(":pk", DynamoAttributeValue.fromS("U1"), ":keep", DynamoAttributeValue.fromS("keep")),
+                        null,
+                        null,
+                        esk,
+                        2,
+                        true,
+                        null);
+                for (Map<String, DynamoAttributeValue> it : r.items()) {
+                    seenSks.add(it.get("SK").s());
+                }
+                esk = r.lastEvaluatedKey();
+            }
+            assertEquals(List.of("002", "003", "005", "049"), seenSks);
+
+            List<String> revSks = new ArrayList<>();
+            esk = null;
+            while (true) {
+                DynamoDbBridgeClient.QueryResult r = client.queryPage(
+                        "Events",
+                        "PK = :pk",
+                        "#s = :keep",
+                        null,
+                        Map.of("#s", "status"),
+                        Map.of(":pk", DynamoAttributeValue.fromS("U1"), ":keep", DynamoAttributeValue.fromS("keep")),
+                        null,
+                        null,
+                        esk,
+                        5,
+                        false,
+                        null);
+                for (Map<String, DynamoAttributeValue> it : r.items()) {
+                    revSks.add(it.get("SK").s());
+                }
+                esk = r.lastEvaluatedKey();
+                if (esk == null) break;
+            }
+            assertEquals(List.of("049", "005", "003", "002"), revSks);
+
+            backend.docsRead = 0;
+            DynamoDbBridgeClient.QueryResult sp1 = client.scanPage(
+                    "Events",
+                    "#s = :keep",
+                    null,
+                    Map.of("#s", "status"),
+                    Map.of(":keep", DynamoAttributeValue.fromS("keep")),
+                    null,
+                    null,
+                    null,
+                    2,
+                    null);
+            assertEquals(0, sp1.count());
+            assertEquals(2, sp1.scannedCount());
+            assertEquals("001", sp1.lastEvaluatedKey().get("SK").s());
+            assertEquals(3, backend.docsRead);
+
+            String prev = System.getProperty("bridge.max.residual.scan.docs");
+            System.setProperty("bridge.max.residual.scan.docs", "5");
+            try {
+                backend.docsRead = 0;
+                assertThrows(DynamoDbBridgeException.ValidationException.class, () ->
+                        client.scanPage("Events", null, null, Map.of(), Map.of(), null, null, null, null, null));
+                assertEquals(6, backend.docsRead);
+            } finally {
+                if (prev == null) System.clearProperty("bridge.max.residual.scan.docs");
+                else System.setProperty("bridge.max.residual.scan.docs", prev);
+            }
+        }
+    }
 }
