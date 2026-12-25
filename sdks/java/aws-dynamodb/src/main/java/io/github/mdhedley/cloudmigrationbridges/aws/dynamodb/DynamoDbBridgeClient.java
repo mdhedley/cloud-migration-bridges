@@ -24,11 +24,15 @@ import com.google.auth.oauth2.AccessToken;
 import com.google.auth.oauth2.GoogleCredentials;
 import com.google.auth.oauth2.OAuth2Credentials;
 import com.google.cloud.firestore.Blob;
+import com.google.cloud.firestore.CollectionReference;
 import com.google.cloud.firestore.DocumentReference;
 import com.google.cloud.firestore.DocumentSnapshot;
+import com.google.cloud.firestore.FieldPath;
 import com.google.cloud.firestore.Firestore;
 import com.google.cloud.firestore.FirestoreOptions;
 import com.google.cloud.firestore.FirestoreRpcFactory;
+import com.google.cloud.firestore.Query;
+import java.util.Comparator;
 import com.google.cloud.firestore.spi.v1.FirestoreRpc;
 import com.google.cloud.firestore.spi.v1.GrpcFirestoreRpc;
 import com.google.cloud.firestore.v1.FirestoreClient;
@@ -173,6 +177,16 @@ public final class DynamoDbBridgeClient extends BridgeClient<Firestore> implemen
         void delete(String collection, String id);
     }
 
+    public record DocumentEntry(String id, Map<String, Object> fields) {}
+
+    public record ScanRangeResult(List<DocumentEntry> docs, boolean hasMore) {}
+
+    public record QueryResult(
+            List<Map<String, DynamoAttributeValue>> items,
+            int count,
+            int scannedCount,
+            Map<String, DynamoAttributeValue> lastEvaluatedKey) {}
+
     public interface DocumentStoreBackend {
         Map<String, Object> get(String collection, String id);
         void set(String collection, String id, Map<String, Object> fields);
@@ -180,6 +194,33 @@ public final class DynamoDbBridgeClient extends BridgeClient<Firestore> implemen
 
         default List<Map<String, Object>> list(String collection) {
             return List.of();
+        }
+
+        default ScanRangeResult scanRange(String collection, BatchCodec.KeyRange keyRange, int maxReadDocs) {
+            List<Map<String, Object>> raw = list(collection);
+            List<DocumentEntry> matched = new ArrayList<>();
+            int idx = 0;
+            for (Map<String, Object> doc : raw) {
+                if (doc == null) {
+                    continue;
+                }
+                String docId = tryDocIdForFields(doc).orElse("~" + idx);
+                idx++;
+                if (matchesKeyRange(docId, keyRange)) {
+                    matched.add(new DocumentEntry(docId, doc));
+                }
+            }
+            Comparator<DocumentEntry> cmp = Comparator.comparing(DocumentEntry::id);
+            if (keyRange != null && keyRange.descending()) {
+                cmp = cmp.reversed();
+            }
+            matched.sort(cmp);
+            boolean hasMore = false;
+            if (maxReadDocs > 0 && matched.size() > maxReadDocs) {
+                hasMore = true;
+                matched = new ArrayList<>(matched.subList(0, maxReadDocs));
+            }
+            return new ScanRangeResult(matched, hasMore);
         }
 
         default <T> T runInTransaction(Function<TxContext, T> fn) {
@@ -1165,6 +1206,376 @@ public final class DynamoDbBridgeClient extends BridgeClient<Firestore> implemen
                 null);
     }
 
+    public QueryResult queryPage(
+            String tableName,
+            String keyConditionExpression,
+            String filterExpression,
+            String projectionExpression,
+            Map<String, String> expressionAttributeNames,
+            Map<String, DynamoAttributeValue> expressionAttributeValues,
+            Map<String, Object> tableSchema,
+            String indexName,
+            Map<String, DynamoAttributeValue> exclusiveStartKey,
+            Integer limit,
+            Boolean scanIndexForward,
+            String select) {
+        if (limit != null && limit <= 0) {
+            throw new DynamoDbBridgeException.ValidationException("Limit must be greater than or equal to 1");
+        }
+        return withRequestReason("Query", tableName, () -> executePagedQueryOrScan(
+                tableName,
+                keyConditionExpression,
+                filterExpression,
+                projectionExpression,
+                expressionAttributeNames,
+                expressionAttributeValues,
+                tableSchema,
+                indexName,
+                exclusiveStartKey,
+                limit,
+                scanIndexForward == null || scanIndexForward,
+                select,
+                null,
+                false));
+    }
+
+    public QueryResult scanPage(
+            String tableName,
+            String filterExpression,
+            String projectionExpression,
+            Map<String, String> expressionAttributeNames,
+            Map<String, DynamoAttributeValue> expressionAttributeValues,
+            Map<String, Object> tableSchema,
+            String indexName,
+            Map<String, DynamoAttributeValue> exclusiveStartKey,
+            Integer limit,
+            String select) {
+        if (limit != null && limit <= 0) {
+            throw new DynamoDbBridgeException.ValidationException("Limit must be greater than or equal to 1");
+        }
+        return withRequestReason("Scan", tableName, () -> executePagedQueryOrScan(
+                tableName,
+                null,
+                filterExpression,
+                projectionExpression,
+                expressionAttributeNames,
+                expressionAttributeValues,
+                tableSchema,
+                indexName,
+                exclusiveStartKey,
+                limit,
+                true,
+                select,
+                null,
+                true));
+    }
+
+    @SuppressWarnings("unchecked")
+    private QueryResult executePagedQueryOrScan(
+            String tableName,
+            String keyConditionExpression,
+            String filterExpression,
+            String projectionExpression,
+            Map<String, String> expressionAttributeNames,
+            Map<String, DynamoAttributeValue> expressionAttributeValues,
+            Map<String, Object> tableSchema,
+            String indexName,
+            Map<String, DynamoAttributeValue> exclusiveStartKey,
+            Integer limit,
+            boolean scanForward,
+            String select,
+            List<Map<String, Object>> candidateDocs,
+            boolean isScan) {
+        Map<String, Object> wireValues = toWireValueMap(expressionAttributeValues);
+        Map<String, Object> resolvedSchema = resolveTableSchema(
+                tableName, tableSchema, keyConditionExpression, exclusiveStartKey);
+        int maxScanDocs = WasmKernelClient.resolveMaxResidualScanDocs();
+        int fetchLimit = computeFetchLimit(limit, maxScanDocs);
+
+        try {
+            Map<String, Object> compileReq = new LinkedHashMap<>();
+            compileReq.put("dialect", "ddb-expr");
+            compileReq.put("query", filterExpression == null ? "" : filterExpression);
+            compileReq.put("schemaMode", schemaMode().wireValue());
+            compileReq.put("maxScanDocs", (long) maxScanDocs);
+            if (resolvedSchema != null && !resolvedSchema.isEmpty()) {
+                compileReq.put("tableSchema", resolvedSchema);
+            } else if (tableName != null && !tableName.isEmpty()) {
+                compileReq.put("table", tableName);
+            }
+            if (indexName != null && !indexName.isEmpty()) {
+                compileReq.put("indexName", indexName);
+            }
+            if (!isScan && keyConditionExpression != null && !keyConditionExpression.isEmpty()) {
+                compileReq.put("keyCondition", keyConditionExpression);
+            }
+            if (projectionExpression != null && !projectionExpression.isEmpty()) {
+                compileReq.put("projection", projectionExpression);
+            }
+            if (expressionAttributeNames != null && !expressionAttributeNames.isEmpty()) {
+                compileReq.put("names", expressionAttributeNames);
+            }
+            if (!wireValues.isEmpty()) {
+                compileReq.put("values", wireValues);
+            }
+            if (exclusiveStartKey != null && !exclusiveStartKey.isEmpty()) {
+                compileReq.put("exclusiveStartKey", toWireValueMap(exclusiveStartKey));
+            }
+            if (limit != null) {
+                compileReq.put("limit", (long) limit);
+            }
+            compileReq.put("scanForward", !isScan && scanForward);
+            if (select != null && !select.isEmpty()) {
+                compileReq.put("select", select);
+            }
+            BatchCodec.CompileResult plan = WasmKernelClient.shared().compileQuery(compileReq);
+
+            BatchCodec.PushdownPlan pushdown = plan.pushdownPlan();
+            String collectionName = (indexName != null && !indexName.isEmpty()
+                    && pushdown.query().keyRange().collection() != null
+                    && !pushdown.query().keyRange().collection().isEmpty())
+                    ? pushdown.query().keyRange().collection()
+                    : tableName;
+
+            BatchCodec.KeyRange baseKr = pushdown.query().keyRange();
+            String startAfter = baseKr.startAfter();
+            if ((isScan || keyConditionExpression == null || keyConditionExpression.isEmpty())
+                    && (startAfter == null || startAfter.isEmpty())
+                    && exclusiveStartKey != null
+                    && !exclusiveStartKey.isEmpty()) {
+                startAfter = docIdForKeyWithSchema(exclusiveStartKey, resolvedSchema);
+            }
+            boolean descending = !isScan && (keyConditionExpression == null || keyConditionExpression.isEmpty()
+                    ? !scanForward
+                    : baseKr.descending());
+            BatchCodec.KeyRange effectiveKr = new BatchCodec.KeyRange(
+                    collectionName,
+                    isScan ? "" : nonNull(baseKr.prefixId()),
+                    isScan ? "" : nonNull(baseKr.startAt()),
+                    isScan ? "" : nonNull(baseKr.afterId()),
+                    nonNull(startAfter),
+                    isScan ? "" : nonNull(baseKr.endAt()),
+                    isScan ? "" : nonNull(baseKr.endBefore()),
+                    limit == null ? 0 : limit,
+                    descending);
+
+            boolean skFallback = !isScan && "unsupported_sk_hex_range".equals(pushdown.fallbackReason());
+            BatchCodec.KeyRange supX = (!isScan && pushdown.supplementalXRange() != null)
+                    ? new BatchCodec.KeyRange(
+                            collectionName,
+                            nonNull(pushdown.supplementalXRange().prefixId()),
+                            nonNull(pushdown.supplementalXRange().startAt()),
+                            nonNull(pushdown.supplementalXRange().afterId()),
+                            nonNull(pushdown.supplementalXRange().startAfter()),
+                            nonNull(pushdown.supplementalXRange().endAt()),
+                            nonNull(pushdown.supplementalXRange().endBefore()),
+                            pushdown.supplementalXRange().limit(),
+                            pushdown.supplementalXRange().descending())
+                    : null;
+
+            List<DocumentEntry> rawEntries;
+            boolean rangeHasMore = false;
+            if (candidateDocs != null) {
+                rawEntries = new ArrayList<>(candidateDocs.size());
+                for (int i = 0; i < candidateDocs.size(); i++) {
+                    Map<String, Object> d = candidateDocs.get(i);
+                    String id = tryDocIdForFields(d).orElse("~" + i);
+                    rawEntries.add(new DocumentEntry(id, d));
+                }
+            } else if (skFallback) {
+                BatchCodec.KeyRange prefixKr = new BatchCodec.KeyRange(
+                        collectionName, effectiveKr.prefixId(), "", "", "", "", "", 0, !scanForward);
+                int capRead = maxScanDocs > 0 ? maxScanDocs + 1 : 0;
+                ScanRangeResult sr = backend.scanRange(collectionName, prefixKr, capRead);
+                rawEntries = sr.docs();
+                rangeHasMore = sr.hasMore();
+            } else {
+                ScanRangeResult primary = backend.scanRange(collectionName, effectiveKr, fetchLimit);
+                rangeHasMore = primary.hasMore();
+                if (supX != null) {
+                    ScanRangeResult extra = backend.scanRange(collectionName, supX, fetchLimit);
+                    rangeHasMore = primary.hasMore() || extra.hasMore();
+                    Map<String, DocumentEntry> byId = new LinkedHashMap<>();
+                    for (DocumentEntry e : primary.docs()) {
+                        byId.put(e.id(), e);
+                    }
+                    for (DocumentEntry e : extra.docs()) {
+                        byId.put(e.id(), e);
+                    }
+                    rawEntries = new ArrayList<>(byId.values());
+                } else {
+                    rawEntries = primary.docs();
+                }
+            }
+
+            if (maxScanDocs > 0 && rawEntries.size() > maxScanDocs) {
+                throw new DynamoDbBridgeException.ValidationException(
+                        "Query residual scan exceeded BRIDGE_MAX_RESIDUAL_SCAN_DOCS ("
+                                + maxScanDocs + "); add a partition key or selective indexed predicate.",
+                        WasmKernelException.ORIGIN_BRIDGE_SEMANTIC_STRICT);
+            }
+
+            List<DocumentEntry> entries = rawEntries;
+            if (!isScan && keyConditionExpression != null && !keyConditionExpression.isEmpty()) {
+                entries = filterEntriesByExpr(
+                        entries, keyConditionExpression, expressionAttributeNames, wireValues, maxScanDocs);
+            }
+
+            String skName = sortKeyNameForSchema(resolvedSchema, indexName);
+            if (!isScan && (skFallback || supX != null)) {
+                entries = new ArrayList<>(entries);
+                entries.sort((a, b) -> {
+                    int cmp = 0;
+                    if (skName != null) {
+                        Map<String, DynamoAttributeValue> ia = DynamoDbCodec.documentFieldsToItem(a.fields());
+                        Map<String, DynamoAttributeValue> ib = DynamoDbCodec.documentFieldsToItem(b.fields());
+                        if (ia.containsKey(skName) && ib.containsKey(skName)) {
+                            cmp = compareScalarAv(ia.get(skName), ib.get(skName));
+                        }
+                    }
+                    if (cmp == 0) {
+                        cmp = a.id().compareTo(b.id());
+                    }
+                    return scanForward ? cmp : -cmp;
+                });
+                if (exclusiveStartKey != null && !exclusiveStartKey.isEmpty()) {
+                    int startIdx = -1;
+                    for (int i = 0; i < entries.size(); i++) {
+                        Map<String, DynamoAttributeValue> it = DynamoDbCodec.documentFieldsToItem(entries.get(i).fields());
+                        if (itemMatchesKey(it, exclusiveStartKey)) {
+                            startIdx = i + 1;
+                            break;
+                        }
+                    }
+                    if (startIdx >= 0) {
+                        entries = new ArrayList<>(entries.subList(startIdx, entries.size()));
+                    } else if (supX != null && skName != null && exclusiveStartKey.containsKey(skName)) {
+                        DynamoAttributeValue eskSk = exclusiveStartKey.get(skName);
+                        String cursorId = docIdForKeyWithSchema(exclusiveStartKey, resolvedSchema);
+                        List<DocumentEntry> filtered = new ArrayList<>(entries.size());
+                        for (DocumentEntry e : entries) {
+                            Map<String, DynamoAttributeValue> it = DynamoDbCodec.documentFieldsToItem(e.fields());
+                            if (it.containsKey(skName)) {
+                                int cmp = compareScalarAv(it.get(skName), eskSk);
+                                boolean drop = scanForward
+                                        ? (cmp < 0 || (cmp == 0 && e.id().compareTo(cursorId) <= 0))
+                                        : (cmp > 0 || (cmp == 0 && e.id().compareTo(cursorId) >= 0));
+                                if (drop) {
+                                    continue;
+                                }
+                            }
+                            filtered.add(e);
+                        }
+                        entries = filtered;
+                    }
+                }
+            }
+
+            // Pre-filter Limit window (matches AWS DynamoDB & Stage 1 handler_query.go).
+            boolean hasMore = false;
+            List<DocumentEntry> windowEntries = entries;
+            if (limit != null) {
+                if (entries.size() > limit) {
+                    hasMore = true;
+                    windowEntries = new ArrayList<>(entries.subList(0, limit));
+                } else if (entries.size() == limit && rangeHasMore) {
+                    hasMore = true;
+                }
+            }
+
+            int scannedCount = windowEntries.size();
+            List<DocumentEntry> matchedEntries = windowEntries;
+            if (filterExpression != null && !filterExpression.isEmpty()) {
+                matchedEntries = filterEntriesByExpr(
+                        windowEntries, filterExpression, expressionAttributeNames, wireValues, maxScanDocs);
+            }
+
+            boolean isCount = select != null && "COUNT".equalsIgnoreCase(select);
+            List<Map<String, DynamoAttributeValue>> outItems = new ArrayList<>(isCount ? 0 : matchedEntries.size());
+            if (!isCount) {
+                for (DocumentEntry e : matchedEntries) {
+                    Map<String, DynamoAttributeValue> item = DynamoDbCodec.documentFieldsToItem(e.fields());
+                    if (projectionExpression != null && !projectionExpression.isEmpty()) {
+                        item = applySimpleProjection(item, projectionExpression, expressionAttributeNames);
+                    }
+                    outItems.add(item);
+                }
+            }
+
+            Map<String, DynamoAttributeValue> lek = null;
+            if (hasMore && !windowEntries.isEmpty()) {
+                Map<String, DynamoAttributeValue> lastItem =
+                        DynamoDbCodec.documentFieldsToItem(windowEntries.get(windowEntries.size() - 1).fields());
+                Map<String, DynamoAttributeValue> candidateLek = extractKeyForSchema(lastItem, resolvedSchema, indexName);
+                if (!candidateLek.isEmpty()) {
+                    lek = candidateLek;
+                }
+            }
+            return new QueryResult(outItems, matchedEntries.size(), scannedCount, lek);
+        } catch (WasmKernelException ex) {
+            throw mapKernelException(ex);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<DocumentEntry> filterEntriesByExpr(
+            List<DocumentEntry> entries,
+            String expr,
+            Map<String, String> names,
+            Map<String, Object> wireValues,
+            int maxScanDocs) throws WasmKernelException {
+        if (entries.isEmpty()) {
+            return entries;
+        }
+        Map<String, String> subNames = subsetNames(expr, names);
+        Map<String, Object> subValues = subsetValues(expr, wireValues);
+        Map<String, Object> compileReq = new LinkedHashMap<>();
+        compileReq.put("dialect", "ddb-expr");
+        compileReq.put("query", expr);
+        compileReq.put("schemaMode", schemaMode().wireValue());
+        compileReq.put("maxScanDocs", (long) maxScanDocs);
+        if (!subNames.isEmpty()) {
+            compileReq.put("names", subNames);
+        }
+        if (!subValues.isEmpty()) {
+            compileReq.put("values", subValues);
+        }
+        BatchCodec.CompileResult plan = WasmKernelClient.shared().compileQuery(compileReq);
+
+        List<Map<String, Object>> docs = new ArrayList<>(entries.size());
+        for (DocumentEntry e : entries) {
+            docs.add(e.fields());
+        }
+        Map<String, Object> evalReq = new LinkedHashMap<>();
+        evalReq.put("query", expr);
+        evalReq.put("schemaMode", schemaMode().wireValue());
+        evalReq.put("wireItems", false);
+        if (!subNames.isEmpty()) {
+            evalReq.put("names", subNames);
+        }
+        if (!subValues.isEmpty()) {
+            evalReq.put("values", subValues);
+        }
+        List<Object> matched = WasmKernelClient.shared().evalProjectedResidualScan(
+                "ddb-expr",
+                evalReq,
+                plan,
+                docs,
+                DynamoDbBridgeClient::normalizeFirestoreMap,
+                maxScanDocs);
+        List<DocumentEntry> out = new ArrayList<>(matched.size());
+        int cursor = 0;
+        for (Object row : matched) {
+            if (row instanceof Map<?, ?> m) {
+                Map<String, Object> fields = (Map<String, Object>) m;
+                String id = tryDocIdForFields(fields).orElse("~" + cursor);
+                out.add(new DocumentEntry(id, fields));
+                cursor++;
+            }
+        }
+        return out;
+    }
+
     @SuppressWarnings("unchecked")
     public List<Map<String, DynamoAttributeValue>> queryItems(
             String tableName,
@@ -1175,62 +1586,21 @@ public final class DynamoDbBridgeClient extends BridgeClient<Firestore> implemen
             Map<String, Object> tableSchema,
             String indexName,
             List<Map<String, Object>> candidateDocs) {
-        return withRequestReason("Query", tableName, () -> {
-            Map<String, Object> wireValues = toWireValueMap(expressionAttributeValues);
-            try {
-                Map<String, Object> compileReq = new LinkedHashMap<>();
-                compileReq.put("dialect", "ddb-expr");
-                compileReq.put("query", filterExpression == null ? "" : filterExpression);
-                compileReq.put("schemaMode", schemaMode().wireValue());
-                compileReq.put("maxScanDocs", (long) WasmKernelClient.resolveMaxResidualScanDocs());
-                if (tableSchema != null && !tableSchema.isEmpty()) {
-                    compileReq.put("tableSchema", tableSchema);
-                } else if (tableName != null && !tableName.isEmpty()) {
-                    compileReq.put("table", tableName);
-                }
-                if (indexName != null && !indexName.isEmpty()) {
-                    compileReq.put("indexName", indexName);
-                }
-                if (keyConditionExpression != null && !keyConditionExpression.isEmpty()) {
-                    compileReq.put("keyCondition", keyConditionExpression);
-                }
-                if (expressionAttributeNames != null && !expressionAttributeNames.isEmpty()) {
-                    compileReq.put("names", expressionAttributeNames);
-                }
-                if (!wireValues.isEmpty()) {
-                    compileReq.put("values", wireValues);
-                }
-                BatchCodec.CompileResult plan = WasmKernelClient.shared().compileQuery(compileReq);
-
-                List<Map<String, Object>> docs = candidateDocs != null ? candidateDocs : backend.list(tableName);
-                Map<String, Object> evalReq = new LinkedHashMap<>();
-                evalReq.put("query", filterExpression == null ? "" : filterExpression);
-                evalReq.put("schemaMode", schemaMode().wireValue());
-                evalReq.put("wireItems", false);
-                if (expressionAttributeNames != null && !expressionAttributeNames.isEmpty()) {
-                    evalReq.put("names", expressionAttributeNames);
-                }
-                if (!wireValues.isEmpty()) {
-                    evalReq.put("values", wireValues);
-                }
-                List<Object> matched = WasmKernelClient.shared().evalProjectedResidualScan(
-                        "ddb-expr",
-                        evalReq,
-                        plan,
-                        docs,
-                        DynamoDbBridgeClient::normalizeFirestoreMap,
-                        -1);
-                List<Map<String, DynamoAttributeValue>> out = new ArrayList<>(matched.size());
-                for (Object row : matched) {
-                    if (row instanceof Map<?, ?> m) {
-                        out.add(DynamoDbCodec.documentFieldsToItem((Map<String, Object>) m));
-                    }
-                }
-                return out;
-            } catch (WasmKernelException ex) {
-                throw mapKernelException(ex);
-            }
-        });
+        return withRequestReason("Query", tableName, () -> executePagedQueryOrScan(
+                tableName,
+                keyConditionExpression,
+                filterExpression,
+                null,
+                expressionAttributeNames,
+                expressionAttributeValues,
+                tableSchema,
+                indexName,
+                null,
+                null,
+                true,
+                null,
+                candidateDocs,
+                false).items());
     }
 
     @SuppressWarnings("unchecked")
@@ -1276,9 +1646,22 @@ public final class DynamoDbBridgeClient extends BridgeClient<Firestore> implemen
                 if (baseTableName == null || baseTableName.isEmpty()) {
                     baseTableName = extractPartiqlTableName(statement);
                 }
-                List<Map<String, Object>> docs = candidateDocs != null
-                        ? candidateDocs
-                        : (baseTableName != null && !baseTableName.isEmpty() ? backend.list(baseTableName) : List.of());
+                int maxScanDocs = WasmKernelClient.resolveMaxResidualScanDocs();
+                List<Map<String, Object>> docs;
+                if (candidateDocs != null) {
+                    docs = candidateDocs;
+                } else if (baseTableName != null && !baseTableName.isEmpty()) {
+                    int capRead = maxScanDocs > 0 ? maxScanDocs + 1 : 0;
+                    BatchCodec.KeyRange emptyKr = new BatchCodec.KeyRange(
+                            baseTableName, "", "", "", "", "", "", 0, false);
+                    ScanRangeResult sr = backend.scanRange(baseTableName, emptyKr, capRead);
+                    docs = new ArrayList<>(sr.docs().size());
+                    for (DocumentEntry e : sr.docs()) {
+                        docs.add(e.fields());
+                    }
+                } else {
+                    docs = List.of();
+                }
 
                 Map<String, Object> evalReq = new LinkedHashMap<>();
                 evalReq.put("query", statement == null ? "" : statement);
@@ -1463,6 +1846,314 @@ public final class DynamoDbBridgeClient extends BridgeClient<Firestore> implemen
         return sb.toString();
     }
 
+    private static String nonNull(String s) {
+        return s == null ? "" : s;
+    }
+
+    private static int computeFetchLimit(Integer limit, int maxScanDocs) {
+        if (limit != null && limit > 0) {
+            if (maxScanDocs > 0 && limit > maxScanDocs) {
+                return maxScanDocs + 1;
+            }
+            return limit + 1;
+        }
+        return maxScanDocs > 0 ? maxScanDocs + 1 : 0;
+    }
+
+    private static boolean matchesKeyRange(String docId, BatchCodec.KeyRange kr) {
+        if (kr == null) {
+            return true;
+        }
+        if (kr.prefixId() != null && !kr.prefixId().isEmpty() && !docId.startsWith(kr.prefixId())) {
+            return false;
+        }
+        if (kr.startAt() != null && !kr.startAt().isEmpty() && docId.compareTo(kr.startAt()) < 0) {
+            return false;
+        }
+        if (kr.afterId() != null && !kr.afterId().isEmpty() && docId.compareTo(kr.afterId()) <= 0) {
+            return false;
+        }
+        if (kr.endAt() != null && !kr.endAt().isEmpty() && docId.compareTo(kr.endAt()) > 0) {
+            return false;
+        }
+        if (kr.endBefore() != null && !kr.endBefore().isEmpty() && docId.compareTo(kr.endBefore()) >= 0) {
+            return false;
+        }
+        if (kr.startAfter() != null && !kr.startAfter().isEmpty()) {
+            if (kr.descending() && docId.compareTo(kr.startAfter()) >= 0) {
+                return false;
+            }
+            if (!kr.descending() && docId.compareTo(kr.startAfter()) <= 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String inferAvKeyType(DynamoAttributeValue av) {
+        if (av == null) {
+            return "S";
+        }
+        return switch (av.type()) {
+            case N -> "N";
+            case B -> "B";
+            default -> "S";
+        };
+    }
+
+    private static Map<String, Object> resolveTableSchema(
+            String tableName,
+            Map<String, Object> tableSchema,
+            String keyConditionExpression,
+            Map<String, DynamoAttributeValue> exclusiveStartKey) {
+        if (tableSchema != null && !tableSchema.isEmpty()) {
+            return tableSchema;
+        }
+        if ((keyConditionExpression == null || keyConditionExpression.isEmpty())
+                && (exclusiveStartKey == null || exclusiveStartKey.isEmpty())) {
+            return null;
+        }
+        Map<String, Object> schema = new LinkedHashMap<>();
+        schema.put("name", nonNull(tableName));
+        if (exclusiveStartKey != null && !exclusiveStartKey.isEmpty()) {
+            if (exclusiveStartKey.containsKey("PK")) {
+                schema.put("pk", Map.of("name", "PK", "type", inferAvKeyType(exclusiveStartKey.get("PK"))));
+                if (exclusiveStartKey.containsKey("SK")) {
+                    schema.put("sk", Map.of("name", "SK", "type", inferAvKeyType(exclusiveStartKey.get("SK"))));
+                }
+                return schema;
+            }
+            if (exclusiveStartKey.containsKey("pk")) {
+                schema.put("pk", Map.of("name", "pk", "type", inferAvKeyType(exclusiveStartKey.get("pk"))));
+                if (exclusiveStartKey.containsKey("sk")) {
+                    schema.put("sk", Map.of("name", "sk", "type", inferAvKeyType(exclusiveStartKey.get("sk"))));
+                }
+                return schema;
+            }
+            List<String> keys = exclusiveStartKey.keySet().stream().sorted().toList();
+            schema.put("pk", Map.of("name", keys.get(0), "type", inferAvKeyType(exclusiveStartKey.get(keys.get(0)))));
+            if (keys.size() > 1) {
+                schema.put("sk", Map.of("name", keys.get(1), "type", inferAvKeyType(exclusiveStartKey.get(keys.get(1)))));
+            }
+            return schema;
+        }
+        if (keyConditionExpression != null
+                && keyConditionExpression.matches("(?s).*\\bpk\\b.*")
+                && !keyConditionExpression.matches("(?s).*\\bPK\\b.*")) {
+            schema.put("pk", Map.of("name", "pk", "type", "S"));
+            schema.put("sk", Map.of("name", "sk", "type", "S"));
+            return schema;
+        }
+        schema.put("pk", Map.of("name", "PK", "type", "S"));
+        schema.put("sk", Map.of("name", "SK", "type", "S"));
+        return schema;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static String docIdForKeyWithSchema(
+            Map<String, DynamoAttributeValue> key,
+            Map<String, Object> schema) {
+        if (schema != null && schema.get("pk") instanceof Map<?, ?> pkSpec && pkSpec.get("name") != null) {
+            String pkName = String.valueOf(pkSpec.get("name"));
+            if (key.containsKey(pkName)) {
+                String pk = encodeKeyAv(key.get(pkName), false);
+                if (schema.get("sk") instanceof Map<?, ?> skSpec && skSpec.get("name") != null) {
+                    String skName = String.valueOf(skSpec.get("name"));
+                    if (key.containsKey(skName)) {
+                        return pk + "#~#" + encodeKeyAv(key.get(skName), true);
+                    }
+                }
+                return pk;
+            }
+        }
+        return docIdForKey(key);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, DynamoAttributeValue> extractKeyForSchema(
+            Map<String, DynamoAttributeValue> item,
+            Map<String, Object> schema,
+            String indexName) {
+        Map<String, DynamoAttributeValue> key = new LinkedHashMap<>();
+        if (schema != null) {
+            if (schema.get("pk") instanceof Map<?, ?> pkSpec && pkSpec.get("name") != null) {
+                String pkName = String.valueOf(pkSpec.get("name"));
+                if (item.containsKey(pkName)) {
+                    key.put(pkName, item.get(pkName));
+                }
+            }
+            if (schema.get("sk") instanceof Map<?, ?> skSpec && skSpec.get("name") != null) {
+                String skName = String.valueOf(skSpec.get("name"));
+                if (item.containsKey(skName)) {
+                    key.put(skName, item.get(skName));
+                }
+            }
+            if (indexName != null && !indexName.isEmpty()) {
+                Object idxObj = null;
+                if (schema.get("gsis") instanceof Map<?, ?> gsis) {
+                    idxObj = gsis.get(indexName);
+                }
+                if (idxObj == null && schema.get("lsis") instanceof Map<?, ?> lsis) {
+                    idxObj = lsis.get(indexName);
+                }
+                if (idxObj instanceof Map<?, ?> idxSpec) {
+                    if (idxSpec.get("pk") instanceof Map<?, ?> ipk && ipk.get("name") != null) {
+                        String n = String.valueOf(ipk.get("name"));
+                        if (item.containsKey(n)) {
+                            key.put(n, item.get(n));
+                        }
+                    }
+                    if (idxSpec.get("sk") instanceof Map<?, ?> isk && isk.get("name") != null) {
+                        String n = String.valueOf(isk.get("name"));
+                        if (item.containsKey(n)) {
+                            key.put(n, item.get(n));
+                        }
+                    }
+                }
+            }
+            if (!key.isEmpty()) {
+                return key;
+            }
+        }
+        if (item.containsKey("PK")) {
+            key.put("PK", item.get("PK"));
+            if (item.containsKey("SK")) {
+                key.put("SK", item.get("SK"));
+            }
+            return key;
+        }
+        if (item.containsKey("pk")) {
+            key.put("pk", item.get("pk"));
+            if (item.containsKey("sk")) {
+                key.put("sk", item.get("sk"));
+            }
+            return key;
+        }
+        return key;
+    }
+
+    private static String sortKeyNameForSchema(Map<String, Object> schema, String indexName) {
+        if (schema == null) {
+            return null;
+        }
+        if (indexName != null && !indexName.isEmpty()) {
+            Object idxObj = null;
+            if (schema.get("gsis") instanceof Map<?, ?> gsis) {
+                idxObj = gsis.get(indexName);
+            }
+            if (idxObj == null && schema.get("lsis") instanceof Map<?, ?> lsis) {
+                idxObj = lsis.get(indexName);
+            }
+            if (idxObj instanceof Map<?, ?> idxSpec && idxSpec.get("sk") instanceof Map<?, ?> isk && isk.get("name") != null) {
+                return String.valueOf(isk.get("name"));
+            }
+            return null;
+        }
+        if (schema.get("sk") instanceof Map<?, ?> skSpec && skSpec.get("name") != null) {
+            return String.valueOf(skSpec.get("name"));
+        }
+        return null;
+    }
+
+    private static int compareScalarAv(DynamoAttributeValue a, DynamoAttributeValue b) {
+        if (a.type() == DynamoAttributeValue.Type.S && b.type() == DynamoAttributeValue.Type.S) {
+            return a.s().compareTo(b.s());
+        }
+        if (a.type() == DynamoAttributeValue.Type.N && b.type() == DynamoAttributeValue.Type.N) {
+            return new java.math.BigDecimal(a.n()).compareTo(new java.math.BigDecimal(b.n()));
+        }
+        if (a.type() == DynamoAttributeValue.Type.B && b.type() == DynamoAttributeValue.Type.B) {
+            return java.util.Arrays.compareUnsigned(a.b(), b.b());
+        }
+        return 0;
+    }
+
+    private static boolean itemMatchesKey(
+            Map<String, DynamoAttributeValue> item,
+            Map<String, DynamoAttributeValue> key) {
+        for (Map.Entry<String, DynamoAttributeValue> e : key.entrySet()) {
+            DynamoAttributeValue got = item.get(e.getKey());
+            if (got == null || !got.toWireMap().equals(e.getValue().toWireMap())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isSupportedKeyAv(DynamoAttributeValue av) {
+        return av != null && (av.type() == DynamoAttributeValue.Type.S
+                || av.type() == DynamoAttributeValue.Type.N
+                || av.type() == DynamoAttributeValue.Type.B);
+    }
+
+    private static Optional<String> tryDocIdForFields(Map<String, Object> fields) {
+        Map<String, DynamoAttributeValue> item = DynamoDbCodec.documentFieldsToItem(fields);
+        Map<String, DynamoAttributeValue> key = extractKey(item);
+        if (key == null || key.isEmpty()) {
+            return Optional.empty();
+        }
+        for (DynamoAttributeValue av : key.values()) {
+            if (!isSupportedKeyAv(av)) {
+                return Optional.empty();
+            }
+        }
+        return Optional.of(docIdForKey(key));
+    }
+
+    private static boolean hasAliasToken(String expr, String token) {
+        if (expr == null || token == null || token.isEmpty()) {
+            return false;
+        }
+        String pattern = java.util.regex.Pattern.quote(token) + "(?![A-Za-z0-9_])";
+        return java.util.regex.Pattern.compile(pattern).matcher(expr).find();
+    }
+
+    private static Map<String, String> subsetNames(String expr, Map<String, String> names) {
+        if (names == null || names.isEmpty() || expr == null || expr.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> out = new LinkedHashMap<>();
+        for (Map.Entry<String, String> e : names.entrySet()) {
+            if (hasAliasToken(expr, e.getKey())) {
+                out.put(e.getKey(), e.getValue());
+            }
+        }
+        return out;
+    }
+
+    private static Map<String, Object> subsetValues(String expr, Map<String, Object> values) {
+        if (values == null || values.isEmpty() || expr == null || expr.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> e : values.entrySet()) {
+            if (hasAliasToken(expr, e.getKey())) {
+                out.put(e.getKey(), e.getValue());
+            }
+        }
+        return out;
+    }
+
+    private static Map<String, DynamoAttributeValue> applySimpleProjection(
+            Map<String, DynamoAttributeValue> item,
+            String projection,
+            Map<String, String> names) {
+        String[] parts = projection.split(",");
+        Map<String, DynamoAttributeValue> out = new LinkedHashMap<>();
+        for (String raw : parts) {
+            String part = raw.trim();
+            if (part.isEmpty()) {
+                continue;
+            }
+            String top = part.split("[.\\[]", 2)[0].trim();
+            String resolved = (names != null && names.containsKey(top)) ? names.get(top) : top;
+            if (resolved != null && item.containsKey(resolved)) {
+                out.put(resolved, item.get(resolved));
+            }
+        }
+        return out.isEmpty() && projection.isBlank() ? item : out;
+    }
+
     private static String encodeKeyAv(DynamoAttributeValue av, boolean isSortKey) {
         return switch (av.type()) {
             case S -> isSortKey
@@ -1510,6 +2201,56 @@ public final class DynamoDbBridgeClient extends BridgeClient<Firestore> implemen
         public void delete(String collection, String id) {
             try {
                 fs.collection(collection).document(id).delete().get();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new RuntimeException(e);
+            } catch (ExecutionException e) {
+                throw new RuntimeException(e);
+            }
+        }
+
+        @Override
+        public ScanRangeResult scanRange(String collection, BatchCodec.KeyRange keyRange, int maxReadDocs) {
+            try {
+                CollectionReference col = fs.collection(collection);
+                Query.Direction dir = (keyRange != null && keyRange.descending())
+                        ? Query.Direction.DESCENDING
+                        : Query.Direction.ASCENDING;
+                Query q = col.orderBy(FieldPath.documentId(), dir);
+                if (keyRange != null) {
+                    if (keyRange.prefixId() != null && !keyRange.prefixId().isEmpty()) {
+                        q = q.whereGreaterThanOrEqualTo(FieldPath.documentId(), col.document(keyRange.prefixId()))
+                                .whereLessThan(FieldPath.documentId(), col.document(keyRange.prefixId() + "\uf8ff"));
+                    }
+                    if (keyRange.startAt() != null && !keyRange.startAt().isEmpty()) {
+                        q = q.whereGreaterThanOrEqualTo(FieldPath.documentId(), col.document(keyRange.startAt()));
+                    }
+                    if (keyRange.afterId() != null && !keyRange.afterId().isEmpty()) {
+                        q = q.whereGreaterThan(FieldPath.documentId(), col.document(keyRange.afterId()));
+                    }
+                    if (keyRange.endAt() != null && !keyRange.endAt().isEmpty()) {
+                        q = q.whereLessThanOrEqualTo(FieldPath.documentId(), col.document(keyRange.endAt()));
+                    }
+                    if (keyRange.endBefore() != null && !keyRange.endBefore().isEmpty()) {
+                        q = q.whereLessThan(FieldPath.documentId(), col.document(keyRange.endBefore()));
+                    }
+                    if (keyRange.startAfter() != null && !keyRange.startAfter().isEmpty()) {
+                        if (keyRange.descending()) {
+                            q = q.whereLessThan(FieldPath.documentId(), col.document(keyRange.startAfter()));
+                        } else {
+                            q = q.whereGreaterThan(FieldPath.documentId(), col.document(keyRange.startAfter()));
+                        }
+                    }
+                }
+                if (maxReadDocs > 0) {
+                    q = q.limit(maxReadDocs);
+                }
+                var snaps = q.get().get().getDocuments();
+                List<DocumentEntry> out = new ArrayList<>(snaps.size());
+                for (var snap : snaps) {
+                    out.add(new DocumentEntry(snap.getId(), snap.getData()));
+                }
+                return new ScanRangeResult(out, false);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new RuntimeException(e);

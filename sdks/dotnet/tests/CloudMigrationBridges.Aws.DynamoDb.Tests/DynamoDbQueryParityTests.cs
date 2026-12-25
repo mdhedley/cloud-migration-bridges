@@ -477,4 +477,210 @@ public class DynamoDbQueryParityTests
             Environment.SetEnvironmentVariable(BridgeQueryKernel.EnvMaxResidualScanDocs, prev);
         }
     }
+
+    private sealed class PushdownBackend : IDocumentStoreBackend
+    {
+        public Dictionary<string, Dictionary<string, Dictionary<string, object?>>> Cols { get; } = new(StringComparer.Ordinal);
+        public int DocsRead { get; set; }
+
+        public Task<Dictionary<string, object?>?> GetAsync(string collection, string id, CancellationToken ct = default)
+        {
+            if (Cols.TryGetValue(collection, out var col) && col.TryGetValue(id, out var doc))
+                return Task.FromResult<Dictionary<string, object?>?>(new Dictionary<string, object?>(doc, StringComparer.Ordinal));
+            return Task.FromResult<Dictionary<string, object?>?>(null);
+        }
+
+        public Task SetAsync(string collection, string id, Dictionary<string, object?> fields, CancellationToken ct = default)
+        {
+            if (!Cols.TryGetValue(collection, out var col)) Cols[collection] = col = new(StringComparer.Ordinal);
+            col[id] = new Dictionary<string, object?>(fields, StringComparer.Ordinal);
+            return Task.CompletedTask;
+        }
+
+        public Task DeleteAsync(string collection, string id, CancellationToken ct = default)
+        {
+            if (Cols.TryGetValue(collection, out var col)) col.Remove(id);
+            return Task.CompletedTask;
+        }
+
+        public Task<IReadOnlyList<Dictionary<string, object?>>> ListAsync(string collection, CancellationToken ct = default) =>
+            throw new InvalidOperationException("Unbounded ListAsync must not be called when ScanRangeAsync is implemented");
+
+        public Task<ScanRangeResult> ScanRangeAsync(
+            string collection,
+            QueryKeyRange keyRange,
+            int? maxReadDocs = null,
+            CancellationToken ct = default)
+        {
+            if (!Cols.TryGetValue(collection, out var col))
+                return Task.FromResult(new ScanRangeResult([], false));
+
+            var entries = new List<DocumentEntry>();
+            foreach (var (id, doc) in col)
+            {
+                if (!string.IsNullOrEmpty(keyRange.PrefixId) && !id.StartsWith(keyRange.PrefixId, StringComparison.Ordinal)) continue;
+                if (!string.IsNullOrEmpty(keyRange.StartAt) && string.CompareOrdinal(id, keyRange.StartAt) < 0) continue;
+                if (!string.IsNullOrEmpty(keyRange.AfterId) && string.CompareOrdinal(id, keyRange.AfterId) <= 0) continue;
+                if (!string.IsNullOrEmpty(keyRange.EndAt) && string.CompareOrdinal(id, keyRange.EndAt) > 0) continue;
+                if (!string.IsNullOrEmpty(keyRange.EndBefore) && string.CompareOrdinal(id, keyRange.EndBefore) >= 0) continue;
+                if (!string.IsNullOrEmpty(keyRange.StartAfter))
+                {
+                    if (keyRange.Descending && string.CompareOrdinal(id, keyRange.StartAfter) >= 0) continue;
+                    if (!keyRange.Descending && string.CompareOrdinal(id, keyRange.StartAfter) <= 0) continue;
+                }
+                entries.Add(new DocumentEntry(id, new Dictionary<string, object?>(doc, StringComparer.Ordinal)));
+            }
+            entries.Sort((a, b) =>
+            {
+                int cmp = string.CompareOrdinal(a.Id, b.Id);
+                return keyRange.Descending ? -cmp : cmp;
+            });
+            bool more = false;
+            if (maxReadDocs is > 0 && entries.Count > maxReadDocs.Value)
+            {
+                more = true;
+                entries = entries.Take(maxReadDocs.Value).ToList();
+            }
+            DocsRead += entries.Count;
+            return Task.FromResult(new ScanRangeResult(entries, more));
+        }
+    }
+
+    [Fact]
+    public async Task QueryAndScanPaginationPreFilterLimitAndBoundedPushdown()
+    {
+        var backend = new PushdownBackend();
+        var client = new DynamoDbBridgeClient(new DynamoDbBridgeOptions
+        {
+            ProjectId = "p",
+            SchemaMode = SchemaMode.BilingualNative,
+            Backend = backend,
+        });
+
+        for (int i = 0; i < 50; i++)
+        {
+            string sk = i.ToString("D3", CultureInfo.InvariantCulture);
+            string status = i is 2 or 3 or 5 or 49 ? "keep" : "skip";
+            await client.PutItemAsync("Events", new Dictionary<string, DynamoAttributeValue>
+            {
+                ["PK"] = DynamoAttributeValue.FromS("U1"),
+                ["SK"] = DynamoAttributeValue.FromS(sk),
+                ["status"] = DynamoAttributeValue.FromS(status),
+            });
+        }
+        for (int i = 0; i < 2; i++)
+        {
+            await client.PutItemAsync("Events", new Dictionary<string, DynamoAttributeValue>
+            {
+                ["PK"] = DynamoAttributeValue.FromS("U2"),
+                ["SK"] = DynamoAttributeValue.FromS(i.ToString("D3", CultureInfo.InvariantCulture)),
+                ["status"] = DynamoAttributeValue.FromS("keep"),
+            });
+        }
+
+        backend.DocsRead = 0;
+        var p1 = await client.QueryAsync(
+            "Events",
+            keyConditionExpression: "PK = :pk",
+            filterExpression: "#s = :keep",
+            expressionAttributeNames: new Dictionary<string, string> { ["#s"] = "status" },
+            expressionAttributeValues: new Dictionary<string, DynamoAttributeValue>
+            {
+                [":pk"] = DynamoAttributeValue.FromS("U1"),
+                [":keep"] = DynamoAttributeValue.FromS("keep"),
+            },
+            limit: 2);
+        Assert.Equal(0, p1.Count);
+        Assert.Empty(p1.Items);
+        Assert.Equal(2, p1.ScannedCount);
+        Assert.NotNull(p1.LastEvaluatedKey);
+        Assert.Equal("U1", p1.LastEvaluatedKey["PK"].S);
+        Assert.Equal("001", p1.LastEvaluatedKey["SK"].S);
+        Assert.Equal(3, backend.DocsRead);
+
+        var seenSks = new List<string>();
+        Dictionary<string, DynamoAttributeValue>? esk = p1.LastEvaluatedKey;
+        while (esk is not null)
+        {
+            var r = await client.QueryAsync(
+                "Events",
+                keyConditionExpression: "PK = :pk",
+                filterExpression: "#s = :keep",
+                expressionAttributeNames: new Dictionary<string, string> { ["#s"] = "status" },
+                expressionAttributeValues: new Dictionary<string, DynamoAttributeValue>
+                {
+                    [":pk"] = DynamoAttributeValue.FromS("U1"),
+                    [":keep"] = DynamoAttributeValue.FromS("keep"),
+                },
+                exclusiveStartKey: esk,
+                limit: 2);
+            seenSks.AddRange(r.Items.Select(it => it["SK"].S ?? ""));
+            esk = r.LastEvaluatedKey;
+        }
+        Assert.Equal(["002", "003", "005", "049"], seenSks);
+
+        var revSks = new List<string>();
+        esk = null;
+        while (true)
+        {
+            var r = await client.QueryAsync(
+                "Events",
+                keyConditionExpression: "PK = :pk",
+                filterExpression: "#s = :keep",
+                expressionAttributeNames: new Dictionary<string, string> { ["#s"] = "status" },
+                expressionAttributeValues: new Dictionary<string, DynamoAttributeValue>
+                {
+                    [":pk"] = DynamoAttributeValue.FromS("U1"),
+                    [":keep"] = DynamoAttributeValue.FromS("keep"),
+                },
+                exclusiveStartKey: esk,
+                limit: 5,
+                scanIndexForward: false);
+            revSks.AddRange(r.Items.Select(it => it["SK"].S ?? ""));
+            esk = r.LastEvaluatedKey;
+            if (esk is null) break;
+        }
+        Assert.Equal(["049", "005", "003", "002"], revSks);
+
+        // ScanPageAsync & ScanAsync pre-filter Limit
+        backend.DocsRead = 0;
+        var sp1 = await client.ScanPageAsync(
+            "Events",
+            filterExpression: "#s = :keep",
+            expressionAttributeNames: new Dictionary<string, string> { ["#s"] = "status" },
+            expressionAttributeValues: new Dictionary<string, DynamoAttributeValue>
+            {
+                [":keep"] = DynamoAttributeValue.FromS("keep"),
+            },
+            limit: 2);
+        Assert.Equal(0, sp1.Count);
+        Assert.Equal(2, sp1.ScannedCount);
+        Assert.NotNull(sp1.LastEvaluatedKey);
+        Assert.Equal("001", sp1.LastEvaluatedKey["SK"].S);
+        Assert.Equal(3, backend.DocsRead);
+
+        var legacyScan = await client.ScanAsync(
+            "Events",
+            filterExpression: "#s = :keep",
+            expressionAttributeNames: new Dictionary<string, string> { ["#s"] = "status" },
+            expressionAttributeValues: new Dictionary<string, DynamoAttributeValue>
+            {
+                [":keep"] = DynamoAttributeValue.FromS("keep"),
+            },
+            limit: 2);
+        Assert.Empty(legacyScan);
+
+        string? prev = Environment.GetEnvironmentVariable(BridgeQueryKernel.EnvMaxResidualScanDocs);
+        Environment.SetEnvironmentVariable(BridgeQueryKernel.EnvMaxResidualScanDocs, "5");
+        try
+        {
+            backend.DocsRead = 0;
+            await Assert.ThrowsAsync<ValidationException>(() => client.ScanPageAsync("Events"));
+            Assert.Equal(6, backend.DocsRead);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(BridgeQueryKernel.EnvMaxResidualScanDocs, prev);
+        }
+    }
 }

@@ -5,6 +5,7 @@ import {
   type BridgeClientOptions,
   BridgeKernelError,
   type CompileResult,
+  type KeyRange,
   METADATA_REQUEST_REASON,
   SchemaMode,
   compileQuery,
@@ -14,7 +15,7 @@ import {
   schemaModeFromEnv,
   setOwnProperty,
 } from "@cloud-migration-bridges/core";
-import { Firestore } from "@google-cloud/firestore";
+import { FieldPath, Firestore } from "@google-cloud/firestore";
 import {
   type AttributeValueMap,
   type DynamoAttributeValue,
@@ -73,6 +74,13 @@ export interface FirestoreDocSnapLike {
   readonly id: string;
 }
 
+export interface FirestoreQueryLike {
+  where(fieldPath: unknown, opStr: string, value: unknown): FirestoreQueryLike;
+  orderBy(fieldPath: unknown, directionStr?: "asc" | "desc"): FirestoreQueryLike;
+  limit(n: number): FirestoreQueryLike;
+  get(): Promise<{ docs: FirestoreDocSnapLike[] }>;
+}
+
 export interface FirestoreLike {
   collection(name: string): {
     document?(id: string): unknown;
@@ -81,6 +89,9 @@ export interface FirestoreLike {
       set(data: Record<string, unknown>): Promise<unknown>;
       delete(): Promise<unknown>;
     };
+    where?(fieldPath: unknown, opStr: string, value: unknown): FirestoreQueryLike;
+    orderBy?(fieldPath: unknown, directionStr?: "asc" | "desc"): FirestoreQueryLike;
+    limit?(n: number): FirestoreQueryLike;
     get?(): Promise<{ docs: FirestoreDocSnapLike[] }>;
   };
 }
@@ -356,23 +367,164 @@ function extractPartiqlTableName(statement: string): string {
   return match[1] || match[2] || "";
 }
 
-function inferTableSchema(tableName: string, docs: readonly AttributeValueMap[]): DynamoTableSchema {
-  const first = docs[0];
-  if (first) {
-    const pkName = "PK" in first ? "PK" : "pk" in first ? "pk" : undefined;
-    const skName = "SK" in first ? "SK" : "sk" in first ? "sk" : undefined;
-    if (pkName) {
-      const pkAv = first[pkName] as Record<string, unknown>;
-      const pkType = ("N" in pkAv ? "N" : "B" in pkAv ? "B" : "S") as "S" | "N" | "B";
-      let sk: DynamoKeyAttrSchema | undefined;
-      if (skName) {
-        const skAv = first[skName] as Record<string, unknown>;
-        sk = { name: skName, type: ("N" in skAv ? "N" : "B" in skAv ? "B" : "S") as "S" | "N" | "B" };
-      }
-      return { name: tableName, pk: { name: pkName, type: pkType }, ...(sk ? { sk } : {}) };
-    }
+function inferAvKeyType(av: unknown): "S" | "N" | "B" {
+  if (av && typeof av === "object") {
+    const obj = av as Record<string, unknown>;
+    if ("N" in obj) return "N";
+    if ("B" in obj) return "B";
   }
-  return { name: tableName, pk: { name: "pk", type: "S" }, sk: { name: "sk", type: "S" } };
+  return "S";
+}
+
+function inferTableSchemaFromRequest(
+  tableName: string,
+  exclusiveStartKey?: AttributeValueMap,
+  keyConditionExpression?: string,
+): DynamoTableSchema {
+  if (exclusiveStartKey && Object.keys(exclusiveStartKey).length > 0) {
+    if ("PK" in exclusiveStartKey) {
+      return {
+        name: tableName,
+        pk: { name: "PK", type: inferAvKeyType(exclusiveStartKey["PK"]) },
+        ...("SK" in exclusiveStartKey
+          ? { sk: { name: "SK", type: inferAvKeyType(exclusiveStartKey["SK"]) } }
+          : {}),
+      };
+    }
+    if ("pk" in exclusiveStartKey) {
+      return {
+        name: tableName,
+        pk: { name: "pk", type: inferAvKeyType(exclusiveStartKey["pk"]) },
+        ...("sk" in exclusiveStartKey
+          ? { sk: { name: "sk", type: inferAvKeyType(exclusiveStartKey["sk"]) } }
+          : {}),
+      };
+    }
+    const keys = Object.keys(exclusiveStartKey).sort();
+    const pkName = keys[0]!;
+    const skName = keys[1];
+    return {
+      name: tableName,
+      pk: { name: pkName, type: inferAvKeyType(exclusiveStartKey[pkName]) },
+      ...(skName ? { sk: { name: skName, type: inferAvKeyType(exclusiveStartKey[skName]) } } : {}),
+    };
+  }
+  if (keyConditionExpression && /\bpk\b/.test(keyConditionExpression) && !/\bPK\b/.test(keyConditionExpression)) {
+    return { name: tableName, pk: { name: "pk", type: "S" }, sk: { name: "sk", type: "S" } };
+  }
+  return { name: tableName, pk: { name: "PK", type: "S" }, sk: { name: "SK", type: "S" } };
+}
+
+function computeFetchLimit(limit: number | undefined, maxScanDocs: number): number {
+  if (limit !== undefined && limit > 0) {
+    if (maxScanDocs > 0 && limit > maxScanDocs) {
+      return maxScanDocs + 1;
+    }
+    return limit + 1;
+  }
+  if (maxScanDocs > 0) {
+    return maxScanDocs + 1;
+  }
+  return 0;
+}
+
+function matchesKeyRange(docId: string, kr: KeyRange): boolean {
+  if (kr.prefixId && !docId.startsWith(kr.prefixId)) return false;
+  if (kr.startAt && docId < kr.startAt) return false;
+  if (kr.afterId && docId <= kr.afterId) return false;
+  if (kr.endAt && docId > kr.endAt) return false;
+  if (kr.endBefore && docId >= kr.endBefore) return false;
+  if (kr.startAfter) {
+    if (kr.descending && docId >= kr.startAfter) return false;
+    if (!kr.descending && docId <= kr.startAfter) return false;
+  }
+  return true;
+}
+
+function keyToDocIdForSchema(key: AttributeValueMap, schema?: DynamoTableSchema): string {
+  if (schema && schema.pk.name in key) {
+    const pk = encodeKeyAv(key[schema.pk.name]!, false);
+    if (schema.sk && schema.sk.name in key) {
+      return `${pk}#~#${encodeKeyAv(key[schema.sk.name]!, true)}`;
+    }
+    return pk;
+  }
+  return keyToDocId(key);
+}
+
+function extractKeyForSchema(
+  item: AttributeValueMap,
+  schema?: DynamoTableSchema,
+  indexName?: string,
+): AttributeValueMap {
+  const key: AttributeValueMap = {};
+  if (schema) {
+    if (schema.pk.name in item) setOwnProperty(key, schema.pk.name, item[schema.pk.name]!);
+    if (schema.sk && schema.sk.name in item) setOwnProperty(key, schema.sk.name, item[schema.sk.name]!);
+    if (indexName) {
+      const idx = schema.gsis?.[indexName] ?? schema.lsis?.[indexName];
+      if (idx) {
+        if (idx.pk.name in item) setOwnProperty(key, idx.pk.name, item[idx.pk.name]!);
+        if (idx.sk && idx.sk.name in item) setOwnProperty(key, idx.sk.name, item[idx.sk.name]!);
+      }
+    }
+    if (Object.keys(key).length > 0) return key;
+  }
+  if ("PK" in item) {
+    setOwnProperty(key, "PK", item["PK"]!);
+    if ("SK" in item) setOwnProperty(key, "SK", item["SK"]!);
+    return key;
+  }
+  if ("pk" in item) {
+    setOwnProperty(key, "pk", item["pk"]!);
+    if ("sk" in item) setOwnProperty(key, "sk", item["sk"]!);
+    return key;
+  }
+  return key;
+}
+
+function compareScalarAv(a: DynamoAttributeValue, b: DynamoAttributeValue): number {
+  const ao = a as Record<string, unknown>;
+  const bo = b as Record<string, unknown>;
+  if ("S" in ao && "S" in bo) {
+    const sa = String(ao["S"]);
+    const sb = String(bo["S"]);
+    return sa < sb ? -1 : sa > sb ? 1 : 0;
+  }
+  if ("N" in ao && "N" in bo) {
+    const na = Number(ao["N"]);
+    const nb = Number(bo["N"]);
+    return na < nb ? -1 : na > nb ? 1 : 0;
+  }
+  if ("B" in ao && "B" in bo) {
+    return Buffer.compare(Buffer.from(bytesFromValue(ao["B"])), Buffer.from(bytesFromValue(bo["B"])));
+  }
+  return 0;
+}
+
+function itemMatchesKey(item: AttributeValueMap, key: AttributeValueMap): boolean {
+  for (const [k, want] of Object.entries(key)) {
+    if (!(k in item)) return false;
+    if (JSON.stringify(item[k]) !== JSON.stringify(want)) return false;
+  }
+  return true;
+}
+
+function sortKeyNameForSchema(schema?: DynamoTableSchema, indexName?: string): string | undefined {
+  if (!schema) return undefined;
+  if (indexName) {
+    const idx = schema.gsis?.[indexName] ?? schema.lsis?.[indexName];
+    return idx?.sk?.name;
+  }
+  return schema.sk?.name;
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function hasAliasToken(expr: string, token: string): boolean {
+  return new RegExp(`${escapeRegExp(token)}(?![A-Za-z0-9_])`).test(expr);
 }
 
 function subsetAliases(
@@ -384,7 +536,7 @@ function subsetAliases(
   if (names) {
     const out: Record<string, string> = {};
     for (const [k, v] of Object.entries(names)) {
-      if (expr.includes(k)) out[k] = v;
+      if (hasAliasToken(expr, k)) out[k] = v;
     }
     if (Object.keys(out).length > 0) subNames = out;
   }
@@ -392,7 +544,7 @@ function subsetAliases(
   if (values) {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(values)) {
-      if (expr.includes(k)) out[k] = v;
+      if (hasAliasToken(expr, k)) out[k] = v;
     }
     if (Object.keys(out).length > 0) subVals = out;
   }
@@ -799,25 +951,78 @@ export class DynamoDBBridgeClient extends BridgeClient<Firestore> {
     return { $metadata: { httpStatusCode: 200 } };
   }
 
-  private async loadTableWireItems(tableName: string): Promise<AttributeValueMap[]> {
-    const col = this.native.collection(tableName) as unknown as {
-      get?(): Promise<{ docs: FirestoreDocSnapLike[] }>;
-    };
-    const snapList = col.get ? (await col.get()).docs : [];
-    const items: AttributeValueMap[] = [];
-    for (const snap of snapList) {
+  private async scanCollectionRange(
+    collectionName: string,
+    kr: KeyRange,
+    maxScanDocs: number,
+    limit: number | undefined,
+  ): Promise<{ docs: Array<{ id: string; item: AttributeValueMap }>; hasMore: boolean }> {
+    const fetchLimit = computeFetchLimit(limit, maxScanDocs);
+    const col = this.native.collection(collectionName) as unknown as FirestoreLike["collection"] extends (
+      n: string,
+    ) => infer R
+      ? R
+      : never;
+
+    let snaps: FirestoreDocSnapLike[];
+    if (col.where && col.orderBy && col.limit) {
+      const docIdField = FieldPath.documentId();
+      let q: FirestoreQueryLike = col.orderBy(docIdField, kr.descending ? "desc" : "asc");
+      if (kr.prefixId) {
+        q = q
+          .where(docIdField, ">=", col.doc(kr.prefixId))
+          .where(docIdField, "<", col.doc(`${kr.prefixId}\uf8ff`));
+      }
+      if (kr.startAt) q = q.where(docIdField, ">=", col.doc(kr.startAt));
+      if (kr.afterId) q = q.where(docIdField, ">", col.doc(kr.afterId));
+      if (kr.endAt) q = q.where(docIdField, "<=", col.doc(kr.endAt));
+      if (kr.endBefore) q = q.where(docIdField, "<", col.doc(kr.endBefore));
+      if (kr.startAfter) q = q.where(docIdField, kr.descending ? "<" : ">", col.doc(kr.startAfter));
+      if (fetchLimit > 0) q = q.limit(fetchLimit);
+      snaps = (await q.get()).docs;
+    } else {
+      const all = col.get ? (await col.get()).docs : [];
+      snaps = all.filter((s) => s.exists && matchesKeyRange(s.id, kr));
+      snaps.sort((a, b) => (kr.descending ? (a.id < b.id ? 1 : a.id > b.id ? -1 : 0) : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      if (fetchLimit > 0 && snaps.length > fetchLimit) {
+        snaps = snaps.slice(0, fetchLimit);
+      }
+    }
+
+    if (maxScanDocs > 0 && snaps.length > maxScanDocs) {
+      throw new ValidationException(
+        `Query residual scan exceeded BRIDGE_MAX_RESIDUAL_SCAN_DOCS (${maxScanDocs}); add a partition key or selective indexed predicate.`,
+        "bridge-semantic-strict",
+      );
+    }
+
+    let hasMore = false;
+    if (limit !== undefined && limit > 0 && snaps.length > limit) {
+      hasMore = true;
+      snaps = snaps.slice(0, limit);
+    }
+
+    const docs: Array<{ id: string; item: AttributeValueMap }> = [];
+    for (const snap of snaps) {
       if (!snap.exists) continue;
       const data = snap.data();
       if (!data) continue;
-      items.push(documentFieldsToItem(data));
+      docs.push({ id: snap.id, item: documentFieldsToItem(data) });
     }
-    return items;
+    return { docs, hasMore };
   }
 
   private async query(input: QueryCommand["input"]): Promise<Record<string, unknown>> {
-    const allItems = await this.loadTableWireItems(input.TableName);
-    const schema = input.TableSchema ?? this.tableSchemas[input.TableName] ?? inferTableSchema(input.TableName, allItems);
+    if (input.Limit !== undefined && input.Limit <= 0) {
+      throw new ValidationException("Limit must be greater than or equal to 1");
+    }
+    const esk = input.ExclusiveStartKey as AttributeValueMap | undefined;
+    const schema =
+      input.TableSchema ??
+      this.tableSchemas[input.TableName] ??
+      inferTableSchemaFromRequest(input.TableName, esk, input.KeyConditionExpression);
     const maxScanDocs = getMaxResidualScanDocs();
+    const scanForward = input.ScanIndexForward ?? true;
 
     let compiled: CompileResult;
     try {
@@ -830,9 +1035,9 @@ export class DynamoDBBridgeClient extends BridgeClient<Firestore> {
         ...(input.ProjectionExpression !== undefined ? { projection: input.ProjectionExpression } : {}),
         ...(input.ExpressionAttributeNames !== undefined ? { names: input.ExpressionAttributeNames } : {}),
         ...(input.ExpressionAttributeValues !== undefined ? { values: input.ExpressionAttributeValues } : {}),
-        ...(input.ExclusiveStartKey !== undefined ? { exclusiveStartKey: input.ExclusiveStartKey } : {}),
+        ...(esk !== undefined ? { exclusiveStartKey: esk } : {}),
         ...(input.Limit !== undefined ? { limit: input.Limit } : {}),
-        ...(input.ScanIndexForward !== undefined ? { scanForward: input.ScanIndexForward } : {}),
+        scanForward,
         ...(input.Select !== undefined ? { select: input.Select } : {}),
         schemaMode: this.schemaMode,
         maxScanDocs,
@@ -841,7 +1046,59 @@ export class DynamoDBBridgeClient extends BridgeClient<Firestore> {
       throw mapKernelErrorToDdb(err);
     }
 
-    let candidates = allItems;
+    const plan = compiled.pushdownPlan;
+    const collectionName = input.IndexName
+      ? plan.query.keyRange.collection || plan.query.collection || input.TableName
+      : input.TableName;
+    let baseKr: KeyRange = { ...plan.query.keyRange, collection: collectionName };
+    if (esk && !baseKr.startAfter && !input.KeyConditionExpression) {
+      baseKr = {
+        ...baseKr,
+        startAfter: keyToDocIdForSchema(esk, schema),
+        descending: !scanForward,
+      };
+    } else if (!input.KeyConditionExpression && baseKr.descending !== !scanForward) {
+      baseKr = { ...baseKr, descending: !scanForward };
+    }
+
+    const skFallback = plan.fallbackReason === "unsupported_sk_hex_range";
+    const supX = plan.supplementalXRange
+      ? { ...plan.supplementalXRange, collection: plan.supplementalXRange.collection || collectionName }
+      : undefined;
+
+    let rawEntries: Array<{ id: string; item: AttributeValueMap }>;
+    let rangeHasMore = false;
+    if (skFallback) {
+      const prefixKr: KeyRange = {
+        collection: collectionName,
+        prefixId: baseKr.prefixId,
+        startAt: "",
+        afterId: "",
+        startAfter: "",
+        endAt: "",
+        endBefore: "",
+        limit: 0,
+        descending: !scanForward,
+      };
+      const res = await this.scanCollectionRange(collectionName, prefixKr, maxScanDocs, undefined);
+      rawEntries = res.docs;
+      rangeHasMore = res.hasMore;
+    } else {
+      const primaryRes = await this.scanCollectionRange(collectionName, baseKr, maxScanDocs, input.Limit);
+      rangeHasMore = primaryRes.hasMore;
+      if (supX) {
+        const xRes = await this.scanCollectionRange(supX.collection, supX, maxScanDocs, input.Limit);
+        rangeHasMore = primaryRes.hasMore || xRes.hasMore;
+        const byId = new Map<string, { id: string; item: AttributeValueMap }>();
+        for (const e of primaryRes.docs) byId.set(e.id, e);
+        for (const e of xRes.docs) byId.set(e.id, e);
+        rawEntries = [...byId.values()];
+      } else {
+        rawEntries = primaryRes.docs;
+      }
+    }
+
+    let entries = rawEntries;
     if (input.KeyConditionExpression) {
       const kcAliases = subsetAliases(
         input.KeyConditionExpression,
@@ -856,39 +1113,60 @@ export class DynamoDBBridgeClient extends BridgeClient<Firestore> {
           values: kcAliases.values,
           schemaMode: this.schemaMode,
           wireItems: true,
-          docs: allItems,
+          docs: rawEntries.map((e) => e.item),
           maxScanDocs,
         });
-        candidates = kcRes.items;
+        const matchedSet = new Set(kcRes.items);
+        entries = rawEntries.filter((e) => matchedSet.has(e.item));
       } catch (err) {
         throw mapKernelErrorToDdb(err);
       }
     }
 
-    const skName = schema.sk?.name;
-    if (skName) {
-      const fwd = input.ScanIndexForward ?? true;
-      candidates = [...candidates].sort((a, b) => {
-        const av = a[skName];
-        const bv = b[skName];
-        if (!av || !bv) return 0;
-        if ("S" in av && "S" in bv) {
-          return fwd ? av.S.localeCompare(bv.S) : bv.S.localeCompare(av.S);
+    const skName = sortKeyNameForSchema(schema, input.IndexName);
+    if (skFallback || supX) {
+      entries = [...entries].sort((a, b) => {
+        let cmp = 0;
+        if (skName && skName in a.item && skName in b.item) {
+          cmp = compareScalarAv(a.item[skName]!, b.item[skName]!);
         }
-        if ("N" in av && "N" in bv) {
-          const cmp = Number(av.N) - Number(bv.N);
-          return fwd ? cmp : -cmp;
+        if (cmp === 0) {
+          cmp = a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
         }
-        return 0;
+        return scanForward ? cmp : -cmp;
       });
+      if (esk) {
+        const startIdx = entries.findIndex((e) => itemMatchesKey(e.item, esk));
+        if (startIdx >= 0) {
+          entries = entries.slice(startIdx + 1);
+        } else if (supX && skName && skName in esk) {
+          const eskSk = esk[skName]!;
+          const cursorId = keyToDocIdForSchema(esk, schema);
+          entries = entries.filter((e) => {
+            if (!(skName in e.item)) return true;
+            const cmp = compareScalarAv(e.item[skName]!, eskSk);
+            if (scanForward) return !(cmp < 0 || (cmp === 0 && e.id <= cursorId));
+            return !(cmp > 0 || (cmp === 0 && e.id >= cursorId));
+          });
+        }
+      }
     }
 
-    if (input.Limit !== undefined && input.Limit > 0 && candidates.length > input.Limit) {
-      candidates = candidates.slice(0, input.Limit);
+    // Pre-filter Limit window (matches AWS DynamoDB & Stage 1 handler_query.go).
+    let hasMore = false;
+    let windowEntries = entries;
+    if (input.Limit !== undefined) {
+      if (entries.length > input.Limit) {
+        hasMore = true;
+        windowEntries = entries.slice(0, input.Limit);
+      } else if (entries.length === input.Limit && rangeHasMore) {
+        hasMore = true;
+      }
     }
 
-    const scannedCount = candidates.length;
-    let matched = candidates;
+    const windowItems = windowEntries.map((e) => e.item);
+    const scannedCount = windowItems.length;
+    let matched = windowItems;
     if (input.FilterExpression) {
       const fltAliases = subsetAliases(
         input.FilterExpression,
@@ -904,17 +1182,12 @@ export class DynamoDBBridgeClient extends BridgeClient<Firestore> {
           values: fltAliases.values,
           schemaMode: this.schemaMode,
           wireItems: true,
-          docs: candidates,
+          docs: windowItems,
           maxScanDocs,
         }).items;
       } catch (err) {
         throw mapKernelErrorToDdb(err);
       }
-    } else if (maxScanDocs > 0 && candidates.length > maxScanDocs) {
-      throw new ValidationException(
-        `Query residual scan exceeded BRIDGE_MAX_RESIDUAL_SCAN_DOCS (${maxScanDocs}); add a partition key or selective indexed predicate.`,
-        "bridge-semantic-strict",
-      );
     }
 
     if (input.ProjectionExpression && input.Select !== "COUNT") {
@@ -923,11 +1196,18 @@ export class DynamoDBBridgeClient extends BridgeClient<Firestore> {
       );
     }
 
+    const lek =
+      hasMore && windowItems.length > 0
+        ? extractKeyForSchema(windowItems[windowItems.length - 1]!, schema, input.IndexName)
+        : undefined;
+    const lekField = lek && Object.keys(lek).length > 0 ? { LastEvaluatedKey: lek } : {};
+
     if (input.Select === "COUNT") {
       return {
         $metadata: { httpStatusCode: 200 },
         Count: matched.length,
         ScannedCount: scannedCount,
+        ...lekField,
       };
     }
 
@@ -936,12 +1216,19 @@ export class DynamoDBBridgeClient extends BridgeClient<Firestore> {
       Items: matched,
       Count: matched.length,
       ScannedCount: scannedCount,
+      ...lekField,
     };
   }
 
   private async scan(input: ScanCommand["input"]): Promise<Record<string, unknown>> {
-    const allItems = await this.loadTableWireItems(input.TableName);
-    const schema = input.TableSchema ?? this.tableSchemas[input.TableName] ?? inferTableSchema(input.TableName, allItems);
+    if (input.Limit !== undefined && input.Limit <= 0) {
+      throw new ValidationException("Limit must be greater than or equal to 1");
+    }
+    const esk = input.ExclusiveStartKey as AttributeValueMap | undefined;
+    const schema =
+      input.TableSchema ??
+      this.tableSchemas[input.TableName] ??
+      inferTableSchemaFromRequest(input.TableName, esk);
     const maxScanDocs = getMaxResidualScanDocs();
 
     let compiled: CompileResult;
@@ -954,7 +1241,7 @@ export class DynamoDBBridgeClient extends BridgeClient<Firestore> {
         ...(input.ProjectionExpression !== undefined ? { projection: input.ProjectionExpression } : {}),
         ...(input.ExpressionAttributeNames !== undefined ? { names: input.ExpressionAttributeNames } : {}),
         ...(input.ExpressionAttributeValues !== undefined ? { values: input.ExpressionAttributeValues } : {}),
-        ...(input.ExclusiveStartKey !== undefined ? { exclusiveStartKey: input.ExclusiveStartKey } : {}),
+        ...(esk !== undefined ? { exclusiveStartKey: esk } : {}),
         ...(input.Limit !== undefined ? { limit: input.Limit } : {}),
         ...(input.Select !== undefined ? { select: input.Select } : {}),
         schemaMode: this.schemaMode,
@@ -964,11 +1251,33 @@ export class DynamoDBBridgeClient extends BridgeClient<Firestore> {
       throw mapKernelErrorToDdb(err);
     }
 
-    const candidates =
-      input.Limit !== undefined && input.Limit > 0 ? allItems.slice(0, input.Limit) : allItems;
-    const scannedCount = candidates.length;
+    const baseKr = compiled.pushdownPlan.query.keyRange;
+    const collectionName = input.IndexName
+      ? baseKr.collection || compiled.pushdownPlan.query.collection || input.TableName
+      : input.TableName;
+    const startAfter = baseKr.startAfter || (esk ? keyToDocIdForSchema(esk, schema) : "");
+    const scanKr: KeyRange = {
+      collection: collectionName,
+      prefixId: baseKr.prefixId,
+      startAt: baseKr.startAt,
+      afterId: baseKr.afterId,
+      startAfter,
+      endAt: baseKr.endAt,
+      endBefore: baseKr.endBefore,
+      limit: input.Limit ?? 0,
+      descending: false,
+    };
 
-    let matched = candidates;
+    const res = await this.scanCollectionRange(collectionName, scanKr, maxScanDocs, input.Limit);
+    let windowItems = res.docs.map((d) => d.item);
+    let hasMore = res.hasMore;
+    if (input.Limit !== undefined && windowItems.length > input.Limit) {
+      hasMore = true;
+      windowItems = windowItems.slice(0, input.Limit);
+    }
+    const scannedCount = windowItems.length;
+
+    let matched = windowItems;
     if (input.FilterExpression) {
       const fltAliases = subsetAliases(
         input.FilterExpression,
@@ -984,17 +1293,12 @@ export class DynamoDBBridgeClient extends BridgeClient<Firestore> {
           values: fltAliases.values,
           schemaMode: this.schemaMode,
           wireItems: true,
-          docs: candidates,
+          docs: windowItems,
           maxScanDocs,
         }).items;
       } catch (err) {
         throw mapKernelErrorToDdb(err);
       }
-    } else if (maxScanDocs > 0 && candidates.length > maxScanDocs) {
-      throw new ValidationException(
-        `Query residual scan exceeded BRIDGE_MAX_RESIDUAL_SCAN_DOCS (${maxScanDocs}); add a partition key or selective indexed predicate.`,
-        "bridge-semantic-strict",
-      );
     }
 
     if (input.ProjectionExpression && input.Select !== "COUNT") {
@@ -1003,11 +1307,18 @@ export class DynamoDBBridgeClient extends BridgeClient<Firestore> {
       );
     }
 
+    const lek =
+      hasMore && windowItems.length > 0
+        ? extractKeyForSchema(windowItems[windowItems.length - 1]!, schema, input.IndexName)
+        : undefined;
+    const lekField = lek && Object.keys(lek).length > 0 ? { LastEvaluatedKey: lek } : {};
+
     if (input.Select === "COUNT") {
       return {
         $metadata: { httpStatusCode: 200 },
         Count: matched.length,
         ScannedCount: scannedCount,
+        ...lekField,
       };
     }
 
@@ -1016,6 +1327,7 @@ export class DynamoDBBridgeClient extends BridgeClient<Firestore> {
       Items: matched,
       Count: matched.length,
       ScannedCount: scannedCount,
+      ...lekField,
     };
   }
 
@@ -1048,7 +1360,19 @@ export class DynamoDBBridgeClient extends BridgeClient<Firestore> {
       return { $metadata: { httpStatusCode: 200 }, Items: [] };
     }
 
-    const allItems = await this.loadTableWireItems(tableName);
+    const emptyKr: KeyRange = {
+      collection: tableName,
+      prefixId: "",
+      startAt: "",
+      afterId: "",
+      startAfter: "",
+      endAt: "",
+      endBefore: "",
+      limit: 0,
+      descending: false,
+    };
+    const scanned = await this.scanCollectionRange(tableName, emptyKr, maxScanDocs, undefined);
+    const allItems = scanned.docs.map((d) => d.item);
     let matched: AttributeValueMap[];
     try {
       matched = evalChunkedResidualScan<AttributeValueMap>({
@@ -1133,6 +1457,9 @@ export class DynamoDBBridgeDocumentClient extends BridgeClient<Firestore> {
     }
     if (Array.isArray(resp["Items"])) {
       resp["Items"] = (resp["Items"] as AttributeValueMap[]).map((it) => unmarshalTypedItem(it));
+    }
+    if (resp["LastEvaluatedKey"] && typeof resp["LastEvaluatedKey"] === "object") {
+      resp["LastEvaluatedKey"] = unmarshalTypedItem(resp["LastEvaluatedKey"] as AttributeValueMap);
     }
     return resp;
   }
