@@ -231,22 +231,115 @@ class TestStage2ApiCoverageParity(unittest.TestCase):
                 self.assertIn(s3_op, lang_storage.get("stage2ImplementedOperations", []))
             self.assertIn("Blob.DeleteBlob", lang_storage.get("stage2ImplementedOperations", []))
 
-        # 2. .NET SecretsKmsBridgeClient exposes only GetSecretValue
+        # 2. .NET SecretsKmsBridgeClient exposes all 20 GA operations (sync + async) + RestoreSecret
         sk_cs_methods = _extract_cs_public_methods(
             REPO_ROOT / "sdks/dotnet/src/CloudMigrationBridges.SecretsConfigKms/SecretsKmsBridgeClient.cs",
             "SecretsKmsBridgeClient",
         )
-        self.assertIn("GetSecretValue", sk_cs_methods)
-        for missing_op in ("PutSecretValue", "KmsEncrypt", "KmsDecrypt"):
-            self.assertNotIn(missing_op, sk_cs_methods)
+        expected_cs_sk_methods = (
+            "CreateSecret",
+            "CreateSecretAsync",
+            "PutSecretValue",
+            "PutSecretValueAsync",
+            "GetSecretValue",
+            "GetSecretValueAsync",
+            "DeleteSecret",
+            "DeleteSecretAsync",
+            "RestoreSecret",
+            "RestoreSecretAsync",
+            "PutParameter",
+            "PutParameterAsync",
+            "GetParameter",
+            "GetParameterAsync",
+            "DeleteParameter",
+            "DeleteParameterAsync",
+            "KmsEncrypt",
+            "KmsEncryptAsync",
+            "KmsDecrypt",
+            "KmsDecryptAsync",
+            "KmsGenerateDataKey",
+            "KmsGenerateDataKeyAsync",
+            "KmsSign",
+            "KmsSignAsync",
+            "KvSetSecret",
+            "KvSetSecretAsync",
+            "KvGetSecret",
+            "KvGetSecretAsync",
+            "KvGetKey",
+            "KvGetKeyAsync",
+            "KvSign",
+            "KvSignAsync",
+            "KvGetCertificate",
+            "KvGetCertificateAsync",
+            "SetConfigurationSetting",
+            "SetConfigurationSettingAsync",
+            "GetConfigurationSetting",
+            "GetConfigurationSettingAsync",
+            "SetReadOnly",
+            "SetReadOnlyAsync",
+            "DeleteConfigurationSetting",
+            "DeleteConfigurationSettingAsync",
+        )
+        for op in expected_cs_sk_methods:
+            self.assertIn(op, sk_cs_methods, f"SecretsKmsBridgeClient missing GA method {op}")
 
         sk_manifest = json.loads((MANIFESTS_DIR / "secrets-kms-serverless.manifest.json").read_text(encoding="utf-8"))
-        cs_sk = sk_manifest["sdkIdentifiers"]["csharp"]
-        self.assertEqual(cs_sk.get("stage2Maturity"), "preview")
-        self.assertIn("SecretsManager.GetSecretValue", cs_sk.get("stage2ImplementedOperations", []))
-        for false_claim in ("SecretsManager.PutSecretValue", "KMS.Encrypt", "KMS.Decrypt"):
-            self.assertNotIn(false_claim, cs_sk.get("stage2ImplementedOperations", []))
-            self.assertIn(false_claim, cs_sk.get("stage2MissingOperations", []))
+        canonical_sk_ops = tuple(sk_manifest["sdkIdentifiers"]["python"]["stage2ImplementedOperations"])
+        self.assertEqual(len(canonical_sk_ops), 20)
+        for lang in ("typescript", "java", "csharp", "go"):
+            entry = sk_manifest["sdkIdentifiers"][lang]
+            self.assertEqual(entry.get("stage2Maturity"), "ga", f"secrets-kms-serverless:{lang} must be ga")
+            self.assertNotIn("(preview)", entry.get("stage2WrapperPackage", ""))
+            self.assertFalse(entry.get("stage2MissingOperations"), f"secrets-kms-serverless:{lang} must have no missing ops")
+            for op in canonical_sk_ops:
+                self.assertIn(op, entry.get("stage2ImplementedOperations", []), f"secrets-kms-serverless:{lang} missing {op}")
+
+        ts_clients = (REPO_ROOT / "sdks/typescript/packages/secrets-config-kms/src/clients.ts").read_text(encoding="utf-8")
+        for ts_symbol in (
+            "createSecret(",
+            "putSecretValue(",
+            "getSecretValue(",
+            "deleteSecret(",
+            "putParameter(",
+            "getParameter(",
+            "deleteParameter(",
+            "generateDataKey(",
+            "sign(",
+            "class SecretClient",
+            "class KeyClient",
+            "class CertificateClient",
+            "class ConfigurationClient",
+        ):
+            self.assertIn(ts_symbol, ts_clients)
+
+        java_client = (
+            REPO_ROOT
+            / "sdks/java/secrets-config-kms/src/main/java/io/github/mdhedley/cloudmigrationbridges/secretskms/SecretsKmsBridgeClient.java"
+        ).read_text(encoding="utf-8")
+        for java_method in (
+            "createSecret(",
+            "putSecretValue(",
+            "getSecretValue(",
+            "deleteSecret(",
+            "restoreSecret(",
+            "putParameter(",
+            "getParameter(",
+            "deleteParameter(",
+            "kmsEncrypt(",
+            "kmsDecrypt(",
+            "kmsGenerateDataKey(",
+            "kmsSign(",
+            "kvSetSecret(",
+            "kvGetSecret(",
+            "kvGetKey(",
+            "kvSign(",
+            "kvGetCertificate(",
+            "setConfigurationSetting(",
+            "getConfigurationSetting(",
+            "setReadOnly(",
+            "deleteConfigurationSetting(",
+        ):
+            self.assertIn(java_method, java_client)
 
         # 3. Go awsdynamodb Client implements PutItem/GetItem/DeleteItem/TransactWritePuts only
         go_ddb_methods = _extract_go_receiver_methods(
@@ -339,13 +432,42 @@ class TestStage2ApiCoverageParity(unittest.TestCase):
         ):
             self.assertIn(op, go_storage.get("stage2ImplementedOperations", []))
 
-        # 5. Go secretskms Client is preview (GetSecretValue, KMSEncrypt, KMSDecrypt only)
+        # 5. Go secretskms Client is GA across all 20 operations + RestoreSecret
+        go_sk_methods = _extract_go_receiver_methods(
+            REPO_ROOT / "sdks/go/secretskms/client.go",
+            "Client",
+        )
+        for present_op in (
+            "CreateSecret",
+            "PutSecretValue",
+            "GetSecretValue",
+            "GetSecretValueWithOptions",
+            "DeleteSecret",
+            "RestoreSecret",
+            "PutParameter",
+            "GetParameter",
+            "DeleteParameter",
+            "KMSEncrypt",
+            "KMSDecrypt",
+            "KMSGenerateDataKey",
+            "KMSSign",
+            "KVSetSecret",
+            "KVGetSecret",
+            "KVGetKey",
+            "KVSign",
+            "KVGetCertificate",
+            "SetConfigurationSetting",
+            "GetConfigurationSetting",
+            "SetReadOnly",
+            "DeleteConfigurationSetting",
+        ):
+            self.assertIn(present_op, go_sk_methods, f"Go secretskms Client missing GA method {present_op}")
+
         go_sk = sk_manifest["sdkIdentifiers"]["go"]
-        self.assertEqual(go_sk.get("stage2Maturity"), "preview")
-        self.assertIn("SecretsManager.GetSecretValue", go_sk.get("stage2ImplementedOperations", []))
-        self.assertIn("KMS.Encrypt", go_sk.get("stage2ImplementedOperations", []))
-        self.assertIn("KMS.Decrypt", go_sk.get("stage2ImplementedOperations", []))
-        self.assertIn("SecretsManager.PutSecretValue", go_sk.get("stage2MissingOperations", []))
+        self.assertEqual(go_sk.get("stage2Maturity"), "ga")
+        self.assertFalse(go_sk.get("stage2MissingOperations"))
+        for op in canonical_sk_ops:
+            self.assertIn(op, go_sk.get("stage2ImplementedOperations", []))
 
         # 6. .NET DynamoDb is also marked preview (lacks Query and UpdateItem)
         cs_ddb = ddb_manifest["sdkIdentifiers"]["csharp"]
@@ -355,7 +477,6 @@ class TestStage2ApiCoverageParity(unittest.TestCase):
 
     def test_partial_dotnet_csproj_packages_marked_as_preview(self) -> None:
         preview_projects = (
-            "sdks/dotnet/src/CloudMigrationBridges.SecretsConfigKms/CloudMigrationBridges.SecretsConfigKms.csproj",
             "sdks/dotnet/src/CloudMigrationBridges.Aws.DynamoDb/CloudMigrationBridges.Aws.DynamoDb.csproj",
         )
         for rel in preview_projects:
@@ -370,11 +491,12 @@ class TestStage2ApiCoverageParity(unittest.TestCase):
             self.assertIn("[Preview]", desc, f"{rel} Description must include '[Preview]' (got {desc!r})")
             self.assertIn("preview", tags, f"{rel} PackageTags must include 'preview' (got {tags!r})")
 
-        ga_storage_projects = (
+        ga_projects = (
             "sdks/dotnet/src/CloudMigrationBridges.Aws.S3Advanced/CloudMigrationBridges.Aws.S3Advanced.csproj",
             "sdks/dotnet/src/CloudMigrationBridges.Azure.BlobStorage/CloudMigrationBridges.Azure.BlobStorage.csproj",
+            "sdks/dotnet/src/CloudMigrationBridges.SecretsConfigKms/CloudMigrationBridges.SecretsConfigKms.csproj",
         )
-        for rel in ga_storage_projects:
+        for rel in ga_projects:
             root = ET.fromstring((REPO_ROOT / rel).read_text(encoding="utf-8"))
             pg = root.find("PropertyGroup")
             self.assertIsNotNone(pg, f"{rel} missing PropertyGroup")
@@ -406,10 +528,8 @@ class TestStage2ApiCoverageParity(unittest.TestCase):
         self.assertIn("ExecuteStatement", go_readme)
 
         for rel in (
-            "sdks/dotnet/src/CloudMigrationBridges.SecretsConfigKms/README.md",
             "sdks/dotnet/src/CloudMigrationBridges.Aws.DynamoDb/README.md",
             "sdks/go/awsdynamodb/README.md",
-            "sdks/go/secretskms/README.md",
         ):
             txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
             self.assertIn("Preview", txt, f"{rel} must clearly state Preview status")
@@ -419,6 +539,10 @@ class TestStage2ApiCoverageParity(unittest.TestCase):
             "sdks/dotnet/src/CloudMigrationBridges.Azure.BlobStorage/README.md",
             "sdks/go/s3adv/README.md",
             "sdks/go/azblob/README.md",
+            "sdks/dotnet/src/CloudMigrationBridges.SecretsConfigKms/README.md",
+            "sdks/go/secretskms/README.md",
+            "sdks/typescript/packages/secrets-config-kms/README.md",
+            "sdks/java/secrets-config-kms/README.md",
         ):
             txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
             self.assertIn("GA", txt, f"{rel} must clearly state GA status")
@@ -426,13 +550,14 @@ class TestStage2ApiCoverageParity(unittest.TestCase):
 
         pub_doc = (REPO_ROOT / "docs/playbooks/registry-publishing.md").read_text(encoding="utf-8")
         self.assertIn("preview", pub_doc.lower())
+        self.assertNotIn("CloudMigrationBridges.SecretsConfigKms", pub_doc)
 
         portal = json.loads(PORTAL_DATA_PATH.read_text(encoding="utf-8"))
         by_id = {b["bridgeId"]: b for b in portal["bridges"]}
         self.assertEqual(by_id["aws-dynamodb"]["sdkIdentifiers"]["go"].get("stage2Maturity"), "preview")
         for lang in LANGUAGES:
             self.assertEqual(by_id["storage-s3-azureblob"]["sdkIdentifiers"][lang].get("stage2Maturity"), "ga")
-        self.assertEqual(by_id["secrets-kms-serverless"]["sdkIdentifiers"]["csharp"].get("stage2Maturity"), "preview")
+            self.assertEqual(by_id["secrets-kms-serverless"]["sdkIdentifiers"][lang].get("stage2Maturity"), "ga")
 
 
 if __name__ == "__main__":
