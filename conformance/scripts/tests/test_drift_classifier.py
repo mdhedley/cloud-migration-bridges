@@ -689,6 +689,23 @@ class TestF45cDriftClassifier(unittest.TestCase):
                 self.assertTrue((oa_clone / "LICENSE").is_file())
                 self.assertFalse((oa_clone / "README.md").exists())
 
+                oa_json_uri = _init_src_repo(
+                    tmp_path / "src-openai-json",
+                    {
+                        "openapi.json": '{"openapi":"3.1.0","info":{"version":"2.3.0"},"paths":{},"components":{"schemas":{}}}\n',
+                        "LICENSE": "MIT License\n",
+                        "README.md": "ignored\n",
+                    },
+                )
+                with mock.patch.dict(
+                    drift.UPSTREAM_REPO_SPECS,
+                    {"openai-openapi": {**drift.UPSTREAM_REPO_SPECS["openai-openapi"], "repo": oa_json_uri}},
+                ):
+                    oa_json_clone = drift._sparse_clone_repo(tmp_path / "clones-json", "openai-openapi")
+                    self.assertTrue((oa_json_clone / "openapi.json").is_file())
+                    self.assertTrue((oa_json_clone / "LICENSE").is_file())
+                    self.assertFalse((oa_json_clone / "README.md").exists())
+
                 er_clone = drift._sparse_clone_repo(dest, "event-ruler")
                 self.assertTrue((er_clone / "src/main/software/amazon/event/ruler/MatchType.java").is_file())
                 self.assertTrue((er_clone / "src/test/resources/cases.json").is_file())
@@ -995,6 +1012,75 @@ class TestF45cDriftClassifier(unittest.TestCase):
         bad_lock["typeSpecs"]["BlobStorage"]["spdx"] = "AGPL-3.0"
         issues = drift.validate_lock_completeness(bad_lock, "both")
         self.assertTrue(any("typeSpecs" in i and "AGPL-3.0" in i for i in issues))
+
+    def test_openai_json_allof_refs_cycle_guard_and_spec_resolution_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            spec = {
+                "openapi": "3.1.0",
+                "info": {"version": "2.3.0"},
+                "paths": {
+                    "/chat/completions": {"post": {"operationId": "createChatCompletion"}},
+                    "/responses": {"post": {"operationId": "createResponse"}},
+                },
+                "components": {
+                    "schemas": {
+                        "BaseProps": {
+                            "type": "object",
+                            "properties": {"model": {"type": "string"}},
+                        },
+                        "CreateChatCompletionRequest": {
+                            "allOf": [
+                                {"$ref": "#/components/schemas/BaseProps"},
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "messages": {"type": "array"},
+                                        "stream": {"type": "boolean"},
+                                        "tools": {"type": "array"},
+                                    },
+                                },
+                            ]
+                        },
+                        "CycleA": {
+                            "allOf": [
+                                {"$ref": "#/components/schemas/CycleB"},
+                                {"type": "object", "properties": {"a": {"type": "string"}}},
+                            ]
+                        },
+                        "CycleB": {
+                            "allOf": [
+                                {"$ref": "#/components/schemas/CycleA"},
+                                {"type": "object", "properties": {"b": {"type": "string"}}},
+                            ]
+                        },
+                    }
+                },
+            }
+            spec_file = tmp_path / "openapi.json"
+            spec_file.write_text(json.dumps(spec), encoding="utf-8")
+
+            # Passing directory or missing documented_spec.yml resolves to openapi.json
+            self.assertEqual(drift._resolve_openai_spec_file(tmp_path), spec_file)
+            self.assertEqual(drift._resolve_openai_spec_file(tmp_path / "documented_spec.yml"), spec_file)
+
+            oa = drift.extract_openai_openapi_contract(tmp_path / "documented_spec.yml")
+            self.assertEqual(oa["specFile"], "openapi.json")
+            self.assertEqual(oa["version"], "2.3.0")
+            self.assertEqual(oa["schemas"]["CreateChatCompletionRequest"], ["messages", "model", "stream", "tools"])
+            self.assertEqual(oa["schemas"]["CycleA"], ["a", "b"])
+            self.assertEqual(oa["schemas"]["CycleB"], ["a", "b"])
+
+            # Fallback to openapi.yaml when openapi.json is absent
+            yaml_dir = tmp_path / "yaml_only"
+            yaml_dir.mkdir()
+            yaml_file = yaml_dir / "openapi.yaml"
+            yaml_file.write_text("openapi: 3.1.0\ninfo:\n  version: 2.4.0\npaths:\n  /embeddings:\n    post:\n      operationId: createEmbedding\n", encoding="utf-8")
+            self.assertEqual(drift._resolve_openai_spec_file(yaml_dir), yaml_file)
+            self.assertEqual(drift._resolve_openai_spec_file(yaml_dir / "documented_spec.yml"), yaml_file)
+            oa_yaml = drift.extract_openai_openapi_contract(yaml_dir)
+            self.assertEqual(oa_yaml["specFile"], "openapi.yaml")
+            self.assertEqual(oa_yaml["version"], "2.4.0")
 
 
 if __name__ == "__main__":

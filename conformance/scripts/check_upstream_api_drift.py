@@ -395,7 +395,7 @@ UPSTREAM_REPO_SPECS: dict[str, dict[str, Any]] = {
     "openai-openapi": {
         "repo": "https://github.com/openai/openai-openapi.git",
         "spdx": "MIT",
-        "sparse_paths": ["/documented_spec.yml", "/LICENSE*", "/LICENCE*"],
+        "sparse_paths": ["/openapi.json", "/openapi.yaml", "/documented_spec.yml", "/LICENSE*", "/LICENCE*"],
         "no_cone": True,
     },
     "azure-cosmos-dotnet-v3": {
@@ -1250,8 +1250,55 @@ def _unquote_yaml_scalar(val: str) -> str:
     return val
 
 
+OPENAI_SPEC_CANDIDATES: tuple[str, ...] = (
+    "openapi.json",
+    "openapi.yaml",
+    "openapi.yml",
+    "documented_spec.yml",
+)
+
+
+def _resolve_openai_spec_file(spec_path: pathlib.Path) -> pathlib.Path:
+    if spec_path.is_file():
+        return spec_path
+    search_dir = spec_path if spec_path.is_dir() else spec_path.parent
+    if search_dir.is_dir():
+        for candidate in OPENAI_SPEC_CANDIDATES:
+            cand_path = search_dir / candidate
+            if cand_path.is_file():
+                return cand_path
+    return spec_path
+
+
+def _collect_json_schema_props(
+    sdef: dict[str, Any],
+    all_schemas: dict[str, Any],
+    seen: set[str],
+) -> set[str]:
+    props: set[str] = set()
+    raw_props = sdef.get("properties")
+    if isinstance(raw_props, dict):
+        props.update(str(k) for k in raw_props.keys())
+    all_of = sdef.get("allOf")
+    if isinstance(all_of, list):
+        for entry in all_of:
+            if not isinstance(entry, dict):
+                continue
+            ref = entry.get("$ref")
+            if isinstance(ref, str) and ref.startswith("#/components/schemas/"):
+                target_name = ref.removeprefix("#/components/schemas/")
+                if target_name not in seen:
+                    seen.add(target_name)
+                    target_def = all_schemas.get(target_name)
+                    if isinstance(target_def, dict):
+                        props.update(_collect_json_schema_props(target_def, all_schemas, seen))
+            props.update(_collect_json_schema_props(entry, all_schemas, seen))
+    return props
+
+
 def extract_openai_openapi_contract(spec_file: pathlib.Path) -> dict[str, Any]:
     """Pure stdlib OpenAPI JSON + YAML extractor (never imports PyYAML)."""
+    spec_file = _resolve_openai_spec_file(spec_file)
     raw = spec_file.read_text(encoding="utf-8")
     stripped = raw.lstrip()
     if stripped.startswith("{"):
@@ -1268,14 +1315,16 @@ def extract_openai_openapi_contract(spec_file: pathlib.Path) -> dict[str, Any]:
                     methods[ml] = str(mobj.get("operationId") or "")
             if methods:
                 endpoints[str(p)] = methods
+        all_schemas = (data.get("components") or {}).get("schemas") or {}
         schemas: dict[str, list[str]] = {}
-        for sname, sdef in sorted(((data.get("components") or {}).get("schemas") or {}).items()):
+        for sname, sdef in sorted(all_schemas.items()):
             if isinstance(sdef, dict):
-                props = sorted((sdef.get("properties") or {}).keys())
+                props = sorted(_collect_json_schema_props(sdef, all_schemas, {str(sname)}))
                 schemas[str(sname)] = props
         return {
             "repo": "https://github.com/openai/openai-openapi.git",
             "spdx": "MIT",
+            "specFile": spec_file.name,
             "version": version,
             "endpoints": endpoints,
             "schemas": schemas,
@@ -1403,6 +1452,7 @@ def extract_openai_openapi_contract(spec_file: pathlib.Path) -> dict[str, Any]:
     return {
         "repo": "https://github.com/openai/openai-openapi.git",
         "spdx": "MIT",
+        "specFile": spec_file.name,
         "version": version,
         "endpoints": {k: dict(sorted(v.items())) for k, v in sorted(endpoints.items()) if v},
         "schemas": {k: sorted(v) for k, v in sorted(schemas.items())},
@@ -3254,7 +3304,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.fetch_all_upstream and openai_spec_file is None:
                 assert tmp_clone_dir is not None
                 oa_dir = _sparse_clone_repo(tmp_clone_dir, "openai-openapi")
-                openai_spec_file = oa_dir / "documented_spec.yml"
+                openai_spec_file = _resolve_openai_spec_file(oa_dir)
             live_openai_spec = (
                 extract_openai_openapi_contract(openai_spec_file)
                 if openai_spec_file is not None
