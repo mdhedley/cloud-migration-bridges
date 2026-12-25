@@ -341,24 +341,44 @@ class TestStage2ApiCoverageParity(unittest.TestCase):
         ):
             self.assertIn(java_method, java_client)
 
-        # 3. Go awsdynamodb Client implements PutItem/GetItem/DeleteItem/TransactWritePuts only
+        # 3. Go awsdynamodb Client is GA with full core data-plane operations
         go_ddb_methods = _extract_go_receiver_methods(
             REPO_ROOT / "sdks/go/awsdynamodb/client.go",
             "Client",
         )
-        for present_op in ("PutItem", "GetItem", "DeleteItem", "TransactWritePuts"):
+        for present_op in (
+            "PutItem",
+            "GetItem",
+            "DeleteItem",
+            "UpdateItem",
+            "Query",
+            "QueryPage",
+            "Scan",
+            "ScanPage",
+            "ExecuteStatement",
+            "TransactWritePuts",
+        ):
             self.assertIn(present_op, go_ddb_methods)
-        for missing_op in ("Query", "Scan", "UpdateItem", "ExecuteStatement"):
-            self.assertNotIn(missing_op, go_ddb_methods)
 
         ddb_manifest = json.loads((MANIFESTS_DIR / "aws-dynamodb.manifest.json").read_text(encoding="utf-8"))
         go_ddb = ddb_manifest["sdkIdentifiers"]["go"]
-        self.assertEqual(go_ddb.get("stage2Maturity"), "preview")
-        for present_op in ("PutItem", "GetItem", "DeleteItem", "TransactWritePuts"):
+        self.assertEqual(go_ddb.get("stage2Maturity"), "ga")
+        self.assertNotIn("(preview)", go_ddb.get("stage2WrapperPackage", ""))
+        for present_op in (
+            "PutItem",
+            "GetItem",
+            "DeleteItem",
+            "UpdateItem",
+            "Query",
+            "Scan",
+            "ExecuteStatement",
+            "TransactWritePuts",
+        ):
             self.assertIn(present_op, go_ddb.get("stage2ImplementedOperations", []))
-        for missing_op in ("Query", "Scan", "UpdateItem", "ExecuteStatement"):
-            self.assertNotIn(missing_op, go_ddb.get("stage2ImplementedOperations", []))
-            self.assertIn(missing_op, go_ddb.get("stage2MissingOperations", []))
+        self.assertEqual(
+            set(go_ddb.get("stage2MissingOperations", [])),
+            {"BatchGetItem", "BatchWriteItem", "TransactGetItems"},
+        )
 
         # 4. Go s3adv & azblob Clients are GA
         go_s3_methods = _extract_go_receiver_methods(
@@ -524,12 +544,11 @@ class TestStage2ApiCoverageParity(unittest.TestCase):
         self.assertIn("ValidateMultipartParts", dotnet_readme)
 
         go_readme = (REPO_ROOT / "sdks/go/README.md").read_text(encoding="utf-8")
-        self.assertIn("Preview", go_readme)
         self.assertIn("ExecuteStatement", go_readme)
+        self.assertIn("All 8 Go modules are **GA**", go_readme)
 
         for rel in (
             "sdks/dotnet/src/CloudMigrationBridges.Aws.DynamoDb/README.md",
-            "sdks/go/awsdynamodb/README.md",
         ):
             txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
             self.assertIn("Preview", txt, f"{rel} must clearly state Preview status")
@@ -548,13 +567,18 @@ class TestStage2ApiCoverageParity(unittest.TestCase):
             self.assertIn("GA", txt, f"{rel} must clearly state GA status")
             self.assertIsNone(re.search(r"\bpreview\b", txt, re.IGNORECASE), f"{rel} must not contain Preview")
 
+        go_ddb_readme = (REPO_ROOT / "sdks/go/awsdynamodb/README.md").read_text(encoding="utf-8")
+        self.assertIn("Maturity: GA", go_ddb_readme)
+        self.assertNotIn("Maturity: Preview", go_ddb_readme)
+        self.assertNotIn("**Preview**", go_ddb_readme)
+
         pub_doc = (REPO_ROOT / "docs/playbooks/registry-publishing.md").read_text(encoding="utf-8")
         self.assertIn("preview", pub_doc.lower())
         self.assertNotIn("CloudMigrationBridges.SecretsConfigKms", pub_doc)
 
         portal = json.loads(PORTAL_DATA_PATH.read_text(encoding="utf-8"))
         by_id = {b["bridgeId"]: b for b in portal["bridges"]}
-        self.assertEqual(by_id["aws-dynamodb"]["sdkIdentifiers"]["go"].get("stage2Maturity"), "preview")
+        self.assertEqual(by_id["aws-dynamodb"]["sdkIdentifiers"]["go"].get("stage2Maturity"), "ga")
         for lang in LANGUAGES:
             self.assertEqual(by_id["storage-s3-azureblob"]["sdkIdentifiers"][lang].get("stage2Maturity"), "ga")
             self.assertEqual(by_id["secrets-kms-serverless"]["sdkIdentifiers"][lang].get("stage2Maturity"), "ga")

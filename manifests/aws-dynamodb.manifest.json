@@ -283,24 +283,25 @@
         "dynamodb.NewFromConfig(",
         "dynamodb.New("
       ],
-      "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/awsdynamodb (preview)",
+      "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/awsdynamodb",
       "nativeEscapeHatchType": "*firestore.Client",
-      "stage2Maturity": "preview",
+      "stage2Maturity": "ga",
       "stage2ImplementedOperations": [
         "PutItem",
         "GetItem",
         "DeleteItem",
+        "UpdateItem",
+        "Query",
+        "Scan",
+        "ExecuteStatement",
         "TransactWritePuts"
       ],
       "stage2MissingOperations": [
-        "Query",
-        "Scan",
-        "UpdateItem",
-        "ExecuteStatement",
         "BatchGetItem",
-        "BatchWriteItem"
+        "BatchWriteItem",
+        "TransactGetItems"
       ],
-      "stage2CoverageNotes": "Preview subset: implements PutItem, GetItem, DeleteItem, TransactWritePuts, and DynamoDB attribute/key codecs; Query, Scan, UpdateItem, and ExecuteStatement are not yet exposed (use .NativeFirestore() or Stage 1 sidecar)."
+      "stage2CoverageNotes": "Full core data plane (PutItem, GetItem, DeleteItem, UpdateItem, Query, Scan, ExecuteStatement, TransactWritePuts) via direct Go querycore/ddbcore import and Firestore pushdown/pagination; use .NativeFirestore() or Stage 1 sidecar for Batch*/TransactGetItems."
     }
   },
   "operations": [
