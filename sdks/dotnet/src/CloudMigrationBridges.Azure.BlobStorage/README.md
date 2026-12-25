@@ -1,26 +1,24 @@
 # CloudMigrationBridges.Azure.BlobStorage
 
-> **Maturity: Preview (`0.5.0-preview.1`)** — `BlobServiceBridgeClient` currently exposes `UploadBlockBlob`, `ValidatePageRange`, `StageBlockKey`, `BlobLeaseHandle`, and `BlobBridgeChecksums`. `DownloadBlob`, `ListBlobs`, `DeleteBlob`, and `CommitBlockList` are **not yet wrapped** in .NET — use `client.NativeClient` (`Google.Cloud.Storage.V1.StorageClient`) or the Stage 1 Go `azure-blob-storage` sidecar for full blob operations.
-
-Stage 2 .NET 8.0 **preview** wrapper (`0.5.0-preview.1`) for Azure Blob Storage workloads backed by Google Cloud Storage (`Google.Cloud.Storage.V1`), providing lease handles, CRC64-NVME/MD5 checksums, page-range validation, block staging keys, and 4-layer audit attribution.
+> **Maturity: GA (`0.5.2`)** — Full Stage 2 .NET 8.0 wrapper for Azure Blob Storage backed by Google Cloud Storage (`Google.Cloud.Storage.V1`), exposing `ListContainers`, `ListBlobs`, `UploadBlockBlob`, `DownloadBlob`, `DeleteBlob`, `StageBlock`, 32-ary `CommitBlockList`, `UploadPages`, `SetStandardBlobTier`, and `AcquireLease` (sync & `Async`) alongside `BlobLeaseHandle`, `BlobBridgeChecksums`, and 4-layer audit attribution.
 
 - **Package ID:** `CloudMigrationBridges.Azure.BlobStorage`
-- **Maturity / Version:** `Preview` (`0.5.0-preview.1`)
+- **Maturity / Version:** `GA` (`0.5.2`)
 - **Target Framework:** `net8.0`
 - **Namespace:** `CloudMigrationBridges.Azure.BlobStorage`
 - **Dependencies:** `Google.Cloud.Storage.V1`, `CloudMigrationBridges.Core`
 
 ## Key APIs
 
-- **`BlobServiceBridgeClient : BridgeClient<StorageClient>`:** `CreateOfflineUnauthenticated`, `UploadBlockBlob`, `ValidatePageRange`, `StageBlockKey`, `ForAuditActor`, `NativeClient` (`StorageClient`).
-- **Lease & Checksums:** `BlobLeaseHandle` (`Acquire`, `Release`), `BlobBridgeChecksums` (`ComputeCrc64Nvme`, `Crc64NvmeAzureBase64`, `Md5Base64`).
+- **`BlobServiceBridgeClient : BridgeClient<StorageClient>`:** `ListContainers`/`ListContainersAsync`, `ListBlobs`/`ListBlobsAsync`, `UploadBlockBlob`/`UploadBlockBlobAsync`, `DownloadBlob`/`DownloadBlobAsync`, `DeleteBlob`/`DeleteBlobAsync`, `StageBlock`/`StageBlockAsync`, `CommitBlockList`/`CommitBlockListAsync`, `UploadPages`/`UploadPagesAsync`, `SetStandardBlobTier`/`SetStandardBlobTierAsync`, `AcquireLease`/`AcquireLeaseAsync`, `ValidatePageRange`, `StageBlockKey`, `ForAuditActor`, `CreateOfflineUnauthenticated`, `NativeClient` (`StorageClient`).
+- **Lease, Transport & Checksums:** `IGcsStorageTransport`, `BlobLeaseHandle` (`Acquire`, `Renew`, `Change`, `Release`), `BlobBridgeChecksums` (`ComputeCrc64Nvme`, `Crc64NvmeAzureBase64`, `Md5Base64`).
 - **Exceptions:** `AzureBlobBridgeException`.
 
 > **Interface Note:** `BlobServiceBridgeClient` inherits `BridgeClient<StorageClient>` over `Google.Cloud.Storage.V1.StorageClient` rather than subclassing `Azure.Storage.Blobs.BlobServiceClient`.
 
 ## Installing
 
-Packages are versioned `0.5.0-preview.1` (prerelease preview) and ready for local packing pending NuGet.org publication.
+Packages are versioned `0.5.2` and ready for local packing pending NuGet.org publication.
 
 ### Git Checkout + Project Reference
 
@@ -35,7 +33,7 @@ dotnet add path/to/YourApp.csproj reference \
 ```bash
 cd sdks/dotnet
 dotnet pack CloudMigrationBridges.sln --configuration Release --output ./nupkgs
-dotnet add path/to/YourApp.csproj package CloudMigrationBridges.Azure.BlobStorage --version 0.5.0-preview.1 --source ./sdks/dotnet/nupkgs
+dotnet add path/to/YourApp.csproj package CloudMigrationBridges.Azure.BlobStorage --version 0.5.2 --source ./sdks/dotnet/nupkgs
 ```
 
 Consumer `nuget.config` snippet:
@@ -66,10 +64,10 @@ using var scope = client.WithAuditActor(new AuditActor
 });
 
 byte[] data = System.Text.Encoding.UTF8.GetBytes("blob payload");
-var (crc64, md5) = client.UploadBlockBlob("my-gcs-bucket", "blobs/item.txt", data, "text/plain");
+var (crc64, md5) = await client.UploadBlockBlobAsync("my-gcs-bucket", "blobs/item.txt", data, "text/plain");
 
-var lease = new BlobLeaseHandle();
-string leaseId = lease.Acquire(durationSeconds: 30);
+var lease = await client.AcquireLeaseAsync("my-gcs-bucket", "blobs/item.txt", durationSeconds: 30);
+lease.Renew(45);
 lease.Release();
 
 // Stage 3 escape hatch to native GCS StorageClient
