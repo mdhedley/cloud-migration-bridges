@@ -202,11 +202,23 @@ func TestManifestStage2PerLanguageCoverageMetadata(t *testing.T) {
 	if !ok {
 		t.Fatalf("storage-s3-azureblob manifest not loaded")
 	}
-	if stor.SDKIdentifiers.CSharp.Stage2Maturity != "preview" {
-		t.Fatalf("expected storage-s3-azureblob C# stage2Maturity=preview, got %q", stor.SDKIdentifiers.CSharp.Stage2Maturity)
+	if stor.SDKIdentifiers.TypeScript.Stage2Maturity != "ga" {
+		t.Fatalf("expected storage-s3-azureblob TypeScript stage2Maturity=ga, got %q", stor.SDKIdentifiers.TypeScript.Stage2Maturity)
 	}
-	if stor.SDKIdentifiers.Go.Stage2Maturity != "preview" {
-		t.Fatalf("expected storage-s3-azureblob Go stage2Maturity=preview, got %q", stor.SDKIdentifiers.Go.Stage2Maturity)
+	if stor.SDKIdentifiers.Java.Stage2Maturity != "ga" {
+		t.Fatalf("expected storage-s3-azureblob Java stage2Maturity=ga, got %q", stor.SDKIdentifiers.Java.Stage2Maturity)
+	}
+	if stor.SDKIdentifiers.CSharp.Stage2Maturity != "ga" {
+		t.Fatalf("expected storage-s3-azureblob C# stage2Maturity=ga, got %q", stor.SDKIdentifiers.CSharp.Stage2Maturity)
+	}
+	if stor.SDKIdentifiers.Go.Stage2Maturity != "ga" {
+		t.Fatalf("expected storage-s3-azureblob Go stage2Maturity=ga, got %q", stor.SDKIdentifiers.Go.Stage2Maturity)
+	}
+	if len(stor.SDKIdentifiers.TypeScript.Stage2MissingOperations) != 0 ||
+		len(stor.SDKIdentifiers.Java.Stage2MissingOperations) != 0 ||
+		len(stor.SDKIdentifiers.CSharp.Stage2MissingOperations) != 0 ||
+		len(stor.SDKIdentifiers.Go.Stage2MissingOperations) != 0 {
+		t.Fatalf("expected empty Stage2MissingOperations for GA storage-s3-azureblob languages")
 	}
 
 	sk, ok := byID["secrets-kms-serverless"]

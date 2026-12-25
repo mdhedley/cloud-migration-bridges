@@ -5121,11 +5121,15 @@
             "BlobServiceClient.fromConnectionString(",
             "new BlobServiceClient("
           ],
-          "stage2WrapperPackage": "@cloud-migration-bridges/azure-blob-storage & @cloud-migration-bridges/aws-s3-advanced (preview)",
+          "stage2WrapperPackage": "@cloud-migration-bridges/azure-blob-storage & @cloud-migration-bridges/aws-s3-advanced",
           "nativeEscapeHatchType": "@google-cloud/storage.Storage",
-          "stage2Maturity": "preview",
+          "stage2Maturity": "ga",
           "stage2ImplementedOperations": [
             "S3.PutObject",
+            "S3.GetObject",
+            "S3.DeleteObject",
+            "S3.DeleteObjects",
+            "S3.ListObjectsV2",
             "S3.GetBucketTagging",
             "S3.CreateMultipartUpload",
             "S3.UploadPart",
@@ -5134,19 +5138,14 @@
             "Blob.ListBlobs",
             "Blob.UploadData",
             "Blob.DownloadToBuffer",
+            "Blob.DeleteBlob",
             "Blob.StageBlock",
             "Blob.CommitBlockList",
             "Blob.UploadPages",
+            "Blob.SetAccessTier",
             "Blob.AcquireLease"
           ],
-          "stage2MissingOperations": [
-            "S3.GetObject",
-            "S3.DeleteObject",
-            "S3.DeleteObjects",
-            "S3.ListObjectsV2",
-            "Blob.DeleteBlob"
-          ],
-          "stage2CoverageNotes": "Azure Blob covers core upload/download/block/page/lease flows; aws-s3-advanced is preview (PutObject, tagging, MPU, and checksum/aws-chunked codecs only; use .native GCS client or Stage 1 sidecar for GetObject/DeleteObject/ListObjectsV2)."
+          "stage2CoverageNotes": "Full Stage 2 S3 (PutObject, GetObject, DeleteObject, DeleteObjects, ListObjectsV2, GetBucketTagging, 32-ary multipart compose) and Azure Blob (ListContainers, ListBlobs, UploadData/UploadBlob, DownloadToBuffer/DownloadBlob, DeleteBlob, StageBlock, CommitBlockList, UploadPages, SetAccessTier/SetStandardBlobTier, AcquireLease) operations plus checksum/aws-chunked codecs and .native escape hatch."
         },
         "java": {
           "packageNames": [
@@ -5163,27 +5162,34 @@
             "S3AsyncClient.builder()",
             "new BlobServiceClientBuilder()"
           ],
-          "stage2WrapperPackage": "io.github.mdhedley:azure-blob-storage (preview) & io.github.mdhedley:aws-s3-advanced (preview)",
+          "stage2WrapperPackage": "io.github.mdhedley:azure-blob-storage & io.github.mdhedley:aws-s3-advanced",
           "nativeEscapeHatchType": "com.google.cloud.storage.Storage",
-          "stage2Maturity": "preview",
+          "stage2Maturity": "ga",
           "stage2ImplementedOperations": [
             "S3.PutObject",
-            "S3.GetBucketTagging",
-            "S3.ValidateMultipartParts",
-            "Blob.UploadBlockBlob",
-            "Blob.CommitBlockList",
-            "Blob.ValidatePageRange"
-          ],
-          "stage2MissingOperations": [
             "S3.GetObject",
             "S3.DeleteObject",
             "S3.DeleteObjects",
             "S3.ListObjectsV2",
-            "Blob.DownloadBlob",
+            "S3.GetBucketTagging",
+            "S3.CreateMultipartUpload",
+            "S3.UploadPart",
+            "S3.CompleteMultipartUpload",
+            "S3.AbortMultipartUpload",
+            "S3.ValidateMultipartParts",
+            "Blob.ListContainers",
             "Blob.ListBlobs",
-            "Blob.DeleteBlob"
+            "Blob.UploadBlockBlob",
+            "Blob.DownloadBlob",
+            "Blob.DeleteBlob",
+            "Blob.StageBlock",
+            "Blob.CommitBlockList",
+            "Blob.ValidatePageRange",
+            "Blob.UploadPages",
+            "Blob.SetStandardBlobTier",
+            "Blob.AcquireLease"
           ],
-          "stage2CoverageNotes": "Preview subset: implements S3 PutObject/GetBucketTagging/ValidateMultipartParts, Azure Blob UploadBlockBlob/CommitBlockList/ValidatePageRange, and golden-parity checksum codecs; use .nativeClient() or Stage 1 sidecar for reads/deletes/listings."
+          "stage2CoverageNotes": "Full Stage 2 S3 (putObject, getObject, deleteObject, deleteObjects, listObjectsV2, getBucketTagging, 32-ary multipart upload, abortMultipartUpload, validateMultipartParts) and Azure Blob (listContainers, listBlobs, uploadBlockBlob, downloadBlob, deleteBlob, stageBlock, commitBlockList, validatePageRange, uploadPages, setStandardBlobTier, acquireLease) operations plus golden-parity checksum/aws-chunked codecs and .nativeClient() escape hatch."
         },
         "csharp": {
           "packageNames": [
@@ -5200,29 +5206,34 @@
             "new BlobServiceClient(",
             "new BlobContainerClient("
           ],
-          "stage2WrapperPackage": "CloudMigrationBridges.Azure.BlobStorage (preview) & CloudMigrationBridges.Aws.S3Advanced (preview)",
+          "stage2WrapperPackage": "CloudMigrationBridges.Azure.BlobStorage & CloudMigrationBridges.Aws.S3Advanced",
           "nativeEscapeHatchType": "Google.Cloud.Storage.V1.StorageClient",
-          "stage2Maturity": "preview",
+          "stage2Maturity": "ga",
           "stage2ImplementedOperations": [
-            "S3.ValidateMultipartParts",
-            "Blob.UploadBlockBlob",
-            "Blob.ValidatePageRange",
-            "Blob.StageBlockKey",
-            "Blob.AcquireLease"
-          ],
-          "stage2MissingOperations": [
             "S3.PutObject",
             "S3.GetObject",
             "S3.DeleteObject",
             "S3.DeleteObjects",
             "S3.ListObjectsV2",
             "S3.GetBucketTagging",
-            "Blob.DownloadBlob",
+            "S3.CreateMultipartUpload",
+            "S3.UploadPart",
+            "S3.CompleteMultipartUpload",
+            "S3.ValidateMultipartParts",
+            "Blob.ListContainers",
             "Blob.ListBlobs",
+            "Blob.UploadBlockBlob",
+            "Blob.DownloadBlob",
             "Blob.DeleteBlob",
-            "Blob.CommitBlockList"
+            "Blob.StageBlock",
+            "Blob.StageBlockKey",
+            "Blob.CommitBlockList",
+            "Blob.ValidatePageRange",
+            "Blob.UploadPages",
+            "Blob.SetStandardBlobTier",
+            "Blob.AcquireLease"
           ],
-          "stage2CoverageNotes": "Preview subset: S3BridgeClient currently exposes only ValidateMultipartParts plus S3BridgeChecksums (no S3 object I/O methods), and BlobServiceBridgeClient exposes UploadBlockBlob, leases, and helpers; use .NativeClient (StorageClient) or Stage 1 sidecar for full object operations."
+          "stage2CoverageNotes": "Full Stage 2 S3 (PutObject, GetObject, DeleteObject, DeleteObjects, ListObjectsV2, GetBucketTagging, 32-ary CreateMultipartUpload/UploadPart/CompleteMultipartUpload, ValidateMultipartParts — sync & Async) and Azure Blob (ListContainers, ListBlobs, UploadBlockBlob, DownloadBlob, DeleteBlob, StageBlock, CommitBlockList, ValidatePageRange, UploadPages, SetStandardBlobTier, AcquireLease — sync & Async) operations plus checksum/aws-chunked codecs and .NativeClient escape hatch."
         },
         "go": {
           "packageNames": [
@@ -5239,30 +5250,36 @@
             "azblob.NewClientFromConnectionString(",
             "azblob.NewClient("
           ],
-          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/azblob (preview) & github.com/mdhedley/cloud-migration-bridges/sdks/go/s3adv (preview)",
+          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/azblob & github.com/mdhedley/cloud-migration-bridges/sdks/go/s3adv",
           "nativeEscapeHatchType": "*storage.Client",
-          "stage2Maturity": "preview",
+          "stage2Maturity": "ga",
           "stage2ImplementedOperations": [
             "S3.PutObject",
-            "S3.ValidateMultipartParts",
-            "Blob.UploadBlockBlob",
-            "Blob.DownloadBlob",
-            "Blob.ListBlobs",
-            "Blob.ValidatePageRange",
-            "Blob.ComposeTree",
-            "Blob.AcquireLease"
-          ],
-          "stage2MissingOperations": [
             "S3.GetObject",
+            "S3.GetObjectRange",
             "S3.DeleteObject",
             "S3.DeleteObjects",
             "S3.ListObjectsV2",
             "S3.GetBucketTagging",
+            "S3.CreateMultipartUpload",
+            "S3.UploadPart",
+            "S3.CompleteMultipartUpload",
+            "S3.ValidateMultipartParts",
+            "Blob.ListContainers",
+            "Blob.ListBlobs",
+            "Blob.UploadBlockBlob",
+            "Blob.DownloadBlob",
+            "Blob.DownloadBlobRange",
             "Blob.DeleteBlob",
             "Blob.StageBlock",
-            "Blob.CommitBlockList"
+            "Blob.CommitBlockList",
+            "Blob.ValidatePageRange",
+            "Blob.UploadPages",
+            "Blob.SetStandardBlobTier",
+            "Blob.ComposeTree",
+            "Blob.AcquireLease"
           ],
-          "stage2CoverageNotes": "Preview subset: s3adv exposes only PutObject, ValidateMultipartParts, and checksum/aws-chunked codecs; azblob exposes UploadBlockBlob, DownloadBlob, ListBlobs, ComposeTree, and leases. Use .Native() (*storage.Client) or Stage 1 sidecar for uncovered operations."
+          "stage2CoverageNotes": "Full Stage 2 Go wrappers: s3adv exposes PutObject, GetObject/GetObjectRange, DeleteObject/DeleteObjects, ListObjectsV2, GetBucketTagging, 32-ary CreateMultipartUpload/UploadPart/CompleteMultipartUpload, ValidateMultipartParts, and checksum/aws-chunked codecs; azblob exposes ListContainers, ListBlobs, UploadBlockBlob, DownloadBlob/DownloadBlobRange, DeleteBlob, StageBlock, CommitBlockList, ValidatePageRange, UploadPages, SetStandardBlobTier, ComposeTree, and LeaseHandle/AcquireLease; both expose .Native() (*storage.Client) escape hatch."
         }
       },
       "operations": [
