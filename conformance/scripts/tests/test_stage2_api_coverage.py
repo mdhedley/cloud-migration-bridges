@@ -506,11 +506,45 @@ class TestStage2ApiCoverageParity(unittest.TestCase):
         for op in canonical_sk_ops:
             self.assertIn(op, go_sk.get("stage2ImplementedOperations", []))
 
-        # 6. .NET DynamoDb is also marked preview (lacks Query and UpdateItem)
+    def test_dynamodb_csharp_ga_manifest_matches_actual_source_methods(self) -> None:
+        cs_ddb_methods = _extract_cs_public_methods(
+            REPO_ROOT / "sdks/dotnet/src/CloudMigrationBridges.Aws.DynamoDb/DynamoDbBridgeClient.cs",
+            "DynamoDbBridgeClient",
+        )
+        for op in (
+            "PutItemAsync",
+            "GetItemAsync",
+            "DeleteItemAsync",
+            "UpdateItemAsync",
+            "QueryAsync",
+            "ScanPageAsync",
+            "ScanAsync",
+            "ExecutePartiQLAsync",
+            "TransactWritePutsAsync",
+        ):
+            self.assertIn(op, cs_ddb_methods)
+
+        ddb_manifest = json.loads((MANIFESTS_DIR / "aws-dynamodb.manifest.json").read_text(encoding="utf-8"))
         cs_ddb = ddb_manifest["sdkIdentifiers"]["csharp"]
-        self.assertEqual(cs_ddb.get("stage2Maturity"), "preview")
-        self.assertIn("Query", cs_ddb.get("stage2MissingOperations", []))
-        self.assertIn("UpdateItem", cs_ddb.get("stage2MissingOperations", []))
+        self.assertEqual(cs_ddb.get("stage2Maturity"), "ga")
+        self.assertNotIn("(preview)", cs_ddb.get("stage2WrapperPackage", ""))
+        self.assertEqual(
+            set(cs_ddb.get("stage2ImplementedOperations", [])),
+            {
+                "PutItem",
+                "GetItem",
+                "DeleteItem",
+                "UpdateItem",
+                "Query",
+                "Scan",
+                "ExecuteStatement",
+                "TransactWritePuts",
+            },
+        )
+        self.assertEqual(
+            set(cs_ddb.get("stage2MissingOperations", [])),
+            {"BatchGetItem", "BatchWriteItem", "TransactGetItems"},
+        )
 
     def test_dynamodb_java_ga_manifest_matches_actual_source_methods(self) -> None:
         java_ddb_methods = _extract_java_public_methods(
@@ -555,25 +589,14 @@ class TestStage2ApiCoverageParity(unittest.TestCase):
         )
 
     def test_partial_dotnet_csproj_packages_marked_as_preview(self) -> None:
-        preview_projects = (
-            "sdks/dotnet/src/CloudMigrationBridges.Aws.DynamoDb/CloudMigrationBridges.Aws.DynamoDb.csproj",
-        )
-        for rel in preview_projects:
-            root = ET.fromstring((REPO_ROOT / rel).read_text(encoding="utf-8"))
-            pg = root.find("PropertyGroup")
-            self.assertIsNotNone(pg, f"{rel} missing PropertyGroup")
-            assert pg is not None
-            ver = (pg.findtext("Version") or "").strip()
-            desc = (pg.findtext("Description") or "").strip()
-            tags = (pg.findtext("PackageTags") or "").strip().lower()
-            self.assertIn("-preview.", ver, f"{rel} must set a prerelease -preview. Version (got {ver!r})")
-            self.assertIn("[Preview]", desc, f"{rel} Description must include '[Preview]' (got {desc!r})")
-            self.assertIn("preview", tags, f"{rel} PackageTags must include 'preview' (got {tags!r})")
-
         ga_projects = (
+            "sdks/dotnet/src/CloudMigrationBridges.Aws.DynamoDb/CloudMigrationBridges.Aws.DynamoDb.csproj",
             "sdks/dotnet/src/CloudMigrationBridges.Aws.S3Advanced/CloudMigrationBridges.Aws.S3Advanced.csproj",
             "sdks/dotnet/src/CloudMigrationBridges.Azure.BlobStorage/CloudMigrationBridges.Azure.BlobStorage.csproj",
             "sdks/dotnet/src/CloudMigrationBridges.SecretsConfigKms/CloudMigrationBridges.SecretsConfigKms.csproj",
+            "sdks/dotnet/src/CloudMigrationBridges.Azure.Cosmos/CloudMigrationBridges.Azure.Cosmos.csproj",
+            "sdks/dotnet/src/CloudMigrationBridges.Aws.SqsSns/CloudMigrationBridges.Aws.SqsSns.csproj",
+            "sdks/dotnet/src/CloudMigrationBridges.Azure.ServiceBus/CloudMigrationBridges.Azure.ServiceBus.csproj",
         )
         for rel in ga_projects:
             root = ET.fromstring((REPO_ROOT / rel).read_text(encoding="utf-8"))
@@ -585,7 +608,7 @@ class TestStage2ApiCoverageParity(unittest.TestCase):
             tags = (pg.findtext("PackageTags") or "").strip().lower()
             self.assertNotIn("-preview.", ver, f"{rel} GA package must not set -preview. Version (got {ver!r})")
             self.assertNotIn("[Preview]", desc, f"{rel} GA Description must not include '[Preview]' (got {desc!r})")
-            self.assertNotIn("preview", tags, f"{rel} GA PackageTags must not include 'preview' (got {tags!r})")
+            self.assertNotIn("preview", tags.split(";"), f"{rel} GA PackageTags must not include 'preview' (got {tags!r})")
 
         # Directory.Build.props must retain exact base <Version>0.5.2</Version> for publish-sdks.yml
         props_text = (REPO_ROOT / "sdks/dotnet/Directory.Build.props").read_text(encoding="utf-8")
@@ -594,23 +617,16 @@ class TestStage2ApiCoverageParity(unittest.TestCase):
     def test_docs_and_portal_accurately_reflect_preview_and_per_language_coverage(self) -> None:
         sdks_readme = (REPO_ROOT / "sdks/README.md").read_text(encoding="utf-8")
         self.assertIn("Per-Language Stage 2 Maturity", sdks_readme)
-        self.assertIn("Preview", sdks_readme)
         self.assertIn("ValidateMultipartParts", sdks_readme)
         self.assertIn("GetSecretValue", sdks_readme)
 
         dotnet_readme = (REPO_ROOT / "sdks/dotnet/README.md").read_text(encoding="utf-8")
-        self.assertIn("Preview", dotnet_readme)
+        self.assertIn("All 8 .NET packages are **GA**", dotnet_readme)
         self.assertIn("ValidateMultipartParts", dotnet_readme)
 
         go_readme = (REPO_ROOT / "sdks/go/README.md").read_text(encoding="utf-8")
         self.assertIn("ExecuteStatement", go_readme)
         self.assertIn("All 8 Go modules are **GA**", go_readme)
-
-        for rel in (
-            "sdks/dotnet/src/CloudMigrationBridges.Aws.DynamoDb/README.md",
-        ):
-            txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
-            self.assertIn("Preview", txt, f"{rel} must clearly state Preview status")
 
         for rel in (
             "sdks/dotnet/src/CloudMigrationBridges.Aws.S3Advanced/README.md",
@@ -626,22 +642,34 @@ class TestStage2ApiCoverageParity(unittest.TestCase):
             self.assertIn("GA", txt, f"{rel} must clearly state GA status")
             self.assertIsNone(re.search(r"\bpreview\b", txt, re.IGNORECASE), f"{rel} must not contain Preview")
 
-        go_ddb_readme = (REPO_ROOT / "sdks/go/awsdynamodb/README.md").read_text(encoding="utf-8")
-        self.assertIn("Maturity: GA", go_ddb_readme)
-        self.assertNotIn("Maturity: Preview", go_ddb_readme)
-        self.assertNotIn("**Preview**", go_ddb_readme)
+        for rel in (
+            "sdks/go/awsdynamodb/README.md",
+            "sdks/dotnet/src/CloudMigrationBridges.Aws.DynamoDb/README.md",
+        ):
+            txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("Maturity: GA", txt, f"{rel} must state Maturity: GA")
+            self.assertNotIn("Maturity: Preview", txt)
+            self.assertNotIn("**Preview**", txt)
 
         pub_doc = (REPO_ROOT / "docs/playbooks/registry-publishing.md").read_text(encoding="utf-8")
-        self.assertIn("preview", pub_doc.lower())
+        self.assertIn("All 40 Stage 2 SDK packages", pub_doc)
         self.assertNotIn("CloudMigrationBridges.SecretsConfigKms", pub_doc)
 
         portal = json.loads(PORTAL_DATA_PATH.read_text(encoding="utf-8"))
         by_id = {b["bridgeId"]: b for b in portal["bridges"]}
-        self.assertEqual(by_id["aws-dynamodb"]["sdkIdentifiers"]["java"].get("stage2Maturity"), "ga")
-        self.assertEqual(by_id["aws-dynamodb"]["sdkIdentifiers"]["go"].get("stage2Maturity"), "ga")
-        for lang in LANGUAGES:
-            self.assertEqual(by_id["storage-s3-azureblob"]["sdkIdentifiers"][lang].get("stage2Maturity"), "ga")
-            self.assertEqual(by_id["secrets-kms-serverless"]["sdkIdentifiers"][lang].get("stage2Maturity"), "ga")
+        for bridge in portal["bridges"]:
+            sdk_ids = bridge.get("sdkIdentifiers") or {}
+            for lang in LANGUAGES:
+                entry = sdk_ids.get(lang)
+                if isinstance(entry, dict) and entry.get("stage2Maturity"):
+                    self.assertIn(
+                        entry.get("stage2Maturity"),
+                        {"ga", "core_only"},
+                        f"{bridge['bridgeId']} {lang} must not remain preview (got {entry.get('stage2Maturity')!r})",
+                    )
+        for bid in ("aws-dynamodb", "storage-s3-azureblob", "secrets-kms-serverless"):
+            for lang in LANGUAGES:
+                self.assertEqual(by_id[bid]["sdkIdentifiers"][lang].get("stage2Maturity"), "ga")
 
 
 if __name__ == "__main__":

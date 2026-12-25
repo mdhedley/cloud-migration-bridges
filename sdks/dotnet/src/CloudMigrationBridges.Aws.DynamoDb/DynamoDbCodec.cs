@@ -73,10 +73,12 @@ public static partial class DynamoDbCodec
         var eIdx = s.IndexOfAny(['e', 'E']);
         if (eIdx >= 0)
         {
-            expAdjust = int.Parse(s[(eIdx + 1)..], CultureInfo.InvariantCulture);
-            if (Math.Abs(expAdjust) > 10000)
+            var expStr = s[(eIdx + 1)..];
+            if (!int.TryParse(expStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out expAdjust)
+                || expAdjust < -10000
+                || expAdjust > 10000)
             {
-                throw new ValidationException($"Exponent {expAdjust} out of ELEN range");
+                throw new ValidationException($"Exponent {expStr} out of ELEN range");
             }
             s = s[..eIdx];
         }

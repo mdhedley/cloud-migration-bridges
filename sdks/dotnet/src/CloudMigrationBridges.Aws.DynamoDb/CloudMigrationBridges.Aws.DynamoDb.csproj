@@ -1,9 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <PackageId>CloudMigrationBridges.Aws.DynamoDb</PackageId>
-    <Version>$(Version)-preview.1</Version>
-    <PackageTags>gcp;cloud-migration-bridges;aws;dynamodb;firestore;preview</PackageTags>
-    <Description>[Preview] Partial Stage 2 .NET SDK wrapper for AWS DynamoDB backed by Google Cloud Firestore: currently exposes PutItemAsync, GetItemAsync, DeleteItemAsync, ScanAsync, ExecutePartiQLAsync, TransactWritePutsAsync, and Wasm expression helpers (use NativeClient or Stage 1 sidecar for Query and UpdateItem).</Description>
+    <PackageTags>gcp;cloud-migration-bridges;aws;dynamodb;firestore</PackageTags>
+    <Description>Stage 2 .NET SDK wrapper for AWS DynamoDB backed by Google Cloud Firestore: implements PutItemAsync, GetItemAsync, DeleteItemAsync, UpdateItemAsync, QueryAsync, ScanPageAsync, ScanAsync, ExecutePartiQLAsync, TransactWritePutsAsync, sparse GSI/LSI shadow indexes, and Wasm query/expression helpers with 4-layer audit attribution.</Description>
   </PropertyGroup>
 
   <ItemGroup>
