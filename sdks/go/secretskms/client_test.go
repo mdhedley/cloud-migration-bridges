@@ -1,15 +1,16 @@
 package secretskms
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -734,12 +735,68 @@ func TestKMSOperationsAndKeyVault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("KVGetCertificate failed: %v", err)
 	}
-	wantX5t := sha1.Sum(certBytes)
-	if string(cer) != string(certBytes) || string(x5t) != string(wantX5t[:]) {
-		t.Fatalf("KVGetCertificate mismatch: cer=%x x5t=%x want=%x", cer, x5t, wantX5t)
+	const wantX5tHex = "9eb989729294d6d686b511feeb569381f532a414"
+	if string(cer) != string(certBytes) || hex.EncodeToString(x5t) != wantX5tHex {
+		t.Fatalf("KVGetCertificate mismatch: cer=%x x5t=%x want=%s", cer, x5t, wantX5tHex)
 	}
 	if _, _, err := caller.KVGetCertificate(ctx, "missing-cert"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound for missing cert, got %v", err)
+	}
+}
+
+func TestComputeX5tThumbprintRFC3174Vectors(t *testing.T) {
+	vectors := []struct {
+		name    string
+		input   []byte
+		wantHex string
+	}{
+		{
+			name:    "empty",
+			input:   nil,
+			wantHex: "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+		},
+		{
+			name:    "abc",
+			input:   []byte("abc"),
+			wantHex: "a9993e364706816aba3e25717850c26c9cd0d89d",
+		},
+		{
+			name:    "448-bit RFC 3174 multi-block",
+			input:   []byte("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+			wantHex: "84983e441c3bd26ebaae4aa1f95129e5e54670f1",
+		},
+		{
+			name:    "55-byte single-block padding boundary",
+			input:   bytes.Repeat([]byte{0x80}, 55),
+			wantHex: "31792935405f75ca6a9af2280f3cba26fde11c85",
+		},
+		{
+			name:    "56-byte two-block padding boundary",
+			input:   bytes.Repeat([]byte{0x80}, 56),
+			wantHex: "416a603b399ddd4c9482b30c7fd75e217c03664f",
+		},
+		{
+			name:    "64-byte full-block boundary",
+			input:   bytes.Repeat([]byte{0xff}, 64),
+			wantHex: "ffc6261e487efa8c7442069f71acfc4aa826993d",
+		},
+		{
+			name:    "non-zero offset subslice",
+			input:   []byte{0x00, 0x61, 0x62, 0x63, 0xff}[1:4],
+			wantHex: "a9993e364706816aba3e25717850c26c9cd0d89d",
+		},
+	}
+
+	for _, tc := range vectors {
+		t.Run(tc.name, func(t *testing.T) {
+			got := computeX5tThumbprint(tc.input)
+			if len(got) != 20 {
+				t.Fatalf("digest length = %d, want 20", len(got))
+			}
+			if gotHex := hex.EncodeToString(got); gotHex != tc.wantHex {
+				t.Fatalf("computeX5tThumbprint = %s, want %s", gotHex, tc.wantHex)
+			}
+		})
 	}
 }
 
