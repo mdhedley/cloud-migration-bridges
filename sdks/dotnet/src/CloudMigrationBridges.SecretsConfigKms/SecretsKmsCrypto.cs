@@ -99,6 +99,46 @@ public static partial class SecretsKmsCrypto
         return (s, gcpId);
     }
 
+    public static string AppConfigSecretId(string key, string? label = null)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+
+        static string Encode(string raw)
+        {
+            var sb = new StringBuilder(raw.Length);
+            foreach (Rune rune in raw.EnumerateRunes())
+            {
+                int cp = rune.Value;
+                if ((cp >= '0' && cp <= '9') ||
+                    (cp >= 'A' && cp <= 'Z') ||
+                    (cp >= 'a' && cp <= 'z') ||
+                    cp == '-' ||
+                    cp == '_')
+                {
+                    sb.Append((char)cp);
+                }
+                else
+                {
+                    sb.Append('_');
+                    sb.Append(cp.ToString("x2", System.Globalization.CultureInfo.InvariantCulture));
+                    sb.Append('_');
+                }
+            }
+            return sb.ToString();
+        }
+
+        string lblPart = !string.IsNullOrEmpty(label) ? $"__lbl__{Encode(label)}" : "__nolbl__";
+        string sid = $"appconfig_--_{Encode(key)}{lblPart}";
+        if (sid.Length <= 255)
+        {
+            return sid;
+        }
+
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes($"{key}\0{label ?? string.Empty}"));
+        string digest = Convert.ToHexString(hash).ToLowerInvariant()[..16];
+        return $"{sid[..230]}__{digest}";
+    }
+
     private static readonly JsonSerializerOptions JcsOptions = new()
     {
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,

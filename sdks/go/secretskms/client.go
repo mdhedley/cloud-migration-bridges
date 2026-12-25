@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -40,13 +42,18 @@ const (
 )
 
 var (
-	gkmsMagic       = []byte("GKMS\x01")
-	arnSuffixRe     = regexp.MustCompile(`-[A-Za-z0-9]{6}$`)
-	ErrNotFound     = errors.New("secretskms: not found")
-	ErrDenied       = errors.New("secretskms: AccessDeniedException")
-	ErrBadCipher    = errors.New("secretskms: InvalidCiphertextException")
-	ErrBusy         = errors.New("secretskms: upstream unavailable")
-	ErrInvalidParam = errors.New("secretskms: InvalidParameterException")
+	gkmsMagic             = []byte("GKMS\x01")
+	arnSuffixRe           = regexp.MustCompile(`-[A-Za-z0-9]{6}$`)
+	ErrNotFound           = errors.New("secretskms: not found")
+	ErrDenied             = errors.New("secretskms: AccessDeniedException")
+	ErrBadCipher          = errors.New("secretskms: InvalidCiphertextException")
+	ErrBusy               = errors.New("secretskms: upstream unavailable")
+	ErrInvalidParam       = errors.New("secretskms: InvalidParameterException")
+	ErrExists             = errors.New("secretskms: ResourceExistsException")
+	ErrConflict           = errors.New("secretskms: Conflict")
+	ErrPreconditionFailed = errors.New("secretskms: PreconditionFailed")
+	ErrInvalidRequest     = errors.New("secretskms: InvalidRequestException")
+	ErrUnsupportedOp      = errors.New("secretskms: UnsupportedOperationException")
 )
 
 // ValidateDeleteSecretWindow validates ForceDeleteWithoutRecovery and RecoveryWindowInDays
@@ -325,11 +332,125 @@ func (c *PrincipalCache) InvalidateResource(ns, resource string) {
 	delete(c.byResource, rk)
 }
 
+// AppConfigSecretID deterministically encodes an App Configuration key and optional
+// label into a GCP Secret Manager secret ID (<= 255 characters).
+func AppConfigSecretID(key, label string) string {
+	lblPart := "__nolbl__"
+	if label != "" {
+		lblPart = "__lbl__" + encodeAppConfigPart(label)
+	}
+	sid := "appconfig_--_" + encodeAppConfigPart(key) + lblPart
+	if len(sid) <= 255 {
+		return sid
+	}
+	sum := sha256.Sum256([]byte(key + "\x00" + label))
+	return sid[:230] + "__" + hex.EncodeToString(sum[:])[:16]
+}
+
+func encodeAppConfigPart(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		if (r >= '0' && r <= '9') || (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			fmt.Fprintf(&b, "_%02x_", r)
+		}
+	}
+	return b.String()
+}
+
+func sanitizeAppConfigLabel(label string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(label) {
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+		if b.Len() >= 63 {
+			break
+		}
+	}
+	return b.String()
+}
+
+// SSMParameter represents an AWS Systems Manager Parameter Store entry.
+type SSMParameter struct {
+	Name    string
+	Type    string
+	Value   string
+	Version int64
+}
+
+// ConfigurationSetting represents an Azure App Configuration key-value setting.
+type ConfigurationSetting struct {
+	Key         string            `json:"key"`
+	Value       string            `json:"value"`
+	Label       string            `json:"label,omitempty"`
+	ContentType string            `json:"content_type,omitempty"`
+	ETag        string            `json:"etag,omitempty"`
+	ReadOnly    bool              `json:"read_only"`
+	Tags        map[string]string `json:"tags,omitempty"`
+}
+
+type clientState struct {
+	mu                 sync.Mutex
+	paramTypes         map[string]string
+	scheduledDeletions map[string]time.Time
+}
+
+func newClientState() *clientState {
+	return &clientState{
+		paramTypes:         make(map[string]string),
+		scheduledDeletions: make(map[string]time.Time),
+	}
+}
+
+func (s *clientState) isScheduledForDeletion(awsName string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.scheduledDeletions[awsName]
+	return ok
+}
+
+func (s *clientState) markScheduledDeletion(awsName string, deletionTime time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.scheduledDeletions[awsName] = deletionTime
+}
+
+func (s *clientState) clearScheduledDeletion(awsName string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.scheduledDeletions, awsName)
+}
+
+func (s *clientState) setParamType(name, paramType string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.paramTypes[name] = paramType
+}
+
+func (s *clientState) getParamType(name string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.paramTypes[name]
+	return v, ok
+}
+
+func (s *clientState) deleteParamType(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.paramTypes, name)
+}
+
 type Client struct {
 	base      *core.BridgeClient[*secretmanager.Client]
 	kms       *kms.KeyManagementClient
 	projectID string
 	cache     *PrincipalCache
+	state     *clientState
 }
 
 func NewClient(sm *secretmanager.Client, kmsClient *kms.KeyManagementClient, projectID string, cache *PrincipalCache, opts ...core.ClientOption) (*Client, error) {
@@ -353,7 +474,13 @@ func NewClient(sm *secretmanager.Client, kmsClient *kms.KeyManagementClient, pro
 	if cache == nil {
 		cache = NewPrincipalCache(nil, 60*time.Second)
 	}
-	return &Client{base: bc, kms: kmsClient, projectID: projectID, cache: cache}, nil
+	return &Client{
+		base:      bc,
+		kms:       kmsClient,
+		projectID: projectID,
+		cache:     cache,
+		state:     newClientState(),
+	}, nil
 }
 
 func (c *Client) Native() *secretmanager.Client       { return c.base.Native() }
@@ -364,7 +491,15 @@ func (c *Client) ForAuditActor(actor core.AuditActor) *Client {
 		kms:       c.kms,
 		projectID: c.projectID,
 		cache:     c.cache,
+		state:     c.state,
 	}
+}
+
+func (c *Client) principal(ctx context.Context) string {
+	if act, ok := c.base.EffectiveAuditActor(ctx); ok && act.Actor != "" {
+		return act.Actor
+	}
+	return "anonymous"
 }
 
 func (c *Client) withAuditContext(ctx context.Context, srcOp string) context.Context {
@@ -372,16 +507,109 @@ func (c *Client) withAuditContext(ctx context.Context, srcOp string) context.Con
 	return metadata.AppendToOutgoingContext(ctx, "x-goog-request-reason", hdrs.RequestReason)
 }
 
+func (c *Client) createSecretContainer(ctx context.Context, gcpID string, labels map[string]string, ignoreAlreadyExists bool) error {
+	_, err := c.base.Native().CreateSecret(ctx, &secretmanagerpb.CreateSecretRequest{
+		Parent:   fmt.Sprintf("projects/%s", c.projectID),
+		SecretId: gcpID,
+		Secret: &secretmanagerpb.Secret{
+			Replication: &secretmanagerpb.Replication{
+				Replication: &secretmanagerpb.Replication_Automatic_{
+					Automatic: &secretmanagerpb.Replication_Automatic{},
+				},
+			},
+			Labels: labels,
+		},
+	})
+	if ignoreAlreadyExists && isGRPCCode(err, codes.AlreadyExists) {
+		return nil
+	}
+	return MapError(err)
+}
+
+func (c *Client) addSecretVersion(ctx context.Context, gcpID string, data []byte) (string, error) {
+	resp, err := c.base.Native().AddSecretVersion(ctx, &secretmanagerpb.AddSecretVersionRequest{
+		Parent:  fmt.Sprintf("projects/%s/secrets/%s", c.projectID, gcpID),
+		Payload: &secretmanagerpb.SecretPayload{Data: data},
+	})
+	if err != nil {
+		return "", MapError(err)
+	}
+	return extractVersionID(resp.GetName()), nil
+}
+
+func (c *Client) accessLatestSecretVersion(ctx context.Context, gcpID string) ([]byte, error) {
+	resp, err := c.base.Native().AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{
+		Name: fmt.Sprintf("projects/%s/secrets/%s/versions/latest", c.projectID, gcpID),
+	})
+	if err != nil {
+		return nil, MapError(err)
+	}
+	return bytes.Clone(resp.GetPayload().GetData()), nil
+}
+
+func extractVersionID(name string) string {
+	const marker = "/versions/"
+	if idx := strings.LastIndex(name, marker); idx >= 0 {
+		if ver := name[idx+len(marker):]; ver != "" {
+			return ver
+		}
+	}
+	return randomHex(16)
+}
+
+func randomHex(nBytes int) string {
+	b := make([]byte, nBytes)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func isGRPCCode(err error, code codes.Code) bool {
+	if err == nil {
+		return false
+	}
+	st, ok := status.FromError(err)
+	return ok && st.Code() == code
+}
+
+func (c *Client) CreateSecret(ctx context.Context, secretID, secretString string) (string, error) {
+	awsName, gcpID := NormalizeSecretName(secretID)
+	ctx = c.withAuditContext(ctx, "secretsmanager.CreateSecret")
+	if err := c.createSecretContainer(ctx, gcpID, nil, false); err != nil {
+		return "", err
+	}
+	verID, err := c.addSecretVersion(ctx, gcpID, []byte(secretString))
+	if err != nil {
+		return "", err
+	}
+	c.state.clearScheduledDeletion(awsName)
+	c.cache.InvalidateResource("secretsmanager", awsName)
+	return verID, nil
+}
+
+func (c *Client) PutSecretValue(ctx context.Context, secretID, secretString string) (string, error) {
+	awsName, gcpID := NormalizeSecretName(secretID)
+	if c.state.isScheduledForDeletion(awsName) {
+		return "", fmt.Errorf("%w: secret %q is scheduled for deletion", ErrInvalidRequest, awsName)
+	}
+	ctx = c.withAuditContext(ctx, "secretsmanager.PutSecretValue")
+	verID, err := c.addSecretVersion(ctx, gcpID, []byte(secretString))
+	if err != nil {
+		return "", err
+	}
+	c.cache.InvalidateResource("secretsmanager", awsName)
+	return verID, nil
+}
+
 func (c *Client) GetSecretValue(ctx context.Context, secretID string) (string, error) {
 	return c.GetSecretValueWithOptions(ctx, secretID, "", "AWSCURRENT")
 }
 
 func (c *Client) GetSecretValueWithOptions(ctx context.Context, secretID, versionID, versionStage string) (string, error) {
-	principal := "anonymous"
-	if act, ok := c.base.EffectiveAuditActor(ctx); ok && act.Actor != "" {
-		principal = act.Actor
-	}
+	principal := c.principal(ctx)
 	awsName, gcpID := NormalizeSecretName(secretID)
+	if c.state.isScheduledForDeletion(awsName) {
+		return "", fmt.Errorf("%w: secret %q is scheduled for deletion", ErrInvalidRequest, awsName)
+	}
 	variant := versionID
 	if variant == "" {
 		variant = versionStage
@@ -440,6 +668,7 @@ func (c *Client) DeleteSecret(ctx context.Context, secretID string, force bool, 
 		if err := c.base.Native().DeleteSecret(ctx, &secretmanagerpb.DeleteSecretRequest{Name: secretPath}); err != nil {
 			return time.Time{}, MapError(err)
 		}
+		c.state.clearScheduledDeletion(awsName)
 		c.cache.InvalidateResource("secretsmanager", awsName)
 		return now, nil
 	}
@@ -455,16 +684,157 @@ func (c *Client) DeleteSecret(ctx context.Context, secretID string, force bool, 
 	if err != nil {
 		return time.Time{}, MapError(err)
 	}
+	c.state.markScheduledDeletion(awsName, deletionTime)
 	c.cache.InvalidateResource("secretsmanager", awsName)
 	return deletionTime, nil
 }
 
-func (c *Client) KMSEncrypt(ctx context.Context, keyName string, pt []byte, encCtx map[string]string) ([]byte, error) {
+func (c *Client) RestoreSecret(ctx context.Context, secretID string) error {
+	awsName, gcpID := NormalizeSecretName(secretID)
+	ctx = c.withAuditContext(ctx, "secretsmanager.RestoreSecret")
+	secretPath := fmt.Sprintf("projects/%s/secrets/%s", c.projectID, gcpID)
+	_, err := c.base.Native().UpdateSecret(ctx, &secretmanagerpb.UpdateSecretRequest{
+		Secret: &secretmanagerpb.Secret{
+			Name:   secretPath,
+			Labels: map[string]string{},
+		},
+		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"expire_time", "labels"}},
+	})
+	if err != nil {
+		return MapError(err)
+	}
+	c.state.clearScheduledDeletion(awsName)
+	c.cache.InvalidateResource("secretsmanager", awsName)
+	return nil
+}
+
+func ssmBridgeTypeLabel(paramType string) string {
+	switch paramType {
+	case "SecureString":
+		return "secure_string"
+	case "StringList":
+		return "string_list"
+	default:
+		return "string"
+	}
+}
+
+func parseSSMBridgeTypeLabel(label string) string {
+	switch label {
+	case "secure_string":
+		return "SecureString"
+	case "string_list":
+		return "StringList"
+	case "string":
+		return "String"
+	default:
+		return ""
+	}
+}
+
+func (c *Client) PutParameter(ctx context.Context, name, value, paramType string, overwrite bool) error {
+	if strings.TrimSpace(paramType) == "" {
+		paramType = "String"
+	}
+	_, gcpID := NormalizeSecretName("ssm/" + strings.TrimLeft(name, "/"))
+	ctx = c.withAuditContext(ctx, "ssm.PutParameter")
+	labels := map[string]string{"bridge_type": ssmBridgeTypeLabel(paramType)}
+	if err := c.createSecretContainer(ctx, gcpID, labels, false); err != nil {
+		if !overwrite || !errors.Is(err, ErrExists) {
+			return err
+		}
+		_, updateErr := c.base.Native().UpdateSecret(ctx, &secretmanagerpb.UpdateSecretRequest{
+			Secret: &secretmanagerpb.Secret{
+				Name:   fmt.Sprintf("projects/%s/secrets/%s", c.projectID, gcpID),
+				Labels: labels,
+			},
+			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"labels"}},
+		})
+		if updateErr != nil && !isGRPCCode(updateErr, codes.PermissionDenied) {
+			return MapError(updateErr)
+		}
+	}
+	if _, err := c.addSecretVersion(ctx, gcpID, []byte(value)); err != nil {
+		return err
+	}
+	c.state.setParamType(name, paramType)
+	c.cache.InvalidateResource("ssm", name)
+	return nil
+}
+
+func (c *Client) GetParameter(ctx context.Context, name string, withDecryption bool) (SSMParameter, error) {
+	principal := c.principal(ctx)
+	variant := "raw"
+	if withDecryption {
+		variant = "dec"
+	}
+	gen := c.cache.Generation("ssm", name)
+	if cached, ok := c.cache.Get(principal, "ssm", name, variant); ok {
+		var p SSMParameter
+		if err := json.Unmarshal([]byte(cached), &p); err == nil {
+			return p, nil
+		}
+	}
+
+	ctx = c.withAuditContext(ctx, "ssm.GetParameter")
+	_, gcpID := NormalizeSecretName("ssm/" + strings.TrimLeft(name, "/"))
+	paramType, known := c.state.getParamType(name)
+	if !known {
+		sec, err := c.base.Native().GetSecret(ctx, &secretmanagerpb.GetSecretRequest{
+			Name: fmt.Sprintf("projects/%s/secrets/%s", c.projectID, gcpID),
+		})
+		if err == nil {
+			if bt := parseSSMBridgeTypeLabel(sec.GetLabels()["bridge_type"]); bt != "" {
+				paramType = bt
+				known = true
+				c.state.setParamType(name, paramType)
+			}
+		} else if !isGRPCCode(err, codes.PermissionDenied) {
+			return SSMParameter{}, MapError(err)
+		}
+	}
+	if !known || paramType == "" {
+		paramType = "String"
+	}
+	if paramType == "SecureString" && !withDecryption {
+		return SSMParameter{}, fmt.Errorf("%w: GCP Secret Manager does not expose raw ciphertext for SecureString parameters; call GetParameter with withDecryption=true", ErrUnsupportedOp)
+	}
+	data, err := c.accessLatestSecretVersion(ctx, gcpID)
+	if err != nil {
+		return SSMParameter{}, err
+	}
+	param := SSMParameter{
+		Name:    name,
+		Type:    paramType,
+		Value:   string(data),
+		Version: 1,
+	}
+	if encoded, err := json.Marshal(param); err == nil {
+		c.cache.SetIfGeneration(principal, "ssm", name, variant, string(encoded), gen)
+	}
+	return param, nil
+}
+
+func (c *Client) DeleteParameter(ctx context.Context, name string) error {
+	ctx = c.withAuditContext(ctx, "ssm.DeleteParameter")
+	_, gcpID := NormalizeSecretName("ssm/" + strings.TrimLeft(name, "/"))
+	err := c.base.Native().DeleteSecret(ctx, &secretmanagerpb.DeleteSecretRequest{
+		Name: fmt.Sprintf("projects/%s/secrets/%s", c.projectID, gcpID),
+	})
+	if err != nil {
+		return MapError(err)
+	}
+	c.state.deleteParamType(name)
+	c.cache.InvalidateResource("ssm", name)
+	return nil
+}
+
+func (c *Client) kmsEncryptWithOp(ctx context.Context, srcOp, keyName string, pt []byte, encCtx map[string]string) ([]byte, error) {
 	aad, err := CanonicalAAD(encCtx)
 	if err != nil {
 		return nil, err
 	}
-	ctx = c.withAuditContext(ctx, "kms.Encrypt")
+	ctx = c.withAuditContext(ctx, srcOp)
 	resp, err := c.kms.Encrypt(ctx, &kmspb.EncryptRequest{
 		Name:                        keyName,
 		Plaintext:                   pt,
@@ -474,6 +844,10 @@ func (c *Client) KMSEncrypt(ctx context.Context, keyName string, pt []byte, encC
 		return nil, MapError(err)
 	}
 	return WrapGKMS(keyName, resp.GetCiphertext()), nil
+}
+
+func (c *Client) KMSEncrypt(ctx context.Context, keyName string, pt []byte, encCtx map[string]string) ([]byte, error) {
+	return c.kmsEncryptWithOp(ctx, "kms.Encrypt", keyName, pt, encCtx)
 }
 
 func (c *Client) KMSDecrypt(ctx context.Context, blob []byte, encCtx map[string]string) ([]byte, error) {
@@ -497,6 +871,263 @@ func (c *Client) KMSDecrypt(ctx context.Context, blob []byte, encCtx map[string]
 	return resp.GetPlaintext(), nil
 }
 
+func (c *Client) KMSGenerateDataKey(ctx context.Context, keyName, keySpec string, encCtx map[string]string) (plaintext, ciphertextBlob []byte, err error) {
+	size := 32
+	if strings.EqualFold(strings.TrimSpace(keySpec), "AES_128") {
+		size = 16
+	}
+	plaintext = make([]byte, size)
+	if _, err := rand.Read(plaintext); err != nil {
+		return nil, nil, err
+	}
+	ciphertextBlob, err = c.kmsEncryptWithOp(ctx, "kms.GenerateDataKey", keyName, plaintext, encCtx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return plaintext, ciphertextBlob, nil
+}
+
+func (c *Client) KMSSign(ctx context.Context, keyName string, message []byte, messageType, signingAlgorithm string) ([]byte, error) {
+	ctx = c.withAuditContext(ctx, "kms.Sign")
+	alg := strings.ToUpper(strings.TrimSpace(signingAlgorithm))
+	mt := strings.ToUpper(strings.TrimSpace(messageType))
+	var digest *kmspb.Digest
+	switch {
+	case strings.Contains(alg, "512"):
+		var d []byte
+		if mt == "DIGEST" {
+			d = bytes.Clone(message)
+		} else {
+			sum := sha512.Sum512(message)
+			d = sum[:]
+		}
+		digest = &kmspb.Digest{Digest: &kmspb.Digest_Sha512{Sha512: d}}
+	case strings.Contains(alg, "384"):
+		var d []byte
+		if mt == "DIGEST" {
+			d = bytes.Clone(message)
+		} else {
+			sum := sha512.Sum384(message)
+			d = sum[:]
+		}
+		digest = &kmspb.Digest{Digest: &kmspb.Digest_Sha384{Sha384: d}}
+	default:
+		var d []byte
+		if mt == "DIGEST" {
+			d = bytes.Clone(message)
+		} else {
+			sum := sha256.Sum256(message)
+			d = sum[:]
+		}
+		digest = &kmspb.Digest{Digest: &kmspb.Digest_Sha256{Sha256: d}}
+	}
+	resp, err := c.kms.AsymmetricSign(ctx, &kmspb.AsymmetricSignRequest{
+		Name:   keyName,
+		Digest: digest,
+	})
+	if err != nil {
+		return nil, MapError(err)
+	}
+	return bytes.Clone(resp.GetSignature()), nil
+}
+
+func (c *Client) KVSetSecret(ctx context.Context, name, value string) error {
+	ctx = c.withAuditContext(ctx, "keyvault.SetSecret")
+	_, gcpID := NormalizeSecretName("kv/" + name)
+	if err := c.createSecretContainer(ctx, gcpID, nil, true); err != nil {
+		return err
+	}
+	_, err := c.addSecretVersion(ctx, gcpID, []byte(value))
+	return err
+}
+
+func (c *Client) KVGetSecret(ctx context.Context, name string) (string, error) {
+	ctx = c.withAuditContext(ctx, "keyvault.GetSecret")
+	_, gcpID := NormalizeSecretName("kv/" + name)
+	data, err := c.accessLatestSecretVersion(ctx, gcpID)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+func (c *Client) KVGetKey(ctx context.Context, keyName string) (string, error) {
+	ctx = c.withAuditContext(ctx, "keyvault.GetKey")
+	resp, err := c.kms.GetPublicKey(ctx, &kmspb.GetPublicKeyRequest{Name: keyName})
+	if err != nil {
+		return "", MapError(err)
+	}
+	return resp.GetPem(), nil
+}
+
+func (c *Client) KVSign(ctx context.Context, keyName string, digest []byte) ([]byte, error) {
+	ctx = c.withAuditContext(ctx, "keyvault.Sign")
+	resp, err := c.kms.AsymmetricSign(ctx, &kmspb.AsymmetricSignRequest{
+		Name:   keyName,
+		Digest: &kmspb.Digest{Digest: &kmspb.Digest_Sha256{Sha256: digest}},
+	})
+	if err != nil {
+		return nil, MapError(err)
+	}
+	return bytes.Clone(resp.GetSignature()), nil
+}
+
+func (c *Client) KVGetCertificate(ctx context.Context, name string) (cer []byte, x5t []byte, err error) {
+	ctx = c.withAuditContext(ctx, "keyvault.GetCertificate")
+	_, gcpID := NormalizeSecretName("cert/" + name)
+	cer, err = c.accessLatestSecretVersion(ctx, gcpID)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Azure Key Vault x5t thumbprint is defined as the SHA-1 digest of the DER-encoded certificate.
+	sum := sha1.Sum(cer)
+	return cer, sum[:], nil
+}
+
+func (c *Client) fetchAppConfigLatest(ctx context.Context, key, label string) (*ConfigurationSetting, error) {
+	gcpID := AppConfigSecretID(key, label)
+	resp, err := c.base.Native().AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{
+		Name: fmt.Sprintf("projects/%s/secrets/%s/versions/latest", c.projectID, gcpID),
+	})
+	if isGRPCCode(err, codes.NotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, MapError(err)
+	}
+	var out ConfigurationSetting
+	if err := json.Unmarshal(resp.GetPayload().GetData(), &out); err != nil {
+		return nil, fmt.Errorf("secretskms: malformed appconfig payload: %w", err)
+	}
+	if out.ContentType == "" {
+		out.ContentType = "text/plain"
+	}
+	return &out, nil
+}
+
+func (c *Client) appConfigLabels(setting ConfigurationSetting) map[string]string {
+	locked := "false"
+	if setting.ReadOnly {
+		locked = "true"
+	}
+	labels := map[string]string{"bridge_locked": locked}
+	if setting.Label != "" {
+		labels["appconfig_label"] = sanitizeAppConfigLabel(setting.Label)
+	}
+	return labels
+}
+
+func (c *Client) persistAppConfigSetting(ctx context.Context, setting ConfigurationSetting, ensureSecret bool) error {
+	gcpID := AppConfigSecretID(setting.Key, setting.Label)
+	labels := c.appConfigLabels(setting)
+	if ensureSecret {
+		if err := c.createSecretContainer(ctx, gcpID, labels, true); err != nil {
+			return err
+		}
+	}
+	payload, err := json.Marshal(setting)
+	if err != nil {
+		return err
+	}
+	_, err = c.addSecretVersion(ctx, gcpID, payload)
+	if !ensureSecret && errors.Is(err, ErrNotFound) {
+		if createErr := c.createSecretContainer(ctx, gcpID, labels, true); createErr != nil {
+			return createErr
+		}
+		_, err = c.addSecretVersion(ctx, gcpID, payload)
+	}
+	return err
+}
+
+func (c *Client) SetConfigurationSetting(ctx context.Context, setting ConfigurationSetting, ifMatchETag *string) (ConfigurationSetting, error) {
+	ctx = c.withAuditContext(ctx, "appconfig.SetConfigurationSetting")
+	cur, err := c.fetchAppConfigLatest(ctx, setting.Key, setting.Label)
+	if err != nil {
+		return ConfigurationSetting{}, err
+	}
+	if cur != nil {
+		if cur.ReadOnly {
+			return ConfigurationSetting{}, fmt.Errorf("%w: setting %q is locked", ErrConflict, setting.Key)
+		}
+		if ifMatchETag != nil && cur.ETag != *ifMatchETag {
+			return ConfigurationSetting{}, fmt.Errorf("%w: ETag mismatch", ErrPreconditionFailed)
+		}
+	} else if ifMatchETag != nil {
+		return ConfigurationSetting{}, fmt.Errorf("%w: ETag mismatch", ErrPreconditionFailed)
+	}
+
+	next := setting
+	if next.ContentType == "" {
+		next.ContentType = "text/plain"
+	}
+	next.ETag = randomHex(16)
+	next.ReadOnly = false
+	if setting.Tags != nil {
+		next.Tags = make(map[string]string, len(setting.Tags))
+		for k, v := range setting.Tags {
+			next.Tags[k] = v
+		}
+	}
+	if err := c.persistAppConfigSetting(ctx, next, cur == nil); err != nil {
+		return ConfigurationSetting{}, err
+	}
+	return next, nil
+}
+
+func (c *Client) GetConfigurationSetting(ctx context.Context, key, label string, ifNoneMatchETag *string) (*ConfigurationSetting, error) {
+	ctx = c.withAuditContext(ctx, "appconfig.GetConfigurationSetting")
+	cur, err := c.fetchAppConfigLatest(ctx, key, label)
+	if err != nil {
+		return nil, err
+	}
+	if cur == nil {
+		return nil, fmt.Errorf("%w: setting %q not found", ErrNotFound, key)
+	}
+	if ifNoneMatchETag != nil && cur.ETag == *ifNoneMatchETag {
+		return nil, nil
+	}
+	return cur, nil
+}
+
+func (c *Client) SetReadOnly(ctx context.Context, key, label string, readOnly bool) (ConfigurationSetting, error) {
+	ctx = c.withAuditContext(ctx, "appconfig.SetReadOnly")
+	cur, err := c.fetchAppConfigLatest(ctx, key, label)
+	if err != nil {
+		return ConfigurationSetting{}, err
+	}
+	if cur == nil {
+		return ConfigurationSetting{}, fmt.Errorf("%w: setting %q not found", ErrNotFound, key)
+	}
+	updated := *cur
+	updated.ETag = randomHex(16)
+	updated.ReadOnly = readOnly
+	if err := c.persistAppConfigSetting(ctx, updated, false); err != nil {
+		return ConfigurationSetting{}, err
+	}
+	return updated, nil
+}
+
+func (c *Client) DeleteConfigurationSetting(ctx context.Context, key, label string) error {
+	ctx = c.withAuditContext(ctx, "appconfig.DeleteConfigurationSetting")
+	cur, err := c.fetchAppConfigLatest(ctx, key, label)
+	if err != nil {
+		return err
+	}
+	if cur == nil {
+		return nil
+	}
+	if cur.ReadOnly {
+		return fmt.Errorf("%w: setting %q is locked", ErrConflict, key)
+	}
+	err = c.base.Native().DeleteSecret(ctx, &secretmanagerpb.DeleteSecretRequest{
+		Name: fmt.Sprintf("projects/%s/secrets/%s", c.projectID, AppConfigSecretID(key, label)),
+	})
+	if isGRPCCode(err, codes.NotFound) {
+		return nil
+	}
+	return MapError(err)
+}
+
 func MapError(err error) error {
 	if err == nil {
 		return nil
@@ -509,6 +1140,10 @@ func MapError(err error) error {
 			return fmt.Errorf("%w: %v", ErrDenied, err)
 		case codes.InvalidArgument:
 			return fmt.Errorf("%w: %v", ErrBadCipher, err)
+		case codes.AlreadyExists:
+			return fmt.Errorf("%w: %v", ErrExists, err)
+		case codes.FailedPrecondition:
+			return fmt.Errorf("%w: %v", ErrInvalidRequest, err)
 		case codes.Unavailable, codes.ResourceExhausted:
 			return fmt.Errorf("%w: %v", ErrBusy, err)
 		default:

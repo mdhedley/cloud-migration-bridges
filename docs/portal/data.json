@@ -4565,29 +4565,32 @@
             "app.http(",
             "app.storageBlob("
           ],
-          "stage2WrapperPackage": "@cloud-migration-bridges/secrets-config-kms (preview) & @cloud-migration-bridges/core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
+          "stage2WrapperPackage": "@cloud-migration-bridges/secrets-config-kms & @cloud-migration-bridges/core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
           "nativeEscapeHatchType": "@google-cloud/secret-manager.SecretManagerServiceClient | @google-cloud/kms.KeyManagementServiceClient",
-          "stage2Maturity": "preview",
+          "stage2Maturity": "ga",
           "stage2ImplementedOperations": [
-            "SecretsManager.GetSecretValue",
+            "SecretsManager.CreateSecret",
             "SecretsManager.PutSecretValue",
+            "SecretsManager.GetSecretValue",
+            "SecretsManager.DeleteSecret",
+            "SSM.PutParameter",
             "SSM.GetParameter",
+            "SSM.DeleteParameter",
             "KMS.Encrypt",
             "KMS.Decrypt",
             "KMS.GenerateDataKey",
+            "KMS.Sign",
+            "KeyVault.SetSecret",
+            "KeyVault.GetSecret",
+            "KeyVault.GetKey",
+            "KeyVault.Sign",
+            "KeyVault.GetCertificate",
             "AppConfig.SetConfigurationSetting",
             "AppConfig.GetConfigurationSetting",
             "AppConfig.SetReadOnly",
             "AppConfig.DeleteConfigurationSetting"
           ],
-          "stage2MissingOperations": [
-            "SecretsManager.CreateSecret",
-            "SecretsManager.DeleteSecret",
-            "SSM.PutParameter",
-            "KeyVault.GetSecret",
-            "KeyVault.SetSecret"
-          ],
-          "stage2CoverageNotes": "Preview subset: covers SecretsManager Get/Put, SSM GetParameter, KMS Encrypt/Decrypt/GenerateDataKey, and App Configuration; Key Vault clients and secret/parameter lifecycle ops require .native clients or Stage 1 sidecar."
+          "stage2CoverageNotes": "Full Stage 2 wrappers for AWS Secrets Manager, SSM, KMS, Azure Key Vault, and Azure App Configuration via SecretsManagerClient, SSMClient, KMSClient, SecretClient, KeyClient, CertificateClient, and ConfigurationClient; serverless-runtime-shims graduates Stage 1 -> Stage 3 via core."
         },
         "java": {
           "packageNames": [
@@ -4617,23 +4620,32 @@
             "implements RequestHandler<",
             "@FunctionName("
           ],
-          "stage2WrapperPackage": "io.github.mdhedley:secrets-config-kms (preview) & io.github.mdhedley:core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
+          "stage2WrapperPackage": "io.github.mdhedley:secrets-config-kms & io.github.mdhedley:core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
           "nativeEscapeHatchType": "com.google.cloud.secretmanager.v1.SecretManagerServiceClient | com.google.cloud.kms.v1.KeyManagementServiceClient",
-          "stage2Maturity": "preview",
+          "stage2Maturity": "ga",
           "stage2ImplementedOperations": [
-            "SecretsManager.GetSecretValue",
-            "SecretsManager.PutSecretValue",
-            "KMS.Encrypt",
-            "KMS.Decrypt"
-          ],
-          "stage2MissingOperations": [
             "SecretsManager.CreateSecret",
+            "SecretsManager.PutSecretValue",
+            "SecretsManager.GetSecretValue",
             "SecretsManager.DeleteSecret",
+            "SSM.PutParameter",
             "SSM.GetParameter",
+            "SSM.DeleteParameter",
+            "KMS.Encrypt",
+            "KMS.Decrypt",
+            "KMS.GenerateDataKey",
+            "KMS.Sign",
+            "KeyVault.SetSecret",
             "KeyVault.GetSecret",
-            "AppConfig.GetConfigurationSetting"
+            "KeyVault.GetKey",
+            "KeyVault.Sign",
+            "KeyVault.GetCertificate",
+            "AppConfig.SetConfigurationSetting",
+            "AppConfig.GetConfigurationSetting",
+            "AppConfig.SetReadOnly",
+            "AppConfig.DeleteConfigurationSetting"
           ],
-          "stage2CoverageNotes": "Preview subset: SecretsKmsBridgeClient implements GetSecretValue, PutSecretValue, KmsEncrypt, KmsDecrypt, plus GKMS/JCS crypto and PrincipalCache; use .nativeClient()/.nativeKmsClient() or Stage 1 sidecar for SSM, Key Vault, and App Configuration."
+          "stage2CoverageNotes": "Full Stage 2 wrappers on SecretsKmsBridgeClient for AWS Secrets Manager, SSM, KMS, Azure Key Vault, and Azure App Configuration (plus restoreSecret, GKMS/JCS crypto, and PrincipalCache); serverless-runtime-shims graduates Stage 1 -> Stage 3 via core."
         },
         "csharp": {
           "packageNames": [
@@ -4663,23 +4675,32 @@
             "new KeyClient(",
             "[Function("
           ],
-          "stage2WrapperPackage": "CloudMigrationBridges.SecretsConfigKms (preview) & CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
+          "stage2WrapperPackage": "CloudMigrationBridges.SecretsConfigKms & CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
           "nativeEscapeHatchType": "Google.Cloud.SecretManager.V1.SecretManagerServiceClient | Google.Cloud.Kms.V1.KeyManagementServiceClient",
-          "stage2Maturity": "preview",
+          "stage2Maturity": "ga",
           "stage2ImplementedOperations": [
-            "SecretsManager.GetSecretValue"
-          ],
-          "stage2MissingOperations": [
-            "SecretsManager.PutSecretValue",
             "SecretsManager.CreateSecret",
+            "SecretsManager.PutSecretValue",
+            "SecretsManager.GetSecretValue",
             "SecretsManager.DeleteSecret",
+            "SSM.PutParameter",
+            "SSM.GetParameter",
+            "SSM.DeleteParameter",
             "KMS.Encrypt",
             "KMS.Decrypt",
-            "SSM.GetParameter",
+            "KMS.GenerateDataKey",
+            "KMS.Sign",
+            "KeyVault.SetSecret",
             "KeyVault.GetSecret",
-            "AppConfig.GetConfigurationSetting"
+            "KeyVault.GetKey",
+            "KeyVault.Sign",
+            "KeyVault.GetCertificate",
+            "AppConfig.SetConfigurationSetting",
+            "AppConfig.GetConfigurationSetting",
+            "AppConfig.SetReadOnly",
+            "AppConfig.DeleteConfigurationSetting"
           ],
-          "stage2CoverageNotes": "Preview subset: SecretsKmsBridgeClient exposes only GetSecretValue plus SecretsKmsCrypto (GKMS/JCS AAD) and PrincipalCache; use .NativeClient/.NativeKmsClient or Stage 1 sidecar for secret writes, KMS Encrypt/Decrypt, SSM, Key Vault, and App Configuration."
+          "stage2CoverageNotes": "Full Stage 2 sync and *Async wrappers on SecretsKmsBridgeClient for AWS Secrets Manager, SSM, KMS, Azure Key Vault, and Azure App Configuration (plus RestoreSecret, GKMS/JCS crypto, and PrincipalCache); serverless-runtime-shims graduates Stage 1 -> Stage 3 via core."
         },
         "go": {
           "packageNames": [
@@ -4707,23 +4728,32 @@
             "azsecrets.NewClient(",
             "azkeys.NewClient("
           ],
-          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/secretskms (preview) & github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
+          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/secretskms & github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
           "nativeEscapeHatchType": "*secretmanager.Client | *kms.KeyManagementClient",
-          "stage2Maturity": "preview",
+          "stage2Maturity": "ga",
           "stage2ImplementedOperations": [
-            "SecretsManager.GetSecretValue",
-            "KMS.Encrypt",
-            "KMS.Decrypt"
-          ],
-          "stage2MissingOperations": [
-            "SecretsManager.PutSecretValue",
             "SecretsManager.CreateSecret",
+            "SecretsManager.PutSecretValue",
+            "SecretsManager.GetSecretValue",
             "SecretsManager.DeleteSecret",
+            "SSM.PutParameter",
             "SSM.GetParameter",
+            "SSM.DeleteParameter",
+            "KMS.Encrypt",
+            "KMS.Decrypt",
+            "KMS.GenerateDataKey",
+            "KMS.Sign",
+            "KeyVault.SetSecret",
             "KeyVault.GetSecret",
-            "AppConfig.GetConfigurationSetting"
+            "KeyVault.GetKey",
+            "KeyVault.Sign",
+            "KeyVault.GetCertificate",
+            "AppConfig.SetConfigurationSetting",
+            "AppConfig.GetConfigurationSetting",
+            "AppConfig.SetReadOnly",
+            "AppConfig.DeleteConfigurationSetting"
           ],
-          "stage2CoverageNotes": "Preview subset: implements GetSecretValue, KMSEncrypt, KMSDecrypt, plus GKMS/JCS crypto and PrincipalCache; use .Native()/.NativeKMS() or Stage 1 sidecar for secret writes, SSM, Key Vault, and App Configuration."
+          "stage2CoverageNotes": "Full Stage 2 wrappers on secretskms.Client for AWS Secrets Manager, SSM, KMS, Azure Key Vault, and Azure App Configuration (plus RestoreSecret, GKMS/JCS crypto, and PrincipalCache); serverless-runtime-shims graduates Stage 1 -> Stage 3 via core."
         }
       },
       "operations": [

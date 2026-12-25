@@ -1,19 +1,21 @@
 # `github.com/mdhedley/cloud-migration-bridges/sdks/go/secretskms`
 
-> **Maturity: Preview** — `Client` currently implements `GetSecretValue`, `KMSEncrypt`, and `KMSDecrypt` alongside `GKMS`/JCS crypto helpers and `PrincipalCache`. Secret writes (`PutSecretValue`, `CreateSecret`, `DeleteSecret`), SSM Parameter Store, Azure Key Vault, and Azure App Configuration methods are **not yet wrapped** in Go — use `client.Native()` (`*secretmanager.Client`), `client.NativeKMS()` (`*kms.KeyManagementClient`), or the Stage 1 Go `secrets-config-kms` sidecar.
-
-Pure-Go Stage 2 **preview** AWS Secrets Manager and AWS KMS wrapper around GCP Secret Manager (`*secretmanager.Client` from `cloud.google.com/go/secretmanager/apiv1`) and Cloud KMS (`*kms.KeyManagementClient` from `cloud.google.com/go/kms/apiv1`).
+Pure-Go Stage 2 **GA** wrapper around GCP Secret Manager (`*secretmanager.Client` from `cloud.google.com/go/secretmanager/apiv1`) and Cloud KMS (`*kms.KeyManagementClient` from `cloud.google.com/go/kms/apiv1`) for AWS Secrets Manager, AWS SSM Parameter Store, AWS KMS, Azure Key Vault, and Azure App Configuration.
 
 - **Repository:** [`https://github.com/mdhedley/cloud-migration-bridges`](https://github.com/mdhedley/cloud-migration-bridges)
 - **License:** Apache-2.0 ([`LICENSE`](../../../LICENSE))
-- **Maturity / Release Status:** **Preview** (`v0.5.0`, currently untagged in git; requires `sdks/go/core` only)
+- **Maturity / Release Status:** **GA** (`v0.5.2`, requires `github.com/mdhedley/cloud-migration-bridges/sdks/go/core v0.5.2`)
 
 ## Capabilities
 
-- `Client` and `NewClient(sm, kmsClient, projectID, cache, opts...)` supporting `GetSecretValue`, `KMSEncrypt`, and `KMSDecrypt` with `X-Goog-Request-Reason` gRPC audit metadata propagation.
-- Secret ARN/path normalization (`NormalizeSecretName`), UTF-16-sorted canonical JSON AAD serialization (`CanonicalAAD`), and `GKMS\x01` ciphertext envelope framing (`WrapGKMS`, `UnwrapGKMS`).
-- HMAC-SHA256-partitioned per-principal caching (`PrincipalCache`, `NewPrincipalCache`, `Get`, `Set`, `InvalidateResource`).
-- `MapError` sentinels (`ErrNotFound`, `ErrDenied`, `ErrBadCipher`, `ErrBusy`), `.Native()` (`*secretmanager.Client`) & `.NativeKMS()` (`*kms.KeyManagementClient`) Stage 3 escape hatches, and `ForAuditActor` / `core.WithAuditActor` propagation.
+All 20 canonical Stage 2 operations across five cloud services with `X-Goog-Request-Reason` gRPC audit metadata propagation (`ForAuditActor` / `core.WithAuditActor`) and `.Native()` / `.NativeKMS()` Stage 3 escape hatches:
+
+- **AWS Secrets Manager:** `CreateSecret`, `PutSecretValue`, `GetSecretValue`, `GetSecretValueWithOptions` (`AWSCURRENT`, `AWSPREVIOUS`, explicit `VersionId`), `DeleteSecret` (recovery-window soft delete or `ForceDeleteWithoutRecovery`), and `RestoreSecret`.
+- **AWS SSM Parameter Store:** `PutParameter` (`String`, `StringList`, `SecureString` with `Overwrite` semantics and `bridge_type` label), `GetParameter` (`PrincipalCache` isolation and `ErrUnsupportedOp` for `SecureString` when `!withDecryption`), and `DeleteParameter`.
+- **AWS KMS:** `KMSEncrypt`, `KMSDecrypt`, `KMSGenerateDataKey` (`AES_256`, `AES_128`), and `KMSSign` (`RAW` SHA-256/384/512 and `DIGEST`), backed by RFC 8785 canonical JSON AAD (`CanonicalAAD`) and `GKMS\x01` envelope framing (`WrapGKMS`, `UnwrapGKMS`).
+- **Azure Key Vault:** `KVSetSecret`, `KVGetSecret`, `KVGetKey`, `KVSign`, and `KVGetCertificate` (with SHA-1 `x5t` thumbprint).
+- **Azure App Configuration:** `SetConfigurationSetting` (with `ifMatchETag` preconditions), `GetConfigurationSetting` (returns `nil, nil` on `ifNoneMatchETag` 304 Not Modified), `SetReadOnly` (read-only lock enforcement), `DeleteConfigurationSetting`, and `AppConfigSecretID`.
+- **Caching & Errors:** HMAC-SHA256-partitioned per-principal caching (`PrincipalCache`, `NewPrincipalCache`, `Get`, `Set`, `SetIfGeneration`, `InvalidateResource`), `NormalizeSecretName`, `ValidateDeleteSecretWindow`, `ResolveSecretVersionRef`, `ParseJSONObjectPayload`, and `MapError` with typed sentinels (`ErrNotFound`, `ErrDenied`, `ErrBadCipher`, `ErrBusy`, `ErrInvalidParam`, `ErrExists`, `ErrConflict`, `ErrPreconditionFailed`, `ErrInvalidRequest`, `ErrUnsupportedOp`).
 
 ## Quick Usage
 
@@ -34,7 +36,7 @@ import (
 func main() {
 	ctx := core.WithAuditActor(context.Background(), core.AuditActor{
 		Actor:  "api-server@example.com",
-		Reason: "decrypt-token",
+		Reason: "rotate-and-sign",
 	})
 
 	sm, err := secretmanager.NewClient(ctx)
@@ -61,6 +63,12 @@ func main() {
 	}
 	_ = val
 
+	param, err := client.GetParameter(ctx, "/prod/db/pass", true)
+	if err != nil {
+		log.Fatal(err)
+	}
+	_ = param
+
 	// Stage 3 escape hatches: access native Secret Manager and Cloud KMS clients directly
 	_, _ = client.Native(), client.NativeKMS()
 }
@@ -68,41 +76,19 @@ func main() {
 
 ## Installation
 
-### Pre-Tag Local Checkout (Untagged `v0.5.0`)
-
-Because `v0.5.0` is untagged and Go ignores `replace` directives inside dependency `go.mod` files, external consumers using a local checkout must include `secretskms` and `core` in a `go.work` workspace or in their own `go.mod` (`secretskms` does **not** require `bridges/pkg/querycore`):
+### Local Checkout / Go Workspace
 
 ```bash
-# Option A: go.work (recommended)
 git clone https://github.com/mdhedley/cloud-migration-bridges.git /path/to/cloud-migration-bridges
 go work init . \
   /path/to/cloud-migration-bridges/sdks/go/core \
   /path/to/cloud-migration-bridges/sdks/go/secretskms
 ```
 
-Run `go build ./...` / `go test ./...` directly against `go.work` (avoid `go mod tidy` pre-tag, as it ignores `go.work` and attempts to fetch untagged modules).
-
-```go
-// Option B: consumer go.mod
-require (
-	github.com/mdhedley/cloud-migration-bridges/sdks/go/core v0.0.0
-	github.com/mdhedley/cloud-migration-bridges/sdks/go/secretskms v0.0.0
-)
-
-replace (
-	github.com/mdhedley/cloud-migration-bridges/sdks/go/core => /path/to/cloud-migration-bridges/sdks/go/core
-	github.com/mdhedley/cloud-migration-bridges/sdks/go/secretskms => /path/to/cloud-migration-bridges/sdks/go/secretskms
-)
-```
-
-After adding the `require` and `replace` blocks to `go.mod`, run `go mod tidy` to populate `go.sum` and transitive dependencies.
-
-### Post-Tag (`v0.5.0`)
-
-Once `sdks/go/core/v0.5.0` and `sdks/go/secretskms/v0.5.0` are published (and relative `replace` directives are removed from the tagged `go.mod`):
+### Tagged Module (`v0.5.2`)
 
 ```bash
-go get github.com/mdhedley/cloud-migration-bridges/sdks/go/secretskms@v0.5.0
+go get github.com/mdhedley/cloud-migration-bridges/sdks/go/secretskms@v0.5.2
 ```
 
 ## Build, GoDoc & Test

@@ -225,7 +225,22 @@ func TestManifestStage2PerLanguageCoverageMetadata(t *testing.T) {
 	if !ok {
 		t.Fatalf("secrets-kms-serverless manifest not loaded")
 	}
-	if sk.SDKIdentifiers.CSharp.Stage2Maturity != "preview" {
-		t.Fatalf("expected secrets-kms-serverless C# stage2Maturity=preview, got %q", sk.SDKIdentifiers.CSharp.Stage2Maturity)
+	for _, lang := range []string{"python", "typescript", "java", "csharp", "go"} {
+		entry, found := sk.SDKIdentifiers.ByLanguage(lang)
+		if !found {
+			t.Fatalf("secrets-kms-serverless missing language %q", lang)
+		}
+		if entry.Stage2Maturity != "ga" {
+			t.Fatalf("expected secrets-kms-serverless %s stage2Maturity=ga, got %q", lang, entry.Stage2Maturity)
+		}
+		if strings.Contains(entry.Stage2WrapperPackage, "(preview)") {
+			t.Fatalf("unexpected (preview) in secrets-kms-serverless %s stage2WrapperPackage: %q", lang, entry.Stage2WrapperPackage)
+		}
+		if len(entry.Stage2MissingOperations) != 0 {
+			t.Fatalf("expected empty secrets-kms-serverless %s stage2MissingOperations, got %v", lang, entry.Stage2MissingOperations)
+		}
+		if len(entry.Stage2ImplementedOperations) < 20 {
+			t.Fatalf("expected >= 20 secrets-kms-serverless %s stage2ImplementedOperations, got %d", lang, len(entry.Stage2ImplementedOperations))
+		}
 	}
 }

@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.charset.StandardCharsets;
 import java.security.InvalidKeyException;
+import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Instant;
@@ -19,6 +20,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 import javax.crypto.Mac;
@@ -131,6 +133,43 @@ public final class SecretsKmsCrypto {
         }
         String gcpId = s.replaceFirst("^/+", "").replace("/", "_--_");
         return new NormalizedName(s, gcpId);
+    }
+
+    public static String appConfigSecretId(String key, String label) {
+        Objects.requireNonNull(key, "key must not be null");
+        String lblPart = (label != null && !label.isEmpty())
+                ? "__lbl__" + encodeAppConfigSegment(label)
+                : "__nolbl__";
+        String sid = "appconfig_--_" + encodeAppConfigSegment(key) + lblPart;
+        if (sid.length() <= 255) {
+            return sid;
+        }
+        try {
+            MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
+            byte[] digest = sha256.digest((key + "\0" + (label == null ? "" : label)).getBytes(StandardCharsets.UTF_8));
+            String hex16 = HexFormat.of().formatHex(digest).substring(0, 16);
+            return sid.substring(0, 230) + "__" + hex16;
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static String encodeAppConfigSegment(String raw) {
+        StringBuilder sb = new StringBuilder(raw.length());
+        for (int i = 0; i < raw.length(); ) {
+            int cp = raw.codePointAt(i);
+            i += Character.charCount(cp);
+            if ((cp >= '0' && cp <= '9')
+                    || (cp >= 'A' && cp <= 'Z')
+                    || (cp >= 'a' && cp <= 'z')
+                    || cp == '-'
+                    || cp == '_') {
+                sb.append((char) cp);
+            } else {
+                sb.append(String.format(Locale.ROOT, "_%02x_", cp));
+            }
+        }
+        return sb.toString();
     }
 
     public static byte[] canonicalAad(Map<String, String> ctx) {

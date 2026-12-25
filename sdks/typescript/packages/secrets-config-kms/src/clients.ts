@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   type AuditActor,
   BridgeClient,
@@ -70,6 +70,20 @@ function isVersionEnabled(ver: { readonly state?: unknown }): boolean {
   return false;
 }
 
+function extractVersionId(verResp: { readonly name?: string | null } | undefined): string {
+  const verName = verResp?.name;
+  return typeof verName === "string" && verName.includes("/versions/")
+    ? verName.slice(verName.lastIndexOf("/versions/") + "/versions/".length)
+    : randomUUID();
+}
+
+function decodePayloadText(raw: unknown): string {
+  if (typeof raw === "string") return raw;
+  if (Buffer.isBuffer(raw)) return raw.toString("utf8");
+  if (raw instanceof Uint8Array) return Buffer.from(raw).toString("utf8");
+  return String(raw ?? "");
+}
+
 export class SecretsManagerClient extends BridgeClient<SecretManagerServiceClient> {
   readonly opts: SecretsBridgeOptions;
   private readonly projectId: string;
@@ -97,6 +111,50 @@ export class SecretsManagerClient extends BridgeClient<SecretManagerServiceClien
       },
       this.scheduledDeletions,
     ) as this;
+  }
+
+  async createSecret(params: {
+    Name: string;
+    SecretString: string;
+    Description?: string;
+  }): Promise<{ ARN: string; Name: string; VersionId: string }> {
+    const callOpts = auditCallOptions(this.buildAuditHeaders({ srcOp: "secretsmanager.CreateSecret" }));
+    const { awsName, gcpId } = normalizeSecretName(params.Name);
+    const parent = `projects/${this.projectId}`;
+    try {
+      await this.native.createSecret(
+        {
+          parent,
+          secretId: gcpId,
+          secret: { replication: { automatic: {} } },
+        },
+        callOpts,
+      );
+    } catch (err) {
+      if (isGrpcAlreadyExists(err)) {
+        throw new SecretsKmsError("ResourceExistsException", `Secret '${awsName}' already exists`, 400);
+      }
+      throw mapSecretManagerError(err);
+    }
+    let verResp: { name?: string | null } | undefined;
+    try {
+      [verResp] = await this.native.addSecretVersion(
+        {
+          parent: `${parent}/secrets/${gcpId}`,
+          payload: { data: Buffer.from(params.SecretString, "utf8") },
+        },
+        callOpts,
+      );
+    } catch (err) {
+      throw mapSecretManagerError(err);
+    }
+    this.scheduledDeletions.delete(awsName);
+    this.cache.invalidateResource("secretsmanager", awsName);
+    return {
+      ARN: `arn:aws:secretsmanager:us-east-1:000000000000:secret:${awsName}-000001`,
+      Name: awsName,
+      VersionId: extractVersionId(verResp),
+    };
   }
 
   async getSecretValue(params: {
@@ -156,7 +214,7 @@ export class SecretsManagerClient extends BridgeClient<SecretManagerServiceClien
     } catch (err) {
       throw mapSecretManagerError(err);
     }
-    const secretStr = Buffer.isBuffer(raw) ? raw.toString("utf8") : String(raw ?? "");
+    const secretStr = decodePayloadText(raw);
     const doc = { Name: awsName, SecretString: secretStr, VersionId: ver, VersionStages: [stage] };
     this.cache.setIfGeneration(principal, "secretsmanager", awsName, doc, gen, variant);
     return doc;
@@ -185,12 +243,7 @@ export class SecretsManagerClient extends BridgeClient<SecretManagerServiceClien
       throw mapSecretManagerError(err);
     }
     this.cache.invalidateResource("secretsmanager", awsName);
-    const verName = verResp?.name;
-    const versionId =
-      typeof verName === "string" && verName.includes("/versions/")
-        ? verName.slice(verName.lastIndexOf("/versions/") + "/versions/".length)
-        : randomUUID();
-    return { Name: awsName, VersionId: versionId };
+    return { Name: awsName, VersionId: extractVersionId(verResp) };
   }
 
   async deleteSecret(params: {
@@ -299,6 +352,25 @@ export class SSMClient extends BridgeClient<SecretManagerServiceClient> {
         if (!params.Overwrite) {
           throw new SecretsKmsError("ParameterAlreadyExists", `Parameter '${params.Name}' already exists`, 400);
         }
+        if (typeof this.native.updateSecret === "function") {
+          try {
+            await this.native.updateSecret(
+              {
+                secret: {
+                  name: `${parent}/secrets/${gcpId}`,
+                  labels: { bridge_type: bridgeType },
+                },
+                updateMask: { paths: ["labels"] },
+              },
+              callOpts,
+            );
+          } catch (updateErr) {
+            // Ignore PERMISSION_DENIED if caller only holds version-add IAM without secret-metadata update.
+            if (!isGrpcPermissionDenied(updateErr)) {
+              throw mapSecretManagerError(updateErr);
+            }
+          }
+        }
       } else {
         throw mapSecretManagerError(err);
       }
@@ -329,7 +401,7 @@ export class SSMClient extends BridgeClient<SecretManagerServiceClient> {
     if (cached) return { ...cached };
     const { gcpId } = normalizeSecretName(`ssm/${params.Name.replace(/^\/+/, "")}`);
     let paramType: SSMParameterType | undefined = this.paramTypes.get(params.Name);
-    if (paramType === undefined && !withDecryption && typeof this.native.getSecret === "function") {
+    if (paramType === undefined && typeof this.native.getSecret === "function") {
       try {
         const [sec] = await this.native.getSecret(
           {
@@ -341,12 +413,15 @@ export class SSMClient extends BridgeClient<SecretManagerServiceClient> {
         if (label === "secure_string") paramType = "SecureString";
         else if (label === "string_list") paramType = "StringList";
         else if (label === "string") paramType = "String";
+        if (paramType !== undefined) {
+          this.paramTypes.set(params.Name, paramType);
+        }
       } catch (err) {
         if (isGrpcNotFound(err)) {
           throw new SecretsKmsError("ParameterNotFound", `Parameter '${params.Name}' not found`, 404);
         }
         // If caller only has version-access IAM without secret-metadata read, fall through to accessSecretVersion.
-        if (grpcErrorCode(err) !== 7) {
+        if (!isGrpcPermissionDenied(err)) {
           throw mapSecretManagerError(err);
         }
       }
@@ -367,8 +442,7 @@ export class SSMClient extends BridgeClient<SecretManagerServiceClient> {
         },
         callOpts,
       );
-      const raw = resp.payload?.data;
-      val = Buffer.isBuffer(raw) ? raw.toString("utf8") : String(raw ?? "");
+      val = decodePayloadText(resp.payload?.data);
     } catch (err) {
       if (isGrpcNotFound(err)) {
         throw new SecretsKmsError("ParameterNotFound", `Parameter '${params.Name}' not found`, 404);
@@ -412,20 +486,24 @@ export class KMSClient extends BridgeClient<KeyManagementServiceClient> {
   async encrypt(params: { KeyId: string; Plaintext: Uint8Array; EncryptionContext?: Record<string, string> }): Promise<{ CiphertextBlob: Buffer; KeyId: string; EncryptionAlgorithm: string }> {
     const callOpts = auditCallOptions(this.buildAuditHeaders({ srcOp: "kms.Encrypt" }));
     const aad = canonicalAad(params.EncryptionContext);
-    const [resp] = await this.native.encrypt(
-      {
-        name: params.KeyId,
-        plaintext: Buffer.from(params.Plaintext),
-        additionalAuthenticatedData: aad,
-      },
-      callOpts,
-    );
-    const ct = Buffer.isBuffer(resp.ciphertext) ? resp.ciphertext : Buffer.from(resp.ciphertext ?? "");
-    return {
-      CiphertextBlob: wrapGkms(params.KeyId, ct),
-      KeyId: params.KeyId,
-      EncryptionAlgorithm: "SYMMETRIC_DEFAULT",
-    };
+    try {
+      const [resp] = await this.native.encrypt(
+        {
+          name: params.KeyId,
+          plaintext: Buffer.from(params.Plaintext),
+          additionalAuthenticatedData: aad,
+        },
+        callOpts,
+      );
+      const ct = Buffer.isBuffer(resp.ciphertext) ? resp.ciphertext : Buffer.from(resp.ciphertext ?? "");
+      return {
+        CiphertextBlob: wrapGkms(params.KeyId, ct),
+        KeyId: params.KeyId,
+        EncryptionAlgorithm: "SYMMETRIC_DEFAULT",
+      };
+    } catch (err) {
+      throw mapKmsError(err);
+    }
   }
 
   async decrypt(params: { CiphertextBlob: Uint8Array; KeyId?: string; EncryptionContext?: Record<string, string> }): Promise<{ Plaintext: Buffer; KeyId: string; KeyMaterialId: string; EncryptionAlgorithm: string }> {
@@ -439,27 +517,241 @@ export class KMSClient extends BridgeClient<KeyManagementServiceClient> {
     }
     const target = params.KeyId ?? keyName;
     const aad = canonicalAad(params.EncryptionContext);
-    const [resp] = await this.native.decrypt(
-      {
-        name: target,
-        ciphertext: rawCt,
-        additionalAuthenticatedData: aad,
-      },
-      callOpts,
-    );
-    const pt = Buffer.isBuffer(resp.plaintext) ? resp.plaintext : Buffer.from(resp.plaintext ?? "");
-    return {
-      Plaintext: pt,
-      KeyId: target,
-      KeyMaterialId: target.split("/").pop() ?? target,
-      EncryptionAlgorithm: "SYMMETRIC_DEFAULT",
-    };
+    try {
+      const [resp] = await this.native.decrypt(
+        {
+          name: target,
+          ciphertext: rawCt,
+          additionalAuthenticatedData: aad,
+        },
+        callOpts,
+      );
+      const pt = Buffer.isBuffer(resp.plaintext) ? resp.plaintext : Buffer.from(resp.plaintext ?? "");
+      return {
+        Plaintext: pt,
+        KeyId: target,
+        KeyMaterialId: target.split("/").pop() ?? target,
+        EncryptionAlgorithm: "SYMMETRIC_DEFAULT",
+      };
+    } catch (err) {
+      throw mapKmsError(err);
+    }
   }
 
   async generateDataKey(params: { KeyId: string; KeySpec?: "AES_256" | "AES_128"; EncryptionContext?: Record<string, string> }): Promise<{ Plaintext: Buffer; CiphertextBlob: Buffer; KeyId: string }> {
     const dek = randomBytes(params.KeySpec === "AES_128" ? 16 : 32);
     const enc = await this.encrypt({ KeyId: params.KeyId, Plaintext: dek, EncryptionContext: params.EncryptionContext });
     return { Plaintext: dek, CiphertextBlob: enc.CiphertextBlob, KeyId: params.KeyId };
+  }
+
+  async sign(params: {
+    KeyId: string;
+    Message: Uint8Array;
+    MessageType?: "RAW" | "DIGEST";
+    SigningAlgorithm?: string;
+  }): Promise<{ KeyId: string; Signature: Buffer; SigningAlgorithm: string }> {
+    const callOpts = auditCallOptions(this.buildAuditHeaders({ srcOp: "kms.Sign" }));
+    const alg = params.SigningAlgorithm ?? "ECDSA_SHA_256";
+    const digestField: "sha256" | "sha384" | "sha512" = alg.includes("512")
+      ? "sha512"
+      : alg.includes("384")
+        ? "sha384"
+        : "sha256";
+    const digestBytes =
+      params.MessageType === "DIGEST"
+        ? Buffer.from(params.Message)
+        : createHash(digestField).update(params.Message).digest();
+    const digest =
+      digestField === "sha512"
+        ? { sha512: digestBytes }
+        : digestField === "sha384"
+          ? { sha384: digestBytes }
+          : { sha256: digestBytes };
+    try {
+      const [resp] = await this.native.asymmetricSign(
+        {
+          name: params.KeyId,
+          digest,
+        },
+        callOpts,
+      );
+      const signature = Buffer.isBuffer(resp.signature) ? resp.signature : Buffer.from(resp.signature ?? "");
+      return {
+        KeyId: params.KeyId,
+        Signature: signature,
+        SigningAlgorithm: alg,
+      };
+    } catch (err) {
+      throw mapKmsError(err);
+    }
+  }
+}
+
+export class KeyVaultError extends SecretsKmsError {
+  constructor(code: string, message: string, statusCode = 400) {
+    super(code, message, statusCode);
+    this.name = "KeyVaultError";
+  }
+}
+
+export class SecretClient extends BridgeClient<SecretManagerServiceClient> {
+  readonly opts: SecretsBridgeOptions;
+  private readonly projectId: string;
+
+  constructor(nativeClient: SecretManagerServiceClient, options: SecretsBridgeOptions = {}) {
+    super(nativeClient, options);
+    this.projectId = resolveProjectId(options.projectId);
+    this.opts = { ...options, projectId: this.projectId, boundAuditActor: this.boundAuditActor };
+  }
+
+  protected override cloneWithActor(actor: Readonly<AuditActor>): this {
+    return new SecretClient(this.native, {
+      ...this.opts,
+      boundAuditActor: actor,
+    }) as this;
+  }
+
+  async setSecret(name: string, value: string): Promise<{ name: string; value: string }> {
+    const callOpts = auditCallOptions(this.buildAuditHeaders({ srcOp: "keyvault.SetSecret" }));
+    const { gcpId } = normalizeSecretName(`kv/${name}`);
+    const parent = `projects/${this.projectId}`;
+    try {
+      await this.native.createSecret(
+        {
+          parent,
+          secretId: gcpId,
+          secret: { replication: { automatic: {} } },
+        },
+        callOpts,
+      );
+    } catch (err) {
+      if (!isGrpcAlreadyExists(err)) {
+        throw mapSecretManagerError(err);
+      }
+    }
+    try {
+      await this.native.addSecretVersion(
+        {
+          parent: `${parent}/secrets/${gcpId}`,
+          payload: { data: Buffer.from(value, "utf8") },
+        },
+        callOpts,
+      );
+    } catch (err) {
+      throw mapSecretManagerError(err);
+    }
+    return { name, value };
+  }
+
+  async getSecret(name: string): Promise<{ name: string; value: string }> {
+    const callOpts = auditCallOptions(this.buildAuditHeaders({ srcOp: "keyvault.GetSecret" }));
+    const { gcpId } = normalizeSecretName(`kv/${name}`);
+    try {
+      const [resp] = await this.native.accessSecretVersion(
+        {
+          name: `projects/${this.projectId}/secrets/${gcpId}/versions/latest`,
+        },
+        callOpts,
+      );
+      return { name, value: decodePayloadText(resp.payload?.data) };
+    } catch (err) {
+      if (isGrpcNotFound(err)) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new KeyVaultError("SecretNotFound", msg, 404);
+      }
+      throw mapSecretManagerError(err);
+    }
+  }
+}
+
+export class KeyClient extends BridgeClient<KeyManagementServiceClient> {
+  readonly opts: BridgeClientOptions;
+
+  constructor(nativeClient: KeyManagementServiceClient, options: BridgeClientOptions = {}) {
+    super(nativeClient, options);
+    this.opts = { ...options, boundAuditActor: this.boundAuditActor };
+  }
+
+  protected override cloneWithActor(actor: Readonly<AuditActor>): this {
+    return new KeyClient(this.native, {
+      ...this.opts,
+      boundAuditActor: actor,
+    }) as this;
+  }
+
+  async sign(keyName: string, digest: Uint8Array): Promise<Buffer> {
+    const callOpts = auditCallOptions(this.buildAuditHeaders({ srcOp: "keyvault.Sign" }));
+    try {
+      const [resp] = await this.native.asymmetricSign(
+        {
+          name: keyName,
+          digest: { sha256: Buffer.from(digest) },
+        },
+        callOpts,
+      );
+      return Buffer.isBuffer(resp.signature) ? resp.signature : Buffer.from(resp.signature ?? "");
+    } catch (err) {
+      if (isGrpcNotFound(err)) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new KeyVaultError("KeyNotFound", msg, 404);
+      }
+      throw mapKmsError(err);
+    }
+  }
+
+  async getKey(keyName: string): Promise<{ name: string; pem: string }> {
+    const callOpts = auditCallOptions(this.buildAuditHeaders({ srcOp: "keyvault.GetKey" }));
+    try {
+      const [pub] = await this.native.getPublicKey({ name: keyName }, callOpts);
+      return { name: keyName, pem: pub.pem ?? "" };
+    } catch (err) {
+      if (isGrpcNotFound(err)) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new KeyVaultError("KeyNotFound", msg, 404);
+      }
+      throw mapKmsError(err);
+    }
+  }
+}
+
+export class CertificateClient extends BridgeClient<SecretManagerServiceClient> {
+  readonly opts: SecretsBridgeOptions;
+  private readonly projectId: string;
+
+  constructor(nativeClient: SecretManagerServiceClient, options: SecretsBridgeOptions = {}) {
+    super(nativeClient, options);
+    this.projectId = resolveProjectId(options.projectId);
+    this.opts = { ...options, projectId: this.projectId, boundAuditActor: this.boundAuditActor };
+  }
+
+  protected override cloneWithActor(actor: Readonly<AuditActor>): this {
+    return new CertificateClient(this.native, {
+      ...this.opts,
+      boundAuditActor: actor,
+    }) as this;
+  }
+
+  async getCertificate(name: string): Promise<{ name: string; cer: Buffer; x5t: Buffer }> {
+    const callOpts = auditCallOptions(this.buildAuditHeaders({ srcOp: "keyvault.GetCertificate" }));
+    const { gcpId } = normalizeSecretName(`cert/${name}`);
+    try {
+      const [resp] = await this.native.accessSecretVersion(
+        {
+          name: `projects/${this.projectId}/secrets/${gcpId}/versions/latest`,
+        },
+        callOpts,
+      );
+      const raw = resp.payload?.data;
+      const cer = Buffer.isBuffer(raw) ? raw : Buffer.from(raw ?? "");
+      const x5t = createHash("sha1").update(cer).digest();
+      return { name, cer, x5t };
+    } catch (err) {
+      if (isGrpcNotFound(err)) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new KeyVaultError("CertificateNotFound", msg, 404);
+      }
+      throw mapSecretManagerError(err);
+    }
   }
 }
 
@@ -491,6 +783,11 @@ function isGrpcAlreadyExists(err: unknown): boolean {
   return code === 6 || (err instanceof Error && err.message.includes("ALREADY_EXISTS"));
 }
 
+function isGrpcPermissionDenied(err: unknown): boolean {
+  const code = grpcErrorCode(err);
+  return code === 7 || (err instanceof Error && err.message.includes("PERMISSION_DENIED"));
+}
+
 function mapSecretManagerError(err: unknown): Error {
   if (err instanceof SecretsKmsError) return err;
   const code = grpcErrorCode(err);
@@ -498,6 +795,17 @@ function mapSecretManagerError(err: unknown): Error {
   if (code === 7) return new SecretsKmsError("AccessDeniedException", msg, 403);
   if (code === 5) return new SecretsKmsError("NotFound", msg, 404);
   if (code === 6) return new SecretsKmsError("AlreadyExists", msg, 409);
+  return err instanceof Error ? err : new Error(msg);
+}
+
+function mapKmsError(err: unknown): Error {
+  if (err instanceof SecretsKmsError) return err;
+  const code = grpcErrorCode(err);
+  const msg = err instanceof Error ? err.message : String(err);
+  if (code === 3) return new SecretsKmsError("InvalidCiphertextException", msg, 400);
+  if (code === 5) return new SecretsKmsError("NotFound", msg, 404);
+  if (code === 7) return new SecretsKmsError("AccessDeniedException", msg, 403);
+  if (code === 9) return new SecretsKmsError("KMSInvalidStateException", msg, 400);
   return err instanceof Error ? err : new Error(msg);
 }
 
