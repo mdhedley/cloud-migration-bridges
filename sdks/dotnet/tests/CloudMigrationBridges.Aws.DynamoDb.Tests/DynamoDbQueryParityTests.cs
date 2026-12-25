@@ -939,9 +939,9 @@ public class DynamoDbQueryParityTests
         }
 
         Assert.Equal(baseSks, await DrainBaseAsync("u1", forward: true));
-        Assert.Equal(baseSks.Reverse().ToArray(), await DrainBaseAsync("u1", forward: false));
+        Assert.Equal(Enumerable.Reverse(baseSks).ToArray(), await DrainBaseAsync("u1", forward: false));
         Assert.Equal(multiSks, await DrainBaseAsync("u2", forward: true));
-        Assert.Equal(multiSks.Reverse().ToArray(), await DrainBaseAsync("u2", forward: false));
+        Assert.Equal(Enumerable.Reverse(multiSks).ToArray(), await DrainBaseAsync("u2", forward: false));
 
         // 2. GSI: ~x~ -> plain and plain -> ~x~ pagination in forward & reverse
         var gsiRows = new (string Pk, string Sk, string Ts)[]
@@ -1389,7 +1389,7 @@ public class DynamoDbQueryParityTests
             {
                 var baseVals = new Dictionary<string, DynamoAttributeValue>(c.ExtraVals) { [":pk"] = DynamoAttributeValue.FromS("u1") };
                 var gsiVals = new Dictionary<string, DynamoAttributeValue>(c.ExtraVals) { [":pk"] = DynamoAttributeValue.FromS("hot tag") };
-                var wantRev = c.WantFwd.Reverse().ToArray();
+                var wantRev = Enumerable.Reverse(c.WantFwd).ToArray();
 
                 foreach (int? lim in new int?[] { null, 1 })
                 {
@@ -1505,7 +1505,7 @@ public class DynamoDbQueryParityTests
         var desc = await client.ExecutePartiQLAsync(
             "SELECT * FROM \"PqlSk\" WHERE \"PK\" = ? ORDER BY \"SK\" DESC",
             [DynamoAttributeValue.FromS("u1")]);
-        Assert.Equal(allSks.Reverse().ToArray(), desc.Select(i => i["SK"].S!).ToArray());
+        Assert.Equal(Enumerable.Reverse(allSks).ToArray(), desc.Select(i => i["SK"].S!).ToArray());
 
         var ltDesc = await client.ExecutePartiQLAsync(
             "SELECT * FROM \"PqlSk\" WHERE \"PK\" = ? AND \"SK\" < 'a2' ORDER BY \"SK\" DESC",
