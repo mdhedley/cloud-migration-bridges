@@ -74,7 +74,7 @@ jobs:
             sdk/cosmos/azure-cosmos/azure/cosmos \
             sdk/servicebus/azure-servicebus/azure/servicebus/_common \
             sdk/eventhub/azure-eventhub/azure/eventhub
-          clone_sparse openai-openapi https://github.com/openai/openai-openapi.git --no-cone '/documented_spec.yml' '/LICENSE*' '/LICENCE*'
+          clone_sparse openai-openapi https://github.com/openai/openai-openapi.git --no-cone '/openapi.json' '/openapi.yaml' '/documented_spec.yml' '/LICENSE*' '/LICENCE*'
           clone_sparse azure-cosmos-dotnet-v3 https://github.com/Azure/azure-cosmos-dotnet-v3.git \
             Microsoft.Azure.Cosmos/Direct/src/ServiceModel/Constants \
             Microsoft.Azure.Cosmos/src/Query/Core \
@@ -104,7 +104,7 @@ jobs:
             --azure-specs-dir "${SPEC_ROOT}/azure-rest-api-specs"
             --cosmos-sdk-dir "${SPEC_ROOT}/azure-sdk-for-python"
             --amqp-sdk-dir "${SPEC_ROOT}/azure-sdk-for-python"
-            --openai-spec-file "${SPEC_ROOT}/openai-openapi/documented_spec.yml"
+            --openai-spec-file "${SPEC_ROOT}/openai-openapi/openapi.json"
             --cosmos-dotnet-dir "${SPEC_ROOT}/azure-cosmos-dotnet-v3"
             --partiql-dir "${SPEC_ROOT}/partiql-lang-kotlin"
             --event-ruler-dir "${SPEC_ROOT}/event-ruler"
