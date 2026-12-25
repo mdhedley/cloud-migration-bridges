@@ -115,6 +115,7 @@ func (h *Handler) handleChangeFeed(ctx context.Context, w http.ResponseWriter, r
 	etag := fmt.Sprintf(`"%d"`, lastLSN)
 	h.recordLSN(lastLSN)
 	setCosmosHeaders(w.Header(), r, "1.00", FormatCosmosSessionToken(lastLSN))
+	w.Header().Set("X-Ms-Alt-Content-Path", cosmosCollAltContentPath(db, schema.ID))
 	w.Header().Set("ETag", etag)
 	w.Header().Set("x-ms-item-count", strconv.Itoa(len(docs)))
 

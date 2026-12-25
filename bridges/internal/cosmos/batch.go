@@ -126,6 +126,7 @@ func (h *Handler) handleTransactionalBatch(ctx context.Context, w http.ResponseW
 	var rbErr *batchRollbackError
 	if errors.As(err, &rbErr) {
 		setCosmosHeaders(w.Header(), r, ComputeRequestCharge(len(body), true, len(ops)), FormatCosmosSessionToken(h.currentLSN()))
+		w.Header().Set("X-Ms-Alt-Content-Path", cosmosCollAltContentPath(db, schema.ID))
 		return writeJSONWithStatus(w, r, rbErr.failedStatus, rbErr.results)
 	}
 	if err != nil {
@@ -177,6 +178,7 @@ func (h *Handler) handleTransactionalBatch(ctx context.Context, w http.ResponseW
 	}
 
 	setCosmosHeaders(w.Header(), r, ComputeRequestCharge(len(body), true, len(ops)), FormatCosmosSessionToken(maxLSN))
+	w.Header().Set("X-Ms-Alt-Content-Path", cosmosCollAltContentPath(db, schema.ID))
 	return writeJSONWithStatus(w, r, http.StatusOK, results)
 }
 

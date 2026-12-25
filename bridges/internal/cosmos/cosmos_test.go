@@ -1160,3 +1160,58 @@ func TestCosmosPostCreateETagIfMatchPutAdvancesETag(t *testing.T) {
 		t.Fatalf("PUT with stale If-Match=%q expected 412, got %d body=%s", etag1, rStale.Code, rStale.Body.String())
 	}
 }
+
+func TestCosmosAltContentPathHeaders(t *testing.T) {
+	p, _, _ := newTestPipeline(t, codec.SchemaModeBilingualNative, OverflowAutoChunk)
+
+	rPostColl := doReq(p, http.MethodPost, "/dbs/shop/colls", map[string]string{
+		"Content-Type": "application/json",
+	}, []byte(`{"id":"orders","partitionKey":{"paths":["/pk"],"kind":"Hash"}}`))
+	if rPostColl.Code != http.StatusCreated {
+		t.Fatalf("POST /dbs/shop/colls expected 201, got %d body=%s", rPostColl.Code, rPostColl.Body.String())
+	}
+	if got := rPostColl.Header().Get("X-Ms-Alt-Content-Path"); got != "dbs/shop" {
+		t.Fatalf("POST /dbs/shop/colls X-Ms-Alt-Content-Path=%q want %q", got, "dbs/shop")
+	}
+
+	rGetColl := doReq(p, http.MethodGet, "/dbs/shop/colls/orders", nil, nil)
+	if rGetColl.Code != http.StatusOK {
+		t.Fatalf("GET /dbs/shop/colls/orders expected 200, got %d", rGetColl.Code)
+	}
+	if got := rGetColl.Header().Get("X-Ms-Alt-Content-Path"); got != "dbs/shop" {
+		t.Fatalf("GET /dbs/shop/colls/orders X-Ms-Alt-Content-Path=%q want %q", got, "dbs/shop")
+	}
+
+	rPostDoc := doReq(p, http.MethodPost, "/dbs/shop/colls/orders/docs", map[string]string{
+		"Content-Type":                 "application/json",
+		"x-ms-documentdb-partitionkey": `["PK-ALT"]`,
+	}, []byte(`{"id":"alt-1","pk":"PK-ALT","val":7}`))
+	if rPostDoc.Code != http.StatusCreated {
+		t.Fatalf("POST /docs expected 201, got %d body=%s", rPostDoc.Code, rPostDoc.Body.String())
+	}
+	if got := rPostDoc.Header().Get("X-Ms-Alt-Content-Path"); got != "dbs/shop/colls/orders" {
+		t.Fatalf("POST /docs X-Ms-Alt-Content-Path=%q want %q", got, "dbs/shop/colls/orders")
+	}
+
+	rGetDoc := doReq(p, http.MethodGet, "/dbs/shop/colls/orders/docs/alt-1", map[string]string{
+		"x-ms-documentdb-partitionkey": `["PK-ALT"]`,
+	}, nil)
+	if rGetDoc.Code != http.StatusOK {
+		t.Fatalf("GET /docs/alt-1 expected 200, got %d", rGetDoc.Code)
+	}
+	if got := rGetDoc.Header().Get("X-Ms-Alt-Content-Path"); got != "dbs/shop/colls/orders" {
+		t.Fatalf("GET /docs/alt-1 X-Ms-Alt-Content-Path=%q want %q", got, "dbs/shop/colls/orders")
+	}
+
+	rQuery := doReq(p, http.MethodPost, "/dbs/shop/colls/orders/docs", map[string]string{
+		"Content-Type":                 "application/query+json",
+		"x-ms-documentdb-isquery":      "True",
+		"x-ms-documentdb-partitionkey": `["PK-ALT"]`,
+	}, []byte(`{"query":"SELECT * FROM c WHERE c.pk = @pk","parameters":[{"name":"@pk","value":"PK-ALT"}]}`))
+	if rQuery.Code != http.StatusOK {
+		t.Fatalf("query expected 200, got %d body=%s", rQuery.Code, rQuery.Body.String())
+	}
+	if got := rQuery.Header().Get("X-Ms-Alt-Content-Path"); got != "dbs/shop/colls/orders" {
+		t.Fatalf("query X-Ms-Alt-Content-Path=%q want %q", got, "dbs/shop/colls/orders")
+	}
+}

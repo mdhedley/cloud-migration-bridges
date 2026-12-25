@@ -12,6 +12,7 @@ writes Markdown + JSON reports.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 import contextlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -30,6 +31,8 @@ import threading
 import time
 from typing import Any
 from urllib.parse import urlsplit
+import urllib.request
+import xml.etree.ElementTree as ET
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CANARY_DIR = Path(__file__).resolve().parent
@@ -933,31 +936,66 @@ def _prepare_unpinned_typescript(src_dir: Path, work_dir: Path) -> Path:
     return dst
 
 
-def _prepare_unpinned_java(src_dir: Path, work_dir: Path) -> Path:
+MAVEN_METADATA_BASES: tuple[str, ...] = (
+    "https://maven-central.storage-download.googleapis.com/maven2",
+    "https://repo1.maven.org/maven2",
+)
+_STABLE_SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+
+
+def _resolve_maven_latest_stable(
+    repo_path: str,
+    major: int,
+    *,
+    repo_bases: tuple[str, ...] = MAVEN_METADATA_BASES,
+    timeout_s: int = 15,
+) -> str:
+    last_err: Exception | None = None
+    for base in repo_bases:
+        url = f"{base.rstrip('/')}/{repo_path.strip('/')}/maven-metadata.xml"
+        try:
+            with urllib.request.urlopen(url, timeout=timeout_s) as resp:
+                xml_bytes = resp.read()
+            root = ET.fromstring(xml_bytes)
+        except Exception as exc:  # noqa: BLE001 — try fallback Maven mirror
+            last_err = exc
+            continue
+        candidates: list[tuple[tuple[int, int, int], str]] = []
+        for elem in root.findall("./versioning/versions/version"):
+            ver = (elem.text or "").strip()
+            m = _STABLE_SEMVER_RE.match(ver)
+            if m and int(m.group(1)) == major:
+                candidates.append(((int(m.group(1)), int(m.group(2)), int(m.group(3))), ver))
+        if candidates:
+            return max(candidates)[1]
+        last_err = RuntimeError(f"No stable {major}.x version found in {url}")
+    raise RuntimeError(f"Failed to resolve latest stable {major}.x version for {repo_path}: {last_err}")
+
+
+def _prepare_unpinned_java(
+    src_dir: Path,
+    work_dir: Path,
+    *,
+    resolver: Callable[[str, int], str] = _resolve_maven_latest_stable,
+) -> Path:
     dst = work_dir / "java"
     shutil.copytree(src_dir, dst, ignore=shutil.ignore_patterns("target"))
     pom_path = dst / "pom.xml"
     pom = pom_path.read_text(encoding="utf-8")
-    pom = re.sub(
-        r"(<aws\.sdk\.version>)([^<]+)(</aws\.sdk\.version>)",
-        r"\g<1>[2.20.0,3.0.0-alpha-0)\3",
-        pom,
+    targets = (
+        ("aws.sdk.version", "software/amazon/awssdk/dynamodb", 2),
+        ("azure.cosmos.version", "com/azure/azure-cosmos", 4),
+        ("azure.servicebus.version", "com/azure/azure-messaging-servicebus", 7),
+        ("azure.storage.blob.version", "com/azure/azure-storage-blob", 12),
     )
-    pom = re.sub(
-        r"(<azure\.cosmos\.version>)([^<]+)(</azure\.cosmos\.version>)",
-        r"\g<1>[4.50.0,5.0.0-alpha-0)\3",
-        pom,
-    )
-    pom = re.sub(
-        r"(<azure\.servicebus\.version>)([^<]+)(</azure\.servicebus\.version>)",
-        r"\g<1>[7.14.0,8.0.0-alpha-0)\3",
-        pom,
-    )
-    pom = re.sub(
-        r"(<azure\.storage\.blob\.version>)([^<]+)(</azure\.storage\.blob\.version>)",
-        r"\g<1>[12.25.0,13.0.0-alpha-0)\3",
-        pom,
-    )
+    for prop, repo_path, major in targets:
+        latest = resolver(repo_path, major)
+        escaped_prop = re.escape(prop)
+        pom = re.sub(
+            rf"(<{escaped_prop}>)([^<]+)(</{escaped_prop}>)",
+            rf"\g<1>{latest}\3",
+            pom,
+        )
     pom_path.write_text(pom, encoding="utf-8")
     return dst
 
@@ -1006,6 +1044,7 @@ def _run_setup_cmd(
     cmd: list[str],
     cwd: Path,
     env: dict[str, str],
+    timeout_s: int = 300,
 ) -> subprocess.CompletedProcess[str]:
     """Run setup/build command capturing combined stdout+stderr for diagnostics."""
     return subprocess.run(
@@ -1016,6 +1055,7 @@ def _run_setup_cmd(
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
+        timeout=timeout_s,
     )
 
 

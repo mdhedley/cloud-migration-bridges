@@ -18,6 +18,7 @@ import threading
 from typing import Any
 import unittest
 from unittest import mock
+import urllib.error
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -530,19 +531,63 @@ class TestCanaryOrchestration(unittest.TestCase):
         self.assertEqual(len(build_cmds), 1)
 
     def test_prepare_unpinned_java_bounds_major_versions(self) -> None:
+        resolved = {
+            ("software/amazon/awssdk/dynamodb", 2): "2.61.7",
+            ("com/azure/azure-cosmos", 4): "4.83.0",
+            ("com/azure/azure-messaging-servicebus", 7): "7.19.2",
+            ("com/azure/azure-storage-blob", 12): "12.37.3",
+        }
         with tempfile.TemporaryDirectory() as td:
             proj = run_canary._prepare_unpinned_java(
                 run_canary.CANARY_DIR / "java",
                 Path(td),
+                resolver=lambda repo_path, major: resolved[(repo_path, major)],
             )
             pom_txt = (proj / "pom.xml").read_text(encoding="utf-8")
-        self.assertIn("<aws.sdk.version>[2.20.0,3.0.0-alpha-0)</aws.sdk.version>", pom_txt)
-        self.assertIn("<azure.cosmos.version>[4.50.0,5.0.0-alpha-0)</azure.cosmos.version>", pom_txt)
-        self.assertIn("<azure.servicebus.version>[7.14.0,8.0.0-alpha-0)</azure.servicebus.version>", pom_txt)
-        self.assertIn(
-            "<azure.storage.blob.version>[12.25.0,13.0.0-alpha-0)</azure.storage.blob.version>",
-            pom_txt,
+        self.assertIn("<aws.sdk.version>2.61.7</aws.sdk.version>", pom_txt)
+        self.assertIn("<azure.cosmos.version>4.83.0</azure.cosmos.version>", pom_txt)
+        self.assertIn("<azure.servicebus.version>7.19.2</azure.servicebus.version>", pom_txt)
+        self.assertIn("<azure.storage.blob.version>12.37.3</azure.storage.blob.version>", pom_txt)
+        for tag in (
+            "aws.sdk.version",
+            "azure.cosmos.version",
+            "azure.servicebus.version",
+            "azure.storage.blob.version",
+        ):
+            self.assertNotIn(f"<{tag}>[", pom_txt)
+
+    def test_resolve_maven_latest_stable_filters_prereleases_and_falls_back(self) -> None:
+        xml_payload = (
+            b"<metadata><versioning><release>12.38.0-beta.1</release><versions>"
+            b"<version>12.37.2</version>"
+            b"<version>12.37.3</version>"
+            b"<version>12.38.0-beta.1</version>"
+            b"<version>13.0.0</version>"
+            b"</versions></versioning></metadata>"
         )
+
+        class _FakeResp:
+            def __enter__(self) -> _FakeResp:
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return
+
+            def read(self) -> bytes:
+                return xml_payload
+
+        calls: list[str] = []
+
+        def _fake_urlopen(url: str, timeout: int = 15) -> _FakeResp:
+            calls.append(url)
+            if len(calls) == 1:
+                raise urllib.error.URLError("mirror down")
+            return _FakeResp()
+
+        with mock.patch("run_canary.urllib.request.urlopen", side_effect=_fake_urlopen):
+            ver = run_canary._resolve_maven_latest_stable("com/azure/azure-storage-blob", 12)
+        self.assertEqual(ver, "12.37.3")
+        self.assertEqual(len(calls), 2)
 
     def test_run_canary_writes_report_and_wire_dump_on_language_failure(self) -> None:
         class _FakeProc:
