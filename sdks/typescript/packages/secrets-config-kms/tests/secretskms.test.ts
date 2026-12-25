@@ -15,6 +15,7 @@ import {
   SecretsKmsError,
   SecretsManagerClient,
   canonicalAad,
+  computeX5tThumbprint,
   normalizeSecretName,
 } from "../src/index.js";
 
@@ -591,7 +592,8 @@ describe("secrets-config-kms Stage 2 SDK", () => {
     const cert = await kvCerts.getCertificate("api-tls");
     expect(cert.name).toBe("api-tls");
     expect(cert.cer).toEqual(certDer);
-    expect(cert.x5t).toEqual(createHash("sha1").update(certDer).digest());
+    // Precomputed 20-byte SHA-1 digest of certDer ("3082010a0282010100deadbeef")
+    expect(cert.x5t).toEqual(Buffer.from("85c2654fc14e816f7e24d9df9d145be8a668fb2e", "hex"));
     expect(smReasons.some((r) => r.includes("actor=kv-cert@corp.com") && r.includes("src=keyvault.GetCertificate"))).toBe(true);
 
     await expect(kvCerts.getCertificate("missing-cert")).rejects.toSatisfy((err: unknown) => {
@@ -832,5 +834,52 @@ describe("secrets-config-kms Stage 2 SDK", () => {
     const smClient = new SecretsManagerClient(fakeSm, { projectId: "prod-proj" });
     const smResp = await smClient.getSecretValue({ SecretId: "uint8-secret" });
     expect(smResp["SecretString"]).toBe("uint8-payload-value");
+  });
+
+  it("computes FIPS 180-4 / RFC 3174 SHA-1 x5t thumbprints across standard vectors and padding boundaries", () => {
+    const vectors: Array<{ label: string; input: Uint8Array; expectedHex: string }> = [
+      {
+        label: "empty",
+        input: Buffer.alloc(0),
+        expectedHex: "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+      },
+      {
+        label: "abc",
+        input: Buffer.from("abc", "utf8"),
+        expectedHex: "a9993e364706816aba3e25717850c26c9cd0d89d",
+      },
+      {
+        label: "448-bit RFC 3174 multi-block boundary",
+        input: Buffer.from("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", "utf8"),
+        expectedHex: "84983e441c3bd26ebaae4aa1f95129e5e54670f1",
+      },
+      {
+        label: "55-byte single-block padding boundary (0x80)",
+        input: Buffer.alloc(55, 0x80),
+        expectedHex: "31792935405f75ca6a9af2280f3cba26fde11c85",
+      },
+      {
+        label: "56-byte two-block padding boundary (0x80)",
+        input: Buffer.alloc(56, 0x80),
+        expectedHex: "416a603b399ddd4c9482b30c7fd75e217c03664f",
+      },
+      {
+        label: "64-byte full-block boundary (0xff)",
+        input: Buffer.alloc(64, 0xff),
+        expectedHex: "ffc6261e487efa8c7442069f71acfc4aa826993d",
+      },
+      {
+        label: "non-zero byteOffset Uint8Array subarray",
+        input: Uint8Array.from([0x00, 0x61, 0x62, 0x63, 0xff]).subarray(1, 4),
+        expectedHex: "a9993e364706816aba3e25717850c26c9cd0d89d",
+      },
+    ];
+
+    for (const { label, input, expectedHex } of vectors) {
+      const digest = computeX5tThumbprint(input);
+      expect(Buffer.isBuffer(digest), label).toBe(true);
+      expect(digest, label).toHaveLength(20);
+      expect(digest.toString("hex"), label).toBe(expectedHex);
+    }
   });
 });

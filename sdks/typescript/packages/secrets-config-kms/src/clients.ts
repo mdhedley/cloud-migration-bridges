@@ -9,6 +9,7 @@ import { type SecretManagerServiceClient } from "@google-cloud/secret-manager";
 import {
   appConfigSecretId,
   canonicalAad,
+  computeX5tThumbprint,
   normalizeSecretName,
   PrincipalCache,
   resolveSecretVersionRef,
@@ -743,7 +744,7 @@ export class CertificateClient extends BridgeClient<SecretManagerServiceClient> 
       );
       const raw = resp.payload?.data;
       const cer = Buffer.isBuffer(raw) ? raw : Buffer.from(raw ?? "");
-      const x5t = createHash("sha1").update(cer).digest();
+      const x5t = computeX5tThumbprint(cer);
       return { name, cer, x5t };
     } catch (err) {
       if (isGrpcNotFound(err)) {
