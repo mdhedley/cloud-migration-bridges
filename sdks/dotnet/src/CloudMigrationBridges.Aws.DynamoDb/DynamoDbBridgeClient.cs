@@ -1,3 +1,6 @@
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using CloudMigrationBridges.Core;
 using Google.Api.Gax.Grpc;
@@ -101,6 +104,7 @@ public sealed record DynamoDbBridgeOptions
     public FirestoreDb? FirestoreDb { get; init; }
     public IDocumentStoreBackend? Backend { get; init; }
     public bool StrictItemLimit { get; init; } = true;
+    public IReadOnlyDictionary<string, IReadOnlyDictionary<string, object?>>? TableSchemas { get; init; }
 }
 
 public sealed record TransactPutRequest(
@@ -108,14 +112,17 @@ public sealed record TransactPutRequest(
     IReadOnlyDictionary<string, DynamoAttributeValue> Item,
     string? ConditionExpression = null,
     IReadOnlyDictionary<string, string>? ExpressionAttributeNames = null,
-    IReadOnlyDictionary<string, DynamoAttributeValue>? ExpressionAttributeValues = null);
+    IReadOnlyDictionary<string, DynamoAttributeValue>? ExpressionAttributeValues = null,
+    IReadOnlyDictionary<string, object?>? TableSchema = null);
 
 public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
 {
+    private const string IndexDocDelim = "!~!";
     private static readonly AsyncLocal<string?> CurrentReason = new();
     private readonly IDocumentStoreBackend _backend;
     private readonly bool _strictItemLimit;
     private readonly Dictionary<string, string> _txTokens;
+    private readonly ConcurrentDictionary<string, IReadOnlyDictionary<string, object?>> _tableSchemas;
 
     public static string? CurrentRequestReason => CurrentReason.Value;
 
@@ -123,14 +130,15 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
     public string DatabaseId { get; }
 
     public DynamoDbBridgeClient(DynamoDbBridgeOptions? options = null)
-        : this(options ?? new DynamoDbBridgeOptions(), BuildFirestore(options ?? new DynamoDbBridgeOptions()), null)
+        : this(options ?? new DynamoDbBridgeOptions(), BuildFirestore(options ?? new DynamoDbBridgeOptions()), null, null)
     {
     }
 
     private DynamoDbBridgeClient(
         DynamoDbBridgeOptions options,
         FirestoreDb firestore,
-        Dictionary<string, string>? sharedTokens)
+        Dictionary<string, string>? sharedTokens,
+        ConcurrentDictionary<string, IReadOnlyDictionary<string, object?>>? sharedSchemas)
         : base(
             firestore,
             options.SchemaMode ?? SchemaModeExtensions.FromEnvironment(),
@@ -141,6 +149,24 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
         _strictItemLimit = options.StrictItemLimit;
         _backend = options.Backend ?? new FirestoreBackend(firestore);
         _txTokens = sharedTokens ?? new Dictionary<string, string>();
+        if (sharedSchemas is not null)
+        {
+            _tableSchemas = sharedSchemas;
+        }
+        else
+        {
+            _tableSchemas = new ConcurrentDictionary<string, IReadOnlyDictionary<string, object?>>(StringComparer.Ordinal);
+            if (options.TableSchemas is not null)
+            {
+                foreach (var (k, v) in options.TableSchemas)
+                {
+                    if (!string.IsNullOrWhiteSpace(k) && v is not null)
+                    {
+                        _tableSchemas[k] = v;
+                    }
+                }
+            }
+        }
     }
 
     public static CallSettings CreateAuditCallSettings() =>
@@ -182,9 +208,27 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
                 FirestoreDb = NativeClient,
                 Backend = _backend,
                 StrictItemLimit = _strictItemLimit,
+                TableSchemas = _tableSchemas,
             },
             NativeClient,
-            _txTokens);
+            _txTokens,
+            _tableSchemas);
+    }
+
+    public void SetTableSchema(string tableName, IReadOnlyDictionary<string, object?>? schema)
+    {
+        if (string.IsNullOrWhiteSpace(tableName))
+        {
+            throw new ValidationException("TableName cannot be empty");
+        }
+        if (schema is null)
+        {
+            _tableSchemas.TryRemove(tableName, out _);
+        }
+        else
+        {
+            _tableSchemas[tableName] = schema;
+        }
     }
 
     private async Task<T> WithAuditReasonAsync<T>(string op, string table, Func<Task<T>> action)
@@ -209,27 +253,39 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
         string? conditionExpression = null,
         CancellationToken ct = default,
         IReadOnlyDictionary<string, string>? expressionAttributeNames = null,
-        IReadOnlyDictionary<string, DynamoAttributeValue>? expressionAttributeValues = null)
+        IReadOnlyDictionary<string, DynamoAttributeValue>? expressionAttributeValues = null,
+        IReadOnlyDictionary<string, object?>? tableSchema = null)
     {
+        if (string.IsNullOrWhiteSpace(tableName)) throw new ValidationException("TableName cannot be empty");
         if (item is null || item.Count == 0) throw new ValidationException("Item cannot be empty");
-        var id = DocIdForKey(ExtractKey(item));
+        var resolvedSchema = ResolveExplicitOrRegisteredSchema(tableName, tableSchema);
+        var id = DocIdForItemOrKey(item, resolvedSchema, isFullItem: true);
         var fields = DynamoDbCodec.ItemToDocumentFields(item, SchemaMode, _strictItemLimit);
+        bool hasIndexes = HasIndexes(resolvedSchema);
+        if (conditionExpression is not null)
+        {
+            ValidateConditionExpression(conditionExpression, expressionAttributeNames, expressionAttributeValues);
+        }
         await WithAuditReasonAsync<object?>("PutItem", tableName, async () =>
         {
-            if (conditionExpression is not null)
+            if (conditionExpression is not null || hasIndexes)
             {
-                ValidateConditionExpression(conditionExpression, expressionAttributeNames, expressionAttributeValues);
                 await _backend.RunTransactionAsync<object?>(async tx =>
                 {
                     var existing = await tx.GetAsync(tableName, id, ct).ConfigureAwait(false);
                     var existingItem = existing is null ? null : DynamoDbCodec.DocumentFieldsToItem(existing);
-                    if (!EvaluateConditionExpression(conditionExpression, existingItem, expressionAttributeNames, expressionAttributeValues))
+                    if (conditionExpression is not null
+                        && !EvaluateConditionExpression(conditionExpression, existingItem, expressionAttributeNames, expressionAttributeValues))
                     {
                         throw new ConditionalCheckFailedException(
                             "The conditional request failed",
                             existingItem);
                     }
                     tx.Set(tableName, id, fields);
+                    if (hasIndexes)
+                    {
+                        SyncIndexesInTx(tx, resolvedSchema!, tableName, id, existingItem, item);
+                    }
                     return null;
                 }, ct).ConfigureAwait(false);
             }
@@ -244,9 +300,12 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
     public async Task<Dictionary<string, DynamoAttributeValue>?> GetItemAsync(
         string tableName,
         IReadOnlyDictionary<string, DynamoAttributeValue> key,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IReadOnlyDictionary<string, object?>? tableSchema = null)
     {
-        var id = DocIdForKey(key);
+        if (string.IsNullOrWhiteSpace(tableName)) throw new ValidationException("TableName cannot be empty");
+        var resolvedSchema = ResolveExplicitOrRegisteredSchema(tableName, tableSchema);
+        var id = DocIdForItemOrKey(key, resolvedSchema, isFullItem: false);
         return await WithAuditReasonAsync("GetItem", tableName, async () =>
         {
             var fields = await _backend.GetAsync(tableName, id, ct).ConfigureAwait(false);
@@ -260,23 +319,35 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
         CancellationToken ct = default,
         string? conditionExpression = null,
         IReadOnlyDictionary<string, string>? expressionAttributeNames = null,
-        IReadOnlyDictionary<string, DynamoAttributeValue>? expressionAttributeValues = null)
+        IReadOnlyDictionary<string, DynamoAttributeValue>? expressionAttributeValues = null,
+        IReadOnlyDictionary<string, object?>? tableSchema = null)
     {
-        var id = DocIdForKey(key);
+        if (string.IsNullOrWhiteSpace(tableName)) throw new ValidationException("TableName cannot be empty");
+        var resolvedSchema = ResolveExplicitOrRegisteredSchema(tableName, tableSchema);
+        var id = DocIdForItemOrKey(key, resolvedSchema, isFullItem: false);
+        bool hasIndexes = HasIndexes(resolvedSchema);
+        if (conditionExpression is not null)
+        {
+            ValidateConditionExpression(conditionExpression, expressionAttributeNames, expressionAttributeValues);
+        }
         await WithAuditReasonAsync<object?>("DeleteItem", tableName, async () =>
         {
-            if (conditionExpression is not null)
+            if (conditionExpression is not null || hasIndexes)
             {
-                ValidateConditionExpression(conditionExpression, expressionAttributeNames, expressionAttributeValues);
                 await _backend.RunTransactionAsync<object?>(async tx =>
                 {
                     var existing = await tx.GetAsync(tableName, id, ct).ConfigureAwait(false);
                     var existingItem = existing is null ? null : DynamoDbCodec.DocumentFieldsToItem(existing);
-                    if (!EvaluateConditionExpression(conditionExpression, existingItem, expressionAttributeNames, expressionAttributeValues))
+                    if (conditionExpression is not null
+                        && !EvaluateConditionExpression(conditionExpression, existingItem, expressionAttributeNames, expressionAttributeValues))
                     {
                         throw new ConditionalCheckFailedException("The conditional request failed", existingItem);
                     }
                     tx.Delete(tableName, id);
+                    if (hasIndexes)
+                    {
+                        SyncIndexesInTx(tx, resolvedSchema!, tableName, id, existingItem, newItem: null);
+                    }
                     return null;
                 }, ct).ConfigureAwait(false);
             }
@@ -286,6 +357,81 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
             }
             return null;
         }).ConfigureAwait(false);
+    }
+
+    public async Task<Dictionary<string, DynamoAttributeValue>?> UpdateItemAsync(
+        string tableName,
+        IReadOnlyDictionary<string, DynamoAttributeValue> key,
+        string updateExpression,
+        string? conditionExpression = null,
+        IReadOnlyDictionary<string, string>? expressionAttributeNames = null,
+        IReadOnlyDictionary<string, DynamoAttributeValue>? expressionAttributeValues = null,
+        string? returnValues = null,
+        string? returnValuesOnConditionCheckFailure = null,
+        IReadOnlyDictionary<string, object?>? tableSchema = null,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(tableName)) throw new ValidationException("TableName cannot be empty");
+        if (key is null || key.Count == 0) throw new ValidationException("Key cannot be empty");
+
+        string rv = string.IsNullOrWhiteSpace(returnValues) ? "NONE" : returnValues.Trim().ToUpperInvariant();
+        if (rv is not ("NONE" or "ALL_OLD" or "UPDATED_OLD" or "ALL_NEW" or "UPDATED_NEW"))
+        {
+            throw new ValidationException($"Invalid ReturnValues '{returnValues}'");
+        }
+        string rvFail = string.IsNullOrWhiteSpace(returnValuesOnConditionCheckFailure)
+            ? "NONE"
+            : returnValuesOnConditionCheckFailure.Trim().ToUpperInvariant();
+        if (rvFail is not ("NONE" or "ALL_OLD"))
+        {
+            throw new ValidationException($"Invalid ReturnValuesOnConditionCheckFailure '{returnValuesOnConditionCheckFailure}'");
+        }
+
+        var plan = DynamoDbUpdateExpression.Parse(updateExpression, expressionAttributeNames, expressionAttributeValues);
+        IReadOnlyDictionary<string, string>? condNames = null;
+        IReadOnlyDictionary<string, DynamoAttributeValue>? condValues = null;
+        if (!string.IsNullOrWhiteSpace(conditionExpression))
+        {
+            condNames = SubsetNames(conditionExpression, expressionAttributeNames);
+            condValues = SubsetValues(conditionExpression, expressionAttributeValues);
+            ValidateConditionExpression(conditionExpression, condNames, condValues);
+        }
+        DynamoDbUpdateExpression.ValidateAliasesUsed(
+            expressionAttributeNames,
+            expressionAttributeValues,
+            conditionExpression,
+            updateExpression);
+
+        var resolvedSchema = ResolveExplicitOrRegisteredSchema(tableName, tableSchema);
+        ValidateNoKeyMutation(plan, resolvedSchema, key);
+        var docId = DocIdForItemOrKey(key, resolvedSchema, isFullItem: false);
+        bool hasIndexes = HasIndexes(resolvedSchema);
+
+        return await WithAuditReasonAsync("UpdateItem", tableName, () =>
+            _backend.RunTransactionAsync(async tx =>
+            {
+                var existing = await tx.GetAsync(tableName, docId, ct).ConfigureAwait(false);
+                var oldItem = existing is null ? null : DynamoDbCodec.DocumentFieldsToItem(existing);
+                if (!string.IsNullOrWhiteSpace(conditionExpression)
+                    && !EvaluateConditionExpression(conditionExpression, oldItem, condNames, condValues))
+                {
+                    throw new ConditionalCheckFailedException(
+                        "The conditional request failed",
+                        rvFail == "ALL_OLD" ? oldItem : null);
+                }
+
+                var baseItem = oldItem is not null
+                    ? oldItem
+                    : DynamoDbUpdateExpression.DeepCloneItem(key);
+                var outcome = DynamoDbUpdateExpression.Apply(baseItem, plan, _strictItemLimit);
+                var fields = DynamoDbCodec.ItemToDocumentFields(outcome.NewItem, SchemaMode, _strictItemLimit);
+                tx.Set(tableName, docId, fields);
+                if (hasIndexes)
+                {
+                    SyncIndexesInTx(tx, resolvedSchema!, tableName, docId, oldItem, outcome.NewItem);
+                }
+                return SelectUpdateReturnAttributes(rv, oldItem, outcome.NewItem, outcome.UpdatedTopAttrs);
+            }, ct)).ConfigureAwait(false);
     }
 
     public async Task<QueryPageResult> QueryAsync(
@@ -358,7 +504,9 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
         IReadOnlyDictionary<string, string>? expressionAttributeNames = null,
         IReadOnlyDictionary<string, DynamoAttributeValue>? expressionAttributeValues = null,
         int? limit = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IReadOnlyDictionary<string, object?>? tableSchema = null,
+        string? indexName = null)
     {
         var page = await ScanPageAsync(
             tableName,
@@ -366,8 +514,8 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
             projectionExpression: null,
             expressionAttributeNames,
             expressionAttributeValues,
-            tableSchema: null,
-            indexName: null,
+            tableSchema,
+            indexName,
             exclusiveStartKey: null,
             limit,
             select: null,
@@ -391,7 +539,11 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
         bool isScan,
         CancellationToken ct)
     {
-        var resolvedSchema = ResolveTableSchema(tableName, tableSchema, keyConditionExpression, exclusiveStartKey);
+        var resolvedSchema = ResolveTableSchema(
+            tableName,
+            ResolveExplicitOrRegisteredSchema(tableName, tableSchema),
+            keyConditionExpression,
+            exclusiveStartKey);
         int maxScanDocs = BridgeQueryKernel.MaxResidualScanDocsFromEnv();
         int? fetchLimit = ComputeFetchLimit(limit, maxScanDocs);
 
@@ -465,7 +617,7 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
             && string.IsNullOrEmpty(startAfter)
             && exclusiveStartKey is { Count: > 0 })
         {
-            startAfter = DocIdForKeyWithSchema(exclusiveStartKey, resolvedSchema);
+            startAfter = CursorDocIdForSchema(exclusiveStartKey, resolvedSchema, indexName);
         }
         bool descending = !isScan && (string.IsNullOrEmpty(keyConditionExpression) ? !scanForward : baseKr.Descending);
         var effectiveKr = new QueryKeyRange(
@@ -481,9 +633,14 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
 
         bool skFallback = !isScan && string.Equals(pushdown.FallbackReason, "unsupported_sk_hex_range", StringComparison.Ordinal);
         QueryKeyRange? supX = !isScan && pushdown.SupplementalXRange is not null
-            ? pushdown.SupplementalXRange with { Collection = collectionName }
+            ? pushdown.SupplementalXRange with { Collection = collectionName, Limit = 0 }
             : null;
+        if (supX is null && !isScan && !skFallback)
+        {
+            supX = SynthesizeSupplementalXRange(baseKr, collectionName, resolvedSchema, indexName, descending);
+        }
 
+        string? skName = SortKeyNameForSchema(resolvedSchema, indexName);
         List<DocumentEntry> rawEntries;
         bool rangeHasMore;
         if (skFallback)
@@ -494,23 +651,100 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
             rawEntries = sr.Docs.ToList();
             rangeHasMore = sr.HasMore;
         }
+        else if (supX is not null)
+        {
+            bool needCursorPagedPrimary = exclusiveStartKey is { Count: > 0 }
+                && limit.HasValue
+                && string.IsNullOrEmpty(effectiveKr.StartAfter);
+
+            List<DocumentEntry> primaryDocs;
+            bool primaryHasMore;
+            if (!needCursorPagedPrimary)
+            {
+                var primary = await _backend.ScanRangeAsync(collectionName, effectiveKr, fetchLimit, ct).ConfigureAwait(false);
+                primaryDocs = primary.Docs.ToList();
+                primaryHasMore = primary.HasMore;
+            }
+            else
+            {
+                primaryDocs = new List<DocumentEntry>();
+                primaryHasMore = false;
+                var curKr = effectiveKr;
+                string cursorIdForLoop = CursorDocIdForSchema(exclusiveStartKey!, resolvedSchema, indexName);
+                DynamoAttributeValue? eskSkForLoop = skName is not null && exclusiveStartKey!.TryGetValue(skName, out var tmpEskSk)
+                    ? tmpEskSk
+                    : null;
+                int survivingAfterCursor = 0;
+                while (true)
+                {
+                    int? stepCap = fetchLimit;
+                    if (maxScanDocs > 0)
+                    {
+                        int remaining = (maxScanDocs + 1) - primaryDocs.Count;
+                        if (remaining <= 0)
+                        {
+                            primaryHasMore = true;
+                            break;
+                        }
+                        stepCap = stepCap.HasValue ? Math.Min(stepCap.Value, remaining) : remaining;
+                    }
+                    var chunk = await _backend.ScanRangeAsync(collectionName, curKr, stepCap, ct).ConfigureAwait(false);
+                    if (chunk.Docs.Count == 0)
+                    {
+                        primaryHasMore = false;
+                        break;
+                    }
+                    primaryDocs.AddRange(chunk.Docs);
+                    foreach (var d in chunk.Docs)
+                    {
+                        var it = DynamoDbCodec.DocumentFieldsToItem(d.Fields);
+                        if (ItemMatchesKey(it, exclusiveStartKey!)) continue;
+                        if (eskSkForLoop is not null && skName is not null && it.TryGetValue(skName, out var itSk))
+                        {
+                            int cmp = CompareScalarAv(itSk, eskSkForLoop);
+                            bool after = scanForward
+                                ? cmp > 0 || (cmp == 0 && string.CompareOrdinal(d.Id, cursorIdForLoop) > 0)
+                                : cmp < 0 || (cmp == 0 && string.CompareOrdinal(d.Id, cursorIdForLoop) < 0);
+                            if (after) survivingAfterCursor++;
+                        }
+                        else
+                        {
+                            survivingAfterCursor++;
+                        }
+                    }
+                    bool moreInRange = chunk.HasMore || (stepCap.HasValue && chunk.Docs.Count == stepCap.Value);
+                    if (!moreInRange)
+                    {
+                        primaryHasMore = false;
+                        break;
+                    }
+                    if (survivingAfterCursor >= limit!.Value + 1)
+                    {
+                        primaryHasMore = true;
+                        break;
+                    }
+                    if (maxScanDocs > 0 && primaryDocs.Count > maxScanDocs)
+                    {
+                        primaryHasMore = true;
+                        break;
+                    }
+                    curKr = curKr with { StartAfter = chunk.Docs[^1].Id };
+                }
+            }
+
+            int? xCap = maxScanDocs > 0 ? maxScanDocs + 1 : null;
+            var extra = await _backend.ScanRangeAsync(collectionName, supX, xCap, ct).ConfigureAwait(false);
+            rangeHasMore = primaryHasMore || extra.HasMore;
+            var byId = new Dictionary<string, DocumentEntry>(StringComparer.Ordinal);
+            foreach (var e in primaryDocs) byId[e.Id] = e;
+            foreach (var e in extra.Docs) byId[e.Id] = e;
+            rawEntries = byId.Values.ToList();
+        }
         else
         {
             var primary = await _backend.ScanRangeAsync(collectionName, effectiveKr, fetchLimit, ct).ConfigureAwait(false);
             rangeHasMore = primary.HasMore;
-            if (supX is not null)
-            {
-                var extra = await _backend.ScanRangeAsync(collectionName, supX, fetchLimit, ct).ConfigureAwait(false);
-                rangeHasMore = primary.HasMore || extra.HasMore;
-                var byId = new Dictionary<string, DocumentEntry>(StringComparer.Ordinal);
-                foreach (var e in primary.Docs) byId[e.Id] = e;
-                foreach (var e in extra.Docs) byId[e.Id] = e;
-                rawEntries = byId.Values.ToList();
-            }
-            else
-            {
-                rawEntries = primary.Docs.ToList();
-            }
+            rawEntries = primary.Docs.ToList();
         }
 
         try
@@ -528,7 +762,6 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
             entries = FilterEntriesByExpr(entries, keyConditionExpression, expressionAttributeNames, expressionAttributeValues, maxScanDocs);
         }
 
-        string? skName = SortKeyNameForSchema(resolvedSchema, indexName);
         if (!isScan && (skFallback || supX is not null))
         {
             entries = entries.OrderBy(e => e, Comparer<DocumentEntry>.Create((a, b) =>
@@ -556,7 +789,7 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
                 }
                 else if (supX is not null && skName is not null && exclusiveStartKey.TryGetValue(skName, out var eskSk))
                 {
-                    string cursorId = DocIdForKeyWithSchema(exclusiveStartKey, resolvedSchema);
+                    string cursorId = CursorDocIdForSchema(exclusiveStartKey, resolvedSchema, indexName);
                     entries = entries.Where(e =>
                     {
                         var it = DynamoDbCodec.DocumentFieldsToItem(e.Fields);
@@ -664,31 +897,76 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
         string statement,
         IReadOnlyList<DynamoAttributeValue>? parameters = null,
         CancellationToken ct = default,
-        string? tableName = null)
+        string? tableName = null,
+        IReadOnlyDictionary<string, object?>? tableSchema = null)
     {
         if (string.IsNullOrWhiteSpace(statement))
         {
             throw new ValidationException("PartiQL statement cannot be empty");
         }
 
-        var compiled = CompilePartiQL(statement, parameters);
+        string hintedTable = !string.IsNullOrEmpty(tableName) ? tableName : ExtractPartiQLTableName(statement);
+        var resolvedSchema = ResolveExplicitOrRegisteredSchema(hintedTable, tableSchema);
+        var compiled = CompilePartiQL(statement, parameters, resolvedSchema);
         string resolvedTable = !string.IsNullOrEmpty(tableName)
             ? tableName
             : (!string.IsNullOrEmpty(compiled.PushdownPlan.Query.Collection)
                 ? compiled.PushdownPlan.Query.Collection
-                : ExtractPartiQLTableName(statement));
+                : hintedTable);
         if (string.IsNullOrEmpty(resolvedTable))
         {
             throw new ValidationException("PartiQL statement missing table name");
         }
 
-        return await WithAuditReasonAsync("ExecuteStatement", resolvedTable, async () =>
+        string auditTable = !string.IsNullOrEmpty(hintedTable) ? hintedTable : resolvedTable;
+        return await WithAuditReasonAsync("ExecuteStatement", auditTable, async () =>
         {
             int maxScanDocs = BridgeQueryKernel.MaxResidualScanDocsFromEnv();
             int? capRead = maxScanDocs > 0 ? maxScanDocs + 1 : null;
-            var emptyKr = new QueryKeyRange(resolvedTable, "", "", "", "", "", "", 0, false);
-            var scanned = await _backend.ScanRangeAsync(resolvedTable, emptyKr, capRead, ct).ConfigureAwait(false);
-            var rawDocs = scanned.Docs.Select(d => d.Fields).ToList();
+            var baseKr = compiled.PushdownPlan.Query.KeyRange;
+            string scanCollection = !string.IsNullOrEmpty(baseKr.Collection)
+                ? baseKr.Collection
+                : (!string.IsNullOrEmpty(compiled.PushdownPlan.Query.Collection)
+                    ? compiled.PushdownPlan.Query.Collection
+                    : resolvedTable);
+            bool skFallback = string.Equals(compiled.PushdownPlan.FallbackReason, "unsupported_sk_hex_range", StringComparison.Ordinal);
+            string? partiqlIndexName = ResolveIndexNameForCollection(resolvedSchema, resolvedTable, scanCollection);
+            var scanKr = resolvedSchema is not null
+                ? (skFallback
+                    ? new QueryKeyRange(scanCollection, baseKr.PrefixId, "", "", "", "", "", 0, false)
+                    : new QueryKeyRange(scanCollection, baseKr.PrefixId, baseKr.StartAt, baseKr.AfterId, baseKr.StartAfter, baseKr.EndAt, baseKr.EndBefore, 0, baseKr.Descending))
+                : new QueryKeyRange(scanCollection, "", "", "", "", "", "", 0, false);
+            QueryKeyRange? supX = resolvedSchema is not null && !skFallback && compiled.PushdownPlan.SupplementalXRange is not null
+                ? compiled.PushdownPlan.SupplementalXRange with { Collection = scanCollection, Limit = 0 }
+                : null;
+            if (supX is null && resolvedSchema is not null && !skFallback)
+            {
+                supX = SynthesizeSupplementalXRange(baseKr, scanCollection, resolvedSchema, partiqlIndexName, baseKr.Descending);
+            }
+
+            var scanned = await _backend.ScanRangeAsync(scanCollection, scanKr, capRead, ct).ConfigureAwait(false);
+            IReadOnlyList<DocumentEntry> mergedEntries;
+            if (supX is not null)
+            {
+                var extra = await _backend.ScanRangeAsync(scanCollection, supX, capRead, ct).ConfigureAwait(false);
+                var byId = new Dictionary<string, DocumentEntry>(StringComparer.Ordinal);
+                foreach (var e in scanned.Docs) byId[e.Id] = e;
+                foreach (var e in extra.Docs) byId[e.Id] = e;
+                mergedEntries = byId.Values.ToList();
+            }
+            else
+            {
+                mergedEntries = scanned.Docs;
+            }
+            try
+            {
+                BridgeQueryKernel.EnforceResidualScanCeiling(mergedEntries.Count, maxScanDocs);
+            }
+            catch (BridgeQueryException ex)
+            {
+                throw MapKernelException(ex);
+            }
+            var rawDocs = mergedEntries.Select(d => d.Fields).ToList();
             var items = new List<Dictionary<string, DynamoAttributeValue>>(rawDocs.Count);
             var wireDocs = new List<IReadOnlyDictionary<string, object?>>(rawDocs.Count);
             foreach (var doc in rawDocs)
@@ -715,6 +993,21 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
                 throw MapKernelException(ex);
             }
 
+            var orderBy = compiled.PushdownPlan.Query.OrderBy.Count > 0
+                ? compiled.PushdownPlan.Query.OrderBy
+                : ParsePartiQLOrderBy(statement);
+            if (orderBy.Count > 0 && matchedIdx.Length > 1)
+            {
+                var rows = new List<(string Id, Dictionary<string, DynamoAttributeValue> Item, int OrigIdx)>(matchedIdx.Length);
+                for (int i = 0; i < matchedIdx.Length; i++)
+                {
+                    int idx = matchedIdx[i];
+                    rows.Add((mergedEntries[idx].Id, items[idx], i));
+                }
+                SortPartiQLRows(rows, orderBy);
+                return rows.Select(r => r.Item).ToList();
+            }
+
             var matched = new List<Dictionary<string, DynamoAttributeValue>>(matchedIdx.Length);
             foreach (int idx in matchedIdx)
             {
@@ -731,6 +1024,7 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
     {
         foreach (var p in puts)
         {
+            if (string.IsNullOrWhiteSpace(p.TableName)) throw new ValidationException("TableName cannot be empty");
             if (p.Item is null || p.Item.Count == 0) throw new ValidationException("Item cannot be empty");
             if (!string.IsNullOrWhiteSpace(p.ConditionExpression))
             {
@@ -757,10 +1051,17 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
             {
                 var reasons = new List<CancellationReason>();
                 var failed = false;
-                var writes = new List<(string Table, string Id, Dictionary<string, object?> Fields)>();
+                var writes = new List<(
+                    string Table,
+                    string Id,
+                    Dictionary<string, object?> Fields,
+                    IReadOnlyDictionary<string, object?>? Schema,
+                    IReadOnlyDictionary<string, DynamoAttributeValue>? OldItem,
+                    IReadOnlyDictionary<string, DynamoAttributeValue> NewItem)>();
                 foreach (var p in puts)
                 {
-                    var id = DocIdForKey(ExtractKey(p.Item));
+                    var resolvedSchema = ResolveExplicitOrRegisteredSchema(p.TableName, p.TableSchema);
+                    var id = DocIdForItemOrKey(p.Item, resolvedSchema, isFullItem: true);
                     var existing = await tx.GetAsync(p.TableName, id, ct).ConfigureAwait(false);
                     var existingItem = existing is null ? null : DynamoDbCodec.DocumentFieldsToItem(existing);
                     if (!EvaluateConditionExpression(p.ConditionExpression, existingItem, p.ExpressionAttributeNames, p.ExpressionAttributeValues))
@@ -771,14 +1072,24 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
                     else
                     {
                         reasons.Add(new CancellationReason("None"));
-                        writes.Add((p.TableName, id, DynamoDbCodec.ItemToDocumentFields(p.Item, SchemaMode, _strictItemLimit)));
+                        writes.Add((
+                            p.TableName,
+                            id,
+                            DynamoDbCodec.ItemToDocumentFields(p.Item, SchemaMode, _strictItemLimit),
+                            resolvedSchema,
+                            existingItem,
+                            p.Item));
                     }
                 }
                 if (failed) throw new TransactionCanceledException("Transaction cancelled", reasons);
 
-                foreach (var (t, id, fields) in writes)
+                foreach (var (t, id, fields, schema, oldItem, newItem) in writes)
                 {
                     tx.Set(t, id, fields);
+                    if (HasIndexes(schema))
+                    {
+                        SyncIndexesInTx(tx, schema!, t, id, oldItem, newItem);
+                    }
                 }
                 return null;
             }, ct).ConfigureAwait(false)).ConfigureAwait(false);
@@ -821,9 +1132,10 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
 
     public static QueryCompileResult CompilePartiQL(
         string statement,
-        IReadOnlyList<DynamoAttributeValue>? parameters = null)
+        IReadOnlyList<DynamoAttributeValue>? parameters = null,
+        IReadOnlyDictionary<string, object?>? tableSchema = null)
     {
-        var reqFields = new List<BatchField>(3)
+        var reqFields = new List<BatchField>(4)
         {
             new("dialect", BatchValue.FromString("ddb-partiql")),
             new("query", BatchValue.FromString(statement)),
@@ -831,6 +1143,10 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
         if (parameters is { Count: > 0 })
         {
             reqFields.Add(new("params", BatchValue.FromArray(parameters.Select(p => BatchValue.FromClrObject(p.ToWireMap())).ToArray())));
+        }
+        if (tableSchema is { Count: > 0 })
+        {
+            reqFields.Add(new("tableSchema", BatchValue.FromClrObject(tableSchema)));
         }
         try
         {
@@ -945,24 +1261,501 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
         return dict;
     }
 
-    private static string ExtractPartiQLTableName(string statement)
+    private enum PartiQLTokKind
     {
-        var idx = statement.IndexOf("FROM", StringComparison.OrdinalIgnoreCase);
-        if (idx < 0) return string.Empty;
-        string rest = statement[(idx + 4)..].TrimStart();
-        if (rest.StartsWith('"'))
+        Ident,
+        DoubleQuoted,
+        SingleQuoted,
+        Punct,
+    }
+
+    private readonly record struct PartiQLTok(PartiQLTokKind Kind, string Value);
+
+    private static List<PartiQLTok> TokenizePartiQLForRouting(string statement)
+    {
+        var tokens = new List<PartiQLTok>();
+        if (string.IsNullOrEmpty(statement)) return tokens;
+        int i = 0;
+        int n = statement.Length;
+        while (i < n)
         {
-            int end = rest.IndexOf('"', 1);
-            if (end > 1)
+            char c = statement[i];
+            if (char.IsWhiteSpace(c))
             {
-                string full = rest[1..end];
-                int dot = full.IndexOf('.', StringComparison.Ordinal);
-                return dot > 0 ? full[..dot] : full;
+                i++;
+                continue;
+            }
+            if (c == '\'')
+            {
+                i++;
+                var sb = new StringBuilder();
+                while (i < n)
+                {
+                    if (statement[i] == '\'')
+                    {
+                        if (i + 1 < n && statement[i + 1] == '\'')
+                        {
+                            sb.Append('\'');
+                            i += 2;
+                            continue;
+                        }
+                        i++;
+                        break;
+                    }
+                    sb.Append(statement[i]);
+                    i++;
+                }
+                tokens.Add(new PartiQLTok(PartiQLTokKind.SingleQuoted, sb.ToString()));
+            }
+            else if (c == '"')
+            {
+                i++;
+                var sb = new StringBuilder();
+                while (i < n)
+                {
+                    if (statement[i] == '"')
+                    {
+                        if (i + 1 < n && statement[i + 1] == '"')
+                        {
+                            sb.Append('"');
+                            i += 2;
+                            continue;
+                        }
+                        i++;
+                        break;
+                    }
+                    sb.Append(statement[i]);
+                    i++;
+                }
+                tokens.Add(new PartiQLTok(PartiQLTokKind.DoubleQuoted, sb.ToString()));
+            }
+            else if (char.IsLetter(c) || c == '_')
+            {
+                int start = i;
+                i++;
+                while (i < n && (char.IsLetterOrDigit(statement[i]) || statement[i] is '_' or '-'))
+                {
+                    i++;
+                }
+                tokens.Add(new PartiQLTok(PartiQLTokKind.Ident, statement[start..i]));
+            }
+            else if (char.IsDigit(c))
+            {
+                int start = i;
+                i++;
+                while (i < n && char.IsDigit(statement[i]))
+                {
+                    i++;
+                }
+                tokens.Add(new PartiQLTok(PartiQLTokKind.Punct, statement[start..i]));
+            }
+            else
+            {
+                tokens.Add(new PartiQLTok(PartiQLTokKind.Punct, statement.Substring(i, 1)));
+                i++;
             }
         }
-        int ws = 0;
-        while (ws < rest.Length && !char.IsWhiteSpace(rest[ws]) && rest[ws] is not ('.' or ';')) ws++;
-        return ws > 0 ? rest[..ws] : string.Empty;
+        return tokens;
+    }
+
+    private static string ExtractPartiQLTableName(string statement)
+    {
+        var tokens = TokenizePartiQLForRouting(statement);
+        if (tokens.Count == 0) return string.Empty;
+
+        string targetKeyword = "FROM";
+        if (tokens[0].Kind == PartiQLTokKind.Ident)
+        {
+            if (tokens[0].Value.Equals("INSERT", StringComparison.OrdinalIgnoreCase))
+            {
+                targetKeyword = "INTO";
+            }
+            else if (tokens[0].Value.Equals("UPDATE", StringComparison.OrdinalIgnoreCase))
+            {
+                if (tokens.Count > 1 && tokens[1].Kind is PartiQLTokKind.DoubleQuoted or PartiQLTokKind.Ident)
+                {
+                    return TrimUnquotedTableDot(tokens[1]);
+                }
+                return string.Empty;
+            }
+        }
+
+        for (int i = 0; i < tokens.Count - 1; i++)
+        {
+            if (tokens[i].Kind == PartiQLTokKind.Ident
+                && tokens[i].Value.Equals(targetKeyword, StringComparison.OrdinalIgnoreCase))
+            {
+                var next = tokens[i + 1];
+                if (next.Kind is PartiQLTokKind.DoubleQuoted or PartiQLTokKind.Ident)
+                {
+                    return TrimUnquotedTableDot(next);
+                }
+                return string.Empty;
+            }
+        }
+        return string.Empty;
+
+        static string TrimUnquotedTableDot(PartiQLTok tok)
+        {
+            if (tok.Kind == PartiQLTokKind.DoubleQuoted)
+            {
+                int dot = tok.Value.IndexOf('.', StringComparison.Ordinal);
+                return dot > 0 ? tok.Value[..dot] : tok.Value;
+            }
+            return tok.Value;
+        }
+    }
+
+    private static IReadOnlyList<QuerySortClause> ParsePartiQLOrderBy(string statement)
+    {
+        var tokens = TokenizePartiQLForRouting(statement);
+        if (tokens.Count < 3) return Array.Empty<QuerySortClause>();
+
+        int i = 0;
+        bool found = false;
+        for (; i < tokens.Count - 1; i++)
+        {
+            if (tokens[i].Kind == PartiQLTokKind.Ident
+                && tokens[i].Value.Equals("ORDER", StringComparison.OrdinalIgnoreCase)
+                && tokens[i + 1].Kind == PartiQLTokKind.Ident
+                && tokens[i + 1].Value.Equals("BY", StringComparison.OrdinalIgnoreCase))
+            {
+                i += 2;
+                found = true;
+                break;
+            }
+        }
+        if (!found || i >= tokens.Count) return Array.Empty<QuerySortClause>();
+
+        var clauses = new List<QuerySortClause>();
+        while (i < tokens.Count)
+        {
+            if (tokens[i].Kind == PartiQLTokKind.Punct && tokens[i].Value == ";")
+            {
+                break;
+            }
+            if (tokens[i].Kind is not (PartiQLTokKind.Ident or PartiQLTokKind.DoubleQuoted))
+            {
+                break;
+            }
+            var pathBuilder = new StringBuilder(tokens[i].Value);
+            i++;
+            while (i < tokens.Count)
+            {
+                if (tokens[i].Kind == PartiQLTokKind.Punct && tokens[i].Value == "." && i + 1 < tokens.Count
+                    && tokens[i + 1].Kind is PartiQLTokKind.Ident or PartiQLTokKind.DoubleQuoted)
+                {
+                    pathBuilder.Append('.').Append(tokens[i + 1].Value);
+                    i += 2;
+                }
+                else if (tokens[i].Kind == PartiQLTokKind.Punct && tokens[i].Value == "["
+                    && i + 2 < tokens.Count
+                    && tokens[i + 1].Kind == PartiQLTokKind.Punct
+                    && int.TryParse(tokens[i + 1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out _)
+                    && tokens[i + 2].Kind == PartiQLTokKind.Punct && tokens[i + 2].Value == "]")
+                {
+                    pathBuilder.Append('[').Append(tokens[i + 1].Value).Append(']');
+                    i += 3;
+                }
+                else
+                {
+                    break;
+                }
+            }
+            bool desc = false;
+            if (i < tokens.Count && tokens[i].Kind == PartiQLTokKind.Ident)
+            {
+                if (tokens[i].Value.Equals("DESC", StringComparison.OrdinalIgnoreCase))
+                {
+                    desc = true;
+                    i++;
+                }
+                else if (tokens[i].Value.Equals("ASC", StringComparison.OrdinalIgnoreCase))
+                {
+                    i++;
+                }
+            }
+            clauses.Add(new QuerySortClause(pathBuilder.ToString(), desc));
+            if (i < tokens.Count && tokens[i].Kind == PartiQLTokKind.Punct && tokens[i].Value == ",")
+            {
+                i++;
+                continue;
+            }
+            break;
+        }
+        return clauses;
+    }
+
+    private static void SortPartiQLRows(
+        List<(string Id, Dictionary<string, DynamoAttributeValue> Item, int OrigIdx)> rows,
+        IReadOnlyList<QuerySortClause> orderBy)
+    {
+        rows.Sort((a, b) =>
+        {
+            foreach (var cl in orderBy)
+            {
+                bool hasA = TryResolveAttributePath(a.Item, cl.Path, out var va);
+                bool hasB = TryResolveAttributePath(b.Item, cl.Path, out var vb);
+                int cmp;
+                if (!hasA && !hasB)
+                {
+                    cmp = 0;
+                }
+                else if (!hasA)
+                {
+                    cmp = -1;
+                }
+                else if (!hasB)
+                {
+                    cmp = 1;
+                }
+                else
+                {
+                    cmp = ComparePartiQLValues(va!, vb!);
+                }
+                if (cmp != 0)
+                {
+                    return cl.Descending ? -cmp : cmp;
+                }
+            }
+            int idCmp = string.CompareOrdinal(a.Id, b.Id);
+            return idCmp != 0 ? idCmp : a.OrigIdx.CompareTo(b.OrigIdx);
+        });
+    }
+
+    private static bool TryResolveAttributePath(
+        IReadOnlyDictionary<string, DynamoAttributeValue> item,
+        string path,
+        out DynamoAttributeValue? value)
+    {
+        if (item.TryGetValue(path, out value)) return true;
+        value = null;
+        if (string.IsNullOrEmpty(path)) return false;
+
+        int i = 0;
+        int n = path.Length;
+        DynamoAttributeValue? cur = null;
+        bool isFirst = true;
+        while (i < n)
+        {
+            if (path[i] == '[')
+            {
+                int close = path.IndexOf(']', i + 1);
+                if (close <= i + 1 || cur is null || cur.Type != DynamoAttributeType.L || cur.L is null)
+                {
+                    value = null;
+                    return false;
+                }
+                if (!int.TryParse(path[(i + 1)..close], NumberStyles.None, CultureInfo.InvariantCulture, out int listIdx)
+                    || listIdx < 0 || listIdx >= cur.L.Count)
+                {
+                    value = null;
+                    return false;
+                }
+                cur = cur.L[listIdx];
+                i = close + 1;
+                if (i < n && path[i] == '.') i++;
+                continue;
+            }
+
+            int nextSep = path.IndexOfAny(['.', '['], i);
+            string attr = nextSep >= 0 ? path[i..nextSep] : path[i..];
+            if (isFirst)
+            {
+                if (!item.TryGetValue(attr, out cur))
+                {
+                    value = null;
+                    return false;
+                }
+                isFirst = false;
+            }
+            else
+            {
+                if (cur is null || cur.Type != DynamoAttributeType.M || cur.M is null || !cur.M.TryGetValue(attr, out cur))
+                {
+                    value = null;
+                    return false;
+                }
+            }
+            if (nextSep < 0)
+            {
+                break;
+            }
+            i = path[nextSep] == '.' ? nextSep + 1 : nextSep;
+        }
+        value = cur;
+        return cur is not null;
+    }
+
+    private static int ComparePartiQLValues(DynamoAttributeValue a, DynamoAttributeValue b)
+    {
+        if (a.Type == b.Type)
+        {
+            switch (a.Type)
+            {
+                case DynamoAttributeType.S:
+                case DynamoAttributeType.N:
+                case DynamoAttributeType.B:
+                    return CompareScalarAv(a, b);
+                case DynamoAttributeType.Bool:
+                    return Nullable.Compare(a.Bool, b.Bool);
+                case DynamoAttributeType.Null:
+                    return 0;
+            }
+        }
+        int ra = AvTypeRank(a);
+        int rb = AvTypeRank(b);
+        if (ra != rb) return ra.CompareTo(rb);
+        return string.CompareOrdinal(a.Type.ToString(), b.Type.ToString());
+
+        static int AvTypeRank(DynamoAttributeValue av) => av.Type switch
+        {
+            DynamoAttributeType.Null => 0,
+            DynamoAttributeType.Bool => 1,
+            DynamoAttributeType.N => 2,
+            DynamoAttributeType.S => 3,
+            DynamoAttributeType.B => 4,
+            DynamoAttributeType.L => 5,
+            DynamoAttributeType.M => 6,
+            DynamoAttributeType.Ss => 7,
+            DynamoAttributeType.Ns => 8,
+            DynamoAttributeType.Bs => 9,
+            _ => 10,
+        };
+    }
+
+    private static string? ResolveIndexNameForCollection(
+        IReadOnlyDictionary<string, object?>? schema,
+        string tableName,
+        string collectionName)
+    {
+        if (schema is null || string.IsNullOrEmpty(collectionName) || !collectionName.StartsWith("__idx__", StringComparison.Ordinal))
+        {
+            return null;
+        }
+        foreach (string? candidateTable in new[] { TryGetFieldString(schema, "name"), tableName })
+        {
+            if (string.IsNullOrEmpty(candidateTable)) continue;
+            string prefix = $"__idx__{candidateTable}__";
+            if (collectionName.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                return collectionName[prefix.Length..];
+            }
+        }
+        return null;
+    }
+
+    private static string? SortKeyTypeForSchema(IReadOnlyDictionary<string, object?>? schema, string? indexName)
+    {
+        if (schema is null) return null;
+        if (!string.IsNullOrEmpty(indexName))
+        {
+            var idx = TryGetIndexSpec(schema, indexName);
+            return idx is null ? null : TryGetSchemaAttrType(idx, "sk");
+        }
+        return TryGetSchemaAttrType(schema, "sk");
+    }
+
+    private static QueryKeyRange? SynthesizeSupplementalXRange(
+        QueryKeyRange baseKr,
+        string collectionName,
+        IReadOnlyDictionary<string, object?>? resolvedSchema,
+        string? indexName,
+        bool descending)
+    {
+        if (string.IsNullOrEmpty(baseKr.PrefixId)) return null;
+        if (resolvedSchema is not null)
+        {
+            string? skName = SortKeyNameForSchema(resolvedSchema, indexName);
+            if (string.IsNullOrEmpty(skName)) return null;
+            string? skType = SortKeyTypeForSchema(resolvedSchema, indexName);
+            if (!string.IsNullOrEmpty(skType) && !string.Equals(skType, "S", StringComparison.Ordinal))
+            {
+                return null;
+            }
+        }
+
+        int idxBase = baseKr.PrefixId.IndexOf("#~#", StringComparison.Ordinal);
+        int idxGsi = baseKr.PrefixId.IndexOf(IndexDocDelim, StringComparison.Ordinal);
+        bool hasIndex;
+        string pkPrefix;
+        if (idxGsi >= 0 && (idxBase < 0 || idxGsi < idxBase))
+        {
+            hasIndex = true;
+            pkPrefix = baseKr.PrefixId[..(idxGsi + IndexDocDelim.Length)];
+        }
+        else if (idxBase >= 0)
+        {
+            hasIndex = false;
+            pkPrefix = baseKr.PrefixId[..(idxBase + 3)];
+        }
+        else
+        {
+            return null;
+        }
+
+        string xPrefix = pkPrefix + "~x~";
+        if (baseKr.PrefixId.StartsWith(xPrefix, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        string prefixRem = baseKr.PrefixId[pkPrefix.Length..];
+        if (hasIndex && prefixRem.Contains(IndexDocDelim, StringComparison.Ordinal))
+        {
+            // Exact index SK = :val point query: "<pk>!~!<encSk>!~!"
+            return null;
+        }
+        if (!string.IsNullOrEmpty(baseKr.StartAt) && string.Equals(baseKr.StartAt, baseKr.EndAt, StringComparison.Ordinal))
+        {
+            // Exact base-table SK = :val point query
+            return null;
+        }
+
+        if (prefixRem.Length > 0)
+        {
+            string hexPfx = Convert.ToHexString(Encoding.UTF8.GetBytes(prefixRem)).ToLowerInvariant();
+            return new QueryKeyRange(collectionName, xPrefix + hexPfx, "", "", "", "", "", 0, descending);
+        }
+
+        if (string.Equals(baseKr.EndBefore, pkPrefix + "~", StringComparison.Ordinal))
+        {
+            string xStartAt = EncodePlainBound(baseKr.StartAt, pkPrefix, xPrefix, hasIndex);
+            string xAfterId = EncodePlainBound(baseKr.AfterId, pkPrefix, xPrefix, hasIndex);
+            return new QueryKeyRange(collectionName, xPrefix, xStartAt, xAfterId, "", "", "", 0, descending);
+        }
+
+        if (!string.IsNullOrEmpty(baseKr.EndBefore))
+        {
+            string xEndBefore = EncodePlainBound(baseKr.EndBefore, pkPrefix, xPrefix, hasIndex);
+            return new QueryKeyRange(collectionName, xPrefix, "", "", "", "", xEndBefore, 0, descending);
+        }
+
+        if (!string.IsNullOrEmpty(baseKr.EndAt))
+        {
+            string xStartAt = EncodePlainBound(baseKr.StartAt, pkPrefix, xPrefix, hasIndex);
+            string xEndAt = EncodePlainBound(baseKr.EndAt, pkPrefix, xPrefix, hasIndex);
+            return new QueryKeyRange(collectionName, xPrefix, xStartAt, "", "", xEndAt, "", 0, descending);
+        }
+
+        return null;
+
+        static string EncodePlainBound(string fullBound, string pkPrefix, string xPrefix, bool hasIndex)
+        {
+            if (string.IsNullOrEmpty(fullBound) || !fullBound.StartsWith(pkPrefix, StringComparison.Ordinal))
+            {
+                return string.Empty;
+            }
+            string seg = fullBound[pkPrefix.Length..];
+            string suffix = string.Empty;
+            const string indexEndSuffix = IndexDocDelim + "\uf8ff";
+            if (hasIndex && seg.EndsWith(indexEndSuffix, StringComparison.Ordinal))
+            {
+                seg = seg[..^indexEndSuffix.Length];
+                suffix = indexEndSuffix;
+            }
+            return xPrefix + Convert.ToHexString(Encoding.UTF8.GetBytes(seg)).ToLowerInvariant() + suffix;
+        }
     }
 
     private static DynamoDbBridgeException MapKernelException(BridgeQueryException ex)
@@ -1080,17 +1873,98 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
         };
     }
 
+    private IReadOnlyDictionary<string, object?>? ResolveExplicitOrRegisteredSchema(
+        string? tableName,
+        IReadOnlyDictionary<string, object?>? explicitSchema)
+    {
+        if (explicitSchema is { Count: > 0 }) return explicitSchema;
+        if (!string.IsNullOrEmpty(tableName) && _tableSchemas.TryGetValue(tableName, out var registered) && registered is { Count: > 0 })
+        {
+            return registered;
+        }
+        return null;
+    }
+
+    private static string DocIdForItemOrKey(
+        IReadOnlyDictionary<string, DynamoAttributeValue> itemOrKey,
+        IReadOnlyDictionary<string, object?>? schema,
+        bool isFullItem)
+    {
+        if (itemOrKey is null || itemOrKey.Count == 0)
+        {
+            throw new ValidationException(isFullItem ? "Item cannot be empty" : "Key cannot be empty");
+        }
+        if (schema is not null && TryGetSchemaAttrName(schema, "pk") is string pkName)
+        {
+            if (!itemOrKey.TryGetValue(pkName, out var pkVal))
+            {
+                throw new ValidationException($"Missing partition key attribute '{pkName}'");
+            }
+            ValidateKeyAttrType(pkVal, TryGetSchemaAttrType(schema, "pk"), pkName);
+            string encPk = EncodeKey(pkVal, false);
+            if (TryGetSchemaAttrName(schema, "sk") is string skName)
+            {
+                if (!itemOrKey.TryGetValue(skName, out var skVal))
+                {
+                    throw new ValidationException($"Missing sort key attribute '{skName}'");
+                }
+                ValidateKeyAttrType(skVal, TryGetSchemaAttrType(schema, "sk"), skName);
+                return $"{encPk}#~#{EncodeKey(skVal, true)}";
+            }
+            return encPk;
+        }
+        return isFullItem ? DocIdForKey(ExtractKey(itemOrKey)) : DocIdForKey(itemOrKey);
+    }
+
+    private static void ValidateKeyAttrType(DynamoAttributeValue av, string? expectedType, string attrName)
+    {
+        if (string.IsNullOrEmpty(expectedType)) return;
+        if (!MatchesKeyType(av, expectedType))
+        {
+            throw new ValidationException($"Key attribute '{attrName}' type {av.Type} does not match schema type '{expectedType}'");
+        }
+    }
+
+    private static bool MatchesKeyType(DynamoAttributeValue av, string expectedType) => expectedType switch
+    {
+        "S" => av.Type == DynamoAttributeType.S,
+        "N" => av.Type == DynamoAttributeType.N,
+        "B" => av.Type == DynamoAttributeType.B,
+        _ => false,
+    };
+
+    private static string CursorDocIdForSchema(
+        IReadOnlyDictionary<string, DynamoAttributeValue> exclusiveStartKey,
+        IReadOnlyDictionary<string, object?>? schema,
+        string? indexName)
+    {
+        string baseDocId = DocIdForKeyWithSchema(exclusiveStartKey, schema);
+        if (string.IsNullOrEmpty(indexName) || schema is null)
+        {
+            return baseDocId;
+        }
+        var idxSpec = TryGetIndexSpec(schema, indexName);
+        if (idxSpec is null)
+        {
+            return baseDocId;
+        }
+        var (idxDocId, ok) = ComputeIndexDocId(idxSpec, exclusiveStartKey, baseDocId);
+        if (!ok || string.IsNullOrEmpty(idxDocId))
+        {
+            throw new ValidationException($"Invalid ExclusiveStartKey for index {indexName}");
+        }
+        return idxDocId;
+    }
+
     private static string DocIdForKeyWithSchema(
         IReadOnlyDictionary<string, DynamoAttributeValue> key,
         IReadOnlyDictionary<string, object?>? schema)
     {
-        if (schema is not null && schema.TryGetValue("pk", out var pkObj) && pkObj is IReadOnlyDictionary<string, object?> pkSpec
-            && pkSpec.TryGetValue("name", out var pkNameObj) && pkNameObj is string pkName
+        if (schema is not null && TryGetSchemaAttrName(schema, "pk") is string pkName
             && key.TryGetValue(pkName, out var pkVal))
         {
             string encPk = EncodeKey(pkVal, false);
-            if (schema.TryGetValue("sk", out var skObj) && skObj is IReadOnlyDictionary<string, object?> skSpec
-                && skSpec.TryGetValue("name", out var skNameObj) && skNameObj is string skName
+            if (TryGetSchemaAttrName(schema, "sk") is string skName
                 && key.TryGetValue(skName, out var skVal))
             {
                 return $"{encPk}#~#{EncodeKey(skVal, true)}";
@@ -1098,6 +1972,218 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
             return encPk;
         }
         return DocIdForKey(key);
+    }
+
+    private static void ValidateNoKeyMutation(
+        DynamoDbUpdateExpression.UpdatePlan plan,
+        IReadOnlyDictionary<string, object?>? schema,
+        IReadOnlyDictionary<string, DynamoAttributeValue> key)
+    {
+        var keyNames = new HashSet<string>(StringComparer.Ordinal);
+        if (schema is not null)
+        {
+            if (TryGetSchemaAttrName(schema, "pk") is string pkName) keyNames.Add(pkName);
+            if (TryGetSchemaAttrName(schema, "sk") is string skName) keyNames.Add(skName);
+        }
+        if (keyNames.Count == 0)
+        {
+            foreach (var k in key.Keys) keyNames.Add(k);
+        }
+
+        void CheckPath(IReadOnlyList<DynamoDbUpdateExpression.PathSeg> p)
+        {
+            if (p.Count > 0 && !p[0].IsIndex && keyNames.Contains(p[0].Attr))
+            {
+                throw new ValidationException($"Cannot update primary key attribute: {p[0].Attr}");
+            }
+        }
+
+        foreach (var s in plan.Sets) CheckPath(s.Path);
+        foreach (var r in plan.Removes) CheckPath(r);
+        foreach (var a in plan.Adds) CheckPath(a.Path);
+        foreach (var d in plan.Deletes) CheckPath(d.Path);
+    }
+
+    private static Dictionary<string, DynamoAttributeValue>? SelectUpdateReturnAttributes(
+        string returnValues,
+        Dictionary<string, DynamoAttributeValue>? oldItem,
+        Dictionary<string, DynamoAttributeValue> newItem,
+        HashSet<string> updatedTopAttrs)
+    {
+        switch (returnValues)
+        {
+            case "ALL_OLD":
+                return oldItem;
+            case "ALL_NEW":
+                return newItem;
+            case "UPDATED_OLD":
+                if (oldItem is null) return null;
+                var uOld = new Dictionary<string, DynamoAttributeValue>(StringComparer.Ordinal);
+                foreach (var attr in updatedTopAttrs)
+                {
+                    if (oldItem.TryGetValue(attr, out var v)) uOld[attr] = v;
+                }
+                return uOld.Count > 0 ? uOld : null;
+            case "UPDATED_NEW":
+                var uNew = new Dictionary<string, DynamoAttributeValue>(StringComparer.Ordinal);
+                foreach (var attr in updatedTopAttrs)
+                {
+                    if (newItem.TryGetValue(attr, out var v)) uNew[attr] = v;
+                }
+                return uNew.Count > 0 ? uNew : null;
+            default:
+                return null;
+        }
+    }
+
+    private static bool HasIndexes(IReadOnlyDictionary<string, object?>? schema)
+    {
+        if (schema is null) return false;
+        foreach (var group in new[] { "gsis", "lsis" })
+        {
+            if (schema.TryGetValue(group, out var raw) && CountDictEntries(raw) > 0)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int CountDictEntries(object? raw) => raw switch
+    {
+        IReadOnlyDictionary<string, object?> ro => ro.Count,
+        System.Collections.IDictionary id => id.Count,
+        _ => 0,
+    };
+
+    private static List<(string Name, object Spec)> AllTableIndexes(IReadOnlyDictionary<string, object?> schema)
+    {
+        var list = new List<(string Name, object Spec)>();
+        foreach (var group in new[] { "gsis", "lsis" })
+        {
+            if (!schema.TryGetValue(group, out var raw) || raw is null) continue;
+            if (raw is System.Collections.IDictionary dict)
+            {
+                foreach (System.Collections.DictionaryEntry entry in dict)
+                {
+                    if (entry.Key is not string keyName || entry.Value is null) continue;
+                    string idxName = TryGetFieldString(entry.Value, "name") ?? keyName;
+                    list.Add((idxName, entry.Value));
+                }
+            }
+            else if (raw is IReadOnlyDictionary<string, object?> ro)
+            {
+                foreach (var (keyName, val) in ro)
+                {
+                    if (val is null) continue;
+                    string idxName = TryGetFieldString(val, "name") ?? keyName;
+                    list.Add((idxName, val));
+                }
+            }
+        }
+        list.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
+        return list;
+    }
+
+    private static string IndexCollectionName(string tableName, string indexName) =>
+        $"__idx__{tableName}__{indexName}";
+
+    private static (string? Id, bool Exists) ComputeIndexDocId(
+        object idxSpec,
+        IReadOnlyDictionary<string, DynamoAttributeValue>? item,
+        string baseDocId)
+    {
+        if (item is null) return (null, false);
+        string? pkName = TryGetSchemaAttrName(idxSpec, "pk");
+        if (string.IsNullOrEmpty(pkName) || !item.TryGetValue(pkName, out var pkAv))
+        {
+            return (null, false);
+        }
+        string? pkType = TryGetSchemaAttrType(idxSpec, "pk");
+        if (!string.IsNullOrEmpty(pkType) && !MatchesKeyType(pkAv, pkType))
+        {
+            return (null, false);
+        }
+        string encIdxPk = EncodeKey(pkAv, isSortKey: false);
+
+        string? skName = TryGetSchemaAttrName(idxSpec, "sk");
+        if (!string.IsNullOrEmpty(skName))
+        {
+            if (!item.TryGetValue(skName, out var skAv))
+            {
+                return (null, false);
+            }
+            string? skType = TryGetSchemaAttrType(idxSpec, "sk");
+            if (!string.IsNullOrEmpty(skType) && !MatchesKeyType(skAv, skType))
+            {
+                return (null, false);
+            }
+            string encIdxSk = EncodeKey(skAv, isSortKey: true);
+            return ($"{encIdxPk}{IndexDocDelim}{encIdxSk}{IndexDocDelim}{baseDocId}", true);
+        }
+        return ($"{encIdxPk}{IndexDocDelim}{baseDocId}", true);
+    }
+
+    private static Dictionary<string, DynamoAttributeValue> ProjectIndexItem(
+        IReadOnlyDictionary<string, object?> tableSchema,
+        object idxSpec,
+        IReadOnlyDictionary<string, DynamoAttributeValue> item)
+    {
+        string projType = (TryGetFieldString(idxSpec, "projectionType") ?? "ALL").Trim().ToUpperInvariant();
+        if (string.IsNullOrEmpty(projType) || projType == "ALL")
+        {
+            return DynamoDbUpdateExpression.DeepCloneItem(item);
+        }
+
+        var outItem = new Dictionary<string, DynamoAttributeValue>(StringComparer.Ordinal);
+        void CopyKey(string? name)
+        {
+            if (!string.IsNullOrEmpty(name) && item.TryGetValue(name, out var val))
+            {
+                outItem[name] = DynamoDbUpdateExpression.DeepCloneAttributeValue(val);
+            }
+        }
+
+        CopyKey(TryGetSchemaAttrName(tableSchema, "pk"));
+        CopyKey(TryGetSchemaAttrName(tableSchema, "sk"));
+        CopyKey(TryGetSchemaAttrName(idxSpec, "pk"));
+        CopyKey(TryGetSchemaAttrName(idxSpec, "sk"));
+
+        if (projType == "INCLUDE" && TryGetFieldObj(idxSpec, "nonKeyAttributes") is System.Collections.IEnumerable nonKeys && nonKeys is not string)
+        {
+            foreach (var nk in nonKeys)
+            {
+                if (nk is string attr) CopyKey(attr);
+            }
+        }
+        return outItem;
+    }
+
+    private void SyncIndexesInTx(
+        ITxContext tx,
+        IReadOnlyDictionary<string, object?> schema,
+        string tableName,
+        string baseDocId,
+        IReadOnlyDictionary<string, DynamoAttributeValue>? oldItem,
+        IReadOnlyDictionary<string, DynamoAttributeValue>? newItem)
+    {
+        var indexes = AllTableIndexes(schema);
+        foreach (var (idxName, idxSpec) in indexes)
+        {
+            string coll = IndexCollectionName(tableName, idxName);
+            var (oldIdxId, hasOld) = ComputeIndexDocId(idxSpec, oldItem, baseDocId);
+            var (newIdxId, hasNew) = ComputeIndexDocId(idxSpec, newItem, baseDocId);
+            if (hasOld && (!hasNew || !string.Equals(oldIdxId, newIdxId, StringComparison.Ordinal)))
+            {
+                tx.Delete(coll, oldIdxId!);
+            }
+            if (hasNew)
+            {
+                var projItem = ProjectIndexItem(schema, idxSpec, newItem!);
+                var projFields = DynamoDbCodec.ItemToDocumentFields(projItem, SchemaMode, _strictItemLimit);
+                tx.Set(coll, newIdxId!, projFields);
+            }
+        }
     }
 
     private static Dictionary<string, DynamoAttributeValue> ExtractKeyForSchema(
@@ -1142,30 +2228,42 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
         return key;
     }
 
-    private static string? TryGetSchemaAttrName(IReadOnlyDictionary<string, object?> spec, string key)
+    private static object? TryGetFieldObj(object? container, string key)
     {
-        if (spec.TryGetValue(key, out var raw))
+        if (container is IReadOnlyDictionary<string, object?> ro)
         {
-            if (raw is IReadOnlyDictionary<string, object?> ro && ro.TryGetValue("name", out var n) && n is not null)
-                return n.ToString();
-            if (raw is Dictionary<string, object?> rw && rw.TryGetValue("name", out var nr) && nr is not null)
-                return nr.ToString();
+            return ro.TryGetValue(key, out var v) ? v : null;
+        }
+        if (container is System.Collections.IDictionary id && id.Contains(key))
+        {
+            return id[key];
         }
         return null;
     }
 
-    private static IReadOnlyDictionary<string, object?>? TryGetIndexSpec(IReadOnlyDictionary<string, object?> schema, string indexName)
+    private static string? TryGetFieldString(object? container, string key) =>
+        TryGetFieldObj(container, key)?.ToString();
+
+    private static string? TryGetSchemaAttrName(object spec, string key)
+    {
+        var raw = TryGetFieldObj(spec, key);
+        return raw is null ? null : TryGetFieldString(raw, "name");
+    }
+
+    private static string? TryGetSchemaAttrType(object spec, string key)
+    {
+        var raw = TryGetFieldObj(spec, key);
+        return raw is null ? null : TryGetFieldString(raw, "type");
+    }
+
+    private static object? TryGetIndexSpec(IReadOnlyDictionary<string, object?> schema, string indexName)
     {
         foreach (var group in new[] { "gsis", "lsis" })
         {
-            if (schema.TryGetValue(group, out var raw))
+            if (schema.TryGetValue(group, out var raw) && raw is not null)
             {
-                object? idxObj = raw switch
-                {
-                    IReadOnlyDictionary<string, object?> ro => ro.TryGetValue(indexName, out var v) ? v : null,
-                    _ => null,
-                };
-                return idxObj as IReadOnlyDictionary<string, object?>;
+                var found = TryGetFieldObj(raw, indexName);
+                if (found is not null) return found;
             }
         }
         return null;
@@ -1187,8 +2285,9 @@ public sealed class DynamoDbBridgeClient : BridgeClient<FirestoreDb>
         if (a.Type == DynamoAttributeType.S && b.Type == DynamoAttributeType.S)
             return string.CompareOrdinal(a.S ?? "", b.S ?? "");
         if (a.Type == DynamoAttributeType.N && b.Type == DynamoAttributeType.N)
-            return decimal.Parse(a.N ?? "0", System.Globalization.CultureInfo.InvariantCulture)
-                .CompareTo(decimal.Parse(b.N ?? "0", System.Globalization.CultureInfo.InvariantCulture));
+            return string.CompareOrdinal(
+                DynamoDbCodec.EncodeElen(a.N ?? "0"),
+                DynamoDbCodec.EncodeElen(b.N ?? "0"));
         if (a.Type == DynamoAttributeType.B && b.Type == DynamoAttributeType.B)
             return (a.B ?? []).AsSpan().SequenceCompareTo((b.B ?? []).AsSpan());
         return 0;

@@ -46,7 +46,7 @@ To release Go SDK module tags (`sdks/go/*`) for `v0.6.0`, use [`scripts/tag_go_m
 
 ## 2. Stage 2 SDK Registry Setup (`v0.6.0`)
 
-> **Preview Status for Partial Wrappers (`v0.6.0` Publish Gate):** Before publishing packages to public registries, verify per-language maturity in [`sdks/README.md`](../../sdks/README.md#per-language-stage-2-maturity--implemented-operation-coverage) and `manifests/*.manifest.json` (`stage2Maturity` / `stage2ImplementedOperations`). The remaining partial DynamoDB wrapper (`CloudMigrationBridges.Aws.DynamoDb` with `-preview.1` prerelease version, `[Preview]` description, and `preview` NuGet tag) is explicitly documented as **Preview** with its implemented operation subset.
+> **Stage 2 Maturity Gate (`v0.6.0` Publish Gate):** All 40 Stage 2 SDK packages (`5` `core` + `35` Tier-A across Python, TypeScript, Java, .NET, and Go) are **GA** with base `0.5.2` versioning (zero `-preview.` prerelease packages remain). Before publishing packages to public registries, verify per-language maturity and implemented operation lists in [`sdks/README.md`](../../sdks/README.md#per-language-stage-2-maturity--implemented-operation-coverage) and `manifests/*.manifest.json` (`stage2Maturity` / `stage2ImplementedOperations`).
 
 All 4 non-Go Stage 2 workspaces are automated via [`.github/workflows/publish-sdks.yml`](../../.github/workflows/publish-sdks.yml).
 

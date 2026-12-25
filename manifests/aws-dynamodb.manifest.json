@@ -251,24 +251,25 @@
         "new AmazonDynamoDBClient(",
         "new DynamoDBContext("
       ],
-      "stage2WrapperPackage": "CloudMigrationBridges.Aws.DynamoDb (preview)",
+      "stage2WrapperPackage": "CloudMigrationBridges.Aws.DynamoDb",
       "nativeEscapeHatchType": "Google.Cloud.Firestore.FirestoreDb",
-      "stage2Maturity": "preview",
+      "stage2Maturity": "ga",
       "stage2ImplementedOperations": [
-        "PutItemAsync",
-        "GetItemAsync",
-        "DeleteItemAsync",
-        "ScanAsync",
-        "ExecutePartiQLAsync",
-        "TransactWritePutsAsync"
+        "PutItem",
+        "GetItem",
+        "DeleteItem",
+        "UpdateItem",
+        "Query",
+        "Scan",
+        "ExecuteStatement",
+        "TransactWritePuts"
       ],
       "stage2MissingOperations": [
-        "Query",
-        "UpdateItem",
         "BatchGetItem",
-        "BatchWriteItem"
+        "BatchWriteItem",
+        "TransactGetItems"
       ],
-      "stage2CoverageNotes": "Preview subset: implements CRUD, ScanAsync, ExecutePartiQLAsync, TransactWritePutsAsync, and Wasm expression helpers; Query and UpdateItem require .NativeClient or Stage 1 sidecar."
+      "stage2CoverageNotes": "Full core data plane (PutItemAsync, GetItemAsync, DeleteItemAsync, UpdateItemAsync, QueryAsync, ScanPageAsync, ScanAsync, ExecutePartiQLAsync, TransactWritePutsAsync) backed by embedded Wasm querycore and transactional Firestore RMW; use .NativeClient or Stage 1 sidecar for Batch*/TransactGetItems."
     },
     "go": {
       "packageNames": [

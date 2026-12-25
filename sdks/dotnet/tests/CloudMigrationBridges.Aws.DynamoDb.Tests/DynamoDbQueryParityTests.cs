@@ -275,6 +275,13 @@ public class DynamoDbQueryParityTests
 
         var backend = new InMemoryBackend();
         var client = new DynamoDbBridgeClient(new DynamoDbBridgeOptions { ProjectId = "parity", Backend = backend });
+        var tortureQuerySchema = new Dictionary<string, object?>
+        {
+            ["name"] = "torture_query",
+            ["pk"] = new Dictionary<string, object?> { ["name"] = "pk", ["type"] = "S" },
+            ["sk"] = new Dictionary<string, object?> { ["name"] = "sk", ["type"] = "S" },
+        };
+        client.SetTableSchema("torture_query", tortureQuerySchema);
 
         var byId = new Dictionary<string, Dictionary<string, DynamoAttributeValue>>(StringComparer.Ordinal);
         foreach (var rec in seedDoc.RootElement.GetProperty("records").EnumerateArray())
@@ -283,10 +290,13 @@ public class DynamoDbQueryParityTests
             string id = item["id"].S!;
             byId[id] = item;
             await backend.SetAsync("torture", id, DynamoDbCodec.ItemToDocumentFields(item));
+            await client.PutItemAsync("torture_query", item);
         }
 
         int testedScan = 0;
         int testedCondition = 0;
+        int testedQuery = 0;
+        int testedUpdate = 0;
         foreach (var vec in goldenDoc.RootElement.GetProperty("vectors").EnumerateArray())
         {
             var vid = vec.GetProperty("id").GetString()!;
@@ -311,13 +321,30 @@ public class DynamoDbQueryParityTests
 
                 if (wantStatus >= 400)
                 {
-                    try
+                    string expectedErr = exp.TryGetProperty("errorCode", out var ecEl) && ecEl.ValueKind == JsonValueKind.String
+                        ? ecEl.GetString() ?? ""
+                        : "";
+                    if (string.Equals(expectedErr, "ConditionalCheckFailedException", StringComparison.Ordinal))
                     {
                         bool ok = DynamoDbBridgeClient.EvaluateConditionExpression(condExpr, existingItem, names, values);
-                        Assert.False(ok, $"[{vid}] expected condition failure/error, got true");
+                        Assert.False(ok, $"[{vid}] expected condition failure, got true");
                     }
-                    catch (DynamoDbBridgeException)
+                    else
                     {
+                        bool failed = false;
+                        try
+                        {
+                            bool ok = DynamoDbBridgeClient.EvaluateConditionExpression(condExpr, existingItem, names, values);
+                            Assert.False(ok, $"[{vid}] expected condition failure/error, got true");
+                            failed = true;
+                        }
+                        catch (DynamoDbBridgeException bridgeEx)
+                        {
+                            Assert.Equal(400, bridgeEx.HttpStatus);
+                            Assert.False(string.IsNullOrEmpty(bridgeEx.ErrorCode));
+                            failed = true;
+                        }
+                        Assert.True(failed, $"[{vid}] expected condition failure or DynamoDbBridgeException");
                     }
                 }
                 else
@@ -346,10 +373,168 @@ public class DynamoDbQueryParityTests
                     Assert.True(wantIds.SequenceEqual(gotIds), $"[{vid}] filter={filterExpr} got={string.Join(",", gotIds)} want={string.Join(",", wantIds)}");
                 }
             }
+            else if (subMode == "query")
+            {
+                testedQuery++;
+                string kcExpr = inp.TryGetProperty("keyConditionExpression", out var kcEl) && kcEl.ValueKind == JsonValueKind.String
+                    ? kcEl.GetString()!
+                    : (inp.TryGetProperty("expression", out var exEl) && exEl.ValueKind == JsonValueKind.String ? exEl.GetString()! : "");
+                string? fltExpr = inp.TryGetProperty("filterExpression", out var feEl) && feEl.ValueKind == JsonValueKind.String
+                    ? feEl.GetString()
+                    : null;
+                bool scanForward = !inp.TryGetProperty("scanIndexForward", out var sifEl) || sifEl.GetBoolean();
+                int? limitVal = inp.TryGetProperty("limit", out var limEl) && limEl.ValueKind == JsonValueKind.Number
+                    ? limEl.GetInt32()
+                    : null;
+
+                if (wantStatus >= 400)
+                {
+                    await Assert.ThrowsAnyAsync<DynamoDbBridgeException>(() =>
+                        client.QueryAsync(
+                            "torture_query",
+                            keyConditionExpression: kcExpr,
+                            filterExpression: fltExpr,
+                            expressionAttributeNames: names,
+                            expressionAttributeValues: values,
+                            limit: limitVal,
+                            scanIndexForward: scanForward));
+                    continue;
+                }
+
+                var page = await client.QueryAsync(
+                    "torture_query",
+                    keyConditionExpression: kcExpr,
+                    filterExpression: fltExpr,
+                    expressionAttributeNames: names,
+                    expressionAttributeValues: values,
+                    limit: limitVal,
+                    scanIndexForward: scanForward);
+                if (exp.TryGetProperty("matchedIds", out var qMidsEl) && qMidsEl.ValueKind == JsonValueKind.Array)
+                {
+                    var wantIds = qMidsEl.EnumerateArray().Select(x => x.GetString()!).ToList();
+                    var gotIds = page.Items.Select(x => x["id"].S!).ToList();
+                    Assert.True(wantIds.SequenceEqual(gotIds), $"[{vid}] query={kcExpr} got={string.Join(",", gotIds)} want={string.Join(",", wantIds)}");
+                }
+            }
+            else if (subMode == "update")
+            {
+                testedUpdate++;
+                string targetId = inp.TryGetProperty("targetId", out var tid) && tid.ValueKind == JsonValueKind.String
+                    ? tid.GetString()!
+                    : "rec-00";
+                var origItem = byId[targetId];
+                string updateExpr = inp.TryGetProperty("updateExpression", out var ue) && ue.ValueKind == JsonValueKind.String
+                    ? ue.GetString()!
+                    : (inp.TryGetProperty("expression", out var ex) && ex.ValueKind == JsonValueKind.String ? ex.GetString()! : "");
+                string? condExpr = inp.TryGetProperty("conditionExpression", out var ceEl) && ceEl.ValueKind == JsonValueKind.String
+                    ? ceEl.GetString()
+                    : null;
+
+                var updBackend = new InMemoryBackend();
+                var updClient = new DynamoDbBridgeClient(new DynamoDbBridgeOptions { ProjectId = "parity-upd", Backend = updBackend });
+                updClient.SetTableSchema("torture_upd", new Dictionary<string, object?>
+                {
+                    ["name"] = "torture_upd",
+                    ["pk"] = new Dictionary<string, object?> { ["name"] = "pk", ["type"] = "S" },
+                    ["sk"] = new Dictionary<string, object?> { ["name"] = "sk", ["type"] = "S" },
+                });
+                await updClient.PutItemAsync("torture_upd", origItem);
+                var key = new Dictionary<string, DynamoAttributeValue>
+                {
+                    ["pk"] = origItem["pk"],
+                    ["sk"] = origItem["sk"],
+                };
+
+                if (wantStatus >= 400)
+                {
+                    await Assert.ThrowsAsync<ValidationException>(() =>
+                        updClient.UpdateItemAsync(
+                            "torture_upd",
+                            key,
+                            updateExpr,
+                            conditionExpression: condExpr,
+                            expressionAttributeNames: names,
+                            expressionAttributeValues: values));
+                    var unchanged = await updClient.GetItemAsync("torture_upd", key);
+                    Assert.NotNull(unchanged);
+                    AssertItemsEqual(origItem, unchanged!, vid);
+                    continue;
+                }
+
+                var updated = await updClient.UpdateItemAsync(
+                    "torture_upd",
+                    key,
+                    updateExpr,
+                    conditionExpression: condExpr,
+                    expressionAttributeNames: names,
+                    expressionAttributeValues: values,
+                    returnValues: "ALL_NEW");
+                Assert.NotNull(updated);
+
+                if (exp.TryGetProperty("result", out var resEl) && resEl.ValueKind == JsonValueKind.Object)
+                {
+                    var want = SeedRecordToItem(resEl);
+                    if (origItem.TryGetValue("count64", out var c64) && !want.ContainsKey("count64"))
+                    {
+                        Assert.True(updated!.TryGetValue("count64", out var gotC64) && AttributeValuesEqual(c64, gotC64),
+                            $"[{vid}] expected count64 to remain unchanged");
+                        want["count64"] = c64;
+                    }
+                    AssertItemsEqual(want, updated!, vid);
+                    var persisted = await updClient.GetItemAsync("torture_upd", key);
+                    Assert.NotNull(persisted);
+                    AssertItemsEqual(want, persisted!, vid);
+                }
+            }
         }
 
         Assert.True(testedScan >= 50, $"Expected >= 50 scan vectors, tested {testedScan}");
         Assert.True(testedCondition >= 20, $"Expected >= 20 condition vectors, tested {testedCondition}");
+        Assert.Equal(75, testedQuery);
+        Assert.Equal(86, testedUpdate);
+    }
+
+    private static void AssertItemsEqual(
+        IReadOnlyDictionary<string, DynamoAttributeValue> want,
+        IReadOnlyDictionary<string, DynamoAttributeValue> got,
+        string vid)
+    {
+        var wantKeys = want.Keys.OrderBy(k => k, StringComparer.Ordinal).ToList();
+        var gotKeys = got.Keys.OrderBy(k => k, StringComparer.Ordinal).ToList();
+        Assert.True(wantKeys.SequenceEqual(gotKeys),
+            $"[{vid}] key mismatch: want=[{string.Join(",", wantKeys)}] got=[{string.Join(",", gotKeys)}]");
+        foreach (var k in wantKeys)
+        {
+            Assert.True(AttributeValuesEqual(want[k], got[k]),
+                $"[{vid}] attribute '{k}' mismatch: want={JsonSerializer.Serialize(want[k].ToWireMap())} got={JsonSerializer.Serialize(got[k].ToWireMap())}");
+        }
+    }
+
+    private static bool AttributeValuesEqual(DynamoAttributeValue a, DynamoAttributeValue b)
+    {
+        if (a.Type != b.Type) return false;
+        return a.Type switch
+        {
+            DynamoAttributeType.S => string.Equals(a.S, b.S, StringComparison.Ordinal),
+            DynamoAttributeType.N => string.Equals(
+                DynamoDbCodec.EncodeElen(a.N ?? "0"),
+                DynamoDbCodec.EncodeElen(b.N ?? "0"),
+                StringComparison.Ordinal),
+            DynamoAttributeType.B => (a.B ?? []).AsSpan().SequenceEqual(b.B ?? []),
+            DynamoAttributeType.Bool => a.Bool == b.Bool,
+            DynamoAttributeType.Null => a.Null == b.Null,
+            DynamoAttributeType.L => a.L!.Count == b.L!.Count
+                && a.L.Zip(b.L, AttributeValuesEqual).All(x => x),
+            DynamoAttributeType.M => a.M!.Count == b.M!.Count
+                && a.M.All(kv => b.M.TryGetValue(kv.Key, out var bv) && AttributeValuesEqual(kv.Value, bv)),
+            DynamoAttributeType.Ss => a.Ss!.OrderBy(x => x, StringComparer.Ordinal)
+                .SequenceEqual(b.Ss!.OrderBy(x => x, StringComparer.Ordinal), StringComparer.Ordinal),
+            DynamoAttributeType.Ns => a.Ns!.Select(DynamoDbCodec.EncodeElen).OrderBy(x => x, StringComparer.Ordinal)
+                .SequenceEqual(b.Ns!.Select(DynamoDbCodec.EncodeElen).OrderBy(x => x, StringComparer.Ordinal), StringComparer.Ordinal),
+            DynamoAttributeType.Bs => a.Bs!.Count == b.Bs!.Count
+                && a.Bs.All(ab => b.Bs.Any(bb => ab.AsSpan().SequenceEqual(bb))),
+            _ => false,
+        };
     }
 
     [Fact]
@@ -682,5 +867,658 @@ public class DynamoDbQueryParityTests
         {
             Environment.SetEnvironmentVariable(BridgeQueryKernel.EnvMaxResidualScanDocs, prev);
         }
+    }
+
+    [Fact]
+    public async Task QueryAsyncSupXCursorPaginationPreservesAllItemsBaseAndGsiAsync()
+    {
+        var backend = new PushdownBackend();
+        var schema = new Dictionary<string, object?>
+        {
+            ["name"] = "SupXItems",
+            ["pk"] = new Dictionary<string, object?> { ["name"] = "PK", ["type"] = "S" },
+            ["sk"] = new Dictionary<string, object?> { ["name"] = "SK", ["type"] = "S" },
+            ["gsis"] = new Dictionary<string, object?>
+            {
+                ["by_tag"] = new Dictionary<string, object?>
+                {
+                    ["name"] = "by_tag",
+                    ["isGsi"] = true,
+                    ["pk"] = new Dictionary<string, object?> { ["name"] = "tag", ["type"] = "S" },
+                    ["sk"] = new Dictionary<string, object?> { ["name"] = "ts", ["type"] = "S" },
+                    ["projectionType"] = "ALL",
+                },
+            },
+        };
+        var client = new DynamoDbBridgeClient(new DynamoDbBridgeOptions
+        {
+            ProjectId = "supx-proj",
+            Backend = backend,
+            TableSchemas = new Dictionary<string, IReadOnlyDictionary<string, object?>> { ["SupXItems"] = schema },
+        });
+
+        // 1. Base table: ~x~ -> plain transition with >= limit+1 plain items before cursor
+        string[] baseSks = ["a0", "a1", "a1 space", "a2", "a3"];
+        foreach (var sk in baseSks)
+        {
+            await client.PutItemAsync("SupXItems", new Dictionary<string, DynamoAttributeValue>
+            {
+                ["PK"] = DynamoAttributeValue.FromS("u1"),
+                ["SK"] = DynamoAttributeValue.FromS(sk),
+            });
+        }
+
+        // Plain -> ~x~ transitions with multiple ~x~ items before and after plain cursors
+        string[] multiSks = ["a0 space", "a0~tilde", "a1", "a1 space", "a2", "a2 space", "a3"];
+        foreach (var sk in multiSks)
+        {
+            await client.PutItemAsync("SupXItems", new Dictionary<string, DynamoAttributeValue>
+            {
+                ["PK"] = DynamoAttributeValue.FromS("u2"),
+                ["SK"] = DynamoAttributeValue.FromS(sk),
+            });
+        }
+
+        async Task<List<string>> DrainBaseAsync(string pk, bool forward)
+        {
+            var collected = new List<string>();
+            Dictionary<string, DynamoAttributeValue>? esk = null;
+            do
+            {
+                var page = await client.QueryAsync(
+                    "SupXItems",
+                    keyConditionExpression: "PK = :pk",
+                    expressionAttributeValues: new Dictionary<string, DynamoAttributeValue> { [":pk"] = DynamoAttributeValue.FromS(pk) },
+                    exclusiveStartKey: esk,
+                    limit: 1,
+                    scanIndexForward: forward);
+                collected.AddRange(page.Items.Select(i => i["SK"].S!));
+                esk = page.LastEvaluatedKey;
+            } while (esk is not null);
+            return collected;
+        }
+
+        Assert.Equal(baseSks, await DrainBaseAsync("u1", forward: true));
+        Assert.Equal(Enumerable.Reverse(baseSks).ToArray(), await DrainBaseAsync("u1", forward: false));
+        Assert.Equal(multiSks, await DrainBaseAsync("u2", forward: true));
+        Assert.Equal(Enumerable.Reverse(multiSks).ToArray(), await DrainBaseAsync("u2", forward: false));
+
+        // 2. GSI: ~x~ -> plain and plain -> ~x~ pagination in forward & reverse
+        var gsiRows = new (string Pk, string Sk, string Ts)[]
+        {
+            ("p00", "s", "t0 space"),
+            ("p0", "s", "t0"),
+            ("p1", "s", "t1"),
+            ("p2", "s", "t1 space"),
+            ("p3", "s", "t2"),
+        };
+        foreach (var (pk, sk, ts) in gsiRows)
+        {
+            await client.PutItemAsync("SupXItems", new Dictionary<string, DynamoAttributeValue>
+            {
+                ["PK"] = DynamoAttributeValue.FromS(pk),
+                ["SK"] = DynamoAttributeValue.FromS(sk),
+                ["tag"] = DynamoAttributeValue.FromS("hot"),
+                ["ts"] = DynamoAttributeValue.FromS(ts),
+            });
+        }
+
+        async Task<List<string>> DrainGsiAsync(bool forward)
+        {
+            var collected = new List<string>();
+            Dictionary<string, DynamoAttributeValue>? esk = null;
+            do
+            {
+                var page = await client.QueryAsync(
+                    "SupXItems",
+                    keyConditionExpression: "tag = :t",
+                    expressionAttributeValues: new Dictionary<string, DynamoAttributeValue> { [":t"] = DynamoAttributeValue.FromS("hot") },
+                    indexName: "by_tag",
+                    exclusiveStartKey: esk,
+                    limit: 1,
+                    scanIndexForward: forward);
+                collected.AddRange(page.Items.Select(i => i["PK"].S!));
+                esk = page.LastEvaluatedKey;
+            } while (esk is not null);
+            return collected;
+        }
+
+        Assert.Equal(["p0", "p00", "p1", "p2", "p3"], await DrainGsiAsync(forward: true));
+        Assert.Equal(["p3", "p2", "p1", "p00", "p0"], await DrainGsiAsync(forward: false));
+
+        // 2b. GSI duplicate sort keys (both plain and ~x~) tie-break cleanly across limit: 1 pages
+        var dupGsiRows = new (string Pk, string Sk, string Ts)[]
+        {
+            ("d1", "s", "t1"),
+            ("d2", "s", "t1"),
+            ("d3", "s", "t1 space"),
+            ("d4", "s", "t1 space"),
+            ("d5", "s", "t2"),
+        };
+        foreach (var (pk, sk, ts) in dupGsiRows)
+        {
+            await client.PutItemAsync("SupXItems", new Dictionary<string, DynamoAttributeValue>
+            {
+                ["PK"] = DynamoAttributeValue.FromS(pk),
+                ["SK"] = DynamoAttributeValue.FromS(sk),
+                ["tag"] = DynamoAttributeValue.FromS("dup"),
+                ["ts"] = DynamoAttributeValue.FromS(ts),
+            });
+        }
+        async Task<List<string>> DrainDupGsiAsync(bool forward)
+        {
+            var collected = new List<string>();
+            Dictionary<string, DynamoAttributeValue>? esk = null;
+            do
+            {
+                var page = await client.QueryAsync(
+                    "SupXItems",
+                    keyConditionExpression: "tag = :t",
+                    expressionAttributeValues: new Dictionary<string, DynamoAttributeValue> { [":t"] = DynamoAttributeValue.FromS("dup") },
+                    indexName: "by_tag",
+                    exclusiveStartKey: esk,
+                    limit: 1,
+                    scanIndexForward: forward);
+                collected.AddRange(page.Items.Select(i => i["PK"].S!));
+                esk = page.LastEvaluatedKey;
+            } while (esk is not null);
+            return collected;
+        }
+        Assert.Equal(["d1", "d2", "d3", "d4", "d5"], await DrainDupGsiAsync(forward: true));
+        Assert.Equal(["d5", "d4", "d3", "d2", "d1"], await DrainDupGsiAsync(forward: false));
+
+        // 3. Residual scan ceiling is still enforced during ~x~ cursor pagination
+        string? prev = Environment.GetEnvironmentVariable(BridgeQueryKernel.EnvMaxResidualScanDocs);
+        Environment.SetEnvironmentVariable(BridgeQueryKernel.EnvMaxResidualScanDocs, "4");
+        try
+        {
+            await Assert.ThrowsAsync<ValidationException>(() => client.QueryAsync(
+                "SupXItems",
+                keyConditionExpression: "PK = :pk",
+                expressionAttributeValues: new Dictionary<string, DynamoAttributeValue> { [":pk"] = DynamoAttributeValue.FromS("u2") },
+                exclusiveStartKey: new Dictionary<string, DynamoAttributeValue>
+                {
+                    ["PK"] = DynamoAttributeValue.FromS("u2"),
+                    ["SK"] = DynamoAttributeValue.FromS("a1 space"),
+                },
+                limit: 1));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(BridgeQueryKernel.EnvMaxResidualScanDocs, prev);
+        }
+    }
+
+    [Fact]
+    public async Task ExecutePartiQLWithRegisteredSchemaReturnsPlainAndSupXSortKeysAsync()
+    {
+        var backend = new PushdownBackend();
+        var schema = new Dictionary<string, object?>
+        {
+            ["name"] = "PqlSk",
+            ["pk"] = new Dictionary<string, object?> { ["name"] = "PK", ["type"] = "S" },
+            ["sk"] = new Dictionary<string, object?> { ["name"] = "SK", ["type"] = "S" },
+            ["gsis"] = new Dictionary<string, object?>
+            {
+                ["by_tag"] = new Dictionary<string, object?>
+                {
+                    ["name"] = "by_tag",
+                    ["isGsi"] = true,
+                    ["pk"] = new Dictionary<string, object?> { ["name"] = "tag", ["type"] = "S" },
+                    ["sk"] = new Dictionary<string, object?> { ["name"] = "ts", ["type"] = "S" },
+                    ["projectionType"] = "ALL",
+                },
+            },
+        };
+        var client = new DynamoDbBridgeClient(new DynamoDbBridgeOptions
+        {
+            ProjectId = "pql-supx",
+            Backend = backend,
+            TableSchemas = new Dictionary<string, IReadOnlyDictionary<string, object?>> { ["PqlSk"] = schema },
+        });
+
+        await client.PutItemAsync("PqlSk", new Dictionary<string, DynamoAttributeValue>
+        {
+            ["PK"] = DynamoAttributeValue.FromS("u1"),
+            ["SK"] = DynamoAttributeValue.FromS("plain"),
+            ["tag"] = DynamoAttributeValue.FromS("g1"),
+            ["ts"] = DynamoAttributeValue.FromS("t_plain"),
+        });
+        await client.PutItemAsync("PqlSk", new Dictionary<string, DynamoAttributeValue>
+        {
+            ["PK"] = DynamoAttributeValue.FromS("u1"),
+            ["SK"] = DynamoAttributeValue.FromS("with space"),
+            ["tag"] = DynamoAttributeValue.FromS("g1"),
+            ["ts"] = DynamoAttributeValue.FromS("t space"),
+        });
+
+        var baseRes = await client.ExecutePartiQLAsync(
+            "SELECT * FROM \"PqlSk\" WHERE \"PK\" = ?",
+            [DynamoAttributeValue.FromS("u1")]);
+        var baseSks = baseRes.Select(i => i["SK"].S!).OrderBy(s => s, StringComparer.Ordinal).ToArray();
+        Assert.Equal(["plain", "with space"], baseSks);
+
+        var gsiRes = await client.ExecutePartiQLAsync(
+            "SELECT * FROM \"PqlSk\".\"by_tag\" WHERE \"tag\" = ?",
+            [DynamoAttributeValue.FromS("g1")]);
+        var gsiTs = gsiRes.Select(i => i["ts"].S!).OrderBy(s => s, StringComparer.Ordinal).ToArray();
+        Assert.Equal(["t space", "t_plain"], gsiTs);
+    }
+
+    [Fact]
+    public async Task QueryAsyncWithoutSchemaOrders38DigitAndScientificNumberSortKeysViaElenAsync()
+    {
+        var backend = new PushdownBackend();
+        var client = new DynamoDbBridgeClient(new DynamoDbBridgeOptions
+        {
+            ProjectId = "num-sk",
+            Backend = backend,
+        });
+
+        // 38-digit sort keys (overflow decimal.Parse)
+        string n38A = "99999999999999999999999999999999999998";
+        string n38B = "99999999999999999999999999999999999999";
+        await client.PutItemAsync("NoSchemaNumSk", new Dictionary<string, DynamoAttributeValue>
+        {
+            ["PK"] = DynamoAttributeValue.FromS("p1"),
+            ["SK"] = DynamoAttributeValue.FromN(n38B),
+        });
+        await client.PutItemAsync("NoSchemaNumSk", new Dictionary<string, DynamoAttributeValue>
+        {
+            ["PK"] = DynamoAttributeValue.FromS("p1"),
+            ["SK"] = DynamoAttributeValue.FromN(n38A),
+        });
+
+        var bigRes = await client.QueryAsync(
+            "NoSchemaNumSk",
+            keyConditionExpression: "PK = :pk",
+            expressionAttributeValues: new Dictionary<string, DynamoAttributeValue> { [":pk"] = DynamoAttributeValue.FromS("p1") });
+        Assert.Equal([n38A, n38B], bigRes.Items.Select(i => i["SK"].N!).ToArray());
+
+        // Scientific-notation sort keys (fail decimal.Parse FormatException)
+        string[] sciInput = ["2e5", "-1e5", "0", "1e5"];
+        foreach (var n in sciInput)
+        {
+            await client.PutItemAsync("NoSchemaSciSk", new Dictionary<string, DynamoAttributeValue>
+            {
+                ["PK"] = DynamoAttributeValue.FromS("p2"),
+                ["SK"] = DynamoAttributeValue.FromN(n),
+            });
+        }
+
+        var sciFwd = await client.QueryAsync(
+            "NoSchemaSciSk",
+            keyConditionExpression: "PK = :pk",
+            expressionAttributeValues: new Dictionary<string, DynamoAttributeValue> { [":pk"] = DynamoAttributeValue.FromS("p2") });
+        Assert.Equal(["-1e5", "0", "1e5", "2e5"], sciFwd.Items.Select(i => i["SK"].N!).ToArray());
+
+        var sciRev = await client.QueryAsync(
+            "NoSchemaSciSk",
+            keyConditionExpression: "PK = :pk",
+            expressionAttributeValues: new Dictionary<string, DynamoAttributeValue> { [":pk"] = DynamoAttributeValue.FromS("p2") },
+            scanIndexForward: false);
+        Assert.Equal(["2e5", "1e5", "0", "-1e5"], sciRev.Items.Select(i => i["SK"].N!).ToArray());
+
+        // Paginated limit: 1 over scientific-notation N sort keys without explicit schema
+        var pagedSci = new List<string>();
+        Dictionary<string, DynamoAttributeValue>? sciEsk = null;
+        do
+        {
+            var page = await client.QueryAsync(
+                "NoSchemaSciSk",
+                keyConditionExpression: "PK = :pk",
+                expressionAttributeValues: new Dictionary<string, DynamoAttributeValue> { [":pk"] = DynamoAttributeValue.FromS("p2") },
+                exclusiveStartKey: sciEsk,
+                limit: 1);
+            pagedSci.AddRange(page.Items.Select(i => i["SK"].N!));
+            sciEsk = page.LastEvaluatedKey;
+        } while (sciEsk is not null);
+        Assert.Equal(["-1e5", "0", "1e5", "2e5"], pagedSci);
+    }
+
+    [Fact]
+    public async Task EmptyConditionExpressionHandledConsistentlyAcrossWriteOperationsAsync()
+    {
+        var backend = new PushdownBackend();
+        var client = new DynamoDbBridgeClient(new DynamoDbBridgeOptions
+        {
+            ProjectId = "cond-empty",
+            Backend = backend,
+        });
+
+        var item = new Dictionary<string, DynamoAttributeValue>
+        {
+            ["PK"] = DynamoAttributeValue.FromS("C1"),
+            ["SK"] = DynamoAttributeValue.FromS("S1"),
+            ["v"] = DynamoAttributeValue.FromS("a"),
+        };
+        var key = new Dictionary<string, DynamoAttributeValue>
+        {
+            ["PK"] = DynamoAttributeValue.FromS("C1"),
+            ["SK"] = DynamoAttributeValue.FromS("S1"),
+        };
+
+        await client.PutItemAsync("CondEmpty", item, conditionExpression: "");
+        var updated = await client.UpdateItemAsync(
+            "CondEmpty",
+            key,
+            "SET v = :v",
+            conditionExpression: "",
+            expressionAttributeValues: new Dictionary<string, DynamoAttributeValue> { [":v"] = DynamoAttributeValue.FromS("b") },
+            returnValues: "ALL_NEW");
+        Assert.Equal("b", updated!["v"].S);
+
+        await client.TransactWritePutsAsync([new TransactPutRequest("CondEmpty", item, ConditionExpression: "")]);
+        await client.DeleteItemAsync("CondEmpty", key, conditionExpression: "");
+        Assert.Null(await client.GetItemAsync("CondEmpty", key));
+    }
+
+    private sealed class FirestoreStyleHasMoreFalseBackend : IDocumentStoreBackend
+    {
+        private readonly PushdownBackend _inner = new();
+
+        public Task<Dictionary<string, object?>?> GetAsync(string collection, string id, CancellationToken ct = default) =>
+            _inner.GetAsync(collection, id, ct);
+
+        public Task SetAsync(string collection, string id, Dictionary<string, object?> fields, CancellationToken ct = default) =>
+            _inner.SetAsync(collection, id, fields, ct);
+
+        public Task DeleteAsync(string collection, string id, CancellationToken ct = default) =>
+            _inner.DeleteAsync(collection, id, ct);
+
+        public async Task<ScanRangeResult> ScanRangeAsync(
+            string collection,
+            QueryKeyRange keyRange,
+            int? maxReadDocs = null,
+            CancellationToken ct = default)
+        {
+            var res = await _inner.ScanRangeAsync(collection, keyRange, maxReadDocs, ct).ConfigureAwait(false);
+            return new ScanRangeResult(res.Docs, false);
+        }
+    }
+
+    [Fact]
+    public async Task QueryAsyncSupXRangePredicatesBaseAndGsiAsync()
+    {
+        IDocumentStoreBackend[] backends = [new PushdownBackend(), new FirestoreStyleHasMoreFalseBackend()];
+        var schema = new Dictionary<string, object?>
+        {
+            ["name"] = "SupXRange",
+            ["pk"] = new Dictionary<string, object?> { ["name"] = "PK", ["type"] = "S" },
+            ["sk"] = new Dictionary<string, object?> { ["name"] = "SK", ["type"] = "S" },
+            ["gsis"] = new Dictionary<string, object?>
+            {
+                ["by_tag"] = new Dictionary<string, object?>
+                {
+                    ["name"] = "by_tag",
+                    ["isGsi"] = true,
+                    ["pk"] = new Dictionary<string, object?> { ["name"] = "tag", ["type"] = "S" },
+                    ["sk"] = new Dictionary<string, object?> { ["name"] = "ts", ["type"] = "S" },
+                    ["projectionType"] = "ALL",
+                },
+            },
+        };
+
+        string[] allSks = ["a0", "a1", "a1 space", "a2", "a2 space", "a3", "z0 space"];
+
+        foreach (var backend in backends)
+        {
+            var client = new DynamoDbBridgeClient(new DynamoDbBridgeOptions
+            {
+                ProjectId = "supx-range",
+                Backend = backend,
+                TableSchemas = new Dictionary<string, IReadOnlyDictionary<string, object?>> { ["SupXRange"] = schema },
+            });
+
+            for (int i = 0; i < allSks.Length; i++)
+            {
+                await client.PutItemAsync("SupXRange", new Dictionary<string, DynamoAttributeValue>
+                {
+                    ["PK"] = DynamoAttributeValue.FromS("u1"),
+                    ["SK"] = DynamoAttributeValue.FromS(allSks[i]),
+                    ["tag"] = DynamoAttributeValue.FromS("hot"),
+                    ["ts"] = DynamoAttributeValue.FromS(allSks[i]),
+                });
+                await client.PutItemAsync("SupXRange", new Dictionary<string, DynamoAttributeValue>
+                {
+                    ["PK"] = DynamoAttributeValue.FromS($"p{i}"),
+                    ["SK"] = DynamoAttributeValue.FromS("s"),
+                    ["tag"] = DynamoAttributeValue.FromS("hot tag"),
+                    ["ts"] = DynamoAttributeValue.FromS(allSks[i]),
+                });
+            }
+
+            async Task<List<string>> RunQueryAsync(
+                string kce,
+                Dictionary<string, DynamoAttributeValue> vals,
+                string? indexName,
+                string skAttr,
+                bool forward,
+                int? limit)
+            {
+                if (!limit.HasValue)
+                {
+                    var page = await client.QueryAsync(
+                        "SupXRange",
+                        keyConditionExpression: kce,
+                        expressionAttributeValues: vals,
+                        indexName: indexName,
+                        scanIndexForward: forward);
+                    return page.Items.Select(i => i[skAttr].S!).ToList();
+                }
+
+                var collected = new List<string>();
+                Dictionary<string, DynamoAttributeValue>? esk = null;
+                do
+                {
+                    var page = await client.QueryAsync(
+                        "SupXRange",
+                        keyConditionExpression: kce,
+                        expressionAttributeValues: vals,
+                        indexName: indexName,
+                        exclusiveStartKey: esk,
+                        limit: limit,
+                        scanIndexForward: forward);
+                    collected.AddRange(page.Items.Select(i => i[skAttr].S!));
+                    esk = page.LastEvaluatedKey;
+                } while (esk is not null);
+                return collected;
+            }
+
+            var cases = new (string OpLabel, string BaseKce, string GsiKce, Dictionary<string, DynamoAttributeValue> ExtraVals, string[] WantFwd)[]
+            {
+                (
+                    "begins_with",
+                    "PK = :pk AND begins_with(SK, :v1)",
+                    "tag = :pk AND begins_with(ts, :v1)",
+                    new() { [":v1"] = DynamoAttributeValue.FromS("a") },
+                    ["a0", "a1", "a1 space", "a2", "a2 space", "a3"]
+                ),
+                (
+                    "lt",
+                    "PK = :pk AND SK < :v1",
+                    "tag = :pk AND ts < :v1",
+                    new() { [":v1"] = DynamoAttributeValue.FromS("a2") },
+                    ["a0", "a1", "a1 space"]
+                ),
+                (
+                    "le",
+                    "PK = :pk AND SK <= :v1",
+                    "tag = :pk AND ts <= :v1",
+                    new() { [":v1"] = DynamoAttributeValue.FromS("a2") },
+                    ["a0", "a1", "a1 space", "a2"]
+                ),
+                (
+                    "between",
+                    "PK = :pk AND SK BETWEEN :v1 AND :v2",
+                    "tag = :pk AND ts BETWEEN :v1 AND :v2",
+                    new() { [":v1"] = DynamoAttributeValue.FromS("a0"), [":v2"] = DynamoAttributeValue.FromS("a2") },
+                    ["a0", "a1", "a1 space", "a2"]
+                ),
+                (
+                    "gt",
+                    "PK = :pk AND SK > :v1",
+                    "tag = :pk AND ts > :v1",
+                    new() { [":v1"] = DynamoAttributeValue.FromS("a1") },
+                    ["a1 space", "a2", "a2 space", "a3", "z0 space"]
+                ),
+                (
+                    "ge",
+                    "PK = :pk AND SK >= :v1",
+                    "tag = :pk AND ts >= :v1",
+                    new() { [":v1"] = DynamoAttributeValue.FromS("a1") },
+                    ["a1", "a1 space", "a2", "a2 space", "a3", "z0 space"]
+                ),
+                (
+                    "eq_plain",
+                    "PK = :pk AND SK = :v1",
+                    "tag = :pk AND ts = :v1",
+                    new() { [":v1"] = DynamoAttributeValue.FromS("a1") },
+                    ["a1"]
+                ),
+                (
+                    "eq_supx",
+                    "PK = :pk AND SK = :v1",
+                    "tag = :pk AND ts = :v1",
+                    new() { [":v1"] = DynamoAttributeValue.FromS("a1 space") },
+                    ["a1 space"]
+                ),
+            };
+
+            foreach (var c in cases)
+            {
+                var baseVals = new Dictionary<string, DynamoAttributeValue>(c.ExtraVals) { [":pk"] = DynamoAttributeValue.FromS("u1") };
+                var gsiVals = new Dictionary<string, DynamoAttributeValue>(c.ExtraVals) { [":pk"] = DynamoAttributeValue.FromS("hot tag") };
+                var wantRev = Enumerable.Reverse(c.WantFwd).ToArray();
+
+                foreach (int? lim in new int?[] { null, 1 })
+                {
+                    Assert.Equal(c.WantFwd, await RunQueryAsync(c.BaseKce, baseVals, null, "SK", forward: true, lim));
+                    Assert.Equal(wantRev, await RunQueryAsync(c.BaseKce, baseVals, null, "SK", forward: false, lim));
+                    Assert.Equal(c.WantFwd, await RunQueryAsync(c.GsiKce, gsiVals, "by_tag", "ts", forward: true, lim));
+                    Assert.Equal(wantRev, await RunQueryAsync(c.GsiKce, gsiVals, "by_tag", "ts", forward: false, lim));
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ExecutePartiQLSupXRangePredicatesFromKeywordAndOrderByAsync()
+    {
+        var backend = new PushdownBackend();
+        var schema = new Dictionary<string, object?>
+        {
+            ["name"] = "PqlSk",
+            ["pk"] = new Dictionary<string, object?> { ["name"] = "PK", ["type"] = "S" },
+            ["sk"] = new Dictionary<string, object?> { ["name"] = "SK", ["type"] = "S" },
+            ["gsis"] = new Dictionary<string, object?>
+            {
+                ["by_tag"] = new Dictionary<string, object?>
+                {
+                    ["name"] = "by_tag",
+                    ["isGsi"] = true,
+                    ["pk"] = new Dictionary<string, object?> { ["name"] = "tag", ["type"] = "S" },
+                    ["sk"] = new Dictionary<string, object?> { ["name"] = "ts", ["type"] = "S" },
+                    ["projectionType"] = "ALL",
+                },
+            },
+        };
+        var client = new DynamoDbBridgeClient(new DynamoDbBridgeOptions
+        {
+            ProjectId = "pql-range",
+            Backend = backend,
+            TableSchemas = new Dictionary<string, IReadOnlyDictionary<string, object?>> { ["PqlSk"] = schema },
+        });
+
+        string[] allSks = ["a0", "a1", "a1 space", "a2", "a2 space", "a3", "z0 space"];
+        foreach (var sk in allSks)
+        {
+            await client.PutItemAsync("PqlSk", new Dictionary<string, DynamoAttributeValue>
+            {
+                ["PK"] = DynamoAttributeValue.FromS("u1"),
+                ["SK"] = DynamoAttributeValue.FromS(sk),
+                ["tag"] = DynamoAttributeValue.FromS("hot"),
+                ["ts"] = DynamoAttributeValue.FromS(sk),
+                ["from_col"] = DynamoAttributeValue.FromS("v"),
+            });
+        }
+
+        // Base table range predicates with ~x~
+        var bw = await client.ExecutePartiQLAsync(
+            "SELECT * FROM \"PqlSk\" WHERE \"PK\" = ? AND begins_with(\"SK\", 'a')",
+            [DynamoAttributeValue.FromS("u1")]);
+        Assert.Equal(["a0", "a1", "a1 space", "a2", "a2 space", "a3"], bw.Select(i => i["SK"].S!).OrderBy(s => s, StringComparer.Ordinal).ToArray());
+
+        var lt = await client.ExecutePartiQLAsync(
+            "SELECT * FROM \"PqlSk\" WHERE \"PK\" = ? AND \"SK\" < 'a2'",
+            [DynamoAttributeValue.FromS("u1")]);
+        Assert.Equal(["a0", "a1", "a1 space"], lt.Select(i => i["SK"].S!).OrderBy(s => s, StringComparer.Ordinal).ToArray());
+
+        var le = await client.ExecutePartiQLAsync(
+            "SELECT * FROM \"PqlSk\" WHERE \"PK\" = ? AND \"SK\" <= 'a2'",
+            [DynamoAttributeValue.FromS("u1")]);
+        Assert.Equal(["a0", "a1", "a1 space", "a2"], le.Select(i => i["SK"].S!).OrderBy(s => s, StringComparer.Ordinal).ToArray());
+
+        var bet = await client.ExecutePartiQLAsync(
+            "SELECT * FROM \"PqlSk\" WHERE \"PK\" = ? AND \"SK\" BETWEEN 'a0' AND 'a2'",
+            [DynamoAttributeValue.FromS("u1")]);
+        Assert.Equal(["a0", "a1", "a1 space", "a2"], bet.Select(i => i["SK"].S!).OrderBy(s => s, StringComparer.Ordinal).ToArray());
+
+        // GSI range predicates with ~x~
+        var gsiBw = await client.ExecutePartiQLAsync(
+            "SELECT * FROM \"PqlSk\".\"by_tag\" WHERE \"tag\" = ? AND begins_with(\"ts\", 'a')",
+            [DynamoAttributeValue.FromS("hot")]);
+        Assert.Equal(["a0", "a1", "a1 space", "a2", "a2 space", "a3"], gsiBw.Select(i => i["ts"].S!).OrderBy(s => s, StringComparer.Ordinal).ToArray());
+
+        var gsiLt = await client.ExecutePartiQLAsync(
+            "SELECT * FROM \"PqlSk\".\"by_tag\" WHERE \"tag\" = ? AND \"ts\" < 'a2'",
+            [DynamoAttributeValue.FromS("hot")]);
+        Assert.Equal(["a0", "a1", "a1 space"], gsiLt.Select(i => i["ts"].S!).OrderBy(s => s, StringComparer.Ordinal).ToArray());
+
+        var gsiBet = await client.ExecutePartiQLAsync(
+            "SELECT * FROM \"PqlSk\".\"by_tag\" WHERE \"tag\" = ? AND \"ts\" BETWEEN 'a0' AND 'a2'",
+            [DynamoAttributeValue.FromS("hot")]);
+        Assert.Equal(["a0", "a1", "a1 space", "a2"], gsiBet.Select(i => i["ts"].S!).OrderBy(s => s, StringComparer.Ordinal).ToArray());
+
+        // ExtractPartiQLTableName must ignore "from" inside quoted/unquoted column names or string literals
+        var fromColQuoted = await client.ExecutePartiQLAsync(
+            "SELECT \"from_col\", \"SK\" FROM \"PqlSk\" WHERE \"PK\" = ?",
+            [DynamoAttributeValue.FromS("u1")]);
+        Assert.Equal(allSks.Length, fromColQuoted.Count);
+
+        var fromLiteral = await client.ExecutePartiQLAsync(
+            "SELECT \"from\", \"SK\" FROM \"PqlSk\" WHERE \"PK\" = ? AND \"from_col\" <> 'from here'",
+            [DynamoAttributeValue.FromS("u1")]);
+        Assert.Equal(allSks.Length, fromLiteral.Count);
+
+        var fromColUnquoted = await client.ExecutePartiQLAsync(
+            "SELECT from_col, \"SK\" FROM \"PqlSk\" WHERE \"PK\" = ?",
+            [DynamoAttributeValue.FromS("u1")]);
+        Assert.Equal(allSks.Length, fromColUnquoted.Count);
+
+        // ORDER BY ASC / DESC
+        var asc = await client.ExecutePartiQLAsync(
+            "SELECT * FROM \"PqlSk\" WHERE \"PK\" = ? ORDER BY \"SK\" ASC",
+            [DynamoAttributeValue.FromS("u1")]);
+        Assert.Equal(allSks, asc.Select(i => i["SK"].S!).ToArray());
+
+        var desc = await client.ExecutePartiQLAsync(
+            "SELECT * FROM \"PqlSk\" WHERE \"PK\" = ? ORDER BY \"SK\" DESC",
+            [DynamoAttributeValue.FromS("u1")]);
+        Assert.Equal(Enumerable.Reverse(allSks).ToArray(), desc.Select(i => i["SK"].S!).ToArray());
+
+        var ltDesc = await client.ExecutePartiQLAsync(
+            "SELECT * FROM \"PqlSk\" WHERE \"PK\" = ? AND \"SK\" < 'a2' ORDER BY \"SK\" DESC",
+            [DynamoAttributeValue.FromS("u1")]);
+        Assert.Equal(["a1 space", "a1", "a0"], ltDesc.Select(i => i["SK"].S!).ToArray());
+    }
+
+    [Fact]
+    public void DynamoDbCodecEncodeElenRejectsOverflowingExponentsWithValidationException()
+    {
+        Assert.Throws<ValidationException>(() => DynamoDbCodec.EncodeElen("1e999999999999"));
+        Assert.Throws<ValidationException>(() => DynamoDbCodec.EncodeElen("1e-999999999999"));
+        Assert.Throws<ValidationException>(() => DynamoDbCodec.EncodeElen("1e-2147483648"));
+        Assert.Throws<ValidationException>(() => DynamoDbCodec.EncodeElen("1e10001"));
     }
 }
