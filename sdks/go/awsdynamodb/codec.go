@@ -2,6 +2,7 @@ package awsdynamodb
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/querycore/coretypes"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/querycore/ddbcore"
@@ -20,6 +21,7 @@ var (
 	ErrConditionalCheckFailed      = errors.New("awsdynamodb: ConditionalCheckFailedException")
 	ErrTransactionCanceled         = errors.New("awsdynamodb: TransactionCanceledException")
 	ErrIdempotentParameterMismatch = errors.New("awsdynamodb: IdempotentParameterMismatchException")
+	ErrDuplicateItem               = errors.New("awsdynamodb: DuplicateItemException")
 )
 
 type CancellationReason struct {
@@ -33,6 +35,7 @@ type BridgeError struct {
 	Message             string
 	HTTPStatus          int
 	Sentinel            error
+	ErrorOrigin         string
 	Item                Item
 	CancellationReasons []CancellationReason
 }
@@ -41,7 +44,23 @@ func (e *BridgeError) Error() string { return e.Code + ": " + e.Message }
 func (e *BridgeError) Unwrap() error { return e.Sentinel }
 
 func validationErr(msg string) error {
-	return &BridgeError{Code: "ValidationException", Message: msg, HTTPStatus: 400, Sentinel: ErrValidation}
+	return &BridgeError{
+		Code:        "ValidationException",
+		Message:     msg,
+		HTTPStatus:  400,
+		Sentinel:    ErrValidation,
+		ErrorOrigin: coretypes.OriginBridgeValidation,
+	}
+}
+
+func residualScanLimitErr(op string, limit int) error {
+	return &BridgeError{
+		Code:        "ValidationException",
+		Message:     fmt.Sprintf("%s residual scan exceeded BRIDGE_MAX_RESIDUAL_SCAN_DOCS=%d", op, limit),
+		HTTPStatus:  400,
+		Sentinel:    ErrValidation,
+		ErrorOrigin: coretypes.OriginBridgeSemanticStrict,
+	}
 }
 
 func toBridgeValidationErr(err error) error {
@@ -50,7 +69,25 @@ func toBridgeValidationErr(err error) error {
 	}
 	var qe *coretypes.QueryError
 	if errors.As(err, &qe) {
-		return validationErr(qe.Message)
+		code := qe.Code
+		if code == "" {
+			code = "ValidationException"
+		}
+		httpStatus := qe.HTTPStatus
+		if httpStatus == 0 {
+			httpStatus = 400
+		}
+		sentinel := ErrValidation
+		if httpStatus == 412 || code == "ConditionalCheckFailedException" {
+			sentinel = ErrConditionalCheckFailed
+		}
+		return &BridgeError{
+			Code:        code,
+			Message:     qe.Message,
+			HTTPStatus:  httpStatus,
+			Sentinel:    sentinel,
+			ErrorOrigin: qe.Origin(),
+		}
 	}
 	var be *BridgeError
 	if errors.As(err, &be) {
