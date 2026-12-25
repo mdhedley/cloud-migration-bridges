@@ -25,6 +25,7 @@ import com.google.pubsub.v1.Subscription;
 import com.google.pubsub.v1.Topic;
 import io.github.mdhedley.cloudmigrationbridges.core.AuditActor;
 import io.github.mdhedley.cloudmigrationbridges.core.AuthMode;
+import io.github.mdhedley.cloudmigrationbridges.core.SchemaMode;
 import io.grpc.Grpc;
 import io.grpc.InsecureServerCredentials;
 import io.grpc.ManagedChannel;
@@ -70,6 +71,7 @@ class ServiceBusBridgeClientTest {
         final AtomicReference<Status> publishErr = new AtomicReference<>();
         final AtomicReference<Status> pullErr = new AtomicReference<>();
         final AtomicReference<Status> modAckErr = new AtomicReference<>();
+        final AtomicReference<ReceivedMessage> nextPull = new AtomicReference<>();
 
         FakePubSubServer() throws IOException {
             MethodDescriptor<Topic, Topic> createTopic = MethodDescriptor.<Topic, Topic>newBuilder()
@@ -158,6 +160,12 @@ class ServiceBusBridgeClientTest {
                         Status err = pullErr.get();
                         if (err != null) {
                             obs.onError(err.asRuntimeException());
+                            return;
+                        }
+                        ReceivedMessage custom = nextPull.get();
+                        if (custom != null) {
+                            obs.onNext(PullResponse.newBuilder().addReceivedMessages(custom).build());
+                            obs.onCompleted();
                             return;
                         }
                         obs.onNext(PullResponse.newBuilder()
@@ -374,6 +382,94 @@ class ServiceBusBridgeClientTest {
                         ServiceBusBridgeException.UnauthorizedAccessException.class,
                         () -> qc.receiveMessages(1, 30));
                 srv.modAckErr.set(null);
+            }
+        } finally {
+            if (ch != null) {
+                ch.shutdownNow();
+            }
+        }
+    }
+
+    @Test
+    void strictEnvelopeRoundTripsBinaryBodyAndLargeHeaderAndFailsClosed() throws Exception {
+        ManagedChannel ch = null;
+        try (FakePubSubServer srv = new FakePubSubServer()) {
+            ch = ManagedChannelBuilder.forAddress("127.0.0.1", srv.port)
+                    .usePlaintext()
+                    .build();
+            RetrySettings fastRetry = RetrySettings.newBuilder()
+                    .setMaxAttempts(1)
+                    .setTotalTimeoutDuration(java.time.Duration.ofMillis(250))
+                    .build();
+            String largeVal = "x".repeat(1500);
+            byte[] rawBody = new byte[] {0x00, 0x01, (byte) 0xfe, (byte) 0xff, 'o', 'k'};
+            try (GcpServiceBusClient strictClient = GcpServiceBusClient.builder()
+                    .projectId("proj-j")
+                    .schemaMode(SchemaMode.STRICT_ENVELOPE)
+                    .channel(ch)
+                    .retrySettings(fastRetry)
+                    .build()) {
+                var sender = strictClient.createSender("orders");
+                sender.sendMessages(List.of(ServiceBusMessage.builder(rawBody)
+                        .messageId("mid-155")
+                        .subject("order.created")
+                        .contentType("application/octet-stream")
+                        .correlationId("corr-155")
+                        .sessionId("sess-155")
+                        .partitionKey("pk-155")
+                        .replyTo("replies")
+                        .to("orders")
+                        .applicationProperty("small", "ok")
+                        .applicationProperty("big", largeVal)
+                        .build()));
+
+                PubsubMessage sent = srv.publishes.get(0).getMessages(0);
+                assertEquals("strict", sent.getAttributesOrThrow("_bridge_envelope"));
+                assertEquals("ok", sent.getAttributesOrThrow("small"));
+                assertFalse(sent.containsAttributes("big"));
+
+                // Receive transparently in both STRICT_ENVELOPE and BILINGUAL_NATIVE modes
+                for (SchemaMode mode : List.of(SchemaMode.STRICT_ENVELOPE, SchemaMode.BILINGUAL_NATIVE)) {
+                    srv.nextPull.set(ReceivedMessage.newBuilder()
+                            .setAckId("ack-s1")
+                            .setDeliveryAttempt(2)
+                            .setMessage(PubsubMessage.newBuilder()
+                                    .setMessageId("ps-s1")
+                                    .setData(sent.getData())
+                                    .putAttributes("_bridge_envelope", "strict")
+                                    .putAttributes("extra", "attr")
+                                    .build())
+                            .build());
+                    try (GcpServiceBusClient rc = GcpServiceBusClient.builder()
+                            .projectId("proj-j")
+                            .schemaMode(mode)
+                            .channel(ch)
+                            .retrySettings(fastRetry)
+                            .build()) {
+                        var got = rc.createReceiver("orders", 60, "sess-155").receiveMessages(1);
+                        assertEquals(1, got.size());
+                        var rec = got.get(0);
+                        assertArrayEquals(rawBody, rec.body());
+                        assertEquals("mid-155", rec.messageId());
+                        assertEquals("order.created", rec.subject());
+                        assertEquals("sess-155", rec.sessionId());
+                        assertEquals(largeVal, rec.applicationProperties().get("big"));
+                        assertEquals("attr", rec.applicationProperties().get("extra"));
+                    }
+                }
+
+                // Corrupt envelope fails closed
+                srv.nextPull.set(ReceivedMessage.newBuilder()
+                        .setAckId("ack-bad")
+                        .setMessage(PubsubMessage.newBuilder()
+                                .setMessageId("ps-bad")
+                                .setData(ByteString.copyFromUtf8("{bad-json"))
+                                .putAttributes("_bridge_envelope", "strict")
+                                .build())
+                        .build());
+                assertThrows(
+                        ServiceBusBridgeException.InvalidArgumentException.class,
+                        () -> strictClient.createReceiver("orders", 60, null).receiveMessages(1));
             }
         } finally {
             if (ch != null) {

@@ -363,3 +363,126 @@ def test_real_pubsub_publisher_client_publish_regression() -> None:
     finally:
         default_sb.native.stop()
         default_sb.subscriber.close()
+
+
+def test_strict_envelope_roundtrip_large_header_and_fail_closed() -> None:
+    import base64
+    import json
+    from cloud_migration_bridges.core import SchemaMode
+    from google.pubsub_v1.types import PubsubMessage, PullResponse, ReceivedMessage
+
+    large_val = "x" * 1500
+    binary_body = b"\x00\x01\xfe\xffhello-strict"
+    captured: list[dict[str, Any]] = []
+
+    def _fake_publish(request: Any = None, **kwargs: Any) -> PublishResponse:
+        captured.append({"request": request, **kwargs})
+        return PublishResponse(message_ids=[f"strict-{len(captured)}"])
+
+    strict_sb = ServiceBusClient(project_id="p", schema_mode=SchemaMode.STRICT_ENVELOPE)
+    strict_sb.native._gapic_publish = MagicMock(side_effect=_fake_publish)  # type: ignore[method-assign]
+    try:
+        ids = strict_sb.get_queue_sender("orders").send_messages(
+            ServiceBusMessage(
+                binary_body,
+                message_id="mid-155",
+                subject="order.created",
+                content_type="application/octet-stream",
+                correlation_id="corr-155",
+                session_id="sess-155",
+                partition_key="pk-155",
+                reply_to="replies",
+                to="orders",
+                application_properties={"small": "ok", "big": large_val, "count": 7},
+            )
+        )
+        assert ids == ["strict-1"]
+        pm = captured[0]["messages"][0]
+        assert pm.attributes["_bridge_envelope"] == "strict"
+        assert pm.attributes["small"] == "ok"
+        assert "big" not in pm.attributes
+        env = json.loads(pm.data.decode("utf-8"))
+        assert base64.b64decode(env["body_b64"]) == binary_body
+        assert env["properties"]["MessageId"] == "mid-155"
+        assert env["properties"]["Subject"] == "order.created"
+        assert env["properties"]["Label"] == "order.created"
+        assert env["properties"]["SessionId"] == "sess-155"
+        assert env["app_props"]["big"] == large_val
+        assert env["app_props"]["count"] == 7
+
+        # Both STRICT_ENVELOPE and BILINGUAL_NATIVE receivers decode transparently (incl. Stage 1 envelopes).
+        stage1_env = json.dumps(
+            {
+                "body_b64": base64.b64encode(binary_body).decode("ascii"),
+                "properties": {
+                    "MessageId": "mid-s1",
+                    "Label": "s1.evt",
+                    "ContentType": "application/octet-stream",
+                    "CorrelationId": "corr-s1",
+                    "SessionId": "sess-s1",
+                    "SequenceNumber": 42,
+                },
+                "app_props": {"big": large_val, "flag": True},
+            }
+        ).encode("utf-8")
+
+        for mode in (SchemaMode.STRICT_ENVELOPE, SchemaMode.BILINGUAL_NATIVE):
+            recv_client = ServiceBusClient(project_id="p", schema_mode=mode)
+            recv_client.subscriber.pull = MagicMock(  # type: ignore[method-assign]
+                return_value=PullResponse(
+                    received_messages=[
+                        ReceivedMessage(
+                            ack_id="ack-1",
+                            delivery_attempt=2,
+                            message=PubsubMessage(
+                                message_id="ps-1",
+                                data=stage1_env,
+                                attributes={"_bridge_envelope": "strict", "extra": "from-attr"},
+                            ),
+                        )
+                    ]
+                )
+            )
+            recv_client.subscriber.modify_ack_deadline = MagicMock()  # type: ignore[method-assign]
+            try:
+                got = recv_client.get_queue_receiver("orders", session_id="sess-s1").receive_messages(1)
+                assert len(got) == 1
+                assert got[0].body == binary_body
+                assert got[0].message_id == "mid-s1"
+                assert got[0].subject == "s1.evt"
+                assert got[0].correlation_id == "corr-s1"
+                assert got[0].session_id == "sess-s1"
+                assert got[0].sequence_number == 42
+                assert got[0].application_properties["big"] == large_val
+                assert got[0].application_properties["flag"] is True
+                assert got[0].application_properties["extra"] == "from-attr"
+            finally:
+                recv_client.native.stop()
+                recv_client.subscriber.close()
+
+        # Corrupt envelope fails closed with InvalidArgumentError.
+        bad_client = ServiceBusClient(project_id="p", schema_mode=SchemaMode.STRICT_ENVELOPE)
+        bad_client.subscriber.pull = MagicMock(  # type: ignore[method-assign]
+            return_value=PullResponse(
+                received_messages=[
+                    ReceivedMessage(
+                        ack_id="ack-bad",
+                        message=PubsubMessage(
+                            message_id="ps-bad",
+                            data=b"{not-json",
+                            attributes={"_bridge_envelope": "strict"},
+                        ),
+                    )
+                ]
+            )
+        )
+        bad_client.subscriber.modify_ack_deadline = MagicMock()  # type: ignore[method-assign]
+        try:
+            with pytest.raises(InvalidArgumentError, match="STRICT_ENVELOPE"):
+                bad_client.get_queue_receiver("orders").receive_messages(1)
+        finally:
+            bad_client.native.stop()
+            bad_client.subscriber.close()
+    finally:
+        strict_sb.native.stop()
+        strict_sb.subscriber.close()

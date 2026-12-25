@@ -3,6 +3,7 @@ import {
   type AuditActor,
   BridgeClient,
   type BridgeClientOptions,
+  SchemaMode,
   injectPubSubAuditAttributes,
   schemaModeFromEnv,
 } from "@cloud-migration-bridges/core";
@@ -20,7 +21,63 @@ import { uuidToDotNetGuidBytes } from "./guid.js";
 export const MAX_SB_MESSAGE_BYTES = 1_048_576;
 export const MAX_QUEUE_MESSAGE_BYTES = 65_536;
 export const MAX_PUBSUB_ACK_DEADLINE_SECONDS = 600;
+export const MAX_PUBSUB_ATTR_VALUE_BYTES = 1024;
 export const DEFAULT_LOCK_DURATION_SECONDS = 60;
+
+const STRICT_BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+function encodeStrictEnvelope(msg: ServiceBusMessage, raw: Buffer, messageId: string): Buffer {
+  const properties: Record<string, string> = { MessageId: messageId };
+  if (msg.subject) {
+    properties["Subject"] = msg.subject;
+    properties["Label"] = msg.subject;
+  }
+  if (msg.contentType) properties["ContentType"] = msg.contentType;
+  if (msg.correlationId) properties["CorrelationId"] = msg.correlationId;
+  if (msg.sessionId) properties["SessionId"] = msg.sessionId;
+  if (msg.partitionKey) properties["PartitionKey"] = msg.partitionKey;
+  if (msg.replyTo) properties["ReplyTo"] = msg.replyTo;
+  if (msg.to) properties["To"] = msg.to;
+  const envelope = {
+    body_b64: raw.toString("base64"),
+    properties,
+    app_props: msg.applicationProperties ?? {},
+  };
+  return Buffer.from(JSON.stringify(envelope), "utf-8");
+}
+
+function decodeStrictEnvelope(raw: Buffer): {
+  body: Buffer;
+  properties: Record<string, unknown>;
+  appProps: Record<string, unknown>;
+} {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw.toString("utf-8"));
+  } catch (err) {
+    throw new InvalidArgumentError(
+      `Invalid STRICT_ENVELOPE payload: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new InvalidArgumentError("Invalid STRICT_ENVELOPE payload: expected JSON object.");
+  }
+  const obj = parsed as Record<string, unknown>;
+  const bodyB64 = obj["body_b64"];
+  if (typeof bodyB64 !== "string" || !STRICT_BASE64_RE.test(bodyB64)) {
+    throw new InvalidArgumentError("Invalid STRICT_ENVELOPE payload: invalid or missing body_b64.");
+  }
+  const body = Buffer.from(bodyB64, "base64");
+  const properties =
+    obj["properties"] && typeof obj["properties"] === "object" && !Array.isArray(obj["properties"])
+      ? (obj["properties"] as Record<string, unknown>)
+      : {};
+  const appProps =
+    obj["app_props"] && typeof obj["app_props"] === "object" && !Array.isArray(obj["app_props"])
+      ? (obj["app_props"] as Record<string, unknown>)
+      : {};
+  return { body, properties, appProps };
+}
 
 export interface PubSubSubscriberLike {
   createSubscription(
@@ -183,16 +240,26 @@ export class ServiceBusSender {
       if (msg.sessionId) attrs["_sb_session_id"] = msg.sessionId;
       if (msg.replyTo) attrs["_sb_reply_to"] = msg.replyTo;
       if (msg.to) attrs["_sb_to"] = msg.to;
+      const strictMode = this.client.schemaMode === SchemaMode.STRICT_ENVELOPE;
       if (msg.applicationProperties) {
         for (const [k, v] of Object.entries(msg.applicationProperties)) {
-          attrs[k] = String(v);
+          const valStr = String(v);
+          if (strictMode && Buffer.byteLength(valStr, "utf-8") > MAX_PUBSUB_ATTR_VALUE_BYTES) {
+            continue;
+          }
+          attrs[k] = valStr;
         }
+      }
+      let payload = data;
+      if (strictMode) {
+        payload = encodeStrictEnvelope(msg, data, mid);
+        attrs["_bridge_envelope"] = "strict";
       }
       const stamped = this.client._stampActor(attrs, "SendMessage");
       const orderingKey = msg.sessionId ?? msg.partitionKey;
       try {
         const msgId = await topic.publishMessage({
-          data,
+          data: payload,
           attributes: stamped,
           ...(orderingKey ? { orderingKey } : {}),
         });
@@ -275,7 +342,21 @@ export class ServiceBusReceiver {
       const msg = rm.message;
       if (!msg || !ackId) continue;
       const attrs = msg.attributes ?? {};
-      const msgSession = attrs["_sb_session_id"] ?? msg.orderingKey;
+      const rawData =
+        typeof msg.data === "string"
+          ? Buffer.from(msg.data, "base64")
+          : Buffer.from(msg.data ?? []);
+      let body: Buffer = rawData;
+      let envProps: Record<string, unknown> = {};
+      let envAppProps: Record<string, unknown> = {};
+      if (attrs["_bridge_envelope"] === "strict") {
+        const decoded = decodeStrictEnvelope(rawData);
+        body = Buffer.from(decoded.body);
+        envProps = decoded.properties;
+        envAppProps = decoded.appProps;
+      }
+      const envSession = typeof envProps["SessionId"] === "string" && envProps["SessionId"] ? envProps["SessionId"] : undefined;
+      const msgSession = attrs["_sb_session_id"] ?? envSession ?? msg.orderingKey;
       if (this.sessionId && msgSession !== this.sessionId) {
         try {
           await subClient.modifyAckDeadline(
@@ -299,26 +380,38 @@ export class ServiceBusReceiver {
       const deliveryTag = uuidToDotNetGuidBytes(lockToken);
       this.client._registerLock(lockToken, subPath, ackId);
       const appProps: Record<string, string> = {};
+      for (const [k, v] of Object.entries(envAppProps)) {
+        if (isReservedApplicationProperty(k)) {
+          continue;
+        }
+        appProps[k] = String(v);
+      }
       for (const [k, v] of Object.entries(attrs)) {
         if (isReservedApplicationProperty(k)) {
           continue;
         }
-        appProps[k] = v;
+        if (!(k in appProps)) {
+          appProps[k] = v;
+        }
       }
-      const data =
-        typeof msg.data === "string"
-          ? Buffer.from(msg.data, "base64")
-          : Buffer.from(msg.data ?? []);
+      const envMsgId = typeof envProps["MessageId"] === "string" && envProps["MessageId"] ? envProps["MessageId"] : undefined;
+      const envSubject =
+        (typeof envProps["Subject"] === "string" && envProps["Subject"] ? envProps["Subject"] : undefined) ??
+        (typeof envProps["Label"] === "string" && envProps["Label"] ? envProps["Label"] : undefined);
+      const envContentType = typeof envProps["ContentType"] === "string" && envProps["ContentType"] ? envProps["ContentType"] : undefined;
+      const envCorrelationId = typeof envProps["CorrelationId"] === "string" && envProps["CorrelationId"] ? envProps["CorrelationId"] : undefined;
+      const envSeq = typeof envProps["SequenceNumber"] === "number" && envProps["SequenceNumber"] > 0 ? envProps["SequenceNumber"] : undefined;
+      const attrSeq = attrs["_sb_seq"] && /^\d+$/.test(attrs["_sb_seq"]) ? Number(attrs["_sb_seq"]) : undefined;
       out.push({
-        body: data,
-        messageId: attrs["_sb_id"] ?? msg.messageId ?? "",
+        body,
+        messageId: envMsgId ?? attrs["_sb_id"] ?? attrs["ce-id"] ?? msg.messageId ?? "",
         lockToken,
         deliveryTag,
-        sequenceNumber: Number(attrs["_sb_seq"] ?? Date.now()),
+        sequenceNumber: envSeq ?? attrSeq ?? Date.now(),
         deliveryCount: Math.max(1, rm.deliveryAttempt ?? 1),
-        subject: attrs["_sb_subject"],
-        contentType: attrs["content-type"],
-        correlationId: attrs["correlation-id"],
+        subject: envSubject ?? attrs["_sb_subject"] ?? attrs["ce-subject"],
+        contentType: envContentType ?? attrs["content-type"],
+        correlationId: envCorrelationId ?? attrs["correlation-id"],
         sessionId: msgSession,
         applicationProperties: appProps,
       });

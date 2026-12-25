@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import json
 import os
 import time
 import uuid
@@ -35,7 +38,54 @@ from .guid import uuid_to_dotnet_guid_bytes
 MAX_SB_MESSAGE_BYTES = 1_048_576
 MAX_QUEUE_MESSAGE_BYTES = 65_536
 MAX_PUBSUB_ACK_DEADLINE_SECONDS = 600
+MAX_PUBSUB_ATTR_VALUE_BYTES = 1024
 DEFAULT_LOCK_DURATION_SECONDS = 60
+
+
+def _encode_strict_envelope(msg: ServiceBusMessage, message_id: str) -> bytes:
+    props: dict[str, Any] = {"MessageId": message_id}
+    if msg.subject:
+        props["Subject"] = msg.subject
+        props["Label"] = msg.subject
+    if msg.content_type:
+        props["ContentType"] = msg.content_type
+    if msg.correlation_id:
+        props["CorrelationId"] = msg.correlation_id
+    if msg.session_id:
+        props["SessionId"] = msg.session_id
+    if msg.partition_key:
+        props["PartitionKey"] = msg.partition_key
+    if msg.reply_to:
+        props["ReplyTo"] = msg.reply_to
+    if msg.to:
+        props["To"] = msg.to
+    envelope = {
+        "body_b64": base64.b64encode(msg.body_bytes()).decode("ascii"),
+        "properties": props,
+        "app_props": dict(msg.application_properties),
+    }
+    return json.dumps(envelope, separators=(",", ":")).encode("utf-8")
+
+
+def _decode_strict_envelope(raw_data: bytes) -> tuple[bytes, dict[str, Any], dict[str, Any]]:
+    try:
+        parsed = json.loads(raw_data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise InvalidArgumentError(f"Invalid STRICT_ENVELOPE payload: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise InvalidArgumentError("Invalid STRICT_ENVELOPE payload: expected JSON object")
+    body_b64 = parsed.get("body_b64")
+    if not isinstance(body_b64, str):
+        raise InvalidArgumentError("Invalid STRICT_ENVELOPE payload: missing or non-string body_b64")
+    try:
+        body = base64.b64decode(body_b64, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise InvalidArgumentError(f"Invalid STRICT_ENVELOPE payload: invalid base64 body_b64: {exc}") from exc
+    raw_props = parsed.get("properties")
+    props: dict[str, Any] = raw_props if isinstance(raw_props, dict) else {}
+    raw_app_props = parsed.get("app_props")
+    app_props: dict[str, Any] = raw_app_props if isinstance(raw_app_props, dict) else {}
+    return body, props, app_props
 
 
 def _make_publisher_client() -> pubsub_v1.PublisherClient:
@@ -172,12 +222,21 @@ class ServiceBusSender:
                 attrs["_sb_reply_to"] = m.reply_to
             if m.to:
                 attrs["_sb_to"] = m.to
+            strict_mode = self._client.schema_mode.is_strict_envelope
             for k, v in m.application_properties.items():
-                attrs[str(k)] = str(v)
+                key_str = str(k)
+                val_str = str(v)
+                if strict_mode and len(val_str.encode("utf-8")) > MAX_PUBSUB_ATTR_VALUE_BYTES:
+                    continue
+                attrs[key_str] = val_str
+            payload = raw
+            if strict_mode:
+                payload = _encode_strict_envelope(m, mid)
+                attrs["_bridge_envelope"] = "strict"
             stamped = self._client._stamp_actor_attributes(attrs, "SendMessage")
             ord_key = m.session_id or m.partition_key or ""
             try:
-                fut = self._client.native.publish(topic_path, raw, ordering_key=ord_key, **stamped)
+                fut = self._client.native.publish(topic_path, payload, ordering_key=ord_key, **stamped)
                 msg_ids.append(str(fut.result(timeout=timeout)))
             except Exception as exc:
                 mapped = map_pubsub_error(exc)
@@ -247,7 +306,18 @@ class ServiceBusReceiver:
         for rm in resp.received_messages:
             msg = rm.message
             attrs = dict(msg.attributes)
-            if self._session_id and attrs.get("_sb_session_id", msg.ordering_key) != self._session_id:
+            body = bytes(msg.data)
+            env_props: dict[str, Any] = {}
+            env_app_props: dict[str, Any] = {}
+            if attrs.get("_bridge_envelope") == "strict":
+                body, env_props, env_app_props = _decode_strict_envelope(body)
+            resolved_session = (
+                attrs.get("_sb_session_id")
+                or (str(env_props["SessionId"]) if env_props.get("SessionId") else "")
+                or msg.ordering_key
+                or None
+            )
+            if self._session_id and (resolved_session or "") != self._session_id:
                 try:
                     self._client.subscriber.modify_ack_deadline(
                         request={"subscription": sub_path, "ack_ids": [rm.ack_id], "ack_deadline_seconds": 0},
@@ -277,22 +347,35 @@ class ServiceBusReceiver:
             lock_token = str(lock_uuid)
             delivery_tag = uuid_to_dotnet_guid_bytes(lock_uuid)
             self._client._register_lock(lock_token, sub_path, rm.ack_id)
+            merged_app_props: dict[str, Any] = {}
+            for k, v in env_app_props.items():
+                key_str = str(k)
+                if not is_reserved_application_property(key_str):
+                    merged_app_props[key_str] = v
+            for k, v in attrs.items():
+                if not is_reserved_application_property(k) and k not in merged_app_props:
+                    merged_app_props[k] = v
+            env_seq = env_props.get("SequenceNumber")
+            if isinstance(env_seq, int) and not isinstance(env_seq, bool) and env_seq > 0:
+                seq_num = env_seq
+            elif attrs.get("_sb_seq", "").isdigit():
+                seq_num = int(attrs["_sb_seq"])
+            else:
+                seq_num = int(time.time() * 1_000_000)
+            env_subject = env_props.get("Subject") or env_props.get("Label")
             out.append(
                 ServiceBusReceivedMessage(
-                    body=bytes(msg.data),
-                    message_id=attrs.get("_sb_id", msg.message_id),
+                    body=body,
+                    message_id=str(env_props.get("MessageId") or attrs.get("_sb_id") or attrs.get("ce-id") or msg.message_id),
                     lock_token=lock_token,
                     delivery_tag=delivery_tag,
-                    sequence_number=int(attrs.get("_sb_seq", int(time.time() * 1_000_000))),
+                    sequence_number=seq_num,
                     delivery_count=max(1, int(getattr(rm, "delivery_attempt", 1) or 1)),
-                    subject=attrs.get("_sb_subject"),
-                    content_type=attrs.get("content-type"),
-                    correlation_id=attrs.get("correlation-id"),
-                    session_id=attrs.get("_sb_session_id") or msg.ordering_key or None,
-                    application_properties={
-                        k: v for k, v in attrs.items()
-                        if not is_reserved_application_property(k)
-                    },
+                    subject=str(env_subject) if env_subject else (attrs.get("_sb_subject") or attrs.get("ce-subject")),
+                    content_type=str(env_props["ContentType"]) if env_props.get("ContentType") else attrs.get("content-type"),
+                    correlation_id=str(env_props["CorrelationId"]) if env_props.get("CorrelationId") else attrs.get("correlation-id"),
+                    session_id=resolved_session,
+                    application_properties=merged_app_props,
                     _ack_id=rm.ack_id,
                     _subscription_path=sub_path,
                 )
