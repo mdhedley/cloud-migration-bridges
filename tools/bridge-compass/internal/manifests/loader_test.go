@@ -203,11 +203,17 @@ func TestManifestStage2PerLanguageCoverageMetadata(t *testing.T) {
 	if len(ddb.SDKIdentifiers.Go.Stage2MissingOperations) != 3 {
 		t.Fatalf("expected 3 Go aws-dynamodb missing operations (BatchGetItem/BatchWriteItem/TransactGetItems), got %+v", ddb.SDKIdentifiers.Go.Stage2MissingOperations)
 	}
-	if ddb.SDKIdentifiers.Java.Stage2Maturity != "preview" {
-		t.Fatalf("expected aws-dynamodb Java stage2Maturity=preview, got %q", ddb.SDKIdentifiers.Java.Stage2Maturity)
-	}
 	if ddb.SDKIdentifiers.CSharp.Stage2Maturity != "preview" {
 		t.Fatalf("expected aws-dynamodb C# stage2Maturity=preview, got %q", ddb.SDKIdentifiers.CSharp.Stage2Maturity)
+	}
+	if ddb.SDKIdentifiers.Java.Stage2Maturity != "ga" {
+		t.Fatalf("expected aws-dynamodb Java stage2Maturity=ga, got %q", ddb.SDKIdentifiers.Java.Stage2Maturity)
+	}
+	if strings.Contains(ddb.SDKIdentifiers.Java.Stage2WrapperPackage, "(preview)") {
+		t.Fatalf("expected aws-dynamodb Java stage2WrapperPackage without preview suffix, got %q", ddb.SDKIdentifiers.Java.Stage2WrapperPackage)
+	}
+	if len(ddb.SDKIdentifiers.Java.Stage2ImplementedOperations) < 8 || len(ddb.SDKIdentifiers.Java.Stage2MissingOperations) != 3 {
+		t.Fatalf("unexpected Java aws-dynamodb operations coverage: %+v", ddb.SDKIdentifiers.Java)
 	}
 
 	stor, ok := byID["storage-s3-azureblob"]

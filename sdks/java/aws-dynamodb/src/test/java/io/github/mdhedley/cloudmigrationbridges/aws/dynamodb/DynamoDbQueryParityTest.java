@@ -5,14 +5,18 @@ import static org.junit.jupiter.api.Assertions.*;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.mdhedley.cloudmigrationbridges.core.SchemaMode;
+import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
@@ -176,6 +180,53 @@ class DynamoDbQueryParityTest {
         return jsonToAv(v);
     }
 
+    private static void assertItemsEquivalent(
+            Map<String, DynamoAttributeValue> want,
+            Map<String, DynamoAttributeValue> got,
+            String context) {
+        assertNotNull(got, context + ": got item was null");
+        assertEquals(want.keySet(), got.keySet(), context + ": attribute key mismatch");
+        for (String k : want.keySet()) {
+            assertAvEquivalent(want.get(k), got.get(k), context + "." + k);
+        }
+    }
+
+    private static void assertAvEquivalent(
+            DynamoAttributeValue want,
+            DynamoAttributeValue got,
+            String path) {
+        assertNotNull(got, path + ": missing attribute");
+        assertEquals(want.type(), got.type(), path + ": type mismatch");
+        switch (want.type()) {
+            case N -> assertEquals(
+                    0,
+                    new BigDecimal(want.n()).compareTo(new BigDecimal(got.n())),
+                    path + ": numeric mismatch want=" + want.n() + " got=" + got.n());
+            case L -> {
+                assertEquals(want.l().size(), got.l().size(), path + ": list length mismatch");
+                for (int i = 0; i < want.l().size(); i++) {
+                    assertAvEquivalent(want.l().get(i), got.l().get(i), path + "[" + i + "]");
+                }
+            }
+            case M -> assertItemsEquivalent(want.m(), got.m(), path);
+            case SS -> assertEquals(new LinkedHashSet<>(want.ss()), new LinkedHashSet<>(got.ss()), path);
+            case NS -> {
+                Set<String> wantElen = new LinkedHashSet<>();
+                for (String n : want.ns()) wantElen.add(DynamoDbCodec.encodeElen(n));
+                Set<String> gotElen = new LinkedHashSet<>();
+                for (String n : got.ns()) gotElen.add(DynamoDbCodec.encodeElen(n));
+                assertEquals(wantElen, gotElen, path);
+            }
+            case BS -> {
+                assertEquals(want.bs().size(), got.bs().size(), path + ": BS length mismatch");
+                for (byte[] wb : want.bs()) {
+                    assertTrue(got.bs().stream().anyMatch(gb -> Arrays.equals(wb, gb)), path + ": missing BS element");
+                }
+            }
+            default -> assertEquals(want, got, path);
+        }
+    }
+
     private static Map<String, Object> tortureTableSchema() {
         return Map.of(
                 "name", "torture",
@@ -277,11 +328,12 @@ class DynamoDbQueryParityTest {
 
             JsonNode exprRoot = MAPPER.readTree(Files.readString(exprGolden));
             int testedExpr = 0;
+            int testedUpdate = 0;
             for (JsonNode vec : exprRoot.get("vectors")) {
                 String vid = vec.get("id").asText();
                 String subMode = vec.get("subMode").asText();
                 JsonNode inp = vec.get("input");
-                if (!"scan".equals(subMode) && !"condition".equals(subMode)) {
+                if (!"scan".equals(subMode) && !"condition".equals(subMode) && !"update".equals(subMode)) {
                     continue;
                 }
                 if (!inp.path("useTortureSeed").asBoolean(true) && inp.has("upstreamFile")) {
@@ -327,6 +379,60 @@ class DynamoDbQueryParityTest {
                         assertEquals(wantIds, gotIds, "[" + vid + "] scan filter=" + fexpr);
                     }
                     testedExpr++;
+                } else if ("update".equals(subMode)) {
+                    String targetId = inp.path("targetId").asText("rec-00");
+                    Map<String, DynamoAttributeValue> targetItem = seedById.get(targetId);
+                    assertNotNull(targetItem, "[" + vid + "] missing seed record " + targetId);
+                    String updExpr = inp.has("updateExpression")
+                            ? inp.get("updateExpression").asText()
+                            : inp.path("expression").asText("");
+                    String condExpr = inp.has("conditionExpression")
+                            ? inp.get("conditionExpression").asText()
+                            : null;
+                    Map<String, DynamoAttributeValue> key = Map.of(
+                            "pk", targetItem.get("pk"),
+                            "sk", targetItem.get("sk"));
+                    Map<String, Object> mutSchema = Map.of(
+                            "name", "torture_mut",
+                            "pk", Map.of("name", "pk", "type", "S"),
+                            "sk", Map.of("name", "sk", "type", "S"));
+                    InMemoryBackend mutBackend = new InMemoryBackend();
+                    try (DynamoDbBridgeClient mutClient = DynamoDbBridgeClient.builder()
+                            .projectId("ddb-upd")
+                            .backend(mutBackend)
+                            .tableSchema("torture_mut", mutSchema)
+                            .build()) {
+                        mutClient.putItem("torture_mut", targetItem);
+                        if (wantStatus >= 400) {
+                            String errCode = vec.get("expected").path("errorCode").asText("");
+                            if ("ConditionalCheckFailedException".equals(errCode)) {
+                                assertThrows(DynamoDbBridgeException.ConditionalCheckFailedException.class,
+                                        () -> mutClient.updateItem(
+                                                "torture_mut", key, updExpr, condExpr, names, values, "ALL_NEW"),
+                                        "[" + vid + "] update=" + updExpr);
+                            } else {
+                                assertThrows(DynamoDbBridgeException.ValidationException.class,
+                                        () -> mutClient.updateItem(
+                                                "torture_mut", key, updExpr, condExpr, names, values, "ALL_NEW"),
+                                        "[" + vid + "] update=" + updExpr);
+                            }
+                            assertItemsEquivalent(targetItem, mutClient.getItem("torture_mut", key), "[" + vid + "] unchanged");
+                        } else {
+                            Map<String, DynamoAttributeValue> got = mutClient.updateItem(
+                                    "torture_mut", key, updExpr, condExpr, names, values, "ALL_NEW");
+                            Map<String, DynamoAttributeValue> want =
+                                    new LinkedHashMap<>(recordToDdbItem(vec.get("expected").get("result")));
+                            if (targetItem.containsKey("count64") && !want.containsKey("count64")) {
+                                assertEquals(targetItem.get("count64"), got.get("count64"), "[" + vid + "] count64");
+                                want.put("count64", targetItem.get("count64"));
+                            }
+                            assertItemsEquivalent(want, got, "[" + vid + "] update=" + updExpr);
+                            Map<String, DynamoAttributeValue> persisted = mutClient.getItem("torture_mut", key);
+                            assertItemsEquivalent(want, persisted, "[" + vid + "] persisted");
+                        }
+                    }
+                    testedUpdate++;
+                    testedExpr++;
                 } else {
                     String targetId = inp.path("targetId").asText("rec-00");
                     Map<String, DynamoAttributeValue> targetItem = seedById.get(targetId);
@@ -358,7 +464,8 @@ class DynamoDbQueryParityTest {
                     testedExpr++;
                 }
             }
-            assertTrue(testedExpr >= 100, "Expected >= 100 ddb-expr vectors, tested " + testedExpr);
+            assertEquals(86, testedUpdate, "Expected all 86 ddb-expr update golden vectors to run");
+            assertTrue(testedExpr >= 186, "Expected >= 186 ddb-expr vectors, tested " + testedExpr);
 
             JsonNode pqlRoot = MAPPER.readTree(Files.readString(partiqlGolden));
             int testedPql = 0;
@@ -691,6 +798,50 @@ class DynamoDbQueryParityTest {
             assertEquals(2, sp1.scannedCount());
             assertEquals("001", sp1.lastEvaluatedKey().get("SK").s());
             assertEquals(3, backend.docsRead);
+
+            // scan(...) convenience wrappers
+            List<Map<String, DynamoAttributeValue>> allScanned = client.scan("Events");
+            assertEquals(52, allScanned.size());
+            List<Map<String, DynamoAttributeValue>> keepScanned = client.scan(
+                    "Events",
+                    "#s = :keep",
+                    Map.of("#s", "status"),
+                    Map.of(":keep", DynamoAttributeValue.fromS("keep")),
+                    null,
+                    null);
+            assertEquals(6, keepScanned.size());
+
+            // scanPage with indexName + exclusiveStartKey uses shadow-index cursor
+            Map<String, Object> idxTableSchema = Map.of(
+                    "name", "IndexedEvents",
+                    "pk", Map.of("name", "PK", "type", "S"),
+                    "sk", Map.of("name", "SK", "type", "S"),
+                    "gsis", Map.of(
+                            "gsi_cat", Map.of(
+                                    "name", "gsi_cat",
+                                    "isGsi", true,
+                                    "projectionType", "ALL",
+                                    "pk", Map.of("name", "cat", "type", "S"),
+                                    "sk", Map.of("name", "seq", "type", "N"))));
+            client.setTableSchema("IndexedEvents", idxTableSchema);
+            for (int i = 1; i <= 5; i++) {
+                client.putItem("IndexedEvents", Map.of(
+                        "PK", DynamoAttributeValue.fromS("P" + i),
+                        "SK", DynamoAttributeValue.fromS("S" + i),
+                        "cat", DynamoAttributeValue.fromS(i <= 3 ? "A" : "B"),
+                        "seq", DynamoAttributeValue.fromN(String.valueOf(i * 10))));
+            }
+            List<String> gsiScanSeqs = new ArrayList<>();
+            Map<String, DynamoAttributeValue> gsiCursor = null;
+            do {
+                DynamoDbBridgeClient.QueryResult page = client.scanPage(
+                        "IndexedEvents", null, null, Map.of(), Map.of(), null, "gsi_cat", gsiCursor, 2, null);
+                for (Map<String, DynamoAttributeValue> it : page.items()) {
+                    gsiScanSeqs.add(it.get("seq").n());
+                }
+                gsiCursor = page.lastEvaluatedKey();
+            } while (gsiCursor != null);
+            assertEquals(List.of("10", "20", "30", "40", "50"), gsiScanSeqs);
 
             String prev = System.getProperty("bridge.max.residual.scan.docs");
             System.setProperty("bridge.max.residual.scan.docs", "5");

@@ -218,24 +218,25 @@
         "DynamoDbAsyncClient.builder()",
         "DynamoDbEnhancedClient.builder()"
       ],
-      "stage2WrapperPackage": "io.github.mdhedley:aws-dynamodb (preview)",
+      "stage2WrapperPackage": "io.github.mdhedley:aws-dynamodb",
       "nativeEscapeHatchType": "com.google.cloud.firestore.Firestore",
-      "stage2Maturity": "preview",
+      "stage2Maturity": "ga",
       "stage2ImplementedOperations": [
         "PutItem",
         "GetItem",
         "DeleteItem",
-        "QueryItems",
-        "ExecutePartiQL",
+        "UpdateItem",
+        "Query",
+        "Scan",
+        "ExecuteStatement",
         "TransactWritePuts"
       ],
       "stage2MissingOperations": [
-        "UpdateItem",
-        "Scan",
         "BatchGetItem",
-        "BatchWriteItem"
+        "BatchWriteItem",
+        "TransactGetItems"
       ],
-      "stage2CoverageNotes": "Preview subset: implements CRUD, QueryItems, ExecutePartiQL, and TransactWritePuts via Wasm querycore; UpdateItem, Scan, and Batch* require .nativeClient() or Stage 1 sidecar."
+      "stage2CoverageNotes": "Full core data plane (PutItem, GetItem, DeleteItem, UpdateItem, QueryItems/queryPage, Scan/scanPage, ExecutePartiQL, TransactWritePuts) backed by embedded Wasm querycore and transactional Firestore RMW; use .nativeClient() or Stage 1 sidecar for Batch*/TransactGetItems."
     },
     "csharp": {
       "packageNames": [

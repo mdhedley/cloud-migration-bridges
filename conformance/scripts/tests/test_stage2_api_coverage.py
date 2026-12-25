@@ -64,6 +64,23 @@ def _extract_go_receiver_methods(go_path: pathlib.Path, receiver_type: str) -> s
     return {m.group(1) for m in method_re.finditer(text)}
 
 
+def _extract_java_public_methods(java_path: pathlib.Path, class_name: str) -> set[str]:
+    text = java_path.read_text(encoding="utf-8")
+    class_re = re.compile(
+        rf"public\s+(?:final\s+|static\s+|abstract\s+)*class\s+{re.escape(class_name)}\b"
+    )
+    match = class_re.search(text)
+    if not match:
+        raise AssertionError(f"Class {class_name} not found in {java_path}")
+    body = text[match.start() :]
+    method_re = re.compile(
+        r"^\s*public\s+(?:static\s+|final\s+|synchronized\s+)*"
+        r"(?:<[^>]+>\s+)?[\w<>\[\]?.,\s]+\s+([a-z]\w*)\s*\(",
+        re.MULTILINE,
+    )
+    return {m.group(1) for m in method_re.finditer(body)}
+
+
 class TestStage2ApiCoverageParity(unittest.TestCase):
     def test_schema_declares_stage2_per_language_coverage_fields(self) -> None:
         schema = json.loads((MANIFESTS_DIR / "schema.json").read_text(encoding="utf-8"))
@@ -495,6 +512,48 @@ class TestStage2ApiCoverageParity(unittest.TestCase):
         self.assertIn("Query", cs_ddb.get("stage2MissingOperations", []))
         self.assertIn("UpdateItem", cs_ddb.get("stage2MissingOperations", []))
 
+    def test_dynamodb_java_ga_manifest_matches_actual_source_methods(self) -> None:
+        java_ddb_methods = _extract_java_public_methods(
+            REPO_ROOT
+            / "sdks/java/aws-dynamodb/src/main/java/io/github/mdhedley/cloudmigrationbridges/aws/dynamodb/DynamoDbBridgeClient.java",
+            "DynamoDbBridgeClient",
+        )
+        for present_op in (
+            "putItem",
+            "getItem",
+            "deleteItem",
+            "updateItem",
+            "queryItems",
+            "queryPage",
+            "scan",
+            "scanPage",
+            "executePartiQL",
+            "transactWritePuts",
+        ):
+            self.assertIn(present_op, java_ddb_methods)
+
+        ddb_manifest = json.loads((MANIFESTS_DIR / "aws-dynamodb.manifest.json").read_text(encoding="utf-8"))
+        java_ddb = ddb_manifest["sdkIdentifiers"]["java"]
+        self.assertEqual(java_ddb.get("stage2Maturity"), "ga")
+        self.assertNotIn("(preview)", java_ddb.get("stage2WrapperPackage", ""))
+        self.assertEqual(
+            java_ddb.get("stage2ImplementedOperations"),
+            [
+                "PutItem",
+                "GetItem",
+                "DeleteItem",
+                "UpdateItem",
+                "Query",
+                "Scan",
+                "ExecuteStatement",
+                "TransactWritePuts",
+            ],
+        )
+        self.assertEqual(
+            set(java_ddb.get("stage2MissingOperations", [])),
+            {"BatchGetItem", "BatchWriteItem", "TransactGetItems"},
+        )
+
     def test_partial_dotnet_csproj_packages_marked_as_preview(self) -> None:
         preview_projects = (
             "sdks/dotnet/src/CloudMigrationBridges.Aws.DynamoDb/CloudMigrationBridges.Aws.DynamoDb.csproj",
@@ -578,6 +637,7 @@ class TestStage2ApiCoverageParity(unittest.TestCase):
 
         portal = json.loads(PORTAL_DATA_PATH.read_text(encoding="utf-8"))
         by_id = {b["bridgeId"]: b for b in portal["bridges"]}
+        self.assertEqual(by_id["aws-dynamodb"]["sdkIdentifiers"]["java"].get("stage2Maturity"), "ga")
         self.assertEqual(by_id["aws-dynamodb"]["sdkIdentifiers"]["go"].get("stage2Maturity"), "ga")
         for lang in LANGUAGES:
             self.assertEqual(by_id["storage-s3-azureblob"]["sdkIdentifiers"][lang].get("stage2Maturity"), "ga")

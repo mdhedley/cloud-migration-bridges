@@ -416,7 +416,7 @@ public final class DynamoDbCodec {
                     return l;
                 }
             } catch (NumberFormatException ignored) {
-                // fall through
+                return null;
             }
         }
         if (raw.contains(".") || raw.contains("e") || raw.contains("E")) {
@@ -426,7 +426,7 @@ public final class DynamoDbCodec {
                     return d;
                 }
             } catch (NumberFormatException ignored) {
-                // fall through
+                return null;
             }
         }
         return null;
